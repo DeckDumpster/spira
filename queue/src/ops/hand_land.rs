@@ -125,13 +125,13 @@ pub fn refuse_direct(w: &World, repo: Option<&str>) -> Option<i32> {
     let rounds = match open_rounds(w, &c, &path) {
         Ok(r) => r,
         Err(e) => {
-            w.err(format!("queue.sh land-local: cannot tell whether a round is open for {}: {e} — refused, nothing changed", c.r.name));
+            w.err(format!("queue land-local: cannot tell whether a round is open for {}: {e} — refused, nothing changed", c.r.name));
             return Some(FAIL);
         }
     };
     let first = rounds.first()?;
     w.err(format!(
-        "queue.sh land-local: a round is open on {} ({}, phase {}, members {}): landing now voids it — refused, nothing changed; land with `queue hand-land <bead> --round wait|subvert` (add --dry-run to see the cost first)",
+        "queue land-local: a round is open on {} ({}, phase {}, members {}): landing now voids it — refused, nothing changed; land with `queue hand-land <bead> --round wait|subvert` (add --dry-run to see the cost first)",
         first.base, names(&rounds), first.phase, ids(&first.members)
     ));
     Some(ROUND_OPEN)
@@ -188,7 +188,7 @@ fn build_tip<'a>(w: &'a World<'a>, c: &Ctx, path: &'a Path, a: &Args) -> Result<
     match w.scripts.build_release(&wt, a.bead, &c.r.name) {
         Ok(lease) => {
             if let Err(e) = std::fs::write(c.s.run.join(BUILD_SECS_FILE), format!("{}\n", w.clock.now().saturating_sub(started))) {
-                w.err(format!("queue.sh hand-land: could not record the build duration: {e}"));
+                w.err(format!("queue hand-land: could not record the build duration: {e}"));
             }
             Ok(TipBuild { w, repo: path, wt, _lease: lease })
         }
@@ -255,28 +255,28 @@ pub fn hand_land(w: &World, a: &Args) -> i32 {
     let (reason, evidence) = match (read_text(w, a.reason), read_text(w, a.evidence)) {
         (Ok(r), Ok(e)) => (r, e),
         (Err(e), _) | (_, Err(e)) => {
-            w.err(format!("queue.sh {label}: cannot read the reason or evidence: {e}"));
+            w.err(format!("queue {label}: cannot read the reason or evidence: {e}"));
             return USAGE;
         }
     };
     if !a.dry_run {
         for (word, text) in [("--reason", &reason), ("--evidence", &evidence)] {
             if text.trim().is_empty() {
-                w.err(format!("queue.sh {label}: {word} is required"));
+                w.err(format!("queue {label}: {word} is required"));
                 return USAGE;
             }
         }
         if a.round.is_none() {
-            w.err(format!("queue.sh {label}: --round wait|subvert is required — `wait` lands after an open round ends, `subvert` voids it; --dry-run shows the cost of each"));
+            w.err(format!("queue {label}: --round wait|subvert is required — `wait` lands after an open round ends, `subvert` voids it; --dry-run shows the cost of each"));
             return USAGE;
         }
     }
     if a.evidence_tip != a.tip {
-        w.err(format!("queue.sh {label}: --evidence-tip must equal --tip {} (got {:?}) — the checks must have run on the tip landed — refused", a.tip, a.evidence_tip));
+        w.err(format!("queue {label}: --evidence-tip must equal --tip {} (got {:?}) — the checks must have run on the tip landed — refused", a.tip, a.evidence_tip));
         return FAIL;
     }
     if !simple::is_full_sha(a.tip) {
-        w.err(format!("queue.sh {label}: --tip {}: not a full 40-hex commit name — refused", a.tip));
+        w.err(format!("queue {label}: --tip {}: not a full 40-hex commit name — refused", a.tip));
         return FAIL;
     }
     let Ok(c) = resolve(w, label, a.repo) else {
@@ -291,21 +291,21 @@ pub fn hand_land(w: &World, a: &Args) -> i32 {
         return FAIL;
     }
     let (Some(base), LandMode::QueueLocal) = (c.r.landref.clone(), c.r.mode) else {
-        w.err(format!("queue.sh {label}: {} is not a queue.local repository — refused", c.r.name));
+        w.err(format!("queue {label}: {} is not a queue.local repository — refused", c.r.name));
         return FAIL;
     };
     let Some(base_sha) = w.git.rev_parse(&path, &base) else {
-        w.err(format!("queue.sh {label}: cannot resolve {base} — refused"));
+        w.err(format!("queue {label}: cannot resolve {base} — refused"));
         return FAIL;
     };
     if !w.git.commit_exists(&path, a.tip) {
-        w.err(format!("queue.sh {label}: --tip {}: no such commit in {} — refused", a.tip, c.r.name));
+        w.err(format!("queue {label}: --tip {}: no such commit in {} — refused", a.tip, c.r.name));
         return FAIL;
     }
     let rounds = match open_rounds(w, &c, &path) {
         Ok(r) => r,
         Err(e) => {
-            w.err(format!("queue.sh {label}: cannot tell which rounds are open for {}: {e} — refused, nothing changed", c.r.name));
+            w.err(format!("queue {label}: cannot tell which rounds are open for {}: {e} — refused, nothing changed", c.r.name));
             return FAIL;
         }
     };
@@ -313,32 +313,32 @@ pub fn hand_land(w: &World, a: &Args) -> i32 {
     let (added, retired) = config_keys(w, &path, &base_sha, a.tip);
     for r in &rounds {
         w.out(format!(
-            "queue.sh {label}: round {} phase {}, {} min in, members {}, {} green pass(es), cut on {}",
+            "queue {label}: round {} phase {}, {} min in, members {}, {} green pass(es), cut on {}",
             r.batch, r.phase, r.minutes, ids(&r.members), r.greens, r.base
         ));
     }
     w.out(format!(
-        "queue.sh {label}: tip {} {} {base} ({base_sha}); config keys the tip adds: {}; retires: {} (against {base})",
+        "queue {label}: tip {} {} {base} ({base_sha}); config keys the tip adds: {}; retires: {} (against {base})",
         a.tip,
         if contains { "contains" } else { "does NOT contain" },
         list(&added),
         list(&retired)
     ));
-    w.out(format!("queue.sh {label}: {}", consequence(&rounds, a.round)));
+    w.out(format!("queue {label}: {}", consequence(&rounds, a.round)));
     // A text-only tip takes the release in force's binaries, so there is nothing to build for it.
     let needs_build = a.worktree.is_none() && super::land::lent_bins(w, &c.s, &c.r.name, &path, a.tip).is_err();
     if needs_build {
         let last = read_text_file(w, &c.s.run.join(BUILD_SECS_FILE))
             .and_then(|t| t.trim().parse::<u64>().ok())
             .map_or("no build measured yet".to_string(), |s| format!("last build took {s}s"));
-        w.out(format!("queue.sh {label}: will build the release from the tip before landing ({last})"));
+        w.out(format!("queue {label}: will build the release from the tip before landing ({last})"));
     }
     if a.dry_run {
         return OK;
     }
     let policy = a.round.unwrap_or(Policy::Subvert);
     if !contains {
-        w.err(format!("queue.sh {label}: {} does not contain {base} ({base_sha}) — rebase it first; refused, nothing changed", a.tip));
+        w.err(format!("queue {label}: {} does not contain {base} ({base_sha}) — rebase it first; refused, nothing changed", a.tip));
         return FAIL;
     }
     let ungated = UngatedOverride {
@@ -348,17 +348,17 @@ pub fn hand_land(w: &World, a: &Args) -> i32 {
     };
     if let Err(refusal) = super::land::certified(w, &path, &c.r.name, &c.s, a.tip, a.tip) {
         if let Err(why) = ungated_admitted(w, &path, a.tip, &ungated) {
-            w.err(format!("queue.sh {label}: the landing would be refused — {refusal}; and it cannot be landed ungated: {why} — refused, nothing changed"));
+            w.err(format!("queue {label}: the landing would be refused — {refusal}; and it cannot be landed ungated: {why} — refused, nothing changed"));
             return FAIL;
         }
     }
     // Built before the cut is held: the clean and build can fail slowly, and must stall no cut.
     let built = if needs_build {
-        w.out(format!("queue.sh {label}: building the release from {} for {}", a.tip, a.bead));
+        w.out(format!("queue {label}: building the release from {} for {}", a.tip, a.bead));
         match build_tip(w, &c, &path, a) {
             Ok(b) => Some(b),
             Err(e) => {
-                w.err(format!("queue.sh {label}: the release build failed: {e}"));
+                w.err(format!("queue {label}: the release build failed: {e}"));
                 return did_not_land(w, &c, a, policy, "-", &base, FAIL);
             }
         }
@@ -375,7 +375,7 @@ pub fn hand_land(w: &World, a: &Args) -> i32 {
         until: now + wait_bound + HOLD_MARGIN_SECS,
     };
     if let Err(e) = spira_config::cut_hold::place(&c.s.queue_dir, &c.r.name, &hold) {
-        w.err(format!("queue.sh {label}: {e} — refused, nothing changed"));
+        w.err(format!("queue {label}: {e} — refused, nothing changed"));
         return FAIL;
     }
     let _hold = HoldGuard { c: &c, pid: hold.pid };
@@ -383,7 +383,7 @@ pub fn hand_land(w: &World, a: &Args) -> i32 {
     let rounds = match open_rounds(w, &c, &path) {
         Ok(r) => r,
         Err(e) => {
-            w.err(format!("queue.sh {label}: cannot tell which rounds are open for {}: {e} — refused, nothing changed", c.r.name));
+            w.err(format!("queue {label}: cannot tell which rounds are open for {}: {e} — refused, nothing changed", c.r.name));
             return FAIL;
         }
     };
@@ -393,7 +393,7 @@ pub fn hand_land(w: &World, a: &Args) -> i32 {
         return rc;
     }
     if names(&rounds) != shown {
-        w.out(format!("queue.sh {label}: the open rounds changed: {}", consequence(&rounds, a.round)));
+        w.out(format!("queue {label}: the open rounds changed: {}", consequence(&rounds, a.round)));
     }
 
     let voided = match policy {
@@ -436,7 +436,7 @@ fn subvert(w: &World, c: &Ctx, a: &Args, reason: &str, rounds: &[OpenRound]) -> 
         let token = match w.lc.round_lease(&c.r.name, &r.batch) {
             Ok(l) => l.map(|l| l.token),
             Err(e) => {
-                w.err(format!("queue.sh hand-land: cannot tell whether round {} is leased: {e} — refused, nothing changed", r.batch));
+                w.err(format!("queue hand-land: cannot tell whether round {} is leased: {e} — refused, nothing changed", r.batch));
                 return Err(FAIL);
             }
         };
@@ -448,12 +448,12 @@ fn subvert(w: &World, c: &Ctx, a: &Args, reason: &str, rounds: &[OpenRound]) -> 
         );
         let rc = abandon_for_landing(w, a.by, &r.batch, &c.r.name, &why, token.as_deref());
         if rc != OK {
-            w.err(format!("queue.sh hand-land: round {} could not be voided (rc={rc}) — refused, nothing landed", r.batch));
+            w.err(format!("queue hand-land: round {} could not be voided (rc={rc}) — refused, nothing landed", r.batch));
             return Err(FAIL);
         }
         for (id, was) in before {
             let now = w.lc.bead_row(&id).map(|b| b.state).unwrap_or_default();
-            w.out(format!("queue.sh hand-land: member {id}: {was} in the round, returned as {now}"));
+            w.out(format!("queue hand-land: member {id}: {was} in the round, returned as {now}"));
         }
         voided.push(r.batch.clone());
     }
@@ -465,7 +465,7 @@ fn wait_out(w: &World, c: &Ctx, path: &Path, rounds: &[OpenRound], bound: u64) -
         return Ok(());
     }
     w.out(format!(
-        "queue.sh hand-land: cut held; waiting for round {} to land or end — at most {bound}s (the round wall); a round that lands moves {}, and a tip that does not contain it is then refused",
+        "queue hand-land: cut held; waiting for round {} to land or end — at most {bound}s (the round wall); a round that lands moves {}, and a tip that does not contain it is then refused",
         names(rounds), c.r.landref.as_deref().unwrap_or("the landing ref")
     ));
     let deadline = w.clock.now() + bound;
@@ -473,12 +473,12 @@ fn wait_out(w: &World, c: &Ctx, path: &Path, rounds: &[OpenRound], bound: u64) -
         match open_rounds(w, c, path) {
             Ok(open) if open.is_empty() => return Ok(()),
             Ok(open) if w.clock.now() >= deadline => {
-                w.err(format!("queue.sh hand-land: round {} is still open after {bound}s — nothing landed, the cut hold is lifted; run again, or land with --round subvert", names(&open)));
+                w.err(format!("queue hand-land: round {} is still open after {bound}s — nothing landed, the cut hold is lifted; run again, or land with --round subvert", names(&open)));
                 return Err(FAIL);
             }
             Ok(_) => {}
             Err(e) => {
-                w.err(format!("queue.sh hand-land: cannot tell whether the round has ended: {e} — nothing landed"));
+                w.err(format!("queue hand-land: cannot tell whether the round has ended: {e} — nothing landed"));
                 return Err(FAIL);
             }
         }
@@ -503,7 +503,7 @@ fn land_and_verify(
     let state = w.lc.bead_row(a.bead).map(|b| b.state).unwrap_or_default();
     if matches!(state.as_str(), "SUBMITTED" | "CERTIFIED") {
         let held = w.lc.bead_row(a.bead).and_then(|b| b.tip).unwrap_or_default();
-        w.out(format!("queue.sh {label}: {} is {state} at {held}; no resubmit needed; the landing records {} as its tip", a.bead, a.tip));
+        w.out(format!("queue {label}: {} is {state} at {held}; no resubmit needed; the landing records {} as its tip", a.bead, a.tip));
     } else {
         let rc = simple::resubmit(
             w,
@@ -524,7 +524,7 @@ fn land_and_verify(
         if let Some((s, v)) = w.lc.bead_state(a.bead) {
             let kind = serde_json::json!({"Unhold": {"kind": "Manual"}}).to_string();
             if let Err((rc, e)) = w.lc.bead_event(a.bead, &s, &v, a.by, &kind) {
-                w.err(format!("queue.sh {label}: could not lift {}'s manual hold (rc={rc}): {e} — nothing landed", row.bead_id));
+                w.err(format!("queue {label}: could not lift {}'s manual hold (rc={rc}): {e} — nothing landed", row.bead_id));
                 log(w, c, a, policy, voided, "refused: hold");
                 return FAIL;
             }
@@ -554,7 +554,7 @@ fn land_and_verify(
         }
         if voided != "-" {
             let now = w.lc.bead_row(a.bead).map(|b| b.state).unwrap_or_default();
-            w.err(format!("queue.sh {label}: round {voided} was voided and nothing landed; {} is {now}, {base} is unchanged", a.bead));
+            w.err(format!("queue {label}: round {voided} was voided and nothing landed; {} is {now}, {base} is unchanged", a.bead));
         }
         return did_not_land(w, c, a, policy, voided, base, rc);
     }
@@ -563,14 +563,14 @@ fn land_and_verify(
     let verify = verify_release(w, a, &outcome, rollback.as_ref(), previous.as_deref());
     let publishable = record_full_suite(w, c, path, a);
     log(w, c, a, policy, voided, &verify.line);
-    w.out(format!("queue.sh {label}: {} landed at {} onto {base}; verify: {}", a.bead, a.tip, verify.line));
+    w.out(format!("queue {label}: {} landed at {} onto {base}; verify: {}", a.bead, a.tip, verify.line));
     if !publishable {
-        w.out(format!("queue.sh {label}: no full-suite pass is recorded for {} — `queue publish` will refuse this head until one is; pass --evidence-full-suite when --evidence was the repository's whole suite green on --evidence-tip", a.tip));
+        w.out(format!("queue {label}: no full-suite pass is recorded for {} — `queue publish` will refuse this head until one is; pass --evidence-full-suite when --evidence was the repository's whole suite green on --evidence-tip", a.tip));
     }
     if verify.ok {
         return OK;
     }
-    w.err(format!("queue.sh {label}: {base} stays at {} — revert the landing with: queue rollback-local {}", a.tip, c.r.name));
+    w.err(format!("queue {label}: {base} stays at {} — revert the landing with: queue rollback-local {}", a.tip, c.r.name));
     DEPLOY_FAULT
 }
 
@@ -589,14 +589,14 @@ fn record_full_suite(w: &World, c: &Ctx, path: &Path, a: &Args) -> bool {
     ) {
         Ok(()) => true,
         Err(e) => {
-            w.err(format!("queue.sh hand-land: WARNING — the full-suite local pass for {} was not recorded ({e}); publish will refuse this head until it is", a.tip));
+            w.err(format!("queue hand-land: WARNING — the full-suite local pass for {} was not recorded ({e}); publish will refuse this head until it is", a.tip));
             true
         }
     }
 }
 
 fn did_not_land(w: &World, c: &Ctx, a: &Args, policy: Policy, voided: &str, base: &str, rc: i32) -> i32 {
-    w.err(format!("queue.sh hand-land: {} did not land; {base} is unchanged", a.bead));
+    w.err(format!("queue hand-land: {} did not land; {base} is unchanged", a.bead));
     log(w, c, a, policy, voided, "refused: landing");
     if rc == OK { FAIL } else { rc }
 }
@@ -615,7 +615,7 @@ fn verify_release(
 ) -> Verify {
     use super::deploy::Outcome;
     let failed = |why: String| {
-        w.err(format!("queue.sh hand-land: {why}"));
+        w.err(format!("queue hand-land: {why}"));
         let undo = match (plan, previous) {
             (Some(p), Some(prev)) => super::deploy::verify(w, p, prev)
                 .and_then(|()| super::deploy::activate(w, p, prev))
@@ -623,7 +623,7 @@ fn verify_release(
                 .unwrap_or_else(|e| format!("rolling back to {prev} failed: {e}")),
             _ => "no previous release to roll back to".into(),
         };
-        w.err(format!("queue.sh hand-land: {undo}"));
+        w.err(format!("queue hand-land: {undo}"));
         Verify { ok: false, line: format!("failed: {} — {undo}", one_line(&why)) }
     };
     match outcome {

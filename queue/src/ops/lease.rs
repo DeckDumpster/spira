@@ -18,7 +18,7 @@ pub fn lease_guard(
     let held = match w.lc.round_lease(repo, batch) {
         Ok(h) => h,
         Err(e) => {
-            w.err(format!("queue.sh {label}: cannot tell whether round {batch} is leased: {e} — refused, nothing changed; run it again once spira-lc answers `lock show round/{repo}/{batch}`"));
+            w.err(format!("queue {label}: cannot tell whether round {batch} is leased: {e} — refused, nothing changed; run it again once spira-lc answers `lock show round/{repo}/{batch}`"));
             return Err(FAIL);
         }
     };
@@ -26,7 +26,7 @@ pub fn lease_guard(
         (None, None) => Ok(()),
         (Some(l), Some(t)) if same_token(&l.token, t) => Ok(()),
         (None, Some(t)) => {
-            w.err(format!("queue.sh {label}: round {batch} holds no lease, so --lease-token {t} no longer holds it — refused, nothing changed; the lease lapsed: take it again, or run without --lease-token"));
+            w.err(format!("queue {label}: round {batch} holds no lease, so --lease-token {t} no longer holds it — refused, nothing changed; the lease lapsed: take it again, or run without --lease-token"));
             Err(FAIL)
         }
         (Some(l), _) => {
@@ -39,7 +39,7 @@ pub fn lease_guard(
 fn refusal(label: &str, batch: &str, l: &RoundLease) -> String {
     let holder = l.holder.as_deref().unwrap_or("a holder no record names");
     format!(
-        "queue.sh {label}: round {batch} is leased by {holder} under token {} with {}s left — refused, nothing changed; only its holder touches it, with --lease-token {}; it is free once the lease lapses",
+        "queue {label}: round {batch} is leased by {holder} under token {} with {}s left — refused, nothing changed; only its holder touches it, with --lease-token {}; it is free once the lease lapses",
         l.token, l.ttl_left_secs, l.token
     )
 }

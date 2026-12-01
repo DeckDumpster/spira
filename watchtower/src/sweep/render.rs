@@ -48,9 +48,10 @@ fn drain_section(d: &SweepData) -> String {
 fn throttle_section(d: &SweepData) -> String {
     if let Some(since) = &d.throttle.since {
         format!(
-            "!! THROTTLED since {since}\n   Builder admission held (depth={}, drain was {} ago). Lifts automatically.\n   Override: SPIRA_QUEUE_THROTTLE_OVERRIDE=off in spira.conf\n",
+            "!! THROTTLED since {since}\n   Builder admission held (depth={}, drain was {} ago). Lifts automatically.\n   Override: SPIRA_QUEUE_THROTTLE_OVERRIDE=off in {toml}\n",
             d.throttle.depth.as_deref().unwrap_or("?"),
-            d.throttle.drain.as_deref().unwrap_or("?")
+            d.throttle.drain.as_deref().unwrap_or("?"),
+            toml = spira_config::FILE_NAME
         )
     } else if d.throttle.override_off {
         "   throttle: OVERRIDE OFF (SPIRA_QUEUE_THROTTLE_OVERRIDE=off)\n".to_string()

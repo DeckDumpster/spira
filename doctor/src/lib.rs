@@ -393,7 +393,7 @@ pub fn check_store(w: &dyn World) -> Vec<Line> {
                 let dolt_data = w.env("SPIRA_DOLT_DATA").filter(|v| !v.is_empty());
                 if install && dolt_data.is_some() && !w.systemd_user_is_active("dolt-beads.service") {
                     out.push(warn(
-                        format!("cannot read the store at {db} — dolt-beads.service not active; install.sh will start it in phase 4"),
+                        format!("cannot read the store at {db} — dolt-beads.service not active; spira-install will start it in phase 4"),
                         read_out.lines().take(2).collect::<Vec<_>>().join("\n"),
                     ));
                 } else {
@@ -418,9 +418,9 @@ pub fn check_store(w: &dyn World) -> Vec<Line> {
             }
         }
     } else if install {
-        out.push(warn(format!("{db} has no .beads yet — install.sh will create it in phase 3"), format!("Set SPIRA_DB in {conf} if this path is wrong.")));
+        out.push(warn(format!("{db} has no .beads yet — spira-install will create it in phase 3"), format!("Set SPIRA_DB in {conf} if this path is wrong.")));
     } else {
-        out.push(fail(format!("{db} has no .beads — the harness refuses to guess a database"), format!("Set SPIRA_DB in {conf} and run install.sh to create it.")));
+        out.push(fail(format!("{db} has no .beads — the harness refuses to guess a database"), format!("Set SPIRA_DB in {conf} and run spira-install to create it.")));
     }
 
     if let Some(dolt_data) = w.env("SPIRA_DOLT_DATA").filter(|v| !v.is_empty()) {
@@ -429,7 +429,7 @@ pub fn check_store(w: &dyn World) -> Vec<Line> {
             out.push(ok(format!("dolt data directory at {dolt_data}")));
         } else if install {
             out.push(warn(
-                format!("SPIRA_DOLT_DATA is set but {dolt_data} does not exist — install.sh will create it in phase 3"),
+                format!("SPIRA_DOLT_DATA is set but {dolt_data} does not exist — spira-install will create it in phase 3"),
                 format!("Set SPIRA_DOLT_DATA in {conf} if this path is wrong."),
             ));
         } else {
@@ -451,13 +451,13 @@ pub fn check_store(w: &dyn World) -> Vec<Line> {
             out.push(ok("dolt-beads.service is active"));
         } else if install {
             out.push(warn(
-                "dolt-beads.service is not active — install.sh will install and start it in phase 4",
-                "phase 4 (systemd/install.sh) enables and starts dolt-beads.service.",
+                "dolt-beads.service is not active — spira-install will install and start it in phase 4",
+                "phase 4 (spira-install) enables and starts dolt-beads.service.",
             ));
         } else {
             out.push(fail(
                 "dolt-beads.service is not active",
-                "The database is unreachable without the server. Start it:\n        systemctl --user start dolt-beads.service\n        Or run install.sh to enable and start it.",
+                "The database is unreachable without the server. Start it:\n        systemctl --user start dolt-beads.service\n        Or run spira-install to enable and start it.",
             ));
         }
     } else if install {
@@ -477,7 +477,7 @@ pub fn check_store(w: &dyn World) -> Vec<Line> {
                         } else {
                             out.push(fail(
                                 format!("SPIRA_DOLT_DATA is empty but no server answers on {host}:{port}"),
-                                format!("Start the dolt server, or set SPIRA_DOLT_DATA in {conf} so\n        install.sh can manage it."),
+                                format!("Start the dolt server, or set SPIRA_DOLT_DATA in {conf} so\n        spira-install can manage it."),
                             ));
                         }
                     }
@@ -893,7 +893,7 @@ pub fn check_prod_checkout(w: &dyn World) -> Vec<Line> {
         }
         out.push(fail(
             format!("{unit}'s ExecStart resolves outside $SPIRA_RELEASES"),
-            format!("path: {path}\nCut over: build-tarball.sh, then activate.sh <tarball> (or deploy.sh <tag>) so SPIRA_PROD points under {releases}, then re-run install.sh to re-render units."),
+            format!("path: {path}\nCut over: build-tarball.sh, then activate.sh <tarball> (or deploy.sh <tag>) so SPIRA_PROD points under {releases}, then re-run units-install to re-render units."),
         ));
     }
     if out.is_empty() {
@@ -1077,7 +1077,7 @@ pub fn check_operator_channel(w: &dyn World) -> Vec<Line> {
             Some(p) => out.push(ok(format!("hunk — {}", p.display()))),
             None => out.push(make(
                 "hunk is not on PATH — the cockpit review pane is unavailable; rebuild.sh creates a hunk session with no program behind it".into(),
-                "Install: npm install -g --prefix ~/.local hunkdiff (bin lands at ~/.local/bin/hunk; ensure ~/.local/bin is in SPIRA_PATH in spira.conf)".into(),
+                format!("Install: npm install -g --prefix ~/.local hunkdiff (bin lands at ~/.local/bin/hunk; ensure ~/.local/bin is in SPIRA_PATH in {})", spira_config::FILE_NAME),
             )),
         }
     }

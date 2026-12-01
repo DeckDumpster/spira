@@ -163,7 +163,7 @@ pub fn ensure(e: &Ensure, branch: &mut String, prune: &dyn Fn()) -> Result<Vec<A
             e.rune, e.bead_id, e.bead_id
         )));
         acts.push(Act::Note(format!(
-            "Corrected by dwarf.sh: this bead's recorded branch: label named {branch}, which belongs to {held_id}, not {}. Reset to spira/{} and started fresh.",
+            "Corrected by dwarf: this bead's recorded branch: label named {branch}, which belongs to {held_id}, not {}. Reset to spira/{} and started fresh.",
             e.bead_id, e.bead_id
         )));
         *branch = format!("spira/{}", e.bead_id);
@@ -197,7 +197,7 @@ pub fn ensure(e: &Ensure, branch: &mut String, prune: &dyn Fn()) -> Result<Vec<A
         aside.display()
     )));
     acts.push(Act::Note(format!(
-        "Moved aside by dwarf.sh: a stale worktree at {held} held this bead's own branch {branch} under a previous path. Preserved at {} — nothing deleted — and a fresh worktree cut at {work}.",
+        "Moved aside by dwarf: a stale worktree at {held} held this bead's own branch {branch} under a previous path. Preserved at {} — nothing deleted — and a fresh worktree cut at {work}.",
         aside.display()
     )));
     let o = e.git.git(e.repo, &["worktree", "add", "-q", &work, branch]);

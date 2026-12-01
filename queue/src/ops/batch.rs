@@ -20,7 +20,7 @@ use crate::records::{self, one_line, write_atomic, Kv};
 pub fn lc_return(w: &World, id: &str, red: bool) -> Result<(), ()> {
     let fail = |why: String| {
         w.err(format!(
-            "queue.sh eject: spira-lc: {id}: {why} — not returned to REWORK on spira-lc"
+            "queue eject: spira-lc: {id}: {why} — not returned to REWORK on spira-lc"
         ));
         Err(())
     };
@@ -33,7 +33,7 @@ pub fn lc_return(w: &World, id: &str, red: bool) -> Result<(), ()> {
     if state == "REWORK" {
         return Ok(());
     }
-    let who = "queue.sh";
+    let who = "queue";
     if state == "CERTIFIED" || state == "SUBMITTED" {
         if let Err((rc, e)) =
             w.lc.bead_event(id, &state, &v.to_string(), who, "\"Deliver\"")
@@ -82,7 +82,7 @@ pub fn eject(
     let reason = match read_text(w, reason) {
         Ok(r) => r,
         Err(e) => {
-            w.err(format!("queue.sh eject: cannot read the reason: {e}"));
+            w.err(format!("queue eject: cannot read the reason: {e}"));
             return USAGE;
         }
     };
@@ -124,7 +124,7 @@ pub fn eject(
     let open = match super::forge_batch::read(w, &c) {
         Ok(o) => o,
         Err(e) => {
-            w.err(format!("queue.sh eject: cannot tell whether {} has an open batch: {e} — refused, nothing changed", c.r.name));
+            w.err(format!("queue eject: cannot tell whether {} has an open batch: {e} — refused, nothing changed", c.r.name));
             return FAIL;
         }
     };
@@ -145,7 +145,7 @@ pub fn eject(
 
     if hit.is_some() {
         let owner = kv.as_ref().and_then(|k| k.get("owner")).unwrap_or("");
-        if owner_refused(w, owner, &actor, "queue.sh eject") {
+        if owner_refused(w, owner, &actor, "queue eject") {
             return FAIL;
         }
     }
@@ -158,12 +158,12 @@ pub fn eject(
                     .find(|r| r.members().iter().any(|m| m.id == id))
                 {
                     let held = r.get_first("batch_id").unwrap_or("");
-                    w.err(format!("queue.sh eject: {id} is a member of open round {held} for {}; a round member is ejected with: queue.sh round eject {held} {id} {} --by <actor> --reason <text> (add --red --suites <csv> for a judged red) — nothing changed", c.r.name, c.r.name));
+                    w.err(format!("queue eject: {id} is a member of open round {held} for {}; a round member is ejected with: queue round eject {held} {id} {} --by <actor> --reason <text> (add --red --suites <csv> for a judged red) — nothing changed", c.r.name, c.r.name));
                     return FAIL;
                 }
             }
             Err(e) => {
-                w.err(format!("queue.sh eject: cannot tell whether a round holds {id}: {e} — refused, nothing changed"));
+                w.err(format!("queue eject: cannot tell whether a round holds {id}: {e} — refused, nothing changed"));
                 return FAIL;
             }
         }
@@ -173,7 +173,7 @@ pub fn eject(
             st.as_ref().map(|s| s.state.as_str()),
             Some("CERTIFIED" | "SUBMITTED")
         ) {
-            w.err(format!("queue.sh eject: {id} is not a member of the open batch for {} and is not CERTIFIED or SUBMITTED", c.r.name));
+            w.err(format!("queue eject: {id} is not a member of the open batch for {} and is not CERTIFIED or SUBMITTED", c.r.name));
             let ids: Vec<&str> = members.iter().map(|m| m.id.as_str()).collect();
             w.err(format!(
                 "batch members: {}",
@@ -203,7 +203,7 @@ pub fn eject(
         let reopened = w.lib.bead_reopen(id, cause.as_str(), suites);
         if !reopened {
             w.err(format!(
-                "queue.sh eject: bead_reopen did not complete for {id} (cause {}); deciding on the lifecycle row",
+                "queue eject: bead_reopen did not complete for {id} (cause {}); deciding on the lifecycle row",
                 cause.as_str()
             ));
         }
@@ -225,7 +225,7 @@ pub fn eject(
             return FAIL;
         }
         w.out(format!(
-            "queue.sh eject: ejected {id} (certified, not yet batched) for {} (withdrawn); lifecycle row reads REWORK",
+            "queue eject: ejected {id} (certified, not yet batched) for {} (withdrawn); lifecycle row reads REWORK",
             c.r.name
         ));
         return OK;
@@ -266,18 +266,18 @@ pub fn eject(
     }
     if cause == EjectCause::EjectRed {
         if let Err(e) = super::round::record_batch_red(&c, &hit.id, &hit.tip) {
-            w.err(format!("queue.sh eject: cannot bar {id}'s red tip: {e}"));
+            w.err(format!("queue eject: cannot bar {id}'s red tip: {e}"));
         }
     }
     w.lib.release_claim(id);
     if !batch_id.is_empty() {
         let r = bounded_text(&why);
-        match lc_eject_member(w, &batch_id, id, "queue.sh", &r) {
-            Ok(()) => w.out(format!("queue.sh eject: {id} ejected on spira-lc")),
+        match lc_eject_member(w, &batch_id, id, "queue", &r) {
+            Ok(()) => w.out(format!("queue eject: {id} ejected on spira-lc")),
             Err((rc, out)) => {
                 failed = true;
                 w.err(format!(
-                    "queue.sh eject: spira-lc eject-member refused for {id} (rc={rc}): {out}"
+                    "queue eject: spira-lc eject-member refused for {id} (rc={rc}): {out}"
                 ));
             }
         }
@@ -301,17 +301,17 @@ pub fn eject(
         let r = bounded_text(&format!(
             "{id} ejected; the batch PR is closed and not rebuilt"
         ));
-        match lc_abandon(w, &batch_id, "queue.sh", &r) {
+        match lc_abandon(w, &batch_id, "queue", &r) {
             Ok(()) => {
                 abandoned = true;
                 w.out(format!(
-                    "queue.sh eject: {batch_id} abandoned on spira-lc (survivors requeued)"
+                    "queue eject: {batch_id} abandoned on spira-lc (survivors requeued)"
                 ));
                 super::round::retire_menders(w, &c, &batch_id, &format!("{id} ejected"));
             }
             Err((rc, out)) => {
                 failed = true;
-                w.err(format!("queue.sh eject: spira-lc abandon-batch refused for {batch_id} (rc={rc}): {out}"));
+                w.err(format!("queue eject: spira-lc abandon-batch refused for {batch_id} (rc={rc}): {out}"));
             }
         }
     }
@@ -337,7 +337,7 @@ pub fn eject(
         if let Err(e) = o.remove(w, &c, "ejected") {
             failed = true;
             w.err(format!(
-                "queue.sh eject: the batch record ({}) could not be closed: {e}",
+                "queue eject: the batch record ({}) could not be closed: {e}",
                 o.place()
             ));
         }
@@ -361,15 +361,15 @@ pub fn eject(
     w.lib.notify(
         &c.s.mailbox,
         &c.r.name,
-        &format!("{id} ejected (queue.sh eject)"),
+        &format!("{id} ejected (queue eject)"),
         &body,
     );
     if failed {
-        w.err(format!("queue.sh eject: {id} left the {} batch record but spira-lc did not take every write — see above", c.r.name));
+        w.err(format!("queue eject: {id} left the {} batch record but spira-lc did not take every write — see above", c.r.name));
         return FAIL;
     }
     w.out(format!(
-        "queue.sh eject: ejected {id} from {} batch {batch_id}; {} member(s) remain",
+        "queue eject: ejected {id} from {} batch {batch_id}; {} member(s) remain",
         c.r.name,
         survivors.len()
     ));
@@ -424,7 +424,7 @@ pub fn abandon(w: &World, repo: Option<&str>, reason: &Text, dry_run: bool) -> i
     }
     let reason = read_text(w, reason).unwrap_or_default();
     if reason.is_empty() {
-        w.err("queue.sh abandon: --reason is required — pass --reason \"<why>\" so the abandon is auditable");
+        w.err("queue abandon: --reason is required — pass --reason \"<why>\" so the abandon is auditable");
         return USAGE;
     }
     let actor = actor(w);
@@ -452,10 +452,10 @@ fn report_requeued(w: &World, verb: &str, id: &str, colon: &str, applied: bool) 
     match w.lc.bead_row(id) {
         Some(r) => {
             w.out(if applied {
-                format!("queue.sh {verb}: {id}{colon} returned to {}", r.state)
+                format!("queue {verb}: {id}{colon} returned to {}", r.state)
             } else {
                 format!(
-                    "queue.sh {verb}: {id}{colon} reads {} (abandon-batch did not complete)",
+                    "queue {verb}: {id}{colon} reads {} (abandon-batch did not complete)",
                     r.state
                 )
             });
@@ -463,7 +463,7 @@ fn report_requeued(w: &World, verb: &str, id: &str, colon: &str, applied: bool) 
         }
         None => {
             w.out(format!(
-                "queue.sh {verb}: {id}: state unknown (spira-lc could not say)"
+                "queue {verb}: {id}: state unknown (spira-lc could not say)"
             ));
             format!("{id}:UNKNOWN")
         }
@@ -483,11 +483,11 @@ fn abandon_locked(
     let open = match super::forge_batch::read(w, c) {
         Ok(Some(o)) => o,
         Ok(None) => {
-            w.err(format!("queue.sh {label}: no open batch for {}", c.r.name));
+            w.err(format!("queue {label}: no open batch for {}", c.r.name));
             return FAIL;
         }
         Err(e) => {
-            w.err(format!("queue.sh {label}: cannot tell whether {} has an open batch: {e} — refused, nothing changed", c.r.name));
+            w.err(format!("queue {label}: cannot tell whether {} has an open batch: {e} — refused, nothing changed", c.r.name));
             return FAIL;
         }
     };
@@ -496,7 +496,7 @@ fn abandon_locked(
         w,
         kv.get("owner").unwrap_or(""),
         actor,
-        &format!("queue.sh {label}"),
+        &format!("queue {label}"),
     ) {
         return FAIL;
     }
@@ -511,7 +511,7 @@ fn abandon_locked(
             .map(str::trim)
             == Some("merged")
     {
-        w.err(format!("queue.sh {label}: refused — PR {pr} is already merged; its batch lands through verdict, not abandon"));
+        w.err(format!("queue {label}: refused — PR {pr} is already merged; its batch lands through verdict, not abandon"));
         return FAIL;
     }
     let members = kv.members();
@@ -573,16 +573,16 @@ fn abandon_locked(
     let mut abandoned = false;
     if !batch_id.is_empty() {
         let r = bounded_text(reason);
-        match lc_abandon(w, &batch_id, "queue.sh", &r) {
+        match lc_abandon(w, &batch_id, "queue", &r) {
             Ok(()) => {
                 abandoned = true;
                 w.out(format!(
-                    "queue.sh {label}: {batch_id} abandoned on spira-lc"
+                    "queue {label}: {batch_id} abandoned on spira-lc"
                 ));
                 super::round::retire_menders(w, c, &batch_id, &r);
             }
             Err((rc, out)) => w.err(format!(
-                "queue.sh {label}: spira-lc abandon-batch refused for {batch_id} (rc={rc}): {out}"
+                "queue {label}: spira-lc abandon-batch refused for {batch_id} (rc={rc}): {out}"
             )),
         }
     }
@@ -602,7 +602,7 @@ fn abandon_locked(
     for (m, left) in members.iter().zip(left) {
         match left {
             Some(st) => {
-                w.out(format!("queue.sh {label}: {}: left as {st}", m.id));
+                w.out(format!("queue {label}: {}: left as {st}", m.id));
                 audit.push(format!("{}:{st}", m.id));
             }
             None => audit.push(report_requeued(w, label, &m.id, ":", abandoned)),
@@ -620,7 +620,7 @@ fn abandon_locked(
     archived.push("actor", actor);
     if let Err(e) = open.archive(w, c, &archived, &archive, "abandoned") {
         w.err(format!(
-            "queue.sh {label}: failed to archive open record: {e}"
+            "queue {label}: failed to archive open record: {e}"
         ));
         return FAIL;
     }
@@ -640,11 +640,11 @@ fn abandon_locked(
     w.lib.notify(
         &c.s.mailbox,
         &c.r.name,
-        "batch abandoned (queue.sh abandon)",
+        "batch abandoned (queue abandon)",
         &format!("PR {pr} abandoned by {actor}. Reason: {reason_clean}\nMembers: {audit}"),
     );
     w.out(format!(
-        "queue.sh {label}: PR {pr} closed, batch abandoned for {}",
+        "queue {label}: PR {pr} closed, batch abandoned for {}",
         c.r.name
     ));
     OK
@@ -725,7 +725,7 @@ pub fn open_batch(w: &World, a: &OpenArgs) -> i32 {
         Some(t) => {
             let r = read_text(w, t).unwrap_or_default();
             if r.trim().is_empty() {
-                w.err("queue.sh open-batch: --replace requires --reason \"<why>\" so the abandon is auditable");
+                w.err("queue open-batch: --replace requires --reason \"<why>\" so the abandon is auditable");
                 return USAGE;
             }
             Some(r)
@@ -734,7 +734,7 @@ pub fn open_batch(w: &World, a: &OpenArgs) -> i32 {
     let members_arg = match read_text(w, members_arg) {
         Ok(m) => m,
         Err(e) => {
-            w.err(format!("queue.sh open-batch: cannot read the members: {e}"));
+            w.err(format!("queue open-batch: cannot read the members: {e}"));
             return USAGE;
         }
     };
@@ -752,7 +752,7 @@ pub fn open_batch(w: &World, a: &OpenArgs) -> i32 {
     let name = c.r.name.clone();
     if c.r.mode != LandMode::Queue {
         w.err(format!(
-            "queue.sh open-batch: repo is not in queue mode (mode={})",
+            "queue open-batch: repo is not in queue mode (mode={})",
             c.r.mode.as_str()
         ));
         return FAIL;
@@ -771,7 +771,7 @@ pub fn open_batch(w: &World, a: &OpenArgs) -> i32 {
     };
     let store = super::forge_batch::on_store(w);
     if a.lease_token.is_some() && !store {
-        w.err("queue.sh open-batch: --lease-token names a lease on the control store, and the batch machine is not on it — refused, nothing changed");
+        w.err("queue open-batch: --lease-token names a lease on the control store, and the batch machine is not on it — refused, nothing changed");
         return FAIL;
     }
     if let (true, Some(id)) = (store, a.name) {
@@ -782,7 +782,7 @@ pub fn open_batch(w: &World, a: &OpenArgs) -> i32 {
     let read_open = || match super::forge_batch::read(w, &c) {
         Ok(o) => Ok(o),
         Err(e) => {
-            w.err(format!("queue.sh open-batch: cannot tell whether {name} has an open batch: {e} — refused, nothing changed"));
+            w.err(format!("queue open-batch: cannot tell whether {name} has an open batch: {e} — refused, nothing changed"));
             Err(FAIL)
         }
     };
@@ -809,7 +809,7 @@ pub fn open_batch(w: &World, a: &OpenArgs) -> i32 {
         } else {
             owner
         };
-        w.err(format!("queue.sh open-batch: a batch is already open for {name} (owner={owner}) — abandon it first (queue.sh abandon) or pass --replace --reason"));
+        w.err(format!("queue open-batch: a batch is already open for {name} (owner={owner}) — abandon it first (queue abandon) or pass --replace --reason"));
         return FAIL;
     }
     if !(dry_run && replace_reason.is_some()) {
@@ -818,7 +818,7 @@ pub fn open_batch(w: &World, a: &OpenArgs) -> i32 {
             .queue_prs(&c.s.forge, &path)
             .and_then(|v| v.into_iter().next())
         {
-            w.err(format!("queue.sh open-batch: {name} already has open batch PR {pr} ({br}) on the forge — nothing cut; abandon it first (queue.sh abandon) or pass --replace --reason"));
+            w.err(format!("queue open-batch: {name} already has open batch PR {pr} ({br}) on the forge — nothing cut; abandon it first (queue abandon) or pass --replace --reason"));
             return FAIL;
         }
     }
@@ -829,18 +829,18 @@ pub fn open_batch(w: &World, a: &OpenArgs) -> i32 {
     {
         let now = w.clock.now();
         if until > now && !dry_run {
-            w.out(format!("queue.sh open-batch: no cut — {name} is waiting on capacity (a capacity failure closed its last batch); {}s of backoff remain", until - now));
+            w.out(format!("queue open-batch: no cut — {name} is waiting on capacity (a capacity failure closed its last batch); {}s of backoff remain", until - now));
             return FAIL;
         }
     }
     let Some(base) = c.r.landref.clone() else {
         w.err(format!(
-            "queue.sh open-batch: cannot resolve landing ref for {name}"
+            "queue open-batch: cannot resolve landing ref for {name}"
         ));
         return FAIL;
     };
     let Some(base_sha) = w.git.rev_parse(&path, &base) else {
-        w.err(format!("queue.sh open-batch: cannot resolve {base}"));
+        w.err(format!("queue open-batch: cannot resolve {base}"));
         return FAIL;
     };
     let branches = w.git.branches(&path, "refs/heads/spira/");
@@ -945,15 +945,15 @@ pub fn open_batch(w: &World, a: &OpenArgs) -> i32 {
         // The caller's head carries every member it names: one left out is a head that is not
         // the batch's, so nothing is cut.
         for s in &skips {
-            w.out(format!("queue.sh open-batch: skip — {s}"));
+            w.out(format!("queue open-batch: skip — {s}"));
         }
         if !skips.is_empty() || admitted.is_empty() {
-            w.err(format!("queue.sh open-batch: no cut — {given} is the head of every member named, and {} of them {} not admitted for {name}", skips.len().max(1), if skips.len() > 1 { "were" } else { "was" }));
+            w.err(format!("queue open-batch: no cut — {given} is the head of every member named, and {} of them {} not admitted for {name}", skips.len().max(1), if skips.len() > 1 { "were" } else { "was" }));
             return FAIL;
         }
         let Some(head) = w.git.rev_parse(&path, given) else {
             w.err(format!(
-                "queue.sh open-batch: cannot resolve the head {given} — nothing cut"
+                "queue open-batch: cannot resolve the head {given} — nothing cut"
             ));
             return FAIL;
         };
@@ -983,7 +983,7 @@ pub fn open_batch(w: &World, a: &OpenArgs) -> i32 {
         let _ = fs::create_dir_all(p);
     }
     if !w.git.worktree_add_detached(&path, &wt, &base_sha) {
-        w.err("queue.sh open-batch: cannot create assembly worktree");
+        w.err("queue open-batch: cannot create assembly worktree");
         return FAIL;
     }
     let mut members: Vec<Member> = Vec::new();
@@ -1012,11 +1012,11 @@ pub fn open_batch(w: &World, a: &OpenArgs) -> i32 {
         }
     }
     for s in &skips {
-        w.out(format!("queue.sh open-batch: skip — {s}"));
+        w.out(format!("queue open-batch: skip — {s}"));
     }
     if members.is_empty() {
         w.out(format!(
-            "queue.sh open-batch: no cut — nothing admissible for {name}"
+            "queue open-batch: no cut — nothing admissible for {name}"
         ));
         w.git.worktree_remove(&path, &wt);
         return FAIL;
@@ -1071,7 +1071,7 @@ fn publish(
     let provisional = provisional.join(" ");
 
     if a.dry_run {
-        w.out(format!("queue.sh open-batch: dry-run for {name}"));
+        w.out(format!("queue open-batch: dry-run for {name}"));
         w.out("members:");
         for m in members {
             w.out(format!("  {}", m.render()));
@@ -1094,7 +1094,7 @@ fn publish(
 
     if let Err(e) = w.forge.pr_preflight(&c.s.forge, path, &batch_br) {
         w.err(format!(
-            "queue.sh open-batch: forge refuses {batch_br}: {e} — nothing pushed"
+            "queue open-batch: forge refuses {batch_br}: {e} — nothing pushed"
         ));
         drop_wt();
         return FAIL;
@@ -1104,22 +1104,22 @@ fn publish(
 
     if a.skip_pregate {
         w.out(
-            "queue.sh open-batch: pre-flight gate skipped (--skip-pregate) — CI is the authority",
+            "queue open-batch: pre-flight gate skipped (--skip-pregate) — CI is the authority",
         );
     } else if skip_for_provisional {
-        w.out(format!("queue.sh open-batch: pre-flight gate not run — {provisional} {certifies} nothing at their tips; the batch PR's CI is their check"));
+        w.out(format!("queue open-batch: pre-flight gate not run — {provisional} {certifies} nothing at their tips; the batch PR's CI is their check"));
     } else {
         let (mut rc, out) = w
             .lib
             .pf_gate(&batch_br, name, &stamp, c.s.preflight_wall_secs);
         if rc == 124 {
-            w.out("queue.sh open-batch: pre-flight hit its wall — opening the PR, CI decides");
+            w.out("queue open-batch: pre-flight hit its wall — opening the PR, CI decides");
             rc = 0;
         }
         if rc != 0 {
-            w.err(format!("queue.sh open-batch: local pre-flight gate failed for {batch_br} — not opening a batch"));
+            w.err(format!("queue open-batch: local pre-flight gate failed for {batch_br} — not opening a batch"));
             w.err(out.trim_end_matches('\n'));
-            w.err("queue.sh open-batch: retry with --skip-pregate to let CI be the gate");
+            w.err("queue open-batch: retry with --skip-pregate to let CI be the gate");
             w.git.branch_delete(path, &batch_br);
             return FAIL;
         }
@@ -1147,7 +1147,7 @@ fn publish(
             Ok(b) => b,
             Err(e) => {
                 w.err(format!(
-                    "queue.sh open-batch: cannot read the PR body: {e} — nothing pushed"
+                    "queue open-batch: cannot read the PR body: {e} — nothing pushed"
                 ));
                 w.git.branch_delete(path, &batch_br);
                 return FAIL;
@@ -1155,7 +1155,7 @@ fn publish(
         },
     };
     if let Err(e) = write_deny_list_variable(w, c, path, head) {
-        w.err(format!("queue.sh open-batch: {e} — nothing pushed"));
+        w.err(format!("queue open-batch: {e} — nothing pushed"));
         w.git.branch_delete(path, &batch_br);
         return FAIL;
     }
@@ -1206,7 +1206,7 @@ fn publish(
     let _ = fs::remove_file(c.s.run.join(format!("queue-stuck-{name}")));
     landing_log(&c.s.run, &format!("QUEUE BATCH {opened} repo={name} members={} gate_seconds=0 verdict=green source=open-batch", members.len()));
     w.out(format!(
-        "queue.sh open-batch: PR {pr} opened — {} branches ({batch_br})",
+        "queue open-batch: PR {pr} opened — {} branches ({batch_br})",
         members.len()
     ));
     // For a caller that records them: never read off the line above.
@@ -1245,7 +1245,7 @@ pub(super) fn write_deny_list_variable(w: &World, c: &super::Ctx, path: &std::pa
     let at = w.clock.now();
     let list = w.scripts.deny_list(at).map_err(failed)?;
     w.forge.variable_set(&c.s.forge, path, name, &list).map_err(failed)?;
-    w.out(format!("queue.sh: wrote repository variable {name} for {} (deny-list --at {at})", c.r.name));
+    w.out(format!("queue: wrote repository variable {name} for {} (deny-list --at {at})", c.r.name));
     Ok(())
 }
 
@@ -1285,7 +1285,7 @@ impl PrRequest<'_> {
                 });
                 match on_branch {
                     Some(n) => {
-                        w.err(format!("queue.sh open-batch: forge pr-create reported failure for {} ({e}) but PR {n} is open on it — adopting it", self.branch));
+                        w.err(format!("queue open-batch: forge pr-create reported failure for {} ({e}) but PR {n} is open on it — adopting it", self.branch));
                         n
                     }
                     None => return Err(format!("forge pr-create failed for {}: {e}", self.branch)),
@@ -1301,7 +1301,7 @@ impl PrRequest<'_> {
     fn arm(&self, w: &World, c: &super::Ctx, pr: &str) -> bool {
         let armed = w.forge.pr_automerge(&c.s.forge, self.path, pr);
         if !armed {
-            w.err(format!("queue.sh open-batch: PR {pr} for {} is open but auto-merge could not be armed — the reconciler arms it on the next pass", c.r.name));
+            w.err(format!("queue open-batch: PR {pr} for {} is open but auto-merge could not be armed — the reconciler arms it on the next pass", c.r.name));
         }
         armed
     }
@@ -1312,13 +1312,13 @@ impl PrRequest<'_> {
 fn cut_failed(w: &World, p: &PrRequest, lc_id: &str, rc: i32, out: &str) {
     if rc == 2 {
         w.err(format!(
-            "queue.sh open-batch: cannot tell whether {lc_id} was cut (rc={rc}): {out} — no PR opened; branch {} is kept",
+            "queue open-batch: cannot tell whether {lc_id} was cut (rc={rc}): {out} — no PR opened; branch {} is kept",
             p.branch
         ));
         return;
     }
     w.err(format!(
-        "queue.sh open-batch: spira-lc cut refused for {lc_id} (rc={rc}): {out} — no PR opened"
+        "queue open-batch: spira-lc cut refused for {lc_id} (rc={rc}): {out} — no PR opened"
     ));
     w.git.branch_delete(p.path, p.branch);
 }
@@ -1344,17 +1344,17 @@ fn open_on_store(
         p.head,
         base_sha,
         csv,
-        "queue.sh",
+        "queue",
         Some(&rec),
     ) {
         cut_failed(w, p, lc_id, rc, &out);
         return Err(());
     }
     w.out(format!(
-        "queue.sh open-batch: {lc_id} recorded on the control store (forge.phase=opening)"
+        "queue open-batch: {lc_id} recorded on the control store (forge.phase=opening)"
     ));
     let left_opening = |why: &str| {
-        w.err(format!("queue.sh open-batch: {why} — batch {lc_id} stays forge.phase=opening; `queue batch sweep --repo {name}` adopts its PR or releases it once its lease TTL has passed"));
+        w.err(format!("queue open-batch: {why} — batch {lc_id} stays forge.phase=opening; `queue batch sweep --repo {name}` adopts its PR or releases it once its lease TTL has passed"));
     };
     let pr = match p.push_and_create(w, c) {
         Ok(pr) => pr,
@@ -1382,7 +1382,7 @@ fn open_on_store(
     let armed = p.arm(w, c, &pr);
     if armed {
         if let Err(e) = step(OPEN, ARMED) {
-            w.err(format!("queue.sh open-batch: PR {pr} is armed but {e}"));
+            w.err(format!("queue open-batch: PR {pr} is armed but {e}"));
         }
     }
     Ok((pr, armed))
@@ -1400,7 +1400,7 @@ fn open_with_file(
     rec: Kv,
 ) -> Result<(String, bool), ()> {
     let open = c.queue_file("open");
-    let version = match cut_settled(w, lc_id, &c.r.name, p.head, base_sha, csv, "queue.sh", None) {
+    let version = match cut_settled(w, lc_id, &c.r.name, p.head, base_sha, csv, "queue", None) {
         Ok(v) => v,
         Err((rc, out)) => {
             cut_failed(w, p, lc_id, rc, &out);
@@ -1408,13 +1408,13 @@ fn open_with_file(
         }
     };
     let undo = |why: &str| {
-        let _ = lc_abandon(w, lc_id, "queue.sh", why);
+        let _ = lc_abandon(w, lc_id, "queue", why);
         w.git.branch_delete(p.path, p.branch);
     };
     let pr = match p.push_and_create(w, c) {
         Ok(pr) => pr,
         Err(e) => {
-            w.err(format!("queue.sh open-batch: {e}"));
+            w.err(format!("queue open-batch: {e}"));
             undo("open-batch could not open the batch PR");
             return Err(());
         }
@@ -1423,7 +1423,7 @@ fn open_with_file(
     let mut rec = rec;
     rec.lines.insert(0, ("pr".into(), pr.clone()));
     if let Err(e) = write_atomic(&open, &rec.render()) {
-        w.err(format!("queue.sh open-batch: {e}"));
+        w.err(format!("queue open-batch: {e}"));
         undo("open-batch could not write the open record");
         return Err(());
     }
@@ -1434,12 +1434,12 @@ fn open_with_file(
         rec.push("version", &version);
     }
     if let Err(e) = write_atomic(&open, &rec.render()) {
-        w.err(format!("queue.sh open-batch: {e}"));
+        w.err(format!("queue open-batch: {e}"));
         undo("open-batch could not record the batch it cut");
         return Err(());
     }
     w.out(format!(
-        "queue.sh open-batch: {lc_id} cut on spira-lc (version={version})"
+        "queue open-batch: {lc_id} cut on spira-lc (version={version})"
     ));
     Ok((pr, armed))
 }
@@ -1460,7 +1460,7 @@ pub fn batch_show(w: &World, repo: Option<&str>) -> i32 {
         Ok(None) => OK,
         Err(e) => {
             w.err(format!(
-                "queue.sh batch show: cannot tell whether {} has an open batch: {e}",
+                "queue batch show: cannot tell whether {} has an open batch: {e}",
                 c.r.name
             ));
             FAIL
@@ -1486,7 +1486,7 @@ pub fn batch_show_ended(w: &World, repo: Option<&str>, n: usize) -> i32 {
         }
         Err(e) => {
             w.err(format!(
-                "queue.sh batch show: cannot read {}'s ended batches: {e}",
+                "queue batch show: cannot read {}'s ended batches: {e}",
                 c.r.name
             ));
             FAIL
@@ -1515,13 +1515,13 @@ pub fn batch_sweep(w: &World, repo: Option<&str>) -> i32 {
     };
     if c.r.mode != LandMode::Queue {
         w.err(format!(
-            "queue.sh {LABEL}: repo is not in queue mode (mode={}) — nothing swept",
+            "queue {LABEL}: repo is not in queue mode (mode={}) — nothing swept",
             c.r.mode.as_str()
         ));
         return FAIL;
     }
     if !super::forge_batch::on_store(w) {
-        w.err(format!("queue.sh {LABEL}: the sweep reads the batch records on the control store, and the batch machine is not on it (SPIRA_LC_LIFECYCLE_ON_STORE=0) — nothing swept"));
+        w.err(format!("queue {LABEL}: the sweep reads the batch records on the control store, and the batch machine is not on it (SPIRA_LC_LIFECYCLE_ON_STORE=0) — nothing swept"));
         return FAIL;
     }
     if require_lc(w, LABEL).is_err() {
@@ -1543,7 +1543,7 @@ pub(super) fn sweep_locked(w: &World, c: &super::Ctx, path: &std::path::Path) ->
     // closed as one no record names.
     let legacy = c.queue_file("open");
     if legacy.is_file() {
-        w.err(format!("queue.sh {LABEL}: {} still holds a batch recorded before the batch machine moved to the control store — nothing swept; it is settled through it (`queue verdict {name}`, or `queue abandon {name}`), which removes it", legacy.display()));
+        w.err(format!("queue {LABEL}: {} still holds a batch recorded before the batch machine moved to the control store — nothing swept; it is settled through it (`queue verdict {name}`, or `queue abandon {name}`), which removes it", legacy.display()));
         return FAIL;
     }
     let Ok(ttl) = lease_ttl(w, LABEL, " — nothing swept") else {
@@ -1553,14 +1553,14 @@ pub(super) fn sweep_locked(w: &World, c: &super::Ctx, path: &std::path::Path) ->
         Ok(l) => l,
         Err(e) => {
             w.err(format!(
-                "queue.sh {LABEL}: cannot tell which batches {name} has open: {e} — nothing swept"
+                "queue {LABEL}: cannot tell which batches {name} has open: {e} — nothing swept"
             ));
             return FAIL;
         }
     };
     let Some(prs) = w.forge.queue_prs(&c.s.forge, path) else {
         w.err(format!(
-            "queue.sh {LABEL}: the forge cannot list {name}'s spira/queue/* PRs — nothing swept"
+            "queue {LABEL}: the forge cannot list {name}'s spira/queue/* PRs — nothing swept"
         ));
         return FAIL;
     };
@@ -1576,7 +1576,7 @@ pub(super) fn sweep_locked(w: &World, c: &super::Ctx, path: &std::path::Path) ->
             rc = FAIL;
             continue;
         }
-        w.out(format!("queue.sh {LABEL}: closing PR {pr} ({branch}) — no batch record of {name} names it; it is never merged"));
+        w.out(format!("queue {LABEL}: closing PR {pr} ({branch}) — no batch record of {name} names it; it is never merged"));
         w.forge.pr_close(&c.s.forge, path, pr);
         w.lib.cancel_runs(&c.s.forge, path, branch);
         delete_branch(w, c, path, branch);
@@ -1590,13 +1590,13 @@ pub(super) fn lease_ttl(w: &World, label: &str, outcome: &str) -> Result<u64, ()
         Ok(Ok(t)) => Ok(t),
         Ok(Err(e)) => {
             w.err(format!(
-                "queue.sh {label}: {LEASE_TTL_KEY} does not parse as seconds ({e}){outcome}"
+                "queue {label}: {LEASE_TTL_KEY} does not parse as seconds ({e}){outcome}"
             ));
             Err(())
         }
         Err(e) => {
             w.err(format!(
-                "queue.sh {label}: {LEASE_TTL_KEY} does not resolve ({e}){outcome}"
+                "queue {label}: {LEASE_TTL_KEY} does not resolve ({e}){outcome}"
             ));
             Err(())
         }
@@ -1621,13 +1621,13 @@ pub(super) fn sweep_opening(
     for b in live.iter().filter(|b| b.kv.get(PHASE) == Some(OPENING)) {
         let age = now.saturating_sub(b.kv.get("opened").and_then(|o| o.parse().ok()).unwrap_or(0));
         if age < ttl {
-            w.out(format!("queue.sh {LABEL}: batch {} has been opening for {age}s, inside one lease TTL ({ttl}s) — left to its opener", b.id));
+            w.out(format!("queue {LABEL}: batch {} has been opening for {age}s, inside one lease TTL ({ttl}s) — left to its opener", b.id));
             continue;
         }
         match w.lc.round_lease(name, &b.id) {
             Err(e) => {
                 w.err(format!(
-                    "queue.sh {LABEL}: cannot tell whether batch {} is leased: {e} — left as it is",
+                    "queue {LABEL}: cannot tell whether batch {} is leased: {e} — left as it is",
                     b.id
                 ));
                 rc = FAIL;
@@ -1635,7 +1635,7 @@ pub(super) fn sweep_opening(
             }
             Ok(Some(l)) => {
                 let holder = l.holder.as_deref().unwrap_or("a holder no record names");
-                w.out(format!("queue.sh {LABEL}: batch {} is opening under {holder}'s live lease (token {}) — left to its holder", b.id, l.token));
+                w.out(format!("queue {LABEL}: batch {} is opening under {holder}'s live lease (token {}) — left to its holder", b.id, l.token));
                 continue;
             }
             Ok(None) => {}
@@ -1649,10 +1649,10 @@ pub(super) fn sweep_opening(
                 kv.remove(PHASE);
                 kv.push(PHASE, OPEN);
                 match w.lc.save_batch_if(name, &kv, PHASE, OPENING) {
-                    Ok(true) => w.out(format!("queue.sh {LABEL}: adopted batch {} — its PR {pr} ({branch}) exists, forge.phase=open", b.id)),
-                    Ok(false) => w.out(format!("queue.sh {LABEL}: batch {} left forge.phase=opening while the sweep read it — left as it is", b.id)),
+                    Ok(true) => w.out(format!("queue {LABEL}: adopted batch {} — its PR {pr} ({branch}) exists, forge.phase=open", b.id)),
+                    Ok(false) => w.out(format!("queue {LABEL}: batch {} left forge.phase=opening while the sweep read it — left as it is", b.id)),
                     Err(e) => {
-                        w.err(format!("queue.sh {LABEL}: batch {}'s adoption of PR {pr} could not be written: {e}", b.id));
+                        w.err(format!("queue {LABEL}: batch {}'s adoption of PR {pr} could not be written: {e}", b.id));
                         rc = FAIL;
                     }
                 }
@@ -1662,15 +1662,15 @@ pub(super) fn sweep_opening(
                     "batch open left {} opening for {age}s with no PR on {branch}",
                     b.id
                 ));
-                match lc_abandon(w, &b.id, "queue.sh", &why) {
+                match lc_abandon(w, &b.id, "queue", &why) {
                     Ok(()) => {
-                        w.out(format!("queue.sh {LABEL}: released batch {} — no PR exists on {branch}; its members go back to the pool", b.id));
+                        w.out(format!("queue {LABEL}: released batch {} — no PR exists on {branch}; its members go back to the pool", b.id));
                         if !branch.is_empty() && idents(w, LABEL, &[("branch", branch)]).is_ok() {
                             w.git.branch_delete_sanctioned(path, branch);
                         }
                     }
                     Err((code, out)) => {
-                        w.err(format!("queue.sh {LABEL}: the release of batch {} was refused (rc={code}): {out}", b.id));
+                        w.err(format!("queue {LABEL}: the release of batch {} was refused (rc={code}): {out}", b.id));
                         rc = FAIL;
                     }
                 }

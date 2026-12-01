@@ -13,6 +13,11 @@ name = "ctrl"
 path = "src/main.rs"
 test = false
 
+[[test]]
+name = "usage"
+path = "tests/usage.rs"
+required-features = ["integration"]
+
 [features]
 integration = ["spira-config/integration", "spira-otel/integration", "testkit/integration", "spira-test-id/integration"]
 [dependencies]

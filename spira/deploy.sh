@@ -288,7 +288,7 @@ if [ "$dry_run" = 1 ]; then
     else
         printf 'deploy: would world.sh drain\n'
     fi
-    printf 'deploy: would update spira.conf: SPIRA_PROD=%s/current/spira\n' "$SPIRA_RELEASES"
+    printf 'deploy: would update spira.toml: SPIRA_PROD=%s/current/spira\n' "$SPIRA_RELEASES"
     printf 'deploy: would release install-tarball %s.tar.gz\n' "$release_stem"
     # When a current release is active, verify the ExecStart target that install.sh would
     # render is executable. This catches a wrong SPIRA_PROD before any disruptive action.
@@ -500,7 +500,7 @@ _rollback() {
     printf 'deploy: ROLLBACK — %s\n' "$_why" >&2
     [ -z "${_conf_backup:-}" ] || [ ! -f "${_conf_backup:-}" ] || \
         mv "${_conf_backup}" "${_conf_path}" 2>/dev/null || \
-        log "deploy: rollback: could not restore spira.conf"
+        log "deploy: rollback: could not restore spira.toml"
     if [ -n "$prev_release" ] && [ -d "$SPIRA_RELEASES/$prev_release" ]; then
         local _tmp="$SPIRA_RELEASES/.current.rollback.$$"
         ln -s "$prev_release" "$_tmp" && mv -T "$_tmp" "$SPIRA_RELEASES/current" || {

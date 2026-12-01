@@ -16,7 +16,7 @@ fn agrees(w: &World, c: &Ctx) -> Result<(), i32> {
         Ok(r) => r,
         Err(e) => {
             w.err(format!(
-                "queue.sh: cannot read {}: {e} — refused",
+                "queue: cannot read {}: {e} — refused",
                 doc.display()
             ));
             return Err(FAIL);
@@ -35,7 +35,7 @@ fn agrees(w: &World, c: &Ctx) -> Result<(), i32> {
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|| "<legacy map>".into());
         w.err(format!(
-            "queue.sh: {map} and {} already disagree about {} ({map}: {map_land}|{}; {}: {cf_mode}|{cf_base}) — refused, reconcile by hand first",
+            "queue: {map} and {} already disagree about {} ({map}: {map_land}|{}; {}: {cf_mode}|{cf_base}) — refused, reconcile by hand first",
             doc.display(),
             c.r.name,
             c.r.map_base,
@@ -72,14 +72,14 @@ fn refuse_in_delivery(w: &World, label: &str, c: &Ctx, path: &std::path::Path) -
         Ok(v) if v.is_empty() => Ok(()),
         Ok(v) => {
             w.err(format!(
-                "queue.sh {label}: {} has work in delivery ({}) — refused, nothing changed; let it land or abandon it first",
+                "queue {label}: {} has work in delivery ({}) — refused, nothing changed; let it land or abandon it first",
                 c.r.name,
                 v.join(", ")
             ));
             Err(FAIL)
         }
         Err(e) => {
-            w.err(format!("queue.sh {label}: cannot tell whether {} has work in delivery ({e}) — refused, nothing changed", c.r.name));
+            w.err(format!("queue {label}: cannot tell whether {} has work in delivery ({e}) — refused, nothing changed", c.r.name));
             Err(FAIL)
         }
     }
@@ -102,7 +102,7 @@ fn write_row(w: &World, c: &Ctx, mode: LandMode, base: &str) -> Result<(), i32> 
         previous = w.config.repo_row(d, name).ok();
         if let Err(e) = w.config.set_repo_row(d, name, mode.config_word(), base) {
             w.err(format!(
-                "queue.sh: setting {name} to {}|{base} in {} failed ({e}) — nothing changed",
+                "queue: setting {name} to {}|{base} in {} failed ({e}) — nothing changed",
                 mode.config_word(),
                 d.display()
             ));
@@ -118,10 +118,10 @@ fn write_row(w: &World, c: &Ctx, mode: LandMode, base: &str) -> Result<(), i32> 
     {
         Ok(()) => Ok(()),
         Err(e) => {
-            w.err(format!("queue.sh: {e} — refused"));
+            w.err(format!("queue: {e} — refused"));
             if let (Some(d), Some((m, b))) = (&doc, &previous) {
                 if w.config.set_repo_row(d, name, m, b).is_err() {
-                    w.err(format!("queue.sh: could not restore {name}'s row in {} to {m}|{b} — the two disagree, fix by hand", d.display()));
+                    w.err(format!("queue: could not restore {name}'s row in {} to {m}|{b} — the two disagree, fix by hand", d.display()));
                 }
             }
             Err(FAIL)
@@ -149,7 +149,7 @@ pub fn to_forge(w: &World, repo: Option<&str>) -> i32 {
     };
     let name = c.r.name.clone();
     if c.r.mode != LandMode::QueueLocal {
-        w.err(format!("queue.sh to-forge: {name} is not in queue.local mode (mode={}) — nothing to transition", c.r.mode.as_str()));
+        w.err(format!("queue to-forge: {name} is not in queue.local mode (mode={}) — nothing to transition", c.r.mode.as_str()));
         return FAIL;
     }
     if agrees(w, &c).is_err() {
@@ -157,12 +157,12 @@ pub fn to_forge(w: &World, repo: Option<&str>) -> i32 {
     }
     let Some(base) = c.r.landref.clone() else {
         w.err(format!(
-            "queue.sh to-forge: cannot resolve landing ref for {name}"
+            "queue to-forge: cannot resolve landing ref for {name}"
         ));
         return FAIL;
     };
     if c.r.ref_remote(&base).is_some() {
-        w.err(format!("queue.sh to-forge: {name} resolves to a remote-tracking ref ({base}) — not a queue.local base"));
+        w.err(format!("queue to-forge: {name} resolves to a remote-tracking ref ({base}) — not a queue.local base"));
         return FAIL;
     }
     if idents(w, "to-forge", &[("base", &base)]).is_err() {
@@ -170,18 +170,18 @@ pub fn to_forge(w: &World, repo: Option<&str>) -> i32 {
     }
     if !w.git.ref_exists(&path, &format!("refs/heads/{base}")) {
         w.err(format!(
-            "queue.sh to-forge: {base} does not exist as a local branch in {}",
+            "queue to-forge: {base} does not exist as a local branch in {}",
             path.display()
         ));
         return FAIL;
     }
     if w.git.current_branch(&path).as_deref() == Some(base.as_str()) {
-        w.err(format!("queue.sh to-forge: the checkout at {} is on {base} — check out a different branch before repointing it", path.display()));
+        w.err(format!("queue to-forge: the checkout at {} is on {base} — check out a different branch before repointing it", path.display()));
         return FAIL;
     }
     let Some((remote, fbranch)) = c.r.publish.clone() else {
         w.err(format!(
-            "queue.sh to-forge: cannot resolve a forge target for {name}"
+            "queue to-forge: cannot resolve a forge target for {name}"
         ));
         return FAIL;
     };
@@ -196,7 +196,7 @@ pub fn to_forge(w: &World, repo: Option<&str>) -> i32 {
         return FAIL;
     };
     if c.r.mode != LandMode::QueueLocal {
-        w.err(format!("queue.sh to-forge: {name} is not in queue.local mode (mode={}) — nothing to transition", c.r.mode.as_str()));
+        w.err(format!("queue to-forge: {name} is not in queue.local mode (mode={}) — nothing to transition", c.r.mode.as_str()));
         return FAIL;
     }
     if refuse_in_delivery(w, "to-forge", &c, &path).is_err() {
@@ -204,12 +204,12 @@ pub fn to_forge(w: &World, repo: Option<&str>) -> i32 {
     }
 
     w.out(format!(
-        "queue.sh to-forge: running the final publish for {name}"
+        "queue to-forge: running the final publish for {name}"
     ));
     let merged = Merged(w.io);
     let w2 = World { io: &merged, ..*w };
     if super::publish::publish_with(&w2, Some(&name), true) != 0 {
-        w.err("queue.sh to-forge: the final publish failed — refused, nothing changed");
+        w.err("queue to-forge: the final publish failed — refused, nothing changed");
         return FAIL;
     }
 
@@ -222,12 +222,12 @@ pub fn to_forge(w: &World, repo: Option<&str>) -> i32 {
             .unwrap_or_default();
         let deadline = w.clock.now() + c.s.transition_maxsec;
         w.out(format!(
-            "queue.sh to-forge: waiting for publish PR {pr} to settle green"
+            "queue to-forge: waiting for publish PR {pr} to settle green"
         ));
         loop {
             if super::verdict::settle_publish(w, &c, &path) == super::verdict::RED {
                 w.err(format!(
-                    "queue.sh to-forge: the final publish (PR {pr}) is red — refused, nothing changed; it is left open for the normal fix-forward recovery"
+                    "queue to-forge: the final publish (PR {pr}) is red — refused, nothing changed; it is left open for the normal fix-forward recovery"
                 ));
                 return FAIL;
             }
@@ -235,7 +235,7 @@ pub fn to_forge(w: &World, repo: Option<&str>) -> i32 {
                 break;
             }
             if w.clock.now() >= deadline {
-                w.err(format!("queue.sh to-forge: timed out waiting for publish PR {pr} to settle — refused, nothing changed"));
+                w.err(format!("queue to-forge: timed out waiting for publish PR {pr} to settle — refused, nothing changed"));
                 return FAIL;
             }
             w.clock.sleep(c.s.transition_pollsec);
@@ -244,7 +244,7 @@ pub fn to_forge(w: &World, repo: Option<&str>) -> i32 {
 
     if !w.git.fetch(&path, &remote, &fbranch) {
         w.err(format!(
-            "queue.sh to-forge: could not fetch {remote}/{fbranch} to verify"
+            "queue to-forge: could not fetch {remote}/{fbranch} to verify"
         ));
         return FAIL;
     }
@@ -254,26 +254,26 @@ pub fn to_forge(w: &World, repo: Option<&str>) -> i32 {
     let local_sha = w.git.rev_parse(&path, &base);
     let (Some(fs_), Some(ls_)) = (forge_sha.clone(), local_sha.clone()) else {
         w.err(format!(
-            "queue.sh to-forge: {remote}/{fbranch} ({}) and {base} ({}) differ — refused, nothing changed",
+            "queue to-forge: {remote}/{fbranch} ({}) and {base} ({}) differ — refused, nothing changed",
             forge_sha.unwrap_or_else(|| "<none>".into()),
             local_sha.unwrap_or_else(|| "<none>".into())
         ));
         return FAIL;
     };
     if fs_ != ls_ {
-        w.err(format!("queue.sh to-forge: {remote}/{fbranch} ({fs_}) and {base} ({ls_}) differ — refused, nothing changed"));
+        w.err(format!("queue to-forge: {remote}/{fbranch} ({fs_}) and {base} ({ls_}) differ — refused, nothing changed"));
         return FAIL;
     }
 
     let new_base = format!("{remote}/{fbranch}");
     if write_row(w, &c, LandMode::Queue, &new_base).is_err() {
-        w.err(format!("queue.sh to-forge: writing the new row failed for {name} — reconcile the config and the legacy map by hand"));
+        w.err(format!("queue to-forge: writing the new row failed for {name} — reconcile the config and the legacy map by hand"));
         return FAIL;
     }
     let (m, r) = w.lib.readback(&name);
     if m != "queue" || r != new_base {
         w.err(format!(
-            "queue.sh to-forge: post-write verification failed for {name} (mode={m} ref={r}, expected queue at {new_base}) — fix by hand"
+            "queue to-forge: post-write verification failed for {name} (mode={m} ref={r}, expected queue at {new_base}) — fix by hand"
         ));
         return FAIL;
     }
@@ -286,7 +286,7 @@ pub fn to_forge(w: &World, repo: Option<&str>) -> i32 {
         "flipped to queue.forge",
         &format!("{name} moved from queue.local to queue.forge; base is now {new_base}. {base} archived at {archive}."),
     );
-    w.out(format!("queue.sh to-forge: {name} is now queue.forge (base={new_base}); {base} archived at {archive}"));
+    w.out(format!("queue to-forge: {name} is now queue.forge (base={new_base}); {base} archived at {archive}"));
     OK
 }
 
@@ -299,7 +299,7 @@ pub fn to_local(w: &World, repo: Option<&str>) -> i32 {
     };
     let name = c.r.name.clone();
     if c.r.mode != LandMode::Queue {
-        w.err(format!("queue.sh to-local: {name} is not in queue.forge mode (mode={}) — nothing to transition", c.r.mode.as_str()));
+        w.err(format!("queue to-local: {name} is not in queue.forge mode (mode={}) — nothing to transition", c.r.mode.as_str()));
         return FAIL;
     }
     if agrees(w, &c).is_err() {
@@ -307,12 +307,12 @@ pub fn to_local(w: &World, repo: Option<&str>) -> i32 {
     }
     let Some(base) = c.r.landref.clone() else {
         w.err(format!(
-            "queue.sh to-local: cannot resolve landing ref for {name}"
+            "queue to-local: cannot resolve landing ref for {name}"
         ));
         return FAIL;
     };
     let Some(remote) = c.r.ref_remote(&base) else {
-        w.err(format!("queue.sh to-local: {base} does not resolve to a remote-tracking ref — not a queue.forge base"));
+        w.err(format!("queue to-local: {base} does not resolve to a remote-tracking ref — not a queue.forge base"));
         return FAIL;
     };
     let fbranch = ref_branch(&base).to_string();
@@ -321,11 +321,11 @@ pub fn to_local(w: &World, repo: Option<&str>) -> i32 {
         return FAIL;
     }
     if w.git.current_branch(&path).as_deref() == Some(new_base.as_str()) {
-        w.err(format!("queue.sh to-local: the checkout at {} is already on {new_base} — check out a different branch first", path.display()));
+        w.err(format!("queue to-local: the checkout at {} is already on {new_base} — check out a different branch first", path.display()));
         return FAIL;
     }
     if w.git.ref_exists(&path, &format!("refs/heads/{new_base}")) {
-        w.err(format!("queue.sh to-local: {new_base} already exists as a local branch — refused, nothing changed"));
+        w.err(format!("queue to-local: {new_base} already exists as a local branch — refused, nothing changed"));
         return FAIL;
     }
     let _g = match take_lock(w, "to-local", &c, "") {
@@ -337,7 +337,7 @@ pub fn to_local(w: &World, repo: Option<&str>) -> i32 {
         return FAIL;
     };
     if c.r.mode != LandMode::Queue {
-        w.err(format!("queue.sh to-local: {name} is not in queue.forge mode (mode={}) — nothing to transition", c.r.mode.as_str()));
+        w.err(format!("queue to-local: {name} is not in queue.forge mode (mode={}) — nothing to transition", c.r.mode.as_str()));
         return FAIL;
     }
     if refuse_in_delivery(w, "to-local", &c, &path).is_err() {
@@ -345,7 +345,7 @@ pub fn to_local(w: &World, repo: Option<&str>) -> i32 {
     }
     if !w.git.fetch(&path, &remote, &fbranch) {
         w.err(format!(
-            "queue.sh to-local: could not fetch {remote}/{fbranch}"
+            "queue to-local: could not fetch {remote}/{fbranch}"
         ));
         return FAIL;
     }
@@ -354,7 +354,7 @@ pub fn to_local(w: &World, repo: Option<&str>) -> i32 {
         .rev_parse(&path, &format!("refs/remotes/{remote}/{fbranch}"))
     else {
         w.err(format!(
-            "queue.sh to-local: cannot resolve {remote}/{fbranch}"
+            "queue to-local: cannot resolve {remote}/{fbranch}"
         ));
         return FAIL;
     };
@@ -362,26 +362,26 @@ pub fn to_local(w: &World, repo: Option<&str>) -> i32 {
     if let Some(start) = w.git.rev_parse(&path, &archive) {
         if !w.git.is_ancestor(&path, &start, &forge_sha) {
             w.err(format!(
-                "queue.sh to-local: the archived {new_base} ({start}) is not an ancestor of {remote}/{fbranch} ({forge_sha}) — refs differ, refused"
+                "queue to-local: the archived {new_base} ({start}) is not an ancestor of {remote}/{fbranch} ({forge_sha}) — refs differ, refused"
             ));
             return FAIL;
         }
     }
     if !w.git.branch_set(&path, &new_base, &forge_sha, false) {
         w.err(format!(
-            "queue.sh to-local: could not create {new_base} at {forge_sha}"
+            "queue to-local: could not create {new_base} at {forge_sha}"
         ));
         return FAIL;
     }
     if write_row(w, &c, LandMode::QueueLocal, &new_base).is_err() {
         let _ = w.git.branch_delete(&path, &new_base);
-        w.err(format!("queue.sh to-local: writing the new row failed for {name} — reconcile the config and the legacy map by hand"));
+        w.err(format!("queue to-local: writing the new row failed for {name} — reconcile the config and the legacy map by hand"));
         return FAIL;
     }
     let (m, r) = w.lib.readback(&name);
     if m != "queue.local" || r != new_base {
         w.err(format!(
-            "queue.sh to-local: post-write verification failed for {name} (mode={m} ref={r}, expected queue.local at {new_base}) — fix by hand"
+            "queue to-local: post-write verification failed for {name} (mode={m} ref={r}, expected queue.local at {new_base}) — fix by hand"
         ));
         return FAIL;
     }
@@ -391,7 +391,7 @@ pub fn to_local(w: &World, repo: Option<&str>) -> i32 {
         "flipped to queue.local",
         &format!("{name} moved from queue.forge to queue.local; base is now {new_base}, synced to {remote}/{fbranch} at {forge_sha}."),
     );
-    w.out(format!("queue.sh to-local: {name} is now queue.local (base={new_base}, synced to {remote}/{fbranch})"));
+    w.out(format!("queue to-local: {name} is now queue.local (base={new_base}, synced to {remote}/{fbranch})"));
     OK
 }
 
@@ -410,14 +410,14 @@ pub fn mode_switch(w: &World, repo: &str, mode: &str) -> i32 {
         "queue.forge" | "queue" => LandMode::Queue,
         _ => {
             w.err(format!(
-                "queue.sh mode-switch: mode must be queue.forge or queue.local, not {mode}"
+                "queue mode-switch: mode must be queue.forge or queue.local, not {mode}"
             ));
             return FAIL;
         }
     };
     if c.r.mode == target {
         w.err(format!(
-            "queue.sh mode-switch: {} is already {mode} — nothing to switch",
+            "queue mode-switch: {} is already {mode} — nothing to switch",
             c.r.name
         ));
         return FAIL;
@@ -431,7 +431,7 @@ pub fn mode_switch(w: &World, repo: &str, mode: &str) -> i32 {
         super::verdict::settle_forge_leftovers(w, &c, &path)
     };
     if settled != OK {
-        w.err(format!("queue.sh mode-switch: settling {}'s forge batch failed (rc={settled}) — refused, nothing changed", c.r.name));
+        w.err(format!("queue mode-switch: settling {}'s forge batch failed (rc={settled}) — refused, nothing changed", c.r.name));
         return FAIL;
     }
     let rc = if target == LandMode::QueueLocal {

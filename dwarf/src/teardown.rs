@@ -308,12 +308,12 @@ impl Run<'_> {
         let digest = crate::fast_tier::digest(&red.text);
         let kept = self.keep_fast_tier_output(red);
         if red.harness {
-            self.bead_reopen("fast-tier-harness", &format!("Reopened by dwarf.sh: the in-session fast tier could not run on {br} (a tool failed, not the work) and the handoff was refused. No attempt charged.\n\n{digest}\n\n{kept}"));
+            self.bead_reopen("fast-tier-harness", &format!("Reopened by dwarf: the in-session fast tier could not run on {br} (a tool failed, not the work) and the handoff was refused. No attempt charged.\n\n{digest}\n\n{kept}"));
             self.log(&format!("{}: {} REOPENED — fast tier harness failure, no attempt charged", self.f(), self.s.bead));
             return;
         }
         self.record_fact(fact_kind::FAST_TIER_RED, &crate::fast_tier::with_tip(&digest, &self.head_tip()));
-        self.bead_reopen("fast-tier-red", &format!("Reopened by dwarf.sh: {br} failed the in-session fast tier (lint, build fence, rebase check) and was not handed to certification.\n\n{digest}\n\n{kept}"));
+        self.bead_reopen("fast-tier-red", &format!("Reopened by dwarf: {br} failed the in-session fast tier (lint, build fence, rebase check) and was not handed to certification.\n\n{digest}\n\n{kept}"));
         self.log(&format!("{}: {} REOPENED — fast tier red, handoff refused", self.f(), self.s.bead));
         self.ledger.write(self.now(), &format!("reopened {} {} fast-tier-red", self.f(), self.s.bead));
     }
@@ -345,7 +345,7 @@ impl Run<'_> {
         let digest = crate::fast_tier::digest(&red.text);
         self.bead_reopen(
             crate::fast_tier::BLOCKER_CONFLICT_CAUSE,
-            &format!("Reopened by dwarf.sh: {} conflicts with files changed by its blocker {prereq}, which has not landed. The bead waits for {prereq} to land (one rebase then); no attempt charged.\n\n{digest}", self.s.branch),
+            &format!("Reopened by dwarf: {} conflicts with files changed by its blocker {prereq}, which has not landed. The bead waits for {prereq} to land (one rebase then); no attempt charged.\n\n{digest}", self.s.branch),
         );
         self.log(&format!("{}: {} waits for blocker {prereq} — rebase conflict on its files, no attempt charged", self.f(), self.s.bead));
     }
@@ -501,7 +501,7 @@ impl Run<'_> {
                 }
                 self.release();
                 self.bump_requeue(&cause);
-                self.note("Returned unchanged by dwarf.sh: the account's capacity window was spent mid-session, so this bead was never judged. No attempt was charged and nothing about the work is implied. Calling is paused until the window reopens.");
+                self.note("Returned unchanged by dwarf: the account's capacity window was spent mid-session, so this bead was never judged. No attempt was charged and nothing about the work is implied. Calling is paused until the window reopens.");
                 self.log(&format!("{f}: {id} returned unchanged — the account ran out of capacity, no attempt charged"));
                 return self.finish(rc, &status);
             }
@@ -545,7 +545,7 @@ impl Run<'_> {
             NoteKey::GateUnfinished => {
                 self.release();
                 self.bump_requeue(&cause);
-                self.note(&format!("Released by dwarf.sh: the session ended while its landing gate was still running, so it never held a verdict about its own work. No attempt was charged and nothing about the work is implied — {gw}. Run the gate through gate-run.sh, which waits in bounded slices, and do not end the session while it is unfinished."));
+                self.note(&format!("Released by dwarf: the session ended while its landing gate was still running, so it never held a verdict about its own work. No attempt was charged and nothing about the work is implied — {gw}. Run the gate through gate-run.sh, which waits in bounded slices, and do not end the session while it is unfinished."));
                 self.log(&format!("{f}: {id} released with its gate still running — no attempt charged ({gw})"));
                 return self.finish(rc, &status);
             }
@@ -553,7 +553,7 @@ impl Run<'_> {
                 self.release();
                 self.bump_requeue(&cause);
                 let ask = self.conf.ask_label();
-                self.note(&format!("Released by dwarf.sh: blocked on an open decision bead ({ask} label) — waiting for operator input. No attempt charged; the bead becomes ready when the decision is resolved."));
+                self.note(&format!("Released by dwarf: blocked on an open decision bead ({ask} label) — waiting for operator input. No attempt charged; the bead becomes ready when the decision is resolved."));
                 self.log(&format!("{f}: {id} has open decision blocker — released, no attempt charged"));
                 return self.finish(rc, &status);
             }
@@ -575,7 +575,7 @@ impl Run<'_> {
             }
             NoteKey::OperatorWait => {
                 self.bump_requeue(&cause);
-                self.note("Released by dwarf.sh: the session asked a question (work ask or work blocked) and exited awaiting the answer; the bead's lifecycle row carries the ask hold. No attempt charged; the bead becomes claimable when the reply lifts the hold.");
+                self.note("Released by dwarf: the session asked a question (work ask or work blocked) and exited awaiting the answer; the bead's lifecycle row carries the ask hold. No attempt charged; the bead becomes claimable when the reply lifts the hold.");
                 self.log(&format!("{f}: {id} operator-wait — asked a question (ask hold on the row), released, no attempt charged"));
                 self.release();
                 return self.finish(rc, &status);

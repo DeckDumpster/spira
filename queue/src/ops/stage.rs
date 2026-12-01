@@ -115,13 +115,13 @@ pub fn stage(
     let text = match read_text(w, members_arg) {
         Ok(t) => t,
         Err(e) => {
-            w.err(format!("queue.sh {label}: cannot read the members: {e}"));
+            w.err(format!("queue {label}: cannot read the members: {e}"));
             return USAGE;
         }
     };
     let wanted = parse_members(&text);
     if wanted.is_empty() {
-        w.err(format!("queue.sh {label}: --members names no bead"));
+        w.err(format!("queue {label}: --members names no bead"));
         return USAGE;
     }
     let Ok((c, path)) = local_ctx(w, label, repo) else {
@@ -135,7 +135,7 @@ pub fn stage(
     }
     if let Some(wt) = worktree {
         if let Err(e) = crate::ident::check_path("worktree", &wt.display().to_string()) {
-            w.err(format!("queue.sh {label}: {e} — refused"));
+            w.err(format!("queue {label}: {e} — refused"));
             return FAIL;
         }
     }
@@ -158,13 +158,13 @@ pub fn stage(
         crate::lock::Acquire::Held(g) => g,
         crate::lock::Acquire::Busy => {
             w.err(format!(
-                "queue.sh {label}: another stage for {repo_name} is running its fences — retry"
+                "queue {label}: another stage for {repo_name} is running its fences — retry"
             ));
             return super::LOCK_BUSY;
         }
         crate::lock::Acquire::Unopenable => {
             w.err(format!(
-                "queue.sh {label}: cannot open the stage lock for {repo_name}"
+                "queue {label}: cannot open the stage lock for {repo_name}"
             ));
             return FAIL;
         }
@@ -172,19 +172,19 @@ pub fn stage(
     let open = match live_records(w, &c) {
         Ok(open) => open,
         Err(e) => {
-            w.err(format!("queue.sh {label}: cannot tell which rounds are open for {repo_name}: {e} — refused"));
+            w.err(format!("queue {label}: cannot tell which rounds are open for {repo_name}: {e} — refused"));
             return FAIL;
         }
     };
     let Some(running) = open.into_iter().next() else {
-        w.err(format!("queue.sh {label}: no round is open for {repo_name} — there is nothing to stage behind; use round open"));
+        w.err(format!("queue {label}: no round is open for {repo_name} — there is nothing to stage behind; use round open"));
         return FAIL;
     };
     let parent = running.get("batch_id").unwrap_or("").to_string();
     let parent_head = running.get("head").unwrap_or("").to_string();
     let ahead = running.members();
     if let Some(kv) = staged_record(&c) {
-        w.err(format!("queue.sh {label}: a staged round is already waiting for {repo_name} ({}) — promote or discard it first", kv.get("batch_id").unwrap_or("?")));
+        w.err(format!("queue {label}: a staged round is already waiting for {repo_name} ({}) — promote or discard it first", kv.get("batch_id").unwrap_or("?")));
         return FAIL;
     }
 
@@ -200,7 +200,7 @@ pub fn stage(
     }
     let Some(landed_sha) = c.r.landref.as_deref().and_then(|base| w.git.rev_parse(&path, base)) else {
         w.err(format!(
-            "queue.sh {label}: cannot resolve the landing ref for {repo_name}"
+            "queue {label}: cannot resolve the landing ref for {repo_name}"
         ));
         return FAIL;
     };
@@ -222,7 +222,7 @@ pub fn stage(
     }
     if !w.git.worktree_add_detached(&path, &wt, &parent_head) {
         w.err(format!(
-            "queue.sh {label}: cannot create the staged worktree {}",
+            "queue {label}: cannot create the staged worktree {}",
             wt.display()
         ));
         return FAIL;
@@ -259,11 +259,11 @@ pub fn stage(
         }
     }
     for s in &skips {
-        w.out(format!("queue.sh {label}: skip — {s}"));
+        w.out(format!("queue {label}: skip — {s}"));
     }
     if merged.is_empty() {
         w.err(format!(
-            "queue.sh {label}: nothing stageable for {repo_name}"
+            "queue {label}: nothing stageable for {repo_name}"
         ));
         w.git.worktree_remove(&path, &wt);
         return FAIL;
@@ -273,7 +273,7 @@ pub fn stage(
     let branch = branch_of(&batch);
     if !w.git.branch_set(&path, &branch, &head, true) {
         w.err(format!(
-            "queue.sh {label}: cannot name the staged head {head} as {branch} for the fences"
+            "queue {label}: cannot name the staged head {head} as {branch} for the fences"
         ));
         w.git.worktree_remove(&path, &wt);
         return FAIL;
@@ -304,7 +304,7 @@ pub fn stage(
         Err(_) => true,
     };
     if moved {
-        w.err(format!("queue.sh {label}: the round {parent} ended or another stage took its place while the fences ran — not staged; retry"));
+        w.err(format!("queue {label}: the round {parent} ended or another stage took its place while the fences ran — not staged; retry"));
         w.git.worktree_remove(&path, &wt);
         w.git.branch_delete_sanctioned(&path, &branch);
         return FAIL;
@@ -317,7 +317,7 @@ pub fn stage(
             "the fences are red on"
         };
         w.err(format!(
-            "queue.sh {label}: {what} the staged head {head} — not staged{}\n{}",
+            "queue {label}: {what} the staged head {head} — not staged{}\n{}",
             if infra { "; retry" } else { "" },
             tail(&out, 20)
         ));
@@ -336,7 +336,7 @@ pub fn stage(
         LC_ACTOR,
     ) {
         w.err(format!(
-            "queue.sh {label}: spira-lc stage refused for {batch} (rc={rc}): {out}"
+            "queue {label}: spira-lc stage refused for {batch} (rc={rc}): {out}"
         ));
         w.git.worktree_remove(&path, &wt);
         w.git.branch_delete_sanctioned(&path, &branch);
@@ -357,7 +357,7 @@ pub fn stage(
     set_staged_phase(w, &mut kv, "staged");
     if let Err(e) = write_atomic(&c.queue_file(STAGED), &kv.render()) {
         w.err(format!(
-            "queue.sh {label}: cannot write the staged record: {e}"
+            "queue {label}: cannot write the staged record: {e}"
         ));
         return FAIL;
     }
@@ -401,7 +401,7 @@ pub fn stage_test(w: &World, by: &str, repo: Option<&str>) -> i32 {
         };
         let Some(mut kv) = staged_record(&c) else {
             w.err(format!(
-                "queue.sh {label}: no staged round for {}",
+                "queue {label}: no staged round for {}",
                 c.r.name
             ));
             return FAIL;
@@ -410,24 +410,24 @@ pub fn stage_test(w: &World, by: &str, repo: Option<&str>) -> i32 {
         match record_of(w, &c, &parent) {
             Err(e) => {
                 w.err(format!(
-                    "queue.sh {label}: cannot tell whether {parent} is still open: {e} — refused"
+                    "queue {label}: cannot tell whether {parent} is still open: {e} — refused"
                 ));
                 return FAIL;
             }
             Ok(Some(_)) if phase_of(w, &parent) == "green" => {}
             Ok(Some(_)) => {
-                w.err(format!("queue.sh {label}: {parent} is {}, not green — the staged round is tested once it is", phase_of(w, &parent)));
+                w.err(format!("queue {label}: {parent} is {}, not green — the staged round is tested once it is", phase_of(w, &parent)));
                 return FAIL;
             }
             Ok(None) => {
-                w.err(format!("queue.sh {label}: {parent} is no longer the open round — promote or discard the staged round"));
+                w.err(format!("queue {label}: {parent} is no longer the open round — promote or discard the staged round"));
                 return FAIL;
             }
         }
         let head = kv.get("head").unwrap_or("").to_string();
         let wt = PathBuf::from(kv.get("worktree").unwrap_or(""));
         if w.git.rev_parse(&wt, "HEAD").as_deref() != Some(head.as_str()) {
-            w.err(format!("queue.sh {label}: the staged worktree {} is not at the staged head {head} — refused", wt.display()));
+            w.err(format!("queue {label}: the staged worktree {} is not at the staged head {head} — refused", wt.display()));
             return FAIL;
         }
         set_staged_phase(w, &mut kv, "testing");
@@ -435,7 +435,7 @@ pub fn stage_test(w: &World, by: &str, repo: Option<&str>) -> i32 {
         kv.remove("tested_tree");
         if let Err(e) = write_atomic(&c.queue_file(STAGED), &kv.render()) {
             w.err(format!(
-                "queue.sh {label}: cannot write the staged record: {e}"
+                "queue {label}: cannot write the staged record: {e}"
             ));
             return FAIL;
         }
@@ -444,7 +444,7 @@ pub fn stage_test(w: &World, by: &str, repo: Option<&str>) -> i32 {
 
     let Some(base) = c.r.landref.clone() else {
         w.err(format!(
-            "queue.sh {label}: cannot resolve the landing ref of {}",
+            "queue {label}: cannot resolve the landing ref of {}",
             c.r.name
         ));
         return FAIL;
@@ -502,21 +502,21 @@ pub fn stage_test(w: &World, by: &str, repo: Option<&str>) -> i32 {
         Err(rc) => return rc,
     };
     let Some(mut kv) = staged_record(&c) else {
-        w.err(format!("queue.sh {label}: the staged round {batch} was promoted or discarded while it was tested — the result is dropped"));
+        w.err(format!("queue {label}: the staged round {batch} was promoted or discarded while it was tested — the result is dropped"));
         return FAIL;
     };
     if kv.get("batch_id") != Some(batch.as_str())
         || kv.get("phase") != Some("testing")
         || kv.get("head") != Some(head.as_str())
     {
-        w.err(format!("queue.sh {label}: the staged round {batch} changed while it was tested — the result is dropped"));
+        w.err(format!("queue {label}: the staged round {batch} changed while it was tested — the result is dropped"));
         return FAIL;
     }
     if let Some(why) = fault {
         set_staged_phase(w, &mut kv, "fault");
         let _ = write_atomic(&c.queue_file(STAGED), &kv.render());
         w.err(format!(
-            "queue.sh {label}: {why}; the staged round is not judged\n{}",
+            "queue {label}: {why}; the staged round is not judged\n{}",
             tail(&out.err, 20)
         ));
         return super::round::FAULT;
@@ -526,7 +526,7 @@ pub fn stage_test(w: &World, by: &str, repo: Option<&str>) -> i32 {
         set_staged_phase(w, &mut kv, "red");
         let _ = write_atomic(&c.queue_file(STAGED), &kv.render());
         w.out(format!(
-            "queue.sh {label}: staged round {batch} is RED at {head}: {}",
+            "queue {label}: staged round {batch} is RED at {head}: {}",
             reds.join(",")
         ));
         w.out(format!("red={}", reds.join(",")));
@@ -534,7 +534,7 @@ pub fn stage_test(w: &World, by: &str, repo: Option<&str>) -> i32 {
     }
     let Some(tree) = w.git.rev_parse(&path, &format!("{head}^{{tree}}")) else {
         w.err(format!(
-            "queue.sh {label}: cannot resolve {head}^{{tree}} — nothing can say what was judged"
+            "queue {label}: cannot resolve {head}^{{tree}} — nothing can say what was judged"
         ));
         return FAIL;
     };
@@ -542,7 +542,7 @@ pub fn stage_test(w: &World, by: &str, repo: Option<&str>) -> i32 {
     set_staged_phase(w, &mut kv, "green");
     if let Err(e) = write_atomic(&c.queue_file(STAGED), &kv.render()) {
         w.err(format!(
-            "queue.sh {label}: cannot write the staged record: {e}"
+            "queue {label}: cannot write the staged record: {e}"
         ));
         return FAIL;
     }
@@ -556,7 +556,7 @@ pub fn stage_test(w: &World, by: &str, repo: Option<&str>) -> i32 {
         &[("head", head.to_string()), ("tree", tree.to_string())],
     );
     w.out(format!(
-        "queue.sh {label}: staged round {batch} is GREEN at {head} (tree {tree})"
+        "queue {label}: staged round {batch} is GREEN at {head} (tree {tree})"
     ));
     OK
 }
@@ -633,11 +633,11 @@ pub(super) fn discard_behind(
     }
     match discard_staged(w, by, c, path, &kv, reason) {
         Ok(()) => w.out(format!(
-            "queue.sh: staged round {} discarded — {reason}",
+            "queue: staged round {} discarded — {reason}",
             kv.get("batch_id").unwrap_or("?")
         )),
         Err(e) => w.err(format!(
-            "queue.sh: the staged round {} behind {parent} was not discarded: {e}",
+            "queue: the staged round {} behind {parent} was not discarded: {e}",
             kv.get("batch_id").unwrap_or("?")
         )),
     }
@@ -647,7 +647,7 @@ pub fn discard(w: &World, by: &str, repo: Option<&str>, reason: &Text) -> i32 {
     let label = "round discard";
     let reason = read_text(w, reason).unwrap_or_default();
     if reason.trim().is_empty() {
-        w.err(format!("queue.sh {label}: --reason is required — pass --reason \"<why>\" so the discard is auditable"));
+        w.err(format!("queue {label}: --reason is required — pass --reason \"<why>\" so the discard is auditable"));
         return USAGE;
     }
     let Ok((c, path)) = local_ctx(w, label, repo) else {
@@ -663,7 +663,7 @@ pub fn discard(w: &World, by: &str, repo: Option<&str>, reason: &Text) -> i32 {
     };
     let Some(kv) = staged_record(&c) else {
         w.err(format!(
-            "queue.sh {label}: no staged round for {}",
+            "queue {label}: no staged round for {}",
             c.r.name
         ));
         return FAIL;
@@ -671,13 +671,13 @@ pub fn discard(w: &World, by: &str, repo: Option<&str>, reason: &Text) -> i32 {
     match discard_staged(w, by, &c, &path, &kv, &reason) {
         Ok(()) => {
             w.out(format!(
-                "queue.sh {label}: staged round {} discarded",
+                "queue {label}: staged round {} discarded",
                 kv.get("batch_id").unwrap_or("?")
             ));
             OK
         }
         Err(e) => {
-            w.err(format!("queue.sh {label}: {e}"));
+            w.err(format!("queue {label}: {e}"));
             FAIL
         }
     }
@@ -699,7 +699,7 @@ pub fn promote(w: &World, by: &str, repo: Option<&str>) -> i32 {
             Err(rc) => return rc,
         };
         let Some(kv) = staged_record(&c) else {
-            w.err(format!("queue.sh {label}: no staged round for {repo_name}"));
+            w.err(format!("queue {label}: no staged round for {repo_name}"));
             return FAIL;
         };
         let batch = kv.get("batch_id").unwrap_or("").to_string();
@@ -708,14 +708,14 @@ pub fn promote(w: &World, by: &str, repo: Option<&str>) -> i32 {
             Ok(r) => r,
             Err(e) => {
                 w.err(format!(
-                    "queue.sh {label}: cannot tell whether {parent} is still open: {e} — refused"
+                    "queue {label}: cannot tell whether {parent} is still open: {e} — refused"
                 ));
                 return FAIL;
             }
         };
         if let Some(running) = running {
             w.err(format!(
-                "queue.sh {label}: round {} is still open for {repo_name} (phase {}) — {batch} follows {parent} and is promoted once it has landed",
+                "queue {label}: round {} is still open for {repo_name} (phase {}) — {batch} follows {parent} and is promoted once it has landed",
                 running.get("batch_id").unwrap_or("?"),
                 phase_of(w, running.get("batch_id").unwrap_or(""))
             ));
@@ -738,12 +738,12 @@ pub fn promote(w: &World, by: &str, repo: Option<&str>) -> i32 {
         }
         let Some(base) = c.r.landref.clone() else {
             w.err(format!(
-                "queue.sh {label}: cannot resolve landing ref for {repo_name}"
+                "queue {label}: cannot resolve landing ref for {repo_name}"
             ));
             return FAIL;
         };
         let Some(base_sha) = w.git.rev_parse(&path, &base) else {
-            w.err(format!("queue.sh {label}: cannot resolve {base}"));
+            w.err(format!("queue {label}: cannot resolve {base}"));
             return FAIL;
         };
 
@@ -819,7 +819,7 @@ pub fn promote(w: &World, by: &str, repo: Option<&str>) -> i32 {
         if let Err((rc, out)) =
             ride.sent(w.lc.promote(&batch, &head, &base_sha, LC_ACTOR, ride.fields()))
         {
-            w.err(format!("queue.sh {label}: spira-lc promote refused for {batch} (rc={rc}): {out} — the staged round is left as it was"));
+            w.err(format!("queue {label}: spira-lc promote refused for {batch} (rc={rc}): {out} — the staged round is left as it was"));
             return FAIL;
         }
 
@@ -839,7 +839,7 @@ pub fn promote(w: &World, by: &str, repo: Option<&str>) -> i32 {
         });
 
         if ride.save_rest(w, label, &c, &round).is_err() {
-            w.err(format!("queue.sh {label}: {batch} is OPEN on spira-lc but its round record cannot be written"));
+            w.err(format!("queue {label}: {batch} is OPEN on spira-lc but its round record cannot be written"));
             return FAIL;
         }
         let _ = fs::remove_file(c.queue_file(STAGED));
@@ -870,7 +870,7 @@ pub fn promote(w: &World, by: &str, repo: Option<&str>) -> i32 {
     };
     match attested_from {
         Some((tree, tested_head, staged_ran)) => {
-            w.out(format!("queue.sh {label}: {batch}'s tree {tree} is the tree its staged pass at {tested_head} judged — attesting that pass"));
+            w.out(format!("queue {label}: {batch}'s tree {tree} is the tree its staged pass at {tested_head} judged — attesting that pass"));
             let rc = certify(
                 w,
                 by,
@@ -911,8 +911,8 @@ pub fn promote(w: &World, by: &str, repo: Option<&str>) -> i32 {
 fn discarded(w: &World, by: &str, c: &Ctx, path: &Path, kv: &Kv, why: &str) -> i32 {
     let batch = kv.get("batch_id").unwrap_or("?");
     match discard_staged(w, by, c, path, kv, why) {
-        Ok(()) => w.err(format!("queue.sh round promote: staged round {batch} discarded — {why}; cut its members with round open")),
-        Err(e) => w.err(format!("queue.sh round promote: {batch} cannot be promoted ({why}) and was not discarded: {e}")),
+        Ok(()) => w.err(format!("queue round promote: staged round {batch} discarded — {why}; cut its members with round open")),
+        Err(e) => w.err(format!("queue round promote: {batch} cannot be promoted ({why}) and was not discarded: {e}")),
     }
     FAIL
 }

@@ -322,13 +322,13 @@ fn a_refused_comment_logs_the_reason() {
 #[test]
 fn a_bug_is_filed_with_its_body_on_stdin_and_the_actor_on_the_first_line() {
     let (lib, t, logged) = lib(vec![reply(0, "sp-new1\n")]);
-    let id = lib.create_bug("queue.sh", "publish PR 7 red", "1", "spira,plan,repo:spira", "## Build\nfix it\n");
+    let id = lib.create_bug("queue", "publish PR 7 red", "1", "spira,plan,repo:spira", "## Build\nfix it\n");
     assert_eq!(id.as_deref(), Ok("sp-new1"));
     assert_eq!(
         sent(&t),
         [call(
             &["content", "create", "publish PR 7 red", "--type", "bug", "--priority", "1", "--labels", "spira,plan,repo:spira", "--body-file", "-", "--silent"],
-            Some("Filed by queue.sh.\n\n## Build\nfix it\n")
+            Some("Filed by queue.\n\n## Build\nfix it\n")
         )]
     );
     assert!(logged.lock().unwrap().is_empty());
@@ -355,12 +355,12 @@ fn a_create_that_names_no_id_files_nothing_and_says_so() {
 #[test]
 fn a_live_bead_is_noted_with_the_body_on_stdin() {
     let (lib, t, _) = lib(vec![row("REWORK"), reply(0, "")]);
-    assert_eq!(lib.amend_bug("queue.sh", "sp-a", "red again"), Ok(true));
+    assert_eq!(lib.amend_bug("queue", "sp-a", "red again"), Ok(true));
     assert_eq!(
         sent(&t),
         [
             call(&["show", "sp-a"], None),
-            call(&["content", "note", "sp-a", "--stdin"], Some("Noted by queue.sh.\n\nred again")),
+            call(&["content", "note", "sp-a", "--stdin"], Some("Noted by queue.\n\nred again")),
         ]
     );
 }
@@ -414,7 +414,7 @@ fn a_bead_with_a_fix_in_flight_is_live() {
 #[test]
 fn a_create_the_store_could_not_answer_is_resent_under_one_request_id_and_filed() {
     let (lib, t, logged) = lib(vec![reply(CANNOT_TELL, "cannot tell: deadline"), reply(0, "sp-new1\n")]);
-    let id = lib.create_bug("queue.sh", "publish PR 7 red", "1", "spira,plan,repo:spira", "## Build\nfix it\n");
+    let id = lib.create_bug("queue", "publish PR 7 red", "1", "spira,plan,repo:spira", "## Build\nfix it\n");
     assert_eq!(id.as_deref(), Ok("sp-new1"));
     let ids = t.ids.lock().unwrap().clone();
     assert_eq!(ids.len(), 2);
@@ -429,7 +429,7 @@ fn a_refused_create_is_sent_once_and_carries_the_doors_text() {
     const WHY: &str = "bead: refusing: x does not meet the landing contract\nbead: set BEAD_CONTRACT_CONSIDERED";
     let (lib, t, _) = lib(vec![reply(1, &format!("{WHY}\n")), reply(0, "sp-never\n")]);
     assert_eq!(
-        lib.create_bug("queue.sh", "t", "1", "spira", "b"),
+        lib.create_bug("queue", "t", "1", "spira", "b"),
         Err(NotFiled::Refused(WHY.into()))
     );
     assert_eq!(sent(&t).len(), 1);
@@ -447,7 +447,7 @@ fn a_create_never_answered_is_unknown_never_refused() {
 #[test]
 fn a_note_the_store_could_not_answer_is_resent_under_one_request_id() {
     let (lib, t, _) = lib(vec![row("REWORK"), reply(CANNOT_TELL, "cannot tell: deadline"), reply(0, "")]);
-    assert_eq!(lib.amend_bug("queue.sh", "sp-a", "red again"), Ok(true));
+    assert_eq!(lib.amend_bug("queue", "sp-a", "red again"), Ok(true));
     let ids = t.ids.lock().unwrap().clone();
     assert_eq!(ids.len(), 3);
     assert!(ids[1].is_some() && ids[1] == ids[2], "{ids:?}");

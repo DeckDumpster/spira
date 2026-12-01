@@ -172,7 +172,7 @@ impl LeaseCheck<'_> {
 }
 /// The one red a repository that judges itself reports: its testenv run as a whole.
 pub(super) const REPO_TESTENV_RED: &str = "testenv";
-pub(crate) const LC_ACTOR: &str = "queue.sh";
+pub(crate) const LC_ACTOR: &str = "queue";
 /// The actor of a round event the queue writes on its own, under no caller's verb.
 const HOUSEKEEPING: &str = "queue";
 const PASSING: [&str; 5] = ["ok", "skip", "disabled", "skip-req", "quarantined-red"];
@@ -537,19 +537,19 @@ where
     };
     match f(&c, &kv) {
         Ok(()) => {
-            w.out(format!("queue.sh {label}: recorded for {batch}"));
+            w.out(format!("queue {label}: recorded for {batch}"));
             OK
         }
         Err((_, out)) if late_pass(&out).is_some() => {
             let n = late_pass(&out).unwrap_or_default();
             w.out(format!(
-                "queue.sh {label}: ignored: pass {n} already has its verdict"
+                "queue {label}: ignored: pass {n} already has its verdict"
             ));
             OK
         }
         Err((rc, out)) => {
             w.err(format!(
-                "queue.sh {label}: spira-lc refused for {batch} (rc={rc}): {out}"
+                "queue {label}: spira-lc refused for {batch} (rc={rc}): {out}"
             ));
             FAIL
         }
@@ -613,7 +613,7 @@ fn send_failed(w: &World, batch: &str, head: &str, suite: &str) -> Result<(), (i
 
 /// A forge batch's red step enters the mending machine as a Failed event on the batch's current pass.
 pub(super) fn forge_failed(w: &World, batch: &str, head: &str, suite: &str) -> Result<(), ()> {
-    send_failed(w, batch, head, suite).map_err(|(rc, e)| w.err(format!("queue.sh verdict: WARNING — no mender for {suite} of {batch}: the Failed event was refused (rc={rc}): {e}")))
+    send_failed(w, batch, head, suite).map_err(|(rc, e)| w.err(format!("queue verdict: WARNING — no mender for {suite} of {batch}: the Failed event was refused (rc={rc}): {e}")))
 }
 
 /// A red pass records its verdict whoever cut the round, so every red suite the on-red hook did not
@@ -655,7 +655,7 @@ fn raise_unreported_reds(w: &World, c: &Ctx, batch: &str, kv: &Kv, reds: &[Strin
         });
         match sent {
             Ok(()) => call_mender(w, c, kv, batch, suite, &attribution, None),
-            Err((rc, e)) => w.err(format!("queue.sh round certify: WARNING — no mender for {suite} of {batch}: the Failed event was refused (rc={rc}): {e}")),
+            Err((rc, e)) => w.err(format!("queue round certify: WARNING — no mender for {suite} of {batch}: the Failed event was refused (rc={rc}): {e}")),
         }
     }
 }
@@ -673,11 +673,11 @@ pub(super) fn call_mender(
     output: Option<&str>,
 ) {
     let Some((pass, _)) = w.lc.batch_pass(batch) else {
-        w.err(format!("queue.sh round failed: WARNING — no mender bead filed for {suite} of {batch}: spira-lc cannot say which pass it is on"));
+        w.err(format!("queue round failed: WARNING — no mender bead filed for {suite} of {batch}: spira-lc cannot say which pass it is on"));
         return;
     };
     if c.r.name.is_empty() {
-        w.err(format!("queue.sh round failed: WARNING — no mender bead filed for {suite} of {batch}: the repo is unnamed, so the bead could not be claimed"));
+        w.err(format!("queue round failed: WARNING — no mender bead filed for {suite} of {batch}: the repo is unnamed, so the bead could not be claimed"));
         return;
     }
     let marker = mender_marker(&rounds_dir(c), batch, pass, suite);
@@ -692,11 +692,11 @@ pub(super) fn call_mender(
         .or_else(|| suite_output(&results, suite, 0).map(|o| failure_excerpt(&o)))
         .unwrap_or_else(|| "(the suite left no output in the round's results)".into());
     if let Some(cause) = repo_config_refusal(&output) {
-        w.out(format!("queue.sh round failed: no mender bead for {suite} in pass {pass} of {batch}: {} was refused for a repo-config reason ({cause}) that no mend can fix", c.r.name));
+        w.out(format!("queue round failed: no mender bead for {suite} in pass {pass} of {batch}: {} was refused for a repo-config reason ({cause}) that no mend can fix", c.r.name));
         return;
     }
     let Some(repo_path) = c.r.path.as_ref() else {
-        w.err(format!("queue.sh round failed: WARNING — no mender bead filed for {suite} of {batch}: the repo has no path, so the failure spec cannot name it"));
+        w.err(format!("queue round failed: WARNING — no mender bead filed for {suite} of {batch}: the repo has no path, so the failure spec cannot name it"));
         return;
     };
     let spec_path = spec_file(&rounds_dir(c), batch, pass, suite);
@@ -711,7 +711,7 @@ pub(super) fn call_mender(
         "members": kv.members().iter().map(|m| serde_json::json!({"bead": m.id, "tip": m.tip})).collect::<Vec<_>>(),
     });
     if let Err(e) = write_atomic(&spec_path, &spec.to_string()) {
-        w.err(format!("queue.sh round failed: WARNING — no mender bead filed for {suite} of {batch}: the failure spec could not be written: {e}"));
+        w.err(format!("queue round failed: WARNING — no mender bead filed for {suite} of {batch}: the failure spec could not be written: {e}"));
         return;
     }
     let body = format!(
@@ -741,13 +741,13 @@ pub(super) fn call_mender(
         Ok(id) => {
             w.lc.create_bead_in(&id, &c.r.name);
             let _ = write_atomic(&marker, &format!("{id}\n"));
-            w.out(format!("queue.sh round failed: mender bead {id} filed for {suite} in pass {pass} of {batch}"));
+            w.out(format!("queue round failed: mender bead {id} filed for {suite} in pass {pass} of {batch}"));
         }
         Err(not_filed) => {
             if let NotFiled::Refused(why) = &not_filed {
                 report_refused_filing(w, c, &title, &labels, why);
             }
-            w.err(format!("queue.sh round failed: WARNING — the mender bead for {suite} of {batch} could not be filed; report the failure again to retry"));
+            w.err(format!("queue round failed: WARNING — the mender bead for {suite} of {batch} could not be filed; report the failure again to retry"));
         }
     }
 }
@@ -791,13 +791,13 @@ fn prune_round_results(w: &World, c: &Ctx, batch: &str) {
         Ok(w.lc.open_batches(repo)?.into_iter().map(|b| b.id).collect())
     });
     scope.writing.push(batch.to_string());
-    c.s.results_retention.prune_rounds("queue.sh", &rounds_dir(c), &scope, spira_config::vtime::now_epoch());
+    c.s.results_retention.prune_rounds("queue", &rounds_dir(c), &scope, spira_config::vtime::now_epoch());
 }
 
 pub(super) fn sweep_menders(w: &World, c: &Ctx) {
     if let Err((rc, e)) = w.lc.mending_close_ended("concierge") {
         w.err(format!(
-            "queue.sh: WARNING — MENDING rows of closed batches were not ended (rc={rc}): {e}"
+            "queue: WARNING — MENDING rows of closed batches were not ended (rc={rc}): {e}"
         ));
     }
     retire_marked(
@@ -846,9 +846,9 @@ pub(super) fn retire_filed_mender(w: &World, id: &str, batch: &str, reason: &str
     match w.lib.bead_retire(id, reason) {
         Ok(()) => {
             let _ = write_atomic(done, "");
-            w.out(format!("queue.sh: mender bead {id} retired — {batch}"));
+            w.out(format!("queue: mender bead {id} retired — {batch}"));
         }
-        Err(e) => w.err(format!("queue.sh: WARNING — mender bead {id} of {batch} could not be closed: {e}")),
+        Err(e) => w.err(format!("queue: WARNING — mender bead {id} of {batch} could not be closed: {e}")),
     }
 }
 
@@ -966,11 +966,11 @@ fn pass_verdict(
         .map(String::from)
         .collect();
     if verdict == "incomplete" && why.trim().is_empty() {
-        w.err("queue.sh round pass-verdict: --reason is required for an incomplete pass");
+        w.err("queue round pass-verdict: --reason is required for an incomplete pass");
         return USAGE;
     }
     if verdict == "red" && red.is_empty() {
-        w.err("queue.sh round pass-verdict: --red-suites is required for a red pass");
+        w.err("queue round pass-verdict: --red-suites is required for a red pass");
         return USAGE;
     }
     if red
@@ -993,7 +993,7 @@ fn pass_verdict(
 
 fn warn_unrecorded(w: &World, label: &str, batch: &str, what: &str, r: Result<(), (i32, String)>) {
     if let Err((rc, out)) = r {
-        w.err(format!("queue.sh {label}: WARNING — {what} of round {batch} was not recorded on spira-lc (rc={rc}): {out}"));
+        w.err(format!("queue {label}: WARNING — {what} of round {batch} was not recorded on spira-lc (rc={rc}): {out}"));
     }
 }
 
@@ -1068,7 +1068,7 @@ pub(super) fn local_ctx(w: &World, label: &str, repo: Option<&str>) -> Result<(C
     let path = repo_path(w, label, &c)?;
     if c.r.mode != LandMode::QueueLocal {
         w.err(format!(
-            "queue.sh {label}: repo is not in queue.local mode (mode={}) — a queue.forge round is a batch PR (open-batch, verdict)",
+            "queue {label}: repo is not in queue.local mode (mode={}) — a queue.forge round is a batch PR (open-batch, verdict)",
             c.r.mode.as_str()
         ));
         return Err(FAIL);
@@ -1107,7 +1107,7 @@ pub(super) fn load_failed_batch(w: &World, label: &str, c: &Ctx, batch: &str) ->
         Ok(Some(o)) if o.kv.get("batch_id") == Some(batch) => Ok(o.kv),
         Ok(_) => load(w, label, c, batch),
         Err(e) => {
-            w.err(format!("queue.sh {label}: cannot tell whether {batch} is {}'s open batch: {e} — refused, nothing changed", c.r.name));
+            w.err(format!("queue {label}: cannot tell whether {batch} is {}'s open batch: {e} — refused, nothing changed", c.r.name));
             Err(FAIL)
         }
     }
@@ -1195,11 +1195,11 @@ fn report_ended(w: &World, label: &str, c: &Ctx) {
     match ended_rounds(w, c) {
         Ok(all) => {
             for b in all {
-                w.err(format!("queue.sh {label}: round {} ended ({}) but spira-lc holds it {} — it is not open; round open and round land retry recording its end", b.id, ended(&b.kv).unwrap_or(""), b.state));
+                w.err(format!("queue {label}: round {} ended ({}) but spira-lc holds it {} — it is not open; round open and round land retry recording its end", b.id, ended(&b.kv).unwrap_or(""), b.state));
             }
         }
         Err(e) => w.err(format!(
-            "queue.sh {label}: cannot tell which ended rounds spira-lc still holds for {}: {e}",
+            "queue {label}: cannot tell which ended rounds spira-lc still holds for {}: {e}",
             c.r.name
         )),
     }
@@ -1212,7 +1212,7 @@ fn reconcile_ended(w: &World, c: &Ctx) {
         Ok(all) => all,
         Err(e) => {
             w.err(format!(
-                "queue.sh: cannot tell which ended rounds spira-lc still holds for {}: {e}",
+                "queue: cannot tell which ended rounds spira-lc still holds for {}: {e}",
                 c.r.name
             ));
             return;
@@ -1223,9 +1223,9 @@ fn reconcile_ended(w: &World, c: &Ctx) {
         match lc_abandon(w, &b.id, LC_ACTOR, &bounded_text(&format!("round ended: {cause}"))) {
             Ok(()) => {
                 crate::lock::remove_certify_lock(&c.s.queue_dir, &c.r.name, &b.id);
-                w.out(format!("queue.sh: round {} ended ({cause}) with its abandon refused — abandoned now", b.id));
+                w.out(format!("queue: round {} ended ({cause}) with its abandon refused — abandoned now", b.id));
             }
-            Err((rc, out)) => w.err(format!("queue.sh: WARNING — the abandon of the ended round {} is still refused (rc={rc}): {}", b.id, one_line(&out))),
+            Err((rc, out)) => w.err(format!("queue: WARNING — the abandon of the ended round {} is still refused (rc={rc}): {}", b.id, one_line(&out))),
         }
     }
 }
@@ -1291,7 +1291,7 @@ pub(super) fn drop_record(w: &World, c: &Ctx, batch: &str, cause: &str) -> Resul
 /// [`drop_record`], its failure named on stderr.
 fn drop_or_warn(w: &World, label: &str, c: &Ctx, batch: &str, cause: &str) {
     if let Err(e) = drop_record(w, c, batch, cause) {
-        w.err(format!("queue.sh {label}: ALARM: round {batch} ended ({cause}) but its end could not be recorded: {e} — it still reads as open"));
+        w.err(format!("queue {label}: ALARM: round {batch} ended ({cause}) but its end could not be recorded: {e} — it still reads as open"));
     }
 }
 
@@ -1336,7 +1336,7 @@ fn sweep(w: &World, c: &Ctx, spare: Option<&str>) {
         let has_tree = !wt.as_os_str().is_empty() && wt.exists();
         let own_tree = has_tree && !held.contains(&wt);
         if let Err(e) = w.scripts.stop_round_legs(&c.r.name, &b.id) {
-            w.err(format!("queue.sh sweep: round {} ended but a leg still runs ({e}) — its tree is kept", b.id));
+            w.err(format!("queue sweep: round {} ended but a leg still runs ({e}) — its tree is kept", b.id));
             continue;
         }
         if let (Some(repo), true) = (&c.r.path, own_tree) {
@@ -1379,7 +1379,7 @@ fn sweep(w: &World, c: &Ctx, spare: Option<&str>) {
 pub(super) fn load(w: &World, label: &str, c: &Ctx, batch: &str) -> Result<Kv, i32> {
     let live = live_records(w, c).map_err(|e| {
         w.err(format!(
-            "queue.sh {label}: cannot tell which rounds are open for {}: {e}",
+            "queue {label}: cannot tell which rounds are open for {}: {e}",
             c.r.name
         ));
         FAIL
@@ -1392,13 +1392,13 @@ pub(super) fn load(w: &World, label: &str, c: &Ctx, batch: &str) -> Result<Kv, i
         .map(|kv| kv.get("batch_id").unwrap_or("?").to_string())
         .collect();
     match open.as_slice() {
-        [] => w.err(format!("queue.sh {label}: no open round for {}", c.r.name)),
+        [] => w.err(format!("queue {label}: no open round for {}", c.r.name)),
         [one] => w.err(format!(
-            "queue.sh {label}: the open round for {} is {one}, not {batch}",
+            "queue {label}: the open round for {} is {one}, not {batch}",
             c.r.name
         )),
         many => w.err(format!(
-            "queue.sh {label}: the open rounds for {} are {}, not {batch}",
+            "queue {label}: the open rounds for {} are {}, not {batch}",
             c.r.name,
             many.join(" ")
         )),
@@ -1455,7 +1455,7 @@ impl<'a> Ride<'a> {
 fn save(w: &World, label: &str, c: &Ctx, kv: &Kv) -> Result<(), i32> {
     save_record(w, c, kv).map_err(|e| {
         w.err(format!(
-            "queue.sh {label}: cannot write the round record: {e}"
+            "queue {label}: cannot write the round record: {e}"
         ));
         FAIL
     })
@@ -1582,7 +1582,7 @@ fn sweep_locks(w: &World, repo: Option<&str>, all: bool) -> i32 {
             Ok(n) => n,
             Err(e) => {
                 w.err(format!(
-                    "queue.sh {label}: cannot list the registered repositories: {e}"
+                    "queue {label}: cannot list the registered repositories: {e}"
                 ));
                 return FAIL;
             }
@@ -1615,7 +1615,7 @@ fn sweep_locks(w: &World, repo: Option<&str>, all: bool) -> i32 {
             }
         }
         w.out(format!(
-            "queue.sh {label}: {}: removed {removed} certify lock(s) of ended rounds, kept {kept}",
+            "queue {label}: {}: removed {removed} certify lock(s) of ended rounds, kept {kept}",
             c.r.name
         ));
     }
@@ -1644,21 +1644,21 @@ fn remove_unheld_tree(w: &World, c: &Ctx, path: &Path, wt: &Path, ending: &str) 
         Ok(held) if !held.iter().any(|h| h == wt) => match w.scripts.stop_tree_holders(wt) {
             Ok(stopped) => {
                 if !stopped.is_empty() {
-                    w.out(format!("queue.sh: round {ending} ended; stopped {} still working in {}", stopped.join(", "), wt.display()));
+                    w.out(format!("queue: round {ending} ended; stopped {} still working in {}", stopped.join(", "), wt.display()));
                 }
                 w.git.worktree_remove(path, wt)
             }
             Err(e) => w.err(format!(
-                "queue.sh: round {ending} ended; its worktree {} is kept — {e}",
+                "queue: round {ending} ended; its worktree {} is kept — {e}",
                 wt.display()
             )),
         },
         Ok(_) => w.out(format!(
-            "queue.sh: round {ending} ended; its worktree {} is kept — an open round stands in it",
+            "queue: round {ending} ended; its worktree {} is kept — an open round stands in it",
             wt.display()
         )),
         Err(e) => w.err(format!(
-            "queue.sh: round {ending} ended; its worktree {} is kept — the open rounds cannot be read: {e}",
+            "queue: round {ending} ended; its worktree {} is kept — the open rounds cannot be read: {e}",
             wt.display()
         )),
     }
@@ -1804,7 +1804,7 @@ fn image_absent(w: &World, repo: &Path, base: &str, m: &Member) -> Option<Skip> 
         ImageCheck::Present => return None,
         ImageCheck::Absent(tag) => tag,
         ImageCheck::Unreadable(e) => {
-            w.err(format!("queue.sh round open: cannot check {}'s testenv image ({e}) — admitted; the pass refuses an absent image", m.id));
+            w.err(format!("queue round open: cannot check {}'s testenv image ({e}) — admitted; the pass refuses an absent image", m.id));
             return None;
         }
     };
@@ -1843,11 +1843,11 @@ pub fn refused_record(s: &Skip) -> String {
 
 fn refuse_open(w: &World, label: &str, repo: &str, named: usize, skips: &[Skip]) -> i32 {
     w.err(format!(
-        "queue.sh {label}: refused — {} of {named} named members cannot be admitted to a round for {repo}; no round opened (members already returned to rework, and integrations already filed, stay so):",
+        "queue {label}: refused — {} of {named} named members cannot be admitted to a round for {repo}; no round opened (members already returned to rework, and integrations already filed, stay so):",
         skips.len()
     ));
     for s in skips {
-        w.err(format!("queue.sh {label}:   {}", s.why));
+        w.err(format!("queue {label}:   {}", s.why));
         w.out(refused_record(s));
     }
     FAIL
@@ -1903,20 +1903,20 @@ fn open_timed(
     let text = match read_text(w, members_arg) {
         Ok(t) => t,
         Err(e) => {
-            w.err(format!("queue.sh {label}: cannot read the members: {e}"));
+            w.err(format!("queue {label}: cannot read the members: {e}"));
             return USAGE;
         }
     };
     if let Text::Arg(a) = members_arg {
         if a.trim().contains(char::is_whitespace) {
-            w.err(format!("queue.sh {label}: --members takes one comma-separated value, but {a:?} holds whitespace — a space-separated list names one member, not several; refused, nothing changed"));
+            w.err(format!("queue {label}: --members takes one comma-separated value, but {a:?} holds whitespace — a space-separated list names one member, not several; refused, nothing changed"));
             return USAGE;
         }
     }
     let mut wanted: Vec<Member> = Vec::new();
     let named = parse_members(&text);
     if let Some(bad) = named.iter().find(|m| m.tip.contains(':')) {
-        w.err(format!("queue.sh {label}: {}:{} holds a second colon — one id:tip per member, separated by commas; refused, nothing changed", bad.id, bad.tip));
+        w.err(format!("queue {label}: {}:{} holds a second colon — one id:tip per member, separated by commas; refused, nothing changed", bad.id, bad.tip));
         return USAGE;
     }
     for m in named {
@@ -1925,7 +1925,7 @@ fn open_timed(
             Some(h) if m.tip.starts_with(&h.tip) => h.tip = m.tip,
             Some(h) => {
                 w.err(format!(
-                    "queue.sh {label}: {} is named at two tips ({} and {}) — a round holds one version of a bead; refused",
+                    "queue {label}: {} is named at two tips ({} and {}) — a round holds one version of a bead; refused",
                     m.id,
                     h.tip, m.tip
                 ));
@@ -1935,7 +1935,7 @@ fn open_timed(
         }
     }
     if wanted.is_empty() {
-        w.err(format!("queue.sh {label}: --members names no bead"));
+        w.err(format!("queue {label}: --members names no bead"));
         return USAGE;
     }
     let Ok((c, path)) = local_ctx(w, label, repo) else {
@@ -1953,7 +1953,7 @@ fn open_timed(
     }
     if let Some(wt) = worktree {
         if let Err(e) = crate::ident::check_path("worktree", &wt.display().to_string()) {
-            w.err(format!("queue.sh {label}: {e} — refused"));
+            w.err(format!("queue {label}: {e} — refused"));
             return FAIL;
         }
     }
@@ -1977,7 +1977,7 @@ fn open_timed(
     let open_now = match live_records(w, &c) {
         Ok(open) => open,
         Err(e) => {
-            w.err(format!("queue.sh {label}: cannot tell which rounds are open for {repo_name}: {e} — refused, nothing cut"));
+            w.err(format!("queue {label}: cannot tell which rounds are open for {repo_name}: {e} — refused, nothing cut"));
             return FAIL;
         }
     };
@@ -1994,9 +1994,9 @@ fn open_timed(
             })
             .collect();
         w.err(if limit == 1 {
-            format!("queue.sh {label}: a round is already open for {repo_name} ({}) — land or abandon it first", held.join(", "))
+            format!("queue {label}: a round is already open for {repo_name} ({}) — land or abandon it first", held.join(", "))
         } else {
-            format!("queue.sh {label}: {} rounds are already open for {repo_name} (limit {limit}): {} — land or abandon one first", open_now.len(), held.join(", "))
+            format!("queue {label}: {} rounds are already open for {repo_name} (limit {limit}): {} — land or abandon one first", open_now.len(), held.join(", "))
         });
         return FAIL;
     }
@@ -2005,18 +2005,18 @@ fn open_timed(
             .iter()
             .find(|kv| kv.members().iter().any(|h| h.id == m.id))
         {
-            w.err(format!("queue.sh {label}: {} is already a member of open round {} — rounds hold disjoint members; refused", m.id, kv.get("batch_id").unwrap_or("?")));
+            w.err(format!("queue {label}: {} is already a member of open round {} — rounds hold disjoint members; refused", m.id, kv.get("batch_id").unwrap_or("?")));
             return FAIL;
         }
     }
     let Some(base) = c.r.landref.clone() else {
         w.err(format!(
-            "queue.sh {label}: cannot resolve landing ref for {repo_name}"
+            "queue {label}: cannot resolve landing ref for {repo_name}"
         ));
         return FAIL;
     };
     let Some(landed_sha) = w.git.rev_parse(&path, &base) else {
-        w.err(format!("queue.sh {label}: cannot resolve {base}"));
+        w.err(format!("queue {label}: cannot resolve {base}"));
         return FAIL;
     };
     let parent = open_now
@@ -2046,7 +2046,7 @@ fn open_timed(
             } else {
                 format!(", under the newest open round {newest},")
             };
-            w.err(format!("queue.sh {label}: open round {p}{via} is {why} — a round is cut only on {base} or on a live round still certifying; refused, nothing changed"));
+            w.err(format!("queue {label}: open round {p}{via} is {why} — a round is cut only on {base} or on a live round still certifying; refused, nothing changed"));
             return FAIL;
         }
         below = kv
@@ -2165,7 +2165,7 @@ fn open_timed(
     if !w.git.worktree_add_detached(&path, &wt, &base_sha) {
         steps.lap("worktree");
         w.err(format!(
-            "queue.sh {label}: cannot create the round worktree {}",
+            "queue {label}: cannot create the round worktree {}",
             wt.display()
         ));
         return FAIL;
@@ -2346,7 +2346,7 @@ fn open_timed(
             CutOutcome::Exists(stored) => carried = stored,
             CutOutcome::Absent => {
                 w.err(format!(
-                    "queue.sh {label}: spira-lc cut refused for {batch} (rc={rc}): {out}"
+                    "queue {label}: spira-lc cut refused for {batch} (rc={rc}): {out}"
                 ));
                 converge_orphans(w);
                 w.git.worktree_remove(&path, &wt);
@@ -2354,7 +2354,7 @@ fn open_timed(
             }
             CutOutcome::Unknown(e) => {
                 w.err(format!(
-                    "queue.sh {label}: cannot tell whether round {batch} was cut (rc={rc}): {out}; nor read it back: {e} — its worktree {} is kept; `queue round status` says whether it exists",
+                    "queue {label}: cannot tell whether round {batch} was cut (rc={rc}): {out}; nor read it back: {e} — its worktree {} is kept; `queue round status` says whether it exists",
                     wt.display()
                 ));
                 return FAIL;
@@ -2367,7 +2367,7 @@ fn open_timed(
         if let Err((rc, out)) = lc_cas(w, &batch, |s, v| {
             w.lc.abandon_batch(&batch, s, v, LC_ACTOR, why)
         }) {
-            w.err(format!("queue.sh {label}: spira-lc abandon-batch refused for the unrecorded round {batch} (rc={rc}): {out} — its members stay BATCHED until requeue-orphans"));
+            w.err(format!("queue {label}: spira-lc abandon-batch refused for the unrecorded round {batch} (rc={rc}): {out} — its members stay BATCHED until requeue-orphans"));
         }
         converge_orphans(w);
         w.git.worktree_remove(&path, &wt);
@@ -2477,7 +2477,7 @@ fn stop(w: &World, repo: Option<&str>, by: &str, reason: &Text, until: &str) -> 
     let reason = match read_text(w, reason) {
         Ok(r) => one_line(&r),
         Err(e) => {
-            w.err(format!("queue.sh {label}: {e}"));
+            w.err(format!("queue {label}: {e}"));
             return FAIL;
         }
     };
@@ -2485,13 +2485,13 @@ fn stop(w: &World, repo: Option<&str>, by: &str, reason: &Text, until: &str) -> 
     match scoped_stop::pause_repo_typed(&c.s.run, &c.r.name, &lanes, by, &reason, until, w.clock.now(), tsd::stop::Reason::Operator, None) {
         Ok(s) => {
             w.out(format!(
-                "queue.sh {label}: {} rounds stopped by {} until {} — {}; an open round is not touched, a landing does not lift this; lift with: queue round start {} --by <owner> --reason <why>",
+                "queue {label}: {} rounds stopped by {} until {} — {}; an open round is not touched, a landing does not lift this; lift with: queue round start {} --by <owner> --reason <why>",
                 s.repo, s.owner, s.until, s.reason, s.repo
             ));
             OK
         }
         Err(e) => {
-            w.err(format!("queue.sh {label}: {e}"));
+            w.err(format!("queue {label}: {e}"));
             FAIL
         }
     }
@@ -2505,13 +2505,13 @@ fn start(w: &World, repo: Option<&str>, by: &str, reason: &Text) -> i32 {
     let reason = match read_text(w, reason) {
         Ok(r) => one_line(&r),
         Err(e) => {
-            w.err(format!("queue.sh {label}: {e}"));
+            w.err(format!("queue {label}: {e}"));
             return FAIL;
         }
     };
     let Some(held) = scoped_stop::stop_for(&c.s.run, &c.r.name, ROUNDS_LANE) else {
         w.out(format!(
-            "queue.sh {label}: {} has no stop of its rounds in force",
+            "queue {label}: {} has no stop of its rounds in force",
             c.r.name
         ));
         return OK;
@@ -2528,16 +2528,16 @@ fn start(w: &World, repo: Option<&str>, by: &str, reason: &Text) -> i32 {
             };
             let now = w.clock.now();
             if let Err(e) = lift.write(&c.s.run, &tsd::default_host(), &tsd::iso_utc(now)) {
-                w.err(format!("queue.sh {label}: the stop is lifted but its record failed: {e}"));
+                w.err(format!("queue {label}: the stop is lifted but its record failed: {e}"));
             }
             w.out(format!(
-                "queue.sh {label}: {} rounds started by {by} ({reason}); the stop was set by {} until {} — {}",
+                "queue {label}: {} rounds started by {by} ({reason}); the stop was set by {} until {} — {}",
                 c.r.name, held.owner, held.until, held.reason
             ));
             OK
         }
         Err(e) => {
-            w.err(format!("queue.sh {label}: {e}"));
+            w.err(format!("queue {label}: {e}"));
             FAIL
         }
     }
@@ -2623,7 +2623,7 @@ fn status(w: &World, repo: Option<&str>) -> i32 {
         Ok(open) => open,
         Err(e) => {
             w.err(format!(
-                "queue.sh {label}: cannot tell which rounds are open for {}: {e}",
+                "queue {label}: cannot tell which rounds are open for {}: {e}",
                 c.r.name
             ));
             return FAIL;
@@ -3117,14 +3117,14 @@ fn settings_refused(
     key: &str,
 ) -> i32 {
     let Some(base) = c.r.landref.as_deref() else {
-        w.err(format!("queue.sh {label}: cannot resolve the landing ref of {} to attribute {key} — the fault is counted against no member", c.r.name));
+        w.err(format!("queue {label}: cannot resolve the landing ref of {} to attribute {key} — the fault is counted against no member", c.r.name));
         return FAULT;
     };
     let members = match record_of(w, c, batch) {
         Ok(Some(kv)) => kv.members(),
         Ok(None) => Vec::new(),
         Err(e) => {
-            w.err(format!("queue.sh {label}: cannot read the members of {batch} to attribute {key}: {e} — the fault is counted against no member"));
+            w.err(format!("queue {label}: cannot read the members of {batch} to attribute {key}: {e} — the fault is counted against no member"));
             return FAULT;
         }
     };
@@ -3151,7 +3151,7 @@ fn settings_refused(
         .cloned()
         .collect();
     if adders.is_empty() {
-        w.err(format!("queue.sh {label}: {key} was refused on the round VM and no member's diff adds it: the harness is the cause (the round VM's script or config does not provide it); no member is counted against"));
+        w.err(format!("queue {label}: {key} was refused on the round VM and no member's diff adds it: the harness is the cause (the round VM's script or config does not provide it); no member is counted against"));
         w.out("fault-owner=harness");
         return FAULT;
     }
@@ -3176,7 +3176,7 @@ fn settings_refused(
             w.out(format!("fault-owner={}", m.id));
         } else {
             w.err(format!(
-                "queue.sh {label}: could not eject {}, whose diff adds the refused {key} (rc={rc})",
+                "queue {label}: could not eject {}, whose diff adds the refused {key} (rc={rc})",
                 m.id
             ));
         }
@@ -3286,7 +3286,7 @@ fn lost_vm_pass(w: &World, label: &str, batch: &str, err: &str) -> i32 {
         "the incomplete pass",
         pass_verdict_event(w, batch, &Verdict::Incomplete(why), false),
     );
-    w.err(format!("queue.sh {label}: certify rc={VM_LOST}: INCOMPLETE reason={why}; the round is not judged\n{}", tail(err, 20)));
+    w.err(format!("queue {label}: certify rc={VM_LOST}: INCOMPLETE reason={why}; the round is not judged\n{}", tail(err, 20)));
     VM_LOST
 }
 
@@ -3311,7 +3311,7 @@ fn no_output_pass(w: &World, label: &str, c: &Ctx, batch: &str, err: &str) -> i3
         "the incomplete pass",
         pass_verdict_event(w, batch, &Verdict::Incomplete(&why), false),
     );
-    w.err(format!("queue.sh {label}: certify rc={VM_NO_OUTPUT}: INCOMPLETE reason={why}; the round is not judged, no member is implicated\n{}", tail(err, 20)));
+    w.err(format!("queue {label}: certify rc={VM_NO_OUTPUT}: INCOMPLETE reason={why}; the round is not judged, no member is implicated\n{}", tail(err, 20)));
     w.out(format!("fault={NO_OUTPUT_KEY}"));
     let _g = match lock(w, label, c) {
         Ok(g) => g,
@@ -3401,7 +3401,7 @@ fn deny_list_unresolved(w: &World, by: &str, label: &str, c: &Ctx, batch: &str, 
         "the incomplete pass",
         pass_verdict_event(w, batch, &Verdict::Incomplete(&bounded_text(&why)), false),
     );
-    w.err(format!("queue.sh {label}: {why}; the round is not judged"));
+    w.err(format!("queue {label}: {why}; the round is not judged"));
     faulted_pass(w, by, label, c, batch, &why)
 }
 
@@ -3418,7 +3418,7 @@ fn unread_verdict_pass(
 ) -> i32 {
     w.out("fault=unread-verdict");
     w.err(format!(
-        "queue.sh {label}: round-vm judged the pass {verdict}; no member is counted"
+        "queue {label}: round-vm judged the pass {verdict}; no member is counted"
     ));
     w.lib.notify(
         &c.s.mailbox,
@@ -3439,7 +3439,7 @@ fn faulted_pass(w: &World, by: &str, label: &str, c: &Ctx, batch: &str, why: &st
     let ids = match pass_members(w, c, batch) {
         Ok(ids) => ids,
         Err(e) => {
-            w.err(format!("queue.sh {label}: cannot tell which members rode the faulted pass of {batch}: {e} — the fault is counted against no member"));
+            w.err(format!("queue {label}: cannot tell which members rode the faulted pass of {batch}: {e} — the fault is counted against no member"));
             return FAULT;
         }
     };
@@ -3475,7 +3475,7 @@ fn faulted_pass(w: &World, by: &str, label: &str, c: &Ctx, batch: &str, why: &st
             note_pass_end(c, std::slice::from_ref(id), PassEnd::Ejected);
         } else {
             w.err(format!(
-                "queue.sh {label}: could not eject {id}, {n} faulted passes running (rc={rc})"
+                "queue {label}: could not eject {id}, {n} faulted passes running (rc={rc})"
             ));
         }
     }
@@ -3514,7 +3514,7 @@ fn rebuild_on_moved_base(
     batch: &str,
     why: &str,
 ) -> i32 {
-    w.err(format!("queue.sh {label}: {why}; the round is not judged"));
+    w.err(format!("queue {label}: {why}; the round is not judged"));
     let _g = match lock(w, label, c) {
         Ok(g) => g,
         Err(rc) => return rc,
@@ -3565,13 +3565,13 @@ pub(super) fn certify(
         crate::lock::Acquire::Busy => {
             let held = crate::lock::certify_holder(&c.s.queue_dir, &c.r.name, batch);
             w.err(format!(
-                "queue.sh {label}: round {batch} is already being certified ({held}) — refused"
+                "queue {label}: round {batch} is already being certified ({held}) — refused"
             ));
             return FAIL;
         }
         crate::lock::Acquire::Unopenable => {
             w.err(format!(
-                "queue.sh {label}: cannot open the certify lock of round {batch} — refused"
+                "queue {label}: cannot open the certify lock of round {batch} — refused"
             ));
             return FAIL;
         }
@@ -3611,7 +3611,7 @@ pub(super) fn certify(
             if save(w, label, &c, &kv).is_err() {
                 return FAIL;
             }
-            w.err(format!("queue.sh {label}: FAULT over-cap round={batch} head={head} unreached={unreached} — no member is implicated; re-certifying once"));
+            w.err(format!("queue {label}: FAULT over-cap round={batch} head={head} unreached={unreached} — no member is implicated; re-certifying once"));
             w.out(format!("fault=over-cap unreached={unreached}"));
             drop(_g);
             rc = certify_pass(
@@ -3629,7 +3629,7 @@ pub(super) fn certify(
             );
             continue;
         };
-        w.err(format!("queue.sh {label}: CAPACITY FAULT over-cap twice round={batch} head={head} unreached={first},{unreached} — no member is implicated, nobody is ejected; the round stays open"));
+        w.err(format!("queue {label}: CAPACITY FAULT over-cap twice round={batch} head={head} unreached={first},{unreached} — no member is implicated, nobody is ejected; the round stays open"));
         w.out(format!("fault=capacity unreached={first},{unreached}"));
         if kv.get("capacity-paged") != Some(head.as_str()) {
             let pass = w.lc.batch_pass(batch).map_or(0, |(n, _)| n);
@@ -3706,7 +3706,7 @@ fn ejected_still_in_tree(w: &World, path: &Path, wt: &Path, kv: &Kv) -> Vec<(Str
 fn refuse_ejected_in_tree(w: &World, label: &str, batch: &str, wt: &Path, held: &[(String, String)]) -> i32 {
     let named: Vec<String> = held.iter().map(|(id, tip)| format!("{id} ({tip})")).collect();
     w.err(format!(
-        "queue.sh {label}: refused — the round worktree {} still holds ejected member(s) of {batch}: {}; no pass ran. Rebuild the worktree from the recorded members (the next certify adopts it), or `queue round abandon {batch}`",
+        "queue {label}: refused — the round worktree {} still holds ejected member(s) of {batch}: {}; no pass ran. Rebuild the worktree from the recorded members (the next certify adopts it), or `queue round abandon {batch}`",
         wt.display(),
         named.join(", ")
     ));
@@ -3729,7 +3729,7 @@ fn certify_pass(
 ) -> i32 {
     let who = actor(w);
     if attest.is_some() && attested_ran.unwrap_or(0) == 0 {
-        w.err(format!("queue.sh {label}: --attest needs --ran <n> with n > 0 — nothing ran; a vacuous pass is not a certificate"));
+        w.err(format!("queue {label}: --attest needs --ran <n> with n > 0 — nothing ran; a vacuous pass is not a certificate"));
         return FAIL;
     }
 
@@ -3748,7 +3748,7 @@ fn certify_pass(
             let at = w.git.rev_parse(path, a);
             let at_wt = w.git.rev_parse(&wt, "HEAD");
             if at.is_none() || at != at_wt {
-                w.err(format!("queue.sh {label}: --attest {a} is not the round worktree's head ({}) — refused", at_wt.unwrap_or_else(|| "<none>".into())));
+                w.err(format!("queue {label}: --attest {a} is not the round worktree's head ({}) — refused", at_wt.unwrap_or_else(|| "<none>".into())));
                 return FAIL;
             }
             head = at.unwrap_or_default();
@@ -3757,7 +3757,7 @@ fn certify_pass(
             let at = w.git.rev_parse(path, r);
             let at_wt = w.git.rev_parse(&wt, "HEAD");
             if at.is_none() || at != at_wt {
-                w.err(format!("queue.sh {label}: --rehead {r} is not the round worktree's head ({}) — refused", at_wt.unwrap_or_else(|| "<none>".into())));
+                w.err(format!("queue {label}: --rehead {r} is not the round worktree's head ({}) — refused", at_wt.unwrap_or_else(|| "<none>".into())));
                 return FAIL;
             }
             head = at.unwrap_or_default();
@@ -3772,12 +3772,12 @@ fn certify_pass(
             if at_wt.as_deref() != Some(head.as_str()) {
                 match at_wt {
                     Some(at) if members_merged_on_base(w, path, &kv, &at) => {
-                        w.out(format!("queue.sh {label}: the round worktree is at {at}, the recorded members merged on the recorded base; adopted as the round's head (was {head})"));
+                        w.out(format!("queue {label}: the round worktree is at {at}, the recorded members merged on the recorded base; adopted as the round's head (was {head})"));
                         head = at;
                         set(&mut kv, "head", &head);
                     }
                     _ => {
-                        w.err(format!("queue.sh {label}: the round worktree {} is not at the round's head {head} — refused", wt.display()));
+                        w.err(format!("queue {label}: the round worktree {} is not at the round's head {head} — refused", wt.display()));
                         return FAIL;
                     }
                 }
@@ -3842,13 +3842,13 @@ fn certify_pass(
         kv.remove("red");
         match head_tree {
             Some(tree) => record_pass_tree(&mut kv, &tree),
-            None => w.err(format!("queue.sh {label}: WARNING — the tree of this pass of {batch} could not be read; the round record does not name it")),
+            None => w.err(format!("queue {label}: WARNING — the tree of this pass of {batch} could not be read; the round record does not name it")),
         }
         let ride = Ride::with(w, &kv);
         let started = start_pass_with(w, batch, &head, false, &ride);
         if let Err((rc, out)) = started {
             w.err(format!(
-                "queue.sh {label}: spira-lc refused to start the round {batch} (rc={rc}): {out}"
+                "queue {label}: spira-lc refused to start the round {batch} (rc={rc}): {out}"
             ));
             return FAIL;
         }
@@ -3884,7 +3884,7 @@ fn certify_pass(
                 "the incomplete pass",
                 pass_verdict_event(w, batch, &Verdict::Incomplete(&bounded_text(&why)), false),
             );
-            w.err(format!("queue.sh {label}: {why}; the round is not judged"));
+            w.err(format!("queue {label}: {why}; the round is not judged"));
             say_fault(w, &why);
             return faulted_pass(w, by, label, c, batch, &why);
         };
@@ -3924,7 +3924,7 @@ fn certify_pass(
             );
             say_fault(w, &why);
             w.err(format!(
-                "queue.sh {label}: {why}; the round is not judged\n{}",
+                "queue {label}: {why}; the round is not judged\n{}",
                 tail(&format!("{}{}", out.out, out.err), 40)
             ));
             // A foreign round has no suites to leave unreached.
@@ -3953,20 +3953,20 @@ fn certify_pass(
             );
             let shown = tail(&format!("{}{}", out.out, out.err), 40);
             w.err(format!(
-                "queue.sh {label}: {why}; the round is not judged\n{shown}"
+                "queue {label}: {why}; the round is not judged\n{shown}"
             ));
             say_fault(w, &why);
             let why_shown = format!("{why}\n{shown}");
             if !results.join("ci.result").exists() {
                 if results.join("ci.started").exists() {
                     w.err(format!(
-                        "queue.sh {label}: the CI entry started, so a member's diff may be why it left no verdict"
+                        "queue {label}: the CI entry started, so a member's diff may be why it left no verdict"
                     ));
                 } else if declaration_unchanged(w, &base, path, &wt) {
                     return infra_pass(w, label, c, batch, &why_shown);
                 } else {
                     w.err(format!(
-                        "queue.sh {label}: {} differs from the round's base, so a member's diff may be why the CI entry never ran",
+                        "queue {label}: {} differs from the round's base, so a member's diff may be why the CI entry never ran",
                         gate::own::DECL
                     ));
                 }
@@ -3984,7 +3984,7 @@ fn certify_pass(
             let _ = fs::remove_dir_all(&results);
         }
         let Some(base) = c.r.landref.clone() else {
-            w.err(format!("queue.sh {label}: cannot resolve the landing ref of {} — the round's lint has nothing to judge against", c.r.name));
+            w.err(format!("queue {label}: cannot resolve the landing ref of {} — the round's lint has nothing to judge against", c.r.name));
             return FAIL;
         };
         let began = w.clock.now();
@@ -4055,7 +4055,7 @@ fn certify_pass(
                 pass_verdict_event(w, batch, &Verdict::Incomplete(&bounded_text(&why)), false),
             );
             if !cut.is_empty() {
-                w.err(format!("queue.sh {label}: {why}"));
+                w.err(format!("queue {label}: {why}"));
             }
             *over = Some(Cut { unreached, why: None });
             return FAULT;
@@ -4128,7 +4128,7 @@ fn certify_pass(
             }
             let shown = tail(&out.err, 20);
             w.err(format!(
-                "queue.sh {label}: {why}; the round is not judged\n{shown}"
+                "queue {label}: {why}; the round is not judged\n{shown}"
             ));
             if let Some(v) = run_events_verdict(&results)
                 .filter(|v| v.starts_with("GREEN") || v.starts_with("RED"))
@@ -4145,7 +4145,7 @@ fn certify_pass(
             if let Some(f) = vm_named.as_ref().filter(|f| f.cause == why) {
                 w.out(format!("fault={}", one_line(&f.cause)));
                 w.err(format!(
-                    "queue.sh {label}: the VM script's log, last lines:\n{}",
+                    "queue {label}: the VM script's log, last lines:\n{}",
                     f.tail
                 ));
                 if let Some(key) = &f.settings_key {
@@ -4210,7 +4210,7 @@ fn certify_pass(
     if !(phase_of(w, batch) == "certifying" || already_green || judged_red)
         || kv.get("head") != Some(head.as_str())
     {
-        w.err(format!("queue.sh {label}: the round {batch} changed while it was being certified — the result is discarded; certify again"));
+        w.err(format!("queue {label}: the round {batch} changed while it was being certified — the result is discarded; certify again"));
         return FAIL;
     }
     if !reds.is_empty() {
@@ -4231,7 +4231,7 @@ fn certify_pass(
             pass_verdict_event_with(w, batch, &Verdict::Red(&reds, timings, Some(&runner)), false, &ride)
         });
         if let Err((rc, e)) = recorded {
-            w.err(format!("queue.sh {label}: REFUSED — the red pass of round {batch} was not recorded on spira-lc (rc={rc}): {e}"));
+            w.err(format!("queue {label}: REFUSED — the red pass of round {batch} was not recorded on spira-lc (rc={rc}): {e}"));
             return FAULT;
         }
         note_pass_end(c, &ids_of(&judged), PassEnd::Judged);
@@ -4262,7 +4262,7 @@ fn certify_pass(
         fields.push(("reason", one_line(&reason)));
         round_event(w, &c.s.run, "red", &c.r.name, batch, by, &fields);
         let verdict = format!(
-            "queue.sh {label}: round {batch} is RED at {head}: {}{}",
+            "queue {label}: round {batch} is RED at {head}: {}{}",
             reds.join(","),
             runner_words(&runner)
         );
@@ -4299,7 +4299,7 @@ fn certify_pass(
     // A write that timed out may have applied: the batch row is the arbiter, not the reply.
     let applied = greened.is_err() && phase_of(w, batch) == "green";
     if let (Err((rc, out)), false) = (greened, applied) {
-        w.err(format!("queue.sh {label}: spira-lc refused the GREEN for {batch} (rc={rc}): {out} — the round certificate for {head} is kept; certify again to finish without re-running"));
+        w.err(format!("queue {label}: spira-lc refused the GREEN for {batch} (rc={rc}): {out} — the round certificate for {head} is kept; certify again to finish without re-running"));
         return FAIL;
     }
     note_pass_end(c, &ids_of(&judged), PassEnd::Judged);
@@ -4354,13 +4354,13 @@ fn eject_recipe_changers(
         .filter(|(_, touched)| !touched.is_empty())
         .collect();
     if changers.is_empty() {
-        w.out(format!("queue.sh {label}: {red} is red and no member of {batch} changes a round-recipe input — the red is the harness's; nobody is ejected"));
+        w.out(format!("queue {label}: {red} is red and no member of {batch} changes a round-recipe input — the red is the harness's; nobody is ejected"));
         return;
     }
     let results = rounds_dir(c).join(format!("{batch}.results"));
     let Some(output) = suite_output(&results, red, 0).filter(|o| !o.trim().is_empty())
     else {
-        w.err(format!("queue.sh {label}: {red} is red but left no output in {} — nothing names the evidence, so nobody is ejected; attribute it by hand", results.display()));
+        w.err(format!("queue {label}: {red} is red but left no output in {} — nothing names the evidence, so nobody is ejected; attribute it by hand", results.display()));
         return;
     };
     let evidence = tail(&output, 40);
@@ -4371,7 +4371,7 @@ fn eject_recipe_changers(
             Ok(ids) if !ids.contains(&id) => continue,
             Ok(_) => {}
             Err(e) => {
-                w.err(format!("queue.sh {label}: cannot read the members of {batch} before ejecting {id}: {e} — not ejected"));
+                w.err(format!("queue {label}: cannot read the members of {batch} before ejecting {id}: {e} — not ejected"));
                 continue;
             }
         }
@@ -4398,7 +4398,7 @@ fn eject_recipe_changers(
             ejected.push(id);
         } else {
             w.err(format!(
-                "queue.sh {label}: could not eject {id} for the red {red} (rc={rc})"
+                "queue {label}: could not eject {id} for the red {red} (rc={rc})"
             ));
             w.out(format!("{EJECT_REFUSED}{id}: eject for the red {red} refused (rc={rc})"));
             break;
@@ -4421,7 +4421,7 @@ fn write_round_certificate(
 ) -> Result<String, i32> {
     let Some(tree) = w.git.rev_parse(path, &format!("{head}^{{tree}}")) else {
         w.err(format!(
-            "queue.sh {label}: cannot resolve {head}^{{tree}} — nothing can say what was judged"
+            "queue {label}: cannot resolve {head}^{{tree}} — nothing can say what was judged"
         ));
         return Err(FAIL);
     };
@@ -4440,7 +4440,7 @@ fn write_round_certificate(
     let verdicts = gate::cert::verdicts_dir(w.var("SPIRA_VERDICTS").as_deref(), &c.s.run);
     if let Err(e) = gate::cert::write(&verdicts, &cert) {
         w.err(format!(
-            "queue.sh {label}: cannot record the round certificate for {head}: {e}"
+            "queue {label}: cannot record the round certificate for {head}: {e}"
         ));
         return Err(FAIL);
     }
@@ -4479,7 +4479,7 @@ fn finish_green(
     ) {
         // Not a reason to discard a green round: publish fails closed on the missing record and
         // names it, so the gap is loud at the one place it matters.
-        w.err(format!("queue.sh {label}: WARNING — round {batch} is green but its full-suite local pass for {head} was not recorded ({e}); publish will refuse this head until it is"));
+        w.err(format!("queue {label}: WARNING — round {batch} is green but its full-suite local pass for {head} was not recorded ({e}); publish will refuse this head until it is"));
     }
     if let Ok(kv) = load(w, label, c, batch) {
         for m in kv.members() {
@@ -4518,7 +4518,7 @@ fn finish_green(
         .collect::<Vec<_>>(),
     );
     w.out(format!(
-        "queue.sh {label}: round {batch} is GREEN at {head} (tree {tree}) ran={ran} wall={wall}s{}{}",
+        "queue {label}: round {batch} is GREEN at {head} (tree {tree}) ran={ran} wall={wall}s{}{}",
         runner_words(runner),
         rerun.map(|(step, of)| format!(" only={step} of_pass={of}")).unwrap_or_default()
     ));
@@ -4558,7 +4558,7 @@ fn known_forced_suites(w: &World, label: &str, wt: &Path, suites: &str) -> Resul
     let known = match gate::own::known_suites(wt) {
         Ok(k) => k,
         Err(e) => {
-            w.err(format!("queue.sh {label}: cannot read the suites testenv knows for the round tree: {e} — nothing changed"));
+            w.err(format!("queue {label}: cannot read the suites testenv knows for the round tree: {e} — nothing changed"));
             return Err(FAIL);
         }
     };
@@ -4570,7 +4570,7 @@ fn known_forced_suites(w: &World, label: &str, wt: &Path, suites: &str) -> Resul
     if unknown.is_empty() {
         return Ok(());
     }
-    w.err(format!("queue.sh {label}: --suites names {} which testenv does not know — nothing changed; known suites: {}; round steps: {}", unknown.join(","), known.join(" "), spira_config::round_step::names().join(" ")));
+    w.err(format!("queue {label}: --suites names {} which testenv does not know — nothing changed; known suites: {}; round steps: {}", unknown.join(","), known.join(" "), spira_config::round_step::names().join(" ")));
     Err(FAIL)
 }
 
@@ -4599,19 +4599,19 @@ fn eject(
     let suites = named.join(",");
     let suites = suites.as_str();
     if red && !harness_fault && suites.trim().is_empty() {
-        w.err(format!("queue.sh {label}: --red names no failing check — pass --suites <csv> naming the suite or step that failed, so the resubmit can be held to proving it"));
+        w.err(format!("queue {label}: --red names no failing check — pass --suites <csv> naming the suite or step that failed, so the resubmit can be held to proving it"));
         return USAGE;
     }
     let reason = match read_text(w, reason) {
         Ok(r) if !r.trim().is_empty() => r,
         Ok(_) => {
             w.err(format!(
-                "queue.sh {label}: --reason is required — the bead carries it back to its builder"
+                "queue {label}: --reason is required — the bead carries it back to its builder"
             ));
             return USAGE;
         }
         Err(e) => {
-            w.err(format!("queue.sh {label}: cannot read the reason: {e}"));
+            w.err(format!("queue {label}: cannot read the reason: {e}"));
             return USAGE;
         }
     };
@@ -4644,14 +4644,14 @@ fn eject(
         Some((state, _)) if state == "CI_RUNNING" => {
             let (n, phase) = w.lc.batch_pass(batch).unwrap_or((0, String::new()));
             w.err(format!(
-                "queue.sh {label}: pass {n} (phase {phase}) of round {batch} is running; {} — nothing changed",
+                "queue {label}: pass {n} (phase {phase}) of round {batch} is running; {} — nothing changed",
                 lifecycle::batch::PASS_RUNNING_EXIT
             ));
             return PASS_RUNNING;
         }
         Some(_) => {}
         None => {
-            w.err(format!("queue.sh {label}: cannot tell whether a pass of round {batch} is running — nothing changed"));
+            w.err(format!("queue {label}: cannot tell whether a pass of round {batch} is running — nothing changed"));
             return FAIL;
         }
     }
@@ -4667,7 +4667,7 @@ fn eject(
     if !members.iter().any(|m| m.id == id) {
         let ids: Vec<&str> = members.iter().map(|m| m.id.as_str()).collect();
         w.err(format!(
-            "queue.sh {label}: {id} is not a member of round {batch} (members: {})",
+            "queue {label}: {id} is not a member of round {batch} (members: {})",
             ids.join(" ")
         ));
         return FAIL;
@@ -4676,7 +4676,7 @@ fn eject(
     let mapped = match ci_entry_red_as_default_tiers(&wt, suites) {
         Ok(m) => m,
         Err(e) => {
-            w.err(format!("queue.sh {label}: {e} — nothing changed"));
+            w.err(format!("queue {label}: {e} — nothing changed"));
             return FAIL;
         }
     };
@@ -4697,7 +4697,7 @@ fn eject(
         .collect();
     if let Some(bad) = withs.iter().find(|i| !members.iter().any(|m| m.id == **i)) {
         w.err(format!(
-            "queue.sh {label}: --with names {bad}, which is not a member of round {batch}"
+            "queue {label}: --with names {bad}, which is not a member of round {batch}"
         ));
         return FAIL;
     }
@@ -4748,7 +4748,7 @@ fn eject(
                 } else {
                     format!("the round worktree {} was removed and is not at the round's head {old_head}", wt.display())
                 };
-                w.err(format!("queue.sh {label}: cannot rebuild the round without {id}: {why} — {left}"));
+                w.err(format!("queue {label}: cannot rebuild the round without {id}: {why} — {left}"));
                 return FAIL;
             }
         }
@@ -4763,12 +4763,12 @@ fn eject(
         if w.lc.batch_state(batch).is_some_and(|(state, _)| state == "CI_RUNNING") {
             let (n, phase) = w.lc.batch_pass(batch).unwrap_or((0, String::new()));
             w.err(format!(
-                "queue.sh {label}: pass {n} (phase {phase}) of round {batch} is running; {} — nothing changed",
+                "queue {label}: pass {n} (phase {phase}) of round {batch} is running; {} — nothing changed",
                 lifecycle::batch::PASS_RUNNING_EXIT
             ));
             return PASS_RUNNING;
         }
-        w.err(format!("queue.sh {label}: spira-lc eject-member refused for {id} (rc={rc}): {out} — nothing changed"));
+        w.err(format!("queue {label}: spira-lc eject-member refused for {id} (rc={rc}): {out} — nothing changed"));
         return FAIL;
     }
     let cause = EjectCause::decide(red, harness_fault, suites);
@@ -4797,7 +4797,7 @@ fn eject(
         let forced = forced.as_str();
         if !w.lib.bead_reopen(bead, own_cause.as_str(), forced) {
             w.err(format!(
-                "queue.sh {label}: bead_reopen did not complete for {bead} (cause {}); deciding on the lifecycle row",
+                "queue {label}: bead_reopen did not complete for {bead} (cause {}); deciding on the lifecycle row",
                 own_cause.as_str()
             ));
         }
@@ -4809,7 +4809,7 @@ fn eject(
             let why = bounded_text(&why_text);
             if let Err((rc, out)) = lc_eject_member(w, batch, bead, LC_ACTOR, &why) {
                 w.err(format!(
-                    "queue.sh {label}: spira-lc eject-member refused for {bead} (rc={rc}): {out}"
+                    "queue {label}: spira-lc eject-member refused for {bead} (rc={rc}): {out}"
                 ));
             }
         }
@@ -4834,7 +4834,7 @@ fn eject(
         );
         if bead != id {
             w.out(format!(
-                "queue.sh {label}: ejected {bead} from round {batch} ({})",
+                "queue {label}: ejected {bead} from round {batch} ({})",
                 dependant_reason(bead).unwrap_or_else(|| format!("stacked on {id}"))
             ));
         }
@@ -4862,7 +4862,7 @@ fn eject(
             Ok(()) => {
                 crate::lock::remove_certify_lock(&c.s.queue_dir, &c.r.name, batch);
             }
-            Err((rc, out)) => w.err(format!("queue.sh {label}: spira-lc abandon-batch refused for the emptied round {batch} (rc={rc}): {out} — the round is recorded ended; round open retries the abandon")),
+            Err((rc, out)) => w.err(format!("queue {label}: spira-lc abandon-batch refused for the emptied round {batch} (rc={rc}): {out} — the round is recorded ended; round open retries the abandon")),
         }
         drop_or_warn(w, label, &c, batch, "emptied");
         remove_unheld_tree(w, &c, &path, &wt, batch);
@@ -4883,11 +4883,11 @@ fn eject(
             &format!("round {batch} was emptied"),
         );
         w.out(format!(
-            "queue.sh {label}: ejected {id}; the round {batch} has no member left and is closed"
+            "queue {label}: ejected {id}; the round {batch} has no member left and is closed"
         ));
         let voided = void_stacked(w, by, label, &c, &path, batch);
         if !unreturned.is_empty() {
-            w.err(format!("queue.sh {label}: {} left round {batch} but did not return to REWORK: {} — see above", id, unreturned.join(" ")));
+            w.err(format!("queue {label}: {} left round {batch} but did not return to REWORK: {} — see above", id, unreturned.join(" ")));
             return FAIL;
         }
         return voided.map_or_else(|rc| rc, |()| OK);
@@ -4934,14 +4934,14 @@ fn eject(
     }
     mark_running(&c, batch);
     w.out(format!(
-        "queue.sh {label}: ejected {id} from round {batch}; {} member(s) remain",
+        "queue {label}: ejected {id} from round {batch}; {} member(s) remain",
         survivors.len()
     ));
     w.out(format!("head={new_head}"));
     w.out(format!("members={}", render_members(&survivors)));
     if !unreturned.is_empty() {
         w.err(format!(
-            "queue.sh {label}: {} left round {batch} but did not return to REWORK: {} — see above",
+            "queue {label}: {} left round {batch} but did not return to REWORK: {} — see above",
             id,
             unreturned.join(" ")
         ));
@@ -4965,7 +4965,7 @@ fn carry_mends(
     let beads: Vec<String> = members.iter().map(|m| m.id.clone()).collect();
     let recorded = w.lc.mend_tips(&beads).map_err(|e| {
         w.err(format!(
-            "queue.sh {label}: cannot read the recorded mends: {e}"
+            "queue {label}: cannot read the recorded mends: {e}"
         ));
     })?;
     let carried: Vec<Member> = members
@@ -4985,7 +4985,7 @@ fn carry_mends(
     let base = kv.get("base").unwrap_or("").to_string();
     let new_head = assemble(w, c, path, wt, &base, &carried, &old_head).map_err(|why| {
         w.err(format!(
-            "queue.sh {label}: cannot rebuild the round with its mended tips: {why} — refused"
+            "queue {label}: cannot rebuild the round with its mended tips: {why} — refused"
         ));
     })?;
     set(kv, "members", &render_members(&carried));
@@ -5002,7 +5002,7 @@ fn carry_mends(
         }),
     );
     w.out(format!(
-        "queue.sh {label}: round {batch} rebuilt at {new_head} with its mended tips"
+        "queue {label}: round {batch} rebuilt at {new_head} with its mended tips"
     ));
     Ok(Some(new_head))
 }
@@ -5065,12 +5065,12 @@ pub(super) fn reconcile_unrecorded(w: &World, c: &Ctx, path: &Path) {
                 match record_landing(w, batch, head) {
                     Ok(()) => {
                         let _ = fs::remove_file(e.path());
-                        w.out(format!("queue.sh: round {batch} was landed at {head} with no landing record — recorded now"));
+                        w.out(format!("queue: round {batch} was landed at {head} with no landing record — recorded now"));
                     }
                     Err((3, _)) if landed_elsewhere(w, batch, path, head, &base) => {
                         let _ = fs::remove_file(e.path());
                     }
-                    Err((rc, out)) => w.err(format!("queue.sh: WARNING — landing record for {batch} still refused (rc={rc}): {}", out.trim())),
+                    Err((rc, out)) => w.err(format!("queue: WARNING — landing record for {batch} still refused (rc={rc}): {}", out.trim())),
                 }
             }
             _ => {}
@@ -5142,7 +5142,7 @@ fn land(w: &World, by: &str, batch: &str, repo: Option<&str>, token: Option<&str
         }
         Err((why, rc)) if text.is_empty() => {
             w.io.err(&format!(
-                "{}: queue.sh round land: {batch} not landed\n",
+                "{}: queue round land: {batch} not landed\n",
                 why.word()
             ));
             why.exit(rc)
@@ -5192,7 +5192,7 @@ fn land_round(
     }
     if let Some(head) = landed_head(w, &c, &path, batch) {
         w.out(format!(
-            "queue.sh {label}: round {batch} already landed at {head}"
+            "queue {label}: round {batch} already landed at {head}"
         ));
         return Ok(OK);
     }
@@ -5202,7 +5202,7 @@ fn land_round(
     let g = lock(w, label, &c).map_err(refused)?;
     if let Some(head) = landed_head(w, &c, &path, batch) {
         w.out(format!(
-            "queue.sh {label}: round {batch} already landed at {head}"
+            "queue {label}: round {batch} already landed at {head}"
         ));
         return Ok(OK);
     }
@@ -5210,7 +5210,7 @@ fn land_round(
     let phase = phase_of(w, batch);
     if phase != "green" {
         w.err(format!(
-            "queue.sh {label}: round {batch} is {phase}, not green — certify it first"
+            "queue {label}: round {batch} is {phase}, not green — certify it first"
         ));
         return Err(refused(FAIL));
     }
@@ -5246,7 +5246,7 @@ fn land_round(
     let recorded = match record_landing(w, batch, &head) {
         Ok(()) => true,
         Err((3, _)) if landed_elsewhere(w, batch, &path, &head, &base) => {
-            w.out(format!("queue.sh {label}: round {batch} was recorded LANDED by another landing; {head} is on {base}"));
+            w.out(format!("queue {label}: round {batch} was recorded LANDED by another landing; {head} is on {base}"));
             true
         }
         Err((rc, out)) => {
@@ -5255,7 +5255,7 @@ fn land_round(
             } else {
                 out.trim()
             };
-            w.err(format!("queue.sh {label}: ALARM: {head} is landed and live but spira-lc refused the batch landing record for {batch} (rc={rc}): {why}"));
+            w.err(format!("queue {label}: ALARM: {head} is landed and live but spira-lc refused the batch landing record for {batch} (rc={rc}): {why}"));
             let _ = fs::create_dir_all(rounds_dir(&c));
             let _ = write_atomic(&unrecorded_marker(&c, batch), &head);
             w.scripts.mail_operator(
@@ -5281,7 +5281,7 @@ fn land_round(
         &[("head", head.to_string()), ("members", csv(&members))],
     );
     w.out(format!(
-        "queue.sh {label}: round {batch} landed at {head} — {} member(s)",
+        "queue {label}: round {batch} landed at {head} — {} member(s)",
         members.len()
     ));
     // Activation is the last step: the new release may retire keys the steps above still need.
@@ -5299,7 +5299,7 @@ fn land_round(
         &format!("{head} members={}", csv(&members)),
     );
     if !recorded {
-        w.err(format!("queue.sh {label}: round {batch} has NO batch landing record; the release is live — exiting non-zero"));
+        w.err(format!("queue {label}: round {batch} has NO batch landing record; the release is live — exiting non-zero"));
         return Ok(if rc == OK { FAIL } else { rc });
     }
     Ok(rc)
@@ -5333,13 +5333,13 @@ fn settle_parent(
     let stacked_on = kv.get("base").unwrap_or("").to_string();
     let onto = match record_of(w, c, &parent) {
         Err(e) => {
-            w.err(format!("queue.sh {label}: cannot tell whether round {parent}, which {batch} is stacked on, is still open: {e} — nothing changed"));
+            w.err(format!("queue {label}: cannot tell whether round {parent}, which {batch} is stacked on, is still open: {e} — nothing changed"));
             return Some((LandRefusal::Refused, FAIL));
         }
         Ok(Some(pkv)) => {
             let phead = pkv.get("head").unwrap_or("").to_string();
             if phead == stacked_on {
-                w.err(format!("queue.sh {label}: round {batch} is stacked on round {parent}, which has not landed — land {parent} first; nothing changed"));
+                w.err(format!("queue {label}: round {batch} is stacked on round {parent}, which has not landed — land {parent} first; nothing changed"));
                 return Some((LandRefusal::Stacked, FAIL));
             }
             phead
@@ -5361,7 +5361,7 @@ fn settle_parent(
     let new_head = match assemble(w, c, path, &wt, &onto, &members, &fallback) {
         Ok(h) => h,
         Err(why) => {
-            w.err(format!("queue.sh {label}: round {batch} no longer merges onto {onto}: {why} — nothing changed; eject the member and certify again"));
+            w.err(format!("queue {label}: round {batch} no longer merges onto {onto}: {why} — nothing changed; eject the member and certify again"));
             return Some((LandRefusal::BaseMoved, FAIL));
         }
     };
@@ -5373,7 +5373,7 @@ fn settle_parent(
         ride.sent(w.lc.batch_event(batch, s, v, LC_ACTOR, "\"BaseMoved\"", ride.fields()))
     });
     if let Err((rc, out)) = moved {
-        w.err(format!("queue.sh {label}: spira-lc refused BaseMoved for {batch} (rc={rc}): {out} — the round worktree was rebuilt at {new_head}; certify it again"));
+        w.err(format!("queue {label}: spira-lc refused BaseMoved for {batch} (rc={rc}): {out} — the round worktree was rebuilt at {new_head}; certify it again"));
     }
     if ride.save_rest(w, label, c, kv).is_err() {
         return Some((LandRefusal::Refused, FAIL));
@@ -5388,7 +5388,7 @@ fn settle_parent(
         by,
         &[("head", new_head.to_string()), ("base", onto.to_string())],
     );
-    w.err(format!("queue.sh {label}: round {batch} was stacked on round {parent}, which changed or ended without landing — rebuilt at {new_head} on {onto}; run `queue round certify {batch}`, it is not landed"));
+    w.err(format!("queue {label}: round {batch} was stacked on round {parent}, which changed or ended without landing — rebuilt at {new_head} on {onto}; run `queue round certify {batch}`, it is not landed"));
     Some((LandRefusal::BaseMoved, FAIL))
 }
 
@@ -5425,14 +5425,14 @@ fn remerge_if_moved(
         })
     };
     let (Ok(landed), Ok(mine)) = (files(&old_base, &base_now), files(&old_base, &head)) else {
-        w.err(format!("queue.sh {label}: cannot list the files of round {batch} or of what landed since it was cut — refused, nothing changed"));
+        w.err(format!("queue {label}: cannot list the files of round {batch} or of what landed since it was cut — refused, nothing changed"));
         return Some((LandRefusal::Refused, FAIL));
     };
     let shared: Vec<&String> = landed.intersection(&mine).collect();
     let new_head = match assemble(w, c, path, &wt, &base_now, &members, &head) {
         Ok(h) => h,
         Err(why) => {
-            w.err(format!("queue.sh {label}: round {batch} no longer merges onto {base} ({base_now}): {why} — nothing changed; eject the member and certify again"));
+            w.err(format!("queue {label}: round {batch} no longer merges onto {base} ({base_now}): {why} — nothing changed; eject the member and certify again"));
             return Some((LandRefusal::BaseMoved, FAIL));
         }
     };
@@ -5444,7 +5444,7 @@ fn remerge_if_moved(
         ride.sent(w.lc.batch_event(batch, s, v, LC_ACTOR, "\"BaseMoved\"", ride.fields()))
     });
     if let Err((rc, out)) = moved {
-        w.err(format!("queue.sh {label}: spira-lc refused BaseMoved for {batch} (rc={rc}): {out} — the round worktree was rebuilt at {new_head}; certify it again"));
+        w.err(format!("queue {label}: spira-lc refused BaseMoved for {batch} (rc={rc}): {out} — the round worktree was rebuilt at {new_head}; certify it again"));
     }
     if ride.save_rest(w, label, c, kv).is_err() {
         return Some((LandRefusal::Refused, FAIL));
@@ -5471,7 +5471,7 @@ fn remerge_if_moved(
         ],
     );
     w.err(format!(
-        "queue.sh {label}: round {batch} was cut before {base} moved to {base_now} (files in common with what landed: {}) — re-merged to {new_head}; run `queue round certify {batch}`, it is not landed",
+        "queue {label}: round {batch} was cut before {base} moved to {base_now} (files in common with what landed: {}) — re-merged to {new_head}; run `queue round certify {batch}`, it is not landed",
         if shared.is_empty() { "none".to_string() } else { shared.iter().take(5).map(|f| f.as_str()).collect::<Vec<_>>().join(" ") }
     ));
     Some((LandRefusal::BaseMoved, FAIL))
@@ -5493,7 +5493,7 @@ fn requeue_stranded(w: &World, label: &str, id: &str, tip: &str) -> Option<Strin
                 (state, version) = (s, v)
             }
             _ => {
-                w.err(format!("queue.sh {label}: {id} is still IN_DELIVERY after the abandon and the requeue was refused (rc={rc}): {e}"));
+                w.err(format!("queue {label}: {id} is still IN_DELIVERY after the abandon and the requeue was refused (rc={rc}): {e}"));
                 return None;
             }
         }
@@ -5549,7 +5549,7 @@ fn abandon_with(
     let label = "round abandon";
     let reason = read_text(w, reason).unwrap_or_default();
     if reason.trim().is_empty() {
-        w.err(format!("queue.sh {label}: --reason is required — pass --reason \"<why>\" so the abandon is auditable"));
+        w.err(format!("queue {label}: --reason is required — pass --reason \"<why>\" so the abandon is auditable"));
         return USAGE;
     }
     let Ok((c, path)) = local_ctx(w, label, repo) else {
@@ -5568,13 +5568,13 @@ fn abandon_with(
     let abandoned = match abandoned_record(w, &c, batch) {
         Ok(a) => a,
         Err(e) => {
-            w.err(format!("queue.sh {label}: cannot tell whether round {batch} is recorded: {e} — refused, nothing changed"));
+            w.err(format!("queue {label}: cannot tell whether round {batch} is recorded: {e} — refused, nothing changed"));
             return FAIL;
         }
     };
     let (kv, reason) = match abandoned {
         Some(_) if rounds_dir(&c).join(format!("{batch}.result")).exists() => {
-            w.out(format!("queue.sh {label}: round {batch} is already abandoned and closed — nothing written"));
+            w.out(format!("queue {label}: round {batch} is already abandoned and closed — nothing written"));
             return OK;
         }
         Some(kv) => (kv, reason),
@@ -5618,14 +5618,14 @@ fn considered_abandon(w: &World, label: &str, kv: &Kv, reason: String) -> Result
     let ids: Vec<&str> = members.iter().map(|m| m.id.as_str()).collect();
     if w.lc.batch_state(batch).is_some_and(|(s, _)| s == "CI_RUNNING") {
         w.err(format!(
-            "queue.sh {label}: refused — round {batch} is red ({red}) with {} members ({}) and a pass is running, so eject is refused until the pass reports its verdict and the round is OPEN, ATTRIBUTING or GREEN; wait for that, or set {ABANDON_CONSIDERED_ENV}=\"<why>\" to abandon it whole, recorded on the round's events. Nothing changed",
+            "queue {label}: refused — round {batch} is red ({red}) with {} members ({}) and a pass is running, so eject is refused until the pass reports its verdict and the round is OPEN, ATTRIBUTING or GREEN; wait for that, or set {ABANDON_CONSIDERED_ENV}=\"<why>\" to abandon it whole, recorded on the round's events. Nothing changed",
             ids.len(),
             ids.join(" ")
         ));
         return Err(FAIL);
     }
     w.err(format!(
-        "queue.sh {label}: refused — round {batch} is red ({red}) with {} members ({}) and nothing ejected since; an abandon discards the members the red does not implicate. Eject the culprit and let the rest certify: `queue round eject {batch} <id> --reason <why> --suites <csv> --red`; or set {ABANDON_CONSIDERED_ENV}=\"<why>\" to abandon it whole, recorded on the round's events. Nothing changed",
+        "queue {label}: refused — round {batch} is red ({red}) with {} members ({}) and nothing ejected since; an abandon discards the members the red does not implicate. Eject the culprit and let the rest certify: `queue round eject {batch} <id> --reason <why> --suites <csv> --red`; or set {ABANDON_CONSIDERED_ENV}=\"<why>\" to abandon it whole, recorded on the round's events. Nothing changed",
         ids.len(),
         ids.join(" ")
     ));
@@ -5650,17 +5650,17 @@ fn void_stacked(
             .filter(|kv| kv.get("parent") == Some(parent))
             .collect(),
         Err(e) => {
-            w.err(format!("queue.sh {label}: cannot tell which rounds are stacked on the closed round {parent}: {e} — void them by hand"));
+            w.err(format!("queue {label}: cannot tell which rounds are stacked on the closed round {parent}: {e} — void them by hand"));
             return Err(FAIL);
         }
     };
     let mut rc = Ok(());
     for kv in children {
         let child = kv.get("batch_id").unwrap_or("?").to_string();
-        w.out(format!("queue.sh {label}: voiding round {child}: it is stacked on round {parent}, which closed without landing"));
+        w.out(format!("queue {label}: voiding round {child}: it is stacked on round {parent}, which closed without landing"));
         let reason = format!("voided: stacked on round {parent}, which closed without landing");
         if close_abandoned(w, by, label, c, path, &kv, &reason, "voided") != OK {
-            w.err(format!("queue.sh {label}: round {child} is stacked on the closed round {parent} and could not be voided — abandon it by hand"));
+            w.err(format!("queue {label}: round {child} is stacked on the closed round {parent} and could not be voided — abandon it by hand"));
             rc = Err(FAIL);
         }
     }
@@ -5673,7 +5673,7 @@ fn name_surviving_driver(w: &World, label: &str, c: &Ctx, batch: &str) {
     if crate::lock::certify_held(&c.s.queue_dir, &c.r.name, batch) {
         let holder = crate::lock::certify_holder(&c.s.queue_dir, &c.r.name, batch);
         w.err(format!(
-            "queue.sh {label}: WARNING — a driver of round {batch} could not be stopped ({}); it ends at its next poll",
+            "queue {label}: WARNING — a driver of round {batch} could not be stopped ({}); it ends at its next poll",
             if holder.is_empty() { "holder unrecorded" } else { &holder }
         ));
     }
@@ -5697,7 +5697,7 @@ fn close_abandoned(
         Ok(units) => units,
         Err(e) => {
             spira_config::round_ended::clear_abandoned(&c.s.run, batch);
-            w.err(format!("queue.sh {label}: round {batch} still has a leg running ({e}) — the round stays open and its tree is kept"));
+            w.err(format!("queue {label}: round {batch} still has a leg running ({e}) — the round stays open and its tree is kept"));
             return FAIL;
         }
     };
@@ -5705,7 +5705,7 @@ fn close_abandoned(
         true => reason.to_string(),
         false => {
             w.out(format!(
-                "queue.sh {label}: stopped {} of round {batch}",
+                "queue {label}: stopped {} of round {batch}",
                 stopped.join(" ")
             ));
             format!("{reason} — stopped {}", stopped.join(" "))
@@ -5714,16 +5714,16 @@ fn close_abandoned(
     let why = bounded_text(reason);
     match lc_abandon(w, batch, LC_ACTOR, &why) {
         Ok(()) => {
-            w.out(format!("queue.sh {label}: {batch} abandoned on spira-lc"));
+            w.out(format!("queue {label}: {batch} abandoned on spira-lc"));
             name_surviving_driver(w, label, c, batch);
             crate::lock::remove_certify_lock(&c.s.queue_dir, &c.r.name, batch);
         }
         Err((1, out)) if out.is_empty() => w.err(format!(
-            "queue.sh {label}: spira-lc has no batch row for {batch}"
+            "queue {label}: spira-lc has no batch row for {batch}"
         )),
         Err((rc, out)) => {
             spira_config::round_ended::clear_abandoned(&c.s.run, batch);
-            w.err(format!("queue.sh {label}: spira-lc abandon-batch refused for {batch} (rc={rc}): {out} — the round stays open"));
+            w.err(format!("queue {label}: spira-lc abandon-batch refused for {batch} (rc={rc}): {out} — the round stays open"));
             return FAIL;
         }
     }
@@ -5735,7 +5735,7 @@ fn close_abandoned(
         if state == "IN_DELIVERY" {
             state = requeue_stranded(w, label, &m.id, &m.tip).unwrap_or(state);
         }
-        w.out(format!("queue.sh {label}: {}: {state}", m.id));
+        w.out(format!("queue {label}: {}: {state}", m.id));
     }
     retire_menders(w, c, batch, "round abandoned");
     drop_or_warn(w, label, c, batch, "abandoned");
@@ -5759,7 +5759,7 @@ fn close_abandoned(
         &[("reason", one_line(reason))],
     );
     w.out(format!(
-        "queue.sh {label}: round {batch} abandoned for {}",
+        "queue {label}: round {batch} abandoned for {}",
         c.r.name
     ));
     match void_stacked(w, by, label, c, path, batch) {

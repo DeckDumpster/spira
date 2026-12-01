@@ -81,14 +81,14 @@ fn today(tz: &str) -> String {
 }
 
 fn usage() -> ! {
-    eprintln!("ctrl.sh — operational control plane\n");
-    eprintln!("  ctrl.sh suspend <subject> --reason <text> --owner <bead>");
-    eprintln!("  ctrl.sh resume  <subject>");
-    eprintln!("  ctrl.sh check   <subject>");
-    eprintln!("  ctrl.sh reason  <subject>");
-    eprintln!("  ctrl.sh list");
-    eprintln!("  ctrl.sh suspended     every suspended subject, `subject\\treason` per line");
-    eprintln!("  ctrl.sh divergence");
+    eprintln!("ctrl — operational control plane\n");
+    eprintln!("  ctrl suspend <subject> --reason <text> --owner <bead>");
+    eprintln!("  ctrl resume  <subject>");
+    eprintln!("  ctrl check   <subject>");
+    eprintln!("  ctrl reason  <subject>");
+    eprintln!("  ctrl list");
+    eprintln!("  ctrl suspended     every suspended subject, `subject\\treason` per line");
+    eprintln!("  ctrl divergence");
     spira_otel::oneshot::exit(1);
 }
 

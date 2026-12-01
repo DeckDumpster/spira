@@ -92,7 +92,7 @@ first one that fires."
         "**An incident resolved without an SOP must produce one.** This is \
 `law-bake-rules-into-tools` applied to production, and it is enforced rather than asked for: \
 writing an SOP is what regenerates this page, the regenerated page is the commit that names \
-the incident bead, and a bead closed with no commit naming it is reopened by `dwarf.sh`. An \
+the incident bead, and a bead closed with no commit naming it is reopened by `dwarf`. An \
 incident fixed by hand and forgotten does not close."
             .into(),
     );

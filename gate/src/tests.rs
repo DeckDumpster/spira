@@ -2185,7 +2185,7 @@ fn a_red_is_answered_from_its_record_and_does_not_run_again() {
     let log = g.appended.borrow()[0].clone();
     assert!(log.contains(" replayed=") && log.contains("replayed=key:"), "{log}");
     let err = g.stderr();
-    assert!(err.contains("queue.sh absolve"), "{err}");
+    assert!(err.contains("queue absolve"), "{err}");
     assert!(err.contains(&format!("when {BASE} moves")), "{err}");
 }
 

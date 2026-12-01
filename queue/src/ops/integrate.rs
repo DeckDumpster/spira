@@ -92,7 +92,7 @@ pub fn backfill_carriers(w: &World, apply: bool) -> i32 {
     let names = match w.lib.repos() {
         Ok(n) => n,
         Err(e) => {
-            w.err(format!("queue.sh backfill-carriers: cannot list repositories: {e}"));
+            w.err(format!("queue backfill-carriers: cannot list repositories: {e}"));
             return super::FAIL;
         }
     };
@@ -104,7 +104,7 @@ pub fn backfill_carriers(w: &World, apply: bool) -> i32 {
         let c = match w.lib.context(Some(&name)) {
             Ok((s, r)) => Ctx { s, r },
             Err(e) => {
-                w.err(format!("queue.sh backfill-carriers: {name}: cannot resolve the harness configuration: {e}"));
+                w.err(format!("queue backfill-carriers: {name}: cannot resolve the harness configuration: {e}"));
                 rc = super::FAIL;
                 continue;
             }
@@ -247,7 +247,7 @@ pub(super) fn file(
     }
     if let Some(open) = open_integration(w, c) {
         w.out(format!(
-            "queue.sh {label}: integration {open} is already open for {} — no second one is filed; the collision stays on today's path",
+            "queue {label}: integration {open} is already open for {} — no second one is filed; the collision stays on today's path",
             c.r.name
         ));
         return None;
@@ -281,7 +281,7 @@ pub(super) fn file(
         .filter(|l| !l.is_empty())
     else {
         w.err(format!(
-            "queue.sh {label}: WARNING — the integration bead for {list} was not filed: SPIRA_PLAN_LABEL is unset, so no builder could claim it; the collision stays on today's path"
+            "queue {label}: WARNING — the integration bead for {list} was not filed: SPIRA_PLAN_LABEL is unset, so no builder could claim it; the collision stays on today's path"
         ));
         return None;
     };
@@ -293,7 +293,7 @@ pub(super) fn file(
                 report_refused_filing(w, c, &title, &labels, why);
             }
             w.err(format!(
-                "queue.sh {label}: WARNING — the integration bead for {list} could not be filed; the collision stays on today's path"
+                "queue {label}: WARNING — the integration bead for {list} could not be filed; the collision stays on today's path"
             ));
             return None;
         }
@@ -303,13 +303,13 @@ pub(super) fn file(
     text.push_str(&format!("{id} {list}\n"));
     if let Err(e) = write_atomic(&c.queue_file(RECORD), &text) {
         w.err(format!(
-            "queue.sh {label}: WARNING — integration {id} is filed but not recorded ({e}); its members are not carried"
+            "queue {label}: WARNING — integration {id} is filed but not recorded ({e}); its members are not carried"
         ));
         return None;
     }
     carry(w, &ids, Some(&id));
     w.out(format!(
-        "queue.sh {label}: integration {id} filed for {list} — one dwarf integrates them; no round admits them meanwhile"
+        "queue {label}: integration {id} filed for {list} — one dwarf integrates them; no round admits them meanwhile"
     ));
     Some(id)
 }

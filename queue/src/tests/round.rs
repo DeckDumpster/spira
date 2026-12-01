@@ -3370,7 +3370,7 @@ fn a_suites_boundary_after_the_pass_is_judged_is_ignored_and_exits_ok() {
     );
     assert!(
         t.out()
-            .contains("queue.sh round suites-started: ignored: pass 1 already has its verdict"),
+            .contains("queue round suites-started: ignored: pass 1 already has its verdict"),
         "{}",
         t.out()
     );
@@ -3428,7 +3428,7 @@ fn a_failed_suite_after_the_pass_is_judged_is_ignored_files_no_mender_and_exits_
     );
     assert!(
         t.out()
-            .contains("queue.sh round failed: ignored: pass 1 already has its verdict"),
+            .contains("queue round failed: ignored: pass 1 already has its verdict"),
         "{}",
         t.out()
     );
@@ -7453,7 +7453,7 @@ fn a_bead_ejected_on_a_round_only_step_resubmits_with_a_note_not_a_refusal() {
         assert_eq!(t.run(&args), 0, "{step}: {}", t.err());
         assert!(
             t.out().contains(&format!(
-                "queue.sh resubmit: {step} passes only in the round that carries {T_FIX}"
+                "queue resubmit: {step} passes only in the round that carries {T_FIX}"
             )),
             "{step}: {}",
             t.out()
@@ -11526,7 +11526,7 @@ fn a_green_round_clears_its_members_registry_rows_before_the_release_activates()
     assert_eq!(clears[0].1, "clear-landed sp-a,sp-b");
     let activate = calls.iter().position(|c| c == "release activate").expect("the release activated");
     assert!(clears[0].0 < activate, "{calls:?}");
-    assert!(t.out().contains("queue.sh land-local: landing cleared registry row(s) test:t0aaaaa"), "{}", t.out());
+    assert!(t.out().contains("queue land-local: landing cleared registry row(s) test:t0aaaaa"), "{}", t.out());
 }
 
 #[test_id(tu2mmj7)]
@@ -11536,7 +11536,7 @@ fn a_landing_whose_registry_clear_fails_still_lands_and_says_so() {
     *t.scripts.clear_landed.borrow_mut() = Some(Err("registry busy".into()));
     assert_eq!(t.run(&["round", "land", &batch]), 0, "{}", t.err());
     assert_eq!(t.landed_ref().as_deref(), Some("merged-tb"));
-    assert!(t.err().contains("queue.sh land-local: landed but registry rows were not cleared: registry busy"), "{}", t.err());
+    assert!(t.err().contains("queue land-local: landed but registry rows were not cleared: registry busy"), "{}", t.err());
 }
 
 #[test_id(tibws6k)]

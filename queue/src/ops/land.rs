@@ -123,7 +123,7 @@ pub fn certified(
     match found.filter(certifies) {
         Some(c) => {
             w.err(format!(
-                "queue.sh land-local: tree {tree} certified by {} {} ({}, {} at {})",
+                "queue land-local: tree {tree} certified by {} {} ({}, {} at {})",
                 c.source.word(),
                 c.source.verdict(),
                 c.rev,
@@ -330,7 +330,7 @@ impl PendingActivation {
                     self.base, self.head
                 );
                 w.out(format!(
-                    "queue.sh land-local: release {} not activated: {why}",
+                    "queue land-local: release {} not activated: {why}",
                     self.sha
                 ));
                 if let Some(pin) = &self.pin {
@@ -346,7 +346,7 @@ impl PendingActivation {
         match &outcome {
             super::deploy::Outcome::Activated(sha) => {
                 let _ = fs::remove_file(&self.marker);
-                w.out(format!("queue.sh land-local: activated release {sha}"));
+                w.out(format!("queue land-local: activated release {sha}"));
             }
             super::deploy::Outcome::Superseded(_) => {}
             super::deploy::Outcome::Fault(why) => {
@@ -386,12 +386,12 @@ pub fn land_local_deferring(
     let members_text = match read_text(w, members) {
         Ok(t) => t,
         Err(e) => {
-            w.err(format!("queue.sh land-local: cannot read the members: {e}"));
+            w.err(format!("queue land-local: cannot read the members: {e}"));
             return rc(USAGE);
         }
     };
     if members_text.trim().is_empty() {
-        w.err("queue.sh land-local: --members is required");
+        w.err("queue land-local: --members is required");
         return rc(USAGE);
     }
     let Ok(c) = resolve(w, "land-local", repo) else {
@@ -403,32 +403,32 @@ pub fn land_local_deferring(
     let name = c.r.name.clone();
     if c.r.mode != LandMode::QueueLocal {
         w.err(format!(
-            "queue.sh land-local: repo is not in queue.local mode (mode={})",
+            "queue land-local: repo is not in queue.local mode (mode={})",
             c.r.mode.as_str()
         ));
         return rc(FAIL);
     }
     let Some(base) = c.r.landref.clone() else {
         w.err(format!(
-            "queue.sh land-local: cannot resolve landing ref for {name}"
+            "queue land-local: cannot resolve landing ref for {name}"
         ));
         return rc(FAIL);
     };
     // queue.local's base is a LOCAL branch that happens to contain a slash (local/main).
     if c.r.ref_remote(&base).is_some() {
-        w.err(format!("queue.sh land-local: {name} resolves to a remote-tracking ref ({base}) — not a queue.local base"));
+        w.err(format!("queue land-local: {name} resolves to a remote-tracking ref ({base}) — not a queue.local base"));
         return rc(FAIL);
     }
     if idents(w, "land-local", &[("head", head_arg), ("base", &base)]).is_err() {
         return rc(FAIL);
     }
     let Some(head) = w.git.rev_parse(&path, head_arg) else {
-        w.err("queue.sh land-local: cannot resolve head");
+        w.err("queue land-local: cannot resolve head");
         return rc(FAIL);
     };
     if let Some(wt) = worktree {
         if let Err(e) = crate::ident::check_path("worktree", &wt.display().to_string()) {
-            w.err(format!("queue.sh land-local: {e} — refused"));
+            w.err(format!("queue land-local: {e} — refused"));
             return rc(FAIL);
         }
     }
@@ -456,7 +456,7 @@ pub fn land_local_deferring(
         return rc(FAIL);
     }
     let Some(base_sha) = w.git.rev_parse(&path, &base) else {
-        w.err(format!("queue.sh land-local: cannot resolve {base}"));
+        w.err(format!("queue land-local: cannot resolve {base}"));
         return rc(FAIL);
     };
 
@@ -474,7 +474,7 @@ pub fn land_local_deferring(
     }
 
     if !w.git.is_ancestor(&path, &base_sha, &head) {
-        w.err(format!("queue.sh land-local: {head} does not fast-forward from {base} ({base_sha}) — refused, nothing changed"));
+        w.err(format!("queue land-local: {head} does not fast-forward from {base} ({base_sha}) — refused, nothing changed"));
         return rc(FAIL);
     }
 
@@ -491,13 +491,13 @@ pub fn land_local_deferring(
             Some(reason) => match break_glass(w, &path, &head, reason, given) {
                 Ok(bg) => Some(bg),
                 Err(why) => {
-                    w.err(format!("queue.sh land-local: {refusal}; SPIRA_LAND_UNGATED is set but {why}; refused, nothing changed"));
+                    w.err(format!("queue land-local: {refusal}; SPIRA_LAND_UNGATED is set but {why}; refused, nothing changed"));
                     return rc(FAIL);
                 }
             },
             None => {
                 w.err(format!(
-                    "queue.sh land-local: {refusal}; refused, nothing changed"
+                    "queue land-local: {refusal}; refused, nothing changed"
                 ));
                 return rc(FAIL);
             }
@@ -512,7 +512,7 @@ pub fn land_local_deferring(
             Ok(b) => Some(b),
             Err(why) => {
                 w.err(format!(
-                    "queue.sh land-local: {why}; refused, nothing changed"
+                    "queue land-local: {why}; refused, nothing changed"
                 ));
                 return rc(FAIL);
             }
@@ -533,14 +533,14 @@ pub fn land_local_deferring(
             Ok(p) => Some(p),
             Err(why) => {
                 w.err(format!(
-                    "queue.sh land-local: {why}; refused, nothing changed"
+                    "queue land-local: {why}; refused, nothing changed"
                 ));
                 return rc(FAIL);
             }
         }
     } else {
         w.err(format!(
-            "queue.sh land-local: release step skipped: no release is in force ({}/current is absent) — production does not run {head} until a release is activated",
+            "queue land-local: release step skipped: no release is in force ({}/current is absent) — production does not run {head} until a release is activated",
             c.s.releases.as_deref().map(|p| p.display().to_string()).unwrap_or_else(|| "<SPIRA_RELEASES unset>".into())
         ));
         None
@@ -555,7 +555,7 @@ pub fn land_local_deferring(
                 if let Some(pin) = &pin {
                     let _ = fs::remove_file(pin);
                 }
-                w.err(format!("queue.sh land-local: release {head} failed to build or verify: {why}; refused, {base} left at {base_sha}"));
+                w.err(format!("queue land-local: release {head} failed to build or verify: {why}; refused, {base} left at {base_sha}"));
                 return rc(FAIL);
             }
         },
@@ -566,7 +566,7 @@ pub fn land_local_deferring(
     let base_ref = format!("refs/heads/{base}");
     if !w.git.update_ref(&path, &base_ref, &head, Some(&base_sha)) {
         w.err(format!(
-            "queue.sh land-local: {base} moved concurrently — refused, nothing changed"
+            "queue land-local: {base} moved concurrently — refused, nothing changed"
         ));
         return rc(FAIL);
     }
@@ -581,7 +581,7 @@ pub fn land_local_deferring(
             .rev_parse(&path, &format!("{head}^{{tree}}"))
             .unwrap_or_else(|| "-".into());
         w.err(format!(
-            "queue.sh land-local: UNGATED LANDING of {head} (tree {tree}) onto {base} — no gate PASS or round GREEN certified it; SPIRA_LAND_UNGATED={reason} by={by} evidence={evidence}"
+            "queue land-local: UNGATED LANDING of {head} (tree {tree}) onto {base} — no gate PASS or round GREEN certified it; SPIRA_LAND_UNGATED={reason} by={by} evidence={evidence}"
         ));
         super::landing_log(&c.s.run, &format!("QUEUE UNGATED {} repo={name} head={head} tree={tree} by={by} evidence={evidence} reason={reason}", w.clock.now()));
     }
@@ -596,17 +596,17 @@ pub fn land_local_deferring(
         record_land(w, &c.s.run, &name, m);
         w.lib.gh_issue_closeout(&m.id, &head, &path);
         super::helpers::close_on_land(w, &c.s.submitted_label, &m.id, &head);
-        w.out(format!("queue.sh land-local: {} landed at {head}", m.id));
+        w.out(format!("queue land-local: {} landed at {head}", m.id));
     }
     let landed_ids: Vec<String> = ms.iter().map(|m| m.id.clone()).collect();
     match w.scripts.clear_landed(&landed_ids) {
         Ok(ids) if ids.is_empty() => {}
         Ok(ids) => w.out(format!(
-            "queue.sh land-local: landing cleared registry row(s) {}",
+            "queue land-local: landing cleared registry row(s) {}",
             ids.join(" ")
         )),
         Err(e) => w.err(format!(
-            "queue.sh land-local: landed but registry rows were not cleared: {e}"
+            "queue land-local: landed but registry rows were not cleared: {e}"
         )),
     }
     let lc_faults = ms
@@ -616,7 +616,7 @@ pub fn land_local_deferring(
     for m in &ms {
         for why in super::integrate::land_carried(w, &c, &m.id, &head) {
             w.err(format!(
-                "queue.sh land-local: integration {}: member not landed: {why}",
+                "queue land-local: integration {}: member not landed: {why}",
                 m.id
             ));
         }
@@ -667,17 +667,17 @@ pub fn land_local_deferring(
         None => send_landing_mail(w, mail, &head, outcome.as_ref()),
     }
     w.out(format!(
-        "queue.sh land-local: {base} fast-forwarded to {head} (round {n}, archived at {archive})"
+        "queue land-local: {base} fast-forwarded to {head} (round {n}, archived at {archive})"
     ));
     if name == c.s.home_repo {
         let tree = worktree.unwrap_or(&path);
         let r = w.scripts.boundary_sync(tree);
         if r.rc != 0 {
-            w.err(format!("queue.sh land-local: boundary.sh sync failed (rc={}): {}; run `spira/boundary.sh sync`", r.rc, r.err.trim()));
+            w.err(format!("queue land-local: boundary.sh sync failed (rc={}): {}; run `spira/boundary.sh sync`", r.rc, r.err.trim()));
         }
     }
     if !w.scripts.rebase_waiting_start(&name) {
-        w.err(format!("queue.sh land-local: could not start the rebase of the waiting beads; run `queue.sh rebase-waiting {name}`"));
+        w.err(format!("queue land-local: could not start the rebase of the waiting beads; run `queue rebase-waiting {name}`"));
     }
     if matches!(outcome, Some(super::deploy::Outcome::Fault(_))) {
         return (super::DEPLOY_FAULT, None);
@@ -711,7 +711,7 @@ fn record_land(w: &World, run: &Path, repo: &str, m: &Member) {
     };
     if let Err(e) = rec.write(run, &tsd::default_host(), &tsd::iso_utc(w.clock.now())) {
         w.err(format!(
-            "queue.sh land-local: {}: the landing is not recorded for goodput: {e}",
+            "queue land-local: {}: the landing is not recorded for goodput: {e}",
             m.id
         ));
     }
@@ -759,7 +759,7 @@ pub fn lc_deliver(
     ungated: Option<&BreakGlass>,
 ) -> bool {
     let fail = |why: String| {
-        w.err(format!("queue.sh land-local: spira-lc: {}: {why} — landed on the ref but not LANDED on spira-lc", m.id));
+        w.err(format!("queue land-local: spira-lc: {}: {why} — landed on the ref but not LANDED on spira-lc", m.id));
         false
     };
     if !w.git.is_ancestor(path, &m.tip, head) {
@@ -827,7 +827,7 @@ fn deploy_plan(
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 w.err(format!(
-                    "queue.sh land-local: {head} is text-only from release {rel}: its release takes {rel}'s tested binaries ({})",
+                    "queue land-local: {head} is text-only from release {rel}: its release takes {rel}'s tested binaries ({})",
                     dir.display()
                 ));
                 dir
@@ -863,14 +863,14 @@ pub fn rollback_local(w: &World, repo: Option<&str>) -> i32 {
     };
     if c.r.mode != LandMode::QueueLocal {
         w.err(format!(
-            "queue.sh rollback-local: repo is not in queue.local mode (mode={})",
+            "queue rollback-local: repo is not in queue.local mode (mode={})",
             c.r.mode.as_str()
         ));
         return FAIL;
     }
     let Some(base) = c.r.landref.clone() else {
         w.err(format!(
-            "queue.sh rollback-local: cannot resolve landing ref for {}",
+            "queue rollback-local: cannot resolve landing ref for {}",
             c.r.name
         ));
         return FAIL;
@@ -886,7 +886,7 @@ pub fn rollback_local(w: &World, repo: Option<&str>) -> i32 {
     let n = records::read_seq(&c.queue_file("round-seq"));
     if n < 2 {
         w.err(format!(
-            "queue.sh rollback-local: round-seq is {n} — no landed round to roll back to"
+            "queue rollback-local: round-seq is {n} — no landed round to roll back to"
         ));
         return FAIL;
     }
@@ -895,7 +895,7 @@ pub fn rollback_local(w: &World, repo: Option<&str>) -> i32 {
         .rev_parse(&path, &format!("refs/archive/rounds/{}", n - 1))
     else {
         w.err(format!(
-            "queue.sh rollback-local: refs/archive/rounds/{} has no archived head",
+            "queue rollback-local: refs/archive/rounds/{} has no archived head",
             n - 1
         ));
         return FAIL;
@@ -904,16 +904,16 @@ pub fn rollback_local(w: &World, repo: Option<&str>) -> i32 {
     // landed, so it is verified and activated as it stands — never rebuilt.
     let Some(releases) = c.s.releases.clone() else {
         w.err(
-            "queue.sh rollback-local: SPIRA_RELEASES does not resolve — no release to roll back to",
+            "queue rollback-local: SPIRA_RELEASES does not resolve — no release to roll back to",
         );
         return FAIL;
     };
     if !super::deploy::release_in_force(&releases) {
-        w.err(format!("queue.sh rollback-local: no release is in force ({}/current is absent) — nothing to roll back", releases.display()));
+        w.err(format!("queue rollback-local: no release is in force ({}/current is absent) — nothing to roll back", releases.display()));
         return FAIL;
     }
     if !releases.join(&prev).is_dir() {
-        w.err(format!("queue.sh rollback-local: no release {prev} in {} (pruned, or that round never published one)", releases.display()));
+        w.err(format!("queue rollback-local: no release {prev} in {} (pruned, or that round never published one)", releases.display()));
         return FAIL;
     }
     let plan = super::deploy::Plan {
@@ -927,14 +927,14 @@ pub fn rollback_local(w: &World, repo: Option<&str>) -> i32 {
     if let Err(why) = super::deploy::verify(w, &plan, &prev)
         .and_then(|()| super::deploy::activate(w, &plan, &prev))
     {
-        w.err(format!("queue.sh rollback-local: {why} — could not re-activate release {prev}; nothing changed"));
+        w.err(format!("queue rollback-local: {why} — could not re-activate release {prev}; nothing changed"));
         return FAIL;
     }
     let base_ref = format!("refs/heads/{base}");
     match w.git.rev_parse(&path, &base) {
         Some(cur) => {
             if !w.git.update_ref(&path, &base_ref, &prev, Some(&cur)) {
-                w.err(format!("queue.sh rollback-local: {base} moved concurrently — release rolled back but the ref did not"));
+                w.err(format!("queue rollback-local: {base} moved concurrently — release rolled back but the ref did not"));
                 return FAIL;
             }
         }
@@ -949,7 +949,7 @@ pub fn rollback_local(w: &World, repo: Option<&str>) -> i32 {
         &format!("{base} reset to {prev} (release {prev} re-activated)."),
     );
     w.out(format!(
-        "queue.sh rollback-local: activated release {prev}, {base} reset to {prev}"
+        "queue rollback-local: activated release {prev}, {base} reset to {prev}"
     ));
     OK
 }

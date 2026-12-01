@@ -913,7 +913,7 @@ pub fn run(h: &dyn Host, o: Opts) -> u8 {
         r.check("phase A: model-bin/ holds only MODEL_BINS", mb.is_empty(), || mb.join("; "));
     }
     let install_rc = if releases.join("current").is_dir() { r.install_sh() } else { 1 };
-    r.is0("phase A: install.sh exits 0", install_rc);
+    r.is0("phase A: spira-install exits 0", install_rc);
     let unit_dir_installed = unit_tree(&r.o.unit_dir());
 
     // The builder's label keys, read whenever the release conf exists — not only after a
@@ -1027,7 +1027,7 @@ pub fn run(h: &dyn Host, o: Opts) -> u8 {
                     r.sync_scratch("phase B");
                     let prc = r.install_sh();
                     r.without_round_vm_host();
-                    r.is0(&format!("phase B: install.sh ({pt}) exits 0"), prc);
+                    r.is0(&format!("phase B: spira-install ({pt}) exits 0"), prc);
                     // A failed install leaves the database down; deploy.sh would then read as an
                     // upgrade failure. Attribute it to the install instead.
                     if prc != 0 {
@@ -1162,7 +1162,7 @@ fn phase_d(r: &mut Run, tag: &str, pt: &str, prev_tb: Option<PathBuf>, prev_dir:
     }
     r.sync_scratch("phase D");
     let arc = if r.o.releases().join("current").is_dir() { r.install_sh() } else { 1 };
-    r.is0(&format!("phase D: install.sh ({pt}, aged) exits 0"), arc);
+    r.is0(&format!("phase D: spira-install ({pt}, aged) exits 0"), arc);
     let (ready_path, ready) = r.ready_sh();
     if ready.rc == 0 {
         r.ok("phase D: ready.sh exits 0 after aged install");

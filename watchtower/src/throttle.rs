@@ -169,8 +169,9 @@ fn judge(depth: i64, since_land: Option<i64>, cfg: &Cfg, ctx: &Ctx) {
                 depth, cfg.depth_at, since_land_m
             ));
             let body = format!(
-                "Queue admission throttled: CERTIFIED depth {} (threshold: {} branches), last landing {}m ago.\n\nBuilders are held; Ops, groomer, and other lanes continue.\n\nEngages when depth >= {} AND drain active (< {}m since landing).\nLifts when depth < {}.\nOverride: SPIRA_QUEUE_THROTTLE_OVERRIDE=off in spira.conf\n",
-                depth, cfg.depth_at, since_land_m, cfg.depth_at, cfg.stall_mins, cfg.release_at
+                "Queue admission throttled: CERTIFIED depth {} (threshold: {} branches), last landing {}m ago.\n\nBuilders are held; Ops, groomer, and other lanes continue.\n\nEngages when depth >= {} AND drain active (< {}m since landing).\nLifts when depth < {}.\nOverride: SPIRA_QUEUE_THROTTLE_OVERRIDE=off in {toml}\n",
+                depth, cfg.depth_at, since_land_m, cfg.depth_at, cfg.stall_mins, cfg.release_at,
+                toml = spira_config::FILE_NAME
             );
             let f = Finding::new(
                 ctx.db,
