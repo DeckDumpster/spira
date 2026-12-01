@@ -922,6 +922,71 @@ fn a_tree_whose_workspace_manifest_alone_differs_does_not_run_the_other_trees_te
     assert_eq!(report(&target).acts, [], "the lease clean removed nothing: {said}");
 }
 
+// Real cargo: dropping an output because its hash has no fingerprint is safe only while cargo names
+// both by one hash, for every kind of unit, and a stub cargo cannot show that.
+#[test_id(tnq0xc6)]
+#[test]
+fn a_release_drops_a_superseded_builds_outputs_and_leaves_cargo_every_reusable_unit() {
+    let d = testkit::TempDir::new("bdcli-superseded-real");
+    let tree = d.path().join("tree");
+    let write = |path: &str, text: &str| {
+        std::fs::create_dir_all(tree.join(path).parent().unwrap()).unwrap();
+        std::fs::write(tree.join(path), text).unwrap();
+    };
+    let package = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+    write("Cargo.toml", "[workspace]\nmembers = [\"w\", \"m\"]\nexclude = [\"dep\"]\nresolver = \"2\"\n[profile.dev]\ndebug = \"line-tables-only\"\nsplit-debuginfo = \"unpacked\"\n");
+    write("rust-toolchain.toml", include_str!("../../rust-toolchain.toml"));
+    write("dep/Cargo.toml", &package("dep"));
+    write("dep/src/lib.rs", "pub fn d() {}\n");
+    write("m/Cargo.toml", &format!("{}[lib]\nproc-macro = true\n", package("m")));
+    write("m/src/lib.rs", "extern crate proc_macro;\n#[proc_macro]\npub fn nothing(_: proc_macro::TokenStream) -> proc_macro::TokenStream {\n    Default::default()\n}\n");
+    write("w/Cargo.toml", &format!("{}[features]\nextra = []\n[dependencies]\ndep = {{ path = \"../dep\" }}\nm = {{ path = \"../m\" }}\n", package("w")));
+    write("w/src/lib.rs", "m::nothing!();\npub fn f() {\n    dep::d()\n}\n#[test]\nfn t() {}\n");
+    write("w/src/main.rs", "fn main() {\n    w::f()\n}\n");
+    write("w/tests/it.rs", "#[test]\nfn t() {\n    w::f()\n}\n");
+    let base = d.path().join("pool");
+    let lease = spira_config::build_dir::lease_for(std::slice::from_ref(&base), "sp-test", "spira", 1).unwrap();
+    let target = lease.dir().to_path_buf();
+    let build = |extra: &[&str]| {
+        let out = Command::new("cargo") // real cargo is the subject: only it names a unit's outputs and judges it fresh
+            .args(["build", "--all-targets", "--offline", "-v"])
+            .args(extra)
+            .current_dir(&tree)
+            .env("CARGO_TARGET_DIR", &target)
+            .env("CARGO_TERM_COLOR", "never")
+            .env("RUSTC_WRAPPER", "") // no compiler cache: the sandbox has no network, and the units must be this target's own
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).to_string();
+        assert!(out.status.success(), "{said}");
+        said
+    };
+    let compiled = |said: &str| -> Vec<String> { said.lines().filter_map(|l| l.trim().strip_prefix("Compiling ")?.split(' ').next().map(String::from)).collect() };
+    let outputs = || -> std::collections::BTreeSet<String> { std::fs::read_dir(target.join("debug/deps")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect() };
+    let home = spira_config::resolve::locate_home_for_process().unwrap();
+    let script = home.join(spira_config::build_dir::CLEAN_SCRIPT);
+    let path = std::env::var("PATH").unwrap_or_default();
+    let clean = |release: bool| spira_config::build_dir::clean(&script, &tree, &target, &path, release, "sp-test", None).unwrap();
+
+    clean(false);
+    build(&["--features", "w/extra"]);
+    let superseded = outputs();
+    write("w/src/lib.rs", "m::nothing!();\npub fn f() {\n    dep::d();\n}\n#[test]\nfn t() {}\n");
+    build(&[]);
+    let built = outputs();
+    let said = clean(true);
+    let released = lease.release();
+
+    let left = outputs();
+    let gone: Vec<&String> = built.difference(&left).collect();
+    assert!(!gone.is_empty() && released.trimmed.orphaned > 0, "{said}\n{}", released.trimmed);
+    assert!(gone.iter().all(|n| superseded.contains(*n) && (n.starts_with("w-") || n.starts_with("libw-") || n.starts_with("it-"))), "only the superseded build of the edited crate goes: {gone:?}");
+    assert!(gone.iter().any(|n| n.ends_with(".dwo")) && gone.iter().any(|n| n.ends_with(".rlib")), "{gone:?}");
+    let rebuilt = build(&[]);
+    assert_eq!(compiled(&rebuilt), Vec::<String>::new(), "every unit still usable is fresh: {rebuilt}");
+    assert_eq!(compiled(&build(&["--features", "w/extra"])), ["w"], "the superseded build is the only thing cargo had to make again");
+}
+
 #[test_id(thvvkjk)]
 #[test]
 fn a_unit_built_since_the_last_recorded_run_is_rebuilt_though_no_bytes_changed() {
