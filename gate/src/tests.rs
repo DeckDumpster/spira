@@ -106,6 +106,8 @@ struct Fake {
     timing_report: RefCell<Option<String>>,
     /// Reports answered one per read, in order, ahead of `timing_report`.
     timing_reports: RefCell<std::collections::VecDeque<String>>,
+    /// A report an earlier trial left in the tree: read until something removes it.
+    stale_report: RefCell<Option<String>>,
     /// Every command run_gate was handed, in order.
     cmds: RefCell<Vec<String>>,
     /// Seconds each run_gate advances the clock by, per command kind.
@@ -346,6 +348,7 @@ impl Fake {
             unit_runs: RefCell::new(HashMap::new()),
             timing_report: RefCell::new(None),
             timing_reports: RefCell::default(),
+            stale_report: RefCell::default(),
             cmds: RefCell::new(Vec::new()),
             phase_secs: Cell::new(7),
             marks: RefCell::new(Default::default()),
@@ -628,7 +631,8 @@ impl World for Fake {
     }
     fn read(&self, p: &Path) -> Option<String> {
         if p.ends_with(crate::buildtiming::REPORT) {
-            return self.timing_reports.borrow_mut().pop_front().or_else(|| self.timing_report.borrow().clone());
+            let stale = self.stale_report.borrow().clone();
+            return stale.or_else(|| self.timing_reports.borrow_mut().pop_front()).or_else(|| self.timing_report.borrow().clone());
         }
         self.files.borrow().get(p).cloned()
     }
@@ -677,6 +681,9 @@ impl World for Fake {
         self.appended.borrow_mut().push(line.to_string());
     }
     fn remove(&self, p: &Path) {
+        if p.ends_with(crate::buildtiming::REPORT) {
+            self.stale_report.take();
+        }
         self.removed.borrow_mut().push(p.to_path_buf());
     }
     fn list_dir(&self, dir: &Path) -> Vec<String> {
@@ -6063,6 +6070,32 @@ fn a_unit_the_tools_phase_compiled_and_the_test_build_compiles_again_is_counted_
     assert!(m.contains(" compiled=2 fresh=3 "), "{m}");
     assert!(m.contains(" twice=1"), "{m}");
     assert_eq!(*f.first_builds.borrow(), [(PathBuf::from(GATE_TREE).join("target/debug"), 21)], "the tools compile is part of the folder's first build");
+}
+
+#[test_id(t71elaf)]
+#[test]
+fn a_compile_red_in_the_unit_tools_build_is_the_branchs_at_the_tools_phase() {
+    let f = tree_tools_unit_fake();
+    f.phase_secs.set(7);
+    f.unit_runs.borrow_mut().insert((MERGE_SHA.into(), "build"), (101, "error: could not compile `queue`".into()));
+    assert_eq!(f.run(), FAIL, "{}", f.stderr());
+    assert!(f.verdict_line().contains("reason=branch-red"), "{}", f.verdict_line());
+    assert!(f.stderr().contains("phase 'tools' failed (exit 101)"), "{}", f.stderr());
+    assert!(gate_log(&f).contains(" phases=tools:7,base-"), "the branch trial stopped at its tools: {}", gate_log(&f));
+    assert!(f.first_builds.borrow().is_empty(), "{:?}", f.first_builds.borrow());
+}
+
+#[test_id(tgfgcsw)]
+#[test]
+fn a_timing_report_left_in_the_tree_is_not_counted_as_the_tools_builds() {
+    let f = tree_tools_unit_fake();
+    *f.stale_report.borrow_mut() =
+        Some("<td>Fresh units:</td><td>0</td><td>Dirty units:</td><td>99</td>\nconst UNIT_DATA = [];".into());
+    f.timing_report.borrow_mut().clone_from(&Some(
+        "<td>Fresh units:</td><td>1</td><td>Dirty units:</td><td>2</td>\nconst UNIT_DATA = [];".into(),
+    ));
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    assert!(gate_log(&f).contains(" compiled=6 fresh=3 "), "{}", gate_log(&f));
 }
 
 /// The base trial takes the release's tools even when the branch trial built from its tree:

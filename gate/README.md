@@ -242,7 +242,8 @@ says which, as `tools=release` or `tools=tree:<secs>`.
 In a unit trial the tools phase runs the build phase's `--bins` command, with the `bin` packages added to its
 selection, so that command is fresh when the build phase repeats it and no unit is compiled once for the tools
 and again for the tests. The compile is therefore timed in the tools phase: its `--timings` report counts in
-`compiled=`, `slowest=` and `twice=`, and its seconds in the build folder's first build. Every other trial
+`compiled=`, `slowest=` and `twice=`, and its seconds in the build folder's first build. A compile error in
+any selected package therefore ends the trial at `tools`, before any fence has reported. Every other trial
 builds only the `bin` packages.
 
 Tools built from the tree are copied into `target/tree-tools/<tree id>/` with a `TREE` stamp, and the steps

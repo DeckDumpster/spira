@@ -174,9 +174,9 @@ impl Def {
         self.bins.iter().map(|b| b.package.clone()).collect()
     }
 
-    /// The tools phase: build every `bin` package from the tree, in the profile the unit
-    /// phases use (so a unit composition's build reuses it), and prove each binary exists.
-    /// None when the definition builds nothing.
+    /// The tools phase of a trial that is not a unit composition (a unit one runs its own bins
+    /// build, [`crate::engine::tools_for`]): build every `bin` package from the tree and prove
+    /// each binary exists. None when the definition builds nothing.
     pub fn tools_command(&self, jobs: u64) -> Option<String> {
         if self.bins.is_empty() {
             return None;
