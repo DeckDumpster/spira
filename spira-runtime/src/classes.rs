@@ -147,7 +147,6 @@ pub const CLASSES: &[(&str, EffectClass)] = &[
     ("landing.bump_requeue", Store),
     ("landing.confine", Git),
     ("landing.deliver_by_content", Store),
-    ("landing.deliver_pr_closed", Store),
     ("landing.deliver_pr_merged", Store),
     ("landing.event", Store),
     ("landing.fetch", Git),

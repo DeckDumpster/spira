@@ -57,7 +57,7 @@ The pull-request step for one branch reports with an exit code:
 | 5 | the confinement check was inconclusive; deferred |
 | 6 | already submitted |
 | 7 | merged; the bead is delivered |
-| 8 | closed without merging; the bead is returned |
+| 8 | closed without merging; nothing is recorded |
 | 9 | a required check is red at the current tip; bead reopened |
 
 ## State it owns
@@ -91,7 +91,7 @@ each `spira/*` branch whose bead has been handed on, it rebases the branch onto 
 branch touches only that repository's files (confinement), force-pushes with a lease, opens the pull request
 or refreshes the one that exists, and arms squash auto-merge, which `forge` does only on a base that
 requires a status check; otherwise the pull request stays open and the log says why. On later passes it observes the result: merged
-delivers the bead, closed returns it. The pull request's own CI is the gate; this pass runs none.
+lands the bead, closed records nothing. The pull request's own CI is the gate; this pass runs none.
 
 ### The gated pass
 

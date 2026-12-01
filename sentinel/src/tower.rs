@@ -4,7 +4,6 @@
 //! `load-fence`.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use watchtower::process::{getenv, getenv_i64};
 use watchtower::{conditions, czar_outcome, deploy_fault, dolt_drop, drift, git, load_fence, lock_holders, pr_stall, probes, release_skew, sccache_wedge, slow_query, throttle};
@@ -45,7 +44,7 @@ pub fn run(check: &str, carry: &Carry) -> Result<String, String> {
             czar_outcome::run(n, &client()?, &run, &reg("SPIRA_DB")?, &reg("SPIRA_HOME_REPO")?, &cfg);
         }
         "pr-stall-check" => {
-            let cfg = pr_stall::Cfg { stall_secs: reg_i64("SPIRA_PR_STALL_MINS")? * 60, gh_bin: reg("SPIRA_GH")?, gh_timeout: Duration::from_secs(getenv_i64("GH_TIMEOUT", 120) as u64) };
+            let cfg = pr_stall::Cfg::from_mins(reg_i64("SPIRA_PR_STALL_MINS")?);
             pr_stall::run(n, &run, &reg("SPIRA_DB")?, &reg("SPIRA_HOME_REPO")?, &cfg);
         }
         "lock-holders-check" => return lock_holders_check(n, &run),

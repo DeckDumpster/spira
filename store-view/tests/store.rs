@@ -1080,7 +1080,7 @@ fn a_view_that_does_not_watch_the_incidents_holds_no_list_of_them() {
 
 fn delivery_lists_asked(prefixes: &'static [&'static str]) -> (usize, usize) {
     let list = |p: &Projection| {
-        p.list_answer(&["list", "--delivery", "--state", "PR_OPEN"]).expect("a read the view does not answer is asked of the store every time").unwrap();
+        p.list_answer(&["list", "--delivery", "--state", "QUEUED"]).expect("a read the view does not answer is asked of the store every time").unwrap();
     };
     reads_asked(prefixes, list, "deliveries/sp-a", |w| w.script.lock().unwrap().seen.iter().filter(|a| a.iter().any(|w| w == "--delivery")).count())
 }

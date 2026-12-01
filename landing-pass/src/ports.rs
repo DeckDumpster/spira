@@ -104,8 +104,6 @@ pub trait Lib {
     fn push(&self, tree: &Path, remote: &str, refspec: &str) -> Result<(), String>;
     fn land_subject(&self, id: &str) -> String;
     fn deliver_delivered(&self, id: &str, sha: &str);
-    fn deliver_requeued(&self, id: &str, tip: &str);
-    fn deliver_returned(&self, id: &str, reason: &str);
     fn close_on_land(&self, id: &str, sha: &str);
     /// `spira-lc content-on-base <id> <proof> landing-pass`: the bead's work is already on the
     /// base. True when the store recorded it; a refusal is logged with its exit and stderr.
@@ -116,11 +114,9 @@ pub trait Lib {
     /// `spira_ask_refresh_loop <repo> <name> <branch> <id> <base_fq> <n>` — needs_refresh's
     /// escalation when a pull request has been refreshed `SPIRA_PR_REFRESH_MAX` times.
     fn ask_refresh_loop(&self, repo: &Path, name: &str, branch: &str, id: &str, base_fq: &str, n: u32);
-    /// `spira-lc deliver pr-merged <repo> <id> <br> <merge-sha>`.
-    /// True when the bead was landed (or already past landing); false when spira-lc declined it.
+    /// A merged pull request: the bead event `ContentOnBase`, when the change is in force on the base.
+    /// True when it was recorded; false when it was not, which is logged.
     fn deliver_pr_merged(&self, repo: &Path, id: &str, branch: &str, merge_sha: &str) -> bool;
-    /// `spira-lc deliver pr-closed <id> <reason>`.
-    fn deliver_pr_closed(&self, id: &str, reason: &str);
     /// `spira_git_push --force-with-lease -u <remote> <branch>`; Err(its stderr).
     fn force_push(&self, repo: &Path, remote: &str, branch: &str) -> Result<(), String>;
 }

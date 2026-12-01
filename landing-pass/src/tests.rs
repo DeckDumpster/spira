@@ -296,12 +296,6 @@ impl Lib for FakeLib {
     fn deliver_delivered(&self, id: &str, sha: &str) {
         self.rec(format!("deliver_delivered {id} {sha}"));
     }
-    fn deliver_requeued(&self, id: &str, _: &str) {
-        self.rec(format!("deliver_requeued {id}"));
-    }
-    fn deliver_returned(&self, id: &str, _: &str) {
-        self.rec(format!("deliver_returned {id}"));
-    }
     fn close_on_land(&self, id: &str, sha: &str) {
         self.rec(format!("close_on_land {id} {sha}"));
     }
@@ -325,9 +319,6 @@ impl Lib for FakeLib {
     fn deliver_pr_merged(&self, _: &Path, id: &str, br: &str, sha: &str) -> bool {
         self.rec(format!("deliver_pr_merged {id} {br} {sha}"));
         true
-    }
-    fn deliver_pr_closed(&self, id: &str, reason: &str) {
-        self.rec(format!("deliver_pr_closed {id} {reason}"));
     }
     fn force_push(&self, _: &Path, remote: &str, br: &str) -> Result<(), String> {
         self.rec(format!("force_push {remote} {br}"));
@@ -1666,7 +1657,6 @@ fn a_merge_conflict_on_already_landed_work_does_not_reopen() {
     h.closed("sp-a", "t1");
     h.git.merge_conflict.borrow_mut().insert("spira/sp-a".into());
     h.run();
-    assert!(h.lib.has("deliver_returned sp-a"), "a genuine conflict is a Returned delivery");
     assert!(h.lib.has("reopen sp-a rebase-conflict Reopened by sentinel: branch spira/sp-a conflicts with origin/main. The branch carries 2 commit(s)"));
 }
 
@@ -1931,8 +1921,8 @@ fn the_forge_switch_holds_the_pr_walk_and_the_local_switch_does_not() {
 #[test_id(t3nx68b)]
 #[test]
 fn delivery_rows_accept_a_numeric_version() {
-    assert_eq!(crate::pr::delivery_of(br#"{"delivery":{"state":"PR_OPEN","version":3}}"#), Some(("PR_OPEN".into(), "3".into())));
-    assert_eq!(crate::pr::delivery_of(br#"{"delivery":{"state":"PR_OPEN","version":"4"}}"#), Some(("PR_OPEN".into(), "4".into())));
+    assert_eq!(crate::pr::delivery_of(br#"{"delivery":{"state":"QUEUED","version":3}}"#), Some(("QUEUED".into(), "3".into())));
+    assert_eq!(crate::pr::delivery_of(br#"{"delivery":{"state":"QUEUED","version":"4"}}"#), Some(("QUEUED".into(), "4".into())));
     assert_eq!(crate::pr::delivery_of(br#"{"delivery":null}"#), None);
 }
 
@@ -2241,7 +2231,7 @@ fn push_mode_records_deliveries_through_the_machine() {
     let h = push_fixture();
     h.run();
     assert!(h.lib.has("deliver_delivered sp-a head1"));
-    assert!(h.lib.has("deliver_returned sp-b"));
+    assert!(h.lib.has("reopen sp-b rebase-conflict"));
     assert_eq!(h.lc.probes.get(), 1, "probed once per pass");
 }
 
@@ -2531,7 +2521,7 @@ fn the_pr_pass_proves_content_deliveries_and_is_loud_when_the_machine_fails() {
     let loud = pr_run(&h, &tools);
     assert_eq!(
         loud,
-        vec!["landing-pass: sp-merged: LIFECYCLE: the Delivered event did not happen (show exited 1: Access denied) — the delivery row stays PR_OPEN"]
+        vec!["landing-pass: sp-merged: LIFECYCLE: the Delivered event did not happen (show exited 1: Access denied) — the next pass tries again"]
     );
     assert!(pr_run(&h, &tools).len() == 1, "a refused delivery is tried again next pass");
 }

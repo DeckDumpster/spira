@@ -444,6 +444,20 @@ fn a_delivery_exit_whose_read_cannot_tell_is_cannot_tell_not_inert() {
     assert!(f.events.is_empty());
 }
 
+#[test_id(t94qs4a)]
+#[test]
+fn a_delivery_exit_on_a_bead_in_a_delivery_round_sends_nothing_and_names_the_round_state() {
+    let mut f = Fake::default();
+    f.bead("sp-b", BeadState::Certified);
+    let mut d = DeliveryRow::start_queue("sp-b");
+    d.state = DeliveryState::Batched;
+    f.deliveries.insert("sp-b".into(), d);
+    let a = go(&mut f, "deliver", &["push-delivered", "sp-b", "abc"]);
+    assert_eq!(a.code, NO_ROW, "{a:?}");
+    assert!(a.stdout.contains("is in a delivery round (BATCHED)"), "{}", a.stdout);
+    assert!(f.events.is_empty());
+}
+
 #[test_id(tg7muyf)]
 #[test]
 fn an_infra_verdict_whose_stale_tip_check_cannot_read_is_not_applied() {
