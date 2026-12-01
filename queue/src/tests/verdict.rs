@@ -1875,6 +1875,24 @@ fn a_named_test_only_in_the_fail_evidence_ejects_the_member_that_changed_its_fil
     only_sp_a_is_ejected_with(&t, MCP_FAILED);
 }
 
+#[test_id(th7vxv7)]
+#[test]
+fn a_named_test_red_in_a_members_file_is_rerun_before_that_member_is_ejected() {
+    for place in ["step-log", "fail-evidence"] {
+        let t = named_red_world();
+        *t.forge.rerun_decided.borrow_mut() = None;
+        let red = format!("red\nfailed-step: gate / Run CI\nstep-log: ##[error]Process completed with exit code 1.\n{place}: {MCP_FAILED}\n");
+        assert_eq!(pass_on(&t, &red), 0, "{}", t.err());
+        assert_eq!(count(&t.forge.calls, "workflow-rerun 77 --flip"), 1, "{place}: {}", t.out());
+        assert!(!t.lc.has("eject-member"), "{place}: {:?}", t.lc.calls.borrow());
+        assert!(!has_call(&t.forge.calls, "pr-close"), "{place}");
+        assert!(!t.qfile("red-tips").exists(), "{place}");
+        assert_eq!(pass_on(&t, &red), 0, "{}", t.err());
+        assert_eq!(count(&t.forge.calls, "workflow-rerun"), 1, "{place}");
+        only_sp_a_is_ejected_with(&t, MCP_FAILED);
+    }
+}
+
 #[test_id(tven8nm)]
 #[test]
 fn a_named_test_in_a_file_no_member_changed_is_judged_with_the_failing_line_as_evidence() {
@@ -1894,22 +1912,25 @@ fn a_named_test_in_a_file_no_member_changed_is_judged_with_the_failing_line_as_e
 #[test_id(tok2y0r)]
 #[test]
 fn an_abandoned_setup_red_carries_the_failing_lines_in_its_mail_and_pr_comment() {
+    let first = format!("!! unit spira-landing.service did not start: {}", "journal ".repeat(20));
+    let first = first.trim();
+    let last = "assert deployed_units == expected_units, 'expected 3 units, got 2'";
     let t = T::new(LandMode::Queue);
     lc_batch(&t);
     refused_setup_red(&t);
     t.forge.status.borrow_mut().clear();
     t.forge.status.borrow_mut().push(Some(
-        "red\nfailed-step: gate / Deploy\nstep-log: boom\nfail-evidence: !! unit did not start\nfail-evidence: assert 3 == 2\n".into(),
+        format!("red\nfailed-step: gate / Deploy\nstep-log: boom\nfail-evidence: {first}\nfail-evidence: {last}\n"),
     ));
     assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
     let calls = t.scripts.calls.borrow().join("\n");
     let section = calls.split_once("Failing lines:").unwrap_or_else(|| panic!("{calls}")).1;
-    assert!(section.contains("!! unit did not start") && section.contains("assert 3 == 2"), "{calls}");
-    assert!(
-        t.forge.calls.borrow().iter().any(|c| c.starts_with("pr-comment 12") && c.contains("Failing lines:") && c.contains("!! unit did not start")),
-        "{:?}",
-        t.forge.calls.borrow()
-    );
+    assert!(section.contains(first) && section.contains(last), "{calls}");
+    let forge = t.forge.calls.borrow();
+    let comment = forge.iter().find(|c| c.starts_with("pr-comment 12")).expect("commented");
+    assert!(comment.contains("failed step: gate / Deploy"), "{comment}");
+    let section = comment.split_once("Failing lines:").unwrap_or_else(|| panic!("{comment}")).1;
+    assert!(section.contains(first) && section.contains(last), "{comment}");
 }
 
 #[test_id(tsogawz)]

@@ -351,7 +351,7 @@ it answers is written to the record as `judgement=`. With `SPIRA_BATCHER_ENABLE=
 called and the pass exits 1. A setup red's abandon mail and pull-request comment carry the failure excerpt.
 
 
-Before either, a red that names only tests gets one discriminating rerun. The pass writes
+Before either, a red that names only tests, in the log tail or the failure excerpt, gets one discriminating rerun. The pass writes
 `flip_rerun=<run>`, `flip_tests=<csv>` and `flip_first=<the first run's lines>` to the record and only then
 asks the forge for `workflow-rerun --flip`. The keys are written first so a pass that dies between the two
 leaves a later red read as the second one; the other order could land a flaky test with no record of it.

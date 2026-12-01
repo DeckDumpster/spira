@@ -342,15 +342,20 @@ fn counted_failures(l: &str) -> usize {
         .sum()
 }
 
-/// `(test, its line)` for each failing test of the red. None when any failed job names no test
-/// or counts more failures than it names: a rerun would leave some without a fix bead.
+/// `(test, its line)` for each failing test of the red, from the log tail and the failure
+/// excerpt. None when any failed job names no test or counts more failures than it names: a
+/// rerun would leave some without a fix bead.
 fn named_failures(out: &str) -> Option<Vec<(String, String)>> {
     // One block per `failed-step:`, after the lines that precede the first.
     let mut jobs: Vec<Vec<&str>> = vec![Vec::new()];
     for l in out.lines() {
         if l.starts_with("failed-step: ") {
             jobs.push(Vec::new());
-        } else if let (Some(line), Some(job)) = (l.strip_prefix("step-log: "), jobs.last_mut()) {
+        } else if let (Some(line), Some(job)) = (
+            l.strip_prefix("step-log: ")
+                .or_else(|| l.strip_prefix("fail-evidence: ")),
+            jobs.last_mut(),
+        ) {
             job.push(line.trim());
         }
     }
@@ -2387,16 +2392,16 @@ fn setup_red(w: &World, c: &Ctx, b: &Batch, out: &str, bo: &str) -> i32 {
     } else {
         format!("Failing lines:\n{}\n", failure_evidence(out).trim())
     };
-    // Ahead of the log tail: the comment is cut from the end.
     let evidence = format!(
-        "no suite annotations ({same}); {failing}failed step: {shown}; {unread}log tail:\n{log}"
+        "no suite annotations ({same}); failed step: {shown}; {unread}log tail:\n{log}"
     );
-    w.forge.pr_comment(
-        &c.s.forge,
-        b.path,
-        &b.pr,
-        &crate::ident::bounded_text(&format!("Batch abandoned: {evidence}")),
-    );
+    let mut comment = crate::ident::bounded_text(&format!("Batch abandoned: {evidence}"));
+    if !failing.is_empty() {
+        // The argv-text cap would cut the lines the section exists to carry.
+        comment.push_str("\n\n");
+        comment.extend(failing.chars().take(COMMENT_SECTION_MAX));
+    }
+    w.forge.pr_comment(&c.s.forge, b.path, &b.pr, &comment);
     w.scripts.mail_operator(
         &format!("Merge queue: {name} PR {pr} red in setup, abandoned"),
         &format!(
@@ -2498,6 +2503,8 @@ const FLIP_RERUN: &str = "flip_rerun";
 const FLIP_TESTS: &str = "flip_tests";
 const FLIP_FIRST: &str = "flip_first";
 const FLIP_LINE_MAX: usize = 300;
+/// Keeps a comment's failing lines well under the kernel's limit on one argument.
+const COMMENT_SECTION_MAX: usize = 8000;
 
 /// The one discriminating rerun of a red that names only tests
 /// (law-a-flipping-test-is-disabled-by-a-registry-row). `None`: no rerun, judge the red.
