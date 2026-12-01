@@ -641,19 +641,25 @@ pub fn check_status(
                         ],
                     );
                     step_lines.push(format!("failed-step: {job} / {step}"));
+                    let tail = step_log_tail(&logs.text(), STEP_LOG_TAIL);
+                    // A failed call's output is no log: judging it would judge an unread red.
+                    if !logs.ok() || tail.is_empty() {
+                        let why = if logs.ok() {
+                            "empty log".to_string()
+                        } else {
+                            format!("gh exit {}", logs.code)
+                        };
+                        step_lines.push(format!("step-log-unread: {job} / {step} ({why})"));
+                        continue;
+                    }
                     step_lines.extend(
-                        step_log_tail(&logs.text(), STEP_LOG_TAIL)
-                            .into_iter()
-                            .map(|l| format!("step-log: {}", redact_line(&l))),
+                        tail.iter()
+                            .map(|l| format!("step-log: {}", redact_line(l))),
                     );
                     let mut excerpt = failure_excerpt(&logs.text());
                     if excerpt.is_empty() {
                         excerpt.push("no FAIL/assert/panic lines found; log tail:".into());
-                        excerpt.extend(
-                            step_log_tail(&logs.text(), STEP_LOG_TAIL)
-                                .iter()
-                                .map(|l| redact_line(l)),
-                        );
+                        excerpt.extend(tail.iter().map(|l| redact_line(l)));
                     }
                     step_lines.extend(excerpt.into_iter().map(|l| format!("fail-evidence: {l}")));
                 }

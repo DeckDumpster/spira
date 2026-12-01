@@ -50,6 +50,7 @@ Detail lines follow, each with a fixed prefix:
 | `head-sha: <sha>` | a run was listed; the caller compares it with the head it sealed |
 | `run-url:`, `run-id:` | the run is green or red |
 | `failed-step: <job> / <step>`, `step-log:`, `fail-evidence:` | red: each failed step, the tail of its log and the failing lines found in it |
+| `step-log-unread: <job> / <step> (<why>)` | red: that step's log could not be read (`gh exit <code>` or `empty log`); it takes the place of the step's `step-log:` and `fail-evidence:` lines |
 | `build-error:` | red with a failed `build` job: up to five compiler errors |
 | `capacity: <marker>` | a provision fault whose log carries a capacity refusal |
 | `runner-lost: <job>` | the runner went away under the job |

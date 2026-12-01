@@ -216,6 +216,24 @@ fn tagged<'a>(out: &'a str, prefix: &str) -> Vec<&'a str> {
     out.lines().filter_map(|l| l.strip_prefix(prefix)).collect()
 }
 
+const STEP_LOG_UNREAD: &str = "step-log-unread: ";
+/// The record key holding when a red's failed-step log was first not read.
+const LOG_UNREAD: &str = "log_unread";
+
+fn log_unread_since(kv: &Kv) -> Option<u64> {
+    kv.get(LOG_UNREAD).and_then(|t| t.trim().parse().ok())
+}
+
+/// True while an unread red is not yet to be judged.
+fn within_unread_bound(c: &Ctx, since: u64, now: u64) -> bool {
+    now.saturating_sub(since) < c.s.verdict.ci_idle_sec
+}
+
+/// An answer that came and carries no unread line ends the wait; no answer says nothing.
+fn ends_unread_wait(out: &str) -> bool {
+    !out.trim().is_empty() && tagged(out, STEP_LOG_UNREAD).is_empty()
+}
+
 /// The red suites of a check-status answer, de-duplicated, as a CSV.
 pub fn red_suites_csv(out: &str) -> String {
     let mut seen: Vec<&str> = Vec::new();
@@ -426,6 +444,16 @@ fn settle_locked(w: &World, c: &Ctx, path: &Path) -> (i32, String) {
         }
     }
     let out = publish_status(w, c, path, &kv);
+    if ends_unread_wait(&out) && kv.get(LOG_UNREAD).is_some() {
+        let mut cleared = kv.clone();
+        cleared.remove(LOG_UNREAD);
+        if let Err(e) = write_atomic(&pfile, &cleared.render()) {
+            w.err(format!(
+                "verdict {name}: publish PR {pr}: cannot clear the unread log's clock: {e}"
+            ));
+            return (FAIL, out);
+        }
+    }
     let rc = match normalize_status(first_line(&out)) {
         "green" => {
             if !w
@@ -459,7 +487,10 @@ fn settle_locked(w: &World, c: &Ctx, path: &Path) -> (i32, String) {
             OK
         }
         "red" if red_suites_csv(&out).is_empty() && test_red_csv(&out).is_empty() => {
-            publish_fault(w, c, path, &kv, &pr, &out)
+            match publish_unread_wait(w, c, &kv, &pr, &out) {
+                Some(rc) => rc,
+                None => publish_fault(w, c, path, &kv, &pr, &out),
+            }
         }
         "red" => RED,
         "harness_fault" if tagged(&out, "missing-workflow: ").is_empty() => {
@@ -519,6 +550,32 @@ fn settle_locked(w: &World, c: &Ctx, path: &Path) -> (i32, String) {
         }
     };
     (rc, out)
+}
+
+/// `Some`: the red's failed-step log is unread and still inside its bound, so it is not judged.
+fn publish_unread_wait(w: &World, c: &Ctx, kv: &Kv, pr: &str, out: &str) -> Option<i32> {
+    let name = c.r.name.as_str();
+    let line = *tagged(out, STEP_LOG_UNREAD).first()?;
+    let now = w.clock.now();
+    match log_unread_since(kv) {
+        Some(since) if !within_unread_bound(c, since, now) => return None,
+        Some(_) => {}
+        None => {
+            let mut first = kv.clone();
+            first.remove(LOG_UNREAD);
+            first.push(LOG_UNREAD, &now.to_string());
+            if let Err(e) = write_atomic(&c.queue_file("publish"), &first.render()) {
+                w.err(format!(
+                    "verdict {name}: publish PR {pr}: cannot record the unread log: {e}"
+                ));
+                return Some(FAIL);
+            }
+        }
+    }
+    w.out(format!(
+        "verdict {name}: publish PR {pr} red — failed-step log unread ({line}); reading again next pass"
+    ));
+    Some(OK)
 }
 
 /// What a pending publish PR's checks say to do.
@@ -1275,10 +1332,18 @@ fn process(w: &World, c: &Ctx, path: &Path, rec: &Open) -> i32 {
         pr_state,
     };
 
-    let out = w
-        .forge
-        .check_status(&c.s.forge, path, &b.pr, &b.branch)
-        .unwrap_or_else(|| "pending".into());
+    let answer = w.forge.check_status(&c.s.forge, path, &b.pr, &b.branch);
+    let answered = answer.is_some();
+    let out = answer.unwrap_or_else(|| "pending".into());
+    if answered && ends_unread_wait(&out) && b.kv.get(LOG_UNREAD).is_some() {
+        if let Err(e) = rewrite(w, c, &b, &[LOG_UNREAD], &[]) {
+            w.err(format!(
+                "verdict {name}: PR {} cannot clear the unread log's clock: {e}",
+                b.pr
+            ));
+            return FAIL;
+        }
+    }
     let raw = first_line(&out);
     let status = normalize_status(if raw.is_empty() { "pending" } else { raw }).to_string();
     if status != "pending" {
@@ -2258,7 +2323,21 @@ fn setup_red(w: &World, c: &Ctx, b: &Batch, out: &str, bo: &str) -> i32 {
         lines.insert(0, format!("failed step: {shown}"));
         return eject_red_members(w, c, b, &[(b.members[0].clone(), lines)], &step, bo);
     }
-    let evidence = format!("no suite annotations ({same}); failed step: {shown}; log tail:\n{log}");
+    // `unread_wait` let this through only past its bound, so the clock is recorded.
+    let unread: String = log_unread_since(&b.kv).map_or_else(String::new, |since| {
+        tagged(out, STEP_LOG_UNREAD)
+            .iter()
+            .map(|l| {
+                format!(
+                    "Failed-step log unread since {}: {l}\n",
+                    tsd::iso_utc(since)
+                )
+            })
+            .collect()
+    });
+    let evidence = format!(
+        "no suite annotations ({same}); failed step: {shown}; {unread}log tail:\n{log}"
+    );
     w.forge.pr_comment(
         &c.s.forge,
         b.path,
@@ -2268,7 +2347,7 @@ fn setup_red(w: &World, c: &Ctx, b: &Batch, out: &str, bo: &str) -> i32 {
     w.scripts.mail_operator(
         &format!("Merge queue: {name} PR {pr} red in setup, abandoned"),
         &format!(
-            "## Batch abandoned\nBatch PR {pr} for {name} (head {}) is red with no suite annotations ({same}); members are requeued and the next batch is cut.\n\nFailed step: {shown}\nFirst failed step: {}\n\nLog tail:\n{log}\n",
+            "## Batch abandoned\nBatch PR {pr} for {name} (head {}) is red with no suite annotations ({same}); members are requeued and the next batch is cut.\n\nFailed step: {shown}\nFirst failed step: {}\n{unread}\nLog tail:\n{log}\n",
             b.head,
             if first.is_empty() { "unknown" } else { &first }
         ),
@@ -2465,6 +2544,29 @@ pub(super) fn file_flips(
     Ok(())
 }
 
+/// `Some`: the red's failed-step log is unread and still inside its bound, so it is not judged.
+fn unread_wait(w: &World, c: &Ctx, b: &Batch, out: &str, bo: &str) -> Option<i32> {
+    let (name, pr) = (b.name, &b.pr);
+    let line = *tagged(out, STEP_LOG_UNREAD).first()?;
+    let now = w.clock.now();
+    match log_unread_since(&b.kv) {
+        Some(since) if !within_unread_bound(c, since, now) => return None,
+        Some(_) => {}
+        None => {
+            if let Err(e) = rewrite(w, c, b, &[LOG_UNREAD], &[(LOG_UNREAD, &now.to_string())]) {
+                w.err(format!(
+                    "verdict {name}: PR {pr} cannot record the unread log: {e}"
+                ));
+                return Some(FAIL);
+            }
+        }
+    }
+    w.out(format!(
+        "verdict {name}: PR {pr} red — {bo}failed-step log unread ({line}); reading again next pass"
+    ));
+    Some(OK)
+}
+
 /// A red batch PR goes to the batcher persona (D1): the suites and a run link, nothing else
 /// touched — the PR and its members stay exactly as they are.
 fn red(w: &World, c: &Ctx, b: &Batch, out: &str) -> i32 {
@@ -2481,6 +2583,9 @@ fn red(w: &World, c: &Ctx, b: &Batch, out: &str) -> i32 {
             "verdict {name}: PR {pr} red — {bo}judgement already called ({j})"
         ));
         return OK;
+    }
+    if let Some(rc) = unread_wait(w, c, b, out, bo) {
+        return rc;
     }
     note_red_evidence(w, c, b, out);
     let mut suites = red_suites_csv(out);

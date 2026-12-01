@@ -341,7 +341,7 @@ an empty answer is `pending`, and `provision_fault` is treated as `harness_fault
 | `red` | see below |
 | anything else | `unknown check status`, exit 1 |
 
-A red that already carries `judgement=` on the record is left alone. A red that names no suite and whose
+A red that already carries `judgement=` on the record is left alone. A red with a `step-log-unread:` line is not judged: the record keeps `log_unread`, the time of the first such pass, and each pass reads the run again until the log is read (which clears it, as any other answer does) or `SPIRA_QUEUE_CI_IDLE_SEC` has passed. A red judged after that bound as a setup red says in its abandon notice since when the log was unread. A `queue.local` publish red that names no suite or test waits the same way, on the publish record. A red that names no suite and whose
 failed step or log is the CI infrastructure's own is never pinned on a member. A red that names suites or
 tests bars each member's tip and is handed to `batcher judgement-ci`; the id it answers is written to the
 record as `judgement=`. With `SPIRA_BATCHER_ENABLE=0` the judgement cannot be called and the pass exits 1.
