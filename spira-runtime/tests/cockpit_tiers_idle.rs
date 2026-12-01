@@ -88,7 +88,8 @@ fn rig(name: &str) -> Rig {
     // Run, unlike `spira-lc`: the unit manifest has no seam for the watcher names but the
     // release's `watchd`, and without them `SP_UNIT_DRIFT` is `?` whatever directory it reads.
     testkit::write_exe(dir.join("bin/watchd"), "#!/bin/sh\n");
-    // What the probes read outside the run directory. The checkout and the wiki hold no `.git`.
+    // What the probes read outside the run directory. The checkout, the wiki and prod hold no `.git`
+    // until a later phase runs git in them.
     let (checkout, home_dir) = (dir.join("checkout"), dir.join("home"));
     let (wiki, projects, prod) = (dir.join("wiki"), dir.join("projects"), dir.join("prod/spira"));
     for d in [&checkout, &home_dir.join(".config/systemd/user"), &wiki, &projects, &prod] {
@@ -451,6 +452,7 @@ fn each_gated_probe_reads_again_when_its_input_moves(r: &Rig) {
     }
     let was = all();
     testkit::git(std::path::Path::new(&cfg.wiki), &["init", "-q", "-b", "main"]);
+    testkit::settle_git_refs(std::path::Path::new(&cfg.wiki));
     assert!(moved(&was).contains(&"statute"), "the wiki's refs");
 
     let was = all();
@@ -470,6 +472,7 @@ fn each_gated_probe_reads_again_when_its_input_moves(r: &Rig) {
     std::fs::create_dir_all(&prod).unwrap();
     let was = all();
     testkit::git(&prod, &["init", "-q", "-b", "main"]);
+    testkit::settle_git_refs(&prod);
     assert!(moved(&was).contains(&"unsent"), "the refs ACCEPTANCE reads");
 
     let mut carried: [Carry; 3] = Default::default();
@@ -577,6 +580,7 @@ fn only_an_input_moves_a_windowed_value(r: &mut Rig) {
     let home = r._dir.path().join("checkout");
     testkit::git(&home, &["init", "-q", "-b", "local/main"]);
     testkit::git(&home, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "spira: land sp-funnel"]);
+    testkit::settle_git_refs(&home);
     std::fs::write(r.run.join("sp-funnel.log"), "").unwrap();
     {
         let mut store = r.store.lock().unwrap();
