@@ -1,6 +1,6 @@
 TYPE=u32
 GROUP=runtime
-DOC=Seconds with WORKING work and no Submit before watch.transitions pages a WORKING→SUBMITTED STALL.
+DOC=Seconds with no Submit before watch.transitions pages a WORKING→SUBMITTED STALL, counted only while the scope holds WORKING work.
 DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
     : "${SPIRA_TRANSITIONS_SUBMIT_BOUND:=3600}"
 SPIRA_CONF_DEFAULT_EOF

@@ -16,8 +16,10 @@
 //! (`law-repeating-conditions-escalate-once`) and cleared when it drains. The edges and their
 //! keys:
 //!
-//! - WORKING→SUBMITTED: WORKING ≥ `SPIRA_TRANSITIONS_WORKING_MIN` and no Submit inside
-//!   `SPIRA_TRANSITIONS_SUBMIT_BOUND` seconds.
+//! - WORKING→SUBMITTED: WORKING ≥ `SPIRA_TRANSITIONS_WORKING_MIN`, and the scope has held
+//!   WORKING work for `SPIRA_TRANSITIONS_SUBMIT_BOUND` seconds with no Submit. The wait counts
+//!   only while the scope holds WORKING work, from the later of its last Submit and the start of
+//!   that spell; a bead reclaimed and claimed again does not restart it.
 //! - SUBMITTED→IN_DELIVERY: the oldest SUBMITTED or CERTIFIED bead waiting for a cut has itself waited `SPIRA_TRANSITIONS_CUT_BOUND` (a SUBMITTED bead whose gate is queued behind full gate slots, backed off by the landing pass, or running inside `SPIRA_GATE_TIMEOUT`, is not waiting, and a SUBMITTED or CERTIFIED bead whose unlanded prerequisite (its row's `blocked_by`, or the batcher's refusal) is itself WORKING, SUBMITTED, CERTIFIED or IN_DELIVERY is waiting on it, not uncovered (the rule is `watchers::dependency`, shared with `watch.throughput`; an idle prerequisite does not excuse the wait, and the page names it and its state)), fewer rounds are open on the repo than `SPIRA_ROUND_MAX_OPEN`, and no Delivered inside the bound. A bead waiting behind a full set of open rounds is queued, not stalled, and the round that just closed has not been closed that long. A held bead, and one whose tip is already on the landing ref, is not waiting and is left out of the SUBMITTED and CERTIFIED rows.
 //! - SUBMITTED→LANDED: a SUBMITTED or CERTIFIED bead of a repo whose land mode is `pr` is judged by its pull request (the landing task's read, `landing::PrRead`), not by a gate or a cut. Checks queued or running page nothing while the landing task is observing (inside `SPIRA_TRANSITIONS_TASK_BOUND`); red checks page at once; no pull request, an unread, green or merged one not recorded landed pages after `SPIRA_TRANSITIONS_PR_BOUND`, counted from the read's `since` (from submission without a read). A bead the landing task holds behind another branch's open pull request pages nothing while the landing task is observing and that branch's bead is live; otherwise it pages after the same bound, naming the pull request. Unowned, and not tested against Delivered.
 //! - IN_DELIVERY→LANDED: the oldest IN_DELIVERY work older than `SPIRA_TRANSITIONS_DELIVER_BOUND` and no Delivered inside it;
@@ -344,6 +346,9 @@ pub struct Snapshot {
     /// Bead → its first unlanded prerequisite: the lifecycle row's `blocked_by`, under the batchers' refusals.
     #[serde(default)]
     pub blocked: BTreeMap<String, String>,
+    /// Per scope, when its current WORKING spell started; the row fills it from its carry.
+    #[serde(default)]
+    pub working_from: BTreeMap<String, u64>,
 }
 
 /// An edge owner's last sign of life, epoch seconds, and the action of its that failed, if one did.
@@ -425,6 +430,9 @@ pub struct Carry {
     /// wait counts from (0: from when it entered its state).
     #[serde(default)]
     pub unexplained: BTreeMap<String, Option<u64>>,
+    /// Per scope holding WORKING work, when its current unbroken spell of it started.
+    #[serde(default)]
+    pub working_from: BTreeMap<String, u64>,
     /// What holds the stall edges while the work plane is halted; empty when it is not.
     pub halted: String,
     /// The last time a halt was seen: no edge's wait counts from before it.
@@ -491,10 +499,24 @@ pub fn dur(s: u64) -> String {
     }
 }
 
-/// Seconds since the newest `kind` in `scope`, or `None` when none is inside the horizon.
+/// When the newest `kind` in `scope` happened, or `None` when none is inside the horizon.
+fn newest(snap: &Snapshot, scope: &str, kind: &str) -> Option<u64> {
+    if scope == ALL { snap.last.values().filter_map(|k| k.get(kind)).max().copied() } else { snap.last.get(scope).and_then(|k| k.get(kind)).copied() }
+}
+
+/// Seconds since the newest `kind` in `scope`.
 fn since_last(snap: &Snapshot, scope: &str, kind: &str, now: u64) -> Option<u64> {
-    let newest = if scope == ALL { snap.last.values().filter_map(|k| k.get(kind)).max().copied() } else { snap.last.get(scope).and_then(|k| k.get(kind)).copied() };
-    newest.map(|t| now.saturating_sub(t))
+    newest(snap, scope, kind).map(|t| now.saturating_sub(t))
+}
+
+fn oldest_working_since(snap: &Snapshot, scope: &str) -> Option<u64> {
+    members(snap, scope, "WORKING").map(|(_, since)| since).min()
+}
+
+/// How long `scope` has held WORKING work with no Submit.
+fn working_wait(snap: &Snapshot, scope: &str, now: u64) -> u64 {
+    let spell = snap.working_from.get(scope).copied().or_else(|| oldest_working_since(snap, scope));
+    spell.map_or(0, |start| now.saturating_sub(start.max(newest(snap, scope, "Submit").unwrap_or(0))))
 }
 
 /// `3h05m`, or `>6h00m` when nothing was seen back to the horizon.
@@ -589,8 +611,7 @@ impl Stall {
 }
 
 fn last_at(snap: &Snapshot, scope: &str, kind: &str) -> String {
-    let newest = if scope == ALL { snap.last.values().filter_map(|k| k.get(kind)).max().copied() } else { snap.last.get(scope).and_then(|k| k.get(kind)).copied() };
-    newest.map_or_else(|| format!("none since {}", iso8601(snap.horizon)), iso8601)
+    newest(snap, scope, kind).map_or_else(|| format!("none since {}", iso8601(snap.horizon)), iso8601)
 }
 
 fn dependency_clause(snap: &Snapshot, scope: &str) -> Option<String> {
@@ -607,11 +628,12 @@ fn dependency_clause(snap: &Snapshot, scope: &str) -> Option<String> {
     dependency::clause(&waits)
 }
 
-fn evidence(snap: &Snapshot, scope: &str, now: u64, held: &[&str], exit: &str, bound: u64) -> String {
+/// `waited` says which exit has not happened, and for how long.
+fn evidence(snap: &Snapshot, scope: &str, now: u64, held: &[&str], waited: &str, bound: u64) -> String {
     let t = table(snap, scope, now);
     let held: Vec<String> = held.iter().map(|n| row_text(n, &t[n])).collect();
     let lasts: Vec<String> = ["Claim", "Submit", "Cut", "Delivered"].iter().map(|k| format!("{k} {}", last_at(snap, scope, k))).collect();
-    format!("{}; no {exit} for {} (bound {}); last: {}", held.join(", "), ago(since_last(snap, scope, exit, now), snap, now), dur(bound), lasts.join(", "))
+    format!("{}; {waited} (bound {}); last: {}", held.join(", "), dur(bound), lasts.join(", "))
 }
 
 fn cut_evidence(snap: &Snapshot, scope: &str, now: u64, cfg: &Config, bound: u64) -> String {
@@ -720,12 +742,15 @@ pub fn stalls(snap: &Snapshot, now: u64, cfg: &Config) -> Vec<Stall> {
         for edge in EDGES {
             let bound = cfg.bound(edge).unwrap_or(0);
             let found = match edge {
-                "WORKING→SUBMITTED" => (t["WORKING"].count as u64 >= cfg.working_min.max(1) && quiet(snap, &scope, "Submit", now, bound)).then(|| evidence(snap, &scope, now, &["WORKING"], "Submit", bound)),
+                "WORKING→SUBMITTED" => {
+                    let wait = working_wait(snap, &scope, now);
+                    (t["WORKING"].count as u64 >= cfg.working_min.max(1) && wait >= bound).then(|| evidence(snap, &scope, now, &["WORKING"], &format!("no Submit while WORKING for {}", dur(wait)), bound))
+                }
                 CUT_EDGE => {
                     (quiet(snap, &scope, "Delivered", now, bound) && uncovered_wait(snap, &scope, now, cfg) >= bound).then(|| cut_evidence(snap, &scope, now, cfg, bound) + &oldest_uncovered(snap, &scope, now, cfg))
                 }
                 PR_EDGE => Some(pr_waits(snap, &scope, now, cfg)).filter(|w| !w.is_empty()).map(|w| format!("{} submitted pull request(s) not landed: {}", w.len(), w.join(", "))),
-                DELIVERY_EDGE => (t["IN_DELIVERY"].oldest >= bound && quiet(snap, &scope, "Delivered", now, bound)).then(|| evidence(snap, &scope, now, &["IN_DELIVERY"], "Delivered", bound)),
+                DELIVERY_EDGE => (t["IN_DELIVERY"].oldest >= bound && quiet(snap, &scope, "Delivered", now, bound)).then(|| evidence(snap, &scope, now, &["IN_DELIVERY"], &format!("no Delivered for {}", ago(since_last(snap, &scope, "Delivered", now), snap, now)), bound)),
                 "LANDED→ACTIVATED" if scope == cfg.release_repo => snap.landed_after.get(&scope).copied().filter(|l| now.saturating_sub(*l) >= bound).map(|landed| {
                     let act = snap.activated_at.map_or("never".into(), iso8601);
                     format!("oldest landing not yet active {} ago at {} (bound {}); last activation {act}; last Delivered {}", dur(now.saturating_sub(landed)), iso8601(landed), dur(bound), last_at(snap, &scope, "Delivered"))
@@ -787,6 +812,7 @@ pub fn snapshot_of(
         halt: None,
         landing_quiet_s: None,
         blocked: BTreeMap::new(),
+        working_from: BTreeMap::new(),
     })
 }
 
@@ -1172,6 +1198,12 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Carry, V
         b.wait_from = entry.filter(|from| *from > 0);
         next.unexplained.insert(b.id.clone(), entry);
     }
+    next.working_from = scopes(&amended).into_iter().filter_map(|scope| {
+        let oldest = oldest_working_since(&amended, &scope)?;
+        let start = carry.working_from.get(&scope).copied().unwrap_or(oldest);
+        Some((scope, start))
+    }).collect();
+    amended.working_from = next.working_from.clone();
     let snap = &amended;
     let blind_asks = undated(snap);
     let rows = over_rows(snap, now, cfg);
@@ -1217,7 +1249,7 @@ impl WatchTransitions {
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("stalled"), runtime::rows::Part::Map { name: "in_delivery", drop: &[] }, runtime::rows::Part::Map { name: "delivered", drop: &[] }, runtime::rows::Part::Map { name: "unexplained", drop: &[] }, runtime::rows::Part::Field("halted"), runtime::rows::Part::Field("resumed_at"), runtime::rows::Part::Field("conditions"), runtime::rows::Part::Map { name: "published", drop: &[] }, runtime::rows::Part::Field("logged"), runtime::rows::Part::Map { name: "events", drop: &[] }];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("stalled"), runtime::rows::Part::Map { name: "in_delivery", drop: &[] }, runtime::rows::Part::Map { name: "delivered", drop: &[] }, runtime::rows::Part::Map { name: "unexplained", drop: &[] }, runtime::rows::Part::Map { name: "working_from", drop: &[] }, runtime::rows::Part::Field("halted"), runtime::rows::Part::Field("resumed_at"), runtime::rows::Part::Field("conditions"), runtime::rows::Part::Map { name: "published", drop: &[] }, runtime::rows::Part::Field("logged"), runtime::rows::Part::Map { name: "events", drop: &[] }];
 
 impl Handler for WatchTransitions {
     fn interests(&self) -> &[EventKindTag] {

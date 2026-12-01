@@ -149,9 +149,9 @@ fn is_clear(d: &Delivered, topic: &str) -> bool {
 /// The epoch second every row's rig starts at: the flow rows judge ages against it.
 const START_S: u64 = 10 * 86_400;
 
-fn transitions_world(unsubmitted: bool) -> String {
-    let bead = |id: &str| transitions::Bead { id: id.into(), repo: "spira".into(), state: "WORKING".into(), since: START_S - 600, ..Default::default() };
-    let beads = if unsubmitted { vec![bead("sp-w1"), bead("sp-w2")] } else { vec![] };
+/// Two WORKING beads claimed at `since`, or none, and no Submit in three hours.
+fn transitions_world(since: Option<u64>) -> String {
+    let beads = since.map_or_else(Vec::new, |since| ["sp-w1", "sp-w2"].map(|id| transitions::Bead { id: id.into(), repo: "spira".into(), state: "WORKING".into(), since, ..Default::default() }).into());
     let last = [("spira".to_string(), [("Submit".to_string(), START_S - 3 * 3_600)].into())].into();
     serde_json::to_string(&transitions::Snapshot { readable: true, horizon: START_S - 6 * 3_600, beads, last, ..Default::default() }).unwrap()
 }
@@ -161,7 +161,7 @@ fn transitions_config() -> transitions::Config {
 }
 
 fn transitions_row(fx: Arc<Effects>) -> Row {
-    Row::boot("transitions", transitions::OBSERVE, 300_000, transitions::WatchTransitions::new(transitions_config()).registration(), transitions::WatchTransitions::boot(), transitions_world(false), fx)
+    Row::boot("transitions", transitions::OBSERVE, 300_000, transitions::WatchTransitions::new(transitions_config()).registration(), transitions::WatchTransitions::boot(), transitions_world(None), fx)
 }
 
 fn throughput_world(stalled: bool) -> String {
@@ -226,8 +226,10 @@ fn a_flow_stall_is_one_retained_value_for_its_repo_while_it_holds_and_none_once_
     let _env = testkit::env_read();
     let broker = Broker::up();
     let watching = Subscriber::to(broker.socket(), &["watch/#"]);
-    let row = transitions_row(service(&broker));
-    holds_once_then_clears(row, &broker, watching, &transitions_world(true), &transitions_world(false), Said { topic: "watch/transitions/spira", level: "P0", text_has: "P0 STALL WORKING→SUBMITTED (spira)" });
+    let mut row = transitions_row(service(&broker));
+    // Opens the WORKING spell, still inside its bound; later passes see those claims reclaimed.
+    row.pass(&transitions_world(Some(START_S - 4_900)));
+    holds_once_then_clears(row, &broker, watching, &transitions_world(Some(START_S - 600)), &transitions_world(None), Said { topic: "watch/transitions/spira", level: "P0", text_has: "P0 STALL WORKING→SUBMITTED (spira)" });
 }
 
 #[test_id(tz70y6b)]
@@ -529,9 +531,10 @@ fn says_its_carried_value_again(mut row: Row, broker: &mut Broker, held: &str, o
 fn a_restarted_runtime_says_its_carried_flow_stall_again_to_a_broker_that_kept_nothing() {
     let _env = testkit::env_read();
     let mut broker = Broker::up();
-    let row = transitions_row(service(&broker));
+    let mut row = transitions_row(service(&broker));
+    row.pass(&transitions_world(Some(START_S - 4_900)));
     let registration = transitions::WatchTransitions::new(transitions_config()).registration();
-    let _ = says_its_carried_value_again(row, &mut broker, &transitions_world(true), transitions::OBSERVE, registration, transitions::WatchTransitions::boot(), World::default());
+    let _ = says_its_carried_value_again(row, &mut broker, &transitions_world(Some(START_S - 600)), transitions::OBSERVE, registration, transitions::WatchTransitions::boot(), World::default());
 }
 
 #[test_id(t9089zn)]
