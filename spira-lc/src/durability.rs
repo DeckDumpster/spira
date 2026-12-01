@@ -13,7 +13,7 @@ use state_store_sqlite::durability::drill::{self, Exclusions};
 use state_store_sqlite::durability::put::{Dest, PutNew, S3Creds, Uploader, MAX_PUT_BYTES};
 use state_store_sqlite::durability::restore;
 use state_store_sqlite::durability::ship::{self, ShipConfig, Shipper, Snapshotter};
-use state_store_sqlite::SqliteBackend;
+use state_store_sqlite::{Options, SqliteBackend};
 
 use crate::{CANNOT_TELL, REFUSED};
 
@@ -98,19 +98,28 @@ fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(String::as_str)
 }
 
-const RESTORE_USAGE: &str = "usage: spira-lc admin-restore --snapshot <file> --revlog <dir> --out <path>";
+const RESTORE_USAGE: &str =
+    "usage: spira-lc admin-restore (--from <dir> | --snapshot <file> --revlog <dir>) --out <path>";
 
-/// `admin-restore --snapshot <file> --revlog <dir> --out <path>`: exit 0 restored, 3 refused
-/// (a gap, a damaged run, an existing `--out`), 2 usage.
+/// `admin-restore --from <dir> --out <path>` restores the newest snapshot of a directory laid out
+/// as the bucket is; `--snapshot <file> --revlog <dir>` restores the snapshot named. Exit 0
+/// restored, 3 refused (a gap, a damaged run, a snapshot that fails its sum, an existing
+/// `--out`), 2 usage.
 pub fn admin_restore(args: &[String]) -> (i32, String) {
-    let (Some(snap), Some(dir), Some(out)) = (flag(args, "--snapshot"), flag(args, "--revlog"), flag(args, "--out")) else {
-        return (CANNOT_TELL, RESTORE_USAGE.into());
+    let usage = || (CANNOT_TELL, RESTORE_USAGE.to_string());
+    let Some(out) = flag(args, "--out") else {
+        return usage();
     };
-    match restore::restore(Path::new(snap), Path::new(dir), Path::new(out)) {
-        Ok(r) => (
-            0,
-            format!("admin-restore: {out} holds the snapshot at {} and {} runs replayed through {}", r.snapshot_rev, r.runs.len(), r.through),
-        ),
+    let restored = match (flag(args, "--from"), flag(args, "--snapshot"), flag(args, "--revlog")) {
+        (Some(from), None, None) => restore::restore_from(Path::new(from), Path::new(out), &Options::offline),
+        (None, Some(snap), Some(dir)) => restore::restore(Path::new(snap), Path::new(dir), Path::new(out)),
+        _ => return usage(),
+    };
+    match restored {
+        Ok(r) => {
+            let chosen = flag(args, "--from").map(|_| format!(" {}", r.snapshot.display())).unwrap_or_default();
+            (0, format!("admin-restore: {out} holds the snapshot{chosen} at {} and {} runs replayed through {}", r.snapshot_rev, r.runs.len(), r.through))
+        }
         Err(e) => (REFUSED, format!("admin-restore: refused: {e}")),
     }
 }
@@ -233,21 +242,29 @@ pub fn admin_archive_put(args: &[String], backup_url: &str) -> (i32, String) {
 }
 
 const DOLT_ASSEMBLE_USAGE: &str =
-    "usage: spira-lc admin-dolt-assemble (--state <dir> | --manifest <file>) --files <dir> --out <dir>";
+    "usage: spira-lc admin-dolt-assemble (--from <dir> --db <name> | (--state <dir> | --manifest <file>) --files <dir>) --out <dir>";
 
-/// `admin-dolt-assemble`: lays the newest manifest in `--state` (or `--manifest`) and the files
-/// it names in `--files` into a fresh `--out`, the source `dolt backup restore` reads. Prints
-/// `<head> <files> <bytes>`. Exit 0, 1 refused, 2 usage.
+/// `admin-dolt-assemble`: lays one manifest and the files it names into a fresh `--out`, the
+/// source `dolt backup restore` reads. `--from` is a directory laid out as the bucket is: the
+/// newest manifest in `<dir>/<db>/manifests/` and the files in `<dir>/<db>/files/`. Otherwise
+/// the newest manifest in `--state` (or `--manifest`) and the files in `--files`. Prints
+/// `<head> <files> <bytes> <manifest>`. Exit 0, 1 refused, 2 usage.
 pub fn admin_dolt_assemble(args: &[String]) -> (i32, String) {
-    let (Some(files), Some(out)) = (flag(args, "--files"), flag(args, "--out")) else {
-        return (CANNOT_TELL, DOLT_ASSEMBLE_USAGE.into());
+    let usage = || (CANNOT_TELL, DOLT_ASSEMBLE_USAGE.to_string());
+    let get = |n| flag(args, n);
+    let Some(out) = get("--out") else {
+        return usage();
     };
-    let manifest = match (flag(args, "--manifest"), flag(args, "--state")) {
-        (Some(m), None) => Ok(PathBuf::from(m)),
-        (None, Some(s)) => dolt::newest_manifest(Path::new(s)),
-        _ => return (CANNOT_TELL, DOLT_ASSEMBLE_USAGE.into()),
+    let (manifest, files) = match (get("--from"), get("--db"), get("--manifest"), get("--state"), get("--files")) {
+        (Some(from), Some(db), None, None, None) => {
+            let db = Path::new(from).join(db);
+            (dolt::newest_manifest(&db), db.join(dolt::FILES))
+        }
+        (None, None, Some(m), None, Some(f)) => (Ok(PathBuf::from(m)), PathBuf::from(f)),
+        (None, None, None, Some(s), Some(f)) => (dolt::newest_manifest(Path::new(s)), PathBuf::from(f)),
+        _ => return usage(),
     };
-    let assembled = manifest.and_then(|m| dolt::assemble(&m, Path::new(files), Path::new(out)).map(|a| (a, m)));
+    let assembled = manifest.and_then(|m| dolt::assemble(&m, &files, Path::new(out)).map(|a| (a, m)));
     match assembled {
         Ok((a, m)) => (0, format!("{} {} {} {}", a.head, a.files, a.bytes, m.display())),
         Err(e) => (1, format!("admin-dolt-assemble: {e}")),
@@ -263,7 +280,6 @@ mod tests {
     use state_store::{Object, Request, Txn};
     use state_store_sqlite::durability::put::Put;
     use state_store_sqlite::durability::revlog::REVLOG;
-    use state_store_sqlite::Options;
     use testkit::TempDir;
 
     const PUT_DEADLINE: Duration = Duration::from_secs(300);
@@ -318,7 +334,7 @@ mod tests {
 
         let off = dir.path().join("off");
         let drained = ship::drain(&runtime::ports::RealFs, sh.dir(), &Uploader { dest: Dest::File(off.clone()), creds: None, deadline: PUT_DEADLINE }).unwrap();
-        assert!(drained.failed.is_none() && drained.uploaded.len() == 2, "{drained:?}");
+        assert!(drained.failed.is_none() && drained.uploaded.len() == 3, "{drained:?}");
         assert!(off.join("revlog").is_dir());
         assert_eq!(sh.tick().unwrap().shipped_through, 1, "the staging shipper reads what the drain recorded");
     }
@@ -365,7 +381,7 @@ mod tests {
         let dir = TempDir::new("lc-admin-restore");
         let clock = VirtualClock::new(1_000);
         let sh = shipped(dir.path(), &clock);
-        let (_, snap) = drill::newest_snapshot(sh.dir()).unwrap();
+        let (_, snap) = drill::newest_snapshot(&sh.dir().join("sent")).unwrap();
         let revlog = sh.sent(REVLOG);
         let (snap, revlog) = (snap.display().to_string(), revlog.display().to_string());
         let out = dir.path().join("whole.db").display().to_string();
@@ -379,6 +395,72 @@ mod tests {
         assert_eq!(rc, REFUSED);
         assert!(msg.starts_with("admin-restore: refused: gap: revisions 3..=3 are in no run"), "{msg}");
         assert_eq!(admin_restore(&s(&["--snapshot", &snap])).0, CANNOT_TELL);
+    }
+
+    #[test_id(txehe7o)]
+    #[test]
+    fn admin_restore_from_a_directory_restores_the_newer_of_its_snapshots_and_names_it() {
+        let dir = TempDir::new("lc-admin-restore-from");
+        let clock = VirtualClock::new(1_000);
+        let b = SqliteBackend::open(&dir.path().join("live.db"), Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
+        let c = suite::open(b.clone(), &clock);
+        let put: Arc<dyn Put> = Arc::new(Uploader { dest: Dest::File(dir.path().join("off")), creds: None, deadline: PUT_DEADLINE });
+        let cfg = ShipConfig { dir: dir.path().join("lc-ship"), max_mains: 2, snapshot_every_ms: 1, stage_every_ms: 0 };
+        let mut sh = Shipper::open(b, cfg, put, Arc::new(clock.clone())).unwrap();
+        for i in 0..6 {
+            if i % 3 == 0 {
+                clock.advance(1);
+                assert!(sh.snapshotter().step().unwrap().is_some());
+                sh.tick().unwrap();
+            }
+            let t = Txn::new().put(&format!("lifecycle/sp-{i}"), Object::new(json!(i)));
+            assert!(c.txn(&t, &Request::new(&format!("r{i}"), "t", "t.write")).unwrap().succeeded);
+            sh.tick().unwrap();
+        }
+        let off = dir.path().join("off");
+        assert_eq!(ship::names(&runtime::ports::RealFs, &off.join("snapshot")).unwrap().len(), 2);
+        let newer = off.join("snapshot").join(state_store_sqlite::durability::revlog::snapshot_name(3));
+        let out = dir.path().join("whole.db").display().to_string();
+        let (rc, msg) = admin_restore(&s(&["--from", &off.display().to_string(), "--out", &out]));
+        assert_eq!(rc, 0, "{msg}");
+        assert!(msg.contains(&newer.display().to_string()), "{msg}");
+        assert!(msg.ends_with("3 runs replayed through 6"), "{msg}");
+        for usage in [&["--from", "d"][..], &["--from", "d", "--out", "o", "--snapshot", "f"]] {
+            assert_eq!(admin_restore(&s(usage)).0, CANNOT_TELL, "{usage:?}");
+        }
+    }
+
+    #[test_id(t2r692c)]
+    #[test]
+    fn admin_dolt_assemble_from_a_downloaded_tree_picks_the_newest_manifest_of_the_database() {
+        let dir = TempDir::new("lc-assemble-from");
+        let db = dir.path().join("off/alpha");
+        std::fs::create_dir_all(db.join("manifests")).unwrap();
+        std::fs::create_dir_all(db.join("files")).unwrap();
+        std::fs::write(db.join("manifests/20261102T010000000Z-h1"), "5:__DOLT__:l:r:g").unwrap();
+        let newest = db.join("manifests/20261103T010000000Z-h2");
+        std::fs::write(&newest, "5:__DOLT__:l:r:g").unwrap();
+        let (from, out) = (dir.path().join("off").display().to_string(), dir.path().join("a").display().to_string());
+        let got = admin_dolt_assemble(&s(&["--from", &from, "--db", "alpha", "--out", &out]));
+        assert_eq!(got, (0, format!("h2 0 0 {}", newest.display())));
+        for usage in [&["--from", "d", "--out", "o"][..], &["--from", "d", "--db", "a", "--files", "f", "--out", "o"], &["--from", "d", "--db", "a", "--state", "s", "--out", "o"]] {
+            assert_eq!(admin_dolt_assemble(&s(usage)).0, CANNOT_TELL, "{usage:?}");
+        }
+        std::fs::write(db.join("files/bbbb"), "table").unwrap();
+        std::fs::write(&newest, "5:__DOLT__:l:r:g:bbbb:1").unwrap();
+        let linked = dir.path().join("linked/alpha");
+        std::fs::create_dir_all(&linked).unwrap();
+        for sub in ["manifests", "files"] {
+            std::os::unix::fs::symlink(db.join(sub), linked.join(sub)).unwrap();
+        }
+        let (via, laid) = (dir.path().join("linked").display().to_string(), dir.path().join("c"));
+        let (rc, msg) = admin_dolt_assemble(&s(&["--from", &via, "--db", "alpha", "--out", &laid.display().to_string()]));
+        assert!(rc == 0 && msg.starts_with("h2 1 5 "), "{rc} {msg}");
+        std::fs::remove_dir_all(dir.path().join("linked")).unwrap();
+        assert_eq!(std::fs::read_to_string(laid.join("bbbb")).unwrap(), "table", "the laid-out files do not go through the links");
+        std::fs::write(&newest, "5:__DOLT__:l:r:g:aaaa:1").unwrap();
+        let (rc, msg) = admin_dolt_assemble(&s(&["--from", &from, "--db", "alpha", "--out", &dir.path().join("b").display().to_string()]));
+        assert!(rc == 1 && msg.contains("the manifest names aaaa and no file holds it"), "{rc} {msg}");
     }
 
     #[test_id(tg8ps54)]

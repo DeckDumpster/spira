@@ -9,7 +9,7 @@
 //! - **Observe:** `lc.ship.observe` counts what each kind of `queue/` holds. Nothing is asked of a
 //!   store with no `SPIRA_LC_BACKUP_URL` or an empty queue.
 //! - **Act:** `lc.ship.drain` runs `ship::drain_kind` on the runs, `lc.ship.drain_snapshot` on the
-//!   snapshots: oldest first, stopping at the first refusal so a retry is the same object. Any
+//!   snapshots and, ahead of them, their sums: oldest first, stopping at the first refusal so a retry is the same object. Any
 //!   outcome returns its kind to idle, and a request past its deadline counts as idle, so a lost
 //!   outcome cannot wedge the task.
 //! - **Record:** every pass, refused or not, leaves `last-drain.json` in the ship directory: when, which kind, how many objects went, and the refusal or none.
@@ -23,7 +23,7 @@ use runtime::event::EventKindTag;
 use runtime::ports::Clock as _;
 use serde::{Deserialize, Serialize};
 use state_store_sqlite::durability::put::{Dest, S3Creds, Uploader};
-use state_store_sqlite::durability::revlog::{REVLOG, SNAPSHOT};
+use state_store_sqlite::durability::revlog::{REVLOG, SNAPSHOT, SUM};
 use state_store_sqlite::durability::ship;
 
 use crate::tasks::b::kit::{Act, Cadence, Cfg, Decision, Input, Spec};
@@ -127,7 +127,13 @@ pub fn observe(run: &Path, url: &str, dir: &str) -> Result<String, String> {
     let mut snap = Snapshot { dir: dir.display().to_string(), ..Snapshot::default() };
     if !url.is_empty() {
         for (kind, q) in [(REVLOG, &mut snap.revlog), (SNAPSHOT, &mut snap.snapshot)] {
-            let names = ship::names(&runtime::ports::RealFs, &dir.join("queue").join(kind))?;
+            let queued = |kind: &str| ship::names(&runtime::ports::RealFs, &dir.join("queue").join(kind));
+            let mut names = queued(kind)?;
+            if kind == SNAPSHOT {
+                names.extend(queued(SUM)?);
+                names.sort();
+                names.dedup();
+            }
             *q = Queue { queued: names.len() as u64, oldest: names.first().cloned().unwrap_or_default() };
         }
     }
@@ -139,7 +145,7 @@ pub fn drain(url: &str, dir: &str, lookup: impl Fn(&str) -> Option<String>, part
     drain_of(REVLOG, url, dir, lookup, part_bytes)
 }
 
-/// The runner of [`DRAIN_SNAPSHOT`]: the same for the snapshots.
+/// The runner of [`DRAIN_SNAPSHOT`]: the same for the snapshots and their sums.
 pub fn drain_snapshot(url: &str, dir: &str, lookup: impl Fn(&str) -> Option<String>, part_bytes: u64) -> Result<String, String> {
     drain_of(SNAPSHOT, url, dir, lookup, part_bytes)
 }

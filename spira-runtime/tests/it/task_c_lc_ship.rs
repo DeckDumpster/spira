@@ -311,6 +311,20 @@ fn each_kind_drains_alone_and_an_upload_in_progress_is_not_an_object() {
     assert!(!off.join("snapshot/7.part").exists() && !off.join("snapshot/7.complete").exists() && dir.join("queue/snapshot/7.part").exists());
 }
 
+#[test_id(tdvr3sj)]
+#[test]
+fn a_sum_queued_without_its_snapshot_still_asks_for_the_snapshot_drain_which_uploads_it() {
+    let run = TempDir::new("lc-ship-sum-alone");
+    let (dir, off) = (run.path().join("lc-ship"), run.path().join("off"));
+    std::fs::create_dir_all(dir.join("queue/sum")).unwrap();
+    std::fs::write(dir.join("queue/sum/7"), "x").unwrap();
+    let url = format!("file://{}", off.display());
+    let seen: Snapshot = serde_json::from_str(&task::observe(run.path(), &url, "").unwrap()).unwrap();
+    assert_eq!((seen.snapshot.queued, seen.snapshot.oldest.as_str(), seen.revlog.queued), (1, "7", 0));
+    assert_eq!(task::drain_snapshot(&url, &dir.display().to_string(), |_| None, PART_BYTES).unwrap(), "1 object(s) uploaded");
+    assert!(off.join("sum/7").exists() && dir.join("sent/sum/7").exists());
+}
+
 fn last_drain(dir: &std::path::Path) -> task::LastDrain {
     serde_json::from_str(&std::fs::read_to_string(dir.join(task::LAST_DRAIN)).unwrap()).unwrap()
 }

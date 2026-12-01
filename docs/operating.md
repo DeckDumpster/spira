@@ -443,44 +443,112 @@ served by `spira-lc`. The planning store (bead content, statutes, runbooks) is a
 
 **Control store.** The server ships it continuously to the destination in `spira.lc_backup_url`: a
 snapshot on a schedule and one run of commits per shipping tick between snapshots.
-`spira-lc ship-status` prints the served store's head as JSON. To restore, stop the server and build a
-store from local copies of a snapshot and the runs after it:
-
-```
-spira-lc admin-restore --snapshot <file> --revlog <dir> --out <path>
-```
-
-`spira-lc admin-drill --scratch <dir>` restores the newest local snapshot into scratch space, replays the
-runs and proves the result equals an independent fold of the audited writes.
+`spira-lc ship-status` prints the served store's head as JSON. `spira-lc admin-drill --scratch <dir>`
+restores the newest local snapshot into scratch space, replays the runs and proves the result equals an
+independent fold of the audited writes.
 `world store-maintenance --owner <who> --why <text> -- <command>` stops the store, runs a command and
 starts it again.
 
 **Planning store.** `lc-backup.sh run` uploads each database's new table files and a manifest (the unit
 `lc-backup.timer` runs it twice a day). `lc-backup.sh age` exits 0 while every database's newest good
-backup is within `spira.lc_backup_max_age`. `lc-backup.sh drill` restores the newest uploaded manifest into
-scratch space and compares row counts with the live store (weekly, by `lc-backup-drill.timer`). The upload
-credential can only add objects, so fetching them back is done under your own identity.
+backup is within `spira.lc_backup_max_age`. `lc-backup.sh drill` runs once a week
+(`lc-backup-drill.timer`). It restores both stores with the two restore commands below, over the local
+copies laid out as the destination is, then compares each database's row counts with the live store's.
+
+The upload credential can only add objects. Nothing in the harness reads, lists or deletes the
+destination, so you download a backup under your own identity, then restore the local copy. A `file://`
+destination needs only a copy.
+
+### Restoring the control store from its off-box backup
+
+The destination holds `snapshot/<rev>` (a whole store), `sum/<rev>` (that snapshot's SHA-256) and
+`revlog/<from>-<to>` (the commits between).
+
+1. Download them into an empty directory:
+
+```
+aws s3 sync s3://<bucket>/<prefix>/ offbox/ --profile <your profile> \
+  --exclude '*' --include 'snapshot/*' --include 'sum/*' --include 'revlog/*'
+```
+
+2. Build a store from the download:
+
+```
+spira-lc admin-restore --from offbox --out <path>
+```
+
+It takes the newest snapshot, checks it against its sum, replays every run after it and prints the
+snapshot file it chose. It refuses, naming what is wrong, a snapshot whose sum is missing or differs, a
+gap between runs, and an `--out` that exists; a refusal leaves no `--out`. It never falls back to an older
+snapshot. A run missing after the newest one downloaded cannot be detected, so compare the revision it
+says it replayed through with what you expect.
+
+3. Put it in place. Choose a `spira.lc_backup_url` prefix that has never been used: the restored store's
+revisions repeat ones already shipped. `STORE` is `spira.lc_store_path`, `SHIP` is `spira.lc_ship_dir`
+(`<run>/lc-ship` while that is empty), `NEW` is the `<path>` you restored to, `CONFIG` is the config
+file to write and `RUNTIME` is `spira-runtime-<instance>.service`. `store-maintenance` holds `lc-serve`
+stopped while the commands run and starts it when they end. It leaves the scheduler running, and the
+scheduler's upload task keeps the URL and ship directory it started with, so the last command restarts
+it: otherwise it would upload the restored store over the old backup. The old store's `-wal`, `-shm`, outbox and day files move aside with it: the restored store must
+find none of them.
+
+```
+world store-maintenance --owner "$USER" --why "control store restore" -- \
+  env STORE="$STORE" SHIP="$SHIP" NEW="$NEW" CONFIG="$CONFIG" RUNTIME="$RUNTIME" URL="s3://<bucket>/<new prefix>/" sh -ec '
+ASIDE="$STORE.before-restore"; mkdir "$ASIDE"
+for f in "$STORE" "$STORE-wal" "$STORE-shm" "$STORE.outbox" "${STORE%.db}".events-*.db* "${STORE%.db}".receipts-*.db*; do
+  if [ -e "$f" ]; then mv "$f" "$ASIDE"/; fi
+done
+if [ -e "$SHIP" ]; then mv "$SHIP" "$SHIP.before-restore"; fi
+mv "$NEW" "$STORE"
+spira-config set spira.lc_backup_url "$URL" "$CONFIG"
+systemctl --user restart "$RUNTIME"
+'
+```
+
+4. The control store can now be seconds old and the planning store hours old, and the repair sweeps refuse
+until both agree:
+   1. Restore the planning store from its newest backup, at its stamped planning watermark (below).
+   2. Reconcile: file again in the planning store the writes that backup lacks, those between the two
+      stores' watermarks.
+   3. Lift the guard: stamp both stores to one planning watermark, or raise `spira.plane_skew_max` past
+      the measured skew for one pass of `reconcile-content`, `drop-orphans` and the rowless repair, then
+      put it back.
+
+### Restoring a planning-store database from its off-box backup
 
 The destination holds, per database, `<db>/files/<name>` (table files named by their content, each uploaded
-once and never rewritten) and `<db>/manifests/<UTC stamp>-<head commit>` (one per run). To restore:
+once and never rewritten) and `<db>/manifests/<UTC stamp>-<head commit>` (one per run).
 
-1. Take the newest key under `<db>/manifests/`; keys sort by stamp, and the part after the `-` is the
-   commit the restore reaches.
-2. Fetch that manifest and the table files into two empty directories. Fetching all of `files/` is
-   simplest; the files the manifest names are enough.
-3. Lay them out as a backup directory and restore it with the database's own tool:
+1. Download one database's backup:
 
 ```
-spira-lc admin-dolt-assemble (--state <dir> | --manifest <manifest file>) --files <files dir> --out <src dir>
-(cd <new data dir> && dolt backup restore "file://<absolute src dir>" <db>)
+aws s3 sync s3://<bucket>/<prefix>/<db>/ offbox/<db>/ --profile <your profile>
 ```
 
-`admin-dolt-assemble` refuses when the manifest names a file the files directory lacks. The restored
-planning store is as old as the manifest's stamp, while the control store may be newer.
+2. Restore it into a directory that does not hold that database:
+
+```
+lc-backup.sh restore --from offbox --db <db> --into <dir>
+```
+
+It takes the newest manifest (keys sort by stamp, and the part after the `-` is the commit the restore
+reaches), restores the files it names as `<dir>/<db>`, and requires that commit in the restored history.
+It refuses a file the manifest names and the download lacks, naming it, and a `<dir>` that already holds
+`<db>`. A failed restore leaves no `<dir>/<db>`.
+
+3. Put it in place with the database server stopped. `dolt-beads.service` refuses a manual stop; the
+comment in the unit says how to allow one. Move the old `<db>` out of the data directory
+(`spira.dolt_data`), move `<dir>/<db>` into it, restore that refusal and start the server. With
+`spira.dolt_durable` set, the start keeps a database already in the data directory, and `store-persist`
+copies it to the durable directory on a later pass.
+
+The restored planning store is as old as the manifest's stamp, while the control store may be newer.
 
 Retention at the destination must never expire `<db>/files/` or `archive/`: a table file is uploaded once
 and every later manifest may still name it, and the newest `archive/test-registry-*` object is the only
-off-box copy of the test registry. Revision-log runs must not expire sooner than snapshots.
+off-box copy of the test registry. Revision-log runs and snapshot sums must not expire sooner than
+snapshots.
 
 When the data directory is RAM-backed (`spira.dolt_durable` is set), `store-persist` also keeps a copy on
 local disk: `store-persist age` prints how old the newest finished pass is and exits 1 past its bound, and

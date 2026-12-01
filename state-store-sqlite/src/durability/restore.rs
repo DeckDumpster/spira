@@ -1,19 +1,23 @@
 //! A restore: the snapshot, then every run after it replayed through the backend, each txn at
 //! its own revision. It reads local files only; fetching them from the bucket is the
-//! operator's, under their own identity.
+//! operator's, under their own identity. [`restore_from`] reads a directory laid out as the
+//! bucket is: `snapshot/`, `sum/` and `revlog/`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use state_store::{Backend, Write};
 
-use super::revlog::{self, Run};
+use super::drill;
+use super::revlog::{self, Run, REVLOG, SUM};
+use super::ship::{names, sha256_file};
 use runtime::ports::RealFs;
-use super::ship::names;
 use crate::{Options, SqliteBackend};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Restored {
+    /// The snapshot file the restore started from.
+    pub snapshot: PathBuf,
     pub snapshot_rev: u64,
     /// The head of the restored store: the last revision replayed, or the snapshot's own.
     pub through: u64,
@@ -107,6 +111,41 @@ pub fn restore(snapshot: &Path, revlog_dir: &Path, out: &Path) -> Result<Restore
     restore_with(snapshot, revlog_dir, out, &Options::offline)
 }
 
+/// The newest snapshot in `dir/snapshot/`, checked against its sum in `dir/sum/`, then every run
+/// in `dir/revlog/` after it. An older snapshot is never taken in its place.
+pub fn restore_from(dir: &Path, out: &Path, options: &dyn Fn() -> Options) -> Result<Restored, String> {
+    restore_from_steps(dir, out, options, &mut |_| {})
+}
+
+/// [`restore_from`], naming each step to `enter` as it begins.
+pub(crate) fn restore_from_steps(
+    dir: &Path,
+    out: &Path,
+    options: &dyn Fn() -> Options,
+    enter: &mut dyn FnMut(&'static str),
+) -> Result<Restored, String> {
+    let (_, snapshot) = drill::newest_snapshot(dir)?;
+    enter("checksum");
+    check_sum(dir, &snapshot)?;
+    enter("restore");
+    restore_with(&snapshot, &dir.join(REVLOG), out, options)
+}
+
+fn check_sum(dir: &Path, snapshot: &Path) -> Result<(), String> {
+    let name = snapshot.file_name().unwrap_or_default().to_string_lossy();
+    let sum = dir.join(SUM).join(name.as_ref());
+    let staged = fs::read_to_string(&sum)
+        .map_err(|e| format!("snapshot {name} has no sha256 at {}: {e}", sum.display()))?;
+    let now = sha256_file(&RealFs, snapshot)?;
+    if staged.trim() != now {
+        return Err(format!(
+            "snapshot {name} changed since it was staged: sha256 {now}, staged {}",
+            staged.trim()
+        ));
+    }
+    Ok(())
+}
+
 /// [`restore`] with the options the copy is opened under.
 pub fn restore_with(
     snapshot: &Path,
@@ -134,6 +173,7 @@ pub fn restore_with(
         }
         let through = b.head().map_err(|e| e.to_string())?;
         Ok(Restored {
+            snapshot: snapshot.to_path_buf(),
             snapshot_rev,
             through,
             runs,
