@@ -20,6 +20,7 @@ use crate::schedule::{self, Job, MaxparInputs};
 use crate::selection;
 use crate::settings::Settings;
 use crate::suite::{SuiteHeaders, SuiteState};
+use crate::telemetry::Subject;
 use crate::timing::{self, RoundPhaseRow, SuiteTimingRow};
 use crate::util::{self, git, iso_utc};
 use crate::verdict::{self, CacheDecision, KeyInputs, Verdict, VerdictFile};
@@ -95,7 +96,7 @@ impl Finish {
     fn in_session(self, session: &'static str) -> Self {
         Finish { session: Some(session), ..self }
     }
-    fn green(ran: usize) -> Self {
+    pub(crate) fn green(ran: usize) -> Self {
         Finish {
             rc: 0,
             ran,
@@ -331,11 +332,30 @@ pub fn execute(inv: Invocation, deps: &Deps) -> i32 {
         Invocation::Report(n) => report(n, deps),
         Invocation::Run(args) if args.share_publish.is_some() => publish_share(&args, deps),
         Invocation::Run(args) => {
-            let fin = run(&args, deps);
+            let subject = subject(&args, deps);
+            let record = |fin: &Finish| crate::telemetry::push_run_verdict(&deps.settings.otlp_endpoint, fin, &subject);
+            // A panic has already printed its VERDICT line from `main`'s hook.
+            let fin = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&args, deps, &subject))).unwrap_or_else(|panic| {
+                record(&Finish::fault(101, "exit-101", 0));
+                std::panic::resume_unwind(panic)
+            });
             crate::telemetry::push_finish(&crate::telemetry::sink(), fin.rc, fin.ran, fin.red, fin.skipped, fin.reason);
-            (deps.out)(&fin.verdict_line_filtered(args.tests.as_ref().map(|t| t.join(",")).as_deref()));
+            (deps.out)(&fin.verdict_line_filtered(subject.tests.as_deref()));
+            record(&fin);
             fin.rc
         }
+    }
+}
+
+fn subject(args: &RunArgs, deps: &Deps) -> Subject {
+    let repo = resolve_repo(args.repo.as_deref(), deps).map(|r| r.name);
+    Subject {
+        repo: repo.unwrap_or_else(|_| args.repo.clone().unwrap_or_default()),
+        branch: args.branch.clone(),
+        bead: bound_bead(deps).unwrap_or_default(),
+        tests: args.tests.as_ref().map(|t| t.join(",")),
+        suites: Default::default(),
+        sent: Default::default(),
     }
 }
 
@@ -466,13 +486,13 @@ fn handed_deny_list(deps: &Deps) -> Result<Option<(PathBuf, spira_config::unit_t
 fn run_foreign(
     args: &RunArgs,
     deps: &Deps,
-    repo: &str,
     text: &str,
     tree: &str,
     wt: &Path,
+    subject: &Subject,
     started: &std::cell::RefCell<Option<PathBuf>>,
 ) -> Finish {
-    let s = &deps.settings;
+    let (s, repo) = (&deps.settings, subject.repo.as_str());
     let decl = match foreign::Decl::parse(text) {
         Ok(d) => d,
         Err(e) => {
@@ -498,6 +518,7 @@ fn run_foreign(
             return Finish::fault(2, "unknown-suite", 0);
         }
     };
+    subject.select(&tiers);
     if tiers.is_empty() {
         deps.log("no suites selected — nothing to do");
         return Finish::nothing();
@@ -998,12 +1019,14 @@ fn note(r: Result<(), String>) {
     }
 }
 
+/// The dwarf's bead this run works for, if any.
+fn bound_bead(deps: &Deps) -> Option<String> {
+    ["SPIRA_WORK_BEAD_ID", "BEAD_ID"].iter().find_map(|k| (deps.env)(k).filter(|v| !v.trim().is_empty()))
+}
+
 /// The label an admission lease of this run carries: the dwarf's bead, else the branch.
 fn lease_label(args: &RunArgs, deps: &Deps) -> String {
-    ["SPIRA_WORK_BEAD_ID", "BEAD_ID"]
-        .iter()
-        .find_map(|k| (deps.env)(k).filter(|v| !v.trim().is_empty()))
-        .unwrap_or_else(|| args.branch.clone())
+    bound_bead(deps).unwrap_or_else(|| args.branch.clone())
 }
 
 /// Runs, then records the verdict in the run's event file once one was started.
@@ -1015,7 +1038,7 @@ fn builder_deadline_refusal(deadline: Option<u64>, cap: u64, bead: Option<String
     ))
 }
 
-pub fn run(args: &RunArgs, deps: &Deps) -> Finish {
+pub fn run(args: &RunArgs, deps: &Deps, subject: &Subject) -> Finish {
     if let Some(msg) = builder_deadline_refusal(args.deadline, deps.settings.suite_cap, (deps.env)("SPIRA_WORK_BEAD_ID")) {
         stderr(&msg);
         return Finish::fault(2, "deadline-over-cap", 0);
@@ -1048,8 +1071,13 @@ pub fn run(args: &RunArgs, deps: &Deps) -> Finish {
         }
     }
     let armed = cap::arm(cap, Some(cap::ledger_path(&deps.settings.run, std::process::id())));
+    let (endpoint, cut_subject) = (deps.settings.otlp_endpoint.clone(), subject.clone());
+    armed.on_cut_off(move |reason, timing| {
+        let fin = Finish { timing: Some(Box::new(timing)), ..Finish::fault(2, reason, 0) };
+        crate::telemetry::push_run_verdict(&endpoint, &fin, &cut_subject);
+    });
     let began = Instant::now();
-    let mut fin = run_recorded(args, deps, &results, &rec);
+    let mut fin = run_recorded(args, deps, subject, &results, &rec);
     let queued = armed.waited().as_secs();
     if let Some(trip) = armed.finish() {
         for line in &trip.report {
@@ -1090,7 +1118,7 @@ fn write_unit_record(dir: &Path, r: &mut gate::unitrecord::UnitRecord) {
     r.test_s = secs.map(|t| ((t - r.build_s.unwrap_or(0.0)).max(0.0) * 10.0).round() / 10.0);
 }
 
-fn run_recorded(args: &RunArgs, deps: &Deps, started: &std::cell::RefCell<Option<PathBuf>>, rec: &std::cell::RefCell<gate::unitrecord::UnitRecord>) -> Finish {
+fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::cell::RefCell<Option<PathBuf>>, rec: &std::cell::RefCell<gate::unitrecord::UnitRecord>) -> Finish {
     let s = deps.settings.clone();
     // sp-tj8k3: a given-but-bad SPIRA_BATCH_MAXPAR (zero, negative, not a number) refuses by
     // name before any work starts — it is never silently folded into "unset" (the
@@ -1335,7 +1363,7 @@ fn run_recorded(args: &RunArgs, deps: &Deps, started: &std::cell::RefCell<Option
             if lease.waited > 0 {
                 deps.log(&format!("queue-wait={}s pool=test", lease.waited));
             }
-            return run_foreign(args, deps, &repo.name, &text, &tree, &wt.path, started);
+            return run_foreign(args, deps, &text, &tree, &wt.path, subject, started);
         }
         None if !has_suite_dir => {
             stderr(&format!(
@@ -1481,6 +1509,7 @@ fn run_recorded(args: &RunArgs, deps: &Deps, started: &std::cell::RefCell<Option
             }
         }
     };
+    subject.select(&selected);
     if args.tests.is_some() && !crate::unit::selected(&selected) {
         stderr(TESTS_WITHOUT_UNIT_TIER);
         return Finish::fault(2, "tests-without-unit-tier", 0);

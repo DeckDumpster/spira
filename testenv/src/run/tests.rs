@@ -252,6 +252,7 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         warm_shed_free_mib: num!("SPIRA_TMPFS_SHED_FREE_MIB").unwrap_or(6144),
         landing_containers: get("SPIRA_LANDING_CONTAINERS").map(PathBuf::from),
         spira_db: get("SPIRA_DB"),
+        otlp_endpoint: get("SPIRA_OTEL_COLLECTOR_ENDPOINT").unwrap_or_default(),
         run,
     }
 }
@@ -686,6 +687,10 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
     /// A run of tier `gate`, declared with `tier_extra` lines, over a foreign repository, handed
     /// `deny` as its deny-list file. Real git: `execute` resolves and checks out the tree itself.
     fn foreign_run(name: &str, tier_extra: &str, deny: Option<&str>) -> ForeignRun {
+        foreign_run_env(name, tier_extra, deny, &[])
+    }
+
+    fn foreign_run_env(name: &str, tier_extra: &str, deny: Option<&str>, more_env: &[(&str, &str)]) -> ForeignRun {
         let root = testkit::TempDir::new(name);
         let (repo, harness, owner) = (root.join("repo"), root.join("harness"), root.join("owner"));
         for d in [&repo.join(".spira"), &harness.join("spira"), &owner] {
@@ -706,6 +711,7 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v))
+        .chain(more_env.iter().map(|(k, v)| (k.to_string(), v.to_string())))
         .collect();
         if let Some(text) = deny {
             fs::write(&deny_file, text).unwrap();
@@ -753,6 +759,19 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         assert_eq!(gate::tier::read(&handed), [gate::tier::Tier { name: "gate".into(), status: gate::tier::Status::Ok }], "{seen}");
         let kept = crate::phase::RunLog::in_dir(&run.results()).load().unwrap();
         assert_eq!(kept.suites().get("gate").map(String::as_str), Some("ok"), "{seen}");
+    }
+
+    #[test_id(tj27go8)]
+    #[test]
+    fn a_foreign_runs_verdict_record_names_its_tiers_and_falls_back_to_bead_id() {
+        use spira_otel::logs::Attr;
+        let collector = spira_otel::fixture::Collector::start();
+        let keys = [("SPIRA_OTEL_COLLECTOR_ENDPOINT", collector.addr()), ("BEAD_ID", "sp-other")];
+        let run = foreign_run_env("testenv-foreign-record", "", None, &keys);
+        let got = collector.events();
+        assert_eq!(got.len(), 1, "{got:?} {}", run.seen);
+        assert_eq!(got[0].attr("suites"), Some(&Attr::Strs(vec!["gate".into()])), "{got:?}");
+        assert_eq!(got[0].attr("bead"), Some(&Attr::Str("sp-other".into())), "{got:?}");
     }
 
     const DECLARED_DENY: &str = "env = { SPIRA_TEST_DENY_LIST = \"declared\" }\n";
@@ -1230,6 +1249,134 @@ fn timed_unit_run_flags(more_flags: &[&str], keys: &[(&str, &str)], compile: Dur
 
 fn unit_result(root: &Path) -> Option<String> {
     admission_wait::find_file(&root.join("run/batch-results"), "unit-tests.sh.result").map(|p| fs::read_to_string(p).unwrap())
+}
+
+#[test_id(t2axxuc)]
+#[test]
+fn every_run_sends_one_verdict_record_naming_its_bead_suites_and_seconds() {
+    use spira_otel::logs::Attr;
+    let collector = spira_otel::fixture::Collector::start();
+    let endpoint = ("SPIRA_OTEL_COLLECTOR_ENDPOINT", collector.addr());
+    let text = |v: &str| Some(Attr::Str(v.into()));
+
+    let cut = [endpoint, ("SPIRA_TESTENV_SUITE_CAP", "0"), ("SPIRA_WORK_BEAD_ID", "sp-fixture")];
+    let (lines, ..) = timed_unit_run(&cut, Duration::ZERO, Duration::from_secs(20));
+    assert!(lines.last().unwrap().contains(" reason=over-cap "), "{lines:?}");
+    let got = collector.events();
+    assert_eq!(got.len(), 1, "{got:?}");
+    let fault = &got[0];
+    assert_eq!((fault.service.as_str(), fault.body.as_str()), ("spira-testenv", "testenv.verdict"));
+    for (key, want) in [("verdict", "FAULT"), ("reason", "over-cap"), ("bead", "sp-fixture"), ("repo", "repo"), ("branch", "topic")] {
+        assert_eq!(fault.attr(key).cloned(), text(want), "{key}: {fault:?}");
+    }
+    assert_eq!(fault.attr("rc"), Some(&Attr::Int(2)), "{fault:?}");
+    assert_eq!(fault.attr("suites"), Some(&Attr::Strs(vec!["unit-tests.sh".into()])), "{fault:?}");
+    for key in ["suite_s", "slot_wait_s", "ran", "red", "skipped"] {
+        assert!(matches!(fault.attr(key), Some(Attr::Int(_))), "{key}: {fault:?}");
+    }
+    assert_eq!((fault.attr("session"), fault.attr("tests")), (None, None), "{fault:?}");
+
+    let setup = |rt: &crate::fixture::fake::FakeRuntime, _: &Path| rt.suite("test-a.sh", 0, "TAP version 14\n1..1\nok 1 - one\n");
+    let (last, ..) = admission_wait::run_flags_rt("none", "test-a.sh", None, None, &["--suites", "test-a.sh"], "", &[endpoint], &setup, &|| {});
+    assert!(last.starts_with("VERDICT GREEN ran=1"), "{last}");
+    let got = collector.events();
+    assert_eq!(got.len(), 2, "one record a run: {got:?}");
+    let green = &got[1];
+    for (key, want) in [("verdict", "GREEN"), ("reason", "-"), ("bead", "")] {
+        assert_eq!(green.attr(key).cloned(), text(want), "{key}: {green:?}");
+    }
+    assert_eq!(green.attr("ran"), Some(&Attr::Int(1)), "{green:?}");
+}
+
+#[test_id(turx5ec)]
+#[test]
+fn a_collector_that_is_unset_or_never_answers_changes_no_verdict_and_cannot_hold_the_run() {
+    let silent = spira_otel::fixture::Collector::hanging();
+    // The run's stdout without its log lines and seconds, its last line, and the time from its
+    // suite starting to the run being over.
+    let run = |endpoint: &str| {
+        let started = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let at_suite = started.clone();
+        let setup = move |rt: &crate::fixture::fake::FakeRuntime, _: &Path| {
+            let at_suite = at_suite.clone();
+            rt.on(
+                |r| r.argv.last().is_some_and(|a| a.ends_with("test-a.sh")),
+                move |_| {
+                    *at_suite.lock().unwrap() = Some(Instant::now()); // clock-safe: the bound under test is wall time on a real socket
+                    Default::default()
+                },
+            );
+        };
+        let took = std::cell::Cell::new(None);
+        let after = || took.set(started.lock().unwrap().map(|t: Instant| t.elapsed()));
+        let keys = [("SPIRA_OTEL_COLLECTOR_ENDPOINT", endpoint)];
+        let (.., lines) = admission_wait::run_flags_rt("none", "test-a.sh", None, None, &["--suites", "test-a.sh"], "", &keys, &setup, &after);
+        let stdout: Vec<String> = lines.iter().filter(|l| !l.contains(" spira: batch: ")).map(|l| l.replace(|c: char| c.is_ascii_digit(), "")).collect();
+        (stdout, lines.last().unwrap().clone(), took.get().expect("the suite ran"))
+    };
+    let (unset, last, _) = run("");
+    let (unanswered, _, took) = run(silent.addr());
+    assert!(silent.wait_until(|p| !p.is_empty(), Duration::from_secs(30)), "positive control: the record is on the wire");
+    assert_eq!(unanswered, unset);
+    assert!(last.starts_with("VERDICT GREEN ran=1 "), "{last}");
+    assert!(took < crate::telemetry::VERDICT_BOUND + Duration::from_secs(1), "{took:?}");
+}
+
+#[test_id(tlqbtt3)]
+#[test]
+fn a_run_cut_off_by_the_watchdog_sends_its_one_record_with_the_suites_and_seconds() {
+    use spira_otel::logs::Attr;
+    let collector = std::sync::Arc::new(spira_otel::fixture::Collector::start());
+    let (exit, exited) = std::sync::mpsc::channel();
+    crate::cap::CUT_OFF_STAND_IN.with(|c| *c.borrow_mut() = Some(exit));
+    let exited = std::sync::Arc::new(std::sync::Mutex::new(exited));
+    let at_exit = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let (seen, held) = (at_exit.clone(), collector.clone());
+    let setup = move |rt: &crate::fixture::fake::FakeRuntime, _: &Path| {
+        let (exited, seen, held) = (exited.clone(), seen.clone(), held.clone());
+        rt.on(
+            |r| r.argv.last().is_some_and(|a| a.ends_with("test-a.sh")),
+            move |_| {
+                // Serial mode: this is the thread the cap is armed on, and it does not unwind
+                // until the watchdog has had its last act.
+                crate::cap::handle().cut(crate::cap::OVER_CAP, "cut".into());
+                exited.lock().unwrap().recv_timeout(Duration::from_secs(30)).expect("the watchdog cut the run off");
+                *seen.lock().unwrap() = Some(held.events().len());
+                Default::default()
+            },
+        );
+    };
+    let keys = [("SPIRA_OTEL_COLLECTOR_ENDPOINT", collector.addr()), ("SPIRA_WORK_BEAD_ID", "sp-fixture")];
+    let flags = ["--mode", "serial", "--suites", "test-a.sh"];
+    let (last, ..) = admission_wait::run_flags_rt("none", "test-a.sh", None, None, &flags, "", &keys, &setup, &|| {});
+    assert!(last.contains(" reason=over-cap "), "positive control: the run unwound afterwards too: {last}");
+    assert_eq!(*at_exit.lock().unwrap(), Some(1), "delivered before the watchdog's exit, while the run was still stuck");
+    let got = collector.events();
+    assert_eq!(got.len(), 1, "the unwound run sends no second record: {got:?}");
+    assert_eq!(got[0].attr("reason"), Some(&Attr::Str("over-cap".into())), "{got:?}");
+    assert_eq!(got[0].attr("bead"), Some(&Attr::Str("sp-fixture".into())), "{got:?}");
+    assert_eq!(got[0].attr("suites"), Some(&Attr::Strs(vec!["test-a.sh".into()])), "{got:?}");
+    assert!(matches!(got[0].attr("suite_s"), Some(Attr::Int(_))), "{got:?}");
+}
+
+#[test_id(tx15w0e)]
+#[test]
+fn a_run_that_panics_still_sends_its_record() {
+    use spira_otel::logs::Attr;
+    let collector = spira_otel::fixture::Collector::start();
+    let setup = |rt: &crate::fixture::fake::FakeRuntime, _: &Path| {
+        rt.on(|r| r.argv.last().is_some_and(|a| a.ends_with("test-a.sh")), |_| panic!("planted"));
+    };
+    let keys = [("SPIRA_OTEL_COLLECTOR_ENDPOINT", collector.addr())];
+    let flags = ["--mode", "serial", "--suites", "test-a.sh"];
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        admission_wait::run_flags_rt("none", "test-a.sh", None, None, &flags, "", &keys, &setup, &|| {})
+    }));
+    assert!(ran.is_err(), "the panic still reaches the caller");
+    let got = collector.events();
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].attr("reason"), Some(&Attr::Str("exit-101".into())), "{got:?}");
+    assert_eq!(got[0].attr("rc"), Some(&Attr::Int(101)), "{got:?}");
 }
 
 /// A unit run in the sandbox runner, with `stub` standing in for bwrap and all it runs: `$tree`

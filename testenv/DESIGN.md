@@ -127,6 +127,14 @@ stderr; `attribute.sh` treats `>= 2` as a run fault; `gate-retry.sh` retries onl
   own VERDICT line to a different file, so the two never collide; once round.sh switches it
   can use this line instead of recomputing one.
 * Cargo's own output and helper-script noise go to stderr.
+* **The same verdict in the log store.** Each run's `VERDICT` line has one OTLP log record,
+  event `testenv.verdict`, service `spira-testenv`, pushed to `SPIRA_OTEL_COLLECTOR_ENDPOINT`
+  (empty sends nothing), waiting at most 500 ms: `verdict rc reason` (`-` when none)
+  `session` (when set) `ran red skipped suites slot_wait_s suite_s tests` (under `--tests`)
+  `repo branch bead` (`SPIRA_WORK_BEAD_ID`, else `BEAD_ID`, else empty). A run that panics, or
+  that the cap cuts off from inside, sends it too, and only once. The lines `main` prints before
+  a run exists (usage, missing harness, refused settings) have no record: there are no settings
+  to name a Collector.
 
 ### 2.4 Files written
 
