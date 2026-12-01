@@ -4,8 +4,7 @@
 //! task's contract (`wiki/projects/spira/designs/tasks/<task>.md`), written in the shapes of
 //! `tasks::d::pattern` and tested through `tasks::d::acceptance`.
 //!
-//! Every row is ported and lives in [`TASKS`]; [`PENDING`] is empty. The
-//! `unit.*` effects are served by `tasks::SHARED`, so none appears on a row here.
+//! The `unit.*` effects are served by `tasks::SHARED`, so none appears on a row here.
 
 use super::{Reads, Task};
 
@@ -52,6 +51,3 @@ pub static TASKS: &[Task] = &[
         e.world.transitions_snapshot(&s.input)
     }), (watch_transitions::LOG_APPEND, |_, _, s| watch_transitions::log_append(&watch_transitions::Config::pinned()?, &s.input))], keys: &[watch_transitions::KEYS], build: |_| watch_transitions::WatchTransitions::pinned().registration() },
 ];
-
-/// Every row of the family is ported; see `tasks`.
-pub static PENDING: &[Task] = &[];

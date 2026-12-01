@@ -493,18 +493,14 @@ fn an_alarm_neither_the_broker_nor_the_store_could_take_arrives_when_the_broker_
 #[test]
 fn a_source_that_could_not_be_read_neither_clears_nor_moves_its_alarm() {
     let run = testkit::TempDir::new("heimdall-unread");
-    std::fs::write(run.join("strands.json"), "{").unwrap();
     let h = t::handler::<H>(SET);
     let held = |key: &str| (key.to_string(), heimdall::alarm::Raised { since: 7, text: "held".into(), clearing: false });
-    let carry = Carry { alarms: ["sentinel-stale", "mirror-stale", "lease-unreclaimed"].into_iter().map(held).collect(), ..Carry::default() };
+    let carry = Carry { alarms: ["sentinel-stale", "mirror-stale"].into_iter().map(held).collect(), ..Carry::default() };
 
     // No scheduler answers on the control socket and no wiki is configured, so neither check can run.
     let (next, _) = task::decide(&h.cfg, &carry, &Input::Observed(observed(run.path())), NOW_MS).unwrap();
 
     assert_eq!(next.alarms, carry.alarms);
-    std::fs::remove_file(run.join("strands.json")).unwrap();
-    let (next, _) = task::decide(&h.cfg, &carry, &Input::Observed(observed(run.path())), NOW_MS).unwrap();
-    assert_eq!(standing(&next), [("lease-unreclaimed", true), ("mirror-stale", false), ("sentinel-stale", false)], "no strands file is no strands");
 }
 
 #[test_id(ti86rce)]
@@ -678,7 +674,7 @@ fn decide_leaves_the_carry_alone_for_a_lost_write_as_for_a_failed_one() {
     }
 }
 
-const PASS_SET: &[(&str, &str)] = &[(task::CADENCE_KEY, "120"), ("SPIRA_HEIMDALL_CONFIRM", "2"), ("SPIRA_HEIMDALL_CLEAR", "2"), ("SPIRA_HEIMDALL_REFRESH", "3600"), ("SPIRA_HEIMDALL_PASS_STALE", "900"), ("SPIRA_HEIMDALL_RESTARTS", "3")];
+const PASS_SET: &[(&str, &str)] = &[(task::CADENCE_KEY, "120"), ("SPIRA_HEIMDALL_CONFIRM", "2"), ("SPIRA_HEIMDALL_CLEAR", "2"), ("SPIRA_HEIMDALL_REFRESH", "3600"), ("SPIRA_HEIMDALL_PASS_STALE", "900"), ("SPIRA_HEIMDALL_MIRROR_STALE", "90000")];
 
 #[derive(Clone, Debug, Default)]
 struct Row {
@@ -1179,26 +1175,6 @@ fn an_unreachable_store_falls_back_to_the_file_channel_and_the_file_goes_when_it
     assert!(!file.exists(), "the fallback survived the store answering the observe");
 }
 
-#[test_id(tomj8ir)]
-#[test]
-fn a_restart_loop_is_confirmed_stays_one_firing_clears_and_reopens_the_same_alert() {
-    const LOOPING: &str = "restart-loop:a.service";
-    let looping = |delta: u64| move |now| Snapshot { restart_alerts: vec![("a.service".into(), delta)], ..quiet(now) };
-    let mut r = Passes::new();
-    r.ticks(2, looping(3));
-    assert_eq!(r.store.state(LOOPING), None, "a delta at the threshold fires nothing");
-    r.tick(looping(10));
-    assert_eq!(r.store.state(LOOPING), None, "one sighting does not fire");
-    r.tick(looping(10));
-    assert_eq!(r.store.state(LOOPING), Some((true, 1)));
-    r.tick(looping(10));
-    assert_eq!(r.store.state(LOOPING), Some((true, 1)), "a second pass on a standing loop is no new firing");
-    r.ticks(2, quiet);
-    assert_eq!(r.store.state(LOOPING), Some((false, 1)));
-    r.ticks(2, looping(8));
-    assert_eq!(r.store.state(LOOPING), Some((true, 2)));
-}
-
 /// A pass that connects to `broker` first, as the observe does.
 fn connecting(bus: &heimdall::broker::Bus) -> impl Fn(u64) -> Snapshot + '_ {
     move |now| Snapshot { broker: heimdall::broker::check(bus), ..quiet(now) }
@@ -1291,15 +1267,19 @@ fn a_mail_that_fails_is_reported_leaves_the_condition_standing_and_is_sent_by_a_
     assert_eq!(mails(&r).len(), 1);
 }
 
-const RESTARTS_ALARM: &str = "alarm/restart-loop:a.service";
 const STREAK_ALARM: &str = "alarm/gate-red-streak-spira";
 
 fn halted() -> Snapshot {
     Snapshot { world_halted: true, db_reachable: true, mirror_age_secs: Some(10), ..Snapshot::default() }
 }
 
-fn restarting(world: &World, delta: Option<u64>) {
-    world.lock().unwrap().restart_alerts = delta.map(|d| ("a.service".to_string(), d)).into_iter().collect();
+fn mirror_aged(world: &World, secs: u64) {
+    world.lock().unwrap().mirror_age_secs = Some(secs);
+}
+
+/// Halted, with a mirror old enough to alarm.
+fn stale_mirror() -> Snapshot {
+    Snapshot { mirror_age_secs: Some(200_000), ..halted() }
 }
 
 #[test_id(tabwjbu)]
@@ -1308,28 +1288,28 @@ fn an_alert_that_keeps_firing_is_one_retained_value_a_subscriber_hears_once_unti
     let broker = testkit::broker::Broker::up();
     let mut raw = testkit::broker::Subscriber::to(broker.socket(), &["alarm/#"]);
     let mut subscriber = spira_sub::core::Core::new(std::sync::Arc::new(runtime::ports::VirtualClock::new(0)), spira_sub::core::Saved::default(), std::time::Duration::ZERO);
-    let (mut r, world) = alarming_with(&broker, PASS_SET, Snapshot { restart_alerts: vec![("a.service".into(), 5)], ..halted() });
+    let (mut r, world) = alarming_with(&broker, PASS_SET, stale_mirror());
 
-    for delta in [6, 7] {
-        restarting(&world, Some(delta));
+    for age in [250_000, 300_000] {
+        mirror_aged(&world, age);
         pass(&mut r);
     }
 
     let held = alarms(&broker);
     assert_eq!(held.len(), 1, "{held:?}");
     let (topic, value) = &held[0];
-    assert_eq!((topic.as_str(), &value["text"]), (RESTARTS_ALARM, &serde_json::json!("a.service restarted 5 time(s) in the last 60m")));
+    assert_eq!((topic.as_str(), &value["text"]), (ALARM, &serde_json::json!("The beads mirror has not been rewritten in 55.6h")));
     assert!(value["since"].is_i64() && value["since"] == value["at"], "{value}");
     subscriber.add("alarm/+", "", false, spira_sub::core::Mode::Spending).unwrap();
 
-    restarting(&world, None);
+    mirror_aged(&world, 10);
     pass(&mut r);
 
     assert_eq!(alarms(&broker), vec![]);
     let (mut values, mut heard) = (0, Vec::new());
     loop {
         let got = raw.recv();
-        assert_eq!(got.topic, RESTARTS_ALARM);
+        assert_eq!(got.topic, ALARM);
         if got.payload.is_empty() {
             break;
         }
@@ -1350,24 +1330,24 @@ fn sorted_alarms(broker: &testkit::broker::Broker) -> Vec<(String, serde_json::V
 #[test]
 fn two_alerts_are_two_topics_and_each_clears_on_its_own() {
     let broker = testkit::broker::Broker::up();
-    let (mut r, world) = alarming_with(&broker, PASS_SET, Snapshot { restart_alerts: vec![("a.service".into(), 5)], ..halted() });
+    let (mut r, world) = alarming_with(&broker, PASS_SET, stale_mirror());
     world.lock().unwrap().gate_runs = vec![("spira".into(), reds(&["a", "b", "c", "d"], CARGO))];
     pass(&mut r);
 
     let held = sorted_alarms(&broker);
     let topics: Vec<&str> = held.iter().map(|(t, _)| t.as_str()).collect();
-    assert_eq!(topics, [STREAK_ALARM, RESTARTS_ALARM], "a key's / does not split its topic");
+    assert_eq!(topics, [STREAK_ALARM, ALARM], "a key's / does not split its topic");
     let since = |held: &[(String, serde_json::Value)], i: usize| held[i].1["since"].as_u64().unwrap();
-    let (streak_since, restarts_since) = (since(&held, 0), since(&held, 1));
-    assert_eq!(streak_since - restarts_since, TICK / 1000);
+    let (streak_since, mirror_since) = (since(&held, 0), since(&held, 1));
+    assert_eq!(streak_since - mirror_since, TICK / 1000);
 
-    restarting(&world, None);
+    mirror_aged(&world, 10);
     pass(&mut r);
     assert_eq!(sorted_alarms(&broker).iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), [STREAK_ALARM]);
 
-    restarting(&world, Some(5));
+    mirror_aged(&world, 200_000);
     pass(&mut r);
-    assert_eq!(since(&sorted_alarms(&broker), 1), restarts_since + 3 * TICK / 1000, "an alert that returns first fired when it returned");
+    assert_eq!(since(&sorted_alarms(&broker), 1), mirror_since + 3 * TICK / 1000, "an alert that returns first fired when it returned");
 }
 
 #[test_id(tejkjox)]

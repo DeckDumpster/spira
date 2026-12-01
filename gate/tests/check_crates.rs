@@ -41,7 +41,7 @@ fn check_crates(repo: &Path, changed: &str) -> (i32, String, String) {
 #[test_id(tnwg87y)]
 #[test]
 fn check_crates_names_a_changed_crate_and_its_dependents_and_the_workspace_for_a_manifest() {
-    let t = TempDir::new("gate-check-crates");
+    let t = TempDir::new("gate-scope");
     workspace(&t);
     let (rc, out, err) = check_crates(&t, "M\tspira-otel/src/lib.rs\n");
     assert_eq!((rc, out.as_str()), (0, "spira-otel\ntester\nuser\n"), "{err}");
@@ -52,7 +52,7 @@ fn check_crates_names_a_changed_crate_and_its_dependents_and_the_workspace_for_a
 #[test_id(to7yres)]
 #[test]
 fn check_crates_refuses_a_tree_with_no_workspace_and_an_unknown_argument() {
-    let t = TempDir::new("gate-check-crates-none");
+    let t = TempDir::new("gate-scope-none");
     let (rc, out, err) = check_crates(&t, "a/src/lib.rs\n");
     assert_eq!((rc, out.as_str()), (75, ""), "{err}");
     assert!(err.contains("no workspace manifest"), "{err}");
@@ -112,7 +112,7 @@ const SELECTOR: &str = "cat >/dev/null; echo from-suite-select";
 
 #[test_id(tj5edtb)]
 #[test]
-fn build_fence_takes_its_scope_from_gate_check_crates_when_that_verb_answers() {
+fn build_fence_takes_its_scope_from_the_check_crates_verb_when_it_answers() {
     let f = Fence::new();
     std::os::unix::fs::symlink(gate_bin(), f.bin.join("gate")).unwrap();
     f.stub("suite-select", SELECTOR);

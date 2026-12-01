@@ -30,8 +30,6 @@ The alert causes `classify` can produce:
 |---|---|
 | `sentinel-stale` | The sentinel task is not armed in the scheduler, or last fired longer ago than `pass_stale`. Not judged while the world is halted or draining. |
 | `mirror-stale` | A wiki is configured and holds no bead mirror, or the mirror's age exceeds `mirror_stale`. |
-| `lease-unreclaimed` | At least one bead holds a lease with no live dwarf past the ghost threshold. |
-| `restart-loop:<unit>` | A unit restarted more than `restart_threshold` times in the window. |
 | `gate-red-streak/<repo>` | The newest N gates since the last PASS all failed `branch-red` on N different beads at one unit and one line. |
 | `gate-noverdict-streak/<repo>` | Since the last PASS, N different beads ended `NO_VERDICT` for the same reason. |
 | `builder-still:<bead>` | A live builder's command tree has written nothing for longer than `still_secs`. |
@@ -39,7 +37,6 @@ The alert causes `classify` can produce:
 
 Config keys are read by the task, not by this crate: `SPIRA_HEIMDALL_CONFIRM`, `SPIRA_HEIMDALL_CLEAR`,
 `SPIRA_HEIMDALL_REFRESH`, `SPIRA_HEIMDALL_PASS_STALE`, `SPIRA_HEIMDALL_MIRROR_STALE`,
-`SPIRA_HEIMDALL_GHOST_STALE`, `SPIRA_HEIMDALL_RESTARTS`, `SPIRA_HEIMDALL_RESTART_WINDOW`,
 `SPIRA_HEIMDALL_RED_STREAK`, `SPIRA_HEIMDALL_NOVERDICT_STREAK`, `SPIRA_HEIMDALL_STILL_SECS`, and the cadence
 key `SPIRA_RUNTIME_RECONCILE_HEIMDALL_SECS`.
 
@@ -62,7 +59,7 @@ and going does not mark the resident publisher gone.
 
 A pass has three stages. First the task builds a `hosted::Readings` value, each field read from the
 component that owns the fact: the sentinel task's row of the scheduler's status, the mirror file's mtime,
-the halt and drain stamps in the run directory, `<run>/strands.json`, the `Gate/gate` section, and each live
+the halt and drain stamps in the run directory, the `Gate/gate` section, and each live
 builder's `<bead>.still` file. `classify` is pure: it takes the readings and thresholds and returns the
 firing set.
 
@@ -130,5 +127,4 @@ step, the deadline claim), `fallback` (file round trip, using `testkit::TempDir`
 in-memory store exchange) and `gather`. `tests/no_fork_edges.rs`, built with the `integration` feature,
 scans the source for any launch of another harness program that is not marked `FORK-EDGE:`. The task-level
 behaviour is tested in `spira-runtime/tests/it/task_b_reconcile_heimdall.rs`. Not covered here: a real
-broker, a real mail delivery, and the `restart-loop` cause end to end, since the task never supplies restart
-counts.
+broker and a real mail delivery.

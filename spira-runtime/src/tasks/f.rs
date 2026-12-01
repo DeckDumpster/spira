@@ -1,12 +1,6 @@
 //! Family F, fleet and intake, of the scheduler consolidation design
 //! (`wiki/projects/spira/designs/scheduler-consolidation-2026-11-03.md`). Its rows join the
 //! service through `tasks::FAMILIES`.
-//!
-//! Every row of this family is written and waits in [`PENDING`] until its task is ported. A row
-//! in [`TASKS`] is built at boot, so it must be named in `SPIRA_TASK_MODES` and its keys must be
-//! registered config, and both of those live outside this family's files. Moving a row from
-//! `PENDING` to `TASKS`, with its `decide` written, is the step that ports the task and turns its
-//! T1 green (`tests/task_f_<task>.rs`).
 
 use std::collections::BTreeMap;
 
@@ -190,10 +184,6 @@ pub static TASKS: &[Task] = &[
         build: |s| refuse(persona_archivist::NAME, persona_archivist::PersonaArchivist::from_settings(s)).registration(),
     },
 ];
-
-/// The rows of this family not yet ported, in the design's catalogue order. The `unit.*` effects
-/// both persona rows emit are served by `tasks::SHARED`.
-pub static PENDING: &[Task] = &[];
 
 /// One legal edge of a task's state machine: in `from`, on `on`, the task moves to `to` and asks
 /// for `effects`. A task's `TRANSITIONS` is the whole table; any (state, on) pair not in it is

@@ -1656,7 +1656,7 @@ fn cmd_contract(home: &str) -> i32 {
 
 // =========================================================================================
 // event — sp-ogu8x, wave 4.24, family Z. `spira/lib.sh`'s `spira_event` is now a one-line
-// shim onto this subcommand (see DESIGN.md "event"); every other caller (the dwarf/gate-check/
+// shim onto this subcommand (see DESIGN.md "event"); every other caller (the dwarf/
 // landing-pass/queue/sentinel seams) still types the bash function name unchanged.
 // =========================================================================================
 

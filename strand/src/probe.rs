@@ -272,37 +272,6 @@ pub fn dwarves_live_total(cfg: &Config) -> u32 {
     pidfiles(run_dir, "dwarf-", ".pid").iter().filter(|p| dwarf_alive(p)).count() as u32
 }
 
-const UNBOUNDED: i64 = 999_999;
-
-/// `rune_free <rune> [pool-remaining] [exclude-unit]` (lib.sh): how many more of this
-/// persona may be called right now. lib.sh's OWN `rune_free` stays bash — it calls
-/// `dwarf_count`/`rune_get` BY NAME, and several suites (test-dwarf-elastic-concurrency.sh, test-builder-qa-proposed.sh,
-/// test-dependents.sh) redefine those bash functions to control
-/// `rune_free`'s inputs without a real process table. Reducing `rune_free` itself to a
-/// one-line shim would move that arithmetic into a separate process where a bash-level
-/// override can no longer reach it (the EXEC-BOUNDARY TRAP) — so this Rust copy exists for
-/// any FUTURE in-process Rust caller, and lib.sh's bash body is deliberately left alone.
-pub fn rune_free(cfg: &Config, rune: &str, pool: Option<i64>, exclude: Option<&str>) -> i64 {
-    let Some(home) = cfg.home.as_ref() else { return 0 };
-    let single_flight = spira_config::runes::rune_get(home, rune, "RUNE_SINGLE_FLIGHT", "0") == "1";
-    let mut max: i64 = if single_flight { 1 } else { UNBOUNDED };
-    let elastic = spira_config::runes::rune_get(home, rune, "RUNE_ELASTIC", "0") == "1";
-    let is_remainder = elastic && pool.is_some();
-    if is_remainder {
-        max = pool.unwrap();
-    } else if elastic {
-        max = 1;
-    }
-    let have: i64 = dwarf_count(cfg, rune, exclude).into();
-    let mut free = if is_remainder { max } else { (max - have).max(0) };
-    if let Some(p) = pool {
-        if p < free {
-            free = p;
-        }
-    }
-    free
-}
-
 // ------------------------------------------------------------------------------------------
 // Correct refusals the starved rule must recognise
 // ------------------------------------------------------------------------------------------
@@ -519,7 +488,7 @@ mod tests {
         assert!(holder_alive(&run, "sp-a1"), "the pid is never probed");
     }
 
-    // ---- dwarf_count / rune_free (wave 4.23, sp-0ffox) ------------------
+    // ---- dwarf_count ----------------------------------------------------
 
     #[test_id(tju2r9r)]
     #[test]
@@ -613,30 +582,6 @@ mod tests {
         let cfg = Config { call: "systemd-run".into(), systemctl: fake_systemctl(&t, &units), ..Config::test_fixture() };
         assert_eq!(dwarf_count(&cfg, "builder", None), 2);
         assert_eq!(dwarves_live_total(&cfg), 2);
-    }
-
-    #[test_id(t73quzf)]
-    #[test]
-    fn rune_free_matches_the_bash_originals_arithmetic() {
-        let t = testkit::TempDir::new("strand-rune-free");
-        let _env = testkit::env(&[("SPIRA_TOML", None), ("SPIRA_RUNES_DIR", Some(t.join("runes").to_str().unwrap()))]);
-        std::fs::create_dir_all(t.join("runes")).unwrap();
-        std::fs::write(t.join("runes/stretchy.rune"), "RUNE_ELASTIC=1\n").unwrap();
-        std::fs::write(t.join("runes/anchor.rune"), "\n").unwrap();
-        std::fs::write(t.join("runes/laner.rune"), "RUNE_SINGLE_FLIGHT=1\n").unwrap();
-        let run = t.join("run");
-        std::fs::create_dir_all(&run).unwrap();
-        // pid fallback, no real dwarves: have=0 throughout
-        let cfg = Config { home: Some(t.to_path_buf()), call: "mock".into(), run: Some(run.clone()), ..Config::test_fixture() };
-        // elastic: pool remainder whole, never subtracting running twice (have is ignored
-        // here since the stub always reports 0 — the G18 regression this guards against is
-        // "have" double-counted against a pool that already nets it out).
-        assert_eq!(rune_free(&cfg, "stretchy", Some(5), None), 5);
-        // no pool: an elastic rune takes one.
-        assert_eq!(rune_free(&cfg, "stretchy", None, None), 1);
-        // non-elastic: cap minus running (0), clamped at 0 from below.
-        assert_eq!(rune_free(&cfg, "anchor", Some(10), None), 10);
-        assert_eq!(rune_free(&cfg, "laner", None, None), 1);
     }
 
     #[test_id(t24dxgo)]

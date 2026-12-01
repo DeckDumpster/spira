@@ -3,16 +3,12 @@
 //! `registrations()` and the boot list in `main.rs` are both read from it, so a task registered
 //! is a task booted.
 //!
-//! Every family file holds two slices. `TASKS` is the rows that are ported, and only those: a
-//! row there is booted, read by `Settings::from_lookup` and named in `SPIRA_TASK_MODES`.
-//! `PENDING` is the rows written from their contracts whose `decide` and runners are not ported
-//! yet; `pending()` walks them. Porting a task is moving its row from `PENDING` to `TASKS`. Every
-//! key a pending row declares is already registered config, and every effect it declares
-//! already has a sim double, so the move changes nothing else.
+//! Every family file holds one slice, `TASKS`: each row there is booted, read by
+//! `Settings::from_lookup` and named in `SPIRA_TASK_MODES`.
 //!
-//! Each pending row's name is the name of its contract page under the brain's
-//! `wiki/projects/spira/designs/tasks/`, by [`contract_page`]: `.` and `_` become `-`
-//! (`hel.reap_terminal` is `hel-reap-terminal.md`, `sentinel-call` is `sentinel-call.md`).
+//! A task's contract page under the brain's `wiki/projects/spira/designs/tasks/` is named by
+//! [`contract_page`]: `.` and `_` become `-` (`hel.reap_terminal` is `hel-reap-terminal.md`,
+//! `sentinel-call` is `sentinel-call.md`).
 
 use runtime::event::{EventKind, Registration};
 use runtime::heartbeat::{self, Heartbeat};
@@ -144,19 +140,6 @@ pub static CORE: &[Task] = &[
 /// Every family's slice, in boot order. A new family file under `tasks/` joins here.
 pub static FAMILIES: &[&[Task]] = &[CORE, a::TASKS, b::TASKS, c::TASKS, d::TASKS, e::TASKS, f::TASKS, g::TASKS];
 
-/// Every family's rows not yet ported, in the same family order. A new family file joins here too.
-///
-/// Pending rows that declare a key in [`Settings::UNDECLARABLE`], which `from_lookup` refuses
-/// once the row is in `TASKS`. The port renames or drops each key before its row moves. The
-/// block below is `tests::undeclarable_table()` over the current rows, and
-/// `the_undeclarable_table_in_the_docs_is_the_rows` fails when it is stale:
-///
-/// No pending row declares one today.
-///
-/// Dropping the last row's use of a key also drops it from `UNDECLARABLE`, or
-/// `every_key_a_pending_row_declares_is_registered_and_the_fixture_resolves_it` calls it stale.
-pub static PENDING_FAMILIES: &[&[Task]] = &[a::PENDING, b::PENDING, c::PENDING, d::PENDING, e::PENDING, f::PENDING, g::PENDING];
-
 /// The prefixes every `Only` and `Polled` row declares, each once: what the store's projection must keep current.
 pub fn watched_prefixes() -> Vec<&'static str> {
     let mut all: Vec<&'static str> = self::all().flat_map(|t| t.reads.prefixes().iter().copied()).collect();
@@ -170,11 +153,6 @@ pub fn all() -> impl Iterator<Item = &'static Task> {
     FAMILIES.iter().flat_map(|f| f.iter())
 }
 
-/// Every row written but not ported, in `PENDING_FAMILIES` order. None of them is booted.
-pub fn pending() -> impl Iterator<Item = &'static Task> {
-    PENDING_FAMILIES.iter().flat_map(|f| f.iter())
-}
-
 /// The page for task `name` among [`CONTRACT_PAGES`]: `.` and `_` become `-`, so
 /// `intake.kit_bump` is `intake-kit-bump` (the file `intake-kit-bump.md`). Task names are
 /// otherwise already page names.
@@ -186,8 +164,8 @@ pub fn contract_page(name: &str) -> String {
 /// `wiki/projects/spira/designs/tasks/` at brain commit f0573d98, less its hub
 /// (`task-contracts`) and `retired`. Copied here because tests run in the test sandbox, which
 /// hides the home the brain lives in. A contract added there is added here in the commit that
-/// stubs its task. The three `source-*` pages are the sources in `tasks::g`, not rows.
-pub const CONTRACT_PAGES: &[&str] = &["asks-moot", "asks-verify", "batcher-forge", "batcher-local", "cockpit-tier-5s", "cockpit-tier-600s", "cockpit-tier-60s", "gate-check", "gate-worker", "hel-reap-stale", "hel-reap-terminal", "hel-sweep", "inbox-notify", "incident-alarms", "incident-probe", "incident-settle", "intake-filings", "intake-gh", "intake-kit-bump", "landing", "lc-ship", "mail-reconcile", "mail-tidy", "persona-archivist", "persona-ops", "publish", "queue-step", "reconcile-content", "reconcile-goodput", "reconcile-heimdall", "reconcile-section", "roundvm-drain", "sentinel-call", "sentinel-pass", "sift", "source-mail-arrived", "source-submission", "source-unit-ran", "submission-provision", "sweep-archive", "sweep-escape-census", "sweep-export-beads", "sweep-reclaim", "sweep-target", "sweep-tsd", "trigger-groom", "trigger-mimir", "trigger-warden", "watch-backup-age", "watch-ci-spill", "watch-mend", "watch-off-box", "watch-pass-rate", "watch-perf", "watch-refusals", "watch-runtime", "watch-skew", "watch-sop-lint", "watch-testenv-cap", "watch-tower"];
+/// adds its task. The three `source-*` pages are the sources in `tasks::g`, not rows.
+pub const CONTRACT_PAGES: &[&str] = &["asks-moot", "asks-verify", "batcher-forge", "batcher-local", "cockpit-tier-5s", "cockpit-tier-600s", "cockpit-tier-60s", "gate-worker", "hel-reap-stale", "hel-reap-terminal", "hel-sweep", "inbox-notify", "incident-alarms", "incident-probe", "incident-settle", "intake-filings", "intake-gh", "intake-kit-bump", "landing", "lc-ship", "mail-reconcile", "mail-tidy", "persona-archivist", "persona-ops", "publish", "queue-step", "reconcile-content", "reconcile-goodput", "reconcile-heimdall", "reconcile-section", "roundvm-drain", "sentinel-call", "sentinel-pass", "sift", "source-mail-arrived", "source-submission", "source-unit-ran", "submission-provision", "sweep-archive", "sweep-export-beads", "sweep-reclaim", "sweep-target", "sweep-tsd", "trigger-groom", "trigger-mimir", "trigger-warden", "watch-backup-age", "watch-ci-spill", "watch-mend", "watch-off-box", "watch-pass-rate", "watch-perf", "watch-refusals", "watch-runtime", "watch-skew", "watch-sop-lint", "watch-testenv-cap", "watch-tower"];
 
 /// Each task name and each stream claimed by more than one row across `families`.
 pub fn clashes(families: &[&[Task]]) -> Vec<String> {
@@ -310,7 +288,7 @@ mod tests {
     #[test]
     fn the_cert_sweeps_are_retired() {
         for gone in ["cert.full", "cert.sample"] {
-            assert!(!all().chain(pending()).any(|t| t.name == gone), "{gone} is still a task");
+            assert!(!all().any(|t| t.name == gone), "{gone} is still a task");
             let table = crate::modes::parse(&format!("{gone}=observe")).unwrap();
             let err = crate::modes::apply(vec![], &table).err().unwrap();
             assert!(err.contains(gone), "{err}");
@@ -333,12 +311,10 @@ mod tests {
     }
 
     /// Every file under `tasks/`, by stem, that `tasks.rs` does not declare as a module and list
-    /// in both `FAMILIES` (its `TASKS`) and `PENDING_FAMILIES` (its `PENDING`). `src` is the text
-    /// of `tasks.rs`.
+    /// in `FAMILIES` (its `TASKS`). `src` is the text of `tasks.rs`.
     fn unreachable_families(src: &str, stems: &[String]) -> Vec<String> {
-        let list = |name: &str| src.split(&format!("pub static {name}: ")).nth(1).and_then(|r| r.split(';').next()).unwrap_or("").to_string();
-        let (families, pending) = (list("FAMILIES"), list("PENDING_FAMILIES"));
-        stems.iter().filter(|s| !src.contains(&format!("pub mod {s};")) || !families.contains(&format!("{s}::TASKS")) || !pending.contains(&format!("{s}::PENDING"))).cloned().collect()
+        let families = src.split("pub static FAMILIES: ").nth(1).and_then(|r| r.split(';').next()).unwrap_or("");
+        stems.iter().filter(|s| !src.contains(&format!("pub mod {s};")) || !families.contains(&format!("{s}::TASKS"))).cloned().collect()
     }
 
     fn family_stems() -> Vec<String> {
@@ -359,9 +335,7 @@ mod tests {
         assert_eq!(unreachable_families(&src, &planted), ["planted"], "a family file left out of FAMILIES must be caught");
         assert_eq!(unreachable_families(&src, &stems), Vec::<String>::new());
         assert_eq!(FAMILIES.len(), 1 + stems.len(), "CORE plus one slice per family file");
-        assert_eq!(PENDING_FAMILIES.len(), stems.len(), "one pending slice per family file");
         assert_eq!(all().count(), FAMILIES.iter().map(|f| f.len()).sum::<usize>());
-        assert_eq!(pending().count(), PENDING_FAMILIES.iter().map(|f| f.len()).sum::<usize>());
     }
 
     #[test_id(tm29r2l)]
@@ -373,58 +347,19 @@ mod tests {
         assert_eq!(contract_page("cockpit-tier-5s"), "cockpit-tier-5s");
     }
 
-    /// What breaks "pending ∪ ported = the contract pages, disjoint": a pending row with no page,
-    /// a page (less the `source-*` pages) with no row, a row both pending and ported. `ported`
-    /// is every booted row, so the service's own rows, which have no page, are in it harmlessly.
-    fn contract_cover(pending: &[&str], ported: &[&str]) -> Vec<String> {
-        let mut out = vec![];
-        out.extend(pending.iter().filter(|n| !CONTRACT_PAGES.contains(&contract_page(n).as_str())).map(|n| format!("pending {n} has no contract page")));
-        let rows: Vec<String> = pending.iter().chain(ported).map(|n| contract_page(n)).collect();
-        out.extend(CONTRACT_PAGES.iter().filter(|p| !p.starts_with("source-") && !rows.contains(&p.to_string())).map(|p| format!("page {p} has no row")));
-        out.extend(pending.iter().filter(|n| ported.contains(n)).map(|n| format!("{n} is both pending and ported")));
-        out
+    /// Each contract page, less the `source-*` pages, that no row in `rows` is named by.
+    fn pages_with_no_row(rows: &[&str]) -> Vec<String> {
+        let rows: Vec<String> = rows.iter().map(|n| contract_page(n)).collect();
+        CONTRACT_PAGES.iter().filter(|p| !p.starts_with("source-") && !rows.contains(&p.to_string())).map(|p| format!("page {p} has no row")).collect()
     }
 
     #[test_id(t4zyg9i)]
     #[test]
-    fn every_pending_row_has_a_contract_page_and_no_row_is_both_pending_and_ported() {
+    fn every_contract_page_has_a_row() {
         let rows: Vec<&str> = CONTRACT_PAGES.iter().copied().filter(|p| !p.starts_with("source-")).collect();
-        assert_eq!(contract_cover(&[], &rows), Vec::<String>::new(), "every page ported and none pending is the end state, not a fault");
-        assert_eq!(contract_cover(&rows, &[]), Vec::<String>::new(), "every page pending is the start state");
-        assert_eq!(contract_cover(&["planted.no_such_task"], &rows), ["pending planted.no_such_task has no contract page"], "a name with no page must be caught");
-        assert_eq!(contract_cover(&rows[1..], &[]), [format!("page {} has no row", rows[0])], "a page with no row must be caught");
-        assert_eq!(contract_cover(&rows, &rows[..1]), [format!("{} is both pending and ported", rows[0])], "a row in both must be caught");
-        let names: Vec<&str> = pending().map(|t| t.name).collect();
-        let ported: Vec<&str> = all().map(|t| t.name).collect();
-        assert_eq!(contract_cover(&names, &ported), Vec::<String>::new());
-        let mut every: Vec<&[Task]> = FAMILIES.to_vec();
-        every.extend(PENDING_FAMILIES);
-        assert_eq!(clashes(&every), Vec::<String>::new(), "a pending row shares a name or a stream");
-    }
-
-    /// The doc block above `PENDING_FAMILIES`, built from the rows: each key of
-    /// `Settings::UNDECLARABLE` with the pending rows whose `keys` declare it, by family letter.
-    fn undeclarable_table() -> String {
-        let rows: Vec<String> = Settings::UNDECLARABLE
-            .iter()
-            .map(|k| {
-                let by: Vec<String> = PENDING_FAMILIES.iter().zip('a'..).flat_map(|(f, letter)| f.iter().filter(|t| t.keys.iter().any(|ks| ks.contains(k))).map(move |t| format!("`{}` ({letter})", t.name))).collect();
-                format!("/// | `{k}` | {} |\n", by.join(", "))
-            })
-            .collect();
-        if rows.is_empty() {
-            return "/// No pending row declares one today.\n".into();
-        }
-        format!("/// | Key | Declared in `KEYS` by |\n/// |---|---|\n{}", rows.concat())
-    }
-
-    #[test_id(tit65c2)]
-    #[test]
-    fn the_undeclarable_table_in_the_docs_is_the_rows() {
-        let src = std::fs::read_to_string(testkit::manifest_dir().join("src/tasks.rs")).unwrap();
-        let doc = src.split("pub static FAMILIES:").nth(1).and_then(|r| r.split("pub static PENDING_FAMILIES:").next()).unwrap_or("");
-        let want = undeclarable_table();
-        assert!(doc.contains(&want), "the table above PENDING_FAMILIES is stale; it is:\n{want}");
+        assert_eq!(pages_with_no_row(&rows), Vec::<String>::new());
+        assert_eq!(pages_with_no_row(&rows[1..]), [format!("page {} has no row", rows[0])], "a page with no row must be caught");
+        assert_eq!(pages_with_no_row(&all().map(|t| t.name).collect::<Vec<_>>()), Vec::<String>::new());
     }
 
     #[test_id(tromiq7)]
@@ -458,23 +393,6 @@ mod tests {
         assert!(orphan.is_empty(), "runners no task declares: {orphan:?}");
     }
 
-    #[test_id(t79oem1)]
-    #[test]
-    fn every_pending_row_declares_each_effect_once_with_one_runner_for_each() {
-        let shared: Vec<&str> = SHARED.iter().map(|(n, _)| *n).collect();
-        for t in pending() {
-            let mut names = t.effects.to_vec();
-            names.sort();
-            names.dedup();
-            assert_eq!(names.len(), t.effects.len(), "{}: an effect is declared twice", t.name);
-            for e in t.effects.iter().filter(|e| !shared.contains(e)) {
-                assert_eq!(t.runners.iter().filter(|(n, _)| n == e).count(), 1, "{}: {e} needs exactly one runner on its row", t.name);
-            }
-            let stray: Vec<&str> = t.runners.iter().map(|(n, _)| *n).filter(|n| !t.effects.contains(n) || shared.contains(n)).collect();
-            assert!(stray.is_empty(), "{}: runners for undeclared or shared effects: {stray:?}", t.name);
-        }
-    }
-
     /// `rows` as the Rust literal `sim::doubles::TASK_EFFECTS` holds, so a mismatch prints the fix.
     fn task_effects_literal(rows: &[(&str, Vec<&str>)]) -> String {
         rows.iter().map(|(n, es)| format!("    ({n:?}, &[{}]),\n", es.iter().map(|e| format!("{e:?}")).collect::<Vec<_>>().join(", "))).collect()
@@ -490,12 +408,12 @@ mod tests {
 
     #[test_id(t18pz6m)]
     #[test]
-    fn the_sim_names_a_double_for_every_effect_of_every_row_ported_or_pending() {
-        let want: Vec<(&str, Vec<&str>)> = all().chain(pending()).map(|t| (t.name, t.effects.to_vec())).collect();
+    fn the_sim_names_a_double_for_every_effect_of_every_row() {
+        let want: Vec<(&str, Vec<&str>)> = all().map(|t| (t.name, t.effects.to_vec())).collect();
         let have: Vec<(&str, Vec<&str>)> = sim::doubles::TASK_EFFECTS.iter().map(|(n, es)| (*n, es.to_vec())).collect();
         let mut moved = want.clone();
         moved.rotate_left(1);
-        assert!(same_task_effects(&moved, &want), "a row moved from PENDING to TASKS changes the table's order, not its rows");
+        assert!(same_task_effects(&moved, &want), "the table's order does not matter, only its rows");
         let mut lost = want.clone();
         lost.pop();
         assert!(!same_task_effects(&lost, &want), "a row missing from TASK_EFFECTS must be caught");
@@ -503,7 +421,7 @@ mod tests {
         let doubles = sim::doubles::service().names();
         let undoubled = |declared: &[&'static str]| -> Vec<&'static str> { declared.iter().copied().filter(|e| !doubles.iter().any(|d| d == e)).collect() };
         assert_eq!(undoubled(&["planted.no_such_effect"]), ["planted.no_such_effect"], "an effect with no double is caught");
-        let declared: Vec<&str> = all().chain(pending()).flat_map(|t| t.effects.iter().copied()).collect();
+        let declared: Vec<&str> = all().flat_map(|t| t.effects.iter().copied()).collect();
         let missing = undoubled(&declared);
         assert!(missing.is_empty(), "declared effects with no sim double: {missing:?}");
         let shared: Vec<&str> = SHARED.iter().map(|(n, _)| *n).collect();
@@ -517,7 +435,7 @@ mod tests {
         use std::sync::Arc;
         for e in units::EFFECTS {
             assert_eq!(SHARED.iter().filter(|(n, _)| *n == e).count(), 1, "{e} is one shared runner");
-            assert!(pending().all(|t| t.runners.iter().all(|(n, _)| *n != e)), "{e} has a runner on a row as well");
+            assert!(all().all(|t| t.runners.iter().all(|(n, _)| *n != e)), "{e} has a runner on a row as well");
         }
         let start = |input: &str| runtime::EffectSpec::keyed(units::UNIT_START, units::UNIT_START, input, 1);
         let spec = serde_json::to_string(&units::UnitSpec { task: "watch.skew".into(), key: "k1".into(), argv: vec!["true".into()], env: vec![], cwd: None }).unwrap();
@@ -568,14 +486,14 @@ mod tests {
     }
 
     /// A halt lets signal-plane effects run, so none may do the world's work: every one, of
-    /// every row ported or pending, is cleared in `SIGNAL_SAFE` and is no unit verb.
+    /// every row, is cleared in `SIGNAL_SAFE` and is no unit verb.
     #[test_id(tvjnjad)]
     #[test]
     fn no_signal_task_does_work() {
         for (name, _) in SIGNAL_SAFE {
             assert!(!units::EFFECTS.contains(name), "{name} is a unit verb; it cannot be safe through a halt");
         }
-        assert_eq!(signal_violations(all().chain(pending())), Vec::<String>::new());
+        assert_eq!(signal_violations(all()), Vec::<String>::new());
         let signal: usize = all().map(|t| t.effects.iter().filter(|e| t.plane_of(e) == runtime::Plane::Signal).count()).sum();
         assert!(signal > 0, "the signal effects are on the signal plane");
         for t in all() {

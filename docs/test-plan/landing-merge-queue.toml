@@ -372,21 +372,6 @@ date = "2026-11-13"
 bead = "sp-vpwykr"
 
 [[use_case]]
-id = "UC-landing-merge-queue-52"
-tier = "T1"
-statement = "`gate-check` runs `gate check`. It reports a gate with no await_id as stuck. It parses ESCALATE lines for any `SPIRA_ID_PREFIX`. Its stderr is silent on a clean pass."
-
-[[use_case]]
-id = "UC-landing-merge-queue-53"
-tier = "T1"
-statement = "`gate-check` asks for each unbound gate's branch in every pr repo that has a checkout, by repo name, and in no other. A gated bead's readiness is the lifecycle's, not bd's."
-
-[use_case.uncovered]
-reason = "behaviour retired, not ported: `content gate discover` is gone, so no service or tool runs bd in a repo checkout to match a gate to a CI run"
-date = "2026-11-26"
-bead = "sp-kf9sp2"
-
-[[use_case]]
 id = "UC-landing-merge-queue-54"
 tier = "T1"
 statement = "`forge.sh` maps gh JSON to the line protocol for every verb Spira consumes: check-status (`pending`/`green`/`red`/`harness_fault`/`provision_fault`, `red-suite:`, `head-sha:`), runs-active (`?` never 0), run-metadata (max activity), workflow-rerun (never `--failed`, cancels in-progress), and also pr-mergeability, pr-list-queue, batch-ci-status, queued-since, run-id and pr-number."

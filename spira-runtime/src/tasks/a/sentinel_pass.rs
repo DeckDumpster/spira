@@ -1018,7 +1018,7 @@ pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
                 for child in &epic.children {
                     for name in reg.names().into_iter().filter(|n| reg.land(n) == "push") {
                         let Some(root) = reg.root(&name) else { continue };
-                        let present = super::gate_check::git_out(std::path::Path::new(&root), &["show-ref", "--verify", "--quiet", &format!("refs/heads/spira/{child}")], 10).is_ok_and(|(code, _, _)| code == Some(0));
+                        let present = super::gate_worker::git_out(std::path::Path::new(&root), &["show-ref", "--verify", "--quiet", &format!("refs/heads/spira/{child}")], 10).is_ok_and(|(code, _, _)| code == Some(0));
                         if present && state(child) != Some("LANDED") {
                             live.push(format!("spira/{child} in {name}"));
                         }

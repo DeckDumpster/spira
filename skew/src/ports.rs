@@ -2,7 +2,7 @@
 //! `real.rs` implements it against the host (git, bd, release, gh, mail, overrides.sh,
 //! units-install, exclude.sh, and the lib.sh repository-map seam); `tests.rs` implements it as a
 //! fake recording calls and returning canned data — the same technique `forge`'s `FakeGh`
-//! and `gate-check`'s fakes use.
+//! uses.
 
 use std::path::{Path, PathBuf};
 

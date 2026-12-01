@@ -51,13 +51,12 @@ the entry points and helpers around it.
 | File | What it does | What calls it |
 |---|---|---|
 | `gate.sh` | Shim for `gate <branch> [repo]`. Stays the parent process rather than `exec`, because process scans match this script's path on the command line. Exits 75 when `gate` is not on `PATH`. | `landing-pass`, `queue`, the gate worker task, the repository map's gate column |
-| `gate-check.sh` | Shim for `gate-check`. | no caller found |
 | `gate-diag.sh` | Shim for `gate-diag <results-root>`: prints the failing lines of each red suite. | `testenv`, `gate.yml` |
 | `gate-retry.sh` | Re-runs a failed batch's red suites once, serially. Red twice fails; red then green passes and marks the suite flaky with a workflow warning. Skips the re-run when too many suites are red. | `gate.yml` |
 | `gate-sweep.sh` | Removes stale `.gate.<repo>` worktree registrations from a repository, skipping any whose lock is held. | `gate` (before it takes its lock) |
 | `gate-timing.sh` | Appends one tab-separated row per finished run to the batch timing ledger. | `testenv` |
 | `yield.sh` | Records each gate verdict and classifies reds as defect or gate fault (`record`, `pass`, `classify`, `report`, `show`, `list`). | `gate` (records), operator (reports) |
-| `escape-classify.sh` | Classifies a red suite that a round attributed to a member as a mapping gap, gate gap, environment gap or flake, and keeps a census. | `batcher-cut`, the batcher and escape-census runtime tasks |
+| `escape-classify.sh` | Classifies a red suite that a round attributed to a member as a mapping gap, gate gap, environment gap or flake, and keeps a census. | `batcher-cut` and the batcher runtime tasks |
 | `unit-tests.sh` | Runs the Rust unit tests of the crates a diff affects, from the crate list `testenv` leaves in `target/unit-tests.crates`. | `testenv --suites unit-tests` |
 | `target-clean.sh` | Makes a reused cargo target directory safe for a tree: cleans the workspace crates whose bytes differ from the recorded tree, then records the tree (`<root>`, `--release`, `--stamp`). | `unit-tests.sh`, the build-directory lease in `spira-config`, `queue`, `gate` |
 | `coverage-round.sh` | For a green round, writes `coverage.json` and `coverage.txt` into the results directory and keeps the report for the next delta. Always exits 0. | the round VM run (`round-vm`) |
@@ -68,7 +67,7 @@ the entry points and helpers around it.
 | `suite-covers.sh` | Header-parsing functions, marked retired in its own text. | no caller found |
 | `testenv-guard.sh` | Sourced prelude that bails out when a suite requiring the test container runs outside it. | no caller found (the tree has no shell suites) |
 | `testdb.sh` | Sourced library that creates, seeds, resets and drops a throwaway bead database for a test. | `testenv` (baseline fixture), `dwarf` teardown, the test image |
-| `tsd-ingest.sh` | Pulls a CI gate run's time-series rows into the local `<run>/tsd/` tree, once per run id. | `gate-check` |
+| `tsd-ingest.sh` | Pulls a CI gate run's time-series rows into the local `<run>/tsd/` tree, once per run id. | no caller found |
 | `tsd-query.sh` | Queries over the time-series families: baselines, rates, percentiles, grouped counts. Delegates to `tsd-read` for families the metrics store holds and to DuckDB for the rest. | `escape-classify.sh`, `tsd-timings-json.sh`, `suite-select`, `cockpit-collect`, runtime tasks |
 
 ## Fences and lints

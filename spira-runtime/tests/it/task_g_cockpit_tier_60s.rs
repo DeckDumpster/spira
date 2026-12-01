@@ -1,7 +1,6 @@
 //! Acceptance T1–T6 for `cockpit-tier-60s`, from its contract
-//! (`wiki/projects/spira/designs/tasks/cockpit-tier-60s.md`, Acceptance) on `TaskRig`. Red until
-//! the port lands: `decide` and `step` are `unimplemented!`, and the row waits in
-//! `tasks::g::PENDING`. T6 runs two virtual days (the contract asks one).
+//! (`wiki/projects/spira/designs/tasks/cockpit-tier-60s.md`, Acceptance) on `TaskRig`. T6 runs two
+//! virtual days (the contract asks one).
 //!
 //! The contract's `slots` sample fires on every tick with no journal row: the observe runner takes
 //! it (`tasks::g::cockpit`, tested there and by the idle rig), so no effect here names it.
@@ -90,7 +89,7 @@ fn every_registry_probe_runs_in_exactly_one_tier() {
 #[test_id(t6nzhdo)]
 #[test]
 fn t1_the_task_is_registered_boots_and_arms_its_cadence_with_its_registry_probes_and_the_slow_view() {
-    let row = tasks::all().find(|t| t.name == NAME).unwrap_or_else(|| panic!("{NAME} is not in tasks::all(): its row waits in tasks::g::PENDING"));
+    let row = tasks::all().find(|t| t.name == NAME).unwrap_or_else(|| panic!("{NAME} is not in tasks::all()"));
     assert_eq!(row.stream(), STREAM);
     assert!(row.keys.iter().flat_map(|k| k.iter()).any(|k| *k == CADENCE_KEY), "the cadence is pinned config");
     assert_eq!(PROBES.iter().map(|p| p.0).collect::<Vec<_>>(), ["cockpit.slots", "cockpit.reachable", "cockpit.tsd", "cockpit.admission", "cockpit.well", "cockpit.repo_labels", "cockpit.strands", "cockpit.ratelim", "cockpit.core", "cockpit.queue", "cockpit.mail", "cockpit.goodput", "cockpit.view_slow"]);

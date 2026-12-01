@@ -15,8 +15,7 @@ crate builds no program. See [Gates and tests](../docs/components/gates-and-test
 | `classify(rc, out)` | Turns a gate's exit status and output into a verdict. |
 | `lock_wait(timeout, explicit)` | How long a gate may wait for its worktree lock: the larger of the configured wait and twice the gate timeout. |
 
-The task runs every 30 seconds and is also woken by the `gate.queued` event that the landing task emits when
-it queues a job. It runs up to `SPIRA_CERTIFY_PAR` gates at once, one per slot.
+The task runs every 30 seconds and is also woken when a gate unit it started ends. It runs up to `SPIRA_CERTIFY_PAR` gates at once, one per slot.
 
 ## State it owns
 

@@ -9,11 +9,10 @@
 # usage: tsd-ingest.sh <owner/repo> <run-id>
 #
 # IDEMPOTENT PER RUN ID. A marker under $SPIRA_RUN/tsd/.ingested-runs/<run-id> is written
-# after a successful ingest; a repeat call for the same run id is a no-op. Called from a
-# timer over the same recently-completed runs on every tick (gate-check.sh), so this is
-# what keeps a run's suite times from being counted twice.
+# after a successful ingest; a repeat call for the same run id is a no-op, which keeps a
+# run's suite times from being counted twice.
 #
-# covers: spira/tsd-ingest.sh spira/gate-check.sh spira/tsd-query.sh
+# covers: spira/tsd-ingest.sh spira/tsd-query.sh
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 . "$HERE/conf.sh"

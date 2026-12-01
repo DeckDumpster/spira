@@ -2,15 +2,10 @@
 //! (`wiki/projects/spira/designs/scheduler-consolidation-2026-11-03.md`). Its rows join the
 //! service through `tasks::FAMILIES`.
 //!
-//! The family's tasks are stubs written red-first: each module under `b/` holds its contract
-//! (the module doc), its snapshot and carry types, its effect names, its boot tick and
-//! registration, and a `decide` that is not ported yet. Their rows wait in [`PENDING`], not in
-//! [`TASKS`], until each task's keys are registered in `spira/conf.d` and the settings fixture,
-//! and each task is named in `SPIRA_TASK_MODES`: a row in `TASKS` is read by
-//! `Settings::from_lookup` and `modes::apply`, which refuse a key or a task they do not know.
-//! Promoting a row is moving it from `PENDING` to `TASKS`.
+//! Each module under `b/` holds its contract (the module doc), its snapshot and carry types,
+//! its effect names, its boot tick and registration, and its `decide`.
 //!
-//! [`kit`] is the shape every family B and C stub shares: the tick, the observe probe, the
+//! [`kit`] is the shape every family B and C task shares: the tick, the observe probe, the
 //! carried state and the acceptance helpers T1–T6 are written against.
 
 use super::{Reads, Task};
@@ -268,11 +263,7 @@ pub fn lc(e: &crate::Effects) -> spira_store::lc_call::LcClient {
     spira_store::lc_call::LcClient::socket(e.world.lc_socket.clone())
 }
 
-/// The family's rows, complete but not yet in `TASKS` (see the module doc).
-pub static PENDING: &[Task] = &[
-];
-
-/// The shape every family B and C stub shares. A task supplies its [`kit::Spec`], its types
+/// The shape every family B and C task shares. A task supplies its [`kit::Spec`], its types
 /// and its `decide`; the tick, the observe probe and the carried state are driven here.
 pub mod kit {
     use std::collections::BTreeMap;
@@ -285,7 +276,7 @@ pub mod kit {
 
     use crate::watch_topics::{self, Published};
     use crate::watchers::{answered_effect, answered_spec, carried, lost_at_restart, WATCH_PUBLISH};
-    use crate::{Effects, Settings};
+    use crate::Settings;
 
     /// An effect built elsewhere, as a journaled act.
     impl From<EffectSpec> for Act {
@@ -522,12 +513,7 @@ pub mod kit {
         body.to_string()
     }
 
-    /// The runner of an effect whose task is not ported yet.
-    pub fn not_ported<T: Stub>(_: &Effects, _: &str, _: &EffectSpec) -> Result<String, String> {
-        unimplemented!("{}: not ported yet", T::SPEC.name)
-    }
-
-    /// The handler body every stub shares.
+    /// The handler body every task of the kit shares.
     pub fn handle<T: Stub>(t: &T, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
         let spec = &T::SPEC;
         let stream = StreamKey(spec.stream.into());
@@ -690,7 +676,7 @@ pub mod kit {
             for q in rig.requested() {
                 assert!(T::SPEC.effects.contains(&q.name.as_str()), "{} asked for undeclared {}", T::SPEC.name, q.name);
             }
-            let row = crate::tasks::all().find(|t| t.name == T::SPEC.name).unwrap_or_else(|| panic!("{} is not a row of tasks::all(): it waits in PENDING until its keys and mode are registered", T::SPEC.name));
+            let row = crate::tasks::all().find(|t| t.name == T::SPEC.name).unwrap_or_else(|| panic!("{} is not a row of tasks::all()", T::SPEC.name));
             assert_eq!(row.effects, T::SPEC.effects);
             assert_eq!(row.keys.iter().flat_map(|k| k.iter().copied()).collect::<Vec<_>>(), T::SPEC.keys);
             assert_eq!(row.stream(), T::SPEC.stream);

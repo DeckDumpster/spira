@@ -688,19 +688,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gate-check"
-version = "0.1.0"
-dependencies = [
- "forge",
- "serde_json",
- "spira-config",
- "spira-otel",
- "spira-store",
- "spira-test-id",
- "testkit",
-]
-
-[[package]]
 name = "gate-diag"
 version = "0.1.0"
 dependencies = [
@@ -2461,7 +2448,6 @@ dependencies = [
  "dwarf",
  "filings-collect",
  "forge",
- "gate-check",
  "gate-worker",
  "gh-intake",
  "groomer",

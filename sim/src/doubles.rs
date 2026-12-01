@@ -42,11 +42,10 @@ impl EffectRunner for Doubles {
     }
 }
 
-/// Every task row of the service (spira-runtime's `tasks::all()` and `tasks::pending()`) with
-/// the effects its row declares, by name, in any order: the check compares the rows as a set, so
-/// porting a row (moving it from `PENDING` to `TASKS`) needs no edit here. Named here, not read from the table, so a task that
+/// Every task row of the service (spira-runtime's `tasks::all()`) with the effects its row
+/// declares, by name, in any order: the check compares the rows as a set. Named here, not read from the table, so a task that
 /// gains an effect fails T4 until the simulator can answer it; spira-runtime's
-/// `the_sim_names_a_double_for_every_effect_of_every_row_ported_or_pending` prints this list
+/// `the_sim_names_a_double_for_every_effect_of_every_row` prints this list
 /// when the two disagree.
 pub const TASK_EFFECTS: &[(&str, &[&str])] = &[
     ("heartbeat", &["heartbeat.ping"]),
@@ -75,7 +74,6 @@ pub const TASK_EFFECTS: &[(&str, &[&str])] = &[
     ("queue.step", &["unit.facts", "queue.step.observe", "queue.step.push", "queue.step.land", "queue.step.close_bead", "queue.step.pr_close", "queue.step.cancel_runs", "queue.step.rerun", "queue.step.judgement", "queue.step.eject", "queue.step.reconcile", "queue.step.sweep", "queue.step.file_bug", "queue.step.notify", "queue.step.record"]),
     ("publish", &["publish.observe", "publish.push_branch", "publish.push_forge", "publish.pr_create", "publish.pr_close", "publish.cancel_runs", "publish.retire", "publish.rerun", "publish.record", "publish.notify", "publish.settle", "publish.start_ci"]),
     ("gate.worker", &["gate.worker.observe", "gate.worker.tip", "gate.worker.claim", "gate.worker.discard", "gate.worker.retain_output", "gate.worker.complete", "gate.worker.recover", "unit.start"]),
-    ("gate.check", &["gate.check.observe", "gate.check.resolve", "gate.check.ci_failed"]),
     ("landing", &["landing.observe", "landing.fetch", "landing.deliver_pr_merged", "landing.deliver_pr_closed", "landing.deliver_by_content", "landing.reopen", "landing.event", "landing.note", "landing.bump_requeue", "landing.ask", "landing.rebase", "landing.confine", "landing.force_push", "landing.pr_create", "landing.pr_automerge"]),
     ("sweep.target", &["sweep.target.observe", "sweep.target.remove_target", "sweep.target.remove_foreign_run", "sweep.target.remove_hand_target"]),
     ("submission-provision", &["submission-provision.observe", "submission-provision.cert_renew", "submission-provision.config_set", "submission-provision.password_write", "submission-provision.firewall_open", "submission-provision.unit_restart", "watch.publish"]),
@@ -98,7 +96,6 @@ pub const TASK_EFFECTS: &[(&str, &[&str])] = &[
     ("roundvm.drain", &["roundvm.drain.observe", "roundvm.drain.release"]),
     ("sweep.archive", &["sweep.archive.observe", "sweep.archive.store", "sweep.archive.index"]),
     ("sweep.export_beads", &["sweep.export_beads.observe", "sweep.export_beads.write", "sweep.export_beads.commit", "sweep.export_beads.publish", "sweep.export_beads.touch"]),
-    ("sweep.escape_census", &["sweep.escape_census.observe", "sweep.escape_census.report"]),
     ("watch.perf", &["watch.perf.observe", "watch.perf.log", "watch.perf.slow_sample", "watch.perf.metrics", "watch.publish"]),
     ("watch.skew", &["watch.skew.observe", "watch.skew.escalate", "watch.skew.log", "watch.skew.refresh"]),
     ("watch.refusals", &["watch.refusals.observe", "watch.refusals.file"]),

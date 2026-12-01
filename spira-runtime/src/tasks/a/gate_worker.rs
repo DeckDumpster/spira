@@ -8,8 +8,7 @@
 //! ## Tick
 //!
 //! - Cadence 30 s (`spira-gate-worker-prod.timer`: OnBootSec 60 s, OnUnitActiveSec 30 s).
-//! - Also woken by `gate.queued`, which the landing task emits when it enqueues a job (today an
-//!   `enqueue` file write, `landing-pass/src/gateq.rs:136`), and by `unit.ran` for its own legs.
+//! - Also woken by `unit.ran` for its own legs.
 //! - Up to N slots run at once, where N = `certify_par` (`gate-worker/src/lib.rs:186`,
 //!   `gate-worker/src/main.rs:86`). Today the slots are N processes, each holding a flock
 //!   (`lib.rs:203-212`, `main.rs:95-107`). In the scheduler there are N machine instances, each
@@ -54,7 +53,7 @@
 //!
 //! | state × event | → state | effects |
 //! |---|---|---|
-//! | idle × tick/`gate.queued`, `pick` = Some, admission free | claimed | `gate.worker.claim` |
+//! | idle × tick, `pick` = Some, admission free | claimed | `gate.worker.claim` |
 //! | idle × tick, inbox empty or no admission | idle | none (silent) |
 //! | claimed × tip probe: gone or moved | dropped → idle | `gate.worker.discard` |
 //! | claimed × tip probe: matches | gating | `unit.start` gate leg |
@@ -116,8 +115,6 @@ pub const NAME: &str = "gate.worker";
 pub const STREAM: &str = "task.gate.worker";
 pub const TICK: EventKindTag = "gate.worker.tick";
 pub const STATE: EventKindTag = "gate.worker.state";
-/// The landing task's wake when it enqueues a job.
-pub const GATE_QUEUED: EventKindTag = "gate.queued";
 pub const OBSERVE: &str = "gate.worker.observe";
 /// The `git rev-parse refs/heads/<branch>` probe on claim. The contract names the probe
 /// ("claimed × tip probe") but not the effect; this is its name.
@@ -218,7 +215,7 @@ pub enum State {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Trigger {
-    /// tick or `gate.queued`, `pick` = Some, admission free.
+    /// tick, `pick` = Some, admission free.
     Picked,
     /// tick, inbox empty or no admission.
     Nothing,
@@ -229,7 +226,6 @@ pub enum Trigger {
     GateKilledOrTimedOut,
     Completed,
     SchedulerRestart,
-    GateQueued,
 }
 
 pub static TABLE: &[(State, Trigger, State)] = &[
@@ -591,7 +587,7 @@ impl GateWorker {
 
 impl Handler for GateWorker {
     fn interests(&self) -> &[EventKindTag] {
-        &[TICK, GATE_QUEUED, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT, runtime::units::UNIT_RAN]
+        &[TICK, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT, runtime::units::UNIT_RAN]
     }
 
     fn handle(&self, _ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
@@ -609,7 +605,7 @@ impl Handler for GateWorker {
         if ev.kind.tag == runtime::units::UNIT_RAN && !own_leg_ran {
             return vec![];
         }
-        if ev.kind.tag == TICK || ev.kind.tag == GATE_QUEUED || own_leg_ran {
+        if ev.kind.tag == TICK || own_leg_ran {
             let mut out = vec![Command::Probe(EffectSpec::probe(OBSERVE, serde_json::to_string(&carry).unwrap_or_default(), OBSERVE_DEADLINE_MS))];
             if ev.kind.tag == TICK {
                 out.push(Command::Timer { at: self.cadence.next_after(ev.at), kind: EventKind::new(TICK, "") });
@@ -689,12 +685,26 @@ pub fn observe(e: &crate::Effects, input: &str) -> Result<String, String> {
     serde_json::to_string(&snap).map_err(|e| e.to_string())
 }
 
+/// One `git -C <repo>` call through the process port: stdout when it exited 0.
+pub fn git(repo: &std::path::Path, args: &[&str], deadline_secs: u64) -> Option<String> {
+    git_out(repo, args, deadline_secs).ok().filter(|(code, _, _)| *code == Some(0)).map(|(_, out, _)| out)
+}
+
+/// One `git -C <repo>` call: (exit code, stdout, stderr), or why it could not run.
+pub fn git_out(repo: &std::path::Path, args: &[&str], deadline_secs: u64) -> Result<(Option<i32>, String, String), String> {
+    use runtime::ports::Proc;
+    let mut all = vec!["-C".to_string(), repo.display().to_string()];
+    all.extend(args.iter().map(|a| a.to_string()));
+    let out = runtime::ports::SysProc.run(&runtime::ports::ProcSpec { prog: "git".into(), args: all, stdin: vec![], deadline: std::time::Duration::from_secs(deadline_secs) })?;
+    Ok((out.code, String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned()))
+}
+
 /// `git rev-parse refs/heads/<branch>` in the job's repository; empty when it is gone.
 pub fn tip(input: &str) -> Result<String, String> {
     let sj = slot_job(input, TIP)?;
     let home = spira_config::resolve::locate_home_for_process()?;
     let Some(root) = spira_config::repos::Registry::from_env(std::env::vars().collect(), &home).root(&sj.job.repo) else { return Ok(String::new()) };
-    Ok(super::gate_check::git(std::path::Path::new(&root), &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{}", sj.job.branch)], 5).unwrap_or_default().trim().to_string())
+    Ok(git(std::path::Path::new(&root), &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{}", sj.job.branch)], 5).unwrap_or_default().trim().to_string())
 }
 
 /// Claim the chosen job for the slot: one rename, refused when it is already claimed.
