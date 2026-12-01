@@ -228,6 +228,5 @@ What the simulator offers:
 
 | To | What |
 |---|---|
-| [Dwarves and work](dwarves-and-work.md) | `sim world up --pilgrim` and `sim world down`: the scratch world a `pilgrim` session walks so that it never writes production. The world's `config/sim.env` is the contract; the dwarf reads the socket and config paths from it. |
 | [Runtime tasks](runtime-tasks.md) | A place to test a task's handler under virtual time with no process, and the rule that a new effect needs a double before it lands. |
 | every group | The seams a program must honour to be runnable in a world: resolve tools from the release it declares, read the clock through the virtual-time environment, and call launchers and the forge through configured commands (`SPIRA_CALL`, `SPIRA_LAUNCH`, `SPIRA_LAUNCH_CTL`, `spira.gh`, `spira.agent`). |
