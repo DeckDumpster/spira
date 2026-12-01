@@ -5,6 +5,7 @@ extern crate spira_test_id;
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use runtime::ports::{SeededRng, VirtualClock};
 use spira_pub::{Options, Publisher};
@@ -13,6 +14,8 @@ use testkit::TempDir;
 use watchtower::pressure_topic::{record_path, run_pass, Lines, Pressure, CPU_LINE_KEY, IO_LINE_KEY, TOPIC};
 
 const LINES: Lines = Lines { cpu: 20.0, io: 30.0 };
+/// A publish waits for the CONNACK itself; this only stops a broken broker from hanging the test.
+const FAILSAFE: Duration = Duration::from_secs(30);
 
 /// cpu is read from its `some` line and the kernel reports its `full` as zero; io from `full`.
 fn psi(dir: &Path, cpu_some: &str, io_full: &str) {
@@ -23,7 +26,8 @@ fn psi(dir: &Path, cpu_some: &str, io_full: &str) {
 }
 
 fn pressure(broker: &Broker, run: &Path) -> Pressure {
-    let options = Options::new(broker.socket(), Arc::new(VirtualClock::new(0)), Box::new(SeededRng::new(1)));
+    let mut options = Options::new(broker.socket(), Arc::new(VirtualClock::new(0)), Box::new(SeededRng::new(1)));
+    options.connect_deadline = FAILSAFE;
     Pressure::new(Publisher::with("watchtower", options).unwrap(), run)
 }
 
@@ -91,6 +95,7 @@ fn with_the_broker_stopped_a_pass_returns_and_a_later_pass_publishes_the_crossin
     let p = pressure(&broker, d.path());
     let e = p.pass(d.path(), &LINES, 100).unwrap_err();
     assert!(e.contains(TOPIC), "{e}");
+    assert!(!e.contains("did not answer within the deadline"), "a refused socket fails at once: {e}");
     assert!(!record_path(d.path()).exists(), "an unpublished crossing is not recorded as published");
     broker.restart();
     p.pass(d.path(), &LINES, 200).unwrap();

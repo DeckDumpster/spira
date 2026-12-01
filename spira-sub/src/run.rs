@@ -17,7 +17,7 @@ use serde::Deserialize;
 use serde_json::json;
 use spira_otel::metrics::{MetricsSink, Point};
 use spira_pub::link::{sleep_until_readable, Dial};
-use spira_pub::SocketWatch;
+use spira_pub::{SocketWatch, CONNECT_DEADLINE};
 use spira_store::lc_call::LcClient;
 
 use crate::core::{Core, Mode, Out, Owed, Saved, TopicRow, LIVENESS};
@@ -832,7 +832,7 @@ impl Server {
     /// next one makes its socket.
     fn connection(self: &Arc<Self>, broker: &Path, clock: &dyn Clock) -> String {
         let client_id = self.client_id();
-        let dial = Dial { client_id: &client_id, socket: broker, will_topic: self.own_topic(), capacity: CHANNEL };
+        let dial = Dial { client_id: &client_id, socket: broker, will_topic: self.own_topic(), capacity: CHANNEL, deadline: CONNECT_DEADLINE };
         let mut watch = SocketWatch::new(broker);
         // Whether the broker's socket has just appeared, so a refusal is a not-yet.
         let mut announced = false;

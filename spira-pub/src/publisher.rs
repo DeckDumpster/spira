@@ -23,7 +23,7 @@ use crate::telemetry::{Sample, Telemetry};
 use crate::topics::Class;
 use crate::{PubError, PUBLISHER_PROPERTY, RESIDENT_PROPERTY};
 
-/// The most a publish waits for a connection.
+/// The most a publish waits for a connection, unless [`Options::connect_deadline`] replaces it.
 pub const CONNECT_DEADLINE: Duration = Duration::from_secs(1);
 /// The most dropping a publisher waits to deliver what it has queued.
 const FLUSH_DEADLINE: Duration = Duration::from_secs(1);
@@ -45,11 +45,13 @@ pub struct Options {
     pub log: Log,
     pub queue: usize,
     pub metrics: Option<MetricsSink>,
+    /// Bounds both a publish's wait for a connection and the connect itself.
+    pub connect_deadline: Duration,
 }
 
 impl Options {
     pub fn new(socket: impl Into<PathBuf>, clock: Arc<dyn Clock>, rng: Box<dyn Rng>) -> Options {
-        Options { socket: socket.into(), clock, rng, log: Arc::new(|line| eprintln!("{line}")), queue: QUEUE, metrics: None }
+        Options { socket: socket.into(), clock, rng, log: Arc::new(|line| eprintln!("{line}")), queue: QUEUE, metrics: None, connect_deadline: CONNECT_DEADLINE }
     }
 }
 
@@ -135,6 +137,7 @@ struct Inner {
     name: String,
     client_id: String,
     socket: PathBuf,
+    connect_deadline: Duration,
     queue: usize,
     clock: Arc<dyn Clock>,
     log: Log,
@@ -201,6 +204,7 @@ impl Publisher {
             name: name.to_string(),
             client_id,
             socket: options.socket,
+            connect_deadline: options.connect_deadline,
             queue: options.queue,
             clock: options.clock,
             log: options.log,
@@ -295,7 +299,7 @@ impl Publisher {
             shared.requested = true;
             self.wake_worker();
         }
-        let shared = self.inner.wait(shared, CONNECT_DEADLINE, |s| !s.up() && s.attempts == before);
+        let shared = self.inner.wait(shared, self.inner.connect_deadline, |s| !s.up() && s.attempts == before);
         if shared.up() {
             Ok(shared)
         } else if shared.attempts != before {
@@ -439,7 +443,7 @@ impl Inner {
             self.say(&format!("{why}; a restarted broker is reconnected to at the next publish"));
         }
         watch.drain();
-        let dial = Dial { client_id: &self.client_id, socket: &self.socket, will_topic: format!("publisher/{}", self.name), capacity: CHANNEL };
+        let dial = Dial { client_id: &self.client_id, socket: &self.socket, will_topic: format!("publisher/{}", self.name), capacity: CHANNEL, deadline: self.connect_deadline };
         let will_properties = stamp(&self.name, lock(&self.shared).resident);
         let (client, mut connection) = match dial.connect_v5(announced, &will_properties) {
             Ok(open) => open,

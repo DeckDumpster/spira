@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use rumqttc::v5;
 use rumqttc::Transport;
 
-use crate::{CONNECT_DEADLINE, MAX_PAYLOAD};
+use crate::MAX_PAYLOAD;
 
 const MAX_PACKET: usize = MAX_PAYLOAD + (4 << 10);
 /// rumqttc's MQTT 5 client has no way to turn keep-alive off; this is the longest the wire holds.
@@ -35,14 +35,14 @@ pub fn nothing_listening(e: &std::io::Error) -> bool {
     matches!(e.kind(), ErrorKind::ConnectionRefused | ErrorKind::NotFound)
 }
 
-/// `attempt`, handed the time left of [`CONNECT_DEADLINE`]. `announced` says the broker's socket
+/// `attempt`, handed the time left of `deadline`. `announced` says the broker's socket
 /// has just appeared, so a failure `refused` accepts is waited out until the deadline.
-pub fn wait_out_refusal<T, E>(announced: bool, mut attempt: impl FnMut(Duration) -> Result<T, E>, refused: impl Fn(&E) -> bool) -> Result<T, E> {
+pub fn wait_out_refusal<T, E>(announced: bool, deadline: Duration, mut attempt: impl FnMut(Duration) -> Result<T, E>, refused: impl Fn(&E) -> bool) -> Result<T, E> {
     // Real time, not an injected clock: this bounds socket I/O, which virtual time never ends.
     let started = Instant::now();
     loop {
-        match attempt(CONNECT_DEADLINE.saturating_sub(started.elapsed())) {
-            Err(e) if announced && refused(&e) && started.elapsed() < CONNECT_DEADLINE => std::thread::sleep(LISTEN_PAUSE),
+        match attempt(deadline.saturating_sub(started.elapsed())) {
+            Err(e) if announced && refused(&e) && started.elapsed() < deadline => std::thread::sleep(LISTEN_PAUSE),
             other => return other,
         }
     }
@@ -56,6 +56,8 @@ pub struct Dial<'a> {
     pub will_topic: String,
     /// Requests the client holds ahead of the connection.
     pub capacity: usize,
+    /// The most one connect takes.
+    pub deadline: Duration,
 }
 
 impl Dial<'_> {
@@ -69,7 +71,8 @@ impl Dial<'_> {
         options.set_transport(Transport::Unix);
         options.set_keep_alive(V5_KEEP_ALIVE);
         options.set_max_packet_size(Some(MAX_PACKET as u32));
-        options.set_connection_timeout(CONNECT_DEADLINE.as_secs());
+        // Whole seconds only, and zero would give up at once.
+        options.set_connection_timeout(self.deadline.as_millis().div_ceil(1000).max(1) as u64);
         let properties = LastWillProperties {
             delay_interval: None,
             payload_format_indicator: None,
@@ -90,11 +93,11 @@ impl Dial<'_> {
         }
     }
 
-    /// A connection over MQTT 5 within [`CONNECT_DEADLINE`], with `will_properties` as the last
+    /// A connection over MQTT 5 within [`Dial::deadline`], with `will_properties` as the last
     /// will's user properties. `announced` says the broker's socket has just appeared, so a
     /// refusal is waited out until the deadline.
     pub fn connect_v5(&self, announced: bool, will_properties: &[(String, String)]) -> Result<(v5::Client, v5::Connection), Lost> {
-        wait_out_refusal(announced, |within| self.once_v5(within, will_properties), |lost| lost.refused)
+        wait_out_refusal(announced, self.deadline, |within| self.once_v5(within, will_properties), |lost| lost.refused)
     }
 }
 

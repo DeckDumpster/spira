@@ -4,7 +4,8 @@
 extern crate spira_test_id;
 
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixListener;
+use std::net::Shutdown;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -12,7 +13,7 @@ use std::time::Duration;
 
 use ports::{SeededRng, VirtualClock};
 use serde_json::{json, Value};
-use spira_pub::{Class, Options, PubError, Publisher};
+use spira_pub::{Class, Options, PubError, Publisher, CONNECT_DEADLINE};
 use testkit::broker::{Broker, Delivered, Subscriber};
 
 /// Bounds each wait on the broker or a child so a broken one fails the test instead of hanging.
@@ -264,6 +265,54 @@ fn with_the_broker_stopped_publish_fails_is_logged_and_the_caller_carries_on() {
     assert!(matches!(sent, Err(PubError::Unreachable { .. })), "{sent:?}");
     assert!(carried_on);
     assert!(log.text().contains("publish failed (release/active)"), "{}", log.text());
+}
+
+/// A path to `broker` on which each connection is carried only after `delay`.
+fn slow_path(broker: &Path, socket: &Path, delay: Duration) {
+    let listener = UnixListener::bind(socket).unwrap();
+    let broker = broker.to_path_buf();
+    std::thread::spawn(move || {
+        for client in listener.incoming().map_while(Result::ok) {
+            let broker = broker.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(delay);
+                let server = UnixStream::connect(&broker).unwrap();
+                let (mut up_from, mut up_to) = (client.try_clone().unwrap(), server.try_clone().unwrap());
+                // A client that gave up while the connection waited ends either copy with an error.
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut up_from, &mut up_to);
+                    let _ = up_to.shutdown(Shutdown::Write);
+                });
+                let (mut down_from, mut down_to) = (server, client);
+                let _ = std::io::copy(&mut down_from, &mut down_to);
+                let _ = down_to.shutdown(Shutdown::Write);
+            });
+        }
+    });
+}
+
+#[test_id(temu6zz)]
+#[test]
+fn a_broker_slower_than_the_default_deadline_times_out_by_default_and_delivers_within_a_longer_one() {
+    let broker = Broker::up();
+    let dir = testkit::TempDir::new("slow");
+    let socket = dir.join("s");
+    slow_path(broker.socket(), &socket, CONNECT_DEADLINE + Duration::from_millis(300));
+    let mut watching = Subscriber::to_v5(broker.socket(), &["host/pressure"]);
+
+    let sent = publisher("t", &socket).publish(Class::State, "host/pressure", &json!({"cpu": 0}));
+    assert!(matches!(sent, Err(PubError::Timeout)), "{sent:?}");
+
+    let mut patient = options(&socket, &Logged::default());
+    patient.connect_deadline = FAILSAFE;
+    let p = Publisher::with("t", patient).unwrap();
+    p.resident();
+    p.publish(Class::State, "host/pressure", &json!({"cpu": 1})).unwrap();
+    p.flush(FAILSAFE).unwrap();
+
+    let got = watching.recv();
+    assert!(got.user_properties.contains(&("spira-resident".to_string(), "true".to_string())), "{:?}", got.user_properties);
+    assert_eq!(value(got).1, json!({"cpu": 1}));
 }
 
 #[test_id(t9sumn5)]

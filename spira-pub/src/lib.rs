@@ -1,7 +1,8 @@
 //! Publishes a harness fact to the MQTT broker. Every component calls [`Publisher`] in-process,
 //! to any well-formed topic, stating the [`Class`] of what it publishes.
 //!
-//! A publish never blocks past [`CONNECT_DEADLINE`] and is never retried: it fails, is logged,
+//! A publish never blocks past its connect deadline ([`CONNECT_DEADLINE`], unless an
+//! [`Options`] caller replaces it) and is never retried: it fails, is logged,
 //! and the caller carries on. A state topic recovers on the next publish or reconnect.
 
 #[cfg(test)]

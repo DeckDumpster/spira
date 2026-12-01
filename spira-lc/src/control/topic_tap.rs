@@ -254,7 +254,7 @@ fn listen(socket: &Path, client_id: &str, mut heard: impl FnMut(&Publish)) {
             let ended = session(socket, client_id, &mut heard);
             if ended.refused { Err(ended) } else { Ok(ended) }
         };
-        let ended = wait_out_refusal(announced, attempt, |_| true).unwrap_or_else(|refused| refused);
+        let ended = wait_out_refusal(announced, CONNECT_DEADLINE, attempt, |_| true).unwrap_or_else(|refused| refused);
         if ended.connected {
             say(&format!("topic tap: lost the broker: {}", ended.why));
             // Once at once, in case only this connection went.
