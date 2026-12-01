@@ -102,6 +102,8 @@ impl World {
         std::thread::spawn(move || {
             // SAFETY: flock on an fd this thread owns; closing it releases the lock.
             let rc = unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&file), libc::LOCK_EX) };
+            // Released before the caller hears, or the `run` it starts next finds it held.
+            drop(file);
             tx.send(rc).ok();
         });
         assert_eq!(rx.recv_timeout(FAILSAFE), Ok(0), "an earlier run still holds the lock");
