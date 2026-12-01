@@ -961,6 +961,15 @@ fn damage_to_a_mirror_is_repaired_whatever_the_carry_of_its_render_says() {
     }
 }
 
+#[test_id(tc64gha)]
+#[test]
+fn a_probe_answer_holding_no_render_asks_for_no_write() {
+    let h = t::handler::<H>(SET);
+    let empty: Snapshot = serde_json::from_str("{}").unwrap();
+    let (_, acts) = task::decide(&h.cfg, &Carry::default(), &Input::Observed(empty), TICK).unwrap();
+    assert_eq!(names(&acts), [task::TOUCH]);
+}
+
 #[test_id(ttakndy)]
 #[test]
 fn a_mirror_cut_mid_line_is_rewritten_and_committed() {

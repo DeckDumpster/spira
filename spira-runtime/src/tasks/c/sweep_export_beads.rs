@@ -385,8 +385,10 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
                         Phase::Committed => sound,
                         _ => false,
                     };
+                // A snapshot with no render has nothing to mend a mirror with.
+                let damaged = !sha.is_empty() && !(sound || mending);
                 // `pending` and still `Rendered`: no write reported, though the mirror may hold the render.
-                if !mirrored || (pending && carry.phase == Phase::Rendered) || !(sound || mending) {
+                if !mirrored || (pending && carry.phase == Phase::Rendered) || damaged {
                     let (next_seq, next_changed_after) = (s.seq, s.changed_after.clone());
                     return Ok((Carry { phase: Phase::Rendered, sha: Some(sha.clone()), refused: None, next_seq, next_changed_after, ..carry.clone() }, vec![act(WRITE, format!("export/{sha}"), sha, 30_000)]));
                 }
