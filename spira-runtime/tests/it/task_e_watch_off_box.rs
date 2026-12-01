@@ -3,6 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use runtime::ports::Clock;
 use runtime::taskrig::{effects_runnable, TaskRig};
 use spira_runtime::tasks::d::acceptance as acc;
 use spira_runtime::tasks::e::watch_off_box::*;
@@ -15,12 +16,22 @@ const KEY_ERROR: &str = "AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY are not in th
 
 type World = Arc<Mutex<Result<Snapshot, String>>>;
 
+fn head_120() -> Result<ShipHead, String> {
+    Ok(ShipHead { head: 120, oldest_unshipped: None })
+}
+
 fn config() -> Config {
     Config { max_age_s: BOUND_S, snapshot_s: SNAPSHOT_S, cycle_s: CYCLE_S }
 }
 
+/// `head` against `shipped`, the first unshipped revision waiting since `since_ms`.
+fn seen_since(head: u64, shipped: u64, last_error: Option<&str>, since_ms: u64) -> Snapshot {
+    let oldest_unshipped = (head > shipped).then_some(Unshipped { rev: shipped + 1, since_ms });
+    Snapshot::Seen { head, oldest_unshipped, shipped, shipped_at_ms: 1_795_369_405_000, last_error: last_error.map(str::to_string), oldest_snapshot_ms: None }
+}
+
 fn seen(head: u64, shipped: u64, last_error: Option<&str>) -> Snapshot {
-    Snapshot::Seen { head, shipped, shipped_at_ms: 1_795_369_405_000, last_error: last_error.map(str::to_string), oldest_snapshot_ms: None }
+    seen_since(head, shipped, last_error, 0)
 }
 
 fn registration() -> runtime::event::Registration {
@@ -112,7 +123,7 @@ fn a_copy_that_follows_its_head_inside_the_bound_is_silent_and_so_is_an_idle_sto
     let world: World = Arc::new(Mutex::new(Ok(seen(1_000, 1_000, None))));
     let mut r = rig(&world);
     for i in 0..400u64 {
-        *world.lock().unwrap() = Ok(seen(1_000 + 10 * (i + 1), 1_000 + 10 * i, None));
+        *world.lock().unwrap() = Ok(seen_since(1_000 + 10 * (i + 1), 1_000 + 10 * i, None, r.clock.now_ms()));
         r.advance(CADENCE_MS).unwrap();
     }
     assert!(lines(&r).is_empty(), "{:?}", lines(&r));
@@ -187,7 +198,7 @@ fn the_clock_of_a_wait_survives_a_restart() {
 #[test_id(t1pz7wk)]
 #[test]
 fn a_staged_snapshot_past_its_bound_pages_with_its_own_wording_and_clears() {
-    let stale = |at: Option<u64>| Ok(Snapshot::Seen { head: 9, shipped: 9, shipped_at_ms: 1, last_error: None, oldest_snapshot_ms: at });
+    let stale = |at: Option<u64>| Ok(Snapshot::Seen { oldest_unshipped: None, head: 9, shipped: 9, shipped_at_ms: 1, last_error: None, oldest_snapshot_ms: at });
     let world: World = Arc::new(Mutex::new(stale(Some(0))));
     let mut r = rig(&world);
     run_for(&mut r, SNAPSHOT_S - 60);
@@ -216,13 +227,13 @@ fn no_destination_is_never_red() {
 #[test]
 fn the_real_observe_reads_shipped_and_the_drains_error_and_refuses_a_missing_or_unreadable_shipped() {
     let dir = TempDir::new("off-box-observe");
-    let head = || Ok(120);
+    let head = || Ok(ShipHead { head: 120, oldest_unshipped: None });
     assert!(observe_dir("s3://b/p/", dir.path(), head).is_err(), "an absent shipped is an error, never 0");
     std::fs::write(dir.path().join("shipped"), "junk").unwrap();
     assert!(observe_dir("s3://b/p/", dir.path(), head).is_err(), "an unparsable shipped is an error");
     std::fs::write(dir.path().join("shipped"), "100\n").unwrap();
     match observe_dir("s3://b/p/", dir.path(), head).unwrap() {
-        Snapshot::Seen { head, shipped, shipped_at_ms, last_error, oldest_snapshot_ms } => {
+        Snapshot::Seen { head, shipped, shipped_at_ms, last_error, oldest_snapshot_ms, .. } => {
             assert_eq!((head, shipped, last_error, oldest_snapshot_ms), (120, 100, None, None));
             assert!(shipped_at_ms > 1_700_000_000_000, "{shipped_at_ms}");
         }
@@ -236,7 +247,7 @@ fn the_real_observe_reads_shipped_and_the_drains_error_and_refuses_a_missing_or_
         other => panic!("{other:?}"),
     }
     let asked = Mutex::new(false);
-    assert_eq!(observe_dir("", dir.path(), || { *asked.lock().unwrap() = true; Ok(0) }).unwrap(), Snapshot::NoDestination);
+    assert_eq!(observe_dir("", dir.path(), || { *asked.lock().unwrap() = true; Err("unasked".into()) }).unwrap(), Snapshot::NoDestination);
     assert!(!*asked.lock().unwrap(), "no destination asks lc-serve nothing");
     assert!(observe_dir("s3://b/p/", dir.path(), || Err("no control store".into())).unwrap_err().contains("no control store"));
 }
@@ -273,14 +284,14 @@ fn the_carry_is_kept_as_rows_and_a_boot_repeats_no_page() {
     let mut r = red();
     run_for(&mut r, BOUND_S + 30);
     let rows = spira_runtime::tasks::a::kit::assert_kept_as_rows(&r, NAME);
-    assert_eq!(rows, ["blind_red", "blind_since_ms", "red", "snapshot_red", "waiting", "watch"]);
+    assert_eq!(rows, ["blind_red", "blind_since_ms", "red", "snapshot_red", "watch"]);
     spira_runtime::tasks::a::kit::assert_boot_matches_an_unstopped_run(red, registration, STREAM, runtime::event::EventKind::new(TICK, ""));
 }
 
 #[test_id(tyjr72g)]
 #[test]
 fn removing_the_destination_clears_both_open_pages() {
-    let stale = Ok(Snapshot::Seen { head: 9, shipped: 5, shipped_at_ms: 1, last_error: None, oldest_snapshot_ms: Some(0) });
+    let stale = Ok(Snapshot::Seen { oldest_unshipped: Some(Unshipped { rev: 6, since_ms: 0 }), head: 9, shipped: 5, shipped_at_ms: 1, last_error: None, oldest_snapshot_ms: Some(0) });
     let world: World = Arc::new(Mutex::new(stale));
     let mut r = rig(&world);
     run_for(&mut r, SNAPSHOT_S + 60);
@@ -302,6 +313,7 @@ fn shape_config() -> Config {
 #[test_id(tn1xsn4)]
 #[test]
 fn the_waits_the_scheduler_stalls_make_page_nothing() {
+    // A stall's clock starts when the scheduler first answers it.
     let drained = || Ok(seen(10, 10, None));
     let stalled = || Ok(seen(11, 10, None));
     let blind = || Err("lc-serve: connection refused".to_string());
@@ -315,7 +327,10 @@ fn the_waits_the_scheduler_stalls_make_page_nothing() {
     for (n, shape) in shapes.into_iter().enumerate() {
         let world: World = Arc::new(Mutex::new(drained()));
         let mut r = rig_with(&world, shape_config());
-        for (answer, secs) in shape {
+        for (mut answer, secs) in shape {
+            if let Ok(Snapshot::Seen { oldest_unshipped: Some(u), .. }) = &mut answer {
+                u.since_ms = r.clock.now_ms();
+            }
             *world.lock().unwrap() = answer;
             run_for(&mut r, secs);
         }
@@ -346,12 +361,12 @@ fn a_snapshot_drains_refusal_is_not_a_run_uploads() {
     let dir = TempDir::new("off-box-snapshot-refusal");
     std::fs::write(dir.path().join("shipped"), "100\n").unwrap();
     std::fs::write(dir.path().join("last-drain.json"), r#"{"at_ms":1,"kind":"snapshot","uploaded":0,"error":"403"}"#).unwrap();
-    match observe_dir("s3://b/p/", dir.path(), || Ok(120)).unwrap() {
+    match observe_dir("s3://b/p/", dir.path(), head_120).unwrap() {
         Snapshot::Seen { last_error, .. } => assert_eq!(last_error, None),
         other => panic!("{other:?}"),
     }
     std::fs::write(dir.path().join("last-drain.json"), r#"{"at_ms":1,"kind":"revlog","uploaded":0,"error":"403"}"#).unwrap();
-    match observe_dir("s3://b/p/", dir.path(), || Ok(120)).unwrap() {
+    match observe_dir("s3://b/p/", dir.path(), head_120).unwrap() {
         Snapshot::Seen { last_error, .. } => assert_eq!(last_error.as_deref(), Some("403")),
         other => panic!("{other:?}"),
     }
@@ -399,7 +414,7 @@ fn a_snapshot_refusal_beside_a_stalled_revlog_pages_only_past_the_cycle() {
     let dir = TempDir::new("off-box-snapshot-stall");
     std::fs::write(dir.path().join("shipped"), "100\n").unwrap();
     std::fs::write(dir.path().join("last-drain.json"), r#"{"at_ms":1,"kind":"snapshot","uploaded":0,"error":"403"}"#).unwrap();
-    let observed = observe_dir("s3://b/p/", dir.path(), || Ok(120)).unwrap();
+    let observed = observe_dir("s3://b/p/", dir.path(), || Ok(ShipHead { head: 120, oldest_unshipped: Some(Unshipped { rev: 101, since_ms: 0 }) })).unwrap();
     let world: World = Arc::new(Mutex::new(Ok(observed)));
     let mut r = rig(&world);
     run_for(&mut r, CYCLE_S - 15);
@@ -408,91 +423,11 @@ fn a_snapshot_refusal_beside_a_stalled_revlog_pages_only_past_the_cycle() {
     assert_eq!(lines(&r).len(), 1, "{:?}", lines(&r));
 }
 
-const BASE: u64 = 2_346_000;
-
-fn states(r: &TaskRig) -> usize {
-    r.journaled().iter().filter(|e| e.kind.tag == STATE).count()
-}
-
-fn own_writes_head(r: &TaskRig, others: u64) -> u64 {
-    BASE + others + states(r) as u64
-}
-
-/// One tick with the head every carry write has moved; `lag` ships the previous tick's head.
-fn tick_following(r: &mut TaskRig, world: &World, others: u64, prev_head: &mut u64, lag: bool) {
-    let head = own_writes_head(r, others);
-    let shipped = if lag { *prev_head } else { head };
-    *world.lock().unwrap() = Ok(seen(head, shipped, None));
-    *prev_head = head;
-    r.advance(CADENCE_MS).unwrap();
-}
-
-#[test_id(tzr0w3k)]
+#[test_id(t6lmbmp)]
 #[test]
-fn an_idle_store_gains_no_carry_writes_from_its_own_carry_write_whether_the_shipper_lags_a_tick_or_not() {
-    for lag in [true, false] {
-        let world: World = Arc::new(Mutex::new(Ok(seen(BASE, BASE, None))));
-        let mut r = rig(&world);
-        let mut prev = BASE;
-        for _ in 0..4 {
-            tick_following(&mut r, &world, 1, &mut prev, lag);
-        }
-        let settled = states(&r);
-        for _ in 0..236 {
-            tick_following(&mut r, &world, 1, &mut prev, lag);
-        }
-        assert!(states(&r) == settled && settled <= 3, "lag={lag}: {} state events", states(&r));
-        assert!(lines(&r).is_empty(), "{:?}", lines(&r));
-    }
-}
-
-#[test_id(t4m8cpe)]
-#[test]
-fn another_writers_revision_costs_at_most_two_carry_writes_and_none_once_shipped() {
-    let world: World = Arc::new(Mutex::new(Ok(seen(BASE, BASE, None))));
-    let mut r = rig(&world);
-    let mut prev = BASE;
-    let mut others = 0;
-    for _ in 0..8 {
-        tick_following(&mut r, &world, others, &mut prev, true);
-    }
-    let quiet = states(&r);
-    others += 1;
-    for _ in 0..40 {
-        tick_following(&mut r, &world, others, &mut prev, true);
-    }
-    assert!(states(&r) - quiet <= 2, "{} writes for one revision", states(&r) - quiet);
-    let after = states(&r);
-    for _ in 0..40 {
-        tick_following(&mut r, &world, others, &mut prev, true);
-    }
-    assert_eq!(states(&r), after);
-    assert!(lines(&r).is_empty());
-}
-
-#[test_id(t9h2vqa)]
-#[test]
-fn another_writers_revision_that_is_never_shipped_pages_red_past_the_cycle_despite_the_tasks_own_write() {
-    let world: World = Arc::new(Mutex::new(Ok(seen(BASE, BASE, None))));
-    let mut r = rig(&world);
-    let mut prev = BASE;
-    for _ in 0..8 {
-        tick_following(&mut r, &world, 0, &mut prev, false);
-    }
-    let shipped = own_writes_head(&r, 0);
-    let settled = states(&r);
-    let mut after_cycle = false;
-    for tick in 0..(CYCLE_S / 15 + 3) {
-        let head = shipped + 1 + (states(&r) - settled) as u64;
-        *world.lock().unwrap() = Ok(seen(head, shipped, None));
-        r.advance(CADENCE_MS).unwrap();
-        if (tick + 1) * 15 <= CYCLE_S - 15 {
-            assert!(lines(&r).is_empty(), "no page inside the cycle: {:?}", lines(&r));
-        }
-        after_cycle = !lines(&r).is_empty();
-    }
-    assert!(after_cycle, "the unshipped revision pages");
-    let said = lines(&r);
-    assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].contains("RED: "), "{said:?}");
+fn a_ship_status_with_no_waiting_key_is_blindness_and_not_nothing_waiting() {
+    assert_eq!(ShipHead::parse(r#"{"head":7,"oldest_unshipped":null}"#), Ok(ShipHead { head: 7, oldest_unshipped: None }));
+    assert_eq!(ShipHead::parse(r#"{"head":7,"oldest_unshipped":{"rev":6,"since_ms":9}}"#), Ok(ShipHead { head: 7, oldest_unshipped: Some(Unshipped { rev: 6, since_ms: 9 }) }));
+    assert!(ShipHead::parse(r#"{"head":7}"#).unwrap_err().contains("oldest_unshipped"));
+    assert!(ShipHead::parse(r#"{"oldest_unshipped":null}"#).unwrap_err().contains("head"));
 }
