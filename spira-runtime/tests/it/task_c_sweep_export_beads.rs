@@ -296,7 +296,7 @@ fn written_but_uncommitted() -> TaskRig {
 #[test]
 fn the_carry_is_kept_as_rows_and_not_as_one_whole_row() {
     let rows = kit::assert_kept_as_rows(&written_but_uncommitted(), task::NAME);
-    for key in ["phase", "sha", "refused", "seq", "changed_after", "mirror_sha", "next_seq", "next_changed_after"] {
+    for key in ["phase", "sha", "refused", "seq", "changed_after", "mirror_sha", "next_seq", "next_changed_after", "published_at"] {
         assert!(rows.iter().any(|k| k == key), "{key} in {rows:?}");
     }
 }
@@ -305,6 +305,89 @@ fn the_carry_is_kept_as_rows_and_not_as_one_whole_row() {
 #[test]
 fn a_boot_repeats_no_side_effect_and_misses_none() {
     kit::assert_boot_matches_an_unstopped_run(written_but_uncommitted, || t::handler::<H>(SET).registration(), task::STREAM, runtime::event::EventKind::new(task::TICK, FIRE));
+}
+
+/// A world whose boot pass at `at` writes, commits and publishes a changed render.
+fn published_at(at: u64) -> TaskRig {
+    let mut r = TaskRig::new(1, t::handler::<H>(SET).registration())
+        .unwrap()
+        .double(task::OBSERVE, kit::cycling(vec![seen(&["sp-a", "sp-b"], 2, "old")], 1))
+        .double(task::WRITE, |sha| Ok(sha.to_string()))
+        .double(task::COMMIT, |sha| Ok(sha.to_string()))
+        .double(task::PUBLISH, |sha| Ok(sha.to_string()));
+    r.clock.advance_to(at);
+    let (_, stream, kind) = H::boot();
+    r.tick(stream, kind).unwrap();
+    assert_eq!(t::recorded::<H>(&r).unwrap().phase, Phase::Published);
+    r
+}
+
+/// A restart, and the boot tick the new process is handed.
+fn restarted(r: &mut TaskRig) {
+    r.reopen(t::handler::<H>(SET).registration()).unwrap();
+    let (_, stream, kind) = H::boot();
+    r.tick(stream, kind).unwrap();
+}
+
+#[test_id(txei7w1)]
+#[test]
+fn a_restart_after_a_published_pass_waits_for_the_cadence() {
+    const P: u64 = 5_000;
+    let mut r = published_at(P);
+    r.advance(3_600_000).unwrap();
+    let mark = r.requested().len();
+    restarted(&mut r);
+    assert_eq!(r.requested()[mark..], [], "a restart inside the cadence asks for nothing");
+    assert_eq!(r.engine().next_timer_at(), Some(P + TICK));
+    r.advance(P + TICK - r.now()).unwrap();
+    assert_eq!(r.requested()[mark..].iter().filter(|q| q.name == task::OBSERVE).count(), 1);
+}
+
+#[test_id(tgzd7i8)]
+#[test]
+fn a_restart_with_a_pass_unfinished_probes_at_once() {
+    let mut r = written_but_uncommitted();
+    r.advance(3_600_000).unwrap();
+    let (mark, now) = (r.requested().len(), r.now());
+    restarted(&mut r);
+    assert!(r.requested()[mark..].iter().any(|q| q.name == task::OBSERVE && q.at == now), "{:?}", &r.requested()[mark..]);
+}
+
+#[test_id(tmbq3ya)]
+#[test]
+fn a_pass_left_unfinished_after_an_earlier_publish_probes_at_once() {
+    let renders = vec![seen(&["sp-a", "sp-b"], 2, "old"), seen(&["sp-a", "sp-c"], 2, "old")];
+    let commits = std::sync::atomic::AtomicUsize::new(0);
+    let mut r = TaskRig::new(1, t::handler::<H>(SET).registration())
+        .unwrap()
+        .double(task::OBSERVE, kit::cycling(renders, 1))
+        .double(task::WRITE, |sha| Ok(sha.to_string()))
+        .double(task::COMMIT, move |sha| match commits.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+            0 => Ok(sha.to_string()),
+            _ => Err("index.lock exists".into()),
+        })
+        .double(task::PUBLISH, |sha| Ok(sha.to_string()));
+    let (_, stream, kind) = H::boot();
+    r.tick(stream, kind).unwrap();
+    r.advance(3_600_000).unwrap();
+    r.tick(stream, runtime::event::EventKind::new(task::TICK, FIRE)).unwrap();
+    let carry = t::recorded::<H>(&r).unwrap();
+    assert_eq!((carry.phase, carry.published_at), (Phase::Written, Some(0)));
+    let (mark, now) = (r.requested().len(), r.now());
+    restarted(&mut r);
+    assert!(r.requested()[mark..].iter().any(|q| q.name == task::OBSERVE && q.at == now), "{:?}", &r.requested()[mark..]);
+}
+
+#[test_id(to9lba0)]
+#[test]
+fn a_restart_with_a_recorded_pass_in_the_future_waits_at_most_one_cadence() {
+    let mut r = published_at(3 * TICK);
+    // The wall clock stepped back across the restart.
+    r.clock = runtime::ports::VirtualClock::new(1_000);
+    let mark = r.requested().len();
+    restarted(&mut r);
+    assert_eq!(r.requested()[mark..], []);
+    assert_eq!(r.engine().next_timer_at(), Some(1_000 + TICK));
 }
 
 fn lc_double() -> spira_store::lc_call::LcClient {
