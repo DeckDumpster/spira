@@ -346,6 +346,8 @@ mod tests {
         assert!(check("grep\0-alFf\0/dev/stdin\0rels/t1/bin/dwarf --home home").is_ok());
         assert!(check("bash\0rels/t1/bin/dwarf\0--home\0home").is_ok(), "argv[0] is not dwarf");
         assert!(check("rels/t1/bin/dwarf\0--home\0home\0--escape\0builder").is_err());
+        assert!(check("rels/t1/bin/dwarf\0--home\0home/\0builder").is_err(), "a trailing slash on the argv");
+        assert!(conflict_dwarf(&["home/"], [("123", "rels/t1/bin/dwarf\0--home\0home\0builder")]).is_err(), "a trailing slash on our name");
         assert!(live.remedy.contains("world stop") && !live.remedy.contains("world.sh"), "{}", live.remedy);
     }
 
