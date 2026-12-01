@@ -5,7 +5,8 @@
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use opentelemetry_proto::tonic::collector::metrics::v1::ExportMetricsServiceRequest;
@@ -186,36 +187,43 @@ fn kv(k: &str, v: &str) -> KeyValue {
     KeyValue { key: k.into(), value: Some(AnyValue { value: Some(Value::StringValue(v.into())) }) }
 }
 
-/// The most host lookups left running past their callers' deadlines.
-const MOST_LOOKUPS: usize = 4;
-static LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+/// The most host lookups left running past their callers' deadlines before a new one is refused.
+const MOST_STALLED_LOOKUPS: isize = 4;
+static STALLED: AtomicIsize = AtomicIsize::new(0);
+
+type Lookup = fn(&str) -> std::io::Result<Option<SocketAddr>>;
 
 fn system_lookup(addr: &str) -> std::io::Result<Option<SocketAddr>> {
     Ok(addr.to_socket_addrs()?.next())
 }
 
 /// `addr`'s socket address within `within`. The resolver takes no deadline, so a name is
-/// looked up on its own thread, which a lookup past the deadline outlives.
-fn resolve(addr: &str, within: Duration, lookup: fn(&str) -> std::io::Result<Option<SocketAddr>>) -> std::io::Result<SocketAddr> {
+/// looked up on its own thread, which a lookup past the deadline outlives and `stalled` counts.
+fn resolve(addr: &str, within: Duration, lookup: Lookup, stalled: &'static AtomicIsize) -> std::io::Result<SocketAddr> {
     if let Ok(numeric) = addr.parse() {
         return Ok(numeric);
     }
-    if LOOKUPS.fetch_add(1, Ordering::SeqCst) >= MOST_LOOKUPS {
-        LOOKUPS.fetch_sub(1, Ordering::SeqCst);
+    if stalled.load(Ordering::SeqCst) >= MOST_STALLED_LOOKUPS {
         return Err(std::io::Error::other("earlier host lookups are still stalled"));
     }
+    // Set by whichever of the two ends first; the one that finds it set settles the count.
+    let first_ended = Arc::new(AtomicBool::new(false));
+    let returned = first_ended.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     let name = addr.to_string();
-    let spawned = std::thread::Builder::new().name("otel-lookup".into()).spawn(move || {
+    std::thread::Builder::new().name("otel-lookup".into()).spawn(move || {
         let found = lookup(&name);
-        LOOKUPS.fetch_sub(1, Ordering::SeqCst);
+        if returned.swap(true, Ordering::SeqCst) {
+            stalled.fetch_sub(1, Ordering::SeqCst);
+        }
         let _ = tx.send(found);
-    });
-    if let Err(e) = spawned {
-        LOOKUPS.fetch_sub(1, Ordering::SeqCst);
-        return Err(e);
-    }
-    let found = rx.recv_timeout(within).map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "host lookup deadline"))?;
+    })?;
+    let found = rx.recv_timeout(within).map_err(|_| {
+        if !first_ended.swap(true, Ordering::SeqCst) {
+            stalled.fetch_add(1, Ordering::SeqCst);
+        }
+        std::io::Error::new(std::io::ErrorKind::TimedOut, "host lookup deadline")
+    })?;
     found?.ok_or_else(|| std::io::Error::other("no address"))
 }
 
@@ -224,10 +232,10 @@ pub(crate) fn post(addr: &str, path: &str, body: &[u8], deadline: Duration) -> s
     post_resolving(system_lookup, addr, path, body, deadline)
 }
 
-fn post_resolving(lookup: fn(&str) -> std::io::Result<Option<SocketAddr>>, addr: &str, path: &str, body: &[u8], deadline: Duration) -> std::io::Result<()> {
+fn post_resolving(lookup: Lookup, addr: &str, path: &str, body: &[u8], deadline: Duration) -> std::io::Result<()> {
     let end = Instant::now() + deadline;
     let left = || end.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::TimedOut, "deadline"));
-    let target = resolve(addr, left()?, lookup)?;
+    let target = resolve(addr, left()?, lookup, &STALLED)?;
     let mut s = TcpStream::connect_timeout(&target, left()?)?;
     s.set_write_timeout(Some(left()?))?;
     let head = format!("POST {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/x-protobuf\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
@@ -689,6 +697,34 @@ mod tests {
         let got = rx.recv_timeout(Duration::from_secs(30));
         drop(held);
         assert_eq!(got.expect("the post outlived its deadline in the lookup"), Err(std::io::ErrorKind::TimedOut));
+    }
+
+    #[test_id(tkl114p)]
+    #[test]
+    fn only_lookups_past_their_deadline_count_against_the_cap_and_their_return_frees_it() {
+        static GATE: std::sync::RwLock<()> = std::sync::RwLock::new(());
+        static COUNT: AtomicIsize = AtomicIsize::new(0);
+        fn gated(_: &str) -> std::io::Result<Option<SocketAddr>> {
+            drop(GATE.read());
+            Ok(Some(([127, 0, 0, 1], 1).into()))
+        }
+        let ask = |within| resolve("sink.invalid:1", within, gated, &COUNT).map_err(|e| e.kind());
+        let long = Duration::from_secs(30);
+        std::thread::scope(|s| {
+            let healthy: Vec<_> = (0..MOST_STALLED_LOOKUPS * 3).map(|_| s.spawn(move || ask(long))).collect();
+            assert!(healthy.into_iter().all(|h| h.join().unwrap().is_ok()), "healthy concurrent lookups are never refused");
+        });
+        let shut = GATE.write().unwrap();
+        for _ in 0..MOST_STALLED_LOOKUPS {
+            assert_eq!(ask(Duration::from_millis(1)), Err(std::io::ErrorKind::TimedOut));
+        }
+        assert_eq!(ask(long), Err(std::io::ErrorKind::Other), "refused without starting another thread");
+        drop(shut);
+        let end = Instant::now() + long;
+        while COUNT.load(Ordering::SeqCst) > 0 && Instant::now() < end { // clock-safe: a cap on the wait for the lookup threads to return
+            std::thread::yield_now();
+        }
+        assert!(ask(long).is_ok(), "returned lookups free the cap");
     }
 
     #[test_id(tpf9qt8)]
