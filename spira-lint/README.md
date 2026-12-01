@@ -145,6 +145,7 @@ last column, "none" means the rule has no allow list and no marker: the code is 
 | `core-full-list` | A request to the control store for its unfiltered `list`. | comment marker `batch-job: <why>` for a true batch job, or `not-a-lifecycle-list:` for a verb that only shares the word, on the line or the line above |
 | `counter-label-ban` | A script writing an attempt, reclaim, requeue, timeout or recurrence counter as a label; counters are events. | none |
 | `deps-lint` | An external program the harness invokes that `spira/deps.toml` does not declare. | none; standard utilities are the module's `SYSTEM_ALLOW` constant |
+| `dev-feature-split` | A dev-dependency that adds a feature, or restores default features, on a crate the same manifest's normal dependencies name; the bins build and the test build would then compile it, and everything above it, twice. | none |
 | `doors-coverage` | A tool whose usage text says it is the only path for something and that has no row in `spira/doors.toml`. | `spira-lint/doors-coverage-allow` |
 | `dwarf-state-readers` | Code that reports on a dwarf reading its run from a marker file, pidfile, lease file or `/proc` instead of the lifecycle row. | none |
 | `env-edit-shared-binary` | A test that edits the process environment through `testkit::env` sharing a test binary with a test that runs without the environment lock. | none |
