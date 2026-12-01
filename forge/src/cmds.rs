@@ -644,6 +644,8 @@ pub fn check_status(
                     let tail = step_log_tail(&logs.text(), STEP_LOG_TAIL);
                     // A failed call's output is no log: judging it would judge an unread red.
                     if !logs.ok() || tail.is_empty() {
+                        // An exit-0 empty log is unread too, and must not be held.
+                        reads.missed();
                         let why = if logs.ok() {
                             "empty log".to_string()
                         } else {

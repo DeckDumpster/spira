@@ -3113,6 +3113,8 @@ fn a_red_whose_failed_step_log_was_unread_is_read_again_not_abandoned() {
     assert!(!has_call(&t.scripts.calls, "mail-operator"));
     assert!(!t.lc.has("eject-member") && !t.lc.has("abandon-batch"));
     assert!(!t.lib.has("comment "), "{:?}", t.lib.calls.borrow());
+    assert!(!record(&t).contains("pass_recorded"), "{}", record(&t));
+    assert!(!t.s().run.join("tsd/cert-pass.jsonl").exists());
     assert!(
         t.out().contains(
             "failed-step log unread (gate / Run CI (gh exit 124)); reading again next pass"
@@ -3155,6 +3157,7 @@ fn a_log_read_on_a_later_pass_is_judged_and_the_unread_clock_is_cleared() {
     assert!(record(&t).contains("log_unread="), "{}", record(&t));
     pass_with(&t, "red\nfailed-step: gate / Run CI\nstep-log: FAILED tests/t.py::t - x\n");
     assert_eq!(count(&t.forge.calls, "workflow-rerun 77 --flip"), 1, "{}", t.out());
+    assert!(record(&t).contains("pass_recorded="), "{}", record(&t));
     assert!(!record(&t).contains("log_unread"), "{}", record(&t));
 }
 
@@ -3193,4 +3196,55 @@ fn a_publish_red_whose_failed_step_log_was_unread_waits_until_the_bound() {
     pass_with(&t, "pending\n");
     let rec = fs::read_to_string(t.qfile("publish")).unwrap();
     assert!(!rec.contains("log_unread"), "{rec}");
+}
+
+#[test_id(t1opics)]
+#[test]
+fn a_single_member_ejected_past_the_unread_bound_is_told_the_log_was_unread() {
+    let t = T::new(LandMode::Queue);
+    batch(&t);
+    let rec = record(&t).replace("members=sp-a:ta sp-b:tb", "members=sp-b:tb");
+    t.open_record(&format!("{rec}batch_id=spira-1\nversion=3\n"));
+    *t.forge.run.borrow_mut() = Some("77".into());
+    *t.forge.rerun_decided.borrow_mut() = Some("no input changed".into());
+    pass_with(&t, UNREAD_RED);
+    let since = tsd::iso_utc(t.clock.now.get());
+    past_the_unread_bound(&t);
+    pass_with(&t, UNREAD_RED);
+    assert!(t.lc.has("eject-member spira-1 sp-b"), "{:?}", t.lc.calls.borrow());
+    let line = format!("Failed-step log unread since {since}: gate / Run CI (gh exit 124)");
+    assert!(
+        t.lib
+            .calls
+            .borrow()
+            .iter()
+            .any(|c| c.starts_with("comment sp-b") && c.contains(&line)),
+        "{:?}",
+        t.lib.calls.borrow()
+    );
+}
+
+#[test_id(t0td871)]
+#[test]
+fn a_pass_the_forge_does_not_answer_keeps_the_unread_clock() {
+    for publish in [false, true] {
+        let t = T::new(if publish {
+            LandMode::QueueLocal
+        } else {
+            LandMode::Queue
+        });
+        if publish {
+            publish_record(&t);
+        } else {
+            lc_batch(&t);
+        }
+        let file = t.qfile(if publish { "publish" } else { "open" });
+        pass_with(&t, UNREAD_RED);
+        let first = format!("log_unread={}\n", t.clock.now.get());
+        t.clock.now.set(t.clock.now.get() + 1);
+        t.forge.status.borrow_mut().push(None);
+        assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
+        let rec = fs::read_to_string(file).unwrap();
+        assert!(rec.contains(&first), "publish={publish}: {rec}");
+    }
 }

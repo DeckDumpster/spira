@@ -1348,7 +1348,14 @@ fn process(w: &World, c: &Ctx, path: &Path, rec: &Open) -> i32 {
     let status = normalize_status(if raw.is_empty() { "pending" } else { raw }).to_string();
     if status != "pending" {
         record_forge_state(w, c, &b, &status, "", "");
-        record_pass(w, c, &b, &status, &out);
+        // An unread red has not judged anything yet, so it is no certification pass.
+        let unjudged = status == "red"
+            && !tagged(&out, STEP_LOG_UNREAD).is_empty()
+            && log_unread_since(&b.kv)
+                .is_none_or(|since| within_unread_bound(c, since, w.clock.now()));
+        if !unjudged {
+            record_pass(w, c, &b, &status, &out);
+        }
     }
     match status.as_str() {
         "pending" => pending(w, c, &b),
@@ -2317,12 +2324,6 @@ fn setup_red(w: &World, c: &Ctx, b: &Batch, out: &str, bo: &str) -> i32 {
         "a different failing step on the re-run".to_string()
     };
     let spent_same = rerun_at.is_some() && first == step;
-    if (refused.is_some() || spent_same) && b.members.len() == 1 && !infra_red(out) {
-        let mut lines: Vec<String> = log.lines().rev().take(5).map(str::to_string).collect();
-        lines.reverse();
-        lines.insert(0, format!("failed step: {shown}"));
-        return eject_red_members(w, c, b, &[(b.members[0].clone(), lines)], &step, bo);
-    }
     // `unread_wait` let this through only past its bound, so the clock is recorded.
     let unread: String = log_unread_since(&b.kv).map_or_else(String::new, |since| {
         tagged(out, STEP_LOG_UNREAD)
@@ -2335,6 +2336,13 @@ fn setup_red(w: &World, c: &Ctx, b: &Batch, out: &str, bo: &str) -> i32 {
             })
             .collect()
     });
+    if (refused.is_some() || spent_same) && b.members.len() == 1 && !infra_red(out) {
+        let mut lines: Vec<String> = log.lines().rev().take(5).map(str::to_string).collect();
+        lines.reverse();
+        lines.insert(0, format!("failed step: {shown}"));
+        lines.extend(unread.lines().map(str::to_string));
+        return eject_red_members(w, c, b, &[(b.members[0].clone(), lines)], &step, bo);
+    }
     let evidence = format!(
         "no suite annotations ({same}); failed step: {shown}; {unread}log tail:\n{log}"
     );

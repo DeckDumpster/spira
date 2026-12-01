@@ -630,47 +630,6 @@ fn check_status_red_with_no_failing_lines_says_so_and_carries_the_log_tail() {
     assert!(ev.contains(&"exited quietly".to_string()), "{ev:?}");
 }
 
-#[test_id(tuaebwb)]
-#[test]
-fn check_status_red_whose_failed_job_log_cannot_be_read_says_so() {
-    for (code, why) in [(124, "(gh exit 124)"), (0, "(empty log)")] {
-        let gh = FakeGh::default();
-        gh.on(
-            &[
-                "run",
-                "list",
-                "--branch",
-                "b",
-                "--workflow",
-                "Gate",
-                "--json",
-                "databaseId,attempt,status,conclusion,headSha,url",
-                "--limit",
-                "1",
-            ],
-            0,
-            r#"[{"databaseId":7,"status":"completed","conclusion":"failure"}]"#,
-        );
-        gh.on(&["api", "repos/{owner}/{repo}/actions/runs/7/jobs"], 0, r#"{"jobs":[{"id":55,"name":"gate","conclusion":"failure","steps":[{"name":"Run CI","conclusion":"failure"}]}]}"#);
-        gh.on(
-            &["api", "repos/{owner}/{repo}/actions/jobs/55/logs"],
-            code,
-            "",
-        );
-        let out = check_status(&gh, &NoProc, repo(), "Gate", "b", &Finished::new());
-        assert_eq!(out.lines[0], "red");
-        let unread = format!("step-log-unread: gate / Run CI {why}");
-        assert!(out.lines.contains(&unread), "{:?}", out.lines);
-        assert!(
-            !out.lines
-                .iter()
-                .any(|l| l.starts_with("fail-evidence:") || l.starts_with("step-log: ")),
-            "{:?}",
-            out.lines
-        );
-    }
-}
-
 #[test_id(tcvd3jp)]
 #[test]
 fn redact_keeps_file_line_tokens_and_blanks_credentials() {
@@ -2248,6 +2207,38 @@ fn observed(verb: Verb, gh: &FakeGh, finished: &Finished) -> (Vec<String>, Vec<V
     let out = verb(gh, &proc, repo(), "Gate", "b", finished);
     let ran = proc.ran.borrow().len();
     (out.lines, gh.calls.take(), ran)
+}
+
+#[test_id(tuaebwb)]
+#[test]
+fn check_status_red_whose_failed_job_log_cannot_be_read_says_so() {
+    const LOGS: &[&str] = &["api", "repos/{owner}/{repo}/actions/jobs/11/logs"];
+    for (code, why) in [(124, "(gh exit 124)"), (0, "(empty log)")] {
+        let gh = two_job_gh(STATUS_LIST, &run_row("completed", "failure", 1));
+        gh.answers.borrow_mut().retain(|(argv, ..)| argv.as_slice() != RUN_JOBS);
+        gh.on(RUN_JOBS, 0, r#"{"jobs":[{"id":11,"name":"gate","conclusion":"failure","steps":[{"name":"Run CI","conclusion":"failure"}]}]}"#);
+        gh.on(LOGS, code, "");
+        let finished = Finished::new();
+        let (lines, ..) = observed(check_status, &gh, &finished);
+        assert_eq!(lines[0], "red");
+        let unread = format!("step-log-unread: gate / Run CI {why}");
+        assert!(lines.contains(&unread), "{lines:?}");
+        assert!(
+            !lines
+                .iter()
+                .any(|l| l.starts_with("fail-evidence:") || l.starts_with("step-log: ")),
+            "{lines:?}"
+        );
+        gh.answers.borrow_mut().retain(|(argv, ..)| argv.as_slice() != LOGS);
+        gh.on(LOGS, 0, "served now\n");
+        let (again, ..) = observed(check_status, &gh, &finished);
+        assert!(
+            again.contains(&"step-log: served now".to_string()),
+            "{why}: {again:?}"
+        );
+        let (_, calls, _) = observed(check_status, &gh, &finished);
+        assert_eq!(calls, vec![STATUS_LIST.to_vec()], "a read log is held");
+    }
 }
 
 fn answers_a_finished_run_once(verb: Verb, list: &[&str], conclusion: &str) {
