@@ -1645,6 +1645,25 @@ mod tests {
         assert!(String::from_utf8_lossy(&out.stdout).contains("the test sandbox could not start cargo nextest"));
     }
 
+    #[test_id(t302cuj)]
+    #[test]
+    fn a_step_that_exits_75_after_a_red_step_makes_the_chain_exit_75() {
+        let tmp = testkit::TempDir::new("gate-run-all-75");
+        std::fs::create_dir_all(tmp.path().join("spira")).unwrap();
+        for (n, rc) in [("red", 1), ("fault", 75), ("green", 0)] {
+            std::fs::write(tmp.path().join(format!("spira/{n}.sh")), format!("exit {rc}\n")).unwrap();
+        }
+        let script = run_all("bash spira/red.sh && bash spira/fault.sh && bash spira/green.sh");
+        let out = std::process::Command::new(system_paths::BIN_BASH)
+            .args(["-c", &script])
+            .current_dir(tmp.path())
+            .env_clear()
+            .env("PATH", system_paths::SYSTEM_PATH_MIN)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(75), "{}", String::from_utf8_lossy(&out.stdout));
+    }
+
     /// Workspace metadata for `(name, [bin targets], [test-bins], [path deps])`.
     #[allow(clippy::type_complexity)]
     fn meta_with_test_bins(members: &[(&str, &[&str], &[&str], &[&str])]) -> String {
