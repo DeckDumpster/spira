@@ -1592,10 +1592,10 @@ pub(crate) mod in_process_tests {
         let forge = forge_rounds::Batch { repo: "deck".into(), pr: "12".into(), members: vec![("sp-a".into(), "abc".into())], ..Default::default() };
         let pages = [
             ("/", html(next_route(State(loom.clone()), "/".parse().unwrap()).await).await),
-            ("/rounds/{batch}", html(vm_round_route(State(loom.clone()), axum::extract::Path("r1".into())).await).await),
-            ("/rounds/{repo}/{batch}", forge_rounds::render_detail(now_s(), &forge, &forge_rounds::CiView::NoRun, "")),
-            ("/stuck", stuck::render_page(now_s(), &[])),
-            ("/factory", html(factory_page_route(State(loom.clone())).await).await),
+            ("/rounds/{batch}", html(vm_round_route(State(loom.clone()), axum::extract::Path("r1".into())).await).await), // not a path: route URL
+            ("/rounds/{repo}/{batch}", forge_rounds::render_detail(now_s(), &forge, &forge_rounds::CiView::NoRun, "")), // not a path: route URL
+            ("/stuck", stuck::render_page(now_s(), &[])), // not a path: route URL
+            ("/factory", html(factory_page_route(State(loom.clone())).await).await), // not a path: route URL
         ];
         for (path, page) in pages {
             let bare = page.replace(['"', '\''], "");
@@ -1604,8 +1604,8 @@ pub(crate) mod in_process_tests {
                 assert!(!bare.contains(retired), "{path} carries {retired}");
             }
         }
-        assert_eq!(router_status("/factory").await, "HTTP/1.1 200 OK", "the probe reaches the router");
-        for path in ["/next", "/next/", "/lifecycle", "/states", "/stuck/sp-a"] {
+        assert_eq!(router_status("/factory").await, "HTTP/1.1 200 OK", "the probe reaches the router"); // not a path: route URL
+        for path in ["/next", "/next/", "/lifecycle", "/states", "/stuck/sp-a"] { // not a path: route URLs
             assert_eq!(router_status(path).await, "HTTP/1.1 404 Not Found", "{path}");
         }
     }
