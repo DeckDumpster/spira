@@ -1338,6 +1338,16 @@ mod tests {
         }
     }
 
+    #[test_id(tdp25sl)]
+    #[test]
+    fn the_writer_refuses_a_close_made_by_update() {
+        let w = Writer { conn: crate::db::Conn::unreachable(), db: "`beads`".into() };
+        let me = serde_json::json!({"id": "sp-a", "status": "open"});
+        let judged = |status: &str| preflight(&w, &Mutation::of(&v(&["update", "sp-a", "--status", status]), None).unwrap(), &me).unwrap();
+        assert!(judged("blocked").is_some(), "a settable status is kept");
+        assert_eq!(judged("closed"), None);
+    }
+
     /// Every statement the door's writes generate, each with the write that sends it.
     fn door_statements() -> Vec<(String, String)> {
         let mut all = Vec::new();
