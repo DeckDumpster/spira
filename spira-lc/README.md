@@ -317,6 +317,8 @@ The service does not upload. A snapshot thread and a shipper thread stage the co
 directory: periodic full snapshots and, between them, runs of the revision log. The scheduler's `lc.ship` task
 uploads what is staged to `SPIRA_LC_BACKUP_URL`. With that key empty nothing is staged. A gauge reports the age
 of the oldest unshipped revision.
+`ship-status` never waits on the shipper thread: each tick publishes what it saw, and a publication older than
+`SPIRA_LC_SHIP_MAX_AGE_SECS` (or two ticks, if longer) is answered as cannot tell.
 
 `admin-restore --from D --out P` rebuilds a store from a directory laid out as the destination is, taking its
 newest snapshot and checking it against its sum; `--snapshot F --revlog D` names the snapshot instead. Either

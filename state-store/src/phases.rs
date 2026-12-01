@@ -26,9 +26,10 @@ pub enum Phase {
     LoopTransitions,
     RecordsPage,
     SectionPublish,
+    ShipPublished,
 }
 
-const PHASES: usize = 15;
+const PHASES: usize = 16;
 
 impl Phase {
     pub fn name(self) -> &'static str {
@@ -48,6 +49,7 @@ impl Phase {
             Phase::LoopTransitions => "loop_transitions",
             Phase::RecordsPage => "records_page",
             Phase::SectionPublish => "section_publish",
+            Phase::ShipPublished => "ship_published",
         }
     }
 
@@ -67,6 +69,7 @@ impl Phase {
         Phase::LoopTransitions,
         Phase::RecordsPage,
         Phase::SectionPublish,
+        Phase::ShipPublished,
     ];
 }
 
