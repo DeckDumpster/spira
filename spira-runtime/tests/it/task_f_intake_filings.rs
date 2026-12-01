@@ -88,14 +88,97 @@ fn t3_seen_applied_acked_is_legal_and_acking_an_unapplied_filing_is_refused_nami
     assert!(refused.contains("Seen"), "{refused}");
 }
 
-#[test_id(tt60ugp)]
+#[test_id(t42oqr6)]
 #[test]
-fn t3_an_apply_is_recorded_before_the_ack_and_reads_back_as_recorded() {
-    let (next, acts, _) = decide(&Carry::default(), &snap(vec![filing("f1.json")], &[]));
+fn t3_an_apply_is_carried_in_flight_and_is_not_applied_acked_or_requested_again_until_it_answers() {
+    let world = snap(vec![filing("f1.json"), filing("f2.json")], &[]);
+    let (next, acts, _) = decide(&Carry::default(), &world);
     assert_eq!(names(&acts), [FILE]);
-    assert!(next.applied.contains("h/f1.json"), "the apply is carried: {next:?}");
+    assert!(next.applied.is_empty(), "nothing is applied before its effect succeeds: {next:?}");
     let back: Carry = serde_json::from_str(&serde_json::to_string(&next).unwrap()).unwrap();
     assert_eq!(back, next);
+    let (_, again, _) = decide(&back, &world);
+    assert!(again.is_empty(), "neither the filing in flight nor a second of its class: {:?}", names(&again));
+}
+
+/// A rig over one filing that stays in the outbox until acknowledged.
+fn one_filing() -> TaskRig {
+    let mut r = TaskRig::new(1, handler().registration()).unwrap().double(OBSERVE, |_| Ok(serde_json::to_string(&snap(vec![filing("f1.json")], &[])).unwrap()));
+    for e in [APPEND, ACK, "watch.publish"] {
+        r = r.double(e, |i| Ok(i.into()));
+    }
+    r
+}
+
+fn boot(r: &mut TaskRig) {
+    let (_, stream, kind) = IntakeFilings::boot();
+    r.tick(stream, kind).unwrap();
+}
+
+fn asked(r: &TaskRig, effect: &str) -> usize {
+    r.requested().iter().filter(|q| q.name == effect).count()
+}
+
+fn published(r: &TaskRig, text: &str) -> bool {
+    r.requested().iter().any(|q| q.name == "watch.publish" && q.input.contains("filings-collect: ALARM h/f1.json") && q.input.contains(text))
+}
+
+#[test_id(thrs81p)]
+#[test]
+fn a_failed_apply_leaves_the_filing_unacked_alarms_with_the_failure_and_is_applied_again() {
+    let mut r = one_filing().double(FILE, |_| Err("store said no".into()));
+    boot(&mut r);
+    running(&r);
+    assert_eq!(asked(&r, FILE), 1);
+    assert!(published(&r, "store said no"), "{:?}", r.requested());
+    r.advance(CADENCE_MS).unwrap();
+    assert_eq!(asked(&r, ACK), 0, "a filing that was not applied stays in the outbox");
+    assert_eq!(asked(&r, FILE), 2, "the next tick applies it again");
+}
+
+#[test_id(tfchvph)]
+#[test]
+fn a_timed_out_apply_leaves_the_filing_unacked_alarms_and_is_applied_again() {
+    let mut r = one_filing().hanging(FILE);
+    boot(&mut r);
+    running(&r);
+    assert_eq!(asked(&r, FILE), 1);
+    r.advance(CADENCE_MS / 2).unwrap();
+    assert!(published(&r, "timed out"), "{:?}", r.requested());
+    r.advance(CADENCE_MS / 2).unwrap();
+    assert_eq!(asked(&r, ACK), 0, "a filing that was not applied stays in the outbox");
+    assert_eq!(asked(&r, FILE), 2, "the next tick applies it again");
+}
+
+#[test_id(tw5j95x)]
+#[test]
+fn a_filing_is_acknowledged_on_the_tick_after_its_file_or_append_succeeds() {
+    let mut r = one_filing().double(FILE, |_| Ok(r#"{"key":"h/bug","id":"sp-9"}"#.into()));
+    boot(&mut r);
+    assert_eq!((asked(&r, FILE), asked(&r, ACK)), (1, 0));
+    r.advance(CADENCE_MS).unwrap();
+    assert_eq!((asked(&r, FILE), asked(&r, ACK)), (1, 1));
+
+    let calls = AtomicU64::new(0);
+    let mut r = one_filing().double(OBSERVE, move |_| {
+        let name = if calls.fetch_add(1, Ordering::SeqCst) == 0 { "f1.json" } else { "f2.json" };
+        Ok(serde_json::to_string(&snap(vec![filing(name)], &[("sp-9", true)])).unwrap())
+    });
+    r = r.double(FILE, |_| Ok(r#"{"key":"h/bug","id":"sp-9"}"#.into()));
+    boot(&mut r);
+    r.advance(CADENCE_MS * 2).unwrap();
+    assert_eq!((asked(&r, APPEND), asked(&r, ACK)), (1, 1), "{:?}", r.requested());
+}
+
+#[test_id(t8whcur)]
+#[test]
+fn an_apply_shadowed_while_observing_is_requested_once_the_task_acts() {
+    let mut r = TaskRig::new(1, handler().registration().with_mode(runtime::Mode::Observe)).unwrap().double(OBSERVE, |_| Ok(serde_json::to_string(&snap(vec![filing("f1.json")], &[])).unwrap())).double(FILE, |_| Err("no".into())).double("watch.publish", |i| Ok(i.into()));
+    boot(&mut r);
+    assert_eq!(asked(&r, FILE), 0, "an observing task only shadows its writes");
+    r.reopen(handler().registration()).unwrap();
+    boot(&mut r);
+    assert_eq!(asked(&r, FILE), 1, "{:?}", r.requested());
 }
 
 #[test_id(tfzaa6i)]
