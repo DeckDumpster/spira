@@ -446,6 +446,18 @@ mod tests {
         for usage in [&["--from", "d", "--out", "o"][..], &["--from", "d", "--db", "a", "--files", "f", "--out", "o"], &["--from", "d", "--db", "a", "--state", "s", "--out", "o"]] {
             assert_eq!(admin_dolt_assemble(&s(usage)).0, CANNOT_TELL, "{usage:?}");
         }
+        std::fs::write(db.join("files/bbbb"), "table").unwrap();
+        std::fs::write(&newest, "5:__DOLT__:l:r:g:bbbb:1").unwrap();
+        let linked = dir.path().join("linked/alpha");
+        std::fs::create_dir_all(&linked).unwrap();
+        for sub in ["manifests", "files"] {
+            std::os::unix::fs::symlink(db.join(sub), linked.join(sub)).unwrap();
+        }
+        let (via, laid) = (dir.path().join("linked").display().to_string(), dir.path().join("c"));
+        let (rc, msg) = admin_dolt_assemble(&s(&["--from", &via, "--db", "alpha", "--out", &laid.display().to_string()]));
+        assert!(rc == 0 && msg.starts_with("h2 1 5 "), "{rc} {msg}");
+        std::fs::remove_dir_all(dir.path().join("linked")).unwrap();
+        assert_eq!(std::fs::read_to_string(laid.join("bbbb")).unwrap(), "table", "the laid-out files do not go through the links");
         std::fs::write(&newest, "5:__DOLT__:l:r:g:aaaa:1").unwrap();
         let (rc, msg) = admin_dolt_assemble(&s(&["--from", &from, "--db", "alpha", "--out", &dir.path().join("b").display().to_string()]));
         assert!(rc == 1 && msg.contains("the manifest names aaaa and no file holds it"), "{rc} {msg}");
