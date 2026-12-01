@@ -148,20 +148,18 @@ fn run_main() -> ExitCode {
     }
 
     if mode == Some(Mode::Drift) {
-        return match units_drift(&default_unit_dir()) {
-            UnitDrift::Clean => {
-                println!("units: clean");
-                ExitCode::SUCCESS
-            }
-            UnitDrift::Drift(text) => {
-                print!("{text}");
-                ExitCode::from(1)
-            }
-            UnitDrift::Unreadable => {
-                eprintln!("units-install: --drift: the unit directory or this box's unit manifest could not be read");
-                ExitCode::from(3)
+        // The manifest lookups exit 1 on a config that does not resolve, which here would read as drift.
+        let drift = match spira_config::process::cfg("SPIRA_DOLT_DATA") {
+            Ok(_) => units_drift(&default_unit_dir()),
+            Err(e) => {
+                eprintln!("units-install: {e}");
+                UnitDrift::Unreadable
             }
         };
+        let report = units_cli::drift_report(drift);
+        print!("{}", report.stdout);
+        eprint!("{}", report.stderr);
+        return ExitCode::from(report.exit);
     }
 
     let templates_dir = bootstrap::templates_dir();

@@ -1,5 +1,6 @@
 //! Installed unit files and drop-ins this install's manifest does not ship, answered in-process so the sentinel pass and the cockpit probe fork nothing.
 
+use runtime::units::glob_match;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -32,19 +33,13 @@ pub struct LocalUnits {
 impl LocalUnits {
     /// An exact path, else the first pattern. A pattern names a file in the unit directory itself, never a drop-in.
     fn bead(&self, rel: &str) -> Option<&str> {
-        let pattern = || self.patterns.iter().find(|(p, _)| !rel.contains('/') && star_match(p, rel)).map(|(_, b)| b);
+        let pattern = || self.patterns.iter().find(|(p, _)| !rel.contains('/') && glob_match(p, rel)).map(|(_, b)| b);
         self.paths.get(rel).or_else(pattern).map(String::as_str)
     }
 }
 
-/// `*` is the only wildcard.
-fn star_match(pattern: &str, name: &str) -> bool {
-    let Some((head, rest)) = pattern.split_once('*') else { return pattern == name };
-    let Some(tail) = name.strip_prefix(head) else { return false };
-    tail.char_indices().map(|(i, _)| i).chain([tail.len()]).any(|i| star_match(rest, &tail[i..]))
-}
-
-/// Each `[[unit]]` table that has a `path` or a `pattern`; one with both declares nothing.
+/// Each `[[unit]]` table that has a `path` or a `pattern`. One with both declares nothing, as does
+/// a pattern using any wildcard but `*`.
 pub fn local_units(manifest: &str) -> LocalUnits {
     #[derive(Default)]
     struct Table {
@@ -63,7 +58,7 @@ pub fn local_units(manifest: &str) -> LocalUnits {
             (false, true) => {
                 out.paths.insert(t.path, bead);
             }
-            (true, false) => out.patterns.push((t.pattern, bead)),
+            (true, false) if !t.pattern.contains(['?', '[']) => out.patterns.push((t.pattern, bead)),
             _ => {}
         }
     }
@@ -273,5 +268,17 @@ mod tests {
         let local = "[[unit]]\npattern = \"mtgc-*@.service\"\npermanent = true\n[[unit]]\npattern = \"*-a.*\"\npermanent = true\n[[unit]]\npath = \"mtgc-land-a.timer\"\nbead = \"sp-gone\"\n";
         let UnitDrift::Drift(t) = units_drift_with(d.path(), set(&["a.service"]), local, "", &|_| true) else { panic!("expected drift") };
         assert!(t.starts_with("RETIRE-NOW ") && t.contains("mtgc-land-a.timer") && !t.contains("alert"), "{t}");
+    }
+
+    #[test_id(tqlcfjn)]
+    #[test]
+    fn a_pattern_with_any_wildcard_but_a_star_declares_nothing() {
+        let d = testkit::TempDir::new("unit-drift-pattern-star-only");
+        std::fs::write(d.path().join("a1.service"), "").unwrap();
+        for pattern in ["a?.service", "a[0-9].service"] {
+            let local = format!("[[unit]]\npattern = \"{pattern}\"\npermanent = true\n");
+            let got = units_drift_with(d.path(), set(&["b.service"]), &local, "", &|_| false);
+            assert!(matches!(&got, UnitDrift::Drift(t) if t.contains("a1.service")), "{pattern}: {got:?}");
+        }
     }
 }

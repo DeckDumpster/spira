@@ -1,4 +1,24 @@
-//! `units-install`'s argument parser, apart from the program so it is tested without running it.
+//! `units-install`'s argument parser and `--drift` verdict, apart from the program so they are
+//! tested without running it.
+
+use crate::unit_drift::UnitDrift;
+
+/// What `--drift` prints on stdout and stderr, and its exit code.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Report {
+    pub stdout: String,
+    pub stderr: String,
+    pub exit: u8,
+}
+
+pub fn drift_report(drift: UnitDrift) -> Report {
+    let (stdout, stderr, exit) = match drift {
+        UnitDrift::Clean => ("units: clean\n".to_string(), String::new(), 0),
+        UnitDrift::Drift(text) => (text, String::new(), 1),
+        UnitDrift::Unreadable => (String::new(), "units-install: --drift: the config, the unit directory or this box's unit manifest could not be read\n".to_string(), 3),
+    };
+    Report { stdout, stderr, exit }
+}
 
 pub const USAGE: &str = "usage: units-install [<instance>] [--diff | --render | --laptop | --drift | --list-manifest | --list-enable | --list-optional | --list-templates | --list-union | --list-manifest-union]";
 
@@ -88,5 +108,17 @@ mod tests {
         for args in [&["--check"][..], &["--bogus"], &["t1", "--check"], &["--diff", "--bogus"], &["-n"]] {
             assert_eq!(parsed(args), Err(USAGE.to_string()), "{args:?}");
         }
+    }
+
+    #[test_id(t3lwkua)]
+    #[test]
+    fn drift_prints_the_checks_lines_and_exits_by_verdict() {
+        let r = drift_report(UnitDrift::Clean);
+        assert_eq!((r.stdout.as_str(), r.stderr.as_str(), r.exit), ("units: clean\n", "", 0));
+        let r = drift_report(UnitDrift::Drift("UNSHIPPED /u/a.service (x)\n".into()));
+        assert_eq!((r.stdout.as_str(), r.stderr.as_str(), r.exit), ("UNSHIPPED /u/a.service (x)\n", "", 1));
+        let r = drift_report(UnitDrift::Unreadable);
+        assert_eq!((r.stdout.as_str(), r.exit), ("", 3));
+        assert!(!r.stderr.is_empty());
     }
 }

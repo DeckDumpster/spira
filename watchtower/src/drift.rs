@@ -56,10 +56,11 @@ fn unit_files(probe: &str) -> Vec<String> {
 
 /// Raises at once when `files` differs from the list last raised: clearing first makes the intake
 /// take the new title. The same list is left to the intake's reminder interval. The list is kept
-/// only once the raise is taken, so a failed one is tried again.
+/// only once the raise is taken, so a failed one is tried again. A suspended cause clears
+/// nothing: no raise would replace the held alarm.
 fn alarm_per_list(run_dir: &std::path::Path, now: i64, said: &std::path::Path, files: &[String], f: &Finding) -> AlarmOutcome {
     let list: String = files.iter().map(|name| format!("{name}\n")).collect();
-    if std::fs::read_to_string(said).is_ok_and(|s| s == list) {
+    if crate::ctrl_gate::condition_suspended("unit-drift") || std::fs::read_to_string(said).is_ok_and(|s| s == list) {
         return incident::alarm_if_due(run_dir, now, f);
     }
     if let Err(e) = incident::clear("incident:unit-drift") {
@@ -417,5 +418,33 @@ mod tests {
         assert!(!d.join("conditions/unit-drift.list").exists(), "a clean reading forgets the list, so its return is raised");
         let (calls, _) = pass(reminder + 180, three);
         assert_eq!(calls.len(), 2);
+    }
+
+    #[test_id(t2c1fky)]
+    #[test]
+    fn a_suspended_unit_drift_keeps_the_held_alarm_and_the_list_is_raised_once_resumed() {
+        let d = testkit::TempDir::new("wt-drift-suspended");
+        let ctrl = d.join("ctrl.json");
+        let mut data = Default::default();
+        spira_ctrl::suspend(&mut data, "unit-drift", "why", "who", "when", "by");
+        spira_ctrl::write_atomic(&ctrl, &data).unwrap();
+        let toml = spira_config::process::fixture_toml(&d, &[("SPIRA_CTRL", ctrl.to_str().unwrap())]);
+        let home = spira_config::process::spira_home();
+        let release = spira_config::process::fixture_release(&d, true);
+        let _env = testkit::env(&[("SPIRA_TOML", toml.to_str()), ("SPIRA_HOME", home.to_str()), ("SPIRA_RELEASE", release.to_str())]);
+        incident::recorder::start();
+        crate::log::capture::start();
+        let pass = || super::pass(1000, "", "db", "spira", &d, &no_disks(), &|| Probe::Drift("UNSHIPPED /u/a.service (x)\n".into()));
+        let unit_calls = || incident::recorder::raised_text().matches("incident:unit-drift|").count();
+        spira_config::process::with_fresh(|| {
+            pass();
+            assert_eq!(incident::recorder::calls(), [], "neither cleared nor raised");
+            assert!(!d.join("conditions/unit-drift.list").exists());
+            assert!(!crate::log::capture::take().iter().any(|l| l.contains("filed unit-drift")));
+            std::fs::remove_file(&ctrl).unwrap();
+            pass();
+            assert_eq!(unit_calls(), 1);
+        })
+        .unwrap();
     }
 }
