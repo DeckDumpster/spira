@@ -443,7 +443,8 @@ served by `spira-lc`. The planning store (bead content, statutes, runbooks) is a
 
 **Control store.** The server ships it continuously to the destination in `spira.lc_backup_url`: a
 snapshot on a schedule and one run of commits per shipping tick between snapshots.
-`spira-lc ship-status` prints the served store's head as JSON. To restore, stop the server and build a
+`spira-lc ship-status` prints the served store's head as JSON; the serving process adds the oldest revision
+not yet shipped and since when it has waited. To restore, stop the server and build a
 store from local copies of a snapshot and the runs after it:
 
 ```
