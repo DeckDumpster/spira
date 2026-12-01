@@ -1045,5 +1045,7 @@ fn the_manifest_is_written_by_rename() {
     assert_eq!(std::fs::read_to_string(&old).unwrap(), before, "the old manifest was written over in place");
     let now = manifest_of(&wiki);
     assert!(now.contains(" 3 beads,") && now.ends_with("not mirrored.\n"), "{now}");
-    assert!(!manifest.with_extension("md.tmp").exists());
+    let mut left: Vec<_> = std::fs::read_dir(manifest.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    left.sort();
+    assert_eq!(left, ["manifest.md", "spira.jsonl"], "no temp file remains");
 }

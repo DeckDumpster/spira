@@ -1,5 +1,7 @@
 //! `sweep.export_beads`' registered runners on one `Effects`: what the probe renders is what the
 //! write finds. Its own binary because it edits `SPIRA_TOML`.
+//! The registered probe runner reads git through the real `Proc`, so these spawn `git`: the wiring
+//! is what they test, and its reads write nothing.
 
 #[macro_use]
 extern crate spira_test_id;

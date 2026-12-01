@@ -64,8 +64,8 @@
 //! again, unless the commit or push in flight for it is the mend. [`render`] is ported from the
 //! embedded Python (`:37-55`). **Load-bearing properties, verified in the script:**
 //! 1. **sorted by id** — `sorted(issues, key=id)` (`:50`), `sort_keys` per line (`:52`); memories follow, sorted by key (`:53-54`). ✔
-//! 2. **commit only when the .jsonl changes** — an identical render exits before the manifest is
-//!    rewritten or git is touched (`:57-61`); the manifest timestamp alone never commits. ✔
+//! 2. **commit only when the .jsonl changes** — a commit is made only when the mirror differs from
+//!    HEAD's; the manifest alone, its timestamp or a repair, never commits. ✔
 //! 3. **refuse without an `sp-` bead** — `if not issues: sys.exit(...)` (`:41-42`). ✔
 //! 4. Not in CLAUDE.md but also load-bearing: **refuse to shrink below half** the mirrored count (`:43-44`).
 //!
@@ -720,15 +720,6 @@ fn mirror_lines(text: &str) -> impl Iterator<Item = &str> {
     text.lines().filter(|l| l.contains("\"id\":\"sp-"))
 }
 
-/// `path` replaced through a rename, so a reader sees the old file or the new one, whole.
-fn replace(path: &std::path::Path, text: &str) -> Result<(), String> {
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = std::path::PathBuf::from(tmp);
-    std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
-}
-
 /// The runner of [`WRITE`]: the mirror replaced atomically with the render held for `sha`, and
 /// its manifest rewritten. Answers the sha.
 pub fn write(lc: &LcClient, wiki: &str, held: &ExportRender, sha: &str, now_secs: u64) -> Result<String, String> {
@@ -740,7 +731,7 @@ pub fn write(lc: &LcClient, wiki: &str, held: &ExportRender, sha: &str, now_secs
     let out = root.join(REL);
     let dir = out.parent().unwrap_or(root);
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    replace(&out, &render.text)?;
+    spira_config::write_atomic(&out, &render.text).map_err(|e| format!("{}: {e}", out.display()))?;
     held.release(sha);
     let Render { beads, newest, .. } = &*render;
     let watermarks = match lc.call(&["plane-watermarks", "--manifest"]) {
@@ -754,7 +745,7 @@ pub fn write(lc: &LcClient, wiki: &str, held: &ExportRender, sha: &str, now_secs
         &stamp[..10],
         &stamp[11..16]
     );
-    replace(&root.join(MANIFEST), &manifest)?;
+    spira_config::write_atomic(&root.join(MANIFEST), &manifest).map_err(|e| format!("{MANIFEST}: {e}"))?;
     Ok(sha.to_string())
 }
 
