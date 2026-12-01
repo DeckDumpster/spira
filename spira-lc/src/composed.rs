@@ -50,11 +50,11 @@ pub trait Content {
     fn read(&self, args: &[String]) -> Result<String, ReadError>;
     fn write(&self, args: &[&str]) -> Result<String, String>;
     /// A `content` write: bd's argv, and the request body when there is one.
-    fn write_stdin(&self, args: &[String], stdin: Option<&str>) -> Result<String, String>;
+    fn write_stdin(&self, args: &[String], stdin: Option<&str>) -> Result<String, crate::content_sql::Failure>;
     /// A door write lc-serve applies itself in one SQL transaction. The default refuses, so a
     /// double that cannot apply it says so rather than forking bd.
-    fn mutate(&self, _: &crate::content_write::Mutation) -> Result<String, String> {
-        Err("this content store cannot apply a mutation".into())
+    fn mutate(&self, _: &crate::content_write::Mutation) -> Result<String, crate::content_sql::Failure> {
+        Err(crate::content_sql::Failure::Store("this content store cannot apply a mutation".into()))
     }
     fn delete(&self, ids: &[String]) -> Result<(), String>;
     /// The prefix `bd-note`/`bd-supersede` judge their ids by; a double that names none is refused.
@@ -106,10 +106,10 @@ impl Content for LiveContent {
     fn write(&self, args: &[&str]) -> Result<String, String> {
         crate::bd::write(args)
     }
-    fn write_stdin(&self, args: &[String], stdin: Option<&str>) -> Result<String, String> {
+    fn write_stdin(&self, args: &[String], stdin: Option<&str>) -> Result<String, crate::content_sql::Failure> {
         crate::bd::write_stdin(args, stdin)
     }
-    fn mutate(&self, m: &crate::content_write::Mutation) -> Result<String, String> {
+    fn mutate(&self, m: &crate::content_write::Mutation) -> Result<String, crate::content_sql::Failure> {
         crate::bd::write_stdin(&m.argv, m.body.as_deref())
     }
     fn delete(&self, ids: &[String]) -> Result<(), String> {

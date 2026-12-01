@@ -53,12 +53,12 @@ impl crate::composed::Content for Content {
         self.0.borrow_mut().push(args.join(" "));
         Ok(String::new())
     }
-    fn write_stdin(&self, args: &[String], stdin: Option<&str>) -> Result<String, String> {
+    fn write_stdin(&self, args: &[String], stdin: Option<&str>) -> Result<String, crate::content_sql::Failure> {
         let body = stdin.map_or(String::new(), |b| format!(" <<{b}"));
         self.0.borrow_mut().push(format!("{}{body}", args.join(" ")));
         Ok(format!("wrote {}", args.join(" ")))
     }
-    fn mutate(&self, m: &crate::content_write::Mutation) -> Result<String, String> {
+    fn mutate(&self, m: &crate::content_write::Mutation) -> Result<String, crate::content_sql::Failure> {
         self.write_stdin(&m.argv, m.body.as_deref())
     }
     fn delete(&self, _: &[String]) -> Result<(), String> {
@@ -134,7 +134,7 @@ impl crate::composed::Content for Notes {
         self.wrote.lock().unwrap().push(args.join(" "));
         Ok(String::new())
     }
-    fn write_stdin(&self, args: &[String], stdin: Option<&str>) -> Result<String, String> {
+    fn write_stdin(&self, args: &[String], stdin: Option<&str>) -> Result<String, crate::content_sql::Failure> {
         let mut held = self.held.lock().unwrap();
         while *held {
             held = self.released.wait(held).unwrap();
@@ -144,7 +144,7 @@ impl crate::composed::Content for Notes {
         self.wrote.lock().unwrap().push(format!("{}{body}", args.join(" ")));
         Ok(format!("wrote {}", args.join(" ")))
     }
-    fn mutate(&self, m: &crate::content_write::Mutation) -> Result<String, String> {
+    fn mutate(&self, m: &crate::content_write::Mutation) -> Result<String, crate::content_sql::Failure> {
         let mut held = self.held.lock().unwrap();
         while *held {
             held = self.released.wait(held).unwrap();
@@ -259,7 +259,7 @@ impl crate::composed::Content for Filing<'_> {
     fn write(&self, _: &[&str]) -> Result<String, String> {
         Ok(String::new())
     }
-    fn write_stdin(&self, args: &[String], _: Option<&str>) -> Result<String, String> {
+    fn write_stdin(&self, args: &[String], _: Option<&str>) -> Result<String, crate::content_sql::Failure> {
         match args.first().map(String::as_str) {
             Some("create") => {
                 self.0.file(self.1, "task", None, &[]);
@@ -267,13 +267,13 @@ impl crate::composed::Content for Filing<'_> {
             }
             Some("close") => {
                 let mut b = self.0;
-                crate::callers::Bd::close(&mut b, &args[1], "")?;
+                crate::callers::Bd::close(&mut b, &args[1], "").map_err(crate::content_sql::Failure::Store)?;
                 Ok(String::new())
             }
             _ => Ok(String::new()),
         }
     }
-    fn mutate(&self, m: &crate::content_write::Mutation) -> Result<String, String> {
+    fn mutate(&self, m: &crate::content_write::Mutation) -> Result<String, crate::content_sql::Failure> {
         self.write_stdin(&m.argv, m.body.as_deref())
     }
     fn delete(&self, _: &[String]) -> Result<(), String> {

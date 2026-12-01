@@ -322,7 +322,7 @@ mod tests {
         fn write(&self, _: &[&str]) -> Result<String, String> {
             Ok(String::new())
         }
-        fn write_stdin(&self, _: &[String], _: Option<&str>) -> Result<String, String> {
+        fn write_stdin(&self, _: &[String], _: Option<&str>) -> Result<String, crate::content_sql::Failure> {
             Ok(String::new())
         }
         fn delete(&self, _: &[String]) -> Result<(), String> {

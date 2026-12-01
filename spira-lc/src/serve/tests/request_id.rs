@@ -138,10 +138,10 @@ impl crate::composed::Content for Repairable<'_> {
     fn write(&self, args: &[&str]) -> Result<String, String> {
         self.filing.write(args)
     }
-    fn write_stdin(&self, args: &[String], stdin: Option<&str>) -> Result<String, String> {
+    fn write_stdin(&self, args: &[String], stdin: Option<&str>) -> Result<String, crate::content_sql::Failure> {
         self.filing.write_stdin(args, stdin)
     }
-    fn mutate(&self, m: &crate::content_write::Mutation) -> Result<String, String> {
+    fn mutate(&self, m: &crate::content_write::Mutation) -> Result<String, crate::content_sql::Failure> {
         self.filing.mutate(m)
     }
     fn delete(&self, ids: &[String]) -> Result<(), String> {

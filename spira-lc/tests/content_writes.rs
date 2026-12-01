@@ -390,7 +390,7 @@ fn a_content_write_against_a_store_with_no_writer_key_is_refused_by_the_key_and_
     lc.serve();
     for args in [vec!["content", "note", id.as_str(), "refused note"], vec!["content", "label", "add", id.as_str(), "writes:refused"]] {
         let (rc, out, children) = lc.refused_of("content", &args, None);
-        assert_ne!(rc, 0, "{args:?} was accepted: {out}");
+        assert_eq!(rc, 2, "{args:?} was not answered as a store fault: {out}");
         assert!(out.contains("spira.beads_sql_writer_password_file"), "{args:?} did not name the key: {out}");
         assert_eq!(children, 0, "{args:?} started a process");
     }
