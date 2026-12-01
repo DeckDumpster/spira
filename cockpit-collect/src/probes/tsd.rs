@@ -60,9 +60,9 @@ thread_local! {
 }
 
 /// How far behind the newest row held a slice reaches: the lag at which the exporter's check
-/// fails (`tsd_lifecycle_export::LAG_LIMIT_SECS`). Rows carry their event time, so one pushed
+/// fails. Rows carry their event time, so one pushed
 /// later than that after a newer row is not read until the next full read.
-const LATE_ROW_SECS: u64 = 600;
+const LATE_ROW_SECS: u64 = tsd::query::STAGE_LAG_LIMIT_SECS;
 
 /// How long a row's fingerprint is kept past the newest, which must cover [`LATE_ROW_SECS`].
 const LOOKBACK_SECS: u64 = 3600;

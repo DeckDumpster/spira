@@ -56,8 +56,8 @@ pub fn backlog_of(ids: &[String], lc: &std::collections::HashMap<String, spira_s
 }
 
 /// How far behind the newest row held a later read reaches: rows carry their event time, and
-/// the exporter's check fails at this lag (`tsd_lifecycle_export::LAG_LIMIT_SECS`).
-const LATE_ROW_SECS: u64 = 600;
+/// the exporter's check fails at this lag.
+const LATE_ROW_SECS: u64 = tsd::query::STAGE_LAG_LIMIT_SECS;
 
 /// By store endpoint and family, its rows, oldest first.
 type ByFamily = BTreeMap<(String, &'static str), Arc<Vec<Value>>>;

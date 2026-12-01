@@ -97,6 +97,10 @@ pub fn since(now: u64, hours: u64) -> u64 {
 
 pub const STAGE: &str = "bead-stage";
 
+/// How far the newest `bead-stage` row may trail the lifecycle events before the exporter's check
+/// fails. Rows carry their event time, so a reader asking from its newest reaches this far back.
+pub const STAGE_LAG_LIMIT_SECS: u64 = 600;
+
 /// The `bead-stage` pusher's checkpoint under `run`, written only after it pushed past the last
 /// one: unmoved, the metrics store holds no stage row it did not hold before.
 pub fn stage_checkpoint(run: &Path) -> std::path::PathBuf {
