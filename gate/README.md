@@ -79,7 +79,7 @@ Four of them need care:
 | `SPIRA_GATE_BASE` | The commit the landing ref resolved to when the gate started, never the ref's name. |
 | `SPIRA_GATE_BRANCH` | The revision under test: the branch when the landing ref is its ancestor, otherwise the id of the merge commit. In the base trial it is the pinned landing commit. |
 | `SPIRA_GATE_SELECT_HEAD` | Always the branch, so a step that asks what the branch changed still can. |
-| `SPIRA_GATE_STEPS` | An empty file per trial. A gate command may append `<step name><TAB><unix seconds>` as each step starts; the gate reads the longest step into the log as `slowest_step=<name>:<secs>`. |
+| `SPIRA_GATE_STEPS` | An empty file per trial. A gate command may append `<step name><TAB><unix seconds>` as each step starts; the gate reads the longest step into the log as `slowest_step=<name>:<secs>`. A gate string that is an `&&` chain of steps does this itself: it appends each step's name as it starts, and a reserved `<END>` line when the chain ends, so the last step is not charged with the phases that follow. |
 
 `PATH` in that environment is set outright, never inherited: the release's `bin` and `spira` directories,
 the system directories, then the entries of `SPIRA_PATH` (where cargo lives). A bare tool name in a step is

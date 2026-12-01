@@ -818,8 +818,12 @@ mod tests {
     }
 }
 
+/// The steps-file line that ends the last step; no step label can spell it.
+pub const STEPS_END: &str = "<END>";
+
 /// The steps file a gate command writes (`SPIRA_GATE_STEPS`): `<name>\t<epoch secs>` per step as
-/// it starts. Each step lasts until the next line's epoch; the last until `phase_end`. Lines
+/// it starts. Each step lasts until the next line's epoch; the last until `phase_end`. A
+/// [`STEPS_END`] line ends the step before it and is no step. Lines
 /// that do not read are skipped and counted, never guessed at.
 pub fn step_secs(steps: &str, phase_end: u64) -> (Vec<(String, u64)>, usize) {
     let mut starts: Vec<(String, u64)> = Vec::new();
@@ -831,7 +835,7 @@ pub fn step_secs(steps: &str, phase_end: u64) -> (Vec<(String, u64)>, usize) {
         }
     }
     let ends: Vec<u64> = starts.iter().skip(1).map(|s| s.1).chain([phase_end]).collect();
-    let secs = starts.into_iter().zip(ends).map(|((n, e), end)| (n, end.saturating_sub(e))).collect();
+    let secs = starts.into_iter().zip(ends).filter(|((n, _), _)| n != STEPS_END).map(|((n, e), end)| (n, end.saturating_sub(e))).collect();
     (secs, skipped)
 }
 
@@ -866,6 +870,14 @@ mod step_tests {
     #[test]
     fn a_single_step_lasts_until_the_phase_end() {
         assert_eq!(slowest_step("build\t10\n", 25), Some(("build".to_string(), 15)));
+    }
+
+    #[test_id(tw6nhc3)]
+    #[test]
+    fn the_end_line_closes_the_last_step_and_is_not_a_step() {
+        let (steps, skipped) = step_secs(&format!("a\t100\nb\t130\n{STEPS_END}\t140\n"), 900);
+        assert_eq!(steps, vec![("a".to_string(), 30), ("b".to_string(), 10)]);
+        assert_eq!(skipped, 0);
     }
 
     #[test_id(t63be1w)]
