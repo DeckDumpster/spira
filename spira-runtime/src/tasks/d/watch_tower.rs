@@ -57,7 +57,7 @@
 //! | `watch.tower.drain_check` | store | 30 s | `watch.tower:drain-check:<tick>` | when not draining |
 //! | `watch.tower.log` | host | 5 s | `watch.tower:log:<tick>` | — |
 //!
-//! - **`watch.tower.prompt`** writes `run/ops-sweep-prompt.txt` atomically (`mod.rs:45-79,92-98`): either `SWEEP:NOMINAL lapsed=<n> snap_age=<s>s nv_worst=<n>` or the rendered sweep.
+//! - **`watch.tower.prompt`** writes `run/ops-sweep-prompt.txt` atomically (`mod.rs:45-79,92-98`): either `SWEEP:NOMINAL lapsed=<n> nv_worst=<n>` or the rendered sweep.
 //!   - **This file is `persona.ops`'s stdin** (`spira-ops-prod.service` `StandardInput=file:…/ops-sweep-prompt.txt`). The edge must become a carried value `persona.ops` reads, or stay this file. Decide with [[persona-ops]].
 //! - **`watch.tower.alarm`** is one per escalation. It is `incident alarm`, run in process through the `incident` library (`watchtower/src/incident.rs`): a deduplicated alarm on `alarm/<reference>`, never a bead. References: `incident:failed-unit-<unit>`, `hel-oldest-unsent`, `hel-unadopted-refs`, `hotfix-<sha>`, `hel-batched-stranded`, `queue-batched-too-long`, `hel-closed-stranded`, `dedup-meter-nonzero`, `gate-silent`, `gate-slow`, `idle-while-ready:<rune>`, and the unreferenced `DRAINING: world.sh calls gated` (`escalate.rs:61-380`).
 //!   - Failed-unit alarms first ask `bdq list --external-ref incident:failed-unit-<unit>` plus the lifecycle row (`escalate.rs:46-59`). That becomes the `content` verb plus `LcClient`, read in observe.
@@ -306,7 +306,8 @@ pub fn decide(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Car
     }
     if is_nominal(snap, cfg.snap_stale_s, cfg.noverdict_max) {
         let nv_worst = snap.noverdict.values().max().copied().unwrap_or(0);
-        let line = format!("SWEEP:NOMINAL lapsed={} snap_age={}s nv_worst={nv_worst}\n", snap.lapsed.len(), snap.snap_age_s.unwrap_or(0));
+        // No age in the line: it moves on every sweep of an unmoved world.
+        let line = format!("SWEEP:NOMINAL lapsed={} nv_worst={nv_worst}\n", snap.lapsed.len());
         if carry.prompt.as_deref() != Some(line.as_str()) {
             acts.push(spec(PROMPT, format!("watch.tower:prompt:{now_ms}"), serde_json::to_string(&Prompt { text: line.clone(), lapsed_now: snap.lapsed_now.clone() }).unwrap_or_default(), ACT_DEADLINE_MS));
             next.prompt = Some(line);

@@ -266,6 +266,20 @@ fn when_the_publisher_stops_the_section_reads_stale_with_its_reason() {
     assert!(f["reason"].as_str().unwrap().contains("max_age"), "{f}");
 }
 
+#[test_id(tr5f3b7)]
+#[test]
+fn an_unchanged_lifecycle_section_published_every_minute_for_an_hour_commits_nothing() {
+    let r = rig();
+    r.publish();
+    let head = r.store.contract().head().unwrap();
+    for _ in 0..60 {
+        r.advance(MIN);
+        r.publish();
+    }
+    assert_eq!(r.store.contract().head().unwrap(), head);
+    assert_eq!(r.section()["freshness"]["state"], "Fresh");
+}
+
 #[test_id(t4azpuc)]
 #[test]
 fn an_unknown_section_or_an_unreadable_input_cannot_tell_and_writes_nothing() {

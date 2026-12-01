@@ -85,8 +85,9 @@
 //! observed < 300 s ago. Then only the probe. Two standing exceptions today: `knob_init` runs every
 //! pass (`:560`) — move to boot; and the heartbeat GET runs every Fresh minute — that is its job
 //! (off-box dead-man), so it is an effect by design, not journaled as an event beyond the
-//! section's `heartbeat_last` field. `publish` fires at least every 300 s to keep the section fresh
-//! (`target_latency 5m`, `:623`); that is the floor of the journal budget.
+//! section's `heartbeat_last` field. An unchanged status is published memory-only once it was last
+//! observed 300 s ago; the store keeps that observation without committing it, so it costs no
+//! revision.
 //!
 //! **Overlap.** `spira-runtime` already pings `SPIRA_RUNTIME_HEARTBEAT_URL` from its heartbeat
 //! handler (`spira-runtime/src/lib.rs:203-204`, `settings.rs:265`). Once both live in one process,
@@ -239,7 +240,6 @@ pub struct Carry {
     pub retries: std::collections::BTreeSet<String>,
     /// The retry knob was initialised (once, at the task's first pass).
     pub knob_inited: bool,
-    pub published_at: Option<u64>,
     /// The last Alarms status asked to publish, without its clock fields.
     pub status: String,
 }
@@ -402,7 +402,6 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
         let publish = Publish { body: ap::section_body(&status, now), rev };
         if key != carry.status {
             next.status = key;
-            next.published_at = Some(now_ms);
             acts.push(act(PUBLISH, format!("{NAME}:publish:{}", publish.rev), &publish, SHORT_DEADLINE_MS, false)?);
         } else {
             acts.push(act(PUBLISH, format!("{NAME}:publish:{}", publish.rev), &publish, SHORT_DEADLINE_MS, true)?);

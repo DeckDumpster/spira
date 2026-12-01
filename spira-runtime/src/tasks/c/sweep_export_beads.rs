@@ -373,7 +373,8 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
                 match carry.phase {
                     Phase::Written if pending => Ok((carry.clone(), vec![act(COMMIT, format!("export/commit/{sha}"), sha, 60_000)])),
                     Phase::Committed if pending => Ok((carry.clone(), vec![act(PUBLISH, format!("export/push/{sha}"), sha, 150_000)])),
-                    _ => Ok((carry.clone(), vec![act(TOUCH, format!("export/touch/{now_ms}"), String::new(), 5_000)])),
+                    // Memory-only: a touch records no change, and one that is lost is asked again.
+                    _ => Ok((carry.clone(), vec![Act { probe: true, ..act(TOUCH, format!("export/touch/{now_ms}"), String::new(), 5_000) }])),
                 }
             }
         },
