@@ -191,8 +191,9 @@ shared file lock on its `.complete` and is never pruned) and, when a release is 
    scheduler would.
 
 The world's own repository is registered in land mode `queue.local` unless a `--repo sim:<mode>` says otherwise.
-A plain world runs no scheduler. `--pilgrim` builds the world from the active release, marks the lifecycle
-service as one that lets the pilgrim file and close beads, records the release as activated, replaces the tree
+A plain world runs no scheduler. `--pilgrim` builds the world from the active release, writes a marker file
+beside the world's socket (the lifecycle service does not read it and gives the pilgrim no extra permission),
+records the release as activated, replaces the tree
 with a small workspace that builds offline, files the fixture's standing bead, gives the world its own Loom
 address, and starts `spira-runtime serve` with child processes as its unit backend and all but two tasks set to
 observe only.
