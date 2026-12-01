@@ -4,8 +4,8 @@ DOC=NO CPU QUOTA FOR DWARVES OR THE LANDING UNIT: SPIRA_DWARF_CPU_QUOTA and SPIR
 DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
     # NO CPU QUOTA FOR DWARVES OR THE LANDING UNIT: SPIRA_DWARF_CPU_QUOTA and SPIRA_LAND_CPU_QUOTA
     # are retired (sp-b4oct, law-isolate-greedy-work-in-vms); the OS schedules them.
-    # THE GATE'S TIME BUDGET, in seconds. gate-touched.sh trims coverage-based suite
-    # selection to fit inside it (gate-budget-select.sh), most-specific-first, and the
+    # THE GATE'S TIME BUDGET, in seconds. suite-select trims coverage-based suite
+    # selection to fit inside it, most-specific-first, and the
     # Rust gate passes it to testenv as `--deadline`. The mechanism exists because the
     # previous 43-suite gate was not built in a day: each suite was individually
     # justified while the total grew to 17 minutes unchecked. A budget is the only thing

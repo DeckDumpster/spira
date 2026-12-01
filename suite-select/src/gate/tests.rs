@@ -1,5 +1,5 @@
-//! The gate pipeline, ported from the retired suites `test-gate-touched.sh`
-//! (UC-gate-verdict-08, -09), `test-certify-suites-off.sh`, `test-certify-critical-covers.sh`
+//! The gate pipeline (UC-gate-verdict-08, -09), ported from the retired suites
+//! `test-certify-suites-off.sh`, `test-certify-critical-covers.sh`
 //! and `test-gate-budget-select.sh` (sp-wx2tw), plus the refusals this port adds.
 
 use super::*;
@@ -61,7 +61,7 @@ fn genv(d: &Path, extra: &[(&str, &str)]) -> GateEnv {
     GateEnv::from_env(&env_from_pairs(&pairs)).unwrap()
 }
 
-/// test-gate-touched.sh's fixture: a covers spira/changed.sh, a2 (added by the branch)
+/// The selection fixture: a covers spira/changed.sh, a2 (added by the branch)
 /// too, b covers something else, c always runs, meta covers the suites themselves.
 fn fixture(tag: &str) -> Dir {
     dir(

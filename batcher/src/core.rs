@@ -843,7 +843,7 @@ pub fn judgement_event(j: &Judgement, repo: &str) -> Event {
 // Terminal gate (sp-828tp, epic sp-hq9x8): the one check both queue.forge's PR-open and
 // queue.local's land-local finish run before a round is allowed to leave this box. Nothing
 // here shells out — `named_ids`/`bins_present` are the IO seam's own read of git and the
-// --with-bins cache. Green-on-this-exact-head is stabilize_round's own control flow (only
+// binaries cache. Green-on-this-exact-head is stabilize_round's own control flow (only
 // reaching this call once reds.is_empty() at that same head), not re-checked here: a
 // `verdict_head` param once compared against `head` was fabricated from `head` itself at its
 // only call site, so the comparison could never refuse — removed rather than left promising a
@@ -856,7 +856,7 @@ pub enum Refusal {
     /// tip as a parent — named_ids is the IO seam's own git-log-verified set, so this also
     /// catches a tip silently swapped for a different patch after the corpus went green.
     MemberNotNamed { id: Id },
-    /// No --with-bins corpus artifacts for this head's own tree.
+    /// No built corpus artifacts for this head's own tree.
     BinsMissing,
 }
 
@@ -866,7 +866,7 @@ impl std::fmt::Display for Refusal {
             Refusal::MemberNotNamed { id } => {
                 write!(f, "{id} is not named by any commit reachable from head")
             }
-            Refusal::BinsMissing => write!(f, "no --with-bins corpus artifacts for this head"),
+            Refusal::BinsMissing => write!(f, "no built corpus artifacts for this head"),
         }
     }
 }

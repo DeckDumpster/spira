@@ -124,7 +124,7 @@ do_build() {
     # looks them up under target/release.
     #
     # --BIN-DIR NEVER CALLS CARGO, EVEN COMBINED WITH --WORKSPACE. Its caller (queue.sh
-    # land-local) already knows exactly what a --with-bins corpus built — that corpus IS
+    # land-local) already knows exactly what the round's corpus built — that corpus IS
     # the tree's own workspace, built earlier by a step that already had cargo on PATH —
     # so asking cargo to rediscover the same names here would make packaging depend on an
     # interpreter this step does not otherwise need.

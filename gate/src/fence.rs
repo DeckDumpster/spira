@@ -17,21 +17,13 @@
 //!
 //! Which fences a gate string runs is read from the string itself, the same way the
 //! preflight reads its `bash <path>` words ([`parse::bash_paths`]): each `bash <dir>/<x>.sh`
-//! is the fence `<x>`, except the suite selector ([`SELECTOR`]), which runs none, and a
+//! is the fence `<x>`, except a
 //! script handed a lint or guard word (`bash spira/lint-staged.sh "$SPIRA_LINT_BIN"`), which
 //! is a runner for that tool and prints no line of its own; the
 //! `"$SPIRA_LINT_BIN"` word is spira-lint and the rules it prints a line for.
 
 use crate::parse;
 use std::collections::BTreeMap;
-
-/// The retired suite selector's script stem (`bash spira/gate-touched.sh`). It was not a
-/// fence and ran none (sp-ufbkh). The selector is the `suite-select` binary now
-/// (`"$SPIRA_SELECT_BIN" gate …`, sp-wx2tw), which is no `bash <path>` word, so a gate
-/// string naming it expects no fence line from it; the stem stays so a string still naming
-/// the script is read the same way until it is changed.
-pub const SELECTOR: &str = "gate-touched";
-
 
 /// The spira-lint word in a gate string (quoted or not, braced or not).
 const LINT_WORDS: &[&str] = &["$SPIRA_LINT_BIN", "${SPIRA_LINT_BIN}"];
@@ -88,7 +80,7 @@ pub fn expected(cmd: &str) -> Vec<String> {
                 !cmd[from + i + t.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
             })
         });
-        if stem != SELECTOR && !runs_a_tool {
+        if !runs_a_tool {
             words.push((at, vec![stem.to_string()]));
         }
     }
@@ -276,11 +268,6 @@ mod tests {
         assert_eq!(
             expected(r#""${SPIRA_LINT_BIN}" --only plan-matrix"#),
             ["spira-lint", "plan-matrix"]
-        );
-        assert_eq!(
-            expected("bash spira/gate-touched.sh b h"),
-            Vec::<String>::new(),
-            "the selector runs no fence"
         );
         assert_eq!(expected("$SPIRA_LINT_BIN_OTHER"), Vec::<String>::new());
     }

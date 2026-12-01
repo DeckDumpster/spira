@@ -34,13 +34,6 @@ fn main() {
         print!("{}", gate::USAGE);
         std::process::exit(0);
     }
-    // `gate wait <out>` (sp-tcarr): block on a backgrounded run's own pid, not its
-    // `gate: VERDICT=` line — a run SIGKILLed mid-flight never writes one. A branch
-    // literally named `wait` is `gate -- wait` (same tradeoff `testenv container` takes).
-    if argv.first().map(String::as_str) == Some("wait") {
-        let rc = gate::wait::main(&argv[1..]);
-        std::process::exit(rc);
-    }
     // `gate fences --tree <dir>`: the fences a round runs on its merged tree (fences.rs).
     if argv.first().map(String::as_str) == Some("fences") {
         std::process::exit(gate::fences::main(&argv[1..]));
