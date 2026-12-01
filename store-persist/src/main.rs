@@ -182,13 +182,13 @@ fn run(argv: &[String], sink: &spira_otel::metrics::MetricsSink) -> u8 {
             store_persist::pass(&cfg, mode, &dolt, &clock).map(|st| vec![format!("store-persist: pass {}..{} synced {}", st.start_ms, st.finish_ms, st.dbs.join(","))])
         }
         ["run"] => {
-            store_persist::run(&cfg, &dolt, &clock, None, &mut |l| eprintln!("{l}"));
+            store_persist::run(&cfg, &dolt, &clock, None, sink, &mut |l| eprintln!("{l}"));
             Ok(vec![])
         }
         ["seed", "--from", dir] => store_persist::seed(&cfg, &PathBuf::from(dir), &dolt, &clock)
             .map(|st| vec![format!("store-persist: seeded {} from {dir}", st.dbs.join(","))]),
         ["age"] => store_persist::age(&cfg, clock.now_ms()).and_then(|(lag, stale)| {
-            sink.push(&[spira_otel::metrics::Point::Gauge { name: "spira_store_persist_lag_seconds", value: lag as f64 / 1000.0 }], &[("component", "store-persist")]);
+            store_persist::push_lag(sink, lag);
             if stale {
                 Err(format!("newest pass began {lag} ms ago, past the {}s bound — writes since then are not durable", cfg.max_lag_secs))
             } else {

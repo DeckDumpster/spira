@@ -43,7 +43,8 @@ after it stops, and allows 900 seconds for the start because a restore copies th
 | `SPIRA_DOLT_TMP_PRESSURE_PCT`, `SPIRA_DOLT_TMP_TTL` | When the server's temporary directory is pruned. |
 | `SPIRA_RUN`, `SPIRA_METRICS_ENDPOINT` | Where the failure log goes; where the gauge is pushed. |
 
-The gauge is `spira_store_persist_lag_seconds`.
+The gauge is `spira_store_persist_lag_seconds`, labelled `component=store-persist`. `run` pushes it after every pass,
+failed or not, once a pass has ever finished; `age` pushes it too.
 
 ## State it owns
 
