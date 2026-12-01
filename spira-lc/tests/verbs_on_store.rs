@@ -111,6 +111,23 @@ fn a_blocked_question_for_the_concierge_is_mailed_unclassed_and_holds_the_bead()
     assert_eq!(shown["bead"]["holds"], r#"["ask"]"#, "{shown}");
 }
 
+#[test_id(te17bdu)]
+#[test]
+fn a_disabled_test_waiver_is_accepted_and_reads_back_naming_every_disabled_test() {
+    let w = World::new();
+    w.ok(&["admin-create-store"]);
+    w.ok(&["create-bead", "sp-a", "--ready", "--repo", "harness"]);
+    let named: Vec<String> = ["test:t0first", "test:t0second", "test:t0third"].iter().map(|t| format!("{t} (disabled on sp-off)")).collect();
+    let cause = format!("unit-tests at {} not run: every test the ejection named is disabled in the test registry now: {}", "a".repeat(40), named.join("; "));
+    assert!(cause.len() > 200, "{}", cause.len());
+
+    w.ok(&["fact", "add", "sp-a", "--kind", "check-waived-disabled", "--actor", "concierge", "--cause", &cause]);
+
+    let facts = w.json(&["fact", "list", "--ids", "sp-a"]);
+    assert_eq!(facts.as_array().unwrap().len(), 1, "{facts}");
+    assert_eq!(facts[0]["new_value"], cause.as_str(), "{facts}");
+}
+
 #[test_id(tplmupn)]
 #[test]
 fn the_ported_verbs_answer_from_the_control_store() {
