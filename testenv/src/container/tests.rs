@@ -1856,7 +1856,7 @@ fn the_image_takes_git_python3_tmux_flock_tar_and_gunzip_from_nix_not_apt() {
         "the nix tools must be copied before the first RUN that calls git"
     );
     assert!(
-        text.contains("apt-get purge -y python3 python3-pip"),
-        "the duckdb step must purge the Debian python3 it installed"
+        text.contains("apt-get purge -y python3-pip") && !text.contains("apt-get purge -y python3 "),
+        "the duckdb step purges only pip: aerc depends on Debian python3, and purging it removes aerc"
     );
 }
