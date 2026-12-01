@@ -367,6 +367,11 @@ fn still_in_batch(row: &DeliveryRow, batch_id: &str) -> bool {
     row.state == DeliveryState::Batched && row.batch_id.as_deref() == Some(batch_id)
 }
 
+/// land-local sends a member's `Delivered` ahead of the round, with its tip as the merge sha.
+fn landed_at(row: &bead::LifecycleRow, tip: &str) -> bool {
+    row.state == BeadState::Landed && row.reason.as_deref() == Some(tip)
+}
+
 fn next_record(cur: &LifecycleRecord, row: bead::LifecycleRow, at: i64) -> LifecycleRecord {
     LifecycleRecord {
         row,
@@ -1032,8 +1037,9 @@ impl<B: Backend> Store<B> {
     }
 
     /// `land`: `FastForward` on the round, and every member still in it `Delivered` on its
-    /// delivery and its record, in one txn. A member whose record does not take `Delivered` is
-    /// named in [`Planned::undelivered`]; the landing still commits.
+    /// delivery and its record, in one txn, except a record already LANDED for the member's
+    /// tip. A member whose record does not take `Delivered` is named in
+    /// [`Planned::undelivered`]; the landing still commits.
     pub fn plan_land(&self, id: &str, ev: &BatchEvent, at: i64, req: &Request) -> Result<Planned> {
         let BatchEventKind::FastForward { sha } = &ev.kind else {
             return Err(Error::Backend(format!(
@@ -1060,6 +1066,10 @@ impl<B: Backend> Store<B> {
                 proof: proof.clone(),
             };
             self.delivery_step(&mut c, &m.bead_id, &d, delivered, &ev.actor, at)?;
+            let record = c.get::<B, LifecycleRecord>(self, &keys::lifecycle(&m.bead_id))?;
+            if record.is_some_and(|r| landed_at(&r.row, &m.tip)) {
+                continue;
+            }
             let landed = BeadEventKind::Delivered {
                 merge_sha: sha.clone(),
                 proof,

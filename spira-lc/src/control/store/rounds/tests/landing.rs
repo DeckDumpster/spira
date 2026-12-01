@@ -74,6 +74,42 @@ fn a_landing_names_each_member_whose_bead_row_did_not_take_delivered() {
     assert!(history.iter().any(|c| c.audit.event == "Delivered" && !c.audit.applied && c.audit.evidence["note"].as_str() == Some(named[0])), "{history:?}");
 }
 
+#[test_id(t2hemms)]
+#[test]
+fn a_landing_sends_no_second_delivered_to_a_member_already_landed_for_its_tip() {
+    let r = Rig::new();
+    green_round(&r);
+    land_ahead_of_the_round(&r, "sp-a", T1);
+    let (rc, out) = r.lc(&["land", "b-1", "--expect", "GREEN", "--version", "4", "--actor", "test", "--sha", "M1"]);
+    assert_eq!(rc, 0, "{out}");
+    assert!(!out.contains("undelivered"), "{out}");
+    let history = r.s.history("sp-a", Some("bead")).unwrap();
+    assert!(history.iter().all(|c| c.audit.applied), "{history:?}");
+    assert_eq!(history.iter().filter(|c| c.audit.event == "Delivered").count(), 1, "{history:?}");
+    let d = r.s.delivery("sp-a").unwrap().unwrap().value;
+    assert_eq!((d.state, d.merge_sha.as_deref()), (DeliveryState::Exited, Some("M1")));
+}
+
+#[test_id(tgyz36q)]
+#[test]
+fn a_landing_names_a_member_already_landed_for_another_tip() {
+    let r = Rig::new();
+    green_round(&r);
+    land_ahead_of_the_round(&r, "sp-a", T3);
+    let (rc, out) = r.lc(&["land", "b-1", "--expect", "GREEN", "--version", "4", "--actor", "test", "--sha", "M1"]);
+    assert_eq!(rc, 0, "{out}");
+    assert!(out.contains("member sp-a: bead row did not take Delivered: Terminal"), "{out}");
+    let history = r.s.history("sp-a", Some("bead")).unwrap();
+    assert!(history.iter().any(|c| c.audit.event == "Delivered" && !c.audit.applied), "{history:?}");
+}
+
+fn land_ahead_of_the_round(r: &Rig, id: &str, merge_sha: &str) {
+    let version = r.s.record(id).unwrap().unwrap().value.row.version.to_string();
+    let delivered = format!(r#"{{"Delivered":{{"merge_sha":"{merge_sha}","proof":"ancestry"}}}}"#);
+    r.bead_event(id, "IN_DELIVERY", &version, &delivered);
+    assert_eq!(r.state(id), BeadState::Landed);
+}
+
 #[test_id(tz99khw)]
 #[test]
 fn a_landing_whose_every_member_took_delivered_names_none() {
