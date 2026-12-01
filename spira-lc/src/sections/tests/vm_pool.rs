@@ -176,7 +176,7 @@ fn a_store_that_cannot_answer_the_read_stops_the_publish_before_any_write() {
 #[test]
 fn leases_are_counted_per_pool_and_every_pool_is_named_at_zero() {
     use round_vm::schema::{Lease, Vm};
-    let lease = |handle: &str| Lease { vm: Vm { handle: handle.into(), addr: String::new() }, owner: None, since: 0, holder: None, held: false, kept_at: 0, pulling: None, run: None, pulled: false };
+    let lease = |handle: &str| Lease { vm: Vm { handle: handle.into(), addr: String::new() }, owner: None, since: 0, held: false, kept_at: 0, pulling: None, run: None, pulled: false };
     assert_eq!(section::slots_by_pool(&[]), [("proxmox".to_string(), 0)]);
     assert_eq!(section::slots_by_pool(&[lease("9001"), lease("9002")]), [("proxmox".to_string(), 2)]);
 }
