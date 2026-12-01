@@ -268,6 +268,10 @@ fn state_in(units: &dyn runtime::units::Units, unit: &str) -> Result<UnitState, 
     units.facts(&runtime::units::UnitHandle::named(&service_name(unit))).map(|f| f.state).map_err(|e| format!("{unit}: {e}"))
 }
 
+fn which(prog: &str, path: &str) -> Option<PathBuf> {
+    path.split(':').filter(|d| !d.is_empty()).map(|d| Path::new(d).join(prog)).find(|p| p.is_file())
+}
+
 struct Real {
     env: Vec<(String, String)>,
     path: String,
@@ -275,7 +279,7 @@ struct Real {
 
 impl Real {
     fn command(&self, program: &str, args: &[String], deadline_secs: u64) -> Result<spira_config::bounded::Bounded, Out> {
-        let Some(bin) = crate::vm_repro::which(program, &self.path) else {
+        let Some(bin) = which(program, &self.path) else {
             return Err(Out { code: None, text: format!("{program} is not on the launcher's PATH ({})\n", self.path) });
         };
         let mut c = spira_config::bounded::bounded_for(bin, &deadline_secs.to_string());

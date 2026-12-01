@@ -72,7 +72,7 @@ pub struct ResolveInput<'a> {
     /// `SPIRA_REPO` — the checkout (or release directory) `home` lives inside.
     pub repo: &'a Path,
     /// The already-validated `[spira]` document, or `None` when no `spira.toml` resolves —
-    /// `resolve` does no locating of its own (`spira-config locate` already owns that).
+    /// `resolve` does no locating of its own (`locate::locate` already owns that).
     pub toml: Option<&'a SpiraToml>,
     /// `spira/conf.d` — normally [`default_conf_d`]`(home)`, broken out as its own field so a
     /// test can point it at a scratch registry without a scratch `SPIRA_HOME` to match.

@@ -15,7 +15,6 @@ SPIRA_ACCEPT_ASSET_WAIT_SECS release/src/acceptance/mod.rs
 SPIRA_ACCEPT_CALL_SECS release/src/acceptance/mod.rs
 SPIRA_ACTIVATE_SH spira/deploy.sh
 SPIRA_ADMISSION spira-config/src/admission.rs
-SPIRA_ADMIT_INNER spira-config/src/admission.rs
 SPIRA_ADOPT_CONFIGURE_DEFAULT spira/conf.sh
 SPIRA_ALARM_LABEL incident/src/intake.rs
 SPIRA_ALLOW_DIRTY_STAGE spira/pre-commit-guard.sh

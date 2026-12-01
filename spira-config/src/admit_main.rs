@@ -2,14 +2,12 @@
 //!
 //! ```text
 //! spira-admit status [--json]                              every pool: size, held, waiting, holders
-//! spira-admit <rustc> <args…>                              retired RUSTC_WRAPPER: exec, touch no pool
 //! ```
 
 use spira_config::admission::{self, Pool, RealProcs};
 use std::ffi::OsString;
 use std::path::PathBuf;
-use std::os::unix::process::CommandExt;
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 
 /// `spira.run` alone, never the whole registry: a tree that adds a config key must still be
 /// readable under a spira.toml that does not declare it yet.
@@ -33,20 +31,8 @@ fn main() -> ExitCode {
             spira_otel::oneshot::begin(spira_config::process::metrics_endpoint().as_deref(), "spira-admit", "status");
             spira_otel::oneshot::finish(status(&args[1..]))
         }
-        None | Some("-h" | "--help" | "help") => usage(),
-        Some(_) => wrapper(&args),
+        _ => usage(),
     }
-}
-
-/// Sessions started before the compile pool was deleted still carry this binary as their
-/// RUSTC_WRAPPER: it execs the compiler and reads or writes no pool file.
-fn wrapper(args: &[OsString]) -> ExitCode {
-    let inner = std::env::var(admission::INNER_ENV).ok();
-    let (prog, argv) = admission::passthrough(inner.as_deref(), args);
-    // batch-job: the compiler is exec-replaced, not awaited under a deadline
-    let e = Command::new(&prog).args(argv).exec();
-    say(&format!("cannot exec {}: {e}", prog.to_string_lossy()));
-    ExitCode::from(127)
 }
 
 fn status(args: &[OsString]) -> ExitCode {

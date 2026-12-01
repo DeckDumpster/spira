@@ -122,7 +122,6 @@ The commands you will use:
 | `spira-config get --running <KEY>` | Asks the running scheduler which value it holds. |
 | `spira-config set <path> <value> <file>` | Sets one key, keeping comments. Reports whether the scheduler took the value. |
 | `spira-config unset <path> <file>` | Removes one key. |
-| `spira-config locate` | Prints the configuration spec in force. |
 | `spira-config export --sh [file]` | Prints `[spira]` as quoted `KEY=value` lines for a shell. |
 | `spira-config schema` | Prints the JSON Schema the document is validated against. |
 | `spira-config rune names\|get\|roster\|partitions\|for-labels\|model ...` | Reads the persona registry. |
