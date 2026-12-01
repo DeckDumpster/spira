@@ -363,8 +363,8 @@ pub(crate) fn lifecycle_run_dir() -> Result<std::path::PathBuf, String> {
 /// `oldest_unshipped`: `{"rev": R, "since_ms": T}`, or null with nothing waiting.
 fn ship_status() -> (i32, String) {
     let said = || -> Result<serde_json::Value, String> {
-        let waiting = durability::served_oldest_unshipped().transpose()?;
         let head = control::served::store()?.contract().head().map_err(|e| e.to_string())?;
+        let waiting = durability::served_oldest_unshipped(head).transpose()?;
         Ok(durability::status_json(head, waiting))
     };
     match said() {
