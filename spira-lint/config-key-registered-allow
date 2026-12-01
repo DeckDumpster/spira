@@ -60,7 +60,6 @@ SPIRA_BATCH_RESULTS testenv/src/settings.rs
 SPIRA_BATCH_RUN_ID testenv/src/settings.rs
 SPIRA_BATCH_SKIP_INSTALL testenv/src/settings.rs
 SPIRA_BATCH_SUITE_DIR testenv/src/settings.rs
-SPIRA_BATCH_TIERS testenv/src/settings.rs
 SPIRA_BDJSON_FIXTURE cockpit-collect/src/io.rs
 SPIRA_BDJSON_FIXTURE dwarf/src/main.rs
 SPIRA_BDJSON_FIXTURE dwarf/src/seam.rs
@@ -197,7 +196,6 @@ SPIRA_GATE_BRANCH spira/round-image-preflight.sh
 SPIRA_GATE_CALLER gate/src/engine.rs
 SPIRA_GATE_CALLER gate/src/real.rs
 SPIRA_GATE_CPU_QUOTA gate/src/cgroup.rs
-SPIRA_GATE_EJECTED_SUITES gate/src/engine.rs
 SPIRA_GATE_FILES gate/src/engine.rs
 SPIRA_GATE_FILES spira/build-fence.sh
 SPIRA_GATE_IN_UNIT gate/src/main.rs
@@ -211,7 +209,6 @@ SPIRA_GATE_REPO gate/src/engine.rs
 SPIRA_GATE_REPO_NAME gate/src/engine.rs
 SPIRA_GATE_SELECT_HEAD gate/src/engine.rs
 SPIRA_GATE_SELECT_HEAD spira/round-image-preflight.sh
-SPIRA_GATE_SELECT_HEAD testenv/src/settings.rs
 SPIRA_GATE_STEPS gate/src/engine.rs
 SPIRA_GATE_SWEEP_AGE spira/gate-sweep.sh
 SPIRA_GATE_TARGET_MAX_AGE_MIN testenv/src/target_reap.rs

@@ -6,6 +6,11 @@ id = "UC-test-infrastructure-01"
 tier = "T1"
 statement = "The header parser extracts `# covers:` (first line), `# requires:` (comma or space separated), `# exclusive:`, `# timeout:`, `# priority:` and `# selects-on:`, and returns empty with no declaration or a missing file."
 
+[use_case.uncovered]
+reason = "retired with the shell-suite selector: nothing selects suites from a diff"
+date = "2026-12-01"
+bead = "sp-syjznd"
+
 [[use_case]]
 id = "UC-test-infrastructure-02"
 tier = "T0"
@@ -21,25 +26,50 @@ id = "UC-test-infrastructure-03"
 tier = "T1"
 statement = "Selection over a changed-file set works as follows. A covered file selects its covering suites plus the always-run suites. An unmapped file selects all suites (`mode=all`) unless `--no-all-fallback` is set. An empty diff selects only the always-run suites. Inert files select nothing. `selects-on: added,mode` fires only on A or mode changes. `--files` and `--base/--head` give identical output."
 
+[use_case.uncovered]
+reason = "retired with the shell-suite selector: nothing selects suites from a diff"
+date = "2026-12-01"
+bead = "sp-syjznd"
+
 [[use_case]]
 id = "UC-test-infrastructure-04"
 tier = "T2"
 statement = "`file#func` covers narrow selection to hunks inside that function. A global hunk selects all of the file's suites. `--files` mode is conservative."
+
+[use_case.uncovered]
+reason = "retired with the shell-suite selector: nothing selects suites from a diff"
+date = "2026-12-01"
+bead = "sp-syjznd"
 
 [[use_case]]
 id = "UC-test-infrastructure-05"
 tier = "T1"
 statement = "A changed file matching `SPIRA_SELECT_SOURCE` that no suite claims makes selection fail, naming the file. `--report-file` lists unclaimed and unplaced files."
 
+[use_case.uncovered]
+reason = "retired with the shell-suite selector: nothing selects suites from a diff"
+date = "2026-12-01"
+bead = "sp-syjznd"
+
 [[use_case]]
 id = "UC-test-infrastructure-06"
 tier = "T2"
 statement = "A queue-branch diff selects the union of its members' suites and falls back to all if any member is unmapped."
 
+[use_case.uncovered]
+reason = "retired with the shell-suite selector: nothing selects suites from a diff"
+date = "2026-12-01"
+bead = "sp-syjznd"
+
 [[use_case]]
 id = "UC-test-infrastructure-07"
 tier = "T0"
 statement = "The `testenv`, `batcher-cut` and `gate` crates select no suites from a diff."
+
+[use_case.uncovered]
+reason = "retired with the shell-suite selector: nothing selects suites from a diff"
+date = "2026-12-01"
+bead = "sp-syjznd"
 
 [[use_case]]
 id = "UC-test-infrastructure-08"
