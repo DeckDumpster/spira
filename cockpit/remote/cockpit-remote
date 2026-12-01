@@ -24,7 +24,7 @@
 #
 #   The view follower flips ON TRANSITIONS ONLY (idle<->active), never continuously, so
 #   peeking at brain mid-review is not yanked back until the review genuinely starts or ends.
-#   It is the `view` handler of spira-runtime; nothing here launches a follower.
+#   It is the `view` handler of spira-runtime; nothing here follows or launches a follower.
 #
 # Subcommands:
 #   attach   (default) build the cockpit, sync its view to current state, then attach.
@@ -33,8 +33,6 @@
 #   done     dismiss live hunk session(s) and flip to brain; hunk stays running.
 #   finish   dismiss live hunk session(s), flip to brain and close them; for an approved review.
 #   keys     (re)install the tmux key binding for `done`.
-#   watch    the transition-driven poll loop, kept as the oracle the view handler is tested
-#            against; nothing starts it.
 #   status   print what cockpit sees: review state and cockpit windows.
 set -u
 
@@ -48,28 +46,19 @@ unset TMUX
 HUNK="${HUNK:-$HOME/.local/bin/hunk}"          # absolute: ssh sessions lack the login PATH
 BRAIN_DIR="${COCKPIT_BRAIN_DIR:-$HOME}"
 COCKPIT="${COCKPIT_SESSION:-cockpit}"
-POLL="${COCKPIT_POLL:-3}"                       # seconds between review-state polls
 SELF="${COCKPIT_SELF:-$HOME/.local/bin/cockpit-remote}"
-LOCK="${TMPDIR:-/tmp}/cockpit-watch.lock"
 STATE_DIR="${COCKPIT_STATE:-$HOME/.local/state/cockpit}"
 ABSENT="$STATE_DIR/dismissed.absent"
 FORGET_SECS="${COCKPIT_FORGET_SECS:-86400}"
 DISMISS="$STATE_DIR/dismissed"                  # hunk session-ids dismissed from the view
 DONE_KEY="${COCKPIT_DONE_KEY:-E}"               # <prefix> KEY signals "review phase ended"
-DETACH_MAX="${COCKPIT_DETACH_SECS:-1800}"       # unmanaged watcher exits after this long with no client
 
 # ---- ~/.local/bin on PATH ---------------------------------------------------
 # `hunk` is a `#!/usr/bin/env node` script, and `node` is only on PATH via the LOGIN
-# shell (it lives in ~/.local/bin here). The watcher runs detached in a NON-login shell,
+# shell (it lives in ~/.local/bin here). A caller may run this in a NON-login shell,
 # so without this every `hunk session list` dies with "node: not found" and the review
 # probe silently reports idle forever — the exact bug where the view never flipped.
 # Resolve the login shell's node once and prepend its dir. Cheap: only when node is absent.
-#
-# `gt` and `bd` live in that same ~/.local/bin and hit the identical trap one layer down:
-# the watcher now starts the cockpit's collector, and a collector that cannot find `gt`
-# renders every Gas Town probe as `?`. Measured — the watcher's inherited PATH is
-# /usr/local/sbin:...:/snap/bin, with no node, no gt and no bd. So put the DIRECTORY on
-# PATH, not just the one binary that prompted the fix.
 prepend_path() {
   [ -d "$1" ] || return 0
   case ":$PATH:" in *":$1:"*) return 0 ;; esac
@@ -209,50 +198,6 @@ select_want() {  # optional explicit target overrides state
   [ -n "$idx" ] && tmux select-window -t "=$COCKPIT:$idx"
 }
 
-# ---- watcher ----------------------------------------------------------------
-_client_attached() { [ -n "$(tmux list-clients -t "=$COCKPIT" 2>/dev/null)" ]; }
-
-# A systemd-managed process has its lifetime governed by the unit; any other watcher lives
-# only as long as someone is attached to the cockpit.
-_unit_managed() { [ -n "${INVOCATION_ID:-}" ]; }
-_pid_unit_managed() { tr '\0' '\n' <"/proc/$1/environ" 2>/dev/null | grep -q '^INVOCATION_ID='; }
-
-watch_loop() {
-  local last="" cur idle_since=""
-  while has "$COCKPIT"; do
-    if _unit_managed || _client_attached; then idle_since=""
-    else
-      [ -n "$idle_since" ] || idle_since=$SECONDS
-      if [ $(( SECONDS - idle_since )) -ge "$DETACH_MAX" ]; then
-        echo "cockpit watcher: no client attached for ${DETACH_MAX}s; exiting" >&2; return 0
-      fi
-    fi
-    cur=$(want_session)
-    if [ "$cur" = keep ]; then :
-    elif [ "$cur" != "$last" ]; then
-      # First pass only seeds `last` (attach already synced the view); flip on real
-      # transitions thereafter.
-      [ -n "$last" ] && { echo "cockpit watcher: flip $last -> $cur; live sessions: $(live_ids | tr '\n' ' ')" >&2; select_want "$cur"; }
-      last="$cur"
-    fi
-    sleep "$POLL"
-  done
-}
-
-# _watch_holder — pid of a live `cockpit-remote watch` process that has $LOCK open. Scans /proc
-# fds, not /proc/locks, whose pids are wrong across pid namespaces.
-_watch_holder() {
-    local fd pid
-    while IFS= read -r fd; do
-        pid="${fd#/proc/}"; pid="${pid%%/*}"
-        [ "$pid" != "$$" ] && [ "$pid" != "$BASHPID" ] || continue
-        case "$(cat "/proc/$pid/cmdline" 2>/dev/null | tr '\0' ' ')" in
-            *"cockpit-remote watch"*) printf '%s' "$pid"; return 0 ;;
-        esac
-    done < <(find /proc -maxdepth 3 -path '/proc/[0-9]*/fd/*' -lname "$LOCK" 2>/dev/null)
-    return 1
-}
-
 # ---- dismiss / keybinding ---------------------------------------------------
 # Signal "review phase ended": dismiss every live hunk session and flip to brain, WITHOUT
 # quitting hunk — the agent keeps its live session to apply queued edits and reply.
@@ -332,27 +277,6 @@ case "${1:-attach}" in
   done)   cmd_done ;;
   finish) cmd_finish ;;
   keys)   set_keybindings ;;
-  watch)
-    exec 9>"$LOCK"
-    # Losing the lock to an unidentified holder is a failure to start (75), never a clean
-    # finish; only a live `cockpit-remote watch` holder counts as the watcher being satisfied.
-    if ! flock -n 9; then
-        holder="$(_watch_holder)" || holder=""
-        if [ -n "$holder" ] && { _pid_unit_managed "$holder" || _client_attached; }; then
-            echo "cockpit watcher already running (pid $holder holds $LOCK); satisfied elsewhere" >&2
-            exit 0
-        fi
-        if [ -n "$holder" ]; then
-            echo "cockpit watcher: pid $holder holds $LOCK with no session; taking over" >&2
-            kill "$holder" 2>/dev/null
-            for _ in 1 2 3 4 5 6 7 8 9 10; do flock -n 9 && break; sleep 0.3; done
-            flock -n 9 || { echo "cockpit watcher already running (pid $holder would not release $LOCK)" >&2; exit 75; }
-        else
-            echo "cockpit watcher already running" >&2; exit 75
-        fi
-    fi
-    watch_loop
-    ;;
   status) cmd_status ;;
-  *) echo "usage: cockpit-remote {attach [brain|hunk]|build|sync|done|finish|keys|watch|status}" >&2; exit 2 ;;
+  *) echo "usage: cockpit-remote {attach [brain|hunk]|build|sync|done|finish|keys|status}" >&2; exit 2 ;;
 esac

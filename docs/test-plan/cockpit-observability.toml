@@ -324,7 +324,7 @@ bead = "sp-ugnv1x"
 [[use_case]]
 id = "UC-cockpit-observability-48"
 tier = "T2"
-statement = "`cockpit-remote`: the dialer refuses an empty `COCKPIT_HOST`; a watcher that loses the lock exits non-zero promptly naming the holder; `start` delegates to systemd when the unit is enabled and forks with setsid otherwise; the orphan-lock probe names the holder's pid and path"
+statement = "`cockpit-remote`: the dialer refuses an empty `COCKPIT_HOST`; `start` delegates to systemd when the unit is enabled and forks with setsid otherwise; the orphan-lock probe names the holder's pid and path"
 
 [use_case.uncovered]
 reason = "its shell suite pinned calls or wording and was deleted; the Rust test that restores it is the named refactor bead"

@@ -17,7 +17,7 @@ Six programs are built from one library (`cockpit_ops`).
 |---|---|---|
 | `layout` | `up [--window <target>]`, `down`, `status`, `ensure` | Creates, removes, reports or heals the dashboard panes of a window |
 | `rebuild` | (none), `probe`, `--force`, `-h` | Builds the whole cockpit from an empty or dead tmux server |
-| `lc-view` | `tui [secs]`, `once`, `fit`, `loop [secs]` | The ops pane: draws the scheduler's lifecycle document |
+| `lc-view` | `tui [secs]`, `once` | The ops pane: draws the scheduler's lifecycle document |
 | `reply` | `<bead-id> "<text>" [--default "<new default>"]` | Records an answer in a bead's comment thread and lifts its ask hold |
 | `resolve` | `<bead-id> "<reason>"` | Closes an ask bead with its evidence and withdraws the hold it placed |
 | `health` | `once [rows [cols]]`, `render-many <dir> [rows [cols]]`, `loop` | Renders `<run>/cockpit.env` as text. Nothing in the harness starts it |
@@ -34,8 +34,7 @@ one frame for a pane of `rows` by `cols`; 0 or an omitted value means the real s
 of standard output, input or error, then from `LINES` and `COLUMNS`, then 24 by 80. `render-many` prints one
 frame per `*.env` file in the directory, in file-name order, each under a line `=== <name> ===`.
 
-`lc-view` modes: `tui` is the interactive pane (default repaint every 15 seconds); `once` prints one frame;
-`fit` prints one frame cut to `LINES` by `COLUMNS`; `loop` clears and reprints every `secs` (default 10).
+`lc-view` modes: `tui` is the interactive pane (default repaint every 15 seconds); `once` prints one frame.
 
 Keys in `lc-view tui`:
 
@@ -265,7 +264,7 @@ Messages are quoted from the code; `<...>` marks a value filled in at run time.
 | `rebuild`: a session could not be created | `rebuild: could not create session '<session>'` | 1 | tmux accepting `new-session` |
 | `rebuild`: the `layout up` child failed | `rebuild: layout up failed` | 1 | Whatever `layout up` printed above it |
 | `rebuild`: a verify check failed | The `FAIL` lines, then `rebuild: <n> check(s) failed — the cockpit is NOT fully rebuilt` | 1 | Each `FAIL` line names the property to restore |
-| `lc-view`: unknown mode | `usage: lc-view tui [secs] \| once \| fit \| loop [secs] (unknown: <mode>)` | 2 | A listed mode |
+| `lc-view`: unknown mode | `usage: lc-view tui [secs] \| once (unknown: <mode>)` | 2 | A listed mode |
 | `lc-view`: `XDG_RUNTIME_DIR` unset or empty | `lc-view: XDG_RUNTIME_DIR is unset — there is no runtime directory to read the document from` | 1 | The variable set; `layout` puts it in the pane command |
 | `lc-view`: the document is missing or does not parse | The frame is the one line `lc-view: cannot read <path>: <error> — is the scheduler running?` (or `lc-view: <path>: <parse error> — …`) | stays up in `tui` | The scheduler writing the document; the pane repaints when the file changes |
 | `lc-view`: a source failed inside the scheduler's read | The frame carries `showing the last good read from <age> ago` | stays up | The source answering on a later pass |
