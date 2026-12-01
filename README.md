@@ -1,203 +1,160 @@
 # Spira
 
-Spira is an agent harness for software work. You file work items (**beads**); Spira calls AI
-agent sessions (**dwarves**) to do them, each in its own git worktree and branch; and it lands
-the results onto a repository's landing ref through gated **rounds** that run the full test
-corpus before anything merges. Every step between "filed" and "released" is a task of one
-scheduler process, reading and writing explicit state machines in one control store, so the
-loop keeps going with nobody watching. Humans decide only escalations: the few questions the
-loop cannot answer for itself (permissions, policy, destructive actions, design) are routed to
-the operator, and everything else is retried, reworked, held or dropped by rule.
+Spira is a harness that turns written work items into landed, released commits, using agent sessions as the
+workers. It runs on one Linux machine, for one operator, against one or more registered git repositories,
+and it watches and repairs its own loop: detectors apply bounded remedies, file work items for faults that
+need thought, and reach a person only when nothing else is left. It is for an engineer who wants agents to
+carry changes from a written request to the main line without supervising each one, and who wants every
+change judged before it lands.
 
-It is a Cargo workspace of single-purpose Rust crates plus a thin shell layer in `spira/`. On
-one Linux box it runs as two long-lived processes and a handful of supporting units:
+## What it does
 
-| Process | What it is |
+The walk below follows one work item. Each term links to its entry in the [glossary](docs/glossary.md);
+[concepts](docs/concepts.md) introduces the same terms in reading order.
+
+1. **A work item is filed.** A work item is a [bead](docs/glossary.md): a title, a body that says what to
+   build and how to accept it, labels, a priority and dependencies. A person files it, or the harness does,
+   from a forge issue or from one of its own detectors.
+2. **A worker claims it.** A [rune](docs/glossary.md) is a persona declared in files; a
+   [dwarf](docs/glossary.md) is one worker session started from a rune. The dwarf
+   [claims](docs/glossary.md) the bead under a [lease](docs/glossary.md), so a session that dies cannot
+   keep it.
+3. **The dwarf works.** It runs an agent in a private git worktree on a branch of its own, runs the
+   repository's checks, and submits the branch at a named commit.
+4. **The branch is judged alone.** A [gate](docs/glossary.md) merges the branch onto the repository's
+   [landing ref](docs/glossary.md), runs static checks, builds, runs the tests the change needs, and prints
+   one verdict. A check that could not run is reported as "could not tell", never as a pass.
+5. **Branches are judged together.** Where the repository's [land mode](docs/glossary.md) asks for it,
+   branches that passed alone are merged into one tree and tested as a [round](docs/glossary.md). A red
+   round is not sent back whole: the member that owns each failure is ejected and returned to a dwarf with
+   the evidence, and the rest are judged again.
+6. **The tree lands.** Landing requires a [certificate](docs/glossary.md) for exactly the tree that is about
+   to become the landing ref. Depending on the land mode the harness pushes, opens a pull request, or
+   records the branch as held for a person.
+7. **A release is activated.** When the repository is the harness itself, the binaries the round tested are
+   built into a [release](docs/glossary.md), an immutable directory of one commit's programs, and
+   [activation](docs/glossary.md) makes it the running one. A failed activation restores the previous
+   release.
+
+Along the way a question only the operator can answer becomes an [ask](docs/glossary.md): it is mailed
+with a stated default and pauses the bead it concerns until it is answered. Standing rules the operator
+has stated are kept as [statutes](docs/glossary.md) and shown to every session when they apply.
+
+## What it is made of
+
+- **The scheduler**, `spira-runtime serve`: one long-running process that hosts every periodic and
+  event-driven job of the loop and starts the heavy work (dwarves, gates, round passes) as transient units.
+- **The store server**, `spira-lc serve`: the only writer of work state. It applies fixed state machines to
+  the [control store](docs/glossary.md), a revisioned key-value store in one SQLite file.
+- **The [planning store](docs/glossary.md)**: a Dolt SQL server that holds bead content, reached only
+  through the store server.
+- **The message broker**: `mosquitto` on a local socket, carrying [topics](docs/glossary.md) that tell
+  sessions a fact when it becomes true; one subscriber process, `spira-sub`, per subscribing session.
+- **The operator's surfaces**: the [cockpit](docs/glossary.md) (a terminal layout), the
+  [Concierge](docs/glossary.md) (the operator's own long-lived agent session), maildir mailboxes, and
+  `loom`, a read-only web view.
+- **The watchdog**: a small program on a timer, outside the loop, that restarts the scheduler when it is
+  absent or wedged. A metrics and log stack runs beside all of this.
+
+[Architecture](docs/architecture.md) describes each process, the two stores and what survives a restart.
+
+## What it needs
+
+- Linux with a systemd user manager for the account that owns the installation. The harness is a set of
+  user-level units; nothing is installed into system directories.
+- `nix`. `flake.nix` defines one package, `spira-env`, pinned to a single nixpkgs revision, which carries
+  the third-party programs the harness runs: `dolt`, `duckdb`, `mosquitto`, `gh`, `jq`, `zstd`, `sccache`,
+  `cargo-nextest`, the mail client `aerc`, the linker and others. The installer builds it and every unit
+  puts it on `PATH`.
+- The programs `spira/deps.toml` lists in its `runtime` tier, without which the loop cannot run: `git`,
+  `dolt`, `duckdb`, `mosquitto`, `flock`, `tar`, `gunzip` and `python3`.
+- Optionally, programs of the `optional` tier, each of which a feature degrades without: among them `gh`,
+  `tmux`, `jq`, `openssl`, `shellcheck` and `claude`, the agent client that dwarves and the Concierge run.
+- To build releases on the machine itself: the Rust toolchain that `rust-toolchain.toml` pins, and the
+  `dev` tier (`rustup`, `clang`, `podman`, `bwrap`).
+
+`spira-config deps list [tier]` prints the whole list, and `doctor` checks that all of it is in order.
+
+## Getting started
+
+The tree ships no prebuilt programs and nothing that downloads them. A first install starts from a checkout
+with the Rust toolchain, or from a release tarball built from one. `make dist` compiles the workspace and
+packages it as `./spira-<UTC timestamp>.tar.gz`; the `release` program it has just built is
+`target/release/release`. With `<releases>` the directory that will hold releases:
+
+```
+make dist
+target/release/release install-tarball spira-<timestamp>.tar.gz --answers <answers file>
+export SPIRA_TOML=<the path that command printed>
+export SPIRA_RELEASE=<releases>/current
+<releases>/current/bin/spira-install --dry-run   # prints what it would do
+<releases>/current/bin/spira-install
+ready.sh                                         # every row should pass
+```
+
+`install-tarball` needs neither an installed harness nor a configuration: it reads the key registry out of
+the tarball, writes `spira.toml` from the answers file (the installation's name, the bead id prefix, the
+home repository and four directories) and makes the unpacked release `current`. On a machine with no
+checkout the same program is inside the tarball, at `spira-<timestamp>/bin/release`; unpack a copy into
+scratch space and run it from there.
+
+A machine that keeps building its own releases from a checkout uses the commit-named path afterwards:
+`release build <commit>`, `release verify <sha>`, `release activate <sha>`. Once a release is installed,
+`release` and `spira-config` are in `<releases>/current/bin`. Before one exists they are
+`target/release/release` and `target/release/spira-config` from `make build`, run with `SPIRA_HOME` set to
+the checkout's `spira` directory so that they find the key registry.
+
+After that, register a repository (`spira-config repo add`), open the cockpit (`cockpit.sh`) and file a
+first bead (`bead.sh file "<title>" --for builder --repo <name>`). The [install guide](docs/install.md)
+covers each step, its flags, its refusals and upgrades; [operating](docs/operating.md) covers the days
+after.
+
+## Documentation
+
+[docs/README.md](docs/README.md) is the index, with a reading order for each kind of reader.
+
+| Document | Read it when |
 |---|---|
-| `spira-runtime serve` | **The scheduler.** One process runs every periodic and event-driven task of the loop. |
-| `spira-lc serve` | **The store server.** The only process that opens the control store; everything else asks it over a Unix socket. |
-| dwarf units | One transient unit per agent session, started by the scheduler and gone when the session ends. |
-| supporting units | The bead content database, metrics and logs, the web view (`loom`), the off-box backup, the operator's cockpit. |
-
-## Why it is shaped this way
-
-- **State machines, not scripts.** A bead, a round, an ask, a mend and a release each have an
-  explicit lifecycle. A task moves one step and returns, so a crash costs one step, not the
-  loop.
-- **One scheduler.** There are no per-job timers, watchers or forked loops to keep in step.
-  A task is a handler with a cadence or a triggering event; the scheduler owns when it runs.
-- **One writer of state.** Every state change is a compare-and-swap sent to the store server,
-  which applies it or refuses it and records both. Nothing else touches the file.
-- **Nothing lands unproven.** Work reaches the landing ref only through a round that has run
-  the repository's tests in a clean environment against the exact tree it merges.
-- **Humans decide only what the loop cannot.** Everything else is retried, reworked, held or
-  dropped by rule, and what is held says who lifts it.
-- **Mechanism, not inventory.** The repository ships rules and guards; names, hosts and data
-  belong to whoever runs it.
-
-## The scheduler
-
-`spira-runtime serve` is the loop. It reads its configuration once at start and pins it, then
-runs tasks: calling dwarves, screening submissions, gating branches, cutting and settling
-rounds, landing, cleaning up, watching for stuck work, and reconciling what the stores say
-against what is on disk.
-
-- **A task is a handler**, registered with a name (`sentinel-call`, `sift`, `gate.worker`,
-  `batcher.local`, `queue.step`, `landing`, `hel.sweep`, `watch.*`, `reconcile.*`,
-  `trigger.*`). Its cadence is a config key, `SPIRA_RUNTIME_<TASK>_SECS`.
-- **Tasks are woken by events as well as by time.** A dwarf's exit wakes the caller to refill
-  its slot. Nothing polls for what an event can tell it.
-- **Scheduler state is journaled in the control store**, so a restart resumes where it
-  stopped: what is due, what effects are open, each task's carried state.
-- **The same contract runs in simulation.** The `runtime` crate defines the event and handler
-  contract, the journal, the scheduler and a conformance suite every executor must pass. The
-  `sim` crate runs the scheduler on virtual time with a seeded source of every ordering and
-  duration decision, so a schedule that went wrong can be replayed.
-- **Stopping is one command.** `world stop|drain|resume|start` halts or releases the whole
-  loop; a drain lets running sessions finish and calls no new ones.
-
-The systemd units that remain are the two servers, the content database and its durability
-helpers, metrics, the off-box backup, and the operator's surfaces. The jobs that used to be
-timers are tasks.
-
-## The stores
-
-Spira keeps state and content apart.
-
-| Store | Holds | Reached through |
-|---|---|---|
-| **Control store** | Every lifecycle record (bead, delivery, round, ask, mending), readiness and claims, holds, the audit log of every applied and refused event, locks, and the scheduler's journal | `spira-lc`, and only `spira-lc` |
-| **Content database** | A bead's words: title, body, labels, priority, dependency edges, notes; statutes and runbooks | `bead` / `work` (which go through `spira-lc`) |
-| **Run directory** | Tree certificates, round working files, gate queue, time series, log records, watcher logs | the program that owns each file |
-| **Git repositories** | Branches `spira/<id>`, round branches, the landing ref, archived rounds | dwarves (their own branch), the queue (rounds and landing) |
-| **Releases** | Immutable release directories and the `current` link | `release` |
-
-The control store is the part most worth understanding:
-
-- **It is one SQLite file** (`SPIRA_LC_STORE_PATH`), opened exclusively by `spira-lc serve`.
-  A second opener is refused, and a verb run without the server answers "cannot tell" rather
-  than fall back to anything else.
-- **It is a key-value contract, not a schema of tables.** The `state-store` crate defines the
-  semantics: revisions, transactions with preconditions, history, watch, locks with fencing
-  tokens, key lifetimes, request ids that make a retried write happen once. `state-store-sqlite`
-  is the backend, and any backend that passes the contract's conformance suite gets all of it.
-- **Reads are ranges over indexes.** Each key's live row is the only copy on disk; a read at
-  the head is a key-ordered range, and a state-filtered list is a range over a state index.
-  Recent history is a bounded ring in memory, which is also the watch log.
-- **Every request has a deadline** (3 seconds). A request that cannot finish answers "cannot
-  tell", which is safe to retry; work begun past the deadline is refused unstarted, and
-  follow-on writes a request still owes are written by a settler under a deadline of their own.
-- **Answers are four exit codes:** 0 applied, 1 no such row, 2 cannot tell (retry), 3 refused
-  (do not retry). A refusal is a normal answer and is recorded.
-- **Hot reads do not ask the store at all.** A long-lived process keeps the rounds, open
-  batches and ready counts in memory (`store-view`), kept current by the store's watch from the
-  last revision it saw, and refuses to answer once that picture is older than its configured
-  staleness.
-- **It is backed up off the box.** Every commit appends to an outbox the shipper reads;
-  `lc-backup` ships it hourly and a daily drill restores it and reports a verdict.
-
-A bead's *state* therefore never comes from its text, and no program but `spira-lc` decides
-it. Static analysis (`lifecycle-guard`) refuses code that reaches for state any other way.
-
-## How work flows
-
-```
- bead ──► dwarf ──► screen ──► gate ──► round ──► landing ──► release
- filed    claims    conflicts   certifies  merges    fast-forwards   builds, verifies,
- READY    one bead  and policy  the tip    a set of  the landing ref  activates the landed
-          in its    before a    (tests in  certified                  commit
-          worktree  round       a clean    tips
-                                box)
-```
-
-1. **File.** A bead is filed by a person, a session, a GitHub issue or a trigger task. Its
-   content goes to the content database and its lifecycle record starts in `READY`.
-2. **Call and claim.** The scheduler counts claimable beads per persona and calls dwarves up
-   to the configured pool. Each dwarf claims exactly one bead (a compare-and-swap, so two
-   cannot win it) and works it on `spira/<id>` under a lease it renews while it makes
-   progress.
-3. **Submit.** The dwarf commits to its branch and submits; the store reads the tip from the
-   branch itself and refuses a tip a round already found red.
-4. **Screen and certify.** A screen sends back what conflicts, duplicates or breaks policy
-   before it costs a round. The gate certifies the exact commit in a clean container.
-5. **Round and land.** Certified tips are merged together in a round and proven again as a
-   set against the full corpus. A red is attributed to the member at fault, which is ejected
-   with the evidence while the rest re-run. A green round fast-forwards the landing ref.
-   Changes that are only text land on their lint, without a round.
-6. **Release.** A release is built from the landed commit, verified, and activated by an
-   atomic link swap; merging never deploys by itself.
-7. **Clean up.** Branches and worktrees of landed work are removed; a dead session's lease
-   lapses and its bead becomes claimable again with the work preserved.
-
-The full walk-through, with the crate and task behind each step, is
-[docs/architecture.md](docs/architecture.md).
+| [Concepts](docs/concepts.md) | You are new and want the ideas (bead, dwarf, gate, round, release) in the order they build on each other. |
+| [Architecture](docs/architecture.md) | You want to know which processes run, where state is kept, the path of one bead and what a failure does. |
+| [Install](docs/install.md) | You are setting up a machine, registering a repository or upgrading. |
+| [Operating](docs/operating.md) | You run an installed harness: seeing state, filing work, answering asks, stopping, rounds, alarms, backups. |
+| [Development](docs/development.md) | You are changing the harness: building, tests, static fences, and recipes for common additions. |
+| [Glossary](docs/glossary.md) | You met a term you do not know. |
+| [Components](docs/README.md) | You need the mechanism of one area. Fifteen group documents under `docs/components/`, each linking to a `README.md` in every crate it covers. |
 
 ## Repository layout
 
-| Path | What is there |
+The repository is one cargo workspace. Each top-level directory below is a crate unless noted, and each
+holds its own `README.md`. The grouping is that of the group documents.
+
+| Group | Directories |
 |---|---|
-| `spira-runtime/`, `runtime/`, `sim/` | the scheduler, its contract and journal, and virtual-time simulation |
-| `spira-lc/`, `state-store/`, `state-store-sqlite/`, `store-view/`, `lifecycle/` | the store server, the control-store contract and backend, in-memory hot reads, the lifecycle machines |
-| `bead/`, `work/`, `spira-claim/`, `gh-intake/` | filing, the dwarf's client, claiming, GitHub intake |
-| `dwarf/`, `sentinel/`, `rule/`, `habits/` | the session runner, the caller, statutes, session habits |
-| `sift/`, `gate*/`, `batcher*/`, `queue/`, `landing-pass/`, `round-vm/`, `testenv/` | screening, gating, rounds, landing, the test environment |
-| `release/`, `install/`, `skew/`, `doctor/` | building, installing and checking a release |
-| `reconciler*/`, `watchd/`, `watchtower/`, `strand/`, `hel/`, `census/` | reconciling, watching, finding stuck work, cleanup, failure census |
-| `cockpit*/`, `loom/`, `mail/` | the operator's panes, the web view, and mail to and from the operator |
-| `spira/` | the shell layer and `conf.d/`, one file per configuration key |
-| `systemd/` | the units an installation gets |
-| `docs/` | concepts, architecture, components, install, operating, development |
+| [Foundations](docs/components/foundations.md) | `ports`, `system-paths`, `testkit`, `spira-test-id`, `spira-otel`, `tsd`, `tsd-lifecycle-export`, `unit-run`, `proc-starts`, `supervise` |
+| [Configuration and releases](docs/components/configuration-and-releases.md) | `spira-config`, `install`, `release`, `skew`, `doctor`, `repo-contract` |
+| [Stores](docs/components/stores.md) | `state-store`, `state-store-sqlite`, `spira-store`, `store-view`, `store-persist`, `loom` |
+| [Lifecycle](docs/components/lifecycle.md) | `lifecycle`, `spira-lc`, `lifecycle-guard` |
+| [Runtime](docs/components/runtime.md) | `runtime`, `spira-runtime`, `watchdog`, `spira-ctrl`, `spira-world` |
+| [Runtime tasks](docs/components/runtime-tasks.md) | No directory of its own: the catalogue of the tasks `spira-runtime` hosts |
+| [Dwarves and work](docs/components/dwarves-and-work.md) | `dwarf`, `work`, `spira-claim`, `sentinel`, `bead`, `habits`, `groomer`, `mender`, `archivist`, `pilgrimage`, `pilgrim-login` |
+| [Gates and tests](docs/components/gates-and-tests.md) | `gate`, `gate-run`, `gate-worker`, `gate-diag`, `gate-check`, `testenv`, `suite-select`, `test-registry`, `test-plan`, `spira-lint` |
+| [Rounds and landing](docs/components/rounds-and-landing.md) | `queue`, `batcher`, `batcher-cut`, `landing-pass`, `sift`, `rebase-stale`, `round-vm`, `sccache-dav`, `hel`, `forge`, `broker` |
+| [Detection and repair](docs/components/detection-and-repair.md) | `reconciler-engine`, `reconciler`, `reconciler-flow`, `reconciler-alert`, `desired-state`, `heimdall`, `czar-pass`, `strand`, `watchtower`, `perf-watch`, `refusal-watch`, `watchd`, `incident`, `census`, `mimir-trigger`, `reclaim` |
+| [Messaging and law](docs/components/messaging-and-law.md) | `spira-pub`, `spira-sub`, `mail`, `spira-submission`, `rule`, `statute-check`, `sop` |
+| [Cockpit](docs/components/cockpit.md) | `cockpit` (crates `cockpit/ops` and `cockpit/panel`, plus scripts), `cockpit-collect`, `ctx-meter`, `cr`, `margin-client`, `design-review`, `aerc` (example mail client configuration, not a crate) |
+| [Intake](docs/components/intake.md) | `gh-intake`, `kit-bump`, `filings-collect`, `runtime-watch` |
+| [Simulator](docs/components/simulator.md) | `sim`, and the crate at `spira/sim` |
+| [Scripts, units and workflows](docs/components/scripts-units-and-workflows.md) | Not crates: `spira` (shell scripts, hooks, the configuration key registry, data files), `systemd` (unit templates), `.github/workflows` (CI), `tools` (the test sandbox and recorded fixtures), `.spira` and `.config` |
 
-## Quick start
+At the root, `Cargo.toml` defines the workspace, `flake.nix` pins the external tools, `rust-toolchain.toml`
+pins the compiler, `gate.steps` defines this repository's gate, `Makefile` holds the `build`, `test` and
+`dist` targets, `spira.toml.example` shows the configuration document, and `cockpit.sh`, `concierge.sh` and
+`rule.sh` are the three launchers. `docs` holds the documentation.
 
-Spira runs as systemd **user units** on Linux. Prerequisites and the full procedure are in
-[docs/install.md](docs/install.md); in short:
+## Changing the harness
 
-```sh
-make dist      # build the workspace and package ./spira-<UTC timestamp>.tar.gz
-target/release/release install-tarball spira-<ts>.tar.gz --answers answers.txt
-export SPIRA_TOML=<path the command printed>
-export SPIRA_RELEASE=<releases>/current          # the release install runs from; no default
-<releases>/current/bin/spira-install --dry-run   # what it would do
-<releases>/current/bin/spira-install             # then for real
-```
-
-The answers file names the instance, the bead id prefix, the home repository and the data
-directories; [docs/install.md](docs/install.md) lists every key.
-
-Check it is healthy:
-
-```sh
-doctor          # read-only; exits 1 on any FAIL
-ready.sh        # "can this installation receive work right now?"
-world status    # halted / draining / running
-```
-
-File your first bead with `bead.sh file "<title>" --for builder --repo <name>`; see
-[docs/operating.md](docs/operating.md).
-
-## Where to go next
-
-| Read | For |
-|---|---|
-| [docs/concepts.md](docs/concepts.md) | the vocabulary: bead, dwarf, persona, lane, round, gate, release, statute |
-| [docs/architecture.md](docs/architecture.md) | components and stores, and a bead from filing to released |
-| `state-store/src/lib.rs`, `runtime/src/lib.rs` | the control-store contract and the scheduler contract, in their crates' own module docs |
-| [docs/components/](docs/components/README.md) | one page per group of binaries and units |
-| [docs/install.md](docs/install.md) | prerequisites, building, configuration, starting and stopping, health |
-| [docs/operating.md](docs/operating.md) | filing work, queue modes, rounds, releases, when something is stuck |
-| [docs/development.md](docs/development.md) | repository layout, building, tests, how a change lands, conventions |
-| [docs/glossary.md](docs/glossary.md) | every term, one line each |
-| [docs/README.md](docs/README.md) | the whole corpus, including designs, runbooks, spikes and the test plan |
-
-## Contributing
-
-A change to Spira is work like any other: file a bead against this repository and let a
-builder dwarf take it, or work by hand on a branch. Either way, read
-[docs/development.md](docs/development.md) first, and `CLAUDE.md` before editing: this
-repository is cloned by people whose infrastructure is not yours, so it ships mechanism (rules,
-guards, the reason a check fails closed) and never inventory (repository names, hosts, people,
-paths, bead ids).
-
-Run the suites that cover what you changed with the project's test runner, in a container,
-never directly on the host. Details are under *Tests* in the development guide.
+A change to the harness is work like any other: file a bead against this repository and let a builder
+dwarf take it, or work by hand on a branch. The repository carries mechanism (rules, guards, the reason a
+check refuses) and no inventory: no repository name, host, person or path of the installation that runs it,
+which the `inventory` lint rule enforces. Tests run inside the test sandbox or a container, never directly
+against the host's installation. [Development](docs/development.md) has the rules and the recipes.

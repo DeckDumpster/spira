@@ -1,191 +1,367 @@
-# Installation and first run on a fresh box
+# Installing and upgrading
 
-## Prerequisites
+This guide takes a machine from nothing to a running harness, and then through an upgrade. It assumes you
+have read [concepts](concepts.md). Each step names the program that does the work; the module documents
+linked along the way describe every flag and refusal.
 
-Spira runs as systemd **user units** on Linux, so you need a systemd user manager (the
-installer enables lingering for the installing user) and a login user. The authoritative tool
-list is `spira/deps.toml`, which `doctor` reads:
+Three placeholders are used throughout. `<releases>` is the directory that holds releases (the key
+`spira.releases`), `<release>` is one release inside it, and `<run>` is the run directory (`spira.run`),
+where the harness keeps its logs, stamps and scratch state.
 
-| Tier | Tools | Notes |
+## What the machine needs
+
+The harness is a set of user-level systemd units, so the machine needs Linux with a systemd user manager
+for the account that will own the installation. Everything else falls into three groups.
+
+**The harness's own programs.** These come with a release: `<release>/bin` holds the compiled programs and
+`<release>/spira` the scripts. Nothing is installed into system directories.
+
+**Pinned external programs.** `flake.nix` at the root of the tree defines one package, `spira-env`, pinned
+to a single nixpkgs revision. It carries the SQL server (`dolt`), the query engine (`duckdb`), the message
+broker (`mosquitto`), `gh`, `jq`, `zstd`, `sccache`, `cargo-nextest`, the mail client, the linker and the
+other third-party tools the harness runs. The installer builds this environment with `nix` and every unit
+puts it on `PATH`, so `nix` must be installed first. `doctor` warns when a program the environment
+provides resolves from anywhere else.
+
+**Programs the host supplies.** `spira/deps.toml` lists every external program the harness invokes, each
+with a tier, a purpose and a version probe.
+
+| Tier | Meaning | Examples |
 |---|---|---|
-| runtime (the loop cannot run) | `dolt`, `git`, `python3`, `flock`, `tar`, `gunzip`, `duckdb` | `dolt`, `duckdb`, `gh`, `jq`, `zstd`, `sccache`, `awscli2`, `inotify-tools`, `aerc`, `go`, `nodejs`, `openssl`, `terraform` and `tailscale` are pinned in `flake.nix` as the `spira-env` package; the installer builds it with `nix build` when `nix` is present. |
-| optional (one feature off) | `claude` (the agent CLI; `SPIRA_AGENT` names the binary), `tmux` (cockpit), `gh` + `openssl` (`pr`-mode repositories), `jq`, `zstd`, `aws` (EC2 spill), `node`, `cargo` | With no `claude` the loop is armed and calls nothing; `ready.sh` warns. |
-| operator | `sccache` (WebDAV backend), `inotifywait`, `aerc`, `hunk`, `go` | The installer fetches `duckdb`, `sccache`, `inotifywait` into `~/.local/bin` and copies a vendored `aerc` from the release when they are missing. |
-| development | `rustup` (toolchain pinned by `rust-toolchain.toml`), `nix`, `podman`, `bd`, `bd-embedded`, `terraform` | `podman` runs the test containers; `bd` serves test fixtures only (pinned in `flake.nix` as `spira-dev-env`; a running box needs none), and `bd-embedded` is its embedded-Dolt build. |
+| `runtime` | The loop cannot run without it. `release verify` refuses a release when one does not resolve. | `git`, `dolt`, `duckdb`, `mosquitto`, `flock`, `tar`, `gunzip`, `python3` |
+| `optional` | A feature degrades without it. | `gh`, `tmux`, `jq`, `openssl`, `shellcheck`, `claude` (the agent client) |
+| `operator` | Needed by the person at the cockpit. | `aerc`, `hunk`, `inotifywait`, `sccache` |
+| `dev` | Needed to build and test the harness. | `rustc`, `rustup`, `nix`, `podman`, `bwrap`, `clang` |
+| `release` | The harness's own programs, expected in `<release>/bin`. | `spira-lc`, `queue`, `work` |
 
-## Build and install
+`spira-config deps list [tier]` prints the list, and `spira-config deps absent <bin>` says whether one
+program is missing. To build releases on the machine itself you also need the Rust toolchain that
+`rust-toolchain.toml` pins.
 
-A release is an immutable directory under `<releases>/` with a `current` symlink; units execute
-out of `current`, so a clone is never the running copy.
+`doctor` is the check that all of this is in order. It takes no arguments, prints one line per check tagged
+`ok`, `warn` or `FAIL`, and exits 0 when nothing is fatal, 1 on a fatal finding and 3 when it could not
+start. Besides programs it checks the configuration, the stores, the compilation cache, where heavy-write
+directories sit on disk, the installed units, the cockpit and the git hooks; the full list is in the
+[doctor document](../doctor/README.md). The installer runs it for you as its first phase.
 
-```sh
-make dist      # cargo build --release --workspace, then spira/build-tarball.sh build --workspace .
-               # -> ./spira-<UTC timestamp>.tar.gz
-```
+## Where the first programs come from
 
-Write an answers file (`key = value`, `#` comments). These are required; any other key
-registered under `[spira]` may also be given and is validated like the rest:
+Every later step runs a harness program (`release`, `spira-config`, `spira-install`), and an installed
+release supplies them from `<releases>/current/bin`. Before any release exists nothing supplies them: the
+tree holds no prebuilt programs and no script that downloads them. A first install therefore starts from
+one of two things.
 
-```
-instance  = prod                        # name of this installation
-id_prefix = sp                          # prefix of your bead ids, no hyphen
-home_repo = <repo>                      # the repository this harness works on
-db        = <home>/.local/share/spira/db
-run       = <home>/.local/run/spira
-releases  = <home>/.local/share/spira/releases
-dolt_data = <home>/.local/share/spira/dolt
-# optional: the home repository's registry row
-home_repo_path = <path to checkout>
-home_repo_land = push                   # push | pr | queue.local   (default push)
-home_repo_base = origin/main
-```
+**A checkout and the Rust toolchain.** The `Makefile` has three targets. `make build` runs
+`cargo build --release --workspace` and leaves every program under `target/release/`. `make dist` does the
+same and then runs `spira/build-tarball.sh build --workspace .`, which packages the committed tree, the
+built programs under `bin/` and a `MANIFEST` as `./spira-<UTC timestamp>.tar.gz`. The first command of an
+install is then `target/release/release install-tarball <tarball>` (below).
 
-```sh
-target/release/release install-tarball spira-<ts>.tar.gz --answers answers.txt
-export SPIRA_TOML=<path the command printed>   # required: install and doctor have no default path
-export SPIRA_RELEASE=<releases>/current        # required: the release install runs from
-<releases>/current/bin/spira-install --dry-run # what it would do
-<releases>/current/bin/spira-install           # then for real
-```
+**A release tarball built elsewhere.** The tarball unpacks to a directory `spira-<timestamp>/` whose `bin/`
+holds `release`. Unpack a copy into scratch space and run `spira-<timestamp>/bin/release install-tarball
+<tarball>`.
 
-`release install-tarball` unpacks beside existing releases, swaps `current` atomically and, if
-no `spira.toml` exists, writes one from the answers (every unanswered key gets its registered
-default; an existing file is validated and never overwritten). With no answers file and a
-terminal it prompts; with neither it refuses and names the missing inputs.
+Either way `release install-tarball` is built to run where nothing is set up. With neither `SPIRA_HOME` nor
+`SPIRA_RELEASE` in the environment it reads the key registry out of the tarball itself, and with no
+`spira.toml` it writes one from `--answers` or from a prompt. Programs run straight from `target/release/`
+for any other purpose (`spira-config init`, `release build`) need `SPIRA_HOME` set to the checkout's `spira`
+directory, because a program finds the registry only through `SPIRA_HOME` or `SPIRA_RELEASE` and refuses
+with `neither SPIRA_HOME nor SPIRA_RELEASE is set` otherwise.
 
-`spira-install [<instance>] [--dry-run] [--ephemeral] [--laptop] [--skip-build]
-[--no-session-hook] [--system-user] [--proc-starts] [--populate-lifecycle]` runs, in order: dependencies,
-`doctor` preflight, conflict checks, config, same-user lifecycle credential, build, database,
-units, lifecycle store, desired state, hooks, cockpit, verify (ending with `ready.sh`).
-`--system-user`, `--proc-starts` and `--populate-lifecycle` are standalone single-phase modes. `--proc-starts` (root) installs and starts `spira-proc-starts.service`, which counts every process start in the kernel and runs as the owner of the harness home holding only CAP_BPF and CAP_PERFMON, dropped once its programs are attached; run it once per host:
+Once a release is installed, put `<releases>/current/bin` and `<releases>/current/spira` on your `PATH`;
+units and dwarves get the same two directories from their launchers.
 
-```sh
-sudo <releases>/current/bin/spira-install --proc-starts
-```
+## The configuration file
 
-It needs no environment: it takes the release from the path it is run by and reads the config path from the operator's installed `spira-runtime` unit, so run the normal install first. Exit codes: 0
-ready, 1 preflight refused, 2 a phase failed, 3 installed but not ready, 5 a conflict (another
-copy's units, a live dwarf, the gate lock, an instance/run-dir or Dolt-port collision; the
-message names the remedy and the override `SPIRA_INSTALL_CONFLICT_CONSIDERED=1`). It refuses a
-beads database inside a git checkout, or one whose own repository has a remote.
+All settings live in one TOML document, `spira.toml`. The environment variable `SPIRA_TOML` names it;
+there is no search path. `spira-config init` writes a new one to `$XDG_CONFIG_HOME/spira/spira.toml`
+(under `.config` in the home directory when that variable is unset) unless `SPIRA_TOML` or `--out` says
+otherwise. `SPIRA_TOML` may also name several files joined by `:`; they are merged left to right and a
+later file's value replaces an earlier one.
 
-To re-render and re-enable units without a full install: `units-install [<instance>]
-[--diff | --render | --laptop]`; to install missing units without restarting anything:
-`unit-ensure [--diff]`. After a release activates, `spira/first-run.sh --range <A>..<B> --repo
-<path>` starts each newly shipped oneshot unit once and files a bead for any that fails.
+The document has four kinds of table: `[spira]` for host-wide keys, `[repo.<name>]` for each repository
+the harness works on, `[persona.<name>]` for each persona and its model, and `[publish.<name>]` for
+publish targets. `spira.toml.example` at the root of the tree shows all four.
 
-Put `<releases>/current/bin` and `<releases>/current/spira` on your `PATH`; units and dwarves get
-that prefix from their launchers.
+Two rules govern how a value is read, and both differ from what many tools do.
 
-## Configuration
+- **The file is the only source of values.** An environment variable with a key's name does not override
+  the file. The environment says only which document to read (`SPIRA_TOML`) and where the harness's own
+  files are (`SPIRA_RELEASE`, or `SPIRA_HOME`). Those two, and `SPIRA_REPO`, are facts about one copy of the
+  harness and are not keys: a gate judges a branch in a scratch tree with that tree's own scripts, and a
+  setting that could point them at the installed copy would make the gate test the code already running.
+- **Every key must be declared.** A program that reads a key the document does not set refuses with
+  `<KEY> is not declared: spira.toml has no spira.<k> — every key is required; refusing`. Defaults are
+  applied once, by `init`, which writes every registered key into the new document.
 
-**One source.** The configuration is the file or layered spec named by `SPIRA_TOML` and nothing
-else: no search of the checkout, XDG or `/etc`, and no default for a key that is not declared.
-Unset or missing, `spira-config` and `conf.sh` refuse by name. (`install`, `doctor` and
-`ready.sh` adopt `~/.config/spira/spira.toml` when `SPIRA_TOML` is unset and the file exists,
-because they run before anything exports it.) `SPIRA_TOML` may be `base:override[:...]`; every
-layer must exist. A value resolves environment variable first, then `spira.toml`, then the
-registered default; the environment is the seam test fixtures drive.
+**The registry.** A key exists because a file declares it. `<release>/spira/conf.d/` holds one file per
+key, named for the key (`SPIRA_RUN`), giving its type (`string`, `u32`, `u64`, `bool`, `list`, `onoff` or
+`czar_stage`), group, description, an optional ceiling and its default expression. `conf.toml.d/` holds the
+few keys that have no default. The field in `[spira]` is the key name without `SPIRA_`, in lower case:
+`SPIRA_RUN` is `spira.run`, and a key named `COCKPIT_<X>` is `spira.cockpit_<x>`. A field no registry file
+declares is ignored with a warning, so a document written by a newer release still loads. Programs read the
+registry from the release at start; nothing is compiled from it, so adding a key rebuilds no crate.
 
-**Configuration goes through the CLI only.** Only the `spira-config` crate may open, parse or
-write `spira.toml` or the repo map; the `config-fence` lint refuses any other code that does.
+The commands you will use:
 
-| Command | Does |
+| Command | What it does |
 |---|---|
-| `spira-config validate [file]` | exit 1 naming the TOML path of the first error; also refuses a `[spira]` table with no `id_prefix` |
-| `spira-config get <dotted.path> [file]` | one value, e.g. `spira.max_dwarves`, `repo.<name>.mode`, `persona.builder.model` |
-| `spira-config set <dotted.path> <value> <file>` / `unset <dotted.path> <file>` | edit one value in place |
-| `spira-config export --sh [file]` | `[spira]` as quoted `KEY=value` lines |
-| `spira-config resolve --sh\|--sh-all [--conf-d DIR] [file]` | env > toml > default, as shell assignments |
-| `spira-config locate` | the file in force, or the refusal naming why |
-| `spira-config init [--out F] [--answers F] [--<key> V]...` | write a first `spira.toml` (never overwrites) |
-| `spira-config schema` | the JSON Schema `spira.toml` is validated against |
-| `spira-config repo names\|all\|field\|add\|check ...` | the repository registry |
-| `spira-config rune names\|get\|roster\|task\|lane\|partitions\|for-labels\|model` | the persona registry |
+| `spira-config init [--out F] [--answers F] [--<key> V]...` | Writes a first document. An existing file is validated and left alone. |
+| `spira-config validate [file]` | Strict validation; prints `ok`, with warnings on stderr. |
+| `spira-config get <path> [file]` | Prints one value by dotted path, for example `spira.run` or `repo.<name>.mode`. |
+| `spira-config get --running <KEY>` | Asks the running scheduler which value it holds. |
+| `spira-config set <path> <value> <file>` | Sets one key, keeping comments. Reports whether the scheduler took the value. |
+| `spira-config unset <path> <file>` | Removes one key. |
+| `spira-config locate` | Prints the configuration spec in force. |
+| `spira-config export --sh [file]` | Prints `[spira]` as quoted `KEY=value` lines for a shell. |
+| `spira-config schema` | Prints the JSON Schema the document is validated against. |
+| `spira-config rune names\|get\|roster\|partitions\|for-labels\|model ...` | Reads the persona registry. |
 
-On an installed (read-only) release, callers that regenerate config resolve their write target
-through `spira-config writeback <candidate>`, which redirects away from the release unless
-`SPIRA_CONFIG_WRITE=1`. `dwarves` (below) is the friendly door for the two pool-size keys.
+`init` needs seven answers and derives the rest: `instance` (the installation's name, `prod` for the only
+one on a machine), `id_prefix` (the prefix of bead ids, without the hyphen), `home_repo`, `db`, `run`,
+`releases` and `dolt_data`. Give them as flags, in an answers file of `key = value` lines (`#` starts a
+comment), or at the prompt. With an answer missing and nobody to ask, the refusal names what is missing.
+Three optional answers register the home repository in the same step: `home_repo_path` (its checkout),
+`home_repo_land` (`push`, `pr` or `queue.local`; `push` when omitted) and `home_repo_base` (`origin/main`
+when omitted). Any other registered `[spira]` key may be given as an answer and is validated like the rest.
 
-**The key registry** is `spira/conf.d/<KEY>`, one file per key: `TYPE=` (`string|u32|u64|bool|list|onoff|czar_stage`),
-optional `MAX=` and `SCHEMA=`, `GROUP=`, `DOC=`, and a default block holding the default as one
-`: "${KEY:=...}"` statement. `SPIRA_FOO` appears in `spira.toml` as `spira.foo`, and
-`COCKPIT_FOO` as `spira.cockpit_foo`. `spira/conf.toml.d/` holds keys that exist only in the
-typed config. `spira/conf.d.*.generated.sh` are generated by `spira/conf-gen.sh` and never
-edited. `spira-config` and every binary read the registry from the release's `spira/conf.d` and
-`spira/conf.toml.d` at start (found by `SPIRA_HOME`, else `$SPIRA_RELEASE/spira`) and refuse, naming
-the path, when they cannot; nothing is compiled from it, so adding a key rebuilds no crate. Adding a
-key means adding its file, declaring it under `[spira]` in `spira/testlib/complete.toml`, appending
-its field name to `spira/conf.key-history` (the `tests/validate.rs` history test names an unrecorded
-key; no build step writes the file), and, when a release adds or drops a key, declaring it in
-`spira/config-delta.toml` (applied at activation). A key `spira.toml` carries that this release does
-not know is warned about and ignored.
+A persona's table, `[persona.<name>]`, carries `model` (required: a persona with no model is refused),
+`tools`, `labels`, `lane`, `system_prompt`, `escalation_model` and a `lease` sub-table. The model a running
+dwarf uses is the one in this table, not the one in the rune file. A `[publish.<name>]` table carries
+`remote` (`none` publishes nowhere), `branch` and `mode` (`pr` opens a pull request, `push` fast-forwards
+the green head and calls no forge API).
 
-**Two keys are deliberately not configurable: `SPIRA_HOME` and `SPIRA_REPO`.** Where the
-harness is, is a fact about where `conf.sh` sits. The landing gate extracts a branch to a
-scratch tree and runs that tree's suites; a config that could point them at the installed copy
-would make the gate test the code already in force.
+Every writer takes a lock beside the document, validates the new text before renaming it into place, and
+keeps a backup of the old file. `set` exits non-zero when the scheduler kept the old value; restart the
+scheduler or correct the value.
 
-`spira.toml` has four top-level tables:
+## Registering a repository
 
-| Table | Content |
+A repository is a `[repo.<name>]` table: `path` (the checkout), `mode` (how work lands), `base` (the ref
+work lands on), and optionally `format`, `lanes` (the kinds of bead the repository admits), `forge` and
+`gate_mode` (`suites`, the default, `unit` or `fences`: how much a gate runs). The tables are the one
+definition. The pipe-delimited repo map at `spira.repo_map` is generated from them on every write that
+changes a `[repo.*]` table, and is never edited by hand.
+
+**Choosing the land mode.** The mode decides which parts of the harness touch the repository.
+
+| Mode | How a branch lands | Choose it when |
+|---|---|---|
+| `push` | Gated alone, then merged into the landing ref and pushed. | Changes are independent and a single-branch gate is enough. |
+| `pr` | One pull request per branch with auto-merge; the pull request's CI is the gate. | The forge's CI is the authority. |
+| `hold` | Gated alone and recorded as held; a person lands it. | Nothing should land unattended. |
+| `queue.local` | Certified, batched into a round judged on this machine; a green round fast-forwards a local landing ref, and a publish pull request carries it to the forge later. | Branches must be tested together and the machine can run the tests. |
+| `queue.forge` | Certified, batched into one batch pull request judged by the forge's CI. | Branches must be tested together and CI runs the tests. `queue` is another spelling. |
+
+For the two queued modes one command writes the table, regenerates the repo map and scaffolds the
+repository's `.spira/` directory:
+
+```
+spira-config repo add <name> --path <checkout> --queue local|forge \
+    [--remote URL] [--land-ref R] [--format CMD] \
+    [--publish <remote>|none [--publish-branch B] [--publish-mode pr|push]]
+```
+
+`--publish` is required with `--queue local` (`--publish none` registers a repository that publishes
+nowhere) and refused with `--queue forge`, which deploys from the forge. For `push`, `pr` and `hold`, write
+the `[repo.<name>]` table in the document and run `spira-config validate`. Afterwards `spira-config repo set
+<name> <path|queue|land|format|lanes|publish-remote|publish-branch|publish-mode> <value>` changes one field
+(`queue` is the mode, `land` the landing ref), `spira-config repo publish <name>` (or `--all`) prints the
+publish target as JSON, and `spira-config repo rm <name>` removes the registration and its publish table.
+`spira-config repo check <name>` (or `--all`) walks the pieces a working registration needs (path, landing
+ref, gate source, publish target) and stops at the first that is missing. It also fails a repository whose
+landing ref carries `.github/workflows/deploy.yml` while its publish remote is `none`.
+
+**The repository contract.** The harness reads five things from the repository itself. `repo-contract`
+names them as clauses:
+
+| Clause | What the repository must carry |
 |---|---|
-| `[spira]` | the registered keys (`id_prefix` is required) |
-| `[repo.<name>]` | `path`, `mode`, `base`, `format`, `lanes`, `forge`, `gate_mode` (`suites` default, `unit`, or `fences`) |
-| `[persona.<name>]` | `model`, `tools`, `labels`, `lane`, `lease`, `system_prompt`, `escalation_model` |
-| `[publish.<name>]` | `remote` (`none` = publishes nowhere), `branch`, and `mode` (`pr`, the default, opens a forge PR; `push` fast-forward-pushes the green head and calls no forge API), for `queue.local` repositories |
+| `environment` | `flake.nix` and `flake.lock` declaring a development shell that enters and provides every program the check rows run. |
+| `submit-checks` | `.spira/checks.toml`: the `[[check]]` rows a dwarf runs before submitting. |
+| `test-tiers` | `.spira/testenv.toml` with a non-empty `default` list of test tiers. |
+| `landing` | A registration that `spira-config repo check` passes; for a forge-queued repository, the CI workflow file on the landing ref. |
+| `deploy` | `.spira/deploy.toml` with an `after_landing` command. |
 
-**Repositories.** A repository's fields have one definition, its `[repo.<name>]` table, written
-only through spira-config. The pipe-delimited file named by `spira.repo_map`
-(`name | path | mode | base | format | gate | lanes`) is what the harness reads: every
-spira-config write that changes a `[repo.*]` table regenerates it, and a write it cannot mirror
-(a row with no table, or with a gate column) is refused. `spira-config repo import` moves the rows
-of an existing map into the tables. A hand-edited row is reported on stderr.
-Register one with `spira-config repo add <name> --path P --queue local|forge [--remote URL]
-[--land-ref R] [--format CMD] [--publish <remote>|none [--publish-branch B]
-[--publish-mode pr|push]]` (`--publish` is required with `--queue local`, and refused with `forge`) and audit with `spira-config repo check
-<name>|--all`. With `--queue local` and no `--land-ref`, the landing ref is `local/<the checkout's
-branch>` (`local/main` for a repository `add` initialises), created if missing. `add` commits any
-missing `.spira/` plumbing to the landing ref without switching branches (with `--queue forge`, to the
-local branch the remote landing ref names, for you to push; with no such branch it reports that it
-seeded nothing), and fetches the publish
-remote once; a failed fetch is reported and does not fail the add. Change a field with `spira-config repo set <name> path|queue|land|format|lanes|publish-remote|publish-branch|publish-mode
-<value>` (prints old and new; `queue` is the mode, `land` the landing ref; an empty
-`publish-branch` or `publish-mode` clears it), read the publish target with `spira-config repo
-publish <name>|--all` (JSON, an unset key `null`) and unregister, publish table included, with
-`spira-config repo rm <name>`. `repo check` fails a repository whose landing ref carries
-`.github/workflows/deploy.yml` but whose publish remote is `none`. A repository carries its own gate in the tree under test (`gate.steps`) and, for
-repositories other than the harness, its test entry in `.spira/testenv.toml`.
+`repo-contract check <name>` (or `--all`) prints one line per clause and exits 0 when all are met, 1 when
+one is not and 2 when it could not tell. `repo-contract scaffold <name> --into <worktree>` writes the files
+the tree lacks and never overwrites one; it refuses to write into the registered checkout itself. A
+repository with Rust code must also list `step bash spira/build-fence.sh` in its `gate.steps`, which
+`doctor` checks.
 
-**Personas.** `spira/runes/<name>.rune` and `<name>.md` ([concepts](concepts.md)). The live model per
-persona is `persona.<name>.model`; the `RUNE_MODEL` line only seeds it. The dwarf pool size is
-`spira.max_dwarves`.
+## Getting a release onto the machine
 
-## Starting and stopping the world
+A release is an immutable directory holding one commit's programs, scripts and unit templates. The harness
+runs whichever release the symlink `<releases>/current` names. There are two ways to obtain one, and they
+never share a release directory.
 
-`world` (also installed as `world.sh`) stops and starts the work as a whole, by the
-`Plane=work|observability|maintenance` each unit declares in its `[X-Spira]` section.
+**From a published tarball** (a machine with no checkout):
 
-| Command | Effect |
+```
+release install-tarball <tarball> [--answers F] [--dry-run] [--skip-restart]
+```
+
+This unpacks the tarball beside the other releases under a timestamped name, swaps `current`, restarts the
+active harness services and prunes old releases. On a fresh machine it first produces `spira.toml` from
+`--answers` or by asking; an existing file is validated and never overwritten. When `SPIRA_TOML` was unset
+it prints the path it used, to be exported for the steps that follow. The tarball must keep its name: a
+file not named `spira-<timestamp>.tar.gz` is refused before anything is written.
+
+**From a checkout** (a machine that builds its own):
+
+```
+release build <commit> [--repo R]     # prints the sha; the release is recorded as cut
+release verify <sha>                  # every failure is reported; passing records accepted
+```
+
+`build` exports the commit, compiles the workspace, copies exactly the declared programs into `bin/`,
+writes `MANIFEST` (the commit and a checksum per file) and marks the tree read-only. An existing
+`<releases>/<sha>` is never rebuilt. `verify` checks the tree against `MANIFEST`, checks that every program
+a unit template starts exists, checks that every `runtime` program resolves, and runs the release's own
+`spira/pre-activate.sh`. Every `release` verb accepts `--releases D` and `--run D` when the configuration
+cannot yet supply them.
+
+## Running the installer
+
+```
+SPIRA_TOML=<file> SPIRA_RELEASE=<release> spira-install [<instance>]
+```
+
+`spira-install` requires both variables and runs its phases in order. A failed phase stops the run.
+
+| Phase | What it does and writes |
 |---|---|
-| `world status` | halted / draining / running, essential timers, round-VM state |
-| `world stop [--why "..."] [--work\|--observability\|--maintenance\|--all\|--hard] [--round-drain] [--round-drain-timeout SECS] [--grace SECS]` | halt planes (default `work`); `--hard` = work + observability; live dwarves are stopped through `slay`, never killed |
-| `world start [--work\|--observability\|--maintenance\|--all]` | default starts work + observability |
-| `world drain [--reboot] [--timeout SECS \| --deadline SECS]` | stop calling new dwarves only; loop and landing keep running; `--deadline` slays what remains at the end |
-| `world resume` | lift a drain |
+| Dependencies | Fetches the pinned external programs and builds the tool environment from the release's `flake.nix`. |
+| Preflight | Runs `doctor`; a fatal finding ends the install. |
+| Conflicts | Refuses when another installation would collide: a shared run directory, a live dwarf, a held gate lock, a database server on the same port serving other data. |
+| Config | Ensures `spira.toml` exists and validates. |
+| Credential | Creates the lifecycle store's credential files, readable only by the owner. |
+| Build | Runs `spira/build.sh` unless `--skip-build` is given. |
+| Database | Starts a temporary database server and creates the beads database. Refuses a database inside a git checkout. |
+| Units | Creates the operator's mailbox, renders every unit template with values from the configuration, writes the unit files into the user's systemd directory, and enables and starts them. |
+| Stores | Starts the control store, seeds the shipped statutes, and enables lingering so units run without a login. |
+| Hooks | Installs the git hooks in the home repository, the agent client's session hook, the `spira-sub` channel plugin, and alert intake when configured. |
+| Cockpit | Brings the cockpit layout up. |
+| Verify | Runs `spira/ready.sh`. |
 
-`world` never stops Dolt, the cockpit or the Concierge. A halt names any round in flight;
-`--round-drain` waits for it first.
+| Exit | Meaning |
+|---|---|
+| 0 | Installed and ready. |
+| 1 | Preflight, dependencies or a guard refused. |
+| 2 | A phase failed, or a flag was wrong. |
+| 3 | Installed, but the readiness check did not pass. |
+| 5 | A conflict with another installation. |
 
-Pool size: `dwarves` (show), `dwarves set <n>` (fleet ceiling across all personas), `dwarves unset`,
-`dwarves pool <n>` (the task pool, `SPIRA_MAX_DWARVES`). Stop one dwarf: `dwarf stop <bead> [--why
-<text>]` or `slay --bead <id> [--why "<text>"] [--keep-work] [--close "<reason>" | --reopen]`.
+`--dry-run` prints what would happen. `--laptop` installs a reduced unit set for a machine that is not
+always on. `--skip-build` leaves out the build phase and `--no-session-hook` the agent client's session
+hook. Three flags do one thing each and nothing else. `--system-user`, run as root, creates a separate
+system user and system unit for the lifecycle store. `--proc-starts`, run as root once per machine after
+the normal install, installs and starts the kernel process-start counter; it needs no environment, because
+it takes the release from the path it is run by and the configuration path from the installed scheduler
+unit. `--channel-plugin`, unprivileged, installs only the `spira-sub` channel plugin.
 
-## Checking health
+A conflict (exit 5) names its remedy. When the other copy's units are meant to be taken over, re-running
+with `SPIRA_INSTALL_CONFLICT_CONSIDERED=1` repoints them. The database phase refuses a database directory
+that sits inside a git checkout, and one whose own git repository has a remote, because a database with a
+remote is one push away from publishing every bead body.
 
-- `doctor`: read-only; runs every check and exits 1 on any FAIL. It covers release tools,
-  config, the store, the compilation cache, round-VM mirror, systemd units, the cockpit, the
-  operator channel, the Concierge, git hooks and `spira-env`.
-- `ready.sh`: the postflight, "can this installation receive work right now?" (sentinel,
-  timers, world, database, ready work, loom, agent, cockpit). Exit 1 on any FAIL or unknown.
-- `world status`, `release status [--json]`, and the pages in [operating](operating.md).
+Two smaller programs change units without a full install. `units-install [<instance>] [--diff | --render]`
+renders and installs the unit files again, and `unit-ensure [--diff] [--retire]` installs new or changed
+unit files and reloads systemd without restarting any running service; `--retire` also stops, disables and
+deletes units the release no longer ships. `first-run.sh --range <A>..<B> --repo <path>` starts once each
+oneshot unit whose template changed between two commits, and files a bead for one that fails.
+
+**Instances.** An instance is a named installation; `prod` is the default. Every installed unit named
+`spira-*` carries the instance before its extension (`spira-runtime-prod.service`), so two instances can
+share a machine. An instance other than `prod` must keep all its paths inside its workspaces directory and
+may name no checkout with a real network remote; configuration resolution refuses otherwise. `--ephemeral`
+makes a throwaway instance with no build, session hook or plugin.
+
+The units an instance gets are decided by `install`'s manifest from the configuration: the scheduler
+(`spira-runtime`), the broker, the control store's server (`lc-serve`), the read endpoint (`spira-loom`),
+the metrics stack, the subscriber for the operator's session, the watchdog timer and the backup timers are
+always present; the database units exist when a data directory is configured. `units-install --diff` shows
+how installed unit files differ from what the release renders, and changes nothing. See the
+[install document](../install/README.md) and the [unit templates](../systemd/README.md).
+
+## Activating the first release
+
+For a release built from a checkout, activation is what makes it the running one:
+
+```
+release activate <sha>
+```
+
+Before `current` moves, `activate` writes any keys the release adds into `spira.toml`, checks the tree
+against `MANIFEST`, renders every installed unit against the new release, and builds the tool environment.
+It then swaps `current`, reloads systemd, installs units that are new, restarts the services whose inputs
+changed (the control store's server first), and checks that the store answers reads. Any failure after the
+swap puts the previous state back and prints `activating <sha> failed, rolled back to <prev>`.
+
+`release status` prints the current and previous release.
+
+## Confirming the loop is running
+
+| Check | Healthy answer |
+|---|---|
+| `ready.sh` | Every row passes: scheduler, timers, world, database, ready work, loom, cockpit. The agent row is a warning by design when no agent client is installed, and the cockpit row warns about a `panel` pane that the layout never creates. A row showing `?` could not be read and counts as a failure. |
+| `doctor` | `0 fatal, <m> warnings — the harness is healthy.` |
+| `world scheduler-status` | Exit 0 (running). Exit 1 means the scheduler does not answer, 2 that it is halted. |
+| `world status` | The world is not halted or draining. |
+| `skew check` | Exit 0: the activated release is the latest. Exit 3 means it could not check. |
+| `skew units` | Exit 0: installed unit files match the templates. |
+| `systemctl --user status spira-runtime-<instance>.service` | Active. |
+
+Then file one bead (see [operating](operating.md)) and watch it move through its states in the cockpit.
+
+## Upgrading
+
+An upgrade is a new release made current. The steps are the same whether a person or the harness takes
+them; for a repository in `queue.local` mode, landing a round of the harness's own repository builds and
+activates the release as part of landing.
+
+**Cut.** `release.sh cut [<name-or-path>]` creates an annotated release tag on the base branch naming every
+bead landed since the previous tag, and `release.sh show <tag>` prints one. Locally, `release build
+<commit>` is the cut: it records the release in the state `cut`.
+
+**Acceptance.** A cut is proved on a clean machine before it is published. `release acceptance <tag>
+--scratch-repo <path>` installs the tag's tarball, files a probe bead and watches it land, and, given
+`--prev-tag`, upgrades from the predecessor, rolls back and upgrades an aged install. It prints `PASS`,
+`PARTIAL` or `FAIL`. `spira/acceptance-local.sh <tree>` runs the same thing in a container from a working
+tree before any tag exists. In CI the acceptance workflow runs on every release tag and publishes the
+release only on a pass.
+
+**Activate.** On a machine that builds its own releases: `release build`, `release verify`, `release
+activate`. The scheduler's skew task and the landing pass do this through `skew refresh` when the landing
+ref moves. On a machine that takes published releases:
+
+```
+deploy.sh [--dry-run] [--force] <tag|latest>
+```
+
+`deploy.sh` resolves `latest` to the newest published release, refuses a draft or the release already
+current, runs `doctor`, drains the world (`world drain`), installs the tarball with `release
+install-tarball`, re-renders the units, resumes the world, and then checks `world status`, `doctor` and
+`skew check`. If a check fails it restores the prior release and exits 1. Exit 2 is a usage error, a failed
+download or a failed activation.
+
+**Rollback.** `release rollback` returns to the previous entry in the activation history. It restores the
+`current` link, every installed unit file as the previous release renders it, the tool environment and the
+configuration keys the undone activation added or changed. It needs two entries in the history and refuses
+with `the record and the system disagree, refusing to guess` when `current` is not the top one. On a
+tarball machine, deploy the previous tag.
+
+**Hotfix.** To run a commit that has not landed, activate it with a stated reason:
+
+```
+release activate <sha> --hotfix "<reason>"
+```
+
+While a hotfix stands, `release status` prints `RUNNING UNLANDED <sha>: <reason>`, and after a threshold
+(four hours unless set otherwise) an `ALERT` line that `doctor` reports as fatal. A plain activation is
+refused over a standing hotfix unless the new release and the landed ref both contain the hotfix commit, in
+which case the hotfix is cleared as superseded. The two ways out are to land the fix or `release rollback`.
+
+`release prune [--keep N]` deletes old releases, keeping `current`, the rollback target and a standing
+hotfix; activation runs it. For the mechanism behind each step see
+[configuration and releases](components/configuration-and-releases.md) and [release](../release/README.md).

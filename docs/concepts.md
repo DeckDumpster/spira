@@ -1,274 +1,318 @@
-# Core concepts and vocabulary
+# Concepts
 
-## Bead
+This document introduces the ideas the harness is built from, in the order a newcomer needs them: what
+each is, why it exists and where to read more. [Architecture](architecture.md) describes the same system
+as processes, files and flows; the [glossary](glossary.md) defines every term in a line.
 
-A bead is one work item. Its content (title, body, labels, priority, dependency edges,
-comments) lives in the beads database, read and written through the `bd` CLI. Its *state*
-lives separately, in the lifecycle store `spira_lifecycle`, one row per bead, and is changed
-only by sending an event to the lifecycle service (`spira-lc`). Content is free-form; state is
-a machine that refuses illegal moves.
+## What the harness is for
 
-Every state change is a compare-and-swap. An event names the state it expects and the row
-version it saw; if either is stale the machine refuses and the row is returned unchanged. A
-refusal is a normal answer, not an error. Every applied *and* refused event is appended to an
-immutable `event` table, which is the truth the rows are folded from.
+The harness turns written work items into commits on a repository's main line, using agent sessions as the
+workers, with nobody watching. A work item is filed; a session is started for it, writes a change on a
+branch and hands the branch over; the harness tests the change, merges it and, when the repository is the
+harness itself, starts running the new code. It runs on one machine, for one operator, against one or more
+registered repositories.
 
-`lifecycle/src/bead.rs` defines these states:
+Three properties shape everything else:
+
+- **Nothing lands unjudged.** A change reaches the main line only with a verdict on the exact tree that
+  lands, and a check that could not run is reported as "could not tell", never as a pass.
+- **State has one writer.** What state a piece of work is in is decided by one service applying fixed state
+  machines, so two components can never both believe they own a step.
+- **It repairs itself.** Detectors watch the loop, apply bounded remedies, file work items for faults that
+  need thought, and reach a person only when nothing else is left.
+
+## Work and its state
+
+### Bead
+
+A bead is a work item: a title, a body that states what to build and how to accept it, labels, a priority
+and dependencies on other beads. Beads exist because an agent session knows only what it has been told; the
+bead is the whole of what one session is asked to do. Bead content is kept in the planning store. Beads are
+filed under a filing contract (a named persona, a repository, a build section, guards) by the `bead`
+program, by intake from outside sources, by scheduler tasks, and by detectors that file incidents.
+
+Read more: [dwarves and work](components/dwarves-and-work.md), [intake](components/intake.md).
+
+### Lifecycle row and its states
+
+Every bead has one lifecycle row in the control store. The row holds the bead's state, the commit it was
+submitted at (its tip), who holds it, any holds on it, and a version counter. The row exists so that the
+question "what may happen to this bead next" has exactly one answer. A change to a row is an event sent to
+one service, `spira-lc`; the event names the state and version the sender read, and a pure state machine
+accepts or refuses it. Two senders racing on one row cannot both win.
 
 | State | Meaning |
 |---|---|
-| `READY` | Filed and waiting for a claim. A bead starts here. |
-| `WORKING` | A dwarf holds it under a lease. |
-| `SUBMITTED` | The dwarf handed in a branch tip; not yet certified. |
-| `CERTIFIED` | A gate or round passed that exact tip. |
-| `IN_DELIVERY` | Cut into a round (or a PR or push, in other land modes) and on its way to the landing ref. |
-| `REWORK` | Sent back (red gate, ejected from a round, withdrawn base). Claimable again. |
-| `LANDED` | Terminal. The work is on the landing ref. |
-| `DONE` | Terminal. Closed with no branch to land (a dwarf's `work done`, e.g. research or filing work). |
-| `DROPPED` | Terminal. Closed without landing: no branch was ever committed, or the work was declared unwanted. |
-| `SUPERSEDED` | Terminal. Replaced by another bead (also used for an identical patch). |
-| `OPEN` | A container (an epic). Never claimable and never `READY`; closed by bd, not by this machine. |
+| `OPEN` | Filed, with filing steps still to finish. |
+| `READY` | May be claimed by a worker. |
+| `WORKING` | Claimed; a worker session holds it under a lease. |
+| `SUBMITTED` | The worker handed over a branch at a named tip. |
+| `CERTIFIED` | That tip passed its gate alone. |
+| `IN_DELIVERY` | The bead is a member of a round. |
+| `REWORK` | A verdict sent it back; it will be claimed again. |
+| `LANDED`, `SUPERSEDED`, `DROPPED`, `DONE` | Terminal: landed, replaced by another bead, abandoned, or finished without a landing. |
 
-Terminal means terminal: no event moves a row out of `LANDED`, `DONE`, `DROPPED` or
-`SUPERSEDED`, for any actor. Two narrow exceptions are written into the machine: the
-classifier may re-label a terminal row whose reason is its own no-evidence default, and the
-`delivered-correction` actor may move a `DROPPED` row to `DONE`.
+The machine holds a few rules itself, whoever sends the event:
 
-### Transitions
+- **Terminal is final.** No ordinary event moves a row out of `LANDED`, `SUPERSEDED`, `DROPPED` or `DONE`.
+- **A verdict names one commit.** A submission must name a full 40-character commit id, and a gate or screen
+  verdict must name the row's current tip or it is refused.
+- **A red tip cannot come back.** After a gate or round ejects a tip as red, submitting or delivering that
+  same tip is refused; the tree has to change. Two reasons are exempt because they say nothing about the
+  tree: the branch could not be rebased, and the run timed out.
+- **Only the holder renews.** A lease renewal or phase report from anyone but the current holder is
+  refused, so a dead session's late renewal cannot extend its successor's lease.
 
-The machine enforces actors only where noted below; the last column says which component
-normally sends the event.
+Every answer from the service is one of four: applied, no such row, refused, or cannot tell. A refusal is a
+normal answer, and it is recorded. A caller must
+never read "cannot tell" as "no". The same service keeps four smaller machines beside the bead's: a
+delivery (one attempt to land one bead), a batch (the record of a round), an ask and a mending (the repair
+of one failed suite of a round).
 
-| From | Event | To | Normally sent by |
-|---|---|---|---|
-| `READY` | `Claim` | `WORKING` (records holder, persona, lease, stack; lifts a `wait` hold) | `dwarf` |
-| `REWORK` | `Claim` | `WORKING` (lifts a `wait` hold); refused if the proposed stack equals the stack the red work was built on | `dwarf` |
-| `WORKING` | `Submit {tip}` | `SUBMITTED` | `work submit` (tip read from branch `spira/<id>`) |
-| `WORKING`, `READY` | `Done` | `DONE` | `work done`; filing and grooming paths |
-| `WORKING` | `Release` / `HolderDead` | `READY`, or `REWORK` if the claim was taken from `REWORK` | `sentinel` (lease expired), `dwarf` teardown |
-| `SUBMITTED` | `HolderDead` | `SUBMITTED` (clears holder, persona, lease: a row written before `Submit` cleared them) | `sentinel` |
-| `WORKING` | `Renew`, `Phase`, `Disposition` | `WORKING` | the holder only for `Renew`/`Phase` (phases `claimed`, `building`, `session`, `teardown`, forward only); teardown and watchdogs for `Disposition` (`lapsed` < `thrash` < `slain`; a weaker word never overwrites a stronger) |
-| `SUBMITTED` | `GatePass {tip, gate_key}` | `CERTIFIED`; lifts a `wait` hold | `landing-pass` / `gate-worker` (per-branch gate); `batcher` (round) |
-| `SUBMITTED`, `CERTIFIED` | `GateRed {tip, reason, step?, message?}` | `REWORK` | gate, `sift`, round ejection |
-| `SUBMITTED` | `GateInfra {tip}` | `SUBMITTED` (the infrastructure faulted, not the tree) | gate |
-| `SUBMITTED` | `GateNothing {tip}` | `SUBMITTED`, reason `gate-certifies-nothing` until the tip changes; a `queue.forge` batch takes it provisionally | `landing-pass` |
-| `SUBMITTED`, `CERTIFIED` | `Deliver` | `IN_DELIVERY` | `landing-pass`, `batcher`, `queue` |
-| `IN_DELIVERY` | `Delivered {merge_sha, proof}` | `LANDED` | `queue land-local`, `landing-pass` (pr/push) |
-| `IN_DELIVERY` | `Returned {reason}` | `REWORK` | `batcher` (member ejected from a round), `queue` |
-| `IN_DELIVERY` | `Requeued {tip}` | `SUBMITTED`, `CERTIFIED` (if certified at that tip), or `REWORK` (if the tip was ejected red) | `queue`, `spira-claim` |
-| `SUBMITTED`, `CERTIFIED` | `Restack {tip, stack}` | `SUBMITTED` (certification and screen verdict dropped) | stacked-dependent cascade |
-| `SUBMITTED`, `CERTIFIED` | `Sifted {tip}` | same state; records the tip the screen passed | `sift` |
-| any non-terminal | `ContentOnBase {proof}` | `LANDED` (the content is already on the landing ref) | `hel`, content reconciliation |
-| any non-terminal | `Supersede {by}` | `SUPERSEDED` | `groomer`, `sift` |
-| any non-terminal | `Drop {reason}` | `DROPPED` (`closed-no-branch` or `unwanted`) | `groomer`, the operator |
-| any non-terminal | `Hold`, `Unhold` | same state; adds or removes a hold | see Holds |
-| any non-terminal | `Express`, `Unexpress` | same state; sets or clears the jump-the-line flag | the operator or Concierge |
-| any | `BaseWithdrawn {prereq, tip}` | `READY` gains a `wait` hold; `WORKING`, `IN_DELIVERY`, `REWORK` note it and stay; `SUBMITTED`, `CERTIFIED` go to `REWORK` | machine cascade when a prerequisite moves backward |
-| any | `PrereqLanded {prereq}` | same state; the prerequisite leaves `stack` | machine cascade |
-| non-`WORKING`, non-terminal | `Reclassify {state, rule}` | the named state | actor `classifier` only |
-| `REWORK` (manual-held) | `Resubmit {tip}` | `SUBMITTED` | break-glass only |
-| non-terminal | `Absolve {tip}` | clears a red recorded against `tip` | break-glass only |
+Read more: [lifecycle](components/lifecycle.md), [stores](components/stores.md).
 
-Rules the machine enforces itself:
+### Hold
 
-- **Tip invariant.** A certification is a claim about one exact commit. `Submit` and
-  `Resubmit` require a full 40-hex object name; `GatePass`, `GateRed`, `GateInfra`, `GateNothing` and `Sifted`
-  must name the row's current tip or are refused. A new tip on a `CERTIFIED` row drops it back
-  to `SUBMITTED`.
-- **A red tip cannot be resubmitted.** After a gate or round ejects a tip as red (any reason
-  except `no-rebase` and `timeout`, which say nothing about the tree), `Submit` and `Deliver`
-  of that same tip are refused; the dwarf must change the tree.
-- **Holder-only events.** `Renew` and `Phase` from anyone but the current holder are refused,
-  so a reaped dwarf's late renewal cannot extend its successor's lease.
-- **Stacks.** A `Claim` records the certified tips of the bead's unlanded prerequisites
-  (`stack`, with `stack_depth`); a depth over the configured cap is refused, and a `Submit`
-  while a prerequisite tip has been withdrawn is refused.
-- **Break-glass moves** (`Resubmit`, `Absolve`, and `Unhold` of a verification hold on a red-ejected
-  `REWORK` row) are refused unless they carry a reason, the evidence (command and result) and
-  an evidence tip equal to the tip admitted.
+A hold is a mark on a lifecycle row that stops the bead being claimed without changing its state. It exists
+so that work can be paused for a stated reason and resumed by removing the reason. There are four kinds:
+`poison` (too many charged failed attempts), `ask` (a question to the operator is open), `wait` (it waits on
+something else) and `manual` (someone placed it by hand). An ask hold is lifted only by a reply or by
+closing the ask, never by a plain unhold.
 
-Gate-red reasons are `suites-failed`, `syntax`, `policy-violation`, `no-rebase`, `timeout`, `confine` and
-`phantom-bead-id`. Return reasons are `pr-closed-unmerged`, `pr-changes-requested`, `push-rejected`,
-`batch-ejected`, `batch-ejected-red` and `base-withdrawn`.
+Read more: [lifecycle](components/lifecycle.md).
 
-### Holds
+### Ask
 
-Holds are orthogonal to state: they suspend any non-terminal state without losing it. A row
-carries a set of them, and the claim selector (`spira-claim`) offers only `READY` and
-`REWORK` rows whose holds are a subset of `{wait}`.
+An ask is a question or decision the harness is waiting on the operator for. It is filed as a bead that
+tracks the question, mailed to the operator with a stated default, and it places an ask hold on the work
+bead it concerns. Asks exist because the operator is the only source of some decisions, and a question
+shown once on a screen is lost; an ask stands until it is answered, dismissed (which takes its default),
+withdrawn, or found to be settled by a fact. The ask has a state machine of its own with one open state and
+three ends: `ANSWERED`, `DEFAULT_TAKEN` and `WITHDRAWN`.
 
-| Hold | Placed for | Lifted by |
-|---|---|---|
-| `poison` | the bead failed enough attempts that retrying stops | a rule-bound unpoison (`groomer` / `spira-claim`), or the operator |
-| `ask` | a dwarf asked the operator or the Concierge a question | only a `Reply` event carrying the reply's message id, or an ask withdrawal. A close, drop, supersede or `Unhold` on an asking row is refused: an escalation closes on the reply, never on marker text |
-| `wait` | blocked on an unlanded dependency, a timed snooze (`snooze-until:<epoch>`), or a withdrawn base | the graph (when the blocker lands) or the clock |
-| `manual` | a hand-placed hold; it must name a purpose (`--purpose sequence`: waits for other work; `--purpose verify`: vouches for the tip) and carry a reason saying who lifts it and how. A bare bead id (that is a dependency edge) or a snooze (that is a `wait`) is refused | whoever the reason names. A sequencing hold lifts with no evidence (one laid over a standing verification or pre-purpose hold does not weaken it); a verification hold on a red-ejected `REWORK` tip is a break-glass move |
+Read more: [messaging and law](components/messaging-and-law.md), [cockpit](components/cockpit.md).
 
-After a bead is rejected twice, its next claim runs on the persona's `escalation_model` (if
-configured) with the rejection history in the brief; a third rejection on that model holds it
-for the Concierge instead of another claim.
+## Workers
 
-### Asks
+### Rune and dwarf
 
-An **ask** is an escalation to the operator. It is its own machine (`lifecycle/src/ask.rs`),
-never a row on the bead machine, so nothing that lists or claims work can see one. It starts
-`OPEN` and leaves by exactly one exit, each recording who closed it and the words that did (an
-empty actor or quote is refused):
+A rune is a persona: a key file that says which beads the persona takes (by label), how its session is
+configured and how long its lease is, plus a prompt template. A dwarf is one worker session started from a
+rune: a process that claims a bead, runs an agent against it in a private git worktree, and accounts for
+the result. The split exists so that the kinds of work are declared in files while each piece of work gets
+a fresh, isolated session.
 
-| Exit | Terminal state | Meaning |
-|---|---|---|
-| `Answer {quote, channel}` | `ANSWERED` | the operator's own answer through a channel (pane, mail, chat) |
-| `TakeDefault {quote}` | `DEFAULT_TAKEN` | dismissed: the default the ask carried was executed |
-| `Withdraw {quote}` | `WITHDRAWN` | moot |
+The `builder` rune implements beads. Other runes tend the system, for example `groomer` (edits the bead
+graph), `ops` (works incidents) and `mender` (judges one failing suite of a round).
 
-An ask may point at a work bead; closing the ask lifts that bead's `ask` hold.
+A dwarf's session reaches the stores through exactly one program, `work`, which is bound to the session's
+own bead. Hooks around every tool call keep the session away from the queue, the stores and credentials.
 
-## Delivery and batch machines
+Read more: [dwarves and work](components/dwarves-and-work.md).
 
-Two more machines live beside the bead machine in `lifecycle/`, in the same database.
+### Claim and lease
 
-**Delivery** (`delivery.rs`) is the sub-state of a bead's `IN_DELIVERY`, one machine per land
-mode. States: `QUEUED`, `BATCHED`, `PR_OPEN`, `PUSHING`, `EXITED`, plus three local-mode publish
-states reached from `EXITED`: `PUBLISHING`, `PUBLISHED`, `PUBLISH_RED`. Every delivery ends in
-one of three exits back to the bead: `Delivered`, `Returned`, `Requeued`. A new delivery is a
-new row.
+A claim is the lifecycle event that gives one holder a bead. It is a compare-and-set, so when several
+dwarves want one bead, one wins. A claim comes with a lease, an expiry the dwarf's heartbeat keeps renewing
+while the session lives. The lease exists so that a dead session cannot keep a bead: when the lease lapses
+and the holder is gone, the scheduler returns the bead to the state it was claimed from. Each session end
+is recorded as charged to the bead or not; enough charged attempts poison the bead.
 
-**Batch** (`batch.rs`) is a round, queue modes only, keyed by batch id. States: `STAGED`
-(assembled behind a running round, not yet cut), `OPEN`, `CI_RUNNING` (phases `build` and
-`suites`), `GREEN`, `LANDING`, `DEPLOYING`, `ATTRIBUTING`, `REBUILDING`, and the terminal
-`LANDED`, `SETTLED`, `ABANDONED`, `DISCARDED`. The main line is
-`OPEN → CI_RUNNING → GREEN → LANDING → DEPLOYING → LANDED`. A red pass goes to `ATTRIBUTING`,
-where members at fault are ejected and the rest return to `OPEN` for another pass, or the batch
-settles; if the base moves under a green batch it goes to `REBUILDING` and back through
-`CI_RUNNING`. A batch event and the matching exit event on each member's delivery row are
-applied in one transaction.
+Rejections escalate. Each time a gate or round sends a bead back as red, the rejection is recorded. After
+the second, the bead's next claim runs on the persona's `escalation_model`, when one is configured, with
+the rejection history in its brief; a third rejection on that model holds the bead for the Concierge
+instead of another claim.
 
-## Persona, rune, dwarf
+Read more: [dwarves and work](components/dwarves-and-work.md), [lifecycle](components/lifecycle.md).
 
-A **rune** is a persona *definition*: a file `spira/runes/<name>.rune` (shell-style
-`NAME=value` lines parsed in-process by `spira-config`; any other construct is refused). It
-fixes the **partition** of the work graph the persona may claim (`RUNE_LABELS`, ANDed, minus
-`RUNE_EXCLUDE_LABELS`), the statutes it must read (`RUNE_MEMORY_PREFIXES`,
-`RUNE_STATUTE_CORE`), the tools it may use (`RUNE_TOOLS`), and how it is woken and bounded
-(`RUNE_SINGLE_FLIGHT`, `RUNE_LEASE_MINUTES`, `RUNE_HEARTBEAT_SECONDS`, `RUNE_REACTIVE`,
-`RUNE_ELASTIC`, `RUNE_USES`). Its **brief**, the instructions the model receives, is the matching
-`spira/runes/<name>.md`, rendered with `{{TOKEN}}` substitutions. The model, lease, tool list
-and system-prompt mode of a running system come from the `[persona.<name>]` table in
-`spira.toml` (a `model` is required: a persona with no model is refused); the `.rune` values
-seed that table when a config is first converted.
+## Judging and landing
 
-A **dwarf** is one called instance of a persona: a runner process (`dwarf <rune>`) that
-claims one bead, builds its worktree and branch, renders the brief, runs the model session (a
-headless `claude -p` stream), renews its lease while the trace file grows, and accounts for the
-outcome at teardown. It runs as a transient user unit named `spira-dwarf-<rune>-<n>`. Inside
-the session the model has no `bd`, no credentials and no database access: its environment is an
-explicit allow-list, and everything it does to state goes through the `work` client, which
-talks to `spira-lc` over a Unix socket. Each `work` verb is checked against a per-persona allow
-table in the service, so a persona can do only what its role permits.
+### Landing ref and land modes
 
-Shipped personas (`spira/runes/`):
+A repository's landing ref is the branch that counts as its current state; finished work must arrive
+there. Each registered repository also has a land mode, a word that says how work reaches the landing ref.
 
-| Persona | Role |
+| Mode | How a branch lands |
 |---|---|
-| `builder` | The only persona that writes code. Claims plan beads, implements, submits. Elastic: takes whatever pool capacity is left. |
-| `ops` | Diagnostician. Claims incident beads and sweeps, matches them against the SOP shelf, files the fix. Read-mostly tools. |
-| `czar` | Acts on merge-queue stall escalations. |
-| `groomer` | Graph hygiene: splits, merges duplicates, closes beads whose premise is gone, corrects mislabelled lanes. Graph-only. |
-| `mimir` | Retrospective: reads the failure distribution, names recurring classes, files work to end them. |
-| `warden` | Read-only judge of whether landed work is actually in force; attributes anomalies. |
-| `mender` | Judges one failing suite of a round pass and mends the member at fault, inside a machine-enforced deadline. |
-| `batcher` (the Judge) | Settles a double-red or CI-only red a round could not attribute. |
-| `spike` | Researches one question to a costed feasibility document. |
-| `concierge` | The operator's own long-lived session; claims nothing (see below). |
-| `archivist` | Brief only (`archivist.md`), no `.rune`: run by the `archivist` binary to rescue a full session's unfinished business before it is cleared. |
+| `push` | Gated alone, then merged into the landing ref and pushed. |
+| `pr` | One pull request per branch; the forge's checks are the gate and its merge is the landing. |
+| `hold` | Gated alone and recorded; a person lands it. |
+| `queue.local` | Certified, then batched into a round judged on this machine; a green round moves a local landing ref, and a publish pull request carries it to the forge afterwards. |
+| `queue.forge` (also written `queue`) | Certified, then batched into one pull request that the forge's checks judge and whose merge is the landing. |
 
-## Lane
+The forge is the code-hosting service. Land modes exist because repositories differ in how much judgement
+they need and where it can run; the harness lands its own repository with `queue.local`.
 
-"Lane" has one meaning in the scheduler's vocabulary now, and a second in the registry.
+Read more: [rounds and landing](components/rounds-and-landing.md).
 
-1. **Reactive personas and bound classes** (`RUNE_REACTIVE`, `RUNE_USES`). A persona that
-   declares `RUNE_REACTIVE=1` is planned before the planned personas every pass and starts
-   over a bound class's limit; a persona that declares `RUNE_USES` counts toward that class's
-   limit. The fleet ceiling (`SPIRA_MAX_LIVE_DWARVES`) is the one backstop on total sessions:
-   nobody starts above it.
-2. **Repository lane** (`lanes` in a repository's registry row): which kinds of bead a
-   repository admits (`plan`, `incident`, `groom`, `mimir-sweep`, `spike`, `czar-trigger`).
+### Gate
 
-Partitions are expressed as bead labels, each a configuration key rather than a literal
-(`SPIRA_PLAN_LABEL`, `SPIRA_INCIDENT_LABEL`, `SPIRA_CZAR_LABEL`, `SPIRA_GROOMER_LABEL`,
-`SPIRA_SPIKE_LABEL`, `SPIRA_MENDER_LABEL`, `SPIRA_WARDEN_LABEL`, `SPIRA_MIMIR_LABEL`,
-`SPIRA_BATCH_JUDGEMENT_LABEL`), so persona predicates, the sentinel and every other reader
-agree on what a label means. `SPIRA_SCOPE_LABEL`, when set, is ANDed into every persona's
-predicate to restrict Spira to one project's beads.
+A gate is one judgement of one branch merged onto its landing ref. It runs the fences (static checks that
+run no tests and must report how much they checked), builds, and runs the tests the change needs. Its
+definition is the file `gate.steps`, read from the tree being judged. A gate prints one verdict: `PASS`,
+`FAIL`, `NO_VERDICT` (it could not judge) or `BASE_FAIL` (the landing ref itself is red). The gate exists to
+keep a bad branch from costing a whole round, and it judges the merged tree because that, not the branch as
+its author last saw it, is what would land.
 
-## Land mode and landing ref
+Read more: [gates and tests](components/gates-and-tests.md).
 
-Each managed repository has a registry row giving its **land mode** and its **landing ref**
-(`base`): the ref work must reach to count as landed. Closed is not landed: a bead is landed
-only when its commit is on the landing ref.
+### Round
 
-| Mode | What landing does |
+A round is a batch of certified branches merged into one tree and tested together before landing. It
+exists because branches that each pass alone can fail together; the round judges the tree that will
+actually exist. A round is a record in the control store, and each run of the tests over its current head
+is a numbered pass with a `build` phase and a `suites` phase, ending `green`, `red` or `incomplete`.
+
+A red round is not sent back whole. Attribution finds which member owns each failure, that member is
+ejected and returned to a dwarf with the evidence, and the survivors are judged again.
+
+Read more: [rounds and landing](components/rounds-and-landing.md).
+
+### Certificate
+
+A tree certificate is a record that a named source (a gate pass or a green round) certified one exact
+tree. Landing requires a certificate for exactly the tree that is about to become the landing ref. It
+exists to make "nothing lands unjudged" a mechanical check and not a convention.
+
+Read more: [gates and tests](components/gates-and-tests.md).
+
+## Running a version of the harness
+
+### Release and activation
+
+A release is an immutable directory holding one commit's programs, scripts and unit templates, with a
+manifest of checksums. The machine runs exactly one release at a time, named by a symlink called `current`.
+Releases exist so that every running program and script belongs to the same commit, and so that changing
+versions is one atomic step that can be undone.
+
+Activation switches the machine to another release: it stages configuration changes the new release needs,
+renders the service units against it, moves `current`, and restarts the services whose inputs changed. A
+failure after the switch restores the previous release, units and configuration. When a round lands on the
+harness's own repository, the binaries the round tested are built into a release and activated, so the
+tested artifacts are the deployed ones.
+
+Configuration belongs here too. Every setting is a registered key declared in one document, `spira.toml`;
+an unregistered or undeclared key is refused, never defaulted, and the environment does not override it.
+
+Read more: [configuration and releases](components/configuration-and-releases.md).
+
+## The loop
+
+### Scheduler, tasks and effects
+
+The scheduler is the one long-running process, `spira-runtime`, that hosts every periodic and event-driven
+job of the harness. Each job is a task: a pure handler that receives one event and its own recent history
+and returns commands. A handler does no input or output. When it needs something done outside the process
+(a store write, a unit start, a git or forge call, a publish) it asks for an effect, and the effect's
+outcome comes back later as another event. A probe is a read-only effect that is kept in memory and never
+recorded.
+
+The scheduler takes events one at a time and commits everything one event caused in a single write to its
+journal, which lives in the control store. This design exists for three reasons: a restart is cheap (the
+scheduler reads its rows and continues, and an effect that was open is reported to its task as lost), one
+switch stops all work, and the same tasks run unchanged in the simulator.
+
+A task runs when its timer or calendar slot is due, when a store key it declared it reads has changed,
+when a unit it started ends, or when another task or an outside source hands it an event. Read more:
+[runtime](components/runtime.md), [runtime tasks](components/runtime-tasks.md).
+
+### Observe, act and halt
+
+Every task is listed in one configuration key as `observe` or `act`; there is no default. In `observe` a
+task's probes run and each effect is recorded as shadowed without running, which lets a new or distrusted
+task be watched before it is allowed to act.
+
+A halt stops the work without stopping the scheduler. Effects are on one of two planes: a halt holds every
+work-plane effect in the order requested, and lets signal-plane effects (mail, pages, published
+conditions) run, so a stopped system can still report. A resume releases the held effects in order. The
+operator's `world` program halts, resumes and drains (stop new work, let live dwarves finish).
+
+Read more: [runtime](components/runtime.md).
+
+## Telling people and sessions things
+
+### Topics
+
+A topic is a named value on the message bus, an MQTT broker on a local socket. Components publish short
+JSON facts on topics: a bead's state, a round's last event, a standing condition, an alarm. A retained
+topic holds the latest value until the thing it describes ends; other messages are passing events. Topics
+exist so that a session can be told a fact when it becomes true and need not poll for it. A subscriber
+process per session filters topics and delivers news into the session as lines, repeating a line until the
+session's transcript shows it.
+
+### Mail
+
+Mail is a set of maildir mailboxes on disk. It carries prose written for a reader, and it is the only way
+a question reaches the operator. Outgoing mail is checked (a question needs a class, one of `permissions`,
+`policy`, `destructive` or `design`, a default and its required sections) and guarded against repeats. A reply is applied to the beads it answers: the answer is
+noted, the ask is closed and the hold is lifted.
+
+Read more for both: [messaging and law](components/messaging-and-law.md).
+
+### The operator's cockpit
+
+The cockpit is what the operator looks at and types into: a terminal layout with a session pane, an
+optional mail pane and an ops pane. The session pane is attached to the Concierge, the operator's own
+long-lived agent session, which supervises the harness on the operator's behalf and claims no beads. The
+panes gather nothing themselves; the scheduler reads the system on three cadences and writes snapshot
+files that the panes and a read-only web view draw. A value that could not be read is shown as unknown or
+marked stale, never as zero.
+
+Read more: [cockpit](components/cockpit.md).
+
+## Rules
+
+### Statutes and runbooks
+
+A statute is a standing rule, one paragraph under a name `law-<slug>`. Statutes exist because sessions
+forget: a rule the operator states once must be put in front of every later session at the moment it
+applies. The statutes in force are part of every session's prompt, a hook shows the relevant ones before a
+session runs a command that amounts to a decision, and outgoing mail and new beads are matched against
+them.
+
+A runbook is a structured procedure for a known failure (`SYMPTOM`, `CHECK`, `FIX`, and optionally a
+`MATCH` rule and a `RUN` tool) under a name `sop-<slug>`. When an incident is raised, matching runbooks are
+found, and one that declares a tool can be run before anyone is asked.
+
+Read more: [messaging and law](components/messaging-and-law.md).
+
+## Staying healthy
+
+### Detection, incidents and remedies
+
+Detectors are libraries, run by scheduler tasks, that watch the components that move work. A finding
+passes through up to four stages. The detector observes and reduces what it checked to a status; a reading
+that could not be taken is never treated as healthy. It debounces, so one bad sample acts on nothing. Where
+the fault has a mechanical fix it applies a remedy once per occurrence and checks on the next pass whether
+it worked. What remains is told to someone through a fixed sink:
+
+| Sink | What it is |
 |---|---|
-| `push` (default) | rebase, confine, gate, merge in a private worktree, push to the base |
-| `pr` | rebase, force-push, open or refresh a pull request; the PR's CI is the gate |
-| `hold` | rebase, confine, gate, note "gated and held"; never advances the base |
-| `queue` (alias `queue.forge`) | certify tips; rounds go through the forge's merge queue |
-| `queue.local` | certify tips; a round lands by fast-forwarding a *local* branch with no forge round trip on the critical path; a publish step later carries it to the forge |
+| Incident | A bead, one per fault reference, claimed by the rune its labels name. |
+| Alarm | A retained topic `alarm/<key>` that stands while the fault does. |
+| Condition | A standing record, in the control store or on a `watch/<task>/<subject>` topic. |
+| Mail | One message per episode, to the Concierge or the operator. |
 
-The walk-through in [architecture](architecture.md) follows `queue.local`, the harness's own path.
+The design aims at acting on a fault once, however many passes see it. Outside all of this stands a
+watchdog, a small program on a timer that restarts the scheduler itself when it is absent or wedged.
 
-## Round, batch, gate, sentinel
+Read more: [detection and repair](components/detection-and-repair.md), [runtime](components/runtime.md).
 
-- **Round** (also **batch**; a **pass** is one test run of a round). The unit that lands: a set
-  of `SUBMITTED`/`CERTIFIED` beads merged together, proven by running the repository's full
-  test corpus on a round VM, then landed as one fast-forward. Cut by the `batcher` binary. A
-  red round is attributed to members; those are ejected and the rest retried.
-- **Gate** (`gate` crate, `gate.steps`). The per-branch certification: the branch merged onto
-  the landing ref is judged by the repository's own gate definition, read *from the tree being
-  judged* (fences such as lint and the lifecycle guard, then a budgeted suite selection run
-  through `testenv`). Verdicts: `PASS`, `FAIL`, `BASE_FAIL` (the base itself fails its own
-  gate, so nothing is charged to the branch) and `NO_VERDICT` (the gate could not decide). Only
-  `FAIL` charges the bead. A gate `PASS` makes a bead `CERTIFIED` but is not what
-  `queue land-local` accepts for a landing: that needs a round `GREEN` for the exact tree.
-- **Screen** (`sift`). The cheap pre-round check on every `SUBMITTED`/`CERTIFIED` bead: does it
-  merge cleanly onto the base, does another bead carry an identical patch (the duplicate is
-  superseded), does it meet its declared target and identity rules. A failing bead is sent
-  back with an evidence note (capped at three send-backs); a conflict can be handed to a
-  mender first.
-- **Sentinel** (`sentinel`). The loop's heartbeat. One pass every two minutes reconciles the
-  graph toward its desired state: reaps dead holders, applies poison, frees stale blocks,
-  dispatches the landing worker, sweeps landed branches, and calls dwarves. A fast path
-  (`sentinel --call-only`, every minute and after every dwarf unit) refills a freed slot
-  without a full pass.
+## Testing the loop itself
 
-## Release
+### The simulator
 
-The running system executes one thing: an immutable, read-only directory
-`<releases>/<sha>/` with a `MANIFEST`, holding every workspace binary in `bin/`, the shell
-layer and the unit templates. The `release` binary is the only thing that builds one
-(`build`), checks one (`verify`), switches the system onto one (`activate`, which restarts
-units) or reverts (`rollback`). `<releases>/current` is a symlink to the release in force.
-Nothing the running system uses points at a checkout, worktree or `target/` directory.
+The simulator runs the harness's loop under virtual time: a millisecond counter that jumps from one event
+to the next, so an hour of the loop costs only the work done in it. Every choice the simulator makes is
+drawn from one seed, so a failing run can be repeated exactly. It exists because the loop's faults are
+faults of ordering and timing across many tasks, which unit tests of single components do not reach.
 
-## Statute and SOP
+It works because tasks are pure handlers whose effects can be replaced by doubles, and because programs
+take their clock, randomness, processes and files through ports with real and simulated implementations.
+A scenario runs either the scheduler's real task table in one process with every effect a double, or real
+harness programs inside a private scratch world with stand-ins for the forge, the test machines and the
+agent.
 
-A **statute** (`law-<slug>`) is a standing rule, enacted with `rule enact` and kept in the
-beads database as a memory, with a git-backed page regenerated from it. It must name its
-mechanism (`--tool`, `--mechanism`, or `--tool none --reason`); `rule audit` checks that the
-tools statutes name exist in the activated release. Personas receive the statutes selected by
-`RUNE_MEMORY_PREFIXES`, with `RUNE_STATUTE_CORE` rendered in full. An **SOP** (`sop-<slug>`)
-is a runbook for a recurring incident, written with `sop write`, matched to incidents with
-`sop match`, and read by `ops`. Builders read statutes only.
-
-## The Concierge and the operator
-
-The **operator** is the human. The operator's mailbox (`mail`) is the channel for an
-escalation; the class of an ask (`permissions`, `policy`, `destructive`, `design`) decides
-whether it goes to the operator or first to the Concierge.
-
-The **Concierge** is the operator's long-lived session (`concierge.sh start`, kept up by
-the `concierge.ensure` task). It is not
-called for a bead and claims none. Its brief tells it to reach Spira by *filing* beads, not
-by claiming them or running dwarves itself. It also holds the break-glass powers: an ungated
-landing requires `SPIRA_LAND_UNGATED_BY` to name the Concierge or the operator, plus evidence
-in the head's own history.
+Read more: [simulator](components/simulator.md), [foundations](components/foundations.md). To set up, run or
+change the harness, continue with [install](install.md), [operating](operating.md) and
+[development](development.md).
