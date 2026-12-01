@@ -344,9 +344,41 @@ fn czar_would_log(cfg: &Config, class: &str, kind: &str, desc: &str) {
     );
 }
 
-fn infer(cfg: &Config, class: &str, ref_: &str, subj: &str, body: &str) {
+/// Runs the incident child on `body`. `Err` says why nothing can be taken as filed.
+fn file_incident(cmd: &mut Command, body: &str) -> Result<(), String> {
+    let program = cmd.get_program().to_string_lossy().into_owned();
+    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| format!("cannot run {program}: {e}"))?;
+    let stdin = child.stdin.take();
+    // The body is written beside the wait: a child filling its stderr before reading must not deadlock.
+    let (written, out) = std::thread::scope(|s| {
+        let writer = s.spawn(move || stdin.map_or(Ok(()), |mut pipe| pipe.write_all(body.as_bytes())));
+        let out = child.wait_with_output();
+        (writer.join().unwrap_or_else(|_| Err(std::io::Error::other("the writer panicked"))), out)
+    });
+    let out = out.map_err(|e| format!("cannot wait for {program}: {e}"))?;
+    if written.is_ok() && out.status.success() {
+        return Ok(());
+    }
+    let unwritten = written.err().map_or_else(String::new, |e| format!("writing its body: {e}; "));
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().replace('\n', " | ");
+    Err(format!("{unwritten}{program} {}: {stderr}", out.status))
+}
+
+/// Logs how a filing went, and answers the line.
+fn log_filing(class: &str, filed: Result<(), String>) -> String {
+    let outcome = filed.map_or_else(|why| format!("not filed: {why}"), |()| "filed".to_string());
+    let line = format!("czar pass: {class} → inference ({outcome})");
+    log_print(&line);
+    line
+}
+
+/// The line logged for the filing, when the class acts.
+fn infer(cfg: &Config, class: &str, ref_: &str, subj: &str, body: &str) -> Option<String> {
     match cfg.stage(class) {
-        Stage::Shadow => czar_would_log(cfg, class, "inference", subj),
+        Stage::Shadow => {
+            czar_would_log(cfg, class, "inference", subj);
+            None
+        }
         Stage::Act => {
             let labels = if cfg.scope_label.is_empty() {
                 cfg.czar_label.clone()
@@ -355,7 +387,8 @@ fn infer(cfg: &Config, class: &str, ref_: &str, subj: &str, body: &str) {
             };
             // batch-job: the incident binary's store write has no short bound
             // FORK-EDGE: needs an incident library filing entry that takes the per-call SPIRA_INCIDENT_* fields (labels, type, express, actor, repo, ref, cause, fenrir-exempt); intake::file_payload reads them from the process environment only
-            let mut child = Command::new(&cfg.seams.incident)
+            let mut child = Command::new(&cfg.seams.incident);
+            child
                 .arg("file")
                 .arg(subj)
                 .arg("-")
@@ -367,21 +400,8 @@ fn infer(cfg: &Config, class: &str, ref_: &str, subj: &str, body: &str) {
                 .env("SPIRA_FENRIR_EXEMPT", "1")
                 .env("SPIRA_INCIDENT_REPO", "spira")
                 .env("SPIRA_INCIDENT_REF", format!("incident:queue-{}", ref_))
-                .env("SPIRA_INCIDENT_CAUSE", class)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn();
-            if let Ok(ref mut child) = child {
-                if let Some(mut stdin) = child.stdin.take() {
-                    let _ = stdin.write_all(body.as_bytes());
-                }
-                let _ = child.wait();
-            }
-            log_print(&format!(
-                "czar pass: {} → inference (filed)",
-                class
-            ));
+                .env("SPIRA_INCIDENT_CAUSE", class);
+            Some(log_filing(class, file_incident(&mut child, body)))
         }
     }
 }
@@ -391,9 +411,12 @@ fn infer(cfg: &Config, class: &str, ref_: &str, subj: &str, body: &str) {
 // P1 against "spira" — a red main.py needs a builder in the failing repo, at the front of
 // the queue, not a routine queue-health ticket. Priority does not imply express — it is asked
 // for explicitly, as lifecycle state, through SPIRA_INCIDENT_EXPRESS.
-fn infer_urgent(cfg: &Config, class: &str, ref_: &str, subj: &str, body: &str, repo: &str) {
+fn infer_urgent(cfg: &Config, class: &str, ref_: &str, subj: &str, body: &str, repo: &str) -> Option<String> {
     match cfg.stage(class) {
-        Stage::Shadow => czar_would_log(cfg, class, "inference", subj),
+        Stage::Shadow => {
+            czar_would_log(cfg, class, "inference", subj);
+            None
+        }
         Stage::Act => {
             let mut labels = "plan".to_string();
             if !cfg.scope_label.is_empty() {
@@ -401,7 +424,8 @@ fn infer_urgent(cfg: &Config, class: &str, ref_: &str, subj: &str, body: &str, r
             }
             // batch-job: the incident binary's store write has no short bound
             // FORK-EDGE: needs an incident library filing entry that takes the per-call SPIRA_INCIDENT_* fields (labels, type, express, actor, repo, ref, cause, fenrir-exempt); intake::file_payload reads them from the process environment only
-            let mut child = Command::new(&cfg.seams.incident)
+            let mut child = Command::new(&cfg.seams.incident);
+            child
                 .arg("file")
                 .arg(subj)
                 .arg("-")
@@ -414,21 +438,8 @@ fn infer_urgent(cfg: &Config, class: &str, ref_: &str, subj: &str, body: &str, r
                 .env("SPIRA_FENRIR_EXEMPT", "1")
                 .env("SPIRA_INCIDENT_REPO", repo)
                 .env("SPIRA_INCIDENT_REF", format!("incident:base-red:{}", ref_))
-                .env("SPIRA_INCIDENT_CAUSE", class)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn();
-            if let Ok(ref mut child) = child {
-                if let Some(mut stdin) = child.stdin.take() {
-                    let _ = stdin.write_all(body.as_bytes());
-                }
-                let _ = child.wait();
-            }
-            log_print(&format!(
-                "czar pass: {} → inference (filed)",
-                class
-            ));
+                .env("SPIRA_INCIDENT_CAUSE", class);
+            Some(log_filing(class, file_incident(&mut child, body)))
         }
     }
 }
@@ -1547,6 +1558,56 @@ mod tests {
             now_secs: now,
             now_iso: "2026-01-01T00:00:00Z".to_string(),
         }
+    }
+
+    fn filing_lines(dir: &Path, incident: Option<&str>) -> [String; 2] {
+        let mut cfg = test_config(dir, 1000);
+        match incident {
+            Some(script) => testkit::write_exe(Path::new(&cfg.seams.incident), script),
+            None => cfg.seams.incident = dir.join("no-such-incident").to_string_lossy().into_owned(),
+        }
+        cfg.stages.insert("DEADLOCK".to_string(), Stage::Act);
+        let plain = infer(&cfg, "deadlock", "r", "subject", "body");
+        let urgent = infer_urgent(&cfg, "deadlock", "r", "subject", "body", "spira");
+        [plain, urgent].map(|l| l.expect("an acting stage logs its filing"))
+    }
+
+    #[test_id(tqmmbx6)]
+    #[test]
+    fn a_filing_is_logged_filed_only_when_the_incident_child_exits_zero() {
+        let dir = scratch_dir("filing-ok");
+        for line in filing_lines(&dir, Some("#!/bin/sh\ncat >/dev/null\n")) {
+            assert_eq!(line, "czar pass: deadlock → inference (filed)");
+        }
+    }
+
+    #[test_id(t9o3j6i)]
+    #[test]
+    fn a_failing_incident_child_is_logged_not_filed_with_its_exit_code_and_stderr() {
+        let dir = scratch_dir("filing-refused");
+        for line in filing_lines(&dir, Some("#!/bin/sh\ncat >/dev/null\necho boom >&2\nexit 1\n")) {
+            assert!(line.contains("(not filed: ") && line.contains("exit status: 1") && line.contains("boom"), "{line}");
+        }
+    }
+
+    #[test_id(tn8yx9p)]
+    #[test]
+    fn a_missing_incident_program_is_logged_not_filed() {
+        let dir = scratch_dir("filing-missing");
+        for line in filing_lines(&dir, None) {
+            assert!(line.contains("(not filed: ") && line.contains("no-such-incident"), "{line}");
+        }
+    }
+
+    #[test_id(tif5r71)]
+    #[test]
+    fn an_incident_child_that_never_reads_its_body_is_logged_not_filed_with_the_write_error() {
+        let dir = scratch_dir("filing-unread");
+        let mut cfg = test_config(&dir, 1000);
+        testkit::write_exe(Path::new(&cfg.seams.incident), "#!/bin/sh\nexec <&-\necho deaf >&2\nexit 0\n");
+        cfg.stages.insert("DEADLOCK".to_string(), Stage::Act);
+        let line = infer(&cfg, "deadlock", "r", "subject", &"x".repeat(1 << 20)).unwrap();
+        assert!(line.contains("(not filed: ") && line.contains("writing its body") && line.contains("deaf"), "{line}");
     }
 
     #[test_id(temnv0u)]
