@@ -222,7 +222,8 @@ fn wiki_worktree_root(spira_wiki: &str) -> Option<String> {
 }
 
 /// Commits exactly the regenerated shelf page, then pulls --rebase and pushes when the
-/// repo has an upstream and no other uncommitted changes. `Ok(None)` when the page is not in a git repo or did not change.
+/// repo has an upstream and no other uncommitted changes. `Ok(None)` when the page is not in
+/// a git repo, or did not change and has no unpushed commit.
 pub fn commit_page(out_path: &str, subject: &str) -> Result<Option<String>, String> {
     let path = std::path::Path::new(out_path);
     if !path.is_file() {
@@ -239,14 +240,17 @@ pub fn commit_page(out_path: &str, subject: &str) -> Result<Option<String>, Stri
 
 const NETWORK_DEADLINE_SECS: &str = "60";
 
+fn deadline_secs(verb: &str) -> &'static str {
+    match verb {
+        // batch-job: `rebase --abort` rewrites the tree, and a kill leaves files half-written.
+        "pull" | "push" | "rebase" => NETWORK_DEADLINE_SECS,
+        _ => spira_config::bounded::CALL_TIMEOUT_SECS,
+    }
+}
+
 /// One git call of [`commit_page`] in the checkout at `top`.
 fn wiki_git(top: &str, args: &[&str]) -> Result<String, String> {
-    // A pull or an abort killed while rewriting the tree leaves files half-written.
-    let mut cmd = if matches!(args[0], "pull" | "push" | "rebase") {
-        spira_config::bounded::bounded_for("git", NETWORK_DEADLINE_SECS)
-    } else {
-        spira_config::bounded::bounded("git")
-    };
+    let mut cmd = spira_config::bounded::bounded_for("git", deadline_secs(args[0]));
     // A status killed at its deadline while refreshing the index would orphan index.lock.
     if args[0] == "status" {
         cmd.env("GIT_OPTIONAL_LOCKS", "0");
@@ -265,12 +269,16 @@ fn commit_page_with(
     abs: &str,
     subject: &str,
 ) -> Result<Option<String>, String> {
-    if run(&["status", "--porcelain", "--", abs])?.trim().is_empty() {
-        return Ok(None);
+    let changed = !run(&["status", "--porcelain", "--", abs])?.trim().is_empty();
+    if changed {
+        run(&["add", "--", abs])?;
+        run(&["commit", "--only", "-m", subject, "--", abs])?;
     }
-    run(&["add", "--", abs])?;
-    run(&["commit", "--only", "-m", subject, "--", abs])?;
     if run(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]).is_ok() {
+        // An unchanged page still pushes a commit an earlier pass had to leave local.
+        if !changed && run(&["rev-list", "-1", "@{u}..HEAD", "--", abs])?.trim().is_empty() {
+            return Ok(None);
+        }
         // --no-autostash overrides `rebase.autoStash`: another writer's files are never stashed.
         if let Err(e) = run(&["pull", "--rebase", "--no-autostash"]) {
             let _ = run(&["rebase", "--abort"]);
@@ -282,7 +290,7 @@ fn commit_page_with(
         run(&["push"]).map_err(|e| format!("{e} (page committed locally, not pushed)"))?;
         return Ok(Some(format!("sop: committed and pushed {out_path}")));
     }
-    Ok(Some(format!("sop: committed {out_path}; no upstream configured")))
+    Ok(changed.then(|| format!("sop: committed {out_path}; no upstream configured")))
 }
 
 #[cfg(test)]
@@ -327,6 +335,30 @@ mod commit_tests {
         assert!(!calls.iter().any(|a| a[0] == "push"), "{calls:?}");
         assert_eq!(calls.last().unwrap(), &["rebase", "--abort"]);
         assert!(matches!(&said, Ok(Some(m)) if m.contains("committed shelf.md locally; not pushed")), "{said:?}");
+    }
+
+    #[test_id(t0ks2xc)]
+    #[test]
+    fn a_later_pass_over_an_unchanged_page_pushes_the_commit_left_local() {
+        for (unpushed, verbs, said) in [
+            ("abc123\n", vec!["status", "rev-parse", "rev-list", "pull", "push"], Some("sop: committed and pushed shelf.md")),
+            ("", vec!["status", "rev-parse", "rev-list"], None),
+        ] {
+            let mut calls: Vec<String> = Vec::new();
+            let mut run = |args: &[&str]| {
+                calls.push(args[0].to_string());
+                Ok(if args[0] == "rev-list" { unpushed.to_string() } else { String::new() })
+            };
+            assert_eq!(commit_page_with(&mut run, "shelf.md", "shelf.md", "s"), Ok(said.map(String::from)));
+            assert_eq!(calls, verbs);
+        }
+    }
+
+    #[test_id(tn40aw2)]
+    #[test]
+    fn pull_push_and_abort_get_the_network_deadline_and_local_reads_the_call_deadline() {
+        assert_eq!(["pull", "push", "rebase"].map(deadline_secs), ["60"; 3]);
+        assert_eq!(["status", "add", "commit", "rev-parse", "rev-list"].map(deadline_secs), [spira_config::bounded::CALL_TIMEOUT_SECS; 5]);
     }
 
     #[test_id(tl1b56n)]
