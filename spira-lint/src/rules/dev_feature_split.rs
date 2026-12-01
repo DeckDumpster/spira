@@ -166,32 +166,13 @@ mod tests {
         judge("a/Cargo.toml", manifest).iter().map(|f| f.to_string()).collect()
     }
 
-    fn manifests_under(root: &std::path::Path) -> Vec<String> {
-        let mut out = Vec::new();
-        let mut dirs = vec![String::new()];
-        while let Some(d) = dirs.pop() {
-            for e in std::fs::read_dir(root.join(&d)).unwrap() {
-                let e = e.unwrap();
-                let name = e.file_name().to_string_lossy().into_owned();
-                let p = if d.is_empty() { name.clone() } else { format!("{d}/{name}") };
-                if e.file_type().unwrap().is_dir() {
-                    if name != "target" && !name.starts_with('.') {
-                        dirs.push(p);
-                    }
-                } else if name == "Cargo.toml" {
-                    out.push(p);
-                }
-            }
-        }
-        out
-    }
-
     #[test_id(th69ni4)]
     #[test]
     fn the_real_tree_has_no_dev_dependency_that_widens_a_normal_one() {
         let manifest = testkit::manifest_dir();
         let root = manifest.parent().unwrap();
-        let tree = Tree::from_paths(root, manifests_under(root), std::iter::empty::<String>());
+        let manifests = crate::testutil::files_under(root, "", |p| p == "Cargo.toml" || p.ends_with("/Cargo.toml"));
+        let tree = Tree::from_paths(root, manifests, std::iter::empty::<String>());
         assert!(tree.entry("spira-runtime/Cargo.toml").is_some(), "the walk must reach the crates for its silence to mean anything");
         let found = DevFeatureSplit::default().check(&tree).unwrap();
         assert!(found.is_empty(), "{:?}", found.iter().map(|f| f.to_string()).collect::<Vec<_>>());

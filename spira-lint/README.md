@@ -117,7 +117,7 @@ have touched: `plan-matrix`, `lockfile-lint`, `config-delta`, `config-delta-fold
 
 ### Rules
 
-The crate holds 76 rules in 74 modules; `config_delta.rs` and `round_record_readers.rs` define two each. In the
+The crate holds 77 rules in 75 modules; `config_delta.rs` and `round_record_readers.rs` define two each. In the
 last column, "none" means the rule has no allow list and no marker: the code is changed or the finding stands.
 
 | Rule | Refuses | Allow list or exemption |

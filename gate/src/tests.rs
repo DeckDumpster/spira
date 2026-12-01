@@ -2807,6 +2807,7 @@ const UNIT_DATA = [{"name":"runtime","target":"","start":4.2,"duration":88.4},{"
         m.contains(" compiled=7 fresh=3 slowest=runtime/lib:88.4@4.2,gate/bin-test:31.0@90.0"),
         "{m}"
     );
+    assert!(m.contains(" twice=0"), "{m}");
     assert!(f.tsd.borrow().iter().any(|r| r.contains("\"compiled\":7")), "{:?}", f.tsd.borrow());
     assert!(f.written.borrow().iter().any(|(p, c)| p.to_string_lossy().contains("cargo-timing") && c.contains("UNIT_DATA")));
 }
@@ -2831,6 +2832,7 @@ const UNIT_DATA = [{"name":"runtime","target":"","start":4.2,"duration":88.4}];"
     assert!(builds[1].contains("cargo test --no-run --timings"), "{builds:?}");
     let m = meter(&f);
     assert!(m.contains(" compiled=14 fresh=6 "), "{m}");
+    assert!(m.contains(" twice=1"), "{m}");
 }
 
 /// The summed walls of the `build` phases the gate.log row names.
