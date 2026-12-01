@@ -1205,7 +1205,7 @@ pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Inst
     let mut cut_steps = Vec::new();
     let mut cut_holder = None;
     let who = caller.clone();
-    let holder_verb = crate::slow::logged_of(&verb, &crate::slow::method_of(&req.argv)).to_string();
+    let holder_verb = crate::slow::logged_of(&verb, &crate::slow::method_of(&req.argv));
     let began = Arc::clone(&started_work);
     let limit = request_deadline(&req.argv, &door.deadlines);
     let abandonable = only_reads(&req.argv);
@@ -1304,7 +1304,7 @@ pub(crate) fn record_served(spans: Option<&spira_otel::Sink>, called: &Called, s
     let waited = began.unwrap_or_else(Instant::now).saturating_duration_since(called.accepted);
     let store = called.recorder.snapshot();
     crate::slow::reads_done(measured, store.reads_ended, store.reads_overran, store.reads_ended_by_reset);
-    crate::slow::wal_pages(crate::slow::logged_of(measured, &method), caller, answered, store.reads_reset_ended, state_store::phases::wal_over_line());
+    crate::slow::wal_pages(&crate::slow::logged_of(measured, &method), caller, answered, store.reads_reset_ended, state_store::phases::wal_over_line());
     let gate_wait = store.phases.iter().find(|p| p.0 == "gate_wait");
     if let Some((_, us)) = gate_wait {
         crate::slow::gate_waited(measured, Duration::from_micros(*us));

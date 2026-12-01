@@ -478,6 +478,9 @@ fn a_slow_work_request_names_its_lane_verb_in_the_log_and_on_the_span_and_counts
     let work: super::Work = Arc::new(move |_| {
         *seen.lock().unwrap() = state_store::phases::holder().0;
         crate::slow::record(std::time::Duration::from_millis(5000), "SELECT 1");
+        let since = state_store::phases::forced_stamp();
+        drop(state_store::phases::forced_reset_scoped());
+        state_store::phases::record_reset_ended(since, state_store::phases::ReadEnd::Ended);
         crate::callers::Answer::out(0, String::new())
     });
     let door = super::Door { ledger: super::Ledger::new(std::time::Duration::from_secs(60)), work, deadlines: test_deadlines() };
@@ -493,7 +496,7 @@ fn a_slow_work_request_names_its_lane_verb_in_the_log_and_on_the_span_and_counts
 
     let got = std::fs::read_to_string(&log).unwrap();
     let lines: Vec<(&str, &str)> = got.lines().map(|l| (l.split('\t').nth(1).unwrap(), l.split('\t').nth(4).unwrap())).collect();
-    assert_eq!(lines, [("work:done", "SELECT ?"), ("work:done", "REQUEST")], "{got}");
+    assert_eq!(lines, [("work:done", "SELECT ?"), ("work:done", "REQUEST"), ("work:done", "WAL-RESET-ENDED")], "{got}");
     assert_eq!(*holder.lock().unwrap(), "work:done", "a writer hold is logged under the holder's verb");
     let span = spans.received().remove(0);
     assert_eq!(span.name, "work", "the method the Collector labels its metrics with is unchanged");

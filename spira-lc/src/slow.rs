@@ -240,7 +240,7 @@ pub fn request_done(verb: &str, method: &str, caller: &str, task: Option<&str>, 
     }
     let logged = match ending.subcommand {
         Some(sub) => format!("{verb}:{}", clean(sub)),
-        None => clean(logged_of(&verb, method)),
+        None => logged_of(&verb, method),
     };
     if ending.cut {
         let logged = match ending.open {
@@ -335,12 +335,8 @@ pub fn measured_of<'a>(verb: &'a str, method: &'a str) -> &'a str {
 
 /// The verb a request's slow-log lines carry, which for `work` is finer than the one it is
 /// counted under: the lane verb is not a metric label.
-pub fn logged_of<'a>(counted: &'a str, method: &'a str) -> &'a str {
-    if method.starts_with("work:") {
-        method
-    } else {
-        counted
-    }
+pub fn logged_of(counted: &str, method: &str) -> String {
+    clean(if method.starts_with("work:") { method } else { counted })
 }
 
 /// The method a request is measured under: the verb, and for `work` the lane verb after the
@@ -864,6 +860,7 @@ mod tests {
         assert_eq!(measured_of("work", "work:list"), "work", "counted under work");
         assert_eq!(logged_of(measured_of("work", "work:list"), "work:list"), "work:list", "logged under its lane verb");
         assert_eq!(logged_of("content", "content"), "content");
+        assert_eq!(logged_of("work", "work:a\tb\nc"), "work:a_b_c", "the lane word is the client's and must not break the line");
     }
 
     #[test_id(tlpkksv)]
@@ -1045,7 +1042,8 @@ mod tests {
         let got: String = std::fs::read_to_string(&log).unwrap().lines().filter(|l| l.contains("\tprobe-verb\t")).map(|l| format!("{l}\n")).collect();
         assert_eq!(got.lines().count(), 2, "{got}");
         let all = std::fs::read_to_string(&log).unwrap();
-        assert!(!all.contains("\twork\t"), "a brokered batch tool's runtime is not store latency: {all}");
+        let from_work = |l: &str| l.split('\t').nth(1).is_some_and(|v| v == "work" || v.starts_with("work:"));
+        assert!(!all.lines().any(from_work), "a brokered batch tool's runtime is not store latency: {all}");
         assert!(got.lines().all(|l| l.split('\t').collect::<Vec<_>>()[1..] == ["probe-verb", "probe_caller", l.split('\t').nth(3).unwrap(), "REQUEST"][..]), "{got}");
         let s: serde_json::Value = serde_json::from_str(&stats_json()).unwrap();
         assert_eq!(s["verbs"]["probe-verb"], serde_json::json!({"count": 2, "total_ms": 100}));
