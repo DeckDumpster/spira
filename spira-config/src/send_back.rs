@@ -1,7 +1,6 @@
 //! A send-back's reason as a lifecycle fact: `tip <sha>`, a blank line, the reason verbatim.
 //! The `tip ` prefix is the one `ejection::parse` reads, so one tip check covers both kinds.
 
-pub const KIND: &str = "send-back";
 const TIP_PREFIX: &str = "tip ";
 
 pub fn encode(tip: &str, reason: &str) -> String {

@@ -10,9 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-
-pub const SESSION: &str = "session";
-pub const CHECKPOINTED: &str = "checkpointed";
+use spira_config::fact_kind::{self, FactKind};
 
 /// A stopped world that is never started again releases its checkpoints after this long.
 pub const HOLD_SECS: i64 = 7 * 24 * 3600;
@@ -100,9 +98,9 @@ pub enum Plan {
 
 /// What this claim does with a checkpoint left by an earlier stop.
 pub fn plan(facts: &[Fact], rune: &str, persona: &str, worktree_present: bool, transcript_present: impl Fn(&str) -> bool) -> Plan {
-    let last = |kind: &str| facts.iter().rposition(|f| f.kind == kind);
-    let Some(ck) = last(CHECKPOINTED) else { return Plan::Fresh };
-    let ses = last(SESSION);
+    let last = |kind: FactKind| facts.iter().rposition(|f| f.kind == kind.as_str());
+    let Some(ck) = last(fact_kind::CHECKPOINTED) else { return Plan::Fresh };
+    let ses = last(fact_kind::SESSION);
     if ses.is_some_and(|s| s > ck) {
         return Plan::Fresh;
     }
@@ -259,11 +257,11 @@ mod tests {
     const ID: &str = "0b9d6f3a-1c2e-4f5a-8b7c-9d0e1f2a3b4c";
 
     fn session(rune: &str, persona: &str) -> Fact {
-        Fact { kind: SESSION.into(), cause: SessionFact { id: ID.into(), rune: rune.into(), persona: persona.into(), worktree: "w/sp-a".into() }.cause(), ..Fact::default() }
+        Fact { kind: fact_kind::SESSION.as_str().into(), cause: SessionFact { id: ID.into(), rune: rune.into(), persona: persona.into(), worktree: "w/sp-a".into() }.cause(), ..Fact::default() }
     }
 
     fn ck(at: i64) -> Fact {
-        Fact { kind: CHECKPOINTED.into(), cause: at.to_string(), ..Fact::default() }
+        Fact { kind: fact_kind::CHECKPOINTED.as_str().into(), cause: at.to_string(), ..Fact::default() }
     }
 
     #[test_id(t5yn76f)]
@@ -286,7 +284,7 @@ mod tests {
     fn facts_parse_from_the_lc_listing() {
         let j = format!(r#"[{{"issue_id":"sp-a","event_type":"session","new_value":"{ID} b p /w","actor":"x"}},{{"issue_id":"sp-a","event_type":"checkpointed","new_value":"100"}}]"#);
         let f = parse_facts(&j);
-        assert_eq!((f[0].kind.as_str(), f[1].cause.as_str()), (SESSION, "100"));
+        assert_eq!((f[0].kind.as_str(), f[1].cause.as_str()), (fact_kind::SESSION.as_str(), "100"));
         assert!(parse_facts("garbage").is_empty());
     }
 

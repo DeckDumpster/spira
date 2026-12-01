@@ -10,6 +10,7 @@ use runtime::units::{UnitHandle, Units};
 
 use lifecycle::bead::{BeadState, HoldKind};
 use serde_json::Value;
+use spira_config::fact_kind::{self, FactKind};
 
 use crate::decide::{self, AskedStamp, Inputs, Thresholds};
 use crate::events::{self, EventRow};
@@ -80,7 +81,7 @@ pub trait World {
     /// Ok(None) when the machine has no row for the bead (spira-lc show exit 1).
     fn lc_row(&mut self, id: &str) -> Result<Option<LcRow>, String>;
     fn lc_unhold_poison(&mut self, id: &str, row: &LcRow, actor: &str) -> LcApply;
-    fn write_event(&mut self, id: &str, event_type: &str, value: &str) -> Result<(), String>;
+    fn write_event(&mut self, id: &str, kind: FactKind, value: &str) -> Result<(), String>;
     fn clear_ask_history(&mut self, id: &str) -> Result<(), String>;
     fn ask_history_exists(&mut self, id: &str) -> bool;
     fn remove_label(&mut self, id: &str, label: &str) -> Result<(), String>;
@@ -204,12 +205,12 @@ fn one(o: &Opts, t: Thresholds, w: &mut dyn World, id: &str, out: &mut String) -
 
     // (credit) groomer's harness credit, before the floor so the fold floors it away.
     if let Some(slug) = &o.credit {
-        if let Err(e) = w.write_event(id, "requeued", &format!("unjudged-{slug}")) {
+        if let Err(e) = w.write_event(id, fact_kind::REQUEUED, &format!("unjudged-{slug}")) {
             return fail(out, format!("could not write the unjudged-{slug} credit ({e}) — nothing else was changed"));
         }
     }
     // 1. The floor, FIRST: a racing CHECK 4 pass sees the reset count before the released hold.
-    if let Err(e) = w.write_event(id, "poison.cleared", &bounded_cause(&o.cause)) {
+    if let Err(e) = w.write_event(id, fact_kind::POISON_CLEARED, &bounded_cause(&o.cause)) {
         return fail(out, format!("could not write the poison.cleared floor ({e}) — nothing else was changed"));
     }
     // 2. The ask-dedup history (verify reports it if it stays).
@@ -500,8 +501,8 @@ impl World for Live {
         }
     }
 
-    fn write_event(&mut self, id: &str, event_type: &str, value: &str) -> Result<(), String> {
-        crate::counters::write_event(&self.store, &self.beads_actor, id, event_type, value)
+    fn write_event(&mut self, id: &str, kind: FactKind, value: &str) -> Result<(), String> {
+        crate::counters::write_event(&self.store, &self.beads_actor, id, kind, value)
     }
 
     fn clear_ask_history(&mut self, id: &str) -> Result<(), String> {
@@ -572,7 +573,7 @@ impl crate::reopen::World for Live {
         if r.tip.is_empty() {
             r.tip = self.store.lifecycle_of(&[id.to_string()]).ok().and_then(|m| m.get(id).and_then(|row| row.tip.clone())).unwrap_or_default();
         }
-        let _ = self.lc(&["fact", "add", id, "--kind", spira_config::escalation::REJECTION, "--actor", &self.beads_actor, "--cause", &r.encode()]);
+        let _ = self.lc(&["fact", "add", id, "--kind", fact_kind::REJECTION.as_str(), "--actor", &self.beads_actor, "--cause", &r.encode()]);
     }
 
     fn lc_reopen(&mut self, id: &str, cause: &str) -> Result<(), String> {
@@ -584,7 +585,7 @@ impl crate::reopen::World for Live {
     }
 
     fn write_reopen_event(&mut self, id: &str, cause: &str) {
-        let _ = crate::counters::write_event(&self.store, &self.beads_actor, id, "reopen", cause);
+        let _ = crate::counters::write_event(&self.store, &self.beads_actor, id, fact_kind::REOPEN, cause);
     }
 
     fn note(&mut self, id: &str, text: &str) -> Result<(), String> {

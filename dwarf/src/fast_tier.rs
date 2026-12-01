@@ -135,7 +135,6 @@ pub fn conflict_paths(red: &str) -> Vec<String> {
     spira_config::rebase_check::conflict_paths(red)
 }
 
-pub const KIND: &str = "fast-tier-red";
 /// The reopen cause of a handoff refused for a conflict with an unlanded blocker; its name
 /// carries "conflict", which the attempt census reads as a rebase return, never charged.
 pub const BLOCKER_CONFLICT_CAUSE: &str = "blocker-conflict";

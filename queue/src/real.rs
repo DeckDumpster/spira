@@ -19,6 +19,7 @@ use std::process::{Command, Stdio};
 use crate::model::{BeadRow, LandMode, LcBeadRow, RangeCommit};
 use crate::ports::*;
 use crate::records::Kv;
+use spira_config::fact_kind::FactKind;
 use crate::seam::{self, Op};
 use spira_store::lc_call::LcClient;
 use spira_store::lifecycle_row::{call_idempotent_noting, Retry};
@@ -2275,8 +2276,8 @@ impl Lc for RealLc {
     fn create_bead_in(&self, id: &str, repo: &str) {
         let _ = self.run(&["create-bead", id, "--repo", repo, "--ready"]);
     }
-    fn fact(&self, bead: &str, kind: &str, actor: &str, cause: &str) -> Result<(), (i32, String)> {
-        let (rc, out) = self.run(&["fact", "add", bead, "--kind", kind, "--actor", actor, "--cause", cause]);
+    fn fact(&self, bead: &str, kind: FactKind, actor: &str, cause: &str) -> Result<(), (i32, String)> {
+        let (rc, out) = self.run(&["fact", "add", bead, "--kind", kind.as_str(), "--actor", actor, "--cause", cause]);
         if rc == 0 {
             Ok(())
         } else {

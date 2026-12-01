@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use crate::batches::{self, BatchRecord, Door};
 use crate::model::{BeadRow, LandMode, LcBeadRow, RangeCommit};
 use crate::records::Kv;
+use spira_config::fact_kind::FactKind;
 
 const NO_STORE: &str = "the batch machine is not on the control store";
 
@@ -763,7 +764,7 @@ pub trait Lc {
         Ok(String::new())
     }
     /// `fact <bead> --kind K --actor A --cause C`: a fact on the bead's lifecycle record.
-    fn fact(&self, bead: &str, kind: &str, actor: &str, cause: &str) -> Result<(), (i32, String)>;
+    fn fact(&self, bead: &str, kind: FactKind, actor: &str, cause: &str) -> Result<(), (i32, String)>;
     /// `certify <bead> <tip> pass <detail> <actor>`: record a gate pass at `tip`.
     fn certify(
         &self,

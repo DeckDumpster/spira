@@ -78,7 +78,7 @@ fn cmd_show(bead_id: &str) -> (i32, String) {
     };
     match crate::plane::read(&[s("show"), bead_id.to_string()]) {
         (0, row) => {
-            let facts = crate::facts::read(&[bead_id.to_string()], &[spira_config::ejection::KIND.to_string()], None).map(crate::facts::shape);
+            let facts = crate::facts::read(&[bead_id.to_string()], &[spira_config::fact_kind::EJECT_FAILURE.to_string()], None).map(crate::facts::shape);
             (0, with_logs(show_text(&text, &row, facts), kept_entries(bead_id).len()))
         }
         (1, _) => (0, format!("{text}\nLIFECYCLE: no row\n")),
@@ -86,7 +86,7 @@ fn cmd_show(bead_id: &str) -> (i32, String) {
     }
 }
 
-const LOGS_KIND: &str = spira_config::ejection::LOGS_KIND;
+const LOGS_KIND: &str = spira_config::fact_kind::SEND_BACK_LOGS.as_str();
 
 fn with_logs(text: String, kept: usize) -> String {
     if kept == 0 {
@@ -320,7 +320,7 @@ fn cmd_submit(bead_id: &str, args: &[String]) -> (i32, String) {
         };
         let checkout = repo_checkout(&repo);
         if let Some((root, landref)) = &checkout {
-            let record = |cause: &str| crate::facts::append(&[crate::facts::fact_of(bead_id, "suite-dropped", cause, &actor, crate::db::now_epoch())]);
+            let record = |cause: &str| crate::facts::append(&[crate::facts::fact_of(bead_id, spira_config::fact_kind::SUITE_DROPPED, cause, &actor, crate::db::now_epoch())]);
             if let Err(e) = spira_config::proof::drop_deleted_suites(run, bead_id, root, landref, &record) {
                 return (CANNOT_TELL, format!("cannot tell: {e}"));
             }

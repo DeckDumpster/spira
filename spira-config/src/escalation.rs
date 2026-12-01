@@ -4,8 +4,6 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const REJECTION: &str = "rejection";
-pub const ESCALATED: &str = "escalated";
 pub const ESCALATE_AT: usize = 2;
 pub const HOLD_AT: usize = 3;
 pub const HOLD_ACTOR: &str = "escalation";

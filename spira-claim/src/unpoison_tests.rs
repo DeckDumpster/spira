@@ -93,7 +93,8 @@ impl World for Fake {
         self.trail.push("unhold".into());
         LcApply::Applied
     }
-    fn write_event(&mut self, id: &str, event_type: &str, value: &str) -> Result<(), String> {
+    fn write_event(&mut self, id: &str, kind: spira_config::fact_kind::FactKind, value: &str) -> Result<(), String> {
+        let event_type = kind.as_str();
         if self.fail_event_write {
             return Err("bd sql: exit 1: read-only".into());
         }

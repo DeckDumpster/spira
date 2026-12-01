@@ -217,7 +217,7 @@ impl World for Fake {
     fn bd_first_id(&self) -> Option<String> {
         self.bd_first_id.borrow().clone()
     }
-    fn bump_write_event_try(&self, _id: &str, _etype: &str, _actor: &str) -> bool {
+    fn bump_write_event_try(&self, _id: &str, _kind: spira_config::fact_kind::FactKind, _actor: &str) -> bool {
         *self.bump_ok.borrow()
     }
     fn counter_events_query(&self, _id: &str, _etype: &str) -> String {

@@ -5,25 +5,26 @@
 //! record format's reader is `watchtower::lapsed::tests`.
 
 use super::*;
+use spira_config::fact_kind;
 
 #[test_id(tpwbnzs)]
 #[test]
 fn fact_args_name_the_kind_actor_and_cause() {
-    let a = fact_args("harness", "sp-a", "requeued", "merge-conflict");
+    let a = fact_args("harness", "sp-a", fact_kind::REQUEUED, "merge-conflict");
     assert_eq!(a, ["fact", "add", "sp-a", "--kind", "requeued", "--actor", "harness", "--cause", "merge-conflict"]);
 }
 
 #[test_id(tg5j5fi)]
 #[test]
 fn fact_args_strip_quotes_from_the_cause() {
-    let a = fact_args("harness", "sp-a", "requeued", "o'hara\"; drop table events; --");
+    let a = fact_args("harness", "sp-a", fact_kind::REQUEUED, "o'hara\"; drop table events; --");
     assert_eq!(a[8], "ohara; drop table events; --");
 }
 
 #[test_id(tgbdvec)]
 #[test]
 fn fact_args_bound_a_runaway_cause() {
-    let a = fact_args("harness", "sp-a", "requeued", &"y".repeat(5000));
+    let a = fact_args("harness", "sp-a", fact_kind::REQUEUED, &"y".repeat(5000));
     assert!(a[8].len() <= 200, "{}", a[8].len());
 }
 

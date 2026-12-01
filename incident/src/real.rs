@@ -3,6 +3,7 @@
 
 use crate::decide::{status_of_lc, BeadRow, BeadStatus, Scope};
 use crate::ports::{Bd, Clock, Mailer, Rows};
+use spira_config::fact_kind::FactKind;
 use spira_store::incident::{Payload, Recorded, Row};
 
 pub struct RealBd {
@@ -351,8 +352,8 @@ impl Bd for RealBd {
     fn reachable(&self, _db: &str) -> bool {
         self.run_lc(&["content", "list", "--limit", "1", "--json", "--brief"]).map(|(rc, ..)| rc == 0).unwrap_or(false)
     }
-    fn fact(&self, id: &str, kind: &str, cause: &str) -> bool {
-        let args = ["fact", "add", id, "--kind", kind, "--actor", "incident", "--cause", cause];
+    fn fact(&self, id: &str, kind: FactKind, cause: &str) -> bool {
+        let args = ["fact", "add", id, "--kind", kind.as_str(), "--actor", "incident", "--cause", cause];
         self.run_lc(&args).map(|(rc, ..)| rc == 0).unwrap_or(false)
     }
     fn fact_count(&self, id: &str, kind: &str) -> Option<usize> {
@@ -448,7 +449,7 @@ mod tests {
     fn facts_go_through_the_store_client() {
         let t = std::sync::Arc::new(Scripted(Default::default(), "[{\"kind\":\"k\"},{\"kind\":\"k\"}]".into()));
         let bd = RealBd { lc: Some(spira_store::lc_call::LcClient::over(t.clone(), true)) };
-        assert!(bd.fact("sp-1", "k", "why"));
+        assert!(bd.fact("sp-1", spira_config::fact_kind::RECURRED, "why"));
         assert_eq!(bd.fact_count("sp-1", "k"), Some(2));
         let verbs: Vec<String> = t.0.lock().unwrap().iter().map(|a| a[..2].join(" ")).collect();
         assert_eq!(verbs, vec!["fact add", "fact list"]);

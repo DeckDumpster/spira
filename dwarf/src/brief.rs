@@ -10,6 +10,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use spira_config::fact_kind::{self, FactKind};
+
 // ---- the blocks computed from repo-map / the fixture / the clock ----------------------
 
 pub fn landing_brief(repo_land: &str, branch: &str, base_branch: &str, repo_name: &str, base: &str) -> String {
@@ -446,9 +448,9 @@ pub struct SendBack {
 
 impl SendBack {
     pub fn from_fact(f: crate::checkpoint::Fact) -> Option<Self> {
-        let (tip, text) = match f.kind.as_str() {
-            spira_config::ejection::KIND => (spira_config::ejection::parse(&f.cause).tip, f.cause.trim().to_string()),
-            spira_config::send_back::KIND => {
+        let (tip, text) = match FactKind::parse(&f.kind)? {
+            fact_kind::EJECT_FAILURE => (spira_config::ejection::parse(&f.cause).tip, f.cause.trim().to_string()),
+            fact_kind::SEND_BACK => {
                 let (tip, reason) = spira_config::send_back::parse(&f.cause);
                 (tip, reason.trim_end().to_string())
             }

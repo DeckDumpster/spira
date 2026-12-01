@@ -3,6 +3,7 @@
 //! lookup, so a caller in another process (the sentinel) asks in-process with the
 //! environment it would have handed a child. See DESIGN.md for the contract.
 
+use spira_config::fact_kind::FactKind;
 use crate::{audit, counters, deadlock, decide, escalation, events, rank, ready, readiness, reopen, store, unpoison};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -1649,6 +1650,10 @@ fn resolved_run_dir(env: &Env) -> std::path::PathBuf {
 }
 
 fn cmd_write_event(a: &Args, env: &Env) -> Outcome {
+    cmd_write_event_over(a, env, &|| store(a))
+}
+
+fn cmd_write_event_over(a: &Args, env: &Env, open: &dyn Fn() -> Result<Store, String>) -> Outcome {
     if let Err(e) = a.check_known(&[]) {
         return Outcome::usage(e);
     }
@@ -1662,12 +1667,15 @@ fn cmd_write_event(a: &Args, env: &Env) -> Outcome {
     if id.is_empty() || etype.is_empty() {
         return Outcome::ok(String::new());
     }
-    let st = match store(a) {
+    let Some(kind) = FactKind::parse(&etype) else {
+        return Outcome::usage(format!("write-event: unknown event type {etype:?} (want one of {})", spira_config::fact_kind::accepted()));
+    };
+    let st = match open() {
         Ok(s) => s,
         Err(e) => return Outcome::usage(e),
     };
     let actor = env_nonempty(env, "BEADS_ACTOR").unwrap_or_else(|| "harness".into());
-    match counters::write_event(&st, &actor, &id, &etype, &cause) {
+    match counters::write_event(&st, &actor, &id, kind, &cause) {
         Ok(()) => Outcome::ok(String::new()),
         Err(e) => Outcome { code: 1, out: String::new(), err: format!("spira-claim: write-event: {e}") },
     }

@@ -341,6 +341,56 @@ fn dispatch_in_reads_the_callers_environment_not_the_process() {
     assert_eq!(unpoison_opts(&a, &env).unwrap().poison_at, Thresholds::default().poison_at);
 }
 
+// ---- write-event: the shell callers' door onto the fact log ----------------------------
+
+mod write_event_door {
+    use super::*;
+    use spira_store::lc_call::{LcClient, Reply, Transport};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    #[derive(Default)]
+    struct Recording(Mutex<Vec<Vec<String>>>);
+
+    impl Transport for Recording {
+        fn exchange(&self, argv: &[String], _: Option<&str>, _: Duration) -> Result<Reply, String> {
+            self.0.lock().unwrap().push(argv.to_vec());
+            Ok(Reply { code: 0, out: String::new(), err: String::new(), read_ended: false })
+        }
+    }
+
+    /// `write-event <argv>` over a recording store: the outcome, the stores opened, the calls made.
+    fn write(argv: &[&str]) -> (Outcome, usize, Vec<Vec<String>>) {
+        let calls = Arc::new(Recording::default());
+        let opened = std::cell::Cell::new(0);
+        let open = || {
+            opened.set(opened.get() + 1);
+            Ok(Store { lc: LcClient::over(calls.clone(), true), lc_bin: "nonexistent/spira-lc".into(), timeout: Duration::from_secs(1), views: None, readiness_alert: Default::default() })
+        };
+        let mut stdin = std::io::empty();
+        let none = |_: &str| None;
+        let env = Env { stdin: &mut stdin, config: Config::default(), lookup: &none };
+        let raw: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+        let out = cmd_write_event_over(&Args::parse(&raw).unwrap(), &env, &open);
+        let made = calls.0.lock().unwrap().clone();
+        (out, opened.get(), made)
+    }
+
+    #[test_id(tic5eaw)]
+    #[test]
+    fn an_unknown_event_type_is_refused_by_name_before_any_store_call() {
+        let (_, opened, made) = write(&["sp-a", "claimed"]);
+        assert_eq!((opened, made.len()), (1, 1), "the positive control: an accepted type reaches the store: {made:?}");
+
+        let (out, opened, made) = write(&["sp-a", "not-a-kind"]);
+
+        assert_ne!(out.code, 0, "{}", out.err);
+        assert!(out.err.contains("not-a-kind"), "{}", out.err);
+        assert!(out.err.contains(&spira_config::fact_kind::accepted()), "{}", out.err);
+        assert_eq!((opened, made), (0, Vec::<Vec<String>>::new()));
+    }
+}
+
 #[test_id(tmceg7f)]
 #[test]
 fn express_is_a_bool_flag_and_never_swallows_what_follows() {

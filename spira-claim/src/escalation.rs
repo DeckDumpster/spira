@@ -2,6 +2,7 @@
 //! the `rejection` detail where one was recorded, and the `escalated` holds that restart it.
 
 use spira_config::escalation::{self, Standing};
+use spira_config::fact_kind;
 
 use crate::events::{classify, EventRow, ReturnClass};
 
@@ -23,9 +24,9 @@ pub fn standing(rows: &[EventRow]) -> Standing {
                 st.rejections += 1;
                 st.stronger_rejections += usize::from(on_stronger);
             }
-            escalation::REJECTION => st.history.extend(escalation::parse_all(&[cause])),
-            escalation::ESCALATED if cause.starts_with("hold") => (st, counted, on_stronger) = (Standing::default(), false, false),
-            escalation::ESCALATED if cause.starts_with("model=") => on_stronger = true,
+            kind if kind == fact_kind::REJECTION.as_str() => st.history.extend(escalation::parse_all(&[cause])),
+            kind if kind == fact_kind::ESCALATED.as_str() && cause.starts_with("hold") => (st, counted, on_stronger) = (Standing::default(), false, false),
+            kind if kind == fact_kind::ESCALATED.as_str() && cause.starts_with("model=") => on_stronger = true,
             _ => {}
         }
     }

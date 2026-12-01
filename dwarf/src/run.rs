@@ -6,6 +6,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
 
+use spira_config::fact_kind::{self, FactKind};
+
 use crate::bd::{self, BeadRow};
 use crate::checkpoint;
 use crate::brief::{self, FixtureInfo, Tokens};
@@ -233,16 +235,16 @@ impl<'a> Run<'a> {
 
     /// The digest of the bead's latest `fast-tier-red` fact; empty when it has none.
     pub fn last_fast_tier_red(&self) -> String {
-        let o = self.d.exec.exec("spira-lc", &s(&["fact", "list", "--ids", &self.s.bead, "--kinds", crate::fast_tier::KIND]), None, None);
+        let o = self.d.exec.exec("spira-lc", &s(&["fact", "list", "--ids", &self.s.bead, "--kinds", fact_kind::FAST_TIER_RED.as_str()]), None, None);
         if !o.success() {
             return String::new();
         }
-        checkpoint::parse_facts(&o.stdout).into_iter().rev().find(|f| f.kind == crate::fast_tier::KIND).map(|f| f.cause).unwrap_or_default()
+        checkpoint::parse_facts(&o.stdout).into_iter().rev().find(|f| f.kind == fact_kind::FAST_TIER_RED.as_str()).map(|f| f.cause).unwrap_or_default()
     }
 
     /// Every send-back of the bead, newest first: a gate or round `eject-failure`, or a `send-back`.
     pub fn send_backs(&self) -> Vec<brief::SendBack> {
-        let kinds = format!("{},{}", spira_config::ejection::KIND, spira_config::send_back::KIND);
+        let kinds = format!("{},{}", fact_kind::EJECT_FAILURE, fact_kind::SEND_BACK);
         let o = self.d.exec.exec("spira-lc", &s(&["fact", "list", "--ids", &self.s.bead, "--kinds", &kinds]), None, None);
         if !o.success() {
             return Vec::new();
@@ -290,8 +292,8 @@ impl<'a> Run<'a> {
         format!("{}{}{}{}", brief::stacked_brief(&self.s.stack), brief::dependencies_brief(&self.dependencies()), brief::send_back_brief(&self.send_backs(), amendments, &heads), brief::fast_tier_red_brief(&crate::fast_tier::current_digest(self.d.git, &self.s.repo, work, &self.s.base_fq, &red)))
     }
 
-    pub fn record_fact(&self, kind: &str, cause: &str) {
-        let o = self.d.exec.exec("spira-lc", &s(&["fact", "add", &self.s.bead, "--kind", kind, "--actor", &self.s.dwarf, "--cause", cause]), None, None);
+    pub fn record_fact(&self, kind: FactKind, cause: &str) {
+        let o = self.d.exec.exec("spira-lc", &s(&["fact", "add", &self.s.bead, "--kind", kind.as_str(), "--actor", &self.s.dwarf, "--cause", cause]), None, None);
         if !o.success() {
             self.log(&format!("{}: {} could not record {kind} fact (rc={})", self.f(), self.s.bead, o.code));
         }
@@ -410,7 +412,7 @@ impl<'a> Run<'a> {
             Tier::Stronger => {
                 let model = conf::persona_escalation_model(self.f(), &self.conf.s("SPIRA_TOML"))?;
                 self.log(&format!("{}: {id} rejected {} times — claim runs on {model}", self.f(), st.rejections));
-                self.record_fact(escalation::ESCALATED, &format!("model={model} rejections={}", st.rejections));
+                self.record_fact(fact_kind::ESCALATED, &format!("model={model} rejections={}", st.rejections));
                 self.s.rejection_brief = escalation::history_brief(&st.history, &model);
                 spira_otel::run::event("escalated", &[("rune", self.f()), ("model", &model)]);
                 self.s.model_override = Some(model);
@@ -424,7 +426,7 @@ impl<'a> Run<'a> {
                 spira_otel::run::event("held", &[("rune", self.f())]);
                 self.release_unjudged("escalation-hold");
                 let reason = escalation::hold_reason(st.stronger_rejections);
-                self.record_fact(escalation::ESCALATED, &format!("hold rejections={}", st.stronger_rejections));
+                self.record_fact(fact_kind::ESCALATED, &format!("hold rejections={}", st.stronger_rejections));
                 let _ = self.hold_unless_terminal(id, "manual", &reason, escalation::HOLD_ACTOR, &["--purpose", "sequence"]);
                 self.note(&reason);
                 self.log(&format!("{}: {id} {reason}", self.f()));
@@ -711,7 +713,7 @@ impl<'a> Run<'a> {
             let rc = claim::settle_claim(o.code, self.d.exec, id, &holder, tries, delay, self.d.sleep);
             // A lost reply (rc 2) leaves lc_claim_bead unable to write; on 0 and 3 any fact is its to write.
             if o.code == 2 && rc == claim::LC_APPLIED {
-                let w = self.d.exec.exec(&self.claim_bin, &s(&["write-event", id, "claimed", &holder]), None, None);
+                let w = self.d.exec.exec(&self.claim_bin, &s(&["write-event", id, fact_kind::CLAIMED.as_str(), &holder]), None, None);
                 if w.code != 0 {
                     self.log(&format!("{who}: {id} claimed, but its claimed fact was not written ({})", w.first_err_line()));
                 }
@@ -1752,7 +1754,7 @@ impl<'a> Run<'a> {
     fn checkpoint_args(&mut self, work: &Path, task_file: &Path) -> Vec<String> {
         let bead = self.s.bead.clone();
         let who = self.s.dwarf.clone();
-        let facts = self.d.exec.exec("spira-lc", &s(&["fact", "list", "--ids", &bead, "--kinds", &format!("{},{}", checkpoint::SESSION, checkpoint::CHECKPOINTED)]), None, None);
+        let facts = self.d.exec.exec("spira-lc", &s(&["fact", "list", "--ids", &bead, "--kinds", &format!("{},{}", fact_kind::SESSION, fact_kind::CHECKPOINTED)]), None, None);
         let facts = if facts.success() { checkpoint::parse_facts(&facts.stdout) } else { Vec::new() };
         let persona = checkpoint::persona_hash(&std::fs::read(self.home().join("runes").join(format!("{}.md", self.f()))).unwrap_or_default());
         let cfg = checkpoint::config_dir(&self.d.env.child());
@@ -1776,7 +1778,7 @@ impl<'a> Run<'a> {
             }
         };
         let fact = checkpoint::SessionFact { id: id.clone(), rune: self.f().to_string(), persona, worktree: work.display().to_string() };
-        let wrote = self.d.exec.exec("spira-lc", &s(&["fact", "add", &bead, "--kind", checkpoint::SESSION, "--actor", &who, "--cause", &fact.cause()]), None, None);
+        let wrote = self.d.exec.exec("spira-lc", &s(&["fact", "add", &bead, "--kind", fact_kind::SESSION.as_str(), "--actor", &who, "--cause", &fact.cause()]), None, None);
         if !wrote.success() {
             self.log(&format!("{}: {bead} could not record session {id} (rc={}): a stop will not be checkpointed", self.f(), wrote.code));
             self.s.session_id.clear();
@@ -1805,7 +1807,7 @@ impl<'a> Run<'a> {
             self.log(&format!("{}: {id} checkpoint hold refused (rc={}): {}", self.f(), held.code, held.stdout.trim()));
             return false;
         }
-        let wrote = self.d.exec.exec("spira-lc", &s(&["fact", "add", id, "--kind", checkpoint::CHECKPOINTED, "--actor", &self.s.dwarf, "--cause", &now.to_string()]), None, None);
+        let wrote = self.d.exec.exec("spira-lc", &s(&["fact", "add", id, "--kind", fact_kind::CHECKPOINTED.as_str(), "--actor", &self.s.dwarf, "--cause", &now.to_string()]), None, None);
         if !wrote.success() {
             let _ = self.d.exec.exec("spira-lc", &s(&["unhold", id, "wait", "dwarf"]), None, None);
             self.log(&format!("{}: {id} checkpoint fact refused (rc={}): hold withdrawn", self.f(), wrote.code));

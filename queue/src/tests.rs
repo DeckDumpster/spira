@@ -1482,12 +1482,8 @@ impl Lc for FLc {
             .borrow_mut()
             .push(format!("create-bead {id} --repo {repo}"));
     }
-    fn fact(&self, bead: &str, kind: &str, actor: &str, cause: &str) -> Result<(), (i32, String)> {
+    fn fact(&self, bead: &str, kind: spira_config::fact_kind::FactKind, actor: &str, cause: &str) -> Result<(), (i32, String)> {
         self.calls.borrow_mut().push(format!("fact {bead} {kind} {actor} [{cause}]"));
-        use spira_config::fact_kind::KINDS;
-        if !KINDS.contains(&kind) {
-            return Err((3, format!("fact add: unknown kind {kind:?} (want one of {})", KINDS.join(", "))));
-        }
         Ok(())
     }
     fn set_carrier(&self, members: &[&str], by: Option<&str>, only_if_unset: bool) -> Result<String, (i32, String)> {
