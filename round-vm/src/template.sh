@@ -29,13 +29,14 @@ fi
 # default-end
 export PATH="$CARGO_HOME/bin:$PATH"
 export SPIRA_HOME="$work/spira"
-mkdir -p "$work/.runtime/spira"
+mkdir -p "$work/.runtime/spira" "$work/.runtime/testenv-scratch"
 nix_bin=/nix/var/nix/profiles/default/bin
 cat > "$work/template-config.toml" <<TEMPLATECFG
 [spira]
 run = "$work/.runtime/spira"
 releases = "$work/.runtime/releases"
 home_repo = "spira"
+testenv_scratch_root = "$work/.runtime/testenv-scratch"
 path = "$nix_bin:$CARGO_HOME/bin:$HOME/.cargo/bin"
 TEMPLATECFG
 export SPIRA_TOML="$work/spira/testlib/complete.toml:$work/template-config.toml"
