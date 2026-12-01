@@ -182,16 +182,22 @@ impl Def {
             return None;
         }
         let pkgs = self.bins.iter().fold(String::new(), |acc, b| acc + " -p " + &b.package);
-        let mut c = format!("cargo build -j {jobs} {}{pkgs}", spira_config::build::one_shot_words("dev"));
-        for b in &self.bins {
-            c.push_str(&format!(
-                // path-ok: the gate builds this binary into the gate tree and names where it lands.
-                " && {{ [ -x target/debug/{p} ] || {{ echo 'gate: {PATH}: bin {v} {p} built no target/debug/{p}'; exit 1; }}; }}",
-                p = b.package,
-                v = b.var
-            ));
-        }
-        Some(c)
+        Some(format!("cargo build -j {jobs} {}{pkgs}{}", spira_config::build::one_shot_words("dev"), self.tool_proofs()))
+    }
+
+    /// What follows a tools build: each `bin` package's binary exists.
+    pub fn tool_proofs(&self) -> String {
+        self.bins
+            .iter()
+            .map(|b| {
+                format!(
+                    // path-ok: the gate builds this binary into the gate tree and names where it lands.
+                    " && {{ [ -x target/debug/{p} ] || {{ echo 'gate: {PATH}: bin {v} {p} built no target/debug/{p}'; exit 1; }}; }}",
+                    p = b.package,
+                    v = b.var
+                )
+            })
+            .collect()
     }
 }
 

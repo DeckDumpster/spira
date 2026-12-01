@@ -1070,7 +1070,7 @@ impl<'w, W: World> Trial<'w, W> {
         let want_tree = w.rev_parse(&repo, &format!("{rev}^{{tree}}")).unwrap_or_default();
         let touched: Option<Vec<String>> = w.diff_raw(&repo, &base_rev, &rev).ok().map(|c| c.into_iter().map(|c| c.path).collect());
         let release = self.release_tools(&ctx, &tree, tree_def.as_ref(), touched.as_deref());
-        let tools = match tools_for(w, &tree, &want_tree, tree_def.as_ref(), jobs, release.as_deref()) {
+        let tools = match tools_for(w, &tree, &want_tree, tree_def.as_ref(), &comp, jobs, release.as_deref()) {
             Ok(t) => t,
             Err(e) => {
                 return v(NOVERDICT, "tools-unattributed", format!("{e}\ngate: no trial of {br} ran — refusing to judge with tools it cannot attribute."));
@@ -1390,7 +1390,8 @@ impl<'w, W: World> Trial<'w, W> {
                 return None;
             }
             let release = self.release_tools(&ctx, &tree, bdef.as_ref(), Some(&[]));
-            match tools_for(w, &tree, &base_tree, bdef.as_ref(), jobs, release.as_deref()) {
+            // The base never runs a unit composition: its trial is fences or testenv.
+            match tools_for(w, &tree, &base_tree, bdef.as_ref(), &Composition::Fences, jobs, release.as_deref()) {
                 Ok(t) => Some(t),
                 Err(e) => {
                     w.eprint(&format!("{e}\ngate: no base trial — {base}'s tools cannot be attributed to {base}'s tree."));
@@ -2798,12 +2799,16 @@ pub struct Tools {
 /// they are its binaries and nothing is built; Err names a tool it lacks, a harness fault. Else
 /// they are the tree's, which must hold `want` (a git tree id). Ok(None) when the definition
 /// builds nothing; Err naming the mismatch when the gate tree holds another tree, or its HEAD
-/// cannot be read — the caller refuses, never guesses.
+/// cannot be read — the caller refuses, never guesses. Under a unit `comp` the build is the
+/// build phase's first command with the tools in its selection ([`compose::unit_build_commands`]),
+/// so cargo compiles each unit once for both phases.
+#[allow(clippy::too_many_arguments)]
 pub fn tools_for<W: World>(
     w: &W,
     tree: &Path,
     want: &str,
     d: Option<&def::Def>,
+    comp: &Composition,
     jobs: u64,
     release: Option<&Path>,
 ) -> Result<Option<Tools>, String> {
@@ -2835,7 +2840,13 @@ pub fn tools_for<W: World>(
         w.eprint(&format!("gate: tools for tree {want} reused from {} (built from this tree)", t.dir.display()));
         return Ok(Some(t));
     }
-    t.build = d.tools_command(jobs);
+    t.build = match comp {
+        Composition::Unit { crates, test_bins, .. } => compose::unit_build_commands(crates, test_bins, &t.pkgs, jobs)
+            .into_iter()
+            .next()
+            .map(|bins| bins + &d.tool_proofs()),
+        _ => d.tools_command(jobs),
+    };
     Ok(Some(t))
 }
 
@@ -2876,6 +2887,16 @@ fn take_tiers<W: World>(w: &W, file: Option<&Path>) -> Vec<Tier> {
         }
     }
     tier::read(&text)
+}
+
+/// Adds the report cargo just left to `timing`, which holds this trial's earlier builds only
+/// when `built`. The first report is the one kept.
+fn add_timing<W: World>(w: &W, report: &Path, timing: &mut Option<(crate::buildtiming::Build, String)>, built: bool) {
+    let this = w.read(report).and_then(|h| Some((crate::buildtiming::parse(&h)?, h))).filter(|(_, h)| !h.is_empty());
+    *timing = match (timing.take().filter(|_| built), this) {
+        (Some((a, h)), Some((b, _))) => Some((a.plus(b), h)),
+        (a, b) => b.or(a),
+    };
 }
 
 /// `run_gate`, run once more without the compiler cache when it lost its sccache server.
@@ -3001,6 +3022,10 @@ pub fn run_composed<W: World>(
         (rc, out, wall)
     };
     let mut phases = Vec::new();
+    let report = tree.join(crate::buildtiming::REPORT);
+    // Whether `timing` and `built_secs` already hold a build of this trial.
+    let mut built = false;
+    let mut built_secs = 0;
     // THE TOOLS PHASE (sp-quu2w): the binaries the steps call, built from the tree under
     // test, before any step runs. A tree whose tools do not build is judged like any red.
     // Built into the shared target/, then installed into the directory keyed by the tree id
@@ -3008,8 +3033,18 @@ pub fn run_composed<W: World>(
     if let Some(tl) = tools.filter(|t| !t.release) {
         mark(first_state, "tools");
         if let Some(t) = &tl.build {
+            // A unit trial's tools build is its bins build: the compile is timed here.
+            let timed = prefix.is_empty() && matches!(comp, Composition::Unit { .. });
+            if timed {
+                w.remove(&report);
+            }
             let (rc, out, wall) = go("tools", env, t, test_secs);
             phases.push((format!("{prefix}tools"), wall));
+            if timed {
+                add_timing(w, &report, timing, built);
+                built = true;
+                built_secs = wall;
+            }
             if rc != 0 || w.signalled() {
                 return (rc, format!("{out}\ngate: phase 'tools' failed (exit {rc}): {t}"), phases);
             }
@@ -3096,7 +3131,8 @@ pub fn run_composed<W: World>(
     let mut steps: Vec<(&str, String)> = match comp {
         Composition::Unit { crates, targets, test_bins, .. } => {
             let [_, test] = compose::unit_commands_with(crates, test_bins, *targets, jobs, &limits.deny);
-            compose::unit_build_commands(crates, test_bins, jobs).into_iter().map(|c| ("build", c)).chain([test]).collect()
+            let tree_tools = tools.filter(|t| !t.release).map_or(&[][..], |t| &t.pkgs);
+            compose::unit_build_commands(crates, test_bins, tree_tools, jobs).into_iter().map(|c| ("build", c)).chain([test]).collect()
         }
         _ => Vec::new(),
     };
@@ -3104,8 +3140,6 @@ pub fn run_composed<W: World>(
     // passing (all of them after a unit or fences gate or suites-off; only those the gate
     // string's budget deferred or skipped after a suites gate).
     let mut reentry_done = false;
-    let mut built = false;
-    let mut built_secs = 0;
     loop {
         let (name, c) = if !steps.is_empty() {
             steps.remove(0)
@@ -3150,7 +3184,6 @@ pub fn run_composed<W: World>(
         } else {
             env
         };
-        let report = tree.join(crate::buildtiming::REPORT);
         let timed = name == "build" && prefix.is_empty();
         if timed {
             w.remove(&report);
@@ -3177,11 +3210,7 @@ pub fn run_composed<W: World>(
             tested(&o);
         }
         if timed {
-            let this = w.read(&report).and_then(|h| Some((crate::buildtiming::parse(&h)?, h))).filter(|(_, h)| !h.is_empty());
-            *timing = match (timing.take().filter(|_| built), this) {
-                (Some((a, h)), Some((b, _))) => Some((a.plus(b), h)),
-                (a, b) => b.or(a),
-            };
+            add_timing(w, &report, timing, built);
             built = true;
         }
         if !o.is_empty() {

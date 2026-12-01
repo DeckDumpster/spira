@@ -239,6 +239,12 @@ and build dependencies) plus the workspace-wide build inputs, and builds from th
 touches any of them. A diff or a workspace graph that cannot be read also builds from the tree. The log line
 says which, as `tools=release` or `tools=tree:<secs>`.
 
+In a unit trial the tools phase runs the build phase's `--bins` command, with the `bin` packages added to its
+selection, so that command is fresh when the build phase repeats it and no unit is compiled once for the tools
+and again for the tests. The compile is therefore timed in the tools phase: its `--timings` report counts in
+`compiled=`, `slowest=` and `twice=`, and its seconds in the build folder's first build. Every other trial
+builds only the `bin` packages.
+
 Tools built from the tree are copied into `target/tree-tools/<tree id>/` with a `TREE` stamp, and the steps
 get that path. Before the build the gate requires the worktree's head tree to equal the tree the trial
 judges; before any step runs it re-reads the stamp and checks every package is there. A keyed directory is
