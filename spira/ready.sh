@@ -338,7 +338,7 @@ if _agent_path="$(command -v "$AGENT" 2>/dev/null)"; then
          "WARNING by design: present but may lack credentials. Under an ephemeral profile this is expected."
 else
     WARN "agent absent — SPIRA_AGENT=$AGENT not on PATH; no calls will succeed" \
-         "Install the agent or set SPIRA_AGENT and SPIRA_PATH in ${SPIRA_TOML:-the Spira config file}.
+         "Install the agent or set SPIRA_AGENT and SPIRA_PATH in the Spira config file.
     Under an ephemeral profile this is expected output, not a fault."
 fi
 
@@ -391,7 +391,7 @@ else
     # Check for the two tagged panes (panel, health) that `layout` creates.
     if ! command -v tmux >/dev/null 2>&1; then
         WARN "tmux not on PATH — cannot check cockpit panes" \
-             "Install tmux or set SPIRA_PATH in ${SPIRA_TOML:-the Spira config file}."
+             "Install tmux or set SPIRA_PATH in the Spira config file."
     elif [ "$_ckp_tmux_up" = "0" ]; then
         WARN "no tmux server running — cockpit panes absent" \
              "Build the cockpit: layout up"

@@ -127,8 +127,6 @@ SPIRA_CONF_FILE cockpit/ops/src/health_main.rs
 SPIRA_CONF_FILE doctor/src/lib.rs
 SPIRA_CONF_FILE install/src/bin/install.rs
 SPIRA_CONF_FILE install/src/checks.rs
-SPIRA_CONF_FILE spira/archive.sh
-SPIRA_CONF_FILE spira/seed.sh
 SPIRA_CONF_FILE watchd/src/context.rs
 SPIRA_CONF_KEYS spira/conf.sh
 SPIRA_CONF_LOADED release/src/acceptance/phases.rs
