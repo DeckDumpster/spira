@@ -577,9 +577,9 @@ mod tests {
         let waiting = Arc::clone(&store);
         crate::serve::DEADLINE_HOLD.with(|h| {
             *h.borrow_mut() = Some(Box::new(move || {
-                let until = std::time::Instant::now() + HANG_GUARD;
+                let until = std::time::Instant::now() + HANG_GUARD; // clock-safe: caps the wait for the store's waiting-commit count
                 while waiting.contract().backend().commits_waiting() == 0 && std::time::Instant::now() < until {
-                    std::thread::sleep(std::time::Duration::from_millis(1));
+                    std::thread::sleep(std::time::Duration::from_millis(1)); // clock-safe: polls the store's waiting-commit count
                 }
             }))
         });
