@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 use std::thread::sleep;
 use std::time::Duration;
 
-use crate::layout::{now_epoch, Conf as LayoutConf};
+use crate::layout::Conf as LayoutConf;
 use crate::procfs;
 use crate::tmux::{classify_server_stderr, ServerState, Tmux};
 
@@ -102,8 +102,6 @@ unsafe fn libc_getuid() -> u32 {
     }
     getuid()
 }
-
-pub struct ReportLine(pub String);
 
 /// `probe` — read-only. Mirrors `report_state()`.
 pub fn probe_report(tmux: &Tmux, sessions: &[String]) -> Vec<String> {
@@ -517,10 +515,6 @@ pub fn from_env(tmux: Tmux, force: bool) -> Rebuild {
         mail_wanted,
         watchd_bin: std::env::var("WATCHD_BIN").unwrap_or_else(|_| "watchd".to_string()),
     }
-}
-
-pub fn now() -> i64 {
-    now_epoch()
 }
 
 #[cfg(test)]

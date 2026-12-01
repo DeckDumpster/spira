@@ -291,7 +291,7 @@ pub fn render_detail(now: i64, b: &Batch, ci: &CiView, forge_base: &str) -> Stri
     let outcome = if b.state == "closed" { "dropped with the batch" } else if b.state == "merged" { "landed" } else { "in the batch" };
     h.push_str(&format!("<h2>Members ({})</h2>", b.members.len()));
     for (bead, sha) in &b.members {
-        h.push_str(&format!("<a class=rc href=\"/stuck/{0}\"><span class=id>{0}</span> <span class=dim>{1} · {outcome}</span></a>", esc(bead), esc(sha.get(..9).unwrap_or(sha))));
+        h.push_str(&format!("<a class=rc href=\"/beads/{0}\"><span class=id>{0}</span> <span class=dim>{1} · {outcome}</span></a>", esc(bead), esc(sha.get(..9).unwrap_or(sha))));
     }
     h.push_str("<h2>CI</h2>");
     match ci {

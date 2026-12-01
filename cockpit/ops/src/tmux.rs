@@ -1,6 +1,6 @@
 //! tmux — the safe primitives `layout` and `rebuild` share: running the `tmux` binary,
-//! pane-tag read/write, and the process-identity checks that keep a repair from ever acting
-//! on the wrong server or the wrong process.
+//! pane-tag read/write, and the checks that keep a repair from ever acting on the wrong
+//! server or the wrong process.
 //!
 //! **Never `pgrep -f` / `pkill -f`.** Every process this module finds is found either by a
 //! pane's own `pane_pid` (from tmux itself) or, for the tmux *server* process, by walking
@@ -16,21 +16,6 @@
 use spira_config::bounded::Counted as _;
 use std::io;
 use std::process::{Command, Output, Stdio};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Role {
-    Health,
-    Mail,
-}
-
-impl Role {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Role::Health => "health",
-            Role::Mail => "mail",
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServerState {
@@ -53,50 +38,6 @@ pub fn classify_server_stderr(stderr: &str) -> ServerState {
     } else {
         ServerState::Wedged
     }
-}
-
-const HEALTH_SUFFIX: &str = "/cockpit/health.sh"; // not a path: suffix of an argv entry
-
-/// `classify_argv` — identity from the executable and (if the executable is a shell) the
-/// script it runs, by argv **position**, never by substring of the whole command line (a
-/// named scar: a system prompt merely *mentioning* `cockpit/health.sh` once mis-tagged an
-/// unrelated agent session).
-pub fn classify_argv(exe: &str, script: &str, mail_exe_basename: Option<&str>) -> Option<Role> {
-    if exe.ends_with(HEALTH_SUFFIX) || script.ends_with(HEALTH_SUFFIX) {
-        return Some(Role::Health);
-    }
-    if let Some(mail) = mail_exe_basename {
-        let exe_base = exe.rsplit('/').next().unwrap_or(exe);
-        if exe_base == mail {
-            return Some(Role::Mail);
-        }
-    }
-    None
-}
-
-/// `pane_role` over a set of argv vectors (the pane's own process plus its direct children,
-/// in the order they should be checked) — the process-tree walk is the caller's job (it
-/// needs `/proc`); this is the pure classification a test can drive with synthetic argv.
-pub fn pane_role<'a>(
-    argvs: impl IntoIterator<Item = &'a [String]>,
-    mail_exe_basename: Option<&str>,
-) -> Option<Role> {
-    for argv in argvs {
-        let Some(exe) = argv.first() else { continue };
-        let exe_base = exe.rsplit('/').next().unwrap_or(exe);
-        let mut script = "";
-        if matches!(exe_base, "bash" | "sh" | "dash") {
-            if let Some(a1) = argv.get(1) {
-                if !a1.starts_with('-') {
-                    script = a1;
-                }
-            }
-        }
-        if let Some(role) = classify_argv(exe, script, mail_exe_basename) {
-            return Some(role);
-        }
-    }
-    None
 }
 
 /// The listening socket's inode for `sock_path`, from `/proc/net/unix`'s text (flag
@@ -145,56 +86,6 @@ pub fn descendants_of(root: u32, pairs: &[(u32, u32)]) -> usize {
         }
     }
     count
-}
-
-/// `stale_clients` — clients idle past `idle_secs`, given `"<tty> <activity-epoch>"` lines
-/// (as `tmux list-clients -F '#{client_tty} #{client_activity}'` prints) and the current
-/// epoch. Pure, so a test drives it with synthetic lines and a fixed `now` instead of a real
-/// attached client.
-pub fn stale_clients(now: i64, lines: &str, idle_secs: i64) -> Vec<(String, i64)> {
-    let mut out = Vec::new();
-    for line in lines.lines() {
-        let mut parts = line.split_whitespace();
-        let (Some(tty), Some(act)) = (parts.next(), parts.next()) else {
-            continue;
-        };
-        let Ok(act) = act.parse::<i64>() else { continue };
-        let age = now - act;
-        if age > idle_secs {
-            out.push((tty.to_string(), age));
-        }
-    }
-    out
-}
-
-/// A repair that fails repeatedly must not be retried on every poll.
-pub fn heal_ready(stamp_epoch: Option<i64>, now: i64, cooldown: i64) -> bool {
-    match stamp_epoch {
-        None => true,
-        Some(t) => now - t >= cooldown,
-    }
-}
-
-/// `proc_start` — a process's start epoch from `ps -o etimes=`'s output (elapsed seconds),
-/// computed against `now`. Must never be called with an empty/unreadable `etimes`; the
-/// caller (which does the `ps` IO) treats that as "unreadable" and leaves the subject alone
-/// rather than reading a failed probe as epoch 0 — "infinitely old", which is what respawned
-/// a stale-detector's subject 2212 times in 70 minutes under load (the scar `layout.sh`
-/// itself cites). This function only does the arithmetic once `etimes` is known good.
-pub fn proc_start_from_etimes(now: i64, etimes: i64) -> i64 {
-    now - etimes
-}
-
-/// Should a pane (or process) running code since `started` be restarted, given the source
-/// file's mtime? Strictly newer, matching `[ "$mtime" -gt "$started" ]`.
-pub fn is_stale(mtime: i64, started: i64) -> bool {
-    mtime > started
-}
-
-/// Does the health pane need to be re-cut as a full-height column? Strictly shorter than
-/// the window, matching `[ "$hh" -lt "$wh" ]`.
-pub fn needs_full_height_rebuild(pane_height: i64, window_height: i64) -> bool {
-    pane_height < window_height
 }
 
 /// Thin wrapper over the `tmux` binary. Every call strips `TMUX`/`TMUX_PANE` from the
@@ -428,61 +319,6 @@ mod tests {
         assert_eq!(classify_server_stderr(""), ServerState::Wedged);
     }
 
-    #[test_id(tg8cqn8)]
-    #[test]
-    fn classify_argv_health_by_exe_or_script() {
-        assert_eq!(
-            classify_argv("opt/spira/cockpit/health.sh", "", None),
-            Some(Role::Health)
-        );
-        assert_eq!(
-            classify_argv("usr/bin/bash", "opt/spira/cockpit/health.sh", None),
-            Some(Role::Health)
-        );
-    }
-
-    #[test_id(txf3yet)]
-    #[test]
-    fn classify_argv_mail_by_basename_only() {
-        assert_eq!(
-            classify_argv("usr/local/bin/mailclient", "", Some("mailclient")),
-            Some(Role::Mail)
-        );
-        assert_eq!(classify_argv("usr/local/bin/other", "", Some("mailclient")), None);
-    }
-
-    #[test_id(t9v5vzc)]
-    #[test]
-    fn classify_argv_never_matches_substring_of_whole_command_line() {
-        // The named scar: a system prompt merely mentioning "cockpit/health.sh" must not
-        // classify as health when it is not argv[0] or the shell's script argument.
-        assert_eq!(
-            classify_argv(
-                "usr/bin/claude",
-                "",
-                None
-            ),
-            None
-        );
-    }
-
-    #[test_id(tfvtb3d)]
-    #[test]
-    fn pane_role_checks_pid_then_children_in_order() {
-        let child_argv = vec!["usr/bin/bash".to_string(), "opt/spira/cockpit/health.sh".to_string()];
-        let parent_argv = vec!["usr/bin/tmux".to_string()];
-        let argvs: Vec<&[String]> = vec![&parent_argv, &child_argv];
-        assert_eq!(pane_role(argvs, None), Some(Role::Health));
-    }
-
-    #[test_id(ts3f3k0)]
-    #[test]
-    fn pane_role_shell_dash_arg_is_not_treated_as_script() {
-        let argv = vec!["usr/bin/bash".to_string(), "-c".to_string()];
-        let argvs: Vec<&[String]> = vec![&argv];
-        assert_eq!(pane_role(argvs, None), None);
-    }
-
     #[test_id(t0hglya)]
     #[test]
     fn find_listening_inode_matches_flag_and_path() {
@@ -519,47 +355,6 @@ Num       RefCount Protocol Flags    Type St Inode Path
         let pairs = [(10, 20), (20, 10)];
         // Neither 10 nor 20 is "root", and the cycle must not hang the walk.
         assert_eq!(descendants_of(999, &pairs), 0);
-    }
-
-    #[test_id(t1vgwof)]
-    #[test]
-    fn stale_clients_only_past_threshold() {
-        let lines = "dev/pts/0 1000\ndev/pts/1 1900\n";
-        let out = stale_clients(2000, lines, 500);
-        assert_eq!(out, vec![("dev/pts/0".to_string(), 1000)]);
-    }
-
-    #[test_id(t05i84i)]
-    #[test]
-    fn heal_ready_true_when_no_stamp() {
-        assert!(heal_ready(None, 1000, 60));
-    }
-
-    #[test_id(t8ddnk0)]
-    #[test]
-    fn heal_ready_false_within_cooldown() {
-        assert!(!heal_ready(Some(950), 1000, 60));
-    }
-
-    #[test_id(tz2s6mb)]
-    #[test]
-    fn heal_ready_true_after_cooldown() {
-        assert!(heal_ready(Some(900), 1000, 60));
-    }
-
-    #[test_id(tyyztlw)]
-    #[test]
-    fn is_stale_strictly_greater() {
-        assert!(is_stale(100, 50));
-        assert!(!is_stale(50, 50));
-        assert!(!is_stale(50, 100));
-    }
-
-    #[test_id(tw8jvsx)]
-    #[test]
-    fn needs_full_height_rebuild_strictly_less() {
-        assert!(needs_full_height_rebuild(10, 40));
-        assert!(!needs_full_height_rebuild(40, 40));
     }
 }
 

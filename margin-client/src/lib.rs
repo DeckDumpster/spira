@@ -110,7 +110,6 @@ pub trait Margin {
     fn threads(&self, collection: &str) -> Result<Vec<Thread>, String>;
     fn document_text(&self, document: &str, version: u64) -> Result<String, String>;
     fn close(&self, collection: &str) -> Result<(), String>;
-    fn changes(&self, after: u64, hold_secs: u64) -> Result<Changes, String>;
 }
 
 /// Stands in for a reader whose config is missing: every call is refused with the config's own words,
@@ -140,9 +139,6 @@ impl Margin for Unconfigured {
         Err(self.0.clone())
     }
     fn close(&self, _: &str) -> Result<(), String> {
-        Err(self.0.clone())
-    }
-    fn changes(&self, _: u64, _: u64) -> Result<Changes, String> {
         Err(self.0.clone())
     }
 }

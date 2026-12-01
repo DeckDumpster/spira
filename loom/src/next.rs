@@ -456,7 +456,7 @@ fn below(p: &Page) -> String {
     let holds: String = v.holds.iter().map(|h| format!("<div class=row><b class=\"{}\">{}</b> {}<span class=\"t small dim\">{}</span></div>", if h.kind == "poison" { "red" } else { "amber" }, esc(&h.kind), h.count, h.top.iter().map(|(n, r)| format!("{n}× {}", linked(r))).collect::<Vec<_>>().join(" · "))).collect();
     b.push_str(&fold("more › holds", false, &format!("<span class=n>{}</span><span class=k>holds</span>", v.holds.iter().map(|h| h.count).sum::<usize>()), &holds));
     b.push_str(&fold("more › recent", false, &format!("<span class=n>{}</span><span class=k>recent</span>", v.recent.len()), &items(&v.recent)));
-    b.push_str(&format!("<div class=\"line small dim\">snapshot {} · <a href=\"/api/lifecycle\">raw JSON</a> · <a href=\"/api/ops\">ops JSON</a> · <a href=\"/lifecycle\">old page</a></div>", esc(&v.clock)));
+    b.push_str(&format!("<div class=\"line small dim\">snapshot {} · <a href=\"/api/lifecycle\">raw JSON</a> · <a href=\"/api/ops\">ops JSON</a></div>", esc(&v.clock)));
     b
 }
 

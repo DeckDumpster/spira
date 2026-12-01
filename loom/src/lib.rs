@@ -71,8 +71,6 @@ pub struct Config {
     pub desired_dir: String,
     /// The `units-install` that lists the enable manifest when no Composite declares units.
     pub units_install: String,
-    /// The `queue` whose `batch show` is a forge repo's open batch.
-    pub queue: String,
     /// The bounds `watch.transitions` judges by, pinned once; the refusal when they cannot be.
     pub transitions: Result<spira_runtime::tasks::e::watch_transitions::Config, String>,
     /// The age past which the reconciler's pass is shown stale.
@@ -112,7 +110,6 @@ impl Config {
                 Some(u) => u,
                 None => spira_config::release_env::tool("units-install")?,
             },
-            queue: spira_config::release_env::tool("queue")?,
             transitions: spira_runtime::tasks::e::watch_transitions::Config::pinned(),
             deadman_secs: cockpit_ops::health::goodput::deadman_secs(),
         })
@@ -141,7 +138,6 @@ impl Config {
             format!("SPIRA_BROKER={}\n", self.broker),
             format!("SPIRA_DESIRED_DIR={}\n", self.desired_dir),
             format!("SPIRA_UNITS_INSTALL={}\n", self.units_install),
-            format!("QUEUE_BIN={}\n", self.queue),
             format!("WATCH_TRANSITIONS={:?}\n", self.transitions),
             format!("DEADMAN_SECS={}\n", self.deadman_secs),
         ];
@@ -441,7 +437,7 @@ async fn vm_round_route(State(loom): State<Arc<Loom>>, axum::extract::Path(batch
     html_response(
         StatusCode::OK,
         format!(
-            "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>{refresh}<title>{id}</title><style>body{{font:14px monospace;margin:8px;background:#111;color:#ddd}}a{{color:#8cf}}pre{{white-space:pre-wrap;word-break:break-all}}</style><h3>{repo} · {id}</h3><p>{phase} · VM {vm}</p><p>members {members}</p><p><a href=/lifecycle>back</a></p><pre>{log}</pre>",
+            "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>{refresh}<title>{id}</title><style>body{{font:14px monospace;margin:8px;background:#111;color:#ddd}}a{{color:#8cf}}pre{{white-space:pre-wrap;word-break:break-all}}</style><h3>{repo} · {id}</h3><p>{phase} · VM {vm}</p><p>members {members}</p><p><a href=/>back</a></p><pre>{log}</pre>",
             id = stuck::esc(&b.id),
             repo = stuck::esc(&b.repo),
             phase = stuck::esc(&b.phase),
@@ -645,18 +641,6 @@ async fn factory_api_route(State(loom): State<Arc<Loom>>) -> Response {
 
 fn valid_bead_id(id: &str) -> bool {
     !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
-}
-
-async fn stuck_bead_redirect(axum::extract::Path(id): axum::extract::Path<String>) -> Response {
-    if !valid_bead_id(&id) {
-        return html_response(StatusCode::BAD_REQUEST, "<!doctype html><p>not a bead id</p>".into());
-    }
-    Response::builder()
-        .status(StatusCode::MOVED_PERMANENTLY)
-        .header(header::LOCATION, format!("/beads/{id}")) // not a path: URL path
-        .header(header::CACHE_CONTROL, "no-store")
-        .body(axum::body::Body::empty())
-        .expect("a redirect with a valid status and headers")
 }
 
 fn bead_rounds_html(snap: &cockpit_ops::lcview::Snapshot, id: &str) -> String {
@@ -1023,7 +1007,7 @@ async fn next_route(State(loom): State<Arc<Loom>>, uri: axum::http::Uri) -> Resp
         Err(e) => return unavailable("overview", &e),
     };
     let now = now_s();
-    // The pass file is read fresh, as the old lifecycle page did, so the bar is live; the
+    // The pass file is read fresh, so the bar is live; the
     // overview draws it once, on the round it names.
     if let Some(p) = std::fs::read(std::path::Path::new(&loom.config().run).join("round-progress.json"))
         .ok()
@@ -1050,18 +1034,8 @@ async fn next_route(State(loom): State<Arc<Loom>>, uri: axum::http::Uri) -> Resp
         .expect("a response with a valid status and headers")
 }
 
-async fn to_root() -> axum::response::Redirect {
-    axum::response::Redirect::permanent("/")
-}
-
 pub fn router(loom: Arc<Loom>) -> Router {
     Router::new()
-        // The web-native site is the root (switched per Ryan 2026-10-28, "ship it"); the pages it
-        // replaced and its preview path redirect there so old links keep working.
-        .route("/next", get(to_root))
-        .route("/next/", get(to_root))
-        .route("/lifecycle", get(to_root))
-        .route("/states", get(to_root))
         .route("/shots/{bead}/{tip}/{file}", get(shot_route))
         .route("/rounds/{batch}", get(vm_round_route))
         .route("/api/lifecycle", get(lifecycle_api_route))
@@ -1069,7 +1043,6 @@ pub fn router(loom: Arc<Loom>) -> Router {
         .route("/api/stuck", get(stuck_api_route))
         .route("/factory", get(factory_page_route))
         .route("/api/factory", get(factory_api_route))
-        .route("/stuck/{id}", get(stuck_bead_redirect))
         .route("/beads/{id}", get(stuck_bead_route))
         .route("/units", get(units_page_route))
         .route("/api/units", get(units_api_route))
@@ -1210,7 +1183,6 @@ pub(crate) mod in_process_tests {
             broker: String::new(),
             desired_dir: String::new(),
             units_install: String::new(),
-            queue: String::new(),
             transitions: Err("not pinned in this test".into()),
             deadman_secs: 300,
         }
@@ -1581,6 +1553,76 @@ pub(crate) mod in_process_tests {
         plant_document(d.path(), &quiet.to_string(), now_s() - LIFECYCLE_STALE_S - 30);
         let (_, old) = served(&loom).await;
         assert_eq!(old["stale"], json!(true), "{old}");
+    }
+
+    /// The status line of a `GET path` served by the real router.
+    async fn router_status(path: &str) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router(Arc::new(Loom::new(test_config())))).await });
+        let request = format!("GET {path} HTTP/1.1\r\nHost: loom\r\nConnection: close\r\n\r\n");
+        let status = tokio::task::spawn_blocking(move || {
+            use std::io::{BufRead, Write};
+            let mut stream = std::net::TcpStream::connect(addr).unwrap();
+            stream.write_all(request.as_bytes()).unwrap();
+            let mut line = String::new();
+            std::io::BufReader::new(stream).read_line(&mut line).unwrap();
+            line.trim_end().to_string()
+        })
+        .await
+        .unwrap();
+        server.abort();
+        status
+    }
+
+    #[test_id(tnlgn35)]
+    #[tokio::test]
+    async fn no_page_links_to_a_retired_path_and_the_retired_paths_are_not_found() {
+        let d = testkit::TempDir::new("loom-no-retired-links");
+        let loom = Arc::new(Loom::with_limits(Config { run: d.path().to_str().unwrap().into(), runtime_dir: d.path().to_str().unwrap().into(), ..test_config() }, Arc::new(|_| Ok(Default::default()))));
+        let log = d.join("r1.log");
+        std::fs::write(&log, "building\n").unwrap();
+        let doc = serde_json::json!({"now": now_s(), "release": "", "world": "", "base": "", "rows": [], "meta": {}, "on_base": {}, "ceiling": 0, "tails": {}, "errors": [], "store_errors": [],
+            "batches": [{"id": "r1", "state": "OPEN", "last_at": 0, "members": ["sp-a"], "repo": "spira", "log": log.to_str().unwrap()}]});
+        plant_document(d.path(), &doc.to_string(), now_s());
+        async fn html(r: Response) -> String {
+            assert_eq!(r.status(), StatusCode::OK);
+            String::from_utf8(axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap()
+        }
+        let forge = forge_rounds::Batch { repo: "deck".into(), pr: "12".into(), members: vec![("sp-a".into(), "abc".into())], ..Default::default() };
+        std::fs::write(d.join("cockpit.env"), "SP_AT='1'\n").unwrap();
+        let (units_loom, _) = counting_loom();
+        let at = now_s() - 7200;
+        let stuck_rows = stuck::build(now_s(), &[], &[json!({"bead_id": "sp-a", "state": "WORKING", "holds": "[]", "entered_at": at, "p95_s": 60, "samples": 20})], &Default::default());
+        assert!(!stuck_rows.is_empty(), "the stuck page draws a row to link");
+        let bead = json!({"bead": {"state": "WORKING", "holds": "[]", "title": "t", "gate_key": "waits on sp-abcd12"}, "events": []});
+        let batch = json!({"batch_id": "r1", "state": "OPEN", "members": [{"bead_id": "sp-a"}]});
+        let round = rounds::Detail { now: now_s(), batch: &batch, logs: Vec::new(), selected: None, tail: String::new() };
+        let pages = [
+            ("/", html(next_route(State(loom.clone()), "/".parse().unwrap()).await).await),
+            ("/rounds/{batch}", html(vm_round_route(State(loom.clone()), axum::extract::Path("r1".into())).await).await), // not a path: route URL
+            ("/rounds/{repo}/{batch}", forge_rounds::render_detail(now_s(), &forge, &forge_rounds::CiView::NoRun, "")), // not a path: route URL
+            ("/stuck", stuck::render_page(now_s(), &stuck_rows)), // not a path: route URL
+            ("/beads/{id}", stuck::render_bead(now_s(), "sp-a", &bead, "")), // not a path: route URL
+            ("/beads/{ask}", stuck::render_ask(now_s(), "sp-q", &json!({"state": "OPEN", "work_bead": "sp-a"}), &Value::Null)), // not a path: route URL
+            ("/rounds", rounds::render_list(now_s(), std::slice::from_ref(&batch), None)), // not a path: route URL
+            ("/rounds/spira/{id}", rounds::render_detail(&round, None)), // not a path: route URL
+            ("/units", html(units_page_route(State(units_loom)).await).await), // not a path: route URL
+            ("/dwarves", html(dwarves_page_route(State(loom.clone())).await).await), // not a path: route URL
+            ("/goodput", html(goodput_page_route(State(loom.clone())).await).await), // not a path: route URL
+            ("/factory", html(factory_page_route(State(loom.clone())).await).await), // not a path: route URL
+        ];
+        for (path, page) in pages {
+            let bare = page.replace(['"', '\''], "");
+            assert!(bare.contains("href=/"), "{path} has links to judge: {page}");
+            for retired in ["href=/next", "href=/lifecycle", "href=/states", "href=/stuck/"] {
+                assert!(!bare.contains(retired), "{path} carries {retired}");
+            }
+        }
+        assert_eq!(router_status("/factory").await, "HTTP/1.1 200 OK", "the probe reaches the router"); // not a path: route URL
+        for path in ["/next", "/next/", "/lifecycle", "/states", "/stuck/sp-a"] { // not a path: route URLs
+            assert_eq!(router_status(path).await, "HTTP/1.1 404 Not Found", "{path}");
+        }
     }
 
     // covers: UC-cockpit-observability-52

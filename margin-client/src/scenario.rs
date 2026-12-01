@@ -33,6 +33,20 @@ fn browser(base: &str, method: &str, route: &str, body: Option<&Value>) -> Resul
     sent.map_err(|e| format!("{method} {route}: {e}"))?.into_string().map_err(|e| e.to_string())
 }
 
+/// One poll of the change feed, sent here because the client only builds the request and reads the reply.
+fn feed(m: &HttpMargin) -> Result<Changes, String> {
+    let req = m.changes_request(0, 0)?;
+    let sent = ureq::AgentBuilder::new().timeout(req.timeout).build().get(&req.url).set("Authorization", &format!("Bearer {}", req.token)).set("Accept", crate::ChangesRequest::ACCEPT).call();
+    match sent {
+        Ok(r) => {
+            let status = r.status();
+            req.reply(status, &r.into_string().map_err(|e| e.to_string())?)
+        }
+        Err(ureq::Error::Status(code, r)) => req.reply(code, &r.into_string().unwrap_or_default()),
+        Err(e) => Err(req.silent(&e.to_string())),
+    }
+}
+
 pub fn run(m: &HttpMargin) -> Result<Seen, String> {
     let docs = [Doc { path: "src/a.rs".into(), kind: "code".into(), text: FIRST.into() }, Doc { path: "src/b.rs".into(), kind: "code".into(), text: "fn b() {}\n".into() }];
     let collection = m.post_collection("Scenario", "cover words", &docs, None)?;
@@ -56,7 +70,7 @@ pub fn run(m: &HttpMargin) -> Result<Seen, String> {
 
     browser(&m.base, "POST", &format!("/c/{id}/publish"), Some(&json!({})))?; // not a path: the reader's route
     let published = m.collection(id)?;
-    let changes = m.changes(0, 0)?;
+    let changes = feed(m)?;
     m.close(id)?;
     let closed = m.collection(id)?;
     Ok(Seen { collection, open, held, reply, his_on_first_version, agent_thread, second_version, all, first_text, second_text, published, changes, closed })
