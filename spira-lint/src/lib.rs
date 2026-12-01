@@ -787,6 +787,28 @@ pub(crate) mod testutil {
     use std::fs;
     use std::path::Path;
 
+    /// Every file under `root/rel` that `keep` accepts, as `root`-relative paths: a real tree
+    /// listed without git. `target` and dot directories are not entered.
+    pub fn files_under(root: &Path, rel: &str, keep: impl Fn(&str) -> bool) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut dirs = vec![rel.to_string()];
+        while let Some(d) = dirs.pop() {
+            for e in fs::read_dir(root.join(&d)).unwrap() {
+                let e = e.unwrap();
+                let name = e.file_name().to_string_lossy().into_owned();
+                let p = if d.is_empty() { name.clone() } else { format!("{d}/{name}") };
+                if e.file_type().unwrap().is_dir() {
+                    if name != "target" && !name.starts_with('.') {
+                        dirs.push(p);
+                    }
+                } else if keep(&p) {
+                    out.push(p);
+                }
+            }
+        }
+        out
+    }
+
     /// A scratch directory removed on drop (testkit's, with this crate's fixture helpers).
     pub struct TempDir(pub testkit::TempDir);
 

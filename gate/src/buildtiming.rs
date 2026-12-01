@@ -1,6 +1,7 @@
 //! Where a unit gate's build phase went: cargo's `--timings` report read back.
 
 use serde_json::Value;
+use std::collections::BTreeSet;
 
 /// Where `cargo build --timings` leaves the latest report, under the tree's target directory.
 pub const REPORT: &str = "target/cargo-timings/cargo-timing.html";
@@ -15,11 +16,17 @@ pub struct Unit {
     pub start: f64,
 }
 
+/// What names a compiled unit in both reports of a phase: package, target and mode.
+pub type Key = (String, String, String);
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Build {
     pub compiled: u64,
     pub fresh: u64,
     pub slowest: Vec<Unit>,
+    pub units: BTreeSet<Key>,
+    /// Units both reports compiled: the two builds resolved something differently.
+    pub twice: u64,
 }
 
 impl Build {
@@ -27,6 +34,8 @@ impl Build {
     pub fn plus(mut self, o: Build) -> Build {
         self.compiled += o.compiled;
         self.fresh += o.fresh;
+        self.twice = self.units.intersection(&o.units).count() as u64;
+        self.units.extend(o.units);
         self.slowest.extend(o.slowest);
         self.slowest.sort_by(|a, b| b.secs.total_cmp(&a.secs));
         self.slowest.truncate(SLOWEST);
@@ -46,10 +55,11 @@ impl Build {
     /// The gate.log fields after the phases.
     pub fn suffix(&self) -> String {
         format!(
-            " compiled={} fresh={} slowest={}",
+            " compiled={} fresh={} slowest={} twice={}",
             self.compiled,
             self.fresh,
-            self.slowest_field()
+            self.slowest_field(),
+            self.twice
         )
     }
 }
@@ -74,8 +84,10 @@ fn summary(html: &str, label: &str) -> Option<u64> {
 pub fn parse(html: &str) -> Option<Build> {
     let data = html.split_once("const UNIT_DATA = ")?.1;
     let units = serde_json::Deserializer::from_str(data).into_iter::<Value>().next()?.ok()?;
+    let units = units.as_array()?;
+    let text = |u: &Value, field: &str| u[field].as_str().unwrap_or("").to_string();
+    let keys = units.iter().map(|u| (text(u, "name"), text(u, "target"), text(u, "mode"))).collect();
     let mut all: Vec<Unit> = units
-        .as_array()?
         .iter()
         .map(|u| Unit {
             package: u["name"].as_str().unwrap_or("?").to_string(),
@@ -90,6 +102,8 @@ pub fn parse(html: &str) -> Option<Build> {
         compiled: summary(html, "Dirty units").unwrap_or(0),
         fresh: summary(html, "Fresh units").unwrap_or(0),
         slowest: all,
+        units: keys,
+        twice: 0,
     })
 }
 
@@ -141,5 +155,27 @@ const x = 1;
     fn the_gate_log_suffix_has_every_field() {
         let b = parse(REPORT_HTML).unwrap();
         assert!(b.suffix().starts_with(" compiled=7 fresh=3 slowest=runtime/lib:88.4@4.2,"));
+        assert!(b.suffix().contains(" twice="), "{}", b.suffix());
+    }
+
+    fn report(units: &str) -> Build {
+        parse(&format!("const UNIT_DATA = [{units}];")).unwrap()
+    }
+
+    #[test_id(thz70us)]
+    #[test]
+    fn two_reports_count_the_units_both_compiled() {
+        let bins = report(
+            r#"{"name":"tokio","mode":"todo","target":"","start":0.0,"duration":2.0},
+               {"name":"runtime","mode":"todo","target":"","start":2.0,"duration":3.0}"#,
+        );
+        let tests = report(
+            r#"{"name":"tokio","mode":"todo","target":"","start":0.0,"duration":2.5},
+               {"name":"runtime","mode":"todo","target":" (test)","start":2.5,"duration":9.0},
+               {"name":"runtime","mode":"run-custom-build","target":"","start":2.5,"duration":0.1}"#,
+        );
+        assert!(bins.suffix().ends_with(" twice=0"), "{}", bins.suffix());
+        let both = bins.plus(tests).suffix();
+        assert!(both.ends_with(" twice=1"), "{both}");
     }
 }
