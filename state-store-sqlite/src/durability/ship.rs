@@ -9,7 +9,8 @@
 //!   newest uploaded, each written durably after the step it records;
 //! - `queue/<kind>/<name>`: staged and not yet uploaded;
 //! - `sent/<kind>/<name>`: the local copy of each object exactly as it was uploaded, which the
-//!   drill restores, and `sums/<name>`: each snapshot's SHA-256 as it was staged;
+//!   drill restores. `sent/` is laid out as the destination is; `sum/<name>` is the SHA-256 of
+//!   `snapshot/<name>` as it was staged, uploaded ahead of it;
 //! - `snapshot.partial`, `last-snapshot` and `last-snapshot-rev`: the copy in progress, and
 //!   when and at which revision the last one finished.
 //!
@@ -25,7 +26,7 @@ use sha2::{Digest, Sha256};
 use state_store::Backend;
 
 use super::put::Put;
-use super::revlog::{self, Run, REVLOG, SNAPSHOT};
+use super::revlog::{self, Run, REVLOG, SNAPSHOT, SUM};
 use crate::SqliteBackend;
 
 /// Local snapshots kept in `sent/`; the runs older than the oldest of them are pruned.
@@ -199,7 +200,7 @@ impl SnapCore {
         let to = self.queue(SNAPSHOT).join(&name);
         fs.create_dir(&self.queue(SNAPSHOT)).map_err(io(&to))?;
         fs.sync_file(&partial).map_err(io(&partial))?;
-        write_durably(fs, &sum_path(&self.dir, &name), sha256_file(fs, &partial)?.as_bytes())?;
+        write_durably(fs, &self.queue(SUM).join(&name), sha256_file(fs, &partial)?.as_bytes())?;
         fs.rename(&partial, &to).map_err(io(&to))?;
         fs.sync_dir(&self.queue(SNAPSHOT)).map_err(io(&self.queue(SNAPSHOT)))?;
         self.last_rev.set(fs, rev)?;
@@ -311,9 +312,15 @@ pub fn sha256_file(fs: &dyn Fs, path: &Path) -> Result<String, String> {
         .collect())
 }
 
-/// Where a snapshot's staged SHA-256 is kept, beside the ship directory's objects.
-pub fn sum_path(dir: &Path, snapshot: &str) -> PathBuf {
-    dir.join("sums").join(snapshot)
+/// A ship directory written before sums were objects holds them in `sums/`, never uploaded.
+fn queue_unshipped_sums(fs: &dyn Fs, dir: &Path) -> Result<(), String> {
+    let (old, queue) = (dir.join("sums"), dir.join("queue").join(SUM));
+    for n in names(fs, &old)? {
+        fs.create_dir(&queue).map_err(io(&queue))?;
+        fs.rename(&old.join(&n), &queue.join(&n)).map_err(io(&queue))?;
+        fs.sync_dir(&queue).map_err(io(&queue))?;
+    }
+    Ok(())
 }
 
 fn mtime_ms(fs: &dyn Fs, path: &Path) -> Option<u64> {
@@ -382,6 +389,7 @@ impl Shipper {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(io(&partial)(e)),
         }
+        queue_unshipped_sums(fs.as_ref(), &cfg.dir)?;
         let core = Arc::new(SnapCore {
             fs: fs.clone(),
             backend: backend.clone(),
@@ -596,7 +604,7 @@ impl Shipper {
         let keep_from = snaps[snaps.len() - KEEP_SNAPSHOTS].0;
         let sweep = self.pruned_to != Some(keep_from);
         for (_, n) in &snaps[..snaps.len() - KEEP_SNAPSHOTS] {
-            for p in [self.sent(SNAPSHOT).join(n), sum_path(&self.cfg.dir, n)] {
+            for p in [self.sent(SNAPSHOT).join(n), self.sent(SUM).join(n)] {
                 match self.fs.remove(&p) {
                     Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(&p)(e)),
                     _ => {}
@@ -637,12 +645,20 @@ pub fn drain(fs: &dyn Fs, dir: &Path, put: &dyn Put) -> Result<Drained, String> 
     Ok(out)
 }
 
-/// [`drain`] for the one `kind` (`REVLOG` or `SNAPSHOT`) alone.
+/// [`drain`] for the one `kind` (`REVLOG` or `SNAPSHOT`) alone. The snapshots' drain uploads
+/// their sums first, so no snapshot is off-box without the sum that checks it.
 pub fn drain_kind(fs: &dyn Fs, dir: &Path, kind: &str, put: &dyn Put) -> Result<Drained, String> {
-    let queue = dir.join("queue").join(kind);
-    let sent = dir.join("sent").join(kind);
+    let queued = |kind: &str| names(fs, &dir.join("queue").join(kind));
+    let objects = queued(kind)?;
+    let mut batch = Vec::new();
+    // Listed after the snapshots: a sum is staged before its snapshot, so this holds each one's.
+    if kind == SNAPSHOT {
+        batch.extend(queued(SUM)?.into_iter().map(|n| (SUM, n)));
+    }
+    batch.extend(objects.into_iter().map(|n| (kind, n)));
     let mut out = Drained::default();
-    for n in names(fs, &queue)? {
+    for (kind, n) in batch {
+        let (queue, sent) = (dir.join("queue").join(kind), dir.join("sent").join(kind));
         let (file, object) = (queue.join(&n), format!("{kind}/{n}"));
         if let Err(e) = put.put(&file, &object) {
             out.failed = Some(e);

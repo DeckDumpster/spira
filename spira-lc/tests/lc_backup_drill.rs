@@ -8,14 +8,15 @@ use std::process::Command;
 const SCRIPT: &str = include_str!("../../spira/lc-backup.sh");
 const FUNCTIONS: &[&str] = &[
     "_lcb_dbs", "_lcb_db_dir", "_lcb_stamp", "_lcb_require_db", "_lcb_sql", "_lcb_lock", "_lcb_work", "_lcb_sync_dir",
-    "_lcb_verdict", "_lcb_drill_fail", "_lcb_restored_sql", "_lcb_text", "_lcb_query_report", "_lcb_lap", "_lcb_phases_note", "_lcb_drill_db_locked", "_lcb_drill_db", "_lcb_drill_control", "cmd_drill",
+    "_lcb_verdict", "_lcb_drill_fail", "_lcb_restored_sql", "_lcb_restore", "_lcb_drill_admit", "_lcb_admit_any", "cmd_restore", "_lcb_text", "_lcb_query_report", "_lcb_lap", "_lcb_phases_note", "_lcb_drill_db_locked", "_lcb_drill_db", "_lcb_drill_control", "cmd_drill",
 ];
 const STUBS: &str = r#"#!/bin/bash
 advance() { echo "$(( $(cat "$STUB_CLOCK") + ${1:-0} ))" > "$STUB_CLOCK"; }
 case "$(basename "$0")" in
 dolt)
+    echo "dolt $* in ${PWD##*/}" >> "$STUB_LOG"
     case "$1 $2" in
-    "backup restore") advance "$STUB_ADV_RESTORE"; [ -z "${STUB_RESTORE_FAIL:-}" ] || exit 5; mkdir -p "$4"; exit 0 ;;
+    "backup restore") advance "$STUB_ADV_RESTORE"; [ -z "${STUB_RESTORE_FAIL:-}" ] || { printf '%s' "${STUB_RESTORE_ERR:-}" >&2; mkdir -p "$4"; exit 5; }; mkdir -p "$4"; exit 0 ;;
     esac
     q="$5"
     case "$q" in
@@ -29,6 +30,7 @@ spira-lc)
     [ "$1" != admin-drill ] || { printf '%s\n' "$STUB_DRILL_OUT"; exit 0; }
     sleep "${STUB_REAL_SLEEP:-0}"; advance "$STUB_ADV_ASSEMBLE"
     m="$STUB_MANIFEST"
+    case "$2 $4" in "--from --db") for l in manifests files; do echo "offbox $l -> $(readlink "$3/$5/$l")" >> "$STUB_LOG"; done ;; esac
     while [ $# -gt 0 ]; do [ "$1" = --manifest ] && m="$2"; shift; done
     echo "$STUB_SET_HEAD 1 1024 $m" ;;
 esac
@@ -50,6 +52,9 @@ struct Run {
     assembled: String,
     drill_ok: bool,
     control: String,
+    /// Whether `into/spira`, `into/spira/kept` and anything else under `into` remain.
+    left: [bool; 3],
+    root: String,
 }
 
 #[derive(Default)]
@@ -60,6 +65,9 @@ struct Knobs {
     assemble: u64,
     real_assemble_sleep: u64,
     mktemp_fails: bool,
+    restore_err: &'static str,
+    /// Directories made before the script runs, under the working directory.
+    holds: &'static [&'static str],
 }
 
 const DRILL_OUT: &str = "sqlite-checkpoint: /x/control.db: 482 passes\ndrill ok: snapshot at 0, restored through 6, 6 keys compared";
@@ -78,6 +86,9 @@ fn drill_with(args: &str, restored: &str, contains: &str, contains_err: &str, he
     for n in ["dolt", "spira-lc"] {
         testkit::write_exe(d.join("bin").join(n), STUBS);
     }
+    for sub in knobs.holds {
+        std::fs::create_dir_all(d.join(sub)).unwrap();
+    }
     if knobs.mktemp_fails {
         testkit::write_exe(d.join("bin/mktemp"), "#!/bin/sh\nexit 1\n");
     }
@@ -92,7 +103,8 @@ fn drill_with(args: &str, restored: &str, contains: &str, contains_err: &str, he
         script += "\n";
     }
     script += "_lcb_now_ns() { echo \"$(( $(cat \"$STUB_CLOCK\") * 1000000000 ))\"; }\n";
-    script += &format!("_LCB_DRILL_DEADLINE=$(( $(date +%s) + 5 ))\ncmd_drill {args}\n");
+    let command = if args.starts_with("restore") { format!("cmd_{args}") } else { format!("cmd_drill {args}") };
+    script += &format!("_LCB_DRILL_DEADLINE=$(( $(date +%s) + 5 ))\n{command}\n");
     let out = Command::new("bash")
         .arg("-c")
         .arg(&script)
@@ -121,6 +133,7 @@ fn drill_with(args: &str, restored: &str, contains: &str, contains_err: &str, he
         .env("STUB_CONTAINS_ERR", contains_err)
         .env("STUB_HEAD_ERR", head_err)
         .env("STUB_RESTORE_FAIL", restore_fail)
+        .env("STUB_RESTORE_ERR", knobs.restore_err)
         .env("MANIFEST", &manifest)
         .output()
         .unwrap();
@@ -131,6 +144,12 @@ fn drill_with(args: &str, restored: &str, contains: &str, contains_err: &str, he
         drill_ok: d.join("run/lc-backup/alpha/drill.ok").exists(),
         control: std::fs::read_to_string(d.join("run/lc-backup/control/drill.verdict")).unwrap_or_default(),
         assembled: std::fs::read_to_string(d.join("assemble.log")).unwrap_or_default(),
+        left: [
+            d.join("into/spira").exists(),
+            d.join("into/spira/kept").exists(),
+            std::fs::read_dir(d.join("into")).is_ok_and(|mut e| e.any(|e| e.unwrap().file_name() != "spira")),
+        ],
+        root: d.display().to_string(),
     }
 }
 
@@ -237,7 +256,7 @@ fn the_control_verdict_keeps_the_drill_ok_line_and_its_seconds() {
 #[test_id(tjruezk)]
 #[test]
 fn a_phase_clock_counts_the_seconds_the_phase_took() {
-    let knobs = Knobs { restore: 3, live: 2, restored: 1, assemble: 0, real_assemble_sleep: 1, mktemp_fails: false };
+    let knobs = Knobs { restore: 3, live: 2, restored: 1, assemble: 0, real_assemble_sleep: 1, ..Default::default() };
     let r = drill_with("--db alpha", "hhhh", "1", "", "", "", DRILL_OUT, &knobs);
     assert_eq!(r.code, Some(0), "{}", r.out);
     let want = "quiet wait 0s, lock wait 0s, assemble 0s, restore 3s, head check 0s, live counts 2s, restored counts 1s";
@@ -262,6 +281,84 @@ fn a_control_drill_with_no_scratch_dir_says_so_in_its_verdict_and_on_stderr() {
     let want = "lc-backup: drill: control: cannot make a scratch dir under ";
     assert!(r.control.starts_with(want) && r.control.ends_with("scratch\n"), "{}", r.control);
     assert!(r.out.contains(&r.control), "{}", r.out);
+}
+
+#[test_id(tfexkyh)]
+#[test]
+fn the_drill_assembles_from_a_scratch_tree_laid_out_as_the_bucket_is() {
+    let r = drill("--db alpha", "hhhh", "1", "", "", "");
+    assert_eq!(r.code, Some(0), "{}", r.out);
+    let scratch = format!("--from {}/scratch/alpha.", r.root);
+    let call = r.assembled.lines().find(|l| l.starts_with("admin-dolt-assemble ")).unwrap();
+    assert!(call.contains(&scratch) && call.contains("/offbox --db alpha --out ") && !call.contains("--state") && !call.contains("--files"), "{call}");
+    for want in [format!("offbox manifests -> {}/run/lc-backup/alpha/manifests", r.root), format!("offbox files -> {}/sync/alpha", r.root)] {
+        assert!(r.assembled.lines().any(|l| l == want), "{want} missing: {}", r.assembled);
+    }
+}
+
+const RESTORE: &str = "restore --from D --db spira --into into";
+
+fn restore(contains: &str, restore_fail: &str, knobs: Knobs) -> Run {
+    drill_with(RESTORE, "rrrr", contains, "", "", restore_fail, DRILL_OUT, &knobs)
+}
+
+#[test_id(ty977q1)]
+#[test]
+fn a_restore_assembles_the_downloaded_tree_restores_it_and_then_checks_the_head() {
+    let r = restore("1", "", Knobs::default());
+    assert_eq!(r.code, Some(0), "{}", r.out);
+    let at = |want: &str| r.assembled.find(want).unwrap_or_else(|| panic!("{want} missing: {}", r.assembled));
+    let assemble = at("admin-dolt-assemble --from D --db spira --out ");
+    let restored = at("dolt backup restore file://");
+    let checked = at("FROM dolt_log WHERE commit_hash = 'hhhh'");
+    assert!(assemble < restored && restored < checked, "{}", r.assembled);
+    assert!(r.assembled.lines().any(|l| l.starts_with("dolt backup restore file://") && l.ends_with("/snap spira in into")), "{}", r.assembled);
+    assert!(r.out.contains("lc-backup: restore ok") && r.out.contains("hhhh"), "{}", r.out);
+    assert_eq!(r.left, [true, false, false], "the store stays and the work dir goes");
+}
+
+#[test_id(t57o4ia)]
+#[test]
+fn a_restore_refuses_a_data_dir_that_already_holds_the_database_and_leaves_it_alone() {
+    let r = restore("1", "", Knobs { holds: &["into/spira/kept"], ..Default::default() });
+    assert_eq!(r.code, Some(1), "{}", r.out);
+    assert!(r.out.contains("into/spira exists; a restore never overwrites"), "{}", r.out);
+    assert_eq!(r.assembled, "", "nothing ran");
+    assert!(r.left[1]);
+}
+
+#[test_id(t2mn8n5)]
+#[test]
+fn a_failing_restore_carries_the_tools_stderr_and_leaves_no_half_restored_database() {
+    let r = restore("1", "fail", Knobs { restore_err: "no space left on device", ..Default::default() });
+    assert_eq!(r.code, Some(1), "{}", r.out);
+    assert!(r.out.contains("restore of 20261120T164737186Z-hhhh failed: no space left on device"), "{}", r.out);
+    assert_eq!(r.left, [false, false, false]);
+}
+
+#[test_id(tw6gem2)]
+#[test]
+fn a_restore_whose_history_lacks_the_manifests_head_fails_and_leaves_no_database_behind() {
+    let r = restore("0", "", Knobs::default());
+    assert_eq!(r.code, Some(1), "{}", r.out);
+    assert!(r.out.contains("head hhhh not shown to be in the history restored from 20261120T164737186Z-hhhh"), "{}", r.out);
+    assert_eq!(r.left, [false, false, false]);
+}
+
+#[test_id(thnl8qn)]
+#[test]
+fn a_restore_missing_a_flag_or_naming_a_path_as_its_database_is_a_usage_error() {
+    for args in ["restore --from D --db spira", "restore --from D --into into", "restore --db spira --into into", "restore --from D --db ../x --into into"] {
+        let r = drill_with(args, "rrrr", "1", "", "", "", DRILL_OUT, &Knobs::default());
+        assert_eq!(r.code, Some(2), "{args}: {}", r.out);
+        assert_eq!(r.assembled, "", "{args}");
+    }
+}
+
+#[test_id(tbnx3ut)]
+#[test]
+fn the_script_dispatches_the_restore_verb() {
+    assert!(SCRIPT.contains("restore) shift; cmd_restore \"$@\"; exit $? ;;"));
 }
 
 const REGISTRY_STUBS: &str = r#"#!/bin/bash

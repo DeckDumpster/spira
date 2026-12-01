@@ -23,7 +23,7 @@ serving, and the copy is rate-limited so it does not starve the store's disk.
 ```sh
 mkdir -p "$TRIAL"
 rsync --bwlimit=100000 "$RUN/lc-ship/sent/snapshot/$REV" "$TRIAL/old.db"
-sha256sum "$TRIAL/old.db" | cut -d' ' -f1 | diff - "$RUN/lc-ship/sums/$REV"
+sha256sum "$TRIAL/old.db" | cut -d' ' -f1 | diff -wB - "$RUN/lc-ship/sent/sum/$REV"
 /usr/bin/time -v spira-lc admin-store-relayout --from "$TRIAL/old.db" --to "$TRIAL/new/control.db" > "$TRIAL/report.json" 2> "$TRIAL/time.txt"
 grep 'Maximum resident set size' "$TRIAL/time.txt"
 cat "$TRIAL/report.json"
@@ -61,7 +61,7 @@ Trial on a copy, with the store running:
 ```sh
 mkdir -p "$TRIAL"
 rsync --bwlimit=100000 "$RUN/lc-ship/sent/snapshot/$REV" "$TRIAL/old.db"
-sha256sum "$TRIAL/old.db" | cut -d' ' -f1 | diff - "$RUN/lc-ship/sums/$REV"
+sha256sum "$TRIAL/old.db" | cut -d' ' -f1 | diff -wB - "$RUN/lc-ship/sent/sum/$REV"
 spira-lc admin-store-compact --store "$TRIAL/old.db" | tee "$TRIAL/report.json"
 rm -r "$TRIAL"
 ```

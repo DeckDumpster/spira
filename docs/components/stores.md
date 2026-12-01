@@ -90,7 +90,7 @@ lost. Three mechanisms bound the consequences.
   `too_old` and loads again.
 - The off-box copy holds every audited commit: a snapshot of the whole store on a schedule and one run per
   shipping tick between snapshots. A restore replays the runs onto a snapshot at their original revisions. The
-  drill restores the newest snapshot, replays the runs, independently folds the audited writes onto the
+  drill restores the newest snapshot with the restore an operator runs, replays the runs, independently folds the audited writes onto the
   snapshot, and requires the two results to be equal.
 
 The planning store has its own mechanism. When its data directory is RAM-backed, `store-persist` copies every

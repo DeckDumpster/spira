@@ -188,7 +188,7 @@ fn the_shipper_puts_every_revision_to_a_put_only_endpoint_and_retries_a_refusal_
     .unwrap();
     put(&c, "a", Object::new(json!(1)), "1");
     let first = tick(&mut s);
-    assert_eq!(first.uploaded.len(), 2, "{first:?}");
+    assert_eq!(first.uploaded.len(), 3, "{first:?}");
     put(&c, "b", Object::new(json!(2)), "2");
     put(&c, "a", Object::new(json!(3)), "3");
     s3.refuse_next(500);
@@ -208,8 +208,8 @@ fn the_shipper_puts_every_revision_to_a_put_only_endpoint_and_retries_a_refusal_
     let runs = s3.requests();
     assert!(runs.iter().all(|r| r.method == "PUT"), "only PUTs");
     let urls: Vec<&str> = runs.iter().map(|r| r.target.as_str()).collect();
-    let retried = urls[2];
-    assert_eq!(urls[3], retried, "the retry is the refused object, under its own name");
+    let retried = urls[3];
+    assert_eq!(urls[4], retried, "the retry is the refused object, under its own name");
     assert!(retried.starts_with("/bucket/spira/lc/revlog/"), "{retried}"); // not a path: an HTTP request target
     assert!(urls.iter().any(|u| u.starts_with("/bucket/spira/lc/snapshot/")), "{urls:?}"); // not a path: an HTTP request target
     for r in &runs {
@@ -388,7 +388,7 @@ fn tamper(path: &Path, key: &str, value: &[u8]) {
 }
 
 fn restored_copy(dir: &Path, s: &Shipper) -> (PathBuf, PathBuf, Vec<revlog::Run>) {
-    let (_, snap) = drill::newest_snapshot(s.dir()).unwrap();
+    let (_, snap) = drill::newest_snapshot(&s.dir().join("sent")).unwrap();
     let out = dir.join("restored.db");
     let r = restore::restore(&snap, &s.sent(REVLOG), &out).unwrap();
     let base = dir.join("base.db");
@@ -511,7 +511,7 @@ fn a_drill_on_a_host_that_stalls_every_reading_still_gives_its_verdict() {
     assert!(rep.passed(), "{}", drill::render(&rep));
     assert_eq!(rep.compared, plain.compared);
 
-    let (rev, snap) = drill::newest_snapshot(s.dir()).unwrap();
+    let (rev, snap) = drill::newest_snapshot(&s.dir().join("sent")).unwrap();
     let mut bytes = std::fs::read(&snap).unwrap();
     let at = bytes.len() / 2;
     bytes[at] ^= 1;
@@ -652,7 +652,7 @@ fn a_restore_with_one_run_missing_refuses_naming_the_gap() {
     names.sort();
     let (from, to) = revlog::parse_run_name(&names[0]).unwrap();
     std::fs::remove_file(s.sent(REVLOG).join(&names[0])).unwrap();
-    let (_, snap) = drill::newest_snapshot(s.dir()).unwrap();
+    let (_, snap) = drill::newest_snapshot(&s.dir().join("sent")).unwrap();
     let out = dir.path().join("out.db");
     let err = restore::restore(&snap, &s.sent(REVLOG), &out).unwrap_err();
     assert_eq!(
@@ -830,7 +830,7 @@ fn a_snapshot_that_changed_after_it_was_staged_is_refused_by_the_drill() {
     let dir = TempDir::new("drill-snapshot-sum");
     let clock = VirtualClock::new(1_000);
     let (_c, s) = shipped_store(dir.path(), &clock);
-    let (rev, snap) = drill::newest_snapshot(s.dir()).unwrap();
+    let (rev, snap) = drill::newest_snapshot(&s.dir().join("sent")).unwrap();
     let mut bytes = std::fs::read(&snap).unwrap();
     let at = bytes.len() / 2;
     bytes[at] ^= 1;
@@ -1560,4 +1560,95 @@ fn a_shipper_on_the_sim_disk_crashed_at_each_call_in_turn_then_reopened_loses_no
         crashed_runs += 1;
     }
     assert!(crashed_runs > 10, "the workload made more calls than that: {crashed_runs}");
+}
+
+#[test_id(t54uoba)]
+#[test]
+fn a_drain_ships_each_snapshots_sum_ahead_of_the_snapshot_it_checks() {
+    let dir = TempDir::new("ship-sum");
+    let clock = VirtualClock::new(1_000);
+    let c = suite::open(open(&dir.path().join("live.db")), &clock);
+    let mut s = Shipper::open_staging(c.backend().clone(), ship_cfg(dir.path(), u64::MAX), Arc::new(clock.clone())).unwrap();
+    let rev = tick(&mut s).snapshot.expect("the first tick finishes the snapshot");
+    let off = dir.path().join("off");
+    let drained = ship::drain(&RealFs, s.dir(), file_put(&off).as_ref()).unwrap();
+    let name = revlog::snapshot_name(rev);
+    assert_eq!(drained.uploaded, [format!("sum/{name}"), format!("snapshot/{name}")], "{drained:?}");
+    let shipped = std::fs::read(off.join("snapshot").join(&name)).unwrap();
+    let want: String = Sha256::digest(&shipped).iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(std::fs::read_to_string(off.join("sum").join(&name)).unwrap(), want);
+}
+
+#[test_id(tfrtj3o)]
+#[test]
+fn a_ship_directory_that_kept_its_sums_apart_queues_them_for_upload_when_it_opens() {
+    let dir = TempDir::new("ship-sum-adopt");
+    let clock = VirtualClock::new(1_000);
+    let (c, s) = shipped_store(dir.path(), &clock);
+    let (rev, _) = drill::newest_snapshot(&s.dir().join("sent")).unwrap();
+    let name = revlog::snapshot_name(rev);
+    let (ship_dir, off) = (s.dir().to_path_buf(), dir.path().join("off"));
+    drop(s);
+    std::fs::create_dir_all(ship_dir.join("sums")).unwrap();
+    std::fs::rename(ship_dir.join("sent/sum").join(&name), ship_dir.join("sums").join(&name)).unwrap();
+    std::fs::remove_file(off.join("sum").join(&name)).unwrap();
+    let mut s = Shipper::open_staging(c.backend().clone(), ship_cfg(dir.path(), u64::MAX), Arc::new(clock.clone())).unwrap();
+    s.tick().unwrap();
+    let drained = ship::drain(&RealFs, s.dir(), file_put(&off).as_ref()).unwrap();
+    assert!(drained.uploaded.contains(&format!("sum/{name}")), "{drained:?}");
+    assert!(off.join("sum").join(&name).is_file());
+}
+
+#[test_id(tw0t0mm)]
+#[test]
+fn restore_from_picks_the_newest_snapshot_in_the_directory_and_names_it() {
+    let dir = TempDir::new("restore-from");
+    let clock = VirtualClock::new(1_000);
+    let (c, s) = shipped_store(dir.path(), &clock);
+    let off = dir.path().join("off");
+    let (rev, _) = drill::newest_snapshot(&off).unwrap();
+    let out = dir.path().join("restored.db");
+    let r = restore::restore_from(&off, &out, &Options::offline).unwrap();
+    assert_eq!(r.snapshot, off.join(SNAPSHOT).join(revlog::snapshot_name(rev)));
+    assert_eq!(r.through, c.backend().head().unwrap());
+    assert_eq!(live(&verify(&out)), live(c.backend()));
+    drop(s);
+}
+
+#[test_id(tn5qoqm)]
+#[test]
+fn restore_from_refuses_a_snapshot_whose_shipped_sum_differs_naming_both_sums() {
+    let dir = TempDir::new("restore-from-differs");
+    let clock = VirtualClock::new(1_000);
+    let (_c, _s) = shipped_store(dir.path(), &clock);
+    let off = dir.path().join("off");
+    let (rev, snap) = drill::newest_snapshot(&off).unwrap();
+    let name = revlog::snapshot_name(rev);
+    let staged = std::fs::read_to_string(off.join("sum").join(&name)).unwrap();
+    let mut bytes = std::fs::read(&snap).unwrap();
+    let at = bytes.len() / 2;
+    bytes[at] ^= 1;
+    std::fs::write(&snap, &bytes).unwrap();
+    let now: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    let out = dir.path().join("restored.db");
+    let err = restore::restore_from(&off, &out, &Options::offline).unwrap_err();
+    assert!(err.contains(&name) && err.contains(&now) && err.contains(&staged), "{err}");
+    assert!(!out.exists(), "nothing is written");
+}
+
+#[test_id(tfelwr3)]
+#[test]
+fn restore_from_refuses_a_snapshot_with_no_shipped_sum_naming_the_snapshot_and_the_sum() {
+    let dir = TempDir::new("restore-from-no-sum");
+    let clock = VirtualClock::new(1_000);
+    let (_c, _s) = shipped_store(dir.path(), &clock);
+    let off = dir.path().join("off");
+    let (rev, _) = drill::newest_snapshot(&off).unwrap();
+    let name = revlog::snapshot_name(rev);
+    let sum = off.join("sum").join(&name);
+    std::fs::remove_file(&sum).unwrap();
+    let out = dir.path().join("restored.db");
+    let err = restore::restore_from(&off, &out, &Options::offline).unwrap_err();
+    assert!(err.contains(&format!("snapshot {name} has no sha256")) && err.contains(&sum.display().to_string()), "{err}");
+    assert!(!out.exists(), "nothing is written");
 }

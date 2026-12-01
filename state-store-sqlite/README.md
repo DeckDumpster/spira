@@ -53,8 +53,9 @@ Beside the main file `<store>` the backend is the only writer of:
 | `<store>.outbox/<first main>.seg` | The change log for the shipper: checksummed records, one per commit, in segments of about 4 MiB. |
 
 The shipper owns its directory (`ShipConfig::dir`): the marks `start`, `staged`, `shipped`; `queue/revlog/` and
-`queue/snapshot/` for staged objects; `sent/revlog/` and `sent/snapshot/` for local copies of what was uploaded;
-`sums/<snapshot>` for each snapshot's SHA-256; `snapshot.partial`, `last-snapshot` and `last-snapshot-rev`.
+`queue/snapshot/` for staged objects; `sent/revlog/` and `sent/snapshot/` for local copies of what was uploaded,
+laid out as the destination is; `queue/sum/` and `sent/sum/` for each snapshot's SHA-256, under the snapshot's
+name; `snapshot.partial`, `last-snapshot` and `last-snapshot-rev`.
 
 ## How it works
 
@@ -109,8 +110,9 @@ under fixed names; nothing lists, reads or deletes the destination.
 
 **Restore and drill.** `restore` copies a snapshot, opens it offline, checks that the runs after its revision
 leave no gap, and replays each transaction as the backend commit of its own revision, re-recording jumps. It
-never overwrites its output and leaves it whole or absent. `drill` verifies the newest local snapshot against
-its staged checksum, restores it with every uploaded run, then folds the audited writes of those runs onto a
+never overwrites its output and leaves it whole or absent. `restore_from` reads a directory laid out as the
+destination is: it takes the newest snapshot, refuses one whose sum is missing or differs, and restores it with
+the runs there. `drill` runs `restore_from` over `sent/`, then folds the audited writes of those runs onto a
 second copy of the snapshot and requires the restored store to hold exactly the fold. Keys under `telemetry/`
 and expired keys are excluded by name and counted.
 
