@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::admin_drop::Dolt;
+use crate::admin_login::Dolt;
 use crate::admin_reader::{ensure_secret, literal_safe, plain};
 use crate::db::Conn;
 use crate::{CANNOT_TELL, REFUSED};
@@ -194,7 +194,7 @@ pub fn run(_args: &[String]) -> (i32, String) {
         Ok(_) => return (0, "admin-provision-writer: no writer is configured (SPIRA_BEADS_SQL_WRITER_PASSWORD_FILE is empty): nothing changed".to_string()),
         Err(e) => return cannot(e),
     };
-    let (admin_user, admin_password) = match crate::admin_drop::local_administrator() {
+    let (admin_user, admin_password) = match crate::admin_login::local_administrator() {
         Ok(c) => c,
         Err(e) => return cannot(e),
     };

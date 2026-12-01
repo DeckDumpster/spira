@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 
-use crate::admin_drop::Dolt;
+use crate::admin_login::Dolt;
 use crate::db::Conn;
 use crate::plan::{CORE_TABLES, READER_COLUMNS};
 use crate::{CANNOT_TELL, REFUSED};
@@ -83,7 +83,7 @@ pub fn run(_args: &[String]) -> (i32, String) {
     if !plain(&settings.user) {
         return (REFUSED, format!("admin-provision-reader: {:?} is not a plain user name", settings.user));
     }
-    let (admin_user, admin_password) = match crate::admin_drop::local_administrator() {
+    let (admin_user, admin_password) = match crate::admin_login::local_administrator() {
         Ok(c) => c,
         Err(e) => return cannot(e),
     };

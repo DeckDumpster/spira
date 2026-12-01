@@ -35,7 +35,6 @@ mod counting;
 mod plan;
 mod proc;
 mod compact;
-mod relayout;
 mod store_gc;
 mod store_gauges;
 mod client;
@@ -45,7 +44,7 @@ mod db;
 mod deadline;
 mod disk;
 mod admin_create_beads;
-mod admin_drop;
+mod admin_login;
 mod admin_store;
 mod admin_reader;
 mod admin_writer;
@@ -68,8 +67,6 @@ mod repo_config;
 mod rows;
 mod net;
 mod serve;
-mod serve_bench;
-mod serve_loop;
 mod settle;
 mod skew;
 mod slow;
@@ -103,9 +100,6 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(|s| s.as_str()) == Some("check-config") {
         std::process::exit(spira_config::process::check_config_verb("spira-lc", &[]));
-    }
-    if args.first().map(|s| s.as_str()) == Some("serve-bench") {
-        std::process::exit(serve_bench::run(&args[1..]));
     }
     if args.first().map(|s| s.as_str()) == Some("serve") {
         if let Err(e) = spira_config::process::check_config(&[]) {
@@ -164,11 +158,6 @@ fn main() {
         Some("admin-create-beads") => {
             let (code, out) = admin_create_beads::run(&args[1..]);
             if code == 0 { println!("{out}") } else { eprintln!("{out}") }
-            std::process::exit(code)
-        }
-        Some("admin-store-relayout") => {
-            let (code, out) = relayout::admin_store_relayout(&args[1..], &control::served::Wall);
-            println!("{out}");
             std::process::exit(code)
         }
         Some("admin-store-compact") => {
@@ -277,17 +266,6 @@ fn main() {
     // Every store call goes through the service that owns the store's connections; when it is
     // down the call fails naming it (client.rs). Only a declared-empty socket (direct mode, a
     // fixture with no service) or a verb never forwarded reaches the connection below.
-    if matches!(args.first().map(String::as_str), Some("reconcile-landed")) {
-        let (code, out) = match control::state::landed::with_proof(&args[1..]) {
-            Ok(proved) => {
-                let sent: Vec<String> = std::iter::once(args[0].clone()).chain(proved).collect();
-                client::try_socket(&sent).unwrap_or_else(|| dispatch(&sent))
-            }
-            Err(refused) => refused,
-        };
-        spira_store::lc_call::print_answer(code, &out);
-        std::process::exit(code);
-    }
     let args = cutover::inline_stdin_payload(args);
     if let Some(parsed) = journal::parse_sweep_args(&args) {
         let (code, out) = match parsed {
@@ -420,7 +398,6 @@ pub fn dispatch(args: &[String]) -> (i32, String) {
         // MemberAdded/Deliver/Cut cascade `cut` performs, minus the batch row's own INSERT.
         // A round assembled behind a running one, and its promotion (queue round stage/promote).
         Some("admin-create-store") => control::served::create_store(),
-        Some("admin-drop-lifecycle") => admin_drop::run(&args[1..]),
         Some("admin-provision-reader") => admin_reader::run(&args[1..]),
         Some("admin-provision-writer") => admin_writer::run(&args[1..]),
         Some("admin-ensure-indexes") => admin_indexes::run(&args[1..]),
@@ -433,7 +410,7 @@ pub fn dispatch(args: &[String]) -> (i32, String) {
         Some("ops-graph") => ops::cmd_ops_graph(&args[1..]),
         _ => (
             CANNOT_TELL,
-            format!("usage: spira-lc show <bead-id> | show-batch <batch-id> | batch-progress <batch-id> (JSON on stdin) | list (--live | --state S[,S...] of live states [--bare: lifecycle rows only] | --ids a,b | --after ID --limit N; a bare list is refused) [--delivery] [--state S[,S...]] [--repo NAME] [--ids a,b] [--hold poison|ask|wait|manual] | history <key> [--machine bead|delivery|batch] | event <machine> <key> --expect S --version N --actor A --kind <json> | journal <turn|state|open-effects|due|done|has-done|poison|poisoned> ... | journal sweep [--dry-run] [--from <cursor>] (runs every step to the end, from the start or from --from) | fact add <bead-id> --kind K --actor A [--cause C] | fact list [--ids a,b] [--kinds x,y] [--since EPOCH] | create-bead <id> [--repo NAME] [--ready] | promote-filed <id> | plan inflow --window-secs N | plan repo-labels --valid a,b | set-repo <id> <repo>|--clear [--only-if R] | create-ask <id> [--work-bead W] [--subject S] | show-ask <id> | list-asks [--state S] | close-ask <id> --exit answered|default|withdrawn --quote Q --actor A [--channel C] | reconcile-asks [--apply] [id...] | ops-view <ops_live|ops_round|ops_recent|ops_edges|ops_dwell|ops_dwell_p95> | ops-refusals <window-secs> | ops-transitions [--machine bead|batch] | ops-bead <bead-id> | ops-graph [--machine bead|batch|ask|mending] | cut <batch-id> --repo R --head H --base B --members id:tip,... --actor A [--parent P] | stack <batch-id> --members id:tip,... --actor A | stage <batch-id> --repo R --head H --base B --members id:tip,... --actor A --parent P | promote <batch-id> --head H --base B --actor A | land <batch-id> --expect S --version N --actor A --sha SHA | settle <batch-id> --expect S --version N --actor A [--eject id,...] [--requeue id,...] | abandon-batch <batch-id> --expect S --version N --actor A --reason R | eject-member <batch-id> --bead-id ID --expect S --version N --actor A --reason R | batches-of <bead-id> | drop-bead <bead-id> --reason R [--actor A] | drop-row <bead-id> | mend-watch [--seen FILE] | mending pickup|event|sweep|list ... | requeue-orphans --actor A [--apply] [--stale-secs N] | reconcile-landed <bead-id> --sha SHA --ref REF (--repo-path P | --repo NAME) --actor A | git-fact put <unpublished|range> --json (body on stdin) | git-fact get unpublished <repo> | git-fact get range <repo> <base> <tip> | unpublished <repo> | reconcile-epics [--apply] [id...] | reconcile-content [--apply | --dry-run] [--since-seq N] [id...] | backfill-repo [--apply | --dry-run] [id...] | backfill-claim-inputs [--apply | --dry-run] [id...] | backfill-history-audits [--apply | --dry-run] [id...] | admin-restore (--from D | --snapshot F --revlog D) --out P | admin-drill --scratch D [--ship-dir D] | admin-store-relayout --from F --to F | admin-store-compact --store F | admin-store-gc [--db NAME]... | admin-dolt-ship --url U --db D --sync D --state D --stamp S --head H | admin-dolt-assemble (--from D --db D | (--state D | --manifest F) --files D) --out D | admin-archive-put --file F --key K | planning-watermark | skew-check | event-seq [--since N [--through M] | --head] | watch <prefix> --from-rev N [--wait-ms M] | admin-create-store (an empty control store at SPIRA_LC_STORE_PATH) | admin-create-beads --prefix P --host H --port N --database D (the beads store, from spira-lc/beads-schema.sql) | admin-drop-lifecycle --archive FILE | admin-provision-reader (the content reader user, its credential file and SELECT grants) | admin-provision-writer (the content writer user, its credential file and write grants) | admin-ensure-indexes (the window-column indexes on the beads issues table) | {} | work <bead-id> <verb> ... | stats | writer-grants (the startup grant check's verdict, JSON) | ship-status (the served store's head, JSON) | serve | unclaim <bead-id> <actor> | close <bead-id> (--reason R | --reason-file F|-) [--superseded-by ID] [--actor A] | close-epic <bead-id> <reason> | content <list|show|comments|gate list|memories|state|update --add-label/--remove-label|comments add> … | bd-supersede <bead-id> <successor-id> | bd-note <bead-id> <text> | drop-orphans [--apply | --dry-run] [id...] | caller verbs: hold|unhold|reply|withdraw-ask|release|holder-dead|drop|returned|content-on-base|state|holds|held|list-held|list-state|list-all (refused: read by state, ids or page)|deliver|certify|resubmit|retip|absolve|renew", spira_lc::rc::USAGE),
+            format!("usage: spira-lc show <bead-id> | show-batch <batch-id> | batch-progress <batch-id> (JSON on stdin) | list (--live | --state S[,S...] of live states [--bare: lifecycle rows only] | --ids a,b | --after ID --limit N; a bare list is refused) [--delivery] [--state S[,S...]] [--repo NAME] [--ids a,b] [--hold poison|ask|wait|manual] | history <key> [--machine bead|delivery|batch] | event <machine> <key> --expect S --version N --actor A --kind <json> | journal <turn|state|open-effects|due|done|has-done|poison|poisoned> ... | journal sweep [--dry-run] [--from <cursor>] (runs every step to the end, from the start or from --from) | fact add <bead-id> --kind K --actor A [--cause C] | fact list [--ids a,b] [--kinds x,y] [--since EPOCH] | create-bead <id> [--repo NAME] [--ready] | promote-filed <id> | plan inflow --window-secs N | plan repo-labels --valid a,b | set-repo <id> <repo>|--clear [--only-if R] | create-ask <id> [--work-bead W] [--subject S] | show-ask <id> | list-asks [--state S] | close-ask <id> --exit answered|default|withdrawn --quote Q --actor A [--channel C] | reconcile-asks [--apply] [id...] | ops-view <ops_live|ops_round|ops_recent|ops_edges|ops_dwell|ops_dwell_p95> | ops-refusals <window-secs> | ops-transitions [--machine bead|batch] | ops-bead <bead-id> | ops-graph [--machine bead|batch|ask|mending] | cut <batch-id> --repo R --head H --base B --members id:tip,... --actor A [--parent P] | stage <batch-id> --repo R --head H --base B --members id:tip,... --actor A --parent P | promote <batch-id> --head H --base B --actor A | land <batch-id> --expect S --version N --actor A --sha SHA | abandon-batch <batch-id> --expect S --version N --actor A --reason R | eject-member <batch-id> --bead-id ID --expect S --version N --actor A --reason R | batches-of <bead-id> | drop-bead <bead-id> --reason R [--actor A] | drop-row <bead-id> | mend-watch [--seen FILE] | mending pickup|event|sweep|list ... | requeue-orphans --actor A [--apply] [--stale-secs N] | git-fact put <unpublished|range> --json (body on stdin) | git-fact get unpublished <repo> | git-fact get range <repo> <base> <tip> | unpublished <repo> | reconcile-epics [--apply] [id...] | reconcile-content [--apply | --dry-run] [--since-seq N] [id...] | backfill-repo [--apply | --dry-run] [id...] | backfill-claim-inputs [--apply | --dry-run] [id...] | backfill-history-audits [--apply | --dry-run] [id...] | admin-restore (--from D | --snapshot F --revlog D) --out P | admin-drill --scratch D [--ship-dir D] | admin-store-compact --store F | admin-store-gc [--db NAME]... | admin-dolt-ship --url U --db D --sync D --state D --stamp S --head H | admin-dolt-assemble (--from D --db D | (--state D | --manifest F) --files D) --out D | admin-archive-put --file F --key K | planning-watermark | skew-check | event-seq [--since N [--through M] | --head] | watch <prefix> --from-rev N [--wait-ms M] | admin-create-store (an empty control store at SPIRA_LC_STORE_PATH) | admin-create-beads --prefix P --host H --port N --database D (the beads store, from spira-lc/beads-schema.sql) | admin-provision-reader (the content reader user, its credential file and SELECT grants) | admin-provision-writer (the content writer user, its credential file and write grants) | admin-ensure-indexes (the window-column indexes on the beads issues table) | {} | work <bead-id> <verb> ... | stats | writer-grants (the startup grant check's verdict, JSON) | ship-status (the served store's head, JSON) | serve | unclaim <bead-id> <actor> | close <bead-id> (--reason R | --reason-file F|-) [--superseded-by ID] [--actor A] | close-epic <bead-id> <reason> | content <list|show|comments|gate list|memories|state|update --add-label/--remove-label|comments add> … | bd-supersede <bead-id> <successor-id> | bd-note <bead-id> <text> | drop-orphans [--apply | --dry-run] [id...] | caller verbs: hold|unhold|reply|withdraw-ask|release|holder-dead|drop|content-on-base|state|holds|held|list-held|list-state|deliver|certify|resubmit|retip|absolve|renew", spira_lc::rc::USAGE),
         ),
     }
 }

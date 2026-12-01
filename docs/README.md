@@ -75,7 +75,7 @@ from their file names.
 |---|---|
 | `design/` | Three design notes: the inputs to the claim rule, mail, and the classification of simulator suites. |
 | `measurements/` | Two dated measurement write-ups: the gate in CI on a 16-core runner, and the contents of the store. |
-| `runbooks/` | Two operator procedures: rounds, and changing the store's layout. |
+| `runbooks/` | Two operator procedures: rounds, and compacting the store. |
 | `screenshots/` | Four SVG captures of the ops pane: flow with and without unread mail, a round, and the state machine view. |
 | `spikes/` | Investigation write-ups, each a question in its file name (why a store call or the landing gate was slow, whether a fast-forward push works under branch protection, proof that a channel wakes a session, test identity), most with a directory of evidence beside them. |
 | `test-plan/` | The use-case catalogue by area, as paired `.md` and `.toml` files (dispatch, dwarf execution, gate verdict, landing and merge queue, operator channel, safety fences and others) with its own `README.md`. The [test-plan crate](../test-plan/README.md) defines and validates this catalogue. |

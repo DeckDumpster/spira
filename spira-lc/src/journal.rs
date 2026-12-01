@@ -754,17 +754,6 @@ mod tests {
         assert_eq!(parsed(&s, &["open-effects"]).as_array().unwrap().len(), 1);
     }
 
-    #[test_id(thnz3lz)]
-    #[test]
-    fn a_carried_resolved_effect_is_not_written_and_a_carried_open_one_is() {
-        use crate::control::journal::{Carried, EffectRow};
-        let s = store();
-        let row = |id: &str| EffectRow { task: "t".into(), ekey: format!("k{id}"), request_id: id.into(), stream: "s".into(), spec: json!({}), requested_at: 1, deadline_at: 6 };
-        let carried = Carried { effects: vec![(row("a"), true), (row("b"), false)], ..Default::default() };
-        assert_eq!(s.journal_carry(&carried, "test").unwrap(), 1);
-        assert_eq!(effect_keys(&s), ["runtime/effect/t/kb", "runtime/open-effect/b"]);
-    }
-
     /// A row as an older release left it: resolved with a marker, and a lifetime or none.
     fn put_old<B: state_store::Backend>(raw: &Contract<B>, id: &str, ttl: bool) {
         let object = |v: Value| match ttl {
@@ -863,15 +852,22 @@ mod tests {
         assert_eq!(parsed(&s, &["due"]).as_array().unwrap().len(), 1, "still so once the store is indexed");
     }
 
-    #[test_id(tlg90tf)]
+    #[test_id(tz1xzgv)]
     #[test]
-    fn a_schedule_row_with_an_empty_id_is_refused_by_a_turn_and_by_a_carry_naming_the_row() {
+    fn a_schedule_row_with_an_empty_id_is_refused_by_a_turn_naming_the_row() {
         let (code, msg) = call(&store(), &["turn", &json!({"schedules": [sched("", 4)]}).to_string()]);
         assert!(code == REFUSED && msg.contains("row_id is empty") && msg.contains("kind=tick") && msg.contains("stream=s"), "{msg}");
-        let row = crate::control::journal::ScheduleRow { id: String::new(), at: 9, stream: "s".into(), tag: "tick".into(), body: String::new(), cause: None, correlation: String::new() };
-        let carried = crate::control::journal::Carried { schedules: vec![(row, false)], ..Default::default() };
-        let err = store().journal_carry(&carried, "test").unwrap_err().to_string();
-        assert!(err.contains("empty id") && err.contains("stream=s") && err.contains("kind=tick"), "{err}");
+    }
+
+    #[test_id(tn8ybzz)]
+    #[test]
+    fn a_turn_that_clears_a_state_key_deletes_its_row() {
+        let s = store();
+        let row = |k: &str| crate::control::journal::StateRow { task: "t".into(), skey: k.into(), value: "v".into(), at: 1 };
+        s.journal_turn(&crate::control::journal::Turn { state: vec![row("a"), row("b")], ..Default::default() }, "runtime").unwrap();
+        s.journal_turn(&crate::control::journal::Turn { cleared: vec![("t".into(), "a".into())], ..Default::default() }, "runtime").unwrap();
+        let left: Vec<String> = s.journal_state().unwrap().into_iter().map(|r| r.skey).collect();
+        assert_eq!(left, vec!["b".to_string()]);
     }
 
     #[test_id(tw5a4to)]

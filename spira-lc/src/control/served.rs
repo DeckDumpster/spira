@@ -511,11 +511,11 @@ mod tests {
             crate::callers::Answer::out(code, out)
         });
         let deadlines = crate::serve::Deadlines { default: std::time::Duration::from_millis(1000) };
-        let door = crate::serve::Door { ledger: crate::serve::Ledger::new(std::time::Duration::from_secs(60)), work, personas: Default::default(), deadlines };
+        let door = crate::serve::Door { ledger: crate::serve::Ledger::new(std::time::Duration::from_secs(60)), work, deadlines };
         let turn = r#"{"state":[{"task":"watch.tower","skey":"k","value":"v","at":1}]}"#;
         let req = crate::serve::Request { argv: ["journal", "turn", turn].map(String::from).to_vec(), stdin: None, caller: Default::default(), task: None, request_id: None };
         let now = std::time::Instant::now();
-        let called = crate::serve::call_request(req, crate::serve::Peer { pid: None, uid: None }, &door, now, now, crate::serve::Cut::Within);
+        let called = crate::serve::call_request(req, crate::serve::Peer { pid: None, uid: None }, &door, now, now);
         let (cut, code, out) = (called.cut_at, called.ans.code, called.ans.stdout.clone());
         let _ = release.send(());
         assert_eq!((cut, code), (None, 0), "{out}");
@@ -572,7 +572,7 @@ mod tests {
         });
         let limit = std::time::Duration::from_millis(50);
         let deadlines = crate::serve::Deadlines { default: limit };
-        let door = crate::serve::Door { ledger: crate::serve::Ledger::new(std::time::Duration::from_secs(60)), work, personas: Default::default(), deadlines };
+        let door = crate::serve::Door { ledger: crate::serve::Ledger::new(std::time::Duration::from_secs(60)), work, deadlines };
         let req = crate::serve::Request { argv: ["journal", "turn", TURN].map(String::from).to_vec(), stdin: None, caller: Default::default(), task: None, request_id: None };
         let waiting = Arc::clone(&store);
         crate::serve::DEADLINE_HOLD.with(|h| {
@@ -586,7 +586,7 @@ mod tests {
         let now = std::time::Instant::now();
         // Received later than the hold can last, so a worker the host delays is not refused at the store before it waits.
         let received = now + HANG_GUARD;
-        let called = crate::serve::call_request(req, crate::serve::Peer { pid: None, uid: None }, &door, received, now, crate::serve::Cut::Within);
+        let called = crate::serve::call_request(req, crate::serve::Peer { pid: None, uid: None }, &door, received, now);
         crate::serve::count_answer(&called, now.elapsed());
         let lines = slow_lines(&log);
         let _ = release.send(());

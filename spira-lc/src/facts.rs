@@ -184,6 +184,16 @@ mod tests {
         append_on(s, &[fact_of(bead, known(kind), cause, "harness", at)]).unwrap();
     }
 
+    /// Facts as a store holds those carried over from another one, under the carried key.
+    fn put_carried(s: &crate::control::store::Store<MemBackend>, facts: &[Fact]) {
+        let mut t = state_store::Txn::new();
+        for (n, f) in facts.iter().enumerate() {
+            let key = crate::control::keys::fact(&f.bead, &format!("{}/{n:010}", crate::control::facts::CARRIED));
+            t = t.put(&key, state_store::Object::new(serde_json::json!({ "kind": f.kind, "cause": f.cause, "actor": f.actor, "at": f.at })));
+        }
+        s.contract().txn(&t, &state_store::Request::new("carried", "t", "t")).unwrap();
+    }
+
     fn argv(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
     }
@@ -320,6 +330,17 @@ mod tests {
         );
     }
 
+    #[test_id(t2n51x0)]
+    #[test]
+    fn the_carried_facts_sort_before_newer_ones_of_the_same_bead() {
+        let s = store();
+        put(&s, "sp-a", "reclaimed", "", 100);
+        let old = |kind: &str, at: i64| Fact { bead: "sp-a".into(), kind: kind.into(), cause: "c".into(), actor: "a".into(), at };
+        put_carried(&s, &[old("claimed", 1), old("requeued", 2)]);
+        let kinds: Vec<String> = s.facts(&["sp-a".into()]).unwrap().into_iter().map(|f| f.kind).collect();
+        assert_eq!(kinds, ["claimed", "requeued", "reclaimed"]);
+    }
+
     #[test_id(tykszo8)]
     #[test]
     fn listing_kinds_answers_what_filtering_every_fact_answers_carried_facts_included() {
@@ -335,8 +356,7 @@ mod tests {
                 )
             })
             .collect();
-        s.carry_facts("carried-from-lifecycle", &carried, "harness")
-            .unwrap();
+        put_carried(&s, &carried);
         put(&s, "sp-c", "requeued", "x", 90);
         put(&s, "sp-b", "reclaimed", "y", 60);
         put(&s, "sp-a", "eject-failure", "z", 70);

@@ -2423,7 +2423,6 @@ dependencies = [
  "state-store-sqlite",
  "system-paths",
  "testkit",
- "tokio",
  "tsd",
  "tsd-lifecycle-export",
  "watchtower",

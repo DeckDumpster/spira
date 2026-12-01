@@ -1,11 +1,10 @@
 //! The round's verbs past the cut on the control store, each answering as its dolt path does:
-//! `settle`, `abandon-batch`, `eject-member`, `stack`, `stage`, `promote` and
-//! `requeue-orphans`.
+//! `abandon-batch`, `eject-member`, `stage`, `promote` and `requeue-orphans`.
 
 use std::collections::BTreeMap;
 
 use lifecycle::batch::{BatchEvent, BatchEventKind};
-use serde_json::{json, Map};
+use serde_json::json;
 use state_store::{Backend, Request};
 
 use super::rounds::{answered, batch_ask, members, turned};
@@ -15,10 +14,8 @@ use crate::{flag, CANNOT_TELL, REFUSED};
 
 /// The verbs this module answers.
 pub const VERBS: &[&str] = &[
-    "settle",
     "abandon-batch",
     "eject-member",
-    "stack",
     "stage",
     "promote",
     "requeue-orphans",
@@ -30,10 +27,8 @@ const PHANTOM_BATCH_SECS: i64 = 120;
 pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
     let rest = &args[1..];
     match args.first().map(String::as_str) {
-        Some("settle") => settle(store, rest, call),
         Some("abandon-batch") => abandon(store, rest, call),
         Some("eject-member") => eject(store, rest, call),
-        Some("stack") => stack(store, rest, call),
         Some("stage") => stage(store, rest, call),
         Some("promote") => promote(store, rest, call),
         Some("requeue-orphans") => requeue_orphans(store, rest, call),
@@ -44,62 +39,8 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, 
     }
 }
 
-/// `a,b`; empty is none.
-fn ids(s: Option<String>) -> Vec<String> {
-    s.filter(|s| !s.is_empty())
-        .map(|s| s.split(',').map(String::from).collect())
-        .unwrap_or_default()
-}
-
 fn stacked_on(w: &Withdrawn) -> BTreeMap<&str, &str> {
     w.iter().map(|(d, p)| (d.as_str(), p.as_str())).collect()
-}
-
-/// `settle <batch-id> --expect S --version N --actor A [--eject id,...] [--requeue id,...]`.
-fn settle<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
-    let Some(id) = args.first() else {
-        return (CANNOT_TELL, "settle: missing <batch-id>".into());
-    };
-    let (expect, version, actor) = match batch_ask("settle", args) {
-        Ok(x) => x,
-        Err(e) => return e,
-    };
-    let eject = ids(flag(args, "--eject"));
-    let requeue = ids(flag(args, "--requeue"));
-    let ev = BatchEvent {
-        expect,
-        version,
-        kind: BatchEventKind::Settle,
-        actor: actor.clone(),
-    };
-    let req = Request::new(call.request, &actor, "lc.settle");
-    let planned = store.plan_settle(id, &ev, &eject, &requeue, call.now, &req);
-    let (ran, withdrawn) = match planned {
-        Ok((p, w)) => (store.run_planned(p, &req, "settle"), w),
-        Err(e) => return cannot_tell(e),
-    };
-    let mut depth = Map::new();
-    if matches!(ran, Ok(Ran::Done { .. })) {
-        for m in eject.iter().chain(withdrawn.iter().map(|(d, _)| d)) {
-            match store.record(m) {
-                Ok(Some(r)) => {
-                    depth.insert(m.clone(), json!(r.value.row.stack_depth));
-                }
-                Ok(None) => {}
-                Err(e) => return cannot_tell(e),
-            }
-        }
-    }
-    answered(ran, |applied| {
-        json!({
-            "batch_id": id,
-            "steps": applied.len(),
-            "applied": applied,
-            "base_withdrawn": withdrawn.len(),
-            "stacked_on": stacked_on(&withdrawn),
-            "stack_depth": depth,
-        })
-    })
 }
 
 /// `abandon-batch <batch-id> --expect S --version N --actor A --reason R`.
@@ -187,32 +128,6 @@ fn member_list(verb: &str, args: &[String]) -> Result<Vec<(String, String)>, (i3
             format!("{verb}: --members must be \"id:tip,id:tip,...\""),
         )),
     }
-}
-
-/// `stack <batch-id> --members "id:tip,..." --actor A`.
-fn stack<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
-    let Some(id) = args.first() else {
-        return (CANNOT_TELL, "stack: missing <batch-id>".into());
-    };
-    let (Some(_), Some(actor)) = (flag(args, "--members"), flag(args, "--actor")) else {
-        return (
-            CANNOT_TELL,
-            "stack: --members and --actor are both required".into(),
-        );
-    };
-    let members = match member_list("stack", args) {
-        Ok(m) => m,
-        Err(e) => return e,
-    };
-    let req = Request::new(call.request, &actor, "lc.stack");
-    let ran = store
-        .plan_stack(id, &members, &actor, call.now)
-        .and_then(|p| store.run_planned(p, &req, "stack"));
-    let ids: Vec<&String> = members.iter().map(|(m, _)| m).collect();
-    answered(
-        ran,
-        |applied| json!({ "batch_id": id, "members": ids, "applied": applied }),
-    )
 }
 
 /// `stage <batch-id> --repo R --head H --base B --members "id:tip,..." --actor A --parent P`.
