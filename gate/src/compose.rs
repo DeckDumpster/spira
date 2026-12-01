@@ -1009,7 +1009,7 @@ mod tests {
     }
 
     /// spira-config ← queue ← landing-pass; spira-config ← dwarf; gate alone; a nested
-    /// member (cockpit/panel) under a directory that also holds bash.
+    /// member (cockpit/ops) under a directory that also holds bash.
     #[test_id(tdq9jqd)]
     #[test]
     fn the_input_hash_view_of_a_member_keeps_every_edge() {
@@ -1027,7 +1027,7 @@ mod tests {
             m("landing-pass", "landing-pass", &["queue"]),
             m("dwarf", "dwarf", &["spira-config"]),
             m("gate", "gate", &[]),
-            m("panel", "cockpit/panel", &[]),
+            m("ops", "cockpit/ops", &[]),
             m("release", "release", &[]),
         ]
     }
@@ -1132,20 +1132,20 @@ mod tests {
                 },
             ),
             (
-                &["cockpit/panel/src/main.rs"],
+                &["cockpit/ops/src/main.rs"],
                 Unit {
-                    touched: vec!["panel".into()],
-                    crates: vec!["panel".into()],
+                    touched: vec!["ops".into()],
+                    crates: vec!["ops".into()],
                     targets: Targets::default(),
                     dropped: vec![],
                     test_bins: vec![],
                 },
             ),
             (
-                &["cockpit/panel/capture.sh"],
+                &["cockpit/ops/capture.sh"],
                 Unit {
-                    touched: vec!["panel".into()],
-                    crates: vec!["panel".into()],
+                    touched: vec!["ops".into()],
+                    crates: vec!["ops".into()],
                     targets: Targets::default(),
                     dropped: vec![],
                     test_bins: vec![],
@@ -1277,7 +1277,7 @@ mod tests {
                     "dwarf",
                     "gate",
                     "landing-pass",
-                    "panel",
+                    "ops",
                     "queue",
                     "release",
                     "spira-config"

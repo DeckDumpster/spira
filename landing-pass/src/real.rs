@@ -1230,15 +1230,6 @@ impl Tools for RealTools {
     fn gate_slots_free(&self, par: usize) -> Option<usize> {
         self.admission.as_ref().map(|d| admission_free(d, par))
     }
-    /// `gate-run.sh`, by name on the launcher's PATH (sp-gypjk); a suite scripts this
-    /// method's behavior by putting its own gate-run.sh first on PATH. A failed run (or a
-    /// missing tool) is "no status".
-    fn gate_status(&self, branch: &str, repo: &str) -> Option<String> {
-        let mut c = command("gate-run.sh");
-        c.arg("--status").arg(branch).arg(repo).stdin(Stdio::null());
-        let (rc, so, _) = run_capture(c);
-        if rc == 0 { Some(String::from_utf8_lossy(&so).trim_end_matches('\n').to_string()) } else { None }
-    }
     fn gate_cancel(&self, bead: &str, why: &str) -> (i32, String) {
         let mut c = command("gate");
         c.args(["cancel", bead, "--why", why]);

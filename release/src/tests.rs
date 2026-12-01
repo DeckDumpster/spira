@@ -467,9 +467,6 @@ fn render_names_the_release_and_refuses_what_it_cannot_fill() {
     assert!(t.contains("Unit=spira-job-prod.service"), "{t}");
     let wt = units::render("spira-sub@.service", SUB, &rel, &host, Some("concierge"), "prod").unwrap();
     assert!(wt.contains("sub.sh run concierge"));
-    let sup = units::render("x.service", "ExecStart=@SPIRA_SUPERVISE_BIN@ @SPIRA_HOME@/c.sh\n", &rel, &host, None, "prod").unwrap();
-    // path-ok: a unit rendered against a release names that release's own binary.
-    assert!(sup.contains(&format!("{A}/bin/spira-supervise {}/{A}/spira/c.sh", "r/spira-releases")), "{sup}");
     let e = units::render("y.service", "ExecStart=@NOPE@\n", &rel, &host, None, "prod").unwrap_err();
     assert!(e.contains("nothing fills: NOPE"), "{e}");
     let e = units::render("z.service", "Environment=SPIRA_DB=@SPIRA_DB@\n", &rel, &host, None, "prod").unwrap_err();
@@ -1044,7 +1041,7 @@ impl Unpack for FakeUnpack {
 }
 
 fn tarball_bins() -> Vec<(&'static str, &'static str, bool)> {
-    vec![("bin/loom", "#!/bin/sh\n", true), ("bin/panel", "#!/bin/sh\n", true), ("MANIFEST", "commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ntimestamp 20260101T000000Z\nrepo spira\n", false)]
+    vec![("bin/loom", "#!/bin/sh\n", true), ("bin/broker", "#!/bin/sh\n", true), ("MANIFEST", "commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ntimestamp 20260101T000000Z\nrepo spira\n", false)]
 }
 
 /// A releases-dir World with no build/verify machinery involved — install-tarball never

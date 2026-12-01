@@ -481,42 +481,6 @@ pub fn bead_named_paths(text: &str, tracked: &str) -> Vec<String> {
 
 // ---- heartbeat / fuse (family P's other half) --------------------------------------------
 
-fn gate_run_dirs(gate_run: &Path, bead: &str) -> Vec<std::path::PathBuf> {
-    let suffix = format!("_{bead}");
-    let mut v = Vec::new();
-    let Ok(entries) = std::fs::read_dir(gate_run) else { return v };
-    for e in entries.flatten() {
-        if e.file_name().to_string_lossy().ends_with(&suffix) && e.path().is_dir() {
-            v.push(e.path());
-        }
-    }
-    v
-}
-
-pub fn pid_cmdline_names_gate(pid: &str) -> bool {
-    let raw = std::fs::read(format!("{}/{pid}/cmdline", system_paths::PROC)).unwrap_or_default();
-    cmdline_names_gate(&raw)
-}
-
-fn cmdline_names_gate(raw: &[u8]) -> bool {
-    let replaced: Vec<u8> = raw.iter().map(|&b| if b == 0 { b' ' } else { b }).collect();
-    String::from_utf8_lossy(&replaced).contains("gate")
-}
-
-fn live_gate_running(gate_run: &Path, bead: &str, is_gate: &dyn Fn(&str) -> bool) -> bool {
-    for gd in gate_run_dirs(gate_run, bead) {
-        let Ok(pid_s) = std::fs::read_to_string(gd.join("pid")) else { continue };
-        let pid_s = pid_s.trim();
-        if pid_s.is_empty() || !pid_s.chars().all(|c| c.is_ascii_digit()) {
-            continue;
-        }
-        if is_gate(pid_s) {
-            return true;
-        }
-    }
-    false
-}
-
 /// The newest mtime (lstat, matching `find`'s default of not following symlinks) of `root`
 /// itself or anything under it, excluding any path containing `/.git` as a substring — the
 /// same broad exclusion `find -not -path '*/.git*'` applies (it also drops `.github`,
@@ -545,47 +509,20 @@ pub fn newest_mtime(root: &Path) -> Option<i64> {
     best
 }
 
-/// `dwarf_fuse_minutes <bead> <worktree> <run-dir>` -> minutes since the deliverable (a
-/// commit ahead of the base ref, or a file write in the worktree) last moved, `"gate"`
-/// while a live gate runs for this bead, `"?"` when the worktree is absent or nothing has
-/// moved yet. `commit_ahead_ts` is the caller's own `git log --format=%ct -1 base..HEAD`
-/// reading (family W — base refs — is not yet ported, so resolving `base` itself still
-/// goes through a seam or an `io::lib_call`, outside this function).
-///
-/// THE FUSE DOES NOT BURN WHILE A GATE RUNS FOR THIS BEAD, and a gate that just finished is
-/// also progress: the gate-run directory's own `rc`/`out`/`started` mtimes fold into the
-/// "last moved" clock the same as a commit or a file write would (sp-l99q6).
-pub fn dwarf_fuse_minutes(bead: &str, wt: &Path, run: &Path, commit_ahead_ts: Option<i64>, now: i64) -> String {
-    dwarf_fuse_minutes_with(bead, wt, run, commit_ahead_ts, now, &pid_cmdline_names_gate)
-}
-
-fn dwarf_fuse_minutes_with(
-    bead: &str,
-    wt: &Path,
-    run: &Path,
-    commit_ahead_ts: Option<i64>,
-    now: i64,
-    is_gate: &dyn Fn(&str) -> bool,
-) -> String {
-    let since = dwarf_fuse_since_walking(bead, wt, run, commit_ahead_ts, is_gate, newest_mtime);
+/// `dwarf_fuse_minutes <worktree>` -> minutes since the deliverable (a commit ahead of the
+/// base ref, or a file write in the worktree) last moved, `"?"` when the worktree is absent
+/// or nothing has moved yet. `commit_ahead_ts` is the caller's own
+/// `git log --format=%ct -1 base..HEAD` reading (family W — base refs — is not yet ported, so
+/// resolving `base` itself still goes through a seam or an `io::lib_call`, outside this
+/// function).
+pub fn dwarf_fuse_minutes(wt: &Path, commit_ahead_ts: Option<i64>, now: i64) -> String {
+    let since = dwarf_fuse_since_walking(wt, commit_ahead_ts, newest_mtime);
     since.parse::<i64>().map_or(since, |t| ((now - t) / 60).to_string())
 }
 
-/// The time [`dwarf_fuse_minutes`] counts from, in epoch seconds, or its `"gate"`/`"?"`. The
-/// worktree reading is supplied by `newest`, so a caller may hold a [`newest_mtime`] result;
-/// the gate directory is read on every call.
-pub fn dwarf_fuse_since_walking(
-    bead: &str,
-    wt: &Path,
-    run: &Path,
-    commit_ahead_ts: Option<i64>,
-    is_gate: &dyn Fn(&str) -> bool,
-    newest: impl FnOnce(&Path) -> Option<i64>,
-) -> String {
-    let gate_run = run.join("gate-run");
-    if live_gate_running(&gate_run, bead, is_gate) {
-        return "gate".to_string();
-    }
+/// The time [`dwarf_fuse_minutes`] counts from, in epoch seconds, or `"?"`. The worktree
+/// reading is supplied by `newest`, so a caller may hold a [`newest_mtime`] result.
+pub fn dwarf_fuse_since_walking(wt: &Path, commit_ahead_ts: Option<i64>, newest: impl FnOnce(&Path) -> Option<i64>) -> String {
     if !wt.is_dir() {
         return "?".to_string();
     }
@@ -593,17 +530,6 @@ pub fn dwarf_fuse_since_walking(
     if let Some(mt) = newest(wt) {
         if mt > last_t {
             last_t = mt;
-        }
-    }
-    use std::os::unix::fs::MetadataExt;
-    for gd in gate_run_dirs(&gate_run, bead) {
-        for name in ["rc", "out", "started"] {
-            if let Ok(meta) = std::fs::metadata(gd.join(name)) {
-                let gt = meta.mtime();
-                if gt > last_t {
-                    last_t = gt;
-                }
-            }
         }
     }
     if last_t > 0 {
@@ -947,9 +873,7 @@ mod tests {
     #[test]
     fn dwarf_fuse_minutes_no_worktree_is_question_mark() {
         let d = tmp("fuse-nowt");
-        let run = d.join("run");
-        std::fs::create_dir_all(run.join("gate-run")).unwrap();
-        assert_eq!(dwarf_fuse_minutes("sp-x", &d.join("worktree/sp-x"), &run, None, 1000), "?");
+        assert_eq!(dwarf_fuse_minutes(&d.join("worktree/sp-x"), None, 1000), "?");
     }
 
     // covers: UC-cockpit-observability-15
@@ -957,80 +881,15 @@ mod tests {
     #[test]
     fn dwarf_fuse_minutes_stale_worktree_is_a_positive_number() {
         let d = tmp("fuse-stale");
-        let run = d.join("run");
-        std::fs::create_dir_all(run.join("gate-run")).unwrap();
         let wt = d.join("worktree/sp-x");
         std::fs::create_dir_all(&wt).unwrap();
         let old = crate::util::now_epoch() - 90 * 60;
         std::fs::write(wt.join("stale.txt"), "x").unwrap();
         set_mtime(&wt.join("stale.txt"), old);
         set_mtime(&wt, old);
-        let fuse = dwarf_fuse_minutes("sp-x", &wt, &run, None, crate::util::now_epoch());
+        let fuse = dwarf_fuse_minutes(&wt, None, crate::util::now_epoch());
         let n: i64 = fuse.parse().unwrap();
         assert!((85..=95).contains(&n), "got {n}");
-    }
-
-    // covers: UC-cockpit-observability-15
-    #[test_id(t5g2bse)]
-    #[test]
-    fn dwarf_fuse_minutes_live_gate_suppresses_it_dead_gate_does_not() {
-        let d = tmp("fuse-gate");
-        let run = d.join("run");
-        let gate_dir = run.join("gate-run").join("testname.spira_sp-x");
-        std::fs::create_dir_all(&gate_dir).unwrap();
-        let wt = d.join("worktree/sp-x");
-        std::fs::create_dir_all(&wt).unwrap();
-        let old = crate::util::now_epoch() - 60 * 60;
-        std::fs::write(wt.join("old.txt"), "x").unwrap();
-        set_mtime(&wt.join("old.txt"), old);
-        set_mtime(&wt, old);
-
-        // no gate: a number (positive control).
-        let no_gate = dwarf_fuse_minutes("sp-x", &wt, &run, None, crate::util::now_epoch());
-        assert!(no_gate.parse::<i64>().is_ok(), "got [{no_gate}]");
-
-        let alive = |pid: &str| pid == "4242";
-        std::fs::write(gate_dir.join("pid"), "4242").unwrap();
-        let gate_fuse = dwarf_fuse_minutes_with("sp-x", &wt, &run, None, crate::util::now_epoch(), &alive);
-        assert_eq!(gate_fuse, "gate");
-
-        std::fs::write(gate_dir.join("pid"), "4243").unwrap();
-        let dead = dwarf_fuse_minutes_with("sp-x", &wt, &run, None, crate::util::now_epoch(), &alive);
-        assert_ne!(dead, "gate");
-    }
-
-    #[test_id(t1zd72y)]
-    #[test]
-    fn cmdline_names_gate_reads_nul_joined_argv() {
-        assert!(cmdline_names_gate(b"gate.sh\0sleep\09999\0"));
-        assert!(!cmdline_names_gate(b"sleep\09999\0"));
-        assert!(!cmdline_names_gate(b""));
-    }
-
-    #[test_id(tnsmi2r)]
-    #[test]
-    fn dwarf_fuse_minutes_a_gate_that_just_finished_resets_it() {
-        let d = tmp("fuse-gatefin");
-        let run = d.join("run");
-        let gate_dir = run.join("gate-run").join("testname.spira_sp-x");
-        std::fs::create_dir_all(&gate_dir).unwrap();
-        let wt = d.join("worktree/sp-x");
-        std::fs::create_dir_all(&wt).unwrap();
-        let old = crate::util::now_epoch() - 60 * 60;
-        std::fs::write(wt.join("old.txt"), "x").unwrap();
-        set_mtime(&wt.join("old.txt"), old);
-        set_mtime(&wt, old);
-
-        let before = dwarf_fuse_minutes("sp-x", &wt, &run, None, crate::util::now_epoch());
-        let n: i64 = before.parse().unwrap();
-        assert!(n >= 55, "positive control: stale worktree should read ~60m, got {n}");
-
-        std::fs::write(gate_dir.join("rc"), "0\n").unwrap();
-        std::fs::write(gate_dir.join("out"), "gate output\n").unwrap();
-        std::fs::write(gate_dir.join("started"), format!("{}\n", crate::util::now_epoch())).unwrap();
-        let after = dwarf_fuse_minutes("sp-x", &wt, &run, None, crate::util::now_epoch());
-        let n: i64 = after.parse().unwrap();
-        assert!(n < 5, "a gate that just finished resets the fuse, got {n}");
     }
 
     fn set_mtime(p: &Path, epoch: i64) {

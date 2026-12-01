@@ -96,10 +96,6 @@ pub fn installed(unit_dir: &Path, rel: &Path, instance: &str) -> Result<Vec<Mapp
     Ok(out)
 }
 
-/// `SPIRA_<X>_BIN` placeholder to the binary it names, where the name is not just
-/// `<x>` lowercased with `_` as `-`.
-const BIN_NAMES: &[(&str, &str)] = &[("SUPERVISE", "spira-supervise")];
-
 /// The values that come from the release itself (DESIGN.md "Render").
 pub fn release_values(rel: &Path) -> BTreeMap<String, String> {
     let r = rel.display().to_string();
@@ -132,7 +128,7 @@ pub fn bin_for_key(key: &str) -> Option<String> {
     if x.is_empty() {
         return None;
     }
-    Some(BIN_NAMES.iter().find(|(k, _)| *k == x).map(|(_, n)| n.to_string()).unwrap_or_else(|| x.to_lowercase().replace('_', "-")))
+    Some(x.to_lowercase().replace('_', "-"))
 }
 
 /// Every `@KEY@` placeholder in `text`, in order of first appearance.

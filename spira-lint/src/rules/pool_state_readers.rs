@@ -94,10 +94,10 @@ mod tests {
     #[test]
     fn a_planted_read_of_a_pool_file_is_caught() {
         let t = TempDir::new("psr");
-        t.write("cockpit/panel/src/a.rs", "let p = state.join(\"pool.json\");\n");
+        t.write("cockpit/ops/src/c.rs", "let p = state.join(\"pool.json\");\n");
         t.write("spira-world/src/b.rs", "let r = dir.join(\"template.json\");\n");
         t.write("cockpit-collect/x.sh", "cat \"$SPIRA_RUN/round-vm/state/pool.json\"\n");
-        let got = run(&t, &["cockpit/panel/src/a.rs", "spira-world/src/b.rs", "cockpit-collect/x.sh"]).unwrap();
+        let got = run(&t, &["cockpit/ops/src/c.rs", "spira-world/src/b.rs", "cockpit-collect/x.sh"]).unwrap();
         assert_eq!(got.len(), 3, "{got:?}");
     }
 

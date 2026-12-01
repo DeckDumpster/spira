@@ -63,7 +63,7 @@ mod tests {
         assert!(g("spira/*.sh", "spira/lib.sh"));
         assert!(g("spira/*.sh", "spira/testlib/x.sh"));
         assert!(g("*/Cargo.toml", "gate/Cargo.toml"));
-        assert!(g("*/Cargo.toml", "cockpit/panel/Cargo.toml"));
+        assert!(g("*/Cargo.toml", "cockpit/ops/Cargo.toml"));
         assert!(!g("*/Cargo.toml", "Cargo.toml"));
         assert!(g("*.md", "docs/x/README.md"));
         assert!(g("gate/src/*", "gate/src/a/b.rs"));

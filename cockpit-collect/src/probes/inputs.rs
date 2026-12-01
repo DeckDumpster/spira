@@ -177,7 +177,6 @@ pub fn key_of(name: &str) -> Option<Key> {
             if let Ok(dir) = spira_config::process::cfg("SPIRA_OVERRIDES") {
                 i.tree(Path::new(&dir), 2);
             }
-            i.tree(&run.join("gate-run"), 2);
             i.file(&super::lc::cache_dir_in(&run));
             if let Some(state) = super::hotfix_state_dir() {
                 i.tree(&state, 1);
@@ -187,7 +186,6 @@ pub fn key_of(name: &str) -> Option<Key> {
         "inflight" => {
             i.file(&run.join("world.halted"));
             i.file(&run.join("world.draining"));
-            i.tree(&run.join("gate-run"), 2);
             i.file(&run.join(super::LIVE_DWARVES));
         }
         "slots" => i.file(&super::capacity_pause_file(&run)),
@@ -272,8 +270,8 @@ fn above_zero(v: &str) -> bool {
 /// one that shows something only the clock or a process's death can change.
 pub fn stands_until(name: &str, kv: &Kv, at: i64) -> i64 {
     let live = match name {
-        "now" => above_zero(value(kv, "SP_DWARF_N")) || above_zero(value(kv, "SP_GATE_LIVE")) || value(kv, "SP_CAPACITY_PAUSED") == "1",
-        "inflight" => ["SP_INFLIGHT_DWARF_N", "SP_INFLIGHT_GATE_N"].iter().any(|k| above_zero(value(kv, k))),
+        "now" => above_zero(value(kv, "SP_DWARF_N")) || value(kv, "SP_CAPACITY_PAUSED") == "1",
+        "inflight" => above_zero(value(kv, "SP_INFLIGHT_DWARF_N")),
         "slots" => above_zero(value(kv, "SP_SLOTS_LIVE")) || value(kv, "SP_SLOTS_CAPACITY_PAUSED") == "1",
         "admission" => kv.iter().any(|(k, v)| (k.ends_with("_HELD") || k.ends_with("_WAITING")) && above_zero(v)),
         _ => false,
@@ -310,7 +308,7 @@ mod tests {
     #[test_id(t0t0qmo)]
     #[test]
     fn an_answer_showing_something_live_stands_no_longer_than_its_pass() {
-        for (name, key) in [("now", "SP_DWARF_N"), ("now", "SP_GATE_LIVE"), ("inflight", "SP_INFLIGHT_GATE_N"), ("slots", "SP_SLOTS_LIVE"), ("admission", "SP_ADM_TEST_HELD")] {
+        for (name, key) in [("now", "SP_DWARF_N"), ("inflight", "SP_INFLIGHT_DWARF_N"), ("slots", "SP_SLOTS_LIVE"), ("admission", "SP_ADM_TEST_HELD")] {
             assert_eq!(stands_until(name, &kv(&[(key, "1")]), 100), 100, "{name} {key}");
             assert_eq!(stands_until(name, &kv(&[(key, "0")]), 100), 100 + MAX_HOLD_SECS, "{name} {key}");
         }

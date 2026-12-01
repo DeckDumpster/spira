@@ -237,4 +237,6 @@ pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[
     RetiredKey { key: "queue_round_min_n", bead: "sp-pav7uu" },
     RetiredKey { key: "queue_round_stall_secs", bead: "sp-pav7uu" },
     RetiredKey { key: "czar_stage_starved", bead: "sp-pav7uu" },
+    RetiredKey { key: "gate_poll", bead: "sp-90tzey" },
+    RetiredKey { key: "gate_tick", bead: "sp-90tzey" },
 ];

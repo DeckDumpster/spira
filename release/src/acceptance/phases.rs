@@ -848,14 +848,14 @@ pub fn run(h: &dyn Host, o: Opts) -> u8 {
     println!("\nphase A — positive control: binary check catches missing binary");
     let pc = r.o.tmp.join("pc-release");
     let _ = fs::create_dir_all(pc.join("bin"));
-    for b in ["loom", "panel", "broker"] {
+    for b in ["loom", "broker"] {
         let p = pc.join("bin").join(b);
         let _ = fs::write(&p, "#!/bin/sh\n");
         let _ = fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755));
     }
     let got = missing_release_bins(&pc);
     let empty = if got.is_empty() { "empty".to_string() } else { got.clone() };
-    r.check("positive-control: binary check names missing binary (spira-supervise)", got.contains("spira-supervise"), || format!("got: [{empty}]"));
+    r.check("positive-control: binary check names missing binary (landing-pass)", got.contains("landing-pass"), || format!("got: [{empty}]"));
 
     println!("\nphase A — fresh install from {tag} tarball");
     let releases = r.o.releases();

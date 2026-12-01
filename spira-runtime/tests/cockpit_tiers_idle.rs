@@ -416,7 +416,7 @@ fn each_gated_probe_reads_again_when_its_input_moves(r: &Rig) {
     let cfg = cockpit_collect::probes::Cfg::pinned().unwrap();
     let dir = r._dir.path();
     let inputs: Vec<(&str, PathBuf)> = vec![
-        ("now", r.run.join("gate-run/g1/pid")),
+        ("now", r.run.join("world.halted")),
         ("round", r.run.join("scoped-stops/repo-spira.json")),
         ("inflight", r.run.join("world.draining")),
         ("view", r.run.join("concierge-session")),

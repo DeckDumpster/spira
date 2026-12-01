@@ -160,9 +160,7 @@ written for a predecessor harness that already shipped all five as commands.
 
 `{{SPIRA_HOME}}/../bin/layout up|down|ensure` builds and repairs the layout; when the tmux server
 itself has died, `{{SPIRA_HOME}}/../bin/rebuild` recovers it and `rebuild probe` reports without
-touching anything. The panel launches through `{{COCKPIT}}/panel-run.sh`, never the binary
-directly — tmux gives a new pane the tmux server's environment, so a bare binary starts
-without `COCKPIT_DB`.
+touching anything.
 
 **His answer arrives as mail, not as something you go read off a bead.** A reply to an
 escalation is delivered by `mail sendmail` and closes its tracking bead on the next `mail reconcile` pass (within a minute); the pane's own close or

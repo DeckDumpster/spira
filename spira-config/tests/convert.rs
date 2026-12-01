@@ -151,6 +151,14 @@ fn retired_tool_path_keys_convert_with_a_warning() {
     assert!(warnings.0.iter().any(|w| w.contains("SPIRA_LC_BIN is retired (sp-gypjk")), "{:?}", warnings.0);
 }
 
+#[test_id(tdtwoql)]
+#[test]
+fn a_legacy_key_the_retired_list_names_converts_with_a_warning() {
+    let (_, warnings) = convert("SPIRA_ID_PREFIX = sp\nSPIRA_QUEUE_LOCAL_GATE = 1\n", "opt/fixture-home", "", &[])
+        .expect("a retired key never refuses the convert");
+    assert!(warnings.0.iter().any(|w| w.contains("SPIRA_QUEUE_LOCAL_GATE is retired (sp-vsob2)")), "{:?}", warnings.0);
+}
+
 // sp-9hwim: the mail-mute override becomes a typed key. A legacy SPIRA_MAIL_MUTE=1 converts
 // to spira.mail_mute = true (the same 0/1 spelling every other bool key here uses); an
 // unset conf carries no mail_mute at all, matching "default off, mail flows normally".

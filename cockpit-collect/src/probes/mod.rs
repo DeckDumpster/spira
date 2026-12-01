@@ -31,7 +31,6 @@ use serde_json::Value;
 use spira_config::nonwork::{self, Kind};
 use spira_config::scheduler_link::Limit;
 use std::collections::{BTreeMap, HashMap};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
@@ -264,24 +263,23 @@ const WALK_HELD_S: i64 = 60;
 struct Fuse<'a> {
     now: &'a dyn Fn() -> i64,
     walk: &'a dyn Fn(&Path) -> Option<i64>,
-    is_gate: &'a dyn Fn(&str) -> bool,
     held: &'a Mutex<HeldWalks>,
 }
 
 impl Fuse<'_> {
-    /// The real clock, walk and gate check, over the one memo every pass of this process shares.
+    /// The real clock and walk, over the one memo every pass of this process shares.
     fn live() -> Fuse<'static> {
         static HELD: LazyLock<Mutex<HeldWalks>> = LazyLock::new(Default::default);
-        Fuse { now: &io::now, walk: &dwarf::trace::newest_mtime, is_gate: &dwarf::trace::pid_cmdline_names_gate, held: &HELD }
+        Fuse { now: &io::now, walk: &dwarf::trace::newest_mtime, held: &HELD }
     }
 
     fn held(&self) -> MutexGuard<'_, HeldWalks> {
         self.held.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn since(&self, bead: &str, wt: &Path, run: &Path, commit_ahead_ts: Option<i64>) -> String {
+    fn since(&self, wt: &Path, commit_ahead_ts: Option<i64>) -> String {
         let now = (self.now)();
-        dwarf::trace::dwarf_fuse_since_walking(bead, wt, run, commit_ahead_ts, self.is_gate, |wt| {
+        dwarf::trace::dwarf_fuse_since_walking(wt, commit_ahead_ts, |wt| {
             if let Some((at, newest)) = self.held().get(wt) {
                 if (0..WALK_HELD_S).contains(&(now - at)) {
                     return *newest;
@@ -386,8 +384,6 @@ struct Sources<'a> {
     hotfix: &'a dyn Fn(&release::config::Config) -> Result<Hotfix, String>,
     lc_markers: &'a dyn Fn(&Path) -> lc::Markers,
     overrides_dir: &'a dyn Fn() -> PathBuf,
-    /// A process's command line, or `None` when it is not alive.
-    argv_of: &'a dyn Fn(i64) -> Option<String>,
 }
 
 /// One dwarf a pass may show: a file of its own (the rest of its files differ only by extension)
@@ -496,7 +492,6 @@ pub fn now_keys(cfg: &Cfg) -> Kv {
         hotfix: &hotfix_of,
         lc_markers: &lc::markers,
         overrides_dir: &|| PathBuf::from(spira_config::process::cfg("SPIRA_OVERRIDES").unwrap_or_default()),
-        argv_of: &live_argv,
     };
     let mut held = HELD.lock().unwrap_or_else(|p| p.into_inner());
     now_keys_with(cfg, &io::run_dir(), &sources, held.get_or_insert_with(Held::default), &Fuse::live())
@@ -545,18 +540,6 @@ fn now_keys_with(cfg: &Cfg, run: &Path, src: &Sources, held: &mut Held, fuse: &F
     push(&mut out, "SP_OVERRIDES_N", ov_n.to_string());
     push(&mut out, "SP_OVERRIDES_FAILED", ov_failed.to_string());
     push(&mut out, "SP_OVERRIDES_LIST", ov_list);
-
-    let (gate_rows, gate_n, gate_live) = gate_scan_with(&run, src.argv_of);
-    for (idx, (slug, started, phase, why)) in gate_rows.iter().enumerate() {
-        push(&mut out, &format!("SP_GATE{idx}_SLUG"), slug.clone());
-        push(&mut out, &format!("SP_GATE{idx}_AGE"), started.clone());
-        push(&mut out, &format!("SP_GATE{idx}_PHASE"), phase.clone());
-        if !why.is_empty() {
-            push(&mut out, &format!("SP_GATE{idx}_WHY"), why.clone());
-        }
-    }
-    push(&mut out, "SP_GATE_N", gate_n.to_string());
-    push(&mut out, "SP_GATE_LIVE", gate_live.to_string());
 
     let complete = found.as_ref().is_ok_and(|f| f.complete);
     push(&mut out, "SP_DWARVES", if complete { live_dwarves.to_string() } else { "?".to_string() });
@@ -628,7 +611,7 @@ fn dwarf_rows(cfg: &Cfg, run: &Path, dwarves: &[DwarfProc], fuse: &Fuse, logs: &
         let commit_ahead_ts = spira_config::repos::landref(&io::repo_registry(), &repo_name)
             .filter(|b| !b.is_empty())
             .and_then(|base| commit_ahead_ts(&wt, &base));
-        push(&mut out, &format!("SP_DWARF{i}_FUSE"), fuse.since(bead, &wt, run, commit_ahead_ts));
+        push(&mut out, &format!("SP_DWARF{i}_FUSE"), fuse.since(&wt, commit_ahead_ts));
         walked.push(wt);
         push(&mut out, &format!("SP_DWARF{i}_WALL"), started);
 
@@ -818,77 +801,6 @@ fn overrides_summary(dir: &Path) -> (usize, usize, String) {
         list.push(format!("{name}:{bead}"));
     }
     (list.len(), failed, list.join(","))
-}
-
-#[allow(clippy::type_complexity)]
-pub(super) fn gate_run_scan(run: &Path) -> (Vec<(String, String, String, String)>, usize, usize) {
-    gate_scan_with(run, &live_argv)
-}
-
-fn live_argv(pid: i64) -> Option<String> {
-    io::proc_exists(pid).then(|| io::proc_cmdline(pid).unwrap_or_default())
-}
-
-/// A pid file's `(inode, len, mtime)`: a re-run replaces or rewrites the file.
-type PidSig = (u64, u64, Option<std::time::SystemTime>);
-
-/// By `gate-run` directory, the gates last found not alive and the pid file each verdict was read from.
-type DeadGates = HashMap<PathBuf, HashMap<PathBuf, PidSig>>;
-
-/// `argv_of` answers the process's command line, or `None` when no such process is alive. A gate
-/// found not alive is not looked at again until its pid file changes.
-#[allow(clippy::type_complexity)]
-fn gate_scan_with(run: &Path, argv_of: &dyn Fn(i64) -> Option<String>) -> (Vec<(String, String, String, String)>, usize, usize) {
-    static DEAD: LazyLock<Mutex<DeadGates>> = LazyLock::new(Default::default);
-    let dir = run.join("gate-run");
-    let mut held = DEAD.lock().unwrap_or_else(|p| p.into_inner());
-    // Rebuilt from the listing, so a directory that is gone is forgotten.
-    let before = held.remove(&dir).unwrap_or_default();
-    let mut dead = HashMap::new();
-    let mut rows = Vec::new();
-    let mut n = 0;
-    let mut live = 0;
-    if let Ok(entries) = std::fs::read_dir(&dir) {
-        let mut dirs: Vec<_> = entries.flatten().map(|e| e.path()).collect();
-        dirs.sort();
-        for gd in dirs {
-            let pid_file = gd.join("pid");
-            // Taken before the read, so a write during it is read next pass.
-            let Some(meta) = std::fs::metadata(&pid_file).ok().filter(|m| m.is_file()) else { continue };
-            let sig: PidSig = (meta.ino(), meta.len(), meta.modified().ok());
-            if before.get(&gd) == Some(&sig) {
-                dead.insert(gd, sig);
-                continue;
-            }
-            // An unreadable pid file is not held: nothing says its next read fails too.
-            let Some(text) = io::read_trim(&pid_file) else { continue };
-            let pid: Option<i64> = text.parse().ok();
-            if !pid.and_then(argv_of).is_some_and(|cmd| cmd.contains("gate")) {
-                dead.insert(gd, sig);
-                continue;
-            }
-            let slug = gd.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
-            live += 1;
-            let started: Option<i64> = io::read_trim(&gd.join("started")).and_then(|s| s.parse().ok());
-            let started = started.map_or("?".to_string(), |s| s.to_string());
-            let out_file = gd.join("out");
-            let out_has_content = std::fs::metadata(&out_file).map(|m| m.len() > 0).unwrap_or(false);
-            let phase = if out_has_content { "running" } else { "waiting" };
-            let mut why = String::new();
-            if phase == "running" {
-                if let Ok(content) = std::fs::read_to_string(&out_file) {
-                    if let Some(line) = content.lines().find(|l| l.contains("selecting")) {
-                        why = sanitize(line);
-                        why.truncate(100);
-                    }
-                }
-            }
-            n += 1;
-            rows.push((slug, started, phase.to_string(), why));
-        }
-    }
-    held.insert(dir, dead);
-    (rows, n, live)
 }
 
 /// Whether each loop task is armed, which the loop's readers consume. When each last fired
@@ -1280,12 +1192,6 @@ mod now_pass_tests {
             self.run.join("release")
         }
 
-        fn gate(&self, slug: &str) {
-            let d = self.run.join("gate-run").join(slug);
-            std::fs::create_dir_all(&d).unwrap();
-            std::fs::write(d.join("pid"), "7").unwrap();
-        }
-
         fn release_cfg(&self) -> release::config::Config {
             let mut env = release::config::Env::new();
             env.insert("HOME".into(), self.dir.path().display().to_string());
@@ -1332,9 +1238,8 @@ mod now_pass_tests {
                     lc::markers(d)
                 },
                 overrides_dir: &|| self.overrides(),
-                argv_of: &|_| Some("gate-run.sh".into()),
             };
-            let fuse = Fuse { now: &io::now, walk: &|_| None, is_gate: &|_| false, held: &self.walks };
+            let fuse = Fuse { now: &io::now, walk: &|_| None, held: &self.walks };
             let cfg = Cfg { trace_lines: self.trace_lines.get(), ..Cfg::default() };
             now_keys_with(&cfg, &self.run, &sources, &mut self.held.borrow_mut(), &fuse).into_iter().collect()
         }
@@ -1354,7 +1259,6 @@ mod now_pass_tests {
         std::fs::write(w.overrides().join("alpha.override"), "BEAD=sp-aaa\n").unwrap();
         std::fs::create_dir_all(w.release_dir()).unwrap();
         std::fs::write(w.release_dir().join(RECORD), format!("sha {SHA}\nreason fix it\nat {HOTFIX_AT}\n")).unwrap();
-        w.gate("g1");
         let snapshots = w.run.join("lc-snapshot");
         std::fs::create_dir_all(&snapshots).unwrap();
         std::fs::write(snapshots.join("list-funnel.json"), "[]").unwrap();
@@ -1365,12 +1269,12 @@ mod now_pass_tests {
         let passes: Vec<_> = (0..5).map(|_| w.pass()).collect();
         assert_eq!(w.expensive_reads(), [0, 1, 0, 1, 1, 1], "[run dir listings, holders, roster, release config, hotfix record, lc markers]");
         let (first, last) = (&passes[0], &passes[4]);
-        for k in ["SP_DWARF_N", "SP_DWARVES", "SP_DWARF0_BEAD", "SP_DWARF1_BEAD", "SP_OVERRIDES_N", "SP_HOTFIX_LINE", "SP_GATE_N", "SP_CAPACITY_PAUSED"] {
+        for k in ["SP_DWARF_N", "SP_DWARVES", "SP_DWARF0_BEAD", "SP_DWARF1_BEAD", "SP_OVERRIDES_N", "SP_HOTFIX_LINE", "SP_CAPACITY_PAUSED"] {
             assert_eq!(first.get(k), last.get(k), "{k}");
         }
         assert_eq!((last["SP_DWARF_N"].as_str(), last["SP_DWARF0_BEAD"].as_str(), last["SP_DWARF0_RUNE"].as_str()), ("2", "sp-one", "builder"));
         assert!(last["SP_HOTFIX_LINE"].starts_with(&format!("RUNNING UNLANDED {SHA}: fix it")), "{last:?}");
-        assert_eq!((last["SP_OVERRIDES_N"].as_str(), last["SP_GATE_N"].as_str(), last["SP_CAPACITY_PAUSED"].as_str()), ("1", "1", "0"));
+        assert_eq!((last["SP_OVERRIDES_N"].as_str(), last["SP_CAPACITY_PAUSED"].as_str()), ("1", "0"));
         let num = |kv: &HashMap<String, String>, k: &str| kv[k].parse::<i64>().unwrap();
         assert_eq!(num(last, "SP_AT") - num(first, "SP_AT"), 20, "the pass's own time moves");
         assert_eq!(first["SP_LC_STALE_S"], last["SP_LC_STALE_S"], "the time of the last good read does not");
@@ -1388,8 +1292,6 @@ mod now_pass_tests {
         assert_eq!(w.pass()["SP_OVERRIDES_N"], "2");
         std::fs::remove_file(w.release_dir().join(RECORD)).unwrap();
         assert_eq!(w.pass()["SP_HOTFIX_LINE"], "");
-        w.gate("g2");
-        assert_eq!(w.pass()["SP_GATE_N"], "2");
         std::fs::write(w.run.join("capacity-pause"), format!("{} stamp out of capacity\n", w.clock.get() + 600)).unwrap();
         let kv = w.pass();
         assert_eq!((kv["SP_CAPACITY_PAUSED"].as_str(), kv["SP_CAPACITY_LEFT"].clone()), ("1", (w.clock.get() + 600 - 5).to_string()));
@@ -1591,7 +1493,7 @@ mod now_pass_tests {
 
     #[test_id(terrp2s)]
     #[test]
-    fn a_worktree_is_walked_once_a_minute_while_a_gate_shows_at_once() {
+    fn a_worktree_is_walked_once_a_minute() {
         const T: i64 = 1_000_000;
         let dir = testkit::TempDir::new("cockpit-now-fuse");
         let run = dir.path().join("run");
@@ -1617,7 +1519,7 @@ mod now_pass_tests {
         let logs = RefCell::new(dwarflog::DwarfLogs::default());
         let pass = |at: i64, pids: &[PathBuf]| {
             clock.set(at);
-            let fuse = Fuse { now: &now, walk: &walk, is_gate: &|pid| pid == "4242", held: &held };
+            let fuse = Fuse { now: &now, walk: &walk, held: &held };
             let dwarves: Vec<DwarfProc> = pids.iter().cloned().map(DwarfProc::of_pidfile).collect();
             let (kv, _) = dwarf_rows(&Cfg::default(), &run, &dwarves, &fuse, &mut logs.borrow_mut());
             let held = fuse.held().len();
@@ -1629,11 +1531,6 @@ mod now_pass_tests {
         assert_eq!(pass(T, &pids), at(T - 600));
         assert_eq!(pass(T + 5, &pids), at(T - 600));
         newest.set(T + 10);
-        let gate = run.join("gate-run/x.spira_sp-one");
-        std::fs::create_dir_all(&gate).unwrap();
-        std::fs::write(gate.join("pid"), "4242").unwrap();
-        assert_eq!(pass(T + 15, &pids), read("gate"), "a gate shows at once");
-        std::fs::remove_dir_all(&gate).unwrap();
         let at_55 = pass(T + 55, &pids);
         assert_eq!(walks.get(), 1, "one walk serves the first minute");
         assert_eq!(at_55, at(T - 600), "the held reading names the same time, however late it is read");
@@ -1642,14 +1539,9 @@ mod now_pass_tests {
 
         newest.set(T - 600);
         assert_eq!(pass(T + 120, &pids), at(T - 600));
-        std::fs::create_dir_all(&gate).unwrap();
-        let rc = std::fs::File::create(gate.join("rc")).unwrap();
-        rc.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(T as u64 + 120)).unwrap();
-        assert_eq!(pass(T + 125, &pids), at(T + 120), "a gate's own write shows over a held walk");
-        std::fs::remove_dir_all(&gate).unwrap();
-        let committed = Fuse { now: &|| T + 130, walk: &walk, is_gate: &|_| false, held: &held };
+        let committed = Fuse { now: &|| T + 130, walk: &walk, held: &held };
         let wt = run.join("worktree/sp-one");
-        assert_eq!(committed.since("sp-one", &wt, &run, Some(T + 70)), (T + 70).to_string(), "a commit shows over a held walk");
+        assert_eq!(committed.since(&wt, Some(T + 70)), (T + 70).to_string(), "a commit shows over a held walk");
         assert_eq!(walks.get(), 3);
 
         assert_eq!(pass(T + 135, &[]), (None, 0), "a worktree no longer live is dropped");
@@ -1675,96 +1567,6 @@ mod stamp_tests {
         drop(_env);
         let _unset = testkit::env(&[("SPIRA_COCKPIT_WINDOW_HOURS", None)]);
         assert_eq!(stamp_keys(1)[1].1, "24", "the window defaults to a day");
-    }
-}
-
-#[cfg(test)]
-mod gate_scan_tests {
-    use super::*;
-
-    fn gate_dir(run: &Path, slug: &str, pid: i64) {
-        let d = run.join("gate-run").join(slug);
-        std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("pid"), pid.to_string()).unwrap();
-        std::fs::write(d.join("started"), "900").unwrap();
-        std::fs::write(d.join("out"), "test").unwrap();
-    }
-
-    // covers: UC-cockpit-observability-15
-    #[test_id(tu06juz)]
-    #[test]
-    fn a_gate_is_live_only_when_its_pid_is_alive_and_its_cmdline_is_the_gate() {
-        let run = testkit::TempDir::new("gate-scan");
-        gate_dir(run.path(), "dead", 11);
-        gate_dir(run.path(), "recycled", 22);
-        gate_dir(run.path(), "live", 33);
-        let argv_of = |pid: i64| match pid {
-            22 => Some("sleep 3600".to_string()),
-            33 => Some("bin/bash gate-run.sh spira/sp-x".to_string()),
-            _ => None,
-        };
-        let (rows, n, live) = gate_scan_with(run.path(), &argv_of);
-        assert_eq!((n, live), (1, 1));
-        assert_eq!((rows[0].0.as_str(), rows[0].1.as_str(), rows[0].2.as_str()), ("live", "900", "running"));
-    }
-
-    #[test_id(tsft8da)]
-    #[test]
-    fn a_dead_gate_is_looked_up_again_only_when_its_pid_file_changes() {
-        let run = testkit::TempDir::new("gate-scan-held");
-        for (slug, pid) in [("a", 11), ("b", 12), ("c", 13)] {
-            gate_dir(run.path(), slug, pid);
-        }
-        let lookups = std::cell::RefCell::new(Vec::new());
-        let argv_of = |pid: i64| {
-            lookups.borrow_mut().push(pid);
-            (pid == 99).then(|| "gate-run.sh".to_string())
-        };
-        gate_scan_with(run.path(), &argv_of);
-        gate_scan_with(run.path(), &argv_of);
-        assert_eq!(*lookups.borrow(), [11, 12, 13]);
-
-        let pid_file = run.path().join("gate-run/b/pid");
-        std::fs::write(&pid_file, "99").unwrap();
-        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
-        std::fs::File::options().write(true).open(&pid_file).unwrap().set_modified(later).unwrap();
-        let (rows, _, live) = gate_scan_with(run.path(), &argv_of);
-        assert_eq!((rows[0].0.as_str(), live), ("b", 1), "a re-run gate shows on the next pass");
-        assert_eq!(*lookups.borrow(), [11, 12, 13, 99]);
-
-        gate_dir(run.path(), "d", 14);
-        let (_, _, live) = gate_scan_with(run.path(), &|_| None);
-        assert_eq!(live, 0, "a live gate is looked up every pass, so one that ends drops out");
-    }
-
-    #[test_id(tp8t045)]
-    #[test]
-    fn a_gate_directory_that_went_away_is_forgotten() {
-        let run = testkit::TempDir::new("gate-scan-gone");
-        gate_dir(run.path(), "a", 11);
-        let pid_file = run.path().join("gate-run/a/pid");
-        let aside = run.path().join("aside");
-        let lookups = std::cell::Cell::new(0);
-        let argv_of = |_: i64| {
-            lookups.set(lookups.get() + 1);
-            None
-        };
-        gate_scan_with(run.path(), &argv_of);
-        // Moved out and back, the file keeps its inode, length and mtime.
-        std::fs::rename(&pid_file, &aside).unwrap();
-        gate_scan_with(run.path(), &argv_of);
-        std::fs::rename(&aside, &pid_file).unwrap();
-        gate_scan_with(run.path(), &argv_of);
-        assert_eq!(lookups.get(), 2);
-    }
-
-    // covers: UC-cockpit-observability-15
-    #[test_id(tnigpsg)]
-    #[test]
-    fn no_gate_run_directory_is_zero_gates() {
-        let run = testkit::TempDir::new("gate-scan-none");
-        let (rows, n, live) = gate_scan_with(run.path(), &|_| Some("gate".into()));
-        assert_eq!((rows.len(), n, live), (0, 0, 0));
     }
 }
 

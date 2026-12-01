@@ -389,13 +389,6 @@ version_min = ""
 version_probe = "readlink -f \"$(command -v gate-diag)\""
 
 [[dep]]
-name = "gate-run"
-tier = "release"
-purpose = "Spira's gate-run binary, from the release's bin/"
-version_min = ""
-version_probe = "readlink -f \"$(command -v gate-run)\""
-
-[[dep]]
 name = "gh-intake"
 tier = "release"
 purpose = "Spira's gh-intake binary, from the release's bin/ — ingest, and (sp-j3fim) the GitHub closeout and closeout-pending verbs the intake.gh_closeout task and the operator call"
@@ -443,13 +436,6 @@ tier = "release"
 purpose = "Spira's mail binary, from the release's bin/ — Maildir send/read/sendmail/tidy (replaces spira/mail.sh, sp-ooh1k)"
 version_min = ""
 version_probe = "readlink -f \"$(command -v mail)\""
-
-[[dep]]
-name = "panel"
-tier = "release"
-purpose = "Spira's panel binary, from the release's bin/"
-version_min = ""
-version_probe = "readlink -f \"$(command -v panel)\""
 
 [[dep]]
 name = "queue"
@@ -583,13 +569,6 @@ tier = "release"
 purpose = "Spira's spira-lint binary, from the release's bin/"
 version_min = ""
 version_probe = "readlink -f \"$(command -v spira-lint)\""
-
-[[dep]]
-name = "spira-supervise"
-tier = "release"
-purpose = "Spira's spira-supervise binary, from the release's bin/"
-version_min = ""
-version_probe = "readlink -f \"$(command -v spira-supervise)\""
 
 [[dep]]
 name = "mender"

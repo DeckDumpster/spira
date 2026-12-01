@@ -343,7 +343,6 @@ struct FakeTools {
     gates: RefCell<HashMap<String, (i32, String)>>,
     gate_calls: RefCell<Vec<(String, String, String)>>,
     confine: RefCell<HashMap<String, (i32, String)>>,
-    status: RefCell<Option<String>>,
     skews: RefCell<Vec<(PathBuf, Vec<String>)>>,
     /// Advance the fake clock by this much per gate (to exercise the budget).
     gate_cost: Cell<u64>,
@@ -418,9 +417,6 @@ impl Tools for FakeTools {
     fn gate_slots_free(&self, _: usize) -> Option<usize> {
         self.probes.set(self.probes.get() + 1);
         self.slots_free.get()
-    }
-    fn gate_status(&self, _: &str, _: &str) -> Option<String> {
-        self.status.borrow().clone()
     }
     fn gate_cancel(&self, bead: &str, why: &str) -> (i32, String) {
         self.cancels.borrow_mut().push((bead.into(), why.into()));
@@ -686,11 +682,9 @@ fn a_red_gate_reopens_with_the_gates_own_words_and_marks_red() {
     let out = (1..=25).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n")
         + "\ngate: VERDICT=FAIL reason=suite-red branch=spira/sp-a repo=spira suite=test-x.sh\n";
     h.tools.gates.borrow_mut().insert("spira/sp-a".into(), (1, out));
-    *h.tools.status.borrow_mut() = Some("gate-run: gate PASS covered suites: test-y.sh".into());
     h.run();
     let reopen = h.lib.find("reopen sp-a cert-gate-red");
     assert!(reopen.contains("The branch carries 2 commit(s)"), "{reopen}");
-    assert!(reopen.contains("covering: test-y.sh\nCertification just failed on: test-x.sh"), "{reopen}");
     assert!(reopen.contains("line 7\n") && !reopen.contains("line 6\n"), "tail -20: {reopen}");
     assert!(h.lib.has("event bead.reopened sp-a"));
     assert_eq!(h.mailbox(), "reopened sp-a — failed the certification gate\n");
@@ -2046,9 +2040,6 @@ impl Tools for Injecting<'_> {
     }
     fn gate_slots_free(&self, par: usize) -> Option<usize> {
         self.t.gate_slots_free(par)
-    }
-    fn gate_status(&self, a: &str, b: &str) -> Option<String> {
-        self.t.gate_status(a, b)
     }
     fn gate_cancel(&self, a: &str, b: &str) -> (i32, String) {
         self.t.gate_cancel(a, b)
