@@ -24,10 +24,12 @@ fn the_record_testenv_writes_for_a_stop_names_the_sender_in_the_gate_payload() {
     let mut supervisor = Command::new(testkit::bin_exe("testenv"))
         .arg("sandbox-supervise")
         .arg(&record)
-        .args(["sh", "-c", "echo ready; exec sleep 29.5"])
+        .args(["sh", "-c", "echo ready; exec cat"])
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
+    let _held_open_until_the_signal_ends_the_child = supervisor.stdin.take().unwrap();
     let mut ready = String::new();
     BufReader::new(supervisor.stdout.take().unwrap()).read_line(&mut ready).unwrap();
     assert_eq!(ready.trim(), "ready");
