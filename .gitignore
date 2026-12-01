@@ -68,7 +68,6 @@ docs/test-plan/COVERAGE.md
 # it on first use whenever it is missing or older than the registry, and build-tarball.sh
 # regenerates it fresh into every release's staging tree before packing.
 spira/conf.d.keys.generated.sh
-spira/conf.d.defaults.generated.sh
 
 # The registry index `release build` writes into a release (spira-config registry-index); a
 # tree without one reads conf.d itself.

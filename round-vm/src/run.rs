@@ -622,11 +622,11 @@ fi
 env_path="$(readlink -f "$HOME/spira-env")"
 export PATH="$HOME/spira-env/bin:$HOME/.cargo/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
 echo "round-vm: spira-env $env_path ($(dolt version | head -n1))" >&2
-# sp-xjnzl-2: warm conf.sh's own generated fragments (conf.d.keys.generated.sh,
-# conf.d.defaults.generated.sh — gitignored, never present after a fresh clone) ONCE,
+# sp-xjnzl-2: warm conf.sh's own generated fragment (conf.d.keys.generated.sh —
+# gitignored, never present after a fresh clone) ONCE,
 # sequentially, before the suite batch starts. Every suite's own container sources
 # conf.sh (directly, or through a tool like watchd that shells into it), and conf.sh
-# regenerates these itself when they are stale or missing (conf-gen.sh) — on the HOST's
+# regenerates it itself when it is stale or missing (conf-gen.sh) — on the HOST's
 # long-lived checkout that is already warm almost always, so the regeneration path is
 # barely exercised; on a FRESH VM clone every single one of 400+ suites hits "missing"
 # on its first conf.sh sourcing, all at once, at --maxpar. Warming it here, before any

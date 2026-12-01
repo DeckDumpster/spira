@@ -59,9 +59,9 @@ release supplies them from `<releases>/current/bin`. Before any release exists n
 tree holds no prebuilt programs and no script that downloads them. A first install therefore starts from
 one of two things.
 
-**A checkout and the Rust toolchain.** The `Makefile` has three targets. `make build` runs
-`cargo build --release --workspace` and leaves every program under `target/release/`. `make dist` does the
-same and then runs `spira/build-tarball.sh build --workspace .`, which packages the committed tree, the
+**A checkout and the Rust toolchain.** `make build` runs
+`cargo build --release --workspace` and leaves every program under `target/release/`.
+`spira/build-tarball.sh build --workspace .`, run after it, packages the committed tree, the
 built programs under `bin/` and a `MANIFEST` as `./spira-<UTC timestamp>.tar.gz`. The first command of an
 install is then `target/release/release install-tarball <tarball>` (below). Before the first release,
 `release` and `spira-config` are `target/release/release` and `target/release/spira-config` from that build;

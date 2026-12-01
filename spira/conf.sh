@@ -41,12 +41,6 @@ SPIRA_CONF_LOADED=1
 # renaming, or removing its file under spira/conf.d/, then let _spira_conf_gen_ensure (below)
 # or `bash spira/conf-gen.sh` regenerate it.
 #
-# SELF-CONTAINED rather than trusting a global set once and read later, even though this is
-# now called only once (for "keys"): `spira_conf_defaults`, the other caller that used to
-# source "defaults" from here, is retired (sp-ubcgo) in favour of `spira_config::resolve()`.
-# conf-gen.sh still regenerates conf.d.defaults.generated.sh (nothing has removed that
-# generator), but conf.sh no longer sources it.
-#
 # RESOLVES THE SYMLINK, unlike SPIRA_HOME's own derivation below. Dozens of suites
 # `ln -s "$HERE/conf.sh" "$FIXTURE/spira/conf.sh"` to make conf.sh
 # believe it is running from a synthetic tree — that is SPIRA_HOME's whole point, and this
@@ -54,9 +48,8 @@ SPIRA_CONF_LOADED=1
 # not beside wherever a test symlinked it, so this one path is read with the link followed;
 # `dirname "${BASH_SOURCE[0]}"` alone resolved to the fixture's empty spira/ directory and
 # refused every such suite with "conf-gen.sh failed to regenerate".
-_spira_conf_gen_ensure() {   # _spira_conf_gen_ensure <keys|defaults> -> sources the named
-                             # generated fragment, regenerating first if it is stale
-    local _dir _which="${1:?_spira_conf_gen_ensure needs keys or defaults}" _gen _src _stale="" _real
+_spira_conf_gen_ensure() {   # sources the generated allowlist, regenerating first if stale
+    local _dir _gen _src _stale="" _real
     _real="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null)" || _real="${BASH_SOURCE[0]}"
     _dir="$(cd "$(dirname "$_real")" && pwd -P)"
     # NOT `local`: spira_config::resolve() (the "DERIVED DEFAULTS" eval, far below) needs
@@ -64,7 +57,7 @@ _spira_conf_gen_ensure() {   # _spira_conf_gen_ensure <keys|defaults> -> sources
     # unresolved (see this function's own comment above), so spira-config cannot derive it
     # from SPIRA_HOME the way this function derives it from BASH_SOURCE (sp-ubcgo).
     _spira_conf_real_dir="$_dir"
-    _gen="$_dir/conf.d.$_which.generated.sh"
+    _gen="$_dir/conf.d.keys.generated.sh"
     [ -f "$_gen" ] || _stale=1
     if [ -z "$_stale" ]; then
         for _src in "$_dir"/conf.d/* "$_dir/conf-gen.sh"; do
@@ -76,13 +69,13 @@ _spira_conf_gen_ensure() {   # _spira_conf_gen_ensure <keys|defaults> -> sources
         # To stderr: sourcing conf.sh must never write to the caller's stdout, which a script
         # capturing its own output (release.sh's tag name) would otherwise swallow (sp-gt0ta).
         bash "$_dir/conf-gen.sh" >&2 \
-            || { echo "spira: conf-gen.sh failed to regenerate conf.d.*.generated.sh — refusing to run with a stale or missing generated file" >&2; return 1; }
+            || { echo "spira: conf-gen.sh failed to regenerate conf.d.keys.generated.sh — refusing to run with a stale or missing generated file" >&2; return 1; }
     fi
     # shellcheck disable=SC1090
     # shellcheck source=conf.d.keys.generated.sh
     . "$_gen"
 }
-_spira_conf_gen_ensure keys || return 1
+_spira_conf_gen_ensure || return 1
 
 # --------------------------------------------------------------------------------------
 # Where we are. SPIRA_HOME is the directory holding this file; everything else can be
