@@ -1,4 +1,4 @@
-//! Freezing the lifecycle store's same-user service so nothing restarts it, and thawing it.
+//! Holding the lifecycle store's same-user service stopped so nothing restarts it, and thawing it.
 //!
 //! A plain stop does not hold: every unit that `Wants=` the service starts it again on its own
 //! next start, and the runtime restarts within seconds. A `--runtime` mask does not hold either,
@@ -36,7 +36,7 @@ pub fn owner_alive(m: &Maintenance) -> bool {
 
 /// The drop-in written beside the frozen unit.
 pub fn dropin() -> String {
-    format!("# world freeze-store wrote this; world thaw-store removes it.\n[Unit]\nConditionPathExists={FROZEN_CONDITION}\n")
+    format!("# world wrote this; world thaw-store removes it.\n[Unit]\nConditionPathExists={FROZEN_CONDITION}\n")
 }
 
 /// The user manager's runtime unit directory, `/run/user/<uid>/systemd/user`, derived from the
@@ -45,7 +45,7 @@ pub fn runtime_unit_dir(uid: u32) -> PathBuf {
     PathBuf::from(format!("{}/{uid}/systemd/user", system_paths::RUN_USER))
 }
 
-/// What a freeze acts on: the frozen service, and the runtime that wants it.
+/// What a store hold acts on: the held service, and the runtime that wants it.
 pub struct Store {
     pub unit_dir: PathBuf,
     pub runtime: String,
@@ -61,17 +61,12 @@ impl Store {
         [SERVICE]
     }
 
-    /// Every unit a freeze stops, the runtime first so it cannot start the service again.
-    pub fn stopped(&self) -> [&str; 2] {
-        [&self.runtime, SERVICE]
-    }
-
     pub fn dropin_path(&self, unit: &str) -> PathBuf {
         self.unit_dir.join(format!("{unit}.d")).join(DROPIN_NAME)
     }
 }
 
-/// The user manager, as freeze and thaw drive it.
+/// The user manager, as maintenance and thaw drive it.
 pub trait Units {
     /// `systemctl --user <args>`; whether it exited zero.
     fn run(&mut self, args: &[&str]) -> bool;
@@ -103,32 +98,6 @@ fn reload(u: &mut dyn Units) -> Result<(), String> {
     } else {
         Err("systemctl --user daemon-reload failed".into())
     }
-}
-
-/// Writes the drop-ins, stops the runtime and the service, and reports frozen only once a
-/// re-read finds both inactive. Returns the lines to print, or the refusal.
-pub fn freeze(s: &Store, u: &mut dyn Units) -> Result<Vec<String>, String> {
-    let mut out = Vec::new();
-    for unit in s.frozen() {
-        let p = s.dropin_path(unit);
-        write_dropin(&p)?;
-        out.push(format!("  wrote {}", p.display()));
-    }
-    reload(u)?;
-    for unit in s.stopped() {
-        if !u.run(&["stop", unit]) {
-            return Err(format!("systemctl --user stop {unit} failed; the drop-ins stay, run thaw-store to undo"));
-        }
-        out.push(format!("  stopped {unit}"));
-    }
-    for unit in s.stopped() {
-        let state = u.active_state(unit);
-        if state != "inactive" && state != "failed" {
-            return Err(format!("{unit} is {state:?} after the stop: not frozen; the drop-ins stay, run thaw-store to undo"));
-        }
-    }
-    out.push(format!("frozen: {} held by {DROPIN_NAME}, {} stopped", s.frozen().join(" and "), s.runtime));
-    Ok(out)
 }
 
 fn remove_maintenance_record(run_dir: &Path) -> Result<(), String> {
@@ -325,48 +294,17 @@ mod tests {
         assert_eq!(dropin().lines().filter(|l| !l.starts_with('#')).collect::<Vec<_>>(), ["[Unit]", &format!("ConditionPathExists={FROZEN_CONDITION}")]);
         assert!(!Path::new(FROZEN_CONDITION).exists());
         assert_eq!(s.frozen(), ["lc-serve.service"]);
-        assert_eq!(s.stopped(), ["spira-runtime-test.service", "lc-serve.service"]);
         assert_eq!(s.dropin_path(SERVICE), d.path().join("systemd/user/lc-serve.service.d/zz-spira-freeze.conf"));
         assert_eq!(runtime_unit_dir(1000), PathBuf::from(format!("{}/1000/systemd/user", system_paths::RUN_USER)));
     }
 
-    #[test_id(taysoie)]
-    #[test]
-    fn a_frozen_service_is_not_restarted_when_the_runtime_that_wants_it_starts() {
-        let d = TempDir::new("freeze-holds");
-        let s = store(&d);
-        let mut u = Fake::new(&s);
-        let out = freeze(&s, &mut u).unwrap();
-        assert!(out.last().unwrap().starts_with("frozen: lc-serve.service held"), "{out:?}");
-        assert_eq!(std::fs::read_to_string(s.dropin_path(SERVICE)).unwrap(), dropin());
-        assert_eq!(u.calls, ["daemon-reload", "stop spira-runtime-test.service", "stop lc-serve.service"]);
-        u.run(&["start", &s.runtime]);
-        u.run(&["start", SERVICE]);
-        assert_eq!(u.active_state(SERVICE), "inactive");
-    }
-
-    #[test_id(t7759mf)]
-    #[test]
-    fn without_the_freeze_a_stopped_service_comes_back_with_the_runtime() {
-        let d = TempDir::new("freeze-control");
-        let s = store(&d);
-        let mut u = Fake::new(&s);
-        for unit in s.stopped() {
+    /// The state thaw leaves from: the drop-in written, loaded, and the service stopped.
+    fn hold(s: &Store, u: &mut Fake) {
+        write_dropin(&s.dropin_path(SERVICE)).unwrap();
+        reload(u).unwrap();
+        for unit in [s.runtime.as_str(), SERVICE] {
             u.run(&["stop", unit]);
         }
-        u.run(&["start", &s.runtime]);
-        assert_eq!(u.active_state(SERVICE), "active");
-    }
-
-    #[test_id(tp1nfdf)]
-    #[test]
-    fn a_freeze_refuses_naming_the_unit_still_active_after_the_stop() {
-        let d = TempDir::new("freeze-stuck");
-        let s = store(&d);
-        let mut u = Fake::new(&s);
-        u.stuck = Some(SERVICE.into());
-        let e = freeze(&s, &mut u).unwrap_err();
-        assert!(e.starts_with("lc-serve.service is \"active\" after the stop: not frozen"), "{e}");
     }
 
     #[test_id(tchox89)]
@@ -375,7 +313,7 @@ mod tests {
         let d = TempDir::new("freeze-thaw");
         let s = store(&d);
         let mut u = Fake::new(&s);
-        freeze(&s, &mut u).unwrap();
+        hold(&s, &mut u);
         u.calls.clear();
         let out = thaw(&s, &mut u, d.path()).unwrap();
         assert!(!s.dropin_path(SERVICE).exists());
@@ -393,7 +331,7 @@ mod tests {
         let d = TempDir::new("freeze-limit");
         let s = store(&d);
         let mut u = Fake::new(&s);
-        freeze(&s, &mut u).unwrap();
+        hold(&s, &mut u);
         for _ in 0..6 {
             u.run(&["start", "cockpit-ensure.service"]);
         }

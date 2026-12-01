@@ -58,7 +58,8 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 cd "$HERE/.." 2>/dev/null || { printf 'build-fence: cannot reach the tree holding %s\n' "$0" >&2; exit 1; }
 
 # touches_build_surface reads STATUS<tab>FILE lines (git diff --name-status, gate.sh's own
-# shape) or bare FILE lines from stdin and returns 0 the moment one matches.
+# shape) or bare FILE lines from stdin and returns 0 the moment one matches, so it is fed
+# from a here-string: a `printf |` producer would take SIGPIPE under pipefail and read as no match.
 touches_build_surface() {
     local line f
     while IFS= read -r line || [ -n "$line" ]; do
@@ -98,7 +99,7 @@ else
     printf 'build-fence: no SPIRA_GATE_FILES or SPIRA_GATE_BASE — no diff to check; refusing\n' >&2
     exit 2
 fi
-n="$(printf '%s\n' "$changed" | grep -c .)"
+n="$(grep -c . <<< "$changed")"
 if [ "$n" -eq 0 ]; then
     if verified_empty_diff; then
         printf 'build-fence: branch tree == merge-base tree (verified by tree-id, not merely an empty line count) — nothing to build; passing\n' >&2
@@ -114,7 +115,7 @@ if [ "$n" -eq 0 ]; then
     exit 2
 fi
 
-if ! printf '%s\n' "$changed" | touches_build_surface; then
+if ! touches_build_surface <<< "$changed"; then
     printf 'build-fence: no build-surface file in the diff — skipped\n' >&2
     printf 'fence: build-fence checked %d changed-files\n' "$n" >&2
     exit 0
@@ -131,10 +132,10 @@ mkdir -p "$CARGO_TARGET_DIR" 2>/dev/null || { printf 'build-fence: cannot create
 # check_crates: the first tool that answers prints the crate names, or --workspace.
 check_crates() {
     case "$(gate --help 2>/dev/null)" in
-        *"gate check-crates"*) printf '%s\n' "$changed" | gate check-crates --repo . 2>/dev/null && return 0 ;;
+        *"gate check-crates"*) gate check-crates --repo . 2>/dev/null <<< "$changed" && return 0 ;;
     esac
     command -v suite-select >/dev/null 2>&1 || return 1
-    printf '%s\n' "$changed" | suite-select check-crates --repo . 2>/dev/null
+    suite-select check-crates --repo . 2>/dev/null <<< "$changed"
 }
 
 scope=(--workspace)

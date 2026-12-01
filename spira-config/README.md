@@ -15,7 +15,7 @@ subprocesses, build directories, rune rosters) that live here because every call
 | Program | Purpose |
 |---|---|
 | `spira-config` | Read, validate, resolve and edit the configuration; the verbs are listed below. |
-| `spira-admit` | `status [--json]` prints the host-wide admission pools. Any other argument list is executed unchanged, so the program can stand in a compiler-wrapper position without touching a pool. |
+| `spira-admit` | `status [--json]` prints the host-wide admission pools. |
 | `spira-build-dir` | `lease --who <label> --pid <pid> [--root <tree>] --repo <name>` leases an owned build directory and prints it for use as `CARGO_TARGET_DIR`. |
 
 ### `spira-config` verbs
@@ -29,9 +29,8 @@ A `file` argument of `-` means standard input. Verbs that write refuse a path co
 | `get <path> [file]` | Prints one value by dotted path, for example `spira.run` or `repo.<name>.mode`. |
 | `get --running <KEY>` | Asks the running scheduler, over `SPIRA_RUNTIME_SOCKET`, which value it holds. |
 | `export --sh [file]` | Prints the `[spira]` section as shell assignments; secret-shaped keys are left out. |
-| `locate` | Prints the configuration spec in force. |
 | `resolve --sh\|--sh-all [--conf-d DIR] [file]` | Resolves every registered key and prints shell assignments. Needs `SPIRA_HOME` and `SPIRA_REPO`. |
-| `env-bootstrap --sh`, `path-tail` | Print the extra directories appended to the launcher `PATH`. |
+| `env-bootstrap --sh` | Print the extra directories appended to the launcher `PATH`. |
 | `set [--release DIR] <path> <value> <file>` | Sets one key, preserving comments. `--release` types the value against that release's registry. |
 | `unset [--release DIR] <path> <file>` | Removes one key. |
 | `schema` | Prints a JSON Schema of the document. |
@@ -40,7 +39,7 @@ A `file` argument of `-` means standard input. Verbs that write refuse a path co
 | `deps list [tier]\|tier\|purpose\|provided\|absent\|require <bin>...` | Reads `<home>/deps.toml`, the list of external programs. |
 | `repo <sub>` | The repository registry; see the table below. |
 | `retire <spira.key> --bead <id>` / `retire --task <name> --bead <id> [--tree <repo>]` | Applies the source changes that retiring a key or a scheduler task requires. |
-| `link-model-bin <release>`, `model-bins` | Create, or list, the short directory of programs a dwarf's model may call. |
+| `link-model-bin <release>` | Create the short directory of programs a dwarf's model may call. |
 | `registry-index <home>` | Writes the registry index a release ships. |
 | `local-pass record\|check` | Records or checks that a local test pass exists for a commit, under `<run>/local-pass/<kind>/<sha>`. |
 
@@ -264,7 +263,7 @@ delta lists added keys in document shape (`[spira]`, `[repo.*]` tables), the lis
 | A fragment sets a key the base lists in `removed` | The key is revived: dropped from `removed`, unless a fragment also removes it. |
 | A key ends up both set and in `removed` | The set value is dropped. |
 
-`fold_fragments` (behind `release fold-delta`) writes the same union into the base file, keeping its
+`fold_fragments` (run by the round's release cut) writes the same union into the base file, keeping its
 comments and layout, and deletes the fragments.
 
 `retire <spira.key> --bead <id>` makes the three source changes a retirement needs: it appends the key to

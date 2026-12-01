@@ -72,7 +72,7 @@ A few terms recur across the six crates.
    `activated` and publishes `release/active`.
 
 4. **Check.** `doctor` reports health. `skew check` reports whether the activated release is the latest;
-   `skew units` reports whether installed units still match the templates.
+   `units-install --diff` reports whether installed units still match the templates.
 
 5. **Keep current.** The scheduler's skew task and the landing pass call `skew refresh`, which in release
    mode runs build, verify and activate for a new tip of the landing ref. For a repository that lands
@@ -137,7 +137,7 @@ What this group offers:
 | [Runtime tasks](runtime-tasks.md) | The `skew` library for the scheduled currency check; `install`'s drift checks. |
 | [Dwarves and work](dwarves-and-work.md) | `repo-contract check` and the development-shell environment for `work`; rune and roster lookups; build-directory leases. |
 | [Gates and tests](gates-and-tests.md) | `skew foreign` as a gate fence; `release config-stage` so a tree is tested under its own keys; admission pools. |
-| [Rounds and landing](rounds-and-landing.md) | `skew refresh` after a landing; `round-recert`; `release vm-repro`; landing refs and publish targets. |
+| [Rounds and landing](rounds-and-landing.md) | `skew refresh` after a landing; `round-recert`; landing refs and publish targets. |
 | [Detection and repair](detection-and-repair.md) | `doctor`'s individual checks as library functions; `release status` for the hotfix state. |
 | [Cockpit](cockpit.md) | `release status --json` and the install drift checks for display. |
 

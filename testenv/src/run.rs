@@ -3290,9 +3290,6 @@ fn build(
     artifacts: &Path,
     hang: Duration,
 ) -> Option<Finish> {
-    if args.with_bins {
-        deps.log("--with-bins: accepted as an alias (the workspace is always built); profile release unless --profile says otherwise");
-    }
     deps.log(&format!(
         "building {br} in place: cargo build --profile {} --workspace ({})",
         args.profile,

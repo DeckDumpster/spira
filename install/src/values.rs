@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// Everything systemd/render.py's `--home/--repo/.../--path-tail` flags carried, plus the
+/// Everything systemd/render.py's host flags carried, plus the
 /// three derived keys it computed (`SPIRA_PROD_COCK`, `SPIRA_PROD_ROOT`, `SPIRA_RELEASE`).
 #[derive(Debug, Clone, Default)]
 pub struct HostValues {

@@ -1,8 +1,7 @@
 //! `gh-intake [--dry-run]` — see DESIGN.md. Ported from `spira/gh-intake.sh` (deleted,
 //! sp-8fsql); same env vars, same argv shape, called by bare name on the release PATH.
 //!
-//! `gh-intake closeout <bead-id> <sha> <repo-path>` settles one issue by hand; `gh-intake
-//! closeout-pending` drains the closeouts the lifecycle store has recorded.
+//! `gh-intake closeout <bead-id> <sha> <repo-path>` settles one issue by hand.
 
 use gh_intake::closeout::{self, Ctx, Deps};
 use gh_intake::logic;
@@ -15,7 +14,6 @@ fn usage() -> ExitCode {
     println!();
     println!("  gh-intake [--dry-run]");
     println!("  gh-intake closeout <bead-id> <sha> <repo-path>");
-    println!("  gh-intake closeout-pending");
     ExitCode::from(0)
 }
 
@@ -74,46 +72,6 @@ fn closeout_cmd(args: &[String]) -> ExitCode {
     ExitCode::from(0)
 }
 
-fn closeout_pending_cmd(args: &[String]) -> ExitCode {
-    if !args.is_empty() {
-        eprintln!("usage: gh-intake closeout-pending");
-        return ExitCode::from(2);
-    }
-    let (home, run) = match closeout_env() {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!("gh-intake: {e}");
-            return ExitCode::from(1);
-        }
-    };
-    let ctx = match closeout_ctx(run) {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("gh-intake: {e}");
-            return ExitCode::from(1);
-        }
-    };
-    let (bd, gh, git, repo, mail) = match ports(home) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("gh-intake: {e}");
-            return ExitCode::from(1);
-        }
-    };
-    let (lc, co) = match (RealLifecycle::new(), RealCloseouts::new()) {
-        (Ok(l), Ok(c)) => (l, c),
-        (Err(e), _) | (_, Err(e)) => {
-            eprintln!("gh-intake: {e}");
-            return ExitCode::from(1);
-        }
-    };
-    let d = Deps { bd: &bd, gh: &gh, git: &git, repo: &repo, mail: &mail, lc: &lc, co: &co };
-    for l in closeout::drain(&d, &ctx) {
-        println!("{l}");
-    }
-    ExitCode::from(0)
-}
-
 /// The fixture's stand-in mail program (`SPIRA_MAIL_BIN`, registered config); none (empty)
 /// sends in-process.
 fn mail_stand_in() -> Option<String> {
@@ -134,7 +92,6 @@ fn main() -> ExitCode {
     }
     let op = match std::env::args().nth(1).as_deref() {
         Some("closeout") => "closeout",
-        Some("closeout-pending") => "closeout-pending",
         _ => "intake",
     };
     let run = spira_otel::metrics::Run::begin(spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref(), "gh-intake", op);
@@ -145,10 +102,8 @@ fn main() -> ExitCode {
 
 fn dispatch() -> ExitCode {
     let all_args: Vec<String> = std::env::args().skip(1).collect();
-    match all_args.first().map(String::as_str) {
-        Some("closeout") => return closeout_cmd(&all_args[1..]),
-        Some("closeout-pending") => return closeout_pending_cmd(&all_args[1..]),
-        _ => {}
+    if all_args.first().map(String::as_str) == Some("closeout") {
+        return closeout_cmd(&all_args[1..]);
     }
 
     let mut dry_run = false;

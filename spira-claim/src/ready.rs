@@ -1,6 +1,6 @@
-//! `READY_ARGS` / `ready_raw_args` / `ready_shared_exclude` / `rune_exclude` /
+//! `ready_shared_exclude` / `rune_exclude` /
 //! `bulk_ready_by_rune`'s bucketing (the former ready-bucket script) — lib.sh family F (wave 4
-//! decomposition row F, sp-obhv6). Pure argv-building and predicate logic lives here, with
+//! decomposition row F, sp-obhv6). Pure predicate logic lives here, with
 //! no I/O, so it is unit-testable with no database and no runes directory. The store
 //! reads (the machine's claimable set) are `main.rs::machine_claimable` over `Store`;
 //! the runes reads (`rune_get`, `spira_runes`) are `spira-config`'s own `runes`
@@ -13,19 +13,6 @@ use std::collections::HashMap;
 
 use crate::rank::{LifecycleRow, ReadyRow};
 use lifecycle::bead::{BeadState, HoldKind};
-use spira_claim::READY_ARGS_BASE;
-
-/// `ready_raw_args`: READY_ARGS without the `SPIRA_SCOPE_LABEL` restriction, one argv
-/// token at a time (lib.sh:438) — the broadest "is this bead claimable by ANY persona"
-/// query.
-pub fn ready_raw_args(no_loop_label: &str) -> Vec<String> {
-    let mut v: Vec<String> = READY_ARGS_BASE.iter().map(|s| s.to_string()).collect();
-    if !no_loop_label.is_empty() {
-        v.push("--exclude-label".into());
-        v.push(no_loop_label.to_string());
-    }
-    v
-}
 
 /// The lifecycle half of "ready": the READY and REWORK rows carrying no hold but `wait`,
 /// which [`rank::claimable`] judges through the bead's blockers. bd's status and assignee
@@ -49,22 +36,6 @@ pub fn in_scope(r: &ReadyRow, scope_label: &str, no_loop_label: &str) -> bool {
 /// bd's own `--label` / `--exclude-label` reading: every `inc` label present, no `exc` one.
 pub fn labels_match(r: &ReadyRow, inc: &[String], exc: &[String]) -> bool {
     inc.iter().all(|l| r.labels.contains(l)) && !exc.iter().any(|l| r.labels.contains(l))
-}
-
-/// `READY_ARGS` itself (lib.sh:434): the base five tokens, `--label <scope>` when a scope
-/// restriction is set, then `--exclude-label <no-loop>` when the no-loop label is set — in
-/// that order, matching the bash array's own append sequence.
-pub fn ready_args(scope_label: &str, no_loop_label: &str) -> Vec<String> {
-    let mut v: Vec<String> = READY_ARGS_BASE.iter().map(|s| s.to_string()).collect();
-    if !scope_label.is_empty() {
-        v.push("--label".into());
-        v.push(scope_label.to_string());
-    }
-    if !no_loop_label.is_empty() {
-        v.push("--exclude-label".into());
-        v.push(no_loop_label.to_string());
-    }
-    v
 }
 
 pub use spira_config::runes::{rune_exclude, shared_exclude};
@@ -161,25 +132,6 @@ mod tests {
     fn the_ready_set_is_lifecycle_state_alone() {
         let lc: HashMap<_, _> = [lc_row("sp-landed", BeadState::Landed), lc_row("sp-ready", BeadState::Ready), lc_row("sp-rework", BeadState::Rework)].into();
         assert_eq!(lifecycle_ready_ids(&lc), vec!["sp-ready".to_string(), "sp-rework".to_string()]);
-    }
-
-    #[test_id(t2pg5ky)]
-    #[test]
-    fn ready_args_appends_label_then_exclude_label_in_order() {
-        assert_eq!(
-            ready_args("plan", "no-loop"), // literal-ok: fixture value, SPIRA_NO_LOOP_LABEL's own default
-            vec!["ready", "--limit", "0", "--exclude-type", "epic,event", "-u", "--label", "plan", "--exclude-label", "no-loop"] // literal-ok: ditto
-        );
-        assert_eq!(ready_args("", ""), vec!["ready", "--limit", "0", "--exclude-type", "epic,event", "-u"]);
-    }
-
-    #[test_id(trcl9vm)]
-    #[test]
-    fn ready_raw_args_never_carries_the_scope_label() {
-        assert_eq!(
-            ready_raw_args("no-loop"), // literal-ok: fixture value, SPIRA_NO_LOOP_LABEL's own default
-            vec!["ready", "--limit", "0", "--exclude-type", "epic,event", "-u", "--exclude-label", "no-loop"] // literal-ok: ditto
-        );
     }
 
     #[test_id(t7cod0s)]

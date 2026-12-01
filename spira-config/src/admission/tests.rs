@@ -482,19 +482,6 @@ fn a_run_slot_waiter_says_what_it_waits_for() {
     assert_eq!(wait_line(Pool::Run, 1, &holders, 130), "testenv: waiting for a CPU slot (1 running)");
 }
 
-#[test_id(tngp5xa)]
-#[test]
-fn the_retired_wrapper_names_the_inner_compiler_with_every_argument() {
-    let os = |a: &[&str]| a.iter().map(std::ffi::OsString::from).collect::<Vec<_>>();
-    let args = os(&["rustc", "--crate-name", "x"]);
-    let (prog, argv) = passthrough(Some("box/sccache"), &args);
-    assert_eq!((prog, argv), ("box/sccache".into(), args.clone()), "the inner compiler gets every argument, rustc included");
-    for none in [None, Some(" ")] {
-        let (prog, argv) = passthrough(none, &args);
-        assert_eq!((prog, argv), ("rustc".into(), os(&["--crate-name", "x"])), "no inner: the compiler it was handed");
-    }
-}
-
 #[test_id(tfn71w9)]
 #[test]
 fn the_test_threads_literal_is_the_test_threads_constant() {

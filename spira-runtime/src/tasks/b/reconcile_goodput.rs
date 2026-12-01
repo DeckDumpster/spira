@@ -26,7 +26,7 @@
 //!   `assemble::Snapshot::parse` (`reconciler-engine/src/assemble.rs:52`). Holds sections, freshness,
 //!   previous pass record, intents. No re-derivation: the ranking reads only section distances.
 //! - `world.halted` — today `run_dir/world.halted` existence (`reconciler/src/goodput_pass.rs:58`),
-//!   same stamp `world guard` reads (`spira-world/src/guard.rs:11`). A halt makes the pass
+//!   from the halt stamp (`spira_world::halt_stamp_in`). A halt makes the pass
 //!   `Mode::Halted`: it records and judges nothing, it does not skip (`goodput_pass.rs:147,242`).
 //! - Lock acquisition is **not** an observe: it is the first act (below). The probe reads; it never
 //!   takes the lock.

@@ -1838,7 +1838,7 @@ mod tests {
     #[test_id(tfvge6r)]
     #[test]
     fn suite_names_are_one_test_component_and_nothing_else() {
-        assert!(is_suite_name("test-gate-touched.sh"));
+        assert!(is_suite_name("test-gate-key.sh"));
         assert!(is_suite_name("test-a_b.2.sh"));
         for bad in [
             "test-.sh",

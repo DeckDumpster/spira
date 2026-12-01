@@ -86,6 +86,13 @@ impl Fence {
 
     /// The words of the cargo call, up to `--locked`.
     fn scope(&self) -> String {
+        self.run_fence();
+        let args = std::fs::read_to_string(self.dir.join("cargo.args")).unwrap();
+        let words: Vec<&str> = args.split_whitespace().skip(3).take_while(|w| *w != "--locked").collect();
+        words.join(" ")
+    }
+
+    fn run_fence(&self) {
         let o = Command::new("bash")
             .arg(self.dir.join("spira/build-fence.sh"))
             .env_clear()
@@ -98,13 +105,9 @@ impl Fence {
             .output()
             .unwrap();
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-        let args = std::fs::read_to_string(self.dir.join("cargo.args")).unwrap();
-        let words: Vec<&str> = args.split_whitespace().skip(3).take_while(|w| *w != "--locked").collect();
-        words.join(" ")
     }
 }
 
-// Drains stdin as the real tool does: a reader that exits first SIGPIPEs the fence's `printf |` under pipefail.
 const SELECTOR: &str = "cat >/dev/null; echo from-suite-select";
 
 #[test_id(tj5edtb)]
@@ -134,4 +137,16 @@ fn build_fence_checks_the_workspace_when_neither_tool_answers() {
     f.stub("gate", "[ \"$1\" = --help ] && { echo '  gate check-crates'; exit 0; }\nexit 75");
     f.stub("suite-select", "exit 75");
     assert_eq!(f.scope(), "--workspace");
+}
+
+#[test_id(t2hnpcg)]
+#[test]
+fn build_fence_checks_a_changed_list_past_the_pipe_buffer_whose_first_line_is_a_source_file() {
+    let f = Fence::new();
+    f.stub("suite-select", "exit 75");
+    let changed: String = (0..4000).map(|i| format!("M\tspira-otel/src/f{i:05}.rs\n")).collect();
+    assert!(changed.len() > 64 * 1024);
+    std::fs::write(f.dir.join("changed"), changed).unwrap();
+    f.run_fence();
+    assert!(f.dir.join("cargo.args").exists(), "a build-surface diff past 64 KiB skipped cargo check");
 }

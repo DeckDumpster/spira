@@ -36,8 +36,7 @@
 //! | open asks (every pass) | `list-asks --state OPEN`; by id, `show-ask` | `moot_asks` in `reconcile_content.rs` |
 //! | epic children | `plan children` (`unverified` verb name) | `complete_epics` at `reconcile_content.rs:259` |
 //!
-//! `world_halted` comes from the halt stamp, through the same function `world guard` uses
-//! (`spira-world/src/guard.rs:11`, `spira-world/src/bin/world.rs:1098-1107`). The halt stamp is
+//! `world_halted` comes from the halt stamp (`spira_world::halt_stamp_in`). The halt stamp is
 //! a tick precondition: a halted world makes the tick a no-op, as the ExecStartPre does today.
 //!
 //! ## Decide

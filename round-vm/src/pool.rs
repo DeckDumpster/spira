@@ -670,17 +670,6 @@ impl Pool {
         self.release_inner(handle, ProcId::current(), true, factory)
     }
 
-    /// Releases the warm VM once it has sat ready for `idle`. A leased VM is never touched.
-    /// Returns how many it released.
-    pub fn drain_idle(&self, idle: Duration, factory: &dyn Fn() -> Result<Attempt, String>) -> Result<usize, String> {
-        let Some((handle, why)) = self.with_state(|s| drain_choice(&drain_view_of(s), idle.as_secs(), now()))? else {
-            return Ok(0);
-        };
-        eprintln!("round-vm: releasing warm VM {handle}: {why}");
-        self.release_inner(&handle, ProcId::current(), true, factory)?;
-        Ok(1)
-    }
-
     /// Claims the pool for a template refresh: refused (with the reason) while a round holds
     /// a lease, a provision is in flight, or another refresh runs. While claimed, `acquire`
     /// waits, so no round starts on a VM the refresh is about to recycle.
@@ -761,30 +750,6 @@ impl Pool {
                 eprintln!("{e}");
             }
         }
-    }
-
-    /// Starts the one background provision when nothing is ready, in flight or being refreshed:
-    /// the warm spare a due pass finds waiting. Returns whether it started one.
-    pub fn ensure_spare(&self, spawner: &dyn Spawner) -> Result<bool, String> {
-        self.with_state(|s| {
-            let busy = s.ready.is_some()
-                || !s.leases.is_empty()
-                || s.provisioning
-                    .as_ref()
-                    .map(|p| p.owner.alive())
-                    .unwrap_or(false)
-                || s.refreshing.map(|r| r.alive()).unwrap_or(false);
-            if busy {
-                return Ok(false);
-            }
-            let owner = spawner.spawn_next()?;
-            s.provisioning = Some(Provisioning {
-                owner,
-                vmid: None,
-                since: now(),
-            });
-            Ok(true)
-        })?
     }
 
     /// `status --json`: the pool as the event log records it.
@@ -1014,6 +979,11 @@ mod tests {
         assert!(alarm.sent().is_empty());
     }
 
+    fn record_a_spare_in_flight(pl: &Pool, sp: &dyn Spawner) {
+        let owner = sp.spawn_next().unwrap();
+        pl.with_state(|s| s.provisioning = Some(Provisioning { owner, vmid: None, since: now() })).unwrap();
+    }
+
     #[test_id(t4f0m7d)]
     #[test]
     fn warm_acquire_returns_the_ready_vm_and_starts_exactly_one_more_provision() {
@@ -1032,10 +1002,7 @@ mod tests {
         };
         let (first, _) = pl.acquire(&deps, None).unwrap();
         pl.release(&first.handle, ProcId::current(), &f).unwrap();
-        assert!(
-            pl.ensure_spare(&sp).unwrap(),
-            "with nothing leased the spare starts"
-        );
+        record_a_spare_in_flight(&pl, &sp);
         pl.provision_background(&f).unwrap();
         let ready = read_state(&pl.state_file())
             .unwrap()
@@ -1077,10 +1044,7 @@ mod tests {
         };
         let (first, _) = pl.acquire(&deps, None).unwrap();
         pl.release(&first.handle, ProcId::current(), &f).unwrap();
-        assert!(
-            pl.ensure_spare(&sp).unwrap(),
-            "with nothing leased the spare starts"
-        );
+        record_a_spare_in_flight(&pl, &sp);
         pl.provision_background(&f).unwrap();
         let ready = read_state(&pl.state_file()).unwrap().ready.unwrap();
         fp.kill(&ready.handle);
@@ -1727,45 +1691,9 @@ mod tests {
         assert!(pl.with_state(|s| s.refreshing).unwrap().is_none());
     }
 
-    fn warm(pl: &Pool, fp: &FakeProvider, age: u64) {
-        fp.plant("201", "round-201");
-        pl.with_state(|s| {
-            s.note("201", VmState::Provisioning, "test");
-            s.note("201", VmState::Ready, "test");
-            s.ready = Some(Vm {
-                handle: "201".into(),
-                addr: "10.0.0.1".into(),
-            });
-            for e in s.events.iter_mut().filter(|e| e.vm == "201") {
-                e.at = now() - age;
-            }
-        })
-        .unwrap();
-    }
-
-    #[test_id(to7lowe)]
+    #[test_id(tf8032b)]
     #[test]
-    fn in_local_mode_a_warm_vm_is_released_only_past_the_idle_bound() {
-        let d = TempDir::new();
-        let (fp, pl) = (FakeProvider::new(), pool(&d, 1));
-        let f = || Ok(attempt(&fp));
-        warm(&pl, &fp, 100);
-        assert_eq!(
-            pl.drain_idle(Duration::from_secs(1800), &f).unwrap(),
-            0
-        );
-        assert!(fp.name("201").is_some());
-        warm(&pl, &fp, 1801);
-        assert_eq!(
-            pl.drain_idle(Duration::from_secs(1800), &f).unwrap(),
-            1
-        );
-        assert!(fp.name("201").is_none());
-    }
-
-    #[test_id(t5pbpm1)]
-    #[test]
-    fn draining_never_touches_a_vm_a_live_round_holds() {
+    fn an_idle_release_of_a_vm_a_live_round_holds_is_refused() {
         let d = TempDir::new();
         let (fp, alarm, sp) = (
             FakeProvider::new(),
@@ -1780,8 +1708,7 @@ mod tests {
             spawner: &sp,
         };
         let (leased, _) = pl.acquire(&deps, Some(ProcId::current())).unwrap();
-        warm(&pl, &fp, 99999);
-        pl.drain_idle(Duration::ZERO, &f).unwrap();
+        assert!(pl.release_idle(&leased.handle, &f).is_err());
         assert!(fp.name(&leased.handle).is_some(), "the leased VM survives");
         assert!(read_state(&pl.state_file())
             .unwrap()
@@ -1958,32 +1885,9 @@ mod tests {
         assert_eq!(j["vms"][0]["state"], "doomed");
     }
 
-    #[test_id(t9a8gri)]
+    #[test_id(tunidvr)]
     #[test]
-    fn a_warm_spare_is_started_only_when_nothing_is_ready_or_in_flight() {
-        let d = TempDir::new();
-        let (fp, alarm, sp) = (
-            FakeProvider::new(),
-            FakeAlarm::default(),
-            FakeSpawner::default(),
-        );
-        let pl = pool(&d, 1);
-        assert!(pl.ensure_spare(&sp).unwrap());
-        assert!(
-            !pl.ensure_spare(&sp).unwrap(),
-            "one provision in flight is the spare"
-        );
-        assert_eq!(sp.count(), 1);
-        let f = || Ok(attempt(&fp));
-        let _ = &alarm;
-        pl.provision_background(&f).unwrap();
-        assert!(!pl.ensure_spare(&sp).unwrap(), "a ready VM is the spare");
-        assert_eq!(sp.count(), 1);
-    }
-
-    #[test_id(thatqcw)]
-    #[test]
-    fn no_warm_spare_is_started_while_a_local_round_vm_is_leased() {
+    fn handing_out_a_local_round_vm_starts_no_warm_spare_beside_it() {
         let d = TempDir::new();
         let (fp, alarm, sp) = (
             FakeProvider::new(),
@@ -1997,20 +1901,11 @@ mod tests {
             alarm: &alarm,
             spawner: &sp,
         };
-        let (vm, _) = pl.acquire(&deps, None).unwrap();
+        pl.acquire(&deps, None).unwrap();
         assert_eq!(
             sp.count(),
             0,
             "a leased local VM must not get a warm spare beside it"
-        );
-        assert!(
-            !pl.ensure_spare(&sp).unwrap(),
-            "the leased VM is the hypervisor's one round VM"
-        );
-        pl.release(&vm.handle, ProcId::current(), &f).unwrap();
-        assert!(
-            pl.ensure_spare(&sp).unwrap(),
-            "with nothing leased the spare may start"
         );
     }
 

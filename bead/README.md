@@ -29,7 +29,6 @@ Programs: `bead`, and `bdsim`, a test stand-in that answers bead-store subcomman
 | `lint [--all \| <id>…]`, `contract` | Checks beads against the contract; prints the contract. |
 | `event <kind> <target\|-> <title> [detail]` | Records a rate-limited operational event. |
 | `czar-fence <class>` | Exit 0 act, 1 shadow, 2 otherwise, for a class of escalation. |
-| `judge-create <labels> [type]` | Says whether a creation with these labels would be admitted. |
 
 Library modules: `guard` (the write guards the content door applies), `filing`, `bdq` (argument
 classifiers), `claimdesc` (the description hash a claim records), `door`, `lc`, `event`, `identity`,

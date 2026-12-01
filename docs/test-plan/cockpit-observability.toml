@@ -4,17 +4,12 @@ area = "cockpit-observability"
 [[use_case]]
 id = "UC-cockpit-observability-01"
 tier = "T1"
-statement = "`cockpit-collect once` prints the full pass to stdout and never writes `cockpit.env`, whatever `INVOCATION_ID` or environment it runs under; the scheduler's cockpit tier tasks are its only writer, and a tier refuses to publish when `SPIRA_RUNTIME_COCKPIT_TIER_WRITE` is off (`may_write`)"
+statement = "The scheduler's cockpit tier tasks are the only writer of `cockpit.env`, and a tier refuses to publish when `SPIRA_RUNTIME_COCKPIT_TIER_WRITE` is off (`may_write`)"
 
 [[use_case]]
 id = "UC-cockpit-observability-02"
 tier = "T1"
-statement = "`SP_AT` is stamped before any section data; `SP_WINDOW_HOURS`, `SP_PASS_SECS` and `SP_COLLECTOR_REV` are always emitted"
-
-[[use_case]]
-id = "UC-cockpit-observability-06"
-tier = "T2"
-statement = "a collector pass killed by TERM/INT/HUP removes its `.cockpit.*` temp, re-raises (exits 128+signo), and never disturbs the published `cockpit.env`; orphan temps are swept at startup by `cockpit-collect` (sp-kt4l3, formerly swept separately by `cockpit.sh` and `collect.sh`)"
+statement = "`SP_AT` is stamped before any section data; `SP_WINDOW_HOURS` and `SP_COLLECTOR_REV` are always emitted"
 
 [[use_case]]
 id = "UC-cockpit-observability-07"
@@ -284,7 +279,7 @@ bead = "sp-ugnv1x"
 [[use_case]]
 id = "UC-cockpit-observability-48"
 tier = "T2"
-statement = "`cockpit-remote`: the dialer refuses an empty `COCKPIT_HOST`; a watcher that loses the lock exits non-zero promptly naming the holder; `start` delegates to systemd when the unit is enabled and forks with setsid otherwise; the orphan-lock probe names the holder's pid and path"
+statement = "`cockpit-remote`: the dialer refuses an empty `COCKPIT_HOST`; `start` delegates to systemd when the unit is enabled and forks with setsid otherwise; the orphan-lock probe names the holder's pid and path"
 
 [use_case.uncovered]
 reason = "its shell suite pinned calls or wording and was deleted; the Rust test that restores it is the named refactor bead"

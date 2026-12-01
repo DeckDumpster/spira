@@ -18,7 +18,6 @@ The crate builds one program, `gate`, and a library other crates link for its pu
 |---|---|
 | `gate [--home <dir>] [--release-bins] <branch> [repo-name]` | Judge the branch. `--release-bins` also builds the workspace's release binaries after a PASS. |
 | `gate --definition [repo]` | Print the gate command the landing ref defines, without running it. Exit 1 names why it cannot. |
-| `gate wait <out>` | Wait for a detached gate whose output file is `<out>`, using `<out>.pid` and `<out>.rc`. |
 | `gate fences --tree <dir> [--bin-dir <dir>]` | Print `name<TAB>command` for each fence step of the tree's definition. |
 | `gate fence-run <name> --repo <root> --tip <sha> --base <ref>` | Run one fence in a throwaway worktree. Exit 0 pass, 1 fail, 2 could not run. |
 | `gate fixture-config --tree <dir> [--base <rev>]` | Check that the test fixture config resolves against the tree's config registry and the landing ref's. |
@@ -144,8 +143,7 @@ recorded with a reason and a time in the state-machine record. A composition tha
 one command goes from `rebased` straight to `trial`, and any state may go to `verdict`. A move the table does
 not allow, or a record that cannot be written, ends the run `NO_VERDICT reason=machine-fault`: the gate does
 not judge what it cannot record. A gate killed outright cannot record its end, so its record stays at the
-state it died in with a growing `age_s`; `gate wait` is what notices that death, because it waits on the
-process and not on the verdict line.
+state it died in with a growing `age_s`.
 
 1. Preconditions. The repo map is read, `PATH` is built from the release, and the landing ref is resolved to
    a commit once. Every later read uses that commit and never the ref's name: the changed-file list, the

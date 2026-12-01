@@ -19,9 +19,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// value): nothing under it takes a slot of its own. The gate sets it on every command it
 /// runs; testenv on its build.
 pub const INHERIT_ENV: &str = "SPIRA_ADMISSION";
-/// The compiler a retired `spira-admit` RUSTC_WRAPPER execs (empty: the rustc it was handed).
-pub const INNER_ENV: &str = "SPIRA_ADMIT_INNER";
-/// The binary: `status`, and the retired RUSTC_WRAPPER pass-through.
+/// The binary: `status`.
 pub const BIN: &str = "spira-admit";
 /// The call jitter's key (seconds; 0 disables).
 pub const JITTER_ENV: &str = "SPIRA_CALL_JITTER";
@@ -930,15 +928,6 @@ pub fn jitter(max: u64, seed: u64) -> u64 {
 pub fn is_gate_token(t: &str) -> bool {
     let t = t.trim();
     t == "gate" || t.starts_with("gate:")
-}
-
-/// What the retired RUSTC_WRAPPER execs for `args` (`<rustc> <rustc args…>`): `inner` with every
-/// argument when set, else `args[0]` with the rest.
-pub fn passthrough(inner: Option<&str>, args: &[std::ffi::OsString]) -> (std::ffi::OsString, Vec<std::ffi::OsString>) {
-    match inner.map(str::trim).filter(|i| !i.is_empty()) {
-        Some(i) => (i.into(), args.to_vec()),
-        None => (args[0].clone(), args[1..].to_vec()),
-    }
 }
 
 #[cfg(test)]

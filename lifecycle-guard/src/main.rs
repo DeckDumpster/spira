@@ -3,21 +3,21 @@
 extern crate spira_test_id;
 mod bd_close;
 mod bd_reopen;
-mod bd_read;
 mod bd_status;
 mod bd_status_write;
 mod hold_label;
 mod brief;
 mod finding;
-mod landstate;
 mod rules;
 mod shell;
 
 #[cfg(test)]
 mod cli_tests;
 
-use finding::{Class, Finding};
-use rules::{Rules, GATE_CLASSES};
+#[cfg(test)]
+use finding::Class;
+use finding::Finding;
+use rules::GATE_CLASSES;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -30,52 +30,32 @@ fn main() -> ExitCode {
     ExitCode::from(instrument(&sink, "lifecycle-guard", operation, || i32::from(run(args))) as u8)
 }
 
+const USAGE: &str = "usage: lifecycle-guard [--gate] <path>...";
+
 fn run(args: Vec<String>) -> u8 {
-    let mut json = false;
     let mut gate = false;
-    let mut rules_path: Option<PathBuf> = None;
     let mut paths: Vec<PathBuf> = Vec::new();
 
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--json" => json = true,
+    for arg in &args {
+        match arg.as_str() {
             "--gate" => gate = true,
-            "--rules" => {
-                i += 1;
-                match args.get(i) {
-                    Some(p) => rules_path = Some(PathBuf::from(p)),
-                    None => {
-                        eprintln!("--rules requires a path");
-                        return 2;
-                    }
-                }
+            flag if flag.starts_with('-') => {
+                eprintln!("unknown argument: {flag}\n{USAGE}");
+                return 2;
             }
-            other => paths.push(PathBuf::from(other)),
+            path => paths.push(PathBuf::from(path)),
         }
-        i += 1;
     }
 
     if paths.is_empty() {
-        eprintln!("usage: lifecycle-guard [--json] [--gate] [--rules <file>] <path>...");
+        eprintln!("{USAGE}");
         return 2;
     }
-
-    let rules = match rules_path {
-        Some(p) => match Rules::load(&p) {
-            Ok(r) => r,
-            Err(e) => {
-                eprintln!("{e}");
-                return 2;
-            }
-        },
-        None => Rules::default(),
-    };
 
     let mut findings = Vec::new();
     let mut scanned = 0usize;
     for root in &paths {
-        match run_one(root, &rules, gate) {
+        match run_one(root, gate) {
             Ok((n, mut f)) => {
                 scanned += n;
                 findings.append(&mut f);
@@ -91,18 +71,8 @@ fn run(args: Vec<String>) -> u8 {
         return gate_verdict(scanned, &findings);
     }
 
-    if json {
-        match serde_json::to_string_pretty(&findings) {
-            Ok(s) => println!("{s}"),
-            Err(e) => {
-                eprintln!("serializing findings: {e}");
-                return 2;
-            }
-        }
-    } else {
-        for f in &findings {
-            println!("{f}");
-        }
+    for f in &findings {
+        println!("{f}");
     }
 
     if findings.is_empty() {
@@ -119,8 +89,7 @@ fn run(args: Vec<String>) -> u8 {
 /// Exit 2 when it scanned nothing: a fence that cannot check refuses
 /// (law-a-control-that-cannot-check-must-refuse). On success it prints the gate's fence line,
 /// `fence: lifecycle-guard checked <n> files` (gate/DESIGN.md "Every fence proves it
-/// checked"), and one line counting what the other classes still find, so their backlog is
-/// visible at every gate without failing it.
+/// checked").
 fn gate_verdict(scanned: usize, findings: &[Finding]) -> u8 {
     if scanned == 0 {
         eprintln!(
@@ -130,23 +99,7 @@ fn gate_verdict(scanned: usize, findings: &[Finding]) -> u8 {
         );
         return 2;
     }
-    let (enforced, other): (Vec<&Finding>, Vec<&Finding>) =
-        findings.iter().partition(|f| GATE_CLASSES.contains(&f.class));
-    if !other.is_empty() {
-        let mut counts: Vec<(Class, usize)> = Vec::new();
-        for f in &other {
-            match counts.iter_mut().find(|(c, _)| *c == f.class) {
-                Some((_, n)) => *n += 1,
-                None => counts.push((f.class, 1)),
-            }
-        }
-        let summary: Vec<String> = counts.iter().map(|(c, n)| format!("{}={n}", c.as_str())).collect();
-        println!(
-            "lifecycle-guard: not yet refused at the gate: {} ({} finding(s); `lifecycle-guard .` lists them)",
-            summary.join(" "),
-            other.len()
-        );
-    }
+    let enforced: Vec<&Finding> = findings.iter().filter(|f| GATE_CLASSES.contains(&f.class)).collect();
     if enforced.is_empty() {
         println!("fence: lifecycle-guard checked {scanned} files");
         return 0;
@@ -156,7 +109,7 @@ fn gate_verdict(scanned: usize, findings: &[Finding]) -> u8 {
     }
     eprintln!(
         "lifecycle-guard: REFUSED — {} finding(s) reach a bead's state around the lifecycle machine \
-         (the landstate ledger, a landed oracle, a bd lifecycle write or status read). \
+         (a bd lifecycle write or status read, or a hold kept as a bd label). \
          The lifecycle machine is the only route to a bead's state (design \
          bead-lifecycle-state-machine §3.6(3)), and this gate has no allow-list. Exits: (1) read \
          or change the state through spira-lc (show / list / state / the lifecycle verbs; from Rust, \
@@ -170,18 +123,15 @@ fn gate_verdict(scanned: usize, findings: &[Finding]) -> u8 {
     1
 }
 
-fn run_one(root: &Path, rules: &Rules, gate: bool) -> Result<(usize, Vec<Finding>), String> {
+fn run_one(root: &Path, gate: bool) -> Result<(usize, Vec<Finding>), String> {
     let (shell_files, brief_files, rust_files) = discover(root, gate)?;
     let scanned = shell_files.len() + brief_files.len() + rust_files.len();
-    let mut findings = shell::scan(&shell_files, root, rules)?.into_findings();
-    findings.extend(brief::scan(&brief_files, root));
-    findings.extend(landstate::scan_rust(&rust_files, root));
+    let mut findings = shell::scan(&shell_files, root)?.into_findings();
     findings.extend(bd_status::scan_rust(&rust_files, root));
     findings.extend(bd_close::scan_rust(&rust_files, root));
     let every: Vec<PathBuf> = shell_files.iter().chain(&brief_files).chain(&rust_files).cloned().collect();
     findings.extend(hold_label::scan(&every, root));
     findings.extend(bd_reopen::scan_rust(&rust_files, root));
-    findings.extend(bd_read::scan_rust(&rust_files, root));
     findings.extend(bd_status_write::scan_rust(&rust_files, root));
     Ok((scanned, findings))
 }
@@ -190,7 +140,7 @@ fn run_one(root: &Path, rules: &Rules, gate: bool) -> Result<(usize, Vec<Finding
 /// own store and build output always (a gate tree holds `target/`, with copies of crates'
 /// sources in its registry checkouts), and under `--gate` also every `tests/fixtures/`
 /// directory — data a test feeds a tool, this crate's own planted violations among them,
-/// never code that runs. A suite or a test module that reaches the ledger is still scanned.
+/// never code that runs. A suite or a test module is still scanned.
 fn pruned(rel: &Path, gate: bool) -> bool {
     let comps: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
     let Some(last) = comps.last() else {

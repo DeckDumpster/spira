@@ -18,7 +18,7 @@ The crate builds four programs and a library.
 The default invocation is a run:
 
 ```
-testenv [--mode parallel|serial] [--suites <list|->] [--profile <p>] [--with-bins] [--direct]
+testenv [--mode parallel|serial] [--suites <list|->] [--profile <p>] [--direct]
         [--artifacts <dir>] [--deadline <secs>] [--repeat-reason <why>] [--tests ...] [--crates ...]
         [--runner container|sandbox] [--record <path>]
         [--share-keep <key> | --share <key> | --share-publish <key>] [--report [N]] [--bare-tip]
@@ -32,8 +32,8 @@ testenv [--mode parallel|serial] [--suites <list|->] [--profile <p>] [--with-bin
 | `--suites` | What to run. `unit-tests` runs the Rust tests of the crates the diff affects; this is the form the harness itself uses. Otherwise a comma-separated list of shell suites (`test-*.sh` in the repository's suite directory), or `-` to read the list from stdin, one name per line. A name that does not exist is `reason=unknown-suite`; an empty stdin is nothing to run and exits 0. The flag may be given once. |
 | (no `--suites`) | The selection is derived from the diff against the landing ref by the linked `suite-select` library, with no fallback to every suite and with the tiers in `SPIRA_BATCH_TIERS`; a suite whose covers match the diff runs whatever its tier. |
 | `--mode` | Run suites in parallel (the default) or one at a time. The mode is recorded in every result and is part of the key. |
-| `--profile`, `--with-bins` | The cargo profile to build. The default is `dev`; `--with-bins` selects `release` when `--profile` is absent. |
-| `--artifacts <dir>` | Test prebuilt executables from a directory and run no cargo at all. The directory must hold an executable for every binary target of the workspace under test, and at least `spira-config`, `test-plan` and `testenv`. Excludes `--profile` and `--with-bins`. |
+| `--profile` | The cargo profile to build. The default is `dev`. |
+| `--artifacts <dir>` | Test prebuilt executables from a directory and run no cargo at all. The directory must hold an executable for every binary target of the workspace under test, and at least `spira-config`, `test-plan` and `testenv`. Excludes `--profile`. |
 | `--deadline <secs>` | A hard bound on the whole run, counted from process start. It also selects the warm path. See "The deadline" below. |
 | `--tests`, `--crates` | Narrow a unit run to tests whose names contain one of the given names, or to exactly the named workspace crates. `--tests` without `--suites` selects `unit-tests` alone. `--crates` excludes `--direct`. |
 | `--direct` | Select the touched crates and their direct dependents only, not every transitive dependent. |

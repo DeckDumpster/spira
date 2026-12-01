@@ -223,18 +223,6 @@ impl<T: Transport> Pve<T> {
         }
     }
 
-    /// Ok when the configured template exists and is a template; otherwise the refusal a lease
-    /// against it would give.
-    pub fn check_template(&self) -> Result<(), String> {
-        let path = format!("{}/config", self.qemu(&self.env.template_vmid));
-        let d = self.t.call(Method::Get, &path, &[]).map_err(|e| self.refuse_missing_template(e))?;
-        if truthy(d.get("template")) {
-            Ok(())
-        } else {
-            Err(format!("local round template {} on node {} is not a template", self.env.template_vmid, self.env.node))
-        }
-    }
-
     /// POSTs/DELETEs something that returns a task, and waits for the task to finish OK.
     fn task(&self, method: Method, path: &str, params: &[(&str, String)]) -> Result<(), String> {
         let data = self.t.call(method, path, params)?;
@@ -663,18 +651,5 @@ mod tests {
         let e = p.clone_to("123", "round-123").unwrap_err();
         assert!(e.contains("local round template 9000 is missing"), "{e}");
         assert!(e.contains("refusing the lease"), "{e}");
-    }
-
-    #[test_id(t5nj3ht)]
-    #[test]
-    fn check_template_passes_a_live_template_and_refuses_a_missing_or_plain_vm() {
-        let mut p = pve();
-        p.env.template_vmid = "123".into();
-        p.check_template().unwrap();
-        p.env.template_vmid = "124".into();
-        assert!(p.check_template().unwrap_err().contains("is not a template"));
-        p.env.template_vmid = "9000".into();
-        *p.t.missing_template.lock().unwrap() = true;
-        assert!(p.check_template().unwrap_err().contains("local round template 9000 is missing"));
     }
 }

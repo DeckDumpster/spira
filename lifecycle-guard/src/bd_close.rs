@@ -12,7 +12,7 @@
 //! may name a bd `close`. `spira-store/src/lifecycle_row.rs` (`close`) is the one client that
 //! hands spira-lc one.
 //!
-//! Line-oriented over the masked source (`landstate::mask_rust`) with short literals restored,
+//! Line-oriented over the masked source (`bd_status::mask_rust`) with short literals restored,
 //! the same shape as `bd_status.rs`. A line that also names `"pr"`/`"issue"`/`"run"` is gh's
 //! close, not bd's. Test code is out of scope (a `tests/` directory, `tests.rs`, or what
 //! follows a `#[cfg(test)] mod`).
@@ -27,9 +27,8 @@
 //! bookkeeping: `spira-claim/src/reopen.rs`). Only the door's own span is passed over, so a
 //! line that also hands bd a close is still a finding.
 
-use crate::bd_status::{is_test_file, restore_short_literals};
+use crate::bd_status::{is_test_file, mask_rust, restore_short_literals};
 use crate::finding::{Class, Finding};
-use crate::landstate::mask_rust;
 use regex::Regex;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;

@@ -3508,7 +3508,7 @@ fn armed(repo: &str, r: forge::client::Reply) -> Result<(), String> {
 
 // ---------------------------------------------------------------------------------------
 // queue.local's own terminal step (sp-828tp): fast-forward the local landing ref, package and
-// activate the round's own --with-bins corpus, mark every member LANDED and close its bead —
+// activate the round's own built corpus, mark every member LANDED and close its bead —
 // all of it the `queue round` verbs' own contract, never re-derived here.
 // ---------------------------------------------------------------------------------------
 

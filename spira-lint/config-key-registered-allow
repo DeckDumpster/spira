@@ -15,7 +15,6 @@ SPIRA_ACCEPT_ASSET_WAIT_SECS release/src/acceptance/mod.rs
 SPIRA_ACCEPT_CALL_SECS release/src/acceptance/mod.rs
 SPIRA_ACTIVATE_SH spira/deploy.sh
 SPIRA_ADMISSION spira-config/src/admission.rs
-SPIRA_ADMIT_INNER spira-config/src/admission.rs
 SPIRA_ADOPT_CONFIGURE_DEFAULT spira/conf.sh
 SPIRA_ALARM_LABEL incident/src/intake.rs
 SPIRA_ALLOW_DIRTY_STAGE spira/pre-commit-guard.sh
@@ -333,7 +332,6 @@ SPIRA_INSTALL_FORCE testenv/src/fixture.rs
 SPIRA_INSTALL_LC_STORE_CONSIDERED install/src/bin/install.rs
 SPIRA_INSTALL_LC_STORE_CONSIDERED release/src/config.rs
 SPIRA_INSTALL_PROD_GIT_CONSIDERED install/src/bin/install.rs
-SPIRA_INSTALL_SH skew/src/lib.rs
 SPIRA_INSTALL_SH spira/deploy.sh
 SPIRA_IN_TESTENV install/src/bin/units_install.rs
 SPIRA_IN_TESTENV spira/suite-covers.sh
@@ -448,7 +446,6 @@ SPIRA_REPO queue/src/ops/simple.rs
 SPIRA_REPO release/src/activate.rs
 SPIRA_REPO release/src/main.rs
 SPIRA_REPO release/src/units.rs
-SPIRA_REPO release/src/vm_repro.rs
 SPIRA_REPO sentinel/src/tower.rs
 SPIRA_REPO skew/src/lib.rs
 SPIRA_REPO spira-config/src/main.rs
@@ -604,7 +601,6 @@ SPIRA_TOML release/src/config_delta.rs
 SPIRA_TOML release/src/main.rs
 SPIRA_TOML release/src/round_recert.rs
 SPIRA_TOML release/src/verify.rs
-SPIRA_TOML release/src/vm_repro.rs
 SPIRA_TOML spira-config/src/init.rs
 SPIRA_TOML spira-config/src/locate.rs
 SPIRA_TOML spira-config/src/process.rs

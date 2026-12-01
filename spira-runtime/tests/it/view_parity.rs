@@ -1,7 +1,4 @@
-//! For one timeline of review state, `cockpit-remote watch` and the view handler flip the cockpit
-//! to the same windows in the same order and leave the same dismissals. The script is the oracle
-//! and runs unmodified against a stubbed `hunk` and `tmux`; the handler asks an HTTP stub of the
-//! hunk daemon that verifies every signature it is shown, and launches a stubbed `tmux`.
+//! The view handler's registration: off without a view program, and the only host of the row.
 
 use std::fs;
 use std::sync::Arc;

@@ -20,7 +20,6 @@ use std::time::Duration;
 const USAGE: &str = "usage:
   release build <commit> [--repo R] [--target-dir T | --bin-dir D]
   release verify <sha> [--no-pre-activate]
-  release fold-delta <tree>   (folds <tree>'s spira/config-delta.d fragments into spira/config-delta.toml and removes them; run when a release is cut)
   release config-stage <tree>   (prints SPIRA_TOML with <tree>'s config delta applied; the layers stay in a scratch dir)
   release activate <sha> [--hotfix <reason>] [--repo R] [--landed-ref REF] [--settle SECS] [--drain-wait SECS] [--read-limit-ms MS] [--warm-wait SECS]
   release rollback [--repo R] [--settle SECS] [--drain-wait SECS]
@@ -31,7 +30,6 @@ const USAGE: &str = "usage:
   release session-hook install|status|uninstall|prune <substring>
   release intake install|status|uninstall
   release round-recert --batch <id> --repo <repo>   (drive one certification pass of an open round in its own unit)
-  release vm-repro <bead-id> [--suites a.sh,b.sh] [--repo R] [--deadline SECS]   (the round VM's build-then-test for one member, on the host)
 every subcommand also takes --releases D and --run D";
 
 struct Args {
@@ -393,12 +391,6 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
             println!("{}", staged.map_or_else(|| spec.clone(), |(_, s)| s));
             return Ok(());
         }
-        "fold-delta" => {
-            want(1)?;
-            let folded = spira_config::delta::fold_fragments(&Path::new(&rest[0]).join("spira")).map_err(fail)?;
-            println!("folded {} config delta fragment(s)", folded.len());
-            return Ok(());
-        }
         "session-hook" => return session_hook_cmd(&env, &a, rest),
         "intake" => return intake_cmd(&env, rest),
         _ => {}
@@ -529,9 +521,6 @@ fn run_main(argv: &[String]) -> ExitCode {
     }
     if argv.first().map(String::as_str) == Some("round-recert") {
         return ExitCode::from(release::round_recert::main(&argv[1..]));
-    }
-    if argv.first().map(String::as_str) == Some("vm-repro") {
-        return ExitCode::from(release::vm_repro::main(&argv[1..]));
     }
     match run(argv) {
         Ok(()) => ExitCode::SUCCESS,

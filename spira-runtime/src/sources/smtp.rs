@@ -559,7 +559,7 @@ mod tests {
         let (tx, _rx) = mpsc::channel::<Submit>(4);
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
         let addr = b.cfg.socket();
-        let server = tokio::spawn(run_within(Some(b.cfg.clone()), None, tx, async { let _ = stop_rx.await; }, Duration::from_millis(100), Duration::from_millis(100)));
+        let server = tokio::spawn(run(Some(b.cfg.clone()), None, tx, async { let _ = stop_rx.await; }));
         let mut c = Client::connect(addr).await;
         assert!(c.line().await.starts_with("220"));
         c.say(&format!("AUTH PLAIN {}", plain("ryan", "hunter2"))).await;
@@ -570,6 +570,7 @@ mod tests {
         assert!(c.line().await.starts_with("250"));
         c.say("DATA").await;
         assert!(c.line().await.starts_with("354"));
+        tokio::time::pause(); // the steps above ran on the real clock under IO_TIMEOUT; the stall is cut on the paused one
         c.until_closed().await;
         let _ = stop_tx.send(());
         server.await.unwrap();

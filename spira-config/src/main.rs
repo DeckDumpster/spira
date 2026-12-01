@@ -8,7 +8,6 @@
 //!                                       also refuses a [spira] with no id_prefix (sp-k6m1m)
 //!   spira-config get <dotted.path>      one value read out of the document
 //!   spira-config export --sh            `[spira]` as quoted KEY=value lines
-//!   spira-config locate                 the spira.toml path in force, or a refusal naming why
 //!   spira-config resolve --sh [file]    env > toml > derived defaults, as KEY='value' lines
 //!                                       for the typed export set (sp-eekjm; SPIRA_HOME and
 //!                                       SPIRA_REPO come from this process's own environment)
@@ -28,7 +27,6 @@
 //!   spira-config set <path> <v> <file>  write one value into <file> in place
 //!   spira-config unset <path> <file>    remove one value from <file> in place
 //!   spira-config schema                 the JSON Schema spira.toml is validated against
-//!   spira-config path-tail              the box's `spira.path` tail, or a refusal naming why
 //!   spira-config rune ...              the runes registry (wave 4.22, sp-r5zd2) — names,
 //!                                       get, roster, task, lane, partitions, for-labels, model
 //!   spira-config unit <base> [kind]      `spira_unit` (wave 4.10, sp-wqj3o): the unit name
@@ -45,7 +43,7 @@
 //!                                       `absent`/`require` all read SPIRA_HOME/deps.toml
 //!
 //! `validate`, `get` and `export` read `spira.toml` from: the file argument if given (`-` for
-//! stdin, named on purpose), else the same search `locate` reports — `$SPIRA_TOML` (exclusive:
+//! stdin, named on purpose), else the search `locate::locate` makes — `$SPIRA_TOML` (exclusive:
 //! a pinned path that is not a file means no config, not "keep looking"), else
 //! `${XDG_CONFIG_HOME:-$HOME/.config}/spira/spira.toml`, else `/etc/spira/spira.toml` (no
 //! `$SPIRA_REPO` tier — sp-9hwim removed it from `conf.sh`'s matching bash search; see
@@ -74,14 +72,11 @@ use spira_config::registry::Registry as ConfRegistry;
 use spira_config::repos::{Column, Registry};
 use spira_config::resolve::{resolve, ResolveError, ResolveInput, EXPORT_KEYS};
 use spira_config::{
-    atomic_write_commit, atomic_write_start, backup_existing, discover, export_sh, lock_config, ConfigLock,
-    get_path, json_schema, load, set_path,
-    tail_refusals, unset_path, validate, validate_strict, LocateOutcome, SpiraToml,
+    atomic_write_commit, atomic_write_start, backup_existing, export_sh, lock_config, ConfigLock,
+    get_path, json_schema, load, set_path, unset_path, validate, validate_strict, LocateOutcome, SpiraToml,
 };
 
-/// The message `locate`'s CLI surface and `read_input`'s no-file-argument path both print on
-/// refusal — one wording, so a diagnostic and an actual read failure never disagree about
-/// what was tried.
+/// What `read_input`'s no-file-argument path prints on refusal: what was tried.
 fn describe_locate_failure(outcome: &LocateOutcome) -> String {
     match outcome {
         LocateOutcome::Found(p) => unreachable!("describe_locate_failure called on Found({p:?})"),
@@ -205,19 +200,6 @@ fn cmd_retire(args: &[String]) -> ExitCode {
     }
 }
 
-fn cmd_locate() -> ExitCode {
-    match locate(None) {
-        LocateOutcome::Found(p) => {
-            println!("{}", p.display());
-            ExitCode::SUCCESS
-        }
-        outcome @ LocateOutcome::NotFound { .. } => {
-            eprintln!("spira-config locate: {}", describe_locate_failure(&outcome));
-            ExitCode::from(1)
-        }
-    }
-}
-
 /// The config a command reads: `-` is a document on stdin; a named file, or with none the
 /// one `SPIRA_TOML` names, is loaded through [`spira_config::load_strict`]/[`load`] — layers
 /// and all, never read as one literal path.
@@ -334,34 +316,6 @@ fn cmd_export_sh(file: Option<&str>) -> ExitCode {
     }
 }
 
-/// `path-tail` — the box's own PATH tail every launcher appends after the release and system
-/// directories (sp-c7b85, brain `runtime-is-a-release-2026-09-29`): `$SPIRA_PATH` if it is set
-/// (nonempty), else `[spira].path` from the config `discover` finds, else empty. Prints the
-/// tail on stdout and exits 0, or refuses (naming the entry) when a segment resolves inside a
-/// release or a checkout — the one place this check runs. This CLI form remains for bash
-/// callers; the `install` crate (sp-31dm0, which retired `render.py`, `install.sh` and
-/// `unit-ensure.sh`) calls [`tail_refusals`] and [`discover`]/[`load`] directly as a library
-/// instead of spawning this binary.
-fn cmd_path_tail() -> ExitCode {
-    let tail = match env::var("SPIRA_PATH") {
-        Ok(v) if !v.trim().is_empty() => v,
-        _ => match discover(None).map(|p| load(&p)).transpose() {
-            Ok(doc) => doc.and_then(|d| d.spira).and_then(|s| spira_config::said(s.get_str("SPIRA_PATH"))).unwrap_or_default(),
-            Err(e) => {
-                eprintln!("spira-config path-tail: {e}");
-                return ExitCode::FAILURE;
-            }
-        },
-    };
-    let refusals = tail_refusals(&tail);
-    if !refusals.is_empty() {
-        eprintln!("spira-config path-tail: {}", refusals.join("; "));
-        return ExitCode::FAILURE;
-    }
-    println!("{tail}");
-    ExitCode::SUCCESS
-}
-
 /// `registry-index <home>` — writes the registry index `release build` ships beside `conf.d`, so
 /// each process reads its registry with one open. Prints the index's path.
 fn cmd_registry_index(home: &str) -> ExitCode {
@@ -404,7 +358,7 @@ fn cmd_link_model_bin(release: &str) -> ExitCode {
 /// matter, `conf.sh`'s own `eval "$(spira-config resolve --sh-all)"`, has already derived
 /// both by the time it gets here, exactly as it derives them today. `file`, if given, pins
 /// the `spira.toml` to read the same way `validate`/`get`/`export` already do; with no
-/// argument, it is located the same way `spira-config locate` reports (no
+/// argument, it is located by `locate::locate` (no
 /// `$SPIRA_TOML`/`$SPIRA_CONF` pin here means "no config file", not a search failure).
 ///
 /// `all`: false prints only [`EXPORT_KEYS`] (the set any caller may safely re-export to a
@@ -1566,7 +1520,6 @@ fn dispatch(args: &[String]) -> ExitCode {
                 ExitCode::FAILURE
             }
         }
-        Some("locate") => cmd_locate(),
         Some("resolve") => {
             let all = match args.get(1).map(String::as_str) {
                 Some("--sh") => false,
@@ -1636,12 +1589,6 @@ fn dispatch(args: &[String]) -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        Some("model-bins") => {
-            for n in spira_config::release_env::MODEL_BINS {
-                println!("{n}");
-            }
-            ExitCode::SUCCESS
-        }
         Some("registry-index") => match args.get(1) {
             Some(home) => cmd_registry_index(home),
             None => {
@@ -1651,30 +1598,26 @@ fn dispatch(args: &[String]) -> ExitCode {
         },
         Some("init") => cmd_init(&args[1..]),
         Some("schema") => cmd_schema(),
-        Some("path-tail") => cmd_path_tail(),
         Some("rune") => cmd_rune(&args[1..]),
         Some("unit") => cmd_unit(&args[1..]),
         Some("deps") => cmd_deps(&args[1..]),
         Some("local-pass") => cmd_local_pass(&args[1..]),
         _ => {
             eprintln!(
-                "usage: spira-config <validate|get|export|locate|resolve|env-bootstrap|\n\
-                 \x20       set|unset|schema|path-tail|rune|unit|deps|repo> ...\n\
+                "usage: spira-config <validate|get|export|resolve|env-bootstrap|\n\
+                 \x20       set|unset|schema|rune|unit|deps|repo> ...\n\
                  \n\
                  \x20 init [--out F] [--answers F] [--<key> VALUE]...\n\
                  \x20 validate [file]\n\
                  \x20 get <dotted.path> [file]\n\
                  \x20 export --sh [file]\n\
-                 \x20 locate\n\
                  \x20 resolve --sh|--sh-all [--conf-d DIR] [file]\n\
                  \x20 env-bootstrap --sh\n\
                  \x20 set [--release DIR] <dotted.path> <value> <file>\n\
                  \x20 unset [--release DIR] <dotted.path> <file>\n\
                  \x20 link-model-bin <release>\n\
-                 \x20 model-bins\n\
                  \x20 registry-index <home>\n\
                  \x20 schema\n\
-                 \x20 path-tail\n\
                  \x20 rune <names|get|roster|task|lane|partitions|taking|for-labels|model> ...\n\
                  \x20 unit <base> [service|timer]\n\
                  \x20 deps <list [tier]|tier <bin>|purpose <bin>|absent <bin>|require <bin>...>\n\

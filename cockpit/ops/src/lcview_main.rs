@@ -1,4 +1,4 @@
-//! `lc-view tui|once|fit|loop [secs]` — the lifecycle-lens ops pane. It draws the one document the
+//! `lc-view tui [secs]|once` — the lifecycle-lens ops pane. It draws the one document the
 //! scheduler writes under the user runtime directory (`cockpit_ops::lcview::document_path`, under `spira_config::cockpit_view_dir`) and
 //! gathers nothing itself.
 
@@ -6,7 +6,6 @@
 #[macro_use]
 extern crate spira_test_id;
 use cockpit_ops::lcpane::{self, Clock, Terminal};
-use cockpit_ops::lctui::layout;
 use cockpit_ops::lcview::render;
 use crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event};
 use crossterm::{cursor, execute, terminal};
@@ -81,11 +80,11 @@ fn interactive(dir: &std::path::Path, ui: PathBuf, secs: u64) -> std::io::Result
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let usage = |other: &str| {
-        eprintln!("usage: lc-view tui [secs] | once | fit | loop [secs] (unknown: {other})");
+        eprintln!("usage: lc-view tui [secs] | once (unknown: {other})");
         std::process::exit(2);
     };
     let mode = args.get(1).map(String::as_str);
-    if !matches!(mode, Some("tui" | "loop" | "once" | "fit") | None) {
+    if !matches!(mode, Some("tui" | "once") | None) {
         usage(mode.unwrap_or(""));
     }
     let dir = view_dir().unwrap_or_else(|e| {
@@ -100,18 +99,6 @@ fn main() {
             if let Err(e) = ui().and_then(|ui| interactive(&dir, ui, secs(15)).map_err(|e| format!("lc-view tui: {e}"))) {
                 eprintln!("{e}");
                 std::process::exit(1);
-            }
-        }
-        Some("loop") => loop {
-            let frame = drawn().map(|v| render(&v, width())).unwrap_or_else(|e| vec![e]);
-            println!("\x1b[H\x1b[2J{}", frame.join("\n"));
-            std::thread::sleep(Duration::from_secs(secs(10)));
-        },
-        Some("fit") => {
-            let h = std::env::var("LINES").ok().and_then(|c| c.parse().ok()).unwrap_or(50);
-            match (ui(), drawn()) {
-                (Ok(ui), Ok(v)) => println!("{}", layout(&v, &lcpane::load_ui(Some(&ui)), width(), h).lines.join("\n")),
-                (Err(e), _) | (_, Err(e)) => println!("{e}"),
             }
         }
         _ => println!("{}", drawn().map(|v| render(&v, width())).unwrap_or_else(|e| vec![e]).join("\n")),

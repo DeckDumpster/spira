@@ -186,7 +186,7 @@ run at all without `bwrap`.
 line is the verdict: `VERDICT GREEN` (exit 0), `VERDICT RED` (1), `VERDICT FAULT` (2 or 3: the runner
 failed and nothing is known about the tree) or `VERDICT EMPTY` (5: nothing was selected). Exit 66 means the
 container image for the tree has not been built; `testenv container image` manages it. `testenv --profile
-<p>` chooses the cargo profile (`--with-bins` means `release`), and `testenv status [--json]
+<p>` chooses the cargo profile, and `testenv status [--json]
 <results-dir>` is the one reader of a finished run's results.
 
 **Test scaffolding.** Use `testkit::TempDir` for scratch space, `ChildGuard` for any process a test starts,
@@ -236,7 +236,7 @@ defines. A step that meets a tool failure must exit 75, not 1, so the gate does 
 fence prints a line `fence: <name> checked <n> <unit>` on success. A trial that exits 0 while a fence it ran
 is missing its line, or reports `checked 0`, is `NO_VERDICT` with `reason=fence-silent`, never a pass.
 
-`lifecycle-guard [--json] [--gate] [--rules <file>] <path>...` has no allow list: a finding is cleared by
+`lifecycle-guard [--gate] <path>...` has no allow list: a finding is cleared by
 moving the access behind `spira-lc` or deleting it.
 
 `spira-lint` exits 0 clean, 1 on a finding, 2 on a usage error, 3 when a rule refused to report clean (it

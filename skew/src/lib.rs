@@ -3,8 +3,7 @@
 //! not ported line by line, though the decision logic below tracks the original closely
 //! because that logic — not its bash expression — was already correct and load-bearing).
 //!
-//! Subcommands: `check [--escalate]`, `units`, `refresh [repo]`, `gap [repo]`, `copies`,
-//! `foreign <repo> <base> <ref>`. See DESIGN.md §3 for the exact contract each one keeps
+//! Subcommands: `check [--escalate]`, `refresh [repo]`, `foreign <repo> <base> <ref>`. See DESIGN.md §3 for the exact contract each one keeps
 //! (exit codes, what goes to stdout vs stderr — callers such as `deploy.sh` capture only
 //! stdout from `check`, so that split is load-bearing, not cosmetic).
 
@@ -28,19 +27,6 @@ pub const EXIT_CANNOT_CHECK: i32 = 3;
 /// A config that cannot resolve is "could not check", never a verdict from empty data.
 pub fn init_verdict(config_resolved: bool) -> Option<i32> {
     (!config_resolved).then_some(EXIT_CANNOT_CHECK)
-}
-
-// =============================================================================================
-// harness_in / harness_in_ref — thin wrappers; the real filtering is exclude.sh's (unchanged,
-// still bash, out of this bead's scope). Kept as functions here only so `foreign`/`copies`
-// read as they did in bash.
-// =============================================================================================
-
-fn harness_in(w: &dyn World, repo: &Path) -> Vec<String> {
-    w.harness_in(repo)
-}
-fn harness_in_ref(w: &dyn World, repo: &Path, ref_: &str) -> Vec<String> {
-    w.harness_in_ref(repo, ref_)
 }
 
 // =============================================================================================
@@ -92,7 +78,7 @@ pub fn foreign(w: &dyn World, repo: &str, base: &str, ref_: &str) -> i32 {
         }
     }
 
-    let dirs = harness_in_ref(w, &repo_path, ref_);
+    let dirs = w.harness_in_ref(&repo_path, ref_);
     if dirs.is_empty() {
         return 0; // no copy in that ref; nothing this fence judges
     }
@@ -147,40 +133,6 @@ pub fn foreign(w: &dyn World, repo: &str, base: &str, ref_: &str) -> i32 {
     ));
     w.err(&msg);
     1
-}
-
-// =============================================================================================
-// copies — every mapped repository that carries a harness, and whether it is ours.
-// =============================================================================================
-
-pub fn copies(w: &dyn World) -> i32 {
-    let mut found = false;
-    for n in w.repo_names() {
-        let Some(p) = w.repo_root(&n) else { continue };
-        if !w.exists(&p) {
-            continue;
-        }
-        for d in harness_in(w, &p) {
-            if d.is_empty() {
-                continue;
-            }
-            found = true;
-            let spira_repo = match w.env("SPIRA_REPO") {
-                Ok(v) => v.unwrap_or_default(),
-                Err(e) => {
-                    w.err(&format!("skew: {e}"));
-                    return 1;
-                }
-            };
-            let kind = if w.same_repo(&p, Path::new(&spira_repo)) { "self" } else { "second" };
-            w.out(&format!("{n} {} {d} {kind}", p.display()));
-        }
-    }
-    if found {
-        0
-    } else {
-        1
-    }
 }
 
 // =============================================================================================
@@ -991,17 +943,11 @@ fn refresh_check_only(w: &dyn World, repo: &Path, name: &str) -> i32 {
 }
 
 // =============================================================================================
-// gap — how far is the running checkout behind its base ref?
+// gap_line — how far is the running checkout behind its base ref?
 // =============================================================================================
 
-/// The pure decision: (exit code, the one line gap prints — stdout on 0/1, stderr on 3).
-/// Kept separate from `World::out`/`err` so `check`'s CHECKOUT MODE branch can re-print the
-/// same line to ITS OWN stdout regardless of exit code, exactly as bash's
-/// `_gap_out="$(gap "$SPIRA_REPO" 2>&1)"; printf '%s\n' "$_gap_out"` did.
+/// (exit code, the one line `check` prints in checkout mode).
 fn gap_line(w: &dyn World, repo: &Path) -> (i32, String) {
-    if !w.is_git_repo(repo) {
-        return (EXIT_CANNOT_CHECK, format!("skew: gap: {} is not a git checkout", repo.display()));
-    }
     let Some(base) = w.landref(repo) else {
         return (EXIT_CANNOT_CHECK, format!("skew: gap: cannot resolve the ref {} lands on", repo.display()));
     };
@@ -1023,54 +969,4 @@ fn gap_line(w: &dyn World, repo: &Path) -> (i32, String) {
         return (EXIT_OK, format!("skew: gap: HEAD ({current}) is at {base} — 0 commits behind"));
     }
     (EXIT_FINDING, format!("skew: gap: HEAD ({current}) is {behind} commit(s) behind {base} ({base_short})"))
-}
-
-pub fn gap(w: &dyn World, repo_arg: Option<&str>) -> i32 {
-    let spira_repo = match w.env("SPIRA_REPO") {
-        Ok(v) => v.unwrap_or_default(),
-        Err(e) => {
-            w.err(&format!("skew: {e}"));
-            return EXIT_CANNOT_CHECK;
-        }
-    };
-    let repo = repo_arg.map(PathBuf::from).unwrap_or_else(|| PathBuf::from(&spira_repo));
-    let (rc, line) = gap_line(w, &repo);
-    if rc == EXIT_CANNOT_CHECK {
-        w.err(&line);
-    } else {
-        w.out(&line);
-    }
-    rc
-}
-
-// =============================================================================================
-// units — are the installed units what the templates render?
-// =============================================================================================
-
-pub fn units(w: &dyn World) -> i32 {
-    // units-install is a compiled binary now (sp-31dm0, on top of sp-yyk47's own skew):
-    // install.sh --diff retired to `units-install --diff`, resolved via SPIRA_INSTALL_SH
-    // first (an explicit pin, matching skew.sh's own fix) or PATH otherwise — never a
-    // path relative to SPIRA_HOME/../systemd, which only made sense for a bash script
-    // living beside the old systemd/install.sh. EMPTY OR NOT EXECUTABLE both refuse — an
-    // explicit SPIRA_INSTALL_SH pin pointing at nothing is exactly as unanswerable as no
-    // pin and no PATH hit (skew.sh's own `[ -z "$installer" ] || [ ! -x "$installer" ]`).
-    let installer = match w.env("SPIRA_INSTALL_SH") {
-        Ok(v) => v.filter(|v| !v.is_empty()).or_else(|| w.which("units-install")),
-        Err(e) => {
-            w.err(&format!("skew: {e}"));
-            return EXIT_CANNOT_CHECK;
-        }
-    };
-    let Some(installer) = installer.filter(|p| w.is_executable(Path::new(p))) else {
-        w.err("skew: units-install is missing (not on PATH) — unit staleness has no answer");
-        return EXIT_CANNOT_CHECK;
-    };
-    let (rc, out) = w.install_diff(Path::new(&installer));
-    if rc == 0 {
-        w.out("skew: units — installed units match what this box renders");
-        return EXIT_OK;
-    }
-    w.out(&out);
-    EXIT_FINDING
 }

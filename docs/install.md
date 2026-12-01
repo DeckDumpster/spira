@@ -122,7 +122,6 @@ The commands you will use:
 | `spira-config get --running <KEY>` | Asks the running scheduler which value it holds. |
 | `spira-config set <path> <value> <file>` | Sets one key, keeping comments. Reports whether the scheduler took the value. |
 | `spira-config unset <path> <file>` | Removes one key. |
-| `spira-config locate` | Prints the configuration spec in force. |
 | `spira-config export --sh [file]` | Prints `[spira]` as quoted `KEY=value` lines for a shell. |
 | `spira-config schema` | Prints the JSON Schema the document is validated against. |
 | `spira-config rune names\|get\|roster\|partitions\|for-labels\|model ...` | Reads the persona registry. |
@@ -320,7 +319,7 @@ swap puts the previous state back and prints `activating <sha> failed, rolled ba
 | `world scheduler-status` | Exit 0 (running). Exit 1 means the scheduler does not answer, 2 that it is halted. |
 | `world status` | The world is not halted or draining. |
 | `skew check` | Exit 0: the activated release is the latest. Exit 3 means it could not check. |
-| `skew units` | Exit 0: installed unit files match the templates. |
+| `units-install --diff` | Exit 0: installed unit files match the templates. |
 | `systemctl --user status spira-runtime-<instance>.service` | Active. |
 
 Then file one bead (see [operating](operating.md)) and watch it move through its states in the cockpit.

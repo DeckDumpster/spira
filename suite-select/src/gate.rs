@@ -1,5 +1,4 @@
-//! The landing gate's pipeline (DESIGN.md "The gate pipeline") — what `gate-touched.sh` did,
-//! failing closed where it swallowed.
+//! The landing gate's pipeline (DESIGN.md "The gate pipeline"), failing closed.
 
 use crate::budget::{self, TierCaps};
 use crate::corpus::{self, Corpus};

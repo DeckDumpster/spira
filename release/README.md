@@ -25,11 +25,9 @@ for a usage error.
 | `prune [--keep N]` | Deletes old releases. |
 | `install-tarball <tarball> [--answers F] [--dry-run] [--skip-restart]` | Unpacks a published tarball as a release and makes it current. |
 | `config-stage <tree>` | Prints a `SPIRA_TOML` spec in which a source tree's config delta is applied in scratch layers. |
-| `fold-delta <tree>` | Folds a tree's delta fragments into its base delta file. |
 | `session-hook install\|status\|uninstall\|prune <substring>` | Manages the agent client's session-start hook and status line. |
 | `intake install\|status\|uninstall` | Wires failing units to the incident script. |
 | `acceptance <tag> --scratch-repo <path> [...]` | Runs the acceptance test of a published release. |
-| `vm-repro <bead-id> [--suites a,b] [--deadline S]` | Reruns a round member's build-then-test sequence on the host. |
 
 `round-recert --batch <id> --repo <repo>` runs one certify-then-land pass of an open round in a transient
 user unit, so the pass survives a restart of its caller.
@@ -320,7 +318,7 @@ check passed, 1 when one failed, and 2 for a usage error or a failed prerequisit
 call, `SPIRA_ACCEPT_ASSET_WAIT_SECS` (default 600) bounds the wait for the forge asset, and
 `SPIRA_ACCEPTANCE_FORENSICS` names the forensics directory.
 
-### `round-recert` and `vm-repro`
+### `round-recert`
 
 `round-recert --batch <id> --repo <repo>` drives one open round to its end outside the scheduler. It first
 reads `queue round status <repo>` and refuses a batch that is not listed or whose phase is `landed`,
@@ -335,15 +333,6 @@ round, left open. Any other non-zero result prints what certify named as red and
 "landed"; gone with exit 3 is "landed but its release was not activated"; anything else is `LAND FAILED`.
 Every `queue` call is retried up to 20 times, 15 seconds apart, while its output shows contention (a held
 queue lock, or the lifecycle store unreachable).
-
-`vm-repro <bead-id>` reruns one round member's build-then-test sequence on the host, for a member that is red
-only in the round's VM. It adds a detached worktree of the bead's branch tip at `<run>/worktree/vm-repro-<bead>`,
-builds the workspace in release profile there, and runs the tree's own `testenv` over the chosen suites. With
-no `--suites` it takes the suites the bead's newest round recorded red. It prints the verdict line, the lanes
-and suites that ran, and one outcome: `REPRODUCED`, `NOT REPRODUCED` (the selection passed, or failed
-differently from `--was`) or `NOTHING TESTED` (every suite was skipped). `build.log` and `testenv.log` are kept
-in `<run>/vm-repro/<bead>/`, and the worktree is removed on every exit. The exit code is 0 for green, 1 for
-red, 3 for a fault (a failed build is one) and 2 for usage.
 
 ## How it fails
 

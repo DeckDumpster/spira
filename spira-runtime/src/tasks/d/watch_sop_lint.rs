@@ -14,7 +14,7 @@
 //!
 //! - **`shelf`.** `None` means the shelf could not be read, which is not the same as an empty shelf (law-a-control-that-cannot-check-must-refuse; `sop/src/logic.rs:470-475`). Today `sop lint` reads it with `bdjson memories` under `bash -c '. lib.sh'` (`sop/src/real.rs:91-103` via the seam at `:20-31`). That read is retried 4 times, with backoff of 1, 2, 4 and 8 s. The target is the store's `content memories` verb through `LcClient` (S7a). `bd` is not called from this task.
 //! - **`word_cap`.** It comes from `sop`'s `build_env` (`sop/src/main.rs:428`). The key name is unverified.
-//! - **`halted`.** This is the world halt stamp that `spira_world::guard::halt_refusal` reads (`world.rs:1099-1100`).
+//! - **`halted`.** This is the world halt stamp (`spira_world::halt_stamp_in`).
 //!
 //! ## Decide
 //!

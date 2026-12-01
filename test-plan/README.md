@@ -20,11 +20,8 @@ One program. `FILE|-` means a file, or stdin when the value is `-`.
 | `gaps --catalogue-dir DIR --suites FILE\|-` | Report use cases that nothing covers and that carry no `uncovered` record. |
 | `launcher-gaps --catalogue-dir DIR --suites FILE\|-` | List declared launchers no suite covers. Reports; always exit 0. |
 | `launcher-sites --catalogue-dir DIR --root DIR` | Check each launcher's file exists and contains its marker string. |
-| `matrix --catalogue-dir DIR --suites FILE\|- [--timings FILE]` | Print the coverage matrix as JSON. |
-| `render [--matrix FILE\|-]` | Turn a JSON matrix into markdown. |
-| `write-matrix ... --out-json PATH --out-md PATH` | `matrix` and `render` in one process, written to files. |
+| `write-matrix --catalogue-dir DIR --suites FILE\|- [--timings FILE] --out-json PATH --out-md PATH` | Write the coverage matrix as JSON and as markdown. |
 | `coverage-report --catalogue-dir DIR --suites FILE\|- [--prev FILE] [--round ID] --out-json PATH --out-txt PATH` | Write per-area coverage for a round and push gauges to `SPIRA_METRICS_ENDPOINT`. Reports; never gates. |
-| `schema catalogue\|matrix` | Print the JSON Schema of either document. |
 
 Checking verbs print `ok` and exit 0 when clean, and print each violation and exit 1 otherwise.
 

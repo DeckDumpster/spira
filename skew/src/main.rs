@@ -1,4 +1,4 @@
-//! `skew <check|units|refresh|gap|copies|foreign> [args...]` — see DESIGN.md §3. Argv shape
+//! `skew <check|refresh|foreign> [args...]` — see DESIGN.md §3. Argv shape
 //! matches skew.sh's own `case` dispatch (the default subcommand with no args is `check`).
 
 use skew::ports::World;
@@ -55,7 +55,6 @@ fn run_main() -> ExitCode {
                 skew::check(&w, escalate)
             }
         }
-        "units" => skew::units(&w),
         "refresh" => match skew::refresh_args(argv.get(1..).unwrap_or_default()) {
             Ok((repo, no_fetch)) => skew::refresh(&w, repo, no_fetch),
             Err(unknown) => {
@@ -63,19 +62,6 @@ fn run_main() -> ExitCode {
                 1
             }
         },
-        "gap" => skew::gap(&w, argv.get(1).map(String::as_str)),
-        "copies" => {
-            let rc = skew::copies(&w);
-            if rc != 0 {
-                // bash: `copies || { echo ... >&2; exit 3; }` — the CLI dispatch converts
-                // copies()'s internal not-found (1) to exit 3 at this layer, never inside
-                // copies() itself. Caught live by testenv's "no harness" case, sp-yyk47.
-                w.err("skew: no mapped repository carries a harness — the map or the matcher is wrong");
-                3
-            } else {
-                0
-            }
-        }
         "foreign" => skew::foreign(
             &w,
             argv.get(1).map(String::as_str).unwrap_or(""),
@@ -84,7 +70,7 @@ fn run_main() -> ExitCode {
         ),
         _ => {
             eprintln!(
-                "skew — skew check [--escalate] | units | refresh [repo] [--no-fetch] | gap [repo] | copies | foreign <repo> <base> <ref>"
+                "skew — skew check [--escalate] | refresh [repo] [--no-fetch] | foreign <repo> <base> <ref>"
             );
             2
         }

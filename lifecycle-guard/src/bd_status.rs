@@ -5,7 +5,7 @@
 //!
 //! The shell half is `lifecycle-read` (shell.rs, a bd show/list in a conditional). Rust has
 //! no grammar in this crate, so this is a line-oriented pass over the masked source
-//! (`landstate::mask_rust`: comments blanked, string contents blanked), with a short,
+//! ([`mask_rust`]: comments blanked, string contents blanked), with a short,
 //! identifier-like literal's text restored so `"closed"` and `"status"` stay visible while
 //! prose inside a longer string never matches. Four shapes are a finding:
 //!
@@ -22,15 +22,12 @@
 //!
 //! Scope, not an allow-list: test code (a `tests/` directory, a `tests.rs`/`*_tests.rs`
 //! file, or what follows a `#[cfg(test)]` module header) decides nothing in production; the
-//! `lifecycle` crate is the machine; and spira-lc's `bd_facts.rs` is the one-time migration
-//! classifier's reader of bd (design §4), which seeds the machine from bd once and goes with
-//! the classifier. A bead that is not a work bead — an ask, an alert, an insight, an epic —
+//! `lifecycle` crate is the machine. A bead that is not a work bead — an ask, an alert, an insight, an epic —
 //! has no lifecycle row, and its bd status is its only state; a decision over those names
 //! the kind it reads through `spira_config::nonwork` (spira-config/src/nonwork.rs), whose one module is the
 //! scope that carries bd status for non-work beads.
 
 use crate::finding::{Class, Finding};
-use crate::landstate::mask_rust;
 use regex::Regex;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -140,14 +137,125 @@ pub(crate) fn is_test_file(rel: &str) -> bool {
     rel.starts_with("tests/") || rel.contains("/tests/") || name == "tests.rs" || name.ends_with("_tests.rs")
 }
 
-/// The machine itself and its one migration reader of bd (module doc).
+/// The machine itself, its door to bd and the non-work scope (module doc).
 fn in_scope(rel: &str) -> bool {
     !(rel.starts_with("lifecycle/")
         || rel.starts_with("lifecycle-guard/")
-        || rel == "spira-lc/src/bd_facts.rs" || rel == "spira-config/src/nonwork.rs"
+        || rel == "spira-config/src/nonwork.rs"
         // The machine's door to bd: the store half of close/reopen writes bd's status after
         // the row has moved (sp-3fue0j, sp-swh8b8) — a write that follows the machine.
         || rel == "spira-lc/src/bd.rs")
+}
+
+/// `text` with every comment and the contents of every string literal blanked to spaces,
+/// line structure kept, so a call is never matched inside prose: `"never landed (gate-red)"`
+/// or `// landed() used to ...` is not a call. Char literals and lifetimes are left alone
+/// (neither can hold a call). Raw strings (`r"…"`, `r#"…"#`) and nested block comments are
+/// handled; a quote inside a string is honoured through its escape.
+pub(crate) fn mask_rust(text: &str) -> String {
+    let b = text.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    let blank = |c: u8| if c == b'\n' { b'\n' } else { b' ' };
+    while i < b.len() {
+        let c = b[i];
+        if c == b'/' && b.get(i + 1) == Some(&b'/') {
+            while i < b.len() && b[i] != b'\n' {
+                out.push(b' ');
+                i += 1;
+            }
+            continue;
+        }
+        if c == b'/' && b.get(i + 1) == Some(&b'*') {
+            let mut depth = 0usize;
+            while i < b.len() {
+                if b[i] == b'/' && b.get(i + 1) == Some(&b'*') {
+                    depth += 1;
+                    out.extend_from_slice(b"  ");
+                    i += 2;
+                } else if b[i] == b'*' && b.get(i + 1) == Some(&b'/') {
+                    depth -= 1;
+                    out.extend_from_slice(b"  ");
+                    i += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    out.push(blank(b[i]));
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        // Raw string: r"…" / r#"…"# / br"…", not part of a longer identifier.
+        if c == b'r' && (i == 0 || !is_word_byte(b[i - 1]) || (b[i - 1] == b'b' && (i < 2 || !is_word_byte(b[i - 2])))) {
+            let mut j = i + 1;
+            while b.get(j) == Some(&b'#') {
+                j += 1;
+            }
+            if b.get(j) == Some(&b'"') {
+                let hashes = j - i - 1;
+                out.extend_from_slice(&b[i..=j]);
+                i = j + 1;
+                while i < b.len() {
+                    if b[i] == b'"' && b.len() >= i + 1 + hashes && b[i + 1..i + 1 + hashes].iter().all(|&h| h == b'#') {
+                        out.extend_from_slice(&b[i..i + 1 + hashes]);
+                        i += 1 + hashes;
+                        break;
+                    }
+                    out.push(blank(b[i]));
+                    i += 1;
+                }
+                continue;
+            }
+        }
+        // A char literal (`'"'`, `'\\''`, `b'x'`, `'é'`) is copied whole, so a quote inside one
+        // never opens a string; a lifetime (`'a`) has no closing quote and falls through.
+        if c == b'\'' {
+            let end = if b.get(i + 1) == Some(&b'\\') {
+                (i + 3..b.len().min(i + 12)).find(|&j| b[j] == b'\'')
+            } else {
+                let w = std::str::from_utf8(&b[i + 1..b.len().min(i + 5)])
+                    .or_else(|e| std::str::from_utf8(&b[i + 1..i + 1 + e.valid_up_to()]))
+                    .ok()
+                    .and_then(|t| t.chars().next())
+                    .map(char::len_utf8);
+                w.filter(|n| b.get(i + 1 + n) == Some(&b'\'')).map(|n| i + 1 + n)
+            };
+            if let Some(end) = end {
+                out.extend_from_slice(&b[i..=end]);
+                i = end + 1;
+                continue;
+            }
+        }
+        if c == b'"' {
+            out.push(b'"');
+            i += 1;
+            while i < b.len() {
+                if b[i] == b'\\' && i + 1 < b.len() {
+                    out.push(b' ');
+                    out.push(blank(b[i + 1]));
+                    i += 2;
+                    continue;
+                }
+                if b[i] == b'"' {
+                    out.push(b'"');
+                    i += 1;
+                    break;
+                }
+                out.push(blank(b[i]));
+                i += 1;
+            }
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_default()
+}
+
+fn is_word_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
 }
 
 /// `code` (masked) with every short, identifier-like string literal's text put back from
@@ -270,6 +378,26 @@ mod tests {
         scan_text("x/src/a.rs", src).into_iter().map(|f| (f.line, f.callee.unwrap())).collect()
     }
 
+    #[test_id(tfj2bwm)]
+    #[test]
+    fn masking_blanks_comments_and_string_contents_and_keeps_lines() {
+        let src = "let a = f(x); // f(y)\nlet s = \"never f(z)\";\n/* f(z)\n */ g(r#\"f(\"q\")\"#);\n";
+        let m = mask_rust(src);
+        assert_eq!(m.lines().count(), src.lines().count());
+        let l: Vec<&str> = m.lines().collect();
+        assert!(l[0].contains("f(x)"), "{m}");
+        assert!(!l[0].contains("f(y)"), "{m}");
+        assert!(!l[1].contains("f("), "{m}");
+        assert!(!l[2].contains("f("), "{m}");
+        assert!(!l[3].contains("f("), "{m}");
+        // A quote in a char literal opens no string: the call after it is still seen, and
+        // a lifetime is not a char literal.
+        let m = mask_rust("let q = b'\"'; let e = '\\''; fn f<'a>(x: &'a str) { g(x); }\nlet s = \"g(\";\n");
+        let l: Vec<&str> = m.lines().collect();
+        assert!(l[0].contains("g(x)"), "{m}");
+        assert!(!l[1].contains("g("), "{m}");
+    }
+
     #[test_id(tg2m27b)]
     #[test]
     fn each_shape_is_found() {
@@ -362,7 +490,6 @@ mod tests {
         assert!(is_test_file("loom/tests/endpoint.rs"));
         assert!(!is_test_file("sentinel/src/store.rs"));
         assert!(!in_scope("lifecycle/src/bead.rs"));
-        assert!(!in_scope("spira-lc/src/bd_facts.rs"));
         assert!(in_scope("spira-lc/src/close_on_land.rs"));
     }
 }

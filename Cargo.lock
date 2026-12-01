@@ -1138,8 +1138,6 @@ name = "lifecycle-guard"
 version = "1.0.0"
 dependencies = [
  "regex",
- "serde",
- "serde_json",
  "spira-config",
  "spira-otel",
  "spira-store",
@@ -2770,7 +2768,6 @@ version = "0.1.0"
 name = "test-plan"
 version = "1.0.0"
 dependencies = [
- "schemars",
  "serde",
  "serde_json",
  "serde_path_to_error",

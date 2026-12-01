@@ -23,7 +23,6 @@ pub mod coverage;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub const CATALOGUE_API_VERSION: &str = "test-plan/v1";
@@ -33,7 +32,7 @@ pub const MATRIX_API_VERSION: &str = "test-plan-matrix/v1";
 /// `docs/test-plan/README.md`'s own table. Spelled as the exact uppercase token every
 /// suite header and catalogue line already uses, so no rename table can drift from it.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize,
 )]
 pub enum Tier {
     T0,
@@ -82,7 +81,7 @@ impl Tier {
 
 /// Why a T0–T3 use case has no covering suite right now. Every field is required: an
 /// uncovered marker with no reason, date or bead is not a record, it is a suppression.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Uncovered {
     pub reason: String,
@@ -94,7 +93,7 @@ pub struct Uncovered {
 /// run — a status line, a hook, a mail client's outgoing line, a pane's start command.
 /// `site` is the repo-relative file that writes it and `needle` a string that file must
 /// contain, so the declaration cannot outlive the launcher it names.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Launcher {
     pub site: String,
@@ -104,7 +103,7 @@ pub struct Launcher {
 /// One row of a catalogue: `UC-<area>-NN`, its tier, the behaviour it states, and — only
 /// while nothing covers it — why. A use case with a `launcher` is that launcher's own
 /// "start it as its launcher does and check it starts" case.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UseCase {
     pub id: String,
@@ -118,7 +117,7 @@ pub struct UseCase {
 
 /// `docs/test-plan/<area>.toml` in full: one area's use cases, versioned so a future
 /// breaking change to this shape is a version bump, not a silent reinterpretation.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Catalogue {
     pub api_version: String,
@@ -392,7 +391,7 @@ pub fn tier_budget_flags(suites: &[SuiteCoverage], timings: &BTreeMap<String, f6
 }
 
 /// One covering suite's row in the derived matrix.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SuiteRef {
     pub path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -404,7 +403,7 @@ pub struct SuiteRef {
 
 /// One use case's row in the derived matrix: its statement and tier from the catalogue,
 /// every suite that covers it, and its uncovered marker if it has one.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UseCaseMatrix {
     pub id: String,
     pub tier: Tier,
@@ -416,7 +415,7 @@ pub struct UseCaseMatrix {
     pub uncovered: Option<Uncovered>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AreaMatrix {
     pub area: String,
     pub use_cases: Vec<UseCaseMatrix>,
@@ -424,7 +423,7 @@ pub struct AreaMatrix {
 
 /// The whole derived coverage matrix — `docs/test-plan/coverage.json` in full. Regenerated
 /// whole from the catalogues, the suite headers and the timings; never hand-edited.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MatrixDoc {
     pub api_version: String,
@@ -551,14 +550,6 @@ pub fn render_markdown(doc: &MatrixDoc) -> String {
         out.push('\n');
     }
     out
-}
-
-pub fn catalogue_json_schema() -> schemars::schema::RootSchema {
-    schemars::schema_for!(Catalogue)
-}
-
-pub fn matrix_json_schema() -> schemars::schema::RootSchema {
-    schemars::schema_for!(MatrixDoc)
 }
 
 #[cfg(test)]

@@ -1,12 +1,11 @@
 # skew
 
-`skew` answers whether the harness that is running is the harness that should be running. Three things can
-drift apart: the activated release and the latest published one, the installed unit files and what the
-templates render, and the harness's own repository and a copy of it vendored into another repository. Each
-drift lets work pass a gate and never take effect. The scheduler's skew task links the library; the gate
-calls `skew foreign`; the landing pass calls `skew refresh`; the deploy script calls `skew check`. `skew`
-itself calls `git`, `release`, `units-install`, the forge's command-line client, the overrides script and
-the `mail` crate.
+`skew` answers whether the harness that is running is the harness that should be running. Two things can
+drift apart: the activated release and the latest published one, and the harness's own repository and a copy
+of it vendored into another repository. Each drift lets work pass a gate and never take effect. The
+scheduler's skew task links the library; the gate calls `skew foreign`; the landing pass calls
+`skew refresh`; the deploy script calls `skew check`. `skew` itself calls `git`, `release`, the forge's
+command-line client, the overrides script and the `mail` crate.
 
 ## Interface
 
@@ -15,13 +14,10 @@ One program, `skew`. With no argument it runs `check`.
 | Verb | What it does |
 |---|---|
 | `check [--escalate]` | Is the activated release the latest published one, and does its `MANIFEST` match? |
-| `units` | Do installed unit files match what `units-install --diff` renders? |
 | `refresh [repo] [--no-fetch]` | Bring a checkout, or the running release, up to its landing ref. |
-| `gap [repo]` | How many commits is the checkout behind its landing ref? |
-| `copies` | List every registered repository that carries a copy of the harness. |
 | `foreign <repo> <base> <ref>` | Refuse a branch that changes a vendored copy of the harness. |
 
-Exit codes of `check`, `units`, `gap` and `copies`:
+Exit codes of `check`:
 
 | Code | Meaning |
 |---|---|
@@ -39,7 +35,7 @@ Findings go to stdout; the reason a check could not complete goes to stderr. Cal
 Keys read through `spira-config`: `SPIRA_RELEASES`, `SPIRA_RELEASE_REPO`, `SPIRA_GH_INTAKE_REPO`,
 `SPIRA_GH`, `SPIRA_RUN`, `SPIRA_QUEUE_DIR`, `SPIRA_OVERRIDES`, plus the repository registry. Read from the
 environment: `SPIRA_REPO`, `SPIRA_ALLOW_FOREIGN_HARNESS` (any non-empty value turns the `foreign` fence
-off) and `SPIRA_INSTALL_SH` (a substitute for `units-install`).
+off).
 
 ## State it owns
 
@@ -65,7 +61,8 @@ own send attempt under the run directory. During a refresh `skew` writes tempora
 The mode depends on what is installed.
 
 **Checkout mode.** When `<releases>/current` is not a symlink the harness runs from a checkout, and `check`
-prints the `gap` line for `SPIRA_REPO`. With `--escalate`, being behind escalates under the key
+fetches and prints how far `SPIRA_REPO` is behind its landing ref: `HEAD (<sha>) is at <base> — 0 commits
+behind` (exit 0) or `is <n> commit(s) behind` (exit 1). With `--escalate`, being behind escalates under the key
 `v2:BEHIND=1`.
 
 **Published-release mode.** `check` reads the commit from the activated release's `MANIFEST`, then finds the
@@ -146,13 +143,6 @@ the ref's file list through `exclude.sh harness-in`. Otherwise it lists the file
 `<base>...<ref>` that lie inside a copy, prints them on stdout, and refuses on stderr with an explanation:
 such work would pass its gate and never run. Any error while resolving its own inputs is also a refusal.
 
-### `gap`, `units` and `copies`
-
-`gap` fetches and prints one line: `HEAD (<sha>) is at <base> — 0 commits behind` (exit 0) or
-`is <n> commit(s) behind` (exit 1). `units` runs `units-install --diff`; empty output means the units match
-and anything else is printed. `copies` prints one line per copy: repository name, path, directory, and
-`self` or `second`.
-
 ## How it fails
 
 | Trigger | What is printed | What clears it |
@@ -162,8 +152,6 @@ and anything else is printed. `copies` prints one line per copy: repository name
 | `MANIFEST` missing or without a valid commit | A line naming the file; exit 3 | Rebuild or reinstall the release. |
 | No release source | `no release source — set SPIRA_RELEASE_REPO ...`; exit 3 | Set the key to a forge repository or a tarball directory. |
 | Forge release list fails | `could not list the releases of <repo> with gh ...`; exit 3 | Make a forge credential visible to user units. |
-| `units-install` not found | `unit staleness has no answer`; exit 3 | Run from a release. |
-| No repository carries a harness (`copies`) | `the map or the matcher is wrong`; exit 3 | Fix the repository registry. |
 | Refresh cannot check: unreadable environment key, unresolvable landing ref, not a git checkout, or `queue.local` `MANIFEST` missing | The cause, on stderr; exit 3 | Fix what the line names. |
 | Refresh declined: wrong branch | `refresh declined — checkout is on <x>, not <branch>` | Switch branch. |
 | Refresh declined: dirty and stash failed | `refresh declined — tracked files are modified and stash failed`, the files, and a `STALE-INDEX-LOCK` note when one exists | Clean the checkout; remove the lock by hand once confirmed. |

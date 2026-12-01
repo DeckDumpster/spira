@@ -519,7 +519,6 @@ mod tests {
         );
         let fences = crate::fence::expected(&d.command());
         assert!(fences.iter().any(|f| f == "build-fence"), "{fences:?}");
-        assert!(!fences.iter().any(|f| f == crate::fence::SELECTOR), "{fences:?}");
     }
 
     /// The lifecycle analyser guards every landing (sp-ts2qr; design bead-lifecycle-state-
