@@ -102,9 +102,11 @@ fn rig(name: &str) -> Rig {
 
     let map = spira_config::process::fixture_repo_map(dir.path(), &["spira"]);
     let text = |p: &std::path::Path| p.display().to_string();
+    // The status files are touched once per 60 s tier interval: an hour keeps that touch out of
+    // the idle passes however slow the box.
     let toml = spira_config::process::fixture_toml(
         dir.path(),
-        &[("SPIRA_RUN", &text(&run)), ("SPIRA_REPO_MAP", &text(&map)), ("SPIRA_HOME_REPO", "spira"), ("SPIRA_WORKSPACES", &text(dir.path())), ("SPIRA_LC_SOCKET", &text(&socket)), ("SPIRA_CTRL", &text(&dir.join("ctrl.json"))), ("SPIRA_MAIL", &text(&mail)), ("SPIRA_WIKI", &text(&wiki)), ("SPIRA_TOKEN_PROJECTS", &text(&projects)), ("SPIRA_PROD", &text(&prod)), ("SPIRA_LOCAL_UNITS", &text(&dir.join("local-units.toml"))), ("SPIRA_VICTORIALOGS_URL", ""), ("SPIRA_TOKEN_WINDOW_H", "5")],
+        &[("SPIRA_RUN", &text(&run)), ("SPIRA_REPO_MAP", &text(&map)), ("SPIRA_HOME_REPO", "spira"), ("SPIRA_WORKSPACES", &text(dir.path())), ("SPIRA_LC_SOCKET", &text(&socket)), ("SPIRA_CTRL", &text(&dir.join("ctrl.json"))), ("SPIRA_MAIL", &text(&mail)), ("SPIRA_WIKI", &text(&wiki)), ("SPIRA_TOKEN_PROJECTS", &text(&projects)), ("SPIRA_PROD", &text(&prod)), ("SPIRA_LOCAL_UNITS", &text(&dir.join("local-units.toml"))), ("SPIRA_VICTORIALOGS_URL", ""), ("SPIRA_TOKEN_WINDOW_H", "5"), ("SPIRA_RUNTIME_COCKPIT_TIER_60S_SECS", "3600")],
     );
     let home = spira_config::process::fixture_home();
     let set = |v: &std::path::Path| Some(text(v));
@@ -495,13 +497,17 @@ fn stamps(dirs: &[PathBuf]) -> BTreeMap<PathBuf, (u64, u64, std::time::SystemTim
     found
 }
 
-/// Twenty passes of all three tiers over an unchanged world, after one warm one: the store is
+/// Twenty passes of all three tiers over an unchanged world, after a warm-up: the store is
 /// asked nothing, no read call is made for an observe, nothing under the run or runtime
 /// directory is written or touched, and no publish is asked.
 fn an_idle_collection_does_nothing(r: &Rig) {
     let mut carried: [Carry; 3] = Default::default();
-    // Charged, so what earlier uncharged observes left to bill goes to the warm pass.
-    charging(Charge::default(), || pass(r, &mut carried));
+    // Charged, so what earlier uncharged observes left to bill goes to the warm pass. The view
+    // is observed before the pass publishes `cockpit.env`, its input, so the warm-up reads that too.
+    charging(Charge::default(), || {
+        pass(r, &mut carried);
+        pass(r, &mut carried);
+    });
     let dirs = [r.run.clone(), r._dir.path().join("runtime")];
     let before = stamps(&dirs);
     assert!(before.keys().any(|f| f.ends_with("spira-cockpit/snapshot.json")), "the ops document is among the files watched: {before:?}");
