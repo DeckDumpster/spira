@@ -100,6 +100,7 @@ impl Stub for RoundvmSection {
     type Carry = Carry;
     const SPEC: Spec = SPEC;
     const ROWS: &'static [runtime::rows::Part] = ROW_PARTS;
+    const QUIET: &'static [&'static str] = &[PUBLISH];
 
     fn from_cfg(_: &dyn Fn(&str) -> Result<String, String>) -> Result<Self, String> {
         Ok(Self::new())

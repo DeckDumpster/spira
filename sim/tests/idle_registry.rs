@@ -86,6 +86,31 @@ fn idle_world(journal: Arc<Counting>, clock: VirtualClock) -> Doubles {
 /// did not resolve or an answer that did not parse would stop: each must commit in the warm hour.
 const MUST_SPEAK: &[&str] = &["roundvm.section", "reconcile.content", "reconcile.section", "watch.tower", "concierge.ensure", "incident.alarms", "incident.probe"];
 
+/// Panics unless the quiet world's answer to `effect` is a snapshot `S` decodes, which an
+/// idle task whose quiet proves nothing would not need.
+fn decodes<S: serde::de::DeserializeOwned>(world: &Doubles, effect: &str, input: &str) {
+    use runtime::host::EffectRunner;
+    let answer = world.run("probe", &runtime::EffectSpec::probe(effect, input, 1_000)).unwrap_or_else(|e| panic!("{effect}: {e}"));
+    if let Err(e) = serde_json::from_str::<S>(&answer) {
+        panic!("{effect}: the quiet answer is no snapshot: {e}: {answer}");
+    }
+}
+
+fn assert_table_rows_are_answered(world: &Doubles) {
+    use spira_runtime::tasks::{a, b, c, d, e, g};
+    decodes::<e::watch_off_box::Snapshot>(world, e::watch_off_box::OBSERVE, "");
+    decodes::<b::incident_alarms::Snapshot>(world, b::incident_alarms::OBSERVE, "");
+    decodes::<c::roundvm_section::Snapshot>(world, c::roundvm_section::OBSERVE, "");
+    decodes::<b::reconcile_content::Snapshot>(world, b::reconcile_content::OBSERVE, "full");
+    decodes::<b::reconcile_section::Snapshot>(world, b::reconcile_section::PUBLISH, "");
+    decodes::<c::sweep_archive::Snapshot>(world, c::sweep_archive::OBSERVE, "");
+    decodes::<c::sweep_reclaim::Snapshot>(world, c::sweep_reclaim::OBSERVE, "");
+    decodes::<d::watch_tower::Snapshot>(world, d::watch_tower::OBSERVE, "");
+    decodes::<e::incident_probe::Snapshot>(world, e::incident_probe::OBSERVE, "");
+    decodes::<g::concierge_ensure::Snapshot>(world, g::concierge_ensure::OBSERVE, "");
+    decodes::<a::sentinel_call::Snapshot>(world, a::sentinel_call::OBSERVE, "");
+}
+
 /// The one act a quiet world still performs: the hourly proof of the alarms' delivery path.
 const REAL_AT_IDLE: &str = "incident.probe";
 
@@ -95,6 +120,7 @@ fn two_idle_hours_of_every_task_commit_no_turn() {
     let journal = Arc::new(Counting { inner: MemJournal::new(), commits: AtomicU64::new(0), turns: Mutex::default() });
     let clock = VirtualClock::new(0);
     let doubles = idle_world(journal.clone(), clock.clone());
+    assert_table_rows_are_answered(&doubles);
     let c: Arc<dyn Clock> = Arc::new(clock.clone());
     let mut engine = Engine::open(journal.clone(), c, registrations(&spira_runtime::tasks::d::acceptance::pinned_settings(&[]).expect("the complete fixture's settings")), 7).expect("the service's registrations open");
     for (_, stream, kind) in tasks::boots() {

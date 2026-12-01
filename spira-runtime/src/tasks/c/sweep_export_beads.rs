@@ -82,9 +82,9 @@
 //!
 //! ## Silence
 //!
-//! An unchanged pass emits only `touch`; T2 allows exactly one per tick (4 per day). heimdall's
-//! `mirror-stale` reads the mirror's mtime, so `touch` stays: a refused pass emits none, and the
-//! mirror ages.
+//! An unchanged pass asks only for `touch`, memory-only (`Command::Quiet`), so it commits
+//! nothing; an observed or halted task does not run it. heimdall's `mirror-stale` reads the
+//! mirror's mtime, so `touch` stays: a refused pass asks for none, and the mirror ages.
 //!
 //! ## Replaces
 //!
@@ -799,6 +799,7 @@ const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("phase"),
 crate::tasks::b::hosted!(
     SweepExportBeads,
     extra = {
+        const QUIET: &'static [&'static str] = &[TOUCH];
         fn probe_input(_cfg: &Cfg, carry: &Carry) -> String {
             cursor_input(carry)
         }
