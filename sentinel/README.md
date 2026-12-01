@@ -50,7 +50,8 @@ ready work; the ready count could not be read (reported as a claim error, never 
 its limit; the rune is at its own cap (one for single-flight, one per ready bead otherwise).
 
 When the landing queue is throttled the pool is zero, or exactly one start restricted to express work when
-an express bead is ready. A priority-0 express bead that finds the fleet full preempts the youngest
+an express bead is ready; an express check that could not be read starts nobody and is reported as a claim
+error. A priority-0 express bead that finds the fleet full preempts the youngest
 reactive dwarf that is not a sweep.
 
 **Pass checks.** Each check reads the pass's one snapshot of bead rows and lifecycle rows and returns
