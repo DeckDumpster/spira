@@ -9,13 +9,10 @@ use crate::db;
 const CANNOT_TELL: i32 = 2;
 const REFUSED: i32 = 3;
 
-/// Closed: a kind outside this list is refused, so a typo cannot start a new history.
-pub const KINDS: &[&str] = &["claimed", "requeued", "reopen", "reclaimed", "poison.cleared", "recurred", "lapsed", "session", "checkpointed", "fast-tier-red", "eject-failure", "send-back", "send-back-logs", "blind-rework", "rejection", "escalated", "no-progress", "gate-start", "build-dir", "suite-dropped", "__doctor_probe__"];
+pub use spira_config::fact_kind::{KINDS, LONG_KINDS};
 
 pub const CAUSE_MAX: usize = 200;
 pub const READ_MAX: usize = 120;
-/// Kinds whose cause is a multi-line digest rather than a one-line token.
-pub const LONG_KINDS: &[&str] = &["fast-tier-red", "eject-failure", "send-back", "rejection"];
 pub const LONG_MAX: usize = 6000;
 
 fn flag(args: &[String], name: &str) -> Option<String> {
