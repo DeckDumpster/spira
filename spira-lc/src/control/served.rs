@@ -574,8 +574,19 @@ mod tests {
         let deadlines = crate::serve::Deadlines { default: limit };
         let door = crate::serve::Door { ledger: crate::serve::Ledger::new(std::time::Duration::from_secs(60)), work, personas: Default::default(), deadlines };
         let req = crate::serve::Request { argv: ["journal", "turn", TURN].map(String::from).to_vec(), stdin: None, caller: Default::default(), task: None, request_id: None };
+        let waiting = Arc::clone(&store);
+        crate::serve::DEADLINE_HOLD.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move || {
+                let until = std::time::Instant::now() + HANG_GUARD; // clock-safe: caps the wait for the store's waiting-commit count
+                while waiting.contract().backend().commits_waiting() == 0 && std::time::Instant::now() < until {
+                    std::thread::sleep(std::time::Duration::from_millis(1)); // clock-safe: polls the store's waiting-commit count
+                }
+            }))
+        });
         let now = std::time::Instant::now();
-        let called = crate::serve::call_request(req, crate::serve::Peer { pid: None, uid: None }, &door, now, now, crate::serve::Cut::Within);
+        // Received later than the hold can last, so a worker the host delays is not refused at the store before it waits.
+        let received = now + HANG_GUARD;
+        let called = crate::serve::call_request(req, crate::serve::Peer { pid: None, uid: None }, &door, received, now, crate::serve::Cut::Within);
         crate::serve::count_answer(&called, now.elapsed());
         let lines = slow_lines(&log);
         let _ = release.send(());
