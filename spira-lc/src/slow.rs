@@ -1,7 +1,8 @@
 //! Wall time of every Dolt query and of every served request. One over the threshold appends a
 //! line to the slow-query log; watchtower's `--slow-query-check` turns the log into one
 //! incident per shape. Line: `<epoch>\t<verb>\t<caller>\t<millis>\t<shape>`; a whole request is
-//! the shape `REQUEST`, or `REQUEST-CUT` if abandoned at its deadline. Its `content` or
+//! the shape `REQUEST`, or `REQUEST-CUT` if abandoned at its deadline. A `work` request's lines
+//! carry its lane verb, `work:<verb>`, though it is counted under `work`. Its `content` or
 //! `journal` verb is written `<verb>:<subcommand>`, and a cut's ends `@<phase>`, the store phase
 //! open at the cut, when one was. A cut while waiting for the store's writer goes on with
 //! `held_by=`, the job holding it (`-` for none), and a hold of the writer past the threshold is
@@ -239,7 +240,7 @@ pub fn request_done(verb: &str, method: &str, caller: &str, task: Option<&str>, 
     }
     let logged = match ending.subcommand {
         Some(sub) => format!("{verb}:{}", clean(sub)),
-        None => verb,
+        None => logged_of(&verb, method),
     };
     if ending.cut {
         let logged = match ending.open {
@@ -330,6 +331,12 @@ pub fn measured_of<'a>(verb: &'a str, method: &'a str) -> &'a str {
     } else {
         verb
     }
+}
+
+/// The verb a request's slow-log lines carry, which for `work` is finer than the one it is
+/// counted under: the lane verb is not a metric label.
+pub fn logged_of(counted: &str, method: &str) -> String {
+    clean(if method.starts_with("work:") { method } else { counted })
 }
 
 /// The method a request is measured under: the verb, and for `work` the lane verb after the
@@ -850,7 +857,10 @@ mod tests {
         let method = method_of(&argv);
         assert!(limits(&[]).is_over(&method, 150), "not exempted as a batch job");
         assert_eq!(measured_of("work", &method), "work:open-items");
-        assert_eq!(measured_of("work", "work:list"), "work");
+        assert_eq!(measured_of("work", "work:list"), "work", "counted under work");
+        assert_eq!(logged_of(measured_of("work", "work:list"), "work:list"), "work:list", "logged under its lane verb");
+        assert_eq!(logged_of("content", "content"), "content");
+        assert_eq!(logged_of("work", "work:a\tb\nc"), "work:a_b_c", "the lane word is the client's and must not break the line");
     }
 
     #[test_id(tlpkksv)]
@@ -1032,7 +1042,8 @@ mod tests {
         let got: String = std::fs::read_to_string(&log).unwrap().lines().filter(|l| l.contains("\tprobe-verb\t")).map(|l| format!("{l}\n")).collect();
         assert_eq!(got.lines().count(), 2, "{got}");
         let all = std::fs::read_to_string(&log).unwrap();
-        assert!(!all.contains("\twork\t"), "a brokered batch tool's runtime is not store latency: {all}");
+        let from_work = |l: &str| l.split('\t').nth(1).is_some_and(|v| v == "work" || v.starts_with("work:"));
+        assert!(!all.lines().any(from_work), "a brokered batch tool's runtime is not store latency: {all}");
         assert!(got.lines().all(|l| l.split('\t').collect::<Vec<_>>()[1..] == ["probe-verb", "probe_caller", l.split('\t').nth(3).unwrap(), "REQUEST"][..]), "{got}");
         let s: serde_json::Value = serde_json::from_str(&stats_json()).unwrap();
         assert_eq!(s["verbs"]["probe-verb"], serde_json::json!({"count": 2, "total_ms": 100}));

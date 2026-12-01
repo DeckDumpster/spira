@@ -466,6 +466,45 @@ fn a_request_logs_its_own_verb_and_caller_for_a_query_made_before_any_dispatch()
     assert_eq!(fields, [("list".to_string(), who.clone()), ("show".to_string(), who)], "{got}");
 }
 
+#[test_id(t1oeuy8)]
+#[test]
+fn a_slow_work_request_names_its_lane_verb_in_the_log_and_on_the_span_and_counts_under_work() {
+    use opentelemetry_proto::tonic::common::v1::any_value::Value;
+    let dir = testkit::TempDir::new("lc-serve-work-lane");
+    let log = dir.join("slow.log");
+    let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
+    let holder = Arc::new(std::sync::Mutex::new(String::new()));
+    let seen = Arc::clone(&holder);
+    let work: super::Work = Arc::new(move |_| {
+        *seen.lock().unwrap() = state_store::phases::holder().0;
+        crate::slow::record(std::time::Duration::from_millis(5000), "SELECT 1");
+        let since = state_store::phases::forced_stamp();
+        drop(state_store::phases::forced_reset_scoped());
+        state_store::phases::record_reset_ended(since, state_store::phases::ReadEnd::Ended);
+        crate::callers::Answer::out(0, String::new())
+    });
+    let door = super::Door { ledger: super::Ledger::new(std::time::Duration::from_secs(60)), work, deadlines: test_deadlines() };
+    // An all-letter bead id passes for a plain word, so it must not be taken for the sub-verb.
+    let argv = ["work", "sp-abc", "done"].map(String::from).to_vec();
+    let req = super::Request { argv, stdin: None, caller: Default::default(), task: None, request_id: None };
+    let now = std::time::Instant::now();
+    let called = super::call_request(req, super::Peer { pid: None, uid: None }, &door, now, now);
+    let took = std::time::Duration::from_millis(6535);
+    super::count_answer(&called, took);
+    let spans = Spans::new();
+    super::record_served(Some(&spans.sink), &called, 94, std::time::SystemTime::now(), now, took);
+
+    let got = std::fs::read_to_string(&log).unwrap();
+    let lines: Vec<(&str, &str)> = got.lines().map(|l| (l.split('\t').nth(1).unwrap(), l.split('\t').nth(4).unwrap())).collect();
+    assert_eq!(lines, [("work:done", "SELECT ?"), ("work:done", "REQUEST"), ("work:done", "WAL-RESET-ENDED")], "{got}");
+    assert_eq!(*holder.lock().unwrap(), "work:done", "a writer hold is logged under the holder's verb");
+    let span = spans.received().remove(0);
+    assert_eq!(span.name, "work", "the method the Collector labels its metrics with is unchanged");
+    assert_eq!(serve_value(&span, "spira.subverb"), Value::StringValue("done".into()));
+    let stats: serde_json::Value = serde_json::from_str(&crate::slow::stats_json()).unwrap();
+    assert!(stats["verbs"]["work"].is_object() && stats["verbs"]["work:done"].is_null(), "{stats}");
+}
+
 #[test_id(tcezk56)]
 #[test]
 fn the_metrics_pass_pushes_the_dropped_span_count_for_spira_lc() {
