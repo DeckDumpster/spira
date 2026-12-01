@@ -3,7 +3,7 @@
 
 use serde::Deserialize;
 
-const WRITERS: &[&str] = &["rm", "mv", "cp", "touch", "tee", "truncate", "ln", "install", "dd", "unlink", "shred"];
+pub(crate) const WRITERS: &[&str] = &["rm", "mv", "cp", "touch", "tee", "truncate", "ln", "install", "dd", "unlink", "shred"];
 const UNIT_VERBS: &[&str] = &["start", "stop", "restart", "reload", "kill", "reset-failed", "disable", "enable", "mask", "unmask", "try-restart", "reload-or-restart", "set-property", "edit"];
 const GIT_VALUE_OPTS: &[&str] = &["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"];
 

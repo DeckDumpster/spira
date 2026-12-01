@@ -12,13 +12,9 @@ use std::path::{Path, PathBuf};
 
 /// The build directories of a gate tree that live on the tmpfs: the unit/tools profile (`dev`,
 /// cargo's `debug` directory), the build fence's `make build` (release), and the tree-keyed tools.
-/// `dwarf` stays linked until the gate in force no longer builds under it.
-pub const LINKED: [&str; 4] = ["release", "debug", "dwarf", "tree-tools"];
+pub const LINKED: [&str; 3] = ["release", "debug", "tree-tools"];
 
-/// The warm pool of the retired `dwarf` profile; the sweep removes it.
-const RETIRED_POOL: &str = "warm-dwarf";
-
-/// Directory under the run dir that held sp-nv7btk's warm per-slot `dwarf`-profile targets, **retired**
+/// Directory under the run dir that held sp-nv7btk's warm per-slot targets, **retired**
 /// (DESIGN.md "The gate tree's target is on tmpfs", sp-z61hj). A slot sat at a fixed path on the
 /// disk while the gate tree it was linked from changed path with every branch, and every file of
 /// a fresh gate tree is newer than the slot's outputs, so cargo found nothing in the workspace
@@ -144,7 +140,6 @@ pub fn prepare(
         .map(|n| n.to_string_lossy().into_owned())
         .ok_or_else(|| format!("gate: {} has no name", tree.display()))?;
     fs::create_dir_all(root).map_err(|e| format!("gate: cannot create {}: {e}", root.display()))?;
-    let _ = fs::remove_dir_all(root.join(RETIRED_POOL));
     let mut out = Prepared { dir: root.join(&name), ..Prepared::default() };
 
     // 1. Orphans: their gate tree was swept (gate-sweep.sh removes the worktree, and with it
@@ -437,19 +432,6 @@ mod tests {
         assert!(root.join(".gate.harness.b/debug/deps/liby.rlib").is_file());
         // `target` itself stays a real directory: git ignores `target/` in every revision.
         assert!(fs::symlink_metadata(tree.join("target")).unwrap().is_dir());
-    }
-
-    #[test_id(t7a27tj)]
-    #[test]
-    fn the_retired_dwarf_profile_pool_is_removed_by_prepare() {
-        let s = Scratch::new("retired-pool");
-        let (root, trees) = (s.1.join("root"), s.1.join("worktree"));
-        let tree = trees.join(".gate.harness.r");
-        fs::create_dir_all(&tree).unwrap();
-        write_mib(&root.join("warm-dwarf").join("e1/dwarf/deps/libz.rlib"), 1);
-        let p = prepare(&root, &trees, &tree, &lim(100), &roomy, &|_| false).unwrap();
-        assert!(!root.join("warm-dwarf").exists());
-        assert!(p.orphans.is_empty(), "removed as the retired pool, not reported as an orphan: {:?}", p.orphans);
     }
 
     #[test_id(tx5ry3x)]

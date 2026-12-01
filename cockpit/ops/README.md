@@ -73,7 +73,6 @@ Configuration keys read:
 | `COCKPIT_RIGHT_PCT`, `COCKPIT_BOTTOM_PCT` | `layout` | Width of the ops pane and height of the mail pane, in percent |
 | `COCKPIT_MAIL` | `layout`, `rebuild` | The mail pane's command; empty, or a program not on `PATH`, means no mail pane |
 | `COCKPIT_CLIENT_IDLE_SECS` | `layout` | Seconds after which an idle tmux client is detached; 0 disables it |
-| `COCKPIT_HEAL_COOLDOWN` | `layout` | Seconds after a rebuild attempt before `ensure` tries another |
 | `COCKPIT_MOUSE`, `COCKPIT_CLIPBOARD` | `layout` | Whether `ensure` turns tmux `mouse` and `set-clipboard` on |
 | `COCKPIT_SESSIONS` | `rebuild` | The sessions `rebuild` creates; the first one holds the dashboards |
 | `SPIRA_VIEW` | `rebuild` | The program that links the sessions into the `cockpit` session (`cockpit-remote`) |
@@ -255,7 +254,7 @@ Messages are quoted from the code; `<...>` marks a value filled in at run time.
 | `layout ensure`: the running binary is not `<release>/bin/layout` | `cockpit: ensure refused — this is a copy, not the installed layout binary; run <release>/bin/layout ensure` | 0 | Running the installed binary |
 | `layout ensure`: tmux is not installed | Nothing printed; `cockpit-heal.log` gets `headless install: no tmux, nothing to heal` | 0 | Not a failure |
 | `layout ensure`: a window's repair failed | Nothing printed; the log gets `<window>: REPAIR FAILED — <error>` | 0 | The next `ensure` tries again |
-| `layout ensure`: the from-nothing rebuild failed | Nothing printed; the log gets `rebuild FAILED — <error>` | 0 | The next `ensure` after `COCKPIT_HEAL_COOLDOWN` seconds |
+| `layout ensure`: the from-nothing rebuild failed | Nothing printed; the log gets `rebuild FAILED — <error>` | 0 | The next `ensure` after 60 seconds |
 | `rebuild`: unknown argument | `rebuild: unknown argument '<arg>'` | 64 | A listed argument |
 | `rebuild`: `SPIRA_VIEW`, `COCKPIT_SESSIONS` or `COCKPIT_MAIL` does not resolve | `rebuild: <configuration error>` | 2 | The key resolving |
 | `rebuild`: tmux reports the socket file name too long | `rebuild: the socket path is unusable — 'tmux list-sessions' says the file name is too long.` then `rebuild: that is TMUX_TMPDIR, not the server. Nothing here can fix it; shorten the path.` | 2 | A shorter `TMUX_TMPDIR` |

@@ -1123,7 +1123,7 @@ const SCRIPT_TREE: &str = "spira";
 const REGISTRY: [&str; 2] = ["spira/conf.d", "spira/conf.toml.d"];
 /// Derived from [`REGISTRY`], which is judged on its own; the index also carries a
 /// stat-derived stamp that differs on every build.
-pub(crate) const REGISTRY_DERIVED: [&str; 3] = ["spira/conf.d.index", "spira/conf.d.keys.generated.sh", "spira/conf.d.defaults.generated.sh"];
+pub(crate) const REGISTRY_DERIVED: [&str; 2] = ["spira/conf.d.index", "spira/conf.d.keys.generated.sh"];
 
 /// The two release roots a unit's paths resolve under (sp-m9rruh): the one `current` named
 /// before this switch, which the running process started from, and the one it switches to.

@@ -656,9 +656,7 @@ fn type_error(ty: &str, v: &toml::Value) -> Option<String> {
 }
 
 /// How a landed branch reaches its base — see `repo-map.example`'s own `land` column.
-/// `Queue` and `QueueForge` are the same mode under two spellings — `queue` is the alias a
-/// row has always been able to write, `queue.forge` names it explicitly now that
-/// `QueueLocal` exists to contrast it with. `QueueLocal` lands on a local branch (`local/main`
+/// `QueueForge` lands through a batch pull request; `QueueLocal` lands on a local branch (`local/main`
 /// in the `base` column) with no forge round trip on the critical path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -666,7 +664,6 @@ pub enum LandMode {
     Push,
     Pr,
     Hold,
-    Queue,
     #[serde(rename = "queue.forge")]
     QueueForge,
     #[serde(rename = "queue.local")]

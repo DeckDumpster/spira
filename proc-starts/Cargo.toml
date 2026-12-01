@@ -5,14 +5,10 @@ edition = "2021"
 autotests = false
 description = "proc-starts — a kernel-counted series of process starts by unit class, unit, program and starter, pushed over OTLP."
 
-[lib]
-name = "proc_starts"
-path = "src/lib.rs"
-
 [[bin]]
 name = "proc-starts"
 path = "src/main.rs"
-test = false
+test = true
 
 [features]
 integration = ["spira-config/integration", "spira-otel/integration", "system-paths/integration", "testkit/integration", "spira-test-id/integration", "ports/integration", "runtime/integration"]

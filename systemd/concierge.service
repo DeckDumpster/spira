@@ -22,6 +22,3 @@ ExecStart=@SPIRA_PROD_ROOT@/concierge.sh start
 TimeoutStartSec=60
 StandardOutput=append:@SPIRA_RUN@/concierge.log
 StandardError=append:@SPIRA_RUN@/concierge.log
-
-[Install]
-WantedBy=default.target

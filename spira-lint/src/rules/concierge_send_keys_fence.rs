@@ -21,7 +21,6 @@ const WAKE_ALLOWED: &[&str] = &[
     "concierge.sh",
     "spira-runtime/src/tasks/g/mail_wake.rs",
     "spira/conf.sh",
-    "spira/conf.d.defaults.generated.sh",
     "spira/conf.d/",
     "spira/config-delta.toml",
     "spira/config-delta.d/",

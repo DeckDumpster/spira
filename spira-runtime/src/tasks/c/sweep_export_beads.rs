@@ -100,8 +100,8 @@
 //!
 //! - Unit `spira-export-beads-prod.service` / `.timer`; output `run/export-beads.log`.
 //! - Children: `bash lib.sh` (`:14`), `spira-lc` ×4, `python3` ×2, `git` (stays), `grep`, `cmp`, `date`, `mktemp`.
-//! - Config keys pinned: `SPIRA_WIKI` (default empty, `spira/conf.d.defaults.generated.sh:1228`),
-//!   `SPIRA_EXPORT_GIT_RETRY_WAIT` (default 10, `:88`).
+//! - Config keys pinned: `SPIRA_WIKI` (default empty),
+//!   `SPIRA_EXPORT_GIT_RETRY_WAIT` (default 10).
 //! - Commit message `chore: spira beads JSONL mirror <date> (<n> beads)` (`:98`) kept verbatim.
 //!
 //! ## Reverse

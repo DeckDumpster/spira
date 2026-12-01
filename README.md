@@ -88,12 +88,13 @@ feature when missing.
 ## Getting started
 
 The tree ships no prebuilt programs and nothing that downloads them. A first install starts from a checkout
-with the Rust toolchain, or from a release tarball built from one. `make dist` compiles the workspace and
-packages it as `./spira-<UTC timestamp>.tar.gz`; the `release` program it has just built is
+with the Rust toolchain, or from a release tarball built from one. The first two commands below compile the
+workspace and package it as `./spira-<UTC timestamp>.tar.gz`; the `release` program they have just built is
 `target/release/release`. With `<releases>` the directory that will hold releases:
 
 ```
-make dist
+cargo build --release --workspace
+spira/build-tarball.sh build --workspace .
 target/release/release install-tarball spira-<timestamp>.tar.gz --answers <answers file>
 export SPIRA_TOML=<the path that command printed>
 export SPIRA_RELEASE=<releases>/current
@@ -157,8 +158,8 @@ holds its own `README.md`. The grouping is that of the group documents.
 | [Scripts, units and workflows](docs/components/scripts-units-and-workflows.md) | Not crates: `spira` (shell scripts, hooks, the configuration key registry, data files), `systemd` (unit templates), `.github/workflows` (CI), `tools` (the test sandbox and recorded fixtures), `.spira` and `.config` |
 
 At the root, `Cargo.toml` defines the workspace, `flake.nix` pins the external tools, `rust-toolchain.toml`
-pins the compiler, `gate.steps` defines this repository's gate, `Makefile` holds the `build`, `test` and
-`dist` targets, `spira.toml.example` shows the configuration document, and `cockpit.sh`, `concierge.sh` and
+pins the compiler, `gate.steps` defines this repository's gate, `Makefile` holds the `build`
+target, `spira.toml.example` shows the configuration document, and `cockpit.sh`, `concierge.sh` and
 `rule.sh` are the three launchers. `docs` holds the documentation.
 
 ## Changing the harness

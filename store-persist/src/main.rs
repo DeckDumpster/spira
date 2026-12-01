@@ -138,7 +138,7 @@ impl Dolt for RealDolt {
 
 fn config() -> Result<Config, String> {
     let env: BTreeMap<String, String> = std::env::vars().collect();
-    let home = spira_config::resolve::locate_home(&env, &std::env::current_exe().unwrap_or_default())?;
+    let home = spira_config::resolve::locate_home(&env)?;
     let repo = spira_config::resolve::derive_home_repo(&home, &env);
     let r = spira_config::resolve::resolve_for_process(&home, &repo, &env)?;
     Config::from_values(|k| r.values.get(k).cloned())

@@ -23,6 +23,3 @@ ExecStart=@SPIRA_PROD_ROOT@/bin/layout ensure
 TimeoutStartSec=60
 StandardOutput=append:@SPIRA_RUN@/cockpit-heal.log
 StandardError=append:@SPIRA_RUN@/cockpit-heal.log
-
-[Install]
-WantedBy=default.target

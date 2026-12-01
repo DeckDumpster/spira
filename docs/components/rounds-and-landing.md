@@ -26,9 +26,9 @@ The word decides which crates touch the repository at all.
 | `queue` | another spelling of `queue.forge`, not a separate mode | as above |
 
 `queue` and `queue.forge` are two spellings of one mode. The queue's parser reads both as one variant and
-writes it back as `queue.forge`. In `spira-config` the document type `LandMode` has a variant for each
-spelling so that either may be written in a `[repo.<name>]` table, and the registry's reader
-(`Registry::land`) answers `queue` for both. `landing-pass` treats a word it
+writes it back as `queue.forge`. A `[repo.<name>]` table writes only `queue.forge` (`queue` there is
+refused); a repository map row may use either, and the registry's reader (`Registry::land`) answers `queue`
+for both. `landing-pass` treats a word it
 does not know as `push` without the checkout refresh. `queue.local` and `queue.forge` are together called
 the queued modes.
 

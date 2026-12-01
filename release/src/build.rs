@@ -158,8 +158,8 @@ pub fn build(cfg: &Config, git: &dyn Git, cargo: &dyn Cargo, o: &BuildOpts) -> R
         return Err(format!("{sha} tracks {}/, which a release reserves for the model's binaries", spira_config::release_env::MODEL_BIN_DIR));
     }
 
-    // GENERATED CONFIG (sp-5fw50): spira/conf.d.*.generated.sh are gitignored — derived from
-    // spira/conf.d/, never committed — so `git archive` does not carry them, and a read-only
+    // GENERATED CONFIG (sp-5fw50): spira/conf.d.keys.generated.sh is gitignored — derived from
+    // spira/conf.d/, never committed — so `git archive` does not carry it, and a read-only
     // release cannot regenerate them lazily. spira/build-tarball.sh runs conf-gen.sh against
     // its stage; this path never did, and round 133's release failed pre-activate on it.
     regenerate_config(&stage).map_err(|e| format!("{sha}: {e}"))?;

@@ -44,7 +44,7 @@ pub fn unit_name(path: &str) -> Option<String> {
 }
 
 /// The unit name a metric label carries: transient `run-r<hex>` names collapse to one series.
-pub fn metric_unit(unit: &str) -> String {
+pub(crate) fn metric_unit(unit: &str) -> String {
     let id = unit.strip_prefix("run-").and_then(|r| r.split('.').next()).unwrap_or("");
     let hex = id.strip_prefix(['r', 'u', 'p']).unwrap_or(id);
     if hex.len() >= 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -206,7 +206,7 @@ impl Tracker {
 
 /// Whether the release root a process runs from is not the one `current` now
 /// names. A process pinned to the `current` link follows it, and an unreadable link is no reason to stop.
-pub fn superseded(started_under: Option<&str>, current: Option<&str>) -> bool {
+fn superseded(started_under: Option<&str>, current: Option<&str>) -> bool {
     let base = |p: &str| p.trim_end_matches('/').rsplit('/').next().unwrap_or(p).to_string();
     match (started_under.map(base), current) {
         (Some(s), Some(c)) => s != "current" && s != base(c),
@@ -216,7 +216,7 @@ pub fn superseded(started_under: Option<&str>, current: Option<&str>) -> bool {
 
 /// A listener exits to be restarted when the store holds every row it has and it is on a
 /// superseded release. Runs still going are adopted by the next listener's `catch_up`.
-pub fn restart_now(backlog_flushed: bool, started_under: Option<&str>, current: Option<&str>) -> bool {
+pub(crate) fn restart_now(backlog_flushed: bool, started_under: Option<&str>, current: Option<&str>) -> bool {
     backlog_flushed && superseded(started_under, current)
 }
 
@@ -250,7 +250,7 @@ fn read_back(conn: &mut Conn, t: &mut Tracker, path: &str) {
 
 /// The latest `ended_at` among stored rows, in microseconds: where a restarted listener
 /// resumes from.
-pub fn last_ended_us(rows: &[serde_json::Value]) -> Option<u64> {
+pub(crate) fn last_ended_us(rows: &[serde_json::Value]) -> Option<u64> {
     rows.iter()
         .filter_map(|v| tsd::parse_ts(v.get("ended_at")?.as_str()?))
         .max()
@@ -261,7 +261,7 @@ pub fn last_ended_us(rows: &[serde_json::Value]) -> Option<u64> {
 /// read from the manager's loaded units; runs still going are marked live, so their end is
 /// recorded when it signals. Call after `arm`, so a run ending during the catch-up is
 /// a signal rather than a gap; the caller's dedupe on invocation id absorbs any overlap.
-pub fn catch_up(conn: &mut Conn, t: &mut Tracker, now_us: impl Fn() -> u64) -> Result<Vec<Record>, String> {
+pub(crate) fn catch_up(conn: &mut Conn, t: &mut Tracker, now_us: impl Fn() -> u64) -> Result<Vec<Record>, String> {
     let listed = conn.call(MANAGER, "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager", "ListUnits", None)?;
     let Some(Val::Arr(units)) = listed.first() else { return Err("ListUnits: unexpected reply".into()) };
     let mut out = Vec::new();
@@ -282,12 +282,12 @@ pub fn catch_up(conn: &mut Conn, t: &mut Tracker, now_us: impl Fn() -> u64) -> R
     Ok(out)
 }
 
-pub fn subscribe(conn: &mut Conn) -> Result<(), String> {
+fn subscribe(conn: &mut Conn) -> Result<(), String> {
     conn.call(MANAGER, "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager", "Subscribe", None)?;
     Ok(())
 }
 
-pub fn arm(conn: &mut Conn) -> Result<(), String> {
+pub(crate) fn arm(conn: &mut Conn) -> Result<(), String> {
     for rule in MATCH_RULES {
         conn.call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "AddMatch", Some(rule))?;
     }
@@ -295,7 +295,7 @@ pub fn arm(conn: &mut Conn) -> Result<(), String> {
 }
 
 /// Wait up to `timeout` for the next signal and fold it; the records it completes are returned.
-pub fn step(conn: &mut Conn, t: &mut Tracker, now_us: impl Fn() -> u64, timeout: Duration) -> Result<Vec<Record>, String> {
+pub(crate) fn step(conn: &mut Conn, t: &mut Tracker, now_us: impl Fn() -> u64, timeout: Duration) -> Result<Vec<Record>, String> {
     let Some(m) = conn.next_signal(timeout)? else { return Ok(Vec::new()) };
     if m.member.as_deref() == Some("NameOwnerChanged") {
         if m.body.get(2).and_then(Val::as_str).is_some_and(|new| !new.is_empty()) {

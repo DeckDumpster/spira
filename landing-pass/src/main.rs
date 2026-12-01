@@ -396,7 +396,7 @@ fn run_dir() -> Result<PathBuf, String> {
 
 /// The declared harness home (`SPIRA_HOME`, else `$SPIRA_RELEASE/spira`) when it holds `lib.sh`.
 fn harness_home(env: &BTreeMap<String, String>) -> Option<PathBuf> {
-    spira_config::resolve::locate_home(env, Path::new("")).ok().filter(|p| p.join("lib.sh").is_file())
+    spira_config::resolve::locate_home(env).ok().filter(|p| p.join("lib.sh").is_file())
 }
 
 // ── family R (sp-81t4d, "wave 4.17" — landed verification) ──────────────────────────────

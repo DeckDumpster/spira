@@ -3118,7 +3118,7 @@ struct CleanLabels<'a> {
     repo: &'a str,
 }
 
-/// Regenerate `spira/conf.d.*.generated.sh` on the host, as the worktree's owner, before the
+/// Regenerate `spira/conf.d.keys.generated.sh` on the host, as the worktree's owner, before the
 /// container mounts it for its unprivileged user: conf.sh refuses a stale file and cannot
 /// rewrite one there. Runs on the prebuilt-artifacts path too, which skips [`build`].
 // batch-job: a local registry regeneration, bounded by the host rather than a remote

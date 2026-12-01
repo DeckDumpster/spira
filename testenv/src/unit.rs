@@ -824,7 +824,7 @@ mod tests {
     #[test_id(tiestaa)]
     #[test]
     fn the_finished_line_gives_the_build_seconds_and_no_finished_line_gives_none() {
-        let fin = |t: &str| format!("   Compiling a v0.1.0\n    Finished `dwarf` profile [unoptimized] target(s) in {t}\n");
+        let fin = |t: &str| format!("   Compiling a v0.1.0\n    Finished `dev` profile [unoptimized] target(s) in {t}\n");
         assert_eq!(build_seconds(&fin("1m 06s")), Some(66.0));
         assert_eq!(build_seconds(&fin("7.92s")), Some(7.9));
         assert_eq!(build_seconds(&format!("{}{}", fin("1m 06s"), fin("4.0s"))), Some(70.0));

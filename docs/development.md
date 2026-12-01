@@ -118,7 +118,7 @@ It belongs to whoever runs the harness. No shared repository holds it, and no be
 
 ## Building
 
-`make build` runs `cargo build --release --workspace`. `make dist` adds a release tarball. The workspace
+`make build` runs `cargo build --release --workspace`; `spira/build-tarball.sh build --workspace .` then packages a release tarball. The workspace
 manifest defines three profiles that matter:
 
 | Profile | Used for | Settings |
@@ -178,7 +178,6 @@ run at all without `bwrap`.
 | Run the tests of the crates your branch affects | `testenv --suites unit-tests <branch> [<repo>]` |
 | Choose where they run | add `--runner container` or `--runner sandbox` |
 | Narrow to crates or tests | add `--crates ...` or `--tests ...` |
-| Run everything | `make test` (`tools/test-sandbox/runner --around cargo test --workspace --features integration`) |
 | List the `-p <crate>` words for your diff | `work crates [<base>]` |
 | Run the pre-submit checks | `work checks` (`work checks --list` prints them) |
 

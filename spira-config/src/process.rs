@@ -55,7 +55,7 @@ pub fn instance() -> Result<String, String> {
 }
 
 fn resolve_now(env: &BTreeMap<String, String>) -> Result<Resolved, String> {
-    let home = crate::resolve::locate_home(env, &std::env::current_exe().unwrap_or_default())?;
+    let home = crate::resolve::locate_home(env)?;
     let repo = crate::resolve::derive_home_repo(&home, env);
     crate::resolve::resolve_for_process(&home, &repo, env)
 }

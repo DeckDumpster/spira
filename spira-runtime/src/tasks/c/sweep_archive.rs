@@ -65,9 +65,8 @@
 //!
 //! - Unit `spira-archive-prod.service` / `.timer`; output `run/archive.log`.
 //! - Children: `bash conf.sh`, `python3`, `flock`, `zstd`|`gzip`, `date`.
-//! - Config keys pinned: `SPIRA_ARCHIVE` (default `$SPIRA_RUN/archive`,
-//!   `spira/conf.d.defaults.generated.sh:58`), `SPIRA_TOKEN_PROJECTS` (default
-//!   `$HOME/.claude/projects`, `:1158`).
+//! - Config keys pinned: `SPIRA_ARCHIVE` (default `$SPIRA_RUN/archive`),
+//!   `SPIRA_TOKEN_PROJECTS` (default `$HOME/.claude/projects`).
 //! - `archive.sh query|lineage|restore|verify|where|hook` stay as the operator CLI and hook.
 //!
 //! ## Reverse

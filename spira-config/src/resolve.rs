@@ -86,32 +86,15 @@ pub fn default_conf_d(home: &Path) -> std::path::PathBuf {
     home.join("conf.d")
 }
 
-/// `SPIRA_REPO_DERIVED` (`spira/conf.sh`, right after `SPIRA_HOME` is settled, BEFORE the
-/// env-override line) — the filesystem-only half of `SPIRA_REPO`'s derivation, kept separate
-/// from [`derive_home_repo`] because `spira-config`'s own [`crate::repos::Registry`] reads
-/// the two as DIFFERENT facts: an explicit `SPIRA_REPO` is a caller saying "this tree is the
-/// harness in force" (a fixture, the gate's scratch checkout), while the derived value is
-/// just where this file happens to sit, and `repo_root`'s own "self" match needs to tell
-/// them apart. `git -C home rev-parse --show-toplevel`, with the git HOOK environment
-/// scrubbed (`GIT_DIR`/`GIT_WORK_TREE`/`GIT_INDEX_FILE`/`GIT_PREFIX`) so a git hook that
-/// sourced conf.sh does not resolve one level too deep (conf.sh's own comment on this exact
-/// bug); otherwise `home`'s own parent directory, canonicalized the way `cd "$HOME/.." &&
-/// pwd -P` is — NOT a plain `Path::parent()`, which would leave a trailing `..`-relative
-/// symlink unresolved where bash's `pwd -P` does not. An unresolvable parent (home itself
-/// does not exist) returns `home` itself, matching bash's `SPIRA_REPO_DERIVED=""` as a
-/// non-empty placeholder a caller can still pass on rather than inventing its own
-/// empty-path special case.
-///
-/// `env` is the EXPLICIT environment the git subprocess runs with (`.env_clear()` plus
-/// exactly this map, scrubbed) — never this process's own ambient environment. Two
-/// reasons: it is the same per-copy-fact discipline every other function here follows
-/// (never reading `std::env` straight), and it is what makes the scrub itself testable —
-/// a unit test can hand in a `GIT_DIR`-poisoned map without mutating the real process
-/// environment, which a parallel `cargo test` run shares across every thread (the exact
-/// race a `std::env::set_var`-based version of this test caused: another thread's own
-/// unrelated `git` spawn, running concurrently with the lock this test held, inherited
-/// the poison anyway, because inheritance does not consult any Rust-level lock).
-pub fn derive_repo_filesystem(home: &Path, _env: &BTreeMap<String, String>) -> std::path::PathBuf {
+/// `SPIRA_REPO_DERIVED` — the filesystem-only half of `SPIRA_REPO`'s derivation, kept separate
+/// from [`derive_home_repo`] because [`crate::repos::Registry`] reads the two as DIFFERENT
+/// facts: an explicit `SPIRA_REPO` is a caller saying "this tree is the harness in force" (a
+/// fixture, the gate's scratch checkout), while the derived value is just where this file
+/// happens to sit, and `repo_root`'s own "self" match needs to tell them apart. It is the
+/// checkout holding `home`, else `home`'s parent, canonicalized rather than a plain
+/// `Path::parent()`, which would leave a trailing `..`-relative symlink unresolved. An
+/// unresolvable parent returns `home` itself, a non-empty placeholder a caller can pass on.
+pub fn derive_repo_filesystem(home: &Path) -> std::path::PathBuf {
     // `git rev-parse --show-toplevel`, answered from the filesystem: the nearest directory at
     // or above `home` holding a `.git` (a directory, or a worktree's file). Spawning git for it
     // cost every Spira process ~100 ms at start, and from a release's bundled `spira/` (no
@@ -136,7 +119,7 @@ pub fn derive_repo_filesystem(home: &Path, _env: &BTreeMap<String, String>) -> s
 pub fn derive_home_repo(home: &Path, env: &BTreeMap<String, String>) -> std::path::PathBuf {
     match env.get("SPIRA_REPO").filter(|s| !s.is_empty()) {
         Some(r) => std::path::PathBuf::from(r),
-        None => derive_repo_filesystem(home, env),
+        None => derive_repo_filesystem(home),
     }
 }
 
@@ -297,7 +280,7 @@ pub fn resolve_key(env: &BTreeMap<String, String>, home: &Path, key: &str) -> Re
 }
 
 /// `SPIRA_HOME`, else `$SPIRA_RELEASE/spira`; a named refusal when neither is set.
-pub fn locate_home(env: &BTreeMap<String, String>, _exe: &Path) -> Result<PathBuf, String> {
+pub fn locate_home(env: &BTreeMap<String, String>) -> Result<PathBuf, String> {
     // Named, never searched for (per Ryan 2026-10-05): SPIRA_HOME, else the release this
     // process runs from ($SPIRA_RELEASE/spira, which every unit sets). Neither is a refusal.
     if let Some(h) = env.get("SPIRA_HOME").filter(|h| !h.is_empty()) {
@@ -317,12 +300,12 @@ pub fn set_home_for_process(home: &Path) {
 /// [`locate_home`] for this process.
 pub fn locate_home_for_process() -> Result<PathBuf, String> {
     let env: BTreeMap<String, String> = std::env::vars().collect();
-    locate_home(&env, &std::env::current_exe().unwrap_or_default())
+    locate_home(&env)
 }
 
 /// The tree `SPIRA_HOME` sits in: the checkout under cargo, the release under a unit.
 pub fn checkout_root(env: &BTreeMap<String, String>) -> Result<PathBuf, String> {
-    let home = locate_home(env, Path::new(""))?;
+    let home = locate_home(env)?;
     home.parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf).ok_or_else(|| format!("the harness home {} has no parent", home.display()))
 }
 
@@ -335,14 +318,14 @@ pub fn checkout_root_for_process() -> Result<PathBuf, String> {
 /// [`resolve_run_dir`] for this process: locates home, then resolves.
 pub fn run_dir_for_process() -> Result<PathBuf, String> {
     let env: BTreeMap<String, String> = std::env::vars().collect();
-    let home = locate_home(&env, &std::env::current_exe().unwrap_or_default())?;
+    let home = locate_home(&env)?;
     resolve_run_dir(&env, &home)
 }
 
 /// [`resolve_key`] for this process: locates home, then resolves.
 pub fn key_for_process(key: &str) -> Result<String, String> {
     let env: BTreeMap<String, String> = std::env::vars().collect();
-    let home = locate_home(&env, &std::env::current_exe().unwrap_or_default())?;
+    let home = locate_home(&env)?;
     resolve_key(&env, &home, key)
 }
 
@@ -552,7 +535,7 @@ fn toml_key_map(doc: &SpiraToml) -> BTreeMap<String, String> {
 
 /// A key's value: the declaration in spira.toml, and nothing else — never the environment,
 /// never a default (per Ryan 2026-10-05: one source of config).
-fn seed(key: &str, _env: &BTreeMap<String, String>, toml_map: &BTreeMap<String, String>) -> Option<String> {
+fn seed(key: &str, toml_map: &BTreeMap<String, String>) -> Option<String> {
     toml_map.get(key).cloned()
 }
 
@@ -561,15 +544,14 @@ fn undeclared(key: &str) -> String {
     format!("{key} is not declared: spira.toml has no spira.{k} — every key is required; refusing")
 }
 
-/// The `:=` rule: the seed counts only if it is non-empty: an env or toml value of `""`
-/// defaults exactly as if neither had spoken.
+/// The `:=` rule: the seed counts only if it is non-empty: a toml value of `""` defaults
+/// exactly as if the file had not spoken.
 fn resolve_colon(
     key: &str,
-    env: &BTreeMap<String, String>,
     toml_map: &BTreeMap<String, String>,
     default: impl FnOnce() -> Result<String, String>,
 ) -> Result<String, String> {
-    match seed(key, env, toml_map) {
+    match seed(key, toml_map) {
         Some(v) if !(GENERATING.get() && v.is_empty()) => Ok(v),
         _ if GENERATING.get() => default(),
         Some(v) => Ok(v),
@@ -596,11 +578,10 @@ pub fn resolve_with_defaults(input: ResolveInput<'_>) -> Result<Resolved, Resolv
 /// never consulted.
 fn resolve_eq(
     key: &str,
-    env: &BTreeMap<String, String>,
     toml_map: &BTreeMap<String, String>,
     default: impl FnOnce() -> Result<String, String>,
 ) -> Result<String, String> {
-    match seed(key, env, toml_map) {
+    match seed(key, toml_map) {
         Some(v) => Ok(v),
         None if GENERATING.get() => default(),
         None => Err(undeclared(key)),
@@ -840,42 +821,42 @@ fn resolve_unchecked(input: ResolveInput<'_>, registry: &BTreeMap<String, regist
     set!("SPIRA_GATE_BASEFAIL", "76".to_string());
 
     // 1. SPIRA_HOME_REPO
-    let home_repo = hand_step("SPIRA_HOME_REPO", registry, resolve_colon("SPIRA_HOME_REPO", env, &toml_map, || {
+    let home_repo = hand_step("SPIRA_HOME_REPO", registry, resolve_colon("SPIRA_HOME_REPO", &toml_map, || {
         Ok(compute_home_repo_default(input.repo))
     }))?;
     set!("SPIRA_HOME_REPO", home_repo.clone());
 
     // 2. SPIRA_INSTANCE
     let instance =
-        hand_step("SPIRA_INSTANCE", registry, resolve_colon("SPIRA_INSTANCE", env, &toml_map, ok_str!("prod")))?;
+        hand_step("SPIRA_INSTANCE", registry, resolve_colon("SPIRA_INSTANCE", &toml_map, ok_str!("prod")))?;
     set!("SPIRA_INSTANCE", instance.clone());
     let inst_sfx = if instance == "prod" { String::new() } else { format!("-{instance}") };
 
     // 3. SPIRA_DB (preserve-empty)
-    let db = hand_step("SPIRA_DB", registry, resolve_eq("SPIRA_DB", env, &toml_map, || {
+    let db = hand_step("SPIRA_DB", registry, resolve_eq("SPIRA_DB", &toml_map, || {
         Ok(format!("{}/spira{inst_sfx}/db", xdg_data_home(env)))
     }))?;
     set!("SPIRA_DB", db);
 
     // 4. SPIRA_RUN
-    let run = hand_step("SPIRA_RUN", registry, resolve_colon("SPIRA_RUN", env, &toml_map, || {
+    let run = hand_step("SPIRA_RUN", registry, resolve_colon("SPIRA_RUN", &toml_map, || {
         Ok(format!("{}/spira{inst_sfx}/run", xdg_data_home(env)))
     }))?;
     set!("SPIRA_RUN", run.clone());
 
     // 5. SPIRA_MEMORIES_CACHE (preserve-empty; not exported — see EXPORT_KEYS)
-    let mc = hand_step("SPIRA_MEMORIES_CACHE", registry, resolve_eq("SPIRA_MEMORIES_CACHE", env, &toml_map, || {
+    let mc = hand_step("SPIRA_MEMORIES_CACHE", registry, resolve_eq("SPIRA_MEMORIES_CACHE", &toml_map, || {
         Ok(format!("{run}/memories-cache.json"))
     }))?;
     set!("SPIRA_MEMORIES_CACHE", mc);
 
     // 6. SPIRA_MEMORIES_CACHE_AGE
-    let mca = hand_step("SPIRA_MEMORIES_CACHE_AGE", registry, resolve_colon("SPIRA_MEMORIES_CACHE_AGE", env, &toml_map, ok_str!("300")))?;
+    let mca = hand_step("SPIRA_MEMORIES_CACHE_AGE", registry, resolve_colon("SPIRA_MEMORIES_CACHE_AGE", &toml_map, ok_str!("300")))?;
     set!("SPIRA_MEMORIES_CACHE_AGE", mca);
 
     // 7. SPIRA_WORKSPACES
     let is_git_checkout = input.repo.join(".git").exists();
-    let workspaces = hand_step("SPIRA_WORKSPACES", registry, resolve_colon("SPIRA_WORKSPACES", env, &toml_map, || {
+    let workspaces = hand_step("SPIRA_WORKSPACES", registry, resolve_colon("SPIRA_WORKSPACES", &toml_map, || {
         Ok(if is_git_checkout {
             crate::eval::sh_dirname(&repo_str)
         } else {
@@ -885,13 +866,13 @@ fn resolve_unchecked(input: ResolveInput<'_>, registry: &BTreeMap<String, regist
     set!("SPIRA_WORKSPACES", workspaces.clone());
 
     // 8. SPIRA_ACTIONABLE (preserve-empty)
-    let actionable = hand_step("SPIRA_ACTIONABLE", registry, resolve_eq("SPIRA_ACTIONABLE", env, &toml_map, ok_str!(
+    let actionable = hand_step("SPIRA_ACTIONABLE", registry, resolve_eq("SPIRA_ACTIONABLE", &toml_map, ok_str!(
         "ANSWERED|COMMENTED|ESCALAT|STRANDED|POISON|DEGRADED|BLOCKED|UNREACHABLE|FAIL|ERROR|LANDED|\u{26a0} BRANCH"
     )))?;
     set!("SPIRA_ACTIONABLE", actionable);
 
     // 9. SPIRA_WAKE (preserve-empty; conditional default)
-    let wake = match seed("SPIRA_WAKE", env, &toml_map) {
+    let wake = match seed("SPIRA_WAKE", &toml_map) {
         Some(v) => v,
         None => {
             let candidate = format!("{repo_str}/concierge.sh");
@@ -907,31 +888,31 @@ fn resolve_unchecked(input: ResolveInput<'_>, registry: &BTreeMap<String, regist
     // 10-14. The spira-lc family (fixed literals; no cross-reference but SPIRA_WORKSPACES).
     set!(
         "SPIRA_LC_UNIX_USER",
-        hand_step("SPIRA_LC_UNIX_USER", registry, resolve_colon("SPIRA_LC_UNIX_USER", env, &toml_map, ok_str!("spira-lc")))?
+        hand_step("SPIRA_LC_UNIX_USER", registry, resolve_colon("SPIRA_LC_UNIX_USER", &toml_map, ok_str!("spira-lc")))?
     );
     set!(
         "SPIRA_LC_UNIX_GROUP",
-        hand_step("SPIRA_LC_UNIX_GROUP", registry, resolve_colon("SPIRA_LC_UNIX_GROUP", env, &toml_map, ok_str!("spira")))?
+        hand_step("SPIRA_LC_UNIX_GROUP", registry, resolve_colon("SPIRA_LC_UNIX_GROUP", &toml_map, ok_str!("spira")))?
     );
     set!(
         "SPIRA_LC_PASSWORD_FILE",
-        hand_step("SPIRA_LC_PASSWORD_FILE", registry, resolve_colon("SPIRA_LC_PASSWORD_FILE", env, &toml_map, || {
+        hand_step("SPIRA_LC_PASSWORD_FILE", registry, resolve_colon("SPIRA_LC_PASSWORD_FILE", &toml_map, || {
             let path = lc_credential_default(env);
             Ok(if Path::new(&path).is_file() { path } else { String::new() })
         }))?
     );
     set!(
         "SPIRA_LC_SOCKET",
-        hand_step("SPIRA_LC_SOCKET", registry, resolve_colon("SPIRA_LC_SOCKET", env, &toml_map, || Ok(lc_socket_default(lc_system_mode(), current_uid()))))?
+        hand_step("SPIRA_LC_SOCKET", registry, resolve_colon("SPIRA_LC_SOCKET", &toml_map, || Ok(lc_socket_default(lc_system_mode(), current_uid()))))?
     );
 
     // 15. SPIRA_GH_INTAKE_REPO
     let gh_intake_repo =
-        hand_step("SPIRA_GH_INTAKE_REPO", registry, resolve_colon("SPIRA_GH_INTAKE_REPO", env, &toml_map, ok_str!("")))?;
+        hand_step("SPIRA_GH_INTAKE_REPO", registry, resolve_colon("SPIRA_GH_INTAKE_REPO", &toml_map, ok_str!("")))?;
     set!("SPIRA_GH_INTAKE_REPO", gh_intake_repo.clone());
 
     // 16. SPIRA_RELEASE_REPO (+ MANIFEST fallback)
-    let mut release_repo = hand_step("SPIRA_RELEASE_REPO", registry, resolve_colon("SPIRA_RELEASE_REPO", env, &toml_map, || Ok(gh_intake_repo.clone())))?;
+    let mut release_repo = hand_step("SPIRA_RELEASE_REPO", registry, resolve_colon("SPIRA_RELEASE_REPO", &toml_map, || Ok(gh_intake_repo.clone())))?;
     if release_repo.is_empty() {
         if let Some(v) = read_manifest_field(input.repo, "release-repo") {
             release_repo = v;
@@ -941,86 +922,85 @@ fn resolve_unchecked(input: ResolveInput<'_>, registry: &BTreeMap<String, regist
 
     set!(
         "SPIRA_SCCACHE_DAV_ADDR",
-        hand_step("SPIRA_SCCACHE_DAV_ADDR", registry, resolve_colon("SPIRA_SCCACHE_DAV_ADDR", env, &toml_map, ok_str!("")))?
+        hand_step("SPIRA_SCCACHE_DAV_ADDR", registry, resolve_colon("SPIRA_SCCACHE_DAV_ADDR", &toml_map, ok_str!("")))?
     );
 
     // 17-19. Rebase literals.
     set!(
         "SPIRA_REBASE_DECOMPOSE_FILES",
-        hand_step("SPIRA_REBASE_DECOMPOSE_FILES", registry, resolve_colon("SPIRA_REBASE_DECOMPOSE_FILES", env, &toml_map, ok_str!("4")))?
+        hand_step("SPIRA_REBASE_DECOMPOSE_FILES", registry, resolve_colon("SPIRA_REBASE_DECOMPOSE_FILES", &toml_map, ok_str!("4")))?
     );
     set!(
         "SPIRA_REBASE_GENERATED_FILES",
         hand_step("SPIRA_REBASE_GENERATED_FILES", registry, resolve_colon(
             "SPIRA_REBASE_GENERATED_FILES",
-            env,
             &toml_map,
             ok_str!("coverage.json COVERAGE.md standard-operating-procedures.md spira-config/schema")
         ))?
     );
 
     // 20. SPIRA_SCOPE_LABEL (preserve-empty)
-    let scope_label = hand_step("SPIRA_SCOPE_LABEL", registry, resolve_eq("SPIRA_SCOPE_LABEL", env, &toml_map, || Ok(home_repo.clone())))?;
+    let scope_label = hand_step("SPIRA_SCOPE_LABEL", registry, resolve_eq("SPIRA_SCOPE_LABEL", &toml_map, || Ok(home_repo.clone())))?;
     set!("SPIRA_SCOPE_LABEL", scope_label);
 
     // 21-22. Czar outcome windows.
     set!(
         "SPIRA_CZAR_OUTCOME_MINS",
-        hand_step("SPIRA_CZAR_OUTCOME_MINS", registry, resolve_colon("SPIRA_CZAR_OUTCOME_MINS", env, &toml_map, ok_str!("30")))?
+        hand_step("SPIRA_CZAR_OUTCOME_MINS", registry, resolve_colon("SPIRA_CZAR_OUTCOME_MINS", &toml_map, ok_str!("30")))?
     );
     set!(
         "SPIRA_CZAR_UNCLAIMED_MINS",
-        hand_step("SPIRA_CZAR_UNCLAIMED_MINS", registry, resolve_colon("SPIRA_CZAR_UNCLAIMED_MINS", env, &toml_map, ok_str!("10")))?
+        hand_step("SPIRA_CZAR_UNCLAIMED_MINS", registry, resolve_colon("SPIRA_CZAR_UNCLAIMED_MINS", &toml_map, ok_str!("10")))?
     );
 
     // 23-24. Cockpit mail pane.
     set!(
         "COCKPIT_MAIL",
-        hand_step("COCKPIT_MAIL", registry, resolve_eq("COCKPIT_MAIL", env, &toml_map, ok_str!("aerc")))?
+        hand_step("COCKPIT_MAIL", registry, resolve_eq("COCKPIT_MAIL", &toml_map, ok_str!("aerc")))?
     );
     set!(
         "COCKPIT_CLIENT_IDLE_SECS",
-        hand_step("COCKPIT_CLIENT_IDLE_SECS", registry, resolve_colon("COCKPIT_CLIENT_IDLE_SECS", env, &toml_map, ok_str!("21600")))?
+        hand_step("COCKPIT_CLIENT_IDLE_SECS", registry, resolve_colon("COCKPIT_CLIENT_IDLE_SECS", &toml_map, ok_str!("21600")))?
     );
 
     // 25. SPIRA_DOLT_DATA (preserve-empty; NOT instance-suffixed, unlike SPIRA_DB/SPIRA_RUN)
-    let dolt_data = hand_step("SPIRA_DOLT_DATA", registry, resolve_eq("SPIRA_DOLT_DATA", env, &toml_map, || {
+    let dolt_data = hand_step("SPIRA_DOLT_DATA", registry, resolve_eq("SPIRA_DOLT_DATA", &toml_map, || {
         Ok(format!("{}/spira/dolt", xdg_data_home(env)))
     }))?;
     set!("SPIRA_DOLT_DATA", dolt_data);
 
     // 26. SPIRA_TESTDB_LIB
-    let testdb_lib = hand_step("SPIRA_TESTDB_LIB", registry, resolve_colon("SPIRA_TESTDB_LIB", env, &toml_map, || {
+    let testdb_lib = hand_step("SPIRA_TESTDB_LIB", registry, resolve_colon("SPIRA_TESTDB_LIB", &toml_map, || {
         Ok(format!("{}/testdb.sh", basename(&home_str)))
     }))?;
     set!("SPIRA_TESTDB_LIB", testdb_lib);
 
     // 27. SPIRA_RELEASES
-    let releases = hand_step("SPIRA_RELEASES", registry, resolve_colon("SPIRA_RELEASES", env, &toml_map, || {
+    let releases = hand_step("SPIRA_RELEASES", registry, resolve_colon("SPIRA_RELEASES", &toml_map, || {
         Ok(crate::eval::spira_join(&workspaces, "spira-releases"))
     }))?;
     set!("SPIRA_RELEASES", releases.clone());
 
     // 28. SPIRA_PROD (preserve-empty)
-    let prod = hand_step("SPIRA_PROD", registry, resolve_eq("SPIRA_PROD", env, &toml_map, || {
+    let prod = hand_step("SPIRA_PROD", registry, resolve_eq("SPIRA_PROD", &toml_map, || {
         Ok(crate::eval::spira_join(&releases, "current/spira"))
     }))?;
     set!("SPIRA_PROD", prod);
 
     // 29. SPIRA_AGENT
-    let agent = seed("SPIRA_AGENT", env, &toml_map).filter(|v| !v.is_empty()).unwrap_or_else(|| "claude".to_string());
+    let agent = seed("SPIRA_AGENT", &toml_map).filter(|v| !v.is_empty()).unwrap_or_else(|| "claude".to_string());
     set!("SPIRA_AGENT", agent);
 
     // 30. SPIRA_REPO_MAP
     // DECLARED, NEVER DISCOVERED (per Ryan 2026-10-05): no search of SPIRA_HOME, the conf
     // file's directory or a shipped example — a missing declaration is refused by name.
-    let repo_map = hand_step("SPIRA_REPO_MAP", registry, resolve_colon("SPIRA_REPO_MAP", env, &toml_map, || {
+    let repo_map = hand_step("SPIRA_REPO_MAP", registry, resolve_colon("SPIRA_REPO_MAP", &toml_map, || {
         Err("SPIRA_REPO_MAP is not declared: set spira.repo_map in spira.toml (or SPIRA_REPO_MAP) to the repo map's path".to_string())
     }))?;
     set!("SPIRA_REPO_MAP", repo_map.clone());
 
     // 31. SPIRA_RUNES_DIR: empty or undeclared is the release's own runes, so every reader agrees.
-    let runes_dir = seed("SPIRA_RUNES_DIR", env, &toml_map)
+    let runes_dir = seed("SPIRA_RUNES_DIR", &toml_map)
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| crate::eval::spira_join(&home_str, "runes"));
     set!("SPIRA_RUNES_DIR", runes_dir);
@@ -1034,7 +1014,7 @@ fn resolve_unchecked(input: ResolveInput<'_>, registry: &BTreeMap<String, regist
         }
         let rk = &registry[key];
         let expr = rk.default_expr().expect("topo_order only names defaulted keys");
-        let value = resolve_colon(key, env, &toml_map, || crate::eval::eval_expr(expr, &known))
+        let value = resolve_colon(key, &toml_map, || crate::eval::eval_expr(expr, &known))
             .map_err(|e| ResolveError::Registry(format!("{key}: {e}")))?;
         set!(key.as_str(), value);
     }
@@ -1045,9 +1025,9 @@ fn resolve_unchecked(input: ResolveInput<'_>, registry: &BTreeMap<String, regist
             continue;
         }
         let value = if rk.toml_only {
-            seed(key, env, &toml_map).unwrap_or_default()
+            seed(key, &toml_map).unwrap_or_default()
         } else {
-            resolve_colon(key, env, &toml_map, ok_str!("")).map_err(ResolveError::Registry)?
+            resolve_colon(key, &toml_map, ok_str!("")).map_err(ResolveError::Registry)?
         };
         set!(key.as_str(), value);
     }

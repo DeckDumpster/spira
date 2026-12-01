@@ -1,6 +1,5 @@
 //! `compile-time-path` — no `.rs` file fixes a path at compile time. Contract: DESIGN.md.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
@@ -17,7 +16,6 @@ pub struct CompileTimePath {
 const NAME: &str = "compile-time-path";
 const OWN_SOURCE: &str = "spira-lint/src/rules/compile_time_path.rs";
 const SYSTEM_PATHS_SOURCE: &str = "system-paths/src/lib.rs";
-const ALLOW_FILE: &str = "spira-lint/compile-time-path-allow.d";
 const ROOTS: [&str; 22] = [
     "/home", "/srv", "/root", "/Users", "/proc", "/sys", "/dev", "/tmp", "/var", "/etc", "/run", "/usr", "/bin", "/sbin", "/lib",
     "/nonexistent", "/workspace", "/work", "/src", "/shots", "/spira-shots", "/.dockerenv",
@@ -101,21 +99,6 @@ fn not_a_path(code_before: &[u8], text: &[u8]) -> bool {
     !seg.contains(&b'/') && fragment_arg_re().is_match(window)
 }
 
-fn parse_allow(tree: &Tree) -> Result<BTreeSet<String>, LintError> {
-    let mut m = BTreeSet::new();
-    for (krate, bead) in crate::allow_dir(tree, ALLOW_FILE) {
-        if !bead.starts_with("sp-") || bead.contains(char::is_whitespace) {
-            return Err(LintError::BadAllow { file: format!("{ALLOW_FILE}/{krate}"), line: 1, reason: format!("want the converting bead id, got `{bead}`") });
-        }
-        m.insert(krate);
-    }
-    Ok(m)
-}
-
-fn owning_crate<'a>(allow: &'a BTreeSet<String>, path: &str) -> Option<&'a String> {
-    allow.iter().filter(|k| path.starts_with(&format!("{k}/"))).max_by_key(|k| k.len())
-}
-
 /// Byte ranges of the argument lists of `include!`-family calls; `code` has literals blanked
 /// so a paren inside a string cannot unbalance the walk.
 fn include_args(code: &[u8]) -> Vec<(usize, usize)> {
@@ -147,21 +130,14 @@ impl Rule for CompileTimePath {
         NAME
     }
 
-    fn allow_file(&self) -> Option<&'static str> {
-        Some(ALLOW_FILE)
-    }
-
     fn applies_to(&self, e: &Entry) -> bool {
         e.path.ends_with(".rs") && !e.path.starts_with("target/")
     }
 
     fn check(&self, tree: &Tree) -> Result<Vec<Finding>, LintError> {
         let files = crate::scope(tree, self)?;
-        let allow = parse_allow(tree)?;
-        let prior = crate::allow_dir_at(tree, ALLOW_FILE);
         let mut out = Vec::new();
         let mut scanned = 0;
-        let mut suppressed: BTreeMap<String, usize> = BTreeMap::new();
         for e in files {
             if e.path == OWN_SOURCE || e.path == SYSTEM_PATHS_SOURCE {
                 continue;
@@ -208,31 +184,7 @@ impl Rule for CompileTimePath {
                     Some(_) => continue,
                     None => LITERAL_MESSAGE,
                 };
-                if message == LITERAL_MESSAGE {
-                    if let Some(k) = owning_crate(&allow, &e.path) {
-                        *suppressed.entry(k.clone()).or_default() += 1;
-                        continue;
-                    }
-                }
                 out.push(Finding { rule: NAME, path: e.path.clone(), line: Some(line), message: message.into() });
-            }
-        }
-        for krate in &allow {
-            let entry = format!("{ALLOW_FILE}/{krate}");
-            if !suppressed.contains_key(krate) {
-                out.push(Finding {
-                    rule: NAME,
-                    path: entry.clone(),
-                    line: None,
-                    message: format!("{entry} allows {krate}, which has no absolute path literal left — stale: delete it (the list only shrinks)"),
-                });
-            } else if prior.as_ref().is_some_and(|p| !p.contains(krate)) {
-                out.push(Finding {
-                    rule: NAME,
-                    path: entry.clone(),
-                    line: None,
-                    message: format!("new entry {krate} — the list only shrinks; make the literals relative or take a `system_paths` constant"),
-                });
             }
         }
         self.scanned.store(scanned, Ordering::Relaxed);
@@ -250,8 +202,7 @@ exists, the test or binary silently reads that tree instead of the one it runs i
 path at run time through spira-config or testkit. No absolute path literal is compiled in: a \
 fixture is relative or joined to a testkit::TempDir, a real system path is a system_paths \
 constant, and a literal that is not a filesystem path says so with `// not a path: <reason>`. \
-include!/include_str!/include_bytes! arguments and CARGO_PKG_* are content, not paths. \
-spira-lint/compile-time-path-allow.d only shrinks."
+include!/include_str!/include_bytes! arguments and CARGO_PKG_* are content, not paths."
     }
 }
 
@@ -372,59 +323,6 @@ mod tests {
         let got = CompileTimePath::default().check(&tree).unwrap();
         assert_eq!(got.len(), 1, "{got:?}");
         assert_eq!(got[0].path, "a/src/lib.rs");
-    }
-
-    fn pending(t: &TempDir, entries: &[(&str, &str)], files: &[&str]) -> Result<Vec<String>, LintError> {
-        let mut all: Vec<String> = files.iter().map(|f| f.to_string()).collect();
-        for (k, b) in entries {
-            let rel = format!("{ALLOW_FILE}/{k}");
-            t.write(&rel, &format!("{b}\n"));
-            all.push(rel);
-        }
-        let tree = Tree::from_paths(t.path(), all.iter(), std::iter::empty::<&str>());
-        CompileTimePath::default().check(&tree).map(|v| v.iter().map(|f| f.to_string()).collect())
-    }
-
-    #[test_id(t1176u8)]
-    #[test]
-    fn a_literal_in_a_pending_crate_is_clean_and_env_is_not() {
-        let t = TempDir::new("ctp-pend");
-        t.write("a/b/src/lib.rs", "const A: &str = \"/x/y\";\n");
-        assert_eq!(pending(&t, &[("a/b", "sp-1")], &["a/b/src/lib.rs"]).unwrap(), Vec::<String>::new());
-        t.write("a/b/src/lib.rs", "const A: &str = \"/x/y\";\nconst B: &str = env!(\"OUT_DIR\");\n");
-        assert_eq!(pending(&t, &[("a/b", "sp-1")], &["a/b/src/lib.rs"]).unwrap().len(), 1);
-    }
-
-    #[test_id(t3y5m4v)]
-    #[test]
-    fn a_pending_entry_with_no_literal_left_is_stale_and_a_bad_id_is_refused() {
-        let t = TempDir::new("ctp-stale");
-        t.write("a/src/lib.rs", "const A: &str = \"rel\";\n");
-        let got = pending(&t, &[("a", "sp-1")], &["a/src/lib.rs"]).unwrap();
-        assert_eq!(got.len(), 1, "{got:?}");
-        assert!(got[0].contains("stale: delete it"), "{got:?}");
-        assert!(pending(&t, &[("a", "nope")], &["a/src/lib.rs"]).is_err());
-    }
-
-    #[test_id(tqchkj4)]
-    #[test]
-    fn an_entry_the_base_did_not_have_is_a_growth_finding() {
-        let t = TempDir::new("ctp-grow");
-        let git = |args: &[&str]| {
-            assert!(std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).current_dir(t.path()).status().unwrap().success());
-        };
-        git(&["init", "-q", "-b", "main"]);
-        t.write("a/src/lib.rs", "const A: &str = \"/x/y\";\n");
-        t.write("b/src/lib.rs", "const A: &str = \"/x/y\";\n");
-        t.write(&format!("{ALLOW_FILE}/a"), "sp-1\n");
-        git(&["add", "."]);
-        git(&["commit", "-q", "-m", "base"]);
-        t.write(&format!("{ALLOW_FILE}/b"), "sp-1\n");
-        let files = ["a/src/lib.rs", "b/src/lib.rs", "spira-lint/compile-time-path-allow.d/a", "spira-lint/compile-time-path-allow.d/b"];
-        let tree = Tree::from_paths(t.path(), files, std::iter::empty::<&str>()).with_base(Some("main".into()));
-        let got = CompileTimePath::default().check(&tree).unwrap();
-        assert_eq!(got.len(), 1, "{got:?}");
-        assert!(got[0].message.contains("the list only shrinks") && got[0].path.ends_with("/b"), "{got:?}");
     }
 
     #[test_id(tngm429)]

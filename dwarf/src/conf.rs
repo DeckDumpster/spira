@@ -290,7 +290,7 @@ pub fn persona_escalation_model(name: &str, spec: &str) -> Option<String> {
 pub fn resolve_home(flag: Option<&str>, env: &BTreeMap<String, String>) -> Result<PathBuf, String> {
     let p = match flag {
         Some(f) => PathBuf::from(f),
-        None => spira_config::resolve::locate_home(env, Path::new(""))?,
+        None => spira_config::resolve::locate_home(env)?,
     };
     if p.join("lib.sh").is_file() && p.join("runes").is_dir() {
         Ok(p)
@@ -300,8 +300,8 @@ pub fn resolve_home(flag: Option<&str>, env: &BTreeMap<String, String>) -> Resul
 }
 
 /// Wave 4.8 ("retire conf re-import seams in Rust"): `_dwarf_snapshot`'s bash seam used to
-/// read every `seam::RETIRED_SNAPSHOT_VARS` name back out of the subprocess that had just
-/// sourced `lib.sh`/`conf.sh` — a second, bash-shaped derivation of values
+/// read every registered key back out of the subprocess that had just sourced
+/// `lib.sh`/`conf.sh` — a second, bash-shaped derivation of values
 /// `spira_config::resolve()` already computes in-process. This merges that in-process
 /// answer into `snap.vars` instead, via `entry().or_insert()` so nothing the seam itself
 /// still supplies (`seam::SNAPSHOT_VARS` — every `RUNE_*`, ...) is ever
@@ -317,13 +317,13 @@ pub fn resolve_home(flag: Option<&str>, env: &BTreeMap<String, String>) -> Resul
 /// NOT BEST-EFFORT ANY MORE (sp-1cdgq round 3): a containment refusal or an unreadable
 /// registry used to leave `snap.vars` exactly as the seam call alone produced it — silently,
 /// with no error anywhere. That "best-effort" was what let a missing `conf.d` (production
-/// never has one; only a test fixture's `--home` ever does) resolve every `RETIRED_SNAPSHOT_
-/// VARS` key to nothing while looking like a clean run (sp-8qm8g, then sp-1cdgq itself, same
+/// never has one; only a test fixture's `--home` ever does) resolve every registered
+/// key to nothing while looking like a clean run (sp-8qm8g, then sp-1cdgq itself, same
 /// defect twice). `resolve_for_process`'s `Err` is now the caller's problem: surfaced here,
 /// not swallowed, so `main.rs` can refuse to start rather than run a dwarf short the config
 /// it believes it has.
 pub fn merge_resolved_config(snap: &mut crate::seam::Snapshot, home: &Path, env: &BTreeMap<String, String>) -> Result<(), String> {
-    let repo_derived = spira_config::resolve::derive_repo_filesystem(home, env);
+    let repo_derived = spira_config::resolve::derive_repo_filesystem(home);
     let repo = env
         .get("SPIRA_REPO")
         .filter(|s| !s.is_empty())
@@ -336,8 +336,7 @@ pub fn merge_resolved_config(snap: &mut crate::seam::Snapshot, home: &Path, env:
     // config). `resolved.values` is spira-config's own resolution of $SPIRA_TOML for every
     // key spira/conf.d registers — today this never collides with anything the bash seam
     // call above actually supplies (`seam::SNAPSHOT_VARS`, the live allow-list, carries no
-    // registered key since wave 4.8; every registered name moved to
-    // `RETIRED_SNAPSHOT_VARS`, resolved only here), but an `or_insert` left a stale or
+    // registered key since wave 4.8; every registered name is resolved only here), but an `or_insert` left a stale or
     // accidentally-reintroduced seam value free to outrank the resolved one if that ever
     // changed. The registered keys this resolves are the ONE source; they win outright.
     let resolved = spira_config::resolve::resolve_for_process(home, &repo, env)?;
@@ -349,13 +348,6 @@ pub fn merge_resolved_config(snap: &mut crate::seam::Snapshot, home: &Path, env:
         snap.vars.insert(k, v);
     }
     Ok(())
-}
-
-/// The warning for a rune still declaring the retired `RUNE_SOP_REQUIRED`; the key is never honoured.
-pub fn retired_sop_required_warning(vars: &BTreeMap<String, String>, rune: &str) -> Option<String> {
-    vars.get("RUNE_SOP_REQUIRED")
-        .is_some_and(|v| !v.is_empty())
-        .then(|| format!("{rune}: RUNE_SOP_REQUIRED is retired (sp-loycl) and ignored — remove it from the rune"))
 }
 
 #[cfg(test)]
@@ -419,15 +411,5 @@ mod tests {
         assert_eq!(persona_model("builder", &spec), Ok("claude-y".to_string()), "the layered spec, later layer wins");
         let e = persona_model("ops", &spec).unwrap_err();
         assert!(e.contains("persona.ops.model is not declared"), "{e}");
-    }
-
-    #[test_id(tecqhkr)]
-    #[test]
-    fn a_retired_sop_required_key_draws_a_warning_naming_the_rune_and_an_absent_one_none() {
-        let set = BTreeMap::from([("RUNE_SOP_REQUIRED".to_string(), "1".to_string())]);
-        let w = retired_sop_required_warning(&set, "builder").expect("planted offender");
-        assert!(w.starts_with("builder: RUNE_SOP_REQUIRED is retired (sp-loycl)"), "{w}");
-        assert_eq!(retired_sop_required_warning(&BTreeMap::new(), "builder"), None);
-        assert_eq!(retired_sop_required_warning(&BTreeMap::from([("RUNE_SOP_REQUIRED".to_string(), String::new())]), "builder"), None);
     }
 }

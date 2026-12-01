@@ -690,7 +690,7 @@ pub fn print_answer(code: i32, out: &str) {
     if out.is_empty() {
         return;
     }
-    if is_refusal(code, out) {
+    if is_refusal(code) {
         eprintln!("{out}");
     } else {
         println!("{out}");
@@ -698,9 +698,8 @@ pub fn print_answer(code: i32, out: &str) {
 }
 
 /// Whether an answer is "cannot tell": its exit code, never its text (sp-cxfgj5,
-/// law-lifecycle-state-is-not-text). `out` is kept for the callers that pass it; it decides
-/// nothing.
-pub fn is_refusal(code: i32, _out: &str) -> bool {
+/// law-lifecycle-state-is-not-text).
+pub fn is_refusal(code: i32) -> bool {
     cannot_tell(code)
 }
 
@@ -1030,9 +1029,9 @@ mod tests {
     #[test_id(t3z91va)]
     #[test]
     fn a_deadline_refusal_is_never_stdout() {
-        assert!(is_refusal(2, "cannot tell: deadline"));
-        assert!(!is_refusal(0, "sp-abc12"), "an id is data");
-        assert!(!is_refusal(1, "sp-abc12"));
+        assert!(is_refusal(2));
+        assert!(!is_refusal(0), "an id is data");
+        assert!(!is_refusal(1));
     }
 
     /// sp-cxfgj5: exit 2 is "cannot tell" whatever it printed, and text never makes an
@@ -1040,9 +1039,9 @@ mod tests {
     #[test_id(tt4i438)]
     #[test]
     fn cannot_tell_is_the_exit_code_not_the_text() {
-        assert!(is_refusal(2, "deadline exceeded"), "exit 2 never reaches stdout as data");
-        assert!(is_refusal(2, ""));
-        assert!(!is_refusal(0, "cannot tell: this is a bead title"), "an applied answer's text is data");
+        assert!(is_refusal(2), "exit 2 never reaches stdout as data");
+        assert!(is_refusal(2));
+        assert!(!is_refusal(0), "an applied answer's text is data");
         assert!(cannot_tell(CANNOT_TELL) && !cannot_tell(REFUSED) && !cannot_tell(0));
     }
 

@@ -56,7 +56,7 @@ bdq-read: considered spira-runtime/src/tasks/a/sift/sifts.rs:529: LcClient is th
 bdq-read: considered spira-runtime/src/tasks/a/sift/sifts.rs:613: LcClient is the spira-lc door; no bdq
 bdq-read: considered spira-runtime/src/world.rs:1832: LcClient is the spira-lc door; no bdq
 bdq-read: considered watchtower/src/lc.rs:72: LcClient is the spira-lc door; no bdq
-conf-gen.sh: 681 keys in the registry, 590 with a generated default (590 ordered); wrote <run>/host-round/round-work/spira/conf.d.keys.generated.sh and <run>/host-round/round-work/spira/conf.d.defaults.generated.sh
+conf-gen.sh: 681 keys in the registry, 590 with a generated default (590 ordered); wrote <run>/host-round/round-work/spira/conf.d.keys.generated.sh
 store-door: considered doctor/src/real.rs:279: dolt's own global config file, read for one key; no database and no bead
 store-door: considered doctor/src/real.rs:295: probes whether the server lets root in with no password: a login check on the server itself, reads no bead
 env-edit-shared-binary: cargo runs a binary's tests on parallel threads of one process, and testkit::env holds ENV_LOCK only against tests that also take it: a test that takes neither testkit::env nor testkit::env_read reads a home, PATH or config another thread has swapped, and fails in a way no rerun reproduces. In a single-file target, give every other test `let _env = testkit::env_read();` as its first line. A test that reaches an editing helper is covered by it and takes no env_read of its own: ENV_LOCK is not reentrant for a reader, so env_read held while a helper takes env deadlocks. In a multi-file target (`<crate>/tests/<dir>/…`) no module may edit: move the edit to its own `[[test]]` target.

@@ -548,7 +548,7 @@ pub const BUILD_FENCE_STEP: &str = "bash spira/build-fence.sh";
 
 /// THE GATE STRING A COMPOSITION RUNS (sp-aprxm). A unit composition has its own build
 /// phase, which compiles every touched crate and its dependents, every target, in the
-/// `dwarf` profile; the build fence's cold release `make build` of the whole workspace in
+/// `dev` profile; the build fence's cold release `make build` of the whole workspace in
 /// front of it only proved the same thing again, at 85% of a Rust-only gate's wall. So a unit
 /// composition runs the gate string with the build fence's step removed, and every other
 /// composition (suites, fences) runs it whole.

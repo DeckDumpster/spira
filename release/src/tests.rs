@@ -2608,11 +2608,9 @@ fn a_shellcheck_source_directive_names_the_input_of_a_computed_source() {
 #[test_id(t2j8z9j)]
 #[test]
 fn a_sourced_file_generated_from_the_registry_is_judged_by_the_registry_alone() {
-    let generated = ["spira/conf.d.keys.generated.sh", "spira/conf.d.defaults.generated.sh"];
-    let script = "#!/bin/sh\n. \"$(dirname \"$0\")/conf.d.keys.generated.sh\"\n. \"$(dirname \"$0\")/conf.d.defaults.generated.sh\"\n";
-    for path in generated {
-        assert_script_unit_left_running(&[("spira/x.sh", script), (path, "A=1\n")], &[(path, "A=2\n")]);
-    }
+    let path = "spira/conf.d.keys.generated.sh";
+    let script = "#!/bin/sh\n. \"$(dirname \"$0\")/conf.d.keys.generated.sh\"\n";
+    assert_script_unit_left_running(&[("spira/x.sh", script), (path, "A=1\n")], &[(path, "A=2\n")]);
 }
 
 #[test_id(tyb8caf)]

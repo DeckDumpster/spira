@@ -2,7 +2,7 @@
 //! it. The first call of each verb class in a window is refused with their full text; the retry,
 //! made with the law read, passes and still carries the text as context.
 
-use crate::doors::{Contact, Registry};
+use crate::doors::{Contact, Registry, WRITERS};
 use crate::{rank, render, Statute, Vocab};
 use std::path::Path;
 
@@ -12,7 +12,6 @@ const SHOWN: usize = 4;
 
 const ROUND_VERBS: &[&str] = &["open", "certify", "land", "eject", "abandon"];
 const WRAPPERS: &[&str] = &["env", "sudo", "nohup", "command", "exec", "time"];
-const WRITERS: &[&str] = &["rm", "mv", "cp", "touch", "tee", "truncate", "ln", "install", "dd", "unlink", "shred"];
 
 struct Segment {
     env: Vec<(String, String)>,
@@ -182,14 +181,9 @@ fn classes_of(seg: &Segment, doors: Option<&Registry>, found: &mut Found) {
     }
 }
 
-/// The verb classes `command` contains, and every override reason written as a prefix on it.
-pub fn classify(command: &str) -> (Vec<String>, Vec<String>) {
-    let f = find(command, None);
-    (f.classes, f.overrides)
-}
-
-/// [`classify`] with the doors pass: `door:<name>` for each resource touched without its tool,
-/// and the doors whose tool the command used.
+/// The verb classes `command` contains and every override reason written as a prefix on it. With
+/// `doors`, also `door:<name>` for each resource touched without its tool, and the doors whose
+/// tool the command used.
 pub fn find(command: &str, doors: Option<&Registry>) -> Found {
     let mut found = Found::default();
     for s in split_segments(command) {
@@ -342,7 +336,7 @@ mod tests {
     use super::*;
 
     fn c(cmd: &str) -> Vec<String> {
-        classify(cmd).0
+        find(cmd, None).classes
     }
 
     #[test_id(tl8yq77)]
@@ -371,9 +365,9 @@ mod tests {
     #[test_id(tgvw50u)]
     #[test]
     fn a_prefix_override_is_read_from_the_command() {
-        let (cl, ov) = classify("STATUTE_CHECK_CONSIDERED=\"law-x read; complies\" queue rework sp-1");
-        assert_eq!(cl, ["queue rework"]);
-        assert_eq!(ov, ["law-x read; complies"]);
+        let f = find("STATUTE_CHECK_CONSIDERED=\"law-x read; complies\" queue rework sp-1", None);
+        assert_eq!(f.classes, ["queue rework"]);
+        assert_eq!(f.overrides, ["law-x read; complies"]);
     }
 
     fn d(cmd: &str) -> Vec<String> {

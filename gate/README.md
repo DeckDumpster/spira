@@ -106,7 +106,7 @@ section), `unitrecord`, `testevents` and `real` (used by [`gate-diag`](../gate-d
 | `<run>/gate-admission/slot.<n>.lock`, `slot.<n>.holder` | Host-wide admission slots. The lock file is held by `flock` for the trial; the holder file is one advisory line naming the pid, its start time and the branch, read by whoever prints who holds the pool. |
 | `<run>/worktree/.gate.<repo>.<key>` | The gate's worktree (a detached checkout), with `.lock`, `.lock.holder` and a private `.tmp`. `<key>` is the branch name with every character outside letters, digits, `.` and `-` replaced by `-`. |
 | `<gate worktree>/target/tree-tools/<tree id>/` | The `bin` programs built from one tree, with a `TREE` file holding that tree id. |
-| `<target root>/<gate worktree name>/` | The worktree's build directories (`debug`, `release`, `dwarf`, `tree-tools`), which `target/` links to. `<target root>` is `SPIRA_GATE_TARGET_ROOT`, a RAM-backed filesystem. |
+| `<target root>/<gate worktree name>/` | The worktree's build directories (`debug`, `release`, `tree-tools`), which `target/` links to. `<target root>` is `SPIRA_GATE_TARGET_ROOT`, a RAM-backed filesystem. |
 | `<target root>/warm-debug/<repo>/` | Up to two `debug` build directories handed on by finished gates, each with the commit it was built from. |
 | `<run>/gate.log` (or `SPIRA_GATE_LOG`) | One line per gate: time, repo, branch, `waited=`, `ran=`, `rc=`, reason, `compose=`, `phases=<phase>:<secs>,…`, `tools=`, `test_clock=`, and when they apply `slowest_step=`, `reruns=`, `out=`. |
 | `<run>/tsd/gate-out-<time>.log` | The whole output of a gate that did not pass, cut to its last mebibyte; the newest 50 are kept. The `out=` field of the log line names it. |

@@ -162,12 +162,11 @@ fn exempt(path: &str) -> bool {
         || path == "spira/testlib/complete.toml"
         // sp-g3uwp: spira/conf.d/<KEY> is conf.sh's own former defaults block, split one
         // file per key — the canonical place a label's default literal is declared, exactly
-        // as conf.sh itself already was exempt for. conf.d.keys.generated.sh and
-        // conf.d.defaults.generated.sh are conf-gen.sh's build output (never committed, but
-        // exempted too in case a scratch tree carries them) for the same reason.
+        // as conf.sh itself already was exempt for. conf.d.keys.generated.sh is
+        // conf-gen.sh's build output (never committed, but exempted too in case a scratch tree
+        // carries it) for the same reason.
         || path.contains("/conf.d/")
         || b == "conf.d.keys.generated.sh"
-        || b == "conf.d.defaults.generated.sh"
         || path.ends_with(".md")
         // Statute seeds are the store's prose, the source of the rendered book.
         || (path.starts_with("spira/statutes/") && path.ends_with(".txt"))

@@ -235,7 +235,7 @@
         assert_eq!(field(&rows, "alpha", Column::Base), "local/main");
         assert_eq!(field(&rows, "alpha", Column::Format), "cargo fmt");
         assert_eq!(field(&rows, "alpha", Column::Lanes), "plan,incident");
-        assert_eq!(field(&rows, "new", Column::Land), "queue");
+        assert_eq!(field(&rows, "new", Column::Land), "queue.forge", "the typed config has one spelling");
         assert_eq!(field(&rows, "new", Column::Lanes), "plan,incident,groom,spike");
         assert_eq!(field(&rows, "open", Column::Lanes), "", "no lanes column stays none");
 

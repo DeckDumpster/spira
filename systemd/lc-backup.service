@@ -19,6 +19,3 @@ Nice=19
 CPUQuota=50%
 StandardOutput=append:@SPIRA_RUN@/lc-backup.log
 StandardError=append:@SPIRA_RUN@/lc-backup.log
-
-[Install]
-WantedBy=default.target

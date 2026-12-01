@@ -385,7 +385,6 @@ pub(crate) mod tests {
             right_pct: 41,
             bottom_pct: 17,
             mail_cmd: Some("neomutt".into()),
-            heal_cooldown_secs: 60,
             idle_secs: 99,
             mouse_on: false,
             clipboard_on: false,
@@ -411,7 +410,7 @@ pub(crate) mod tests {
         for d in [&run, &release.join("bin"), &proc_root] {
             std::fs::create_dir_all(d).unwrap();
         }
-        let conf = cockpit_ops::layout::Conf { spira_release: release.display().to_string(), cock: dir.join("cockpit"), run, cwd: String::new(), right_pct: 41, bottom_pct: 17, mail_cmd: None, heal_cooldown_secs: 60, idle_secs: 99, mouse_on: false, clipboard_on: false, spira_repo: String::new(), spira_conf: None, runtime_dir: None };
+        let conf = cockpit_ops::layout::Conf { spira_release: release.display().to_string(), cock: dir.join("cockpit"), run, cwd: String::new(), right_pct: 41, bottom_pct: 17, mail_cmd: None, idle_secs: 99, mouse_on: false, clipboard_on: false, spira_repo: String::new(), spira_conf: None, runtime_dir: None };
         put(&proc_root, 100, "tmux: server", 1, 5000);
         let first = observe_at(&proc_root, &conf, &ask(&Carry::default(), NOW)).unwrap();
         assert_eq!(first.servers.len(), 1, "the first tick scans");

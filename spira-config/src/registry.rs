@@ -1,5 +1,5 @@
 //! The config key registry — `spira/conf.d/<KEY>`, one file per key (sp-g3uwp). Read-only
-//! here: this module mirrors `conf-gen.sh`'s own parser and topological sort so
+//! here: this module mirrors `conf-gen.sh`'s own parser, and sorts the defaults, so
 //! [`crate::resolve::resolve`] can apply each key's generated default in-process, without
 //! shelling out to bash for the 222 keys whose default is a plain `: "${KEY:=...}"`
 //! statement. Never writes `conf.d` — enact a key by adding or editing its file under
@@ -435,11 +435,10 @@ fn parse_one(name: &str, text: &str) -> Result<RegistryKey, String> {
     })
 }
 
-/// The keys that carry a real default statement, in the same deterministic topological order
-/// `conf-gen.sh` writes them in (Kahn's algorithm, alphabetical tie-break) — a key's default
-/// always comes after any other registry key its own default text names, regardless of this
-/// directory's merely-alphabetical file order. Refuses (rather than guessing an order) on a
-/// dependency cycle, same as `conf-gen.sh`.
+/// The keys that carry a real default statement, in a deterministic topological order
+/// (Kahn's algorithm, alphabetical tie-break) — a key's default always comes after any other
+/// registry key its own default text names, regardless of this directory's merely-alphabetical
+/// file order. Refuses (rather than guessing an order) on a dependency cycle.
 pub fn topo_order(registry: &BTreeMap<String, RegistryKey>) -> Result<Vec<String>, String> {
     // A key depends on every OTHER defaulted key its default text names, and only on defaulted
     // ones: a hand-written key is named in plenty of defaults but is no node, and counting it

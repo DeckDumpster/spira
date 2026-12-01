@@ -3,7 +3,7 @@
 //! scheduler's `watch.tower` task) that runs the sweep in-process.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 /// The meminfo file every memory reading shares; `SPIRA_MEMINFO_PATH` points tests at a fixture.
@@ -28,7 +28,7 @@ pub fn resolved_config() -> &'static spira_config::resolve::Resolved {
 }
 
 fn resolve_from(env: &BTreeMap<String, String>) -> spira_config::resolve::Resolved {
-    match spira_config::resolve::locate_home(env, Path::new("")) {
+    match spira_config::resolve::locate_home(env) {
         Ok(home) => {
             let repo = spira_config::resolve::derive_home_repo(&home, env);
             spira_config::resolve::resolve_or_say("watchtower", &home, &repo, env)

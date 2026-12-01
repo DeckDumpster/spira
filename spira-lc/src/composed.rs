@@ -172,7 +172,7 @@ pub fn run(argv: &[String], p: Ports<'_>) -> Answer {
         // The ask's state is written first; its decision bead then follows through reconcile-content.
         "close-ask" => {
             let (code, out) = m.call(argv);
-            let mut ans = if spira_store::lc_call::is_refusal(code, &out) {
+            let mut ans = if spira_store::lc_call::is_refusal(code) {
                 Answer { code, stderr: line(&out), ..Default::default() }
             } else {
                 Answer::out(code, out)
@@ -188,7 +188,7 @@ pub fn run(argv: &[String], p: Ports<'_>) -> Answer {
         }
         "create-bead" => {
             let (code, out) = m.call(argv);
-            let mut ans = if spira_store::lc_call::is_refusal(code, &out) { Answer { code, stderr: line(&out), ..Default::default() } } else { Answer::out(code, out) };
+            let mut ans = if spira_store::lc_call::is_refusal(code) { Answer { code, stderr: line(&out), ..Default::default() } } else { Answer::out(code, out) };
             if code == 0 {
                 if let Some(id) = rest.first() {
                     let sync = crate::settle::sync_claims(std::slice::from_ref(id), true, m, bd);

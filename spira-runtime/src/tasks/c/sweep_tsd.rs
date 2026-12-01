@@ -70,9 +70,8 @@
 //! - Unit `spira-tsd-prune-prod.service` / `.timer`; output `run/tsd-prune.log`
 //!   (`StandardOutput=append:`).
 //! - Children: none.
-//! - Config keys pinned: `SPIRA_RUN`, `SPIRA_TSD_KEEP_DAYS` (default 30,
-//!   `spira/conf.d.defaults.generated.sh:1170`), `SPIRA_TSD_KEEP_DAYS_BY_FAMILY` (default empty,
-//!   `:1358`); listed in `spira-config/src/resolve.rs:489-490`.
+//! - Config keys pinned: `SPIRA_RUN`, `SPIRA_TSD_KEEP_DAYS` (default 30),
+//!   `SPIRA_TSD_KEEP_DAYS_BY_FAMILY` (default empty); listed in `spira-config/src/resolve.rs:489-490`.
 //!
 //! ## Reverse
 //!

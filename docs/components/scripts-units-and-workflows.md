@@ -61,13 +61,11 @@ previous release when `world status`, `skew check` or `doctor` fails. It does no
 
 ### `Makefile`
 
-Three targets, each refusing when `cargo` is not on `PATH`.
+One target, which refuses when `cargo` is not on `PATH`.
 
 | Target | Runs | Called by |
 |---|---|---|
 | `build` | `cargo build --release --workspace` | `spira/build.sh`, `spira/build-fence.sh` |
-| `test` | `tools/test-sandbox/runner --around cargo test --workspace --features integration` | a developer |
-| `dist` | the release build, then `spira/build-tarball.sh build --workspace .` | a developer |
 
 ### `flake.nix`
 
@@ -146,7 +144,7 @@ for integration tests.
 
 | Path | What it is | Used by |
 |---|---|---|
-| `tools/test-sandbox/runner` | Runs a command once inside a `bwrap` sandbox with a read-only root, empty temporary and home directories, a cleared environment and no network, so tests cannot see the caller's installation. Refuses to run a test binary outside the sandbox, and refuses entirely without `bwrap`. | `Makefile` (`test`), `testenv`, `spira/unit-tests.sh`, `.cargo/config.toml` |
+| `tools/test-sandbox/runner` | Runs a command once inside a `bwrap` sandbox with a read-only root, empty temporary and home directories, a cleared environment and no network, so tests cannot see the caller's installation. Refuses to run a test binary outside the sandbox, and refuses entirely without `bwrap`. | `testenv`, `spira/unit-tests.sh`, `.cargo/config.toml` |
 | `tools/test-sandbox/cargo-config.toml` | The cargo config bound over the workspace's inside the sandbox, without a target runner. | `runner` |
 | `tools/lc-parity/goldens/` | Recorded argument, output and exit-code files for lifecycle store verbs. | `spira-lc` tests |
 

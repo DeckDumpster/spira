@@ -35,7 +35,7 @@ key the file does not declare is refused, not defaulted. The environment only na
 |---|---|---|
 | `conf.d/` | The key registry: one file per configuration key (672 files), named for the key. Each holds `TYPE=`, `GROUP=`, `DOC=`, optionally `SCHEMA=` and `MAX=`, and a `DEFAULT` heredoc with the shell default statement. | `spira-config` (at run time), `conf-gen.sh`, `spira-lint` |
 | `conf.toml.d/` | Registry files for the three keys that exist only in `spira.toml` and have no shell variable. | `spira-config` |
-| `conf-gen.sh` | Regenerates `conf.d.keys.generated.sh` (the allowlist) and `conf.d.defaults.generated.sh` from `conf.d/`. Refuses to write an empty allowlist. Both outputs are untracked. | `conf.sh` (when an output is missing or older than the registry), `build-tarball.sh`, `testenv`, the round VM run |
+| `conf-gen.sh` | Regenerates `conf.d.keys.generated.sh` (the allowlist) from `conf.d/`. Refuses to write an empty allowlist. The output is untracked. | `conf.sh` (when it is missing or older than the registry), `build-tarball.sh`, `testenv`, the round VM run |
 | `conf.key-history` | Every key name the harness has ever used, one per line, so a retired name is recognised rather than read as a typo. | `spira-config`, `spira-lint`, `rebase-stale` |
 | `config-delta.toml`, `config-delta.d/` | The keys a release adds to or removes from the operator's config file at activation. A change adds its own file under `config-delta.d/`; the release tool folds them into the main file. | `release` (activation and `config-stage`), the gate's `fixture-config` step, `batcher-cut` |
 | `ci-config.sh` | On a hosted CI runner, writes a resolvable config to the runner's temp directory by filling the empty keys of `testlib/complete.toml`. | `gate.yml`, `testenv-image.yml` |
@@ -114,7 +114,7 @@ settings a launcher passes to the agent client.
 | File | What it does | What calls it |
 |---|---|---|
 | `build.sh` | Runs `make build` in the repository; `--skip-build` only prints the expected binaries. | `install` |
-| `build-tarball.sh` | `build` assembles a release tarball: every tracked file at a commit, `bin/<name>` per workspace binary, a vendored `aerc`, and a `MANIFEST` with the commit and a hash per binary. `verify` checks a release directory against a repository. | `Makefile` (`dist`), `release.yml`, `release-dry.yml`, `acceptance-daily.yml`, `acceptance-local.sh` |
+| `build-tarball.sh` | `build` assembles a release tarball: every tracked file at a commit, `bin/<name>` per workspace binary, a vendored `aerc`, and a `MANIFEST` with the commit and a hash per binary. `verify` checks a release directory against a repository. | `release.yml`, `release-dry.yml`, `acceptance-daily.yml`, `acceptance-local.sh` |
 | `build-aerc.sh` | Builds the static mail client from the flake and places it under the tarball's `vendor/bin`; fails when the result refers into the nix store or reports the wrong version. | `build-tarball.sh` |
 | `release.sh` | `cut` creates an annotated release tag naming every bead landed since the previous tag; `show` prints one. Refuses a cut when the forge release list cannot be read. | `gate.yml` (cut job), operator |
 | `release-order.sh` | The one ordering of release tags, read from stdin (`sort`, `latest`, `next`, `stem`, `tag`). | `release.sh`, `deploy.sh`, `acceptance-local.sh`, `acceptance-prev-tag.sh`, `release.yml` |

@@ -1,23 +1,22 @@
 //! unit-run — one record per systemd user-unit execution, learned from the user manager's D-Bus
-//! signals. Nothing here reads the journal. The clock and `systemctl` arrive as the traits below
-//! so a test drives both.
+//! signals. Nothing here reads the journal. `systemctl` arrives as the trait below so a test
+//! drives it.
 
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
+mod cli;
 pub mod dbus;
 pub mod watch;
+
+pub use cli::run_cli;
 
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 
-pub const FAMILY: &str = "unit-run-dbus";
+const FAMILY: &str = "unit-run-dbus";
 
-pub trait Clock {
-    fn now_epoch(&self) -> u64;
-}
-
-pub trait Proc {
+trait Proc {
     fn run(&self, argv: &[&str]) -> Result<String, String>;
 }
 
@@ -36,7 +35,7 @@ pub struct Record {
     pub io_write_bytes: Option<u64>,
 }
 
-pub fn kind(unit: &str, triggered_by: Option<&str>) -> &'static str {
+fn kind(unit: &str, triggered_by: Option<&str>) -> &'static str {
     if triggered_by.is_some() {
         "timer-triggered"
     } else if unit.ends_with(".service") {
@@ -47,17 +46,17 @@ pub fn kind(unit: &str, triggered_by: Option<&str>) -> &'static str {
 }
 
 /// The timer (or other trigger) behind a unit, asked of `systemctl` once per unit name.
-pub struct Triggers<'a> {
+struct Triggers<'a> {
     proc: &'a dyn Proc,
     cache: HashMap<String, Option<String>>,
 }
 
 impl<'a> Triggers<'a> {
-    pub fn new(proc: &'a dyn Proc) -> Self {
+    fn new(proc: &'a dyn Proc) -> Self {
         Triggers { proc, cache: HashMap::new() }
     }
 
-    pub fn of(&mut self, unit: &str) -> Option<String> {
+    fn of(&mut self, unit: &str) -> Option<String> {
         if let Some(t) = self.cache.get(unit) {
             return t.clone();
         }
@@ -114,7 +113,7 @@ pub fn record_fields(r: &Record, triggered_by: Option<&str>, instance: &str) -> 
 }
 
 /// The invocation ids already stored: the dedupe key of every writer.
-pub fn written_ids(rows: &[Value]) -> BTreeSet<String> {
+fn written_ids(rows: &[Value]) -> BTreeSet<String> {
     rows.iter().filter_map(|v| v.get("invocation_id")?.as_str().map(String::from)).collect()
 }
 
@@ -130,7 +129,7 @@ pub fn io_controller_available(controllers_file: &std::path::Path) -> bool {
     std::fs::read_to_string(controllers_file).is_ok_and(|t| t.split_whitespace().any(|c| c == "io"))
 }
 
-pub fn own_controllers_file() -> Option<std::path::PathBuf> {
+fn own_controllers_file() -> Option<std::path::PathBuf> {
     let t = std::fs::read_to_string(format!("{}/cgroup", system_paths::PROC_SELF)).ok()?;
     let rel = t.lines().find_map(|l| l.strip_prefix("0::"))?;
     Some(std::path::Path::new(system_paths::SYS_FS_CGROUP).join(rel.trim_start_matches('/')).join("cgroup.controllers"))
@@ -150,27 +149,23 @@ pub fn ensure_io_accounting(config_home: &std::path::Path) -> Result<bool, Strin
 
 /// Rows the store has not taken yet, oldest first; a flush stops at the first refusal so the
 /// order is kept, and a full backlog drops its oldest row rather than grow without bound.
-pub struct Backlog {
+struct Backlog {
     held: std::collections::VecDeque<(String, Vec<(String, Value)>)>,
     max: usize,
 }
 
 impl Backlog {
-    pub fn new(max: usize) -> Backlog {
+    fn new(max: usize) -> Backlog {
         Backlog { held: Default::default(), max }
     }
 
-    pub fn len(&self) -> usize {
+    fn len(&self) -> usize {
         self.held.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.held.is_empty()
     }
 
     /// Queues one row and offers everything held to the store. `Err` is the first refusal, with
     /// the rows still held; `Ok(dropped)` says whether the queue had to drop its oldest row.
-    pub fn offer(&mut self, store: &tsd::store::Pusher, family: &str, ts: String, fields: Vec<(String, Value)>) -> (bool, Result<(), String>) {
+    fn offer(&mut self, store: &tsd::store::Pusher, family: &str, ts: String, fields: Vec<(String, Value)>) -> (bool, Result<(), String>) {
         let dropped = self.held.len() >= self.max;
         if dropped {
             self.held.pop_front();
@@ -180,7 +175,7 @@ impl Backlog {
     }
 
     /// Offers everything held to the store; `Err` is the first refusal, with the rest still held.
-    pub fn flush(&mut self, store: &tsd::store::Pusher, family: &str) -> Result<(), String> {
+    fn flush(&mut self, store: &tsd::store::Pusher, family: &str) -> Result<(), String> {
         while let Some((ts, fields)) = self.held.front() {
             store.push(family, ts, fields)?;
             self.held.pop_front();

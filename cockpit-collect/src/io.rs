@@ -94,7 +94,7 @@ pub fn home_dir() -> PathBuf {
 pub fn bootstrap_config() {
     let Ok(home) = try_home_dir() else { return };
     let env_map: BTreeMap<String, String> = std::env::vars().collect();
-    let repo_derived = spira_config::resolve::derive_repo_filesystem(&home, &env_map);
+    let repo_derived = spira_config::resolve::derive_repo_filesystem(&home);
     let repo = env_map
         .get("SPIRA_REPO")
         .filter(|s| !s.is_empty())
