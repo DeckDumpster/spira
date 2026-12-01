@@ -123,7 +123,6 @@ pub fn trace(id: &str, lookup: &dyn Fn(&str) -> Option<TrailRow>) -> Trail {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bead::BeadState;
     use crate::reason::DropReason;
     use std::collections::BTreeMap;
 

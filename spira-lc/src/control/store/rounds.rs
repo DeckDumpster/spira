@@ -812,12 +812,6 @@ impl<B: Backend> Store<B> {
                         other.unwrap_or("another batch")
                     ))));
                 }
-                Some(s) => {
-                    return Ok(Err(refused(format!(
-                        "refused: {id}'s delivery is {} and cannot be cut",
-                        s.as_str()
-                    ))))
-                }
             }
         }
         Ok(Ok(deliveries))
