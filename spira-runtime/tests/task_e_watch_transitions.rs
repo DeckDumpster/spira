@@ -304,6 +304,23 @@ fn working_work_reclaimed_over_and_over_still_stalls_when_nothing_submits() {
     assert!(pages[0].contains("WORKING 2 oldest 10m") && pages[0].contains("no Submit while WORKING for 1h31m"), "{pages:?}");
 }
 
+#[test_id(tkgm3tj)]
+#[test]
+fn a_spell_ends_when_its_scope_holds_no_working_work_and_the_next_claim_starts_a_new_one() {
+    let w = Arc::new(Mutex::new(just_claimed(T0)));
+    let mut r = standing_rig(w.clone());
+    w.lock().unwrap().beads.clear();
+    r.advance(24 * 300_000).unwrap();
+    let claimed = T0 + 25 * 300;
+    w.lock().unwrap().beads = ["sp-c", "sp-d"].map(|id| bead(id, "deckdumpster", "WORKING", claimed - MIN)).into();
+    r.advance(18 * 300_000).unwrap();
+    assert_eq!(stalls(&r), Vec::<String>::new(), "86m into the new spell is inside the bound");
+    r.advance(300_000).unwrap();
+    let pages = stalls(&r);
+    assert_eq!(pages.len(), 1, "{pages:?}");
+    assert!(pages[0].contains("no Submit while WORKING for 1h31m"), "{pages:?}");
+}
+
 #[test_id(tz6w9wb)]
 #[test]
 fn the_table_has_count_oldest_and_percentiles_per_state() {
