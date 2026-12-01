@@ -136,7 +136,8 @@ pub struct CallWorld {
     pub limits: BTreeMap<String, i64>,
     pub max_live_dwarves: Option<i64>,
     pub throttled: bool,
-    pub express_ready: bool,
+    /// `None` when the express check could not be read.
+    pub express_ready: Option<bool>,
     /// `None` when the machine could not answer: the reactive runes yield, never "nothing urgent".
     pub urgent: Option<Vec<Urgent>>,
     pub reactive_dwarves: Vec<ReactiveDwarf>,
@@ -345,7 +346,12 @@ impl Planner<'_> {
         }
         let free = self.free(f, pool);
         if free == 0 {
-            self.refuse(f, format!("{ready} ready, at concurrency cap"));
+            let why = if self.w.throttled && self.w.express_ready.is_none() && !rune.reactive {
+                "CLAIM-ERROR: the express check could not be read — throttled, not counted as no express work, not calling this pass".into()
+            } else {
+                format!("{ready} ready, at concurrency cap")
+            };
+            self.refuse(f, why);
             return false;
         }
         let restricted = if require_express { ", restricted to express" } else { "" };
@@ -444,8 +450,8 @@ pub fn plan(w: &CallWorld) -> CallPlan {
     }
     let mut require_express = false;
     if w.throttled {
-        pool = Some(check7_pool_decision(true, pool.unwrap_or(0), w.express_ready));
-        require_express = w.express_ready;
+        require_express = w.express_ready == Some(true);
+        pool = Some(check7_pool_decision(true, pool.unwrap_or(0), require_express));
     }
     for t in &w.task {
         let mut fill = 0;
@@ -537,13 +543,24 @@ mod tests {
         assert_eq!(called(&p), ["ops"], "{:?}", p.log);
     }
 
+    #[test_id(t32xl2j)]
+    #[test]
+    fn throttled_with_an_unreadable_express_check_calls_nobody_and_says_it_could_not_tell() {
+        let w = CallWorld { throttled: true, express_ready: None, max_live_dwarves: Some(5), task: vec![rune("builder", 5)], ..world() };
+        let p = plan(&w);
+        assert!(p.calls.is_empty(), "{:?}", p.calls);
+        assert!(p.uncalled["builder"].starts_with("CLAIM-ERROR: the express check"), "{:?}", p.uncalled);
+        let none = plan(&CallWorld { express_ready: Some(false), ..w });
+        assert!(!none.uncalled["builder"].contains("CLAIM-ERROR"), "{:?}", none.uncalled);
+    }
+
     #[test_id(tj7c50r)]
     #[test]
     fn throttled_with_an_express_bead_grants_exactly_one_restricted_slot() {
-        let w = CallWorld { throttled: true, express_ready: true, max_live_dwarves: Some(5), task: vec![rune("builder", 5)], ..world() };
+        let w = CallWorld { throttled: true, express_ready: Some(true), max_live_dwarves: Some(5), task: vec![rune("builder", 5)], ..world() };
         let p = plan(&w);
         assert_eq!(p.calls, [Call { rune: "builder".into(), require_express: true }]);
-        assert!(plan(&CallWorld { express_ready: false, ..w }).calls.is_empty(), "throttled with nothing express: the pool is 0");
+        assert!(plan(&CallWorld { express_ready: Some(false), ..w }).calls.is_empty(), "throttled with nothing express: the pool is 0");
     }
 
     #[test_id(t2e6f5q)]

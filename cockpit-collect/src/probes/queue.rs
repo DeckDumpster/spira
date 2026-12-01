@@ -87,8 +87,12 @@ fn time_or_unknown(epoch: Option<i64>) -> String {
     epoch.map_or("?".to_string(), |t| t.to_string())
 }
 
-fn express_count(code: i32, out: &str) -> usize {
-    if code == 0 { out.trim().parse().unwrap_or(0) } else { 0 }
+fn express_count(code: i32, out: &str) -> Option<usize> {
+    (code == 0).then(|| out.trim().parse().ok()).flatten()
+}
+
+fn express_value(count: Option<usize>) -> String {
+    count.map_or("?".to_string(), |n| n.to_string())
 }
 
 pub fn queue_keys(cfg: &Cfg) -> Kv {
@@ -105,7 +109,7 @@ pub fn queue_keys(cfg: &Cfg) -> Kv {
     let argv: Vec<String> = ["ready-count", "", "--express"].iter().map(|s| s.to_string()).collect();
     let o = spira_claim::store::claim_view_from_views(|| spira_claim::cli::dispatch_in(&argv, &mut std::io::empty(), &|k| std::env::var(k).ok()));
     let enr = express_count(o.code, &o.out);
-    push(&mut out, "SP_EXPRESS_N", enr.to_string());
+    push(&mut out, "SP_EXPRESS_N", express_value(enr));
 
     // --- Active batch ---
     let reg = io::repo_registry();
@@ -278,11 +282,13 @@ fn row_pri_title(row: &Value) -> (String, String) {
 mod tests {
     use super::*;
 
-    #[test_id(t13zk2r)]
+    #[test_id(t1v4c58)]
     #[test]
-    fn the_express_count_is_zero_on_a_refusal_or_a_non_number() {
-        assert_eq!(express_count(0, "4\n"), 4);
-        assert_eq!((express_count(1, "4"), express_count(0, "x")), (0, 0));
+    fn a_refused_or_unreadable_express_count_renders_unknown_never_zero() {
+        let rendered = |code, out| express_value(express_count(code, out));
+        assert_eq!((express_count(1, "0"), express_count(0, "x")), (None, None));
+        assert_eq!([rendered(1, "0"), rendered(1, ""), rendered(0, "x")], ["?", "?", "?"]);
+        assert_eq!([rendered(0, "4\n"), rendered(0, "0")], ["4", "0"]);
     }
 
     fn row(state: &str, reason: &str, updated_at: i64) -> LcRow {

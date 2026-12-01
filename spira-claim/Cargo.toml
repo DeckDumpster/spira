@@ -15,6 +15,11 @@ path = "tests/bin_is_built.rs"
 required-features = ["integration"]
 
 [[test]]
+name = "unread_config"
+path = "tests/unread_config.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "no_fork_edges"
 path = "tests/no_fork_edges.rs"
 required-features = ["integration"]

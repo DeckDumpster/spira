@@ -33,7 +33,7 @@
 //! | `throttle` | `$SPIRA_RUN/queue-throttled` stamp (`cfg.rs:471-475`, `call.rs:793`) | batcher's throttle projection (unverified that one exists) |
 //! | youngest reactive dwarf | pidfile mtimes in `$SPIRA_RUN` (`call.rs:405-428`) | `unit.facts` start times |
 //!
-//! A failed ready answer is `None`, never 0 (`call.rs:314-325`, sp-hh599).
+//! A failed ready or express answer is `None`, never 0 (`call.rs:314-325`, sp-hh599).
 //!
 //! ## Decide
 //!
@@ -412,7 +412,7 @@ pub fn call_world(snap: &Snapshot) -> plan::CallWorld {
         limits: snap.max_dwarves.map(|n| (plan::BUILD_DISK.to_string(), n)).into_iter().chain(snap.class_limits.iter().map(|(c, n)| (c.clone(), *n))).map(|(c, n)| (c, i64::from(n))).collect(),
         max_live_dwarves: snap.max_live.map(i64::from),
         throttled: snap.throttle,
-        express_ready: snap.express_ready.is_some_and(|n| n > 0),
+        express_ready: snap.express_ready.map(|n| n > 0),
         urgent: snap.urgent.as_ref().map(|u| u.iter().map(|b| plan::Urgent { id: b.id.clone(), p0: b.p0, express: b.express }).collect()),
         reactive_dwarves: snap.reactive_dwarves.iter().map(|d| plan::ReactiveDwarf { rune: d.rune.clone(), bead: d.bead.clone(), started_ms: d.started_ms }).collect(),
         live_dwarves: snap.live_dwarves.iter().map(|d| plan::LiveDwarf { rune: d.rune.clone(), bead: d.bead.clone() }).collect(),
@@ -582,13 +582,33 @@ fn claim(pinned: &BTreeMap<String, String>, args: &[String]) -> sentinel::claim:
 }
 
 /// Whether an express bead carries `labels` and none of the `rune-exclude` answer's labels.
-fn any_express(labels: String, exclude: sentinel::claim::Outcome, count: impl FnOnce(&[String]) -> sentinel::claim::Outcome) -> bool {
+fn any_express(labels: String, exclude: sentinel::claim::Outcome, count: impl FnOnce(&[String]) -> sentinel::claim::Outcome) -> Result<bool, String> {
     // A refusal prints nothing, and counting with no exclusions would count everything.
     if exclude.code != 0 {
-        return false;
+        return Err(format!("rune-exclude for {labels}: exit {}: {}", exclude.code, exclude.err.trim()));
     }
-    let n = count(&["ready-count".into(), labels, exclude.out.trim().to_string(), "--express".into()]);
-    n.out.trim().parse::<i64>().unwrap_or(0) > 0
+    let n = count(&["ready-count".into(), labels.clone(), exclude.out.trim().to_string(), "--express".into()]);
+    let unread = |why: String| format!("express ready-count for {labels}: {why}: {}", n.err.trim());
+    if n.code != 0 {
+        return Err(unread(format!("exit {}", n.code)));
+    }
+    n.out.trim().parse::<u64>().map(|c| c > 0).map_err(|e| unread(format!("{:?} is not a count ({e})", n.out)))
+}
+
+/// Whether any labelled rune has express work; `None` when none shows any and one could not be read.
+fn express_waiting(parts: Vec<(String, sentinel::claim::Outcome)>, mut count: impl FnMut(&[String]) -> sentinel::claim::Outcome) -> Option<u32> {
+    let mut unread = false;
+    for (labels, ex) in parts {
+        match any_express(labels, ex, &mut count) {
+            Ok(true) => return Some(1),
+            Ok(false) => {}
+            Err(why) => {
+                eprintln!("CHECK7 CLAIM-ERROR: {why} — not counted as no express work");
+                unread = true;
+            }
+        }
+    }
+    (!unread).then_some(0)
 }
 
 fn world_of(run: &Path) -> World {
@@ -749,12 +769,17 @@ pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
             let _held_reads = moved.then(|| ThreadReads::begin(view_reads::from_view));
             let _one_view = sentinel::claim::TickView::begin();
             let published = read_claims(pinned, &roster, &task, express_parts, &mut snap);
-            let answered = published && snap.urgent.is_some() && snap.ready_by_rune.values().all(Option::is_some);
-            snap.read_at = rev.filter(|_| answered).map(|rev| ReadAt { rev, local, until_s: sentinel::claim::TickView::next_due(now_s), reader: reader_stamp() });
+            let reusable = answered(published, &snap);
+            snap.read_at = rev.filter(|_| reusable).map(|rev| ReadAt { rev, local, until_s: sentinel::claim::TickView::next_due(now_s), reader: reader_stamp() });
         }
     }
     snap.throttle = plan::ck7_throttled(run.join("queue-throttled").is_file(), pinned.get("SPIRA_QUEUE_THROTTLE_OVERRIDE").map_or("", String::as_str));
     serde_json::to_string(&snap).map_err(|e| e.to_string())
+}
+
+/// Whether every claim read answered; only such a reading is carried to the next tick.
+fn answered(published: bool, snap: &Snapshot) -> bool {
+    published && snap.urgent.is_some() && snap.express_ready.is_some() && snap.ready_by_rune.values().all(Option::is_some)
 }
 
 /// The ready counts, the urgent list and whether express work waits, as spira-claim answers
@@ -767,7 +792,7 @@ fn read_claims(pinned: &BTreeMap<String, String>, roster: &[String], task: &[Str
             Some(n) => Some(*n as u32),
             None => {
                 let one = claim(pinned, &["rune-ready".into(), f.clone()]);
-                (one.code == 0).then(|| one.out.trim().parse().unwrap_or(0))
+                (one.code == 0).then(|| one.out.trim().parse().ok()).flatten()
             }
         };
         snap.ready_by_rune.insert(f.clone(), n);
@@ -787,8 +812,7 @@ fn read_claims(pinned: &BTreeMap<String, String>, roster: &[String], task: &[Str
                 .collect()
         })
     };
-    let express = express_parts.into_iter().any(|(labels, ex)| any_express(labels, ex, |args| claim(pinned, args)));
-    snap.express_ready = Some(u32::from(express));
+    snap.express_ready = express_waiting(express_parts, |args| claim(pinned, args));
     bulk.code == 0 && !bulk.err.contains(sentinel::claim::NOT_PUBLISHED) && !sentinel::claim::readiness_publish_refused()
 }
 
@@ -916,17 +940,49 @@ pub fn metric(e: &Effects, input: &str) -> Result<String, String> {
 mod tests {
     use super::*;
 
-    #[test_id(tlxtmi1)]
+    fn said(code: i32, out: &str, err: &str) -> sentinel::claim::Outcome {
+        sentinel::claim::Outcome { code, out: out.into(), err: err.into() }
+    }
+
+    #[test_id(txhrbka)]
     #[test]
-    fn a_refused_rune_exclude_leaves_nothing_express_and_counts_nothing() {
-        let said = |code, out: &str| sentinel::claim::Outcome { code, out: out.into(), err: String::new() };
-        assert!(!any_express("plan".into(), said(2, ""), |_| panic!("counted with no exclusions")));
+    fn a_failed_rune_exclude_or_express_count_is_an_error_never_no_express_work() {
+        let refused = any_express("plan".into(), said(2, "", "no such rune"), |_| panic!("counted with no exclusions"));
+        assert!(refused.unwrap_err().contains("no such rune"));
+        for (code, out) in [(1, "0"), (1, ""), (0, "x")] {
+            let why = any_express("plan".into(), said(0, "", ""), |_| said(code, out, "store gone")).unwrap_err();
+            assert!(why.contains("store gone"), "{why}");
+        }
+        assert_eq!(any_express("plan".into(), said(0, "", ""), |_| said(0, "0", "")), Ok(false));
         let mut asked = Vec::new();
-        assert!(any_express("plan".into(), said(0, "repo:spira\n"), |a| {
+        let some = any_express("plan".into(), said(0, "repo:spira\n", ""), |a| {
             asked = a.to_vec();
-            said(0, "1")
-        }));
+            said(0, "1", "")
+        });
+        assert_eq!(some, Ok(true));
         assert_eq!(asked, ["ready-count", "plan", "repo:spira", "--express"]);
+    }
+
+    #[test_id(trzy8w5)]
+    #[test]
+    fn express_work_is_unknown_when_a_part_cannot_be_read_and_no_other_has_it() {
+        let parts = |codes: &[i32]| codes.iter().enumerate().map(|(i, c)| (format!("p{i}"), said(*c, "", "refused"))).collect::<Vec<_>>();
+        let count = |n: &'static str| move |_: &[String]| said(0, n, "");
+        assert_eq!(express_waiting(parts(&[0, 0]), count("0")), Some(0));
+        assert_eq!(express_waiting(parts(&[2, 0]), count("0")), None);
+        assert_eq!(express_waiting(parts(&[2, 0]), count("1")), Some(1));
+    }
+
+    #[test_id(t3pikuw)]
+    #[test]
+    fn an_unread_express_check_is_not_carried_and_leaves_the_throttled_builder_uncalled_with_a_claim_error() {
+        let read = Snapshot { urgent: Some(vec![]), express_ready: Some(0), throttle: true, ready_by_rune: [("builder".to_string(), Some(5))].into(), ..Snapshot::default() };
+        assert!(answered(true, &read), "positive control");
+        let unread = Snapshot { express_ready: None, ..read };
+        assert!(!answered(true, &unread));
+        let (next, acts) = decide(&Carry::default(), &unread);
+        assert!(acts.is_empty() && next.reading.is_none());
+        assert!(next.uncalled.unwrap()["builder"].starts_with("CLAIM-ERROR: the express check"));
     }
 
     #[test_id(twdkp6t)]

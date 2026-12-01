@@ -38,6 +38,14 @@ fn rune_home_is_spira_home_then_the_declared_release_and_refuses_naming_both() {
     assert!(err.contains("SPIRA_HOME") && err.contains("SPIRA_RELEASE"), "{err}");
 }
 
+/// A `--json` failure: the exit code, and stdout holding only the cause.
+fn assert_failed_as_json(o: &Outcome, code: i32, cause: &str) {
+    assert_eq!(o.code, code, "{o:?}");
+    let said: serde_json::Value = serde_json::from_str(o.out.trim()).unwrap_or_else(|e| panic!("{e}: {o:?}"));
+    assert_eq!(said.as_object().map(|m| m.len()), Some(1), "{o:?}");
+    assert!(said["error"].as_str().is_some_and(|e| e.contains(cause)), "{o:?}");
+}
+
 // ---- rune-ready / bulk-ready-by-rune: the machine's ready set --------------------------------
 mod full_repositories {
     use super::*;
@@ -246,8 +254,11 @@ mod full_repositories {
             assert!(counted.warnings.iter().any(|w| w.contains("builder") && w.contains("build folders cannot be counted")), "{:?}", counted.warnings);
             let a = Args::parse(&["builder".into()]).unwrap();
             let o = fx.with_env(base, |env| rune_ready_over(&a, env, fx.dir.path(), "builder", &open));
-            assert_eq!((o.code, o.out.as_str()), (1, "0"), "{o:?}");
+            assert_eq!((o.code, o.out.as_str()), (1, ""), "{o:?}");
             assert!(o.err.contains("build folders cannot be counted"), "{o:?}");
+            let a = Args::parse(&["builder".into(), "--json".into()]).unwrap();
+            let o = fx.with_env(base, |env| rune_ready_over(&a, env, fx.dir.path(), "builder", &open));
+            assert_failed_as_json(&o, 1, "build folders cannot be counted");
         }
     }
 
@@ -1003,6 +1014,78 @@ mod claim_view_read {
         let (_, st) = setup(0);
         let n = env_over(|env| machine_claimable_shared(&Args::parse(&[]).unwrap(), env, &st).unwrap().len());
         assert_eq!(n, 1);
+    }
+
+    #[test_id(torjkvw)]
+    #[test]
+    fn a_ready_count_that_cannot_read_the_store_prints_no_number() {
+        for (flags, json) in [(vec![""], false), (vec!["", "--json"], true), (vec!["", "--express"], false)] {
+            let (_, st) = setup(2);
+            let a = Args::parse(&flags.iter().map(|f| f.to_string()).collect::<Vec<_>>()).unwrap();
+            let o = env_over(|env| ready_count_over(&a, env, &st));
+            if json {
+                assert_failed_as_json(&o, 1, "unreadable");
+            } else {
+                assert_eq!((o.code, o.out.as_str()), (1, ""), "{o:?}");
+            }
+            assert!(o.err.starts_with("spira-claim: ready_count: ") && o.err.contains("unreadable"), "{o:?}");
+        }
+    }
+
+    #[test_id(txxcrel)]
+    #[test]
+    fn ready_count_with_no_openable_store_prints_no_number() {
+        for json in [false, true] {
+            let flags: Vec<String> = ["plan", "--timeout-s", "soon"].iter().map(|s| s.to_string()).chain(json.then(|| "--json".to_string())).collect();
+            let a = Args::parse(&flags).unwrap();
+            let o = env_over(|env| cmd_ready_count(&a, env));
+            if json {
+                assert_failed_as_json(&o, 1, "--timeout-s");
+            } else {
+                assert_eq!((o.code, o.out.as_str()), (1, ""), "{o:?}");
+            }
+        }
+    }
+
+    #[test_id(tyimqjg)]
+    #[test]
+    fn rune_ready_prints_no_number_on_any_failure_code() {
+        let dir = testkit::TempDir::new("claim-rune-ready-failures");
+        let runes = dir.path().join("runes");
+        let home = dir.path().to_str().unwrap().to_string();
+        let env = testkit::env(&[("SPIRA_HOME", Some(&home)), ("SPIRA_RUNES_DIR", Some(runes.to_str().unwrap()))]);
+        std::fs::create_dir_all(&runes).unwrap();
+        std::fs::write(runes.join("plain.rune"), "RUNE_LABELS=plan\n").unwrap();
+        std::fs::write(runes.join("wide.rune"), "RUNE_LABELS=$SPIRA_NO_SUCH_LABEL\n").unwrap();
+        for json in [false, true] {
+            let ready = |rune: &str| {
+                let flags: Vec<String> = std::iter::once(rune.to_string()).chain(json.then(|| "--json".to_string())).collect();
+                env_over(|env| cmd_rune_ready(&Args::parse(&flags).unwrap(), env))
+            };
+            let over_store = |rune: &str, open: &dyn Fn() -> Result<Store, String>| {
+                let flags: Vec<String> = std::iter::once(rune.to_string()).chain(json.then(|| "--json".to_string())).collect();
+                env_over(|env| rune_ready_over(&Args::parse(&flags).unwrap(), env, dir.path(), rune, open))
+            };
+            for (o, code, cause) in [
+                (ready("absent"), 2, "no rune in the runes"),
+                (over_store("wide", &|| panic!("a widening rune reads nothing")), 3, "SPIRA_NO_SUCH_LABEL"),
+                (over_store("plain", &|| Err("no socket".into())), 1, "no socket"),
+                (over_store("plain", &|| Ok(setup(2).1)), 1, "unreadable"),
+            ] {
+                if json {
+                    assert_failed_as_json(&o, code, cause);
+                } else {
+                    assert_eq!((o.code, o.out.as_str()), (code, ""), "{o:?}");
+                }
+                assert!(o.err.starts_with("spira-claim: rune_ready: ") && o.err.contains(cause), "{o:?}");
+            }
+        }
+        drop(env);
+        let _unset = testkit::env(&[("SPIRA_HOME", None), ("SPIRA_RELEASE", None)]);
+        let o = env_over(|env| cmd_rune_ready(&Args::parse(&["plain".into()]).unwrap(), env));
+        assert_eq!((o.code, o.out.as_str()), (1, ""), "{o:?}");
+        let o = env_over(|env| cmd_rune_ready(&Args::parse(&["plain".into(), "--json".into()]).unwrap(), env));
+        assert_failed_as_json(&o, 1, "SPIRA_HOME");
     }
 
     #[test_id(tlkia0o)]
