@@ -178,4 +178,13 @@ mod tests {
         let tree = Tree::from_paths(t.path(), [CONF_SH], std::iter::empty::<&str>());
         assert!(matches!(ConfKeyRegistry.check(&tree), Err(LintError::BadAllow { .. })));
     }
+
+    #[test_id(txib9pd)]
+    #[test]
+    fn a_planted_undeclared_key_is_reported_and_a_declared_one_is_not() {
+        let reg = Registry::from_dirs(&testkit::manifest_dir().parent().unwrap().join("spira")).unwrap();
+        assert!(round_trip(&keys(&["SPIRA_MAX_DWARVES"]), &reg).is_empty());
+        let found = round_trip(&keys(&["SPIRA_PLANTED_OFFENDER"]), &reg);
+        assert!(found.len() == 1 && found[0].contains("SPIRA_PLANTED_OFFENDER"), "{found:?}");
+    }
 }
