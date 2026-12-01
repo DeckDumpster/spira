@@ -201,6 +201,26 @@ mod tests {
         assert_eq!((rows[0]["event_type"].as_str(), rows[0]["new_value"].as_str(), rows[0]["actor"].as_str()), (Some("claimed"), Some("first"), Some("dwarf-1")));
     }
 
+    #[test_id(tivw4yf)]
+    #[test]
+    fn fact_add_refuses_an_unknown_kind_by_name_and_appends_nothing() {
+        let appended = std::cell::Cell::new(0);
+        let put: Put = &|f| {
+            appended.set(appended.get() + f.len());
+            Ok(())
+        };
+        let get: Get = &|_, _, _| Ok(Vec::new());
+        let add = |kind: &str| cmd_with(&argv(&["add", "sp-a", "--kind", kind, "--actor", "dwarf-1"]), put, get);
+        assert_eq!((add("claimed").0, appended.get()), (0, 1), "the positive control: an accepted kind is appended");
+
+        let (rc, out) = add("not-a-kind");
+
+        assert_eq!(rc, 3, "{out}");
+        assert_eq!(out, format!("fact add: unknown kind \"not-a-kind\" (want one of {})", fact_kind::accepted()));
+        assert!(out.contains("(want one of claimed, requeued, reopen, "), "{out}");
+        assert_eq!(appended.get(), 1);
+    }
+
     #[test_id(tuzviow)]
     #[test]
     fn fact_list_raw_answers_the_rows_unshaped_so_a_process_outside_the_service_reads_what_the_service_does() {
