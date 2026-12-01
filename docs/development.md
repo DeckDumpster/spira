@@ -236,7 +236,7 @@ defines. A step that meets a tool failure must exit 75, not 1, so the gate does 
 fence prints a line `fence: <name> checked <n> <unit>` on success. A trial that exits 0 while a fence it ran
 is missing its line, or reports `checked 0`, is `NO_VERDICT` with `reason=fence-silent`, never a pass.
 
-`lifecycle-guard [--json] [--gate] [--rules <file>] <path>...` has no allow list: a finding is cleared by
+`lifecycle-guard [--gate] <path>...` has no allow list: a finding is cleared by
 moving the access behind `spira-lc` or deleting it.
 
 `spira-lint` exits 0 clean, 1 on a finding, 2 on a usage error, 3 when a rule refused to report clean (it

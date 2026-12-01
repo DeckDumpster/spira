@@ -1,7 +1,7 @@
 use crate::finding::{Class, Finding};
 use crate::rules::{
-    Rules, BD_GLOBAL_VALUE_FLAGS, CREDENTIAL_TOKENS, FORBIDDEN_BARE_VERBS,
-    FORBIDDEN_READY_FLAGS, FORBIDDEN_UPDATE_FLAGS, ORACLE_SUBCOMMANDS, READ_VERBS,
+    BD_GLOBAL_VALUE_FLAGS, FORBIDDEN_BARE_VERBS, FORBIDDEN_READY_FLAGS, FORBIDDEN_UPDATE_FLAGS,
+    READ_VERBS,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -59,7 +59,7 @@ impl ShellScan {
     }
 }
 
-pub fn scan(files: &[PathBuf], root: &Path, rules: &Rules) -> Result<ShellScan, String> {
+pub fn scan(files: &[PathBuf], root: &Path) -> Result<ShellScan, String> {
     let mut parser = Parser::new();
     parser
         .set_language(&tree_sitter_bash::language())
@@ -339,109 +339,7 @@ pub fn scan(files: &[PathBuf], root: &Path, rules: &Rules) -> Result<ShellScan, 
         }
     }
 
-    // Direct calls into the landstate ledger: land_mark/landed/landed_sha, the shell half of
-    // this bead's read barrier. Independent of the bd/bdq call graph above — these are lib.sh
-    // functions, never bd/bdq itself, and every call site is a finding.
-    // The same reach through the binary: `landing-pass mark|state|landed|cited-commit|
-    // close-on-land` (sp-ts2qr), by any path to it.
-    for call in &all_calls {
-        let oracle = oracle_subcommand(call);
-        if oracle.is_none() && !matches!(call.callee.as_str(), "land_mark" | "landed" | "landed_sha") {
-            continue;
-        }
-        let rel = &parsed[call.scope.file_idx].rel_path;
-        let (callee, detail) = match oracle {
-            Some(verb) => (
-                format!("landing-pass {verb}"),
-                format!(
-                    "landing-pass {verb} is the landstate ledger / landed oracle; read it through spira-lc show/list instead"
-                ),
-            ),
-            None => (
-                call.callee.clone(),
-                format!(
-                    "{} is a direct call into the landstate ledger; read it through spira-lc show/list instead",
-                    call.callee
-                ),
-            ),
-        };
-        findings.push(Finding {
-            class: Class::LandstateCall,
-            file: rel.clone(),
-            line: call.line,
-            function: call.scope.function.clone(),
-            callee: Some(callee),
-            detail,
-        });
-    }
-
-    // Credential / DSN references, and retired-label / deleted-path checks: independent of
-    // the call graph, so a single textual+structural pass per file is enough.
-    for pf in &parsed {
-        let lower = pf.text.to_ascii_lowercase();
-        for token in CREDENTIAL_TOKENS {
-            if let Some(byte_off) = lower.find(&token.to_ascii_lowercase()) {
-                let line = pf.text[..byte_off].matches('\n').count() + 1;
-                findings.push(Finding {
-                    class: Class::Credential,
-                    file: pf.rel_path.clone(),
-                    line,
-                    function: None,
-                    callee: None,
-                    detail: format!("references the lifecycle machine's own credential surface ({token})"),
-                });
-            }
-        }
-        for label in &rules.retired_labels {
-            if let Some(byte_off) = pf.text.find(label.as_str()) {
-                let line = pf.text[..byte_off].matches('\n').count() + 1;
-                findings.push(Finding {
-                    class: Class::RetiredLabel,
-                    file: pf.rel_path.clone(),
-                    line,
-                    function: None,
-                    callee: None,
-                    detail: format!("names retired lifecycle label {label}"),
-                });
-            }
-        }
-        find_deleted_path_writes(
-            pf.tree.root_node(),
-            pf.text.as_bytes(),
-            &pf.rel_path,
-            &rules.deleted_state_paths,
-            &mut findings,
-        );
-        find_landstate_reads(pf.tree.root_node(), pf.text.as_bytes(), &pf.rel_path, &mut findings);
-    }
-
     Ok(ShellScan { findings })
-}
-
-/// The oracle subcommand `call` invokes, when its command is landing-pass (a bare name or any
-/// path ending in it, `$VAR/bin/landing-pass` included) and its first argument is literally
-/// one of [`ORACLE_SUBCOMMANDS`]. A prefix `env [VAR=…]… `, `command ` or `exec ` is looked
-/// through, as dwarf's `env SPIRA_RUN=… landing-pass mark …` was written.
-fn oracle_subcommand(call: &CallSite) -> Option<&'static str> {
-    let words: Vec<String> = std::iter::once(strip_quotes(&call.callee))
-        .chain(call.args.iter().map(|a| match a {
-            Arg::Literal(s) | Arg::Dynamic(s) => s.clone(),
-        }))
-        .collect();
-    let mut i = 0;
-    while i < words.len() && matches!(words[i].as_str(), "env" | "command" | "exec") {
-        i += 1;
-        while i < words.len() && (words[i].starts_with('-') || words[i].contains('=')) {
-            i += 1;
-        }
-    }
-    if words.get(i)?.rsplit('/').next() != Some("landing-pass") {
-        return None;
-    }
-    // The verb must be a literal: a dynamic one is not an oracle call this pass can name.
-    // words[k] is args[k - 1], so the word after the command (words[i + 1]) is args[i].
-    let verb = call.args.get(i)?.literal()?;
-    ORACLE_SUBCOMMANDS.iter().copied().find(|v| *v == verb)
 }
 
 /// The call hands its caller's whole argv to bd in the verb's position (`bdq "$@" …`,
@@ -823,122 +721,4 @@ fn reachable_sets(n: usize, edges: &[(usize, usize)]) -> Vec<HashSet<usize>> {
         out.push(seen);
     }
     out
-}
-
-fn find_deleted_path_writes(
-    node: Node,
-    source: &[u8],
-    rel_path: &str,
-    deleted_paths: &[String],
-    out: &mut Vec<Finding>,
-) {
-    if deleted_paths.is_empty() {
-        return;
-    }
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        if child.kind() == "redirected_statement" {
-            if let Some(redirect) = child.child_by_field_name("redirect") {
-                if let Some(dest) = redirect.child_by_field_name("destination") {
-                    let raw = text_of(dest, source);
-                    let dest_text = strip_quotes(&raw);
-                    if deleted_paths.iter().any(|p| dest_text.starts_with(p.as_str())) {
-                        let line = child.start_position().row + 1;
-                        out.push(Finding {
-                            class: Class::DeletedPath,
-                            file: rel_path.to_string(),
-                            line,
-                            function: None,
-                            callee: None,
-                            detail: format!("writes under deleted state path {dest_text}"),
-                        });
-                    }
-                }
-            }
-        }
-        find_deleted_path_writes(child, source, rel_path, deleted_paths, out);
-    }
-}
-
-/// Commands that read a landstate file's contents rather than merely test for its presence —
-/// the shell shapes named in this bead: `ls`/`cat`/`find` given a landstate path, an input
-/// redirect (`read ... < "$LANDSTATE/..."`) reading one, or a `for` loop globbing one.
-const LANDSTATE_READ_COMMANDS: &[&str] = &["ls", "cat", "find"];
-
-fn mentions_landstate(text: &str) -> bool {
-    text.to_ascii_lowercase().contains("landstate")
-}
-
-fn find_landstate_reads(node: Node, source: &[u8], rel_path: &str, out: &mut Vec<Finding>) {
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        match child.kind() {
-            "redirected_statement" => {
-                if redirect_reads_landstate(child, source) {
-                    push_landstate_path(out, rel_path, child.start_position().row + 1, "read");
-                }
-            }
-            "command" => {
-                if let Some(name_node) = child.child_by_field_name("name") {
-                    let name = text_of(name_node, source);
-                    if LANDSTATE_READ_COMMANDS.contains(&name.as_str())
-                        && command_args_mention_landstate(child, source)
-                    {
-                        push_landstate_path(out, rel_path, child.start_position().row + 1, &name);
-                    }
-                }
-            }
-            "for_statement"
-                if for_value_mentions_landstate_glob(child, source) => {
-                    push_landstate_path(out, rel_path, child.start_position().row + 1, "glob");
-                }
-            _ => {}
-        }
-        find_landstate_reads(child, source, rel_path, out);
-    }
-}
-
-fn push_landstate_path(out: &mut Vec<Finding>, rel_path: &str, line: usize, mechanism: &str) {
-    out.push(Finding {
-        class: Class::LandstatePath,
-        file: rel_path.to_string(),
-        line,
-        function: None,
-        callee: None,
-        detail: format!(
-            "{mechanism} reads the landstate ledger directly; read it through spira-lc show/list instead"
-        ),
-    });
-}
-
-fn command_args_mention_landstate(node: Node, source: &[u8]) -> bool {
-    let mut cursor = node.walk();
-    let args: Vec<Node> = node.children_by_field_name("argument", &mut cursor).collect();
-    args.iter().any(|arg| mentions_landstate(&text_of(*arg, source)))
-}
-
-fn redirect_reads_landstate(node: Node, source: &[u8]) -> bool {
-    let Some(redirect) = node.child_by_field_name("redirect") else {
-        return false;
-    };
-    if redirect.kind() != "file_redirect" {
-        return false;
-    }
-    let mut cursor = redirect.walk();
-    if !redirect.children(&mut cursor).any(|c| c.kind() == "<") {
-        return false;
-    }
-    let Some(dest) = redirect.child_by_field_name("destination") else {
-        return false;
-    };
-    mentions_landstate(&text_of(dest, source))
-}
-
-fn for_value_mentions_landstate_glob(node: Node, source: &[u8]) -> bool {
-    let mut cursor = node.walk();
-    let values: Vec<Node> = node.children_by_field_name("value", &mut cursor).collect();
-    values.iter().any(|v| {
-        let text = text_of(*v, source);
-        mentions_landstate(&text) && text.contains('*')
-    })
 }

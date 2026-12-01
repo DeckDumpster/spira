@@ -6,9 +6,8 @@
 //! the port's implementation; other crates reach bd's status only through spira-lc's verbs
 //! (`bd-close-rust`, `bd-reopen-rust`).
 
-use crate::bd_status::{is_test_file, restore_short_literals};
+use crate::bd_status::{is_test_file, mask_rust, restore_short_literals};
 use crate::finding::{Class, Finding};
-use crate::landstate::mask_rust;
 use regex::Regex;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
