@@ -100,7 +100,7 @@ case "$rot" in
     *) echo "round-image-preflight: SPIRA_PREFLIGHT_CACHE_ROOT resolves to $ROOT, whose disk cannot be read from ${SYSFS}; refusing" >&2; exit 75 ;;
 esac
 CACHE="$ROOT/cache"
-mkdir -p "$CACHE/registry" "$CACHE/target" "$CACHE/apt" "$CACHE/toolchains" "$ROOT/storage" "$ROOT/run" "$ROOT/tmp" || exit 75
+mkdir -p "$CACHE/registry" "$CACHE/target" "$CACHE/toolchains" "$ROOT/storage" "$ROOT/run" "$ROOT/tmp" || exit 75
 export TMPDIR="$ROOT/tmp"
 log="$(mktemp)"; list="$(mktemp)"
 git -C "$TREE" ls-files -z --cached --others --exclude-standard \
@@ -110,15 +110,15 @@ git -C "$TREE" ls-files -z --cached --others --exclude-standard \
 PODMAN=(podman --root "$ROOT/storage" --runroot "$ROOT/run")
 mounts=(-v "$TREE:/src:ro" -v "$list:/tree.list:ro" -v "$HERE/round-image-preflight-guest.sh:/guest.sh:ro"
         -v "$CACHE/registry:/cache/registry" -v "$CACHE/target:/cache/target"
-        -v "$CACHE/apt:/var/cache/apt/archives" -v "$CACHE/toolchains:/cache/toolchains")
+        -v "$CACHE/toolchains:/cache/toolchains")
 
 pkg_only=0
 [ "$plan" = package-list ] && pkg_only=1
 
 start=$SECONDS
 if [ "$pkg_only" = 1 ]; then
-    printf '%s\n' 'set -euo pipefail' 'export DEBIAN_FRONTEND=noninteractive' 'apt-get update -qq' "$apt_line" \
-        | timeout "$LIMIT" "${PODMAN[@]}" run --rm -i --network host -v "$CACHE/apt:/var/cache/apt/archives" "$IMAGE" \
+    printf '%s\n' 'set -euo pipefail' 'export DEBIAN_FRONTEND=noninteractive' 'rm -f /etc/apt/apt.conf.d/docker-clean' 'apt-get update -qq' "$apt_line" \
+        | timeout "$LIMIT" "${PODMAN[@]}" run --rm -i --network host "$IMAGE" \
             bash -s >"$log" 2>&1
 else
     toolchain="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' "$TREE/rust-toolchain.toml")"
