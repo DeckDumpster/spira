@@ -27,6 +27,11 @@ fn stamp(path: &PathBuf) -> Stamp {
     Some((m.modified().ok()?, m.len()))
 }
 
+/// How often [`changed`] looks at the file; a declared 0 would spin, so it counts as 1.
+pub fn tick() -> Result<Duration, String> {
+    spira_config::process::cfg_parse::<u64>("SPIRA_LOOM_TICK").map(|s| Duration::from_secs(s.max(1)))
+}
+
 /// The file Loom's config is edited in: the last layer of `SPIRA_TOML`.
 pub fn conf_file() -> Option<PathBuf> {
     let spec = spira_config::process::spec().ok()?;
@@ -105,5 +110,22 @@ mod tests {
         std::fs::write(&file, "pinned = 22\n").unwrap();
         let why = tokio::time::timeout(Duration::from_secs(5), w).await.expect("restart").unwrap();
         assert!(why.starts_with("config changed (PINNED=pinned = 1 → PINNED=pinned = 22"), "{why}");
+    }
+
+    #[test_id(tax5o2o)]
+    #[test]
+    fn the_config_check_tick_is_the_declared_value_floored_at_one_and_a_missing_key_is_refused_by_name() {
+        let dir = testkit::TempDir::new("loom-tick");
+        let missing = spira_config::process::fixture_toml_without(dir.path(), &[], "SPIRA_LOOM_TICK");
+        {
+            let _env = testkit::env(&[("SPIRA_TOML", missing.to_str()), ("SPIRA_LOOM_TICK", None)]);
+            let err = tick().expect_err("a missing key must refuse");
+            assert!(err.contains("SPIRA_LOOM_TICK"), "{err}");
+        }
+        for (declared, want) in [("7", 7), ("0", 1)] {
+            let set = spira_config::process::fixture_toml(dir.path(), &[("SPIRA_LOOM_TICK", declared)]);
+            let _env = testkit::env(&[("SPIRA_TOML", set.to_str()), ("SPIRA_LOOM_TICK", None)]);
+            assert_eq!(spira_config::process::with_fresh(tick).unwrap(), Ok(Duration::from_secs(want)), "{declared}");
+        }
     }
 }

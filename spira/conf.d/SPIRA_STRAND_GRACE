@@ -1,0 +1,6 @@
+TYPE=u64
+GROUP=strand
+DOC=Seconds a stranded-work finding must age before strand acts on it.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_STRAND_GRACE:=900}"
+SPIRA_CONF_DEFAULT_EOF
