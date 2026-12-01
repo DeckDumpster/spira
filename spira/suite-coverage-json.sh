@@ -26,6 +26,8 @@ emit_rust() {
     local line file ids id first_id
     local -A seen=()
     while IFS= read -r line; do
+        # A grep of a ref prefixes each line with `<ref>:`.
+        [ -z "${1:-}" ] || line="${line#"$1:"}"
         file="${line%%:*}"
         ids="$(printf '%s' "${line#*:}" | grep -oE 'UC-[a-z0-9-]+-[0-9]+')"
         for id in $ids; do seen["$file"]="${seen[$file]:-} $id"; done
