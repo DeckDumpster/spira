@@ -2823,7 +2823,7 @@ mod tests {
     fn own_ids_reads_a_bead_commit_and_a_round_merge() {
         assert_eq!(own_ids("sp-ab12: fix the thing"), vec!["sp-ab12"]);
         assert_eq!(own_ids("spira: round r-35: merge sp-v70e42 (38569ce9)"), vec!["sp-v70e42"]);
-        assert_eq!(own_ids("sp-aflyc.2: sim world stores"), vec!["sp-aflyc.2"]);
+        assert_eq!(own_ids("sp-aflyc.2: sim run stores"), vec!["sp-aflyc.2"]);
         assert!(own_ids("repoint sp-x to the new path").is_empty(), "a mention is not the bead's own work");
         assert!(own_ids("gate: cache fences").is_empty());
     }

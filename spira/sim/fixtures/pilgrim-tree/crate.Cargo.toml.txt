@@ -1,7 +1,0 @@
-[package]
-name = "pilgrim-fixture"
-version = "0.1.0"
-edition = "2021"
-
-[dev-dependencies]
-spira-test-id = { path = "../test-id" }

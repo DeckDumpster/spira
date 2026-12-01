@@ -309,9 +309,8 @@ faults of ordering and timing across many tasks, which unit tests of single comp
 
 It works because tasks are pure handlers whose effects can be replaced by doubles, and because programs
 take their clock, randomness, processes and files through ports with real and simulated implementations.
-A scenario runs either the scheduler's real task table in one process with every effect a double, or real
-harness programs inside a private scratch world with stand-ins for the forge, the test machines and the
-agent.
+A scenario runs the scheduler's real task table in one process with every effect a double, or plays its
+decision of which runes to call, pass by pass.
 
 Read more: [simulator](components/simulator.md), [foundations](components/foundations.md). To set up, run or
 change the harness, continue with [install](install.md), [operating](operating.md) and

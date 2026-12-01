@@ -49,7 +49,6 @@ integration = ["lifecycle/integration", "reconciler/integration", "reconciler-en
 [dependencies]
 spira-otel = { path = "../spira-otel" }
 serde = { version = "1", features = ["derive"] }
-toml = "0.8"
 spira-config = { path = "../spira-config" }
 runtime = { path = "../runtime" }
 serde_json = "1"
@@ -59,6 +58,7 @@ state-store = { path = "../state-store" }
 reconciler-engine = { path = "../reconciler-engine" }
 
 [dev-dependencies]
+toml = "0.8"
 spira-test-id = { path = "../spira-test-id" }
 spira-runtime = { path = "../spira-runtime" }
 lifecycle = { path = "../lifecycle" }

@@ -1,4 +1,4 @@
-//! The round scenarios of `spira/sim/scenarios/` ported to the loop world
+//! The round scenarios ported to the loop world
 //! (`spira_sim::loopworld`): the service's registrations on the `VirtualDriver`, every effect a
 //! double (ruling D6). `batcher.local`'s machine decides; each test lays doubles over the legs its
 //! property turns on (a stale open round's re-drive, a red-early corpus and its attribution) and

@@ -32,7 +32,7 @@ pub struct SuiteHeaders {
     /// running weights fit the container's pids budget.
     #[serde(default)]
     pub pids: Option<u32>,
-    /// `# lane: <name>` — suites of a lane share their own slot budget (sim worlds).
+    /// `# lane: <name>` — suites of a lane share their own slot budget (`sim`).
     #[serde(default)]
     pub lane: Option<String>,
 }

@@ -304,5 +304,5 @@ its group document.
 | [Messaging and law](components/messaging-and-law.md) | Publishing and subscribing to topics, mail and asks, statutes and runbooks. |
 | [Cockpit](components/cockpit.md) | The terminal layout, the collector and ops pane, the status line, ask tools and the review flows. |
 | [Intake](components/intake.md) | Work entering from forge issues, shared-crate releases, product hosts and runtimes leaving support. |
-| [Simulator](components/simulator.md) | The seeded virtual-time loop, effect doubles, scratch worlds and scenarios. |
+| [Simulator](components/simulator.md) | The seeded virtual-time loop, effect doubles and scenarios. |
 | [Scripts, units and workflows](components/scripts-units-and-workflows.md) | The shell layer, the unit templates, the CI workflows and the top-level files. |

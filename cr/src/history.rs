@@ -123,7 +123,7 @@ mod tests {
     #[test]
     fn bead_of_reads_a_landed_commit_and_a_dwarf_commit_and_nothing_else() {
         assert_eq!(bead_of("spira: land sp-ab12 — the title").as_deref(), Some("sp-ab12"));
-        assert_eq!(bead_of("sp-aflyc.2: sim world").as_deref(), Some("sp-aflyc.2"));
+        assert_eq!(bead_of("sp-aflyc.2: sim run").as_deref(), Some("sp-aflyc.2"));
         assert_eq!(bead_of("repoint sp-x: later"), None);
         assert_eq!(bead_of("gate: cache"), None);
     }

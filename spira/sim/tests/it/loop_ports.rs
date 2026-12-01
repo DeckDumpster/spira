@@ -1,4 +1,4 @@
-//! The world scenarios of `spira/sim/scenarios/` whose property is the loop's own, ported to the
+//! Scenarios whose property is the loop's own, ported to the
 //! loop world (`spira_sim::loopworld`): the service's registrations on the `VirtualDriver`, every
 //! effect a double (ruling D6). Each test names the scenario it replaces and asserts that
 //! scenario's property on the service's own tasks.

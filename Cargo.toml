@@ -174,15 +174,14 @@ opt-level = 2
 opt-level = 2
 
 # Every dependency optimised, as the unittest profile does: they are compiled once and cached,
-# while at opt-level 0 each process of a sim world paid for toml/serde parsing its config and the
-# gate for sha2 over its own binaries (~10 MB/s).
+# while at opt-level 0 each harness process a test started paid for toml/serde parsing its config
+# and the gate for sha2 over its own binaries (~10 MB/s).
 [profile.dev.package."*"]
 opt-level = 2
 debug = false
 
 # Every Rust binary resolves its config at start (13 ms here at opt-level 0, 3 ms optimised), and
-# a sim world starts a few hundred of them; the sim is the stand-in for the forge and the probes
-# those worlds call on every step.
+# tests that start real programs start many of them.
 [profile.dev.package.spira-config]
 opt-level = 2
 [profile.dev.package.spira-store]
@@ -241,15 +240,14 @@ opt-level = 2
 opt-level = 2
 
 # Every dependency optimised, as the unittest profile does: they are compiled once and cached,
-# while at opt-level 0 each process of a sim world paid for toml/serde parsing its config and the
-# gate for sha2 over its own binaries (~10 MB/s).
+# while at opt-level 0 each harness process a test started paid for toml/serde parsing its config
+# and the gate for sha2 over its own binaries (~10 MB/s).
 [profile.dwarf.package."*"]
 opt-level = 2
 debug = false
 
 # Every Rust binary resolves its config at start (13 ms here at opt-level 0, 3 ms optimised), and
-# a sim world starts a few hundred of them; the sim is the stand-in for the forge and the probes
-# those worlds call on every step.
+# tests that start real programs start many of them.
 [profile.dwarf.package.spira-config]
 opt-level = 2
 [profile.dwarf.package.spira-store]

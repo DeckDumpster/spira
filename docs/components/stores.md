@@ -119,7 +119,7 @@ What this group offers:
 | Every crate that reads or writes harness state | `LcClient` and the typed row functions in `spira-store`. The rule for callers: treat exit 3 as final, treat exit 2 as unknown, and never read "cannot tell" as "no row". |
 | [Runtime](runtime.md), [Cockpit](cockpit.md), [Rounds and landing](rounds-and-landing.md) | `store_view::Projection` for hot reads, with the revision of each answer. |
 | [Rounds and landing](rounds-and-landing.md) | `limits::MAX_CUT_MEMBERS` and `cut_fits`: the largest round whose records fit one transaction. |
-| [Simulator](simulator.md) | `MemBackend` and the contract on a virtual clock, so a simulated world runs the real store rules. |
+| [Simulator](simulator.md) | `MemBackend` and the contract on a virtual clock, so a replay runs the real store rules. |
 | Operators | The pages of `loom`; `store-persist age` as a check of the planning store's durable copy. See [Operating](../operating.md). |
 
 ## Invariants the group holds

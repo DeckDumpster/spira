@@ -167,4 +167,4 @@ checked by hook and by `work statute-check`.
 
 **Offers to the [cockpit](cockpit.md) and the [simulator](simulator.md).** The capacity pause, the trace
 readers and the archivist's state files are read by the status displays. The simulator runs the same
-planner, the same claim ranking and the same `dwarf` argv against a stub agent.
+planner.

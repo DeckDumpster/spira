@@ -5,7 +5,6 @@
 extern crate spira_test_id;
 mod common;
 
-mod actors;
 mod fixture_schema;
 mod profile_tasks;
 mod replay;

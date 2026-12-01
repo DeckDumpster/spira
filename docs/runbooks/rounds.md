@@ -7,24 +7,15 @@ Set these before you copy a command: `REPO` (the registered repo), `BATCH` (the 
 id), `BEAD` (a CERTIFIED bead), `REV` (the store revision a cutover is pinned to), `WHY` (a
 reason a reader months from now can act on), and `SPIRA_TOML` (the config file).
 
-## What proves this runbook
-
-Every command sits in a block headed `<!-- check: NAME -->`, and every line names the exit it
-must give: `# exits N`, or `# exits N, retried` for a command re-run until it does. The world
-scenario `spira/sim/scenarios/rc-cutover-mode.toml` runs each block against a sim world, in the
-order a cutover meets them, and fails on the first command that exits otherwise. A line marked
-`# not checked:` says why a sim world cannot run it; nothing else is skipped.
-
 ## Pause a repo's rounds lane
 
 A scoped stop on `rounds` holds the batcher's cuts for one repo. Running rounds finish; nothing
 new is cut, and every reader shows the stop as deliberate, with its owner and release condition.
 
-<!-- check: pause-rounds -->
 ```sh
-world pause --repo "$REPO" --lanes rounds --reason "$WHY" --until "the drill ends"   # exits 0
-world status   # exits 0
-world unpause --repo "$REPO" --lanes rounds   # exits 0
+world pause --repo "$REPO" --lanes rounds --reason "$WHY" --until "the drill ends"
+world status
+world unpause --repo "$REPO" --lanes rounds
 ```
 
 **Success:** `world status` prints `scoped stop <repo> [rounds] owner=concierge`; after the
@@ -38,11 +29,10 @@ An install that deletes `run/queue` record files needs zero non-terminal rounds 
 round opened by the batcher is lost with its record. Stop the cuts, wait for the rounds in
 flight, install, then lift the stop.
 
-<!-- check: drain-rounds -->
 ```sh
-world pause --repo "$REPO" --lanes rounds --reason "$WHY" --until "the install lands"   # exits 0
-queue round status "$REPO" | grep -qx 'round=none'   # exits 0, retried
-world unpause --repo "$REPO" --lanes rounds   # exits 0
+world pause --repo "$REPO" --lanes rounds --reason "$WHY" --until "the install lands"
+queue round status "$REPO" | grep -qx 'round=none'
+world unpause --repo "$REPO" --lanes rounds
 ```
 
 **Success:** `queue round status` prints `round=none` for every repo before the install starts.
@@ -55,10 +45,9 @@ world unpause --repo "$REPO" --lanes rounds   # exits 0
 exits 0 when the round landed and 1 for anything else, the round left open; re-run it once the
 cause is fixed.
 
-<!-- check: hand-land -->
 ```sh
-queue round open "$REPO" --members "$BEAD" --name "$BATCH" --by concierge   # exits 0
-round-recert --drive --batch "$BATCH" --repo "$REPO"   # exits 0, retried
+queue round open "$REPO" --members "$BEAD" --name "$BATCH" --by concierge
+round-recert --drive --batch "$BATCH" --repo "$REPO"
 ```
 
 **Success:** `round-recert: <batch> landed at <head>`.
@@ -83,21 +72,19 @@ and no dwarf is live, records `{rev, reason, owner, since, stops}` at `run/world
 and removes `run/world.halted`. Round drivers then pass the halt check and still honour scoped
 stops; nothing else lands, claims or remediates. `world start` refuses while it holds.
 
-<!-- check: cutover-enter -->
 ```sh
-world stop --why "$WHY"   # exits 0
-world cutover-mode --rev "$REV" --reason "$WHY"   # exits 0
-world status | grep -q 'CUTOVER MODE'   # exits 0
-world start   # exits 1
+world stop --why "$WHY"
+world cutover-mode --rev "$REV" --reason "$WHY"
+world status | grep -q 'CUTOVER MODE'
+world start
 ```
 
 Drive rounds with the hand-land entry. To leave, stop the world: the stamp is written again and
 exactly the stops cutover mode laid are lifted; a stop that was there before it is put back.
 
-<!-- check: cutover-leave -->
 ```sh
-world stop --why "$WHY"   # exits 0
-world status | grep -q 'CUTOVER MODE'   # exits 1
+world stop --why "$WHY"
+world status | grep -q 'CUTOVER MODE'
 ```
 
 **Success:** `spira: CUTOVER MODE ... leave with: world stop` while it holds; `spira: HALTED
@@ -111,12 +98,11 @@ R3's batcher units and code are intact, and its queue reads rounds from the shar
 rollback reactivates it. Before the batcher runs again, land every GREEN controller round with
 the hand-land entry and abandon the rest with their evidence noted.
 
-<!-- check: rollback -->
 ```sh
-release activate "$R3"   # not checked: a sim world has no release to activate
-queue round status "$REPO"   # exits 0
-queue round abandon "$BATCH" "$REPO" --reason "$WHY" --by concierge   # exits 0
-queue round status "$REPO" | grep -qx 'round=none'   # exits 0
+release activate "$R3"
+queue round status "$REPO"
+queue round abandon "$BATCH" "$REPO" --reason "$WHY" --by concierge
+queue round status "$REPO" | grep -qx 'round=none'
 ```
 
 **Success:** `round=none` for every repo, then `world start`.
