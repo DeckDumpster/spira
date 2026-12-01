@@ -14,7 +14,7 @@
 //! - Cadence 30 s, single-flight per queue repo; repos run independently (today they run in series, `main.rs:1217`).
 //! - Admitted only while `SPIRA_BATCHER_FORGE_ENABLE != 0` (`main.rs:1299`, `:1204`). No pacing:
 //!   pacing applies to queue.local only (`main.rs:1327`).
-//! - Wakes (`WAKES`): `work.submitted`, `queue.step.cut_wanted` from [[queue-step]]; `unit.ran` for its own legs.
+//! - Wakes (`WAKES`): `work.submitted`, `queue.step.cut_wanted` from [[queue-step]].
 //!   No wake follows a gate's certifies-nothing mark: the next tick reads it.
 //!
 //! ## Observe
@@ -587,6 +587,7 @@ impl Handler for BatcherForge {
             Ok(leg) => on_outcome(carry, effect, ok, body, &leg, ev.at),
             Err(_) => (carry.clone(), vec![]),
         };
+        // `handle_p2` takes both: the forge batcher starts no leg, so none ends and none is read.
         let ran = |_: &Carry, _: &UnitRan| None;
         let legs = |_: &Carry| Vec::new();
         handle_p2(&P2 { shape: &SHAPE, cadence: &self.cadence, acts: ACTS, emits: EMITS, effects: EFFECTS, wakes: WAKES }, view, ev, On { observed, outcome, ran, legs })

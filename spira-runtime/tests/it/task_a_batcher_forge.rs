@@ -618,5 +618,8 @@ fn a_forge_row_stored_mid_corpus_loads_as_idle() {
         let json = format!(r#"{{"repos":{{"spira":{{"state":"{stored}","suites":true,"conflict_streaks":{{}},"leg":"spira.c1","leg_at_ms":5,"run":2,"round_key":"sp-a:t1","members":[["sp-a","t1"]]}}}}}}"#);
         let carry: Carry = serde_json::from_str(&json).unwrap_or_else(|e| panic!("{stored}: {e}"));
         assert_eq!(carry.repos["spira"].state, State::Idle, "{stored}");
+        let (next, acts) = decide(&carry, &Snapshot { repos: [("spira".to_string(), repo(vec![certified("sp-a", "t1"), certified("sp-b", "t2")]))].into(), ..idle() });
+        assert_eq!(next.repos["spira"].state, State::Assembling, "{stored}: cut afresh");
+        assert!(acts.iter().any(|a| a.effect == ASSEMBLE), "{stored}: {acts:?}");
     }
 }
