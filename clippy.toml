@@ -2,8 +2,7 @@
 # built, stopping at the first file it finds — so the lifecycle crate (once it exists) lifts
 # this locally with a clippy.toml of its own next to its Cargo.toml, and every other crate
 # keeps inheriting this one. That split is the enforcement: only the lifecycle crate may ever
-# hold a connection to the lifecycle store: see the lifecycle-guard crate for the shell-side half
-# of the same rule.
+# hold a connection to the lifecycle store.
 disallowed-methods = [
     { path = "sqlx::query", reason = "raw SQL against the lifecycle store must go through the lifecycle crate" },
     { path = "sqlx::query_as", reason = "raw SQL against the lifecycle store must go through the lifecycle crate" },
