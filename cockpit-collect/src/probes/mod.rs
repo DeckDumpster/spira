@@ -53,8 +53,8 @@ fn push(out: &mut Kv, k: &str, v: impl Into<String>) {
 /// Every registered config key this probe library reads, resolved ONCE through
 /// `spira_config::process::cfg`/`cfg_parse` (the one door, per Ryan 2026-10-05: one source of
 /// config) and passed down to every `*_keys` function that needs a value — never read a
-/// second time via `std::env::var`. Built by [`Cfg::load`], called once per `once`/`probe`
-/// invocation (`main::cmd_once`/`cmd_probe`), after `io::bootstrap_config` (which still
+/// second time via `std::env::var`. Built by [`Cfg::load`], called once per `probe`
+/// invocation (`main::cmd_probe`), after `io::bootstrap_config` (which still
 /// exports resolved config into this process's own environment, but only so the frozen
 /// `lib.sh` bridge's children see it — never as a second path back into this crate's own
 /// Rust logic). `Default` exists for tests only: every field defaults to empty/zero, never a
@@ -157,37 +157,6 @@ pub fn render(kv: &Kv) -> String {
         s.push('\n');
     }
     s
-}
-
-/// `probe()`: the full backward-compatible serial pass `cockpit.sh once`/`loop` ran, in the
-/// bash's own order. SP_AT first (`now_keys` emits it as its first line), SP_PASS_SECS last.
-pub fn full_pass(cfg: &Cfg) -> Kv {
-    let start = io::now();
-    let mut out = Kv::new();
-    out.extend(now_keys(cfg));
-    out.extend(core_detail::core_detail_keys(cfg));
-    out.extend(core_counts_keys());
-    out.extend(slots_keys(cfg));
-    out.extend(admission::admission_keys());
-    out.extend(tsd::tsd_keys());
-    out.extend(unsent::unsent_keys(cfg));
-    out.extend(queue::queue_keys(cfg));
-    out.extend(round::round_keys(cfg.round_cap_secs));
-    out.extend(inflight::inflight_keys(cfg));
-    out.extend(goodput::goodput_keys());
-    out.extend(reachable::reachable_keys(cfg));
-    out.extend(well_keys(cfg));
-    out.extend(repo_label_keys(cfg));
-    out.extend(strand_keys());
-    out.extend(dup_refs_keys());
-    out.extend(livelock_keys());
-    out.extend(sop_keys());
-    out.extend(ratelim::ratelim_keys());
-    out.extend(statute_keys(cfg));
-    out.extend(drift_keys_one_shot());
-    out.extend(czar_triggers_keys(cfg));
-    out.push(("SP_PASS_SECS".to_string(), (io::now() - start).to_string()));
-    out
 }
 
 /// The keys a probe with no read to show still names, so the merge publishes each as `?`.

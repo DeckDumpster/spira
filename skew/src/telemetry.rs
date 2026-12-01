@@ -1,7 +1,7 @@
 use std::process::ExitCode;
 
 pub const COMPONENT: &str = "skew";
-pub const OPERATIONS: &[&str] = &["check", "units", "refresh", "gap", "copies", "foreign"];
+pub const OPERATIONS: &[&str] = &["check", "refresh", "foreign"];
 
 pub fn endpoint() -> Option<String> {
     spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok()

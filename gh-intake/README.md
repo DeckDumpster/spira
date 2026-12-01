@@ -16,13 +16,12 @@ The crate builds one program, `gh-intake`.
 |---|---|
 | `gh-intake [--dry-run]` | One ingest pass over every target repository, by hand. `--dry-run` prints what would be filed and writes nothing. |
 | `gh-intake closeout <bead-id> <sha> <repo-path>` | Comments one bead's landed commit on its issue and closes the issue unless another item on it is unfinished. |
-| `gh-intake closeout-pending` | Drains every pending closeout the lifecycle store holds, once. |
 | `gh-intake -h`, `--help` | Prints usage. |
 
 Exit codes of the ingest pass: 0 for a completed or deferred pass, 1 for a refusal (named on stderr with the
 prefix `gh-intake:`), 2 for an unknown argument, a priority outside 0 to 4, or a release path that cannot be
-established. The two closeout verbs exit 0 once they start work and print one log line per action; they exit 1
-when the home, run directory, config or store client cannot be resolved, and 2 on wrong arguments.
+established. `closeout` exits 0 once it starts work and prints one log line per action; it exits 1 when the
+home, run directory, config or store client cannot be resolved, and 2 on wrong arguments.
 
 Library modules other crates use:
 

@@ -1,4 +1,4 @@
-//! Parity proof (sp-hconl, DESIGN-locate.md §4): `spira-config locate` must name the same
+//! Parity proof (sp-hconl, DESIGN-locate.md §4): `locate::locate` must name the same
 //! `spira.toml` (or the same absence) as `conf.sh`'s own `spira_toml_file`, across every tier
 //! it searches. This test extracts the ACTUAL function bodies of `spira_toml_file` and
 //! `spira_conf_file` out of this worktree's `spira/conf.sh` — never a hand-copied

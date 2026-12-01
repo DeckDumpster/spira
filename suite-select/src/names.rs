@@ -31,7 +31,7 @@ mod tests {
     #[test_id(twcn7wr)]
     #[test]
     fn names_are_one_safe_component() {
-        assert!(is_suite_name("test-gate-touched.sh"));
+        assert!(is_suite_name("test-gate-key.sh"));
         assert!(!is_suite_name("test-.sh"));
         assert!(!is_suite_name("spira/test-a.sh"));
         assert!(!is_suite_name("test-../x.sh"));

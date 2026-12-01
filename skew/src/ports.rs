@@ -26,8 +26,6 @@ pub trait World {
 
     // ---- git, always scoped to a repo path ----
     fn is_git_repo(&self, p: &Path) -> bool;
-    /// `git ls-files` (working tree) piped through `exclude.sh harness-in`.
-    fn harness_in(&self, repo: &Path) -> Vec<String>;
     /// `git ls-tree -r --name-only <ref>` piped through `exclude.sh harness-in`.
     fn harness_in_ref(&self, repo: &Path, ref_: &str) -> Vec<String>;
     /// `git diff --name-only <base>...<ref>`.
@@ -73,14 +71,6 @@ pub trait World {
     /// --releases <releases>`, in that order; Err on the first failure.
     fn release_build_verify_activate(&self, sha: &str, repo: &Path, base: &str, releases: &Path) -> Result<(), String>;
     fn overrides_apply(&self, repo: &Path);
-    /// `<installer> --diff` (units-install, a compiled binary now, sp-31dm0 -- was
-    /// `bash install.sh --diff`) -> (exit code, combined output).
-    fn install_diff(&self, installer: &Path) -> (i32, String);
-    /// Resolves `name` on PATH (a bare lookup; `units()`'s own `units-install` lookup) ->
-    /// its full path, or None if not found.
-    fn which(&self, name: &str) -> Option<String>;
-    /// `[ -x <p> ]` — a regular file with at least one executable bit set.
-    fn is_executable(&self, p: &Path) -> bool;
     /// `gh release list --repo <slug> --json tagName,isDraft` -> Ok(json) or Err(stderr's first line).
     fn gh_release_list(&self, slug: &str) -> Result<String, String>;
     /// `mail send concierge --from "Skew check <skew@spira>" --subject <subject> --kind

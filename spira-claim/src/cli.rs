@@ -4,12 +4,12 @@
 //! environment it would have handed a child. See DESIGN.md for the contract.
 
 use spira_config::fact_kind::FactKind;
-use crate::{audit, counters, deadlock, decide, escalation, events, rank, ready, readiness, reopen, store, unpoison};
+use crate::{counters, deadlock, escalation, events, rank, ready, readiness, reopen, store, unpoison};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
 
-use crate::decide::{AskedStamp, Inputs, Thresholds};
+use crate::decide::Thresholds;
 use events::EventRow;
 use rank::{EpicLookup, LifecycleRow, ReadyRow, Verdict};
 use crate::verdicts;
@@ -47,14 +47,10 @@ impl Outcome {
 
 const USAGE_TEXT: &str = "usage: spira-claim attempts <bead> [--events F] [--json]
        spira-claim requeues <bead> [--events F] [--json]
-       spira-claim counts [--events F]                      (ids on stdin)
-       spira-claim decide [thresholds] [--] <n> <requeues> <reclaims> <labels> <stamp> [poisoned]
-       spira-claim poison-decide <bead> [--labels CSV] [--asked RQ:RC:PO[:PL]] [--poisoned 0|1] [thresholds] [--events F] [--json]
        spira-claim epics [--ready F]                       (ready JSON on stdin by default)
        spira-claim select --rune NAME [--ready F] [--epics F] [--resumable F] [--top-tier|--count|--json]
                           [--blockers bd|machine] [--lifecycle F] [--blocker-records F] [--stack-max-depth N]
        spira-claim stack <bead> [--lifecycle F] [--blocker-records F] [--stack-max-depth N]
-       spira-claim ready-args [--raw] [--scope-label L] [--noloop-label L]   (READY_ARGS/ready_raw_args, one token a line)
        spira-claim shared-exclude                                            (ready_shared_exclude)
        spira-claim ready-count <labels> [<exclude-labels>] [--json] [--express]          (ready_count; --json: the rows)
        spira-claim urgent [<rune>...]                                                  (claimable P0 and REWORK beads, less those only full-repository building runes take: id, priority, rework 0|1, express 0|1, tab-separated)
@@ -64,7 +60,6 @@ const USAGE_TEXT: &str = "usage: spira-claim attempts <bead> [--events F] [--jso
        spira-claim republish-dependents --changed a,b                     (judge and publish the records waiting on or under them)
        spira-claim unpoison --bead ID [--bead ID...] --cause TEXT [--dry-run]
                             [--credit SLUG] [--actor NAME] [--poison-at N]   (the one writer: DESIGN.md §8)
-       spira-claim audit --candidates F [--events F] [--lifecycle F]        (every partition's own bd list, exclusions dropped)
        spira-claim deadlocked [--apply] --merge-status F [--actor NAME]     (§9; the git check is groomer's)
        spira-claim write-event <bead> <event-type> [cause]                 (lib.sh _bump_write_event_try's one INSERT; wave 4.18)
        spira-claim count-events <bead> <event-type>                        (lib.sh _counter_events_query: raw COUNT(*), no exemption)
@@ -78,8 +73,7 @@ const USAGE_TEXT: &str = "usage: spira-claim attempts <bead> [--events F] [--jso
        spira-claim release <bead>                                         (lib.sh release_claim; wave 4.19)
        spira-claim deliberate-causes                                      (lib.sh _census_deliberate_reopen_causes; wave 4.19)
        spira-claim deliberate-exempt <cause>                              (lib.sh _census_reopen_admission_exempt; wave 4.19)
-  thresholds: --poison-at N (3) --requeue-at N (5) --reclaim-at N (5)
-  common:     --timeout-s N (15)  (--db PATH is accepted and ignored: bdq reads spira.db)
+  common:     --timeout-s N (15)
   exit: 0 answered, 1 usage, 2 cannot tell (stdout empty); unpoison also 3 = a bead failed;
         stack also 3 = not claimable (its own JSON still names the reason);
         deadlocked also 3 = a candidate was refused or a lift did not verify;
@@ -110,7 +104,7 @@ pub fn accepts(raw: &[String]) -> Result<(), String> {
     }
 }
 
-const BOOL_FLAGS: &[&str] = &["--json", "--top-tier", "--count", "--dry-run", "--apply", "--raw", "--express", "--dropped"];
+const BOOL_FLAGS: &[&str] = &["--json", "--top-tier", "--count", "--dry-run", "--apply", "--express", "--dropped"];
 
 impl Args {
     fn parse(raw: &[String]) -> Result<Args, String> {
@@ -154,7 +148,7 @@ impl Args {
     }
     fn check_known(&self, known: &[&str]) -> Result<(), String> {
         for k in self.flags.keys() {
-            if !known.contains(&k.as_str()) && !["--db", "--timeout-s"].contains(&k.as_str()) {
+            if !known.contains(&k.as_str()) && k != "--timeout-s" {
                 return Err(format!("unknown flag {k}"));
             }
         }
@@ -199,15 +193,6 @@ fn load_events(a: &Args, env: &mut Env, ids: &[String]) -> Result<Vec<EventRow>,
     }
 }
 
-fn thresholds(a: &Args) -> Result<Thresholds, String> {
-    let d = Thresholds::default();
-    Ok(Thresholds {
-        poison_at: a.num("--poison-at", d.poison_at)?,
-        requeue_at: a.num("--requeue-at", d.requeue_at)?,
-        reclaim_at: a.num("--reclaim-at", d.reclaim_at)?,
-    })
-}
-
 /// The verbs a dwarf or the sentinel asks on the critical path, many times a minute: a success
 /// pushes no run metric, so the answer is not held for a network call.
 fn is_hot_read(raw: &[String]) -> bool {
@@ -218,8 +203,6 @@ fn is_hot_read(raw: &[String]) -> bool {
 pub fn discards_run_metric(raw: &[String], code: i32) -> bool {
     code == 0 && is_hot_read(raw)
 }
-
-const THRESH: &[&str] = &["--poison-at", "--requeue-at", "--reclaim-at"];
 
 /// Every verb, reading this process's own environment — the binary's entry point.
 pub fn dispatch(raw: &[String], stdin: &mut dyn Read) -> Outcome {
@@ -236,33 +219,23 @@ pub fn dispatch_in(raw: &[String], stdin: &mut dyn Read, env: &dyn Fn(&str) -> O
         Ok(a) => a,
         Err(e) => return Outcome::usage(e),
     };
-    // Config only for verbs that read a store or a config key: `decide` is called once per
-    // bead per CHECK 4 pass and must not re-read (or refuse over) the config file each time.
-    let config = if verb == "decide" {
-        Config::default()
-    } else {
-        match store::load_config() {
-            Ok(c) => c,
-            Err(e) => {
-                let cause = format!("config: {e}");
-                let mut refused = Outcome::error(cause.as_str());
-                if matches!(verb.as_str(), "ready-count" | "rune-ready") {
-                    refused.out = unanswered_out(&a, &cause);
-                }
-                return refused;
+    let config = match store::load_config() {
+        Ok(c) => c,
+        Err(e) => {
+            let cause = format!("config: {e}");
+            let mut refused = Outcome::error(cause.as_str());
+            if matches!(verb.as_str(), "ready-count" | "rune-ready") {
+                refused.out = unanswered_out(&a, &cause);
             }
+            return refused;
         }
     };
     let mut env = Env { stdin, config, lookup };
     match verb.as_str() {
         "attempts" | "requeues" => cmd_count(verb, &a, &mut env),
-        "counts" => cmd_counts(&a, &mut env),
-        "decide" => cmd_decide(&a),
-        "poison-decide" => cmd_poison_decide(&a, &mut env),
         "epics" => cmd_epics(&a, &mut env),
         "select" => cmd_select(&a, &mut env),
         "stack" => cmd_stack(&a, &mut env),
-        "ready-args" => cmd_ready_args(&a, &mut env),
         "shared-exclude" => cmd_shared_exclude(&a, &env),
         "ready-count" => cmd_ready_count(&a, &mut env),
         "urgent" => cmd_urgent(&a, &mut env),
@@ -271,7 +244,6 @@ pub fn dispatch_in(raw: &[String], stdin: &mut dyn Read, env: &dyn Fn(&str) -> O
         "bulk-ready-by-rune" => cmd_bulk_ready_by_rune(&a, &mut env),
         "republish-dependents" => cmd_republish_dependents(&a, &env),
         "unpoison" => cmd_unpoison(&a, &env),
-        "audit" => cmd_audit(&a, &mut env),
         "deadlocked" => cmd_deadlocked(&a, &mut env),
         "write-event" => cmd_write_event(&a, &env),
         "count-events" => cmd_count_events(&a),
@@ -314,112 +286,6 @@ fn cmd_count(verb: &str, a: &Args, env: &mut Env) -> Outcome {
         return Outcome::ok(format!("{}\n", serde_json::to_string_pretty(&l).unwrap()));
     }
     Outcome::ok(format!("{}\n", if verb == "attempts" { l.attempts } else { l.requeues }))
-}
-
-fn cmd_counts(a: &Args, env: &mut Env) -> Outcome {
-    if let Err(e) = a.check_known(&["--events"]) {
-        return Outcome::usage(e);
-    }
-    if a.get("--events") == Some("-") {
-        return Outcome::usage("counts reads ids on stdin; give --events a file");
-    }
-    let mut input = String::new();
-    if let Err(e) = env.stdin.read_to_string(&mut input) {
-        return Outcome::cannot_tell(format!("stdin: {e}"));
-    }
-    let mut seen = BTreeSet::new();
-    let ids: Vec<String> = input
-        .lines()
-        .filter_map(|l| l.split('\t').next())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .filter(|s| seen.insert(s.to_string()))
-        .map(str::to_string)
-        .collect();
-    if ids.is_empty() {
-        return Outcome::ok(String::new());
-    }
-    let rows = match load_events(a, env, &ids) {
-        Ok(r) => r,
-        Err(o) => return o,
-    };
-    let mut by: HashMap<&str, Vec<EventRow>> = HashMap::new();
-    for r in &rows {
-        by.entry(r.issue_id.as_str()).or_default().push(r.clone());
-    }
-    let mut out = String::new();
-    for id in &ids {
-        let l = events::fold(id, by.get(id.as_str()).map(Vec::as_slice).unwrap_or(&[]));
-        out.push_str(&format!("{id}\t{}\t{}\t{}\n", l.attempts, l.requeues, l.reclaims));
-    }
-    Outcome::ok(out)
-}
-
-fn cmd_decide(a: &Args) -> Outcome {
-    if let Err(e) = a.check_known(THRESH) {
-        return Outcome::usage(e);
-    }
-    let t = match thresholds(a) {
-        Ok(t) => t,
-        Err(e) => return Outcome::usage(e),
-    };
-    if a.pos.len() < 3 || a.pos.len() > 6 {
-        return Outcome::usage("decide takes <n> <requeues> <reclaims> [<labels> [<stamp> [poisoned]]]");
-    }
-    let num = |i: usize| -> Result<u32, String> {
-        let s = a.pos.get(i).map(String::as_str).unwrap_or("");
-        let s = if s.is_empty() { "0" } else { s };
-        s.trim().parse().map_err(|_| format!("argument {} is not a non-negative integer: {s:?}", i + 1))
-    };
-    let (n, rq, rc) = match (num(0), num(1), num(2)) {
-        (Ok(n), Ok(rq), Ok(rc)) => (n, rq, rc),
-        (Err(e), ..) | (_, Err(e), _) | (.., Err(e)) => return Outcome::usage(e),
-    };
-    let labels = a.pos.get(3).map(String::as_str).unwrap_or("");
-    let stamp = AskedStamp::parse(a.pos.get(4).map(String::as_str).unwrap_or("0:0:0:0"));
-    let poisoned = a.pos.get(5).map(String::as_str) == Some("1");
-    let tokens = decide::decide(&Inputs { attempts: n, requeues: rq, reclaims: rc, labels, stamp, poisoned }, t);
-    Outcome::ok(format!("{}\n", decide::render(&tokens)))
-}
-
-fn cmd_poison_decide(a: &Args, env: &mut Env) -> Outcome {
-    let mut known = vec!["--events", "--json", "--labels", "--asked", "--poisoned"];
-    known.extend_from_slice(THRESH);
-    if let Err(e) = a.check_known(&known) {
-        return Outcome::usage(e);
-    }
-    let bead = match one_bead(a) {
-        Ok(b) => b,
-        Err(o) => return o,
-    };
-    let t = match thresholds(a) {
-        Ok(t) => t,
-        Err(e) => return Outcome::usage(e),
-    };
-    let poisoned = match a.get("--poisoned").unwrap_or("0") {
-        "0" => false,
-        "1" => true,
-        v => return Outcome::usage(format!("--poisoned takes 0 or 1, not {v:?}")),
-    };
-    let rows = match load_events(a, env, std::slice::from_ref(&bead)) {
-        Ok(r) => r,
-        Err(o) => return o,
-    };
-    let l = events::fold(&bead, &rows);
-    let labels = a.get("--labels").unwrap_or("");
-    let stamp = AskedStamp::parse(a.get("--asked").unwrap_or("0:0:0:0"));
-    let tokens = decide::decide(
-        &Inputs { attempts: l.attempts, requeues: l.requeues, reclaims: l.reclaims, labels, stamp, poisoned },
-        t,
-    );
-    if a.has("--json") {
-        let v = serde_json::json!({
-            "bead": bead, "attempts": l.attempts, "requeues": l.requeues, "reclaims": l.reclaims,
-            "poisoned": poisoned, "stamp": stamp, "thresholds": t, "decision": tokens,
-        });
-        return Outcome::ok(format!("{}\n", serde_json::to_string_pretty(&v).unwrap()));
-    }
-    Outcome::ok(format!("{}\n", decide::render(&tokens)))
 }
 
 fn read_ready(a: &Args, env: &mut Env) -> Result<Vec<ReadyRow>, Outcome> {
@@ -743,26 +609,8 @@ fn open_children_label(env: &Env) -> String {
     env.config.open_children_label.clone()
 }
 
-/// `READY_ARGS`, resolved from this call's flags/config/environment.
-fn ready_args_for(a: &Args, env: &Env) -> Vec<String> {
-    ready::ready_args(&scope_label(a, env), &no_loop_label(a, env))
-}
-
 fn first_line(s: &str) -> &str {
     s.lines().next().unwrap_or("")
-}
-
-fn cmd_ready_args(a: &Args, env: &mut Env) -> Outcome {
-    if let Err(e) = a.check_known(&["--raw", "--scope-label", "--noloop-label"]) {
-        return Outcome::usage(e);
-    }
-    let args =
-        if a.has("--raw") { ready::ready_raw_args(&no_loop_label(a, env)) } else { ready_args_for(a, env) };
-    Outcome::ok(args.into_iter().fold(String::new(), |mut s, t| {
-        s.push_str(&t);
-        s.push('\n');
-        s
-    }))
 }
 
 /// A count or ready set that could not be answered: never a number on stdout.
@@ -1552,56 +1400,6 @@ fn cmd_unpoison(a: &Args, env: &Env) -> Outcome {
     };
     let (code, out) = unpoison::run(&o, &mut live);
     Outcome { code, out, err: String::new() }
-}
-
-/// `audit`'s candidate set: every bead a partition's own labels would match, exclusions
-/// dropped on purpose (attempts.sh's own rule — a poisoned or asked-about bead is exactly
-/// the one whose count most needs reading). The caller's own `bd list --label` per
-/// partition is where the exclusion-free query lives (lib.sh's runes reading does not
-/// belong in this binary, same boundary as `select`'s ready set); this only folds what it
-/// is handed.
-fn cmd_audit(a: &Args, env: &mut Env) -> Outcome {
-    if let Err(e) = a.check_known(&["--candidates", "--events", "--lifecycle"]) {
-        return Outcome::usage(e);
-    }
-    if !a.pos.is_empty() {
-        return Outcome::usage("audit takes no positional arguments (candidates come on --candidates)");
-    }
-    if a.get("--events") == Some("-") {
-        return Outcome::usage("audit reads candidates on stdin by default; give --events a file");
-    }
-    let cand_text = match read_source(a.get("--candidates").unwrap_or("-"), env.stdin) {
-        Ok(t) => t,
-        Err(e) => return Outcome::cannot_tell(e),
-    };
-    let candidates = match rank::parse_ready(&cand_text) {
-        Ok(c) => c,
-        Err(e) => return Outcome::cannot_tell(format!("--candidates: {e}")),
-    };
-    let mut seen = BTreeSet::new();
-    let ids: Vec<String> = candidates.iter().map(|r| r.id.clone()).filter(|id| seen.insert(id.clone())).collect();
-    let rows = match load_events(a, env, &ids) {
-        Ok(r) => r,
-        Err(o) => return o,
-    };
-    let mut events_by: HashMap<String, Vec<EventRow>> = HashMap::new();
-    for r in rows {
-        events_by.entry(r.issue_id.clone()).or_default().push(r);
-    }
-    let lc = {
-        let lc_rows = match a.get("--lifecycle") {
-            Some(p) => read_source(p, env.stdin).and_then(|t| rank::parse_lifecycle(&t)),
-            None => match store(a) {
-                Ok(s) => s.lifecycle_of(&ids),
-                Err(e) => return Outcome::usage(e),
-            },
-        };
-        match lc_rows {
-            Ok(m) => m,
-            Err(e) => return Outcome::cannot_tell(format!("lifecycle snapshot: {e} (the machine must answer)")),
-        }
-    };
-    Outcome::ok(audit::run(&candidates, &events_by, &lc))
 }
 
 /// `deadlocked`'s merge-status input comes from `groomer deadlocked`, which does the git

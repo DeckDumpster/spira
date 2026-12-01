@@ -7,7 +7,7 @@ program provides both: it places the pass either on this host, inside the test c
 machine cloned from a template on the local hypervisor; it pushes the tree, runs the round script, streams
 the results home and destroys the machine. [`queue`](../queue/README.md) (`round certify`) and
 [`batcher-cut`](../batcher-cut/README.md) start it; tasks in [`spira-runtime`](../spira-runtime/README.md)
-use it as a library to drain the pool and publish its status. It calls the hypervisor's HTTP API, `ssh`,
+use it as a library to drain the idle pool and publish its status. It calls the hypervisor's HTTP API, `ssh`,
 `rsync`, `git`, `podman` and `spira-lc`. See [rounds and landing](../docs/components/rounds-and-landing.md).
 
 ## Interface
@@ -17,26 +17,17 @@ The program is `round-vm`.
 | Verb | What it does |
 |---|---|
 | `run <tree-dir> [flags]` | run one pass on the tree and pull its results |
-| `acquire`, `release <handle>` | lease a machine from the pool for an external caller, and give it back |
+| `release <handle>` | give back a leased machine, such as one held for its results |
 | `status [--json]` | three lines on the pool, or the pool as its event log records it |
-| `warm` | drain, then start a background provision so the next pass finds a machine ready |
-| `drain` | release the warm machine once it has sat idle |
-| `reap` | destroy machines that outlived their deadline or their holder |
-| `teardown` | stop the git mirror daemon |
 | `template <tree-dir> [--ref REV] [--toolchain V]`, `template --adopt <vmid>` | build a new template whose test image is built on it, or adopt an existing one |
 | `refresh <tree-dir>` | the unattended form of `template`: build only if the template lacks the tree's image, then repoint and recycle |
-| `template-check` | whether the configured template exists and was built from the current recipe |
 | `recipe-sha [--tree DIR]` | the hash of everything a round image is built from |
 | `image-check --tree DIR --rev SHA` | `present` or `absent <tag>`: whether this host's store holds the image the revision needs |
 | `preflight-plan (--force \| --tree DIR --base REF --head REF)` | which image checks a diff requires |
-| `section` | publish the pool's status section to the control store |
 
-`acquire` prints `<handle> <addr> <warm|cold>`: `warm` means a ready machine was handed out without
-waiting, `cold` that the caller waited for a provision. It exits 1 when it gives up. `release` exits 0 only
-once the machine is destroyed and verified gone, and 1 otherwise. `status` prints exactly
-`ready: <handle> <addr>|none`, `provisioning: pid <pid>|none` and `outage: <reason>|none`. `warm` prints
-`spare: provisioning` or `spare: not needed`, and `drain` prints `warm: <n> released`. An unknown verb, or
-none, exits 1. Every option of `run` also accepts the `--opt=value` spelling.
+`release` exits 0 only once the machine is destroyed and verified gone, and 1 otherwise. `status` prints exactly
+`ready: <handle> <addr>|none`, `provisioning: pid <pid>|none` and `outage: <reason>|none`. An unknown verb
+exits 2; no verb exits 1. Every option of `run` also accepts the `--opt=value` spelling.
 
 Flags of `run`:
 
@@ -181,7 +172,8 @@ move is an event with a reason; the event log is what `status --json` reads back
 | `Released`, `Doomed` | given back; marked for destruction |
 | `Destroyed` | verified gone |
 
-`acquire` hands out the ready machine or provisions one, retrying for as long as the deadline allows. A
+Nothing starts a spare: a machine is ready only if `_provision-bg` was run for it, and a lease is handed
+out only to `run`. An acquire hands out the ready machine or provisions one, retrying for as long as the deadline allows. A
 lease names the process that holds it; a lease whose holder is gone is stale and the next pool operation
 destroys its machine. `release` records the machine as doomed first, then destroys it and verifies it is
 gone, so a crash mid-destroy is finished by the next caller. `provider.rs` holds these guarantees once, for

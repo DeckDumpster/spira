@@ -124,7 +124,7 @@ pub fn judge_one(seam: &dyn Seam, id: &str) -> Candidate {
 /// `groomer deadlocked [--apply]`: gather every poisoned candidate across the whole
 /// roster, judge each one's git state, and hand the verdicts to `spira-claim deadlocked`
 /// — which decides and writes. Returns the exit code and combined output to print.
-pub fn run(seam: &dyn Seam, db: &str, apply: bool, spira_claim_bin: &str) -> (i32, String) {
+pub fn run(seam: &dyn Seam, apply: bool, spira_claim_bin: &str) -> (i32, String) {
     let members = seam.all_partition_members().unwrap_or_default();
     let mut candidates = Vec::new();
     for id in members.lines().map(str::trim).filter(|s| !s.is_empty()) {
@@ -146,7 +146,6 @@ pub fn run(seam: &dyn Seam, db: &str, apply: bool, spira_claim_bin: &str) -> (i3
     args.extend(["--actor", "groomer", "--merge-status"]);
     let tmp_str = tmp.to_string_lossy().into_owned();
     args.push(&tmp_str);
-    args.extend(["--db", db]);
     let out = spira_config::bounded::bounded(spira_claim_bin).args(&args).stdin(Stdio::null()).output();
     let _ = std::fs::remove_file(&tmp);
     match out {

@@ -3,7 +3,7 @@
 
 use crate::record::Mode;
 
-pub const USAGE: &str = "usage: testenv [--mode parallel|serial] [--suites <list|->] [--profile <p>] [--with-bins] [--direct] [--artifacts <dir>] [--deadline <secs>] [--repeat-reason <why>] [--tests <name>[,<name>...]] [--crates <crate>[,<crate>...]] [--runner container|sandbox] [--record <path>] [--share-keep <key> | --share <key> | --share-publish <key>] [--report [N]] <branch> [<repo-name>]";
+pub const USAGE: &str = "usage: testenv [--mode parallel|serial] [--suites <list|->] [--profile <p>] [--direct] [--artifacts <dir>] [--deadline <secs>] [--repeat-reason <why>] [--tests <name>[,<name>...]] [--crates <crate>[,<crate>...]] [--runner container|sandbox] [--record <path>] [--share-keep <key> | --share <key> | --share-publish <key>] [--report [N]] <branch> [<repo-name>]";
 
 /// Where the explicit suite list comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,8 +17,6 @@ pub struct RunArgs {
     pub mode: Mode,
     pub suites: Option<SuitesArg>,
     pub profile: String,
-    /// `--with-bins` was given (logged; only picks the profile, DESIGN.md D1).
-    pub with_bins: bool,
     /// `--deadline S`: hard wall-clock budget for the suite phase (DESIGN.md D7).
     pub deadline: Option<u64>,
     /// `--artifacts DIR`: test these prebuilt executables, build nothing (DESIGN.md D8).
@@ -79,7 +77,6 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
     let mut mode = "parallel".to_string();
     let mut suites: Option<String> = None;
     let mut profile: Option<String> = None;
-    let mut with_bins = false;
     let mut bare_tip = false;
     let mut direct = false;
     let mut report: Option<usize> = None;
@@ -165,10 +162,6 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
                 direct = true;
                 i += 1;
             }
-            "--with-bins" => {
-                with_bins = true;
-                i += 1;
-            }
             "--report" => {
                 match args.get(i + 1).and_then(|v| {
                     v.parse::<usize>()
@@ -251,9 +244,9 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
         if a.is_empty() {
             return Err(err(&["batch: --artifacts needs a directory"]));
         }
-        if profile.is_some() || with_bins {
+        if profile.is_some() {
             return Err(err(&[
-                "batch: --artifacts tests prebuilt executables and builds nothing; it cannot be combined with --profile or --with-bins",
+                "batch: --artifacts tests prebuilt executables and builds nothing; it cannot be combined with --profile",
             ]));
         }
     }
@@ -271,13 +264,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
         (None, None) => None,
     }
     .map(|(key, keep)| crate::foreign::Share { key, keep });
-    let profile = profile.unwrap_or_else(|| {
-        if with_bins {
-            "release".into()
-        } else {
-            "dev".into()
-        }
-    });
+    let profile = profile.unwrap_or_else(|| "dev".into());
     if profile.is_empty()
         || !profile
             .chars()
@@ -298,7 +285,6 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
         mode,
         suites,
         profile,
-        with_bins,
         bare_tip,
         direct,
         deadline,
@@ -400,38 +386,12 @@ mod tests {
         assert_eq!(r.repo, None);
     }
 
-    #[test_id(tv66w93)]
+    #[test_id(tyx87uv)]
     #[test]
-    fn round_invocation_parses_and_with_bins_means_release() {
-        let r = run(&[
-            "--mode",
-            "parallel",
-            "--with-bins",
-            "--suites",
-            "test-a.sh,test-b.sh",
-            "concierge/round-5",
-        ]);
+    fn the_profile_flag_is_taken_and_a_repo_may_follow_the_branch() {
+        let r = run(&["--profile=release", "b", "srv/repo"]);
         assert_eq!(r.profile, "release");
-        assert!(r.with_bins);
-        assert_eq!(
-            r.suites,
-            Some(SuitesArg::List("test-a.sh,test-b.sh".into()))
-        );
-    }
-
-    #[test_id(txk39qa)]
-    #[test]
-    fn explicit_profile_wins_over_with_bins() {
-        assert_eq!(
-            run(&["--with-bins", "--profile", "dev", "b"]).profile,
-            "dev"
-        );
-        assert_eq!(
-            run(&["--profile=release", "b", "srv/repo"])
-                .repo
-                .as_deref(),
-            Some("srv/repo")
-        );
+        assert_eq!(r.repo.as_deref(), Some("srv/repo"));
     }
 
     #[test_id(tmfjhvi)]
@@ -510,7 +470,6 @@ mod tests {
         );
         for bad in [
             &["--artifacts", "bin", "--profile", "release", "b"][..],
-            &["--with-bins", "--artifacts", "bin", "b"][..],
             &["--artifacts=", "b"][..],
         ] {
             assert!(p(bad).unwrap_err().0[0].contains("--artifacts"), "{bad:?}");

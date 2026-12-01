@@ -35,7 +35,7 @@
 //! 1. `hel.sweep.observe` (per repo, class `git`). Snapshot:
 //!    `{repo, halted, base:{landref,landrefs,remote}, branches:[{id, br, tip, ahead, content_on_base, merges_clean, cherry_unapplied, landed_by_subject, has_own_commit, only_stacked_base, base_names, worktree}], orphans:[{id, path, br}], rows:{id→state}, beads:{id→{labels, supersedes}}, holders:{id→why}}`.
 //!    - `halted`: `run/world.halted` exists. This replaces `ExecStartPre=world guard`
-//!      (`spira-world/src/guard.rs:11`, `spira-world/src/bin/world.rs:1098`). The in-process
+//!      (`spira_world::halt_stamp_in`). The in-process
 //!      precedent is `spira-runtime/src/world.rs:524`. Halted ⇒ the snapshot carries nothing else.
 //!    - `base`: `spira_config::repos::landrefs` / `ref_remote` (`hel/src/real.rs:182-194`).
 //!    - git facts: `hel/src/git.rs:29-137` (spira_branches, ahead, content_on_base, merges_clean,

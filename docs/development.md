@@ -186,7 +186,7 @@ run at all without `bwrap`.
 line is the verdict: `VERDICT GREEN` (exit 0), `VERDICT RED` (1), `VERDICT FAULT` (2 or 3: the runner
 failed and nothing is known about the tree) or `VERDICT EMPTY` (5: nothing was selected). Exit 66 means the
 container image for the tree has not been built; `testenv container image` manages it. `testenv --profile
-<p>` chooses the cargo profile (`--with-bins` means `release`), and `testenv status [--json]
+<p>` chooses the cargo profile, and `testenv status [--json]
 <results-dir>` is the one reader of a finished run's results.
 
 **Test scaffolding.** Use `testkit::TempDir` for scratch space, `ChildGuard` for any process a test starts,

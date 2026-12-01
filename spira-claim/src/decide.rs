@@ -15,23 +15,13 @@ impl Default for Thresholds {
     }
 }
 
-/// `<requeue-asked>:<reclaim-asked>:<poison-asked-at-n>[:<poison-lifted-at-or-above-n>]`.
-/// Each field is "1" for true; anything else (missing, empty, 0) is false — bash's
-/// `[ "${x:-0}" != 1 ]` reading.
+/// What has already been asked or lifted for this bead at this count.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct AskedStamp {
     pub requeue: bool,
     pub reclaim: bool,
     pub poison_at_n: bool,
     pub lifted_at_or_above_n: bool,
-}
-
-impl AskedStamp {
-    pub fn parse(s: &str) -> AskedStamp {
-        let f: Vec<&str> = s.split(':').collect();
-        let one = |i: usize| f.get(i).map(|x| *x == "1").unwrap_or(false);
-        AskedStamp { requeue: one(0), reclaim: one(1), poison_at_n: one(2), lifted_at_or_above_n: one(3) }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -102,9 +92,17 @@ pub fn render(tokens: &[Token]) -> String {
 mod tests {
     use super::*;
 
-    fn run(n: u32, rq: u32, rc: u32, labels: &str, stamp: &str, poisoned: bool) -> String {
+    /// `<requeue-asked>:<reclaim-asked>:<poison-asked-at-n>[:<poison-lifted-at-or-above-n>]`,
+    /// each "1" for true.
+    fn stamp(s: &str) -> AskedStamp {
+        let f: Vec<&str> = s.split(':').collect();
+        let one = |i: usize| f.get(i).is_some_and(|x| *x == "1");
+        AskedStamp { requeue: one(0), reclaim: one(1), poison_at_n: one(2), lifted_at_or_above_n: one(3) }
+    }
+
+    fn run(n: u32, rq: u32, rc: u32, labels: &str, asked: &str, poisoned: bool) -> String {
         render(&decide(
-            &Inputs { attempts: n, requeues: rq, reclaims: rc, labels, stamp: AskedStamp::parse(stamp), poisoned },
+            &Inputs { attempts: n, requeues: rq, reclaims: rc, labels, stamp: stamp(asked), poisoned },
             Thresholds::default(),
         ))
     }
@@ -190,13 +188,5 @@ mod tests {
     fn supplement_call_shape_only_ever_requeue_mail() {
         // sentinel's closed-bead supplement: check4_decide 0 <rq> 0 <labels> "<rq>:1:1"
         assert_eq!(run(0, 6, 0, "plan", "0:1:1", false), "requeue-mail");
-    }
-
-    #[test_id(tbgap8z)]
-    #[test]
-    fn stamp_parse_is_bash_lenient() {
-        assert_eq!(AskedStamp::parse(""), AskedStamp::default());
-        assert_eq!(AskedStamp::parse("1:1:1"), AskedStamp { requeue: true, reclaim: true, poison_at_n: true, lifted_at_or_above_n: false });
-        assert_eq!(AskedStamp::parse("yes:1"), AskedStamp { reclaim: true, ..AskedStamp::default() });
     }
 }

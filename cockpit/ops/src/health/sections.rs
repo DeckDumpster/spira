@@ -178,17 +178,13 @@ pub fn header_line(
             format!("  {BAD}{B}STALE{RST}")
         };
     }
-    let pass_dur = match snap.get("SP_PASS_SECS").filter(|s| !s.is_empty()) {
-        Some(p) => format!("  {DIM}pass {p}s{RST}"),
-        None => String::new(),
-    };
 
     out.extend(halt_banner(halt));
     out.extend(drain_banner(drain, now));
     out.extend(hotfix_banner(snap));
 
     out.push(format!(
-        "{B}{ACC}SPIRA{RST} {hhmm}   {DIM}sentinel{RST} {} {}s  {DIM}ops{RST} {} {}s  {DIM}heimdall{RST} {} {}{stale}{pass_dur}",
+        "{B}{ACC}SPIRA{RST} {hhmm}   {DIM}sentinel{RST} {} {}s  {DIM}ops{RST} {} {}s  {DIM}heimdall{RST} {} {}{stale}",
         dot(snap.get("SP_SENTINEL_TIMER") == Some("1")),
         snap.q("SP_SENTINEL_AGE"),
         dot(snap.get("SP_OPS_TIMER") == Some("1")),

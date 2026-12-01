@@ -159,7 +159,7 @@ that would not stop; repeat the verb once the cause is gone.
 default for a stop), `--observability`, `--maintenance` or `--all`. `world stop --grace <seconds>` bounds
 the wait for units to stop and `--round-drain-timeout <seconds>` the wait for a round in flight.
 `world drain --deadline <seconds>` slays the dwarves still live at the end, where `--timeout` leaves them
-and reports. `world keep-units` lists the units a stop never stops. Every stop, drain, start, resume and
+and reports. `world status` lists the units a stop never stops. Every stop, drain, start, resume and
 pause is recorded as a typed row with a cause from a closed set (`operator`, `incident`, `deploy`,
 `reboot`, `drain`, `landing`); `--cause <word>` on `world stop` and `world pause` chooses it, and the
 goodput loop charges halted time from those rows.
@@ -317,8 +317,7 @@ restore is listed under `UNDO INCOMPLETE`.
 | Command | Finding | Exit |
 |---|---|---|
 | `skew check` | `NOT-LATEST`: a newer release exists. `MANIFEST-MISMATCH`: the tag and the release disagree. | 0 none, 1 a finding, 3 could not check |
-| `skew units` | Installed unit files differ from what the release renders. | the same |
-| `skew gap [repo]` | How many commits a checkout is behind its landing ref. | the same |
+| `units-install --diff` | Installed unit files differ from what the release renders. | the same |
 | `skew refresh [repo]` | Brings a checkout, or the running release, up to its landing ref. | 0 done, 1 declined or failed, 3 could not check |
 
 Exit 3 is never "no finding". See [install](install.md) for upgrades and hotfixes.
@@ -356,7 +355,7 @@ What the common findings mean:
 | `builder-still:<bead>` | heimdall | A live builder has written nothing for too long. | `<run>/<bead>.log` |
 | `incident:failed-unit-<unit>` | watchtower | A unit is in the failed state. | The unit's log under `<run>` |
 | `incident:queue-throttle-stall` | watchtower | The landing queue is deep and not draining. | `queue round status`, `<run>/landing.log` |
-| `incident:release-skew` | watchtower | Running programs come from a release other than the active one. | `release status`, `skew units` |
+| `incident:release-skew` | watchtower | Running programs come from a release other than the active one. | `release status`, `units-install --diff` |
 | `disk-room`, `pressure`, `oom-restarts` | watchtower | A standing host condition. | `watchtower --show` |
 | `STRANDED <kind> <id>` (mail) | strand | Ready work has not moved past its grace period. | `strand report` |
 | A reconciler mail to the Concierge | reconciler | A structural invariant stayed broken after its one remedy. | `<run>/reconciler.log` |

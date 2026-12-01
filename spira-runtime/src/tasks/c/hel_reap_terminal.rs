@@ -21,7 +21,7 @@
 //! today, `hel/src/main.rs:143-144`). Snapshot:
 //! `{halted, rows:{id→state}, entries:[{name, is_dir, is_git, repo, unsaved:No|Yes|Unknown, age_secs, held:Option<why>}]}`.
 //! - `halted`: `run/world.halted`, which replaces `ExecStartPre=world guard`
-//!   (`spira-world/src/guard.rs:11`). The in-process precedent is `spira-runtime/src/world.rs:524`.
+//!   (`spira_world::halt_stamp_in`). The in-process precedent is `spira-runtime/src/world.rs:524`.
 //! - `rows`: the entries' rows by id (`spira-lc list --ids`). **An empty live list or a failed
 //!   read refuses the whole pass**: a bead with no row is scratch, so a store that lost its rows must not reap. The snapshot carries `rows_ok:false`,
 //!   and decide acts on nothing.

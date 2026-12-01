@@ -19,12 +19,11 @@ One program, `spira-claim <verb>`, and a library with the same dispatch (`cli::d
 | `ready-count <rune>` | How many beads the rune could claim now. |
 | `bulk-ready-by-rune` | One line per rune with its ready count, from a single read. |
 | `urgent` | Ready beads that are express or priority 0. |
-| `rune-exclude <rune>`, `shared-exclude`, `ready-args` | The label exclusions and base arguments a ready query uses. |
+| `rune-exclude <rune>`, `shared-exclude` | The label exclusions a ready query uses. |
 | `select --rune <r> --ready <file\|-> --epics <file> [--resumable <file>] [--top-tier\|--count\|--json]` | Ranks a ready set into claim order. |
 | `stack <id>` | Proposes the stack for a claim as JSON, or says why the bead is not claimable. |
 | `epics` | The epics and their priority, as `select` reads them. |
-| `attempts <id>`, `requeues <id>`, `counts <id>`, `rejections <id>`, `count-events <id> <kind>` | Folds of the bead's event history. |
-| `decide <id>`, `poison-decide` | The poison and mail decision for a bead as tokens. |
+| `attempts <id>`, `requeues <id>`, `rejections <id>`, `count-events <id> <kind>` | Folds of the bead's event history. |
 | `write-event <id> <kind> [cause]` | Appends one event to the bead's history. |
 | `lapse-record`, `bead-metadata`, `thrash-streak-bump`, `counter-label`, `ask-clear` | Small writes the dwarf's teardown makes through `lib.sh`. |
 | `reopen <id> --cause <c>`, `release <id>` | Returns a bead to the queue, with or without a recorded cause. |
@@ -32,10 +31,8 @@ One program, `spira-claim <verb>`, and a library with the same dispatch (`cli::d
 | `republish-dependents --changed <ids>` | Republishes claimability for beads that depend on the changed ones. |
 | `unpoison --bead <id>… --cause <text> [--credit <slug>] [--dry-run] [--actor <who>]` | Lifts poison from beads and verifies the result. |
 | `deadlocked [--apply] --merge-status <file>` | Lifts poison from beads whose branch already carries landable work. |
-| `audit` | Reports beads whose stored counters disagree with their event history. |
 
-Common flags: `--poison-at` (default 3), `--requeue-at` (5), `--reclaim-at` (5), `--timeout-s` (15).
-`--db` is accepted and ignored.
+Common flags: `--timeout-s` (15). `unpoison` also takes `--poison-at` (default 3).
 
 Exit codes: 0 answered; 1 usage, or a query or write that failed; 2 cannot tell; 3 a refusal (`stack` not
 claimable, `rune-ready` with an unusable predicate, `unpoison` of at least one bead failed, `deadlocked`
@@ -66,7 +63,7 @@ not judged: an eject, a slain or thrashed session, a gate that reached no verdic
 `thrash`, anything beginning `unjudged`), a judged failure, or unlisted. A cause is judged when it is on
 the fixed list of code faults (`batch-eject`, `queue-eject-local`, `fast-tier-red`, `resubmit-conflict`,
 `unit-fail`, `unit-red`) or carries the token `red`. An unlisted cause never charges, so a new harness
-fault cannot poison a correct bead; `audit` shows it.
+fault cannot poison a correct bead.
 
 Attempts are counted by walking the events after the bead's last `poison.cleared` (the floor) in time
 order, with a fixed precedence for events in the same second:
@@ -168,7 +165,7 @@ that count poisons it again.
 ## How it is tested
 
 `src/tests.rs` drives the CLI with store reads replaced by files or a fake `Store`. The pure modules have
-table tests beside them, and `*_tests.rs` files cover audit, counters, deadlock, reopen and unpoison against
+table tests beside them, and `*_tests.rs` files cover counters, deadlock, reopen and unpoison against
 an in-memory world. Integration tests: `tests/bin_is_built.rs` checks the binary exists for callers that
 run it, and `tests/no_fork_edges.rs` checks the crate starts no program outside a fixed list. Ranking and
 stacking under load are exercised by the simulator. No test runs against a live store.

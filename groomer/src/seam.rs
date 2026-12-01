@@ -118,13 +118,12 @@ impl Seam for LibSeam {
 
     fn bump_poison_cleared(&self, id: &str, cause: &str) -> Result<(), String> {
         // lib.sh's `_bump_write_event`: an empty id writes nothing, and the write's own
-        // outcome is never the caller's failure; only an unresolvable store is.
+        // outcome is never the caller's failure.
         if id.is_empty() {
             return Ok(());
         }
-        let db = (self.cfg)("SPIRA_DB")?;
         let cause = if cause.is_empty() { "unrecorded" } else { cause };
-        (self.claim)(&["write-event", id, spira_config::fact_kind::POISON_CLEARED.as_str(), cause, "--db", &db].map(String::from));
+        (self.claim)(&["write-event", id, spira_config::fact_kind::POISON_CLEARED.as_str(), cause].map(String::from));
         Ok(())
     }
 
@@ -201,7 +200,6 @@ mod lib_seam_tests {
     fn seam_in(log: Rc<RefCell<Vec<Vec<String>>>>, run: PathBuf) -> LibSeam {
         let cfg: CfgFn = Box::new(move |k: &str| match k {
             "SPIRA_GROOM_GATE_LABEL" => Ok("gate".into()),
-            "SPIRA_DB" => Ok("fixture/db".into()),
             "SPIRA_RUN" => Ok(run.to_string_lossy().into_owned()),
             other => Err(format!("{other} is not declared")),
         });
@@ -224,7 +222,7 @@ mod lib_seam_tests {
         let log: Rc<RefCell<Vec<Vec<String>>>> = Rc::default();
         let s = seam(Rc::clone(&log));
         s.bump_poison_cleared("sp-1", "work-fault-triage").unwrap();
-        let want: Vec<Vec<String>> = vec![["write-event", "sp-1", "poison.cleared", "work-fault-triage", "--db", "fixture/db"].map(String::from).to_vec()];
+        let want: Vec<Vec<String>> = vec![["write-event", "sp-1", "poison.cleared", "work-fault-triage"].map(String::from).to_vec()];
         assert_eq!(*log.borrow(), want);
     }
 

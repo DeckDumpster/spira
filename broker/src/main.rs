@@ -68,7 +68,7 @@ fn dispatch() -> ExitCode {
         "token"   => run_token(),
         "identity-login-code" => run_login_code(),
         _ => {
-            eprintln!("broker: usage: broker read <verb> <repo>/<id> [--artifact <name>] [--output-dir <path>]");
+            eprintln!("broker: usage: broker read run-jobs <repo>/<id>");
             eprintln!("broker:        broker token");
             eprintln!("broker:        broker identity-login-code");
             ExitCode::from(2)

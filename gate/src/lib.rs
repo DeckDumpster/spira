@@ -36,13 +36,11 @@ pub mod unitrecord;
 pub mod telemetry;
 pub mod testevents;
 pub mod toolkey;
-pub mod wait;
 pub mod warm;
 
 pub const USAGE: &str = "usage:
   gate [--home <spira-dir>] [--release-bins] <branch> [repo-name]   judge a branch merged onto its landing ref
   gate [--home <spira-dir>] --definition [repo-name]               print the landing ref's gate command
-  gate wait <out>                                                  wait for a backgrounded run
   gate fences --tree <dir> [--bin-dir <dir>]                       run a round's fences on a tree
   gate fixture-config --tree <dir> [--base <rev>]
   gate spawn-tally --tree <dir> --base <rev>                       refuse an uncounted program start

@@ -259,8 +259,7 @@ fn configured_path() -> String {
 }
 
 /// Where the installed unit directory and the release's own PATH tail live — resolved once,
-/// here, from `spira-config path-tail`'s own logic (in-process; DESIGN.md "Render" carries
-/// the same refusal spira-config's binary makes, now without a subprocess).
+/// here, in-process, refusing what [`checked_tail`] refuses.
 pub fn path_tail() -> Result<String, String> {
     let tail = std::env::var("SPIRA_PATH").ok().filter(|v| !v.trim().is_empty()).unwrap_or_else(configured_path);
     checked_tail(tail)

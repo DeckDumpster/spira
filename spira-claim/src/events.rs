@@ -84,7 +84,7 @@ pub enum ReturnClass {
     /// The work was judged and found wanting: the cause is on the code-fault allow-list.
     Judged,
     /// A cause no one has promoted to the allow-list: never charged, so a new harness
-    /// fault cannot poison a correct bead. Surfaced by `audit` for promotion.
+    /// fault cannot poison a correct bead.
     Unlisted,
 }
 

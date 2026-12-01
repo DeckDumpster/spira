@@ -5754,7 +5754,6 @@ fn the_gates_cargo_compiles_through_sccache_even_with_spira_admit_on_the_path() 
     for (i, env) in f.ran.borrow().iter().enumerate() {
         let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
         assert_eq!(get("RUSTC_WRAPPER"), Some("box/.cargo/bin/sccache"), "command {i}: {env:?}");
-        assert_eq!(get("SPIRA_ADMIT_INNER"), None, "command {i}");
         assert_eq!(get("SPIRA_ADMISSION"), Some("gate"), "command {i}");
     }
 }
@@ -7276,7 +7275,7 @@ fn only_a_leading_help_flag_asks_for_help() {
     for words in [&["--help"][..], &["-h"]] {
         assert!(crate::asks_help(&argv(words)), "{words:?}");
     }
-    for words in [&["wait"][..], &["fences"], &["--home", "d", "b"], &["--definition"], &["spira/sp-a", "spira"], &[]] {
+    for words in [&["status"][..], &["fences"], &["--home", "d", "b"], &["--definition"], &["spira/sp-a", "spira"], &[]] {
         assert!(!crate::asks_help(&argv(words)), "{words:?}");
     }
 }
@@ -7284,7 +7283,7 @@ fn only_a_leading_help_flag_asks_for_help() {
 #[test_id(tzouqet)]
 #[test]
 fn usage_names_every_form_main_dispatches() {
-    for form in ["<branch> [repo-name]", "--home", "--release-bins", "--definition", "gate wait", "gate fences", "gate fixture-config", "gate spawn-tally", "gate fence-run", "gate status", "gate cancel"] {
+    for form in ["<branch> [repo-name]", "--home", "--release-bins", "--definition", "gate fences", "gate fixture-config", "gate spawn-tally", "gate fence-run", "gate status", "gate cancel"] {
         assert!(crate::USAGE.contains(form), "{form} missing from {}", crate::USAGE);
     }
 }

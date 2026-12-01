@@ -108,10 +108,6 @@ pub fn collect(reap_log: &str, ledger_log: &str, hours: f64, now: i64) -> Keys {
     out
 }
 
-pub fn render(keys: &Keys) -> String {
-    keys.iter().map(|(k, v)| format!("{k}={v}\n")).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

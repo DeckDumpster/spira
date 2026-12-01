@@ -22,7 +22,6 @@
 //!   world.sh status
 //!   world.sh scheduler-status [--json]   (exit 0 running, 1 not answering, 2 halted)
 //!   world.sh cockpit-age  (seconds since the cockpit's writer task last fired; 1 when unknown)
-//!   world.sh guard        (every work unit's ExecStartPre: refuses while the work plane is halted)
 //!
 //! CUTOVER MODE holds a stopped world with scoped stops instead of the halt stamp
 //! (`spira_world::cutover`): every lane but `rounds` stopped on every registered repo, the
@@ -294,7 +293,7 @@ fn notify_dwarves(notifier: &mut spira_world::notice::Notifier, what: &str, elap
     });
 }
 
-const USAGE: &str = "usage: world.sh {stop [--why \"...\"] [--cause operator|incident|deploy|reboot|drain|landing] [--work|--observability|--maintenance|--all|--hard] [--round-drain] [--round-drain-timeout SECS] [--grace SECS] | drain [--until WHAT] [--owner O] [--owner-pid PID | --owner-unit UNIT] [--reboot] [--timeout SECS | --deadline SECS] | drain-check | resume | start [--work|--observability|--maintenance|--all] | pause --repo R [--lanes claims,rounds,publish] [--bead B] [--cause C] --reason WHY --until COND [--owner O] | pause --reserve BEADS --reason WHY [--owner O] | unpause --repo R [--lanes L] | unpause --reserve BEADS | cutover-mode --rev REV --reason WHY [--owner O] | status | scheduler-status [--json] | cockpit-age | guard | keep-units | freeze-store | thaw-store | store-maintenance --owner O --why WHY -- COMMAND [ARGS...]}";
+const USAGE: &str = "usage: world.sh {stop [--why \"...\"] [--cause operator|incident|deploy|reboot|drain|landing] [--work|--observability|--maintenance|--all|--hard] [--round-drain] [--round-drain-timeout SECS] [--grace SECS] | drain [--until WHAT] [--owner O] [--owner-pid PID | --owner-unit UNIT] [--reboot] [--timeout SECS | --deadline SECS] | drain-check | resume | start [--work|--observability|--maintenance|--all] | pause --repo R [--lanes claims,rounds,publish] [--bead B] [--cause C] --reason WHY --until COND [--owner O] | pause --reserve BEADS --reason WHY [--owner O] | unpause --repo R [--lanes L] | unpause --reserve BEADS | cutover-mode --rev REV --reason WHY [--owner O] | status | scheduler-status [--json] | cockpit-age | thaw-store | store-maintenance --owner O --why WHY -- COMMAND [ARGS...]}";
 
 fn cmd_stop(args: &[String]) -> i32 {
     let cause = cause_or_die(args, tsd::stop::Reason::Operator);
@@ -1014,21 +1013,6 @@ fn cmd_status() -> i32 {
     0
 }
 
-/// Every work-plane unit's `ExecStartPre=`: exit nonzero, naming the halt, while the work
-/// plane's stamp is present. A stamp path that cannot be resolved refuses too.
-fn cmd_guard() -> i32 {
-    let stamp = halt_stamp_or_die();
-    match spira_world::guard::halt_refusal(&stamp, std::fs::read_to_string(&stamp).ok().as_deref()) {
-        Some(refusal) => {
-            eprintln!("{refusal}");
-            1
-        }
-        None => 0,
-    }
-}
-
-type StoreVerb = fn(&spira_world::freeze::Store, &mut dyn spira_world::freeze::Units, &std::path::Path) -> Result<Vec<String>, String>;
-
 struct MaintenanceArgs {
     owner: String,
     why: String,
@@ -1142,13 +1126,8 @@ fn store_args_refusal(name: &str, rest: &[String]) -> Option<String> {
     rest.first().map(|a| format!("usage: world.sh {name}   (takes no arguments; refusing {a:?})"))
 }
 
-fn store_cmd(name: &str, rest: &[String]) -> i32 {
-    let verb: StoreVerb = if name == "freeze-store" { |s, u, _| spira_world::freeze::freeze(s, u) } else { spira_world::freeze::thaw };
-    cmd_store(name, rest, verb)
-}
-
-fn cmd_store(name: &str, rest: &[String], verb: StoreVerb) -> i32 {
-    if let Some(usage) = store_args_refusal(name, rest) {
+fn cmd_thaw_store(rest: &[String]) -> i32 {
+    if let Some(usage) = store_args_refusal("thaw-store", rest) {
         eprintln!("{usage}");
         return 2;
     }
@@ -1158,7 +1137,7 @@ fn cmd_store(name: &str, rest: &[String], verb: StoreVerb) -> i32 {
     }
     let dir = spira_world::freeze::runtime_unit_dir(spira_config::resolve::current_uid());
     let store = spira_world::freeze::Store::new(dir, &instance_or_die());
-    match verb(&store, &mut spira_world::freeze::Systemd, &run_or_die()) {
+    match spira_world::freeze::thaw(&store, &mut spira_world::freeze::Systemd, &run_or_die()) {
         Ok(lines) => {
             for l in lines {
                 println!("{l}");
@@ -1187,9 +1166,7 @@ fn main() {
         "unpause" => cmd_unpause(rest),
         "cutover-mode" => cmd_cutover_mode(rest),
         "status" => cmd_status(),
-        "guard" => cmd_guard(),
-        "freeze-store" => store_cmd("freeze-store", rest),
-        "thaw-store" => store_cmd("thaw-store", rest),
+        "thaw-store" => cmd_thaw_store(rest),
         "store-maintenance" => cmd_store_maintenance(rest),
         // `scheduler status` for a shell caller: the headline and task lines, and an exit code
         // that says running (0), not answering (1) or halted (2).
@@ -1225,13 +1202,6 @@ fn main() {
                 rc
             }
         }
-        // The keep list, one unit per line: what a world stop never stops.
-        "keep-units" => {
-            for t in scheduler::keep_units(&sfx_or_die()) {
-                println!("{t}");
-            }
-            0
-        }
         _ => {
             eprintln!("{USAGE}");
             64
@@ -1250,15 +1220,13 @@ mod tests {
     #[test_id(tgg0ls5)]
     #[test]
     fn store_verbs_refuse_help_and_unknown_arguments_without_acting() {
-        for name in ["freeze-store", "thaw-store"] {
-            for arg in ["--help", "-h", "--bogus"] {
-                let rest = [arg.to_string()];
-                let usage = store_args_refusal(name, &rest).expect("an argument must be refused");
-                assert!(usage.starts_with(&format!("usage: world.sh {name}")), "{usage}");
-                assert_eq!(store_cmd(name, &rest), 2, "{name} {arg}");
-            }
-            assert!(store_args_refusal(name, &[]).is_none(), "the bare verb must proceed");
+        for arg in ["--help", "-h", "--bogus"] {
+            let rest = [arg.to_string()];
+            let usage = store_args_refusal("thaw-store", &rest).expect("an argument must be refused");
+            assert!(usage.starts_with("usage: world.sh thaw-store"), "{usage}");
+            assert_eq!(cmd_thaw_store(&rest), 2, "{arg}");
         }
+        assert!(store_args_refusal("thaw-store", &[]).is_none(), "the bare verb must proceed");
     }
 
     #[test_id(twaslae)]

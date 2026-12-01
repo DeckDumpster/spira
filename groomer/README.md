@@ -25,12 +25,11 @@ One program, `groomer <verb>`.
 | `deadlocked [--apply]` | Lifts poison from beads whose branch is already landable. |
 | `section` | Publishes the supply section at the end of a groom pass. |
 | `unwanted …` | Always refused. |
-| `__litter` | Reads a bead as JSON on stdin and prints whether it has any content. |
 
 Exit codes: 0 success, 1 usage or a missing argument, 2 refused by policy. `unpoison` and `deadlocked`
 return `spira-claim`'s code.
 
-Library: `trigger::file(&LcClient, &Filing)`, `section::publish`, `litter::judge_text`. Config keys:
+Library: `trigger::file(&LcClient, &Filing)`, `section::publish`. Config keys:
 `SPIRA_GROOM_GATE_LABEL`, `SPIRA_DB`, `SPIRA_RUNTIME_TRIGGER_GROOM_SECS`, `SPIRA_METRICS_ENDPOINT`;
 `SPIRA_HOME` locates `lib.sh` for the verbs that need the repository map.
 
@@ -102,7 +101,7 @@ that became READY and left within the day is not seen, so the landable figure is
 ## How it is tested
 
 Unit tests run every verb against a recording fake of the `Bd` and `Seam` ports, so argument construction
-and each refusal are checked with no store. `litter` and the section's status core are pure and
+and each refusal are checked with no store. The section's status core is pure and
 table-tested; `coverage-scope.toml` names the `section.rs` functions whose branches must all be taken.
 `trigger` is tested with a scripted transport. `tests/no_fork_edges.rs` fixes which programs the crate may
 start. Not covered: `deadlocked` against a real repository.

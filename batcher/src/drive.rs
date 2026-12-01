@@ -348,7 +348,7 @@ pub trait RoundOps {
     }
 }
 
-/// The round-level pseudo-suite name a --with-bins build failure (exit 4) reports under —
+/// The round-level pseudo-suite name a workspace build failure (exit 4) reports under —
 /// never a real `test-*.sh` file, so it can't collide with one a suite selection would pick.
 pub const WORKSPACE_BUILD: &str = "workspace-build";
 
