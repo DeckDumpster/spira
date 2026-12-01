@@ -367,9 +367,16 @@ fn still_in_batch(row: &DeliveryRow, batch_id: &str) -> bool {
     row.state == DeliveryState::Batched && row.batch_id.as_deref() == Some(batch_id)
 }
 
-/// land-local sends a member's `Delivered` ahead of the round, with its tip as the merge sha.
-fn landed_at(row: &bead::LifecycleRow, tip: &str) -> bool {
-    row.state == BeadState::Landed && row.reason.as_deref() == Some(tip)
+/// LANDED for the round at `sha`: by a `ContentOnBase` proof of that sha or of the member's
+/// `tip`, or by land-local, whose `Delivered` leaves the tip as the reason.
+fn landed_here(row: &bead::LifecycleRow, tip: &str, sha: &str) -> bool {
+    let Some(reason) = row.reason.as_deref() else {
+        return false;
+    };
+    row.state == BeadState::Landed
+        && (reason == tip
+            || ["merge-tree", "ancestry", "landed"].iter().any(|by| reason == format!("{by}:{sha}"))
+            || reason.starts_with(&format!("settle-landed:{tip} ")))
 }
 
 fn next_record(cur: &LifecycleRecord, row: bead::LifecycleRow, at: i64) -> LifecycleRecord {
@@ -1021,8 +1028,8 @@ impl<B: Backend> Store<B> {
     }
 
     /// `land`: `FastForward` on the round, and every member still in it `Delivered` on its
-    /// delivery and its record, in one txn, except a record already LANDED for the member's
-    /// tip. A member whose record does not take `Delivered` is named in
+    /// delivery and its record, in one txn, except a record already LANDED for the round's
+    /// sha or the member's tip. A member whose record does not take `Delivered` is named in
     /// [`Planned::undelivered`]; the landing still commits.
     pub fn plan_land(&self, id: &str, ev: &BatchEvent, at: i64, req: &Request) -> Result<Planned> {
         let BatchEventKind::FastForward { sha } = &ev.kind else {
@@ -1051,7 +1058,7 @@ impl<B: Backend> Store<B> {
             };
             self.delivery_step(&mut c, &m.bead_id, &d, delivered, &ev.actor, at)?;
             let record = c.get::<B, LifecycleRecord>(self, &keys::lifecycle(&m.bead_id))?;
-            if record.is_some_and(|r| landed_at(&r.row, &m.tip)) {
+            if record.is_some_and(|r| landed_here(&r.row, &m.tip, sha)) {
                 continue;
             }
             let landed = BeadEventKind::Delivered {

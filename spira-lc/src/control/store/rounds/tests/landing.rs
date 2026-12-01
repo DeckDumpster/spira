@@ -103,10 +103,46 @@ fn a_landing_names_a_member_already_landed_for_another_tip() {
     assert!(history.iter().any(|c| c.audit.event == "Delivered" && !c.audit.applied), "{history:?}");
 }
 
+#[test_id(tp1yhsj)]
+#[test]
+fn a_landing_sends_no_second_delivered_to_a_member_landed_by_content_on_base_at_its_sha() {
+    let settled = format!("settle-landed:{T1} ancestor-of:local/main@X");
+    for proof in ["merge-tree:M1", "ancestry:M1", "landed:M1", settled.as_str()] {
+        let r = Rig::new();
+        green_round(&r);
+        land_by_content_on_base(&r, "sp-a", proof);
+        let (rc, out) = r.lc(&["land", "b-1", "--expect", "GREEN", "--version", "4", "--actor", "test", "--sha", "M1"]);
+        assert_eq!(rc, 0, "{proof}: {out}");
+        assert!(!out.contains("undelivered"), "{proof}: {out}");
+        let history = r.s.history("sp-a", Some("bead")).unwrap();
+        assert!(history.iter().all(|c| c.audit.applied), "{proof}: {history:?}");
+        let d = r.s.delivery("sp-a").unwrap().unwrap().value;
+        assert_eq!((d.state, d.merge_sha.as_deref()), (DeliveryState::Exited, Some("M1")), "{proof}");
+    }
+}
+
+#[test_id(t74du3f)]
+#[test]
+fn a_landing_names_a_member_landed_by_content_on_base_at_another_sha() {
+    let r = Rig::new();
+    green_round(&r);
+    land_by_content_on_base(&r, "sp-a", "merge-tree:M9");
+    let (rc, out) = r.lc(&["land", "b-1", "--expect", "GREEN", "--version", "4", "--actor", "test", "--sha", "M1"]);
+    assert_eq!(rc, 0, "{out}");
+    assert!(out.contains("member sp-a: bead row did not take Delivered: Terminal"), "{out}");
+}
+
 fn land_ahead_of_the_round(r: &Rig, id: &str, merge_sha: &str) {
     let version = r.s.record(id).unwrap().unwrap().value.row.version.to_string();
     let delivered = format!(r#"{{"Delivered":{{"merge_sha":"{merge_sha}","proof":"ancestry"}}}}"#);
     r.bead_event(id, "IN_DELIVERY", &version, &delivered);
+    assert_eq!(r.state(id), BeadState::Landed);
+}
+
+fn land_by_content_on_base(r: &Rig, id: &str, proof: &str) {
+    let version = r.s.record(id).unwrap().unwrap().value.row.version.to_string();
+    let on_base = serde_json::json!({"ContentOnBase": {"proof": proof}}).to_string();
+    r.bead_event(id, "IN_DELIVERY", &version, &on_base);
     assert_eq!(r.state(id), BeadState::Landed);
 }
 
