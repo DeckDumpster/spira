@@ -1215,6 +1215,8 @@ pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Inst
     let worker_rec = Arc::clone(&recorder);
     let finished = Arc::clone(&recorder);
     let work = Arc::clone(&door.work);
+    let late = late_sink();
+    let named = late_name(&holder_verb, &req.argv);
     let run = move || {
         let _tracking = state_store::phases::track_scoped(worker_rec);
         let _holder = state_store::phases::holder_scoped(&holder_verb, &who);
@@ -1224,10 +1226,9 @@ pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Inst
         let _deadline = bind_deadline(received, limit);
         let _abandon = abandonable.then(crate::db::abandon_reads_scoped);
         let _request = crate::control::served::client_request_scoped(request_id);
-        let verb = holder_verb.clone();
         let ans = work(req);
         if state_store::phases::deadline_passed() {
-            eprintln!("{}", finished_late_line(&verb, received.elapsed(), &finished.snapshot()));
+            late(finished_late_line(&named, received.elapsed(), &finished.snapshot()));
         }
         ans
     };
@@ -1264,6 +1265,52 @@ fn only_reads(argv: &[String]) -> bool {
             "plan" => crate::plan::is_read(rest),
             _ => false,
         })
+}
+
+type LateSink = Box<dyn FnOnce(String) + Send>;
+
+fn late_sink() -> LateSink {
+    #[cfg(test)]
+    if let Some(tx) = LATE_LINES.with(|l| l.borrow_mut().take()) {
+        return Box::new(move |line| {
+            let _ = tx.send(line);
+        });
+    }
+    Box::new(|line| eprintln!("{line}"))
+}
+
+#[cfg(test)]
+thread_local! {
+    static LATE_LINES: std::cell::RefCell<Option<mpsc::Sender<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The next request called on this thread reports finishing late here instead of on stderr.
+#[cfg(test)]
+pub(crate) fn capture_late_lines() -> mpsc::Receiver<String> {
+    let (tx, rx) = mpsc::channel();
+    LATE_LINES.with(|l| *l.borrow_mut() = Some(tx));
+    rx
+}
+
+/// The `content` subcommands whose first operand is a bead id; any other's is a key or free text.
+const BEAD_FIRST: &[&str] = &["show", "note", "update", "close", "comments-add", "label-add", "label-remove", "label-list", "dep-add", "dep-remove", "dep-relate", "dep-list", "set-state", "duplicate", "gate-resolve"];
+
+/// What a late request is reported as: a `content` call by its subcommand and the bead it names.
+fn late_name(verb: &str, argv: &[String]) -> String {
+    if argv.first().is_none_or(|v| v != "content") {
+        return verb.to_string();
+    }
+    let Some(sub) = logged_subcommand(argv) else { return verb.to_string() };
+    let words = if subverb_of(argv).is_some_and(|w| w == sub) { 1 } else { 2 };
+    let id = argv.iter().skip(1 + words).find(|a| !a.starts_with('-')).filter(|a| BEAD_FIRST.contains(&sub.as_str()) && is_one_token(a));
+    match id {
+        Some(id) => format!("{verb} {sub} {id}"),
+        None => format!("{verb} {sub}"),
+    }
+}
+
+fn is_one_token(s: &str) -> bool {
+    s.len() <= 64 && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
 /// The whole of a request that outlived its deadline: its span was written before it ended.

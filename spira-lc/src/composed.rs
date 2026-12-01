@@ -9,6 +9,7 @@
 //! them like any verb it does not serve.
 
 use crate::callers::{self, Answer, Bd, Machine};
+use state_store::phases::{self, Phase};
 
 /// The caller verbs proved from the caller's git checkout: never served.
 pub const CALLER_SIDE: &[&str] = &["deliver", "content-on-base"];
@@ -231,7 +232,7 @@ pub fn run(argv: &[String], p: Ports<'_>) -> Answer {
                 return refused;
             }
             let (ask_label, registry) = (|| content.ask_label(), || content.registry());
-            let policy = || content.policy();
+            let policy = || phases::time(Phase::PolicyLoad, || content.policy());
             let repo_of = |id: &str| {
                 let shown = content.read(&["show".to_string(), id.to_string(), "--json".to_string()]).ok()?;
                 bead::parse_show_row(&shown)?.labels.iter().find_map(|l| l.strip_prefix("repo:").map(str::to_string))
@@ -239,9 +240,15 @@ pub fn run(argv: &[String], p: Ports<'_>) -> Answer {
             let target_of = |id: &str| bead::parse_show_row(&content.read(&["show".to_string(), id.to_string(), "--json".to_string()]).ok()?);
             let incident_label = || content.incident_label();
             let guards = crate::content::Guards { caller, ask_label: &ask_label, registry: &registry, policy: &policy, repo_of: &repo_of, target_of: &target_of, incident_label: &incident_label, now, forced: Default::default() };
+            let mut m = TimedMachine(m);
+            let m: &mut dyn Machine = &mut m;
             let (m, bd) = (std::cell::RefCell::new(m), std::cell::RefCell::new(bd));
-            let mut guard = |a: &mut Vec<String>, body: &mut Option<String>| crate::content::guard(a, body, &guards, &mut **m.borrow_mut());
+            let mut guard = |a: &mut Vec<String>, body: &mut Option<String>| {
+                let _step = phases::begin(Phase::ContentGuard);
+                crate::content::guard(a, body, &guards, &mut **m.borrow_mut())
+            };
             let mut after = |a: &[String], out: &str| {
+                let _step = phases::begin(Phase::ContentAfter);
                 let report = crate::content::after(a, out, &mut **m.borrow_mut(), &mut **bd.borrow_mut(), ROW_BACKOFF_MS);
                 if let Some(forced) = guards.forced.take() {
                     let run = spira_config::process::cfg("SPIRA_RUN").unwrap_or_default();
@@ -250,15 +257,26 @@ pub fn run(argv: &[String], p: Ports<'_>) -> Answer {
                 }
                 report
             };
-            crate::content::run(rest, stdin, &mut guard, &mut after, &|a| content.read(a), &|a, body| match crate::content_write::Mutation::of(a, body) {
-                Some(m) => content.mutate(&m),
-                None => content.write_stdin(a, body),
+            crate::content::run(rest, stdin, &mut guard, &mut after, &|a| content.read(a), &|a, body| {
+                phases::time(Phase::ContentMutate, || match crate::content_write::Mutation::of(a, body) {
+                    Some(m) => content.mutate(&m),
+                    None => content.write_stdin(a, body),
+                })
             })
         }
         "close-epic" => callers::close_epic(rest, m, bd),
         "drop" => callers::drop_cmd(rest, m, bd),
         v if is_served(v) => callers::run(v, rest, m),
         v => Answer { code: callers::CANNOT_TELL, stderr: format!("cannot tell: {v} is not a composed verb\n"), ..Default::default() },
+    }
+}
+
+/// The content write's lifecycle calls, each a `lifecycle_call` phase.
+struct TimedMachine<'a>(&'a mut dyn Machine);
+
+impl Machine for TimedMachine<'_> {
+    fn call(&mut self, args: &[String]) -> (i32, String) {
+        phases::time(Phase::LifecycleCall, || self.0.call(args))
     }
 }
 

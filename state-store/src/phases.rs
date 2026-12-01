@@ -27,9 +27,14 @@ pub enum Phase {
     RecordsPage,
     SectionPublish,
     ShipPublished,
+    ContentGuard,
+    PolicyLoad,
+    LifecycleCall,
+    ContentMutate,
+    ContentAfter,
 }
 
-const PHASES: usize = 16;
+const PHASES: usize = 21;
 
 impl Phase {
     pub fn name(self) -> &'static str {
@@ -50,6 +55,11 @@ impl Phase {
             Phase::RecordsPage => "records_page",
             Phase::SectionPublish => "section_publish",
             Phase::ShipPublished => "ship_published",
+            Phase::ContentGuard => "content_guard",
+            Phase::PolicyLoad => "policy_load",
+            Phase::LifecycleCall => "lifecycle_call",
+            Phase::ContentMutate => "content_mutate",
+            Phase::ContentAfter => "content_after",
         }
     }
 
@@ -70,6 +80,11 @@ impl Phase {
         Phase::RecordsPage,
         Phase::SectionPublish,
         Phase::ShipPublished,
+        Phase::ContentGuard,
+        Phase::PolicyLoad,
+        Phase::LifecycleCall,
+        Phase::ContentMutate,
+        Phase::ContentAfter,
     ];
 }
 
