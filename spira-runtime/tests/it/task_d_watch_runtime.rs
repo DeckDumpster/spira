@@ -116,6 +116,8 @@ fn pinned_checkout(tag: &str) -> testkit::TempDir {
     git(dir.path(), &["init", "-q", "-b", "local/main"]);
     std::fs::write(dir.join("rust-toolchain.toml"), "[toolchain]\nchannel = \"1.91\"\n").unwrap();
     std::fs::write(dir.join("notes"), "unrelated\n").unwrap();
+    // The escape makes this pin's needle, `>=18`, text that no file holds.
+    std::fs::write(dir.join("package.json"), "{\"engines\":{\"node\":\"\\u003e=18\"}}\n").unwrap();
     git(dir.path(), &["add", "."]);
     git(dir.path(), &["commit", "-q", "-m", "pin"]);
     dir
@@ -171,7 +173,8 @@ fn a_pin_grep_that_fails_fails_the_probe_and_one_that_matches_nothing_does_not()
     let repo = pinned_checkout("watch-runtime-pin-grep");
     let store = Arc::new(LiveList(Mutex::new(Ok((0, "[]".into(), String::new())))));
     let snap: Snapshot = serde_json::from_str(&probe(repo.path(), &store, "{}").unwrap()).unwrap();
-    assert!(!snap.repos[0].naming.is_empty(), "positive control: the pin is grepped for");
+    assert_eq!(snap.repos[0].naming["1.91"], ["rust-toolchain.toml"], "positive control: a pin's files are named");
+    assert_eq!(snap.repos[0].naming[">=18"], [""; 0], "a grep that matches nothing is an answer");
     let blob = git(repo.path(), &["rev-parse", "local/main:notes"]);
     std::fs::remove_file(repo.join(".git/objects").join(&blob[..2]).join(&blob[2..])).unwrap();
     let why = probe(repo.path(), &store, "{}").unwrap_err();

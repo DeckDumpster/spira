@@ -216,6 +216,14 @@ fn not_yet_live(in_flight: &BTreeMap<String, String>, active: &BTreeMap<String, 
     starting
 }
 
+/// `ready-count --json`'s answer as ready rows; a non-zero exit is its stderr, whatever it printed.
+fn hosted_ready_rows(out: &spira_claim::cli::Outcome) -> Result<Vec<(String, String)>, String> {
+    if out.code != 0 {
+        return Err(out.err.trim().to_string());
+    }
+    reconciler::parse_ready_rows(&out.out)
+}
+
 impl Host for RuntimeHost {
     fn uncalled(&self) -> Option<Result<BTreeMap<String, String>, String>> {
         let board = self.board.as_ref()?;
@@ -326,7 +334,7 @@ impl Host for RuntimeHost {
     fn ready_rows(&self, labels: &str, exclude: &str) -> Option<Result<Vec<(String, String)>, String>> {
         let argv = ["ready-count".to_string(), labels.to_string(), exclude.to_string(), "--json".to_string()];
         let out = spira_claim::cli::dispatch_in(&argv, &mut std::io::empty(), &|k| std::env::var(k).ok());
-        Some(if out.code == 0 { reconciler::parse_ready_rows(&out.out) } else { Err(out.err.trim().to_string()) })
+        Some(hosted_ready_rows(&out))
     }
 
     fn tmux_server(&self) -> Option<Option<String>> {
@@ -347,6 +355,14 @@ impl Host for RuntimeHost {
 
 #[cfg(test)]
 mod tests {
+    #[test_id(t5rml9e)]
+    #[test]
+    fn a_hosted_ready_count_that_exits_non_zero_is_an_error_whatever_it_printed() {
+        let said = |code, out: &str| spira_claim::cli::Outcome { code, out: out.into(), err: "store gone\n".into() };
+        assert_eq!(super::hosted_ready_rows(&said(1, "[]")), Err("store gone".into()));
+        assert_eq!(super::hosted_ready_rows(&said(0, "[]")), Ok(vec![]));
+    }
+
     use super::*;
     use crate::tasks::g::cockpit_ensure::tests::put;
 

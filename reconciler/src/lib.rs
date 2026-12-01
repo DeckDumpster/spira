@@ -767,9 +767,9 @@ pub fn run_cmd(program: &str, args: &[&str]) -> String {
 
 /// Stdout when the program exited zero; the reason otherwise.
 pub fn run_cmd_stdout(program: &str, args: &[&str]) -> Result<String, String> {
-    let out = spira_config::bounded::bounded(program).args(args).stderr(Stdio::null()).output().map_err(|e| format!("{program}: {e}"))?;
+    let out = spira_config::bounded::bounded(program).args(args).output().map_err(|e| format!("{program}: {e}"))?;
     if !out.status.success() {
-        return Err(format!("{program} {} exited {}", args.join(" "), out.status));
+        return Err(format!("{program} {} exited {}: {}", args.join(" "), out.status, String::from_utf8_lossy(&out.stderr).trim()));
     }
     String::from_utf8(out.stdout).map_err(|e| format!("{program}: {e}"))
 }
@@ -4371,6 +4371,18 @@ mod tests {
         cfg.max_live_dwarves = "9".into();
         cfg.host = Some(Arc::new(Fleet { planned_live: 0, reactive_live: 0, partition_rune: "builder", ready: UNREAD, named: vec![], uncalled: None }));
         assert_eq!(observe_fleet(&cfg).remove(0).raw, RawStatus::Unobservable { reason: "claim view unreadable".into() });
+    }
+
+    #[test_id(tndyt4j)]
+    #[test]
+    fn an_unhosted_ready_count_that_exits_non_zero_is_an_error_carrying_its_stderr_whatever_it_printed() {
+        let dir = scratch_dir("ready-rows-exit");
+        let script = dir.join("spira-claim");
+        testkit::write_exe(&script, "#!/bin/sh\necho '[]'\necho 'store gone' >&2\nexit 1\n");
+        let mut cfg = test_config();
+        cfg.seams = Seams::resolving(|_| Ok(script.display().to_string())).unwrap();
+        let why = cfg.ready_rows("plan", "").unwrap_err();
+        assert!(why.contains("store gone"), "{why}");
     }
 
     #[test_id(tzxma1z)]

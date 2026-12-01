@@ -243,7 +243,14 @@ pub fn dispatch_in(raw: &[String], stdin: &mut dyn Read, env: &dyn Fn(&str) -> O
     } else {
         match store::load_config() {
             Ok(c) => c,
-            Err(e) => return Outcome::error(format!("config: {e}")),
+            Err(e) => {
+                let cause = format!("config: {e}");
+                let mut refused = Outcome::error(cause.as_str());
+                if matches!(verb.as_str(), "ready-count" | "rune-ready") {
+                    refused.out = unanswered_out(&a, &cause);
+                }
+                return refused;
+            }
         }
     };
     let mut env = Env { stdin, config, lookup };
@@ -760,8 +767,11 @@ fn cmd_ready_args(a: &Args, env: &mut Env) -> Outcome {
 
 /// A count or ready set that could not be answered: never a number on stdout.
 fn unanswered(a: &Args, verb: &str, code: i32, cause: &str) -> Outcome {
-    let out = if a.has("--json") { format!("{}\n", serde_json::json!({ "error": cause })) } else { String::new() };
-    Outcome { code, out, err: format!("spira-claim: {verb}: {cause}") }
+    Outcome { code, out: unanswered_out(a, cause), err: format!("spira-claim: {verb}: {cause}") }
+}
+
+fn unanswered_out(a: &Args, cause: &str) -> String {
+    if a.has("--json") { format!("{}\n", serde_json::json!({ "error": cause })) } else { String::new() }
 }
 
 /// `ready-count <labels> [<exclude-labels>]`: `ready_count` (lib.sh:459). A caller reads the

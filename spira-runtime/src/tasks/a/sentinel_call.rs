@@ -769,12 +769,17 @@ pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
             let _held_reads = moved.then(|| ThreadReads::begin(view_reads::from_view));
             let _one_view = sentinel::claim::TickView::begin();
             let published = read_claims(pinned, &roster, &task, express_parts, &mut snap);
-            let answered = published && snap.urgent.is_some() && snap.express_ready.is_some() && snap.ready_by_rune.values().all(Option::is_some);
-            snap.read_at = rev.filter(|_| answered).map(|rev| ReadAt { rev, local, until_s: sentinel::claim::TickView::next_due(now_s), reader: reader_stamp() });
+            let reusable = answered(published, &snap);
+            snap.read_at = rev.filter(|_| reusable).map(|rev| ReadAt { rev, local, until_s: sentinel::claim::TickView::next_due(now_s), reader: reader_stamp() });
         }
     }
     snap.throttle = plan::ck7_throttled(run.join("queue-throttled").is_file(), pinned.get("SPIRA_QUEUE_THROTTLE_OVERRIDE").map_or("", String::as_str));
     serde_json::to_string(&snap).map_err(|e| e.to_string())
+}
+
+/// Whether every claim read answered; only such a reading is carried to the next tick.
+fn answered(published: bool, snap: &Snapshot) -> bool {
+    published && snap.urgent.is_some() && snap.express_ready.is_some() && snap.ready_by_rune.values().all(Option::is_some)
 }
 
 /// The ready counts, the urgent list and whether express work waits, as spira-claim answers
@@ -966,6 +971,18 @@ mod tests {
         assert_eq!(express_waiting(parts(&[0, 0]), count("0")), Some(0));
         assert_eq!(express_waiting(parts(&[2, 0]), count("0")), None);
         assert_eq!(express_waiting(parts(&[2, 0]), count("1")), Some(1));
+    }
+
+    #[test_id(t3pikuw)]
+    #[test]
+    fn an_unread_express_check_is_not_carried_and_leaves_the_throttled_builder_uncalled_with_a_claim_error() {
+        let read = Snapshot { urgent: Some(vec![]), express_ready: Some(0), throttle: true, ready_by_rune: [("builder".to_string(), Some(5))].into(), ..Snapshot::default() };
+        assert!(answered(true, &read), "positive control");
+        let unread = Snapshot { express_ready: None, ..read };
+        assert!(!answered(true, &unread));
+        let (next, acts) = decide(&Carry::default(), &unread);
+        assert!(acts.is_empty() && next.reading.is_none());
+        assert!(next.uncalled.unwrap()["builder"].starts_with("CLAIM-ERROR: the express check"));
     }
 
     #[test_id(twdkp6t)]
