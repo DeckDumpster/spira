@@ -89,6 +89,8 @@ struct FakeGit {
     unanswered: Cell<u64>,
     /// The branches `merged_spira_refs` answers for.
     merged: RefCell<HashSet<String>>,
+    /// tip → the paths `changed_paths` answers; a tip not listed is unanswerable.
+    changed: RefCell<HashMap<String, Vec<String>>>,
 }
 
 impl FakeGit {
@@ -179,6 +181,10 @@ impl Git for FakeGit {
     }
     fn merge_base(&self, _: &Path, _: &str, _: &str) -> Option<String> {
         None
+    }
+    fn changed_paths(&self, _: &Path, _: &str, to: &str) -> Option<Vec<String>> {
+        self.rec(format!("changed_paths {to}"));
+        self.changed.borrow().get(to).cloned()
     }
     fn log_subjects(&self, _: &Path, range: &str, _: &[&str]) -> Option<String> {
         let br = range.rsplit("..").next()?;
@@ -359,7 +365,11 @@ struct FakeTools {
     forge_calls: RefCell<Vec<String>>,
     cancels: RefCell<Vec<(String, String)>>,
     cancel_rc: Cell<i32>,
+    /// The `image_check` answer, and the revs it was asked about.
+    image: RefCell<ImageCheck>,
+    image_checks: RefCell<Vec<String>>,
 }
+
 
 impl FakeTools {
     fn trace(&self) -> Vec<String> {
@@ -371,6 +381,10 @@ impl FakeTools {
 }
 
 impl Tools for FakeTools {
+    fn image_check(&self, _: &Path, rev: &str) -> ImageCheck {
+        self.image_checks.borrow_mut().push(rev.into());
+        self.image.borrow().clone()
+    }
     fn gate(&self, br: &str, _: &str, wait: &str, bead: &str) -> (i32, String) {
         self.gate_calls.borrow_mut().push((br.into(), wait.into(), bead.into()));
         self.trace.borrow_mut().push(format!("serial {br}"));
@@ -1277,6 +1291,9 @@ fn a_branch_gone_mid_pass_is_never_evidence_of_unlanded_work() {
         fn merge_base(&self, r: &Path, a: &str, b: &str) -> Option<String> {
             self.0.merge_base(r, a, b)
         }
+        fn changed_paths(&self, r: &Path, a: &str, b: &str) -> Option<Vec<String>> {
+            self.0.changed_paths(r, a, b)
+        }
         fn log_subjects(&self, r: &Path, range: &str, paths: &[&str]) -> Option<String> {
             self.0.log_subjects(r, range, paths)
         }
@@ -2014,6 +2031,9 @@ struct Injecting<'a> {
 }
 
 impl Tools for Injecting<'_> {
+    fn image_check(&self, tree: &Path, rev: &str) -> ImageCheck {
+        self.t.image_check(tree, rev)
+    }
     fn gate(&self, a: &str, b: &str, c: &str, d: &str) -> (i32, String) {
         self.t.gate(a, b, c, d)
     }
@@ -2267,6 +2287,71 @@ fn a_lifecycle_submitted_bead_without_the_label_is_certified_and_recorded() {
     h.git.add("spira/sp-a", "t1");
     h.run();
     assert_eq!(*h.lc.certified.borrow(), vec!["sp-a t1 pass"]);
+}
+
+fn image_world(mode: LandMode, check: ImageCheck, paths: &[&str]) -> H {
+    let h = H::new(mode);
+    h.bead("sp-a", "SUBMITTED", &[]);
+    h.git.add("spira/sp-a", "t1");
+    h.git.changed.borrow_mut().insert("t1".into(), paths.iter().map(|p| p.to_string()).collect());
+    *h.tools.image.borrow_mut() = check;
+    h
+}
+
+#[test_id(tfefly5)]
+#[test]
+fn a_local_tip_changing_a_tag_input_whose_image_is_absent_is_left_submitted_and_backed_off() {
+    let h = image_world(LandMode::QueueLocal, ImageCheck::Absent("tagz".into()), &["spira/deps.toml"]);
+    h.run();
+    assert!(h.lc.certified.borrow().is_empty(), "{:?}", h.lc.certified.borrow());
+    assert!(h.logged("CHECK6 sp-a: spira/sp-a at t1 needs testenv image tagz, absent from this host — left SUBMITTED"));
+    let gated = h.tools.gate_calls.borrow().len();
+    h.run();
+    assert_eq!(h.tools.gate_calls.borrow().len(), gated, "inside the backoff the tip is not gated again");
+}
+
+#[test_id(t01ivfi)]
+#[test]
+fn a_local_tip_whose_image_is_present_or_unreadable_is_certified_or_withheld_accordingly() {
+    let h = image_world(LandMode::QueueLocal, ImageCheck::Present, &["spira/deps.toml"]);
+    h.run();
+    assert_eq!(*h.lc.certified.borrow(), vec!["sp-a t1 pass"]);
+
+    let h = image_world(LandMode::QueueLocal, ImageCheck::Unreadable("no round-vm".into()), &["spira/deps.toml"]);
+    h.run();
+    assert!(h.lc.certified.borrow().is_empty());
+    assert!(h.logged("cannot check its testenv image (no round-vm)"));
+}
+
+#[test_id(t5alj2b)]
+#[test]
+fn a_tip_touching_no_tag_input_or_in_forge_mode_never_asks_for_the_image() {
+    let h = image_world(LandMode::QueueLocal, ImageCheck::Absent("tagz".into()), &["README.md"]);
+    h.run();
+    assert_eq!(*h.lc.certified.borrow(), vec!["sp-a t1 pass"]);
+    assert!(h.tools.image_checks.borrow().is_empty());
+
+    let h = image_world(LandMode::Queue, ImageCheck::Absent("tagz".into()), &["spira/deps.toml"]);
+    h.run();
+    assert_eq!(*h.lc.certified.borrow(), vec!["sp-a t1 pass"]);
+    assert!(h.tools.image_checks.borrow().is_empty());
+}
+
+#[test_id(tin5bui)]
+#[test]
+fn a_base_fix_on_a_local_tag_input_mover_with_the_image_absent_is_not_certified() {
+    let h = H::new(LandMode::QueueLocal);
+    let mut fix = h.bead("sp-fix", "closed", &[]);
+    fix.external_ref = Some("basefail:spira:test-x.sh".into());
+    h.beads.rows.borrow_mut().insert("sp-fix".into(), fix);
+    h.git.add("spira/sp-fix", "tf");
+    h.git.changed.borrow_mut().insert("tf".into(), vec!["spira/deps.toml".into()]);
+    *h.tools.image.borrow_mut() = ImageCheck::Absent("tagz".into());
+    let out = "--- base\ntest-x.sh RED\n--- this branch\ntest-x.sh ok\ngate: VERDICT=BASE_FAIL reason=base-red branch=b repo=spira suite=test-x.sh\n";
+    h.tools.gates.borrow_mut().insert("spira/sp-fix".into(), (76, out.into()));
+    h.run();
+    assert!(h.lc.certified.borrow().is_empty(), "{:?}", h.lc.certified.borrow());
+    assert!(h.logged("needs testenv image tagz"));
 }
 
 #[test_id(tmjvzgx)]

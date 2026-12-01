@@ -72,6 +72,8 @@ pub trait Git {
     fn log_grep(&self, repo: &Path, grep: &str, refs: &[String]) -> Option<String>;
     /// `git merge-base <a> <b>`; None when there is no common ancestor (or git fails).
     fn merge_base(&self, repo: &Path, a: &str, b: &str) -> Option<String>;
+    /// `git diff --name-only <from> <to>`; None when git cannot tell.
+    fn changed_paths(&self, repo: &Path, from: &str, to: &str) -> Option<Vec<String>>;
     /// `git log --format=%s <range> [-- <paths…>]`.
     fn log_subjects(&self, repo: &Path, range: &str, paths: &[&str]) -> Option<String>;
     /// `git log -1 --format=%B <sha>^{commit}` — the full commit message body.
@@ -130,8 +132,19 @@ pub struct PrRed {
     pub fail_lines: Vec<String>,
 }
 
+/// What `round-vm image-check` says about the testenv image a tip needs.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum ImageCheck {
+    #[default]
+    Present,
+    Absent(String),
+    Unreadable(String),
+}
+
 /// The harness programs the pass runs as subprocesses (DESIGN.md §2.5).
 pub trait Tools {
+    /// `round-vm image-check --tree <tree> --rev <rev>`: is the testenv image `rev` needs in this host's store.
+    fn image_check(&self, tree: &Path, rev: &str) -> ImageCheck;
     /// gate.sh <branch> <repo> with SPIRA_GATE_LOCK_WAIT / SPIRA_GATE_BEAD → (status, transcript).
     fn gate(&self, branch: &str, repo: &str, lock_wait: &str, bead: &str) -> (i32, String);
     /// Start gate.sh exactly as [`Tools::gate`] runs it, without waiting (DESIGN.md §8 D14).

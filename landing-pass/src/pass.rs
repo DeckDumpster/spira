@@ -5,7 +5,7 @@ use crate::gateq::{GateQueue, Job as GateJob};
 use crate::budget::{gate_fits, gate_lock_wait};
 use crate::model::{BeadRow, GateOutcome, GateRun, LandMode, RepoRow, RunRecord, Settings};
 use crate::order::{basefail_fix_decision, certify_order, is_base_fix, OrderRow};
-use crate::ports::{Beads, Clock, Git, Lib, Procs, Tools};
+use crate::ports::{Beads, Clock, Git, ImageCheck, Lib, Procs, Tools};
 use crate::records::{Against, Files, Graphs, Question};
 use crate::report::Reporter;
 use crate::util::{first_line, tail_bytes, tail_lines};
@@ -189,6 +189,31 @@ impl<'a> Pass<'a> {
                 false
             }
         }
+    }
+
+    /// A QueueLocal tip that changes a testenv tag input is certified only by a round, which
+    /// needs the image built: while this host lacks it (or cannot say), the item stays SUBMITTED.
+    fn image_withheld(&self, w: &Walk<'_>, br: &str, id: &str, tip: &str) -> bool {
+        let repo = &w.repo;
+        let Some(base_fq) = repo.base_fq.as_deref() else { return false };
+        if repo.mode != LandMode::QueueLocal {
+            return false;
+        }
+        let from = self.git.merge_base(&repo.path, base_fq, tip).unwrap_or_else(|| base_fq.to_string());
+        let touched = match self.git.changed_paths(&repo.path, &from, tip) {
+            Some(paths) => spira_config::recipe::touches_tag_input(&paths),
+            None => true,
+        };
+        if !touched {
+            return false;
+        }
+        match self.tools.image_check(&repo.path, tip) {
+            ImageCheck::Present => return false,
+            ImageCheck::Absent(tag) => self.log(&format!("CHECK6 {id}: {br} at {tip} needs testenv image {tag}, absent from this host — left SUBMITTED for the round to certify once batcher.local builds it")),
+            ImageCheck::Unreadable(e) => self.log(&format!("CHECK6 {id}: {br} at {tip}: cannot check its testenv image ({e}) — left SUBMITTED; the next pass asks again")),
+        }
+        self.files.back_off(br, tip, self.clock.now() + self.s.gate_backoff.max(0) as u64);
+        true
     }
 
     /// A verdict the row refused because it holds another tip: the gate judged the branch, so
@@ -925,6 +950,9 @@ impl<'a> Pass<'a> {
             self.log(&format!("CHECK6 {id}: bead is now {st} (was closed at scan time) — not certifying {br}"));
             return Flow::Next;
         }
+        if self.image_withheld(w, br, id, &tip) {
+            return Flow::Next;
+        }
         if !self.lc_certify_at_tip(id, &tip, "pass", "gate") {
             self.files.refuse_pass(br, &tip);
             self.log(&format!("CHECK6 {id}: lifecycle refused GatePass at {tip} — {br} stays uncertified"));
@@ -1202,6 +1230,9 @@ impl<'a> Pass<'a> {
             let (closed, _) = self.handed_on_now(id);
             if closed {
                 self.log(&format!("CHECK6 {id}: base-fix: {br} is green on {name}'s red suite {suite} — certifying"));
+                if self.image_withheld(w, br, id, tip) {
+                    return;
+                }
                 if !self.lc_certify_at_tip(id, tip, "pass", "base-fix") {
                     self.files.refuse_pass(br, tip);
                     self.log(&format!("CHECK6 {id}: lifecycle refused GatePass at {tip} — {br} stays uncertified"));
