@@ -73,7 +73,7 @@ pub struct ConflictInputs {
 
 pub fn phase_0_5_conflicts(instance: &str, c: &ConflictInputs) -> Result<(), guards::Conflict> {
     guards::conflict_foreign(instance, c.installed_foreign_exec_dir.as_deref(), &c.our_home)?;
-    guards::conflict_dwarf(&c.our_home, c.dwarf_cmdlines.iter().map(|(p, s)| (p.as_str(), s.as_str())))?;
+    guards::conflict_dwarf(&[c.our_home.as_str()], c.dwarf_cmdlines.iter().map(|(p, s)| (p.as_str(), s.as_str())))?;
     guards::conflict_lock(&c.gate_lock_path, c.gate_lock_held)?;
     guards::conflict_instance_arg(instance, c.conf_instance.as_deref(), &c.conf_file)?;
     guards::conflict_instance_run(&c.run_dir, &c.our_sentinel_unit, c.other_sentinel_run_dirs.iter().map(|(a, b)| (a.as_str(), b.as_str())))?;
@@ -289,7 +289,7 @@ mod tests {
     fn conflicts_run_in_order_and_the_first_hit_wins() {
         let mut c = ConflictInputs { our_home: "home".into(), ..Default::default() };
         c.installed_foreign_exec_dir = Some("other".into());
-        c.dwarf_cmdlines = vec![("1".into(), "bash\0home/dwarf".into())];
+        c.dwarf_cmdlines = vec![("1".into(), "rel/bin/dwarf\0--home\0home\0builder".into())];
         let err = phase_0_5_conflicts("prod", &c).unwrap_err();
         assert!(err.message.contains("foreign") || err.message.contains("exec from"), "{}", err.message);
     }
