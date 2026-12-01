@@ -45,6 +45,12 @@ pub enum R {
     ChecksGit,
     ChecksConfig,
     ChecksBuild,
+    TestWorkspace,
+    TestWorktree,
+    TestGit,
+    TestCargo,
+    TestSelect,
+    TestRunner,
     SubmitScratch,
     SubmitReads,
 }
@@ -55,7 +61,7 @@ impl R {
         R::SubmitTipArg, R::SubmitImageRebuild, R::StatuteUsage, R::StatuteStdin, R::StatuteConfig, R::StatuteConfigUnset, R::StatuteRegistry, R::StatuteReport,
         R::StatuteNoteNotRecorded, R::CratesGit, R::CratesCargo, R::CratesSelect, R::HelpUsage, R::HelpUnknown, R::LawUsage, R::LawNotFound,
         R::ReviewArgs, R::ReviewShow, R::ReviewGit, R::ReviewConfig, R::ReviewAgentUnset, R::ReviewTimedOut, R::ReviewFailed,
-        R::ChecksUsage, R::ChecksGit, R::ChecksConfig, R::ChecksBuild, R::SubmitScratch, R::SubmitReads,
+        R::ChecksUsage, R::ChecksGit, R::ChecksConfig, R::ChecksBuild, R::TestWorkspace, R::TestWorktree, R::TestGit, R::TestCargo, R::TestSelect, R::TestRunner, R::SubmitScratch, R::SubmitReads,
     ];
 }
 
@@ -271,13 +277,34 @@ pub static ENTRIES: &[Entry] = &[
         verb: "crates",
         group: Group::Verify,
         does: "Prints the `-p` words for your diff: touched crates plus their direct dependents.",
-        when: "Before `cargo test`/`build`/`check`: `tools/test-sandbox/runner --around cargo test $(work crates)` runs unit tests only; add `--features integration` to run the integration targets under `tests/`. Empty output means nothing buildable changed. Never use `--workspace`.",
+        when: "Before `cargo build`/`check`, or to see what `work test` selects when you name no `-p`. Run tests with `work test`. Empty output means nothing buildable changed. Never use `--workspace`.",
         args: &["[<base>]   (default local/main)"],
         checks: &["run it inside your worktree, where git and cargo can see the diff"],
         refusals: &[
             Refusal { id: R::CratesGit, text: "git diff {base}...HEAD failed", fix: "check the base ref exists (`local/main` by default) and that you are in your worktree" },
             Refusal { id: R::CratesCargo, text: "cargo metadata failed", fix: "run it from inside the workspace" },
-            Refusal { id: R::CratesSelect, text: "{err}", fix: "the diff could not be mapped to crates; test the crate you edited by name with `tools/test-sandbox/runner --around cargo test -p <crate>`" },
+            Refusal { id: R::CratesSelect, text: "{err}", fix: "the diff could not be mapped to crates; test the crate you edited by name with `work test -p <crate>`" },
+        ],
+    },
+    Entry {
+        verb: "test",
+        group: Group::Verify,
+        does: "Runs Rust tests under the test sandbox (`tools/test-sandbox/runner --around cargo test`), printing each command before it runs. When the run enables the integration targets, it first builds every binary the selected crates declare in `[package.metadata.spira] test-bins`, into the same `debug` directory the tests read. With no `-p`, it tests the crates `work crates` prints.",
+        when: "To run Rust tests; bare `cargo test` is refused. It runs unit tests only; add `--features integration` to run the integration targets under `tests/`.",
+        args: &["[-p <crate>]… [cargo test args] [-- <libtest args>]   (every argument reaches `cargo test` unchanged)"],
+        checks: &[
+            "run it inside your worktree",
+            "a build step runs only when `--features`/`-F` names `integration` or `<crate>/integration`, or with `--all-features`",
+            "a failed build exits with its code and runs no tests; otherwise the exit code is cargo test's",
+            "with no `-p` and a diff that touches no crate, it says so and exits 0",
+        ],
+        refusals: &[
+            Refusal { id: R::TestWorkspace, text: "{flag} is refused", fix: "name the crates with `-p`, or name none to test your diff's crates" },
+            Refusal { id: R::TestWorktree, text: "not inside a git worktree", fix: "run it from inside your worktree" },
+            Refusal { id: R::TestGit, text: "git diff {base}...HEAD failed", fix: "check `local/main` exists, or name the crates with `-p`" },
+            Refusal { id: R::TestCargo, text: "cargo metadata failed", fix: "run it from inside the workspace" },
+            Refusal { id: R::TestSelect, text: "{err}", fix: "if the diff could not be mapped to crates, name the crate with `-p <crate>`; otherwise fix the `Cargo.toml` it names" },
+            Refusal { id: R::TestRunner, text: "cannot run the test sandbox runner: {err}", fix: "run it from a worktree that holds `tools/test-sandbox/runner`" },
         ],
     },
     Entry {
