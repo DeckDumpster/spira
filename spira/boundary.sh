@@ -180,7 +180,10 @@ check)
     N="$(fscheck)" || rc=1
     if [ -f "$README" ]; then
         cp "$README" "$TMP/copy"
-        if [ "$(apply "$TMP/copy" "$BODY")" = "changed" ]; then
+        if ! res="$(apply "$TMP/copy" "$BODY")"; then
+            echo "boundary: cannot check $README" >&2
+            rc=1
+        elif [ "$res" = changed ]; then
             echo "boundary: $README is stale — run spira/boundary.sh write" >&2
             rc=1
         fi

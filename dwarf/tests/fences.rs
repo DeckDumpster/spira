@@ -1715,3 +1715,44 @@ fn the_bash_stdin_hook_reads_stdin_prints_the_rewrite_and_always_exits_zero() {
     );
     assert_eq!(run("not json <<"), (Some(0), String::new()));
 }
+
+#[test_id(tsjo916)]
+#[test]
+fn a_boundary_check_over_a_document_without_its_markers_fails_naming_it() {
+    let rig = Rig::new(&[]);
+    let tree = rig.dir.join("tree");
+    for d in ["spira", "docs"] {
+        std::fs::create_dir_all(tree.join(d)).unwrap();
+    }
+    for f in ["boundary.sh", "conf.sh"] {
+        std::os::unix::fs::symlink(spira().join(f), tree.join("spira").join(f)).unwrap();
+    }
+    let manifest = tree.join("spira/boundary");
+    std::fs::write(&manifest, "spira|docs/development.md|the document\n").unwrap();
+    let doc = tree.join("docs/development.md");
+    let run = |verb: &str| {
+        let mut c = rig.cmd("bash");
+        c.arg(tree.join("spira/boundary.sh"))
+            .arg(verb)
+            .env("SPIRA_BOUNDARY", &manifest);
+        c.output().unwrap()
+    };
+
+    std::fs::write(&doc, "# no markers here\n").unwrap();
+    let o = run("check");
+    let err = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert_ne!(o.status.code(), Some(0), "{}", text(&o));
+    assert!(
+        err.contains("has no <!-- BOUNDARY:BEGIN --> / <!-- BOUNDARY:END --> pair")
+            && err.contains(&doc.display().to_string()),
+        "{err}"
+    );
+    assert!(!text(&o).contains("fence: boundary checked"), "{}", text(&o));
+
+    std::fs::write(&doc, "<!-- BOUNDARY:BEGIN -->\n<!-- BOUNDARY:END -->\n").unwrap();
+    let wrote = run("write");
+    assert_eq!(wrote.status.code(), Some(0), "{}", text(&wrote));
+    let ok = run("check");
+    assert_eq!(ok.status.code(), Some(0), "{}", text(&ok));
+    assert!(text(&ok).contains("fence: boundary checked 1 shipped paths"), "{}", text(&ok));
+}
