@@ -301,7 +301,6 @@ pub const BASE_RELATIVE: &[&str] = &[
     "bare-unit-name",
     "test-real-clock",
     "registry-readers",
-    "no-new-shell-suite",
 ];
 
 /// What a branch changed relative to `git merge-base <base> HEAD`: per touched file, the
@@ -966,12 +965,11 @@ mod tests {
 
     #[test_id(tl32hs3)]
     #[test]
-    fn every_base_relative_name_is_a_rule_and_no_new_shell_suite_is_one() {
+    fn every_base_relative_name_is_a_rule() {
         let names: Vec<&str> = all_rules().iter().map(|r| r.name()).collect();
         for n in BASE_RELATIVE {
             assert!(names.contains(n), "{n} is not a rule");
         }
-        assert!(BASE_RELATIVE.contains(&"no-new-shell-suite"));
     }
 
     #[test_id(tqtqaiw)]

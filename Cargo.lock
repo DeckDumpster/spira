@@ -184,7 +184,6 @@ dependencies = [
  "spira-test-id",
  "state-store",
  "store-view",
- "suite-select",
  "system-paths",
  "testenv",
  "testkit",
@@ -680,7 +679,6 @@ dependencies = [
  "spira-pub",
  "spira-test-id",
  "strand",
- "suite-select",
  "system-paths",
  "testkit",
  "toml",
@@ -2708,18 +2706,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
-name = "suite-select"
-version = "0.1.0"
-dependencies = [
- "serde_json",
- "spira-config",
- "spira-otel",
- "spira-test-id",
- "system-paths",
- "testkit",
-]
-
-[[package]]
 name = "syn"
 version = "2.0.119"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2795,7 +2781,6 @@ dependencies = [
  "spira-pub",
  "spira-store",
  "spira-test-id",
- "suite-select",
  "system-paths",
  "testkit",
  "toml",

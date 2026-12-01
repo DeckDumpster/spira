@@ -6,6 +6,11 @@ id = "UC-test-infrastructure-01"
 tier = "T1"
 statement = "The header parser extracts `# covers:` (first line), `# requires:` (comma or space separated), `# exclusive:`, `# timeout:`, `# priority:` and `# selects-on:`, and returns empty with no declaration or a missing file."
 
+[use_case.uncovered]
+reason = "retired with the shell-suite selector: nothing selects suites from a diff"
+date = "2026-12-01"
+bead = "sp-syjznd"
+
 [[use_case]]
 id = "UC-test-infrastructure-02"
 tier = "T0"
@@ -21,25 +26,50 @@ id = "UC-test-infrastructure-03"
 tier = "T1"
 statement = "Selection over a changed-file set works as follows. A covered file selects its covering suites plus the always-run suites. An unmapped file selects all suites (`mode=all`) unless `--no-all-fallback` is set. An empty diff selects only the always-run suites. Inert files select nothing. `selects-on: added,mode` fires only on A or mode changes. `--files` and `--base/--head` give identical output."
 
+[use_case.uncovered]
+reason = "retired with the shell-suite selector: nothing selects suites from a diff"
+date = "2026-12-01"
+bead = "sp-syjznd"
+
 [[use_case]]
 id = "UC-test-infrastructure-04"
 tier = "T2"
 statement = "`file#func` covers narrow selection to hunks inside that function. A global hunk selects all of the file's suites. `--files` mode is conservative."
+
+[use_case.uncovered]
+reason = "retired with the shell-suite selector: nothing selects suites from a diff"
+date = "2026-12-01"
+bead = "sp-syjznd"
 
 [[use_case]]
 id = "UC-test-infrastructure-05"
 tier = "T1"
 statement = "A changed file matching `SPIRA_SELECT_SOURCE` that no suite claims makes selection fail, naming the file. `--report-file` lists unclaimed and unplaced files."
 
+[use_case.uncovered]
+reason = "retired with the shell-suite selector: nothing selects suites from a diff"
+date = "2026-12-01"
+bead = "sp-syjznd"
+
 [[use_case]]
 id = "UC-test-infrastructure-06"
 tier = "T2"
 statement = "A queue-branch diff selects the union of its members' suites and falls back to all if any member is unmapped."
 
+[use_case.uncovered]
+reason = "retired with the shell-suite selector: nothing selects suites from a diff"
+date = "2026-12-01"
+bead = "sp-syjznd"
+
 [[use_case]]
 id = "UC-test-infrastructure-07"
 tier = "T0"
-statement = "The `testenv`, `batcher-cut` and `gate` crates all select suites through the `suite-select` crate. There is one selector with no private copy."
+statement = "The `testenv`, `batcher-cut` and `gate` crates select no suites from a diff."
+
+[use_case.uncovered]
+reason = "retired with the shell-suite selector: nothing selects suites from a diff"
+date = "2026-12-01"
+bead = "sp-syjznd"
 
 [[use_case]]
 id = "UC-test-infrastructure-08"
@@ -324,10 +354,10 @@ statement = "Every non-test, non-sourced operator script is executable."
 [[use_case]]
 id = "UC-test-infrastructure-42"
 tier = "T1"
-statement = "Certification budget. `gate-spira.sh` timed itself and filed one harness bead (\"something must leave the gate\") over `SPIRA_GATE_BUDGET`, or on an unmeasurable cost, without failing the branch. `suite-select` (which replaced the retired shell selector/`gate-budget-select.sh`) still trims selection to the budget (`suite-select/src/budget.rs`) but does not file that bead. **Untested today (see Gaps).**"
+statement = "Certification budget. `gate-spira.sh` timed itself and filed one harness bead (\"something must leave the gate\") over `SPIRA_GATE_BUDGET`, or on an unmeasurable cost, without failing the branch. **Untested today (see Gaps).**"
 
 [use_case.uncovered]
-reason = "the bead-filing half lived only in gate-spira.sh's own run loop, deleted as dead code (sp-nhid0's decision, carried out by sp-hyc3a); the budget trimming it once measured moved with the shell selector's and gate-budget-select.sh's own retirement into suite-select"
+reason = "the bead-filing half lived only in gate-spira.sh's own run loop, deleted as dead code (sp-nhid0's decision, carried out by sp-hyc3a)"
 date = "2026-09-29"
 bead = "sp-hyc3a"
 
@@ -359,9 +389,9 @@ bead = "sp-ek5ale"
 [[use_case]]
 id = "UC-covers-01"
 tier = "T1"
-statement = "test-dummy.sh's own id (never a catalogued use case — a probe token the suite put on its own # covers: line to exercise suite_uc_of/suite-select header uc end to end), covering spira/test-dummy.sh's demonstration of suite_covers_of/suite_requires_of over spira/suite-covers.sh."
+statement = "test-dummy.sh's own id (never a catalogued use case: a probe token the suite put on its own # covers: line), covering the retired bash header accessors."
 
 [use_case.uncovered]
-reason = "test-dummy.sh retired (wave 4.36, sp-bobsp: suite-covers.sh's bash accessors replaced by suite-select/src/header.rs, read through `suite-select header ...`); its parser coverage is cargo test -p spira-config now (spira-config/src/suite_header.rs), not a spira/test-*.sh suite"
+reason = "test-dummy.sh retired (wave 4.36, sp-bobsp); the covers parser is tested in cargo (spira-config/src/suite_header.rs)"
 date = "2026-10-01"
 bead = "sp-bobsp"

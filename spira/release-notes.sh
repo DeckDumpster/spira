@@ -30,7 +30,7 @@ g rev-parse --verify -q "$prev^{commit}" >/dev/null || { printf 'release-notes: 
 AREAS=(
     "Queue and rounds|batcher queue landing-pass gate round sift sentinel refinery"
     "Lifecycle|lifecycle bead work spira-claim spira-submission"
-    "Testenv and simulation|testenv sim testkit spira-world test-plan suite-select"
+    "Testenv and simulation|testenv sim testkit spira-world test-plan"
     "Cockpit and ops pane|cockpit watchd watchtower census"
     "Habits and personas|habits runes dwarf persona"
     "Install and release|release install .github build-tarball"

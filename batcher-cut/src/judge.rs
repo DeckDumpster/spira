@@ -10,7 +10,7 @@ use batcher::drive::{self, RoundOps, RoundRunner};
 
 use crate::attribute::Attribution;
 use crate::opts::Opts;
-use crate::{io, order, vm};
+use crate::{io, vm};
 
 /// What the judgement reaches outside itself for.
 pub trait Edge {
@@ -60,9 +60,9 @@ pub fn failed_attribution(ended: bool, why: String) -> Attribution {
 }
 
 /// The outcome line of attributing `members` of a round whose tree lists `listed` suites.
-pub fn attribute<E: Edge>(o: &Opts, edge: &mut E, members: Vec<Member>, listed: Result<Vec<String>, String>, history: &str, budget: batcher::attrib::Budget) -> Result<String, String> {
+pub fn attribute<E: Edge>(o: &Opts, edge: &mut E, members: Vec<Member>, listed: Result<Vec<String>, String>, budget: batcher::attrib::Budget) -> Result<String, String> {
     let suites = match listed {
-        Ok(all) => named_suites(order::longest_first(&all, history).list, o.suites.as_deref()),
+        Ok(all) => named_suites(all, o.suites.as_deref()),
         Err(why) => return Ok(Attribution::Fault(format!("the round tree's suites could not be listed: {why}")).line()),
     };
     let members = match o.batch.as_deref() {

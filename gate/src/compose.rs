@@ -254,10 +254,6 @@ pub fn select_crates(diff_raw: &[u8], metadata_json: &str, transitive: bool) -> 
 }
 
 /// The inputs that force today's sequence whatever the mode says.
-///
-/// Ejected suites are not a force (sp-p3srm): a returned bead re-runs exactly what the round
-/// named in its own phase ([`Reentry`]), whatever the composition, so a Rust-only branch keeps
-/// its unit gate and still has to pass them.
 #[derive(Clone, Debug, Default)]
 pub struct Forces {
     /// `SPIRA_GATE_ALL=1`: the caller asked for the full corpus.
@@ -875,121 +871,6 @@ pub fn test_phase_env(env: &[(String, String)], jobs: u64) -> Vec<(String, Strin
 const TEST_THREADS_ENV: &str = "RUST_TEST_THREADS";
 const JOBS_ENV: &str = "CARGO_BUILD_JOBS";
 
-// ------------------------------------------------------------------------------ re-entry
-
-/// THE RE-ENTRY CHECK (sp-p3srm; design item 6): a bead the round returned must pass the
-/// suites the round named against it, in its next gate, whatever else that gate selects.
-///
-/// `required` are the named suites that exist on the tree under test, in the order named;
-/// `gone` are named suites the tree no longer has (nothing to run); `invalid` are words that
-/// are not a suite name at all (`test-*.sh`, no `/`). Only `required` is enforced.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Reentry {
-    pub required: Vec<String>,
-    pub gone: Vec<String>,
-    pub invalid: Vec<String>,
-}
-
-/// A suite name the runner accepts: `test-<name>.sh`, one path component, no shell
-/// metacharacters (it is interpolated into the phase's command). The selector's contract
-/// (sp-wx2tw): the ejected suites the selector adds and the ones this check requires are
-/// read by the same rule.
-pub use suite_select::names::is_suite_name;
-
-/// The ejected-suites list (comma or whitespace separated, as the `.ejected` sidecar writes it) against the tree under test. `exists(name)` answers
-/// whether `spira/<name>` is on that tree.
-pub fn reentry(ejected: &str, exists: impl Fn(&str) -> bool) -> Reentry {
-    let mut r = Reentry::default();
-    for w in suite_select::names::split_list(ejected) {
-        if !is_suite_name(&w) {
-            r.invalid.push(w);
-        } else if exists(&w) {
-            r.required.push(w);
-        } else {
-            r.gone.push(w);
-        }
-    }
-    r
-}
-
-/// The suites the branch itself changed, by name: a composition that defers `spira/test-*.sh`
-/// to the round would otherwise let a solo landing change a suite and run none of them.
-pub fn touched_suites(changed: &[Changed]) -> Vec<String> {
-    let mut v: Vec<String> = changed
-        .iter()
-        .filter_map(|c| c.path.strip_prefix("spira/"))
-        .filter(|n| is_suite_name(n))
-        .map(str::to_string)
-        .collect();
-    v.sort();
-    v.dedup();
-    v
-}
-
-/// The statuses that satisfy the re-entry check: the suite ran and passed, or the corpus
-/// itself says it does not block (disabled, quarantined — a round would not eject on it).
-/// SKIPPED, SKIP-REQ, UNREACHED, DEFERRED and silence prove nothing.
-const SATISFIED: &[&str] = &["ok", "DISABLED", "QUARANTINED-RED"];
-
-/// Split `required` into the suites that fit `budget` seconds, by their recorded wall time
-/// (`secs`), and the ones deferred to the round with that time. A suite with no recorded time
-/// is kept: nothing says it is slow.
-pub fn defer_over_budget(
-    required: &[String],
-    secs: &HashMap<String, f64>,
-    budget: u64,
-) -> (Vec<String>, Vec<(String, u64)>) {
-    let mut left = budget as f64;
-    let (mut kept, mut deferred) = (Vec::new(), Vec::new());
-    for s in required {
-        match secs.get(s) {
-            Some(&t) if t > left => deferred.push((s.clone(), t.ceil() as u64)),
-            Some(&t) => {
-                left -= t;
-                kept.push(s.clone());
-            }
-            None => kept.push(s.clone()),
-        }
-    }
-    (kept, deferred)
-}
-
-/// The required suites that `out` does not show satisfied, in `required`'s order. A suite
-/// reported twice counts by its last report (the re-entry phase re-runs what the gate string
-/// deferred).
-pub fn unproven(out: &str, required: &[String]) -> Vec<String> {
-    let mut last: HashMap<&str, bool> = HashMap::new();
-    for line in out.lines() {
-        let w: Vec<&str> = line.split_whitespace().collect();
-        for i in 0..w.len() {
-            if let Some(r) = required.iter().find(|r| r.as_str() == w[i]) {
-                if let Some(st) = w.get(i + 1) {
-                    last.insert(r.as_str(), SATISFIED.contains(st));
-                }
-            }
-        }
-    }
-    required
-        .iter()
-        .filter(|r| !last.get(r.as_str()).copied().unwrap_or(false))
-        .cloned()
-        .collect()
-}
-
-/// The re-entry phase's command: exactly `suites`, by name, through the suite runner the
-/// gate string uses, on the revision under test, with **no `--deadline`** — the round named
-/// them, so a budget must not cut them (`SPIRA_GATE_TIMEOUT` still bounds the phase). The
-/// runner is the tree's own when its definition declares one, as in `engine::base_rerun_cmd`. The
-/// runner's harness faults (2, 3) are NO_VERDICT (75), as in the gate string. The runner reads the
-/// live config layers with the tree's config delta applied: it refuses a config missing a key
-/// the tree adds.
-pub fn reentry_command(suites: &[String]) -> String {
-    format!(
-        "_t=\"$(release config-stage .)\" || {{ echo 'gate: cannot stage the tree config delta' >&2; exit 75; }}; _b=0; SPIRA_TOML=\"$_t\" \"${{SPIRA_TESTENV_BIN:-testenv}}\" --suites {} \"$SPIRA_GATE_BRANCH\" \"$SPIRA_GATE_REPO\" || _b=$?; case \"$_t\" in */release-config-*/layer*) rm -rf \"${{_t%%/layer*}}\";; esac; case \"$_b\" in 2|3|127) exit 75;; *) exit \"$_b\";; esac",
-        suites.join(",")
-    )
-}
-
 #[cfg(test)]
 mod tests {
     #[test_id(tn3jr0d)]
@@ -1033,14 +914,6 @@ mod tests {
             assert_eq!(out.status.code(), Some(3));
             assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
         }
-    }
-
-    #[test_id(trr1cci)]
-    #[test]
-    fn a_changed_suite_is_named_and_a_helper_is_not() {
-        let c = |p: &str| Changed { path: p.into(), exec: false };
-        let got = touched_suites(&[c("spira/test-b.sh"), c("spira/testlib/x.sh"), c("spira/test-a.sh"), c("spira/test-b.sh"), c("gate/src/a.rs")]);
-        assert_eq!(got, vec!["test-a.sh", "test-b.sh"]);
     }
 
     use super::*;
@@ -1449,7 +1322,7 @@ mod tests {
         steps.push_str("\nstep { \"$SPIRA_TESTENV_BIN\" --suites x; }\n");
         let d = crate::def::parse(&steps).unwrap();
         let got = without_suites(&d.command());
-        assert_eq!(got, d.fences_only(&[]).command());
+        assert_eq!(got, d.fences_only().command());
         assert!(got.contains(BUILD_FENCE_STEP), "{got}");
         assert!(!got.contains("SPIRA_SELECT_BIN") && !got.contains("SPIRA_TESTENV_BIN"), "{got}");
         assert_eq!(chain_steps(&got).unwrap().len(), chain_steps(&d.command()).unwrap().len() - 1, "exactly one step dropped");
@@ -1892,140 +1765,8 @@ mod tests {
         }
     }
 
-    // -------------------------------------------------------------- re-entry (sp-p3srm)
-
     fn v(xs: &[&str]) -> Vec<String> {
         xs.iter().map(|x| x.to_string()).collect()
-    }
-
-    #[test_id(tfvge6r)]
-    #[test]
-    fn suite_names_are_one_test_component_and_nothing_else() {
-        assert!(is_suite_name("test-gate-key.sh"));
-        assert!(is_suite_name("test-a_b.2.sh"));
-        for bad in [
-            "test-.sh",
-            "gate.sh",
-            "spira/test-a.sh",
-            "../test-a.sh",
-            "test-a.sh;rm",
-            "test-$(x).sh",
-            "test-a.bash",
-        ] {
-            assert!(!is_suite_name(bad), "{bad}");
-        }
-    }
-
-    #[test_id(t61b91a)]
-    #[test]
-    fn reentry_splits_the_named_suites_by_what_the_tree_has() {
-        let on_tree = |s: &str| s != "test-gone.sh";
-        let r = reentry(
-            "test-b.sh,test-gone.sh, test-c.sh  test-b.sh,bad;x,",
-            on_tree,
-        );
-        assert_eq!(
-            r.required,
-            v(&["test-b.sh", "test-c.sh"]),
-            "order kept, duplicates once"
-        );
-        assert_eq!(r.gone, v(&["test-gone.sh"]));
-        assert_eq!(r.invalid, v(&["bad;x"]));
-        assert_eq!(reentry("", on_tree), Reentry::default());
-        assert_eq!(reentry(" \n", on_tree), Reentry::default());
-    }
-
-    #[test_id(taaqvuj)]
-    #[test]
-    fn only_ok_disabled_or_quarantined_satisfies_a_named_suite() {
-        let req = v(&[
-            "test-a.sh",
-            "test-b.sh",
-            "test-c.sh",
-            "test-d.sh",
-            "test-e.sh",
-            "test-f.sh",
-        ]);
-        let out = "  test-a.sh   ok      3s
-  test-b.sh   SKIPPED
-  test-c.sh   DISABLED
-  test-d.sh   QUARANTINED-RED  rc=1 after 2s
-  test-e.sh   DEFERRED deadline
-cargo: test tests::x ... ok";
-        assert_eq!(
-            unproven(out, &req),
-            v(&["test-b.sh", "test-e.sh", "test-f.sh"])
-        );
-        for st in [
-            "RED     rc=1 after 2s",
-            "TIMEOUT after 600s",
-            "UNREACHED",
-            "SKIP-REQ requires:docker",
-        ] {
-            assert_eq!(
-                unproven(&format!("  test-a.sh   {st}"), &v(&["test-a.sh"])),
-                v(&["test-a.sh"]),
-                "{st}"
-            );
-        }
-        assert!(unproven("anything", &[]).is_empty());
-    }
-
-    #[test_id(txhxtk2)]
-    #[test]
-    fn the_last_report_of_a_suite_counts() {
-        let req = v(&["test-a.sh"]);
-        assert!(unproven("  test-a.sh DEFERRED deadline\n  test-a.sh ok 3s", &req).is_empty());
-        assert_eq!(
-            unproven("  test-a.sh ok 3s\n  test-a.sh RED rc=1", &req),
-            req
-        );
-    }
-
-    #[test_id(t961082)]
-    #[test]
-    fn a_named_suite_recorded_over_the_remaining_budget_is_deferred_with_its_time() {
-        let secs: HashMap<String, f64> =
-            [("test-a.sh", 100.0), ("test-b.sh", 120.0), ("test-c.sh", 30.0)]
-                .iter()
-                .map(|(k, v)| (k.to_string(), *v))
-                .collect();
-        let (kept, deferred) =
-            defer_over_budget(&v(&["test-a.sh", "test-b.sh", "test-c.sh", "test-new.sh"]), &secs, 190);
-        assert_eq!(kept, v(&["test-a.sh", "test-c.sh", "test-new.sh"]));
-        assert_eq!(deferred, vec![("test-b.sh".to_string(), 120)]);
-    }
-
-    #[test_id(tfvs4oy)]
-    #[test]
-    fn the_reentry_command_names_exactly_the_suites_with_no_deadline() {
-        let c = reentry_command(&v(&["test-a.sh", "test-b.sh"]));
-        assert!(
-            c.contains(
-                "--suites test-a.sh,test-b.sh \"$SPIRA_GATE_BRANCH\" \"$SPIRA_GATE_REPO\""
-            ),
-            "{c}"
-        );
-        assert!(!c.contains("--deadline"));
-        assert!(c.contains("2|3|127) exit 75"), "a testenv missing from PATH (127) is NO_VERDICT");
-        let bin = "\"${SPIRA_TESTENV_BIN:-testenv}\" --suites";
-        assert!(c.contains(bin), "{c}");
-        assert!(crate::engine::base_rerun_cmd(&v(&["test-a.sh"])).contains(bin), "the re-entry and the base re-run invoke one binary");
-    }
-
-    #[test_id(tti2uiq)]
-    #[test]
-    fn ejected_suites_no_longer_force_the_suites_composition() {
-        // sp-p3srm narrows sp-2ghui: a returned Rust-only bead keeps its unit composition and
-        // the re-entry phase adds the named suites.
-        let w = ws();
-        let c = compose(
-            GateMode::Unit,
-            &Forces::default(),
-            &ch(&["gate/src/x.rs"]),
-            Ok(&w),
-        );
-        assert_eq!(c.label(), "unit");
     }
 
     // ------------------------------------------------------- the build fence (sp-aprxm)

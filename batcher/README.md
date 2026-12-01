@@ -59,7 +59,7 @@ A red round is narrowed to the member that owns each red, so only that member is
 4. `attrib` settles what remains by rerunning. The suite is run again on the whole round: green means the
    test is flaky. Otherwise it is run on the base alone and once without each suspect. Green without member
    X means X owns the red; red on the base means the base is red; no green run means unattributed.
-   Suspects whose diff touches the paths the suite covers are tried first, then the rest, each group in
+   Suspects whose diff changes something are tried first, then the rest, each group in
    round order. Removing X also removes every member stacked on X. Once an owner is found, the runs still
    queued for that suite are cancelled. A run already in flight that also comes back green names a second
    owner, unless its removal set strictly contains an owner's: a prerequisite whose dependent is the owner

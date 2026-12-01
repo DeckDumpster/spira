@@ -58,7 +58,6 @@ members = [
     "testkit",
     "groomer",
     "archivist",
-    "suite-select",
     "statute-check",
     "release",
     "forge",

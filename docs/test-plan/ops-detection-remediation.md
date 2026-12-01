@@ -181,7 +181,7 @@ What `sp-fhzib` itself still owed, on a fresh branch from `origin/main`:
   `test-plan validate --catalogue-dir docs/test-plan`. `test-census.sh` and
   `test-census-pipeline.sh` (since moved to Rust), the two suites whose `# covers:` lines already named
   `UC-ops-detection-remediation-NN` ids with no catalogue to resolve them against (a hard
-  `plan-lint.sh` failure once those files are the ones being checked), now resolve clean.
+  the retired shell plan lint failure once those files are the ones being checked), now resolve clean.
 - **The Fenrir real-events row (UC-07/UC-12), deferred by `sp-fhzib.3` until `sp-fhzib.2`
   landed.** `test-census.sh` — the one suite already holding a real `testdb_up` fixture for
   UC-12/UC-14 — gained a fourth section: three Fenrir-escalation events for one ref (below
@@ -203,12 +203,12 @@ After (measured this run):
                               `recurs_of` shell-out against data section 1 already wrote)
 ```
 
-Also run this slice: `test-plan-lint.sh`
+Also run this slice: the retired plan lint suite
 (33 s) and `test-plan-matrix.sh` (33 s), both exercising the new catalogue file itself.
 
 Verified: `bash spira/testenv-batch.sh --suites test-census.sh
 spira/sp-n1twd` and `bash spira/testenv-batch.sh --suites
-test-plan-lint.sh,test-plan-matrix.sh spira/sp-n1twd` in testenv — all green.
+test-plan-matrix.sh spira/sp-n1twd` in testenv — all green.
 `spira/plan-matrix.sh` regenerated `coverage.json`/`COVERAGE.md`;
 `spira/plan-matrix.sh --check` and `test-plan validate --catalogue-dir docs/test-plan`
 both confirm the committed files match.

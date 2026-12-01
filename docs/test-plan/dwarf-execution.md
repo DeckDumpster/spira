@@ -73,7 +73,7 @@ Where it runs: **cert** = certification/every commit, **batch** = batch CI, **ma
 | UC-dwarf-execution-27 | The installed agent CLI accepts `--system-prompt-snapshot on` (the external contract `dwarf.sh`/`archivist` rely on). | K | doctor preflight (not CI) | doctor |
 
 
-Machine-readable declarations live in `docs/test-plan/dwarf-execution.toml` (schema: `test-plan/schema/catalogue.schema.json`), read by `spira/plan-lint.sh`.
+Machine-readable declarations live in `docs/test-plan/dwarf-execution.toml` (schema: `test-plan/schema/catalogue.schema.json`), read by `test-plan validate`.
 * `UC-dwarf-execution-27` [doctor] — the installed agent CLI accepts `--system-prompt-snapshot on`, checked as a doctor preflight, not in CI
 
 ---
@@ -219,17 +219,17 @@ That is 26% of the 9,587 suite-seconds on main push. 77% of it (1,941 s) sits in
 
 This worktree forked from `origin/main` before its own listed dependencies actually reached
 `main`: `spira/testlib.sh` (sp-yivi7), the mechanical testlib migration (sp-qvjzb), and the
-`docs/test-plan/` schema plus `spira/plan-lint.sh` (sp-qu948) are all closed but none is
+`docs/test-plan/` schema plus the retired shell plan lint (sp-qu948) are all closed but none is
 reachable from `origin/main` in this tree (`git branch --contains <their commits>` names only
 their own branches). Closed is not landed. Concretely: `spira/testlib.sh` does not exist to
-source, and there is no `spira/plan-lint.sh` to read this page's declarations. This exact gap
+source, and there is no the retired shell plan lint to read this page's declarations. This exact gap
 was already discovered and escalated epic-wide by sp-9ce60's dwarf (sp-s088v.1, mail sent to
 the operator); this bead hit the identical blocker rather than a new one.
 
 Landed in this slice, none of which needs the above:
 
 - This page, `docs/test-plan/dwarf-execution.md`, verbatim per the approved design, with the
-  `spira/plan-lint.sh`-readable `UC-dwarf-execution-NN` declarations in §2 added.
+  the retired shell plan lint-readable `UC-dwarf-execution-NN` declarations in §2 added.
 
 **UC-dwarf-execution-27 verdict not applied — reopened on rebase.** A prior slice of this bead
 deleted the dwarf-launch-grammar suite and added its missing positive control to
@@ -245,7 +245,7 @@ UC-27 is deferred to `sp-eq8a4.2`, which needs a decision on whether the check's
 porting it.
 
 Deferred, as a follow-up bead under this bead (`sp-eq8a4.2`, `delivers:beads` applied here),
-because they need the testlib/plan-lint dependencies actually present in `origin/main` first:
+because they need the testlib and plan lint dependencies actually present in `origin/main` first:
 
 - The seam extractions Ryan's review named directly: `dwarf_disposition` (teardown decision),
   `hb_tick` (heartbeat tick — also collapses the six 'poisoned at 3 attempts' files and
@@ -264,7 +264,7 @@ of change — a deleted suite, an edited doctor.sh, a new doc).
 
 ### 9.1 sp-eq8a4.2.1 — dwarf_disposition seam + teardown-disposition gap tests
 
-By the time this slice ran, `spira/testlib.sh` (sp-yivi7) and `spira/plan-lint.sh` (via
+By the time this slice ran, `spira/testlib.sh` (sp-yivi7) and the retired shell plan lint (via
 sp-hgg3e's snapshot import) were both reachable from `origin/main`, so the blocker §9
 recorded no longer applied.
 
@@ -307,7 +307,7 @@ correctly exempt from this finding — it is documented and coded to charge.
 
 Verified: `bash spira/testenv-batch.sh --suites test-dwarf-disposition.sh,test-attempts.sh,test-thrash.sh,test-dwarf-decision-blocked.sh,test-dwarf-operator-wait.sh,
 test-dwarf-presession-death.sh,test-dwarf-yield-headless.sh,test-dwarf-gate-close-silent.sh,
-test-plan-lint.sh,test-requeue.sh,test-covers-entries.sh,
+test-requeue.sh,test-covers-entries.sh,
 test-gate-verdict.sh,test-inventory.sh,test-literal-lint.sh spira/sp-eq8a4.2.1`
 in testenv — all green. Before/after suite-seconds: the touched existing suites are
 unchanged in cost (still their full DB/e2e runs; file consolidation is sp-eq8a4.2.6's job),
@@ -316,7 +316,7 @@ projection, which depends on the consolidation this bead does not do.
 
 ### sp-eq8a4.2.2 (hb_tick, D1, G2)
 
-`spira/testlib.sh` and `spira/plan-lint.sh` are reachable from `origin/main` by the time this
+`spira/testlib.sh` and the retired shell plan lint are reachable from `origin/main` by the time this
 slice ran, so the deferral above no longer applies to it.
 
 Landed: `hb_tick` in lib.sh (renew/lapse/thrash, called by both dwarf.sh's heartbeat subshell
@@ -375,7 +375,7 @@ before claiming.
 
 ## 10. Implementation status (sp-eq8a4.2.3)
 
-`spira/testlib.sh` and `spira/plan-lint.sh` are now reachable from `origin/main` (sp-yivi7's
+`spira/testlib.sh` and the retired shell plan lint are now reachable from `origin/main` (sp-yivi7's
 commit d155383f is an ancestor of this worktree's base), so this slice does row 13's
 DEMOTE-TO-T1 rather than deferring it again.
 
@@ -485,7 +485,7 @@ no dwarf.sh run needed there either). Three lower-frequency cases were cut for t
 wall-clock budget rather than dropped silently; sp-5t53s tracks rehoming them.
 
 Verified: `bash spira/testenv-batch.sh --suites test-dwarf-teardown-e2e.sh,test-session-result-fields.sh,test-session-yield-headless.sh,
-test-testlib-migrated.sh spira/sp-g44ke` — all green. `plan-lint.sh
+test-testlib-migrated.sh spira/sp-g44ke` — all green. `the retired shell plan lint
 --orphans` against the pre-consolidation tip reports no UC left uncovered.
 
 ## 13. Wave 4.2: dead lib.sh functions retired (sp-j89pd)

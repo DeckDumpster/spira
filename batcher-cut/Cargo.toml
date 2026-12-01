@@ -10,7 +10,7 @@ name = "batcher"
 path = "src/main.rs"
 
 [features]
-integration = ["batcher/integration", "forge/integration", "gate/integration", "lifecycle/integration", "runtime/integration", "sift/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "state-store/integration", "store-view/integration", "suite-select/integration", "testenv/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration", "spira-lint/integration"]
+integration = ["batcher/integration", "forge/integration", "gate/integration", "lifecycle/integration", "runtime/integration", "sift/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "state-store/integration", "store-view/integration", "testenv/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration", "spira-lint/integration"]
 [dependencies]
 system-paths = { path = "../system-paths" }
 batcher = { path = "../batcher" }
@@ -19,7 +19,6 @@ spira-config = { path = "../spira-config" }
 spira-lint = { path = "../spira-lint" }
 spira-store = { path = "../spira-store" }
 spira-otel = { path = "../spira-otel" }
-suite-select = { path = "../suite-select" }
 testenv = { path = "../testenv" }
 gate = { path = "../gate" }
 lifecycle = { path = "../lifecycle" }

@@ -94,7 +94,7 @@ bead = "sp-ekkak"
 [[use_case]]
 id = "UC-safety-fences-26"
 tier = "T2"
-statement = "`orphan-test.sh` refuses a diff that removes a token an unmodified suite still asserts on; it passes when the suite changes in the same diff, on an `orphan-test-ok` annotation, and on a token present on both `-` and `+` lines, exiting 77 without `SPIRA_GATE_BASE`"
+statement = "The retired orphaned-assertion script refused a diff that removed a token an unmodified shell suite still asserted on"
 
 [use_case.uncovered]
 reason = "its shell suite pinned calls or wording and was deleted; the Rust test that restores it is the named refactor bead"

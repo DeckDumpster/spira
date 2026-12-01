@@ -247,7 +247,6 @@ Every `spira/test-*.sh` on `local/main`, by name. Scenario `new:` names refer to
 | drift | no | - | ? | ops detector or janitor over its own fixture: fault and anomaly paths the sim excludes (no fault injection) |
 | epic-claim-order | partly | new:claim-order | ? | claim rank by epic priority; table rows stay bash |
 | escape-census-units | no | - | ? | install, activation, unit and packaging contracts: acceptance A–D and the unit lints own them |
-| escape-classify | no | - | ? | ops detector or janitor over its own fixture: fault and anomaly paths the sim excludes (no fault injection) |
 | express-lane | partly | new:claim-order | 20 | express label bypasses sentinel admission |
 | rune-project-instructions | no | - | 5 | persona, brief or real-dwarf session wiring: the stub agent does not run dwarf, so the sim cannot see it |
 | rune | no | - | 3 | persona, brief or real-dwarf session wiring: the stub agent does not run dwarf, so the sim cannot see it |
@@ -368,12 +367,10 @@ Every `spira/test-*.sh` on `local/main`, by name. Scenario `new:` names refer to
 | ops-closing | no | - | 128 | single-tool or static contract: no hand-off between loop actors |
 | ops-read-model | no | - | ? | lifecycle store, schema and read models against a real Dolt: the store is the sim world's dependency, not its subject |
 | ops-repo-orientation | no | - | 1 | persona, brief or real-dwarf session wiring: the stub agent does not run dwarf, so the sim cannot see it |
-| orphan-test | no | - | 2 | gate engine, selector or test-infrastructure logic: tests the tooling, not the loop it guards |
 | overrides | no | - | 46 | ops detector or janitor over its own fixture: fault and anomaly paths the sim excludes (no fault injection) |
 | park-unmapped | no | - | 3 | ops detector or janitor over its own fixture: fault and anomaly paths the sim excludes (no fault injection) |
 | persona-model | no | - | 35 | persona, brief or real-dwarf session wiring: the stub agent does not run dwarf, so the sim cannot see it |
 | pilgrimage | no | - | 22 | operator mail channel and ask flow: Maildir and lint behaviour, no loop hand-off |
-| plan-lint | no | - | 2 | gate engine, selector or test-infrastructure logic: tests the tooling, not the loop it guards |
 | plan-matrix-merge | no | - | ? | gate engine, selector or test-infrastructure logic: tests the tooling, not the loop it guards |
 | plan-matrix | no | - | 27 | gate engine, selector or test-infrastructure logic: tests the tooling, not the loop it guards |
 | pr-notify | no | - | 3 | operator mail channel and ask flow: Maildir and lint behaviour, no loop hand-off |
@@ -452,7 +449,6 @@ Every `spira/test-*.sh` on `local/main`, by name. Scenario `new:` names refer to
 | strand-truncated | no | - | 5 | ops detector or janitor over its own fixture: fault and anomaly paths the sim excludes (no fault injection) |
 | stranded-runner | no | - | ? | ops detector or janitor over its own fixture: fault and anomaly paths the sim excludes (no fault injection) |
 | submitted-lands | replaceable | happy-path | ? | submit → certify → land → close is the scenario's whole walk |
-| suite-select-cli | no | - | ? | gate engine, selector or test-infrastructure logic: tests the tooling, not the loop it guards |
 | call-fast-path | partly | happy-path, long-gate-interleaving | ? | a freed slot refills in seconds; needs virtual-time assertion |
 | call-rune | no | - | 4 | single-tool or static contract: no hand-off between loop actors |
 | supersede-duty | replaceable | new:supersede | ? | supersede request adjudicated within one pass against a real spira-lc |
@@ -462,7 +458,6 @@ Every `spira/test-*.sh` on `local/main`, by name. Scenario `new:` names refer to
 | testdb-failsafe | no | - | 21 | gate engine, selector or test-infrastructure logic: tests the tooling, not the loop it guards |
 | testenv-curl-bounds | no | - | ? | gate engine, selector or test-infrastructure logic: tests the tooling, not the loop it guards |
 | testenv-doctor-check | no | - | 2 | gate engine, selector or test-infrastructure logic: tests the tooling, not the loop it guards |
-| testenv-guard | no | - | 1 | gate engine, selector or test-infrastructure logic: tests the tooling, not the loop it guards |
 | testenv-systemctl | no | - | 1 | gate engine, selector or test-infrastructure logic: tests the tooling, not the loop it guards |
 | testenv-wait | no | - | ? | gate engine, selector or test-infrastructure logic: tests the tooling, not the loop it guards |
 | testenv | no | - | 1 | gate engine, selector or test-infrastructure logic: tests the tooling, not the loop it guards |

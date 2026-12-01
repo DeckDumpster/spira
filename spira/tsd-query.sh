@@ -26,9 +26,7 @@
 #   tsd-query.sh suite-medians  <n>                        the same, for every suite in one
 #                                                           query: suite, median, n
 #   tsd-query.sh suite-p90s     <n>                        the same shape as suite-medians,
-#                                                           quantile 0.9 instead of 0.5 —
-#                                                           what gate-budget-select.sh read; suite-select
-#                                                           computes the same P90 itself (sp-wx2tw)
+#                                                           quantile 0.9 instead of 0.5
 #   tsd-query.sh slow-in-branch <branch> <n>                the <n> slowest suite-timing rows
 #                                                           (raw, not deduped) for <branch>
 #

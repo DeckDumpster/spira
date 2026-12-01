@@ -153,8 +153,6 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
 - **Coverage ledger**: the open and close rows of every code review draw. [cr](../cr/README.md)
 - **Coverage matrix**: the join of the use-case catalogue and the coverage tests declare.
   [test-plan](../test-plan/README.md)
-- **Covers**: the header line by which a shell suite claims files, functions or use cases.
-  [suite-select](../suite-select/README.md)
 - **`current`**: the symlink `<releases>/current` naming the release in force. [release](../release/README.md)
 - **Cursor**: a saved position that makes a repeated read incremental: lines of a watched log already read,
   a transcript offset, an archive offset. [watchd](../watchd/README.md), [ctx-meter](../ctx-meter/README.md)

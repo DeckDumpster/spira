@@ -16,7 +16,7 @@ test = false
 test-bins = ["testenv", "gate"]
 
 [features]
-integration = ["incident/integration", "runtime/integration", "spira-pub/integration", "spira-config/integration", "spira-desired-state/integration", "spira-otel/integration", "strand/integration", "suite-select/integration", "system-paths/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration"]
+integration = ["incident/integration", "runtime/integration", "spira-pub/integration", "spira-config/integration", "spira-desired-state/integration", "spira-otel/integration", "strand/integration", "system-paths/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration"]
 [dependencies]
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
@@ -28,7 +28,6 @@ spira-otel = { path = "../spira-otel" }
 spira-pub = { path = "../spira-pub" }
 tsd = { path = "../tsd" }
 spira-desired-state = { path = "../desired-state" }
-suite-select = { path = "../suite-select" }
 incident = { path = "../incident" }
 system-paths = { path = "../system-paths" }
 runtime = { path = "../runtime" }

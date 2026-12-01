@@ -250,4 +250,8 @@ pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[
     RetiredKey { key: "cockpit_heal_cooldown", bead: "sp-0yks4k" },
     RetiredKey { key: "round_vm_warm_idle_secs", bead: "sp-m2w5vc.1" },
     RetiredKey { key: "runtime_roundvm_drain_secs", bead: "sp-m2w5vc.1" },
+    RetiredKey { key: "tier_budget_t0_ms", bead: "sp-syjznd" },
+    RetiredKey { key: "tier_budget_t1_ms", bead: "sp-syjznd" },
+    RetiredKey { key: "tier_budget_t2_ms", bead: "sp-syjznd" },
+    RetiredKey { key: "tier_budget_t3_ms", bead: "sp-syjznd" },
 ];

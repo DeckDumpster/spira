@@ -20,10 +20,7 @@ pub struct KeyInputs {
     pub tree: String,
     pub image_tag: String,
     pub suites: Vec<String>,
-    /// sha256 of the runner executable, then the `suite-select` binary (the in-process
-    /// selector is linked in and the executable already covers it, sp-wx2tw; the binary is
-    /// separate because testenv-guard.sh/plan-lint.sh shell out to it for a
-    /// suite's own header).
+    /// sha256 of the runner executable.
     pub harness_hash: String,
     pub mode: Mode,
     pub producer: Producer,
@@ -364,9 +361,6 @@ mod tests {
         assert_ne!(base, v.key());
         let mut v = inputs();
         v.mode = Mode::Serial;
-        assert_ne!(base, v.key());
-        let mut v = inputs();
-        v.producer = Producer::Diff;
         assert_ne!(base, v.key());
         let mut v = inputs();
         v.image_tag = "t2".into();

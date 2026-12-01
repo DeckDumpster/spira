@@ -316,7 +316,6 @@ impl RoundOps for ReplayOps {
     fn returned_for_attribution(&self) -> Vec<batcher::mender::Failure> {
         self.returned.clone()
     }
-    fn escape(&mut self, _: &Member, _: &str, _: Option<JobResult>) {}
 }
 
 #[cfg(test)]

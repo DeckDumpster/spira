@@ -13,8 +13,8 @@
 # WHAT TRIGGERS A BUILD. Any changed path matching Cargo.toml, Cargo.lock, a crate's src/,
 # rust-toolchain(.toml), or the Makefile itself. Anything else — a script, a doc, a bead
 # label — is skipped, so a script-only branch pays nothing. The list comes from
-# SPIRA_GATE_FILES (gate.sh's pre-computed STATUS<tab>FILE or bare FILE list, the same shape
-# the selector and orphan-test.sh already read) or, failing that, a diff against SPIRA_GATE_BASE.
+# SPIRA_GATE_FILES (gate.sh's pre-computed STATUS<tab>FILE or bare FILE list) or, failing
+# that, a diff against SPIRA_GATE_BASE.
 #
 # WITH NEITHER SOURCE AT ALL, THIS REFUSES (exit 2, sp-ufbkh). It used to skip with exit 0,
 # which the gate could not tell from a checked tree.
@@ -42,10 +42,10 @@
 # OVER WHAT THE CHANGE CAN BREAK (sp-ipwlic, over-broad-scopes #7): `gate check-crates`
 # names the changed crates and every workspace package depending on them, and the check is
 # `-p` over those. A manifest, the lockfile, the toolchain pin, the Makefile, `.cargo/` or a
-# `src/` outside every crate checks `--workspace`. A release without that verb is asked
-# through `suite-select check-crates`; with neither answering, `--workspace` — the fallback is
-# the broader check, never a skipped one. `gate --help` is read first because a gate without
-# the verb takes `check-crates` for a branch to judge. Check artifacts go to
+# `src/` outside every crate checks `--workspace`. With the verb absent or not answering,
+# `--workspace` — the fallback is the broader check, never a skipped one. `gate --help` is
+# read first because a gate without the verb takes `check-crates` for a branch to judge.
+# Check artifacts go to
 # CARGO_TARGET_DIR, else SPIRA_FENCE_TARGET_DIR, else this worktree's target/fence-check.
 #
 # It fails CLOSED: cargo runs under the pinned toolchain, and a non-zero exit is a RED
@@ -129,18 +129,17 @@ command -v "$CARGO_BIN" >/dev/null 2>&1 || { printf 'build-fence: %s not found o
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${SPIRA_FENCE_TARGET_DIR:-$PWD/target/fence-check}}"
 mkdir -p "$CARGO_TARGET_DIR" 2>/dev/null || { printf 'build-fence: cannot create target dir %s — refusing\n' "$CARGO_TARGET_DIR" >&2; exit 2; }
 
-# check_crates: the first tool that answers prints the crate names, or --workspace.
+# check_crates: prints the crate names, or --workspace.
 check_crates() {
     case "$(gate --help 2>/dev/null)" in
-        *"gate check-crates"*) gate check-crates --repo . 2>/dev/null <<< "$changed" && return 0 ;;
+        *"gate check-crates"*) gate check-crates --repo . 2>/dev/null <<< "$changed" ;;
+        *) return 1 ;;
     esac
-    command -v suite-select >/dev/null 2>&1 || return 1
-    suite-select check-crates --repo . 2>/dev/null <<< "$changed"
 }
 
 scope=(--workspace)
 if ! crates="$(check_crates)"; then
-    printf 'build-fence: neither gate nor suite-select named the crates — checking the whole workspace\n' >&2
+    printf 'build-fence: gate check-crates did not name the crates — checking the whole workspace\n' >&2
 elif [ "$crates" != "--workspace" ]; then
     scope=()
     while IFS= read -r c; do [ -n "$c" ] && scope+=(-p "$c"); done <<< "$crates"

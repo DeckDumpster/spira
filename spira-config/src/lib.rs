@@ -47,7 +47,6 @@ pub use retired_keys::RETIRED_SPIRA_KEYS;
 pub mod scheduler_link;
 pub mod admission;
 pub mod bounded;
-pub mod case_glob;
 pub mod reach;
 pub mod readers;
 pub mod suite_header;
@@ -766,7 +765,7 @@ impl RepoSection {
 ///   that touches nothing buildable runs the fences only.
 /// * `fences`: the fences and the build fence (`cargo check` of the merged tree) only — the
 ///   gate string without its suites step, the `bin` tools those fences read and nothing else;
-///   no unit test phase, no suites, no re-entry suites. The full-suite VM round is the test
+///   no unit test phase and no suites. The full-suite VM round is the test
 ///   gate (approved 2026-10-28, while the gate's 300 s cap starved the certified pool).
 ///   `SPIRA_GATE_ALL=1` still runs the gate string whole.
 ///

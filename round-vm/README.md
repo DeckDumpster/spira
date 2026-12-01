@@ -34,7 +34,7 @@ Flags of `run`:
 | Flag | Meaning |
 |---|---|
 | `--results-dir DIR` | where results land; `<run>/batch-results` by default |
-| `--suites csv`, `--maxpar N`, `--toolchain V` | which suites, how many at once, which toolchain |
+| `--suites csv`, `--maxpar N`, `--toolchain V` | which suites (without it the round runs no suite batch), how many at once, which toolchain |
 | `--base REF` | the landing ref the round is judged against; enables lint and the tree's fences |
 | `--round-batch ID`, `--round-repo R` | the round this pass belongs to; boundaries are recorded on it live |
 | `--deny-list FILE` | tests excused from this pass; parsed before any machine is taken |
@@ -197,8 +197,7 @@ runtime's own panic code, and a panic during `run` first releases the run's mach
 
 ### One pass
 
-`run` proceeds in order: check the tree is a git checkout and the host key is readable; order the corpus
-longest first from recorded suite times; list the tree's fences; prepare the git mirror; record the start
+`run` proceeds in order: check the tree is a git checkout and the host key is readable; list the tree's fences; prepare the git mirror; record the start
 of the pass on the round's record; place the pass; send the round script and start it detached; follow it;
 pull results; install the round's binaries; release the machine.
 

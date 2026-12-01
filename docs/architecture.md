@@ -298,7 +298,7 @@ its group document.
 | [Runtime](components/runtime.md) | The event engine, the scheduler service, the watchdog, suspensions, and the `world`, `dwarves` and `slay` controls. |
 | [Runtime tasks](components/runtime-tasks.md) | The catalogue of every task the scheduler hosts: trigger, reads, writes, library, failure. |
 | [Dwarves and work](components/dwarves-and-work.md) | The dwarf runner, the `work` client, claim ranking, the call planner, bead filing, and the tending personas. |
-| [Gates and tests](components/gates-and-tests.md) | The gate, the test runner and sandbox, suite selection, the test registry, the use-case catalogue and the static fences. |
+| [Gates and tests](components/gates-and-tests.md) | The gate, the test runner and sandbox, the test registry, the use-case catalogue and the static fences. |
 | [Rounds and landing](components/rounds-and-landing.md) | The merge queue, round membership and attribution, the landing pass, the screen, round machines, cleanup and the forge seam. |
 | [Detection and repair](components/detection-and-repair.md) | The reconcilers, liveness and stall detectors, incidents and alarms, and disk reclaim. |
 | [Messaging and law](components/messaging-and-law.md) | Publishing and subscribing to topics, mail and asks, statutes and runbooks. |

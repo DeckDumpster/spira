@@ -524,7 +524,7 @@ fn a_ci_entry_red_forces_the_declared_default_tier_not_the_result_name() {
     let calls = t.lib.calls.borrow().clone();
     let comment = calls.iter().find(|l| l.starts_with("comment sp-b")).cloned().unwrap_or_default();
     assert!(calls.iter().filter(|c| c.starts_with("bead_reopen")).all(|c| !c.contains("testenv")), "{calls:?}");
-    assert!(comment.trim_end().ends_with("whatever the configured suites: gate"), "{comment}");
+    assert!(comment.trim_end().ends_with("held to proving these failing checks: gate"), "{comment}");
     assert!(!comment.contains("testenv"), "{comment}");
 }
 
@@ -3409,7 +3409,7 @@ fn an_image_red_ejects_the_member_that_moved_the_tag_and_nobody_when_none_did() 
     let calls = t.lib.calls.borrow().clone();
     assert!(calls.iter().any(|c| c.trim_end() == "bead_reopen sp-b eject-red"), "{calls:?}");
     assert!(
-        calls.iter().filter(|c| c.starts_with("comment sp-b")).all(|c| !c.contains("will force")),
+        calls.iter().filter(|c| c.starts_with("comment sp-b")).all(|c| !c.contains("held to proving")),
         "{calls:?}"
     );
     let (t, _) = image_red_round(&[]);
@@ -11721,8 +11721,8 @@ fn forced_reopen(t: &T, bead: &str) -> String {
 
 fn assert_forced_comment(t: &T, forced: &str) {
     let calls = t.lib.calls.borrow();
-    let c = calls.iter().find(|c| c.starts_with("comment sp-b") && c.contains("will force")).unwrap_or_else(|| panic!("no force comment: {calls:?}"));
-    assert!(c.trim_end().ends_with(&format!("suites whatever the configured suites: {forced}")), "{c}");
+    let c = calls.iter().find(|c| c.starts_with("comment sp-b") && c.contains("held to proving")).unwrap_or_else(|| panic!("no force comment: {calls:?}"));
+    assert!(c.trim_end().ends_with(&format!("held to proving these failing checks: {forced}")), "{c}");
 }
 
 #[test_id(tfyxs0f)]

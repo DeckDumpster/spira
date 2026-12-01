@@ -33,7 +33,7 @@ impl Kind {
 
     fn producer(self) -> &'static str {
         match self {
-            Kind::FullSuite => "testenv --suites <every spira/test-*.sh> <branch-at-that-commit> (a green, undeferred run records it)",
+            Kind::FullSuite => "a green round, or `queue hand-land --evidence-full-suite`",
             Kind::AcceptanceAd => "acceptance-local.sh <tree-at-that-commit> --predecessor <tag> (phases A-D green records it)",
         }
     }

@@ -10,4 +10,3 @@
 # ported (config-fence, binary-path-fence, payload-argv-lint) and their suites.
 spira/build-fence.sh
 spira/czar-fence.sh
-spira/plan-lint.sh

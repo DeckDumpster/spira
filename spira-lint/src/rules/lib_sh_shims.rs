@@ -47,7 +47,7 @@ const FILES: &[&str] = &["spira/lib.sh", "spira/conf.sh"];
 const DELEGATES: &[&str] = &[
     "dwarf", "strand", "spira-claim", "spira-lc", "landing-pass", "hel", "queue",
     "queue-helpers", "gh-intake", "mimir-trigger", "rule", "census", "spira-config", "bead",
-    "bd", "ghq", "tsd-write", "rebase-stale", "suite-select", "command",
+    "bd", "ghq", "tsd-write", "rebase-stale", "command",
 ];
 const TRIVIAL: &[&str] = &[
     "local", "declare", "readonly", "return", "exit", "printf", "shift", "unset", "true", "false",

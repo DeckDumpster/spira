@@ -23,26 +23,18 @@
 extern crate spira_test_id;
 use std::env;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use tsd::{append_line, default_host, now_iso};
 
 fn usage() -> &'static str {
     "usage: tsd-write --family <name> [--root <dir>] [--host <id>] [--ts <iso8601>] \
-     [--field key=value ...] [--field-str key=value ...]\n   or: tsd-write --family <name> --rows-from <file|->\n   or: tsd-write escape <member> <suite> <class> [batch_id]"
+     [--field key=value ...] [--field-str key=value ...]\n   or: tsd-write --family <name> --rows-from <file|->"
 }
-
-/// `_tsd_escape`'s own four classes (wave4-decomposition.md row AC, wave 4.35, sp-kelr2;
-/// originally sp-6vd2s) — the whitelist is the guarantee, same reason
-/// `_tsd_round_phase`'s now-retired one existed: no other class belongs in this family.
-const ESCAPE_CLASSES: &[&str] = &["mapping_gap", "gate_gap", "environment_gap", "flake"];
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
-    let result = match args.first().map(String::as_str) {
-        Some("escape") => run_escape(&args[1..]),
-        _ => run(&args),
-    };
+    let result = run(&args);
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -50,46 +42,6 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
-}
-
-/// `tsd-write escape <member> <suite> <class> [batch_id]` — `_tsd_escape`'s own door: one
-/// escape-family row, classified per sp-6vd2s (escape-classify.sh, the one live caller).
-/// A class outside [`ESCAPE_CLASSES`] is a silent no-op, `Ok(())` rather than a refusal,
-/// matching the bash's own `case ... *) return 0 ;; esac` — missing arguments default to
-/// an empty string the same way a bash positional does, so a short call just fails the
-/// whitelist rather than erroring. `SPIRA_RUN` unset behaves exactly as `"${SPIRA_RUN:-}"`
-/// did: an empty root, never a refusal — this call is best-effort end to end, and the
-/// `lib.sh` shim above it already swallows any error this returns. `tsd` cannot depend on
-/// `spira-config` (`spira-config` itself depends on `tsd`, to write its own admission
-/// rows — cfg() is unavailable here on pain of a cycle), so this is a raw env read, not
-/// the one door; the caller shell already resolved `$SPIRA_RUN` before exec'ing this.
-fn run_escape(args: &[String]) -> Result<(), String> {
-    let Some(root) = env::var("SPIRA_RUN").ok().filter(|v| !v.is_empty()).map(PathBuf::from) else {
-        return Err("SPIRA_RUN is not set — refusing to write an escape row to a relative path".into());
-    };
-    escape_row(
-        &root,
-        &args.first().cloned().unwrap_or_default(),
-        &args.get(1).cloned().unwrap_or_default(),
-        &args.get(2).cloned().unwrap_or_default(),
-        &args.get(3).cloned().unwrap_or_default(),
-    )
-}
-
-/// The testable half of [`run_escape`] — `root` passed explicitly rather than read from
-/// `$SPIRA_RUN`, so a test never has to mutate that process-global env var.
-fn escape_row(root: &Path, member: &str, suite: &str, class: &str, batch_id: &str) -> Result<(), String> {
-    if !ESCAPE_CLASSES.contains(&class) {
-        return Ok(());
-    }
-    let fields = vec![
-        tsd::parse_field_str(&format!("member={member}"))?,
-        tsd::parse_field_str(&format!("suite={suite}"))?,
-        tsd::parse_field_str(&format!("class={class}"))?,
-        tsd::parse_field_str(&format!("batch_id={batch_id}"))?,
-    ];
-    let line = tsd::build_row(&now_iso(), &default_host(), "escape", &fields)?;
-    append_line(&tsd::family_path(root, "escape"), &line)
 }
 
 /// `--rows-from <file|->`: stores finished rows, a thousand to a request. A line that is not a JSON
@@ -213,13 +165,5 @@ mod tests {
         let last = text.lines().last().unwrap();
         assert_eq!(last, "{\"b\":2}");
         assert!(text.ends_with('\n'));
-    }
-
-    #[test_id(tkg89un)]
-    #[test]
-    fn escape_row_with_an_unknown_class_is_a_silent_no_op() {
-        let dir = testkit::TempDir::new("tsd-escape-unknown");
-        escape_row(&dir, "gate", "test-foo", "not-a-real-class", "").unwrap();
-        assert!(!dir.join("tsd").join("escape.jsonl").exists());
     }
 }

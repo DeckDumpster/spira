@@ -59,10 +59,7 @@ SPIRA_BATCH_ORPHAN_PREFIX testenv/src/settings.rs
 SPIRA_BATCH_RESULTS testenv/src/settings.rs
 SPIRA_BATCH_RUN_ID testenv/src/settings.rs
 SPIRA_BATCH_SKIP_INSTALL testenv/src/settings.rs
-SPIRA_BATCH_SUITE_DIR suite-select/src/gate.rs
-SPIRA_BATCH_SUITE_DIR suite-select/src/main.rs
 SPIRA_BATCH_SUITE_DIR testenv/src/settings.rs
-SPIRA_BATCH_TIERS testenv/src/settings.rs
 SPIRA_BDJSON_FIXTURE cockpit-collect/src/io.rs
 SPIRA_BDJSON_FIXTURE dwarf/src/main.rs
 SPIRA_BDJSON_FIXTURE dwarf/src/seam.rs
@@ -183,11 +180,9 @@ SPIRA_FIRSTRUN_TIMEOUT spira/first-run.sh
 SPIRA_FORMAT_TIMEOUT rebase-stale/src/main.rs
 SPIRA_GATE_ALL gate/src/engine.rs
 SPIRA_GATE_ALL gate/src/real.rs
-SPIRA_GATE_ALL suite-select/src/gate.rs
 SPIRA_GATE_BASE gate/src/engine.rs
 SPIRA_GATE_BASE spira-lint/src/main.rs
 SPIRA_GATE_BASE spira/build-fence.sh
-SPIRA_GATE_BASE spira/orphan-test.sh
 SPIRA_GATE_BASE spira/round-image-preflight.sh
 SPIRA_GATE_BASEFAIL spira-config/src/resolve.rs
 SPIRA_GATE_BEAD gate/src/engine.rs
@@ -201,12 +196,8 @@ SPIRA_GATE_BRANCH spira/round-image-preflight.sh
 SPIRA_GATE_CALLER gate/src/engine.rs
 SPIRA_GATE_CALLER gate/src/real.rs
 SPIRA_GATE_CPU_QUOTA gate/src/cgroup.rs
-SPIRA_GATE_EJECTED_SUITES gate/src/engine.rs
-SPIRA_GATE_EJECTED_SUITES suite-select/src/gate.rs
 SPIRA_GATE_FILES gate/src/engine.rs
 SPIRA_GATE_FILES spira/build-fence.sh
-SPIRA_GATE_FILES spira/orphan-test.sh
-SPIRA_GATE_FILES suite-select/src/gate.rs
 SPIRA_GATE_IN_UNIT gate/src/main.rs
 SPIRA_GATE_LOG gate/src/engine.rs
 SPIRA_GATE_LOG gate/src/real.rs
@@ -214,17 +205,13 @@ SPIRA_GATE_LOG spira/yield.sh
 SPIRA_GATE_LOG strand/src/yield_report.rs
 SPIRA_GATE_LOG watchtower/src/process.rs
 SPIRA_GATE_NOVERDICT spira-config/src/resolve.rs
-SPIRA_GATE_NOVERDICT spira/escape-classify.sh
 SPIRA_GATE_REPO gate/src/engine.rs
-SPIRA_GATE_REPO suite-select/src/gate.rs
 SPIRA_GATE_REPO_NAME gate/src/engine.rs
 SPIRA_GATE_SELECT_HEAD gate/src/engine.rs
 SPIRA_GATE_SELECT_HEAD spira/round-image-preflight.sh
-SPIRA_GATE_SELECT_HEAD testenv/src/settings.rs
 SPIRA_GATE_STEPS gate/src/engine.rs
 SPIRA_GATE_SWEEP_AGE spira/gate-sweep.sh
 SPIRA_GATE_TARGET_MAX_AGE_MIN testenv/src/target_reap.rs
-SPIRA_GATE_TIERS suite-select/src/gate.rs
 SPIRA_GUARD_BIN gate/src/compose.rs
 SPIRA_HEALTH_TICK cockpit/ops/src/health_main.rs
 SPIRA_HISTORY_READ_TTL cockpit-collect/src/io.rs
@@ -301,7 +288,6 @@ SPIRA_INCIDENT_DELIVERS incident/src/intake.rs
 SPIRA_INCIDENT_DELIVERS testenv/src/run.rs
 SPIRA_INCIDENT_EXPRESS incident/src/intake.rs
 SPIRA_INCIDENT_LABELS incident/src/intake.rs
-SPIRA_INCIDENT_LABELS spira/escape-classify.sh
 SPIRA_INCIDENT_LOCK incident/src/intake.rs
 SPIRA_INCIDENT_LOCK_WAIT incident/src/intake.rs
 SPIRA_INCIDENT_PATH incident/src/intake.rs
@@ -311,7 +297,6 @@ SPIRA_INCIDENT_REF testenv/src/run.rs
 SPIRA_INCIDENT_REPO batcher-cut/src/io.rs
 SPIRA_INCIDENT_REPO dwarf/src/run.rs
 SPIRA_INCIDENT_REPO incident/src/intake.rs
-SPIRA_INCIDENT_REPO spira/escape-classify.sh
 SPIRA_INCIDENT_REPO testenv/src/run.rs
 SPIRA_INCIDENT_TYPE batcher-cut/src/io.rs
 SPIRA_INCIDENT_TYPE incident/src/intake.rs
@@ -334,8 +319,6 @@ SPIRA_INSTALL_LC_STORE_CONSIDERED release/src/config.rs
 SPIRA_INSTALL_PROD_GIT_CONSIDERED install/src/bin/install.rs
 SPIRA_INSTALL_SH spira/deploy.sh
 SPIRA_IN_TESTENV install/src/bin/units_install.rs
-SPIRA_IN_TESTENV spira/suite-covers.sh
-SPIRA_IN_TESTENV suite-select/src/main.rs
 SPIRA_IN_TESTENV testenv/src/fixture.rs
 SPIRA_LABELS strand/src/config.rs
 SPIRA_LANDING_CONTAINERS landing-pass/src/real.rs
@@ -463,7 +446,6 @@ SPIRA_REPO spira/lib.sh
 SPIRA_REPO spira/overrides.sh
 SPIRA_REPO spira/pre-activate.sh
 SPIRA_REPO spira/verify-landed.sh
-SPIRA_REPO suite-select/src/main.rs
 SPIRA_REPO testenv/src/run.rs
 SPIRA_REPO watchd/src/context.rs
 SPIRA_REPO watchd/src/manifest.rs
@@ -512,9 +494,6 @@ SPIRA_SCCACHE_WEDGE_MINS sentinel/src/tower.rs
 SPIRA_SCRATCH_SWEEP_MIN_AGE_HOURS testenv/src/run.rs
 SPIRA_SCRATCH_SWEEP_PREFIXES testenv/src/run.rs
 SPIRA_SELECT_BIN gate/src/compose.rs
-SPIRA_SELECT_INERT suite-select/src/select.rs
-SPIRA_SELECT_PLUMBING suite-select/src/select.rs
-SPIRA_SELECT_SOURCE suite-select/src/select.rs
 SPIRA_SENTINEL_PASS_TARGET_SECS spira-runtime/src/tasks/a/sentinel_pass.rs
 SPIRA_SKEW_SH spira/deploy.sh
 SPIRA_SKIP_RECLAIM spira-runtime/src/tasks/a/sentinel_pass.rs
@@ -571,7 +550,6 @@ SPIRA_TESTENV_RESUME testenv/src/settings.rs
 SPIRA_TESTENV_SCRATCH_SLOTS testenv/src/settings.rs
 SPIRA_TESTENV_SETUP_SHARE gate/src/engine.rs
 SPIRA_TESTENV_SETUP_SHARE gate/src/real.rs
-SPIRA_TESTENV_SETUP_SHARE suite-select/src/gate.rs
 SPIRA_TESTENV_SETUP_SHARE testenv/src/settings.rs
 SPIRA_TESTENV_WARM_BOOT_TIMEOUT testenv/src/settings.rs
 SPIRA_TESTENV_WARM_SLOTS gate/src/engine.rs

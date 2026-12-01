@@ -39,6 +39,8 @@ pub struct RoundFixture {
     pub red_suites: Vec<String>,
     pub place: Option<String>,
     pub round_commit_paths: Vec<String>,
+    /// Suite names a round saved from a tree that listed them; a new save lists none.
+    #[serde(default)]
     pub tree_suites: Vec<String>,
 }
 
@@ -48,7 +50,6 @@ pub trait Git {
     fn changed_paths(&self, base: &str, tip: &str) -> Result<Vec<String>, String>;
     fn added_lines(&self, base: &str, tip: &str) -> String;
     fn commit_paths(&self, shas: &[String]) -> Vec<String>;
-    fn suites(&self, head: &str) -> Result<Vec<String>, String>;
 }
 
 /// What names this host, this user and this run; each is replaced by a placeholder.
@@ -201,7 +202,7 @@ pub fn build(batches: &str, batch: &str, results: &Path, git: &dyn Git, names: &
         red_suites,
         place,
         round_commit_paths: git.commit_paths(&commits),
-        tree_suites: git.suites(&head)?,
+        tree_suites: vec![],
     };
     // Added lines are scrubbed apart from the JSON: there they are one escaped string, which a
     // replacement can leave unparseable.
@@ -269,9 +270,6 @@ impl Git for RepoGit<'_> {
     fn commit_paths(&self, shas: &[String]) -> Vec<String> {
         crate::vm::own_commit_paths(&self.0.path, shas)
     }
-    fn suites(&self, head: &str) -> Result<Vec<String>, String> {
-        crate::io::all_suites(self.0, head)
-    }
 }
 
 pub const USAGE: &str = "batcher save-round --repo R --batch ID --out DIR [--run DIR] [--db DIR] [--home DIR]\n  writes the kept round as a replay fixture (DIR/round.json, DIR/results/) with credentials, this host's name, user, addresses and paths replaced by placeholders\n  exit: 0 written; 1 refused (no results folder, batch not listed, unreadable base or tip, no deny list, DIR not empty, a pattern the inventory fence refuses survives: file:line named, DIR removed); 2 usage";
@@ -306,9 +304,6 @@ mod tests {
         }
         fn commit_paths(&self, shas: &[String]) -> Vec<String> {
             shas.iter().map(|s| format!("spira/{s}.sh")).collect()
-        }
-        fn suites(&self, _: &str) -> Result<Vec<String>, String> {
-            Ok(vec!["spira/test-a.sh".into()])
         }
     }
 
@@ -393,9 +388,6 @@ mod tests {
             }
             fn commit_paths(&self, _: &[String]) -> Vec<String> {
                 vec![]
-            }
-            fn suites(&self, _: &str) -> Result<Vec<String>, String> {
-                Ok(vec![])
             }
         }
         let built = build(BATCHES, "b1", results().path(), &Decorated, &names(), &[]).unwrap();

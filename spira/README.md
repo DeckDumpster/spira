@@ -56,19 +56,15 @@ the entry points and helpers around it.
 | `gate-sweep.sh` | Removes stale `.gate.<repo>` worktree registrations from a repository, skipping any whose lock is held. | `gate` (before it takes its lock) |
 | `gate-timing.sh` | Appends one tab-separated row per finished run to the batch timing ledger. | `testenv` |
 | `yield.sh` | Records each gate verdict and classifies reds as defect or gate fault (`record`, `pass`, `classify`, `report`, `show`, `list`). | `gate` (records), operator (reports) |
-| `escape-classify.sh` | Classifies a red suite that a round attributed to a member as a mapping gap, gate gap, environment gap or flake, and keeps a census. | `batcher-cut` and the batcher runtime tasks |
 | `unit-tests.sh` | Runs the Rust unit tests of the crates a diff affects, from the crate list `testenv` leaves in `target/unit-tests.crates`. | `testenv --suites unit-tests` |
 | `target-clean.sh` | Makes a reused cargo target directory safe for a tree: cleans the workspace crates whose bytes differ from the recorded tree, then records the tree (`<root>`, `--release`, `--stamp`). | `unit-tests.sh`, the build-directory lease in `spira-config`, `queue`, `gate` |
 | `coverage-round.sh` | For a green round, writes `coverage.json` and `coverage.txt` into the results directory and keeps the report for the next delta. Always exits 0. | the round VM run (`round-vm`) |
 | `plan-matrix.sh` | Regenerates the untracked coverage matrix under `docs/test-plan/` from the catalogues, suite headers and suite timings. | `batcher-cut` |
-| `suite-coverage-json.sh` | Emits the use cases each Rust source's `// covers:` lines name, as JSON. | `coverage-round.sh`, `plan-matrix.sh`, `plan-lint.sh` |
+| `suite-coverage-json.sh` | Emits the use cases each Rust source's `// covers:` lines name, as JSON. | `coverage-round.sh`, `plan-matrix.sh` |
 | `tsd-timings-json.sh` | Emits per-suite median wall time as JSON, or `{}` on any failure. | `plan-matrix.sh` |
-| `plan-lint.sh` | Checks that every shell suite declares a tier and coverage and that every use case has a covering suite (`--check`, `--gaps`, `--orphans`). | no caller found |
-| `suite-covers.sh` | Header-parsing functions, marked retired in its own text. | no caller found |
-| `testenv-guard.sh` | Sourced prelude that bails out when a suite requiring the test container runs outside it. | no caller found (the tree has no shell suites) |
 | `testdb.sh` | Sourced library that creates, seeds, resets and drops a throwaway bead database for a test. | `testenv` (baseline fixture), `dwarf` teardown, the test image |
 | `tsd-ingest.sh` | Pulls a CI gate run's time-series rows into the local `<run>/tsd/` tree, once per run id. | no caller found |
-| `tsd-query.sh` | Queries over the time-series families: baselines, rates, percentiles, grouped counts. Delegates to `tsd-read` for families the metrics store holds and to DuckDB for the rest. | `escape-classify.sh`, `tsd-timings-json.sh`, `suite-select`, `cockpit-collect`, runtime tasks |
+| `tsd-query.sh` | Queries over the time-series families: baselines, rates, percentiles, grouped counts. Delegates to `tsd-read` for families the metrics store holds and to DuckDB for the rest. | `tsd-timings-json.sh`, `cockpit-collect`, runtime tasks |
 
 ## Fences and lints
 
@@ -82,7 +78,6 @@ are rules of `spira-lint`.
 | `boundary.sh` | Renders the `boundary` ownership table into the documents that publish it (`render`, `write`, `check`, `sync`). `check` exits 1 when the repository README's region is stale. | `gate.steps` (`check`), `queue` at a local landing (`sync`) |
 | `round-image-preflight.sh` | When a diff touches a round VM image recipe input, runs the image setup inside a throwaway base-OS container. `round-vm preflight-plan` decides whether it runs. | `gate.steps` |
 | `round-image-preflight-guest.sh` | The part of that preflight that runs inside the container. | `round-image-preflight.sh` |
-| `orphan-test.sh` | Refuses a diff that removes a token from a source file while an unmodified test still asserts on it. Exits 77 with no diff context. | `gate.yml`; `build-fence.sh` reads the same file list |
 | `exclude.sh` | Keeps bead data out of the repository (`check`, `staged`, `filter`, `scope`, `harness`, `harness-in`), and `install` writes the `.gitignore` stanza and points `core.hooksPath` at `hooks/`. | `hooks/pre-commit`, `install`, `gate`, `skew` |
 | `branch-guard.sh` | Refuses a dwarf-identity commit on the base branch (`staged`), and reports such commits (`check`). | `hooks/pre-commit` |
 | `pre-commit-guard.sh` | Refuses staged paths that were already dirty when the dwarf session began, from a snapshot in the git directory. | the per-worktree pre-commit hook that `worktree-hooks.sh` composes |

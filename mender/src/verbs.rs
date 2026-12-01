@@ -45,11 +45,6 @@ fn members(w: &dyn World, spec: &Spec) -> Result<Vec<Member>, String> {
     spec.members.iter().map(|m| member(w, spec, &m.bead, &m.tip)).collect()
 }
 
-fn suite_covers(w: &dyn World, spec: &Spec) -> Option<Vec<String>> {
-    let text = w.read(&format!("{}/spira/{}", spec.repo, spec.suite)).ok()?;
-    spira_config::suite_header::covers_of(&text)
-}
-
 pub fn design_paths(description: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for tok in description.split_whitespace() {
@@ -68,12 +63,10 @@ pub fn pack(w: &dyn World, spec_path: &str) -> Reply {
     let spec = load_spec(w, spec_path)?;
     let output = spec.output.clone();
     let ms = members(w, &spec)?;
-    let covers = suite_covers(w, &spec);
     let hits = signature::scan(&output);
-    let mut text = Pack { spec: &spec, output: &output, hits: &hits, covers: covers.as_deref(), members: &ms, diff_cap: DIFF_CAP }.render();
-    text.push_str("\n## Whole bead of each member the evidence points at\n");
-    let pointed = crate::pack::touching(&ms, covers.as_deref());
-    for m in pointed {
+    let mut text = Pack { spec: &spec, output: &output, hits: &hits, members: &ms, diff_cap: DIFF_CAP }.render();
+    text.push_str("\n## Whole bead of each member\n");
+    for m in &ms {
         text.push_str(&format!("\n{}\n", bead(w, &m.bead)?));
     }
     Ok(text)
@@ -328,7 +321,8 @@ mod tests {
                 "members":[{"bead":"sp-a","tip":"aaa"},{"bead":"sp-b","tip":"bbb"}]}"#;
             let mut f = Fake { files: HashMap::new(), git_out: HashMap::new(), lc_answers: HashMap::new(), calls: RefCell::new(vec![]), deadline: Ok(417) };
             f.files.insert("spec".into(), spec.into());
-            f.files.insert("repo/spira/test-x.sh".into(), "#!/bin/bash\n# covers: spira/*.sh\nset -u\n".into());
+            f.lc_answers.insert("content show sp-a".into(), (0, r#"[{"id":"sp-a","labels":[]}]"#.into()));
+            f.lc_answers.insert("content show sp-b".into(), (0, r#"[{"id":"sp-b","labels":[]}]"#.into()));
             f.git_out.insert("diff --name-only main...aaa".into(), "spira/lib.sh\n".into());
             f.git_out.insert("diff main...aaa".into(), "+changed lib".into());
             f.git_out.insert("diff --name-only main...bbb".into(), "docs/a.md\n".into());
@@ -360,9 +354,9 @@ mod tests {
         }
     }
 
-    #[test_id(tjneeca)]
+    #[test_id(tep9v8f)]
     #[test]
-    fn the_pack_points_at_the_touching_member_and_gives_its_whole_bead() {
+    fn the_pack_gives_each_member_its_files_and_its_whole_bead() {
         let mut w = Fake::new();
         w.lc_answers.insert("content show sp-a".into(), (0, r#"[{"id":"sp-a","title":"T","description":"DESC see brain\nwiki/projects/x/design.md for it","labels":[]}]"#.into()));
         w.files.insert("wiki/projects/x/design.md".into(), "THE DESIGN".into());
@@ -371,7 +365,7 @@ mod tests {
         assert!(text.contains("- sp-a @ aaa: spira/lib.sh"), "{text}");
         assert!(text.contains("## Bead sp-a") && text.contains("DESC see brain"), "{text}");
         assert!(text.contains("THE DESIGN"), "{text}");
-        assert!(!text.contains("## Bead sp-b"), "a member the evidence does not point at gets no whole-bead section");
+        assert!(text.contains("- sp-b @ bbb: docs/a.md") && text.contains("## Bead sp-b"), "{text}");
         assert!(text.contains("+changed doc"), "every diff is in the pack");
     }
 

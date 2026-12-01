@@ -67,49 +67,15 @@ fn owned_by(culprit: &'static str) -> impl Fn(&Job) -> JobResult {
     }
 }
 
-#[test_id(t5qgso4)]
+#[test_id(tpq0p7j)]
 #[test]
-fn case_glob_matches_like_a_bash_case_pattern() {
-    assert!(case_glob("batcher-cut/src/*.rs", "batcher-cut/src/io.rs"));
-    assert!(
-        case_glob("queue/src/*", "queue/src/ops/land.rs"),
-        "* crosses / in a case pattern"
-    );
-    assert!(case_glob("spira/test-[ab].sh", "spira/test-a.sh"));
-    assert!(!case_glob("spira/test-[!ab].sh", "spira/test-a.sh"));
-    assert!(case_glob("a?c", "abc") && !case_glob("a?c", "ac"));
-    assert!(!case_glob("spira/lib.sh", "spira/lib.shx"));
-}
-
-#[test_id(tljrj1m)]
-#[test]
-fn suspects_that_touch_the_covered_paths_come_first_in_round_order() {
+fn suspects_that_changed_something_come_first_in_round_order() {
     let members = ids(&["m1", "m2", "m3"]);
     let mut changed = BTreeMap::new();
-    changed.insert("m1".to_string(), ids(&["doc/x.md"]));
-    changed.insert("m2".to_string(), ids(&["spira/lib.sh#bead_reopen"]));
+    changed.insert("m1".to_string(), ids(&[]));
     changed.insert("m3".to_string(), ids(&["queue/src/ops/land.rs"]));
-    let covers = ids(&["queue/src/*", "spira/lib.sh#bead_reopen"]);
-    // m2's path carries a '#' only to prove the glob side strips it, not the path side.
-    assert_eq!(
-        suspect_order("test-q.sh", Some(&covers), &members, &changed),
-        ids(&["m3", "m1", "m2"])
-    );
-    changed.insert("m2".to_string(), ids(&["spira/lib.sh"]));
-    assert_eq!(
-        suspect_order("test-q.sh", Some(&covers), &members, &changed),
-        ids(&["m2", "m3", "m1"])
-    );
-    // A member that edits the suite itself touches it; no # covers: covers everything.
-    changed.insert("m1".to_string(), ids(&["spira/test-q.sh"]));
-    assert_eq!(
-        suspect_order("test-q.sh", Some(&covers), &members, &changed),
-        ids(&["m1", "m2", "m3"])
-    );
-    assert_eq!(
-        suspect_order("test-q.sh", None, &members, &changed),
-        members
-    );
+    changed.insert("m2".to_string(), ids(&["doc/x.md"]));
+    assert_eq!(suspect_order(&members, &changed), ids(&["m2", "m3", "m1"]));
 }
 
 #[test_id(tfxba88)]

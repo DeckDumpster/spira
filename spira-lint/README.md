@@ -109,15 +109,15 @@ finding in any of these cases:
 - its message names, as an exact path, a file the diff touches or deletes.
 
 Everything else is dropped, so a violation already on the base never fails a branch that did not touch it; a
-run without `--diff` is where such a violation is judged. Thirteen rules are exempt from the filter and always
+run without `--diff` is where such a violation is judged. Twelve rules are exempt from the filter and always
 reported whole, because they judge the branch's change themselves or report at a file the branch need not
 have touched: `plan-matrix`, `lockfile-lint`, `config-delta`, `config-delta-folded`, `workflow-config`,
 `otel-binaries`, `bin-tests-skipped`, `journal-reads`, `release-tool-exec`, `bare-unit-name`,
-`test-real-clock`, `registry-readers` and `no-new-shell-suite`. The list is `BASE_RELATIVE` in `lib.rs`.
+`test-real-clock` and `registry-readers`. The list is `BASE_RELATIVE` in `lib.rs`.
 
 ### Rules
 
-The crate holds 77 rules in 75 modules; `config_delta.rs` and `round_record_readers.rs` define two each. In the
+The crate holds 76 rules in 74 modules; `config_delta.rs` and `round_record_readers.rs` define two each. In the
 last column, "none" means the rule has no allow list and no marker: the code is changed or the finding stands.
 
 | Rule | Refuses | Allow list or exemption |
@@ -169,7 +169,6 @@ last column, "none" means the rule has no allow list and no marker: the code is 
 | `lockfile-lint` | A version rising in `Cargo.lock` with no `Cargo.toml` change since the base that names the package. | none |
 | `loop-blocking` | A blocking call on the runtime's event loop or in its handlers, and a bare `spawn_blocking` outside `runtime/src/offload.rs`. | `spira-lint/loop-blocking-allow` (`<count> <path> <bead>`); a call inside the arguments of `offload(...)` or `on_pool(...)`; comment marker `loop-safe: <why>`. Handler modules take neither exemption. |
 | `no-download-install` | A script installing software by piping a download into a shell or archive tool, or by running a file it just downloaded. | none |
-| `no-new-shell-suite` | A branch adding a shell test script. "New" is decided from the base's tree. | none |
 | `one-runtime` | Source or test files in a language other than the runtime the repository declares as `runtime` in `.spira/testenv.toml`. A file's language comes from its extension or, without one, its shebang; shell, data and prose have none. A repository that declares no runtime passes. | none; `build_tools` in the same file admits a frontend toolchain |
 | `otel-binaries` | A workspace crate that builds a binary without depending on `spira-otel`. | `spira-lint/otel-binaries-allow.d/<crate dir>` |
 | `payload-argv-lint` | A JSON payload handed to an interpreter through argv or the environment instead of stdin. An argument or environment string over the kernel's size limit fails the exec, and the caller reads empty output. | `spira/payload-argv-lint-allow` (one case-insensitive regex per line, matched against `<path>:<line>: <source line>`; a regex that does not compile is an error) |

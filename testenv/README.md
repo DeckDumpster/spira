@@ -5,7 +5,7 @@ environment, runs the selected tests in it, and reports one verdict. It exists s
 a dwarf's own check, a gate or a round, happens against the same fixture: a container holding an installed
 copy of the harness with no network and no access to the operator's live state. The
 [`gate`](../gate/README.md) calls it for the test phase, rounds call it for a whole batch, and people call it
-by hand. It calls git, cargo, podman, bubblewrap, [`suite-select`](../suite-select/README.md) (as a library)
+by hand. It calls git, cargo, podman, bubblewrap
 and [`test-registry`](../test-registry/README.md) (through the deny list). See
 [Gates and tests](../docs/components/gates-and-tests.md).
 
@@ -30,7 +30,7 @@ testenv [--mode parallel|serial] [--suites <list|->] [--profile <p>] [--direct]
 | `<branch>` | Any revision git can resolve: a branch, `HEAD`, a commit id. |
 | `<repo-name>` | A name in the repo map, or a path (it contains `/`). Absent, the repository `SPIRA_REPO` names, else the tree the running binary sits in. A name the repo map does not hold is `reason=repo`. |
 | `--suites` | What to run. `unit-tests` runs the Rust tests of the crates the diff affects; this is the form the harness itself uses. Otherwise a comma-separated list of shell suites (`test-*.sh` in the repository's suite directory), or `-` to read the list from stdin, one name per line. A name that does not exist is `reason=unknown-suite`; an empty stdin is nothing to run and exits 0. The flag may be given once. |
-| (no `--suites`) | The selection is derived from the diff against the landing ref by the linked `suite-select` library, with no fallback to every suite and with the tiers in `SPIRA_BATCH_TIERS`; a suite whose covers match the diff runs whatever its tier. |
+| (no `--suites`) | A repository that declares its own tiers runs its default tiers; `--tests` selects `unit-tests` alone; any other run selects nothing, says so and is green. |
 | `--mode` | Run suites in parallel (the default) or one at a time. The mode is recorded in every result and is part of the key. |
 | `--profile` | The cargo profile to build. The default is `dev`. |
 | `--artifacts <dir>` | Test prebuilt executables from a directory and run no cargo at all. The directory must hold an executable for every binary target of the workspace under test, and at least `spira-config`, `test-plan` and `testenv`. Excludes `--profile`. |
@@ -98,7 +98,7 @@ handed), `SPIRA_TESTENV_SCRATCH_SLOTS` (4), `SPIRA_TESTENV_WARM_SLOTS` (3), `SPI
 clamped to 10..90), `SPIRA_TESTENV_WARM_BOOT_TIMEOUT` (600), `SPIRA_TESTENV_RESUME`,
 `SPIRA_VERDICT_REPEAT_CONSIDERED` (the environment form of `--repeat-reason`, which lifts a refused red
 only), `SPIRA_BATCH_RESULTS` and `SPIRA_VERDICTS` (where results and verdict files go),
-`SPIRA_BATCH_SUITE_DIR`, `SPIRA_BATCH_TIERS` (`T2,T3`), `SPIRA_BATCH_INSTANCE`, `SPIRA_BATCH_SKIP_INSTALL`,
+`SPIRA_BATCH_SUITE_DIR`, `SPIRA_BATCH_INSTANCE`, `SPIRA_BATCH_SKIP_INSTALL`,
 `SPIRA_BATCH_EXEC_FAULT_THRESHOLD` (5), `SPIRA_WORK_BEAD_ID` (marks a run as a dwarf's) and
 `SPIRA_TESTENV_TIER_EVENTS`.
 
@@ -180,7 +180,7 @@ Select and key. The suite list is filtered through the deny list the run is hand
 `SPIRA_TEST_DENY_LIST`, which is the only source of a test's lifecycle state: a disabled suite is not run,
 and a quarantined one runs but cannot turn the verdict red. A batch key is then computed from the
 repository, the tree, the image tag, the selection, the harness, the mode, the producer and the profile.
-The harness part is a hash of the running `testenv` executable and of the `suite-select` binary beside it.
+The harness part is a hash of the running `testenv` executable.
 With `--artifacts` the key also carries a hash of the prebuilt executables' names and contents, so a
 prebuilt green never answers for another build of the same tree. With `--tests` it carries the names. When
 the unit tier is selected it carries the merge base with the landing ref and the list of selected crates,
@@ -258,18 +258,17 @@ A repository other than the harness has no `spira/` directory and declares its t
 `reason=no-test-entry`.
 
 Run. Suites are scheduled up to a parallel width at a time: suites marked `# exclusive:` first and alone,
-then the rest longest first by measured duration, a suite with no measurement sorting as the longest. The
+then the rest in the order given. The
 width is `SPIRA_BATCH_MAXPAR` when it is positive, clamped to what the host supports, which is the smaller of
 the CPU ceiling and the memory left after the reserve divided by the per-suite allowance. With the key
 unset the width is a quarter of the CPU ceiling, clamped to 2..16, and never the full host. Each suite is
 bounded by `SPIRA_SUITE_TIMEOUT`. Before each launch the scheduler pauses while memory pressure is above
 `SPIRA_BATCH_PSI_THRESHOLD` and checks that the container is still alive. In parallel mode each suite gets
-a private home and run directory inside the container. Suites declaring `# lane: sim` run in a second
-container with its own process and memory limits and its own slots.
+a private home and run directory inside the container.
 
 Suite headers the runner understands, read above the suite's first `set -` line, are `# requires:`,
 `# host-requires:`, `# exclusive:`, `# tier:`, `# pids:` (the processes the suite holds at peak, counted
-against the container's process budget), `# lane:`, and `# testdb-mode: server` or `embedded`. The host
+against the container's process budget), and `# testdb-mode: server` or `embedded`. The host
 requirements of every suite about to run are checked before any container starts.
 
 Three failures of the runner must never read as a red suite: the container dying mid-run, a run of suites
@@ -303,8 +302,9 @@ run at least one test, counted from the test output, or the run ends `reason=tes
 filtered run is never resumed and leaves no timing row. With `--tests` and a diff that touches no crate,
 the crates are every workspace member whose sources hold one of the names.
 
-Shell suites. A repository may also keep shell suites in its suite directory, and everything said above about
-scheduling, headers and per-suite result files applies to them. The harness's own tree has none.
+Shell suites. A repository may also keep shell suites in its suite directory and name them to `--suites`, and
+everything said above about scheduling, headers and per-suite result files applies to them. The harness's own
+tree has none.
 
 Other tiers. `testenv ui` runs a repository's browser specs in the Playwright image pinned to the project's
 version, and `testenv shots` captures screenshots, for repositories that declare them. Screenshots are
@@ -418,7 +418,7 @@ embedded baseline and still proceeds.
 
 Record and judge. Each suite's result line is written as it finishes, timings go to the time-series files
 and metrics (suites run, reds by class, slot wait, over-cap kills) to the metrics store, and the verdict line
-is printed. After a batch the runner calls [`gate-diag`](../gate-diag/README.md) to write the reports. With resume configured, suites that already passed for the same inputs are
+is printed. After a batch the runner calls [`gate-diag`](../gate-diag/README.md) to write the reports. With resume configured, suites that already passed for the same tree and environment are
 not run again.
 
 A run's state is the last event in `run.events`: `started`, `setup(<phase>)` or `verdict(<word>)`. Each
@@ -452,7 +452,6 @@ next run boots cold.
 | `reason=merge-conflict`, `base-merge` | The branch does not merge onto its landing ref. Nothing was tested. | Rebase the branch. |
 | `reason=worktree` | No worktree could be prepared. | Read the message; check the scratch root. |
 | `reason=unknown-suite` | A name given to `--suites` is not a suite in the suite directory, or not a declared tier. | Fix the list. |
-| `reason=select-refused`, `select-unclaimed` | The diff-derived selection could not be computed, or the diff changes a source file no suite claims. It is never an empty selection. | See [`suite-select`](../suite-select/README.md). |
 | `reason=tests-without-unit-tier`, `tests-matched-none` | `--tests` with a `--suites` list that leaves the unit tier out; or a name that ran no test. | Add `unit-tests`, or correct the name. |
 | `reason=unit-no-crates`, `unit-crates` | The unit tier selected no crate over a diff that is empty or touches Rust; or the crates could not be worked out. | Check the landing ref the diff is taken against. |
 | `reason=deny-list` | The deny-list file handed to the run cannot be read or parsed. | Fix the caller. |
@@ -481,7 +480,7 @@ and a missing binary, to `NO_VERDICT`.
 
 ## How it is tested
 
-Unit tests sit beside each module and cover selection, scheduling, keys, result parsing, phases, settings
+Unit tests sit beside each module and cover suite lists, scheduling, keys, result parsing, phases, settings
 refusals and the warm-slot state machine using fake clocks, temporary directories and scripted command
 results. Integration tests behind the `integration` feature (`lint_registry`, `target_reap_cli`,
 `test_sandbox`, `unit_tests_script`, `watch_topics`) run the real binaries. The run's orchestration is tested

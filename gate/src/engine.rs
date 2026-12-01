@@ -1,6 +1,5 @@
 //! The trial, in the order DESIGN.md "Order of the trial" gives. One way out: [`Trial::finish`].
 
-use crate::basecache;
 use crate::cert;
 use crate::def::{self, Resolved};
 use crate::fence;
@@ -663,19 +662,12 @@ impl<'w, W: World> Trial<'w, W> {
         self.s.gate_mode = mode.as_str().into();
         // FENCES MODE (gate_mode = fences): the definition loses its suites step and every
         // `bin` only that step read, so the key, the tools phase, the trial and the fence
-        // check all see the string that runs. SPIRA_GATE_ALL=1 still runs it whole. The
-        // re-entry suites still run (sp-p3srm), so a branch that may have any — the round
-        // named suites against its bead, or it changes a suite — keeps the bin the re-entry
-        // phase reads (the tree's own suite runner).
+        // check all see the string that runs. SPIRA_GATE_ALL=1 still runs it whole.
         let fences_only = testenv.is_none() && compose::fences_only(mode, &Forces { gate_all: ctx.var("SPIRA_GATE_ALL") == "1", ..Forces::default() });
-        let may_reenter = !ejected.trim().is_empty()
-            || files.lines().any(|p| p.trim().strip_prefix("spira/").is_some_and(compose::is_suite_name));
-        let reentry_reads = if may_reenter { vec![compose::reentry_command(&[])] } else { Vec::new() };
         let (cmd, tree_def) = match (fences_only, tree_def) {
             (false, d) => (cmd, d),
             (true, Some(d)) => {
-                let also: Vec<String> = reentry_reads.clone();
-                let f = d.fences_only(&also);
+                let f = d.fences_only();
                 (f.command(), Some(f))
             }
             (true, None) => (compose::without_suites(&cmd), None),
@@ -916,8 +908,7 @@ impl<'w, W: World> Trial<'w, W> {
         self.s.steps_file = w.temp_file("");
         self.s.tiers_file = w.temp_file("");
 
-        // THE SUITES' SHARE OF THE DEADLINE, from config: the gate phase's cutoff and the
-        // re-entry selector's budget. No fallback — a gate whose budget does not parse refuses.
+        // THE SUITES' SHARE OF THE DEADLINE, from config: the gate phase's cutoff. No fallback — a gate whose budget does not parse refuses.
         let Some(budget) = key::digits(ctx.var("SPIRA_GATE_BUDGET")) else {
             return v(NOVERDICT, "config", format!("gate: SPIRA_GATE_BUDGET={:?} is not a number of seconds — refusing to run a gate with no suites budget.", ctx.var("SPIRA_GATE_BUDGET")));
         };
@@ -928,62 +919,12 @@ impl<'w, W: World> Trial<'w, W> {
             Some((_, build_tier)) => Some(*build_tier),
             None => (!comp.suites_off() && w.declares_build_tier(&tree)).then_some(true),
         };
-        // THE RE-ENTRY CHECK: the suites the round named, against the tree under test.
-        let mut named = ejected.clone();
-        if let Ok(changed) = w.diff_raw(&repo, &base_rev, &rev) {
-            for s in compose::touched_suites(&changed) {
-                named.push(' ');
-                named.push_str(&s);
-            }
-        }
-        let mut re = compose::reentry(&named, |s| {
-            w.exists(&tree.join("spira").join(s)) && w.ls_tree_has(&repo, &rev, &format!("spira/{s}"))
-        });
-        let (deleted, absent): (Vec<String>, Vec<String>) =
-            re.gone.iter().cloned().partition(|s| w.ls_tree_has(&repo, &base_rev, &format!("spira/{s}")));
-        for s in &deleted {
-            w.eprint(&format!("gate: re-entry: {s} deleted by this branch — the deletion answers it"));
-        }
-        if !absent.is_empty() {
-            self.s.suite = absent[0].clone();
-            return v(NOVERDICT, "reentry-missing", format!(
-                "gate: re-entry names suites that exist on neither the base nor this branch: {}\ngate: a deletion by the branch answers a named suite; a suite that never existed (a typo, a stale name) is refused, not dropped.",
-                absent.join(" ")));
-        }
-        re.gone = deleted;
-        let timing = w
-            .read(&Path::new(&self.s.run).join("tsd/suite-timing.jsonl"))
-            .map(|t| suite_select::timing::p90s(&t, 20).by_suite)
-            .unwrap_or_default();
-        let (kept, over) = compose::defer_over_budget(
-            &re.required,
-            &timing,
-            budget,
-        );
-        for (s, t) in &over {
-            w.eprint(&format!(
-                "gate: re-entry: {s} deferred to the round — recorded {t}s, past what is left of the gate's {}s suite budget; the round runs it",
-                budget
-            ));
-        }
-        re.required = kept;
-        // The base trial runs only the named suites the base has: a suite this branch adds
-        // cannot be red on the base, and naming it there faults the runner ("unknown suite"),
-        // which read as base-untestable and held every branch that adds a suite.
-        let base_required: Vec<String> =
-            re.required.iter().filter(|s| w.ls_tree_has(&repo, &base_rev, &format!("spira/{s}"))).cloned().collect();
         self.s.compose = comp.label();
         self.s.branch_type = crate::telemetry::branch_type(&crate::telemetry::shape(
             w, mode, &comp, &ctx, &repo, &base_rev, &rev, &tree,
         ))
         .into();
-        if !re.required.is_empty() {
-            self.s.compose.push_str("+reentry");
-        }
         w.eprint(&describe(&comp, ctx.var("SPIRA_GATE_UNIT_MAX_CRATES")));
-        if let Some(line) = describe_reentry(&self.s.bead, &re) {
-            w.eprint(&line);
-        }
         let jobs = compose::jobs(key::digits(&ctx.host_cores).unwrap_or(1));
 
         let env = |branch: &str, repeat: &str| -> Vec<(String, String)> {
@@ -1025,7 +966,6 @@ impl<'w, W: World> Trial<'w, W> {
                     tier::EVENTS_ENV,
                     &self.s.tiers_file.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
                 ),
-                e("SPIRA_GATE_EJECTED_SUITES", &ejected),
                 e("SPIRA_GATE_ALL", ctx.var_or("SPIRA_GATE_ALL", "0")),
                 e("SPIRA_BATCH_MAXPAR", ctx.var("SPIRA_BATCH_MAXPAR")),
                 e("SPIRA_VERDICT_REPEAT_CONSIDERED", repeat),
@@ -1105,7 +1045,7 @@ impl<'w, W: World> Trial<'w, W> {
         let fkey = self.fences_key(&want_tree, &limits.deny);
         let mut mark_err: Option<String> = None;
         let tiers_file = self.s.tiers_file.clone();
-        self.s.ran_testenv = build_phase.is_some() || !re.required.is_empty() || compose::gate_string(&comp, &cmd).0.contains("testenv");
+        self.s.ran_testenv = build_phase.is_some() || compose::gate_string(&comp, &cmd).0.contains("testenv");
         let mut test_steps: Vec<(String, Option<f64>)> = Vec::new();
         let (rc, out, ph, tiers) = {
             let (run_dir, machine, op_marks) = (Path::new(&self.s.run), &mut self.s.machine, &mut self.s.op_marks);
@@ -1136,7 +1076,6 @@ impl<'w, W: World> Trial<'w, W> {
                     &cmd,
                     tools.as_ref(),
                     jobs,
-                    &re.required,
                     "",
                     fkey.as_ref(),
                     &mut mark,
@@ -1220,15 +1159,6 @@ impl<'w, W: World> Trial<'w, W> {
                 return v(NOVERDICT, "fence-silent", format!(
                     "gate: fence-silent — the gate exited 0, but these fences printed no `fence: <name> checked <n> <unit>` line (or checked 0): {}\ngate: a fence that checked nothing proves nothing; a fence that cannot check must exit non-zero naming what is missing.\n{}",
                     quiet.join(" "),
-                    parse::tail_bytes(&out, 4000)));
-            }
-            let missing = compose::unproven(&out, &re.required);
-            if !missing.is_empty() {
-                self.s.suite = missing[0].clone();
-                return v(NOVERDICT, "reentry-unproven", format!(
-                    "gate: the round returned {} with suites named against it, and this gate did not see them pass: {}\ngate: each must report ok (a skip, a deferral or no line proves nothing) before the bead re-certifies.\n{}",
-                    if self.s.bead.is_empty() { "this branch" } else { &self.s.bead },
-                    missing.join(" "),
                     parse::tail_bytes(&out, 4000)));
             }
             let ran = parse::ran_suites(&out, &tiers);
@@ -1367,7 +1297,7 @@ impl<'w, W: World> Trial<'w, W> {
         // Under fences mode the base runs the same mode: its definition without its suites step.
         let base_gate = if testenv.is_some() { None } else { match &base_def {
             Ok(Resolved::Tree(d)) if fences_only => {
-                let f = d.fences_only(&reentry_reads);
+                let f = d.fences_only();
                 Some((f.command(), Some(f)))
             }
             Ok(Resolved::Tree(d)) => Some((d.command(), Some(d.clone()))),
@@ -1422,7 +1352,6 @@ impl<'w, W: World> Trial<'w, W> {
                         &cmd,
                         None,
                         jobs,
-                        &[],
                         "base-",
                         None,
                         &mut |_, _| {},
@@ -1456,9 +1385,7 @@ impl<'w, W: World> Trial<'w, W> {
             // sp-kqger: NEITHER A SUITES NOR A UNIT COMPOSITION MIRRORS THE BRANCH'S SELECTION
             // ON THE BASE, for the same reason — it was the 275-337 s cost this bead exists to cut,
             // and it answered nothing the branch's own red suites did not already ask. The
-            // base's fences run instead (cheap, ~12-60 s); each red suite is judged by the
-            // base-suite cache below, or a targeted rerun that pays for only the suites the
-            // cache could not answer.
+            // base's fences run instead (cheap, ~12-60 s).
             let base_comp = Composition::Fences;
             let unit_base_cmd;
             let base_cmd = if matches!(comp, Composition::Unit { .. }) {
@@ -1486,7 +1413,6 @@ impl<'w, W: World> Trial<'w, W> {
                 base_cmd,
                 base_tools.as_ref(),
                 jobs,
-                &base_required,
                 "base-",
                 base_fkey.as_ref(),
                 &mut |_, _| {},
@@ -1517,161 +1443,16 @@ impl<'w, W: World> Trial<'w, W> {
                 format!("gate: signalled during the base trial for {br}"),
             );
         }
-        // sp-kqger fix: the base's own `bin` tools (if its tree declares any, e.g. a
-        // tree-owned testenv, sp-isom7) outlive the `if let` above, so the image-tag query
-        // and the targeted rerun below can use them too — never bare names on the release's
-        // PATH, which may not resolve at all for a tree whose testenv it cannot run.
-        let base_bdef: Option<&def::Def> = base_gate.as_ref().and_then(|(_, d)| d.as_ref());
-        let base_tools_ref: Option<&Tools> = base_tools.as_ref().and_then(Option::as_ref);
-
-        // EACH RED IS JUDGED ON THE BASE ON THAT SUITE (sp-hh5h0). A branch red the base
-        // trial did not run — its selection differed, or --deadline deferred it — is run on
-        // the base now, by name, before anyone is blamed. A suite the base does not have is
-        // the branch's own and needs no run.
-        //
-        // sp-kqger: THE BASE-SUITE CACHE. Since the base trial above never ran the branch's
-        // suites at all (a suites composition is always judged fences-only now), every named
-        // red suite reaches this loop. Each is answered by `basecache` — keyed on the base
-        // tree (already this cache's own directory), the suite, the gate's harness and the
-        // testenv image a rebuild of the suite container would change — or, on a miss, by the
-        // same targeted rerun the bash's "unrun" suites always used, now paying for only the
-        // suites the cache could not answer. A full cache hit skips the rerun entirely: a
-        // flip-suspect (green in the cache, red on the branch) re-runs nothing extra.
+        // A branch red the base does not carry is the branch's own.
         let mut absent: Vec<String> = Vec::new();
         if let Some(declared) = &base_testenv {
             absent = parse::red_units(&out, &tiers).into_iter().filter(|u| !declared.contains(u)).collect();
         } else if base_ran {
             let base_ran_set = parse::ran_suites(&base_out, &base_tiers);
-            let cacheable = matches!(comp, Composition::Suites { .. });
-            let mut image_tag: Option<String> = None;
-            let mut image_tag_tried = false;
-            let mut unrun: Vec<String> = Vec::new();
-            for s in parse::red_suites(&out, &tiers) {
-                if base_ran_set.contains(&s) {
-                    continue;
-                }
-                if !w.ls_tree_has(&repo, &base_rev, &format!("spira/{s}")) {
-                    absent.push(s);
-                    continue;
-                }
-                if cacheable {
-                    if !image_tag_tried {
-                        image_tag_tried = true;
-                        // A pure hash of the suite container's build closure in this tree
-                        // (Containerfile, deps.toml) — the fourth key component, alongside
-                        // the base tree, the suite and the harness. None when it cannot be
-                        // read: every lookup below then misses, and nothing is cached.
-                        let t = w.now();
-                        let (tag_rc, tag_out) = w.run_gate(
-                            &tree,
-                            &with_bins(
-                                env(
-                                    &base_rev,
-                                    "testenv image tag (sp-kqger base-suite cache)",
-                                ),
-                                base_bdef,
-                                base_tools_ref,
-                            ),
-                            &eff(self.s.test_secs),
-                            "\"${SPIRA_TESTENV_BIN:-testenv}\" container tag",
-                        );
-                        self.s.test_secs += w.now().saturating_sub(t);
-                        self.s
-                            .phases
-                            .push(("base-image-tag".into(), w.now().saturating_sub(t)));
-                        image_tag = (tag_rc == 0)
-                            .then(|| tag_out.trim().to_string())
-                            .filter(|s| !s.is_empty());
-                    }
-                    if let Some(tag) = &image_tag {
-                        let hit = basecache::path(&self.s.verdict_dir, &self.s.repo_name, &base_tree, &s)
-                            .and_then(|p| w.read(&p))
-                            .and_then(|e| basecache::fresh(&e, &self.s.harness_h, tag));
-                        if let Some(pass) = hit {
-                            base_out.push_str(&format!(
-                                "\n  {s:<32} {} cached (sp-kqger base-suite cache)",
-                                if pass { "ok     " } else { "RED    " }
-                            ));
-                            if !pass {
-                                base_rc = base_rc.max(1);
-                            }
-                            continue;
-                        }
-                    }
-                }
-                unrun.push(s);
-            }
-            if !unrun.is_empty() {
-                let rerun = base_rerun_cmd(&unrun);
-                let t = w.now();
-                let (r, o) = run_gate_uncached_once(
-                    w,
-                    &tree,
-                    &with_bins(
-                        env(
-                            &base_rev,
-                            "base trial — the branch's red suites the base trial did not run",
-                        ),
-                        base_bdef,
-                        base_tools_ref,
-                    ),
-                    &eff(self.s.test_secs),
-                    &rerun,
-                );
-                self.s.test_secs += w.now().saturating_sub(t);
-                self.s
-                    .phases
-                    .push(("base-rerun".into(), w.now().saturating_sub(t)));
-                if r == 124 && by_deadline {
-                    return deadline_verdict(deadline, "base-rerun", self.s.test_secs, &rerun, &o);
-                }
-                if w.signalled() {
-                    return v(
-                        NOVERDICT,
-                        "died",
-                        format!("gate: signalled during the base trial for {br}"),
-                    );
-                }
-                let rerun_tiers = take_tiers(w, tiers_file.as_deref());
-                base_tiers.extend(rerun_tiers.iter().cloned());
-                if !o.is_empty() {
-                    base_out.push_str(&format!(
-                        "\ngate: re-ran on {base} ({}): {}\n{o}",
-                        short(&base_rev),
-                        unrun.join(" ")
-                    ));
-                }
-                if r != 0 && base_rc == 0 {
-                    base_rc = r;
-                }
-                // sp-kqger: warm the cache with whatever this rerun actually judged. A suite
-                // it never reported on (a fault, an unexpected timeout) is left uncached —
-                // the next gate asks again rather than trusting a run that did not answer.
-                if let Some(tag) = &image_tag {
-                    let ran = parse::ran_suites(&o, &rerun_tiers);
-                    let fresh_reds = parse::red_suites(&o, &rerun_tiers);
-                    let when = w.utc();
-                    let at = w.stamp();
-                    for s in &unrun {
-                        if !ran.contains(s) {
-                            continue;
-                        }
-                        let Some(p) = basecache::path(&self.s.verdict_dir, &self.s.repo_name, &base_tree, s) else {
-                            continue;
-                        };
-                        let Some(dir) = p.parent() else { continue };
-                        let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
-                            continue;
-                        };
-                        w.mkdir_p(dir);
-                        w.write_atomic(
-                            dir,
-                            name,
-                            &basecache::render(!fresh_reds.contains(s), &self.s.harness_h, tag, &when, at),
-                        );
-                    }
-                }
-            }
+            absent = parse::red_suites(&out, &tiers)
+                .into_iter()
+                .filter(|s| !base_ran_set.contains(s) && !w.ls_tree_has(&repo, &base_rev, &format!("spira/{s}")))
+                .collect();
         }
         if spira_config::scratch::is_exhaustion(&base_out) {
             return v(NOVERDICT, "scratch-short", format!(
@@ -1703,56 +1484,6 @@ impl<'w, W: World> Trial<'w, W> {
         } else {
             parse::attribute((&out, &tiers), base_ran, base_rc, (&base_out, &base_tiers), &absent)
         };
-        if matches!(attribution, Attribution::BaseRed(_)) {
-            let reds = parse::red_suites(&base_out, &base_tiers);
-            let timeouts = parse::timed_out_suites(&base_out);
-            let retryable = base_testenv.is_none()
-                && !reds.is_empty()
-                && reds.iter().all(|s| {
-                    !timeouts.contains(s) && w.ls_tree_has(&repo, &base_rev, &format!("spira/{s}"))
-                });
-            if retryable {
-                let t = w.now();
-                let (rr, o) = run_gate_uncached_once(
-                    w,
-                    &tree,
-                    &with_bins(
-                        env(
-                            &base_rev,
-                            "base trial — a base red must reproduce before it holds a branch",
-                        ),
-                        base_bdef,
-                        base_tools_ref,
-                    ),
-                    &eff(self.s.test_secs),
-                    &base_rerun_cmd(&reds),
-                );
-                self.s.test_secs += w.now().saturating_sub(t);
-                self.s
-                    .phases
-                    .push(("base-retry".into(), w.now().saturating_sub(t)));
-                if rr == 124 && by_deadline {
-                    return deadline_verdict(deadline, "base-retry", self.s.test_secs, &base_rerun_cmd(&reds), &o);
-                }
-                if w.signalled() {
-                    return v(
-                        NOVERDICT,
-                        "died",
-                        format!("gate: signalled during the base trial for {br}"),
-                    );
-                }
-                let rerun_tiers = take_tiers(w, tiers_file.as_deref());
-                base_tiers.extend(rerun_tiers.iter().cloned());
-                let ran = parse::ran_suites(&o, &rerun_tiers);
-                let again = parse::red_suites(&o, &rerun_tiers);
-                if reds.iter().all(|s| ran.contains(s) && !again.contains(s)) {
-                    self.s.suite = reds[0].clone();
-                    return v(NOVERDICT, "base-flake", format!(
-                        "gate: {name}'s base trial was red on {} but did not reproduce on a second run of {base} — a flake, not a base red.\ngate: no verdict for {br}; it is re-gated, not held.\n--- {base}'s first output ---\n{}\n--- the retry ---\n{o}",
-                        spaced(&reds), parse::tail_bytes(&base_out, 4000)));
-                }
-            }
-        }
         match attribution {
             Attribution::BranchRed(s) => {
                 self.s.suite = s;
@@ -2592,41 +2323,10 @@ pub fn describe(c: &Composition, unit_cap: &str) -> String {
     }
 }
 
-/// The line the trial prints when the round named suites against the bead.
-pub fn describe_reentry(bead: &str, r: &compose::Reentry) -> Option<String> {
-    if r.required.is_empty() && r.gone.is_empty() && r.invalid.is_empty() {
-        return None;
-    }
-    let who = if bead.is_empty() { "this branch" } else { bead };
-    let mut s =
-        format!(
-        "gate: re-entry — the round named suites against {who}; each must pass in this gate: {}",
-        if r.required.is_empty() { "-".to_string() } else { r.required.join(" ") }
-    );
-    if !r.gone.is_empty() {
-        s.push_str(&format!(
-            " (no longer on the tree, nothing to run: {})",
-            r.gone.join(" ")
-        ));
-    }
-    if !r.invalid.is_empty() {
-        s.push_str(&format!(
-            " (not suite names, ignored: {})",
-            r.invalid.join(" ")
-        ));
-    }
-    Some(s)
-}
-
 /// Whether a phase's wall counts against SPIRA_GATE_DEADLINE (`base-` prefix ignored).
 /// Compilation is never charged: a build is ended for stalling, not for taking long.
 pub fn charged(name: &str) -> bool {
-    !matches!(name.strip_prefix("base-").unwrap_or(name), "tools" | "fences" | "build" | "reentry-build" | "publish")
-}
-
-/// A re-entry phase is watched for stall and charged the suites' seconds testenv reports, not its wall.
-fn reports_its_own_time(name: &str) -> bool {
-    matches!(name.strip_prefix("base-").unwrap_or(name), "reentry")
+    !matches!(name.strip_prefix("base-").unwrap_or(name), "tools" | "fences" | "build" | "publish")
 }
 
 pub fn last_phase_charged(phases: &[(String, u64)]) -> bool {
@@ -2703,49 +2403,6 @@ pub fn deadline_verdict(deadline: u64, phase: &str, ran: u64, cmd: &str, out: &s
 
 /// Run a composition's phases in order, each under what is left of `timeout`, stopping at
 /// the first non-zero status. Returns (status, the phases' output joined, the phase walls).
-/// The base re-run: the named suites through testenv, on the revision in
-/// `SPIRA_GATE_BRANCH` (the pinned base), no deadline — the gate timeout bounds it. testenv's
-/// 2 and 3 are its own faults, NO_VERDICT, as the gate string maps them. Names are
-/// `red_suites` words; anything that is not a suite name (`is_suite_name`, the selector's
-/// rule) is dropped, never quoted into a shell.
-/// The base re-run's first words: a no-op that names it in a process listing and a trace.
-pub const BASE_RERUN_MARK: &str = ": base-rerun; ";
-
-pub fn base_rerun_cmd(suites: &[String]) -> String {
-    let list: Vec<&str> = suites
-        .iter()
-        .map(String::as_str)
-        .filter(|s| crate::compose::is_suite_name(s))
-        .collect();
-    // `${SPIRA_TESTENV_BIN:-testenv}` (sp-kqger fix): a tree that owns its own testenv
-    // (`bin SPIRA_TESTENV_BIN testenv` in gate.steps, sp-isom7 — "the release's testenv
-    // could not run such a branch's suites at all") needs THAT binary here too, never the
-    // release's bare name on PATH, which may not even resolve. `with_bins` sets the
-    // variable when the base's own definition declares one; unset, this falls back to
-    // bare `testenv` exactly as it always did. Scar: before this, every targeted rerun
-    // against such a tree exited 127 near-instantly, mapped to NO_VERDICT base-untestable
-    // — invisible while this path was rare, then most of every red gate once sp-kqger
-    // made it the primary one.
-    //
-    // `"$SPIRA_GATE_REPO"` (sp-e5v53-2 fix): the repository gate string always passes
-    // testenv its repo as a second positional argument; this call never did, since sp-hh5h0.
-    // Without it, `resolve_repo` falls back to `$SPIRA_REPO` (never set in the gate
-    // command's `env -i` environment — DESIGN.md "The gate command's environment") or the
-    // harness root, whose basename rarely matches a configured repo, so `landref` finds no
-    // `base` column for it and the whole call faults `VERDICT FAULT rc=2 reason=base-ref`
-    // before a single suite runs — mapped by the case clause below to NO_VERDICT, so
-    // `base_out` never gains the suite's line at all: `BaseUntestable`, indistinguishable
-    // from a rerun that genuinely could not judge. Scar: concierge/sp-g3uwp (red on
-    // test-persona-model.sh) and sp-ooh1k (red on test-install-dolt-*), both after sp-e5v53
-    // had already fixed the bare-`testenv`-name defect — a second, independent omission in
-    // the same pre-existing call.
-    format!("{BASE_RERUN_MARK}{}", testenv_suites_cmd(&list.join(",")))
-}
-
-fn testenv_suites_cmd(list: &str) -> String {
-    testenv_cmd(Some(list), None, None)
-}
-
 /// The testenv call a gate phase makes: the named suites or the declaration's default
 /// tiers, in a share (`(key, keep)`) that a later call continues or finishes.
 fn testenv_cmd(suites: Option<&str>, share: Option<(&str, bool)>, deadline: Option<u64>) -> String {
@@ -2771,10 +2428,6 @@ fn testenv_call(flags: &str) -> String {
     )
 }
 
-
-fn short(rev: &str) -> &str {
-    rev.get(..12).unwrap_or(rev)
-}
 
 /// The environment with each `bin` of a tree definition pointing at the binary built from
 /// `tree` (sp-quu2w), replacing the installed one the context named.
@@ -2899,18 +2552,6 @@ fn add_timing<W: World>(w: &W, report: &Path, timing: &mut Option<(crate::buildt
     };
 }
 
-/// `run_gate`, run once more without the compiler cache when it lost its sccache server.
-fn run_gate_uncached_once<W: World>(w: &W, tree: &Path, env: &[(String, String)], timeout: &str, cmd: &str) -> (i32, String) {
-    let first = w.run_gate(tree, env, timeout, cmd);
-    if cache_in_force(env) && first.0 != 0 && parse::cache_transport_failure(&first.1) {
-        w.eprint("gate: the base trial's sccache server was lost mid-build — retrying it once without the compiler cache");
-        let file = env.iter().find(|(k, _)| k == tier::EVENTS_ENV).map(|(_, v)| PathBuf::from(v));
-        take_tiers(w, file.as_deref());
-        return w.run_gate(tree, &without_cache(env.to_vec()), timeout, cmd);
-    }
-    first
-}
-
 /// Whether the trial's builds compile through sccache.
 pub(crate) fn cache_in_force(env: &[(String, String)]) -> bool {
     env.iter().find(|(n, _)| n == "RUSTC_WRAPPER").is_some_and(|(_, w)| !w.is_empty())
@@ -2981,7 +2622,6 @@ pub fn run_composed<W: World>(
     cmd: &str,
     tools: Option<&Tools>,
     jobs: u64,
-    reentry: &[String],
     prefix: &str,
     fences: Option<&crate::fencecache::Key>,
     mark: &mut dyn FnMut(GateState, &str),
@@ -2998,7 +2638,7 @@ pub fn run_composed<W: World>(
     let start = w.now();
     let left = |name: &str, spent: u64| {
         let outer = budget.map(|b| b.saturating_sub(w.now().saturating_sub(start)).max(1));
-        let test = (charged(name) && !reports_its_own_time(name)).then(|| limits.deadline.saturating_sub(spent).max(1));
+        let test = charged(name).then(|| limits.deadline.saturating_sub(spent).max(1));
         [outer, test, phase_cap(name, limits.budget)]
             .into_iter()
             .flatten()
@@ -3008,15 +2648,13 @@ pub fn run_composed<W: World>(
     let go = |name: &str, env: &[(String, String)], cmd: &str, spent: &mut u64| {
         let t = w.now();
         let to = left(name, *spent);
-        let (rc, out) = if charged(name) && !reports_its_own_time(name) {
+        let (rc, out) = if charged(name) {
             w.run_gate(tree, env, &to, cmd)
         } else {
             w.run_build(tree, env, &to, limits.stall, cmd)
         };
         let wall = w.now().saturating_sub(t);
-        if reports_its_own_time(name) {
-            *spent += parse::testenv_suites_secs(&out).unwrap_or(wall);
-        } else if charged(name) {
+        if charged(name) {
             *spent += wall;
         }
         (rc, out, wall)
@@ -3136,23 +2774,8 @@ pub fn run_composed<W: World>(
         }
         _ => Vec::new(),
     };
-    // THE RE-ENTRY PHASE, last: whatever of the named suites the phases before did not show
-    // passing (all of them after a unit or fences gate or suites-off; only those the gate
-    // string's budget deferred or skipped after a suites gate).
-    let mut reentry_done = false;
-    loop {
-        let (name, c) = if !steps.is_empty() {
-            steps.remove(0)
-        } else if !reentry_done {
-            reentry_done = true;
-            let still = compose::unproven(&out, reentry);
-            if still.is_empty() {
-                break;
-            }
-            ("reentry", compose::reentry_command(&still))
-        } else {
-            break;
-        };
+    while !steps.is_empty() {
+        let (name, c) = steps.remove(0);
         let out_of_time = budget.is_some_and(|b| w.now().saturating_sub(start) >= b);
         if out_of_time || (charged(name) && *test_secs >= limits.deadline) {
             out.push_str(&format!(
@@ -3190,13 +2813,9 @@ pub fn run_composed<W: World>(
         }
         let (r, o, wall) = go(name, step_env, &c, test_secs);
         let split = if name == "test" && prefix.is_empty() && matches!(comp, Composition::Unit { .. }) { parse::test_split(&o, wall) } else { None };
-        match (split, parse::testenv_suites_secs(&o).filter(|_| reports_its_own_time(name))) {
-            (Some(parts), _) => phases.extend(parts),
-            (None, Some(suites)) => {
-                phases.push((format!("{prefix}{name}-build"), wall.saturating_sub(suites)));
-                phases.push((format!("{prefix}{name}"), suites));
-            }
-            (None, None) => phases.push((format!("{prefix}{name}"), wall)),
+        match split {
+            Some(parts) => phases.extend(parts),
+            None => phases.push((format!("{prefix}{name}"), wall)),
         }
         if name == "test" && prefix.is_empty() && matches!(comp, Composition::Unit { .. }) {
             let t = spira_config::unit_tier::timings(&o);
@@ -3256,9 +2875,6 @@ pub fn run_composed<W: World>(
         }
         if w.signalled() {
             return (r, out, phases);
-        }
-        if reports_its_own_time(name) && *test_secs >= limits.deadline {
-            return (124, out, phases);
         }
     }
     (fences_rc, out, phases)
