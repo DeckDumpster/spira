@@ -335,7 +335,7 @@ mod tests {
     #[test_id(tlz1dbe)]
     #[test]
     fn a_placeholder_rooted_script_is_not_judged_by_base_name() {
-        let present = |t: &str| t == "{{COCKPIT}}/panel-run.sh";
-        assert!(prompt_findings("x.md", "{{COCKPIT}}/panel-run.sh", &present, &release).is_empty());
+        let present = |t: &str| t == "{{COCKPIT}}/tmux-env.sh";
+        assert!(prompt_findings("x.md", "{{COCKPIT}}/tmux-env.sh", &present, &release).is_empty());
     }
 }

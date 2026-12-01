@@ -2,7 +2,6 @@
 # a trailing star a name prefix, anything else one exact path.
 gate/
 gate-check/
-gate-run/
 gate-worker/
 gate.steps
 spira/gate*

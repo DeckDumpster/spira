@@ -357,7 +357,7 @@ fn shipped_unit_files_are_listed_enabled_periodic_limited_and_watchdogged_correc
     }
 
     assert!(execstart_target("[Service]\nExecStart=/usr/bin/bash /x.sh\nWatchdogSec=60\n").ends_with("bash"), "positive control: a shell target is extracted");
-    assert_eq!(execstart_target("[Service]\nExecStart=bin/spira-supervise x/collect.sh loop\n"), "bin/spira-supervise", "arguments are not the target");
+    assert_eq!(execstart_target("[Service]\nExecStart=bin/cockpit-collect x/collect.sh loop\n"), "bin/cockpit-collect", "arguments are not the target");
     let concierge = std::fs::read_to_string(templates().join("concierge.service")).unwrap();
     let mut h = host("t");
     h.repo = "the/git/checkout".into();

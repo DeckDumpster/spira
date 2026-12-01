@@ -254,8 +254,6 @@
             ("SPIRA_DRAIN_TTL", "1800"),
             ("SPIRA_LOOM_TICK", "5"),
             ("COCKPIT_HEAL_COOLDOWN", "60"),
-            ("SPIRA_GATE_POLL", "480"),
-            ("SPIRA_GATE_TICK", "3"),
         ] {
             assert_eq!(r.get(key), want, "{key}");
         }

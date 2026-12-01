@@ -131,7 +131,7 @@ fn create_flags(args: &[&str]) -> Result<Kind, String> {
 
 /// The programs whose ticks must not read the whole bead history (a caller is named
 /// `<program>` or `<program>/<subcommand>`).
-const TICK_DRIVEN: &[&str] = &["spira-runtime", "cockpit-collect", "panel"];
+const TICK_DRIVEN: &[&str] = &["spira-runtime", "cockpit-collect"];
 
 /// Refuses `content list --all --limit 0` (exit 3) from a scheduler task or the cockpit collector.
 pub fn refuse_whole_history(args: &[String], caller: &str) -> Option<Answer> {
@@ -553,7 +553,7 @@ mod tests {
     #[test]
     fn a_tick_driven_caller_is_refused_the_whole_history_with_exit_3_named() {
         let whole = argv(&["list", "--all", "--limit", "0", "--json"]);
-        for caller in ["spira-runtime", "spira-runtime/list", "cockpit-collect/list", "panel"] {
+        for caller in ["spira-runtime", "spira-runtime/list", "cockpit-collect/list"] {
             let r = refuse_whole_history(&whole, caller).unwrap_or_else(|| panic!("{caller} was served the whole history"));
             assert_eq!(r.code, REFUSED);
             assert!(r.stderr.contains("exit 3") && r.stderr.contains(caller), "{}", r.stderr);

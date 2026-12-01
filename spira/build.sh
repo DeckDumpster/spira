@@ -24,7 +24,7 @@ done
 
 if [ "$skip_build" = 1 ]; then
     printf 'build.sh: --skip-build — prebuilt binaries expected on PATH (the release bin/):\n'
-    for _b in loom panel broker czar-pass spira-supervise landing-pass; do
+    for _b in loom broker czar-pass landing-pass; do
         printf '  %-14s %s\n' "$_b:" "$(command -v "$_b" || printf 'NOT ON PATH')"
     done
     exit 0

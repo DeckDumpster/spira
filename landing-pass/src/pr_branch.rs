@@ -461,9 +461,6 @@ mod tests {
         fn gate_slots_free(&self, _: usize) -> Option<usize> {
             None
         }
-        fn gate_status(&self, _: &str, _: &str) -> Option<String> {
-            None
-        }
         fn gate_cancel(&self, _: &str, _: &str) -> (i32, String) {
             (0, String::new())
         }

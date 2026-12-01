@@ -51,8 +51,7 @@ the entry points and helpers around it.
 
 | File | What it does | What calls it |
 |---|---|---|
-| `gate.sh` | Shim for `gate <branch> [repo]`. Stays the parent process rather than `exec`, because process scans match this script's path on the command line. Exits 75 when `gate` is not on `PATH`. | `gate-run`, `landing-pass`, `queue`, the gate worker task, the repository map's gate column |
-| `gate-run.sh` | Shim for `gate-run`: runs the gate detached and reports in bounded slices. | `dwarf`, `landing-pass`, `cockpit-collect` (process scan) |
+| `gate.sh` | Shim for `gate <branch> [repo]`. Stays the parent process rather than `exec`, because process scans match this script's path on the command line. Exits 75 when `gate` is not on `PATH`. | `landing-pass`, `queue`, the gate worker task, the repository map's gate column |
 | `gate-check.sh` | Shim for `gate-check`. | no caller found |
 | `gate-diag.sh` | Shim for `gate-diag <results-root>`: prints the failing lines of each red suite. | `testenv`, `gate.yml` |
 | `gate-retry.sh` | Re-runs a failed batch's red suites once, serially. Red twice fails; red then green passes and marks the suite flaky with a workflow warning. Skips the re-run when too many suites are red. | `gate.yml` |

@@ -24,7 +24,7 @@ bead = "sp-ugnv1x"
 [[use_case]]
 id = "UC-instance-lifecycle-03"
 tier = "T0"
-statement = "the tarball ships every `@*_BIN@` binary a non-optional unit's ExecStart references, executable; the build refuses without `--supervise-bin` and ships no `sp-*`/`*.fixed` scratch files"
+statement = "the tarball ships every `@*_BIN@` binary a non-optional unit's ExecStart references, executable; it ships no `sp-*`/`*.fixed` scratch files"
 
 [[use_case]]
 id = "UC-instance-lifecycle-04"

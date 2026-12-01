@@ -1906,7 +1906,7 @@ impl Beat for RealBeat<'_> {
             let o = self.git.git(&self.work, &["log", "--format=%ct", "-1", &format!("{b}..HEAD")]);
             o.success().then(|| o.text()).filter(|t| !t.is_empty()).and_then(|t| t.parse::<i64>().ok())
         });
-        trace::dwarf_fuse_minutes(&self.bead, &self.work, &self.run, commit_ahead_ts, (self.clock)())
+        trace::dwarf_fuse_minutes(&self.work, commit_ahead_ts, (self.clock)())
     }
     fn trace_last(&self, n: usize) -> String {
         let t = trace::trace_last(&self.logf, &self.mark);

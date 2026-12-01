@@ -13,9 +13,9 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
   stand-in agent; the verdict is `PASS`, `PARTIAL` or `FAIL`. [release](../release/README.md)
 - **Acking reader**: the single attached reader of a subscriber whose acknowledgement marks a delivery as
   read. [spira-sub](../spira-sub/README.md)
-- **Acknowledge**: (1) in intake, moving a filing from a product host's `outbox/` to `acked/` once its bead
-  holds it; (2) in the panel, marking an alert seen without closing it.
-  [intake](components/intake.md), [cockpit](components/cockpit.md)
+- **Acknowledge**: in intake, moving a filing from a product host's `outbox/` to `acked/` once its bead
+  holds it.
+  [intake](components/intake.md)
 - **Activation**: switching the machine to another release: stage configuration, render units, move
   `current`, restart what changed, or restore everything on failure.
   [configuration and releases](components/configuration-and-releases.md)

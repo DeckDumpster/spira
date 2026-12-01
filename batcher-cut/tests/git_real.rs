@@ -211,7 +211,7 @@ fn a_leftover_directory_a_process_works_in_is_refused_naming_the_process() {
     let sha = commit(&r, "base");
     let wt = root.path().join("wt/.batcher-alpha");
     fs::create_dir_all(wt.join("target/release")).unwrap();
-    fs::write(wt.join("target/release/spira-supervise"), "x").unwrap();
+    fs::write(wt.join("target/release/leftover"), "x").unwrap();
     // `spawn` returns once the child has exec'd, in its working directory.
     let mut holder = Command::new("sleep").arg("30").current_dir(wt.join("target")).spawn().unwrap();
     let out = io::worktree_reset(&repo(&r), &wt, &sha);
@@ -219,7 +219,7 @@ fn a_leftover_directory_a_process_works_in_is_refused_naming_the_process() {
     let _ = holder.wait();
     let err = out.unwrap_err();
     assert!(err.contains("sleep") && err.contains(&holder.id().to_string()), "{err}");
-    assert!(wt.join("target/release/spira-supervise").exists(), "nothing was removed");
+    assert!(wt.join("target/release/leftover").exists(), "nothing was removed");
 }
 
 /// The round tree as a cut builds it: reset, one merge per member, the fragments folded.

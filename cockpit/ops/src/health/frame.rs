@@ -327,7 +327,7 @@ mod tests {
                  SP_AWAITING_N='1'\nSP_AWAITING_STUCK='0'\nSP_AWAITING_OLDEST='sp-g'\nSP_AWAITING_AGE='{}'\nSP_AWAITING0='sp-g       {} parked'\n\
                  SP_FUNNEL_CERTIFY_N='2'\nSP_FUNNEL_CERTIFY_AGE='{}'\nSP_FUNNEL_RED_N='1'\nSP_FUNNEL_RED_AGE='{}'\nSP_STRANDED_N='1'\nSP_FUNNEL_DONE_AGE='{}'\n\
                  SP_UNSENT='1'\nSP_UNSENT_OLDEST_H='{}'\nSP_SENT_FAILED='1'\nSP_SENT_FAILED_AGE_M='{}'\n\
-                 SP_GATE_LIVE='1'\nSP_GATE_N='1'\nSP_GATE0_SLUG='g'\nSP_GATE0_AGE='{}'\nSP_ADM_GATE_WAITING='1'\nSP_ADM_GATE_OLDEST='{}'\n\
+                 SP_ADM_GATE_WAITING='1'\nSP_ADM_GATE_OLDEST='{}'\n\
                  SP_SWEEP_AGE='{}'\nSP_RATELIM_AGE='{}'\nSP_RATELIM_5H_PCT='23'\nSP_RATELIM_5H_MIN='{}'\n",
                 age(5, "5"), age(61, "61"), age(200, "200"), age(14, "14"),
                 age(1_100, "18"), until(430, "7"), age(8, "8"),
@@ -336,7 +336,7 @@ mod tests {
                 age(7_200, "2h"), age(7_200, "2h  "),
                 age(180, "3m"), age(30, "now"), age(400, "6m"),
                 age(7_300, "2"), age(600, "10"),
-                age(45, "45"), age(12, "12"),
+                age(12, "12"),
                 age(1_900, "1900"), age(30, "30"), until(3_600, "60"),
             )
         };

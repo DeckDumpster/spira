@@ -217,7 +217,6 @@ fixture, removes the session's scratch directory, restores a stopped world, and 
 | `lease-refused` | no | Every build directory was leased; released. |
 | `requeue-thrash` / `requeue-thrash-charged` | no / yes | Charged only once the streak at an unchanged tip reaches `SPIRA_THRASH_STREAK_CAP`. |
 | `lapsed` | yes | The trace went silent past the lease. |
-| `gate-unfinished` | no | The session ended while its gate still ran. |
 | `decision-blocked` | no | An open ask blocks the bead. |
 | `timeout` | no | The wall cap ended the session with nothing committed. |
 | `requeue-<cause>` | no | A verdict check put the bead back. |

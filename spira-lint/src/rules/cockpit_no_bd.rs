@@ -103,10 +103,10 @@ mod tests {
     #[test]
     fn every_way_of_invoking_bd_is_caught() {
         let t = TempDir::new("cnb");
-        t.write("cockpit/panel/src/a.rs", "let c = Command::new(\"bd\");\nlet b = db::bd_bin();\n");
+        t.write("cockpit/ops/src/c.rs", "let c = Command::new(\"bd\");\nlet b = db::bd_bin();\n");
         t.write("cockpit-collect/src/b.rs", "let r = bdjson(&[\"list\"]);\nlet s = bdq(&[\"show\"]);\n");
         t.write("cockpit/x.sh", "out=$(bd -C \"$db\" list --json)\n\"$BD\" close x\n");
-        let got = run(&t, &["cockpit/panel/src/a.rs", "cockpit-collect/src/b.rs", "cockpit/x.sh"]).unwrap();
+        let got = run(&t, &["cockpit/ops/src/c.rs", "cockpit-collect/src/b.rs", "cockpit/x.sh"]).unwrap();
         assert_eq!(got.len(), 6, "{got:?}");
     }
 

@@ -716,18 +716,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gate-run"
-version = "0.1.0"
-dependencies = [
- "libc",
- "spira-config",
- "spira-otel",
- "spira-test-id",
- "system-paths",
- "testkit",
-]
-
-[[package]]
 name = "gate-worker"
 version = "1.0.0"
 dependencies = [
@@ -1374,21 +1362,6 @@ dependencies = [
  "rand 0.9.5",
  "serde_json",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "panel"
-version = "1.0.0"
-dependencies = [
- "crossterm",
- "mail",
- "serde_json",
- "spira-config",
- "spira-otel",
- "spira-store",
- "spira-test-id",
- "system-paths",
- "testkit",
 ]
 
 [[package]]
@@ -2664,17 +2637,6 @@ dependencies = [
  "spira-otel",
  "spira-test-id",
  "system-paths",
- "testkit",
-]
-
-[[package]]
-name = "spira-supervise"
-version = "1.0.0"
-dependencies = [
- "libc",
- "spira-config",
- "spira-otel",
- "spira-test-id",
  "testkit",
 ]
 

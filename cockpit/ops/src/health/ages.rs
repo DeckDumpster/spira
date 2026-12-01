@@ -84,7 +84,6 @@ fn shape(key: &str) -> Option<Shape> {
         _ if indexed(key, "SP_AWAITING") => Word(1),
         _ if indexed(key, "SP_MAIL") => Mail,
         _ if key.starts_with("SP_ADM_") && key.ends_with("_OLDEST") => Since,
-        _ if field(key, "SP_GATE") == Some("AGE") => Since,
         _ => match field(key, "SP_DWARF")? {
             "MIN" | "WALL" | "FUSE" => SinceIn(60),
             "LEASE" => LeaseMinutes,
@@ -189,7 +188,6 @@ mod tests {
             ("SP_DWARF0_MIN", ago(1_100), "18"),
             ("SP_DWARF12_LEASE", ago(130), "-2"),
             ("SP_DWARF3_QUIET", ago(8), "8"),
-            ("SP_GATE0_AGE", ago(45), "45"),
             ("SP_ADM_GATE_OLDEST", ago(12), "12"),
         ] {
             assert_eq!(age_form(key, &stored, NOW), shown, "{key}");
@@ -206,7 +204,7 @@ mod tests {
     #[test_id(t0y1tol)]
     #[test]
     fn a_value_that_is_not_a_time_and_a_key_that_holds_no_age_pass_through() {
-        for (key, value) in [("SP_MAIL_OLDEST_AGE", "-"), ("SP_DWARF0_FUSE", "gate"), ("SP_RATELIM_AGE", "?"), ("SP_FUNNEL_DONE_AGE", ""), ("SP_QUEUE_BATCH_AGE", "0"), ("SP_CAPACITY_LEFT", "0"), ("SP_EVENT0", "?    builder x"), ("SP_ACCEPT_AT", "1800000000"), ("SP_GP_PASS_AT", "1800000000"), ("SP_AWAITING_N", "1"), ("SP_MAIL_N", "5"), ("SP_DWARF0_BEAD", "sp-a")] {
+        for (key, value) in [("SP_MAIL_OLDEST_AGE", "-"), ("SP_DWARF0_FUSE", "?"), ("SP_RATELIM_AGE", "?"), ("SP_FUNNEL_DONE_AGE", ""), ("SP_QUEUE_BATCH_AGE", "0"), ("SP_CAPACITY_LEFT", "0"), ("SP_EVENT0", "?    builder x"), ("SP_ACCEPT_AT", "1800000000"), ("SP_GP_PASS_AT", "1800000000"), ("SP_AWAITING_N", "1"), ("SP_MAIL_N", "5"), ("SP_DWARF0_BEAD", "sp-a")] {
             assert_eq!(age_form(key, value, NOW), value, "{key}");
         }
     }

@@ -5,8 +5,7 @@ is only ever landed on a tree that was built and tested as it will exist after l
 branch onto its landing ref (the ref the branch will land on), runs the repository's own gate definition
 against that merged tree, and, when the result is red, runs the landing ref alone to decide whether the red
 belongs to the branch or was already there. Dwarves (worker sessions) call it on their own branch before
-submitting, [`gate-worker`](../gate-worker/README.md) calls it for the landing pass, and
-[`gate-run`](../gate-run/README.md) wraps it for callers with short command timeouts. It calls git, the
+submitting, and [`gate-worker`](../gate-worker/README.md) calls it for the landing pass. It calls git, the
 lifecycle store's door `spira-lc`, [`testenv`](../testenv/README.md), [`suite-select`](../suite-select/README.md),
 [`spira-lint`](../spira-lint/README.md) and [`test-registry`](../test-registry/README.md). The group is
 described in [Gates and tests](../docs/components/gates-and-tests.md).

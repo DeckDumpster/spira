@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 /// argv0 basenames that legitimately hold these locks.
 pub const LEGIT: &[&str] = &[
-    "gate", "gate-run", "landing-pass", "queue", "batcher-cut", "batcher", "testenv", "sentinel", "watchtower",
+    "gate", "landing-pass", "queue", "batcher-cut", "batcher", "testenv", "sentinel", "watchtower",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

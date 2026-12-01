@@ -24,7 +24,7 @@ pub const USAGE: &str = "usage: release acceptance <tag> --scratch-repo <path> [
                           [--aged-tag <tag> [--aged-tarball <path>]]";
 
 /// The binaries every release must ship executable in `bin/` (phase A, and its positive control).
-pub const RELEASE_BINS: &[&str] = &["loom", "panel", "broker", "spira-supervise", "landing-pass"];
+pub const RELEASE_BINS: &[&str] = &["loom", "broker", "landing-pass"];
 
 /// Phase D's operator override: a REAL key conf.sh honours (an unknown one is refused, so it
 /// would never be in force), whose non-default value changes nothing on an acceptance box.
