@@ -15,8 +15,8 @@
 //! - **Wakes (proposed):** `round.finished` / `roundvm.released` would let the drain run as soon as a
 //!   VM falls idle, but the bound is 30 min, so the tick alone suffices. Not added.
 //! - **Single-flight:** a tick with a `release` in flight re-arms and does nothing.
-//! - **Guard:** `ExecStartPre=world guard` today. The probe reports `world.halted` (stamp present,
-//!   `spira-world/src/guard.rs:11-20`); `decide` acts on nothing while halted.
+//! - **Guard:** the probe reports `world.halted` (stamp present); `decide` acts on nothing while
+//!   halted.
 //!
 //! ## Observe
 //!
@@ -35,11 +35,8 @@
 //!
 //! ## Decide
 //!
-//! `decide(snap) -> Option<(handle, why)>`, extracted from the closure in `Pool::drain_idle`
-//! (`round-vm/src/pool.rs:873-905`): nothing if halted, no ready VM, the ready VM is leased, or a
-//! refresh is alive (`:880-885`); otherwise release once `age >= idle` (`:892-903`). No carried state.
-//! **Fixtures:** `pool.rs:1965` (`draining_never_touches_a_vm_a_live_round_holds`) and the other
-//! `drain_idle` tests, ported to the snapshot form.
+//! `round_vm::pool::drain_choice`: nothing if halted, no ready VM, the ready VM is leased, or a
+//! refresh is alive; otherwise release once `age >= idle`. No carried state.
 //!
 //! ## Act
 //!
@@ -142,7 +139,7 @@ fn phase_name(p: Phase) -> &'static str {
     }
 }
 
-/// The closure in `Pool::drain_idle` (`round_vm::pool::drain_choice`): at most one release.
+/// At most one release, chosen by `round_vm::pool::drain_choice`.
 ///
 /// An observation while a release is still `Releasing` returns the task to `idle` and asks for
 /// nothing: the next tick decides afresh from the pool, whose lock re-checks every release, so

@@ -137,7 +137,7 @@ fn inputs(cfg: &Config, now: u64) -> Result<Inputs, String> {
     Ok((rows, slots_by_pool(&state.leases)))
 }
 
-/// Reads the inputs and publishes the section through `lc`: what `round-vm section` does.
+/// Reads the inputs and publishes the section through `lc`.
 pub fn publish(cfg: &Config, lc: &dyn Lc, now: u64) -> Result<Reading, String> {
     let (rows, slots) = inputs(cfg, now)?;
     run(lc, now, &rows, slots)

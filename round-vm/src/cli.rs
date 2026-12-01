@@ -17,7 +17,7 @@ use crate::pve::{HttpTransport, Pve};
 use crate::run::{parse_run_args, run, salvage_results, GitHost, RunEnv, SshRemote};
 use crate::schema::ProcId;
 
-pub const USAGE: &str = "usage: round-vm acquire|release <handle>|run <tree-dir> [--suites <csv>] [--maxpar <n>] [--toolchain <ver>] [--results-dir <dir>] [--attr-spool <dir> [--no-corpus]] [--on-red <command>]|status [--json]|warm|teardown|template [--adopt <vmid>]|refresh <tree-dir> [--ref <rev>] [--toolchain <ver>]|recipe-sha [--tree <dir>]|template-check|reap|image-check --tree <dir> --rev <sha>|section";
+pub const USAGE: &str = "usage: round-vm release <handle>|run <tree-dir> [--suites <csv>] [--maxpar <n>] [--toolchain <ver>] [--results-dir <dir>] [--attr-spool <dir> [--no-corpus]] [--on-red <command>]|status [--json]|template [--adopt <vmid>]|refresh <tree-dir> [--ref <rev>] [--toolchain <ver>]|recipe-sha [--tree <dir>]|image-check --tree <dir> --rev <sha>";
 
 /// The signal handler's whole salvage. It must stay under `queue/src/real.rs`'s `timeout -k 5`,
 /// leaving the rest of those 5 s for `alive`, `hold` and `release_owned_by`.
@@ -59,11 +59,6 @@ fn status_after_reap(factory: &dyn Fn() -> Result<Attempt, String>, pool: &Pool,
     if rest.is_empty() { pool.status() } else { pool.status_json().map(|j| format!("{j}\n")) }
 }
 
-fn drain_pass(pool: &Pool, factory: &dyn Fn() -> Result<Attempt, String>) -> Result<usize, String> {
-    let idle = crate::config::declared("SPIRA_ROUND_VM_WARM_IDLE_SECS").and_then(|v| v.parse().ok()).unwrap_or(1800);
-    pool.drain_idle(Duration::from_secs(idle), factory)
-}
-
 /// Starts `round-vm _provision-bg` in its own process group (so a `timeout` killing the
 /// caller's group does not kill it), logging to `<state>/provisioning.out`.
 struct SelfSpawner {
@@ -101,61 +96,6 @@ pub fn pool_for(cfg: &Config) -> Pool {
         wait_poll: cfg.wait_poll,
         acquire_deadline: cfg.acquire_deadline,
     }
-}
-
-/// `round-vm template-check`: 0 when the configured local template exists and was built from the
-/// current recipe, 1 naming it (or both recipe hashes) when not, 3 when this box has no local pool configured.
-fn template_check() -> i32 {
-    let (rc, why) = template_check_answer();
-    if !why.is_empty() {
-        eprintln!("{why}");
-    }
-    rc
-}
-
-/// `round-vm template-check` as a library call: the exit code it would take and the line it
-/// would print to stderr (empty for 0).
-pub fn template_check_answer() -> (i32, String) {
-    let cfg = match Config::load() {
-        Ok(c) => c,
-        Err(e) => return (1, e.to_string()),
-    };
-    let env = match PveEnv::load(&cfg.pve_env_path, &|k| std::env::var(k).ok()) {
-        Ok(e) => e,
-        Err(e) => return (3, format!("round-vm template-check: no local pool configured: {e}")),
-    };
-    let transport = match HttpTransport::new(&env) {
-        Ok(t) => t,
-        Err(e) => return (1, format!("round-vm template-check: {e}")),
-    };
-    let pve = Pve { t: transport, env, task_timeout: secs_env("PVE_TASK_TIMEOUT", 300), exec_timeout: secs_env("PVE_EXEC_TIMEOUT", 30), poll: Duration::from_secs(1), mem_mib: 0, vcpus: 0 };
-    if let Err(e) = pve.check_template() {
-        return (1, e.to_string());
-    }
-    match crate::template::staleness(crate::template::Record::read(&cfg.state_dir).as_ref(), &crate::recipe::sha()) {
-        Some(why) => (1, why),
-        None => (0, String::new()),
-    }
-}
-
-/// `section`: publishes `VmPool/pool` from the hour's `cert-pass` rows and the pool's leases.
-fn section_pass() -> i32 {
-    match publish_section() {
-        Ok(r) => {
-            println!("round-vm section: {} passes in the hour, infra-incomplete {:.3}, over-cap {:.3}", r.passes, r.infra_incomplete_share, r.over_cap_share);
-            0
-        }
-        Err(e) => {
-            eprintln!("round-vm section: {e}");
-            1
-        }
-    }
-}
-
-fn publish_section() -> Result<crate::section::Reading, String> {
-    let cfg = Config::load()?;
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?.as_secs();
-    crate::section::publish(&cfg, &crate::section::SpiraLc(spira_store::lc_call::LcClient::configured()?), now)
 }
 
 /// What a panic inside round-vm exits with: its own harness fault (DESIGN.md §2.2), never
@@ -256,19 +196,13 @@ pub fn main_with(args: Vec<String>) -> i32 {
     if args.first().map(String::as_str) == Some("preflight-plan") {
         return preflight_plan_verb(&args[1..]);
     }
-    if args.as_slice() == ["template-check"] {
-        return template_check();
-    }
     let Some((verb, rest)) = args.split_first() else {
         eprintln!("{USAGE}");
         return 1;
     };
     let rest = rest.to_vec();
-    if verb == "section" {
-        return section_pass();
-    }
     match verb.as_str() {
-        "acquire" | "release" | "run" | "status" | "reap" | "warm" | "drain" | "_provision-bg" | "template" | "refresh" | "teardown" => {}
+        "release" | "run" | "status" | "_provision-bg" | "template" | "refresh" => {}
         other => {
             eprintln!("round-vm: unknown verb: {other}");
             eprintln!("{USAGE}");
@@ -323,48 +257,8 @@ pub fn main_with(args: Vec<String>) -> i32 {
     let deps = Deps { factory: &factory, alarm: &alarm, spawner: &spawner };
 
     match verb.as_str() {
-        "acquire" => match pool.acquire_held(&deps, None, ProcId::of(unsafe { libc::getppid() } as u32)) {
-            Ok((vm, mode)) => {
-                println!("{} {} {}", vm.handle, vm.addr, mode.as_str());
-                0
-            }
-            Err(e) => {
-                eprintln!("{e}");
-                1
-            }
-        },
         "release" => match pool.release(&rest[0], ProcId::current(), &factory) {
             Ok(()) => 0,
-            Err(e) => {
-                eprintln!("{e}");
-                1
-            }
-        },
-        "reap" => match factory() {
-            Ok(attempt) => {
-                println!("reaped: {}", pool.reap_dead_holders(&attempt));
-                0
-            }
-            Err(e) => {
-                eprintln!("{e}");
-                1
-            }
-        },
-        "drain" => match drain_pass(&pool, &factory) {
-            Ok(n) => {
-                println!("warm: {n} released");
-                0
-            }
-            Err(e) => {
-                eprintln!("{e}");
-                1
-            }
-        },
-        "warm" => match drain_pass(&pool, &factory).and_then(|_| pool.ensure_spare(&spawner)) {
-            Ok(started) => {
-                println!("{}", if started { "spare: provisioning" } else { "spare: not needed" });
-                0
-            }
             Err(e) => {
                 eprintln!("{e}");
                 1
@@ -375,13 +269,6 @@ pub fn main_with(args: Vec<String>) -> i32 {
                 print!("{s}");
                 0
             }
-            Err(e) => {
-                eprintln!("{e}");
-                1
-            }
-        },
-        "teardown" => match crate::run::stop_mirror(&cfg.state_dir) {
-            Ok(()) => 0,
             Err(e) => {
                 eprintln!("{e}");
                 1

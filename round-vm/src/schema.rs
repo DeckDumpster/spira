@@ -34,14 +34,14 @@ pub struct Provisioning {
 }
 
 /// A VM handed out and not yet released. `owner: Some` is a `run` in progress and `holder`
-/// the process that called `round-vm acquire`; either gone makes the lease stale. A lease
+/// the process the lease was acquired for; either gone makes the lease stale. A lease
 /// naming neither is stale after `OWNERLESS_GRACE_SECS` unless `held` (set by `hold`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lease {
     pub vm: Vm,
     pub owner: Option<ProcId>,
     pub since: u64,
-    /// The process that called `round-vm acquire`; the lease is stale once it is gone.
+    /// The process the lease was acquired for; the lease is stale once it is gone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holder: Option<ProcId>,
     /// Set by `hold`: the lease deliberately belongs to no process.

@@ -1,5 +1,5 @@
 pub const COMPONENT: &str = "round-vm";
-pub const OPERATIONS: &[&str] = &["acquire", "release", "run", "status", "reap", "warm", "drain", "_provision-bg", "template", "refresh", "teardown", "recipe-sha", "section"];
+pub const OPERATIONS: &[&str] = &["release", "run", "status", "_provision-bg", "template", "refresh", "recipe-sha"];
 
 pub fn endpoint() -> Option<String> {
     spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok()
@@ -47,11 +47,11 @@ mod tests {
     #[test]
     fn a_failed_verb_pushes_its_count_duration_and_error_outcome() {
         let (addr, h) = spira_otel::metrics::run::fixture_sink();
-        let args = vec!["acquire".to_string()];
+        let args = vec!["run".to_string()];
         let code = spira_otel::metrics::run::metered_code(|| Some(addr), COMPONENT, operation(&args), || 1);
         assert_eq!(code, 1);
         let body = h.join().unwrap();
-        for want in ["spira_component_invocations", "spira_component_duration_seconds", "round-vm", "acquire", "error"] {
+        for want in ["spira_component_invocations", "spira_component_duration_seconds", "round-vm", "run", "error"] {
             assert!(body.contains(want), "{want} missing from the push");
         }
     }
