@@ -666,7 +666,7 @@ fn a_list_read_is_answered_from_the_held_rows_and_a_stale_view_refuses_it() {
         assert_eq!(ids(&["list", "--live"]), ["sp-a", "sp-b", "sp-c", "sp-d"]);
         assert_eq!(w.script.lock().unwrap().seen.len(), asked, "answering asks the store nothing");
 
-        for argv in [&["list", "--delivery"][..], &["list", "--live", "--window", "5"], &["list"], &["list", "--state", "LANDED"], &["list", "--state", "READY,LANDED"], &["list", "--ids", "sp-gone"], &["show", "sp-a"], &[]] {
+        for argv in [&["list", "--live", "--window", "5"][..], &["list"], &["list", "--state", "LANDED"], &["list", "--state", "READY,LANDED"], &["list", "--ids", "sp-gone"], &["show", "sp-a"], &[]] {
             assert!(w.p.list_answer(argv).is_none(), "{argv:?} is the store's to answer");
         }
 
@@ -1072,4 +1072,47 @@ fn a_held_incident_list_lasts_until_a_key_under_incidents_changes() {
 #[test]
 fn a_view_that_does_not_watch_the_incidents_holds_no_list_of_them() {
     assert_eq!(incident_lists_asked(&[]), (2, 3));
+}
+
+/// How often a delivery `list` reached the store after two reads, a change under
+/// `deliveries/`, and a third read, on a view watching `prefixes`; a change under
+/// `lifecycle/` falls between the first two.
+fn delivery_lists_asked(prefixes: &'static [&'static str]) -> (usize, usize) {
+    let (told, asked_after) = mpsc::channel();
+    within(move || {
+        let w = world_watching(Script { list_rev: 4, quiet: true, ..Default::default() }, Duration::from_secs(10), prefixes);
+        w.p.poll().unwrap();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|sc| {
+            sc.spawn(|| w.p.run(&stop, &mut |_| {}));
+            // clock-safe: a cap on the wait for the watch to start
+            while !w.p.watching() {
+                // clock-safe: a poll interval under that cap
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            let sent = || w.script.lock().unwrap().seen.iter().filter(|a| a.iter().any(|w| w == "--delivery")).count();
+            let list = || w.p.list_answer(&["list", "--delivery", "--state", "PR_OPEN"]).expect("a read the view does not answer is asked of the store every time").unwrap();
+            list();
+            deliver(&w, &["lifecycle/sp-x"], 8);
+            list();
+            let quiet = sent();
+            deliver(&w, &["deliveries/sp-a"], 9);
+            list();
+            told.send((quiet, sent())).unwrap();
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+    });
+    asked_after.recv().unwrap()
+}
+
+#[test_id(tnbde93)]
+#[test]
+fn a_held_delivery_list_lasts_until_a_key_under_deliveries_changes() {
+    assert_eq!(delivery_lists_asked(&["deliveries/"]), (1, 2));
+}
+
+#[test_id(t5105hb)]
+#[test]
+fn a_view_that_does_not_watch_the_deliveries_holds_no_list_of_them() {
+    assert_eq!(delivery_lists_asked(&[]), (2, 3));
 }

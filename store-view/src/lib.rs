@@ -196,11 +196,15 @@ const SECTIONS: u16 = 1 << 9;
 const GRAPH: u16 = 1 << 10;
 /// An incident raised, claimed or filed.
 const INCIDENTS: u16 = 1 << 11;
-const CLASSES: usize = 12;
+const DELIVERIES: u16 = 1 << 12;
+const CLASSES: usize = 13;
 const ALL: u16 = (1 << CLASSES) - 1;
 /// The watch prefix of the unfiled incidents (`spira_lc::keys::INCIDENTS`). Their list is
 /// held only by a view that watches it, which [`Projection::with_prefixes`] asks for.
 pub const INCIDENTS_PREFIX: &str = "incidents/";
+/// The watch prefix of the delivery records (`spira_lc::keys::DELIVERIES`), held like the
+/// incidents: only by a view that watches it.
+pub const DELIVERIES_PREFIX: &str = "deliveries/";
 /// The watch prefix of the conditions each watcher keeps (`spira_lc::keys::conditions`).
 pub const CONDITIONS_PREFIX: &str = "conditions/";
 
@@ -210,6 +214,7 @@ const ENDED_BY: &[(u16, &str)] = &[
     (ROUNDS, BATCHES),
     (CONDITIONS, CONDITIONS_PREFIX),
     (INCIDENTS, INCIDENTS_PREFIX),
+    (DELIVERIES, DELIVERIES_PREFIX),
     (ASKED, "asks/"),
     (MENDING, "mendings/"),
     (RECORDS, LIFECYCLE),
@@ -231,6 +236,7 @@ fn classes_of(argv: &[&str]) -> Option<u16> {
         ["condition", "list", ..] => Some(CONDITIONS),
         ["incidents", "list", ..] => Some(INCIDENTS),
         ["list", rest @ ..] if rest.contains(&"--batches") => Some(ROUNDS | CONTENT),
+        ["list", rest @ ..] if rest.contains(&"--delivery") => Some(DELIVERIES),
         ["list-asks", ..] => Some(ASKED | CONTENT),
         ["mending", "list", ..] => Some(MENDING),
         ["ops-view", "ops_live", ..] => Some(RECORDS | CONTENT),
@@ -1011,7 +1017,7 @@ impl Projection {
         if *verb != "list" {
             return None;
         }
-        if rest.contains(&"--batches") {
+        if rest.contains(&"--batches") || rest.contains(&"--delivery") {
             return Some(self.answer(argv).and_then(|r| match r.value.code {
                 0 => Ok(r.value.out),
                 _ => Err(LcError::Fault(r.value.why())),

@@ -44,7 +44,7 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: sentinel_pass::NAME,
-        reads: Reads::Polled(&["lifecycle/", "readiness/", "planning/"]),
+        reads: Reads::Polled(&["lifecycle/", "readiness/", "planning/", "deliveries/"]),
         plane: runtime::Plane::Work,
         signal: &[],
         boot: sentinel_pass::SentinelPass::boot,

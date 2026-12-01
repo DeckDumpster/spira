@@ -927,11 +927,7 @@ pub(crate) mod observe_store_calls {
     #[test]
     fn a_second_observe_over_unchanged_data_asks_the_store_for_no_lifecycle_or_content_read() {
         in_own_process(module_path!(), |dir| {
-            let [_, mut second] = two_passes(dir);
-            // The views do not hold the delivery rows: pr-stall reads them from the store on every pass.
-            let asked = second.len();
-            second.retain(|argv| argv[..] != ["list", "--delivery", "--state", "PR_OPEN"]);
-            assert_eq!(asked - second.len(), 2, "pr-stall's two delivery reads, and no more");
+            let [_, second] = two_passes(dir);
             assert!(counted(&second).values().all(|n| *n == 0), "{:?}: {second:?}", counted(&second));
             let mut sent: Vec<String> = second.iter().map(|argv| argv.iter().take(2).take_while(|w| !w.starts_with('-')).cloned().collect::<Vec<_>>().join(" ")).collect();
             sent.sort();
