@@ -1802,3 +1802,48 @@ fn cargos_json_names_the_executable_wherever_the_target_directory_is() {
     assert_eq!(executable_from_cargo_json(out, "spira-config"), Some(PathBuf::from("t/dir/release/spira-config")));
     assert_eq!(executable_from_cargo_json(out, "other"), None);
 }
+
+fn shipped_containerfile() -> String {
+    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../spira/testenv/Containerfile");
+    std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+}
+
+/// The logical `RUN` line (continuations joined) of `stage` containing `needle`.
+fn run_block(text: &str, stage_from: &str, needle: &str) -> String {
+    let mut in_stage = false;
+    let mut cur = String::new();
+    for line in text.lines() {
+        if line.starts_with("FROM ") {
+            in_stage = line.contains(stage_from);
+        }
+        if !in_stage || line.trim_start().starts_with('#') {
+            continue;
+        }
+        cur.push_str(line.trim_end_matches('\\'));
+        cur.push(' ');
+        if !line.ends_with('\\') {
+            if cur.contains(needle) {
+                return cur;
+            }
+            cur.clear();
+        }
+    }
+    panic!("no block with {needle:?} in stage {stage_from:?}");
+}
+
+#[test_id(t3yvppt)]
+#[test]
+fn the_image_takes_git_python3_tmux_flock_tar_and_gunzip_from_nix_not_apt() {
+    let text = shipped_containerfile();
+    let nix = run_block(&text, "AS nix-tools", "nix --extra-experimental-features");
+    for pkg in ["git", "python3", "tmux", "util-linux", "gnutar", "gzip"] {
+        assert!(nix.contains(&format!("#{pkg}\"")), "nix build list lacks {pkg}");
+    }
+    let apt = run_block(&text, "ubuntu:24.04", "bubblewrap");
+    for pkg in ["git", "tmux", "python3"] {
+        assert!(
+            !apt.split_whitespace().any(|w| w == pkg),
+            "stage 3 apt list still installs {pkg}"
+        );
+    }
+}
