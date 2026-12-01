@@ -3980,7 +3980,8 @@ mod tests {
 
     /// Leaves the file as one written before the fill was recorded.
     fn forget_the_fill(path: &Path) {
-        assert_eq!(Connection::open(path).unwrap().execute("DELETE FROM meta WHERE name = 'ask_since_filled'", []).unwrap(), 1);
+        let conn = Connection::open(path).unwrap();
+        assert_eq!(exec(&conn, "DELETE FROM meta WHERE name = 'ask_since_filled'", []).unwrap(), 1);
     }
 
     fn ask_put(key: &str, value: Vec<u8>, prev: Option<Rev>) -> Write {
