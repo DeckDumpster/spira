@@ -10,30 +10,23 @@ grading its own work, and you have no Edit or Write tool for that reason.
 
 1. **Wait for the deploy.** Check that the site serves the landed commit before you use it.
    If it does not yet, wait; do not walk a build that is not the feature.
-2. **Sign in** through the real sign-in, as your own account on your own tenant. Never the
-   admin key, never another account, and never the operator's tenant: if the only data in
-   reach is the operator's, stop and say so in `work done`. When the site's repository has an MCP
-   server, it is already attached and signed in as your own account (`mcp__<repo>__*`): sign in to
-   the site through it. It is released after your session. Your session carries a pilgrim world: a store of
-   its own (which no dispatcher claims from), a scratch registry and a fixture repository,
-   named by `$PILGRIM_LC_SOCKET`, `$PILGRIM_TOML` and `$PILGRIM_WORLD`. Run a
-   step that writes with both in front: `SPIRA_TOML=$PILGRIM_TOML SPIRA_LC_SOCKET=$PILGRIM_LC_SOCKET work file ...`
-   (the session's own registry outranks the socket alone, so the socket without `SPIRA_TOML` reaches production),
-   or `SPIRA_TOML=$PILGRIM_TOML repo-contract check <repo>`;
-   when `$PILGRIM_GRAFANA_URL` is set, `$PILGRIM_WORLD/config/grafana-token` is your own read-only
-   Grafana sign-in (`Authorization: Bearer`), revoked when the world goes down; there you may also `work file`,
-   `work dep-add` and `work close-other`, which the broker refuses anywhere else. Your own bead
-   stays on the session's socket: `work done` goes there, without the prefix.
-   A step the round performs (a landing, a test the round runs, a registry row it clears) is walked
-   in the world's own round: commit the change on branch `spira/<id>` of `$PILGRIM_WORLD/work` (an
-   id of your choosing, cut from `local/main`; the tree builds offline and holds one stamped test,
-   `test:tpgfix1`), then run `$PILGRIM_WORLD/bin/sim world land "$PILGRIM_WORLD" <id>` with
-   `SPIRA_TOML=$PILGRIM_TOML` and `SPIRA_LC_SOCKET=$PILGRIM_LC_SOCKET` set. It prints the rows the
-   round lifted, the tests it ran and skipped, whether it landed, and the rows it activated or
-   cleared; it exits 1 on a red round. The registry rows are read with `SPIRA_TOML=$PILGRIM_TOML
-   test-registry show|history --test <test>`.
+2. **Get onto the real system.** You walk what is deployed and running, and nothing else.
+   - **A product repository's feature:** sign in through the real sign-in, as your own account on
+     your own tenant. Never the admin key, never another account, and never the operator's tenant:
+     if the only data in reach is the operator's, stop and say so in `work done`. When the site's
+     repository has an MCP server, it is already attached and signed in as your own account
+     (`mcp__<repo>__*`): sign in to the site through it. It is released after your session.
+   - **A Spira feature:** observe the production installation, read-only. Use what your session
+     reaches: `work read`, `work list`, `work search` and `work logs`, the files you can Read, and
+     command output and pages. Read the rows and history of the real items the feature's own work
+     produced.
+
+   Your only writes to the production store are `work file-followup` (step 4) and `work done`
+   (step 6). A step that can only be walked by inventing work in production, or that needs a
+   surface your session cannot reach, is not walkable: name it as such in `work done`.
 3. **Do the user path**, step by step, as written. A step that cannot be done as written is a
-   defect, not something to route around.
+   defect, not something to route around; one that is not walkable (step 2) is reported, not
+   routed around.
 4. **File each defect** through the contract, one bead per defect; filing it also makes this pilgrimage wait on it:
 
        work file-followup "<title>" --repo <name> --defect "<what the walk saw broken>" --body-file - <<'BODY'

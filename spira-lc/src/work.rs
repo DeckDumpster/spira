@@ -1761,7 +1761,7 @@ fn landing_commit(id: &str) -> Option<String> {
 /// bead the client is bound to; these name their target (or none) themselves.
 pub const LANE_VERBS: &[&str] = &[
     "ask", "read", "list", "search", "open-items", "note-on", "label-add", "label-remove", "dep-add", "relate", "reopen", "close-other", "close-ask", "file", "groom", "incident",
-    "sop", "census", "queue", "landing-pass", "strand", "fence", "hel", "mender", "claim",
+    "sop", "census", "queue", "landing-pass", "strand", "fence", "hel", "mender",
 ];
 
 const BOUND_VERBS: &[&str] = &["show", "note", "submit", "done", "blocked", "file-followup", "split", "superseded-by", "ack", "logs", "cite-check"];
@@ -1797,7 +1797,7 @@ pub fn brokers_tool(verb: &str) -> bool {
 }
 
 /// The brokered verbs that start no program in the scheduler: a content read, a config lookup, or a note or label write the service makes itself.
-const ANSWERED_IN_SERVICE: &[&str] = &["read", "list", "search", "open-items", "fence", "note-on", "label-add", "label-remove", "claim"];
+const ANSWERED_IN_SERVICE: &[&str] = &["read", "list", "search", "open-items", "fence", "note-on", "label-add", "label-remove"];
 
 /// The answered-in-service verbs held to the latency limit like any store call, not exempted as
 /// batch jobs: the writes, and `open-items`, which every filing asks.
@@ -2072,23 +2072,8 @@ pub fn op_key(verb: &str, args: &[String]) -> String {
     }
 }
 
-/// What the pilgrim may run, and only in a pilgrim world: its scratch beads stay in a store the
-/// dispatcher never claims from.
-pub const PILGRIM_WORLD_ALLOW: &[&str] = &["file", "dep-add", "close-other", "claim"];
-
-fn in_pilgrim_world() -> bool {
-    spira_config::process::cfg("SPIRA_LC_SOCKET").is_ok_and(|socket| socket_is_a_pilgrim_world(&socket))
-}
-
-fn socket_is_a_pilgrim_world(socket: &str) -> bool {
-    !socket.is_empty() && spira_store::lc_call::socket_in_sim_world(socket) && std::path::Path::new(&spira_store::lc_call::pilgrim_world_marker(socket)).is_file()
-}
-
 /// May `actor` run `op`? `Err` is the refusal to answer with.
-pub fn permitted(op: &str, actor: Option<&str>, pilgrim_world: bool) -> Result<(), (i32, String)> {
-    if pilgrim_world && actor == Some("pilgrim") && PILGRIM_WORLD_ALLOW.contains(&op) {
-        return Ok(());
-    }
+pub fn permitted(op: &str, actor: Option<&str>) -> Result<(), (i32, String)> {
     let Some((_, who)) = ALLOW.iter().find(|(k, _)| *k == op) else {
         return Err((REFUSED, format!("refused: `work {op}` is not an operation any persona may run")));
     };
@@ -2105,18 +2090,7 @@ pub fn permitted(op: &str, actor: Option<&str>, pilgrim_world: bool) -> Result<(
     }
 }
 
-/// The pilgrim's claim: a builder's, held for as long as a walk takes.
-fn pilgrim_claim() -> BeadEventKind {
-    BeadEventKind::Claim { holder: "pilgrim".into(), lease_until: crate::db::now_epoch() + PILGRIM_LEASE_SECS, stack: Default::default(), stack_depth: 0, stack_max_depth: 0, persona: Some("builder".into()), directed: None }
-}
-
-const PILGRIM_LEASE_SECS: i64 = 3_600;
-
 fn gate(verb: &str, rest: &[String]) -> Result<(), (i32, String)> {
-    gate_in(verb, rest, in_pilgrim_world)
-}
-
-fn gate_in(verb: &str, rest: &[String], pilgrim_world: impl Fn() -> bool) -> Result<(), (i32, String)> {
     if !BOUND_VERBS.contains(&verb) && !LANE_VERBS.contains(&verb) {
         return Ok(()); // dispatch's own "unknown verb" answer
     }
@@ -2125,8 +2099,7 @@ fn gate_in(verb: &str, rest: &[String], pilgrim_world: impl Fn() -> bool) -> Res
         return Err((REFUSED, format!("refused: work {verb}: more than one --actor — the persona is the client's to send, never the caller's")));
     }
     let op = op_key(verb, &call.args);
-    let world = PILGRIM_WORLD_ALLOW.contains(&op.as_str()) && pilgrim_world();
-    permitted(&op, call.actor.as_deref(), world)
+    permitted(&op, call.actor.as_deref())
 }
 
 /// One thing a lane verb does: a bd call, a harness tool, — after a `bead.sh file` for a
@@ -2145,8 +2118,6 @@ pub enum Step {
     /// `work open-items`: one repository's READY and REWORK items with their `## Outcome` text.
     OpenItems { repo: String, exclude: Vec<String>, json: bool },
     Tool { program: &'static str, args: Vec<String>, stdin: Option<String> },
-    /// `work claim`: the caller takes a READY bead as a builder; served only in a pilgrim world.
-    Claim { bead: String },
     CreateRow { repo: String },
     /// `Hold { Ask, OperatorQuestion }` on `bead`: the bead waits on the question's answer
     /// (only a `Reply` or `AskWithdrawn` lifts it), and dwarf's teardown reads the hold to
@@ -2339,11 +2310,6 @@ pub fn plan(prefix: &str, verb: &str, bound: &str, call: &Call) -> Result<Vec<St
                 Step::Tool { program: "spira-lc", args: vec![s("reopen"), id.clone(), s("operator-reopen"), actor.to_string()], stdin: None },
                 Step::Bd { args: vec![s("note"), id, s("--stdin")], stdin: Some(format!("reopened by {actor}: {ev}")) },
             ])
-        }
-        "claim" => {
-            let id = bead_arg(prefix, verb, a, 0, "<bead-id>")?;
-            parse_flags(verb, a, 1, &[], &[])?;
-            Ok(vec![Step::Claim { bead: id }])
         }
         "close-other" => {
             let id = bead_arg(prefix, verb, a, 0, "<bead-id>")?;
@@ -2819,13 +2785,6 @@ fn cmd_lane(bound: &str, verb: &str, rest: &[String]) -> (i32, String) {
                         code,
                         format!("the question WAS delivered (do not ask again), but the ask hold on {bead} was not applied: {e}"),
                     ),
-                }
-            }
-            Step::Claim { bead } => {
-                let kind = pilgrim_claim();
-                match crate::plane::apply(&bead, actor, kind) {
-                    (0, _) => (0, format!("{bead} is WORKING: branch spira/{bead} is yours to commit on and submit\n")),
-                    refused => refused,
                 }
             }
             Step::CreateRow { repo } => {
@@ -3344,7 +3303,7 @@ mod tests {
     #[test]
     fn work_forge_is_an_unknown_verb_that_no_persona_may_run() {
         let args: Vec<String> = ["ami-push", "cand", "x", "--actor", "builder"].iter().map(|a| a.to_string()).collect();
-        assert!(super::permitted(&super::op_key("forge", &args[..3]), Some("builder"), false).is_err());
+        assert!(super::permitted(&super::op_key("forge", &args[..3]), Some("builder")).is_err());
         let mut argv = vec!["sp-me1".to_string(), "forge".to_string()];
         argv.extend(args);
         let (code, out) = super::dispatch(&argv);
@@ -3376,7 +3335,7 @@ mod tests {
     #[test_id(tybotom)]
     #[test]
     fn every_persona_may_run_cite_check() {
-        assert!(permitted("cite-check", Some("builder"), false).is_ok());
+        assert!(permitted("cite-check", Some("builder")).is_ok());
     }
 
     #[test_id(tlfc4oz)]
@@ -3529,7 +3488,7 @@ mod tests {
                     let sub: Vec<String> = words.clone().next().map(|x| vec![x.to_string()]).unwrap_or_default();
                     let op = super::op_key(verb, &sub);
                     let op = if ALLOW.iter().any(|(k, _)| *k == op) { op } else { verb.to_string() };
-                    if super::permitted(&op, Some(&persona), persona == "pilgrim").is_err() || (persona == "pilgrim" && PILGRIM_WORLD_ALLOW.contains(&op.as_str()) && super::permitted(&op, Some(&persona), false).is_ok()) {
+                    if super::permitted(&op, Some(&persona)).is_err() {
                         bad.push(format!("{persona}.md: `work {op}`"));
                     }
                 }
@@ -3546,17 +3505,6 @@ mod tests {
         let md = std::fs::read_to_string(spira_config::resolve::locate_home_for_process().unwrap().join("runes/pilgrim.md")).unwrap();
         assert!(md.contains("work file-followup \""));
         assert!(!md.lines().any(|l| l.trim_start().starts_with("work file \"")));
-    }
-
-    #[test_id(tjn7gqx)]
-    #[test]
-    fn the_pilgrims_world_prefix_names_the_registry_beside_the_socket() {
-        let md = std::fs::read_to_string(spira_config::resolve::locate_home_for_process().unwrap().join("runes/pilgrim.md")).unwrap();
-        let socket_uses: Vec<&str> = md.lines().filter(|l| l.contains("SPIRA_LC_SOCKET=$PILGRIM_LC_SOCKET")).collect();
-        assert!(!socket_uses.is_empty());
-        for l in socket_uses {
-            assert!(l.contains("SPIRA_TOML=$PILGRIM_TOML"), "the socket alone is overridden by the session's registry: {l}");
-        }
     }
 
     #[test_id(ttsc70u)]
@@ -3619,7 +3567,6 @@ mod tests {
     fn a_lane_verb_judges_bead_ids_by_the_configured_prefix() {
         assert_eq!(plan("zz", "dep-add", "-", &call(&["zz-a1", "zz-b2"], "pilgrim")).unwrap(), vec![tool("bead.sh", &["dep", "add", "zz-a1", "zz-b2"])]);
         assert!(plan("zz", "dep-add", "-", &call(&["sp-a1", "sp-b2"], "pilgrim")).is_err());
-        assert_eq!(plan("zz", "claim", "-", &call(&["zz-a1"], "pilgrim")).unwrap(), vec![Step::Claim { bead: s("zz-a1") }]);
         let asked = plan("zz", "ask", "zz-q1", &call(&["--subject", "May I?", "--kind", "question", "--default", "no"], "builder")).unwrap();
         let Step::Ask { args, classify_as, .. } = &asked[0] else { panic!("not an ask: {asked:?}") };
         assert!(args.windows(2).any(|w| w == ["--bead", "zz-q1"]), "{args:?}");
@@ -4214,7 +4161,7 @@ mod tests {
     #[test_id(t57qmqd)]
     #[test]
     fn a_persona_may_not_run_a_verb_it_is_not_allowed() {
-        let (code, msg) = permitted("groom close", Some("builder"), false).unwrap_err();
+        let (code, msg) = permitted("groom close", Some("builder")).unwrap_err();
         assert_eq!(code, REFUSED);
         assert!(msg.contains("builder") && msg.contains("groom close"), "{msg}");
         assert_eq!(gate("note-on", &v(&["sp-x1", "hi", "--actor", "builder"])).unwrap_err().0, REFUSED);
@@ -4233,100 +4180,6 @@ mod tests {
             plan("sp", "mender", "-", &call(&["outcome", "s", "return", "--checks", "x"], "mender")).unwrap(),
             vec![tool("mender", &["outcome", "s", "return", "--checks", "x"])]
         );
-    }
-
-    #[test_id(tdy26qo)]
-    #[test]
-    fn only_a_socket_with_the_marker_beside_it_is_a_pilgrim_world() {
-        let t = testkit::TempDir::new("pw");
-        let socket = t.join("lc.sock").display().to_string();
-        let args = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        let file = args(&["a title", "--for", "builder", "--repo", "r", "--actor", "pilgrim"]);
-        assert!(!super::socket_is_a_pilgrim_world(&socket));
-        assert!(!super::socket_is_a_pilgrim_world(""));
-        assert_eq!(gate_in("file", &file, || super::socket_is_a_pilgrim_world(&socket)).unwrap_err().0, REFUSED);
-        std::fs::write(spira_store::lc_call::pilgrim_world_marker(&socket), "").unwrap();
-        assert!(!super::socket_is_a_pilgrim_world(&socket), "a marker beside a socket outside any sim world is not honoured");
-        assert_eq!(gate_in("file", &file, || super::socket_is_a_pilgrim_world(&socket)).unwrap_err().0, REFUSED);
-        std::fs::write(t.join(spira_store::lc_call::SIM_WORLD_MARKER), "").unwrap();
-        assert!(super::socket_is_a_pilgrim_world(&socket));
-        assert!(gate_in("file", &file, || super::socket_is_a_pilgrim_world(&socket)).is_ok());
-    }
-
-    #[test_id(thcbh0r)]
-    #[test]
-    fn the_pilgrims_file_plans_a_bead_and_its_lifecycle_row_in_the_named_repo() {
-        let mut c = call(&["a defect", "--for", "builder", "--repo", "spira", "--body-file", "-"], "pilgrim");
-        c.stdin = Some("body".into());
-        assert_eq!(
-            plan("sp", "file", "-", &c).unwrap(),
-            vec![
-                Step::Tool { program: "bead.sh", args: v(&["file", "a defect", "--for", "builder", "--repo", "spira", "--body-file", "-"]), stdin: Some("body".into()) },
-                Step::CreateRow { repo: s("spira") },
-            ]
-        );
-        assert!(plan("sp", "file", "-", &call(&["a defect", "--for", "builder"], "pilgrim")).is_err(), "--for needs --repo");
-    }
-
-    #[test_id(tgugcxd)]
-    #[test]
-    fn the_pilgrims_dep_add_links_a_blocks_edge_through_bead_sh() {
-        assert_eq!(plan("sp", "dep-add", "-", &call(&["sp-a1", "sp-b2"], "pilgrim")).unwrap(), vec![tool("bead.sh", &["dep", "add", "sp-a1", "sp-b2"])]);
-        assert!(plan("sp", "dep-add", "-", &call(&["sp-a1"], "pilgrim")).is_err(), "a second bead is required");
-    }
-
-    #[test_id(t0b5x6c)]
-    #[test]
-    fn the_pilgrims_close_other_closes_through_the_groomer_with_its_evidence() {
-        assert_eq!(
-            plan("sp", "close-other", "-", &call(&["sp-b2", "--evidence", "walked"], "pilgrim")).unwrap(),
-            vec![tool("groomer", &["close", "sp-b2", "--evidence", "walked"])]
-        );
-        assert!(plan("sp", "close-other", "-", &call(&["sp-b2"], "pilgrim")).is_err(), "evidence is required");
-    }
-
-    #[test_id(t06fgcc)]
-    #[test]
-    fn the_pilgrim_files_links_and_closes_only_in_a_pilgrim_world() {
-        let calls: [(&str, Vec<String>); 3] = [
-            ("file", v(&["a title", "--for", "builder", "--repo", "r", "--actor", "pilgrim"])),
-            ("dep-add", v(&["sp-a1", "sp-b2", "--actor", "pilgrim"])),
-            ("close-other", v(&["sp-b2", "--evidence", "e", "--actor", "pilgrim"])),
-        ];
-        for (verb, args) in &calls {
-            assert_eq!(gate_in(verb, args, || false).unwrap_err().0, REFUSED, "{verb} on a production store");
-            assert!(gate_in(verb, args, || true).is_ok(), "{verb} in a pilgrim world");
-        }
-    }
-
-    
-    #[test_id(ty3jdm9)]
-    #[test]
-    fn the_pilgrim_claims_a_bead_only_in_a_pilgrim_world_and_the_service_answers_it_itself() {
-        let args = v(&["sp-a1", "--actor", "pilgrim"]);
-        assert_eq!(gate_in("claim", &args, || false).unwrap_err().0, REFUSED, "claim on a production store");
-        assert!(gate_in("claim", &args, || true).is_ok());
-        assert_eq!(gate_in("claim", &v(&["sp-a1", "--actor", "builder"]), || true).unwrap_err().0, REFUSED, "a persona's own claim comes from the dispatcher");
-        assert_eq!(plan("sp", "claim", "-", &call(&["sp-a1"], "pilgrim")).unwrap(), vec![Step::Claim { bead: s("sp-a1") }]);
-        assert!(plan("sp", "claim", "-", &call(&[], "pilgrim")).is_err(), "a bead is required");
-        assert!(!exec_verb("claim") && brokers_tool("claim"));
-    }
-
-    
-    #[test_id(tjzwvk3)]
-    #[test]
-    fn the_pilgrims_claim_is_a_builders_so_its_submit_leaves_working_by_the_builders_exits() {
-        let BeadEventKind::Claim { holder, persona, lease_until, .. } = pilgrim_claim() else { panic!("not a claim") };
-        assert_eq!((holder.as_str(), persona.as_deref()), ("pilgrim", Some("builder")));
-        assert!(lease_until > crate::db::now_epoch());
-    }
-
-    #[test_id(tz0g2n9)]
-    #[test]
-    fn a_pilgrim_world_widens_nothing_but_the_pilgrims_own_verbs() {
-        assert_eq!(gate_in("dep-add", &v(&["sp-a1", "sp-b2", "--actor", "builder"]), || true).unwrap_err().0, REFUSED);
-        assert_eq!(gate_in("label-add", &v(&["sp-a1", "x", "--actor", "pilgrim"]), || true).unwrap_err().0, REFUSED);
-        assert_eq!(gate_in("reopen", &v(&["sp-a1", "--evidence", "e", "--actor", "pilgrim"]), || true).unwrap_err().0, REFUSED);
     }
 
     #[test_id(tkt551o)]
@@ -4914,8 +4767,8 @@ mod tests {
     #[test_id(tob6541)]
     #[test]
     fn ops_may_collapse_a_duplicate_incident_and_a_builder_may_not() {
-        assert!(permitted(&op_key("incident", &v(&["collapse", "sp-a1", "--of", "sp-b2"])), Some("ops"), false).is_ok());
-        assert!(permitted("incident collapse", Some("builder"), false).is_err());
+        assert!(permitted(&op_key("incident", &v(&["collapse", "sp-a1", "--of", "sp-b2"])), Some("ops")).is_ok());
+        assert!(permitted("incident collapse", Some("builder")).is_err());
         assert_eq!(
             plan("sp", "incident", "-", &call(&["collapse", "sp-a1", "--of", "sp-b2"], "ops")).unwrap(),
             vec![Step::Tool { program: "incident.sh", args: v(&["collapse", "sp-a1", "--of", "sp-b2"]), stdin: None }]

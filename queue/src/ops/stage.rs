@@ -460,8 +460,6 @@ pub fn stage_test(w: &World, by: &str, repo: Option<&str>) -> i32 {
         c.s.round_wall_secs,
         &handle_of(&c, &batch),
         None,
-        None,
-        None,
         false,
         None,
     );

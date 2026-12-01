@@ -56,10 +56,10 @@ const USAGE_TEXT: &str = "usage: spira-claim attempts <bead> [--events F] [--jso
        spira-claim stack <bead> [--lifecycle F] [--blocker-records F] [--stack-max-depth N]
        spira-claim ready-args [--raw] [--scope-label L] [--noloop-label L]   (READY_ARGS/ready_raw_args, one token a line)
        spira-claim shared-exclude                                            (ready_shared_exclude)
-       spira-claim ready-count <labels> [<exclude-labels>] [--json] [--express]          (ready_count; prints '0' on a failed query too; --json: the rows)
+       spira-claim ready-count <labels> [<exclude-labels>] [--json] [--express]          (ready_count; --json: the rows)
        spira-claim urgent [<rune>...]                                                  (claimable P0 and REWORK beads, less those only full-repository building runes take: id, priority, rework 0|1, express 0|1, tab-separated)
        spira-claim rune-exclude <rune> [own-exclusions]                    (rune_exclude; resolves $SPIRA_HOME in-process, $SPIRA_RUNES)
-       spira-claim rune-ready <rune> [--json [--freshness]] [--express]                             (rune_ready; ditto, plus $SPIRA_READY_CACHE; --json: the rows themselves, never cached)
+       spira-claim rune-ready <rune> [--json [--freshness]] [--express]                             (rune_ready; plus $SPIRA_READY_CACHE; --json: the rows themselves, never cached)
        spira-claim bulk-ready-by-rune                                      (bulk_ready_by_rune; the machine's claimable set)
        spira-claim republish-dependents --changed a,b                     (judge and publish the records waiting on or under them)
        spira-claim unpoison --bead ID [--bead ID...] --cause TEXT [--dry-run]
@@ -86,8 +86,9 @@ const USAGE_TEXT: &str = "usage: spira-claim attempts <bead> [--events F] [--jso
         write-event also 1 = could not write (a no-op on an empty bead/event-type is 0);
         reopen also 1 = the lifecycle reopen/note each separately failed (refused);
         deliberate-exempt is a bare exit code (0 exempt, 1 not), no stdout;
-        rune-ready also exits 2 (no rune in the runes) or 1 (query failed) — stdout is
-        '0' in both cases, matching rune_ready's own historic contract (sp-3ntca)";
+        rune-ready also exits 2 (no rune in the runes) or 1 (query failed);
+        a failed ready-count or rune-ready prints no number: stdout is empty, or
+        {\"error\":\"<cause>\"} with --json";
 
 /// Parsed flags and positionals. Flags listed in `BOOL_FLAGS` take no value.
 struct Args {
@@ -242,7 +243,14 @@ pub fn dispatch_in(raw: &[String], stdin: &mut dyn Read, env: &dyn Fn(&str) -> O
     } else {
         match store::load_config() {
             Ok(c) => c,
-            Err(e) => return Outcome::error(format!("config: {e}")),
+            Err(e) => {
+                let cause = format!("config: {e}");
+                let mut refused = Outcome::error(cause.as_str());
+                if matches!(verb.as_str(), "ready-count" | "rune-ready") {
+                    refused.out = unanswered_out(&a, &cause);
+                }
+                return refused;
+            }
         }
     };
     let mut env = Env { stdin, config, lookup };
@@ -757,13 +765,20 @@ fn cmd_ready_args(a: &Args, env: &mut Env) -> Outcome {
     }))
 }
 
-/// `ready-count <labels> [<exclude-labels>]`: `ready_count` (lib.sh:459). A failed query
-/// still prints '0' to stdout (the historic contract — every existing caller reads only
-/// stdout), rc 1, the failure on stderr.
+/// A count or ready set that could not be answered: never a number on stdout.
+fn unanswered(a: &Args, verb: &str, code: i32, cause: &str) -> Outcome {
+    Outcome { code, out: unanswered_out(a, cause), err: format!("spira-claim: {verb}: {cause}") }
+}
+
+fn unanswered_out(a: &Args, cause: &str) -> String {
+    if a.has("--json") { format!("{}\n", serde_json::json!({ "error": cause })) } else { String::new() }
+}
+
+/// `ready-count <labels> [<exclude-labels>]`: `ready_count` (lib.sh:459). A caller reads the
+/// exit code first: a failed query is rc 1, with no number on stdout.
 ///
-/// `--json` prints the counted rows instead (empty stdout and rc 1 on a failed query): the
-/// one ready set for a reader that shows beads rather than counts them, so nothing outside
-/// spira-claim asks bd for "ready" itself.
+/// `--json` prints the counted rows instead: the one ready set for a reader that shows beads
+/// rather than counts them, so nothing outside spira-claim asks bd for "ready" itself.
 fn cmd_ready_count(a: &Args, env: &mut Env) -> Outcome {
     if let Err(e) = a.check_known(&["--scope-label", "--noloop-label", "--json", "--express"]) {
         return Outcome::usage(e);
@@ -773,7 +788,7 @@ fn cmd_ready_count(a: &Args, env: &mut Env) -> Outcome {
     }
     let st = match store(a) {
         Ok(s) => s,
-        Err(e) => return Outcome { code: 1, out: if a.has("--json") { String::new() } else { "0".into() }, err: format!("spira-claim: ready_count: {}", first_line(&e)) },
+        Err(e) => return unanswered(a, "ready_count", 1, first_line(&e)),
     };
     ready_count_over(a, env, &st)
 }
@@ -786,7 +801,7 @@ fn ready_count_over(a: &Args, env: &Env, st: &Store) -> Outcome {
     }
     match machine_claimable_shared(a, env, st) {
         Ok(rows) => Outcome::ok(ready::count_matching(&rows, &ready::split_csv(labels), &ready::split_csv(exclude)).to_string()),
-        Err(e) => Outcome { code: 1, out: "0".into(), err: format!("spira-claim: ready_count: {}", first_line(&e)) },
+        Err(e) => unanswered(a, "ready_count", 1, first_line(&e)),
     }
 }
 
@@ -856,7 +871,7 @@ fn urgent_over(a: &Args, env: &Env, st: &Store) -> Result<String, String> {
 fn ready_rows_json(a: &Args, env: &Env, st: &Store, labels: &str, exclude: &str) -> Outcome {
     let rows = match machine_claimable_shared(a, env, st) {
         Ok(rows) => rows,
-        Err(e) => return Outcome { code: 1, out: String::new(), err: format!("spira-claim: ready_count: {}", first_line(&e)) },
+        Err(e) => return unanswered(a, "ready_count", 1, first_line(&e)),
     };
     let mine = ready::matching(&rows, &ready::split_csv(labels), &ready::split_csv(exclude));
     Outcome::ok(format!("{}\n", serde_json::to_string(&mine).unwrap()))
@@ -1271,9 +1286,8 @@ fn taken_split<'a>(view: &'a Viewed, rune: &str) -> (Vec<&'a rank::ReadyRow>, Ve
 /// resolved empty under the sentinel unit's own bare environment); 0 = a real count, zero
 /// included. law-a-control-that-cannot-check-must-refuse: an rc that means "could not
 /// evaluate" (1) or "would widen" (3) must never collapse into "no rune" (2) — both
-/// bugs this bead's own two parts fixed were exactly that collapse. Stdout is '0' in
-/// every case but a real count — callers read only stdout, never the exit code, for the
-/// number itself.
+/// bugs this bead's own two parts fixed were exactly that collapse. A caller reads the exit
+/// code first: only rc 0 puts a number on stdout.
 ///
 /// DROPPED DELIBERATELY: nothing. `SPIRA_READY_CACHE` (sentinel's `export_ready_cache`,
 /// still live — it sets this for the bash child it shells into for unported dispatch
@@ -1300,15 +1314,11 @@ fn cmd_rune_ready(a: &Args, env: &mut Env) -> Outcome {
         // rc 1, NEVER 2: the runes was never reached, so this is "could not evaluate",
         // not "no rune in the runes" — see this function's own doc above.
         Ok(h) => h,
-        Err(e) => return Outcome { code: 1, out: "0".into(), err: format!("spira-claim: rune_ready: {e}") },
+        Err(e) => return unanswered(a, "rune_ready", 1, &e),
     };
     let file = spira_config::runes::runes_dir(&home).join(format!("{me}.rune"));
     if !file.is_file() {
-        return Outcome {
-            code: 2,
-            out: "0".into(),
-            err: format!("spira-claim: rune_ready: no rune in the runes: {}", file.display()),
-        };
+        return unanswered(a, "rune_ready", 2, &format!("no rune in the runes: {}", file.display()));
     }
     rune_ready_over(a, env, &home, &me, &|| store(a))
 }
@@ -1325,11 +1335,11 @@ fn rune_ready_over(a: &Args, env: &Env, home: &std::path::Path, me: &str, open: 
     }
     // rc 3, NEVER 2 or an empty-string widen: see this function's own doc above.
     if let Err(e) = spira_config::runes::rune_predicate(home, me) {
-        return Outcome { code: 3, out: "0".into(), err: format!("spira-claim: rune_ready: {e}") };
+        return unanswered(a, "rune_ready", 3, &e.to_string());
     }
     let full = match full_repo_labels(env, home, me) {
         Ok(f) => f,
-        Err(e) => return Outcome { code: 1, out: "0".into(), err: format!("spira-claim: rune_ready: {e}") },
+        Err(e) => return unanswered(a, "rune_ready", 1, &e),
     };
     let store_read = std::time::Instant::now();
     let view = match open().and_then(|st| claimable_over(a, env, &st)) {
@@ -1337,7 +1347,7 @@ fn rune_ready_over(a: &Args, env: &Env, home: &std::path::Path, me: &str, open: 
             withhold_full(&mut v, me, &full, &env.config.home_repo);
             v
         }
-        Err(e) => return Outcome { code: 1, out: "0".into(), err: format!("spira-claim: rune_ready: {}", first_line(&e)) },
+        Err(e) => return unanswered(a, "rune_ready", 1, first_line(&e)),
     };
     spira_otel::run::phase("store", store_read.elapsed().as_millis() as u64);
     let (mine, dropped) = taken_split(&view, me);

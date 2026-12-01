@@ -297,13 +297,17 @@ pub fn lc_socket(world: &Path) -> PathBuf {
     world.join(LC_SOCKET)
 }
 
-/// Makes `world` a pilgrim world: its lifecycle service lets the pilgrim persona file, link and
-/// close beads, which no production store does.
+/// The file beside a world's socket that records it as a pilgrim world.
+pub fn pilgrim_world_marker(socket: &str) -> String {
+    format!("{socket}.pilgrim-world")
+}
+
+/// Marks `world` a pilgrim world.
 pub fn make_pilgrim_world(world: &Path) -> Result<(), String> {
     if !is_world(world) {
         return Err(format!("{} is not a sim world: a pilgrim marker is placed only beside a world's own socket", world.display()));
     }
-    std::fs::write(spira_store::lc_call::pilgrim_world_marker(&lc_socket(world).display().to_string()), "").map_err(|e| e.to_string())
+    std::fs::write(pilgrim_world_marker(&lc_socket(world).display().to_string()), "").map_err(|e| e.to_string())
 }
 
 /// The world's control-plane store.
@@ -1605,15 +1609,11 @@ mod locator_tests {
         show("gate.steps");
     }
 
-    #[test_id(twb1p8q)]
+    #[test_id(tgvrwif)]
     #[test]
-    fn a_worlds_sim_env_names_the_world_to_the_pilgrim_dwarf() {
+    fn a_worlds_commands_read_their_own_cockpit_document() {
         let text = sim_env_text(Path::new("w"), Path::new("w/sim"), "3306", "f");
-        let env = dwarf::pilgrim_world::model_env(Path::new("w"), &text).unwrap();
-        let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
-        assert_eq!(get("PILGRIM_TOML"), Some("w/config/sim.toml".to_string()));
-        assert_eq!(get("PILGRIM_LC_SOCKET"), Some(lc_socket(Path::new("w")).display().to_string()));
-        assert!(text.lines().any(|l| l == "XDG_RUNTIME_DIR=w/run/xdg"), "a world's commands read their own cockpit document: {text}");
+        assert!(text.lines().any(|l| l == "XDG_RUNTIME_DIR=w/run/xdg"), "{text}");
     }
 
     #[test_id(tc0u75o)]

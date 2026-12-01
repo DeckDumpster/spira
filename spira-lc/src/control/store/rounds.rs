@@ -109,6 +109,7 @@ pub struct Cascade {
     then: Vec<Audit>,
     els: Vec<Audit>,
     steps: usize,
+    undelivered: Vec<String>,
 }
 
 impl Cascade {
@@ -183,6 +184,21 @@ impl Cascade {
     /// An audit that is not a step of its own: a delivery's birth inside the cut that made it.
     fn note(&mut self, audit: Audit) {
         self.then.push(audit);
+    }
+
+    /// A landing's member whose bead row did not take `Delivered` (`refusal` is `None` with no
+    /// row to take it): named in the landing's answer, and audited as refused when it commits.
+    fn leave_undelivered(&mut self, id: &str, from: &str, refusal: Option<&Refusal>, kind: &BeadEventKind, actor: &str, at: i64) {
+        let why = refusal.map_or_else(|| "no lifecycle row".to_string(), |r| format!("{r:?}"));
+        let named = format!("member {id}: bead row did not take Delivered: {why}");
+        let mut audit = machine_audit("bead", id, from, from, from, refusal, evidence_of(kind), actor, at);
+        audit.applied = false;
+        audit.refusal.get_or_insert_with(|| "NoLifecycleRow".into());
+        if let Value::Object(evidence) = &mut audit.evidence {
+            evidence.insert("note".into(), Value::String(named.clone()));
+        }
+        self.note(audit);
+        self.undelivered.push(named);
     }
 
     pub fn steps(&self) -> usize {
@@ -287,6 +303,14 @@ pub enum Planned {
 }
 
 impl Planned {
+    /// The members a landing's cascade leaves where they were, each with why.
+    pub fn undelivered(&self) -> &[String] {
+        match self {
+            Planned::Cascade(c) => &c.undelivered,
+            Planned::Ran(_) => &[],
+        }
+    }
+
     /// The cascade with round `id`'s queue fields set in it (see [`Cascade::set_round`]); a
     /// cascade that plans no write of the round is a fault of the verb, never a silent drop of
     /// the fields.
@@ -1008,7 +1032,8 @@ impl<B: Backend> Store<B> {
     }
 
     /// `land`: `FastForward` on the round, and every member still in it `Delivered` on its
-    /// delivery and its record, in one txn.
+    /// delivery and its record, in one txn. A member whose record does not take `Delivered` is
+    /// named in [`Planned::undelivered`]; the landing still commits.
     pub fn plan_land(&self, id: &str, ev: &BatchEvent, at: i64, req: &Request) -> Result<Planned> {
         let BatchEventKind::FastForward { sha } = &ev.kind else {
             return Err(Error::Backend(format!(
@@ -1039,7 +1064,10 @@ impl<B: Backend> Store<B> {
                 merge_sha: sha.clone(),
                 proof,
             };
-            let _ = self.bead_step(&mut c, &m.bead_id, landed, &ev.actor, at)?;
+            if let Err(refusal) = self.bead_step(&mut c, &m.bead_id, landed.clone(), &ev.actor, at)? {
+                let from = c.get::<B, LifecycleRecord>(self, &keys::lifecycle(&m.bead_id))?.map_or("", |r| r.row.state.as_str());
+                c.leave_undelivered(&m.bead_id, from, refusal.as_ref(), &landed, &ev.actor, at);
+            }
         }
         Ok(Planned::Cascade(c))
     }

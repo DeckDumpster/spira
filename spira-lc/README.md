@@ -92,7 +92,7 @@ refused for everyone.
 |---|---|
 | Bound to the called bead, any persona | `show`, `note`, `submit`, `done`, `blocked`, `file-followup`, `split`, `superseded-by`, `ack`, `logs`, `cite-check` |
 | Reads and the operator mailbox, any persona | `ask`, `read`, `list`, `search`, `open-items` |
-| Writes to other beads, named personas only | `note-on`, `label-add`, `label-remove`, `dep-add`, `relate`, `reopen`, `close-other`, `close-ask`, `file`, `claim` |
+| Writes to other beads, named personas only | `note-on`, `label-add`, `label-remove`, `dep-add`, `relate`, `reopen`, `close-other`, `close-ask`, `file` |
 | Brokered tools, named personas only | `groom`, `incident`, `sop`, `census`, `queue`, `landing-pass`, `strand`, `fence`, `hel`, `mender`, each with a fixed list of subcommands |
 
 ### Configuration
@@ -318,10 +318,12 @@ directory: periodic full snapshots and, between them, runs of the revision log. 
 uploads what is staged to `SPIRA_LC_BACKUP_URL`. With that key empty nothing is staged. A gauge reports the age
 of the oldest unshipped revision.
 
-`admin-restore --snapshot F --revlog D --out P` rebuilds a store from a snapshot and the runs after it, and
+`admin-restore --from D --out P` rebuilds a store from a directory laid out as the destination is, taking its
+newest snapshot and checking it against its sum; `--snapshot F --revlog D` names the snapshot instead. Either
 refuses a gap, a damaged run or an existing output. `admin-drill` restores the uploaded copies into a scratch
 directory and compares the result with a fold of the same log. `admin-dolt-ship` and `admin-dolt-assemble` do
-the equivalent for the planning store's backup directory, and `admin-archive-put` uploads one file once.
+the equivalent for the planning store's backup directory (`admin-dolt-assemble --from D --db NAME` reads a
+downloaded copy; `lc-backup.sh restore` runs it), and `admin-archive-put` uploads one file once.
 
 `admin-create-beads --prefix P --host H --port N --database D` creates the planning store on a SQL server from
 the checked-in schema: the database, its tables and views, the `issue_prefix` setting and one commit, and then

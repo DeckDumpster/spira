@@ -1,6 +1,5 @@
-//! The hash of everything a round image is built from. The CI image build tags the AMI with
-//! it and the EC2 provider refuses an image whose tag differs from its own, so a release can
-//! only run on the image its own recipe produces.
+//! The hash of everything a round image is built from. `round-vm template` records it with the
+//! template it builds, so a template built from another recipe is seen to be stale.
 
 use sha2::{Digest, Sha256};
 use std::path::Path;

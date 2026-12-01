@@ -22,7 +22,7 @@ use state_store::{
 };
 
 use super::restore::{self, Restored};
-use super::revlog::{self, Run, REVLOG, SNAPSHOT};
+use super::revlog::{self, Run, SNAPSHOT};
 use runtime::ports::RealFs;
 use super::ship::names;
 use crate::{Options, SqliteBackend};
@@ -303,9 +303,9 @@ fn fold_compare_steps(
 /// seconds old and the planning plane hours old, and the repair sweeps refuse until both agree.
 pub const SKEW_PROCEDURE: &str = "after a restore: (0) move the shipper directory (SPIRA_LC_SHIP_DIR, else SPIRA_RUN/lc-ship) aside and ship the restored store under a new SPIRA_LC_BACKUP_URL prefix, since its revisions repeat ones already shipped; (1) restore bd from lc-backup's newest manifest at its stamped planning watermark; (2) reconcile: re-file in bd the planning writes that backup is missing, which lie between the two planes' watermarks; (3) lift the guard: stamp both planes to one planning watermark, or raise SPIRA_PLANE_SKEW_MAX past the measured skew for one pass of reconcile-content, drop-orphans and the rowless repair, then put it back";
 
-/// The newest local snapshot in `ship_dir/sent/`, as `(rev, path)`.
-pub fn newest_snapshot(ship_dir: &Path) -> Result<(u64, std::path::PathBuf), String> {
-    let dir = ship_dir.join("sent").join(SNAPSHOT);
+/// The newest snapshot in `dir/snapshot/`, as `(rev, path)`.
+pub fn newest_snapshot(dir: &Path) -> Result<(u64, std::path::PathBuf), String> {
+    let dir = dir.join(SNAPSHOT);
     names(&RealFs, &dir)?
         .into_iter()
         .filter_map(|n| revlog::parse_snapshot_name(&n).map(|r| (r, dir.join(n))))
@@ -332,7 +332,8 @@ pub fn drill_with(
     ex: Exclusions,
     options: &dyn Fn() -> Options,
 ) -> Result<(Restored, Report), String> {
-    let (rev, snapshot) = newest_snapshot(ship_dir)?;
+    let sent = ship_dir.join("sent");
+    newest_snapshot(&sent)?;
     let clock = options().clock;
     let log: std::cell::RefCell<Vec<(&'static str, u64)>> = Default::default();
     let current: std::cell::Cell<Option<(&'static str, u64)>> = Default::default();
@@ -346,26 +347,13 @@ pub fn drill_with(
         current.set(Some((name, clock.now_ms())));
     };
     let result = (|| {
-        let name = revlog::snapshot_name(rev);
-        enter("checksum");
-        let staged = fs::read_to_string(super::ship::sum_path(ship_dir, &name))
-            .map_err(|e| format!("snapshot {name} has no staged sha256: {e}"))?;
-        let now = super::ship::sha256_file(&RealFs, &snapshot)?;
-        if staged.trim() != now {
-            return Err(format!(
-                "snapshot {name} changed since it was staged: sha256 {now}, staged {}",
-                staged.trim()
-            ));
-        }
         fs::create_dir_all(scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
         let (out, base_path) = (scratch.join("control.db"), scratch.join("base.db"));
-        enter("restore");
-        let restored =
-            restore::restore_with(&snapshot, &ship_dir.join("sent").join(REVLOG), &out, options)?;
+        let restored = restore::restore_from_steps(&sent, &out, options, &mut |n| enter(n))?;
         if base_path.exists() {
             return Err(format!("{} exists", base_path.display()));
         }
-        fs::copy(&snapshot, &base_path).map_err(|e| format!("{}: {e}", base_path.display()))?;
+        fs::copy(&restored.snapshot, &base_path).map_err(|e| format!("{}: {e}", base_path.display()))?;
         let open = |p: &Path| SqliteBackend::open(p, options()).map_err(|e| format!("{}: {e}", p.display()));
         let report = fold_compare_steps(&open(&base_path)?, &restored.runs, &open(&out)?, ex, &mut |n| enter(n))?;
         close();

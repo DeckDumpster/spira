@@ -24,7 +24,7 @@ use crate::cli::{Round, Text};
 use crate::ident::bounded_text;
 use crate::lock::Guard;
 use crate::model::{parse_members, render_members, EjectCause, LandMode, Member};
-use crate::ports::{ref_branch, AmiBuild, AmiLookup, ImageCheck, NotFiled, RunOut};
+use crate::ports::{ImageCheck, NotFiled};
 use crate::records::{self, one_line, write_atomic, Kv};
 use spira_config::results_retention::RoundsScope;
 use spira_config::scoped_stop;
@@ -41,8 +41,6 @@ pub const FAULT: i32 = 4;
 /// round-vm's exit, and certify's, when the round VM died under the pass: no verdict, no member
 /// at fault, the pass is run again.
 pub const VM_LOST: i32 = 75;
-/// round-vm placed the pass on EC2 while the candidate recipe's image is still baking.
-pub const IMAGE_PENDING: i32 = 78;
 
 /// round-vm's exit, and certify's, when the VM answered ssh and never started the round: no
 /// verdict, no member at fault, and the driver runs the pass once more on a fresh VM.
@@ -754,9 +752,8 @@ pub(super) fn call_mender(
     }
 }
 
-const REPO_CONFIG_REFUSALS: [&str; 3] = [
+const REPO_CONFIG_REFUSALS: [&str; 2] = [
     "declares no ci_entry",
-    "no round AMI carries",
     "IMAGE-ABSENT",
 ];
 
@@ -3048,352 +3045,6 @@ fn build_log(err: &str, rc: i32, wall: u64) -> String {
     )
 }
 
-/// The marker the loop's pacing reads: a stale round image is a wait, not a pool fault.
-pub const STALE_AMI_MARK: &str = "round AMI is stale";
-
-fn stale_ami_cause(out: &RunOut) -> Option<String> {
-    if out.rc == 0 || out.rc == 1 {
-        return None;
-    }
-    let lines: Vec<&str> = out.err.lines().map(str::trim).collect();
-    let from = lines.iter().rposition(|l| l.contains("acquire failed"))?;
-    let cause = lines[from..].join(" ");
-    cause
-        .contains("round-ami-build")
-        .then(|| bounded_text(&cause))
-}
-
-/// A round whose image recipe is stale waits for the Round AMI build for the current recipe,
-/// triggering one when none is running; the wait is bounded by `round_ami_wait_secs`.
-#[derive(Default)]
-struct AmiWait {
-    began: Option<u64>,
-    triggered: bool,
-    idle_polls: u32,
-}
-
-impl AmiWait {
-    const POLL_SECS: u64 = 60;
-    const IDLE_POLLS: u32 = 3;
-
-    fn step(&mut self, w: &World, label: &str, c: &Ctx) -> bool {
-        let now = w.clock.now();
-        let began = *self.began.get_or_insert(now);
-        if now.saturating_sub(began) >= c.s.round_ami_wait_secs {
-            return false;
-        }
-        let Ok(home) = resolve(w, label, Some(&c.s.home_repo)) else {
-            w.out(format!(
-                "queue.sh {label}: not waiting for a round AMI: cannot resolve {}",
-                c.s.home_repo
-            ));
-            return false;
-        };
-        let Some(home_path) = home.r.path.clone() else {
-            w.out(format!(
-                "queue.sh {label}: not waiting for a round AMI: {} has no path",
-                c.s.home_repo
-            ));
-            return false;
-        };
-        let Some(running) = w.forge.ami_runs(&c.s.forge, &home_path) else {
-            w.out(format!("queue.sh {label}: not waiting for a round AMI: the forge cannot be read for its runs"));
-            return false;
-        };
-        if let Some(run) = running.first() {
-            self.idle_polls = 0;
-            w.out(format!("queue.sh {label}: waiting for round AMI {run}"));
-        } else if !self.triggered {
-            let Some(land) = home.r.landref.as_deref() else {
-                return false;
-            };
-            if !w
-                .forge
-                .ami_dispatch(&c.s.forge, &home_path, ref_branch(land))
-            {
-                w.out(format!(
-                    "queue.sh {label}: the forge refused the Round AMI build on {land}"
-                ));
-                return false;
-            }
-            self.triggered = true;
-            w.out(format!(
-                "queue.sh {label}: no round AMI build was running; triggered one"
-            ));
-        } else {
-            self.idle_polls += 1;
-            if self.idle_polls >= Self::IDLE_POLLS {
-                return false;
-            }
-        }
-        w.clock.sleep(Self::POLL_SECS); // waits-on: the round AMI forge run; cap round_ami_wait_secs
-        true
-    }
-}
-
-/// What the round's own recipe asks of the round image.
-enum Image {
-    /// The recipe is the release's: the image the pool already selects.
-    Release,
-    /// The recipe differs and an image is built from it.
-    Candidate(String),
-    /// The candidate's image build failed: a red of the build, never a pool fault.
-    Failed(String),
-    /// The wait for the build could not finish; the round is not judged.
-    Unjudged(String),
-    /// The build is running in the background; only an EC2 placement waits for it.
-    Pending { tree: String, head: String, batch: String, began: u64, stale: Option<String> },
-}
-
-const IMAGE_UNJUDGED: i32 = 3;
-
-fn candidate_branch(recipe: &str) -> String {
-    format!("spira-round-candidate/{recipe}")
-}
-
-fn bake_mark(recipe: &str, head: &str) -> String {
-    format!("{recipe}:{head}")
-}
-
-fn bake_recorded(w: &World, label: &str, c: &Ctx, batch: &str, mark: &str) -> bool {
-    load(w, label, c, batch)
-        .map(|kv| kv.get("candidate-bake") == Some(mark))
-        .unwrap_or(false)
-}
-
-fn record_bake(w: &World, label: &str, c: &Ctx, batch: &str, mark: &str) -> bool {
-    let Ok(_g) = lock(w, label, c) else {
-        return false;
-    };
-    let Ok(mut kv) = load(w, label, c, batch) else {
-        return false;
-    };
-    set(&mut kv, "candidate-bake", mark);
-    save(w, label, c, &kv).is_ok()
-}
-
-/// Push this head over the recipe branch, dispatch the bake, and record it as this round's.
-#[allow(clippy::too_many_arguments)]
-fn rebake(
-    w: &World,
-    label: &str,
-    c: &Ctx,
-    path: &Path,
-    remote: &str,
-    home_path: &Path,
-    head: &str,
-    branch: &str,
-    mark: &str,
-    batch: &str,
-) -> Option<Image> {
-    if !w.lib.push(path, remote, &format!("+{head}:refs/heads/{branch}")) {
-        return Some(Image::Unjudged(format!("could not push {branch}")));
-    }
-    if !w.forge.ami_dispatch(&c.s.forge, home_path, branch) {
-        return Some(Image::Unjudged(format!(
-            "the forge refused the Round AMI build on {branch}"
-        )));
-    }
-    if !record_bake(w, label, c, batch, mark) {
-        return Some(Image::Unjudged("cannot record the candidate image build".into()));
-    }
-    None
-}
-
-/// A round whose head changes the recipe certifies on an image built from that head. One branch
-/// per recipe hash carries the bake, so rounds of one recipe follow a run in flight instead of
-/// dispatching another. The bake runs in the background (`Image::Pending`); only a pass placed
-/// on EC2 waits for it, in `await_candidate_image`. A recipe already imaged is not rebuilt. A
-/// failed bake is a red only when this round's record names it: a failure left by another head
-/// is rebuilt with this head, never read back.
-fn begin_candidate_image(
-    w: &World,
-    label: &str,
-    c: &Ctx,
-    path: &Path,
-    wt: &Path,
-    head: &str,
-    batch: &str,
-) -> Image {
-    if !matches!(c.s.round_spill.as_str(), "ec2" | "ec2-always" | "ec2-only") {
-        return Image::Release;
-    }
-    let (Some(tree), Some(release)) = (w.scripts.recipe_sha(Some(wt)), w.scripts.recipe_sha(None))
-    else {
-        return Image::Release;
-    };
-    if tree == release {
-        return Image::Release;
-    }
-    match w.scripts.ami_for(&tree) {
-        AmiLookup::Found(id) => {
-            if let Some((remote, _)) = &c.r.publish {
-                let _ = w.lib.push(path, remote, &format!(":refs/heads/{}", candidate_branch(&tree)));
-            }
-            return Image::Candidate(id);
-        }
-        AmiLookup::Unreadable(e) => {
-            return Image::Unjudged(format!("cannot read the round images: {e}"))
-        }
-        AmiLookup::Missing => {}
-    }
-    let Ok(home) = resolve(w, label, Some(&c.s.home_repo)) else {
-        return Image::Unjudged(
-            "cannot resolve the repository the Round AMI workflow runs in".into(),
-        );
-    };
-    let (Some(home_path), Some((remote, _))) = (home.r.path.clone(), c.r.publish.clone()) else {
-        return Image::Unjudged(
-            "the repository has no publish remote to push the candidate image build to".into(),
-        );
-    };
-    let branch = candidate_branch(&tree);
-    let mark = bake_mark(&tree, head);
-    let began = w.clock.now();
-    let build = w.forge.ami_result(&c.s.forge, &home_path, &branch);
-    let ours = || bake_recorded(w, label, c, batch, &mark);
-    let foreign_failure = matches!(build, Some(AmiBuild::Failure(..))) && !ours();
-    if !foreign_failure {
-        if let Some(done) = build.as_ref().and_then(|b| finished_build(w, &tree, b)) {
-            return release_branch(w, path, &remote, &branch, done);
-        }
-    }
-    let pending = Image::Pending {
-        tree: tree.clone(),
-        head: head.to_string(),
-        batch: batch.to_string(),
-        began,
-        stale: match &build {
-            Some(AmiBuild::Failure(run, _)) => Some(run.clone()),
-            _ => None,
-        },
-    };
-    match build {
-        None => Image::Unjudged("the forge cannot be read for the candidate round image build".into()),
-        Some(AmiBuild::NotStarted) | Some(AmiBuild::Failure(..)) => {
-            if let Some(v) = rebake(w, label, c, path, &remote, &home_path, head, &branch, &mark, batch) {
-                return v;
-            }
-            w.out(format!("queue.sh {label}: recipe {tree} has no image; dispatched the Round AMI build on {branch}"));
-            pending
-        }
-        Some(_) => pending,
-    }
-}
-
-/// The verdict of a build that has ended; None while it has not.
-fn finished_build(w: &World, tree: &str, build: &AmiBuild) -> Option<Image> {
-    match build {
-        AmiBuild::Failure(run, steps) => {
-            let at = steps
-                .first()
-                .cloned()
-                .unwrap_or_else(|| "<unknown step>".into());
-            Some(Image::Failed(format!("round image build {run} failed at {at}")))
-        }
-        AmiBuild::Success(run) => Some(match w.scripts.ami_for(tree) {
-            AmiLookup::Found(id) => Image::Candidate(id),
-            AmiLookup::Missing => Image::Unjudged(format!(
-                "round image build {run} succeeded but no image carries recipe {tree}"
-            )),
-            AmiLookup::Unreadable(e) => {
-                Image::Unjudged(format!("cannot read the round images: {e}"))
-            }
-        }),
-        _ => None,
-    }
-}
-
-/// A judged build's branch is deleted; an unjudged one is kept for the next look.
-fn release_branch(w: &World, path: &Path, remote: &str, branch: &str, verdict: Image) -> Image {
-    if !matches!(verdict, Image::Unjudged(_)) {
-        let _ = w.lib.push(path, remote, &format!(":refs/heads/{branch}"));
-    }
-    verdict
-}
-
-/// Waits for the bake `begin_candidate_image` left pending, up to `round_ami_wait_secs` from
-/// when it was dispatched.
-fn await_candidate_image(
-    w: &World,
-    label: &str,
-    c: &Ctx,
-    path: &Path,
-    pending: Image,
-) -> Image {
-    let Image::Pending { tree, head, batch, began, mut stale } = pending else {
-        return pending;
-    };
-    let branch = candidate_branch(&tree);
-    let mark = bake_mark(&tree, &head);
-    let (Ok(home), Some((remote, _))) = (resolve(w, label, Some(&c.s.home_repo)), c.r.publish.clone())
-    else {
-        return Image::Unjudged("cannot resolve the repository the Round AMI workflow runs in".into());
-    };
-    let Some(home_path) = home.r.path.clone() else {
-        return Image::Unjudged("the Round AMI workflow's repository has no path".into());
-    };
-    let mut idle = 0u32;
-    let mut rebaked = false;
-    let verdict = loop {
-        let build = w.forge.ami_result(&c.s.forge, &home_path, &branch);
-        let Some(build) = build else {
-            break Image::Unjudged("the forge cannot be read for the candidate round image build".into());
-        };
-        if matches!(&build, AmiBuild::Failure(run, _) if stale.as_ref() == Some(run)) {
-            idle += 1;
-            if idle >= AmiWait::IDLE_POLLS {
-                break Image::Unjudged(format!(
-                    "the Round AMI build dispatched on {branch} never started"
-                ));
-            }
-            w.clock.sleep(AmiWait::POLL_SECS); // waits-on: the dispatched run to replace the failed one; cap IDLE_POLLS
-            continue;
-        }
-        if !rebaked
-            && matches!(build, AmiBuild::Failure(..))
-            && !bake_recorded(w, label, c, &batch, &mark)
-        {
-            if let AmiBuild::Failure(run, _) = &build {
-                stale = Some(run.clone());
-            }
-            if let Some(v) = rebake(w, label, c, path, &remote, &home_path, &head, &branch, &mark, &batch) {
-                break v;
-            }
-            rebaked = true;
-            w.out(format!("queue.sh {label}: the build on {branch} failed for another head; rebuilt recipe {tree} from this head"));
-            continue;
-        }
-        if let Some(done) = finished_build(w, &tree, &build) {
-            break done;
-        }
-        match build {
-            AmiBuild::Running(run) => {
-                idle = 0;
-                w.out(format!(
-                    "queue.sh {label}: waiting for the candidate round image build {run}"
-                ));
-            }
-            _ => {
-                idle += 1;
-                if idle >= AmiWait::IDLE_POLLS {
-                    break Image::Unjudged(format!(
-                        "the Round AMI build dispatched on {branch} never started"
-                    ));
-                }
-            }
-        }
-        if w.clock.now().saturating_sub(began) >= c.s.round_ami_wait_secs {
-            break Image::Unjudged(format!(
-                "the candidate round image build did not finish within {}s",
-                c.s.round_ami_wait_secs
-            ));
-        }
-        w.clock.sleep(AmiWait::POLL_SECS); // waits-on: the Round AMI run on the candidate branch; cap round_ami_wait_secs
-    };
-    release_branch(w, path, &remote, &branch, verdict)
-}
-
 const FIXTURE_FAULT_TAIL: usize = 8;
 
 /// The fixture step's own failure, as testenv recorded it in the pulled results.
@@ -4352,49 +4003,17 @@ fn certify_pass(
         if let Err(e) = snapshot {
             return deny_list_unresolved(w, by, label, c, batch, &e);
         }
-        let mut image = begin_candidate_image(w, label, c, path, &wt, &head, batch);
-        let run_vm = |ami: Option<&str>, recipe: Option<&str>| {
-            w.scripts.round_vm(
-                &wt,
-                if rerun.is_some() { &only_dir } else { &results },
-                &base,
-                (batch, &c.r.name),
-                c.s.round_wall_secs,
-                &handle_of(c, batch),
-                ami,
-                recipe,
-                Some(&deny_path),
-                host_only,
-                rerun.as_ref().map(|(step, _)| step.as_str()),
-            )
-        };
-        let run_on = |image: &Image| match image {
-            Image::Failed(why) => RunOut {
-                rc: 4,
-                out: String::new(),
-                err: format!("build-error: {why}"),
-            },
-            Image::Unjudged(why) => RunOut {
-                rc: IMAGE_UNJUDGED,
-                out: String::new(),
-                err: format!("round image: {why}"),
-            },
-            Image::Candidate(id) => run_vm(Some(id), None),
-            Image::Pending { tree, .. } => run_vm(None, Some(tree)),
-            Image::Release => run_vm(None, None),
-        };
-        let mut out = run_on(&image);
-        if out.rc == IMAGE_PENDING && matches!(image, Image::Pending { .. }) {
-            image = await_candidate_image(w, label, c, path, image);
-            out = run_on(&image);
-        }
-        let mut ami = AmiWait::default();
-        while matches!(image, Image::Release)
-            && stale_ami_cause(&out).is_some()
-            && ami.step(w, label, c)
-        {
-            out = run_vm(None, None);
-        }
+        let out = w.scripts.round_vm(
+            &wt,
+            if rerun.is_some() { &only_dir } else { &results },
+            &base,
+            (batch, &c.r.name),
+            c.s.round_wall_secs,
+            &handle_of(c, batch),
+            Some(&deny_path),
+            host_only,
+            rerun.as_ref().map(|(step, _)| step.as_str()),
+        );
         if let Some((step, _)) = &rerun {
             round_rerun::replace_step_results(&results, &only_dir, step);
             let _ = fs::remove_dir_all(&only_dir);
@@ -4403,12 +4022,12 @@ fn certify_pass(
             .map(|h| h.trim().to_string())
             .unwrap_or_default();
         let _ = fs::remove_file(handle_of(c, batch));
-        let build_env = if out.rc == 4 && !matches!(image, Image::Failed(_)) {
+        let build_env = if out.rc == 4 {
             build_environment_cause(&out.err)
         } else {
             None
         };
-        if out.rc == 4 && !matches!(image, Image::Failed(_)) {
+        if out.rc == 4 {
             let wall = w.clock.now().saturating_sub(began);
             let _ = fs::create_dir_all(&results);
             let _ = fs::write(
@@ -4477,27 +4096,23 @@ fn certify_pass(
             )),
             4 => {
                 reds.push(BUILD_RED.into());
-                if let Image::Failed(why) = &image {
-                    w.out(format!("build-error={why}"));
-                } else if let Some(e) = first_build_error(&out.err) {
+                if let Some(e) = first_build_error(&out.err) {
                     w.out(format!("build-error={e}"));
                     w.out(format!("red-reason=workspace-build: {}", reason_form(&e)));
                 }
                 None
             }
-            IMAGE_UNJUDGED if matches!(image, Image::Unjudged(_)) => Some(out.err.clone()),
             124 | 137 if capped.is_some() => Some(over_cap_why(capped.as_deref().unwrap_or_default(), c.s.round_wall_secs)),
             124 | 137 => Some(format!(
                 "round-vm hung past its guard (guard=hang-guard elapsed={}s cap {}s)",
                 w.clock.now().saturating_sub(began),
                 c.s.round_wall_secs
             )),
-            rc => Some(match (stale_ami_cause(&out), fixture_fault_cause(&results), &vm_named, vm_fault_cause(&out.err)) {
-                (Some(cause), ..) => format!("{STALE_AMI_MARK}: {cause}"),
-                (None, Some(c), ..) => format!("round-vm exited {rc}: {c}"),
-                (None, None, Some(f), _) => f.cause.clone(),
-                (None, None, None, Some(c)) => format!("round-vm exited {rc}: {c}"),
-                (None, None, None, None) => format!("round-vm exited {rc}"),
+            rc => Some(match (fixture_fault_cause(&results), &vm_named, vm_fault_cause(&out.err)) {
+                (Some(c), ..) => format!("round-vm exited {rc}: {c}"),
+                (None, Some(f), _) => f.cause.clone(),
+                (None, None, Some(c)) => format!("round-vm exited {rc}: {c}"),
+                (None, None, None) => format!("round-vm exited {rc}"),
             }),
         };
         if let Some(why) = fault {
@@ -4523,7 +4138,7 @@ fn certify_pass(
             let reached_no_suite = found.is_empty()
                 && vm_named.is_none()
                 && fixture_fault_cause(&results).is_none()
-                && !matches!(out.rc, 0 | 1 | 4 | 124 | 137 | IMAGE_UNJUDGED);
+                && !matches!(out.rc, 0 | 1 | 4 | 124 | 137);
             if reached_no_suite {
                 return infra_pass(w, label, c, batch, &format!("{why}\n{shown}"));
             }

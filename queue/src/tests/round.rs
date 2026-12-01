@@ -8357,417 +8357,23 @@ fn an_own_testenv_repo_with_a_ci_entry_and_no_image_is_not_judged_and_runs_nothi
     assert!(!calls.iter().any(|c| c.contains("round-vm")), "{calls:?}");
 }
 
-const STALE_ACQUIRE: &str = "round-vm run: acquire failed: EC2 launch failed (placement ec2-always)\nclone refused: the newest round AMI ami-1 carries recipe-sha aa but this release's recipe is bb; run the round-ami-build workflow\n";
-
-fn stale_ami() -> RunOut {
-    RunOut {
-        rc: 2,
-        out: String::new(),
-        err: STALE_ACQUIRE.into(),
-    }
-}
-
-fn stale_world() -> (T, String) {
+#[test_id(tngzubb)]
+#[test]
+fn certify_on_a_head_whose_recipe_differs_runs_round_vm_once_and_asks_the_forge_for_no_image() {
     let t = round_world();
-    *t.scripts.round_vm_results.borrow_mut() = vec![("test-a.sh".into(), "ok 3 1 fp p e 0".into())];
-    assert_eq!(
-        t.run(&["round", "open", "--members", "sp-a"]),
-        0,
-        "{}",
-        t.err()
-    );
-    let batch = batch_of(&t);
-    (t, batch)
-}
-
-#[test_id(t9x3kir)]
-#[test]
-fn a_stale_round_image_waits_for_the_build_in_progress_then_proceeds() {
-    let (t, batch) = stale_world();
-    *t.scripts.round_vm_queue.borrow_mut() = vec![stale_ami(), stale_ami(), RunOut::default()];
-    *t.forge.ami_runs.borrow_mut() = vec![
-        Some(vec!["381189175".into()]),
-        Some(vec!["381189175".into()]),
-    ];
-
-    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
-    assert!(
-        t.out().contains("waiting for round AMI 381189175"),
-        "{}",
-        t.out()
-    );
-    let calls = t.forge.calls.borrow().join("\n");
-    assert!(!calls.contains("ami-dispatch"), "{calls}");
-    assert_eq!(calls.matches("ami-runs").count(), 2, "{calls}");
-}
-
-#[test_id(txzrl3m)]
-#[test]
-fn a_stale_round_image_with_no_build_running_triggers_exactly_one() {
-    let (t, batch) = stale_world();
-    *t.scripts.round_vm_queue.borrow_mut() = vec![stale_ami(), stale_ami(), RunOut::default()];
-    *t.forge.ami_runs.borrow_mut() = vec![Some(vec![]), Some(vec!["7".into()])];
-
-    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
-    let calls = t.forge.calls.borrow().join("\n");
-    assert_eq!(calls.matches("ami-dispatch").count(), 1, "{calls}");
-}
-
-#[test_id(tbhj8ts)]
-#[test]
-fn a_round_image_that_stays_stale_reports_the_acquire_error_itself() {
-    let (t, batch) = stale_world();
-    *t.scripts.round_vm.borrow_mut() = stale_ami();
-
-    assert_eq!(t.run(&["round", "certify", &batch]), 4);
-    let err = t.err();
-    assert!(
-        err.contains("round AMI is stale")
-            && err.contains("clone refused")
-            && err.contains("round-ami-build workflow"),
-        "{err}"
-    );
-    assert!(!err.contains("left no verdicts"), "{err}");
-}
-
-fn image_pending() -> RunOut {
-    RunOut {
-        rc: crate::ops::round::IMAGE_PENDING,
-        out: String::new(),
-        err: "round-vm run: the round image is still baking\n".into(),
-    }
-}
-
-fn recipe_changing_world() -> (T, String) {
-    let mut t = round_world();
-    t.lib.s.round_spill = "ec2-always".into();
     *t.scripts.recipe_release.borrow_mut() = Some("release-recipe".into());
     *t.scripts.recipe_tree.borrow_mut() = Some("candidate-recipe-sha".into());
     *t.scripts.round_vm_results.borrow_mut() = vec![("test-a.sh".into(), "ok 3 1 fp p e 0".into())];
-    assert_eq!(
-        t.run(&["round", "open", "--members", "sp-a"]),
-        0,
-        "{}",
-        t.err()
-    );
+    assert_eq!(t.run(&["round", "open", "--members", "sp-a"]), 0, "{}", t.err());
     let batch = batch_of(&t);
-    (t, batch)
-}
-
-#[test_id(tv839r1)]
-#[test]
-fn a_recipe_changing_round_builds_its_own_image_and_certifies_on_it() {
-    let (t, batch) = recipe_changing_world();
-    *t.scripts.round_vm_queue.borrow_mut() = vec![image_pending()];
-    *t.scripts.ami_for.borrow_mut() = vec![AmiLookup::Missing, AmiLookup::Found("ami-cand".into())];
-    *t.forge.ami_results.borrow_mut() = vec![
-        Some(AmiBuild::NotStarted),
-        Some(AmiBuild::Running("41".into())),
-        Some(AmiBuild::Success("41".into())),
-    ];
-
-    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
-    let branch = "spira-round-candidate/candidate-recipe-sha".to_string();
-    let forge = t.forge.calls.borrow().join("\n");
-    assert_eq!(
-        forge.matches(&format!("ami-dispatch {branch}")).count(),
-        1,
-        "{forge}"
-    );
-    assert!(
-        t.out()
-            .contains("waiting for the candidate round image build 41"),
-        "{}",
-        t.out()
-    );
-    let git = t.lib.calls.borrow().join("\n");
-    assert!(git.contains(&format!(":refs/heads/{branch}")), "{git}");
-    let vm = t.scripts.calls.borrow().join("\n");
-    assert!(vm.contains("ami=ami-cand"), "{vm}");
-}
-
-#[test_id(tbsyu49)]
-#[test]
-fn a_round_reheaded_after_an_eject_builds_a_new_image_instead_of_reusing_the_failed_one() {
-    let mut t = round_world();
-    t.lib.s.round_spill = "ec2-always".into();
-    *t.scripts.recipe_release.borrow_mut() = Some("release-recipe".into());
-    *t.scripts.recipe_tree.borrow_mut() = Some("candidate-recipe-sha".into());
-    *t.scripts.round_vm_results.borrow_mut() = vec![("test-a.sh".into(), "ok 3 1 fp p e 0".into())];
-    assert_eq!(
-        t.run(&["round", "open", "--members", "sp-a:ta,sp-b:tb"]),
-        0,
-        "{}",
-        t.err()
-    );
-    let batch = batch_of(&t);
-    *t.scripts.round_vm_queue.borrow_mut() = vec![image_pending(), image_pending()];
-    *t.forge.ami_results.borrow_mut() = vec![
-        Some(AmiBuild::NotStarted),
-        Some(AmiBuild::Failure(
-            "41".into(),
-            vec!["build / Build, image and tag".into()],
-        )),
-    ];
-    assert_eq!(t.run(&["round", "certify", &batch]), 1, "{}", t.err());
-    assert_eq!(
-        t.run(&["round", "eject", &batch, "sp-b", "--reason", "harness"]),
-        0,
-        "{}",
-        t.err()
-    );
-
-    *t.scripts.recipe_tree.borrow_mut() = Some("survivors-recipe-sha".into());
-    *t.forge.ami_results.borrow_mut() = vec![
-        Some(AmiBuild::NotStarted),
-        Some(AmiBuild::Success("42".into())),
-    ];
-    *t.scripts.ami_for.borrow_mut() = vec![AmiLookup::Missing, AmiLookup::Found("ami-new".into())];
-    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
-
-    let dispatched: std::collections::BTreeSet<String> = t
-        .forge
-        .calls
-        .borrow()
-        .iter()
-        .filter(|c| c.starts_with("ami-dispatch "))
-        .cloned()
-        .collect();
-    assert_eq!(
-        dispatched.len(),
-        2,
-        "a new head gets its own image build: {dispatched:?}"
-    );
-    let read: Vec<String> = t
-        .forge
-        .calls
-        .borrow()
-        .iter()
-        .filter(|c| c.starts_with("ami-result "))
-        .cloned()
-        .collect();
-    let second = dispatched
-        .iter()
-        .last()
-        .unwrap()
-        .replace("ami-dispatch ", "ami-result ");
-    assert!(read.contains(&second), "{read:?}");
-    assert!(second.contains("survivors-re"), "{second}");
-    assert!(t.scripts.calls.borrow().join("\n").contains("ami=ami-new"));
-}
-
-#[test_id(t04kg1n)]
-#[test]
-fn a_recipe_changing_round_placed_on_the_host_starts_its_pass_without_the_image() {
-    let (t, batch) = recipe_changing_world();
-    *t.forge.ami_results.borrow_mut() = vec![
-        Some(AmiBuild::NotStarted),
-        Some(AmiBuild::Running("41".into())),
-    ];
-
-    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
-    let vm: Vec<String> = t
-        .scripts
-        .calls
-        .borrow()
-        .iter()
-        .filter(|c| c.starts_with("round-vm "))
-        .cloned()
-        .collect();
-    assert_eq!(vm.len(), 1, "{vm:?}");
-    assert!(vm[0].contains("candidate-recipe=candidate-recipe-sha"), "{vm:?}");
-    assert!(!vm[0].contains("ami="), "{vm:?}");
-    let forge = t.forge.calls.borrow().join("\n");
-    assert_eq!(forge.matches("ami-dispatch").count(), 1, "{forge}");
-    assert!(
-        !t.out().contains("waiting for the candidate round image build"),
-        "{}",
-        t.out()
-    );
-}
-
-#[test_id(tuki3yw)]
-#[test]
-fn a_recipe_changing_round_placed_on_ec2_waits_for_its_image_then_runs_on_it() {
-    let (t, batch) = recipe_changing_world();
-    *t.scripts.round_vm_queue.borrow_mut() = vec![image_pending()];
-    *t.scripts.ami_for.borrow_mut() = vec![AmiLookup::Missing, AmiLookup::Found("ami-cand".into())];
-    *t.forge.ami_results.borrow_mut() = vec![
-        Some(AmiBuild::NotStarted),
-        Some(AmiBuild::Running("41".into())),
-        Some(AmiBuild::Success("41".into())),
-    ];
-
-    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
-    let vm: Vec<String> = t
-        .scripts
-        .calls
-        .borrow()
-        .iter()
-        .filter(|c| c.starts_with("round-vm "))
-        .cloned()
-        .collect();
-    assert_eq!(vm.len(), 2, "{vm:?}");
-    assert!(!vm[0].contains("ami="), "{vm:?}");
-    assert!(vm[1].contains("ami=ami-cand"), "{vm:?}");
-    assert!(
-        t.out()
-            .contains("waiting for the candidate round image build 41"),
-        "{}",
-        t.out()
-    );
-}
-
-#[test_id(t3s65fn)]
-#[test]
-fn two_rounds_of_one_recipe_share_one_image_build() {
-    let (t, first) = recipe_changing_world();
-    t.forge.ami_branches_dispatched_only.set(true);
-    *t.forge.ami_results.borrow_mut() = vec![Some(AmiBuild::Running("41".into()))];
-
-    assert_eq!(t.run(&["round", "certify", &first]), 0, "{}", t.err());
-    assert_eq!(
-        t.run(&["round", "abandon", &first, "--reason", "next round"]),
-        0,
-        "{}",
-        t.err()
-    );
-    assert_eq!(
-        t.run(&["round", "open", "--members", "sp-b"]),
-        0,
-        "{}",
-        t.err()
-    );
-    let second = batch_of(&t);
-    assert_eq!(t.run(&["round", "certify", &second]), 0, "{}", t.err());
-    let forge = t.forge.calls.borrow().clone();
-    assert_eq!(
-        forge.iter().filter(|c| c.starts_with("ami-dispatch")).count(),
-        1,
-        "{forge:?}"
-    );
-    let read: std::collections::BTreeSet<&String> =
-        forge.iter().filter(|c| c.starts_with("ami-result")).collect();
-    assert_eq!(
-        read.into_iter().collect::<Vec<_>>(),
-        vec!["ami-result spira-round-candidate/candidate-recipe-sha"],
-        "{forge:?}"
-    );
-}
-
-#[test_id(t1xc2tq)]
-#[test]
-fn a_failed_bake_for_another_head_of_the_same_recipe_is_rebuilt_not_read() {
-    let (t, batch) = recipe_changing_world();
-    *t.forge.ami_results.borrow_mut() = vec![
-        Some(AmiBuild::Failure("40".into(), vec!["build / x".into()])),
-        Some(AmiBuild::Running("41".into())),
-    ];
-
-    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
-    let forge = t.forge.calls.borrow().join("\n");
-    assert_eq!(forge.matches("ami-dispatch ").count(), 1, "{forge}");
-    let git = t.lib.calls.borrow().join("\n");
-    assert_eq!(
-        git.matches("+merged-ta:refs/heads/spira-round-candidate/candidate-recipe-sha")
-            .count(),
-        1,
-        "{git}"
-    );
-    assert!(!t.out().contains("red=workspace-build"), "{}", t.out());
-}
-
-#[test_id(tdyvtof)]
-#[test]
-fn an_ec2_pass_does_not_red_on_the_stale_failure_a_rebuild_has_not_yet_replaced() {
-    let (t, batch) = recipe_changing_world();
-    *t.scripts.round_vm_queue.borrow_mut() = vec![image_pending()];
-    *t.scripts.ami_for.borrow_mut() = vec![AmiLookup::Missing, AmiLookup::Found("ami-cand".into())];
-    let old = || Some(AmiBuild::Failure("40".into(), vec!["build / x".into()]));
-    *t.forge.ami_results.borrow_mut() =
-        vec![old(), old(), old(), Some(AmiBuild::Success("41".into()))];
-
-    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
-    let forge = t.forge.calls.borrow().join("\n");
-    assert_eq!(forge.matches("ami-dispatch ").count(), 1, "{forge}");
-    let vm = t.scripts.calls.borrow().join("\n");
-    assert!(vm.contains("ami=ami-cand"), "{vm}");
-    assert!(!t.out().contains("red=workspace-build"), "{}", t.out());
-}
-
-#[test_id(t7f7a9x)]
-#[test]
-fn a_recipe_already_imaged_dispatches_no_build() {
-    let (t, batch) = recipe_changing_world();
-    *t.scripts.ami_for.borrow_mut() = vec![AmiLookup::Found("ami-have".into())];
-
-    assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
-    let forge = t.forge.calls.borrow().join("\n");
-    assert!(!forge.contains("ami-dispatch"), "{forge}");
-    assert!(t.scripts.calls.borrow().join("\n").contains("ami=ami-have"));
-    let git = t.lib.calls.borrow().join("\n");
-    assert!(
-        git.contains("push origin :refs/heads/spira-round-candidate/candidate-recipe-sha"),
-        "{git}"
-    );
-}
-
-#[test_id(tybk44b)]
-#[test]
-fn a_recipe_change_whose_image_fails_to_build_reds_the_round_naming_the_step() {
-    let (t, batch) = recipe_changing_world();
-    *t.scripts.round_vm_queue.borrow_mut() = vec![image_pending()];
-    *t.forge.ami_results.borrow_mut() = vec![
-        Some(AmiBuild::NotStarted),
-        Some(AmiBuild::Failure(
-            "41".into(),
-            vec!["build / Build, image and tag".into()],
-        )),
-    ];
-
-    assert_eq!(t.run(&["round", "certify", &batch]), 1, "{}", t.err());
-    assert!(t.out().contains("red=workspace-build"), "{}", t.out());
-    assert!(
-        t.out()
-            .contains("build-error=round image build 41 failed at build / Build, image and tag"),
-        "{}",
-        t.out()
-    );
-    let vm = t.scripts.calls.borrow().join("\n");
-    assert_eq!(vm.matches("round-vm ").count(), 1, "{vm}");
-    assert!(!vm.contains("ami="), "{vm}");
-}
-
-#[test_id(tks7r16)]
-#[test]
-fn a_round_whose_recipe_is_the_releases_never_touches_the_image_build() {
-    let (t, batch) = recipe_changing_world();
-    *t.scripts.recipe_tree.borrow_mut() = Some("release-recipe".into());
 
     assert_eq!(t.run(&["round", "certify", &batch]), 0, "{}", t.err());
     let forge = t.forge.calls.borrow().join("\n");
     assert!(!forge.contains("ami-"), "{forge}");
-    assert!(!t.scripts.calls.borrow().join("\n").contains("ami="));
-}
-
-#[test_id(txpcjc1)]
-#[test]
-fn a_candidate_image_build_that_outlasts_its_wait_leaves_the_round_unjudged() {
-    let (t, batch) = recipe_changing_world();
-    *t.scripts.round_vm_queue.borrow_mut() = vec![image_pending()];
-    *t.forge.ami_results.borrow_mut() = vec![Some(AmiBuild::Running("41".into()))];
-
-    assert_eq!(
-        t.run(&["round", "certify", &batch]),
-        crate::ops::round::FAULT,
-        "{}",
-        t.err()
-    );
-    assert!(
-        t.err().contains("did not finish within 5400s"),
-        "{}",
-        t.err()
-    );
+    let calls = t.scripts.calls.borrow();
+    let vm: Vec<&String> = calls.iter().filter(|c| c.starts_with("round-vm ")).collect();
+    assert_eq!(vm.len(), 1, "{calls:?}");
+    assert!(!vm[0].contains("candidate-recipe=") && !vm[0].contains("ami="), "{vm:?}");
 }
 
 #[test_id(tg9o94t)]
@@ -10575,37 +10181,22 @@ fn open_skips_by_name_a_member_whose_image_nothing_holds_and_cuts_the_rest() {
     let line = o.lines().find(|l| l.starts_with("refused=sp-a kind=image-absent image=tagz why=")).unwrap_or_else(|| panic!("{o}"));
     assert!(line.contains("localhost/spira-testenv:tagz") && line.contains(spira_config::recipe::HAND_BUILD), "{line}");
     assert!(!o.lines().any(|l| l.starts_with("refused=sp-b")), "the others are cut: {o}");
-    assert!(!t.scripts.calls.borrow().iter().any(|c| c.starts_with("ami-for")), "no AMI is asked");
-}
-
-#[test_id(taf27bb)]
-#[test]
-fn open_refuses_a_mover_the_host_lacks_though_a_round_ami_exists_for_the_recipe() {
-    let t = image_world(&[("ta", "spira/deps.toml")]);
-    *t.scripts.ami_for.borrow_mut() = vec![AmiLookup::Found("ami-1".into())];
-    assert_eq!(t.run(&["round", "open", "--members", "sp-a,sp-b"]), 1, "{}", t.err());
-    let o = t.out();
-    assert!(o.lines().any(|l| l.starts_with("refused=sp-a kind=image-absent image=tagz why=")), "{o}");
-    assert!(!t.scripts.calls.borrow().iter().any(|c| c.starts_with("ami-for")));
 }
 
 #[test_id(tphsups)]
 #[test]
-fn open_admits_a_mover_whose_image_the_host_holds_without_asking_for_an_ami() {
+fn open_admits_a_mover_whose_image_the_host_holds() {
     let t = image_world(&[("ta", "spira/deps.toml")]);
     t.scripts.image_check.borrow_mut().insert("ta".into(), ImageCheck::Present);
     assert_eq!(t.run(&["round", "open", "--members", "sp-a,sp-b"]), 0, "{}", t.err());
-    assert!(!t.scripts.calls.borrow().iter().any(|c| c.starts_with("ami-for")));
 }
 
 #[test_id(t7z9r6d)]
 #[test]
 fn open_skips_a_recipe_changing_mover_without_hashing_a_tree_that_lacks_its_change() {
     let t = image_world(&[("ta", "spira/testenv/Containerfile")]);
-    *t.scripts.ami_for.borrow_mut() = vec![AmiLookup::Found("ami-old".into())];
     assert_eq!(t.run(&["round", "open", "--members", "sp-a,sp-b"]), 1, "{}", t.err());
     assert!(t.out().contains("refused=sp-a kind=image-absent"), "{}", t.out());
-    assert!(!t.scripts.calls.borrow().iter().any(|c| c.starts_with("ami-for")));
 }
 
 #[test_id(tnhn7bh)]

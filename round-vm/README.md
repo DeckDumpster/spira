@@ -135,9 +135,7 @@ A refused pass leases no machine: it does not fall back to the pool.
 
 Host pressure is recorded and never judged. Once a pass holds the slot, `round-vm` reads the kernel's
 five-minute averages of io `full` and cpu `some` pressure and writes them to `runner.place`; no threshold
-is compared with them, and a reading that is absent is written as an empty value. The registry also
-declares `SPIRA_ROUND_VM_HOST_IO_FULL_5M_TM90` and `SPIRA_ROUND_VM_HOST_CPU_SOME_5M_TM90`; no program reads
-either.
+is compared with them, and a reading that is absent is written as an empty value.
 
 `--place host` removes the pool as an alternative. A pinned pass waits for the slot in the same way, and is
 refused at once, with exit 2, when the host is `off`, when the host's store lacks the image, or when a
@@ -314,7 +312,7 @@ fenced on the exact name this run gave it; one that cannot be destroyed is named
 |---|---|---|
 | exit 2, "not a git checkout", "host key not readable", "host address unresolved" | the pass was refused before it began | fix the named setting |
 | `waiting for the host round slot held by pid <n> (<s>s of <wall>s)` on stderr every 30 seconds | another pass holds the host slot | nothing to do; the pass starts when the holder ends |
-| exit 2, "the host round slot stayed taken by pid <n> for <s>s, past the run's <wall>s wall", ending "no VM is leased" or, when pinned, "the run was pinned by --place host and does not spill" | the slot stayed taken for `SPIRA_ROUND_CERTIFY_WALL_SECS` | wait for the holder, then run the pass again |
+| exit 2, "the host round slot stayed taken by pid <n> for <s>s, past the run's <wall>s wall", ending "no VM is leased" or, when pinned, "the run was pinned by --place host and never runs on a VM" | the slot stayed taken for `SPIRA_ROUND_CERTIFY_WALL_SECS` | wait for the holder, then run the pass again |
 | exit 2, "the host round slot is unreadable" | `host-round.lock` in the state directory could not be opened | fix the file or the directory's permissions |
 | exit 2, pinned run refused naming an image tag | `--place host` and the host's store lacks the tree's image | build the image, or drop the pin |
 | exit 2, pinned run refused, "the host is off" or "no --round-repo names the repository's warm cache" | `--place host` on a pass the host cannot take | set `SPIRA_ROUND_VM_HOST` to `on`, name the repository, or drop the pin |

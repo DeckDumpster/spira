@@ -54,6 +54,11 @@ pub fn messages(run: &GateRun, killed_by: Option<&Stopped>, tree: &str, reds: &[
     out
 }
 
+/// A red test is news to whoever is listening; a trial's result is retained.
+pub fn class_of(topic: &str) -> spira_pub::Class {
+    if topic.starts_with("test/") { spira_pub::Class::Chatter } else { spira_pub::Class::State }
+}
+
 /// Publishes `messages` and waits for the broker to take them. A broker that cannot be
 /// reached is tried once, not once per message.
 pub fn send(publisher: Result<Publisher, PubError>, messages: &[(String, Value)]) {
@@ -62,8 +67,7 @@ pub fn send(publisher: Result<Publisher, PubError>, messages: &[(String, Value)]
         Err(e) => return eprintln!("gate: nothing published: {e}"),
     };
     for (topic, payload) in messages {
-        let class = if topic.starts_with("test/") { spira_pub::Class::Chatter } else { spira_pub::Class::State };
-        if matches!(publisher.publish(class, topic, payload), Err(PubError::Unreachable { .. } | PubError::Timeout)) {
+        if matches!(publisher.publish(class_of(topic), topic, payload), Err(PubError::Unreachable { .. } | PubError::Timeout)) {
             break;
         }
     }

@@ -54,6 +54,36 @@ fn a_landing_whose_member_moved_after_the_plan_writes_nothing() {
     }
 }
 
+#[test_id(tauz703)]
+#[test]
+fn a_landing_names_each_member_whose_bead_row_did_not_take_delivered() {
+    let r = Rig::new();
+    green_round(&r);
+    put_records(&r, &[("sp-a".to_string(), "spira", BeadState::Dropped)]);
+    r.s.delete("sp-b", false, &r.req()).unwrap();
+    assert!(r.s.record("sp-b").unwrap().is_none(), "positive control: sp-b has no row");
+    let (rc, out) = r.lc(&["land", "b-1", "--expect", "GREEN", "--version", "4", "--actor", "test", "--sha", "M1"]);
+    assert_eq!(rc, 0, "the fast-forward is still recorded: {out}");
+    let answer: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let named: Vec<&str> = answer["undelivered"].as_array().unwrap_or_else(|| panic!("the answer names no member: {out}")).iter().filter_map(|v| v.as_str()).collect();
+    assert_eq!(named.len(), 2, "{out}");
+    assert!(named[0].starts_with("member sp-a: bead row did not take Delivered: Terminal"), "{out}");
+    assert_eq!(named[1], "member sp-b: bead row did not take Delivered: no lifecycle row");
+    assert_eq!(r.s.batch("b-1").unwrap().unwrap().1.value.row.state, BatchState::Landed);
+    let history = r.s.history("sp-a", Some("bead")).unwrap();
+    assert!(history.iter().any(|c| c.audit.event == "Delivered" && !c.audit.applied && c.audit.evidence["note"].as_str() == Some(named[0])), "{history:?}");
+}
+
+#[test_id(tz99khw)]
+#[test]
+fn a_landing_whose_every_member_took_delivered_names_none() {
+    let r = Rig::new();
+    green_round(&r);
+    let (rc, out) = r.lc(&["land", "b-1", "--expect", "GREEN", "--version", "4", "--actor", "test", "--sha", "M1"]);
+    assert_eq!(rc, 0, "{out}");
+    assert!(!out.contains("undelivered"), "{out}");
+}
+
 #[test_id(twklda8)]
 #[test]
 fn a_batch_event_its_machine_refuses_writes_no_round_and_is_audited() {

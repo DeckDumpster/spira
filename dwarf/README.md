@@ -86,7 +86,6 @@ Topics published (retained, through the broker): `session/<bead>/state` and
 | `<run>/capacity-pause`, `capacity-probe-last`, `capacity-withdrawn` | The account capacity pause, the last probe time, and the ledger of refusals already repaid. |
 | `<mail>/dwarf-<bead>/{new,cur,tmp}` | The dwarf's mailbox, open while its session runs. |
 | `<gitdir>/spira-dirty-before` | Files dirty in the worktree before the session, one per line. |
-| `<run>/<bead>.pilgrim-world/` | A pilgrim session's private world (its own store, registry and fixture repository). |
 | Lifecycle facts `session` and `checkpointed` | `session` is `<uuid> <rune> <persona hash> <worktree>`; `checkpointed` is an epoch. |
 | The memories cache (`SPIRA_MEMORIES_CACHE`) | The statute list as JSON, reused for `SPIRA_MEMORIES_CACHE_AGE` seconds. |
 
@@ -170,9 +169,9 @@ the toolchain; a release without `model-bin/work` refuses the start. The `--sett
 hooks: PostToolUse mail delivery and, for a habits rune, `habits`; PreToolUse `dwarf-fence.sh`,
 `dwarf-amend-block.sh`, `statute-check-hook.sh`, `script-running-guard.sh`, `dwarf search-fence` and, for
 shell calls, `dwarf bash-stdin`. A rune that builds leases one build directory for the bead and points
-`CARGO_TARGET_DIR` at it. Dwarves started together sleep a random jitter first. A pilgrim rune gets a
-private world from `sim world up --pilgrim` and, when the repository names an MCP server, a site sign-in
-through `pilgrim-login`.
+`CARGO_TARGET_DIR` at it. Dwarves started together sleep a random jitter first. A pilgrim rune walks the real
+system: when the repository names an MCP server, `pilgrim-login` signs it in to the site before the session
+and the server is released after it (`pilgrim_site.rs`); with no site, nothing runs first.
 
 **Heartbeat.** Every `RUNE_HEARTBEAT_SECONDS` the heartbeat thread renews the claim lease to now plus the
 lease length, renews the identity lease, and publishes the session's state and age marks. It decides from

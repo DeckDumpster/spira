@@ -154,7 +154,7 @@ mod tests {
     const NOW: u64 = 1_793_664_000_000;
 
     fn reading(passes: u64) -> Reading {
-        Reading { passes, infra_incomplete_share: 0.0, over_cap_share: 0.0, slots_in_use: vec![("proxmox".into(), 0), ("ec2".into(), 0)] }
+        Reading { passes, infra_incomplete_share: 0.0, over_cap_share: 0.0, slots_in_use: vec![("proxmox".into(), 0)] }
     }
 
     fn published(r: Reading) -> Carry {

@@ -1,5 +1,6 @@
-# pilgrim.rune — the Pilgrim: uses a shipped feature end to end, as a customer, on its own
-# identity and tenants, and files each defect it finds. Woken by a pilgrimage bead, never by
+# pilgrim.rune — the Pilgrim: uses a shipped feature end to end, as a customer, and files each
+# defect it finds. It walks the real system: the deployed site as its own account, or the
+# production installation read-only for a Spira feature. Woken by a pilgrimage bead, never by
 # plan work.
 
 RUNE_NAME=pilgrim

@@ -9,6 +9,8 @@ use state_store::{LogEntry, Rev};
 
 pub const REVLOG: &str = "revlog";
 pub const SNAPSHOT: &str = "snapshot";
+/// A snapshot's SHA-256 as it was staged, under the snapshot's own name.
+pub const SUM: &str = "sum";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Run {

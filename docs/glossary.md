@@ -411,8 +411,8 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
   the issue can be commented on and closed. [gh-intake](../gh-intake/README.md)
 - **Persona**: the role a session plays, defined by its rune. [dwarves and work](components/dwarves-and-work.md)
 - **Phase**: the part of a round pass: `build`, then `suites`. [rounds and landing](components/rounds-and-landing.md)
-- **Pilgrimage**: the repeated customer-style walk of a shipped feature until one walk is clean; it runs in
-  a pilgrim world, a private scratch world. [pilgrimage](../pilgrimage/README.md)
+- **Pilgrimage**: the repeated customer-style walk of a shipped feature until one walk is clean; it walks
+  the real system: a deployed site, or the production installation read-only. [pilgrimage](../pilgrimage/README.md)
 - **Pin**: a language version named in one of a repository's pin files. [runtime-watch](../runtime-watch/README.md)
 - **Pinned settings / re-pin**: configuration the scheduler reads once at start, and rereading one key in
   the running loop. [spira-runtime](../spira-runtime/README.md)

@@ -93,6 +93,94 @@ fn t3_a_pin_goes_stale_is_filed_once_and_files_again_after_its_bump_closes() {
     assert_eq!(asked(&r, FILE_BUMP).len(), 2, "closed → stale-unfiled → filed again");
 }
 
+/// A store whose live list is whatever the test last set.
+struct LiveList(Mutex<Result<(i32, String, String), String>>);
+
+impl spira_store::lc_call::Transport for LiveList {
+    fn exchange(&self, argv: &[String], _: Option<&str>, _: std::time::Duration) -> Result<spira_store::lc_call::Reply, String> {
+        assert_eq!(argv, ["list", "--live", "--repo", "spira"]);
+        let (code, out, err) = self.0.lock().unwrap().clone()?;
+        Ok(spira_store::lc_call::Reply { code, out, err, read_ended: false })
+    }
+}
+
+fn git(repo: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git").arg("-C").arg(repo).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+/// A checkout whose `local/main` pins rust 1.91 and carries one file that does not name it.
+fn pinned_checkout(tag: &str) -> testkit::TempDir {
+    let dir = testkit::TempDir::new(tag);
+    git(dir.path(), &["init", "-q", "-b", "local/main"]);
+    std::fs::write(dir.join("rust-toolchain.toml"), "[toolchain]\nchannel = \"1.91\"\n").unwrap();
+    std::fs::write(dir.join("notes"), "unrelated\n").unwrap();
+    // The escape makes this pin's needle, `>=18`, text that no file holds.
+    std::fs::write(dir.join("package.json"), "{\"engines\":{\"node\":\"\\u003e=18\"}}\n").unwrap();
+    git(dir.path(), &["add", "."]);
+    git(dir.path(), &["commit", "-q", "-m", "pin"]);
+    dir
+}
+
+/// The real probe over `repo` and `store`, with upstream stable at 1.93.
+fn probe(repo: &std::path::Path, store: &Arc<LiveList>, ledger: &str) -> Result<String, String> {
+    let row = format!("spira|{}|queue|local/main||true\n", repo.display());
+    let env = [("SPIRA_HOME_REPO".to_string(), "spira".to_string())].into();
+    let registry = spira_config::repos::Registry::new(Some(&row), &env, repo);
+    let lc = spira_store::lc_call::LcClient::over(store.clone(), true);
+    observe_over(ledger, &registry, &lc, &|url| Ok(if url.contains("rust") { "[pkg.rust]\nversion = \"1.93.0 (abc 2026-10-30)\"\n".into() } else { "[]".into() }))
+}
+
+#[test_id(tpgfkgw)]
+#[test]
+fn a_live_list_that_cannot_be_read_fails_the_probe_and_files_no_second_bump() {
+    let repo = pinned_checkout("watch-runtime-live-list");
+    let open = r#"[{"bead_id":"sp-open","state":"READY","title":"bump rust 1.91 to 1.93"}]"#;
+    let store = Arc::new(LiveList(Mutex::new(Ok((0, open.into(), String::new())))));
+    let (_, stream, kind) = WatchRuntime::boot();
+    let (path, held) = (repo.path().to_path_buf(), store.clone());
+    let answers = Arc::new(Mutex::new(Vec::new()));
+    let seen = answers.clone();
+    let mut r = TaskRig::new(1, WatchRuntime::new(config()).registration())
+        .unwrap()
+        .double(OBSERVE, move |ledger| {
+            let answer = probe(&path, &held, ledger);
+            seen.lock().unwrap().push(answer.clone());
+            answer
+        })
+        .double(FILE_BUMP, |_| Ok("sp-bump2".into()))
+        .double(METRICS, |_| Ok("{}".into()))
+        .double(LOG, |l| Ok(l.into()));
+    r.tick(stream, kind).unwrap();
+    assert!(asked(&r, FILE_BUMP).is_empty(), "the listed bump is open");
+    for (unread, cause) in [
+        (Err("socket closed".to_string()), "socket closed"),
+        (Ok((2, String::new(), "the control store is unreadable".to_string())), "the control store is unreadable"),
+        (Ok((0, "not json".to_string(), String::new())), "expected"),
+    ] {
+        *store.0.lock().unwrap() = unread;
+        r.advance(CADENCE_MS).unwrap();
+        assert!(asked(&r, FILE_BUMP).is_empty(), "{cause}: an unread list is not \"no open bump\"");
+        let why = answers.lock().unwrap().last().unwrap().clone().expect_err(cause);
+        assert!(why.contains("spira: spira-lc list --live --repo spira") && why.contains(cause), "{why}");
+    }
+}
+
+#[test_id(terakp4)]
+#[test]
+fn a_pin_grep_that_fails_fails_the_probe_and_one_that_matches_nothing_does_not() {
+    let repo = pinned_checkout("watch-runtime-pin-grep");
+    let store = Arc::new(LiveList(Mutex::new(Ok((0, "[]".into(), String::new())))));
+    let snap: Snapshot = serde_json::from_str(&probe(repo.path(), &store, "{}").unwrap()).unwrap();
+    assert_eq!(snap.repos[0].naming["1.91"], ["rust-toolchain.toml"], "positive control: a pin's files are named");
+    assert_eq!(snap.repos[0].naming[">=18"], [""; 0], "a grep that matches nothing is an answer");
+    let blob = git(repo.path(), &["rev-parse", "local/main:notes"]);
+    std::fs::remove_file(repo.join(".git/objects").join(&blob[..2]).join(&blob[2..])).unwrap();
+    let why = probe(repo.path(), &store, "{}").unwrap_err();
+    assert!(why.contains("spira: git grep") && why.contains(&blob), "{why}");
+}
+
 #[test_id(tvnc81q)]
 #[test]
 fn t4_every_effect_has_a_runner_and_a_double_and_the_module_spawns_nothing() {

@@ -37,7 +37,7 @@ fn the_gates_socket_is_the_socket_the_marker_sits_beside_and_the_serve_listens_o
     );
     assert_eq!(world::serve_argv(w).last(), Some(&socket));
     assert_eq!(
-        spira_store::lc_call::pilgrim_world_marker(&socket),
+        world::pilgrim_world_marker(&socket),
         format!("{socket}.pilgrim-world")
     );
 }
@@ -47,7 +47,7 @@ fn the_gates_socket_is_the_socket_the_marker_sits_beside_and_the_serve_listens_o
 fn a_marker_is_refused_beside_any_socket_that_is_not_a_sim_worlds() {
     let t = testkit::TempDir::new("pw-guard");
     assert!(world::make_pilgrim_world(t.path()).is_err());
-    assert!(!Path::new(&spira_store::lc_call::pilgrim_world_marker(
+    assert!(!Path::new(&world::pilgrim_world_marker(
         &lc_socket(t.path()).display().to_string()
     ))
     .exists());
@@ -108,9 +108,6 @@ fn a_pilgrim_files_links_and_closes_in_a_world_of_its_own_and_both_views_follow(
         .find(|(k, _)| k == "SPIRA_LC_SOCKET")
         .map(|(_, v)| v);
     assert_eq!(gate_socket, Some(lc_socket(&dir).display().to_string()));
-    let env_text = std::fs::read_to_string(dir.join("config/sim.env")).unwrap();
-    let named = dwarf::pilgrim_world::model_env(&dir, &env_text).unwrap();
-    assert!(named.contains(&("PILGRIM_TOML".to_string(), dir.join("config/sim.toml").display().to_string())), "{named:?}");
 
     pilgrim::up(&dir, pilgrim::FIXTURE, &ProcessSteps).unwrap();
     let loom = pilgrim::Loom::start(&dir).unwrap();

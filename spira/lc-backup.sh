@@ -4,7 +4,8 @@
 #
 #   lc-backup.sh run                 per database: sync the local backup dir, upload its new table files and a new manifest, stamp it
 #   lc-backup.sh age [--now EPOCH]   exit 0 when every database's newest good backup is younger than SPIRA_LC_BACKUP_MAX_AGE
-#   lc-backup.sh drill [--db NAME [--manifest FILE]]   per database: restore the newest uploaded manifest's file set into a scratch dir; row counts must equal live; exit 1 with a recorded DEFERRED verdict when the store stays busy past the wait cap (once a week, no second slot). With SPIRA_LC_STORE_PATH set, the control store (--db control) first: spira-lc admin-drill
+#   lc-backup.sh drill [--db NAME [--manifest FILE]]   per database: restore the newest uploaded manifest's file set into a scratch dir, as `restore` does from a tree laid out like the bucket; row counts must equal live; exit 1 with a recorded DEFERRED verdict when the store stays busy past the wait cap (once a week, no second slot). With SPIRA_LC_STORE_PATH set, the control store (--db control) first: spira-lc admin-drill
+#   lc-backup.sh restore --from DIR --db DB --into DATA_DIR   restore one database from a downloaded copy of the bucket (DIR/DB/{manifests,files}) as DATA_DIR/DB, and require the newest manifest's head in its history
 #   lc-backup.sh watch [--interval S] [--ticks N]   watchd daemon: mails the crossing into and out of stale
 #   lc-backup.sh health              exit non-zero when the watch loop has stopped polling
 #   lc-backup.sh explain             after a failed run: put the log's last error line on stderr and in the journal
@@ -15,7 +16,8 @@
 # upload is an s3:PutObject through `spira-lc admin-dolt-ship`, and nothing here lists, reads or
 # deletes the bucket. Table files are content-addressed, so each goes up once, under
 # <db>/files/<name>; each run's manifest goes under a new key, <db>/manifests/<stamp>-<head>.
-# Restoring from the bucket is the operator's, under their own identity (docs/operating.md).
+# Downloading from the bucket is the operator's, under their own identity (docs/operating.md);
+# `restore` reads the downloaded files.
 #
 # The sync goes through the running server (`dolt sql` in the database directory), so it is one
 # consistent commit however busy the store is. Only committed history syncs, so the working set
@@ -36,10 +38,11 @@
 # <url>/archive/test-registry-<stamp>.sqlite by `spira-lc admin-archive-put`; its stamp and age
 # are read like a database's. A restore is one file copied back (docs/operating.md).
 #
-# The control store is not shipped here: lc-serve ships it to revlog/ and snapshot/ under the same
-# URL, and the drill restores its local copies with `spira-lc admin-drill`. Retention is the
-# bucket's lifecycle rule, which must expire revision runs no sooner than snapshots and must
-# never expire <db>/files/: a file is uploaded once and every later manifest may name it.
+# The control store is not shipped here: lc-serve stages it and lc.ship uploads it to revlog/,
+# snapshot/ and sum/ under the same URL, and the drill restores its local copies with `spira-lc
+# admin-drill`. Retention is the bucket's lifecycle rule, which must expire revision runs and
+# snapshot sums no sooner than snapshots, and must never expire <db>/files/: a file is uploaded
+# once and every later manifest may name it.
 #
 # The stamp's third field is bd's planning watermark when it was synced (`-` when unstamped).
 
@@ -264,12 +267,12 @@ _lcb_drill_fail() {
     return 1
 }
 
-# Runs one query on the restored copy: rows (header dropped) on stdout, exit code and stderr kept under $scratch/$tag.
+# Runs one query on the restored copy in $data/$db: rows (header dropped) on stdout, exit code and stderr kept under $work/$tag.
 _lcb_restored_sql() {
-    local scratch="$1" db="$2" tag="$3" out rc
-    # batch-job: reads of the restored scratch copy
-    out="$( cd "$scratch/$db" && dolt sql -r csv -q "$4" 2>"$scratch/$tag.err" )"; rc=$?
-    printf '%s\n' "$rc" > "$scratch/$tag.rc"
+    local work="$1" data="$2" db="$3" tag="$4" out rc
+    # batch-job: reads of the restored copy
+    out="$( cd "$data/$db" && dolt sql -r csv -q "$5" 2>"$work/$tag.err" )"; rc=$?
+    printf '%s\n' "$rc" > "$work/$tag.rc"
     printf '%s\n' "$out" | tail -n +2
     return "$rc"
 }
@@ -286,10 +289,76 @@ _lcb_query_report() {
     done
 }
 
-# The restore source is laid down as an off-box restore would be: a fresh dir holding the newest
-# uploaded manifest (or the one named) and only the files it names, never the backup dir itself.
+# The restore an operator runs and the drill proves: assemble a fresh source under $work from what
+# the assemble arguments name, restore it as $data/$db, and require the manifest's head in the
+# restored history. $admit (a function) may refuse the assembled set before anything is restored.
+# Leaves _LCB_HEAD, _LCB_MANIFEST, _LCB_BYTES and _LCB_LIVE_HEAD; a failure is told in _LCB_WHY.
+_lcb_restore() {
+    local work="$1" data="$2" db="$3" admit="$4" set rc held
+    shift 4
+    _LCB_WHY=""
+    set="$(spira-lc admin-dolt-assemble "$@" --out "$work/snap" 2>&1)"; rc=$?
+    _lcb_lap assemble
+    [ "$rc" = 0 ] || { _LCB_WHY="$db: cannot lay down the manifest's file set: ${set:-(no output)}"; return 1; }
+    read -r _LCB_HEAD _ _LCB_BYTES _LCB_MANIFEST <<<"$set"
+    _LCB_MANIFEST="$(basename "${_LCB_MANIFEST:-?}")"
+    "$admit" "$work" || return 1
+    # batch-job: restoring the manifest's file set
+    ( cd "$data" && dolt backup restore "file://$work/snap" "$db" ) >"$work/restore.log" 2>&1; rc=$?
+    _lcb_lap restore
+    [ "$rc" = 0 ] || { _LCB_WHY="restore of $_LCB_MANIFEST failed: $(_lcb_text "$work/restore.log" "(no output)")"; return 1; }
+    _LCB_LIVE_HEAD="$(_lcb_restored_sql "$work" "$data" "$db" head "SELECT commit_hash FROM dolt_log LIMIT 1")"
+    held="$(_lcb_restored_sql "$work" "$data" "$db" contains "SELECT COUNT(*) FROM dolt_log WHERE commit_hash = '$_LCB_HEAD'")"
+    _lcb_lap "head check"
+    if [ "$(cat "$work/head.rc")" != 0 ] || [ -z "$_LCB_LIVE_HEAD" ] || [ "$(cat "$work/contains.rc")" != 0 ] || [ "$held" != 1 ]; then
+        _LCB_WHY="head $_LCB_HEAD not shown to be in the history restored from $_LCB_MANIFEST (restored head ${_LCB_LIVE_HEAD:-?}; contains count ${held:-?}): $(_lcb_query_report "$work" head contains)"
+        return 1
+    fi
+}
+
+# The drill's own conditions on the assembled set: the stamped head, and room for the restore.
+_lcb_drill_admit() {
+    local need have
+    [ "$_LCB_HEAD" = "$stamped" ] \
+        || { _LCB_WHY="the manifest $_LCB_MANIFEST is at ${_LCB_HEAD:-?}, not the stamped head $stamped"; return 1; }
+    need=$(( ${_LCB_BYTES:-0} * 5 / 4 / 1024 ))
+    have="$(df -Pk "$1" | awk 'NR==2{print $4}')"
+    [ "${have:-0}" -ge "$need" ] \
+        || { _LCB_WHY="$SPIRA_LC_BACKUP_DRILL_DIR has ${have:-0}KiB free, the restore needs ~${need}KiB"; return 1; }
+}
+
+_lcb_admit_any() { :; }
+
+# Restores one dolt store from a downloaded copy of the bucket: <dir>/<db>/{manifests,files}.
+cmd_restore() {
+    local from="" db="" into="" work usage="usage: lc-backup.sh restore --from <dir> --db <db> --into <data-dir>"
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --from) from="${2:-}"; shift 2 || break ;;
+            --db)   db="${2:-}"; shift 2 || break ;;
+            --into) into="${2:-}"; shift 2 || break ;;
+            *) echo "lc-backup.sh: restore: unknown argument '$1'" >&2; return 2 ;;
+        esac
+    done
+    { [ -n "$from" ] && [ -n "$db" ] && [ -n "$into" ]; } || { echo "$usage" >&2; return 2; }
+    case "$db" in *[!A-Za-z0-9_-]*) echo "lc-backup.sh: restore: '$db' is not a database name" >&2; return 2 ;; esac
+    [ ! -e "$into/$db" ] || { echo "lc-backup: restore: $into/$db exists; a restore never overwrites" >&2; return 1; }
+    mkdir -p "$into" && into="$(cd "$into" && pwd)" && work="$(mktemp -d "$into/.lc-restore.XXXXXX")" \
+        || { echo "lc-backup: restore: cannot make a work dir under $into" >&2; return 1; }
+    _LCB_PHASES=""; _LCB_LAP="$(_lcb_now_ns)"
+    if ! _lcb_restore "$work" "$into" "$db" _lcb_admit_any --from "$from" --db "$db"; then
+        echo "lc-backup: restore: $_LCB_WHY" >&2
+        rm -rf "$work" "${into:?}/${db:?}"
+        return 1
+    fi
+    rm -rf "$work"
+    echo "lc-backup: restore ok — $db restored into $into/$db from $_LCB_MANIFEST at head $_LCB_HEAD (restored head $_LCB_LIVE_HEAD)$(_lcb_phases_note)"
+}
+
+# The newest backup is restored from a scratch tree laid out as the bucket is, so the drill runs
+# what `restore` runs; a named manifest is restored from the local backup dir.
 _lcb_drill_db_locked() {
-    local db="$1" named="${2:-}" stamp verdict t head scratch rc=0 tables tbl live restored live_head set set_head bytes manifest need have held
+    local db="$1" named="${2:-}" stamp verdict t head stamped scratch rc=0 tables tbl live restored live_head
     stamp="$(_lcb_stamp "$db")"
     _lcb_require_db "$db" || return 1
     verdict="$(_lcb_verdict "$db")"
@@ -303,40 +372,29 @@ _lcb_drill_db_locked() {
     fi
     mkdir -p "$SPIRA_LC_BACKUP_DRILL_DIR" && scratch="$(mktemp -d "$SPIRA_LC_BACKUP_DRILL_DIR/$db.XXXXXX")" \
         || { _lcb_drill_fail "$db" "$db: cannot make a scratch dir under $SPIRA_LC_BACKUP_DRILL_DIR"; return 1; }
-    local which=(--state "$(_lcb_work "$db")"); [ -z "$named" ] || which=(--manifest "$named")
+    local which
+    if [ -n "$named" ]; then
+        which=(--manifest "$named" --files "$(_lcb_sync_dir "$db")")
+    else
+        mkdir -p "$scratch/offbox/$db" \
+            && ln -s "$(_lcb_work "$db")/manifests" "$scratch/offbox/$db/manifests" \
+            && ln -s "$(_lcb_sync_dir "$db")" "$scratch/offbox/$db/files" \
+            || { _lcb_drill_fail "$db" "$db: cannot lay out the backup under $scratch/offbox"; rm -rf "$scratch"; return 1; }
+        which=(--from "$scratch/offbox" --db "$db")
+    fi
     local fails=() live_ns=0 restored_ns=0 t1 t2 t3
     _LCB_LAP="$(_lcb_now_ns)"
-    set="$(spira-lc admin-dolt-assemble "${which[@]}" --files "$(_lcb_sync_dir "$db")" --out "$scratch/snap" 2>&1)"; rc=$?
-    _lcb_lap assemble
-    [ "$rc" = 0 ] \
-        || { _lcb_drill_fail "$db" "$db: cannot lay down the newest manifest's file set: ${set:-(no output)}"; rm -rf "$scratch"; return 1; }
-    read -r set_head _ bytes manifest <<<"$set"
-    manifest="$(basename "${manifest:-?}")"
-    [ "$set_head" = "$head" ] \
-        || { _lcb_drill_fail "$db" "the manifest $manifest is at ${set_head:-?}, not the stamped head $head"; rm -rf "$scratch"; return 1; }
-    need=$(( ${bytes:-0} * 5 / 4 / 1024 ))
-    have="$(df -Pk "$scratch" | awk 'NR==2{print $4}')"
-    [ "${have:-0}" -ge "$need" ] \
-        || { _lcb_drill_fail "$db" "$SPIRA_LC_BACKUP_DRILL_DIR has ${have:-0}KiB free, the restore needs ~${need}KiB"; rm -rf "$scratch"; return 1; }
-    # batch-job: restoring the manifest's file set into the scratch dir
-    ( cd "$scratch" && dolt backup restore "file://$scratch/snap" "$db" ) >"$scratch/restore.log" 2>&1; rc=$?
-    _lcb_lap restore
-    [ "$rc" = 0 ] \
-        || { _lcb_drill_fail "$db" "restore of $manifest failed: $(_lcb_text "$scratch/restore.log" "(no output)")"; rm -rf "$scratch"; return 1; }
-    live_head="$(_lcb_restored_sql "$scratch" "$db" head "SELECT commit_hash FROM dolt_log LIMIT 1")"
-    held="$(_lcb_restored_sql "$scratch" "$db" contains "SELECT COUNT(*) FROM dolt_log WHERE commit_hash = '$head'")"
-    _lcb_lap "head check"
-    if [ "$(cat "$scratch/head.rc")" != 0 ] || [ -z "$live_head" ] || [ "$(cat "$scratch/contains.rc")" != 0 ] || [ "$held" != 1 ]; then
-        _lcb_drill_fail "$db" "stamped head $head not shown to be in the history restored from $manifest (restored head ${live_head:-?}; contains count ${held:-?}): $(_lcb_query_report "$scratch" head contains)"
-        rm -rf "$scratch"; return 1
-    fi
+    stamped="$head"
+    _lcb_restore "$scratch" "$scratch" "$db" _lcb_drill_admit "${which[@]}" \
+        || { _lcb_drill_fail "$db" "$_LCB_WHY"; rm -rf "$scratch"; return 1; }
+    live_head="$_LCB_LIVE_HEAD"
     tables="$(_lcb_sql "$db" -r csv -q "SHOW FULL TABLES AS OF '$head' WHERE Table_type='BASE TABLE'" 2>"$scratch/tables.err" | awk -F, 'NR>1{print $1}')"
     [ -n "$tables" ] || { _lcb_drill_fail "$db" "list tables as of $head: none listed: $(_lcb_text "$scratch/tables.err" "(no stderr)")"; rm -rf "$scratch"; return 1; }
     for tbl in $tables; do
         t1="$(_lcb_now_ns)"
         live="$(_lcb_sql "$db" -r csv -q "SELECT COUNT(*) FROM \`$tbl\` AS OF '$head'" 2>"$scratch/live.err" | tail -n +2)"
         t2="$(_lcb_now_ns)"
-        restored="$(_lcb_restored_sql "$scratch" "$db" restored "SELECT COUNT(*) FROM \`$tbl\` AS OF '$head'")"
+        restored="$(_lcb_restored_sql "$scratch" "$scratch" "$db" restored "SELECT COUNT(*) FROM \`$tbl\` AS OF '$head'")"
         t3="$(_lcb_now_ns)"
         live_ns=$(( live_ns + t2 - t1 )); restored_ns=$(( restored_ns + t3 - t2 ))
         if [ -z "$live" ] || [ "$live" != "$restored" ]; then
@@ -504,11 +562,12 @@ if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
         run)    cmd_run; exit $? ;;
         age)    shift; cmd_age "$@"; exit $? ;;
         drill)  shift; cmd_drill "$@"; exit $? ;;
+        restore) shift; cmd_restore "$@"; exit $? ;;
         watch)  shift; cmd_watch "$@" ;;
         health) cmd_health; exit $? ;;
         explain) cmd_explain; exit $? ;;
         explain-drill) cmd_explain_drill; exit $? ;;
-        *) echo "usage: lc-backup.sh run | age [--now EPOCH] | drill [--db NAME [--manifest FILE]] | watch [--interval S] [--ticks N] | health | explain | explain-drill" >&2
+        *) echo "usage: lc-backup.sh run | age [--now EPOCH] | drill [--db NAME [--manifest FILE]] | restore --from DIR --db DB --into DATA_DIR | watch [--interval S] [--ticks N] | health | explain | explain-drill" >&2
            exit 2 ;;
     esac
 fi

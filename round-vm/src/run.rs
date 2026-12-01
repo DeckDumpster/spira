@@ -23,7 +23,7 @@ use crate::schema::{AcquireMode, Manifest, ProcId, Vm};
 use crate::spool::{linger, stream_into, Server, Spool};
 
 pub const RUN_USAGE: &str =
-    "round-vm run: usage: round-vm run <tree-dir> [--suites <csv>] [--maxpar <n>] [--toolchain <ver>] [--results-dir <dir>] [--attr-spool <dir> [--no-corpus]] [--base <ref>] [--round-batch <id> [--round-repo <repo>]] [--on-red <command>] [--ci-entry <command> --ci-image <image> [--ci-workdir <dir>]] [--deny-list <file>] [--only <step>] [--candidate-recipe <sha>] [--place host]\n  --only <step>: set the VM up, then run that one step whole (a suite file, or `integration-tests`) under the deny list; no lint, fences or other tests\n  --candidate-recipe <sha>: the recipe of a round image still baking; an EC2 placement with no image carrying it exits 78 before any launch, a host or local placement ignores it\n  --place host: run on this host only, never spill; wait for the host slot within the run's wall, then refuse naming the slot holder\n  exit 78: placed on EC2 and the candidate image is pending; run again once it exists";
+    "round-vm run: usage: round-vm run <tree-dir> [--suites <csv>] [--maxpar <n>] [--toolchain <ver>] [--results-dir <dir>] [--attr-spool <dir> [--no-corpus]] [--base <ref>] [--round-batch <id> [--round-repo <repo>]] [--on-red <command>] [--ci-entry <command> --ci-image <image> [--ci-workdir <dir>]] [--deny-list <file>] [--only <step>] [--place host]\n  --only <step>: set the VM up, then run that one step whole (a suite file, or `integration-tests`) under the deny list; no lint, fences or other tests\n  --place host: run on this host only, never on a VM; wait for the host slot within the run's wall, then refuse naming the slot holder";
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RunArgs {
@@ -50,14 +50,12 @@ pub struct RunArgs {
     /// The image `ci_entry` runs in, and where the tree is mounted in it; required with `--ci-entry`.
     pub ci_image: Option<String>,
     pub ci_workdir: Option<String>,
-    /// A recipe whose image is still baking. Only an EC2 placement reads it; with no image yet, the pass exits `IMAGE_PENDING_EXIT`.
-    pub candidate_recipe: Option<String>,
     /// The tree's fences (`gate fences`, `name<TAB>command` lines), listed on the host before the
     /// VM is taken; never a command-line option.
     pub fences: Option<String>,
     /// The text of `--deny-list <file>`, already parsed once so a bad file is refused before any VM is taken.
     pub deny_list: Option<String>,
-    /// `--place host`: never spill to EC2; wait for the host slot.
+    /// `--place host`: never run on a VM; wait for the host slot.
     pub pin_host: bool,
     /// `--only <step>`: after set-up, run this one step whole and nothing else.
     pub only: Option<String>,
@@ -108,13 +106,6 @@ pub fn parse_run_args(args: &[String]) -> Result<RunArgs, String> {
                 "host" => r.pin_host = true,
                 other => return Err(format!("round-vm run: --place takes `host`, not {other:?}")),
             },
-            "--candidate-recipe" => {
-                let v = val()?;
-                if v.trim().is_empty() {
-                    return Err("round-vm run: --candidate-recipe needs a recipe sha".into());
-                }
-                r.candidate_recipe = Some(v);
-            }
             other => return Err(format!("round-vm run: unknown option: {other}")),
         }
     }
@@ -182,7 +173,7 @@ pub struct BatchJob {
     pub toolchain: Option<String>,
     /// sp-xjnzl: this operator's own `CARGO_HOME` (read from the caller's own environment,
     /// never hardcoded — a literal path names one operator's box, which this crate ships to
-    /// everyone who clones it). Empty: the VM's image records its own (EC2).
+    /// everyone who clones it). Empty: the VM's image records its own.
     pub cache_home: Option<String>,
     pub testenv_registry: Option<String>,
     /// `s3://<bucket>/<prefix>`, or `dir:<absolute path>` on the host, that the VM records each passed suite to (`SPIRA_TESTENV_RESUME`); a
@@ -655,7 +646,7 @@ if [ -n "$toolchain" ]; then export RUSTUP_TOOLCHAIN="$toolchain"; fi
 # sccache hashes a dependency's registry source path into its cache key, so a hit across
 # machines needs that path byte-identical, not merely consistent (spira-config/DESIGN-
 # build-cache.md §2.5; re-verified against sccache 0.18.0's own generate_hash_key for this
-# bead). An empty cache_home (an EC2 image) is read from the image's own record, never
+# bead). An empty cache_home (a foreign round on a VM) is read from the image's own record, never
 # defaulted. A read or write this box's store refuses degrades to a
 # cache miss, never a build failure (sccache's own RemoteStorage tolerates both) — so an
 # unreachable store costs speed, not a round.
@@ -1433,14 +1424,9 @@ fn keep_fault_evidence(remote: &dyn Remote, cfg: &Config, addr: &str, scratch: &
     fs::create_dir_all(results_dir).and_then(|_| fs::write(&path, body)).map(|_| path).ok()
 }
 
-/// The Proxmox template's cache home is `SPIRA_ROUND_VM_CACHE_HOME`; an EC2 image records its
-/// own, which the VM reads, so the template's path is never sent to it.
 /// A host round runs on this box's own disk, so the configured `cargo_home` replaces the
-/// template's path there; a Proxmox VM keeps the template's.
-pub(crate) fn job_cache_home(ec2: bool, host: bool, configured: Option<&str>, cargo_home: Option<&str>) -> Option<String> {
-    if ec2 {
-        return None;
-    }
+/// template's path (`SPIRA_ROUND_VM_CACHE_HOME`) there; a Proxmox VM keeps the template's.
+pub(crate) fn job_cache_home(host: bool, configured: Option<&str>, cargo_home: Option<&str>) -> Option<String> {
     cargo_home.filter(|_| host).or(configured).map(str::to_string)
 }
 
@@ -1746,18 +1732,8 @@ fn classify_pull_failure(remote_path: &str, code: i32, stderr: &[u8]) -> PullErr
 pub struct GitHost {
     pub state_dir: PathBuf,
     pub mirror_port: u16,
-    /// The LAN address the VMs reach; the daemon binds only there and on `also_listen`.
+    /// The LAN address the VMs reach; the daemon binds only there.
     pub listen: String,
-    /// Further addresses of this host the daemon binds, e.g. the tailnet one a spilled VM dials.
-    pub also_listen: Vec<String>,
-}
-
-impl GitHost {
-    fn listen_set(&self) -> Vec<&str> {
-        let mut v = vec![self.listen.as_str()];
-        v.extend(self.also_listen.iter().map(String::as_str).filter(|a| !a.is_empty() && *a != self.listen));
-        v
-    }
 }
 
 pub(crate) fn git(args: &[&str]) -> Result<String, String> {
@@ -1909,15 +1885,14 @@ impl Host for GitHost {
         }
         let out = command("ip").args(["-br", "addr"]).stdin(Stdio::null()).counted().output().map_err(|e| format!("ip -br addr: {e}"))?;
         let addrs = host_addresses(&String::from_utf8_lossy(&out.stdout));
-        let wanted = self.listen_set();
-        if let Some(gone) = wanted.iter().find(|w| !out.status.success() || !addrs.iter().any(|a| a == *w)) {
+        let listen = self.listen.as_str();
+        if !out.status.success() || !addrs.iter().any(|a| a == listen) {
             return Err(format!(
-                "{gone} is not an address of this host (ip -br addr: {}); a pinned round_vm_host_addr no longer names this host — \
+                "{listen} is not an address of this host (ip -br addr: {}); a pinned round_vm_host_addr no longer names this host — \
                  set it to auto, which resolves the address each round",
                 addrs.join(" ")
             ));
         }
-        let listen_key = wanted.join(",");
         fs::create_dir_all(&self.state_dir).map_err(|e| e.to_string())?;
         let mirror = self.state_dir.join("mirror.git");
         let m = mirror.to_string_lossy().to_string();
@@ -1931,7 +1906,7 @@ impl Host for GitHost {
         let addrfile = self.state_dir.join("git-daemon.addr");
         let bound_to = fs::read_to_string(&addrfile).ok().map(|s| s.trim().to_string());
         if running(&pidfile) {
-            if bound_to.as_deref() == Some(listen_key.as_str()) {
+            if bound_to.as_deref() == Some(listen) {
                 return Ok(());
             }
             stop_mirror(&self.state_dir)?;
@@ -1939,10 +1914,7 @@ impl Host for GitHost {
         let _ = fs::remove_file(&pidfile);
         let _ = fs::remove_file(&addrfile);
         let mut daemon = command("git");
-        daemon.arg("daemon").arg("--reuseaddr");
-        for a in &wanted {
-            daemon.arg(format!("--listen={a}"));
-        }
+        daemon.arg("daemon").arg("--reuseaddr").arg(format!("--listen={listen}"));
         let st = daemon
             .arg(format!("--port={}", self.mirror_port))
             .arg(format!("--base-path={}", self.state_dir.display()))
@@ -1956,7 +1928,7 @@ impl Host for GitHost {
             .map_err(|e| format!("git daemon: {e}"))?;
         for _ in 0..20 {
             if running(&pidfile) {
-                return fs::write(&addrfile, &listen_key).map_err(|e| format!("{}: {e}", addrfile.display()));
+                return fs::write(&addrfile, listen).map_err(|e| format!("{}: {e}", addrfile.display()));
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
@@ -2686,11 +2658,9 @@ pub fn run(env: &RunEnv, args: &RunArgs) -> i32 {
     let lost = marks.get().lost;
     let place = match facts.handle.as_deref() {
         Some(crate::host::HOST_HANDLE) => tsd::pass::Place::Host,
-        Some(h) if crate::ec2::is_ec2_handle(h) => tsd::pass::Place::Ec2,
         _ => tsd::pass::Place::Proxmox,
     };
     let vcpus = match place {
-        tsd::pass::Place::Ec2 => facts.instance_type.as_deref().and_then(crate::ec2::vcpus_of),
         tsd::pass::Place::Host => facts.instance_type.as_deref().and_then(|t| t.strip_suffix("vcpu")).and_then(|n| n.parse().ok()),
         _ => Some(env.cfg.vcpus),
     };
@@ -2847,32 +2817,25 @@ fn run_pass(env: &RunEnv, args: &RunArgs, facts: &Mutex<Facts>) -> i32 {
         f.tree = Some(tree_sha.clone());
         f.marks = Some(progress.lock().unwrap_or_else(|e| e.into_inner()).marks());
     }
-    let (host_slot, spill_reason, decision) = match place_on_host(env, args, &commit_sha, &progress, &results_dir) {
-        HostPlacement::Host(slot, d) => (Some(slot), None, Some(d)),
-        HostPlacement::Spill(why, d) => (None, Some(why), Some(d)),
-        HostPlacement::NotOffered => (None, None, None),
+    let (host_slot, decision) = match place_on_host(env, args, &commit_sha, &progress, &results_dir) {
+        HostPlacement::Host(slot, d) => (Some(slot), Some(d)),
+        HostPlacement::NotOffered(d) => (None, d),
         HostPlacement::Refused(why) => {
             eprintln!("round-vm run: {why}");
             let history = pool_recent(&env.pool.state_file(), crate::progress::now_secs());
             let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
-            p.placement(&results_dir, placement_record(None, None, None, &history, Some(&why), None));
+            p.placement(&results_dir, placement_record(None, None, &history, Some(&why), None));
             p.finish(&results_dir, 2);
             return 2;
         }
     };
-    let spill_setting = crate::config::declared("SPIRA_ROUND_VM_SPILL");
     let leased_at = crate::progress::now_secs();
     let acquired = if host_slot.is_some() {
         Ok((Vm { handle: crate::host::HOST_HANDLE.to_string(), addr: HOST_ADDR.to_string() }, AcquireMode::Warm))
     } else {
-        let forced = match (&spill_reason, image_missing) {
-            (_, true) => crate::pool::Forced::Image,
-            (Some(why), false) => {
-                eprintln!("round-vm run: not on the host: {why}");
-                crate::pool::Forced::HostRefused(why.clone())
-            }
-            (None, false) => crate::pool::Forced::No,
-        };
+        if let Some(d) = decision.as_ref().filter(|_| !image_missing) {
+            eprintln!("round-vm run: not on the host: {}", d.why);
+        }
         let leasing = AtomicBool::new(true);
         std::thread::scope(|sc| {
             sc.spawn(|| {
@@ -2893,7 +2856,7 @@ fn run_pass(env: &RunEnv, args: &RunArgs, facts: &Mutex<Facts>) -> i32 {
                     std::thread::sleep(Duration::from_millis(50));
                 }
             });
-            let got = env.pool.acquire_placed(env.deps, Some(ProcId::current()), None, forced);
+            let got = env.pool.acquire_held(env.deps, Some(ProcId::current()), None);
             leasing.store(false, Ordering::SeqCst);
             got
         })
@@ -2901,25 +2864,11 @@ fn run_pass(env: &RunEnv, args: &RunArgs, facts: &Mutex<Facts>) -> i32 {
     let mut progress = progress.into_inner().unwrap_or_else(|e| e.into_inner());
     let (vm, mode) = match acquired {
         Ok(v) => v,
-        Err(crate::pool::AcquireError::ImagePending(recipe)) => {
-            eprintln!("round-vm run: the round image for recipe {recipe} is still baking; the pass waits for it, then runs on it");
-            let e = format!("round image for recipe {recipe} pending");
-            let history = pool_recent(&env.pool.state_file(), leased_at);
-            progress.placement(&results_dir, placement_record(spill_setting.as_deref(), spill_reason.as_deref(), None, &history, Some(&e), None));
-            progress.finish(&results_dir, IMAGE_PENDING_EXIT);
-            return IMAGE_PENDING_EXIT;
-        }
-        Err(crate::pool::AcquireError::Failed(e)) => {
+        Err(e) => {
             eprintln!("round-vm run: acquire failed: {e}");
             let history = pool_recent(&env.pool.state_file(), leased_at);
-            progress.placement(&results_dir, placement_record(spill_setting.as_deref(), spill_reason.as_deref(), None, &history, Some(&e), None));
-            match crate::ec2::throttle_code(&e) {
-                Some(code) => {
-                    eprintln!("round-vm run: infrastructure refusal, not a suite red: AWS answered {code}; the pass did not run");
-                    progress.finish_infra_refused(&results_dir, format!("AWS answered {code}: {e}"));
-                }
-                None => progress.finish(&results_dir, 2),
-            }
+            progress.placement(&results_dir, placement_record(decision.as_ref().map(|d| d.why.as_str()), None, &history, Some(&e), None));
+            progress.finish(&results_dir, 2);
             return 2;
         }
     };
@@ -2936,9 +2885,9 @@ fn run_pass(env: &RunEnv, args: &RunArgs, facts: &Mutex<Facts>) -> i32 {
         }
     };
     write_runner_place(&results_dir, place_of(&vm.handle), &decided);
-    progress.placement(&results_dir, placement_record(spill_setting.as_deref(), spill_reason.as_deref(), Some(place_of(&vm.handle)), &pool_history(&env.pool.state_file(), &vm.handle), None, Some(&decided)));
+    progress.placement(&results_dir, placement_record(decision.as_ref().filter(|_| !on_host).map(|d| d.why.as_str()), Some(place_of(&vm.handle)), &pool_history(&env.pool.state_file(), &vm.handle), None, Some(&decided)));
     progress.place(&results_dir, place_of(&vm.handle));
-    let instance_type = if on_host { Some(format!("{}vcpu", host_vcpus())) } else { (env.deps.factory)().ok().and_then(|a| a.provider.instance_type(&vm.handle)) };
+    let instance_type = on_host.then(|| format!("{}vcpu", host_vcpus()));
     {
         let mut f = facts.lock().unwrap_or_else(|e| e.into_inner());
         f.wait_s = leased_from.elapsed().as_secs();
@@ -2949,28 +2898,6 @@ fn run_pass(env: &RunEnv, args: &RunArgs, facts: &Mutex<Facts>) -> i32 {
         Some(t) => eprintln!("round-vm run: {} {} {} type={t}", vm.handle, vm.addr, mode.as_str()),
         None => eprintln!("round-vm run: {} {} {}", vm.handle, vm.addr, mode.as_str()),
     }
-    let scaled;
-    let args = match spilled_maxpar(args.maxpar, instance_type.as_deref(), crate::config::declared("SPIRA_ROUND_VM_MAXPAR").is_some()) {
-        Some(n) => {
-            scaled = RunArgs { maxpar: Some(n), ..args.clone() };
-            &scaled
-        }
-        None => args,
-    };
-    let host_addr = if on_host {
-        host_addr
-    } else if crate::ec2::is_ec2_handle(&vm.handle) {
-        match crate::config::declared("SPIRA_ROUND_VM_EC2_HOST_ADDR") {
-            Some(a) => a,
-            None => {
-                eprintln!("round-vm run: SPIRA_ROUND_VM_EC2_HOST_ADDR is not set; a spilled VM cannot reach this host");
-                let _ = env.pool.release(&vm.handle, ProcId::current(), env.deps.factory);
-                return 2;
-            }
-        }
-    } else {
-        host_addr
-    };
     let keep = AtomicBool::new(false);
     if let (Some(_slot), Some(plan)) = (&host_slot, env.host_plan) {
         let remote = if args.ci_entry.is_some() { &plan.foreign_remote } else { &plan.remote };
@@ -3006,15 +2933,6 @@ fn run_pass(env: &RunEnv, args: &RunArgs, facts: &Mutex<Facts>) -> i32 {
 /// The round is judged against a landing ref, so it runs the lint and the tree's fences.
 fn lints(args: &RunArgs) -> bool {
     args.base.is_some() && args.ci_entry.is_none() && args.only.is_none()
-}
-
-/// The suite slots for a spilled VM: one per vCPU of its type, unless the operator or the caller
-/// named a number.
-fn spilled_maxpar(requested: Option<u32>, instance_type: Option<&str>, configured: bool) -> Option<u32> {
-    if requested.is_some() || configured {
-        return None;
-    }
-    instance_type.and_then(crate::ec2::vcpus_of)
 }
 
 /// True when the head's image is one the template does not hold, so the VM must build it:
@@ -3077,18 +2995,15 @@ fn pool_detail(state_file: &Path) -> Option<String> {
     Some(format!("VM {} {:?}: {}", e.vm, e.to, e.reason).to_lowercase())
 }
 
-/// What the pass's record keeps of its placement: the configured spill setting, the host's
-/// refusal, the pool's reasons for this VM (the Proxmox outcome that preceded EC2), and where
-/// it ended up or the acquire refusal, with the AWS code when that refusal is a request limit.
-fn placement_record(setting: Option<&str>, host_refusal: Option<&str>, placed: Option<&str>, history: &[String], refusal: Option<&str>, decided: Option<&Decision>) -> serde_json::Value {
+/// What the pass's record keeps of its placement: the host's refusal, the pool's reasons for
+/// this VM, and where it ended up or why no VM could be had.
+fn placement_record(host_refusal: Option<&str>, placed: Option<&str>, history: &[String], refusal: Option<&str>, decided: Option<&Decision>) -> serde_json::Value {
     serde_json::json!({
-        "spill_setting": setting,
         "host_refusal": host_refusal,
         "decided": decided.map(|d| serde_json::json!({"why": d.why, "io_full_avg300": d.load.io_full.map(|p| p.value), "cpu_some_avg300": d.load.cpu_some.map(|p| p.value)})),
         "placed": placed,
         "pool_history": history,
         "refusal": refusal,
-        "aws_refusal": refusal.and_then(crate::ec2::throttle_code),
     })
 }
 
@@ -3107,8 +3022,6 @@ const HOST_ADDR: &str = "127.0.0.1";
 fn place_of(handle: &str) -> &'static str {
     if handle == crate::host::HOST_HANDLE {
         "host"
-    } else if crate::ec2::is_ec2_handle(handle) {
-        "ec2"
     } else {
         "proxmox"
     }
@@ -3122,7 +3035,7 @@ fn host_vcpus() -> u32 {
 #[derive(Clone)]
 struct Decision {
     why: String,
-    load: crate::spill::HostLoad,
+    load: crate::pressure::HostLoad,
 }
 
 /// File beside `runner.meta` that names where the pass ran and the decision that put it there.
@@ -3130,7 +3043,7 @@ const RUNNER_PLACE_FILE: &str = "runner.place";
 
 fn write_runner_place(results_dir: &Path, place: &str, d: &Decision) {
     let flat = |s: &str| s.replace('\n', " ");
-    let reading = |p: Option<crate::spill::Pressure>| p.map(|p| format!("{:.1}", p.value)).unwrap_or_default();
+    let reading = |p: Option<crate::pressure::Pressure>| p.map(|p| format!("{:.1}", p.value)).unwrap_or_default();
     let body = format!("place={place}\nwhy={}\nio_full_avg300={}\ncpu_some_avg300={}\n", flat(&d.why), reading(d.load.io_full), reading(d.load.cpu_some));
     if let Err(e) = fs::create_dir_all(results_dir).and_then(|_| fs::write(results_dir.join(RUNNER_PLACE_FILE), body)) {
         eprintln!("round-vm run: warning: could not record {RUNNER_PLACE_FILE}: {e}");
@@ -3180,8 +3093,8 @@ fn hold_foreign_cache(env: &RunEnv, args: &RunArgs, progress: &mut crate::progre
 
 enum HostPlacement {
     Host(crate::host::HostSlot, Decision),
-    Spill(String, Decision),
-    NotOffered,
+    /// The round goes to a VM; the decision says why when the host itself turned it away.
+    NotOffered(Option<Decision>),
     Refused(String),
 }
 
@@ -3193,12 +3106,12 @@ fn place_on_host(env: &RunEnv, args: &RunArgs, commit: &str, progress: &Mutex<cr
     if args.pin_host {
         return pin_to_host(env, absent, nameless, progress, results_dir);
     }
-    let Some(plan) = env.host_plan else { return HostPlacement::NotOffered };
+    let Some(plan) = env.host_plan else { return HostPlacement::NotOffered(None) };
     if let Some(why) = nameless {
-        return HostPlacement::Spill(why.clone(), Decision { why, load: Default::default() });
+        return HostPlacement::NotOffered(Some(Decision { why, load: Default::default() }));
     }
     if absent.is_some() {
-        return HostPlacement::NotOffered;
+        return HostPlacement::NotOffered(None);
     }
     match wait_for_host_slot(env, progress, results_dir) {
         Ok((slot, waited)) => {
@@ -3288,7 +3201,7 @@ const PINNED_WHY: &str = "pinned: --place host";
 
 /// `--place host`: the round runs on this host or not at all.
 fn pin_to_host(env: &RunEnv, absent: Option<String>, nameless: Option<String>, progress: &Mutex<crate::progress::Progress>, results_dir: &Path) -> HostPlacement {
-    let refuse = |why: String| HostPlacement::Refused(format!("{why}; the run was pinned by --place host and does not spill"));
+    let refuse = |why: String| HostPlacement::Refused(format!("{why}; the run was pinned by --place host and never runs on a VM"));
     if let Some(tag) = absent {
         return refuse(format!("the host's container store does not hold localhost/spira-testenv:{tag}, and a round never builds an image"));
     }
@@ -3353,7 +3266,7 @@ fn on_vm_run(
         cache_home: if args.ci_entry.is_some() {
             foreign_cache_dir(cfg, args).filter(|_| vm.handle == crate::host::HOST_HANDLE).map(|d| d.display().to_string())
         } else {
-            job_cache_home(crate::ec2::is_ec2_handle(&vm.handle), vm.handle == crate::host::HOST_HANDLE, cfg.cache_home.as_deref(), cfg.cargo_home.as_deref())
+            job_cache_home(vm.handle == crate::host::HOST_HANDLE, cfg.cache_home.as_deref(), cfg.cargo_home.as_deref())
         },
         testenv_registry: cfg.testenv_registry.clone(),
         setup_alarm_secs: cfg.setup_alarm_secs,
@@ -3377,7 +3290,7 @@ fn on_vm_run(
         cancel: Default::default(),
     };
     if let (Some(dir), None) = (&cfg.resume_credentials, &args.ci_entry) {
-        if job.resume_url.as_deref().is_some_and(|u| u.starts_with("s3://")) && !crate::ec2::is_ec2_handle(&vm.handle) {
+        if job.resume_url.as_deref().is_some_and(|u| u.starts_with("s3://")) {
             push_resume_credentials(env.remote, &vm.addr, dir);
         }
     }
@@ -3602,9 +3515,6 @@ fn no_output_pass(env: &RunEnv, args: &RunArgs, vm: &Vm, watch: &NoOutputWatch, 
 
 /// `run`'s exit when the VM died under the pass: no verdict, nothing to re-pull, retry the pass.
 pub const VM_LOST_EXIT: i32 = 75;
-/// The pass was placed on EC2 and the candidate recipe's image is still baking: wait, then run again with the image.
-pub const IMAGE_PENDING_EXIT: i32 = 78;
-
 /// Whether the hypervisor says `vm` is no longer running; a provider that cannot answer says no.
 fn vm_lost(env: &RunEnv, vm: &Vm) -> bool {
     vm.handle != crate::host::HOST_HANDLE
@@ -3859,7 +3769,7 @@ const TSD_DIR: &str = "round-work/.runtime/spira/tsd/";
 pub const REMOTE_RESUME_CREDENTIALS: &str = "round-resume-aws/";
 
 /// The host has no instance role for the bucket, so its resume state is a directory under the
-/// round's own home and no S3 call is made for it; EC2 and Proxmox keep the configured prefix.
+/// round's own home and no S3 call is made for it; a VM keeps the configured prefix.
 fn resume_url_for(handle: &str, recording: bool, configured: Option<&str>, host_home: Option<&Path>) -> Option<String> {
     if !recording {
         return None;
@@ -4022,9 +3932,6 @@ fn after_batch(
         keep_vm(env, vm, keep);
     }
     if !pulled_ok {
-        if let Ok(a) = (env.deps.factory)() {
-            eprintln!("round-vm run: {}", a.provider.diagnose(&vm.handle));
-        }
         eprintln!("round-vm run: INCOMPLETE: the results pull from {} failed after retries; this is not a verdict", vm.handle);
         keep_vm(env, vm, keep);
         record_incomplete(env, args, "the results pull failed after retries");
@@ -4145,23 +4052,6 @@ mod tests {
     }
     use super::*;
 
-    #[test_id(toxc5q0)]
-    #[test]
-    fn a_request_limit_refusal_is_recorded_as_an_aws_refusal_with_the_spill_decision() {
-        let e = "round-vm: acquire: EC2 launch failed (no local VM within 30s), placement ec2-only has no local fallback: aws run-instances: An error occurred (RequestLimitExceeded) when calling the RunInstances operation (still refused after 4 retries with backoff)";
-        let r = placement_record(Some("ec2-only"), Some("the host round slot is taken"), None, &[], Some(e), None);
-        assert_eq!((r["spill_setting"].as_str(), r["aws_refusal"].as_str()), (Some("ec2-only"), Some("RequestLimitExceeded")));
-        assert!(r["refusal"].as_str().unwrap().contains("no local VM within 30s") && r["host_refusal"] == "the host round slot is taken");
-        assert!(placement_record(None, None, None, &[], Some("clone refused"), None).get("aws_refusal").is_some_and(|v| v.is_null()));
-    }
-
-    #[test_id(tp4ithk)]
-    #[test]
-    fn a_pass_is_placed_on_ec2_exactly_when_its_handle_is_an_ec2_one() {
-        assert_eq!(place_of(&format!("{}i-0abc", crate::ec2::HANDLE_PREFIX)), "ec2");
-        assert_eq!(place_of("vm-9001"), "proxmox");
-    }
-
     use crate::config::Fields;
     use crate::pool::{Attempt, Spawner};
     use crate::provider::Timing;
@@ -4171,16 +4061,6 @@ mod tests {
 
     fn args(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
-    }
-
-    #[test_id(tj0hzwr)]
-    #[test]
-    fn a_spilled_vm_runs_one_slot_per_vcpu_unless_a_number_was_named() {
-        assert_eq!(spilled_maxpar(None, Some("c7i.4xlarge"), false), Some(16));
-        assert_eq!(spilled_maxpar(None, Some("c7i.8xlarge"), false), Some(32));
-        assert_eq!(spilled_maxpar(Some(8), Some("c7i.4xlarge"), false), None);
-        assert_eq!(spilled_maxpar(None, Some("c7i.4xlarge"), true), None);
-        assert_eq!(spilled_maxpar(None, None, false), None);
     }
 
     #[test_id(t0ksp8v)]
@@ -5108,19 +4988,18 @@ mod tests {
         assert!(!REMOTE_SCRIPT.contains("/home/"), "no literal home directory — cache_home is an operator-supplied argument, not a hardcoded path");
     }
 
-    #[test_id(t2vgqwv)]
+    #[test_id(tr5vbkc)]
     #[test]
-    fn an_ec2_vm_never_gets_the_templates_cache_home() {
-        assert_eq!(job_cache_home(true, false, Some("tmpl/.cargo"), Some("vol/cargo")), None);
-        assert_eq!(job_cache_home(false, false, Some("tmpl/.cargo"), Some("vol/cargo")), Some("tmpl/.cargo".to_string()));
-        assert_eq!(job_cache_home(false, true, Some("tmpl/.cargo"), None), Some("tmpl/.cargo".to_string()));
+    fn a_proxmox_vm_keeps_the_templates_cache_home() {
+        assert_eq!(job_cache_home(false, Some("tmpl/.cargo"), Some("vol/cargo")), Some("tmpl/.cargo".to_string()));
+        assert_eq!(job_cache_home(true, Some("tmpl/.cargo"), None), Some("tmpl/.cargo".to_string()));
     }
 
     #[test_id(tsvz6nz)]
     #[test]
     fn a_host_round_gets_the_configured_cargo_home() {
-        assert_eq!(job_cache_home(false, true, Some("tmpl/.cargo"), Some("vol/cargo")), Some("vol/cargo".to_string()));
-        assert_eq!(job_cache_home(false, true, None, Some("vol/cargo")), Some("vol/cargo".to_string()));
+        assert_eq!(job_cache_home(true, Some("tmpl/.cargo"), Some("vol/cargo")), Some("vol/cargo".to_string()));
+        assert_eq!(job_cache_home(true, None, Some("vol/cargo")), Some("vol/cargo".to_string()));
         let export = REMOTE_SCRIPT.find("export CARGO_HOME=\"$cache_home\"").unwrap();
         let mkdir = REMOTE_SCRIPT.find("mkdir -p \"$CARGO_HOME/bin\"").expect("a fresh cargo home needs its bin before the toolchain links into it");
         assert!(export < mkdir);
@@ -5128,7 +5007,7 @@ mod tests {
 
     #[test_id(t3ceaq8)]
     #[test]
-    fn an_ec2_round_reads_its_cache_home_from_the_image_before_building() {
+    fn a_round_sent_no_cache_home_reads_the_images_record_before_building() {
         let at = REMOTE_SCRIPT.find(&format!("{}/spira-round-ami.env", system_paths::ETC)).expect("the script reads the image's own record");
         let build = REMOTE_SCRIPT.find("cargo build -j \"$(nproc)\" -q --profile release --workspace").unwrap();
         let guard = REMOTE_SCRIPT.find("sccache is missing on this VM").expect("a missing sccache is named before the build");
@@ -5244,7 +5123,7 @@ mod tests {
         let (dir, started) = results_with_unit_timings(0);
         let u = unit_timings(dir.path(), started);
         assert_eq!((u.build_secs, u.run_secs, u.timings.tests), (41, 73, 2));
-        let a: Vec<String> = "--repo r --batch b --pass 1 --where ec2 --cause green".split(' ').map(String::from).collect();
+        let a: Vec<String> = "--repo r --batch b --pass 1 --where proxmox --cause green".split(' ').map(String::from).collect();
         let r = with_unit_timings(tsd::pass::from_args(&a).unwrap(), &u);
         assert_eq!((r.unit_build_secs, r.unit_run_secs, r.unit_tests, r.unit_slowest.as_str()), (41, 73, 2, "queue/b::u:9.5,gate/a::t:2"));
     }
@@ -5254,7 +5133,7 @@ mod tests {
     fn a_unit_timings_file_older_than_the_pass_is_not_counted() {
         let (dir, started) = results_with_unit_timings(10_000);
         assert_eq!(unit_timings(dir.path(), started), Default::default());
-        let a: Vec<String> = "--repo r --batch b --pass 1 --where ec2 --cause green".split(' ').map(String::from).collect();
+        let a: Vec<String> = "--repo r --batch b --pass 1 --where proxmox --cause green".split(' ').map(String::from).collect();
         let r = with_unit_timings(tsd::pass::from_args(&a).unwrap(), &unit_timings(dir.path(), started));
         assert_eq!((r.unit_build_secs, r.unit_run_secs, r.unit_tests, r.unit_slowest.as_str()), (0, 0, 0, ""));
         assert_eq!(unit_timings(&dir.path().join("none"), started), Default::default());
@@ -5290,7 +5169,7 @@ mod tests {
     }
 
     fn pass_of_two_members() -> tsd::pass::PassRecord {
-        let a: Vec<String> = "--repo r --batch round-9 --pass 1 --where ec2 --cause green --instance-type c7i.8xlarge --members sp-a,sp-b".split(' ').map(String::from).collect();
+        let a: Vec<String> = "--repo r --batch round-9 --pass 1 --where proxmox --cause green --instance-type c7i.8xlarge --members sp-a,sp-b".split(' ').map(String::from).collect();
         tsd::pass::from_args(&a).unwrap()
     }
 
@@ -5325,7 +5204,7 @@ mod tests {
         assert_eq!(got[0].attr("duration_ms"), Some(&Attr::Int(250)));
         for e in &got {
             assert_eq!(e.body, spira_otel::testresult::EVENT);
-            assert_eq!(["source", "round", "tree", "runner", "repo"].map(|k| text_of(e, k)), ["round", "round-9", "29518c0d", "ec2:c7i.8xlarge", "r"]);
+            assert_eq!(["source", "round", "tree", "runner", "repo"].map(|k| text_of(e, k)), ["round", "round-9", "29518c0d", "proxmox:c7i.8xlarge", "r"]);
             assert_eq!(e.attr("members"), Some(&Attr::Strs(vec!["sp-a".into(), "sp-b".into()])));
             assert_eq!(text_of(e, "input_hash"), hashes[&text_of(e, "crate")]);
             let load1 = if text_of(e, "tier") == "unit" { 1.5 } else { 7.25 };
@@ -5359,7 +5238,7 @@ mod tests {
         assert_eq!(rows, [["a.sh::x", "x", "", "pass"], ["a.sh::y", "y", "", "fail"]].map(|r| r.map(String::from)));
         assert_eq!(suite[1].attr("duration_ms"), Some(&Attr::Int(500)));
         for e in suite {
-            let want = ["round", "round-9", "ec2:c7i.8xlarge", "r", "29518c0d", "29518c0d"];
+            let want = ["round", "round-9", "proxmox:c7i.8xlarge", "r", "29518c0d", "29518c0d"];
             assert_eq!(["source", "round", "runner", "repo", "tree", "input_hash"].map(|k| text_of(e, k)), want);
             assert_eq!(e.attr("members"), Some(&Attr::Strs(vec!["sp-a".into(), "sp-b".into()])));
             assert_eq!(e.attr("load1"), Some(&Attr::Float(1.5)), "the unit tier's load");
@@ -6439,8 +6318,7 @@ mod tests {
         let f = move || {
             Ok(Attempt {
                 provider: Box::new(fp.clone()),
-                spill: None,
-                iface: "ens18".into(),
+                    iface: "ens18".into(),
                 ssh_user: "root".into(),
                 pubkey: "k".into(),
                 timing: Timing { boot_tries: 1, poll: Duration::ZERO, gone_tries: 1 },
@@ -7132,7 +7010,7 @@ mod tests {
         RunArgs { round_batch: Some("r-1".into()), round_repo: Some("sp".into()), results_dir: Some(fx.cfg.run_dir.join("results")), ..tree(fx) }
     }
 
-    fn host_plan(remote: FakeRemote, load: crate::spill::HostLoad) -> crate::host::HostPlan {
+    fn host_plan(remote: FakeRemote, load: crate::pressure::HostLoad) -> crate::host::HostPlan {
         crate::host::HostPlan {
             home: PathBuf::from("unused"),
             load: Box::new(move || load),
@@ -7144,7 +7022,7 @@ mod tests {
     fn go_with_host(fx: &Fixture, remote: &FakeRemote, plan: &crate::host::HostPlan, a: &RunArgs) -> i32 {
         let pool = Pool { state_dir: fx.cfg.state_dir.clone(), retry_interval: Duration::ZERO, max_retries: 1, wait_poll: Duration::ZERO, acquire_deadline: Duration::ZERO };
         let fp = fx.fp.clone();
-        let f = move || Ok(Attempt { provider: Box::new(fp.clone()), spill: None, iface: "ens18".into(), ssh_user: "root".into(), pubkey: "k".into(), timing: Timing { boot_tries: 1, poll: Duration::ZERO, gone_tries: 1 } });
+        let f = move || Ok(Attempt { provider: Box::new(fp.clone()), iface: "ens18".into(), ssh_user: "root".into(), pubkey: "k".into(), timing: Timing { boot_tries: 1, poll: Duration::ZERO, gone_tries: 1 } });
         let alarm = FakeAlarm::default();
         let deps = Deps { factory: &f, alarm: &alarm, spawner: &NoSpawn };
         run(&RunEnv { cfg: &fx.cfg, pool: &pool, deps: &deps, host: &FakeHost, remote, record: &FakeRecorder::default(), host_plan: Some(plan) }, a)
@@ -7156,7 +7034,7 @@ mod tests {
         row["where"].as_str().unwrap().to_string()
     }
 
-    const CALM: crate::spill::HostLoad = crate::spill::HostLoad { io_full: Some(crate::spill::Pressure { value: 1.0 }), cpu_some: Some(crate::spill::Pressure { value: 1.0 }) };
+    const CALM: crate::pressure::HostLoad = crate::pressure::HostLoad { io_full: Some(crate::pressure::Pressure { value: 1.0 }), cpu_some: Some(crate::pressure::Pressure { value: 1.0 }) };
 
     #[test_id(ta6d8d0)]
     #[test]
@@ -7208,58 +7086,6 @@ mod tests {
         let batch = jobs.iter().find(|j| j.contains("dir:")).unwrap_or_else(|| panic!("{jobs:?}"));
         assert!(batch.contains("'dir:round/home/round-resume'") && !batch.contains("s3://"), "{batch}");
         assert!(host_remote.pushes.lock().unwrap().is_empty(), "no S3 credentials go to the host");
-    }
-
-    #[test_id(tn6o02l)]
-    #[test]
-    fn a_host_placed_pass_with_a_candidate_recipe_runs_without_any_image_lookup() {
-        let fx = fixture();
-        let plan = host_plan(FakeRemote::green(), CALM);
-        let a = RunArgs { candidate_recipe: Some("cand".into()), ..round_args(&fx) };
-        let code = go_with_host(&fx, &FakeRemote::green(), &plan, &a);
-        assert_ne!(code, 2);
-        assert_ne!(code, IMAGE_PENDING_EXIT);
-        assert_eq!(recorded_where(&fx), "host");
-        assert_eq!(fx.fp.count("clone"), 0);
-    }
-
-    #[test_id(tzvfe4r)]
-    #[test]
-    fn an_ec2_placed_pass_whose_candidate_image_is_baking_exits_pending_before_any_launch() {
-        let fx = fixture();
-        let fake = crate::testutil::FakeEc2::default();
-        let key = fx.d.path().join("ts.key");
-        fs::write(&key, "tskey").unwrap();
-        let cfg = crate::ec2::Ec2Config {
-            profile: "p".into(), region: "r".into(), ami: crate::ec2::AMI_AUTO.into(), instance_types: vec!["t".into()], subnet: "s".into(), security_group: String::new(), instance_profile: String::new(), spot_first: false,
-            tailscale_key_file: key.to_string_lossy().into(), run_deadline: Duration::from_secs(7200), host_addr: "h".into(), recipe_sha: "release".into(), candidate_recipe: Some("cand".into()), max_lifetime: Duration::from_secs(10_800),
-        };
-        let ec2: std::sync::Arc<dyn crate::provider::Provider> = std::sync::Arc::new(crate::ec2::Ec2::new(fake.clone(), &cfg).unwrap());
-        let t = Timing { boot_tries: 1, poll: Duration::ZERO, gone_tries: 1 };
-        let (fp, ec2f) = (fx.fp.clone(), ec2.clone());
-        let f = move || {
-            let plan = crate::pool::SpillPlan { ec2: ec2f.clone(), rule: crate::spill::Rule { wait: Duration::ZERO, io_full_5m_tm90: 30.0, always: true }, only: true, pressure: Box::new(|| None), timing: t };
-            Ok(Attempt { provider: Box::new(crate::route::Routed { local: Box::new(fp.clone()), ec2: Some(ec2f.clone()) }), spill: Some(plan), iface: "ens18".into(), ssh_user: "root".into(), pubkey: "k".into(), timing: t })
-        };
-        let pool = Pool { state_dir: fx.cfg.state_dir.clone(), retry_interval: Duration::ZERO, max_retries: 1, wait_poll: Duration::ZERO, acquire_deadline: Duration::ZERO };
-        let alarm = FakeAlarm::default();
-        let deps = Deps { factory: &f, alarm: &alarm, spawner: &NoSpawn };
-        let remote = FakeRemote::green();
-        let a = RunArgs { candidate_recipe: Some("cand".into()), ..round_args(&fx) };
-        let code = run(&RunEnv { cfg: &fx.cfg, pool: &pool, deps: &deps, host: &FakeHost, remote: &remote, record: &FakeRecorder::default(), host_plan: None }, &a);
-        assert_eq!(code, IMAGE_PENDING_EXIT);
-        assert!(fake.launched_amis().is_empty());
-        assert_eq!(fx.fp.count("clone"), 0);
-    }
-
-    #[test_id(tz2ip3o)]
-    #[test]
-    fn candidate_recipe_is_parsed_and_an_empty_one_is_refused() {
-        let a = parse_run_args(&args(&["t", "--candidate-recipe", "abc"])).unwrap();
-        assert_eq!(a.candidate_recipe.as_deref(), Some("abc"));
-        assert!(parse_run_args(&args(&["t"])).unwrap().candidate_recipe.is_none());
-        assert!(parse_run_args(&args(&["t", "--candidate-recipe", ""])).unwrap_err().contains("--candidate-recipe"));
-        assert!(parse_run_args(&args(&["t", "--candidate-recipe="])).unwrap_err().contains("--candidate-recipe"));
     }
 
     #[test_id(tljb85q)]
@@ -7413,43 +7239,11 @@ mod tests {
         v["placement"]["refusal"].as_str().unwrap_or_default().to_string()
     }
 
-    #[test_id(tip293a)]
-    #[test]
-    fn an_aws_request_limit_on_a_spilled_round_ends_infra_refused_with_the_setting_and_decision_recorded() {
-        let fx = fixture();
-        let fake = crate::testutil::FakeEc2::default();
-        fake.throttle();
-        let key = fx.d.path().join("ts.key");
-        fs::write(&key, "tskey").unwrap();
-        let cfg = crate::ec2::Ec2Config {
-            profile: "p".into(), region: "r".into(), ami: "a".into(), instance_types: vec!["t".into()], subnet: "s".into(), security_group: String::new(), instance_profile: String::new(), spot_first: false,
-            tailscale_key_file: key.to_string_lossy().into(), run_deadline: Duration::from_secs(7200), host_addr: "h".into(), recipe_sha: String::new(), candidate_recipe: None, max_lifetime: Duration::from_secs(10_800),
-        };
-        let ec2: std::sync::Arc<dyn crate::provider::Provider> = std::sync::Arc::new(crate::ec2::Ec2::new(fake, &cfg).unwrap());
-        let t = Timing { boot_tries: 1, poll: Duration::ZERO, gone_tries: 1 };
-        let (fp, ec2f) = (fx.fp.clone(), ec2.clone());
-        let f = move || {
-            let plan = crate::pool::SpillPlan { ec2: ec2f.clone(), rule: crate::spill::Rule { wait: Duration::ZERO, io_full_5m_tm90: 30.0, always: true }, only: true, pressure: Box::new(|| None), timing: t };
-            Ok(Attempt { provider: Box::new(crate::route::Routed { local: Box::new(fp.clone()), ec2: Some(ec2f.clone()) }), spill: Some(plan), iface: "ens18".into(), ssh_user: "root".into(), pubkey: "k".into(), timing: t })
-        };
-        let pool = Pool { state_dir: fx.cfg.state_dir.clone(), retry_interval: Duration::ZERO, max_retries: 1, wait_poll: Duration::ZERO, acquire_deadline: Duration::ZERO };
-        let alarm = FakeAlarm::default();
-        let deps = Deps { factory: &f, alarm: &alarm, spawner: &NoSpawn };
-        let remote = FakeRemote::green();
-        let code = run(&RunEnv { cfg: &fx.cfg, pool: &pool, deps: &deps, host: &FakeHost, remote: &remote, record: &FakeRecorder::default(), host_plan: None }, &round_args(&fx));
-        assert_eq!(code, 2);
-        let v: Value = serde_json::from_str(&fs::read_to_string(fx.cfg.run_dir.join(crate::progress::FILE)).unwrap()).unwrap();
-        assert_eq!(v["verdict"], "infra-refused");
-        assert_eq!(v["placement"]["aws_refusal"], "RequestLimitExceeded");
-        assert!(v["placement"]["refusal"].as_str().unwrap().contains("placement ec2-always") || v["placement"]["refusal"].as_str().unwrap().contains("ec2-only"), "{v}");
-        assert!(v["placement"]["pool_history"].as_array().unwrap().iter().any(|h| h.as_str().unwrap().contains("spilled to ec2: placement ec2-always")), "{v}");
-    }
-
     #[test_id(tpza3st)]
     #[test]
     fn a_round_under_host_pressure_runs_on_the_host() {
         let fx = fixture();
-        let hot = crate::spill::HostLoad { io_full: Some(crate::spill::Pressure { value: 99.0 }), cpu_some: Some(crate::spill::Pressure { value: 99.0 }) };
+        let hot = crate::pressure::HostLoad { io_full: Some(crate::pressure::Pressure { value: 99.0 }), cpu_some: Some(crate::pressure::Pressure { value: 99.0 }) };
         let plan = host_plan(FakeRemote::green(), hot);
         go_with_host(&fx, &FakeRemote::green(), &plan, &round_args(&fx));
         assert_eq!(fx.fp.count("clone"), 0);
@@ -7810,7 +7604,7 @@ mod tests {
         let plan = host_plan(FakeRemote::green(), CALM);
         let code = go_with_host(&fx, &vm_remote, &plan, &pinned(&fx));
         assert_eq!(code, 2);
-        assert_eq!(fx.fp.count("clone"), 0, "a pinned round never leases EC2");
+        assert_eq!(fx.fp.count("clone"), 0, "a pinned round never leases a VM");
         assert!(vm_remote.jobs.lock().unwrap().is_empty());
         let v: Value = serde_json::from_str(&fs::read_to_string(fx.cfg.run_dir.join(crate::progress::FILE)).unwrap()).unwrap();
         let why = v["placement"]["refusal"].as_str().unwrap_or_default().to_string();
@@ -7820,10 +7614,10 @@ mod tests {
 
     #[test_id(tfeku4h)]
     #[test]
-    fn a_pinned_round_whose_host_slot_frees_runs_on_the_host_under_load_that_would_spill() {
+    fn a_pinned_round_whose_host_slot_frees_runs_on_the_host_under_heavy_load() {
         let fx = fixture();
         let held = crate::host::HostSlot::try_take(&fx.cfg.state_dir).unwrap().expect("slot free");
-        let hot = crate::spill::HostLoad { io_full: Some(crate::spill::Pressure { value: 99.0 }), ..CALM };
+        let hot = crate::pressure::HostLoad { io_full: Some(crate::pressure::Pressure { value: 99.0 }), ..CALM };
         let plan = host_plan(FakeRemote::green(), hot);
         let vm_remote = FakeRemote::green();
         let code = std::thread::scope(|sc| {
@@ -7873,7 +7667,7 @@ mod tests {
         let code = {
             let pool = Pool { state_dir: fx.cfg.state_dir.clone(), retry_interval: Duration::ZERO, max_retries: 1, wait_poll: Duration::ZERO, acquire_deadline: Duration::ZERO };
             let fp = fx.fp.clone();
-            let f = move || Ok(Attempt { provider: Box::new(fp.clone()), spill: None, iface: "ens18".into(), ssh_user: "root".into(), pubkey: "k".into(), timing: Timing { boot_tries: 1, poll: Duration::ZERO, gone_tries: 1 } });
+            let f = move || Ok(Attempt { provider: Box::new(fp.clone()), iface: "ens18".into(), ssh_user: "root".into(), pubkey: "k".into(), timing: Timing { boot_tries: 1, poll: Duration::ZERO, gone_tries: 1 } });
             let alarm = FakeAlarm::default();
             let deps = Deps { factory: &f, alarm: &alarm, spawner: &NoSpawn };
             run(&RunEnv { cfg: &fx.cfg, pool: &pool, deps: &deps, host: &FakeHost, remote: &remote, record: &rec, host_plan: None }, &round_args(&fx))

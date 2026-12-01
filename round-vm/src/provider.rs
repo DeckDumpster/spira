@@ -12,10 +12,6 @@ pub trait Provider {
     fn next_id(&self) -> Result<String, String>;
     /// Clones the round template to `vmid`, named `name`.
     fn clone_to(&self, vmid: &str, name: &str) -> Result<(), String>;
-    /// The recipe whose image this provider was asked to launch and does not hold yet.
-    fn image_pending(&self) -> Result<Option<String>, String> {
-        Ok(None)
-    }
     fn start(&self, vmid: &str) -> Result<(), String>;
     /// The guest's IPv4 address on `iface`, once its agent reports one.
     fn guest_addr(&self, vmid: &str, iface: &str) -> Result<Option<String>, String>;
@@ -37,22 +33,6 @@ pub trait Provider {
     fn is_template(&self, vmid: &str) -> Result<bool, String>;
     /// Blocks (bounded) while an ephemeral CI VM provisions, so a sweep VM does not boot against it.
     fn hold_for_ci(&self) {}
-    /// Handles of VMs this provider created that outlived the run deadline: leaked, to be destroyed.
-    fn stale(&self) -> Vec<String> {
-        Vec::new()
-    }
-    /// Every live VM this provider created, as (handle, launch time): the reconciler's census.
-    fn tagged(&self) -> Vec<(String, u64)> {
-        Vec::new()
-    }
-    /// The size of a VM that has one (EC2); None for a fixed-shape local VM.
-    fn instance_type(&self, _vmid: &str) -> Option<String> {
-        None
-    }
-    /// Why a VM that never reached the network is stuck, for the failure's reason.
-    fn diagnose(&self, _vmid: &str) -> String {
-        String::new()
-    }
 }
 
 /// The only name round-vm gives a VM, and the only name it will ever destroy (G4).
@@ -243,11 +223,7 @@ pub fn boot(p: &dyn Provider, vmid: &str, spec: &ProvisionSpec) -> Result<String
             std::thread::sleep(t.poll);
         }
     }
-    let addr = addr.ok_or_else(|| {
-        let why = p.diagnose(vmid);
-        let why = if why.is_empty() { String::new() } else { format!("; {why}") };
-        format!("VM {vmid} did not come up on the network ({}){why}", spec.iface)
-    })?;
+    let addr = addr.ok_or_else(|| format!("VM {vmid} did not come up on the network ({})", spec.iface))?;
     deliver_key(p, vmid, spec.ssh_user, spec.pubkey)
         .map_err(|e| format!("guest-agent key delivery failed on VM {vmid}: {e}"))?;
     Ok(addr)

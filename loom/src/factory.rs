@@ -200,7 +200,7 @@ const COMPONENTS: &[ComponentDef] = &[
     component("base", "base commit", Some("sha"), &["land ref"], &[]),
     component("queue-lock", "queue lock", Some("lck"), &["flock, non-blocking"], &[qk("queue_lock_wait", "SPIRA_QUEUE_LOCK_WAIT")]),
     component("land-lock", "land lock", Some("lck"), &["queue lock", "lock.activate"], &[q("activate lock")]),
-    component("round-vm", "round VM", Some("vm"), &["EC2 acquire", "boot"], &[q("EC2 capacity")]),
+    component("round-vm", "round VM", Some("vm"), &["VM acquire", "boot"], &[q("VM capacity")]),
     component(
         "pass-run",
         "pass run",

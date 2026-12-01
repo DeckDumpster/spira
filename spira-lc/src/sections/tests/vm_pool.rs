@@ -45,7 +45,7 @@ fn at_five() -> Rig<MemBackend> {
 }
 
 fn slots() -> Vec<(String, u64)> {
-    vec![("proxmox".into(), 2), ("ec2".into(), 0)]
+    vec![("proxmox".into(), 2)]
 }
 
 fn publish(r: &Rig<MemBackend>, rows: &[Value]) -> Result<Reading, String> {
@@ -66,7 +66,7 @@ fn the_hours_shares_are_the_fixtures_infra_and_over_cap_passes_over_its_passes()
     assert!((reading.over_cap_share - 2.0 / 12.0).abs() < 1e-9);
     let s = published(&r);
     assert_eq!(s["status"][kind::PASSES]["value"], 12.0);
-    assert_eq!(s["status"][kind::SLOTS_IN_USE], json!([{ "pool": "proxmox", "in_use": 2 }, { "pool": "ec2", "in_use": 0 }]));
+    assert_eq!(s["status"][kind::SLOTS_IN_USE], json!([{ "pool": "proxmox", "in_use": 2 }]));
     assert_eq!(s["metadata"]["owner"], kind::OWNER);
 }
 
@@ -177,9 +177,8 @@ fn a_store_that_cannot_answer_the_read_stops_the_publish_before_any_write() {
 fn leases_are_counted_per_pool_and_every_pool_is_named_at_zero() {
     use round_vm::schema::{Lease, Vm};
     let lease = |handle: &str| Lease { vm: Vm { handle: handle.into(), addr: String::new() }, owner: None, since: 0, holder: None, held: false, kept_at: 0, pulling: None, run: None, pulled: false };
-    assert_eq!(section::slots_by_pool(&[]), [("proxmox".to_string(), 0), ("ec2".to_string(), 0)]);
-    let mixed = section::slots_by_pool(&[lease("9001"), lease("ec2-0abc123"), lease("9002")]);
-    assert_eq!(mixed, [("proxmox".to_string(), 2), ("ec2".to_string(), 1)]);
+    assert_eq!(section::slots_by_pool(&[]), [("proxmox".to_string(), 0)]);
+    assert_eq!(section::slots_by_pool(&[lease("9001"), lease("9002")]), [("proxmox".to_string(), 2)]);
 }
 
 fn spec_for_pool(r: &Rig<MemBackend>) {

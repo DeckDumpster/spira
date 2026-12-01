@@ -269,7 +269,7 @@ impl Progress {
         self.write(results_dir, None);
     }
 
-    /// The spill setting, the decision that preceded EC2 and what the acquire came to, kept in the pass's own record.
+    /// The placement decision and what the acquire came to, kept in the pass's own record.
     pub fn placement(&mut self, results_dir: &Path, record: Value) {
         self.placement = Some(record);
         self.write(results_dir, None);
@@ -388,13 +388,6 @@ impl Progress {
         self.write(results_dir, None);
     }
 
-    /// The pass never ran because the infrastructure refused it: a verdict of its own, so no reader takes it for a red.
-    pub fn finish_infra_refused(&mut self, results_dir: &Path, why: String) {
-        self.base = "done";
-        self.detail = Some(why);
-        self.write(results_dir, Some("infra-refused"));
-    }
-
     pub fn finish(&mut self, results_dir: &Path, rc: i32) {
         self.base = "done";
         self.detail = None;
@@ -434,19 +427,6 @@ mod tests {
         serde_json::from_str(&fs::read_to_string(p.join(FILE)).unwrap()).unwrap()
     }
 
-    #[test_id(t737zug)]
-    #[test]
-    fn an_infrastructure_refusal_finishes_with_its_own_verdict_and_names_the_refusal() {
-        let d = TempDir::new();
-        let (run, res) = (d.path().join("run"), d.path().join("res"));
-        fs::create_dir_all(&res).unwrap();
-        let mut p = Progress::start(&run, &res, "r1", "p1", 3, 777, BUDGETS);
-        p.finish_infra_refused(&res, "AWS answered RequestLimitExceeded".into());
-        let v = read(&run);
-        assert_eq!((v["verdict"].as_str(), v["phase"].as_str()), (Some("infra-refused"), Some("done")));
-        assert!(v["detail"].as_str().unwrap().contains("RequestLimitExceeded"));
-    }
-
     #[test_id(tfb2yoq)]
     #[test]
     fn the_file_names_where_the_pass_was_leased_once_it_is() {
@@ -455,8 +435,8 @@ mod tests {
         fs::create_dir_all(&res).unwrap();
         let mut p = Progress::start(&run, &res, "r1", "p1", 3, 777, BUDGETS);
         assert!(read(&run)["place"].is_null());
-        p.place(&res, "ec2");
-        assert_eq!(read(&run)["place"], "ec2");
+        p.place(&res, "proxmox");
+        assert_eq!(read(&run)["place"], "proxmox");
     }
 
     #[test_id(t523so8)]

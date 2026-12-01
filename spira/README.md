@@ -198,7 +198,7 @@ Acceptance installs a release on a clean machine and drives one bead through the
 |---|---|---|
 | `loom.sh` | Sources `conf.sh`, then `exec loom`. | `spira-loom.service` |
 | `sccache-dav.sh` | Requires the address and root on the unit, then `exec sccache-dav`. | `sccache-dav.service` |
-| `lc-backup.sh` | Off-box backup of each store, its age check and its restore drill (`run`, `age`, `drill`, `explain`, `explain-drill`; also `watch` and `health`). | `lc-backup.service`, `lc-backup-drill.service` |
+| `lc-backup.sh` | Off-box backup of each store, its age check and its restore drill (`run`, `age`, `drill`, `restore`, `explain`, `explain-drill`; also `watch` and `health`). | `lc-backup.service`, `lc-backup-drill.service` |
 | `metrics-stack.sh` | `vm`, `logs`, `collector` or `grafana`: starts that container of the metrics stack with `podman`. With no data directory configured it reports ready and idles until the config file changes. | the four `spira-metrics-*.service` units |
 | `metrics/stack.env` | Image pins, retention and network name for the stack. | `metrics-stack.sh` |
 | `metrics/collector.yaml` | Collector pipeline: OTLP and `<run>/otel/*.jsonl` in, span metrics to the metrics store, logs to the log store. | the collector container |

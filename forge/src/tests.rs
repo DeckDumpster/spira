@@ -1969,110 +1969,21 @@ fn pr_preflight_makes_no_create_call() {
     assert!(!created(&gh));
 }
 
-#[test_id(tuusend)]
+#[test_id(t837hq4)]
 #[test]
-fn ami_runs_lists_only_unfinished_runs_and_says_so_when_unreadable() {
-    let gh = FakeGh::default();
-    gh.on(
-        &[
-            "run",
-            "list",
-            "--workflow",
-            "round-ami-build.yml",
-            "--limit",
-            "20",
-            "--json",
-            "databaseId,status",
-        ],
-        0,
-        r#"[{"databaseId":5,"status":"in_progress"},{"databaseId":4,"status":"completed"}]"#,
-    );
-    assert_eq!(ami_runs(&gh, repo()).lines, vec!["5".to_string()]);
-    assert_eq!(
-        ami_runs(&FakeGh::default(), repo()).lines,
-        vec!["?".to_string()]
-    );
-}
-
-#[test_id(t6ylfir)]
-#[test]
-fn ami_result_names_the_failing_step_of_a_failed_candidate_build() {
-    let list = [
-        "run",
-        "list",
-        "--workflow",
-        "round-ami-build.yml",
-        "--branch",
-        "cand",
-        "--limit",
-        "1",
-        "--json",
-        "databaseId,status,conclusion",
-    ];
-    let gh = FakeGh::default();
-    gh.on(
-        &list,
-        0,
-        r#"[{"databaseId":9,"status":"completed","conclusion":"failure"}]"#,
-    );
-    gh.on(
-        &["run", "view", "9", "--json", "jobs"],
-        0,
-        r#"{"jobs":[{"id":1,"name":"build","conclusion":"failure","steps":[{"name":"Stage the tree","conclusion":"success"},{"name":"Build, image and tag","conclusion":"failure"}]}]}"#,
-    );
-    assert_eq!(
-        ami_result(&gh, repo(), "cand").lines,
-        vec![
-            "failure 9".to_string(),
-            "failed-step: build / Build, image and tag".to_string()
-        ]
-    );
-
-    for (body, want) in [
-        (
-            r#"[{"databaseId":9,"status":"completed","conclusion":"success"}]"#,
-            "success 9",
-        ),
-        (
-            r#"[{"databaseId":9,"status":"in_progress","conclusion":""}]"#,
-            "running 9",
-        ),
-        ("[]", "none"),
-    ] {
-        let gh = FakeGh::default();
-        gh.on(&list, 0, body);
-        assert_eq!(
-            ami_result(&gh, repo(), "cand").lines,
-            vec![want.to_string()]
-        );
-    }
-    assert_eq!(
-        ami_result(&FakeGh::default(), repo(), "cand").lines,
-        vec!["?".to_string()]
-    );
-}
-
-#[test_id(th6opvc)]
-#[test]
-fn the_verb_table_knows_the_round_ami_verbs_the_queue_asks_and_no_others() {
+fn no_round_image_verb_is_known() {
     let dir = testkit::TempDir::new("forge-ami-verbs");
     let mut env = spira_config::process::fixture_metrics_env(dir.path(), "", &[]);
     env.retain(|(k, _)| matches!(*k, "SPIRA_TOML" | "SPIRA_HOME"));
     let edits: Vec<(&str, Option<&str>)> = env.iter().map(|(k, v)| (*k, Some(v.as_str()))).collect();
     let _env = testkit::env(&edits);
-    let said = |verb: &str| {
+    for gone in ["ami-runs", "ami-dispatch", "ami-result", "ami-at", "ami-log"] {
         let _ = crate::diag::take();
         let args = ["x".to_string(), "aaaaaaa".to_string()];
-        crate::client::dispatch(&FakeGh::default(), &NoProc, &Finished::new(), verb, repo(), &args, None);
-        crate::diag::take().join("\n")
-    };
-    for gone in ["ami-at", "ami-log"] {
-        assert!(said(gone).contains(&format!("unknown command: {gone}")), "{gone}");
+        crate::client::dispatch(&FakeGh::default(), &NoProc, &Finished::new(), gone, repo(), &args, None);
+        let said = crate::diag::take().join("\n");
+        assert!(said.contains(&format!("unknown command: {gone}")), "{gone}: {said}");
         assert!(!crate::telemetry::OPERATIONS.contains(&gone), "{gone}");
-    }
-    for kept in ["ami-runs", "ami-dispatch", "ami-result"] {
-        assert!(!said(kept).contains("unknown command"), "{kept}");
-        assert!(crate::telemetry::OPERATIONS.contains(&kept), "{kept}");
     }
 }
 
@@ -2082,21 +1993,10 @@ fn the_verb_table_knows_the_round_ami_verbs_the_queue_asks_and_no_others() {
 #[test]
 fn what_a_verb_says_on_stderr_reaches_the_in_process_caller() {
     let _ = crate::diag::take();
-    let out = ami_dispatch(&FakeGh::default(), repo(), "", "");
+    let out = crate::cmds::dispatch(&FakeGh::default(), repo(), "gate.yml", "", "");
     assert_eq!(out.code, 1);
-    assert_eq!(crate::diag::take(), vec!["forge: ami-dispatch: ref required".to_string()]);
+    assert_eq!(crate::diag::take(), vec!["forge: dispatch: ref required".to_string()]);
     assert!(crate::diag::take().is_empty(), "a take empties the buffer");
-}
-
-#[test_id(tl1v72g)]
-#[test]
-fn ami_dispatch_asks_for_a_forced_rebuild_only_when_told_to() {
-    for (force, want) in [("force", "workflow run round-ami-build.yml --ref cand -f force=true"), ("", "workflow run round-ami-build.yml --ref cand")] {
-        let gh = FakeGh::default();
-        gh.on(&want.split(' ').collect::<Vec<_>>(), 0, "");
-        assert_eq!(ami_dispatch(&gh, repo(), "cand", force).code, 0, "{force:?}");
-        assert_eq!(gh.calls.borrow().iter().map(|c| c.join(" ")).collect::<Vec<_>>(), vec![want.to_string()]);
-    }
 }
 
 #[test_id(trkhv8u)]

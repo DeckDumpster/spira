@@ -1,5 +1,5 @@
 pub const COMPONENT: &str = "round-vm";
-pub const OPERATIONS: &[&str] = &["acquire", "release", "run", "status", "reap", "warm", "drain", "_provision-bg", "template", "refresh", "teardown", "recipe-sha", "ami-check", "ec2-probe", "section"];
+pub const OPERATIONS: &[&str] = &["acquire", "release", "run", "status", "reap", "warm", "drain", "_provision-bg", "template", "refresh", "teardown", "recipe-sha", "section"];
 
 pub fn endpoint() -> Option<String> {
     spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok()
@@ -14,7 +14,6 @@ pub fn metered_code(args: &[String], f: impl FnOnce() -> i32) -> i32 {
 }
 
 /// One placed pass: where it ran, on what instance type, how long it waited for capacity and booted.
-/// The spill rate is the `ec2` share of `spira_round_vm_placements`.
 pub fn push_placement(place: &str, instance_type: &str, wait_s: u64, boot_s: u64) {
     push_placement_to(endpoint().as_deref(), place, instance_type, wait_s, boot_s);
 }
@@ -61,9 +60,9 @@ mod tests {
     #[test]
     fn a_placed_pass_pushes_its_place_instance_type_wait_and_boot() {
         let (addr, h) = spira_otel::metrics::run::fixture_sink();
-        push_placement_to(Some(&addr), "ec2", "c7a.4xlarge", 30, 90);
+        push_placement_to(Some(&addr), "host", "16vcpu", 30, 90);
         let body = h.join().unwrap();
-        for want in ["spira_round_vm_placements", "spira_round_vm_capacity_wait_seconds", "spira_round_vm_boot_seconds", "c7a.4xlarge", "ec2"] {
+        for want in ["spira_round_vm_placements", "spira_round_vm_capacity_wait_seconds", "spira_round_vm_boot_seconds", "16vcpu", "host"] {
             assert!(body.contains(want), "{want} missing from the push");
         }
     }
