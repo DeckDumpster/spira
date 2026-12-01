@@ -76,8 +76,8 @@ no endpoint can be given one by `set_endpoint` before it ends, for a config that
 `process::begin(endpoint, component, operation)` stores a `Run` in a process-wide slot and registers an
 `atexit` hook. `process::finish(code)` takes the run and ends it. If the process leaves through a deep
 `process::exit` without finishing, the hook pushes the run with `error_class="exit_unrecorded"`. `discard`
-ends the run with no push, for a hot read path. The process run's push deadline is 250 ms; any other `Run`'s
-sink allows 1 s. When `PERFWATCH_PHASES` is set, the process run prints `PERFWATCH_PHASES=name=ms,...` and
+ends the run with no push, for a hot read path. The process run's push deadline is 250 ms; `Run::begin` allows 1 s, `set_endpoint` 2 s, and `Run::on` keeps
+its caller's sink. When `PERFWATCH_PHASES` is set, the process run prints `PERFWATCH_PHASES=name=ms,...` and
 `PERFWATCH_END_US=<epoch µs>` to stderr at exit: phases recorded with `phase`, a computed `client` remainder
 and the `push` time; given `PERFWATCH_T0_US`, also `spawn`, `load` and `config` derived from the process start
 time in `/proc/self/stat`.

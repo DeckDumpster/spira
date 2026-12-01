@@ -192,7 +192,7 @@ impl Run {
 
     /// For a run whose endpoint only resolves once the work has set up its own environment.
     pub fn set_endpoint(&mut self, endpoint: Option<&str>) {
-        self.sink = sink_for(endpoint, &self.component);
+        self.sink = MetricsSink::for_component(endpoint, &format!("spira-{}", self.component));
     }
 
     pub fn set_operation(&mut self, operation: &str) {
@@ -650,6 +650,19 @@ mod tests {
         assert_eq!((event.label("component"), event.label("operation"), event.label("kind"), event.label("rune")), (Some("dwarf"), Some("run"), Some("call"), Some("r")));
         let seconds = find("x_seconds");
         assert_eq!((seconds.value, seconds.label("component"), seconds.label("part")), (2.0, Some("dwarf"), Some("p")));
+    }
+
+    #[test_id(txwtt5t)]
+    #[test]
+    fn a_run_given_its_endpoint_after_the_work_pushes_there_under_its_own_service() {
+        let (addr, sink) = fixture::fixture_sink_settled();
+        let mut run = Run::begin(None, "skew", "check");
+        run.set_endpoint(Some(&addr));
+        run.finish(3);
+        let body = sink.settle().expect("no push reached the late endpoint");
+        for want in [RUNS, RUN_DURATION, "spira-skew", "check", "exit_3"] {
+            assert!(body.contains(want), "{want} missing from the push");
+        }
     }
 
     /// Names in a dashboard that belong to the run family and that nothing emits.
