@@ -759,6 +759,7 @@ pub fn observed(cfg: &Config, c: &Classified) -> Vec<String> {
     c.rows.iter().filter(|r| r.row.disp != Disposition::Info).map(|r| format!("{}\t{}\t{}\t{}", r.part, r.row.kind, r.row.id, r.row.detail)).chain(ended).collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn escalate(cfg: &Config, reporter: &Reporter, say: &Say, part: &str, kind: &str, id: &str, detail: &str, action: &str) -> bool {
     let title = title_for(part, kind, id);
     if part == crate::unrostered::PART {
