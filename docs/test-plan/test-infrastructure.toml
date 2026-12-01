@@ -329,10 +329,10 @@ statement = "Every non-test, non-sourced operator script is executable."
 [[use_case]]
 id = "UC-test-infrastructure-42"
 tier = "T1"
-statement = "Certification budget. `gate-spira.sh` timed itself and filed one harness bead (\"something must leave the gate\") over `SPIRA_GATE_BUDGET`, or on an unmeasurable cost, without failing the branch. `suite-select` (which replaced `gate-touched.sh`/`gate-budget-select.sh`) still trims selection to the budget (`suite-select/src/budget.rs`) but does not file that bead. **Untested today (see Gaps).**"
+statement = "Certification budget. `gate-spira.sh` timed itself and filed one harness bead (\"something must leave the gate\") over `SPIRA_GATE_BUDGET`, or on an unmeasurable cost, without failing the branch. `suite-select` (which replaced the retired shell selector/`gate-budget-select.sh`) still trims selection to the budget (`suite-select/src/budget.rs`) but does not file that bead. **Untested today (see Gaps).**"
 
 [use_case.uncovered]
-reason = "the bead-filing half lived only in gate-spira.sh's own run loop, deleted as dead code (sp-nhid0's decision, carried out by sp-hyc3a); the budget trimming it once measured moved with gate-touched.sh/gate-budget-select.sh's own retirement into suite-select"
+reason = "the bead-filing half lived only in gate-spira.sh's own run loop, deleted as dead code (sp-nhid0's decision, carried out by sp-hyc3a); the budget trimming it once measured moved with the shell selector's and gate-budget-select.sh's own retirement into suite-select"
 date = "2026-09-29"
 bead = "sp-hyc3a"
 

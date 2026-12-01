@@ -21,13 +21,13 @@
 > deferred to nightly/batch, per every prior bead in this chain (§7 "off-lane").
 
 >
-> **2026-09-26: section 4/5 cleanup** (sp-ffy9w): `test-gate-touched.sh`'s 5 `sel()` calls
+> **2026-09-26: section 4/5 cleanup** (sp-ffy9w): the retired gate-selection suite's 5 `sel()` calls
 > in Part A collapsed to 1; `test-reopen-queue-eject.sh`'s selection cases (UC-09) folded
-> into `test-gate-touched.sh` as a new Part D on its existing fixture; the vacuous
+> into the retired gate-selection suite as a new Part D on its existing fixture; the vacuous
 > `.ejected` sidecar pair (gap #15) replaced with a real writer(`verdict.sh:_attr_eject`)→
 > reader(`gate.sh`) test, kept in gate-verdict since gate.sh is the reader; and
 > `test-gate-base-selection.sh`/`test-gate-sweep.sh` migrated onto `gate-fixture.sh`
-> (`test-gate-touched.sh` and the sidecar test diff local branches directly rather than
+> (the retired gate-selection suite and the sidecar test diff local branches directly rather than
 > building a remote-plus-clone, so they stay out of that migration). `test-yield.sh` is now
 > migrated too: its gate/yield calls run `$SH/gate.sh` and `$SH/yield.sh`, the fixture's own
 > frozen copy. The UC-15 harness-bytes cache-invalidation row does not live here — it is
@@ -37,10 +37,10 @@
 
 Part of [[test-plan-2026-09-23]], section 5. Area id `gate-verdict`; use-case ids are `UC-gate-verdict-NN`.
 
-Subject scripts: `spira/gate.sh` (761 lines), `gate-touched.sh` (96), `gate-locks.sh` (119), `gate-sweep.sh` (114), `yield.sh` (486), `lib.sh:host_cores`, `governor.sh` (host-core sizing only).
-Primary test files (16, was 15 — `test-gate-missing-cmd.sh` merged into `the gate crate tests` by sp-ajxg3; `test-gate-host-cores.sh` deleted by sp-ztxbr, its one non-duplicate assertion folded into `test-gate-base-evidence.sh`'s env-contract row, the rest already covered by the retired gate-unit suite; `test-gate-universal.sh` and `test-gate-metering.sh` added by sp-9ael3 for UC-05 and UC-25): `test-gate-base-evidence.sh`, `test-gate-base-selection.sh`, `test-gate-fixture-diag.sh`, `test-gate-touched.sh`, `test-gate-tree.sh`, the retired gate-unit suite, `test-gate-verdict.sh`, `test-governor-host-cores.sh`, `test-reopen-queue-eject.sh`, `test-soak.sh`. No file is secondary to this area.
+Subject scripts: `spira/gate.sh` (761 lines), the retired shell selector (96), `gate-locks.sh` (119), `gate-sweep.sh` (114), `yield.sh` (486), `lib.sh:host_cores`, `governor.sh` (host-core sizing only).
+Primary test files (16, was 15 — `test-gate-missing-cmd.sh` merged into `the gate crate tests` by sp-ajxg3; `test-gate-host-cores.sh` deleted by sp-ztxbr, its one non-duplicate assertion folded into `test-gate-base-evidence.sh`'s env-contract row, the rest already covered by the retired gate-unit suite; `test-gate-universal.sh` and `test-gate-metering.sh` added by sp-9ael3 for UC-05 and UC-25): `test-gate-base-evidence.sh`, `test-gate-base-selection.sh`, `test-gate-fixture-diag.sh`, the retired gate-selection suite, `test-gate-tree.sh`, the retired gate-unit suite, `test-gate-verdict.sh`, `test-governor-host-cores.sh`, `test-reopen-queue-eject.sh`, `test-soak.sh`. No file is secondary to this area.
 
-Primary test files (13 that exist — `test-gate-missing-cmd.sh` merged into `the gate crate tests` by sp-ajxg3; `test-gate-host-cores.sh` and `test-gate-fixture-diag.sh` deleted by sp-ztxbr, folded into `test-gate-base-evidence.sh`'s env-contract and full-output rows, the host-cores/governor rows already covered by the retired gate-unit suite; `test-gate-universal.sh` and `test-gate-metering.sh` added by sp-9ael3 for UC-05 and UC-25): `test-gate-base-evidence.sh`, `test-gate-base-selection.sh`, `test-gate-touched.sh`, `test-gate-tree.sh`, the retired gate-unit suite, `test-gate-verdict.sh`, `test-reopen-queue-eject.sh`. Plus `test-soak.sh` (UC-21, T3): does not exist yet, deferred to nightly/batch per §7. No file is secondary to this area.
+Primary test files (13 that exist — `test-gate-missing-cmd.sh` merged into `the gate crate tests` by sp-ajxg3; `test-gate-host-cores.sh` and `test-gate-fixture-diag.sh` deleted by sp-ztxbr, folded into `test-gate-base-evidence.sh`'s env-contract and full-output rows, the host-cores/governor rows already covered by the retired gate-unit suite; `test-gate-universal.sh` and `test-gate-metering.sh` added by sp-9ael3 for UC-05 and UC-25): `test-gate-base-evidence.sh`, `test-gate-base-selection.sh`, the retired gate-selection suite, `test-gate-tree.sh`, the retired gate-unit suite, `test-gate-verdict.sh`, `test-reopen-queue-eject.sh`. Plus `test-soak.sh` (UC-21, T3): does not exist yet, deferred to nightly/batch per §7. No file is secondary to this area.
 Tests in other areas that overlap this one: `test-select.sh` (19 s, covers:-selection), `test-certify-suites-off.sh` (6 s), `test-landing-gate-wait.sh` (17 s, lock-timeout), the retired skew-foreign suite (3 s, skew exit 3), `test-landing-base-fail.sh` (34 s, BASE_FAIL consumer), the retired cockpit-probe-fault suite.
 
 Fixture facts (signals.tsv and the mapper records): no file in this area touches bd, Dolt, tmux, systemd or podman. The cost comes from git (13 of 15 files build a bare remote plus a clone), from repeated whole `gate.sh` runs (each doing worktree add, a branch trial and, on red, a base trial), and from wall-clock `sleep` in the concurrency suites. Every file uses its own copy of `ok()/bad()/want()`. None of them produces machine-readable output.
@@ -110,8 +110,8 @@ ci_secs are from main-push run 35947142904. "Level now" is the mapper's classifi
 | 05 universal layer | `test-gate-universal.sh` (6 cases, all through a real `gate.sh` run); `skew` unit test `init_guard_reports_could_not_check_when_config_cannot_resolve` (skew side only, instance-lifecycle area) | T2 | DONE (sp-9ael3) |
 | 06 syntax-only PASS | `test-gate-preflight.sh::an empty gate column exits PASS` | T2, folded in | DONE (sp-ztxbr) |
 | 07 cmd-missing-file | `test-gate-preflight.sh::CASE 3/4` (was `test-gate-missing-cmd.sh::SEEN RED*`/`::SEEN GREEN*`) | T1, folded in | DONE (sp-ajxg3): merged into `test-gate-preflight.sh`, on the shared `gate-fixture.sh` builder; the SPIRA_HOME vs SPIRA_CONF env drift is resolved by always setting `SPIRA_CONF` to a nonexistent path |
-| 08 covers: selection | `test-gate-touched.sh::A1-A5`, `::B1-B2`, `::C1-C3`; `test-select.sh` (test-infra area, 19 s) | T1/T2, 1 s | DONE (sp-ffy9w): the 5 `sel()` calls in Part A collapsed into 1. |
-| 09 ejected suites | `test-gate-touched.sh::D1-D4` (was `test-reopen-queue-eject.sh::ejected suite added`, `::CSV`, `::dedup`, `::absent ejected suite skipped`) | T1 | DONE (sp-ffy9w): merged into `test-gate-touched.sh` as T1 rows on its existing fixture. |
+| 08 covers: selection | `gate-selection::A1-A5`, `::B1-B2`, `::C1-C3`; `test-select.sh` (test-infra area, 19 s) | T1/T2, 1 s | DONE (sp-ffy9w): the 5 `sel()` calls in Part A collapsed into 1. |
+| 09 ejected suites | `gate-selection::D1-D4` (was `test-reopen-queue-eject.sh::ejected suite added`, `::CSV`, `::dedup`, `::absent ejected suite skipped`) | T1 | DONE (sp-ffy9w): merged into the retired gate-selection suite as T1 rows on its existing fixture. |
 | — (landstate sidecar) | `test-reopen-queue-eject.sh` (was `::.ejected sidecar survives`, `::no sidecar → empty`) | T2 | DONE (sp-ffy9w): replaced with a real writer(`verdict.sh:_attr_eject`)→reader(`gate.sh` subprocess, via `gate-fixture.sh`) test proving the sidecar survives a RED overwrite. Stays in gate-verdict, not landing-merge-queue as first proposed here: `gate.sh`, this area's own subject script, is the reader, and landing-merge-queue has no test-plan file yet. The `land_mark EJECTED`/`RED overwrites EJECTED` rows (land_mark's own storage shape, no gate-verdict subject script involved) were dropped rather than stranded here; a follow-up bead covers them once landing-merge-queue exists. |
 | 10 env contract | `test-gate-base-evidence.sh::the env contract reaches both trials, unchanged in shape`; `test-gate-base-selection.sh::branch trial selects from branch`, `::base trial also selects from branch`, `::second trial ran at the base` | T2, 3 s | DONE (sp-ztxbr): env-logging command added to the base-evidence wiring run, asserting `SPIRA_GATE_BRANCH/_BASE/_SELECT_HEAD/_FILES/_HOST_CORES/_EJECTED_SUITES/_SUITES` on both trials. `test-gate-host-cores.sh` deleted, its one row folded in here. |
 | 11 host_cores / governor | the retired gate-unit suite::host_cores() (UC-11, T1) | T1 | DONE. `test-gate-host-cores.sh`'s stub-nproc/getconf controls were the duplicate of this and are deleted. `test-governor-host-cores.sh` was itself deleted with the governor (sp-8mzsh) — this row's own file list above is stale on that point, outside this bead's scope to sweep. |
@@ -149,12 +149,12 @@ ci_secs are from main-push run 35947142904. "Level now" is the mapper's classifi
 5. **"Per-branch trees isolated under concurrency; cache serves repeat callers"**. `test-gate-tree.sh` (30 s), `test-soak.sh` (15 s) and `test-gate-verdict.sh::same tree not judged twice`.
    **Keep:** test-gate-tree for isolation and serialisation, test-gate-verdict for the cache. Move test-soak off the per-push lane.
 
-6. **"covers: selection"**. `test-gate-touched.sh`, the selection half of `test-reopen-queue-eject.sh`, `test-certify-suites-off.sh` (ejected with suites=off) and `test-select.sh` (19 s, test-infrastructure) all drive `gate-touched.sh`/`select.sh` over tiny git repos.
-   **DONE (sp-ffy9w):** one T1 table in `test-gate-touched.sh` (file list → suite list, ejected CSV, dedupe, missing — Part D). The selector internals stay with the test-infrastructure area's `test-select.sh`.
+6. **"covers: selection"**. the retired gate-selection suite, the selection half of `test-reopen-queue-eject.sh`, `test-certify-suites-off.sh` (ejected with suites=off) and `test-select.sh` (19 s, test-infrastructure) all drive the retired shell selector/`select.sh` over tiny git repos.
+   **DONE (sp-ffy9w):** one T1 table in the retired gate-selection suite (file list → suite list, ejected CSV, dedupe, missing — Part D). The selector internals stay with the test-infrastructure area's `test-select.sh`.
 
 7. **Internal duplicates**:
    - `test-gate-fixture-diag.sh` ran the same red command twice (the "positive control" and case 1) — moot, the file was deleted and its one live assertion (UC-14) folded into `test-gate-base-evidence.sh` (sp-ztxbr).
-   - `test-gate-touched.sh` called `sel()` five times for Part A where one call would do. DONE (sp-ffy9w): one call, five assertions against its output.
+   - the retired gate-selection suite called `sel()` five times for Part A where one call would do. DONE (sp-ffy9w): one call, five assertions against its output.
 
 ---
 
@@ -169,7 +169,7 @@ The single blocking seam is that **`gate.sh` is not sourceable**: all of its log
 | Cache key | gate.sh `gate_key()` L365–377 (hashes `$0`, `$EXCLUDE`, `$SKEW`, tree, files, cmd) | ~10 gate runs in `test-gate-verdict.sh` | Pass tree-hash, files-hash, cmd and harness paths as arguments instead of reading `$0` and git, then assert key inequality per changed input. |
 | Cache freshness | gate.sh L397–410 inline (`sed`+`eval` of `when/by/at`, TTL digits check) | backdated `at=` + full gate runs | Extract `cache_fresh <entry> <ttl> <now>`, and test rows for no `at=`, non-numeric TTL, expired, fresh, and `eval` of a hostile `when=` value (see §6). |
 | Tree key | gate.sh `TREE_KEY=` L428 (`tr '/' '-' \| tr -c …`) | `test-gate-tree.sh` re-implements it as `tree_key()`/`branch_key()` | Extract `gate_tree_key <branch>` and have the test call it instead of copying it. |
-| covers:/ejected selection | `gate-touched.sh` with `SPIRA_GATE_FILES` | a git repo per file | This seam already exists: write suites into a temp dir and pass `SPIRA_GATE_FILES`, with no `git init`. |
+| covers:/ejected selection | the retired shell selector with `SPIRA_GATE_FILES` | a git repo per file | This seam already exists: write suites into a temp dir and pass `SPIRA_GATE_FILES`, with no `git init`. |
 | Yield classify, window, cost, recorder liveness | `yield.sh cmd_report/cost_report/cmd_classify/rec_key` | ~5 real gate runs building record state cumulatively | Already file-in/KEY=VAL-out. Plant `record/*` and `gate.log`. A `SPIRA_YIELD_NOW` clock seam would remove the "plant at now-3×WINDOW" arithmetic. |
 | `host_cores` | `lib.sh` (~4.7 k lines, sourced whole) | whole governor run, whole gate run | Move `host_cores` into a small `lib-host.sh` that lib.sh sources, so a T1 test avoids sourcing all of lib.sh. |
 | Lock classification | `gate-locks.sh _pid_alive/_pgid_live_member/_in_proc_locks_inode` | real background flock holders | Keep at T2. The FREE/HELD/STALE decision could be a pure function of `(flock_free, pid_alive, pgid_live)` with `/proc` injected, but the /proc coupling is the thing under test, so the gain is small. |
@@ -218,7 +218,7 @@ Projected after the verdicts. Estimates assume one shared git fixture per file, 
 | `test-gate-preflight.sh` (merged) | preflight 3 + missing-cmd 6 = 9 | 4 | one fixture, 4 runs |
 | `test-gate-verdict.sh` (T2 reuse loop only) | 7 | 4 | ~17 runs → ~8 |
 | `test-gate-tree.sh` (marker-based, GATE_SECS=1, one timeout run) | 30 | 9 (measured, sp-fm2wn) | 4×3 s sleeps → 4×1 s; the two lock-timeout runs merged into one |
-| `test-gate-touched.sh` (T1 table + 1 diff row, absorbs eject selection) | touched 1 + reopen-queue-eject 2 = 3 | 1 | |
+| the retired gate-selection suite (T1 table + 1 diff row, absorbs eject selection) | touched 1 + reopen-queue-eject 2 = 3 | 1 | |
 | `test-soak.sh` | 15 | 0 per push (15 nightly) | moved off lane |
 
 ```
