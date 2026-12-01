@@ -325,7 +325,9 @@ pub fn hand_land(w: &World, a: &Args) -> i32 {
         list(&retired)
     ));
     w.out(format!("queue.sh {label}: {}", consequence(&rounds, a.round)));
-    if a.worktree.is_none() && super::land::ships_release(&c.s, &c.r.name) {
+    // A text-only tip takes the release in force's binaries, so there is nothing to build for it.
+    let needs_build = a.worktree.is_none() && super::land::lent_bins(w, &c.s, &c.r.name, &path, a.tip).is_err();
+    if needs_build {
         let last = read_text_file(w, &c.s.run.join(BUILD_SECS_FILE))
             .and_then(|t| t.trim().parse::<u64>().ok())
             .map_or("no build measured yet".to_string(), |s| format!("last build took {s}s"));
@@ -350,6 +352,19 @@ pub fn hand_land(w: &World, a: &Args) -> i32 {
             return FAIL;
         }
     }
+    // Built before the cut is held: the clean and build can fail slowly, and must stall no cut.
+    let built = if needs_build {
+        w.out(format!("queue.sh {label}: building the release from {} for {}", a.tip, a.bead));
+        match build_tip(w, &c, &path, a) {
+            Ok(b) => Some(b),
+            Err(e) => {
+                w.err(format!("queue.sh {label}: the release build failed: {e}"));
+                return did_not_land(w, &c, a, policy, "-", &base, FAIL);
+            }
+        }
+    } else {
+        None
+    };
     let wait_bound = c.s.round_wall_secs;
     let now = w.clock.now();
     let hold = spira_config::cut_hold::CutHold {
@@ -390,7 +405,8 @@ pub fn hand_land(w: &World, a: &Args) -> i32 {
         log(w, &c, a, policy, &voided, "refused: base moved");
         return FAIL;
     }
-    land_and_verify(w, &c, &path, &base, a, &evidence, &ungated, policy, &voided)
+    let bins = built.as_ref().map(|b| b.wt.as_path()).or(a.worktree);
+    land_and_verify(w, &c, &path, &base, a, bins, &evidence, &ungated, policy, &voided)
 }
 
 fn subvert(w: &World, c: &Ctx, a: &Args, reason: &str, rounds: &[OpenRound]) -> Result<String, i32> {
@@ -461,6 +477,7 @@ fn land_and_verify(
     path: &Path,
     base: &str,
     a: &Args,
+    worktree: Option<&Path>,
     evidence: &str,
     ungated: &UngatedOverride,
     policy: Policy,
@@ -504,24 +521,12 @@ fn land_and_verify(
         .map(super::deploy::current_name)
         .and_then(|n| Path::new(&n).file_name().map(|f| f.to_string_lossy().into_owned()))
         .filter(|n| n != "absent");
-    let built = if a.worktree.is_none() && super::land::ships_release(&c.s, &c.r.name) {
-        w.out(format!("queue.sh {label}: building the release from {} for {}", a.tip, a.bead));
-        match build_tip(w, c, path, a) {
-            Ok(b) => Some(b),
-            Err(e) => {
-                w.err(format!("queue.sh {label}: the release build failed: {e}"));
-                return did_not_land(w, c, a, policy, voided, base, FAIL);
-            }
-        }
-    } else {
-        None
-    };
     let (rc, pending) = super::land::land_local_deferring(
         w,
         Some(&c.r.name),
         a.tip,
         &Text::Arg(format!("{}:{}", a.bead, a.tip)),
-        built.as_ref().map(|b| b.wt.as_path()).or(a.worktree),
+        worktree,
         false,
         true,
         Some(ungated),

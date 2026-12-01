@@ -541,3 +541,41 @@ fn a_refused_hand_landing_records_no_pass() {
     assert_eq!(rc, 1, "{}", t.err());
     assert!(!full_suite_recorded(&t));
 }
+
+#[test_id(ty45jvg)]
+#[test]
+fn a_failed_release_build_never_holds_the_cut_and_voids_no_round() {
+    let mut t = world();
+    t.lib.s.home_repo = "spira".into();
+    release_in_force(&t);
+    *t.scripts.watched.borrow_mut() = Some(t.qfile("cut-hold"));
+    *t.scripts.build_refused.borrow_mut() = Some("selective clean of /build/9 failed (exit status: 124)".into());
+    assert_ne!(hand_land(&t, &["--round", "subvert"]), 0, "{}", t.out());
+    assert_eq!(*t.scripts.watched_at_build.borrow(), [false], "the cut hold is not held across the build");
+    assert!(!t.qfile("cut-hold").exists());
+    assert!(t.err().contains("selective clean") && t.err().contains("sp-z did not land"), "{}", t.err());
+    assert!(t.qfile("round").exists() && !t.lc.has("abandon-batch"), "nothing was voided for a build that failed");
+    assert_eq!(t.landed_ref().as_deref(), Some("b0"));
+}
+
+#[test_id(ttun9f9)]
+#[test]
+fn a_text_only_tip_lands_on_the_release_in_forces_binaries_and_builds_none() {
+    let mut t = round_world();
+    t.lib.s.home_repo = "spira".into();
+    release_in_force_at(&t, "b0");
+    t.git.set("HEAD", TIP);
+    t.git.ancestor("b0", TIP);
+    t.git.stat("b0", TIP, &[("docs/notes.md", 1, 0)]);
+    t.git.trees.borrow_mut().insert(TIP.into(), T1.into());
+    t.certify("spira", T1, gate::cert::Source::Round, "-");
+    t.lc_row("sp-z", "CERTIFIED", TIP, 100);
+    assert_eq!(hand_land(&t, &["--dry-run"]), 0, "{}", t.err());
+    assert!(!t.out().contains("will build the release"), "{}", t.out());
+    assert_eq!(hand_land(&t, &["--round", "wait"]), 0, "{}", t.err());
+    assert!(build_calls(&t).is_empty(), "{:?}", build_calls(&t));
+    assert_eq!(t.landed_ref().as_deref(), Some(TIP));
+    let rel = release_argv(&t).join("\n");
+    let bins = t.s().releases.clone().unwrap().join("b0/bin");
+    assert!(rel.contains(&format!("--bin-dir {}", bins.display())), "{rel}");
+}

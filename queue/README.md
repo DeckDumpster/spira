@@ -290,11 +290,13 @@ compare-and-swap. Bead state is not touched.
 `hand-land` is the one way a person lands out of turn. It prints each open round (phase, members, passes
 so far), whether the tip contains the landing ref, the config keys the tip adds or retires, and one line on
 the consequence; `--dry-run` stops there. `--evidence-tip` must equal `--tip`, and the tip must contain the
-landing ref. It then places the cut hold so no new round is cut, and deals with an open round as told:
+landing ref. For the harness repository without `--worktree` it then builds the release from the tip,
+unless the tip's diff from the release in force is declared text, which takes that release's binaries. The
+build runs before the cut is held, so a slow or failed build stalls no cut and voids no round. It then
+places the cut hold so no new round is cut, and deals with an open round as told:
 `--round wait` polls until the round lands or ends, and gives up with nothing landed if it is still open at
-the bound; `--round subvert` abandons it and its members return as they were. For the harness repository
-without `--worktree`, it builds the release from the tip first. It then lands through `land-local`,
-activates, and reads through the new release. If that read or the activation fails it re-activates the
+the bound; `--round subvert` abandons it and its members return as they were. It then lands through
+`land-local`, activates, and reads through the new release. If that read or the activation fails it re-activates the
 previous release and prints the `rollback-local` command, leaving the ref moved. A
 full-suite pass is recorded for the tip only when `--evidence-full-suite` says the evidence was the whole
 suite, or a round was green for that tree; without one, `publish` refuses the head. One `QUEUE HAND-LAND`
