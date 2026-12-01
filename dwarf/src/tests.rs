@@ -1676,7 +1676,7 @@ pub(crate) mod verdict_run {
         let h = std::thread::spawn(move || {
             let give_up = std::time::Instant::now() + std::time::Duration::from_secs(60);
             let mut pushes: Vec<Vec<u8>> = Vec::new();
-            while std::time::Instant::now() < give_up && !pushes.last().is_some_and(|p| has(p, b"spira_component_runs")) { // clock-safe: caps the wait for the run's closing push
+            while std::time::Instant::now() < give_up && !pushes.last().is_some_and(|p| has(p, b"spira_component_invocations")) { // clock-safe: caps the wait for the run's closing push
                 let Ok((mut c, _)) = l.accept() else {
                     std::thread::yield_now();
                     continue;
@@ -1715,7 +1715,7 @@ pub(crate) mod verdict_run {
         let now = AtomicI64::new(T0);
         let launcher = ExitsAt(&now, T0 + 300);
         let (addr, sink) = sink_until_finish();
-        spira_otel::run::begin("dwarf", Some(&addr));
+        spira_otel::metrics::process::begin(Some(&addr), "dwarf", "run");
         let mut vars = super::complete_vars();
         vars.insert("SPIRA_REPO".into(), "shared".into());
         let cwd = std::env::current_dir().unwrap();
@@ -1731,7 +1731,7 @@ pub(crate) mod verdict_run {
             r.teardown(0);
         });
         std::env::set_current_dir(cwd).unwrap();
-        spira_otel::run::finish(0);
+        spira_otel::metrics::process::finish(0);
         sink.join().unwrap()
     }
 
@@ -1752,7 +1752,7 @@ pub(crate) mod verdict_run {
     #[test]
     fn a_run_that_never_submitted_pushes_no_after_submit_seconds() {
         let pushes = pushed_after_submit(None);
-        assert!(pushes.iter().any(|p| has(p, b"spira_component_runs")), "positive control: the run's own closing push arrived");
+        assert!(pushes.iter().any(|p| has(p, b"spira_component_invocations")), "positive control: the run's own closing push arrived");
         assert!(!pushes.iter().any(|p| has(p, b"dwarf_after_submit_seconds")));
     }
 }

@@ -225,13 +225,13 @@ fn probes() -> Result<Vec<perf_watch::Probe>, String> {
 
 /// The phases line a probe printed to stderr, if it timed itself.
 fn phases_of(stderr: &[u8]) -> Option<String> {
-    String::from_utf8_lossy(stderr).lines().rev().find_map(|l| l.strip_prefix(spira_otel::run::PHASES_PREFIX)).map(str::to_string)
+    String::from_utf8_lossy(stderr).lines().rev().find_map(|l| l.strip_prefix(spira_otel::metrics::process::PHASES_PREFIX)).map(str::to_string)
 }
 
 /// The probe's phases with `exit` appended: the time from the probe stamping its end until
 /// `reaped_us`. No end stamp leaves them as they were.
 fn account(phases: Option<String>, stderr: &str, reaped_us: u64) -> Option<String> {
-    let end_us = stderr.lines().rev().find_map(|l| l.strip_prefix(spira_otel::run::END_PREFIX)).and_then(|v| v.trim().parse::<u64>().ok());
+    let end_us = stderr.lines().rev().find_map(|l| l.strip_prefix(spira_otel::metrics::process::END_PREFIX)).and_then(|v| v.trim().parse::<u64>().ok());
     match (phases, end_us) {
         (Some(p), Some(end)) => Some(format!("{p},exit={}", reaped_us.saturating_sub(end) / 1000)),
         (p, _) => p,
@@ -252,11 +252,11 @@ fn time_one(lc: &Result<spira_store::lc_call::LcClient, String>, argv: &[String]
         }
         ("spira-lc", Err(e)) => Err(format!("{}: {e}", argv[0])),
         _ => {
-            let phases_on = format!("{}=1", spira_otel::run::PHASES_ENV);
-            let t0_us = format!("{}={}", spira_otel::run::T0_ENV, spira_otel::run::epoch_micros());
+            let phases_on = format!("{}=1", spira_otel::metrics::process::PHASES_ENV);
+            let t0_us = format!("{}={}", spira_otel::metrics::process::T0_ENV, spira_otel::metrics::process::epoch_micros());
             let args = [phases_on, t0_us, argv[0].clone()].into_iter().chain(argv[1..].iter().cloned()).collect();
             let spec = runtime::ports::ProcSpec { prog: "env".into(), args, stdin: vec![], deadline };
-            proc.run(&spec).map_err(|e| format!("{}: {e}", argv[0])).map(|o| phases = account(phases_of(&o.stderr), &String::from_utf8_lossy(&o.stderr), spira_otel::run::epoch_micros()))
+            proc.run(&spec).map_err(|e| format!("{}: {e}", argv[0])).map(|o| phases = account(phases_of(&o.stderr), &String::from_utf8_lossy(&o.stderr), spira_otel::metrics::process::epoch_micros()))
         }
     };
     let elapsed = t0.elapsed();

@@ -49,7 +49,7 @@ pub const LOCK_HOLD: &str = "spira_queue_lock_hold_seconds";
 
 pub fn run(sink: &MetricsSink, first_arg: Option<&str>, f: impl FnOnce() -> i32) -> i32 {
     let op = operation(first_arg);
-    let code = metrics::timed(sink, COMPONENT, op, f);
+    let code = metrics::Run::on(sink.clone(), COMPONENT, op).finish(f());
     push_holds(sink, &crate::lock::take_holds());
     if let Some(event) = batch_event(op).filter(|_| code == 0) {
         sink.push(

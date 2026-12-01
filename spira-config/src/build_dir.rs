@@ -2115,7 +2115,7 @@ mod tests {
     #[test_id(t3pl2q3)]
     #[test]
     fn a_clean_series_push_reaches_the_endpoint() {
-        let (addr, h) = spira_otel::metrics::run::fixture_sink();
+        let (addr, h) = spira_otel::metrics::fixture::fixture_sink();
         let sink = spira_otel::metrics::MetricsSink::new(Some(&addr), "build-dir", Duration::from_secs(2));
         let r = report_of(r#"{"at":"2026-09-29T19:18:40.000000000Z","rc":0,"acts":[{"branch":"whole-workspace","cause":"missing-record","inputs":[],"crates":[],"bytes":9,"files":1}]}"#);
         sink.try_push_series(&clean_series(&r, Path::new("pool/dir.7"), "lease", "sp-x", None)).unwrap();
@@ -2138,7 +2138,7 @@ mod tests {
     #[test_id(tba5obp)]
     #[test]
     fn pushed_samples_reach_the_endpoint_with_their_names_and_the_dir_label() {
-        let (addr, h) = spira_otel::metrics::run::fixture_sink();
+        let (addr, h) = spira_otel::metrics::fixture::fixture_sink();
         let sink = spira_otel::metrics::MetricsSink::new(Some(&addr), "build-dir", std::time::Duration::from_secs(2));
         push(&sink, &eviction_samples(&[Deleted { dir: "x/dir.7".into(), repo: Some("a-repo".into()), why: Why::Unregistered }]));
         let body = h.join().unwrap();
@@ -2265,7 +2265,7 @@ mod tests {
     #[test_id(thyokew)]
     #[test]
     fn a_pushed_lease_report_reaches_the_endpoint_with_its_repository() {
-        let (addr, h) = spira_otel::metrics::run::fixture_sink();
+        let (addr, h) = spira_otel::metrics::fixture::fixture_sink();
         let sink = spira_otel::metrics::MetricsSink::new(Some(&addr), "build-dir", std::time::Duration::from_secs(2));
         push(&sink, &report_samples(&wiped_report(None)));
         let body = h.join().unwrap();

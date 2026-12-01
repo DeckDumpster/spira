@@ -6,8 +6,7 @@ fn main() {
     match cmd.as_str() {
         "check-config" => std::process::exit(spira_config::process::check_config_verb("spira-submission", &[])),
         "status" => {
-            let sink = metrics();
-            std::process::exit(spira_otel::metrics::instrument(&sink, "spira-submission", &cmd, status));
+            std::process::exit(spira_otel::metrics::Run::on(metrics(), "spira-submission", &cmd).finish(status()));
         }
         "health" => match Config::from_spira() {
             Ok(Some(cfg)) => match health(cfg.socket()) {

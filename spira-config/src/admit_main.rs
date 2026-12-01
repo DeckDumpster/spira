@@ -28,8 +28,8 @@ fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     match args.first().and_then(|a| a.to_str()) {
         Some("status") => {
-            spira_otel::oneshot::begin(spira_config::process::metrics_endpoint().as_deref(), "spira-admit", "status");
-            spira_otel::oneshot::finish(status(&args[1..]))
+            spira_otel::metrics::process::begin(spira_config::process::metrics_endpoint().as_deref(), "spira-admit", "status");
+            spira_otel::metrics::process::finish_exit(status(&args[1..]))
         }
         _ => usage(),
     }

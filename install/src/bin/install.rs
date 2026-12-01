@@ -711,7 +711,7 @@ fn require_declared_config_and_release() -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
-    install::telemetry::metered_exit_to("install", run_main)
+    install::telemetry::meter_to("install", run_main)
 }
 
 fn run_main() -> (ExitCode, Endpoint) {
@@ -2599,9 +2599,9 @@ mod proc_starts_phase_tests {
     }
 
     /// The push of one plain-sudo run, metered as `main` meters it.
-    fn metered_plain_sudo(case: Case) -> String {
-        let (addr, sink) = spira_otel::metrics::run::fixture_sink_settled();
-        install::telemetry::metered_exit_to("install", || {
+    fn plain_sudo_push(case: Case) -> String {
+        let (addr, sink) = spira_otel::metrics::fixture::fixture_sink_settled();
+        install::telemetry::meter_to("install", || {
             let (_td, _, _, ran) = plain_sudo_metered(Case { metrics_endpoint: Some(addr), ..case });
             proc_starts_report(ran)
         });
@@ -2614,14 +2614,14 @@ mod proc_starts_phase_tests {
 
     #[test_id(ttyki5d)]
     #[test]
-    fn under_plain_sudo_the_run_is_metered_to_the_endpoint_of_the_derived_config() {
-        assert!(metered_plain_sudo(Case { dry: true, ..Case::default() }).contains("ok"));
+    fn under_plain_sudo_the_run_pushes_to_the_endpoint_of_the_derived_config() {
+        assert!(plain_sudo_push(Case { dry: true, ..Case::default() }).contains("ok"));
     }
 
     #[test_id(tttj7jo)]
     #[test]
-    fn a_refusal_after_the_config_resolved_is_metered_as_an_error() {
-        assert!(metered_plain_sudo(Case { not_root: true, ..Case::default() }).contains("error"));
+    fn a_refusal_after_the_config_resolved_pushes_an_error() {
+        assert!(plain_sudo_push(Case { not_root: true, ..Case::default() }).contains("error"));
     }
 
     #[test_id(t1jlih1)]

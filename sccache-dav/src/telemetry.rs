@@ -57,7 +57,7 @@ impl Tally {
 
 pub fn sink() -> MetricsSink {
     let endpoint = spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok();
-    MetricsSink::new(endpoint.as_deref(), "spira-sccache-dav", spira_otel::metrics::run::DEADLINE)
+    MetricsSink::for_component(endpoint.as_deref(), "spira-sccache-dav")
 }
 
 /// Eviction sweep: files and bytes removed, so the cache's churn is visible beside its hit rate.

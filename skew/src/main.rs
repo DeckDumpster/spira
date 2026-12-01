@@ -19,7 +19,7 @@ fn resolve_home() -> Result<PathBuf, String> {
 
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    skew::telemetry::metered_exit(&argv, run_main)
+    skew::telemetry::metered(&argv, run_main)
 }
 
 fn run_main() -> ExitCode {

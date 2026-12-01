@@ -29,7 +29,7 @@ pub fn operation(first_arg: Option<&str>) -> &'static str {
 
 pub fn run(sink: &MetricsSink, first_arg: Option<&str>, f: impl FnOnce() -> i32) -> i32 {
     let op = operation(first_arg);
-    metrics::timed(sink, COMPONENT, op, f)
+    metrics::Run::on(sink.clone(), COMPONENT, op).finish(f())
 }
 
 #[cfg(test)]

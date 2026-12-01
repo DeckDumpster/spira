@@ -979,7 +979,7 @@ fn judge_rows(a: &Args, env: &Env, st: &Store, only: Option<&BTreeSet<String>>, 
             }
             Err(e) => {
                 eprintln!("spira-claim: readiness not published: {e}");
-                spira_otel::run::event("readiness_publish_refused", &[]);
+                spira_otel::metrics::process::event("readiness_publish_refused", &[]);
                 if let Err(page) = st.alert_readiness_refused(&e) {
                     eprintln!("spira-claim: readiness refusal not paged: {page}");
                 }
@@ -1197,7 +1197,7 @@ fn rune_ready_over(a: &Args, env: &Env, home: &std::path::Path, me: &str, open: 
         }
         Err(e) => return unanswered(a, "rune_ready", 1, first_line(&e)),
     };
-    spira_otel::run::phase("store", store_read.elapsed().as_millis() as u64);
+    spira_otel::metrics::process::phase("store", store_read.elapsed().as_millis() as u64);
     let (mine, dropped) = taken_split(&view, me);
     if json && a.has("--freshness") {
         return Outcome::ok(format!("{}\n", serde_json::json!({ "freshness": serde_json::Value::Null, "rows": mine, "dropped": a.has("--dropped").then_some(&dropped) })));

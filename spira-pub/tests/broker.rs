@@ -433,7 +433,7 @@ fn the_configured_endpoint_receives_the_clis_run_and_the_librarys_series() {
     let (code, err) = cli_pushing_to(&sink.addr, &dir, broker.socket(), &["--as", "queue", "--topic", "release/active", "--class", "state"], "{}");
 
     assert_eq!(code, Some(0), "{err}");
-    sink.expect(&["spira_pub_publishes", "spira_pub_queue_depth", "spira_component_runs"], FAILSAFE);
+    sink.expect(&["spira_pub_publishes", "spira_pub_queue_depth", "spira_component_invocations"], FAILSAFE);
 }
 
 /// The two user properties as a subscriber reads them: all there are, sorted by name.

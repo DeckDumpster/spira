@@ -6,7 +6,7 @@ const USAGE: &str = "usage: sim run <scenario|name> [--seed N] [--keep]";
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let op = args.first().map(String::as_str).unwrap_or("usage").to_string();
-    spira_otel::oneshot::begin(spira_config::process::metrics_endpoint().as_deref(), "spira-sim", &op);
+    spira_otel::metrics::process::begin(spira_config::process::metrics_endpoint().as_deref(), "spira-sim", &op);
     let code = match run(&args) {
         Ok(()) => 0,
         Err(e) => {
@@ -14,7 +14,7 @@ fn main() {
             if e.starts_with("usage") { 2 } else { 1 }
         }
     };
-    spira_otel::oneshot::exit(code);
+    spira_otel::metrics::process::exit(code);
 }
 
 fn run(args: &[String]) -> Result<(), String> {

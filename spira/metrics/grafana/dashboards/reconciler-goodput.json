@@ -59,7 +59,7 @@
       "gridPos": { "x": 12, "y": 8, "w": 12, "h": 8 },
       "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
       "targets": [
-        { "datasource": { "type": "prometheus", "uid": "${DS_VM}" }, "expr": "max_over_time(spira_component_run_seconds{component=\"reconciler\",operation=\"goodput-pass\"}[$__interval])", "legendFormat": "goodput-pass", "refId": "A" }
+        { "datasource": { "type": "prometheus", "uid": "${DS_VM}" }, "expr": "max_over_time(spira_component_duration_seconds{component=\"reconciler\",operation=\"goodput-pass\"}[$__interval])", "legendFormat": "goodput-pass", "refId": "A" }
       ]
     }
   ]

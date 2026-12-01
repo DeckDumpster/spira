@@ -1652,7 +1652,7 @@ fn a_unit_runs_clean_report_is_pushed_under_mode_unit_tests_and_its_copy_removed
     let copy = d.path().join(crate::unit::CLEAN_REPORT_REL);
     fs::create_dir_all(copy.parent().unwrap()).unwrap();
     fs::write(&copy, r#"{"at":"2026-09-29T19:18:40.000000000Z","rc":0,"acts":[{"branch":"whole-workspace","cause":"missing-record","inputs":[],"crates":[],"bytes":9,"files":1}]}"#).unwrap();
-    let (addr, h) = spira_otel::metrics::run::fixture_sink();
+    let (addr, h) = spira_otel::metrics::fixture::fixture_sink();
     let sink = spira_otel::metrics::MetricsSink::new(Some(&addr), "build-dir", std::time::Duration::from_secs(2));
     crate::unit::push_clean_report(d.path(), "unit-volume", "spira/some-branch", "spira", &sink);
     let body = h.join().unwrap();

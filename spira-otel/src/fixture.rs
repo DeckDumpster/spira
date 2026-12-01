@@ -254,7 +254,7 @@ fn serve_one(c: &mut std::net::TcpStream, samples: &Mutex<Vec<Stored>>, export_s
     if line.starts_with("POST ") {
         let Ok(req) = ExportMetricsServiceRequest::decode(body.as_slice()) else { return b"HTTP/1.0 400 Bad Request\r\n\r\n".to_vec() };
         let mut held = samples.lock().unwrap();
-        for s in flatten_timed(&req) {
+        for s in flatten_stamped(&req) {
             match held.iter_mut().find(|h| h.ms == s.ms && h.labels == s.labels) {
                 Some(h) => h.value = s.value,
                 None => held.push(s),
@@ -350,7 +350,7 @@ fn parse_selector(s: &str) -> Vec<Cond> {
         .collect()
 }
 
-fn flatten_timed(req: &ExportMetricsServiceRequest) -> Vec<Stored> {
+fn flatten_stamped(req: &ExportMetricsServiceRequest) -> Vec<Stored> {
     let mut out = Vec::new();
     for rm in &req.resource_metrics {
         let service = rm

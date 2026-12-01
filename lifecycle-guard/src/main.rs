@@ -21,13 +21,13 @@ use rules::GATE_CLASSES;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use spira_otel::metrics::{instrument, MetricsSink};
+use spira_otel::metrics::{MetricsSink, Run};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let sink = MetricsSink::for_component(spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref(), "spira-lifecycle-guard");
     let operation = if args.iter().any(|a| a == "--gate") { "gate" } else { "scan" };
-    ExitCode::from(instrument(&sink, "lifecycle-guard", operation, || i32::from(run(args))) as u8)
+    ExitCode::from(Run::on(sink, "lifecycle-guard", operation).finish(i32::from(run(args))) as u8)
 }
 
 const USAGE: &str = "usage: lifecycle-guard [--gate] <path>...";

@@ -38,7 +38,7 @@ None of its own. The scheduler task keeps the health record as its carried state
 
 `due` skips a pass when the health record's `pass` time is younger than the interval. The task runs the
 probes and reads the stats; a probe that honours the environment variable named by
-`spira_otel::run::PHASES_ENV` reports named phases on stderr, and `breakdown` adds the unclaimed remainder
+`spira_otel::metrics::process::PHASES_ENV` reports named phases on stderr, and `breakdown` adds the unclaimed remainder
 and names the slowest phase in words.
 
 After the probes, the stats command is run once. `caller_counts` sums its JSON `callers` array by

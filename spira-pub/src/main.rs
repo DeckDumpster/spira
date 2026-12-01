@@ -23,9 +23,9 @@ fn main() -> std::process::ExitCode {
             None
         }
     };
-    spira_otel::run::begin("spira-pub", spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref());
+    spira_otel::metrics::process::begin(spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref(), "spira-pub", "run");
     let code = args.map_or(REFUSED, publish);
-    spira_otel::run::finish(i32::from(code));
+    spira_otel::metrics::process::finish(i32::from(code));
     std::process::ExitCode::from(code)
 }
 

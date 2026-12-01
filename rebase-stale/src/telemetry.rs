@@ -18,7 +18,9 @@ pub fn operation(first_arg: Option<&str>) -> &'static str {
 
 pub fn run(sink: &MetricsSink, first_arg: Option<&str>, f: impl FnOnce() -> i32) -> i32 {
     let op = operation(first_arg);
-    let code = metrics::timed_as(sink, COMPONENT, op, |c| outcome(op, c), f);
+    let metered = metrics::Run::on(sink.clone(), COMPONENT, op);
+    let code = f();
+    metered.end(outcome(op, code));
     if outcome(op, code) == "conflict" {
         sink.push(&[metrics::Point::Count { name: "spira_rebase_conflicts", value: 1 }], &[]);
     }

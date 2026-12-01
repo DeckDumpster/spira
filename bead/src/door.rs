@@ -44,7 +44,7 @@ pub fn file_work(client: &LcClient, persona: &str, repo: &str, title: &str, body
 fn file_under(client: &LcClient, labels: &str, persona: &str, repo: &str, title: &str, body: &str) -> Result<String, String> {
     let out = write(client, &["content", "create", title, "--labels", labels, "--body-file", "-", "--silent"], Some(body))?;
     let id = out.lines().rev().map(str::trim).find(|l| !l.is_empty()).ok_or("the door printed no id")?.to_string();
-    spira_otel::oneshot::event("spira_beads_filed", 1, &[("persona", persona), ("repo", repo), ("kind", "work")]);
+    spira_otel::metrics::process::count("spira_beads_filed", 1, &[("persona", persona), ("repo", repo), ("kind", "work")]);
     Ok(id)
 }
 

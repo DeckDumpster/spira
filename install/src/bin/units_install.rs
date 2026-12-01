@@ -54,7 +54,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 fn main() -> ExitCode {
-    install::telemetry::metered_exit("units-install", run_main)
+    install::telemetry::metered("units-install", run_main)
 }
 
 fn run_main() -> ExitCode {

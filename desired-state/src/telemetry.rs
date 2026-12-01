@@ -8,11 +8,17 @@ pub fn endpoint() -> Option<String> {
 }
 
 pub fn operation(argv: &[String]) -> &'static str {
-    spira_otel::metrics::run::operation_label(spira_otel::metrics::run::verb(argv), OPERATIONS)
+    match spira_otel::metrics::operation(spira_otel::metrics::verb(argv), OPERATIONS) {
+        "other" => "unknown",
+        known => known,
+    }
 }
 
-pub fn metered_exit(argv: &[String], f: impl FnOnce() -> ExitCode) -> ExitCode {
-    spira_otel::metrics::run::metered_exit(endpoint, COMPONENT, operation(argv), f)
+pub fn metered(argv: &[String], f: impl FnOnce() -> ExitCode) -> ExitCode {
+    let mut run = spira_otel::metrics::Run::begin(None, COMPONENT, operation(argv));
+    let code = f();
+    run.set_endpoint(endpoint().as_deref());
+    run.finish_exit(code)
 }
 
 #[cfg(test)]
@@ -22,10 +28,9 @@ mod tests {
     #[test_id(tt6woe7)]
     #[test]
     fn a_run_pushes_its_count_duration_and_outcome_for_its_operation() {
-        let (addr, h) = spira_otel::metrics::run::fixture_sink();
+        let (addr, h) = spira_otel::metrics::fixture::fixture_sink();
         let argv = vec!["apply".to_string()];
-        let m = spira_otel::metrics::run::RunMeter::start(COMPONENT, operation(&argv));
-        m.finish(|| Some(addr), "error", &[]);
+        spira_otel::metrics::Run::begin(Some(&addr), COMPONENT, operation(&argv)).end("error");
         let body = h.join().unwrap();
         for want in ["spira_component_invocations", "spira_component_duration_seconds", COMPONENT, "apply", "error"] {
             assert!(body.contains(want), "{want} missing from the push");

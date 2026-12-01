@@ -33,16 +33,16 @@ fn main() -> ExitCode {
         print!("{}", cli::HELP);
         return ExitCode::SUCCESS;
     }
-    spira_otel::run::begin("spira-sub", cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref());
+    spira_otel::metrics::process::begin(cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref(), "spira-sub", "run");
     let code = match parsed {
         Ok(Parsed::Command { name, command }) => {
-            spira_otel::run::operation(argv.first().map_or("run", String::as_str));
+            spira_otel::metrics::process::operation(argv.first().map_or("run", String::as_str));
             dispatch(name, command)
         }
         Ok(Parsed::Help) => 0,
         Err(why) => fail(REFUSED, &why),
     };
-    spira_otel::run::finish(i32::from(code));
+    spira_otel::metrics::process::finish(i32::from(code));
     ExitCode::from(code)
 }
 

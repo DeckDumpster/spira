@@ -2029,7 +2029,7 @@ fn a_gate_command_runs_once_the_file_it_names_is_on_the_base() {
 // covers: UC-gate-verdict-25
 #[test_id(tyzwtje)]
 #[test]
-fn a_verdict_after_the_lock_is_metered_once_and_a_death_by_signal_too() {
+fn a_verdict_after_the_lock_counts_once_and_a_death_by_signal_too() {
     let f = Fake::new();
     assert_eq!(f.run(), PASS);
     assert_eq!(f.appended.borrow().len(), 1, "{:?}", f.appended.borrow());

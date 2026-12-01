@@ -21,26 +21,30 @@ const OPERATIONS: &[&str] = &[
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let operation = spira_otel::metrics::run::operation_label(
-        spira_otel::metrics::run::verb(&args),
-        OPERATIONS,
-    );
-    let endpoint = || spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok();
-    spira_otel::metrics::run::metered_exit(endpoint, COMPONENT, operation, || {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
-        let cfg = test_registry::cli::with_run_default(spira_config::process::cfg, || {
-            spira_config::resolve::run_dir_for_process().map(|d| d.display().to_string())
-        });
-        let out = test_registry::cli::run_seeded(&args, now, &cfg, &|p| test_registry::open(p), &test_registry::cli::git_walk, &runtime::ports::os_seed);
-        if !out.stdout.is_empty() {
-            println!("{}", out.stdout.trim_end_matches('\n'));
-        }
-        if !out.stderr.is_empty() {
-            eprintln!("test-registry: {}", out.stderr);
-        }
-        ExitCode::from(out.code as u8)
-    })
+    let operation = match spira_otel::metrics::operation(spira_otel::metrics::verb(&args), OPERATIONS) {
+        "other" => "unknown",
+        known => known,
+    };
+    let mut metered = spira_otel::metrics::Run::begin(None, COMPONENT, operation);
+    let code = run(&args);
+    metered.set_endpoint(spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref());
+    metered.finish_exit(code)
+}
+
+fn run(args: &[String]) -> ExitCode {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let cfg = test_registry::cli::with_run_default(spira_config::process::cfg, || {
+        spira_config::resolve::run_dir_for_process().map(|d| d.display().to_string())
+    });
+    let out = test_registry::cli::run_seeded(args, now, &cfg, &|p| test_registry::open(p), &test_registry::cli::git_walk, &runtime::ports::os_seed);
+    if !out.stdout.is_empty() {
+        println!("{}", out.stdout.trim_end_matches('\n'));
+    }
+    if !out.stderr.is_empty() {
+        eprintln!("test-registry: {}", out.stderr);
+    }
+    ExitCode::from(out.code as u8)
 }
