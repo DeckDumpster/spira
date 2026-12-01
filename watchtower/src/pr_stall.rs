@@ -363,12 +363,8 @@ struct ConfiguredGh<'a>(&'a Cfg);
 
 impl forge::ports::Gh for ConfiguredGh<'_> {
     fn call(&self, repo: Option<&Path>, args: &[&str]) -> forge::ports::GhOut {
-        let mut c = Command::new("timeout");
-        c.arg(format!("{}", self.0.gh_timeout.as_secs())).arg(&self.0.gh_bin).args(args);
-        if let Some(repo) = repo {
-            c.current_dir(repo);
-        }
-        match c.counted().output() {
+        let repo = repo.map_or_else(|| ".".into(), Path::to_string_lossy);
+        match gh_counted(self.0, "pr-stall-arm", &repo, args) {
             Ok(o) => forge::ports::GhOut { code: o.status.code().unwrap_or(-1), stdout: o.stdout },
             Err(_) => forge::ports::GhOut { code: -1, stdout: Vec::new() },
         }

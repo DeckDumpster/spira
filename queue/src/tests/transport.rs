@@ -481,3 +481,16 @@ fn the_real_forge_adapter_hands_variable_set_its_value_on_stdin_and_keeps_the_fo
     testkit::write_exe(&forge, "#!/bin/sh\ncat >/dev/null\necho HTTP 403 >&2\nexit 1\n");
     assert_eq!(crate::real::RealForge.variable_set(&forge, repo, "NAME", "v"), Err("rc=1: HTTP 403".into()));
 }
+
+#[test_id(t1pmse1)]
+#[test]
+fn only_the_forges_exit_three_is_an_unprotected_base_and_it_carries_the_forges_line() {
+    use crate::ports::Arm;
+    let reply = |code, out: &str| forge::client::Reply { code, out: out.into(), err: String::new() };
+    let line = "unprotected: main requires no status check — run queue protect deck";
+    assert_eq!(real::arm_of(reply(3, &format!("{line}\n"))), Arm::Unprotected(line.into()));
+    assert_eq!(real::arm_of(reply(0, "")), Arm::Armed);
+    for code in [1, 2, -1] {
+        assert_eq!(real::arm_of(reply(code, "")), Arm::Failed, "{code}");
+    }
+}

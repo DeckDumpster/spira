@@ -1333,8 +1333,12 @@ impl Tools for RealTools {
         let mut c = command("forge");
         c.arg("pr-automerge").arg(repo).arg(selector).stdin(Stdio::null());
         let (rc, so, _) = run_capture(c);
-        if rc == 0 { Ok(()) } else { Err(String::from_utf8_lossy(&so).trim().to_string()) }
+        arm_answer(rc, &so)
     }
+}
+
+fn arm_answer(rc: i32, stdout: &[u8]) -> Result<(), String> {
+    if rc == 0 { Ok(()) } else { Err(String::from_utf8_lossy(stdout).trim().to_string()) }
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -1822,5 +1826,18 @@ mod ensure_tests {
         let p = t.path().join("unit-ensure.sh");
         testkit::write_exe(&p, "echo ensured\n");
         assert_eq!(tools().ensure(&p), vec!["ensured"]);
+    }
+}
+
+#[cfg(test)]
+mod arm_answer_tests {
+    use super::arm_answer;
+
+    #[test_id(tbdstmq)]
+    #[test]
+    fn an_unarmed_answer_carries_what_forge_printed_and_an_armed_one_nothing() {
+        assert_eq!(arm_answer(0, b""), Ok(()));
+        assert_eq!(arm_answer(3, "unprotected: main requires no status check — run queue protect deck\n".as_bytes()), Err("unprotected: main requires no status check — run queue protect deck".into()));
+        assert_eq!(arm_answer(1, b""), Err(String::new()));
     }
 }

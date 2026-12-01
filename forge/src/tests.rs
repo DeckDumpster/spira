@@ -1238,6 +1238,18 @@ fn pr_arm_queue_reports_an_unprotected_batch_pr_without_failing() {
     assert_eq!(merge_calls(&gh), 0);
 }
 
+#[test_id(twu2rab)]
+#[test]
+fn the_unprotected_line_names_the_repository_by_its_registry_row_before_its_directory() {
+    use crate::client::{name_in, or_directory_name};
+    let map = "deck | srv/checkout-7 | queue.forge\n";
+    let registry = spira_config::repos::Registry::new(Some(map), &Default::default(), Path::new("home"));
+    let at = Path::new("srv/checkout-7");
+    assert_eq!(or_directory_name(name_in(&registry, at), at), "deck");
+    let unmapped = Path::new("srv/elsewhere");
+    assert_eq!(or_directory_name(name_in(&registry, unmapped), unmapped), "elsewhere");
+}
+
 #[test_id(tvnzvu5)]
 #[test]
 fn pr_arm_queue_arms_only_unarmed_batch_prs() {
