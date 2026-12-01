@@ -147,7 +147,7 @@ holds its own `README.md`. The grouping is that of the group documents.
 | [Runtime](docs/components/runtime.md) | `runtime`, `spira-runtime`, `watchdog`, `spira-ctrl`, `spira-world` |
 | [Runtime tasks](docs/components/runtime-tasks.md) | No directory of its own: the catalogue of the tasks `spira-runtime` hosts |
 | [Dwarves and work](docs/components/dwarves-and-work.md) | `dwarf`, `work`, `spira-claim`, `sentinel`, `bead`, `habits`, `groomer`, `mender`, `archivist`, `pilgrimage`, `pilgrim-login` |
-| [Gates and tests](docs/components/gates-and-tests.md) | `gate`, `gate-worker`, `gate-diag`, `testenv`, `suite-select`, `test-registry`, `test-plan`, `spira-lint` |
+| [Gates and tests](docs/components/gates-and-tests.md) | `gate`, `gate-worker`, `gate-diag`, `testenv`, `test-registry`, `test-plan`, `spira-lint` |
 | [Rounds and landing](docs/components/rounds-and-landing.md) | `queue`, `batcher`, `batcher-cut`, `landing-pass`, `sift`, `rebase-stale`, `round-vm`, `sccache-dav`, `hel`, `forge`, `broker` |
 | [Detection and repair](docs/components/detection-and-repair.md) | `reconciler-engine`, `reconciler`, `reconciler-flow`, `desired-state`, `heimdall`, `czar-pass`, `strand`, `watchtower`, `perf-watch`, `refusal-watch`, `watchd`, `incident`, `census`, `mimir-trigger`, `reclaim` |
 | [Messaging and law](docs/components/messaging-and-law.md) | `spira-pub`, `spira-sub`, `mail`, `spira-submission`, `rule`, `statute-check`, `sop` |

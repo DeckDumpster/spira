@@ -25,13 +25,6 @@ _spira_lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
     printf 'spira: conf.sh could not resolve configuration (see above) — refusing to load lib.sh on unset keys\n' >&2
     return 1 2>/dev/null || exit 1
 }
-# suite-covers.sh is NOT sourced here (wave 4.36, sp-bobsp): nothing in lib.sh calls its
-# accessors, and the three scripts that do (plan-lint.sh, escape-classify.sh,
-# testenv-guard.sh) now call `suite-select header ...`
-# instead — the one Rust parser (spira-config/src/suite_header.rs) that spira-lint and
-# batcher-cut already read. The bash file itself is left on disk, unsourced: dozens of
-# install/lib fixtures still `cp`/`ln -s` it alongside lib.sh/conf.sh from before this
-# change, and none of them need editing since nothing reads the copy either.
 # RUNE SHIMS NOW EXEC spira-config (wave 4.22, sp-r5zd2: rune_get and friends below are
 # one-line shims onto `spira-config rune ...`). A `.rune` file is sourced inside THAT
 # binary's own subprocess, which inherits only the real process environment — not this
@@ -72,7 +65,7 @@ _spira_lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 # wiki/projects/spira/remaining-bash-inventory.md (operator surface, install/units, persona
 # passes), not on anything left to port here. About twenty of THEIR scripts still `.
 # "$HERE/lib.sh"` for a name this file shims — acceptance-local.sh, branch-guard.sh,
-# cadence.sh, citations.sh, escape-classify.sh, groom-trigger.sh, holds.sh,
+# cadence.sh, citations.sh, groom-trigger.sh, holds.sh,
 # released-defects.sh, release.sh and the deploy script — plus roughly fifty of this directory's own
 # `test-*.sh` suites that exercise a shim (or one of the allow-listed functions) directly
 # as bash, rather than through the crate's own unit tests. Wave 4 does not own any of
@@ -2012,19 +2005,6 @@ recut_onto() {
 # rather than port" applies to this function too, since the plan's "port to tsd" assumed a
 # live caller that the inventory for THIS bead found gone). Grepped the whole tree: no
 # other caller, bash or Rust, ever existed.
-
-# _tsd_escape <member> <suite> <class> [batch_id] — appends one escape record (run/tsd/
-# escape): a round red attributed to <member> on <suite>, classified per sp-6vd2s
-# (escape-classify.sh). Best-effort, like every tsd producer here.
-#
-# PORTED (wave 4.35, sp-kelr2, row AC): the class whitelist and the field mapping now live
-# in `tsd-write`'s own `escape` subcommand (ESCAPE_CLASSES, tsd/src/main.rs) — the one
-# source of truth for the four classes, where it used to be a second copy of
-# _TSD_ESCAPE_CLASSES here that could drift from sp-6vd2s's own definition. This is the
-# one-line shim onto it; escape-classify.sh (the one live caller) is unchanged.
-_tsd_escape() {
-    tsd-write escape "$@" >/dev/null 2>&1 || true
-}
 
 # Ported to Rust, queue's own crate (sp-hwjsq, "wave 4.32" — queue decomposition row AA):
 # queue/src/ops/helpers.rs `certified_list`, same selection any cutter (the batcher,

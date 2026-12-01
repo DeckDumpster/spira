@@ -39,6 +39,9 @@ pub struct RoundFixture {
     pub red_suites: Vec<String>,
     pub place: Option<String>,
     pub round_commit_paths: Vec<String>,
+    /// Suite names a round saved from a tree that listed them; a new save lists none.
+    #[serde(default)]
+    pub tree_suites: Vec<String>,
 }
 
 /// What git answers about the round's repository.
@@ -199,6 +202,7 @@ pub fn build(batches: &str, batch: &str, results: &Path, git: &dyn Git, names: &
         red_suites,
         place,
         round_commit_paths: git.commit_paths(&commits),
+        tree_suites: vec![],
     };
     // Added lines are scrubbed apart from the JSON: there they are one escaped string, which a
     // replacement can leave unparseable.

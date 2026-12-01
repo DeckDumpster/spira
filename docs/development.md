@@ -19,7 +19,7 @@ are documented in groups under `docs/components/`.
 | Runtime | The scheduler's contract and host, the watchdog, `world`, `dwarves`, `slay`, `ctrl`. | [runtime](components/runtime.md) |
 | Runtime tasks | The catalogue of jobs the scheduler hosts. | [runtime-tasks](components/runtime-tasks.md) |
 | Dwarves and work | `dwarf`, `work`, `bead`, claim order, the planner, the tending personas. | [dwarves-and-work](components/dwarves-and-work.md) |
-| Gates and tests | `gate`, `testenv`, `suite-select`, `test-registry`, `test-plan`, `spira-lint`. | [gates-and-tests](components/gates-and-tests.md) |
+| Gates and tests | `gate`, `testenv`, `test-registry`, `test-plan`, `spira-lint`. | [gates-and-tests](components/gates-and-tests.md) |
 | Rounds and landing | `queue`, `batcher`, `landing-pass`, `sift`, `round-vm`, `hel`, `forge`. | [rounds-and-landing](components/rounds-and-landing.md) |
 | Detection and repair | Reconcilers, `heimdall`, `strand`, `watchtower`, `incident` and the other detectors. | [detection-and-repair](components/detection-and-repair.md) |
 | Messaging and law | The bus, mail, statutes, runbooks. | [messaging-and-law](components/messaging-and-law.md) |
@@ -383,7 +383,7 @@ Each convention below is checked by a lint rule, a clippy setting or a test, and
 | Named arguments | Newer programs take `--name value` arguments and refuse bare ones (`test-registry`, `spira-pub`). | Each program's own parser |
 | Release tools by release | A program finds another harness program with `release_env::tool`, and a spawned script gets its own release first on `PATH`. | `release-tool-exec`, `release-spawn-env` |
 | Deterministic output | A hash map is sorted before it is printed, written or joined. | `hash-iter-output` |
-| No new shell | New fences are lint rules and new tests are Rust tests. | `fence-scripts`, `no-new-shell-suite`, `lib-sh-shims` |
+| No new shell | New fences are lint rules and new tests are Rust tests. | `fence-scripts`, `lib-sh-shims` |
 | Every program reports | A crate that builds a binary depends on `spira-otel` and reports its run. | `otel-binaries` |
 | External programs are declared | Anything the harness invokes is listed in `spira/deps.toml`. Nothing is installed by downloading and running a script. | `deps-lint`, `no-download-install` |
 | Mechanism, not inventory | The repository is cloned by people whose machines are not the author's, so tracked files, comments included, name no repository, host, person, account or date of one installation. `spira/inventory-deny` adds tokens to refuse and ships empty. | `inventory` |

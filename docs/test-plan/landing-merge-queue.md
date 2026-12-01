@@ -404,7 +404,7 @@ Deleted alongside it (both are shrink-only lists of files that exist, so a delet
 line is dead weight): its `spira/config-fence-allow` line and its `spira/tier-budget-
 allowlist` line (T1, 16.0 s). No caller outside the suite corpus referenced it (no systemd
 unit, `.github/workflows`, `spira.toml` gate string, or runes brief named it; gate.steps
-selects suites dynamically by `suite-select`/`covers:`, not by a fixed list).
+selected suites by their `covers:` lines, not by a fixed list).
 
 **sp-5ayw5 (2026-09-27, test-corpus audit):** two true deletion candidates from this area,
 both true duplicates rather than the merges section 3 originally called for:

@@ -11,7 +11,7 @@ use spira_otel::metrics::{MetricsSink, Series};
 use spira_otel::query::{Exported, QueryError, Store};
 
 /// Families whose every reader is an alarm, a report or an ops view. A family with a reader on
-/// the landing path (gate, landing-pass, batcher, batcher-cut, suite-select, queue) is not
+/// the landing path (gate, landing-pass, batcher, batcher-cut, queue) is not
 /// listed and stays a file.
 pub const MOVED: &[&str] = &[
     "sentinel-phase",

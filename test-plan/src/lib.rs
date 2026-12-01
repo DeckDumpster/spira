@@ -214,8 +214,8 @@ pub fn load_catalogues(dir: &Path) -> Result<Vec<LoadedCatalogue>, Vec<String>> 
     }
 }
 
-/// A suite's own declared coverage, as read off its `# tier:`/`# covers:` header by
-/// `spira/suite-covers.sh` (the one parser) and handed to this crate as JSON.
+/// A suite's own declared coverage, as read off its `# tier:`/`# covers:` header by the caller
+/// and handed to this crate as JSON.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SuiteCoverage {
     pub path: String,

@@ -39,7 +39,7 @@ statement = "A queue-branch diff selects the union of its members' suites and fa
 [[use_case]]
 id = "UC-test-infrastructure-07"
 tier = "T0"
-statement = "The `testenv`, `batcher-cut` and `gate` crates all select suites through the `suite-select` crate. There is one selector with no private copy."
+statement = "The `testenv`, `batcher-cut` and `gate` crates select no suites from a diff."
 
 [[use_case]]
 id = "UC-test-infrastructure-08"
@@ -324,10 +324,10 @@ statement = "Every non-test, non-sourced operator script is executable."
 [[use_case]]
 id = "UC-test-infrastructure-42"
 tier = "T1"
-statement = "Certification budget. `gate-spira.sh` timed itself and filed one harness bead (\"something must leave the gate\") over `SPIRA_GATE_BUDGET`, or on an unmeasurable cost, without failing the branch. `suite-select` (which replaced the retired shell selector/`gate-budget-select.sh`) still trims selection to the budget (`suite-select/src/budget.rs`) but does not file that bead. **Untested today (see Gaps).**"
+statement = "Certification budget. `gate-spira.sh` timed itself and filed one harness bead (\"something must leave the gate\") over `SPIRA_GATE_BUDGET`, or on an unmeasurable cost, without failing the branch. **Untested today (see Gaps).**"
 
 [use_case.uncovered]
-reason = "the bead-filing half lived only in gate-spira.sh's own run loop, deleted as dead code (sp-nhid0's decision, carried out by sp-hyc3a); the budget trimming it once measured moved with the shell selector's and gate-budget-select.sh's own retirement into suite-select"
+reason = "the bead-filing half lived only in gate-spira.sh's own run loop, deleted as dead code (sp-nhid0's decision, carried out by sp-hyc3a)"
 date = "2026-09-29"
 bead = "sp-hyc3a"
 
@@ -359,9 +359,9 @@ bead = "sp-ek5ale"
 [[use_case]]
 id = "UC-covers-01"
 tier = "T1"
-statement = "test-dummy.sh's own id (never a catalogued use case — a probe token the suite put on its own # covers: line to exercise suite_uc_of/suite-select header uc end to end), covering spira/test-dummy.sh's demonstration of suite_covers_of/suite_requires_of over spira/suite-covers.sh."
+statement = "test-dummy.sh's own id (never a catalogued use case: a probe token the suite put on its own # covers: line), covering the retired bash header accessors."
 
 [use_case.uncovered]
-reason = "test-dummy.sh retired (wave 4.36, sp-bobsp: suite-covers.sh's bash accessors replaced by suite-select/src/header.rs, read through `suite-select header ...`); its parser coverage is cargo test -p spira-config now (spira-config/src/suite_header.rs), not a spira/test-*.sh suite"
+reason = "test-dummy.sh retired (wave 4.36, sp-bobsp); the covers parser is tested in cargo (spira-config/src/suite_header.rs)"
 date = "2026-10-01"
 bead = "sp-bobsp"

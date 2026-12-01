@@ -7,7 +7,6 @@ spira/gate*
 spira/inventory*
 spira/hooks/
 lifecycle-guard/
-suite-select/
 spira-config/src/suite_header.rs
 spira-config/src/case_glob.rs
 spira-config/src/readers.rs

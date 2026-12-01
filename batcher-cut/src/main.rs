@@ -36,7 +36,7 @@ extern crate spira_test_id;
 use batcher::drive;
 use batcher_cut::judge::{self, failed_attribution};
 #[cfg(test)]
-use batcher_cut::judge::blocks_attribution;
+use batcher_cut::judge::{blocks_attribution, named_suites};
 use batcher_cut::opts::{parse, Opts};
 use batcher_cut::{endpass, gitport, io, pace, redtip, screen, vm};
 mod telemetry;
@@ -2185,10 +2185,10 @@ fn attribute_in(
         .collect();
     let round = now().to_string();
     let round_branch = format!("spira/batcher-attr/{}-{round}", repo.name);
-    let named = io::set_branch(&repo, &round_branch, &io::head_of(&wt)?);
+    let listed = io::set_branch(&repo, &round_branch, &io::head_of(&wt)?).map(|()| Vec::new());
     let budget = batcher::attrib::Budget::with_default(env_.maxpar, env_.round_slots);
     let mut edge = LiveEdge { o, env_: &env_, repo: &repo, wt: &wt, start_sha, round_branch, round, given };
-    judge::attribute(o, &mut edge, members, named, budget)
+    judge::attribute(o, &mut edge, members, listed, budget)
 }
 
 struct LiveEdge<'a> {
@@ -2707,13 +2707,14 @@ mod tests {
         std::fs::write(dir.path().join("integration.json"), r#"{"stage":"integration-tests","verdict":"red","failed":["x"]}"#).unwrap();
         let red = io::red_test_phases(dir.path());
         assert_eq!(red, ["integration-tests"]);
-        assert_eq!(blocks_attribution(&red, &[], Some(dir.path())), None);
+        assert_eq!(blocks_attribution(&[], &red, &[], Some(dir.path())), None);
         let green = testkit::TempDir::new("batcher-cut-green-tier");
         std::fs::write(green.path().join("unit.json"), r#"{"stage":"unit-tests","verdict":"green"}"#).unwrap();
         let none = io::red_test_phases(green.path());
         assert!(none.is_empty());
-        let why = blocks_attribution(&none, &[], Some(green.path())).expect("blocks");
+        let why = blocks_attribution(&[], &none, &[], Some(green.path())).expect("blocks");
         assert!(why.contains(&green.path().display().to_string()));
+        assert_eq!(blocks_attribution(&["test-a.sh".into()], &none, &[], None), None);
     }
 
     #[test_id(ttj3ecv)]
@@ -2723,8 +2724,8 @@ mod tests {
         std::fs::write(dir.path().join("fence-x.result"), "red 1 1 - - - 1\n").unwrap();
         let red = vm::red_filters(dir.path());
         assert_eq!(red, ["fence-x"]);
-        assert_eq!(blocks_attribution(&[], &red, Some(dir.path())), None);
-        let why = blocks_attribution(&[], &[], Some(dir.path())).expect("blocks");
+        assert_eq!(blocks_attribution(&[], &[], &red, Some(dir.path())), None);
+        let why = blocks_attribution(&[], &[], &[], Some(dir.path())).expect("blocks");
         assert!(why.contains("no red lint or fence"), "{why}");
     }
 
@@ -2735,17 +2736,17 @@ mod tests {
         std::fs::write(dir.path().join("fence-round-image.result"), "red 1 0 - - - 1\n").unwrap();
         let red = vm::red_filters(dir.path());
         assert_eq!(red, ["fence-round-image"]);
-        assert_eq!(blocks_attribution(&[], &red, Some(dir.path())), None);
+        assert_eq!(blocks_attribution(&[], &[], &red, Some(dir.path())), None);
     }
 
     #[test_id(txzu9dk)]
     #[test]
     fn a_pass_red_only_in_workspace_build_is_a_red_the_round_can_attribute() {
         let dir = testkit::TempDir::new("batcher-cut-red-build");
-        let why = blocks_attribution(&[], &[], Some(dir.path())).expect("blocks");
+        let why = blocks_attribution(&[], &[], &[], Some(dir.path())).expect("blocks");
         assert!(why.contains("no workspace-build output"), "{why}");
         std::fs::write(dir.path().join("workspace-build.out"), "error[E0063]: x\n").unwrap();
-        assert_eq!(blocks_attribution(&[], &[], Some(dir.path())), None);
+        assert_eq!(blocks_attribution(&[], &[], &[], Some(dir.path())), None);
     }
 
     #[test_id(t4l2ed1)]
@@ -2766,11 +2767,20 @@ mod tests {
         let o = parse(&argv).unwrap();
         let mut edge = ReplayEdge::new(&fx, false);
         let budget = batcher::attrib::Budget::with_default(2, None);
-        let line = judge::attribute(&o, &mut edge, bare_members(&fx.members()), Ok(()), budget).unwrap();
+        let line = judge::attribute(&o, &mut edge, bare_members(&fx.members()), Ok(vec![]), budget).unwrap();
         assert!(matches!(batcher_cut::attribute::Attribution::parse(&line), Some(batcher_cut::attribute::Attribution::Emptied(_))), "{line}");
         let done = edge.done.borrow();
         assert_eq!(done.ejected, ["sp-a"], "{line}");
         assert!(done.evidence[0].1.starts_with("error[E0063] at lc/src/a.rs:1: missing field `subject` "), "{:?}", done.evidence);
+    }
+
+    #[test_id(tt91g2o)]
+    #[test]
+    fn named_suites_narrow_the_corpus_and_drop_names_the_tree_lacks() {
+        let all = vec!["test-a.sh".to_string(), "test-b.sh".to_string()];
+        assert_eq!(named_suites(all.clone(), None), all);
+        assert_eq!(named_suites(all.clone(), Some("test-b.sh, test-z.sh")), ["test-b.sh"]);
+        assert!(named_suites(all, Some("test-z.sh")).is_empty());
     }
 
     #[test_id(t4id56l)]

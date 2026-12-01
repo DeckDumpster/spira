@@ -91,9 +91,9 @@ Dimensions come from `taxonomy.json` (correctness, fail-closed, observability, i
 | UC-gate-verdict-24 | Yield reaches Ops and the cockpit: the ops sweep carries the yield columns, and every `SP_YIELD_*` key is written by the collector, read by the pane and defaults to `?`. | observability, contract | belongs to cockpit-observability; T0 key-parity check there | cert |
 | UC-gate-verdict-25 | Metering. Every verdict reached after the lock writes one `gate.log` row (rc, waited, ran). Preflight refusals write none. The EXIT trap is disarmed so a verdict is never metered twice, and a `set -e` death or signal is still metered once. | observability, test-integrity | T2 | cert |
 
-_Use case ids, one line each, as `spira/plan-lint.sh` (sp-qu948's T0 lint) parses them — mechanically derived from the ID/Requirement/Tier columns of the table above; the table is the source of truth, this list exists only because the lint reads `* \`UC-<area>-NN\` [T<n>] — ...` and not a table row:_
+_Use case ids, one line each, as the retired shell plan lint (sp-qu948's T0 lint) parses them — mechanically derived from the ID/Requirement/Tier columns of the table above; the table is the source of truth, this list exists only because the lint reads `* \`UC-<area>-NN\` [T<n>] — ...` and not a table row:_
 
-Machine-readable declarations live in `docs/test-plan/gate-verdict.toml` (schema: `test-plan/schema/catalogue.schema.json`), read by `spira/plan-lint.sh`.
+Machine-readable declarations live in `docs/test-plan/gate-verdict.toml` (schema: `test-plan/schema/catalogue.schema.json`), read by the retired shell plan lint.
 
 ---
 

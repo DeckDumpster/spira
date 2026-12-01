@@ -39,8 +39,6 @@ archivist_timeout_retries = "3"
 archivist_fail_retries = "5"
 archivist_fail_backoff = "600"
 ask_label = "needs-ryan"
-heimdall_restarts = "5"
-heimdall_restart_window = "3600"
 batcher_enable = "0"
 batcher_forge_enable = "1"
 rounds_pacing = "0"
@@ -258,7 +256,6 @@ heimdall_clear = 2
 heimdall_refresh = 3600
 heimdall_pass_stale = 600
 heimdall_mirror_stale = 90000
-heimdall_ghost_stale = 1800
 heimdall_red_streak = 4
 heimdall_noverdict_streak = 4
 heimdall_still_secs = 900
@@ -295,7 +292,6 @@ runtime_sweep_archive_secs = 1200
 nix_profile_bin = "/nix/var/nix/profiles/default/bin"
 runtime_sweep_export_beads_secs = 21600
 export_git_retry_wait = 10
-runtime_sweep_escape_census_calendar = "Mon *-*-* 06:15:00"
 runtime_intake_gh_secs = 900
 gh_intake_api = "https://api.github.com"
 mail_bin = ""
@@ -388,7 +384,6 @@ runes = [
     "pilgrim",
     "skuld",
 ]
-flaky_gh_repo = ""
 flow_baseline_hours = "24"
 flow_grace_secs = "1800"
 flow_rework_window_hours = "6"

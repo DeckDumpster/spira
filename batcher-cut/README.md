@@ -152,8 +152,7 @@ A round red on its own corpus is never sent on. `stabilize_round` runs the corpu
 through `vm::VmRunner`, which starts `round-vm run --attr-spool` and reads results as they stream in. While
 the corpus runs, the attribution loop from `batcher::drive` asks for reruns by writing requests into the
 spool; `round-vm` answers on the same machine. Each owner found is ejected through `queue round eject` with
-the suites that implicate it, and only those suites run again on the survivors. Suites are ordered longest
-first, from recorded wall times, so the longest is not the tail the round waits on.
+the suites that implicate it, and only those suites run again on the survivors.
 
 The outcome is one of: stable (the survivors are green), emptied (every member ejected, so the next cut is
 owed at once), base red, blocked, or abandoned. If the corpus dies while installing the test container,

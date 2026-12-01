@@ -52,8 +52,8 @@ fn main() -> ExitCode {
     }
 }
 
-/// `tsd-write escape <member> <suite> <class> [batch_id]` — `_tsd_escape`'s own door: one
-/// escape-family row, classified per sp-6vd2s (escape-classify.sh, the one live caller).
+/// `tsd-write escape <member> <suite> <class> [batch_id]`: one escape-family row, classified
+/// per sp-6vd2s.
 /// A class outside [`ESCAPE_CLASSES`] is a silent no-op, `Ok(())` rather than a refusal,
 /// matching the bash's own `case ... *) return 0 ;; esac` — missing arguments default to
 /// an empty string the same way a bash positional does, so a short call just fails the

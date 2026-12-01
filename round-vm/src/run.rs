@@ -4128,7 +4128,7 @@ mod tests {
 
     #[test_id(t8y213e)]
     #[test]
-    fn an_empty_suite_selection_runs_no_batch_and_reaches_the_integration_tests() {
+    fn an_empty_suite_list_runs_no_batch_and_reaches_the_integration_tests() {
         let from = REMOTE_SCRIPT.find("\nphase suites\n").unwrap();
         let to = from + REMOTE_SCRIPT[from..].find("\nphase integration-tests\n").unwrap() + "\nphase integration-tests".len();
         let d = TempDir::new();

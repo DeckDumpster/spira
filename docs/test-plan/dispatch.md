@@ -56,7 +56,7 @@ Tiers: T0 static, T1 unit, T2 component, T3 integration, T4 acceptance. "cert" m
 | UC-dispatch-23 | Calling passes no `CPUQuota` and no `Nice` (retired by sp-b4oct, law-isolate-greedy-work-in-vms) and passes the rune's `RUNE_TIMEOUT_SECONDS`. Launch flags follow `RUNE_PROJECT_INSTRUCTIONS` in both sweep mode and bead mode. | config-compat, contract | T1 argv builder / cert |
 | UC-dispatch-24 | Ops tools are an allowlist of `Bash(pattern)` entries, never bare `Bash`. Diagnostics are allowed. Writes and systemd mutations are not. | fail-closed, contract | T0 (bare-Bash scan) + T1 matcher / cert |
 
-Machine-readable declarations live in `docs/test-plan/dispatch.toml` (schema: `test-plan/schema/catalogue.schema.json`), read by `spira/plan-lint.sh`.
+Machine-readable declarations live in `docs/test-plan/dispatch.toml` (schema: `test-plan/schema/catalogue.schema.json`), read by the retired shell plan lint.
 
 ---
 
@@ -193,7 +193,7 @@ Everything the first slice deferred pending them has since landed, across this b
 own children (sp-9ce60.1 through .8) and this closing session's rebase onto `origin/main`:
 
 - This page, `docs/test-plan/dispatch.md`, verbatim per the approved design, with the
-  `spira/plan-lint.sh`-readable `UC-dispatch-NN` declarations in §2, and every suite below
+  the retired shell plan lint-readable `UC-dispatch-NN` declarations in §2, and every suite below
   tagged `# tier:`/`# covers: UC-dispatch-NN`.
 - **D1–D8 applied.** D1: `test-bead-file-kinds.sh` + `test-bead-lane-guard.sh` →
   the retired bead-file suite (adds the G12 refusal rows and UC-dispatch-03's unmapped-repo

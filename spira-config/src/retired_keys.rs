@@ -247,4 +247,8 @@ pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[
     RetiredKey { key: "heimdall_restarts", bead: "sp-k3ejre" },
     RetiredKey { key: "heimdall_restart_window", bead: "sp-k3ejre" },
     RetiredKey { key: "heimdall_ghost_stale", bead: "sp-k3ejre" },
+    RetiredKey { key: "tier_budget_t0_ms", bead: "sp-syjznd" },
+    RetiredKey { key: "tier_budget_t1_ms", bead: "sp-syjznd" },
+    RetiredKey { key: "tier_budget_t2_ms", bead: "sp-syjznd" },
+    RetiredKey { key: "tier_budget_t3_ms", bead: "sp-syjznd" },
 ];

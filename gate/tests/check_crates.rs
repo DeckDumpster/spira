@@ -108,34 +108,29 @@ impl Fence {
     }
 }
 
-const SELECTOR: &str = "cat >/dev/null; echo from-suite-select";
-
 #[test_id(tj5edtb)]
 #[test]
 fn build_fence_takes_its_scope_from_the_check_crates_verb_when_it_answers() {
     let f = Fence::new();
     std::os::unix::fs::symlink(gate_bin(), f.bin.join("gate")).unwrap();
-    f.stub("suite-select", SELECTOR);
     assert_eq!(f.scope(), "-p spira-otel -p tester -p user");
 }
 
-#[test_id(tiqpjoc)]
+#[test_id(teu1wvy)]
 #[test]
-fn build_fence_never_hands_the_verb_to_a_gate_without_it_and_asks_suite_select() {
+fn build_fence_never_hands_the_verb_to_a_gate_without_it() {
     let f = Fence::new();
     // A gate without the verb reads `check-crates` as a branch to judge.
     f.stub("gate", "[ \"$1\" = --help ] && { echo 'usage: gate <branch>'; exit 0; }\n: > \"$HOME/judged\"; echo not-a-crate");
-    f.stub("suite-select", SELECTOR);
-    assert_eq!(f.scope(), "-p from-suite-select");
+    assert_eq!(f.scope(), "--workspace");
     assert!(!f.dir.join("judged").exists(), "the old gate was asked to judge a branch");
 }
 
 #[test_id(t67btgo)]
 #[test]
-fn build_fence_checks_the_workspace_when_neither_tool_answers() {
+fn build_fence_checks_the_workspace_when_the_verb_does_not_answer() {
     let f = Fence::new();
     f.stub("gate", "[ \"$1\" = --help ] && { echo '  gate check-crates'; exit 0; }\nexit 75");
-    f.stub("suite-select", "exit 75");
     assert_eq!(f.scope(), "--workspace");
 }
 
@@ -143,7 +138,7 @@ fn build_fence_checks_the_workspace_when_neither_tool_answers() {
 #[test]
 fn build_fence_checks_a_changed_list_past_the_pipe_buffer_whose_first_line_is_a_source_file() {
     let f = Fence::new();
-    f.stub("suite-select", "exit 75");
+    f.stub("gate", "exit 75");
     let changed: String = (0..4000).map(|i| format!("M\tspira-otel/src/f{i:05}.rs\n")).collect();
     assert!(changed.len() > 64 * 1024);
     std::fs::write(f.dir.join("changed"), changed).unwrap();

@@ -2813,7 +2813,7 @@ fn unit_mode_nothing_buildable_runs_the_fences_only() {
 
 #[test_id(togs57y)]
 #[test]
-fn no_step_of_a_gate_receives_the_retired_suite_selection_variables() {
+fn no_step_of_a_gate_receives_the_retired_selection_variables() {
     for f in [Fake::new(), unit_fake(&["gate/src/x.rs"]), fences_fake(&["docs/x.md"])] {
         f.run();
         for env in f.ran.borrow().iter() {
@@ -5599,7 +5599,7 @@ fn fences_mode_runs_the_fence_tools_the_fences_and_the_build_fence_and_no_test_o
     // The tools phase builds what the fences read — not the selector, not the suite runner.
     assert!(cmds[0].starts_with("cargo build -j "), "{cmds:?}");
     assert!(cmds[0].contains("-p spira-lint") && cmds[0].contains("-p lifecycle-guard"), "{}", cmds[0]);
-    assert!(!cmds[0].contains("suite-select") && !cmds[0].contains("testenv"), "{}", cmds[0]);
+    assert!(!cmds[0].contains("testenv"), "{}", cmds[0]);
     // The fences: the checked-in definition without its suites step, the build fence kept.
     let want = crate::def::parse(&checked_in_steps()).unwrap().fences_only().command();
     assert_eq!(cmds[1], want);
@@ -5703,7 +5703,7 @@ fn fences_mode_is_its_own_verdict_key_and_gate_all_runs_the_string_whole() {
     }
     assert!(keys[0] != keys[1] && keys[0] != keys[2], "{keys:?}");
     // SPIRA_GATE_ALL=1 asks for the whole sequence, in any mode.
-    const WITH_SUITES: &str = "bin SPIRA_LINT_BIN spira-lint\nbin SPIRA_SELECT_BIN suite-select\nstep \"$SPIRA_LINT_BIN\"\nstep { \"$SPIRA_SELECT_BIN\" gate x; }\n";
+    const WITH_SUITES: &str = "bin SPIRA_LINT_BIN spira-lint\nbin SPIRA_SELECT_BIN selector\nstep \"$SPIRA_LINT_BIN\"\nstep { \"$SPIRA_SELECT_BIN\" gate x; }\n";
     let f = tree_owned(Some(WITH_SUITES), Some(WITH_SUITES));
     *f.mode.borrow_mut() = Ok(GateMode::Fences);
     f.put_var("SPIRA_GATE_ALL", "1");

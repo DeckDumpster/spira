@@ -501,10 +501,7 @@ jobs:
         # and wiki-add-fence. gh-intake-lint is retired
         # (sp-8fsql): its subject, spira/gh-intake.sh, is deleted, and the property
         # it scanned for is now structural in the gh-intake crate (DESIGN.md §2).
-        # orphan-test.sh is not yet a
-        # spira-lint rule, so it still runs as a script; it SKIPs (77) without a
-        # SPIRA_GATE_BASE diff, which this job never sets, so it is inert here but
-        # harmless. `sop lint` is not here: it needs a
+        # `sop lint` is not here: it needs a
         # real SPIRA_DB, which this fresh runner never has.
         #
         # By name, from the staged release (the step above). The first line is the
@@ -521,7 +518,6 @@ jobs:
           spira-lint --only incident-cause-lint
           spira-lint --only wiki-add-fence
           spira-lint --only workflow-config
-          bash spira/orphan-test.sh || [ $? -eq 77 ]
 
       - name: Suites
         # The exit-code mapping matches the repo-map's gate command exactly. Keep

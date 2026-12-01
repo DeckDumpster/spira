@@ -47,7 +47,7 @@ Every structure rejects unknown fields, so a misspelt key is an error rather tha
 Loading reports each problem with the file and the path inside it, and rejects an id declared twice anywhere.
 
 Suite coverage arrives as JSON: for each suite its path, tier and the tokens on its `# covers:` line. This
-crate does not parse suite headers; [`suite-select`](../suite-select/README.md) owns that parser. The `UC-`
+crate does not parse suite headers; the caller does. The `UC-`
 tokens on a covers line are the use cases the suite claims.
 
 Four checks are built on the join:

@@ -50,7 +50,7 @@ Part of [[test-plan-2026-09-23]], section 5. Area id `test-infrastructure`; use-
 
 Scope: the machinery that selects, runs and reports suites. That covers `select.sh` and suite header metadata (`# covers:`, `# requires:`, `# exclusive:`, `# timeout:`, `# priority:`, `# selects-on:`, `# host-reason:`, `# defect:`). It also covers `testenv.sh` (image and container), `testenv-batch.sh` (runner, verdict cache, parallelism), `testdb.sh` fixtures, `suites.sh` (timed runner: budget, watchdog, red classification, filing, quarantine hygiene), `suite-assert.sh` (ASSERTIONS trailer), `suite-state*.sh`, `suite-times.sh`, `gate-retry.sh` and `gate-diag.sh`, and the `gate.yml`/`release.yml`/`acceptance.yml`/`testenv-image.yml` workflows.
 
-Inputs: 53 primary files (42 with CI timings, 531 suite-seconds; 11 absent from the main-push run 35947142904) and 5 secondary files (`test-batch-repeat-refused-delivers.sh`, the retired host-reason suite, the retired orphan-test suite, `test-install-self-test.sh`, and the Rust-crate record). Sources: mapper records `map/*.jsonl`, reducers `r0` suite-runner/ci-pipeline, `r1` test-infrastructure, `r2` test-harness and `r3` test-harness-ci, and `signals.tsv`. The harness source was read to confirm the gaps. No suite was executed.
+Inputs: 53 primary files (42 with CI timings, 531 suite-seconds; 11 absent from the main-push run 35947142904) and 5 secondary files (`test-batch-repeat-refused-delivers.sh`, the retired host-reason suite, the retired orphaned-assertion suite, `test-install-self-test.sh`, and the Rust-crate record). Sources: mapper records `map/*.jsonl`, reducers `r0` suite-runner/ci-pipeline, `r1` test-infrastructure, `r2` test-harness and `r3` test-harness-ci, and `signals.tsv`. The harness source was read to confirm the gaps. No suite was executed.
 
 ---
 
@@ -98,7 +98,7 @@ Dimensions (from taxonomy): correctness (C), fail-closed (F), observability (O),
 | UC-test-infrastructure-04 | `file#func` covers narrow selection to hunks inside that function. A global hunk selects all of the file's suites. `--files` mode is conservative. | C | T2 (git) / PR-CI |
 | UC-test-infrastructure-05 | A changed file matching `SPIRA_SELECT_SOURCE` that no suite claims makes selection fail, naming the file. `--report-file` lists unclaimed and unplaced files. | F,O | T1 / lint+cert |
 | UC-test-infrastructure-06 | A queue-branch diff selects the union of its members' suites and falls back to all if any member is unmapped. | C | T2 / PR-CI |
-| UC-test-infrastructure-07 | The `testenv`, `batcher-cut` and `gate` crates all select suites through the `suite-select` crate. There is one selector with no private copy. | S | T0 / lint |
+| UC-test-infrastructure-07 | The `testenv`, `batcher-cut` and `gate` crates once selected suites through one selector crate, since deleted. | S | T0 / lint |
 
 ### B. Container runner (`testenv.sh`, `testenv-batch.sh`)
 
@@ -160,7 +160,7 @@ Costs are `ci_secs` from main-push run 35947142904. NA means the suite is absent
 
 | UC | Existing tests (file::case) | Level & cost now | Verdict |
 |---|---|---|---|
-| 01 | test-dummy.sh::covers/requires extracted, first covers only; test-requires.sh::A0–A3; test-testenv-batch.sh::A4 (exclusive) | T1 1 s; requires NA; batch NA | **MERGE-INTO new `test-suite-covers.sh` (T1)**: dummy (whole), requires Part A, testenv-batch A4. Rename away from "dummy". |
+| 01 | test-dummy.sh::covers/requires extracted, first covers only; test-requires.sh::A0–A3; test-testenv-batch.sh::A4 (exclusive) | T1 1 s; requires NA; batch NA | **MERGE-INTO a new suite-header test (T1)**: dummy (whole), requires Part A, testenv-batch A4. Rename away from "dummy". |
 | 02 | test-covers-entries.sh::all declarations resolve | T0 in batch, 5 s | **MERGE-INTO new `test-suite-metadata-lint.sh` (T0, lint stage)**. Also validate continuation `# covers:` lines. |
 | 03 | test-select.sh::A1–D2, F1–F2, G1–G5, I, L, O, P; test-testenv-batch.sh::A1–A3; test-testenv-suites.sh::C | T2 19 s; batch A NA | test-select **KEEP, trim**: run B/C/F and G as one table over both input modes; delete E8 (≡K1); change K2/P from real-tree to fixtures. testenv-batch A1–A3 **DELETE** (a stale copy of the selector: A3 asserts "unmapped selects 0", which contradicts B5c and select.sh). |
 | 04 | test-select.sh::M1/M1-ctrl/M2 | T2 (inside the 19 s) | KEEP (T2, git) |
@@ -201,7 +201,7 @@ Costs are `ci_secs` from main-push run 35947142904. NA means the suite is absent
 | 41 | test-script-exec.sh::all | T0 in batch 5 s | **MERGE-INTO test-suite-metadata-lint.sh** (lint stage). Read the sourced-only list from headers rather than hardcoding it. |
 | 42 | none | – | **GAP** (G2) |
 | 43 | none (grep: no suite mentions `suite-skip:` or "skipping on consecutive") | – | **GAP** (G3) |
-| (secondary) | the retired host-reason suite (14 s), the retired orphan-test suite (12 s) | T2 | Owned by safety-fences. Note: host-reason spends most of its 14 s on a real `suites.sh status` sweep of the shipped tree. The orphan-test "broken matcher" control is tautological. |
+| (secondary) | the retired host-reason suite (14 s), the retired orphaned-assertion suite (12 s) | T2 | Owned by safety-fences. Note: host-reason spends most of its 14 s on a real `suites.sh status` sweep of the shipped tree. The orphaned-assertion suite's "broken matcher" control is tautological. |
 
 ---
 
@@ -220,7 +220,7 @@ Costs are `ci_secs` from main-push run 35947142904. NA means the suite is absent
 | D9 | Registry and publish | test-testenv-registry.sh and test-testenv-publish.sh §2–3 (identical podman stub, fixture and asserts) | **test-testenv-registry.sh** |
 | D10 | Explicit selection via `--suites` list or stdin | test-testenv-stdin.sh and test-testenv-suites.sh (same fixture, same C/B1 asserts), plus test-testenv-batch.sh B5b | One T1 case table in **test-testenv-batch-unit.sh** |
 | D11 | Container pre-flight up/probe/down | Copied verbatim in 7 suites that run under testenv and duplicating the testenv suite | One shared helper, and one T3c image suite that owns up/probe/down |
-| D12 | Suite metadata parsing | test-dummy.sh (covers and requires), test-requires.sh Part A (requires), test-testenv-batch.sh A4 (exclusive), test-covers-entries.sh (covers resolution) | **test-suite-covers.sh** (T1 parse) plus **test-suite-metadata-lint.sh** (T0 tree) |
+| D12 | Suite metadata parsing | test-dummy.sh (covers and requires), test-requires.sh Part A (requires), test-testenv-batch.sh A4 (exclusive), test-covers-entries.sh (covers resolution) | **a new suite-header test** (T1 parse) plus **test-suite-metadata-lint.sh** (T0 tree) |
 | D13 | Selection logic | test-select.sh vs test-testenv-batch.sh Part A (a stale copy of the algorithm inside the test, contradicting select.sh on unmapped files); select E8 ≡ K1; G mirrors B/C/F | **test-select.sh**, trimmed |
 | D15 | Serial retry stub batch | the retired gate-retry suite and the retired gate-retry-structural suite (same `GATE_RETRY_BATCH` stub and `first()`; both assert `--mode serial`) | **the retired gate-retry suite** |
 | D16 | Shared-fixture failure and production isolation | the retired testdb-failsafe suite, the retired testdb-concurrent suite (exit 75), test-testenv-scratch.sh, test-testenv-batch-baseline.sh Part C | the retired testdb-concurrent suite (T2) plus the failsafe T1 contract |
@@ -261,7 +261,7 @@ Costs are `ci_secs` from main-push run 35947142904. NA means the suite is absent
 - **G11 — `persist-suite-times` in gate.yml** writes `refs/notes/suite-times` on the merged sha and swallows every failure (`|| true`). Nothing checks that the note is written or readable by `suite-times.sh`. It is the only cross-run comparability record.
 - **G12 — Harness-fault exit mapping in gate.yml** (testenv-batch 2/3 → 75; gate-retry passthrough) is checked only by the substring `'75'` anywhere in the file. The Suites step script should be extracted to `spira/gate-suites-step.sh` and table-tested on (batch rc, retry rc) → job rc.
 - **G13 — The testdb failsafe covers a hardcoded six suites.** More than 180 suites mention testdb.sh. The comment says "four". New users are unprotected; this needs a T0 guard lint (UC-22).
-- **G14 — Gate fence wiring in `gate-spira.sh`** ("suite-state-fence.sh missing — refusing to land unchecked", orphan-test 77 → SKIPPED) is asserted only by grepping for the fence name. It needs a behaviour test with the fence removed or failing.
+- **G14 — Gate fence wiring in `gate-spira.sh`** ("suite-state-fence.sh missing — refusing to land unchecked", orphaned-assertion exit 77 → SKIPPED) is asserted only by grepping for the fence name. It needs a behaviour test with the fence removed or failing.
 - **G15 — test-suites-fixture-fault's header promises a SPIRA_DB RESTORE property that no assertion implements** (scars sp-n0xj7/sp-5l05i/sp-7nblo).
 - **G16 (cross-area)** — no workflow runs `cargo test`. The broker, czar-pass and supervise crates have zero `#[test]`. The Rust tests reach CI only through bash shims. Owned by landing and ops, but the workflow lint (UC-38) should assert that a `cargo test` step exists once there is one.
 - **G17 — RESOLVED 2026-09-27 (sp-z3i42), against a different mechanism than the one that lost coverage.** `test-suites-timeout.sh` was deleted for flipping (sp-95ooh) while it was UC-30's only coverage; before a replacement was written, sp-b99nj retired the mechanism it tested (`suites.sh`'s `cmd_run` watchdog) outright. UC-30 is now covered by `test-testenv-timeout.sh` Part C against `testenv-batch.sh`'s own `timeout`-wrapped `podman exec` watchdog — the one still live. That runner does not hold a leaked child's stdout open (unlike the host-pipe runner sp-a8c5 fixed), so "does not wedge the pass" is proven; it also does not classify the leak, so the UC-30 statement's "marks its suite red" clause was dropped rather than asserted falsely. **Open remainder:** whether an unclassified leak is worth detecting in `testenv-batch.sh` is filed as sp-z3i42.2; `gate-spira.sh` has a fuller watchdog (leaky-child orphan sweep included) but no caller at all since sp-b99nj — filed as sp-z3i42.3. UC-29's declared-`# timeout:` defer and UC-33's systemd unit checks were not replaceable: both are properties of the same retired `cmd_run`/unit pair, not gaps a new suite can fill (UC-29 already `[use_case.uncovered]`; UC-33 was missed by sp-b99nj's pass and is fixed here).
@@ -308,7 +308,7 @@ The runner-classification cluster (suites, cluster, result-files, unreached, red
 | test-suite-cleanup.sh | DELETE | 0 | 1 |
 | test-suite-times.sh (A + host-run B) | T1/T2 | 2 | 1 |
 | test-select.sh (trimmed, T1 table plus T2 git) | T1/T2 | 8 | 19 |
-| test-suite-covers.sh (new) | T1 | 1 | dummy 1 (+ NA parts) |
+| a new suite-header test (new) | T1 | 1 | dummy 1 (+ NA parts) |
 | test-suite-metadata-lint.sh (new; lint stage) | T0 | 2 | covers-entries 5, script-exec 5 |
 | test-suites-unit-lint.sh (new; lint stage) | T0 | 1 | budget-drift 2, suites-timer 3 |
 | workflow lint (new; lint stage) | T0 | 2 | gate-workflow 1, release-workflow 3, gate-vitals 1 |
@@ -335,7 +335,7 @@ The runner-classification cluster (suites, cluster, result-files, unreached, red
 
 ---
 
-## 8. UC catalogue (machine-readable index for spira/plan-lint.sh)
+## 8. UC catalogue (machine-readable index for the retired shell plan lint)
 
 One bullet per use case declared in section 2 above, in the format
 `docs/test-plan/README.md` requires (`* \`UC-<area>-NN\` [T<n>] — <one-line>`).
@@ -344,5 +344,5 @@ schema; a covering suite's own `# tier:` need not match exactly. Section 2 is
 authoritative; this is a direct copy of its Requirement column, not a second
 draft of it.
 
-Machine-readable declarations live in `docs/test-plan/test-infrastructure.toml` (schema: `test-plan/schema/catalogue.schema.json`), read by `spira/plan-lint.sh`.
+Machine-readable declarations live in `docs/test-plan/test-infrastructure.toml` (schema: `test-plan/schema/catalogue.schema.json`), read by the retired shell plan lint.
 

@@ -2,7 +2,7 @@
 
 Part of [[test-plan-2026-09-23]], section 5. Area id `safety-fences`; use-case ids are `UC-safety-fences-NN`.
 
-Primary files (21): test-dwarf-dirty-commit, test-dwarf-fence-bd-create, test-dwarf-fence, test-dwarf-worktree-guard, test-bd-close-unacked-guard, test-bd-delivers-label-guard, test-bd-remember-guard, test-bd-update-inflight-guard, test-branch-guard, test-focus-close-guard, test-host-reason, test-inventory, test-mail-fence, test-null-close-reason, test-ops-allowlist, test-orphan-test, test-ref-guard, test-scratch-fence, test-set-state-writers, test-spike, test-testenv-batch-fence.
+Primary files (21): test-dwarf-dirty-commit, test-dwarf-fence-bd-create, test-dwarf-fence, test-dwarf-worktree-guard, test-bd-close-unacked-guard, test-bd-delivers-label-guard, test-bd-remember-guard, test-bd-update-inflight-guard, test-branch-guard, test-focus-close-guard, test-host-reason, test-inventory, test-mail-fence, test-null-close-reason, test-ops-allowlist, the retired orphaned-assertion suite, test-ref-guard, test-scratch-fence, test-set-state-writers, test-spike, test-testenv-batch-fence.
 Secondary (4): test-czar-shadow, test-schema-migration-guard, test-suite-state-fence, test-suite-state.
 Sources: map/*.jsonl records for these 27 files, reduce/r0–r3 (agent-guardrails, agent-safety-fences, fences-and-guards), signals.tsv (main-push run 35947142904), and read-only reads of `spira/dwarf.sh`, `spira/hooks/*`, `spira/worktree-hooks.sh`, `spira/gate-spira.sh`, `brain/.claude/settings.json`.
 
@@ -17,7 +17,7 @@ A fence is a Rung-4 mechanism: a program that refuses an honest mistake at the m
 
 1. **PreToolUse hooks on agent sessions.** They read Claude Code's hook JSON on stdin and refuse specific shell or tool actions: queue and landing operations, writes into production, mail and landstate, test-data bead creation, closing without an ACK or a cited bead, statute writes, spec edits on in-flight beads, `bd update --status closed`, direct suite execution and `DELETE FROM schema_migrations`. They let through non-dwarf sessions (or, for the inflight guard, dwarf sessions), non-Bash tools, quoted prose and heredoc bodies, sanctioned wrapper scripts, and any command carrying the named override.
 2. **Git hooks.** `pre-commit` (made up of `exclude.sh`, `scratch-fence.sh` and `branch-guard.sh staged`), the per-worktree `pre-commit-guard.sh` dirty-path guard, and the `reference-transaction` guard on `refs/heads/spira/*`. Together they keep a dwarf's commits inside its own worktree and branch, and keep its deletes away from other dwarves' branches.
-3. **Shipped-tree and gate-time lints.** `inventory.sh`, `scratch-fence.sh`, `orphan-test.sh`, `suite-state-fence.sh`, the set-state writer lint, the runes placeholder/command/reopen lints and the syntax sweep. They refuse a tree that should not ship, and they exit 3 or `?` rather than report "clean" on an empty input.
+3. **Shipped-tree and gate-time lints.** `inventory.sh`, `scratch-fence.sh`, the retired orphaned-assertion script, `suite-state-fence.sh`, the set-state writer lint, the runes placeholder/command/reopen lints and the syntax sweep. They refuse a tree that should not ship, and they exit 3 or `?` rather than report "clean" on an empty input.
 4. **Persona scoping.** `RUNE_TOOLS` allowlists, the czar stage fence, spike `confine.sh`. Each limits what a persona or bead can do, even when the agent asks for more.
 
 Every refusal must name the rule, the correct path and the override. Every fence must be armed where the offender actually runs (`law-guard-binds-the-caller`, `law-guard-proved-where-the-offender-runs`).
@@ -43,7 +43,7 @@ Every refusal must name the rule, the correct path and the override. Every fence
 | UC-safety-fences-23 | `exclude.sh` keeps beads data (`.beads/`, `.dolt/`, JSONL exports) out of the harness tree and out of staged files. | C, FC | T1 (path list) + T2 (staged) | cert / batch |
 | UC-safety-fences-24 | `scratch-fence.sh` refuses tracked root `sp-*` / `*.fixed` files, ignores subdirectories, exits 3 on an empty index, and honours `SCRATCH_FENCE_OK`. | C, FC | T1 (file-list seam) | cert |
 | UC-safety-fences-25 | `inventory.sh` refuses absolute home-directory and workspace-container paths, `(per Name, date)` marks and real emails in tracked and untracked files. It exempts its own pattern files and example domains, exits 3 on an empty index, and supports `--scan` / `--patterns`. | C, FC | T1 (`--scan` table) + T2 (tree walk) | cert |
-| UC-safety-fences-26 | `orphan-test.sh` refuses a diff that removes a token an unmodified suite still asserts on. It passes when the suite changes in the same diff, on an `orphan-test-ok` annotation, and on a token present on both `-` and `+` lines. It exits 77 without `SPIRA_GATE_BASE`. | C, FC | T2 | batch |
+| UC-safety-fences-26 | the retired orphaned-assertion script refuses a diff that removes a token an unmodified suite still asserts on. It passes when the suite changes in the same diff, on an override annotation, and on a token present on both `-` and `+` lines. It exits 77 without `SPIRA_GATE_BASE`. | C, FC | T2 | batch |
 | UC-safety-fences-28 | RETIRED (sp-8sj5m1): the suite-state file and its fence are gone. Was: `suite-state-fence.sh` refuses a quarantine entry with no bead, a CLOSED bead, a nonexistent suite or no reason. An empty file reports clean. | C, FC | T1 (stub bd status) | cert |
 | UC-safety-fences-29 | No harness script writes a dimension label (repo/severity/branch/rune/lane/gate) with `bd label add` or embeds one in `SPIRA_INCIDENT_LABELS`; `bd set-state` is the only writer. | K | T0 lint (+ bd set-state semantics in the bd-contract T2) | cert / batch |
 | UC-safety-fences-30 | Persona tool allowlists: no restricted persona (Ops, czar) gets bare `Bash`. Each allows its diagnostics and denies mutations (rm, `systemctl start/stop/restart`, `git branch -D`, destructive bd). | C, CFG, TI | T0/T1 | cert |
@@ -85,7 +85,7 @@ Costs are ci_secs from main-push run 35947142904. "T?" gives the current level a
 | 23 | `dwarf/tests/fences.rs` (`filter` and `staged`) | T1 | DONE (sp-dede1o) |
 | 24 | test-scratch-fence::empty index … sp-* in subdirectory | T2, 3 s | KEEP. Replace the gate-spira grep row with the UC-22 / gate-fence-list behaviour row |
 | 25 | test-inventory::empty index … --patterns | T2, 3 s | KEEP. DELETE "every shipped file passes inventory" (re-runs the gate's own fence). SOURCE-GREP "gate-spira.sh names inventory.sh" → covered by the gate-fence-list row |
-| 26 | test-orphan-test::all | T2, 12 s | KEEP. DELETE "broken matcher does not refuse" and "real fence still refuses after restoration" (they swap in a stub script, a tautological control) |
+| 26 | the retired orphaned-assertion suite | T2, 12 s | KEEP. DELETE "broken matcher does not refuse" and "real fence still refuses after restoration" (they swap in a stub script, a tautological control) |
 | 28 | test-suite-state-fence::all (secondary); test-suite-state::lint rejections | T2 4 s; T1 2 s | MERGE the structural rows of test-suite-state-fence INTO test-suite-state (already there). Keep one CLOSED-bead row with stub bd (DEMOTE-TO-T1). Add a pass/fail summary line |
 | 29 | test-set-state-writers::scanner controls + 2 static rows; ::set-state semantics rows | T2 (testdb), 8 s | Split: lint rows → T0 (keep as a lint); bd set-state rows → MERGE-INTO the retired bd-contract suite |
 | 30 | dwarf::persona_tools_tests | T1 | Rust (sp-706kgd): ops and czar runes through spira-config's rune parser. TI: `ops_allows` reimplements the CLI matcher (see Gaps) |
@@ -210,7 +210,7 @@ With a stage-2 `guardlib.py` in-process decision table, test-guards.sh drops fro
 
 **Tier placement after the change:**
 - **T0 / T1 → certification:** test-guards.sh, suite-state, ops/czar allowlists, runes lint, syntax lint. About 30 s, and every commit gets the full guard table.
-- **T2 → batch CI:** branch-guard, ref-guard, dirty-commit, scratch, inventory tree-walk, orphan-test, confine, bd-contract. About 35 s.
+- **T2 → batch CI:** branch-guard, ref-guard, dirty-commit, scratch, inventory tree-walk, orphaned-assertion check, confine, bd-contract. About 35 s.
 - **T3 → main CI only:** spike landing rows, about 10 s.
 
 The area is cheap in absolute terms. The case for acting on it is the gaps: 1, 2, 3, 4, 9 and 10 each mean a fence that is untested, not armed, or can pass while broken.
@@ -344,7 +344,7 @@ verdict on UC-32's partition rows — see below.
 **Not touched, and why:**
 - **UC-24/UC-25.** Already KEEP; nothing in this bead's own filing asked for more here.
 - **UC-26.** Not in this bead's description bullets (the title's "26" does not appear in
-  the body text); the retired orphan-test suite is untouched.
+  the body text); the retired orphaned-assertion suite is untouched.
 - **UC-32.** The spike partition rows (7 exist, not 9) are held at T1 by spira-lc's
   `the_shipped_spike_partition_takes_its_own_bead_and_no_other_kind` (sp-dede1o.1), through
   the claim view, where ask and poison keep a bead out as holds. `confine.sh` (T2) and the two landing rows (T3, main only) were already correctly

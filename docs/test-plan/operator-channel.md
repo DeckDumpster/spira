@@ -242,7 +242,7 @@ Note on the estimate. test-watchd-prune.sh spends 22 s on 3 `watchd` invocations
 
 ---
 
-## 8. UC catalogue (machine-readable index for spira/plan-lint.sh)
+## 8. UC catalogue (machine-readable index for the retired shell plan lint)
 
 One bullet per use case declared in section 2 above, in the format
 `docs/test-plan/README.md` requires (`* \`UC-<area>-NN\` [T<n>] — <one-line>`).
@@ -250,7 +250,7 @@ The tier here is the cheapest tier that would catch a regression per that
 schema; a covering suite's own `# tier:` need not match exactly. Text is
 abridged from section 2's full requirement — section 2 is authoritative.
 
-Machine-readable declarations live in `docs/test-plan/operator-channel.toml` (schema: `test-plan/schema/catalogue.schema.json`), read by `spira/plan-lint.sh`.
+Machine-readable declarations live in `docs/test-plan/operator-channel.toml` (schema: `test-plan/schema/catalogue.schema.json`), read by the retired shell plan lint.
 
 
 ## Deleted suites

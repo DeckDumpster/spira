@@ -168,7 +168,7 @@ push to `main`; a merge-group event; a manual dispatch with optional `suites`, `
 **Jobs.** `select` derives the suite list: the tree's suite corpus for a pull request,
 nothing for a push. `build` compiles the binaries. `provision` creates the machine. `suites` stages the
 build as a release, installs host dependencies with `spira/runner-deps.sh`, pulls the test image, runs the
-`spira-lint` rules and `spira/orphan-test.sh`, runs the suites through `testenv`, retries reds once with
+`spira-lint` rules, runs the suites through `testenv`, retries reds once with
 `spira/gate-retry.sh` and prints diagnostics with `spira/gate-diag.sh`. `gate` reduces the others to one
 verdict. `teardown` always runs. `cut`, `publish` and `retract-tag` run only on a dispatch with `cut` set
 against `main`.
@@ -249,7 +249,7 @@ anything when it does not. A red run creates no tag, release or note.
   `config-stage`, `acceptance` and `session-hook install`; and `install`, which renders the unit templates
   and decides which a host gets.
 - From [gates and tests](gates-and-tests.md): the binaries the shims run (`gate`, `gate-diag`),
-  `suite-select` for suite header parsing, and `testenv` to run suites in the container.
+  and `testenv` to run suites in the container.
 - From [runtime](runtime.md) and [runtime tasks](runtime-tasks.md): the scheduler, which starts the
   on-demand units.
 - From [stores](stores.md): `spira-lc` and `store-persist`, which the store units run directly.

@@ -6,7 +6,7 @@ branch onto its landing ref (the ref the branch will land on), runs the reposito
 against that merged tree, and, when the result is red, runs the landing ref alone to decide whether the red
 belongs to the branch or was already there. Dwarves (worker sessions) call it on their own branch before
 submitting, and [`gate-worker`](../gate-worker/README.md) calls it for the landing pass. It calls git, the
-lifecycle store's door `spira-lc`, [`testenv`](../testenv/README.md), [`suite-select`](../suite-select/README.md),
+lifecycle store's door `spira-lc`, [`testenv`](../testenv/README.md),
 [`spira-lint`](../spira-lint/README.md) and [`test-registry`](../test-registry/README.md). The group is
 described in [Gates and tests](../docs/components/gates-and-tests.md).
 
@@ -63,14 +63,15 @@ reads `[repo.<name>] gate_mode` (`suites`, `unit` or `fences`; absent means `sui
 document.
 
 From its caller's environment the gate takes `SPIRA_GATE_BEAD` (the bead being judged: it selects the
-state-machine record, the ejected-suites file, part of the verdict key, and where the result is recorded),
+state-machine record, the ejected-suites file, which is part of the verdict key, and where the result is
+recorded),
 `SPIRA_GATE_CALLER` (recorded as `by=` in cache entries and certificates; the branch name when unset) and
 `SPIRA_GATE_ALL=1` (run the whole gate command whatever the mode).
 
 The gate command itself runs under an emptied environment that the gate fills in. The variables a
 `gate.steps` author can rely on are `SPIRA_GATE_REPO` (the repository's checkout), `SPIRA_GATE_REPO_NAME`,
 `SPIRA_GATE_BRANCH`, `SPIRA_GATE_BASE`, `SPIRA_GATE_BEAD`, `SPIRA_GATE_SELECT_HEAD`, `SPIRA_GATE_FILES` (the
-changed files), `SPIRA_GATE_STEPS`, `SPIRA_GATE_BUDGET`, `SPIRA_GATE_EJECTED_SUITES`, `SPIRA_GATE_ALL`,
+changed files), `SPIRA_GATE_STEPS`, `SPIRA_GATE_BUDGET`, `SPIRA_GATE_ALL`,
 `SPIRA_TEST_DENY_LIST`, `SPIRA_RUN`, `SPIRA_RELEASE`, `SPIRA_TOML`, and one variable per `bin` directive.
 Four of them need care:
 
@@ -100,7 +101,6 @@ section), `unitrecord`, `testevents` and `real` (used by [`gate-diag`](../gate-d
 | `<verdicts>/<key>` | A cached PASS for one verdict key, valid for `SPIRA_VERDICT_TTL`. `<verdicts>` is `SPIRA_VERDICTS`, else `<run>/verdicts`. |
 | `<verdicts>/red/<key>` | A cached red with its evidence, replayed instead of re-running. Only `FAIL branch-red` and `BASE_FAIL base-red` are recorded. |
 | `<verdicts>/fences/<repo>/<tree>` | Fences already passed for a tree. |
-| `<verdicts>/base-suites/<repo>/<base-tree>/<suite>` | A suite's result on a landing-ref tree, so the base trial is not repeated. |
 | `<verdicts>/trees/<repo>/<tree>` | The tree certificate: `key=value` lines recording which source (gate PASS, round GREEN, lint only) certified this exact tree. |
 | `<run>/gate-machine/<id>.json`, `<id>.cancel` | The state-machine record of one gate, and a cancel request for it. |
 | `<run>/gate-admission/slot.<n>.lock`, `slot.<n>.holder` | Host-wide admission slots. The lock file is held by `flock` for the trial; the holder file is one advisory line naming the pid, its start time and the branch, read by whoever prints who holds the pool. |
@@ -278,8 +278,7 @@ cannot be shipped from it. The verdict is unchanged either way.
 ### Clocks
 
 `SPIRA_GATE_DEADLINE` is the tests' clock. The `tools`, `fences`, `build` and `publish` phases, and the same
-phases of the base trial, are not charged to it; every other phase is, including the rerun of red tests and
-the base side's reruns. A charged phase runs under the smaller of `SPIRA_GATE_TIMEOUT` and what is left of
+phases of the base trial, are not charged to it; every other phase is, including the rerun of red tests. A charged phase runs under the smaller of `SPIRA_GATE_TIMEOUT` and what is left of
 the deadline, and the phase that runs the whole gate command is also capped at `SPIRA_GATE_BUDGET`. A phase
 killed at either limit is `NO_VERDICT` with `reason=deadline` or `reason=phase-cap`, naming the phase. The
 seconds charged appear in the log as `test_clock=`.
@@ -337,8 +336,7 @@ declared tiers instead. Each red unit is then judged against the base on that un
 - The base trial could not run or could not judge (a definition that does not read, tools that cannot be
   attributed, a timeout): `NO_VERDICT reason=base-untestable`, with the tail of the base side's output. A red
   is never charged to the branch on a base that did not look.
-- A base red that does not reproduce on a second run is `NO_VERDICT reason=base-flake`; base reds that are
-  all timeouts are `NO_VERDICT reason=base-timeout`.
+- Base reds that are all timeouts are `NO_VERDICT reason=base-timeout`.
 
 ### Certificates
 
@@ -347,7 +345,7 @@ is keyed by repository and tree alone, unlike the verdict key, so a change to th
 an earlier pass of the same content stop counting; the harness hash is recorded in it, not matched. A PASS
 that never reached the merge certifies nothing.
 
-### Fences, re-entry and confinement
+### Fences and confinement
 
 A fence is a step that checks a property of the tree without running tests. Every fence must print
 `fence: <name> checked <n> <unit>` with `n` greater than zero; a fence that prints nothing or checks nothing
@@ -358,11 +356,6 @@ from the command that actually ran, not configured beside it: each `bash <dir>/<
 their own (`LINT_RULE_FENCES` in `fence.rs`), and the step that runs `$SPIRA_GUARD_BIN` is `lifecycle-guard`.
 The check is made only after the command exits 0; a fence that failed is an ordinary red. A PASS message
 carries `gate: fences checked: <name>=<n> <unit>, …`.
-
-A bead ejected from a round re-enters with the suites that ejected it listed in `<run>/ejected/<bead>`; the
-gate adds those suites to the composition and refuses to pass unless they were proven to run. A named suite
-that this branch deletes is answered by the deletion; one that exists on neither side is refused as
-`NO_VERDICT reason=reentry-missing`.
 
 With `SPIRA_GATE_CPU_QUOTA` set (a percentage, where 400 means four cores), the gate re-executes itself
 inside a transient systemd scope carrying that CPU quota before it takes any lock. A quota that is set but
@@ -388,10 +381,10 @@ never sees an unexplained failure. The common reasons:
 | `admission-timeout`, `lock-timeout`, `queue`, `cache-wait` | NO_VERDICT | The gate waited too long for a slot, its worktree or a shared cache. Retry. |
 | `build-stall`, `timeout`, `deadline`, `phase-cap`, `budget` | NO_VERDICT | A phase stopped making progress or ran past its limit. `timeout` is `SPIRA_GATE_TIMEOUT`; raise it for a build that is slow but progressing. |
 | `no-build-cache`, `scratch-short`, `target-vanished`, `build-cache-fault`, `harness-fault`, `tools-unattributed`, `tree-unidentified`, `tmpdir-unusable`, `no-lockfile` | NO_VERDICT | The build tree or tooling failed underneath the trial. |
-| `fence-silent`, `reentry-unproven`, `reentry-missing`, `summary-mismatch` | NO_VERDICT | A positive control is missing: something that should have reported did not. |
+| `fence-silent`, `summary-mismatch` | NO_VERDICT | A positive control is missing: something that should have reported did not. |
 | `flip-unrecorded` | NO_VERDICT | A test flipped and its fix bead or registry row could not be written. |
 | `machine-fault` | NO_VERDICT | The state-machine record refused a move or could not be written. |
-| `base-timeout`, `base-untestable`, `base-flake` | NO_VERDICT | The base trial could not settle whose red it is. |
+| `base-timeout`, `base-untestable` | NO_VERDICT | The base trial could not settle whose red it is. |
 | `cgroup-unavailable` | NO_VERDICT, exit 1 | The CPU-quota scope could not be created. |
 | `died` | NO_VERDICT | The gate was signalled while waiting or during a phase. |
 | `cancelled` | NO_VERDICT | `gate cancel` was honoured. |
