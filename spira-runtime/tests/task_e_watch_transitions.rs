@@ -71,6 +71,7 @@ fn healthy(now: u64) -> Snapshot {
         halt: None,
         landing_quiet_s: None,
         blocked: BTreeMap::new(),
+        working_from: BTreeMap::new(),
     }
 }
 
@@ -142,7 +143,7 @@ fn six_working_and_no_submit_for_three_hours_raises_a_stall_naming_working_to_su
     assert!(working[0].contains("(spira)"), "{pages:?}");
     let page = working[0];
     assert!(page.contains("WORKING 6 oldest 2h30m"), "the evidence carries the count and ages: {page}");
-    assert!(page.contains("no Submit for 3h00m (bound 1h30m)"), "{page}");
+    assert!(page.contains("no Submit while WORKING for 2h30m (bound 1h30m)"), "{page}");
     assert!(page.contains("last: Claim "), "the evidence carries the last-event times: {page}");
     assert!(log_lines(&r).iter().any(|l| l.contains("WAIT ") && l.contains("WORKING 6")), "the period's table line is written too");
 }
@@ -248,10 +249,59 @@ fn a_kind_never_seen_back_to_the_horizon_counts_as_at_least_the_horizons_age() {
     let mut s = healthy(now);
     s.last.clear();
     s.horizon = now - 2 * HOUR;
-    let found: Vec<String> = stalls_of(&s, now).into_iter().map(|x| x.key()).collect();
-    assert!(found.contains(&"WORKING→SUBMITTED spira".to_string()), "{found:?}");
+    s.beads.iter_mut().filter(|b| matches!(b.state.as_str(), "WORKING" | "IN_DELIVERY")).for_each(|b| b.since = now - 95 * MIN);
+    let found = edges(&s, now);
+    assert!(found.contains(&"WORKING→SUBMITTED spira".to_string()) && found.contains(&"IN_DELIVERY→LANDED spira".to_string()), "{found:?}");
     s.horizon = now - 10 * MIN;
-    assert!(stalls_of(&s, now).iter().all(|x| x.edge != "WORKING→SUBMITTED"), "a short horizon proves nothing");
+    assert!(stalls_of(&s, now).iter().all(|x| x.edge != DELIVERY_EDGE), "a short horizon proves nothing");
+}
+
+/// A repo idle past its audit horizon, whose two claims are minutes old.
+fn just_claimed(now: u64) -> Snapshot {
+    let mut s = healthy(now);
+    s.horizon = now - 7 * HOUR;
+    s.beads = vec![bead("sp-a", "deckdumpster", "WORKING", now - 21 * MIN), bead("sp-b", "deckdumpster", "WORKING", now - MIN)];
+    s.last = last("deckdumpster", &[("Claim", now - 2 * MIN)]);
+    s
+}
+
+#[test_id(t9irp53)]
+#[test]
+fn a_repo_idle_seven_hours_that_just_claimed_two_items_raises_no_stall() {
+    let (mut r, _) = rig_at(just_claimed);
+    assert_eq!(stalls(&r), Vec::<String>::new());
+    r.advance(12 * 300_000).unwrap();
+    assert_eq!(stalls(&r), Vec::<String>::new());
+}
+
+#[test_id(tvr36u5)]
+#[test]
+fn a_claim_after_an_idle_spell_pages_once_its_spell_passes_the_bound_with_no_submit() {
+    let mut r = standing_rig(Arc::new(Mutex::new(just_claimed(T0))));
+    r.advance(13 * 300_000).unwrap();
+    assert_eq!(stalls(&r), Vec::<String>::new(), "86m of WORKING work is inside the bound");
+    r.advance(300_000).unwrap();
+    let pages = stalls(&r);
+    assert_eq!(pages.len(), 1, "{pages:?}");
+    assert!(pages[0].starts_with("P0 STALL WORKING→SUBMITTED (deckdumpster): ") && pages[0].contains("no Submit while WORKING for 1h31m (bound 1h30m)"), "{pages:?}");
+}
+
+#[test_id(tnpfj02)]
+#[test]
+fn working_work_reclaimed_over_and_over_still_stalls_when_nothing_submits() {
+    let w = Arc::new(Mutex::new(just_claimed(T0)));
+    let mut r = standing_rig(w.clone());
+    let reclaim = |r: &mut TaskRig, pass: u64| {
+        let next = T0 + pass * 300;
+        w.lock().unwrap().beads = (0..2).map(|i| bead(&format!("sp-{pass}-{i}"), "deckdumpster", "WORKING", next - 10 * MIN)).collect();
+        r.advance(300_000).unwrap();
+    };
+    (1..14).for_each(|pass| reclaim(&mut r, pass));
+    assert_eq!(stalls(&r), Vec::<String>::new(), "86m of WORKING work is inside the bound");
+    reclaim(&mut r, 14);
+    let pages = stalls(&r);
+    assert_eq!(pages.len(), 1, "{pages:?}");
+    assert!(pages[0].contains("WORKING 2 oldest 10m") && pages[0].contains("no Submit while WORKING for 1h31m"), "{pages:?}");
 }
 
 #[test_id(tz6w9wb)]
@@ -2208,6 +2258,26 @@ fn subjects(c: &Change) -> (Vec<&str>, Vec<&str>) {
     (c.set.keys().map(String::as_str).collect(), c.clear.iter().map(String::as_str).collect())
 }
 
+/// Runs the pass a period before `T0` over older claims, then the pass at `T0` over `world` as
+/// given: its scopes' WORKING spells are past the bound and no bead is over the row bound.
+fn open_spell(r: &mut TaskRig, world: &Mutex<Snapshot>) {
+    let reclaimed = world.lock().unwrap().clone();
+    world.lock().unwrap().beads.iter_mut().for_each(|b| b.since = T0 - 92 * MIN);
+    let (_, stream, kind) = WatchTransitions::boot();
+    r.clock.advance_to((T0 - 300) * 1000);
+    r.tick(stream, kind).unwrap();
+    *world.lock().unwrap() = reclaimed;
+    r.advance(300_000).unwrap();
+}
+
+/// [`standing_rig`] over `world` after [`open_spell`].
+fn spell_rig(world: Arc<Mutex<Snapshot>>) -> TaskRig {
+    let seen = world.clone();
+    let mut r = TaskRig::new(1, registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&*seen.lock().unwrap()).unwrap())).double(LOG_APPEND, |_| Ok("appended".into())).double(WATCH_PUBLISH, |_| Ok("published".into()));
+    open_spell(&mut r, &world);
+    r
+}
+
 /// Two builders per repo, none old enough to be over the row bound, and no Submit in three hours.
 fn unsubmitted(repos: &[&str]) -> Snapshot {
     let mut s = healthy(T0);
@@ -2220,7 +2290,7 @@ fn unsubmitted(repos: &[&str]) -> Snapshot {
 #[test]
 fn a_stall_held_over_three_passes_is_one_publish_and_the_clearing_pass_clears_it() {
     let w = Arc::new(Mutex::new(unsubmitted(&["spira"])));
-    let mut r = standing_rig(w.clone());
+    let mut r = spell_rig(w.clone());
     r.advance(2 * 300_000).unwrap();
     let said = changes(&r);
     assert_eq!(said.len(), 1, "{said:?}");
@@ -2243,7 +2313,7 @@ fn a_stall_held_over_three_passes_is_one_publish_and_the_clearing_pass_clears_it
 #[test]
 fn two_stalled_repos_are_two_subjects_and_one_clearing_leaves_the_other() {
     let w = Arc::new(Mutex::new(unsubmitted(&["spira", "dumpstar"])));
-    let mut r = standing_rig(w.clone());
+    let mut r = spell_rig(w.clone());
     r.advance(2 * 300_000).unwrap();
     let said = changes(&r);
     assert_eq!(said.len(), 1, "{said:?}");
@@ -2275,7 +2345,7 @@ fn the_all_repos_scope_is_all_and_joins_its_lines_in_order_under_the_most_urgent
 #[test]
 fn blind_is_a_condition_on_all_that_keeps_the_standing_ones_and_a_restart_wait_is_none() {
     let w = Arc::new(Mutex::new(unsubmitted(&["spira"])));
-    let mut r = standing_rig(w.clone());
+    let mut r = spell_rig(w.clone());
     *w.lock().unwrap() = unreadable_during(Some(spira_runtime::watchers::Activation { sha: "0123456789abcdef".into(), since: T0 }));
     r.advance(300_000).unwrap();
     assert_eq!(changes(&r).len(), 1, "WAIT BLIND is no condition: {:?}", changes(&r));
@@ -2296,7 +2366,7 @@ fn blind_is_a_condition_on_all_that_keeps_the_standing_ones_and_a_restart_wait_i
 #[test]
 fn a_restarted_row_publishes_nothing_again_and_asks_its_observe_with_what_it_published() {
     let w = Arc::new(Mutex::new(unsubmitted(&["spira"])));
-    let mut r = standing_rig(w);
+    let mut r = spell_rig(w);
     r.reopen(registration()).unwrap();
     let mark = r.requested().len();
     let (_, stream, kind) = WatchTransitions::boot();
@@ -2368,9 +2438,7 @@ fn a_clear_lost_with_a_stopping_runtime_is_asked_for_again() {
     let w = Arc::new(Mutex::new(unsubmitted(&["spira"])));
     let seen = w.clone();
     let mut r = TaskRig::new(1, registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&*seen.lock().unwrap()).unwrap())).double(WATCH_PUBLISH, |_| Ok("published".into())).double(LOG_APPEND, |_| Ok("appended".into())).hanging(WATCH_PUBLISH);
-    r.clock.advance_to(T0 * 1000);
-    let (_, stream, kind) = WatchTransitions::boot();
-    r.tick(stream, kind).unwrap();
+    open_spell(&mut r, &w);
     *w.lock().unwrap() = healthy(T0);
     r.advance(300_000).unwrap();
     let mark = changes(&r).len();
