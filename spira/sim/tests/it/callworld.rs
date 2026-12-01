@@ -74,3 +74,15 @@ fn sim_run_walks_bound_classes_and_fails_on_a_missed_expectation() {
     assert!(!bad.status.success(), "{}", String::from_utf8_lossy(&bad.stdout));
     assert!(String::from_utf8_lossy(&bad.stderr).contains("skuld-called"), "{}", String::from_utf8_lossy(&bad.stderr));
 }
+
+#[test_id(t4ojs6p)]
+#[test]
+fn sim_run_answers_a_scenario_with_no_known_driver_with_a_usage_error_naming_both() {
+    let dir = testkit::TempDir::new("sim-no-driver");
+    let scenario = dir.join("none.toml");
+    std::fs::write(&scenario, "epoch = 1\n").unwrap();
+    let out = sim_run(&scenario);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert!(err.contains("driver = \"loop\"") && err.contains("driver = \"calls\""), "{err}");
+}
