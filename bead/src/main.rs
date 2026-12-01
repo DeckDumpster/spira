@@ -106,6 +106,7 @@ thread_local! {
     static TEST_GIT: std::cell::RefCell<GitSeam> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
     /// Stands in for schema.sh, which sources an installed release's conf.sh.
     static TEST_SCHEMA_TYPE: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+    static TEST_KIND_LOOKUP: std::cell::RefCell<Option<KindLookup>> = const { std::cell::RefCell::new(None) };
     static TEST_SAID: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -523,22 +524,54 @@ fn schema_sh(home: &str) -> String {
     format!("{home}/schema.sh")
 }
 
-/// `schema.sh type-of <kind>` — `Ok(bd_type)` or `Err(())` (stderr discarded: `bead.sh`
-/// prints its own "unknown kind" message, never schema.sh's).
-fn schema_type_of(home: &str, kind: &str) -> Result<String, ()> {
-    #[cfg(test)]
-    if let Some(t) = TEST_SCHEMA_TYPE.with(std::cell::Cell::get) {
-        return Ok(t.to_string());
-    }
-    let out = spira_config::bounded::bounded(schema_sh(home))
-        .arg("type-of")
-        .arg(kind)
-        .output()
-        .map_err(|_| ())?;
+/// Why `schema.sh type-of` gave no bd type: the kind is not declared, or the lookup did not run to an answer.
+#[derive(Debug, PartialEq)]
+enum KindLookup {
+    Undeclared,
+    Failed(String),
+}
+
+/// Only exit 2 with schema.sh's own "no such kind" line means undeclared; exit 2 also comes
+/// from its usage branch and from `bounded`, so anything else is a lookup that did not answer.
+fn classify_type_of(path: &str, out: std::io::Result<std::process::Output>) -> Result<String, KindLookup> {
+    use std::os::unix::process::ExitStatusExt;
+    let out = out.map_err(|e| KindLookup::Failed(format!("{path}: {e}")))?;
     if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-    } else {
-        Err(())
+        return Ok(String::from_utf8_lossy(&out.stdout).trim().to_string());
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    if out.status.code() == Some(2) && stderr.starts_with("schema: no such kind:") {
+        return Err(KindLookup::Undeclared);
+    }
+    let seen = match (out.status.code(), out.status.signal()) {
+        (Some(n), _) => format!("exit {n}"),
+        (None, Some(n)) => format!("signal {n}"),
+        (None, None) => "no exit status".to_string(),
+    };
+    Err(KindLookup::Failed(format!("{path}: {seen}: {stderr}")))
+}
+
+/// `schema.sh type-of <kind>` — the bd type, or why there is none.
+fn schema_type_of(home: &str, kind: &str) -> Result<String, KindLookup> {
+    #[cfg(test)]
+    {
+        if let Some(l) = TEST_KIND_LOOKUP.with(|l| l.borrow_mut().take()) {
+            return Err(l);
+        }
+        if let Some(t) = TEST_SCHEMA_TYPE.with(std::cell::Cell::get) {
+            return Ok(t.to_string());
+        }
+    }
+    let path = schema_sh(home);
+    let out = spira_config::bounded::bounded(&path).arg("type-of").arg(kind).output();
+    classify_type_of(&path, out)
+}
+
+/// The refusal line and exit for a kind lookup that gave no type.
+fn kind_refusal(kind: &str, why: &KindLookup) -> (String, i32) {
+    match why {
+        KindLookup::Undeclared => (format!("bead: unknown kind: {kind}"), 2),
+        KindLookup::Failed(obs) => (format!("bead: cannot look up kind {kind}: {obs} — the lookup did not run to an answer; retry"), 75),
     }
 }
 
@@ -875,9 +908,10 @@ fn cmd_file(home: &str, args: &[String]) -> i32 {
 
     let bd_type = match schema_type_of(home, &kind) {
         Ok(t) => t,
-        Err(()) => {
-            eprintln!("bead: unknown kind: {kind}");
-            return 2;
+        Err(why) => {
+            let (line, code) = kind_refusal(&kind, &why);
+            eprintln!("{line}");
+            return code;
         }
     };
 
@@ -2545,6 +2579,75 @@ mod tests {
         let mut args = argv(&["T", "--for", "builder", "--repo", "home", "--body-file", &body.to_string_lossy()]);
         args.extend(argv(extra));
         spira_config::process::with_fresh(|| cmd_file(&spira_home, &args)).expect("the fixture resolves")
+    }
+
+    fn exited(code: i32, stderr: &str) -> std::io::Result<std::process::Output> {
+        use std::os::unix::process::ExitStatusExt;
+        Ok(std::process::Output { status: std::process::ExitStatus::from_raw(code << 8), stdout: b"".to_vec(), stderr: stderr.as_bytes().to_vec() })
+    }
+
+    #[test_id(tn84zww)]
+    #[test]
+    fn a_kind_lookup_that_answered_with_a_type_is_that_type() {
+        use std::os::unix::process::ExitStatusExt;
+        let out = std::process::Output { status: std::process::ExitStatus::from_raw(0), stdout: b"task\n".to_vec(), stderr: vec![] };
+        assert_eq!(classify_type_of("/h/schema.sh", Ok(out)), Ok("task".to_string()));
+    }
+
+    #[test_id(tb2m5o0)]
+    #[test]
+    fn only_schema_shs_no_such_kind_answer_is_undeclared() {
+        assert_eq!(classify_type_of("/h/schema.sh", exited(2, "schema: no such kind: wrok\n")), Err(KindLookup::Undeclared));
+    }
+
+    #[test_id(tvvofdb)]
+    #[test]
+    fn a_lookup_killed_at_its_deadline_is_a_failure_naming_exit_and_path() {
+        let Err(KindLookup::Failed(obs)) = classify_type_of("/h/schema.sh", exited(124, "")) else { panic!("not a failure") };
+        assert!(obs.contains("exit 124") && obs.contains("/h/schema.sh"), "{obs}");
+    }
+
+    #[test_id(tfskb7g)]
+    #[test]
+    fn exit_two_from_the_usage_branch_is_a_failure_not_an_undeclared_kind() {
+        let got = classify_type_of("/h/schema.sh", exited(2, "usage: schema.sh type-of <kind>"));
+        assert!(matches!(got, Err(KindLookup::Failed(ref o)) if o.contains("exit 2") && o.contains("usage")), "{got:?}");
+    }
+
+    #[test_id(tjen6fi)]
+    #[test]
+    fn a_lookup_killed_by_a_signal_names_the_signal() {
+        use std::os::unix::process::ExitStatusExt;
+        let out = std::process::Output { status: std::process::ExitStatus::from_raw(9), stdout: vec![], stderr: vec![] };
+        let got = classify_type_of("/h/schema.sh", Ok(out));
+        assert!(matches!(got, Err(KindLookup::Failed(ref o)) if o.contains("signal 9")), "{got:?}");
+    }
+
+    #[test_id(t3k2nqw)]
+    #[test]
+    fn a_lookup_that_could_not_spawn_names_the_error() {
+        let got = classify_type_of("/h/schema.sh", Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no such file")));
+        assert!(matches!(got, Err(KindLookup::Failed(ref o)) if o.contains("no such file") && o.contains("/h/schema.sh")), "{got:?}");
+    }
+
+    #[test_id(twdj93f)]
+    #[test]
+    fn a_failed_lookup_refuses_75_and_an_undeclared_kind_refuses_2_through_cmd_file() {
+        for (lookup, code) in [(KindLookup::Failed("x: exit 124: ".into()), 75), (KindLookup::Undeclared, 2)] {
+            let dir = testkit::TempDir::new("bead-file-kind-lookup");
+            TEST_KIND_LOOKUP.with(|l| *l.borrow_mut() = Some(lookup));
+            let _d = install(vec![]);
+            assert_eq!(file_as(dir.path(), None, &[]), code);
+        }
+    }
+
+    #[test_id(tm3cf6d)]
+    #[test]
+    fn the_refusal_text_separates_a_wrong_kind_from_a_lookup_that_did_not_run() {
+        let (line, code) = kind_refusal("work", &KindLookup::Failed("/h/schema.sh: exit 124: ".into()));
+        assert_eq!(code, 75);
+        assert!(line.contains("cannot look up kind work") && line.contains("exit 124") && line.ends_with("retry") && !line.contains("unknown kind"), "{line}");
+        assert_eq!(kind_refusal("wrok", &KindLookup::Undeclared), ("bead: unknown kind: wrok".to_string(), 2));
     }
 
     #[test_id(tt60o34)]
