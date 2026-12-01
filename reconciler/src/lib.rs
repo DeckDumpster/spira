@@ -309,8 +309,8 @@ pub trait Host: Send + Sync {
     fn uncalled(&self) -> Option<Result<BTreeMap<String, String>, String>> {
         None
     }
-    /// Claimable beads under a partition as `(id, updated_at)`; `None` when this host cannot list them without `spira-claim`.
-    fn ready_rows(&self, _labels: &str, _exclude: &str) -> Option<Vec<(String, String)>> {
+    /// Claimable beads under a partition as `(id, updated_at)`; `None` when this host cannot list them without `spira-claim`, `Err` when they cannot be read.
+    fn ready_rows(&self, _labels: &str, _exclude: &str) -> Option<Result<Vec<(String, String)>, String>> {
         None
     }
     /// Whether a leg of `batch`'s round in `repo` is running; true when that cannot be told.
@@ -561,11 +561,11 @@ impl Config {
         }
     }
 
-    /// The claimable beads under a partition, one read; an unreadable answer is no beads.
-    fn ready_rows(&self, labels: &str, exclude: &str) -> Vec<(String, String)> {
+    /// The claimable beads under a partition, one read; an unreadable answer is an error, never no beads.
+    fn ready_rows(&self, labels: &str, exclude: &str) -> Result<Vec<(String, String)>, String> {
         match self.host.as_ref().and_then(|h| h.ready_rows(labels, exclude)) {
             Some(rows) => rows,
-            None => parse_ready_rows(&run_cmd(&self.seams.spira_claim, &["ready-count", labels, exclude, "--json"])),
+            None => run_cmd_stdout(&self.seams.spira_claim, &["ready-count", labels, exclude, "--json"]).and_then(|out| parse_ready_rows(&out)),
         }
     }
 
@@ -1248,15 +1248,18 @@ struct FleetReadings {
 }
 
 /// One partition: `(labels, ready, live, is_task, rune names)`.
-type FleetRow = (String, Vec<ReadyBead>, i64, bool, Vec<String>);
+type FleetRow = (String, Result<Vec<ReadyBead>, String>, i64, bool, Vec<String>);
 
 /// A claimable bead: `(id, updated_at)`.
 pub type ReadyBead = (String, String);
 
-pub fn parse_ready_rows(json: &str) -> Vec<(String, String)> {
-    let Ok(serde_json::Value::Array(rows)) = serde_json::from_str(json.trim()) else { return Vec::new() };
+pub fn parse_ready_rows(json: &str) -> Result<Vec<(String, String)>, String> {
+    let rows = match serde_json::from_str(json.trim()) {
+        Ok(serde_json::Value::Array(rows)) => rows,
+        _ => return Err(format!("not a list of ready rows: {:?}", json.trim())),
+    };
     let text = |r: &serde_json::Value, k: &str| r.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
-    rows.iter().map(|r| (text(r, "id"), text(r, "updated_at"))).filter(|(id, _)| !id.is_empty()).collect()
+    Ok(rows.iter().map(|r| (text(r, "id"), text(r, "updated_at"))).filter(|(id, _)| !id.is_empty()).collect())
 }
 
 const GAP_BEADS_NAMED: usize = 5;
@@ -1361,6 +1364,13 @@ fn observe_fleet(cfg: &Config) -> Vec<Check> {
 
     let uncalled = if rows.is_empty() { None } else { cfg.host.as_ref().and_then(|h| h.uncalled()) };
     for (labels, ready, live, is_task, runes) in rows {
+        let ready = match ready {
+            Ok(ready) => ready,
+            Err(reason) => {
+                checks.push(Check { key: format!("fleet:{}", labels), raw: RawStatus::Unobservable { reason }, remedy: Remedy::CallWanted });
+                continue;
+            }
+        };
         let headroom = (max_live - live_reactive).max(0);
         // A task partition draws from the pool the sentinel bounds task starts by, so the pool
         // bounds what is desired of it; pool 0 is an operator pause and leaves nothing desired.
@@ -3703,9 +3713,9 @@ mod tests {
         fn dwarf_count(&self, rune: &str) -> Option<i64> {
             Some(if rune == "builder" { 2 } else { 1 })
         }
-        fn ready_rows(&self, labels: &str, exclude: &str) -> Option<Vec<(String, String)>> {
+        fn ready_rows(&self, labels: &str, exclude: &str) -> Option<Result<Vec<(String, String)>, String>> {
             assert_eq!((labels, exclude), ("plan", "poison"));
-            Some((0..5).map(|i| (format!("sp-r{i}"), "2026-11-19T00:00:00Z".to_string())).collect())
+            Some(Ok((0..5).map(|i| (format!("sp-r{i}"), "2026-11-19T00:00:00Z".to_string())).collect()))
         }
         fn tmux_server(&self) -> Option<Option<String>> {
             self.server.clone()
@@ -3797,7 +3807,7 @@ mod tests {
             cfg.now_secs = 1_000 + tick * 60;
             let fleet = fleet_readings(&cfg);
             assert_eq!(fleet.live_total, 3);
-            assert_eq!(fleet.rows.iter().map(|(l, r, live, t, _)| (l.as_str(), r.len(), *live, *t)).collect::<Vec<_>>(), vec![("plan", 5, 2, true)]);
+            assert_eq!(fleet.rows.iter().map(|(l, r, live, t, _)| (l.as_str(), r.as_ref().map_or(0, Vec::len), *live, *t)).collect::<Vec<_>>(), vec![("plan", 5, 2, true)]);
             assert_eq!(observe_cockpit(&cfg).raw, RawStatus::Satisfied);
             let edges = observe_epic_edges(&cfg);
             assert_eq!(edges.len(), 1, "{edges:?}");
@@ -4275,6 +4285,9 @@ mod tests {
 
     /// A fleet of one planned and one reactive partition: `live` dwarves under the planned rune,
     /// `reactive_live` under the reactive one, each with work ready.
+    /// A `Fleet::ready` whose partition cannot be read.
+    const UNREAD: i64 = -1;
+
     struct Fleet {
         planned_live: i64,
         reactive_live: i64,
@@ -4321,8 +4334,11 @@ mod tests {
         fn dwarf_count(&self, rune: &str) -> Option<i64> {
             Some(if rune == "builder" { self.planned_live } else { self.reactive_live })
         }
-        fn ready_rows(&self, _: &str, _: &str) -> Option<Vec<(String, String)>> {
-            Some(if self.named.is_empty() { (0..self.ready).map(|i| (format!("sp-r{i}"), String::new())).collect() } else { self.named.clone() })
+        fn ready_rows(&self, _: &str, _: &str) -> Option<Result<Vec<(String, String)>, String>> {
+            if self.ready == UNREAD {
+                return Some(Err("claim view unreadable".into()));
+            }
+            Some(Ok(if self.named.is_empty() { (0..self.ready).map(|i| (format!("sp-r{i}"), String::new())).collect() } else { self.named.clone() }))
         }
     }
 
@@ -4346,6 +4362,15 @@ mod tests {
         cfg.max_live_dwarves = "9".into();
         cfg.host = Some(Arc::new(Fleet { planned_live: 0, reactive_live: 0, partition_rune: "mender", ready: 4, named: vec![], uncalled }));
         observe_fleet(&cfg).remove(0).raw
+    }
+
+    #[test_id(thi42kb)]
+    #[test]
+    fn a_partition_whose_ready_rows_cannot_be_read_is_unobservable_never_satisfied() {
+        let mut cfg = test_config();
+        cfg.max_live_dwarves = "9".into();
+        cfg.host = Some(Arc::new(Fleet { planned_live: 0, reactive_live: 0, partition_rune: "builder", ready: UNREAD, named: vec![], uncalled: None }));
+        assert_eq!(observe_fleet(&cfg).remove(0).raw, RawStatus::Unobservable { reason: "claim view unreadable".into() });
     }
 
     #[test_id(tzxma1z)]
@@ -4419,11 +4444,14 @@ mod tests {
         assert!(subject.contains("sp-x"), "{subject}");
     }
 
-    #[test_id(t812cg8)]
+    #[test_id(t1g3aqb)]
     #[test]
-    fn ready_rows_read_from_the_json_and_an_unreadable_answer_is_no_beads() {
-        assert_eq!(parse_ready_rows(r#"[{"id":"sp-a","updated_at":"2026-11-19T00:00:00Z"},{"id":"sp-b"}]"#), vec![("sp-a".into(), "2026-11-19T00:00:00Z".into()), ("sp-b".into(), String::new())]);
-        assert!(parse_ready_rows("0").is_empty() && parse_ready_rows("").is_empty());
+    fn ready_rows_read_from_the_json_and_an_unreadable_answer_is_an_error() {
+        assert_eq!(parse_ready_rows(r#"[{"id":"sp-a","updated_at":"2026-11-19T00:00:00Z"},{"id":"sp-b"}]"#), Ok(vec![("sp-a".into(), "2026-11-19T00:00:00Z".into()), ("sp-b".into(), String::new())]));
+        assert_eq!(parse_ready_rows("[]"), Ok(vec![]));
+        for unread in ["0", "", r#"{"error":"store gone"}"#] {
+            assert!(parse_ready_rows(unread).is_err(), "{unread:?}");
+        }
     }
 
     #[test_id(tt7x10k)]
