@@ -330,7 +330,7 @@ fn batcher_observe(w: &World, input: &str) -> Result<String, String> {
 /// The merge of every member on the base: clean, in the order given, with suites.
 fn batcher_assemble(input: &str) -> Result<String, String> {
     let leg: bl::Leg = parse(bl::ASSEMBLE, input)?;
-    json(&bl::Assembled { merged: leg.members.clone(), wt: format!("sim/wt/{}", bl::digest(&leg.round_key)), base: leg.base, suites: true, ..bl::Assembled::default() })
+    json(&bl::Assembled { merged: leg.members.clone(), wt: format!("sim/wt/{}", bl::digest(&leg.round_key)), base: leg.base, ..bl::Assembled::default() })
 }
 
 fn batcher_round_open(w: &World, input: &str) -> Result<String, String> {

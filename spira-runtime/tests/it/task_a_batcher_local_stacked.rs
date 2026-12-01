@@ -55,7 +55,7 @@ fn small(max_open: usize) -> Policy {
 fn cut_and_open(p: &Policy, carry: &Carry, snapshot: &Snapshot, batch: &str) -> (Carry, Vec<Act>) {
     let (carry, acts) = decide_with(p, carry, snapshot);
     let cut = leg_of(&acts, ASSEMBLE);
-    let assembled = Assembled { merged: cut.members.clone(), wt: format!("w/{batch}"), base: "b1".into(), suites: true, ..Assembled::default() };
+    let assembled = Assembled { merged: cut.members.clone(), wt: format!("w/{batch}"), base: "b1".into(), ..Assembled::default() };
     let (carry, acts) = on_outcome(&carry, ASSEMBLE, true, &serde_json::to_string(&assembled).unwrap(), &cut, snapshot.now_ms);
     let open = leg_of(&acts, ROUND_OPEN);
     let opened = Opened { batch: batch.into(), ..Opened::default() };
