@@ -157,8 +157,7 @@ pub fn is_oneshot(text: &str) -> bool {
     text.lines().any(|l| l.trim() == "Type=oneshot")
 }
 
-/// The active service units a stop acts on: in a halted plane, neither Loom, a watcher nor a
-/// kept unit.
+/// The active service units a stop acts on: in a halted plane, neither Loom nor a kept unit.
 pub fn stoppable_work_units(listing: &[String], sfx: &str, planes: &std::collections::BTreeSet<Plane>, plane_of: impl Fn(&str) -> Plane) -> Vec<String> {
     listing
         .iter()
@@ -226,12 +225,11 @@ mod tests {
     // covers: UC-instance-lifecycle-41
     #[test_id(tzqqlxm)]
     #[test]
-    fn a_stop_takes_work_units_but_never_loom_watchers_or_kept_units_and_a_failed_stop_is_reported() {
+    fn a_stop_takes_work_units_but_never_loom_or_kept_units_and_a_failed_stop_is_reported() {
         let listing: Vec<String> = [
             "spira-sentinel-prod.service loaded active running -",
             "spira-landing.service loaded active running -",
             "spira-loom-prod.service loaded active running -",
-            "spira-watch@pr-notify.service loaded active running -",
             "spira-runtime-prod.service loaded active running -",
             "spira-ops-prod.service loaded active running -",
         ]

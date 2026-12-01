@@ -48,7 +48,7 @@
 //!
 //! ## Replaces
 //!
-//! - `spira-watch-lc-backup-prod.service`; row `spira/watchers:89-91`.
+//! - The `lc-backup` watcher row and its unit.
 //! - Children: `bash lib.sh` (`:45`), `mail send` (`:330`), `date`, `tr`, `grep`.
 //! - Files retired: `run/watchd/lc-backup.{state,health,log,restarts}`. Kept: `run/lc-backup.<db>.ok` (written by the run).
 //! - Config pinned: `SPIRA_LC_BACKUP_URL`, `SPIRA_LC_BACKUP_DB`, `SPIRA_LC_BACKUP_MAX_AGE` (default 50400), `SPIRA_LC_STORE_PATH`, `SPIRA_RUN`.

@@ -131,7 +131,7 @@ pub(crate) mod tests {
         let h = host();
         let sc = FakeSystemctl::default();
         let no_suspend = |_: &str| false;
-        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false, skip_migrate_watchers: false };
+        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false };
 
         let r = run(&ctx, false);
         assert!(r.errors.is_empty(), "{:?}", r.errors);
@@ -165,7 +165,7 @@ pub(crate) mod tests {
         let h = host();
         let sc = FakeSystemctl::default();
         let no_suspend = |_: &str| false;
-        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false, skip_migrate_watchers: false };
+        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false };
         let r = run(&ctx, retire);
         assert!(r.errors.is_empty(), "{:?}", r.errors);
         (base, unit_dir, sc, r)
@@ -184,7 +184,7 @@ pub(crate) mod tests {
     /// An existing host converges on activation (`release activate` runs `unit-ensure --retire`):
     /// against the real manifest and the real templates, every unit a previous release installed
     /// and this one no longer renders — a ported loop timer and its service, a retired timer
-    /// (watch-refresh), a retired watchd daemon instance (queue-watch), the retired cockpit collector with its drop-in — is stopped, disabled and
+    /// (watch-refresh), a retired daemon unit (queue-watch), the retired cockpit collector with its drop-in — is stopped, disabled and
     /// removed, ledgered or not, while the scheduler's own unit stays.
     #[test_id(tvkncq6)]
     #[test]
@@ -193,20 +193,20 @@ pub(crate) mod tests {
         let unit_dir = base.join("units");
         std::fs::create_dir_all(&unit_dir).unwrap();
         let tmpl_dir = spira_config::resolve::checkout_root_for_process().unwrap().join("systemd");
-        let dropped = ["spira-sentinel-prod.service", "spira-sentinel-prod.timer", "spira-refresh-prod.timer", "spira-watch-queue-watch-prod.service", "spira-mail-deliver-prod.service", "spira-cockpit-prod.service", "spira-psi-sample-prod.service", "spira-psi-sample-prod.timer"];
+        let dropped = ["spira-sentinel-prod.service", "spira-sentinel-prod.timer", "spira-refresh-prod.timer", "spira-queue-watch-prod.service", "spira-mail-deliver-prod.service", "spira-cockpit-prod.service", "spira-psi-sample-prod.service", "spira-psi-sample-prod.timer"];
         for u in dropped {
             std::fs::write(unit_dir.join(u), "[Service]\nExecStart=/bin/true\n").unwrap();
         }
         let dropin = unit_dir.join("spira-cockpit-prod.service.d");
         std::fs::create_dir_all(&dropin).unwrap();
         std::fs::write(dropin.join("tick-30.conf"), "[Service]\nEnvironment=X=1\n").unwrap();
-        std::fs::write(unit_dir.join(".spira-installed-units"), "spira-sentinel-prod.service\nspira-sentinel-prod.timer\nspira-watch-queue-watch-prod.service\nspira-mail-deliver-prod.service\nspira-psi-sample-prod.service\nspira-psi-sample-prod.timer\n").unwrap();
-        let manifest = build(&Inputs { instance: "prod".into(), dolt_data_set: true, dolt_durable_set: true, sccache_dav_addr_set: false, repo_is_git_checkout: true, lc_system_mode: false, watch_names: Ok(vec![]) }).unwrap();
+        std::fs::write(unit_dir.join(".spira-installed-units"), "spira-sentinel-prod.service\nspira-sentinel-prod.timer\nspira-queue-watch-prod.service\nspira-mail-deliver-prod.service\nspira-psi-sample-prod.service\nspira-psi-sample-prod.timer\n").unwrap();
+        let manifest = build(&Inputs { instance: "prod".into(), dolt_data_set: true, dolt_durable_set: true, sccache_dav_addr_set: false, repo_is_git_checkout: true, lc_system_mode: false });
         // The real manifest places the broker config in the run directory.
         let h = HostValues { run: base.join("run").display().to_string(), ..host() };
         let sc = FakeSystemctl::default();
         let no_suspend = |_: &str| false;
-        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false, skip_migrate_watchers: false };
+        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false };
         let r = run(&ctx, true);
         assert!(r.errors.is_empty(), "{:?}", r.errors);
         for u in dropped {
@@ -246,7 +246,7 @@ pub(crate) mod tests {
         let (base, manifest) = deferred_fixture();
         let (unit_dir, tmpl_dir) = (base.join("units"), base.join("templates"));
         let (h, sc, no_suspend) = (host(), FakeSystemctl::default(), |_: &str| false);
-        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false, skip_migrate_watchers: false };
+        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false };
 
         let first = run(&ctx, false);
         assert!(first.errors.is_empty(), "{:?}", first.errors);
@@ -269,7 +269,7 @@ pub(crate) mod tests {
         let (base, manifest) = deferred_fixture();
         let (unit_dir, tmpl_dir) = (base.join("units"), base.join("templates"));
         let (h, sc, no_suspend) = (host(), FakeSystemctl::default(), |_: &str| false);
-        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false, skip_migrate_watchers: false };
+        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false };
         run(&ctx, false);
         testkit::write_exe(base.join("tool"), "");
         assert_eq!(run(&ctx, false).enabled_started, [DEFERRED]);
@@ -289,7 +289,7 @@ pub(crate) mod tests {
         let (base, manifest) = deferred_fixture();
         let (unit_dir, tmpl_dir) = (base.join("units"), base.join("templates"));
         let (h, sc, no_suspend) = (host(), FakeSystemctl::default(), |_: &str| false);
-        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false, skip_migrate_watchers: false };
+        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false };
         let listed = || std::fs::read_to_string(unit_dir.join(".spira-deferred-enable")).unwrap_or_default();
         run(&ctx, false);
 
@@ -305,7 +305,7 @@ pub(crate) mod tests {
         std::fs::write(unit_dir.join(".spira-deferred-enable"), format!("{DEFERRED}\n")).unwrap();
         std::fs::remove_file(unit_dir.join(DEFERRED)).unwrap();
         std::os::unix::fs::symlink(system_paths::DEV_NULL, unit_dir.join(DEFERRED)).unwrap();
-        run(&Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false, skip_migrate_watchers: false }, false);
+        run(&Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false }, false);
         assert_eq!(listed(), "", "masked");
         assert!(sc.enabled_now.borrow().is_empty());
     }
@@ -316,7 +316,7 @@ pub(crate) mod tests {
         let (base, manifest) = deferred_fixture();
         let (unit_dir, tmpl_dir) = (base.join("units"), base.join("templates"));
         let (h, sc, no_suspend) = (host(), FakeSystemctl::default(), |_: &str| false);
-        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false, skip_migrate_watchers: false };
+        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false };
         run(&ctx, false);
         testkit::write_exe(base.join("tool"), "");
         sc.set(DEFERRED, crate::systemctl::FakeUnit { enabled: Some("disabled".into()), ..Default::default() });

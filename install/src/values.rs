@@ -318,8 +318,8 @@ mod tests {
 
     #[test_id(tv4ys0v)]
     #[test]
-    fn a_watcher_template_substitutes_percent_i() {
-        let out = render("spira-watch@.service", "ExecStart=/w %i\n", &hv(), Some("testview")).unwrap();
+    fn an_instanced_template_substitutes_percent_i() {
+        let out = render("spira-sub@.service", "ExecStart=/w %i\n", &hv(), Some("testview")).unwrap();
         assert_eq!(out, "ExecStart=/w testview\n");
     }
 

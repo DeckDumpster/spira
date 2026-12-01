@@ -179,7 +179,7 @@ bead = "sp-eywse"
 [[use_case]]
 id = "UC-operator-channel-29"
 tier = "T2"
-statement = "notify health half: a daemon watcher that is inactive, failed or failing its probe beyond the threshold is escalated once with NRestarts, its last log line and…"
+statement = "notify health half: an extern row whose unit is inactive, failed or failing its probe beyond the threshold is escalated once with NRestarts, its last log line and…"
 
 [use_case.uncovered]
 reason = "test-watch-notify.sh deleted (sp-herv0, law-a-test-that-flips-is-deleted): the two-escalation case went red then green on a rerun of the same tree in sp-k6m1m's testenv run; sp-eywse finds the root cause and re-adds it"
@@ -242,7 +242,7 @@ tier = "T1"
 statement = "prune removes the runtime files of watcher names that are no longer in the manifest and keeps active ones. A malformed manifest removes nothing, and a missing…"
 
 [use_case.uncovered]
-reason = "test-watchd-prune.sh retired (sp-48f6g: watchd.sh rewritten to the Rust binary watchd). Its subject — mechanism-file pruning, unit disable/removal for retired daemon rows, the log surviving prune — is covered by cargo test -p watchd (commands::tests::prune_*). The coverage fence cannot yet count a Rust unit test as cover for a use case (sp-pype5); this stays a dated exception until it lands."
+reason = "test-watchd-prune.sh retired (sp-48f6g: watchd.sh rewritten to the Rust binary watchd). Its subject — mechanism-file pruning and the log surviving prune — is covered by cargo test -p watchd (commands::tests::prune_*). The coverage fence cannot yet count a Rust unit test as cover for a use case (sp-pype5); this stays a dated exception until it lands."
 date = "2026-09-30"
 bead = "sp-pype5"
 
@@ -259,7 +259,7 @@ bead = "sp-0ekp7"
 [[use_case]]
 id = "UC-operator-channel-37"
 tier = "T0"
-statement = "Watcher and notifier units (spira-watch@, -notify, -refresh, -pr-notify, -mail-tidy) render with no CPUQuota and no Nice (sp-b4oct), reachable restart limits, no @ placeholders…"
+statement = "Notifier units (-notify, -refresh, -pr-notify, -mail-tidy) render with no CPUQuota and no Nice (sp-b4oct), reachable restart limits, no @ placeholders…"
 
 [[use_case]]
 id = "UC-operator-channel-38"

@@ -53,7 +53,7 @@
 //!
 //! ## Replaces
 //!
-//! - `spira-watch-alarms-probe-prod.service`; row `spira/watchers:193-196`.
+//! - The `alarms-probe` watcher row and its unit.
 //! - Children: none; `BdCli` calls the content door (`main.rs:695`); `with_ports` also builds `spira_lc()` and a `systemctl is-enabled` closure (`main.rs:699-705`) that the probe never calls — neither is carried over.
 //! - Files: `run/watchd/alarms-probe.{log,restarts}` retired; `run/tsd/alarm-attempt.jsonl` kept (shared with the alarms pass).
 //!

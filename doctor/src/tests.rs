@@ -2,7 +2,7 @@
 //! doctor.sh's own dedicated suites exercised (test-doctor-concierge-singleton.sh,
 //! test-doctor-config-files.sh, test-doctor-duckdb.sh, test-doctor-events-probe.sh,
 //! test-doctor-failed-units.sh, test-doctor-gate-compile-check.sh, test-doctor-hotfix.sh,
-//! test-doctor-operator-channel.sh, test-doctor-orphan-units.sh, test-doctor-snap-fresh.sh,
+//! test-doctor-operator-channel.sh, test-doctor-snap-fresh.sh,
 //! test-doctor-store.sh — all retired by this bead, their coverage moved here).
 
 use crate::ports::{StoreMeta, World};
@@ -39,10 +39,8 @@ pub struct Fake {
     pub bump_ok: RefCell<bool>,
     pub counter: RefCell<String>,
     pub failed_units: RefCell<Result<Vec<String>, String>>,
-    pub watchd: RefCell<Result<String, String>>,
     #[allow(clippy::type_complexity)]
     pub unit_execs: RefCell<Result<Vec<(String, String, String)>, String>>,
-    pub enabled_units: RefCell<Result<Vec<String>, String>>,
     pub spira_unit: RefCell<String>,
     pub spira_unit_asked: RefCell<Vec<(String, String)>>,
     pub scheduler_status: RefCell<Option<String>>,
@@ -101,9 +99,7 @@ impl Default for Fake {
             bump_ok: RefCell::new(false),
             counter: RefCell::new("0".into()),
             failed_units: RefCell::new(Ok(Vec::new())),
-            watchd: RefCell::new(Ok(String::new())),
             unit_execs: RefCell::new(Ok(Vec::new())),
-            enabled_units: RefCell::new(Ok(Vec::new())),
             spira_unit: RefCell::new(String::new()),
             spira_unit_asked: RefCell::new(Vec::new()),
             file_ages: RefCell::new(BTreeMap::new()),
@@ -229,12 +225,6 @@ impl World for Fake {
     }
     fn systemd_failed_units(&self, _pattern: &str) -> Result<Vec<String>, String> {
         self.failed_units.borrow().clone()
-    }
-    fn watchd_manifest(&self) -> Result<String, String> {
-        self.watchd.borrow().clone()
-    }
-    fn systemd_enabled_unit_files(&self, _pattern: &str) -> Result<Vec<String>, String> {
-        self.enabled_units.borrow().clone()
     }
     fn systemd_installed_unit_execs(&self) -> Result<Vec<(String, String, String)>, String> {
         self.unit_execs.borrow().clone()
@@ -1198,68 +1188,6 @@ fn failed_units_query_fault_fails() {
     let f = Fake::default();
     *f.failed_units.borrow_mut() = Err("Failed to connect to bus".into());
     let out = check_failed_units(&f);
-    assert_eq!(out[0].level, Level::Fail);
-}
-
-// ============================================================================ orphan units
-
-#[test_id(trs87uu)]
-#[test]
-fn orphan_units_none() {
-    let f = Fake::default();
-    *f.watchd.borrow_mut() = Ok(String::new());
-    *f.enabled_units.borrow_mut() = Ok(vec![]);
-    assert_eq!(levels(&check_orphan_units(&f)), vec![Level::Ok]);
-}
-
-#[test_id(tyw2o4j)]
-#[test]
-fn orphan_units_known_watcher_is_fine() {
-    let f = Fake::default();
-    f.set("SPIRA_INSTANCE", "prod");
-    *f.watchd.borrow_mut() = Ok("queue-watch|daemon|\n".into());
-    *f.enabled_units.borrow_mut() = Ok(vec!["spira-watch-queue-watch-prod.service".into()]);
-    assert_eq!(levels(&check_orphan_units(&f)), vec![Level::Ok]);
-}
-
-#[test_id(t7o7te7)]
-#[test]
-fn orphan_units_unknown_watcher_fails() {
-    let f = Fake::default();
-    f.set("SPIRA_INSTANCE", "prod");
-    *f.watchd.borrow_mut() = Ok(String::new());
-    *f.enabled_units.borrow_mut() = Ok(vec!["spira-watch-retired-thing-prod.service".into()]);
-    let out = check_orphan_units(&f);
-    assert_eq!(out[0].level, Level::Fail);
-    assert!(out[0].msg.contains("retired-thing"));
-}
-
-/// A watcher retired to a non-daemon kind (e.g. `log`) still orphans the old unit — a row
-/// that changed kind is not the same as a row still owning that unit. (test-doctor-orphan-
-/// units.sh property 3, retired to this crate's own tests, sp-yyk47.)
-#[test_id(tqhfce8)]
-#[test]
-fn orphan_units_watcher_retired_to_non_daemon_kind_still_orphans() {
-    let f = Fake::default();
-    f.set("SPIRA_INSTANCE", "prod");
-    *f.watchd.borrow_mut() = Ok("retired-thing|log|\n".into());
-    *f.enabled_units.borrow_mut() = Ok(vec!["spira-watch-retired-thing-prod.service".into()]);
-    let out = check_orphan_units(&f);
-    assert_eq!(out[0].level, Level::Fail);
-    assert!(out[0].msg.contains("retired-thing"));
-}
-
-/// systemctl itself failing (unreachable manager) is a FAIL, never a silent "no orphan
-/// units" — an unanswerable probe must not read as a clean bill of health. (test-doctor-
-/// orphan-units.sh property 4.)
-#[test_id(txhd1qe)]
-#[test]
-fn orphan_units_probe_failure_is_fail_not_silent_ok() {
-    let f = Fake::default();
-    f.set("SPIRA_INSTANCE", "prod");
-    *f.watchd.borrow_mut() = Ok(String::new());
-    *f.enabled_units.borrow_mut() = Err("systemctl: unreachable manager".into());
-    let out = check_orphan_units(&f);
     assert_eq!(out[0].level, Level::Fail);
 }
 

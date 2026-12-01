@@ -40,12 +40,8 @@ pub fn live_workers(proc_root: &Path, worker_paths: &[&str]) -> Vec<String> {
 }
 
 /// Is `unit` one of the work services `world.sh stop` excludes deliberately: the query
-/// engine behind the operator's dashboard (`spira-loom[-<instance>]`) and the watcher units
-/// handled separately by `--hard` (`spira-watch@*`). Pure string matching, ported 1:1 from `work_services`'s `grep -Ev`.
+/// engine behind the operator's dashboard (`spira-loom[-<instance>]`). Pure string matching.
 pub fn is_excluded_work_service(unit: &str, instance_suffix: &str) -> bool {
-    if unit.starts_with("spira-watch@") {
-        return true;
-    }
     unit == "spira-loom.service" || unit == format!("spira-loom{instance_suffix}.service")
 }
 
@@ -94,9 +90,8 @@ mod tests {
 
     #[test_id(tu0fwyt)]
     #[test]
-    fn excluded_work_services_cover_loom_and_watchers() {
+    fn excluded_work_services_cover_loom_of_this_instance() {
         assert!(is_excluded_work_service("spira-loom-prod.service", "-prod"));
-        assert!(is_excluded_work_service("spira-watch@pr-notify.service", ""));
         assert!(!is_excluded_work_service("spira-landing.service", "-prod"));
         assert!(!is_excluded_work_service("spira-loom-prod.service", ""), "wrong instance suffix must not match");
     }

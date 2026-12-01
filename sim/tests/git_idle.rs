@@ -177,13 +177,14 @@ fn an_idle_hour_after_warm_up_logs_zero_git_and_a_moved_ref_wakes_only_its_own_r
     let rows = strand_rows(&f);
     assert!(rows.iter().any(|r| r.contains("sp-zzzzzz")), "a bead made READY shows in the next strand rows: {rows:?}");
     assert_eq!(programs_at_ready.len(), programs_at_warm, "and reading it started no program: {programs_at_ready:?}");
-    assert!(!tower_at_warm.is_empty(), "warm-up started none of {WATCHTOWER_PROGRAMS:?}, so the idle hour proves nothing");
     assert_eq!(tower_at_idle, tower_at_warm, "idle sentinel passes started programs:\n{}", tower_at_idle[tower_at_warm.len().min(tower_at_idle.len())..].join("\n"));
     let after_touch: Vec<&String> = tower_at_boundary[tower_at_idle.len()..].iter().collect();
-    assert_eq!(after_touch.iter().filter(|l| l.starts_with("watchd units")).count(), 1, "a touched manifest runs watchd units once: {after_touch:?}");
-    assert_eq!(after_touch.len(), 1, "and nothing else starts: {after_touch:?}");
+    assert!(after_touch.is_empty(), "a touched manifest starts nothing: {after_touch:?}");
     let after_edit: Vec<String> = started_by_the_watchtower_checks(&f)[tower_at_edit.len()..].to_vec();
-    assert!(after_edit.iter().all(|l| l.starts_with("watchd units")) && after_edit.len() <= 2, "a changed certify_par and a stale target start no read of theirs; the config file is a manifest input, so only watchd may rerun: {after_edit:?}");
+    assert!(after_edit.is_empty(), "a changed certify_par and a stale target start no read of theirs: {after_edit:?}");
+    let seen_before_plant = started_by_the_watchtower_checks(&f).len();
+    std::process::Command::new("watchd").arg("planted").stdout(std::process::Stdio::null()).status().unwrap();
+    assert_eq!(started_by_the_watchtower_checks(&f).len(), seen_before_plant + 1, "positive control: a start of one of {WATCHTOWER_PROGRAMS:?} is seen, so the silence below proves something");
     assert_eq!((host_level(&f, "certify_par"), host_level(&f, "stale_targets")), (7.0, level_before.1 + 1.0), "the next Host section shows both: {}\nsentinel pass: {}", last_host_section(&f), conditions_check_refusal(&f));
     let local = f.local.display().to_string();
     let pr = f.pr.display().to_string();

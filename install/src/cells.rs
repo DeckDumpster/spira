@@ -39,7 +39,7 @@ fn host(instance: &str) -> HostValues {
 }
 
 fn inputs(instance: &str) -> Inputs {
-    Inputs { instance: instance.into(), dolt_data_set: true, dolt_durable_set: false, sccache_dav_addr_set: false, repo_is_git_checkout: true, lc_system_mode: false, watch_names: Ok(vec!["testview".into()]) }
+    Inputs { instance: instance.into(), dolt_data_set: true, dolt_durable_set: false, sccache_dav_addr_set: false, repo_is_git_checkout: true, lc_system_mode: false }
 }
 
 fn rendered(instance: &str, manifest: &Manifest) -> Vec<(String, String, String)> {
@@ -47,14 +47,14 @@ fn rendered(instance: &str, manifest: &Manifest) -> Vec<(String, String, String)
     let sc = FakeSystemctl::default();
     let none = |_: &str| false;
     let units = testkit::TempDir::new("cells-units");
-    let ctx = Ctx { unit_dir: units.path(), templates_dir: &tmpl, host: &h, manifest, systemctl: &sc, suspended: &none, world_halted: false, skip_migrate_watchers: false };
+    let ctx = Ctx { unit_dir: units.path(), templates_dir: &tmpl, host: &h, manifest, systemctl: &sc, suspended: &none, world_halted: false };
     render_all(&ctx).unwrap()
 }
 
 #[test_id(tehq0eg)]
 #[test]
 fn the_scheduler_unit_loads_the_backup_key_and_the_store_unit_does_not() {
-    let out = rendered("beta", &build(&inputs("beta")).unwrap());
+    let out = rendered("beta", &build(&inputs("beta")));
     let text = |n: &str| out.iter().find(|(name, _, _)| name == n).unwrap_or_else(|| panic!("{n} not rendered")).2.clone();
     let loads = |t: &str| t.lines().any(|l| l.starts_with("EnvironmentFile=") && l.contains("lc-backup.env"));
     assert!(loads(&text("spira-runtime-beta.service")), "the scheduler's lc.ship signs with this key");
@@ -65,10 +65,10 @@ fn the_scheduler_unit_loads_the_backup_key_and_the_store_unit_does_not() {
 #[test_id(ttxxoni)]
 #[test]
 fn rendering_names_every_unit_for_its_instance_and_leaves_no_placeholder() {
-    let m = build(&inputs("beta")).unwrap();
+    let m = build(&inputs("beta"));
     let out = rendered("beta", &m);
     let names: Vec<&str> = out.iter().map(|(n, _, _)| n.as_str()).collect();
-    for want in ["spira-runtime-beta.service", "spira-watchdog-beta.timer", "spira-watch-testview-beta.service", "cockpit-ensure.service", "concierge.service"] {
+    for want in ["spira-runtime-beta.service", "spira-watchdog-beta.timer", "spira-sub-concierge-beta.service", "cockpit-ensure.service", "concierge.service"] {
         assert!(names.contains(&want), "{want} not rendered: {names:?}");
     }
     for (name, _, text) in &out {
@@ -76,7 +76,7 @@ fn rendering_names_every_unit_for_its_instance_and_leaves_no_placeholder() {
             let stem = name.rsplit_once('.').unwrap().0;
             assert!(stem.ends_with("-beta"), "{name} is not instance-suffixed");
         }
-        assert!(!name.contains('@'), "{name}: a watcher is never named with the template's `@`");
+        assert!(!name.contains('@'), "{name}: an instance is never named with the template's `@`");
         assert!(!text.contains("@SPIRA_") && !text.contains("@DOLT@"), "{name} keeps a placeholder");
     }
     let enabled = m.enable("beta");
@@ -90,7 +90,7 @@ fn rendering_names_every_unit_for_its_instance_and_leaves_no_placeholder() {
 #[test_id(twsxgjk)]
 #[test]
 fn an_optional_unit_is_declined_with_a_note_until_its_prerequisite_is_present() {
-    let without = build(&Inputs { dolt_data_set: false, ..inputs("beta") }).unwrap();
+    let without = build(&Inputs { dolt_data_set: false, ..inputs("beta") });
     let enabled = without.enable("beta");
     for u in ["dolt-beads.service", "sccache-dav.service"] {
         assert!(without.optional.iter().any(|o| o == u), "{u} is optional without its prerequisite");
@@ -99,7 +99,7 @@ fn an_optional_unit_is_declined_with_a_note_until_its_prerequisite_is_present() 
     }
     assert!(!without.notes.is_empty(), "the declined units come with a note");
 
-    let with = build(&Inputs { dolt_data_set: true, sccache_dav_addr_set: true, ..inputs("beta") }).unwrap();
+    let with = build(&Inputs { dolt_data_set: true, sccache_dav_addr_set: true, ..inputs("beta") });
     for u in ["dolt-beads.service", "sccache-dav.service"] {
         assert!(with.units.iter().any(|t| t.name == u && t.enable), "{u} is installed and enabled once present");
         assert!(!with.optional.iter().any(|o| o == u));
@@ -144,47 +144,43 @@ struct Box_ {
     tmpl: PathBuf,
 }
 
-fn box_with(service: &str, watcher_tmpl: bool) -> Box_ {
+fn box_with(service: &str) -> Box_ {
     let root = testkit::TempDir::new("cells-box");
     let (units, tmpl) = (root.join("units"), root.join("templates"));
     std::fs::create_dir_all(&units).unwrap();
     std::fs::create_dir_all(&tmpl).unwrap();
     std::fs::write(tmpl.join("spira-example.service"), service).unwrap();
     std::fs::write(tmpl.join("spira-example.timer"), "[Unit]\nUnit=spira-example.service\n[Timer]\nOnCalendar=*:0/5\n").unwrap();
-    if watcher_tmpl {
-        std::fs::write(tmpl.join("spira-watch@.service"), "[Service]\nExecStart=/bin/true %i\n").unwrap();
-    }
     Box_ { _root: root, units, tmpl }
 }
 
-fn example_manifest(watchers: &[&str]) -> Manifest {
+fn example_manifest() -> Manifest {
     let t = |n: &str, e| crate::manifest::Template { name: n.into(), enable: e };
-    Manifest { units: vec![t("spira-watch@.service", false), t("spira-example.service", false), t("spira-example.timer", true)], watch_names: watchers.iter().map(|w| w.to_string()).collect(), ..Default::default() }
+    Manifest { units: vec![t("spira-example.service", false), t("spira-example.timer", true)], ..Default::default() }
 }
 
 fn ctx<'a>(b: &'a Box_, h: &'a HostValues, m: &'a Manifest, sc: &'a FakeSystemctl, none: &'a dyn Fn(&str) -> bool) -> Ctx<'a> {
-    Ctx { unit_dir: &b.units, templates_dir: &b.tmpl, host: h, manifest: m, systemctl: sc, suspended: none, world_halted: false, skip_migrate_watchers: false }
+    Ctx { unit_dir: &b.units, templates_dir: &b.tmpl, host: h, manifest: m, systemctl: sc, suspended: none, world_halted: false }
 }
 
 // covers: UC-instance-lifecycle-27
 #[test_id(ta1qlw4)]
 #[test]
-fn prune_retires_an_orphaned_unit_and_watcher_and_spares_the_manifest_and_other_instances() {
-    let b = box_with("[Service]\nExecStart=/bin/true\n", true);
-    let (h, m, sc, none) = (host("beta"), example_manifest(&["kept"]), FakeSystemctl::default(), |_: &str| false);
+fn prune_retires_an_orphaned_unit_and_spares_the_manifest_and_other_instances() {
+    let b = box_with("[Service]\nExecStart=/bin/true\n");
+    let (h, m, sc, none) = (host("beta"), example_manifest(), FakeSystemctl::default(), |_: &str| false);
     let c = ctx(&b, &h, &m, &sc, &none);
-    for orphan in ["spira-gone-beta.service", "spira-gone-beta.timer", "spira-watch-gone-beta.service"] {
+    for orphan in ["spira-gone-beta.service", "spira-gone-beta.timer"] {
         std::fs::write(b.units.join(orphan), "[Service]\nExecStart=/bin/true\n").unwrap();
     }
     std::fs::write(b.units.join("spira-other-alpha.service"), "[Service]\nExecStart=/bin/true\n").unwrap();
     let r = run(&c);
     assert!(r.errors.is_empty(), "{:?}", r.errors);
-    for orphan in ["spira-gone-beta.service", "spira-gone-beta.timer", "spira-watch-gone-beta.service"] {
+    for orphan in ["spira-gone-beta.service", "spira-gone-beta.timer"] {
         assert!(r.retired.iter().any(|u| u == orphan), "{orphan} retired: {:?}", r.retired);
         assert!(!b.units.join(orphan).exists(), "{orphan} removed");
         assert!(sc.disabled_now.borrow().iter().any(|u| u == orphan), "{orphan} disabled and stopped");
     }
-    assert!(b.units.join("spira-watch-kept-beta.service").exists(), "a manifest watcher is never pruned");
     assert!(b.units.join("spira-example-beta.timer").exists(), "a manifest unit is never pruned");
     assert!(b.units.join("spira-other-alpha.service").exists(), "another instance's unit is not ours to prune");
     assert!(!r.retired.iter().any(|u| u == "spira-other-alpha.service"));
@@ -206,8 +202,8 @@ fn install_refuses_while_dwarves_are_live_and_when_an_exec_target_is_not_executa
     let scratch = testkit::TempDir::new("cells-exec");
     let target = scratch.join("tool");
     std::fs::write(&target, "#!/bin/sh\n").unwrap();
-    let b = box_with(&format!("[Service]\nExecStart={} run\n", target.display()), false);
-    let (m, sc, none) = (example_manifest(&[]), FakeSystemctl::default(), |_: &str| false);
+    let b = box_with(&format!("[Service]\nExecStart={} run\n", target.display()));
+    let (m, sc, none) = (example_manifest(), FakeSystemctl::default(), |_: &str| false);
     let c = ctx(&b, &h, &m, &sc, &none);
     let r = run(&c);
     assert!(r.errors.iter().any(|e| e.contains("not executable")), "{:?}", r.errors);
@@ -221,8 +217,8 @@ fn install_refuses_while_dwarves_are_live_and_when_an_exec_target_is_not_executa
 #[test_id(t5ghgdo)]
 #[test]
 fn a_changed_timer_waits_for_its_running_oneshot_and_a_dead_enabled_unit_fails_the_install() {
-    let b = box_with("[Service]\nType=oneshot\nExecStart=/bin/true\n", false);
-    let (h, m, none) = (host("beta"), example_manifest(&[]), |_: &str| false);
+    let b = box_with("[Service]\nType=oneshot\nExecStart=/bin/true\n");
+    let (h, m, none) = (host("beta"), example_manifest(), |_: &str| false);
     let sc = FakeSystemctl::default();
     assert!(run(&ctx(&b, &h, &m, &sc, &none)).errors.is_empty());
     std::fs::write(b.tmpl.join("spira-example.timer"), "[Unit]\nUnit=spira-example.service\n[Timer]\nOnCalendar=*:0/10\n").unwrap();
@@ -248,8 +244,8 @@ fn a_changed_timer_waits_for_its_running_oneshot_and_a_dead_enabled_unit_fails_t
 fn ensure_reloads_only_when_a_unit_changed_and_reports_a_missing_target_without_enabling() {
     let scratch = testkit::TempDir::new("cells-ensure");
     let missing = scratch.join("absent-tool");
-    let b = box_with(&format!("[Service]\nExecStart={} run\n", missing.display()), false);
-    let (h, mut m, none) = (host("beta"), example_manifest(&[]), |_: &str| false);
+    let b = box_with(&format!("[Service]\nExecStart={} run\n", missing.display()));
+    let (h, mut m, none) = (host("beta"), example_manifest(), |_: &str| false);
     m.units.iter_mut().for_each(|u| u.enable = u.name == "spira-example.service");
     let sc = FakeSystemctl::default();
     let c = ctx(&b, &h, &m, &sc, &none);
@@ -332,7 +328,7 @@ fn shipped_unit_files_are_listed_enabled_periodic_limited_and_watchdogged_correc
     for dolt in [false, true] {
         for sccache in [false, true] {
             for lc_system in [false, true] {
-                let m = build(&Inputs { dolt_data_set: dolt, dolt_durable_set: dolt, sccache_dav_addr_set: sccache, lc_system_mode: lc_system, ..inputs("t") }).unwrap();
+                let m = build(&Inputs { dolt_data_set: dolt, dolt_durable_set: dolt, sccache_dav_addr_set: sccache, lc_system_mode: lc_system, ..inputs("t") });
                 union.extend(m.units.iter().map(|u| (u.name.clone(), u.enable)));
                 declined.extend(m.optional.iter().cloned());
             }
@@ -426,7 +422,7 @@ fn workspace_binaries() -> std::collections::BTreeSet<String> {
 #[test_id(t8ainv2)]
 #[test]
 fn every_release_binary_a_non_optional_unit_runs_is_built_by_the_workspace() {
-    let always = build(&Inputs { dolt_data_set: false, ..inputs("t") }).unwrap();
+    let always = build(&Inputs { dolt_data_set: false, ..inputs("t") });
     let bins = workspace_binaries();
     assert!(bins.contains("spira-install") && bins.contains("loom"), "positive control: the workspace scan finds known binaries ({} found)", bins.len());
     let mut referenced = 0;
@@ -448,8 +444,8 @@ fn every_release_binary_a_non_optional_unit_runs_is_built_by_the_workspace() {
 #[test_id(t7es1mn)]
 #[test]
 fn diff_is_empty_when_installed_units_match_and_names_missing_and_differing_ones() {
-    let b = box_with("[Service]\nExecStart=/bin/true\n", false);
-    let (h, m, sc, none) = (host("beta"), example_manifest(&[]), FakeSystemctl::default(), |_: &str| false);
+    let b = box_with("[Service]\nExecStart=/bin/true\n");
+    let (h, m, sc, none) = (host("beta"), example_manifest(), FakeSystemctl::default(), |_: &str| false);
     let c = ctx(&b, &h, &m, &sc, &none);
     let missing = crate::install_units::diff(&c).unwrap();
     assert!(missing.iter().any(|l| l.starts_with("MISSING") && l.contains("spira-example-beta.service")), "{missing:?}");

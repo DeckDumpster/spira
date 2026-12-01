@@ -81,7 +81,7 @@ mod tests {
     #[test]
     fn a_good_manifest_with_no_overlay_dir_parses() {
         let d = TempDir::new("watchd-rows");
-        std::fs::write(d.join("watchers"), "pool|daemon|pool.sh\n").unwrap();
+        std::fs::write(d.join("watchers"), "pool|extern|pool.sh\n").unwrap();
         let rows = load(&d.join("watchers"), &d.join("no-such-overlay"), &resolver()).ok().unwrap();
         assert_eq!(rows.len(), 1);
     }
@@ -90,11 +90,11 @@ mod tests {
     #[test]
     fn overlay_watchers_files_are_merged_in_sorted_order_and_share_the_name_space() {
         let d = TempDir::new("watchd-rows");
-        std::fs::write(d.join("watchers"), "pool|daemon|pool.sh\n").unwrap();
+        std::fs::write(d.join("watchers"), "pool|extern|pool.sh\n").unwrap();
         std::fs::create_dir(d.join("overlay")).unwrap();
-        std::fs::write(d.join("overlay/b.watchers"), "mine|daemon|mine.sh\n").unwrap();
-        std::fs::write(d.join("overlay/a.watchers"), "other|daemon|other.sh\n").unwrap();
-        std::fs::write(d.join("overlay/not-a-manifest.txt"), "pool|daemon|x.sh\n").unwrap();
+        std::fs::write(d.join("overlay/b.watchers"), "mine|extern|mine.sh\n").unwrap();
+        std::fs::write(d.join("overlay/a.watchers"), "other|extern|other.sh\n").unwrap();
+        std::fs::write(d.join("overlay/not-a-manifest.txt"), "pool|extern|x.sh\n").unwrap();
         let rows = load(&d.join("watchers"), &d.join("overlay"), &resolver()).ok().unwrap();
         assert_eq!(rows.len(), 3, "the .txt file must not be picked up");
         assert_eq!(rows[0].name, "pool");
@@ -106,9 +106,9 @@ mod tests {
     #[test]
     fn an_overlay_row_the_harness_manifest_now_ships_is_skipped_and_the_manifest_row_stands() {
         let d = TempDir::new("watchd-rows");
-        std::fs::write(d.join("watchers"), "pool|daemon|pool.sh\n").unwrap();
+        std::fs::write(d.join("watchers"), "pool|extern|pool.sh\n").unwrap();
         std::fs::create_dir(d.join("overlay")).unwrap();
-        std::fs::write(d.join("overlay/x.watchers"), "pool|daemon|other.sh\nmine|daemon|mine.sh\n").unwrap();
+        std::fs::write(d.join("overlay/x.watchers"), "pool|extern|other.sh\nmine|extern|mine.sh\n").unwrap();
         let rows = load(&d.join("watchers"), &d.join("overlay"), &resolver()).ok().unwrap();
         let names: Vec<(&str, &str)> = rows.iter().map(|r| (r.name.as_str(), r.target.as_str())).collect();
         assert_eq!(names, vec![("pool", "pool.sh"), ("mine", "mine.sh")]);
@@ -118,10 +118,10 @@ mod tests {
     #[test]
     fn a_duplicate_name_between_two_overlay_files_is_still_a_fault() {
         let d = TempDir::new("watchd-rows");
-        std::fs::write(d.join("watchers"), "pool|daemon|pool.sh\n").unwrap();
+        std::fs::write(d.join("watchers"), "pool|extern|pool.sh\n").unwrap();
         std::fs::create_dir(d.join("overlay")).unwrap();
-        std::fs::write(d.join("overlay/a.watchers"), "mine|daemon|a.sh\n").unwrap();
-        std::fs::write(d.join("overlay/b.watchers"), "mine|daemon|b.sh\n").unwrap();
+        std::fs::write(d.join("overlay/a.watchers"), "mine|extern|a.sh\n").unwrap();
+        std::fs::write(d.join("overlay/b.watchers"), "mine|extern|b.sh\n").unwrap();
         let r = load(&d.join("watchers"), &d.join("overlay"), &resolver());
         assert!(matches!(r, Err(RowsError::Malformed(_))));
     }
@@ -130,7 +130,7 @@ mod tests {
     #[test]
     fn one_bad_line_in_an_overlay_file_refuses_the_whole_manifest() {
         let d = TempDir::new("watchd-rows");
-        std::fs::write(d.join("watchers"), "pool|daemon|pool.sh\n").unwrap();
+        std::fs::write(d.join("watchers"), "pool|extern|pool.sh\n").unwrap();
         std::fs::create_dir(d.join("overlay")).unwrap();
         std::fs::write(d.join("overlay/x.watchers"), "garbage\n").unwrap();
         let r = load(&d.join("watchers"), &d.join("overlay"), &resolver());

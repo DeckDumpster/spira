@@ -24,7 +24,6 @@ pub const KEYS: &[&str] = &[
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    Daemon,
     Log,
     Extern,
     /// Not a row the manifest named — an optional row whose key this installation has not
@@ -36,7 +35,6 @@ pub enum Kind {
 impl Kind {
     fn parse(s: &str) -> Option<Kind> {
         match s {
-            "daemon" => Some(Kind::Daemon),
             "log" => Some(Kind::Log),
             "extern" => Some(Kind::Extern),
             _ => None,
@@ -47,7 +45,6 @@ impl Kind {
 impl fmt::Display for Kind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Kind::Daemon => "daemon",
             Kind::Log => "log",
             Kind::Extern => "extern",
             Kind::Off => "off",
@@ -203,7 +200,7 @@ pub fn parse_file(
         }
         let Some(kind) = Kind::parse(kind_s) else {
             faults.push(format!(
-                "{file_label}:{n}: '{kind_s}' is not a kind (daemon: we run it; log: something else writes it; extern: an existing unit we monitor)"
+                "{file_label}:{n}: '{name}': '{kind_s}' is not a kind (log: something else writes it; extern: an existing unit we monitor; off: never written, what an optional row with an unset key becomes)"
             ));
             continue;
         };
@@ -225,25 +222,11 @@ pub fn parse_file(
             }
         };
 
-        match kind {
-            Kind::Extern => {}
-            Kind::Daemon => {
-                let first = target.split(' ').next().unwrap_or("");
-                if !first.starts_with('/') && first.contains('/') {
-                    faults.push(format!(
-                        "{file_label}:{n}: '{name}': a daemon's program is a bare name or an absolute path, got '{target}'"
-                    ));
-                    continue;
-                }
-            }
-            _ => {
-                if !target.starts_with('/') {
-                    faults.push(format!(
-                        "{file_label}:{n}: '{name}': target must be an absolute path, got '{target}'"
-                    ));
-                    continue;
-                }
-            }
+        if kind == Kind::Log && !target.starts_with('/') {
+            faults.push(format!(
+                "{file_label}:{n}: '{name}': target must be an absolute path, got '{target}'"
+            ));
+            continue;
         }
 
         let health = if health_in.is_empty() {
@@ -291,37 +274,44 @@ mod tests {
         (rows, faults)
     }
 
-    /// W2 of the scheduler consolidation: the harness's own manifest runs no process. Every
-    /// watcher that looped as a `daemon` row is a `spira-runtime serve` task or retired; the rows
-    /// left name logs other components write. An operator overlay may still add a daemon row.
-    #[test_id(tzxh3aj)]
+    #[test_id(t6rp1pe)]
     #[test]
-    fn the_shipped_manifest_has_no_daemon_rows() {
+    fn the_shipped_manifest_parses_and_every_row_names_a_log() {
         let path = spira_config::resolve::locate_home_for_process().unwrap().join("watchers");
         let text = std::fs::read_to_string(&path).unwrap();
         let root = testkit::TempDir::new("watchd-manifest");
         let r = shipped_resolver(&root);
         let (rows, faults) = parse(&text, &r);
         assert!(faults.is_empty(), "{faults:?}");
-        let daemons: Vec<&str> = rows.iter().filter(|r| r.kind == Kind::Daemon).map(|r| r.name.as_str()).collect();
-        assert!(daemons.is_empty(), "daemon rows left: {daemons:?}");
-        assert!(rows.iter().any(|r| r.name == "perf-watch" && r.kind == Kind::Log), "positive control: the read contract rows were parsed");
+        assert!(rows.iter().all(|r| r.kind == Kind::Log), "{rows:?}");
+        assert!(rows.iter().any(|r| r.name == "perf-watch"), "positive control: the read contract rows were parsed");
     }
 
     #[test_id(toeka4w)]
     #[test]
-    fn a_well_formed_daemon_row_parses() {
+    fn a_well_formed_row_parses() {
         let r = resolver(&[]);
-        let (rows, faults) = parse("pool|daemon|pool.sh watch|pool.sh health\n", &r);
+        let (rows, faults) = parse("pool|extern|pool.sh watch|pool.sh health\n", &r);
         assert!(faults.is_empty());
-        assert_eq!(rows, vec![Row { name: "pool".into(), kind: Kind::Daemon, target: "pool.sh watch".into(), health: "pool.sh health".into() }]);
+        assert_eq!(rows, vec![Row { name: "pool".into(), kind: Kind::Extern, target: "pool.sh watch".into(), health: "pool.sh health".into() }]);
+    }
+
+    #[test_id(tvmgb35)]
+    #[test]
+    fn a_daemon_row_is_refused_naming_the_row_and_the_kinds_that_remain() {
+        let (rows, faults) = parse("pool|daemon|pool.sh|\n", &resolver(&[]));
+        assert!(rows.is_empty(), "{rows:?}");
+        assert_eq!(faults.len(), 1, "{faults:?}");
+        for want in ["'pool'", "'daemon' is not a kind", "log:", "extern:", "off:"] {
+            assert!(faults[0].contains(want), "{want} not in: {}", faults[0]);
+        }
     }
 
     #[test_id(t6aol5r)]
     #[test]
     fn blank_lines_and_comments_are_skipped() {
         let r = resolver(&[]);
-        let (rows, faults) = parse("\n  \n# a comment\npool|daemon|pool.sh\n", &r);
+        let (rows, faults) = parse("\n  \n# a comment\npool|extern|pool.sh\n", &r);
         assert!(faults.is_empty());
         assert_eq!(rows.len(), 1);
     }
@@ -339,7 +329,7 @@ mod tests {
     #[test]
     fn an_unusable_name_is_a_fault() {
         let r = resolver(&[]);
-        let (_, faults) = parse("po ol|daemon|pool.sh\n", &r);
+        let (_, faults) = parse("po ol|extern|pool.sh\n", &r);
         assert_eq!(faults.len(), 1);
         assert!(faults[0].contains("not a usable watcher name"));
     }
@@ -348,7 +338,7 @@ mod tests {
     #[test]
     fn a_duplicate_name_is_a_fault_and_the_first_row_stands() {
         let r = resolver(&[]);
-        let (rows, faults) = parse("pool|daemon|a.sh\npool|daemon|b.sh\n", &r);
+        let (rows, faults) = parse("pool|extern|a.sh\npool|extern|b.sh\n", &r);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].target, "a.sh");
         assert_eq!(faults.len(), 1);
@@ -368,12 +358,12 @@ mod tests {
     #[test]
     fn an_empty_target_is_a_fault() {
         // A trailing `|` with nothing after it is dropped as a field the way bash's own
-        // `read -a` drops it (`split_fields`'s own doc comment) — `pool|daemon|` is 2
+        // `read -a` drops it (`split_fields`'s own doc comment) — `pool|extern|` is 2
         // fields, not 3 with an empty third, and is caught by the field-count fault
         // instead. A third field that is present but blank (here, a single space that
         // trims to empty) is what exercises "has no target".
         let r = resolver(&[]);
-        let (_, faults) = parse("pool|daemon| |\n", &r);
+        let (_, faults) = parse("pool|extern| |\n", &r);
         assert_eq!(faults.len(), 1);
         assert!(faults[0].contains("has no target"), "{:?}", faults);
     }
@@ -382,27 +372,9 @@ mod tests {
     #[test]
     fn a_trailing_bare_pipe_with_nothing_after_it_is_a_field_count_fault_not_an_empty_target() {
         let r = resolver(&[]);
-        let (_, faults) = parse("pool|daemon|\n", &r);
+        let (_, faults) = parse("pool|extern|\n", &r);
         assert_eq!(faults.len(), 1);
         assert!(faults[0].contains("got 2 field(s)"), "{:?}", faults);
-    }
-
-    #[test_id(t2yqcz6)]
-    #[test]
-    fn a_daemon_target_may_not_be_a_relative_path_with_a_slash() {
-        let r = resolver(&[]);
-        let (_, faults) = parse("pool|daemon|sub/pool.sh\n", &r);
-        assert_eq!(faults.len(), 1);
-        assert!(faults[0].contains("bare name or an absolute path"));
-    }
-
-    #[test_id(tvzmqge)]
-    #[test]
-    fn a_daemon_target_may_be_a_bare_name_or_absolute() {
-        let r = resolver(&[]);
-        let (rows, faults) = parse("a|daemon|pool.sh\nb|daemon|/usr/bin/pool.sh\n", &r);
-        assert!(faults.is_empty());
-        assert_eq!(rows.len(), 2);
     }
 
     #[test_id(t0p6efg)]
@@ -418,7 +390,7 @@ mod tests {
     #[test]
     fn an_unknown_placeholder_refuses_even_an_optional_row() {
         let r = resolver(&[]);
-        let (rows, faults) = parse("?a|daemon|@NOT_A_KEY@ watch\n", &r);
+        let (rows, faults) = parse("?a|extern|@NOT_A_KEY@ watch\n", &r);
         assert!(rows.is_empty());
         assert_eq!(faults.len(), 1);
         assert!(faults[0].contains("unknown placeholder"));
@@ -428,7 +400,7 @@ mod tests {
     #[test]
     fn a_required_row_with_an_unset_key_is_a_fault() {
         let r = resolver(&[]);
-        let (rows, faults) = parse("a|daemon|@SPIRA_VIEW@ watch\n", &r);
+        let (rows, faults) = parse("a|extern|@SPIRA_VIEW@ watch\n", &r);
         assert!(rows.is_empty());
         assert_eq!(faults.len(), 1);
         assert!(faults[0].contains("@SPIRA_VIEW@ is empty"));
@@ -438,7 +410,7 @@ mod tests {
     #[test]
     fn an_optional_row_with_an_unset_key_becomes_off_naming_that_key() {
         let r = resolver(&[]);
-        let (rows, faults) = parse("?view|daemon|@SPIRA_VIEW@ watch|watchd health-ids @SPIRA_VIEW@ @SPIRA_VIEW_SESSION@\n", &r);
+        let (rows, faults) = parse("?view|extern|@SPIRA_VIEW@ watch|watchd health-ids @SPIRA_VIEW@ @SPIRA_VIEW_SESSION@\n", &r);
         assert!(faults.is_empty());
         assert_eq!(rows, vec![Row { name: "view".into(), kind: Kind::Off, target: "@SPIRA_VIEW@".into(), health: String::new() }]);
     }
@@ -449,7 +421,7 @@ mod tests {
         let root = testkit::TempDir::new("watchd-view");
         let view = root.join("usr/bin/view").display().to_string();
         let r = resolver(&[("SPIRA_VIEW", &view)]);
-        let (rows, faults) = parse("?view|daemon|@SPIRA_VIEW@ watch|watchd health-ids @SPIRA_VIEW@ @SPIRA_VIEW_SESSION@\n", &r);
+        let (rows, faults) = parse("?view|extern|@SPIRA_VIEW@ watch|watchd health-ids @SPIRA_VIEW@ @SPIRA_VIEW_SESSION@\n", &r);
         assert!(faults.is_empty());
         assert_eq!(rows[0].kind, Kind::Off);
         assert_eq!(rows[0].target, "@SPIRA_VIEW_SESSION@");
@@ -461,9 +433,9 @@ mod tests {
         let root = testkit::TempDir::new("watchd-view");
         let view = root.join("usr/bin/view").display().to_string();
         let r = resolver(&[("SPIRA_VIEW", &view), ("SPIRA_VIEW_SESSION", "ops")]);
-        let (rows, faults) = parse("?view|daemon|@SPIRA_VIEW@ watch|watchd health-ids @SPIRA_VIEW@ @SPIRA_VIEW_SESSION@\n", &r);
+        let (rows, faults) = parse("?view|extern|@SPIRA_VIEW@ watch|watchd health-ids @SPIRA_VIEW@ @SPIRA_VIEW_SESSION@\n", &r);
         assert!(faults.is_empty());
-        assert_eq!(rows[0].kind, Kind::Daemon);
+        assert_eq!(rows[0].kind, Kind::Extern);
         assert_eq!(rows[0].target, format!("{view} watch"));
         assert_eq!(rows[0].health, format!("watchd health-ids {view} ops"));
     }
@@ -472,7 +444,7 @@ mod tests {
     #[test]
     fn one_bad_line_does_not_stop_the_rest_of_the_file_from_being_checked() {
         let r = resolver(&[]);
-        let (rows, faults) = parse("bad line with no pipes\ngood|daemon|good.sh\n", &r);
+        let (rows, faults) = parse("bad line with no pipes\ngood|extern|good.sh\n", &r);
         // the caller refuses the WHOLE manifest on any fault; parsing itself still reports
         // every fault and every good row, which is what the caller's refusal message is
         // built from.
@@ -484,7 +456,7 @@ mod tests {
     #[test]
     fn health_may_itself_contain_pipes_and_is_rejoined() {
         let r = resolver(&[]);
-        let (rows, faults) = parse("a|daemon|a.sh|a.sh check | grep -v ok\n", &r);
+        let (rows, faults) = parse("a|extern|a.sh|a.sh check | grep -v ok\n", &r);
         assert!(faults.is_empty());
         assert_eq!(rows[0].health, "a.sh check | grep -v ok");
     }

@@ -24,7 +24,6 @@ pub struct Ctx<'a> {
     pub systemctl: &'a dyn Systemctl,
     pub suspended: &'a dyn Fn(&str) -> bool,
     pub world_halted: bool,
-    pub skip_migrate_watchers: bool,
 }
 
 #[derive(Debug, Default)]
@@ -136,7 +135,7 @@ fn render_watchdog_row(ctx: &Ctx, row: &str) -> Result<String, String> {
     files.into_iter().find(|(n, _)| *n == inst).map(|(_, t)| t).ok_or_else(|| format!("{inst}: the watchdog renders {platform:?} files on {}, which this systemd installer does not install", std::env::consts::OS))
 }
 
-/// Render every template and watcher instance this manifest installs. Used by `--render` and
+/// Render every template and instance this manifest installs. Used by `--render` and
 /// `--diff`, and by [`run`] itself so both paths use the same set.
 pub fn render_all(ctx: &Ctx) -> Result<Vec<(String, String, String)>, String> {
     // (installed name, template basename, rendered text)
@@ -311,7 +310,7 @@ pub fn run(ctx: &Ctx) -> Report {
         let suspended = (ctx.suspended)(&subject);
         let was_deferred = deferred.contains(u);
         let disabled = enabled_all[u].as_deref() == Some("disabled") && !new_by_inst.contains(u) && !was_deferred && !is_convergence_root(u, &ctx.host.instance);
-        // A changed template (spira-watch@.service) counts as a change to every instance.
+        // A changed template counts as a change to every instance of it.
         let row = rendered.iter().find(|(inst, _, _)| inst == u);
         let changed = row.is_some_and(|(_, t, _)| changed_templates.contains(t));
         let outlived = row.filter(|_| !changed && active_all[u] && u.ends_with(".service")).and_then(|(_, _, text)| program_outlived(text, Path::new(&ctx.host.env_bin), ctx.systemctl.running_exe(u).as_deref()));
@@ -458,9 +457,6 @@ fn db_server_wait(ctx: &Ctx) {
     eprintln!("install: warning — the beads database did not answer within {max}s; arming timers anyway");
 }
 
-/// Manifest units once named `spira-watch-<x>-<instance>`, a name the watcher glob also matched.
-const RENAMED_OUT_OF_WATCHER_NAMESPACE: [&str; 2] = ["refresh", "notify"];
-
 /// Disable and delete any surviving un-suffixed `spira-*` unit — the naming scheme that
 /// predates per-instance suffixes. Enumerated from the manifest's own templates, so a
 /// template added here is automatically covered without a second edit.
@@ -592,27 +588,6 @@ fn migrate_legacy(ctx: &Ctx, r: &mut Report) {
             r.migrated_legacy.push(name.to_string());
         }
     }
-    for base in RENAMED_OUT_OF_WATCHER_NAMESPACE {
-        for ext in ["service", "timer"] {
-            let old = format!("spira-watch-{base}-{}.{ext}", ctx.host.instance);
-            if ctx.systemctl.disable_now(&old).is_ok() {
-                let _ = fs::remove_file(ctx.unit_dir.join(&old));
-                r.migrated_legacy.push(old);
-            }
-        }
-    }
-    if ctx.skip_migrate_watchers {
-        println!("install: --no-migrate-watchers: sparing watcher legacy units (spira-watch-* and spira-watch@*)");
-    } else {
-        for w in &ctx.manifest.watch_names {
-            for old in [format!("spira-watch-{w}.service"), format!("spira-watch@{w}.service")] {
-                if ctx.systemctl.disable_now(&old).is_ok() {
-                    let _ = fs::remove_file(ctx.unit_dir.join(&old));
-                    r.migrated_legacy.push(old);
-                }
-            }
-        }
-    }
 }
 
 /// Migrate cockpit's pre-`SPIRA_RUN` state files from `<cockpit>/.runtime` into `<run>`.
@@ -637,10 +612,9 @@ pub fn migrate_cockpit_state(cockpit: &Path, run: &Path) -> Vec<String> {
     moved
 }
 
-/// Units installed and matching `pattern` (a `spira-watch-*-<instance>` or
-/// `spira-<x>-<instance>` glob, already expanded by the caller into concrete names found on
-/// disk) that the manifest's `expected` set does not name — units.sh's two prune passes,
-/// generalised over a plain name list so they are testable without real `systemctl`.
+/// Units installed and matching a `spira-<x>-<instance>` glob (already expanded by the caller
+/// into concrete names found on disk) that the manifest's `expected` set does not name — a
+/// plain name list, so it is testable without real `systemctl`.
 pub fn prune_targets<'a>(on_disk_or_known: impl IntoIterator<Item = &'a str>, expected: &std::collections::BTreeSet<String>, never_prune: impl Fn(&str) -> bool) -> Vec<String> {
     let mut seen = std::collections::BTreeSet::new();
     let mut out = Vec::new();
@@ -664,14 +638,9 @@ pub fn expected_installed_names(manifest: &Manifest, instance: &str) -> std::col
     s
 }
 
-/// The end-state check's own split of what did not reach active (sp-e5v53-4): a watcher
-/// (every `spira-watch-*` instance of the one template, DESIGN.md "the watcher template")
-/// reaches outside the box it runs on — GitHub, mail, the forge — which a test fixture's
-/// container, by design, cannot; it genuinely not reaching active there says nothing about
-/// whether the units a suite actually needs are fine, so `in_testenv` names it in
-/// `warn_only` rather than `fatal`, and the run does not fault for it alone. Outside a test
-/// fixture, or for any unit that is not a watcher, not active is the same hard failure it
-/// always was — every one of those lands in `fatal`.
+/// The end-state check's own split of what did not reach active: inside a test fixture the
+/// store and the scheduler that opens its journal on it are named in `warn_only`; anything
+/// else, and everything outside a fixture, is `fatal`.
 pub struct NotActiveSplit {
     pub warn_only: Vec<String>,
     pub fatal: Vec<String>,
@@ -686,11 +655,8 @@ pub fn split_not_active(not_active: &[String], in_testenv: bool, instance: &str)
     // reach active either, and is named, never silently dropped (sp-xfqnr). spira-runtime opens
     // its journal on that store at start, so it shares the exemption.
     let runtime = crate::manifest::inst_name("spira-runtime.service", instance);
-    let (watchers, other): (Vec<String>, Vec<String>) = not_active
-        .iter()
-        .cloned()
-        .partition(|u| u.starts_with("spira-watch-") || u == "lc-serve.service" || *u == runtime);
-    NotActiveSplit { warn_only: watchers, fatal: other }
+    let (warn_only, fatal): (Vec<String>, Vec<String>) = not_active.iter().cloned().partition(|u| u == "lc-serve.service" || *u == runtime);
+    NotActiveSplit { warn_only, fatal }
 }
 
 /// A metrics unit reads ready only after podman has pulled its image and started the container,
@@ -762,7 +728,7 @@ mod tests {
         let h = host();
         let sc = FakeSystemctl::default();
         let no_suspend = |_: &str| false;
-        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false, skip_migrate_watchers: false };
+        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false };
 
         let r = run(&ctx);
         assert!(r.errors.is_empty(), "{:?}", r.errors);
@@ -780,7 +746,7 @@ mod tests {
         let sc = FakeSystemctl::default();
         sc.set("spira-sentinel-prod.service", FakeUnit { active: false, enabled: None, kind: "oneshot".into(), file_listed: true });
         let no_suspend = |_: &str| false;
-        let ctx = Ctx { unit_dir: &td, templates_dir: &td, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false, skip_migrate_watchers: false };
+        let ctx = Ctx { unit_dir: &td, templates_dir: &td, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false };
         let svc = "spira-sentinel-prod.service".to_string();
         let _env = testkit::env(&[("SPIRA_DRAIN_INTERVAL", Some("0"))]);
 
@@ -806,7 +772,7 @@ mod tests {
         let shipped = spira_config::resolve::checkout_root_for_process().unwrap().join("systemd").join(crate::broker::CONF_FILE);
         fs::copy(shipped, tmpl_dir.join(crate::broker::CONF_FILE)).unwrap();
         fs::write(tmpl_dir.join(crate::broker::UNIT), "[Service]\nExecStart=/bin/true\n").unwrap();
-        let mut manifest = build(&Inputs { instance: "prod".into(), ..Default::default() }).unwrap();
+        let mut manifest = build(&Inputs { instance: "prod".into(), ..Default::default() });
         manifest.units.retain(|u| u.name == crate::broker::UNIT);
         let unit = "spira-broker-prod.service";
         assert_eq!(manifest.enable("prod"), [unit], "the manifest installs and enables the broker");
@@ -818,7 +784,7 @@ mod tests {
         // unit-ensure, which activation runs.
         let (h, sc, unit_dir) = (host_in("ensure", "s"), FakeSystemctl::default(), td.join("ensure-units"));
         fs::create_dir_all(&unit_dir).unwrap();
-        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false, skip_migrate_watchers: false };
+        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false };
         let r = crate::ensure::run(&ctx, false);
         assert!(r.errors.is_empty(), "{:?}", r.errors);
         assert_eq!(r.enabled_started, [unit]);
@@ -827,7 +793,7 @@ mod tests {
         // units-install.
         let (h, sc, unit_dir) = (host_in("install", "s"), FakeSystemctl::default(), td.join("install-units"));
         fs::create_dir_all(&unit_dir).unwrap();
-        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false, skip_migrate_watchers: false };
+        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false };
         let r = run(&ctx);
         assert!(r.errors.is_empty(), "{:?}", r.errors);
         assert!(conf(&h).contains(&format!("listener 0 {}\n", h.broker_socket)), "{}", conf(&h));
@@ -852,7 +818,7 @@ mod tests {
         fs::create_dir_all(&tmpl_dir).unwrap();
         fs::create_dir_all(&env_bin).unwrap();
         fs::copy(spira_config::resolve::checkout_root_for_process().unwrap().join("systemd").join(crate::broker::CONF_FILE), tmpl_dir.join(crate::broker::CONF_FILE)).unwrap();
-        let mut manifest = build(&Inputs { instance: "prod".into(), ..Default::default() }).unwrap();
+        let mut manifest = build(&Inputs { instance: "prod".into(), ..Default::default() });
         manifest.units.retain(|u| u.name == crate::broker::UNIT);
         manifest.units.push(crate::manifest::Template { name: "dolt-beads.service".into(), enable: true });
         let unit = "spira-broker-prod.service";
@@ -872,7 +838,7 @@ mod tests {
             let (sc, unit_dir, exe) = (FakeSystemctl::default(), td.join(case), td.join(format!("{case}.exe")));
             fs::create_dir_all(&unit_dir).unwrap();
             fs::write(&exe, running).unwrap();
-            let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false, skip_migrate_watchers: false };
+            let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false };
             let r = run(&ctx);
             assert!(r.errors.is_empty(), "{:?}", r.errors);
             sc.set(unit, FakeUnit { active: true, enabled: Some("enabled".into()), kind: "notify".into(), file_listed: true });
@@ -880,7 +846,7 @@ mod tests {
             (sc, unit_dir)
         };
         let rerun = |sc: &FakeSystemctl, unit_dir: &Path| {
-            let r = run(&Ctx { unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: sc, suspended: &no_suspend, world_halted: false, skip_migrate_watchers: false });
+            let r = run(&Ctx { unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: sc, suspended: &no_suspend, world_halted: false });
             assert!(r.errors.is_empty(), "{:?}", r.errors);
             assert!(r.written.is_empty(), "the unit text is unchanged: {:?}", r.written);
             sc.restarts.borrow().clone()
@@ -924,7 +890,7 @@ mod tests {
             let (base, manifest) = crate::ensure::tests::deferred_fixture();
             let (unit_dir, tmpl_dir) = (base.join("units"), base.join("templates"));
             let (h, sc, no_suspend) = (host(), FakeSystemctl::default(), |_: &str| false);
-            let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false, skip_migrate_watchers: false };
+            let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false };
             crate::ensure::run(&ctx, false);
             sc.set(unit, FakeUnit { active: started_by_hand, enabled: Some("disabled".into()), ..Default::default() });
             testkit::write_exe(base.join("tool"), "");
@@ -957,8 +923,8 @@ mod tests {
         fs::create_dir_all(&unit_dir).unwrap();
         fs::create_dir_all(&tmpl_dir).unwrap();
         let pairs = ["spira-watchdog", "lc-backup", "lc-backup-drill"];
-        let inputs = Inputs { instance: "prod".into(), dolt_data_set: false, dolt_durable_set: false, sccache_dav_addr_set: false, repo_is_git_checkout: true, lc_system_mode: false, watch_names: Ok(vec![]) };
-        let mut manifest = build(&inputs).unwrap();
+        let inputs = Inputs { instance: "prod".into(), dolt_data_set: false, dolt_durable_set: false, sccache_dav_addr_set: false, repo_is_git_checkout: true, lc_system_mode: false };
+        let mut manifest = build(&inputs);
         manifest.units.retain(|u| pairs.iter().any(|p| u.name == format!("{p}.service") || u.name == format!("{p}.timer")));
         assert_eq!(manifest.units.len(), pairs.len() * 2, "positive control: every pair is in the manifest");
         for u in manifest.units.iter().filter(|u| u.name != "spira-watchdog.service" && u.name != "spira-watchdog.timer") {
@@ -971,7 +937,7 @@ mod tests {
         let h = HostValues { prod: prod_root.join("spira").to_string_lossy().into_owned(), ..host() };
         let sc = FakeSystemctl::default();
         let no_suspend = |_: &str| false;
-        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false, skip_migrate_watchers: false };
+        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false };
 
         let r = run(&ctx);
         assert!(r.errors.is_empty(), "{:?}", r.errors);
@@ -994,7 +960,7 @@ mod tests {
         let manifest = crate::manifest::Manifest { units: vec![crate::manifest::Template { name: "lc-serve.service".into(), enable: true }], ..Default::default() };
         let h = HostValues { lc_store_path: store.display().to_string(), ..host() };
         let (sc, no_suspend) = (FakeSystemctl::default(), |_: &str| false);
-        let r = run(&Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false, skip_migrate_watchers: false });
+        let r = run(&Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false });
         assert!(r.errors.is_empty(), "{:?}", r.errors);
         (sc, r)
     }
@@ -1041,7 +1007,7 @@ mod tests {
         let h = host();
         let sc = FakeSystemctl::default();
         let no_suspend = |_: &str| false;
-        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false, skip_migrate_watchers: false };
+        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false };
         let r = run(&ctx);
         assert!(r.errors.is_empty(), "{:?}", r.errors);
         assert_eq!(r.retired, vec!["beads-push.service".to_string(), "beads-push.timer".to_string()]);
@@ -1073,7 +1039,7 @@ mod tests {
         let h = host();
         let sc = FakeSystemctl::default();
         let no_suspend = |_: &str| false;
-        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false, skip_migrate_watchers: false };
+        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false };
         let r = run(&ctx);
         assert!(r.retired.contains(&"spira-round-template-prod.timer".to_string()), "{:?}", r.retired);
         assert!(!unit_dir.join("spira-round-template-prod.service").exists());
@@ -1103,7 +1069,7 @@ mod tests {
         let h = host();
         let sc = FakeSystemctl::default();
         let no_suspend = |_: &str| false;
-        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false, skip_migrate_watchers: false };
+        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false };
         let r = run(&ctx);
         assert!(r.errors.is_empty(), "{:?}", r.errors);
         for u in ["spira-gone-prod.service", "spira-gone-prod.timer", "spira-orphan-prod.timer"] {
@@ -1131,7 +1097,7 @@ mod tests {
         let h = host();
         let sc = FakeSystemctl::default();
         let no_suspend = |_: &str| false;
-        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false, skip_migrate_watchers: false };
+        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false };
         let r = run(&ctx);
         assert!(r.errors.is_empty(), "{:?}", r.errors);
         assert!(!unit_dir.join("dolt-beads-test.service").exists());
@@ -1153,7 +1119,7 @@ mod tests {
         let h = host();
         let sc = FakeSystemctl::default();
         let no_suspend = |_: &str| false;
-        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false, skip_migrate_watchers: false };
+        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false };
         let r = run(&ctx);
         assert!(!unit_dir.join("concierge.timer").exists());
         assert!(r.retired.contains(&"concierge.timer".to_string()), "{:?}", r.retired);
@@ -1174,7 +1140,7 @@ mod tests {
         let h = host();
         let sc = FakeSystemctl::default();
         let no_suspend = |_: &str| false;
-        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false, skip_migrate_watchers: false };
+        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false };
 
         let r1 = run(&ctx);
         assert!(r1.errors.is_empty(), "{:?}", r1.errors);
@@ -1201,13 +1167,13 @@ mod tests {
         write_templates(&tmpl_dir);
         fs::write(tmpl_dir.join("spira-runtime.service"), "[Service]\nExecStart=/bin/true\n").unwrap();
 
-        let mut manifest = build(&Inputs { instance: "prod".into(), dolt_data_set: false, dolt_durable_set: false, sccache_dav_addr_set: false, repo_is_git_checkout: true, lc_system_mode: false, watch_names: Ok(vec![]) }).unwrap();
+        let mut manifest = build(&Inputs { instance: "prod".into(), dolt_data_set: false, dolt_durable_set: false, sccache_dav_addr_set: false, repo_is_git_checkout: true, lc_system_mode: false });
         manifest.units.retain(|u| u.name == "spira-runtime.service");
         manifest.units.extend(tiny_manifest().units);
         let h = host();
         let sc = FakeSystemctl::default();
         let no_suspend = |_: &str| false;
-        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false, skip_migrate_watchers: false };
+        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false };
         assert!(run(&ctx).errors.is_empty());
 
         for (t, kind) in [("spira-example-prod.timer", "oneshot"), ("spira-runtime-prod.service", "notify")] {
@@ -1257,7 +1223,7 @@ mod tests {
     #[test_id(tavxnt9)]
     #[test]
     fn the_watchdog_timer_is_registered_written_and_enabled() {
-        let m = build(&Inputs { instance: "prod".into(), dolt_data_set: false, dolt_durable_set: false, sccache_dav_addr_set: false, repo_is_git_checkout: true, lc_system_mode: false, watch_names: Ok(vec![]) }).unwrap();
+        let m = build(&Inputs { instance: "prod".into(), dolt_data_set: false, dolt_durable_set: false, sccache_dav_addr_set: false, repo_is_git_checkout: true, lc_system_mode: false });
         assert!(m.units.iter().any(|u| u.name == "spira-watchdog.timer" && u.enable), "the watchdog timer is registered and enabled");
         assert!(m.units.iter().any(|u| u.name == "spira-watchdog.service" && !u.enable), "its service is installed, started by the timer");
         assert!(m.enable("prod").contains(&"spira-watchdog-prod.timer".to_string()));
@@ -1276,7 +1242,7 @@ mod tests {
         let h = watchdog_host(&td.join("rel/spira").to_string_lossy());
         let sc = FakeSystemctl::default();
         let no_suspend = |_: &str| false;
-        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false, skip_migrate_watchers: false };
+        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false };
         let r = run(&ctx);
         assert!(r.errors.is_empty(), "{:?}", r.errors);
         for (name, text) in watchdog_files(watchdog::render::Platform::Systemd, &h).unwrap() {
@@ -1287,42 +1253,32 @@ mod tests {
         assert!(fs::read_to_string(unit_dir.join(LEDGER)).unwrap().contains("spira-watchdog-prod.timer"), "a later release that drops it retires it");
     }
 
-    /// The watcher names a box installs from the shipped manifest's `daemon` rows plus `overlay`.
-    fn shipped_daemon_rows(overlay: &[&str]) -> Vec<String> {
-        let text = fs::read_to_string(spira_config::resolve::locate_home_for_process().unwrap().join("watchers")).unwrap();
-        let mut names: Vec<String> = text.lines().filter(|l| !l.trim_start().starts_with('#')).filter_map(|l| l.split('|').collect::<Vec<_>>().get(..2).filter(|f| f[1].trim() == "daemon").map(|f| f[0].trim().trim_start_matches('?').to_string())).collect();
-        names.extend(overlay.iter().map(|s| s.to_string()));
-        names
-    }
-
-    /// The `spira-*-<instance>.timer` and `spira-watch-*` units `rendered` holds outside the
-    /// scheduler's keep list (design W2): its watchdog.
+    /// The `spira-*-<instance>.timer` units `rendered` holds outside the scheduler's keep list
+    /// (design W2): its watchdog.
     fn outside_the_keep_list(rendered: &[(String, String, String)]) -> Vec<String> {
         const KEEP: [&str; 1] = ["spira-watchdog-prod.timer"];
-        rendered.iter().map(|(u, _, _)| u.as_str()).filter(|u| (u.starts_with("spira-") && u.ends_with("-prod.timer")) || u.starts_with("spira-watch-")).filter(|u| !KEEP.contains(u)).map(str::to_string).collect()
+        rendered.iter().map(|(u, _, _)| u.as_str()).filter(|u| u.starts_with("spira-") && u.ends_with("-prod.timer") && !KEEP.contains(u)).map(str::to_string).collect()
     }
 
-    /// W2 of the scheduler consolidation: rendering the manifest, with every conditional input
-    /// on, the shipped watchers and the operator's one overlay row, yields no loop timer and no
-    /// watcher unit outside the keep list. The loop runs in `spira-runtime serve`.
+    /// W2 of the scheduler consolidation: rendering the manifest with every conditional input on
+    /// yields no loop timer outside the keep list. The loop runs in `spira-runtime serve`.
     #[test_id(ts25ea1)]
     #[test]
-    fn rendering_the_manifest_yields_no_loop_timer_and_no_watcher_outside_the_keep_list() {
+    fn rendering_the_manifest_yields_no_loop_timer_outside_the_keep_list() {
         let tmpl_dir = spira_config::resolve::checkout_root_for_process().unwrap().join("systemd");
         let td = tempdir();
         let unit_dir = td.join("units");
-        let manifest = build(&Inputs { instance: "prod".into(), dolt_data_set: true, dolt_durable_set: true, sccache_dav_addr_set: true, repo_is_git_checkout: true, lc_system_mode: false, watch_names: Ok(shipped_daemon_rows(&[])) }).unwrap();
+        let manifest = build(&Inputs { instance: "prod".into(), dolt_data_set: true, dolt_durable_set: true, sccache_dav_addr_set: true, repo_is_git_checkout: true, lc_system_mode: false });
         let h = host();
         let sc = FakeSystemctl::default();
         let no_suspend = |_: &str| false;
-        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false, skip_migrate_watchers: false };
+        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false };
         let rendered = render_all(&ctx).unwrap();
         assert!(rendered.iter().any(|(u, _, _)| u == "spira-runtime-prod.service"), "positive control: the scheduler renders");
         assert!(rendered.iter().any(|(u, _, _)| u == "spira-watchdog-prod.timer"), "positive control: a kept timer renders");
         let mut planted = rendered.clone();
         planted.push(("spira-sentinel-prod.timer".into(), "spira-sentinel.timer".into(), String::new()));
-        planted.push(("spira-watch-queue-watch-prod.service".into(), "spira-watch@.service".into(), String::new()));
-        assert_eq!(outside_the_keep_list(&planted).len(), outside_the_keep_list(&rendered).len() + 2, "positive control: the check sees a loop timer and a watcher");
+        assert_eq!(outside_the_keep_list(&planted).len(), outside_the_keep_list(&rendered).len() + 1, "positive control: the check sees a loop timer");
         let strays = outside_the_keep_list(&rendered);
         assert!(strays.is_empty(), "units the scheduler replaces are still rendered: {strays:?}");
     }
@@ -1341,7 +1297,7 @@ mod tests {
     #[test_id(tnazza7)]
     #[test]
     fn the_reconciler_has_no_timer_in_the_manifest() {
-        let m = build(&Inputs { instance: "prod".into(), dolt_data_set: false, dolt_durable_set: false, sccache_dav_addr_set: false, repo_is_git_checkout: true, lc_system_mode: false, watch_names: Ok(vec![]) }).unwrap();
+        let m = build(&Inputs { instance: "prod".into(), dolt_data_set: false, dolt_durable_set: false, sccache_dav_addr_set: false, repo_is_git_checkout: true, lc_system_mode: false });
         assert!(!m.units.iter().any(|u| u.name.starts_with("spira-reconciler.")), "the runtime hosts the pass; its timer and service are retired");
         assert!(m.units.iter().any(|u| u.name == "spira-watchdog.timer"), "positive control: the manifest still ships timers");
         assert!(!m.enable("prod").iter().any(|u| u == "spira-reconciler-prod.timer"));
@@ -1365,7 +1321,7 @@ mod tests {
         let sc = FakeSystemctl::default();
         sc.set("lc-serve.service", crate::systemctl::FakeUnit { active: true, enabled: Some("enabled".into()), kind: "service".into(), file_listed: true });
         let no_suspend = |_: &str| false;
-        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false, skip_migrate_watchers: false };
+        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false };
         let r = run(&ctx);
         assert!(r.errors.is_empty(), "{:?}", r.errors);
         assert!(r.retired.contains(&"lc-serve.socket".to_string()), "{:?}", r.retired);
@@ -1395,36 +1351,11 @@ mod tests {
         let h = host();
         let sc = FakeSystemctl::default();
         let no_suspend = |_: &str| false;
-        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false, skip_migrate_watchers: false };
+        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false };
         let r = run(&ctx);
         assert!(r.retired.contains(&"spira-reconciler-prod.timer".to_string()), "{:?}", r.retired);
         assert!(!unit_dir.join("spira-reconciler-prod.timer").exists() && !unit_dir.join("spira-reconciler-prod.service").exists());
         assert!(sc.disabled_now.borrow().contains(&"spira-reconciler-prod.timer".to_string()));
-    }
-
-    #[test_id(tp7cdh5)]
-    #[test]
-    fn install_migrates_the_old_watcher_namespaced_units_away() {
-        let td = tempdir();
-        let unit_dir = td.join("units");
-        let tmpl_dir = td.join("templates");
-        fs::create_dir_all(&unit_dir).unwrap();
-        fs::create_dir_all(&tmpl_dir).unwrap();
-        write_templates(&tmpl_dir);
-        for old in ["spira-watch-refresh-prod.service", "spira-watch-refresh-prod.timer", "spira-watch-notify-prod.service", "spira-watch-notify-prod.timer"] {
-            fs::write(unit_dir.join(old), "[Service]\n").unwrap();
-        }
-        let manifest = tiny_manifest();
-        let h = host();
-        let sc = FakeSystemctl::default();
-        let no_suspend = |_: &str| false;
-        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false, skip_migrate_watchers: false };
-        let r = run(&ctx);
-        assert!(r.errors.is_empty(), "{:?}", r.errors);
-        for old in ["spira-watch-refresh-prod.service", "spira-watch-refresh-prod.timer", "spira-watch-notify-prod.service", "spira-watch-notify-prod.timer"] {
-            assert!(!unit_dir.join(old).exists(), "{old} survived");
-            assert!(sc.disabled_now.borrow().contains(&old.to_string()), "{old} not disabled");
-        }
     }
 
     #[test_id(t4txhaj)]
@@ -1442,7 +1373,7 @@ mod tests {
         let h = host();
         let sc = FakeSystemctl::default();
         let no_suspend = |_: &str| false;
-        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false, skip_migrate_watchers: false };
+        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false };
         let r = run(&ctx);
         assert!(r.errors.is_empty());
         assert!(r.masked.contains(&"spira-example-prod.service".to_string()));
@@ -1473,7 +1404,7 @@ mod tests {
         let sc = FakeSystemctl::default();
         sc.set("spira-example-prod.timer", FakeUnit { active: true, enabled: Some("enabled".into()), kind: "oneshot".into(), file_listed: true });
         let no_suspend = |_: &str| false;
-        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false, skip_migrate_watchers: false };
+        let ctx = Ctx { unit_dir: &unit_dir, templates_dir: &tmpl_dir, host: &h, manifest: &manifest, systemctl: &sc, suspended: &no_suspend, world_halted: false };
         let r = run(&ctx);
         assert!(r.errors.is_empty(), "{:?}", r.errors);
         assert!(sc.restarts.borrow().contains(&"spira-example-prod.timer".to_string()));
@@ -1482,48 +1413,6 @@ mod tests {
 
     fn tempdir() -> testkit::TempDir {
         testkit::TempDir::new("install-units-test")
-    }
-
-    // ---- split_not_active (sp-e5v53-4) ------------------------------------------------
-
-    /// THE PRODUCTION BUG: concierge/sp-kfimz, sp-0ffox (x2) — the base trial's install
-    /// step faulted on three watcher units (pr-notify, inbox-keeper, publish-backlog —
-    /// every one that reaches outside the box: GitHub, mail, the forge) never reaching
-    /// active inside the test container, faulting a run whose suite tests none of them.
-    /// A fourth, purely local watcher (queue-watch) was never in that list — this is why
-    /// the split is by name, not "every watcher, unconditionally".
-    #[test_id(tcoiujb)]
-    #[test]
-    fn inside_a_test_fixture_only_watchers_are_named_and_the_run_does_not_fault_for_them() {
-        let not_active = vec![
-            "spira-watch-pr-notify-abc123.service".to_string(),
-            "spira-watch-inbox-keeper-abc123.service".to_string(),
-            "spira-watch-publish-backlog-abc123.service".to_string(),
-        ];
-        let split = split_not_active(&not_active, true, "t");
-        assert_eq!(split.warn_only, not_active, "named — never silently dropped");
-        assert!(split.fatal.is_empty(), "no non-watcher unit, so nothing faults the run");
-    }
-
-    #[test_id(tq1ul7t)]
-    #[test]
-    fn inside_a_test_fixture_a_non_watcher_unit_still_faults() {
-        let not_active = vec![
-            "spira-watch-pr-notify-abc123.service".to_string(),
-            "spira-example-abc123.service".to_string(),
-        ];
-        let split = split_not_active(&not_active, true, "t");
-        assert_eq!(split.warn_only, vec!["spira-watch-pr-notify-abc123.service".to_string()]);
-        assert_eq!(split.fatal, vec!["spira-example-abc123.service".to_string()]);
-    }
-
-    #[test_id(ty4sl5o)]
-    #[test]
-    fn outside_a_test_fixture_a_watcher_not_active_still_faults_as_it_always_did() {
-        let not_active = vec!["spira-watch-pr-notify-prod.service".to_string()];
-        let split = split_not_active(&not_active, false, "t");
-        assert!(split.warn_only.is_empty(), "production's own strictness is unchanged");
-        assert_eq!(split.fatal, not_active);
     }
 
     #[test_id(t2oo2po)]

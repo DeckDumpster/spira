@@ -184,7 +184,7 @@ statement = "a changed timer whose oneshot is mid-pass is applied only after the
 [[use_case]]
 id = "UC-instance-lifecycle-24"
 tier = "T1"
-statement = "rendering produces instance-suffixed `spira-*-<inst>` units whose timers target the suffixed service, keeps shared units plain-named, renders watchers as `spira-watch-<name>-<inst>.service` (never `@`), and leaves no `@PLACEHOLDER@`"
+statement = "rendering produces instance-suffixed `spira-*-<inst>` units whose timers target the suffixed service, keeps shared units plain-named, never names an instance of a template with `@`, and leaves no `@PLACEHOLDER@`"
 
 [[use_case]]
 id = "UC-instance-lifecycle-25"
@@ -199,12 +199,12 @@ statement = "the renderer refuses `@DOLT@` templates when dolt is absent and nev
 [[use_case]]
 id = "UC-instance-lifecycle-27"
 tier = "T2"
-statement = "prune disables, stops and removes a `spira-*-<inst>` unit absent from UNITS and an orphaned watcher (row left the manifest), never touching a manifest watcher; neither loop prunes the other's units"
+statement = "prune disables, stops and removes a `spira-*-<inst>` unit absent from UNITS, never touching a manifest unit or another instance's"
 
 [[use_case]]
 id = "UC-instance-lifecycle-28"
 tier = "T2"
-statement = "legacy migration disables un-suffixed and `spira-watch@` units before their per-instance replacements are enabled; it never touches shared units, is silent on a clean box, and `--no-migrate-watchers` spares watchers"
+statement = "legacy migration disables un-suffixed units before their per-instance replacements are enabled; it never touches shared units and is silent on a clean box"
 
 [use_case.uncovered]
 reason = "test-install-migrate.sh deleted by the 2026-10-31 test review (per Ryan): legacy un-suffixed unit migration is backward compat Ryan waived 2026-10-23; drop with the migration code (UC-instance-lifecycle-28); loses sole coverage of UC-instance-lifecycle-28"

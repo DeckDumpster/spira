@@ -18,11 +18,11 @@ impl Fx {
             std::fs::create_dir_all(fx.at(sub)).unwrap();
         }
         std::os::unix::fs::symlink("old", fx.at("releases/current")).unwrap();
-        std::fs::write(fx.at("releases/old/spira/watchers"), "active-row|daemon|@SPIRA_RETIRED_KEY@/x.sh\n").unwrap();
+        std::fs::write(fx.at("releases/old/spira/watchers"), "active-row|extern|@SPIRA_RETIRED_KEY@/x.sh\n").unwrap();
         let shipped = testkit::manifest_dir().parent().unwrap().join("spira/conf.d");
         std::os::unix::fs::symlink(shipped, fx.at("cand/spira/conf.d")).unwrap();
         std::fs::write(fx.at("cand/spira/conf.sh"), "").unwrap();
-        std::fs::write(fx.at("cand/spira/watchers"), "candidate-row|daemon|@SPIRA_HOME@/x.sh\n").unwrap();
+        std::fs::write(fx.at("cand/spira/watchers"), "candidate-row|extern|@SPIRA_HOME@/x.sh\n").unwrap();
         fx
     }
 
@@ -30,14 +30,14 @@ impl Fx {
         self.tmp.path().join(rel)
     }
 
-    fn units(&self, watchers: &Path) -> (Option<i32>, String, String) {
+    fn manifest(&self, watchers: &Path) -> (Option<i32>, String, String) {
         let s = |rel: &str| self.at(rel).display().to_string();
         let toml = spira_config::process::fixture_toml(
             self.tmp.path(),
             &[("SPIRA_RUN", &s("run")), ("SPIRA_RELEASES", &s("releases")), ("SPIRA_RELEASE", &s("releases/current")), ("SPIRA_WATCHERS", &watchers.display().to_string()), ("SPIRA_WATCHERS_OVERLAY", &s("no-overlay"))],
         );
         let o = Command::new(testkit::bin_exe("watchd"))
-            .arg("units")
+            .arg("manifest")
             .env_clear()
             .env("HOME", self.tmp.path())
             .env("SPIRA_TOML", toml)
@@ -53,7 +53,7 @@ impl Fx {
 #[test]
 fn a_candidate_reads_its_own_manifest_where_the_config_names_the_active_releases_copy() {
     let fx = Fx::new();
-    let (code, out, err) = fx.units(&fx.at("releases/current/spira/watchers"));
+    let (code, out, err) = fx.manifest(&fx.at("releases/current/spira/watchers"));
     assert_eq!(code, Some(0), "{err}");
     assert!(out.contains("candidate-row"), "{out}");
     assert!(!out.contains("active-row"), "{out}");
@@ -63,8 +63,8 @@ fn a_candidate_reads_its_own_manifest_where_the_config_names_the_active_releases
 #[test]
 fn an_operators_own_manifest_is_read_where_the_config_names_it() {
     let fx = Fx::new();
-    std::fs::write(fx.at("operator.watchers"), "operator-row|daemon|/bin/true\n").unwrap();
-    let (code, out, err) = fx.units(&fx.at("operator.watchers"));
+    std::fs::write(fx.at("operator.watchers"), "operator-row|extern|/bin/true\n").unwrap();
+    let (code, out, err) = fx.manifest(&fx.at("operator.watchers"));
     assert_eq!(code, Some(0), "{err}");
     assert!(out.contains("operator-row"), "{out}");
     assert!(!out.contains("candidate-row"), "{out}");

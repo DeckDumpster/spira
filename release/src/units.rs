@@ -12,7 +12,7 @@ pub struct Mapped {
     pub installed: String,
     /// The template file name in the release's `systemd/`, e.g. `spira-sentinel.service`.
     pub template: String,
-    /// For an instanced template (`spira-watch@.service`, `spira-sub@.service`): the name `%i`
+    /// For an instanced template (`spira-sub@.service`): the name `%i`
     /// becomes.
     pub watcher: Option<String>,
 }
@@ -45,11 +45,6 @@ pub fn template_for(installed: &str, templates: &BTreeSet<String>, instance: &st
             let subscriber = SUBSCRIBERS.into_iter().find(|name| installed == subscriber_unit(name, instance));
             if let Some(name) = subscriber.filter(|_| templates.contains(SUB_TEMPLATE)) {
                 return mapped(SUB_TEMPLATE, Some(name.to_string()));
-            }
-            if let Some(name) = base.strip_prefix("spira-watch-") {
-                if !name.is_empty() && templates.contains("spira-watch@.service") {
-                    return mapped("spira-watch@.service", Some(name.to_string()));
-                }
             }
         }
         return None;

@@ -403,7 +403,7 @@ fn the_ended_view_is_each_forge_batch_the_machine_or_the_queue_ended_newest_firs
 /// telemetry and lock write.
 #[test_id(t8icp24)]
 #[test]
-fn the_watch_names_only_the_prefixes_the_view_applies() {
+fn the_watched_prefixes_are_only_those_the_view_applies() {
     within(|| {
         let w = world(Script { list_rev: 4, ..Default::default() }, Duration::from_secs(10));
         w.p.poll().unwrap();

@@ -48,8 +48,6 @@
 //!                                       this installation has loaded, or '?' when neither
 //!                                       the instance-qualified nor the plain form is known
 //!                                       to systemd; reads SPIRA_INSTANCE, SPIRA_SYSTEMCTL
-//!   spira-config unit --watch <name>    `watch_unit_name`: pure string formatting, no
-//!                                       systemctl call; reads SPIRA_INSTANCE (default prod)
 //!   spira-config deps list [tier]        `spira_deps_list` (wave 4.10, sp-wqj3o): deps.toml's
 //!                                       declared program names, optionally filtered
 //!   spira-config deps tier|purpose|absent <bin>
@@ -531,24 +529,12 @@ fn cmd_env_bootstrap_sh() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// `unit <base> [kind]` / `unit --watch <name>` (sp-wqj3o, "wave 4.10") — `conf.sh`'s own
-/// `spira_unit`/`watch_unit_name`, now one-line shims onto this. `SPIRA_INSTANCE` and
-/// `SPIRA_SYSTEMCTL` are read from the environment, same not-yet-exported reason as every
-/// other `cmd_*` function here that reads a per-copy fact `conf.sh` passes explicitly.
+/// `unit <base> [kind]` (sp-wqj3o, "wave 4.10") — `conf.sh`'s own `spira_unit`, now a
+/// one-line shim onto this. `SPIRA_INSTANCE` and `SPIRA_SYSTEMCTL` are read from the
+/// environment, same not-yet-exported reason as every other `cmd_*` function here that reads
+/// a per-copy fact `conf.sh` passes explicitly.
 fn cmd_unit(args: &[String]) -> ExitCode {
     let instance = env_nonempty("SPIRA_INSTANCE").unwrap_or_default();
-    if args.first().map(String::as_str) == Some("--watch") {
-        return match args.get(1) {
-            Some(name) => {
-                println!("{}", spira_config::unit::watch_unit_name(name, &instance));
-                ExitCode::SUCCESS
-            }
-            None => {
-                eprintln!("usage: spira-config unit --watch <name>");
-                ExitCode::FAILURE
-            }
-        };
-    }
     let Some(base) = args.first() else {
         eprintln!("usage: spira-config unit <base> [service|timer]");
         return ExitCode::FAILURE;
@@ -2006,7 +1992,6 @@ fn dispatch(args: &[String]) -> ExitCode {
                  \x20 path-tail\n\
                  \x20 rune <names|get|roster|task|lane|partitions|taking|for-labels|model> ...\n\
                  \x20 unit <base> [service|timer]\n\
-                 \x20 unit --watch <name>\n\
                  \x20 deps <list [tier]|tier <bin>|purpose <bin>|absent <bin>|require <bin>...>\n\
                  \x20 migrate <file>\n\
                  \x20 repo <field|names|all|home-repo|root|land|land-queued|gate|format|base|\n\

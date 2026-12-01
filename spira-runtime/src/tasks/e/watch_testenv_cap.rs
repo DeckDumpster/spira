@@ -47,7 +47,7 @@
 //!
 //! ## Replaces
 //!
-//! - `spira-watch-testenv-cap-prod.service`; row `spira/watchers:175`.
+//! - The `testenv-cap` watcher row and its unit.
 //! - Children: none forked; the in-process `kill(2)` calls move from the bin into the `kill` runner.
 //! - Files retired: `run/watchd/testenv-cap.{log,restarts}`.
 //! - Config pinned: `SPIRA_TESTENV_SUITE_CAP`, `SPIRA_TESTENV_GATE_CAP`, `SPIRA_TESTENV_LOAD_WAIT`, `SPIRA_TESTENV_SLOT_WAIT` (`cap_main.rs:15-18`), `SPIRA_RUN` (the ledger directory).

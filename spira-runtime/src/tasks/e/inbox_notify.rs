@@ -23,7 +23,7 @@
 //!
 //! - **Manifest rows.** These come from `SPIRA_WATCHERS` plus the overlay (`watchd/src/manifest.rs`). Kind `off` is skipped (`watchd/src/notify.rs:92-95`).
 //! - **Per row (`RowView`).** The row's log line count, its cursor, the unread chunk, and its `.pending` (`pos`, `epoch`) and `.unhealthy` stamps (`notify.rs:96-122`, `:242-262`). These are files under `run/watchd/`, which is the log+cursor contract, and they stay.
-//! - **Units.** Today: `systemctl --user show -p ActiveState -p NRestarts` for each daemon/extern row (`ops.rs:156-162`, `notify.rs:216-233`). Target: `unit.facts` over D-Bus (S6). Hosted tasks get their health from `scheduler status` (S13), not from units. After W2 no `daemon` rows remain, only `extern` rows (mail-deliver, spira-submission).
+//! - **Units.** Today: `systemctl --user show -p ActiveState -p NRestarts` for each extern row (`ops.rs:156-162`, `notify.rs:216-233`). Target: `unit.facts` over D-Bus (S6). Hosted tasks get their health from `scheduler status` (S13), not from units.
 //! - **Health.** Each row's health command, run under `SPIRA_HEALTH_TIMEOUT` (`health.rs:25`). It is probed only for rows whose unit is active (`notify.rs:244-255`).
 //! - **`halted`.** Whether `run/world.halted` exists (`notify.rs:74-76`).
 //! - **`mail`.** `watchd::mail_health::inputs`, stats and directory listings only. The fingerprint covers `accounts.conf`'s mtime and length, the outgoing binary's stamp and each reader mailbox's unread count and oldest mtime; `due` is when each unread mailbox's oldest message reaches `SPIRA_MAIL_UNREAD_AGE`; `reply_fault` is the check's raised reply-path alarm. The next due time is reported as `Due`, which the engine ignores while this row declares no wake: the 300 s tick then meets a due time within one cadence.
@@ -47,7 +47,7 @@
 //!
 //! The carry is `inbox.notify.state = { pending: {row→(pos, at)}, unhealthy: {row→at}, stamp_backlog, stamp_health, sop_runs: {key→[at]}, mail_checked: {fingerprint, at} }`. Today these live in the files `<name>.pending`, `<name>.unhealthy`, `notify.escalated`, `notify-health.escalated` and `<name>.sop-runs`.
 //!
-//! The fixtures are the `notify.rs` tests at `:347-520`: age threshold, own-clock stamp, no re-escalation, refused ask not stamped, dead daemon, halted world, two asks from two stamps, and the three SOP cases. The `sop_run.rs` tests are fixtures too.
+//! The fixtures are the `notify.rs` tests at `:347-520`: age threshold, own-clock stamp, no re-escalation, refused ask not stamped, dead unit, halted world, two asks from two stamps, and the three SOP cases. The `sop_run.rs` tests are fixtures too.
 //!
 //! ## Act
 //!
@@ -284,10 +284,10 @@ fn stamp_age(lines: &[&String], now: i64) -> Option<i64> {
     lines.iter().filter_map(|l| l.strip_prefix('[').and_then(|r| r.split_once(']')).map(|(ts, _)| ts)).filter_map(watchd::iso8601::parse_utc).min().map(|oldest| now - oldest).filter(|a| *a >= 0)
 }
 
-/// The unit a row's health is read from, as the snapshot names it: the watch unit of a daemon
-/// row, the `spira-<target>` unit of an extern row.
+/// The unit a row's health is read from, as the snapshot names it: the `spira-<target>` unit of
+/// an extern row.
 fn unit_of<'a>(snap: &'a Snapshot, row: &str) -> Option<(&'a String, &'a (String, u64))> {
-    snap.units.iter().find(|(u, _)| u.starts_with(&format!("spira-watch-{row}-")) || u.starts_with(&format!("spira-{row}-")) || u.as_str() == format!("spira-{row}.service"))
+    snap.units.iter().find(|(u, _)| u.starts_with(&format!("spira-{row}-")) || u.as_str() == format!("spira-{row}.service"))
 }
 
 /// `cmd_notify` and `notify_health` split pure: the backlog half, the health half, the ask.
@@ -436,7 +436,7 @@ fn context() -> Result<watchd::context::Context, String> {
 }
 
 /// The manifest's rows read through watchd's log+cursor contract, the unit facts of every
-/// daemon and extern row from the unit manager, each active row's health assertion, and the
+/// extern row from the unit manager, each active row's health assertion, and the
 /// halt marker. Of `mail_health` it reads only the inputs: no process, no mail.
 pub fn observe(units: Option<&dyn runtime::units::Units>) -> Result<String, String> {
     use watchd::manifest::Kind;
@@ -445,7 +445,6 @@ pub fn observe(units: Option<&dyn runtime::units::Units>) -> Result<String, Stri
     let mut snap = Snapshot { now: ctx.now.max(0) as u64, halted: std::path::Path::new(&ctx.run).join("world.halted").exists(), ..Snapshot::default() };
     for r in &rows {
         let kind = match r.kind {
-            Kind::Daemon => "daemon",
             Kind::Log => "log",
             Kind::Extern => "extern",
             Kind::Off => continue,
@@ -460,7 +459,6 @@ pub fn observe(units: Option<&dyn runtime::units::Units>) -> Result<String, Stri
         }
         snap.rows.push(view);
         let unit = match r.kind {
-            Kind::Daemon => watchd::paths::watch_unit_name(&r.name, &ctx.instance),
             Kind::Extern if ctx.instance.is_empty() => format!("spira-{}.service", r.target),
             Kind::Extern => format!("spira-{}-{}.service", r.target, ctx.instance),
             _ => continue,

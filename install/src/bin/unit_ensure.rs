@@ -57,7 +57,7 @@ fn run_main() -> ExitCode {
     let systemctl = RealSystemctl::from_env();
     let world_halted = bootstrap::world_halted();
     let no_suspend = |_: &str| false; // unit-ensure.sh never read ctrl.sh's suspended set either.
-    let ctx = Ctx { unit_dir: &dir, templates_dir: &templates_dir, host: &host, manifest: &manifest, systemctl: &systemctl, suspended: &no_suspend, world_halted, skip_migrate_watchers: false };
+    let ctx = Ctx { unit_dir: &dir, templates_dir: &templates_dir, host: &host, manifest: &manifest, systemctl: &systemctl, suspended: &no_suspend, world_halted };
 
     let r = ensure::run(&ctx, retire);
     for e in &r.errors {

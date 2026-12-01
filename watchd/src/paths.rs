@@ -16,7 +16,7 @@ pub fn logfile(run: &str, name: &str, kind: Kind, target: &str) -> Option<PathBu
     match kind {
         Kind::Off => None,
         Kind::Log => Some(PathBuf::from(target)),
-        Kind::Daemon | Kind::Extern => Some(watchd_dir(run).join(format!("{name}.log"))),
+        Kind::Extern => Some(watchd_dir(run).join(format!("{name}.log"))),
     }
 }
 
@@ -41,12 +41,6 @@ pub fn pendfile(run: &str, name: &str) -> PathBuf {
     watchd_dir(run).join(format!("{name}.pending"))
 }
 
-/// `watch_unit_name` — mirrors `inst_watch_name` in systemd/units.sh (one formula, two
-/// callers; see conf.sh). `instance` is `SPIRA_INSTANCE`, defaulting to `prod`.
-pub fn watch_unit_name(name: &str, instance: &str) -> String {
-    format!("spira-watch-{name}-{instance}.service")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -59,8 +53,7 @@ mod tests {
 
     #[test_id(tg7lode)]
     #[test]
-    fn daemon_and_extern_rows_point_at_our_own_log() {
-        assert_eq!(logfile("run", "pool", Kind::Daemon, "pool.sh"), Some(PathBuf::from("run/watchd/pool.log")));
+    fn extern_rows_point_at_our_own_log() {
         assert_eq!(logfile("run", "mail-deliver", Kind::Extern, "mail-deliver"), Some(PathBuf::from("run/watchd/mail-deliver.log")));
     }
 
@@ -68,12 +61,5 @@ mod tests {
     #[test]
     fn off_rows_have_no_log() {
         assert_eq!(logfile("run", "view", Kind::Off, "@SPIRA_VIEW@"), None);
-    }
-
-    #[test_id(trnqaqa)]
-    #[test]
-    fn unit_name_is_instance_qualified() {
-        assert_eq!(watch_unit_name("pool", "prod"), "spira-watch-pool-prod.service");
-        assert_eq!(watch_unit_name("pool", "dev"), "spira-watch-pool-dev.service");
     }
 }

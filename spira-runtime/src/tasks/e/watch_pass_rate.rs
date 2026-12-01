@@ -47,7 +47,7 @@
 //!
 //! ## Replaces
 //!
-//! - `spira-watch-pass-rate-prod.service`; row `spira/watchers:161`.
+//! - The `pass-rate` watcher row and its unit.
 //! - Children: `bash lib.sh` (`:165`), `awk` (`:174`), `date` (`:173`), `mail send` (`:184`).
 //! - Files retired: `run/watchd/pass-rate.{state,health,log,restarts}`.
 //! - Config pinned: `SPIRA_BATCH_LEDGER`, `SPIRA_PASS_RATE_WINDOW`, `SPIRA_PASS_RATE_MAX_PCT` (`spira/conf.d/SPIRA_PASS_RATE_*`).

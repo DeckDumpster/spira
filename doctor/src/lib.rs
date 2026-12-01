@@ -113,7 +113,6 @@ pub fn run(w: &dyn World) -> i32 {
             title: "systemd units",
             lines: {
                 let mut v = check_failed_units(w);
-                v.extend(check_orphan_units(w));
                 v.extend(check_prod_checkout(w));
                 v.extend(check_dovecot_dropin(w));
                 v
@@ -873,42 +872,6 @@ pub fn check_failed_units(w: &dyn World) -> Vec<Line> {
             })
             .collect(),
     }
-}
-
-// ============================================================================ orphan units
-
-pub fn check_orphan_units(w: &dyn World) -> Vec<Line> {
-    let rows = match w.watchd_manifest() {
-        Ok(r) => r,
-        Err(_) => return vec![fail("cannot read the watcher manifest", "Check: watchd manifest")],
-    };
-    let mut known: Vec<&str> = Vec::new();
-    for line in rows.lines() {
-        let mut parts = line.split('|');
-        let name = parts.next().unwrap_or("");
-        let kind = parts.next().unwrap_or("");
-        if !name.is_empty() && kind == "daemon" {
-            known.push(name);
-        }
-    }
-    let inst = w.env("SPIRA_INSTANCE").filter(|v| !v.is_empty()).unwrap_or_else(|| "prod".to_string());
-    let pattern = format!("spira-watch-*-{inst}.service");
-    let units = match w.systemd_enabled_unit_files(&pattern) {
-        Ok(u) => u,
-        Err(e) => return vec![fail(format!("cannot query watch unit files: {}", e.lines().next().unwrap_or("")), "Check the systemd user manager: systemctl --user status")],
-    };
-    let mut out = Vec::new();
-    for unit in &units {
-        let wname = unit.strip_prefix("spira-watch-").unwrap_or(unit).strip_suffix(&format!("-{inst}.service")).unwrap_or(unit);
-        if known.contains(&wname) {
-            continue;
-        }
-        out.push(fail(format!("{unit} is enabled but '{wname}' has no daemon row in the manifest"), "Check: watchd prune"));
-    }
-    if out.is_empty() {
-        out.push(ok("no orphan spira-watch units"));
-    }
-    out
 }
 
 // ============================================================================ prod checkout

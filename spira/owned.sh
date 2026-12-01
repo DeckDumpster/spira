@@ -35,7 +35,7 @@ _owned_inst="${2:-}"
 [ -n "$_owned_inst" ] && export SPIRA_INSTANCE="$_owned_inst"
 
 . "$HERE/conf.sh"
-# units-install runs watchd, which names its home from the environment and never searches.
+# units-install resolves its templates and host values from the home named here.
 export SPIRA_HOME
 
 # Test seams. conf.sh already exports SPIRA_SYSTEMCTL.
@@ -46,10 +46,10 @@ UNITDIR="${HOME}/.config/systemd/user"
 _owned_user="${USER:-$(id -un 2>/dev/null || true)}"
 
 # THE UNIT MANIFEST, from units-install itself (sp-31dm0: systemd/units.sh is retired; the
-# manifest — UNITS/ENABLE/OPTIONAL/UNBUILT, inst_name, inst_watch_name — is install/src/
+# manifest — UNITS/ENABLE/OPTIONAL/UNBUILT, inst_name — is install/src/
 # manifest.rs now). `--list-manifest` prints the installed names already resolved for
 # $SPIRA_INSTANCE, so this reads them directly rather than re-deriving inst_name/
-# inst_watch_name in bash a second time (law-prefer-the-real-dependency).
+# it in bash a second time (law-prefer-the-real-dependency).
 declare -a _OWNED_UNIT_NAMES=() _OWNED_UNBUILT_NAMES=()
 # Captured first: a failure inside <(...) is invisible, and reads as a box that owns no units.
 _owned_manifest="$(units-install --list-manifest)" || {

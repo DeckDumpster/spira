@@ -79,7 +79,7 @@ fn functions_in(text: &str) -> Vec<Func> {
     while i < lines.len() {
         if let Some((name, rest)) = header_open(lines[i]) {
             // A one-liner (`log() { printf '...'; }`) closes on the same line — the
-            // common shape for this file's `log`/`die`/`ghq`/`watch_unit_name`. Anything
+            // common shape for this file's `log`/`die`/`ghq`. Anything
             // else (a header followed by nothing, or by a trailing `# comment`) opens a
             // multi-line body, closed by a lone `}` at column 0 — this file's own
             // convention, verified across every function in it.

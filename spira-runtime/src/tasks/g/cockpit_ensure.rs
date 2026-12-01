@@ -353,7 +353,7 @@ pub(crate) mod tests {
     #[test_id(t092cnj)]
     #[test]
     fn the_unit_it_starts_is_one_the_installer_ships() {
-        let m = install::manifest::build(&install::manifest::Inputs::default()).unwrap();
+        let m = install::manifest::build(&install::manifest::Inputs::default());
         assert!(m.units.iter().any(|u| u.name == UNIT), "{UNIT} is not in the manifest");
     }
 }

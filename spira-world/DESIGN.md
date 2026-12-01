@@ -46,14 +46,13 @@ crate.
 
 - `world stop [--why TEXT] [--hard]`: writes the halt stamp, then `scheduler halt <why>` on
   `SPIRA_RUNTIME_SOCKET` (every task's effects held, observation continues: the loop is the
-  scheduler's tasks, so there is no timer to stop), then stops work services (excluding cockpit/loom/watch@), and every live dwarf
+  scheduler's tasks, so there is no timer to stop), then stops work services (excluding cockpit/loom), and every live dwarf
   (through `slay`, never a bare kill). Exits non-zero, without printing STOPPED, if any
   work service could not be stopped or the scheduler did not take the halt. The keep list
   (`scheduler::KEEP`: spira-runtime, lc-serve's socket, dolt-beads, the watchdog) is never
   stopped.
-- `world start`: lifts the stamps, then `scheduler resume`; revives non-oneshot watchers
-  `--hard` stopped and work daemons; reports DEGRADED when the scheduler does not take the
-  resume.
+- `world start`: lifts the stamps, then `scheduler resume`; revives work daemons; reports
+  DEGRADED when the scheduler does not take the resume.
 - `world drain [--timeout N | --for N | --deadline N]` / `world resume`: the stamp-file
   contract is unchanged — `drain` gates new calls without stopping the dwarves already
   running, and halts the scheduler (`scheduler halt "world drain: <until>"`);

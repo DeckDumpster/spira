@@ -43,14 +43,10 @@ fn t1_script(d: &Path, script: &str, units_install: UnitsInstall) -> Command {
     let at = release.join("bin/units-install");
     match units_install {
         UnitsInstall::Real => {
-            // units-install reads the watcher manifest from its release's watchd, which sources
-            // that release's spira/conf.sh.
             std::os::unix::fs::symlink(&spira, release.join("spira")).unwrap();
-            for (krate, bin) in [("install", "units-install"), ("watchd", "watchd")] {
-                let dir = testkit::manifest_dir().parent().unwrap().join(krate);
-                let real = testkit::built_beside(&dir, &std::env::current_exe().unwrap(), bin);
-                std::os::unix::fs::symlink(real, release.join("bin").join(bin)).unwrap();
-            }
+            let dir = testkit::manifest_dir().parent().unwrap().join("install");
+            let real = testkit::built_beside(&dir, &std::env::current_exe().unwrap(), "units-install");
+            std::os::unix::fs::symlink(real, &at).unwrap();
         }
         UnitsInstall::Script(body) => testkit::write_exe(at, body),
         UnitsInstall::Missing => {}
