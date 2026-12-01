@@ -7,7 +7,7 @@ use crate::compose::{self, Member};
 use serde_json::Value;
 use spira_config::bounded::Counted as _;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub const FENCE: &str = "spawn-tally";
@@ -135,6 +135,26 @@ fn changed(tree: &Path, base: &str) -> Result<Vec<String>, String> {
     Ok(String::from_utf8_lossy(&out.stdout).split('\0').filter(|p| !p.is_empty()).map(String::from).collect())
 }
 
+/// With no file here clippy walks up to the workspace's own, which bans no start: a pass that
+/// checked nothing.
+fn conf_dir(tree: &Path) -> Result<PathBuf, String> {
+    let conf = tree.join(CONF_DIR).canonicalize().map_err(|e| format!("{CONF_DIR}: {e}"))?;
+    if !conf.join("clippy.toml").is_file() {
+        return Err(format!("{CONF_DIR}/clippy.toml is missing, so no start would be refused"));
+    }
+    Ok(conf)
+}
+
+fn clippy(tree: &Path, conf: &Path, scope: &[String]) -> Command {
+    let mut cmd = Command::new("cargo");
+    cmd.args(["clippy", "--locked", "--no-deps", "--lib"])
+        .args(scope.iter().flat_map(|c| ["-p", c.as_str()]))
+        .args(["--message-format=json", "--", "-A", "clippy::all", "-W", LINT])
+        .env("CLIPPY_CONF_DIR", conf)
+        .current_dir(tree);
+    cmd
+}
+
 fn check(tree: &Path, base: &str) -> Result<Verdict, String> {
     // batch-job: cargo resolving the workspace under full gate load
     let meta = Command::new("cargo")
@@ -151,12 +171,7 @@ fn check(tree: &Path, base: &str) -> Result<Verdict, String> {
         Plan::Skip(line) => return Ok(Verdict { rc: 0, lines: vec![line] }),
         Plan::Check(scope) => scope,
     };
-    // With no file here clippy walks up to the workspace's own, which bans no start: a pass
-    // that checked nothing.
-    let conf = tree.join(CONF_DIR).canonicalize().map_err(|e| format!("{CONF_DIR}: {e}"))?;
-    if !conf.join("clippy.toml").is_file() {
-        return Err(format!("{CONF_DIR}/clippy.toml is missing, so no start would be refused"));
-    }
+    let conf = conf_dir(tree)?;
     // batch-job: cargo answering for its own subcommand
     let present = Command::new("cargo").args(["clippy", "--version"]).current_dir(tree).counted().output().map_err(|e| format!("cargo clippy --version: {e}"))?;
     if !present.status.success() {
@@ -164,15 +179,7 @@ fn check(tree: &Path, base: &str) -> Result<Verdict, String> {
     }
     eprintln!("gate {FENCE}: cargo clippy --lib over {} crates", scope.len());
     // batch-job: a compile of the scoped crates
-    let run = Command::new("cargo")
-        .args(["clippy", "--locked", "--no-deps", "--lib"])
-        .args(scope.iter().flat_map(|c| ["-p", c.as_str()]))
-        .args(["--message-format=json", "--", "-A", "clippy::all", "-W", LINT])
-        .env("CLIPPY_CONF_DIR", &conf)
-        .current_dir(tree)
-        .counted()
-        .output()
-        .map_err(|e| format!("cargo clippy: {e}"))?;
+    let run = clippy(tree, &conf, &scope).counted().output().map_err(|e| format!("cargo clippy: {e}"))?;
     Ok(judge(run.status.code(), &String::from_utf8_lossy(&run.stdout), &String::from_utf8_lossy(&run.stderr), scope.len()))
 }
 
@@ -285,6 +292,36 @@ mod tests {
         assert_eq!(v.rc, crate::engine::NOVERDICT);
         let said = v.lines.join("\n");
         assert!(said.contains("no such command") && said.contains("rustup component add clippy"), "{said}");
+    }
+
+    #[test_id(tfymmva)]
+    #[test]
+    fn the_shipped_clippy_config_bans_all_three_std_starts() {
+        let root = testkit::manifest_dir().join("..");
+        let text = std::fs::read_to_string(conf_dir(&root).unwrap().join("clippy.toml")).unwrap();
+        let conf: toml::Table = text.parse().unwrap();
+        let banned: BTreeSet<&str> = conf["disallowed-methods"].as_array().unwrap().iter().filter_map(|m| m["path"].as_str()).collect();
+        assert_eq!(banned, BTreeSet::from(["std::process::Command::output", "std::process::Command::spawn", "std::process::Command::status"]));
+    }
+
+    #[test_id(trprb0e)]
+    #[test]
+    fn a_tree_without_the_fences_clippy_config_is_refused_not_passed() {
+        let t = testkit::TempDir::new("spawn-tally-conf");
+        assert!(conf_dir(t.path()).unwrap_err().contains(CONF_DIR));
+        std::fs::create_dir_all(t.path().join(CONF_DIR)).unwrap();
+        assert!(conf_dir(t.path()).unwrap_err().contains("no start would be refused"));
+    }
+
+    #[test_id(tucx5p4)]
+    #[test]
+    fn clippy_judges_only_the_scoped_libraries_under_the_fences_own_config() {
+        let cmd = clippy(Path::new("tree"), Path::new("conf"), &["a".into(), "b".into()]);
+        let args: Vec<&str> = cmd.get_args().filter_map(|a| a.to_str()).collect();
+        assert_eq!(args.join(" "), "clippy --locked --no-deps --lib -p a -p b --message-format=json -- -A clippy::all -W clippy::disallowed_methods");
+        let env: Vec<_> = cmd.get_envs().collect();
+        assert_eq!(env, [("CLIPPY_CONF_DIR".as_ref(), Some("conf".as_ref()))]);
+        assert_eq!(cmd.get_current_dir(), Some(Path::new("tree")));
     }
 
     const ARTIFACT: &str = r#"{"reason":"compiler-artifact"}"#;

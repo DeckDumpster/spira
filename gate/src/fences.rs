@@ -313,6 +313,31 @@ mod tests {
         run_with(&[name.into(), "--repo".into(), root.into(), "--tip".into(), tip.into(), "--base".into(), "main".into()], &[("PATH".to_string(), std::env::var("PATH").unwrap_or_default())])
     }
 
+    // Real bash: the shipped step against a gate that predates the subcommand, and one that lists it.
+    #[test_id(t395y4d)]
+    #[test]
+    fn the_shipped_spawn_tally_half_skips_a_gate_that_predates_it_and_runs_one_that_lists_it() {
+        let d = crate::def::parse(&std::fs::read_to_string(root().join(crate::def::PATH)).unwrap()).unwrap();
+        let half = crate::compose::chain_steps(&d.command()).unwrap().into_iter().find(|s| s.contains(" spawn-tally ")).unwrap();
+        let t = testkit::TempDir::new("gate-old-release");
+        let old = crate::USAGE.lines().filter(|l| !l.contains("spawn-tally")).collect::<Vec<_>>().join("\n");
+        assert!(crate::USAGE.contains("gate spawn-tally "), "the running gate lists it");
+        for (name, usage, rc) in [("old", old.as_str(), 0), ("new", crate::USAGE, 1)] {
+            let bin = t.path().join(name);
+            std::fs::write(bin.with_extension("usage"), usage).unwrap();
+            testkit::write_exe(&bin, &format!("#!{}\n[ \"$1\" = -h ] || exit 1\ncat \"$0.usage\"\n", system_paths::BIN_SH));
+            let got = std::process::Command::new(system_paths::BIN_BASH)
+                .args(["-c", &half])
+                .env_clear()
+                .env("PATH", system_paths::SYSTEM_PATH_MIN)
+                .env("SPIRA_FIXTURE_BIN", &bin)
+                .env("SPIRA_GATE_BASE", "main")
+                .status()
+                .unwrap();
+            assert_eq!(got.code(), Some(rc), "{name}: {half}");
+        }
+    }
+
     // Real bash and git: which binary a fence process is handed.
     #[test_id(tern35q)]
     #[test]

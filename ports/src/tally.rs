@@ -192,6 +192,22 @@ mod tests {
         assert_eq!(starts, BTreeMap::from([("prog".to_string(), 1)]));
     }
 
+    #[test_id(t6inefr)]
+    #[test]
+    fn a_counted_output_that_fails_is_counted_once() {
+        let (out, starts) = counting(|| Command::new("nonexistent/prog").counted().output());
+        assert!(out.is_err(), "{out:?}");
+        assert_eq!(starts, BTreeMap::from([("prog".to_string(), 1)]));
+    }
+
+    #[test_id(tih4701)]
+    #[test]
+    fn a_counted_spawn_that_fails_is_counted_once() {
+        let (out, starts) = counting(|| Command::new("nonexistent/prog").counted().spawn().map(|_| ()));
+        assert!(out.is_err(), "{out:?}");
+        assert_eq!(starts, BTreeMap::from([("prog".to_string(), 1)]));
+    }
+
     #[test_id(tfhbfyn)]
     #[test]
     fn the_threads_read_calls_rise_with_each_read_and_a_sample_does_not_count_itself() {

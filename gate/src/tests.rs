@@ -7284,7 +7284,7 @@ fn only_a_leading_help_flag_asks_for_help() {
 #[test_id(tzouqet)]
 #[test]
 fn usage_names_every_form_main_dispatches() {
-    for form in ["<branch> [repo-name]", "--home", "--release-bins", "--definition", "gate wait", "gate fences", "gate fixture-config", "gate fence-run", "gate status", "gate cancel"] {
+    for form in ["<branch> [repo-name]", "--home", "--release-bins", "--definition", "gate wait", "gate fences", "gate fixture-config", "gate spawn-tally", "gate fence-run", "gate status", "gate cancel"] {
         assert!(crate::USAGE.contains(form), "{form} missing from {}", crate::USAGE);
     }
 }
