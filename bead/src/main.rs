@@ -2591,26 +2591,26 @@ mod tests {
     fn a_kind_lookup_that_answered_with_a_type_is_that_type() {
         use std::os::unix::process::ExitStatusExt;
         let out = std::process::Output { status: std::process::ExitStatus::from_raw(0), stdout: b"task\n".to_vec(), stderr: vec![] };
-        assert_eq!(classify_type_of("/h/schema.sh", Ok(out)), Ok("task".to_string()));
+        assert_eq!(classify_type_of("h/schema.sh", Ok(out)), Ok("task".to_string()));
     }
 
     #[test_id(tb2m5o0)]
     #[test]
     fn only_schema_shs_no_such_kind_answer_is_undeclared() {
-        assert_eq!(classify_type_of("/h/schema.sh", exited(2, "schema: no such kind: wrok\n")), Err(KindLookup::Undeclared));
+        assert_eq!(classify_type_of("h/schema.sh", exited(2, "schema: no such kind: wrok\n")), Err(KindLookup::Undeclared));
     }
 
     #[test_id(tvvofdb)]
     #[test]
     fn a_lookup_killed_at_its_deadline_is_a_failure_naming_exit_and_path() {
-        let Err(KindLookup::Failed(obs)) = classify_type_of("/h/schema.sh", exited(124, "")) else { panic!("not a failure") };
-        assert!(obs.contains("exit 124") && obs.contains("/h/schema.sh"), "{obs}");
+        let Err(KindLookup::Failed(obs)) = classify_type_of("h/schema.sh", exited(124, "")) else { panic!("not a failure") };
+        assert!(obs.contains("exit 124") && obs.contains("h/schema.sh"), "{obs}");
     }
 
     #[test_id(tfskb7g)]
     #[test]
     fn exit_two_from_the_usage_branch_is_a_failure_not_an_undeclared_kind() {
-        let got = classify_type_of("/h/schema.sh", exited(2, "usage: schema.sh type-of <kind>"));
+        let got = classify_type_of("h/schema.sh", exited(2, "usage: schema.sh type-of <kind>"));
         assert!(matches!(got, Err(KindLookup::Failed(ref o)) if o.contains("exit 2") && o.contains("usage")), "{got:?}");
     }
 
@@ -2619,15 +2619,15 @@ mod tests {
     fn a_lookup_killed_by_a_signal_names_the_signal() {
         use std::os::unix::process::ExitStatusExt;
         let out = std::process::Output { status: std::process::ExitStatus::from_raw(9), stdout: vec![], stderr: vec![] };
-        let got = classify_type_of("/h/schema.sh", Ok(out));
+        let got = classify_type_of("h/schema.sh", Ok(out));
         assert!(matches!(got, Err(KindLookup::Failed(ref o)) if o.contains("signal 9")), "{got:?}");
     }
 
     #[test_id(t3k2nqw)]
     #[test]
     fn a_lookup_that_could_not_spawn_names_the_error() {
-        let got = classify_type_of("/h/schema.sh", Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no such file")));
-        assert!(matches!(got, Err(KindLookup::Failed(ref o)) if o.contains("no such file") && o.contains("/h/schema.sh")), "{got:?}");
+        let got = classify_type_of("h/schema.sh", Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no such file")));
+        assert!(matches!(got, Err(KindLookup::Failed(ref o)) if o.contains("no such file") && o.contains("h/schema.sh")), "{got:?}");
     }
 
     #[test_id(twdj93f)]
@@ -2644,7 +2644,7 @@ mod tests {
     #[test_id(tm3cf6d)]
     #[test]
     fn the_refusal_text_separates_a_wrong_kind_from_a_lookup_that_did_not_run() {
-        let (line, code) = kind_refusal("work", &KindLookup::Failed("/h/schema.sh: exit 124: ".into()));
+        let (line, code) = kind_refusal("work", &KindLookup::Failed("h/schema.sh: exit 124: ".into()));
         assert_eq!(code, 75);
         assert!(line.contains("cannot look up kind work") && line.contains("exit 124") && line.ends_with("retry") && !line.contains("unknown kind"), "{line}");
         assert_eq!(kind_refusal("wrok", &KindLookup::Undeclared), ("bead: unknown kind: wrok".to_string(), 2));
