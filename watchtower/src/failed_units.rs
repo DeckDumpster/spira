@@ -1,11 +1,9 @@
-//! Failed spira-* and shared systemd units (sp-niqjl). The Units port gives the CURRENT list; a state file persists the pass each unit was FIRST seen failing,
+//! Failed spira-* and shared systemd units (sp-niqjl). The Units port gives the CURRENT list; the caller persists the pass each unit was FIRST seen failing,
 //! because a unit crash-looping every 30s re-enters `activating` then `failed` on every
 //! restart and systemd's own timestamps never age past one restart interval. One escalation
-//! per failure, not per pass — a unit still in the state file with its escalated flag set
-//! does not re-file; a unit that recovers (absent from the current list) is dropped, so a
-//! later, unrelated failure of the same unit starts its own clock.
-
-use std::path::Path;
+//! per failure, not per pass — a unit carried with its escalated flag set does not re-file; a
+//! unit that recovers (absent from the current list) is dropped, so a later, unrelated failure
+//! of the same unit starts its own clock.
 
 use runtime::units::{UnitHandle, UnitState, Units};
 
@@ -51,35 +49,7 @@ pub struct StateRow {
     pub invocation: String,
 }
 
-pub fn parse_state(text: &str) -> Vec<StateRow> {
-    let mut out = Vec::new();
-    for line in text.lines() {
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() != 3 && parts.len() != 4 {
-            continue;
-        }
-        let Ok(first_seen) = parts[1].parse::<i64>() else {
-            continue;
-        };
-        out.push(StateRow {
-            unit: parts[0].to_string(),
-            first_seen,
-            escalated: parts[2] == "1",
-            invocation: parts.get(3).filter(|i| **i != "-").map(|i| i.to_string()).unwrap_or_default(),
-        });
-    }
-    out
-}
-
-pub fn render_state(rows: &[StateRow]) -> String {
-    let mut s = String::new();
-    for r in rows {
-        s.push_str(&format!("{} {} {} {}\n", r.unit, r.first_seen, if r.escalated { 1 } else { 0 }, if r.invocation.is_empty() { "-" } else { &r.invocation }));
-    }
-    s
-}
-
-/// The pure per-unit decision: given what the state file had for this unit (or none, a
+/// The pure per-unit decision: given what the caller carried for this unit (or none, a
 /// first sighting), what its new row should be and whether this pass must escalate. The age
 /// is of one failed invocation: a row of another invocation starts over.
 pub fn decide(now: i64, unit: &str, invocation: &str, prev: Option<&StateRow>, warn_mins: i64) -> (StateRow, bool) {
@@ -99,19 +69,6 @@ pub fn decide(now: i64, unit: &str, invocation: &str, prev: Option<&StateRow>, w
         },
         should_escalate,
     )
-}
-
-pub fn read_state_file(path: &Path) -> Vec<StateRow> {
-    std::fs::read_to_string(path)
-        .map(|t| parse_state(&t))
-        .unwrap_or_default()
-}
-
-pub fn write_state_file(path: &Path, rows: &[StateRow]) {
-    let tmp = path.with_extension("tmp");
-    if std::fs::write(&tmp, render_state(rows)).is_ok() {
-        let _ = std::fs::rename(&tmp, path);
-    }
 }
 
 #[cfg(test)]
@@ -224,17 +181,6 @@ mod tests {
         assert!(row.escalated);
     }
 
-    #[test_id(t8t9dyo)]
-    #[test]
-    fn state_file_round_trips_through_parse_and_render() {
-        let rows = vec![
-            StateRow { unit: "a.service".into(), first_seen: 100, escalated: true, invocation: "i1".into() },
-            StateRow { unit: "b.service".into(), first_seen: 200, escalated: false, invocation: String::new() },
-        ];
-        let text = render_state(&rows);
-        assert_eq!(parse_state(&text), rows);
-    }
-
     #[test_id(tguibod)]
     #[test]
     fn a_new_invocation_restarts_the_age_and_clears_escalated() {
@@ -253,16 +199,6 @@ mod tests {
         assert!(esc && row.escalated);
         let (_, again) = decide(1_000_000 + 46 * 60, "u", "i1", Some(&row), 15);
         assert!(!again);
-    }
-
-    #[test_id(twrlyvs)]
-    #[test]
-    fn a_state_row_written_before_invocations_reads_as_another_invocation() {
-        let rows = parse_state("u 1000000 1\n");
-        assert_eq!(rows[0].invocation, "");
-        let (row, esc) = decide(1_000_000 + 60 * 60, "u", "i1", Some(&rows[0]), 15);
-        assert!(!esc);
-        assert_eq!(row.first_seen, 1_000_000 + 60 * 60);
     }
 
     #[test_id(tc5kssw)]

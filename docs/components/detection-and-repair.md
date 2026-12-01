@@ -114,9 +114,8 @@ Where two detectors both act on one condition, the reader gets two signals: for 
 mail and an alarm, for a held queue lock the same pair, for slow reads two alarms under different
 references. Nothing reconciles them.
 
-One piece of logic exists twice: the moot-sweep of operator asks exists in `watchtower`'s sweep module while
-the scheduler runs its own task for the same purpose. The standalone programs of this group (`strand`,
-`mimir-trigger`) repeat passes the scheduler already runs from the libraries.
+The standalone programs of this group (`strand`, `mimir-trigger`) repeat passes the scheduler already runs
+from the libraries.
 
 ## Contracts with other groups
 

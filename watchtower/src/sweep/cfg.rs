@@ -1,5 +1,5 @@
-//! Every threshold and path the sweep reads, with the bash's own defaults. `main.rs`
-//! builds this from the environment once; everything downstream takes it by reference.
+//! Every threshold and path the sweep reads, with the bash's own defaults. `process::sweep_cfg`
+//! builds it; everything downstream takes it by reference.
 
 use std::path::PathBuf;
 
@@ -7,8 +7,8 @@ pub struct Cfg {
     pub spira_run: PathBuf,
     /// Where the scheduler keeps the cockpit document; none without a runtime directory.
     pub cockpit_view_dir: Option<PathBuf>,
-    /// The REAL `spira/` install directory (where `lib.sh` and its
-    /// siblings actually live), found via `main::lib_sh_dir` — never `$SPIRA_HOME`, which a
+    /// The REAL `spira/` install directory (where `lib.sh` and its siblings actually live),
+    /// found via `process::lib_sh_dir` — never `$SPIRA_HOME`, which a
     /// caller may point elsewhere for data purposes while still expecting lib.sh's actual
     /// code (sp-lnmbq: the idle-while-ready fixture does exactly this).
     pub lib_sh_dir: String,
@@ -45,20 +45,11 @@ pub struct Cfg {
     pub prompt_file: Option<PathBuf>,
     pub lapsed_dir: Option<PathBuf>,
     pub lapsed_marker: Option<PathBuf>,
-    pub failed_units_state: Option<PathBuf>,
     pub throttle_stamp: Option<PathBuf>,
     pub queue_throttle_override: String,
 
     /// The store's client: bd's rows through its content door.
     pub lc: spira_store::lc_call::LcClient,
-    /// `COCKPIT_DB`; `None` when it does not resolve (the moot-sweep then checks nothing).
-    pub cockpit_db: Option<String>,
-    /// `SPIRA_MOOT_TIMEOUT`.
-    pub moot_timeout_s: u64,
-    /// `SPIRA_RESOLVE_SH`, else `resolve`.
-    pub resolve_bin: String,
-    /// `spira-lc`: whether an incident bead is unfinished is its lifecycle row's answer.
-    pub lc_bin: String,
 }
 
 impl Cfg {
@@ -75,11 +66,6 @@ impl Cfg {
             .clone()
             .unwrap_or_else(|| self.spira_run.join("lapsed.swept"))
     }
-    pub fn failed_units_state(&self) -> PathBuf {
-        self.failed_units_state
-            .clone()
-            .unwrap_or_else(|| self.spira_run.join("failed-units.state"))
-    }
     pub fn throttle_stamp(&self) -> PathBuf {
         self.throttle_stamp
             .clone()
@@ -87,16 +73,6 @@ impl Cfg {
     }
     pub fn gate_log(&self) -> PathBuf {
         self.gate_log.clone().unwrap_or_else(|| self.spira_run.join("gate.log"))
-    }
-    pub fn moot(&self) -> super::moot::MootCfg {
-        super::moot::MootCfg {
-            db: self.cockpit_db.clone(),
-            lc: self.lc.clone(),
-            ask_label: self.ask_label.clone(),
-            timeout_s: self.moot_timeout_s,
-            resolve: self.resolve_bin.clone(),
-            proc: std::sync::Arc::new(runtime::ports::SysProc),
-        }
     }
 }
 
@@ -138,14 +114,9 @@ impl Cfg {
             prompt_file: None,
             lapsed_dir: None,
             lapsed_marker: None,
-            failed_units_state: Some(d.join("failed-units.state")),
             throttle_stamp: None,
             queue_throttle_override: String::new(),
             lc: spira_store::lc_call::LcClient::socket("does/not/exist/lc.sock"),
-            cockpit_db: None,
-            moot_timeout_s: 30,
-            resolve_bin: "resolve".into(),
-            lc_bin: "does/not/exist/spira-lc".into(),
         }
     }
 }

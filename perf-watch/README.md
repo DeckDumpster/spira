@@ -22,9 +22,8 @@ Config keys: `SPIRA_READ_WATCH_BUDGET_MS`, `SPIRA_READ_WATCH_INTERVAL`, `SPIRA_R
 The probes file has one probe per line, `<name><TAB><command>`; blank lines and lines starting `#` are
 skipped. The shipped list is `spira/perf-probes`.
 
-Library: `Probe`, `parse_probes`, `Clock`, `Runner`, `Settings`, `Health`, `Timing`, `Pass`, `due`,
-`run_pass`, `settle`, `pass`, `time_probes`, `alarms`, `slow_samples`, `caller_counts`, `top_callers`,
-`alarm_key`, `alarm_probe`, `append_line`, `push_timings`, `SCOPED`.
+Library: `Probe`, `parse_probes`, `Settings`, `Health`, `Timing`, `Pass`, `due`, `settle`, `alarms`,
+`slow_samples`, `caller_counts`, `top_callers`, `alarm_key`, `alarm_probe`, `push_timings`.
 
 Under the scheduler, each standing alarm is held as a retained value on `watch/perf-watch/<probe>`. Probe
 durations are pushed as the metric `spira_perf_watch_probe_seconds` with a `probe` label.
@@ -63,6 +62,5 @@ alarm prints.
 
 ## How it is tested
 
-Unit tests in `src/lib.rs` use a fake `Clock` and a fake `Runner` with scripted durations, errors and stats
-output. `tests/no_fork_edges.rs` (feature `integration`) scans for unmarked launches of harness programs.
+Unit tests in `src/lib.rs` run `due`, `settle` and `alarms` over hand-built timings and stats output. `tests/no_fork_edges.rs` (feature `integration`) scans for unmarked launches of harness programs.
 The task is tested in `spira-runtime/tests/it/task_d_watch_perf.rs`.

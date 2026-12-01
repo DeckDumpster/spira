@@ -36,10 +36,10 @@
 //!
 //! `decide(carry, data) -> (Carry, Acts)` is made of:
 //!
-//! - **`render::is_nominal`** (`sweep/render.rs:62-74`): lapsed = 0, snapshot fresh, no no-verdict streak at the escalation bar, not draining, not throttled, no disk/mem/CPU breach, no slow probe, failed units known and empty.
+//! - **`is_nominal`**: lapsed = 0, snapshot fresh, no no-verdict streak at the escalation bar, not draining, not throttled, no disk/mem/CPU breach, no slow probe, failed units known and empty.
 //! - **`render::render`** (`render.rs:76…`), which produces the prompt.
-//! - **The 13 escalation predicates** in `escalate::run` (`sweep/escalate.rs:21-36`).
-//! - **The halt guard**: halted means no acts at all (`sweep/mod.rs:32-39`).
+//! - **The escalation predicates**: `escalate::thresholds`, the failed-unit rule and the drain check.
+//! - **The halt guard**: halted means no acts at all.
 //!
 //! Carry: `{ lapsed_marker, failed_units rows, cpu_throttle samples }`. Today these are `run/lapsed.swept`, `run/failed-units.state` and `run/cpu-throttle.state` (`cfg.rs:63-71`, `escalate.rs:63-64`). It is emitted as `watch.tower.state`.
 //!
@@ -266,7 +266,7 @@ pub struct Prompt {
     pub lapsed_now: Option<String>,
 }
 
-/// `render::is_nominal` over the snapshot: nothing lapsed, a fresh snapshot, no no-verdict
+/// Whether the snapshot is nominal: nothing lapsed, a fresh snapshot, no no-verdict
 /// streak at the escalation bar, not draining, not throttled, no disk/mem/CPU breach, no slow
 /// probe, and the failed units known and empty.
 pub fn is_nominal(s: &Snapshot, snap_stale_s: u64, noverdict_max: u64) -> bool {
@@ -287,9 +287,9 @@ fn spec(name: &str, key: String, input: String, deadline_ms: u64) -> EffectSpec 
     EffectSpec::keyed(name, key, input, deadline_ms)
 }
 
-/// `is_nominal`, `render`, the 13 escalation predicates and the halt guard.
+/// `is_nominal`, `render`, the escalation predicates and the halt guard.
 pub fn decide(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Carry, Vec<EffectSpec>) {
-    // A DELIBERATELY STOPPED WORLD MUST NOT FILE (`sweep/mod.rs:27-39`): nothing at all.
+    // A DELIBERATELY STOPPED WORLD MUST NOT FILE: nothing at all.
     if snap.halted {
         return (carry.clone(), vec![]);
     }
@@ -332,7 +332,7 @@ pub fn decide(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Car
         next.alarmed.insert(reference, now);
         acts.push(spec(ALARM, key, serde_json::to_string(&f).unwrap_or_default(), STORE_DEADLINE_MS));
     };
-    // The failed-unit escalation (`escalate.rs:59-96`), its first-seen rows carried.
+    // The failed-unit escalation, its first-seen rows carried.
     if let Some(units) = &snap.failed_units {
         let (mut rows, mut escalated) = (BTreeMap::new(), std::collections::BTreeSet::new());
         for unit in units {
@@ -411,7 +411,7 @@ fn atomic_write(path: &std::path::Path, body: &str) -> Result<(), String> {
 }
 
 /// `run/ops-sweep-prompt.txt`, atomically (`persona.ops` reads it as its stdin), then the
-/// lapse marker, as `sweep::write_report` writes them.
+/// lapse marker.
 pub fn prompt(input: &str) -> Result<String, String> {
     let p: Prompt = serde_json::from_str(input).map_err(|e| format!("{PROMPT}: {e}"))?;
     let cfg = watchtower::process::sweep_cfg()?;
@@ -512,5 +512,29 @@ mod tests {
         assert!(is_nominal(&nominal_with(2), 60, 3));
         assert!(!is_nominal(&nominal_with(3), 60, 3));
         assert!(is_nominal(&nominal_with(4), 60, 5), "the bar is the configured one, not a literal 3");
+    }
+
+    #[test_id(t3ijuev)]
+    #[test]
+    fn each_lapse_stale_snapshot_drain_throttle_breach_slow_probe_or_failed_unit_makes_a_sweep_not_nominal() {
+        let green = || nominal_with(0);
+        assert!(is_nominal(&green(), 60, 3), "positive control");
+        let broken = [
+            Snapshot { lapsed: vec!["lapsed#0".into()], ..green() },
+            Snapshot { lapsed_unknown: true, ..green() },
+            Snapshot { snap_age_s: Some(60), ..green() },
+            Snapshot { snap_age_s: None, ..green() },
+            Snapshot { draining: true, ..green() },
+            Snapshot { throttled: true, ..green() },
+            Snapshot { disk_breach: true, ..green() },
+            Snapshot { mem_breach: true, ..green() },
+            Snapshot { cpu_breach: true, ..green() },
+            Snapshot { slow_probes: vec!["gate".into()], ..green() },
+            Snapshot { failed_units: Some(vec!["spira-x.service".into()]), ..green() },
+            Snapshot { failed_units: None, ..green() },
+        ];
+        for (i, snap) in broken.iter().enumerate() {
+            assert!(!is_nominal(snap, 60, 3), "case {i}");
+        }
     }
 }

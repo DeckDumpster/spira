@@ -174,7 +174,6 @@ SPIRA_EPIC_LABELS spira-runtime/src/tasks/a/sentinel_pass.rs
 SPIRA_EVENT_COOLDOWN bead/src/main.rs
 SPIRA_EVENT_COOLDOWN spira/lib.sh
 SPIRA_EXCLUDE_LABELS strand/src/config.rs
-SPIRA_FAILED_UNITS_STATE watchtower/src/process.rs
 SPIRA_FAILED_UNITS_WARN_MINS watchtower/src/process.rs
 SPIRA_FENCE_TARGET_DIR spira/build-fence.sh
 SPIRA_FENRIR_AT incident/src/intake.rs
@@ -481,7 +480,6 @@ SPIRA_REPO_DERIVED spira/conf.sh
 SPIRA_REPO_DERIVED spira/lib.sh
 SPIRA_REQUIRE_EXPRESS dwarf/src/run.rs
 SPIRA_REQUIRE_EXPRESS spira-runtime/src/tasks/a/sentinel_call.rs
-SPIRA_RESOLVE_SH watchtower/src/process.rs
 SPIRA_ROUND_BATCH_ID testenv/src/settings.rs
 SPIRA_ROUND_MEMBERS testenv/src/settings.rs
 SPIRA_ROUND_VM_ACQUIRE_DEADLINE round-vm/src/config.rs

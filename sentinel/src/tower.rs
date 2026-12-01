@@ -178,3 +178,29 @@ fn publish_pressure(n: i64, run: &Path, psi_dir: &Path) -> Option<String> {
     let held = PRESSURE.get_or_init(|| Pressure::configured(run).inspect(Pressure::reconnect_recorded));
     run_pass(held.as_ref(), psi_dir, &spira_config::process::cfg, n.max(0) as u64)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // covers: UC-landing-merge-queue-12, UC-ops-detection-remediation-25
+    #[test_id(tlmjmc7)]
+    #[test]
+    fn a_halted_world_skips_every_check_but_the_load_fence() {
+        let t = testkit::TempDir::new("tower-halted");
+        let run_dir = t.path().display().to_string();
+        let toml = spira_config::process::fixture_toml(t.path(), &[("SPIRA_RUN", &run_dir)]);
+        let home = spira_config::process::fixture_home().display().to_string();
+        // No process carries this name, so the load fence touches nothing.
+        let _env = testkit::env(&[("SPIRA_TOML", toml.to_str()), ("SPIRA_HOME", Some(&home)), ("SPIRA_RELEASE", None), ("SPIRA_LOAD_FENCE_COMMS", Some("no-such-comm"))]);
+        std::fs::write(t.path().join("world.halted"), "").unwrap();
+        let carry = Carry::default();
+        spira_config::process::with_fresh(|| {
+            for check in CHECKS.iter().filter(|c| **c != "load-fence-check") {
+                assert_eq!(run(check, &carry), Ok(format!("watchtower: {check} skipped — world is halted")));
+            }
+            assert_eq!(run("load-fence-check", &carry), Ok("watchtower: load-fence-check ran".to_string()));
+        })
+        .unwrap();
+    }
+}

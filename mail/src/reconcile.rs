@@ -152,6 +152,8 @@ pub fn mark(state_dir: &Path, key: &str, line: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bead::fake::FakeBd;
+    use crate::bead::BdOut;
     use crate::sendmail::sendmail;
 
     struct Fx {
@@ -224,6 +226,33 @@ mod tests {
     }
 
     #[test_id(tu4pjxs)]
+    // covers: UC-operator-channel-16
+    #[test]
+    fn taking_the_messages_own_default_as_the_reply_closes_the_decision_with_that_default_as_the_verdict() {
+        let fx = Fx::new();
+        let q = fx.question("operator", "X-Spira-Default: take the accept-test default\nX-Spira-Bead: sp-dec1\n");
+        let orig = fs::read_to_string(find_message_by_id(&fx.root(), &format!("{q}@spira")).unwrap()).unwrap();
+        fx.reply(&q, "accept-1", &message::header_ci_before_blank(&orig, "x-spira-default"));
+        let got = fx.pending().remove(0);
+        let bd = FakeBd::new(vec![BdOut::ok(""), BdOut::ok("[]")]);
+        crate::bead::sendmail_close_bead(&bd, true, "sp-dec1", "decision", &got.para).unwrap();
+        let reason = bd.calls().into_iter().find(|c| c.0[0] == "close").and_then(|c| c.1).expect("a close with a reason");
+        assert_eq!(reason, "take the accept-test default");
+    }
+
+    // covers: UC-operator-channel-19
+    #[test_id(tkgla1e)]
+    #[test]
+    fn a_reply_about_a_bead_the_store_may_not_hold_is_delivered_and_marks_the_original_answered() {
+        let fx = Fx::new();
+        let q = fx.question("operator", "X-Spira-Bead: sp-missing\n");
+        fx.reply(&q, "ans-1", "the answer");
+        let names: Vec<String> = maildir::sorted_entries(&fx.root().join("operator").join("cur")).iter().filter_map(|f| f.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
+        assert!(names.iter().any(|n| n.starts_with(&q) && n.ends_with(":2,RS")), "{names:?}");
+        assert_eq!(maildir::sorted_entries(&fx.root().join("concierge").join("new")).len(), 1, "the reply reached the concierge");
+    }
+
+    #[test_id(t0m3e8n)]
     #[test]
     fn an_empty_reply_body_carries_a_paragraph_naming_the_mail_it_answered() {
         let fx = Fx::new();

@@ -16,9 +16,9 @@
 //!
 //! ## Decide
 //!
-//! - `decide(carry, snap, cfg) -> (Carry, Vec<Filing>)` is today's `due` (`lib.rs:232-249`) plus the selection half of `pass` (`lib.rs:291-317`): classes over baseline, not filed inside `repeat_secs`, worst first, at most `max_files`.
-//! - Carry is today's state file, `class key → filed_at` (`parse_state` / `render_state`, `lib.rs:217-229`). Keys older than 7 × repeat are pruned (`lib.rs:310`). It is emitted as `watch.refusals.state`.
-//! - A class is recorded only when its filing **succeeded** (`lib.rs:302-307`). The carry update therefore happens on the `effect.succeeded` of each `watch.refusals.file`, not at decide time.
+//! - `decide(carry, snap, cfg) -> (Carry, Vec<Filing>)` is `refusal_watch::due` plus the selection: classes over baseline, not filed inside `repeat_secs`, worst first, at most `max_files`.
+//! - Carry is `class key → filed_at`. Keys older than 7 × repeat are pruned. It is emitted as `watch.refusals.state`.
+//! - A class is recorded only when its filing **succeeded**. The carry update therefore happens on the `effect.succeeded` of each `watch.refusals.file`, not at decide time.
 //! - Config: `window_secs` 86400, `baseline` 5, `repeat_secs` 86400, `max_files` 10 (unit argv; defaults at `main.rs:13-18`).
 //! - Fixtures: `refusal-watch/src/tests.rs`:
 //!   - planted class over baseline filed (`:43`)
@@ -139,7 +139,7 @@ pub struct Filing {
 }
 
 fn lib_config(cfg: &Config) -> refusal_watch::Config {
-    refusal_watch::Config { window_secs: cfg.window_secs, baseline: cfg.baseline, repeat_secs: cfg.repeat_secs, max_files: cfg.max_files }
+    refusal_watch::Config { window_secs: cfg.window_secs, baseline: cfg.baseline, repeat_secs: cfg.repeat_secs }
 }
 
 fn signed(n: u64) -> i64 {
@@ -157,13 +157,13 @@ impl Class {
     }
 }
 
-/// The carry without keys older than 7 × repeat (`refusal-watch/src/lib.rs:310`).
+/// The carry without keys older than 7 × repeat.
 fn pruned(carry: &Carry, now: u64, cfg: &Config) -> Carry {
     let keep = cfg.repeat_secs.saturating_mul(7);
     Carry { filed: carry.filed.iter().filter(|(_, t)| now.saturating_sub(**t) < keep).map(|(k, t)| (k.clone(), *t)).collect() }
 }
 
-/// `due` plus the selection half of `pass`: the filings to request, worst first, at most
+/// `due` plus the selection: the filings to request, worst first, at most
 /// `max_files`; the carry changes here only by pruning.
 pub fn decide(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Carry, Vec<EffectSpec>) {
     let now = now_ms / 1000;

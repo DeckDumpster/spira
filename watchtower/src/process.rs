@@ -116,17 +116,9 @@ pub fn sweep_cfg() -> Result<sweep::Cfg, String> {
         prompt_file: getenv("SPIRA_WATCH_PROMPT_FILE").map(PathBuf::from),
         lapsed_dir: getenv("SPIRA_LAPSED_DIR").map(PathBuf::from),
         lapsed_marker: getenv("SPIRA_LAPSED_MARKER").map(PathBuf::from),
-        failed_units_state: getenv("SPIRA_FAILED_UNITS_STATE").map(PathBuf::from),
         throttle_stamp: getenv("SPIRA_THROTTLE_STAMP").map(PathBuf::from),
         queue_throttle_override: reg("SPIRA_QUEUE_THROTTLE_OVERRIDE")?,
-        cockpit_db: spira_config::process::cfg("COCKPIT_DB").ok().filter(|d| !d.is_empty()),
-        moot_timeout_s: getenv_i64("SPIRA_MOOT_TIMEOUT", 30).max(1) as u64,
-        resolve_bin: match getenv("SPIRA_RESOLVE_SH") {
-            Some(r) => r,
-            None => spira_config::release_env::tool("resolve")?,
-        },
         lc: spira_store::lc_call::LcClient::configured()?,
-        lc_bin: spira_store::lifecycle_row::lc_bin()?,
     })
 }
 

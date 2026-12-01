@@ -662,7 +662,7 @@ mod tests {
         assert_eq!(sendmail_close_bead(&bd, false, "sp-a", "question", "para").unwrap(), Vec::<String>::new());
     }
 
-    // covers: UC-operator-channel-15, UC-operator-channel-16
+    // covers: UC-operator-channel-15
     #[test_id(t531oav)]
     #[test]
     fn sendmail_close_bead_notes_every_upstream_work_bead() {

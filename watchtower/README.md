@@ -31,7 +31,7 @@ The detectors, by the name the sentinel runs them under (`<name>-check`):
 The standing conditions are `release-currency`, `failing-units`, `oom-restarts`, `pressure`, `disk-room`,
 `cold-overlap`, `release-store`, `rowless-beads` and `content-drift`.
 
-Library modules beyond the detectors: `sweep` (`collect`, `render`, `escalate`, `moot`, `cfg`), `incident`
+Library modules beyond the detectors: `sweep` (`collect`, `render`, `escalate`, `cfg`), `incident`
 (the seam to the incident library: `Finding`, `alarm`, `alarm_if_due`, `clear`, `clear_ended`),
 `host_section` and `host_real`, `pressure_topic`, `failed_units`, `cpu_throttle`, `disk_mem`, `fsstat`,
 `gate_wait`, `lapsed`, `branch_guard`, `io_writers`, `ctrl_gate`, `deadline`, `env`, `lc`, `log`, `process`.
@@ -63,7 +63,6 @@ References all begin `incident:`, for example `incident:queue-throttle-stall`,
 | `<run>/queue-throttled`, or the path in `SPIRA_THROTTLE_STAMP` | Present while the landing queue is throttled. |
 | `<queue dir>/<repo>/deploy-fault` | Read, and removed when the fault clears. |
 | `<run>/lapsed/` and `<run>/lapsed.swept` | Leases found lapsed, and the time of the last sweep written. |
-| `<run>/failed-units.state` | First-seen time and invocation per failed unit, so each failure is escalated once. |
 | `<run>/cpu-throttle.state`, `<run>/release-skew.since` | Previous readings the sweep and the skew detector compare against. |
 | `<run>/slow-queries.offset`, `<run>/slow-queries.quiet-since` | The byte offset read in the slow-query log, and since when it has been quiet. |
 | `<run>/conditions/pressure-band.json` | The band last published on `host/pressure`. |
@@ -77,13 +76,12 @@ References all begin `incident:`, for example `incident:queue-throttle-stall`,
 
 `sweep::collect` gathers every field under a per-probe deadline, so one slow source cannot stall the whole
 reading; a field that could not be read renders as `?`, never as zero. `render` lays the fields out as
-text. When nothing needs attention the sweep is one line beginning `SWEEP:NOMINAL`; otherwise it is the
-full reading. After a full reading is written, `escalate` raises the conditions the sweep itself owns:
-failed units, a
+text. The `watch.tower` task decides: when nothing needs attention the sweep file is one line beginning
+`SWEEP:NOMINAL`; otherwise it is the full reading, and the task raises what `escalate::thresholds` finds (a
 drain that has not finished, the oldest unsent outbound message, unadopted refs, a pending hotfix, batches
 stranded or open too long, closed beads stranded, a silent or slow gate, and a rune reporting idle while
-work is ready. A nominal sweep raises nothing. Every sweep that is not halted clears the alarms whose
-condition it positively shows ended.
+work is ready) and, by the `failed_units` rule, failed units. A nominal sweep raises nothing. A sweep that is
+not halted clears the alarms whose condition `escalate::ended` positively reads as ended.
 
 ### Detectors
 
@@ -184,7 +182,7 @@ Every module has unit tests on scripted readings and temp directories; raises an
 per-thread recorder in `incident.rs` in place of a broker. The larger sets: `probes` (60), `sweep/render`
 (22), `sweep/escalate` (19), `sweep/collect` (19), `pr_stall` (18), `release_skew` (16), `czar_outcome` (15),
 `slow_query` (15), `cpu_throttle` (12), `failed_units` (12), `gate_wait` (11), `throttle` (11), `drift` (10),
-`branch_guard` (9), `incident` (5), `conditions` (8), `sweep/moot` (8).
+`branch_guard` (9), `incident` (5), `conditions` (8).
 
 Integration tests need the `integration` feature:
 

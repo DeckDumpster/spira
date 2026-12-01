@@ -1389,7 +1389,6 @@ name = "perf-watch"
 version = "1.0.0"
 dependencies = [
  "serde_json",
- "spira-config",
  "spira-otel",
  "spira-test-id",
  "testkit",
@@ -1739,7 +1738,6 @@ version = "0.1.0"
 dependencies = [
  "incident",
  "serde_json",
- "spira-config",
  "spira-store",
  "spira-test-id",
  "testkit",
