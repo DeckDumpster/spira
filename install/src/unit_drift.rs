@@ -1,5 +1,6 @@
 //! Installed unit files and drop-ins this install's manifest does not ship, answered in-process so the sentinel pass and the cockpit probe fork nothing.
 
+use runtime::units::glob_match;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -22,34 +23,62 @@ pub fn shipped_names(instance: &str) -> Result<BTreeSet<String>, String> {
     Ok(names)
 }
 
-/// `<path>` → bead of each complete `[[unit]]` table; `-` is permanent, `?` names no bead.
-pub fn local_units(manifest: &str) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
-    let (mut path, mut bead, mut perm) = (String::new(), String::new(), false);
-    let mut flush = |path: &mut String, bead: &mut String, perm: &mut bool| {
-        if *perm {
-            *bead = "-".into();
+/// The declarations of the local-units manifest, each with its bead: `-` is permanent, `?` names no bead.
+#[derive(Debug, Default)]
+pub struct LocalUnits {
+    paths: BTreeMap<String, String>,
+    patterns: Vec<(String, String)>,
+}
+
+impl LocalUnits {
+    /// An exact path, else the first pattern. A pattern names a file in the unit directory itself, never a drop-in.
+    fn bead(&self, rel: &str) -> Option<&str> {
+        let pattern = || self.patterns.iter().find(|(p, _)| !rel.contains('/') && glob_match(p, rel)).map(|(_, b)| b);
+        self.paths.get(rel).or_else(pattern).map(String::as_str)
+    }
+}
+
+/// Each `[[unit]]` table that has a `path` or a `pattern`. One with both declares nothing, as does
+/// a pattern using any wildcard but `*`.
+pub fn local_units(manifest: &str) -> LocalUnits {
+    #[derive(Default)]
+    struct Table {
+        path: String,
+        pattern: String,
+        bead: String,
+        permanent: bool,
+    }
+    fn flush(t: Table, out: &mut LocalUnits) {
+        let bead = match (t.permanent, t.bead.is_empty()) {
+            (true, _) => "-".to_string(),
+            (false, true) => "?".to_string(),
+            (false, false) => t.bead,
+        };
+        match (t.path.is_empty(), t.pattern.is_empty()) {
+            (false, true) => {
+                out.paths.insert(t.path, bead);
+            }
+            (true, false) if !t.pattern.contains(['?', '[']) => out.patterns.push((t.pattern, bead)),
+            _ => {}
         }
-        if !path.is_empty() {
-            out.insert(std::mem::take(path), if bead.is_empty() { "?".into() } else { std::mem::take(bead) });
-        }
-        path.clear();
-        bead.clear();
-        *perm = false;
-    };
+    }
+    let mut out = LocalUnits::default();
+    let mut table = Table::default();
     for line in manifest.lines() {
         let t = line.trim_start();
         if t.starts_with("[[unit]]") {
-            flush(&mut path, &mut bead, &mut perm);
+            flush(std::mem::take(&mut table), &mut out);
         } else if let Some(v) = quoted_value(t, "path") {
-            path = v;
+            table.path = v;
+        } else if let Some(v) = quoted_value(t, "pattern") {
+            table.pattern = v;
         } else if let Some(v) = quoted_value(t, "bead") {
-            bead = v;
+            table.bead = v;
         } else if t.strip_prefix("permanent").is_some_and(|r| r.trim_start().strip_prefix('=').is_some_and(|r| r.trim_start().starts_with("true"))) {
-            perm = true;
+            table.permanent = true;
         }
     }
-    flush(&mut path, &mut bead, &mut perm);
+    flush(table, &mut out);
     out
 }
 
@@ -82,7 +111,7 @@ pub fn units_drift_with(unitdir: &Path, shipped: Result<BTreeSet<String>, String
     let mut found = Vec::new();
     let mut verdict = |f: &Path, why: &str| {
         let rel = f.strip_prefix(unitdir).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
-        match declared.get(&rel).map(String::as_str) {
+        match declared.bead(&rel) {
             Some("-") => {}
             Some("?") => found.push(format!("UNSHIPPED {} (declared but names no bead and is not permanent = true)", f.display())),
             Some(b) if is_done(b) => found.push(format!("RETIRE-NOW {} (declared local override; retiring bead {b} has landed)", f.display())),
@@ -195,5 +224,61 @@ mod tests {
         std::fs::create_dir(d.path().join("x.service.d")).unwrap();
         symlink(outside.path().join("stray.conf"), d.path().join("x.service.d/stray.conf")).unwrap();
         assert_eq!(units_drift_with(d.path(), set(&["a.service"]), "", "", &|_| false), UnitDrift::Clean);
+    }
+
+    #[test_id(tmol198)]
+    #[test]
+    fn a_declared_pattern_accepts_every_matching_unit() {
+        let d = testkit::TempDir::new("unit-drift-pattern");
+        for f in ["mtgc-land-a.service", "mtgc-land-a.timer", "stray.service"] {
+            std::fs::write(d.path().join(f), "").unwrap();
+        }
+        let run = |local: &str, done: bool| match units_drift_with(d.path(), set(&["a.service"]), local, "", &|b| done && b == "sp-gone") {
+            UnitDrift::Drift(t) => t,
+            other => panic!("expected drift, got {other:?}"),
+        };
+        let t = run("[[unit]]\npattern = \"mtgc-*\"\npermanent = true\n", false);
+        assert!(t.contains("stray.service") && !t.contains("mtgc"), "{t}");
+        let t = run("[[unit]]\npattern = \"mtgc-*\"\nbead = \"sp-gone\"\n", true);
+        for f in ["mtgc-land-a.service", "mtgc-land-a.timer"] {
+            let want = format!("RETIRE-NOW {}/{f} (declared local override; retiring bead sp-gone has landed)", d.path().display());
+            assert!(t.lines().any(|l| l == want), "{t}");
+        }
+    }
+
+    #[test_id(tmrb36s)]
+    #[test]
+    fn a_pattern_never_reaches_into_a_dropin_directory_and_a_table_with_a_path_too_declares_nothing() {
+        let d = testkit::TempDir::new("unit-drift-pattern-narrow");
+        std::fs::create_dir(d.path().join("mtgc-x.service.d")).unwrap();
+        std::fs::write(d.path().join("mtgc-x.service.d/stray.conf"), "").unwrap();
+        std::fs::write(d.path().join("both.service"), "").unwrap();
+        let local = "[[unit]]\npattern = \"mtgc-*\"\npermanent = true\n[[unit]]\npath = \"both.service\"\npattern = \"*\"\npermanent = true\n";
+        let UnitDrift::Drift(t) = units_drift_with(d.path(), set(&["a.service"]), local, "", &|_| false) else { panic!("expected drift") };
+        assert!(t.contains("mtgc-x.service.d/stray.conf") && t.contains("both.service"), "{t}");
+    }
+
+    #[test_id(t9e6nee)]
+    #[test]
+    fn an_exact_path_wins_over_a_pattern_and_a_star_matches_within_the_name() {
+        let d = testkit::TempDir::new("unit-drift-pattern-order");
+        for f in ["mtgc-alert-a@.service", "mtgc-land-a.timer"] {
+            std::fs::write(d.path().join(f), "").unwrap();
+        }
+        let local = "[[unit]]\npattern = \"mtgc-*@.service\"\npermanent = true\n[[unit]]\npattern = \"*-a.*\"\npermanent = true\n[[unit]]\npath = \"mtgc-land-a.timer\"\nbead = \"sp-gone\"\n";
+        let UnitDrift::Drift(t) = units_drift_with(d.path(), set(&["a.service"]), local, "", &|_| true) else { panic!("expected drift") };
+        assert!(t.starts_with("RETIRE-NOW ") && t.contains("mtgc-land-a.timer") && !t.contains("alert"), "{t}");
+    }
+
+    #[test_id(tqlcfjn)]
+    #[test]
+    fn a_pattern_with_any_wildcard_but_a_star_declares_nothing() {
+        let d = testkit::TempDir::new("unit-drift-pattern-star-only");
+        std::fs::write(d.path().join("a1.service"), "").unwrap();
+        for pattern in ["a?.service", "a[0-9].service"] {
+            let local = format!("[[unit]]\npattern = \"{pattern}\"\npermanent = true\n");
+            let got = units_drift_with(d.path(), set(&["b.service"]), &local, "", &|_| false);
+            assert!(matches!(&got, UnitDrift::Drift(t) if t.contains("a1.service")), "{pattern}: {got:?}");
+        }
     }
 }

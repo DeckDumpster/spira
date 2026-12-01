@@ -77,6 +77,7 @@ References all begin `incident:`, for example `incident:queue-throttle-stall`,
 | `<run>/failed-units.state` | First-seen time and invocation per failed unit, so each failure is escalated once. |
 | `<run>/cpu-throttle.state`, `<run>/release-skew.since` | Previous readings the sweep and the skew detector compare against. |
 | `<run>/slow-queries.offset`, `<run>/slow-queries.quiet-since` | The byte offset read in the slow-query log, and since when it has been quiet. |
+| `<run>/conditions/unit-drift.list` | The unshipped unit files `drift` last raised; a different list is raised at once. |
 | `<run>/conditions/pressure-band.json` | The band last published on `host/pressure`. |
 | `<run>/conditions/<name>.state` for `disk-fill`, `io-writers`, `rowless`, `content-drift`, `oom-restarts` | Previous readings of those probes. |
 | `<run>/conditions/{pending,filed,unread}/<probe>/<key>` | Per standing condition: since when it stands, the reference raised for it, and the last store error logged. |

@@ -2,7 +2,15 @@
 //! Rust). `deploy.sh`'s re-render step and `install`'s own phase 4 are its two callers;
 //! DESIGN.md "Callers".
 //!
-//! usage: units-install [<instance>] [--diff | --render | --laptop | --list-manifest]
+//! usage: units-install [<instance>] [--diff | --render | --laptop | --drift | --list-manifest
+//!        | --list-enable | --list-optional | --list-templates | --list-union
+//!        | --list-manifest-union]
+//!
+//! No mode installs. Any other flag is refused with the usage line, exit 2, before anything
+//! is read or written.
+//!
+//! `--drift` prints the lines the unit drift check holds for this box's unit directory, or
+//! `units: clean`; exit 0 clean, 1 drift, 3 unreadable. It changes nothing.
 //!
 //! `--list-manifest` prints `unit <installed-name>` for every unit this box installs
 //! (instances included, instanced templates excluded) and `unbuilt <installed-name>`
@@ -40,6 +48,8 @@
 use install::bootstrap::{self, nonempty_env};
 use install::install_units::{self, Ctx};
 use install::systemctl::{RealSystemctl, Systemctl};
+use install::unit_drift::{default_unit_dir, units_drift, UnitDrift};
+use install::units_cli::{self, Mode};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
@@ -50,21 +60,19 @@ fn main() -> ExitCode {
 fn run_main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
-    let mut instance_arg: Option<String> = None;
-    let mut mode: Option<&str> = None;
-    for a in &args {
-        match a.as_str() {
-            "--diff" | "--render" | "--laptop" | "--list-manifest" | "--list-enable" | "--list-optional" | "--list-templates" | "--list-union" | "--list-manifest-union" => mode = Some(Box::leak(a.clone().into_boxed_str())),
-            _ if !a.starts_with("--") && instance_arg.is_none() => instance_arg = Some(a.clone()),
-            _ => {}
+    let (instance_arg, mode) = match units_cli::parse(&args) {
+        Ok(parsed) => parsed,
+        Err(usage) => {
+            eprintln!("{usage}");
+            return ExitCode::from(2);
         }
-    }
+    };
     if let Some(i) = &instance_arg {
         std::env::set_var("SPIRA_INSTANCE", i);
     }
     let instance = instance_arg.or_else(|| nonempty_env("SPIRA_INSTANCE")).unwrap_or_else(|| "prod".into());
 
-    if mode == Some("--laptop") {
+    if mode == Some(Mode::Laptop) {
         let home = nonempty_env("SPIRA_HOME").unwrap_or_default();
         let dialer = Path::new(&home).parent().map(|p| p.join("cockpit/remote/cockpit")).unwrap_or_default();
         if !dialer.is_file() {
@@ -84,7 +92,7 @@ fn run_main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    if mode == Some("--list-optional") {
+    if mode == Some(Mode::ListOptional) {
         let mut union: std::collections::BTreeSet<String> = Default::default();
         for dolt in [false, true] {
             for sccache in [false, true] {
@@ -102,7 +110,7 @@ fn run_main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    if mode == Some("--list-union") {
+    if mode == Some(Mode::ListUnion) {
         let mut units: std::collections::BTreeSet<String> = Default::default();
         let mut enable: std::collections::BTreeSet<String> = Default::default();
         let mut optional: std::collections::BTreeSet<String> = Default::default();
@@ -132,11 +140,26 @@ fn run_main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    if mode == Some("--list-manifest-union") {
+    if mode == Some(Mode::ListManifestUnion) {
         for name in install::manifest::union_installed_names(&instance) {
             println!("unit {name}");
         }
         return ExitCode::SUCCESS;
+    }
+
+    if mode == Some(Mode::Drift) {
+        // The manifest lookups exit 1 on a config that does not resolve, which here would read as drift.
+        let drift = match spira_config::process::cfg("SPIRA_DOLT_DATA") {
+            Ok(_) => units_drift(&default_unit_dir()),
+            Err(e) => {
+                eprintln!("units-install: {e}");
+                UnitDrift::Unreadable
+            }
+        };
+        let report = units_cli::drift_report(drift);
+        print!("{}", report.stdout);
+        eprint!("{}", report.stderr);
+        return ExitCode::from(report.exit);
     }
 
     let templates_dir = bootstrap::templates_dir();
@@ -149,7 +172,7 @@ fn run_main() -> ExitCode {
         }
     };
 
-    if mode == Some("--list-manifest") {
+    if mode == Some(Mode::ListManifest) {
         for name in manifest.template_names() {
             println!("unit {}", install::manifest::inst_name(name, &instance));
         }
@@ -162,14 +185,14 @@ fn run_main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    if mode == Some("--list-enable") {
+    if mode == Some(Mode::ListEnable) {
         for u in manifest.enable(&instance) {
             println!("{u}");
         }
         return ExitCode::SUCCESS;
     }
 
-    if mode == Some("--list-templates") {
+    if mode == Some(Mode::ListTemplates) {
         for u in manifest.template_names() {
             println!("UNITS {u}");
         }
@@ -195,7 +218,7 @@ fn run_main() -> ExitCode {
     let suspended_fn = |s: &str| suspended.contains(s);
     let world_halted = bootstrap::world_halted();
 
-    if mode == Some("--render") {
+    if mode == Some(Mode::Render) {
         let ctx = Ctx { unit_dir: &dir, templates_dir: &templates_dir, host: &host, manifest: &manifest, systemctl: &systemctl, suspended: &suspended_fn, world_halted };
         match install_units::render_all(&ctx) {
             Ok(rendered) => {
@@ -212,7 +235,7 @@ fn run_main() -> ExitCode {
         }
     }
 
-    if mode == Some("--diff") {
+    if mode == Some(Mode::Diff) {
         let ctx = Ctx { unit_dir: &dir, templates_dir: &templates_dir, host: &host, manifest: &manifest, systemctl: &systemctl, suspended: &suspended_fn, world_halted };
         match install_units::diff(&ctx) {
             Ok(lines) => {
