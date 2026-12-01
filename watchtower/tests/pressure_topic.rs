@@ -14,7 +14,7 @@ use testkit::TempDir;
 use watchtower::pressure_topic::{record_path, run_pass, Lines, Pressure, CPU_LINE_KEY, IO_LINE_KEY, TOPIC};
 
 const LINES: Lines = Lines { cpu: 20.0, io: 30.0 };
-/// A publish waits for the CONNACK itself; this only stops a broken broker from hanging the test.
+/// A publish ends on the CONNACK or PUBACK it waits for; this only stops a broken broker hanging it.
 const FAILSAFE: Duration = Duration::from_secs(30);
 
 /// cpu is read from its `some` line and the kernel reports its `full` as zero; io from `full`.
@@ -28,7 +28,7 @@ fn psi(dir: &Path, cpu_some: &str, io_full: &str) {
 fn pressure(broker: &Broker, run: &Path) -> Pressure {
     let mut options = Options::new(broker.socket(), Arc::new(VirtualClock::new(0)), Box::new(SeededRng::new(1)));
     options.connect_deadline = FAILSAFE;
-    Pressure::new(Publisher::with("watchtower", options).unwrap(), run)
+    Pressure::new(Publisher::with("watchtower", options).unwrap(), run).flush_within(FAILSAFE)
 }
 
 fn held(broker: &Broker) -> Vec<serde_json::Value> {
@@ -78,11 +78,12 @@ fn a_new_process_connecting_republishes_the_recorded_band() {
     pressure(&broker, d.path()).pass(d.path(), &LINES, 100).unwrap();
     broker.restart();
     assert!(held(&broker).is_empty(), "the broker keeps nothing");
+    let mut watching = Subscriber::to_v5(broker.socket(), &[TOPIC]);
     let next = pressure(&broker, d.path());
     next.reconnect_recorded();
     next.pass(d.path(), &LINES, 200).unwrap();
-    // Dropping flushes what the connect queued.
-    drop(next);
+    // The broker holds what the connect queued once a subscriber has it.
+    watching.recv();
     assert_eq!(held(&broker)[0]["at"], 100);
 }
 

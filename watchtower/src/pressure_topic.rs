@@ -65,6 +65,7 @@ fn record(path: &Path, band: &Band) -> Result<(), String> {
 pub struct Pressure {
     publisher: Publisher,
     record: PathBuf,
+    flush: Duration,
 }
 
 impl Pressure {
@@ -78,7 +79,12 @@ impl Pressure {
                 let _ = again.publish(Class::State, TOPIC, &serde_json::json!(band));
             }
         });
-        Pressure { publisher, record: path }
+        Pressure { publisher, record: path, flush: FLUSH }
+    }
+
+    /// Replaces the most [`pass`](Pressure::pass) waits for the broker to take a crossing.
+    pub fn flush_within(self, flush: Duration) -> Pressure {
+        Pressure { flush, ..self }
     }
 
     /// On the broker the configuration names.
@@ -109,7 +115,7 @@ impl Pressure {
         let Some(band) = crossing(recorded(&self.record).as_ref(), cpu, io, lines, at) else {
             return Ok(None);
         };
-        self.publisher.publish(Class::State, TOPIC, &serde_json::json!(band)).and_then(|()| self.publisher.flush(FLUSH)).map_err(|e| format!("{TOPIC} not published: {e}"))?;
+        self.publisher.publish(Class::State, TOPIC, &serde_json::json!(band)).and_then(|()| self.publisher.flush(self.flush)).map_err(|e| format!("{TOPIC} not published: {e}"))?;
         record(&self.record, &band)?;
         Ok(Some(format!("published {TOPIC} (cpu {cpu} over={}, io {io} over={})", band.cpu_over, band.io_over)))
     }

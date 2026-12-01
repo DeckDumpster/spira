@@ -48,6 +48,11 @@ pub fn wait_out_refusal<T, E>(announced: bool, deadline: Duration, mut attempt: 
     }
 }
 
+/// `deadline` for a timeout that takes whole seconds: rounded up, since zero gives up at once.
+fn whole_seconds(deadline: Duration) -> u64 {
+    deadline.as_millis().div_ceil(1000).max(1) as u64
+}
+
 /// Who is connecting.
 pub struct Dial<'a> {
     pub client_id: &'a str,
@@ -71,8 +76,7 @@ impl Dial<'_> {
         options.set_transport(Transport::Unix);
         options.set_keep_alive(V5_KEEP_ALIVE);
         options.set_max_packet_size(Some(MAX_PACKET as u32));
-        // Whole seconds only, and zero would give up at once.
-        options.set_connection_timeout(self.deadline.as_millis().div_ceil(1000).max(1) as u64);
+        options.set_connection_timeout(whole_seconds(self.deadline));
         let properties = LastWillProperties {
             delay_interval: None,
             payload_format_indicator: None,
@@ -124,4 +128,17 @@ pub fn poll_readable(fds: [Option<RawFd>; 2], timeout: Option<Duration>) -> std:
         return if e.kind() == std::io::ErrorKind::Interrupted { Ok([false; 2]) } else { Err(e) };
     }
     Ok(fds.map(|fd| fd.revents & libc::POLLIN != 0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_id(tz1g496)]
+    #[test]
+    fn a_connect_timeout_in_whole_seconds_is_never_shorter_than_the_deadline_nor_zero() {
+        for (millis, seconds) in [(0, 1), (200, 1), (1000, 1), (1500, 2), (30_000, 30)] {
+            assert_eq!(whole_seconds(Duration::from_millis(millis)), seconds, "{millis} ms");
+        }
+    }
 }

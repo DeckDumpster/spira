@@ -7,7 +7,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ports::{Clock, Rng, SeededRng, VirtualClock, WallClock};
 use rumqttc::v5::mqttbytes::v5::{Packet, PublishProperties};
@@ -299,10 +299,13 @@ impl Publisher {
             shared.requested = true;
             self.wake_worker();
         }
+        let started = Instant::now();
         let shared = self.inner.wait(shared, self.inner.connect_deadline, |s| !s.up() && s.attempts == before);
         if shared.up() {
             Ok(shared)
-        } else if shared.attempts != before {
+        // The dial's own deadline starts after this one: an attempt it ended is a Timeout too,
+        // however late this thread wakes.
+        } else if shared.attempts != before && started.elapsed() < self.inner.connect_deadline {
             Err(PubError::Unreachable { why: shared.failure.clone() })
         } else {
             Err(PubError::Timeout)
