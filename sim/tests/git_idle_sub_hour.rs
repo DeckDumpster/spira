@@ -137,7 +137,7 @@ fn the_sub_hour_observes_run_no_git_over_an_idle_hour_and_a_moved_ref_wakes_only
     assert_eq!(started(&f, "tmux"), 0, "the cockpit task read /proc and started no tmux");
     assert!(pool_at_warm >= 1, "the warm-up never published VmPool/pool, so the idle hour proves nothing about it");
     let idle_publishes = vm_pool_publishes(&f) - pool_at_idle;
-    assert!((1..=4).contains(&idle_publishes), "an idle pool publishes VmPool/pool at most once per 15 virtual minutes, got {idle_publishes} in 54");
+    assert!((1..=11).contains(&idle_publishes), "an idle pool is published at most once a 5-minute tick, which the store hears and does not commit: got {idle_publishes} in 54 minutes");
     assert_eq!(started(&f, "round-vm"), 0, "the VmPool section is published in process, not by starting round-vm");
     assert_ne!(probe_kv(&f, "cockpit.unsent"), unsent_before, "a new spira/* branch changes the unsent section");
     assert!(!unsent_before.is_empty());
