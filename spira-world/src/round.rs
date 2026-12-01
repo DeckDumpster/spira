@@ -3,7 +3,7 @@
 //! On 2026-09-30 a `world.sh stop` interrupted a Concierge round mid-corpus on the round
 //! VM after its suites had started: the halt had no idea a round existed, so it neither
 //! reported one nor offered to wait. `round-vm status` already answers the question this
-//! needs — three lines: `ready: <handle> <addr>|none`, `provisioning: pid <pid>|none`,
+//! needs — two lines: `provisioning: pid <pid>|none`,
 //! `outage: <reason>|none` — so this module reads that, never round-vm's own state file
 //! directly (the same "ask the tool, don't open its store" discipline every other caller
 //! here follows).
@@ -26,7 +26,6 @@ use std::time::Duration;
 /// not on PATH, or it refused) — the caller decides what "unknown" means for its purpose.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RoundVmStatus {
-    pub ready: Option<String>,
     pub provisioning_pid: Option<String>,
     pub outage: Option<String>,
 }
@@ -38,11 +37,10 @@ fn field(text: &str, key: &str) -> Option<String> {
     })
 }
 
-/// Parse `round-vm status`'s three lines. Pure, so the in-flight decision below is testable
+/// Parse `round-vm status`'s two lines. Pure, so the in-flight decision below is testable
 /// without spawning anything.
 pub fn parse(text: &str) -> RoundVmStatus {
     RoundVmStatus {
-        ready: field(text, "ready:"),
         provisioning_pid: field(text, "provisioning:").map(|p| p.trim_start_matches("pid ").to_string()),
         outage: field(text, "outage:"),
     }
@@ -106,26 +104,25 @@ mod tests {
 
     #[test_id(tvyo44w)]
     #[test]
-    fn parse_reads_all_three_fields() {
-        let s = parse("ready: h1 10.0.0.1\nprovisioning: pid 4242\noutage: none\n");
-        assert_eq!(s.ready, Some("h1 10.0.0.1".to_string()));
+    fn parse_reads_both_fields() {
+        let s = parse("provisioning: pid 4242\noutage: clone refused\n");
         assert_eq!(s.provisioning_pid, Some("4242".to_string()));
-        assert_eq!(s.outage, None);
+        assert_eq!(s.outage, Some("clone refused".to_string()));
     }
 
     #[test_id(t6a8r94)]
     #[test]
     fn parse_of_all_none_is_all_none() {
-        let s = parse("ready: none\nprovisioning: none\noutage: none\n");
+        let s = parse("provisioning: none\noutage: none\n");
         assert_eq!(s, RoundVmStatus::default());
     }
 
     #[test_id(tkrv65n)]
     #[test]
     fn in_flight_description_only_when_provisioning() {
-        let idle = parse("ready: none\nprovisioning: none\noutage: none\n");
+        let idle = parse("provisioning: none\noutage: none\n");
         assert_eq!(in_flight_description(&idle), None);
-        let busy = parse("ready: none\nprovisioning: pid 99\noutage: none\n");
+        let busy = parse("provisioning: pid 99\noutage: none\n");
         assert_eq!(
             in_flight_description(&busy),
             Some("round-vm: provisioning under pid 99 (a round is using the VM pool)".to_string())
@@ -161,7 +158,7 @@ mod tests {
         let mut reads = 0;
         let reader = move || {
             reads += 1;
-            (reads <= 3).then(|| parse("ready: none\nprovisioning: pid 1\noutage: none\n"))
+            (reads <= 3).then(|| parse("provisioning: pid 1\noutage: none\n"))
         };
         let ok = wait_for_clear(Duration::from_secs(5), Duration::from_millis(0), |_| sleeps += 1, move || t0, reader);
         assert!(ok, "a reader that eventually clears must return true, not time out");
@@ -186,7 +183,7 @@ mod tests {
             if now_calls == 1 { t0 } else { t0 + D::from_secs(10) }
         };
         let ok = wait_for_clear(Duration::from_secs(5), Duration::from_millis(0), |_| {}, now, || {
-            Some(parse("ready: none\nprovisioning: pid 1\noutage: none\n"))
+            Some(parse("provisioning: pid 1\noutage: none\n"))
         });
         assert!(!ok, "a reader that never clears before the deadline must time out, not hang or lie");
     }

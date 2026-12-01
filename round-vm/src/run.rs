@@ -1032,7 +1032,7 @@ if [ -z "$tag" ]; then
 elif podman image exists "localhost/spira-testenv:$tag" 2>/dev/null; then
     echo "round-vm: template image: localhost/spira-testenv:$tag present" >&2
 else
-    image_absent_red "round-vm: IMAGE-ABSENT: localhost/spira-testenv:$tag is not on this VM — refusing to cold-build it (law-unexpected-image-builds-are-killed-then-fixed); refresh the template with round-vm template and recycle the warm pool"
+    image_absent_red "round-vm: IMAGE-ABSENT: localhost/spira-testenv:$tag is not on this VM — refusing to cold-build it (law-unexpected-image-builds-are-killed-then-fixed); refresh the template with round-vm template"
 fi
 # sp-7dmcls: the test sandbox (tools/test-sandbox/runner) runs bwrap inside this image under
 # rootful podman, as testenv starts it (unmasked /proc, AppArmor-unconfined). Proved here,

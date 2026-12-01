@@ -299,8 +299,8 @@ pub fn main_with(args: Vec<String>) -> i32 {
 /// `round-vm template` (DESIGN.md §2.2b): preflight, then build; prints `<vmid> <image>`.
 ///
 /// `refresh` is the unattended form: it does nothing when the template already holds the tree's
-/// image, and after a build records the template, repoints `pve.env` at it and recycles the warm
-/// pool, so no person types a VMID.
+/// image, and after a build records the template, repoints `pve.env` at it and destroys any
+/// provision in flight, so no person types a VMID.
 fn template(cfg: &Config, a: &crate::template::TemplateArgs, refresh: bool, pool: &Pool) -> i32 {
     use crate::template::Record;
     use crate::run::Host;
