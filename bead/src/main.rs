@@ -43,7 +43,6 @@ fn main() {
         "drop" => cmd_drop(&rest),
         "contract" => cmd_contract(&home),
         "lint" => cmd_lint(&home, &rest),
-        "judge-create" => cmd_judge_create(&home, &rest),
         "event" => cmd_event(&rest),
         // `czar-fence.sh <class>`'s answer: 0 act, 1 shadow (the default), 2 otherwise, read
         // from this process's environment as the script read it (bead::guard::czar_stage).
@@ -1692,39 +1691,6 @@ fn cmd_event(args: &[String]) -> i32 {
 // =========================================================================================
 // lint
 // =========================================================================================
-
-/// `bead judge-create <labels-csv> [type]` — the lint judge applied to a bead about to be
-/// created open. Exit 1 with the partition list on stderr when the bead would be unclaimable;
-/// the dwarf fence calls this so a raw `bd create` is refused by the same rule `file` obeys.
-fn cmd_judge_create(home: &str, args: &[String]) -> i32 {
-    let labels_csv = args.first().cloned().unwrap_or_default();
-    let ty = args.get(1).map(String::as_str).unwrap_or("task");
-    let labels = labels_csv.replace(',', " ");
-    let scope = cfg_label("SPIRA_SCOPE_LABEL");
-    if !scope.is_empty() && !labels.split_whitespace().any(|l| l == scope) {
-        return 0;
-    }
-    let personas: Vec<(String, String)> = rune_names(home)
-        .into_iter()
-        .map(|f| {
-            let l = rune_label(home, &f);
-            (f, l)
-        })
-        .collect();
-    let partitions = runes_partitions(&personas, &scope);
-    let no_loop = cfg_label("SPIRA_NO_LOOP_LABEL");
-    // A bead being filed is about to wait for dispatch.
-    let (_, out) = lint_judge(&labels, true, ty, &partitions.join(" "), &no_loop);
-    if out.iter().any(|l| l.starts_with("no partition label")) {
-        eprintln!(
-            "{}; add one of: {}",
-            out.iter().find(|l| l.starts_with("no partition label")).unwrap(),
-            partitions.join(", ")
-        );
-        return 1;
-    }
-    0
-}
 
 fn lifecycle_rows(ids: &[String]) -> bead::door::LifecycleRows {
     spira_store::lc_state::list_ids(ids).map(spira_store::lc_state::index)

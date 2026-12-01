@@ -1,5 +1,4 @@
-//! groomer — graph hygiene operations for the Spira DAG. Replaces spira/groomer.sh and
-//! spira/groomer-litter-predicate.py (DESIGN.md).
+//! groomer — graph hygiene operations for the Spira DAG. Replaces spira/groomer.sh (DESIGN.md).
 //!
 //!   groomer split-piece    <original-id> [bd create args...]              file one piece of a split, on its own branch
 //!   groomer supersede      <id> --with <successor>                        mark a bead superseded by another
@@ -16,7 +15,7 @@
 
 use groomer::bd::RealBd;
 use groomer::seam::{locate_home, LibSeam};
-use groomer::{cmds, deadlocked, litter, section, unpoison};
+use groomer::{cmds, deadlocked, section, unpoison};
 
 fn usage() -> ! {
     eprintln!("usage: groomer split-piece|supersede|close|correct-lane|depends-on-fix|unpoison|triage-poison|deadlocked|section|unwanted ...");
@@ -179,16 +178,6 @@ fn main() {
             }
             Ok(_) => unreachable!("unwanted always refuses"),
         },
-        "__litter" => {
-            // Internal: `bd show <id> --json | groomer __litter` — the litter predicate,
-            // for a caller (or a test) that wants it standalone rather than through sweep.
-            let mut raw = String::new();
-            use std::io::Read;
-            let _ = std::io::stdin().read_to_string(&mut raw);
-            let v = litter::judge_text(&raw);
-            println!("HAS_CONTENT {}", i32::from(v.has_content));
-            println!("META {}", v.meta);
-        }
         _ => usage(),
     }
     spira_otel::run::finish(0);
