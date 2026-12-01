@@ -3,7 +3,7 @@
 //! functions reached through the bash seam by dwarf itself, and (for the trace readers)
 //! by cockpit-collect and sentinel as well, which now call this module in-process instead.
 //!
-//! Every port here keeps its string contract byte for byte: a `?`, a `-`, a `gate`, or a
+//! Every port here keeps its string contract byte for byte: a `?`, a `-`, or a
 //! `KEY=value` line means exactly what the bash version meant, because the other side of
 //! each of these (a cockpit pane, a heartbeat decision) was never touched.
 //!
