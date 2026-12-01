@@ -30,6 +30,10 @@ fn confine(self_exe: &std::path::Path, args: &[String]) -> Option<Result<std::co
 
 fn main() {
     let mut argv: Vec<String> = std::env::args().skip(1).collect();
+    if gate::asks_help(&argv) {
+        print!("{}", gate::USAGE);
+        std::process::exit(0);
+    }
     // `gate wait <out>` (sp-tcarr): block on a backgrounded run's own pid, not its
     // `gate: VERDICT=` line — a run SIGKILLed mid-flight never writes one. A branch
     // literally named `wait` is `gate -- wait` (same tradeoff `testenv container` takes).

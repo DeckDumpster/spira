@@ -7304,3 +7304,25 @@ fn a_collector_that_is_down_leaves_the_verdict_a_pass_and_says_what_was_lost() {
     assert!(f.full_verdict_line().starts_with("gate: VERDICT=PASS"), "the verdict line stays last: {}", f.stderr());
 }
 
+fn argv(words: &[&str]) -> Vec<String> {
+    words.iter().map(|w| w.to_string()).collect()
+}
+
+#[test_id(t76jwfb)]
+#[test]
+fn only_a_leading_help_flag_asks_for_help() {
+    for words in [&["--help"][..], &["-h"]] {
+        assert!(crate::asks_help(&argv(words)), "{words:?}");
+    }
+    for words in [&["wait"][..], &["fences"], &["--home", "d", "b"], &["--definition"], &["spira/sp-a", "spira"], &[]] {
+        assert!(!crate::asks_help(&argv(words)), "{words:?}");
+    }
+}
+
+#[test_id(tzouqet)]
+#[test]
+fn usage_names_every_form_main_dispatches() {
+    for form in ["<branch> [repo-name]", "--home", "--release-bins", "--definition", "gate wait", "gate fences", "gate fixture-config", "gate fence-run", "gate status", "gate cancel"] {
+        assert!(crate::USAGE.contains(form), "{form} missing from {}", crate::USAGE);
+    }
+}

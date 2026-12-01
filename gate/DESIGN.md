@@ -43,6 +43,7 @@ the bead for a rebase instead of reporting NO_VERDICT.
 gate.sh <branch> [repo-name]                       # every caller, unchanged
 gate [--home <spira-dir>] <branch> [repo-name]     # what gate.sh execs
 gate [--home <spira-dir>] --definition [repo-name] # the landing ref's gate command (doctor)
+gate -h | --help                                   # usage on stdout, exit 0, no trial
 ```
 
 * `repo-name` defaults to `spira_home_repo`.

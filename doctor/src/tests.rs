@@ -2006,3 +2006,37 @@ fn doctor_run_reports_host_cargo_drift_found_under_a_run_ancestor() {
     let out = f.stdout.borrow().join("\n");
     assert!(out.contains("host cargo config") && out.contains("srun/.cargo/config.toml sets build.jobs"), "{out}");
 }
+
+#[test_id(t6vyp03)]
+#[test]
+fn a_help_flag_prints_usage_and_opens_no_world() {
+    for flag in ["--help", "-h"] {
+        let mut out = Vec::new();
+        let rc = cli(&[flag.to_string()], &mut out, || -> Result<Fake, String> { panic!("{flag} opened a world") });
+        assert_eq!(rc, 0, "{flag}");
+        assert_eq!(String::from_utf8(out).unwrap(), USAGE, "{flag}");
+    }
+}
+
+#[test_id(tld8z1k)]
+#[test]
+fn no_arguments_open_the_world_and_return_the_run_code() {
+    let want = run(&Fake::default());
+    let f = Fake::default();
+    let mut out = Vec::new();
+    let mut opened = false;
+    let rc = cli(&[], &mut out, || {
+        opened = true;
+        Ok(f)
+    });
+    assert!(opened);
+    assert_eq!(rc, want);
+    assert!(out.is_empty());
+}
+
+#[test_id(ti5qev3)]
+#[test]
+fn a_world_that_cannot_open_exits_3() {
+    let rc = cli(&[], &mut Vec::new(), || -> Result<Fake, String> { Err("no world".into()) });
+    assert_eq!(rc, 3);
+}
