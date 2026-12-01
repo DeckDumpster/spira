@@ -1,0 +1,2 @@
+removed_tasks = ["roundvm.drain"]
+removed = ["spira.round_vm_warm_idle_secs", "spira.runtime_roundvm_drain_secs"]

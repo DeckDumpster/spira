@@ -33,17 +33,14 @@ pub struct Provisioning {
     pub since: u64,
 }
 
-/// A VM handed out and not yet released. `owner: Some` is a `run` in progress and `holder`
-/// the process the lease was acquired for; either gone makes the lease stale. A lease
-/// naming neither is stale after `OWNERLESS_GRACE_SECS` unless `held` (set by `hold`).
+/// A VM handed out and not yet released. `owner: Some` is a `run` in progress; once it is
+/// gone the lease is stale. A lease naming no owner is stale after `OWNERLESS_GRACE_SECS`
+/// unless `held` (set by `hold`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lease {
     pub vm: Vm,
     pub owner: Option<ProcId>,
     pub since: u64,
-    /// The process the lease was acquired for; the lease is stale once it is gone.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub holder: Option<ProcId>,
     /// Set by `hold`: the lease deliberately belongs to no process.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,
@@ -65,7 +62,7 @@ fn is_zero(n: &u64) -> bool {
     *n == 0
 }
 
-/// How long a lease may name no owner and no holder before it counts as abandoned.
+/// How long a lease may name no owner before it counts as abandoned.
 pub const OWNERLESS_GRACE_SECS: u64 = 60;
 /// The longest a held lease outlives its hold, whether or not anyone pulled from it.
 pub const HELD_BOUND_SECS: u64 = 2 * 3600;
@@ -92,8 +89,7 @@ impl Lease {
 
     pub fn stale(&self) -> bool {
         self.owner.is_some_and(|o| !o.alive())
-            || self.holder.is_some_and(|h| !h.alive())
-            || (self.owner.is_none() && self.holder.is_none() && !self.held && now().saturating_sub(self.since) > OWNERLESS_GRACE_SECS)
+            || (self.owner.is_none() && !self.held && now().saturating_sub(self.since) > OWNERLESS_GRACE_SECS)
     }
 }
 
@@ -103,11 +99,9 @@ pub struct Outage {
     pub since: u64,
 }
 
-/// `<state>/pool.json`. G1 is the types: one `Option` for ready, one for provisioning.
+/// `<state>/pool.json`. G1 is the types: one `Option` for the provision in flight.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PoolState {
-    #[serde(default)]
-    pub ready: Option<Vm>,
     #[serde(default)]
     pub provisioning: Option<Provisioning>,
     #[serde(default)]

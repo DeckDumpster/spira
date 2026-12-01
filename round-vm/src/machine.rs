@@ -1,4 +1,4 @@
-//! The VM pool as a state machine: each VM moves provisioning → ready → leased → released /
+//! The VM pool as a state machine: each VM moves provisioning → leased → released /
 //! doomed → destroyed, and every move is an event with a reason. The event log is the record;
 //! `status --json` reads it back and nothing else.
 
@@ -13,7 +13,6 @@ pub const MAX_EVENTS: usize = 400;
 #[serde(rename_all = "lowercase")]
 pub enum VmState {
     Provisioning,
-    Ready,
     Leased,
     Released,
     Doomed,
@@ -24,7 +23,6 @@ impl VmState {
     pub fn as_str(self) -> &'static str {
         match self {
             VmState::Provisioning => "provisioning",
-            VmState::Ready => "ready",
             VmState::Leased => "leased",
             VmState::Released => "released",
             VmState::Doomed => "doomed",
@@ -36,8 +34,7 @@ impl VmState {
         use VmState::*;
         matches!(
             (self, to),
-            (Provisioning, Ready | Leased | Doomed | Destroyed)
-                | (Ready, Leased | Released | Doomed)
+            (Provisioning, Leased | Doomed | Destroyed)
                 | (Leased, Released | Doomed)
                 | (Released, Doomed | Destroyed)
                 | (Doomed, Destroyed)
@@ -94,7 +91,6 @@ impl PoolState {
     /// Gives a VM the pool already holds (state from before events existed) a history.
     pub fn adopt_untracked(&mut self) {
         let mut held: Vec<(String, VmState)> = Vec::new();
-        held.extend(self.ready.iter().map(|v| (v.handle.clone(), VmState::Ready)));
         held.extend(self.leases.iter().map(|l| (l.vm.handle.clone(), VmState::Leased)));
         held.extend(self.provisioning.iter().filter_map(|p| p.vmid.clone()).map(|h| (h, VmState::Provisioning)));
         held.extend(self.doomed.iter().map(|h| (h.clone(), VmState::Doomed)));
@@ -148,21 +144,17 @@ mod tests {
         q.record("7", VmState::Provisioning, "x").unwrap();
         q.record("7", VmState::Doomed, "x").unwrap();
         q.record("7", VmState::Destroyed, "x").unwrap();
-        assert!(q.record("7", VmState::Ready, "x").is_err(), "only provisioning follows destroyed");
+        assert!(q.record("7", VmState::Leased, "x").is_err(), "only provisioning follows destroyed");
     }
 
     use super::*;
     use VmState::*;
 
-    const ALL: [VmState; 6] = [Provisioning, Ready, Leased, Released, Doomed, Destroyed];
-    const LEGAL: [(VmState, VmState); 10] = [
-        (Provisioning, Ready),
+    const ALL: [VmState; 5] = [Provisioning, Leased, Released, Doomed, Destroyed];
+    const LEGAL: [(VmState, VmState); 6] = [
         (Provisioning, Leased),
         (Provisioning, Doomed),
         (Provisioning, Destroyed),
-        (Ready, Leased),
-        (Ready, Released),
-        (Ready, Doomed),
         (Leased, Released),
         (Leased, Doomed),
         (Released, Destroyed),
@@ -218,12 +210,12 @@ mod tests {
     fn vms_reads_exactly_the_recorded_state() {
         let mut s = PoolState::default();
         s.record("1", Provisioning, "p").unwrap();
-        s.record("1", Ready, "r").unwrap();
+        s.record("1", Leased, "l").unwrap();
         s.record("2", Provisioning, "p").unwrap();
         s.record("2", Destroyed, "gone").unwrap();
         let got = s.vms();
         assert_eq!(got.len(), 1);
-        assert_eq!((got[0].0.as_str(), got[0].1, got[0].3.as_str()), ("1", Ready, "r"));
+        assert_eq!((got[0].0.as_str(), got[0].1, got[0].3.as_str()), ("1", Leased, "l"));
     }
 
     #[test_id(tmjsbmi)]
@@ -243,10 +235,10 @@ mod tests {
     #[test_id(ttcn3iu)]
     #[test]
     fn untracked_holdings_are_adopted_once() {
-        let mut s = PoolState { ready: Some(crate::schema::Vm { handle: "5".into(), addr: "a".into() }), ..PoolState::default() };
+        let mut s = PoolState { provisioning: Some(crate::schema::Provisioning { owner: crate::schema::ProcId::current(), vmid: Some("5".into()), since: 0 }), ..PoolState::default() };
         s.doomed.push("6".into());
         s.adopt_untracked();
         s.adopt_untracked();
-        assert_eq!((s.state_of("5"), s.state_of("6"), s.events.len()), (Some(Ready), Some(Doomed), 2));
+        assert_eq!((s.state_of("5"), s.state_of("6"), s.events.len()), (Some(Provisioning), Some(Doomed), 2));
     }
 }

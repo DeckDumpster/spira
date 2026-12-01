@@ -513,7 +513,7 @@ pub mod cockpit {
                 // A live dwarf's trace and a leased VM move with nothing here to say so.
                 let doc = group.as_ref().and_then(Held::fast);
                 // Nor does the scheduler taking a pending ceiling.
-                if doc.is_some_and(|d| d.live.as_ref().is_some_and(|l| !l.is_empty()) || d.vm_runs.iter().any(|r| !r.idle) || !d.ceiling_pending.is_empty()) {
+                if doc.is_some_and(|d| d.live.as_ref().is_some_and(|l| !l.is_empty()) || !d.vm_runs.is_empty() || !d.ceiling_pending.is_empty()) {
                     return None;
                 }
                 if !i.units() {

@@ -347,7 +347,7 @@ pub fn tree(v: &View) -> Vec<Node> {
             })
             .collect();
         kids.extend(v.vm_runs.iter().map(|r| Node::new(format!("rounds/vm/{}", r.vm), r.line())));
-        let live = v.rounds.iter().filter(|r| !r.stale).count() + v.vm_runs.iter().filter(|r| r.phase != "idle (warm)").count();
+        let live = v.rounds.iter().filter(|r| !r.stale).count() + v.vm_runs.len();
         out.push(Node::new("rounds", format!("{B}ROUNDS{R}  {B}{live}{R} live")).kids(kids));
     }
     let single = match &v.round {

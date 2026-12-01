@@ -599,7 +599,7 @@ pub struct Snapshot {
     pub cannot_tell: Vec<String>,
     #[serde(default)]
     pub progress: Option<PassProgress>,
-    /// Every VM round-vm holds, from its own pool record: leased to a live run, or idle and warm.
+    /// Every VM round-vm holds, from its own pool record: leased to a live run or held for its results.
     #[serde(default)]
     pub vm_runs: Vec<VmRun>,
     /// The 24 h closed counts; `None` when VictoriaLogs could not be read (its error is in `errors`).
@@ -874,7 +874,7 @@ pub struct RoundView {
     pub staged: Vec<RoundView>,
 }
 
-/// One VM in round-vm's pool: a lease with the argv of the process holding it, or the warm spare.
+/// One VM in round-vm's pool: a lease with the argv of the process holding it.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct VmRun {
     pub vm: String,
@@ -883,7 +883,6 @@ pub struct VmRun {
     pub owner: String,
     #[serde(default)]
     pub cmd: Vec<String>,
-    pub idle: bool,
     /// The round or run a lease serves, and whether it is held for its results.
     #[serde(default)]
     pub run: String,
@@ -893,7 +892,7 @@ pub struct VmRun {
     pub held_since: i64,
 }
 
-/// A VM row of ROUNDS: who holds it and for what, or `idle (warm)`.
+/// A VM row of ROUNDS: who holds it and for what.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct VmRunView {
     pub vm: String,
@@ -905,9 +904,6 @@ pub struct VmRunView {
 
 impl VmRunView {
     pub fn line(&self) -> String {
-        if self.phase == "idle (warm)" {
-            return format!("VM {} · idle (warm) · {}", self.vm, self.age);
-        }
         if self.phase == "held" {
             let who = if self.id.is_empty() { "an unnamed run" } else { &self.id };
             return format!("VM {} · held for results of {} · {}", self.vm, who, self.age);
@@ -921,9 +917,6 @@ fn vm_run_view(now: i64, r: &VmRun) -> VmRunView {
         return VmRunView { vm: r.vm.clone(), kind: "held".into(), id: r.run.clone(), phase: "held".into(), age: age(now - r.held_since) };
     }
     let age = age(now - r.since);
-    if r.idle {
-        return VmRunView { vm: r.vm.clone(), kind: "pool".into(), id: String::new(), phase: "idle (warm)".into(), age };
-    }
     let tree = r.cmd.iter().position(|a| a == "run").and_then(|i| r.cmd.get(i + 1)).map(std::path::Path::new);
     let leaf = |p: &std::path::Path| p.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
     let (kind, id) = match tree {
@@ -1743,7 +1736,7 @@ pub fn view(s: &Snapshot) -> View {
     v.vm_runs = s
         .vm_runs
         .iter()
-        .filter(|r| r.idle || !s.batches.iter().any(|b| OPEN_BATCH.contains(&b.state.as_str()) && r.cmd.iter().any(|a| a.contains(&b.id))))
+        .filter(|r| !s.batches.iter().any(|b| OPEN_BATCH.contains(&b.state.as_str()) && r.cmd.iter().any(|a| a.contains(&b.id))))
         .map(|r| vm_run_view(s.now, r))
         .collect();
     // round-vm's writer names the round by its head sha and the pass by a sha: one VM round
@@ -3134,22 +3127,20 @@ mod tests {
 
     #[test_id(t15oisc)]
     #[test]
-    fn rounds_show_every_vm_run_and_the_idle_vm_and_an_open_pr_is_not_stale() {
+    fn rounds_show_every_vm_run_and_an_open_pr_is_not_stale() {
         let mut s = rounds_snap();
         s.vm_runs = vec![
-            VmRun { vm: "109".into(), since: s.now - 700, owner: "5@1".into(), cmd: vec!["round-vm".into(), "run".into(), "r/run/round/tree".into(), "--maxpar".into(), "16".into()], idle: false, ..Default::default() },
-            VmRun { vm: "111".into(), since: s.now - 90, owner: "6@1".into(), cmd: vec!["round-vm".into(), "run".into(), "r/run/r-auto-143".into()], idle: false, ..Default::default() },
-            VmRun { vm: "112".into(), since: s.now - 4000, owner: String::new(), cmd: vec![], idle: true, ..Default::default() },
-            VmRun { vm: "113".into(), since: s.now - 33000, owner: String::new(), cmd: vec![], idle: false, run: "r-auto-141".into(), held: true, held_since: s.now - 720 },
+            VmRun { vm: "109".into(), since: s.now - 700, owner: "5@1".into(), cmd: vec!["round-vm".into(), "run".into(), "r/run/round/tree".into(), "--maxpar".into(), "16".into()], ..Default::default() },
+            VmRun { vm: "111".into(), since: s.now - 90, owner: "6@1".into(), cmd: vec!["round-vm".into(), "run".into(), "r/run/r-auto-143".into()], ..Default::default() },
+            VmRun { vm: "113".into(), since: s.now - 33000, owner: String::new(), cmd: vec![], run: "r-auto-141".into(), held: true, held_since: s.now - 720 },
         ];
         let v = view(&s);
         let lines: Vec<String> = v.vm_runs.iter().map(|r| r.line()).collect();
-        assert_eq!(lines.len(), 3, "the batch pass is its batch's row: {lines:?}");
-        assert_eq!(lines[2], "VM 113 · held for results of r-auto-141 · 12m", "{lines:?}");
+        assert_eq!(lines.len(), 2, "the batch pass is its batch's row: {lines:?}");
+        assert_eq!(lines[1], "VM 113 · held for results of r-auto-141 · 12m", "{lines:?}");
         assert!(lines[0].contains("VM 109") && lines[0].contains("round · round") && lines[0].contains("leased"), "{lines:?}");
-        assert!(lines[1].contains("VM 112 · idle (warm)"), "{lines:?}");
         let text = render(&v, 120).join("\n");
-        assert!(text.contains("VM 109") && text.contains("idle (warm)") && text.contains("r-auto-143"), "{text}");
+        assert!(text.contains("VM 109") && text.contains("r-auto-143"), "{text}");
         let mut quiet = rounds_snap();
         quiet.batches.retain(|b| b.id == "deckdumpster-1");
         quiet.batches[0].opened_at = quiet.now - 7200;

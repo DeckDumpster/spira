@@ -2,16 +2,12 @@
 //! Proxmox provider, mail alarms, ssh/rsync, git.
 
 use spira_config::bounded::Counted as _;
-use std::fs::OpenOptions;
-use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
-use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use crate::alarm::MailAlarm;
 use crate::config::{Config, PveEnv};
-use crate::pool::{Attempt, Deps, Pool, Spawner};
-use crate::procs::{block_termination_signals, command};
+use crate::pool::{Attempt, Deps, Pool};
+use crate::procs::block_termination_signals;
 use crate::provider::Timing;
 use crate::pve::{HttpTransport, Pve};
 use crate::run::{parse_run_args, run, salvage_results, GitHost, RunEnv, SshRemote};
@@ -57,35 +53,6 @@ fn status_after_reap(factory: &dyn Fn() -> Result<Attempt, String>, pool: &Pool,
         pool.reap_dead_holders(&attempt);
     }
     if rest.is_empty() { pool.status() } else { pool.status_json().map(|j| format!("{j}\n")) }
-}
-
-/// Starts `round-vm _provision-bg` in its own process group (so a `timeout` killing the
-/// caller's group does not kill it), logging to `<state>/provisioning.out`.
-struct SelfSpawner {
-    state_dir: PathBuf,
-}
-
-impl Spawner for SelfSpawner {
-    fn spawn_next(&self) -> Result<ProcId, String> {
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let log = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.state_dir.join("provisioning.out"))
-            .map_err(|e| e.to_string())?;
-        let mut child = command(exe)
-            .arg("_provision-bg")
-            .process_group(0)
-            .stdin(Stdio::null())
-            .stdout(log.try_clone().map_err(|e| e.to_string())?)
-            .stderr(log)
-            .counted().spawn()
-            .map_err(|e| e.to_string())?;
-        let id = ProcId::of(child.id()).unwrap_or(ProcId { pid: child.id(), start: 0 });
-        // Reap it whenever it finishes, so a long-lived caller holds no zombie.
-        std::thread::spawn(move || child.wait());
-        Ok(id)
-    }
 }
 
 pub fn pool_for(cfg: &Config) -> Pool {
@@ -202,7 +169,7 @@ pub fn main_with(args: Vec<String>) -> i32 {
     };
     let rest = rest.to_vec();
     match verb.as_str() {
-        "release" | "run" | "status" | "_provision-bg" | "template" | "refresh" => {}
+        "release" | "run" | "status" | "template" | "refresh" => {}
         other => {
             eprintln!("round-vm: unknown verb: {other}");
             eprintln!("{USAGE}");
@@ -252,9 +219,8 @@ pub fn main_with(args: Vec<String>) -> i32 {
     }
     let pool = pool_for(&cfg);
     let alarm = MailAlarm { mail: "mail".into(), mailbox: cfg.mailbox.clone(), retry_secs: cfg.retry_interval.as_secs() };
-    let spawner = SelfSpawner { state_dir: cfg.state_dir.clone() };
     let factory = real_attempt;
-    let deps = Deps { factory: &factory, alarm: &alarm, spawner: &spawner };
+    let deps = Deps { factory: &factory, alarm: &alarm };
 
     match verb.as_str() {
         "release" => match pool.release(&rest[0], ProcId::current(), &factory) {
@@ -269,13 +235,6 @@ pub fn main_with(args: Vec<String>) -> i32 {
                 print!("{s}");
                 0
             }
-            Err(e) => {
-                eprintln!("{e}");
-                1
-            }
-        },
-        "_provision-bg" => match pool.provision_background(&factory) {
-            Ok(()) => 0,
             Err(e) => {
                 eprintln!("{e}");
                 1
@@ -340,8 +299,8 @@ pub fn main_with(args: Vec<String>) -> i32 {
 /// `round-vm template` (DESIGN.md §2.2b): preflight, then build; prints `<vmid> <image>`.
 ///
 /// `refresh` is the unattended form: it does nothing when the template already holds the tree's
-/// image, and after a build records the template, repoints `pve.env` at it and recycles the warm
-/// pool, so no person types a VMID.
+/// image, and after a build records the template, repoints `pve.env` at it and destroys any
+/// provision in flight, so no person types a VMID.
 fn template(cfg: &Config, a: &crate::template::TemplateArgs, refresh: bool, pool: &Pool) -> i32 {
     use crate::template::Record;
     use crate::run::Host;
@@ -446,7 +405,7 @@ fn adopt_template(cfg: &Config, a: &crate::template::TemplateArgs, vmid: &str, h
     match crate::template::adopt(attempt.provider.as_ref(), &cfg.state_dir, &cfg.pve_env_path, vmid, &image, None).and_then(|_| pool.recycle(&real_attempt)) {
         Ok(n) => {
             println!("{vmid} {image}");
-            eprintln!("round-vm template: adopted template {vmid} holding {image}; {} repointed, {n} warm VM(s) recycled", cfg.pve_env_path.display());
+            eprintln!("round-vm template: adopted template {vmid} holding {image}; {} repointed, {n} provision(s) in flight recycled", cfg.pve_env_path.display());
             0
         }
         Err(e) => {
@@ -500,7 +459,7 @@ fn build_template(cfg: &Config, a: &crate::template::TemplateArgs, refresh: bool
                 .and_then(|()| pool.recycle(&real_attempt));
             match done {
                 Ok(n) => {
-                    eprintln!("round-vm {}: template {} holds {}; {} repointed, {n} warm VM(s) recycled", if refresh { "refresh" } else { "template" }, b.vmid, b.image, cfg.pve_env_path.display());
+                    eprintln!("round-vm {}: template {} holds {}; {} repointed, {n} provision(s) in flight recycled", if refresh { "refresh" } else { "template" }, b.vmid, b.image, cfg.pve_env_path.display());
                     0
                 }
                 Err(e) => {
