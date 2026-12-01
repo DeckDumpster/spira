@@ -108,6 +108,7 @@ thread_local! {
     static TEST_SCHEMA_TYPE: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
     static TEST_KIND_LOOKUP: std::cell::RefCell<Option<KindLookup>> = const { std::cell::RefCell::new(None) };
     static TEST_SCHEMA_NAME: std::cell::Cell<Option<Result<&'static str, &'static str>>> = const { std::cell::Cell::new(None) };
+    static TEST_SCHEMA_KINDS: std::cell::Cell<Option<Result<&'static str, &'static str>>> = const { std::cell::Cell::new(None) };
     static TEST_SAID: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -601,6 +602,10 @@ fn schema_run(home: &str, args: &[&str]) -> Result<String, String> {
 
 /// `schema.sh kinds` — printed by `contract` between two of its own lines.
 fn schema_kinds_passthrough(home: &str) -> Result<String, String> {
+    #[cfg(test)]
+    if let Some(answer) = TEST_SCHEMA_KINDS.with(std::cell::Cell::get) {
+        return answer.map(str::to_string).map_err(str::to_string);
+    }
     schema_run(home, &["kinds"])
 }
 
@@ -1093,16 +1098,15 @@ fn cmd_file(home: &str, args: &[String]) -> i32 {
             eprintln!("bead: --stack-after and --depends-on apply only to work beads");
             return 2;
         }
-        let looked_up = schema_name(home, "scope").and_then(|scope| match kind.as_str() {
-            "insight" => schema_name(home, &kind).map(|label| (scope, Some(label))),
-            _ => Ok((scope, None)),
-        });
-        let (scope_label, insight_label) = match looked_up {
-            Ok(names) => names,
-            Err(seen) => {
-                complain(&format!("bead: cannot read schema name {}: {seen}; retry", if kind == "insight" { format!("scope/{kind}") } else { "scope".to_string() }));
-                return 75;
-            }
+        let name = |key: &str| {
+            schema_name(home, key).inspect_err(|seen| complain(&format!("bead: cannot read schema name {key}: {seen}; retry")))
+        };
+        let Ok(scope_label) = name("scope") else { return 75 };
+        let insight_label = if kind == "insight" {
+            let Ok(label) = name(&kind) else { return 75 };
+            Some(label)
+        } else {
+            None
         };
         let mut labels = non_work_labels(&scope_label, insight_label.as_deref(), repo.as_deref());
         if let Some(n) = proposal_part {
@@ -1696,19 +1700,19 @@ fn amend_enforce(aid: &str) -> i32 {
 // =========================================================================================
 
 fn cmd_contract(home: &str) -> i32 {
+    let kinds = match schema_kinds_passthrough(home) {
+        Ok(k) => k,
+        Err(seen) => {
+            complain(&format!("bead: cannot list kinds: {seen}; retry"));
+            return 75;
+        }
+    };
     println!("PERSONAS");
     for f in rune_names(home) {
         let labels = rune_label(home, &f);
         println!("{}", persona_line(&f, &labels));
     }
     println!();
-    let kinds = match schema_kinds_passthrough(home) {
-        Ok(k) => k,
-        Err(seen) => {
-            eprintln!("bead: cannot list kinds: {seen}; retry");
-            return 75;
-        }
-    };
     println!("KINDS");
     println!("{kinds}");
     println!();
@@ -2718,6 +2722,31 @@ mod tests {
         assert_eq!(rc, 75);
         assert!(d.sent.lock().unwrap().is_empty(), "{:?}", d.sent.lock().unwrap());
         assert_eq!(said(), "bead: cannot read schema name scope: /h/schema.sh name scope: exit 1: boom; retry");
+    }
+
+    #[test_id(tklanmf)]
+    #[test]
+    fn a_contract_whose_kinds_lookup_failed_refuses_with_75_before_printing_anything() {
+        TEST_SAID.with(|s| s.borrow_mut().clear());
+        TEST_SCHEMA_KINDS.with(|t| t.set(Some(Err("/h/schema.sh kinds: exit 1: boom"))));
+        let rc = cmd_contract("/nonexistent");
+        TEST_SCHEMA_KINDS.with(|t| t.set(None));
+        assert_eq!(rc, 75);
+        assert_eq!(said(), "bead: cannot list kinds: /h/schema.sh kinds: exit 1: boom; retry");
+    }
+
+    #[test_id(tm2wmfi)]
+    #[test]
+    fn an_insight_filing_whose_name_lookup_failed_refuses_with_75_and_calls_no_door() {
+        let dir = testkit::TempDir::new("bead-file-insight-name-fails");
+        let d = install(vec![("content create", 0, "sp-new\n")]);
+        TEST_SAID.with(|s| s.borrow_mut().clear());
+        TEST_SCHEMA_NAME.with(|t| t.set(Some(Err("x"))));
+        let rc = file_through_the_command(dir.path(), &["--kind", "insight"]);
+        TEST_SCHEMA_NAME.with(|t| t.set(None));
+        assert_eq!(rc, 75);
+        assert!(d.sent.lock().unwrap().is_empty());
+        assert_eq!(said(), "bead: cannot read schema name scope: x; retry");
     }
 
     #[test_id(tt60o34)]
