@@ -68,6 +68,33 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&o.stdout).trim().to_string()
 }
 
+/// Backdates what `repo`'s recent git writes touched under `.git`. A key built on
+/// `spira_config::git_refs::refs_digest` moves once more as a recent write settles in real time;
+/// this makes the write settled now, so a test comparing keys does not depend on its own speed.
+/// `.git` must be a directory.
+pub fn settle_git_refs(repo: &Path) {
+    for name in ["refs", "HEAD", "packed-refs"] {
+        backdate_recent(&repo.join(".git").join(name));
+    }
+}
+
+fn backdate_recent(path: &Path) {
+    let m = match std::fs::metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) => panic!("stat {}: {e}", path.display()),
+    };
+    if m.is_dir() {
+        for e in std::fs::read_dir(path).expect("list a ref directory") {
+            backdate_recent(&e.expect("a ref directory entry").path());
+        }
+    }
+    let (written, back) = (m.modified().expect("mtime"), std::time::Duration::from_secs(60));
+    if written > SystemTime::now() - back / 2 { // clock-safe: file mtimes are real time, and nothing waits on this
+        std::fs::File::open(path).and_then(|f| f.set_modified(written - back)).expect("backdate a ref path");
+    }
+}
+
 /// What a git read did to `repo`'s index while `file`'s cached stat data was stale.
 #[derive(Debug, PartialEq, Eq)]
 pub struct IndexTouch {
@@ -700,6 +727,30 @@ mod tests {
             std::fs::write(p, "fn main() {}").unwrap();
         }
         t
+    }
+
+    /// Every path at and under `path`.
+    fn walked(path: PathBuf) -> Vec<PathBuf> {
+        let under = std::fs::read_dir(&path).into_iter().flatten().flat_map(|e| walked(e.unwrap().path()));
+        let mut all: Vec<PathBuf> = under.collect();
+        all.push(path);
+        all
+    }
+
+    #[test_id(tduhyiu)]
+    #[test]
+    fn settle_git_refs_leaves_no_ref_path_recently_written() {
+        let t = TempDir::new("testkit-settle-refs");
+        git(&t, &["init", "-q", "-b", "main"]);
+        git(&t, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        settle_git_refs(&t);
+        let mut paths = walked(t.join(".git/refs"));
+        paths.push(t.join(".git/HEAD"));
+        assert!(paths.contains(&t.join(".git/refs/heads/main")), "the commit wrote a ref: {paths:?}");
+        let limit = SystemTime::now() - std::time::Duration::from_secs(30); // clock-safe: file mtimes are real time, and nothing waits on this
+        for p in paths {
+            assert!(std::fs::metadata(&p).unwrap().modified().unwrap() <= limit, "{} reads as recently written", p.display()); // clock-safe: file mtimes are real time, and nothing waits on this
+        }
     }
 
     #[test_id(tlhq2jy)]

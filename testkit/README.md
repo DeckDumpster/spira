@@ -23,6 +23,7 @@ No program. The library's entry points:
 | `manifest_dir()` | The crate under test's directory, read from `CARGO_MANIFEST_DIR` at run time. |
 | `bin_exe(name)`, `built_beside(...)` | The path of a built binary beside the running test executable, refused when undeclared, missing or stale. |
 | `git(dir, args)` | Runs `git -C dir` with a fixed identity; panics on failure; returns trimmed stdout. |
+| `settle_git_refs(repo)` | Backdates the recently written paths among `.git/refs`, `HEAD` and `packed-refs`, so `spira_config::git_refs::refs_digest` does not move again as the write settles. `.git` must be a directory. |
 | `union_repo(tag)` | A fixture repository whose merge is clean only if merge attributes are read from the target branch's tree. |
 | `index_touch_by(repo, file, read)` | Whether a git read took `index.lock` or rewrote the index while a file's cached stat data was stale. |
 | `alive(pid)`, `gone(pid)` | Whether a process has not died (a zombie has); and a bounded wait for it to die. |
@@ -146,5 +147,5 @@ Unit tests in `src/lib.rs`. They cover `TempDir` freshness and removal (includin
 nesting against a concurrent `env`, the declaration check, and the staleness judgement in detail using
 fabricated workspaces with controlled modification times and hand-written dep-info files, in both the layout
 `cargo build` leaves and the layout a round's test profile leaves. `alive` and `gone` are tested against the
-test process itself and a forked child. The broker module, the OTLP sinks, `write_exe`, `ChildGuard` and the git
-helpers have no tests here; they are exercised by the tests that use them.
+test process itself and a forked child. `settle_git_refs` is tested on a fresh repository with one commit. The broker
+module, the OTLP sinks, `write_exe`, `ChildGuard` and the other git helpers have no tests here; they are exercised by the tests that use them.
