@@ -348,7 +348,9 @@ log tail or the failure excerpt, ejects every member that changed `<file>`, with
 requeues the others. A nextest red names no file and is not attributed. When no member changed a named file,
 the red bars each member's tip and is handed to `batcher judgement-ci` with those lines as evidence; the id
 it answers is written to the record as `judgement=`. With `SPIRA_BATCHER_ENABLE=0` the judgement cannot be
-called and the pass exits 1. A setup red's abandon mail and pull-request comment carry the failure excerpt.
+called and the pass exits 1. A setup red's abandon mail and pull-request comment carry the failure excerpt. Where the forge answers no
+failing lines for a publish red, its fix-forward bead carries the `FAILED` lines. Those lines are cut one by
+one and in total, because each of these travels as a single argument.
 
 Before either, a red that names only tests, in the log tail or the failure excerpt, gets one discriminating rerun. The pass writes
 `flip_rerun=<run>`, `flip_tests=<csv>` and `flip_first=<the first run's lines>` to the record and only then

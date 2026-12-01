@@ -449,7 +449,10 @@ fn a_publish_red_naming_a_test_only_in_the_fail_evidence_is_fixed_forward_not_a_
     ));
     assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
     assert!(has_call(&t.forge.calls, "pr-close 77"), "{:?}", t.forge.calls.borrow());
-    assert!(t.lib.has("create_bug"), "{:?}", t.lib.calls.borrow());
+    let calls = t.lib.calls.borrow();
+    let bug = calls.iter().find(|c| c.starts_with("create_bug")).unwrap_or_else(|| panic!("{calls:?}"));
+    let build = bug.split_once("## Build").expect("a Build section").1;
+    assert!(build.contains("First failing lines:\nFAILED tests/test_a.py::test_x - boom\n"), "{bug}");
     let log = fs::read_to_string(t.s().run.join("landing.log")).unwrap();
     assert!(log.contains("QUEUE PUBLISH_RED") && log.contains("suites=tests/test_a.py "), "{log}");
 }
@@ -1946,6 +1949,24 @@ fn a_named_test_in_a_file_no_member_changed_is_judged_with_the_failing_line_as_e
     assert_eq!(j.matches(line).count(), 1, "{j}");
     let cut: String = long.chars().take(300).collect();
     assert!(j.contains(&cut) && !j.contains(&long), "{j}");
+}
+
+#[test_id(tb27b2w)]
+#[test]
+fn a_mass_failure_keeps_the_judgement_evidence_and_the_eject_comment_under_the_argument_limit() {
+    let reds = |file: &str| -> String {
+        let lines: String = (0..600).map(|n| format!("fail-evidence: FAILED {file}::test_{n} - {}\n", "x".repeat(250))).collect();
+        format!("red\nfailed-step: gate / Run CI\nstep-log: ##[error]exit 1\n{lines}")
+    };
+    for (file, call) in [("tests/test_other.py", "judgement-ci"), ("tests/test_mcp_tools.py", "comment sp-a Ejected")] {
+        let t = named_red_world();
+        assert_eq!(pass_on(&t, &reds(file)), 0, "{}", t.err());
+        let calls = if call == "judgement-ci" { t.scripts.calls.borrow().clone() } else { t.lib.calls.borrow().clone() };
+        let sent = calls.iter().find(|c| c.starts_with(call)).unwrap_or_else(|| panic!("{call}: {}", t.out()));
+        assert!(sent.len() < 10_000, "{call}: {}", sent.len());
+        assert!(sent.contains(&format!("FAILED {file}::test_0 - ")), "{call}");
+        assert!(sent.contains("more FAILED lines in the run log"), "{call}");
+    }
 }
 
 #[test_id(tok2y0r)]

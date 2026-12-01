@@ -274,6 +274,28 @@ fn pytest_failures(out: &str) -> Vec<(String, String)> {
     found
 }
 
+/// `FAILED` lines cut one by one and in total: they travel as a single argument.
+fn capped<'a>(lines: impl ExactSizeIterator<Item = &'a str>) -> Vec<String> {
+    let all = lines.len();
+    let mut kept: Vec<String> = Vec::new();
+    let mut size = 0;
+    for l in lines {
+        let cut: String = l.chars().take(FLIP_LINE_MAX).collect();
+        size += cut.len() + 1;
+        if size > SECTION_MAX {
+            let dropped = all - kept.len();
+            kept.push(format!("... ({dropped} more FAILED lines in the run log)"));
+            break;
+        }
+        kept.push(cut);
+    }
+    kept
+}
+
+fn capped_failures(out: &str) -> Vec<String> {
+    capped(pytest_failures(out).iter().map(|(_, l)| l.as_str()))
+}
+
 /// Failing tests named in a failed step's log tail: `FAILED <file>::<test>` files (also from
 /// the failure excerpt) and nextest red binaries, else the repo's own
 /// `CI FAILED during step: <tier>`, else a bare `N failed` count as `tests`.
@@ -888,7 +910,10 @@ pub fn settle_publish_red(w: &World, c: &Ctx, path: &Path, out: &str) -> i32 {
             })
             .unwrap_or_default()
     };
-    let fail_lines = fail_lines.trim_end().to_string();
+    let mut fail_lines = fail_lines.trim_end().to_string();
+    if fail_lines.is_empty() {
+        fail_lines = capped_failures(out).join("\n");
+    }
     w.lib.cancel_runs(&c.s.forge, path, &field("branch"));
     w.forge.pr_close(&c.s.forge, path, &pr);
 
@@ -2156,7 +2181,11 @@ fn member_lint_reds(w: &World, b: &Batch, out: &str) -> Vec<(Member, Vec<String>
 
 /// Members whose own changed files hold a failed pytest test, with the lines naming them.
 fn member_test_reds(w: &World, b: &Batch, out: &str) -> Vec<(Member, Vec<String>)> {
-    members_changing(w, b, &pytest_failures(out))
+    let mut faulty = members_changing(w, b, &pytest_failures(out));
+    for (_, lines) in &mut faulty {
+        *lines = capped(lines.iter().map(String::as_str));
+    }
+    faulty
 }
 
 /// Each member whose own diff changed the path of any `(path, line)` hit, with those lines.
@@ -2415,8 +2444,8 @@ fn setup_red(w: &World, c: &Ctx, b: &Batch, out: &str, bo: &str) -> i32 {
     if !failing.is_empty() {
         // The argv-text cap would cut the lines the section exists to carry.
         comment.push_str("\n\n");
-        comment.extend(failing.chars().take(COMMENT_SECTION_MAX));
-        if failing.chars().count() > COMMENT_SECTION_MAX {
+        comment.extend(failing.chars().take(SECTION_MAX));
+        if failing.chars().count() > SECTION_MAX {
             comment.push_str("\n... (cut; the queue mail holds the whole section)");
         }
     }
@@ -2522,8 +2551,8 @@ const FLIP_RERUN: &str = "flip_rerun";
 const FLIP_TESTS: &str = "flip_tests";
 const FLIP_FIRST: &str = "flip_first";
 const FLIP_LINE_MAX: usize = 300;
-/// Keeps a comment's failing lines well under the kernel's limit on one argument.
-const COMMENT_SECTION_MAX: usize = 8000;
+/// Keeps one argument's failing lines well under the kernel's limit on it.
+const SECTION_MAX: usize = 8000;
 
 /// The one discriminating rerun of a red that names only tests
 /// (law-a-flipping-test-is-disabled-by-a-registry-row). `None`: no rerun, judge the red.
@@ -2721,9 +2750,8 @@ fn red(w: &World, c: &Ctx, b: &Batch, out: &str) -> i32 {
     if let Some(run) = b.kv.get(FLIP_RERUN) {
         evidence.push_str(&format!(" — red twice on the same run {run}"));
     }
-    for (_, line) in pytest_failures(out) {
-        let cut: String = line.chars().take(FLIP_LINE_MAX).collect();
-        evidence.push_str(&format!("\n{cut}"));
+    for line in capped_failures(out) {
+        evidence.push_str(&format!("\n{line}"));
     }
     let r = w
         .scripts
