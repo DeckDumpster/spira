@@ -6,7 +6,7 @@ test that sleeps on the real clock. Ordinary linters cannot express these projec
 each as its own script walked the tree many times. `spira-lint` walks the tree once and runs every rule over
 that walk. The first step of `gate.steps` runs it through the wrapper `spira/lint-staged.sh`, the
 continuous-integration workflow runs selected rules, and [`test-registry`](../test-registry/README.md) links
-its library to find Rust tests. It calls git, and uses the [`suite-select`](../suite-select/README.md) and
+its library to find Rust tests. It calls git, and uses the [`spira-config`](../spira-config/README.md) and
 [`test-plan`](../test-plan/README.md) libraries. See [Gates and tests](../docs/components/gates-and-tests.md).
 
 ## Interface

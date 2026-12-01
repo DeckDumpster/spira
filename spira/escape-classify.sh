@@ -40,7 +40,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 # escape_covers_touched <repo> <base> <tip> <suite-file> -> 0 iff the suite's own
 # # covers: globs match at least one path changed between <base> and <tip>. An
 # undeclared covers: line (`suite-select header covers` returns empty) means "covers
-# everything" per suite-select/src/header.rs's own rule, so an undeclared suite is never a
+# everything" per spira-config/src/suite_header.rs's own rule, so an undeclared suite is never a
 # mapping gap by omission.
 escape_covers_touched() {
     local repo="$1" base="$2" tip="$3" suite_file="$4"

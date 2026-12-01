@@ -375,3 +375,34 @@ fn the_in_process_yield_report_gives_the_keys_and_values_the_script_prints() {
     std::fs::remove_file(&y.log).unwrap();
     assert_eq!(same("records and no log")["YIELD_RECORDER"], "?");
 }
+
+#[test_id(ts09cb2)]
+#[test]
+fn suite_coverage_json_files_each_rust_cover_under_its_own_source_path_at_the_tree_and_at_a_ref() {
+    let t = TempDir::new("gate-scripts-coverage");
+    std::fs::create_dir_all(t.join("spira")).unwrap();
+    std::fs::create_dir_all(t.join("a/src")).unwrap();
+    std::fs::copy(spira().join("suite-coverage-json.sh"), t.join("spira/suite-coverage-json.sh")).unwrap();
+    std::fs::write(t.join("a/src/lib.rs"), "// covers: UC-planted-01\n").unwrap();
+    git(&t, &["init", "-q", "-b", "main"]);
+    git(&t, &["add", "-A"]);
+    git(&t, &["commit", "-q", "-m", "base"]);
+    for args in [&[][..], &["--ref", "main"][..]] {
+        let o = Command::new("bash")
+            .arg(t.join("spira/suite-coverage-json.sh"))
+            .args(args)
+            .env_clear()
+            .env("PATH", sys_path())
+            .env("HOME", &*t)
+            .env("GIT_CONFIG_GLOBAL", system_paths::DEV_NULL)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        assert_eq!(
+            String::from_utf8_lossy(&o.stdout),
+            "[{\"path\":\"a/src/lib.rs\",\"tier\":\"T0\",\"covers\":[\"UC-planted-01\"]}]\n",
+            "{args:?}"
+        );
+    }
+}

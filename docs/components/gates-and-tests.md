@@ -108,7 +108,7 @@ The programs agree on a small set of codes so that a caller can tell a bad tree 
 | 76 | The landing ref is red. | `gate` |
 
 A step in `gate.steps` that meets a tool failure must exit 75, not 1, so that the gate does not blame the
-branch. The suites step maps the runner's fault codes and a missing binary to 75 for this reason.
+branch.
 
 ## Contracts with other groups
 

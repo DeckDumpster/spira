@@ -91,7 +91,7 @@ directive per line.
 
 The steps, in order: `spira/lint-staged.sh` running the tree's `spira-lint`; the tree's `lifecycle-guard`;
 `spira/build-fence.sh`; `gate fixture-config`; `spira/round-image-preflight.sh`;
-`spira/boundary.sh check`; and last the suite selection and the budgeted `testenv` run. Each fence prints a
+`spira/ci-spill-guard.sh`; and `spira/boundary.sh check`. Each fence prints a
 line `fence: <name> checked <n> <unit>` with a non-zero count, so a fence that examined nothing is visible.
 
 ### `rule.sh`

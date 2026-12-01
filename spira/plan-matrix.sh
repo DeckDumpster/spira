@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # plan-matrix.sh — regenerate docs/test-plan/coverage.json and COVERAGE.md whole from the
-# typed catalogues, every suite's # tier:/# covers: header, and best-effort tsd timings.
+# typed catalogues, the Rust sources' `// covers: UC-…` lines, and best-effort tsd timings.
 #
 # Both outputs are untracked (.gitignore) and rewritten on every call — there is no committed
 # copy to compare against or go stale, so two branches that each regenerate them independently
 # can never conflict or disagree on merge (law-test-selection-and-plan-are-one-source). The
-# catalogues and suite headers are the one source; these files are always a fresh view of it.
+# catalogues and cover lines are the one source; these files are always a fresh view of it.
 #
 # THE GENERATION ITSELF (build the matrix, render it, write both files) is the test-plan
 # crate's `write-matrix` (sp-pppt0): one process instead of two binary calls plus two `cp`s,
 # so the two documents can never disagree with each other the way separate writes briefly
 # could. This script's own job is gathering the two JSON inputs a shell script is already the
-# one source for (the suite headers via git, the tsd timings via tsd-query.sh).
+# one source for (the cover lines via git, the tsd timings via tsd-query.sh).
 #
 # tier: T0
 # covers: spira/plan-matrix.sh
