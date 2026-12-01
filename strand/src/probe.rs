@@ -18,6 +18,8 @@ use spira_store::lc_call::LcClient;
 /// A subprocess's outcome: exit success, stdout, stderr.
 pub struct Out {
     pub ok: bool,
+    /// `None` when the program did not run, or a signal ended it.
+    pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
 }
@@ -35,7 +37,7 @@ pub fn run(program: &str, args: &[&str], stdin: Option<&[u8]>, env: &[(&str, &st
     let child = cmd.counted().spawn();
     let mut child = match child {
         Ok(c) => c,
-        Err(e) => return Out { ok: false, stdout: String::new(), stderr: format!("{program}: {e}") },
+        Err(e) => return Out { ok: false, code: None, stdout: String::new(), stderr: format!("{program}: {e}") },
     };
     if let (Some(data), Some(mut pipe)) = (stdin, child.stdin.take()) {
         // A writer thread, so a child that fills its stdout pipe before draining stdin
@@ -48,10 +50,11 @@ pub fn run(program: &str, args: &[&str], stdin: Option<&[u8]>, env: &[(&str, &st
     match child.wait_with_output() {
         Ok(o) => Out {
             ok: o.status.success(),
+            code: o.status.code(),
             stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
         },
-        Err(e) => Out { ok: false, stdout: String::new(), stderr: format!("{program}: {e}") },
+        Err(e) => Out { ok: false, code: None, stdout: String::new(), stderr: format!("{program}: {e}") },
     }
 }
 
