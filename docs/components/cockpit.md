@@ -164,7 +164,6 @@ comment threads survive edits.
 | `concierge.sh` | Start, resume, attach to, wake and stop the Concierge session | This document |
 | `cockpit/tmux-env.sh` | Removes a client session's identity variables from a tmux server's environment | This document |
 | `cockpit/remote/` | The `cockpit` session that links the Concierge and the diff reviewer, and the dialer for it | This document |
-| `cockpit/verify-asks.sh`, `cockpit/moot-sweep.sh`, `cockpit/db.sh` | Shell forms of the two ask sweeps and their shared database helper. Called by nothing; the scheduler tasks do this work | This document |
 | `aerc/` | Example mail client configuration and the accept-default key | This document |
 
 Units: `systemd/cockpit-ensure.service` (oneshot, `layout ensure`) and `systemd/concierge.service` (oneshot,

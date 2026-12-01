@@ -13,7 +13,7 @@ pub struct FreshHostEntry;
 
 const NAME: &str = "fresh-host-entry";
 const ENTRY: &[&str] =
-    &["spira/configure.sh", "spira/install.sh", "spira/ready.sh", "spira/uninstall.sh", "spira/owned.sh"];
+    &["spira/install.sh", "spira/ready.sh", "spira/uninstall.sh", "spira/owned.sh"];
 const PATH_SETUP_ONLY: &[&str] = &["spira/conf.sh"];
 
 fn is_shell(path: &str) -> bool {
@@ -207,7 +207,7 @@ impl Rule for FreshHostEntry {
     fn hint(&self) -> &'static str {
         "Operator entry points run before anything is installed: find binaries in the script's own \
 release (dirname \"$0\"/../bin on PATH, or conf.sh sourced first), source every file that defines a \
-function the script calls, and give SPIRA_TOML / SPIRA_RELEASES the default the configure step writes."
+function the script calls, and give SPIRA_TOML / SPIRA_RELEASES the default the installer writes."
     }
 }
 
@@ -236,16 +236,16 @@ mod tests {
     #[test_id(t212nqf)]
     #[test]
     fn a_bare_release_binary_before_path_is_set_up_is_refused() {
-        let got = run(&[("spira/configure.sh", "#!/bin/bash\nspira-config set a b\n")]);
+        let got = run(&[("spira/install.sh", "#!/bin/bash\nspira-config set a b\n")]);
         assert_eq!(got.len(), 1, "{got:?}");
-        assert!(got[0].contains("spira/configure.sh:2") && got[0].contains("bare name"));
+        assert!(got[0].contains("spira/install.sh:2") && got[0].contains("bare name"));
     }
 
     #[test_id(tzhux7k)]
     #[test]
     fn the_release_tree_path_setup_or_conf_sh_clears_it() {
         let fixed = "HERE=x\nif ! command -v spira-config; then\n    PATH=\"$HERE/../bin:$PATH\"\nfi\nspira-config set a b\n";
-        assert!(run(&[("spira/configure.sh", fixed)]).is_empty());
+        assert!(run(&[("spira/install.sh", fixed)]).is_empty());
         let sourced = ". \"$HERE/conf.sh\" || exit 1\nspira-config validate\n";
         assert!(run(&[("spira/owned.sh", sourced)]).is_empty());
     }
@@ -286,9 +286,9 @@ mod tests {
     #[test]
     fn a_call_inside_a_function_is_judged_by_the_script_setting_up_path_anywhere() {
         let late = "w() {\n  spira-config set a b\n}\nPATH=\"$H/../bin:$PATH\"\nw\n";
-        assert!(run(&[("spira/configure.sh", late)]).is_empty());
+        assert!(run(&[("spira/install.sh", late)]).is_empty());
         let never = "w() {\n  spira-config set a b\n}\nw\n";
-        assert_eq!(run(&[("spira/configure.sh", never)]).len(), 1);
+        assert_eq!(run(&[("spira/install.sh", never)]).len(), 1);
     }
 
     #[test_id(tl4ghfi)]

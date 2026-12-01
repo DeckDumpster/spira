@@ -86,7 +86,7 @@ fn t4_every_effect_has_a_runner_and_a_double_and_the_module_spawns_nothing() {
     assert_eq!(effects_runnable(EFFECTS, &real, &sim), Ok(()));
 }
 
-/// The selftest's find and blind cases (`spira/sop-lint-watch.sh:10-33`): the titles it filed.
+/// The finding and blind cases: the titles it filed.
 #[test_id(ts37kgr)]
 #[test]
 fn t5_the_titles_are_the_ones_sop_lint_watch_filed() {

@@ -157,10 +157,6 @@ jobs:
           printf 'TARBALL=%s\n' "$_tb" >> "$GITHUB_ENV"
 
       - name: Run acceptance (phase A)
-        env:
-          CONFIGURE_MAX_DWARVES: "1"
-          CONFIGURE_MAX_LIVE_DWARVES: ""
-          CONFIGURE_DOLT_DATA: ""
         run: |
           set -uo pipefail
           bash spira/acceptance-ci.sh "local-$(git rev-parse --short=12 HEAD)" \

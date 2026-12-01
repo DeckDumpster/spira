@@ -142,13 +142,11 @@ SPIRA_CZAR_TRIGGER_BEAD spira-store/src/lc_call.rs
 SPIRA_DB_OK spira/lib.sh
 SPIRA_DECISION_TYPES spira/lib.sh
 SPIRA_DEFAULT_WATCHERS spira-runtime/src/tasks/a/sentinel_pass.rs
-SPIRA_DEFAULT_WATCHERS spira/pilgrimage.sh
 SPIRA_DEPLOY_FAULT_BUILD_TIMEOUT sentinel/src/tower.rs
 SPIRA_DEPLOY_FAULT_BUILD_TIMEOUT watchtower/src/main.rs
 SPIRA_DEPLOY_FAULT_RETRY_SECS sentinel/src/tower.rs
 SPIRA_DEPLOY_FAULT_RETRY_SECS watchtower/src/main.rs
 SPIRA_DEPLOY_RERUN_TIMEOUT spira/deploy.sh
-SPIRA_DESTROY_ERR spira/held.sh
 SPIRA_DEV_RENDERER cockpit/ops/src/layout.rs
 SPIRA_DISK_WARN_PCT watchtower/src/process.rs
 SPIRA_DOCTOR_INSTALLING doctor/src/lib.rs
@@ -179,7 +177,6 @@ SPIRA_DWARF_OVERRIDE spira/hooks/dwarf-fence.sh
 SPIRA_ENV_PATH install/src/values.rs
 SPIRA_ENV_PATH release/src/config.rs
 SPIRA_EPIC_LABELS spira-runtime/src/tasks/a/sentinel_pass.rs
-SPIRA_EPIC_LABELS spira/pilgrimage.sh
 SPIRA_EVENT_COOLDOWN bead/src/main.rs
 SPIRA_EVENT_COOLDOWN spira/lib.sh
 SPIRA_EXCLUDE_LABELS strand/src/config.rs
@@ -239,7 +236,6 @@ SPIRA_GATE_TIERS suite-select/src/gate.rs
 SPIRA_GUARD_BIN gate/src/compose.rs
 SPIRA_HEALTH_TICK cockpit/ops/src/health_main.rs
 SPIRA_HISTORY_READ_TTL cockpit-collect/src/io.rs
-SPIRA_HOLD_HEARTBEAT spira/hold.sh
 SPIRA_HOME archivist/src/main.rs
 SPIRA_HOME batcher-cut/src/io.rs
 SPIRA_HOME batcher-cut/src/main.rs
@@ -294,7 +290,6 @@ SPIRA_HOME spira/hooks/session.sh
 SPIRA_HOME spira/lib.sh
 SPIRA_HOME spira/seed.sh
 SPIRA_HOME spira/uninstall.sh
-SPIRA_HOME spira/wiki-hooks-install.sh
 SPIRA_HOME spira/worktree-hooks.sh
 SPIRA_HOME strand/src/config.rs
 SPIRA_HOME testenv/src/fixture.rs
@@ -360,10 +355,10 @@ SPIRA_LAND_UNGATED_EVIDENCE queue/src/ops/land.rs
 SPIRA_LAND_UNIT spira-runtime/src/tasks/a/sentinel_pass.rs
 SPIRA_LAPSED_DIR watchtower/src/process.rs
 SPIRA_LAPSED_MARKER watchtower/src/process.rs
-SPIRA_LC_ADMIN_PASSWORD spira-lc/src/admin_drop.rs
+SPIRA_LC_ADMIN_PASSWORD spira-lc/src/admin_login.rs
 SPIRA_LC_ADMIN_PASSWORD_FILE spira-config/src/resolve.rs
-SPIRA_LC_ADMIN_PASSWORD_FILE spira-lc/src/admin_drop.rs
-SPIRA_LC_ADMIN_USER spira-lc/src/admin_drop.rs
+SPIRA_LC_ADMIN_PASSWORD_FILE spira-lc/src/admin_login.rs
+SPIRA_LC_ADMIN_USER spira-lc/src/admin_login.rs
 SPIRA_LC_BACKUP_LOCK_WAIT_SECS spira/lc-backup.sh
 SPIRA_LC_BIN spira-store/src/lifecycle_row.rs
 SPIRA_LC_HOST spira/uninstall.sh
@@ -477,7 +472,6 @@ SPIRA_REPO spira-lint/src/rules/config_literal_fallback.rs
 SPIRA_REPO spira-runtime/src/tasks/a/sentinel_pass.rs
 SPIRA_REPO spira-runtime/src/tasks/d/watch_skew.rs
 SPIRA_REPO spira/acceptance-local.sh
-SPIRA_REPO spira/branch-sweep.sh
 SPIRA_REPO spira/build.sh
 SPIRA_REPO spira/conf.sh
 SPIRA_REPO spira/deploy.sh
@@ -556,7 +550,6 @@ SPIRA_SLOW_QUERY_LOG watchtower/src/main.rs
 SPIRA_SOP_LEDGER cockpit-collect/src/probes/mod.rs
 SPIRA_SOP_LEDGER incident/src/intake.rs
 SPIRA_SOP_LEDGER sop/src/main.rs
-SPIRA_SOP_LEDGER spira/model-switch-report.sh
 SPIRA_SOP_WINDOW_HOURS cockpit-collect/src/probes/mod.rs
 SPIRA_STATUS_FILE landing-pass/src/land_verify.rs
 SPIRA_STATUS_FILE queue/src/real.rs
@@ -662,7 +655,6 @@ SPIRA_TOML_FILE dwarf/src/seam.rs
 SPIRA_TOML_FILE spira-config/src/main.rs
 SPIRA_TOML_FILE spira-world/src/bin/dwarves.rs
 SPIRA_TOML_FILE spira/conf.sh
-SPIRA_TOML_FILE spira/publish-backlog.sh
 SPIRA_TSD_NOW tsd/src/read_main.rs
 SPIRA_UNITS_INSTALL loom/src/lib.rs
 SPIRA_UNIT_DIR install/src/bootstrap.rs

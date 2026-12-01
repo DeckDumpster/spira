@@ -30,7 +30,6 @@ mod ask_since;
 mod drains;
 mod migrations;
 pub mod outbox;
-pub mod relayout;
 mod writer;
 
 use std::fs::{File, OpenOptions};

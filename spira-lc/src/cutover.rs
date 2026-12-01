@@ -8,7 +8,7 @@
 //! `DeliveryRow::start_queue` already say so in `lifecycle` — so `create-bead` and the batch
 //! row inserted by `cut` log no event of their own, exactly as replay never needs one to
 //! reach the same initial row. The `Deliver`/`MemberAdded`/`Cut` transitions inside `cut`,
-//! and every step inside `land`/`settle`/`abandon-batch`, are real events on real rows and
+//! and every step inside `land`/`abandon-batch`, are real events on real rows and
 //! are logged like any other transition.
 
 use lifecycle::{batch, bead};

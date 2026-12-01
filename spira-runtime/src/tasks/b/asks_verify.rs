@@ -7,8 +7,7 @@
 //!
 //! - Cadence **15 min** (unit: `OnBootSec=7min`, `OnUnitActiveSec=15min`, `AccuracySec=2min`;
 //!   `Persistent=true` inert). First tick 7 min after boot.
-//! - No other wake. Single-flight: a pass can take minutes (each check up to 120 s,
-//!   `verify-asks.sh:59`), and a tick during one is dropped.
+//! - No other wake. Single-flight: a pass can take minutes (each check up to 120 s), and a tick during one is dropped.
 //!
 //! ## Observe
 //!
@@ -19,14 +18,12 @@
 //! ```
 //!
 //! - Source: **one** fetch of every bead, `spira-lc content list --all --limit 0 --json`
-//!   (`cockpit/db.sh:49-55`, called at `verify-asks.sh:47`), guarded by `.beads` existing
-//!   (`db.sh:34-38`, `verify-asks.sh:43-46`). In-process: `content list` over `LcClient` (S7a),
-//!   narrowed server-side with `--label-any $SPIRA_ASK_LABEL` (the full list today is wasted;
-//!   `db.sh:57-64` measured the cost).
+//!   guarded by `.beads` existing. In-process: `content list` over `LcClient` (S7a),
+//!   narrowed server-side with `--label-any $SPIRA_ASK_LABEL`.
 //! - `asks`: ask-labelled, not closed, not epic, carrying `^\s*VERIFY:\s*(.+)$` in the
-//!   description; `works` from `work-bead:<id>` labels (`verify-asks.sh:93-113`).
-//! - `mislabelled`: ask-labelled open epics (`verify-asks.sh:126-141`).
-//! - Unreachable store → snapshot error; decide does nothing (`verify-asks.sh:47-50`).
+//!   description; `works` from `work-bead:<id>` labels.
+//! - `mislabelled`: ask-labelled open epics.
+//! - Unreachable store → snapshot error; decide does nothing.
 //!
 //! The VERIFY command itself is **not** an observe: it is arbitrary operator shell and runs as
 //! an effect (below), its exit code returning as that effect's outcome.
@@ -36,12 +33,11 @@
 //! Two steps, both pure:
 //!
 //! 1. `decide(&Snapshot) -> Vec<Check{id, cmd}>` — one check per ask; each mislabelled epic is a
-//!    condition on the topic, replacing the every-15-min `MISLABELLED` stdout
-//!    (`verify-asks.sh:124-142`).
+//!    condition on the topic, replacing the every-15-min `MISLABELLED` stdout.
 //! 2. On a check's outcome: `rc == 0` → `Close{id, reason: "Verified already done — its own
 //!    VERIFY check now passes: <cmd> → exit 0. Evidence: <first 400 bytes>"}`
-//!    (`verify-asks.sh:59-68`); then for each work bead not terminal (`LANDED|SUPERSEDED|
-//!    DROPPED|DONE`, `:79`) a `Withdraw{work, actor: claude}` (`:75-87`). `rc != 0` → nothing.
+//!    then for each work bead not terminal (`LANDED|SUPERSEDED|
+//!    DROPPED|DONE`, `:79`) a `Withdraw{work, actor: claude}` `rc != 0` → nothing.
 //!
 //! A `close` or `withdraw` lost at a restart is asked again as it was.
 //!
@@ -49,9 +45,9 @@
 //!
 //! | Effect | Class | Deadline | Idempotency key | Refuses |
 //! |---|---|---|---|---|
-//! | `asks.verify.check` | host | 120 s (`SPIRA_VERIFY_TIMEOUT`, `:59`) | `<ask id>/<hash(cmd)>/<tick>` | an empty command; it is read-only by convention only (`:24-26`) — a child `bash -c`, the one fork that stays |
-//! | `asks.verify.close` | store | 15 s | `<ask id>/close` | an already-closed ask (lifecycle exit is quiet); actor fixed `claude` (`:67`) |
-//! | `asks.verify.withdraw` | store | 15 s | `<work id>/withdraw/<ask id>` | terminal work bead; exit 1/3 quiet, other exit → warning line (`:81-85`) |
+//! | `asks.verify.check` | host | 120 s (`SPIRA_VERIFY_TIMEOUT`) | `<ask id>/<hash(cmd)>/<tick>` | an empty command; it is read-only by convention only — a child `bash -c`, the one fork that stays |
+//! | `asks.verify.close` | store | 15 s | `<ask id>/close` | an already-closed ask (lifecycle exit is quiet); actor fixed `claude` |
+//! | `asks.verify.withdraw` | store | 15 s | `<work id>/withdraw/<ask id>` | terminal work bead; exit 1/3 quiet, other exit → warning line |
 //!
 //! `check` runs under the S3 `host` class cap; a 120 s check must not hold a `store` permit.
 //!
@@ -64,21 +60,21 @@
 //!
 //! An idle tick (no ask carries VERIFY, or every check fails, and the mislabelled set is
 //! unchanged) emits the observe probe and the check effects' outcomes only — no journaled
-//! `Emit`. Today it prints a summary and the `(none yet …)` hint every pass
-//! (`verify-asks.sh:144-145`); dropped. Open question: a check per ask per tick is itself
+//! `Emit`. Today it prints a summary and the `(none yet …)` hint every pass;
+//! dropped. Open question: a check per ask per tick is itself
 //! traffic — `check` outcomes should be `Probe`-class (unjournaled) when `rc != 0`.
 //!
 //! ## Replaces
 //!
 //! - `spira-verify-asks-prod.{service,timer}` (`CPUQuota=25%`, `Nice=10`,
 //!   `TimeoutStartSec=600`). No watchd row.
-//! - Children per pass: `. conf.sh` via `db.sh:24`; `spira-lc content list`; two `python3`;
+//! - Children per pass: `. conf.sh`; `spira-lc content list`; two `python3`;
 //!   per ask `timeout 120 bash -c <cmd>`; on satisfied `spira-lc close`, `spira-lc state`,
 //!   `spira-lc withdraw-ask`. **Catalogue lists `lib.sh, spira-lc, bd`: the code sources
 //!   `conf.sh` (not `lib.sh`), uses no `bd`, and forks `python3` and `bash -c`.**
-//! - Pinned keys: `SPIRA_DB`/`COCKPIT_DB` (`db.sh:27`), `SPIRA_ASK_LABEL`,
+//! - Pinned keys: `SPIRA_DB`/`COCKPIT_DB`, `SPIRA_ASK_LABEL`,
 //!   `SPIRA_VERIFY_TIMEOUT` (env default 120, not registered; joins `Settings::KEYS`),
-//!   `SPIRA_LC_BIN` (test seam, `db.sh:30`).
+//!   `SPIRA_LC_BIN` (test seam).
 //!
 //! ## Reverse
 //!
@@ -206,7 +202,7 @@ fn act(name: &str, key: String, j: &Job, deadline_ms: u64, probe: bool) -> Act {
     Act { name: name.into(), key, input: serde_json::to_string(j).unwrap_or_default(), deadline_ms, probe }
 }
 
-/// `verify-asks.sh`'s close reason, the evidence cut at 400 bytes on a char boundary.
+/// The close reason, the evidence cut at 400 bytes on a char boundary.
 pub fn close_reason(cmd: &str, output: &str) -> String {
     let mut end = output.len().min(400);
     while !output.is_char_boundary(end) {
@@ -306,7 +302,7 @@ pub fn verify_cmd(description: &str) -> Option<String> {
     description.lines().find_map(|l| l.trim_start().strip_prefix("VERIFY:").map(|c| c.trim().to_string()).filter(|c| !c.is_empty()))
 }
 
-/// `verify-asks.sh`'s two passes over one `content list --json` answer: the open, ask-labelled,
+/// Two passes over one `content list --json` answer: the open, ask-labelled,
 /// non-epic beads that carry a check, and the ask-labelled open epics.
 pub fn parse_rows(doc: &serde_json::Value, label: &str) -> (Vec<Ask>, Vec<(String, String, String)>) {
     let rows = doc.as_array().or_else(|| doc["issues"].as_array()).cloned().unwrap_or_default();

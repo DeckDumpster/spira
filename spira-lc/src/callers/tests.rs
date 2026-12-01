@@ -547,16 +547,6 @@ fn drop_is_orthogonal_and_terminal() {
     assert_eq!(go(&mut f, "drop", &["sp-x", "again"]).code, REFUSED);
 }
 
-#[test_id(tq23zlx)]
-#[test]
-fn returned_moves_in_delivery_to_rework_as_batch_ejected() {
-    let mut f = Fake::default();
-    f.bead("sp-e", BeadState::InDelivery);
-    assert_eq!(go(&mut f, "returned", &["sp-e", "ejected from open batch", "queue"]).code, APPLIED);
-    assert_eq!(f.state("sp-e"), "REWORK");
-    assert_eq!(f.events[0].5, r#"{"Returned":{"reason":"batch-ejected"}}"#);
-}
-
 #[test_id(tgkgdm2)]
 #[test]
 fn content_on_base_lands_any_non_terminal_state_with_its_proof() {
@@ -599,18 +589,6 @@ fn state_and_the_bulk_lists_keep_their_line_shapes() {
     assert_eq!(go(&mut f, "state", &["sp-9"]).code, NO_ROW);
     assert_eq!(go(&mut f, "list-held", &["poison"]).stdout, "sp-1\nsp-2");
     assert_eq!(go(&mut f, "list-state", &["WORKING"]).stdout, "sp-1\t1700000000\tpoison,wait\nsp-3\t\t");
-}
-
-#[test_id(ts2fige)]
-#[test]
-fn list_all_is_refused_with_the_bounded_reads_and_sends_no_list_call() {
-    let mut f = Fake::default();
-    f.bead("sp-1", BeadState::Working);
-    let mut r = Recording { inner: &mut f, sent: Vec::new() };
-    let a = run("list-all", &v(&[]), &mut r);
-    assert_eq!(a.code, REFUSED);
-    assert!(a.stderr.starts_with("refused: list-all reads every row ever filed") && a.stderr.contains("list --bare --after <id> --limit <n>"), "{}", a.stderr);
-    assert!(r.sent.is_empty(), "{:?}", r.sent);
 }
 
 #[test_id(tf6cslw)]
@@ -940,7 +918,7 @@ fn absolve_refuses_without_evidence_and_clears_the_recorded_red_with_it() {
 #[test]
 fn every_event_verb_needs_its_arguments() {
     let mut f = Fake::default();
-    for (verb, args) in [("hold", vec!["sp-a"]), ("drop", vec!["sp-a"]), ("returned", vec!["sp-a"]), ("content-on-base", vec!["sp-a"]), ("certify", vec!["sp-a", "t"]), ("deliver", vec!["push-delivered", "sp-a"]), ("state", vec![])] {
+    for (verb, args) in [("hold", vec!["sp-a"]), ("drop", vec!["sp-a"]), ("content-on-base", vec!["sp-a"]), ("certify", vec!["sp-a", "t"]), ("deliver", vec!["push-delivered", "sp-a"]), ("state", vec![])] {
         let a = go(&mut f, verb, &args);
         assert_eq!(a.code, CANNOT_TELL, "{verb}");
         assert!(a.stderr.starts_with("usage: spira-lc "), "{verb}: {}", a.stderr);

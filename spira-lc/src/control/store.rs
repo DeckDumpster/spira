@@ -1243,7 +1243,6 @@ mod gh_closeout;
 mod mending;
 mod readiness;
 mod rounds;
-mod sweeps;
 
 pub use asks::{AskClose, AskRecord};
 pub use direct::{Carrier, Edge, RepoSet};
@@ -1252,7 +1251,6 @@ pub use mending::MendRecord;
 pub use mending::{MendingRecord, Move, Stepped};
 pub use readiness::{Judged, Pass};
 pub use rounds::{Cut, Ran, Turned, Withdrawn};
-pub use sweeps::Filing;
 
 #[cfg(test)]
 mod tests;

@@ -329,7 +329,7 @@ impl Planned {
     }
 }
 
-/// A cut's or a stack's members: each admitted at its tip, refused otherwise.
+/// A cut's members: each admitted at its tip, refused otherwise.
 pub struct Cut<'a> {
     pub batch_id: &'a str,
     pub repo: &'a str,
@@ -786,16 +786,14 @@ impl<B: Backend> Store<B> {
         Ok(Some(out.row))
     }
 
-    /// Every member admitted at its tip, before anything is planned: a round takes SUBMITTED
-    /// beads as well as CERTIFIED ones (`allow_submitted`), a stack only CERTIFIED ones; a
-    /// delivery still BATCHED elsewhere, or past cutting, refuses the whole verb.
+    /// Every member admitted at its tip, before anything is planned: a delivery still BATCHED
+    /// elsewhere, or past cutting, refuses the whole verb.
     fn admitted(
         &self,
         c: &mut Cascade,
         members: &[(String, String)],
-        allow_submitted: bool,
     ) -> Result<std::result::Result<Vec<Option<DeliveryRow>>, Planned>> {
-        if let Err(early) = self.admit_records(c, members, allow_submitted)? {
+        if let Err(early) = self.admit_records(c, members)? {
             return Ok(Err(early));
         }
         let mut deliveries = Vec::new();
@@ -817,12 +815,11 @@ impl<B: Backend> Store<B> {
         Ok(Ok(deliveries))
     }
 
-    /// Every member's record at its tip, in a state the verb admits.
+    /// Every member's record at its tip, SUBMITTED or CERTIFIED.
     fn admit_records(
         &self,
         c: &mut Cascade,
         members: &[(String, String)],
-        allow_submitted: bool,
     ) -> Result<std::result::Result<(), Planned>> {
         for (n, (id, tip)) in members.iter().enumerate() {
             if members[..n].iter().any(|(other, _)| other == id) {
@@ -834,16 +831,9 @@ impl<B: Backend> Store<B> {
                 return Ok(Err(refused(format!("refused: no bead row for {id}"))));
             };
             let row = rec.row;
-            let ok = row.state == BeadState::Certified
-                || (allow_submitted && row.state == BeadState::Submitted);
-            if !ok {
-                let want = if allow_submitted {
-                    "SUBMITTED or CERTIFIED"
-                } else {
-                    "CERTIFIED"
-                };
+            if !matches!(row.state, BeadState::Certified | BeadState::Submitted) {
                 return Ok(Err(refused(format!(
-                    "refused: {id} is {} not {want}",
+                    "refused: {id} is {} not SUBMITTED or CERTIFIED",
                     row.state.as_str()
                 ))));
             }
@@ -951,7 +941,7 @@ impl<B: Backend> Store<B> {
             )));
         };
         // Admission reads every member through the cascade, so what it judged is what is compared.
-        let deliveries = match self.admitted(&mut c, cut.members, true)? {
+        let deliveries = match self.admitted(&mut c, cut.members)? {
             Ok(d) => d,
             Err(early) => return Ok(early),
         };

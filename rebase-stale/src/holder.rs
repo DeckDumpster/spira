@@ -33,7 +33,7 @@ fn live_pid(pidfile: &Path) -> Option<u32> {
 
 /// Witnesses that somebody is working bead `id`; Some(why) when any says so.
 pub fn witness(run: &Path, id: &str, seam: &dyn Seam) -> Option<String> {
-    // 1. an operator/tool hold (hold.sh): any live pid.
+    // 1. an operator/tool hold pidfile: any live pid.
     if let Some(pid) = live_pid(&run.join(format!("hold-{id}.pid"))) {
         return Some(format!("hold-{id}.pid names live pid {pid}"));
     }

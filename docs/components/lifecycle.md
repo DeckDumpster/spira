@@ -64,13 +64,13 @@ States: `OPEN`, `READY`, `WORKING`, `SUBMITTED`, `CERTIFIED`, `IN_DELIVERY`, `RE
 
 | From | Event | To | Who sends it |
 |---|---|---|---|
-| `OPEN` | `Promote` | `READY` | `bead` and `spira-runtime`, verb `promote-filed`. The `sweep-open` verb can also send it but has no caller. |
+| `OPEN` | `Promote` | `READY` | `bead` and `spira-runtime`, verb `promote-filed`. |
 | `READY`, `REWORK` | `Claim` | `WORKING` | `dwarf`, raw, through the shell function `lc_claim_bead` in `spira/lib.sh`; `queue`, raw, when it moves a tip on a `REWORK` row; `spira-lc certify ... queue-submit`, which claims an unheld `READY` row to walk it to the tip. Refused for a stack that is too deep, a reserved bead, or (from `REWORK`) the same stack that just failed. |
 | `READY`, `WORKING` | `Done` | `DONE` | `work done` by the holder; `spira-lc close`. Refused while an ask hold stands. |
 | `READY`, `REWORK` | `Resubmit` | `SUBMITTED` | `queue`, verb `retip`, with break-glass; from `REWORK` a manual hold is required |
 | `WORKING` | `Submit` | `SUBMITTED` | `work submit` by the holder; `queue`, raw, when it moves a tip. Refused for an ejected red tip. |
 | `WORKING` | `Release` | The state it was claimed from | `dwarf` and `spira/lib.sh`, verb `unclaim`; `spira-lc reopen`; `spira-lc release` |
-| `WORKING`, `SUBMITTED` | `HolderDead` | Claimed-from state; `SUBMITTED` stays | `spira-runtime` sentinel task, raw; `slay` (the operator's tool), verb `holder-dead`. The `expire-claims` verb can also send it but has no caller. |
+| `WORKING`, `SUBMITTED` | `HolderDead` | Claimed-from state; `SUBMITTED` stays | `spira-runtime` sentinel task, raw; `slay` (the operator's tool), verb `holder-dead`. |
 | `WORKING` | `Renew`, `Phase` | `WORKING` | `dwarf`, verbs `renew` and `phase`. Machine-checked: the actor must be the holder. |
 | `WORKING` | `Disposition` | `WORKING` | `dwarf` and `slay`, verb `disposition` |
 | `SUBMITTED` | `GatePass` | `CERTIFIED` | `gate`, `queue`, `landing-pass` and `release`, verb `certify ... pass`; `batcher-cut`, raw. The tip must match. |
@@ -79,7 +79,7 @@ States: `OPEN`, `READY`, `WORKING`, `SUBMITTED`, `CERTIFIED`, `IN_DELIVERY`, `RE
 | `SUBMITTED` | `GateInfra`, `GateNothing` | `SUBMITTED` | Verb `certify ... infra` and `certify ... nothing`, same callers as `certify` |
 | `SUBMITTED` | `Submit` | `SUBMITTED` | `landing-pass`, verb `resubmit-submitted`; `queue`, raw |
 | `CERTIFIED` | `Submit` with a new tip | `SUBMITTED` | `landing-pass` and `spira/lib.sh`, verb `resubmit`; `queue`, raw. The certification is void. |
-| `SUBMITTED`, `CERTIFIED` | `Deliver` | `IN_DELIVERY` | `spira-lc cut`, `stack` and `stage` for each member (called by `queue`); `spira-lc reopen` on a `CERTIFIED` row, which follows it with `Returned`. From `SUBMITTED` the member is provisional. |
+| `SUBMITTED`, `CERTIFIED` | `Deliver` | `IN_DELIVERY` | `spira-lc cut` and `stage` for each member (called by `queue`); `spira-lc reopen` on a `CERTIFIED` row, which follows it with `Returned`. From `SUBMITTED` the member is provisional. |
 | `SUBMITTED`, `CERTIFIED` | `Restack` | `SUBMITTED` | `queue`, raw, after rebasing a bead onto a moved prerequisite |
 | `SUBMITTED`, `CERTIFIED` | `Sifted` | Unchanged | `spira-runtime` sift task and `batcher-cut`, raw |
 | `IN_DELIVERY` | `Delivered` | `LANDED` | `spira-lc land`, for each member still in the batch (called by `queue`) |
@@ -87,14 +87,14 @@ States: `OPEN`, `READY`, `WORKING`, `SUBMITTED`, `CERTIFIED`, `IN_DELIVERY`, `RE
 | `IN_DELIVERY` | `Returned` | `REWORK` | `spira-lc eject-member` and `abandon-batch` (called by `queue`); raw from `queue` and `batcher-cut`; `spira-lc reopen` |
 | `IN_DELIVERY` | `Requeued` | `CERTIFIED`, `SUBMITTED` or `REWORK` | `spira-lc abandon-batch` and `requeue-orphans` (called by `queue`); raw from `queue` for a stranded member. `CERTIFIED` only with a gate key and the same tip; `REWORK` if the tip is the ejected red tip. |
 | `REWORK` | `Absolve` | `SUBMITTED` | `queue`, verb `absolve`, with break-glass, only for the ejected red tip |
-| Any live state | `ContentOnBase` | `LANDED` | `hel`, `landing-pass` and the `spira-runtime` hel task through `spira_store::lifecycle_row::content_on_base_on`; raw from `queue` and `batcher-cut`; `spira-lc close-on-land` (called by `hel`, `landing-pass`, `spira/lib.sh`); `spira-lc reconcile-landed` (no caller) |
+| Any live state | `ContentOnBase` | `LANDED` | `hel`, `landing-pass` and the `spira-runtime` hel task through `spira_store::lifecycle_row::content_on_base_on`; raw from `queue` and `batcher-cut`; `spira-lc close-on-land` (called by `hel`, `landing-pass`, `spira/lib.sh`) |
 | Any live state | `Supersede` | `SUPERSEDED` | `groomer` and `spira-runtime`, verb `supersede`; `work superseded-by`; `spira-lc close --superseded-by` |
 | Any live state | `Drop` | `DROPPED` | `bead`, verb `drop-bead`; `slay`, verb `drop`; `spira-lc close` and `drop-orphans` |
-| Any live state | `Hold` | Unchanged | `spira/hold.sh`, `dwarf` (poison) and `spira-claim`, verb `hold`; `work blocked` (ask) and `work superseded-by` (manual); `reconciler`, raw |
-| Any live state | `Unhold` | Unchanged | `spira/unhold.sh`, `dwarf`, `spira-runtime`, `landing-pass`, `groomer` and `batcher-cut`, verb `unhold`; raw from `queue`, `spira-claim` and `reconciler`. Never lifts an ask hold. |
+| Any live state | `Hold` | Unchanged | `dwarf` (poison) and `spira-claim`, verb `hold`; `work blocked` (ask) and `work superseded-by` (manual); `reconciler`, raw |
+| Any live state | `Unhold` | Unchanged | `dwarf`, `spira-runtime`, `landing-pass`, `groomer` and `batcher-cut`, verb `unhold`; raw from `queue`, `spira-claim` and `reconciler`. Never lifts an ask hold. |
 | Any live state | `Reply` | Unchanged | `mail` and the cockpit, verbs `reply` and `close-ask`; `reconciler`, raw |
 | Any live state | `AskWithdrawn` | Unchanged | `mail`, the cockpit and `spira-runtime` tasks, verb `withdraw-ask`; `spira-runtime` sentinel task, raw; `spira-lc close` |
-| Any live state | `Express`, `Unexpress` | Unchanged | `spira_store::lifecycle_row::set_express_on`, verb `express` or `unexpress` |
+| Any live state | `Express`, `Unexpress` | Unchanged | `Express`: `spira_store::lifecycle_row::set_express_on`, verb `express`. `Unexpress`: raw only; no caller |
 | `READY`, `REWORK`, `WORKING` | `Takeover` | Unchanged | `dwarf direct`, verb `takeover` |
 | `READY`, `REWORK`, `WORKING` | `TakeoverEnd` | Unchanged | `dwarf direct`, verb `takeover-end`; `spira-runtime` sentinel task, raw. Machine-checked: the owner must match. |
 | `DROPPED` | `Done` | `DONE` | Machine-checked: actor `delivered-correction` only |
@@ -107,9 +107,9 @@ Every row is a round's: its mode is `queue`.
 
 | From | Event | To | Who sends it |
 |---|---|---|---|
-| none | row created | `QUEUED` | `spira-lc cut`, `stack` and `stage`, for each member with no delivery or one that had `EXITED` |
+| none | row created | `QUEUED` | `spira-lc cut` and `stage`, for each member with no delivery or one that had `EXITED` |
 | `QUEUED` | `Cut` | `BATCHED` | The same verbs, in the same transaction |
-| `BATCHED` | `Delivered` | `EXITED` (delivered) | `spira-lc land`; `spira-lc reconcile-landed`; `queue`, raw |
+| `BATCHED` | `Delivered` | `EXITED` (delivered) | `spira-lc land`; `queue`, raw |
 | `BATCHED` | `Returned` | `EXITED` (returned) | `spira-lc eject-member` and `abandon-batch` |
 | `BATCHED` | `Requeued` | `EXITED` (requeued) | `spira-lc abandon-batch` and `requeue-orphans` |
 
@@ -123,7 +123,7 @@ All batch events from `queue` carry the actor `queue`. "Raw" here is `spira-lc e
 | none | row created | `STAGED` | `queue`, verb `stage`, for a batch built on an unfinished one |
 | `STAGED` | `Promote` | `OPEN` | `queue`, verb `promote` |
 | `STAGED` | `Discard` | `DISCARDED` | `queue`, raw, when the parent fails |
-| `OPEN` | `MemberAdded` | `OPEN` | `spira-lc cut`, `stack` and `stage`, once per member. `stack` has no caller. |
+| `OPEN` | `MemberAdded` | `OPEN` | `spira-lc cut` and `stage`, once per member. |
 | `OPEN`, `ATTRIBUTING`, `REBUILDING` | `PassStarted` | `CI_RUNNING` (build) | `queue`, raw; the pass number rises by one |
 | `CI_RUNNING` | `SuitesStarted` | `CI_RUNNING` (suites) | `queue`, raw |
 | `CI_RUNNING` | `Failed` | `CI_RUNNING` | `queue`, raw, once per failed suite |
@@ -135,7 +135,7 @@ All batch events from `queue` carry the actor `queue`. "Raw" here is `spira-lc e
 | `GREEN` | `BaseMoved` | `REBUILDING` | `queue`, raw |
 | `OPEN`, `GREEN`, `ATTRIBUTING`, and `CI_RUNNING` of a forge-run batch | `Eject` | `OPEN` from `GREEN`; otherwise unchanged | `queue`, verb `eject-member` |
 | `ATTRIBUTING` | `PassRebuilt` | `OPEN` | `queue`, raw, after rebuilding the head without the culprit |
-| `ATTRIBUTING` | `Settle` | `SETTLED` | Verb `settle`; no caller |
+| `ATTRIBUTING` | `Settle` | `SETTLED` | Raw only; no caller |
 | Any live state except `STAGED` | `Abandon` | `ABANDONED` | `queue`, verbs `abandon-batch` and `requeue-orphans` |
 
 An `Eject` while a locally run pass is in progress is refused as `PassRunning`; events for a pass older than the

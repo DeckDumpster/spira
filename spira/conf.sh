@@ -177,7 +177,7 @@ spira_config_unset() {
 }
 
 # Fresh-host entry points (ready.sh, uninstall.sh) run before anything exports the pin: they
-# opt in to the path configure writes. Every other caller still refuses on an unset SPIRA_TOML.
+# opt in to the default config path. Every other caller still refuses on an unset SPIRA_TOML.
 if [ -z "${SPIRA_TOML:-}" ] && [ -n "${SPIRA_ADOPT_CONFIGURE_DEFAULT:-}" ]; then
     _spira_default_toml="${XDG_CONFIG_HOME:-$HOME/.config}/spira/spira.toml"
     [ -f "$_spira_default_toml" ] && export SPIRA_TOML="$_spira_default_toml"
@@ -211,7 +211,7 @@ SPIRA_TOML_FILE="$(spira_toml_file)"
 # stderr before exiting non-zero.
 #
 # `return`, NOT `exit` (unlike spira_toml_read's old exit-127 case this replaces): a handful
-# of callers — schema.sh, schema-apply.sh, configure.sh — source conf.sh as
+# of callers — schema.sh among them — source conf.sh as
 # `. conf.sh || true` ON PURPOSE, because they have their own bash-level fallback for every
 # value they read (schema_name's `${SPIRA_ASK_LABEL:-needs-operator}`, for one) and would
 # rather degrade than die when the box's spira-config cannot be resolved. `exit` kills the

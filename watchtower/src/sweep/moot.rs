@@ -1,6 +1,4 @@
-//! The moot-sweep, in-process (was `cockpit/moot-sweep.sh --apply`, which sourced conf.sh
-//! through db.sh and filtered with an inline python3): resolve the asks whose `MOOT-WHEN:`
-//! predicate now exits 0.
+//! The moot-sweep, in-process: resolve the asks whose `MOOT-WHEN:` predicate now exits 0.
 //!
 //! Three invariants, unchanged. An ask with no MOOT-WHEN is never touched. A predicate that
 //! errors or times out leaves the ask open (a failed probe never reads as cleared). Resolution
@@ -90,7 +88,7 @@ fn check(cfg: &MootCfg, pred: &str) -> Result<(Option<i32>, Vec<u8>), String> {
 
 /// The open asks' rows, or `None` when the store did not answer.
 fn rows(cfg: &MootCfg) -> Option<String> {
-    // db.sh read stdout whatever the exit code, so any answer carrying a payload is read.
+    // Any answer carrying a payload is read, whatever the exit code.
     let labels = format!("insight,{},overseer", cfg.ask_label);
     let out = cfg.lc.call(&["content", "list", "--all", "--limit", "0", "--label-any", &labels, "--json"]).ok()?.out;
     Some(out).filter(|t| t.lines().any(|l| l.starts_with('[') || l.starts_with('{')))

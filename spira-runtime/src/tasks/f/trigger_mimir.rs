@@ -1,5 +1,5 @@
 //! `trigger.mimir`: files the Mimir persona's retrospective bead. Replaces `spira-mimir-prod`
-//! (ExecStartPre `world guard`; ExecStart `spira/mimir-trigger.sh`, which execs `mimir-trigger`).
+//! (ExecStartPre `world guard`; ExecStart a shim that execs `mimir-trigger`).
 //! Pattern P1, stateless. Contract: `wiki/projects/spira/designs/tasks/trigger-mimir.md`.
 //!
 //! # Tick

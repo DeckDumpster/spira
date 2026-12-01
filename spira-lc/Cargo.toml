@@ -26,13 +26,13 @@ path = "tests/lc_backup_drill.rs"
 required-features = ["integration"]
 
 [[test]]
-name = "serve_loop"
-path = "tests/serve_loop.rs"
+name = "serve_memory"
+path = "tests/serve_memory.rs"
 required-features = ["integration"]
 
 [[test]]
-name = "serve_memory"
-path = "tests/serve_memory.rs"
+name = "ship_status"
+path = "tests/ship_status.rs"
 required-features = ["integration"]
 
 [[test]]
@@ -79,7 +79,6 @@ state-store-sqlite = { path = "../state-store-sqlite" }
 runtime = { path = "../runtime" }
 ports = { path = "../ports" }
 tsd = { path = "../tsd" }
-tokio = { version = "1", features = ["rt", "net", "time", "sync"] }
 
 [[bin]]
 name = "spira-lc"

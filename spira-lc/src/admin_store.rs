@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 
 use crate::rows::escape;
-use crate::admin_drop::Dolt;
+use crate::admin_login::Dolt;
 use crate::db::Conn;
 use crate::{CANNOT_TELL, REFUSED};
 
@@ -121,7 +121,7 @@ fn config_set(admin: &Conn, db: &str, key: &str, value: &str) -> Result<String, 
 fn administrator() -> Result<(Conn, &'static str), String> {
     let settings = crate::content_sql::Settings::from_config()?;
     let db = crate::plan::content_db()?;
-    let (user, password) = crate::admin_drop::local_administrator()?;
+    let (user, password) = crate::admin_login::local_administrator()?;
     let mut admin = Conn::administrator(&settings.host, settings.port, &user, password);
     admin.database = db.trim_matches('`').to_string();
     Ok((admin, db))
@@ -257,9 +257,8 @@ mod tests {
     #[test_id(th3i9bi)]
     #[test]
     fn the_store_callers_name_no_bd() {
-        let files: [(&str, &str); 6] = [
+        let files: [(&str, &str); 5] = [
             ("spira/deploy.sh", include_str!("../../spira/deploy.sh")),
-            ("spira/schema-apply.sh", include_str!("../../spira/schema-apply.sh")),
             ("spira/schema.sh", include_str!("../../spira/schema.sh")),
             ("spira/pre-activate.sh", include_str!("../../spira/pre-activate.sh")),
             ("env_bootstrap.rs", include_str!("../../spira-config/src/env_bootstrap.rs")),

@@ -72,10 +72,8 @@ _spira_lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 # wiki/projects/spira/remaining-bash-inventory.md (operator surface, install/units, persona
 # passes), not on anything left to port here. About twenty of THEIR scripts still `.
 # "$HERE/lib.sh"` for a name this file shims — acceptance-local.sh, branch-guard.sh,
-# branch-sweep.sh, cadence.sh, citations.sh, deploy.sh, escape-classify.sh,
-# gate-locks.sh, groom-trigger.sh, held.sh, hold.sh, holds.sh,
-# publish-backlog.sh, released-defects.sh,
-# release.sh, tokens.sh, unhold.sh — plus roughly fifty of this directory's own
+# cadence.sh, citations.sh, escape-classify.sh, groom-trigger.sh, holds.sh,
+# released-defects.sh, release.sh and the deploy script — plus roughly fifty of this directory's own
 # `test-*.sh` suites that exercise a shim (or one of the allow-listed functions) directly
 # as bash, rather than through the crate's own unit tests. Wave 4 does not own any of
 # those; this file goes away only once each is rewritten in its own turn ("rewrite when
@@ -130,7 +128,7 @@ json_only() { sed -n '/^[[{]/,$p'; }
 #
 # dwarf_alive/dwarf_count/dwarves_live_total are SHIMS onto `strand dwarf-alive
 # / dwarf-count / dwarves-live-total`; the logic lives in
-# strand/src/probe.rs, and this file keeps the names so bash sourcers (hold.sh) need no change.
+# strand/src/probe.rs, and this file keeps the names so bash sourcers need no change.
 # --------------------------------------------------------------------------------------
 dwarf_alive() {           # dwarf_alive <pidfile> -> 0 if the identity's lease is still running
     strand dwarf-alive "$1"
@@ -1581,7 +1579,7 @@ spira_lane_admitted() {
 # read: callers must refuse to file, never treat it as zero.
 # in_progress is included because a claimed trigger bead leaves --status open, and a dedup
 # query scoped to open alone would file a duplicate on the very next tick (sp-mp9s — the
-# defect that motivated including it in mimir-trigger.sh, extracted here so
+# defect that motivated including it, extracted here so
 # groom-trigger.sh gets the same fix rather than drifting from it).
 #
 # PORTED (wave 4.35, sp-kelr2, row V) — see spira_repo_lanes above; SPIRA_DB is
@@ -2121,9 +2119,8 @@ bead_is_decision_type() {
 # the App rather than to the operator's SSH key.
 #
 # Ported to Rust, queue's own crate (sp-hwjsq, "wave 4.32" — queue decomposition row AA):
-# queue/src/ops/helpers.rs `git_push_cmd`. Kept as a shim: branch-sweep.sh,
-# test-git-push-app.sh and landing-pass's own separate seam (a different crate, not
-# touched here) still call this by name. Neither this function nor the Rust it calls
+# queue/src/ops/helpers.rs `git_push_cmd`. Kept as a shim: landing-pass's own separate
+# seam (a different crate) still calls this by name. Neither this function nor the Rust it calls
 # redirects stdout or stderr — that stays the caller's choice, exactly as before.
 #
 # SCAR (sp-hwjsq, round 160): the first cut execed `queue git-push`, the operator CLI

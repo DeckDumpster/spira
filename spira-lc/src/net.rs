@@ -1,23 +1,12 @@
-//! `RealNet`: the `Net` port over local Unix sockets. The socket's mode and the kernel's word
-//! on who connected are decided here and nowhere else in the server.
+//! The socket's mode and the kernel's word on who connected are decided here and nowhere else
+//! in the server.
 
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
-use std::pin::Pin;
-use std::task::{Context, Poll};
 
-use ports::{Listener, Net, Peer, Stream};
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-
-pub(crate) struct RealNet;
-
-impl Net for RealNet {
-    fn listen(&self, path: &str) -> io::Result<Box<dyn Listener>> {
-        Ok(Box::new(RealListener::adopt(bind_socket(path)?)?))
-    }
-}
+use ports::Peer;
 
 pub(crate) fn bind_socket(socket_path: &str) -> io::Result<UnixListener> {
     if std::path::Path::new(socket_path).exists() {
@@ -32,57 +21,6 @@ pub(crate) fn bind_socket(socket_path: &str) -> io::Result<UnixListener> {
         let _ = std::fs::set_permissions(socket_path, perms);
     }
     Ok(listener)
-}
-
-pub(crate) struct RealListener {
-    std: Option<UnixListener>,
-    registered: Option<tokio::net::UnixListener>,
-}
-
-impl RealListener {
-    /// A bound listener, registered with the runtime the first time it is polled.
-    pub(crate) fn adopt(listener: UnixListener) -> io::Result<RealListener> {
-        listener.set_nonblocking(true)?;
-        Ok(RealListener { std: Some(listener), registered: None })
-    }
-}
-
-impl Listener for RealListener {
-    fn poll_accept(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<Box<dyn Stream>>> {
-        if self.registered.is_none() {
-            let std = self.std.take().expect("a listener not yet registered holds its socket");
-            self.registered = Some(tokio::net::UnixListener::from_std(std)?);
-        }
-        let listener = self.registered.as_ref().expect("registered above");
-        listener.poll_accept(cx).map_ok(|(stream, _)| {
-            let peer = peer_of(&stream);
-            Box::new(RealStream { stream, peer }) as Box<dyn Stream>
-        })
-    }
-}
-
-struct RealStream {
-    stream: tokio::net::UnixStream,
-    peer: Peer,
-}
-
-impl Stream for RealStream {
-    fn poll_read(&mut self, cx: &mut Context<'_>, buf: &mut [u8]) -> Poll<io::Result<usize>> {
-        let mut read = ReadBuf::new(buf);
-        Pin::new(&mut self.stream).poll_read(cx, &mut read).map_ok(|()| read.filled().len())
-    }
-
-    fn poll_write(&mut self, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.stream).poll_write(cx, buf)
-    }
-
-    fn poll_shutdown(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.stream).poll_shutdown(cx)
-    }
-
-    fn peer(&self) -> Peer {
-        self.peer
-    }
 }
 
 #[repr(C)]
@@ -109,50 +47,19 @@ pub(crate) fn peer_of(stream: &impl AsRawFd) -> Peer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
     use std::os::unix::fs::MetadataExt;
+    use std::os::unix::net::UnixStream;
 
-    fn cx() -> Context<'static> {
-        Context::from_waker(std::task::Waker::noop())
-    }
-
-    fn runtime() -> tokio::runtime::Runtime {
-        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap()
-    }
-
-    async fn accepted(l: &mut dyn Listener) -> Box<dyn Stream> {
-        std::future::poll_fn(|cx| l.poll_accept(cx)).await.unwrap()
-    }
-
-    async fn read(s: &mut dyn Stream, buf: &mut [u8]) -> usize {
-        std::future::poll_fn(|cx| s.poll_read(cx, buf)).await.unwrap()
-    }
-
-    #[test_id(tplvtyx)]
+    #[test_id(thesp7i)]
     #[test]
-    fn a_real_socket_carries_bytes_both_ways_names_its_peer_and_reads_a_close_as_the_end() {
-        let dir = testkit::TempDir::new("lc-realnet");
+    fn the_bound_socket_is_group_only_and_names_the_peer_that_connected() {
+        let dir = testkit::TempDir::new("lc-net-bind");
         let path = dir.join("net.sock");
-        let path = path.to_str().unwrap();
-        runtime().block_on(async {
-            let mut listener = RealNet.listen(path).unwrap();
-            assert_eq!(std::fs::metadata(path).unwrap().mode() & 0o777, 0o660);
-            let mut client = std::os::unix::net::UnixStream::connect(path).unwrap();
-            let mut server = accepted(listener.as_mut()).await;
-            let me = std::fs::metadata(system_paths::PROC_SELF).unwrap();
-            assert_eq!(server.peer(), Peer { pid: Some(std::process::id() as i32), uid: Some(me.uid()) });
-            client.write_all(b"ping").unwrap();
-            let mut buf = [0u8; 16];
-            assert_eq!(read(server.as_mut(), &mut buf).await, 4);
-            assert_eq!(&buf[..4], b"ping");
-            let sent = std::future::poll_fn(|cx| server.poll_write(cx, b"pong")).await.unwrap();
-            assert_eq!(sent, 4);
-            let mut got = [0u8; 4];
-            client.read_exact(&mut got).unwrap();
-            assert_eq!(&got, b"pong");
-            drop(client);
-            assert_eq!(read(server.as_mut(), &mut buf).await, 0);
-            assert!(server.poll_shutdown(&mut cx()).is_ready());
-        });
+        let listener = bind_socket(path.to_str().unwrap()).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o777, 0o660);
+        let _client = UnixStream::connect(&path).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        let me = std::fs::metadata(system_paths::PROC_SELF).unwrap();
+        assert_eq!(peer_of(&server), Peer { pid: Some(std::process::id() as i32), uid: Some(me.uid()) });
     }
 }

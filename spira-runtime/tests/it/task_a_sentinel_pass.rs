@@ -264,7 +264,7 @@ fn pilgrimage_world() -> Snapshot {
     Snapshot { beads: Some([vec![epic, other], kids.to_vec()].concat()), rows: Some(rows), ..base }
 }
 
-/// CHECK 1 (`pilgrimage.sh check`): a complete epic of the partition is announced once and
+/// CHECK 1: a complete epic of the partition is announced once and
 /// closed; one outside the partition is not; a live unlanded child branch defers it; one that
 /// grew again loses its marker.
 #[test_id(thmdzbk)]

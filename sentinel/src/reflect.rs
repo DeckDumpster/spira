@@ -1,4 +1,4 @@
-//! CHECK 8's inference tier, `reflect.sh` and `reflect-recur.sh` in Rust. Reached only when
+//! CHECK 8's inference tier. Reached only when
 //! every deterministic check passed and the work graph is still not moving: it shows the
 //! judgement model the open beads and the blocked ones, asks why nothing is ready, and turns
 //! the answer into at most two deliveries: an `ESCALATE:` line becomes a question to the
@@ -70,7 +70,7 @@ fn escalation_mail<'a>(question: &'a str, default: &'a str, body: &'a str) -> cr
     crate::ask::Mail { mailbox: "concierge", from: "Reflect <reflect@spira>", subject: question, kind: "question", default, body, bead: "", own_dedup: false }
 }
 
-/// `reflect-recur.sh`'s key: the text before the first `|`, lowercased, every run of other
+/// A recurring check's key: the text before the first `|`, lowercased, every run of other
 /// characters one `-`, trimmed of `-`, at most 80 characters.
 pub fn recur_key(text: &str) -> String {
     let head = text.split('|').next().unwrap_or("").to_lowercase();
@@ -124,10 +124,10 @@ pub fn recur(rows: &[Row], key: &str, now: i64, r: Recur) -> (usize, bool) {
 
 /// The filed bead's body.
 pub fn recur_body(hits: usize, days: i64, text: &str, key: &str) -> String {
-    format!("## Build\n\nImplement the deterministic check the judgement tier (reflect.sh) proposed {hits} times in\n{days} days, so it is never asked about this stall again:\n\n{text}\n\nKey: {key}\n")
+    format!("## Build\n\nImplement the deterministic check the judgement tier (CHECK 8) proposed {hits} times in\n{days} days, so it is never asked about this stall again:\n\n{text}\n\nKey: {key}\n")
 }
 
-/// The configuration the leg reads (the keys `reflect.sh` read through lib.sh).
+/// The configuration the leg reads.
 pub struct Cfg {
     pub agent: String,
     pub model: String,
@@ -163,7 +163,7 @@ pub fn blocked_rows(rows: &[spira_store::lc_state::Row]) -> String {
     rows.iter().filter(|r| !r.terminal() && !r.holds.is_empty()).take(40).map(|r| format!("{} {} held: {}", r.bead_id, r.state, r.holds.join(","))).collect::<Vec<_>>().join("\n")
 }
 
-/// The leg: `reflect.sh "<ids>"` end to end. Prints the run's header and the model's answer
+/// The leg, end to end, over the stalled bead ids. Prints the run's header and the model's answer
 /// (the unit's output is the reflect log), files a recurring check, mails an escalation.
 pub fn run(ids: &[String]) -> Result<String, String> {
     use runtime::ports::{Proc, ProcSpec, SysProc};
@@ -197,7 +197,7 @@ pub fn run(ids: &[String]) -> Result<String, String> {
     Ok(log)
 }
 
-/// `reflect-recur.sh "<CHECK line>"`: append the ledger row, filing the bead first when due.
+/// One `CHECK` line: append the ledger row, filing the bead first when due.
 fn recur_file(cfg: &Cfg, check: &str, now: i64) -> Result<String, String> {
     let key = recur_key(check);
     if key.is_empty() {

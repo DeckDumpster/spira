@@ -1369,11 +1369,11 @@ fn a_delta_value_of_the_wrong_type_is_refused_at_load_naming_the_key_and_file() 
     for d in ["conf.d", "conf.toml.d", "testlib"] {
         let _ = std::os::unix::fs::symlink(shipped.join(d), spira.join(d));
     }
-    fs::write(spira.join("config-delta.toml"), "[spira]\nlocal_backlog_ref_max_age = 3600\n").unwrap();
+    fs::write(spira.join("config-delta.toml"), "[spira]\npass_rate_window = 3600\n").unwrap();
     assert!(config_delta::load(&rel).unwrap().is_some(), "control: the integer form loads");
-    fs::write(spira.join("config-delta.toml"), "[spira]\nlocal_backlog_ref_max_age = \"3600\"\n").unwrap();
+    fs::write(spira.join("config-delta.toml"), "[spira]\npass_rate_window = \"3600\"\n").unwrap();
     let e = config_delta::load(&rel).unwrap_err();
-    assert!(e.contains("config-delta.toml") && e.contains("spira.local_backlog_ref_max_age") && e.contains("u32"), "{e}");
+    assert!(e.contains("config-delta.toml") && e.contains("spira.pass_rate_window") && e.contains("u32"), "{e}");
 }
 
 /// The scheduler consolidation's production delta: activation carries every key a task pins.

@@ -45,8 +45,6 @@ pub const PLANNING_CLOSED: &str = "planning-closed";
 pub const CONDITIONS: &str = "conditions/";
 /// What the scheduler and the round programs read from git, `git-facts/<kind>/…`; see `control::git_facts`.
 pub const GIT_FACTS: &str = "git-facts/";
-/// What the cutover import left: its baseline revision, the archive it read and its report.
-pub const IMPORT: &str = "import/";
 /// The import's baseline: every record's stored state at revision `rev`, one past the last
 /// dolt event seq. Records the report lists were imported as stored, not replayed.
 pub const IMPORT_BASELINE: &str = "import/baseline";

@@ -71,10 +71,6 @@ changes nothing. Kinds that need someone are `starved`, `stuck`, `stack-deadlock
 **To see which failures keep recurring:** `census [--with-suppressed]` ranks failure classes by frequency;
 classes that already have an open remedy are left out unless the flag is given.
 
-**To see branches waiting on a person** in `hold` repositories: `held.sh [<repo>]` prints the table and
-`held.sh --summary` one line per repository. `held.sh --merge <bead-id>` fast-forwards the base to that
-branch after asking for confirmation.
-
 **To check the Concierge:** `concierge.sh status`.
 
 Each kind of state has one owning command, and the commands in this guide are those. Do not read state
@@ -215,7 +211,7 @@ A hold keeps a bead from being claimed or moved without changing its state. Ther
 | `ask` | A question about the bead: `work blocked`, or mail of kind `question` naming the bead. | An answer (`reply`, or a mail reply) or the ask's withdrawal (`resolve`). `unhold` never lifts it. |
 | `poison` | The dwarf's teardown, when charged attempts on the bead reach the threshold (three unless set otherwise). | `spira-claim unpoison --bead <id> --cause <text>`, which lifts it and verifies the result. Diagnose first; `--dry-run` shows what it would do. |
 | `wait` | A timed snooze: `spira-lc hold <id> wait "snooze-until:<epoch seconds>"`; the harness's own waits on other work. | The reconciler's hold sweep, once the recorded time has passed; `spira-lc unhold <id> wait`. |
-| `manual` | A person: `hold.sh <bead-id>` (for work done by hand: the hold lasts while the calling shell, or the process named with `--pid`, lives, and is refused on a bead a live dwarf holds), or `spira-lc hold <id> manual --purpose <sequence\|verify> --reason <text> [--review-by <date>]`. A manual hold must state its purpose: `sequence` waits for other work, `verify` vouches for the tip. | `unhold.sh <bead-id>`, or `spira-lc unhold <id> manual`. |
+| `manual` | A person: `spira-lc hold <id> manual --purpose <sequence\|verify> --reason <text> [--review-by <date>]`. A manual hold must state its purpose: `sequence` waits for other work, `verify` vouches for the tip. | `spira-lc unhold <id> manual`. |
 
 `spira-lc holds <bead-id>` prints the holds on one bead and `spira-lc list-held <kind>` every bead held by
 one kind. The reconciler's hold sweep reports a hold nobody is acting on.

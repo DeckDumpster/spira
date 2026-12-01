@@ -9,8 +9,7 @@
 //! The other three keep external callers and so keep a one-line lib.sh shim onto `queue`'s
 //! own CLI (`main.rs`): `queue_certified_list` (`queue-certified-list.sh`, cockpit-collect),
 //! `queue_sort_rows` (cockpit-collect) and `spira_git_push`
-//! (`branch-sweep.sh`, `test-git-push-app.sh`, and landing-pass's own separate seam, a
-//! different crate this bead does not touch).
+//! (landing-pass's own separate seam, a different crate).
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -416,7 +415,7 @@ pub fn check_divergence(
 /// using the App installation token as the credential, so pushes are attributed to the
 /// App rather than to the operator's SSH key. Returns the built (not yet run) `Command` so
 /// callers can choose stdio: queue's own in-process push (R12) discards stderr as the old
-/// seam body did; the CLI shim for bash callers (`branch-sweep.sh`, landing-pass's own
+/// seam body did; the CLI shim for bash callers (landing-pass's own
 /// separate seam) inherits it, since `spira_git_push` itself never redirected anything —
 /// that was always the call site's choice.
 pub fn git_push_cmd(repo: &Path, args: &[String]) -> Command {

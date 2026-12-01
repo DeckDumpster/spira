@@ -11,7 +11,7 @@
 //! problem with the bigger CLI must never take down a plain git/mail primitive these
 //! three are, so they live on their own name, immune to any `queue` stub.
 //!
-//! No harness context needed — `queue-certified-list.sh` and `branch-sweep.sh` resolve
+//! No harness context needed — the shell callers resolve
 //! their own repo path and call straight in, and requiring a resolved harness context
 //! first (bd, spira-lc, conf.sh) for a plain git/mail operation would make a config
 //! problem elsewhere break a leaf call that never touches any of it.

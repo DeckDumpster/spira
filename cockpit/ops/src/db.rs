@@ -1,16 +1,8 @@
 //! db — resolve the cockpit's one beads database.
 //!
-//! Replaces the `cockpit_db()` / `BD` parts of `cockpit/db.sh` for this crate's binaries.
-//! `cockpit/db.sh` itself is **not** deleted: `cockpit/moot-sweep.sh` and
-//! `cockpit/verify-asks.sh` still source it and are out of this bead's scope (bash-only
-//! callers keep the bash function until they, too, move). See ../DESIGN.md.
-//!
-//! There is exactly one beads database the cockpit's agent-facing tools write to. `db.sh`'s
-//! own header states why this is a function and not five copies of a directory check: two
-//! live databases holding the same beads was "a bug factory in its own right" (dedupe drift,
-//! replies landing in the wrong copy). A crate that gave `resolve` and `reply` each their own
-//! inline copy of this check would recreate exactly the duplication `db.sh` exists to
-//! prevent.
+//! There is exactly one beads database the cockpit's agent-facing tools write to. This is one
+//! function and not a directory check per binary: two live databases holding the same beads
+//! drift in their dedupe and take replies in the wrong copy.
 
 use std::path::{Path, PathBuf};
 

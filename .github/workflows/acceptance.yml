@@ -285,9 +285,6 @@ jobs:
         # writes the repo-map, calls release acceptance, pushes notes, and writes
         # the step summary. (Its suite, test-acceptance-ci.sh, was deleted as a flip 2026-09-27.)
         env:
-          CONFIGURE_MAX_DWARVES: "1"
-          CONFIGURE_MAX_LIVE_DWARVES: ""
-          CONFIGURE_DOLT_DATA: ""
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Declared waiver (see TRIGGERS above): acceptance-ci.sh applies this
           # only when it names the commit THIS tag resolves to.

@@ -44,7 +44,7 @@ statement = "the shipped defaults load on a fresh clone and every shipped script
 [[use_case]]
 id = "UC-config-store-preflight-07"
 tier = "T1"
-statement = "configure.sh writes configuration idempotently and round-trips through the reader"
+statement = "`spira-config init` writes configuration idempotently and round-trips through the reader"
 
 [[use_case]]
 id = "UC-config-store-preflight-08"
@@ -103,16 +103,6 @@ statement = "schema.sh resolves the declared schema additions (_is_work, the pri
 
 [use_case.uncovered]
 reason = "bead/tests/schema_sh.rs ran schema.sh as a shell program; deleted with every Rust test that spawns a binary or runs over 100 ms (sp-ao9dn2)"
-date = "2026-11-02"
-bead = "sp-ao9dn2"
-
-[[use_case]]
-id = "UC-config-store-preflight-20"
-tier = "T3"
-statement = "schema-apply.sh applies the schema additions to a server store idempotently and compatibly"
-
-[use_case.uncovered]
-reason = "bead/tests/schema_sh.rs drove schema-apply.sh against a real server store; deleted with every Rust test that spawns a binary or runs over 100 ms (sp-ao9dn2)"
 date = "2026-11-02"
 bead = "sp-ao9dn2"
 

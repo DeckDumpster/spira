@@ -13,8 +13,8 @@
 //! Exit 0 when nothing failed, 1 when a deletion failed, 2 on a usage or context error.
 //!
 //! The destruction chokepoint itself (sp-9envm) is also reachable directly — the verbs
-//! lib.sh's now-shimmed functions call, and the ones other bash callers (`held.sh`) use by
-//! bare name instead of bypassing the chokepoint:
+//! lib.sh's now-shimmed functions call; other bash callers use them by bare name instead of
+//! bypassing the chokepoint:
 //!
 //!   hel reap-terminal [--dry-run]   remove terminal beads' worktrees and aged scratch
 //!   hel destroy-worktree    [--status-from <f>] <id> <path> <repo> <why>

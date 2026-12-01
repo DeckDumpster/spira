@@ -199,7 +199,7 @@ bead = "sp-nd9nj"
 [[use_case]]
 id = "UC-cockpit-observability-39"
 tier = "T1"
-statement = "`tokens.sh` attributes turns to dwarf/archivist/session deduplicated by message id; `model-switch-report.sh` gives $/bead as `$?` (never `$0`) with no cost data; `released-defects.sh` counts only introductions that reached base before the fix and gives `?` for an unresolvable repo"
+statement = "`released-defects.sh` counts only introductions that reached base before the fix and gives `?` for an unresolvable repo"
 
 [use_case.uncovered]
 reason = "its shell suite pinned calls or wording and was deleted; the Rust test that restores it is the named refactor bead"

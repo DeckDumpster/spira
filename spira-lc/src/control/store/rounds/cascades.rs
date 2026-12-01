@@ -1,4 +1,4 @@
-//! The round's cascades past the cut: settle, abandon, eject, stack, stage and promote, and the
+//! The round's cascades past the cut: abandon, eject, stage and promote, and the
 //! orphan sweep built on abandon. Each is one txn planned on a [`Cascade`], so a member that
 //! moved since its read writes nothing anywhere.
 
@@ -180,59 +180,6 @@ impl<B: Backend> Store<B> {
         Ok(())
     }
 
-    /// `settle`: `Settle` on the round; each member in `eject` returned red and each member
-    /// stacked on one returned as collateral; each other member in `requeue` requeued.
-    pub fn plan_settle(
-        &self,
-        id: &str,
-        ev: &BatchEvent,
-        eject: &[String],
-        requeue: &[String],
-        at: i64,
-        req: &Request,
-    ) -> Result<(Planned, Withdrawn)> {
-        let mut c = Cascade::new();
-        let Some((key, rec)) = self.round(&mut c, id)? else {
-            return Ok((
-                cannot_tell(format!("settle: no batch row for {id}")),
-                vec![],
-            ));
-        };
-        if let Err(early) = self.round_step(&mut c, &key, &rec, ev, at, req)? {
-            return Ok((early, vec![]));
-        }
-        // Only a member is ejected, and once: an id the round never held has no delivery in it.
-        let mut named: Vec<String> = Vec::new();
-        for e in eject {
-            if rec.members.iter().any(|m| &m.bead_id == e) && !named.contains(e) {
-                named.push(e.clone());
-            }
-        }
-        let eject = named;
-        let eject = eject.as_slice();
-        let withdrawn: Withdrawn = self
-            .stacked_dependents(&mut c, &rec, eject)?
-            .into_iter()
-            .filter(|(d, _)| !eject.contains(d))
-            .collect();
-        for e in eject {
-            let red = DeliveryEventKind::Returned {
-                reason: ReturnedReason::BatchEjectedRed,
-            };
-            self.exit(&mut c, e, red, false, &ev.actor, at)?;
-        }
-        self.withdraw(&mut c, &withdrawn, &ev.actor, at)?;
-        let carried = |r: &String| eject.contains(r) || withdrawn.iter().any(|(d, _)| d == r);
-        for r in requeue.iter().filter(|r| !carried(r)) {
-            let Some(m) = rec.members.iter().find(|m| &m.bead_id == r) else {
-                continue;
-            };
-            let kind = DeliveryEventKind::Requeued { tip: m.tip.clone() };
-            self.exit(&mut c, r, kind, false, &ev.actor, at)?;
-        }
-        Ok((Planned::Cascade(c), withdrawn))
-    }
-
     /// `abandon-batch`: `Abandon` on the round and every member released.
     pub fn plan_abandon(
         &self,
@@ -303,65 +250,6 @@ impl<B: Backend> Store<B> {
         Ok((Planned::Cascade(c), withdrawn))
     }
 
-    /// `stack`: CERTIFIED members added to an OPEN round, each delivered into it as a cut
-    /// delivers its members.
-    pub fn plan_stack(
-        &self,
-        id: &str,
-        members: &[(String, String)],
-        actor: &str,
-        at: i64,
-    ) -> Result<Planned> {
-        let mut c = Cascade::new();
-        let Some((key, mut rec)) = self.round(&mut c, id)? else {
-            return Ok(cannot_tell(format!("stack: no batch row for {id}")));
-        };
-        if rec.row.state != BatchState::Open {
-            return Ok(refused(format!(
-                "refused: {id} is {} not OPEN",
-                rec.row.state.as_str()
-            )));
-        }
-        if let Some(m) = members
-            .iter()
-            .find(|(m, _)| rec.members.iter().any(|x| &x.bead_id == m))
-        {
-            return Ok(cannot_tell(format!(
-                "stack: {} is already a member of {id}",
-                m.0
-            )));
-        }
-        if let Some(over) = over_cap("stack", rec.members.len() + members.len()) {
-            return Ok(over);
-        }
-        let deliveries = match self.admitted(&mut c, members, false)? {
-            Ok(d) => d,
-            Err(early) => return Ok(early),
-        };
-        if let Err(early) = self.plan_members(
-            &mut c,
-            &mut rec.row,
-            members,
-            &deliveries,
-            actor,
-            at,
-            "stack",
-        )? {
-            return Ok(early);
-        }
-        let added: Vec<Member> = members
-            .iter()
-            .map(|(id, tip)| Member {
-                bead_id: id.clone(),
-                tip: tip.clone(),
-            })
-            .collect();
-        rec.members.extend(added.iter().cloned());
-        c.put(self, &key, &rec, &[])?;
-        self.index_members(&mut c, &key, &rec.row, &added)?;
-        Ok(Planned::Cascade(c))
-    }
-
     /// `stage`: a round born STAGED behind `cut.parent`, its members recorded at their tips
     /// and not yet delivered. One flag: whether the birth committed.
     pub fn stage(&self, cut: &Cut, req: &Request) -> Result<Ran> {
@@ -375,7 +263,7 @@ impl<B: Backend> Store<B> {
                 cut.batch_id
             ))));
         };
-        if let Err(Planned::Ran(early)) = self.admit_records(&mut c, cut.members, true)? {
+        if let Err(Planned::Ran(early)) = self.admit_records(&mut c, cut.members)? {
             return Ok(early);
         }
         let parent = cut.parent.unwrap_or_default();
@@ -424,7 +312,7 @@ impl<B: Backend> Store<B> {
             )));
         }
         let members = pairs(&rec.members);
-        let deliveries = match self.admitted(&mut c, &members, true)? {
+        let deliveries = match self.admitted(&mut c, &members)? {
             Ok(d) => d,
             Err(early) => return Ok(early),
         };

@@ -117,7 +117,7 @@ fn cmd_condition(args: Vec<String>) -> i32 {
 
 /// `dwarf_alive <pidfile>` (lib.sh, wave 4.23 sp-0ffox): the one canonical implementation —
 /// `bead` and `cockpit-collect` call this crate in-process instead of keeping their own
-/// copy; lib.sh's bash callers (`hold.sh`) get a one-line shim onto this verb.
+/// copy; lib.sh's bash callers get a one-line shim onto this verb.
 fn cmd_dwarf_alive(args: Vec<String>) -> i32 {
     if args.len() != 1 {
         return die("dwarf-alive <pidfile>");

@@ -37,10 +37,10 @@ mod list_claim_view;
 mod list_live;
 mod list_page;
 mod open_items;
+mod promote;
 mod queue_fields;
 mod readiness;
 mod requeue_orphans;
-mod stack;
 
 const AT: i64 = 1_767_225_600;
 
@@ -236,14 +236,6 @@ fn fast_forward(version: u64) -> BatchEvent {
 }
 
 const T3: &str = "3333333333333333333333333333333333333333";
-
-const CAP: usize = state_store::limits::MAX_CUT_MEMBERS;
-
-fn ids(n: usize) -> Vec<(String, String)> {
-    (0..n)
-        .map(|i| (format!("sp-m{i:02}"), T1.to_string()))
-        .collect()
-}
 
 fn batch_ev(expect: BatchState, version: u64, kind: BatchEventKind) -> BatchEvent {
     BatchEvent {

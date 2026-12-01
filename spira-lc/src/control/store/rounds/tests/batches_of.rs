@@ -24,22 +24,3 @@ fn batches_of_reads_the_beads_own_rounds_not_every_round() {
         "a range over the rounds: {reads:?}"
     );
 }
-
-/// A member added by `stack` is found by `batches-of` as one named at the cut is.
-#[test_id(t3g5yps)]
-#[test]
-fn batches_of_finds_a_member_stacked_into_an_open_round() {
-    let r = Rig::new();
-    r.certified("sp-a", T1);
-    let first = vec![("sp-a".to_string(), T1.to_string())];
-    let p = r.s.plan_cut(&r.cut_spec(&first)).unwrap();
-    r.s.run_planned(p, &r.req(), "cut").unwrap();
-    r.certified("sp-b", T2);
-    r.certified("sp-c", T2);
-    let added = [("sp-b".to_string(), T2.to_string()), ("sp-c".to_string(), T2.to_string())];
-    let p = r.s.plan_stack("b-1", &added, "test", AT).unwrap();
-    r.s.run_planned(p, &r.req(), "stack").unwrap();
-    for bead in ["sp-a", "sp-b", "sp-c"] {
-        assert_eq!(r.s.batches_of(bead).unwrap().len(), 1, "{bead}");
-    }
-}

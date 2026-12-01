@@ -7,7 +7,6 @@ use state_store::{Backend, Object, Request, Result, Selector, Txn};
 
 use super::keys;
 
-const CARRY_CHUNK: usize = 100;
 pub(crate) const KIND_CHUNK: usize = 256;
 
 /// The key component of facts carried over from the dolt database.
@@ -41,26 +40,6 @@ impl<B: Backend> Store<B> {
             t = t.put(&keys::fact(&f.bead, &format!("{}/{n:04}", req.id)), Object::new(f.stored()));
         }
         self.contract().txn(&t, req).map(|_| ())
-    }
-
-    /// Facts carried over from another store, each under `<carry>/<n>` so a second carry of the
-    /// same rows writes nothing: a chunk whose first key exists was carried whole. Returns how
-    /// many facts this call wrote.
-    pub fn carry_facts(&self, carry: &str, facts: &[Fact], actor: &str) -> Result<usize> {
-        let mut written = 0;
-        for (c, chunk) in facts.chunks(CARRY_CHUNK).enumerate() {
-            let key = |n: usize, f: &Fact| keys::fact(&f.bead, &format!("{carry}/{:010}", c * CARRY_CHUNK + n));
-            let mut t = Txn::new().when(state_store::Compare::ModRev(key(0, &chunk[0]), None));
-            for (n, f) in chunk.iter().enumerate() {
-                t = t.put(&key(n, f), Object::new(f.stored()));
-            }
-            let req = Request::new(&format!("{carry}/{c:010}"), actor, "carry-facts");
-            let done = self.contract().txn(&t, &req)?;
-            if done.succeeded && !done.already_applied {
-                written += chunk.len();
-            }
-        }
-        Ok(written)
     }
 
     /// The facts of `ids` (every bead's when empty), each bead's in the order they committed.
