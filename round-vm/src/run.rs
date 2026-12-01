@@ -138,31 +138,9 @@ pub trait Host: Sync {
     /// Fetches `branch` of `tree`'s repository into the mirror as `refs/heads/<as_ref>`; the
     /// tree sha it points at.
     fn mirror_ref(&self, tree: &Path, branch: &str, as_ref: &str) -> Result<String, String>;
-    /// Every suite file name committed in `tree`'s HEAD.
-    fn suites_in(&self, tree: &Path) -> Result<Vec<String>, String>;
-    /// Recorded median wall seconds per suite (`testenv --report`).
-    fn suite_medians(&self) -> Result<std::collections::HashMap<String, f64>, String>;
     /// The fences `tree`'s own gate definition runs (`gate fences`), their bins read from the
     /// VM's build: `name<TAB>command` lines.
     fn fences(&self, tree: &Path) -> Result<String, String>;
-}
-
-/// The `--suites` value that selects nothing: the round's script runs no suite batch and passes that phase.
-pub const NO_SUITES: &str = "-";
-
-/// The explicit longest-first suite list for a full-corpus round, naming on stderr every suite
-/// with no recorded time.
-fn lpt_suites(host: &dyn Host, tree: &Path) -> Result<String, String> {
-    let all = host.suites_in(tree)?;
-    if all.is_empty() {
-        eprintln!("round-vm run: no spira/test-*.sh suites in {} — the round runs no suite batch", tree.display());
-        return Ok(NO_SUITES.to_string());
-    }
-    let (list, unknown) = crate::lpt::order(&all, &host.suite_medians()?);
-    if !unknown.is_empty() {
-        eprintln!("round-vm run: ALARM — no recorded time, scheduled first: {}", unknown.join(" "));
-    }
-    Ok(list.join(","))
 }
 
 pub struct BatchJob {
@@ -1302,16 +1280,14 @@ t_suites=$(date +%s)
 echo "round-vm: SUITES-CLOCK: start (cap ${cap}s from the first suite)" >&2
 over_cap=""
 # The suites run on the build above (--artifacts: testenv never runs cargo a second time).
-if [ "$suites" = "-" ]; then
+if [ -z "$suites" ]; then
     echo "round-vm: SUITES: none selected — no suite batch" >&2
     mkdir -p "$rdir"
     printf 'tree=%s\n' "$(git -C "$HOME/round-work" rev-parse 'HEAD^{tree}')" > "$rdir/batch.meta"
     printf 'ok 1 0 - - - 0\n' > "$rdir/unit-tests.result"
     true &
-elif [ -n "$suites" ]; then
-    SPIRA_ROUND_BATCH_ID="${round_batch:-}" testenv --mode parallel --artifacts "$HOME/round-work/target/release" --suites "$suites" round > >(suites_mark_stream | round_copy "$runner_out") 2> >(suites_mark_stream | round_copy "$runner_out" >&2) &
 else
-    SPIRA_ROUND_BATCH_ID="${round_batch:-}" testenv --mode parallel --artifacts "$HOME/round-work/target/release" round > >(suites_mark_stream | round_copy "$runner_out") 2> >(suites_mark_stream | round_copy "$runner_out" >&2) &
+    SPIRA_ROUND_BATCH_ID="${round_batch:-}" testenv --mode parallel --artifacts "$HOME/round-work/target/release" --suites "$suites" round > >(suites_mark_stream | round_copy "$runner_out") 2> >(suites_mark_stream | round_copy "$runner_out" >&2) &
 fi
 testenv_pid=$!
 suites_cap_guard "$suites_mark" "$cap" "$cap_fired" "$testenv_pid" &
@@ -1842,26 +1818,6 @@ impl Host for GitHost {
 
     fn image_present(&self, tag: &str) -> bool {
         command("podman").args(crate::host::image_exists_args(tag)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).counted().status().is_ok_and(|s| s.success())
-    }
-
-    fn suites_in(&self, tree: &Path) -> Result<Vec<String>, String> {
-        let out = git(&["-C", &tree.to_string_lossy(), "ls-tree", "--name-only", "HEAD", "spira/"])?;
-        let mut v: Vec<String> = out
-            .lines()
-            .filter_map(|l| l.strip_prefix("spira/"))
-            .filter(|n| n.starts_with("test-") && n.ends_with(".sh"))
-            .map(str::to_string)
-            .collect();
-        v.sort();
-        Ok(v)
-    }
-
-    fn suite_medians(&self) -> Result<std::collections::HashMap<String, f64>, String> {
-        let o = command("testenv").arg("--report").stdin(Stdio::null()).counted().output().map_err(|e| format!("testenv --report: {e}"))?;
-        if !o.status.success() {
-            return Err(format!("testenv --report exited {}: {}", o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stderr).trim()));
-        }
-        crate::lpt::parse_medians(&String::from_utf8_lossy(&o.stdout))
     }
 
     fn fences(&self, tree: &Path) -> Result<String, String> {
@@ -2759,21 +2715,6 @@ fn run_pass(env: &RunEnv, args: &RunArgs, facts: &Mutex<Facts>) -> i32 {
         }
     };
     let image_missing = args.ci_entry.is_none() && image_missing(env, args, &commit_sha);
-    let ordered;
-    let args = if args.suites.is_none() && args.ci_entry.is_none() {
-        match lpt_suites(env.host, &args.tree_dir) {
-            Ok(list) => {
-                ordered = RunArgs { suites: Some(list), ..args.clone() };
-                &ordered
-            }
-            Err(e) => {
-                eprintln!("round-vm run: cannot order the corpus longest-first: {e}");
-                return 2;
-            }
-        }
-    } else {
-        args
-    };
     let fenced;
     let args = if lints(args) {
         match env.host.fences(&args.tree_dir) {
@@ -2802,7 +2743,7 @@ fn run_pass(env: &RunEnv, args: &RunArgs, facts: &Mutex<Facts>) -> i32 {
         }
     }
     let results_dir = args.results_dir.clone().unwrap_or_else(|| cfg.run_dir.join("batch-results"));
-    let total = args.suites.as_deref().map_or(0, |l| l.split(',').filter(|x| !x.is_empty() && *x != NO_SUITES).count());
+    let total = args.suites.as_deref().map_or(0, |l| l.split(',').filter(|x| !x.is_empty()).count());
     let budgets = crate::progress::Budgets { vm: cfg.vm_budget_secs, build: cfg.build_budget_secs };
     let progress = Mutex::new(crate::progress::Progress::start(&cfg.run_dir, &results_dir, &commit_sha, &tree_sha, total, cfg.cap_secs, budgets).on_red(args.on_red.clone().filter(|_| args.ci_entry.is_none())));
     if let Some(batch) = args.round_batch.as_deref() {
@@ -4198,7 +4139,7 @@ mod tests {
         }
         let tree = String::from_utf8(std::process::Command::new("git").arg("-C").arg(&work).args(["rev-parse", "HEAD^{tree}"]).output().unwrap().stdout).unwrap();
         let script = format!(
-            "set -uo pipefail\nphase() {{ echo \"PHASE $1\"; }}\nphase_failed() {{ echo \"FAILED $1\"; }}\ntestenv() {{ echo TESTENV-CALLED; return 1; }}\n{}\n{}\ncap=60 suites='{NO_SUITES}' rdir=\"$HOME/round-work/.runtime/spira/batch-results\"\n{}\necho \"rc=$rc\"",
+            "set -uo pipefail\nphase() {{ echo \"PHASE $1\"; }}\nphase_failed() {{ echo \"FAILED $1\"; }}\ntestenv() {{ echo TESTENV-CALLED; return 1; }}\n{}\n{}\ncap=60 suites='' rdir=\"$HOME/round-work/.runtime/spira/batch-results\"\n{}\necho \"rc=$rc\"",
             script_fn("suites_cap_guard"),
             script_fn("suites_mark_stream"),
             &REMOTE_SCRIPT[from..to]
@@ -4224,44 +4165,6 @@ mod tests {
         let mut none = FakeRemote::green();
         none.files.insert(REMOTE_RESULTS, vec![("runner.meta", "build_wall_s=1\n")]);
         assert_eq!(go(&fx, &none, &a), 2);
-    }
-
-    struct NoSuites;
-    impl Host for NoSuites {
-        fn is_checkout(&self, _: &Path) -> bool {
-            true
-        }
-        fn head(&self, _: &Path) -> Result<(String, String), String> {
-            unreachable!()
-        }
-        fn prepare_mirror(&self, _: &Path, _: &str) -> Result<(), String> {
-            unreachable!()
-        }
-        fn drop_round_ref(&self, _: &str) {}
-        fn image_tag(&self, _: &Path, _: &str) -> Result<String, String> {
-            unreachable!()
-        }
-        fn image_present(&self, _: &str) -> bool {
-            unreachable!()
-        }
-        fn mirror_ref(&self, _: &Path, _: &str, _: &str) -> Result<String, String> {
-            unreachable!()
-        }
-        fn suites_in(&self, _: &Path) -> Result<Vec<String>, String> {
-            Ok(vec![])
-        }
-        fn suite_medians(&self) -> Result<std::collections::HashMap<String, f64>, String> {
-            unreachable!()
-        }
-        fn fences(&self, _: &Path) -> Result<String, String> {
-            unreachable!()
-        }
-    }
-
-    #[test_id(tex5mju)]
-    #[test]
-    fn a_tree_with_no_suites_orders_to_the_empty_selection() {
-        assert_eq!(lpt_suites(&NoSuites, Path::new("t")).unwrap(), NO_SUITES);
     }
 
     #[test_id(tycxyez)]
@@ -5480,7 +5383,7 @@ mod tests {
     #[test]
     fn every_testenv_the_round_script_starts_is_told_the_rounds_batch_id() {
         let runs: Vec<&str> = REMOTE_SCRIPT.lines().filter(|l| l.contains("--mode parallel") && l.contains("testenv ")).collect();
-        assert_eq!(runs.len(), 3, "positive control: the one-step run and both corpus runs: {runs:#?}");
+        assert_eq!(runs.len(), 2, "positive control: the one-step run and the suite batch: {runs:#?}");
         for l in runs {
             assert!(l.trim_start().starts_with("SPIRA_ROUND_BATCH_ID=\"${round_batch:-}\" testenv "), "{l}");
         }
@@ -6068,12 +5971,6 @@ mod tests {
         }
         fn mirror_ref(&self, _: &Path, branch: &str, _: &str) -> Result<String, String> {
             if branch == "missing" { Err("no such branch".into()) } else { Ok(branch.split('@').next().unwrap_or(branch).to_string()) }
-        }
-        fn suites_in(&self, _: &Path) -> Result<Vec<String>, String> {
-            Ok(vec!["test-fast.sh".into(), "test-slow.sh".into()])
-        }
-        fn suite_medians(&self) -> Result<std::collections::HashMap<String, f64>, String> {
-            Ok([("test-fast.sh".to_string(), 2.0), ("test-slow.sh".to_string(), 90.0)].into())
         }
         fn fences(&self, tree: &Path) -> Result<String, String> {
             if tree.ends_with("fences-unreadable") { Err("gate.steps: unknown directive".into()) } else { Ok(FAKE_FENCES.into()) }
