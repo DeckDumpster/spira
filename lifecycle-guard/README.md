@@ -13,19 +13,19 @@ fence of the reconciler.
 One program:
 
 ```
-lifecycle-guard [--json] [--gate] [--rules <file>] <path>...
+lifecycle-guard [--gate] <path>...
 ```
 
 | Flag | Meaning |
 |---|---|
 | `<path>...` | Files or directories to scan. Directories are walked. |
-| `--gate` | Gate mode: only the refused classes fail the run, fixtures are skipped, and scanning zero files is an error |
-| `--json` | Print findings as JSON instead of one line each |
-| `--rules <file>` | A JSON file with `retired_labels` and `deleted_state_paths`; both are empty by default |
+| `--gate` | Gate mode: fixtures are skipped, scanning zero files is an error, and a pass prints the fence line |
+
+Any other argument starting with `-` is refused.
 
 | Exit code | Meaning |
 |---|---|
-| 0 | No finding (in gate mode: no finding of a refused class) |
+| 0 | No finding |
 | 1 | Findings |
 | 2 | Usage or I/O error, or gate mode scanned no file |
 
@@ -66,29 +66,20 @@ Shell files are parsed with `tree-sitter-bash` (`shell.rs`). The analyser collec
   sourced files is reported at its own call.
 - **Lifecycle reads.** A `bd show`, `bd list` or `bd status` whose output decides a branch: used in a test, a
   `case`, or captured into a variable that is later tested.
-- **Landed-state calls and paths.** Calls to the old landed ledger's functions (`land_mark`, `landed`,
-  `landed_sha`) or to the oracle subcommands of `landing-pass` (`mark`, `state`, `landed`, `cited-commit`,
-  `close-on-land`), and reads of files under a `landstate` directory by `ls`, `cat`, `find`, a redirect or a
-  glob loop.
-- **Credentials.** Any mention of the lifecycle database account names.
-- **Rules-file classes.** Use of a label listed in `retired_labels`, or a write to a path listed in
-  `deleted_state_paths`.
 
 ### Rust analysis
 
-Rust files are not parsed. Each file is first masked (`mask_rust` blanks comments and the contents of string
-literals where the rule needs code only) and then scanned line by line with regular expressions. Each rule is
-its own module:
+Rust files are not parsed. Each file is first masked (`mask_rust` in `bd_status.rs` blanks comments and the
+contents of string literals where the rule needs code only) and then scanned line by line with regular
+expressions. Each rule is its own module:
 
 | Module | Class | What it matches |
 |---|---|---|
 | `bd_status.rs` | `bd-status-read` | A comparison, `match` arm, query or assignee test against a `bd` status word (`open`, `in_progress`, `closed`, `blocked`, `deferred`, `tombstone`, `hooked`, `pinned`) |
 | `bd_close.rs` | `bd-close-rust` | `"close"` passed in an argument vector to `bd` |
 | `bd_reopen.rs` | `bd-reopen-rust` | `"reopen"` passed to `bd`, or an assign to the empty assignee |
-| `bd_read.rs` | `bd-read-rust` | `"ready"` or `"events"` passed to `bd` |
 | `bd_status_write.rs` | `bd-status-write` | Inside `spira-lc/src/`, a call to the store's `close` or `reopen` outside the two files allowed to make it |
 | `hold_label.rs` | `hold-label` | Adding the poison or ask label by hand, or a rune excluding beads by those labels |
-| `landstate.rs` | `landstate-call`, `landstate-path` | Calls to the landed ledger's functions that do not resolve to a local definition, and file reads on lines naming `landstate` |
 
 Each rule has a short list of files that are out of scope because they are the implementation of the door the
 rule protects: the `lifecycle` and `lifecycle-guard` crates, the `spira-lc` modules that speak to the planning
@@ -96,11 +87,6 @@ store, the non-work bead rules in `spira-config`, test files, and everything aft
 Calls that go through the sanctioned doors (`spira-lc close`, `spira-claim`, `content close`) are recognised
 and not reported. Lines that name forge issue or pull-request states are skipped, since `open` and `closed`
 mean something else there.
-
-### Brief analysis
-
-A rune brief is scanned for the whole word `bd` (`brief.rs`). A dwarf is never told to run `bd`; the finding
-class is `brief-bd`.
 
 ### The rowless controls
 
@@ -129,21 +115,19 @@ which is a change to the rule itself.
 A finding has a class, file, line, and where known the enclosing function, the callee and a detail. It prints as
 `file:line: [class] in fn: detail (callee: x)`.
 
-| Refused at the gate | Reported only |
-|---|---|
-| `direct-write`, `wrapper-write`, `dynamic-verb`, `lifecycle-read`, `landstate-call`, `landstate-path`, `bd-status-read`, `bd-close-rust`, `bd-reopen-rust`, `bd-status-write`, `hold-label` | `credential`, `retired-label`, `deleted-path`, `brief-bd`, `bd-read-rust` |
+Every class is refused at the gate: `direct-write`, `wrapper-write`, `dynamic-verb`, `lifecycle-read`,
+`bd-status-read`, `bd-close-rust`, `bd-reopen-rust`, `bd-status-write` and `hold-label`.
 
-In gate mode the program prints the refused findings followed by a `REFUSED` message, and counts the others on
-one line beginning `not yet refused at the gate:`. With no refused finding it prints
+In gate mode the program prints the findings followed by a `REFUSED` message. With no finding it prints
 `fence: lifecycle-guard checked <n> files` and exits 0.
 
 ## How it fails
 
 | What the caller sees | Trigger | What clears it |
 |---|---|---|
-| Exit 1 and a `REFUSED` message in gate mode | A finding of a refused class | Read lifecycle through `spira-lc show`, `list` or `state` (or `spira_store::lc_state` in Rust); use `spira_config::nonwork` for beads without a row; if the rule is wrong, change the rule on the same branch. The operator can land past the gate with `SPIRA_LAND_UNGATED=<reason>`. |
+| Exit 1 and a `REFUSED` message in gate mode | Any finding | Read lifecycle through `spira-lc show`, `list` or `state` (or `spira_store::lc_state` in Rust); use `spira_config::nonwork` for beads without a row; if the rule is wrong, change the rule on the same branch. The operator can land past the gate with `SPIRA_LAND_UNGATED=<reason>`. |
 | Exit 1 outside gate mode | Any finding | The same, or accept it: outside the gate nothing is refused |
-| Exit 2, a usage line | Unknown flag, no path, unreadable `--rules` file | Fix the command |
+| Exit 2, a usage line | Unknown argument or no path | Fix the command |
 | Exit 2 in gate mode with zero files | The path given held no shell, Rust or brief file | Point it at the tree; an empty scan is treated as a broken gate, not a clean one |
 
 A file that cannot be read or parsed is an I/O error (exit 2), not a clean file. The Rust rules are textual, so
@@ -155,8 +139,9 @@ The metrics push is best-effort: a failed push does not change the exit code.
 ## How it is tested
 
 Unit tests live in each rule module and feed it source text directly. `cli_tests.rs` runs the scanner in
-process over directories under `tests/fixtures/`, one per behaviour (a clean tree, each finding class, scoped
-files, global flags, wrapper chains, rune briefs), and asserts the findings and the exit code in both modes.
+process over directories under `tests/fixtures/` and over temporary trees: a lifecycle read, verbs behind
+global flags, the gate's refusal of a planted close and of an empty tree, and the refusal of an unknown
+argument.
 
 There is no integration or simulator tier; the crate's only inputs are files. The real gate run over the whole
 tree is the check that the rules produce no false positive on the harness itself.

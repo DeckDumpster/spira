@@ -10,9 +10,8 @@
 //! or the `spira-lc`/`spira-claim` program by name — is not bd's (`bd_close::machine_door`).
 
 use crate::bd_close::{gh_close, in_scope, without_doors};
-use crate::bd_status::{is_test_file, restore_short_literals};
+use crate::bd_status::{is_test_file, mask_rust, restore_short_literals};
 use crate::finding::{Class, Finding};
-use crate::landstate::mask_rust;
 use regex::Regex;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
