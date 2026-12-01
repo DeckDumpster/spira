@@ -327,6 +327,16 @@
         assert!(!sh.contains("CPU_QUOTA"), "a retired key leaked into export --sh: {sh}");
     }
 
+    #[test_id(t0w506v)]
+    #[test]
+    fn a_retired_spill_key_warns_and_its_value_is_not_served() {
+        let (doc, warnings) = validate_with_warnings("[spira]\nid_prefix = \"sp\"\nround_vm_spill = \"ec2-always\"\n")
+            .expect("a retired spill key must not be a hard error");
+        let sh = export_sh(&doc);
+        assert!(!sh.contains("ROUND_VM_SPILL") && !sh.contains("ec2-always"), "a retired key leaked into export --sh: {sh}");
+        assert!(warnings.iter().any(|w| w.contains("round_vm_spill is retired (sp-kiz86a)")), "{warnings:?}");
+    }
+
     #[test_id(t3p40y3)]
     #[test]
     fn an_unknown_enum_value_loads_with_a_warning_and_refuses_only_its_reader() {

@@ -135,9 +135,7 @@ A refused pass leases no machine: it does not fall back to the pool.
 
 Host pressure is recorded and never judged. Once a pass holds the slot, `round-vm` reads the kernel's
 five-minute averages of io `full` and cpu `some` pressure and writes them to `runner.place`; no threshold
-is compared with them, and a reading that is absent is written as an empty value. The registry also
-declares `SPIRA_ROUND_VM_HOST_IO_FULL_5M_TM90` and `SPIRA_ROUND_VM_HOST_CPU_SOME_5M_TM90`; no program reads
-either.
+is compared with them, and a reading that is absent is written as an empty value.
 
 `--place host` removes the pool as an alternative. A pinned pass waits for the slot in the same way, and is
 refused at once, with exit 2, when the host is `off`, when the host's store lacks the image, or when a
