@@ -2524,8 +2524,7 @@ pub const EJECT_COLLATERAL_CAUSE: &str = "queue-eject-collateral";
 /// so census.sh can tell the two apart.
 ///
 /// The suites also go to bead_reopen's fourth argument, which writes the `<id>.ejected`
-/// sidecar, as the retired verdict.sh's own ejection did (sp-p3srm): the gate's re-entry check reads it
-/// first.
+/// sidecar, as the retired verdict.sh's own ejection did (sp-p3srm).
 pub fn eject_member(
     env: &Env,
     repo_name: &str,

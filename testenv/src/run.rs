@@ -2031,7 +2031,7 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
         };
         return Finish::fault(f.rc(), reason, 0);
     }
-    // ---- setup (ran above, beside the sim lane's): stage, install, requirements, testdb template — ONE exec (§11.4) ------
+    // ---- setup (ran above): stage, install, requirements, testdb template — ONE exec (§11.4) ------
     // The tree under test is staged as a release whether or not the install runs: every
     // exec's PATH is built from it (DESIGN.md §5). Each podman exec pays podman's global
     // locks, whose cost under load is set by everyone else's podman calls and the host's

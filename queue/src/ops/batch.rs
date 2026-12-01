@@ -218,7 +218,7 @@ pub fn eject(
         comment
             .push_str("\n\nWithdrawn from the queue. Recertify the branch before it can rejoin.");
         if !suites.is_empty() {
-            comment.push_str(&format!("\n\nRecertification will force these suites whatever the configured suites: {suites}"));
+            comment.push_str(&format!("\n\nThe resubmit is held to proving these failing checks: {suites}"));
         }
         w.lib.comment(id, &comment);
         if !returned {

@@ -56,7 +56,7 @@ Tiers: T0 static, T1 unit, T2 component, T3 integration, T4 acceptance. "cert" m
 | UC-dispatch-23 | Calling passes no `CPUQuota` and no `Nice` (retired by sp-b4oct, law-isolate-greedy-work-in-vms) and passes the rune's `RUNE_TIMEOUT_SECONDS`. Launch flags follow `RUNE_PROJECT_INSTRUCTIONS` in both sweep mode and bead mode. | config-compat, contract | T1 argv builder / cert |
 | UC-dispatch-24 | Ops tools are an allowlist of `Bash(pattern)` entries, never bare `Bash`. Diagnostics are allowed. Writes and systemd mutations are not. | fail-closed, contract | T0 (bare-Bash scan) + T1 matcher / cert |
 
-Machine-readable declarations live in `docs/test-plan/dispatch.toml` (schema: `test-plan/schema/catalogue.schema.json`), read by the retired shell plan lint.
+Machine-readable declarations live in `docs/test-plan/dispatch.toml` (schema: `test-plan/schema/catalogue.schema.json`), read by `test-plan validate`.
 
 ---
 

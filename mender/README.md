@@ -15,7 +15,7 @@ suite, repository, base, the suite's output, the built tree and the member beads
 | Verb | What it does |
 |---|---|
 | `start <spec>` | Picks up the mending row for this suite with a deadline. |
-| `pack <spec>` | Prints the evidence pack: the tail of the suite output, members whose diff touches files the suite covers, and environment-signature hits. |
+| `pack <spec>` | Prints the evidence pack: the tail of the suite output, each member and the files it changed, and environment-signature hits. |
 | `diff <spec> <bead>` | Prints one member's diff against the base. |
 | `bead <id>` | Prints a bead's text, comments, history and any design it names in the wiki. |
 | `members`, `failures`, `passes`, `verdicts`, `landing` | Read-only views: round members, open mending rows, earlier passes, recorded verdicts, the base's recent commits. |
@@ -37,8 +37,8 @@ None. Every write is an event on the lifecycle machine's mending row.
 `start` calls `spira-lc mending pickup` with the batch, pass, suite and deadline. From then the row is
 MENDING and the session has until the deadline.
 
-`pack` assembles evidence without judgement. It tails the suite output, lists which members changed files
-the suite's package covers, and scans the output for three fixed signatures of an environment fault:
+`pack` assembles evidence without judgement. It tails the suite output, lists which files each member
+changed, and scans the output for three fixed signatures of an environment fault:
 resource exhaustion (`EAGAIN`), a fixture server that never started, and a full disk.
 
 `outcome` is the only write that ends the row. It validates the answer, stamps the end of triage if

@@ -1,7 +1,6 @@
 //! The evidence pack: input to the mender, never a verdict.
 
 use crate::signature::Hit;
-use spira_config::case_glob::case_match;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct MemberSpec {
@@ -34,23 +33,10 @@ pub struct Member {
     pub diff: String,
 }
 
-/// The members whose diff touches a file the suite covers. A suite that declares no covers
-/// covers everything (`None`), so every member touches it.
-pub fn touching<'a>(members: &'a [Member], covers: Option<&[String]>) -> Vec<&'a Member> {
-    members
-        .iter()
-        .filter(|m| match covers {
-            None => true,
-            Some(globs) => m.files.iter().any(|f| globs.iter().any(|g| case_match(g, f))),
-        })
-        .collect()
-}
-
 pub struct Pack<'a> {
     pub spec: &'a Spec,
     pub output: &'a str,
     pub hits: &'a [Hit],
-    pub covers: Option<&'a [String]>,
     pub members: &'a [Member],
     pub diff_cap: usize,
 }
@@ -75,7 +61,6 @@ fn cut(diff: &str, cap: usize, bead: &str) -> String {
 impl Pack<'_> {
     pub fn render(&self) -> String {
         let s = self.spec;
-        let touch = touching(self.members, self.covers);
         let mut out = format!("# Evidence pack — {} pass {} suite {}\n\n", s.batch, s.pass, s.suite);
         if let Some(t) = &s.tree {
             out.push_str(&format!("Pass tree (run the mend's checks here): {t}\n\n"));
@@ -89,17 +74,9 @@ impl Pack<'_> {
         for h in self.hits {
             out.push_str(&format!("- {} at output line {}: {}\n", h.name, h.line, h.text));
         }
-        out.push_str("\n## Members whose diff touches what the suite exercises\n\n");
-        match self.covers {
-            None => out.push_str("the suite declares no `# covers:`, so it exercises everything: every member is listed\n"),
-            Some(g) => out.push_str(&format!("suite covers: {}\n", g.join(" "))),
-        }
-        for m in &touch {
-            let hit: Vec<&str> = m.files.iter().filter(|f| self.covers.is_none_or(|g| g.iter().any(|p| case_match(p, f)))).map(String::as_str).collect();
-            out.push_str(&format!("- {} @ {}: {}\n", m.bead, m.tip, hit.join(", ")));
-        }
-        if touch.is_empty() {
-            out.push_str("- none: no member's diff touches a covered file (an interaction, the environment, or a gap in `# covers:`)\n");
+        out.push_str("\n## Members\n\n");
+        for m in self.members {
+            out.push_str(&format!("- {} @ {}: {}\n", m.bead, m.tip, m.files.join(", ")));
         }
         out.push_str("\n## Member diffs\n");
         for m in self.members {
@@ -121,37 +98,17 @@ mod tests {
         Spec { batch: "r-1".into(), pass: 2, suite: "test-x.sh".into(), repo: "r".into(), base: "main".into(), output: "o".into(), tree: None, members: vec![] }
     }
 
-    #[test_id(tdgievo)]
-    #[test]
-    fn only_the_member_touching_a_covered_file_is_pointed_at() {
-        let ms = [member("sp-a", &["spira/lib.sh"]), member("sp-b", &["docs/x.md"])];
-        let covers = vec!["spira/*.sh".to_string()];
-        assert_eq!(touching(&ms, Some(&covers)).iter().map(|m| m.bead.as_str()).collect::<Vec<_>>(), vec!["sp-a"]);
-    }
-
     #[test_id(ttsy749)]
     #[test]
-    fn the_pack_names_signatures_touching_members_and_every_diff() {
+    fn the_pack_names_signatures_members_and_every_diff() {
         let ms = [member("sp-a", &["spira/lib.sh"]), member("sp-b", &["docs/x.md"])];
-        let covers = vec!["spira/*.sh".to_string()];
         let hits = crate::signature::scan("a\nfork: retry: Resource temporarily unavailable\n");
         let s = spec();
-        let text = Pack { spec: &s, output: "a\nb", hits: &hits, covers: Some(&covers), members: &ms, diff_cap: 1000 }.render();
+        let text = Pack { spec: &s, output: "a\nb", hits: &hits, members: &ms, diff_cap: 1000 }.render();
         assert!(text.contains("EAGAIN at output line 2"), "{text}");
         assert!(text.contains("- sp-a @ abc: spira/lib.sh"), "{text}");
-        assert!(!text.contains("- sp-b @ abc:"), "{text}");
+        assert!(text.contains("- sp-b @ abc: docs/x.md"), "{text}");
         assert!(text.contains("diff of sp-a") && text.contains("diff of sp-b"), "{text}");
-    }
-
-    #[test_id(tor8yin)]
-    #[test]
-    fn nothing_touching_says_so_instead_of_staying_silent() {
-        let ms = [member("sp-b", &["docs/x.md"])];
-        let covers = vec!["spira/*.sh".to_string()];
-        let s = spec();
-        let text = Pack { spec: &s, output: "", hits: &[], covers: Some(&covers), members: &ms, diff_cap: 1000 }.render();
-        assert!(text.contains("none: no member's diff touches"), "{text}");
-        assert!(text.contains("none found in the output"), "{text}");
     }
 
     #[test_id(teabavc)]
@@ -159,7 +116,7 @@ mod tests {
     fn the_pass_tree_is_named_when_the_spec_has_one() {
         let mut s = spec();
         s.tree = Some("pass/tree".into());
-        let text = Pack { spec: &s, output: "", hits: &[], covers: None, members: &[], diff_cap: 10 }.render();
+        let text = Pack { spec: &s, output: "", hits: &[], members: &[], diff_cap: 10 }.render();
         assert!(text.contains("Pass tree (run the mend's checks here): pass/tree"), "{text}");
     }
 

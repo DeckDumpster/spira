@@ -93,7 +93,7 @@ Dimensions come from `taxonomy.json` (correctness, fail-closed, observability, i
 
 _Use case ids, one line each, as the retired shell plan lint (sp-qu948's T0 lint) parses them — mechanically derived from the ID/Requirement/Tier columns of the table above; the table is the source of truth, this list exists only because the lint reads `* \`UC-<area>-NN\` [T<n>] — ...` and not a table row:_
 
-Machine-readable declarations live in `docs/test-plan/gate-verdict.toml` (schema: `test-plan/schema/catalogue.schema.json`), read by the retired shell plan lint.
+Machine-readable declarations live in `docs/test-plan/gate-verdict.toml` (schema: `test-plan/schema/catalogue.schema.json`), read by `test-plan validate`.
 
 ---
 

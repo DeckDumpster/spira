@@ -18,7 +18,6 @@ crates and the shell library call it. It cannot depend on the configuration crat
 |---|---|
 | `tsd-write --family F [--root DIR] [--host ID] [--ts ISO] [--field k=v ...] [--field-str k=v ...]` | Builds one row and stores it. `--field` values that parse as JSON keep their type; `--field-str` values stay strings. `--root` defaults to `SPIRA_RUN`, `--host` to the kernel hostname, `--ts` to now (UTC, seconds). |
 | `tsd-write --family F --rows-from FILE\|-` | Stores finished rows, one per line, for a family held in the metrics store. Lines without a readable `ts` are skipped and counted on stderr. |
-| `tsd-write escape MEMBER SUITE CLASS [BATCH]` | One `escape` row. `CLASS` must be `mapping_gap`, `gate_gap`, `environment_gap` or `flake`; any other class writes nothing and exits 0. |
 
 Exit 0 on success, 2 with `tsd-write: <reason>` on stderr otherwise.
 
@@ -193,7 +192,6 @@ line of a pass's output, ignoring `sample` lines and figures marked unread.
 | `tsd-write` | File family, no `--root`, `SPIRA_RUN` unset | `no --root and SPIRA_RUN is unset` | Pass `--root`. |
 | `tsd-write` | Moved family, store down or unconfigured | `F: row not stored: <error>`; exit 2. The row has no other copy. | Restore the store and re-run. |
 | `tsd-write --rows-from` | File family | `--rows-from stores rows in the metrics store; "F" is a file family` | Use `--field`. |
-| `tsd-write escape` | `SPIRA_RUN` unset | `SPIRA_RUN is not set — refusing to write ... to a relative path` | Export it. |
 | `append_line` | Row not one JSON object | `PATH: refused: row contains a line break` / `is not a JSON object` / `is not valid JSON` | Fix the producer. |
 | `tsd-read` | Usage or bad argument | Usage line or `tsd-read: bad <what> "X"`; exit 2 | Fix the argument. |
 | `tsd-read` | File family whose file does not exist | Exit 3 (`query::ERR_NO_FAMILY`) | Nothing has been written yet. |

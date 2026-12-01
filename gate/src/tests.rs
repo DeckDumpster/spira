@@ -3015,8 +3015,6 @@ fn an_unreadable_config_composes_as_suites() {
     assert!(meter(&f).contains("compose=suites(mode)"));
 }
 
-// ---------------------------------------------------------------------------- re-entry (sp-p3srm)
-
 const GATE_TREE: &str = "run/worktree/.gate.spira.spira-sp-a";
 
 #[test_id(t2po8p5)]

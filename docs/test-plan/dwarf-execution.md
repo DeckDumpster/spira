@@ -73,7 +73,7 @@ Where it runs: **cert** = certification/every commit, **batch** = batch CI, **ma
 | UC-dwarf-execution-27 | The installed agent CLI accepts `--system-prompt-snapshot on` (the external contract `dwarf.sh`/`archivist` rely on). | K | doctor preflight (not CI) | doctor |
 
 
-Machine-readable declarations live in `docs/test-plan/dwarf-execution.toml` (schema: `test-plan/schema/catalogue.schema.json`), read by the retired shell plan lint.
+Machine-readable declarations live in `docs/test-plan/dwarf-execution.toml` (schema: `test-plan/schema/catalogue.schema.json`), read by `test-plan validate`.
 * `UC-dwarf-execution-27` [doctor] — the installed agent CLI accepts `--system-prompt-snapshot on`, checked as a doctor preflight, not in CI
 
 ---

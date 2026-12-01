@@ -344,5 +344,5 @@ schema; a covering suite's own `# tier:` need not match exactly. Section 2 is
 authoritative; this is a direct copy of its Requirement column, not a second
 draft of it.
 
-Machine-readable declarations live in `docs/test-plan/test-infrastructure.toml` (schema: `test-plan/schema/catalogue.schema.json`), read by the retired shell plan lint.
+Machine-readable declarations live in `docs/test-plan/test-infrastructure.toml` (schema: `test-plan/schema/catalogue.schema.json`), read by `test-plan validate`.
 

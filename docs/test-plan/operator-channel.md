@@ -250,7 +250,7 @@ The tier here is the cheapest tier that would catch a regression per that
 schema; a covering suite's own `# tier:` need not match exactly. Text is
 abridged from section 2's full requirement — section 2 is authoritative.
 
-Machine-readable declarations live in `docs/test-plan/operator-channel.toml` (schema: `test-plan/schema/catalogue.schema.json`), read by the retired shell plan lint.
+Machine-readable declarations live in `docs/test-plan/operator-channel.toml` (schema: `test-plan/schema/catalogue.schema.json`), read by `test-plan validate`.
 
 
 ## Deleted suites

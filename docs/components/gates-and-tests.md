@@ -1,8 +1,7 @@
 # Gates and tests
 
 This group answers one question: is this tree good enough to land? It contains the certification gate that
-judges a single branch, the runner that executes tests in an isolated environment, the selector that decides
-which tests a change needs, the registry that records which tests are currently switched off, the catalogue
+judges a single branch, the runner that executes tests in an isolated environment, the registry that records which tests are currently switched off, the catalogue
 of behaviours the tests are meant to protect, and the static fences that refuse unwanted properties of the
 source without running anything.
 
