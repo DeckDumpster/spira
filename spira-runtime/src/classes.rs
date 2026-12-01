@@ -25,7 +25,6 @@ pub const CLASSES: &[(&str, EffectClass)] = &[
     ("batcher.forge.arm", Forge),
     ("batcher.forge.assemble", Git),
     ("batcher.forge.batch_open", Forge),
-    ("batcher.forge.corpus", Unit),
     ("batcher.forge.fetch", Git),
     ("batcher.forge.file", Store),
     ("batcher.forge.note_left_out", Store),

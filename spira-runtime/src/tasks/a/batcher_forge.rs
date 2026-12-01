@@ -14,7 +14,7 @@
 //! - Cadence 30 s, single-flight per queue repo; repos run independently (today they run in series, `main.rs:1217`).
 //! - Admitted only while `SPIRA_BATCHER_FORGE_ENABLE != 0` (`main.rs:1299`, `:1204`). No pacing:
 //!   pacing applies to queue.local only (`main.rs:1327`).
-//! - Wakes (`WAKES`): `work.submitted`, `queue.step.cut_wanted` from [[queue-step]]; `unit.ran` for its own legs.
+//! - Wakes (`WAKES`): `work.submitted`, `queue.step.cut_wanted` from [[queue-step]].
 //!   No wake follows a gate's certifies-nothing mark: the next tick reads it.
 //!
 //! ## Observe
@@ -37,7 +37,7 @@
 //! `pr_record` / `opened_event` (`batcher/src/core.rs`). Carry: per repo machine state,
 //! base-moved, conflict streaks. Fixtures: as [[batcher-local]], plus `main.rs` `drive_pass`/`plan` tests.
 //!
-//! **States:** `Idle`, `Disabled`, `Settling`, `Assembling`, `Corpus`, `Attributing`, `Opening`, `Open`.
+//! **States:** `Idle`, `Disabled`, `Settling`, `Assembling`, `Opening`, `Open`.
 //!
 //! | State | Event | → State |
 //! |---|---|---|
@@ -50,11 +50,7 @@
 //! | Idle | observe: no batch, `should_cut` = None | Idle (silent) |
 //! | Idle | observe: trigger | Assembling (`fetch`, `assemble`) |
 //! | Assembling | merged empty / held key | Idle |
-//! | Assembling | merged, no suites (`main.rs:616`) | Opening |
-//! | Assembling | merged, suites | Corpus (`corpus` = unit.start) |
-//! | Corpus | `unit.ran` red | Attributing (`withdraw` owners, re-run leg) |
-//! | Attributing | `unit.ran` → land / blocked | Opening / Idle (verdict red, `main.rs:1016-1028`) |
-//! | Corpus | `unit.ran` green | Opening |
+//! | Assembling | merged | Opening |
 //! | Opening | moved members (`main.rs:1032`) or foreign commits (`main.rs:1126`) | Idle (verdict red) |
 //! | Opening | `batch_open` ok | Open (verdict green, metric) |
 //! | Opening | observe: open batch with a PR, holding the round's members | Open (adopted: no second `batch_open`) |
@@ -76,7 +72,6 @@
 //! | `batcher.forge.note_left_out` | store | 60 s | repo + the left-out set | a note already left for that bead, cause and tip |
 //! | `batcher.forge.arm` | forge | 60 s (bounded, unverified) | repo | — (`io.rs:1501`) |
 //! | `batcher.forge.fetch` / `.assemble` | git | 60 s / 120 s | repo + round_key | lock held (`main.rs:261-264`) |
-//! | `batcher.forge.corpus` | unit (`unit.start`) | `SPIRA_BATCHER_WALL_SECS` | repo + round + run n | one live run (`vm.rs:370`) |
 //! | `batcher.forge.withdraw` | store | 30 s | bead + version | not CERTIFIED (`io.rs:1178-1194`, `:851`) |
 //! | `batcher.forge.shots` | container | 1500 s (`io.rs:1477-1478`) | repo + base + head | — best effort; comments the section on the PR |
 //! | `batcher.forge.batch_open` | forge | 120 s (unverified) | repo + head | moved member, foreign commits, batch already open (`io.rs:577-586`); runs no capture |
@@ -109,11 +104,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use batcher::core;
 use runtime::event::*;
-use batcher_cut::attribute::Attribution;
-use runtime::units::{Exit, RanOutput, UnitRan};
+use runtime::units::UnitRan;
 use serde::{Deserialize, Serialize};
 
-use super::batcher_local::{P2, digest, green, handle_p2, interests, left_out_note, select_split, table_step, unit_key, Assembled, On, Leg, Policy, ATTRIBUTE, leg_deadline_ms, flying_by_repo};
+use super::batcher_local::{P2, digest, handle_p2, interests, left_out_note, select_split, table_step, Assembled, On, Leg, Policy, flying_by_repo};
 use super::kit::{self, Act, Cadence, Shape};
 
 pub use super::batcher_local::Member;
@@ -131,7 +125,6 @@ pub const OBSERVE: &str = "batcher.forge.observe";
 pub const ARM: &str = "batcher.forge.arm";
 pub const FETCH: &str = "batcher.forge.fetch";
 pub const ASSEMBLE: &str = "batcher.forge.assemble";
-pub const CORPUS: &str = "batcher.forge.corpus";
 pub const WITHDRAW: &str = "batcher.forge.withdraw";
 pub const SHOTS: &str = "batcher.forge.shots";
 pub const BATCH_OPEN: &str = "batcher.forge.batch_open";
@@ -146,7 +139,6 @@ pub const ACTS: &[(&str, u64)] = &[
     (ARM, 60_000),
     (FETCH, 60_000),
     (ASSEMBLE, 120_000),
-    (CORPUS, super::batcher_local::UNIT_START_DEADLINE_MS),
     (WITHDRAW, 30_000),
     (SHOTS, 1_500_000),
     (BATCH_OPEN, 120_000),
@@ -157,7 +149,7 @@ pub const ACTS: &[(&str, u64)] = &[
 pub const EMITS: &[EventKindTag] = &[SETTLE_WANTED];
 /// Hand-offs that wake it at once, besides its tick: a submission sifted, a batch settled.
 pub const WAKES: &[EventKindTag] = &[kit::WORK_SUBMITTED, super::queue_step::CUT_WANTED];
-pub const EFFECTS: &[&str] = &[runtime::units::UNIT_FACTS, OBSERVE, ARM, FETCH, ASSEMBLE, CORPUS, WITHDRAW, SHOTS, BATCH_OPEN, FILE, VERDICT_WRITE, NOTE_LEFT_OUT];
+pub const EFFECTS: &[&str] = &[runtime::units::UNIT_FACTS, OBSERVE, ARM, FETCH, ASSEMBLE, WITHDRAW, SHOTS, BATCH_OPEN, FILE, VERDICT_WRITE, NOTE_LEFT_OUT];
 pub const KEYS: &[&str] = &[
     "SPIRA_RUN",
     "SPIRA_DB",
@@ -237,12 +229,11 @@ pub struct Snapshot {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum State {
     #[default]
+    #[serde(alias = "Corpus", alias = "Attributing")]
     Idle,
     Disabled,
     Settling,
     Assembling,
-    Corpus,
-    Attributing,
     Opening,
     Open,
 }
@@ -259,12 +250,7 @@ pub enum Trigger {
     NoTrigger,
     Cut,
     MergedEmpty,
-    MergedNoSuites,
-    MergedSuites,
-    LegRed,
-    LegGreen,
-    RerunLands,
-    RerunBlocked,
+    Merged,
     MovedOrForeign,
     BatchOpened,
     /// A second `batch_open` while the projection shows one open.
@@ -282,12 +268,7 @@ pub static TABLE: &[(State, Trigger, State)] = &[
     (State::Idle, Trigger::NoTrigger, State::Idle),
     (State::Idle, Trigger::Cut, State::Assembling),
     (State::Assembling, Trigger::MergedEmpty, State::Idle),
-    (State::Assembling, Trigger::MergedNoSuites, State::Opening),
-    (State::Assembling, Trigger::MergedSuites, State::Corpus),
-    (State::Corpus, Trigger::LegRed, State::Attributing),
-    (State::Attributing, Trigger::RerunLands, State::Opening),
-    (State::Attributing, Trigger::RerunBlocked, State::Idle),
-    (State::Corpus, Trigger::LegGreen, State::Opening),
+    (State::Assembling, Trigger::Merged, State::Opening),
     (State::Opening, Trigger::MovedOrForeign, State::Idle),
     (State::Opening, Trigger::BatchOpened, State::Open),
     (State::Open, Trigger::BatchSettled, State::Idle),
@@ -311,12 +292,6 @@ pub struct RepoCarry {
     pub wt: String,
     #[serde(default)]
     pub base: String,
-    #[serde(default)]
-    pub leg: Option<String>,
-    #[serde(default)]
-    pub leg_at_ms: u64,
-    #[serde(default)]
-    pub run: u32,
     /// The (id, cause tag, tip) of each bead the last note effect named as left out of the cut.
     #[serde(default)]
     pub left_noted: Vec<(String, String, String)>,
@@ -359,28 +334,7 @@ impl Machine<'_> {
         Leg { members: self.rc.members.clone(), wt: self.rc.wt.clone(), base: self.rc.base.clone(), round_key: self.rc.round_key.clone().unwrap_or_default(), ..Leg::on(self.repo) }
     }
 
-    fn corpus(&mut self, run: u32) {
-        self.leg_of(run, "corpus", "");
-    }
-
-    /// The attribution leg (`batcher attribute` with no open round: its owners are withdrawn
-    /// from the pool), a corpus leg marked `ATTRIBUTE`.
-    fn attribute(&mut self) {
-        let run = self.rc.run + 1;
-        self.leg_of(run, "attribute", ATTRIBUTE);
-    }
-
-    fn leg_of(&mut self, run: u32, what: &str, why: &str) {
-        self.rc.run = run;
-        let unit = unit_key(self.repo, self.rc.round_key.as_deref().unwrap_or_default(), what, run);
-        self.rc.leg = Some(unit.clone());
-        self.rc.leg_at_ms = self.now_ms;
-        let leg = Leg { key: unit.clone(), unit, why: why.into(), ..self.leg() };
-        self.acts.push(leg.act(CORPUS));
-    }
-
     fn open(&mut self) {
-        self.rc.leg = None;
         let key = format!("{}:{}", self.repo, digest(self.rc.round_key.as_deref().unwrap_or_default()));
         self.acts.push(Leg { key, ..self.leg() }.act(BATCH_OPEN));
     }
@@ -441,9 +395,6 @@ impl Machine<'_> {
                 self.go(Trigger::BatchSettled);
                 self.reset();
             }
-            // A leg's end arrives as its own `unit.ran` (`on_ran`); one past its wall and grace
-            // with none is judged lost here.
-            State::Corpus | State::Attributing if self.now_ms.saturating_sub(self.rc.leg_at_ms) > leg_deadline_ms(policy, self.rc.state == State::Attributing, self.rc.members.len()) => self.leg_ended(Exit::Unknown),
             _ => {}
         }
     }
@@ -479,47 +430,6 @@ impl Machine<'_> {
         }
     }
 
-    fn leg_ended(&mut self, exit: Exit) {
-        self.leg_ended_with(exit, "");
-    }
-
-    /// A leg ended with `exit`, having written `out` (its captured stdout tail): the attribution
-    /// leg is judged by its own line.
-    fn leg_ended_with(&mut self, exit: Exit, out: &str) {
-        match (self.rc.state, green(exit)) {
-            (State::Corpus, true) => {
-                self.go(Trigger::LegGreen);
-                self.open();
-            }
-            (State::Corpus, false) => {
-                // Contract: Corpus × red → Attributing (the owners withdrawn, the rest re-run).
-                self.go(Trigger::LegRed);
-                self.attribute();
-            }
-            (State::Attributing, _) => match Attribution::parse(out) {
-                Some(Attribution::Land { members, .. }) if !members.is_empty() => {
-                    self.go(Trigger::RerunLands);
-                    self.rc.members = members;
-                    self.rc.round_key = Some(core::round_key(&self.rc.members));
-                    self.open();
-                }
-                outcome => {
-                    self.go(Trigger::RerunBlocked);
-                    let why = match outcome {
-                        Some(Attribution::Blocked(why) | Attribution::Emptied(why) | Attribution::Fault(why) | Attribution::Faulted(why) | Attribution::Unconverged(why)) => why,
-                        Some(Attribution::Land { .. }) => "attribution withdrew every member".into(),
-                        Some(Attribution::RunnerDifference { red_on, green_on, .. }) => format!("the red ran on {red_on} and is green on {green_on}: a runner difference, no member charged"),
-                        Some(Attribution::Abandoned) => "the round was abandoned".into(),
-                        None => format!("the attribution leg ended ({exit:?}) with no outcome"),
-                    };
-                    self.verdict("red", &format!("local corpus red — held before reaching CI: {why}"));
-                    self.reset();
-                }
-            },
-            _ => {}
-        }
-    }
-
     fn outcome(&mut self, effect: &str, ok: bool, body: &str, leg: &Leg) {
         let lost = !ok && body == runtime::engine::LOST_AT_RESTART;
         match (self.rc.state, effect) {
@@ -530,7 +440,6 @@ impl Machine<'_> {
                 let a: Assembled = if ok { serde_json::from_str(body).unwrap_or_default() } else { Assembled::default() };
                 self.assembled(a, leg, ok);
             }
-            (State::Corpus | State::Attributing, CORPUS) if !ok && self.rc.leg.as_deref() == Some(leg.unit.as_str()) => self.leg_ended(Exit::Unknown),
             (State::Opening, BATCH_OPEN) => {
                 let o: Opened = if ok { serde_json::from_str(body).unwrap_or_default() } else { Opened::default() };
                 if o.pending {
@@ -584,13 +493,8 @@ impl Machine<'_> {
         self.rc.members = a.merged;
         self.rc.wt = a.wt;
         self.rc.base = a.base;
-        if a.suites {
-            self.go(Trigger::MergedSuites);
-            self.corpus(1);
-        } else {
-            self.go(Trigger::MergedNoSuites);
-            self.open();
-        }
+        self.go(Trigger::Merged);
+        self.open();
     }
 }
 
@@ -622,24 +526,6 @@ pub fn decide_with(policy: &Policy, carry: &Carry, snap: &Snapshot) -> (Carry, V
         acts.extend(m.acts);
     }
     (next, acts)
-}
-
-/// The end of one of its own legs, delivered on this task's stream: the repo whose carried
-/// leg it is moves at once.
-pub fn on_ran(carry: &Carry, ran: &UnitRan, now_ms: u64) -> Option<(Carry, Vec<Act>)> {
-    on_ran_with(carry, ran, &RanOutput::default(), now_ms)
-}
-
-/// [`on_ran`] with what the leg wrote (its captured stdout tail).
-pub fn on_ran_with(carry: &Carry, ran: &UnitRan, out: &RanOutput, now_ms: u64) -> Option<(Carry, Vec<Act>)> {
-    let key = ran.key_for(NAME)?;
-    let (repo, rc) = carry.repos.iter().find(|(_, rc)| rc.leg.as_deref() == Some(key.as_str()) && matches!(rc.state, State::Corpus | State::Attributing))?;
-    let mut next = carry.clone();
-    let mut m = Machine { repo, rc: rc.clone(), acts: vec![], now_ms };
-    m.leg_ended_with(ran.exit, out.stdout_tail.as_deref().unwrap_or_default());
-    let acts = m.acts;
-    store(&mut next, repo, m.rc);
-    Some((next, acts))
 }
 
 pub fn on_outcome(carry: &Carry, effect: &str, ok: bool, body: &str, leg: &Leg, now_ms: u64) -> (Carry, Vec<Act>) {
@@ -701,9 +587,9 @@ impl Handler for BatcherForge {
             Ok(leg) => on_outcome(carry, effect, ok, body, &leg, ev.at),
             Err(_) => (carry.clone(), vec![]),
         };
-        let out = RanOutput::from_event_kind(&ev.kind).unwrap_or_default();
-        let ran = |carry: &Carry, r: &UnitRan| on_ran_with(carry, r, &out, ev.at);
-        let legs = |carry: &Carry| carry.repos.values().filter(|rc| matches!(rc.state, State::Corpus | State::Attributing)).filter_map(|rc| rc.leg.clone()).collect();
+        // `handle_p2` takes both: the forge batcher starts no leg, so none ends and none is read.
+        let ran = |_: &Carry, _: &UnitRan| None;
+        let legs = |_: &Carry| Vec::new();
         handle_p2(&P2 { shape: &SHAPE, cadence: &self.cadence, acts: ACTS, emits: EMITS, effects: EFFECTS, wakes: WAKES }, view, ev, On { observed, outcome, ran, legs })
     }
 }
@@ -768,10 +654,6 @@ pub mod edge {
 
     pub fn assemble(e: &Effects, k: &str, spec: &EffectSpec) -> Result<String, String> {
         super::super::batcher_local::edge::assemble(e, k, spec)
-    }
-
-    pub fn corpus(e: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
-        super::super::batcher_local::edge::corpus_for(super::NAME, e, spec)
     }
 
     pub fn withdraw(e: &Effects, k: &str, spec: &EffectSpec) -> Result<String, String> {

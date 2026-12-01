@@ -39,8 +39,7 @@
 //! | Idle | observe: trigger | Assembling (`fetch`, `assemble`) |
 //! | Assembling | `assemble` ok, merged empty / held key | Idle |
 //! | Assembling | `assemble` ok | Opened (`round_open`) |
-//! | Opened | `round_open` ok, suites present | Certifying (one pass; green is the certificate) |
-//! | Opened | no suites and repo declares own testenv | Certifying |
+//! | Opened | `round_open` ok | Certifying (one pass; green is the certificate) |
 //! | Corpus, Attributing, Certifying | the leg's unit fails to start, or is unlisted for two observes with no `unit.ran` | the same state with the leg started once more; the second time Done (`abandon` naming the leg, pace Infra) |
 //! | Corpus | `unit.ran` red | Attributing (`eject` + re-run leg) |
 //! | Corpus | `unit.ran` green | Mending if menders open, else Certifying |
@@ -476,10 +475,8 @@ pub enum Trigger {
     Cut,
     AssembledEmpty,
     Assembled,
-    OpenedWithSuites,
-    OpenedOwnTestenv,
-    /// `round_open` refused, or the merged tree has no suites and declares no testenv (not in the
-    /// contract's table, which gives `Opened` no failure exit).
+    Opened,
+    /// `round_open` refused (not in the contract's table, which gives `Opened` no failure exit).
     OpenFailed,
     /// `round open` refused some named members, by name (sp-822b8l): it is asked again for the
     /// rest (not in the contract's table).
@@ -556,8 +553,7 @@ pub static TABLE: &[(State, Trigger, State)] = &[
     (State::Idle, Trigger::Cut, State::Assembling),
     (State::Assembling, Trigger::AssembledEmpty, State::Idle),
     (State::Assembling, Trigger::Assembled, State::Opened),
-    (State::Opened, Trigger::OpenedWithSuites, State::Certifying),
-    (State::Opened, Trigger::OpenedOwnTestenv, State::Certifying),
+    (State::Opened, Trigger::Opened, State::Certifying),
     (State::Opened, Trigger::OpenFailed, State::Done),
     (State::Opened, Trigger::OpenRefusedSome, State::Opened),
     (State::Opened, Trigger::OpenRefusedAll, State::Done),
@@ -698,9 +694,6 @@ pub struct RepoCarry {
     pub base: String,
     #[serde(default)]
     pub own_testenv: bool,
-    /// The assembled tree carries `test-*.sh` suites; `None` for a row written before this was kept.
-    #[serde(default)]
-    pub suites: Option<bool>,
     /// Certify passes of this round whose VM was lost under them (sp-e30jhh).
     #[serde(default)]
     pub lost_vms: u32,
@@ -902,7 +895,6 @@ impl RepoCarry {
             wt: self.wt.clone(),
             base: self.base.clone(),
             own_testenv: self.own_testenv,
-            suites: self.suites,
             lost_vms: self.lost_vms,
             host_pin: self.host_pin,
             attributed: self.attributed,
@@ -945,7 +937,6 @@ impl RepoCarry {
             wt: round.wt.clone(),
             base: round.base.clone(),
             own_testenv: round.own_testenv,
-            suites: round.suites,
             lost_vms: round.lost_vms,
             host_pin: round.host_pin,
             attributed: round.attributed,
@@ -1092,9 +1083,6 @@ pub struct Assembled {
     pub wt: String,
     #[serde(default)]
     pub base: String,
-    /// The merged tree has `test-*.sh` suites.
-    #[serde(default)]
-    pub suites: bool,
     #[serde(default)]
     pub own_testenv: bool,
     /// Members whose merge conflicted with the round's own accumulation, at their tips.
@@ -1771,9 +1759,8 @@ impl Machine<'_> {
             State::Opened if self.rc.batch.is_none() => {
                 self.adopt_opened(repo);
                 if self.rc.batch.is_none() && self.unsent(repo, ROUND_OPEN) {
-                    let why = if self.rc.suites.unwrap_or(true) { "suites" } else { "" };
                     let key = core::round_key(&self.rc.members);
-                    self.acts.push(Leg { key: format!("{}:{}", self.repo, digest(&key)), why: why.into(), ..self.leg() }.act(ROUND_OPEN));
+                    self.acts.push(Leg { key: format!("{}:{}", self.repo, digest(&key)), ..self.leg() }.act(ROUND_OPEN));
                 }
             }
             // A restart keeps no request in flight; the store, not the lost outcome, says how far the land got.
@@ -2704,7 +2691,7 @@ impl Machine<'_> {
                     return;
                 }
                 self.rc.batch = Some(o.batch);
-                self.opened(leg.why == "suites");
+                self.opened();
             }
             (State::Corpus | State::Attributing, CORPUS) | (State::Certifying, CERTIFY) if !ok && self.rc.leg.as_deref() == Some(leg.unit.as_str()) => self.leg_unstarted(&format!("it could not be started ({})", body.trim())),
             (State::Corpus | State::Attributing | State::Certifying, EJECT) if ok && self.rc.eject_held.as_ref().is_some_and(|h| h.issued) => self.eject_released(),
@@ -2786,12 +2773,8 @@ impl Machine<'_> {
     }
 
     /// The round is open and named: its first leg starts.
-    fn opened(&mut self, suites: bool) {
-        if !suites && self.rc.own_testenv {
-            self.go(Trigger::OpenedOwnTestenv);
-        } else {
-            self.go(Trigger::OpenedWithSuites);
-        }
+    fn opened(&mut self) {
+        self.go(Trigger::Opened);
         self.certify();
     }
 
@@ -2802,7 +2785,7 @@ impl Machine<'_> {
         let Some(held) = held else { return };
         eprintln!("{NAME} {}: round open's outcome did not arrive; adopting the queue's open round {} and starting its first pass", self.repo, held.id);
         self.rc.batch = Some(held.id.clone());
-        self.opened(self.rc.suites.unwrap_or(true));
+        self.opened();
     }
 
     /// `round open` refused the members it names (typed, sp-822b8l): each is set aside at its tip
@@ -2907,9 +2890,7 @@ impl Machine<'_> {
         self.rc.base = if leg.onto.is_empty() { a.base } else { leg.onto.clone() };
         self.rc.landing_base = leg.base.clone();
         self.rc.own_testenv = a.own_testenv;
-        self.rc.suites = Some(a.suites);
-        let why = if a.suites { "suites" } else { "" };
-        self.acts.push(Leg { key: format!("{}:{}", self.repo, digest(&key)), why: why.into(), ..self.leg() }.act(ROUND_OPEN));
+        self.acts.push(Leg { key: format!("{}:{}", self.repo, digest(&key)), ..self.leg() }.act(ROUND_OPEN));
     }
 }
 
@@ -3771,7 +3752,7 @@ pub mod edge {
         let combined = batcher::core::combine(&batcher::core::CombineInput { pool: &sorted, merges: &merges, deleted_suites: &BTreeMap::new(), sequenced: &sequenced, siblings: &BTreeMap::new() });
         let conflicts = sorted.iter().filter(|m| merges.get(&m.id) == Some(&batcher::core::MergeResult::Conflict)).map(|m| (m.id.clone(), m.tip.clone())).collect::<Vec<_>>();
         let base_conflicts = conflicts.iter().filter(|(_, tip)| io::base_conflict(&repo, &base, tip).is_some()).map(|(id, _)| id.clone()).collect();
-        json(&Assembled { merged: combined.merged.iter().map(|m| (m.id.clone(), m.tip.clone())).collect(), own_testenv: batcher_cut::declares_own_testenv(&wt), wt: wt.display().to_string(), base, conflicts, base_conflicts, cleared, ..Assembled::default() })
+        json(&Assembled { merged: combined.merged.iter().map(|m| (m.id.clone(), m.tip.clone())).collect(), own_testenv: batcher_cut::declares_own_testenv(&wt), wt: wt.display().to_string(), base, conflicts, base_conflicts, cleared })
     }
 
     pub fn round_open(_: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {

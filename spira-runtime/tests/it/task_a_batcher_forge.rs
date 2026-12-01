@@ -113,76 +113,6 @@ fn a_member_refused_for_an_unlanded_dep_is_carried_with_that_dep() {
     assert!(json["repos"]["deckdumpster"]["blocked"].get("dd-b").is_none(), "{json}");
 }
 
-/// A corpus leg's `unit.ran`, on this task's own stream, moves the repo at once; another
-/// task's run or a leg not carried changes nothing.
-#[test_id(tbubtni)]
-#[test]
-fn t3_a_corpus_unit_ran_moves_the_machine_at_once() {
-    use runtime::units::{Exit, UnitHandle, UnitRan};
-    let rc = RepoCarry { state: State::Corpus, leg: Some("spira.c1".into()), ..RepoCarry::default() };
-    let carry = Carry { repos: [("spira".to_string(), rc)].into() };
-    let ran = |task: &str, key: &str| UnitRan { handle: UnitHandle::of(task, key).unwrap(), exit: Exit::Code(0), duration_ms: 5 };
-    let (next, _) = on_ran(&carry, &ran(NAME, "spira.c1"), 1).expect("its own leg");
-    assert_ne!(next.repos.get("spira").map(|r| r.state), Some(State::Corpus), "the green corpus moved on");
-    assert!(on_ran(&carry, &ran("batcher.local", "spira.c1"), 1).is_none());
-    assert!(on_ran(&carry, &ran(NAME, "spira.other"), 1).is_none());
-}
-
-/// Contract: Corpus × `unit.ran` red → Attributing, the owners withdrawn by the attribution leg
-/// (`batcher attribute` with no open round) and the rest re-run on the survivors.
-#[test_id(tnokg37)]
-#[test]
-fn t3_a_red_corpus_enters_attribution() {
-    use runtime::units::{Exit, UnitHandle, UnitRan};
-    let rc = RepoCarry { state: State::Corpus, leg: Some("spira.c1".into()), members: vec![("sp-a".into(), "t1".into()), ("sp-b".into(), "t2".into())], run: 1, ..RepoCarry::default() };
-    let carry = Carry { repos: [("spira".to_string(), rc)].into() };
-    let (next, acts) = on_ran(&carry, &UnitRan { handle: UnitHandle::of(NAME, "spira.c1").unwrap(), exit: Exit::Code(1), duration_ms: 5 }, 1).expect("its own leg");
-    assert_eq!(next.repos["spira"].state, State::Attributing);
-    let legs: Vec<(String, spira_runtime::tasks::a::batcher_local::Leg)> = acts.iter().map(|a| (a.effect.clone(), serde_json::from_str(&a.input).unwrap())).collect();
-    assert_eq!(legs.iter().map(|(e, l)| (e.as_str(), l.why.as_str())).collect::<Vec<_>>(), [(CORPUS, "attribute")], "{legs:?}");
-}
-
-/// Attributing × `unit.ran`: survivors open the batch PR; a blocked round is Idle, verdict red.
-#[test_id(two2jt9)]
-#[test]
-fn t3_the_attribution_line_opens_or_blocks() {
-    use batcher_cut::attribute::Attribution;
-    use runtime::units::{Exit, RanOutput, UnitHandle, UnitRan};
-    let rc = RepoCarry { state: State::Attributing, leg: Some("spira.a2".into()), members: vec![("sp-a".into(), "t1".into()), ("sp-b".into(), "t2".into())], run: 2, ..RepoCarry::default() };
-    let carry = Carry { repos: [("spira".to_string(), rc)].into() };
-    let ran = UnitRan { handle: UnitHandle::of(NAME, "spira.a2").unwrap(), exit: Exit::Code(0), duration_ms: 5 };
-    let land = Attribution::Land { members: vec![("sp-b".into(), "t2".into())], attribution_secs: None, mended: false, head: String::new() };
-    let (next, acts) = on_ran_with(&carry, &ran, &RanOutput::captured(land.line().as_bytes(), b""), 1).expect("its own leg");
-    assert_eq!(next.repos["spira"].state, State::Opening);
-    let open: spira_runtime::tasks::a::batcher_local::Leg = serde_json::from_str(&acts.iter().find(|a| a.effect == BATCH_OPEN).expect("the batch opens").input).unwrap();
-    assert_eq!(open.members, [("sp-b".to_string(), "t2".to_string())], "the survivors open the PR");
-    let (next, acts) = on_ran_with(&carry, &ran, &RanOutput::captured(Attribution::Blocked("unattributed".into()).line().as_bytes(), b""), 1).expect("its own leg");
-    assert!(next.repos.get("spira").is_none_or(|r| r.state == State::Idle));
-    assert!(acts.iter().any(|a| a.effect == VERDICT_WRITE && a.input.contains("red")), "{acts:?}");
-}
-
-fn attributing_with(n: usize) -> Carry {
-    let members = (0..n).map(|i| (format!("sp-{i}"), format!("t{i}"))).collect();
-    let rc = RepoCarry { state: State::Attributing, leg: Some("spira.a2".into()), leg_at_ms: NOW, members, run: 2, ..RepoCarry::default() };
-    Carry { repos: [("spira".to_string(), rc)].into() }
-}
-
-fn lost_after(n: usize, after_ms: u64) -> bool {
-    use spira_runtime::tasks::a::batcher_local::LEG_GRACE_MS;
-    let snapshot = Snapshot { enabled: true, repos: [("spira".to_string(), repo(vec![]))].into(), now_ms: NOW + after_ms + LEG_GRACE_MS };
-    let (next, _) = decide(&attributing_with(n), &snapshot);
-    next.repos.get("spira").is_none_or(|r| r.state != State::Attributing)
-}
-
-#[test_id(t8kozdb)]
-#[test]
-fn an_attribution_leg_is_given_one_wall_for_each_corpus_run_it_may_make() {
-    let wall = spira_runtime::tasks::a::batcher_local::Policy::default().wall_ms;
-    assert!(!lost_after(3, wall * 5 - 1), "three members allow five runs");
-    assert!(lost_after(3, wall * 5 + 1));
-    assert!(!lost_after(1, wall * 2), "past one wall, as the audit's 2099s iterations would be");
-}
-
 fn at_work() -> TaskRig {
     let mut r = rig(1, busy());
     r.advance(CADENCE_MS).unwrap();
@@ -199,26 +129,6 @@ fn the_carry_is_kept_as_rows_and_not_as_one_whole_row() {
 #[test]
 fn a_boot_repeats_no_side_effect_and_misses_none() {
     kit::assert_boot_matches_an_unstopped_run(at_work, registration, STREAM, EventKind::new(TICK, ""));
-}
-
-/// A leg that ended while the runtime was down left no `unit.ran`: the tick reads it through
-/// `unit.facts`.
-#[test_id(tuwcxpf)]
-#[test]
-fn a_tick_reads_every_leg_in_flight_through_unit_facts() {
-    use runtime::units::{Exit, UnitFacts, UnitState, UNIT_FACTS};
-    let facts = serde_json::to_string(&UnitFacts { state: UnitState::Inactive, main_pid: None, exit: Some(Exit::Code(0)), since_ms: Some(1) }).unwrap();
-    for state in [State::Corpus, State::Attributing] {
-        let rc = RepoCarry { state, leg: Some("spira.r9.leg.1".into()), ..RepoCarry::default() };
-        let carry = Carry { repos: [("spira".to_string(), rc)].into() };
-        let facts = facts.clone();
-        let mut r = TaskRig::new(1, BatcherForge::new(BTreeMap::new()).registration()).unwrap().double(UNIT_FACTS, move |_| Ok(facts.clone()));
-        r.tick(STREAM, EventKind::new(STATE, &serde_json::to_string(&carry).unwrap())).unwrap();
-        r.tick(STREAM, EventKind::new(TICK, "")).unwrap();
-        let asked: Vec<&str> = r.requested().iter().map(|q| q.name.as_str()).collect();
-        assert!(asked.contains(&UNIT_FACTS), "{state:?}: {asked:?}");
-        assert!(asked.iter().any(|n| *n != UNIT_FACTS && *n != OBSERVE), "{state:?}: the exit read from facts moved the machine: {asked:?}");
-    }
 }
 
 fn read(id: &str, provisional: bool) -> batcher::core::Member {
@@ -350,7 +260,7 @@ fn an_assemble_or_batch_open_in_flight_is_left_alone() {
 fn a_carried_assembling_round_with_nothing_in_flight_is_cut_through_the_handler() {
     use spira_runtime::tasks::a::batcher_local::{Assembled, Leg};
     let snapshot = serde_json::to_string(&one_submitted_flying(None)).unwrap();
-    let assembled = serde_json::to_string(&Assembled { merged: vec![("sp-0iavy8.1".into(), "t1".into())], suites: false, ..Assembled::default() }).unwrap();
+    let assembled = serde_json::to_string(&Assembled { merged: vec![("sp-0iavy8.1".into(), "t1".into())], ..Assembled::default() }).unwrap();
     let mut r = TaskRig::new(1, BatcherForge::new(BTreeMap::new()).registration())
         .unwrap()
         .double(OBSERVE, move |_| Ok(snapshot.clone()))
@@ -380,7 +290,7 @@ fn an_opened_batch_pr_asks_for_its_shots_once() {
     let after = serde_json::to_string(&world).unwrap();
     let opened = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let saw = opened.clone();
-    let assembled = serde_json::to_string(&Assembled { merged: vec![("sp-0iavy8.1".into(), "t1".into())], base: "b1".into(), suites: false, ..Assembled::default() }).unwrap();
+    let assembled = serde_json::to_string(&Assembled { merged: vec![("sp-0iavy8.1".into(), "t1".into())], base: "b1".into(), ..Assembled::default() }).unwrap();
     let mut r = TaskRig::new(1, BatcherForge::new(BTreeMap::new()).registration())
         .unwrap()
         .double(OBSERVE, move |_| Ok(if saw.load(std::sync::atomic::Ordering::SeqCst) { after.clone() } else { before.clone() }))
@@ -534,7 +444,7 @@ fn restarted_world(r: TaskRig, assembled: String) -> TaskRig {
 #[test]
 fn an_assemble_lost_at_a_restart_is_asked_again_for_the_members_the_cut_chose() {
     use spira_runtime::tasks::a::batcher_local::{Assembled, Leg};
-    let assembled = serde_json::to_string(&Assembled { merged: vec![("dd-a".into(), "t1".into())], suites: false, ..Assembled::default() }).unwrap();
+    let assembled = serde_json::to_string(&Assembled { merged: vec![("dd-a".into(), "t1".into())], ..Assembled::default() }).unwrap();
     let fresh = TaskRig::new(1, BatcherForge::new(BTreeMap::new()).registration()).unwrap().hanging(ASSEMBLE);
     let mut r = restarted_world(fresh, assembled);
     r.tick(STREAM, EventKind::new(TICK, "")).unwrap();
@@ -557,7 +467,7 @@ fn an_assemble_lost_at_a_restart_is_asked_again_for_the_members_the_cut_chose() 
 #[test]
 fn a_batch_open_lost_at_a_restart_is_asked_again_with_the_same_leg() {
     use spira_runtime::tasks::a::batcher_local::{Assembled, Leg};
-    let assembled = serde_json::to_string(&Assembled { merged: vec![("dd-a".into(), "t1".into())], suites: false, ..Assembled::default() }).unwrap();
+    let assembled = serde_json::to_string(&Assembled { merged: vec![("dd-a".into(), "t1".into())], ..Assembled::default() }).unwrap();
     let fresh = TaskRig::new(1, BatcherForge::new(BTreeMap::new()).registration()).unwrap().hanging(BATCH_OPEN);
     let mut r = restarted_world(fresh, assembled);
     r.tick(STREAM, EventKind::new(TICK, "")).unwrap();
@@ -596,16 +506,6 @@ fn an_open_batch_with_other_members_is_not_adopted() {
     s.repos.get_mut("deckdumpster").unwrap().open_batch = Some(Batch { pr: 12, head: String::new(), members: vec!["dd-z".into()] });
     let (next, _) = decide(&carry, &s);
     assert_eq!(next.repos["deckdumpster"].state, State::Opening);
-}
-
-#[test_id(tz8fool)]
-#[test]
-fn a_corpus_start_lost_at_a_restart_does_not_judge_the_leg() {
-    let rc = RepoCarry { state: State::Corpus, leg: Some("spira.c1".into()), round_key: Some("dd-a:t1".into()), members: vec![("dd-a".into(), "t1".into())], ..RepoCarry::default() };
-    let carry = Carry { repos: [("deckdumpster".to_string(), rc)].into() };
-    let leg = spira_runtime::tasks::a::batcher_local::Leg { repo: "deckdumpster".into(), unit: "spira.c1".into(), ..Default::default() };
-    let (next, acts) = on_outcome(&carry, CORPUS, false, runtime::engine::LOST_AT_RESTART, &leg, NOW);
-    assert_eq!((next, acts), (carry, vec![]));
 }
 
 #[test_id(t8frzr3)]
@@ -708,5 +608,18 @@ fn a_round_waits_on_its_record_with_no_pr_until_it_gains_one_or_is_released() {
     for (released, state) in [(None, State::Idle), (record(0, "dd-z"), State::Settling)] {
         let rc = seen(released.clone()).repos.get("deckdumpster").cloned().unwrap_or_default();
         assert_eq!((rc.state, rc.round_key), (state, None), "{released:?}");
+    }
+}
+
+#[test_id(tm4d0ap)]
+#[test]
+fn a_forge_row_stored_mid_corpus_loads_as_idle() {
+    for stored in ["Corpus", "Attributing"] {
+        let json = format!(r#"{{"repos":{{"spira":{{"state":"{stored}","suites":true,"conflict_streaks":{{}},"leg":"spira.c1","leg_at_ms":5,"run":2,"round_key":"sp-a:t1","members":[["sp-a","t1"]]}}}}}}"#);
+        let carry: Carry = serde_json::from_str(&json).unwrap_or_else(|e| panic!("{stored}: {e}"));
+        assert_eq!(carry.repos["spira"].state, State::Idle, "{stored}");
+        let (next, acts) = decide(&carry, &Snapshot { repos: [("spira".to_string(), repo(vec![certified("sp-a", "t1"), certified("sp-b", "t2")]))].into(), ..idle() });
+        assert_eq!(next.repos["spira"].state, State::Assembling, "{stored}: cut afresh");
+        assert!(acts.iter().any(|a| a.effect == ASSEMBLE), "{stored}: {acts:?}");
     }
 }

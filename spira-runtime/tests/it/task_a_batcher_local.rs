@@ -144,7 +144,7 @@ fn t5_the_assemble_leg_lists_its_members_in_merge_order_priority_first() {
 fn t3_a_green_certify_unit_ran_on_its_own_stream_certifies_and_lands_with_no_corpus() {
     use runtime::units::{Exit, UnitHandle, UnitRan};
     let snaps = std::sync::Mutex::new(vec![busy()]);
-    let assembled = Assembled { merged: vec![("sp-a".into(), "t1".into()), ("sp-b".into(), "t2".into())], wt: "w".into(), base: "b1".into(), suites: true, ..Assembled::default() };
+    let assembled = Assembled { merged: vec![("sp-a".into(), "t1".into()), ("sp-b".into(), "t2".into())], wt: "w".into(), base: "b1".into(), ..Assembled::default() };
     let mut r = TaskRig::new(1, registration())
         .unwrap()
         .double(OBSERVE, move |_| Ok(serde_json::to_string(&snaps.lock().unwrap().pop().unwrap_or_else(idle)).unwrap()))
@@ -851,7 +851,7 @@ fn no_path_runs_corpus_then_certify() {
             assert!(*to != State::Corpus, "{from:?} × {on:?} reaches Corpus");
         }
     }
-    assert_eq!(step(State::Opened, Trigger::OpenedWithSuites), Ok(State::Certifying));
+    assert_eq!(step(State::Opened, Trigger::Opened), Ok(State::Certifying));
     let mut c = driving(State::Promoting, "spira.c1");
     c.repos.get_mut("spira").unwrap().leg = None;
     let leg = Leg { repo: "spira".into(), ..Leg::default() };
@@ -1290,7 +1290,7 @@ fn opening() -> Carry {
 }
 
 fn open_leg() -> Leg {
-    Leg { why: "suites".into(), ..Leg::on("spira") }
+    Leg::on("spira")
 }
 
 /// 2026-11-07 05:26Z: four cuts abandoned members-differ because the open would not admit
@@ -1304,7 +1304,6 @@ fn sp_822b8l_a_pool_with_one_inadmissible_member_still_opens_a_round_of_the_othe
     assert_eq!(names, [ROUND_OPEN], "re-opened without the refused member, nothing abandoned: {acts:?}");
     let leg: Leg = serde_json::from_str(&acts[0].input).unwrap();
     assert_eq!(leg.members, [("sp-a".to_string(), "t1".to_string()), ("sp-c".to_string(), "t3".to_string())]);
-    assert_eq!(leg.why, "suites", "the re-open keeps the corpus leg's mark");
     let rc = &carry.repos["spira"];
     assert_eq!(rc.state, State::Opened);
     assert_eq!(rc.refused.get("sp-b"), Some(&("t2".to_string(), "b1".to_string(), "integration".to_string())));
@@ -2003,7 +2002,7 @@ fn sp_lkm2fv_a_green_certify_of_a_wide_round_is_requested_not_refused_by_the_sto
     let members: Vec<Member> = (0..9).map(|i| Member { state: "CERTIFIED".into(), ..member(&format!("sp-wide{i:02}"), &format!("{:040x}", i + 1)) }).collect();
     let world = Snapshot { repos: [("spira".to_string(), repo(members.clone()))].into(), now_ms: NOW, ..Default::default() };
     let snaps = std::sync::Mutex::new(vec![world]);
-    let assembled = Assembled { merged: members.iter().map(|m| (m.id.clone(), m.tip.clone())).collect(), wt: "w".into(), base: "b1".into(), suites: true, ..Assembled::default() };
+    let assembled = Assembled { merged: members.iter().map(|m| (m.id.clone(), m.tip.clone())).collect(), wt: "w".into(), base: "b1".into(), ..Assembled::default() };
     let mut r = TaskRig::new(1, registration())
         .unwrap()
         .double(OBSERVE, move |_| Ok(serde_json::to_string(&snaps.lock().unwrap().pop().unwrap_or_else(idle)).unwrap()))
@@ -2057,7 +2056,7 @@ fn sp_pi2ojm_an_opened_round_the_queue_does_not_hold_yet_is_left_waiting() {
 #[test]
 fn sp_pi2ojm_the_late_round_open_outcome_after_the_adoption_launches_no_second_leg() {
     let (carry, _) = decide(&opened_unadvanced(), &queue_holds("r9", &["sp-a", "sp-b"]));
-    let (_, acts) = on_outcome(&carry, ROUND_OPEN, true, &serde_json::to_string(&Opened { batch: "r9".into(), ..Opened::default() }).unwrap(), &Leg { why: "suites".into(), ..Leg::on("spira") }, NOW);
+    let (_, acts) = on_outcome(&carry, ROUND_OPEN, true, &serde_json::to_string(&Opened { batch: "r9".into(), ..Opened::default() }).unwrap(), &Leg::on("spira"), NOW);
     assert!(acts.is_empty(), "{acts:?}");
 }
 
@@ -2069,20 +2068,6 @@ fn sp_pi2ojm_an_opened_round_in_another_tree_is_not_ours_to_adopt() {
     let (carry, acts) = decide(&opened_unadvanced(), &snap);
     assert!(acts.is_empty(), "{acts:?}");
     assert_eq!(carry.repos["spira"].state, State::Opened);
-}
-
-#[test_id(tmll06v)]
-#[test]
-fn sp_pi2ojm_an_adopted_round_without_suites_certifies_with_or_without_its_own_testenv() {
-    let mut own = opened_unadvanced();
-    let rc = own.repos.get_mut("spira").unwrap();
-    (rc.suites, rc.own_testenv) = (Some(false), true);
-    let (carry, acts) = decide(&own, &queue_holds("r9", &["sp-a", "sp-b"]));
-    assert_eq!((carry.repos["spira"].state, acts.iter().map(|a| a.effect.as_str()).collect::<Vec<_>>()), (State::Certifying, vec![CERTIFY]));
-    let mut bare = opened_unadvanced();
-    bare.repos.get_mut("spira").unwrap().suites = Some(false);
-    let (carry, acts) = decide(&bare, &queue_holds("r9", &["sp-a", "sp-b"]));
-    assert_eq!((carry.repos["spira"].state, acts.iter().map(|a| a.effect.as_str()).collect::<Vec<_>>()), (State::Certifying, vec![CERTIFY]));
 }
 
 const LEFTOVER: &str = "git worktree add exited 128: fatal: '/run/worktree/.batcher-spira' already exists";
@@ -2172,7 +2157,7 @@ fn an_assemble_in_flight_is_left_alone() {
 #[test_id(tifz9it)]
 #[test]
 fn a_round_is_cut_within_a_minute_of_a_restart_that_interrupted_the_assemble() {
-    let assembled = Assembled { merged: vec![("sp-a".into(), "t1".into()), ("sp-b".into(), "t2".into())], wt: "w".into(), base: "b1".into(), suites: true, ..Assembled::default() };
+    let assembled = Assembled { merged: vec![("sp-a".into(), "t1".into()), ("sp-b".into(), "t2".into())], wt: "w".into(), base: "b1".into(), ..Assembled::default() };
     let mut r = TaskRig::new(1, registration())
         .unwrap()
         .hanging(ASSEMBLE)
@@ -2195,7 +2180,7 @@ fn a_round_is_cut_within_a_minute_of_a_restart_that_interrupted_the_assemble() {
 
 /// A rig halted before its first tick, left to observe a cuttable pool for three cadences.
 fn halted_cut() -> TaskRig {
-    let assembled = Assembled { merged: vec![("sp-a".into(), "t1".into()), ("sp-b".into(), "t2".into())], wt: "w".into(), base: "b1".into(), suites: true, ..Assembled::default() };
+    let assembled = Assembled { merged: vec![("sp-a".into(), "t1".into()), ("sp-b".into(), "t2".into())], wt: "w".into(), base: "b1".into(), ..Assembled::default() };
     let mut r = TaskRig::new(1, registration())
         .unwrap()
         .double(OBSERVE, |_| Ok(serde_json::to_string(&busy()).unwrap()))
@@ -2280,7 +2265,7 @@ fn an_observe_answered_just_behind_the_resume_still_sees_the_released_assemble()
 #[test_id(tb8x00y)]
 #[test]
 fn a_round_open_interrupted_by_a_restart_is_asked_again() {
-    let assembled = Assembled { merged: vec![("sp-a".into(), "t1".into()), ("sp-b".into(), "t2".into())], wt: "w".into(), base: "b1".into(), suites: true, ..Assembled::default() };
+    let assembled = Assembled { merged: vec![("sp-a".into(), "t1".into()), ("sp-b".into(), "t2".into())], wt: "w".into(), base: "b1".into(), ..Assembled::default() };
     let mut r = TaskRig::new(1, registration())
         .unwrap()
         .hanging(ROUND_OPEN)
@@ -2308,7 +2293,7 @@ fn a_round_open_interrupted_by_a_restart_is_asked_again() {
 #[test]
 fn a_round_open_lost_at_restart_is_asked_again() {
     let mut carry = Carry::default();
-    carry.repos.insert("spira".into(), RepoCarry { state: State::Opened, round_key: Some("k".into()), members: vec![("sp-a".into(), "t1".into())], wt: "w".into(), base: "b1".into(), suites: Some(true), ..RepoCarry::default() });
+    carry.repos.insert("spira".into(), RepoCarry { state: State::Opened, round_key: Some("k".into()), members: vec![("sp-a".into(), "t1".into())], wt: "w".into(), base: "b1".into(), ..RepoCarry::default() });
     let mut world = Snapshot { now_ms: NOW, ..idle() };
     world.repos.get_mut("spira").unwrap().in_flight = Some(vec![]);
     let (carry, acts) = decide(&carry, &world);
@@ -2918,4 +2903,13 @@ fn sp_4pne6q_a_refused_open_record_reaches_the_machine_with_its_tag() {
     let opened = opened_refusing(batcher_cut::io::parse_refused(record));
     let (_, acts) = on_outcome(&opening(), ROUND_OPEN, true, &serde_json::to_string(&opened).unwrap(), &open_leg(), NOW);
     assert_eq!(builds(&acts).iter().map(|l| l.image.as_str()).collect::<Vec<_>>(), ["tagz"]);
+}
+
+#[test_id(tcl4q11)]
+#[test]
+fn a_stored_row_with_the_old_suites_key_still_loads() {
+    let json = r#"{"state":"Opened","suites":true,"members":[["sp-a","t1"],["sp-b","t2"]]}"#;
+    let rc: RepoCarry = serde_json::from_str(json).expect("an unknown key is ignored");
+    assert_eq!(rc.state, State::Opened);
+    assert_eq!(rc.members, [("sp-a".to_string(), "t1".to_string()), ("sp-b".to_string(), "t2".to_string())]);
 }

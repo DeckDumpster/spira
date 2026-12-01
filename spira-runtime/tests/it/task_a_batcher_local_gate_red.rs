@@ -147,7 +147,7 @@ fn an_idle_repo_whose_pool_holds_only_submitted_beads_cuts_a_round_naming_them()
     let (carry, acts) = decide(&Carry::default(), &snap);
     assert_eq!(carry.repos["spira"].state, State::Assembling, "{acts:?}");
     let cut: Leg = serde_json::from_str(&acts.iter().find(|a| a.effect == ASSEMBLE).expect("a cut").input).unwrap();
-    let assembled = Assembled { merged: cut.members.clone(), wt: "w/r1".into(), base: "b1".into(), suites: true, ..Assembled::default() };
+    let assembled = Assembled { merged: cut.members.clone(), wt: "w/r1".into(), base: "b1".into(), ..Assembled::default() };
     let (_, acts) = on_outcome(&carry, ASSEMBLE, true, &serde_json::to_string(&assembled).unwrap(), &cut, NOW);
     let open: Leg = serde_json::from_str(&acts.iter().find(|a| a.effect == ROUND_OPEN).unwrap_or_else(|| panic!("{acts:?}")).input).unwrap();
     assert_eq!(open.members.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["sp-s1", "sp-s2"]);
