@@ -213,12 +213,25 @@ pub fn github_slug(url: &str) -> Option<String> {
     Some(format!("{owner}/{name}"))
 }
 
-/// The GitHub slug of the checkout's `origin`, else of its first remote, read from the ref
-/// files alone; `None` also when only git could answer.
+/// The GitHub slug of the checkout's `origin`, else of its first remote: from the ref files,
+/// and from git where they cannot say.
 pub fn forge_slug_of_checkout(repo: &Path) -> Option<String> {
-    let names = remotes(repo)?;
-    let remote = if names.iter().any(|r| r == "origin") { "origin" } else { names.first()? };
-    github_slug(&remote_url(repo, remote)?)
+    fn preferred<'a>(mut names: impl Iterator<Item = &'a str> + Clone) -> Option<&'a str> {
+        names.clone().find(|r| *r == "origin").or_else(|| names.next())
+    }
+    if let Some(names) = remotes(repo) {
+        let remote = preferred(names.iter().map(String::as_str))?;
+        if let Some(url) = remote_url(repo, remote) {
+            return github_slug(&url);
+        }
+    }
+    let ask = |args: &[&str]| {
+        let out = crate::bounded::bounded_for("git", "5").arg("-C").arg(repo).args(args).stdin(std::process::Stdio::null()).output().ok()?;
+        Some(String::from_utf8_lossy(&out.stdout).to_string())
+    };
+    let names = ask(&["remote"])?;
+    let remote = preferred(names.lines())?;
+    github_slug(&ask(&["remote", "get-url", remote])?)
 }
 
 /// The remote's `url` from the common dir's `config`; `None` when the file cannot be read, the

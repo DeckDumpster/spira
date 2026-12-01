@@ -318,3 +318,34 @@ fn a_layered_import_of_an_empty_column_overrides_the_lower_layer_and_settles() {
     assert!(!out(&again).contains("[repo.fx]"), "{again:?}");
     assert_eq!(std::fs::read_to_string(&over).unwrap(), after);
 }
+
+#[test_id(tzgw4qw)]
+#[test]
+fn repo_add_takes_the_existing_issues_choice_and_without_one_names_the_command() {
+    let (d, map) = fixture();
+    let repo = d.path().join("fresh");
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(&repo).args(args).status().unwrap().success(), "{args:?}");
+    git(&["init", "-q", "-b", "local/main"]);
+    git(&["remote", "add", "origin", "https://github.com/acme/widgets.git"]);
+    let path = repo.to_str().unwrap();
+    let add = |extra: &[&str]| {
+        let mut args = vec!["repo", "add", "fresh", "--path", path, "--queue", "local", "--publish", "none"];
+        args.extend_from_slice(extra);
+        run(&map, &args)
+    };
+    let before = both_files(&map);
+
+    let o = add(&["--existing-issues", "later"]);
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("file or from-now"), "{o:?}");
+    assert_eq!(both_files(&map), before);
+
+    let o = add(&[]);
+    assert!(out(&o).contains("spira-config repo set fresh existing-issues <file|from-now>"), "{o:?}");
+    assert_eq!(spira_config::load(&config(&map)).unwrap().repo["fresh"].existing_issues, None);
+
+    let o = add(&["--existing-issues", "from-now"]);
+    assert!(out(&o).contains("repo add: existing issues: from-now — "), "{o:?}");
+    assert!(!out(&o).contains("no existing-issues choice"), "{o:?}");
+    assert_eq!(spira_config::load(&config(&map)).unwrap().repo["fresh"].existing_issues, Some(spira_config::ExistingIssues::FromNow));
+}

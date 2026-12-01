@@ -1717,6 +1717,23 @@ mod tests {
         assert!(e.contains("later") && e.contains("file|from-now"), "{e}");
     }
 
+    #[test_id(t1p6sip)]
+    #[test]
+    fn the_registry_reader_answers_from_the_named_document_and_errs_when_it_cannot_read_it() {
+        let f = fx();
+        registered(&f);
+        let read = |toml: &Path, name: &str| {
+            let env = BTreeMap::from([(crate::process::TOML_ENV.to_string(), toml.display().to_string())]);
+            repos::existing_issues_of(env, f._d.path(), name)
+        };
+        assert_eq!(read(&f.toml, "fixture"), Ok(None));
+        crate::set_paths_in_file(&f.toml, &[("repo.fixture.existing_issues", "from-now")]).unwrap();
+        assert_eq!(read(&f.toml, "fixture"), Ok(Some(crate::ExistingIssues::FromNow)));
+        assert_eq!(read(&f.toml, "unregistered"), Ok(None));
+        let e = read(&f._d.path().join("gone.toml"), "fixture").unwrap_err();
+        assert!(e.contains("cannot read the repo registry's config"), "{e}");
+    }
+
     fn stored(f: &Fx) -> crate::PublishSection {
         crate::load(&f.toml).unwrap().publish.get("fixture").cloned().unwrap_or_default()
     }

@@ -919,23 +919,24 @@ pub fn same_repo(a: &str, b: &str) -> bool {
 /// The document `env`'s `SPIRA_TOML` names, never the process's. It is judged by the release's
 /// key registry whatever home the caller hands: that home may be any repository's checkout.
 fn handed_doc(env: &BTreeMap<String, String>) -> Option<crate::SpiraToml> {
+    named_doc(env)?.map_err(|e| eprintln!("spira-config repos: {e}")).ok()
+}
+
+/// The document `env` names; `None` when it names none.
+fn named_doc(env: &BTreeMap<String, String>) -> Option<Result<crate::SpiraToml, String>> {
     let spec = env.get(crate::process::TOML_ENV).filter(|s| !s.is_empty())?;
     let loaded = match crate::locate::locate_spec(Some(spec)) {
         crate::locate::LocateOutcome::Found(p) => crate::load(&p),
         crate::locate::LocateOutcome::NotFound { tried } => Err(format!("not a file: {tried:?}")),
     };
-    loaded.map_err(|e| eprintln!("spira-config repos: cannot read the repo registry's config {spec}: {e}")).ok()
+    Some(loaded.map_err(|e| format!("cannot read the repo registry's config {spec}: {e}")))
 }
 
 /// `[repo.<name>] existing_issues` in the document the registry built from `env` reads.
 pub fn existing_issues_of(env: BTreeMap<String, String>, home: &Path, name: &str) -> Result<Option<crate::ExistingIssues>, String> {
     let env = registry_env(env, home);
-    let spec = env.get(crate::process::TOML_ENV).filter(|s| !s.is_empty()).ok_or("cannot read the repo registry: no config is named")?;
-    let doc = match crate::locate::locate_spec(Some(spec)) {
-        crate::locate::LocateOutcome::Found(p) => crate::load(&p),
-        crate::locate::LocateOutcome::NotFound { tried } => Err(format!("not a file: {tried:?}")),
-    };
-    crate::repo_existing_issues(&doc.map_err(|e| format!("cannot read the repo registry's config {spec}: {e}"))?, name)
+    let doc = named_doc(&env).ok_or("cannot read the repo registry: no config is named")??;
+    crate::repo_existing_issues(&doc, name)
 }
 
 /// The registry's inputs — `SPIRA_REPO_MAP`, `SPIRA_HOME_REPO`, `SPIRA_REPO`,

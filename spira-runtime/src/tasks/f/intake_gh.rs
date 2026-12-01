@@ -820,13 +820,30 @@ struct ObserveInput {
 }
 
 /// The target `SPIRA_GH_INTAKE_REPO` names, if it names one.
-fn explicit_target(repo: &dyn gh_intake::ports::Repo, cfg: &BTreeMap<String, String>) -> Result<Option<Target>, String> {
-    let Some(slug) = Some(get(cfg, "SPIRA_GH_INTAKE_REPO")).filter(|s| !s.is_empty()) else { return Ok(None) };
+fn explicit_target(repo: &dyn gh_intake::ports::Repo, cfg: &BTreeMap<String, String>) -> Option<Target> {
+    let slug = Some(get(cfg, "SPIRA_GH_INTAKE_REPO")).filter(|s| !s.is_empty())?;
     let bead_repo = get(cfg, "SPIRA_GH_INTAKE_BEAD_REPO").to_string();
     // The registry resolves an empty name to the home repository, so it is never asked.
     let root_ok = !bead_repo.is_empty() && repo.root_with_git(&bead_repo).is_some();
-    let existing_issues = if root_ok { repo.existing_issues(&bead_repo)? } else { None };
-    Ok(Some(Target { slug: slug.into(), root_ok, bead_repo, existing_issues }))
+    Some(Target { slug: slug.into(), root_ok, bead_repo, existing_issues: None })
+}
+
+/// The targets: the explicit one, then each registered repo with a forge remote. The choice is
+/// read only for a slug with no carried `seen`, so no choice can fail a pass over read slugs.
+fn probe_targets(repo: &dyn gh_intake::ports::Repo, cfg: &BTreeMap<String, String>, seen: &mut BTreeMap<String, Vec<u64>>) -> Result<Vec<Target>, String> {
+    let mut targets: Vec<Target> = explicit_target(repo, cfg).into_iter().collect();
+    for name in repo.all_names() {
+        if let Some(slug) = repo.forge_slug(&name) {
+            if !targets.iter().any(|t| t.slug.eq_ignore_ascii_case(&slug)) {
+                targets.push(Target { slug, bead_repo: name, root_ok: true, existing_issues: None });
+            }
+        }
+    }
+    for t in targets.iter_mut().filter(|t| t.root_ok && !seen.contains_key(&t.slug)) {
+        t.existing_issues = repo.existing_issues(&t.bead_repo)?;
+    }
+    file_first_reads(&targets, seen);
+    Ok(targets)
 }
 
 /// A first read that files the backlog asks what any read of new issues asks, so the probe is
@@ -841,7 +858,6 @@ fn file_first_reads(targets: &[Target], seen: &mut BTreeMap<String, Vec<u64>>) {
 /// issue not yet handled, GitHub's trust answer.
 pub fn run_observe(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, String> {
     e.watch_track(&s.input);
-    use gh_intake::ports::Repo;
     let mut input: ObserveInput = serde_json::from_str(&s.input).map_err(|e| format!("{NAME}: unreadable input: {e}"))?;
     let cfg = &input.cfg.clone();
     let now = now_secs();
@@ -852,20 +868,10 @@ pub fn run_observe(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, St
     }
     let home = spira_config::resolve::locate_home_for_process()?;
     let repo = gh_intake::real::RealRepo { spira_home: home.to_string_lossy().into_owned() };
-    let mut targets: Vec<Target> = vec![];
-    targets.extend(explicit_target(&repo, cfg)?);
-    for name in repo.all_names() {
-        if let Some(slug) = repo.forge_slug(&name) {
-            if !targets.iter().any(|t| t.slug.eq_ignore_ascii_case(&slug)) {
-                let existing_issues = repo.existing_issues(&name)?;
-                targets.push(Target { slug, bead_repo: name, root_ok: true, existing_issues });
-            }
-        }
-    }
+    let targets = probe_targets(&repo, cfg, &mut input.seen)?;
     if targets.is_empty() {
         return serde_json::to_string(&empty).map_err(|e| e.to_string());
     }
-    file_first_reads(&targets, &mut input.seen);
     let lc = spira_store::lc_call::LcClient::socket(&e.world.lc_socket);
     let mut store: Vec<KnownRef> = vec![];
     let api = Some(get(cfg, "SPIRA_GH_INTAKE_API")).filter(|a| !a.is_empty()).unwrap_or(gh::GITHUB_API).to_string();
@@ -1251,7 +1257,7 @@ mod tests {
     #[test]
     fn an_explicit_slug_with_an_empty_bead_repo_is_refused_by_key_and_handles_no_issue() {
         let cfg = BTreeMap::from([("SPIRA_GH_INTAKE_REPO".to_string(), "acme/widgets".to_string()), ("SPIRA_GH_INTAKE_BEAD_REPO".to_string(), String::new())]);
-        let target = explicit_target(&AnyRoot, &cfg).unwrap().unwrap();
+        let target = explicit_target(&AnyRoot, &cfg).unwrap();
         assert!(!target.root_ok, "{target:?}");
         let list = vec![GhIssue { number: 7, title: "t".into(), body: "b".into(), author: "a".into(), is_pr: false, reopened: false }];
         let pages = BTreeMap::from([("acme/widgets".to_string(), Pages::Issues(list))]);
@@ -1659,16 +1665,44 @@ mod tests {
         assert_eq!(kinds(&want.1), [FILE_UNTRUSTED, DIGEST]);
     }
 
+    /// Registered names with their slugs and recorded choices; a name with none cannot be read.
+    struct Registered(&'static [(&'static str, &'static str, Option<Option<ExistingIssues>>)]);
+    impl gh_intake::ports::Repo for Registered {
+        fn root_with_git(&self, _: &str) -> Option<String> {
+            Some("repos/any".into())
+        }
+        fn forge_slug(&self, name: &str) -> Option<String> {
+            self.0.iter().find(|r| r.0 == name).map(|r| r.1.to_string())
+        }
+        fn all_names(&self) -> Vec<String> {
+            self.0.iter().map(|r| r.0.to_string()).collect()
+        }
+        fn existing_issues(&self, name: &str) -> Result<Option<ExistingIssues>, String> {
+            self.0.iter().find(|r| r.0 == name).and_then(|r| r.2).ok_or_else(|| format!("cannot read {name}"))
+        }
+    }
+
     #[test_id(te7phch)]
     #[test]
-    fn only_a_file_first_read_is_probed_for_trust_answers_and_store_refs() {
-        let target = |slug: &str, existing_issues| Target { slug: slug.into(), bead_repo: "r".into(), root_ok: true, existing_issues };
-        let targets = [target("acme/widgets", Some(ExistingIssues::File)), target("a/from-now", Some(ExistingIssues::FromNow)), target("a/held", None), target("a/read", Some(ExistingIssues::File))];
+    fn the_probe_reads_each_unread_slugs_choice_and_asks_trust_and_store_for_a_file_first_read() {
+        let repo = Registered(&[
+            ("widgets", "acme/widgets", Some(Some(ExistingIssues::File))),
+            ("baseline", "a/from-now", Some(Some(ExistingIssues::FromNow))),
+            ("held", "a/held", Some(None)),
+            ("read", "a/read", None),
+            ("named", "a/named", Some(Some(ExistingIssues::File))),
+        ]);
+        let cfg = BTreeMap::from([("SPIRA_GH_INTAKE_REPO".to_string(), "a/explicit".to_string()), ("SPIRA_GH_INTAKE_BEAD_REPO".to_string(), "named".to_string())]);
         let mut input: ObserveInput = serde_json::from_str(r#"{"cfg":{},"seen":{"a/read":[7]}}"#).unwrap();
 
-        file_first_reads(&targets, &mut input.seen);
+        let targets = probe_targets(&repo, &cfg, &mut input.seen).unwrap();
 
-        assert_eq!(input.seen, BTreeMap::from([("a/read".to_string(), vec![7]), ("acme/widgets".to_string(), vec![])]));
+        let choices: Vec<_> = targets.iter().map(|t| (t.slug.as_str(), t.existing_issues)).collect();
+        let (file, from_now) = (Some(ExistingIssues::File), Some(ExistingIssues::FromNow));
+        assert_eq!(choices, [("a/explicit", file), ("acme/widgets", file), ("a/from-now", from_now), ("a/held", None), ("a/read", None), ("a/named", file)]);
+        assert_eq!(input.seen.get("a/read"), Some(&vec![7]), "a read slug's choice is never asked, so it cannot fail the probe");
+        assert_eq!(input.seen.keys().collect::<Vec<_>>(), ["a/explicit", "a/named", "a/read", "acme/widgets"]);
+        assert!(probe_targets(&repo, &cfg, &mut BTreeMap::new()).unwrap_err().contains("cannot read read"), "an unread slug's unreadable choice is no answer");
         let asked = std::cell::RefCell::new(vec![]);
         let by_ref = |r: &str| {
             asked.borrow_mut().push(r.to_string());
