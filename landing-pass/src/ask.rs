@@ -50,8 +50,10 @@ pub struct RebaseLoopCtx<'a> {
     pub nfiles: u32,
 }
 
-/// lib.sh `spira_ask_rebase_loop` — mail send **concierge**, kind note (never an
-/// operator ask; never deduped through `ask_already_open`: every reopen is reported,
+/// The mailbox and kind a rebase loop is escalated with: never an operator ask.
+pub const REBASE_LOOP_TO: (&str, &str) = ("concierge", "note");
+
+/// lib.sh `spira_ask_rebase_loop` — mail sent to [`REBASE_LOOP_TO`] (never deduped through `ask_already_open`: every reopen is reported,
 /// because the repetition itself, not the first occurrence, is what CHECK 6 escalates on
 /// at the bash layer above this one).
 #[allow(clippy::too_many_arguments)]
@@ -292,6 +294,12 @@ fn age(created_at: Option<&str>, now: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_id(tftmjt0)]
+    #[test]
+    fn a_rebase_loop_is_escalated_as_a_note_to_the_concierge_never_an_operator_question() {
+        assert_eq!(REBASE_LOOP_TO, ("concierge", "note"));
+    }
 
     #[test_id(t2h6oln)]
     #[test]
