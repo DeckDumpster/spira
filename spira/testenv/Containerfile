@@ -78,6 +78,7 @@ RUN mkdir /out && \
 FROM docker.io/library/rust:${RUST_VERSION}-slim AS rust-builder
 
 # ── Stage 2b: habit-hook tools and the broker from the flake's pinned nixpkgs ────────────────
+# util-linux links only flock: its mount, su and login must stay Ubuntu's setuid ones.
 # NIXPKGS_REV must equal the nixpkgs input in flake.nix (spira-env); test-testenv-nixpkgs-pin.sh checks it.
 FROM docker.io/nixos/nix:2.24.10 AS nix-tools
 ARG NIXPKGS_REV=7fd4004d0511991fff3a0524856a9be09e28c5f0
@@ -85,10 +86,16 @@ RUN nix --extra-experimental-features 'nix-command flakes' build --no-link --pri
         "github:NixOS/nixpkgs/${NIXPKGS_REV}#rust-code-analysis" \
         "github:NixOS/nixpkgs/${NIXPKGS_REV}#shellcheck" \
         "github:NixOS/nixpkgs/${NIXPKGS_REV}#llvmPackages.clang-unwrapped" \
-        "github:NixOS/nixpkgs/${NIXPKGS_REV}#mosquitto" > /tmp/outs && \
+        "github:NixOS/nixpkgs/${NIXPKGS_REV}#mosquitto" \
+        "github:NixOS/nixpkgs/${NIXPKGS_REV}#git" \
+        "github:NixOS/nixpkgs/${NIXPKGS_REV}#python3" \
+        "github:NixOS/nixpkgs/${NIXPKGS_REV}#tmux" \
+        "github:NixOS/nixpkgs/${NIXPKGS_REV}#util-linux" \
+        "github:NixOS/nixpkgs/${NIXPKGS_REV}#gnutar" \
+        "github:NixOS/nixpkgs/${NIXPKGS_REV}#gzip" > /tmp/outs && \
     mkdir -p /out/nix/store /out/bin && \
     for p in $(nix-store -qR $(cat /tmp/outs)); do cp -a "$p" /out/nix/store/; done && \
-    for p in $(cat /tmp/outs); do for b in "$p"/bin/*; do if [ -e "$b" ]; then ln -s "$b" "/out/bin/$(basename "$b")"; fi; done; done
+    for p in $(cat /tmp/outs); do for b in "$p"/bin/*; do n=$(basename "$b"); case "$p" in *-util-linux-*) [ "$n" = flock ] || continue;; esac; if [ -e "$b" ]; then ln -s "$b" "/out/bin/$n"; fi; done; done
 
 FROM docker.io/dolthub/dolt:${DOLT_VERSION} AS dolt-src
 
@@ -117,12 +124,10 @@ ENV RUSTUP_HOME=/usr/local/rustup \
 
 # ── Base: system init, session bus, core tools ─────────────────────────────
 # All from the distro archive; no external download scripts.
-# python3 and git: required by install.sh (template rendering, repo root detection).
+# git, python3, tmux, flock, tar and gunzip come from nix-tools (the flake's nixpkgs), not apt.
 # jq: suites read the JSON that spira-lc prints with it (test-ops-read-model.sh).
-# flock: serialises writers sharing one path — landing gate per-repository tree.
 # Rust is provided above via rustup; cargo and rustc are NOT installed from apt
 #   so that only one compiler exists on PATH.
-# tmux: cockpit panes; doctor.sh WARN.
 # inotify-tools: provides inotifywait; test-mail-deliver.sh exercises the real binary.
 # aerc: test-mail-deliver.sh and related suites use it as a stub target.
 # nodejs: scripts and suites that still run under node.
@@ -142,14 +147,11 @@ RUN apt-get update -q && \
         dbus \
         dbus-user-session \
         sudo \
-        python3 \
         jq \
-        git \
         curl \
         ca-certificates \
         gpg \
         build-essential \
-        tmux \
         inotify-tools \
         aerc \
         nodejs \
@@ -166,6 +168,10 @@ RUN apt-get update -q && \
 RUN locale-gen en_US.UTF-8
 ENV LANG=en_US.UTF-8 \
     LC_ALL=en_US.UTF-8
+
+# The nix tools come before the first RUN that calls git, python3 or tar.
+COPY --from=nix-tools /out/nix /nix
+COPY --from=nix-tools /out/bin/ /usr/local/bin/
 
 # ── Git identity — embedded bd init and suites that commit need an author ──
 # bd init creates an initial commit; git refuses without user.name/user.email.
@@ -219,9 +225,6 @@ RUN ln -s /usr/local/aws-cli/v2/current/bin/aws /usr/local/bin/aws
 # Both bd and bd-embedded are installed: testdb.sh checks for bd-embedded by name.
 COPY --from=bd-builder /out/bd /usr/local/bin/bd
 RUN install -m 0755 /usr/local/bin/bd /usr/local/bin/bd-embedded
-
-COPY --from=nix-tools /out/nix /nix
-COPY --from=nix-tools /out/bin/ /usr/local/bin/
 
 # ── claude stub — satisfies 'command -v claude' checks ────────────────────
 # concierge.sh calls spira_require claude before any subcommand dispatch,
