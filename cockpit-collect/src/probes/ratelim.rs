@@ -102,6 +102,8 @@ struct Follower {
     eta: Windowed<EtaInput>,
     /// The state file's content, less its write time, as last read or written.
     saved: Option<Value>,
+    /// A reading was taken that the state file does not hold yet.
+    unsaved: bool,
     /// Bytes read from traces over this follower's life; what a test counts.
     bytes_read: u64,
 }
@@ -162,7 +164,8 @@ impl Follower {
                 }
             }
             self.last_pass = Some(now);
-            if yielded {
+            self.unsaved |= yielded;
+            if self.unsaved {
                 self.save(&logs, now);
             }
         }
@@ -198,6 +201,7 @@ impl Follower {
             .collect();
         let body = serde_json::json!({"five_hour": self.five.map(Held::to_json), "seven_day": self.seven.map(Held::to_json), "files": files});
         if self.saved.as_ref() == Some(&body) {
+            self.unsaved = false;
             return;
         }
         let mut stamped = body.clone();
@@ -205,6 +209,7 @@ impl Follower {
         // A write that fails is retried by the next pass; the readings stay held in memory.
         if replace_if_changed(&self.run.join(STATE), &stamped.to_string(), Unchanged::Leave).is_ok() {
             self.saved = Some(body);
+            self.unsaved = false;
         }
     }
 }
@@ -1042,5 +1047,19 @@ mod tests {
         assert_ne!(rewritten, written);
         pass_in(&held, run, NOW + 180);
         assert_eq!(stamp(), rewritten, "written once");
+    }
+
+    #[test_id(t8zlzer)]
+    #[test]
+    fn a_state_write_that_failed_is_made_again_by_the_next_pass_with_no_new_reading() {
+        let tmp = testkit::TempDir::new("ratelim-failed-save");
+        let run = tmp.path();
+        let held: Mutex<Option<Follower>> = Mutex::new(None);
+        std::fs::create_dir(run.join(STATE)).unwrap();
+        grow(run, "sp-a.log", NOW - 10, &weekly(0.16, NOW + DAY));
+        pass_in(&held, run, NOW);
+        std::fs::remove_dir(run.join(STATE)).unwrap();
+        pass_in(&held, run, NOW + 60);
+        assert!(std::fs::read_to_string(run.join(STATE)).unwrap().contains("seven_day"));
     }
 }

@@ -109,13 +109,13 @@ pub fn write_document(view_dir: &Path, fast: &Held, slow: &Held) -> Result<(), S
     let path = crate::lcview::document_path(view_dir);
     let mut written = written();
     // The file by identity and length: a replaced or truncated one is written again.
-    let file = |p: &Path| file_stamp(p).map(|(ino, len, _)| (ino, len));
-    let now = file(&path);
+    let now = crate::lcpane::stamp(&path);
     if written.get(&path).is_some_and(|(old, left)| now.is_some() && *left == now && same_but_clock(old, &doc)) {
         return Ok(());
     }
-    ctx_meter::files::write_by_rename(&path, &serde_json::to_string(&doc).map_err(|e| e.to_string())?);
-    let left = file(&path);
+    let body = serde_json::to_string(&doc).map_err(|e| e.to_string())?;
+    ctx_meter::files::try_write_by_rename(&path, &body).map_err(|e| format!("{}: {e}", path.display()))?;
+    let left = crate::lcpane::stamp(&path);
     written.insert(path, (doc, left));
     Ok(())
 }
@@ -858,5 +858,22 @@ mod tests {
     fn two_gathers_of_the_same_beads_show_the_same_thing_whatever_order_their_maps_iterate_in() {
         let gathered = || Snapshot { meta: (0..32).map(|n| (format!("sp-{n}"), crate::lcview::Meta::default())).collect(), ..Default::default() };
         assert!(same_but_clock(&gathered(), &gathered()));
+    }
+
+    #[test_id(tcd5ir1)]
+    #[test]
+    fn a_document_write_that_failed_is_made_again_by_the_next_pass() {
+        let dir = testkit::TempDir::new("lcgather-failed-write");
+        let view = dir.path().join("spira-cockpit");
+        let path = crate::lcview::document_path(&view);
+        let held = |world: &str| Held { fast: Some(Snapshot { world: world.into(), ..Default::default() }), slow: Some(Snapshot::default()), ..Default::default() };
+        write_document(&view, &held("running"), &held("running")).unwrap();
+        // A directory where the sibling is written fails the write and leaves the old document.
+        let sibling = PathBuf::from(format!("{}.{}", path.display(), std::process::id()));
+        std::fs::create_dir(&sibling).unwrap();
+        assert!(write_document(&view, &held("halted"), &held("halted")).is_err());
+        std::fs::remove_dir(&sibling).unwrap();
+        write_document(&view, &held("halted"), &held("halted")).unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().contains("halted"));
     }
 }

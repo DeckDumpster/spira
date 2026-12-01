@@ -40,7 +40,7 @@ fn save_ui(path: Option<&Path>, ui: &Ui) {
 }
 
 /// What the document is, as the loop tells whether a publish replaced it.
-fn stamp(path: &Path) -> Option<(u64, u64)> {
+pub(crate) fn stamp(path: &Path) -> Option<(u64, u64)> {
     std::fs::metadata(path).ok().map(|m| (m.ino(), m.len()))
 }
 
