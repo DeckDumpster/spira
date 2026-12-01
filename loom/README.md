@@ -29,10 +29,8 @@ the lifecycle snapshot the scheduler keeps under `$XDG_RUNTIME_DIR`; `cockpit.en
 | Route | Serves | Data from |
 |---|---|---|
 | `/` | The overview: the state pipeline, live rounds with one progress bar each, dwarves, and folded sections below. With `?fragment` it returns the same content as JSON for in-place refresh. | The cockpit document; `<run>/round-progress.json` read fresh; `cockpit.env` and the scheduler's status for work in flight; the held units reading. |
-| `/next`, `/next/`, `/lifecycle`, `/states` | A permanent redirect to `/`. | Nothing. |
 | `/stuck`, `/api/stuck` | One row per bead that moved in the last 24 h or is past its state's 95th-percentile dwell, a bar per state, stuck rows first. | Store reads `ops-transitions`, `ops-view ops_dwell`, `ops-view ops_dwell_p95`. |
 | `/beads/<id>` | One bead's timeline and the rounds it was in; for an id that is an ask, the ask and its text. | Store read `ops-bead <id>`; the cockpit document for rounds; for an ask, `show-ask <id>` and the program call `spira-lc content show <id> --json`. |
-| `/stuck/<id>` | A permanent redirect to `/beads/<id>`. | Nothing. |
 | `/rounds` | Rounds of the harness repository in the last 24 h, then the batches of the other repositories: each one's open batch and its five newest closed ones. | `list --batches --window 86400` (projection, else store); for other repositories, the directories under `<run>/queue/`, the projection's open and ended batch views, `closed-pr*` archive files and `local-verdict` in the repository's queue directory. |
 | `/rounds/spira/<id>` | One round: members, passes, the suite table of each pass, and the tail of the selected pass log (`?log=<name>`, default newest). | `list --batches --batch <id>`; pass logs under `<run>/vm-results/`. |
 | `/rounds/spira/<id>/log` | The tail of one pass log as plain text (last 120 lines within 48 KiB). | The same. |
@@ -94,7 +92,7 @@ read's error and is not replaced by a store call. Other reads go to the store se
 bounded by the budget. One verb, `content`, is not served on the socket, so `loom` runs the `spira-lc` program
 for it.
 
-**Snapshot pages.** The overview, the states, the dwarves and the goodput line are drawn by `cockpit-ops`
+**Snapshot pages.** The overview, `/api/states`, the dwarves and the goodput line are drawn by `cockpit-ops`
 functions from the snapshots the cockpit already writes, so the web page and the terminal pane show the same
 thing. The top bar of every page shows the release, the world, the dwarf count and the snapshot's age; a
 snapshot older than 60 s is labelled stale. HTML pages reload themselves on a meta refresh of 15 to 60 s.

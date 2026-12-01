@@ -147,7 +147,7 @@ pub use crate::shell::shell;
 pub fn render_page(now: i64, rows: &[Row]) -> String {
     let stuck = rows.iter().filter(|r| r.stuck).count();
     let mut b = format!(
-        "<header><h1>Stuck <span class=dim>— {} beads in 24 h · <span class=\"{}\">{stuck} past p95</span> · <a href=/lifecycle>lifecycle</a></span></h1></header><div class=legend>",
+        "<header><h1>Stuck <span class=dim>— {} beads in 24 h · <span class=\"{}\">{stuck} past p95</span> · <a href=/>overview</a></span></h1></header><div class=legend>",
         rows.len(),
         if stuck > 0 { "red" } else { "dim" }
     );

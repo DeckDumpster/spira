@@ -62,7 +62,6 @@ changes nothing. Kinds that need someone are `starved`, `stuck`, `stack-deadlock
 | `/units` | Every user unit with a verdict, recent runs and success rates. |
 | `/goodput` | The ops summary line and its sections. |
 | `/factory` | Every state of every machine as a belt, with queues and their limits. |
-| `/states`, `/lifecycle` | Counts per state, and the lifecycle machines as drawn states. |
 | `/api/stuck`, `/api/states`, `/api/lifecycle`, `/api/dwarves`, `/api/units`, `/api/ops`, `/api/goodput`, `/api/factory` | The same data as JSON. |
 
 **To see one gate:** `gate status <bead>` prints the state of the bead's gate, and
