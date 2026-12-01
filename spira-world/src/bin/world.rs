@@ -533,12 +533,12 @@ fn cmd_start(args: &[String]) -> i32 {
 }
 
 /// The seconds a drain runs under when no flag gives a limit.
-fn drain_ttl() -> Result<u64, String> {
+fn default_drain_timeout() -> Result<u64, String> {
     spira_config::process::cfg_parse("SPIRA_DRAIN_TTL")
 }
 
 fn cmd_drain(args: &[String]) -> i32 {
-    let ttl = drain_ttl().unwrap_or_else(|e| die(&e));
+    let ttl = default_drain_timeout().unwrap_or_else(|e| die(&e));
     let mut dtimeout: u64 = ttl;
     let mut dfor: u64 = dtimeout;
     let mut dslay = false;
@@ -1306,11 +1306,11 @@ mod tests {
         let missing = missing_key_toml(dir.path(), &[], "drain_ttl");
         {
             let _env = testkit::env(&[("SPIRA_TOML", missing.to_str()), ("SPIRA_DRAIN_TTL", None)]);
-            let err = drain_ttl().expect_err("a missing key must refuse");
+            let err = default_drain_timeout().expect_err("a missing key must refuse");
             assert!(err.contains("SPIRA_DRAIN_TTL"), "{err}");
         }
         let set = spira_config::process::fixture_toml(dir.path(), &[("SPIRA_DRAIN_TTL", "7")]);
         let _env = testkit::env(&[("SPIRA_TOML", set.to_str()), ("SPIRA_DRAIN_TTL", None)]);
-        assert_eq!(spira_config::process::with_fresh(drain_ttl).unwrap(), Ok(7));
+        assert_eq!(spira_config::process::with_fresh(default_drain_timeout).unwrap(), Ok(7));
     }
 }
