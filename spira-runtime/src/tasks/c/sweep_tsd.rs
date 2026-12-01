@@ -7,7 +7,7 @@
 //!
 //! - **Calendar:** `OnCalendar=*-*-* 04:20:00`, `AccuracySec=5min`, `Persistent=true`, no
 //!   `RandomizedDelaySec` (unit file). Under S8, `next_after(now)` on the `runtime::calendar`
-//!   parser; the sim parser already reads this spec (`sim/src/units.rs:77-109`).
+//!   parser.
 //! - **Catch-up:** an overdue tick fires **once** (systemd `Persistent=true` semantics today).
 //!   `last_fired` is carried in an emitted `sweep.tsd.state` event, since `Command::Timer` is
 //!   memory-only (`runtime/src/event.rs:290-300`); at boot, `next_after(last_fired) <= now` fires

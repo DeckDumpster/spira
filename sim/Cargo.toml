@@ -9,11 +9,6 @@ description = "spira-sim — deterministic simulation of the Spira loop: virtual
 name = "sim"
 path = "src/lib.rs"
 
-[[bin]]
-name = "sim-replay"
-path = "src/bin/sim-replay.rs"
-test = false
-
 [[test]]
 name = "goodput_fixture"
 path = "tests/goodput_fixture.rs"

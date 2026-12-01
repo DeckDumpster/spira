@@ -49,7 +49,6 @@ pub enum EventKind {
     Due(String),
     Complete(String),
     Step(String),
-    Fault,
     Submit(String),
     Start(String),
     Tick,
@@ -61,7 +60,6 @@ impl EventKind {
             EventKind::Due(n) => RtKind::new("due", n),
             EventKind::Complete(n) => RtKind::new("complete", n),
             EventKind::Step(n) => RtKind::new("step", n),
-            EventKind::Fault => RtKind::new("fault", ""),
             EventKind::Submit(p) => RtKind::new("submit", p),
             EventKind::Start(p) => RtKind::new("start", p),
             EventKind::Tick => RtKind::new("tick", ""),
@@ -74,7 +72,6 @@ impl EventKind {
             "due" => EventKind::Due(b),
             "complete" => EventKind::Complete(b),
             "step" => EventKind::Step(b),
-            "fault" => EventKind::Fault,
             "submit" => EventKind::Submit(b),
             "start" => EventKind::Start(b),
             "tick" => EventKind::Tick,
@@ -103,9 +100,7 @@ pub type ScenarioFn = Box<dyn FnMut(&mut Sim)>;
 
 struct Actor {
     run: ActorFn,
-    staged: bool,
     running: bool,
-    pending: Vec<(String, String)>,
 }
 
 struct Workflows {
@@ -160,8 +155,8 @@ impl Sim {
         }
     }
 
-    pub fn add_actor(&mut self, name: &str, staged: bool, run: ActorFn) {
-        let actor = Actor { run, staged, running: false, pending: Vec::new() };
+    pub fn add_actor(&mut self, name: &str, run: ActorFn) {
+        let actor = Actor { run, running: false };
         self.actors.insert(name.to_string(), actor);
     }
 
@@ -217,12 +212,6 @@ impl Sim {
         self.actors.get(actor).is_some_and(|a| a.running)
     }
 
-    /// The world as a concurrent reader sees it: staged writes of a running
-    /// actor are not in it.
-    pub fn read(&self, key: &str) -> Option<&str> {
-        self.world.get(key).map(String::as_str)
-    }
-
     pub fn schedule(&mut self, at: u64, kind: EventKind) {
         assert!(at >= self.now, "event scheduled in the past");
         let tie = self.rng.next_u64();
@@ -271,7 +260,6 @@ impl Sim {
                 f(self);
                 self.scenarios.insert(name.clone(), f);
             }
-            EventKind::Fault => {}
             EventKind::Submit(p) => self.workflow_submit(p),
             EventKind::Start(p) => self.workflow_start(p),
             EventKind::Tick => {}
@@ -303,11 +291,7 @@ impl Sim {
         }
         actor.running = true;
         let out = (actor.run)(&self.world, &mut self.rng);
-        if actor.staged {
-            actor.pending = out.writes;
-        } else {
-            self.world.extend(out.writes);
-        }
+        self.world.extend(out.writes);
         let at = self.now + out.duration;
         self.schedule(at, EventKind::Complete(name.to_string()));
         false
@@ -316,7 +300,6 @@ impl Sim {
     fn complete(&mut self, name: &str) {
         let actor = self.actors.get_mut(name).expect("completing unknown actor");
         actor.running = false;
-        self.world.extend(std::mem::take(&mut actor.pending));
         let keys: Vec<String> = self.wf.launched.iter().filter(|(_, a)| a.as_str() == name).map(|(k, _)| k.clone()).collect();
         for k in keys {
             self.wf.launched.remove(&k);
@@ -378,13 +361,10 @@ impl Sim {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
-    use std::rc::Rc;
 
-    fn jittery(sim: &mut Sim, name: &str, staged: bool) {
+    fn jittery(sim: &mut Sim, name: &str) {
         sim.add_actor(
             name,
-            staged,
             Box::new(|_, rng| Outcome {
                 writes: vec![("k".into(), format!("v{}", rng.next_u64() % 100))],
                 duration: rng.range(1, 50),
@@ -398,7 +378,7 @@ mod tests {
         let order = |seed| {
             let mut sim = Sim::new(seed);
             for n in ["a", "b", "c", "d"] {
-                jittery(&mut sim, n, false);
+                jittery(&mut sim, n);
                 sim.schedule_due(10, n);
             }
             sim.run();
@@ -406,38 +386,5 @@ mod tests {
         };
         assert_eq!(order(7), order(7));
         assert!((0..20).any(|s| order(s) != order(7)));
-    }
-
-    #[test_id(tkt4suh)]
-    #[test]
-    fn staged_writes_invisible_until_complete() {
-        let seen = Rc::new(RefCell::new(Vec::new()));
-        let mut sim = Sim::new(3);
-        sim.add_actor(
-            "w",
-            true,
-            Box::new(|_, _| Outcome { writes: vec![("x".into(), "new".into())], duration: 100 }),
-        );
-        sim.add_actor(
-            "u",
-            false,
-            Box::new(|_, _| Outcome { writes: vec![("y".into(), "now".into())], duration: 100 }),
-        );
-        let s = seen.clone();
-        sim.add_scenario(
-            "read",
-            Box::new(move |sim| {
-                s.borrow_mut().push((sim.now, sim.read("x").map(String::from), sim.read("y").map(String::from)))
-            }),
-        );
-        sim.schedule_due(0, "w");
-        sim.schedule_due(0, "u");
-        sim.schedule_step(50, "read");
-        sim.schedule_step(100, "read");
-        sim.schedule_step(101, "read");
-        sim.run();
-        let seen = seen.borrow();
-        assert_eq!(seen[0], (50, None, Some("now".into())));
-        assert_eq!(seen[2], (101, Some("new".into()), Some("now".into())));
     }
 }

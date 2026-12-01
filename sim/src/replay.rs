@@ -10,14 +10,12 @@ pub mod lifecycle;
 
 use std::cell::{Ref, RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet};
-use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use runtime::ports::{Clock, VirtualClock};
 use serde::Deserialize;
 use serde_json::Value;
-use spira_desired_state::intent::{parse_intent, Intent};
 use spira_desired_state::section::parse_rfc3339;
 use spira_lc::goodput::{LoopEvent, StopKind as LoopStop};
 use spira_otel::metrics::MetricsSink;
@@ -63,11 +61,11 @@ pub fn fixtures_root() -> Result<PathBuf, String> {
     if dir.is_dir() {
         Ok(dir)
     } else {
-        Err(format!("{}: no captured fixtures — pass --fixtures <dir>", dir.display()))
+        Err(format!("{}: no captured fixtures", dir.display()))
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum BatchState {
     None,
@@ -99,7 +97,7 @@ impl BatchState {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Member {
     pub bead: String,
@@ -273,33 +271,8 @@ pub fn load(dir: &Path) -> Result<Vec<(u64, Record)>, String> {
     Ok(out)
 }
 
-/// `LoopEvent` is hashed through its `Debug` text so the goodput library need not derive `Hash`.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Events(pub Vec<LoopEvent>);
-
-impl Eq for Events {}
-
-impl Hash for Events {
-    fn hash<H: Hasher>(&self, h: &mut H) {
-        format!("{:?}", self.0).hash(h);
-    }
-}
-
-impl std::ops::Deref for Events {
-    type Target = Vec<LoopEvent>;
-    fn deref(&self) -> &Vec<LoopEvent> {
-        &self.0
-    }
-}
-
-impl std::ops::DerefMut for Events {
-    fn deref_mut(&mut self) -> &mut Vec<LoopEvent> {
-        &mut self.0
-    }
-}
-
 /// A round that has not reached a terminal state.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenRound {
     pub repo: String,
     pub state: BatchState,
@@ -317,7 +290,7 @@ impl OpenRound {
 }
 
 /// The recorded day as of the last applied line.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ReplayWorld {
     pub rounds: BTreeMap<String, OpenRound>,
     /// Each repo's latest cut round.
@@ -331,20 +304,13 @@ pub struct ReplayWorld {
     pub lands: BTreeMap<String, u32>,
     pub alarms: BTreeMap<(String, String, String), u32>,
     /// The typed events goodput is computed from, in the order the records arrived.
-    pub loop_events: Events,
+    pub loop_events: Vec<LoopEvent>,
     /// The repo each bead was cut into or landed in, for the events that name only a bead.
     pub bead_repo: BTreeMap<String, String>,
     pub applied: usize,
 }
 
 impl ReplayWorld {
-    /// A stable digest of every field: equal worlds, equal fingerprints, on every run.
-    pub fn fingerprint(&self) -> u64 {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        self.hash(&mut h);
-        h.finish()
-    }
-
     pub fn apply(&mut self, at: u64, r: &Record) {
         match r {
             Record::Round(x) => self.round(at, x),
@@ -460,7 +426,7 @@ impl Store {
         Store {
             contract,
             clock,
-            sink: MetricsSink::new(None, "sim-replay", std::time::Duration::from_millis(1)),
+            sink: MetricsSink::new(None, "sim", std::time::Duration::from_millis(1)),
             heard: Default::default(),
             requests: 0,
         }
@@ -502,78 +468,6 @@ impl Store {
     }
 }
 
-/// What a section's owner answers an intent with. An applied ack is only an ack: the replayed
-/// world goes on as recorded, so a step's effect is whatever the day did next.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Scripted {
-    Applied,
-    Refused(String),
-    NoAck,
-}
-
-type ScriptFn = Box<dyn FnMut(&Intent) -> Scripted>;
-
-/// The owner of one section, acknowledging its intents as a script says.
-pub struct ScriptedOwner {
-    kind: String,
-    name: String,
-    script: ScriptFn,
-    /// Intents the script chose not to answer: it is asked once per intent.
-    unanswered: BTreeSet<String>,
-    pub acked: Vec<(String, Scripted)>,
-}
-
-impl ScriptedOwner {
-    /// Acks every intent on `kind/name` applied.
-    pub fn new(kind: &str, name: &str) -> ScriptedOwner {
-        ScriptedOwner {
-            kind: kind.to_string(),
-            name: name.to_string(),
-            script: Box::new(|_| Scripted::Applied),
-            unanswered: BTreeSet::new(),
-            acked: Vec::new(),
-        }
-    }
-
-    pub fn script(mut self, f: impl FnMut(&Intent) -> Scripted + 'static) -> ScriptedOwner {
-        self.script = Box::new(f);
-        self
-    }
-
-    /// Every unacknowledged intent on this section, answered per the script.
-    fn answer(&mut self, store: &mut Store) {
-        let owner = spira_desired_state::sections::lookup(&self.kind)
-            .expect("a scripted owner's kind is registered")
-            .owner;
-        let prefix = spira_desired_state::intent::intent_key(&self.kind, &self.name, "");
-        let snap = store.ok(&["section", "snapshot"], None);
-        let pending: Vec<(String, Intent)> = snap["intents"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|i| i["key"].as_str().is_some_and(|k| k.starts_with(&prefix)))
-            .filter_map(|i| Some((i["key"].as_str()?.to_string(), parse_intent(&i["intent"]).ok()?)))
-            .filter(|(k, i)| i.ack.is_none() && !self.unanswered.contains(k))
-            .collect();
-        for (key, intent) in pending {
-            let reply = (self.script)(&intent);
-            match &reply {
-                Scripted::Applied => {
-                    store.ok(&["intent", "ack", &key, "--actor", owner, "--result", "applied"], None);
-                }
-                Scripted::Refused(reason) => {
-                    store.ok(&["intent", "ack", &key, "--actor", owner, "--result", "refused", "--reason", reason], None);
-                }
-                Scripted::NoAck => {
-                    self.unanswered.insert(key);
-                    continue;
-                }
-            }
-            self.acked.push((key, reply));
-        }
-    }
-}
-
 type PublishFn = Box<dyn FnMut(&ReplayWorld, &mut Store, u64)>;
 type PassFn = Box<dyn FnMut(&mut Store, u64)>;
 
@@ -593,7 +487,6 @@ struct Inner {
     publishers: Vec<Publisher>,
     passes: Vec<PassFn>,
     pass_runs: usize,
-    owners: Vec<ScriptedOwner>,
 }
 
 impl Inner {
@@ -621,10 +514,6 @@ pub struct Replay {
 }
 
 impl Replay {
-    pub fn new(seed: u64, slice: Slice) -> Result<Replay, String> {
-        Replay::from_dir(seed, &fixtures_root()?.join(slice.dir()), slice.window())
-    }
-
     /// The slice in `dir`, its hooks running over `window` (epoch seconds, end exclusive).
     pub fn from_dir(seed: u64, dir: &Path, window: (u64, u64)) -> Result<Replay, String> {
         if window.0 >= window.1 {
@@ -642,7 +531,6 @@ impl Replay {
             publishers: Vec::new(),
             passes: Vec::new(),
             pass_runs: 0,
-            owners: Vec::new(),
         };
         Ok(Replay {
             sim: Sim::new(seed),
@@ -663,13 +551,9 @@ impl Replay {
         });
     }
 
-    /// `f` runs every 60 virtual seconds across the window, after the owners have answered.
+    /// `f` runs every 60 virtual seconds across the window.
     pub fn register_pass(&mut self, f: impl FnMut(&mut Store, u64) + 'static) {
         self.inner.borrow_mut().passes.push(Box::new(f));
-    }
-
-    pub fn register_owner(&mut self, o: ScriptedOwner) {
-        self.inner.borrow_mut().owners.push(o);
     }
 
     /// Schedules every record at its time and every hook at its period, and runs to the end.
@@ -718,10 +602,7 @@ impl Replay {
                 clock.advance_to(sim.now);
                 let mut g = inner.borrow_mut();
                 g.apply_due(sim.now);
-                let Inner { store, owners, passes, .. } = &mut *g;
-                for o in owners.iter_mut() {
-                    o.answer(store);
-                }
+                let Inner { store, passes, .. } = &mut *g;
                 for p in passes.iter_mut() {
                     p(store, sim.now);
                 }
@@ -741,10 +622,6 @@ impl Replay {
 
     pub fn store(&self) -> RefMut<'_, Store> {
         RefMut::map(self.inner.borrow_mut(), |i| &mut i.store)
-    }
-
-    pub fn owners(&self) -> Ref<'_, [ScriptedOwner]> {
-        Ref::map(self.inner.borrow(), |i| i.owners.as_slice())
     }
 
     pub fn publisher_runs(&self, name: &str) -> Option<usize> {
@@ -776,7 +653,7 @@ mod tests {
         let home = tmp.path().join("spira");
         let _env = testkit::env(&[("SPIRA_HOME", Some(home.to_str().unwrap()))]);
         let err = fixtures_root().unwrap_err();
-        assert!(err.contains("--fixtures"), "{err}");
+        assert!(err.contains("no captured fixtures"), "{err}");
         std::fs::create_dir_all(tmp.path().join("sim/fixtures/replay")).unwrap();
         assert_eq!(fixtures_root(), Ok(tmp.path().join("sim/fixtures/replay")));
     }

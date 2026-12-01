@@ -1,9 +1,6 @@
 //! The whole-slice replay check: the Lifecycle section over the captured 10-31 day, read back
 //! through the store. The expectation is taken from the fixtures. A check panics on a failure; it
-//! costs seconds, so `sim-replay` runs it and the unit tier's copy in sim/tests/it/replay.rs is
-//! ignored.
-
-use std::sync::OnceLock;
+//! costs seconds, so its test in sim/tests/it/replay.rs is ignored.
 
 use spira_desired_state::section::parse_rfc3339;
 
@@ -14,15 +11,8 @@ const SEED: u64 = 31;
 mod lifecycle;
 pub use lifecycle::the_lifecycle_sections_one_hour_rate_falls_below_its_day_rate_while_the_stacked_pointer_stands;
 
-static FIXTURES: OnceLock<std::path::PathBuf> = OnceLock::new();
-
-/// Reads the slices from `dir` instead of the checkout SPIRA_HOME names. Set it before the first check runs.
-pub fn use_fixtures(dir: std::path::PathBuf) {
-    assert!(FIXTURES.set(dir).is_ok(), "the fixtures root is set once, before any check");
-}
-
 fn fixtures() -> std::path::PathBuf {
-    FIXTURES.get().cloned().unwrap_or_else(|| replay::fixtures_root().unwrap_or_else(|e| panic!("{e}")))
+    replay::fixtures_root().unwrap_or_else(|e| panic!("{e}"))
 }
 
 fn open(slice: Slice) -> Replay {
@@ -63,8 +53,3 @@ fn stack() -> Stack {
     let ended = rounds.iter().find(|r| r.batch == parent && r.state_to.terminal()).expect("the parent ends in the slice");
     Stack { from: stamp(&first.at), until: stamp(&ended.at) }
 }
-
-/// Every check, by the name its unit-tier test carries.
-pub const CHECKS: [(&str, fn()); 1] = [
-    ("the_lifecycle_sections_one_hour_rate_falls_below_its_day_rate_while_the_stacked_pointer_stands", the_lifecycle_sections_one_hour_rate_falls_below_its_day_rate_while_the_stacked_pointer_stands),
-];
