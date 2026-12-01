@@ -85,17 +85,18 @@ pub fn alarm(f: &Finding) -> bool {
     alarm_outcome(f) != AlarmOutcome::Failed
 }
 
-/// `alarm`, raised only when the intake would write a note: the intake's own state file says
-/// the reference is due. It writes nothing; the intake keeps the file.
-pub fn alarm_if_due(run_dir: &std::path::Path, now: i64, f: &Finding) -> bool {
-    alarm_if_due_with(run_dir, now, f, alarm)
+/// `alarm_outcome`, asked only when the intake would write a note: the intake's own state file
+/// says the reference is due, and one not due is `Deduped`. It writes nothing; the intake keeps
+/// the file.
+pub fn alarm_if_due(run_dir: &std::path::Path, now: i64, f: &Finding) -> AlarmOutcome {
+    alarm_if_due_with(run_dir, now, f, alarm_outcome)
 }
 
-fn alarm_if_due_with(run_dir: &std::path::Path, now: i64, f: &Finding, call: impl FnOnce(&Finding) -> bool) -> bool {
+fn alarm_if_due_with(run_dir: &std::path::Path, now: i64, f: &Finding, call: impl FnOnce(&Finding) -> AlarmOutcome) -> AlarmOutcome {
     let state = std::fs::read_to_string(run_dir.join("incident-alarms.tsv")).unwrap_or_default();
     let reference = f.reference.clone().unwrap_or_else(|| format!("incident:{}", f.title));
     if !::incident::alarm::decide(&state, &reference, now).0 {
-        return true;
+        return AlarmOutcome::Deduped;
     }
     call(f)
 }
@@ -242,7 +243,7 @@ mod tests {
         let called = std::cell::Cell::new(false);
         alarm_if_due_with(d.path(), now, &f, |_| {
             called.set(true);
-            true
+            AlarmOutcome::Noted
         });
         called.get()
     }

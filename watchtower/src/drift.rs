@@ -3,7 +3,7 @@
 //! dirty cap (`bdi-drift`). One incident per class, deduped by ref, and not fenrir-exempt: drift
 //! that never clears should escalate the longer nobody has looked.
 
-use crate::incident::{self, Finding};
+use crate::incident::{self, AlarmOutcome, Finding};
 use crate::log::log;
 use install::checkout_drift::{checkout, Probe};
 
@@ -37,6 +37,43 @@ fn bump(state: &std::path::Path, unreadable: bool) -> u32 {
     }
     let _ = std::fs::write(state, n.to_string());
     n
+}
+
+/// The files a unit-drift probe names, relative to the unit directory: a drop-in keeps its `.d`
+/// directory. The trailing hint line names none.
+fn unit_files(probe: &str) -> Vec<String> {
+    probe
+        .lines()
+        .filter_map(|l| l.strip_prefix("UNSHIPPED ").or_else(|| l.strip_prefix("RETIRE-NOW ")))
+        .map(|l| std::path::Path::new(l.split_once(" (").map_or(l, |(path, _)| path)))
+        .filter_map(|path| {
+            let dropin = path.parent().filter(|p| p.extension().is_some_and(|e| e == "d"));
+            let base = dropin.and_then(std::path::Path::parent).or_else(|| path.parent())?;
+            Some(path.strip_prefix(base).ok()?.display().to_string())
+        })
+        .collect()
+}
+
+/// Raises at once when `files` differs from the list last raised: clearing first makes the intake
+/// take the new title. The same list is left to the intake's reminder interval. The list is kept
+/// only once the raise is taken, so a failed one is tried again.
+fn alarm_per_list(run_dir: &std::path::Path, now: i64, said: &std::path::Path, files: &[String], f: &Finding) -> AlarmOutcome {
+    let list: String = files.iter().map(|name| format!("{name}\n")).collect();
+    if std::fs::read_to_string(said).is_ok_and(|s| s == list) {
+        return incident::alarm_if_due(run_dir, now, f);
+    }
+    if let Err(e) = incident::clear("incident:unit-drift") {
+        log(&format!("watchtower: unit-drift list changed but the old alarm was not cleared: {e}"));
+        return AlarmOutcome::Failed;
+    }
+    let outcome = incident::alarm_outcome(f);
+    if outcome == AlarmOutcome::Noted {
+        let kept = said.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(said, list));
+        if let Err(e) = kept {
+            log(&format!("watchtower: {}: {e} — the unit-drift list will be raised again", said.display()));
+        }
+    }
+    outcome
 }
 
 /// The declared bulk disks and the cap each must carry, as the config holds them.
@@ -80,13 +117,10 @@ fn pass(now: i64, repo: &str, db: &str, home_repo: &str, run_dir: &std::path::Pa
             "checkout",
             format!("CHECKOUT DRIFT: {repo} carries untracked or modified files git does not expect"),
         ),
-        (
-            "unit-drift",
-            "units",
-            "UNIT DRIFT: the installed unit directory carries files this install does not ship".to_string(),
-        ),
+        ("unit-drift", "units", String::new()),
         ("bdi-drift", "bdi", "BDI DRIFT: a declared bulk disk is missing its per-device dirty cap".to_string()),
     ];
+    let said = run_dir.join("conditions").join("unit-drift.list");
     let mut found = false;
     for (cause, what, title) in classes {
         let state = run_dir.join("conditions").join(format!("drift-unreadable-{what}.count"));
@@ -116,12 +150,22 @@ fn pass(now: i64, repo: &str, db: &str, home_repo: &str, run_dir: &std::path::Pa
         found |= !matches!(probe, Probe::Clean);
         match probe {
             Probe::Drift(out) => {
+                let files = (what == "units").then(|| unit_files(&out));
+                let title = match &files {
+                    Some(files) => format!("UNIT DRIFT: {} installed unit file(s) this install does not ship: {}", files.len(), files.join(", ")),
+                    None => title,
+                };
                 let mut f = Finding::new(db, home_repo, &title, &out)
                     .reference(format!("incident:{cause}"))
                     .cause(cause);
                 f.fenrir_exempt = false;
-                incident::alarm_if_due(run_dir, now, &f);
-                log(&format!("watchtower: drift-check filed {cause} escalation"));
+                let outcome = match &files {
+                    Some(files) => alarm_per_list(run_dir, now, &said, files, &f),
+                    None => incident::alarm_if_due(run_dir, now, &f),
+                };
+                if outcome == AlarmOutcome::Noted {
+                    log(&format!("watchtower: drift-check filed {cause} escalation"));
+                }
             }
             Probe::Unreadable | Probe::NoAnswer => {
                 log(&format!("watchtower: drift-check: {what} check could not run ({n} consecutive)"));
@@ -131,12 +175,16 @@ fn pass(now: i64, repo: &str, db: &str, home_repo: &str, run_dir: &std::path::Pa
                     let f = Finding::new(db, home_repo, &title, &body)
                         .reference(format!("incident:drift-unreadable-{what}"))
                         .cause(format!("drift-unreadable-{what}"));
-                    incident::alarm_if_due(run_dir, now, &f);
-                    log(&format!("watchtower: drift-check filed {what} unreadable escalation"));
+                    if incident::alarm_if_due(run_dir, now, &f) == AlarmOutcome::Noted {
+                        log(&format!("watchtower: drift-check filed {what} unreadable escalation"));
+                    }
                 }
             }
             Probe::Clean => {
                 incident::clear_ended(run_dir, |r| r == format!("incident:{cause}"));
+                if what == "units" {
+                    let _ = std::fs::remove_file(&said);
+                }
             }
         }
     }
@@ -314,5 +362,60 @@ mod tests {
         let want = format!("watchtower: drift-check: units check could not run ({UNREADABLE_LIMIT} consecutive)");
         assert!(said.contains(&want), "{said:?}");
         assert!(said.contains(&"watchtower: drift-check filed units unreadable escalation".to_string()), "{said:?}");
+    }
+
+    #[test_id(t7bnugn)]
+    #[test]
+    fn the_unit_drift_alarm_names_its_files_and_is_raised_once_per_list() {
+        use super::incident::recorder::Call;
+        let d = testkit::TempDir::new("wt-drift-list");
+        let toml = spira_config::process::fixture_toml(&d, &[]);
+        let home = spira_config::process::spira_home();
+        let release = spira_config::process::fixture_release(&d, true);
+        let _env = testkit::env(&[("SPIRA_TOML", toml.to_str()), ("SPIRA_HOME", home.to_str()), ("SPIRA_RELEASE", release.to_str())]);
+        crate::log::capture::start();
+        let two = "UNSHIPPED /u/a.service (unit file this install does not ship)\nUNSHIPPED /u/b.timer (unit file this install does not ship)\ndrift: to accept a file, declare it\n";
+        let three = "UNSHIPPED /u/a.service (unit file this install does not ship)\nUNSHIPPED /u/b.timer (unit file this install does not ship)\nRETIRE-NOW /u/c.service.d/x.conf (declared local override; retiring bead sp-gone has landed)\ndrift: to accept a file, declare it\n";
+        let pass = |now: i64, text: &str| {
+            incident::recorder::start();
+            super::pass(now, "", "db", "spira", &d, &no_disks(), &|| Probe::Drift(text.to_string()));
+            let calls: Vec<Call> = incident::recorder::calls().into_iter().filter(|c| match c {
+                Call::Raised(f) => f.reference.as_deref() == Some("incident:unit-drift"),
+                Call::Cleared(r) => r == "incident:unit-drift",
+            }).collect();
+            let filed = crate::log::capture::take().into_iter().filter(|l| l.contains("filed unit-drift")).count();
+            (calls, filed)
+        };
+        let titles = |calls: &[Call]| calls.iter().map(|c| match c {
+            Call::Raised(f) => f.title.clone(),
+            Call::Cleared(r) => format!("clear {r}"),
+        }).collect::<Vec<_>>();
+        // What the intake keeps once it has taken a note.
+        let held = |noted: i64| std::fs::write(d.join("incident-alarms.tsv"), format!("incident:unit-drift\t{noted}\t1000\tt\n")).unwrap();
+        let two_title = "UNIT DRIFT: 2 installed unit file(s) this install does not ship: a.service, b.timer";
+
+        let (calls, filed) = pass(1000, two);
+        assert_eq!(titles(&calls), ["clear incident:unit-drift", two_title]);
+        assert!(matches!(&calls[1], Call::Raised(f) if f.body == two));
+        assert_eq!(filed, 1);
+        held(1000);
+
+        let (calls, filed) = pass(1060, two);
+        assert_eq!((titles(&calls), filed), (vec![], 0));
+
+        let reminder = 1000 + ::incident::alarm::REMINDER_S;
+        let (calls, filed) = pass(reminder, two);
+        assert_eq!((titles(&calls), filed), (vec![two_title.to_string()], 1));
+        held(reminder);
+
+        let (calls, filed) = pass(reminder + 60, three);
+        assert_eq!(titles(&calls), ["clear incident:unit-drift", "UNIT DRIFT: 3 installed unit file(s) this install does not ship: a.service, b.timer, c.service.d/x.conf"]);
+        assert_eq!(filed, 1);
+
+        incident::recorder::start();
+        super::pass(reminder + 120, "", "db", "spira", &d, &no_disks(), &|| Probe::Clean);
+        assert!(!d.join("conditions/unit-drift.list").exists(), "a clean reading forgets the list, so its return is raised");
+        let (calls, _) = pass(reminder + 180, three);
+        assert_eq!(calls.len(), 2);
     }
 }
