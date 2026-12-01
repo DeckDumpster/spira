@@ -1815,6 +1815,62 @@ fn a_followup_files_at_p3_and_goes_higher_only_with_a_statement_its_review_reads
     assert_eq!(waiting(), before, "a refusal files nothing");
 }
 
+#[test_id(t7vy84h)]
+#[test]
+fn a_filing_never_takes_another_partitions_bead_of_the_same_title_for_its_own() {
+    let Some(store) = Store::up() else { return };
+    let writer = store.dir.join("partition.writer");
+    let map = spira_config::process::fixture_filing_repo_map(&store.dir, &["spira"]).display().to_string();
+    let mut lc = Lc::with_keys(&store, "partition", &writer.display().to_string(), &[("SPIRA_REPO_MAP", &map), ("SPIRA_INCIDENT_LABEL", "fixture-alarm")]);
+    provision(&lc);
+    lc.admin("admin-provision-writer");
+    filing_through_the_real_bead(&lc);
+    lc.serve();
+    let ok = |args: &[&str], stdin: Option<&str>| {
+        let (rc, out) = lc.settled(args, stdin);
+        let (rc, out) = lc.finished(rc, out);
+        assert_eq!(rc, 0, "{args:?}: {out}");
+        out
+    };
+    let shown = |id: &str| {
+        let shown: serde_json::Value = serde_json::from_str(&lc.shows(id)).unwrap();
+        shown.as_array().map_or_else(|| shown.clone(), |a| a[0].clone())
+    };
+    let kept = |id: &str| {
+        let row = shown(id);
+        ["description", "labels", "dependencies", "notes"].map(|k| row[k].clone())
+    };
+    let body = "## Build\nthe artifact, in spira-lc\n";
+    let file_with = |title: &str, to: &[&str], body: &str| {
+        let mut args = vec!["work", "-", "file", title];
+        args.extend_from_slice(to);
+        args.extend(["--body-file", "-", "--stdin", body, "--actor", "ops"]);
+        first_line(&ok(&args, None))
+    };
+    let file = |title: &str, to: &[&str]| file_with(title, to, body);
+    // A changed body is a new request id, so only the lookup can answer with the first bead.
+    let retried = "## Build\nthe artifact, sent again\n";
+
+    let incident = first_line(&ok(&["content", "create", "a refusal by reconcile", "--labels", "fixture-alarm,repo:spira", "--silent"], None));
+    let before = kept(&incident);
+    let item = file("a refusal by reconcile", &["--for", "builder", "--repo", "spira"]);
+    assert_ne!(item, incident);
+    assert_eq!(kept(&incident), before, "the incident is untouched");
+    let filed = shown(&item);
+    assert!(filed["description"].as_str().unwrap_or_default().contains("the artifact, in spira-lc"), "{filed}");
+    let labels: Vec<&str> = filed["labels"].as_array().unwrap().iter().filter_map(|l| l.as_str()).collect();
+    assert!(labels.contains(&"plan") && labels.contains(&"repo:spira") && !labels.contains(&"fixture-alarm"), "{labels:?}");
+    assert_eq!(file_with("a refusal by reconcile", &["--for", "builder", "--repo", "spira"], retried), item, "a retry is answered with the filing's own bead");
+
+    store.sql("INSERT INTO custom_types (name) VALUES ('escalation')");
+    let waiting = file("a waiting outcome", &["--for", "builder", "--repo", "spira"]);
+    let before = kept(&waiting);
+    let record = file("a waiting outcome", &["--kind", "escalation"]);
+    assert_ne!(record, waiting);
+    assert_eq!(kept(&waiting), before, "the waiting item is untouched");
+    assert_eq!(file_with("a waiting outcome", &["--kind", "escalation"], retried), record, "a record's retry is answered with the record");
+}
+
 #[test_id(t3xplmr)]
 #[test]
 fn a_second_filing_of_a_waiting_outcome_is_folded_into_the_first_and_leaves_no_new_row() {
