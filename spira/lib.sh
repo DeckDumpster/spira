@@ -837,7 +837,7 @@ capacity_withdrawn_mark() {
 attempts_of() {
     local id="${1:-}" out
     [ -n "$id" ] || return 1
-    out="$(command spira-claim attempts "$id" --db "$SPIRA_DB" 2>/dev/null)" || return 1
+    out="$(command spira-claim attempts "$id" 2>/dev/null)" || return 1
     [ -n "$out" ] || return 1
     printf '%d' "$out"
 }
@@ -856,7 +856,7 @@ attempts_of() {
 _bump_write_event_try() {
     local id="${1:-}" etype="${2:-}" cause="${3:-unrecorded}"
     [ -n "$id" ] && [ -n "$etype" ] || return 0
-    command spira-claim write-event "$id" "$etype" "$cause" --db "$SPIRA_DB"
+    command spira-claim write-event "$id" "$etype" "$cause"
 }
 
 _bump_write_event() { _bump_write_event_try "$@" >/dev/null 2>&1; return 0; }
@@ -881,7 +881,7 @@ bump_poison_cleared() { _bump_write_event "${1:-}" 'poison.cleared' "${2:-unreco
 # PORTED TO spira-claim (wave 4.18, sp-sn1re): --long is still required there too (bd show
 # --json omits metadata by default, sp-4rzlw) — see counters::bead_metadata.
 bead_metadata() {
-    command spira-claim bead-metadata "${1:-}" "${2:-}" --db "$SPIRA_DB" 2>/dev/null
+    command spira-claim bead-metadata "${1:-}" "${2:-}" 2>/dev/null
 }
 
 # THRASH STREAK — how many consecutive thrash requeues have landed on this bead with its
@@ -906,7 +906,7 @@ bead_metadata() {
 thrash_streak_bump() {
     local id="${1:-}"
     [ -n "$id" ] || { printf '0'; return 0; }
-    command spira-claim thrash-streak-bump "$id" "${2:-?}" "${3:-}" --db "$SPIRA_DB" 2>/dev/null
+    command spira-claim thrash-streak-bump "$id" "${2:-?}" "${3:-}" 2>/dev/null
 }
 
 # DIAGNOSTIC ACCESSOR — the requeue counter is read from the events table via bd sql
@@ -923,7 +923,7 @@ _counter_events_query() {   # _counter_events_query <id> <event_type> -> count, 
     # the incident crate) once folded that silence into zero recurrences and stayed
     # silent through an outage forever (sp-39yd3).
     local id="${1:-}" etype="${2:-}" out
-    if out="$(command spira-claim count-events "$id" "$etype" --db "$SPIRA_DB" 2>/dev/null)" && [ -n "$out" ]; then
+    if out="$(command spira-claim count-events "$id" "$etype" 2>/dev/null)" && [ -n "$out" ]; then
         printf '%d' "$out"
         return 0
     fi
@@ -1026,14 +1026,13 @@ census_event_rows_run_sql() {
 
 # counter_label -> the historical sp-attempt-N / sp-reclaim-N / sp-requeue-N bd label a
 # bead still carries, if any, read-only. bump_counter stopped writing these at sp-lzt
-# (spira-claim/DESIGN.md §9's `audit` is the going-forward tool, reading the events table
-# instead); this remains only to render whatever a caller finds on an old bead.
+# (the events table is what counts now); this remains only to render whatever a caller finds on an old bead.
 # PORTED TO spira-claim (wave 4.18, sp-sn1re): same exact-or-dash-suffixed match, now over
 # `bd show --json`'s labels array instead of `bdq label list`'s text — see
 # counters::counter_label.
 counter_label() {
     local out
-    out="$(command spira-claim counter-label "$1" "$2" "$3" --db "$SPIRA_DB" 2>/dev/null)" || return 1
+    out="$(command spira-claim counter-label "$1" "$2" "$3" 2>/dev/null)" || return 1
     [ -n "$out" ] || return 1
     printf '%s' "$out"
 }
@@ -1073,7 +1072,7 @@ counter_label() {
 # §8.3), no longer needs a lib.sh-side default — conf.sh exports SPIRA_RUN, which
 # `spira-claim`'s own resolution falls back to exactly as `unpoison` already does.
 poison_asked_clear() {
-    command spira-claim ask-clear "${1:-}" --db "$SPIRA_DB" >/dev/null 2>&1 || true
+    command spira-claim ask-clear "${1:-}" >/dev/null 2>&1 || true
 }
 
 # --------------------------------------------------------------------------------------

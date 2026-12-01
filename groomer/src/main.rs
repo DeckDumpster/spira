@@ -159,8 +159,7 @@ fn main() {
                 die("cannot find lib.sh (set SPIRA_HOME)");
             };
             let seam = LibSeam::new(home.join("lib.sh"));
-            let db = spira_config::process::cfg("SPIRA_DB").unwrap_or_else(|e| die(&e));
-            let (code, out) = deadlocked::run(&seam, &db, apply, "spira-claim");
+            let (code, out) = deadlocked::run(&seam, apply, "spira-claim");
             print!("{out}");
             { spira_otel::run::finish(code); std::process::exit(code) };
         }

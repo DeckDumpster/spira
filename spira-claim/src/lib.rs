@@ -11,7 +11,6 @@
 extern crate spira_test_id;
 extern crate self as spira_claim;
 
-mod audit;
 pub mod cli;
 mod counters;
 mod deadlock;
