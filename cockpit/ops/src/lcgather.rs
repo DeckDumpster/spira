@@ -132,7 +132,8 @@ pub fn publish_once(env: &Env, now: i64, view_dir: &Path) -> Result<(), String> 
 pub fn same_but_clock(old: &Snapshot, new: &Snapshot) -> bool {
     let mut o = old.clone();
     (o.now, o.good_at, o.gather_ms) = (new.now, new.good_at, new.gather_ms);
-    serde_json::to_string(&o).ok() == serde_json::to_string(new).ok()
+    // As values, not text: two maps of the same entries serialise in different orders.
+    serde_json::to_value(&o).ok() == serde_json::to_value(new).ok()
 }
 
 fn store_failed(s: &mut Snapshot, e: LcError) {
@@ -850,5 +851,12 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         write_document(&view, &held(25, "halted"), &held(25, "halted")).unwrap();
         assert!(path.is_file(), "a document that is gone is written again");
+    }
+
+    #[test_id(tj3ps3i)]
+    #[test]
+    fn two_gathers_of_the_same_beads_show_the_same_thing_whatever_order_their_maps_iterate_in() {
+        let gathered = || Snapshot { meta: (0..32).map(|n| (format!("sp-{n}"), crate::lcview::Meta::default())).collect(), ..Default::default() };
+        assert!(same_but_clock(&gathered(), &gathered()));
     }
 }
