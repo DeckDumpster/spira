@@ -421,7 +421,7 @@ mod tests {
     #[test]
     fn a_watchers_row_naming_a_deleted_bare_script_is_caught() {
         let t = TempDir::new("sc-watchers");
-        t.write("spira/watchers", "# header comment, not data\nplanted|daemon|planted-watch.sh watch|planted-watch.sh health\n");
+        t.write("spira/watchers", "# header comment, not data\nplanted|extern|planted-watch.sh watch|planted-watch.sh health\n");
         let got = run(&t, &["spira/watchers"]).unwrap();
         assert_eq!(
             got,
@@ -461,7 +461,7 @@ mod tests {
     #[test]
     fn a_listed_file_is_silenced_and_a_stale_entry_is_refused() {
         let t = TempDir::new("sc-allow");
-        t.write("spira/watchers", "planted|daemon|planted-watch.sh watch|planted-watch.sh health\n");
+        t.write("spira/watchers", "planted|extern|planted-watch.sh watch|planted-watch.sh health\n");
         t.write(ALLOW_FILE, "spira/watchers\n");
         assert!(run(&t, &["spira/watchers"]).unwrap().is_empty());
         t.write("spira/watchers", "# fixed\n");

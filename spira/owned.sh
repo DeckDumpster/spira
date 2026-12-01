@@ -35,7 +35,7 @@ _owned_inst="${2:-}"
 [ -n "$_owned_inst" ] && export SPIRA_INSTANCE="$_owned_inst"
 
 . "$HERE/conf.sh"
-# units-install runs watchd, which names its home from the environment and never searches.
+# units-install resolves its templates and host values from the home named here.
 export SPIRA_HOME
 
 # Test seams. conf.sh already exports SPIRA_SYSTEMCTL.
