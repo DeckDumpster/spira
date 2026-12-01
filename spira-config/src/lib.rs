@@ -1161,28 +1161,6 @@ fn remove_key(root: &mut toml::Value, path: &str) -> bool {
     cur.as_table_mut().is_some_and(|t| t.remove(last).is_some())
 }
 
-/// Whether `new` is a SHRINK of `existing` — fewer `[repo.*]` tables, or fewer
-/// `[spira].runes` entries — the two counts a converted `spira.toml` can lose without any
-/// parse error to show for it, if it is regenerated from a narrower source (a repo-map
-/// missing rows, a worktree with only some of the real `runes/*.rune` files) and written
-/// over a fuller document already in force. `Some(reason)` names both counts for the
-/// caller to report; `None` means `new` carries at least as much as `existing` in both
-/// dimensions.
-pub fn shrink_reason(existing: &SpiraToml, new: &SpiraToml) -> Option<String> {
-    let existing_repos = existing.repo.len();
-    let new_repos = new.repo.len();
-    let runes = |d: &SpiraToml| d.spira.as_ref().and_then(|s| crate::said(s.get_list("SPIRA_RUNES"))).map_or(0, |r| r.len());
-    let (existing_runes, new_runes) = (runes(existing), runes(new));
-    if new_repos < existing_repos || new_runes < existing_runes {
-        Some(format!(
-            "existing has {existing_repos} [repo.*] table(s) and {existing_runes} rune(s); \
-             new document has {new_repos} and {new_runes}"
-        ))
-    } else {
-        None
-    }
-}
-
 /// A temp file already written beside its destination, waiting on [`atomic_write_commit`].
 /// Splitting the write from the rename is what lets a caller validate the temp file's
 /// contents — or back up the destination — before the one step that actually replaces it.

@@ -74,9 +74,9 @@ use spira_config::registry::Registry as ConfRegistry;
 use spira_config::repos::{Column, Registry};
 use spira_config::resolve::{resolve, ResolveError, ResolveInput, EXPORT_KEYS};
 use spira_config::{
-    atomic_write_commit, atomic_write_start, backup_existing, convert, discover, export_sh, lock_config, ConfigLock,
-    get_path, json_schema, load, migrate_goal_to_id_prefix_in_file, set_path, shrink_reason,
-    tail_refusals, unset_path, validate, validate_strict, write_atomic, LocateOutcome, SpiraToml,
+    atomic_write_commit, atomic_write_start, backup_existing, discover, export_sh, lock_config, ConfigLock,
+    get_path, json_schema, load, set_path,
+    tail_refusals, unset_path, validate, validate_strict, LocateOutcome, SpiraToml,
 };
 
 /// The message `locate`'s CLI surface and `read_input`'s no-file-argument path both print on

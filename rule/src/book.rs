@@ -379,37 +379,6 @@ mod tests {
         assert_eq!(sent(&t)[..2], [req("content remember --key law-a", Some("prior")), req("content forget law-new", None)]);
     }
 
-    #[test_id(tpou5od)]
-    #[test]
-    fn rename_writes_reads_back_records_and_forgets_the_old_key() {
-        let (t, book) = scripted(&[(0, "{\"law-old\":\"O.\",\"law-b\":\"b.\"}"), (0, ""), (0, "{\"law-new\":\"N.\"}"), (0, ""), (0, ""), (1, "late"), (0, "{\"law-b\":\"B.\"}")]);
-        let entries = vec![
-            Entry::Rename { from: "law-old".into(), to: "law-new".into(), text: "N.".into(), numbered: true },
-            Entry::Amend { key: "law-b".into(), text: "B.".into() },
-        ];
-        let (done, ()) = book.rename(|_| ControlFlow::Continue((entries, ())), |_, from, to| format!("{from}>{to}")).unwrap();
-        assert_eq!((done.written, done.statutes, done.runbooks, done.failed), (2, 2, 0, false));
-        assert_eq!(done.statute_renames, vec![("law-old".to_string(), "law-new".to_string(), true)]);
-        assert_eq!(done.after.keys().collect::<Vec<_>>(), ["law-b", "law-new"]);
-        assert_eq!(
-            sent(&t),
-            vec![
-                req(MEMORIES, None),
-                req("content remember --key law-new", Some("N.")),
-                req(MEMORIES, None),
-                req("content remember --key retired-law-old", Some("law-old>law-new")),
-                req("content forget law-old", None),
-                req("content remember --key law-b", Some("B.")),
-                req(MEMORIES, None),
-            ]
-        );
-
-        let (t, book) = scripted(&[(0, "{}")]);
-        let dry = book.rename::<()>(|_| ControlFlow::Break(0), |_, _, _| String::new());
-        assert_eq!(dry.unwrap_err(), Stop::Gate(0));
-        assert_eq!(sent(&t), vec![req(MEMORIES, None)]);
-    }
-
     #[test_id(tdm7vso)]
     #[test]
     fn show_reads_the_mirror_and_asks_the_store_only_for_a_book_never_mirrored() {

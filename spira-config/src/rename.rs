@@ -67,6 +67,7 @@ mod tests {
         assert_eq!(v["spira"]["runes"][1].as_str(), Some("mimir"));
     }
 
+    #[test_id(tfymz43)]
     #[test]
     fn refuses_an_existing_target() {
         assert!(rename_persona_lenient(SRC, "maechen", "ops").is_err()); // ffx-ok
