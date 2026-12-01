@@ -242,4 +242,9 @@ pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[
     RetiredKey { key: "kit_repo", bead: "sp-rmvjf3" },
     RetiredKey { key: "open_promote_grace_secs", bead: "sp-o5xkq9" },
     RetiredKey { key: "local_backlog_ref_max_age", bead: "sp-p72hr6" },
+    RetiredKey { key: "flaky_gh_repo", bead: "sp-k3ejre" },
+    RetiredKey { key: "runtime_sweep_escape_census_calendar", bead: "sp-k3ejre" },
+    RetiredKey { key: "heimdall_restarts", bead: "sp-k3ejre" },
+    RetiredKey { key: "heimdall_restart_window", bead: "sp-k3ejre" },
+    RetiredKey { key: "heimdall_ghost_stale", bead: "sp-k3ejre" },
 ];

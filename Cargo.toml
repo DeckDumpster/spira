@@ -55,7 +55,6 @@ members = [
     "dwarf",
     "gate",
     "gate-diag",
-    "gate-check",
     "testkit",
     "groomer",
     "archivist",

@@ -17,7 +17,6 @@ pub const KINDS_FILE: &str = "spira-lint/event-kinds";
 /// Call sites no suite can drive: (file, kind). A shell site must contain
 /// `spira_event <kind> `; a Rust site the literal `"<kind>"`.
 pub const WIRED: &[(&str, &str)] = &[
-    ("gate-check/src/main.rs", "ci.failed"),
     ("landing-pass/src/push.rs", "bead.landed"),
     ("landing-pass/src/push.rs", "bead.reopened"),
 ];
@@ -147,20 +146,17 @@ mod tests {
     use super::*;
     use crate::testutil::TempDir;
 
-    const KINDS: &str = "# kinds\nci.failed\nbranch.reclaimed\nbead.landed\nbead.reopened\n";
+    const KINDS: &str = "# kinds\nbranch.reclaimed\nbead.landed\nbead.reopened\n";
 
     fn wired(t: &TempDir) -> Vec<String> {
-        // Every WIRED entry is a Rust site now (gate-check moved to Rust, sp-ubw2o), so this
-        // fixture also needs one `spira/*.sh` call site of its own — otherwise the first
+        // Every WIRED entry is a Rust site, so this fixture also needs one `spira/*.sh` call site of its own — otherwise the first
         // scan phase finds no shell site at all and its own positive control (EmptyScope)
         // fires, which is a fact about this fixture, not about the rule being exercised.
         t.write("spira/an-example.sh", "spira_event bead.landed \"$id\"\n");
-        t.write("gate-check/src/main.rs", "world.spira_event(\"ci.failed\", &blocked, &summary, esc);\n");
         t.write("strand/src/check.rs", "emit(\"branch.reclaimed\");\n");
         t.write("landing-pass/src/push.rs", "emit(\"bead.landed\"); emit(\"bead.reopened\");\n");
         vec![
             "spira/an-example.sh".into(),
-            "gate-check/src/main.rs".into(),
             "strand/src/check.rs".into(),
             "landing-pass/src/push.rs".into(),
         ]
@@ -200,7 +196,7 @@ mod tests {
         t.write(KINDS_FILE, &format!("{KINDS}Bad.Kind\n"));
         let files = wired(&t);
         let got = run(&t, files, &[]).unwrap();
-        assert_eq!(got, vec!["event-taxonomy: spira-lint/event-kinds:6: kind 'Bad.Kind': not lowercase dotted segments"]);
+        assert_eq!(got, vec!["event-taxonomy: spira-lint/event-kinds:5: kind 'Bad.Kind': not lowercase dotted segments"]);
     }
 
     #[test_id(tyg17np)]
@@ -230,10 +226,9 @@ mod tests {
         // always is on the real tree — hundreds of them), but none of them calls
         // `spira_event` any more: the shell side of the taxonomy is fully retired.
         t.write("spira/unrelated.sh", "echo hi\n");
-        t.write("gate-check/src/main.rs", "world.spira_event(\"ci.failed\", &blocked, &summary, esc);\n");
         t.write("strand/src/check.rs", "emit(\"branch.reclaimed\");\n");
         t.write("landing-pass/src/push.rs", "emit(\"bead.landed\"); emit(\"bead.reopened\");\n");
-        let files = vec!["spira/unrelated.sh".into(), "gate-check/src/main.rs".into(), "strand/src/check.rs".into(), "landing-pass/src/push.rs".into()];
+        let files = vec!["spira/unrelated.sh".into(), "strand/src/check.rs".into(), "landing-pass/src/push.rs".into()];
         assert_eq!(run(&t, files, &[]), Ok(vec![]));
     }
 

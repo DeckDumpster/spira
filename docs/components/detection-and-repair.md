@@ -89,7 +89,7 @@ detector acts and what every other observer does. Four words mark an observer th
 
 | Condition | Acts | Other observers |
 |---|---|---|
-| A declared unit is down or disabled | `reconciler` `units*`: enable or restart, then mail the Concierge. `watchtower` sweep: alarm `incident:failed-unit-<unit>` once per failure. `watchtower` conditions `failing-units`, `oom-restarts`: alarms | `heimdall` `restart-loop:<unit>`: unfed (no restart counts are supplied). `watchd` unit health: unfed (the shipped manifest has no unit rows). `incident systemd`: a manual door |
+| A declared unit is down or disabled | `reconciler` `units*`: enable or restart, then mail the Concierge. `watchtower` sweep: alarm `incident:failed-unit-<unit>` once per failure. `watchtower` conditions `failing-units`, `oom-restarts`: alarms | `watchd` unit health: unfed (the shipped manifest has no unit rows). `incident systemd`: a manual door |
 | Disk below its floor | `reconciler` `disk:<path>`: reap and prune; when the `Host` section is armed this kind is shadowed and the goodput loop's reap step acts instead. `watchtower` condition `disk-room`: alarm. `reclaim`: frees space on a timer whatever the level | `watchtower` sweep: reports |
 | Ready work with too few dwarves | `reconciler` `fleet:<labels>`: asks the call pass to run; when `DwarfFleet` is armed this kind is shadowed and the goodput loop steps the ceiling. `strand` `starved`: operator mail after its grace. `reconciler-flow` `flow:idle-capacity`: Concierge mail. `watchtower` sweep: alarm `incident:idle-while-ready:<rune>` | `strand` `fleet-saturated`: reports |
 | Landing loop stalled or deadlocked | `watchtower` `throttle`: stamps the throttle and raises a stall alarm; its sweep raises alarms for batches stranded or open too long. `reconciler-flow` `flow:velocity:queue`: Concierge mail | none |
@@ -98,7 +98,7 @@ detector acts and what every other observer does. Four words mark an observer th
 | Base ref red | `reconciler` `main-health`: runs the lint and lifecycle fences on the landing ref and mails the Concierge. `heimdall` `gate-red-streak/<repo>`: condition and alarm when several beads fail at one line. The gate and landing crates file the round-red incident themselves | none |
 | Gate producing no verdicts | `heimdall` `gate-noverdict-streak/<repo>`: condition and alarm. `watchtower` sweep: alarm for a silent or slow gate | none |
 | Sentinel not running | `heimdall` `sentinel-stale`: condition and alarm. `strand` `<task>-silent`: operator mail. `reconciler-flow` `flow:sentinel-overrun`: Concierge mail on pass duration | none |
-| Work held by a dead dwarf | `reconciler` `lc-orphans`: requeue | `watchtower` `lapsed`: reports in the sweep. `strand`: reports the partition. `heimdall` `lease-unreclaimed`: unfed |
+| Work held by a dead dwarf | `reconciler` `lc-orphans`: requeue | `watchtower` `lapsed`: reports in the sweep. `strand`: reports the partition |
 | Slow store reads | `perf-watch`: alarm per probe over budget. `watchtower` `slow-query`: alarm from the server's slow log | none |
 | Release not current | `watchtower` `release-skew` and condition `release-currency`: alarms. `reconciler` `release`: Concierge mail when the production checkout is off the activated release | none |
 | Czar outcome not holding | `watchtower` `czar-outcome`: alarm | none |

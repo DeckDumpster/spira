@@ -1,9 +1,8 @@
 //! Acceptance T1–T6 for `gate.worker`, instantiated from its contract
-//! (`wiki/projects/spira/designs/tasks/gate-worker.md`, Acceptance) on `TaskRig`. Red until the
-//! port lands: `decide`, `step`, `pick`, `check_tip` and `classify` are `unimplemented!`, and the
-//! row waits in `tasks::a::PENDING`. The N slots are N entries of one carry on one stream: a
-//! `Command::Timer` arms only its own event's stream. T6 runs two virtual days (the contract asks
-//! three, with gate legs finished by scripted `unit.ran`); its idle budget is "0 per idle hour".
+//! (`wiki/projects/spira/designs/tasks/gate-worker.md`, Acceptance) on `TaskRig`. The N slots are N
+//! entries of one carry on one stream: a `Command::Timer` arms only its own event's stream. T6 runs
+//! two virtual days (the contract asks three, with gate legs finished by scripted `unit.ran`); its
+//! idle budget is "0 per idle hour".
 
 use std::collections::BTreeMap;
 
@@ -61,10 +60,10 @@ fn t3_every_row_of_the_state_table_is_taken() {
     }
 }
 
-#[test_id(tutp108)]
+#[test_id(tyid23r)]
 #[test]
-fn t3_gating_x_gate_queued_is_refused_naming_gating() {
-    let refused = step(State::Gating, Trigger::GateQueued).expect_err("gating × gate.queued is illegal");
+fn t3_gating_x_picked_is_refused_naming_gating() {
+    let refused = step(State::Gating, Trigger::Picked).expect_err("gating × picked is illegal");
     assert!(refused.to_lowercase().contains("gating"), "{refused}");
 }
 

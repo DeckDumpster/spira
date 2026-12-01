@@ -1,7 +1,6 @@
 # Paths a mend may touch only with an ask attached. A trailing slash is a directory prefix,
 # a trailing star a name prefix, anything else one exact path.
 gate/
-gate-check/
 gate-worker/
 gate.steps
 spira/gate*

@@ -4,11 +4,7 @@
 //!
 //! Each task's contract (`wiki/projects/spira/designs/tasks/<task>.md`) is its module under
 //! `a/`: the handler, its snapshot and carry, its act table and, for a P2 machine, its
-//! `state × event → state` table as data. `decide` and the runners are not ported yet, so the
-//! rows wait in `PENDING`: a row joins `TASKS` (and so `tasks::all()`, the boot list, the
-//! settings fixture and `SPIRA_TASK_MODES`) in the commit that ports it, with its effects named
-//! in `sim::doubles::TASK_EFFECTS` and its keys in the settings fixture. Until then its
-//! `tests/task_a_<task>.rs` T1 is red on exactly that.
+//! `state × event → state` table as data.
 
 use super::{Reads, Task};
 
@@ -16,7 +12,6 @@ pub mod kit;
 
 pub mod batcher_forge;
 pub mod batcher_local;
-pub mod gate_check;
 pub mod gate_worker;
 pub mod landing;
 pub mod publish;
@@ -173,21 +168,6 @@ pub static TASKS: &[Task] = &[
         build: |s| gate_worker::GateWorker::from_settings(s).registration(),
     },
     Task {
-        name: gate_check::NAME,
-        reads: Reads::Polled(&["planning/"]),
-        plane: runtime::Plane::Work,
-        signal: &[],
-        boot: gate_check::GateCheck::boot,
-        cadence_ms: |_| gate_check::CADENCE_MS,
-        effects: gate_check::EFFECTS,
-        runners: {
-            use gate_check::*;
-            &[(OBSERVE, |_, _, _| observe()), (RESOLVE, |e, k, s| resolve(e, k, &s.input)), (CI_FAILED, |e, _, s| ci_failed(e, &s.input))]
-        },
-        keys: &[gate_check::KEYS],
-        build: |s| gate_check::GateCheck::from_settings(s).registration(),
-    },
-    Task {
         name: landing::NAME,
         reads: Reads::Polled(&["lifecycle/", "planning/"]),
         plane: runtime::Plane::Work,
@@ -239,36 +219,3 @@ pub static TASKS: &[Task] = &[
         build: |s| submission_provision::SubmissionProvision::from_settings(s).registration(),
     },
 ];
-
-/// Family A's rows, built from their contracts and waiting for their ports.
-pub static PENDING: &[Task] = &[];
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test_id(trul97k)]
-    #[test]
-    fn every_pending_row_declares_each_effect_once_and_has_a_runner_for_each_unshared_one() {
-        // The Units port's `unit.*` effects are in `SHARED`, not on a row.
-        let shared: Vec<&str> = crate::tasks::SHARED.iter().map(|(n, _)| *n).collect();
-        for t in PENDING {
-            let mut names = t.effects.to_vec();
-            names.sort();
-            names.dedup();
-            assert_eq!(names.len(), t.effects.len(), "{}: an effect is declared twice", t.name);
-            for e in t.effects.iter().filter(|e| !shared.contains(e)) {
-                assert!(t.runners.iter().any(|(n, _)| n == e), "{}: {e} has no runner", t.name);
-            }
-            assert!(t.runners.iter().all(|(n, _)| t.effects.contains(n)), "{}: a runner for an undeclared effect", t.name);
-        }
-    }
-
-    #[test_id(tcbu2f8)]
-    #[test]
-    fn no_pending_row_shares_a_name_or_a_stream_with_the_service() {
-        let mut families: Vec<&[Task]> = crate::tasks::FAMILIES.to_vec();
-        families.push(PENDING);
-        assert_eq!(crate::tasks::clashes(&families), Vec::<String>::new());
-    }
-}

@@ -632,7 +632,7 @@ fn registry() -> Result<spira_config::repos::Registry, String> {
 }
 
 fn git(path: &str, args: &[&str], secs: u64) -> Option<String> {
-    super::gate_check::git(std::path::Path::new(path), args, secs).map(|o| o.trim().to_string())
+    super::gate_worker::git(std::path::Path::new(path), args, secs).map(|o| o.trim().to_string())
 }
 
 fn forge(verb: &str, path: &str, args: &[&str], input: Option<&[u8]>) -> forge::client::Reply {
@@ -703,7 +703,7 @@ pub fn observe(e: &crate::Effects) -> Result<String, String> {
             let handed = bead.as_ref().is_some_and(|b| b.handed_on);
             let pr_read = if handed { pr_read(&path, &br, pr_state, at) } else { None };
             let content_on_base = handed && git(&path, &["cherry", &base_fq, &br], 10).is_some_and(|o| !o.lines().any(|l| l.starts_with('+')));
-            let behind = pr_state == PrState::Open && super::gate_check::git_out(std::path::Path::new(&path), &["merge-base", "--is-ancestor", &base_fq, &br], 10).is_ok_and(|(c, _, _)| c == Some(1));
+            let behind = pr_state == PrState::Open && super::gate_worker::git_out(std::path::Path::new(&path), &["merge-base", "--is-ancestor", &base_fq, &br], 10).is_ok_and(|(c, _, _)| c == Some(1));
             let holder_alive = handed && hel::reap::holder_alive(&e.world.run_dir, &id);
             branches.push(Branch { br, tip, bead, lc_state: row.map(|r| r.state.clone()), pr_state, merge_sha: None, holder_alive, content_on_base, behind, pr: pr_read });
         }

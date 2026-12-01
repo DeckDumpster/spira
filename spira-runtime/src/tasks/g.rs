@@ -2,9 +2,7 @@
 //! (`wiki/projects/spira/designs/scheduler-consolidation-2026-11-03.md`). Its rows join the
 //! service through `tasks::FAMILIES`.
 //!
-//! Two kinds of thing live here. The cockpit's three tier tasks are P1 rows; like family F's they
-//! wait in [`PENDING`] until each is ported (a row in [`TASKS`] must be named in
-//! `SPIRA_TASK_MODES` and its keys registered, both outside this family's files). The three
+//! Two kinds of thing live here. The cockpit's three tier tasks are P1 rows. The three
 //! sources (`mail.arrived`, `unit.ran`, `submission`) are not rows: each is a
 //! `runtime::sources::Source` the host registers, declared in its own module with the event it
 //! submits and the backend it reads.
@@ -78,9 +76,6 @@ pub static TASKS: &[Task] = &[
     mail_wake::ROW,
     concierge_ensure::ROW,
 ];
-
-/// Every cockpit tier is ported; the sources are not rows.
-pub static PENDING: &[Task] = &[];
 
 /// What the three cockpit tiers share: the fragment lifecycle the supervisor carries per probe,
 /// the snapshot shape, the decision that merges a tier's fragments into one `Kv`, the answer

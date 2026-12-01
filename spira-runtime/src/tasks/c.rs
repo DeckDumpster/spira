@@ -2,9 +2,7 @@
 //! (`wiki/projects/spira/designs/scheduler-consolidation-2026-11-03.md`). Its rows join the
 //! service through `tasks::FAMILIES`.
 //!
-//! As in family B (`tasks::b`), each module under `c/` is a red-first stub on `b::kit`, and its
-//! row waits in [`PENDING`] until its keys and mode are registered; promoting a row is moving it
-//! into [`TASKS`].
+//! As in family B (`tasks::b`), each module under `c/` runs on `b::kit`.
 
 use super::{Reads, Task};
 use crate::tasks::b::kit::{build, cadence_ms};
@@ -18,7 +16,6 @@ pub mod mail_tidy;
 pub mod roundvm_drain;
 pub mod roundvm_section;
 pub mod sweep_archive;
-pub mod sweep_escape_census;
 pub mod sweep_export_beads;
 pub mod sweep_reclaim;
 pub mod sweep_tsd;
@@ -32,7 +29,6 @@ use lc_ship::LcShip;
 use roundvm_drain::RoundvmDrain;
 use roundvm_section::RoundvmSection;
 use sweep_archive::SweepArchive;
-use sweep_escape_census::SweepEscapeCensus;
 use sweep_export_beads::SweepExportBeads;
 use sweep_reclaim::SweepReclaim;
 use sweep_tsd::SweepTsd;
@@ -173,19 +169,6 @@ pub static TASKS: &[Task] = &[
         keys: &[sweep_export_beads::KEYS],
         build: build::<SweepExportBeads>,
     },
-    // RETIRE-CANDIDATE
-    Task {
-        name: sweep_escape_census::NAME,
-        reads: Reads::None,
-        plane: runtime::Plane::Work,
-        signal: &[],
-        boot: SweepEscapeCensus::boot,
-        cadence_ms: cadence_ms::<SweepEscapeCensus>,
-        effects: sweep_escape_census::EFFECTS,
-        runners: &[(sweep_escape_census::OBSERVE, |e, _, _| sweep_escape_census::observe(&e.world.run_dir, e.world.metrics_endpoint.as_deref(), crate::tasks::c::mail_tidy::wall_secs())), (sweep_escape_census::REPORT, |e, _, s| sweep_escape_census::report(&e.world.run_dir, &s.input))],
-        keys: &[sweep_escape_census::KEYS],
-        build: build::<SweepEscapeCensus>,
-    },
 ];
 
 /// `sweep.archive`'s paths from the pinned config; the home directory names the default
@@ -208,7 +191,3 @@ pub fn sweep_world(e: &crate::Effects) -> Result<hel::real::Real, String> {
 pub fn pinned(key: &str) -> Result<String, String> {
     spira_config::process::cfg(key)
 }
-
-/// The family's rows not yet ported: none; every C row is in `TASKS`.
-pub static PENDING: &[Task] = &[
-];

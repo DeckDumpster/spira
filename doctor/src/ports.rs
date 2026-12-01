@@ -1,6 +1,6 @@
 //! Everything doctor's checks need from the world, as a trait (README.md "How it works").
 //! `real.rs` implements it against the host: a one-shot `conf.sh`+`lib.sh` seam (the same
-//! technique `skew`, `gate-check` and `queue` use) captures every derived config value
+//! technique `skew` and `queue` use) captures every derived config value
 //! once at startup, then each check reads it plus does its own probe, read-only except one reserved probe event (systemctl,
 //! `bd`, a TCP connect, a file's mtime). `tests.rs`'s `Fake` returns canned data per check.
 

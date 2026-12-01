@@ -84,21 +84,19 @@ pub fn lookup(secs: &'static str) -> impl Fn(&str) -> Result<String, String> {
     }
 }
 
-/// Whether a row in `tasks::all()` or `tasks::pending()` declares `k`: the keys whose value is
-/// the complete fixture's, so moving a row from `PENDING` to `TASKS` keeps its keys resolved.
+/// Whether a row in `tasks::all()` declares `k`: the keys whose value is the complete fixture's.
 fn row_declares(k: &str) -> bool {
-    crate::sources::KEYS.contains(&k) || crate::tasks::all().chain(crate::tasks::pending()).any(|t| t.keys.iter().any(|ks| ks.contains(&k)))
+    crate::sources::KEYS.contains(&k) || crate::tasks::all().any(|t| t.keys.iter().any(|ks| ks.contains(&k)))
 }
 
-/// The fixture's task modes: `design-asks` and `view` observe, and every other task, ported or
-/// pending, acts, so a row moved from `PENDING` to `TASKS` is already named here.
+/// The fixture's task modes: `design-asks` and `view` observe, and every other task acts.
 fn fixture_modes() -> String {
     let mode = |n: &str| if n == "design-asks" || n == "view" { "observe" } else { "act" };
-    crate::tasks::all().chain(crate::tasks::pending()).map(|t| format!("{}={}", t.name, mode(t.name))).collect::<Vec<_>>().join(" ")
+    crate::tasks::all().map(|t| format!("{}={}", t.name, mode(t.name))).collect::<Vec<_>>().join(" ")
 }
 
 /// `key`'s value under `[spira]` in the complete fixture (`spira/testlib/complete.toml`), its
-/// quotes stripped: the fixture values of the keys pending rows declare live there, once.
+/// quotes stripped: the fixture values of the keys rows declare live there, once.
 pub fn complete_fixture(key: &str) -> Option<String> {
     static MEMO: std::sync::Mutex<Option<(String, std::sync::Arc<toml::Table>)>> = std::sync::Mutex::new(None);
     let text = spira_config::process::complete_fixture_text();
