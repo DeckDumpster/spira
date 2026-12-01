@@ -136,8 +136,8 @@ struct ProofOps {
 }
 
 impl RoundOps for ProofOps {
-    fn suspects(&self, suite: &str, members: &[String]) -> Vec<String> {
-        crate::suspects_in(&self.wt, &self.changed, suite, members)
+    fn suspects(&self, _suite: &str, members: &[String]) -> Vec<String> {
+        batcher::attrib::suspect_order(members, &self.changed)
     }
     fn eject(&mut self, member: &Member, suites: &[String], _owner: bool) -> Result<(), String> {
         self.ejected.push((member.id.clone(), suites.to_vec()));
@@ -175,13 +175,6 @@ impl RoundOps for ProofOps {
     }
     fn record(&mut self, iteration: u32, d: &Decision) {
         self.decisions.push((iteration, d.clone()));
-    }
-    fn escape(
-        &mut self,
-        _member: &Member,
-        _suite: &str,
-        _rerun: Option<batcher::attrib::JobResult>,
-    ) {
     }
 }
 
@@ -286,7 +279,7 @@ fn e2e_three_members_one_breaks_a_fast_suite() {
     assert_eq!(merged.len(), 3);
     let branch = "spira/batcher-attr/fx-proof";
     crate::io::set_branch(&repo, branch, &crate::io::head_of(&wt).unwrap()).unwrap();
-    let suites = crate::io::all_suites(&repo, branch).unwrap();
+    let suites: Vec<String> = std::iter::once("test-fast.sh".to_string()).chain((1..=8).map(|i| format!("test-slow-{i}.sh"))).collect();
     let changed: BTreeMap<String, Vec<String>> = merged
         .iter()
         .map(|m| (m.id.clone(), crate::io::changed_paths(&repo, &base, &m.tip)))

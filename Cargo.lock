@@ -184,7 +184,6 @@ dependencies = [
  "spira-test-id",
  "state-store",
  "store-view",
- "suite-select",
  "system-paths",
  "testenv",
  "testkit",

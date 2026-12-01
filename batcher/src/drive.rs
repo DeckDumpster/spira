@@ -328,9 +328,6 @@ pub trait RoundOps {
         Err("this round cannot keep a lifted row".into())
     }
     fn record(&mut self, iteration: u32, decision: &Decision);
-    /// `member` owns red `suite`; `rerun` is that suite rerun on the full round tree (`None`
-    /// when the rerun faulted): green there means it flipped.
-    fn escape(&mut self, member: &Member, suite: &str, rerun: Option<JobResult>);
     /// Waits for every mender of this red pass and decides the next pass once. `None` when no
     /// mender owns the pass, which leaves the owners to be ejected as before.
     fn settle_mending(&mut self, _: &Decision, _: &[Member]) -> Option<Result<Mended, String>> {
@@ -365,9 +362,6 @@ pub const BASE_MOVED: &str = "round-vm: base moved from ";
 pub const RUNNER_ABORT: &str = "runner-abort";
 pub const CONFIG_FAULT: &str = "config-fault";
 
-/// Ids of the settled-owner reruns start here, clear of the attributor's own.
-const RERUN_ID_BASE: u64 = 1 << 40;
-
 /// The time of the last progress of one polling wait, against the runner's stall bound.
 struct Idle {
     limit: Option<u64>,
@@ -397,33 +391,6 @@ impl Idle {
         }
         let idle = runner.now().saturating_sub(self.last);
         self.limit.filter(|l| idle >= *l).map(|_| idle)
-    }
-}
-
-/// `suite` once more on the round tree with every member present, to the end.
-fn rerun_with_members<R: RoundRunner>(runner: &mut R, suite: &str, n: u64) -> Option<JobResult> {
-    let job = Job {
-        id: RERUN_ID_BASE + n,
-        suite: suite.to_string(),
-        removal: vec![],
-        purpose: Purpose::Plain,
-    };
-    if runner.launch(&job).is_err() {
-        return None;
-    }
-    let mut idle = Idle::new(runner);
-    loop {
-        let results = runner.poll_jobs();
-        if !results.is_empty() {
-            idle.advanced(runner);
-        }
-        if let Some((_, r)) = results.into_iter().find(|(id, _)| *id == job.id) {
-            return (r != JobResult::Fault).then_some(r);
-        }
-        if idle.stalled(runner).is_some() {
-            return None;
-        }
-        runner.wait();
     }
 }
 
@@ -3119,14 +3086,6 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
         // Every owner leaves with its suites; a member stacked on an owner leaves with it.
         let mut out: BTreeMap<Id, Vec<String>> = d.owners.clone();
         with_dependents(&members, &mut out);
-        let mut n = 0;
-        for m in members.iter() {
-            for suite in d.owners.get(&m.id).into_iter().flatten() {
-                n += 1;
-                let rerun = rerun_with_members(runner, suite, n);
-                ops.escape(m, suite, rerun);
-            }
-        }
         for m in &members {
             if let Some(s) = out.get(&m.id) {
                 ops.eject(m, s, d.owners.contains_key(&m.id))
@@ -3654,7 +3613,6 @@ pub(crate) mod tests {
         pub fixed: Option<std::rc::Rc<std::cell::Cell<bool>>>,
         pub recorded: Vec<(u32, Decision)>,
         pub disabled: Vec<Vec<String>>,
-        pub escaped: Vec<(String, String, Option<JobResult>)>,
         pub judged: Vec<(Vec<String>, Vec<String>)>,
         /// Base shas the base will move to, one per `base_moved` call; empty means it never moves.
         pub moves: Vec<String>,
@@ -3851,10 +3809,6 @@ pub(crate) mod tests {
                 .map(|(_, f)| f.clone())
                 .collect()
         }
-        fn escape(&mut self, member: &Member, suite: &str, rerun: Option<JobResult>) {
-            self.escaped
-                .push((member.id.clone(), suite.to_string(), rerun));
-        }
     }
 
     fn corpus(n: usize) -> Vec<String> {
@@ -3928,15 +3882,6 @@ pub(crate) mod tests {
         assert!(matches!(end, RoundEnd::Land { .. }), "{end:?}");
         assert!(f.t > 150, "the run outlasted the bound: t={}", f.t);
         assert!(ops.incidents.is_empty());
-    }
-
-    #[test_id(tztbvxx)]
-    #[test]
-    fn a_rerun_against_a_stalled_job_gives_up_within_the_stall_bound() {
-        let mut f = stalling_fake(Some(300));
-        f.stalls_at = Some(0);
-        assert_eq!(rerun_with_members(&mut f, "test-00.sh", 0), None);
-        assert!(f.t <= 301, "gave up at t={}", f.t);
     }
 
     #[test_id(t84oehg)]
@@ -4115,12 +4060,8 @@ pub(crate) mod tests {
             vec![("m2".to_string(), vec!["test-01.sh".to_string()])]
         );
         assert!(
-            f.jobs
-                .iter()
-                .map(|(j, _, _)| (j.suite.as_str(), j.removal.len()))
-                .collect::<Vec<_>>()
-                == [("test-01.sh", 0)],
-            "only the escape rerun on the full round tree runs: {:?}",
+            f.jobs.is_empty(),
+            "no probe runs: {:?}",
             f.jobs.iter().map(|(j, _, _)| j).collect::<Vec<_>>()
         );
         assert!(ops.incidents.is_empty() && ops.judged.is_empty());
@@ -4654,33 +4595,6 @@ pub(crate) mod tests {
             vec![("m2".to_string(), vec!["test-03.sh".to_string()])]
         );
         assert!(matches!(end, RoundEnd::Land { .. }));
-    }
-
-    #[test_id(tqufjsf)]
-    #[test]
-    fn a_settled_owner_s_suite_is_rerun_on_the_full_tree_before_it_is_ejected() {
-        let mut f = Fake::new(breaks("m2", "test-00.sh"));
-        f.maxpar = 4;
-        let mut ops = Ops::default();
-        attribute_round(
-            &mut f,
-            &mut ops,
-            &corpus(4),
-            three(),
-            Budget {
-                slots: 6,
-                maxpar: 4,
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            ops.escaped,
-            vec![(
-                "m2".to_string(),
-                "test-00.sh".to_string(),
-                Some(JobResult::Red)
-            )]
-        );
     }
 
     #[test_id(teqzu5e)]

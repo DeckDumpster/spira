@@ -615,45 +615,18 @@ impl Attributor {
 }
 
 // ---------------------------------------------------------------------------------------
-// Suspect order: the members whose diff touches S's `# covers:` paths first.
+// Suspect order: the members that changed something first.
 // ---------------------------------------------------------------------------------------
 
-/// Does `path` match `pat` the way the selector's `case` matching does (`*` crosses `/`):
-/// the selector crate's matcher, so attribution and selection cannot disagree (sp-wx2tw).
-pub use spira_config::case_glob::case_match as case_glob;
-
-/// Whether a member that changed `paths` touches suite `suite` (`spira/<suite>`), whose
-/// `# covers:` globs are `covers` (`None`: no declaration — it covers everything, as in
-/// the selector). A `file#function` glob matches on its file.
-pub fn touches(suite: &str, covers: Option<&[String]>, paths: &[String]) -> bool {
-    let Some(globs) = covers else {
-        return !paths.is_empty();
-    };
-    paths.iter().any(|p| {
-        p.rsplit('/').next() == Some(suite)
-            || globs.iter().any(|g| {
-                let file = g.split('#').next().unwrap_or(g);
-                !file.is_empty() && case_glob(file, p)
-            })
-    })
+/// Whether a member that changed `paths` is a suspect for a red: it changed something.
+pub fn touches(paths: &[String]) -> bool {
+    !paths.is_empty()
 }
 
-/// S's suspects: members that touch it first, then the rest; each group in round order.
-pub fn suspect_order(
-    suite: &str,
-    covers: Option<&[String]>,
-    members: &[Id],
-    changed: &BTreeMap<Id, Vec<String>>,
-) -> Vec<Id> {
-    let empty = vec![];
-    let (mut hit, mut rest): (Vec<Id>, Vec<Id>) = (vec![], vec![]);
-    for m in members {
-        if touches(suite, covers, changed.get(m).unwrap_or(&empty)) {
-            hit.push(m.clone());
-        } else {
-            rest.push(m.clone());
-        }
-    }
+/// A red's suspects: members that touch it first, then the rest; each group in round order.
+pub fn suspect_order(members: &[Id], changed: &BTreeMap<Id, Vec<String>>) -> Vec<Id> {
+    let (mut hit, rest): (Vec<Id>, Vec<Id>) =
+        members.iter().cloned().partition(|m| changed.get(m).is_some_and(|p| touches(p)));
     hit.extend(rest);
     hit
 }

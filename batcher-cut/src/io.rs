@@ -2468,42 +2468,8 @@ pub fn bins_present(repo: &Repo, wt: &Path, head: &str) -> bool {
 }
 
 // ---------------------------------------------------------------------------------------
-// testenv's per-suite result protocol: the corpus, and where its results land.
+// testenv's per-suite result protocol: where its results land.
 // ---------------------------------------------------------------------------------------
-
-/// The round's own suite corpus: every `test-*.sh` committed under `spira/` at `branch`'s
-/// tip — read from the git tree, never `repo.path`'s working directory. `repo.path` is the
-/// production checkout, which stays on its own branch throughout a round (the round's commits
-/// live in a separate worktree, merged into `branch` by `set_branch`); a suite the round
-/// added is invisible in that checkout, one it deleted still sits there, and an untracked
-/// stray in that checkout is neither — reading the branch's own tree gets all three right at
-/// once, matching exactly what testenv-batch.sh validates `--suites` against.
-pub fn all_suites(repo: &Repo, branch: &str) -> Result<Vec<String>, String> {
-    suites_in(&repo.path, branch)
-}
-
-pub fn suites_in(path: &Path, branch: &str) -> Result<Vec<String>, String> {
-    let out = run(
-        Command::new("git").arg("-C").arg(path).args([
-            "ls-tree",
-            "-r",
-            "--name-only",
-            branch,
-            "--",
-            "spira/",
-        ]),
-        "git ls-tree suites",
-    )?;
-    let mut suites: Vec<String> = out
-        .lines()
-        .filter_map(|l| l.rsplit('/').next())
-        .filter(|name| name.starts_with("test-") && name.ends_with(".sh"))
-        .map(str::to_string)
-        .collect();
-    suites.sort();
-    suites.dedup();
-    Ok(suites)
-}
 
 /// The runner writes `<results>/<batch-key>/<suite>.<ext>` (testenv DESIGN.md §9 F1); older
 /// callers expected `<results>/<suite>.<ext>`. Look at the top level first, then in the
@@ -2604,90 +2570,6 @@ pub fn eject_member(
             "QUEUE LOCAL-EJECT {} repo={repo_name} id={id} suites={suites_csv}",
             now()
         );
-    }
-}
-
-/// escape-classify.sh over one settled-owner red: `rerun-verdict` when the suite was rerun on
-/// the full tree (a green rerun records a flake and says FLIP for the flip policy), otherwise
-/// — or on a real red — `classify` then `record`. Returns one line for the batcher's log;
-/// every step is best-effort and never blocks the round.
-#[allow(clippy::too_many_arguments)]
-pub fn record_escape(
-    env: &Env,
-    repo: &Repo,
-    wt: &Path,
-    base: &str,
-    member: &Member,
-    suite: &str,
-    batch_id: &str,
-    paths: &str,
-    evidence: &str,
-    rerun_rc: Option<i32>,
-) -> String {
-    let (classify, child_env) = match spira_config::release_env::tool("escape-classify.sh")
-        .and_then(|t| Ok((t, spira_config::release_env::child_path_env_for_process()?)))
-    {
-        Ok(v) => v,
-        Err(e) => return format!("escape not recorded: {e}"),
-    };
-    let common = |c: &mut Command| {
-        c.env("SPIRA_RUN", &env.run).envs(child_env.iter().cloned());
-    };
-    let record_args = |c: &mut Command| {
-        c.args([
-            "--member",
-            &member.id,
-            "--suite",
-            suite,
-            "--batch-id",
-            batch_id,
-            "--repo",
-            &repo.name,
-            "--paths",
-            paths,
-            "--evidence",
-            evidence,
-        ]);
-    };
-    if let Some(rc) = rerun_rc {
-        // FORK-EDGE: escape-classify.sh is a 195-line classifier with its own suite; porting it is its own task, not a transport change
-        let mut c = Command::new(&classify);
-        c.arg("rerun-verdict").args(["--rerun-rc", &rc.to_string()]);
-        record_args(&mut c);
-        common(&mut c);
-        match run(&mut c, "escape-classify.sh rerun-verdict") {
-            Ok(out) if out.contains("FLIP") => {
-                return format!(
-                    "{suite} flipped on rerun with {} present — FLIP: flake recorded",
-                    member.id
-                )
-            }
-            Ok(_) => {}
-            Err(e) => return format!("escape not recorded: {e}"),
-        }
-    }
-    // FORK-EDGE: escape-classify.sh is a 195-line classifier with its own suite; porting it is its own task, not a transport change
-    let mut c = Command::new(&classify);
-    c.arg("classify")
-        .args(["--repo".as_ref(), repo.path.as_os_str()])
-        .args(["--base", base, "--tip", &member.tip]);
-    c.arg("--suite-file").arg(wt.join("spira").join(suite));
-    c.arg("--gate-log")
-        .arg(env.run.join("gate.log"))
-        .args(["--branch", &format!("spira/{}", member.id)]);
-    common(&mut c);
-    let class = match run(&mut c, "escape-classify.sh classify") {
-        Ok(out) => out.trim().to_string(),
-        Err(e) => return format!("escape not recorded: {e}"),
-    };
-    // FORK-EDGE: escape-classify.sh is a 195-line classifier with its own suite; porting it is its own task, not a transport change
-    let mut c = Command::new(&classify);
-    c.arg("record").args(["--class", &class]);
-    record_args(&mut c);
-    common(&mut c);
-    match run(&mut c, "escape-classify.sh record") {
-        Ok(_) => format!("{} escaped {suite}: {class}", member.id),
-        Err(e) => format!("escape not recorded: {e}"),
     }
 }
 
@@ -7294,24 +7176,6 @@ mod reap_attribution_tests {
         let (deleted, failed) = reap_branches(&repo, "spira/batcher-attr/r-*");
         assert!(deleted.is_empty());
         assert_eq!(failed, [("spira/batcher-attr/r-1".to_string(), "error: cannot delete branch used by worktree".to_string())]);
-    }
-}
-
-#[cfg(test)]
-mod suites_in_tests {
-    use super::*;
-
-    #[test_id(tk5qh58)]
-    #[test]
-    fn suites_in_names_git_when_the_branch_is_missing_and_lists_the_tree_otherwise() {
-        let _git = crate::gitport::FakeGit::install(|c| match c.line().as_str() {
-            "ls-tree -r --name-only no-such-branch -- spira/" => Some(Err("fatal: Not a valid object name no-such-branch\n".into())),
-            "ls-tree -r --name-only main -- spira/" => Some(Ok("spira/lib.sh\nspira/test-a.sh\n".into())),
-            _ => None,
-        });
-        let err = suites_in(Path::new("fx"), "no-such-branch").unwrap_err();
-        assert!(err.contains("git ls-tree"), "{err}");
-        assert_eq!(suites_in(Path::new("fx"), "main").unwrap(), ["test-a.sh"]);
     }
 }
 

@@ -10,7 +10,7 @@ use batcher::drive::{self, RoundOps, RoundRunner};
 
 use crate::attribute::Attribution;
 use crate::opts::Opts;
-use crate::{io, order, vm};
+use crate::{io, vm};
 
 /// What the judgement reaches outside itself for.
 pub trait Edge {
@@ -32,20 +32,13 @@ pub trait Edge {
     fn head(&self) -> String;
 }
 
-/// `all` narrowed to the CSV `named` when one is given; a name the tree does not hold is dropped.
-pub fn named_suites(all: Vec<String>, named: Option<&str>) -> Vec<String> {
-    let Some(named) = named else { return all };
-    let want: Vec<&str> = named.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
-    all.into_iter().filter(|s| want.contains(&s.as_str())).collect()
-}
-
-/// Why attribution cannot start: no shell suite to attribute and no red in the pass either.
-pub fn blocks_attribution(suites: &[String], red_phases: &[String], red_filters: &[String], pass: Option<&Path>) -> Option<String> {
-    if !suites.is_empty() || !red_phases.is_empty() || !red_filters.is_empty() || pass.and_then(vm::prior_build_output_in).is_some() {
+/// Why attribution cannot start: the pass names no red.
+pub fn blocks_attribution(red_phases: &[String], red_filters: &[String], pass: Option<&Path>) -> Option<String> {
+    if !red_phases.is_empty() || !red_filters.is_empty() || pass.and_then(vm::prior_build_output_in).is_some() {
         return None;
     }
     let at = pass.map(|p| format!(" in {}", p.display())).unwrap_or_default();
-    Some(format!("the pass names no red the round can attribute: no shell suite, no red unit-tests or integration-tests, no red lint or fence and no workspace-build output{at}"))
+    Some(format!("the pass names no red the round can attribute: no red unit-tests or integration-tests, no red lint or fence and no workspace-build output{at}"))
 }
 
 /// A member the pool holds no row for, attributed as an unstacked one at the given tip.
@@ -59,12 +52,12 @@ pub fn failed_attribution(ended: bool, why: String) -> Attribution {
     if ended { Attribution::Abandoned } else { Attribution::Blocked(why) }
 }
 
-/// The outcome line of attributing `members` of a round whose tree lists `listed` suites.
-pub fn attribute<E: Edge>(o: &Opts, edge: &mut E, members: Vec<Member>, listed: Result<Vec<String>, String>, history: &str, budget: batcher::attrib::Budget) -> Result<String, String> {
-    let suites = match listed {
-        Ok(all) => named_suites(order::longest_first(&all, history).list, o.suites.as_deref()),
-        Err(why) => return Ok(Attribution::Fault(format!("the round tree's suites could not be listed: {why}")).line()),
-    };
+/// The outcome line of attributing `members` of a round whose tree `named` gave a branch.
+pub fn attribute<E: Edge>(o: &Opts, edge: &mut E, members: Vec<Member>, named: Result<(), String>, budget: batcher::attrib::Budget) -> Result<String, String> {
+    if let Err(why) = named {
+        return Ok(Attribution::Fault(format!("the round tree could not be named: {why}")).line());
+    }
+    let suites: Vec<String> = Vec::new();
     let members = match o.batch.as_deref() {
         None => members,
         Some(batch) => match edge.current(batch) {
@@ -77,7 +70,7 @@ pub fn attribute<E: Edge>(o: &Opts, edge: &mut E, members: Vec<Member>, listed: 
     }
     let red_phases = o.after_pass.as_deref().map(io::red_test_phases).unwrap_or_default();
     let red_filters = o.after_pass.as_deref().map(vm::red_filters).unwrap_or_default();
-    if let Some(why) = blocks_attribution(&suites, &red_phases, &red_filters, o.after_pass.as_deref()) {
+    if let Some(why) = blocks_attribution(&red_phases, &red_filters, o.after_pass.as_deref()) {
         return Ok(Attribution::Blocked(why).line());
     }
     let changed = edge.changed(&members);

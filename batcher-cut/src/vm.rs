@@ -15,7 +15,6 @@ use batcher::attrib::{Job, JobResult};
 use batcher::core::{Id, Member, MergeResult};
 
 use crate::io::{self, Env, Repo};
-use crate::order;
 use batcher::drive::{DeadlineRed, FilterRed, MainEnd, MainKind, MainPoll, RoundRunner};
 use batcher::pathattr::{attribute, MemberPaths, Red, Verdict};
 
@@ -1097,13 +1096,6 @@ impl<'a> VmRunner<'a> {
         ))
     }
 
-    fn corpus_list_ok(&self, tree: &[String], suites: &[String]) -> Result<(), String> {
-        if self.subset {
-            return Ok(());
-        }
-        order::covers(tree, suites)
-    }
-
     /// Marks this runner as an attribution: its suite list may be any subset of the tree.
     pub fn attribution(mut self) -> Self {
         self.subset = true;
@@ -1563,11 +1555,7 @@ impl RoundRunner for VmRunner<'_> {
                 if self.child.is_some() {
                     return Err("the corpus already ran for this round".into());
                 }
-                if self.corpus_runs == 0 {
-                    if !self.subset {
-                        self.corpus_list_ok(&io::suites_in(&self.wt, "HEAD")?, suites)?;
-                    }
-                } else {
+                if self.corpus_runs > 0 {
                     clear_results(&self.results, suites);
                 }
                 self.corpus_runs += 1;
@@ -2833,25 +2821,6 @@ mod abandon_tests {
         assert_eq!(r.progress(), before, "nothing written, nothing moved");
         fs::write(r.results.join("test-a.sh.out"), "building\n").unwrap();
         assert_ne!(r.progress(), before, "a file written under the results dir is progress");
-    }
-
-    #[test_id(te9jzk2)]
-    #[test]
-    fn an_attribution_runner_accepts_a_corpus_list_that_is_a_subset_of_the_tree_and_a_plain_one_refuses() {
-        let d = testkit::TempDir::new("vm-corpus-list");
-        let env = lifecycle_tests_env(d.path());
-        let repo = repo(d.path());
-        let tree: Vec<String> = (0..43).map(|i| format!("test-{i}.sh")).collect();
-        let two = tree[..2].to_vec();
-        let mk = || VmRunner::new(&env, &repo, d.path(), "base", "r1", BTreeMap::new()).unwrap();
-        assert!(mk().attribution().corpus_list_ok(&tree, &two).is_ok());
-        assert!(mk()
-            .attribution()
-            .after_pass(Some(d.path().to_path_buf()))
-            .corpus_list_ok(&tree, &two)
-            .is_ok());
-        let err = mk().corpus_list_ok(&tree, &two).unwrap_err();
-        assert!(err.contains("suite list omits 41 of 43"), "{err}");
     }
 
     #[test_id(ttqx8jj)]

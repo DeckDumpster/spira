@@ -15,7 +15,6 @@ pub mod gitport;
 pub mod io;
 pub mod judge;
 pub mod opts;
-pub mod order;
 pub mod pace;
 pub mod redtip;
 pub mod replay;

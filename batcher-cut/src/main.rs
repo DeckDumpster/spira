@@ -36,9 +36,9 @@ extern crate spira_test_id;
 use batcher::drive;
 use batcher_cut::judge::{self, failed_attribution};
 #[cfg(test)]
-use batcher_cut::judge::{blocks_attribution, named_suites};
+use batcher_cut::judge::blocks_attribution;
 use batcher_cut::opts::{parse, Opts};
-use batcher_cut::{endpass, gitport, io, order, pace, redtip, screen, vm};
+use batcher_cut::{endpass, gitport, io, pace, redtip, screen, vm};
 mod telemetry;
 
 use spira_otel::exit::ExitCode;
@@ -46,7 +46,6 @@ use std::collections::BTreeMap;
 use std::env;
 use std::path::{Path, PathBuf};
 
-use batcher::attrib::JobResult;
 use batcher::core::{
     combine, cut_event, ejected_event, should_cut, skipped_event, stack_sequencing, stacked_into,
     stale_retry_due, topo_order, CombineInput, Ejection, Member, MergeResult, TriggerInputs,
@@ -267,7 +266,6 @@ struct StableRound {
     /// owned suites re-ran green — and a branch naming it: the one tree this round may
     /// certify (queue/DESIGN.md §8 D12).
     head: String,
-    green_branch: String,
     /// The longest per-red attribution wall of the round (red streamed → settled) — None
     /// when the corpus was green and attribution never ran.
     attribution_seconds: Option<u64>,
@@ -448,8 +446,8 @@ impl LiveOps<'_> {
 }
 
 impl drive::RoundOps for LiveOps<'_> {
-    fn suspects(&self, suite: &str, members: &[String]) -> Vec<String> {
-        suspects_in(self.wt, &self.changed, suite, members)
+    fn suspects(&self, _suite: &str, members: &[String]) -> Vec<String> {
+        batcher::attrib::suspect_order(members, &self.changed)
     }
 
     fn eject(&mut self, member: &Member, suites: &[String], owner: bool) -> Result<(), String> {
@@ -724,18 +722,10 @@ impl drive::RoundOps for LiveOps<'_> {
             .collect()
     }
 
-    fn touching(&self, suite: &str, members: &[batcher::core::Id]) -> Vec<batcher::core::Id> {
-        let text = std::fs::read_to_string(self.wt.join("spira").join(suite)).unwrap_or_default();
-        let covers = suite_select::header::covers_of(&text);
+    fn touching(&self, _suite: &str, members: &[batcher::core::Id]) -> Vec<batcher::core::Id> {
         members
             .iter()
-            .filter(|m| {
-                batcher::attrib::touches(
-                    suite,
-                    covers.as_deref(),
-                    self.changed.get(*m).map_or(&[][..], |v| v),
-                )
-            })
+            .filter(|m| batcher::attrib::touches(self.changed.get(*m).map_or(&[][..], |v| v)))
             .cloned()
             .collect()
     }
@@ -834,29 +824,6 @@ impl drive::RoundOps for LiveOps<'_> {
         read
     }
 
-    fn escape(&mut self, member: &Member, suite: &str, rerun: Option<JobResult>) {
-        let paths = self
-            .changed
-            .get(&member.id)
-            .cloned()
-            .unwrap_or_default()
-            .join(",");
-        let evidence = format!("round {} evidence: {}", self.round, self.evidence);
-        let rerun_rc = rerun.map(|r| if r == JobResult::Green { 0 } else { 1 });
-        let report = io::record_escape(
-            self.env,
-            self.repo,
-            self.wt,
-            &self.start_sha,
-            member,
-            suite,
-            &self.round,
-            &paths,
-            &evidence,
-            rerun_rc,
-        );
-        println!("batcher {}: {report}", self.repo.name);
-    }
 }
 
 /// The commit `rev` names in `repo`, if any.
@@ -869,19 +836,6 @@ fn git_rev(repo: &Repo, rev: &str) -> Option<String> {
     o.status
         .success()
         .then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
-}
-
-/// S's suspects: `# covers:` read from the round tree's own copy of the suite (the selector
-/// crate's parser, sp-wx2tw), members ordered by attrib::suspect_order.
-fn suspects_in(
-    wt: &Path,
-    changed: &BTreeMap<String, Vec<String>>,
-    suite: &str,
-    members: &[String],
-) -> Vec<String> {
-    let text = std::fs::read_to_string(wt.join("spira").join(suite)).unwrap_or_default();
-    let covers = suite_select::header::covers_of(&text);
-    batcher::attrib::suspect_order(suite, covers.as_deref(), members, changed)
 }
 
 /// Resets the round worktree to `start_sha` and merges `members` in order. Same closure rule
@@ -1025,36 +979,11 @@ fn stabilize_round(
     let round_branch = format!("spira/batcher-attr/{}-{round}", repo.name);
     io::set_branch(repo, &round_branch, &io::head_of(wt)?)?;
 
-    let history =
-        std::fs::read_to_string(tsd::family_path(&env_.run, "suite-timing")).unwrap_or_default();
-    let ordered = order::longest_first(&io::all_suites(repo, &round_branch)?, &history);
-    if !ordered.unmeasured.is_empty() {
-        println!(
-            "batcher {}: ALARM no recorded wall time for {} — scheduled first",
-            repo.name,
-            ordered.unmeasured.join(",")
-        );
-    }
-    let suites = ordered.list;
-    if suites.is_empty() && repo.land == Land::Forge {
+    if repo.land == Land::Forge || (repo.land == Land::Local && gate::own::declares_own_testenv(wt)) {
         let head = io::head_of(wt)?;
         return Ok(Stabilized::Stable(StableRound {
             members,
             head,
-            green_branch: round_branch,
-            attribution_seconds: None,
-            regreen_seconds: None,
-            staged: None,
-            deny: None,
-            claimed: vec![],
-        }));
-    }
-    if suites.is_empty() && repo.land == Land::Local && gate::own::declares_own_testenv(wt) {
-        let head = io::head_of(wt)?;
-        return Ok(Stabilized::Stable(StableRound {
-            members,
-            head,
-            green_branch: round_branch,
             attribution_seconds: None,
             regreen_seconds: None,
             staged: None,
@@ -1128,9 +1057,9 @@ fn stabilize_round(
     };
     let budget = batcher::attrib::Budget::with_default(env_.maxpar, env_.round_slots);
     let round_members = members.clone();
-    let end = drive::attribute_round(&mut runner, &mut ops, &suites, members, budget);
+    let end = drive::attribute_round(&mut runner, &mut ops, &[], members, budget);
     if end.is_err() && runner.install_failed() {
-        let fault = attribute_install(&mut runner, &round_members, &suites);
+        let fault = attribute_install(&mut runner, &round_members, &[]);
         install_fault_outcome(repo, &mut ops, &round_members, &fault);
     }
     let harness_fault = runner.harness_fault();
@@ -1155,17 +1084,12 @@ fn stabilize_round(
             attribution_secs,
         } => {
             let head = io::head_of(wt)?;
-            let green_branch = if git_rev(repo, &round_branch).as_deref() == Some(head.as_str()) {
-                round_branch
-            } else {
-                let b = format!("{round_branch}-survivors");
-                io::set_branch(repo, &b, &head)?;
-                b
-            };
+            if git_rev(repo, &round_branch).as_deref() != Some(head.as_str()) {
+                io::set_branch(repo, &format!("{round_branch}-survivors"), &head)?;
+            }
             Ok(Stabilized::Stable(StableRound {
                 members,
                 head,
-                green_branch,
                 attribution_seconds: attribution_secs,
                 regreen_seconds: ops.first_red.map(|f| now().saturating_sub(f)),
                 staged,
@@ -1325,14 +1249,7 @@ fn finish_local_round(
             repo.name, stable.head
         );
     } else {
-        let attest = if gate::own::declares_own_testenv(wt) {
-            None
-        } else {
-            Some((
-                stable.head.as_str(),
-                io::all_suites(repo, &stable.green_branch)?.len(),
-            ))
-        };
+        let attest = (!gate::own::declares_own_testenv(wt)).then_some((stable.head.as_str(), 0));
         match io::round_certify(env_, repo, batch, attest, Some(&head)) {
             io::Certified::Green => println!(
                 "batcher {}: certified the round's tree (round GREEN at {})",
@@ -1804,7 +1721,6 @@ fn follow_promoted(
         StableRound {
             members,
             head: p.head.clone(),
-            green_branch: String::new(),
             attribution_seconds: None,
             regreen_seconds: None,
             staged: None,
@@ -2269,11 +2185,10 @@ fn attribute_in(
         .collect();
     let round = now().to_string();
     let round_branch = format!("spira/batcher-attr/{}-{round}", repo.name);
-    let history = std::fs::read_to_string(tsd::family_path(&env_.run, "suite-timing")).unwrap_or_default();
-    let listed = io::set_branch(&repo, &round_branch, &io::head_of(&wt)?).and_then(|()| io::all_suites(&repo, &round_branch));
+    let named = io::set_branch(&repo, &round_branch, &io::head_of(&wt)?);
     let budget = batcher::attrib::Budget::with_default(env_.maxpar, env_.round_slots);
     let mut edge = LiveEdge { o, env_: &env_, repo: &repo, wt: &wt, start_sha, round_branch, round, given };
-    judge::attribute(o, &mut edge, members, listed, &history, budget)
+    judge::attribute(o, &mut edge, members, named, budget)
 }
 
 struct LiveEdge<'a> {
@@ -2406,21 +2321,6 @@ fn changed_paths(repo: &Repo, tip: &str) -> Result<Vec<String>, String> {
     Ok(diff.lines().map(str::to_string).collect())
 }
 
-fn suite_own(repo: &Repo, suite: &str) -> Vec<String> {
-    let path = format!("spira/{suite}");
-    let text = gitport::output(spira_config::bounded::bounded("git")
-        .arg("-C")
-        .arg(&repo.path)
-        .args(["show", &format!("{}:{path}", repo.base)]))
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default();
-    let mut own = vec![path];
-    own.extend(suite_select::header::covers_of(&text).unwrap_or_default());
-    own
-}
-
 fn path_attribute(o: &Opts) -> Result<ExitCode, String> {
     use batcher::pathattr::{attribute, parse_reds, MemberPaths, Verdict};
     let home = o.home.clone().ok_or("SPIRA_HOME unset (pass --home)")?;
@@ -2433,7 +2333,7 @@ fn path_attribute(o: &Opts) -> Result<ExitCode, String> {
     let repo = find_repo(&env_, &o.repo)?;
     for r in &mut reds {
         if r.own.is_empty() {
-            r.own = suite_own(&repo, &r.suite);
+            r.own = vec![format!("spira/{}", r.suite)];
         }
     }
     let mut members = Vec::new();
@@ -2807,14 +2707,13 @@ mod tests {
         std::fs::write(dir.path().join("integration.json"), r#"{"stage":"integration-tests","verdict":"red","failed":["x"]}"#).unwrap();
         let red = io::red_test_phases(dir.path());
         assert_eq!(red, ["integration-tests"]);
-        assert_eq!(blocks_attribution(&[], &red, &[], Some(dir.path())), None);
+        assert_eq!(blocks_attribution(&red, &[], Some(dir.path())), None);
         let green = testkit::TempDir::new("batcher-cut-green-tier");
         std::fs::write(green.path().join("unit.json"), r#"{"stage":"unit-tests","verdict":"green"}"#).unwrap();
         let none = io::red_test_phases(green.path());
         assert!(none.is_empty());
-        let why = blocks_attribution(&[], &none, &[], Some(green.path())).expect("blocks");
+        let why = blocks_attribution(&none, &[], Some(green.path())).expect("blocks");
         assert!(why.contains(&green.path().display().to_string()));
-        assert_eq!(blocks_attribution(&["test-a.sh".into()], &none, &[], None), None);
     }
 
     #[test_id(ttj3ecv)]
@@ -2824,8 +2723,8 @@ mod tests {
         std::fs::write(dir.path().join("fence-x.result"), "red 1 1 - - - 1\n").unwrap();
         let red = vm::red_filters(dir.path());
         assert_eq!(red, ["fence-x"]);
-        assert_eq!(blocks_attribution(&[], &[], &red, Some(dir.path())), None);
-        let why = blocks_attribution(&[], &[], &[], Some(dir.path())).expect("blocks");
+        assert_eq!(blocks_attribution(&[], &red, Some(dir.path())), None);
+        let why = blocks_attribution(&[], &[], Some(dir.path())).expect("blocks");
         assert!(why.contains("no red lint or fence"), "{why}");
     }
 
@@ -2836,17 +2735,17 @@ mod tests {
         std::fs::write(dir.path().join("fence-round-image.result"), "red 1 0 - - - 1\n").unwrap();
         let red = vm::red_filters(dir.path());
         assert_eq!(red, ["fence-round-image"]);
-        assert_eq!(blocks_attribution(&[], &[], &red, Some(dir.path())), None);
+        assert_eq!(blocks_attribution(&[], &red, Some(dir.path())), None);
     }
 
     #[test_id(txzu9dk)]
     #[test]
     fn a_pass_red_only_in_workspace_build_is_a_red_the_round_can_attribute() {
         let dir = testkit::TempDir::new("batcher-cut-red-build");
-        let why = blocks_attribution(&[], &[], &[], Some(dir.path())).expect("blocks");
+        let why = blocks_attribution(&[], &[], Some(dir.path())).expect("blocks");
         assert!(why.contains("no workspace-build output"), "{why}");
         std::fs::write(dir.path().join("workspace-build.out"), "error[E0063]: x\n").unwrap();
-        assert_eq!(blocks_attribution(&[], &[], &[], Some(dir.path())), None);
+        assert_eq!(blocks_attribution(&[], &[], Some(dir.path())), None);
     }
 
     #[test_id(t4l2ed1)]
@@ -2858,7 +2757,7 @@ mod tests {
         std::fs::create_dir(d.path().join("results")).unwrap();
         put("results/deny-list", "# test-registry deny-list at=1 rows=0\n");
         put("results/workspace-build.out", "error[E0063]: missing field `subject`\n   --> lc/src/a.rs:1:2\nerror[E0425]: second\n   --> lc/src/b.rs:1:2\n");
-        put("round.json", r#"{"batch":"b1","base":"base","cut_head":"h","head":"h","members":[{"id":"sp-a","tip":"t","changed":["lc/src/a.rs"]}],"red_suites":["workspace-build"],"place":null,"round_commit_paths":[],"tree_suites":[]}"#);
+        put("round.json", r#"{"batch":"b1","base":"base","cut_head":"h","head":"h","members":[{"id":"sp-a","tip":"t","changed":["lc/src/a.rs"]}],"red_suites":["workspace-build"],"place":null,"round_commit_paths":[]}"#);
         put("expect.json", r#"{"ejected":["sp-a"],"survivors":[]}"#);
         let scratch = testkit::TempDir::new("batcher-cut-sole-build-run");
         let fx = Fixture::load(d.path(), scratch.path()).unwrap();
@@ -2867,20 +2766,11 @@ mod tests {
         let o = parse(&argv).unwrap();
         let mut edge = ReplayEdge::new(&fx, false);
         let budget = batcher::attrib::Budget::with_default(2, None);
-        let line = judge::attribute(&o, &mut edge, bare_members(&fx.members()), Ok(vec![]), "", budget).unwrap();
+        let line = judge::attribute(&o, &mut edge, bare_members(&fx.members()), Ok(()), budget).unwrap();
         assert!(matches!(batcher_cut::attribute::Attribution::parse(&line), Some(batcher_cut::attribute::Attribution::Emptied(_))), "{line}");
         let done = edge.done.borrow();
         assert_eq!(done.ejected, ["sp-a"], "{line}");
         assert!(done.evidence[0].1.starts_with("error[E0063] at lc/src/a.rs:1: missing field `subject` "), "{:?}", done.evidence);
-    }
-
-    #[test_id(tt91g2o)]
-    #[test]
-    fn named_suites_narrow_the_corpus_and_drop_names_the_tree_lacks() {
-        let all = vec!["test-a.sh".to_string(), "test-b.sh".to_string()];
-        assert_eq!(named_suites(all.clone(), None), all);
-        assert_eq!(named_suites(all.clone(), Some("test-b.sh, test-z.sh")), ["test-b.sh"]);
-        assert!(named_suites(all, Some("test-z.sh")).is_empty());
     }
 
     #[test_id(t4id56l)]
