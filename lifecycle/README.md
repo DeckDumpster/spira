@@ -14,15 +14,15 @@ The crate builds no program. Its dependencies are `serde` and `serde_json` only.
 | Module | What other crates use |
 |---|---|
 | `lib.rs` | `Version` (a `u64` compare-and-swap token), `Outcome<Row>` (`applied`, `row`, `refusal`), `Refusal` (every reason a transition can be refused) |
-| `bead` | `LifecycleRow`, `BeadState`, `BeadEvent`, `BeadEventKind`, `HoldKind`, `BreakGlass`, `apply`, `legal_edges`, `event_names`, the stack helpers `stale_stack_entries`, `submit_refusal_for_stale_stack`, `claim_refusal_for_stale_stack`, and the wait-hold helpers |
+| `bead` | `LifecycleRow`, `BeadState`, `BeadEvent`, `BeadEventKind`, `HoldKind`, `BreakGlass`, `apply`, `legal_edges`, `event_names`, the stack helpers `stale_stack_entries`, `submit_refusal_for_stale_stack`, `claim_refusal_for_stale_stack` |
 | `reason` | The closed vocabularies `ReturnedReason`, `GateRedReason`, `DropReason`, `HoldCause` |
-| `delivery` | `DeliveryRow`, `DeliveryMode`, `DeliveryState`, `DeliveryEvent`, `apply` |
+| `delivery` | `DeliveryRow`, `Mode`, `DeliveryState`, `DeliveryEvent`, `apply` |
 | `batch` | `BatchRow`, `BatchState`, `BatchEvent`, `apply`, `PASS_RUNNING_EXIT` |
 | `ask` | `AskRow`, `AskState`, `AskEvent`, `apply` |
 | `mending` | `MendingRow`, `MendingState`, `apply`, `assess`, `hand_fix_refusal`, `required_checks`, `may_settle_unpicked`, `MEND_CAP_PER_BEAD` |
 | `classify` | `classify(BeadFacts)`: the state a bead's recorded facts imply, with any contradictions among them |
 | `provenance` | `parse_close_reason`, `refuse_external`, `trace`: rules for beads that came from an external issue |
-| `replay` | `fold_bead`, `fold_delivery`, `fold_batch`: rebuild a row from its event log |
+| `replay` | `fold_bead`, `fold_batch`: rebuild a row from its event log |
 
 Every event has the same envelope: `expect` (the state the sender believes the row is in), `version` (the row
 version the sender read), `actor` (one word naming the sender) and `kind` (the event, with its fields). Rows and
@@ -87,9 +87,8 @@ Invariants that `apply` holds after every applied event:
   came from, so that a release or a dead holder returns the bead to that state (`READY` or `REWORK`).
 - Entering `REWORK` clears the holder, persona and lease.
 - Entering a terminal state clears the holder, every hold, the manual-hold record and any takeover.
-- A terminal row refuses everything with `Terminal`, with two exceptions: the actor `delivered-correction` may
-  move `DROPPED` to `DONE`, and the actor `classifier` may reclassify a terminal row whose reason is the residue
-  rule (`residue-closed-no-landing-evidence`).
+- A terminal row refuses everything with `Terminal`, with one exception: the actor `delivered-correction` may
+  move `DROPPED` to `DONE`.
 - While an ask hold stands, the events that would end the bead (`Done`, `ContentOnBase`, `Supersede`, `Drop`) and
   a plain `Unhold` of the ask are refused as `AwaitingReply`. Only `Reply` or `AskWithdrawn` lifts an ask hold.
 - A bead delivered straight from `SUBMITTED` carries the reason `delivered-from-submitted`; it is a provisional
@@ -97,17 +96,14 @@ Invariants that `apply` holds after every applied event:
 
 ### The delivery machine
 
-A delivery row records one attempt to land a bead, in one of four modes. `queue` and `local` rows start at
-`QUEUED` and are cut into a batch (`BATCHED`); `pr` rows start at `PR_OPEN`; `push` rows start at `PUSHING`.
-Each ends at `EXITED` with an exit of delivered, returned or requeued. A `local` row then continues through
-`PUBLISHING` to `PUBLISHED` or `PUBLISH_RED`, which tracks the push of the landed commit to the forge and its
-CI (`pending`, `running`, `green`, `red`, forward only). Publish events never touch the bead row.
+A delivery row records one attempt to land a bead in a round. It starts at `QUEUED`, is cut into a batch
+(`BATCHED`) and ends at `EXITED` with an exit of delivered, returned or requeued.
 
 ### The batch machine
 
 A batch row follows a round: `OPEN` while members are added, `CI_RUNNING` while a pass runs (first the `build`
-phase, then `suites`), `GREEN` when a pass succeeds, `LANDING` and `DEPLOYING` while the result is put on the
-base, and `ATTRIBUTING` while a failed pass is examined. A pass is one numbered run of the gate over the batch;
+phase, then `suites`), `GREEN` when a pass succeeds, `REBUILDING` when the base moved under it, and
+`ATTRIBUTING` while a failed pass is examined. A pass is one numbered run of the gate over the batch;
 events for an older pass than the row's are `LateBoundary`. A batch built on top of another, unfinished batch
 starts as `STAGED` and is promoted or discarded. Terminal states are `LANDED`, `SETTLED`, `ABANDONED` and
 `DISCARDED`.
@@ -146,7 +142,7 @@ The crate has no error type besides `Refusal`. Each variant names the rule that 
 | `Terminal` | The row is in a terminal state | Nothing |
 | `MalformedTip`, `TipMismatch`, `StaleTip` | The tip is not 40 hex characters, or is not the row's tip | Send the right tip |
 | `EjectedRedTip` | The tip was ejected from a round as red | Submit a different tip, or `Absolve` with break-glass |
-| `DepthExceeded`, `NotInStack`, `StackStale`, `StackUnchanged` | The stack is too deep, does not name the prerequisite, is built on a tip that moved, or is the same stack that just failed | Rebase onto the current prerequisites |
+| `DepthExceeded`, `StackStale`, `StackUnchanged` | The stack is too deep, is built on a tip that moved, or is the same stack that just failed | Rebase onto the current prerequisites |
 | `AwaitingReply` | An ask hold stands | `Reply` or `AskWithdrawn` |
 | `ManualHoldReason`, `NotManuallyHeld`, `BreakGlassIncomplete` | An operator override is missing its reason, its hold or part of its evidence | Supply it |
 | `NotHolder`, `TakenOver` | The sender is not the row's holder, or the bead is reserved | Only the holder or owner may send it |
@@ -159,7 +155,7 @@ Unit tests sit in each module. The bead, delivery, batch, ask and mending tests 
 pair and assert the outcome, so a new state or event without a decision fails to compile or fails a test.
 `legal_edges` is checked against the same table, and rows and events are round-tripped through JSON. `replay`
 has a test that a log with refusals folds to the same row. One integration test, `tests/delivery_properties.rs`,
-uses `proptest` to show that only `queue` and `local` rows can be cut into a batch. `coverage-scope.toml` names
+uses `proptest` to show that only a `QUEUED` row can be cut into a batch. `coverage-scope.toml` names
 `primary_transition` in `src/batch.rs` for coverage.
 
 There are no fakes because there is nothing to fake. What the crate cannot test is whether callers send the

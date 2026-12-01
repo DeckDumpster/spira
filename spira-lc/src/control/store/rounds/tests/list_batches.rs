@@ -174,14 +174,14 @@ fn a_round_without_batch_events_makes_list_batches_name_the_migration() {
     assert_eq!(r.lc(&["list", "--batches", "--batch", "b-001"]).0, 0, "a round that has the field still lists");
 }
 
-/// Migration 6 fills `batch_events` with the events `fold_batch_events` keeps: the two lists
-/// name the same events.
+/// Migration 6 fills `batch_events` from history: it selects every event `fold_batch_events`
+/// keeps.
 #[test_id(tslzvkv)]
 #[test]
 fn migration_6_selects_the_events_the_fold_keeps() {
     let sql = state_store_sqlite::MIGRATIONS[5].join("\n");
     let listed: Vec<&str> = crate::passes::FETCHED.split(',').collect();
-    assert_eq!(listed.len(), 8);
+    assert_eq!(listed.len(), 7);
     for quoted in listed {
         assert!(sql.contains(quoted), "{quoted} is fetched but migration 6 does not select it");
     }
@@ -193,9 +193,9 @@ fn migration_6_selects_the_events_the_fold_keeps() {
 #[test]
 fn every_batch_state_is_listed_as_open_or_is_terminal() {
     use lifecycle::batch::BatchState::*;
-    for s in [Staged, Open, CiRunning, Green, Landing, Deploying, Attributing, Rebuilding, Landed, Settled, Abandoned, Discarded] {
+    for s in [Staged, Open, CiRunning, Green, Attributing, Rebuilding, Landed, Settled, Abandoned, Discarded] {
         match s {
-            Staged | Open | CiRunning | Green | Landing | Deploying | Attributing | Rebuilding => {
+            Staged | Open | CiRunning | Green | Attributing | Rebuilding => {
                 assert!(super::OPEN_BATCH_STATES.contains(&s) && !s.is_terminal(), "{s:?}")
             }
             Landed | Settled | Abandoned | Discarded => {

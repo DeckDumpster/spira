@@ -264,14 +264,14 @@ fn unlanded(batch: &str, state: &str, age_s: u64) -> Unlanded {
 #[test]
 fn a_round_that_passed_and_has_not_landed_in_five_minutes_pages_once_and_a_fresh_one_does_not() {
     let mut s = landed(400);
-    s.snap.unlanded = vec![unlanded("b-old", "GREEN", 300), unlanded("b-fresh", "LANDING", 299)];
+    s.snap.unlanded = vec![unlanded("b-old", "GREEN", 300), unlanded("b-fresh", "GREEN", 299)];
     let w = Arc::new(Mutex::new(s.clone()));
     let mut r = rig(w.clone());
     let pages = crate::said(&r);
     assert!(pages.len() == 1 && pages[0].contains("round b-old passed 300s ago and has not landed (still GREEN)") && !pages[0].contains("b-fresh"), "{pages:?}");
     r.advance(CADENCE_MS).unwrap();
     assert_eq!(crate::said(&r).len(), 1, "paged once while it stands");
-    s.snap.unlanded = vec![unlanded("b-fresh", "LANDING", 301)];
+    s.snap.unlanded = vec![unlanded("b-fresh", "GREEN", 301)];
     *w.lock().unwrap() = s;
     r.advance(CADENCE_MS).unwrap();
     assert_eq!(crate::said(&r).len(), 2, "the fresh one is paged when it crosses five minutes");
@@ -309,13 +309,13 @@ fn no_leftover_records_means_no_clear_effect() {
 
 #[test_id(ta2tgkp)]
 #[test]
-fn green_runs_are_counted_from_each_rounds_passes_and_unlanded_means_green_or_landing_with_its_age() {
+fn green_runs_are_counted_from_each_rounds_passes_and_unlanded_means_green_with_its_age() {
     use spira_runtime::world::{round_counts, unlanded_rounds};
     let b = |id: &str, state: &str, last: u64, verdicts: &[&str]| serde_json::json!({ "batch_id": id, "repo": "a", "state": state, "last_at": last, "passes": verdicts.iter().map(|v| serde_json::json!({ "verdict": v })).collect::<Vec<_>>() });
-    let rows = [b("x", "GREEN", 9_000, &["red", "green"]), b("y", "LANDED", 9_500, &["green"]), b("z", "LANDING", 9_900, &["green"]), b("w", "OPEN", 9_900, &["red"])];
+    let rows = [b("x", "GREEN", 9_000, &["red", "green"]), b("y", "LANDED", 9_500, &["green"]), b("z", "GREEN", 9_900, &["green"]), b("w", "OPEN", 9_900, &["red"])];
     assert_eq!(round_counts(&rows, 10_000, 7_200)[0].green_runs, 3);
     let got = unlanded_rounds(&rows, 10_000);
-    assert_eq!(got, [Unlanded { repo: "a".into(), batch: "x".into(), state: "GREEN".into(), age_s: 1_000 }, Unlanded { repo: "a".into(), batch: "z".into(), state: "LANDING".into(), age_s: 100 }]);
+    assert_eq!(got, [Unlanded { repo: "a".into(), batch: "x".into(), state: "GREEN".into(), age_s: 1_000 }, Unlanded { repo: "a".into(), batch: "z".into(), state: "GREEN".into(), age_s: 100 }]);
 }
 
 #[test_id(tqyf5c7)]

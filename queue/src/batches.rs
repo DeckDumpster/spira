@@ -59,13 +59,11 @@ impl BatchRecord {
 /// Every state the batch machine has not ended, as a record can hold it: serde's name for the
 /// variant, which spira-lc writes, and the machine's word, so no spelling hides an open round.
 fn open_spellings() -> Vec<String> {
-    const OPEN: [BatchState; 8] = [
+    const OPEN: [BatchState; 6] = [
         BatchState::Staged,
         BatchState::Open,
         BatchState::CiRunning,
         BatchState::Green,
-        BatchState::Landing,
-        BatchState::Deploying,
         BatchState::Attributing,
         BatchState::Rebuilding,
     ];

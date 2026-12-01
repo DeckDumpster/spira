@@ -377,26 +377,11 @@ pub enum BeadEventKind {
     /// Break-glass only for a verification hold (or one from before holds named a purpose)
     /// on a REWORK row whose tip a round ejected red; a sequencing hold lifts bare.
     Unhold { kind: HoldKind, #[serde(default, skip_serializing_if = "BreakGlass::is_empty")] break_glass: BreakGlass },
-    /// Machine-emitted (design §1), same transaction as the prerequisite's backwards move,
-    /// for every dependent whose `stack` names `(prereq, tip)`. Per-state outcomes: READY
-    /// re-applies the wait hold; WORKING/IN_DELIVERY/REWORK record it in `reason` and stay
-    /// put (whether the stack is still fresh enough to `submit`/`deliver` is a multi-row
-    /// check — `stale_stack_entries` — the caller makes against live prerequisite rows, the
-    /// same way `claim` does); SUBMITTED/CERTIFIED move to REWORK.
-    BaseWithdrawn { prereq: String, tip: String },
-    /// A prerequisite named in `stack` reached LANDED: it drops out of `stack` (design §1:
-    /// "a LANDED prerequisite drops out of every dependent's stack").
-    PrereqLanded { prereq: String },
     /// The operator's answer to an `ask`, carrying the reply's message id. The only event
     /// that lifts the ask hold, and so the only way an escalation gate reaches a close.
     Reply { message_id: String },
     /// The ask was withdrawn with no answer. Lifts the ask hold by its own event, never by a reply.
     AskWithdrawn,
-    /// The classifier's own correction of a row it wrote from a rule that has since changed.
-    /// Only actor `classifier` may send it, never to a WORKING row, and a terminal row accepts
-    /// it only while its reason is [`RESIDUE_RULE`] — the default the classifier writes when
-    /// it saw no evidence at all, not a conclusion anything else acted on.
-    Reclassify { state: BeadState, rule: String },
     /// The holder's own lease renewal (sp-2jf0a): a WORKING row's `lease_until` advances to
     /// the given deadline. Only the row's current holder (the event's `actor`) may send it,
     /// and only forward — a lease never shrinks. A holder that stops renewing (a dead dwarf)
@@ -473,8 +458,7 @@ impl BreakGlass {
     }
 }
 
-/// The classifier's no-evidence default for a closed bead; the one terminal reason a
-/// [`BeadEventKind::Reclassify`] may overwrite.
+/// The classifier's no-evidence default for a closed bead.
 pub const RESIDUE_RULE: &str = "residue-closed-no-landing-evidence";
 
 /// The only actor whose `Done` may move a DROPPED row to DONE: the correction of hand-delivered
@@ -569,18 +553,6 @@ fn tip_mismatch(row: &LifecycleRow, event_tip: &str) -> Outcome<LifecycleRow> {
 
 fn depth_exceeded(row: &LifecycleRow, depth: u32, max: u32) -> Outcome<LifecycleRow> {
     Outcome::refuse(row.clone(), Refusal::DepthExceeded { depth, max })
-}
-
-fn not_in_stack(row: &LifecycleRow, prereq: &str, tip: &str) -> Outcome<LifecycleRow> {
-    Outcome::refuse(row.clone(), Refusal::NotInStack { prereq: prereq.to_string(), tip: tip.to_string() })
-}
-
-/// A `base_withdrawn(prereq, tip)` is evidence about this row only when `stack` still names
-/// exactly that tip for that prerequisite — otherwise it is a cascade aimed at a stale or
-/// unrelated view of this row, refused the same way a tip mismatch is (design §1: "the tip
-/// invariant, extended").
-fn base_withdrawn_applies(row: &LifecycleRow, prereq: &str, tip: &str) -> bool {
-    row.stack.get(prereq).map(String::as_str) == Some(tip)
 }
 
 /// A red verdict on the tree itself bars that tip from resubmission; a rebase conflict or a
@@ -761,22 +733,6 @@ fn apply_transition(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow>
             let mut new = row.clone();
             new.state = BeadState::Done;
             new.reason = Some(delivers.clone());
-            new.version += 1;
-            Outcome::applied(new)
-        }
-        BeadEventKind::Reclassify { state, rule } => {
-            if ev.actor != "classifier" || row.state == BeadState::Working {
-                return illegal(row, &ev.kind);
-            }
-            if row.state.is_terminal() && row.reason.as_deref() != Some(RESIDUE_RULE) {
-                return terminal(row);
-            }
-            if row.state == *state && row.reason.as_deref() == Some(rule.as_str()) {
-                return illegal(row, &ev.kind);
-            }
-            let mut new = row.clone();
-            new.state = *state;
-            new.reason = Some(rule.clone());
             new.version += 1;
             Outcome::applied(new)
         }
@@ -968,9 +924,7 @@ fn apply_transition(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow>
         | BeadEventKind::Deliver
         | BeadEventKind::Delivered { .. }
         | BeadEventKind::Returned { .. }
-        | BeadEventKind::Requeued { .. }
-        | BeadEventKind::BaseWithdrawn { .. }
-        | BeadEventKind::PrereqLanded { .. } => primary_transition(row, &ev.kind),
+        | BeadEventKind::Requeued { .. } => primary_transition(row, &ev.kind),
 
         BeadEventKind::Resubmit { tip, break_glass } => {
             if matches!(row.state, BeadState::Ready | BeadState::Rework) {
@@ -1038,7 +992,7 @@ fn apply_transition(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow>
     }
 }
 
-/// The state-specific half of the table: the 12 events above, crossed with all 10 states.
+/// The state-specific half of the table: the primary events, crossed with every state.
 /// Every arm is named explicitly; no `_` pattern appears anywhere in this function.
 fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<LifecycleRow> {
     // Deliberately not `use BeadState::*`: `BeadState::Done` and `BeadEventKind::Done`
@@ -1061,22 +1015,6 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
                 new.lease_until = Some(*lease_until);
                 new.stack = stack.clone();
                 new.stack_depth = *stack_depth;
-                new.version += 1;
-                Outcome::applied(new)
-            }
-            // Not yet claimed: the wait hold this bead's own `blocks` edge already carries
-            // is simply re-applied (design §1's base_withdrawn table, the READY row). There
-            // is no stack to check — an unclaimed bead's `stack` (if any survives an earlier
-            // release) is superseded wholesale by its next `claim`.
-            BaseWithdrawn { prereq: _, tip: _ } => {
-                let mut new = row.clone();
-                new.holds.insert(HoldKind::Wait);
-                new.version += 1;
-                Outcome::applied(new)
-            }
-            PrereqLanded { prereq } => {
-                let mut new = row.clone();
-                new.stack.remove(prereq);
                 new.version += 1;
                 Outcome::applied(new)
             }
@@ -1105,7 +1043,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             }
             Release | HolderDead | Submit { .. } | GatePass { .. } | GateRed { .. }
             | GateInfra { .. } | GateNothing { .. } | Deliver | Delivered { .. } | Returned { .. } | Requeued { .. }
-            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Reclassify { .. } | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | Absolve { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } => illegal(row, kind),
+            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | Absolve { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } => illegal(row, kind),
         },
 
         BeadState::Open => illegal(row, kind),
@@ -1149,25 +1087,6 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
                 new.version += 1;
                 Outcome::applied(new)
             }
-            // Stays WORKING; the holder is told outside this crate. Whether the row's
-            // `submit` is refused for still naming this withdrawn tip is a multi-row check
-            // (`stale_stack_entries` against the live prerequisite) the caller makes before
-            // ever proposing the `submit` event — the same split `claim` uses.
-            BaseWithdrawn { prereq, tip } => {
-                if !base_withdrawn_applies(row, prereq, tip) {
-                    return not_in_stack(row, prereq, tip);
-                }
-                let mut new = row.clone();
-                new.reason = Some(format!("base_withdrawn: {prereq} {tip}"));
-                new.version += 1;
-                Outcome::applied(new)
-            }
-            PrereqLanded { prereq } => {
-                let mut new = row.clone();
-                new.stack.remove(prereq);
-                new.version += 1;
-                Outcome::applied(new)
-            }
             // The holder check is `apply_transition`'s; here only "forward, never back".
             Renew { lease_until } => {
                 if row.lease_until.is_some_and(|cur| *lease_until <= cur) {
@@ -1181,7 +1100,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             Delivered { merge_sha, proof: _ } => landed_under_holder(row, merge_sha),
             Claim { .. } | GatePass { .. } | GateRed { .. } | GateInfra { .. } | GateNothing { .. } | Deliver
             | Returned { .. } | Requeued { .. }
-            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Reclassify { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | Absolve { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } | Resubmit { .. } => illegal(row, kind),
+            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | Absolve { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } | Resubmit { .. } => illegal(row, kind),
         },
 
         BeadState::Submitted => match kind {
@@ -1269,25 +1188,9 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
                 new.version += 1;
                 Outcome::applied(new)
             }
-            BaseWithdrawn { prereq, tip } => {
-                if !base_withdrawn_applies(row, prereq, tip) {
-                    return not_in_stack(row, prereq, tip);
-                }
-                let mut new = row.clone();
-                new.state = BeadState::Rework;
-                new.reason = Some(format!("base_withdrawn: {prereq} {tip}"));
-                new.version += 1;
-                Outcome::applied(new)
-            }
-            PrereqLanded { prereq } => {
-                let mut new = row.clone();
-                new.stack.remove(prereq);
-                new.version += 1;
-                Outcome::applied(new)
-            }
             Claim { .. } | Release | Done { .. } | Delivered { .. }
             | Returned { .. } | Requeued { .. }
-            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Reclassify { .. } | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | Absolve { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } | Resubmit { .. } => illegal(row, kind),
+            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | Absolve { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } | Resubmit { .. } => illegal(row, kind),
         },
 
         BeadState::Certified => match kind {
@@ -1327,25 +1230,9 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
                 new.version += 1;
                 Outcome::applied(new)
             }
-            BaseWithdrawn { prereq, tip } => {
-                if !base_withdrawn_applies(row, prereq, tip) {
-                    return not_in_stack(row, prereq, tip);
-                }
-                let mut new = row.clone();
-                new.state = BeadState::Rework;
-                new.reason = Some(format!("base_withdrawn: {prereq} {tip}"));
-                new.version += 1;
-                Outcome::applied(new)
-            }
-            PrereqLanded { prereq } => {
-                let mut new = row.clone();
-                new.stack.remove(prereq);
-                new.version += 1;
-                Outcome::applied(new)
-            }
             Claim { .. } | Release | HolderDead | Done { .. } | GatePass { .. }
             | GateInfra { .. } | GateNothing { .. } | Delivered { .. } | Returned { .. } | Requeued { .. }
-            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Reclassify { .. } | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | Absolve { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } | Resubmit { .. } => {
+            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | Absolve { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } | Resubmit { .. } => {
                 illegal(row, kind)
             }
         },
@@ -1388,23 +1275,6 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
                 new.version += 1;
                 Outcome::applied(new)
             }
-            // Its batch member is marked for eject with the prerequisite (design §1); the
-            // actual eject/REWORK move happens through `returned(batch-ejected)`, above.
-            BaseWithdrawn { prereq, tip } => {
-                if !base_withdrawn_applies(row, prereq, tip) {
-                    return not_in_stack(row, prereq, tip);
-                }
-                let mut new = row.clone();
-                new.reason = Some(format!("base_withdrawn: {prereq} {tip}"));
-                new.version += 1;
-                Outcome::applied(new)
-            }
-            PrereqLanded { prereq } => {
-                let mut new = row.clone();
-                new.stack.remove(prereq);
-                new.version += 1;
-                Outcome::applied(new)
-            }
             // A red verdict that lands while the bead is already in a round is recorded, not
             // dropped: the row stays IN_DELIVERY and its reason marks the member for eject.
             GateRed { tip, reason, .. } => {
@@ -1418,7 +1288,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             }
             Claim { .. } | Release | HolderDead | Submit { .. } | Done { .. } | GatePass { .. }
             | GateInfra { .. } | GateNothing { .. } | Deliver
-            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Reclassify { .. } | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | Absolve { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } | Resubmit { .. } => illegal(row, kind),
+            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | Absolve { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } | Resubmit { .. } => illegal(row, kind),
         },
 
         BeadState::Rework => match kind {
@@ -1441,21 +1311,6 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
                 new.version += 1;
                 Outcome::applied(new)
             }
-            BaseWithdrawn { prereq, tip } => {
-                if !base_withdrawn_applies(row, prereq, tip) {
-                    return not_in_stack(row, prereq, tip);
-                }
-                let mut new = row.clone();
-                new.reason = Some(format!("base_withdrawn: {prereq} {tip}"));
-                new.version += 1;
-                Outcome::applied(new)
-            }
-            PrereqLanded { prereq } => {
-                let mut new = row.clone();
-                new.stack.remove(prereq);
-                new.version += 1;
-                Outcome::applied(new)
-            }
             // The concierge re-tips a bead it holds and admits it to a round: the round's full
             // suite is the certification, so no gate verdict is needed. Refused unless the row
             // carries a manual hold, so a bead nobody holds cannot be re-tipped this way.
@@ -1474,10 +1329,10 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             Delivered { merge_sha, proof: _ } => landed_under_holder(row, merge_sha),
             Release | HolderDead | Submit { .. } | Done { .. } | GatePass { .. } | GateRed { .. }
             | GateInfra { .. } | GateNothing { .. } | Deliver | Returned { .. } | Requeued { .. }
-            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Reclassify { .. } | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | Absolve { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } => illegal(row, kind),
+            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | Absolve { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } => illegal(row, kind),
         },
 
-        // Terminal states: every one of the 19 events is illegal here, because there is no
+        // Terminal states: every primary event is illegal here, because there is no
         // outgoing transition at all — not because any one event is refused for its own
         // reason. Named individually, per the no-wildcard rule. (The orthogonal five are
         // unreachable in practice, since `apply` intercepts and refuses them before this
@@ -1486,8 +1341,8 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
         BeadState::Landed | BeadState::Superseded | BeadState::Dropped | BeadState::Done => match kind {
             Claim { .. } | Release | HolderDead | Submit { .. } | Done { .. } | GatePass { .. }
             | GateRed { .. } | GateInfra { .. } | GateNothing { .. } | Deliver | Delivered { .. } | Returned { .. }
-            | Requeued { .. } | BaseWithdrawn { .. } | PrereqLanded { .. }
-            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Reclassify { .. } | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | Absolve { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } | Resubmit { .. } => terminal(row),
+            | Requeued { .. }
+            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | Absolve { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } | Resubmit { .. } => terminal(row),
         },
     }
 }
@@ -1568,24 +1423,6 @@ pub fn rework_claim_stack_unchanged(recorded: &Stack, reason: Option<&str>, prop
     !proposed.is_empty() && proposed == recorded && reason.is_some_and(|r| GateRedReason::from_str(r).is_some())
 }
 
-/// The hold-release rule (design §1) for a blocker that is a work bead in the *same
-/// repository* — the one case the rule changes. Every other blocker kind (an epic, a
-/// decision, a cross-repository blocker) is unaffected by this epic and keeps waiting for
-/// the blocker to close, exactly as today; this crate has no opinion on that path since it
-/// models only work-bead rows.
-pub fn wait_hold_released_for_work_blocker(blocker_state: BeadState) -> bool {
-    matches!(blocker_state, BeadState::Certified | BeadState::InDelivery | BeadState::Landed)
-}
-
-/// Whether a wait hold already released for this blocker must be re-applied, because the
-/// blocker left CERTIFIED/IN_DELIVERY backwards before the dependent was claimed (design
-/// §1: "re-applied if the blocker moves backwards"). REWORK is the direct backwards move;
-/// SUBMITTED covers a fresh tip resubmitted after CERTIFIED (also backwards, since the new
-/// tip has not been certified yet).
-pub fn wait_hold_reapplies_for_work_blocker(blocker_state: BeadState) -> bool {
-    matches!(blocker_state, BeadState::Rework | BeadState::Submitted)
-}
-
 /// One legal move of the bead machine: `event` takes a row in `from` to `to`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 pub struct LegalEdge {
@@ -1616,11 +1453,8 @@ fn kind_name(kind: &BeadEventKind) -> &'static str {
         BeadEventKind::Drop { .. } => "Drop",
         BeadEventKind::Hold { .. } => "Hold",
         BeadEventKind::Unhold { .. } => "Unhold",
-        BeadEventKind::BaseWithdrawn { .. } => "BaseWithdrawn",
-        BeadEventKind::PrereqLanded { .. } => "PrereqLanded",
         BeadEventKind::Reply { .. } => "Reply",
         BeadEventKind::AskWithdrawn => "AskWithdrawn",
-        BeadEventKind::Reclassify { .. } => "Reclassify",
         BeadEventKind::Renew { .. } => "Renew",
         BeadEventKind::Phase { .. } => "Phase",
         BeadEventKind::Disposition { .. } => "Disposition",
@@ -1640,8 +1474,7 @@ const TIP: &str = "1111111111111111111111111111111111111111";
 const OTHER_TIP: &str = "2222222222222222222222222222222222222222";
 
 /// The probe events: one per variant, plus the variants whose target depends on the evidence
-/// (`Requeued` with the row's tip or another). `Reclassify` is the classifier's own correction
-/// of a finished row, not a move of the flow, and is left out.
+/// (`Requeued` with the row's tip or another).
 fn edge_probes() -> Vec<BeadEventKind> {
     vec![
         BeadEventKind::Claim { holder: "h".into(), lease_until: 1, stack: Stack::new(), stack_depth: 0, stack_max_depth: 4, persona: None, directed: None },
@@ -1664,8 +1497,6 @@ fn edge_probes() -> Vec<BeadEventKind> {
         BeadEventKind::Drop { reason: DropReason::Unwanted },
         BeadEventKind::Hold { kind: HoldKind::Poison, cause: HoldCause::AttemptsExhausted, detail: None },
         BeadEventKind::Unhold { kind: HoldKind::Poison, break_glass: BreakGlass::default() },
-        BeadEventKind::BaseWithdrawn { prereq: "sp-prereq".into(), tip: TIP.into() },
-        BeadEventKind::PrereqLanded { prereq: "sp-prereq".into() },
         BeadEventKind::Renew { lease_until: 2 },
         BeadEventKind::Phase { phase: DwarfPhase::Building },
         BeadEventKind::Disposition { status: DispositionStatus::Slain, note: "n".into() },
@@ -1681,10 +1512,10 @@ fn edge_probes() -> Vec<BeadEventKind> {
     ]
 }
 
-/// Every event name the machine has: the probes' and the three no probe moves a row with.
+/// Every event name the machine has: the probes' and the two no probe moves a row with.
 pub fn event_names() -> Vec<&'static str> {
     let mut names: Vec<&'static str> = Vec::new();
-    for name in edge_probes().iter().map(kind_name).chain(["Reply", "AskWithdrawn", "Reclassify"]) {
+    for name in edge_probes().iter().map(kind_name).chain(["Reply", "AskWithdrawn"]) {
         if !names.contains(&name) {
             names.push(name);
         }
@@ -1720,7 +1551,6 @@ pub fn legal_edges() -> Vec<LegalEdge> {
             row.holder = Some("h".into());
             row.lease_until = Some(1);
             row.reason = from_submitted.then(|| FROM_SUBMITTED.to_string());
-            row.stack.insert("sp-prereq".into(), TIP.into());
             for kind in edge_probes() {
                 let ev = BeadEvent { expect: state, version: row.version, kind, actor: "h".into(), at: Some(0) };
                 let out = apply(&row, &ev);
@@ -1773,8 +1603,6 @@ mod tests {
             BeadEventKind::Absolve { tip: "1111111111111111111111111111111111111111".into(), break_glass: BreakGlass::default() },
             BeadEventKind::Resubmit { tip: "1111111111111111111111111111111111111111".into(), break_glass: BreakGlass::default() },
             BeadEventKind::Claim { holder: "h".into(), lease_until: 1, stack: Stack::new(), stack_depth: 0, stack_max_depth: 4, persona: None, directed: None },
-            BeadEventKind::BaseWithdrawn { prereq: "sp-prereq".into(), tip: "1111111111111111111111111111111111111111".into() },
-            BeadEventKind::PrereqLanded { prereq: "sp-prereq".into() },
             BeadEventKind::Release,
             BeadEventKind::HolderDead,
             BeadEventKind::Submit { tip: "1111111111111111111111111111111111111111".into() },
@@ -2024,49 +1852,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    fn reclassify(state: BeadState, rule: &str) -> BeadEventKind {
-        BeadEventKind::Reclassify { state, rule: rule.into() }
-    }
-
-    fn classifier_ev(expect: BeadState, kind: BeadEventKind) -> BeadEvent {
-        BeadEvent { actor: "classifier".into(), ..ev(expect, 0, kind) }
-    }
-
-    #[test_id(th6mlh5)]
-    #[test]
-    fn reclassify_overwrites_only_the_residue_default_on_a_terminal_row() {
-        let mut r = row(BeadState::Dropped);
-        r.reason = Some(RESIDUE_RULE.into());
-        let out = apply(&r, &classifier_ev(BeadState::Dropped, reclassify(BeadState::Landed, "terminal-landing-line")));
-        assert!(out.applied);
-        assert_eq!(out.row.state, BeadState::Landed);
-        assert_eq!(out.row.reason.as_deref(), Some("terminal-landing-line"));
-        assert_eq!(out.row.version, 1);
-
-        let mut decided = row(BeadState::Dropped);
-        decided.reason = Some("unwanted".into());
-        assert!(!apply(&decided, &classifier_ev(BeadState::Dropped, reclassify(BeadState::Landed, "x"))).applied);
-        assert!(!apply(&row(BeadState::Landed), &classifier_ev(BeadState::Landed, reclassify(BeadState::Dropped, "x"))).applied);
-    }
-
-    #[test_id(tj7rkrh)]
-    #[test]
-    fn reclassify_is_the_classifiers_alone_and_never_touches_a_holder() {
-        let r = row(BeadState::Submitted);
-        assert!(!apply(&r, &ev(BeadState::Submitted, 0, reclassify(BeadState::Dropped, "x"))).applied);
-        assert!(apply(&r, &classifier_ev(BeadState::Submitted, reclassify(BeadState::Dropped, "x"))).applied);
-        let w = row(BeadState::Working);
-        assert!(!apply(&w, &classifier_ev(BeadState::Working, reclassify(BeadState::Dropped, "x"))).applied);
-    }
-
-    #[test_id(tonk6fm)]
-    #[test]
-    fn reclassify_to_the_same_state_and_rule_is_refused() {
-        let mut r = row(BeadState::Dropped);
-        r.reason = Some(RESIDUE_RULE.into());
-        assert!(!apply(&r, &classifier_ev(BeadState::Dropped, reclassify(BeadState::Dropped, RESIDUE_RULE))).applied);
     }
 
     fn bg(tip: &str) -> BreakGlass {
@@ -3369,31 +3154,6 @@ mod tests {
         r
     }
 
-    #[test_id(tsbmb2j)]
-    #[test]
-    fn base_withdrawn_on_ready_reapplies_the_wait_hold_and_leaves_stack_untouched() {
-        let r = row(BeadState::Ready);
-        let out = apply(&r, &ev(BeadState::Ready, 0, BeadEventKind::BaseWithdrawn { prereq: "sp-a".into(), tip: "1111111111111111111111111111111111111111".into() }));
-        assert!(out.applied);
-        assert!(out.row.holds.contains(&HoldKind::Wait));
-        assert!(out.row.stack.is_empty());
-    }
-
-    #[test_id(tbua6ld)]
-    #[test]
-    fn base_withdrawn_on_working_stays_working_and_is_refused_if_the_tip_does_not_match() {
-        let r = claimed_row(BeadState::Working, "sp-a", "1111111111111111111111111111111111111111");
-        let out = apply(&r, &ev(BeadState::Working, r.version, BeadEventKind::BaseWithdrawn { prereq: "sp-a".into(), tip: "1111111111111111111111111111111111111111".into() }));
-        assert!(out.applied);
-        assert_eq!(out.row.state, BeadState::Working);
-        assert_eq!(out.row.stack.get("sp-a").map(String::as_str), Some("1111111111111111111111111111111111111111"), "base_withdrawn does not itself mutate stack");
-
-        let r = claimed_row(BeadState::Working, "sp-a", "1111111111111111111111111111111111111111");
-        let out = apply(&r, &ev(BeadState::Working, r.version, BeadEventKind::BaseWithdrawn { prereq: "sp-a".into(), tip: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into() }));
-        assert!(!out.applied);
-        assert!(matches!(out.refusal, Some(Refusal::NotInStack { .. })));
-    }
-
     #[test_id(t8qemdn)]
     #[test]
     fn submit_is_refused_once_the_prerequisite_row_shows_the_stack_is_stale() {
@@ -3425,27 +3185,6 @@ mod tests {
         assert_eq!(claim_refusal_for_stale_stack(&stack, &[prereq]), None, "a fresh proposal must not be refused");
     }
 
-    #[test_id(t3jdieh)]
-    #[test]
-    fn base_withdrawn_moves_submitted_and_certified_to_rework_with_the_reason_named() {
-        for state in [BeadState::Submitted, BeadState::Certified] {
-            let r = claimed_row(state, "sp-a", "1111111111111111111111111111111111111111");
-            let out = apply(&r, &ev(state, r.version, BeadEventKind::BaseWithdrawn { prereq: "sp-a".into(), tip: "1111111111111111111111111111111111111111".into() }));
-            assert!(out.applied, "{state:?} should move to REWORK on base_withdrawn");
-            assert_eq!(out.row.state, BeadState::Rework);
-            assert_eq!(out.row.reason.as_deref(), Some("base_withdrawn: sp-a 1111111111111111111111111111111111111111"));
-        }
-    }
-
-    #[test_id(tj1lvxl)]
-    #[test]
-    fn base_withdrawn_on_in_delivery_stays_in_delivery_pending_the_batch_ejects_it() {
-        let r = claimed_row(BeadState::InDelivery, "sp-a", "1111111111111111111111111111111111111111");
-        let out = apply(&r, &ev(BeadState::InDelivery, r.version, BeadEventKind::BaseWithdrawn { prereq: "sp-a".into(), tip: "1111111111111111111111111111111111111111".into() }));
-        assert!(out.applied);
-        assert_eq!(out.row.state, BeadState::InDelivery);
-    }
-
     #[test_id(tdn0q1s)]
     #[test]
     fn a_red_verdict_at_the_tip_is_recorded_on_an_in_delivery_row_and_marks_it_for_eject() {
@@ -3471,30 +3210,6 @@ mod tests {
         assert_eq!(out.row, r);
     }
 
-    #[test_id(ta2dv3z)]
-    #[test]
-    fn base_withdrawn_is_refused_on_a_terminal_row() {
-        for state in [BeadState::Landed, BeadState::Superseded, BeadState::Dropped, BeadState::Done] {
-            let r = row(state);
-            let out = apply(&r, &ev(state, 0, BeadEventKind::BaseWithdrawn { prereq: "sp-a".into(), tip: "1111111111111111111111111111111111111111".into() }));
-            assert!(!out.applied);
-            assert!(matches!(out.refusal, Some(Refusal::Terminal { .. })));
-        }
-    }
-
-    #[test_id(t01vy80)]
-    #[test]
-    fn prereq_landed_drops_the_entry_from_stack_and_is_idempotent() {
-        let r = claimed_row(BeadState::Working, "sp-a", "1111111111111111111111111111111111111111");
-        let out = apply(&r, &ev(BeadState::Working, r.version, BeadEventKind::PrereqLanded { prereq: "sp-a".into() }));
-        assert!(out.applied);
-        assert!(!out.row.stack.contains_key("sp-a"), "a LANDED prerequisite drops out of the stack");
-
-        // Idempotent: landing a prerequisite already absent from the stack is still legal.
-        let out2 = apply(&out.row, &ev(BeadState::Working, out.row.version, BeadEventKind::PrereqLanded { prereq: "sp-a".into() }));
-        assert!(out2.applied);
-    }
-
     #[test_id(tkadljw)]
     #[test]
     fn release_from_working_clears_the_voided_stack() {
@@ -3504,51 +3219,6 @@ mod tests {
         assert_eq!(out.row.state, BeadState::Ready);
         assert!(out.row.stack.is_empty());
         assert_eq!(out.row.stack_depth, 0);
-    }
-
-    #[test_id(th916s4)]
-    #[test]
-    fn a_certified_same_repo_blocker_releases_the_wait_hold_others_do_not() {
-        for state in [BeadState::Certified, BeadState::InDelivery, BeadState::Landed] {
-            assert!(wait_hold_released_for_work_blocker(state), "{state:?} should release the wait hold");
-        }
-        for state in [BeadState::Ready, BeadState::Working, BeadState::Submitted, BeadState::Rework] {
-            assert!(!wait_hold_released_for_work_blocker(state), "{state:?} should not yet release the wait hold");
-        }
-    }
-
-    #[test_id(te0y85v)]
-    #[test]
-    fn a_blocker_moving_backwards_from_certified_reapplies_the_wait_hold() {
-        for state in [BeadState::Rework, BeadState::Submitted] {
-            assert!(wait_hold_reapplies_for_work_blocker(state), "{state:?} is a backwards move and must reapply the hold");
-        }
-        for state in [BeadState::Certified, BeadState::InDelivery, BeadState::Landed] {
-            assert!(!wait_hold_reapplies_for_work_blocker(state));
-        }
-    }
-
-    #[test_id(t4m0ug1)]
-    #[test]
-    fn replay_reproduces_stack_exactly_across_claim_and_base_withdrawn() {
-        let mut stack = Stack::new();
-        stack.insert("sp-a".into(), "8888888888888888888888888888888888888888".into());
-        let log = vec![
-            claim_ev(BeadState::Ready, 0, stack.clone(), 1, 4),
-            ev(BeadState::Working, 1, BeadEventKind::BaseWithdrawn { prereq: "sp-a".into(), tip: "8888888888888888888888888888888888888888".into() }),
-            ev(BeadState::Working, 2, BeadEventKind::PrereqLanded { prereq: "sp-a".into() }),
-        ];
-
-        let mut incremental = LifecycleRow::filed("sp-replay-stack");
-        for e in &log {
-            incremental = apply(&incremental, e).row;
-        }
-
-        let replayed = crate::replay::fold_bead("sp-replay-stack", &log);
-
-        assert_eq!(incremental, replayed);
-        assert!(replayed.stack.is_empty(), "the landed prerequisite dropped out of the stack");
-        assert_eq!(replayed.stack_depth, 1, "stack_depth is the claim-time meter, not re-derived on drop");
     }
 
     // ── lease renewal (sp-2jf0a) ──────────────────────────────────────────────────────

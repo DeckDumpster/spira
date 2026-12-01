@@ -2199,7 +2199,7 @@ fn reopen_names_a_red_eject_so_the_tip_is_barred() {
 fn reopen_is_refused_while_a_live_round_holds_the_bead() {
     let mut f = Fake::default();
     f.bead("sp-b", BeadState::InDelivery);
-    let mut d = DeliveryRow::start_local("sp-b");
+    let mut d = DeliveryRow::start_queue("sp-b");
     d.state = DeliveryState::Batched;
     f.deliveries.insert("sp-b".into(), d);
     let mut bd = FakeBd::default();

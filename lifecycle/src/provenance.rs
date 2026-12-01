@@ -62,18 +62,11 @@ pub fn parse_close_reason(reason: &str) -> Option<ExternalOutcome> {
 
 /// Why the lifecycle must refuse `kind` for a bead with an external origin, or `None` when it
 /// may go ahead. `close_reason` is the text the closer supplied. A Supersede is allowed (its
-/// successor is traced); a Drop needs a named outcome; a classifier's residue drop never is.
+/// successor is traced); a Drop needs a named outcome.
 pub fn refuse_external(kind: &BeadEventKind, close_reason: &str) -> Option<String> {
     const EXIT: &str = "close it with a reason naming its outcome: `duplicate-of <id>`, `already-fixed-by <commit>`, `moot: <component removed>` or `won't-fix by <who>`; or supersede it by the bead that fixes it";
-    match kind {
-        BeadEventKind::Drop { .. } if parse_close_reason(close_reason).is_none() => {
-            Some(format!("an externally-originated bead may not be dropped without a named outcome and its evidence — {EXIT}"))
-        }
-        BeadEventKind::Reclassify { state: crate::bead::BeadState::Dropped, .. } => {
-            Some(format!("an externally-originated bead is never dropped by classification — {EXIT}"))
-        }
-        _ => None,
-    }
+    (matches!(kind, BeadEventKind::Drop { .. }) && parse_close_reason(close_reason).is_none())
+        .then(|| format!("an externally-originated bead may not be dropped without a named outcome and its evidence — {EXIT}"))
 }
 
 /// One bead as the trail walk sees it. `close_reason` is the store's close text.
@@ -147,15 +140,6 @@ mod tests {
         assert!(refuse_external(&drop, "won't-fix").is_some(), "a won't-fix with no decider is bare");
         assert!(refuse_external(&drop, "duplicate-of sp-12").is_none());
         assert!(refuse_external(&BeadEventKind::Supersede { by: "sp-2".into() }, "").is_none());
-    }
-
-    #[test_id(t8skqt9)]
-    #[test]
-    fn the_residue_drop_by_classification_is_refused() {
-        let k = BeadEventKind::Reclassify { state: BeadState::Dropped, rule: crate::bead::RESIDUE_RULE.into() };
-        assert!(refuse_external(&k, "").is_some());
-        let k = BeadEventKind::Reclassify { state: BeadState::Landed, rule: "terminal-landing-line".into() };
-        assert!(refuse_external(&k, "").is_none());
     }
 
     #[test_id(t1yzy8i)]

@@ -1143,13 +1143,11 @@ fn round_of(i: &Item) -> Result<(String, Read<BatchRecord>)> {
 
 /// The states a round is read in until it ends; the test beside the machine's `is_terminal`
 /// holds the two to each other.
-const OPEN_BATCH_STATES: [lifecycle::batch::BatchState; 8] = [
+const OPEN_BATCH_STATES: [lifecycle::batch::BatchState; 6] = [
     lifecycle::batch::BatchState::Staged,
     lifecycle::batch::BatchState::Open,
     lifecycle::batch::BatchState::CiRunning,
     lifecycle::batch::BatchState::Green,
-    lifecycle::batch::BatchState::Landing,
-    lifecycle::batch::BatchState::Deploying,
     lifecycle::batch::BatchState::Attributing,
     lifecycle::batch::BatchState::Rebuilding,
 ];

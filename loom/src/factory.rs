@@ -49,10 +49,11 @@ const BLIND_SPOTS: &[(&str, &[&str], &str, &str)] = &[
     ("miss.session", &["bead.build"], "wait vs work", "cold-slot wait, warm pick and jitter sit inside phase session; nothing separates waiting from working"),
     ("miss.pool", &["bead.cut"], "why not cut", "the pool filter is silent: why a SUBMITTED bead is not in a round is not recorded"),
     ("miss.release", &["bead.unclaim"], "why released", "Release carries no evidence, so why a session ended unsubmitted is not on the row"),
-    ("miss.attr", &["batch.eject"], "Attributed", "Attributed is never written; per-member attribution is invisible on the batch machine"),
+    ("miss.attr", &["batch.eject"], "attribution", "no batch event records attribution; per-member attribution is invisible on the batch machine"),
     ("miss.ctrl", &["batch.pass", "bead.cut"], "controller", "batcher.local controller state (Assembling…Done) lives in a runtime stream with no CLI reader"),
 ];
 
+#[derive(Clone, Copy)]
 struct StationDef {
     id: &'static str,
     lane: &'static str,
@@ -115,7 +116,7 @@ const STATIONS: &[StationDef] = &[
     },
     StationDef {
         components: &["pass-verdict"],
-        ..station("batch.verdict", "batch", "verdict", "queue round pass-verdict", &["batch.PassGreen", "batch.PassRed", "batch.PassIncomplete", "batch.PassPreempted"])
+        ..station("batch.verdict", "batch", "verdict", "queue round pass-verdict", &["batch.PassGreen", "batch.PassRed", "batch.PassIncomplete"])
     },
     StationDef {
         components: &["attribution"],
@@ -131,9 +132,7 @@ const STATIONS: &[StationDef] = &[
         "queue round mended|return",
         &["mending.Mended", "mending.Environment", "mending.Flaky", "mending.Unsure", "mending.Return", "mending.Expire"],
     ),
-    StationDef { live: false, creates: Some("batch.STAGED"), ..station("batch.stage", "dead", "stage / promote", "(no producer)", &["batch.Promote", "batch.Discard"]) },
-    StationDef { live: false, ..station("batch.landStarted", "dead", "land start", "(no producer)", &["batch.LandStarted", "batch.LandAborted"]) },
-    StationDef { live: false, ..station("batch.deploy", "dead", "deploy", "(no producer)", &["batch.FastForward@LANDING", "batch.Deployed", "batch.DeployFaulted"]) },
+    StationDef { creates: Some("batch.STAGED"), ..station("batch.stage", "batch", "stage / promote", "queue round stage|promote|discard", &["batch.Promote", "batch.Discard"]) },
 ];
 
 struct QueueDef {
@@ -565,6 +564,10 @@ fn named(def: &StationDef) -> Built {
 /// Builds the floor from `reads` as of `now`. A failed `ops-graph` is the one read the floor
 /// cannot be drawn without; every other failed read is named in `meta.errors` and its numbers are null.
 pub fn build(reads: &Reads, now: i64) -> Result<Value, String> {
+    build_over(STATIONS, reads, now)
+}
+
+fn build_over(table: &[StationDef], reads: &Reads, now: i64) -> Result<Value, String> {
     let mut errors: Vec<String> = Vec::new();
 
     let mut edges: Vec<Edge> = Vec::new();
@@ -615,8 +618,8 @@ pub fn build(reads: &Reads, now: i64) -> Result<Value, String> {
     }
 
     // Stations: the table, then one for every event no station names.
-    let mut stations: Vec<Built> = STATIONS.iter().map(named).collect();
-    let named_events: BTreeSet<String> = STATIONS.iter().flat_map(|s| s.events.iter().map(|e| format!("{}.{}", event_ref(e).machine, event_ref(e).event))).collect();
+    let mut stations: Vec<Built> = table.iter().map(named).collect();
+    let named_events: BTreeSet<String> = table.iter().flat_map(|s| s.events.iter().map(|e| format!("{}.{}", event_ref(e).machine, event_ref(e).event))).collect();
     let mut derived: BTreeSet<String> = BTreeSet::new();
     for e in &edges {
         let qualified = format!("{}.{}", e.machine, e.event);
@@ -1066,9 +1069,7 @@ mod tests {
             ("OPEN", "Abandon", "ABANDONED"),
             ("CI_RUNNING", "PassGreen", "GREEN"),
             ("GREEN", "FastForward", "LANDED"),
-            ("GREEN", "LandStarted", "LANDING"),
-            ("LANDING", "FastForward", "DEPLOYING"),
-            ("DEPLOYING", "Deployed", "LANDED"),
+            ("STAGED", "Promote", "OPEN"),
         ])
     }
 
@@ -1141,9 +1142,12 @@ mod tests {
     }
 
     async fn floor_with(answers: Vec<(String, i32, String)>, run: &str, sensing: &Sensing) -> Result<Value, String> {
+        build(&reads_of(answers, run, sensing).await, NOW)
+    }
+
+    async fn reads_of(answers: Vec<(String, i32, String)>, run: &str, sensing: &Sensing) -> Reads {
         let client = LcClient::over(Arc::new(Answers(answers)), true);
-        let reads = gather(client, None, Duration::from_secs(2), run, sensing).await;
-        build(&reads, NOW)
+        gather(client, None, Duration::from_secs(2), run, sensing).await
     }
 
     /// A run directory holding one release activated at `NOW - 100`.
@@ -1207,12 +1211,17 @@ mod tests {
     #[test_id(tryjnc6)]
     #[tokio::test]
     async fn belts_are_sources_sinks_or_unreachable_by_the_stations_that_feed_them() {
-        let f = floor(script(batch_graph(), &quiet(), json!([]))).await.unwrap();
+        let reads = reads_of(script(batch_graph(), &quiet(), json!([])), "nonexistent-run", &sensing()).await;
+        let unfed: Vec<StationDef> = STATIONS.iter().map(|s| StationDef { live: s.live && s.id != "batch.stage", ..*s }).collect();
+        let dead = build_over(&unfed, &reads, NOW).unwrap();
+        assert_eq!(by_id(&dead, "belts", "batch.STAGED")["kind"], "unreachable");
+        assert_eq!(by_id(&dead, "belts", "batch.STAGED")["lane"], "dead");
+
+        let f = build(&reads, NOW).unwrap();
         let kind = |id: &str| by_id(&f, "belts", id)["kind"].as_str().unwrap().to_string();
         assert_eq!(kind("bead.OPEN"), "source");
         assert_eq!(kind("bead.LANDED"), "sink");
-        assert_eq!(kind("batch.LANDING"), "unreachable");
-        assert_eq!(by_id(&f, "belts", "batch.LANDING")["lane"], "dead");
+        assert_eq!(kind("batch.STAGED"), "belt", "round stage creates it");
         assert_eq!(kind("batch.OPEN"), "belt", "round open creates it");
         assert_eq!(kind("batch.LANDED"), "sink", "the exits hang off it, off the machine");
         assert_eq!((kind("rel.ACTIVATED"), kind("pub.MERGED")), ("offmachine".into(), "offmachine".into()));
@@ -1408,7 +1417,6 @@ mod tests {
         let land = by_id(&f, "stations", "bead.land");
         assert_eq!(ids(&land["inputs"]), ["bead.IN_DELIVERY", "batch.GREEN"]);
         assert_eq!(ids(&land["outputs"]), ["bead.LANDED", "batch.LANDED"]);
-        assert_eq!(ids(&by_id(&f, "stations", "batch.deploy")["inputs"]), ["batch.LANDING", "batch.DEPLOYING"]);
     }
 
     #[test_id(t4pjpyc)]

@@ -161,8 +161,8 @@
   },
   {
    "id": "batch.STAGED",
-   "lane": "dead",
-   "kind": "unreachable",
+   "lane": "batch",
+   "kind": "belt",
    "label": "STAGED",
    "machine": "batch",
    "state": "STAGED",
@@ -173,14 +173,14 @@
   },
   {
    "id": "batch.DISCARDED",
-   "lane": "dead",
-   "kind": "unreachable",
+   "lane": "batch",
+   "kind": "sink",
    "label": "DISCARDED",
    "machine": "batch",
    "state": "DISCARDED",
-   "now": 0,
+   "now": null,
    "oldest_s": null,
-   "in24h": null,
+   "in24h": 0,
    "parts": null
   },
   {
@@ -265,30 +265,6 @@
    "now": null,
    "oldest_s": null,
    "in24h": 1,
-   "parts": null
-  },
-  {
-   "id": "batch.LANDING",
-   "lane": "dead",
-   "kind": "unreachable",
-   "label": "LANDING",
-   "machine": "batch",
-   "state": "LANDING",
-   "now": 0,
-   "oldest_s": null,
-   "in24h": null,
-   "parts": null
-  },
-  {
-   "id": "batch.DEPLOYING",
-   "lane": "dead",
-   "kind": "unreachable",
-   "label": "DEPLOYING",
-   "machine": "batch",
-   "state": "DEPLOYING",
-   "now": 0,
-   "oldest_s": null,
-   "in24h": null,
    "parts": null
   },
   {
@@ -465,7 +441,7 @@
    "id": "bead.file",
    "lane": "bead",
    "label": "file",
-   "machine": "bead.sh \u00b7 intake.* \u00b7 concierge",
+   "machine": "bead.sh · intake.* · concierge",
    "events": [],
    "per24h": null,
    "wait_s": null,
@@ -505,7 +481,7 @@
    "id": "bead.claim",
    "lane": "bead",
    "label": "claim",
-   "machine": "dwarf \u2192 spira-lc CAS",
+   "machine": "dwarf → spira-lc CAS",
    "events": [
     "bead.Claim"
    ],
@@ -561,7 +537,7 @@
    "id": "bead.unclaim",
    "lane": "bead",
    "label": "unclaim / reap",
-   "machine": "dwarf \u00b7 sentinel-pass",
+   "machine": "dwarf · sentinel-pass",
    "events": [
     "bead.Release",
     "bead.HolderDead"
@@ -605,7 +581,7 @@
    "id": "bead.gate",
    "lane": "bead",
    "label": "tip gate",
-   "machine": "gate.worker \u2190 sentinel-pass",
+   "machine": "gate.worker ← sentinel-pass",
    "events": [
     "bead.GatePass",
     "bead.GateInfra"
@@ -629,7 +605,7 @@
    "id": "bead.sift",
    "lane": "bead",
    "label": "sift",
-   "machine": "task:sift \u00b7 60 s",
+   "machine": "task:sift · 60 s",
    "events": [
     "bead.Sifted"
    ],
@@ -648,7 +624,7 @@
    "id": "bead.sendback",
    "lane": "bead",
    "label": "send back",
-   "machine": "queue eject --red \u00b7 concierge",
+   "machine": "queue eject --red · concierge",
    "events": [
     "bead.GateRed"
    ],
@@ -670,7 +646,7 @@
    "id": "bead.cut",
    "lane": "bead",
    "label": "round open",
-   "machine": "queue round open \u2190 batcher.local",
+   "machine": "queue round open ← batcher.local",
    "events": [
     "bead.Deliver",
     "batch.MemberAdded"
@@ -698,7 +674,7 @@
    "id": "bead.release",
    "lane": "bead",
    "label": "release from round",
-   "machine": "batch cascade \u00b7 reconciler",
+   "machine": "batch cascade · reconciler",
    "events": [
     "bead.Requeued",
     "bead.Returned"
@@ -722,7 +698,7 @@
    "id": "bead.land",
    "lane": "bead",
    "label": "land",
-   "machine": "queue round land \u2190 batcher.local",
+   "machine": "queue round land ← batcher.local",
    "events": [
     "bead.Delivered",
     "batch.FastForward@GREEN"
@@ -750,7 +726,7 @@
    "id": "bead.retire",
    "lane": "bead",
    "label": "retire",
-   "machine": "concierge \u00b7 reconciler \u00b7 reclassify",
+   "machine": "concierge · reconciler · reclassify",
    "events": [
     "bead.Drop",
     "bead.Supersede",
@@ -775,7 +751,7 @@
    "id": "batch.pass",
    "lane": "batch",
    "label": "pass",
-   "machine": "round-vm run \u2190 CERTIFY leg",
+   "machine": "round-vm run ← CERTIFY leg",
    "events": [
     "batch.CiStarted",
     "batch.PassStarted",
@@ -804,7 +780,7 @@
    "id": "batch.abandon",
    "lane": "batch",
    "label": "abandon",
-   "machine": "batcher-cut \u00b7 reconciler",
+   "machine": "batcher-cut · reconciler",
    "events": [
     "batch.Abandon"
    ],
@@ -833,8 +809,7 @@
    "events": [
     "batch.PassGreen",
     "batch.PassRed",
-    "batch.PassIncomplete",
-    "batch.PassPreempted"
+    "batch.PassIncomplete"
    ],
    "per24h": 2,
    "wait_s": 0,
@@ -856,7 +831,7 @@
    "id": "batch.eject",
    "lane": "batch",
    "label": "eject / rebuild",
-   "machine": "queue round eject \u2190 EJECT",
+   "machine": "queue round eject ← EJECT",
    "events": [
     "batch.Eject",
     "batch.PassRebuilt"
@@ -881,7 +856,7 @@
    "id": "ask.close",
    "lane": "side",
    "label": "answer ask",
-   "machine": "concierge \u00b7 close-ask",
+   "machine": "concierge · close-ask",
    "events": [
     "ask.Answer",
     "ask.TakeDefault",
@@ -956,9 +931,9 @@
   },
   {
    "id": "batch.stage",
-   "lane": "dead",
+   "lane": "batch",
    "label": "stage / promote",
-   "machine": "(no producer)",
+   "machine": "queue round stage|promote|discard",
    "events": [
     "batch.Promote",
     "batch.Discard"
@@ -966,7 +941,7 @@
    "per24h": 0,
    "wait_s": 0,
    "last_s": null,
-   "live": false,
+   "live": true,
    "components": [],
    "creates": "batch.STAGED",
    "inputs": [
@@ -976,55 +951,6 @@
     "batch.DISCARDED",
     "batch.OPEN",
     "batch.STAGED"
-   ]
-  },
-  {
-   "id": "batch.landStarted",
-   "lane": "dead",
-   "label": "land start",
-   "machine": "(no producer)",
-   "events": [
-    "batch.LandStarted",
-    "batch.LandAborted"
-   ],
-   "per24h": 0,
-   "wait_s": 0,
-   "last_s": null,
-   "live": false,
-   "components": [],
-   "creates": null,
-   "inputs": [
-    "batch.GREEN",
-    "batch.LANDING"
-   ],
-   "outputs": [
-    "batch.LANDING",
-    "batch.GREEN"
-   ]
-  },
-  {
-   "id": "batch.deploy",
-   "lane": "dead",
-   "label": "deploy",
-   "machine": "(no producer)",
-   "events": [
-    "batch.FastForward@LANDING",
-    "batch.Deployed",
-    "batch.DeployFaulted"
-   ],
-   "per24h": 0,
-   "wait_s": 0,
-   "last_s": null,
-   "live": false,
-   "components": [],
-   "creates": null,
-   "inputs": [
-    "batch.LANDING",
-    "batch.DEPLOYING"
-   ],
-   "outputs": [
-    "batch.DEPLOYING",
-    "batch.LANDED"
    ]
   },
   {
@@ -1046,28 +972,6 @@
    ],
    "outputs": [
     "bead.SUBMITTED"
-   ]
-  },
-  {
-   "id": "bead.BaseWithdrawn",
-   "lane": "bead",
-   "label": "BaseWithdrawn",
-   "machine": "bead machine",
-   "events": [
-    "bead.BaseWithdrawn"
-   ],
-   "per24h": 0,
-   "wait_s": 66100,
-   "last_s": null,
-   "live": true,
-   "components": [],
-   "creates": null,
-   "inputs": [
-    "bead.SUBMITTED",
-    "bead.CERTIFIED"
-   ],
-   "outputs": [
-    "bead.REWORK"
    ]
   },
   {
@@ -1113,27 +1017,6 @@
    ]
   },
   {
-   "id": "batch.Red",
-   "lane": "batch",
-   "label": "Red",
-   "machine": "batch machine",
-   "events": [
-    "batch.Red"
-   ],
-   "per24h": 0,
-   "wait_s": 0,
-   "last_s": null,
-   "live": true,
-   "components": [],
-   "creates": null,
-   "inputs": [
-    "batch.CI_RUNNING"
-   ],
-   "outputs": [
-    "batch.ATTRIBUTING"
-   ]
-  },
-  {
    "id": "batch.BaseMoved",
    "lane": "batch",
    "label": "BaseMoved",
@@ -1173,27 +1056,6 @@
    ],
    "outputs": [
     "batch.SETTLED"
-   ]
-  },
-  {
-   "id": "batch.Rebuilt",
-   "lane": "batch",
-   "label": "Rebuilt",
-   "machine": "batch machine",
-   "events": [
-    "batch.Rebuilt"
-   ],
-   "per24h": 0,
-   "wait_s": 0,
-   "last_s": null,
-   "live": true,
-   "components": [],
-   "creates": null,
-   "inputs": [
-    "batch.REBUILDING"
-   ],
-   "outputs": [
-    "batch.CI_RUNNING"
    ]
   }
  ],
@@ -1685,84 +1547,28 @@
    "from": "batch.STAGED",
    "to": "batch.stage",
    "n": 0,
-   "kind": "dead",
+   "kind": "flow",
    "label": null
   },
   {
    "from": "batch.stage",
    "to": "batch.DISCARDED",
    "n": 0,
-   "kind": "dead",
+   "kind": "flow",
    "label": null
   },
   {
    "from": "batch.stage",
    "to": "batch.OPEN",
    "n": 0,
-   "kind": "dead",
+   "kind": "flow",
    "label": null
   },
   {
    "from": "batch.stage",
    "to": "batch.STAGED",
    "n": null,
-   "kind": "dead",
-   "label": null
-  },
-  {
-   "from": "batch.GREEN",
-   "to": "batch.landStarted",
-   "n": 0,
-   "kind": "dead",
-   "label": null
-  },
-  {
-   "from": "batch.LANDING",
-   "to": "batch.landStarted",
-   "n": 0,
-   "kind": "dead",
-   "label": null
-  },
-  {
-   "from": "batch.landStarted",
-   "to": "batch.LANDING",
-   "n": 0,
-   "kind": "dead",
-   "label": null
-  },
-  {
-   "from": "batch.landStarted",
-   "to": "batch.GREEN",
-   "n": 0,
-   "kind": "dead",
-   "label": null
-  },
-  {
-   "from": "batch.LANDING",
-   "to": "batch.deploy",
-   "n": 0,
-   "kind": "dead",
-   "label": null
-  },
-  {
-   "from": "batch.DEPLOYING",
-   "to": "batch.deploy",
-   "n": 0,
-   "kind": "dead",
-   "label": null
-  },
-  {
-   "from": "batch.deploy",
-   "to": "batch.DEPLOYING",
-   "n": 0,
-   "kind": "dead",
-   "label": null
-  },
-  {
-   "from": "batch.deploy",
-   "to": "batch.LANDED",
-   "n": 0,
-   "kind": "dead",
+   "kind": "flow",
    "label": null
   },
   {
@@ -1775,27 +1581,6 @@
   {
    "from": "bead.Resubmit",
    "to": "bead.SUBMITTED",
-   "n": 0,
-   "kind": "flow",
-   "label": null
-  },
-  {
-   "from": "bead.SUBMITTED",
-   "to": "bead.BaseWithdrawn",
-   "n": 0,
-   "kind": "flow",
-   "label": null
-  },
-  {
-   "from": "bead.CERTIFIED",
-   "to": "bead.BaseWithdrawn",
-   "n": 0,
-   "kind": "flow",
-   "label": null
-  },
-  {
-   "from": "bead.BaseWithdrawn",
-   "to": "bead.REWORK",
    "n": 0,
    "kind": "flow",
    "label": null
@@ -1829,20 +1614,6 @@
    "label": null
   },
   {
-   "from": "batch.CI_RUNNING",
-   "to": "batch.Red",
-   "n": 0,
-   "kind": "flow",
-   "label": null
-  },
-  {
-   "from": "batch.Red",
-   "to": "batch.ATTRIBUTING",
-   "n": 0,
-   "kind": "flow",
-   "label": null
-  },
-  {
    "from": "batch.GREEN",
    "to": "batch.BaseMoved",
    "n": 0,
@@ -1866,20 +1637,6 @@
   {
    "from": "batch.Settle",
    "to": "batch.SETTLED",
-   "n": 0,
-   "kind": "flow",
-   "label": null
-  },
-  {
-   "from": "batch.REBUILDING",
-   "to": "batch.Rebuilt",
-   "n": 0,
-   "kind": "flow",
-   "label": null
-  },
-  {
-   "from": "batch.Rebuilt",
-   "to": "batch.CI_RUNNING",
    "n": 0,
    "kind": "flow",
    "label": null
@@ -2041,7 +1798,7 @@
    "blocked": null,
    "phase": null,
    "repo": "alpha",
-   "title": "alpha round \u00b7 pass 0 \u00b7 2 members"
+   "title": "alpha round · pass 0 · 2 members"
   },
   {
    "id": "fx-004",
@@ -2093,7 +1850,7 @@
     "sentinel-call",
     "unit.start",
     "dwarf start",
-    "rune-ready \u2192 rank"
+    "rune-ready → rank"
    ],
    "queues": [
     {
@@ -2217,7 +1974,7 @@
    "tag": "gate",
    "steps": [
     "landing-pass enqueue",
-    "gate.worker \u2192 gate.sh"
+    "gate.worker → gate.sh"
    ],
    "queues": [
     {
@@ -2369,7 +2126,7 @@
    "tag": "rel",
    "steps": [
     "build",
-    "cut \u2192 accepted",
+    "cut → accepted",
     "activate"
    ],
    "queues": [
@@ -2409,7 +2166,7 @@
    "repo": "alpha",
    "short": "no Cut 2h07m",
    "since": 1799992380,
-   "reading": "STALL SUBMITTED\u2192IN_DELIVERY (alpha): SUBMITTED 3 oldest 2h02m; no Cut for >2h07m (bound 1h00m)",
+   "reading": "STALL SUBMITTED→IN_DELIVERY (alpha): SUBMITTED 3 oldest 2h02m; no Cut for >2h07m (bound 1h00m)",
    "src": "watch.transitions"
   }
  ]
