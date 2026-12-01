@@ -297,13 +297,17 @@ pub fn lc_socket(world: &Path) -> PathBuf {
     world.join(LC_SOCKET)
 }
 
-/// Makes `world` a pilgrim world: its lifecycle service lets the pilgrim persona file, link and
-/// close beads, which no production store does.
+/// The file beside a world's socket that records it as a pilgrim world.
+pub fn pilgrim_world_marker(socket: &str) -> String {
+    format!("{socket}.pilgrim-world")
+}
+
+/// Marks `world` a pilgrim world.
 pub fn make_pilgrim_world(world: &Path) -> Result<(), String> {
     if !is_world(world) {
         return Err(format!("{} is not a sim world: a pilgrim marker is placed only beside a world's own socket", world.display()));
     }
-    std::fs::write(spira_store::lc_call::pilgrim_world_marker(&lc_socket(world).display().to_string()), "").map_err(|e| e.to_string())
+    std::fs::write(pilgrim_world_marker(&lc_socket(world).display().to_string()), "").map_err(|e| e.to_string())
 }
 
 /// The world's control-plane store.

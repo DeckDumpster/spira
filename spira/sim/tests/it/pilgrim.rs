@@ -37,7 +37,7 @@ fn the_gates_socket_is_the_socket_the_marker_sits_beside_and_the_serve_listens_o
     );
     assert_eq!(world::serve_argv(w).last(), Some(&socket));
     assert_eq!(
-        spira_store::lc_call::pilgrim_world_marker(&socket),
+        world::pilgrim_world_marker(&socket),
         format!("{socket}.pilgrim-world")
     );
 }
@@ -47,7 +47,7 @@ fn the_gates_socket_is_the_socket_the_marker_sits_beside_and_the_serve_listens_o
 fn a_marker_is_refused_beside_any_socket_that_is_not_a_sim_worlds() {
     let t = testkit::TempDir::new("pw-guard");
     assert!(world::make_pilgrim_world(t.path()).is_err());
-    assert!(!Path::new(&spira_store::lc_call::pilgrim_world_marker(
+    assert!(!Path::new(&world::pilgrim_world_marker(
         &lc_socket(t.path()).display().to_string()
     ))
     .exists());

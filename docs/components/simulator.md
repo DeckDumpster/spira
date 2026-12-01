@@ -218,11 +218,11 @@ What the simulator needs:
 | [Runtime tasks](runtime-tasks.md) | `spira_runtime::registrations`, `tasks::all()`, `tasks::boots()`, each task's effect-name constants and probe types, and the scripted unit-ended source. Every task's effects must be named in `sim::doubles::TASK_EFFECTS`. |
 | [Foundations](foundations.md) | The `ports` crate's virtual clock and counting process port; `testkit` and the test-id macros in tests. |
 | [Lifecycle](lifecycle.md) | `lifecycle::bead::apply` as the only way a simulated row moves; `spira-lc` as the world's lifecycle service, request runner, store creator and section verbs. |
-| [Stores](stores.md) | The state-store contract's in-memory backend for the replay; the socket client; the marker-file rule that only a socket inside a world directory may be treated as a world's. |
-| [Configuration and releases](configuration-and-releases.md) | The complete fixture configuration every world's config starts from; the virtual-time environment (`SPIRA_NOW`); release tool lookup; the release record and manifest a pilgrim world writes and reads. |
+| [Stores](stores.md) | The state-store contract's in-memory backend for the replay; the socket client; the name of a world directory's marker file. |
+| [Configuration and releases](configuration-and-releases.md) | The complete fixture configuration every world's config starts from; the virtual-time environment (`SPIRA_NOW`); release tool lookup; the release record and manifest `sim world up --pilgrim` writes and reads. |
 | [Gates and tests](gates-and-tests.md) | `testenv testdb up/down` for the world's Dolt fixture; the test registry's verbs. |
 | [Rounds and landing](rounds-and-landing.md) | `batcher-cut`'s flip and lift handling, called directly by the loop world; the `queue round` verbs the stand-in round VM calls. |
-| [Cockpit](cockpit.md) | The lifecycle view gatherer, to publish a pilgrim world's view document. |
+| [Cockpit](cockpit.md) | The lifecycle view gatherer, to publish the view document of a world built with `--pilgrim`. |
 
 What the simulator offers:
 
