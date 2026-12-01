@@ -43,23 +43,6 @@ fn text(row: &serde_json::Value, col: &str) -> String {
     }
 }
 
-const READ_ATTEMPTS: u32 = 4;
-const READ_PAUSE: std::time::Duration = std::time::Duration::from_secs(3);
-
-/// A store read that timed out or lost its reply is retried: the store restarting under the
-/// poll is not a reason to exit "cannot tell" for a probe that runs every two minutes.
-pub fn with_retries<T, E>(attempts: u32, pause: std::time::Duration, mut read: impl FnMut() -> Result<T, E>) -> Result<T, E> {
-    let mut last = read();
-    for _ in 1..attempts {
-        if last.is_ok() {
-            break;
-        }
-        std::thread::sleep(pause);
-        last = read();
-    }
-    last
-}
-
 /// The rows still MENDING past their deadline, soonest first, with no ask holding them.
 fn overdue_rows<B: state_store::Backend>(store: &crate::control::store::Store<B>, now: i64) -> Result<Vec<serde_json::Value>, state_store::Error> {
     let mut rows: Vec<_> = store
@@ -100,12 +83,14 @@ pub fn run(args: &[String]) -> (i32, String) {
         Ok(s) => s,
         Err(e) => return (CANNOT_TELL, format!("cannot tell: {e}")),
     };
-    let now = now_epoch();
-    let overdue = with_retries(READ_ATTEMPTS, READ_PAUSE, || overdue_rows(&store, now));
-    let mends = with_retries(READ_ATTEMPTS, READ_PAUSE, || mend_counts(&store, now));
-    let (overdue, mends) = match (overdue, mends) {
-        (Ok(o), Ok(m)) => (o, m),
-        (Err(e), _) | (_, Err(e)) => return (CANNOT_TELL, format!("cannot tell: {e}")),
+    answer(&store, args, now_epoch())
+}
+
+fn answer<B: state_store::Backend>(store: &crate::control::store::Store<B>, args: &[String], now: i64) -> (i32, String) {
+    // No retry here: the request deadline is shorter than any useful pause, and the caller polls.
+    let (overdue, mends) = match overdue_rows(store, now).and_then(|o| Ok((o, mend_counts(store, now)?))) {
+        Ok(read) => read,
+        Err(e) => return (CANNOT_TELL, format!("cannot tell: {e}")),
     };
     let breaches = collect(&overdue, &mends, now);
     let Some(path) = flag(args, "--seen") else {
@@ -228,15 +213,22 @@ mod tests {
         assert_eq!(counts.iter().find(|r| r["bead"] == "sp-many").map(|r| r["n"].as_str().unwrap().to_string()), Some("300".to_string()));
     }
 
-    #[test_id(t49peov)]
+    #[test_id(t1yp274)]
     #[test]
-    fn a_read_that_fails_then_succeeds_is_retried_and_one_that_never_does_is_not_hidden() {
-        let mut n = 0;
-        let r = with_retries(4, std::time::Duration::ZERO, || { n += 1; if n < 3 { Err("deadline") } else { Ok(n) } });
-        assert_eq!(r, Ok(3));
-        let mut m = 0;
-        let r: Result<(), &str> = with_retries(4, std::time::Duration::ZERO, || { m += 1; Err("deadline") });
-        assert_eq!((r, m), (Err("deadline"), 4));
+    fn a_failed_read_answers_cannot_tell_after_one_attempt_so_the_caller_owns_the_retry() {
+        use crate::control::store::counting::Counting;
+        for failing in ["range_in_state", "range_newest_opened"] {
+            let clock = runtime::ports::VirtualClock::new(0);
+            let c = Contract::open(Counting::default(), Ports::virtual_clock(&clock), Config { min_lock_ttl_ms: 1_000 }).unwrap();
+            let s = Store::new(c, 1_000);
+            s.contract().backend().take();
+            *s.contract().backend().failing.lock().unwrap() = Some(failing);
+            let (rc, out) = answer(&s, &[], 1_000);
+            assert_eq!(rc, CANNOT_TELL, "{out}");
+            assert!(out.contains("cannot tell") && out.contains("read ended"), "{out}");
+            let attempts = s.contract().backend().take().iter().filter(|(k, _, _)| *k == failing).count();
+            assert_eq!(attempts, 1, "{failing}");
+        }
     }
 
     #[test_id(t212mol)]

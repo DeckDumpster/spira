@@ -16,7 +16,7 @@
 //!
 //! - **Overdue mends.** The store's `mending` rows that are `MENDING`, have `awaiting_ask IS NULL` and have `deadline <= now`. Today this is SQL over the store connection (`spira-lc/src/mend_watch.rs:65`). The target is the store's `mending list` verb (it is in the usage at `spira-lc/src/main.rs:438`) through `LcClient` (S7a).
 //! - **Mends in the last 24 h, per bead.** `mend` rows with `at >= now-86400`, grouped by `bead_id` (`mend_watch.rs:66`). No store verb returns this count yet, so S7a has to add one read method (unverified whether `mending list` can carry it).
-//! - **Read retries.** Each read is tried 4 times, 3 s apart (`mend_watch.rs:46-61`). Under the scheduler, the effect deadline and the retry policy on the observe replace that loop.
+//! - **Read retries.** The store verb reads once and answers "cannot tell" at once. The retry is the next tick.
 //! - **Scoped stops.** The `repo-*.json` records under `<SPIRA_RUN>/scoped-stops/` (`spira-config/src/scoped_stop.rs:32`, `:58-69`). For each stop whose condition is `bead:ID=STATE`, the observe checks whether the bead's applied lifecycle events show it entering STATE since the stop was set. Today that is the `event` table. The target is the store's `history <key> --machine bead` verb.
 //!
 //! ## Decide
@@ -29,7 +29,7 @@
 //! **Carry** is `watch.mend.state` = `{ seeded, seen: BTreeSet<breach key> }`. Today it is the `--seen` file. That file is rewritten every pass to hold the current breach keys (`mend_watch.rs:84-89`), so a breach that clears and later returns is announced again. The carry keeps the same semantics: `seen := keys of this snapshot`.
 //!
 //! **Fixtures:**
-//! - the four `mend_watch.rs` tests (`:97-124`): retry, over-two-mends, no repeat until cleared, overdue says how late
+//! - the `mend_watch.rs` tests: one read attempt, over-two-mends, no repeat until cleared, overdue says how late
 //! - the `scoped_stop` tests in `spira-config` (unverified count)
 //! - `spira/test-mend-watch-units.sh`, which pins the unit and becomes T1
 //!
@@ -37,7 +37,7 @@
 //!
 //! | Effect | Class | Deadline | Idempotency key | Refuses |
 //! |---|---|---|---|---|
-//! | `watch.mend.observe` (probe) | store | 15 s (12 s of retries today, under TimeoutStartSec=60) | none (probe) | — |
+//! | `watch.mend.observe` (probe) | store | 15 s | none (probe) | — |
 //! | `watch.mend.log_append` | host | 5 s | `watch.mend:<breach key>:<tick at>` | an empty line; a key already in `carry.seen` |
 //! | `watch.mend.lift_stop` | host (rewrites `run/scoped-stops/repo-<repo>.json` via `scoped_stop::unpause_repo`) | 5 s | `watch.mend:lift:<repo>:<stop since>` | a free-text or unparsable condition (`scoped_stop.rs:42-45`); a stop whose condition read failed. That stop is kept and logged |
 //!

@@ -11,11 +11,19 @@ pub(crate) struct Counting {
     /// The prefix and cursor of each `range` call.
     pub(crate) afters: std::sync::Mutex<Vec<(String, Option<String>)>>,
     pub(crate) widths: std::sync::Mutex<Vec<(&'static str, usize)>>,
+    /// The kind of read that fails, once noted.
+    pub(crate) failing: std::sync::Mutex<Option<&'static str>>,
 }
 
 impl Counting {
     pub(crate) fn note(&self, kind: &'static str, key: &str, limit: usize) {
         self.reads.lock().unwrap().push((kind, key.to_string(), limit));
+    }
+    fn fail(&self, kind: &'static str) -> state_store::Result<()> {
+        match *self.failing.lock().unwrap() {
+            Some(k) if k == kind => Err(state_store::Error::Backend("read ended: held past max_read_ms".into())),
+            _ => Ok(()),
+        }
     }
     fn width(&self, kind: &'static str, keys: usize) {
         self.widths.lock().unwrap().push((kind, keys));
@@ -48,6 +56,7 @@ impl Backend for Counting {
     }
     fn range_newest_opened(&self, prefix: &str, since: i64, limit: usize, at: u64) -> state_store::Result<Vec<(String, state_store::Version)>> {
         self.note("range_newest_opened", prefix, limit);
+        self.fail("range_newest_opened")?;
         self.inner.range_newest_opened(prefix, since, limit, at)
     }
     fn range_by_seq(&self, prefix: &str, after_seq: u64, limit: usize, at: u64) -> state_store::Result<Vec<(String, state_store::Version)>> {
@@ -82,6 +91,7 @@ impl Backend for Counting {
     fn range_in_state(&self, prefix: &str, state: &str, after: Option<&str>, limit: usize, at: u64) -> state_store::Result<Vec<(String, state_store::Version)>> {
         self.note("range_in_state", &format!("{prefix}{state}"), limit);
         self.width("range_in_state", limit);
+        self.fail("range_in_state")?;
         self.inner.range_in_state(prefix, state, after, limit, at)
     }
     fn usage_page(&self, after: Option<&str>, limit: usize) -> state_store::Result<state_store::backend::UsagePage> {
