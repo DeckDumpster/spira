@@ -306,11 +306,18 @@ impl LifecycleRow {
 /// Recorded in `reason` when a SUBMITTED bead enters delivery, so a requeue returns it to
 /// SUBMITTED and never promotes it to CERTIFIED.
 pub const FROM_SUBMITTED: &str = "delivered-from-submitted";
+/// [`FROM_SUBMITTED`] for a row that carried [`CERTIFIES_NOTHING_MARK`]: a requeue at the same
+/// tip restores the mark.
+pub const DELIVERED_CERTIFIES_NOTHING: &str = "delivered-certifies-nothing";
+
+fn taken_from_submitted(reason: Option<&str>) -> bool {
+    matches!(reason, Some(FROM_SUBMITTED | DELIVERED_CERTIFIES_NOTHING))
+}
 
 /// An IN_DELIVERY row that was never certified: a round member taken straight from SUBMITTED,
 /// whose tip a red gate withdraws, so nothing may build on it.
 pub fn provisional(state: BeadState, reason: Option<&str>) -> bool {
-    state == BeadState::InDelivery && reason == Some(FROM_SUBMITTED)
+    state == BeadState::InDelivery && taken_from_submitted(reason)
 }
 /// Recorded in `reason` on a SUBMITTED row whose gate ran nothing for the tests its repository
 /// declares: a batch may take it provisionally, and its PR's CI is its check.
@@ -1164,7 +1171,8 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
                 }
                 let mut new = row.clone();
                 new.state = BeadState::InDelivery;
-                new.reason = Some(FROM_SUBMITTED.to_string());
+                let marked = row.reason.as_deref() == Some(CERTIFIES_NOTHING_MARK);
+                new.reason = Some(if marked { DELIVERED_CERTIFIES_NOTHING } else { FROM_SUBMITTED }.to_string());
                 new.version += 1;
                 Outcome::applied(new)
             }
@@ -1260,7 +1268,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
                 // does not resurrect CERTIFIED — it voids the certification the same
                 // way a live tip change would, and returns to SUBMITTED instead.
                 let mut new = row.clone();
-                let certified_before = row.gate_key.is_some() && row.reason.as_deref() != Some(FROM_SUBMITTED);
+                let certified_before = row.gate_key.is_some() && !taken_from_submitted(row.reason.as_deref());
                 if *red {
                     new.round_red_tip = Some(tip.clone());
                 }
@@ -1270,8 +1278,10 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
                     new.version += 1;
                     return Outcome::applied(new);
                 }
-                new.state = if certified_before && row.tip.as_deref() == Some(tip.as_str()) { BeadState::Certified } else { BeadState::Submitted };
-                new.reason = None;
+                let same_tip = row.tip.as_deref() == Some(tip.as_str());
+                new.state = if certified_before && same_tip { BeadState::Certified } else { BeadState::Submitted };
+                let keeps_mark = same_tip && row.reason.as_deref() == Some(DELIVERED_CERTIFIES_NOTHING);
+                new.reason = keeps_mark.then(|| CERTIFIES_NOTHING_MARK.to_string());
                 new.version += 1;
                 Outcome::applied(new)
             }
@@ -2434,8 +2444,35 @@ mod tests {
         assert_eq!((moved_after_pass.row.state, moved_after_pass.row.reason.as_deref()), (BeadState::Submitted, None), "a pass retires the mark");
 
         let delivered = go(&marked.row, BeadEventKind::Deliver);
-        assert_eq!((delivered.row.state, delivered.row.reason.as_deref()), (BeadState::InDelivery, Some(FROM_SUBMITTED)));
+        assert_eq!((delivered.row.state, delivered.row.reason.as_deref()), (BeadState::InDelivery, Some(DELIVERED_CERTIFIES_NOTHING)));
         assert!(provisional(delivered.row.state, delivered.row.reason.as_deref()));
+    }
+
+    #[test_id(t1id6s3)]
+    #[test]
+    fn a_certifies_nothing_member_requeued_at_its_tip_keeps_its_mark() {
+        let mut submitted = row(BeadState::Submitted);
+        submitted.tip = Some(TIP.into());
+        let go = |r: &LifecycleRow, kind: BeadEventKind| apply(r, &ev(r.state, r.version, kind));
+        let marked = go(&submitted, BeadEventKind::GateNothing { tip: TIP.into() });
+        let delivered = go(&marked.row, BeadEventKind::Deliver).row;
+        assert!(provisional(delivered.state, delivered.reason.as_deref()));
+
+        for red in [false, true] {
+            let back = go(&delivered, BeadEventKind::Requeued { tip: TIP.into(), red });
+            assert!(back.applied, "{:?}", back.refusal);
+            assert_eq!(back.row.state, BeadState::Submitted);
+            assert!(certifies_nothing(back.row.state, back.row.reason.as_deref()), "red={red}: {:?}", back.row.reason);
+            assert_eq!(back.row.round_red_tip.as_deref(), red.then_some(TIP));
+        }
+
+        let moved = go(&delivered, BeadEventKind::Requeued { tip: OTHER_TIP.into(), red: false });
+        assert_eq!((moved.row.state, moved.row.reason.as_deref()), (BeadState::Submitted, None));
+
+        let mut ejected = delivered.clone();
+        ejected.ejected_red_tip = Some(TIP.into());
+        let barred = go(&ejected, BeadEventKind::Requeued { tip: TIP.into(), red: false });
+        assert_eq!((barred.row.state, barred.row.reason.as_deref()), (BeadState::Rework, None));
     }
 
     fn gate_row() -> LifecycleRow {
