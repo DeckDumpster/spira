@@ -383,7 +383,7 @@ pub fn held_claim_view() -> Option<Result<Reply, LcError>> {
 pub fn held_reply(argv: &[&str]) -> Option<Result<Reply, LcError>> {
     let p = shared()?;
     let applied = |out| Reply { code: 0, out, err: String::new(), read_ended: false };
-    if argv.first() == Some(&"list") && !argv.contains(&"--batches") {
+    if argv.first() == Some(&"list") && !argv.contains(&"--batches") && !argv.contains(&"--delivery") {
         let listed = p.list_answer(argv).or_else(|| ids_only(argv).map(|ids| p.ids_answer(&ids).map(|r| Value::Array(r.value).to_string())))?;
         return Some(listed.map(applied));
     }

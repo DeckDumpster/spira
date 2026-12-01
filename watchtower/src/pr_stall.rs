@@ -624,16 +624,15 @@ mod tests {
     #[test_id(t0zjymw)]
     #[test]
     fn one_pass_reads_the_pr_open_deliveries_once() {
-        let d = testkit::TempDir::new("wt-prs-once");
-        let reg = world(d.path(), &["sp-stale"]);
-        let cfg = stub_gh(&d, "true", "MERGEABLE\\tSUCCESS");
+        let reg = spira_config::repos::Registry::new(Some(""), &Default::default(), Path::new("no/such/home"));
         let rows = r#"[{"bead_id":"sp-stale","mode":"pr","entered_at":4000,"version":"3"}]"#;
         let (t, lc) = scripted_by(&[("list --delivery", 0, rows), ("list --state CERTIFIED", 0, "[]")]);
-        passed(&reg, &lc, &cfg);
+        passed(&reg, &lc, &Cfg::default());
         let asked = t.seen.lock().unwrap().iter().filter(|a| a[..] == ["list", "--delivery", "--state", "PR_OPEN"]).count();
         assert_eq!(asked, 1);
     }
 
+    // Spawns git through `world`: a certified bead is judged only if a checkout carries its branch.
     #[test_id(tebyhk9)]
     #[test]
     fn a_pass_that_cannot_read_the_certified_rows_still_scans_for_stalls() {
@@ -646,6 +645,20 @@ mod tests {
         let seen = pass(&reg, 10_000, &Acting { lc: &lc, cfg: &cfg, db: "db", home_repo: "spira" }, &mut |f| raised.push(f.clone()));
         assert!(!seen.ended("incident:pr-stall-unopened:testrepo:sp-stale"), "unopened is unknown, so no alarm ends");
         assert_eq!(raised.len(), 1, "{raised:?}");
+    }
+
+    // Spawns git through `world`, so the certified bead below would be reported if the pass judged it.
+    #[test_id(tam84t1)]
+    #[test]
+    fn a_pass_that_cannot_read_the_deliveries_reports_no_certified_bead_unopened() {
+        let d = testkit::TempDir::new("wt-prs-nodeliv");
+        let reg = world(d.path(), &["sp-stale"]);
+        let certified = r#"[{"bead_id":"sp-stale","tip":"t","since":1}]"#;
+        let (_, lc) = scripted_by(&[("list --delivery", 2, "cannot tell"), ("list --state CERTIFIED", 0, certified)]);
+        let mut raised = Vec::new();
+        let seen = pass(&reg, 10_000, &Acting { lc: &lc, cfg: &Cfg::default(), db: "db", home_repo: "spira" }, &mut |f| raised.push(f.clone()));
+        assert!(raised.is_empty(), "{raised:?}");
+        assert!(!seen.ended("incident:pr-stall-unopened:testrepo:sp-stale"), "unopened is unknown, so no alarm ends");
     }
 
     #[test_id(t1e6nnc)]

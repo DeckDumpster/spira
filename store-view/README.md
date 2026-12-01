@@ -149,4 +149,5 @@ read is asked once while nothing it depends on changes, is asked again after a c
 prefixes, is never held when the watch does not name those prefixes, ages out only if the clock can move it,
 and stays within the bound of 256. The integration test `tests/store.rs` (feature `integration`) drives a
 projection against a scripted store: load, each watch answer, the dirty-row closure, staleness on both
-bounds, and reload on `too_old`. No test here runs a real store server.
+bounds, and reload on `too_old`. `tests/held_reply.rs` installs a projection, which a process does once, and
+proves a delivery list the store refuses keeps its exit code. No test here runs a real store server.

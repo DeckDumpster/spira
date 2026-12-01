@@ -1033,9 +1033,9 @@ fn a_claim_view_the_content_store_could_not_describe_is_asked_again() {
     });
 }
 
-/// How often an `incidents list` reached the store after two reads, a change under
-/// `incidents/`, and a third read, on a view watching `prefixes`.
-fn incident_lists_asked(prefixes: &'static [&'static str]) -> (usize, usize) {
+/// How often a read reached the store after two reads, a change under `lifecycle/` between
+/// them, then a change of `ender` and a third read, on a view watching `prefixes`.
+fn reads_asked(prefixes: &'static [&'static str], read: fn(&Projection), ender: &'static str, sent: fn(&World) -> usize) -> (usize, usize) {
     let (told, asked_after) = mpsc::channel();
     within(move || {
         let w = world_watching(Script { list_rev: 4, quiet: true, ..Default::default() }, Duration::from_secs(10), prefixes);
@@ -1048,18 +1048,22 @@ fn incident_lists_asked(prefixes: &'static [&'static str]) -> (usize, usize) {
                 // clock-safe: a poll interval under that cap
                 std::thread::sleep(Duration::from_millis(2));
             }
-            let list = || w.p.answer(&["incidents", "list"]).unwrap().value.out;
-            list();
+            read(&w.p);
             deliver(&w, &["lifecycle/sp-x"], 8);
-            list();
-            let quiet = asked(&w, "incidents");
-            deliver(&w, &["incidents/incident:a"], 9);
-            list();
-            told.send((quiet, asked(&w, "incidents"))).unwrap();
+            read(&w.p);
+            let quiet = sent(&w);
+            deliver(&w, &[ender], 9);
+            read(&w.p);
+            told.send((quiet, sent(&w))).unwrap();
             stop.store(true, std::sync::atomic::Ordering::Relaxed);
         });
     });
     asked_after.recv().unwrap()
+}
+
+fn incident_lists_asked(prefixes: &'static [&'static str]) -> (usize, usize) {
+    let list = |p: &Projection| drop(p.answer(&["incidents", "list"]).unwrap());
+    reads_asked(prefixes, list, "incidents/incident:a", |w| asked(w, "incidents"))
 }
 
 #[test_id(tv7xfib)]
@@ -1074,35 +1078,11 @@ fn a_view_that_does_not_watch_the_incidents_holds_no_list_of_them() {
     assert_eq!(incident_lists_asked(&[]), (2, 3));
 }
 
-/// How often a delivery `list` reached the store after two reads, a change under
-/// `deliveries/`, and a third read, on a view watching `prefixes`; a change under
-/// `lifecycle/` falls between the first two.
 fn delivery_lists_asked(prefixes: &'static [&'static str]) -> (usize, usize) {
-    let (told, asked_after) = mpsc::channel();
-    within(move || {
-        let w = world_watching(Script { list_rev: 4, quiet: true, ..Default::default() }, Duration::from_secs(10), prefixes);
-        w.p.poll().unwrap();
-        let stop = std::sync::atomic::AtomicBool::new(false);
-        std::thread::scope(|sc| {
-            sc.spawn(|| w.p.run(&stop, &mut |_| {}));
-            // clock-safe: a cap on the wait for the watch to start
-            while !w.p.watching() {
-                // clock-safe: a poll interval under that cap
-                std::thread::sleep(Duration::from_millis(2));
-            }
-            let sent = || w.script.lock().unwrap().seen.iter().filter(|a| a.iter().any(|w| w == "--delivery")).count();
-            let list = || w.p.list_answer(&["list", "--delivery", "--state", "PR_OPEN"]).expect("a read the view does not answer is asked of the store every time").unwrap();
-            list();
-            deliver(&w, &["lifecycle/sp-x"], 8);
-            list();
-            let quiet = sent();
-            deliver(&w, &["deliveries/sp-a"], 9);
-            list();
-            told.send((quiet, sent())).unwrap();
-            stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        });
-    });
-    asked_after.recv().unwrap()
+    let list = |p: &Projection| {
+        p.list_answer(&["list", "--delivery", "--state", "PR_OPEN"]).expect("a read the view does not answer is asked of the store every time").unwrap();
+    };
+    reads_asked(prefixes, list, "deliveries/sp-a", |w| w.script.lock().unwrap().seen.iter().filter(|a| a.iter().any(|w| w == "--delivery")).count())
 }
 
 #[test_id(tnbde93)]
