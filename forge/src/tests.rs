@@ -1110,7 +1110,7 @@ const ARMED: &str = r#"{"autoMergeRequest":{"mergeMethod":"MERGE"},"state":"OPEN
 const UNARMED: &str = r#"{"autoMergeRequest":null,"state":"OPEN"}"#;
 const MERGED_UNREQUESTED: &str = r#"{"autoMergeRequest":null,"state":"MERGED"}"#;
 const PROTECTION: &str = "repos/{owner}/{repo}/branches/trunk/protection/required_status_checks";
-const UNPROTECTED_LINE: &str = "unprotected: trunk requires no status check — run queue protect repo-does-not-need-to-exist";
+const UNPROTECTED_LINE: &str = "unprotected: trunk requires no status check — run forge branch-protect repo-does-not-need-to-exist trunk <check>, naming a check its CI reports";
 
 fn based_on_trunk(gh: &FakeGh, selector: &str) {
     gh.on(&["pr", "view", selector, "--json", "baseRefName"], 0, r#"{"baseRefName":"trunk"}"#);
@@ -1238,16 +1238,21 @@ fn pr_arm_queue_reports_an_unprotected_batch_pr_without_failing() {
     assert_eq!(merge_calls(&gh), 0);
 }
 
-#[test_id(twu2rab)]
+#[test_id(t4z21z2)]
 #[test]
-fn the_unprotected_line_names_the_repository_by_its_registry_row_before_its_directory() {
-    use crate::client::{name_in, or_directory_name};
-    let map = "deck | srv/checkout-7 | queue.forge\n";
-    let registry = spira_config::repos::Registry::new(Some(map), &Default::default(), Path::new("home"));
-    let at = Path::new("srv/checkout-7");
-    assert_eq!(or_directory_name(name_in(&registry, at), at), "deck");
-    let unmapped = Path::new("srv/elsewhere");
-    assert_eq!(or_directory_name(name_in(&registry, unmapped), unmapped), "elsewhere");
+fn branch_protect_requires_each_named_check() {
+    let gh = FakeGh::default();
+    gh.on(&["api", "repos/{owner}/{repo}/branches/main/protection", "--method", "PUT", "--input", "-"], 0, "{}");
+    assert_eq!(branch_protect(&gh, repo(), "main", &["test", "infra"], "15368").code, 0);
+    let inputs = gh.inputs.borrow();
+    let body: serde_json::Value = serde_json::from_slice(inputs[0].as_ref().unwrap()).unwrap();
+    let checks = body["required_status_checks"]["checks"].as_array().unwrap();
+    let contexts: Vec<&str> = checks.iter().map(|c| c["context"].as_str().unwrap()).collect();
+    assert_eq!(contexts, ["test", "infra"]);
+    assert!(checks.iter().all(|c| c["app_id"] == 15368));
+    let none = FakeGh::default();
+    assert_ne!(branch_protect(&none, repo(), "main", &[], "15368").code, 0);
+    assert!(none.calls.borrow().is_empty());
 }
 
 #[test_id(tvnzvu5)]

@@ -1837,7 +1837,7 @@ mod arm_answer_tests {
     #[test]
     fn an_unarmed_answer_carries_what_forge_printed_and_an_armed_one_nothing() {
         assert_eq!(arm_answer(0, b""), Ok(()));
-        assert_eq!(arm_answer(3, "unprotected: main requires no status check — run queue protect deck\n".as_bytes()), Err("unprotected: main requires no status check — run queue protect deck".into()));
+        assert_eq!(arm_answer(3, "unprotected: main requires no status check — run forge branch-protect deck main <check>, naming a check its CI reports\n".as_bytes()), Err("unprotected: main requires no status check — run forge branch-protect deck main <check>, naming a check its CI reports".into()));
         assert_eq!(arm_answer(1, b""), Err(String::new()));
     }
 }

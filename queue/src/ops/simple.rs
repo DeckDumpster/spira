@@ -463,7 +463,7 @@ pub fn protect(w: &World, repo: Option<&str>) -> i32 {
     if idents(w, "protect", &[("branch", &base_branch)]).is_err() {
         return FAIL;
     }
-    if !w.forge.branch_protect(&c.s.forge, &path, &base_branch) {
+    if !w.forge.branch_protect(&c.s.forge, &path, &base_branch, &["gate"]) {
         w.err("queue protect: forge branch-protect failed");
         return FAIL;
     }

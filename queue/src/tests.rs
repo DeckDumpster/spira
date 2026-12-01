@@ -1109,8 +1109,8 @@ impl Forge for FForge {
             None => Ok(()),
         }
     }
-    fn branch_protect(&self, _: &Path, _: &Path, b: &str) -> bool {
-        self.calls.borrow_mut().push(format!("protect {b}"));
+    fn branch_protect(&self, _: &Path, _: &Path, b: &str, checks: &[&str]) -> bool {
+        self.calls.borrow_mut().push(format!("protect {b} {}", checks.join(" ")));
         true
     }
     fn pr_state(&self, _: &Path, _: &Path, pr: &str) -> Option<String> {
@@ -2401,6 +2401,7 @@ fn protect_writes_the_receipt_only_for_queue_forge() {
         fs::read_to_string(t.s().run.join("queue-protected-spira")).unwrap(),
         "main\n"
     );
+    assert!(t.forge.calls.borrow().contains(&"protect main gate".to_string()));
     assert_eq!(t.out().lines().count(), 5);
 }
 

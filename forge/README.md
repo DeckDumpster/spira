@@ -29,7 +29,7 @@ request's base requires no status check. `pr-state`, `pr-merge-commit`, `pr-red`
 | `run-cancel`, `force-cancel`, `workflow-rerun [--flip] [--wait-cancel SECS]`, `dispatch` | act on CI runs |
 | `stranded-runners [--min-age SECS]` | runners that are registered and idle past an age |
 | `variable-set` (value on stdin) | a repository variable |
-| `branch-protect`, `branch-protection-status` | branch protection |
+| `branch-protect <base> <check>...`, `branch-protection-status` | branch protection; `branch-protect` requires each named check and refuses with none named |
 
 `check-status <pr> <branch>` judges the latest run of the repository's gate workflow on the branch. Its
 first line is one word:
@@ -122,7 +122,7 @@ The rules the verbs hold:
 - Auto-merge is armed only behind a required check. On a base with none, the forge client merges at once, so
   `pr-automerge` first reads the base's `protection/required_status_checks`. Unless that read succeeds with a
   non-empty `checks` or `contexts` list, it makes no merge call, prints
-  `unprotected: <base> requires no status check — run queue protect <repo>` and exits 3. `pr-arm-queue`
+  `unprotected: <base> requires no status check — run forge branch-protect <repo-dir> <base> <check>, naming a check its CI reports` and exits 3. `pr-arm-queue`
   prints `unprotected <n>` for such a pull request and does not fail on it.
 - A decided run is not rerun on an unchanged tree. A run that completed with `success`, or with `failure`
   after its tree was really tested, can only repeat its verdict, so `workflow-rerun` refuses it with exit 3
@@ -153,7 +153,7 @@ artifact falls back to the failing jobs' annotations.
 | exit 4 from `workflow-rerun --wait-cancel` | the run was still not completed that many seconds after the cancel | call again; `force-cancel` ends a run that ignores a cancel |
 | exit 2 naming a config key | `SPIRA_FORGE_WORKFLOW`, `SPIRA_FORGE_WORKFLOWS` or another key the verb needs has no value | set the key |
 | `pr-automerge` reports failure after arming | the read-back did not show the merge armed | the caller retries on its next pass |
-| exit 3 from `pr-automerge` | the base requires no status check, or its protection or the pull request's base could not be read | `queue protect <repo>` on a queued repository; otherwise require a status check on the base in the forge |
+| exit 3 from `pr-automerge` | the base requires no status check, or its protection or the pull request's base could not be read | `forge branch-protect <repo-dir> <base> <check>...`, naming the checks its CI reports (`queue protect` does the same with `gate` on a queued repository) |
 | a call ends at the timeout | the forge or the network is slow | raise `GH_TIMEOUT`, or wait |
 | `missing-workflow: <name>` | the commit has runs, but none of the expected workflow | check `SPIRA_FORGE_WORKFLOWS` for the repository |
 | `capacity:` or `provision_fault` | CI could not get a runner | the queue backs off and reruns within its retry limit |

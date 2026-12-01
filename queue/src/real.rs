@@ -1892,15 +1892,9 @@ impl Forge for RealForge {
     fn pr_comment(&self, forge: &Path, repo: &Path, pr: &str, line: &str) {
         let _ = shown(forge_call(forge, "pr-comment", repo, &[pr, line], None));
     }
-    fn branch_protect(&self, forge: &Path, repo: &Path, branch: &str) -> bool {
-        said(&shown(forge_call(
-            forge,
-            "branch-protect",
-            repo,
-            &[branch],
-            None,
-        )))
-        .ok()
+    fn branch_protect(&self, forge: &Path, repo: &Path, branch: &str, checks: &[&str]) -> bool {
+        let args: Vec<&str> = std::iter::once(branch).chain(checks.iter().copied()).collect();
+        said(&shown(forge_call(forge, "branch-protect", repo, &args, None))).ok()
     }
     fn variable_set(&self, forge: &Path, repo: &Path, name: &str, value: &str) -> Result<(), String> {
         let r = forge_call(forge, "variable-set", repo, &[name], Some(value.as_bytes()));

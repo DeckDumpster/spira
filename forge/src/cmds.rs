@@ -398,10 +398,10 @@ pub fn pr_automerge(gh: &dyn Gh, repo: &Path, selector: &str, method: &str) -> O
     };
     let view = |fields: &str| parse(&gh.call(Some(repo), &["pr", "view", selector, "--json", fields]).stdout);
     let Some(base) = view("baseRefName").and_then(|v| jstr(&v, "baseRefName")).filter(|b| !b.is_empty()) else {
-        return unprotected(repo, "the pull request's base");
+        return unprotected(repo, None);
     };
     if !requires_a_check(gh, repo, &base) {
-        return unprotected(repo, &base);
+        return unprotected(repo, Some(&base));
     }
     if !gh
         .call(Some(repo), &["pr", "merge", "--auto", flag, selector])
@@ -422,9 +422,14 @@ fn requires_a_check(gh: &dyn Gh, repo: &Path, base: &str) -> bool {
     r.ok() && parse(&r.stdout).is_some_and(|v| ["checks", "contexts"].iter().any(|k| v.get(*k).and_then(Value::as_array).is_some_and(|a| !a.is_empty())))
 }
 
-fn unprotected(repo: &Path, base: &str) -> Out {
-    let name = crate::client::repo_name(repo);
-    Out { code: PR_AUTOMERGE_UNPROTECTED, lines: vec![format!("unprotected: {base} requires no status check — run queue protect {name}")] }
+fn unprotected(repo: &Path, base: Option<&str>) -> Out {
+    let (subject, base) = match base {
+        Some(b) => (format!("{b} requires no status check"), b),
+        None => ("the pull request's base could not be read".to_string(), "<base>"),
+    };
+    let dir = repo.display();
+    let line = format!("unprotected: {subject} — run forge branch-protect {dir} {base} <check>, naming a check its CI reports");
+    Out { code: PR_AUTOMERGE_UNPROTECTED, lines: vec![line] }
 }
 
 /// The reconciler: arms every open batch PR (`spira/queue/*`) that has no auto-merge
@@ -1993,13 +1998,18 @@ pub fn fail_lines(gh: &dyn Gh, proc: &dyn Proc, repo: &Path, run_id: &str, suite
 
 // ── branch-protect / branch-protection-status ───────────────────────────────────────────
 
-pub fn branch_protect(gh: &dyn Gh, repo: &Path, base: &str, app_id: &str) -> Out {
-    if base.is_empty() {
-        warn!("forge: branch-protect: base branch required");
+pub fn branch_protect(gh: &dyn Gh, repo: &Path, base: &str, checks: &[&str], app_id: &str) -> Out {
+    if base.is_empty() || checks.is_empty() {
+        warn!("forge: branch-protect: usage: forge branch-protect <repo-dir> <base> <check>...");
         return fail(vec![]);
     }
+    let checks = checks
+        .iter()
+        .map(|c| format!(r#"{{"context":{},"app_id":{app_id}}}"#, Value::from(*c)))
+        .collect::<Vec<_>>()
+        .join(",");
     let body = format!(
-        r#"{{"required_status_checks":{{"strict":false,"checks":[{{"context":"gate","app_id":{app_id}}}]}},"enforce_admins":true,"required_pull_request_reviews":null,"restrictions":null,"allow_force_pushes":false,"allow_deletions":false,"block_creations":false}}"#
+        r#"{{"required_status_checks":{{"strict":false,"checks":[{checks}]}},"enforce_admins":true,"required_pull_request_reviews":null,"restrictions":null,"allow_force_pushes":false,"allow_deletions":false,"block_creations":false}}"#
     );
     let r = gh.call_merged(
         Some(repo),
