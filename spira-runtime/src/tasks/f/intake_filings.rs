@@ -300,17 +300,6 @@ pub fn already_acked(view: &Projection, stream: &StreamKey, spec: &EffectSpec) -
     events.iter().filter(|e| e.kind.tag == EFFECT_REQUESTED && serde_json::from_str::<Body>(&e.kind.body).is_ok_and(|b| b.spec.name == spec.name && b.spec.input == spec.input)).any(|req| !events.iter().any(|o| o.kind.tag == EFFECT_FAILED && o.cause.as_ref() == Some(&req.id)))
 }
 
-/// Whether the view holds a request to apply filing `at`. A write an observing task shadowed is
-/// no request and never answers; a restart restores the unanswered requests, and ends them lost.
-fn apply_requested(view: &Projection, stream: &StreamKey, at: &str) -> bool {
-    let applies = |e: &&Event| e.kind.tag == EFFECT_REQUESTED;
-    view.events(stream).iter().filter(applies).filter_map(requested_spec).any(|s| s.key == at && (s.name == FILE || s.name == APPEND))
-}
-
-fn requested_spec(requested: &Event) -> Option<EffectSpec> {
-    serde_json::from_value(serde_json::from_str::<serde_json::Value>(&requested.kind.body).ok()?["spec"].clone()).ok()
-}
-
 /// The carry once the apply `spec` answered `ev`: applied on success, and otherwise alarmed with
 /// the failure and left to be asked for again.
 fn apply_answered(carry: &Carry, spec: &EffectSpec, ev: &Event) -> Vec<Command> {
@@ -412,11 +401,15 @@ pub fn run_ack(e: &crate::Effects, _key: &str, s: &EffectSpec) -> Result<String,
 pub struct IntakeFilings {
     pub interval_ms: u64,
     pub config: BTreeMap<String, String>,
+    /// An observing task's applies are shadowed and never answer, so none is kept in flight. A
+    /// halted task's are held, not shadowed: they stay in flight until released and answered.
+    pub observing: bool,
 }
 
 impl IntakeFilings {
     pub fn from_settings(settings: &crate::Settings) -> Result<Self, String> {
-        Ok(IntakeFilings { interval_ms: super::cadence_ms(settings, CADENCE_KEY)?, config: super::pinned(settings, KEYS)? })
+        let observing = settings.task_modes.get(NAME) == Some(&runtime::Mode::Observe);
+        Ok(IntakeFilings { interval_ms: super::cadence_ms(settings, CADENCE_KEY)?, config: super::pinned(settings, KEYS)?, observing })
     }
 
     pub fn boot() -> (&'static str, &'static str, EventKind) {
@@ -459,9 +452,10 @@ impl Handler for IntakeFilings {
             if !unreadable.is_empty() {
                 ctx.event().set("filings.unreadable", unreadable.join("; ").as_str());
             }
-            let mut seen = carry.clone();
-            seen.inflight.retain(|at, _| apply_requested(view, &ev.stream, at));
-            let (mut next, mut acts, raised) = decide(&seen, &snap);
+            let (mut next, mut acts, raised) = decide(&carry, &snap);
+            if self.observing {
+                next.inflight.clear();
+            }
             let held = standing(&carry.watch, &next, &raised);
             acts.extend(next.watch.pass(NAME, held, ev.at));
             acts.retain(|a| a.name != ACK || !already_acked(view, &ev.stream, a));
@@ -481,10 +475,20 @@ mod tests {
         Snapshot { hosts: vec![host], outbox: BTreeMap::from([("h".to_string(), Ok(vec![outboxed]))]), open: BTreeMap::new() }
     }
 
+    #[test_id(t24x9w4)]
+    #[test]
+    fn the_row_observes_only_when_its_configured_task_mode_says_so() {
+        let mut settings = crate::settings::fixture();
+        for (mode, observing) in [(runtime::Mode::Observe, true), (runtime::Mode::Act, false)] {
+            settings.task_modes.insert(NAME.into(), mode);
+            assert_eq!(IntakeFilings::from_settings(&settings).map(|t| t.observing), Ok(observing));
+        }
+    }
+
     #[test_id(tu27wvi)]
     #[test]
     fn an_alarmed_filing_publishes_the_condition_on_its_hosts_topic() {
-        let task = IntakeFilings { interval_ms: 1000, config: BTreeMap::new() };
+        let task = IntakeFilings { interval_ms: 1000, config: BTreeMap::new(), observing: false };
         let mut rig = watch_topics::fired(task.registration(), IntakeFilings::boot(), OBSERVE, serde_json::to_string(&unparsable()).unwrap());
         let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
         assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["h"]));

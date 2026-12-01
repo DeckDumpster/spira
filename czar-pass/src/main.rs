@@ -1560,6 +1560,8 @@ mod tests {
         }
     }
 
+    // These run an incident script (§1.29): the child's exit status, stderr and unread stdin are
+    // the behaviour under test.
     fn filing_lines(dir: &Path, incident: Option<&str>) -> [String; 2] {
         let mut cfg = test_config(dir, 1000);
         match incident {

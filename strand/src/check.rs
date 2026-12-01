@@ -919,6 +919,7 @@ mod tests {
     // covers: UC-ops-detection-remediation-21
     #[test_id(tzo74cq)]
     #[test]
+    // Runs a mail script (§1.29): the program's exit status and stderr are the behaviour under test.
     fn an_escalation_mail_that_fails_marks_nothing_says_why_and_is_sent_again_next_pass() {
         let run = testkit::TempDir::new("strand-check-mail");
         let mail = run.join("mail");

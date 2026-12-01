@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use runtime::journal::Journal;
+use runtime::event::{EventKind, EFFECT_HELD, HALT_STREAM, SCHEDULER_HALTED, SCHEDULER_RESUMED};
 use runtime::taskrig::{assert_silent_tick, effects_runnable, TaskRig};
 use runtime::StreamKey;
 use spira_runtime::tasks::f::intake_filings::*;
@@ -21,7 +22,7 @@ fn launcher(code: &str) -> Option<&'static str> {
 }
 
 fn handler() -> IntakeFilings {
-    IntakeFilings { interval_ms: CADENCE_MS, config: BTreeMap::new() }
+    IntakeFilings { interval_ms: CADENCE_MS, config: BTreeMap::new(), observing: false }
 }
 
 fn running(r: &TaskRig) {
@@ -170,10 +171,26 @@ fn a_filing_is_acknowledged_on_the_tick_after_its_file_or_append_succeeds() {
     assert_eq!((asked(&r, APPEND), asked(&r, ACK)), (1, 1), "{:?}", r.requested());
 }
 
+#[test_id(t4xlow0)]
+#[test]
+fn a_halted_apply_is_held_once_however_many_ticks_pass_and_is_applied_on_resume() {
+    let mut r = one_filing().double(FILE, |_| Ok(r#"{"key":"h/bug","id":"sp-9"}"#.into()));
+    r.deliver(HALT_STREAM, EventKind::new(SCHEDULER_HALTED, "")).unwrap();
+    boot(&mut r);
+    r.advance(CADENCE_MS * 3).unwrap();
+    let held = r.journaled().iter().filter(|e| e.kind.tag == EFFECT_HELD && e.kind.body.contains(FILE)).count();
+    assert_eq!((held, asked(&r, FILE), asked(&r, ACK)), (1, 0, 0));
+    r.deliver(HALT_STREAM, EventKind::new(SCHEDULER_RESUMED, "")).unwrap();
+    assert_eq!(asked(&r, FILE), 1);
+    r.advance(CADENCE_MS).unwrap();
+    assert_eq!((asked(&r, FILE), asked(&r, ACK)), (1, 1));
+}
+
 #[test_id(t8whcur)]
 #[test]
 fn an_apply_shadowed_while_observing_is_requested_once_the_task_acts() {
-    let mut r = TaskRig::new(1, handler().registration().with_mode(runtime::Mode::Observe)).unwrap().double(OBSERVE, |_| Ok(serde_json::to_string(&snap(vec![filing("f1.json")], &[])).unwrap())).double(FILE, |_| Err("no".into())).double("watch.publish", |i| Ok(i.into()));
+    let observing = IntakeFilings { observing: true, ..handler() };
+    let mut r = TaskRig::new(1, observing.registration().with_mode(runtime::Mode::Observe)).unwrap().double(OBSERVE, |_| Ok(serde_json::to_string(&snap(vec![filing("f1.json")], &[])).unwrap())).double(FILE, |_| Err("no".into())).double("watch.publish", |i| Ok(i.into()));
     boot(&mut r);
     assert_eq!(asked(&r, FILE), 0, "an observing task only shadows its writes");
     r.reopen(handler().registration()).unwrap();
