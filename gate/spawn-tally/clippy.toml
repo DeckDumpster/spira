@@ -1,0 +1,6 @@
+# Read only by `gate spawn-tally` (CLIPPY_CONF_DIR), over the libraries spira-runtime links.
+disallowed-methods = [
+    { path = "std::process::Command::output", reason = "start it through ports::Counted (.counted()), ports::SysProc or spira_config::bounded" },
+    { path = "std::process::Command::status", reason = "start it through ports::Counted (.counted()), ports::SysProc or spira_config::bounded" },
+    { path = "std::process::Command::spawn", reason = "start it through ports::Counted (.counted()), ports::SysProc or spira_config::bounded" },
+]

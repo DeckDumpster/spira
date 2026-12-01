@@ -23,6 +23,7 @@ The crate builds one program, `gate`, and a library other crates link for its pu
 | `gate fences --tree <dir> [--bin-dir <dir>]` | Print `name<TAB>command` for each fence step of the tree's definition. |
 | `gate fence-run <name> --repo <root> --tip <sha> --base <ref>` | Run one fence in a throwaway worktree. Exit 0 pass, 1 fail, 2 could not run. |
 | `gate fixture-config --tree <dir> [--base <rev>]` | Check that the test fixture config resolves against the tree's config registry and the landing ref's. |
+| `gate spawn-tally --tree <dir> --base <rev>` | Refuse a direct `std::process::Command` start, uncounted, in the library code of a crate `spira-runtime` links, among those `<base>...HEAD` touches. Exit 0 pass, 1 fail, 75 clippy could not judge, 2 usage. |
 | `gate status <bead>` | Print the gate's state-machine record as JSON. Exit 0 read, 1 no record, 2 usage. |
 | `gate cancel <bead> [--why <text>]` | Leave a cancel request that the running gate honours at its next check. Exit 0 requested, 1 refused, 2 usage. |
 

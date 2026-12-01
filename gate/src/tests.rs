@@ -6337,7 +6337,7 @@ fn fences_fake(paths: &[&str]) -> Fake {
     let f = tree_owned(Some(&steps), Some(&steps));
     f.prints("$SPIRA_GUARD_BIN", &["lifecycle-guard"]);
     f.prints("spira/build-fence.sh", &["build-fence"]);
-    f.prints("$SPIRA_FIXTURE_BIN", &["fixture-config"]);
+    f.prints("$SPIRA_FIXTURE_BIN", &["fixture-config", "spawn-tally"]);
     f.prints("spira/round-image-preflight.sh", &["round-image-preflight"]);
     f.prints("spira/ci-spill-guard.sh", &["ci-spill-guard"]);
     f.prints("spira/boundary.sh", &["boundary"]);
@@ -7284,7 +7284,7 @@ fn only_a_leading_help_flag_asks_for_help() {
 #[test_id(tzouqet)]
 #[test]
 fn usage_names_every_form_main_dispatches() {
-    for form in ["<branch> [repo-name]", "--home", "--release-bins", "--definition", "gate wait", "gate fences", "gate fixture-config", "gate fence-run", "gate status", "gate cancel"] {
+    for form in ["<branch> [repo-name]", "--home", "--release-bins", "--definition", "gate wait", "gate fences", "gate fixture-config", "gate spawn-tally", "gate fence-run", "gate status", "gate cancel"] {
         assert!(crate::USAGE.contains(form), "{form} missing from {}", crate::USAGE);
     }
 }

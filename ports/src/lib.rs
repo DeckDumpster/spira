@@ -12,7 +12,7 @@ pub mod state;
 
 pub use fs::{Fs, Meta, RealFs, SimFs, SimFaults};
 pub use net::{Dial, Listener, Net, Peer, SimClient, SimDial, SimNet, Stream};
-pub use tally::{count_start, counting, in_tally, read_calls_since, started, take_untallied, thread_cpu_us, thread_read_calls, Counted, Tally, Untallied};
+pub use tally::{count_start, counting, in_tally, read_calls_since, started, take_untallied, thread_cpu_us, thread_read_calls, Counted, Counting, Tally, Untallied};
 
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::process::CommandExt;
@@ -253,6 +253,7 @@ fn kill_group_and_reap(child: &mut Child) -> std::io::Result<ExitStatus> {
 impl Proc for SysProc {
     fn run(&self, spec: &ProcSpec) -> Result<ProcOutput, String> {
         count_start(spec.prog.as_ref());
+        #[allow(clippy::disallowed_methods, reason = "SysProc counts the start itself, above")]
         let mut child = Command::new(&spec.prog)
             .args(&spec.args)
             .stdin(Stdio::piped())

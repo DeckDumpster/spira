@@ -665,10 +665,11 @@ mkdir -p "$CARGO_HOME/bin"
 # build), so RUSTUP_TOOLCHAIN alone changes nothing: a round whose tree pins another release
 # installs it here and relinks, or a toolchain upgrade can never certify.
 have="$("$CARGO_HOME/bin/rustc" --version 2>/dev/null | cut -d' ' -f2)"
-if [ -n "$toolchain" ] && [ "$have" != "$toolchain" ]; then
+# clippy: the round runs `gate spawn-tally`; an image built without it gets it here.
+if [ -n "$toolchain" ] && { [ "$have" != "$toolchain" ] || [ ! -x "$CARGO_HOME/bin/cargo-clippy" ]; }; then
     echo "round-vm: round toolchain $toolchain (installed at round time; the image has ${have:-none})" >&2
     export RUSTUP_HOME="$CARGO_HOME/rustup"
-    rustup toolchain install "$toolchain" --profile minimal --no-self-update >&2
+    rustup toolchain install "$toolchain" --profile minimal --component clippy --no-self-update >&2
     for b in "$RUSTUP_HOME"/toolchains/"$toolchain"-*/bin/*; do ln -sf "$b" "$CARGO_HOME/bin/${b##*/}"; done
 fi
 # sp-bt6ep3: a tree's test-binary sandbox (tools/test-sandbox/runner) runs every test binary under
@@ -5033,6 +5034,15 @@ mod tests {
         let relink = REMOTE_SCRIPT.find("ln -sf \"$b\" \"$CARGO_HOME/bin/${b##*/}\"").expect("relinks cargo/rustc");
         assert!(home < install && install < relink);
         assert!(REMOTE_SCRIPT.contains("installed at round time; the image has"));
+    }
+
+    #[test_id(tnmuykb)]
+    #[test]
+    fn both_toolchain_installs_bring_clippy_and_run_for_an_image_that_lacks_it() {
+        for (name, script) in [("run.rs", REMOTE_SCRIPT), ("template.sh", include_str!("template.sh"))] {
+            assert!(script.contains("[ ! -x \"$CARGO_HOME/bin/cargo-clippy\" ]"), "{name}: an image with the right rustc and no clippy installs it");
+            assert!(script.contains("rustup toolchain install \"$toolchain\" --profile minimal --component clippy --no-self-update"), "{name}");
+        }
     }
 
     #[test_id(tosn1w4)]

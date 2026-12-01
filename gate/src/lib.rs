@@ -26,6 +26,7 @@ pub mod parse;
 pub mod publish;
 pub mod stopped;
 pub mod section;
+pub mod spawn_tally;
 pub mod ports;
 pub mod real;
 pub mod target;
@@ -43,6 +44,7 @@ pub const USAGE: &str = "usage:
   gate wait <out>                                                  wait for a backgrounded run
   gate fences --tree <dir> [--bin-dir <dir>]                       run a round's fences on a tree
   gate fixture-config --tree <dir> [--base <rev>]
+  gate spawn-tally --tree <dir> --base <rev>                       refuse an uncounted program start
   gate fence-run <name> --repo <root> --tip <sha> --base <ref>     run one fence
   gate status <bead>                                               print a gate run's record
   gate cancel <bead> [--why <text>]                                ask a gate run to stop

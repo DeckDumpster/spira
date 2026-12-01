@@ -123,7 +123,8 @@ pub fn main(args: &[String]) -> i32 {
 
 /// `gate fence-run <name> --repo <root> --tip <sha> --base <ref>`: one fence of the tip's own
 /// `gate.steps`, run in a throwaway checkout of the tip. A bin the fence reads is the installed
-/// one by bare name; the round, which builds the tree's own, is what finally judges. Exit 0 the
+/// one by bare name, except the gate itself; the round, which builds the tree's own, is what
+/// finally judges. Exit 0 the
 /// fence passed, 1 it failed, 2 it could not be run (unknown name, no checkout, or the fence
 /// itself refusing with 75).
 pub fn run_main(args: &[String]) -> i32 {
@@ -174,12 +175,24 @@ fn run_with(args: &[String], envs: &[(String, String)]) -> i32 {
 
 fn run_in(tree: &std::path::Path, name: &str, base: &str, envs: &[(String, String)]) -> i32 {
     let path = tree.join(crate::def::PATH);
+    // The gate's own subcommands are the running binary's: the installed one may predate one
+    // this tree adds, and would read its name as a branch to judge.
+    let own = match std::env::current_exe() {
+        Ok(exe) => format!("'{}'", exe.display().to_string().replace('\'', r"'\''")),
+        Err(e) => {
+            eprintln!("gate fence-run: cannot name the running gate: {e}");
+            return 2;
+        }
+    };
     let fences = std::fs::read_to_string(&path)
         .map_err(|e| format!("{}: {e}", path.display()))
         .and_then(|t| crate::def::parse(&t))
         .and_then(|d| {
             let prefix = |f: &Fence| {
-                d.bins.iter().filter(|b| f.command.contains(&b.var)).fold(String::new(), |acc, b| acc + &format!("export {}={}; ", b.var, b.package))
+                d.bins.iter().filter(|b| f.command.contains(&b.var)).fold(String::new(), |acc, b| {
+                    let bin = if b.package == env!("CARGO_PKG_NAME") { &own } else { &b.package };
+                    acc + &format!("export {}={bin}; ", b.var)
+                })
             };
             list(&d, None).map(|l| l.into_iter().map(|f| Fence { command: prefix(&f) + &f.command, name: f.name }).collect::<Vec<_>>())
         });
@@ -232,12 +245,12 @@ mod tests {
         let text = std::fs::read_to_string(root().join(crate::def::PATH)).unwrap();
         let d = crate::def::parse(&text).unwrap();
         let got = list(&d, None).unwrap();
-        let kept: Vec<String> = crate::compose::chain_steps(&crate::compose::without_suites(&d.command()))
-            .unwrap()
+        let elements = |cmd: &str| crate::compose::chain_steps(cmd).unwrap_or_else(|| vec![cmd.to_string()]);
+        let kept: Vec<String> = elements(&crate::compose::without_suites(&d.command()))
             .into_iter()
             .filter(|s| !s.contains("SPIRA_LINT_BIN") && s != crate::compose::BUILD_FENCE_STEP)
             .collect();
-        assert_eq!(got.iter().map(|f| f.command.clone()).collect::<Vec<_>>(), kept);
+        assert_eq!(got.iter().flat_map(|f| elements(&f.command)).collect::<Vec<_>>(), kept);
         let names: Vec<&str> = got.iter().map(|f| f.name.as_str()).collect();
         assert!(names.contains(&"lifecycle-guard") && names.contains(&"boundary"), "{names:?}");
         assert!(!names.contains(&LINT_PACKAGE) && !names.contains(&"build-fence"), "{names:?}");
@@ -298,6 +311,42 @@ mod tests {
 
     fn fence_run(root: &str, tip: &str, name: &str) -> i32 {
         run_with(&[name.into(), "--repo".into(), root.into(), "--tip".into(), tip.into(), "--base".into(), "main".into()], &[("PATH".to_string(), std::env::var("PATH").unwrap_or_default())])
+    }
+
+    // Real bash: the shipped step against a gate that predates the subcommand, and one that lists it.
+    #[test_id(t395y4d)]
+    #[test]
+    fn the_shipped_spawn_tally_half_skips_a_gate_that_predates_it_and_runs_one_that_lists_it() {
+        let d = crate::def::parse(&std::fs::read_to_string(root().join(crate::def::PATH)).unwrap()).unwrap();
+        let half = crate::compose::chain_steps(&d.command()).unwrap().into_iter().find(|s| s.contains(" spawn-tally ")).unwrap();
+        let t = testkit::TempDir::new("gate-old-release");
+        let old = crate::USAGE.lines().filter(|l| !l.contains("spawn-tally")).collect::<Vec<_>>().join("\n");
+        assert!(crate::USAGE.contains("gate spawn-tally "), "the running gate lists it");
+        for (name, usage, rc) in [("old", old.as_str(), 0), ("new", crate::USAGE, 1)] {
+            let bin = t.path().join(name);
+            std::fs::write(bin.with_extension("usage"), usage).unwrap();
+            testkit::write_exe(&bin, &format!("#!{}\n[ \"$1\" = -h ] || exit 1\ncat \"$0.usage\"\n", system_paths::BIN_SH));
+            let got = std::process::Command::new(system_paths::BIN_BASH)
+                .args(["-c", &half])
+                .env_clear()
+                .env("PATH", system_paths::SYSTEM_PATH_MIN)
+                .env("SPIRA_FIXTURE_BIN", &bin)
+                .env("SPIRA_GATE_BASE", "main")
+                .status()
+                .unwrap();
+            assert_eq!(got.code(), Some(rc), "{name}: {half}");
+        }
+    }
+
+    // Real bash and git: which binary a fence process is handed.
+    #[test_id(tern35q)]
+    #[test]
+    fn a_fence_of_the_gates_own_bin_runs_the_gate_that_is_running_it() {
+        let own = std::env::current_exe().unwrap().display().to_string();
+        let steps = format!("bin SPIRA_FIXTURE_BIN gate\nbin SPIRA_GUARD_BIN lifecycle-guard\nstep test \"$SPIRA_FIXTURE_BIN\" = '{own}'\nstep : \"$SPIRA_GUARD_BIN\" && test \"$SPIRA_GUARD_BIN\" = lifecycle-guard\n");
+        let (_t, root, tip) = repo_with_fences("fence-own-bin", &steps);
+        assert_eq!(fence_run(&root, &tip, "gate"), 0, "the installed gate does not know a subcommand this tree adds");
+        assert_eq!(fence_run(&root, &tip, "lifecycle-guard"), 0, "any other bin is the installed one by bare name");
     }
 
     // Real bash and git: the contract is how a fence process's own exit status is read.

@@ -62,7 +62,11 @@ step bash spira/build-fence.sh
 # The merged tree's complete test fixture config must resolve every key the tree reads: a tip
 # that retires a key the landing ref still reads cannot compute a round's image.
 bin SPIRA_FIXTURE_BIN gate
-step "$SPIRA_FIXTURE_BIN" fixture-config --tree . --base "$SPIRA_GATE_BASE"
+# spawn-tally: library code spira-runtime links starts no program past the starts tally. It shares the
+# line above's step because a round names a step after its bin, and two steps reading one bin collide.
+# A release gate older than the subcommand would read its name as a branch, so only a gate that
+# lists it runs it; a gate that expects the fence still refuses a run with no fence line.
+step "$SPIRA_FIXTURE_BIN" fixture-config --tree . --base "$SPIRA_GATE_BASE" && { ! "$SPIRA_FIXTURE_BIN" -h | grep -q 'gate spawn-tally ' || "$SPIRA_FIXTURE_BIN" spawn-tally --tree . --base "$SPIRA_GATE_BASE"; }
 # A branch touching a round-image recipe input runs the image setup in a base-OS container; any other branch skips it.
 step bash spira/round-image-preflight.sh
 # Every provisioned CI workflow spills to EC2 only; prints `fence: ci-spill-guard checked <n> provision steps`.

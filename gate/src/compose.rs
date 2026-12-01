@@ -125,7 +125,7 @@ fn under(path: &str, dir: &str) -> bool {
 }
 
 /// The member whose directory holds `path` (the deepest, so a nested member wins).
-fn owner<'m>(path: &str, members: &'m [Member]) -> Option<&'m Member> {
+pub(crate) fn owner<'m>(path: &str, members: &'m [Member]) -> Option<&'m Member> {
     members
         .iter()
         .filter(|m| !m.dir.is_empty() && under(path, &m.dir))
@@ -654,8 +654,8 @@ fn step_label(step: &str) -> String {
     if step.contains("SPIRA_GUARD_BIN") {
         return crate::fence::GUARD.into();
     }
-    if step.contains(&format!(" {} ", crate::fixture::FENCE)) {
-        return crate::fixture::FENCE.into();
+    if let Some(own) = crate::fence::OWN_FENCES.iter().find(|f| step.contains(&format!(" {f} "))) {
+        return (*own).into();
     }
     let stem = |w: &str| w.rsplit('/').next().unwrap_or(w).trim_end_matches(".sh").to_string();
     match crate::parse::bash_paths(step).first() {
@@ -1402,10 +1402,20 @@ mod tests {
         assert_eq!(got, d.fences_only(&[]).command());
         assert!(got.contains(BUILD_FENCE_STEP), "{got}");
         assert!(!got.contains("SPIRA_SELECT_BIN") && !got.contains("SPIRA_TESTENV_BIN"), "{got}");
-        assert_eq!(chain_steps(&got).unwrap().len(), d.steps.len() - 1, "exactly one step dropped");
+        assert_eq!(chain_steps(&got).unwrap().len(), chain_steps(&d.command()).unwrap().len() - 1, "exactly one step dropped");
         // A string it cannot split is left alone; one that is only suites runs `true`.
         assert_eq!(without_suites("bash spira/fence.sh && run-suites"), "bash spira/fence.sh && run-suites");
         assert_eq!(without_suites("{ \"$SPIRA_SELECT_BIN\" gate; } && { \"$SPIRA_TESTENV_BIN\" x; }"), "true");
+    }
+
+    #[test_id(tmmvuo2)]
+    #[test]
+    fn each_of_the_gates_own_subcommands_reports_under_its_own_name() {
+        let d = crate::def::parse(&std::fs::read_to_string(testkit::manifest_dir().join("../gate.steps")).unwrap()).unwrap();
+        let ran = run_all(&without_suites(&d.command()));
+        for own in crate::fence::OWN_FENCES {
+            assert!(ran.contains(&format!("echo \"gate-step ok rc=0 :: {own}\"")), "{own}: {ran}");
+        }
     }
 
     #[test_id(ti6n86k)]
