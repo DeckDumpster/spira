@@ -2615,7 +2615,6 @@ dependencies = [
  "batcher-cut",
  "cockpit-collect",
  "cockpit-ops",
- "dwarf",
  "lifecycle",
  "ports",
  "queue",

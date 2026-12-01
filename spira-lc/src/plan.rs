@@ -39,7 +39,7 @@ pub const KV_KEY: &str = "spira.planning_watermark";
 const CANNOT_TELL: i32 = 2;
 /// The content store's database: the one the bead store's own `.beads/metadata.json` names
 /// (`dolt_database`) under `spira.db`, resolved once per process. Production's store names
-/// `spira`; a testdb fixture and a sim world name their own (`sptest_…`) on the server lc-serve
+/// `spira`; a test fixture's store names its own (`sptest_…`) on the server lc-serve
 /// reaches. A store that names none is refused by name, never defaulted
 /// (law-a-config-value-has-no-fallback): a guessed name reads some other database.
 pub(crate) fn content_db() -> Result<&'static str, String> {

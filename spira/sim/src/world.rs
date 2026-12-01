@@ -1605,15 +1605,11 @@ mod locator_tests {
         show("gate.steps");
     }
 
-    #[test_id(twb1p8q)]
+    #[test_id(tgvrwif)]
     #[test]
-    fn a_worlds_sim_env_names_the_world_to_the_pilgrim_dwarf() {
+    fn a_worlds_commands_read_their_own_cockpit_document() {
         let text = sim_env_text(Path::new("w"), Path::new("w/sim"), "3306", "f");
-        let env = dwarf::pilgrim_world::model_env(Path::new("w"), &text).unwrap();
-        let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
-        assert_eq!(get("PILGRIM_TOML"), Some("w/config/sim.toml".to_string()));
-        assert_eq!(get("PILGRIM_LC_SOCKET"), Some(lc_socket(Path::new("w")).display().to_string()));
-        assert!(text.lines().any(|l| l == "XDG_RUNTIME_DIR=w/run/xdg"), "a world's commands read their own cockpit document: {text}");
+        assert!(text.lines().any(|l| l == "XDG_RUNTIME_DIR=w/run/xdg"), "{text}");
     }
 
     #[test_id(tc0u75o)]

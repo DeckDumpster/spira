@@ -794,34 +794,37 @@ pub(crate) mod verdict_run {
         assert!(!env.contains_key("CARGO_BUILD_JOBS") && !env.contains_key("RUST_TEST_THREADS"), "{env:?}");
     }
 
-    struct WorldUp(&'static str);
-    impl Exec for WorldUp {
-        fn exec(&self, _: &str, args: &[String], _: Option<Vec<u8>>, _: Option<&Path>) -> Out {
-            if args.first().map(String::as_str) == Some("world") && args.get(1).map(String::as_str) == Some("up") {
+    /// Every command the launch ran. It answers a world bring-up as a real one would, so a launch
+    /// that still asks for one gets as far as handing its variables to the model.
+    #[derive(Default)]
+    struct Ran(Mutex<Vec<String>>);
+    impl Exec for Ran {
+        fn exec(&self, prog: &str, args: &[String], _: Option<Vec<u8>>, _: Option<&Path>) -> Out {
+            self.0.lock().unwrap().push(format!("{prog} {}", args.join(" ")));
+            if args.starts_with(&["world".to_string(), "up".to_string()]) {
                 let config = Path::new(&args[2]).join("config");
                 std::fs::create_dir_all(&config).unwrap();
-                std::fs::write(config.join("sim.env"), self.0).unwrap();
+                std::fs::write(config.join("sim.env"), "SPIRA_LC_SOCKET=w/lc.sock\nSPIRA_TOML=w/config/sim.toml\n").unwrap();
             }
             Out::ok("")
         }
     }
 
-    #[test_id(tgr4f1n)]
+    #[test_id(t00m3x8)]
     #[test]
-    fn a_pilgrim_session_is_started_with_the_grafana_url_its_world_names() {
+    fn a_pilgrim_session_starts_no_world_and_is_told_of_none() {
         let _otel = OTEL.lock().unwrap_or_else(|e| e.into_inner());
-        let work = testkit::TempDir::new("dwarf-pilgrim-grafana");
+        let work = testkit::TempDir::new("dwarf-pilgrim-real");
         let w = work.path().to_path_buf();
         let release = w.join("release");
         std::fs::create_dir_all(release.join("bin")).unwrap();
         testkit::write_exe(release.join("bin/sim"), "#!/bin/sh\n");
         let _env = testkit::env(&[(spira_config::RELEASE_ENV, Some(release.to_str().unwrap()))]);
-        let cap = Capture(Default::default());
+        let (ran, cap) = (Ran::default(), Capture(Default::default()));
         let mut vars = super::super::complete_vars();
         vars.insert("SPIRA_REPO".into(), "shared".into());
         let cwd = std::env::current_dir().unwrap();
-        let sim_env = "SPIRA_LC_SOCKET=w/lc.sock\nSPIRA_TOML=w/config/sim.toml\nPILGRIM_GRAFANA_URL=http://g:3000\n";
-        let res = with_run_launching(vars, &NoBd, Dirty(vec![]), &WorldUp(sim_env), &|| 0, &Seams(Default::default()), &Mute::default(), &cap, "", |r| {
+        let res = with_run_launching(vars, &NoBd, Dirty(vec![]), &ran, &|| 0, &Seams(Default::default()), &Mute::default(), &cap, "", |r| {
             r.rune = Rune::from_vars("pilgrim", &Default::default());
             r.conf.run = w.join("run");
             r.s.logf = Some(w.join("log"));
@@ -834,7 +837,10 @@ pub(crate) mod verdict_run {
         std::env::set_current_dir(cwd).unwrap();
         res.unwrap();
         let envs = cap.0.lock().unwrap();
-        assert_eq!(envs[0].get("PILGRIM_GRAFANA_URL").map(String::as_str), Some("http://g:3000"), "{envs:?}");
+        assert_eq!(envs.len(), 1);
+        let worlds: Vec<String> = ran.0.lock().unwrap().iter().filter(|c| c.contains("world up") || c.contains("world down")).cloned().collect();
+        let told: Vec<&String> = envs[0].keys().filter(|k| k.starts_with("PILGRIM_")).collect();
+        assert!(worlds.is_empty() && told.is_empty(), "ran {worlds:?}; told {told:?}");
     }
 
     #[derive(Clone, Default)]
@@ -846,64 +852,41 @@ pub(crate) mod verdict_run {
         fn clear(&self, _: &str) {}
     }
 
-    /// What the feed had said by the time the world was taken down.
-    struct ToldAtWorldDown(Told, Mutex<Vec<String>>);
-    impl Exec for ToldAtWorldDown {
-        fn exec(&self, prog: &str, args: &[String], stdin: Option<Vec<u8>>, cwd: Option<&Path>) -> Out {
-            if args.get(1).map(String::as_str) == Some("down") {
+    /// What the feed had said by the time the site's server was released.
+    struct ToldAtRelease(Told, Mutex<Vec<String>>);
+    impl Exec for ToldAtRelease {
+        fn exec(&self, _: &str, args: &[String], _: Option<Vec<u8>>, _: Option<&Path>) -> Out {
+            if args.starts_with(&["mcp".to_string(), "remove".to_string()]) {
                 *self.1.lock().unwrap() = self.0 .0.lock().unwrap().clone();
             }
-            WorldUp("SPIRA_LC_SOCKET=w/lc.sock\nSPIRA_TOML=w/config/sim.toml\n").exec(prog, args, stdin, cwd)
+            Out::ok("")
         }
     }
 
-    #[test_id(tjyxad6)]
+    #[test_id(tqtwbfz)]
     #[test]
-    fn a_pilgrim_session_is_published_ended_before_its_world_is_taken_down() {
-        let _otel = OTEL.lock().unwrap_or_else(|e| e.into_inner());
-        let work = testkit::TempDir::new("dwarf-pilgrim-ended");
-        let w = work.path().to_path_buf();
-        let release = w.join("release");
-        std::fs::create_dir_all(release.join("bin")).unwrap();
-        testkit::write_exe(release.join("bin/sim"), "#!/bin/sh\n");
-        let _env = testkit::env(&[(spira_config::RELEASE_ENV, Some(release.to_str().unwrap()))]);
+    fn a_pilgrim_session_is_published_ended_before_its_site_is_released() {
         let told = Told::default();
-        let exec = ToldAtWorldDown(told.clone(), Default::default());
+        let exec = ToldAtRelease(told.clone(), Default::default());
         let cap = Capture(Default::default());
-        let mut vars = super::super::complete_vars();
-        vars.insert("SPIRA_REPO".into(), "shared".into());
-        let cwd = std::env::current_dir().unwrap();
-        let res = with_run_launching(vars, &NoBd, Dirty(vec![]), &exec, &|| 0, &Seams(Default::default()), &Mute::default(), &cap, "", |r| {
-            r.rune = Rune::from_vars("pilgrim", &Default::default());
-            r.conf.run = w.join("run");
-            r.s.logf = Some(w.join("log"));
-            let outlet = told.clone();
-            r.s.feed = Some(std::sync::Arc::new(crate::session_feed::SessionFeed::new("sp-x", "pilgrim", 300, |_| Box::new(outlet))));
-            let bin = w.join("model-bin");
-            std::fs::create_dir_all(&bin).unwrap();
-            testkit::write_exe(bin.join("work"), "#!/bin/sh\n");
-            r.d.env.set(spira_config::release_env::MODEL_BIN_OVERRIDE_ENV, &bin.display().to_string());
-            r.session(&w).map_err(|a| format!("{a:?}"))
-        });
-        std::env::set_current_dir(cwd).unwrap();
-        res.unwrap();
+        let outlet = told.clone();
+        let feed = crate::session_feed::SessionFeed::new("sp-x", "pilgrim", 300, |_| Box::new(outlet));
+        walk_a_site("walker@test", &exec, &cap, |s| s.feed = Some(std::sync::Arc::new(feed))).unwrap();
         assert_eq!(*exec.1.lock().unwrap(), ["started", "ended"]);
     }
 
-    /// One ordered record of what a pilgrim launch ran: the world and sign-in calls, and the session.
+    /// One ordered record of what a pilgrim launch ran: the sign-in calls and the session.
     #[derive(Default)]
     struct Walk(Mutex<Vec<String>>);
     impl Exec for Walk {
-        fn exec(&self, prog: &str, args: &[String], stdin: Option<Vec<u8>>, cwd: Option<&Path>) -> Out {
+        fn exec(&self, prog: &str, args: &[String], _: Option<Vec<u8>>, _: Option<&Path>) -> Out {
             let line = args.join(" ");
-            if line.starts_with("world ") {
-                self.0.lock().unwrap().push(args[..2].join(" "));
-            } else if line.starts_with("mcp ") {
+            if line.starts_with("mcp ") {
                 self.0.lock().unwrap().push(format!("{prog} {}", args[..2].join(" ")));
             } else if prog == "env" {
                 self.0.lock().unwrap().push("sign-in".into());
             }
-            WorldUp("SPIRA_LC_SOCKET=w/lc.sock\nSPIRA_TOML=w/config/sim.toml\n").exec(prog, args, stdin, cwd)
+            Out::ok("")
         }
     }
     impl Launcher for Walk {
@@ -915,15 +898,21 @@ pub(crate) mod verdict_run {
     }
 
     fn walk_of_a_site(account: &str) -> (Result<(), String>, Vec<String>) {
+        let walk = Walk::default();
+        let res = walk_a_site(account, &walk, &walk, |_| {});
+        let calls = walk.0.lock().unwrap().clone();
+        (res, calls)
+    }
+
+    /// A pilgrim session on a bead of the repository `shop`, which names a site.
+    fn walk_a_site(account: &str, exec: &dyn Exec, launcher: &dyn Launcher, prepare: impl FnOnce(&mut State)) -> Result<(), String> {
         let _otel = OTEL.lock().unwrap_or_else(|e| e.into_inner());
         let work = testkit::TempDir::new("dwarf-pilgrim-signin");
         let w = work.path().to_path_buf();
         let release = w.join("release");
         std::fs::create_dir_all(release.join("bin")).unwrap();
-        testkit::write_exe(release.join("bin/sim"), "#!/bin/sh\n");
         testkit::write_exe(release.join("bin/pilgrim-login"), "#!/bin/sh\n");
         let _env = testkit::env(&[(spira_config::RELEASE_ENV, Some(release.to_str().unwrap()))]);
-        let walk = Walk::default();
         let mut vars = super::complete_vars();
         for (k, v) in [
             ("SPIRA_REPO", "shared"),
@@ -937,10 +926,11 @@ pub(crate) mod verdict_run {
             vars.insert(k.into(), v.into());
         }
         let cwd = std::env::current_dir().unwrap();
-        let res = with_run_launching(vars, &NoBd, Dirty(vec![]), &walk, &|| 0, &Seams(Default::default()), &Mute::default(), &walk, "", |r| {
+        let res = with_run_launching(vars, &NoBd, Dirty(vec![]), exec, &|| 0, &Seams(Default::default()), &Mute::default(), launcher, "", |r| {
             r.rune = Rune::from_vars("pilgrim", &Default::default());
             r.conf.run = w.join("run");
             r.s.repo_name = "shop".into();
+            prepare(&mut r.s);
             r.s.logf = Some(w.join("log"));
             let bin = w.join("model-bin");
             std::fs::create_dir_all(&bin).unwrap();
@@ -949,8 +939,7 @@ pub(crate) mod verdict_run {
             r.session(&w).map_err(|a| format!("{a:?}"))
         });
         std::env::set_current_dir(cwd).unwrap();
-        let calls = walk.0.lock().unwrap().clone();
-        (res, calls)
+        res
     }
 
     #[test_id(tooepee)]
@@ -961,7 +950,7 @@ pub(crate) mod verdict_run {
         let launch = calls.iter().find(|c| c.starts_with("launch ")).expect("launched");
         assert!(launch.ends_with(",mcp__shop"), "{launch}");
         let order: Vec<&str> = calls.iter().map(|c| if c.starts_with("launch ") { "launch" } else { c }).collect();
-        assert_eq!(order, ["world up", "agent-x mcp add", "sign-in", "launch", "agent-x mcp remove", "world down"]);
+        assert_eq!(order, ["agent-x mcp add", "sign-in", "launch", "agent-x mcp remove"]);
     }
 
     #[test_id(ta75kgd)]
@@ -971,6 +960,15 @@ pub(crate) mod verdict_run {
         let e = res.unwrap_err();
         assert!(e.starts_with("Harness(") && e.contains("spira.pilgrim_account"), "{e}");
         assert!(calls.is_empty(), "{calls:?}");
+    }
+
+    #[test_id(tsrptjf)]
+    #[test]
+    fn a_pilgrim_whose_wall_is_spent_launches_nothing_and_releases_its_site() {
+        let walk = Walk::default();
+        let e = walk_a_site("walker@test", &walk, &walk, |s| s.wall_deadline = Some(0)).unwrap_err();
+        assert!(e.starts_with("Die("), "{e}");
+        assert_eq!(*walk.0.lock().unwrap(), ["agent-x mcp add", "sign-in", "agent-x mcp remove"]);
     }
 
     #[test_id(tpl1fti)]
@@ -1196,7 +1194,7 @@ pub(crate) mod verdict_run {
         assert!(notes.contains("certification judges it") && notes.contains(&format!("work logs {entry} fast-tier.out")), "{notes}");
     }
 
-    const RED_WHY: &str = "pilgrim world did not come up (rc 1): sim world up failed: bd init (server) failed: connection refused";
+    const RED_WHY: &str = "session store did not come up (rc 1): bd init (server) failed: connection refused";
 
     fn red_start_after(prior: usize) -> (Vec<String>, Vec<Vec<String>>, String) {
         let dir = testkit::TempDir::new("dwarf-harness-red");

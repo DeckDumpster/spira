@@ -21,7 +21,7 @@ pub mod ledger;
 pub mod mailbox;
 pub mod naming;
 pub mod ops_sweep;
-pub mod pilgrim_world;
+pub mod pilgrim_site;
 pub mod ports;
 pub mod restrict;
 pub mod run;

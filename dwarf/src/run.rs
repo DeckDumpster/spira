@@ -16,7 +16,7 @@ use crate::conf::{self, Conf, Rune, SystemPrompt};
 use crate::direct;
 use crate::decide::{self, WorldStop};
 use crate::ledger::{self, Ledger};
-use crate::pilgrim_world;
+use crate::pilgrim_site;
 use crate::ports::{s, Bd, Env, Exec, Git, Seam};
 use crate::restrict;
 use crate::seam::Snapshot;
@@ -1582,13 +1582,12 @@ impl<'a> Run<'a> {
         self.s.session_started = true;
         let agent = self.agent_bin();
         let child = env.child();
-        let site = (self.rune.name == pilgrim_world::RUNE)
-            .then(|| pilgrim_world::mcp_server(&self.conf.s(pilgrim_world::MCP_SERVERS_KEY), &self.s.repo_name))
+        let site = (self.rune.name == pilgrim_site::RUNE)
+            .then(|| pilgrim_site::mcp_server(&self.conf.s(pilgrim_site::MCP_SERVERS_KEY), &self.s.repo_name))
             .flatten();
         if let Some((name, _)) = &site {
-            pilgrim_world::allow_server(&mut argv, name);
+            pilgrim_site::allow_server(&mut argv, name);
         }
-        let mut pilgrim: Option<(String, PathBuf)> = None;
         let mut login = String::new();
         let (prog, args, spec_env) = {
             // The model runs bound to this bead under the restricted environment (design
@@ -1602,31 +1601,25 @@ impl<'a> Run<'a> {
                 Ok(d) => d,
                 Err(e) => return Err(Abort::Die(format!("work-env: {e}"))),
             };
-            let mut model_env = restrict::restricted_env(&bead, &child, &model_bin);
-            if self.rune.name == pilgrim_world::RUNE {
-                let world = pilgrim_world::world_dir(self.run_dir(), &bead);
-                let sim = spira_config::release_env::tool("sim").map_err(|e| Abort::Harness(format!("pilgrim world: {e}")))?;
+            let model_env = restrict::restricted_env(&bead, &child, &model_bin);
+            if self.rune.name == pilgrim_site::RUNE {
                 if site.is_some() {
                     login = spira_config::release_env::tool("pilgrim-login").map_err(|e| Abort::Harness(format!("pilgrim sign-in: {e}")))?;
                 } else {
                     self.log(&format!("{}: {} names no pilgrim MCP server — this walk has no site sign-in", self.f(), self.s.repo_name));
                 }
                 let signin = site_sign_in(&site, &agent, &login, &bead, work);
-                let (named, said) = pilgrim_world::open(self.d.exec, &sim, &world, signin.as_ref(), &|k| self.conf.s(k)).map_err(Abort::Harness)?;
+                let said = pilgrim_site::open(self.d.exec, signin.as_ref(), &|k| self.conf.s(k)).map_err(Abort::Harness)?;
                 for l in said.lines().filter(|l| !l.trim().is_empty()) {
                     self.log(&format!("{}: {l}", self.f()));
                 }
-                model_env.extend(named);
-                pilgrim = Some((sim, world));
             }
             (agent.clone(), argv, model_env)
         };
         let signin = site_sign_in(&site, &agent, &login, &bead, work);
         let spec = SessionSpec { prog, args, stdin_file: task_file, log: logf, cwd: work.to_path_buf(), env: spec_env, timeout: self.rune.timeout_seconds, halted: Some(self.run_dir().join("world.halted")) };
         if let Some(why) = brief::spent_wall(self.s.wall_deadline, self.now()) {
-            if let Some((sim, world)) = &pilgrim {
-                pilgrim_world::close(self.d.exec, sim, world, signin.as_ref());
-            }
+            pilgrim_site::close(self.d.exec, signin.as_ref());
             return Err(Abort::Die(format!("{}: {bead}: {why}", self.f())));
         }
         // The row's builder claim count numbers this session among the bead's.
@@ -1641,9 +1634,7 @@ impl<'a> Run<'a> {
         if let Some(feed) = &self.s.feed {
             feed.ended(exited, rc, (exited - launched).max(0));
         }
-        if let Some((sim, world)) = &pilgrim {
-            pilgrim_world::close(self.d.exec, sim, world, signin.as_ref());
-        }
+        pilgrim_site::close(self.d.exec, signin.as_ref());
         self.s.session_exited_at = Some(exited);
         self.s.session_wall_s = Some((exited - launched).max(0));
         // Interrupted: bash's trap ran before `SESSION_RC=$rc`, so SESSION_RC stays 0.
@@ -1984,8 +1975,8 @@ TESTDB_SHARED=0
 . "$__lib" && testdb_drop
 "#;
 
-fn site_sign_in<'a>(site: &'a Option<(String, String)>, agent: &'a str, login: &'a str, bead: &'a str, work: &'a Path) -> Option<pilgrim_world::SignIn<'a>> {
-    site.as_ref().map(|(name, url)| pilgrim_world::SignIn { name, url, agent, login, bead, work })
+fn site_sign_in<'a>(site: &'a Option<(String, String)>, agent: &'a str, login: &'a str, bead: &'a str, work: &'a Path) -> Option<pilgrim_site::SignIn<'a>> {
+    site.as_ref().map(|(name, url)| pilgrim_site::SignIn { name, url, agent, login, bead, work })
 }
 
 pub fn is_executable(p: &Path) -> bool {
