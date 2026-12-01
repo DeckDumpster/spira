@@ -1686,10 +1686,11 @@ mod tmpdir_tests {
     #[test_id(tebv2tp)]
     #[test]
     fn podman_build_command_sets_tmpdir() {
-        let dev = || std::fs::File::open("/dev/null").unwrap();
-        let c = podman_build_command(&[s("build")], dev(), dev(), Path::new("/scratch/x/tmp"));
+        let dir = testkit::TempDir::new("podman-build-command");
+        let dev = || std::fs::File::create(dir.path().join("log")).unwrap();
+        let c = podman_build_command(&[s("build")], dev(), dev(), Path::new("scratch/x/tmp"));
         assert!(
-            c.get_envs().any(|(k, v)| k == "TMPDIR" && v == Some(std::ffi::OsStr::new("/scratch/x/tmp"))),
+            c.get_envs().any(|(k, v)| k == "TMPDIR" && v == Some(std::ffi::OsStr::new("scratch/x/tmp"))),
             "{:?}",
             c.get_envs().collect::<Vec<_>>()
         );
