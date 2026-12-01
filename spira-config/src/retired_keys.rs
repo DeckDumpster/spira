@@ -247,4 +247,6 @@ pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[
     RetiredKey { key: "heimdall_restarts", bead: "sp-k3ejre" },
     RetiredKey { key: "heimdall_restart_window", bead: "sp-k3ejre" },
     RetiredKey { key: "heimdall_ghost_stale", bead: "sp-k3ejre" },
+    RetiredKey { key: "round_vm_warm_idle_secs", bead: "sp-m2w5vc.1" },
+    RetiredKey { key: "runtime_roundvm_drain_secs", bead: "sp-m2w5vc.1" },
 ];

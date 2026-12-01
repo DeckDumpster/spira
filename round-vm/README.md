@@ -7,7 +7,7 @@ program provides both: it places the pass either on this host, inside the test c
 machine cloned from a template on the local hypervisor; it pushes the tree, runs the round script, streams
 the results home and destroys the machine. [`queue`](../queue/README.md) (`round certify`) and
 [`batcher-cut`](../batcher-cut/README.md) start it; tasks in [`spira-runtime`](../spira-runtime/README.md)
-use it as a library to drain the idle pool and publish its status. It calls the hypervisor's HTTP API, `ssh`,
+use it as a library to publish its status. It calls the hypervisor's HTTP API, `ssh`,
 `rsync`, `git`, `podman` and `spira-lc`. See [rounds and landing](../docs/components/rounds-and-landing.md).
 
 ## Interface
@@ -18,7 +18,7 @@ The program is `round-vm`.
 |---|---|
 | `run <tree-dir> [flags]` | run one pass on the tree and pull its results |
 | `release <handle>` | give back a leased machine, such as one held for its results |
-| `status [--json]` | three lines on the pool, or the pool as its event log records it |
+| `status [--json]` | two lines on the pool, or the pool as its event log records it |
 | `template <tree-dir> [--ref REV] [--toolchain V]`, `template --adopt <vmid>` | build a new template whose test image is built on it, or adopt an existing one |
 | `refresh <tree-dir>` | the unattended form of `template`: build only if the template lacks the tree's image, then repoint and recycle |
 | `recipe-sha [--tree DIR]` | the hash of everything a round image is built from |
@@ -26,7 +26,7 @@ The program is `round-vm`.
 | `preflight-plan (--force \| --tree DIR --base REF --head REF)` | which image checks a diff requires |
 
 `release` exits 0 only once the machine is destroyed and verified gone, and 1 otherwise. `status` prints exactly
-`ready: <handle> <addr>|none`, `provisioning: pid <pid>|none` and `outage: <reason>|none`. An unknown verb
+`provisioning: pid <pid>|none` and `outage: <reason>|none`. An unknown verb
 exits 2; no verb exits 1. Every option of `run` also accepts the `--opt=value` spelling.
 
 Flags of `run`:
@@ -65,7 +65,7 @@ Config keys, from `spira-config`: `SPIRA_RUN`, `SPIRA_ROUND_VM_STATE_DIR`, `SPIR
 `SPIRA_ROUND_VM_MIRROR_PORT`, `SPIRA_ROUND_VM_CACHE_HOME`, `SPIRA_ROUND_VM_MAXPAR`, `SPIRA_ROUND_VM_VCPUS`,
 `SPIRA_ROUND_VM_MEM_MIB`, `SPIRA_ROUND_VM_ACQUIRE_DEADLINE`, `SPIRA_ROUND_VM_BOOT_TRIES`,
 `SPIRA_ROUND_VM_BOOT_POLL`, `SPIRA_ROUND_VM_MAX_RETRIES`, `SPIRA_ROUND_VM_RETRY_INTERVAL`,
-`SPIRA_ROUND_VM_WARM_IDLE_SECS`, `SPIRA_ROUND_VM_NO_OUTPUT_SECS`, `SPIRA_ROUND_VM_PHASE_BUILD_SECS`,
+`SPIRA_ROUND_VM_NO_OUTPUT_SECS`, `SPIRA_ROUND_VM_PHASE_BUILD_SECS`,
 `SPIRA_ROUND_VM_PHASE_VM_SECS`, `SPIRA_ROUND_VM_POST_GUARD_SECS`, `SPIRA_ROUND_VM_SETUP_ALARM_SECS`,
 `SPIRA_ROUND_VM_STREAM_SECS`, `SPIRA_ROUND_VM_ATTR_LINGER`, `SPIRA_ROUND_VM_MAIL_MAILBOX`,
 `SPIRA_ROUND_CERTIFY_WALL_SECS`, `SPIRA_TESTENV_REGISTRY` and the test container's caps
@@ -73,8 +73,7 @@ Config keys, from `spira-config`: `SPIRA_RUN`, `SPIRA_ROUND_VM_STATE_DIR`, `SPIR
 connection is read from the file `SPIRA_PVE_ENV` names: `PVE_API_HOST`, `PVE_API_PORT`, `PVE_NODE`,
 `PVE_TOKEN_ID`, `PVE_TOKEN_SECRET`, `PVE_CACERT`, `PVE_TEMPLATE_VMID`, `PVE_RUNNER_POOL`.
 
-Library entry points other crates use: `pool::Pool` (`status_json`, `drain_view`, `release_idle`),
-`pool::drain_choice`, `section::{read, publish}`, `config::Config`, `recipe::sha` and
+Library entry points other crates use: `pool::Pool` (`status_json`), `section::{read, publish}`, `config::Config`, `recipe::sha` and
 `host::image_exists_args`.
 
 ## State it owns
@@ -88,7 +87,6 @@ Under the state directory (`SPIRA_ROUND_VM_STATE_DIR`):
 | `host-round.lock` | the host slot: one host round at a time, a kernel lock that dies with its holder |
 | `template.json` | the template in use: its id, the image tag it holds, the recipe it was built from |
 | `mirror.git`, `git-daemon.pid`, `git-daemon.addr` | the git mirror machines clone the tree from |
-| `provisioning.out` | output of the background provision |
 | `manifests/<tree-sha>.json` | one manifest per pass: the tree sent and the tree the machine reported, the machine, warm or cold, slots, and wall times |
 
 `pool.json` is rewritten whole, by a temporary file and a rename, with `lock` held.
@@ -167,15 +165,14 @@ move is an event with a reason; the event log is what `status --json` reads back
 | State | Meaning |
 |---|---|
 | `Provisioning` | being cloned from the template and booted |
-| `Ready` | warm, waiting for a pass |
 | `Leased` | held by a pass |
 | `Released`, `Doomed` | given back; marked for destruction |
 | `Destroyed` | verified gone |
 
-Nothing starts a spare: a machine is ready only if `_provision-bg` was run for it, and a lease is handed
-out only to `run`. An acquire hands out the ready machine or provisions one, retrying for as long as the deadline allows. A
-lease names the process that holds it; a lease whose holder is gone is stale and the next pool operation
-destroys its machine. `release` records the machine as doomed first, then destroys it and verifies it is
+A lease is handed out only to `run`. An acquire provisions the round's machine or waits on the provision
+in flight (or on a refresh or a lease to end), retrying for as long as the deadline allows. A lease names
+the process that owns it; a lease whose owner is gone is stale and the next pool operation destroys its
+machine. `release` records the machine as doomed first, then destroys it and verifies it is
 gone, so a crash mid-destroy is finished by the next caller. `provider.rs` holds these guarantees once, for
 any provider: no machine is leaked, a destroy is verified, and a machine is addressed only by a name the
 pool gave it. `pve.rs` speaks the hypervisor's API over TLS verified against `PVE_CACERT`, with no insecure
@@ -185,8 +182,8 @@ The invariants, each held by the code named:
 
 | Invariant | How it is held |
 |---|---|
-| at most one ready machine and one provision in flight | the pool state holds each as a single optional value, not a list |
-| every cloned machine is recorded | it is always in exactly one of: the provision in flight, ready, a lease, or doomed; every failure after the clone destroys it |
+| at most one provision in flight | the pool state holds it as a single optional value, not a list |
+| every cloned machine is recorded | it is always in exactly one of: the provision in flight, a lease, or doomed; every failure after the clone destroys it |
 | a destroy is verified | `destroy_verified` stops the machine, deletes it, then polls until its id is absent from the hypervisor's list; one still listed stays doomed and is retried on every acquire |
 | a destroy is fenced | `destroy_fenced` refuses any machine that lacks the pool's owner tag or is not named `round-<vmid>`, so the template and other clients' machines cannot be touched |
 | nothing is cached | config and the hypervisor environment file are read again on every attempt, so a repaired file is picked up by the next retry |
@@ -286,8 +283,8 @@ lint, fences or binaries apply to such a pass.
 `template` clones a machine, runs the guest set-up, builds the tree's test image on it so the template keeps
 the container layer cache, converts it to a template, records it in `template.json` and repoints the
 hypervisor environment file at it. `refresh` does this only when the recorded template does not hold the
-tree's image, claims the pool so no round starts on a machine about to be recycled, and recycles the warm
-machine afterwards.
+tree's image, claims the pool so no round starts on a machine about to be recycled, and destroys any provision
+in flight afterwards.
 
 The new template is a linked clone of the current one, so the old template's base disk stays referenced
 while the new one exists. The hypervisor assigns its id; the caller never chooses one. It is named

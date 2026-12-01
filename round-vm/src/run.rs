@@ -2857,7 +2857,7 @@ fn run_pass(env: &RunEnv, args: &RunArgs, facts: &Mutex<Facts>) -> i32 {
                     std::thread::sleep(Duration::from_millis(50));
                 }
             });
-            let got = env.pool.acquire_held(env.deps, Some(ProcId::current()), None);
+            let got = env.pool.acquire(env.deps, Some(ProcId::current()));
             leasing.store(false, Ordering::SeqCst);
             got
         })
@@ -4054,7 +4054,7 @@ mod tests {
     use super::*;
 
     use crate::config::Fields;
-    use crate::pool::{Attempt, Spawner};
+    use crate::pool::Attempt;
     use crate::provider::Timing;
     use crate::testutil::{FakeAlarm, FakeProvider, TempDir};
     use std::collections::BTreeMap;
@@ -6259,13 +6259,6 @@ mod tests {
         }
     }
 
-    struct NoSpawn;
-    impl Spawner for NoSpawn {
-        fn spawn_next(&self) -> Result<ProcId, String> {
-            Err("not in tests".into())
-        }
-    }
-
     struct Fixture {
         d: TempDir,
         fp: FakeProvider,
@@ -6337,7 +6330,7 @@ mod tests {
             })
         };
         let alarm = FakeAlarm::default();
-        let deps = Deps { factory: &f, alarm: &alarm, spawner: &NoSpawn };
+        let deps = Deps { factory: &f, alarm: &alarm };
         run(&RunEnv { cfg: &fx.cfg, pool: &pool, deps: &deps, host: &FakeHost, remote, record: &FakeRecorder::default(), host_plan: None }, a)
     }
 
@@ -7036,7 +7029,7 @@ mod tests {
         let fp = fx.fp.clone();
         let f = move || Ok(Attempt { provider: Box::new(fp.clone()), iface: "ens18".into(), ssh_user: "root".into(), pubkey: "k".into(), timing: Timing { boot_tries: 1, poll: Duration::ZERO, gone_tries: 1 } });
         let alarm = FakeAlarm::default();
-        let deps = Deps { factory: &f, alarm: &alarm, spawner: &NoSpawn };
+        let deps = Deps { factory: &f, alarm: &alarm };
         run(&RunEnv { cfg: &fx.cfg, pool: &pool, deps: &deps, host: &FakeHost, remote, record: &FakeRecorder::default(), host_plan: Some(plan) }, a)
     }
 
@@ -7681,7 +7674,7 @@ mod tests {
             let fp = fx.fp.clone();
             let f = move || Ok(Attempt { provider: Box::new(fp.clone()), iface: "ens18".into(), ssh_user: "root".into(), pubkey: "k".into(), timing: Timing { boot_tries: 1, poll: Duration::ZERO, gone_tries: 1 } });
             let alarm = FakeAlarm::default();
-            let deps = Deps { factory: &f, alarm: &alarm, spawner: &NoSpawn };
+            let deps = Deps { factory: &f, alarm: &alarm };
             run(&RunEnv { cfg: &fx.cfg, pool: &pool, deps: &deps, host: &FakeHost, remote: &remote, record: &rec, host_plan: None }, &round_args(&fx))
         };
         assert_eq!(code, VM_NO_OUTPUT_EXIT);

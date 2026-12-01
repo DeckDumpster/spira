@@ -240,12 +240,7 @@ fn gather_vm_runs(env: &Env, s: &mut Snapshot, last: Option<&Snapshot>) {
     };
     let strs = |x: &serde_json::Value| x.as_array().map(|a| a.iter().map(text).collect()).unwrap_or_default();
     for l in v["leases"].as_array().cloned().unwrap_or_default() {
-        s.vm_runs.push(VmRun { vm: text(&l["vm"]), since: num(&l["since"]).unwrap_or(0), owner: text(&l["owner"]), cmd: strs(&l["cmd"]), idle: false, run: text(&l["run"]), held: l["held"].as_bool().unwrap_or(false), held_since: num(&l["held_since"]).unwrap_or(0) });
-    }
-    if let Some(r) = v["ready"].as_object().filter(|r| !r.is_empty()) {
-        let handle = r.get("vm").map(text).unwrap_or_default();
-        let since = v["vms"].as_array().and_then(|a| a.iter().find(|x| text(&x["vm"]) == handle)).and_then(|x| num(&x["since"])).unwrap_or(0);
-        s.vm_runs.push(VmRun { vm: handle, since, idle: true, ..Default::default() });
+        s.vm_runs.push(VmRun { vm: text(&l["vm"]), since: num(&l["since"]).unwrap_or(0), owner: text(&l["owner"]), cmd: strs(&l["cmd"]), run: text(&l["run"]), held: l["held"].as_bool().unwrap_or(false), held_since: num(&l["held_since"]).unwrap_or(0) });
     }
 }
 
@@ -813,7 +808,7 @@ mod tests {
     fn a_failed_vm_read_keeps_the_last_vms_and_names_the_error_and_a_clock_alone_changes_nothing() {
         let dir = testkit::TempDir::new("lcgather-vm");
         let lc = answered;
-        let status = || Ok::<String, String>(serde_json::json!({"leases": [{"vm": "109", "since": 100, "owner": "5@1", "cmd": [], "run": "r-1", "held": false}], "ready": null, "vms": []}).to_string());
+        let status = || Ok::<String, String>(serde_json::json!({"leases": [{"vm": "109", "since": 100, "owner": "5@1", "cmd": [], "run": "r-1", "held": false}], "vms": []}).to_string());
         let down = || Err::<String, String>("round-vm: state unreadable".into());
         let mut held = Held::default();
         gather_fast(&Env { vm_status: Some(&status), ..env(dir.path(), &lc) }, 1_000, &mut held);

@@ -1,5 +1,5 @@
 pub const COMPONENT: &str = "round-vm";
-pub const OPERATIONS: &[&str] = &["release", "run", "status", "_provision-bg", "template", "refresh", "recipe-sha"];
+pub const OPERATIONS: &[&str] = &["release", "run", "status", "template", "refresh", "recipe-sha"];
 
 pub fn endpoint() -> Option<String> {
     spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok()

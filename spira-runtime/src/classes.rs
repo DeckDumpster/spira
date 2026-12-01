@@ -248,8 +248,6 @@ pub const CLASSES: &[(&str, EffectClass)] = &[
     ("lc.ship.drain_snapshot", Host),
     ("roundvm.section.observe", Host),
     ("roundvm.section.publish", Store),
-    ("roundvm.drain.observe", Host),
-    ("roundvm.drain.release", Host),
     ("sentinel-call.metric", Host),
     ("sentinel-call.observe", Store),
     ("sentinel-call.preempt_log", Host),

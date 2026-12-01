@@ -54,7 +54,6 @@ reconcile.heimdall=act
 reconcile.section=act
 reconciler-flow=act
 reconciler=act
-roundvm.drain=act
 roundvm.section=act
 sentinel-call=act
 sentinel-pass=act

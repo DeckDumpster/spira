@@ -432,7 +432,7 @@ async fn vm_round_route(State(loom): State<Arc<Loom>>, axum::extract::Path(batch
         Err(e) => format!("(log not readable: {e})"),
     };
     let members = b.members.iter().filter(|m| !b.ejected.contains(m)).map(|m| format!("<a href=/beads/{0}>{0}</a>", stuck::esc(m))).collect::<Vec<_>>().join(" ");
-    let live = snap.vm_runs.iter().any(|r| !r.idle && !r.held && r.run == b.id);
+    let live = snap.vm_runs.iter().any(|r| !r.held && r.run == b.id);
     let refresh = if live { "<meta http-equiv=refresh content=5>" } else { "" };
     html_response(
         StatusCode::OK,

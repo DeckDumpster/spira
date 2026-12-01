@@ -1,6 +1,6 @@
-//! The pool of one (DESIGN.md §2.3): acquire, release, the background provision, reaping
-//! and the outage alarm. Every read-modify-write of the pool state happens under one flock
-//! and is written back atomically.
+//! The pool of one (DESIGN.md §2.3): acquire, release, reaping and the outage alarm.
+//! Every read-modify-write of the pool state happens under one flock and is written back
+//! atomically.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -31,15 +31,9 @@ impl Attempt {
     }
 }
 
-/// Starts the one background provision of the next VM; returns its process identity.
-pub trait Spawner {
-    fn spawn_next(&self) -> Result<ProcId, String>;
-}
-
 pub struct Deps<'a> {
     pub factory: &'a dyn Fn() -> Result<Attempt, String>,
     pub alarm: &'a dyn Alarm,
-    pub spawner: &'a dyn Spawner,
 }
 
 /// Clears the pull marker on drop, only if it is still this process's.
@@ -79,7 +73,6 @@ enum Woke {
 }
 
 enum Next {
-    Got(Vm),
     Wait,
     Provision,
 }
@@ -143,7 +136,7 @@ impl Pool {
         for l in &dead {
             let why = l
                 .held_end(t_now)
-                .map_or("its lease holder is gone".to_string(), |w| {
+                .map_or("its lease owner is gone".to_string(), |w| {
                     format!("held lease ends: {w}")
                 });
             eprintln!(
@@ -201,22 +194,13 @@ impl Pool {
         }
     }
 
-    /// Leases `vm` and ends any outage. The warm spare is provisioned only while no VM
-    /// is leased: the hypervisor has room for one round VM, the spare included (G1).
-    fn hand_out(
-        s: &mut PoolState,
-        vm: &Vm,
-        owner: Option<ProcId>,
-        holder: Option<ProcId>,
-        spawner: &dyn Spawner,
-        why: &str,
-    ) {
+    /// Leases `vm` and ends any outage.
+    fn hand_out(s: &mut PoolState, vm: &Vm, owner: Option<ProcId>, why: &str) {
         s.note(&vm.handle, VmState::Leased, why);
         s.leases.push(Lease {
             vm: vm.clone(),
             owner,
             since: now(),
-            holder,
             held: false,
             kept_at: 0,
             pulling: None,
@@ -224,18 +208,6 @@ impl Pool {
             pulled: false,
         });
         s.outage = None;
-        if s.ready.is_none() && s.provisioning.is_none() && s.leases.is_empty() {
-            match spawner.spawn_next() {
-                Ok(pid) => {
-                    s.provisioning = Some(Provisioning {
-                        owner: pid,
-                        vmid: None,
-                        since: now(),
-                    })
-                }
-                Err(e) => eprintln!("round-vm: could not start the background provision: {e}"),
-            }
-        }
     }
 
     /// Records a failed attempt: alarms if this is the first failure of an outage (G6),
@@ -274,14 +246,13 @@ impl Pool {
                 .iter()
                 .map(|l| format!("lease:{}", l.vm.handle))
                 .collect();
-            sig.extend(s.ready.iter().map(|v| format!("ready:{}", v.handle)));
             sig.push(format!("provisioning:{}", s.provisioning.is_some()));
             sig.sort();
             sig
         })
     }
 
-    /// Waits for the pool to change (a lease released, a VM made ready), capped at `retry_interval`.
+    /// Waits for the pool to change (a lease released, a provision ended), capped at `retry_interval`.
     fn wait_for_freed_slot(&self, before: Vec<String>) -> Result<Woke, String> {
         let started = std::time::Instant::now();
         loop {
@@ -296,23 +267,13 @@ impl Pool {
         }
     }
 
-    /// Hands out a VM, leased to `owner` (None: an external caller who will `release` it).
+    /// Provisions a VM, or waits on the one in flight, and leases it to `owner` (None: an
+    /// external caller who will `release` it).
     /// Waits and retries for as long as it takes (or `max_retries`); never runs anything
     /// anywhere else (G5).
     pub fn acquire(&self, deps: &Deps, owner: Option<ProcId>) -> Result<(Vm, AcquireMode), String> {
-        self.acquire_held(deps, owner, None)
-    }
-
-    /// As `acquire`, recording `holder` in the lease in the same write that creates it.
-    pub fn acquire_held(
-        &self,
-        deps: &Deps,
-        owner: Option<ProcId>,
-        holder: Option<ProcId>,
-    ) -> Result<(Vm, AcquireMode), String> {
         let me = ProcId::current();
         let mut attempts = 0u32;
-        let mut waited = false;
         let started = std::time::Instant::now();
         let mut waiting_on = String::from("the first attempt");
         loop {
@@ -336,22 +297,6 @@ impl Pool {
                 if s.refreshing.map(|r| !r.alive()).unwrap_or(false) {
                     s.refreshing = None;
                 }
-                if let Some(vm) = s.ready.take() {
-                    if p.alive(&vm.handle).unwrap_or(false) {
-                        Self::hand_out(
-                            s,
-                            &vm,
-                            owner,
-                            holder,
-                            deps.spawner,
-                            "warm VM handed out (provider: proxmox)",
-                        );
-                        return Next::Got(vm);
-                    }
-                    s.note(&vm.handle, VmState::Doomed, "died while ready");
-                    s.doomed.push(vm.handle);
-                    Self::reap(s, p, attempt.timing);
-                }
                 if s.provisioning.is_some()
                     || s.refreshing.map(|r| r.alive()).unwrap_or(false)
                     || !s.leases.is_empty()
@@ -366,18 +311,7 @@ impl Pool {
                 Next::Provision
             })?;
             match next {
-                Next::Got(vm) => {
-                    return Ok((
-                        vm,
-                        if waited {
-                            AcquireMode::Cold
-                        } else {
-                            AcquireMode::Warm
-                        },
-                    ))
-                }
                 Next::Wait => {
-                    waited = true;
                     waiting_on = "the provision in flight to finish".into();
                     std::thread::sleep(self.wait_poll);
                 }
@@ -398,7 +332,7 @@ impl Pool {
                         Ok(vm) => {
                             self.with_state(|s| {
                                 clear_mine(s);
-                                Self::hand_out(s, &vm, owner, holder, deps.spawner, "provisioned for this acquire (provider: proxmox)");
+                                Self::hand_out(s, &vm, owner, "provisioned for this acquire (provider: proxmox)");
                             })?;
                             return Ok((vm, AcquireMode::Cold));
                         }
@@ -417,73 +351,9 @@ impl Pool {
         }
     }
 
-    /// The background provision: provisions one VM and makes it the ready one. Runs only if
-    /// this process is the recorded provisioner; a VM finished while another is somehow
-    /// already ready is destroyed rather than kept (G1).
-    pub fn provision_background(
-        &self,
-        factory: &dyn Fn() -> Result<Attempt, String>,
-    ) -> Result<(), String> {
-        let me = ProcId::current();
-        let mine = |s: &PoolState| {
-            s.provisioning
-                .as_ref()
-                .map(|pr| pr.owner == me)
-                .unwrap_or(false)
-        };
-        if !self.with_state(|s| mine(s))? {
-            return Err(
-                "round-vm: _provision-bg: not the recorded provisioner; nothing to do".into(),
-            );
-        }
-        let attempt = match factory() {
-            Ok(a) => a,
-            Err(e) => {
-                self.with_state(|s| {
-                    if mine(s) {
-                        s.provisioning = None;
-                    }
-                })?;
-                return Err(e);
-            }
-        };
-        let p = attempt.provider.as_ref();
-        let result = provision(p, &attempt.spec(), &mut |id| {
-            let _ = self.with_state(|s| Self::began(s, me, id));
-        });
-        self.with_state(|s| {
-            if let Err(f) = &result {
-                Self::ended_failed(s, me, f.doomed.as_deref(), &f.reason);
-            }
-            if mine(s) {
-                s.provisioning = None;
-            }
-            match result {
-                Ok(vm) if s.ready.is_none() => {
-                    s.note(&vm.handle, VmState::Ready, "background provision finished");
-                    s.ready = Some(vm);
-                    Ok(())
-                }
-                Ok(vm) => {
-                    s.note(&vm.handle, VmState::Doomed, "a VM was already ready");
-                    s.doomed.push(vm.handle);
-                    Self::reap(s, p, attempt.timing);
-                    Err(
-                        "round-vm: _provision-bg: a VM was already ready; destroyed the extra one"
-                            .to_string(),
-                    )
-                }
-                Err(f) => {
-                    s.doomed.extend(f.doomed);
-                    Err(format!("round-vm: _provision-bg: {}", f.reason))
-                }
-            }
-        })?
-    }
-
     /// Destroys `handle` and verifies it is gone. It is recorded as doomed first, so a
     /// crash mid-destroy is finished by the next acquire.
-    /// Refused, naming the holder, while a live process other than `caller` holds the lease.
+    /// Refused, naming the owner, while a live process other than `caller` holds the lease.
     pub fn release(
         &self,
         handle: &str,
@@ -493,7 +363,7 @@ impl Pool {
         self.release_inner(handle, caller, false, factory)
     }
 
-    /// Destroys the VMs of leases whose owner or holder is gone, logging each; how many leases went.
+    /// Destroys the VMs of leases whose owner is gone, logging each; how many leases went.
     pub fn reap_dead_holders(&self, attempt: &Attempt) -> usize {
         self.with_state(|s| {
             let before = s.leases.len();
@@ -541,7 +411,6 @@ impl Pool {
         self.with_state(|s| {
             for l in s.leases.iter_mut().filter(|l| l.vm.handle == handle) {
                 l.owner = None;
-                l.holder = None;
                 l.held = true;
                 l.kept_at = now();
             }
@@ -606,11 +475,8 @@ impl Pool {
                 }
             }
             s.leases.retain(|l| l.vm.handle != handle);
-            if s.ready.as_ref().map(|v| v.handle == handle).unwrap_or(false) {
-                s.ready = None;
-            }
             match s.state_of(handle) {
-                Some(VmState::Ready | VmState::Leased) => s.note(handle, VmState::Released, if any_lease_holds { "recycled" } else { "released" }),
+                Some(VmState::Leased) => s.note(handle, VmState::Released, if any_lease_holds { "recycled" } else { "released" }),
                 Some(VmState::Provisioning) => s.note(handle, VmState::Doomed, "released while provisioning"),
                 _ => {}
             }
@@ -638,14 +504,11 @@ impl Pool {
         r.map_err(|e| e.to_string())
     }
 
-    /// Destroys the warm VM and any provision in flight: both were cloned from a template that
-    /// is no longer current. Leases are left to finish. Returns how many VMs it released.
+    /// Destroys any provision in flight: it was cloned from a template that is no longer
+    /// current. Leases are left to finish. Returns how many VMs it released.
     pub fn recycle(&self, factory: &dyn Fn() -> Result<Attempt, String>) -> Result<usize, String> {
         let handles = self.with_state(|s| {
-            let mut h: Vec<String> = s.ready.take().map(|v| v.handle).into_iter().collect();
-            if let Some(pr) = s.provisioning.take() {
-                h.extend(pr.vmid);
-            }
+            let mut h: Vec<String> = s.provisioning.take().and_then(|pr| pr.vmid).into_iter().collect();
             h.retain(|id| !s.leases.iter().any(|l| &l.vm.handle == id));
             h
         })?;
@@ -657,17 +520,6 @@ impl Pool {
             }
         }
         Ok(released)
-    }
-
-    /// What a drain decides on, read under the pool's lock.
-    pub fn drain_view(&self) -> Result<DrainView, String> {
-        self.with_state(|s| drain_view_of(s))
-    }
-
-    /// Releases `handle` as a drain does: refused while any lease holds it (re-checked under
-    /// the lock), then destroyed and verified.
-    pub fn release_idle(&self, handle: &str, factory: &dyn Fn() -> Result<Attempt, String>) -> Result<(), String> {
-        self.release_inner(handle, ProcId::current(), true, factory)
     }
 
     /// Claims the pool for a template refresh: refused (with the reason) while a round holds
@@ -683,10 +535,10 @@ impl Pool {
             s.leases = live;
             for l in dead {
                 eprintln!(
-                    "round-vm: reaping VM {} (leased since {}): its lease holder is gone",
+                    "round-vm: reaping VM {} (leased since {}): its lease owner is gone",
                     l.vm.handle, l.since
                 );
-                s.note(&l.vm.handle, VmState::Doomed, "its lease holder is gone");
+                s.note(&l.vm.handle, VmState::Doomed, "its lease owner is gone");
                 s.doomed.push(l.vm.handle);
             }
             if let Some(l) = s.leases.first() {
@@ -762,7 +614,7 @@ impl Pool {
             .vms()
             .into_iter()
             .map(|(vm, state, since, reason)| {
-                let addr = s.ready.iter().map(|v| (&v.handle, &v.addr)).chain(s.leases.iter().map(|l| (&l.vm.handle, &l.vm.addr))).find(|(h, _)| **h == vm).map(|(_, a)| a.clone());
+                let addr = s.leases.iter().find(|l| l.vm.handle == vm).map(|l| l.vm.addr.clone());
                 serde_json::json!({"vm": vm, "state": state.as_str(), "since": since, "age_secs": age(since), "reason": reason, "addr": addr})
             })
             .collect();
@@ -786,7 +638,6 @@ impl Pool {
             .collect();
         let tail = s.events.len().saturating_sub(50);
         let v = serde_json::json!({
-            "ready": s.ready.as_ref().map(|v| serde_json::json!({"vm": v.handle, "addr": v.addr})),
             "provisioning": s.provisioning.as_ref().filter(|p| p.owner.alive()).map(|p| serde_json::json!({"owner": p.owner.to_string(), "vm": p.vmid, "since": p.since, "age_secs": age(p.since)})),
             "refreshing": s.refreshing.filter(|r| r.alive()).map(|r| r.to_string()),
             "outage": s.outage.as_ref().map(|o| serde_json::json!({"reason": o.reason, "since": o.since, "age_secs": age(o.since)})),
@@ -799,22 +650,16 @@ impl Pool {
         serde_json::to_string_pretty(&v).map_err(|e| e.to_string())
     }
 
-    /// The three `status` lines.
+    /// The two `status` lines.
     pub fn status(&self) -> Result<String, String> {
         let s = read_state(&self.state_file())?;
-        let ready = s
-            .ready
-            .map(|v| format!("{} {}", v.handle, v.addr))
-            .unwrap_or_else(|| "none".into());
         let prov = s
             .provisioning
             .filter(|p| p.owner.alive())
             .map(|p| format!("pid {}", p.owner.pid))
             .unwrap_or_else(|| "none".into());
         let outage = s.outage.map(|o| o.reason).unwrap_or_else(|| "none".into());
-        Ok(format!(
-            "ready: {ready}\nprovisioning: {prov}\noutage: {outage}\n"
-        ))
+        Ok(format!("provisioning: {prov}\noutage: {outage}\n"))
     }
 }
 
@@ -826,40 +671,12 @@ fn owner_cmd(pid: u32) -> Vec<String> {
         .collect()
 }
 
-/// The facts a drain decides on: the ready VM and the epoch seconds it became ready, the
-/// handles a lease holds, and whether a template refresh is alive.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct DrainView {
-    pub ready: Option<(String, u64)>,
-    pub leased: Vec<String>,
-    pub refreshing_alive: bool,
-}
-
-fn drain_view_of(s: &PoolState) -> DrainView {
-    let ready = s.ready.as_ref().map(|v| {
-        let since = s.vms().into_iter().find(|(h, st, _, _)| *h == v.handle && *st == VmState::Ready).map_or(now(), |(_, _, at, _)| at);
-        (v.handle.clone(), since)
-    });
-    DrainView { ready, leased: s.leases.iter().map(|l| l.vm.handle.clone()).collect(), refreshing_alive: s.refreshing.is_some_and(|r| r.alive()) }
-}
-
-/// The drain's decision, pure: the handle to release and why, or nothing. Nothing when no VM
-/// is ready, a lease holds it, or a refresh is alive; otherwise once it has sat ready `idle_secs`.
-pub fn drain_choice(v: &DrainView, idle_secs: u64, now_secs: u64) -> Option<(String, String)> {
-    let (handle, since) = v.ready.as_ref()?;
-    if v.leased.iter().any(|l| l == handle) || v.refreshing_alive {
-        return None;
-    }
-    let age = now_secs.saturating_sub(*since);
-    (age >= idle_secs).then(|| (handle.clone(), format!("idle {age}s past the {idle_secs}s bound")))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testutil::{FakeAlarm, FakeProvider, Step, TempDir};
     use std::cell::Cell;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     const T: Timing = Timing {
         boot_tries: 2,
@@ -884,22 +701,6 @@ mod tests {
             ssh_user: "root".into(),
             pubkey: "k".into(),
             timing: T,
-        }
-    }
-
-    /// Records spawns; hands back the test process's own identity as the "background"
-    /// provisioner, so a later `provision_background` in the test is the recorded owner.
-    #[derive(Default)]
-    struct FakeSpawner(Mutex<u32>);
-    impl Spawner for FakeSpawner {
-        fn spawn_next(&self) -> Result<ProcId, String> {
-            *self.0.lock().unwrap() += 1;
-            Ok(ProcId::current())
-        }
-    }
-    impl FakeSpawner {
-        fn count(&self) -> u32 {
-            *self.0.lock().unwrap()
         }
     }
 
@@ -946,11 +747,7 @@ mod tests {
     #[test]
     fn cold_acquire_provisions_and_leases_with_no_spare_beside_it() {
         let d = TempDir::new();
-        let (fp, alarm, sp) = (
-            FakeProvider::new(),
-            FakeAlarm::default(),
-            FakeSpawner::default(),
-        );
+        let (fp, alarm) = (FakeProvider::new(), FakeAlarm::default());
         let pl = pool(&d, 1);
         let f = || Ok(attempt(&fp));
         let (vm, mode) = pl
@@ -958,17 +755,11 @@ mod tests {
                 &Deps {
                     factory: &f,
                     alarm: &alarm,
-                    spawner: &sp,
                 },
                 None,
             )
             .unwrap();
         assert_eq!(mode, AcquireMode::Cold);
-        assert_eq!(
-            sp.count(),
-            0,
-            "the leased VM is the hypervisor's one round VM: no spare beside it"
-        );
         let s = read_state(&pl.state_file()).unwrap();
         assert_eq!(s.leases.len(), 1);
         assert_eq!(s.leases[0].vm, vm);
@@ -979,134 +770,11 @@ mod tests {
         assert!(alarm.sent().is_empty());
     }
 
-    fn record_a_spare_in_flight(pl: &Pool, sp: &dyn Spawner) {
-        let owner = sp.spawn_next().unwrap();
-        pl.with_state(|s| s.provisioning = Some(Provisioning { owner, vmid: None, since: now() })).unwrap();
-    }
-
-    #[test_id(t4f0m7d)]
-    #[test]
-    fn warm_acquire_returns_the_ready_vm_and_starts_exactly_one_more_provision() {
-        let d = TempDir::new();
-        let (fp, alarm, sp) = (
-            FakeProvider::new(),
-            FakeAlarm::default(),
-            FakeSpawner::default(),
-        );
-        let pl = pool(&d, 1);
-        let f = || Ok(attempt(&fp));
-        let deps = Deps {
-            factory: &f,
-            alarm: &alarm,
-            spawner: &sp,
-        };
-        let (first, _) = pl.acquire(&deps, None).unwrap();
-        pl.release(&first.handle, ProcId::current(), &f).unwrap();
-        record_a_spare_in_flight(&pl, &sp);
-        pl.provision_background(&f).unwrap();
-        let ready = read_state(&pl.state_file())
-            .unwrap()
-            .ready
-            .expect("background provision left a ready VM");
-        assert_ne!(ready.handle, first.handle);
-
-        let (second, mode) = pl.acquire(&deps, None).unwrap();
-        assert_eq!(mode, AcquireMode::Warm);
-        assert_eq!(second, ready);
-        assert_eq!(
-            sp.count(),
-            1,
-            "only the spare started after the release; none beside a leased VM"
-        );
-        assert_eq!(
-            fp.count("clone"),
-            2,
-            "the warm acquire cloned nothing itself"
-        );
-        assert!(read_state(&pl.state_file()).unwrap().ready.is_none());
-    }
-
-    #[test_id(tsoaf7d)]
-    #[test]
-    fn a_ready_vm_that_died_is_destroyed_and_replaced_cold() {
-        let d = TempDir::new();
-        let (fp, alarm, sp) = (
-            FakeProvider::new(),
-            FakeAlarm::default(),
-            FakeSpawner::default(),
-        );
-        let pl = pool(&d, 1);
-        let f = || Ok(attempt(&fp));
-        let deps = Deps {
-            factory: &f,
-            alarm: &alarm,
-            spawner: &sp,
-        };
-        let (first, _) = pl.acquire(&deps, None).unwrap();
-        pl.release(&first.handle, ProcId::current(), &f).unwrap();
-        record_a_spare_in_flight(&pl, &sp);
-        pl.provision_background(&f).unwrap();
-        let ready = read_state(&pl.state_file()).unwrap().ready.unwrap();
-        fp.kill(&ready.handle);
-        let (vm, mode) = pl.acquire(&deps, None).unwrap();
-        assert_eq!(mode, AcquireMode::Cold);
-        assert_ne!(vm.handle, ready.handle);
-        assert!(
-            fp.name(&ready.handle).is_none(),
-            "the dead ready VM was destroyed"
-        );
-    }
-
-    #[test_id(tjyeveo)]
-    #[test]
-    fn background_provision_never_makes_a_second_ready_vm() {
-        let d = TempDir::new();
-        let fp = FakeProvider::new();
-        let pl = pool(&d, 1);
-        pl.with_state(|s| {
-            s.ready = Some(Vm {
-                handle: "7".into(),
-                addr: "a".into(),
-            });
-            s.provisioning = Some(Provisioning {
-                owner: ProcId::current(),
-                vmid: None,
-                since: 0,
-            });
-        })
-        .unwrap();
-        let f = || Ok(attempt(&fp));
-        assert!(pl.provision_background(&f).is_err());
-        let s = read_state(&pl.state_file()).unwrap();
-        assert_eq!(s.ready.unwrap().handle, "7");
-        assert!(s.provisioning.is_none());
-        assert!(
-            fp.live_vms().is_empty(),
-            "the extra VM was destroyed: {:?}",
-            fp.live_vms()
-        );
-    }
-
-    #[test_id(tgnzysk)]
-    #[test]
-    fn background_provision_runs_only_as_the_recorded_provisioner() {
-        let d = TempDir::new();
-        let fp = FakeProvider::new();
-        let pl = pool(&d, 1);
-        let f = || Ok(attempt(&fp));
-        assert!(pl.provision_background(&f).is_err());
-        assert_eq!(fp.count("clone"), 0);
-    }
-
     #[test_id(ta5gopd)]
     #[test]
     fn acquire_waits_on_the_provision_in_flight_instead_of_starting_a_second() {
         let d = TempDir::new();
-        let (fp, alarm, sp) = (
-            FakeProvider::new(),
-            FakeAlarm::default(),
-            FakeSpawner::default(),
-        );
+        let (fp, alarm) = (FakeProvider::new(), FakeAlarm::default());
         let pl = Arc::new(pool(&d, 1));
         pl.with_state(|s| {
             s.provisioning = Some(Provisioning {
@@ -1116,10 +784,10 @@ mod tests {
             })
         })
         .unwrap();
-        fp.plant("555", "round-555");
         let pl2 = Arc::clone(&pl);
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let seen = Arc::clone(&calls);
+        let fp2 = fp.clone();
         let t = std::thread::spawn(move || {
             let t0 = std::time::Instant::now();
             while seen.load(std::sync::atomic::Ordering::SeqCst) < 2 {
@@ -1127,14 +795,9 @@ mod tests {
                 assert!(t0.elapsed() < Duration::from_secs(30), "acquire never looped");
                 std::thread::yield_now();
             }
-            pl2.with_state(|s| {
-                s.provisioning = None;
-                s.ready = Some(Vm {
-                    handle: "555".into(),
-                    addr: "10.0.0.555".into(),
-                });
-            })
-            .unwrap();
+            let cloned_while_waiting = fp2.count("clone");
+            pl2.with_state(|s| s.provisioning = None).unwrap();
+            cloned_while_waiting
         });
         let f = || {
             calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1145,30 +808,21 @@ mod tests {
                 &Deps {
                     factory: &f,
                     alarm: &alarm,
-                    spawner: &sp,
                 },
                 None,
             )
             .unwrap();
-        t.join().unwrap();
-        assert_eq!(vm.handle, "555");
-        assert_eq!(
-            mode,
-            AcquireMode::Cold,
-            "it had to wait, so it was not warm"
-        );
-        assert_eq!(fp.count("clone"), 0, "no second provision was started");
+        assert_eq!(t.join().unwrap(), 0, "no second provision was started");
+        assert_eq!(mode, AcquireMode::Cold);
+        assert_eq!(fp.count("clone"), 1);
+        assert_eq!(read_state(&pl.state_file()).unwrap().leases[0].vm, vm);
     }
 
     #[test_id(tta7kf1)]
     #[test]
     fn a_dead_provisioner_s_vm_is_destroyed_by_the_next_acquire() {
         let d = TempDir::new();
-        let (fp, alarm, sp) = (
-            FakeProvider::new(),
-            FakeAlarm::default(),
-            FakeSpawner::default(),
-        );
+        let (fp, alarm) = (FakeProvider::new(), FakeAlarm::default());
         let pl = pool(&d, 1);
         fp.plant("444", "round-444");
         pl.with_state(|s| {
@@ -1184,7 +838,6 @@ mod tests {
             &Deps {
                 factory: &f,
                 alarm: &alarm,
-                spawner: &sp,
             },
             None,
         )
@@ -1192,39 +845,11 @@ mod tests {
         assert!(fp.name("444").is_none());
     }
 
-    #[test_id(tv3fcjx)]
-    #[test]
-    fn an_acquire_with_a_holder_writes_the_holder_with_the_lease() {
-        let d = TempDir::new();
-        let (fp, alarm, sp) = (
-            FakeProvider::new(),
-            FakeAlarm::default(),
-            FakeSpawner::default(),
-        );
-        let pl = pool(&d, 1);
-        let f = || Ok(attempt(&fp));
-        let me = ProcId::current();
-        let (vm, _) = pl
-            .acquire_held(
-                &Deps {
-                    factory: &f,
-                    alarm: &alarm,
-                    spawner: &sp,
-                },
-                None,
-                Some(me),
-            )
-            .unwrap();
-        let s = read_state(&pl.state_file()).unwrap();
-        let l = s.leases.iter().find(|l| l.vm == vm).unwrap();
-        assert_eq!(l.holder, Some(me));
-    }
-
     #[test_id(tquhv5p)]
     #[test]
     fn outage_alarms_once_and_never_fabricates_a_vm() {
         let d = TempDir::new();
-        let (alarm, sp) = (FakeAlarm::default(), FakeSpawner::default());
+        let alarm = FakeAlarm::default();
         let pl = pool(&d, 3);
         let calls = Cell::new(0);
         let f = || {
@@ -1234,7 +859,6 @@ mod tests {
         let deps = Deps {
             factory: &f,
             alarm: &alarm,
-            spawner: &sp,
         };
         let e = pl.acquire(&deps, None).unwrap_err();
         assert!(e.contains("giving up after 3"), "{e}");
@@ -1253,7 +877,6 @@ mod tests {
             &Deps {
                 factory: &g,
                 alarm: &alarm,
-                spawner: &sp,
             },
             None,
         )
@@ -1271,7 +894,6 @@ mod tests {
                 &Deps {
                     factory: &g,
                     alarm: &alarm,
-                    spawner: &sp,
                 },
                 None,
             )
@@ -1284,7 +906,6 @@ mod tests {
             &Deps {
                 factory: &g,
                 alarm: &alarm,
-                spawner: &sp,
             },
             None,
         )
@@ -1301,11 +922,7 @@ mod tests {
     #[test]
     fn a_failure_is_never_cached_the_next_retry_rereads_and_succeeds() {
         let d = TempDir::new();
-        let (fp, alarm, sp) = (
-            FakeProvider::new(),
-            FakeAlarm::default(),
-            FakeSpawner::default(),
-        );
+        let (fp, alarm) = (FakeProvider::new(), FakeAlarm::default());
         let pl = pool(&d, 0);
         let calls = Cell::new(0);
         let f = || {
@@ -1321,7 +938,6 @@ mod tests {
                 &Deps {
                     factory: &f,
                     alarm: &alarm,
-                    spawner: &sp,
                 },
                 None,
             )
@@ -1335,11 +951,7 @@ mod tests {
     #[test]
     fn failed_provisions_leak_nothing_across_retries() {
         let d = TempDir::new();
-        let (fp, alarm, sp) = (
-            FakeProvider::new(),
-            FakeAlarm::default(),
-            FakeSpawner::default(),
-        );
+        let (fp, alarm) = (FakeProvider::new(), FakeAlarm::default());
         fp.fail(Step::FileWrite);
         let pl = pool(&d, 4);
         let f = || Ok(attempt(&fp));
@@ -1347,7 +959,6 @@ mod tests {
             &Deps {
                 factory: &f,
                 alarm: &alarm,
-                spawner: &sp,
             },
             None,
         )
@@ -1362,11 +973,7 @@ mod tests {
     #[test]
     fn an_undestroyable_vm_stays_doomed_and_is_retried() {
         let d = TempDir::new();
-        let (fp, alarm, sp) = (
-            FakeProvider::new(),
-            FakeAlarm::default(),
-            FakeSpawner::default(),
-        );
+        let (fp, alarm) = (FakeProvider::new(), FakeAlarm::default());
         fp.fail(Step::Start);
         fp.fail(Step::Destroy);
         let pl = pool(&d, 1);
@@ -1375,7 +982,6 @@ mod tests {
             &Deps {
                 factory: &f,
                 alarm: &alarm,
-                spawner: &sp,
             },
             None,
         )
@@ -1389,7 +995,6 @@ mod tests {
             &Deps {
                 factory: &f,
                 alarm: &alarm,
-                spawner: &sp,
             },
             None,
         )
@@ -1402,11 +1007,7 @@ mod tests {
     #[test]
     fn release_destroys_verifies_and_forgets_the_lease() {
         let d = TempDir::new();
-        let (fp, alarm, sp) = (
-            FakeProvider::new(),
-            FakeAlarm::default(),
-            FakeSpawner::default(),
-        );
+        let (fp, alarm) = (FakeProvider::new(), FakeAlarm::default());
         let pl = pool(&d, 1);
         let f = || Ok(attempt(&fp));
         let (vm, _) = pl
@@ -1414,7 +1015,6 @@ mod tests {
                 &Deps {
                     factory: &f,
                     alarm: &alarm,
-                    spawner: &sp,
                 },
                 None,
             )
@@ -1429,38 +1029,33 @@ mod tests {
     #[test]
     fn release_refuses_a_vm_leased_to_another_live_run_and_names_it() {
         let d = TempDir::new();
-        let (fp, alarm, sp) = (
-            FakeProvider::new(),
-            FakeAlarm::default(),
-            FakeSpawner::default(),
-        );
+        let (fp, alarm) = (FakeProvider::new(), FakeAlarm::default());
         let pl = pool(&d, 1);
         let f = || Ok(attempt(&fp));
-        let holder = ProcId::current();
+        let owner = ProcId::current();
         let (vm, _) = pl
             .acquire(
                 &Deps {
                     factory: &f,
                     alarm: &alarm,
-                    spawner: &sp,
                 },
-                Some(holder),
+                Some(owner),
             )
             .unwrap();
         let stranger = ProcId {
-            pid: holder.pid,
-            start: holder.start + 1,
+            pid: owner.pid,
+            start: owner.start + 1,
         };
         let e = pl.release(&vm.handle, stranger, &f).unwrap_err();
         assert!(
-            e.contains("refusing") && e.contains(&holder.to_string()),
+            e.contains("refusing") && e.contains(&owner.to_string()),
             "{e}"
         );
         assert!(fp.name(&vm.handle).is_some());
         assert_eq!(fp.count("stop"), 0);
         assert_eq!(fp.count("destroy"), 0);
         assert_eq!(read_state(&pl.state_file()).unwrap().leases.len(), 1);
-        pl.release(&vm.handle, holder, &f).unwrap();
+        pl.release(&vm.handle, owner, &f).unwrap();
         assert!(fp.name(&vm.handle).is_none());
     }
 
@@ -1477,9 +1072,8 @@ mod tests {
                     handle: "321".into(),
                     addr: "x".into(),
                 },
-                owner: None,
+                owner: Some(dead_proc()),
                 since: 0,
-                holder: Some(dead_proc()),
                 held: false,
                 kept_at: 0,
                 pulling: None,
@@ -1506,9 +1100,8 @@ mod tests {
                     handle: "322".into(),
                     addr: "x".into(),
                 },
-                owner: None,
+                owner: Some(ProcId::current()),
                 since: 0,
-                holder: Some(ProcId::current()),
                 held: false,
                 kept_at: 0,
                 pulling: None,
@@ -1535,7 +1128,6 @@ mod tests {
                 },
                 owner: Some(dead_proc()),
                 since: 0,
-                holder: None,
                 held: false,
                 kept_at: 0,
                 pulling: None,
@@ -1567,17 +1159,12 @@ mod tests {
     #[test]
     fn release_owned_by_frees_only_that_owner_s_vms() {
         let d = TempDir::new();
-        let (fp, alarm, sp) = (
-            FakeProvider::new(),
-            FakeAlarm::default(),
-            FakeSpawner::default(),
-        );
+        let (fp, alarm) = (FakeProvider::new(), FakeAlarm::default());
         let pl = pool(&d, 1);
         let f = || Ok(attempt(&fp));
         let deps = Deps {
             factory: &f,
             alarm: &alarm,
-            spawner: &sp,
         };
         let me = ProcId::current();
         let (mine, _) = pl.acquire(&deps, Some(me)).unwrap();
@@ -1592,7 +1179,6 @@ mod tests {
                 vm: theirs.clone(),
                 owner: None,
                 since: 0,
-                holder: None,
                 held: false,
                 kept_at: 0,
                 pulling: None,
@@ -1622,28 +1208,18 @@ mod tests {
 
     #[test_id(tqconcd)]
     #[test]
-    fn recycle_destroys_the_warm_vm_and_the_provision_but_not_a_lease() {
+    fn recycle_destroys_the_provision_but_not_a_lease() {
         let d = TempDir::new();
-        let (fp, alarm, sp) = (
-            FakeProvider::new(),
-            FakeAlarm::default(),
-            FakeSpawner::default(),
-        );
+        let (fp, alarm) = (FakeProvider::new(), FakeAlarm::default());
         let pl = pool(&d, 1);
         let f = || Ok(attempt(&fp));
         let deps = Deps {
             factory: &f,
             alarm: &alarm,
-            spawner: &sp,
         };
         let (leased, _) = pl.acquire(&deps, None).unwrap();
-        fp.plant("201", "round-201");
         fp.plant("202", "round-202");
         pl.with_state(|s| {
-            s.ready = Some(Vm {
-                handle: "201".into(),
-                addr: "10.0.0.1".into(),
-            });
             s.provisioning = Some(Provisioning {
                 owner: ProcId::current(),
                 vmid: Some("202".into()),
@@ -1651,14 +1227,14 @@ mod tests {
             });
         })
         .unwrap();
-        assert_eq!(pl.recycle(&f).unwrap(), 2);
-        assert!(fp.name("201").is_none() && fp.name("202").is_none());
+        assert_eq!(pl.recycle(&f).unwrap(), 1);
+        assert!(fp.name("202").is_none());
         assert!(
             fp.name(&leased.handle).is_some(),
             "a run in progress keeps its VM"
         );
         let s = read_state(&pl.state_file()).unwrap();
-        assert!(s.ready.is_none() && s.provisioning.is_none() && s.doomed.is_empty());
+        assert!(s.provisioning.is_none() && s.doomed.is_empty());
     }
 
     #[test_id(tc9wglj)]
@@ -1669,12 +1245,10 @@ mod tests {
         let me = ProcId::current();
         let fp = FakeProvider::new();
         let f = || Ok(attempt(&fp));
-        let sp = FakeSpawner::default();
         let al = FakeAlarm::default();
         let deps = Deps {
             factory: &f,
             alarm: &al,
-            spawner: &sp,
         };
         pl.acquire(&deps, Some(me)).unwrap();
         let why = pl.begin_refresh(me).unwrap().unwrap_err();
@@ -1691,32 +1265,6 @@ mod tests {
         assert!(pl.with_state(|s| s.refreshing).unwrap().is_none());
     }
 
-    #[test_id(tf8032b)]
-    #[test]
-    fn an_idle_release_of_a_vm_a_live_round_holds_is_refused() {
-        let d = TempDir::new();
-        let (fp, alarm, sp) = (
-            FakeProvider::new(),
-            FakeAlarm::default(),
-            FakeSpawner::default(),
-        );
-        let pl = pool(&d, 1);
-        let f = || Ok(attempt(&fp));
-        let deps = Deps {
-            factory: &f,
-            alarm: &alarm,
-            spawner: &sp,
-        };
-        let (leased, _) = pl.acquire(&deps, Some(ProcId::current())).unwrap();
-        assert!(pl.release_idle(&leased.handle, &f).is_err());
-        assert!(fp.name(&leased.handle).is_some(), "the leased VM survives");
-        assert!(read_state(&pl.state_file())
-            .unwrap()
-            .leases
-            .iter()
-            .any(|l| l.vm.handle == leased.handle));
-    }
-
     #[test_id(ttun8ed)]
     #[test]
     fn a_recycle_never_destroys_a_vm_another_caller_leases() {
@@ -1724,16 +1272,13 @@ mod tests {
         let pl = pool(&d, 3);
         let fp = FakeProvider::new();
         let f = || Ok(attempt(&fp));
-        let sp = FakeSpawner::default();
         let al = FakeAlarm::default();
         let deps = Deps {
             factory: &f,
             alarm: &al,
-            spawner: &sp,
         };
         let (leased, _) = pl.acquire(&deps, None).unwrap();
         pl.with_state(|s| {
-            s.ready = Some(leased.clone());
             s.provisioning = Some(Provisioning {
                 owner: ProcId::current(),
                 vmid: Some(leased.handle.clone()),
@@ -1751,18 +1296,14 @@ mod tests {
 
     #[test_id(t290sml)]
     #[test]
-    fn status_reports_ready_provisioning_and_outage() {
+    fn status_reports_provisioning_and_outage() {
         let d = TempDir::new();
         let pl = pool(&d, 1);
         assert_eq!(
             pl.status().unwrap(),
-            "ready: none\nprovisioning: none\noutage: none\n"
+            "provisioning: none\noutage: none\n"
         );
         pl.with_state(|s| {
-            s.ready = Some(Vm {
-                handle: "123".into(),
-                addr: "192.168.1.149".into(),
-            });
             s.provisioning = Some(Provisioning {
                 owner: ProcId::current(),
                 vmid: None,
@@ -1777,7 +1318,7 @@ mod tests {
         assert_eq!(
             pl.status().unwrap(),
             format!(
-                "ready: 123 192.168.1.149\nprovisioning: pid {}\noutage: clone refused\n",
+                "provisioning: pid {}\noutage: clone refused\n",
                 std::process::id()
             )
         );
@@ -1796,11 +1337,7 @@ mod tests {
     #[test]
     fn status_json_returns_exactly_the_recorded_state() {
         let d = TempDir::new();
-        let (fp, alarm, sp) = (
-            FakeProvider::new(),
-            FakeAlarm::default(),
-            FakeSpawner::default(),
-        );
+        let (fp, alarm) = (FakeProvider::new(), FakeAlarm::default());
         let pl = pool(&d, 1);
         let f = || Ok(attempt(&fp));
         let (vm, _) = pl
@@ -1808,7 +1345,6 @@ mod tests {
                 &Deps {
                     factory: &f,
                     alarm: &alarm,
-                    spawner: &sp,
                 },
                 None,
             )
@@ -1818,8 +1354,7 @@ mod tests {
         assert_eq!(j["vms"][0]["state"], "leased");
         assert_eq!(j["vms"][0]["vm"], vm.handle.as_str());
         assert!(
-            j["ready"].is_null()
-                && j["template"].is_null()
+            j["template"].is_null()
                 && j["doomed"].as_array().unwrap().is_empty()
         );
         assert!(
@@ -1885,30 +1420,6 @@ mod tests {
         assert_eq!(j["vms"][0]["state"], "doomed");
     }
 
-    #[test_id(tunidvr)]
-    #[test]
-    fn handing_out_a_local_round_vm_starts_no_warm_spare_beside_it() {
-        let d = TempDir::new();
-        let (fp, alarm, sp) = (
-            FakeProvider::new(),
-            FakeAlarm::default(),
-            FakeSpawner::default(),
-        );
-        let pl = pool(&d, 1);
-        let f = || Ok(attempt(&fp));
-        let deps = Deps {
-            factory: &f,
-            alarm: &alarm,
-            spawner: &sp,
-        };
-        pl.acquire(&deps, None).unwrap();
-        assert_eq!(
-            sp.count(),
-            0,
-            "a leased local VM must not get a warm spare beside it"
-        );
-    }
-
     #[test_id(tbe7sl6)]
     #[test]
     fn a_vm_whose_results_are_being_pulled_outlives_the_held_bound_until_the_pin_drops() {
@@ -1924,7 +1435,6 @@ mod tests {
                 },
                 owner: None,
                 since: old,
-                holder: None,
                 held: true,
                 kept_at: old,
                 pulling: None,
@@ -1958,7 +1468,6 @@ mod tests {
             },
             owner: None,
             since: now(),
-            holder: None,
             held: true,
             kept_at: 0,
             pulling: None,
@@ -2001,7 +1510,6 @@ mod tests {
                 },
                 owner: None,
                 since: now(),
-                holder: None,
                 held: true,
                 kept_at: now(),
                 pulling: None,
@@ -2036,7 +1544,6 @@ mod tests {
                 },
                 owner: None,
                 since: old,
-                holder: None,
                 held: true,
                 kept_at: old,
                 pulling: None,
@@ -2070,7 +1577,6 @@ mod tests {
                 },
                 owner: None,
                 since: now(),
-                holder: None,
                 held: true,
                 kept_at: now(),
                 pulling: None,
