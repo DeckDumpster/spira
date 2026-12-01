@@ -9,10 +9,6 @@ description = "perf-watch — times the hot read paths end to end, outside the r
 name = "perf_watch"
 path = "src/lib.rs"
 
-[[bin]]
-name = "perf-watch"
-path = "src/main.rs"
-
 [[test]]
 name = "no_fork_edges"
 path = "tests/no_fork_edges.rs"

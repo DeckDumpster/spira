@@ -20,7 +20,6 @@ them and the watcher tasks under `src/watchers/`.
 | `serve` | run the loop until stopped | 1 on a start-up refusal |
 | `check-config` | resolve every key the service would read and print `ok <config hash>` | 1 with the key named |
 | `reflect <ids>…` | run one task's inference step, as the child that task starts | 1 on error |
-| `land-escalate <age-secs>` | send, by hand, the ask a stale landing would send | 1 on error |
 
 Any other command line prints the usage and exits 2.
 

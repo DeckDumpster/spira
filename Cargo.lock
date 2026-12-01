@@ -547,7 +547,6 @@ dependencies = [
  "bead",
  "serde_json",
  "spira-config",
- "spira-otel",
  "spira-store",
  "spira-test-id",
  "testkit",
@@ -719,16 +718,8 @@ dependencies = [
 name = "gate-worker"
 version = "1.0.0"
 dependencies = [
- "gate",
  "landing-pass",
- "libc",
- "serde_json",
- "spira-config",
- "spira-otel",
- "spira-store",
  "spira-test-id",
- "testkit",
- "tsd",
 ]
 
 [[package]]
@@ -1700,21 +1691,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "reconciler-alert"
-version = "1.0.0"
-dependencies = [
- "mail",
- "reconciler-engine",
- "serde",
- "serde_json",
- "spira-config",
- "spira-otel",
- "spira-store",
- "spira-test-id",
- "testkit",
-]
-
-[[package]]
 name = "reconciler-engine"
 version = "1.0.0"
 dependencies = [
@@ -1932,11 +1908,7 @@ dependencies = [
 name = "runtime-watch"
 version = "0.1.0"
 dependencies = [
- "bead",
  "serde_json",
- "spira-config",
- "spira-otel",
- "spira-store",
  "spira-test-id",
  "testkit",
 ]
@@ -2302,7 +2274,6 @@ version = "1.0.0"
 dependencies = [
  "regex",
  "serde_json",
- "sha2",
  "spira-config",
  "spira-otel",
  "spira-store",
@@ -2424,7 +2395,6 @@ dependencies = [
  "system-paths",
  "testkit",
  "tsd",
- "tsd-lifecycle-export",
  "watchtower",
 ]
 
@@ -3132,7 +3102,6 @@ dependencies = [
 name = "tsd-lifecycle-export"
 version = "1.0.0"
 dependencies = [
- "lifecycle",
  "serde",
  "serde_json",
  "spira-config",

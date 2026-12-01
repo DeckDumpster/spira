@@ -9,24 +9,18 @@ description = "filings-collect — reads each product host's filings outbox over
 name = "filings_collect"
 path = "src/lib.rs"
 
-[[bin]]
-name = "filings-collect"
-path = "src/main.rs"
-test = false
-
 [[test]]
 name = "no_fork_edges"
 path = "tests/no_fork_edges.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["bead/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "testkit/integration", "spira-test-id/integration"]
+integration = ["bead/integration", "spira-config/integration", "spira-store/integration", "testkit/integration", "spira-test-id/integration"]
 [dependencies]
 serde_json = "1"
 bead = { path = "../bead" }
 spira-config = { path = "../spira-config" }
 spira-store = { path = "../spira-store" }
-spira-otel = { path = "../spira-otel" }
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }

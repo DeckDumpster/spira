@@ -7,7 +7,7 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "sop — write, match, recall and synthesise a Standard Operating Procedure.
+const USAGE: &str = "sop — write, match and recall a Standard Operating Procedure.
 
   sop write <slug> [--revive] [-|<file>]
                                 write or amend sop-<slug>; text on stdin or from a file;
@@ -20,11 +20,8 @@ const USAGE: &str = "sop — write, match, recall and synthesise a Standard Oper
                                  record that a runbook was consulted, and what came of it
   sop log [--bead <id>] [--pass <id>] [--sop <slug>] [--check pass|fail] [--since <epoch>]
                                  the applications ledger, oldest first
-  sop digest                    one `<key> <hash>` line per SOP — what the shelf holds now
-  sop ledger-init               create an empty applications ledger if there is none
   sop retire <slug> --reason <why>
                                 remove it, recording who, when and why
-  sop synth                     regenerate wiki/notes/standard-operating-procedures.md
   sop lint                      validate every sop- key against the write validator
 ";
 
@@ -96,7 +93,7 @@ fn cfg_or_exit(key: &str) -> Result<String, ExitCode> {
     })
 }
 
-/// `synth`'s out path: `SOP_PAGE` (not a registered key — a per-invocation override) wins,
+/// The synthesised page's path: `SOP_PAGE` (not a registered key — a per-invocation override) wins,
 /// else `SPIRA_WIKI`'s declared value. A `SPIRA_WIKI` the config cannot resolve is a
 /// refusal, never a silent "no wiki" (per Ryan 2026-10-05: one source of config); an empty
 /// *declared* value still means "no wiki configured" — `resolve_out_path` itself treats it
@@ -117,7 +114,7 @@ fn print_report(r: &logic::Report) -> ExitCode {
 }
 
 /// `SPIRA_TZ`, only for the subcommands that actually need a clock — `list`/`show`/`match`/
-/// `validate`/`log`/`digest`/`lint` must keep working (sop's own degraded-but-functional
+/// `validate`/`log`/`lint` must keep working (sop's own degraded-but-functional
 /// mode, sp-upubz/sp-iku03) even when `$SPIRA_TOML` cannot resolve at all, so this is never
 /// called at the top of `main` unconditionally.
 fn make_clock() -> Result<RealClock, ExitCode> {
@@ -356,8 +353,6 @@ fn dispatch(args: &[String]) -> ExitCode {
             let text = std::fs::read_to_string(&lp).ok();
             print_report(&logic::log(text.as_deref(), &f))
         }
-        "digest" => print_report(&logic::digest(&bd)),
-        "ledger-init" => print_report(&logic::ledger_init(&ledger_path())),
         "retire" => {
             let Some(key) = args.get(1) else {
                 print!("{USAGE}");
@@ -410,17 +405,6 @@ fn dispatch(args: &[String]) -> ExitCode {
                 }
             }
             code
-        }
-        "synth" => {
-            let out = match synth_out_path() {
-                Ok(o) => o,
-                Err(c) => return c,
-            };
-            let clock = match make_clock() {
-                Ok(c) => c,
-                Err(c) => return c,
-            };
-            print_report(&logic::synth(&bd, &clock, out.as_deref()))
         }
         "lint" => {
             let env = match build_env() {

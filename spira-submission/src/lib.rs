@@ -1,5 +1,6 @@
-//! spira-submission: implicit-TLS SMTP submission that hands each accepted message to
-//! `mail sendmail`, so a reply from a mail client behaves exactly like a cockpit reply.
+//! spira-submission: the implicit-TLS SMTP submission protocol, its configuration and its
+//! provisioning. The scheduler's `submission` source listens and delivers each accepted
+//! message, so a reply from a mail client behaves exactly like a cockpit reply.
 
 #[cfg(test)]
 #[macro_use]
@@ -9,15 +10,13 @@ pub mod credential;
 pub mod provision;
 pub mod smtp;
 
-use spira_config::bounded::Counted as _;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
-use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, ServerConfig, ServerConnection, SignatureScheme, StreamOwned};
-use smtp::{Policy, Sink};
+use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, ServerConfig, SignatureScheme, StreamOwned};
+use smtp::Policy;
 use std::io::{Read, Write};
-use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -34,14 +33,13 @@ pub struct Config {
     pub user: String,
     pub from: String,
     pub rcpt_domain: String,
-    pub sendmail: Vec<String>,
 }
 
 impl Config {
     /// `Ok(None)` when the address or any of the cert, key, password file or sender is empty: not enabled on this box.
     pub fn from_spira() -> Result<Option<Config>, String> {
         let get = spira_config::process::cfg;
-        Config::from_values(&|k| get(k), vec!["mail".into(), "sendmail".into()])
+        Config::from_values(&|k| get(k))
     }
 
     /// [`Config::from_spira`] resolved anew rather than from the process's resolution, which is
@@ -52,10 +50,10 @@ impl Config {
         let home = spira_config::resolve::locate_home_for_process()?;
         let repo = spira_config::resolve::derive_home_repo(&home, &env);
         let r = spira_config::resolve::resolve_for_process(&home, &repo, &env)?;
-        Config::from_values(&|k| r.values.get(k).cloned().ok_or_else(|| format!("{k} is not a registered config key (spira/conf.d) — refusing")), vec!["mail".into(), "sendmail".into()])
+        Config::from_values(&|k| r.values.get(k).cloned().ok_or_else(|| format!("{k} is not a registered config key (spira/conf.d) — refusing")))
     }
 
-    pub fn from_values(get: &dyn Fn(&str) -> Result<String, String>, sendmail: Vec<String>) -> Result<Option<Config>, String> {
+    pub fn from_values(get: &dyn Fn(&str) -> Result<String, String>) -> Result<Option<Config>, String> {
         let addr = get("SPIRA_SUBMISSION_ADDR")?;
         if addr.trim().is_empty() {
             return Ok(None);
@@ -89,7 +87,6 @@ impl Config {
             user: need("SPIRA_SUBMISSION_USER")?,
             from: need("SPIRA_SUBMISSION_FROM")?,
             rcpt_domain: need("SPIRA_SUBMISSION_RCPT_DOMAIN")?,
-            sendmail,
         }))
     }
 
@@ -106,39 +103,6 @@ impl Config {
             password_file: self.password_file.clone(),
             max_message_bytes: MAX_MESSAGE_BYTES,
             peer,
-        }
-    }
-}
-
-pub struct SendmailSink {
-    pub argv: Vec<String>,
-}
-
-impl Sink for SendmailSink {
-    fn deliver(&self, message: &[u8]) -> Result<(), String> {
-        let (prog, args) = self.argv.split_first().ok_or("no sendmail command configured")?;
-        // batch-job: a hand-off killed midway could deliver and still report failure, so it runs to its own exit
-        let mut child = Command::new(prog)
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .counted().spawn()
-            .map_err(|e| format!("cannot run {prog}: {e}"))?;
-        let mut stdin = child.stdin.take().ok_or("no stdin")?;
-        let msg = message.to_vec();
-        let writer = std::thread::spawn(move || {
-            let r = stdin.write_all(&msg);
-            drop(stdin);
-            r
-        });
-        let out = child.wait_with_output().map_err(|e| format!("waiting for {prog}: {e}"))?;
-        let _ = writer.join();
-        if out.status.success() {
-            Ok(())
-        } else {
-            let err = String::from_utf8_lossy(&out.stderr);
-            Err(format!("{prog} exited {}: {}", out.status.code().map_or("signal".into(), |c| c.to_string()), err.lines().next().unwrap_or("")))
         }
     }
 }
@@ -161,45 +125,6 @@ pub fn server_config(cert: &Path, key: &Path) -> Result<Arc<ServerConfig>, Strin
         .with_single_cert(certs, key)
         .map_err(|e| format!("certificate/key: {e}"))?;
     Ok(Arc::new(cfg))
-}
-
-/// Serves forever on an already-bound listener. The certificate and password are read per
-/// connection, so a renewed tailscale cert or a rotated password needs no restart.
-pub fn serve(listener: TcpListener, cfg: Config, sink: Arc<dyn Sink + Send + Sync>, metrics: Arc<spira_otel::metrics::MetricsSink>) {
-    let cfg = Arc::new(cfg);
-    for conn in listener.incoming() {
-        let Ok(tcp) = conn else { continue };
-        let (cfg, sink, metrics) = (cfg.clone(), sink.clone(), metrics.clone());
-        std::thread::spawn(move || {
-            spira_otel::metrics::instrument(&metrics, "spira-submission", "session", || session(tcp, &cfg, sink.as_ref()));
-        });
-    }
-}
-
-/// One accepted connection, start to finish: IO timeouts, the TLS handshake with the
-/// certificate read now, then the SMTP session against `sink`. 0 when the session ran, 1 when
-/// TLS refused it. Blocking; callers give each connection its own thread.
-pub fn session(tcp: TcpStream, cfg: &Config, sink: &dyn Sink) -> i32 {
-    let peer = tcp.peer_addr().map_or("unknown".to_string(), |a| a.to_string());
-    let _ = tcp.set_read_timeout(Some(IO_TIMEOUT));
-    let _ = tcp.set_write_timeout(Some(IO_TIMEOUT));
-    let tls_cfg = match server_config(&cfg.cert, &cfg.key) {
-        Ok(c) => c,
-        Err(e) => {
-            smtp::attempt(sink, &peer, "", "", &format!("tls: refused: {e}"));
-            return 1;
-        }
-    };
-    let Ok(conn) = ServerConnection::new(tls_cfg) else { return 1 };
-    let mut tls = StreamOwned::new(conn, tcp);
-    while tls.conn.is_handshaking() {
-        if let Err(e) = tls.conn.complete_io(&mut tls.sock) {
-            smtp::attempt(sink, &peer, "", "", &format!("tls: refused: handshake failed: {e}"));
-            return 1;
-        }
-    }
-    smtp::serve_session(tls, &cfg.policy(peer), sink);
-    0
 }
 
 #[derive(Debug)]

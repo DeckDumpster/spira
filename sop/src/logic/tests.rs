@@ -292,7 +292,7 @@ fn applied_on_an_unreadable_shelf_still_records_marked_unreadable() {
     assert_eq!(v["shelf"], "unreadable");
 }
 
-// ───────────────────────────── log / digest / ledger-init ─────────────────────────────
+// ───────────────────────────── log ─────────────────────────────
 
 fn empty_filter() -> crate::ledger::LogFilter {
     crate::ledger::LogFilter { bead: None, pass: None, sop: None, check: None, since: None }
@@ -305,30 +305,6 @@ fn log_distinguishes_absent_empty_and_corrupt() {
     assert_eq!(log(None, &f).code, 2);
     assert_eq!(log(Some(""), &f).code, 1);
     assert_eq!(log(Some("not json\n"), &f).code, 2);
-}
-
-#[test_id(tcslkq8)]
-#[test]
-fn digest_distinguishes_unreadable_from_empty() {
-    let bd = FakeBd::default();
-    *bd.unreadable.borrow_mut() = true;
-    assert_eq!(digest(&bd).code, 2);
-    *bd.unreadable.borrow_mut() = false;
-    let r = digest(&bd);
-    assert_eq!(r.code, 0);
-    assert!(r.out.is_empty());
-}
-
-#[test_id(t8h44cd)]
-#[test]
-fn ledger_init_creates_once_and_says_present_after() {
-    let dir = testkit::TempDir::new("sop-test");
-    let lp = dir.path().join("sop").join("applied.jsonl");
-    let r1 = ledger_init(&lp);
-    assert_eq!(r1.code, 0);
-    assert!(lp.exists());
-    let r2 = ledger_init(&lp);
-    assert!(r2.out[0].contains("ledger present"));
 }
 
 // ───────────────────────────── retire / synth / lint / validate ─────────────────────────────

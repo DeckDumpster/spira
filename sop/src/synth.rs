@@ -65,7 +65,7 @@ pub fn render(sops: &BTreeMap<String, String>, today: &str) -> String {
     b.push("# Standard operating procedures".into());
     b.push(String::new());
     b.push(
-        "**Generated — do not edit.** Regenerated whole by the harness's `sop synth` from \
+        "**Generated — do not edit.** Regenerated whole by the harness's `sop write` and `sop retire` from \
 the Spira beads database, which is the source of truth. Editing this page has no effect; \
 the next run overwrites it. Amend an SOP instead:"
             .into(),

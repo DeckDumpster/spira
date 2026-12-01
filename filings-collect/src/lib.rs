@@ -1,13 +1,11 @@
 //! A product host writes findings as JSON filings under `<home>/filings/outbox`. Each filing
 //! becomes one builder bead per (host, class): filed when none is open, appended to when one is.
-//! A filing is acknowledged on the host only after its bead holds it, and a filing already
-//! applied but not yet acknowledged is acknowledged without being applied again.
+//! This crate reads, parses and words filings; the scheduler's `intake.filings` task decides.
 
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
 
 pub mod real;
 #[cfg(test)]
@@ -99,120 +97,4 @@ pub trait World {
     fn is_open(&self, id: &str) -> Result<bool, String>;
     fn file(&self, f: &Filing, body: &str) -> Result<String, String>;
     fn append(&self, id: &str, body: &str, note: &str) -> Result<(), String>;
-}
-
-/// What the collector remembers between passes: the bead each (host, class) is filed under, and
-/// the filings applied to a bead whose acknowledgement has not yet reached the host.
-#[derive(Debug, Default, Clone, PartialEq)]
-pub struct State {
-    pub beads: BTreeMap<String, String>,
-    pub applied: BTreeSet<String>,
-}
-
-impl State {
-    pub fn parse(raw: &str) -> State {
-        let mut s = State::default();
-        for l in raw.lines() {
-            let f: Vec<&str> = l.split('\t').collect();
-            match f.as_slice() {
-                ["bead", key, id] => {
-                    s.beads.insert(key.to_string(), id.to_string());
-                }
-                ["applied", key] => {
-                    s.applied.insert(key.to_string());
-                }
-                _ => {}
-            }
-        }
-        s
-    }
-
-    pub fn render(&self) -> String {
-        let beads = self.beads.iter().map(|(k, i)| format!("bead\t{k}\t{i}\n"));
-        let applied = self.applied.iter().map(|k| format!("applied\t{k}\n"));
-        beads.chain(applied).collect()
-    }
-}
-
-#[derive(Debug, Default, PartialEq)]
-pub struct Outcome {
-    pub filed: Vec<String>,
-    pub amended: Vec<String>,
-    pub acked: Vec<String>,
-    /// Each names the host (and filing, when one) it could not handle.
-    pub failed: Vec<String>,
-}
-
-pub fn pass(
-    w: &dyn World,
-    hosts: &[Host],
-    state: &mut State,
-    save: &mut dyn FnMut(&State) -> Result<(), String>,
-) -> Outcome {
-    let mut o = Outcome::default();
-    for h in hosts {
-        let mut names = match w.list(h) {
-            Ok(n) => n,
-            Err(e) => {
-                o.failed.push(format!("{}: cannot read the outbox: {e}", h.name));
-                continue;
-            }
-        };
-        names.sort();
-        for name in names {
-            let at = format!("{}/{name}", h.name);
-            if !name.ends_with(".json") || !safe(&name) {
-                o.failed.push(format!("{at}: not a filing name"));
-                continue;
-            }
-            if !state.applied.contains(&at) {
-                let filing = match w.read(h, &name).and_then(|t| parse_filing(&t)) {
-                    Ok(f) => f,
-                    Err(e) => {
-                        o.failed.push(format!("{at}: cannot parse the filing: {e}"));
-                        continue;
-                    }
-                };
-                if let Err(e) = apply(w, h, &name, &filing, state, &mut o) {
-                    o.failed.push(format!("{at}: {e}"));
-                    continue;
-                }
-                state.applied.insert(at.clone());
-                if let Err(e) = save(state) {
-                    o.failed.push(format!("{at}: {e}"));
-                    continue;
-                }
-            }
-            if let Err(e) = w.ack(h, &name) {
-                o.failed.push(format!("{at}: applied but not acknowledged: {e}"));
-                continue;
-            }
-            state.applied.remove(&at);
-            o.acked.push(at);
-            if let Err(e) = save(state) {
-                o.failed.push(e);
-            }
-        }
-    }
-    o
-}
-
-fn apply(w: &dyn World, h: &Host, name: &str, f: &Filing, state: &mut State, o: &mut Outcome) -> Result<(), String> {
-    let key = format!("{}/{}", h.name, f.class);
-    let open = match state.beads.get(&key) {
-        Some(id) if w.is_open(id)? => Some(id.clone()),
-        _ => None,
-    };
-    match open {
-        Some(id) => {
-            w.append(&id, &append_body(h, name, f), &format!("filings-collect: {name} from {}", h.name))?;
-            o.amended.push(id);
-        }
-        None => {
-            let id = w.file(f, &new_bead_body(h, name, f))?;
-            state.beads.insert(key, id.clone());
-            o.filed.push(id);
-        }
-    }
-    Ok(())
 }

@@ -9,7 +9,6 @@ extern crate spira_test_id;
 pub mod ask;
 pub mod batch;
 pub mod bead;
-pub mod classify;
 pub mod delivery;
 pub mod provenance;
 pub mod mending;

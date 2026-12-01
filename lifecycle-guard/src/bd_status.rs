@@ -361,7 +361,7 @@ mod tests {
         assert!(is_test_file("spira-claim/src/unpoison_tests.rs"));
         assert!(is_test_file("loom/tests/endpoint.rs"));
         assert!(!is_test_file("sentinel/src/store.rs"));
-        assert!(!in_scope("lifecycle/src/classify.rs"));
+        assert!(!in_scope("lifecycle/src/bead.rs"));
         assert!(!in_scope("spira-lc/src/bd_facts.rs"));
         assert!(in_scope("spira-lc/src/close_on_land.rs"));
     }

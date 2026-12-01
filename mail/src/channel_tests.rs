@@ -68,13 +68,6 @@ fn names(e: &Env, mailbox: &str, sub: &str) -> Vec<String> {
     v
 }
 
-fn age(e: &Env, mailbox: &str, secs: u64) {
-    for n in names(e, mailbox, "new") {
-        let f = fs::OpenOptions::new().write(true).open(e.mail_root.join(mailbox).join("new").join(n)).unwrap();
-        f.set_modified(SystemTime::now() - Duration::from_secs(secs)).unwrap();
-    }
-}
-
 const FROM: Option<&str> = Some("Gate <gate@spira>");
 
 // covers: UC-operator-channel-01
@@ -120,10 +113,10 @@ fn a_message_read_is_flagged_seen_so_count_and_tidy_agree_it_was_read() {
     assert!(read.is_file());
     assert!(!maildir::is_unread(&read));
     assert_eq!(cmds::count(&e, "operator").unwrap(), 0);
-    let bd = FakeBd::new(vec![crate::bead::BdOut::ok("[]"), crate::bead::BdOut::ok(r#"[{"id":"probe"}]"#)]);
-    let report = crate::tidy::tidy(&bd, true, &e.mail_root, &e.run_dir, "operator", "asks", 86_400, false).unwrap();
-    assert_eq!((report.archived, report.kept), (1, 0), "a read digest alert leaves inside the fresh window");
-    assert!(e.mail_root.join("archive/cur").join(format!("{id}:2,S")).is_file());
+    let seen = crate::tidy::scan(&e.mail_root, "operator").unwrap();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let keep = crate::tidy::keeps(&seen, &|_| false, now, 86_400, &mut |_| false, &mut |_| true);
+    assert_eq!(keep, [false], "a read digest alert leaves inside the fresh window");
 }
 
 // covers: UC-operator-channel-01
@@ -240,8 +233,6 @@ fn a_cur_message_without_the_seen_flag_is_unread_to_every_reader() {
     let ids: Vec<&str> = listed.lines().map(|l| l.split_whitespace().next().unwrap()).collect();
     assert_eq!(ids, ["fresh", "empty", "flagless"], "{listed}");
     assert_eq!(cmds::count(&e, "concierge").unwrap(), 3);
-    let age = cmds::unread_age(&e, "concierge").unwrap().unwrap();
-    assert!((7000..8000).contains(&age), "the oldest unread is the 7000s one, got {age}");
 
     let printed = cmds::read_cmd(&e, "concierge", None).unwrap();
     assert!(printed.contains("Subject: cur/empty:2,\n"), "{printed}");
@@ -249,27 +240,15 @@ fn a_cur_message_without_the_seen_flag_is_unread_to_every_reader() {
 }
 
 // covers: UC-operator-channel-01
-#[test_id(t9lb8mf)]
+#[test_id(tiio9k9)]
 #[test]
-fn count_is_the_unread_total_and_unread_age_is_empty_when_there_is_none() {
+fn count_is_the_unread_total() {
     let (_t, e) = fixture("mail-uc01-count");
     maildir::mail_ensure(&e.mail_root.join("concierge")).unwrap();
-    assert_eq!((cmds::count(&e, "concierge").unwrap(), cmds::unread_age(&e, "concierge").unwrap()), (0, None));
+    assert_eq!(cmds::count(&e, "concierge").unwrap(), 0);
     send(&e, &args("concierge", FROM, "one")).unwrap();
     send(&e, &args("concierge", FROM, "two")).unwrap();
     assert_eq!(cmds::count(&e, "concierge").unwrap(), 2);
-}
-
-// covers: UC-operator-channel-01
-#[test_id(trvtu37)]
-#[test]
-fn unread_age_is_the_age_of_the_oldest_unread_message() {
-    let (_t, e) = fixture("mail-uc01-age");
-    send(&e, &args("concierge", FROM, "old")).unwrap();
-    age(&e, "concierge", 7200);
-    send(&e, &args("concierge", FROM, "fresh")).unwrap();
-    let a = cmds::unread_age(&e, "concierge").unwrap().unwrap();
-    assert!((7200..7260).contains(&a), "{a}");
 }
 
 // covers: UC-operator-channel-02
@@ -292,16 +271,6 @@ fn an_omitted_from_falls_back_to_the_configured_sender_and_without_one_is_refuse
     e.mail_from = Some("Fallback <fb@spira>".into());
     let out = send(&e, &args("concierge", None, "has sender")).unwrap();
     assert!(fs::read_to_string(out.delivered_path).unwrap().starts_with("From: Fallback <fb@spira>\n"));
-}
-
-// covers: UC-operator-channel-03
-#[test_id(tm7u53a)]
-#[test]
-fn template_prints_the_kinds_skeleton_and_an_unknown_kind_is_refused_and_named() {
-    let (_t, e) = fixture("mail-uc03-template");
-    assert_eq!(cmds::template(&e.kinds_dir, "note").unwrap(), "\n## Note\n\nsay it");
-    assert_eq!(cmds::template(&e.kinds_dir, "nosuchkind").unwrap_err(), "unknown kind: nosuchkind");
-    assert_eq!(cmds::template(&e.kinds_dir, "").unwrap_err(), "kind required");
 }
 
 // covers: UC-operator-channel-03

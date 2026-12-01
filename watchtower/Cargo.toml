@@ -16,11 +16,6 @@ path = "tests/sweep_yield.rs"
 required-features = ["integration"]
 
 [[test]]
-name = "stand_down"
-path = "tests/stand_down.rs"
-required-features = ["integration"]
-
-[[test]]
 name = "conditions_on_store"
 path = "tests/conditions_on_store.rs"
 required-features = ["integration"]
@@ -65,10 +60,6 @@ spira-pub = { path = "../spira-pub" }
 [lib]
 name = "watchtower"
 path = "src/lib.rs"
-
-[[bin]]
-name = "watchtower"
-path = "src/main.rs"
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }

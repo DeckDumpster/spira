@@ -9,8 +9,7 @@ pub enum Cmd {
     Halt { reason: Reason, dry_run: bool },
     /// `noverdict <id> <branch> <repo> <reason> <outcome>`: `spira_land_noverdict` alone,
     /// stdin = the gate output (sp-31hjr) — the real-sender suites' way to drive the
-    /// native counting/escalation without a whole pass, the same shape as sentinel's
-    /// `--land-escalate`.
+    /// native counting/escalation without a whole pass.
     Noverdict { id: String, branch: String, repo: String, reason: String, outcome: String },
     /// `ask-rebase-loop <id> <branch> <repo> <n> <conflicts> <others> [<repo-dir> <base>]`:
     /// `spira_ask_rebase_loop` alone (sp-31hjr).

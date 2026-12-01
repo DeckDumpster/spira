@@ -1,6 +1,6 @@
 //! Maildir mechanics: the directory layout (`tmp/`, `new/`, `cur/`), atomic delivery
 //! (mute-aware, sp-9hwim), message-id minting, and the unread/flag rules `list`, `count`,
-//! `unread-age`, `done` and `tidy` all share. Every function here does one filesystem
+//! `done` and `tidy` all share. Every function here does one filesystem
 //! operation; the commands in `cmds.rs` compose them.
 
 use std::fs;
@@ -129,7 +129,7 @@ pub fn add_flag(filename: &str, flag: char) -> Option<String> {
 }
 
 /// Moves `path` into `cur/` carrying the maildir `S` flag, so `is_unread`, `count` and
-/// `unread-age` agree it was read. Returns the new path.
+/// `tidy` agree it was read. Returns the new path.
 pub fn mark_seen(dir: &Path, path: &Path) -> Result<PathBuf, String> {
     let Some(name) = path.file_name().and_then(|f| f.to_str()) else { return Ok(path.to_path_buf()) };
     let new_name = add_flag(name, 'S').unwrap_or_else(|| name.to_string());

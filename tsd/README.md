@@ -19,26 +19,8 @@ crates and the shell library call it. It cannot depend on the configuration crat
 | `tsd-write --family F [--root DIR] [--host ID] [--ts ISO] [--field k=v ...] [--field-str k=v ...]` | Builds one row and stores it. `--field` values that parse as JSON keep their type; `--field-str` values stay strings. `--root` defaults to `SPIRA_RUN`, `--host` to the kernel hostname, `--ts` to now (UTC, seconds). |
 | `tsd-write --family F --rows-from FILE\|-` | Stores finished rows, one per line, for a family held in the metrics store. Lines without a readable `ts` are skipped and counted on stderr. |
 | `tsd-write escape MEMBER SUITE CLASS [BATCH]` | One `escape` row. `CLASS` must be `mapping_gap`, `gate_gap`, `environment_gap` or `flake`; any other class writes nothing and exits 0. |
-| `tsd-write pass --repo R --batch B --pass N --where PLACE --cause CAUSE [...]` | One `cert-pass` record, appended to the file and pushed as metrics. The flags are listed below. |
 
 Exit 0 on success, 2 with `tsd-write: <reason>` on stderr otherwise.
-
-`tsd-write pass` is the way in for a lane that does not build the record in-process. Every flag takes one
-value. It needs `SPIRA_RUN`, and pushes metrics only when `SPIRA_METRICS_ENDPOINT` is in its environment.
-
-| Flag | Meaning | When absent |
-|---|---|---|
-| `--repo`, `--batch`, `--pass` | Repository, round and pass number: the key of the record. | Refused. |
-| `--where` | Where the pass ran: `proxmox` (a round VM), `local` or `host`. | Refused. |
-| `--cause` | `green`, `red-attributed`, `over-cap`, `vm-lost`, `infra` or `contention-flake`. | Refused. |
-| `--members` | Comma-separated bead ids in the round. | Empty list. |
-| `--instance-type` | Free-text machine shape. | Empty string. |
-| `--vcpus` | Whole number of CPUs. | `null`. |
-| `--capacity-wait-s`, `--boot-s`, `--build-s`, `--suites-s`, `--attribution-s` | Whole seconds per phase. | 0. |
-| `--detail` | Free text about the cause. | Empty string. |
-
-The fence seconds, disk peak and unit-tier figures of a record have no flag; only a caller that builds a
-`PassRecord` in-process can set them.
 
 **`tsd-read`** answers queries. `<hours>` defaults to 720 where optional.
 
@@ -64,7 +46,7 @@ window for tests.
 `parse_ts`, `iso_utc`, `now_iso`, `default_host`; `store::{moved, push_row, push_rows, Pusher, Reader,
 endpoint, MOVED}`; `query::{Source, Failure, ...}`; `prune::{prune_root, prune_file, keep_days,
 floor_days, parse_overrides, families, oldest_ts, READER_WINDOW_DAYS}`; `pass::{Cause, Place, PassRecord,
-from_args, exactly_one, disk_peak_bytes}`; and four typed record modules, each with `validate`, `fields`,
+exactly_one, disk_peak_bytes}`; and four typed record modules, each with `validate`, `fields`,
 `from_row` and `write`:
 
 | Module | Family | One row per |
@@ -211,14 +193,12 @@ line of a pass's output, ignoring `sample` lines and figures marked unread.
 | `tsd-write` | File family, no `--root`, `SPIRA_RUN` unset | `no --root and SPIRA_RUN is unset` | Pass `--root`. |
 | `tsd-write` | Moved family, store down or unconfigured | `F: row not stored: <error>`; exit 2. The row has no other copy. | Restore the store and re-run. |
 | `tsd-write --rows-from` | File family | `--rows-from stores rows in the metrics store; "F" is a file family` | Use `--field`. |
-| `tsd-write escape`, `pass` | `SPIRA_RUN` unset | `SPIRA_RUN is not set — refusing to write ... to a relative path` | Export it. |
+| `tsd-write escape` | `SPIRA_RUN` unset | `SPIRA_RUN is not set — refusing to write ... to a relative path` | Export it. |
 | `append_line` | Row not one JSON object | `PATH: refused: row contains a line break` / `is not a JSON object` / `is not valid JSON` | Fix the producer. |
 | `tsd-read` | Usage or bad argument | Usage line or `tsd-read: bad <what> "X"`; exit 2 | Fix the argument. |
 | `tsd-read` | File family whose file does not exist | Exit 3 (`query::ERR_NO_FAMILY`) | Nothing has been written yet. |
 | `tsd-read` | Moved family, store unreachable or empty window | A `metrics-store-*` name (see spira-otel); non-zero exit | Restore the store; an empty window is refused on purpose. |
 | `Pusher::push` | Within 30 s of a failed push | `F: row not stored: the store failed a push in the last 30s` | Wait; the caller keeps the row. |
-| `tsd-write pass` | Missing or bad flag | `--where is required`, `row has no cause`, `where "X" is not one of ...`, `loss cause "X" is not one of ...`, `--K must be a whole number`, `unknown option --K`, `a pass record needs a repo` | Fix the argument. |
-| `tsd-write pass` | Store down or address not exported | None: the file row is written and the failed push is only counted in-process. | Nothing to do; the file row is the record. |
 | `prune_file` | Family file replaced during the prune | `PATH: replaced while pruning; left for the next pass` | None; the next pass prunes it. |
 | `prune_file` | Lock or file error | `PATH: flock failed` or `PATH: <io error>` | Fix the file's permissions or the disk. |
 | `parse_overrides` | Bad retention override | `"X" is not family=days`, `"X" is not a family name`, `"X": days is not a whole number` | Fix the configured value; nothing is pruned on a guess. |

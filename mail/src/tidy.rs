@@ -10,7 +10,6 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::bead::{self, Bd};
 use crate::maildir;
@@ -18,12 +17,6 @@ use crate::message;
 
 /// 7 days — fixed, not configurable (mail.sh's own constant).
 pub const URGENT_MAX_S: u64 = 604_800;
-
-#[derive(Debug, Default)]
-pub struct TidyReport {
-    pub archived: usize,
-    pub kept: usize,
-}
 
 /// One message as the keep rule reads it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -182,61 +175,35 @@ pub fn open_asks(bd: &dyn Bd, db_configured: bool, ask_label: &str) -> Result<Ha
     Ok(ask_ids)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn tidy(
-    bd: &dyn Bd,
-    db_configured: bool,
-    mail_root: &Path,
-    run_dir: &Path,
-    mailbox: &str,
-    ask_label: &str,
-    fresh_s: u64,
-    dry_run: bool,
-) -> Result<TidyReport, String> {
-    tidy_asking(bd, db_configured, mail_root, mailbox, ask_label, fresh_s, dry_run, &mut |key| condition_raised(key, run_dir))
-}
-
-/// [`tidy`] with `raised` answering whether an alarm's condition still stands.
-#[allow(clippy::too_many_arguments)]
-pub fn tidy_asking(
-    bd: &dyn Bd,
-    db_configured: bool,
-    mail_root: &Path,
-    mailbox: &str,
-    ask_label: &str,
-    fresh_s: u64,
-    dry_run: bool,
-    raised: &mut dyn FnMut(&str) -> bool,
-) -> Result<TidyReport, String> {
-    let ask_ids = open_asks(bd, db_configured, ask_label)?;
-    let seen = scan(mail_root, mailbox)?;
-    let archive_dir = mail_root.join("archive");
-    maildir::mail_ensure(&archive_dir).map_err(|e| format!("cannot create archive mailbox: {e}"))?;
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-    let verdicts = keeps(&seen, &|id| ask_ids.contains(id), now, fresh_s, &mut |id| bead::bead_is_closed(bd, id), raised);
-    let mut report = TidyReport::default();
-    for (m, keep) in seen.iter().zip(verdicts) {
-        if keep {
-            report.kept += 1;
-        } else {
-            report.archived += 1;
-            if !dry_run {
-                if let Some(name) = m.path.file_name() {
-                    let _ = fs::rename(&m.path, archive_dir.join("cur").join(name));
-                }
-            }
-        }
-    }
-    Ok(report)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::bead::fake::FakeBd;
     use crate::bead::BdOut;
     use std::fs;
-    use std::time::Duration;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[derive(Debug)]
+    struct Pass {
+        archived: usize,
+        kept: usize,
+    }
+
+    /// A pass as the scheduler's `mail.tidy` composes one: the open asks, the scan, the keep
+    /// rule, and one batched archive of what it drops.
+    fn pass_asking(bd: &dyn Bd, db_configured: bool, mail_root: &Path, fresh_s: u64, raised: &mut dyn FnMut(&str) -> bool) -> Result<Pass, String> {
+        let asks = open_asks(bd, db_configured, "asks")?;
+        let seen = scan(mail_root, "operator")?;
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let verdicts = keeps(&seen, &|id| asks.contains(id), now, fresh_s, &mut |id| bead::bead_is_closed(bd, id), raised);
+        let dropped: Vec<std::path::PathBuf> = seen.iter().zip(&verdicts).filter(|(_, keep)| !**keep).map(|(m, _)| m.path.clone()).collect();
+        archive(mail_root, &dropped)?;
+        Ok(Pass { archived: dropped.len(), kept: verdicts.iter().filter(|k| **k).count() })
+    }
+
+    fn tidy(bd: &dyn Bd, db_configured: bool, mail_root: &Path, fresh_s: u64) -> Result<Pass, String> {
+        pass_asking(bd, db_configured, mail_root, fresh_s, &mut |key| condition_raised(key, mail_root))
+    }
 
     fn seed_message(dir: &Path, sub: &str, name: &str, subject: &str, bead_hdr: Option<&str>, urgent: bool, age_s: u64) {
         let mut text = format!("From: Bot <bot@spira>\nSubject: {subject}\n");
@@ -278,7 +245,7 @@ mod tests {
     fn refuses_without_a_configured_store() {
         let d = testkit::TempDir::new("mail-tidy");
         let bd = FakeBd::new(vec![]);
-        let err = tidy(&bd, false, d.path(), d.path(), "operator", "asks", 3600, false).unwrap_err();
+        let err = tidy(&bd, false, d.path(), 3600).unwrap_err();
         assert!(err.contains("not configured"), "{err}");
     }
 
@@ -287,7 +254,7 @@ mod tests {
     fn refuses_when_the_mailbox_was_never_created() {
         let d = testkit::TempDir::new("mail-tidy");
         let bd = FakeBd::new(vec![BdOut::ok("[]"), BdOut::ok(r#"[{"id":"probe"}]"#)]);
-        let err = tidy(&bd, true, d.path(), d.path(), "operator", "asks", 3600, false).unwrap_err();
+        let err = tidy(&bd, true, d.path(), 3600).unwrap_err();
         assert!(err.contains("mailbox not found"), "{err}");
     }
 
@@ -297,7 +264,7 @@ mod tests {
         let d = testkit::TempDir::new("mail-tidy");
         setup(d.path(), "operator");
         let bd = FakeBd::new(vec![BdOut::fail(1, "boom")]);
-        let err = tidy(&bd, true, d.path(), d.path(), "operator", "asks", 3600, false).unwrap_err();
+        let err = tidy(&bd, true, d.path(), 3600).unwrap_err();
         assert!(err.contains("refusing"), "{err}");
     }
 
@@ -307,7 +274,7 @@ mod tests {
         let d = testkit::TempDir::new("mail-tidy");
         setup(d.path(), "operator");
         let bd = FakeBd::new(vec![BdOut::ok("[]"), BdOut::fail(1, "down")]);
-        let err = tidy(&bd, true, d.path(), d.path(), "operator", "asks", 3600, false).unwrap_err();
+        let err = tidy(&bd, true, d.path(), 3600).unwrap_err();
         assert!(err.contains("positive control"), "{err}");
     }
 
@@ -317,7 +284,7 @@ mod tests {
         let d = testkit::TempDir::new("mail-tidy");
         setup(d.path(), "operator");
         let bd = FakeBd::new(vec![BdOut::ok("[]"), BdOut::fail(3, "Error 1045: Access denied for user 'spira_lc'")]);
-        let err = tidy(&bd, true, d.path(), d.path(), "operator", "asks", 3600, false).unwrap_err();
+        let err = tidy(&bd, true, d.path(), 3600).unwrap_err();
         assert!(err.contains("bd exit 3"), "{err}");
         assert!(err.contains("Access denied for user 'spira_lc'"), "{err}");
     }
@@ -330,7 +297,7 @@ mod tests {
         seed_message(&d.path().join("operator"), "new", "a", "Open question", Some("sp-open1"), false, 10);
         seed_message(&d.path().join("operator"), "new", "b", "Closed question", Some("sp-closed1"), false, 7200);
         let bd = FakeBd::new(vec![BdOut::ok(r#"[{"id":"sp-open1"}]"#)]);
-        let report = tidy(&bd, true, d.path(), d.path(), "operator", "asks", 3600, false).unwrap();
+        let report = tidy(&bd, true, d.path(), 3600).unwrap();
         assert_eq!((report.archived, report.kept), (1, 1));
         assert!(d.path().join("operator/new/a").exists());
         assert!(!d.path().join("operator/new/b").exists());
@@ -344,7 +311,7 @@ mod tests {
         setup(d.path(), "operator");
         seed_message(&d.path().join("operator"), "new", "fresh", "Fresh note", None, false, 5);
         let bd = FakeBd::new(vec![BdOut::ok("[]"), BdOut::ok(r#"[{"id":"probe"}]"#)]);
-        let report = tidy(&bd, true, d.path(), d.path(), "operator", "asks", 3600, false).unwrap();
+        let report = tidy(&bd, true, d.path(), 3600).unwrap();
         assert_eq!((report.archived, report.kept), (0, 1));
     }
 
@@ -361,7 +328,7 @@ mod tests {
             BdOut::ok(r#"[{"id":"sp-closed2","status":"closed"}]"#),
             BdOut::ok(r#"[{"id":"sp-closed1","status":"closed"}]"#),
         ]);
-        let report = tidy(&bd, true, d.path(), d.path(), "operator", "asks", 3600, false).unwrap();
+        let report = tidy(&bd, true, d.path(), 3600).unwrap();
         assert_eq!((report.archived, report.kept), (2, 1));
         assert!(d.path().join("operator/new/o").exists());
         assert!(d.path().join("archive/cur/c").exists());
@@ -378,7 +345,7 @@ mod tests {
         let path = d.path().join("operator/new/n");
         fs::write(&path, "Subject: Disk is filling\n\nUnrelated to sp-closed1, which closed last week.\n").unwrap();
         let bd = FakeBd::new(vec![BdOut::ok("[]"), BdOut::ok(r#"[{"id":"probe"}]"#), BdOut::ok(r#"[{"id":"sp-closed1","status":"closed"}]"#)]);
-        let report = tidy(&bd, true, d.path(), d.path(), "operator", "asks", 3600, false).unwrap();
+        let report = tidy(&bd, true, d.path(), 3600).unwrap();
         assert_eq!((report.archived, report.kept), (0, 1), "the note is kept");
         assert!(path.exists());
     }
@@ -390,7 +357,7 @@ mod tests {
         setup(d.path(), "operator");
         seed_message(&d.path().join("operator"), "new", "x", "Unknown", Some("sp-gone1"), false, 5);
         let bd = FakeBd::new(vec![BdOut::ok("[]"), BdOut::ok(r#"[{"id":"probe"}]"#), BdOut::fail(1, "no such bead")]);
-        let report = tidy(&bd, true, d.path(), d.path(), "operator", "asks", 3600, false).unwrap();
+        let report = tidy(&bd, true, d.path(), 3600).unwrap();
         assert_eq!((report.archived, report.kept), (0, 1));
     }
 
@@ -405,7 +372,7 @@ mod tests {
         seed_message(&d.path().join("operator"), "cur", "in:2,S", "Urgent still fresh", None, true, inside);
         seed_message(&d.path().join("operator"), "cur", "out:2,S", "Urgent expired", None, true, outside);
         let bd = FakeBd::new(vec![BdOut::ok("[]"), BdOut::ok(r#"[{"id":"probe"}]"#)]);
-        let report = tidy(&bd, true, d.path(), d.path(), "operator", "asks", 3600, false).unwrap();
+        let report = tidy(&bd, true, d.path(), 3600).unwrap();
         assert_eq!((report.archived, report.kept), (1, 1));
         assert!(d.path().join("operator/cur/in:2,S").exists());
         assert!(!d.path().join("operator/cur/out:2,S").exists());
@@ -420,24 +387,11 @@ mod tests {
         seed_message(&d.path().join("operator"), "new", "e2", "Daily report", None, false, 7200);
         seed_message(&d.path().join("operator"), "new", "e3", "Daily report", None, false, 10);
         let bd = FakeBd::new(vec![BdOut::ok("[]"), BdOut::ok(r#"[{"id":"probe"}]"#)]);
-        let report = tidy(&bd, true, d.path(), d.path(), "operator", "asks", 3600, false).unwrap();
+        let report = tidy(&bd, true, d.path(), 3600).unwrap();
         assert_eq!((report.archived, report.kept), (2, 1));
         assert!(d.path().join("operator/new/e3").exists());
         assert!(!d.path().join("operator/new/e1").exists());
         assert!(!d.path().join("operator/new/e2").exists());
-    }
-
-    #[test_id(tusmpvv)]
-    #[test]
-    fn dry_run_reports_without_moving() {
-        let d = testkit::TempDir::new("mail-tidy");
-        setup(d.path(), "operator");
-        seed_message(&d.path().join("operator"), "new", "old", "Dry run test", None, false, 7200);
-        let bd = FakeBd::new(vec![BdOut::ok("[]"), BdOut::ok(r#"[{"id":"probe"}]"#)]);
-        let report = tidy(&bd, true, d.path(), d.path(), "operator", "asks", 3600, true).unwrap();
-        assert_eq!(report.archived, 1);
-        assert!(d.path().join("operator/new/old").exists());
-        let _ = Duration::from_secs(0);
     }
 
     fn seed_with(dir: &Path, sub: &str, name: &str, subject: &str, headers: &str, age_s: u64) {
@@ -457,7 +411,7 @@ mod tests {
         setup(d.path(), "operator");
         seed_with(&d.path().join("operator"), "cur", "m1:2,S", "MERGED #1 [repo]", "X-Spira-Digest: yes\n", 60);
         seed_with(&d.path().join("operator"), "new", "m2", "MERGED #2 [repo]", "X-Spira-Digest: yes\n", 60);
-        let report = tidy(&empty_store(), true, d.path(), d.path(), "operator", "asks", 86_400, false).unwrap();
+        let report = tidy(&empty_store(), true, d.path(), 86_400).unwrap();
         assert_eq!((report.archived, report.kept), (1, 1));
         assert!(d.path().join("archive/cur/m1:2,S").exists());
         assert!(d.path().join("operator/new/m2").exists());
@@ -472,7 +426,7 @@ mod tests {
         seed_with(&d.path().join("operator"), "cur", "ended:2,S", "concierge is not reading its mail", &hdr("mail-health:concierge"), 60);
         seed_with(&d.path().join("operator"), "cur", "raised:2,S", "the queue is stranded", &hdr("strand:p:starved:-"), 60);
         let mut asked = vec![];
-        let report = tidy_asking(&empty_store(), true, d.path(), "operator", "asks", 86_400, false, &mut |c| {
+        let report = pass_asking(&empty_store(), true, d.path(), 86_400, &mut |c| {
             asked.push(c.to_string());
             c != "mail-health:concierge"
         })
@@ -490,7 +444,7 @@ mod tests {
         let d = testkit::TempDir::new("mail-tidy");
         setup(d.path(), "operator");
         seed_with(&d.path().join("operator"), "new", "a", "concierge is not reading its mail", "X-Spira-Condition: mail-health:concierge\n", 60);
-        let report = tidy_asking(&empty_store(), true, d.path(), "operator", "asks", 86_400, false, &mut |_| panic!("an unread alarm is not asked about")).unwrap();
+        let report = pass_asking(&empty_store(), true, d.path(), 86_400, &mut |_| panic!("an unread alarm is not asked about")).unwrap();
         assert_eq!((report.archived, report.kept), (0, 1));
     }
 

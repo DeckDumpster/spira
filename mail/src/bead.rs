@@ -1,7 +1,7 @@
 //! Everything mail.sh asked `bd` to do: render a cited bead's details at the top of a
 //! message, open a tracking decision bead for a question/decision send, close the tracking
-//! bead (and note the work it cites) on `sendmail`, and the two bead-store queries `tidy`
-//! and `sweep-dismissed` make. One seam (`Bd`) so every one of these is a unit test against
+//! bead (and note the work it cites) on `sendmail`, and the bead-store queries `tidy`
+//! makes. One seam (`Bd`) so every one of these is a unit test against
 //! a fake, never a real store (matching dwarf's/queue's own ports/real split).
 
 use serde_json::Value;
@@ -399,23 +399,6 @@ pub fn bead_status(bd: &dyn Bd, db_configured: bool, id: &str) -> Option<String>
     d.get("status").and_then(|v| v.as_str()).map(str::to_string)
 }
 
-pub fn bead_replied(bd: &dyn Bd, db_configured: bool, id: &str, actor: &str) -> bool {
-    if !db_configured {
-        return false;
-    }
-    let out = bd.run(&a(&["history", id, "--events", "--json"]), None);
-    let v: Value = match serde_json::from_str(&out.stdout) {
-        Ok(v) => v,
-        Err(_) => return false,
-    };
-    let arr = match v {
-        Value::Array(a) => a,
-        obj @ Value::Object(_) => vec![obj],
-        _ => return false,
-    };
-    arr.iter().any(|e| e.get("actor").and_then(|a| a.as_str()) == Some(actor))
-}
-
 /// The last `max_bytes` of `stderr`, trimmed and UTF-8 safe (rounds forward to the next
 /// char boundary rather than splitting one). Empty when `stderr` is empty.
 fn stderr_tail(stderr: &str, max_bytes: usize) -> String {
@@ -624,6 +607,7 @@ mod tests {
         assert!(block.ends_with("second note"), "{block}");
     }
 
+    // covers: UC-operator-channel-18
     #[test_id(tjyfdaj)]
     #[test]
     fn suit_reason_maps_uphold_retire_amend() {
@@ -678,6 +662,7 @@ mod tests {
         assert_eq!(sendmail_close_bead(&bd, false, "sp-a", "question", "para").unwrap(), Vec::<String>::new());
     }
 
+    // covers: UC-operator-channel-15, UC-operator-channel-16
     #[test_id(t531oav)]
     #[test]
     fn sendmail_close_bead_notes_every_upstream_work_bead() {
@@ -833,28 +818,6 @@ mod door_tests {
         let create = v(&["create", "Q?", "-l", "needs-ryan", "--type", "decision", "--body-file", "-", "--silent"]);
         assert_eq!(door(&create, Some("body")), Ok(Door(create.clone(), Some("body".into()))));
         assert_eq!(door(&v(&["note", "sp-a", "-- a note that looks like a flag"]), None), Ok(Door(v(&["note", "sp-a", "--stdin"]), Some("-- a note that looks like a flag".into()))));
-    }
-
-    #[test_id(t4umvvf)]
-    #[test]
-    fn bead_replied_reads_the_actor_off_the_events_answer() {
-        let (_, lc) = recorder(r#"[{"actor":"ryan"},{"actor":"dwarf"}]"#);
-        let bd = Fixed(lc);
-        assert!(bead_replied(&bd, true, "sp-a", "ryan"));
-        assert!(!bead_replied(&bd, true, "sp-a", "nobody"));
-    }
-
-    struct Fixed(LcClient);
-    impl Bd for Fixed {
-        fn run(&self, args: &[String], stdin: Option<&str>) -> BdOut {
-            send(&self.0, args, stdin)
-        }
-        fn close(&self, _: &str, _: &str) -> Result<(), LcError> {
-            unreachable!()
-        }
-        fn ensure_ask(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
-            unreachable!()
-        }
     }
 
     #[test_id(tjxpvzk)]

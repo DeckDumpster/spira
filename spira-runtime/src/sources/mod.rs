@@ -65,7 +65,7 @@ pub fn real(cfg: &dyn Fn(&str) -> Result<String, String>, completions: Arc<dyn U
     let mailboxes = mail::mailboxes(&cfg("SPIRA_MAIL_READERS")?, &PathBuf::from(cfg("SPIRA_MAIL")?));
     s.register(Box::new(MailArrived { mailboxes })).map_err(|e| e.to_string())?;
     s.register(Box::new(units::over(completions, clock))).map_err(|e| e.to_string())?;
-    let (addr, port) = match spira_submission::Config::from_values(cfg, vec![])? {
+    let (addr, port) = match spira_submission::Config::from_values(cfg)? {
         Some(c) => (c.addr.to_string(), c.port),
         None => (String::new(), 0),
     };

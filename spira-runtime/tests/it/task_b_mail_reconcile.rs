@@ -81,6 +81,7 @@ fn marked(cfg: &spira_runtime::tasks::b::kit::Cfg, effect: &str, ok: bool, body:
     serde_json::from_str::<task::Job>(&acts[0].input).unwrap().step
 }
 
+// covers: UC-operator-channel-19
 #[test_id(t3mc0o8)]
 #[test]
 fn a_close_refusal_is_the_runners_typed_answer_not_text_in_the_failure() {

@@ -1,5 +1,5 @@
-//! The command surface: `send`, `template`, `list`, `read`, `count`, `unread-age`, `done`,
-//! `ensure`, `sweep-dismissed`. `sendmail` and `tidy` are big enough to own their own
+//! The command surface: `send`, `list`, `read`, `count`, `done` and `ensure`. `sendmail`
+//! and `tidy` are big enough to own their own
 //! modules (`sendmail.rs`, `tidy.rs`); everything else lives here. Every function takes its
 //! inputs explicitly (no reads of `std::env` below `main.rs`) so each is a plain unit test.
 
@@ -12,14 +12,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::bead::{self, Bd};
 use crate::env::Env;
 use crate::kinds;
-use crate::lc::{self, Lc, Lift};
+use crate::lc;
 use crate::lint::{self, LintInput};
 use crate::tidy;
 use crate::maildir;
 use crate::message;
 use crate::repeat;
 use crate::rfc822;
-use crate::sendmail::find_message_by_id;
 
 /// A caller whose write end never closes gets a refusal near `budget_ms`, not a hang
 /// (sop-mail-send-loom-splice-hang) — mail.sh's `timeout "$budget_s" cat`.
@@ -522,8 +521,7 @@ pub fn attempt_of_send(args: &SendArgs, body: &str, result: &Result<SendOutcome,
 }
 
 /// One TSV line: mailbox, message id, tracking bead, kind, default, and — sixth, possibly
-/// empty — the work bead the question is about (read by `sweep_dismissed` to lift its hold;
-/// a five-field line from before the column existed still parses).
+/// empty — the work bead the question is about.
 fn index_record(index_file: &Path, mailbox: &str, msgid: &str, bead: &str, kind: &str, default: &str, work_bead: &str) -> std::io::Result<()> {
     if let Some(parent) = index_file.parent() {
         fs::create_dir_all(parent)?;
@@ -532,14 +530,7 @@ fn index_record(index_file: &Path, mailbox: &str, msgid: &str, bead: &str, kind:
     writeln!(f, "{}\t{}\t{}\t{}\t{}\t{}", mailbox, msgid, bead, kind, default.replace('\t', " "), work_bead)
 }
 
-pub fn template(kinds_dir: &Path, kind: &str) -> Result<String, String> {
-    if kind.is_empty() {
-        return Err("kind required".to_string());
-    }
-    kinds::load(kinds_dir, kind).map(|k| k.template).ok_or_else(|| format!("unknown kind: {kind}"))
-}
-
-/// Shared by `list`/`read`/`count`/`unread-age`/`done`: a read verb must never create the
+/// Shared by `list`/`read`/`count`/`done`: a read verb must never create the
 /// mailbox it reads (mail.sh's own `_mailbox_exists`).
 fn require_mailbox(env: &Env, mailbox: &str) -> Result<PathBuf, String> {
     maildir::mailbox_valid(mailbox)?;
@@ -602,19 +593,6 @@ pub fn count(env: &Env, mailbox: &str) -> Result<usize, String> {
     Ok(maildir::unread_entries(&dir).len())
 }
 
-pub fn unread_age(env: &Env, mailbox: &str) -> Result<Option<u64>, String> {
-    let dir = require_mailbox(env, mailbox)?;
-    let mut oldest: Option<u64> = None;
-    for c in maildir::unread_entries(&dir) {
-        let mt = maildir::mtime_secs(&c);
-        oldest = Some(oldest.map_or(mt, |o| o.min(mt)));
-    }
-    Ok(oldest.map(|o| {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-        now.saturating_sub(o)
-    }))
-}
-
 pub fn done(env: &Env, mailbox: &str, msgid: &str, note: Option<&str>) -> Result<(), String> {
     if msgid.is_empty() {
         return Err("message id required".to_string());
@@ -673,74 +651,6 @@ pub fn ensure(env: &Env, mailbox: &str) -> Result<(), String> {
     maildir::mail_ensure(&maildir::mail_dir(env, mailbox)).map_err(|e| e.to_string())
 }
 
-#[derive(Debug, Default)]
-pub struct SweepReport {
-    pub dismissed: usize,
-    pub kept: usize,
-}
-
-/// `[]`/empty result: nothing to dismiss (not an error). `None`: the index doesn't exist
-/// yet, also not an error.
-pub enum SweepOutcome {
-    NothingToDismiss,
-    Report(SweepReport),
-}
-
-/// A dismissal is the operator's answer — "the default" — so a dismissed question about a
-/// work bead (the index's sixth field) also lifts that bead's `ask` hold, with the dismissed
-/// question's own message id as the reply (sp-v62vn follow-up).
-pub fn sweep_dismissed(bd: &dyn Bd, lc: &dyn Lc, db_configured: bool, mail_root: &Path, index_file: &Path, mailbox: &str, operator_actor: &str) -> Result<SweepOutcome, String> {
-    if !db_configured {
-        return Err("bead store not configured — refusing to dismiss anything".to_string());
-    }
-    if !index_file.is_file() {
-        return Ok(SweepOutcome::NothingToDismiss);
-    }
-    let text = fs::read_to_string(index_file).map_err(|_| "index unreadable — refusing to dismiss anything".to_string())?;
-
-    let mut report = SweepReport::default();
-    for line in text.lines() {
-        let fields: Vec<&str> = line.split('\t').collect();
-        if fields.len() < 5 {
-            continue;
-        }
-        let (idx_mailbox, msgid, bead_id, _kind, default) = (fields[0], fields[1], fields[2], fields[3], fields[4]);
-        if msgid.is_empty() || idx_mailbox != mailbox {
-            continue;
-        }
-
-        let status = match bead::bead_status(bd, true, bead_id) {
-            Some(s) => s,
-            None => continue,
-        };
-        // The index's beads are asks: bd's status is their state (spira_config::nonwork, sp-mve9i).
-        if spira_config::nonwork::is_closed(spira_config::nonwork::Kind::Ask, &status) {
-            continue;
-        }
-        if find_message_by_id(mail_root, msgid).is_some() {
-            report.kept += 1;
-            continue;
-        }
-        if bead::bead_replied(bd, true, bead_id, operator_actor) {
-            report.kept += 1;
-            continue;
-        }
-        let reason = format!("dismissed by operator (mail deleted) — default taken: {}", if default.is_empty() { "<none given>" } else { default });
-        if bead::close(bd, bead_id, &reason).is_ok() {
-            report.dismissed += 1;
-            if let Some(w) = lc::take_default(lc, bead_id, &reason, operator_actor) {
-                eprintln!("{w}");
-            }
-            if let Some(w) = lc::lift_ask(lc, fields.get(5).copied().unwrap_or(""), Lift::Reply { message_id: msgid }, operator_actor) {
-                eprintln!("{w}");
-            }
-        } else {
-            eprintln!("sweep-dismissed: failed to close {bead_id}");
-        }
-    }
-    Ok(SweepOutcome::Report(report))
-}
-
 #[cfg(test)]
 mod class_tests {
     use super::class_refusal;
@@ -795,113 +705,6 @@ mod class_tests {
     #[test]
     fn a_missing_default_is_refused_whatever_the_class() {
         assert!(class_refusal("policy", "  ", BASIS).is_some());
-    }
-}
-
-#[cfg(test)]
-mod sweep_tests {
-    use super::*;
-    use crate::lc::fake::FakeLc;
-    use crate::bead::fake::FakeBd;
-    use crate::bead::BdOut;
-
-    /// An ask already closed in bd is skipped outright: no reply probe, no close (sp-mve9i:
-    /// the ask is a non-work bead, so its bd status is the state read here).
-    #[test_id(twx8iyv)]
-    #[test]
-    fn a_closed_ask_is_neither_kept_nor_dismissed() {
-        let t = testkit::TempDir::new("mail-sweep-closed");
-        let idx = t.path().join("index");
-        std::fs::write(&idx, "ops\t<m1@x>\tsp-ask1\task\tgo\n").unwrap();
-        let bd = FakeBd::new(vec![BdOut::ok(r#"[{"id":"sp-ask1","status":"closed"}]"#)]);
-        let Ok(SweepOutcome::Report(r)) = sweep_dismissed(&bd, &FakeLc::new(0), true, t.path(), &idx, "ops", "ryan") else { panic!("no report") };
-        assert_eq!((r.dismissed, r.kept), (0, 0));
-        assert_eq!(bd.calls().len(), 1, "{:?}", bd.calls());
-    }
-
-    /// A dismissed question about a work bead takes its default AND lifts the work bead's
-    /// ask hold; a five-field line from before the work-bead column lifts nothing.
-    #[test_id(tz2ubiq)]
-    #[test]
-    fn a_dismissed_question_lifts_its_work_beads_ask_hold() {
-        let t = testkit::TempDir::new("mail-sweep-lift");
-        let idx = t.path().join("index");
-        std::fs::write(&idx, "ops\tm1@spira\tsp-ask1\tquestion\tgo\tsp-work1\nops\tm2@spira\tsp-ask2\tquestion\tgo\n").unwrap();
-        let open = || BdOut::ok(r#"[{"status":"open"}]"#);
-        // per line: status, history (no operator reply), close
-        let bd = FakeBd::new(vec![open(), BdOut::ok("[]"), BdOut::ok(""), open(), BdOut::ok("[]"), BdOut::ok("")]);
-        let lc = FakeLc::new(0);
-        let Ok(SweepOutcome::Report(r)) = sweep_dismissed(&bd, &lc, true, t.path(), &idx, "ops", "ryan") else { panic!("no report") };
-        assert_eq!(r.dismissed, 2, "{:?}", bd.calls());
-        let calls = lc.calls();
-        assert_eq!(calls.iter().filter(|c| c[0] == "close-ask" && c.contains(&"default".to_string())).count(), 2, "{calls:?}");
-        assert!(calls.contains(&vec!["reply".to_string(), "sp-work1".into(), "m1@spira".into(), "ryan".into()]), "{calls:?}");
-    }
-}
-
-#[cfg(test)]
-mod sweep_decision_tests {
-    use super::*;
-    use crate::bead::fake::FakeBd;
-    use crate::bead::BdOut;
-    use crate::lc::fake::FakeLc;
-
-    const INDEX: &str = "ops\tm1@spira\tsp-ask1\tquestion\ttake the default\n";
-
-    fn fixture(tag: &str, mail_present: bool) -> (testkit::TempDir, PathBuf) {
-        let t = testkit::TempDir::new(tag);
-        let idx = t.path().join("nonstandard/index");
-        fs::create_dir_all(idx.parent().unwrap()).unwrap();
-        fs::write(&idx, INDEX).unwrap();
-        if mail_present {
-            let dir = t.path().join("elsewhere");
-            maildir::mail_ensure(&dir).unwrap();
-            fs::write(dir.join("new/m"), "Message-ID: <m1@spira>\n\nbody\n").unwrap();
-        }
-        (t, idx)
-    }
-
-    fn sweep(t: &testkit::TempDir, idx: &Path, bd: &FakeBd, actor: &str) -> SweepReport {
-        match sweep_dismissed(bd, &FakeLc::new(0), true, t.path(), idx, "ops", actor) {
-            Ok(SweepOutcome::Report(r)) => r,
-            _ => panic!("no report"),
-        }
-    }
-
-    fn open() -> BdOut {
-        BdOut::ok(r#"[{"status":"open"}]"#)
-    }
-
-    #[test_id(t1pyfva)]
-    #[test]
-    fn a_deleted_ask_is_closed_with_its_default_in_the_reason() {
-        let (t, idx) = fixture("mail-sweep-deleted", false);
-        let bd = FakeBd::new(vec![open(), BdOut::ok("[]"), BdOut::ok("")]);
-        let r = sweep(&t, &idx, &bd, "ryan");
-        assert_eq!((r.dismissed, r.kept), (1, 0));
-        let close = bd.calls().into_iter().find(|c| c.0[0] == "close").expect("a close");
-        let reason = close.1.unwrap();
-        assert!(reason.contains("dismissed by operator (mail deleted)") && reason.contains("take the default"), "{reason}");
-    }
-
-    #[test_id(til1r8c)]
-    #[test]
-    fn an_ask_whose_mail_is_still_somewhere_is_kept_not_dismissed() {
-        let (t, idx) = fixture("mail-sweep-moved", true);
-        let bd = FakeBd::new(vec![open()]);
-        let r = sweep(&t, &idx, &bd, "ryan");
-        assert_eq!((r.dismissed, r.kept), (0, 1));
-        assert!(!bd.calls().iter().any(|c| c.0[0] == "close"), "{:?}", bd.calls());
-    }
-
-    #[test_id(trizohu)]
-    #[test]
-    fn an_ask_the_operator_already_answered_is_kept_even_though_its_mail_is_gone() {
-        let (t, idx) = fixture("mail-sweep-replied", false);
-        let bd = FakeBd::new(vec![open(), BdOut::ok(r#"[{"actor":"ryan"}]"#)]);
-        let r = sweep(&t, &idx, &bd, "ryan");
-        assert_eq!((r.dismissed, r.kept), (0, 1));
-        assert!(!bd.calls().iter().any(|c| c.0[0] == "close"), "{:?}", bd.calls());
     }
 }
 

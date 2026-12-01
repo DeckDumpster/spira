@@ -178,16 +178,3 @@ fn publish_pressure(n: i64, run: &Path, psi_dir: &Path) -> Option<String> {
     let held = PRESSURE.get_or_init(|| Pressure::configured(run).inspect(Pressure::reconnect_recorded));
     run_pass(held.as_ref(), psi_dir, &spira_config::process::cfg, n.max(0) as u64)
 }
-
-#[cfg(test)]
-mod tests {
-    #[test_id(txxtcns)]
-    #[test]
-    fn the_twelve_are_check_6s() {
-        assert_eq!(super::super::CHECKS.len(), 12);
-        let src = include_str!("../../watchtower/src/main.rs");
-        for c in super::super::CHECKS.iter().filter(|c| **c != "conditions-check" && **c != "drift-check") {
-            assert!(src.contains(&format!("\"--{c}\"")), "{c} is a watchtower flag");
-        }
-    }
-}

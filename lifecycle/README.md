@@ -20,7 +20,6 @@ The crate builds no program. Its dependencies are `serde` and `serde_json` only.
 | `batch` | `BatchRow`, `BatchState`, `BatchEvent`, `apply`, `PASS_RUNNING_EXIT` |
 | `ask` | `AskRow`, `AskState`, `AskEvent`, `apply` |
 | `mending` | `MendingRow`, `MendingState`, `apply`, `assess`, `hand_fix_refusal`, `required_checks`, `may_settle_unpicked`, `MEND_CAP_PER_BEAD` |
-| `classify` | `classify(BeadFacts)`: the state a bead's recorded facts imply, with any contradictions among them |
 | `provenance` | `parse_close_reason`, `refuse_external`, `trace`: rules for beads that came from an external issue |
 | `replay` | `fold_bead`, `fold_batch`: rebuild a row from its event log |
 
@@ -119,12 +118,7 @@ it up with a deadline, then `MENDING` until it settles as `MENDED`, `ENVIRONMENT
 and escalates (requires an ask) when the fix touches fence code, changes a test's expectation or edits a file
 outside the members' diffs. One bead may be mended at most `MEND_CAP_PER_BEAD` (2) times.
 
-### Classification and provenance
-
-`classify` is used when rows are built from older records rather than from events. It applies a fixed
-precedence: container, superseded, dropped, content on the base, a landing commit, batch membership, closed
-without landing evidence (the residue rule, which yields `DROPPED`), a live holder, and otherwise `READY`. It
-reports every pair of facts that disagree.
+### Provenance
 
 `provenance` covers beads filed from an external issue. Such a bead may be dropped only with a close reason that
 names an outcome (`duplicate-of <id>`, `already-fixed-by <commit>`, `moot: ...`, `won't-fix by <who>`), and

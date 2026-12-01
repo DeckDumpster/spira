@@ -27,7 +27,7 @@ pub fn parse(raw: &str) -> Option<BTreeMap<String, String>> {
 
 /// `list`/`match`'s reading of the shelf: any read or parse failure is silently treated as
 /// an EMPTY shelf, not an unreadable one — matching the bash's `shelf()` (as opposed to
-/// `digest`/`lint`/`applied`'s stricter `_sop_shelf_raw`, which this module's `parse`
+/// `lint`/`applied`'s stricter `_sop_shelf_raw`, which this module's `parse`
 /// mirrors). Low-stakes, informational commands only; nothing here can lose data by
 /// misreading "broken" as "empty".
 pub fn parse_or_empty(raw: &str) -> BTreeMap<String, String> {

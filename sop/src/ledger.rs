@@ -118,24 +118,6 @@ pub fn log_lines(text: &str, f: &LogFilter) -> LogOutcome {
     }
 }
 
-/// `digest`: one `<key> <sha256-of-stripped-text>` line per SOP, sorted by key.
-pub fn digest_lines(shelf: &std::collections::BTreeMap<String, String>) -> Vec<String> {
-    use sha2::{Digest, Sha256};
-    shelf
-        .iter()
-        .map(|(k, v)| {
-            use std::fmt::Write as _;
-            let mut h = Sha256::new();
-            h.update(v.trim().as_bytes());
-            let hex = h.finalize().iter().fold(String::with_capacity(64), |mut s, b| {
-                let _ = write!(s, "{b:02x}");
-                s
-            });
-            format!("{k} {hex}")
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,19 +186,4 @@ mod tests {
         assert!(matches!(log_lines(text, &f), LogOutcome::Corrupt(2)));
     }
 
-    #[test_id(tazft4t)]
-    #[test]
-    fn digest_is_stable_and_sorted() {
-        let mut shelf = std::collections::BTreeMap::new();
-        shelf.insert("sop-b".to_string(), "text b".to_string());
-        shelf.insert("sop-a".to_string(), "text a  ".to_string());
-        let lines = digest_lines(&shelf);
-        assert_eq!(lines.len(), 2);
-        assert!(lines[0].starts_with("sop-a "));
-        assert!(lines[1].starts_with("sop-b "));
-        // Trailing whitespace does not change the digest (matches the shelf's own strip).
-        let mut shelf2 = std::collections::BTreeMap::new();
-        shelf2.insert("sop-a".to_string(), "text a".to_string());
-        assert_eq!(digest_lines(&shelf2)[0], lines[0]);
-    }
 }
