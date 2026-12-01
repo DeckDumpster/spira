@@ -41,7 +41,8 @@ fn sp_4pne6q_the_build_unit_runs_testenv_on_a_checkout_of_the_tip_which_goes_whe
     let started = units.scopes();
     assert_eq!(started.len(), 1);
     assert_eq!((started[0].unit.task.as_str(), started[0].unit.key.as_str()), (NAME, "spira.image-tagz"));
-    assert_eq!(started[0].unit.argv, ["bin/testenv", "container", "image", "--tree", tree.to_str().unwrap()]);
+    let log = run.join("worktree/.image-spira-tagz.log");
+    assert_eq!(started[0].unit.argv, ["bin/testenv", "container", "image", "--tree", tree.to_str().unwrap(), "--keep-log", log.to_str().unwrap()]);
 
     std::fs::write(tree.join("in-progress"), "").unwrap();
     edge::start_image_build(&e, &repo, &run, "bin/testenv".into(), vec![], &leg).unwrap();
