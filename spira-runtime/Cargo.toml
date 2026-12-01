@@ -172,7 +172,7 @@ forge = { path = "../forge" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
-tokio = { version = "1", features = ["rt", "sync", "time", "macros", "net", "io-util"] }
+tokio = { version = "1", features = ["rt", "sync", "time", "macros", "net", "io-util", "test-util"] }
 ureq = { version = "2", default-features = false, features = ["tls"] }
 bytes = "1"
 http-body-util = "0.1"
@@ -211,7 +211,6 @@ inotify = { version = "0.11", default-features = false }
 
 [dev-dependencies]
 rustls-pemfile = "2"
-tokio = { version = "1", features = ["test-util"] }
 spira-test-id = { path = "../spira-test-id" }
 forge = { path = "../forge" }
 sim = { path = "../sim" }
