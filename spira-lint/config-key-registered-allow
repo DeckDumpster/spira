@@ -34,7 +34,6 @@ SPIRA_AWS_MFA_SERIAL spira/aws-mfa.sh
 SPIRA_AWS_REGION spira/aws-mfa.sh
 SPIRA_AWS_ROLE_ARN spira/aws-mfa.sh
 SPIRA_AWS_SESSION_PROFILE spira/aws-mfa.sh
-SPIRA_BATCHER_BIN spira-config/src/convert.rs
 SPIRA_BATCHER_LAND_LOCK_ATTEMPTS batcher-cut/src/lib.rs
 SPIRA_BATCHER_LAND_LOCK_ATTEMPTS spira-runtime/src/tasks/a/batcher_local.rs
 SPIRA_BATCHER_LAND_LOCK_WAIT batcher-cut/src/lib.rs
@@ -76,7 +75,6 @@ SPIRA_BD_TIMING_LOG testenv/src/fixture.rs
 SPIRA_BEAD_LANE_OVERRIDE bead/src/main.rs
 SPIRA_BOUNDARY spira/boundary.sh
 SPIRA_BROKER loom/src/lib.rs
-SPIRA_BROKER_BIN spira-config/src/convert.rs
 SPIRA_BROKER_GH broker/src/read.rs
 SPIRA_BUILD_CACHE gate/src/real.rs
 SPIRA_BUILD_CACHE spira-config/src/build.rs
@@ -138,7 +136,6 @@ SPIRA_CZAR_CLASS bead/src/guard.rs
 SPIRA_CZAR_CLASS dwarf/src/run.rs
 SPIRA_CZAR_CLASS queue/src/ops/mod.rs
 SPIRA_CZAR_CLASS spira-store/src/lc_call.rs
-SPIRA_CZAR_PASS_BIN spira-config/src/convert.rs
 SPIRA_CZAR_STAGE_ spira-store/src/lc_call.rs
 SPIRA_CZAR_TRIGGER_BEAD bead/src/guard.rs
 SPIRA_CZAR_TRIGGER_BEAD dwarf/src/run.rs
@@ -178,7 +175,6 @@ SPIRA_DWARF spira-claim/src/cli.rs
 SPIRA_DWARF spira/hooks/dwarf-fence.sh
 SPIRA_DWARF spira/hooks/session.sh
 SPIRA_DWARF spira/lib.sh
-SPIRA_DWARF_CPU_QUOTA spira-config/src/convert.rs
 SPIRA_DWARF_OVERRIDE dwarf/src/restrict.rs
 SPIRA_DWARF_OVERRIDE spira/hooks/dwarf-fence.sh
 SPIRA_ENV_PATH install/src/values.rs
@@ -241,7 +237,6 @@ SPIRA_GATE_STEPS gate/src/engine.rs
 SPIRA_GATE_SWEEP_AGE spira/gate-sweep.sh
 SPIRA_GATE_TARGET_MAX_AGE_MIN testenv/src/target_reap.rs
 SPIRA_GATE_TIERS suite-select/src/gate.rs
-SPIRA_GOAL spira-config/src/convert.rs
 SPIRA_GUARD_BIN gate/src/compose.rs
 SPIRA_HEALTH_TICK cockpit/ops/src/health_main.rs
 SPIRA_HISTORY_READ_TTL cockpit-collect/src/io.rs
@@ -361,8 +356,6 @@ SPIRA_IN_TESTENV testenv/src/fixture.rs
 SPIRA_LABELS strand/src/config.rs
 SPIRA_LANDING_CONTAINERS landing-pass/src/real.rs
 SPIRA_LANDING_CONTAINERS testenv/src/settings.rs
-SPIRA_LANDING_PASS_BIN spira-config/src/convert.rs
-SPIRA_LAND_CPU_QUOTA spira-config/src/convert.rs
 SPIRA_LAND_UNGATED queue/src/ops/land.rs
 SPIRA_LAND_UNGATED_BY queue/src/ops/land.rs
 SPIRA_LAND_UNGATED_EVIDENCE queue/src/ops/land.rs
@@ -374,11 +367,9 @@ SPIRA_LC_ADMIN_PASSWORD_FILE spira-config/src/resolve.rs
 SPIRA_LC_ADMIN_PASSWORD_FILE spira-lc/src/admin_drop.rs
 SPIRA_LC_ADMIN_USER spira-lc/src/admin_drop.rs
 SPIRA_LC_BACKUP_LOCK_WAIT_SECS spira/lc-backup.sh
-SPIRA_LC_BIN spira-config/src/convert.rs
 SPIRA_LC_BIN spira-store/src/lifecycle_row.rs
 SPIRA_LC_HOST spira/uninstall.sh
 SPIRA_LC_PORT spira/uninstall.sh
-SPIRA_LIFECYCLE_ENFORCE spira-config/src/convert.rs
 SPIRA_LIFECYCLE_ENFORCE spira-config/src/lib.rs
 SPIRA_LINT_BIN gate/src/compose.rs
 SPIRA_LOAD_FENCE_COMMS sentinel/src/tower.rs
@@ -388,7 +379,6 @@ SPIRA_LOAD_FENCE_OWNER_MARK watchtower/src/main.rs
 SPIRA_LOCAL_PASS_OVERRIDE spira-config/src/local_pass.rs
 SPIRA_LOGINCTL spira/owned.sh
 SPIRA_LOGINCTL spira/uninstall.sh
-SPIRA_LOOM_BIN spira-config/src/convert.rs
 SPIRA_LOOM_PROBE spira/ready.sh
 SPIRA_MAIL_ALLOW_BLOCKING mail/src/env.rs
 SPIRA_MAIL_FROM archivist/src/seam.rs
@@ -421,7 +411,6 @@ SPIRA_OOM_HOLD_SECS sentinel/src/tower.rs
 SPIRA_OOM_HOLD_SECS watchtower/src/main.rs
 SPIRA_OOM_UNITS sentinel/src/tower.rs
 SPIRA_OOM_UNITS watchtower/src/main.rs
-SPIRA_PANEL spira-config/src/convert.rs
 SPIRA_PATH_TAIL install/src/install_units.rs
 SPIRA_PATH_TAIL install/src/values.rs
 SPIRA_PATH_TAIL release/src/config.rs
@@ -443,7 +432,6 @@ SPIRA_PROD_ROOT release/src/units.rs
 SPIRA_PROD_ROOT spira-lint/src/rules/script_callers.rs
 SPIRA_PSI_DIR sentinel/src/tower.rs
 SPIRA_PSI_DIR watchtower/src/main.rs
-SPIRA_QUARANTINE_CLEAN_RUNS spira-config/src/convert.rs
 SPIRA_QUEUE_ACTOR queue/src/ops/batch.rs
 SPIRA_QUEUE_ACTOR queue/src/ops/mod.rs
 SPIRA_QUEUE_ACTOR queue/src/ops/verdict.rs
@@ -451,12 +439,9 @@ SPIRA_QUEUE_ACTOR spira-runtime/src/tasks/a/queue_step.rs
 SPIRA_QUEUE_LOCK_HELD batcher-cut/src/io.rs
 SPIRA_QUEUE_LOCK_HELD queue/src/ops/mod.rs
 SPIRA_QUEUE_OWNER_OVERRIDE queue/src/ops/mod.rs
-SPIRA_QUEUE_WATCH_BIN spira-config/src/convert.rs
 SPIRA_READY_CACHE spira-claim/src/cli.rs
 SPIRA_REAP_TIMEOUT queue/src/real.rs
 SPIRA_REAP_TIMEOUT spira-runtime/src/tasks/a/queue_step.rs
-SPIRA_RECONCILER_BIN spira-config/src/convert.rs
-SPIRA_RECONCILER_FLOW_BIN spira-config/src/convert.rs
 SPIRA_REF_SANCTIONED batcher-cut/src/io.rs
 SPIRA_REF_SANCTIONED hel/src/git.rs
 SPIRA_REF_SANCTIONED landing-pass/src/real.rs
@@ -631,7 +616,6 @@ SPIRA_TESTENV_WARM_BOOT_TIMEOUT testenv/src/settings.rs
 SPIRA_TESTENV_WARM_SLOTS gate/src/engine.rs
 SPIRA_TESTENV_WARM_SLOTS gate/src/real.rs
 SPIRA_TESTENV_WARM_SLOTS testenv/src/settings.rs
-SPIRA_TEST_PLAN_BIN spira-config/src/convert.rs
 SPIRA_THROTTLE_STAMP sentinel/src/tower.rs
 SPIRA_THROTTLE_STAMP strand/src/config.rs
 SPIRA_THROTTLE_STAMP watchtower/src/main.rs
@@ -683,8 +667,6 @@ SPIRA_TOML_FILE spira-config/src/main.rs
 SPIRA_TOML_FILE spira-world/src/bin/dwarves.rs
 SPIRA_TOML_FILE spira/conf.sh
 SPIRA_TOML_FILE spira/publish-backlog.sh
-SPIRA_TSD_BIN spira-config/src/convert.rs
-SPIRA_TSD_LIFECYCLE_EXPORT_BIN spira-config/src/convert.rs
 SPIRA_TSD_NOW tsd/src/read_main.rs
 SPIRA_UNITS_INSTALL loom/src/lib.rs
 SPIRA_UNIT_DIR install/src/bootstrap.rs
