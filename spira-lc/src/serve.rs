@@ -1725,7 +1725,18 @@ fn within<T: Send + 'static>(deadline: Duration, f: impl FnOnce() -> T + Send + 
             let _ = tx.send(answer);
         })
     }));
+    #[cfg(test)]
+    if let Some(hold) = DEADLINE_HOLD.with(|h| h.borrow_mut().take()) {
+        hold();
+    }
     rx.recv_timeout(deadline)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Run once by the next [`within`] on this thread after the work is handed out and before its
+    /// deadline starts, so a test can cut the work at a point it reached rather than racing the clock.
+    pub(crate) static DEADLINE_HOLD: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Runs the work and returns the delivery of its answer, which the runner makes only once it is idle again.
