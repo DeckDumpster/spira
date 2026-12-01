@@ -303,8 +303,8 @@ pub mod kit {
     pub type Cfg = BTreeMap<String, String>;
 
     /// The body of a boot tick. A calendar task's boot tick arms its first elapse and runs
-    /// nothing unless `catch_up` resumes a pass; every other tick (body [`FIRE`]) runs the
-    /// pass. A calendar pass is stamped by `Input::Fire` when it starts.
+    /// nothing unless `catch_up` resumes a pass; any other task's runs the pass unless
+    /// `resume_at` defers it. Every other tick (body [`FIRE`]) runs the pass. A calendar pass is stamped by `Input::Fire` when it starts.
     pub const BOOT: &str = "boot";
     pub const FIRE: &str = "";
 
@@ -439,6 +439,10 @@ pub mod kit {
         /// lost a slot or a pass, or `None`. The timer that held the slot lives in memory only.
         /// A resumed pass is stamped by `Input::Fire`, as a slot's is.
         fn catch_up(carry: &Self::Carry, now_ms: u64, cadence: &Cadence) -> Option<String>;
+        /// A non-calendar task's boot tick: when its pass is next due, or `None` to run it now.
+        fn resume_at(_carry: &Self::Carry, _cadence: &Cadence, _now_ms: u64) -> Option<u64> {
+            None
+        }
         /// The part of a carry a restart keeps. A change outside it is noted in memory, writing no
         /// row and committing nothing.
         fn persisted(carry: &Self::Carry) -> Self::Carry {
@@ -505,7 +509,7 @@ pub mod kit {
     }
 
     pub fn boot<T: Stub>() -> (&'static str, &'static str, EventKind) {
-        (T::SPEC.name, T::SPEC.stream, EventKind::new(T::SPEC.tick, if T::SPEC.calendar { BOOT } else { FIRE }))
+        (T::SPEC.name, T::SPEC.stream, EventKind::new(T::SPEC.tick, BOOT))
     }
 
     /// [`Stub::catch_up`] for a task whose boot tick only arms the next slot.
@@ -541,7 +545,14 @@ pub mod kit {
         }
         if ev.kind.tag == spec.tick {
             let mut cmds = vec![];
-            let booting = t.cadence().is_calendar() && ev.kind.body == BOOT;
+            let boot_tick = ev.kind.body == BOOT;
+            if boot_tick && !t.cadence().is_calendar() {
+                let due = T::resume_at(&carried::<T::Carry>(view, &stream, spec.state), t.cadence(), ev.at);
+                if let Some(at) = due.filter(|at| *at > ev.at) {
+                    return vec![Command::Timer { at, kind: EventKind::new(spec.tick, FIRE) }];
+                }
+            }
+            let booting = boot_tick && t.cadence().is_calendar();
             let resumed = if booting { T::catch_up(&carried::<T::Carry>(view, &stream, spec.state), ev.at, t.cadence()) } else { None };
             if t.cadence().is_calendar() && (!booting || resumed.is_some()) {
                 cmds.extend(run(t, ctx, view, &stream, Input::Fire, ev.at));

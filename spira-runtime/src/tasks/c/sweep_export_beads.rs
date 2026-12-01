@@ -10,9 +10,11 @@
 //!   `OnCalendar=`, so it is **inert** here: after downtime the timer does not catch up, it fires
 //!   10 min after activation and every 6 h after the last run. (The brief said only
 //!   `OnUnitActiveSec`; there is also an `OnActiveSec` anchor.)
-//! - **Contract:** interval 6 h, first tick 10 min after boot; no catch-up rule (monotonic). If a
-//!   missed window matters, heimdall's `mirror-stale` alarm already says so
-//!   (`heimdall::hosted::classify`).
+//! - **Contract:** interval 6 h; no catch-up rule (monotonic). A restart after a published pass
+//!   arms the next tick at that pass plus the interval, at most one interval away, and runs it at
+//!   boot only if that is already due. A restart with a pass unfinished or refused, or none
+//!   recorded, probes at boot. An unchanged pass records no time. If a missed window matters,
+//!   heimdall's `mirror-stale` alarm already says so (`heimdall::hosted::classify`).
 //! - **Single-flight:** yes. No `world guard`.
 //!
 //! ## Observe
@@ -200,6 +202,8 @@ pub struct Carry {
     /// The cursors of the render in flight, committed by its write.
     pub next_seq: Option<u64>,
     pub next_changed_after: Option<String>,
+    /// When the last pass that wrote was published.
+    pub published_at: Option<u64>,
 }
 
 impl Carry {
@@ -417,7 +421,8 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
                 return Err(format!("{NAME}: in state {} the {effect} answered {} for render {sha}", phase_name(carry.phase), body.trim()));
             }
             let carry = if effect == WRITE { carry.committing(&sha, carry.next_seq, carry.next_changed_after.clone()) } else { carry.clone() };
-            let next = Carry { phase: to, ..carry };
+            let published_at = if to == Phase::Published { Some(now_ms) } else { carry.published_at };
+            let next = Carry { phase: to, published_at, ..carry };
             Ok((next, then.map(|(n, d)| vec![act(n, format!("export/{}/{sha}", if n == COMMIT { "commit" } else { "push" }), sha, d)]).unwrap_or_default()))
         }
         Input::Outcome { effect, .. } if effect == TOUCH => Ok((carry.clone(), vec![])),
@@ -852,7 +857,7 @@ pub fn touch(wiki: &str, held: &ExportRender) -> Result<String, String> {
     Ok("touched".into())
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("phase"), runtime::rows::Part::Field("sha"), runtime::rows::Part::Field("refused"), runtime::rows::Part::Field("seq"), runtime::rows::Part::Field("changed_after"), runtime::rows::Part::Field("mirror_sha"), runtime::rows::Part::Field("next_seq"), runtime::rows::Part::Field("next_changed_after")];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("phase"), runtime::rows::Part::Field("sha"), runtime::rows::Part::Field("refused"), runtime::rows::Part::Field("seq"), runtime::rows::Part::Field("changed_after"), runtime::rows::Part::Field("mirror_sha"), runtime::rows::Part::Field("next_seq"), runtime::rows::Part::Field("next_changed_after"), runtime::rows::Part::Field("published_at")];
 
 crate::tasks::b::hosted!(
     SweepExportBeads,
@@ -860,6 +865,11 @@ crate::tasks::b::hosted!(
         const QUIET: &'static [&'static str] = &[TOUCH];
         fn probe_input(_cfg: &Cfg, carry: &Carry) -> String {
             cursor_input(carry)
+        }
+        fn resume_at(carry: &Carry, cadence: &Cadence, now_ms: u64) -> Option<u64> {
+            let published = carry.published_at.filter(|_| carry.phase == Phase::Published)?;
+            // The cap holds when the wall clock stepped back past the recorded pass.
+            Some(cadence.next(published).min(cadence.next(now_ms)))
         }
     },
     failure = crate::tasks::b::kit::plain_failure
