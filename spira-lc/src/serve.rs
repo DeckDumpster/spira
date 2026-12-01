@@ -1292,8 +1292,10 @@ pub(crate) fn capture_late_lines() -> mpsc::Receiver<String> {
     rx
 }
 
-/// The `content` subcommands whose first operand is a bead id; any other's is a key or free text.
-const BEAD_FIRST: &[&str] = &["show", "note", "update", "close", "comments-add", "label-add", "label-remove", "label-list", "dep-add", "dep-remove", "dep-relate", "dep-list", "set-state", "duplicate", "gate-resolve"];
+/// Whether a `content` subcommand's first operand is a bead id; any other's is a key or free text.
+fn names_a_bead_first(sub: &str) -> bool {
+    matches!(sub, "show" | "note" | "update" | "close" | "comments-add" | "label-add" | "label-remove" | "label-list" | "dep-add" | "dep-remove" | "dep-relate" | "dep-list" | "set-state" | "duplicate" | "gate-resolve")
+}
 
 /// What a late request is reported as: a `content` call by its subcommand and the bead it names.
 fn late_name(verb: &str, argv: &[String]) -> String {
@@ -1302,7 +1304,7 @@ fn late_name(verb: &str, argv: &[String]) -> String {
     }
     let Some(sub) = logged_subcommand(argv) else { return verb.to_string() };
     let words = if subverb_of(argv).is_some_and(|w| w == sub) { 1 } else { 2 };
-    let id = argv.iter().skip(1 + words).find(|a| !a.starts_with('-')).filter(|a| BEAD_FIRST.contains(&sub.as_str()) && is_one_token(a));
+    let id = argv.iter().skip(1 + words).find(|a| !a.starts_with('-')).filter(|a| names_a_bead_first(&sub) && is_one_token(a));
     match id {
         Some(id) => format!("{verb} {sub} {id}"),
         None => format!("{verb} {sub}"),
