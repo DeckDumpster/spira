@@ -304,7 +304,7 @@ pub fn already_acked(view: &Projection, stream: &StreamKey, spec: &EffectSpec) -
 /// no request and never answers; a restart restores the unanswered requests, and ends them lost.
 fn apply_requested(view: &Projection, stream: &StreamKey, at: &str) -> bool {
     let applies = |e: &&Event| e.kind.tag == EFFECT_REQUESTED;
-    view.events(stream).iter().filter(applies).filter_map(|e| requested_spec(e)).any(|s| s.key == at && (s.name == FILE || s.name == APPEND))
+    view.events(stream).iter().filter(applies).filter_map(requested_spec).any(|s| s.key == at && (s.name == FILE || s.name == APPEND))
 }
 
 fn requested_spec(requested: &Event) -> Option<EffectSpec> {
