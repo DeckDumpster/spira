@@ -579,3 +579,18 @@ fn a_text_only_tip_lands_on_the_release_in_forces_binaries_and_builds_none() {
     let bins = t.s().releases.clone().unwrap().join("b0/bin");
     assert!(rel.contains(&format!("--bin-dir {}", bins.display())), "{rel}");
 }
+
+#[test_id(t8fvhai)]
+#[test]
+fn a_base_that_moved_during_the_build_refuses_before_any_round_is_voided() {
+    let mut t = world();
+    t.lib.s.home_repo = "spira".into();
+    release_in_force(&t);
+    let git: *const FGit = &t.git;
+    // SAFETY: the world outlives the verb that builds.
+    *t.scripts.on_build.borrow_mut() = Some(Box::new(move || unsafe { &*git }.set("refs/heads/local/main", "b9")));
+    assert_eq!(hand_land(&t, &["--round", "subvert"]), 1, "{}", t.out());
+    assert!(t.err().contains("moved to b9") && t.err().contains("rebase the tip"), "{}", t.err());
+    assert!(t.qfile("round").exists() && !t.lc.has("abandon-batch"), "the round was left alone");
+    assert!(!t.qfile("cut-hold").exists());
+}

@@ -571,6 +571,8 @@ struct FScripts {
     /// A file `build_release` looks for while it runs, and whether it was there each time.
     watched: RefCell<Option<PathBuf>>,
     watched_at_build: RefCell<Vec<bool>>,
+    /// Runs inside `build_release`: the world moving while cargo works.
+    on_build: RefCell<Option<Box<dyn Fn()>>>,
     build_refused: RefCell<Option<String>>,
     calls: RefCell<Vec<String>>,
     /// What `batcher judgement-ci` answers.
@@ -928,6 +930,9 @@ impl Scripts for FScripts {
             .push(format!("build_release {} {who}", wt.display()));
         if let Some(p) = self.watched.borrow().as_ref() {
             self.watched_at_build.borrow_mut().push(p.exists());
+        }
+        if let Some(moves) = self.on_build.borrow().as_ref() {
+            moves();
         }
         if let Some(why) = self.build_refused.borrow().as_ref() {
             return Err(why.clone());
