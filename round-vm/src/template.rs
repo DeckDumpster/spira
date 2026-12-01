@@ -608,6 +608,17 @@ mod tests {
         assert_eq!(cfg["spira"]["path"].as_str(), Some(format!("{}nix/var/nix/profiles/default/bin:opt/cargo/bin:fixture/home/.cargo/bin", std::path::MAIN_SEPARATOR).as_str()));
     }
 
+    #[test_id(tnpr8b7)]
+    #[test]
+    fn the_template_stages_its_image_build_on_the_work_disk() {
+        let key = TEMPLATE_SCRIPT.find("testenv_scratch_root = \"$work/.runtime/testenv-scratch\"").expect("the template config declares its own scratch root");
+        let cfg = TEMPLATE_SCRIPT.find("cat > \"$work/template-config.toml\"").unwrap();
+        let end = TEMPLATE_SCRIPT.find("\nTEMPLATECFG\n").unwrap();
+        let mkdir = TEMPLATE_SCRIPT.find("\"$work/.runtime/testenv-scratch\"\n").expect("the scratch directory is made");
+        assert!(cfg < key && key < end);
+        assert!(TEMPLATE_SCRIPT[..mkdir].ends_with("mkdir -p \"$work/.runtime/spira\" ") && mkdir < TEMPLATE_SCRIPT.find("-p testenv -- container image").unwrap());
+    }
+
     #[test_id(tfgxyrs)]
     #[test]
     fn the_script_builds_rather_than_loads_and_reports_the_image_last() {

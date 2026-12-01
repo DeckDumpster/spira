@@ -69,8 +69,8 @@ pub trait Build {
 
 pub trait Host {
     fn podman(&self, args: &[String], io: Io) -> (i32, String);
-    /// `podman build <args>` with stdout+stderr into `log`.
-    fn build(&self, args: &[String], log: &Path) -> Box<dyn Build + '_>;
+    /// `podman build <args>` with stdout+stderr into `log`, buildah's `TMPDIR` set to `tmp`.
+    fn build(&self, args: &[String], log: &Path, tmp: &Path) -> Box<dyn Build + '_>;
     /// Replace this process with `podman <args>` (exec); returns only on failure.
     fn exec_replace(&self, args: &[String]) -> i32;
     fn read(&self, p: &Path) -> Option<Vec<u8>>;
@@ -91,11 +91,10 @@ pub trait Host {
     /// The image closure of the home repository's landing ref, extracted under a scratch
     /// directory the caller removes. None: no registered repository.
     fn landing_closure(&self) -> Option<Result<PathBuf, String>>;
-    fn temp_log(&self) -> PathBuf;
-    /// Copies the tree at `src` into a fresh, writable temp directory and returns it. The
-    /// copy is writable whatever `src`'s modes are: a release tree is read-only.
-    fn make_context(&self, src: &Path) -> Result<PathBuf, String>;
-    /// Removes a directory made by `make_context`.
+    /// Copies the tree at `src` into a fresh, writable directory `dest` (made, with its
+    /// parents). The copy is writable whatever `src`'s modes are: a release tree is read-only.
+    fn make_context(&self, src: &Path, dest: &Path) -> Result<(), String>;
+    /// Removes a directory tree this process made.
     fn remove_tree(&self, p: &Path);
     fn sleep(&self, d: Duration);
     fn now(&self) -> u64;
@@ -143,6 +142,8 @@ pub struct Conf {
     pub basic_retry_sleep: u64,
     /// Bytes the unit tier's cargo target volumes may hold between them; 0 = no cap.
     pub target_cap: u64,
+    /// Where an image build stages its context, log and buildah's `TMPDIR`.
+    pub scratch_root: PathBuf,
 }
 
 /// SPIRA_TESTENV_CPUS: trimmed and kept only when it parses as a positive number — a given
@@ -170,6 +171,7 @@ impl Conf {
             basic_wait_ticks: num("SPIRA_TESTENV_BASIC_WAIT_TICKS").unwrap_or(20).max(0) as u32,
             basic_retry_sleep: num("SPIRA_TESTENV_BASIC_RETRY_SLEEP").unwrap_or(2).max(0) as u64,
             target_cap: cfg_parse::<u64>("SPIRA_TESTENV_TARGET_CAP_MIB")?.saturating_mul(1 << 20),
+            scratch_root: crate::worktree::scratch_root(&cfg(crate::worktree::SCRATCH_ROOT_KEY)?)?,
             harness,
         })
     }
@@ -198,6 +200,22 @@ pub const USAGE: &[&str] = &[
     "  publish          # push the image to SPIRA_TESTENV_REGISTRY under that tag",
     "  prune   [--current REF]  # remove superseded and dangling images; sweep the unit target volumes to their cap",
 ];
+
+/// `podman build` with buildah's temp dir (layer blobs, run bundles) on `tmp`, whatever
+/// environment the caller has.
+fn podman_build_command(
+    args: &[String],
+    stdout: std::fs::File,
+    stderr: std::fs::File,
+    tmp: &Path,
+) -> std::process::Command {
+    use std::process::{Command, Stdio};
+    // batch-job: podman runs for as long as its work does
+    let mut c = Command::new("podman");
+    c.args(args).env("TMPDIR", tmp).stdin(Stdio::null()).stdout(stdout).stderr(stderr);
+    crate::util::close_inherited_fds(&mut c);
+    c
+}
 
 pub struct Driver<'a> {
     pub host: &'a dyn Host,
@@ -533,15 +551,18 @@ impl Driver<'_> {
             "testenv: close to twenty minutes; a heartbeat line follows at least every {hb}s —"
         ));
         self.err("testenv: silence past that means stuck, not slow.");
-        let context = match self.host.make_context(&dir) {
-            Ok(c) => c,
-            Err(why) => {
-                self.err(&format!("testenv: could not stage the build context: {why}"));
-                return false;
-            }
-        };
+        let stage = self
+            .conf
+            .scratch_root
+            .join(format!("image-build-{}-{}", self.host.pid(), self.host.now()));
+        let context = stage.join("context");
+        if let Err(why) = self.host.make_context(&dir, &context) {
+            self.host.remove_tree(&stage);
+            self.err(&format!("testenv: could not stage the build context: {why}"));
+            return false;
+        }
         let Some(_staged) = self.stage_spira_config(&dir, &context) else {
-            self.host.remove_tree(&context);
+            self.host.remove_tree(&stage);
             // Both the sibling check and the on-demand build (stage_spira_config's own
             // fallback) failed: refuse now, with the reason already on stderr, rather than
             // run a podman build the Containerfile's own COPY step would only fail deep
@@ -550,18 +571,19 @@ impl Driver<'_> {
             return false;
         };
         if !self.stage_doctor_check_toml(&dir, &context) {
-            self.host.remove_tree(&context);
+            self.host.remove_tree(&stage);
             self.err("testenv: refusing the image build — no config to stage for doctor-check (see above)");
             return false;
         }
         let Some(channel) = self.rust_channel(&dir) else {
-            self.host.remove_tree(&context);
+            self.host.remove_tree(&stage);
             return false;
         };
         // The index's stamp hashes mtimes, which the context copy changes: left in, conf.sh
         // refuses it as stale. The directories it was derived from are in the context.
         self.host.remove(&context.join(spira_config::registry::INDEX_FILE));
-        let log = self.host.temp_log();
+        let log = stage.join("build.log");
+        let tmp = stage.join("tmp");
         let start = self.host.now();
         let args = vec![
             s("build"),
@@ -573,7 +595,7 @@ impl Driver<'_> {
             context.join("testenv/Containerfile").display().to_string(),
             context.display().to_string(),
         ];
-        let mut b = self.host.build(&args, &log);
+        let mut b = self.host.build(&args, &log, &tmp);
         let read_log =
             || String::from_utf8_lossy(&self.host.read(&log).unwrap_or_default()).into_owned();
         let rc = loop {
@@ -583,8 +605,7 @@ impl Driver<'_> {
             self.heartbeat(start, &read_log());
         };
         let text = read_log();
-        self.host.remove(&log);
-        self.host.remove_tree(&context);
+        self.host.remove_tree(&stage);
         if rc == 0 {
             return true;
         }
@@ -1406,18 +1427,17 @@ impl Host for RealHost {
         }
     }
 
-    fn build(&self, args: &[String], log: &Path) -> Box<dyn Build + '_> {
-        use std::process::{Command, Stdio};
+    fn build(&self, args: &[String], log: &Path, tmp: &Path) -> Box<dyn Build + '_> {
+        if std::fs::create_dir_all(tmp).is_err() {
+            return Box::new(FailedBuild);
+        }
         let Ok(f) = std::fs::File::create(log) else {
             return Box::new(FailedBuild);
         };
         let Ok(g) = f.try_clone() else {
             return Box::new(FailedBuild);
         };
-        // batch-job: podman runs for as long as its work does
-        let mut c = Command::new("podman");
-        c.args(args).stdin(Stdio::null()).stdout(f).stderr(g);
-        crate::util::close_inherited_fds(&mut c);
+        let mut c = podman_build_command(args, f, g, tmp);
         match c.counted().spawn() {
             Ok(c) => Box::new(RealBuild(c)),
             Err(_) => Box::new(FailedBuild),
@@ -1500,35 +1520,23 @@ impl Host for RealHost {
             r.map(|()| scratch)
         })())
     }
-    fn make_context(&self, src: &Path) -> Result<PathBuf, String> {
-        let dest = std::env::temp_dir().join(format!(
-            "testenv-context-{}-{}",
-            std::process::id(),
-            self.now()
-        ));
-        std::fs::create_dir_all(&dest).map_err(|e| format!("mkdir {}: {e}", dest.display()))?;
+    fn make_context(&self, src: &Path, dest: &Path) -> Result<(), String> {
+        std::fs::create_dir_all(dest).map_err(|e| format!("mkdir {}: {e}", dest.display()))?;
         // batch-job: cp runs for as long as its work does
         let copied = std::process::Command::new("cp")
             .arg("-R")
             .arg("--no-preserve=mode,ownership")
             .arg(src.join("."))
-            .arg(&dest)
+            .arg(dest)
             .counted().status();
         if !matches!(copied, Ok(st) if st.success()) {
-            self.remove_tree(&dest);
+            self.remove_tree(dest);
             return Err(format!("copy {} -> {}", src.display(), dest.display()));
         }
-        Ok(dest)
+        Ok(())
     }
     fn remove_tree(&self, p: &Path) {
         let _ = std::fs::remove_dir_all(p);
-    }
-    fn temp_log(&self) -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "testenv-build-{}-{}.log",
-            std::process::id(),
-            self.now()
-        ))
     }
     fn sleep(&self, d: Duration) {
         std::thread::sleep(d)
@@ -1670,3 +1678,20 @@ pub fn main(args: &[String], harness: Option<PathBuf>) -> i32 {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod tmpdir_tests {
+    use super::*;
+
+    #[test_id(tebv2tp)]
+    #[test]
+    fn podman_build_command_sets_tmpdir() {
+        let dev = || std::fs::File::open("/dev/null").unwrap();
+        let c = podman_build_command(&[s("build")], dev(), dev(), Path::new("/scratch/x/tmp"));
+        assert!(
+            c.get_envs().any(|(k, v)| k == "TMPDIR" && v == Some(std::ffi::OsStr::new("/scratch/x/tmp"))),
+            "{:?}",
+            c.get_envs().collect::<Vec<_>>()
+        );
+    }
+}

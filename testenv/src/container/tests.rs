@@ -43,6 +43,8 @@ struct Fake {
     /// without inferring it from file presence alone (which `remove` would later erase).
     copies: RefCell<Vec<(PathBuf, PathBuf)>>,
     contexts: RefCell<Vec<PathBuf>>,
+    /// The staging directory each `build` call was given (the parent of its tmp dir).
+    build_tmps: RefCell<Vec<PathBuf>>,
     removed_trees: RefCell<Vec<PathBuf>>,
     /// What `landing_closure` answers; `None` (the default) is "no registered repository".
     landing: RefCell<Option<Result<PathBuf, String>>>,
@@ -138,7 +140,8 @@ impl Host for Fake {
         }
         (0, String::new())
     }
-    fn build(&self, args: &[String], log: &Path) -> Box<dyn Build + '_> {
+    fn build(&self, args: &[String], log: &Path, tmp: &Path) -> Box<dyn Build + '_> {
+        self.build_tmps.borrow_mut().push(tmp.to_path_buf());
         let mut a = vec!["build".to_string()];
         a.extend(args.iter().skip(1).cloned());
         self.calls.borrow_mut().push(a);
@@ -183,16 +186,13 @@ impl Host for Fake {
     fn landing_closure(&self) -> Option<Result<PathBuf, String>> {
         self.landing.borrow().clone()
     }
-    fn make_context(&self, src: &Path) -> Result<PathBuf, String> {
+    fn make_context(&self, src: &Path, _dest: &Path) -> Result<(), String> {
         self.contexts.borrow_mut().push(src.to_path_buf());
-        Ok(PathBuf::from("t/ctx"))
+        Ok(())
     }
     fn remove_tree(&self, p: &Path) {
         self.removed_trees.borrow_mut().push(p.to_path_buf());
         self.files.borrow_mut().retain(|k, _| !k.starts_with(p));
-    }
-    fn temp_log(&self) -> PathBuf {
-        PathBuf::from("t/build.log")
     }
     fn sleep(&self, d: Duration) {
         self.slept.set(self.slept.get() + d.as_millis() as u64);
@@ -259,7 +259,43 @@ fn conf(root: &str) -> Conf {
         basic_wait_ticks: 20,
         basic_retry_sleep: 2,
         target_cap: 0,
+        scratch_root: PathBuf::from("s"),
     }
+}
+
+const STAGE: &str = "s/image-build-500-0";
+
+#[test_id(tp9axvz)]
+#[test]
+fn a_cold_build_stages_context_log_and_tmpdir_under_the_scratch_root() {
+    let f = Fake::new();
+    harness(&f, "h");
+    f.when(&["image", "exists"], 1, "");
+    let c = conf("h");
+    assert_eq!(Driver { host: &f, conf: &c }.cmd_image(), 0);
+    let tmps = f.build_tmps.borrow();
+    assert_eq!(tmps.len(), 1);
+    let stage = tmps[0].parent().unwrap();
+    assert!(stage.starts_with("s") && stage != Path::new("s"), "{stage:?}");
+    let b = f.calls_with("build");
+    let a = &b[0];
+    let ctx = a.last().unwrap();
+    let cf = &a[a.iter().position(|x| x == "-f").unwrap() + 1];
+    assert!(Path::new(ctx).starts_with(stage) && Path::new(cf).starts_with(stage), "{a:?}");
+    assert_eq!(*f.removed_trees.borrow(), vec![stage.to_path_buf()]);
+}
+
+#[test_id(t4c7jrl)]
+#[test]
+fn a_failed_build_removes_its_staging_directory() {
+    let f = Fake::new();
+    harness(&f, "h");
+    f.when(&["image", "exists"], 1, "");
+    f.build_rc.set(1);
+    *f.build_log.borrow_mut() = "boom\n".into();
+    let c = conf("h");
+    assert_eq!(Driver { host: &f, conf: &c }.cmd_image(), 1);
+    assert_eq!(*f.removed_trees.borrow(), vec![PathBuf::from(STAGE)]);
 }
 
 fn harness(f: &Fake, root: &str) {
@@ -542,8 +578,8 @@ fn no_registry_means_nothing_is_pulled() {
             "-t",
             &f.out.borrow()[0],
             "-f",
-            "t/ctx/testenv/Containerfile",
-            "t/ctx"
+            "s/image-build-500-0/context/testenv/Containerfile",
+            "s/image-build-500-0/context"
         ])[..]
     );
 }
@@ -722,7 +758,7 @@ fn a_slow_build_beats_every_interval_naming_its_multistage_step() {
     assert!(f.errs().contains("testenv:   last output: compiling dolt"));
     assert!(f.errs().contains("at least every 7s"));
     assert!(
-        !f.is_file(Path::new("t/build.log")),
+        !f.is_file(Path::new("s/image-build-500-0/build.log")),
         "the build log is removed"
     );
 }
@@ -733,11 +769,11 @@ fn the_release_registry_index_is_gone_from_the_context_when_the_build_starts() {
     let f = Fake::new();
     harness(&f, "h");
     f.when(&["image", "exists"], 1, "");
-    f.file("t/ctx/conf.d.index", "stale");
+    f.file("s/image-build-500-0/context/conf.d.index", "stale");
     f.file("h/conf.d.index", "the harness's own");
     let c = conf("h");
     assert_eq!(Driver { host: &f, conf: &c }.cmd_image(), 0);
-    assert!(!f.files_at_build.borrow().contains(&PathBuf::from("t/ctx/conf.d.index")));
+    assert!(!f.files_at_build.borrow().contains(&PathBuf::from("s/image-build-500-0/context/conf.d.index")));
     assert!(f.files.borrow().contains_key(&PathBuf::from("h/conf.d.index")));
 }
 
@@ -786,7 +822,7 @@ fn a_failed_build_names_disk_exhaustion_or_shows_its_tail() {
 #[test_id(tqgypgi)]
 #[test]
 fn a_cold_build_stages_its_sibling_spira_config_and_removes_it_either_way() {
-    let dest = PathBuf::from("t/ctx/testenv/.doctor-check-spira-config");
+    let dest = PathBuf::from("s/image-build-500-0/context/testenv/.doctor-check-spira-config");
 
     // Present: staged for the build, then cleaned up on a GREEN build.
     let f = Fake::new();
@@ -799,7 +835,7 @@ fn a_cold_build_stages_its_sibling_spira_config_and_removes_it_either_way() {
         *f.copies.borrow(),
         vec![
             (PathBuf::from("build/target/release/testenv").parent().unwrap().join("spira-config"), dest.clone()),
-            (PathBuf::from("h/spira/testlib/complete.toml"), PathBuf::from("t/ctx/testenv/.doctor-check.toml")),
+            (PathBuf::from("h/spira/testlib/complete.toml"), PathBuf::from("s/image-build-500-0/context/testenv/.doctor-check.toml")),
         ]
     );
     assert!(!f.is_file(&dest), "left behind in the checkout after a green build");
@@ -832,7 +868,7 @@ fn a_cold_build_with_no_sibling_builds_spira_config_on_demand() {
     assert_eq!(Driver { host: &f, conf: &c }.cmd_image(), 0);
     assert_eq!(*f.build_spira_config_calls.borrow(), vec![PathBuf::from("h")]);
     assert_eq!(f.copies.borrow().len(), 2, "the on-demand build still gets staged into the build context");
-    assert!(!f.is_file(&PathBuf::from("t/ctx/testenv/.doctor-check-spira-config")), "cleaned up after the build");
+    assert!(!f.is_file(&PathBuf::from("s/image-build-500-0/context/testenv/.doctor-check-spira-config")), "cleaned up after the build");
 }
 
 #[test_id(taqp47k)]
@@ -1633,8 +1669,8 @@ fn a_cold_build_runs_in_a_temp_copy_of_the_harness_and_removes_it_either_way() {
         let c = conf("h");
         Driver { host: &f, conf: &c }.cmd_image();
         assert_eq!(*f.contexts.borrow(), vec![PathBuf::from("h/spira")]);
-        assert_eq!(*f.removed_trees.borrow(), vec![PathBuf::from("t/ctx")], "rc {rc}");
-        assert!(f.copies.borrow().iter().all(|(_, to)| to.starts_with("t/ctx")), "nothing is written into the harness");
+        assert_eq!(*f.removed_trees.borrow(), vec![PathBuf::from("s/image-build-500-0")], "rc {rc}");
+        assert!(f.copies.borrow().iter().all(|(_, to)| to.starts_with("s/image-build-500-0/context")), "nothing is written into the harness");
     }
 }
 

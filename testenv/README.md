@@ -82,7 +82,7 @@ red whose suite named its first failing case, and `session=main|sim` on a setup 
 prints one line per suite as it completes.
 
 Registered config keys are read from the config file, not the environment, and a key the file does not
-resolve refuses the run. The main ones: `SPIRA_TESTENV_SCRATCH_ROOT` (required, absolute),
+resolve refuses the run. The main ones: `SPIRA_TESTENV_SCRATCH_ROOT` (required, absolute; also holds each image build's context, log and buildah `TMPDIR`),
 `SPIRA_BATCH_MAXPAR`, `SPIRA_BATCH_MAXPAR_CEILING`, `SPIRA_BATCH_MEM_RESERVE_MIB`,
 `SPIRA_BATCH_MEM_PER_SUITE_MIB`, `SPIRA_BATCH_PSI_THRESHOLD`, `SPIRA_BATCH_ORPHAN_MIN_AGE`,
 `SPIRA_SUITE_TIMEOUT`, `SPIRA_TESTENV_SUITE_CAP`, `SPIRA_TESTENV_GATE_CAP`, `SPIRA_TESTENV_LOAD_MAX_PCT`,
