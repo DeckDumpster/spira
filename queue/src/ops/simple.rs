@@ -317,7 +317,7 @@ fn checks_proven(
                     .collect();
                 let cause = format!("{check} at {tip} not run: every test the ejection named is disabled in the test registry now: {}", named.join("; "));
                 w.out(format!("queue.sh {verb}: {cause}"));
-                if let Err((rc, e)) = w.lc.fact(id, "check-waived-disabled", by, &cause) {
+                if let Err((rc, e)) = w.lc.fact(id, spira_config::fact_kind::CHECK_WAIVED_DISABLED, by, &cause) {
                     w.err(format!("queue.sh {verb}: cannot record the waiver of {check}: rc={rc}: {e} — refused"));
                     return None;
                 }
