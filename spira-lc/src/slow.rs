@@ -100,7 +100,7 @@ fn clean(s: &str) -> String {
 
 const CLIENT: &str = "spira-lc";
 const INTERPRETERS: [&str; 6] = ["bash", "sh", "dash", "python3", "python", "env"];
-const WRAPPERS: [&str; 10] = ["timeout", "env", "nice", "ionice", "nohup", "setsid", "stdbuf", "flock", "chrt", "spira-supervise"];
+const WRAPPERS: [&str; 9] = ["timeout", "env", "nice", "ionice", "nohup", "setsid", "stdbuf", "flock", "chrt"];
 const MAX_ANCESTORS: usize = 8;
 
 /// A process that only launches another: a known wrapper program, or an interpreter run with
@@ -915,7 +915,7 @@ mod tests {
     #[test_id(tr0wbd9)]
     #[test]
     fn wrappers_are_recognised_and_programs_are_not() {
-        for w in [&b"timeout\x0030\0spira-lc\0show\0"[..], b"usr/bin/env\0X=1\0y\0", b"nice\0-n\x0010\0z\0", b"bash\0-c\0. lib; f\0", b"spira-supervise\0x\0"] {
+        for w in [&b"timeout\x0030\0spira-lc\0show\0"[..], b"usr/bin/env\0X=1\0y\0", b"nice\0-n\x0010\0z\0", b"bash\0-c\0. lib; f\0"] {
             assert!(is_wrapper(w), "{:?}", String::from_utf8_lossy(w));
         }
         for p in [&b"gate-worker\0run\0"[..], b"bash\0-e\0/x/bead-sweep.sh\0watch\0", b"batcher\0sifts\0", b""] {

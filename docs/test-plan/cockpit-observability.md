@@ -180,7 +180,6 @@ The cockpit gives the operator a view of Spira that is **read-only and honest**.
   - A failed or killed probe keeps its last-good value and records its status.
 - **Rendering.** Renderers turn the snapshot into operator surfaces without inventing values:
   - `cockpit/health.sh` (the pane)
-  - the Rust `cockpit/panel` (decisions, FYI and alerts)
   - Loom (`/api/beads`, `/api/ops`, `model.js`)
   - `ready.sh` (the readiness verdict)
   - `ctx-meter` (status line, context and rate-limit meter)
@@ -191,7 +190,7 @@ The cockpit gives the operator a view of Spira that is **read-only and honest**.
   - self-heal from a timer without stealing focus or killing the session pane;
   - rebuild from a dead server into linked windows;
   - pin its config, and exit so it is restarted when that config changes.
-- **Boundary.** No view changes bead state. The exceptions are the panel's explicit operator acts and `resolve.sh`, and those must surface `bd` failures verbatim.
+- **Boundary.** No view changes bead state. The exception is `resolve.sh`, which must surface `bd` failures verbatim.
 
 ## 2. Use cases
 
@@ -229,7 +228,7 @@ The cockpit gives the operator a view of Spira that is **read-only and honest**.
 | UC-cockpit-observability-12 | Unsent and refs, across all repos:<br>• `SP_BRANCH_DONE` and `SP_UNSENT` count only bead-backed branches;<br>• a no-bead branch ahead of base is `SP_ORPHAN_WORK`, and one with its tip on base is `SP_UNADOPTED` (named);<br>• `spira/queue/*` is protected;<br>• BATCHED stranded or too-long entries are counted and named;<br>• a failed bead lookup counts in `SP_PROBE_FAIL` and never feeds `SP_UNADOPTED`. | COR, FC | T2 bCI (real git, stub bd) |
 | UC-cockpit-observability-13 | Hygiene meters:<br>• `SP_DUP_REFS`/`SP_DUP_BEADS` count external_refs shared by more than one incident bead within the 7-day lookback;<br>• `SP_REPO_UNMAPPED`/`SP_REPO_ABSENT` are counted over non-closed beads;<br>• `SP_POISON` counts every non-closed `spira-poison` bead whatever its plan/incident label.<br>An unreadable store or map gives `?`. | COR, FC | T1 cert + T2 contract row |
 | UC-cockpit-observability-14 | SOP and sweep:<br>• never-fired and recurred counts respect the window, `held` and `check=fail`;<br>• `SP_SWEEP_AGE` is the newest applied-ledger entry's time;<br>• a missing, empty or unreadable ledger, or a broken shelf, gives `?`. | COR, FC | T1 cert |
-| UC-cockpit-observability-15 | Liveness:<br>• a gate is live only when its pid is alive **and** its cmdline is the gate (a reused pid does not count);<br>• per-dwarf FUSE/WALL read 0 on a fresh worktree, `?` with no worktree, and `gate` while its gate runs;<br>• `landing.status` and `landing.progress` are copied verbatim, and a missing file gives `?`. | COR, FC | T2 bCI (real /proc) |
+| UC-cockpit-observability-15 | Liveness:<br>• per-dwarf FUSE/WALL read 0 on a fresh worktree and `?` with no worktree;<br>• `landing.status` and `landing.progress` are copied verbatim, and a missing file gives `?`. | COR, FC | T2 bCI (real /proc) |
 | UC-cockpit-observability-16 | Rate limits and SELF metrics:<br>• `SP_RATELIM_*`: each window is the last reading seen (the highest of its latest window), held with its age until a newer one or its reset, across restarts, and is `?` when none was ever seen or its window has reset;<br>• SELF metrics are computed over their window: repeated ACT across passes, and stillborn dwarves. | COR, FC | T1 cert |
 | UC-cockpit-observability-17 | `SP_NEXT` attributes each ready bead to the persona that will claim it, or marks it `unclaimable` when its `rune:` preference cannot match. | COR, CTR | T1 cert |
 | UC-cockpit-observability-18 | The statute probe reports DB/page counts and SKEW as `?` with no wiki, MISMATCH when DB < page/2, and OK otherwise. (`cockpit-collect` `probes::tests`; the enact/synth half belongs to operator-channel.) | FC, OBS | T1 cert |
@@ -247,14 +246,10 @@ The cockpit gives the operator a view of Spira that is **read-only and honest**.
 | UC-cockpit-observability-25 | Snapshot location: no snapshot anywhere gives "no snapshot". A snapshot at the XDG alternative while the reader looks elsewhere gives PATH MISMATCH, naming both paths. | OBS, CFG | T1 cert |
 | UC-cockpit-observability-26 | The MAIL, QUEUE and LAND sections render their keys: NEW/READ/DONE, `batch #<pr>`, rc and branches, and the lease countdown. Retired labels (UNLND, CTX, SELF, GOV) stay removed. | OBS | T1 cert |
 
-### C. Operator views (panel, Loom, ready, ctx-meter, reports)
+### C. Operator views (Loom, ready, ctx-meter, reports)
 
 | ID | Requirement | Dims | Tier / where |
 |---|---|---|---|
-| UC-cockpit-observability-27 | Panel frame: exactly `h` rows and at most `w` columns at every geometry, view and mode. There are two bands. Content is never dim. The reply editor wraps losslessly with exactly one caret. Ages are coarse durations taken from an exact epoch/iso pair. | COR | T1 cert (cargo) |
-| UC-cockpit-observability-28 | Panel views:<br>• events go only to NOTIFICATIONS;<br>• alerts are selected by label, sorted oldest-first, and self-clear to history;<br>• silences expire at their deadline, and an unparseable deadline silences nothing;<br>• acking does not hide an alert;<br>• a dismissed insight returns only when the operator spoke last;<br>• an optimistic hide ends only when the write is visible;<br>• an empty or errored read is never an all-clear. | COR, FC | T1 cert (cargo) |
-| UC-cockpit-observability-29 | Panel affordances:<br>• FYI never offers a verdict;<br>• ALERTS offers ack, silence and history, and never decide;<br>• `p reject` appears only on DECISIONS;<br>• only `ask-*` beads close on reply, while `ask-law`/`ask-suit` are parsed as law.<br>The enact line `<slug>: <statute>` splits on the first colon and does not double the `law-` prefix. | COR, CTR | T1 cert (cargo) |
-| UC-cockpit-observability-30 | Panel write paths: close, comment, archive, enact and premise-reject call `bd`/`rule.sh` with the right arguments and actor, and surface failure. | CTR, FC | T2 bCI (stub bd recording argv), **gap** |
 | UC-cockpit-observability-31 | Loom `/api/beads` serves only live work:<br>• typed edges are hoisted once, and dangling or closed edges are dropped and counted;<br>• JSON-escaped titles survive;<br>• an advisory preamble before the JSON is tolerated;<br>• two requests within the cache window cost one bd call;<br>• over budget returns 503, and a bd failure returns 502, never an empty graph;<br>• static routes are served and unknown paths return 404. | COR, FC, PERF, CTR | T1 cert (fake bd) + one T2 real-bd shape row |
 | UC-cockpit-observability-32 | Loom `/api/ops` decodes `cockpit.env` shell quoting exactly, exposes only `SP_` keys, and leaves absent keys absent. An unreadable file is an error. It reports `halted` and `cockpit_env_age_s`. | COR, FC | T1 cert (ops.rs) + the HTTP route in endpoint.rs |
 | UC-cockpit-observability-33 | Loom `model.js`:<br>• derives components, depth and width;<br>• excludes closed, provenance and dangling edges, and collapses duplicates;<br>• honours the configured labels;<br>• groups by repo and epic;<br>• uses a 14-day arrivals flow;<br>• parses real bd JSON.<br>The shipped page carries no embedded payload. | COR, CFG, CTR | T1 cert (node --test) + T2 contract row |
@@ -308,10 +303,6 @@ Current cost is the ci_secs from main-push run 35947142904. The Rust sources car
 | 24 | test-drain-banner.sh (5); test-snap-stale-threshold.sh (7) | T2: 2 + 4 + 6 | KEEP drain-banner. **Cross-area:** test-world-drain.sh (58 s, instance-lifecycle) duplicates it case for case, so keep 2 s here. Move quota::STALE badge INTO probe-fault's table. KEEP snap-stale-threshold as the three-reader contract. |
 | 25 | test-cockpit-snap-absent.sh (7) | T2, 2 | KEEP. Drop the duplicate render: the positive control and "no snapshot" run the same fixture. |
 | 26 | test-mail-pane.sh::health renders MAIL, CTX/SELF/GOV absent; test-cockpit-queue(-section).sh::pane; test-cockpit-gate.sh::LAND row; test-cockpit-fuse.sh::lease | T2 | KEEP, folded into the renderer table. Move the mail `done`/sendmail cases in test-mail-pane.sh to operator-channel. |
-| 27 | render.rs::every_row_fits_the_pane, a_threaded_item_fits_the_pane, the_alerts_view_fits_every_geometry (three copies of one geometry sweep), plus 20 editor and age cases; main.rs scroll ×5 | T1, billed in test-panel.sh 18 s | KEEP. Merge the three geometry tests into one property test over `View::ALL`. **Move to a native cargo job** with a cached target (see §7). |
-| 28 | store.rs (31); model.rs alert labels (3); render.rs alerts (10) | T1 | KEEP store.rs + model.rs. Trim render.rs alert cases to the markers only; the filtering is already pinned in store.rs. |
-| 29 | render.rs FYI/ALERTS/p-reject footers (~16); model.rs is_ask/is_suit/enact parse (19); test-pane-fyi.sh (7 filtered re-runs) | T1, plus a 17 s duplicate | KEEP the Rust tests. **DELETE test-pane-fyi.sh**: it re-runs a subset of test-panel.sh, and its only extra (per-test names) comes from reporting (§7). DELETE the tautological model.rs::reject_premise_* ×2 and render.rs::the_store_order_stays_oldest_first. |
-| 30 | none | — | **GAP** (§6) |
 | 31 | beads.rs (4); endpoint.rs (5) via test-loom.sh | T1 + T3, 31 | KEEP beads.rs. endpoint.rs: **DEMOTE 4 of 5 tests to T2** against a fake `bd` that serves canned JSON and counts calls (cache, budget 503, failure 502, static routes). Keep `the_payload_is_bounded…` as the real-bd shape row. |
 | 32 | ops.rs (7); test-loom-ops.sh (8, **never runs in CI**: 77 skip, no prebuilt binary) | T1; dead T2 | KEEP ops.rs. **DELETE test-loom-ops.sh**; move its `/api/ops` route, `halted` and `cockpit_env_age_s` cases into endpoint.rs. Its header claims that "the gate covers `cargo test --lib`", which is false. |
 | 33 | test-loom-page.sh (13) | T3, 9 | **DEMOTE-TO-T1**: move 12 arms to `node --test` over fixture.json. The real-bd arm moves to the cockpit-bd-contract suite. The static page-shape greps become T0. Fix: missing node exits 0, not 77. |
@@ -333,9 +324,7 @@ Current cost is the ci_secs from main-push run 35947142904. The Rust sources car
 
 ## 4. Duplicate clusters
 
-1. **Panel cargo suite run twice.** test-panel.sh (18 s) runs all 120 tests in the panel crate. test-pane-fyi.sh (17 s) runs `cargo test` 7 more times with name filters (fyi, insight, enacted, statute, dismiss, promoted, why_it_matters), and each filter re-links; a test matching two filters runs twice.
-   - **Evidence:** the mapper's overlaps for all four panel .rs files. test-pane-fyi's only unique assertion is a "≥15 matched" count.
-   - **Keep:** test-panel.sh, moved to a native cargo job. **Delete** test-pane-fyi.sh. **Saves 17 s.**
+1. Retired with the old panel.
 2. **Queue section tested twice.** test-cockpit-queue.sh and test-cockpit-queue-section.sh use the same fixture shape:
    - CERTIFIED leads to next, BATCHED to batch, no landstate to anomaly;
    - `queue/open` with PR 42;
@@ -360,8 +349,7 @@ Current cost is the ci_secs from main-push run 35947142904. The Rust sources car
    - **Keep:** one table-driven T1 suite parameterised by script, with an injected tick.
 10. **Loom parser and filtering tested at unit and HTTP level.** ops.rs against test-loom-ops.sh (apostrophes, absent key), and beads.rs against endpoint.rs (drop closed, hoist edges, `dropped_edges`).
     - **Keep:** the unit tests, plus one HTTP shape row. Delete test-loom-ops.sh, which is dead in CI anyway.
-11. **Panel geometry sweep written three times.** render.rs::every_row_fits_the_pane, a_threaded_item_fits_the_pane and the_alerts_view_fits_every_geometry each sweep the same geometries (107×19, 100×16, 60×8, 40×5).
-    - **Keep:** one sweep over views × modes × content.
+11. Retired with the old panel.
 12. **Drain banner duplicated across areas.** test-drain-banner.sh (2 s) and test-world-drain.sh (58 s, instance-lifecycle area) cover it case for case.
     - **Keep:** test-drain-banner.sh. The saving is booked in the instance-lifecycle area.
 13. **Pane-tagging and mail-pane checks across three tmux servers.** the retired rebuild and layout-mail suites and test-cockpit-layout-identity.sh each started a server.
@@ -393,13 +381,6 @@ Current cost is the ci_secs from main-push run 35947142904. The Rust sources car
    - The tiered-collector loops over probe names but omit it.
    - **Needed:** a T1 table covering the refused, empty, one-fired-per-class and bad-timestamp cases.
 2. **The `strand_keys` computation is untested at the collector.** `SP_STRANDS`, `SP_STRAND_GHOST`, `SP_STRAND_OTHER` and `SP_STRANDS_ESCALATED` are only **seeded** into snapshots (probe-fault line ~119, and watchtower). Nothing checks that the collector derives them correctly, or gives `?` on bd failure.
-3. **Panel write paths** (UC-30): `model.rs::close_decision`, `comment`, `run_as` (actor) and the enact → `rule.sh` call, and `store.rs::refresh`/`run` (the bd subprocess), all have no test. The mapper notes the event loop, key dispatch and `PANEL_FIXTURE --once` are untested too.
-   - These are the only cockpit paths that **change bead state**; the boundary says they must be explicit and must surface failure.
-   - **Needed:** a T2 stub-bd argv recorder, plus a failure-relay case like test-resolve-output.sh.
-4. **The panel reads a bd shape nobody checks.** store.rs fixtures are hand-shaped "like `bd list --all --json`", and no test checks them against real bd output (loom does this; the panel does not).
-   - **Needed:** one row in the bd-contract suite that feeds real `bd list --all --json` output into `Snapshot` parsing.
-5. **cockpit/panel/tests/fixture.json is dead.** No cargo test and no shell suite reads it.
-   - **Needed:** a golden-frame test via `PANEL_FIXTURE … --once` (which would cover the untested `--once` path), or delete the file.
 6. **Loom `read_world_state`/`check_sentinel`** (loom/src/ops.rs: the `world.halted` stamp and the systemctl sentinel probe) have no unit test. Only `halted=false` is checked, in a suite that never runs in CI.
 7. **`append_history` and cockpit-history.csv.** `spira/cockpit.sh:1921` has a load-bearing subshell comment: sourcing the snapshot would leak the previous pass's keys into a failed probe. No test covers that leak. test-beads-sparklines.sh only asserts the Python block does **not** reference history.
 8. **Positive supervised path.** test-cockpit.sh never checks that INVOCATION_ID **matching** the unit writes the snapshot, so a fence that refuses everything would pass.
@@ -421,9 +402,8 @@ Current cost is the ci_secs from main-push run 35947142904. The Rust sources car
 
     **Needed:** fix each suite, and add a T0 fence that every `cockpit.sh`/`health.sh`/`layout.sh` invocation in a test runs under `env -i` or a pinned `-L` socket.
 13. **Reporting.**
-    - 120 panel tests and ~16 loom tests each collapse to **one** ok/FAIL line in the suite record.
+    - ~16 loom tests collapse to **one** ok/FAIL line in the suite record.
     - The summary line appears in 6 different wordings across this area ("N ok, M fail", "N passed, M failed", "RESULTS: …", "Results: …", em-dash style).
-    - test-panel.sh's header says 97 tests; the actual count is 120.
 
     This area needs the shared reporting contract before any timing comparison means anything.
 

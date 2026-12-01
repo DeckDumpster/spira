@@ -296,7 +296,7 @@ unset _spira_env_bootstrap _spira_env_bootstrap_rc
 # WHAT IS EXPORTED, AND WHAT MUST NEVER BE.
 #
 # EXPORTED, because the readers are not all shell: a python one-liner, a dwarf's session and
-# the Rust attention panel are all children of a process that sourced this file, and the
+# the ops pane are all children of a process that sourced this file, and the
 # alternative — threading each value through argv at every call site — is where one gets
 # dropped and the tool silently reads a different database.
 #

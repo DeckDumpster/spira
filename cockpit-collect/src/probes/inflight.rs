@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use runtime::units::Units;
 
 const MAX_ROWS: usize = 12;
-const KINDS: [(&str, &str); 3] = [("dwarf", "dwarves"), ("round", "rounds"), ("gate", "gates")];
+const KINDS: [(&str, &str); 2] = [("dwarf", "dwarves"), ("round", "rounds")];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Row {
@@ -46,7 +46,7 @@ pub fn inflight_keys(_cfg: &Cfg) -> Kv {
 }
 
 fn inflight_keys_with(run: &Path, src: &Dwarves, held: &mut Option<Leases>, rounds: impl FnOnce() -> Option<Vec<Row>>) -> Kv {
-    let sources = [dwarf_rows(run, src, held), rounds(), gate_rows(run)];
+    let sources = [dwarf_rows(run, src, held), rounds()];
     compose(&sources, world(run))
 }
 
@@ -114,15 +114,6 @@ fn round_rows() -> Option<Vec<Row>> {
     )
 }
 
-fn gate_rows(run: &Path) -> Option<Vec<Row>> {
-    let (rows, _, _) = super::gate_run_scan(run);
-    Some(
-        rows.into_iter()
-            .map(|(slug, started, phase, _)| Row { subject: slug, detail: phase, started: started.parse::<i64>().ok(), progress: None })
-            .collect(),
-    )
-}
-
 fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
@@ -163,7 +154,7 @@ pub fn segment(sources: &[Option<Vec<Row>>], world: Option<World>) -> String {
     format!("\u{2699} {}", parts.join(" \u{b7} "))
 }
 
-pub fn compose(sources: &[Option<Vec<Row>>; 3], world: Option<World>) -> Kv {
+pub fn compose(sources: &[Option<Vec<Row>>; 2], world: Option<World>) -> Kv {
     let mut out = Kv::new();
     let mut total = 0;
     for (i, (one, _)) in KINDS.iter().enumerate() {
@@ -254,14 +245,13 @@ mod tests {
 
     #[test_id(t6y9k31)]
     #[test]
-    fn one_dwarf_one_round_one_gate_all_show_with_progress() {
+    fn one_dwarf_one_round_all_show_with_progress() {
         let src = [
             Some(vec![row("sp-1", "warden", None)]),
             Some(vec![row("spira/b1", "certifying", Some((412, Some(475))))]),
-            Some(vec![row("spira-x", "pre-merge", None)]),
         ];
         let kv = compose(&src, Some(World::Running));
-        assert_eq!(get(&kv, "SP_INFLIGHT_SEG"), "\u{2699} 1 dwarf \u{b7} 1 round (412/475) \u{b7} 1 gate");
+        assert_eq!(get(&kv, "SP_INFLIGHT_SEG"), "\u{2699} 1 dwarf \u{b7} 1 round (412/475)");
         assert_eq!(get(&kv, "SP_INFLIGHT_ROUND_N"), "1");
         assert_eq!(get(&kv, "SP_INFLIGHT_ROW1"), "round|spira/b1|certifying|100|412|475");
     }
@@ -269,18 +259,18 @@ mod tests {
     #[test_id(t5ppfxr)]
     #[test]
     fn everything_stopped_is_idle() {
-        let src = [Some(vec![]), Some(vec![]), Some(vec![])];
+        let src = [Some(vec![]), Some(vec![])];
         assert_eq!(get(&compose(&src, Some(World::Running)), "SP_INFLIGHT_SEG"), "\u{2699} idle");
     }
 
     #[test_id(t9aqgqp)]
     #[test]
     fn an_unreadable_source_is_a_question_mark_never_idle() {
-        let src = [Some(vec![]), None, Some(vec![])];
+        let src = [Some(vec![]), None];
         let kv = compose(&src, Some(World::Running));
         assert_eq!(get(&kv, "SP_INFLIGHT_SEG"), "\u{2699} ?rounds");
         assert_eq!(get(&kv, "SP_INFLIGHT_ROUND_N"), "?");
-        let all_dark = [None, None, None];
+        let all_dark = [None, None];
         assert!(!get(&compose(&all_dark, Some(World::Running)), "SP_INFLIGHT_SEG").contains("idle"));
         assert!(get(&compose(&src, None), "SP_INFLIGHT_SEG").contains("?world"));
     }
@@ -288,9 +278,9 @@ mod tests {
     #[test_id(tjjsrzp)]
     #[test]
     fn drain_reads_draining_with_work_and_drained_without() {
-        let busy = [Some(vec![row("sp-1", "g", None)]), Some(vec![]), Some(vec![])];
+        let busy = [Some(vec![row("sp-1", "g", None)]), Some(vec![])];
         assert_eq!(get(&compose(&busy, Some(World::Draining)), "SP_INFLIGHT_SEG"), "\u{2699} 1 dwarf \u{b7} draining");
-        let idle = [Some(vec![]), Some(vec![]), Some(vec![])];
+        let idle = [Some(vec![]), Some(vec![])];
         assert_eq!(get(&compose(&idle, Some(World::Draining)), "SP_INFLIGHT_SEG"), "\u{2699} drained");
     }
 
@@ -361,7 +351,7 @@ mod tests {
     #[test_id(tf58mjn)]
     #[test]
     fn an_unknown_total_is_shown_as_unknown() {
-        let src = [Some(vec![]), Some(vec![row("a", "certifying", Some((3, None)))]), Some(vec![])];
+        let src = [Some(vec![]), Some(vec![row("a", "certifying", Some((3, None)))])];
         assert!(get(&compose(&src, Some(World::Running)), "SP_INFLIGHT_SEG").contains("(3/?)"));
     }
 }

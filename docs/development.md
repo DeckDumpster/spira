@@ -60,20 +60,20 @@ Generic mechanism. A colleague clones this and it carries none of the operator's
 | `heimdall/` | the watchdog over the loop (Rust) — reads timestamps and counters, raises or clears an alert bead. Its only power is speech: it repairs nothing, restarts nothing and calls nothing |
 | `repo-contract/` | what a repository declares about the environment its check rows run in (Rust library and the `repo-contract check` binary) — the flake dev shell `work checks` enters, read by `nix print-dev-env` and cached by the flake's content |
 | `skew/` | is the activated release the latest published (Rust) — the hourly check that the installed release matches the most recent release tag; also the landing gate's fence against work landing in a copy nothing executes |
-| `doctor/` | preflight (Rust), read-only except one reserved probe event — every missing program, unreadable database, unmapped repository and unbuilt panel, named in one pass |
+| `doctor/` | preflight (Rust), read-only except one reserved probe event — every missing program, unreadable database, unmapped repository and unbuilt program, named in one pass |
 | `census/` | the Mimir census (Rust) — failure classes ranked by frequency from the events table, with open-remedy suppression |
 | `spira/incident.sh` | turns a production event into a bead Ops can claim — systemd OnFailure or an arbitrary payload, through one control-store row per unfiled reference; deduplicates by external_ref |
 | `spira/statutes/` | the SEED statute book, one file per statute. Statutes live in the beads KV store, which is per-installation, so a clone gets the mechanism and none of the law unless it ships as text |
 | `spira/seed.sh` | writes those statutes into a fresh database, and never over one already in force |
 | `spira/bare-main.sh` | operator tool: `check` or `apply [repo]` makes a repository's main worktree bare while its linked worktrees stay working |
-| `cockpit/` | the decisions panel (Rust) and the ops pane — how a human sees what the harness is doing and answers what it asks. Generic; it reads whatever database it is pointed at |
+| `cockpit/` | the ops pane (Rust) — how a human sees what the harness is doing and answers what it asks. Generic; it reads whatever database it is pointed at |
 | `loom/` | Loom — a Rust read endpoint over the live beads graph with a per-request budget; refuses to start without a database so it cannot silently serve another harness's graph |
 | `systemd/` | unit TEMPLATES. The units in force on a machine are generated from these, never edited in place |
 | `install/` | the installer crate (spira-install, units-install, unit-ensure): nine sequential phases — preflight, conflict checks, config, build, database, units, hooks, cockpit, verify — ending with ready.sh |
 | `spira/uninstall.sh` | inverse of install.sh; walks owned.sh so the two cannot drift; instance-aware and refuses to guess when multiple instances are installed |
 | `spira/owned.sh` | single declaration of what one installation owns outside the checkout — the load-bearing contract walked by both installer and uninstaller |
 | `spira/ready.sh` | postflight: seven readiness checks after install; exit 3 when installed-but-not-ready |
-| `spira/build.sh` | builds Loom and the cockpit panel; a clone that skips this gets a service that exits 2 and an empty panel |
+| `spira/build.sh` | builds Loom and the cockpit programs; a clone that skips this gets a service that exits 2 and an empty pane |
 | `spira/configure.sh` | bootstraps ~/.config/spira/spira.toml on first install; never overwrites an existing file |
 | `testenv/src/container.rs` | rootless podman container with user systemd for the install-rehearsal suite tier |
 | `docs/` | spike investigations and evidence files from the harness's own development |

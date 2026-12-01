@@ -7,13 +7,11 @@ members = [
     "spira-world",
     "heimdall",
     "loom",
-    "cockpit/panel",
     "cockpit-collect",
     "ctx-meter",
     "cockpit/ops",
     "broker",
     "czar-pass",
-    "supervise",
     "spira-config",
     "spira-store",
     "perf-watch",
@@ -57,7 +55,6 @@ members = [
     "queue",
     "dwarf",
     "gate",
-    "gate-run",
     "gate-diag",
     "gate-check",
     "testkit",
@@ -190,8 +187,6 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.sim]
 opt-level = 2
-# sim-replay runs whole captured days through these; at opt-level 0 its one case outran the
-# suite case deadline (52 s here, 20 s optimised).
 [profile.dev.package.spira-desired-state]
 opt-level = 2
 [profile.dev.package.state-store]
@@ -256,8 +251,6 @@ opt-level = 2
 opt-level = 2
 [profile.dwarf.package.sim]
 opt-level = 2
-# sim-replay runs whole captured days through these; at opt-level 0 its one case outran the
-# suite case deadline (52 s here, 20 s optimised).
 [profile.dwarf.package.spira-lc]
 opt-level = 2
 [profile.dwarf.package.spira-desired-state]

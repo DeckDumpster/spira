@@ -137,7 +137,7 @@ version_probe = "node --version"
 [[dep]]
 name = "cargo"
 tier = "optional"
-purpose = "building the decisions panel; not needed to run the loop"
+purpose = "building the harness from source; not needed to run the loop"
 version_min = "1.78.0"
 version_probe = "cargo --version"
 
@@ -389,13 +389,6 @@ version_min = ""
 version_probe = "readlink -f \"$(command -v gate-diag)\""
 
 [[dep]]
-name = "gate-run"
-tier = "release"
-purpose = "Spira's gate-run binary, from the release's bin/"
-version_min = ""
-version_probe = "readlink -f \"$(command -v gate-run)\""
-
-[[dep]]
 name = "gh-intake"
 tier = "release"
 purpose = "Spira's gh-intake binary, from the release's bin/ — ingest, and the GitHub closeout verb the operator and the queue call"
@@ -443,13 +436,6 @@ tier = "release"
 purpose = "Spira's mail binary, from the release's bin/ — Maildir send/read/sendmail/tidy (replaces spira/mail.sh, sp-ooh1k)"
 version_min = ""
 version_probe = "readlink -f \"$(command -v mail)\""
-
-[[dep]]
-name = "panel"
-tier = "release"
-purpose = "Spira's panel binary, from the release's bin/"
-version_min = ""
-version_probe = "readlink -f \"$(command -v panel)\""
 
 [[dep]]
 name = "queue"
@@ -583,13 +569,6 @@ tier = "release"
 purpose = "Spira's spira-lint binary, from the release's bin/"
 version_min = ""
 version_probe = "readlink -f \"$(command -v spira-lint)\""
-
-[[dep]]
-name = "spira-supervise"
-tier = "release"
-purpose = "Spira's spira-supervise binary, from the release's bin/"
-version_min = ""
-version_probe = "readlink -f \"$(command -v spira-supervise)\""
 
 [[dep]]
 name = "mender"
@@ -863,10 +842,3 @@ tier = "release"
 purpose = "Spira's pilgrim-login binary, from the release's bin/ — signs a headless Claude Code in to an MCP server as the pilgrim, with the login code from the broker and the approval completed in the pinned Playwright image"
 version_min = ""
 version_probe = "readlink -f \"$(command -v pilgrim-login)\""
-
-[[dep]]
-name = "sim-replay"
-tier = "release"
-purpose = "Spira's sim-replay binary, from the release's bin/ — replays the captured fixture days on the simulator and runs the replay checks"
-version_min = ""
-version_probe = "readlink -f \"$(command -v sim-replay)\""

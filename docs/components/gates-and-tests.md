@@ -15,8 +15,7 @@ onto its landing ref, not the branch as its author last saw it.
 
 A dwarf (worker session) has a branch for a bead (work item) and wants it certified.
 
-1. The caller starts the gate. A dwarf can go through [`gate-run`](../../gate-run/README.md), which runs the
-   gate detached and can be polled; the landing pass queues a job that the runtime task `gate.worker` picks
+1. The caller starts the gate. The landing pass queues a job that the runtime task `gate.worker` picks
    up, using the [`gate-worker`](../../gate-worker/README.md) library. Both end in the same program,
    [`gate`](../../gate/README.md).
 2. The gate merges the branch onto its landing ref and reads the gate definition, the file `gate.steps`,
@@ -66,7 +65,6 @@ whenever its inputs change, so runs find it ready.
 | Crate | What it is | Document |
 |---|---|---|
 | `gate` | Judges one branch merged onto its landing ref and prints a verdict. | [gate](../../gate/README.md) |
-| `gate-run` | Runs the gate detached so callers with short timeouts can poll for the verdict. | [gate-run](../../gate-run/README.md) |
 | `gate-worker` | The logic that drains the landing pass's queue of gate jobs, run by the task `gate.worker`. | [gate-worker](../../gate-worker/README.md) |
 | `gate-diag` | Turns a finished batch's result files into JSON, JUnit and a printed diagnosis. | [gate-diag](../../gate-diag/README.md) |
 | `gate-check` | Watches the workflow runs that beads wait on, and files beads for flaky suites and a red main branch. | [gate-check](../../gate-check/README.md) |
@@ -128,8 +126,7 @@ What this group offers:
 - To [Rounds and landing](rounds-and-landing.md): the verdict the landing pass waits for, filed by
   `gate-worker`; the tree certificate the landing queue requires; the `testenv` runner; the deny list; and the
   flip handling the round shares.
-- To [Dwarves and work](dwarves-and-work.md): `gate-run` as the way a dwarf certifies its branch, and
-  `testenv` for running tests before that.
+- To [Dwarves and work](dwarves-and-work.md): `testenv` for running tests before a branch is certified.
 - To [Runtime tasks](runtime-tasks.md): the `gate-check` engine, run as the task `gate.check`; the
   `gate-worker` library, run as `gate.worker`; and the `testenv` cap check, run as `watch.testenv_cap`.
 - To [Detection and repair](detection-and-repair.md): the topics `gate/<repo>/<bead>` and `test/<id>/red`,

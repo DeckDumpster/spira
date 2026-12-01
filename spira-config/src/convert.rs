@@ -141,7 +141,7 @@ pub fn spira_section_with(
                 Err(e) => errors.push(format!("spira.conf: {e}")),
             },
             "SPIRA_LC_BIN" | "SPIRA_PANEL" | "SPIRA_BROKER_BIN" | "SPIRA_CZAR_PASS_BIN" | "SPIRA_QUEUE_WATCH_BIN"
-            | "SPIRA_SUPERVISE_BIN" | "SPIRA_LANDING_PASS_BIN" | "SPIRA_TSD_BIN" | "SPIRA_TSD_LIFECYCLE_EXPORT_BIN"
+            | "SPIRA_LANDING_PASS_BIN" | "SPIRA_TSD_BIN" | "SPIRA_TSD_LIFECYCLE_EXPORT_BIN"
             | "SPIRA_RECONCILER_BIN" | "SPIRA_TEST_PLAN_BIN" | "SPIRA_RECONCILER_FLOW_BIN" | "SPIRA_LOOM_BIN" => warnings.push(format!(
                 "spira.conf: {key} is retired (sp-gypjk: tools are invoked by name) and ignored — remove it"
             )),
@@ -150,6 +150,8 @@ pub fn spira_section_with(
                     if let Some(v) = conf_value(rk, val, warnings) {
                         s.0.insert(rk.field.clone(), v);
                     }
+                } else if let Some(rk) = retired_conf_key(other) {
+                    warnings.push(format!("spira.conf: {other} is retired ({}) and ignored — remove it", rk.bead));
                 } else {
                     errors.push(format!(
                         "spira.conf: unknown key {other}, refused (not in conf.sh's SPIRA_CONF_KEYS \
@@ -164,6 +166,11 @@ pub fn spira_section_with(
     } else {
         Err(errors)
     }
+}
+
+fn retired_conf_key(key: &str) -> Option<&'static crate::RetiredKey> {
+    let field = key.strip_prefix("SPIRA_")?.to_lowercase();
+    crate::RETIRED_SPIRA_KEYS.iter().find(|r| r.key == field)
 }
 
 fn is_lane_ident(s: &str) -> bool {

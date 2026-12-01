@@ -9,7 +9,6 @@ archivist/src/main.rs
 cockpit-collect/src/probes/mod.rs
 cockpit/ops/src/health_main.rs
 cockpit/ops/src/rebuild.rs
-gate-run/src/main.rs
 groomer/src/main.rs
 groomer/src/seam.rs
 install/src/bootstrap.rs

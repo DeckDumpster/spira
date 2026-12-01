@@ -51,9 +51,8 @@ and going does not mark the resident publisher gone.
 
 - Control-plane conditions `conditions/heimdall/<key>` of type `Alert` in the lifecycle store, written through
   `spira-lc condition set|clear`. There is one condition per cause: a cause that returns re-raises the same
-  key. The message's first line is the alert's title (`alerts::message_of`), which the cockpit's attention
-  panel shows. The store counts flaps and forgets an acknowledgement when a condition returns; the
-  acknowledgement and silence fields of a condition belong to the panel, and this crate never writes them.
+  key. The message's first line is the alert's title (`alerts::message_of`). The store counts flaps and forgets an acknowledgement when a condition returns; this
+  crate never writes a condition's acknowledgement or silence fields.
 - `<run>/heimdall.alerts.json`, the fallback file: a JSON object with `at`, `db_reachable`, `db_write_ok`,
   `why` and the list of firing alerts. It exists only while the store could not be written.
 - The debounce counters, the alarm set and the broker outage record are not files here; the task journals

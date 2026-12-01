@@ -50,7 +50,7 @@ set -uo pipefail
 # AND-scoped: an epic must carry ALL of these labels to be in Spira's partition.
 SPIRA_EPIC_LABELS="${SPIRA_EPIC_LABELS:-spira}"
 # The human edge. A completed pilgrimage is an OUTCOME — what happened — so it is emitted as
-# `ask.sh note`, a closed `event` bead the panel's NOTIFICATIONS view reads. It used to be
+# `ask.sh note`, a closed `event` bead. It used to be
 # emitted as `ask.sh insight`, and that was the defect: an insight is what was LEARNED and
 # might become law, and two announcements (sp-94h, hq-5enm) sat in that queue as outcomes
 # wearing an insight's label because there was only one bin.

@@ -201,7 +201,7 @@ pub trait Beat: Send + Sync {
     fn trace_mtime(&self) -> i64;
     /// The byte offset where the trace's last line that is not a client heartbeat ends.
     fn trace_progress(&self) -> u64;
-    /// `dwarf_fuse_minutes` (an integer, or `?`/`gate`).
+    /// `dwarf_fuse_minutes` (an integer, or `?`).
     fn fuse(&self) -> String;
     /// `trace_last`, first `n` bytes.
     fn trace_last(&self, n: usize) -> String;

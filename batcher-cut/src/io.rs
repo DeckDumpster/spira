@@ -7111,7 +7111,7 @@ mod leftover_path_tests {
         let root = testkit::TempDir::new("leftover-clear");
         let wt = root.path().join("wt/.batcher-alpha");
         std::fs::create_dir_all(wt.join("target/release")).unwrap();
-        std::fs::write(wt.join("target/release/spira-supervise"), "x").unwrap();
+        std::fs::write(wt.join("target/release/leftover"), "x").unwrap();
         let _git = worktrees(None);
         let cleared = worktree_reset(&repo(), &wt, "sha").unwrap();
         assert!(cleared.is_some_and(|c| c.contains("not a worktree")), "the outcome names the clearing");

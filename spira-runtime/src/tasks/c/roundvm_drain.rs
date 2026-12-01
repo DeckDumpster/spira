@@ -9,8 +9,7 @@
 //!   calendar, not the 5 m interval the catalogue lists. **Code over catalogue, noted.**
 //! - **Contract:** interval 5 min from the previous tick (P1). Alignment to wall `:00/:05` is not
 //!   load-bearing: the decision compares the VM's ready age to a bound, so firing at :03 instead
-//!   of :05 changes nothing. Taking the interval also avoids the S8 parser gap: `sim/src/units.rs:65-75`
-//!   does not parse the `0/5` step syntax.
+//!   of :05 changes nothing.
 //! - **Catch-up:** none needed; an overdue tick is the next tick.
 //! - **Wakes (proposed):** `round.finished` / `roundvm.released` would let the drain run as soon as a
 //!   VM falls idle, but the bound is 30 min, so the tick alone suffices. Not added.

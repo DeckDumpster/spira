@@ -30,12 +30,3 @@ statement = "The Claude Code SessionStart hook, run as its registered command un
 id = "UC-operator-launchers-06"
 tier = "T3"
 statement = "The Claude Code status-line meter, run as its registered command under the client's minimal environment (no Spira variable at all), runs and exits 0."
-
-[[use_case]]
-id = "UC-operator-launchers-07"
-tier = "T3"
-statement = "The attention-panel launcher (`cockpit/panel-run.sh`), started by tmux into a pane carrying the tmux server's environment, resolves its configuration and runs."
-[use_case.uncovered]
-reason = "needs a tmux server and a panel with a tty; no scenario drives a pane yet"
-date = "2026-10-06"
-bead = "sp-6c4wc4"

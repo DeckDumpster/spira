@@ -34,9 +34,8 @@ The window `rebuild` produces has three panes, and these are the only programs t
 | Mail pane | Bottom-left, optional | The `COCKPIT_MAIL` command, when its program is installed | `layout up`; respawned by `layout ensure` |
 | Ops pane | Full-height right column | `lc-view tui 15` | `layout up`; respawned by `layout ensure` |
 
-Two other terminal programs in this group are built and shipped but started by nothing: `panel` (a list of
-asks, insights, notifications and alerts with one-key acts) and `health` (a text rendering of
-`<run>/cockpit.env`). Neither occupies a pane. Each runs only when someone starts it by hand.
+One other terminal program in this group is built and shipped but started by nothing: `health` (a text
+rendering of `<run>/cockpit.env`). It occupies no pane and runs only when someone starts it by hand.
 
 Dashboard panes are found by a tmux pane option, `@cockpit`, set to `health` (the ops pane) or `mail`, never
 by index. A separate `cockpit` session links the first windows of the `brain` and `hunk` sessions so one
@@ -133,8 +132,6 @@ is ended from the cockpit as it runs:
 | The Concierge relays an answer given in conversation | `reply <bead> "<text>"` | Comment on the bead, threaded mail answer, hold lifted, a live dwarf on the bead is told |
 | The ask no longer applies | `resolve <bead> "<reason>"` | The ask bead is closed with its evidence and its hold withdrawn. Refused for a work bead |
 
-The `panel` program can also close an ask as the operator and lift its hold, when someone runs it.
-
 The scheduler closes asks on its own in two cases, reusing the `resolve` library: an ask whose stated
 clearing condition has become true (`asks.moot`), and an ask carrying a verification command that now passes
 (`asks.verify`).
@@ -158,7 +155,6 @@ comment threads survive edits.
 | Crate or script | What it is | Document |
 |---|---|---|
 | `cockpit-ops` | The layout (`layout`, `rebuild`), the ops pane (`lc-view`), the ops document's reads, `reply` / `resolve`, and the unstarted `health` renderer | [cockpit/ops/README.md](../../cockpit/ops/README.md) |
-| `panel` | A terminal list of asks, insights, notifications and alerts with one-key acts. Started by nothing; no pane shows it | [cockpit/panel/README.md](../../cockpit/panel/README.md) |
 | `cockpit-collect` | The probes and the tier machinery that produce `cockpit.env` | [cockpit-collect/README.md](../../cockpit-collect/README.md) |
 | `ctx-meter` | The status line and the context and rate-limit figures behind it | [ctx-meter/README.md](../../ctx-meter/README.md) |
 | `cr` | Code review draws, from pick to findings | [cr/README.md](../../cr/README.md) |
@@ -168,7 +164,6 @@ comment threads survive edits.
 | `concierge.sh` | Start, resume, attach to, wake and stop the Concierge session | This document |
 | `cockpit/tmux-env.sh` | Removes a client session's identity variables from a tmux server's environment | This document |
 | `cockpit/remote/` | The `cockpit` session that links the Concierge and the diff reviewer, and the dialer for it | This document |
-| `cockpit/panel-run.sh` | Launcher that gives `panel` its environment. Called by nothing | [cockpit/panel/README.md](../../cockpit/panel/README.md) |
 | `cockpit/verify-asks.sh`, `cockpit/moot-sweep.sh`, `cockpit/db.sh` | Shell forms of the two ask sweeps and their shared database helper. Called by nothing; the scheduler tasks do this work | This document |
 | `aerc/` | Example mail client configuration and the accept-default key | This document |
 
@@ -181,9 +176,9 @@ Units: `systemd/cockpit-ensure.service` (oneshot, `layout ensure`) and `systemd/
 |---|---|
 | [Runtime](runtime.md) and [runtime tasks](runtime-tasks.md) | The scheduler is the only process that gathers. It runs the three `cockpit-tier-*` tasks, writes `cockpit.env` and the ops document through this group's libraries, keeps status files current (`ctx.status`), and starts the two units (`cockpit.ensure`, `concierge.ensure`). The `reconciler` crate reads `<run>/cockpit.moved` and the installed tmux hooks in its cockpit check. `SPIRA_RUNTIME_COCKPIT_TIER_WRITE` turns the writing off on a scheduler that must not write. With no scheduler, panes show stale or missing data and say so |
 | [Stores](stores.md) | Every bead and lifecycle read or write goes through `spira-store`: over the store's socket where a verb is served, through the `spira-lc` program otherwise. Subprocess sites are marked `FORK-EDGE:` and each crate's `no_fork_edges` test refuses an unmarked one. In the other direction, `loom` renders the ops document and `cockpit.env` as web pages using `cockpit_ops::lcview`, `lctui`, `sections` and `health` |
-| [Lifecycle](lifecycle.md) | An ask hold is lifecycle state. `reply`, `resolve` and `panel` lift it only through lifecycle verbs (`reply`, `close-ask`, `withdraw-ask`), never by editing a row |
-| [Messaging and law](messaging-and-law.md) | Asks are found and answered as mail carrying `X-Spira-Work-Bead`, `X-Spira-Kind` and `X-Spira-Default` headers. The Concierge's brief embeds the statute book, and `panel` enacts statutes through `rule.sh` |
-| [Detection and repair](detection-and-repair.md) | `rebuild` prints `watchd status`. `watchtower` parses `cockpit.env` with `cockpit_ops::health`. When run, `panel` lists the watchdog's conditions and may acknowledge or silence them, never close them |
+| [Lifecycle](lifecycle.md) | An ask hold is lifecycle state. `reply` and `resolve` lift it only through lifecycle verbs (`reply`, `close-ask`, `withdraw-ask`), never by editing a row |
+| [Messaging and law](messaging-and-law.md) | Asks are found and answered as mail carrying `X-Spira-Work-Bead`, `X-Spira-Kind` and `X-Spira-Default` headers. The Concierge's brief embeds the statute book |
+| [Detection and repair](detection-and-repair.md) | `rebuild` prints `watchd status`. `watchtower` parses `cockpit.env` with `cockpit_ops::health`. |
 | [Dwarves and work](dwarves-and-work.md) | The collector's probes read live dwarves and slots. `reply` tells a live dwarf holding the bead about the answer. The archivist reads `ctx-meter env` |
 | [Configuration and releases](configuration-and-releases.md) | Every key is resolved through `spira-config`. Pane commands and units run binaries from `<release>/bin`, and `layout ensure` refuses to run from anywhere else. `release session-hook install` registers `ctx-meter line` as the client's status-line command, and `concierge.sh start` runs it first |
 | [Simulator](simulator.md) | The loop world reads the operations pane's queue section |

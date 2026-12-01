@@ -583,7 +583,6 @@ SPIRA_STATUS_FILE spira-lc/src/close_on_land.rs
 SPIRA_STATUS_FILE spira/lib.sh
 SPIRA_STATUS_MAP spira/lib.sh
 SPIRA_STATUS_SEAM spira/lib.sh
-SPIRA_SUPERVISE_BIN spira-config/src/convert.rs
 SPIRA_SYSTEMCTL doctor/src/real.rs
 SPIRA_SYSTEMCTL install/src/systemctl.rs
 SPIRA_SYSTEMCTL loom/src/lib.rs

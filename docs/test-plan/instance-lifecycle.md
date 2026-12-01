@@ -47,9 +47,9 @@ Where they run: **cert** = certification (every commit, local and gate), **batch
 ### Build and release artefact
 | ID | Requirement | Dims | Tier / where |
 |---|---|---|---|
-| UC-instance-lifecycle-01 | `build.sh` builds loom, panel, broker, czar-pass and spira-supervise, in order, to the `SPIRA_*_BIN` paths. With no cargo it exits 0 and names the lost features. `--skip-build` never invokes cargo. | COR, FC | T1 / cert |
+| UC-instance-lifecycle-01 | `build.sh` builds loom, broker and czar-pass, in order, to the `SPIRA_*_BIN` paths. With no cargo it exits 0 and names the lost features. `--skip-build` never invokes cargo. | COR, FC | T1 / cert |
 | UC-instance-lifecycle-02 | `build-tarball.sh` produces `spira-YYYYMMDDTHHMMSSZ.tar.gz` from a clean checkout, unpacking to a same-named dir. MANIFEST records the source SHA, and `--name` pins stem and timestamp. | COR, CON | T2 / cert |
-| UC-instance-lifecycle-03 | The tarball ships every `@*_BIN@` binary that a non-optional unit's ExecStart references, executable. The build refuses without `--supervise-bin`, and no `sp-*` or `*.fixed` scratch files ship. | FC, CON | T0 (token scan) + T2 (refusal) / cert |
+| UC-instance-lifecycle-03 | The tarball ships every `@*_BIN@` binary that a non-optional unit's ExecStart references, executable. No `sp-*` or `*.fixed` scratch files ship. | FC, CON | T0 (token scan) + T2 (refusal) / cert |
 | UC-instance-lifecycle-04 | `build-tarball.sh verify` accepts a MANIFEST whose commit exists in the source repo and refuses one that does not. | FC | T2 / cert |
 | UC-instance-lifecycle-06 | `release.sh cut` creates an annotated tag listing the bead ids landed since the previous tag, on the repo-map base ref (not hardcoded `main`). A no-op cut creates no tag, and `show` reads the tag back. | COR, CFG | T2 / cert |
 
@@ -123,7 +123,7 @@ The cost column is ci_secs from the main-push run; NA means not run there.
 |---|---|---|---|
 | 01 | test-build.sh::absent cargo, normal run, second run, --skip-build | T1-ish, 4 | KEEP. Make the idempotence case assert on the cargo call log, not on the names printed. |
 | 02, 04 | the retired build-tarball suite::build/name/MANIFEST/verify/wrong commit/--name | T2, 4 | KEEP |
-| 03 | the retired tarball-bins suite::1–5; the retired build-tarball suite::bins present | T2, 1 + dup | the retired tarball-bins suite: MERGE-INTO the retired build-tarball suite (the `--supervise-bin` refusal) and MERGE-INTO the unit-lint T0 (the ExecStart token scan, deriving OPTIONAL from `units.sh` instead of a hand-copied list). Delete release.yml grep (belongs in test-release-workflow). |
+| 03 | the retired tarball-bins suite::1–5; the retired build-tarball suite::bins present | T2, 1 + dup | the retired tarball-bins suite: MERGE-INTO the retired build-tarball suite and MERGE-INTO the unit-lint T0 (the ExecStart token scan, deriving OPTIONAL from `units.sh` instead of a hand-copied list). Delete release.yml grep (belongs in test-release-workflow). |
 | 05 | the retired build-bd-release suite::all | T2, 6 | KEEP |
 | 06 | the retired release suite::1–7 | T2, 6 | KEEP. Drop case 8 (a trivially-true self-check). |
 | 08 | test-activate.sh::basic, dry-run; test-rollback.sh::activate-A/B; test-loop-readonly.sh::activate/ro; test-artifact-install.sh::activate | T2, 2 (+4 +12 +152 dup legs) | KEEP test-activate.sh. Delete the activate legs elsewhere. |
@@ -206,10 +206,6 @@ The cost column is ci_secs from the main-push run; NA means not run there.
 8. **Timer and unit-file lint.**
    - Files: test-timer-templates, test-verdict-timer (UNITS/_ENABLE_TMPL/periodic, identical awk), test-install-unit-directive render half, test-unit-restart-limits, test-cockpit-unit-notify, the retired tarball-bins suite token scan.
    - **Keep:** one T0 lint hosted by test-timer-templates.sh.
-
-9. **Tarball has `bin/spira-supervise` executable.**
-   - Files: the retired tarball-bins suite case 3, test-build-tarball (identical assertion text).
-   - **Keep:** the retired build-tarball suite.
 
 10. **Watcher unit-name formula.**
     - Files: test-cadence.sh (NA), test-host-unit-names.sh (NA), test-install-instance watcher cases, test-watchd-unit-name.sh (other area, hermetic).

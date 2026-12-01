@@ -93,10 +93,10 @@ mod tests {
     #[test]
     fn a_planted_read_of_a_round_file_is_caught() {
         let t = TempDir::new("cnrf");
-        t.write("cockpit/panel/src/a.rs", "let p = run.join(\"round-progress.json\");\n");
+        t.write("cockpit/ops/src/c.rs", "let p = run.join(\"round-progress.json\");\n");
         t.write("cockpit-collect/src/b.rs", "let r = dir.join(\"rounds/b1.running\");\n");
         t.write("cockpit/x.sh", "cat \"$SPIRA_RUN/round-progress.json\"\n");
-        let got = run(&t, &["cockpit/panel/src/a.rs", "cockpit-collect/src/b.rs", "cockpit/x.sh"]).unwrap();
+        let got = run(&t, &["cockpit/ops/src/c.rs", "cockpit-collect/src/b.rs", "cockpit/x.sh"]).unwrap();
         assert_eq!(got.len(), 3, "{got:?}");
     }
 

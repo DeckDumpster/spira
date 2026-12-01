@@ -52,9 +52,9 @@ Where it runs: **cert** = certification/every commit, **batch** = batch CI, **ma
 | UC-dwarf-execution-06 | Launch argv is a function of the rune: `RUNE_SYSTEM_PROMPT` picks `--system-prompt-file` for replace and `--append-system-prompt-file` otherwise; statutes go to system.md and the bead id to stdin; `RUNE_PROJECT_INSTRUCTIONS=none` gives `--setting-sources user` **in both sweep and bead mode**; `--settings` names `dwarf-fence.sh` only when the hook exists. Shipped runes declare every knob. | C, CF, K | T1 argv builder + T0 rune-schema lint | cert |
 | UC-dwarf-execution-07 | Brief rendering. RESUME names the prior-commit count after rebasing onto a moved base. SLAIN appears only when the last commit is a slay wip salvage. DEADLINE gives the kill time and remaining seconds, or says "no wall-clock deadline". ALREADY_DONE instructs `bd supersede` plus successor verification. No `{{` reaches the model. | C, K | T1 render + T2 temp-git for the count | cert |
 | UC-dwarf-execution-08 | Lease: trace growth renews; silence past `RUNE_LEASE_SECONDS` writes a `.lapsed` marker (quiet seconds, trailing trace) and kills `-$$`. A trailing `result` line is not activity. The pane countdown renders `?` for a missing, empty or garbage lease. | C, R, O | T1 (after extracting the tick) | cert |
-| UC-dwarf-execution-09 | Thrash wall. The fuse probe reads `?` with no worktree, 0 when fresh, N minutes when idle, and `gate` while a live gate pid exists (not for a dead pid). It trips only when fuse≥wall **and** session age≥wall (sp-sv34w). `?` never trips. A trip kills the process group. | C, FC, R | T1 predicate + T2 probe | cert |
+| UC-dwarf-execution-09 | Thrash wall. The fuse probe reads `?` with no worktree, 0 when fresh and N minutes when idle. It trips only when fuse≥wall **and** session age≥wall (sp-sv34w). `?` never trips. A trip kills the process group. | C, FC, R | T1 predicate + T2 probe | cert |
 | UC-dwarf-execution-10 | Session outcome: empty, 429 or refused-after-acting → `refused`; missing trace → `unknown`; tool calls with no terminal record → `killed`; ran to its end → `unlanded`; `api_error_status:null` is not a refusal. Only the last trace segment is judged. A headless session waiting for a background task → `yield-headless`. `outcome_charges` is true only for `unlanded` (and yield-headless, pre-session and lapsed via their branches), and anything unenumerated is free (default deny). | C, FC | T1 | cert |
-| UC-dwarf-execution-11 | Open-bead teardown disposition in precedence order (dwarf.sh `cleanup()` 647-930): capacity → slain → thrash → lapsed → gate-unfinished → decision-blocked → timeout(rc 124, nothing committed) → harness REQUEUE_CAUSE → operator-wait → yield-headless → pre-session → `session_outcome`. Each branch releases the claim, writes its note, log and ledger status, and either charges (lapsed, yield-headless, pre-session, unlanded) or records a `bump_requeue` event (thrash, unjudged-*, the requeue cause). `cleanup` disarms errexit first. | C, FC, O, R | **T1 table** + T3 wiring (4 rows) | cert / batch |
+| UC-dwarf-execution-11 | Open-bead teardown disposition in precedence order (dwarf.sh `cleanup()` 647-930): capacity → slain → thrash → lapsed → decision-blocked → timeout(rc 124, nothing committed) → harness REQUEUE_CAUSE → operator-wait → yield-headless → pre-session → `session_outcome`. Each branch releases the claim, writes its note, log and ledger status, and either charges (lapsed, yield-headless, pre-session, unlanded) or records a `bump_requeue` event (thrash, unjudged-*, the requeue cause). `cleanup` disarms errexit first. | C, FC, O, R | **T1 table** + T3 wiring (4 rows) | cert / batch |
 | UC-dwarf-execution-12 | A harness reopen after a rebase conflict on a closed, committed bead is a requeue, not an attempt. The note reads `Requeue N (rebase-conflict)`, the ledger reads `requeue-rebase-conflict`, and the branch keeps the dwarf's commit. | C, R | T3 | batch |
 | UC-dwarf-execution-13 | Close verdict. A commit naming the bead (branch walk, or landrefs within `SPIRA_VERDICT_WINDOW`) keeps it closed. No commit → reopened with the claim released and a note. Superseded, `delivers:action`, `delivers:beads` with children and `delivers:check` passing all stay closed. **Dwarf and sentinel decide delivers types identically.** | C, FC, K | T1 shared classifier + T2 git landref walk | cert |
 | UC-dwarf-execution-14 | Eviction race: closed while landstate is `EJECTED` or `RED` with an eviction reason at the current tip → reopen with an `eviction-race` note. A stale tip, CERTIFIED, a non-eviction RED or no landstate → stays closed. More than 2 reopens per hour → capped, labelled with the ask label. | C, FC, R | T1 | cert |
@@ -166,7 +166,6 @@ Every seam below turns a full `dwarf.sh` or `sentinel.sh` run on a real Dolt sto
 | G3 | Timeout disposition: rc 124 with nothing committed → no charge, note, ledger `timeout`; and rc 124 **with** a commit falls through | dwarf.sh 826-836; the retired timeout suite checks only line order |
 | G4 | Capacity lost mid-session in a bead dwarf → `capacity_pause_set`, release, ledger `capacity`, no charge | dwarf.sh 715-726; `capacity_reset_at` is referenced only by the archivist's capacity-refusal unit test |
 | G5 | Dwarf-side handling of a slain bead (release, ledger `slain`, no charge) | dwarf.sh 727-734; test-slay.sh tests slay.sh, not the dwarf's cleanup |
-| G6 | Gate still running when the bead is **open** → released, ledger `gate-unfinished`, no charge | dwarf.sh 772-790; test-dwarf-gate-close-silent.sh covers only the closed-bead switch |
 | G7 | Read-after-claim poison race → release, ledger `poison-raced` | dwarf.sh 430-446; grep in the retired timeout suite only |
 | G8 | **Precedence** between teardown branches (e.g. `.thrash` marker plus an open decision blocker; slain during capacity loss) | ordering exists only as `if` order in `cleanup()`; nothing asserts it |
 | G9 | Eviction-race cap: more than 2 `eviction-race` reopens per hour → no reopen, note "Guard defect suspected", ask label | dwarf.sh 1918-1925; flagged untested by the mapper for test-dwarf-eviction-race.sh |
@@ -270,7 +269,7 @@ sp-hgg3e's snapshot import) were both reachable from `origin/main`, so the block
 recorded no longer applied.
 
 Landed: `dwarf_disposition` (lib.sh) — the teardown-decision seam over dwarf.sh `cleanup()`'s
-13 open-bead branches (capacity, slain, thrash bare/streak-charged, lapsed, gate-unfinished,
+12 open-bead branches (capacity, slain, thrash bare/streak-charged, lapsed,
 decision-blocked, timeout, harness requeue-cause, operator-wait, yield-headless, pre-session,
 session_outcome unlanded/not-judged) — and `bead_has_label`, factored out of the
 read-after-claim poison check. `cleanup()` now gathers inputs (short-circuited in the
@@ -279,7 +278,7 @@ consumed early) and performs only the side effects the returned verdict names.
 
 `spira/test-dwarf-disposition.sh` (T1, testlib.sh, 34 cases, ~1-2s) covers UC-dwarf-execution-11
 and UC-dwarf-execution-03, and closes gaps G1 (lapsed), G3 (timeout with/without a commit), G4
-(capacity), G5 (slain), G6 (gate-unfinished), G7 (poison-race), G8 (precedence — every
+(capacity), G5 (slain), G7 (poison-race), G8 (precedence — every
 adjacent branch pair asserted head-to-head), and G15 (unjudged-<cause> for killed/refused/
 unknown). Seen red against a deliberately swapped precedence order before landing
 (law-a-regression-test-must-be-seen-to-fail).

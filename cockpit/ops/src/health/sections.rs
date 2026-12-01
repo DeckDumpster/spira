@@ -1076,38 +1076,6 @@ pub fn standing_lines(snap: &Snapshot, cols: i64) -> Vec<String> {
         snap.q("SP_LAND_MOVED"),
     ));
 
-    let gate_live = snap.get("SP_GATE_LIVE").unwrap_or("0");
-    if gate_live != "0" && gate_live != "?" {
-        out.push(format!("        {B}{gate_live} gate(s) running:{RST}"));
-        let gate_n: i64 = snap.get("SP_GATE_N").unwrap_or("0").parse().unwrap_or(0);
-        for gi in 0..gate_n {
-            let gs = snap.q(&format!("SP_GATE{gi}_SLUG"));
-            let ga = snap.q(&format!("SP_GATE{gi}_AGE"));
-            let gp = snap.q(&format!("SP_GATE{gi}_PHASE"));
-            let gw = snap.get(&format!("SP_GATE{gi}_WHY")).unwrap_or("");
-            let age_s = if ga == "?" {
-                "?".to_string()
-            } else {
-                match ga.parse::<i64>() {
-                    Ok(v) if v < 120 => format!("{v}s"),
-                    Ok(v) => format!("{}m", v / 60),
-                    Err(_) => "?".to_string(),
-                }
-            };
-            let phase_col = if gp == "waiting" { WARN } else { DIM };
-            let why_sfx = if gw.is_empty() {
-                String::new()
-            } else {
-                let f = fit(&format!(" \u{b7} {gw}"), cols - 30 - gs.chars().count() as i64 - age_s.chars().count() as i64);
-                format!(" {DIM}{f}{RST}")
-            };
-            out.push(format!(
-                "        {ACC}{gs}{RST}  {phase_col}{gp:<7}{RST}  {DIM}{age_s}{RST}{why_sfx}"
-            ));
-        }
-    } else if gate_live == "?" {
-        out.push(format!("        {BAD}{B}? cannot read gate state{RST}"));
-    }
     let landprog_n: i64 = snap.get("SP_LANDPROG_N").unwrap_or("0").parse().unwrap_or(0);
     if landprog_n != 0 {
         for li in 0..landprog_n {

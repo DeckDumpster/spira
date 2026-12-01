@@ -546,22 +546,6 @@ pub fn mtime_age_secs(path: &Path) -> Option<i64> {
     Some((now() - secs).max(0))
 }
 
-/// `/proc/<pid>` exists.
-pub fn proc_exists(pid: i64) -> bool {
-    Path::new(&format!("{}/{pid}", system_paths::PROC)).exists()
-}
-
-/// `/proc/<pid>/cmdline`, NUL-joined bytes turned into a space-joined string.
-pub fn proc_cmdline(pid: i64) -> Option<String> {
-    let raw = std::fs::read(format!("{}/{pid}/cmdline", system_paths::PROC)).ok()?;
-    let parts: Vec<String> = raw
-        .split(|b| *b == 0)
-        .filter(|p| !p.is_empty())
-        .map(|p| String::from_utf8_lossy(p).into_owned())
-        .collect();
-    Some(parts.join(" "))
-}
-
 /// When `pid` started, in epoch seconds: the boot time plus its start offset. Both are fixed
 /// for the life of the process, so every read of one process answers the same second.
 pub fn proc_started(pid: i64) -> Option<i64> {

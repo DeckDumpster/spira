@@ -4,7 +4,7 @@
 use crate::gateq::{GateQueue, Job as GateJob};
 use crate::budget::{gate_fits, gate_lock_wait};
 use crate::model::{BeadRow, GateOutcome, GateRun, LandMode, RepoRow, RunRecord, Settings};
-use crate::order::{basefail_fix_decision, certify_order, is_base_fix, prior_pass_suites, OrderRow};
+use crate::order::{basefail_fix_decision, certify_order, is_base_fix, OrderRow};
 use crate::ports::{Beads, Clock, Git, Lib, Procs, Tools};
 use crate::records::{Against, Files, Graphs, Question};
 use crate::report::Reporter;
@@ -884,8 +884,6 @@ impl<'a> Pass<'a> {
                         return Flow::Next;
                     }
                     let n = self.count_or_q(&repo.path, &format!("{}..{br}", w.base));
-                    let scope = self.scope_note(name, br, &g.suite);
-                    let scope_part = if scope.is_empty() { String::new() } else { format!("\n{scope}") };
                     let (red_step, red_message) = g.red_at();
                     let red_part = match (red_step.as_str(), red_message.as_str()) {
                         ("", "") => String::new(),
@@ -896,7 +894,7 @@ impl<'a> Pass<'a> {
                         None => format!("branch {br} failed {name}'s certification gate."),
                     };
                     let note = format!(
-                        "Reopened by sentinel: {why} The branch carries {n} commit(s) from the previous session — the next dwarf should resume from the existing work, not restart.{red_part}\n{scope_part}\n\n{}",
+                        "Reopened by sentinel: {why} The branch carries {n} commit(s) from the previous session — the next dwarf should resume from the existing work, not restart.{red_part}\n\n\n{}",
                         tail_lines(&g.out, 20)
                     );
                     let cause = crate::model::red_cause("cert-gate-red", &reason);
@@ -1250,16 +1248,6 @@ impl<'a> Pass<'a> {
             Ok(id) => self.log(&format!("CHECK6 {name}: the base's own red is {id} (suite {suite})")),
             Err(e) => self.log(&format!("CHECK6 {name}: the base's own red was not filed: {e}")),
         }
-    }
-
-    /// The suite set the branch's own recorded PASS covered, beside the one that just failed.
-    fn scope_note(&self, name: &str, br: &str, failing: &str) -> String {
-        let Some(status) = self.tools.gate_status(br, name) else { return String::new() };
-        let suites = prior_pass_suites(&status);
-        if suites.is_empty() {
-            return String::new();
-        }
-        format!("The branch held a recorded gate PASS covering: {suites}\nCertification just failed on: {failing}")
     }
 
     pub(crate) fn count_or_q(&self, repo: &Path, range: &str) -> String {

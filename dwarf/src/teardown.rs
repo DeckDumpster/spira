@@ -248,19 +248,6 @@ impl Run<'_> {
         decide::open_ask_blocker(&row, &targets, id, &self.conf.ask_label())
     }
 
-    /// `gate-run.sh --status <branch> <repo>`: (exit code, stdout), by name on the
-    /// launcher's PATH (sp-gypjk). A suite fixture scripts it by putting its own
-    /// `gate-run.sh` first on PATH.
-    fn gate_status(&self) -> Option<(i32, String)> {
-        let o = self.d.exec.exec(
-            "gate-run.sh",
-            &s(&["--status", &self.s.branch, &self.s.repo_name]),
-            None,
-            None,
-        );
-        Some((o.code, o.text()))
-    }
-
     /// The in-session fast tier (`fast_tier::red`); a tool that is absent (127) is skipped,
     /// never a red.
     fn fast_tier_red(&self) -> Option<crate::fast_tier::Red> {
@@ -406,7 +393,7 @@ impl Run<'_> {
 
         let mut i = DispositionIn { status: st.clone(), session_rc: self.s.session_rc, committed: false, session_started: self.s.session_started, harness_red: self.s.harness_red.is_some(), lease_refused: self.s.lease_refused.is_some(), ..Default::default() };
         let (mut reset, mut thrash_note, mut thrash_tip, mut streak) = (String::new(), String::new(), String::new(), 0i64);
-        let (mut lapsed_quiet, mut lapsed_last, mut gw) = (String::new(), String::new(), String::new());
+        let (mut lapsed_quiet, mut lapsed_last) = (String::new(), String::new());
         let mut unlanded_reason = String::new();
         let work = self.s.work.clone();
         let short_tip = |this: &Self| {
@@ -451,9 +438,6 @@ impl Run<'_> {
                     lapsed_last = disposition_note.clone();
                 }
             }
-        } else if let Some((2, why)) = self.gate_status() {
-            i.gate_unfinished = true;
-            gw = why;
         } else if self.ask_blocked(&id) {
             i.decision_blocked = true;
         } else if self.s.session_rc == 124 && !self.s.committed {
@@ -540,13 +524,6 @@ impl Run<'_> {
                 self.note(&format!("Lease lapsed: the trace was silent for {q}s (limit {}s). Last: {l}. Branch spira/{id} preserved. Attempt 2 should start from where attempt 1 wedged.", self.rune.lease_seconds()));
                 self.log(&format!("{f}: {id} lease lapsed — attempt charged (quiet {q}s)"));
                 self.release();
-                return self.finish(rc, &status);
-            }
-            NoteKey::GateUnfinished => {
-                self.release();
-                self.bump_requeue(&cause);
-                self.note(&format!("Released by dwarf: the session ended while its landing gate was still running, so it never held a verdict about its own work. No attempt was charged and nothing about the work is implied — {gw}. Run the gate through gate-run.sh, which waits in bounded slices, and do not end the session while it is unfinished."));
-                self.log(&format!("{f}: {id} released with its gate still running — no attempt charged ({gw})"));
                 return self.finish(rc, &status);
             }
             NoteKey::DecisionBlocked => {

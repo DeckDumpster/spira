@@ -1,7 +1,7 @@
 //! `dwarf-state-readers` — nothing that reports on a dwarf reads its run from a file or a
 //! process. The phase and the disposition are fields of the bead's lifecycle row, read through
 //! spira-lc; the marker files that carried the outcome are retired, and the operator-facing
-//! health and panel readers read no pidfile, lease file, ledger or `/proc` entry.
+//! health readers read no pidfile, lease file, ledger or `/proc` entry.
 
 use crate::SyncCell as Cell;
 use std::sync::OnceLock;
@@ -23,7 +23,7 @@ impl Default for DwarfStateReaders {
 const NAME: &str = "dwarf-state-readers";
 
 const MARKER_SCOPE: &[&str] = &["cockpit/*", "cockpit-collect/*", "watchtower/*", "dwarf/*", "spira-world/*", "spira/*.sh"];
-const READER_SCOPE: &[&str] = &["cockpit/ops/src/health*", "cockpit/panel/*"];
+const READER_SCOPE: &[&str] = &["cockpit/ops/src/health*"];
 
 fn marker() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -130,13 +130,13 @@ mod tests {
 
     #[test_id(tga4b03)]
     #[test]
-    fn a_planted_pid_lease_ledger_or_proc_read_is_caught_in_the_health_and_panel_readers() {
+    fn a_planted_pid_lease_ledger_or_proc_read_is_caught_in_the_health_readers() {
         let t = TempDir::new("asr-reader");
         t.write("cockpit/ops/src/health_main.rs", "let n = std::fs::read(format!(\"/proc/{pid}/cmdline\"));\n");
         t.write("cockpit/ops/src/health/sections.rs", "if name.ends_with(\".pid\") {}\n");
-        t.write("cockpit/panel/src/store.rs", "let l = run.join(\"dwarf-ledger.log\");\n");
-        t.write("cockpit/panel/src/model.rs", "use cockpit_ops::procfs::cmdline;\n");
-        let got = run(&t, &["cockpit/ops/src/health_main.rs", "cockpit/ops/src/health/sections.rs", "cockpit/panel/src/store.rs", "cockpit/panel/src/model.rs"]).unwrap();
+        t.write("cockpit/ops/src/health/store.rs", "let l = run.join(\"dwarf-ledger.log\");\n");
+        t.write("cockpit/ops/src/health/model.rs", "use cockpit_ops::procfs::cmdline;\n");
+        let got = run(&t, &["cockpit/ops/src/health_main.rs", "cockpit/ops/src/health/sections.rs", "cockpit/ops/src/health/store.rs", "cockpit/ops/src/health/model.rs"]).unwrap();
         assert_eq!(got.len(), 4, "{got:?}");
     }
 

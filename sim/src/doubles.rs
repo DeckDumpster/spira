@@ -155,19 +155,6 @@ fn quiet(d: Doubles, name: &str) -> Doubles {
     d.double(name, |_| Ok("{}".to_string()))
 }
 
-impl Doubles {
-    /// The quiet world for the tasks named `tasks`: every effect each declares, and the shared
-    /// ones, answer `{}`. A name `TASK_EFFECTS` does not hold is refused, naming it.
-    pub fn for_tasks(tasks: &[&str]) -> Result<Doubles, String> {
-        let mut d = SHARED_EFFECTS.iter().fold(Doubles::default(), |d, n| quiet(d, n));
-        for t in tasks {
-            let (_, effects) = TASK_EFFECTS.iter().find(|(n, _)| n == t).ok_or_else(|| format!("the simulator has no doubles for task {t}"))?;
-            d = effects.iter().fold(d, |d, n| quiet(d, n));
-        }
-        Ok(d)
-    }
-}
-
 /// The service's task table in a quiet world: every effect of every row, ported or pending,
 /// succeeds with an empty object. An act does nothing; an observe whose snapshot needs fields
 /// reads as no answer, so the task stays idle. A scenario that needs a world replaces the

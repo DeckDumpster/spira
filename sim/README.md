@@ -8,26 +8,12 @@ crate (scheduler, engine, virtual driver, scripted unit manager) and the simulat
 from [`ports`](../ports/README.md). Its callers are the loop world in
 [`spira/sim`](../spira/sim/README.md), its own tests, and one test in `spira-runtime` that checks the table of
 effect names kept here. The crate also carries a second, separate facility: the replay of captured history
-slices through the lifecycle section verbs, and the `sim-replay` program that runs the checks over it.
+slices through the lifecycle section verbs, with a check that reads them back.
 
 The crate's package name is `sim`. The crate at `spira/sim/` has the package name `spira-sim` and builds the
 program that is called `sim`; see the [group document](../docs/components/simulator.md) for how the two divide.
 
 ## Interface
-
-### Program
-
-| Program | Arguments | Behaviour |
-|---|---|---|
-| `sim-replay` | none, or `--fixtures <dir>` | Runs every check in `replay::checks::CHECKS` over the captured slices, printing `ok <name> (<ms> ms)` per check and `sim-replay: <n> checks passed` at the end. Without `--fixtures` the slices are read from `sim/fixtures/replay` under the checkout the process resolves. |
-
-Exit codes of `sim-replay`:
-
-| Code | Meaning |
-|---|---|
-| 0 | every check passed |
-| 2 | bad arguments; prints `usage: sim-replay [--fixtures <dir>]` |
-| 101 | a check panicked on its assertion, or the fixtures directory is missing |
 
 ### Library
 
@@ -37,17 +23,16 @@ Exit codes of `sim-replay`:
 | `Rng` | The seeded generator (`next_u64`, `range`). `Sim::rng` is the one every decision draws from. |
 | `doubles::Doubles` | An effect runner made of named closures; see "Effect doubles" below. |
 | `doubles::service()` | The quiet world: every effect of every service task answers `{}`. |
-| `doubles::for_tasks(names)` | The quiet world for the named tasks only. |
 | `doubles::TASK_EFFECTS`, `SHARED_EFFECTS` | The effect names each service task declares, by task. |
 | `units::with_units(doubles, units)` | Routes the unit effects (`unit.start`, `unit.stop`, ...) to a `runtime::units::ScriptedUnits`. |
-| `replay::{Replay, ReplayWorld, Store, ScriptedOwner, Slice, load}` | The replay of a captured slice. |
-| `replay::checks` | The whole-slice checks `sim-replay` runs. |
+| `replay::{Replay, ReplayWorld, Store, Slice, load}` | The replay of a captured slice. |
+| `replay::checks` | The whole-slice check over a captured slice. |
 
 The main `Sim` methods:
 
 | Method | Effect |
 |---|---|
-| `add_actor(name, staged, f)` | Registers an actor: a closure from the world and the generator to an `Outcome` (writes and a duration). |
+| `add_actor(name, f)` | Registers an actor: a closure from the world and the generator to an `Outcome` (writes and a duration). |
 | `add_scenario(name, f)` | Registers a step: a closure that receives `&mut Sim`. |
 | `add_workflow(registration)` | Adds a runtime handler registration; must happen before the first workflow event. |
 | `set_effects(runner)` | Sets the runner that answers in-process effects; must happen before the first workflow event. |
@@ -55,7 +40,7 @@ The main `Sim` methods:
 | `boot_workflow(at, stream, tag, body)` | Hands an event to a stream's handlers without journaling it, as the service boots its timers. |
 | `submit(at, id, stream, tag, body)` | Submits a journaled event to a stream. |
 | `step()`, `run()`, `run_until(limit)` | Runs one event, all events, or all events up to a time. |
-| `read(key)`, `is_running(actor)` | The world as a concurrent reader sees it. |
+| `is_running(actor)` | Whether the actor's pass is still running. |
 | `trace_signature()`, `workflow_trace()`, `workflow_projection()`, `effects_run()` | What the run did. |
 
 ### Data files
@@ -64,7 +49,6 @@ The main `Sim` methods:
 |---|---|---|
 | `fixtures/replay/<slice>/*.ndjson` | one typed JSON record per line; seven files per slice | `replay::load` |
 | `fixtures/replay/landed-20d.tsv` | per-day landing counts | a test here and a test in `spira-lc` |
-| `coverage-scope.toml` | `[[scope]]` tables naming functions of `replay.rs` | no reader found in code |
 
 The crate reads no configuration keys, publishes to no topic and is started by no unit or hook.
 
@@ -86,12 +70,11 @@ handles it, and appends a `Traced` row (`time`, `kind`, `coalesced`) to `Sim::tr
 | Event kind | Scheduled by | What `step` does |
 |---|---|---|
 | `Due(actor)` | `schedule_due`, or a workflow effect named after an actor | Runs the actor unless it is still running; see below. |
-| `Complete(actor)` | the loop, at `now + duration` | Marks the actor idle, publishes its staged writes, and completes any workflow effect it ran for. |
+| `Complete(actor)` | the loop, at `now + duration` | Marks the actor idle and completes any workflow effect it ran for. |
 | `Step(name)` | `schedule_step` | Calls the registered closure with the simulator itself. |
 | `Start(payload)` | `boot_workflow` | Starts an unjournaled event on a workflow stream. |
 | `Submit(payload)` | `submit` | Submits a journaled event to a workflow stream. |
 | `Tick` | the loop, at the engine's next timer time | Nothing itself; it gives the engine a turn. |
-| `Fault` | `schedule` directly | Nothing; no code in the tree schedules one. |
 
 ### Actors
 
@@ -100,9 +83,7 @@ with the world and the generator and returns the keys it writes and how long the
 the matching `Complete` that far ahead. A `Due` that arrives while the actor is still running is not run: it is
 traced with `coalesced = true`, which is how a timer that elapses during a pass behaves.
 
-An actor is registered either staged or not. A staged actor's writes are held back and enter the world at its
-`Complete`; an unstaged actor's writes are visible at once. `read` therefore shows a concurrent reader exactly
-what a real one would see part-way through another actor's pass.
+An actor's writes enter the world when its pass starts.
 
 ### Workflows
 
@@ -141,19 +122,17 @@ refused) and orders the records by their stamp; lines of the same second keep a 
 
 `Replay` puts a slice on a `Sim`. Each record is applied at its recorded time to a `ReplayWorld`, a typed
 summary of the day so far: open rounds, each repository's latest round, bead states, pauses and halts, counters,
-and the list of typed events (`spira_lc::goodput::LoopEvent`) that goodput is computed from. Three kinds of hook
+and the list of typed events (`spira_lc::goodput::LoopEvent`) that goodput is computed from. Two kinds of hook
 run over the slice's window:
 
 | Hook | Registered with | Runs |
 |---|---|---|
 | publisher | `register_publisher(name, period_ms, f)` | every period from the window's start; reads the world and writes sections to the store |
-| owner | `register_owner(ScriptedOwner)` | at each pass; acknowledges pending intents on its section as applied, refused, or not at all |
-| pass | `register_pass(f)` | every 60 virtual seconds, one millisecond after the minute, after the owners; reads the store |
+| pass | `register_pass(f)` | every 60 virtual seconds, one millisecond after the minute; reads the store |
 
 The store is the state-store contract's in-memory backend on the replay's clock, reached only through
 `spira_lc::sections::run`, the same code the `spira-lc` section, intent and lock verbs run. No hook changes the
-replayed world: an acknowledged intent is only an acknowledgement, and what happens next is what the record
-says happened.
+replayed world: what happens next is what the record says happened.
 
 `replay::lifecycle` is a replay-only publisher of the `Lifecycle/all` section: goodput over the trailing hour
 and day, in total and per repository, with a below-floor condition. The one check in `replay::checks` replays
@@ -169,15 +148,14 @@ stack stands.
 | a `Due` or `Step` naming an unregistered actor or scenario | panic `unknown actor <name>` / `unknown scenario <name>` | register it before running |
 | `add_workflow` or `set_effects` after the first workflow event | panic naming the late call | set up workflows before the first `boot_workflow` or `submit` runs |
 | an effect with no double | the effect fails with `no runner for effect <name>`; the handler sees a failed effect | add a double, or start from `doubles::service()` |
-| `Doubles::for_tasks` with an unknown task | `the simulator has no doubles for task <name>` | add the task's row to `TASK_EFFECTS` |
 | a task gains an effect not listed in `TASK_EFFECTS` | the comparing test in `spira-runtime` fails and prints the list to paste | update the list |
 | `replay::load` on a line that does not fit its record type or stamp | `Err("<file>:<line>: <reason>")` | re-capture the fixture; fixtures are not edited by hand |
 | `Replay::from_dir` with an empty window | `Err("the window ... is empty")` | pass start before end |
-| `replay::fixtures_root` with no fixtures directory | `Err("<dir>: no captured fixtures — pass --fixtures <dir>")` | name the directory with `--fixtures` |
+| `replay::fixtures_root` with no fixtures directory | `Err("<dir>: no captured fixtures")` | run from a checkout that holds the slices |
 
 ## How it is tested
 
-Unit tests in `src/` cover seeded tie order, staged writes, the unit doubles and the fixtures root.
+Unit tests in `src/` cover seeded tie order, the unit doubles and the fixtures root.
 
 The integration tests need the `integration` feature. `tests/it/` is one test binary:
 
@@ -186,7 +164,7 @@ The integration tests need the `integration` feature. `tests/it/` is one test bi
 | `runtime_tasks` | The service's whole task table booted as the service boots it and run for virtual hours on the quiet world: the same seed gives the same journal and the same effects in the same order, and no process is spawned (a `CountingProc` that refuses every spawn counts them). |
 | `whole_loop` | A bead filed, claimed, submitted, screened, cut into a round, certified and landed on the service's real registrations, with doubles that answer from an in-memory lifecycle store driven by `lifecycle::bead::apply`. It also kills the scheduler at chosen points (a `FaultyJournal`), restarts it over the surviving journal, store and units, and requires the result to equal the uninterrupted run. |
 | `fixture_schema` | Every fixture line parses into a closed shape with anonymised ids. |
-| `replay` | The whole-slice check, marked ignored because it costs seconds, plus a test that every check has such a test. |
+| `replay` | The whole-slice check, marked ignored because it costs seconds. |
 | `profile_tasks` | An ignored diagnostic that counts journal events and handler time per stream. |
 
 `tests/git_idle.rs`, `git_idle_sub_hour.rs` and `git_idle_reaper.rs` are separate binaries because each rewrites
@@ -195,5 +173,4 @@ doubles and a logging `git` wrapper first on `PATH`, and assert that an idle vir
 that a moved ref wakes only the reads that depend on it. `tests/goodput_fixture.rs` computes goodput directly
 over the captured slices.
 
-Not covered: `EventKind::Fault` (never scheduled), `ScriptedOwner` and `register_owner` (no test or check
-registers one), and the whole-slice replay check in any tier that skips ignored tests.
+Not covered: the whole-slice replay check in any tier that skips ignored tests.

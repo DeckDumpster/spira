@@ -1,6 +1,0 @@
-TYPE=u64
-GROUP=gate
-DOC=Seconds between gate-run's checks on a running gate.
-DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
-    : "${SPIRA_GATE_TICK:=3}"
-SPIRA_CONF_DEFAULT_EOF

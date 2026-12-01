@@ -133,7 +133,7 @@ tier = "T1"
 statement = "closing with the gate still running, FAIL, or no gate run leaves a distinct note but does not reopen"
 
 [use_case.uncovered]
-reason = "test-dwarf-gate-close-silent.sh's dwarf rows are deleted, and the suite itself (which had kept only gate-run.sh's own --status codes) was deleted by sp-eikm6x (2026-10-31 test review): sp-v62vn made every dwarf session restricted, and a restricted session hands its bead on only through the work verbs, so the close fences (dwarf decide::builder_closed, now deleted) — where this behaviour lived — is deleted (sp-nyo1m). The subject is unreachable, not regressed."
+reason = "test-dwarf-gate-close-silent.sh's dwarf rows are deleted, and the suite itself (which had kept only the by-hand gate runner's own status codes) was deleted by sp-eikm6x (2026-10-31 test review): sp-v62vn made every dwarf session restricted, and a restricted session hands its bead on only through the work verbs, so the close fences (dwarf decide::builder_closed, now deleted) — where this behaviour lived — is deleted (sp-nyo1m). The subject is unreachable, not regressed."
 date = "2026-10-05"
 bead = "sp-v62vn"
 

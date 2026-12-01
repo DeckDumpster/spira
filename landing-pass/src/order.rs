@@ -103,16 +103,6 @@ pub fn basefail_fix_decision(external_ref: Option<&str>, name: &str, gate_out: &
     true
 }
 
-/// prior_pass_suites: the suite list a recorded PASS covered, from `gate-run.sh --status`.
-pub fn prior_pass_suites(status_text: &str) -> String {
-    status_text
-        .split('\n')
-        .filter_map(|l| l.strip_prefix("gate-run: gate PASS covered suites: "))
-        .next_back()
-        .unwrap_or("")
-        .to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,13 +169,5 @@ mod tests {
         // a red suite outside the branch section still does not count
         let outside = "test-x.sh RED\n--- this branch\nall green\n";
         assert!(basefail_fix_decision(Some("basefail:spira:-"), "spira", outside));
-    }
-
-    #[test_id(trguth3)]
-    #[test]
-    fn prior_pass_reads_the_last_record() {
-        let t = "gate-run: gate PASS covered suites: a.sh\nx\ngate-run: gate PASS covered suites: a.sh b.sh\n";
-        assert_eq!(prior_pass_suites(t), "a.sh b.sh");
-        assert_eq!(prior_pass_suites("nothing"), "");
     }
 }

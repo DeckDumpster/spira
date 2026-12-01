@@ -59,7 +59,6 @@ pub enum NoteKey {
     ThrashCharged,
     Thrash,
     Lapsed,
-    GateUnfinished,
     DecisionBlocked,
     Timeout,
     Requeue,
@@ -84,7 +83,6 @@ pub struct DispositionIn {
     pub thrash: bool,
     pub thrash_charged: bool,
     pub lapsed: bool,
-    pub gate_unfinished: bool,
     pub decision_blocked: bool,
     pub session_rc: i32,
     pub committed: bool,
@@ -198,9 +196,6 @@ pub fn disposition(i: &DispositionIn) -> Disposition {
     }
     if i.lapsed {
         return d("lapsed", true, None, Lapsed);
-    }
-    if i.gate_unfinished {
-        return d("gate-unfinished", false, Some("unjudged-gate-unfinished"), GateUnfinished);
     }
     if i.decision_blocked {
         return d("decision-blocked", false, Some("unjudged-decision-blocked"), DecisionBlocked);
@@ -658,8 +653,6 @@ mod tests {
         assert_eq!(disposition(&i).note, NoteKey::Requeue, "a timeout with work committed is not a timeout");
         i.decision_blocked = true;
         assert_eq!(disposition(&i).note, NoteKey::DecisionBlocked);
-        i.gate_unfinished = true;
-        assert_eq!(disposition(&i).note, NoteKey::GateUnfinished);
         i.lapsed = true;
         assert_eq!(disposition(&i), d("lapsed", true, None, NoteKey::Lapsed));
         i.thrash = true;
