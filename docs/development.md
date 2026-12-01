@@ -247,7 +247,8 @@ count fails until the count is lowered.
 ## How a change travels
 
 1. **A bead is claimed.** A dwarf (or you, under a manual hold) works in the worktree
-   `<run>/worktree/<bead>` on branch `spira/<bead>`. The worktree's git hooks apply the cheap lint rules
+   `<run>/worktree/<bead>` on branch `spira/<bead>`. A manual hold holds the bead; it does not mark the
+   worktree as occupied. The worktree's git hooks apply the cheap lint rules
    and refuse a commit message citing a bead the store does not hold.
 2. **Submit.** `work submit` runs the rows of `.spira/checks.toml` (`clippy` over the affected crates and
    `spira-lint` on the diff) plus one row per fence in `gate.steps`, then moves the bead to `SUBMITTED`.

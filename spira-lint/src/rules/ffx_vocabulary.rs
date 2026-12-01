@@ -102,7 +102,7 @@ fn exempt(path: &str) -> bool {
         || path.starts_with("docs/spikes/")
         || path.starts_with("raw/spira-beads/")
         || path.ends_with(".tsv")
-        || ((path.starts_with("loom/tests/fixtures/") || path.starts_with("spira/testdata/")) && path.ends_with(".log"))
+        || (path.starts_with("loom/tests/fixtures/") && path.ends_with(".log"))
         || path == "spira-lint/DESIGN.md"
 }
 
