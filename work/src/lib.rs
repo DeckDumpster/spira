@@ -1,7 +1,7 @@
 //! Pure logic for the `work` client: which bead a raw argv is allowed to name, and how a
-//! verb typed by the dwarf becomes the richer argv spira-lc's `work` dispatch expects. No
-//! I/O here — `main.rs` is the only thing that touches git, the environment or a socket —
-//! so every rule below is covered without a fixture.
+//! verb typed by the dwarf becomes the richer argv spira-lc's `work` dispatch expects. `main.rs`
+//! touches the environment and the socket, and [`read_tip`] git, so the rules below are covered
+//! without a fixture.
 
 #[cfg(test)]
 #[macro_use]
@@ -11,7 +11,9 @@ pub mod help;
 pub mod reads;
 pub mod review;
 pub mod scratch;
+mod tip;
 pub mod trusted;
+pub use tip::read_tip;
 use std::ffi::OsStr;
 use std::io;
 use std::path::Path;

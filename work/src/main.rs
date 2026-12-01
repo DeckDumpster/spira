@@ -146,7 +146,7 @@ fn main() {
         }
     }
 
-    let tip = if verb == "submit" { read_tip(&bound) } else { None };
+    let tip = if verb == "submit" { std::env::current_dir().ok().and_then(|cwd| work::read_tip(&bound, &cwd)) } else { None };
 
     let read_stdin = || {
         let mut s = String::new();
@@ -242,24 +242,6 @@ fn id_prefix() -> Result<String, i32> {
 /// The build directory this session owns: `CARGO_TARGET_DIR` when it is one under the configured base.
 fn owned_build_dir() -> Option<String> {
     spira_config::build_dir::owned(std::env::var_os("CARGO_TARGET_DIR"), &spira_config::build_dir::configured_bases()).map(|p| p.to_string_lossy().into_owned())
-}
-
-/// `submit` never takes a tip argument (design §3.5): it is read here, the only place this
-/// binary touches git — from the bead's own branch `spira/<id>`, which every worktree of the
-/// repo shares, so the answer does not depend on the caller's cwd. `HEAD` read from the
-/// wrong directory recorded local/main as the tip and the bead could never certify.
-fn read_tip(bead: &str) -> Option<String> {
-    let branch = format!("refs/heads/spira/{bead}");
-    if let Ok(out) = Command::new("timeout").args(["5", "git", "rev-parse", "--verify", "-q", &branch]).output() {
-        if out.status.success() {
-            return Some(String::from_utf8_lossy(&out.stdout).trim().to_string());
-        }
-    }
-    let out = spira_config::bounded::bounded("git").args(["rev-parse", "HEAD"]).output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 /// The exact wire protocol spira-lc's own CLI speaks to its socket (client.rs): one JSON
