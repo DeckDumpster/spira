@@ -1,7 +1,0 @@
-TYPE=string
-GROUP=round
-DOC=SPIRA_ROUND_VM_HOST_CPU_SOME_5M_TM90 — no longer read; it decides nothing. Host cpu `some` pressure is recorded in runner.place and never moves a round.
-SCHEMA=Retiring: no longer read; it decides nothing. Host cpu `some` pressure is recorded in runner.place and never moves a round.
-DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
-    : "${SPIRA_ROUND_VM_HOST_CPU_SOME_5M_TM90:=60}"
-SPIRA_CONF_DEFAULT_EOF
