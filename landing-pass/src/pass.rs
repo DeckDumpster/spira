@@ -35,7 +35,6 @@ pub struct Pass<'a> {
     pub tools: &'a dyn Tools,
     pub procs: &'a dyn Procs,
     pub clock: &'a dyn Clock,
-    /// Consulted only with the lifecycle switch ON (DESIGN.md §9).
     pub lc: &'a dyn crate::lifecycle::Lc,
     pub lc_state: std::cell::OnceCell<Result<Vec<crate::lifecycle::Waiting>, String>>,
     pub out: &'a Reporter,

@@ -140,11 +140,10 @@ impl Config {
     /// itself could not be resolved (or named a key `conf.d` does not register) — a named
     /// refusal, propagated to the caller, never a guessed value.
     pub fn resolve(src: &dyn Source) -> Result<Config, String> {
-        use spira_config::process::cfg;
+        use spira_config::process::{cfg, cfg_parse};
 
         let nonempty = |v: String| if v.is_empty() { None } else { Some(v) };
         let path = |env: &str| src.env(env).filter(|v| !v.is_empty()).map(PathBuf::from);
-        let num_env = |env: &str, def: i64| src.env(env).and_then(|v| v.trim().parse().ok()).unwrap_or(def);
         let str_env = |env: &str, def: &str| src.env(env).filter(|v| !v.is_empty()).unwrap_or_else(|| def.to_string());
 
         let max_dwarves_raw = cfg("SPIRA_MAX_DWARVES")?;
@@ -189,7 +188,7 @@ impl Config {
             instance: nonempty(cfg("SPIRA_INSTANCE")?),
             labels: src.env("SPIRA_LABELS").filter(|v| !v.is_empty()),
             exclude_labels: src.env("SPIRA_EXCLUDE_LABELS").filter(|v| !v.is_empty()),
-            strand_grace: num_env("SPIRA_STRAND_GRACE", 900),
+            strand_grace: cfg_parse("SPIRA_STRAND_GRACE")?,
             systemctl: str_env("SPIRA_SYSTEMCTL", "systemctl"),
             call: str_env("SPIRA_CALL", "systemd-run"),
             capacity_pause: path("SPIRA_CAPACITY_PAUSE"),
@@ -253,5 +252,21 @@ mod tests {
         let both = UnitEnv(vec![("SPIRA_HOME", "h"), ("SPIRA_RELEASE", "rel/abc")]);
         assert_eq!(home_of(&both), Some(PathBuf::from("h")));
         assert_eq!(home_of(&NoEnv), None);
+    }
+
+    #[test_id(tj77f1j)]
+    #[test]
+    fn strand_grace_is_the_declared_value_and_a_missing_key_is_refused_by_name() {
+        let dir = testkit::TempDir::new("strand-grace");
+        let missing = spira_config::process::fixture_toml_without(dir.path(), &[], "SPIRA_STRAND_GRACE");
+        {
+            let _env = testkit::env(&[("SPIRA_TOML", missing.to_str()), ("SPIRA_STRAND_GRACE", None)]);
+            let err = Config::resolve(&NoEnv).map(|c| c.strand_grace).expect_err("a missing key must refuse");
+            assert!(err.contains("SPIRA_STRAND_GRACE"), "{err}");
+        }
+        let set = spira_config::process::fixture_toml(dir.path(), &[("SPIRA_STRAND_GRACE", "7")]);
+        let _env = testkit::env(&[("SPIRA_TOML", set.to_str()), ("SPIRA_STRAND_GRACE", None)]);
+        let got = spira_config::process::with_fresh(|| Config::resolve(&NoEnv).map(|c| c.strand_grace)).unwrap();
+        assert_eq!(got, Ok(7));
     }
 }

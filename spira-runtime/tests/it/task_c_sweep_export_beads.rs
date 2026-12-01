@@ -46,6 +46,19 @@ fn t2_a_render_identical_to_the_mirror_touches_and_commits_nothing() {
     assert!(rig.requested().iter().all(|q| q.name == task::OBSERVE || q.name == task::TOUCH), "{:?}", rig.requested());
 }
 
+#[test_id(ttqpf6t)]
+#[test]
+fn an_unchanged_pass_touches_the_mirror_and_commits_nothing() {
+    let mut rig = t::rig::<H>(1, SET, &json(&current(&["sp-a"], 1))).double(task::TOUCH, |_| Ok("touched".into()));
+    rig.advance(TICK).unwrap();
+    let warm = rig.journal.commits().len();
+    let touches = |r: &runtime::taskrig::TaskRig| r.requested().iter().filter(|q| q.name == task::TOUCH && !q.journaled).count();
+    let before = touches(&rig);
+    rig.advance(2 * TICK).unwrap();
+    assert_eq!(touches(&rig), before + 2, "each unchanged tick still bumps the mirror: {:?}", rig.requested());
+    assert_eq!(rig.journal.commits().split_off(warm), vec![]);
+}
+
 #[test_id(tukzr9y)]
 #[test]
 fn t3_rendered_written_committed_published_and_publish_before_committed_is_refused() {

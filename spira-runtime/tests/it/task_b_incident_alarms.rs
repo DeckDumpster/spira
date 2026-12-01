@@ -201,3 +201,49 @@ fn decide_asks_a_lost_floor_ask_again_and_still_reads_a_failed_one_as_asked() {
     asked.floor_asks = next.floor_asks.clone();
     assert_eq!((next, acts), (asked, vec![]));
 }
+
+/// The store as `incident.alarms` sees it: a publish that moves only `observedAt` is heard, so
+/// the next snapshot answers the new observation under the same revision.
+fn store_that_hears(published: std::sync::Arc<std::sync::Mutex<(Option<serde_json::Value>, usize)>>) -> impl Fn(&str) -> Result<String, String> + Send + Sync + 'static {
+    move |input| {
+        let p: task::Publish = serde_json::from_str(input).map_err(|e| e.to_string())?;
+        let mut held = published.lock().unwrap();
+        let mut body = p.body.clone();
+        body["metadata"]["resourceVersion"] = serde_json::json!("7");
+        *held = (Some(body), held.1 + 1);
+        Ok("published".into())
+    }
+}
+
+#[test_id(twarjrg)]
+#[test]
+fn an_unchanged_alarms_reading_over_an_hour_commits_nothing() {
+    let published = std::sync::Arc::new(std::sync::Mutex::new((None::<serde_json::Value>, 0usize)));
+    let clock_ms = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (held, now) = (published.clone(), clock_ms.clone());
+    let observe = move |_: &str| {
+        let now = now.load(std::sync::atomic::Ordering::SeqCst);
+        let sections: Vec<serde_json::Value> = held.lock().unwrap().0.iter().map(|s| serde_json::json!({ "section": s, "freshness": { "state": "Fresh" } })).collect();
+        let snap = Snapshot { section_snapshot: serde_json::json!({ "sections": sections, "intents": [], "pass": pass(now.saturating_sub(30_000), &[], None) }), goodput: GoodputStatus { armed: true, last_fired_ms: Some(now.saturating_sub(30_000)) }, ..Snapshot::default() };
+        serde_json::to_string(&snap).map_err(|e| e.to_string())
+    };
+    let mut rig = runtime::taskrig::TaskRig::new(1, t::handler::<H>(SET).registration()).unwrap().double(task::OBSERVE, observe).double(task::PUBLISH, store_that_hears(published.clone())).double(task::KNOB_INIT, |_| Ok(String::new()));
+    let (_, stream, kind) = spira_runtime::tasks::b::kit::boot::<H>();
+    rig.tick(stream, kind).unwrap();
+    for minute in 1..=75u64 {
+        clock_ms.store(minute * MIN, std::sync::atomic::Ordering::SeqCst);
+        rig.advance(MIN).unwrap();
+        if minute == 15 {
+            assert!(!rig.journal.commits().is_empty(), "the warm quarter journals the first publish");
+        }
+    }
+    let warm_publishes = published.lock().unwrap().1;
+    let warm = rig.journal.commits().len();
+    for minute in 76..=135u64 {
+        clock_ms.store(minute * MIN, std::sync::atomic::Ordering::SeqCst);
+        rig.advance(MIN).unwrap();
+    }
+    assert!(published.lock().unwrap().1 > warm_publishes, "the store still hears the section");
+    assert_eq!(rig.journal.commits().split_off(warm), vec![]);
+}
+

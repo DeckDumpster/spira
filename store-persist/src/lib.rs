@@ -14,7 +14,8 @@ pub mod ports;
 #[cfg(test)]
 mod tests;
 
-use ports::{Clock, Conn, Dolt};
+use ports::{Clock, Conn, Dolt, Metrics};
+use spira_otel::metrics::Point;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
@@ -579,6 +580,10 @@ pub fn age(cfg: &Config, now_ms: u64) -> Result<(u64, bool), String> {
     Ok((lag_ms, lag_ms > cfg.max_lag_secs.saturating_mul(1000)))
 }
 
+pub fn push_lag(metrics: &dyn Metrics, lag_ms: u64) {
+    metrics.push(&[Point::Gauge { name: "spira_store_persist_lag_seconds", value: lag_ms as f64 / 1000.0 }], &[("component", "store-persist")]);
+}
+
 fn exchange(a: &Path, b: &Path) -> Result<(), String> {
     let ca = std::ffi::CString::new(a.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
     let cb = std::ffi::CString::new(b.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
@@ -786,7 +791,7 @@ fn record_failures(cfg: &Config, now_ms: u64, lines: &[String]) {
 /// a daily rebuild of any copy past its ratio. A failed pass is reported, never retried early,
 /// and the state keeps the last good start, so `age` turns red on its own. Each schedule is
 /// recorded after its attempt, failed or not, so a failing collection is tried once per interval.
-pub fn run(cfg: &Config, dolt: &dyn Dolt, clock: &dyn Clock, passes: Option<u64>, log: &mut dyn FnMut(&str)) {
+pub fn run(cfg: &Config, dolt: &dyn Dolt, clock: &dyn Clock, passes: Option<u64>, metrics: &dyn Metrics, log: &mut dyn FnMut(&str)) {
     let mut failing = false;
     let mut n = 0u64;
     let layout = cfg.layout().ok();
@@ -802,6 +807,10 @@ pub fn run(cfg: &Config, dolt: &dyn Dolt, clock: &dyn Clock, passes: Option<u64>
                 log(&format!("store-persist: pass failed: {e}"));
                 failing = true;
             }
+        }
+        // No state means no pass has ever finished: there is no lag to report, and the failure is logged above.
+        if let Ok((lag_ms, _)) = age(cfg, clock.now_ms()) {
+            push_lag(metrics, lag_ms);
         }
         n += 1;
         if passes.is_some_and(|p| n >= p) {

@@ -452,9 +452,10 @@ pub fn run(args: &[String]) -> i32 {
         eprintln!("spira-lc serve: SPIRA_LC_STORE_PATH is unset: every lifecycle verb answers cannot-tell");
     }
     {
-        if let Some(mut shipping) = shipping {
+        if let Some(shipping) = shipping {
             let snapshotter = shipping.snapshotter.clone();
             let every = shipping.every;
+            let shipping = crate::durability::serve_shipping(shipping);
             std::thread::spawn(move || {
                 let _holder = state_store::phases::holder_scoped("snapshot", crate::slow::SERVER_CALLER);
                 loop {
@@ -469,8 +470,8 @@ pub fn run(args: &[String]) -> i32 {
                 let endpoint = spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok();
                 let metrics = spira_otel::metrics::MetricsSink::new(endpoint.as_deref(), "spira-lc", Duration::from_millis(250));
                 loop {
-                    std::thread::sleep(shipping.every);
-                    crate::durability::tick(&mut shipping, &metrics);
+                    std::thread::sleep(every);
+                    crate::durability::tick(&mut shipping.lock().unwrap_or_else(|p| p.into_inner()), &metrics);
                 }
             });
         }

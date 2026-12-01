@@ -3,7 +3,7 @@
 //! put-only upload of a dolt store, `admin-dolt-ship`, with `admin-dolt-assemble` for its restore.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 use std::time::Duration;
 
 use runtime::ports::WallClock;
@@ -24,6 +24,36 @@ pub struct Shipping {
     pub shipper: Shipper,
     pub snapshotter: Snapshotter,
     pub every: Duration,
+}
+
+/// lc-serve's shipper, shared by its tick thread and the `ship-status` verb.
+static SERVED: OnceLock<Arc<Mutex<Shipping>>> = OnceLock::new();
+
+pub fn serve_shipping(shipping: Shipping) -> Arc<Mutex<Shipping>> {
+    SERVED.get_or_init(|| Arc::new(Mutex::new(shipping))).clone()
+}
+
+/// How long `ship-status` waits for the shipper's lock: well inside its caller's deadline.
+const STATUS_WAIT: Duration = Duration::from_secs(2);
+
+/// The served shipper's oldest unshipped revision and when it started waiting; `None` in a
+/// process that ships nothing, which is not the same as nothing waiting. A shipper that keeps
+/// its lock past [`STATUS_WAIT`] is an error, so its watcher goes blind, not all clear.
+pub fn served_oldest_unshipped() -> Option<Result<Option<(u64, u64)>, String>> {
+    SERVED.get().map(|s| locked_within(s, STATUS_WAIT).ok_or_else(|| format!("the shipper has held its lock for {}s", STATUS_WAIT.as_secs()))?.shipper.oldest_unshipped())
+}
+
+fn locked_within<T>(m: &Mutex<T>, wait: Duration) -> Option<MutexGuard<'_, T>> {
+    let began = std::time::Instant::now();
+    loop {
+        match m.try_lock() {
+            Ok(held) => return Some(held),
+            Err(TryLockError::Poisoned(p)) => return Some(p.into_inner()),
+            Err(TryLockError::WouldBlock) if began.elapsed() >= wait => return None,
+            // clock-safe: a lock another thread holds has no signal to wait on with a bound
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
 }
 
 /// `SPIRA_LC_SHIP_DIR`, or `SPIRA_RUN/lc-ship` while it is unset.
@@ -70,6 +100,16 @@ fn staging(backend: SqliteBackend, dir: PathBuf, url: &str, (every, snapshot_sec
         shipper,
         every: Duration::from_secs(every),
     })
+}
+
+/// `ship-status`'s answer: the head, and with a shipper (`waiting` is `Some`) its oldest
+/// unshipped revision and when it started waiting.
+pub fn status_json(head: u64, waiting: Option<Option<(u64, u64)>>) -> serde_json::Value {
+    let mut said = serde_json::json!({ "head": head });
+    if let Some(waiting) = waiting {
+        said["oldest_unshipped"] = serde_json::json!(waiting.map(|(rev, since_ms)| serde_json::json!({ "rev": rev, "since_ms": since_ms })));
+    }
+    said
 }
 
 /// One shipper tick as lc-serve runs it: the age gauge, which the `watch.off_box` task does not
@@ -313,6 +353,38 @@ mod tests {
             sh.tick().unwrap();
         }
         sh
+    }
+
+    #[test_id(to7wmpp)]
+    #[test]
+    fn ship_status_says_since_when_the_oldest_unshipped_revision_has_waited_and_that_nothing_is_waiting() {
+        let dir = TempDir::new("lc-ship-status");
+        let clock = VirtualClock::new(1_000);
+        let b = SqliteBackend::open(&dir.path().join("live.db"), Options { max_read_ms: testkit::LOADED_HOST_MAX_READ_MS, ..Options::default() }).unwrap();
+        let c = suite::open(b.clone(), &clock);
+        let cfg = ShipConfig { dir: dir.path().join("lc-ship"), max_mains: 100, snapshot_every_ms: u64::MAX, stage_every_ms: 0 };
+        let mut sh = Shipper::open_staging(b, cfg, Arc::new(clock.clone())).unwrap();
+        let said = |sh: &mut Shipper| status_json(c.head().unwrap(), Some(sh.oldest_unshipped().unwrap()));
+        assert_eq!(said(&mut sh)["oldest_unshipped"], json!(null));
+        let start = c.head().unwrap();
+        for (i, at) in [2_000u64, 9_000].into_iter().enumerate() {
+            clock.advance_to(at);
+            let t = Txn::new().put(&format!("lifecycle/sp-{i}"), Object::new(json!(i)));
+            assert!(c.txn(&t, &Request::new(&format!("r{i}"), "t", "t.write")).unwrap().succeeded);
+            sh.tick().unwrap();
+        }
+        assert_eq!(said(&mut sh)["oldest_unshipped"], json!({ "rev": start + 1, "since_ms": 2_000 }), "the wait counts from the first revision");
+        assert_eq!(status_json(7, None), json!({ "head": 7 }), "a process that ships nothing does not say nothing is waiting");
+    }
+
+    #[test_id(t1gldch)]
+    #[test]
+    fn a_lock_held_past_the_wait_is_not_waited_on_further_and_a_free_one_is_taken() {
+        let m = Mutex::new(1);
+        let held = m.lock().unwrap();
+        assert!(locked_within(&m, Duration::ZERO).is_none());
+        drop(held);
+        assert_eq!(locked_within(&m, Duration::ZERO).map(|g| *g), Some(1));
     }
 
     #[test_id(txbjuqn)]

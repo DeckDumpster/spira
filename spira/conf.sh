@@ -7,40 +7,25 @@
 # timer, into a log nobody reads. So the paths are collected here, in one place, and every
 # script asks this file instead of knowing the answer.
 #
-# THREE SOURCES, IN THIS ORDER, AND THE FIRST ONE THAT SPEAKS WINS:
-#
-#   1. the ENVIRONMENT — because that is the seam every test suite already drives a fixture
-#      through, and a config file that could override a test's own SPIRA_DB would point the
-#      suite at the operator's real database. Environment first is not a convenience here;
-#      it is what keeps the suites isolated.
-#   2. the CONFIG FILE — `spira.toml`, the operator's box.
-#   3. a DERIVED DEFAULT — computed from where this file sits, so a clean clone with no
-#      config at all still resolves to something coherent rather than to someone else's box.
-#
-# THE CONFIG FILE is $SPIRA_TOML and nothing else (per Ryan 2026-10-05): no search of the
-# checkout, XDG or /etc, no legacy spira.conf, no conversion, no default for any key. Unset or
-# missing, conf.sh refuses.
+# ONE SOURCE: the config file, $SPIRA_TOML (spira.toml), and nothing else (per Ryan
+# 2026-10-05): the environment never overrides a key, there is no search of the checkout,
+# XDG or /etc, no legacy spira.conf, no conversion, and reading applies no default. Unset or
+# missing, conf.sh refuses. spira-config/src/resolve.rs states the few computed keys.
 
 [ -n "${SPIRA_CONF_LOADED:-}" ] && return 0
 SPIRA_CONF_LOADED=1
 
 # --------------------------------------------------------------------------------------
-# Every key this harness honours, with the default the CODE carries. A key absent from this
-# list is refused when it appears in a config file.
-#
-# `spira.toml` itself refuses a misspelled key: it is typed,
-# with `deny_unknown_fields`, so a typo is a parse error rather than a setting silently
-# ignored — but its `[spira]` table only covers the keys a real install actually sets, a
-# narrower set than this list, which runs past 200 (most of them derived defaults nothing
-# overrides).
+# The keys this harness honours are the files of the registry, spira/conf.d/. A key the
+# registry does not name is ignored with a warning when it appears in spira.toml.
 # --------------------------------------------------------------------------------------
 # SPIRA_HOME AND SPIRA_REPO ARE ABSENT FROM THIS LIST DELIBERATELY, and that is a fence.
 # Where the harness IS is not a configuration question — it is a fact about where this file
 # sits — and letting a config file answer it breaks the landing gate, which extracts a branch
 # to a scratch tree and runs that tree's own suites. The config would point them back at the
 # installed copy, so the gate would test the code already in force instead of the code being
-# judged, and pass. The environment may still override both: that is the seam every suite
-# drives a fixture through, and it is explicit rather than ambient.
+# judged, and pass. These two are read from the environment instead: the seam every suite
+# drives a fixture through, explicit rather than ambient.
 # --------------------------------------------------------------------------------------
 # GENERATED (sp-g3uwp). This used to be ~250 keys hand-grouped across dozens of lines plus
 # a second, alphabetized one-per-line copy appended by sp-wjkj6 — and by the time this bead
@@ -108,17 +93,7 @@ _spira_conf_gen_ensure keys || return 1
 # addressing SPIRA_HOME as the caller's directory broke the moment a cockpit tool two
 # directories away sourced lib.sh.
 # --------------------------------------------------------------------------------------
-# WHICH KEYS THE ENVIRONMENT ALREADY OWNS no longer needs recording here (sp-ubcgo, "wave
-# 4.5"): `spira_config::resolve()` applies the env-over-toml-over-default precedence itself,
-# inside the subprocess called below, so there is nothing left in THIS file that needs to
-# ask "is it set?" before deriving. (The one thing bash still derives ahead of that call,
-# SPIRA_HOME/SPIRA_REPO, is handled by the explicit-vs-ambient distinction immediately below.)
 _spira_conf_here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-# Whether SPIRA_HOME was ANSWERED BY THE CALLER or derived is remembered, because it changes
-# which repo-map wins below. An explicit SPIRA_HOME is a caller saying "this tree is the
-# harness in force" — a fixture, or the gate's scratch checkout — and that tree's map is the
-# one it means.
-_spira_conf_home_env=""; [ -n "${SPIRA_HOME:-}" ] && _spira_conf_home_env=1
 SPIRA_HOME="${SPIRA_HOME:-$_spira_conf_here}"
 SPIRA_CONFIG_HOME="${SPIRA_CONFIG_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/spira}"
 
@@ -230,8 +205,7 @@ SPIRA_TOML_FILE="$(spira_toml_file)"
 
 # --------------------------------------------------------------------------------------
 # DERIVED DEFAULTS. spira_toml_read and spira_conf_defaults are retired (see the comment
-# where they used to live, above this file's config-write functions): the whole
-# env-over-toml-over-derived-default pipeline, ~300 keys deep, is now
+# where they used to live, above this file's config-write functions): resolving every key is
 # `spira_config::resolve()`, called here as a subprocess and `eval`'d into this shell
 # (sp-ubcgo, "wave 4.5: conf.sh becomes an eval of resolve").
 #
@@ -285,7 +259,7 @@ fi
 eval "$_spira_resolved"
 unset _spira_resolved _spira_resolved_rc
 
-unset _spira_conf_here _spira_conf_home_env _spira_conf_real_dir
+unset _spira_conf_here _spira_conf_real_dir
 
 # --------------------------------------------------------------------------------------
 # ENVIRONMENT BOOTSTRAP (sp-kfimz, "wave 4.6: environment bootstrap into spira-config"):

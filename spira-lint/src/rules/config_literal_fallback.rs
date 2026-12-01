@@ -28,7 +28,7 @@ const ALLOW_FILE: &str = "spira-lint/config-literal-fallback-allow";
 /// check below already catches for everything else): the run directory, the checkout, the
 /// instance, the runes/rune roster, the data store, the workspace root, the repo map,
 /// and the config document's own location. A key NOT in this list (`SPIRA_SYSTEMCTL`,
-/// `SPIRA_GH`, `SPIRA_INCIDENT_SH`, `SPIRA_FORGE`, ...) is a PROGRAM NAME this
+/// `SPIRA_GH`, `SPIRA_FORGE`, ...) is a PROGRAM NAME this
 /// process shells out to, resolved via `$PATH` at exec time exactly like a bare `bash`/
 /// `git` call would be — not a config value `spira_config` owns, so a short literal
 /// default there (`"systemctl"`, `"gh"`) is not this defect. Such a key still trips this

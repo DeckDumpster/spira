@@ -174,7 +174,7 @@ pub fn observe_at(proc_root: &Path, conf: &cockpit_ops::layout::Conf, asked: &As
         children: vec![],
         clients: vec![],
         down: conf.down_marker().exists(),
-        health_mtime_ns: mtime_ns(&bin.join("health")),
+        health_mtime_ns: mtime_ns(&bin.join(cockpit_ops::layout::HEALTH_BIN)),
         layout_mtime_ns: mtime_ns(&bin.join("layout")),
         conf: Conf { right_pct: conf.right_pct, bottom_pct: conf.bottom_pct, mail: conf.mail_cmd.clone(), mouse: conf.mouse_on, clipboard: conf.clipboard_on, idle_secs: conf.idle_secs },
     };
@@ -397,7 +397,7 @@ pub(crate) mod tests {
         assert_eq!((before.down, before.health_mtime_ns, before.layout_mtime_ns), (false, None, None));
         assert_eq!(before.conf, Conf { right_pct: 41, bottom_pct: 17, mail: Some("neomutt".into()), mouse: false, clipboard: false, idle_secs: 99 });
         std::fs::write(conf.down_marker(), "").unwrap();
-        std::fs::write(release.join("bin/health"), "").unwrap();
+        std::fs::write(release.join("bin/lc-view"), "").unwrap();
         let after = observe_at(&proc_root, &conf, &Ask { scan: true, held: None }).unwrap();
         assert!(after.down && after.health_mtime_ns.is_some() && after.layout_mtime_ns.is_none(), "{after:?}");
         assert_ne!(before, after);

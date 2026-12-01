@@ -30,6 +30,14 @@ async fn serve() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    let tick = match loom::confwatch::tick() {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("loom: {e}");
+            return ExitCode::from(1);
+        }
+    };
+
     let listener = match tokio::net::TcpListener::bind(&cfg.addr).await {
         Ok(l) => l,
         Err(e) => {
@@ -48,7 +56,6 @@ async fn serve() -> ExitCode {
     }
 
     let pinned0 = cfg.render_pinned();
-    let tick = std::time::Duration::from_secs(std::env::var("SPIRA_LOOM_TICK").ok().and_then(|t| t.parse::<u64>().ok()).unwrap_or(5).max(1));
     let conf_file = loom::confwatch::conf_file();
     let app = loom::telemetry::metered(router(Arc::new(Loom::new(cfg))), spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok());
     let restart = async move {

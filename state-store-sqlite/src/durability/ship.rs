@@ -510,6 +510,12 @@ impl Shipper {
     /// How long the oldest revision not yet off-box has waited, as of now: a revision is first
     /// seen waiting by the tick after its commit, and stops waiting once it is uploaded.
     pub fn lag_ms(&mut self) -> Result<Option<u64>, String> {
+        let waiting = self.oldest_unshipped()?;
+        Ok(waiting.map(|(_, since)| self.clock.now_ms().saturating_sub(since)))
+    }
+
+    /// The oldest revision not yet off-box and the clock's reading when it started waiting.
+    pub fn oldest_unshipped(&mut self) -> Result<Option<(u64, u64)>, String> {
         let now = self.clock.now_ms();
         let shipped = self.shipped_through()?;
         let head = self.backend.head().map_err(|e| e.to_string())?;
@@ -519,7 +525,7 @@ impl Shipper {
         if head > shipped && self.oldest.is_none() {
             self.oldest = Some((shipped + 1, now));
         }
-        Ok(self.oldest.map(|(_, at)| now.saturating_sub(at)))
+        Ok(self.oldest)
     }
 
     pub fn tick(&mut self) -> Result<Tick, String> {

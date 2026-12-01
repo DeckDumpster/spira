@@ -269,6 +269,20 @@ pub fn fixture_toml_with(reg: &crate::registry::Registry, dir: &std::path::Path,
     p
 }
 
+/// [`fixture_toml`] with `key` left undeclared, for a test that a reader refuses a missing key
+/// through [`cfg`]. A process keeps the first config file `cfg` reads, so none is pinned here
+/// first: otherwise this fixture would decide what every later test in the binary sees. The
+/// rest of that binary reads its fixtures under [`with_fresh`].
+pub fn fixture_toml_without(dir: &std::path::Path, declare: &[(&str, &str)], key: &str) -> std::path::PathBuf {
+    {
+        let _env = testkit::env(&[(TOML_ENV, None)]);
+        let _ = cfg("SPIRA_RUN");
+    }
+    let toml = fixture_toml(dir, declare);
+    crate::unset_paths_in_file(&toml, &[&format!("spira.{}", crate::registry::field_of(key))]).expect("the fixture key is unset");
+    toml
+}
+
 /// The repo map of a registry holding exactly `repos`, written under `dir`.
 pub fn fixture_repo_map(dir: &std::path::Path, repos: &[&str]) -> std::path::PathBuf {
     let map: String = repos.iter().map(|r| format!("{r}|{}|local|local/main\n", dir.join(r).display())).collect();

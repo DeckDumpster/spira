@@ -90,7 +90,7 @@ fn quiet_for(since: &Path, now: i64) -> i64 {
     }
 }
 
-pub fn run(now: i64, run_dir: &Path, log_path: &Path, db: &str, home_repo: &str, incident_sh: &str, threshold_ms: u64) {
+pub fn run(now: i64, run_dir: &Path, log_path: &Path, db: &str, home_repo: &str, threshold_ms: u64) {
     let Ok(bytes) = std::fs::read(log_path) else {
         log("watchtower: slow-query-check — no slow-query log");
         return;
@@ -106,15 +106,11 @@ pub fn run(now: i64, run_dir: &Path, log_path: &Path, db: &str, home_repo: &str,
     let quiet = run_dir.join("slow-queries.quiet-since");
     if shapes.is_empty() {
         if quiet_for(&quiet, now) >= QUIET_SECS {
-            incident::clear_ended(incident_sh, run_dir, |r| r == "incident:slow-query");
+            incident::clear_ended(run_dir, |r| r == "incident:slow-query");
         }
         return;
     }
     let _ = std::fs::remove_file(&quiet);
-    if !incident::is_usable(incident_sh) {
-        log(&format!("watchtower: slow-query-check skipped — {incident_sh} not readable"));
-        return;
-    }
     let contended = shapes.iter().any(|s| is_host_bound(&s.shape));
     let cut = shapes.iter().find(|s| is_cut(&s.shape));
     let cuts = cut.map_or(0, Shape::count);
@@ -187,7 +183,7 @@ pub fn run(now: i64, run_dir: &Path, log_path: &Path, db: &str, home_repo: &str,
         .priority(1)
         .reference("incident:slow-query".to_string())
         .cause("slow-query");
-    incident::alarm(incident_sh, &f);
+    incident::alarm(&f);
     log(&format!("watchtower: slow-query-check filed one incident for {} shape(s) ({hits} hit(s), max {worst}ms, contended: {contended})", shapes.len()));
     let _ = std::fs::write(&stamp, end.to_string());
 }
@@ -196,21 +192,14 @@ pub fn run(now: i64, run_dir: &Path, log_path: &Path, db: &str, home_repo: &str,
 mod tests {
     use super::*;
 
-    fn recording_incident(d: &testkit::TempDir) -> String {
-        incident::recorder::start();
-        let inc = d.join("inc.sh");
-        std::fs::write(&inc, "").unwrap();
-        inc.to_string_lossy().into_owned()
-    }
-
     #[test_id(t0r9l4t)]
     #[test]
     fn an_empty_log_files_nothing() {
         let d = testkit::TempDir::new("wt-slow-none");
-        let inc = recording_incident(&d);
+        incident::recorder::start();
         let log_path = d.join("slow-queries.log");
         std::fs::write(&log_path, "").unwrap();
-        run(0, &d, &log_path, "db", "spira", &inc, 1000);
+        run(0, &d, &log_path, "db", "spira", 1000);
         assert!(incident::recorder::calls().is_empty());
     }
 
@@ -218,14 +207,14 @@ mod tests {
     #[test]
     fn the_title_names_the_slowest_verb_its_duration_the_threshold_and_the_count() {
         let d = testkit::TempDir::new("wt-slow-title");
-        let inc = recording_incident(&d);
+        incident::recorder::start();
         let log_path = d.join("slow-queries.log");
         let toml = spira_config::process::fixture_toml(&d, &[]);
         let home = spira_config::process::spira_home();
         let release = spira_config::process::fixture_release(&d, true);
         let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap())), ("SPIRA_HOME", home.to_str()), ("SPIRA_RELEASE", release.to_str())]);
         std::fs::write(&log_path, "1\tlist\tc\t1300\tSELECT a\n2\tshow\td\t1100\tSELECT b\n").unwrap();
-        run(0, &d, &log_path, "db", "spira", &inc, 1000);
+        run(0, &d, &log_path, "db", "spira", 1000);
         let got = incident::recorder::raised_text();
         let first = got.lines().next().unwrap();
         for want in ["incident:slow-query", "SLOW STORE: list by c 1300ms over 1000ms; 2 call(s) over in window", "callers: c\n", "callers: d\n"] {
@@ -237,14 +226,14 @@ mod tests {
     #[test]
     fn a_wal_shape_files_an_incident_naming_the_open_verb_and_wal_pressure() {
         let d = testkit::TempDir::new("wt-slow-wal");
-        let inc = recording_incident(&d);
+        incident::recorder::start();
         let log_path = d.join("slow-queries.log");
         let toml = spira_config::process::fixture_toml(&d, &[]);
         let home = spira_config::process::spira_home();
         let release = spira_config::process::fixture_release(&d, true);
         let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap())), ("SPIRA_HOME", home.to_str()), ("SPIRA_RELEASE", release.to_str())]);
         std::fs::write(&log_path, "1\tlist-probe\tc\t40\tWAL-RESET-ENDED\n2\tclaim\tc\t3\tWAL-OVER-LINE\n").unwrap();
-        run(0, &d, &log_path, "db", "spira", &inc, 1000);
+        run(0, &d, &log_path, "db", "spira", 1000);
         let got = incident::recorder::raised_text();
         for want in ["incident:slow-query", "WAL PRESSURE: claim/list-probe", "Verdict: WAL pressure", "shape: WAL-RESET-ENDED", "shape: WAL-OVER-LINE"] {
             assert!(got.contains(want), "{want} missing from {got}");
@@ -254,14 +243,14 @@ mod tests {
 
     fn filed_for(lines: &str) -> String {
         let d = testkit::TempDir::new("wt-slow-cut");
-        let inc = recording_incident(&d);
+        incident::recorder::start();
         let log_path = d.join("slow-queries.log");
         let toml = spira_config::process::fixture_toml(&d, &[]);
         let home = spira_config::process::spira_home();
         let release = spira_config::process::fixture_release(&d, true);
         let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap())), ("SPIRA_HOME", home.to_str()), ("SPIRA_RELEASE", release.to_str())]);
         std::fs::write(&log_path, lines).unwrap();
-        run(0, &d, &log_path, "db", "spira", &inc, 1000);
+        run(0, &d, &log_path, "db", "spira", 1000);
         incident::recorder::raised_text()
     }
 
@@ -363,11 +352,11 @@ mod tests {
         let home = spira_config::process::spira_home();
         let release = spira_config::process::fixture_release(&d, true);
         let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap())), ("SPIRA_HOME", home.to_str()), ("SPIRA_RELEASE", release.to_str())]);
-        let inc = recording_incident(&d);
+        incident::recorder::start();
         std::fs::write(d.join("incident-alarms.tsv"), "incident:slow-query\t1\t1\tslow\n").unwrap();
         let log_path = d.join("slow-queries.log");
         std::fs::write(&log_path, "").unwrap();
-        let pass = |now| run(now, &d, &log_path, "db", "spira", &inc, 1000);
+        let pass = |now| run(now, &d, &log_path, "db", "spira", 1000);
         pass(100);
         pass(100 + QUIET_SECS - 1);
         assert!(incident::recorder::calls().is_empty(), "one quiet pass is the gap between two slow calls");
@@ -379,7 +368,7 @@ mod tests {
     #[test]
     fn a_pass_with_nothing_new_logs_nothing_and_one_with_a_slow_call_says_what_it_filed() {
         let d = testkit::TempDir::new("wt-slow-lines");
-        let inc = recording_incident(&d);
+        incident::recorder::start();
         let log_path = d.join("slow-queries.log");
         let toml = spira_config::process::fixture_toml(&d, &[]);
         let home = spira_config::process::spira_home();
@@ -387,10 +376,10 @@ mod tests {
         let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap())), ("SPIRA_HOME", home.to_str()), ("SPIRA_RELEASE", release.to_str())]);
         std::fs::write(&log_path, "").unwrap();
         crate::log::capture::start();
-        run(0, &d, &log_path, "db", "spira", &inc, 1000);
+        run(0, &d, &log_path, "db", "spira", 1000);
         assert_eq!(crate::log::capture::take(), Vec::<String>::new());
         std::fs::write(&log_path, "1\tlist\tc\t1300\tSELECT a\n").unwrap();
-        run(1, &d, &log_path, "db", "spira", &inc, 1000);
+        run(1, &d, &log_path, "db", "spira", 1000);
         assert_eq!(crate::log::capture::take(), ["watchtower: slow-query-check filed one incident for 1 shape(s) (1 hit(s), max 1300ms, contended: false)"]);
     }
 }

@@ -58,7 +58,8 @@ the lifecycle snapshot the scheduler keeps under `$XDG_RUNTIME_DIR`; `cockpit.en
 | `SPIRA_METRICS_ENDPOINT` | The metrics store; optional. |
 | `SPIRA_VICTORIALOGS_URL` | The log store; required. |
 | The factory limit keys (`factory::LIMIT_KEYS`) | Eleven keys, such as `SPIRA_MAX_LIVE_DWARVES` and `SPIRA_CERTIFY_PAR`, read fresh on each factory build and shown as queue limits. |
-| `SPIRA_LC_BIN`, `SPIRA_BROKER`, `SPIRA_UNITS_INSTALL`, `SPIRA_SYSTEMCTL`, `SPIRA_LOOM_TICK` | Environment overrides: the programs it runs, and the configuration check interval in seconds (default 5). |
+| `SPIRA_LOOM_TICK` | Seconds between checks for a configuration change; below 1 counts as 1. |
+| `SPIRA_LC_BIN`, `SPIRA_BROKER`, `SPIRA_UNITS_INSTALL`, `SPIRA_SYSTEMCTL` | Environment overrides: the programs it runs. |
 
 `XDG_RUNTIME_DIR` must be set. Each request is pushed to the metrics store as one run of component `loom`
 whose operation is the first path segment; the push happens after the response.

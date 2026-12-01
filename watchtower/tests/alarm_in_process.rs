@@ -20,16 +20,15 @@ fn a_held_condition_starts_no_program_is_noted_once_and_still_clears() {
     let env = spira_config::process::fixture_metrics_env(&d, "", &[("SPIRA_BROKER_SOCKET", broker.socket().to_str().unwrap()), ("SPIRA_RUN", d.path().to_str().unwrap())]);
     let release = spira_config::process::fixture_release(&d, true);
     let mut vars: Vec<(&str, Option<&str>)> = env.iter().map(|(k, v)| (*k, Some(v.as_str()))).collect();
-    vars.extend([("SPIRA_RELEASE", release.to_str()), ("SPIRA_DB", None)]);
-    let _env = testkit::env(&vars);
     let marker = d.join("started");
     let script = d.join("incident.sh");
-    std::fs::write(&script, format!("echo started >> {}\n", marker.display())).unwrap();
-    let script = script.to_str().unwrap();
+    testkit::write_exe(&script, &format!("#!/bin/sh\necho started >> {}\n", marker.display()));
+    vars.extend([("SPIRA_RELEASE", release.to_str()), ("SPIRA_DB", None), ("SPIRA_INCIDENT_SH", script.to_str())]);
+    let _env = testkit::env(&vars);
     let state = d.join("incident-alarms.tsv");
     let f = Finding::new("", "spira", "HELD: x", "body").reference(REFERENCE);
 
-    let outcomes: Vec<AlarmOutcome> = (0..10).map(|i| spira_config::vtime::with_now_for_test(FIRST + i * 60, || alarm_outcome(script, &f))).collect();
+    let outcomes: Vec<AlarmOutcome> = (0..10).map(|i| spira_config::vtime::with_now_for_test(FIRST + i * 60, || alarm_outcome(&f))).collect();
 
     let starts = |marker: &std::path::Path| std::fs::read_to_string(marker).unwrap_or_default().lines().count();
     assert_eq!(starts(&marker), 0, "a held condition starts no program");
@@ -39,7 +38,7 @@ fn a_held_condition_starts_no_program_is_noted_once_and_still_clears() {
     let retained = broker.retained("alarm/#");
     assert_eq!(retained.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), [TOPIC], "{retained:?}");
 
-    assert_eq!(clear(script, REFERENCE), Ok(()));
+    assert_eq!(clear(REFERENCE), Ok(()));
 
     assert_eq!(broker.retained("alarm/#"), vec![]);
     assert_eq!(std::fs::read_to_string(&state).unwrap(), "");

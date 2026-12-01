@@ -33,7 +33,7 @@
 //! [`WAKE`] runs the reader's operator-declared wake command (the `SPIRA_MAIL_READERS` value,
 //! split on whitespace, as the script's unquoted `$wake_cmd`) with the line as its last
 //! argument, through `runtime::ports::Proc` under [`WAKE_DEADLINE_MS`], class host. The command is
-//! the operator's program; nothing here types into a pane. A halt holds it like every effect.
+//! the operator's program; nothing here types into a pane. The wake is a Signal effect: it runs through a halt.
 //!
 //! # Replaces
 //!

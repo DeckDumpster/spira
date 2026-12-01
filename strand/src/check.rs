@@ -584,9 +584,7 @@ fn wall_clock_now() -> i64 {
 }
 
 pub fn title_for(part: &str, kind: &str, id: &str) -> String {
-    if kind == "reclaim-ceiling" {
-        format!("Spira: {id} keeps losing its dwarf — the host, not the bead")
-    } else if !id.is_empty() && id != "-" {
+    if !id.is_empty() && id != "-" {
         format!("Spira: {id} is stranded ({kind})")
     } else if !part.is_empty() && part != "-" {
         format!("Spira: the [{part}] queue is stranded ({kind})")
@@ -778,11 +776,7 @@ fn escalate(cfg: &Config, reporter: &Reporter, say: &Say, part: &str, kind: &str
         bead_context(bead.as_ref(), id, timefmt::now()),
         detail
     );
-    let why = if kind == "reclaim-ceiling" {
-        format!("{detail} — the bead is still claimable and nothing below it is blocked")
-    } else {
-        format!("{detail} — nothing in the plan below it can move until this clears")
-    };
+    let why = format!("{detail} — nothing in the plan below it can move until this clears");
     let body = escalation_body(&title, action, &why, &ctx);
     // mail, by name on the launcher's PATH (sp-gypjk).
     let condition = condition_key(part, kind, id);
@@ -1001,7 +995,6 @@ mod tests {
         assert_eq!(title_for("spira,plan", "stuck", "sp-1"), "Spira: sp-1 is stranded (stuck)");
         assert_eq!(title_for("spira,plan", "starved", "-"), "Spira: the [spira,plan] queue is stranded (starved)");
         assert_eq!(title_for("-", "starved", "-"), "Spira: the plan is stranded (starved)");
-        assert_eq!(title_for("p", "reclaim-ceiling", "sp-1"), "Spira: sp-1 keeps losing its dwarf — the host, not the bead");
     }
 
     #[test_id(t1lxolo)]

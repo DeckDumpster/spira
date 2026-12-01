@@ -1,0 +1,6 @@
+TYPE=u64
+GROUP=world
+DOC=Seconds world drain waits for live dwarves when no flag gives a limit.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_DRAIN_TTL:=1800}"
+SPIRA_CONF_DEFAULT_EOF

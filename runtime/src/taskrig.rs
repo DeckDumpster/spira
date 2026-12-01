@@ -13,7 +13,7 @@
 //!   returns none is pending and virtual time has not moved on its account.
 //! - `tick(stream, kind)` hands `kind` to the stream's handlers the way the service boots it
 //!   (memory-only, never journaled), then runs until idle. The first tick on a stream also
-//!   records `kind` as that stream's tick for `assert_silent_tick`.
+//!   records `kind` as that stream's tick for `assert_silent_tick`: the latest one given.
 //! - `advance(ms)` moves the clock forward, stopping at every timer, schedule row and deadline
 //!   due on the way and running until idle at each, so a cadence fires as often as it would.
 //! - `journaled()` is every event the journal holds; `requested()` is every effect and probe the
@@ -111,7 +111,7 @@ impl TaskRig {
     }
 
     pub fn tick(&mut self, stream: &str, kind: EventKind) -> Result<()> {
-        self.ticks.entry(stream.into()).or_insert_with(|| kind.clone());
+        self.ticks.insert(stream.into(), kind.clone());
         self.engine.start(stream, kind);
         self.run_until_idle()
     }
@@ -302,6 +302,9 @@ mod tests {
             &[TICK, EFFECT_SUCCEEDED, EFFECT_FAILED]
         }
         fn handle(&self, _: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
+            if ev.kind.tag == TICK && ev.kind.body == "writes" {
+                return vec![Command::Effect(EffectSpec { name: "say".into(), input: "hi".into(), deadline_ms: 100, key: "say".into() })];
+            }
             if ev.kind.tag == TICK {
                 return vec![Command::Probe(EffectSpec { name: "look".into(), input: String::new(), deadline_ms: 100, key: "look".into() }), Command::Timer { at: ev.at + self.every, kind: EventKind::new(TICK, "") }];
             }
@@ -338,6 +341,16 @@ mod tests {
     fn a_task_that_writes_every_tick_fails_the_silence_check() {
         let mut r = rig("loud");
         r.tick(S, EventKind::new(TICK, "")).unwrap();
+        assert_silent_tick(&mut r, S);
+    }
+
+    #[test_id(taifmj5)]
+    #[test]
+    #[should_panic(expected = "journaled")]
+    fn the_silence_check_replays_the_latest_tick_given_and_not_the_first() {
+        let mut r = rig("quiet");
+        r.tick(S, EventKind::new(TICK, "")).unwrap();
+        r.tick(S, EventKind::new(TICK, "writes")).unwrap();
         assert_silent_tick(&mut r, S);
     }
 

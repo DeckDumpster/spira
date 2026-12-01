@@ -162,19 +162,12 @@ fn query_bd(lc: &LcClient, label: &str, now: i64, lookback_hours: i64) -> Result
     Ok(merged)
 }
 
-pub fn run(now: i64, lc: &LcClient, run_dir: &Path, db: &str, home_repo: &str, incident_sh: &str, cfg: &Cfg) {
-    if !incident::is_usable(incident_sh) {
-        log(&format!(
-            "watchtower: czar-outcome-check skipped — {} not readable",
-            incident_sh
-        ));
-        return;
-    }
+pub fn run(now: i64, lc: &LcClient, run_dir: &Path, db: &str, home_repo: &str, cfg: &Cfg) {
     let standing = check(now, lc, db, home_repo, cfg, &mut |f| {
-        incident::alarm(incident_sh, f);
+        incident::alarm(f);
     });
     if let Some(standing) = standing {
-        incident::clear_ended(incident_sh, run_dir, |r| {
+        incident::clear_ended(run_dir, |r| {
             (r.starts_with("incident:czar-unclaimed-") || r.starts_with("incident:czar-not-cleared-")) && !standing.iter().any(|s| s == r)
         });
     }

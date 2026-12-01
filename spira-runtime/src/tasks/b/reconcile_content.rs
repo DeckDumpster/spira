@@ -93,8 +93,9 @@
 //!
 //! ## Silence
 //!
-//! A tick that finds the head unchanged emits nothing. The carry moves when the cursor moves:
-//! one `reconcile.content.state` Emit per changed tick, whether or not anything closes.
+//! A tick that finds the head unchanged emits nothing, and neither does a full pass that moves
+//! only `full_at`, which is memory-only. The carry moves when the cursor moves: one
+//! `reconcile.content.state` Emit per changed tick, whether or not anything closes.
 //!
 //! ## Replaces
 //!
@@ -385,6 +386,12 @@ pub fn close(lc: &spira_store::lc_call::LcClient, input: &str) -> Result<String,
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("through_seq"), runtime::rows::Part::Field("full_at"), runtime::rows::Part::Map { name: "beads", drop: &[] }, runtime::rows::Part::Field("pending"), runtime::rows::Part::Field("skew_red_at")];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("through_seq"), runtime::rows::Part::Map { name: "beads", drop: &[] }, runtime::rows::Part::Field("pending"), runtime::rows::Part::Field("skew_red_at")];
 
-super::hosted!(ReconcileContent);
+/// `full_at` is when the last full pass ran, held in memory: a restart reads 0, so its first
+/// tick runs a full pass.
+fn persisted(carry: &Carry) -> Carry {
+    Carry { full_at: 0, ..carry.clone() }
+}
+
+super::hosted!(ReconcileContent, extra = { fn persisted(carry: &Carry) -> Carry { persisted(carry) } }, failure = super::kit::plain_failure);

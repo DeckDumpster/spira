@@ -146,14 +146,11 @@ fn a_standing_condition_is_raised_once_when_the_store_holds_no_item_for_it_and_n
     let client = lc.client();
     let run = testkit::TempDir::new("wtcs-run");
     let calls = Cell::new(0);
-    let alarm = |_: &str, _: &watchtower::incident::Finding| {
+    let alarm = |_: &watchtower::incident::Finding| {
         calls.set(calls.get() + 1);
         AlarmOutcome::Noted
     };
-    let inc = run.join("incident.sh");
-    std::fs::write(&inc, "#!/usr/bin/env bash\n").unwrap();
-    let inc = inc.display().to_string();
-    let ctx = || Ctx { alarm: &alarm, ..Ctx::new(run.path(), "db", "spira", &inc, &client, "no-lc-bin", 5) };
+    let ctx = || Ctx { alarm: &alarm, ..Ctx::new(run.path(), "db", "spira", &client, "no-lc-bin", 5) };
 
     name_self("spira-runtime");
     assert!(!watchtower::sweep::escalate::tracked_by_open_bead(&client, "lifecycle-content-drift.service"), "no item holds the unit");

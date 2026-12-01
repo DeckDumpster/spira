@@ -1,0 +1,6 @@
+TYPE=u64
+GROUP=loom
+DOC=Seconds between Loom's checks for a configuration change; below 1 counts as 1.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_LOOM_TICK:=5}"
+SPIRA_CONF_DEFAULT_EOF

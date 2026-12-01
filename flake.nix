@@ -54,7 +54,7 @@
         spira-env = pkgs.buildEnv {
           name = "spira-env";
           paths = with pkgs; [
-            dolt          # 2.4.2 — the SQL server under both stores
+            dolt          # 2.4.2 — the SQL server under the bead store
             duckdb        # the query layer over run/tsd
             gh
             mosquitto     # 2.1.2 — the harness's MQTT broker (systemd/spira-broker.service)

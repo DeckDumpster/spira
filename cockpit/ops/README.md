@@ -74,6 +74,7 @@ Configuration keys read:
 | `COCKPIT_RIGHT_PCT`, `COCKPIT_BOTTOM_PCT` | `layout` | Width of the ops pane and height of the mail pane, in percent |
 | `COCKPIT_MAIL` | `layout`, `rebuild` | The mail pane's command; empty, or a program not on `PATH`, means no mail pane |
 | `COCKPIT_CLIENT_IDLE_SECS` | `layout` | Seconds after which an idle tmux client is detached; 0 disables it |
+| `COCKPIT_HEAL_COOLDOWN` | `layout` | Seconds after a rebuild attempt before `ensure` tries another |
 | `COCKPIT_MOUSE`, `COCKPIT_CLIPBOARD` | `layout` | Whether `ensure` turns tmux `mouse` and `set-clipboard` on |
 | `COCKPIT_SESSIONS` | `rebuild` | The sessions `rebuild` creates; the first one holds the dashboards |
 | `SPIRA_VIEW` | `rebuild` | The program that links the sessions into the `cockpit` session (`cockpit-remote`) |
@@ -82,8 +83,7 @@ Configuration keys read:
 | `XDG_RUNTIME_DIR` | `lc-view` | The runtime directory holding the ops document |
 
 Environment-only seams: `TMUX_BIN` (the tmux program), `LAYOUT_BIN`, `WATCHD_BIN`, `COCKPIT_CONCIERGE` (the
-path of `concierge.sh`), `CONCIERGE_SOCKET` (default `concierge`), `COCKPIT_HEAL_COOLDOWN` (default 60
-seconds), and `SPIRA_DEV_RENDERER`.
+path of `concierge.sh`), `CONCIERGE_SOCKET` (default `concierge`), and `SPIRA_DEV_RENDERER`.
 
 What runs where. The layout starts exactly two dashboard programs: `lc-view tui 15` in the ops pane and
 the `COCKPIT_MAIL` command in the mail pane; the session pane runs `concierge.sh here`. No pane, unit or
@@ -98,7 +98,7 @@ Units and callers: `cockpit.sh` runs `rebuild` and `layout ensure`. `systemd/coc
 |---|---|
 | The tmux server processes, their direct children, and the tmux client processes, each by pid and start time | `/proc/<pid>/stat`, matched on process name |
 | Whether the down marker exists | `<run>/cockpit.down` |
-| The modification times of two binaries | `<release>/bin/health` and `<release>/bin/layout` |
+| The modification times of two binaries | `<release>/bin/lc-view` and `<release>/bin/layout` |
 | Six configuration values | `COCKPIT_RIGHT_PCT`, `COCKPIT_BOTTOM_PCT`, `COCKPIT_MAIL`, `COCKPIT_MOUSE`, `COCKPIT_CLIPBOARD`, `COCKPIT_CLIENT_IDLE_SECS` |
 
 It starts the unit on its first tick, when that observation differs from the one the last start ran
@@ -155,8 +155,8 @@ and the global hooks. From that single read it:
 3. detaches clients idle longer than `COCKPIT_CLIENT_IDLE_SECS`;
 4. writes only the options that differ from the configured mouse, clipboard and window-size settings;
 5. judges each cockpit window with `window_is_healthy`: tags match what runs, one ops pane at full height, a
-   session pane, a mail pane when wanted, an active pane, and an ops pane started no earlier than the modification time of `<release>/bin/health`
-   (the check names that file, although the pane runs `lc-view`).
+   session pane, a mail pane when wanted, an active pane, and an ops pane started no earlier than the modification time of `<release>/bin/lc-view`,
+   the binary it runs.
 
 A healthy window gets no further tmux call beyond its resize hooks. An unhealthy one is repaired pane by
 pane: duplicate ops panes closed, a missing ops or mail pane cut back in, a short ops pane rebuilt at full

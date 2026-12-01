@@ -443,7 +443,8 @@ served by `spira-lc`. The planning store (bead content, statutes, runbooks) is a
 
 **Control store.** The server ships it continuously to the destination in `spira.lc_backup_url`: a
 snapshot on a schedule and one run of commits per shipping tick between snapshots.
-`spira-lc ship-status` prints the served store's head as JSON. `spira-lc admin-drill --scratch <dir>`
+`spira-lc ship-status` prints the served store's head as JSON; the serving process adds the oldest revision
+not yet shipped and since when it has waited. `spira-lc admin-drill --scratch <dir>`
 restores the newest local snapshot into scratch space, replays the runs and proves the result equals an
 independent fold of the audited writes.
 `world store-maintenance --owner <who> --why <text> -- <command>` stops the store, runs a command and

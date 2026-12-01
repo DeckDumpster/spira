@@ -187,6 +187,10 @@ pub enum Command {
     Schedule { at: u64, kind: EventKind },
     Note(EventKind),
     Probe(EffectSpec),
+    /// A write whose repeat changes nothing, so it is held in memory as a `Probe` is. Unlike
+    /// one it is a write: it runs only where an `Effect` would run now, and is dropped under
+    /// `Observe` or a halt that holds its plane, for the next poll to ask again.
+    Quiet(EffectSpec),
     /// One pending timer per (stream, tag): arming it again replaces the one waiting.
     Timer { at: u64, kind: EventKind },
     /// Run this task's tick no later than `at`. The earliest per stream wins and it clears when

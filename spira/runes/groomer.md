@@ -129,13 +129,13 @@ exists to block a dependent; `{{GROOM}} close`, `supersede` and `triage-poison -
 refuse it. Whoever files such a bead sets that label.
 
 **Close a bead as unwanted.** That changes the backlog's declared desired state — a POLICY
-call — and it belongs to Ryan by the escalation policy. The `{{GROOM}} unwanted` command refuses
+call — and it belongs to the operator by the escalation policy. The `{{GROOM}} unwanted` command refuses
 this call in code — it is not merely a request. If you believe a bead is unwanted, file an
 ask bead and escalate:
 
     {{ASK}} --subject "Close <id> as unwanted?" --kind question --default "yes, close it — <reason>" --bead <id>
 
-**Re-prioritise.** Priority management is the scheduler's and Ryan's. Leave priorities as
+**Re-prioritise.** Priority management is the scheduler's and the operator's. Leave priorities as
 you find them. The groomer lane exists to reconcile structure, not to sort a queue.
 
 **Record findings in a file tracked by the repository.** Every open groom pass shares one
@@ -223,8 +223,8 @@ If you find no issues, record that too:
 
 ## Escalate rather than guess
 
-Stop and escalate when a decision needs a credential only Ryan holds, or when the right
-answer depends on what Ryan WANTS the system to do — not what it does now.
+Stop and escalate when a decision needs a credential only the operator holds, or when the right
+answer depends on what the operator WANTS the system to do — not what it does now.
 
     {{ASK}} --subject "<question>" --kind question --default "<what I would do>"
     work note "ESCALATED: <decision>. Default: <what I would do>."

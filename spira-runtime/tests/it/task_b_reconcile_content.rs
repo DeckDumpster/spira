@@ -103,7 +103,7 @@ fn tick() -> runtime::event::EventKind {
 fn the_carry_is_kept_as_rows_and_not_as_one_whole_row() {
     let rows = spira_runtime::tasks::a::kit::assert_kept_as_rows(&closed(), task::NAME);
     assert!(rows.iter().any(|k| k == "beads/sp-a") && rows.iter().any(|k| k == "through_seq"), "{rows:?}");
-    assert!(rows.iter().any(|k| k == "full_at"), "the full-pass clock must survive a restart: {rows:?}");
+    assert!(!rows.iter().any(|k| k == "full_at"), "a restart reads no full-pass clock, so its first tick runs a full pass: {rows:?}");
     let rows = spira_runtime::tasks::a::kit::assert_kept_as_rows(&skew_red(), task::NAME);
     assert!(rows.iter().any(|k| k == "skew_red_at"), "{rows:?}");
 }
@@ -308,3 +308,28 @@ fn a_listed_withdrawal_is_a_close_under_its_ask_id_so_the_close_effect_applies_i
     let listed: Vec<(String, String)> = task::parse_dry_run(out).into_iter().map(|c| (c.id, c.why)).collect();
     assert_eq!(listed, [("sp-a".to_string(), "work item sp-w LANDED".to_string()), ("sp-b".to_string(), "lifecycle DONE".to_string())]);
 }
+
+#[test_id(tj4m1c1)]
+#[test]
+fn two_idle_full_passes_commit_no_full_at() {
+    let set: &[(&str, &str)] = &[(task::CADENCE_KEY, "600"), (task::FULL_PASS_KEY, "600")];
+    let scans = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = scans.clone();
+    let mut rig = runtime::taskrig::TaskRig::new(1, t::handler::<H>(set).registration()).unwrap().double(task::OBSERVE, move |input| {
+        let pass = if input == "full" {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Pass::Full
+        } else {
+            Pass::Head
+        };
+        Ok(json(&Snapshot { pass, through_seq: Some(40), ..Snapshot::default() }))
+    });
+    let (_, stream, kind) = H::boot();
+    rig.tick(stream, kind).unwrap();
+    rig.advance(2 * TICK).unwrap();
+    let (warm, warm_scans) = (rig.journal.commits().len(), scans.load(std::sync::atomic::Ordering::SeqCst));
+    rig.advance(2 * TICK).unwrap();
+    assert!(scans.load(std::sync::atomic::Ordering::SeqCst) >= warm_scans + 2, "two full passes ran");
+    assert_eq!(rig.journal.commits().split_off(warm), vec![]);
+}
+

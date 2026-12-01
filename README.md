@@ -62,16 +62,26 @@ has stated are kept as [statutes](docs/glossary.md) and shown to every session w
 
 - Linux with a systemd user manager for the account that owns the installation. The harness is a set of
   user-level units; nothing is installed into system directories.
-- `nix`. `flake.nix` defines one package, `spira-env`, pinned to a single nixpkgs revision, which carries
-  the third-party programs the harness runs: `dolt`, `duckdb`, `mosquitto`, `gh`, `jq`, `zstd`, `sccache`,
-  `cargo-nextest`, the mail client `aerc`, the linker and others. The installer builds it and every unit
-  puts it on `PATH`.
-- The programs `spira/deps.toml` lists in its `runtime` tier, without which the loop cannot run: `git`,
-  `dolt`, `duckdb`, `mosquitto`, `flock`, `tar`, `gunzip` and `python3`.
-- Optionally, programs of the `optional` tier, each of which a feature degrades without: among them `gh`,
-  `tmux`, `jq`, `openssl`, `shellcheck` and `claude`, the agent client that dwarves and the Concierge run.
-- To build releases on the machine itself: the Rust toolchain that `rust-toolchain.toml` pins, and the
-  `dev` tier (`rustup`, `clang`, `podman`, `bwrap`).
+- `nix`, which supplies the next group. The installer builds `spira-env` with it.
+
+Who supplies a program and how much the harness needs it are separate questions. Every program has one
+supplier:
+
+- **`spira-env`** supplies these. `flake.nix` defines it, pinned to a single nixpkgs revision, and every
+  unit puts it on `PATH`: `dolt`, `duckdb`, `mosquitto`, `gh`, `jq`, `zstd`, `sccache`, `cargo-nextest`,
+  `aws`, `inotifywait`, `aerc`, `hunk`, `go`, `tailscale`, `node`, `openssl`, `rust-code-analysis-cli`,
+  `shellcheck`, `mold`, `clang` and `terraform`.
+- **The host** must supply `git`, `python3`, `flock`, `tar`, `gunzip`, `tmux`, `claude` (the agent client
+  that dwarves and the Concierge run), `hostname`, `stty`, `nice`, `ionice`, and systemd's `journalctl` and
+  `systemd-analyze`. To build or test the harness on the machine it also supplies the Rust toolchain that
+  `rust-toolchain.toml` pins (`rustup`, `cargo`, `rustc`), `nix`, `podman` and `bwrap`.
+- **Test fixtures only:** `flake.nix`'s separate `spira-dev-env` supplies `bd`. `bd-embedded` is a CGO build
+  of `bd` that you put on `PATH` under that name, and `bdsim` is built from this tree.
+
+`spira/deps.toml` gives each program a tier saying how much it is needed. Without a `runtime` program the
+loop cannot run: `git`, `dolt`, `duckdb`, `mosquitto`, `flock`, `tar`, `gunzip` and `python3`. An
+`optional` one, such as `gh`, `tmux`, `jq`, `openssl`, `shellcheck` or `claude`, turns off or degrades a
+feature when missing.
 
 `spira-config deps list [tier]` prints the whole list, and `doctor` checks that all of it is in order.
 

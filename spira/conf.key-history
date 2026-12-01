@@ -853,3 +853,9 @@ incident_drain_batch
 otel_collector_endpoint
 testenv_build_hang_secs
 sub_gone_grace_secs
+strand_grace
+drain_ttl
+loom_tick
+cockpit_heal_cooldown
+gate_poll
+gate_tick

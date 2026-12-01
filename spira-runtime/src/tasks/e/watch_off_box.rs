@@ -6,19 +6,15 @@
 //!
 //! - **Tick:** every 15 s. Single-flight.
 //! - **Observe:** `watch.off_box.observe` answers `NoDestination` with `SPIRA_LC_BACKUP_URL`
-//!   empty, else `Seen`: the store's head (lc-serve's `ship-status`), the `shipped` revision and
-//!   its mtime in the ship directory, the error a *revlog* drain recorded in `last-drain.json`
+//!   empty, else `Seen`: the store's head and its oldest unshipped revision with when it started
+//!   waiting (lc-serve's `ship-status`), the `shipped` revision and its mtime in the ship directory, the error a *revlog* drain recorded in `last-drain.json`
 //!   (a snapshot drain's error is not a run upload's), and the mtime of the oldest staged
 //!   snapshot. A `shipped` that is absent or unparsable is the probe's error, never revision 0.
-//! - **Carry:** `waiting` is `(rev, since)`: the head first seen ahead of `shipped`, and when. It
-//!   is caught up once `shipped >= rev` and the head is no further than `rev + 1`: the one revision
-//!   past `rev` is this task's own write of the carry, so a caught-up `waiting` is left as it is,
-//!   neither cleared nor re-armed, and an idle store costs no write. A head past `rev + 1` is
-//!   another writer's unshipped revision and re-arms `waiting` to `(head, now)`. It is `None` only
-//!   fresh or with no destination.
-//!   `blind_since_ms` is when the observe began failing; `red`, `snapshot_red` and `blind_red` are
-//!   the crossings already paged. All are rows, so a restart neither repeats a page nor resets a clock.
-//! - **Decide:** red when `shipped < rev` and `now - since` exceeds `SPIRA_LC_SHIP_MAX_AGE_SECS` and the last revlog
+//! - **Carry:** `blind_since_ms` is when the observe began failing; `red`, `snapshot_red` and
+//!   `blind_red` are the crossings already paged. All are rows, so a restart neither repeats a
+//!   page nor resets a clock. The wait clock is not carried: it is lc-serve's, so a restart of
+//!   this task keeps it, and a tick that crosses nothing writes no row.
+//! - **Decide:** red when the oldest unshipped revision is past `shipped` and has waited longer than `SPIRA_LC_SHIP_MAX_AGE_SECS` and the last revlog
 //!   drain was refused, or exceeds `cycle_s` with no refusal: the shipper's worst healthy cycle
 //!   (one upload deadline, one staging period, two shipper ticks and one tick of this task). A stall
 //!   that ends inside it is silent. Separately, red when the oldest staged snapshot is older than
@@ -81,11 +77,37 @@ pub fn cycle_s(max_age_s: u64, ship_s: u64) -> u64 {
     PUT_DEADLINE.as_secs().saturating_add(stage_s).saturating_add(ship_s.saturating_mul(2)).saturating_add(CADENCE_MS / 1_000)
 }
 
+/// The oldest revision not yet off-box, and when lc-serve's shipper first saw it waiting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unshipped {
+    pub rev: u64,
+    pub since_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShipHead {
+    pub head: u64,
+    pub oldest_unshipped: Option<Unshipped>,
+}
+
+impl ShipHead {
+    /// lc-serve's `ship-status` answer. One with no `oldest_unshipped` comes from a process that
+    /// ships nothing, which cannot say that nothing is waiting.
+    pub fn parse(text: &str) -> Result<ShipHead, String> {
+        let said: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("ship-status: {e}: {text}"))?;
+        let head = said["head"].as_u64().ok_or_else(|| format!("ship-status: no head in {text}"))?;
+        let waiting = said.get("oldest_unshipped").ok_or_else(|| format!("ship-status: no oldest_unshipped in {text}"))?;
+        let oldest_unshipped = serde_json::from_value(waiting.clone()).map_err(|e| format!("ship-status: oldest_unshipped: {e}: {text}"))?;
+        Ok(ShipHead { head, oldest_unshipped })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Snapshot {
     NoDestination,
     Seen {
         head: u64,
+        oldest_unshipped: Option<Unshipped>,
         shipped: u64,
         shipped_at_ms: u64,
         last_error: Option<String>,
@@ -97,7 +119,6 @@ pub enum Snapshot {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Carry {
-    pub waiting: Option<(u64, u64)>,
     pub blind_since_ms: Option<u64>,
     pub red: bool,
     pub snapshot_red: bool,
@@ -111,7 +132,7 @@ fn mtime_ms(path: &Path) -> Result<u64, String> {
 }
 
 /// What `dir` and the store's `head` say; `Err` when either cannot be read.
-pub fn observe_dir(url: &str, dir: &Path, head: impl FnOnce() -> Result<u64, String>) -> Result<Snapshot, String> {
+pub fn observe_dir(url: &str, dir: &Path, head: impl FnOnce() -> Result<ShipHead, String>) -> Result<Snapshot, String> {
     if url.is_empty() {
         return Ok(Snapshot::NoDestination);
     }
@@ -130,11 +151,12 @@ pub fn observe_dir(url: &str, dir: &Path, head: impl FnOnce() -> Result<u64, Str
     };
     let staged = dir.join("queue").join(SNAPSHOT);
     let oldest_snapshot_ms = ship::names(&runtime::ports::RealFs, &staged)?.iter().filter_map(|n| mtime_ms(&staged.join(n)).ok()).min();
-    Ok(Snapshot::Seen { head: head()?, shipped, shipped_at_ms, last_error, oldest_snapshot_ms })
+    let ShipHead { head, oldest_unshipped } = head()?;
+    Ok(Snapshot::Seen { head, oldest_unshipped, shipped, shipped_at_ms, last_error, oldest_snapshot_ms })
 }
 
 /// The runner of [`OBSERVE`].
-pub fn observe(run: &Path, head: impl FnOnce() -> Result<u64, String>) -> Result<String, String> {
+pub fn observe(run: &Path, head: impl FnOnce() -> Result<ShipHead, String>) -> Result<String, String> {
     let dir = ship::dir_at(Some(cfg(DIR_KEY)?), run);
     let seen = observe_dir(&cfg(URL_KEY)?, &dir, head)?;
     serde_json::to_string(&seen).map_err(|e| e.to_string())
@@ -159,13 +181,8 @@ pub fn decide(carry: &Carry, seen: &Result<Snapshot, String>, now_ms: u64, cfg: 
             next = Carry::default();
             Some(None)
         }
-        Ok(Snapshot::Seen { head, shipped, shipped_at_ms, last_error, oldest_snapshot_ms }) => {
+        Ok(Snapshot::Seen { head, oldest_unshipped, shipped, shipped_at_ms, last_error, oldest_snapshot_ms }) => {
             next.blind_since_ms = None;
-            match next.waiting {
-                Some((rev, _)) if shipped >= &rev && *head > rev + 1 => next.waiting = Some((*head, now_ms)),
-                None if head > shipped => next.waiting = Some((*head, now_ms)),
-                _ => {}
-            }
             let snapshot_bound = cfg.snapshot_s.saturating_mul(1_000);
             let stale = oldest_snapshot_ms.filter(|at| now_ms.saturating_sub(*at) > snapshot_bound);
             if let (Some(at), false) = (stale, carry.snapshot_red) {
@@ -173,8 +190,8 @@ pub fn decide(carry: &Carry, seen: &Result<Snapshot, String>, now_ms: u64, cfg: 
             }
             next.snapshot_red = stale.is_some();
             let limit_s = if last_error.is_some() { cfg.max_age_s } else { cfg.cycle_s };
-            let red = next.waiting.filter(|(rev, since)| shipped < rev && now_ms.saturating_sub(*since) > limit_s.saturating_mul(1_000)).map(|(_, since)| {
-                let wait = secs(now_ms.saturating_sub(since));
+            let red = oldest_unshipped.filter(|u| *shipped < u.rev && now_ms.saturating_sub(u.since_ms) > limit_s.saturating_mul(1_000)).map(|u| {
+                let wait = secs(now_ms.saturating_sub(u.since_ms));
                 let left = iso8601(secs(*shipped_at_ms));
                 let why = last_error.as_deref().map_or("none".to_string(), short);
                 format!("RED: control-store revisions up to {head} have waited {wait}s without upload, past {limit_s}s; the newest uploaded revision is {shipped}, which left the box at {left}; the last upload's error: {why}")
@@ -238,7 +255,7 @@ impl WatchOffBox {
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("waiting"), runtime::rows::Part::Field("blind_since_ms"), runtime::rows::Part::Field("red"), runtime::rows::Part::Field("snapshot_red"), runtime::rows::Part::Field("blind_red"), runtime::rows::Part::Field("watch")];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("blind_since_ms"), runtime::rows::Part::Field("red"), runtime::rows::Part::Field("snapshot_red"), runtime::rows::Part::Field("blind_red"), runtime::rows::Part::Field("watch")];
 
 impl Handler for WatchOffBox {
     fn interests(&self) -> &[EventKindTag] {
@@ -288,7 +305,7 @@ mod tests {
     #[test]
     fn a_stale_snapshot_publishes_the_condition_on_its_topic() {
         let task = WatchOffBox::new(Config { max_age_s: 60, snapshot_s: 10, cycle_s: 60 });
-        let snap = Snapshot::Seen { head: 1, shipped: 1, shipped_at_ms: 0, last_error: None, oldest_snapshot_ms: Some(0) };
+        let snap = Snapshot::Seen { head: 1, oldest_unshipped: None, shipped: 1, shipped_at_ms: 0, last_error: None, oldest_snapshot_ms: Some(0) };
         let world = serde_json::to_string(&snap).unwrap();
         let mut rig = runtime::taskrig::TaskRig::new(1, task.registration()).unwrap().double(OBSERVE, move |_| Ok(world.clone()));
         rig.clock.advance_to(100_000);
@@ -306,5 +323,31 @@ mod tests {
         let next = Carry { red: true, ..Carry::default() };
         let held = standing(&Watched::default(), &next, &[]);
         assert_eq!(held.iter().map(|h| h.line.as_str()).collect::<Vec<_>>(), ["RED: control-store revisions are waiting without upload"]);
+    }
+
+    #[test_id(tok0qai)]
+    #[test]
+    fn another_writer_moving_the_head_under_a_shipper_that_keeps_up_writes_no_row_and_pages_nothing() {
+        use runtime::ports::Clock;
+        let task = WatchOffBox::new(Config { max_age_s: 60, snapshot_s: 10, cycle_s: 60 });
+        let world = std::sync::Arc::new(std::sync::Mutex::new((1_000u64, 0u64)));
+        let seen = world.clone();
+        let mut rig = runtime::taskrig::TaskRig::new(1, task.registration()).unwrap().double(OBSERVE, move |_| {
+            let (head, since_ms) = *seen.lock().unwrap();
+            let oldest_unshipped = Some(Unshipped { rev: head, since_ms });
+            serde_json::to_string(&Snapshot::Seen { head, oldest_unshipped, shipped: head - 1, shipped_at_ms: 0, last_error: None, oldest_snapshot_ms: None }).map_err(|e| e.to_string())
+        });
+        let (_, stream, kind) = WatchOffBox::boot();
+        rig.tick(stream, kind).unwrap();
+        for _ in 0..100 {
+            let mut moved = world.lock().unwrap();
+            *moved = (moved.0 + 1, rig.clock.now_ms());
+            drop(moved);
+            rig.advance(CADENCE_MS).unwrap();
+        }
+        assert!(rig.requested().iter().filter(|q| q.name == OBSERVE).count() > 100, "the ticks ran");
+        let rows: Vec<String> = rig.journal.commits().into_iter().flat_map(|t| t.state).map(|r| format!("{} = {}", r.skey, r.value)).collect();
+        assert!(rows.is_empty(), "no state row is committed: {rows:?}");
+        assert!(watch_topics::asked(&rig).is_empty(), "no RED is raised");
     }
 }
