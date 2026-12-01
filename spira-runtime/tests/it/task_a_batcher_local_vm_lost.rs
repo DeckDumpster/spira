@@ -19,7 +19,7 @@ fn certifying(leg: &str) -> Carry {
 fn vm_lost(carry: &Carry) -> (Carry, Vec<Act>) {
     let leg = carry.repos["spira"].leg.clone().expect("a carried leg");
     let ran = UnitRan { handle: UnitHandle::of(NAME, &leg).unwrap(), exit: Exit::Code(75), duration_ms: 1 };
-    on_ran_with(carry, &ran, &RanOutput::captured(b"", b"queue.sh round certify: certify rc=75: INCOMPLETE reason=vm-lost: the round VM died under the pass\n"), NOW).expect("the carried leg's end moves the machine")
+    on_ran_with(carry, &ran, &RanOutput::captured(b"", b"queue round certify: certify rc=75: INCOMPLETE reason=vm-lost: the round VM died under the pass\n"), NOW).expect("the carried leg's end moves the machine")
 }
 
 fn names(acts: &[Act]) -> Vec<&str> {
@@ -63,7 +63,7 @@ fn a_red_certify_is_still_judged_red() {
 fn no_output(carry: &Carry) -> (Carry, Vec<Act>) {
     let leg = carry.repos["spira"].leg.clone().expect("a carried leg");
     let ran = UnitRan { handle: UnitHandle::of(NAME, &leg).unwrap(), exit: Exit::Code(77), duration_ms: 1 };
-    on_ran_with(carry, &ran, &RanOutput::captured(b"fault=vm-no-output\n", b"queue.sh round certify: certify rc=77: INCOMPLETE reason=vm-no-output: VM produced no output\n"), NOW).expect("the carried leg's end moves the machine")
+    on_ran_with(carry, &ran, &RanOutput::captured(b"fault=vm-no-output\n", b"queue round certify: certify rc=77: INCOMPLETE reason=vm-no-output: VM produced no output\n"), NOW).expect("the carried leg's end moves the machine")
 }
 
 #[test_id(tmh9lq0)]

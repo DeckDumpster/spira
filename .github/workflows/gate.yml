@@ -20,8 +20,7 @@
 # means what it says.
 #
 # PULL REQUEST vs PUSH ARE DIFFERENT GATES, AND MUST BE.
-#   On any pull request, the selector (suite-select, built in the select job)
-#   derives the suite selection from the diff against the base ref. That is the right, fast answer for a branch.
+#   Any pull request takes the suite corpus of the tree under test.
 #   A push to main never carries untested work of its own: main only ever
 #   advances by queue verdict fast-forwarding a queue batch PR's head
 #   (spira/queue/*), so the pushed SHA already has its own green gate run from
@@ -129,10 +128,7 @@ permissions:
 jobs:
   # ---------------------------------------------------------------------------
   # Compute the suite selection before touching any infrastructure.
-  # For pull requests: the selector (suite-select) selects from the diff. It is
-  # built here, from this commit, because the select job runs before `build`.
-  # A selector that cannot select fails the job (exit 75/1), never an empty list.
-  # For everything else: the whole corpus.
+  # For a push or a cut dispatch: nothing. For everything else: the whole corpus.
   #
   # An empty output means no suites were selected (or the tree has none) — provision is skipped
   # and the gate passes that phase.
@@ -150,28 +146,8 @@ jobs:
         with:
           fetch-depth: 0
           fetch-tags: true
-      - name: Resolvable config for the release binaries
-        run: bash spira/ci-config.sh "$GITHUB_WORKSPACE"
-      - name: Read pinned toolchain for the selector
-        id: toolchain
-        if: github.event_name == 'pull_request'
-        run: |
-          v=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)
-          [ -n "$v" ] || { printf 'rust-toolchain.toml has no channel\n' >&2; exit 1; }
-          printf 'version=%s\n' "$v" >> "$GITHUB_OUTPUT"
-      - name: Install Rust for the selector
-        if: github.event_name == 'pull_request'
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ steps.toolchain.outputs.version }}
-      - name: Build the selector
-        if: github.event_name == 'pull_request'
-        run: cargo build --release -p suite-select
       - name: Select suites
         id: sel
-        env:
-          SPIRA_TOML: ${{ runner.temp }}/ci-config.toml
-          SPIRA_HOME: ${{ github.workspace }}/spira
         run: |
           set -uo pipefail
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] \
@@ -190,12 +166,6 @@ jobs:
             # excuses in-date quarantines from the deny list it is handed, longest-first.
             _s="$(find spira -maxdepth 1 -name 'test-*.sh' -printf '%f\n' \
                   | sort | tr '\n' ',' | sed 's/,$//')"
-          elif [ "${{ github.event_name }}" = "pull_request" ]; then
-            _base="${{ github.event.pull_request.base.sha }}"
-            # CI judges its own build: the selector built from this commit, by explicit path
-            _s="$(target/release/suite-select gate "$_base" "${{ github.sha }}")" \
-              || { printf 'select: the selector refused (rc %s)\n' "$?"; exit 1; }
-            _s="$(printf '%s\n' "$_s" | tr '\n' ',' | sed 's/,$//')"
           elif [ "${{ github.event_name }}" = "push" ]; then
             # The pushed SHA already carries a green gate run from its life as a
             # queue batch PR's head (see the PULL REQUEST vs PUSH comment above).

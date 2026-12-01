@@ -168,10 +168,10 @@ pub fn classify(c: &Changed, members: &[Member]) -> Class {
     Class::Config
 }
 
-pub use suite_select::readers::REGISTRY_READERS;
+pub use spira_config::readers::REGISTRY_READERS;
 
 fn path_readers(path: &str, members: &[Member]) -> Vec<String> {
-    suite_select::readers::readers_of(path)
+    spira_config::readers::readers_of(path)
         .into_iter()
         .filter(|r| members.iter().any(|m| m.name == *r))
         .map(str::to_string)
@@ -1396,8 +1396,9 @@ mod tests {
     #[test_id(tnrvxm3)]
     #[test]
     fn without_suites_drops_the_suites_step_and_keeps_every_fence() {
-        let d = crate::def::parse(&std::fs::read_to_string(
-            testkit::manifest_dir().join("../gate.steps")).unwrap()).unwrap();
+        let mut steps = std::fs::read_to_string(testkit::manifest_dir().join("../gate.steps")).unwrap();
+        steps.push_str("\nstep { \"$SPIRA_TESTENV_BIN\" --suites x; }\n");
+        let d = crate::def::parse(&steps).unwrap();
         let got = without_suites(&d.command());
         assert_eq!(got, d.fences_only(&[]).command());
         assert!(got.contains(BUILD_FENCE_STEP), "{got}");
@@ -1967,7 +1968,7 @@ cargo: test tests::x ... ok";
     // ------------------------------------------------------- the build fence (sp-aprxm)
 
     /// The production gate string's shape (the spira repository's configured gate, abridged).
-    const PROD: &str = r#"bash spira/inventory.sh && "$SPIRA_LINT_BIN" && bash spira/wiki-add-fence.sh && bash spira/build-fence.sh && { _s="$("$SPIRA_SELECT_BIN" gate "$SPIRA_GATE_BASE" x)" || exit 75; [ -n "$_s" ] || exit 0; }"#;
+    const PROD: &str = r#"bash spira/inventory.sh && "$SPIRA_LINT_BIN" && bash spira/wiki-add-fence.sh && bash spira/build-fence.sh && { _s="$("$SPIRA_TESTENV_BIN" --suites x)" || exit 75; [ -n "$_s" ] || exit 0; }"#;
 
     fn unit_c() -> Composition {
         Composition::Unit {
@@ -1986,7 +1987,7 @@ cargo: test tests::x ... ok";
         assert!(dropped);
         assert_eq!(
             g,
-            r#"bash spira/inventory.sh && "$SPIRA_LINT_BIN" && bash spira/wiki-add-fence.sh && { _s="$("$SPIRA_SELECT_BIN" gate "$SPIRA_GATE_BASE" x)" || exit 75; [ -n "$_s" ] || exit 0; }"#
+            r#"bash spira/inventory.sh && "$SPIRA_LINT_BIN" && bash spira/wiki-add-fence.sh && { _s="$("$SPIRA_TESTENV_BIN" --suites x)" || exit 75; [ -n "$_s" ] || exit 0; }"#
         );
         assert!(!g.contains("build-fence"));
         // …and its build phase compiles the test harnesses the test phase then reuses.

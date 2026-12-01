@@ -112,14 +112,23 @@ pub fn conflict_foreign(instance: &str, installed_exec_dir: Option<&str>, our_di
     ))
 }
 
-/// Conflict 2: a live dwarf under this installation. `cmdlines` stands in for scanning
-/// `/proc/*/cmdline` (never `pgrep -f`, which matches the caller's own command line —
-/// law-a-pattern-match-is-not-an-identity-check): each entry is `(pid, cmdline)`.
-pub fn conflict_dwarf<'a>(home: &str, cmdlines: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result<(), Conflict> {
-    let needle = format!("{home}/dwarf.sh");
+/// The `--home` a process was launched with, if its argv is a dwarf's:
+/// `<dir>/dwarf --home <home> …`.
+pub fn dwarf_home(cmdline: &str) -> Option<&str> {
+    let mut argv = cmdline.split('\0');
+    let program = Path::new(argv.next()?).file_name()?;
+    (program == "dwarf" && argv.next()? == "--home").then(|| argv.next())?
+}
+
+/// Conflict 2: a live dwarf under this installation, known by any of `homes`. `cmdlines`
+/// stands in for scanning `/proc/*/cmdline` (never `pgrep -f`, which matches the caller's own
+/// command line — law-a-pattern-match-is-not-an-identity-check): each entry is `(pid, cmdline)`.
+pub fn conflict_dwarf<'a>(homes: &[&str], cmdlines: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result<(), Conflict> {
+    let trim = |h| str::trim_end_matches(h, '/');
     for (pid, cmd) in cmdlines {
-        if cmd.split('\0').any(|a| a == needle) {
-            return Err(Conflict::new(format!("live dwarf running under this installation (pid {pid})"), format!("wait for it to finish, or run: {home}/world.sh stop; then re-run install")));
+        let Some(theirs) = dwarf_home(cmd).filter(|h| !h.is_empty()) else { continue };
+        if homes.iter().any(|ours| trim(ours) == trim(theirs)) {
+            return Err(Conflict::new(format!("live dwarf running under this installation (pid {pid})"), "wait for it to finish, or run: world stop; then re-run install"));
         }
     }
     Ok(())
@@ -246,7 +255,8 @@ pub fn db_git_guard(db: &str, own_repo_remotes: &[String], ancestor_git_dir: Opt
     if let Some(dir) = ancestor_git_dir {
         return Err(format!(
             "REFUSING database at {db} — it is inside a git checkout ({dir}). A git-tracked database accumulates internal notes and is one \"git add -A\" \
-             from publishing every bead body. Set SPIRA_DB outside any git checkout in spira.conf."
+             from publishing every bead body. Set SPIRA_DB outside any git checkout in {toml}.",
+            toml = spira_config::FILE_NAME
         ));
     }
     Ok(())
@@ -327,10 +337,18 @@ mod tests {
     #[test_id(thhl649)]
     #[test]
     fn conflict_dwarf_matches_the_full_argv_entry_only() {
-        assert!(conflict_dwarf("home", [("123", "bash\0home/dwarf.sh\0--foo")]).is_err());
-        // A caller whose OWN cmdline merely mentions the path (e.g. this grep's argv) must
-        // not match — law-a-pattern-match-is-not-an-identity-check.
-        assert!(conflict_dwarf("home", [("999", "grep\0-alFf\0/dev/stdin\0looking for home/dwarf.sh")]).is_ok());
+        let check = |cmd: &str| conflict_dwarf(&["home"], [("123", cmd)]);
+        let live = check("rels/t1/bin/dwarf\0--home\0home\0builder").unwrap_err();
+        assert!(live.message.contains("pid 123"), "{}", live.message);
+        assert!(check("rels/t1/bin/dwarf\0--home\0other\0builder").is_ok());
+        // A caller whose OWN cmdline merely mentions the path must not match —
+        // law-a-pattern-match-is-not-an-identity-check.
+        assert!(check("grep\0-alFf\0/dev/stdin\0rels/t1/bin/dwarf --home home").is_ok());
+        assert!(check("bash\0rels/t1/bin/dwarf\0--home\0home").is_ok(), "argv[0] is not dwarf");
+        assert!(check("rels/t1/bin/dwarf\0--home\0home\0--escape\0builder").is_err());
+        assert!(check("rels/t1/bin/dwarf\0--home\0home/\0builder").is_err(), "a trailing slash on the argv");
+        assert!(conflict_dwarf(&["home/"], [("123", "rels/t1/bin/dwarf\0--home\0home\0builder")]).is_err(), "a trailing slash on our name");
+        assert!(live.remedy.contains("world stop") && !live.remedy.contains("world.sh"), "{}", live.remedy);
     }
 
     #[test_id(tisn0z8)]

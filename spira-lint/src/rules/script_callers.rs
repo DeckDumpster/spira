@@ -56,7 +56,7 @@ fn bare_token_re() -> &'static Regex {
 /// `sp-yv4b3`'s shape (`unwrap_or_else(|| PathBuf::from("forge.sh"))`) and the production
 /// fleet-control defect this rule's own run turned up (`Command::new("slay.sh")`) are both
 /// this shape; a log message naming the old script for an operator's benefit
-/// (`"escape.sh {rune}: …"`) and a `queue.sh …` usage string are not, and a literal-text
+/// (`"escape.sh {rune}: …"`) and a `queue …` usage string are not, and a literal-text
 /// scan with no such anchor flagged both — over a thousand hits, nearly all of them this.
 fn literal_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();

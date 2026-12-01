@@ -68,7 +68,7 @@ Where they run: **cert** = certification (every commit, local and gate), **batch
 ### Install (root `install.sh` and `systemd/install.sh`)
 | ID | Requirement | Dims | Tier / where |
 |---|---|---|---|
-| UC-instance-lifecycle-16 | Root install refuses with exit 5 on each conflict (foreign harness owns the unit names, live `dwarf.sh` for this home, gate lock held, instance mismatch, Dolt port serving another data_dir), naming the remedy and `SPIRA_INSTALL_CONFLICT_CONSIDERED`. A clean box passes. | FC, CONC | T1 per predicate / cert |
+| UC-instance-lifecycle-16 | Root install refuses with exit 5 on each conflict (foreign harness owns the unit names, live `dwarf --home <this installation>` process, gate lock held, instance mismatch, Dolt port serving another data_dir), naming the remedy and `SPIRA_INSTALL_CONFLICT_CONSIDERED`. A clean box passes. | FC, CONC | T1 per predicate / cert |
 | UC-instance-lifecycle-17 | Root install refuses a git-checkout `SPIRA_PROD` (exit 2, override named) and a `CONFIGURE_PROD` without `conf.sh`. On an empty `SPIRA_RELEASES` it bootstraps `releases/bootstrap` with `current -> bootstrap`. Otherwise it refuses with exit 2 and names `activate.sh`. | FC, CFG | T1 / cert |
 | UC-instance-lifecycle-18 | Root install exits 3 when installed but `ready.sh` fails. `--dry-run` prints each phase and mutates nothing. | CON, OBS | T2 / cert |
 | UC-instance-lifecycle-19 | The unit installer refuses a checkout on the wrong branch or behind the landref, before writing any unit. It skips the check for artifact deploys and exact-tag detached HEADs, and `SPIRA_INSTALL_FORCE` overrides it. | FC, CFG | T1 (decision) + T2 (git) / cert |

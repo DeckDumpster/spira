@@ -264,7 +264,7 @@
       "gridPos": {
         "x": 0,
         "y": 24,
-        "w": 12,
+        "w": 24,
         "h": 8
       },
       "fieldConfig": {
@@ -279,36 +279,6 @@
           },
           "expr": "sum by (kind, rune) (increase(spira_component_events{component=\"dwarf\",kind=~\"escalated|held\"}[$__rate_interval]))",
           "legendFormat": "{{kind}} {{rune}}",
-          "refId": "A"
-        }
-      ]
-    },
-    {
-      "id": 8,
-      "type": "timeseries",
-      "title": "czar detections by class and remedy",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_VM}"
-      },
-      "gridPos": {
-        "x": 12,
-        "y": 24,
-        "w": 12,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {},
-        "overrides": []
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_VM}"
-          },
-          "expr": "sum by (class, remedy) (increase(spira_component_events{component=\"czar-pass\",kind=\"detected\"}[$__rate_interval]))",
-          "legendFormat": "{{class}} {{remedy}}",
           "refId": "A"
         }
       ]

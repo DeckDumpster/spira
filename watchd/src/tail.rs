@@ -292,7 +292,7 @@ mod tests {
     #[test]
     fn an_off_row_is_refused() {
         let rows = vec![Row { name: "view".into(), kind: Kind::Off, target: "@SPIRA_VIEW@".into(), health: String::new() }];
-        let rc = cmd_tail(&rows, system_paths::TMP, "spira.conf", crate::filter::DEFAULT, 0, &TailArgs { name: "view", all: false, takeover: false, from_start: false });
+        let rc = cmd_tail(&rows, system_paths::TMP, "conf-file", crate::filter::DEFAULT, 0, &TailArgs { name: "view", all: false, takeover: false, from_start: false });
         assert_eq!(rc, 2);
     }
 
@@ -300,7 +300,7 @@ mod tests {
     #[test]
     fn an_unknown_name_is_refused() {
         let rows: Vec<Row> = vec![];
-        let rc = cmd_tail(&rows, system_paths::TMP, "spira.conf", crate::filter::DEFAULT, 0, &TailArgs { name: "nope", all: false, takeover: false, from_start: false });
+        let rc = cmd_tail(&rows, system_paths::TMP, "conf-file", crate::filter::DEFAULT, 0, &TailArgs { name: "nope", all: false, takeover: false, from_start: false });
         assert_eq!(rc, 2);
     }
 
@@ -318,7 +318,7 @@ mod tests {
         let mut first = lock::try_lock(&lockf).unwrap().unwrap();
         lock::record_holder(&mut first).unwrap();
 
-        let rc = cmd_tail(&rows, &run, "spira.conf", crate::filter::DEFAULT, 0, &TailArgs { name: "view", all: false, takeover: false, from_start: false });
+        let rc = cmd_tail(&rows, &run, "conf-file", crate::filter::DEFAULT, 0, &TailArgs { name: "view", all: false, takeover: false, from_start: false });
         assert_eq!(rc, 3);
         let why = second_reader_refusal("view", &lock::read_holder_pid(&lockf));
         assert!(why.contains(&format!("pid {}", std::process::id())) && why.contains("--takeover"), "{why}");

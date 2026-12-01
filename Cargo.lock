@@ -159,7 +159,6 @@ dependencies = [
  "forge",
  "spira-config",
  "spira-test-id",
- "suite-select",
  "testkit",
 ]
 
@@ -434,19 +433,9 @@ dependencies = [
 name = "czar-pass"
 version = "1.0.0"
 dependencies = [
- "forge",
- "incident",
- "reconciler-engine",
- "runtime",
- "serde",
- "serde_json",
  "spira-config",
  "spira-otel",
- "spira-store",
  "spira-test-id",
- "store-view",
- "testkit",
- "tsd",
 ]
 
 [[package]]
@@ -830,7 +819,6 @@ dependencies = [
  "spira-config",
  "spira-otel",
  "spira-test-id",
- "suite-select",
  "test-plan",
  "testkit",
 ]
@@ -1282,7 +1270,6 @@ dependencies = [
  "spira-otel",
  "spira-store",
  "spira-test-id",
- "suite-select",
 ]
 
 [[package]]
@@ -2480,7 +2467,6 @@ dependencies = [
  "spira-otel",
  "spira-store",
  "spira-test-id",
- "suite-select",
  "system-paths",
  "test-plan",
  "testkit",
@@ -2532,7 +2518,6 @@ dependencies = [
  "cockpit-ops",
  "cr",
  "ctx-meter",
- "czar-pass",
  "design-review",
  "dwarf",
  "filings-collect",

@@ -39,12 +39,14 @@
 #
 # It runs `cargo check --locked` — no codegen, no link, yet it resolves the same dependencies
 # and lockfile a release build does; the round VM's release build is the real proof. ONLY
-# OVER WHAT THE CHANGE CAN BREAK (sp-ipwlic, over-broad-scopes #7): `suite-select
-# check-crates` names the changed crates and every workspace package depending on them, and
-# the check is `-p` over those. A manifest, the lockfile, the toolchain pin, the Makefile,
-# `.cargo/` or a `src/` outside every crate checks `--workspace`, as does a missing or failing
-# suite-select — the fallback is the broader check, never a skipped one. Check artifacts go
-# to CARGO_TARGET_DIR, else SPIRA_FENCE_TARGET_DIR, else this worktree's target/fence-check.
+# OVER WHAT THE CHANGE CAN BREAK (sp-ipwlic, over-broad-scopes #7): `gate check-crates`
+# names the changed crates and every workspace package depending on them, and the check is
+# `-p` over those. A manifest, the lockfile, the toolchain pin, the Makefile, `.cargo/` or a
+# `src/` outside every crate checks `--workspace`. A release without that verb is asked
+# through `suite-select check-crates`; with neither answering, `--workspace` — the fallback is
+# the broader check, never a skipped one. `gate --help` is read first because a gate without
+# the verb takes `check-crates` for a branch to judge. Check artifacts go to
+# CARGO_TARGET_DIR, else SPIRA_FENCE_TARGET_DIR, else this worktree's target/fence-check.
 #
 # It fails CLOSED: cargo runs under the pinned toolchain, and a non-zero exit is a RED
 # certification naming the command's own output, not a suite failure. The one exception is a
@@ -126,14 +128,21 @@ command -v "$CARGO_BIN" >/dev/null 2>&1 || { printf 'build-fence: %s not found o
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${SPIRA_FENCE_TARGET_DIR:-$PWD/target/fence-check}}"
 mkdir -p "$CARGO_TARGET_DIR" 2>/dev/null || { printf 'build-fence: cannot create target dir %s — refusing\n' "$CARGO_TARGET_DIR" >&2; exit 2; }
 
+# check_crates: the first tool that answers prints the crate names, or --workspace.
+check_crates() {
+    case "$(gate --help 2>/dev/null)" in
+        *"gate check-crates"*) printf '%s\n' "$changed" | gate check-crates --repo . 2>/dev/null && return 0 ;;
+    esac
+    command -v suite-select >/dev/null 2>&1 || return 1
+    printf '%s\n' "$changed" | suite-select check-crates --repo . 2>/dev/null
+}
+
 scope=(--workspace)
-if command -v suite-select >/dev/null 2>&1; then
-    if crates="$(printf '%s\n' "$changed" | suite-select check-crates --repo . 2>/dev/null)" && [ "$crates" != "--workspace" ]; then
-        scope=()
-        while IFS= read -r c; do [ -n "$c" ] && scope+=(-p "$c"); done <<< "$crates"
-    fi
-else
-    printf 'build-fence: suite-select is not on PATH — checking the whole workspace\n' >&2
+if ! crates="$(check_crates)"; then
+    printf 'build-fence: neither gate nor suite-select named the crates — checking the whole workspace\n' >&2
+elif [ "$crates" != "--workspace" ]; then
+    scope=()
+    while IFS= read -r c; do [ -n "$c" ] && scope+=(-p "$c"); done <<< "$crates"
 fi
 if [ "${#scope[@]}" -eq 0 ]; then
     printf 'build-fence: the build-surface change is in no workspace crate — nothing to check\n' >&2

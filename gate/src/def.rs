@@ -347,7 +347,7 @@ mod tests {
     #[test_id(t88dax7)]
     #[test]
     fn fences_only_keeps_the_fences_and_only_the_bins_they_read() {
-        let d = parse("bin SPIRA_LINT_BIN spira-lint\nbin SPIRA_GUARD_BIN lifecycle-guard\nbin SPIRA_SELECT_BIN suite-select\nbin SPIRA_TESTENV_BIN testenv\nstep \"$SPIRA_LINT_BIN\"\nstep \"${SPIRA_GUARD_BIN}\" --gate .\nstep bash spira/build-fence.sh\nstep { \"$SPIRA_SELECT_BIN\" gate x && \"$SPIRA_TESTENV_BIN\" --suites y; }\n").unwrap();
+        let d = parse("bin SPIRA_LINT_BIN spira-lint\nbin SPIRA_GUARD_BIN lifecycle-guard\nbin SPIRA_PICK_BIN pick\nbin SPIRA_TESTENV_BIN testenv\nstep \"$SPIRA_LINT_BIN\"\nstep \"${SPIRA_GUARD_BIN}\" --gate .\nstep bash spira/build-fence.sh\nstep { \"$SPIRA_PICK_BIN\" gate x && \"$SPIRA_TESTENV_BIN\" --suites y; }\n").unwrap();
         let f = d.fences_only(&[]);
         assert_eq!(f.packages(), ["spira-lint", "lifecycle-guard"]);
         // The re-entry phase reads the suite runner: kept when re-entry suites may run.
@@ -355,7 +355,7 @@ mod tests {
         assert_eq!(r.packages(), ["spira-lint", "lifecycle-guard", "testenv"]);
         assert_eq!(r.command(), f.command());
         assert_eq!(f.command(), "\"$SPIRA_LINT_BIN\" && \"${SPIRA_GUARD_BIN}\" --gate . && bash spira/build-fence.sh");
-        let only = parse("bin SPIRA_SELECT_BIN suite-select\nstep { \"$SPIRA_SELECT_BIN\" gate; }\n").unwrap().fences_only(&[]);
+        let only = parse("bin SPIRA_TESTENV_BIN testenv\nstep { \"$SPIRA_TESTENV_BIN\" gate; }\n").unwrap().fences_only(&[]);
         assert_eq!((only.command(), only.bins.len()), ("true".to_string(), 0));
     }
 

@@ -211,7 +211,7 @@
 
         let aliased = with_defaults(&repo, &declared(&[]), &e);
         assert_eq!(aliased.get("SPIRA_AGENT"), "opt/old-agent");
-        assert_eq!(aliased.warnings, vec!["spira: SPIRA_CLAUDE is deprecated; rename it to SPIRA_AGENT in spira.conf".to_string()]);
+        assert_eq!(aliased.warnings, vec!["spira: SPIRA_CLAUDE is deprecated; rename it to SPIRA_AGENT in spira.toml".to_string()]);
 
         let doc = declared(&[("spira.agent", "opt/new-agent")]);
         let declared_wins = with_defaults(&repo, &doc, &e);

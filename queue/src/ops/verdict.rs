@@ -19,7 +19,7 @@ pub const RED: i32 = 3;
 /// `queue verdict <repo>`: resolve, require the lifecycle machine, run one pass.
 pub fn verdict(w: &World, repo: &str) -> i32 {
     if repo.is_empty() {
-        w.err("queue.sh verdict: repo required");
+        w.err("queue verdict: repo required");
         return USAGE;
     }
     let Ok(c) = resolve(w, "verdict", Some(repo)) else {
@@ -867,7 +867,7 @@ pub fn settle_publish_red(w: &World, c: &Ctx, path: &Path, out: &str) -> i32 {
     };
     let actor = w
         .var("SPIRA_QUEUE_ACTOR")
-        .unwrap_or_else(|| "queue.sh".into());
+        .unwrap_or_else(|| "queue".into());
     let prior = records::read_kv(&c.queue_file("publish-red"))
         .ok()
         .flatten()

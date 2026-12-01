@@ -6,7 +6,7 @@ test that sleeps on the real clock. Ordinary linters cannot express these projec
 each as its own script walked the tree many times. `spira-lint` walks the tree once and runs every rule over
 that walk. The first step of `gate.steps` runs it through the wrapper `spira/lint-staged.sh`, the
 continuous-integration workflow runs selected rules, and [`test-registry`](../test-registry/README.md) links
-its library to find Rust tests. It calls git, and uses the [`suite-select`](../suite-select/README.md) and
+its library to find Rust tests. It calls git, and uses the [`spira-config`](../spira-config/README.md) and
 [`test-plan`](../test-plan/README.md) libraries. See [Gates and tests](../docs/components/gates-and-tests.md).
 
 ## Interface
@@ -175,7 +175,7 @@ last column, "none" means the rule has no allow list and no marker: the code is 
 | `plan-matrix` | A change that removes a use case's last cover, a use case of tier T0 to T3 that nothing covers and no `uncovered` record explains, a Rust `// covers: UC-...` line naming a use case no catalogue declares, or a catalogue the coverage matrix cannot be built from. | none; an `uncovered` record in the catalogue |
 | `pool-state-readers` | Operator-facing tooling reading the VM pool's state files instead of `round-vm status --json`. | none |
 | `process-exit-in-library` | A call to `process::exit` outside `fn main`. | `spira-lint/process-exit-in-library-allow` |
-| `registry-readers` | A mismatch between the crates whose sources read the config registry and the list in `suite-select/src/readers.rs`. | none |
+| `registry-readers` | A mismatch between the crates whose sources read the config registry and the list in `spira-config/src/readers.rs`. | none |
 | `release-spawn-env` | A release binary spawning `bash` or a script without putting its own release first on `PATH`. | `spira-lint/release-spawn-env-allow` |
 | `release-state-readers` | Operator-facing tooling reading release history files or the `current` link instead of `release status --json`. | `spira-lint/release-state-readers-allow` |
 | `release-tool-exec` | Executing a release-shipped tool by bare name instead of resolving it through the release. | `spira-lint/release-tool-exec-allow` |

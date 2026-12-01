@@ -25,7 +25,7 @@ pub fn gate_outcome(rc: i32) -> &'static str {
 /// The wait handed to gate.sh: the landing pass's fold, so a gate queues for a slot.
 pub fn gate_lock_wait(w: &World, label: &str, c: &Ctx) -> Option<String> {
     let Some(t) = c.s.gate_timeout else {
-        w.err(format!("queue.sh {label}: SPIRA_GATE_TIMEOUT does not resolve from this release's config registry — refusing"));
+        w.err(format!("queue {label}: SPIRA_GATE_TIMEOUT does not resolve from this release's config registry — refusing"));
         return None;
     };
     Some(landing_pass::budget::gate_lock_wait(t as i64, c.s.gate_lock_wait.as_deref()))
@@ -42,14 +42,14 @@ pub fn submit(w: &World, branch: &str, repo: Option<&str>) -> i32 {
             .clone()
             .or_else(|| w.var("SPIRA_REPO").map(Into::into))
     else {
-        w.err(format!("queue.sh submit: no such repo: {name}"));
+        w.err(format!("queue submit: no such repo: {name}"));
         return FAIL;
     };
     let mode = c.r.mode;
     // Every change in a queued mode is a bead on spira/<id> with a lifecycle row.
     if mode.is_queued() && !branch.starts_with("spira/") {
         w.err(format!(
-            "queue.sh submit: {branch}: queue mode requires a branch under spira/"
+            "queue submit: {branch}: queue mode requires a branch under spira/"
         ));
         return FAIL;
     }
@@ -57,7 +57,7 @@ pub fn submit(w: &World, branch: &str, repo: Option<&str>) -> i32 {
         return FAIL;
     }
     if !w.git.ref_exists(&path, &format!("refs/heads/{branch}")) {
-        w.err(format!("queue.sh submit: branch not found: {branch}"));
+        w.err(format!("queue submit: branch not found: {branch}"));
         return FAIL;
     }
     let mut tip = w.git.rev_parse(&path, branch).unwrap_or_default();
@@ -80,7 +80,7 @@ pub fn submit(w: &World, branch: &str, repo: Option<&str>) -> i32 {
     let (rc, out) = w.scripts.gate(branch, &name, &id, &lock_wait);
     if rc != 0 {
         w.err(format!(
-            "queue.sh submit: {branch} failed the gate ({})",
+            "queue submit: {branch} failed the gate ({})",
             gate_outcome(rc)
         ));
         w.err(out.trim_end_matches('\n'));
@@ -106,12 +106,12 @@ pub fn submit(w: &World, branch: &str, repo: Option<&str>) -> i32 {
             if lc_certify(w, &id, &tip).is_err() {
                 return FAIL;
             }
-            w.out(format!("queue.sh submit: certified {branch}"));
+            w.out(format!("queue submit: certified {branch}"));
         }
         LandMode::Push => {
             let Some(base) = c.r.landref.clone() else {
                 w.err(format!(
-                    "queue.sh submit: cannot resolve landing ref for {name}"
+                    "queue submit: cannot resolve landing ref for {name}"
                 ));
                 return FAIL;
             };
@@ -127,7 +127,7 @@ pub fn submit(w: &World, branch: &str, repo: Option<&str>) -> i32 {
                     why
                 };
                 w.err(format!(
-                    "queue.sh submit: {branch} does not rebase onto {base} ({why})"
+                    "queue submit: {branch} does not rebase onto {base} ({why})"
                 ));
                 return FAIL;
             }
@@ -135,7 +135,7 @@ pub fn submit(w: &World, branch: &str, repo: Option<&str>) -> i32 {
             let r = remote.unwrap_or_else(|| "origin".into());
             if !w.lib.push(&path, &r, &format!("{branch}:{base_branch}")) {
                 w.err(format!(
-                    "queue.sh submit: push of {branch} to {base_branch} failed"
+                    "queue submit: push of {branch} to {base_branch} failed"
                 ));
                 return FAIL;
             }
@@ -154,14 +154,14 @@ pub fn submit(w: &World, branch: &str, repo: Option<&str>) -> i32 {
                 return FAIL;
             }
             super::helpers::close_on_land(w, &c.s.submitted_label, &id, &tip);
-            w.out(format!("queue.sh submit: landed {branch} (push)"));
+            w.out(format!("queue submit: landed {branch} (push)"));
         }
         LandMode::Pr | LandMode::Hold => {
             if lc_certify(w, &id, &tip).is_err() {
                 return FAIL;
             }
             w.out(format!(
-                "queue.sh submit: certified {branch} ({})",
+                "queue submit: certified {branch} ({})",
                 mode.as_str()
             ));
         }
@@ -174,7 +174,7 @@ pub fn submit(w: &World, branch: &str, repo: Option<&str>) -> i32 {
 pub fn lint_passed(w: &World, verb: &str, path: &std::path::Path, tip: &str, verify: bool) -> bool {
     let (rc, out) = w.scripts.lint(tip, path, verify);
     if rc != 0 {
-        w.err(format!("queue.sh {verb}: {}", out.trim_end_matches('\n')));
+        w.err(format!("queue {verb}: {}", out.trim_end_matches('\n')));
     }
     rc == 0
 }
@@ -234,7 +234,7 @@ fn land_by_lint(w: &World, c: &Ctx, path: &std::path::Path, id: &str, tip: &str)
         if text_only_fast_forward(w, &c.s, path, &base, tip) {
             if let Err(why) = super::land::lent_bins(w, &c.s, &c.r.name, path, tip) {
                 w.err(format!(
-                    "queue.sh submit: {id} is text-only but cannot land by lint: {why}; it lands in the next round"
+                    "queue submit: {id} is text-only but cannot land by lint: {why}; it lands in the next round"
                 ));
             }
         }
@@ -256,7 +256,7 @@ fn land_by_lint(w: &World, c: &Ctx, path: &std::path::Path, id: &str, tip: &str)
     let verdicts = super::land::verdicts_dir(w, &c.s);
     if let Err(e) = gate::cert::write(&verdicts, &cert) {
         w.err(format!(
-            "queue.sh submit: cannot record the lint-only certificate: {e} — refused"
+            "queue submit: cannot record the lint-only certificate: {e} — refused"
         ));
         return Some(FAIL);
     }
@@ -264,7 +264,7 @@ fn land_by_lint(w: &World, c: &Ctx, path: &std::path::Path, id: &str, tip: &str)
         return Some(FAIL);
     }
     w.out(format!(
-        "queue.sh submit: {id} is text-only: lands by lint, no round"
+        "queue submit: {id} is text-only: lands by lint, no round"
     ));
     Some(super::land::land_local(
         w,
@@ -294,7 +294,7 @@ fn checks_proven(
     for check in proof::unproven(run, id, tip) {
         if (spira_config::round_step::is_step(&check) && check != "unit-tests") || check.starts_with("fence-") {
             notes.push(format!(
-                "queue.sh {verb}: {check} passes only in the round that carries {tip}"
+                "queue {verb}: {check} passes only in the round that carries {tip}"
             ));
             continue;
         }
@@ -304,7 +304,7 @@ fn checks_proven(
         let deny = match w.scripts.deny_list(w.clock.now()) {
             Ok(d) => d,
             Err(e) => {
-                w.err(format!("queue.sh {verb}: the deny list could not be resolved: {e} — refused"));
+                w.err(format!("queue {verb}: the deny list could not be resolved: {e} — refused"));
                 return None;
             }
         };
@@ -317,13 +317,13 @@ fn checks_proven(
                     .map(|i| format!("{i} (disabled on {})", disabled.iter().find(|(d, _)| d == *i).map_or("?", |(_, b)| b)))
                     .collect();
                 let cause = format!("{check} at {tip} not run: every test the ejection named is disabled in the test registry now: {}", named.join("; "));
-                w.out(format!("queue.sh {verb}: {cause}"));
+                w.out(format!("queue {verb}: {cause}"));
                 if let Err((rc, e)) = w.lc.fact(id, fact_kind::CHECK_WAIVED_DISABLED, by, &cause) {
-                    w.err(format!("queue.sh {verb}: cannot record the waiver of {check}: rc={rc}: {e} — refused"));
+                    w.err(format!("queue {verb}: cannot record the waiver of {check}: rc={rc}: {e} — refused"));
                     return None;
                 }
                 if let Err(e) = proof::drop_disabled_checks(run, id, std::slice::from_ref(&check)) {
-                    w.err(format!("queue.sh {verb}: cannot drop {check}: {e} — refused"));
+                    w.err(format!("queue {verb}: cannot drop {check}: {e} — refused"));
                     return None;
                 }
                 continue;
@@ -338,16 +338,16 @@ fn checks_proven(
         let deny_path = match proof::record_deny_list(run, id, tip, &check, &deny) {
             Ok(p) => p,
             Err(e) => {
-                w.err(format!("queue.sh {verb}: cannot record the deny list for {check}: {e} — refused"));
+                w.err(format!("queue {verb}: cannot record the deny list for {check}: {e} — refused"));
                 return None;
             }
         };
         let via = if names.is_empty() { String::new() } else { format!(" --tests {}", names.join(",")) };
-        w.out(format!("queue.sh {verb}: running {check} at {tip} via testenv{via}"));
+        w.out(format!("queue {verb}: running {check} at {tip} via testenv{via}"));
         let (rc, out) = w.scripts.suite_run(&check, tip, repo, first_check, &names, &deny_path);
         if let Err(e) = proof::record_run(run, id, tip, &check, rc, &out) {
             w.err(format!(
-                "queue.sh {verb}: cannot record the run of {check}: {e} — refused"
+                "queue {verb}: cannot record the run of {check}: {e} — refused"
             ));
             return None;
         }
@@ -383,16 +383,16 @@ fn checks_proven(
     }
     if !failed.is_empty() {
         notes.extend(failed);
-        w.err(format!("queue.sh {verb}: {id} was ejected for failing checks that still do not pass at {tip} — refused:\n  {}", notes.join("\n  ")));
+        w.err(format!("queue {verb}: {id} was ejected for failing checks that still do not pass at {tip} — refused:\n  {}", notes.join("\n  ")));
         if !unverified.is_empty() {
             w.err(format!(
-                "queue.sh {verb}: checks not verified:\n  {}",
+                "queue {verb}: checks not verified:\n  {}",
                 unverified.join("\n  ")
             ));
         }
     } else {
         notes.extend(unverified);
-        w.err(format!("queue.sh {verb}: {id} was ejected for checks that could not be verified at {tip} — refused:\n  {}", notes.join("\n  ")));
+        w.err(format!("queue {verb}: {id} was ejected for checks that could not be verified at {tip} — refused:\n  {}", notes.join("\n  ")));
     }
     None
 }
@@ -416,13 +416,13 @@ fn drop_deleted_suites(w: &World, c: &Ctx, id: &str, by: &str) -> bool {
         return true;
     };
     let record = |cause: &str| {
-        w.out(format!("queue.sh resubmit: {cause}"));
+        w.out(format!("queue resubmit: {cause}"));
         w.lc.fact(id, fact_kind::SUITE_DROPPED, by, cause).map_err(|(rc, e)| format!("rc={rc}: {e}"))
     };
     match spira_config::proof::drop_deleted_suites(&c.s.run, id, root, landref, &record) {
         Ok(_) => true,
         Err(e) => {
-            w.err(format!("queue.sh resubmit: {e} — refused"));
+            w.err(format!("queue resubmit: {e} — refused"));
             false
         }
     }
@@ -433,7 +433,7 @@ fn lc_certify(w: &World, id: &str, tip: &str) -> Result<(), ()> {
     w.lc.certify(id, tip, "queue-submit", &super::actor(w))
         .map_err(|(rc, e)| {
             w.err(format!(
-                "queue.sh submit: spira-lc certify refused for {id} (rc={rc}): {e}"
+                "queue submit: spira-lc certify refused for {id} (rc={rc}): {e}"
             ));
         })
 }
@@ -447,14 +447,14 @@ pub fn protect(w: &World, repo: Option<&str>) -> i32 {
     };
     if c.r.mode != LandMode::Queue {
         w.err(format!(
-            "queue.sh protect: repo is not in queue mode (mode={})",
+            "queue protect: repo is not in queue mode (mode={})",
             c.r.mode.as_str()
         ));
         return FAIL;
     }
     let Some(base) = c.r.landref.clone() else {
         w.err(format!(
-            "queue.sh protect: cannot resolve base ref for {}",
+            "queue protect: cannot resolve base ref for {}",
             c.r.name
         ));
         return FAIL;
@@ -464,7 +464,7 @@ pub fn protect(w: &World, repo: Option<&str>) -> i32 {
         return FAIL;
     }
     if !w.forge.branch_protect(&c.s.forge, &path, &base_branch) {
-        w.err("queue.sh protect: forge branch-protect failed");
+        w.err("queue protect: forge branch-protect failed");
         return FAIL;
     }
     let _ = fs::create_dir_all(&c.s.run);
@@ -473,14 +473,14 @@ pub fn protect(w: &World, repo: Option<&str>) -> i32 {
         format!("{base_branch}\n"),
     );
     w.out(format!(
-        "queue.sh protect: protection set for repo:{} (branch: {base_branch})",
+        "queue protect: protection set for repo:{} (branch: {base_branch})",
         c.r.name
     ));
-    w.out("queue.sh protect: attribution note: suite-level attribution requires CI to emit");
-    w.out("queue.sh protect:   failure annotations whose path matches spira/test-*.sh,");
-    w.out("queue.sh protect:   or a check annotation titled \"red-twice suite\".");
+    w.out("queue protect: attribution note: suite-level attribution requires CI to emit");
+    w.out("queue protect:   failure annotations whose path matches spira/test-*.sh,");
+    w.out("queue protect:   or a check annotation titled \"red-twice suite\".");
     w.out(
-        "queue.sh protect:   Without them a red batch PR is left for the batcher persona to judge.",
+        "queue protect:   Without them a red batch PR is left for the batcher persona to judge.",
     );
     OK
 }
@@ -499,14 +499,14 @@ pub fn stats(w: &World) -> i32 {
 fn batch_cut(w: &World, c: &Ctx, wait_zero: bool) -> i32 {
     if c.s.batcher_off {
         w.out(format!(
-            "queue.sh: SPIRA_BATCHER_ENABLE=0 — the operator cuts rounds; no cut for {}",
+            "queue: SPIRA_BATCHER_ENABLE=0 — the operator cuts rounds; no cut for {}",
             c.r.name
         ));
         return OK;
     }
     let Some(bin) = c.s.batcher_bin.as_ref() else {
         w.err(format!(
-            "queue.sh: no batcher program — cannot cut a round for {}",
+            "queue: no batcher program — cannot cut a round for {}",
             c.r.name
         ));
         return FAIL;
@@ -530,7 +530,7 @@ pub fn flush(w: &World, repo: Option<&str>) -> i32 {
     }
     if c.r.mode != LandMode::Queue {
         w.err(format!(
-            "queue.sh flush: repo is not in queue mode (mode={})",
+            "queue flush: repo is not in queue mode (mode={})",
             c.r.mode.as_str()
         ));
         return FAIL;
@@ -569,14 +569,14 @@ fn step_lock(w: &World, c: &Ctx) -> StepLock {
         Acquire::Held(g) => StepLock::Held(g),
         Acquire::Busy => {
             w.err(format!(
-                "queue.sh step: another step holds the step lock for {} — skipped",
+                "queue step: another step holds the step lock for {} — skipped",
                 c.r.name
             ));
             StepLock::Busy
         }
         Acquire::Unopenable => {
             w.err(format!(
-                "queue.sh step: cannot open the step lock for {}",
+                "queue step: cannot open the step lock for {}",
                 c.r.name
             ));
             StepLock::Unopenable
@@ -610,7 +610,7 @@ pub fn step_all(w: &World) -> i32 {
         Ok(n) => n,
         Err(e) => {
             w.err(format!(
-                "queue.sh step --all: cannot list repositories: {e}"
+                "queue step --all: cannot list repositories: {e}"
             ));
             return FAIL;
         }
@@ -625,7 +625,7 @@ pub fn step_all(w: &World) -> i32 {
             Ok((s, r)) => Ctx { s, r },
             Err(e) => {
                 w.err(format!(
-                    "queue.sh step: cannot resolve the harness configuration: {e}"
+                    "queue step: cannot resolve the harness configuration: {e}"
                 ));
                 unresolved.push(name);
                 continue;
@@ -638,7 +638,7 @@ pub fn step_all(w: &World) -> i32 {
             unresolved.push(name);
             continue;
         }
-        w.out(format!("queue.sh step --all: {}", c.r.name));
+        w.out(format!("queue step --all: {}", c.r.name));
         match step_lock(w, &c) {
             StepLock::Held(g) => {
                 let _ = step_locked(w, &c);
@@ -650,7 +650,7 @@ pub fn step_all(w: &World) -> i32 {
         }
     }
     let mut line = format!(
-        "queue.sh step --all: stepped={} busy={} unresolved={}",
+        "queue step --all: stepped={} busy={} unresolved={}",
         stepped.len(),
         busy.len(),
         unresolved.len()
@@ -685,12 +685,12 @@ pub fn claim(w: &World, repo: Option<&str>, reason: &Text, force: bool) -> i32 {
     let reason = match read_text(w, reason) {
         Ok(r) => r,
         Err(e) => {
-            w.err(format!("queue.sh claim: cannot read the reason: {e}"));
+            w.err(format!("queue claim: cannot read the reason: {e}"));
             return USAGE;
         }
     };
     if reason.is_empty() {
-        w.err("queue.sh claim: --reason is required — say what the hand edit is for");
+        w.err("queue claim: --reason is required — say what the hand edit is for");
         return USAGE;
     }
     let Ok(c) = resolve(w, "claim", repo) else {
@@ -707,11 +707,11 @@ pub fn claim(w: &World, repo: Option<&str>, reason: &Text, force: bool) -> i32 {
     let open = match super::forge_batch::read(w, &c) {
         Ok(Some(o)) => o,
         Ok(None) => {
-            w.err(format!("queue.sh claim: no open batch for {}", c.r.name));
+            w.err(format!("queue claim: no open batch for {}", c.r.name));
             return FAIL;
         }
         Err(e) => {
-            w.err(format!("queue.sh claim: cannot tell whether {} has an open batch: {e} — refused, nothing changed", c.r.name));
+            w.err(format!("queue claim: cannot tell whether {} has an open batch: {e} — refused, nothing changed", c.r.name));
             return FAIL;
         }
     };
@@ -719,14 +719,14 @@ pub fn claim(w: &World, repo: Option<&str>, reason: &Text, force: bool) -> i32 {
     let cur = kv.get("owner").unwrap_or("").to_string();
     if cur == "concierge" && !force {
         w.err(format!(
-            "queue.sh claim: {} is already claimed by concierge — pass --force to reclaim",
+            "queue claim: {} is already claimed by concierge — pass --force to reclaim",
             c.r.name
         ));
         return FAIL;
     }
     let new = records::claim_rewrite(&kv, &cur, &reason);
     if let Err(e) = open.save(w, &c, &new) {
-        w.err(format!("queue.sh claim: {e}"));
+        w.err(format!("queue claim: {e}"));
         return FAIL;
     }
     let was = if cur.is_empty() {
@@ -744,7 +744,7 @@ pub fn claim(w: &World, repo: Option<&str>, reason: &Text, force: bool) -> i32 {
         ),
     );
     w.out(format!(
-        "queue.sh claim: {} claimed for concierge (was: {was})",
+        "queue claim: {} claimed for concierge (was: {was})",
         c.r.name
     ));
     OK
@@ -774,31 +774,31 @@ pub fn resubmit(
     let reason = match read_text(w, reason) {
         Ok(r) => r,
         Err(e) => {
-            w.err(format!("queue.sh resubmit: cannot read the reason: {e}"));
+            w.err(format!("queue resubmit: cannot read the reason: {e}"));
             return USAGE;
         }
     };
     if reason.trim().is_empty() {
-        w.err("queue.sh resubmit: --reason is required — say why the normal path was bypassed");
+        w.err("queue resubmit: --reason is required — say why the normal path was bypassed");
         return USAGE;
     }
     let evidence = match read_text(w, evidence) {
         Ok(e) => e,
         Err(e) => {
-            w.err(format!("queue.sh resubmit: cannot read the evidence: {e}"));
+            w.err(format!("queue resubmit: cannot read the evidence: {e}"));
             return USAGE;
         }
     };
     if evidence.trim().is_empty() {
-        w.err("queue.sh resubmit: --evidence is required — the checks run on the tip, command and result (break-glass carries provenance)");
+        w.err("queue resubmit: --evidence is required — the checks run on the tip, command and result (break-glass carries provenance)");
         return USAGE;
     }
     if evidence_tip != tip {
-        w.err(format!("queue.sh resubmit: --evidence-tip must equal --tip {tip} — the checks must have run on the tip admitted (got {evidence_tip:?}) — refused"));
+        w.err(format!("queue resubmit: --evidence-tip must equal --tip {tip} — the checks must have run on the tip admitted (got {evidence_tip:?}) — refused"));
         return FAIL;
     }
     if by != SANCTIONED_RESUBMITTER {
-        w.err(format!("queue.sh resubmit: refused — only {SANCTIONED_RESUBMITTER} may resubmit a held bead (--by {by})"));
+        w.err(format!("queue resubmit: refused — only {SANCTIONED_RESUBMITTER} may resubmit a held bead (--by {by})"));
         return FAIL;
     }
     let reason = match statute_gate(w, "resubmit", &reason) {
@@ -823,7 +823,7 @@ pub fn resubmit(
     }
     if !is_full_sha(tip) {
         w.err(format!(
-            "queue.sh resubmit: --tip {tip}: not a full 40-hex commit name — refused"
+            "queue resubmit: --tip {tip}: not a full 40-hex commit name — refused"
         ));
         return FAIL;
     }
@@ -835,7 +835,7 @@ pub fn resubmit(
                 .and_then(|b| c.r.ref_remote(b))
                 .unwrap_or_else(|| "origin".to_string());
         if !w.git.fetch(&path, &remote, &branch) || !w.git.commit_exists(&path, tip) {
-            w.err(format!("queue.sh resubmit: --tip {tip}: no such commit in {} (fetching {branch} from {remote} did not bring it) — refused", c.r.name));
+            w.err(format!("queue resubmit: --tip {tip}: no such commit in {} (fetching {branch} from {remote} did not bring it) — refused", c.r.name));
             return FAIL;
         }
     }
@@ -857,13 +857,13 @@ pub fn resubmit(
     };
     let Some(row) = w.lc.bead_row(id) else {
         w.err(format!(
-            "queue.sh resubmit: {id}: no lifecycle row — refused"
+            "queue resubmit: {id}: no lifecycle row — refused"
         ));
         return FAIL;
     };
     match row.state.as_str() {
         "REWORK" if !row.holds.iter().any(|h| h == "manual") => {
-            w.err(format!("queue.sh resubmit: {id} is held by no one (no manual hold) — hold it first with a reason, then resubmit; refused"));
+            w.err(format!("queue resubmit: {id} is held by no one (no manual hold) — hold it first with a reason, then resubmit; refused"));
             return FAIL;
         }
         "REWORK" | "READY" => {}
@@ -873,11 +873,11 @@ pub fn resubmit(
                 .as_deref()
                 .filter(|h| !h.is_empty())
                 .unwrap_or("<unknown>");
-            w.err(format!("queue.sh resubmit: {id} is held by a live dwarf ({holder}) — refused, nothing changed"));
+            w.err(format!("queue resubmit: {id} is held by a live dwarf ({holder}) — refused, nothing changed"));
             return FAIL;
         }
         state => {
-            w.err(format!("queue.sh resubmit: {id} is {state}, not REWORK or READY — refused, nothing changed"));
+            w.err(format!("queue resubmit: {id} is {state}, not REWORK or READY — refused, nothing changed"));
             return FAIL;
         }
     }
@@ -886,7 +886,7 @@ pub fn resubmit(
         || w.git.rev_parse(&path, &local).as_deref() != Some(tip)
     {
         w.err(format!(
-            "queue.sh resubmit: could not move {local} to {tip} in {} — refused, nothing changed",
+            "queue resubmit: could not move {local} to {tip} in {} — refused, nothing changed",
             c.r.name
         ));
         return FAIL;
@@ -898,14 +898,14 @@ pub fn resubmit(
         w.lc.retip(id, tip, by, reason.trim(), evidence.trim(), evidence_tip)
     {
         w.err(format!(
-            "queue.sh resubmit: spira-lc refused {id} (rc={rc}): {e}"
+            "queue resubmit: spira-lc refused {id} (rc={rc}): {e}"
         ));
         return FAIL;
     }
     let withdrew = in_row || in_record || in_gate;
     if withdrew {
         if let Err(e) = withdraw_red(w, &c, id, tip, by, reason.trim(), evidence.trim()) {
-            w.err(format!("queue.sh resubmit: {id} re-tipped on spira-lc but the batch red-tip record is unwritable: {e}"));
+            w.err(format!("queue resubmit: {id} re-tipped on spira-lc but the batch red-tip record is unwritable: {e}"));
             return FAIL;
         }
     }
@@ -921,14 +921,14 @@ pub fn resubmit(
         w.out(note);
     }
     if withdrew {
-        w.out(format!("queue.sh resubmit: {id} red at {tip} withdrawn (row={in_row} record={in_record} gate={in_gate} as found)"));
+        w.out(format!("queue resubmit: {id} red at {tip} withdrawn (row={in_row} record={in_record} gate={in_gate} as found)"));
     }
     if !row.holds.is_empty() && !landing_pass::pass::blocks_gate(&row.holds) {
-        w.out(format!("queue.sh resubmit: {id} re-tipped to {tip}, {} -> SUBMITTED; it stays held manual: it is screened and gated, and the batcher will not cut it until the hold lifts — run queue round open --members {id}:{tip} --by concierge, or spira-lc unhold {id} manual … to return it to the batcher", row.state));
+        w.out(format!("queue resubmit: {id} re-tipped to {tip}, {} -> SUBMITTED; it stays held manual: it is screened and gated, and the batcher will not cut it until the hold lifts — run queue round open --members {id}:{tip} --by concierge, or spira-lc unhold {id} manual … to return it to the batcher", row.state));
     } else if !row.holds.is_empty() {
-        w.out(format!("queue.sh resubmit: {id} re-tipped to {tip}, {} -> SUBMITTED; it stays held {holds}, so it is not gated until the hold lifts — spira-lc unhold {id} <kind> … lifts it", row.state, holds = row.holds.join(",")));
+        w.out(format!("queue resubmit: {id} re-tipped to {tip}, {} -> SUBMITTED; it stays held {holds}, so it is not gated until the hold lifts — spira-lc unhold {id} <kind> … lifts it", row.state, holds = row.holds.join(",")));
     } else {
-        w.out(format!("queue.sh resubmit: {id} re-tipped to {tip}, {} -> SUBMITTED; the batcher cuts it as a provisional member until its gate passes", row.state));
+        w.out(format!("queue resubmit: {id} re-tipped to {tip}, {} -> SUBMITTED; the batcher cuts it as a provisional member until its gate passes", row.state));
     }
     OK
 }
@@ -941,17 +941,17 @@ pub fn rework(w: &World, id: &str, repo: Option<&str>, by: &str, reason: &Text) 
     let reason = match read_text(w, reason) {
         Ok(r) => r,
         Err(e) => {
-            w.err(format!("queue.sh rework: cannot read the reason: {e}"));
+            w.err(format!("queue rework: cannot read the reason: {e}"));
             return USAGE;
         }
     };
     if reason.trim().is_empty() {
-        w.err("queue.sh rework: --reason is required — give the evidence the tip is unfit");
+        w.err("queue rework: --reason is required — give the evidence the tip is unfit");
         return USAGE;
     }
     if !SANCTIONED_REWORKERS.contains(&by) {
         w.err(format!(
-            "queue.sh rework: refused — only {} may send a bead to rework (--by {by})",
+            "queue rework: refused — only {} may send a bead to rework (--by {by})",
             SANCTIONED_REWORKERS.join(" or ")
         ));
         return FAIL;
@@ -986,7 +986,7 @@ pub fn rework(w: &World, id: &str, repo: Option<&str>, by: &str, reason: &Text) 
         Ok(r) => r,
         Err(e) => {
             w.err(format!(
-                "queue.sh rework: cannot tell which rounds are open for {}: {e} — refused",
+                "queue rework: cannot tell which rounds are open for {}: {e} — refused",
                 c.r.name
             ));
             return FAIL;
@@ -998,40 +998,40 @@ pub fn rework(w: &World, id: &str, repo: Option<&str>, by: &str, reason: &Text) 
     for (record, kv) in files.chain(rounds.into_iter().map(|kv| ("round", kv))) {
         if kv.members().iter().any(|m| m.id == id) {
             let batch = kv.get_first("batch_id").unwrap_or("");
-            w.err(format!("queue.sh rework: {id} is a member of the open {record} {batch} for {} — refused; eject it with `queue eject` or `queue round eject`", c.r.name));
+            w.err(format!("queue rework: {id} is a member of the open {record} {batch} for {} — refused; eject it with `queue eject` or `queue round eject`", c.r.name));
             return FAIL;
         }
     }
     let Some(row) = w.lc.bead_row(id) else {
-        w.err(format!("queue.sh rework: {id}: no lifecycle row — refused"));
+        w.err(format!("queue rework: {id}: no lifecycle row — refused"));
         return FAIL;
     };
     if !matches!(row.state.as_str(), "SUBMITTED" | "CERTIFIED") {
         w.err(format!(
-            "queue.sh rework: {id} is {}, not SUBMITTED or CERTIFIED — refused, nothing changed",
+            "queue rework: {id} is {}, not SUBMITTED or CERTIFIED — refused, nothing changed",
             row.state
         ));
         return FAIL;
     }
     let Some(tip) = row.tip.filter(|t| !t.is_empty()) else {
         w.err(format!(
-            "queue.sh rework: {id} has no recorded tip — refused"
+            "queue rework: {id} has no recorded tip — refused"
         ));
         return FAIL;
     };
     let Some((state, version)) = w.lc.bead_state(id) else {
-        w.err(format!("queue.sh rework: {id}: no lifecycle row — refused"));
+        w.err(format!("queue rework: {id}: no lifecycle row — refused"));
         return FAIL;
     };
     let kind = format!("{{\"GateRed\":{{\"tip\":\"{tip}\",\"reason\":\"suites-failed\"}}}}");
     if let Err((rc, e)) = w.lc.bead_event(id, &state, version.trim(), by, &kind) {
         w.err(format!(
-            "queue.sh rework: spira-lc refused {id} (rc={rc}): {e}"
+            "queue rework: spira-lc refused {id} (rc={rc}): {e}"
         ));
         return FAIL;
     }
     if let Err((rc, e)) = w.lc.fact(id, fact_kind::SEND_BACK, by, &spira_config::send_back::encode(&tip, &reason)) {
-        w.err(format!("queue.sh rework: {id} is sent back, but its send-back fact was not recorded (rc={rc}): {e}"));
+        w.err(format!("queue rework: {id} is sent back, but its send-back fact was not recorded (rc={rc}): {e}"));
     }
     w.lib.comment(
         id,
@@ -1046,7 +1046,7 @@ pub fn rework(w: &World, id: &str, repo: Option<&str>, by: &str, reason: &Text) 
         ),
     );
     w.out(format!(
-        "queue.sh rework: {id} {state} -> REWORK on {tip}; a builder may claim it"
+        "queue rework: {id} {state} -> REWORK on {tip}; a builder may claim it"
     ));
     OK
 }
@@ -1076,7 +1076,7 @@ pub fn settle_landed(
         return FAIL;
     }
     let Some(base) = c.r.landref.clone() else {
-        w.err(format!("queue.sh settle-landed: cannot resolve landing ref for {}", c.r.name));
+        w.err(format!("queue settle-landed: cannot resolve landing ref for {}", c.r.name));
         return FAIL;
     };
     if super::require_lc(w, "settle-landed").is_err() {
@@ -1092,11 +1092,11 @@ pub fn settle_landed(
                 &c.s.run,
                 &format!("QUEUE SETTLE-LANDED {} branch={id} tip={tip} by={by} base={base}", w.clock.now()),
             );
-            w.out(format!("queue.sh settle-landed: {id} -> LANDED; its tip {tip} is an ancestor of {base}"));
+            w.out(format!("queue settle-landed: {id} -> LANDED; its tip {tip} is an ancestor of {base}"));
             OK
         }
         Err(why) => {
-            w.err(format!("queue.sh settle-landed: {id}: {why} — refused, nothing changed"));
+            w.err(format!("queue settle-landed: {id}: {why} — refused, nothing changed"));
             FAIL
         }
     }
@@ -1121,28 +1121,28 @@ pub fn forced_suites(
     let forced = spira_config::proof::failing(&c.s.run, id);
     if !clear {
         w.out(if forced.is_empty() {
-            format!("queue.sh forced-suites: {id} has none")
+            format!("queue forced-suites: {id} has none")
         } else {
-            format!("queue.sh forced-suites: {id}: {}", forced.join(","))
+            format!("queue forced-suites: {id}: {}", forced.join(","))
         });
         return OK;
     }
     let reason = match read_text(w, reason) {
         Ok(r) if !r.trim().is_empty() => r,
         Ok(_) => {
-            w.err("queue.sh forced-suites: --reason is required — say why the forced suites cannot be satisfied");
+            w.err("queue forced-suites: --reason is required — say why the forced suites cannot be satisfied");
             return USAGE;
         }
         Err(e) => {
             w.err(format!(
-                "queue.sh forced-suites: cannot read the reason: {e}"
+                "queue forced-suites: cannot read the reason: {e}"
             ));
             return USAGE;
         }
     };
     if !SANCTIONED_REWORKERS.contains(&by) {
         w.err(format!(
-            "queue.sh forced-suites: refused — only {} may clear forced suites (--by {by})",
+            "queue forced-suites: refused — only {} may clear forced suites (--by {by})",
             SANCTIONED_REWORKERS.join(" or ")
         ));
         return FAIL;
@@ -1151,7 +1151,7 @@ pub fn forced_suites(
     let sidecar = c.s.run.join("ejected").join(id);
     if sidecar.exists() && std::fs::remove_file(&sidecar).is_err() {
         w.err(format!(
-            "queue.sh forced-suites: cannot remove {} — the sidecar still forces its suites",
+            "queue forced-suites: cannot remove {} — the sidecar still forces its suites",
             sidecar.display()
         ));
         return FAIL;
@@ -1176,7 +1176,7 @@ pub fn forced_suites(
             forced.join(",")
         ),
     );
-    w.out(format!("queue.sh forced-suites: cleared {id}'s forced suites ({}); its next submit runs the normal gate", if forced.is_empty() { "none recorded".to_string() } else { forced.join(",") }));
+    w.out(format!("queue forced-suites: cleared {id}'s forced suites ({}); its next submit runs the normal gate", if forced.is_empty() { "none recorded".to_string() } else { forced.join(",") }));
     OK
 }
 
@@ -1193,17 +1193,17 @@ pub fn regate(w: &World, id: &str, repo: Option<&str>, by: &str, reason: &Text) 
     let reason = match read_text(w, reason) {
         Ok(r) if !r.trim().is_empty() => r.trim().to_string(),
         Ok(_) => {
-            w.err("queue.sh regate: --reason is required — say why the back-off no longer holds");
+            w.err("queue regate: --reason is required — say why the back-off no longer holds");
             return USAGE;
         }
         Err(e) => {
-            w.err(format!("queue.sh regate: cannot read the reason: {e}"));
+            w.err(format!("queue regate: cannot read the reason: {e}"));
             return USAGE;
         }
     };
     if !REGATERS.contains(&by) {
         w.err(format!(
-            "queue.sh regate: refused — only {} may clear a gate back-off (--by {by})",
+            "queue regate: refused — only {} may clear a gate back-off (--by {by})",
             REGATERS.join(" or ")
         ));
         return FAIL;
@@ -1211,12 +1211,12 @@ pub fn regate(w: &World, id: &str, repo: Option<&str>, by: &str, reason: &Text) 
     let files = landing_pass::records::Files::new(&c.s.run);
     let branch = format!("spira/{id}");
     let Some((tip, until)) = files.backoff(&branch) else {
-        w.out(format!("queue.sh regate: {id} has no gate back-off"));
+        w.out(format!("queue regate: {id} has no gate back-off"));
         return OK;
     };
     files.clear_backoff(&branch);
     if files.backoff(&branch).is_some() {
-        w.err(format!("queue.sh regate: cannot remove {id}'s gate back-off — it still holds"));
+        w.err(format!("queue regate: cannot remove {id}'s gate back-off — it still holds"));
         return FAIL;
     }
     w.lib.comment(
@@ -1239,7 +1239,7 @@ pub fn regate(w: &World, id: &str, repo: Option<&str>, by: &str, reason: &Text) 
         &format!("{id}: gate back-off cleared by {by}"),
         &format!("by {by} at tip {tip}: {reason}"),
     );
-    w.out(format!("queue.sh regate: cleared {id}'s gate back-off at {tip}; the next landing walk gates it"));
+    w.out(format!("queue regate: cleared {id}'s gate back-off at {tip}; the next landing walk gates it"));
     OK
 }
 
@@ -1279,7 +1279,7 @@ pub fn absolve(
     let text = |t: &Text, what: &str| match read_text(w, t) {
         Ok(v) => Ok(v),
         Err(e) => {
-            w.err(format!("queue.sh absolve: cannot read the {what}: {e}"));
+            w.err(format!("queue absolve: cannot read the {what}: {e}"));
             Err(USAGE)
         }
     };
@@ -1288,16 +1288,16 @@ pub fn absolve(
         (Err(rc), _) | (_, Err(rc)) => return rc,
     };
     if reason.trim().is_empty() {
-        w.err("queue.sh absolve: --reason is required — say why the red was not the tree's fault");
+        w.err("queue absolve: --reason is required — say why the red was not the tree's fault");
         return USAGE;
     }
     if evidence.trim().is_empty() {
-        w.err("queue.sh absolve: --evidence is required — the failing step and why it ran before any suite, or the clean rerun on the tip");
+        w.err("queue absolve: --evidence is required — the failing step and why it ran before any suite, or the clean rerun on the tip");
         return USAGE;
     }
     if !SANCTIONED_REWORKERS.contains(&by) {
         w.err(format!(
-            "queue.sh absolve: refused — only {} may absolve a red tip (--by {by})",
+            "queue absolve: refused — only {} may absolve a red tip (--by {by})",
             SANCTIONED_REWORKERS.join(" or ")
         ));
         return FAIL;
@@ -1330,18 +1330,18 @@ pub fn absolve(
     };
     let Some(row) = w.lc.bead_row(id) else {
         w.err(format!(
-            "queue.sh absolve: {id}: no lifecycle row — refused"
+            "queue absolve: {id}: no lifecycle row — refused"
         ));
         return FAIL;
     };
     let Some(tip) = row.tip.clone().filter(|t| !t.is_empty()) else {
         w.err(format!(
-            "queue.sh absolve: {id} has no recorded tip — refused"
+            "queue absolve: {id} has no recorded tip — refused"
         ));
         return FAIL;
     };
     if evidence_tip != tip {
-        w.err(format!("queue.sh absolve: --evidence-tip must equal the bead's tip {tip} (got {evidence_tip:?}) — refused"));
+        w.err(format!("queue absolve: --evidence-tip must equal the bead's tip {tip} (got {evidence_tip:?}) — refused"));
         return FAIL;
     }
     let in_row = row.ejected_red_tip.as_deref() == Some(tip.as_str());
@@ -1349,7 +1349,7 @@ pub fn absolve(
     let in_gate = gate::redcache::holds_tip(&super::land::verdicts_dir(w, &c.s), &tip);
     if !in_row && !in_record && !in_gate {
         w.err(format!(
-            "queue.sh absolve: no red is recorded against {id} at {tip} — nothing to absolve"
+            "queue absolve: no red is recorded against {id} at {tip} — nothing to absolve"
         ));
         return FAIL;
     }
@@ -1358,13 +1358,13 @@ pub fn absolve(
             w.lc.absolve(id, &tip, by, reason.trim(), evidence.trim(), evidence_tip)
         {
             w.err(format!(
-                "queue.sh absolve: spira-lc refused {id} (rc={rc}): {e}"
+                "queue absolve: spira-lc refused {id} (rc={rc}): {e}"
             ));
             return FAIL;
         }
     }
     if let Err(e) = withdraw_red(w, &c, id, &tip, by, reason.trim(), evidence.trim()) {
-        w.err(format!("queue.sh absolve: {id} absolved on spira-lc but the batch red-tip record is unwritable: {e}"));
+        w.err(format!("queue absolve: {id} absolved on spira-lc but the batch red-tip record is unwritable: {e}"));
         return FAIL;
     }
     landing_log(
@@ -1376,7 +1376,7 @@ pub fn absolve(
         ),
     );
     w.out(format!(
-        "queue.sh absolve: {id} red at {tip} withdrawn; the tip is admissible again"
+        "queue absolve: {id} red at {tip} withdrawn; the tip is admissible again"
     ));
     OK
 }
@@ -1396,25 +1396,25 @@ pub fn release(w: &World, repo: Option<&str>) -> i32 {
     let open = match super::forge_batch::read(w, &c) {
         Ok(Some(o)) => o,
         Ok(None) => {
-            w.err(format!("queue.sh release: no open batch for {}", c.r.name));
+            w.err(format!("queue release: no open batch for {}", c.r.name));
             return FAIL;
         }
         Err(e) => {
-            w.err(format!("queue.sh release: cannot tell whether {} has an open batch: {e} — refused, nothing changed", c.r.name));
+            w.err(format!("queue release: cannot tell whether {} has an open batch: {e} — refused, nothing changed", c.r.name));
             return FAIL;
         }
     };
     let kv = open.kv.clone();
     if kv.get("owner").unwrap_or("") != "concierge" {
         w.err(format!(
-            "queue.sh release: {} is not claimed by concierge",
+            "queue release: {} is not claimed by concierge",
             c.r.name
         ));
         return FAIL;
     }
     let (new, restore) = records::release_rewrite(&kv);
     if let Err(e) = open.save(w, &c, &new) {
-        w.err(format!("queue.sh release: {e}"));
+        w.err(format!("queue release: {e}"));
         return FAIL;
     }
     let shown = if restore.is_empty() {
@@ -1423,7 +1423,7 @@ pub fn release(w: &World, repo: Option<&str>) -> i32 {
         restore.as_str()
     };
     w.out(format!(
-        "queue.sh release: {} released back to {shown}",
+        "queue release: {} released back to {shown}",
         c.r.name
     ));
     OK

@@ -97,7 +97,7 @@ pub fn rebase_waiting(w: &World, repo: Option<&str>) -> i32 {
         Ok(r) => r,
         Err(e) => {
             w.err(format!(
-                "queue.sh {label}: cannot list the waiting beads: {e}"
+                "queue {label}: cannot list the waiting beads: {e}"
             ));
             return FAIL;
         }
@@ -159,7 +159,7 @@ pub fn rebase_waiting(w: &World, repo: Option<&str>) -> i32 {
                 outcome.replace('\n', " ")
             ),
         );
-        w.out(format!("queue.sh {label}: {id}: {outcome}"));
+        w.out(format!("queue {label}: {id}: {outcome}"));
     }
     stack_waiting(w, label, &path, &c, &landed);
     OK
@@ -241,7 +241,7 @@ fn restack(
 fn stack_waiting(w: &World, label: &str, path: &std::path::Path, c: &super::Ctx, landref: &str) {
     let shared: Vec<String> = match w.env.config("SPIRA_STACK_SHARED_FILES") {
         Ok(v) => v.split_whitespace().map(String::from).collect(),
-        Err(e) => return w.err(format!("queue.sh {label}: auto-stack off: {e}")),
+        Err(e) => return w.err(format!("queue {label}: auto-stack off: {e}")),
     };
     if shared.is_empty() {
         return;
@@ -254,7 +254,7 @@ fn stack_waiting(w: &World, label: &str, path: &std::path::Path, c: &super::Ctx,
         Ok(Ok(n)) => n,
         _ => {
             return w.err(format!(
-                "queue.sh {label}: auto-stack off: SPIRA_STACK_MAX_DEPTH unreadable"
+                "queue {label}: auto-stack off: SPIRA_STACK_MAX_DEPTH unreadable"
             ))
         }
     };
@@ -288,7 +288,7 @@ fn stack_waiting(w: &World, label: &str, path: &std::path::Path, c: &super::Ctx,
                 outcome.replace('\n', " ")
             ),
         );
-        w.out(format!("queue.sh {label}: {id}: {outcome}"));
+        w.out(format!("queue {label}: {id}: {outcome}"));
     };
     while !pending.is_empty() {
         let before = pending.len();

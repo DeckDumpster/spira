@@ -122,7 +122,7 @@ pub fn build(inputs: &Inputs) -> Manifest {
         m.optional.push("dolt-store-gc.service".into());
         m.optional.push("dolt-persist.service".into());
         m.notes.push("SPIRA_DOLT_DATA is empty — not installing dolt-beads.service.".into());
-        m.notes.push("Start your Dolt server yourself, or set it in spira.conf.".into());
+        m.notes.push(format!("Start your Dolt server yourself, or set it in {}.", spira_config::FILE_NAME));
     }
 
     m.units.push(t("spira-loom.service", true));
@@ -146,7 +146,7 @@ pub fn build(inputs: &Inputs) -> Manifest {
     } else {
         m.optional.push("sccache-dav.service".into());
         m.notes.push("SPIRA_SCCACHE_DAV_ADDR is empty — not installing sccache-dav.service.".into());
-        m.notes.push("Set it in spira.conf (this box's own LAN address, e.g. 192.168.1.56:9431) and re-run install.".into());
+        m.notes.push(format!("Set it in {} (this box's own LAN address, e.g. 192.168.1.56:9431) and re-run install.", spira_config::FILE_NAME));
     }
 
     m

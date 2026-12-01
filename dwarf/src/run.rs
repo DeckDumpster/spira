@@ -901,7 +901,7 @@ impl<'a> Run<'a> {
             WorldStop::Refuse => {
                 self.release_unjudged("world-stop-fence"); // literal-ok: ledger status name, not a label
                 self.log(&format!("{who}: {} carries {label} — live dwarves present ({live}) — released. Set SPIRA_WORLD_STOP_SKIP=1 to override.", c.id));
-                self.note(&format!("Released by dwarf.sh: this bead carries {label} and requires the world halted while it runs. Live dwarves are present ({live}) and the world was not stopped. Wait for them to finish, or set SPIRA_WORLD_STOP_SKIP=1 to proceed with live dwarves."));
+                self.note(&format!("Released by dwarf: this bead carries {label} and requires the world halted while it runs. Live dwarves are present ({live}) and the world was not stopped. Wait for them to finish, or set SPIRA_WORLD_STOP_SKIP=1 to proceed with live dwarves."));
                 self.ledger_done(0, "world-stop-fence"); // literal-ok: ledger status name, not a label
                 return Err(0);
             }
@@ -970,7 +970,7 @@ impl<'a> Run<'a> {
                             }
                         }
                         self.log(&format!("{who}: {} — {note} — claim refused, stack stays held", c.id));
-                        self.note(&format!("Released by dwarf.sh: {note} while building this claim's stacked base. The stack stays held; it becomes claimable again once one of the conflicting prerequisites changes."));
+                        self.note(&format!("Released by dwarf: {note} while building this claim's stacked base. The stack stays held; it becomes claimable again once one of the conflicting prerequisites changes."));
                         self.ledger_done(0, "stack-conflict");
                         return Err(0);
                     }
@@ -1057,7 +1057,7 @@ impl<'a> Run<'a> {
         let Some(base) = spira_config::repos::landref(&self.conf.repos, &repo_disp) else {
             self.log(&format!("{}: {bead} names repo:{}, whose land ref cannot be resolved", self.f(), self.s.repo_name));
             let map = self.conf.s("SPIRA_REPO_MAP");
-            self.note(&format!("Released by dwarf.sh: repo:{} has no resolvable default branch — {map} declares no `base` for it, its remote publishes no HEAD, and it is not a local-only repository. Give it a base column. Refusing to guess: a branch cut from a guessed base rebases onto a ref nobody chose, and `main` is a guess that is wrong wherever a repository still uses `master`.", self.s.repo_name));
+            self.note(&format!("Released by dwarf: repo:{} has no resolvable default branch — {map} declares no `base` for it, its remote publishes no HEAD, and it is not a local-only repository. Give it a base column. Refusing to guess: a branch cut from a guessed base rebases onto a ref nobody chose, and `main` is a guess that is wrong wherever a repository still uses `master`.", self.s.repo_name));
             return Err(Abort::Exit(1));
         };
         self.s.base_branch = spira_config::repos::ref_branch(&base);
@@ -1083,7 +1083,7 @@ impl<'a> Run<'a> {
             worktree::Evict::Refused => return Err(Abort::Die(format!("{} belongs to another repository and could not be moved aside", work.display()))),
             worktree::Evict::Moved(aside) => {
                 self.log(&format!("{}: {} was a worktree of another repository — moved to {}", self.f(), work.display(), aside.display()));
-                self.note(&format!("Moved aside by dwarf.sh: the worktree at {} belonged to a different repository than this bead's repo:{}. It is preserved at {} — nothing was deleted — and a fresh worktree was cut in the right checkout. A bead whose repo: label is corrected keeps its old worktree path, so without this every later call would go on working it in the old repository.", work.display(), self.s.repo_name, aside.display()));
+                self.note(&format!("Moved aside by dwarf: the worktree at {} belonged to a different repository than this bead's repo:{}. It is preserved at {} — nothing was deleted — and a fresh worktree was cut in the right checkout. A bead whose repo: label is corrected keeps its old worktree path, so without this every later call would go on working it in the old repository.", work.display(), self.s.repo_name, aside.display()));
             }
             worktree::Evict::Kept => {}
         }

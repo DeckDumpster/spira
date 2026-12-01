@@ -5421,7 +5421,7 @@ mod pool_parity_tests {
     #[test_id(ts535y8)]
     #[test]
     fn an_eject_refused_for_a_running_pass_is_held_with_what_it_takes_to_issue_it_again() {
-        let run = |code| VerbRun { code: Some(code), out: String::new(), err: "queue.sh round eject: a pass of round b is running (x.scope)\n".into() };
+        let run = |code| VerbRun { code: Some(code), out: String::new(), err: "queue round eject: a pass of round b is running (x.scope)\n".into() };
         let held = eject_result(&run(QUEUE_PASS_RUNNING_EXIT), "sp-a", "why\nit", "s1,s2").unwrap_err();
         let h = HeldEject::parse(&format!("eject of sp-a refused: {held}")).expect("held");
         assert_eq!((h.id.as_str(), h.reason.as_str(), h.csv.as_str()), ("sp-a", "why\nit", "s1,s2"));
@@ -5933,7 +5933,7 @@ mod open_batch_tests {
         let run = |code, out: &str| VerbRun {
             code: Some(code),
             out: out.into(),
-            err: "queue.sh open-batch: PR 12 for deck is open but auto-merge could not be armed"
+            err: "queue open-batch: PR 12 for deck is open but auto-merge could not be armed"
                 .into(),
         };
         assert_eq!(
@@ -5943,7 +5943,7 @@ mod open_batch_tests {
         let (pr, finished) = opened_pr(&run(1, "batch_id=deck-1\npr=12\n")).unwrap();
         assert_eq!(pr, "12");
         assert!(finished.unwrap_err().contains("queue batch open exited 1"));
-        assert!(opened_pr(&run(1, "queue.sh open-batch: no cut\n")).is_err());
+        assert!(opened_pr(&run(1, "queue open-batch: no cut\n")).is_err());
     }
 }
 
@@ -6459,7 +6459,7 @@ mod land_exit_tests {
         let d = testkit::TempDir::new("batcher-cut-stacked-key");
         let repo = repo_at(&d);
         let refusal = |parent: &str| {
-            format!("refused: queue.sh round land: round r3 is stacked on round {parent}, which has not landed — land {parent} first; nothing changed")
+            format!("refused: queue round land: round r3 is stacked on round {parent}, which has not landed — land {parent} first; nothing changed")
         };
         let keys: Vec<_> = [("h1", "r1"), ("h2", "r1"), ("h3", "r2")]
             .iter()
@@ -6913,7 +6913,7 @@ mod abandon_hold_tests {
         let (live, refuse) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(true)));
         let (l, r) = (live.clone(), refuse.clone());
         let port = Fake::install(move |c| match c.args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-            ["round", "abandon", ..] if c.program == "queue" && r.get() => Some(Err("queue.sh round abandon: refused\n".into())),
+            ["round", "abandon", ..] if c.program == "queue" && r.get() => Some(Err("queue round abandon: refused\n".into())),
             ["round", "abandon", ..] if c.program == "queue" => {
                 l.set(false);
                 Some(Ok(String::new()))

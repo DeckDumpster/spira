@@ -26,9 +26,9 @@ _spira_lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
     return 1 2>/dev/null || exit 1
 }
 # suite-covers.sh is NOT sourced here (wave 4.36, sp-bobsp): nothing in lib.sh calls its
-# accessors, and the four scripts that do (plan-lint.sh, suite-coverage-json.sh,
-# escape-classify.sh, testenv-guard.sh) now call `suite-select header ...`
-# instead — the one Rust parser (suite-select/src/header.rs) that spira-lint and
+# accessors, and the three scripts that do (plan-lint.sh, escape-classify.sh,
+# testenv-guard.sh) now call `suite-select header ...`
+# instead — the one Rust parser (spira-config/src/suite_header.rs) that spira-lint and
 # batcher-cut already read. The bash file itself is left on disk, unsourced: dozens of
 # install/lib fixtures still `cp`/`ln -s` it alongside lib.sh/conf.sh from before this
 # change, and none of them need editing since nothing reads the copy either.
@@ -502,8 +502,8 @@ park_unmapped() {
     esac
     timeout "${BD_TIMEOUT:-30}" spira-lc content label add "$id" "overseer" >/dev/null 2>&1 || true
     # The hold alone (sp-psztcc): a label standing in for it outlived every withdrawal.
-    spira-lc hold "$id" ask "repo:$repo_name has no repo-map entry" dwarf.sh >/dev/null 2>&1 || true
-    printf '%s' "Parked by dwarf.sh: this bead carries repo:$repo_name, and $SPIRA_REPO_MAP has no entry for it (or its path is not a git checkout). Held with an ask (and labelled overseer) — no dwarf will claim it again until a human corrects the label or adds the repo to the map and withdraws the ask (spira-lc withdraw-ask $id). Refusing to work it in the home repo — a fix landed in the wrong repository passes every check downstream." \
+    spira-lc hold "$id" ask "repo:$repo_name has no repo-map entry" dwarf >/dev/null 2>&1 || true
+    printf '%s' "Parked by dwarf: this bead carries repo:$repo_name, and $SPIRA_REPO_MAP has no entry for it (or its path is not a git checkout). Held with an ask (and labelled overseer) — no dwarf will claim it again until a human corrects the label or adds the repo to the map and withdraws the ask (spira-lc withdraw-ask $id). Refusing to work it in the home repo — a fix landed in the wrong repository passes every check downstream." \
         | timeout "${BD_TIMEOUT:-30}" spira-lc content note "$id" --stdin >/dev/null 2>&1
     release_own_claim "$id"
 }

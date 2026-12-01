@@ -23,7 +23,7 @@ pub fn check(root: &Path, abs: &Path, rel: &str, touched: &Ranges) -> Result<Vec
     let declared: BTreeSet<&str> = cats.iter().flat_map(|c| c.catalogue.use_case.iter().map(|u| u.id.as_str())).collect();
     let mut found = unknown_ids(&text, touched, &declared);
     if rel.ends_with(".sh") {
-        if suite_select::header::uc_of(&text).is_empty() {
+        if spira_config::suite_header::uc_of(&text).is_empty() {
             found.push(unnamed(1, 1, "suite", &format!("{rel} names no UC id on its # covers: line"), rel, &cats, &referenced));
         }
     } else {

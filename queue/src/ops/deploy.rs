@@ -222,7 +222,7 @@ pub fn activate(w: &World, plan: &Plan, sha: &str) -> Result<(), String> {
     if units.is_empty() {
         return Err(first);
     }
-    w.err(format!("queue.sh land-local: activation hit a unit timeout ({}); waiting for it to settle, then re-attempting once", units.join(", ")));
+    w.err(format!("queue land-local: activation hit a unit timeout ({}); waiting for it to settle, then re-attempting once", units.join(", ")));
     for u in &units {
         settle_unit(w, u);
     }
@@ -313,7 +313,7 @@ fn activate_once(w: &World, plan: &Plan, sha: &str) -> Result<(), String> {
             if cur != sha {
                 return Err(format!("release activate {sha}: {why}; current is {cur}"));
             }
-            w.err(format!("queue.sh land-local: {why}; current is {sha}, so release {sha} is in effect"));
+            w.err(format!("queue land-local: {why}; current is {sha}, so release {sha} is in effect"));
             return Ok(());
         }
     };

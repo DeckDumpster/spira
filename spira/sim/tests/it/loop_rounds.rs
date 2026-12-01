@@ -302,7 +302,7 @@ fn an_attribution_leg_that_ends_while_its_pass_scope_is_finishing_still_lands_th
             let refused = !wc.live_pass_scopes().is_empty();
             let red = !refused && seen.lock().unwrap_or_else(|e| e.into_inner()).len() == 1;
             wc.units.script(bl::NAME, if refused { 784 } else { MIN }, Exit::Code(i32::from(refused || red)));
-            let said: &[u8] = if refused { b"queue.sh round certify: round round-1 is already being certified (pid=7) \xe2\x80\x94 refused\n" } else if red { b"red=test-a.sh\n" } else { b"certified\n" };
+            let said: &[u8] = if refused { b"queue round certify: round round-1 is already being certified (pid=7) \xe2\x80\x94 refused\n" } else if red { b"red=test-a.sh\n" } else { b"certified\n" };
             wc.units.script_output(bl::NAME, said, b"");
             units::effect(&*wc.units, UNIT_RUN_SCOPE, &serde_json::to_string(&ScopeSpec { unit: spec, cpu_quota_pct: None, memory_max_bytes: None }).map_err(|e| e.to_string())?)
         })

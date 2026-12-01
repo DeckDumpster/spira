@@ -58,14 +58,14 @@ echo "scheduler"
 _sched_unit="$(spira_unit runtime service)"
 if [ "$_sched_unit" = "?" ]; then
     UNKN "scheduler — unit not found (SPIRA_INSTANCE=${SPIRA_INSTANCE:-prod})" \
-         "install.sh may not have run, or SPIRA_INSTANCE does not match what was installed."
+         "spira-install may not have run, or SPIRA_INSTANCE does not match what was installed."
 elif ready_wait_scheduler "$_sched_unit" "$SPIRA_READY_SCHEDULER_WAIT_S"; [ "$("$SC" --user is-active "$_sched_unit" 2>/dev/null)" = active ]; then
     PASS "scheduler unit active — $_sched_unit"
 else
     _sched_state="$("$SC" --user is-active "$_sched_unit" 2>/dev/null || true)"
     FAIL "scheduler unit not active — $_sched_unit is ${_sched_state:-inactive}" \
          "Start it: systemctl --user start $_sched_unit
-    Or re-run install.sh to enable and start the scheduler."
+    Or re-run spira-install to enable and start the scheduler."
 fi
 
 # `world scheduler-status` reads `scheduler status` on SPIRA_RUNTIME_SOCKET: exit 0 running,
@@ -338,7 +338,7 @@ if _agent_path="$(command -v "$AGENT" 2>/dev/null)"; then
          "WARNING by design: present but may lack credentials. Under an ephemeral profile this is expected."
 else
     WARN "agent absent — SPIRA_AGENT=$AGENT not on PATH; no calls will succeed" \
-         "Install the agent or set SPIRA_AGENT and SPIRA_PATH in spira.conf.
+         "Install the agent or set SPIRA_AGENT and SPIRA_PATH in the Spira config file.
     Under an ephemeral profile this is expected output, not a fault."
 fi
 
@@ -391,7 +391,7 @@ else
     # Check for the two tagged panes (panel, health) that `layout` creates.
     if ! command -v tmux >/dev/null 2>&1; then
         WARN "tmux not on PATH — cannot check cockpit panes" \
-             "Install tmux or set SPIRA_PATH in spira.conf."
+             "Install tmux or set SPIRA_PATH in the Spira config file."
     elif [ "$_ckp_tmux_up" = "0" ]; then
         WARN "no tmux server running — cockpit panes absent" \
              "Build the cockpit: layout up"

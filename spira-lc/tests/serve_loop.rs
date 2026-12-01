@@ -267,3 +267,38 @@ fn a_serving_process_with_a_destination_answers_ship_status_with_the_oldest_unsh
     assert_eq!(said(ask(&["ship-status"]))["oldest_unshipped"], status["oldest_unshipped"], "the wait keeps its start while the head moves");
 }
 
+
+/// The shipper's `shipped` mark is made a FIFO nobody writes to, so the tick that reads it stays
+/// inside the shipper's lock for as long as the writing end is held open.
+#[test_id(tgrc8uv)]
+#[test]
+fn ship_status_answers_inside_its_deadline_while_a_tick_holds_the_shippers_lock() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::OpenOptionsExt;
+    let off = testkit::TempDir::new("spira-lc-serve-ship-held");
+    let ship = off.path().join("lc-ship");
+    let url = format!("file://{}", off.path().join("off").display());
+    let server = start_server_with(&[("SPIRA_LC_BACKUP_URL", &url), ("SPIRA_LC_SHIP_DIR", ship.to_str().unwrap()), ("SPIRA_LC_SHIP_SECS", "1"), ("SPIRA_LC_REQUEST_DEADLINE_MS", "1000")]);
+    let ask = |words: &[&str]| spira_store::lc_call::exchange_once(spira_store::lc_call::connect(&server.socket).unwrap(), &argv(words), None).expect("the server answers");
+    let mark = ship.join("shipped");
+    let name = std::ffi::CString::new(mark.as_os_str().as_bytes()).unwrap();
+    // SAFETY: a NUL-terminated path this test owns.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0, "{}", std::io::Error::last_os_error());
+    let mut polls = 0;
+    let _held = loop {
+        // A non-blocking open for writing succeeds only once a reader is in its own open.
+        match std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&mark) {
+            Ok(writer) => break writer,
+            Err(e) => assert_eq!(e.raw_os_error(), Some(libc::ENXIO), "{e}"),
+        }
+        polls += 1;
+        assert!(polls < 3_000, "no tick read {}", mark.display());
+        std::thread::sleep(Duration::from_millis(10)); // clock-safe: polls for the tick's open, the signal waited on
+    };
+    let made = ask(&["create-bead", "sp-shipc3", "--ready"]);
+    assert_eq!(made.code, 0, "{}", made.text());
+    let reply = ask(&["ship-status"]);
+    assert_eq!(reply.code, 0, "{}", reply.text());
+    let status: serde_json::Value = serde_json::from_str(&reply.out).unwrap();
+    assert!(status["oldest_unshipped"]["rev"].as_u64().is_some(), "a commit no tick has seen still waits: {status}");
+}

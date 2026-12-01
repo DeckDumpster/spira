@@ -108,7 +108,7 @@ body.append(
 body.append("")
 body.append(
     "These statutes are injected into **every dwarf's session at call** by "
-    "the harness's `spira/dwarf.sh`, which reads them whole out of the same database rather than "
+    "the harness's `dwarf`, which reads them whole out of the same database rather than "
     "from any copy. That is the whole point: a preference stated once should never be "
     "re-derived by an agent, and should never come back as the same decision twice."
 )

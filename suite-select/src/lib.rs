@@ -11,15 +11,13 @@ pub mod budget;
 pub mod closure;
 pub mod corpus;
 pub mod gate;
-pub mod glob;
-pub mod header;
 pub mod io;
 pub mod names;
 pub mod reach;
-pub mod readers;
 pub mod select;
 pub mod shell;
 pub mod timing;
+pub use spira_config::{case_glob as glob, readers, suite_header as header};
 
 /// Exit status of a refusal: the selector could not compute a selection (NO_VERDICT at the
 /// gate — the machinery, not the branch).

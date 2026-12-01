@@ -30,37 +30,37 @@ pub fn publish_with(w: &World, repo: Option<&str>, lock_held: bool) -> i32 {
     let name = c.r.name.clone();
     if c.r.mode != LandMode::QueueLocal {
         w.err(format!(
-            "queue.sh publish: repo is not in queue.local mode (mode={})",
+            "queue publish: repo is not in queue.local mode (mode={})",
             c.r.mode.as_str()
         ));
         return FAIL;
     }
     let Some(base) = c.r.landref.clone() else {
         w.err(format!(
-            "queue.sh publish: cannot resolve landing ref for {name}"
+            "queue publish: cannot resolve landing ref for {name}"
         ));
         return FAIL;
     };
     if c.r.ref_remote(&base).is_some() {
-        w.err(format!("queue.sh publish: {name} resolves to a remote-tracking ref ({base}) — not a queue.local base"));
+        w.err(format!("queue publish: {name} resolves to a remote-tracking ref ({base}) — not a queue.local base"));
         return FAIL;
     }
     if c.r.unpublished {
         w.out(format!(
-            "queue.sh publish: {name} is declared unpublished — skipped"
+            "queue publish: {name} is declared unpublished — skipped"
         ));
         return OK;
     }
     if let Some(stop) = spira_config::scoped_stop::stop_for(&c.s.run, &name, "publish") {
         w.out(format!(
-            "queue.sh publish: {name} publish lane stopped on purpose by {} ({}) — no publish PR opened; lift with: world.sh unpause --repo {name} --lanes publish",
+            "queue publish: {name} publish lane stopped on purpose by {} ({}) — no publish PR opened; lift with: world.sh unpause --repo {name} --lanes publish",
             stop.owner, stop.reason
         ));
         return OK;
     }
     let Some((remote, forge_branch)) = c.r.publish.clone() else {
         w.err(format!(
-            "queue.sh publish: cannot resolve a forge target for {name}"
+            "queue publish: cannot resolve a forge target for {name}"
         ));
         return FAIL;
     };
@@ -89,14 +89,14 @@ pub fn publish_with(w: &World, repo: Option<&str>, lock_held: bool) -> i32 {
     let pfile = c.queue_file("publish");
     if let Ok(Some(kv)) = records::read_kv(&pfile) {
         w.err(format!(
-            "queue.sh publish: a publish PR is already open for {name} (pr={}) — settle it first",
+            "queue publish: a publish PR is already open for {name} (pr={}) — settle it first",
             kv.get("pr").unwrap_or("")
         ));
         return FAIL;
     }
     if !w.git.fetch(&path, &remote, &forge_branch) {
         w.err(format!(
-            "queue.sh publish: could not fetch {remote}/{forge_branch}"
+            "queue publish: could not fetch {remote}/{forge_branch}"
         ));
         return FAIL;
     }
@@ -105,12 +105,12 @@ pub fn publish_with(w: &World, repo: Option<&str>, lock_held: bool) -> i32 {
         .rev_parse(&path, &format!("refs/remotes/{remote}/{forge_branch}"))
     else {
         w.err(format!(
-            "queue.sh publish: cannot resolve {remote}/{forge_branch}"
+            "queue publish: cannot resolve {remote}/{forge_branch}"
         ));
         return FAIL;
     };
     let Some(head_sha) = w.git.rev_parse(&path, &base) else {
-        w.err(format!("queue.sh publish: cannot resolve {base}"));
+        w.err(format!("queue publish: cannot resolve {base}"));
         return FAIL;
     };
     match w.lib.divergence(
@@ -124,24 +124,24 @@ pub fn publish_with(w: &World, repo: Option<&str>, lock_held: bool) -> i32 {
         Divergence::Ancestor => {}
         Divergence::Diverged(foreign) if push_mode => {
             w.err(format!(
-                "queue.sh publish: {remote}/{forge_branch} ({forge_sha}) is not an ancestor of {base} ({head_sha}) — refusing a non-fast-forward push (something else moved the remote; foreign range {foreign})"
+                "queue publish: {remote}/{forge_branch} ({forge_sha}) is not an ancestor of {base} ({head_sha}) — refusing a non-fast-forward push (something else moved the remote; foreign range {foreign})"
             ));
             return FAIL;
         }
         Divergence::Diverged(foreign) => {
             w.err(format!(
-                "queue.sh publish: {remote}/{forge_branch} is not an ancestor of {base} — refusing to publish (something else moved the forge; foreign range {foreign})"
+                "queue publish: {remote}/{forge_branch} is not an ancestor of {base} — refusing to publish (something else moved the forge; foreign range {foreign})"
             ));
             return FAIL;
         }
         Divergence::CannotCheck(why) => {
-            w.err(format!("queue.sh publish: cannot check whether {remote}/{forge_branch} is an ancestor of {base} — refusing to publish: {why}"));
+            w.err(format!("queue publish: cannot check whether {remote}/{forge_branch} is an ancestor of {base} — refusing to publish: {why}"));
             return FAIL;
         }
     }
     if forge_sha == head_sha {
         let short: String = head_sha.chars().take(12).collect();
-        w.out(format!("queue.sh publish: nothing to publish for {name} ({remote}/{forge_branch} already at {short})"));
+        w.out(format!("queue publish: nothing to publish for {name} ({remote}/{forge_branch} already at {short})"));
         return OK;
     }
 
@@ -153,7 +153,7 @@ pub fn publish_with(w: &World, repo: Option<&str>, lock_held: bool) -> i32 {
             let fid = kv.get("fix_forward").unwrap_or("<unknown>");
             let tracked = fid.starts_with(|ch: char| ch.is_ascii_alphanumeric());
             if tracked && !w.lib.bead_live(fid) {
-                w.out(format!("queue.sh publish: fix-forward {fid} for {name} is closed and {base} has not moved past the red head — no fix is in flight; republishing"));
+                w.out(format!("queue publish: fix-forward {fid} for {name} is closed and {base} has not moved past the red head — no fix is in flight; republishing"));
                 landing_log(
                     &c.s.run,
                     &format!(
@@ -163,7 +163,7 @@ pub fn publish_with(w: &World, repo: Option<&str>, lock_held: bool) -> i32 {
                 );
                 let _ = std::fs::remove_file(&red_file);
             } else {
-                w.out(format!("queue.sh publish: waiting on fix-forward {fid} for {name} — {base} has not moved past the red head"));
+                w.out(format!("queue publish: waiting on fix-forward {fid} for {name} — {base} has not moved past the red head"));
                 landing_log(
                     &c.s.run,
                     &format!(
@@ -182,13 +182,13 @@ pub fn publish_with(w: &World, repo: Option<&str>, lock_held: bool) -> i32 {
         Ok(m) => m,
         Err(e) => {
             w.err(format!(
-                "queue.sh publish: cannot read {forge_sha}..{head_sha}: {e} — refusing"
+                "queue publish: cannot read {forge_sha}..{head_sha}: {e} — refusing"
             ));
             return FAIL;
         }
     };
     if members.is_empty() {
-        w.err(format!("queue.sh publish: {name} has new commits on {base} but none landed a bead (no land commit, and no bead the store records LANDED at a tip in the range) — refusing"));
+        w.err(format!("queue publish: {name} has new commits on {base} but none landed a bead (no land commit, and no bead the store records LANDED at a tip in the range) — refusing"));
         return FAIL;
     }
 
@@ -204,7 +204,7 @@ pub fn publish_with(w: &World, repo: Option<&str>, lock_held: bool) -> i32 {
     ) {
         Ok(local_pass::Verdict::Passed) => {}
         Ok(local_pass::Verdict::Overridden(why)) => {
-            w.out(format!("queue.sh publish: full-suite local-pass check for {head_sha} OVERRIDDEN by {who}: {why}"));
+            w.out(format!("queue publish: full-suite local-pass check for {head_sha} OVERRIDDEN by {who}: {why}"));
             landing_log(
                 &c.s.run,
                 &format!(
@@ -215,7 +215,7 @@ pub fn publish_with(w: &World, repo: Option<&str>, lock_held: bool) -> i32 {
         }
         Err(why) => {
             w.err(format!(
-                "queue.sh publish: refusing to open a publish PR for {head_sha}: {why}"
+                "queue publish: refusing to open a publish PR for {head_sha}: {why}"
             ));
             return FAIL;
         }
@@ -236,7 +236,7 @@ pub fn publish_with(w: &World, repo: Option<&str>, lock_held: bool) -> i32 {
             &forge_branch,
         );
         if let Err(e) = write_atomic(&pfile, &rec.render()) {
-            w.err(format!("queue.sh publish: {e}"));
+            w.err(format!("queue publish: {e}"));
             return FAIL;
         }
         landing_log(
@@ -247,13 +247,13 @@ pub fn publish_with(w: &World, repo: Option<&str>, lock_held: bool) -> i32 {
             ),
         );
         w.out(format!(
-            "queue.sh publish: PR {pr} ({branch}) is already open at {head_sha} — adopted, no second PR opened"
+            "queue publish: PR {pr} ({branch}) is already open at {head_sha} — adopted, no second PR opened"
         ));
         return OK;
     }
 
     if let Err(e) = super::batch::write_deny_list_variable(w, &c, &path, &head_sha) {
-        w.err(format!("queue.sh publish: {e} — nothing pushed"));
+        w.err(format!("queue publish: {e} — nothing pushed"));
         return FAIL;
     }
 
@@ -264,7 +264,7 @@ pub fn publish_with(w: &World, repo: Option<&str>, lock_held: bool) -> i32 {
             &format!("{head_sha}:refs/heads/{forge_branch}"),
         ) {
             w.err(format!(
-                "queue.sh publish: could not push {head_sha} to {remote}/{forge_branch}"
+                "queue publish: could not push {head_sha} to {remote}/{forge_branch}"
             ));
             return FAIL;
         }
@@ -276,7 +276,7 @@ pub fn publish_with(w: &World, repo: Option<&str>, lock_held: bool) -> i32 {
             ),
         );
         w.out(format!(
-            "queue.sh publish: pushed {name} {base} ({head_sha}) to {remote}/{forge_branch}, was {forge_sha}"
+            "queue publish: pushed {name} {base} ({head_sha}) to {remote}/{forge_branch}, was {forge_sha}"
         ));
         return OK;
     }
@@ -287,7 +287,7 @@ pub fn publish_with(w: &World, repo: Option<&str>, lock_held: bool) -> i32 {
         .lib
         .push(&path, &remote, &format!("{head_sha}:refs/heads/{branch}"))
     {
-        w.err(format!("queue.sh publish: could not push {branch}"));
+        w.err(format!("queue publish: could not push {branch}"));
         return FAIL;
     }
     let ids: Vec<String> = members.iter().map(|m| m.id.clone()).collect();
@@ -314,14 +314,14 @@ pub fn publish_with(w: &World, repo: Option<&str>, lock_held: bool) -> i32 {
         Ok(pr) => pr,
         Err(e) => {
             w.err(format!(
-                "queue.sh publish: forge pr-create failed for {branch}: {e}"
+                "queue publish: forge pr-create failed for {branch}: {e}"
             ));
             return FAIL;
         }
     };
     if pr.is_empty() {
         w.err(format!(
-            "queue.sh publish: forge returned no PR number for {branch}"
+            "queue publish: forge returned no PR number for {branch}"
         ));
         return FAIL;
     }
@@ -337,7 +337,7 @@ pub fn publish_with(w: &World, repo: Option<&str>, lock_held: bool) -> i32 {
         &forge_branch,
     );
     if let Err(e) = write_atomic(&pfile, &rec.render()) {
-        w.err(format!("queue.sh publish: {e}"));
+        w.err(format!("queue publish: {e}"));
         return FAIL;
     }
     landing_log(
@@ -348,7 +348,7 @@ pub fn publish_with(w: &World, repo: Option<&str>, lock_held: bool) -> i32 {
         ),
     );
     w.out(format!(
-        "queue.sh publish: PR {pr} opened — {} bead(s) since last publish ({branch})",
+        "queue publish: PR {pr} opened — {} bead(s) since last publish ({branch})",
         ids.len()
     ));
     OK
@@ -540,7 +540,7 @@ pub fn publish_settle(w: &World, repo: Option<&str>) -> i32 {
             Ok(n) => n,
             Err(e) => {
                 w.err(format!(
-                    "queue.sh publish-settle: cannot list repositories: {e}"
+                    "queue publish-settle: cannot list repositories: {e}"
                 ));
                 return FAIL;
             }
@@ -555,7 +555,7 @@ pub fn publish_settle(w: &World, repo: Option<&str>) -> i32 {
         if c.r.mode != LandMode::QueueLocal {
             if repo.is_some() {
                 w.err(format!(
-                    "queue.sh publish-settle: {name} is not in queue.local mode (mode={})",
+                    "queue publish-settle: {name} is not in queue.local mode (mode={})",
                     c.r.mode.as_str()
                 ));
                 rc = FAIL;
@@ -595,7 +595,7 @@ fn settle_repo(w: &World, c: &Ctx) -> i32 {
         }
         Acquire::Unopenable => {
             w.err(format!(
-                "queue.sh publish-settle: cannot open lock file for {name}"
+                "queue publish-settle: cannot open lock file for {name}"
             ));
             return FAIL;
         }
@@ -630,7 +630,7 @@ fn settle_repo(w: &World, c: &Ctx) -> i32 {
         })
     ) && c.s.publish_no_run_secs.is_none()
     {
-        w.err(format!("queue.sh publish-settle {name}: SPIRA_PUBLISH_NO_RUN_SECS does not resolve from this release's config registry — refusing"));
+        w.err(format!("queue publish-settle {name}: SPIRA_PUBLISH_NO_RUN_SECS does not resolve from this release's config registry — refusing"));
         return FAIL;
     }
     let action = decide(pr);
@@ -645,7 +645,7 @@ fn settle_repo(w: &World, c: &Ctx) -> i32 {
             .unwrap_or(0);
         if round_pass_holds_hypervisor(w, c) {
             let Some(defer_max) = c.s.publish_defer_max else {
-                w.err(format!("queue.sh publish-settle {name}: SPIRA_PUBLISH_SETTLE_DEFER_MAX does not resolve from this release's config registry — refusing"));
+                w.err(format!("queue publish-settle {name}: SPIRA_PUBLISH_SETTLE_DEFER_MAX does not resolve from this release's config registry — refusing"));
                 return FAIL;
             };
             if deferred < defer_max {
@@ -724,7 +724,7 @@ fn adopt_forge_publish(
 ) -> Result<bool, ()> {
     let name = &c.r.name;
     let Some(mut open) = w.forge.publish_prs(&c.s.forge, path) else {
-        w.err(format!("queue.sh publish-settle: {name}: cannot list open publish PRs on the forge; continuing without adoption"));
+        w.err(format!("queue publish-settle: {name}: cannot list open publish PRs on the forge; continuing without adoption"));
         return Ok(false);
     };
     open.sort_by_key(|(n, _)| n.parse::<u64>().unwrap_or(0));
@@ -735,7 +735,7 @@ fn adopt_forge_publish(
         return Ok(false);
     };
     let fail = |why: String| {
-        w.err(format!("queue.sh publish-settle: {name}: open publish PR {pr} ({branch}) is not in the record and cannot be adopted: {why}"));
+        w.err(format!("queue publish-settle: {name}: open publish PR {pr} ({branch}) is not in the record and cannot be adopted: {why}"));
         w.lib.notify(&c.s.mailbox, name, &format!("publish PR {pr} cannot be adopted"), &format!("PR {pr} ({branch}) is open for {name} but publish-settle has no record of it and could not adopt it: {why}"));
         Err(())
     };
@@ -775,7 +775,7 @@ fn adopt_forge_publish(
         &forge_branch,
     );
     if let Err(e) = write_atomic(pfile, &rec.render()) {
-        w.err(format!("queue.sh publish-settle: {e}"));
+        w.err(format!("queue publish-settle: {e}"));
         return Err(());
     }
     for (n, _) in &open {
@@ -814,7 +814,7 @@ fn page_no_run(w: &World, c: &Ctx, pfile: &std::path::Path, kv: Option<&Kv>, act
     );
     rec.push("no_run_paged", &now.to_string());
     if let Err(e) = write_atomic(pfile, &rec.render()) {
-        w.err(format!("queue.sh publish-settle: {e}"));
+        w.err(format!("queue publish-settle: {e}"));
         return;
     }
     w.lib.notify(
@@ -841,14 +841,14 @@ fn start_ci(
     let branch = rec.get("branch").unwrap_or("").to_string();
     if !w.forge.workflow_dispatch(&c.s.forge, path, &branch, "") {
         w.err(format!(
-            "queue.sh publish-settle: {name}: the forge refused to start CI on {branch} for PR {pr}"
+            "queue publish-settle: {name}: the forge refused to start CI on {branch} for PR {pr}"
         ));
         return FAIL;
     }
     rec.remove("ci_started");
     rec.push("ci_started", &now.to_string());
     if let Err(e) = write_atomic(pfile, &rec.render()) {
-        w.err(format!("queue.sh publish-settle: {e}"));
+        w.err(format!("queue publish-settle: {e}"));
         return FAIL;
     }
     landing_log(
@@ -879,7 +879,7 @@ fn rerun_or_alarm(
     if action == Settle::Rerun {
         let Some(run) = w.forge.run_id(&c.s.forge, path, &branch) else {
             w.err(format!(
-                "queue.sh publish-settle: {name}: no run id for {branch}; cannot rerun PR {pr}"
+                "queue publish-settle: {name}: no run id for {branch}; cannot rerun PR {pr}"
             ));
             return FAIL;
         };
@@ -914,7 +914,7 @@ fn rerun_or_alarm(
     match write_atomic(pfile, &rec.render()) {
         Ok(()) => OK,
         Err(e) => {
-            w.err(format!("queue.sh publish-settle: {e}"));
+            w.err(format!("queue publish-settle: {e}"));
             FAIL
         }
     }

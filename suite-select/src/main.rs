@@ -289,17 +289,13 @@ fn cmd_check_crates(args: &[String]) -> i32 {
     if std::io::Read::read_to_string(&mut std::io::stdin(), &mut text).is_err() {
         return refused("suite-select check-crates", &Refusal("cannot read the changed paths on stdin".into()));
     }
-    let reach = match suite_select::reach::Reach::load(std::path::Path::new(&repo)) {
-        Ok(Some(r)) => r,
-        Ok(None) => return refused("suite-select check-crates", &Refusal(format!("{repo} has no workspace manifest"))),
-        Err(r) => return refused("suite-select check-crates", &r),
-    };
-    let paths: Vec<&str> = text.lines().filter(|l| !l.is_empty()).map(|l| l.rsplit('\t').next().unwrap_or(l)).collect();
-    match reach.check_closure(paths) {
-        None => println!("--workspace"),
-        Some(names) => names.iter().for_each(|n| println!("{n}")),
+    match spira_config::reach::check_crates(Path::new(&repo), &text) {
+        Ok(out) => {
+            print!("{out}");
+            0
+        }
+        Err(e) => refused("suite-select check-crates", &Refusal(e)),
     }
-    0
 }
 
 fn cmd_budget(args: &[String]) -> i32 {

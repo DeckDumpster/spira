@@ -1628,8 +1628,7 @@ fn conflicts(instance: &str) -> Result<(), install::guards::Conflict> {
     }
 
     // Conflict 2: a live dwarf under this installation.
-    let cmdlines = proc_cmdlines();
-    conflict_dwarf(&home, cmdlines.iter().map(|(p, c)| (p.as_str(), c.as_str())))?;
+    live_dwarf_conflict(&home, &prod, &proc_cmdlines())?;
 
     // Conflict 3: the landing gate's tree lock.
     let repo_base = nonempty_env("SPIRA_REPO").map(|r| Path::new(&r).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()).unwrap_or_default();
@@ -1670,6 +1669,27 @@ fn conflicts(instance: &str) -> Result<(), install::guards::Conflict> {
     conflict_dolt(&dolt_data, port, listening, servers.iter().map(|(a, b)| (a.as_str(), b.as_str())))?;
 
     Ok(())
+}
+
+/// Conflict 2 over resolved names: `<releases>/current/spira` and the tag directory it names
+/// are one installation, whichever of the two either side was launched with.
+fn live_dwarf_conflict(home: &str, prod: &str, cmdlines: &[(String, String)]) -> Result<(), install::guards::Conflict> {
+    let canonical = |p: &str| Path::new(p).canonicalize().ok().map(|c| c.to_string_lossy().to_string());
+    let mut homes: Vec<String> = [home, prod].iter().flat_map(|p| [Some(p.to_string()), canonical(p)]).flatten().collect();
+    homes.sort();
+    homes.dedup();
+    let homes: Vec<&str> = homes.iter().map(String::as_str).collect();
+    let resolved: Vec<(&str, String)> = cmdlines
+        .iter()
+        .map(|(pid, cmd)| {
+            let mut argv: Vec<String> = cmd.split('\0').map(str::to_string).collect();
+            if let Some(real) = install::guards::dwarf_home(cmd).and_then(canonical) {
+                argv[2] = real;
+            }
+            (pid.as_str(), argv.join("\0"))
+        })
+        .collect();
+    install::guards::conflict_dwarf(&homes, resolved.iter().map(|(p, c)| (*p, c.as_str())))
 }
 
 fn proc_cmdlines() -> Vec<(String, String)> {
@@ -2651,6 +2671,32 @@ mod proc_starts_phase_tests {
         assert!(e.contains("systemctl failed"), "{e}");
         assert_eq!(proc_starts_exit(&e), 2);
         assert_eq!(calls.len(), 2, "nothing runs after the failure: {calls:?}");
+    }
+}
+
+#[cfg(test)]
+mod live_dwarf_tests {
+    use super::*;
+
+    fn dwarf_of(home: &Path) -> Vec<(String, String)> {
+        vec![("77".into(), format!("rels/t1/bin/dwarf\0--home\0{}\0builder\0", home.display()))]
+    }
+
+    #[test_id(t241n3c)]
+    #[test]
+    fn a_dwarf_is_this_installations_however_either_side_spells_the_home() {
+        let td = testkit::TempDir::new("live-dwarf");
+        let root = td.path().canonicalize().unwrap();
+        let (tag, current, other) = (root.join("tag"), root.join("current"), root.join("other"));
+        std::fs::create_dir_all(&tag).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::os::unix::fs::symlink(&tag, &current).unwrap();
+        let spelt = |p: &Path| p.display().to_string();
+        let refuses = |home: &Path, prod: &Path, dwarf: &Path| live_dwarf_conflict(&spelt(home), &spelt(prod), &dwarf_of(dwarf)).is_err();
+        assert!(refuses(&current, &current, &tag), "SPIRA_HOME a symlink, the dwarf names its target");
+        assert!(refuses(&tag, &tag, &current), "the dwarf names a symlink to SPIRA_HOME");
+        assert!(refuses(&other, &current, &tag), "the dwarf's home is SPIRA_PROD");
+        assert!(!refuses(&current, &current, &other), "another installation's dwarf");
     }
 }
 

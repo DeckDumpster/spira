@@ -1,7 +1,7 @@
 //! The evidence pack: input to the mender, never a verdict.
 
 use crate::signature::Hit;
-use suite_select::glob::case_match;
+use spira_config::case_glob::case_match;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct MemberSpec {

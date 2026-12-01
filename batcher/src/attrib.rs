@@ -620,7 +620,7 @@ impl Attributor {
 
 /// Does `path` match `pat` the way the selector's `case` matching does (`*` crosses `/`):
 /// the selector crate's matcher, so attribution and selection cannot disagree (sp-wx2tw).
-pub use suite_select::glob::case_match as case_glob;
+pub use spira_config::case_glob::case_match as case_glob;
 
 /// Whether a member that changed `paths` touches suite `suite` (`spira/<suite>`), whose
 /// `# covers:` globs are `covers` (`None`: no declaration — it covers everything, as in

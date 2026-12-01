@@ -66,7 +66,7 @@ the entry points and helpers around it.
 | `target-clean.sh` | Makes a reused cargo target directory safe for a tree: cleans the workspace crates whose bytes differ from the recorded tree, then records the tree (`<root>`, `--release`, `--stamp`). | `unit-tests.sh`, the build-directory lease in `spira-config`, `queue`, `gate` |
 | `coverage-round.sh` | For a green round, writes `coverage.json` and `coverage.txt` into the results directory and keeps the report for the next delta. Always exits 0. | the round VM run (`round-vm`) |
 | `plan-matrix.sh` | Regenerates the untracked coverage matrix under `docs/test-plan/` from the catalogues, suite headers and suite timings. | `batcher-cut` |
-| `suite-coverage-json.sh` | Emits every suite's tier and coverage header as JSON, read through `suite-select header`. | `coverage-round.sh`, `plan-matrix.sh`, `plan-lint.sh` |
+| `suite-coverage-json.sh` | Emits the use cases each Rust source's `// covers:` lines name, as JSON. | `coverage-round.sh`, `plan-matrix.sh`, `plan-lint.sh` |
 | `tsd-timings-json.sh` | Emits per-suite median wall time as JSON, or `{}` on any failure. | `plan-matrix.sh` |
 | `plan-lint.sh` | Checks that every shell suite declares a tier and coverage and that every use case has a covering suite (`--check`, `--gaps`, `--orphans`). | no caller found |
 | `suite-covers.sh` | Header-parsing functions, marked retired in its own text. | no caller found |

@@ -3270,5 +3270,5 @@ pub fn definition<W: World>(w: &W, repo: Option<&str>) -> Result<String, String>
 
 fn replay_exits(bead: &str, base: &str, tip: &str) -> String {
     let bead = if bead.is_empty() { "<bead>" } else { bead };
-    format!("gate: judged again when {base} moves (the key carries the merged tree), or once the red is absolved: queue.sh absolve {bead} --by concierge --reason … --evidence … --evidence-tip {tip}\n")
+    format!("gate: judged again when {base} moves (the key carries the merged tree), or once the red is absolved: queue absolve {bead} --by concierge --reason … --evidence … --evidence-tip {tip}\n")
 }

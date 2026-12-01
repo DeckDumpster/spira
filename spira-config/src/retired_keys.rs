@@ -230,4 +230,11 @@ pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[
     RetiredKey { key: "round_ami_wait_secs", bead: "sp-kiz86a" },
     RetiredKey { key: "round_vm_host_io_full_5m_tm90", bead: "sp-kiz86a" },
     RetiredKey { key: "round_vm_host_cpu_some_5m_tm90", bead: "sp-kiz86a" },
+    RetiredKey { key: "loop_stall_secs", bead: "sp-pav7uu" },
+    RetiredKey { key: "ci_queued_max_secs", bead: "sp-pav7uu" },
+    RetiredKey { key: "ci_red_max_secs", bead: "sp-pav7uu" },
+    RetiredKey { key: "base_ci_unreadable_grace_secs", bead: "sp-pav7uu" },
+    RetiredKey { key: "queue_round_min_n", bead: "sp-pav7uu" },
+    RetiredKey { key: "queue_round_stall_secs", bead: "sp-pav7uu" },
+    RetiredKey { key: "czar_stage_starved", bead: "sp-pav7uu" },
 ];

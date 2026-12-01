@@ -150,7 +150,7 @@ pub fn run(http: &dyn Http, bd: &dyn Bd, lc: &dyn Lifecycle, repo: &dyn Repo, ma
             None => {
                 return r.die(format!(
                     "repo:{} does not resolve to a checkout through $SPIRA_REPO_MAP.\n       \
-                     Every ingested bead would be parked by dwarf.sh on first claim and left for a\n       \
+                     Every ingested bead would be parked by dwarf on first claim and left for a\n       \
                      human. Add {} to that map, or set SPIRA_GH_INTAKE_BEAD_REPO to a\n       \
                      name that resolves.",
                     cfg.bead_repo, cfg.bead_repo

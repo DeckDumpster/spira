@@ -70,11 +70,11 @@ fn cli_takes_exactly_one_repository() {
     );
     assert_eq!(
         p(&["verdict"]),
-        Err(cli::Usage("queue.sh verdict: repo required".into()))
+        Err(cli::Usage("queue verdict: repo required".into()))
     );
     assert!(p(&["verdict", "a", "b"]).is_err());
     assert!(p(&["verdict", "--all"]).is_err());
-    assert!(cli::USAGE.contains("queue.sh verdict <repo>"));
+    assert!(cli::USAGE.contains("queue verdict <repo>"));
 }
 
 // ------------------------------------------------------------------ queue.local publish
@@ -414,7 +414,7 @@ fn publish_red_files_one_fix_forward_and_marks_the_head() {
         .find(|c| c.starts_with("create_bug"))
         .cloned()
         .unwrap();
-    assert!(bug.starts_with("create_bug queue.sh 1 spira,plan,repo:spira publish PR 77 red for spira: test-b.sh,test-a.sh\n"), "{bug}");
+    assert!(bug.starts_with("create_bug queue 1 spira,plan,repo:spira publish PR 77 red for spira: test-b.sh,test-a.sh\n"), "{bug}");
     assert!(bug.contains("Publish PR 77 red for spira (http://r/9).\n\nPublished range: f0..m3\nRed suites: test-b.sh,test-a.sh\n\nMembers in this publish: sp-a,sp-b\n\n"));
     assert!(bug.contains("Fix forward on local/main — the next publish carries the fix. Production was never rolled back and no member bead was reopened."));
     assert!(
@@ -2119,7 +2119,7 @@ fn verdict_with_lifecycle_on_and_spira_lc_unreachable_refuses_before_reading_any
     assert_eq!(t.run(&["verdict", "spira"]), 1);
     assert!(t
         .err()
-        .contains("queue.sh verdict: spira-lc is unreachable (dolt down)"));
+        .contains("queue verdict: spira-lc is unreachable (dolt down)"));
     assert!(t.forge.calls.borrow().is_empty());
 }
 
@@ -2278,7 +2278,7 @@ fn a_second_publish_red_with_the_same_failing_set_amends_the_first_with_its_line
         .borrow_mut()
         .push(Some("red\nred-suite: test-a.sh\n".into()));
     assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
-    assert!(t.lib.has("amend_bug queue.sh sp-old"));
+    assert!(t.lib.has("amend_bug queue sp-old"));
     let note = t
         .lib
         .calls
@@ -2305,7 +2305,7 @@ fn a_repeat_publish_red_for_the_same_suites_amends_the_open_bead_rather_than_fil
         "red\nred-suite: test-b.sh\nred-suite: test-a.sh test-b.sh\nrun-url: http://r/9\n".into(),
     ));
     assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
-    assert!(t.lib.has("amend_bug queue.sh sp-old"));
+    assert!(t.lib.has("amend_bug queue sp-old"));
     assert!(!t.lib.has("create_bug"));
     assert!(fs::read_to_string(t.qfile("publish-red"))
         .unwrap()
@@ -2904,7 +2904,7 @@ fn a_red_publish_tracker_is_filed_at_the_publish_red_priority_not_the_incident_o
     t.lib.s.publish_red_priority = "1".into();
     red_publish(&t, 77);
     assert!(
-        t.lib.has("create_bug queue.sh 1 "),
+        t.lib.has("create_bug queue 1 "),
         "{:?}",
         t.lib.calls.borrow()
     );

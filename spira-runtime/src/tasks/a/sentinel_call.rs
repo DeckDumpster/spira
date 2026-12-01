@@ -87,7 +87,7 @@
 //! `SPIRA_CALL_LOCK_WAIT` (retired), `SPIRA_CALL`, `SPIRA_SYSTEMCTL`, `SPIRA_THROTTLE_STAMP`,
 //! `SPIRA_CAPACITY_PAUSE`, `SPIRA_SENTINEL_PASS_BUDGET_SECS` (`cfg.rs:239-247,442-476`), per-rune
 //! `RUNE_*` (`call.rs:256,268-272,299-305,520`). The CLI modes `--call`, `--call-argv`, `--world-gate`,
-//! `--call-pass` (`pass.rs:84-95`) stay until czar-pass and `dwarf --escape` call the library.
+//! `--call-pass` (`pass.rs:84-95`) stay until `dwarf --escape` calls the library.
 //!
 //! ## The port
 //!
@@ -509,7 +509,7 @@ const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("state"),
 
 impl Handler for SentinelCall {
     fn interests(&self) -> &[EventKindTag] {
-        &[TICK, CALL_WANTED, super::czar::CALL_REQUESTED, UNIT_RAN, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT]
+        &[TICK, CALL_WANTED, UNIT_RAN, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT]
     }
 
     fn handle(&self, _ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
@@ -519,7 +519,7 @@ impl Handler for SentinelCall {
             return vec![];
         }
         let carry: Carry = kit::carry(&SHAPE, view);
-        if ev.kind.tag == TICK || ev.kind.tag == CALL_WANTED || ev.kind.tag == super::czar::CALL_REQUESTED {
+        if ev.kind.tag == TICK || ev.kind.tag == CALL_WANTED {
             return self.observe(&carry, self.cadence.next_after(ev.at));
         }
         if let Some(ran) = UnitRan::from_event_kind(&ev.kind) {

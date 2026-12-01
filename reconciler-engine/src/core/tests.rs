@@ -61,7 +61,7 @@ fn gap_outside_grace_period_counts() {
 #[test]
 fn since_hint_overrides_first_noticed_time() {
     // A queued-since timestamp from the forge is the true since-when, even on the pass
-    // czar-pass first happens to observe it.
+    // a pass first happens to observe it.
     let raw = RawStatus::Gap { desired: "queued <10s".into(), observed: "queued 900s".into(), since_hint: Some(100) };
     let (v, _) = step(1000, raw, 0, HysteresisState::default());
     assert_eq!(v.since, Some(100));

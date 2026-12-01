@@ -479,7 +479,7 @@ repository has and then runs the transition that owns the target mode.
 
 ## How it fails
 
-Messages are prefixed `queue.sh <verb>:`; the prefix is the program's message style, not a script.
+Messages are prefixed `queue <verb>:`; the prefix is the program's message style.
 
 | What you see | Cause | What clears it |
 |---|---|---|
