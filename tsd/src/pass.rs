@@ -62,6 +62,7 @@ impl Cause {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {
+    /// Read from old rows only; nothing writes it.
     Ec2,
     Proxmox,
     Local,
@@ -285,7 +286,11 @@ pub fn from_args(args: &[String]) -> Result<PassRecord, String> {
         m.entry(k).or_insert(Value::from(0));
     }
     m.insert("where".into(), m.get("where").cloned().ok_or("--where is required")?);
-    PassRecord::from_row(&Value::Object(m))
+    let rec = PassRecord::from_row(&Value::Object(m))?;
+    if rec.place == Place::Ec2 {
+        return Err("where ec2 only reads old rows: no pass runs there".into());
+    }
+    Ok(rec)
 }
 
 #[cfg(test)]
@@ -332,10 +337,21 @@ mod tests {
         assert_eq!(Cause::from_exit(3, false), Cause::Infra);
     }
 
+    #[test_id(t7t7jex)]
+    #[test]
+    fn an_old_ec2_row_still_reads_and_no_new_one_can_be_written() {
+        let a: Vec<String> = "--repo r --batch b --pass 1 --where proxmox --cause green".split(' ').map(String::from).collect();
+        let mut row: serde_json::Map<String, Value> = from_args(&a).unwrap().fields().into_iter().collect();
+        row.insert("where".into(), "ec2".into());
+        assert_eq!(PassRecord::from_row(&Value::Object(row)).unwrap().place, Place::Ec2);
+        let a: Vec<String> = "--repo r --batch b --pass 1 --where ec2 --cause green".split(' ').map(String::from).collect();
+        assert!(from_args(&a).unwrap_err().contains("old rows"));
+    }
+
     #[test_id(txgjudi)]
     #[test]
     fn from_args_builds_a_forge_batch_record() {
-        let a: Vec<String> = "--repo r --batch b --pass 1 --where ec2 --cause vm-lost --vcpus 8 --members a,b".split(' ').map(String::from).collect();
+        let a: Vec<String> = "--repo r --batch b --pass 1 --where proxmox --cause vm-lost --vcpus 8 --members a,b".split(' ').map(String::from).collect();
         let r = from_args(&a).unwrap();
         assert_eq!((r.cause, r.vcpus, r.members.len()), (Cause::VmLost, Some(8), 2));
         assert!(from_args(&["--repo".into(), "r".into()]).is_err());
@@ -344,7 +360,7 @@ mod tests {
     #[test_id(tl5iecn)]
     #[test]
     fn a_pass_carries_its_unit_timings_through_its_row_and_an_older_row_reads_them_as_empty() {
-        let a: Vec<String> = "--repo r --batch b --pass 1 --where ec2 --cause green".split(' ').map(String::from).collect();
+        let a: Vec<String> = "--repo r --batch b --pass 1 --where proxmox --cause green".split(' ').map(String::from).collect();
         let mut r = from_args(&a).unwrap();
         (r.unit_build_secs, r.unit_run_secs, r.unit_tests, r.unit_slowest) = (41, 73, 12, "a/t:2.5".into());
         let mut row: serde_json::Map<String, Value> = r.fields().into_iter().collect();
@@ -359,7 +375,7 @@ mod tests {
     #[test_id(td1hoqy)]
     #[test]
     fn a_pass_records_its_disk_peak_through_its_row_and_an_unread_one_stays_null() {
-        let a: Vec<String> = "--repo r --batch b --pass 1 --where ec2 --cause green".split(' ').map(String::from).collect();
+        let a: Vec<String> = "--repo r --batch b --pass 1 --where proxmox --cause green".split(' ').map(String::from).collect();
         let mut r = from_args(&a).unwrap();
         assert_eq!(r.disk_peak_b, None);
         r.disk_peak_b = Some(4_000_000_000);

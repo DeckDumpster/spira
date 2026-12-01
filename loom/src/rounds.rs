@@ -33,7 +33,6 @@ pub struct PassLog {
     pub skipped: Option<i64>,
     pub unit: String,
     pub unit_failed: Vec<String>,
-    pub instance_type: String,
     pub setup_s: Option<i64>,
     pub suites_s: Option<i64>,
     pub disk_peak_b: Option<u64>,
@@ -101,8 +100,6 @@ pub fn parse_pass_log(text: &str) -> PassLog {
         } else if let Some(rest) = line.strip_prefix("round-vm: UNIT-TESTS: ") {
             p.unit = rest.trim().to_string();
             in_unit_fail = rest.starts_with("FAIL");
-        } else if let Some(rest) = line.strip_prefix("round-vm: EC2 instance type ") {
-            p.instance_type = rest.split_whitespace().next().unwrap_or("").to_string();
         } else if let Some(rest) = line.strip_prefix("round-vm: setup ") {
             let mut parts = rest.split(',');
             p.setup_s = parts.next().and_then(|t| secs(t.trim()));
@@ -363,10 +360,9 @@ pub fn render_detail(d: &Detail, stale: Option<&str>) -> String {
     let selected = d.selected.as_ref().and_then(|s| d.logs.iter().find(|(n, _)| n == s));
     let log = selected.and_then(|(_, l)| l.as_deref());
     let live = is_live(b);
-    let instance = match (text(&b["run"]), log.map(|l| l.instance_type.as_str()).unwrap_or("")) {
-        ("", _) => "—".to_string(),
-        (r, "") => r.to_string(),
-        (r, t) => format!("{r} ({t})"),
+    let instance = match text(&b["run"]) {
+        "" => "—",
+        r => r,
     };
     let head = |v: &Value| text(v).chars().take(10).collect::<String>();
     let mut out = format!(
@@ -385,7 +381,7 @@ pub fn render_detail(d: &Detail, stale: Option<&str>) -> String {
         int(&b["opened_at"]).map(|t| dur(d.now - t) + " ago").unwrap_or_default(),
         dur(elapsed(b, d.now)),
         badge(&verdict(b)),
-        esc(&instance)
+        esc(instance)
     );
 
     out.push_str("<h2>Members</h2><div class=scroll><table class=cards><thead><tr><th>bead<th>title<th>tip<th>outcome</tr></thead>");
@@ -454,7 +450,7 @@ pub fn detail_json(d: &Detail) -> Value {
     let log_json = |l: &PassLog| {
         json!({
             "verdict": l.verdict, "ran": l.ran, "red": l.red, "skipped": l.skipped, "unit": l.unit, "unit_failed": l.unit_failed,
-            "instance_type": l.instance_type, "setup_s": l.setup_s, "suites_s": l.suites_s, "disk_peak_b": l.disk_peak_b,
+            "setup_s": l.setup_s, "suites_s": l.suites_s, "disk_peak_b": l.disk_peak_b,
             "suites": l.suites.iter().map(|s| json!({"suite": s.name, "verdict": s.verdict, "duration_s": s.duration_s, "first_fail": s.first_fail})).collect::<Vec<_>>(),
         })
     };
@@ -484,8 +480,7 @@ mod tests {
         assert!(pass_logs(&run, "r-own", &[], &dir.join("gone.log").to_string_lossy()).is_empty());
     }
 
-    const RED: &str = "round-vm: EC2 instance type c7i.8xlarge for ec2-x\n\
-\x20\x20test-ops-read-model.sh           ok      22s\n\
+    const RED: &str = "\x20\x20test-ops-read-model.sh           ok      22s\n\
 \x20\x20test-acceptance-ci-scratch-queue.sh RED     rc=1 after 0s\n\
 \x20\x20\x20\x20not ok 10 - publish-settle has nothing to publish\n\
 \x20\x20test-closed-strand.sh            ok      9s\n\
@@ -510,7 +505,7 @@ round-vm: setup 42s, suites 158s\n";
         assert_eq!((ok.verdict.as_str(), ok.duration_s, ok.first_fail.as_str()), ("ok", Some(22), ""));
         assert_eq!(p.suites.iter().find(|s| s.name == "test-sim-scenarios.sh").unwrap().verdict, "skipped");
         assert_eq!((p.verdict.as_str(), p.ran, p.red, p.skipped), ("red", Some(470), Some(1), Some(9)));
-        assert_eq!((p.setup_s, p.suites_s, p.instance_type.as_str()), (Some(42), Some(158), "c7i.8xlarge"));
+        assert_eq!((p.setup_s, p.suites_s), (Some(42), Some(158)));
     }
 
     #[test_id(tmvjiz9)]

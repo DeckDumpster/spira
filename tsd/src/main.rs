@@ -53,7 +53,7 @@ fn main() -> ExitCode {
     }
 }
 
-/// `tsd-write pass --repo R --batch B --pass N --where ec2|proxmox|local --cause <cause> [...]` — one
+/// `tsd-write pass --repo R --batch B --pass N --where proxmox|local|host --cause <cause> [...]` — one
 /// certification-pass record from a lane that is not round-vm (a forge batch's per-run record).
 fn run_pass(args: &[String]) -> Result<(), String> {
     let Some(root) = env::var("SPIRA_RUN").ok().filter(|v| !v.is_empty()).map(PathBuf::from) else {

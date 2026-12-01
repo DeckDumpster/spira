@@ -30,7 +30,6 @@ SPIRA_ARCHIVIST_TASK spira-runtime/src/tasks/f/persona_archivist.rs
 SPIRA_ARTIFACTS testenv/src/build.rs
 SPIRA_ARTIFACTS testenv/src/runtime.rs
 SPIRA_ARTIFACTS_ROOT testenv/src/runtime.rs
-SPIRA_AWS spira/round-spill-profile.sh
 SPIRA_AWS_BASE_PROFILE spira/aws-mfa.sh
 SPIRA_AWS_MFA_SERIAL spira/aws-mfa.sh
 SPIRA_AWS_REGION spira/aws-mfa.sh
