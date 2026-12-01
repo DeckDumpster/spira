@@ -12,11 +12,6 @@ tier = "T1"
 statement = "`SP_AT` is stamped before any section data; `SP_WINDOW_HOURS`, `SP_PASS_SECS` and `SP_COLLECTOR_REV` are always emitted"
 
 [[use_case]]
-id = "UC-cockpit-observability-06"
-tier = "T2"
-statement = "a collector pass killed by TERM/INT/HUP removes its `.cockpit.*` temp, re-raises (exits 128+signo), and never disturbs the published `cockpit.env`"
-
-[[use_case]]
 id = "UC-cockpit-observability-07"
 tier = "T1"
 statement = "Loom's config watch exits the process with `config changed (old → new)` when a pinned value changes, and keeps running when the file is merely touched or edited elsewhere."

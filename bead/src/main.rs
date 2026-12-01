@@ -13,7 +13,7 @@ use spira_config::amendment;
 use bead::claimdesc::notify_live_dwarf;
 use bead::{
     runes_partitions, epic_blocks_refusal, incident_blocks_refusal, is_blocks_type,
-    stack_after_refusal, lint_judge, parse_created_id, non_work_labels, parse_blocks_targets, parse_list_ids, parse_show_row,
+    stack_after_refusal, parse_created_id, non_work_labels, parse_blocks_targets, parse_list_ids, parse_show_row,
     persona_line, repos_by_name, repos_section, work_labels,
 };
 
