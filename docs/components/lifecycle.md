@@ -84,7 +84,7 @@ States: `OPEN`, `READY`, `WORKING`, `SUBMITTED`, `CERTIFIED`, `IN_DELIVERY`, `RE
 | `SUBMITTED`, `CERTIFIED` | `Sifted` | Unchanged | `spira-runtime` sift task and `batcher-cut`, raw |
 | `IN_DELIVERY` | `Delivered` | `LANDED` | `spira-lc land`, for each member still in the batch (called by `queue`) |
 | `WORKING`, `REWORK` | `Delivered` | `LANDED` | `spira-lc land`, for a member still in the batch whose bead left delivery (called by `queue`) |
-| `IN_DELIVERY` | `Returned` | `REWORK` | `spira-lc eject-member` and `abandon-batch` (called by `queue`); raw from `queue` and `batcher-cut`; `spira-lc reopen`; `spira-lc deliver pr-closed` and `push-returned` (called by `landing-pass`) |
+| `IN_DELIVERY` | `Returned` | `REWORK` | `spira-lc eject-member` and `abandon-batch` (called by `queue`); raw from `queue` and `batcher-cut`; `spira-lc reopen` |
 | `IN_DELIVERY` | `Requeued` | `CERTIFIED`, `SUBMITTED` or `REWORK` | `spira-lc abandon-batch` and `requeue-orphans` (called by `queue`); raw from `queue` for a stranded member. `CERTIFIED` only with a gate key and the same tip; `REWORK` if the tip is the ejected red tip. |
 | `REWORK` | `Absolve` | `SUBMITTED` | `queue`, verb `absolve`, with break-glass, only for the ejected red tip |
 | Any live state | `ContentOnBase` | `LANDED` | `hel`, `landing-pass` and the `spira-runtime` hel task through `spira_store::lifecycle_row::content_on_base_on`; raw from `queue` and `batcher-cut`; `spira-lc close-on-land` (called by `hel`, `landing-pass`, `spira/lib.sh`); `spira-lc reconcile-landed` (no caller) |

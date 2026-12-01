@@ -103,7 +103,7 @@ const STATIONS: &[StationDef] = &[
     },
     StationDef {
         seen_only: true,
-        ..station("bead.retire", "bead", "retire", "concierge · reconciler · reclassify", &["bead.Drop", "bead.Supersede", "bead.ContentOnBase"])
+        ..station("bead.retire", "bead", "retire", "concierge · reconciler", &["bead.Drop", "bead.Supersede", "bead.ContentOnBase"])
     },
     StationDef {
         components: &["round-vm", "pass-run"],

@@ -726,7 +726,7 @@
    "id": "bead.retire",
    "lane": "bead",
    "label": "retire",
-   "machine": "concierge · reconciler · reclassify",
+   "machine": "concierge · reconciler",
    "events": [
     "bead.Drop",
     "bead.Supersede",
