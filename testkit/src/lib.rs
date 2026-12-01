@@ -749,7 +749,7 @@ mod tests {
         assert!(paths.contains(&t.join(".git/refs/heads/main")), "the commit wrote a ref: {paths:?}");
         let limit = SystemTime::now() - std::time::Duration::from_secs(30); // clock-safe: file mtimes are real time, and nothing waits on this
         for p in paths {
-            assert!(std::fs::metadata(&p).unwrap().modified().unwrap() <= limit, "{} reads as recently written", p.display());
+            assert!(std::fs::metadata(&p).unwrap().modified().unwrap() <= limit, "{} reads as recently written", p.display()); // clock-safe: file mtimes are real time, and nothing waits on this
         }
     }
 
