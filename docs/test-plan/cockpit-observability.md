@@ -304,10 +304,6 @@ Current cost is the ci_secs from main-push run 35947142904. The Rust sources car
 | 24 | test-drain-banner.sh (5); test-snap-stale-threshold.sh (7) | T2: 2 + 4 + 6 | KEEP drain-banner. **Cross-area:** test-world-drain.sh (58 s, instance-lifecycle) duplicates it case for case, so keep 2 s here. Move quota::STALE badge INTO probe-fault's table. KEEP snap-stale-threshold as the three-reader contract. |
 | 25 | test-cockpit-snap-absent.sh (7) | T2, 2 | KEEP. Drop the duplicate render: the positive control and "no snapshot" run the same fixture. |
 | 26 | test-mail-pane.sh::health renders MAIL, CTX/SELF/GOV absent; test-cockpit-queue(-section).sh::pane; test-cockpit-gate.sh::LAND row; test-cockpit-fuse.sh::lease | T2 | KEEP, folded into the renderer table. Move the mail `done`/sendmail cases in test-mail-pane.sh to operator-channel. |
-| 27 | render.rs::every_row_fits_the_pane, a_threaded_item_fits_the_pane, the_alerts_view_fits_every_geometry (three copies of one geometry sweep), plus 20 editor and age cases; main.rs scroll ×5 | T1, billed in test-panel.sh 18 s | KEEP. Merge the three geometry tests into one property test over `View::ALL`. **Move to a native cargo job** with a cached target (see §7). |
-| 28 | store.rs (31); model.rs alert labels (3); render.rs alerts (10) | T1 | KEEP store.rs + model.rs. Trim render.rs alert cases to the markers only; the filtering is already pinned in store.rs. |
-| 29 | render.rs FYI/ALERTS/p-reject footers (~16); model.rs is_ask/is_suit/enact parse (19); test-pane-fyi.sh (7 filtered re-runs) | T1, plus a 17 s duplicate | KEEP the Rust tests. **DELETE test-pane-fyi.sh**: it re-runs a subset of test-panel.sh, and its only extra (per-test names) comes from reporting (§7). DELETE the tautological model.rs::reject_premise_* ×2 and render.rs::the_store_order_stays_oldest_first. |
-| 30 | none | — | **GAP** (§6) |
 | 31 | beads.rs (4); endpoint.rs (5) via test-loom.sh | T1 + T3, 31 | KEEP beads.rs. endpoint.rs: **DEMOTE 4 of 5 tests to T2** against a fake `bd` that serves canned JSON and counts calls (cache, budget 503, failure 502, static routes). Keep `the_payload_is_bounded…` as the real-bd shape row. |
 | 32 | ops.rs (7); test-loom-ops.sh (8, **never runs in CI**: 77 skip, no prebuilt binary) | T1; dead T2 | KEEP ops.rs. **DELETE test-loom-ops.sh**; move its `/api/ops` route, `halted` and `cockpit_env_age_s` cases into endpoint.rs. Its header claims that "the gate covers `cargo test --lib`", which is false. |
 | 33 | test-loom-page.sh (13) | T3, 9 | **DEMOTE-TO-T1**: move 12 arms to `node --test` over fixture.json. The real-bd arm moves to the cockpit-bd-contract suite. The static page-shape greps become T0. Fix: missing node exits 0, not 77. |
@@ -329,9 +325,7 @@ Current cost is the ci_secs from main-push run 35947142904. The Rust sources car
 
 ## 4. Duplicate clusters
 
-1. **Panel cargo suite run twice.** test-panel.sh (18 s) runs all 120 tests in the panel crate. test-pane-fyi.sh (17 s) runs `cargo test` 7 more times with name filters (fyi, insight, enacted, statute, dismiss, promoted, why_it_matters), and each filter re-links; a test matching two filters runs twice.
-   - **Evidence:** the mapper's overlaps for all four panel .rs files. test-pane-fyi's only unique assertion is a "≥15 matched" count.
-   - **Keep:** test-panel.sh, moved to a native cargo job. **Delete** test-pane-fyi.sh. **Saves 17 s.**
+1. Retired with the old panel.
 2. **Queue section tested twice.** test-cockpit-queue.sh and test-cockpit-queue-section.sh use the same fixture shape:
    - CERTIFIED leads to next, BATCHED to batch, no landstate to anomaly;
    - `queue/open` with PR 42;
@@ -356,8 +350,7 @@ Current cost is the ci_secs from main-push run 35947142904. The Rust sources car
    - **Keep:** one table-driven T1 suite parameterised by script, with an injected tick.
 10. **Loom parser and filtering tested at unit and HTTP level.** ops.rs against test-loom-ops.sh (apostrophes, absent key), and beads.rs against endpoint.rs (drop closed, hoist edges, `dropped_edges`).
     - **Keep:** the unit tests, plus one HTTP shape row. Delete test-loom-ops.sh, which is dead in CI anyway.
-11. **Panel geometry sweep written three times.** render.rs::every_row_fits_the_pane, a_threaded_item_fits_the_pane and the_alerts_view_fits_every_geometry each sweep the same geometries (107×19, 100×16, 60×8, 40×5).
-    - **Keep:** one sweep over views × modes × content.
+11. Retired with the old panel.
 12. **Drain banner duplicated across areas.** test-drain-banner.sh (2 s) and test-world-drain.sh (58 s, instance-lifecycle area) cover it case for case.
     - **Keep:** test-drain-banner.sh. The saving is booked in the instance-lifecycle area.
 13. **Pane-tagging and mail-pane checks across three tmux servers.** the retired rebuild and layout-mail suites and test-cockpit-layout-identity.sh each started a server.
@@ -410,9 +403,8 @@ Current cost is the ci_secs from main-push run 35947142904. The Rust sources car
 
     **Needed:** fix each suite, and add a T0 fence that every `cockpit.sh`/`health.sh`/`layout.sh` invocation in a test runs under `env -i` or a pinned `-L` socket.
 13. **Reporting.**
-    - 120 panel tests and ~16 loom tests each collapse to **one** ok/FAIL line in the suite record.
+    - ~16 loom tests collapse to **one** ok/FAIL line in the suite record.
     - The summary line appears in 6 different wordings across this area ("N ok, M fail", "N passed, M failed", "RESULTS: …", "Results: …", em-dash style).
-    - test-panel.sh's header says 97 tests; the actual count is 120.
 
     This area needs the shared reporting contract before any timing comparison means anything.
 

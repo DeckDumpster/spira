@@ -1782,7 +1782,7 @@ spira_reaplog() {        # spira_reaplog <verb> <id> <detail> — ported to Rust
 # An event is a CLOSED `event` bead written through `$SPIRA_NOTIFY`, which is the one place
 # that knows the shape: no labels at all, because an OPEN bead carrying `spira,plan` is
 # claimable by a dwarf and one carrying `overseer` lands in the queue of things awaiting the
-# operator; `--kind` for the badge the panel renders; and `--target` for the bead the outcome
+# operator; `--kind` for the kind of outcome; and `--target` for the bead the outcome
 # happened TO, in its own column, so the stream filters per bead rather than per substring.
 # That column comes back from `bd --json` as `target` — only `event_kind` keeps the prefix
 # its flag carries, so a reader spelling it `event_target` gets null from a row that is
@@ -1797,7 +1797,7 @@ spira_reaplog() {        # spira_reaplog <verb> <id> <detail> — ported to Rust
 # a steady state, and a steady state is not news.
 #
 # SUPPRESSED IS NOT DROPPED, and that distinction is the reason the count is carried rather
-# than the window simply being silent: a panel that renders a storm as one quiet row is a
+# than the window simply being silent: a stream that shows a storm as one quiet row is a
 # check reporting all-clear on the thing it exists to show.
 #
 # PER-KEY FILES, NOT ONE TABLE. dwarf.sh, landing.sh and strand.sh emit from separate
