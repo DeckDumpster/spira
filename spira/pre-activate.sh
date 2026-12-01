@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# pre-activate.sh <release-dir> — six checks a release must pass before
+# pre-activate.sh <release-dir> — five checks a release must pass before
 # releases/current moves onto it. `release verify` runs this against the
 # release it checks (a landing, skew refresh in release mode and rollback-local
 # all verify before `release activate`), before the symlink flips. Exit 0 only if every check passes; on any failure, print each failed
@@ -14,7 +14,6 @@
 #   store      the bead store is reachable and has every column spira-lc reads and writes
 #   units      every systemd unit renders with no unresolved placeholder
 #   self-test  the release's own spira/self-test.sh
-#   ami        a round AMI exists for the release's recipe-sha; only warns
 #
 # Runtime dependencies are not checked here: `release verify` settles them from files alone.
 set -uo pipefail
@@ -155,24 +154,10 @@ check_self_test() {
     fi
 }
 
-# --- ami: an AMI exists for this release's recipe-sha. A warning, never a refusal: the image
-# is built from main after the recipe lands, so refusing here could never be satisfied.
-check_ami() {
-    local rv="$REL/bin/round-vm" out rc
-    [ -x "$rv" ] || { ok "ami (release carries no round-vm)"; return; }
-    out="$(timeout "${SPIRA_AMI_CHECK_TIMEOUT:-60}" "$rv" ami-check 2>&1)"
-    rc=$?
-    case "$rc" in
-        0|3) ok "ami" ;;
-        *) printf 'pre-activate: warn ami: no round AMI matches this release'"'"'s recipe (rc %s); EC2 rounds are refused until the round-ami-build workflow publishes one: %s\n' "$rc" "$(printf '%s' "$out" | tail -2 | tr '\n' ' ')" >&2 ;;
-    esac
-}
-
 check_config
 check_registry
 check_store
 check_units
 check_self_test
-check_ami
 
 exit "$FAIL"

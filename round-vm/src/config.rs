@@ -44,8 +44,7 @@ pub struct Config {
     /// Unset: a round has no resume, and says so.
     pub resume_url: Option<String>,
     /// Host directory holding the AWS `credentials` (and optionally `config`) file scoped to
-    /// the resume prefix alone (`round_vm_resume_credentials`); pushed to a Proxmox VM. An EC2
-    /// VM reads the prefix with its instance profile and takes none.
+    /// the resume prefix alone (`round_vm_resume_credentials`); pushed to a Proxmox VM.
     pub resume_credentials: Option<PathBuf>,
     /// SPIRA_TESTENV_REGISTRY, forwarded to the VM so a changed image tag costs one pull
     /// there instead of a full rebuild.

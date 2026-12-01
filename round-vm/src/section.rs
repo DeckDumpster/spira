@@ -47,10 +47,9 @@ pub fn measure(rows: &[Value], now: u64, slots_in_use: Vec<(String, u64)>) -> Re
     }
 }
 
-/// The pool words: `proxmox` and `ec2`.
+/// The one pool word is `proxmox`.
 pub fn slots_by_pool(leases: &[crate::schema::Lease]) -> Vec<(String, u64)> {
-    let ec2 = leases.iter().filter(|l| crate::ec2::is_ec2_handle(&l.vm.handle)).count() as u64;
-    vec![("proxmox".to_string(), leases.len() as u64 - ec2), ("ec2".to_string(), ec2)]
+    vec![("proxmox".to_string(), leases.len() as u64)]
 }
 
 /// The family's rows, or none when no pass was ever recorded; any other failure stops the publish.
@@ -179,7 +178,7 @@ mod tests {
         let cfg = crate::config::fixture(dir.path());
         let lc = FakeLc(Mutex::new(vec![]));
         let reading = publish(&cfg, &lc, NOW).unwrap();
-        assert_eq!(reading, Reading { passes: 2, infra_incomplete_share: 0.5, over_cap_share: 0.0, slots_in_use: vec![("proxmox".into(), 0), ("ec2".into(), 0)] });
+        assert_eq!(reading, Reading { passes: 2, infra_incomplete_share: 0.5, over_cap_share: 0.0, slots_in_use: vec![("proxmox".into(), 0)] });
         let calls = lc.0.lock().unwrap();
         assert_eq!(calls.len(), 2, "{calls:?}");
         assert_eq!(&calls[0][..2], ["section", "get"]);
@@ -190,7 +189,7 @@ mod tests {
         assert_eq!(body["metadata"]["name"], "pool");
         assert_eq!(body["metadata"]["max_age"], "30m");
         assert_eq!(body["metadata"]["target_latency"], "5m");
-        assert_eq!(body["status"][kind::SLOTS_IN_USE], json!([{ "pool": "proxmox", "in_use": 0 }, { "pool": "ec2", "in_use": 0 }]));
+        assert_eq!(body["status"][kind::SLOTS_IN_USE], json!([{ "pool": "proxmox", "in_use": 0 }]));
         assert_eq!(body["status"][kind::PASSES]["value"], 2.0);
         assert_eq!(body["status"][kind::INFRA_INCOMPLETE]["value"], 0.5);
     }

@@ -12,7 +12,6 @@ use spira_config::scoped_stop;
 
 pub const PACE_OWNER: &str = "batcher";
 
-pub const STALE_AMI_MARKER: &str = "round AMI is stale";
 pub const STOP_AFTER: u32 = 2;
 pub const NO_VM_STOP_AFTER: u32 = 3;
 pub const REFUSAL_WINDOW_SECS: u64 = 1800;
@@ -36,7 +35,6 @@ pub struct State {
 pub enum CutKind {
     /// The harness produced no verdict (VM lost, over cap, certify environment fault).
     Infra,
-    StaleImage,
     /// Any other failure: fails the pass, never pauses or backs off.
     Other,
 }
@@ -86,7 +84,6 @@ pub enum Outcome {
     /// A green round's landing was refused: the round stays open and a person is told.
     LandRefused,
     NoVm,
-    StaleImage,
     OpenFailed,
 }
 
@@ -125,7 +122,6 @@ pub fn classify(
     pass_start: u64,
 ) -> Outcome {
     match result.as_ref().err().map(|e| e.kind) {
-        Some(CutKind::StaleImage) => Outcome::StaleImage,
         Some(CutKind::Infra) => Outcome::Infra,
         Some(CutKind::Other) => Outcome::Quiet,
         None if matches!(verdict, Some(("red", at)) if at >= pass_start) => Outcome::Red,
@@ -176,7 +172,7 @@ pub fn advance(st: &State, outcome: &Outcome) -> (State, Effects) {
             next.no_vm = 0;
             fx.base_pause = Some(base.clone());
         }
-        Outcome::StaleImage | Outcome::AttributionFaulted | Outcome::LandRefused | Outcome::OpenFailed => {}
+        Outcome::AttributionFaulted | Outcome::LandRefused | Outcome::OpenFailed => {}
         Outcome::NoVm => {
             next.no_vm += 1;
             fx.stop = next.no_vm >= NO_VM_STOP_AFTER;
@@ -391,10 +387,6 @@ pub struct Refusals {
 
 /// A refusal's text with the per-round tokens (batch id, object ids) removed, so the same
 /// refusal on a fresh round compares equal.
-pub fn is_stale_image(msg: &str) -> bool {
-    msg.contains(STALE_AMI_MARKER)
-}
-
 pub fn refusal_key(msg: &str, batch: &str) -> String {
     msg.split_whitespace()
         .filter(|t| {
@@ -508,9 +500,6 @@ pub struct Seams<'a> {
 
 /// A round refused the same way again is said once.
 pub fn stop_on_repeat(run: &Path, repo: &str, batch: &str, msg: &str, now: u64) {
-    if is_stale_image(msg) {
-        return;
-    }
     let files = Files::new(run, repo);
     match files.record_refusal(repo, &refusal_key(msg, batch), now) {
         Ok(Some(said)) => println!("batcher {repo}: {said}"),
@@ -1287,32 +1276,6 @@ mod tests {
         assert!(!Files::new(d, "b").pause_file().exists());
     }
 
-    #[test_id(tgcvblc)]
-    #[test]
-    fn a_stale_round_image_never_counts_toward_the_stop() {
-        let t = dir("stale-ami");
-        let d = t.path();
-        let stale = "certify rc=75: round AMI is stale: acquire failed: clone refused";
-        let err = || CutError::new(CutKind::StaleImage, stale);
-        assert_eq!(classify(&Err(err()), None, 0), Outcome::StaleImage);
-        for at in [1000, 2000, 3000] {
-            run(d, "a", at, None, None, Err(err()));
-        }
-        assert!(!Files::new(d, "a").stopped());
-        assert_eq!(Files::new(d, "a").load().infra, 0);
-    }
-
-    #[test_id(tfsm8k6)]
-    #[test]
-    fn a_stale_image_refusal_is_recognised_and_a_plain_one_is_not() {
-        assert!(is_stale_image(
-            "cannot certify the round: round AMI is stale: acquire failed"
-        ));
-        assert!(!is_stale_image(
-            "cannot certify the round: acquire failed: pool exhausted"
-        ));
-    }
-
     #[test_id(t7v5bb3)]
     #[test]
     fn a_certify_that_always_exits_4_gets_two_attempts_and_stops_the_repo() {
@@ -1337,10 +1300,9 @@ mod tests {
     #[test_id(tq4pcic)]
     #[test]
     fn classify_reads_the_kind_and_never_the_words() {
-        let words = "NOT LANDED OPEN FAILED OVER-CAP certify rc=75 round AMI is stale";
+        let words = "NOT LANDED OPEN FAILED OVER-CAP certify rc=75 vm-lost";
         let of = |k| classify(&Err(CutError::new(k, words)), None, 0);
         assert_eq!(of(CutKind::Infra), Outcome::Infra);
-        assert_eq!(of(CutKind::StaleImage), Outcome::StaleImage);
         assert_eq!(of(CutKind::Other), Outcome::Quiet);
         assert_eq!(
             classify(&Err(CutError::from(words)), Some(("red", 9)), 0),

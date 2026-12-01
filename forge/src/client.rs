@@ -198,9 +198,6 @@ pub fn dispatch(gh: &dyn Gh, proc: &dyn Proc, finished: &Finished, cmd: &str, re
         "pr-close" => pr_close(gh, repo, arg(args, 0)),
         "pr-comment" => pr_comment(gh, repo, arg(args, 0), arg(args, 1)),
         "dispatch" => crate::cmds::dispatch(gh, repo, workflow, arg(args, 0), arg(args, 1)),
-        "ami-runs" => ami_runs(gh, repo),
-        "ami-result" => ami_result(gh, repo, arg(args, 0)),
-        "ami-dispatch" => ami_dispatch(gh, repo, arg(args, 0), arg(args, 1)),
         "variable-set" => variable_set(gh, repo, arg(args, 0), input.unwrap_or_default()),
         "fail-lines" => fail_lines(gh, proc, repo, arg(args, 0), arg(args, 1)),
         "branch-protect" => {

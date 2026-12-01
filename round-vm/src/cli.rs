@@ -10,17 +10,14 @@ use std::time::{Duration, Instant};
 
 use crate::alarm::MailAlarm;
 use crate::config::{Config, PveEnv};
-use crate::ec2::{AwsCli, Ec2, Ec2Config};
-use crate::pool::{Attempt, Deps, Pool, Spawner, SpillPlan};
-use crate::route::Routed;
-use crate::spill::Rule;
+use crate::pool::{Attempt, Deps, Pool, Spawner};
 use crate::procs::{block_termination_signals, command};
 use crate::provider::Timing;
 use crate::pve::{HttpTransport, Pve};
 use crate::run::{parse_run_args, run, salvage_results, GitHost, RunEnv, SshRemote};
 use crate::schema::ProcId;
 
-pub const USAGE: &str = "usage: round-vm acquire|release <handle>|run <tree-dir> [--suites <csv>] [--maxpar <n>] [--toolchain <ver>] [--results-dir <dir>] [--attr-spool <dir> [--no-corpus]] [--on-red <command>]|status [--json]|warm|teardown|template [--adopt <vmid>]|refresh <tree-dir> [--ref <rev>] [--toolchain <ver>]|recipe-sha [--tree <dir>]|ami-for <recipe-sha>|template-check|ami-check|ami-prune|reap|ec2-probe [--dry-run]|image-check --tree <dir> --rev <sha>|section";
+pub const USAGE: &str = "usage: round-vm acquire|release <handle>|run <tree-dir> [--suites <csv>] [--maxpar <n>] [--toolchain <ver>] [--results-dir <dir>] [--attr-spool <dir> [--no-corpus]] [--on-red <command>]|status [--json]|warm|teardown|template [--adopt <vmid>]|refresh <tree-dir> [--ref <rev>] [--toolchain <ver>]|recipe-sha [--tree <dir>]|template-check|reap|image-check --tree <dir> --rev <sha>|section";
 
 /// The signal handler's whole salvage. It must stay under `queue/src/real.rs`'s `timeout -k 5`,
 /// leaving the rest of those 5 s for `alive`, `hold` and `release_owned_by`.
@@ -32,11 +29,6 @@ fn secs_env(key: &str, default: u64) -> Duration {
 
 /// One attempt's worth of provider, built from config and pve.env read NOW (G7).
 pub fn real_attempt() -> Result<Attempt, String> {
-    attempt_for(None)
-}
-
-/// As `real_attempt`; `candidate` is the recipe an EC2 launch must find an image for.
-fn attempt_for(candidate: Option<&str>) -> Result<Attempt, String> {
     let cfg = Config::load()?;
     let pubkey = std::fs::read_to_string(&cfg.host_pubkey)
         .map_err(|_| format!("round-vm: SPIRA_ROUND_VM_HOST_PUBKEY not readable: {}", cfg.host_pubkey.display()))?;
@@ -51,10 +43,8 @@ fn attempt_for(candidate: Option<&str>) -> Result<Attempt, String> {
         mem_mib: cfg.mem_mib,
         vcpus: cfg.vcpus,
     };
-    let (ec2, spill) = spill_wiring(&cfg, candidate)?;
     Ok(Attempt {
-        provider: Box::new(Routed { local: Box::new(local), ec2 }),
-        spill,
+        provider: Box::new(local),
         iface: cfg.net_iface.clone(),
         ssh_user: cfg.ssh_user.clone(),
         pubkey,
@@ -62,65 +52,16 @@ fn attempt_for(candidate: Option<&str>) -> Result<Attempt, String> {
     })
 }
 
-/// The tailnet address a spilled VM dials, when spill is on: the mirror must listen there too.
-fn spill_listen() -> Vec<String> {
-    if !matches!(crate::config::declared("SPIRA_ROUND_VM_SPILL").as_deref(), Some("ec2" | "ec2-always" | "ec2-only")) {
-        return vec![];
-    }
-    crate::config::declared("SPIRA_ROUND_VM_EC2_HOST_ADDR").map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).into_iter().collect()
-}
-
-/// The EC2 provider and the spill rule, when `SPIRA_ROUND_VM_SPILL=ec2`. A provider that
-/// cannot start says what is missing and the pool stays local: a half-configured spill must
-/// not take the local rounds down with it.
-#[allow(clippy::type_complexity)]
-fn spill_wiring(cfg: &Config, candidate: Option<&str>) -> Result<(Option<std::sync::Arc<dyn crate::provider::Provider>>, Option<SpillPlan>), String> {
-    let mode = crate::config::declared("SPIRA_ROUND_VM_SPILL");
-    if !matches!(mode.as_deref(), Some("ec2" | "ec2-always" | "ec2-only")) {
-        return Ok((None, None));
-    }
-    let only = mode.as_deref() == Some("ec2-only");
-    let mut ec2cfg = Ec2Config::from_lookup(&crate::config::declared);
-    ec2cfg.candidate_recipe = candidate.map(String::from);
-    let api = AwsCli::new(&ec2cfg, cfg.state_dir.join("ec2"));
-    let ec2: std::sync::Arc<dyn crate::provider::Provider> = match Ec2::new(api, &ec2cfg) {
-        Ok(p) => std::sync::Arc::new(p),
-        Err(e) if only => return Err(format!("{e}; placement ec2-only has no local fallback")),
-        Err(e) => {
-            eprintln!("{e}; rounds stay local");
-            return Ok((None, None));
-        }
-    };
-    let num = |k: &str, d: u64| crate::config::declared(k).and_then(|v| v.parse().ok()).unwrap_or(d);
-    let plan = SpillPlan {
-        ec2: ec2.clone(),
-        rule: Rule {
-            wait: Duration::from_secs(num("SPIRA_ROUND_VM_SPILL_WAIT_SECS", 30)),
-            io_full_5m_tm90: crate::config::declared("SPIRA_ROUND_VM_SPILL_IO_FULL_5M_TM90").and_then(|v| v.parse().ok()).unwrap_or(50.0),
-            always: mode.as_deref() != Some("ec2"),
-        },
-        only,
-        pressure: Box::new(|| crate::spill::host_load().io_full),
-        timing: Timing { boot_tries: num("SPIRA_ROUND_VM_EC2_BOOT_TRIES", 150) as u32, poll: cfg.boot_poll, gone_tries: 60 },
-    };
-    Ok((Some(ec2), Some(plan)))
-}
-
-fn keeps_local_pool_cold() -> bool {
-    crate::pool::spill_only_ec2(crate::config::declared("SPIRA_ROUND_VM_SPILL").as_deref().unwrap_or_default())
-}
-
 fn status_after_reap(factory: &dyn Fn() -> Result<Attempt, String>, pool: &Pool, rest: &[String]) -> Result<String, String> {
     if let Ok(attempt) = factory() {
         pool.reap_dead_holders(&attempt);
-        pool.reap_unheld(&attempt);
     }
     if rest.is_empty() { pool.status() } else { pool.status_json().map(|j| format!("{j}\n")) }
 }
 
 fn drain_pass(pool: &Pool, factory: &dyn Fn() -> Result<Attempt, String>) -> Result<usize, String> {
     let idle = crate::config::declared("SPIRA_ROUND_VM_WARM_IDLE_SECS").and_then(|v| v.parse().ok()).unwrap_or(1800);
-    pool.drain_idle(Duration::from_secs(idle), keeps_local_pool_cold(), factory)
+    pool.drain_idle(Duration::from_secs(idle), factory)
 }
 
 /// Starts `round-vm _provision-bg` in its own process group (so a `timeout` killing the
@@ -197,119 +138,6 @@ pub fn template_check_answer() -> (i32, String) {
     }
 }
 
-/// `round-vm ec2-probe [--dry-run]`: one EC2 launch through the production path, no local
-/// fallback. Exit 0 only when every step passed; otherwise 1 naming the step and the AWS error.
-fn ec2_probe(args: &[String]) -> i32 {
-    let dry = match args {
-        [] => false,
-        [a] if a == "--dry-run" => true,
-        _ => {
-            eprintln!("round-vm ec2-probe: usage: round-vm ec2-probe [--dry-run]");
-            return 2;
-        }
-    };
-    let (rc, out) = ec2_probe_answer(dry);
-    if rc == 0 {
-        println!("{out}");
-    } else {
-        eprintln!("{out}");
-    }
-    rc
-}
-
-/// `round-vm ec2-probe [--dry-run]` as a library call: the exit code it would take and the one
-/// line it would print (stdout on 0, stderr otherwise).
-pub fn ec2_probe_answer(dry: bool) -> (i32, String) {
-    let cfg = match Config::load() {
-        Ok(c) => c,
-        Err(e) => return (1, e.to_string()),
-    };
-    let ec2cfg = Ec2Config::from_lookup(&crate::config::declared);
-    let p = match Ec2::new(AwsCli::new(&ec2cfg, cfg.state_dir.join("ec2")), &ec2cfg) {
-        Ok(p) => p,
-        Err(e) => return (1, format!("round-vm ec2-probe: FAILED at config: {e}")),
-    };
-    let r = if dry {
-        p.probe_dry()
-    } else {
-        let tries = crate::config::declared("SPIRA_ROUND_VM_EC2_BOOT_TRIES").and_then(|v| v.parse().ok()).unwrap_or(150);
-        p.probe(tries, cfg.boot_poll)
-    };
-    match r {
-        Ok(()) => (0, format!("round-vm ec2-probe: ok{}", if dry { " (dry-run: DryRunOperation)" } else { "" })),
-        Err(e) => (1, format!("round-vm ec2-probe: FAILED at {e}")),
-    }
-}
-
-/// `round-vm ami-for <sha>`: prints the newest round image built from that recipe and exits 0;
-/// 1 when there is none yet, 2 when the images cannot be read.
-fn ami_for(sha: &str) -> i32 {
-    let (api, ec2cfg) = match ec2_api() {
-        Ok(a) => a,
-        Err(e) => {
-            eprintln!("{e}");
-            return 2;
-        }
-    };
-    let p = match Ec2::new(api, &ec2cfg) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("round-vm ami-for: {e}");
-            return 2;
-        }
-    };
-    match p.image_for(sha) {
-        Ok(Some(id)) => {
-            println!("{id}");
-            0
-        }
-        Ok(None) => 1,
-        Err(e) => {
-            eprintln!("round-vm ami-for: {e}");
-            2
-        }
-    }
-}
-
-/// `round-vm ami-check`: exit 0 when the newest round AMI carries this release's recipe hash,
-/// 1 printing the stale line when it does not, 2 when the images cannot be read.
-fn ami_check() -> i32 {
-    let (rc, out) = ami_check_answer();
-    match rc {
-        0 => {}
-        1 => println!("{out}"),
-        _ => eprintln!("{out}"),
-    }
-    rc
-}
-
-/// `round-vm ami-check` as a library call: the exit code it would take and what it would print
-/// (stdout for 1, the stale line; stderr for 2, why the images could not be read; nothing for 0).
-pub fn ami_check_answer() -> (i32, String) {
-    let cfg = match Config::load() {
-        Ok(c) => c,
-        Err(e) => return (2, e.to_string()),
-    };
-    let ec2cfg = Ec2Config::from_lookup(&crate::config::declared);
-    let p = match Ec2::new(AwsCli::new(&ec2cfg, cfg.state_dir.join("ec2")), &ec2cfg) {
-        Ok(p) => p,
-        Err(e) => return (2, format!("round-vm ami-check: {e}")),
-    };
-    match p.ami_check() {
-        Ok(None) => (0, String::new()),
-        Ok(Some(stale)) => (1, stale),
-        Err(e) => (2, format!("round-vm ami-check: {e}")),
-    }
-}
-
-/// The account's EC2 API through the `aws` CLI, as the configuration declares it, with the
-/// EC2 configuration it was built from.
-pub fn ec2_api() -> Result<(AwsCli, Ec2Config), String> {
-    let cfg = Config::load()?;
-    let ec2cfg = Ec2Config::from_lookup(&crate::config::declared);
-    Ok((AwsCli::new(&ec2cfg, cfg.state_dir.join("ec2")), ec2cfg))
-}
-
 /// `section`: publishes `VmPool/pool` from the hour's `cert-pass` rows and the pool's leases.
 fn section_pass() -> i32 {
     match publish_section() {
@@ -328,34 +156,6 @@ fn publish_section() -> Result<crate::section::Reading, String> {
     let cfg = Config::load()?;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?.as_secs();
     crate::section::publish(&cfg, &crate::section::SpiraLc(spira_store::lc_call::LcClient::configured()?), now)
-}
-
-/// `round-vm ami-prune`: removes superseded, unreferenced round images and their snapshots.
-fn ami_prune() -> i32 {
-    let (api, ec2cfg) = match ec2_api() {
-        Ok(a) => a,
-        Err(e) => {
-            eprintln!("{e}");
-            return 2;
-        }
-    };
-    let p = match Ec2::new(api, &ec2cfg) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("round-vm ami-prune: {e}");
-            return 2;
-        }
-    };
-    match p.prune_images() {
-        Ok(r) => {
-            println!("round-vm ami-prune: {r}");
-            0
-        }
-        Err(e) => {
-            eprintln!("round-vm ami-prune: {e}");
-            2
-        }
-    }
 }
 
 /// What a panic inside round-vm exits with: its own harness fault (DESIGN.md §2.2), never
@@ -464,24 +264,6 @@ pub fn main_with(args: Vec<String>) -> i32 {
         return 1;
     };
     let rest = rest.to_vec();
-    if verb == "ami-for" {
-        return match rest.as_slice() {
-            [sha] => ami_for(sha),
-            _ => {
-                eprintln!("round-vm ami-for: usage: round-vm ami-for <recipe-sha>");
-                1
-            }
-        };
-    }
-    if verb == "ami-check" {
-        return ami_check();
-    }
-    if verb == "ami-prune" {
-        return ami_prune();
-    }
-    if verb == "ec2-probe" {
-        return ec2_probe(&rest);
-    }
     if verb == "section" {
         return section_pass();
     }
@@ -490,7 +272,7 @@ pub fn main_with(args: Vec<String>) -> i32 {
         other => {
             eprintln!("round-vm: unknown verb: {other}");
             eprintln!("{USAGE}");
-            return 1;
+            return 2;
         }
     }
     if verb == "status" && !matches!(rest.as_slice(), [] | [_]) || verb == "status" && rest.first().is_some_and(|a| a != "--json") {
@@ -537,8 +319,7 @@ pub fn main_with(args: Vec<String>) -> i32 {
     let pool = pool_for(&cfg);
     let alarm = MailAlarm { mail: "mail".into(), mailbox: cfg.mailbox.clone(), retry_secs: cfg.retry_interval.as_secs() };
     let spawner = SelfSpawner { state_dir: cfg.state_dir.clone() };
-    let candidate = run_args.as_ref().and_then(|a| a.candidate_recipe.clone());
-    let factory = || attempt_for(candidate.as_deref());
+    let factory = real_attempt;
     let deps = Deps { factory: &factory, alarm: &alarm, spawner: &spawner };
 
     match verb.as_str() {
@@ -561,9 +342,7 @@ pub fn main_with(args: Vec<String>) -> i32 {
         },
         "reap" => match factory() {
             Ok(attempt) => {
-                pool.reap_dead_holders(&attempt);
-                let n = pool.reap_unheld(&attempt).len();
-                println!("reaped: {n}");
+                println!("reaped: {}", pool.reap_dead_holders(&attempt));
                 0
             }
             Err(e) => {
@@ -581,7 +360,7 @@ pub fn main_with(args: Vec<String>) -> i32 {
                 1
             }
         },
-        "warm" => match drain_pass(&pool, &factory).and_then(|_| if keeps_local_pool_cold() { Ok(false) } else { pool.ensure_spare(&spawner) }) {
+        "warm" => match drain_pass(&pool, &factory).and_then(|_| pool.ensure_spare(&spawner)) {
             Ok(started) => {
                 println!("{}", if started { "spare: provisioning" } else { "spare: not needed" });
                 0
@@ -649,7 +428,7 @@ pub fn main_with(args: Vec<String>) -> i32 {
                 sig_pool.release_owned_by(me, &real_attempt);
                 std::process::exit(128 + sig);
             });
-            let host = GitHost { state_dir: cfg.state_dir.clone(), mirror_port: cfg.mirror_port, listen: cfg.host_addr.clone().unwrap_or_default(), also_listen: spill_listen() };
+            let host = GitHost { state_dir: cfg.state_dir.clone(), mirror_port: cfg.mirror_port, listen: cfg.host_addr.clone().unwrap_or_default() };
             let remote = SshRemote { user: cfg.ssh_user.clone(), port: cfg.ssh_port, key: cfg.host_key.clone() };
             let Some(a) = run_args.as_ref() else { return 2 };
             let host_plan = match crate::host::HostPlan::from_config(&cfg.run_dir, &crate::config::declared) {
@@ -679,7 +458,7 @@ pub fn main_with(args: Vec<String>) -> i32 {
 fn template(cfg: &Config, a: &crate::template::TemplateArgs, refresh: bool, pool: &Pool) -> i32 {
     use crate::template::Record;
     use crate::run::Host;
-    let host = GitHost { state_dir: cfg.state_dir.clone(), mirror_port: cfg.mirror_port, listen: cfg.host_addr.clone().unwrap_or_default(), also_listen: spill_listen() };
+    let host = GitHost { state_dir: cfg.state_dir.clone(), mirror_port: cfg.mirror_port, listen: cfg.host_addr.clone().unwrap_or_default() };
     if !host.is_checkout(&a.tree_dir) {
         eprintln!("round-vm template: not a git checkout: {}", a.tree_dir.display());
         return 2;
@@ -861,7 +640,7 @@ fn image_check_verb(args: &[String]) -> i32 {
         eprintln!("round-vm image-check: usage: round-vm image-check --tree DIR --rev SHA");
         return 2;
     }
-    let host = GitHost { state_dir: std::env::temp_dir(), mirror_port: 0, listen: String::new(), also_listen: Vec::new() };
+    let host = GitHost { state_dir: std::env::temp_dir(), mirror_port: 0, listen: String::new() };
     match crate::run::image_check(&host, std::path::Path::new(tree), rev) {
         Ok(line) => {
             println!("{line}");
@@ -878,10 +657,20 @@ fn image_check_verb(args: &[String]) -> i32 {
 mod tests {
     use super::*;
 
+    #[test_id(tdrh7f9)]
+    #[test]
+    fn the_removed_image_and_cloud_probe_verbs_are_unknown_and_exit_2_with_the_usage() {
+        for verb in ["ami-check", "ec2-probe", "ami-for", "ami-prune"] {
+            assert!(!USAGE.contains(verb), "{verb} is still in the usage");
+            assert!(!crate::telemetry::OPERATIONS.contains(&verb), "{verb} is still an operation");
+            assert_eq!(main_with(vec![verb.into()]), 2, "{verb}");
+        }
+    }
+
     #[test_id(tnwchdx)]
     #[test]
     fn no_pressure_sampler_verb_is_served() {
         assert!(!USAGE.contains("psi-sample"));
-        assert_eq!(main_with(vec!["psi-sample".into()]), 1);
+        assert_eq!(main_with(vec!["psi-sample".into()]), 2);
     }
 }

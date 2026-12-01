@@ -585,8 +585,6 @@ struct FScripts {
     /// `round-vm recipe-sha` of the release and of the round tree; None is unreadable.
     recipe_release: RefCell<Option<String>>,
     recipe_tree: RefCell<Option<String>>,
-    /// `round-vm ami-for` answers in order; the last one repeats.
-    ami_for: RefCell<Vec<AmiLookup>>,
     /// `image_check` answers by rev; a rev not listed is present.
     image_check: RefCell<BTreeMap<String, ImageCheck>>,
     repo_testenv: RefCell<RunOut>,
@@ -749,15 +747,6 @@ impl Scripts for FScripts {
         self.calls.borrow_mut().push(format!("image-check {rev}"));
         self.image_check.borrow().get(rev).cloned().unwrap_or(ImageCheck::Present)
     }
-    fn ami_for(&self, sha: &str) -> AmiLookup {
-        self.calls.borrow_mut().push(format!("ami-for {sha}"));
-        let mut q = self.ami_for.borrow_mut();
-        match q.len() {
-            0 => AmiLookup::Missing,
-            1 => q[0].clone(),
-            _ => q.remove(0),
-        }
-    }
     fn round_vm(
         &self,
         tree: &Path,
@@ -766,21 +755,15 @@ impl Scripts for FScripts {
         round: (&str, &str),
         wall_secs: u64,
         handle: &Path,
-        ami: Option<&str>,
-        candidate_recipe: Option<&str>,
         deny_list: Option<&Path>,
         host_only: bool,
         only: Option<&str>,
     ) -> RunOut {
         self.calls.borrow_mut().push(format!(
-            "round-vm {} base={base} round={}/{} wall={wall_secs}{}{}{}{}{}",
+            "round-vm {} base={base} round={}/{} wall={wall_secs}{}{}{}",
             tree.display(),
             round.0,
             round.1,
-            ami.map(|a| format!(" ami={a}")).unwrap_or_default(),
-            candidate_recipe
-                .map(|r| format!(" candidate-recipe={r}"))
-                .unwrap_or_default(),
             deny_list
                 .map(|d| format!(" deny-list={}", d.display()))
                 .unwrap_or_default(),
@@ -1039,12 +1022,6 @@ struct FForge {
     arm_fails: std::cell::Cell<bool>,
     /// variable-set refuses with this message.
     variable_err: RefCell<Option<String>>,
-    /// ami-runs answers in order; when none is left no run is in progress. `None` is an unreadable forge.
-    ami_runs: RefCell<Vec<Option<Vec<String>>>>,
-    /// ami-result answers in order; the last one repeats. Empty is a run not started.
-    ami_results: RefCell<Vec<Option<AmiBuild>>>,
-    /// When set, ami-result answers a branch no ami-dispatch has named as not started.
-    ami_branches_dispatched_only: Cell<bool>,
     /// pr-create makes this PR number upstream, then reports this error.
     create_then_err: RefCell<Option<(String, String)>>,
     record_at_close: RefCell<Option<(PathBuf, String)>>,
@@ -1178,36 +1155,6 @@ impl Forge for FForge {
             Rerun::Failed
         } else {
             Rerun::Started
-        }
-    }
-    fn ami_runs(&self, _: &Path, _: &Path) -> Option<Vec<String>> {
-        self.calls.borrow_mut().push("ami-runs".into());
-        let mut q = self.ami_runs.borrow_mut();
-        if q.is_empty() {
-            Some(vec![])
-        } else {
-            q.remove(0)
-        }
-    }
-    fn ami_dispatch(&self, _: &Path, _: &Path, ref_: &str) -> bool {
-        self.calls.borrow_mut().push(format!("ami-dispatch {ref_}"));
-        true
-    }
-    fn ami_result(&self, _: &Path, _: &Path, branch: &str) -> Option<AmiBuild> {
-        self.calls.borrow_mut().push(format!("ami-result {branch}"));
-        if self.ami_branches_dispatched_only.get()
-            && !self
-                .calls
-                .borrow()
-                .contains(&format!("ami-dispatch {branch}"))
-        {
-            return Some(AmiBuild::NotStarted);
-        }
-        let mut q = self.ami_results.borrow_mut();
-        match q.len() {
-            0 => Some(AmiBuild::NotStarted),
-            1 => q[0].clone(),
-            _ => q.remove(0),
         }
     }
 }
@@ -2085,8 +2032,6 @@ impl T {
             mailbox: "concierge".into(),
             round_wall_secs: 900,
             results_retention: spira_config::results_retention::Retention { keep_days: 7, max: 50, rounds_keep: 100 },
-            round_ami_wait_secs: 5400,
-            round_spill: String::new(),
             rounds_max: 1,
             text_only: vec!["law/".into(), "docs/".into()],
             publish_red_priority: "1".into(),
@@ -5555,40 +5500,6 @@ fn red_publish_awaiting_rerun(t: &T) {
         .push(Some("harness_fault\n".into()));
 }
 
-#[test_id(tr54mzb)]
-#[test]
-fn settle_reruns_in_the_same_tick_while_the_live_round_pass_runs_on_ec2() {
-    let t = T::new(LandMode::QueueLocal);
-    red_publish_awaiting_rerun(&t);
-    fs::write(t.qfile("round"), "batch_id=b-1\n").unwrap();
-    t.lc.batch_states
-        .borrow_mut()
-        .insert("b-1".into(), ("CI_RUNNING".into(), "4".into()));
-    live_progress(&t, "ec2", 900);
-    assert_eq!(t.run(&["publish-settle"]), 0, "{}", t.err());
-    assert!(!t.out().contains("holds the hypervisor"), "{}", t.out());
-    assert_eq!(reruns(&t), 1, "{:?}", t.forge.calls.borrow());
-}
-
-#[test_id(tkwn4v5)]
-#[test]
-fn settle_supersedes_in_the_same_tick_while_the_live_round_pass_runs_on_ec2() {
-    let t = T::new(LandMode::QueueLocal);
-    stale_publish(&t, "red\n");
-    live_progress(&t, "ec2", 900);
-    assert_eq!(t.run(&["publish-settle"]), 0, "{}", t.err());
-    assert!(!t.out().contains("holds the hypervisor"), "{}", t.out());
-    assert!(
-        t.forge
-            .calls
-            .borrow()
-            .iter()
-            .any(|c| c.starts_with("pr-close")),
-        "{:?}",
-        t.forge.calls.borrow()
-    );
-}
-
 #[test_id(t71jxy3)]
 #[test]
 fn settle_runs_after_the_deferral_bound_while_local_passes_run_back_to_back() {
@@ -5645,7 +5556,7 @@ fn a_tick_that_does_not_defer_restarts_the_deferral_count() {
     live_progress(&t, "proxmox", 900);
     assert_eq!(t.run(&["publish-settle"]), 0, "{}", t.err());
     assert!(t.qfile("publish-deferred").exists());
-    live_progress(&t, "ec2", 900);
+    fs::remove_file(t.dir.join("run/round-progress.json")).unwrap();
     assert_eq!(t.run(&["publish-settle"]), 0, "{}", t.err());
     assert!(!t.qfile("publish-deferred").exists());
 }

@@ -23,14 +23,12 @@ SPIRA_ALLOW_FOREIGN_HARNESS skew/src/lib.rs
 SPIRA_ALLOW_FOREIGN_HARNESS skew/src/real.rs
 SPIRA_ALLOW_PROD_DIRTY dwarf/src/seam.rs
 SPIRA_ALLOW_PROD_DIRTY dwarf/src/verdict.rs
-SPIRA_AMI_CHECK_TIMEOUT spira/pre-activate.sh
 SPIRA_ARCHIVIST_LOG spira-runtime/src/tasks/f/persona_archivist.rs
 SPIRA_ARCHIVIST_SECS spira-runtime/src/tasks/f/persona_archivist.rs
 SPIRA_ARCHIVIST_TASK spira-runtime/src/tasks/f/persona_archivist.rs
 SPIRA_ARTIFACTS testenv/src/build.rs
 SPIRA_ARTIFACTS testenv/src/runtime.rs
 SPIRA_ARTIFACTS_ROOT testenv/src/runtime.rs
-SPIRA_AWS spira/round-spill-profile.sh
 SPIRA_AWS_BASE_PROFILE spira/aws-mfa.sh
 SPIRA_AWS_MFA_SERIAL spira/aws-mfa.sh
 SPIRA_AWS_REGION spira/aws-mfa.sh

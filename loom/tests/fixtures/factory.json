@@ -2304,12 +2304,12 @@
    "label": "round VM",
    "tag": "vm",
    "steps": [
-    "EC2 acquire",
+    "VM acquire",
     "boot"
    ],
    "queues": [
     {
-     "label": "EC2 capacity",
+     "label": "VM capacity",
      "key": null,
      "config": null
     }

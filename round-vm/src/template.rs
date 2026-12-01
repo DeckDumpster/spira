@@ -194,10 +194,10 @@ pub const TEMPLATE_WORK: &str = system_paths::guest::ROOT_TEMPLATE_WORK;
 /// installer script: every dependency is installed by a package manager.
 pub const TEMPLATE_SCRIPT: &str = include_str!("template.sh");
 
-/// The AMI guest setup, the one script both providers run; it feeds TEMPLATE_SCRIPT itself.
+/// The round image's guest setup; it feeds TEMPLATE_SCRIPT itself.
 pub const AMI_SETUP: &str = include_str!("../ami-setup.sh");
 
-/// The command the VM runs from the unpacked tree: the AMI guest setup, with this provider's
+/// The command the VM runs from the unpacked tree: the guest setup, with this provider's
 /// only differences (the cache host and the recipe to record) passed in the environment.
 pub fn setup_command(dir: &str, host_addr: &str, toolchain: &str, cache_home: &str, recipe_sha: &str) -> String {
     format!(

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use crate::procs::{command, command_within, feed_script, FileLock};
 use crate::run::{remote_command, BatchJob, Remote, FOREIGN_SCRIPT, REMOTE_EXIT_FILE, REMOTE_SCRIPT};
-use crate::spill::HostLoad;
+use crate::pressure::HostLoad;
 
 /// The `podman` arguments that ask whether a store holds the testenv image `tag`.
 pub fn image_exists_args(tag: &str) -> [String; 3] {
@@ -61,7 +61,7 @@ impl HostPlan {
             home: round_home(run_dir),
             remote: Box::new(LocalRemote { home: round_home(run_dir) }),
             foreign_remote: Box::new(LocalRemote { home: foreign_home(run_dir) }),
-            load: Box::new(crate::spill::host_load),
+            load: Box::new(crate::pressure::host_load),
         }))
     }
 }
@@ -705,7 +705,7 @@ mod tests {
         let plan = HostPlan::from_config(tmp.path(), &|_| None).unwrap().unwrap();
         let load = (plan.load)();
         assert!(load.io_full.is_none_or(|p| p.value != 95.0), "{load:?}");
-        let readable = crate::spill::read_psi(crate::spill::PSI_IO, "full", "avg300").is_some();
+        let readable = crate::pressure::read_psi(crate::pressure::PSI_IO, "full", "avg300").is_some();
         assert_eq!(load.io_full.is_some(), readable, "{load:?}");
     }
 }

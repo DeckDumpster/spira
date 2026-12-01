@@ -2,7 +2,7 @@
 #
 # round-image-preflight-guest.sh — inside the throwaway base-OS container: run the image
 # setup through the entry the real builds use. $1 toolchain.
-# Like the real builds (Proxmox setup_command, EC2 ssm-commands.jq), it passes ami-setup.sh no
+# Like the real build (the Proxmox setup_command), it passes ami-setup.sh no
 # foreign checkouts: a foreign repo's own dependency check is not the image's (sp-hyfjgl).
 #
 # Only what a container cannot do is replaced: systemd units, the nix daemon install, testenv's

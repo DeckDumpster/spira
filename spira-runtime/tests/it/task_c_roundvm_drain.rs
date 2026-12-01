@@ -4,12 +4,12 @@
 use spira_runtime::tasks::b::kit::{names, testing as t, Input};
 use spira_runtime::tasks::c::roundvm_drain::{self as task, Carry, Phase, Ready, RoundvmDrain as H, Snapshot};
 
-const SET: &[(&str, &str)] = &[(task::CADENCE_KEY, "300"), ("SPIRA_ROUND_VM_WARM_IDLE_SECS", "1800"), ("SPIRA_ROUND_VM_SPILL", "pve")];
+const SET: &[(&str, &str)] = &[(task::CADENCE_KEY, "300"), ("SPIRA_ROUND_VM_WARM_IDLE_SECS", "1800")];
 const TICK: u64 = 300_000;
 const NOW: u64 = 1_793_664_000_000;
 
 fn pool(ready_age_min: Option<u64>, leased: &[&str]) -> Snapshot {
-    Snapshot { ready: ready_age_min.map(|m| Ready { handle: "vm-105".into(), ready_since: NOW - m * 60_000 }), leased: leased.iter().map(|s| s.to_string()).collect(), spill_mode: "pve".into(), idle_bound_secs: 1_800, ..Snapshot::default() }
+    Snapshot { ready: ready_age_min.map(|m| Ready { handle: "vm-105".into(), ready_since: NOW - m * 60_000 }), leased: leased.iter().map(|s| s.to_string()).collect(), idle_bound_secs: 1_800, ..Snapshot::default() }
 }
 
 fn json(s: &Snapshot) -> String {
@@ -50,13 +50,10 @@ fn t4_its_effects_are_runnable_and_the_module_spawns_nothing() {
 
 #[test_id(tpggjiq)]
 #[test]
-fn t5_draining_never_touches_a_vm_a_live_round_holds_and_ec2_always_releases_at_once() {
+fn t5_draining_never_touches_a_vm_a_live_round_holds_or_a_halted_world() {
     let h = t::handler::<H>(SET);
     let (_, acts) = task::decide(&h.cfg, &Carry::default(), &Input::Observed(pool(Some(40), &["vm-105"])), NOW).unwrap();
     assert!(acts.is_empty(), "a leased VM is never drained: {acts:?}");
-    let ec2 = Snapshot { spill_mode: "ec2-always".into(), ..pool(Some(1), &[]) };
-    let (_, acts) = task::decide(&h.cfg, &Carry::default(), &Input::Observed(ec2), NOW).unwrap();
-    assert_eq!(names(&acts), [task::RELEASE]);
     let (_, acts) = task::decide(&h.cfg, &Carry::default(), &Input::Observed(Snapshot { world_halted: true, ..pool(Some(40), &[]) }), NOW).unwrap();
     assert!(acts.is_empty(), "nothing while halted: {acts:?}");
 }

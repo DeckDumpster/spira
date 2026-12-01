@@ -47,7 +47,7 @@ pub struct Lease {
     /// Set by `hold`: the lease deliberately belongs to no process.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,
-    /// When `hold` kept the lease; the unheld grace counts from here. 0 if unrecorded.
+    /// When `hold` kept the lease; the held bound counts from here. 0 if unrecorded.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub kept_at: u64,
     /// The process pulling this VM's results: no reaper may terminate the VM while it lives.
@@ -69,18 +69,10 @@ fn is_zero(n: &u64) -> bool {
 pub const OWNERLESS_GRACE_SECS: u64 = 60;
 /// The longest a held lease outlives its hold, whether or not anyone pulled from it.
 pub const HELD_BOUND_SECS: u64 = 2 * 3600;
-/// How long a tagged cloud instance may go unheld, or sit on a kept lease, before the reconciler terminates it.
-pub const UNHELD_GRACE_SECS: u64 = 300;
 
 impl Lease {
     pub fn pull_in_flight(&self) -> bool {
         self.pulling.is_some_and(|p| p.alive())
-    }
-
-    /// Whether the unheld reconciler must leave this lease alone at `t`.
-    pub fn shields_from_reaper(&self, t: u64) -> bool {
-        let kept_from = if self.kept_at > 0 { self.kept_at } else { self.since };
-        self.pull_in_flight() || (!self.stale() && (!self.held || kept_from + UNHELD_GRACE_SECS >= t))
     }
 
     /// Why a held lease must end now, or `None` while its results may still be wanted.
@@ -118,10 +110,6 @@ pub struct PoolState {
     pub ready: Option<Vm>,
     #[serde(default)]
     pub provisioning: Option<Provisioning>,
-    /// Provisions on EC2 in flight: spilled passes are not the pool of one (G1), but each is
-    /// still recorded before its instance exists (G2).
-    #[serde(default)]
-    pub spilled: Vec<Provisioning>,
     #[serde(default)]
     pub leases: Vec<Lease>,
     #[serde(default)]
