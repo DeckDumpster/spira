@@ -190,8 +190,6 @@ pub const WATCHTOWER_CONDITIONS: &[&str] = &[
     "hotfix-standing",
     "idle-while-ready",
     "oldest-unsent",
-    "pr-stall-auto-merge-off",
-    "pr-stall-checks-red",
     "pressure",
     "queue-lock-holders",
     "release-currency",

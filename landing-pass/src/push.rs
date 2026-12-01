@@ -268,7 +268,6 @@ fn land(p: &Pass, w: &Walk, br: &str, id: &str, mut tip: String) {
                 p.out.log(&format!("landing: {br} merges clean but push failed — leaving closed"));
             } else {
                 p.out.log(&format!("landing: {br} merges clean but push kept losing the race — retrying next pass"));
-                p.lib.deliver_requeued(id, &tip);
             }
         }
         Landed::Conflict(files) => {
@@ -301,7 +300,6 @@ fn land(p: &Pass, w: &Walk, br: &str, id: &str, mut tip: String) {
             } else {
                 format!("Reopened by sentinel: branch {br} conflicts with {}. The branch carries {ahead} commit(s) from the previous session. Those files were changed on {} by {others} — check whether this work is already landed before resolving.", w.base, w.base)
             };
-            p.lib.deliver_returned(id, &format!("genuinely conflicts with {}", w.base));
             p.lib.reopen(id, "rebase-conflict", &note);
             p.out.progress(&format!("reopened {id} — branch conflicts with {}", w.base));
             p.lib.event(

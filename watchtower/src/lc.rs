@@ -1,24 +1,14 @@
-//! Delivery and bead state as `spira-lc` answers it. A caller that cannot reach spira-lc gets
+//! Bead state as `spira-lc` answers it. A caller that cannot reach spira-lc gets
 //! `None`, never an empty list: "cannot tell" must not read as "nothing queued".
 
 use serde_json::Value;
 use spira_store::lc_call::{LcClient, LcError};
-
-const HARNESS_ACTOR: &str = "harness";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BeadRow {
     pub id: String,
     pub tip: String,
     pub since: Option<i64>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct DeliveryRow {
-    pub id: String,
-    pub mode: String,
-    pub entered_at: Option<i64>,
-    pub version: String,
 }
 
 fn text(v: &Value, key: &str) -> String {
@@ -104,39 +94,6 @@ pub fn last_landed_on(client: &LcClient) -> Option<(String, i64)> {
     let window = LANDED_LOOKBACK_SECS.to_string();
     let answer: Value = serde_json::from_str(&run_on(client, &["audits", "--newest", "--to-state", "LANDED", "--window", &window])?).ok()?;
     Some((answer["lc_key"].as_str()?.to_string(), answer["newest_at"].as_i64()?))
-}
-
-pub fn pr_open() -> Option<Vec<DeliveryRow>> {
-    pr_open_on(&client()?)
-}
-
-pub fn pr_open_on(client: &LcClient) -> Option<Vec<DeliveryRow>> {
-    Some(
-        rows_on(client, &["list", "--delivery", "--state", "PR_OPEN"])?
-            .iter()
-            .map(|r| DeliveryRow {
-                id: text(r, "bead_id"),
-                mode: text(r, "mode"),
-                entered_at: epoch(r, "entered_at"),
-                version: text(r, "version"),
-            })
-            .collect(),
-    )
-}
-
-/// The PrOpen `Requeued` event, as the harness: the exit that sends the bead back through
-/// the landing pass for a rebase.
-pub fn requeue_pr_open(id: &str, version: &str) -> bool {
-    client().is_some_and(|c| requeue_pr_open_on(&c, id, version))
-}
-
-pub fn requeue_pr_open_on(client: &LcClient, id: &str, version: &str) -> bool {
-    let Some(shown) = run_on(client, &["show", id]).and_then(|t| serde_json::from_str::<Value>(&t).ok()) else {
-        return false;
-    };
-    let tip = shown.get("bead").map(|b| text(b, "tip")).unwrap_or_default();
-    let kind = serde_json::json!({"Requeued": {"tip": tip}}).to_string();
-    run_on(client, &["event", "delivery", id, "--expect", "PR_OPEN", "--version", version, "--actor", HARNESS_ACTOR, "--kind", &kind]).is_some()
 }
 
 /// A scripted store for tests: records every argv, answers each with one fixed reply.

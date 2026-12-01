@@ -234,9 +234,9 @@ service runs no git for it. It prints `forge_tip`, `landing_tip`, `count` and `o
 `forge_tip_age_secs` when the record is a minute old or more, and prints `{"declared_unpublished":true}` for a
 repository declared to publish nowhere. A repository with no record is exit 2, never a count of zero.
 
-`deliver` has the forms `pr-merged`, `pr-closed`, `push-delivered`, `push-requeued` and `push-returned`. A
-bead with no delivery row gets `ContentOnBase` from `pr-merged` (with proof) and from `push-delivered` (a
-`CERTIFIED` bead); the other three then record nothing. The round verbs move delivery rows in bulk, each as
+`deliver` has the forms `pr-merged` and `push-delivered`. A bead with no delivery row gets `ContentOnBase`
+from `pr-merged` (with proof) and from `push-delivered` (a `CERTIFIED` bead). A bead with a delivery row is in
+a round: both send nothing and name its delivery state. The round verbs move delivery rows in bulk, each as
 one store transaction that compares every key it read.
 
 `cut <batch-id> --repo R --head H --base B --members id:tip,... --actor A [--parent P] [--round <json>]` first

@@ -146,6 +146,11 @@ id = "UC-ops-detection-remediation-28"
 tier = "T1"
 statement = "PR stall is handled per repo setting: a stale REBASED `pr-open` in a repo with auto-merge off files a stall incident with a repo-scoped ref; with auto-merge on, it arms auto-merge instead; a CONFLICTING PR's landstate is cleared; fresh, CERTIFIED and unknown-repo entries are ignored; an `allow_auto_merge` gh could not read is unknown, never taken for off."
 
+[use_case.uncovered]
+reason = "it described the stalled-open-pull-request handling, which acted only on delivery rows no machine state allows and was removed"
+date = "2026-12-01"
+bead = "sp-bjnv64.1"
+
 [[use_case]]
 id = "UC-ops-detection-remediation-29"
 tier = "T2"

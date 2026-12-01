@@ -17,7 +17,7 @@ The detectors, by the name the sentinel runs them under (`<name>-check`):
 |---|---|---|
 | `throttle` | Landing queue depth over its limit | Writes the throttle stamp while the queue drains and lifts it after; a deep queue that is not draining is raised as a stall. |
 | `czar-outcome` | A Czar trigger bead nobody claimed within `SPIRA_CZAR_UNCLAIMED_MINS`, or one that was handed on while its condition still stands after `SPIRA_CZAR_OUTCOME_MINS` | Raises it, as `incident:czar-unclaimed-<id>` or `incident:czar-not-cleared-<id>`. The Czar closing a trigger shows the Czar ran, not that the condition cleared. |
-| `pr-stall` | A pull request that is not progressing | Red checks: raise. Auto-merge off: raise once per repository. Conflicting: requeue. Otherwise arm auto-merge through `forge`'s `pr-automerge`, which arms nothing on a base that requires no status check. |
+| `pr-stall` | A certified pr-mode bead with no pull request | A certified pr-mode bead older than the stall window: raise. |
 | `lock-holders` | A process holding a queue lock file open | Raises it, naming the process. |
 | `release-skew` | Running programs from a release other than the active one | Raises it. |
 | `deploy-fault` | A recorded activation fault | Retries the activation at most once per interval; raises it. |
@@ -53,7 +53,7 @@ incident library.
 "Raises" in this document means the incident library's `alarm`: a retained alarm topic for the reference,
 announced once a day while it stands. A bead is filed only when the reference already has a closed bead.
 References all begin `incident:`, for example `incident:queue-throttle-stall`,
-`incident:pr-stall-checks-red:<repo>:<n>`, `incident:failed-unit-<unit>`, `incident:release-skew`.
+`incident:failed-unit-<unit>`, `incident:release-skew`.
 
 ## State it owns
 

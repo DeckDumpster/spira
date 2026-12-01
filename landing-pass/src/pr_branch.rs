@@ -9,7 +9,7 @@
 //! 0 opened/refreshed · 1 push or PR creation failed · 2 confine violation (reopened) ·
 //! 3 rebase conflict (reopened) · 4 bead no longer closed (race) · 5 confine inconclusive
 //! (deferred) · 6 already submitted, nothing to do · 7 merged, delivered ·
-//! 8 closed unmerged, returned · 9 required check red at the current tip, reopened.
+//! 8 closed unmerged · 9 required check red at the current tip, reopened.
 
 use crate::model::RepoRow;
 use crate::ports::{Beads, Git, Lib, PrRed, Tools};
@@ -55,7 +55,6 @@ pub fn run(c: &Ctx, repo: &Path, br: &str, id: &str, baseref: &str, name: &str, 
             return 0;
         }
         Some("closed") => {
-            c.lib.deliver_pr_closed(id, "pull request closed unmerged");
             (c.log)(&format!("{br}'s pull request was closed unmerged in {name} — returned"));
             return 8;
         }
@@ -309,8 +308,6 @@ mod tests {
             format!("spira: land {id}")
         }
         fn deliver_delivered(&self, _: &str, _: &str) {}
-        fn deliver_requeued(&self, _: &str, _: &str) {}
-        fn deliver_returned(&self, _: &str, _: &str) {}
         fn close_on_land(&self, _: &str, _: &str) {}
         fn content_on_base(&self, _: &str, _: &str) -> bool {
             true
@@ -322,9 +319,6 @@ mod tests {
         fn deliver_pr_merged(&self, _: &Path, id: &str, br: &str, sha: &str) -> bool {
             self.rec(format!("deliver_pr_merged {id} {br} {sha}"));
             !self.pr_merge_declined.get()
-        }
-        fn deliver_pr_closed(&self, id: &str, reason: &str) {
-            self.rec(format!("deliver_pr_closed {id} {reason}"));
         }
         fn force_push(&self, _: &Path, remote: &str, br: &str) -> Result<(), String> {
             self.rec(format!("force_push {remote} {br}"));

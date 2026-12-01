@@ -78,7 +78,7 @@
 //! | state × event | → state |
 //! |---|---|
 //! | start × pr_state=merged | done (7): `landing.deliver_pr_merged`, else `landing.reopen` (`pr_branch.rs:38-56`) |
-//! | start × pr_state=closed | done (8): `landing.deliver_pr_closed` (`pr_branch.rs:57-60`) |
+//! | start × pr_state=closed | done (8): no act (`pr_branch.rs:57-59`) |
 //! | start × open/none | rebasing: `landing.rebase` (`pr_branch.rs:83`) |
 //! | rebasing × conflict, or the refresh cap is hit | done (3): `landing.reopen` or `landing.ask` (`pr_branch.rs:91-110`) |
 //! | rebasing × ok | confining: `landing.confine` (`pr_branch.rs:121`) |
@@ -95,9 +95,8 @@
 //! | Effect | Class | Deadline | Idempotency key | Refuses |
 //! |---|---|---|---|---|
 //! | `landing.fetch` (`pr.rs:92`) | git | 60 s | `repo/remote` per tick | none |
-//! | `landing.deliver_pr_merged` (`show`, then `event delivery` on a PR_OPEN row or `event bead` ContentOnBase) | store | 5 s | `id/merge_sha` | a bead whose change is not in force on base: an effect error |
-//! | `landing.deliver_pr_closed` (`show`, then `event delivery` Returned on a PR_OPEN row) | store | 5 s | `id/pr-closed` | none |
-//! | `landing.deliver_by_content` (`show`, then `event delivery --expect PR_OPEN --version` or `event bead` ContentOnBase) | store | 5 s | `id/version` | a version mismatch, or a row not PR_OPEN (quiet) |
+//! | `landing.deliver_pr_merged` (`show`, then `event bead` ContentOnBase) | store | 5 s | `id/merge_sha` | a bead whose change is not in force on base: an effect error |
+//! | `landing.deliver_by_content` (`show`, then `event bead` ContentOnBase) | store | 5 s | `id/version` | a version mismatch, or a bead in a delivery round (quiet) |
 //! | `landing.reopen` (`real.rs:319-320`) | store | 5 s | `id/cause` | none |
 //! | `landing.event` (`real.rs:322-323`) | store | 5 s | `kind/id/tip` | none |
 //! | `landing.note` (`real.rs:515-516`) | store | 5 s | `id/hash(text)` | none |
@@ -151,7 +150,6 @@ pub const OBSERVE: &str = "landing.observe";
 /// asks for it as a probe; it is in the Act table for its deadline.
 pub const FETCH: &str = "landing.fetch";
 pub const DELIVER_PR_MERGED: &str = "landing.deliver_pr_merged";
-pub const DELIVER_PR_CLOSED: &str = "landing.deliver_pr_closed";
 pub const DELIVER_BY_CONTENT: &str = "landing.deliver_by_content";
 pub const REOPEN: &str = "landing.reopen";
 pub const EVENT: &str = "landing.event";
@@ -170,7 +168,6 @@ pub const OBSERVE_DEADLINE_MS: u64 = 60_000;
 pub const ACTS: &[(&str, u64)] = &[
     (FETCH, 60_000),
     (DELIVER_PR_MERGED, 5_000),
-    (DELIVER_PR_CLOSED, 5_000),
     (DELIVER_BY_CONTENT, 5_000),
     (REOPEN, 5_000),
     (EVENT, 5_000),
@@ -184,7 +181,7 @@ pub const ACTS: &[(&str, u64)] = &[
     (PR_AUTOMERGE, 30_000),
 ];
 pub const EMITS: &[EventKindTag] = &[];
-pub const EFFECTS: &[&str] = &[OBSERVE, FETCH, DELIVER_PR_MERGED, DELIVER_PR_CLOSED, DELIVER_BY_CONTENT, REOPEN, EVENT, NOTE, BUMP_REQUEUE, ASK, REBASE, CONFINE, FORCE_PUSH, PR_CREATE, PR_AUTOMERGE];
+pub const EFFECTS: &[&str] = &[OBSERVE, FETCH, DELIVER_PR_MERGED, DELIVER_BY_CONTENT, REOPEN, EVENT, NOTE, BUMP_REQUEUE, ASK, REBASE, CONFINE, FORCE_PUSH, PR_CREATE, PR_AUTOMERGE];
 pub const KEYS: &[&str] = &["SPIRA_BATCHER_FORGE_ENABLE", "SPIRA_ASK_LABEL", "SPIRA_GIT_NAME", "SPIRA_GIT_EMAIL", "SPIRA_REPO_MAP", "SPIRA_PR_REFRESH_MAX"];
 /// `BD_TIMEOUT` is gone: every store read is `LcClient` under its own deadline.
 pub const UNREGISTERED: &[&str] = &[];
@@ -328,7 +325,7 @@ pub enum State {
 #[serde(rename_all = "snake_case")]
 pub enum Trigger {
     PrMerged,
-    PrClosed,
+    PrClosedUnmerged,
     PrOpenOrNone,
     Conflict,
     RefreshCap,
@@ -343,7 +340,7 @@ pub enum Trigger {
 
 pub static TABLE: &[(State, Trigger, State)] = &[
     (State::Start, Trigger::PrMerged, State::Done),
-    (State::Start, Trigger::PrClosed, State::Done),
+    (State::Start, Trigger::PrClosedUnmerged, State::Done),
     (State::Start, Trigger::PrOpenOrNone, State::Rebasing),
     (State::Rebasing, Trigger::Conflict, State::Done),
     (State::Rebasing, Trigger::RefreshCap, State::Done),
@@ -358,7 +355,7 @@ pub static TABLE: &[(State, Trigger, State)] = &[
 /// The exit code `pr_branch.rs:8-12` gives each way into `done`, kept for parity.
 pub static EXIT: &[(State, Trigger, u8)] = &[
     (State::Start, Trigger::PrMerged, 7),
-    (State::Start, Trigger::PrClosed, 8),
+    (State::Start, Trigger::PrClosedUnmerged, 8),
     (State::Rebasing, Trigger::Conflict, 3),
     (State::Rebasing, Trigger::RefreshCap, 3),
     (State::Confining, Trigger::Violation, 2),
@@ -496,10 +493,7 @@ pub fn decide_with(carry: &Carry, snap: &Snapshot, refresh_max: u32) -> (Carry, 
                     acts.push(act(DELIVER_PR_MERGED, format!("{}/{}", bead.id, merge_sha()), &Leg { tip: merge_sha(), ..leg }));
                     c.state = State::Done;
                 }
-                PrState::Closed => {
-                    acts.push(act(DELIVER_PR_CLOSED, format!("{}/pr-closed", bead.id), &leg));
-                    c.state = State::Done;
-                }
+                PrState::Closed => c.state = State::Done,
                 PrState::None if r.open_prs_unreadable => {}
                 PrState::None => match r.open_prs.iter().filter(|p| p.br != b.br).min_by_key(|p| p.number) {
                     Some(p) => {
@@ -748,15 +742,15 @@ fn delivered(effect: &str, id: &str, what: &str, done: Result<spira_store::lifec
 fn pr_merged(effect: &str, c: &spira_store::lc_call::LcClient, leg: &Leg, merge_sha: &str) -> Result<String, String> {
     use spira_store::lifecycle_row::{deliver_on, Delivered, Delivery, NotRecorded};
     let git = hel::git::Git(std::path::Path::new(&leg.path));
-    let d = Delivery::PrMerged { merge_sha: merge_sha.to_string(), content_on_base: git.content_on_base(&leg.br, merge_sha), in_force: git.merged_proof(&leg.br, merge_sha) };
+    let d = Delivery::PrMerged { merge_sha: merge_sha.to_string(), in_force: git.merged_proof(&leg.br, merge_sha) };
     match deliver_on(c, &leg.id, &d, d.actor()).map_err(|e| format!("{effect}: {e}"))? {
         Delivered::NotRecorded(NotRecorded::ProofNotInForce) => Err(format!("{effect}: {}: the merge {merge_sha}: its change is not in force on {}", leg.id, leg.base_fq)),
         done => delivered(effect, &leg.id, "pull request merged", Ok(done)),
     }
 }
 
-/// `spira-lc deliver pr-merged`'s rules, sent as events: a PR_OPEN delivery row is delivered,
-/// a row with none is landed on content proof, and a change not in force is an error.
+/// `spira-lc deliver pr-merged`'s rules, sent as events: a bead with no delivery row is landed on
+/// content proof, a bead in a delivery round is left alone, and a change not in force is an error.
 pub fn deliver_pr_merged(input: &str) -> Result<String, String> {
     deliver_pr_merged_on(&lc()?, input)
 }
@@ -766,20 +760,8 @@ pub fn deliver_pr_merged_on(c: &spira_store::lc_call::LcClient, input: &str) -> 
     pr_merged(DELIVER_PR_MERGED, c, &leg, &leg.tip)
 }
 
-/// `spira-lc deliver pr-closed`'s rules: a PR_OPEN delivery row is returned.
-pub fn deliver_pr_closed(input: &str) -> Result<String, String> {
-    deliver_pr_closed_on(&lc()?, input)
-}
-
-pub fn deliver_pr_closed_on(c: &spira_store::lc_call::LcClient, input: &str) -> Result<String, String> {
-    use spira_store::lifecycle_row::{deliver_on, Delivery};
-    let leg = leg_of(input, DELIVER_PR_CLOSED)?;
-    let d = Delivery::PrClosed;
-    delivered(DELIVER_PR_CLOSED, &leg.id, "pull request closed", deliver_on(c, &leg.id, &d, d.actor()))
-}
-
-/// A pull request whose content is already on the base: a PR_OPEN delivery row is delivered, a
-/// row with none is landed on content proof, a row in any other delivery state is the quiet case.
+/// A pull request whose content is already on the base: a bead with no delivery row is landed on
+/// content proof, a bead in a delivery round is the quiet case.
 pub fn deliver_by_content(input: &str) -> Result<String, String> {
     deliver_by_content_on(&lc()?, input)
 }

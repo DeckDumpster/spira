@@ -181,7 +181,6 @@ pub static TASKS: &[Task] = &[
                 (OBSERVE, |e, _, _| observe(e)),
                 (FETCH, |_, _, s| fetch(&s.input)),
                 (DELIVER_PR_MERGED, |_, _, s| deliver_pr_merged(&s.input)),
-                (DELIVER_PR_CLOSED, |_, _, s| deliver_pr_closed(&s.input)),
                 (DELIVER_BY_CONTENT, |_, _, s| deliver_by_content(&s.input)),
                 (REOPEN, |_, _, s| reopen(&s.input)),
                 (EVENT, |e, _, s| event(e, &s.input)),

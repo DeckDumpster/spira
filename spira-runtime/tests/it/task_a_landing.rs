@@ -19,7 +19,7 @@ fn bead(id: &str, handed_on: bool) -> BeadRow {
 }
 
 fn branch(id: &str, handed_on: bool) -> Branch {
-    Branch { br: format!("spira/{id}"), tip: format!("{id}-tip"), bead: Some(bead(id, handed_on)), lc_state: Some("PR_OPEN".into()), pr_state: PrState::None, ..Branch::default() }
+    Branch { br: format!("spira/{id}"), tip: format!("{id}-tip"), bead: Some(bead(id, handed_on)), lc_state: Some("CERTIFIED".into()), pr_state: PrState::None, ..Branch::default() }
 }
 
 fn with(branches: Vec<Branch>) -> Snapshot {
@@ -84,6 +84,16 @@ fn t5_a_pr_merged_while_not_handed_on_is_delivered() {
     let merged = Branch { pr_state: PrState::Merged, merge_sha: Some("m1".into()), ..branch("pd-a", false) };
     let (_, acts) = decide(&Carry::default(), &with(vec![merged]));
     assert!(acts.iter().any(|a| a.effect == DELIVER_PR_MERGED && a.key == "pd-a/m1"), "{acts:?}");
+}
+
+/// A closed pull request records nothing: the branch's pass ends with no act.
+#[test_id(tgomesr)]
+#[test]
+fn t5_a_closed_pr_ends_the_branch_with_no_act() {
+    let closed = Branch { pr_state: PrState::Closed, ..branch("pd-a", true) };
+    let (carry, acts) = decide(&Carry::default(), &with(vec![closed]));
+    assert_eq!(acts, Vec::<Act>::new());
+    assert_eq!(carry.branches["spira/pd-a"].state, State::Done);
 }
 
 /// `pr.rs:181-213`: content already on base is delivered by content, not pushed.
@@ -182,7 +192,7 @@ mod deliveries {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use spira_runtime::tasks::a::landing::{deliver_by_content_on, deliver_pr_closed_on, deliver_pr_merged_on};
+    use spira_runtime::tasks::a::landing::{deliver_by_content_on, deliver_pr_merged_on};
     use spira_store::lc_call::{LcClient, Reply, Transport};
 
     /// The store as the real socket answers it: `deliver` is refused with usage, `show` and `event` are served.
@@ -253,17 +263,12 @@ mod deliveries {
     
     #[test_id(tri0n9e)]
     #[test]
-    fn deliver_pr_merged_records_a_merged_branch_and_a_pr_open_row_gets_the_delivery_event() {
+    fn deliver_pr_merged_records_a_merged_branch_with_no_delivery_row() {
         let d = testkit::TempDir::new("landing-deliver");
         let sha = squash_merged(d.path());
         let (s, c) = client(row("null"));
         deliver_pr_merged_on(&c, &leg(d.path(), &sha)).unwrap();
         assert!(s.seen.lock().unwrap()[1].contains(&format!("merge-tree:{sha}")));
-        let (s, c) = client(row(r#"{"state":"PR_OPEN","version":9}"#));
-        deliver_pr_merged_on(&c, &leg(d.path(), &sha)).unwrap();
-        let seen = s.seen.lock().unwrap().clone();
-        assert!(seen[1].starts_with("event delivery sp-a --expect PR_OPEN --version 9 --actor pr-pass-branch"), "{seen:?}");
-        assert!(seen[1].contains(&format!(r#""merge_sha":"{sha}""#)) && seen[1].contains(r#""proof":"merge-tree""#), "{seen:?}");
     }
 
     
@@ -294,13 +299,9 @@ mod deliveries {
 
     #[test_id(t22z3fg)]
     #[test]
-    fn deliver_pr_closed_returns_a_pr_open_row_and_deliver_by_content_leaves_another_delivery_state_alone() {
+    fn deliver_by_content_leaves_a_bead_in_a_delivery_round_alone() {
         let d = testkit::TempDir::new("landing-deliver");
         let sha = squash_merged(d.path());
-        let (s, c) = client(row(r#"{"state":"PR_OPEN","version":9}"#));
-        deliver_pr_closed_on(&c, &leg(d.path(), &sha)).unwrap();
-        let seen = s.seen.lock().unwrap().clone();
-        assert!(seen[1].starts_with("event delivery sp-a --expect PR_OPEN --version 9 --actor pr-pass-branch") && seen[1].contains("pr-closed-unmerged"), "{seen:?}");
         let (s, c) = client(row(r#"{"state":"BATCHED","version":9}"#));
         deliver_by_content_on(&c, &leg(d.path(), &sha)).unwrap();
         assert_eq!(*s.seen.lock().unwrap(), vec!["show sp-a"]);

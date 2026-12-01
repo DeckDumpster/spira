@@ -17,9 +17,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 pub trait PrTools {
-    /// Record pr mode's `merged` exit by content proof when the delivery row is PR_OPEN.
-    /// Ok covers the quiet cases (delivered, no row, a row not in PR_OPEN); Err is a machine
-    /// that could not be asked or refused the event. Called only with the switch ON.
+    /// Record pr mode's `merged` exit by content proof, as the bead event `ContentOnBase`.
+    /// Ok covers the quiet cases (recorded, no row, a bead in a delivery round, no proof in force);
+    /// Err is a machine that could not be asked or refused the event. Called only with the switch ON.
     fn deliver_by_content(&self, repo: &std::path::Path, id: &str, merge_sha: &str) -> Result<(), String>;
 }
 
@@ -45,7 +45,7 @@ impl<'a> PrPass<'a> {
 
     fn lifecycle_loud(&self, id: &str, why: &str) {
         let line = format!(
-            "landing-pass: {id}: LIFECYCLE: the Delivered event did not happen ({why}) — the delivery row stays PR_OPEN"
+            "landing-pass: {id}: LIFECYCLE: the Delivered event did not happen ({why}) — the next pass tries again"
         );
         self.loud.borrow_mut().push(line.clone());
         eprintln!("{line}");
@@ -171,7 +171,7 @@ impl<'a> PrPass<'a> {
                 self.log(&format!("landing-pass {name}: a live dwarf still holds {br} — deferring"));
                 continue;
             }
-            // 0 opened/refreshed; 7 merged, delivered; 8 closed unmerged, returned.
+            // 0 opened/refreshed; 7 merged, delivered; 8 closed unmerged.
             let ctx = pr_branch::Ctx {
                 lib: self.lib,
                 git: self.git,
@@ -212,7 +212,7 @@ impl<'a> PrTools for RealPrTools<'a> {
 /// The merged pull request's exit, with its proof read from `repo`.
 pub fn merged_delivery(repo: &std::path::Path, branch: &str, merge_sha: &str) -> spira_store::lifecycle_row::Delivery {
     let git = hel::git::Git(repo);
-    spira_store::lifecycle_row::Delivery::PrMerged { merge_sha: merge_sha.to_string(), content_on_base: git.content_on_base(branch, merge_sha), in_force: git.merged_proof(branch, merge_sha) }
+    spira_store::lifecycle_row::Delivery::PrMerged { merge_sha: merge_sha.to_string(), in_force: git.merged_proof(branch, merge_sha) }
 }
 
 /// `spira-lc show`'s delivery row → (state, version); version may be a string or a number.
@@ -260,14 +260,6 @@ mod tests {
         tools.deliver_by_content(t.path(), "sp-a", "abc").unwrap();
         let seen = store.0.lock().unwrap().clone();
         seen
-    }
-
-    #[test_id(ti4r3ma)]
-    #[test]
-    fn a_pr_open_delivery_is_delivered_by_an_event_never_the_deliver_verb() {
-        let seen = deliver(r#"{"bead":{"state":"SUBMITTED","version":4},"delivery":{"state":"PR_OPEN","version":6}}"#);
-        assert!(seen.iter().all(|l| !l.starts_with("deliver")), "{seen:?}");
-        assert!(seen.iter().any(|l| l.starts_with("event delivery sp-a --expect PR_OPEN --version 6 --actor pr-pass-branch")), "{seen:?}");
     }
 
     #[test_id(tb9zii5)]

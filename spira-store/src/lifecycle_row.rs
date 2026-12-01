@@ -2,8 +2,6 @@
 //! lifecycle row can never be claimed.
 
 use lifecycle::bead::BeadEventKind;
-use lifecycle::delivery::DeliveryEventKind;
-use lifecycle::reason::ReturnedReason;
 
 use crate::lc_call::{LcClient, LcError, Reply, CANNOT_TELL, LC_TIMEOUT, REFUSED};
 
@@ -201,48 +199,24 @@ pub fn record_landed_on(c: &LcClient, id: &str, sha: &str, actor: &str) -> Resul
 /// One exit of the delivery round, with the git proof its caller already computed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Delivery {
-    /// `content_on_base`: the branch's content is in the base (`merge-tree` proof, else `gh-merged`);
     /// `in_force`: the proof string (`merge-tree:<sha>` or `ancestry:<sha>`) when the change is in
     /// force on the base, which is all a row with no delivery round is landed on.
-    PrMerged { merge_sha: String, content_on_base: bool, in_force: Option<String> },
-    PrClosed,
+    PrMerged { merge_sha: String, in_force: Option<String> },
     PushDelivered { sha: String },
-    PushRequeued { tip: String },
-    PushReturned,
 }
 
 impl Delivery {
     pub fn name(&self) -> &'static str {
         match self {
             Delivery::PrMerged { .. } => "pr-merged",
-            Delivery::PrClosed => "pr-closed",
             Delivery::PushDelivered { .. } => "push-delivered",
-            Delivery::PushRequeued { .. } => "push-requeued",
-            Delivery::PushReturned => "push-returned",
         }
     }
 
     pub fn actor(&self) -> &'static str {
         match self {
-            Delivery::PrMerged { .. } | Delivery::PrClosed => "pr-pass-branch",
-            _ => "landing.sh",
-        }
-    }
-
-    fn wanted(&self) -> &'static str {
-        match self {
-            Delivery::PrMerged { .. } | Delivery::PrClosed => "PR_OPEN",
-            _ => "PUSHING",
-        }
-    }
-
-    fn kind(&self) -> DeliveryEventKind {
-        match self {
-            Delivery::PrMerged { merge_sha, content_on_base, .. } => DeliveryEventKind::Delivered { merge_sha: merge_sha.clone(), proof: if *content_on_base { "merge-tree" } else { "gh-merged" }.into() },
-            Delivery::PrClosed => DeliveryEventKind::Returned { reason: ReturnedReason::PrClosedUnmerged },
-            Delivery::PushDelivered { sha } => DeliveryEventKind::Delivered { merge_sha: sha.clone(), proof: "ancestry".into() },
-            Delivery::PushRequeued { tip } => DeliveryEventKind::Requeued { tip: tip.clone() },
-            Delivery::PushReturned => DeliveryEventKind::Returned { reason: ReturnedReason::PushRejected },
+            Delivery::PrMerged { .. } => "pr-pass-branch",
+            Delivery::PushDelivered { .. } => "landing.sh",
         }
     }
 }
@@ -251,8 +225,7 @@ impl Delivery {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotRecorded {
     NoRow,
-    NoDeliveryRow,
-    DeliveryNotIn { state: String, want: &'static str },
+    InDeliveryRound { state: String },
     NotLive { state: String },
     NotCertified { state: String },
     ProofNotInForce,
@@ -262,8 +235,7 @@ impl std::fmt::Display for NotRecorded {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             NotRecorded::NoRow => write!(f, "no lifecycle row"),
-            NotRecorded::NoDeliveryRow => write!(f, "no delivery row"),
-            NotRecorded::DeliveryNotIn { state, want } => write!(f, "delivery is {state}, not {want}"),
+            NotRecorded::InDeliveryRound { state } => write!(f, "the bead is in a delivery round ({state})"),
             NotRecorded::NotLive { state } => write!(f, "the row is {state}, not a live one"),
             NotRecorded::NotCertified { state } => write!(f, "the row is {state}, not CERTIFIED"),
             NotRecorded::ProofNotInForce => write!(f, "its change is not in force on the landing ref"),
@@ -274,7 +246,6 @@ impl std::fmt::Display for NotRecorded {
 /// The one primitive event a delivery exit sends, or why it sends none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
-    Delivery { expect: &'static str, version: String, kind: DeliveryEventKind },
     Bead { expect: String, version: String, kind: BeadEventKind },
     Skip(NotRecorded),
 }
@@ -296,16 +267,7 @@ pub fn plan_delivery(d: &Delivery, shown: &serde_json::Value) -> Step {
     }
     let row = &shown["delivery"];
     if row.is_object() {
-        let want = d.wanted();
-        let at = json_field(row, "state");
-        if at != want {
-            return Step::Skip(NotRecorded::DeliveryNotIn { state: at, want });
-        }
-        let version = match &row["version"] {
-            serde_json::Value::Null => "0".to_string(),
-            _ => json_field(row, "version"),
-        };
-        return Step::Delivery { expect: want, version, kind: d.kind() };
+        return Step::Skip(NotRecorded::InDeliveryRound { state: json_field(row, "state") });
     }
     let on_base = |proof: String| Step::Bead { expect: state.clone(), version: version.clone(), kind: BeadEventKind::ContentOnBase { proof } };
     match d {
@@ -320,7 +282,6 @@ pub fn plan_delivery(d: &Delivery, shown: &serde_json::Value) -> Step {
         }
         Delivery::PushDelivered { sha } if state == "CERTIFIED" => on_base(format!("ancestry:{sha}")),
         Delivery::PushDelivered { .. } => Step::Skip(NotRecorded::NotCertified { state }),
-        _ => Step::Skip(NotRecorded::NoDeliveryRow),
     }
 }
 
@@ -343,12 +304,11 @@ pub fn deliver_on(c: &LcClient, id: &str, d: &Delivery, actor: &str) -> Result<D
         _ => return Err(format!("{id}: show exited {}: {}", shown.code, shown.why())),
     }
     let v: serde_json::Value = serde_json::from_str(shown.out.trim()).map_err(|e| format!("{id}: show is not JSON: {e}"))?;
-    let send = |machine: &str, expect: &str, version: &str, kind: String| {
-        status_on(c, &["event", machine, id, "--expect", expect, "--version", version, "--actor", actor, "--kind", &kind]).map(|()| Delivered::Recorded)
-    };
     match plan_delivery(d, &v) {
-        Step::Delivery { expect, version, kind } => send("delivery", expect, &version, serde_json::to_string(&kind).map_err(|e| e.to_string())?),
-        Step::Bead { expect, version, kind } => send("bead", &expect, &version, serde_json::to_string(&kind).map_err(|e| e.to_string())?),
+        Step::Bead { expect, version, kind } => {
+            let kind = serde_json::to_string(&kind).map_err(|e| e.to_string())?;
+            status_on(c, &["event", "bead", id, "--expect", &expect, "--version", &version, "--actor", actor, "--kind", &kind]).map(|()| Delivered::Recorded)
+        }
         Step::Skip(why) => Ok(Delivered::NotRecorded(why)),
     }
 }
@@ -796,26 +756,7 @@ mod tests {
     }
 
     fn merged(in_force: Option<&str>) -> Delivery {
-        Delivery::PrMerged { merge_sha: "m1".into(), content_on_base: true, in_force: in_force.map(String::from) }
-    }
-
-    
-    #[test_id(tqsnxxz)]
-    #[test]
-    fn each_delivery_exit_sends_its_event_on_a_delivery_row_in_its_wanted_state() {
-        let exits = [
-            (merged(None), "PR_OPEN", "pr-pass-branch", r#"{"Delivered":{"merge_sha":"m1","proof":"merge-tree"}}"#),
-            (Delivery::PrClosed, "PR_OPEN", "pr-pass-branch", r#"{"Returned":{"reason":"pr-closed-unmerged"}}"#),
-            (Delivery::PushDelivered { sha: "s1".into() }, "PUSHING", "landing.sh", r#"{"Delivered":{"merge_sha":"s1","proof":"ancestry"}}"#),
-            (Delivery::PushRequeued { tip: "t1".into() }, "PUSHING", "landing.sh", r#"{"Requeued":{"tip":"t1"}}"#),
-            (Delivery::PushReturned, "PUSHING", "landing.sh", r#"{"Returned":{"reason":"push-rejected"}}"#),
-        ];
-        for (d, want, actor, kind) in exits {
-            let (r, seen) = delivered_via(row("SUBMITTED", Some(want)), 0, &d);
-            assert_eq!(r, Ok(Delivered::Recorded), "{d:?}");
-            assert_eq!(seen[1], format!("event delivery sp-a --expect {want} --version 5 --actor {actor} --kind {kind}"), "{d:?}");
-            assert!(seen.iter().all(|l| !l.starts_with("deliver")));
-        }
+        Delivery::PrMerged { merge_sha: "m1".into(), in_force: in_force.map(String::from) }
     }
 
     
@@ -838,9 +779,7 @@ mod tests {
             (row("LANDED", None), merged(Some("merge-tree:m1")), NotRecorded::NotLive { state: "LANDED".into() }),
             (row("SUBMITTED", None), merged(None), NotRecorded::ProofNotInForce),
             (row("SUBMITTED", None), Delivery::PushDelivered { sha: "s".into() }, NotRecorded::NotCertified { state: "SUBMITTED".into() }),
-            (row("SUBMITTED", None), Delivery::PrClosed, NotRecorded::NoDeliveryRow),
-            (row("SUBMITTED", Some("QUEUED")), Delivery::PrClosed, NotRecorded::DeliveryNotIn { state: "QUEUED".into(), want: "PR_OPEN" }),
-            (String::new(), Delivery::PrClosed, NotRecorded::NoRow),
+            (String::new(), merged(Some("merge-tree:m1")), NotRecorded::NoRow),
         ];
         for (shown, d, why) in cases {
             let (r, seen) = delivered_via(shown, 0, &d);
@@ -850,10 +789,19 @@ mod tests {
     }
 
     
+    #[test_id(tnqyxcb)]
+    #[test]
+    fn a_bead_with_a_delivery_row_is_skipped_naming_its_delivery_state() {
+        let shown = serde_json::json!({"bead": {"state": "CERTIFIED", "version": 12}, "delivery": {"state": "QUEUED", "version": 2}});
+        for d in [merged(Some("merge-tree:m1")), Delivery::PushDelivered { sha: "s1".into() }] {
+            assert_eq!(plan_delivery(&d, &shown), Step::Skip(NotRecorded::InDeliveryRound { state: "QUEUED".into() }), "{d:?}");
+        }
+    }
+
     #[test_id(tpa643h)]
     #[test]
     fn a_refused_event_is_an_error_not_a_quiet_miss() {
-        let (r, _) = delivered_via(row("SUBMITTED", Some("PR_OPEN")), 3, &Delivery::PrClosed);
+        let (r, _) = delivered_via(row("CERTIFIED", None), 3, &Delivery::PushDelivered { sha: "s1".into() });
         assert!(r.unwrap_err().contains("refused"));
     }
 

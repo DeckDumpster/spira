@@ -546,12 +546,6 @@ impl<'a> Lib for RealLib<'a> {
     fn deliver_delivered(&self, id: &str, sha: &str) {
         self.deliver_checked(&Delivery::PushDelivered { sha: sha.to_string() }, id);
     }
-    fn deliver_requeued(&self, id: &str, tip: &str) {
-        self.deliver_checked(&Delivery::PushRequeued { tip: tip.to_string() }, id);
-    }
-    fn deliver_returned(&self, id: &str, _reason: &str) {
-        self.deliver_checked(&Delivery::PushReturned, id);
-    }
     /// The bash close-on-land — ported natively (sp-81t4d, "wave 4.17": family R; was
     /// the S16 seam's second half — `gh_issue_closeout`, S16's other half, is unchanged).
     fn close_on_land(&self, id: &str, sha: &str) {
@@ -583,9 +577,6 @@ impl<'a> Lib for RealLib<'a> {
     }
     fn deliver_pr_merged(&self, repo: &Path, id: &str, branch: &str, merge_sha: &str) -> bool {
         self.deliver_checked(&crate::pr::merged_delivery(repo, branch, merge_sha), id)
-    }
-    fn deliver_pr_closed(&self, id: &str, _reason: &str) {
-        self.deliver_checked(&Delivery::PrClosed, id);
     }
     fn force_push(&self, repo: &Path, remote: &str, branch: &str) -> Result<(), String> {
         let (rc, err) = self.seam.call(Op::ForcePush, &[&p(repo), remote, branch]);
@@ -1590,10 +1581,9 @@ mod store_tests {
     fn a_delivery_goes_to_the_store_and_a_refusal_is_reported_not_swallowed() {
         let (s, c) = store(|a| match (a[0].as_str(), a.get(1).map(String::as_str)) {
             ("deliver", _) => (2, "usage: spira-lc show <bead-id> | …".into()),
-            ("show", Some("sp-a")) => (0, r#"{"bead":{"bead_id":"sp-a","state":"CERTIFIED","version":3},"delivery":{"state":"PUSHING","version":5}}"#.into()),
-            ("show", _) => (0, r#"{"bead":{"bead_id":"sp-b","state":"SUBMITTED","version":4},"delivery":{"state":"PR_OPEN","version":6}}"#.into()),
-            ("event", Some("sp-a")) => (0, String::new()),
-            ("event", _) => (3, "refused: not in delivery".into()),
+            ("show", Some("sp-a")) => (0, r#"{"bead":{"bead_id":"sp-a","state":"CERTIFIED","version":3},"delivery":null}"#.into()),
+            ("show", _) => (0, r#"{"bead":{"bead_id":"sp-b","state":"SUBMITTED","version":4},"delivery":null}"#.into()),
+            ("event", _) => (0, String::new()),
             _ => (0, String::new()),
         });
         let t = testkit::TempDir::new("landing-pass-deliver");
@@ -1605,8 +1595,9 @@ mod store_tests {
         lib.note("sp-a", "a note");
         let seen = s.seen.lock().unwrap().clone();
         assert!(seen.iter().all(|l| !l.starts_with("deliver")), "{seen:?}");
-        assert_eq!(seen.iter().filter(|l| l.starts_with("event delivery sp-a --expect PUSHING --version 5 --actor landing.sh")).count(), 1, "{seen:?}");
-        assert_eq!(seen.iter().filter(|l| l.starts_with("event delivery sp-b --expect PR_OPEN --version 6 --actor pr-pass-branch")).count(), 1, "{seen:?}");
+        let sent = r#"event bead sp-a --expect CERTIFIED --version 3 --actor landing.sh --kind {"ContentOnBase":{"proof":"ancestry:abc"}}"#;
+        assert_eq!(seen.iter().filter(|l| l.as_str() == sent).count(), 1, "{seen:?}");
+        assert!(!seen.iter().any(|l| l.starts_with("event delivery")), "{seen:?}");
         assert!(out.lines().iter().any(|l| l.contains("sp-b: LIFECYCLE: spira-lc deliver pr-merged did not happen")), "{:?}", out.lines());
     }
 

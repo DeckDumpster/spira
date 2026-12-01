@@ -625,17 +625,12 @@ fn deliver(args: &[String], m: &mut dyn Machine) -> Answer {
         // The proof is a merge-tree comparison against the merge commit, never the branch's
         // own ancestry: a squash merge rewrites every SHA the branch carried.
         "pr-merged" if args.len() >= 5 => {
-            let in_force = Delivery::PrMerged { merge_sha: a(4), content_on_base: false, in_force: None };
+            let in_force = Delivery::PrMerged { merge_sha: a(4), in_force: None };
             (a(2), a(1), a(3), in_force)
         }
-        "pr-closed" if args.len() >= 2 => (a(1), String::new(), String::new(), Delivery::PrClosed),
         "push-delivered" if args.len() >= 3 => (a(1), String::new(), String::new(), Delivery::PushDelivered { sha: a(2) }),
-        "push-requeued" if args.len() >= 3 => (a(1), String::new(), String::new(), Delivery::PushRequeued { tip: a(2) }),
-        "push-returned" if args.len() >= 2 => (a(1), String::new(), String::new(), Delivery::PushReturned),
         _ => {
-            return usage(
-                "deliver pr-merged <repo> <bead-id> <branch> <merge-sha> | pr-closed <bead-id> [reason] | push-delivered <bead-id> <sha> | push-requeued <bead-id> <tip> | push-returned <bead-id> [reason]",
-            )
+            return usage("deliver pr-merged <repo> <bead-id> <branch> <merge-sha> | push-delivered <bead-id> <sha>")
         }
     };
     let actor = delivery.actor();
@@ -646,11 +641,10 @@ fn deliver(args: &[String], m: &mut dyn Machine) -> Answer {
         Err(NO_ROW) => serde_json::json!({}),
         Err(rc) => return cannot_read(rc, "deliver", &id),
     };
-    // The git proof is read only for a row with no delivery round: a delivery row is decided by its own state.
+    // The git proof is read only for a row with no delivery round: a row in one is skipped.
     let delivery = match delivery {
         Delivery::PrMerged { merge_sha, .. } => {
             let repo = std::path::Path::new(&repo);
-            let content_on_base = crate::git_evidence::content_on_base(repo, &branch, &merge_sha);
             let live = !matches!(bead_field(&shown, "state").as_str(), "" | "LANDED" | "SUPERSEDED" | "DROPPED" | "DONE");
             let in_force = if !live || shown.get("delivery").is_some_and(Value::is_object) {
                 None
@@ -661,25 +655,11 @@ fn deliver(args: &[String], m: &mut dyn Machine) -> Answer {
             } else {
                 None
             };
-            Delivery::PrMerged { merge_sha, content_on_base, in_force }
+            Delivery::PrMerged { merge_sha, in_force }
         }
         d => d,
     };
     match plan_delivery(&delivery, &shown) {
-        Step::Delivery { expect, version, kind } => {
-            let (rc, out) = event(m, "delivery", &id, expect, &version, actor, &serde_json::to_string(&kind).unwrap_or_default());
-            let mut stdout = String::new();
-            if !out.is_empty() {
-                stdout.push_str(&out);
-                stdout.push('\n');
-            }
-            if rc == 0 {
-                stdout.push_str(&log_line(&format!("lc: {id} delivery {expect} -> applied ({actor})")));
-            } else {
-                stdout.push_str(&log_line(&format!("lc: {id} delivery event refused or unreachable ({actor}, exit {rc})")));
-            }
-            Answer::out(rc, stdout)
-        }
         Step::Bead { kind, .. } => {
             let proof = match &kind {
                 BeadEventKind::ContentOnBase { proof } => proof.clone(),
@@ -695,7 +675,7 @@ fn deliver(args: &[String], m: &mut dyn Machine) -> Answer {
             };
             Answer::out(ans.code, log_line(&line))
         }
-        Step::Skip(NotRecorded::DeliveryNotIn { state, want }) => Answer::out(NO_ROW, log_line(&format!("lc: {id} delivery is {state}, not {want} — not recording {actor}'s event"))),
+        Step::Skip(NotRecorded::InDeliveryRound { state }) => Answer::out(NO_ROW, log_line(&format!("lc: {id} is in a delivery round ({state}) — not recording {actor}'s event"))),
         Step::Skip(_) => Answer::out(NO_ROW, log_line(&format!("lc: no delivery row for {id} — not recording {actor}'s event (inert until the delivery round lands)"))),
     }
 }

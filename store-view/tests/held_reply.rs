@@ -23,6 +23,6 @@ fn a_delivery_list_the_store_refuses_keeps_its_exit_code() {
     let client = LcClient::over(Arc::new(Refusing), true);
     let now = Instant::now();
     store_view::install(Arc::new(Projection::new(client, Duration::from_secs(10), Arc::new(move || now))));
-    let reply = store_view::held_reply(&["list", "--delivery", "--state", "PR_OPEN"]).expect("a read the views answer").expect("the store answered");
+    let reply = store_view::held_reply(&["list", "--delivery", "--state", "QUEUED"]).expect("a read the views answer").expect("the store answered");
     assert_eq!((reply.code, reply.err.as_str()), (3, "refused"));
 }
