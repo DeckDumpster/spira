@@ -5,15 +5,15 @@
 //! itself will `eval` once it is cut over (a LATER bead, sp-ubcgo — this one lands the
 //! capability, not the cutover).
 //!
-//! THE PRECEDENCE, preserved exactly: the ENVIRONMENT, then the CONFIG FILE (`spira.toml`'s
-//! `[spira]` table), then a DERIVED DEFAULT — and the first of those that speaks wins. Most
-//! keys use bash's `:=` rule (a value counts as "spoken" only if it is non-empty); a dozen
-//! hand-written keys (`SPIRA_DB`, `SPIRA_ACTIONABLE`, ...) use the no-colon `=` rule instead,
-//! where an EXPLICITLY EMPTY value is itself an answer and survives untouched — see
-//! `resolve_colon` vs `resolve_eq` below, and `spira/conf.sh`'s own comments at each key this
-//! ports, which explain case by case why.
+//! THERE IS NO PRECEDENCE CHAIN: a key's value is its declaration in `spira.toml` ([`seed`]).
+//! The environment never overrides it, and reading applies no default: an undeclared key is
+//! refused, except the few this function computes. The environment says only where things are
+//! (`SPIRA_TOML`, `SPIRA_HOME`/`SPIRA_RELEASE`, `SPIRA_REPO`, the `SPIRA_LC_*_PASSWORD_FILE`
+//! paths), plus `SPIRA_CLAUDE`, a deprecated stand-in for an undeclared `SPIRA_AGENT`.
+//! Defaults apply only under [`resolve_with_defaults`], which writes a new document; there an
+//! explicitly empty value is replaced under [`resolve_colon`] and kept under [`resolve_eq`].
 //!
-//! TWO SOURCES OF DEFAULT:
+//! TWO SOURCES OF REGISTERED DEFAULT:
 //!   - About 30 keys (`SPIRA_HOME_REPO`, `SPIRA_INSTANCE`, `SPIRA_DB`, `SPIRA_WORKSPACES`,
 //!     `SPIRA_REPO_MAP`, ...) have an ORDERING CONSTRAINT — they derive from a git call, a
 //!     MANIFEST read, an instance suffix, or another of these same keys — and are hand-ported
