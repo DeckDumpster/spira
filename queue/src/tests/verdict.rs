@@ -439,6 +439,21 @@ fn publish_red_files_one_fix_forward_and_marks_the_head() {
     assert!(!has_call(&t.scripts.calls, "judgement-ci"));
 }
 
+#[test_id(tl2av3o)]
+#[test]
+fn a_publish_red_naming_a_test_only_in_the_fail_evidence_is_fixed_forward_not_a_fault() {
+    let t = T::new(LandMode::QueueLocal);
+    publish_record(&t);
+    t.forge.status.borrow_mut().push(Some(
+        "red\nstep-log: ##[error]Process completed with exit code 1.\nfail-evidence: FAILED tests/test_a.py::test_x - boom\n".into(),
+    ));
+    assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
+    assert!(has_call(&t.forge.calls, "pr-close 77"), "{:?}", t.forge.calls.borrow());
+    assert!(t.lib.has("create_bug"), "{:?}", t.lib.calls.borrow());
+    let log = fs::read_to_string(t.s().run.join("landing.log")).unwrap();
+    assert!(log.contains("QUEUE PUBLISH_RED") && log.contains("suites=tests/test_a.py "), "{log}");
+}
+
 #[test_id(tljic4l)]
 #[test]
 fn publish_red_naming_no_suite_still_files_one_bead_and_frees_the_lock() {
@@ -1893,6 +1908,30 @@ fn a_named_test_red_in_a_members_file_is_rerun_before_that_member_is_ejected() {
     }
 }
 
+#[test_id(tykmvuf)]
+#[test]
+fn a_stray_count_among_the_excerpts_context_lines_does_not_cost_the_flip_rerun() {
+    let t = named_red_world();
+    *t.forge.rerun_decided.borrow_mut() = None;
+    let red = format!("red\nfailed-step: gate / Run CI\nstep-log: {MCP_FAILED}\nstep-log: 1 failed, 9 passed in 2s\nfail-evidence: 5 executed statements\nfail-evidence: 3 errors were logged by the fixture\nfail-evidence: {MCP_FAILED}\n");
+    assert_eq!(pass_on(&t, &red), 0, "{}", t.err());
+    assert_eq!(count(&t.forge.calls, "workflow-rerun 77 --flip"), 1, "{}", t.out());
+    assert!(!t.lc.has("eject-member"), "{:?}", t.lc.calls.borrow());
+}
+
+#[test_id(tspjm39)]
+#[test]
+fn an_excerpts_summary_counting_more_failures_than_it_names_refuses_the_flip_rerun() {
+    for summary in ["===== 5 failed, 9 passed in 2s =====", "5 failed in 2s", "Summary [ 60.0s] 9 tests run: 4 passed, 5 failed, 0 skipped"] {
+        let t = named_red_world();
+        *t.forge.rerun_decided.borrow_mut() = None;
+        let red = format!("red\nfailed-step: gate / Run CI\nstep-log: ##[error]exit 1\nfail-evidence: {MCP_FAILED}\nfail-evidence: {summary}\n");
+        assert_eq!(pass_on(&t, &red), 0, "{}", t.err());
+        assert_eq!(count(&t.forge.calls, "workflow-rerun"), 0, "{summary}");
+        only_sp_a_is_ejected_with(&t, MCP_FAILED);
+    }
+}
+
 #[test_id(tven8nm)]
 #[test]
 fn a_named_test_in_a_file_no_member_changed_is_judged_with_the_failing_line_as_evidence() {
@@ -2003,6 +2042,27 @@ fn refused_setup_red(t: &T) {
     ));
     *t.forge.run.borrow_mut() = Some("77".into());
     *t.forge.rerun_decided.borrow_mut() = Some("no input changed".into());
+}
+
+#[test_id(tfiz3x3)]
+#[test]
+fn a_failing_lines_section_over_the_comment_cap_says_it_was_cut() {
+    let t = T::new(LandMode::Queue);
+    lc_batch(&t);
+    refused_setup_red(&t);
+    t.forge.status.borrow_mut().clear();
+    let long = "x".repeat(300);
+    let mut red = String::from("red\nfailed-step: gate / Deploy\nstep-log: boom\n");
+    for n in 0..50 {
+        red.push_str(&format!("fail-evidence: line {n} {long}\n"));
+    }
+    t.forge.status.borrow_mut().push(Some(red));
+    assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
+    let forge = t.forge.calls.borrow();
+    let comment = forge.iter().find(|c| c.starts_with("pr-comment 12")).expect("commented");
+    assert!(comment.len() < 9000 && !comment.contains("line 49 "), "{}", comment.len());
+    assert!(comment.ends_with("(cut; the queue mail holds the whole section)"), "{comment}");
+    assert!(t.scripts.calls.borrow().join("\n").contains("line 49 "));
 }
 
 #[test_id(tfee2cs)]

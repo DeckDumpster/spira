@@ -247,6 +247,13 @@ pub fn red_suites_csv(out: &str) -> String {
     seen.join(",")
 }
 
+/// The `<file>::<test>` id of a pytest `FAILED <id> - <reason>` line.
+fn pytest_id(l: &str) -> Option<&str> {
+    l.strip_prefix("FAILED ")
+        .map(|rest| rest.split_once(" - ").map_or(rest, |(id, _)| id).trim())
+        .filter(|id| id.contains("::"))
+}
+
 /// `(file, line)` for each pytest `FAILED <file>::<test>` line of the log tail or the failure
 /// excerpt, each line once.
 fn pytest_failures(out: &str) -> Vec<(String, String)> {
@@ -254,8 +261,7 @@ fn pytest_failures(out: &str) -> Vec<(String, String)> {
     let mut lines = tagged(out, "step-log: ");
     lines.extend(tagged(out, "fail-evidence: "));
     for l in lines.into_iter().map(str::trim) {
-        let id = l.strip_prefix("FAILED ").and_then(|r| r.split_once("::"));
-        let Some((file, _)) = id else {
+        let Some((file, _)) = pytest_id(l).and_then(|id| id.split_once("::")) else {
             continue;
         };
         if !file.is_empty()
@@ -317,11 +323,7 @@ fn test_red_csv(out: &str) -> String {
 
 /// The failed test a step-log line names: a pytest `FAILED <id>::<test>` or a nextest red.
 fn named_test(l: &str) -> Option<String> {
-    let pytest = l
-        .strip_prefix("FAILED ")
-        .map(|rest| rest.split_once(" - ").map_or(rest, |(id, _)| id).trim())
-        .filter(|id| id.contains("::"))
-        .map(str::to_string);
+    let pytest = pytest_id(l).map(str::to_string);
     let test =
         pytest.or_else(|| nextest_red_in(l).map(|(binary, test)| format!("{binary} {test}")))?;
     // `flip_tests` is a CSV.
@@ -342,6 +344,16 @@ fn counted_failures(l: &str) -> usize {
         .sum()
 }
 
+/// A test runner's own summary line.
+fn is_test_summary(l: &str) -> bool {
+    let mut words = l.trim_start_matches('=').split_whitespace();
+    l.contains("tests run:")
+        || (words.next().is_some_and(|n| n.parse::<u32>().is_ok())
+            && words
+                .next()
+                .is_some_and(|w| w.starts_with("failed") || w.starts_with("passed")))
+}
+
 /// `(test, its line)` for each failing test of the red, from the log tail and the failure
 /// excerpt. None when any failed job names no test or counts more failures than it names: a
 /// rerun would leave some without a fix bead.
@@ -351,12 +363,16 @@ fn named_failures(out: &str) -> Option<Vec<(String, String)>> {
     for l in out.lines() {
         if l.starts_with("failed-step: ") {
             jobs.push(Vec::new());
-        } else if let (Some(line), Some(job)) = (
-            l.strip_prefix("step-log: ")
-                .or_else(|| l.strip_prefix("fail-evidence: ")),
-            jobs.last_mut(),
-        ) {
+        } else if let (Some(line), Some(job)) = (l.strip_prefix("step-log: "), jobs.last_mut()) {
             job.push(line.trim());
+        } else if let (Some(line), Some(job)) =
+            (l.strip_prefix("fail-evidence: "), jobs.last_mut())
+        {
+            // The excerpt's context is arbitrary job output, whose numbers count no tests.
+            let line = line.trim();
+            if named_test(line).is_some() || is_test_summary(line) {
+                job.push(line);
+            }
         }
     }
     let mut named: Vec<(String, String)> = Vec::new();
@@ -2400,6 +2416,9 @@ fn setup_red(w: &World, c: &Ctx, b: &Batch, out: &str, bo: &str) -> i32 {
         // The argv-text cap would cut the lines the section exists to carry.
         comment.push_str("\n\n");
         comment.extend(failing.chars().take(COMMENT_SECTION_MAX));
+        if failing.chars().count() > COMMENT_SECTION_MAX {
+            comment.push_str("\n... (cut; the queue mail holds the whole section)");
+        }
     }
     w.forge.pr_comment(&c.s.forge, b.path, &b.pr, &comment);
     w.scripts.mail_operator(
