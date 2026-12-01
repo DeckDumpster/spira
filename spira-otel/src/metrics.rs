@@ -3,9 +3,9 @@
 //! push is counted in `push_failed()`, never returned, and never touches the producer's durable record.
 
 use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use opentelemetry_proto::tonic::collector::metrics::v1::ExportMetricsServiceRequest;
@@ -18,13 +18,16 @@ use prost::Message;
 
 pub mod process;
 
+use crate::push::{Bounds, Lost, Push};
+
+static QUEUE_LOST: Lost = Lost::new();
 static PUSH_FAILED: AtomicU64 = AtomicU64::new(0);
 
 pub const PATH: &str = "/opentelemetry/v1/metrics"; // not a path: OTLP metrics URL path
 
 /// Pushes pending metrics lost to a connect, write, read or status error since this process started.
 pub fn push_failed() -> u64 {
-    PUSH_FAILED.load(Ordering::Relaxed)
+    PUSH_FAILED.load(Ordering::Relaxed) + QUEUE_LOST.total()
 }
 
 #[derive(Clone, Copy)]
@@ -97,6 +100,48 @@ impl MetricsSink {
     }
 }
 
+/// The most pushes a [`QueuedMetrics`] holds waiting, and the most one POST carries.
+const QUEUE_ITEMS: usize = 1024;
+const QUEUE_BATCH: usize = 256;
+
+/// A sink whose pushes leave from one thread behind a bounded queue, for a caller that must
+/// not wait on the sink. A push the queue cannot take or deliver counts in [`push_failed`].
+pub struct QueuedMetrics {
+    sink: MetricsSink,
+    queue: Option<Push<ExportMetricsServiceRequest>>,
+}
+
+impl MetricsSink {
+    pub fn queued(self) -> QueuedMetrics {
+        let queue = self.endpoint.clone().map(|addr| {
+            let deadline = self.deadline;
+            let bounds = Bounds { items: Some(QUEUE_ITEMS), bytes: None, batch: Some(QUEUE_BATCH), tick: None };
+            Push::new("otel-metric-push", bounds, Some(&QUEUE_LOST), move |requests: Vec<ExportMetricsServiceRequest>| {
+                let resource_metrics = requests.into_iter().flat_map(|r| r.resource_metrics).collect();
+                post(&addr, PATH, &ExportMetricsServiceRequest { resource_metrics }.encode_to_vec(), deadline).is_ok()
+            })
+        });
+        QueuedMetrics { sink: self, queue }
+    }
+}
+
+impl QueuedMetrics {
+    /// Queues `points`, timed now, and never waits on the sink.
+    pub fn push(&self, points: &[Point], labels: &[(&str, &str)]) {
+        let Some(queue) = &self.queue else { return };
+        let request = self.sink.encode(points, labels, SystemTime::now());
+        let size = request.encoded_len();
+        queue.emit(request, size);
+    }
+
+    /// Blocks until everything queued has been pushed or dropped, or `bound` passes.
+    pub fn flush(&self, bound: Duration) {
+        if let Some(queue) = &self.queue {
+            queue.flush(bound);
+        }
+    }
+}
+
 /// One gauge sample with its own labels and its own timestamp: a producer replaying a record
 /// that happened before the push (a row stamped by the producer's clock) keeps its time.
 #[derive(Debug, Clone)]
@@ -141,11 +186,48 @@ fn kv(k: &str, v: &str) -> KeyValue {
     KeyValue { key: k.into(), value: Some(AnyValue { value: Some(Value::StringValue(v.into())) }) }
 }
 
+/// The most host lookups left running past their callers' deadlines.
+const MOST_LOOKUPS: usize = 4;
+static LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+
+fn system_lookup(addr: &str) -> std::io::Result<Option<SocketAddr>> {
+    Ok(addr.to_socket_addrs()?.next())
+}
+
+/// `addr`'s socket address within `within`. The resolver takes no deadline, so a name is
+/// looked up on its own thread, which a lookup past the deadline outlives.
+fn resolve(addr: &str, within: Duration, lookup: fn(&str) -> std::io::Result<Option<SocketAddr>>) -> std::io::Result<SocketAddr> {
+    if let Ok(numeric) = addr.parse() {
+        return Ok(numeric);
+    }
+    if LOOKUPS.fetch_add(1, Ordering::SeqCst) >= MOST_LOOKUPS {
+        LOOKUPS.fetch_sub(1, Ordering::SeqCst);
+        return Err(std::io::Error::other("earlier host lookups are still stalled"));
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let name = addr.to_string();
+    let spawned = std::thread::Builder::new().name("otel-lookup".into()).spawn(move || {
+        let found = lookup(&name);
+        LOOKUPS.fetch_sub(1, Ordering::SeqCst);
+        let _ = tx.send(found);
+    });
+    if let Err(e) = spawned {
+        LOOKUPS.fetch_sub(1, Ordering::SeqCst);
+        return Err(e);
+    }
+    let found = rx.recv_timeout(within).map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "host lookup deadline"))?;
+    found?.ok_or_else(|| std::io::Error::other("no address"))
+}
+
 /// One protobuf POST to `path`, every phase within `deadline`, never retried.
 pub(crate) fn post(addr: &str, path: &str, body: &[u8], deadline: Duration) -> std::io::Result<()> {
+    post_resolving(system_lookup, addr, path, body, deadline)
+}
+
+fn post_resolving(lookup: fn(&str) -> std::io::Result<Option<SocketAddr>>, addr: &str, path: &str, body: &[u8], deadline: Duration) -> std::io::Result<()> {
     let end = Instant::now() + deadline;
     let left = || end.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::TimedOut, "deadline"));
-    let target = addr.to_socket_addrs()?.next().ok_or_else(|| std::io::Error::other("no address"))?;
+    let target = resolve(addr, left()?, lookup)?;
     let mut s = TcpStream::connect_timeout(&target, left()?)?;
     s.set_write_timeout(Some(left()?))?;
     let head = format!("POST {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/x-protobuf\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
@@ -591,6 +673,40 @@ mod tests {
         sink(&addr).push(&[Point::Count { name: "c", value: 1 }], &[]);
         h.join().unwrap();
         assert!(push_failed() >= before + 2);
+    }
+
+    #[test_id(tsmhg2s)]
+    #[test]
+    fn a_host_lookup_that_never_returns_ends_at_the_sinks_deadline() {
+        static HELD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        fn stalled(_: &str) -> std::io::Result<Option<std::net::SocketAddr>> {
+            drop(HELD.lock());
+            Ok(None)
+        }
+        let held = HELD.lock().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(post_resolving(stalled, "sink.invalid:1", PATH, b"", Duration::from_millis(20)).map_err(|e| e.kind())));
+        let got = rx.recv_timeout(Duration::from_secs(30));
+        drop(held);
+        assert_eq!(got.expect("the post outlived its deadline in the lookup"), Err(std::io::ErrorKind::TimedOut));
+    }
+
+    #[test_id(tpf9qt8)]
+    #[test]
+    fn a_queued_push_returns_while_the_sink_stalls_and_is_delivered_once_it_answers() {
+        let sink = crate::fixture::Collector::hanging();
+        let queued = MetricsSink::new(Some(sink.addr()), "spira-lc", Duration::from_secs(30)).queued();
+        queued.push(&[Point::Count { name: "first", value: 1 }], &[]);
+        assert!(sink.wait_until(|posts| posts.len() == 1, Duration::from_secs(30)), "the first push reaches the sink");
+        queued.push(&[Point::Count { name: "second", value: 1 }], &[]);
+        queued.push(&[Point::Count { name: "third", value: 1 }], &[]);
+        sink.release();
+        queued.flush(Duration::from_secs(30));
+        let posts = sink.posts();
+        assert_eq!(posts.len(), 2, "what queued behind the stall leaves in one request");
+        let sent = ExportMetricsServiceRequest::decode(posts[1].body.as_slice()).unwrap();
+        let names: Vec<&str> = sent.resource_metrics.iter().flat_map(|r| &r.scope_metrics).flat_map(|s| &s.metrics).map(|m| m.name.as_str()).collect();
+        assert_eq!(names, ["second", "third"]);
     }
 
     #[test_id(tx4rtn1)]

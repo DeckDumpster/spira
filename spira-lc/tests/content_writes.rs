@@ -380,6 +380,53 @@ fn with_a_provisioned_writer_every_note_and_label_verb_writes_in_sql_and_starts_
     }
 }
 
+/// A metrics sink that reads every push and answers none, handing over the connection of each
+/// push that names `metric`.
+fn stalled_metrics_sink(metric: &'static str) -> (String, std::sync::mpsc::Receiver<std::net::TcpStream>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let Ok(mut conn) = conn else { return };
+                let (mut seen, mut chunk) = (Vec::new(), [0u8; 4096]);
+                while !seen.windows(metric.len()).any(|w| w == metric.as_bytes()) {
+                    match std::io::Read::read(&mut conn, &mut chunk) {
+                        Ok(n) if n > 0 => seen.extend_from_slice(&chunk[..n]),
+                        _ => return,
+                    }
+                }
+                let _ = tx.send(conn);
+            });
+        }
+    });
+    (addr, rx)
+}
+
+#[test_id(t3ulvxl)]
+#[test]
+fn a_content_write_is_answered_while_the_metrics_sink_still_stalls_its_push() {
+    let Some(store) = Store::up() else { return };
+    let id = store.create_bead();
+    let writer = store.dir.join("writer.credential");
+    let (sink, pushes) = stalled_metrics_sink("spira_bead_store_calls");
+    let mut lc = Lc::with_keys(&store, "stall", &writer.display().to_string(), &[("SPIRA_METRICS_ENDPOINT", &sink)]);
+    provision(&lc);
+    lc.admin("admin-provision-writer");
+    lc.serve();
+    let (rc, out) = lc.settled(&["content", "note", &id, "written past a stalled sink"], None);
+    assert_eq!(rc, 0, "{out}");
+    let mut push = pushes.recv_timeout(Duration::from_secs(30)).expect("the write pushes its store call");
+    push.set_nonblocking(true).unwrap();
+    let read = std::io::Read::read(&mut push, &mut [0u8; 1]);
+    assert!(
+        matches!(&read, Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+        "the answer waited for the sink: the pusher had given up on its push before it arrived ({read:?})"
+    );
+}
+
 #[test_id(tp4mu6r)]
 #[test]
 fn a_content_write_against_a_store_with_no_writer_key_is_refused_by_the_key_and_starts_no_bd() {

@@ -347,6 +347,9 @@ pub fn run(args: &[String]) -> i32 {
 
     // Before the store opens: this process's writes stamp in-process, and its drains run off its commits.
     crate::plan::serve_here();
+    // Nobody waits on a queued push, so it outlasts the longest request deadline.
+    let endpoint = spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok();
+    spira_lc::metrics_handoff::install(spira_otel::metrics::MetricsSink::new(endpoint.as_deref(), "spira-lc", Duration::from_secs(5)));
 
     // This thread opens the store and runs startup's store work: its writer holds are named.
     let _holder = state_store::phases::holder_scoped("serve-main", crate::slow::SERVER_CALLER);
@@ -537,6 +540,7 @@ pub fn run(args: &[String]) -> i32 {
     if let Some(spans) = SPANS.get() {
         spans.flush();
     }
+    spira_lc::metrics_handoff::flush(Duration::from_secs(1));
     crate::disk::flush();
     eprintln!("{}", stopped_line(drained, took, answered, wall_ms()));
     0
