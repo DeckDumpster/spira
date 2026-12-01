@@ -45,7 +45,7 @@ Tier key: T0 static · T1 unit · T2 component · T3 integration · T4 acceptanc
 | UC-operator-channel-12 | `bead.sh amend` on an in-progress bead mails its live dwarf and sends nothing when no dwarf is alive. The dwarf's mailbox is removed when the dwarf exits. | contract, recovery | T3 / CI |
 | UC-operator-channel-13 | Runes briefs never tell an agent to pass a `send` option that `cmd_send` does not accept. No caller of the retired `cockpit/ask.sh` remains. | contract | T0 / cert |
 
-### B. Decisions and verdict flow-back (`mail sendmail`, `lib.sh`, `verify-asks.sh`)
+### B. Decisions and verdict flow-back (`mail sendmail`, `lib.sh`, the asks.verify task)
 
 | ID | Requirement | Dimensions | Tier / where |
 |---|---|---|---|
@@ -61,7 +61,7 @@ Tier key: T0 static · T1 unit · T2 component · T3 integration · T4 acceptanc
 | UC-operator-channel-23 | RETIRED (sp-xsl8i): `watch-answers.sh` is deleted. Waking the concierge on an answer is now `spira-mail-deliver`'s job (UC-09/10). | recovery, fail-closed | uncovered — mechanism retired |
 | UC-operator-channel-24 | `land_escalate` reaches the operator unless an OPEN ask with the same subject exists. A closed ask does not suppress it (sp-yki4). | idempotency | T3 (label-filter fidelity needs bd) / CI |
 | UC-operator-channel-25 | Component escalations (for example `skew.sh check --escalate`) carry `## Question` and `## Default`. A missing or failing mailer is reported with its rc and output, not swallowed. Without `--escalate` nothing is sent, and the same condition is escalated once per run dir. | observability, fail-closed, idempotency | T2 / cert |
-| UC-operator-channel-26 | `verify-asks.sh --apply` closes an open ask whose `VERIFY:` command exits 0 (the close reason quotes the command). It leaves failing or VERIFY-less asks open, reports but closes nothing without `--apply`, flags a mislabelled epic, never re-reports a closed ask, and reads the label from `SPIRA_ASK_LABEL`. | correctness, fail-closed, config-compat | sweep logic T1 (stub bd) + one real close T3 / CI |
+| UC-operator-channel-26 | The asks.verify task closes an open ask whose `VERIFY:` command exits 0 (the close reason quotes the command). It leaves failing or VERIFY-less asks open, flags a mislabelled epic, never re-reports a closed ask, and reads the label from `SPIRA_ASK_LABEL`. | correctness, fail-closed, config-compat | sweep logic T1 (stub bd) + one real close T3 / CI |
 
 ### C. Watchers (`spira/watchd`, `spira/watch-refresh.sh`)
 
@@ -174,7 +174,6 @@ The "file::case" entries use the mapper's case names. The cost column shows ci_s
 | Tidy keep/archive decision | `mail:cmd_tidy` (bd list `--label $SPIRA_ASK_LABEL`, `urgent_max_s=604800`) | embedded-Dolt testdb for two beads | a `SPIRA_BD` stub printing the open-ask JSON; separate the per-message verdict function from the `mv` |
 | Reply routing | `mail:_reply_mailbox` (line 428) | real-bd testdb in two files | main guard; call it with a fixture original message |
 | Suit verdict words → close reason | `mail:_sendmail_close_bead` (lines 448-490) | only "bead is closed" | extract `_suit_reason <body>` → table test |
-| VERIFY sweep | `cockpit/verify-asks.sh` (it reads rows through `cockpit_beads`) | 6 testdb reset/seed cycles, 31 s | a stub `cockpit_beads` / `BD` emitting rows; assert the SATISFIED / still open / MISLABELLED lines and the close calls recorded by the stub |
 | Statute tiering / budget / cache | `lib.sh:render_memories` | real bd as a key-value store, 12 `bash -c` sourcings of lib.sh | the cache file is already a seam: pre-write a fixture cache (or `SPIRA_MEMORIES_CMD`) and drive every case except one from it |
 | SOP validator | `sop.sh` lint/write field checks | ~20 bd round-trips | a `sop.sh validate` reading an SOP body on stdin (no shelf) |
 | SOP ledger / log / digest | `sop.sh applied/log/digest` | ~90 sop.sh→bd calls | the ledger is already a file (`SOP_LEDGER`); add a `SOP_SHELF_CMD` seam for the shelf read so only the bead-note cases need bd |
@@ -190,7 +189,7 @@ The "file::case" entries use the mapper's case names. The cost column shows ci_s
 1. **G-01 Double escalation of one mail backlog.** Every `watchd notify` pass runs `notify_health` and `mail-health.sh` back to back (watchd:1488-1494). When the delivery daemon is down and concierge mail is aged, both paths can mail Ryan about the same backlog. No test runs notify with a registered mailbox and a down daemon together. ESCALATED: fixing which alarm path is canonical means changing watchd and/or mail-health.sh, outside this slice's ownership — filed as sp-rrzwh with the options, and mailed to the operator for the decision, rather than picked here.
 2. **G-02 `tidy` urgent retention.** The header's rule 3 (`X-Spira-Urgent` kept for 7 days, `urgent_max_s=604800` in `cmd_tidy`) is untested at both edges.
 3. **G-03 Suit verdict effects.** uphold, retire and amend produce different close reasons (`mail:454-460`, default `amended`), but test-mail-sendmail.sh only asserts `closed`. An unrecognised suit word has no test.
-4. **G-04 verify-asks safety.** `VERIFY:` runs unattended as `timeout 120 bash -c "$cmd"` (verify-asks.sh:57). Nothing covers the timeout (a hanging VERIFY), a VERIFY with side effects, or the unreachable-DB branch, which prints "checked nothing" and **exits 0**. Decide whether that exit is intended (fail-open) and pin it with a test.
+4. **G-04 VERIFY safety.** `VERIFY:` runs unattended as `bash -c "$cmd"` under a timeout. A VERIFY with side effects is not covered.
 5. **G-05 Real senders pass lint.** test-migrate-ask.sh lints hand-copied bodies, so a regression in a real emitter (`land_escalate`, `skew.sh escalate`, `watchd _wd_ask`, `incident.sh`, `archivist.sh`) goes unseen. A T2 test should invoke each emitter with `mail` pointed at a scratch Maildir and without the lint override.
 6. **G-06 Premise-rejected detection branches.** RETIRED (sp-xsl8i): answers.py and test-answers-premise-rejected.sh are both deleted.
 7. **G-07 `rule.sh retire`, `list` and `show` behaviour.** Only `enact` is tested (test-statute-projection.sh). `list` appears only through the concierge brief, and `retire` is untested, although CLAUDE.md prescribes it for superseded statutes.

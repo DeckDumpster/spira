@@ -11,7 +11,7 @@ binary of the same name. An **operator tool** is run by a person at a terminal a
 say which is which, and name the caller of each.
 
 This document covers the files directly under `spira/` plus `hooks/`, `metrics/`, `testenv/`, `testlib/`,
-`claude-plugins/`, `wiki-hooks/` and the data directories. The simulator (`spira/sim`), the runes, the
+`claude-plugins/` and the data directories. The simulator (`spira/sim`), the runes, the
 statute texts and the mail templates are described elsewhere. For how this layer fits around the Rust
 programs, the units and the CI workflows, see
 [scripts, units and workflows](../docs/components/scripts-units-and-workflows.md).
@@ -38,7 +38,6 @@ key the file does not declare is refused, not defaulted. The environment only na
 | `conf-gen.sh` | Regenerates `conf.d.keys.generated.sh` (the allowlist) and `conf.d.defaults.generated.sh` from `conf.d/`. Refuses to write an empty allowlist. Both outputs are untracked. | `conf.sh` (when an output is missing or older than the registry), `build-tarball.sh`, `testenv`, the round VM run |
 | `conf.key-history` | Every key name the harness has ever used, one per line, so a retired name is recognised rather than read as a typo. | `spira-config`, `spira-lint`, `rebase-stale` |
 | `config-delta.toml`, `config-delta.d/` | The keys a release adds to or removes from the operator's config file at activation. A change adds its own file under `config-delta.d/`; the release tool folds them into the main file. | `release` (activation and `config-stage`), the gate's `fixture-config` step, `batcher-cut` |
-| `configure.sh` | Writes a first `spira.toml` for a new installation: asks about the few keys whose default is likely wrong (production path, dwarf limits, Loom address) and writes the rest as comments. Never overwrites an existing file. | operator; `spira-config` tests |
 | `ci-config.sh` | On a hosted CI runner, writes a resolvable config to the runner's temp directory by filling the empty keys of `testlib/complete.toml`. | `gate.yml`, `testenv-image.yml` |
 | `testlib/complete.toml` | The complete fixture config: every registered key with a fixture value. Lints and gate fences resolve against it, never against the operator's file. | `lint-staged.sh`, `ci-config.sh`, the gate's `fixture-config` step, crate tests |
 | `cadence.sh` | Overrides how often an installed timer fires by writing a systemd drop-in, then verifies the timer has a next elapse (`list`, `show`, `set`, `clear`, `verify`). | operator; `release acceptance` phase A |
@@ -56,9 +55,7 @@ the entry points and helpers around it.
 | `gate-diag.sh` | Shim for `gate-diag <results-root>`: prints the failing lines of each red suite. | `testenv`, `gate.yml` |
 | `gate-retry.sh` | Re-runs a failed batch's red suites once, serially. Red twice fails; red then green passes and marks the suite flaky with a workflow warning. Skips the re-run when too many suites are red. | `gate.yml` |
 | `gate-sweep.sh` | Removes stale `.gate.<repo>` worktree registrations from a repository, skipping any whose lock is held. | `gate` (before it takes its lock) |
-| `gate-locks.sh` | Reports each gate lock file as held, free or stale, resolving the real holder from the `.lock.holder` file. | operator; `gate` tests |
 | `gate-timing.sh` | Appends one tab-separated row per finished run to the batch timing ledger. | `testenv` |
-| `pass-rate.sh` | Reads that ledger and reports gate passes per landed round (`check`, `watch`, `health`). | no caller found; the `watch.pass_rate` runtime task computes the same figure |
 | `yield.sh` | Records each gate verdict and classifies reds as defect or gate fault (`record`, `pass`, `classify`, `report`, `show`, `list`). | `gate` (records), operator (reports) |
 | `escape-classify.sh` | Classifies a red suite that a round attributed to a member as a mapping gap, gate gap, environment gap or flake, and keeps a census. | `batcher-cut`, the batcher and escape-census runtime tasks |
 | `unit-tests.sh` | Runs the Rust unit tests of the crates a diff affects, from the crate list `testenv` leaves in `target/unit-tests.crates`. | `testenv --suites unit-tests` |
@@ -94,10 +91,6 @@ are rules of `spira-lint`.
 | `confine.sh` | Decides whether a spike bead's branch may land: exit 0 allowed, 1 it changes files outside the allowed trees, 2 could not evaluate. | `landing-pass`, the landing runtime task |
 | `czar-fence.sh` | `<class>`: exit 0 when the czar may mutate the queue for that incident class, 1 when the class is in shadow. Hands over to `bead`. | the czar rune's tool allow-list |
 | `script-running-guard.sh` | Agent pre-tool hook: refuses an in-place write to a shell script that a live process is executing. | `dwarf` (session settings) |
-| `broker-allowlist-lint.sh` | Checks that the broker's environment variables are in the allowlist and that `broker.sh` is a shim. | no caller found |
-| `docs-links.sh` | Prints broken relative links and anchors in `README.md` and `docs/`. | no caller found |
-| `wiki-lint-links.sh` | Fails when a commit adds a wikilink to a page the same index does not track. | `wiki-hooks/pre-commit` |
-| `wiki-hooks-install.sh` | Points a wiki checkout's `core.hooksPath` at `wiki-hooks/`. | operator |
 
 ## Hooks
 
@@ -116,7 +109,6 @@ settings a launcher passes to the agent client.
 | `hooks/dwarf-mail-deliver.sh` | agent, post-tool | Moves new messages from the dwarf's mailbox to `cur/` and returns them as additional context. | `dwarf` |
 | `hooks/statute-check-hook.sh` | agent, pre-tool | Finds `statute-check` and runs `statute-check hook`, which stops the first decision command of each class and shows the governing statutes. | `dwarf`, `concierge.sh` |
 | `hooks/concierge-raw-pr-fence.sh` | agent, pre-tool | In the Concierge session, refuses `gh pr create` and `gh pr merge` against a registered repository. | `concierge.sh` |
-| `wiki-hooks/pre-commit` | git | Runs `wiki-lint-links.sh` on the wiki checkout. | `wiki-hooks-install.sh` |
 
 ## Build and release
 
@@ -135,8 +127,7 @@ settings a launcher passes to the agent client.
 | `self-test.sh` | Checks that every binary in a release's `MANIFEST` is present, executable and has the recorded hash. | `pre-activate.sh` |
 | `verify-landed.sh` | After activation, runs the `verify:` command each landed bead declared; a pass is a comment on the bead, a failure files a child bead. | `deploy.sh` |
 | `first-run.sh` | After activation, starts once each oneshot unit whose template changed between two releases; a failure files a bead. | `deploy.sh` |
-| `schema.sh` | The one declaration of the bead model: kinds, statuses, labels (`contract`, `check`, `name`, `kinds`, `statuses`, `dims`). | `bead`, `schema-apply.sh`, `spira-lint` |
-| `schema-apply.sh` | Writes the declared model into a Dolt-served store, idempotently. | operator |
+| `schema.sh` | The one declaration of the bead model: kinds, statuses, labels (`contract`, `check`, `name`, `kinds`, `statuses`, `dims`). | `bead`, `spira-lint` |
 | `seed.sh` | Writes the shipped statutes into the installation's store; never overwrites one in force unless `--force`. | `install`, `ready.sh` (`--list`) |
 | `ready.sh`, `ready-lib.sh` | The post-install check: can this installation receive work now (scheduler running, timers armed, store reachable, statutes seeded). `ready-lib.sh` holds its row printers. Its cockpit row looks for tmux panes tagged `panel` and `health`; the layout tags panes only `health` (the ops pane) and `mail`, so the `panel` row always warns that the pane is absent. | `install`, `release acceptance`, operator |
 | `owned.sh` | Declares and verifies what one installation owns outside its checkout (`list`, `check`). | `uninstall.sh` |
@@ -164,8 +155,6 @@ Acceptance installs a release on a clean machine and drives one bead through the
 |---|---|---|
 | `app-token.sh` | Mints a forge App installation token from an app id, installation id and private key, with `openssl` and `curl`. | `gate.yml`, `acceptance-daily.yml` |
 | `git-credential-app.sh` | Git credential helper that returns an App token for a push. | `queue-helpers` (`credential.helper`) |
-| `gh-app.sh` | `gh` wrapper that sets `GH_TOKEN` from `broker token`. Takes effect only when the operator sets the `SPIRA_GH` key to its path. | configuration only |
-| `broker.sh` | Shim for `broker`. | no caller found |
 | `aws-mfa.sh` | Exchanges an MFA code for a one-hour role session written to a named profile. | operator |
 
 ## Operator tools around beads and branches
@@ -174,19 +163,8 @@ Acceptance installs a release on a clean machine and drives one bead through the
 |---|---|---|
 | `bead.sh` | Shim for `bead`: file, lint, amend and link beads through the filing contract. | `concierge.sh`, runes, many Rust programs name it in commands and messages |
 | `incident.sh` | Shim for `incident`. Resolves the binary with `command -v` because a same-named source directory sits at the checkout root. | `batcher-cut`, `testenv`, `watchtower`, `landing-pass`, runes |
-| `mimir-trigger.sh` | Shim for `mimir-trigger`. | no caller found |
-| `hold.sh`, `unhold.sh` | Claim a bead for a non-dwarf actor with a pid file and a heartbeat, and release it. | operator; `hold.sh --release` calls `unhold.sh` |
 | `holds.sh` | Lists open beads whose branch touches any of the given paths. A non-zero exit means the check could not complete. | `dwarf` |
-| `held.sh` | Reports branches waiting on a person in hold-mode repositories; `--merge` and `--drop-empty` act on them. | operator |
-| `branch-sweep.sh` | Deletes remote bead branches proven merged into the base branch; reports the rest. | operator |
-| `bare-main.sh` | Makes a repository's main worktree bare while linked worktrees stay working (`check`, `apply`). | operator |
 | `capacity.sh` | Reports and sets the account capacity pause, and gives back attempts an outage charged (`status`, `scan`, `reclassify`, `pause`, `resume`). | operator |
-| `pilgrimage.sh` | Epic completion: detect, notify, subscribe (`check`, `watch`, `unwatch`, `status`, `list`). | operator; the sentinel performs `check` itself |
-| `reflect.sh`, `reflect-recur.sh` | Asks a model to diagnose a stalled set of beads, and files a bead when the same proposed check recurs. | `reflect.sh` calls `reflect-recur.sh`; nothing else calls either |
-| `sop-lint-watch.sh` | Runs `sop lint` and files an incident on a finding or when the shelf cannot be read. | no caller found |
-| `publish-backlog.sh` | Alarms when a locally landed repository has too many, or too old, unpublished commits. | no caller found |
-| `tokens.sh` | Reports token spend from the session transcripts on disk. | operator |
-| `model-switch-report.sh` | Four figures comparing landing rate and cost around a fixed point in time. | no caller found |
 | `archive.sh` | Keeps every session transcript, indexed by time and lineage (`sweep`, `hook`, `query`, `lineage`, `restore`, `verify`, `where`). | `archivist` (`lineage`), operator |
 | `law-synth.sh` | Regenerates the statute page of a configured wiki from the statute book; does nothing when no wiki is configured. | `rule` (its synth hook) |
 | `wiki-commit.sh` | Under a lock, stages the named files in a wiki checkout, commits and pushes; a failed push undoes the commit. | `rule`, `dwarf` |
@@ -211,9 +189,7 @@ Acceptance installs a release on a clean machine and drives one bead through the
 | `testenv/doctor-check.sh` | During the image build, checks that every runtime-tier program in `deps.toml` is on `PATH` or waived. | `testenv/Containerfile` |
 | `testenv/doctor-waivers` | Programs deliberately absent from the image, each with a reason. | `doctor-check.sh` |
 | `testenv/shots-capture.mjs` | Captures page screenshots at given widths with a headless browser. | `testenv` |
-| `testenv/factory-probe.mjs` | Measures a rendered page and writes screenshots. | no caller found |
 | `test-fixtures/` | Copies of an external provision and teardown action, read by a `spira-lint` workflow rule. | `spira-lint` |
-| `testdata/` | Two sample sentinel logs. | no reader found |
 
 ## Data files
 
@@ -229,5 +205,4 @@ Acceptance installs a release on a clean machine and drives one bead through the
 | `perf-probes` | `name<TAB>command` rows: read paths timed end to end. | `perf-watch`, the `watch.perf` runtime task |
 | `inventory-deny` | Extra regular expressions the inventory lint refuses; ships empty. | `spira-lint`, `release-notes.sh` |
 | `payload-argv-lint-allow` | Exceptions to the payload-on-argv lint. | `spira-lint` |
-| `actors.example` | Example mapping of commit authors to a class. | no reader found |
 | `claude-plugins/` | A plugin marketplace with one plugin, `spira-sub`, whose server command is `spira-sub channel --as concierge`, plus the managed settings that admit it. | `install`, `concierge.sh` |

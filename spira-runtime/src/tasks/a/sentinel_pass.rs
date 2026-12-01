@@ -8,7 +8,7 @@
 //! `systemd-run`); the pass *does* start a long leg the catalogue omits: CHECK 6 dispatches
 //! `landing-pass land` as transient unit `spira-landing` (`dispatch.rs:238-300`), distinct from
 //! the `landing-pass --pass` timer ([[landing]]). Also forks `strand check` (`pass.rs:575`),
-//! `reflect.sh` (`judge.rs:82`) and `bash -c` lib.sh seams (`main.rs:62`, `holds.rs:113-119`).
+//! the reflect leg (`judge.rs:82`) and `bash -c` lib.sh seams (`main.rs:62`, `holds.rs:113-119`).
 //!
 //! ## Tick
 //!
@@ -30,7 +30,7 @@
 //! | `session_gone[holder]` | `spira_config::session::session_gone` (`lifecycle.rs:336`) | library, unchanged |
 //! | `landing_status` | `$SPIRA_RUN/landing.status`, `landing.progress` (`dispatch.rs:177-236`) | the `landing` task's carried state / `unit.ran` body (unverified shape) |
 //! | `landing_active` | `systemctl is-active spira-landing` (`dispatch.rs:58-71`) | `unit.facts` |
-//! | `pilgrimages` | `pilgrimage.sh check` (`pass.rs:554-570`) | pilgrimage library verb (unverified: script today) |
+//! | `pilgrimages` | the epic check (`pass.rs:554-570`) | pilgrimage library verb |
 //! | `strand` | `strand check` (`pass.rs:573-588`) | strand library `check` |
 //! | `skew`, `world` | `release_skew` (`call.rs:467-485`) | library |
 //! | `inference_last` | `$SPIRA_RUN/inference.cooldown` (`judge.rs:54-59`) | carried state |
@@ -67,7 +67,7 @@
 //! | `sentinel-pass.pilgrimage_close` (`pass.rs:555`) | store | 30 s (unverified) | pass id | — |
 //! | `sentinel-pass.ask` (`mail send concierge --kind question`, `pass.rs:258-293`; land escalation `dispatch.rs:135-163`) | store | 5 s | subject; refused while an open ask carries it (`pass.rs:300-327`) | cooldown `SPIRA_LAND_ESCALATE_EVERY` |
 //! | `sentinel-pass.incident_event` (lib.sh `event` seam: `queue.starved`, `holds.rs:113-119`) | store | 5 s | `(kind, target, title)` | already asked while the finding stands |
-//! | `sentinel-pass.reflect` (`unit.start` of `reflect.sh <ids>`, `judge.rs:76-92`) | unit | 10 s | cooldown window | in cooldown; progressed > 0 |
+//! | `sentinel-pass.reflect` (`unit.start` of the reflect leg over the ids, `judge.rs:76-92`) | unit | 10 s | cooldown window | in cooldown; progressed > 0 |
 //! | `sentinel-pass.phase_metric` (`tsd-write --family sentinel-phase`, `pass.rs:177-207`) | host (in-process otel) | 1 s | `(pass, check)` | — |
 //! | emits `call.wanted` to [[sentinel-call]] | — (Emit) | — | pass id | — |
 //!
@@ -98,7 +98,7 @@
 //! `spira-sentinel-prod.service`/`.timer`, `world guard`; ~280 children/pass: `bd` (list, ready, sql,
 //! label, note, close, recompute-blocked), `spira-lc` (list, show, event, fact, hold, unhold),
 //! `spira-claim ready-count`, `hel holder-alive/stop-holder`, `systemctl`, `systemd-run`, `tsd-write`,
-//! `pilgrimage.sh`, `strand`, `watchtower` ×12, `reflect.sh`, `mail`, `bash -c lib.sh` (probe +
+//! the epic check, `strand`, `watchtower` ×12, the reflect leg, `mail`, `bash -c lib.sh` (probe +
 //! seams). Keys (`cfg.rs:224-247,425-476`): `SPIRA_RUN`, `SPIRA_DB`, `SPIRA_SCOPE_LABEL`,
 //! `SPIRA_ASK_LABEL`, `SPIRA_NO_LOOP_LABEL`, `SPIRA_QUEUE_WAIT_LABEL`, `SPIRA_OPEN_CHILDREN_LABEL`,
 //! `SPIRA_RED_TRACKER_LABEL`, `SPIRA_WORK_CLOSE_TYPES`, `SPIRA_RECLAIM_GRACE_SECS`, `SPIRA_LAND_MAXSEC`,
@@ -108,7 +108,7 @@
 //! ## The port
 //!
 //! Every check of the pass, in today's order, over the sentinel library's pure entries:
-//! CHECK 1 (`sentinel::pilgrimage`, `pilgrimage.sh check` ported: the label-scoped epics of the
+//! CHECK 1 (`sentinel::pilgrimage`: the label-scoped epics of the
 //! content rows, a live unlanded push-mode child branch read in the probe defers, the marker is
 //! the carry's `announced`, dropped when the epic grows or its close fails); CHECK 2's reaper
 //! (`sentinel::checks::stale_leases`: a live holder is stopped and reclaimed on a later pass, a
@@ -124,8 +124,8 @@
 //! and a pass must stay silent when nothing changed, so the probe's deadline is the pass budget,
 //! 60 s); 3b (queue waiters); 3c (`open_children` over the claimable rows in scope plus the
 //! claim's ready answer, `landed_red_trackers` closed); 7's hand-off; and 8
-//! (`should_judge` with the carry's cooldown, the leg `spira-runtime reflect <ids>` — `reflect.sh`
-//! ported into `sentinel::reflect` — started as a unit appending to `reflect.log`).
+//! (`should_judge` with the carry's cooldown, the leg `spira-runtime reflect <ids>`, in
+//! `sentinel::reflect`, started as a unit appending to `reflect.log`).
 //!
 //! The label and note writes go through the store's doors; `recompute-blocked`
 //! has no door yet, so CHECK 3's act refuses naming the verb rather than fork bd. CHECK 1's
@@ -513,7 +513,7 @@ fn progress(acts: &[Act]) -> u32 {
     acts.iter().filter(|a| matches!(a.effect.as_str(), LC_EVENT | PILGRIMAGE_CLOSE | STRAND | LC_CLOSE)).count() as u32
 }
 
-/// CHECK 1 (`pilgrimage.sh check`): each complete epic of the partition announced and closed
+/// CHECK 1: each complete epic of the partition announced and closed
 /// once; a marker dropped when its epic grew again.
 fn check1(next: &mut Carry, beads: &[sentinel::model::Bead], snap: &Snapshot, acts: &mut Vec<Act>) {
     use sentinel::pilgrimage::{self, Step};
@@ -1183,8 +1183,8 @@ pub fn reflect_ids(args: impl IntoIterator<Item = String>) -> Vec<String> {
     args.into_iter().flat_map(|a| a.split_whitespace().map(str::to_string).collect::<Vec<_>>()).collect()
 }
 
-/// `sentinel-pass.reflect`: CHECK 8's inference leg as a unit (`spira-runtime reflect <ids>`, the
-/// ported `reflect.sh`), appending to `$SPIRA_RUN/reflect.log`; one model call runs for minutes.
+/// `sentinel-pass.reflect`: CHECK 8's inference leg as a unit (`spira-runtime reflect <ids>`),
+/// appending to `$SPIRA_RUN/reflect.log`; one model call runs for minutes.
 pub fn reflect(e: &Effects, spec: &EffectSpec) -> Result<String, String> {
     let w = write_of(&spec.input, REFLECT)?;
     let reflect_bin = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).map(|d| d.join(REFLECT_BIN)).find(|p| p.is_file()).ok_or_else(|| format!("{REFLECT_BIN} not found on PATH"))?;

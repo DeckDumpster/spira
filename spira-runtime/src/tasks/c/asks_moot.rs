@@ -18,30 +18,28 @@
 //! ```
 //!
 //! - Source: `spira-lc content list --all --limit 0 --label-any "insight,$SPIRA_ASK_LABEL,overseer" --json`
-//!   (`cockpit/db.sh:71-79`, called at `moot-sweep.sh:36`), guarded by `.beads` existing
-//!   (`db.sh:34-38`, `moot-sweep.sh:32-35`). In-process: `content list` over `LcClient` (S7a).
+//!   guarded by `.beads` existing. In-process: `content list` over `LcClient` (S7a).
 //! - Filter: ask-labelled, status exactly `open`, carrying `^\s*MOOT-WHEN:\s*(.+)$`
-//!   (`moot-sweep.sh:70-87`). An ask with no MOOT-WHEN never enters the snapshot (invariant 1,
-//!   `:17-19`).
-//! - Unreachable store → snapshot error; nothing decided (`moot-sweep.sh:36-39`).
+//!   An ask with no MOOT-WHEN never enters the snapshot (invariant 1).
+//! - Unreachable store → snapshot error; nothing decided.
 //!
 //! ## Decide
 //!
 //! 1. `decide(&Snapshot) -> Vec<Check{id, pred}>`.
 //! 2. On the check outcome: `rc == 0` → `Resolve{id, reason: "auto-resolved: MOOT-WHEN
-//!    predicate cleared — <pred> → exit 0. Evidence: <first 300 bytes>"}` (`:52-58`);
-//!    `rc == 124` → timeout, ask stays open, counted as error (`:64-66`); any other rc → still
-//!    live (`:67-68`). A failed probe never reads as cleared (invariant 2, `:21-22`).
+//!    predicate cleared — <pred> → exit 0. Evidence: <first 300 bytes>"}`;
+//!    `rc == 124` → timeout, ask stays open, counted as error; any other rc → still
+//!    live. A failed probe never reads as cleared (invariant 2).
 //!
-//! No carried state. Fixtures: none in-tree for the script (no `test-moot-sweep*.sh` found);
+//! No carried state. Fixtures: none in-tree for the script;
 //! `resolve.rs` unit tests cover the resolve half. T5 fixtures must be captured first.
 //!
 //! ## Act
 //!
 //! | Effect | Class | Deadline | Idempotency key | Refuses |
 //! |---|---|---|---|---|
-//! | `asks.moot.check` | host | 30 s (`SPIRA_MOOT_TIMEOUT`, `:50`) | `<ask id>/<hash(pred)>/<tick>` | empty predicate; a child `bash -c`, the one fork that stays |
-//! | `asks.moot.resolve` | store | 15 s | `<ask id>/resolve` | an id that is a work bead (has a lifecycle row and is no ask, `resolve.rs:61-70`); cannot-tell on either check (`resolve.rs:56-59,70`); actor fixed `claude` (invariant 3, `:24-25`) |
+//! | `asks.moot.check` | host | 30 s (`SPIRA_MOOT_TIMEOUT`) | `<ask id>/<hash(pred)>/<tick>` | empty predicate; a child `bash -c`, the one fork that stays |
+//! | `asks.moot.resolve` | store | 15 s | `<ask id>/resolve` | an id that is a work bead (has a lifecycle row and is no ask, `resolve.rs:61-70`); cannot-tell on either check (`resolve.rs:56-59,70`); actor fixed `claude` (invariant 3) |
 //! | `asks.moot.withdraw` | store | 15 s | `<work id>/withdraw/<ask id>` | terminal work bead (`resolve_main.rs:61-65`); exit 1/3 quiet (`resolve.rs:97`) |
 //!
 //! `resolve` folds today's sequence: for an ask on the ask machine, `spira-lc close-ask --exit
@@ -52,21 +50,21 @@
 //! ## Silence
 //!
 //! An idle tick (no open ask carries MOOT-WHEN, or every predicate is still live) emits the
-//! observe and the check outcomes only — no `Emit`, no inbox line. The summary line
-//! (`moot-sweep.sh:89`) is dropped. A **timeout** is not silent today in effect (it only
+//! observe and the check outcomes only — no `Emit`, no inbox line. The summary line is
+//! dropped. A **timeout** is not silent today in effect (it only
 //! prints); proposed: a predicate that times out three ticks running emits one inbox line
 //! (new behaviour, flag for Ryan).
 //!
 //! ## Replaces
 //!
 //! - `spira-moot-sweep-prod.{service,timer}` (`TimeoutStartSec=300`). No watchd row.
-//! - Children per pass: `. conf.sh` via `db.sh:24`; `spira-lc content list`; `python3`; per ask
+//! - Children per pass: `. conf.sh`; `spira-lc content list`; `python3`; per ask
 //!   `timeout 30 bash -c <pred>`; on cleared `resolve`, which forks `timeout 5 spira-lc
 //!   content show`, `spira-lc show`, `spira-lc close`, `spira-lc close-ask|withdraw-ask`
 //!   (`resolve_main.rs:17-70`). **Catalogue lists `lib.sh, bd`: the code sources `conf.sh`,
 //!   uses no `bd`, and forks `python3` and the `resolve` binary.**
 //! - Pinned keys: `SPIRA_DB`/`COCKPIT_DB`, `SPIRA_ASK_LABEL`, `SPIRA_MOOT_TIMEOUT` (env default
-//!   30, unregistered), `SPIRA_RESOLVE_SH` (test seam, `:44`).
+//!   30, unregistered), `SPIRA_RESOLVE_SH` (test seam).
 //!
 //! ## Reverse
 //!
@@ -284,7 +282,7 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
 }
 
 /// The asks a `content list --json` answer holds that this task checks: ask-labelled, status
-/// exactly `open`, carrying a `MOOT-WHEN:` line (moot-sweep.sh's filter). An ask without one
+/// exactly `open`, carrying a `MOOT-WHEN:` line (the sweep's filter). An ask without one
 /// never enters the snapshot (invariant 1).
 pub fn moot_asks(list_json: &str, ask_label: &str) -> Result<Vec<Ask>, String> {
     let doc: serde_json::Value = serde_json::from_str(list_json).map_err(|e| format!("content list did not answer JSON: {e}"))?;

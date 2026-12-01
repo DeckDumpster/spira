@@ -1,4 +1,4 @@
-//! CHECK 1, `pilgrimage.sh check` in Rust: an epic of the partition whose every child is
+//! CHECK 1: an epic of the partition whose every child is
 //! closed is announced to its subscribers and then closed; one that grows again is reopened
 //! by clearing its marker. Pure: the epic set comes from the content rows (an epic and the
 //! beads naming it as `parent` or by a `parent-child` dependency), the markers and the live

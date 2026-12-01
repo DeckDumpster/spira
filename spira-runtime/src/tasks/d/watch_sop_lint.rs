@@ -1,6 +1,6 @@
 //! # watch.sop_lint — contract
 //!
-//! Replaces `spira-sop-lint-prod`. That unit runs `ExecStartPre=world guard`, then `ExecStart=spira/sop-lint-watch.sh`, with stdout and stderr appended to `run/sop-lint.log` and TimeoutStartSec=300. Pattern P1. Part of [[scheduler-consolidation-2026-11-03]].
+//! Replaces `spira-sop-lint-prod`. That unit runs `ExecStartPre=world guard`, then a shell script as `ExecStart`, with stdout and stderr appended to `run/sop-lint.log` and TimeoutStartSec=300. Pattern P1. Part of [[scheduler-consolidation-2026-11-03]].
 //!
 //! ## Tick
 //!
@@ -20,7 +20,7 @@
 //!
 //! `decide(snap) -> Vec<Act>` is pure, and there is no carry. It reuses `sop::logic::lint` (`sop/src/logic.rs:470-503`) over the shelf map, together with `validate` per SOP.
 //!
-//! The decision follows the script (`spira/sop-lint-watch.sh:10-20`):
+//! The decision follows the script:
 //!
 //! | Snapshot | Act | Today's exit |
 //! |---|---|---|
@@ -32,7 +32,7 @@
 //! **No carry, by parity.** A standing finding re-files every hour, as it does today. The incident machinery deduplicates by reference: the reference is `incident:<slug of title>` (`incident/src/main.rs:429-432`), and an open or unclosed hit is bumped and noted, not re-filed (`incident/src/run.rs:132-142`).
 //!
 //! **Fixtures:**
-//! - `sop-lint-watch.sh --selftest`, with its three cases clean, finding and blind (`:21-33`)
+//! - the script's selftest, with its three cases clean, finding and blind
 //! - `sop/src/logic/tests.rs:461` (`lint_reports_failures_and_refuses_an_unreadable_shelf`)
 //!
 //! ## Act
@@ -53,8 +53,8 @@
 //! - **Units:** `spira-sop-lint-prod.service` and `spira-sop-lint-prod.timer`. There is no watchd row.
 //! - **Children forked today:**
 //!   - `world guard` (ExecStartPre)
-//!   - `sop lint` (`sop-lint-watch.sh:12`), which in turn forks `bash -c . lib.sh; bdjson memories` (`sop/src/real.rs:29-31`)
-//!   - `incident.sh file` (`sop-lint-watch.sh:9`), which sources `lib.sh` and execs `incident` (`spira/incident.sh:31-36`)
+//!   - `sop lint`, which in turn forks `bash -c . lib.sh; bdjson memories` (`sop/src/real.rs:29-31`)
+//!   - `incident.sh file`, which sources `lib.sh` and execs `incident` (`spira/incident.sh:31-36`)
 //! - **Config pinned (S10):** `SOP_LINT_SOP` and `SOP_LINT_FILER` are test seams and drop away. Pinned are the sop word cap (key unverified) and the incident filer's `SPIRA_DB`.
 //!
 //! ## Reverse
@@ -148,7 +148,7 @@ pub fn decide(snap: &Snapshot, _cfg: &Config) -> Vec<EffectSpec> {
         return vec![];
     }
     let (code, out) = lint(snap);
-    // `sop-lint-watch.sh:13-18`: the blind refusal is read from the output, before the code.
+    // The blind refusal is read from the output, before the code.
     let title = if out.contains("could not read the shelf") {
         BLIND_TITLE
     } else if code != 0 {

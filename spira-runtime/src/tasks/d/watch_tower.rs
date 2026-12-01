@@ -66,7 +66,7 @@
 //! - **`watch.tower.drain_check`** is today's `world drain-check` (`escalate.rs:100-108`).
 //! - **`watch.tower.log`** keeps `<ISO> spira: watchtower: <msg>` (`log.rs:1-7`) in `run/watchtower.log` (unit stdout) for the swept/nominal/slow-probe lines (`mod.rs:33-77`).
 //!
-//! **Dropped:** `moot-sweep.sh --apply` (`escalate.rs:382-399`) is the same script `spira-moot-sweep-prod` runs every 15 min. It becomes [[asks-moot]] and is not repeated here.
+//! **Dropped:** the moot sweep (`escalate.rs:382-399`) is the same script `spira-moot-sweep-prod` runs every 15 min. It becomes [[asks-moot]] and is not repeated here.
 //!
 //! ## Silence
 //!
@@ -79,14 +79,14 @@
 //!   - `systemctl` ×2 (`failed_units.rs:33`, `cpu_throttle.rs:105`)
 //!   - `spira-lc` (`lc.rs:49`)
 //!   - `bdq` (`escalate.rs:47`)
-//!   - `bash` ×5: pipeline probe, suites.sh, branch-guard, incident.sh, moot-sweep.sh (`collect.rs:239,454,472`, `seams.rs:53`, `incident.rs:133`, `escalate.rs:388`)
+//!   - `bash` ×5: pipeline probe, suites.sh, branch-guard, incident.sh, the moot sweep (`collect.rs:239,454,472`, `seams.rs:53`, `incident.rs:133`, `escalate.rs:388`)
 //!   - `testenv` (`collect.rs:457`)
 //!   - `release` (`collect.rs:356`)
 //!   - `df` ×2 (`collect.rs:413`, `disk_mem.rs:45`)
 //!   - `world drain-check` (`escalate.rs:104`)
 //! - Keys pinned (`main.rs:167-210`): `SPIRA_WATCHTOWER_START_TIMEOUT_S`, `_PROBE_TIMEOUT_S`, `SPIRA_DB`, `SPIRA_HOME_REPO`, `SPIRA_ASK_LABEL`, `SPIRA_SNAP_STALE_S`, `SPIRA_QUEUE_THROTTLE_OVERRIDE`, plus the ~25 env-only keys read by `getenv` with defaults (`SPIRA_WATCH_GATE_*`, `SPIRA_DISK_WARN_PCT`, `SPIRA_MEM_WARN_MB`, `SPIRA_CPU_THROTTLE_*`, `SPIRA_IDLE_WHILE_READY_N`, …). S10 must register these, because today they bypass the toml (`main.rs:83-96`).
 //!
-//! Catalogue differs: the timed sweep forks no `gh`. gh is `pr_stall`'s (`pr_stall.rs:79-83`), a sentinel subcommand. `world` is the `drain-check` call, and `bash` ×6 includes `moot-sweep.sh`, which duplicates the moot-sweep unit.
+//! Catalogue differs: the timed sweep forks no `gh`. gh is `pr_stall`'s (`pr_stall.rs:79-83`), a sentinel subcommand. `world` is the `drain-check` call, and `bash` ×6 includes the moot sweep, which duplicates the moot-sweep unit.
 //!
 //! ## Reverse
 //!

@@ -159,7 +159,12 @@ bead = "sp-kt2heg"
 [[use_case]]
 id = "UC-gate-verdict-19"
 tier = "T2"
-statement = "`gate-locks.sh` reports FREE, HELD (with PID) or STALE. A lock whose holder PID is dead but whose PGID has a live member (inherited fd) is HELD. A lock that does not exist is not listed."
+statement = "A gate lock report gives FREE, HELD (with PID) or STALE. A lock whose holder PID is dead but whose PGID has a live member (inherited fd) is HELD. A lock that does not exist is not listed."
+
+[use_case.uncovered]
+reason = "the lock report script was deleted with nothing calling it, and its test with it; `gate status` is the supported read"
+date = "2026-11-30"
+bead = "sp-p72hr6"
 
 [[use_case]]
 id = "UC-gate-verdict-20"

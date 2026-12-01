@@ -190,7 +190,7 @@ bead = "sp-6yu1y8"
 [[use_case]]
 id = "UC-ops-detection-remediation-34"
 tier = "T1"
-statement = "`hold.sh` claims the bead, writes a pidfile and heartbeat, and refuses a double hold; `unhold.sh` removes both and kills the heartbeat; `hold_alive`/`holder_alive`/`spira_holder_witnesses` report held while the holder lives and unheld after release or death."
+statement = "`hold_alive`/`holder_alive`/`spira_holder_witnesses` report held while the holder lives and unheld after release or death."
 
 [[use_case]]
 id = "UC-ops-detection-remediation-35"
@@ -209,7 +209,7 @@ statement = "dwarf.sh's lapse-record write and the watchtower lapse reader agree
 [[use_case]]
 id = "UC-ops-detection-remediation-38"
 tier = "T1"
-statement = "Neither `mimir-trigger.sh` nor `groom-trigger.sh` files a second trigger bead when two callers race the list-then-create dedup check (a lock, not a timing window, closes the race)."
+statement = "Neither the Mimir trigger nor `groom-trigger.sh` files a second trigger bead when two callers race the list-then-create dedup check (a lock, not a timing window, closes the race)."
 
 [use_case.uncovered]
 reason = "gap G10: neither trigger takes a lock around its dedup check yet; the fix is sp-fhzib.4's scope, reopened separately and not yet landed"

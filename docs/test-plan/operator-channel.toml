@@ -159,7 +159,7 @@ statement = "Component escalations (for example skew.sh check --escalate) carry 
 [[use_case]]
 id = "UC-operator-channel-26"
 tier = "T1"
-statement = "verify-asks.sh --apply closes an open ask whose VERIFY: command exits 0 (the close reason quotes the command). It leaves failing or VERIFY-less asks open,…"
+statement = "The asks.verify task closes an open ask whose VERIFY: command exits 0 (the close reason quotes the command). It leaves failing or VERIFY-less asks open,…"
 
 [[use_case]]
 id = "UC-operator-channel-27"

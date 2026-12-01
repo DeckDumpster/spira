@@ -211,7 +211,7 @@ SPIRA_TOML_FILE="$(spira_toml_file)"
 # stderr before exiting non-zero.
 #
 # `return`, NOT `exit` (unlike spira_toml_read's old exit-127 case this replaces): a handful
-# of callers — schema.sh, schema-apply.sh, configure.sh — source conf.sh as
+# of callers — schema.sh among them — source conf.sh as
 # `. conf.sh || true` ON PURPOSE, because they have their own bash-level fallback for every
 # value they read (schema_name's `${SPIRA_ASK_LABEL:-needs-operator}`, for one) and would
 # rather degrade than die when the box's spira-config cannot be resolved. `exit` kills the

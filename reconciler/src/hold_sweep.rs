@@ -320,7 +320,7 @@ impl Env for Live<'_> {
                     placer,
                     &format!("HOLD SWEEP: manual hold on {bead} is {} old", age_h(hold.since, now)),
                     &format!(
-                        "bead: {bead}\nplaced by {}\nreason: {reason}\n\nCheck whether that condition still holds; if it does not, lift it (unhold.sh {bead}).\n",
+                        "bead: {bead}\nplaced by {}\nreason: {reason}\n\nCheck whether that condition still holds; if it does not, lift it (spira-lc unhold {bead} manual <actor> --reason <why>).\n",
                         hold.actor.as_deref().unwrap_or("unknown")
                     ),
                 )
@@ -551,6 +551,20 @@ mod tests {
                 panic!("{} mail refused by lint: {e}\n{}", action.name(), m.body);
             }
         }
+    }
+
+    #[test_id(t7sbwui)]
+    #[test]
+    fn the_manual_hold_reminder_names_the_command_that_lifts_it() {
+        let lc = |_: &[&str]| -> Result<String, String> { Ok(String::new()) };
+        let body = std::cell::RefCell::new(String::new());
+        let send = |m: &Mail| -> Result<(), String> {
+            body.replace(m.body.clone());
+            Ok(())
+        };
+        let mut live = Live { lc: &lc, send: &send, mail_root: PathBuf::from("nonexistent"), actor: "reconciler".into(), now: 100_000 };
+        live.act(&held("sp-k1qi8v"), &Action::RemindManual).unwrap();
+        assert!(body.borrow().contains("lift it (spira-lc unhold sp-k1qi8v manual <actor> --reason <why>)"), "{}", body.borrow());
     }
 
     #[test_id(tmqxm4u)]

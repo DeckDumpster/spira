@@ -67,8 +67,8 @@ fn id_prefix_colon(line: &str) -> Option<String> {
 }
 
 /// The bead id a single commit subject names as landed, by the three forms the harness
-/// writes plus the dwarf prefix form (mimir-trigger.sh `_count_landings`'s awk program).
-/// Dispatch is mutually exclusive and ordered exactly as the awk program's pattern blocks:
+/// writes plus the dwarf prefix form.
+/// Dispatch is mutually exclusive and ordered:
 /// `spira: land ` first, then any `spira/`, then the bare prefix form.
 pub fn landing_id(line: &str) -> Option<String> {
     if let Some(rest) = line.strip_prefix("spira: land ") {

@@ -7,8 +7,8 @@ pub struct Cfg {
     pub spira_run: PathBuf,
     /// Where the scheduler keeps the cockpit document; none without a runtime directory.
     pub cockpit_view_dir: Option<PathBuf>,
-    /// The REAL `spira/` install directory (where `lib.sh` and `cockpit/moot-sweep.sh`'s
-    /// sibling actually live), found via `main::lib_sh_dir` — never `$SPIRA_HOME`, which a
+    /// The REAL `spira/` install directory (where `lib.sh` and its
+    /// siblings actually live), found via `main::lib_sh_dir` — never `$SPIRA_HOME`, which a
     /// caller may point elsewhere for data purposes while still expecting lib.sh's actual
     /// code (sp-lnmbq: the idle-while-ready fixture does exactly this).
     pub lib_sh_dir: String,

@@ -11,8 +11,8 @@
 # possible (cargo refuses a `.` in a binary target name). See incident/DESIGN.md
 # "Decisions".
 #
-# RESOLVED VIA `command -v`, NEVER A BARE `exec incident` (scar, sp-0ekp7 — the same fix
-# mimir-trigger.sh needed). bash's `exec` builtin falls back to a CWD-relative lookup
+# RESOLVED VIA `command -v`, NEVER A BARE `exec incident` (the same fix
+# mimir-trigger needed). bash's `exec` builtin falls back to a CWD-relative lookup
 # when its PATH search finds nothing — even with "." nowhere in PATH — and this
 # checkout's own crate source directory, incident/ at the repo root, collides with the
 # binary's bare name whenever a caller's working directory is the checkout root. `command

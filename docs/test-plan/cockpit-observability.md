@@ -183,7 +183,7 @@ The cockpit gives the operator a view of Spira that is **read-only and honest**.
   - Loom (`/api/beads`, `/api/ops`, `model.js`)
   - `ready.sh` (the readiness verdict)
   - `ctx-meter` (status line, context and rate-limit meter)
-  - `tokens.sh` and `model-switch-report.sh` (spend attribution)
+  - spend attribution (the pane counts tokens in process)
 
   Every renderer must fit its geometry and propagate `?`.
 - **Layout.** The tmux layout (`cockpit/layout.sh`, `cockpit/rebuild.sh`) must:
@@ -258,7 +258,7 @@ The cockpit gives the operator a view of Spira that is **read-only and honest**.
 | UC-cockpit-observability-36 | `ctx-meter` session records: the status-line refresh writes a session record that `env` picks by newest transcript among records touched within the idle limit. A stale, deleted or corrupt record means "no session". | CON, REC | T1 cert |
 | UC-cockpit-observability-37 | `ctx-meter` limits:<br>• burn rate is measured over the span, not pairwise;<br>• a projection appears only if the window fills before it resets;<br>• flat, single-sample, short or 1-point histories project nothing;<br>• a reset is a boundary;<br>• an absent or malformed window renders nothing (never 0%);<br>• the sample file is pruned to 6 h and deduplicated;<br>• env mode prints `-` or `?`;<br>• the line is ≤110 columns. | COR, FC | T1 cert |
 | UC-cockpit-observability-38 | (retired: `statusline-check.py` had no caller once doctor.sh dropped the status-line section.) | - | - |
-| UC-cockpit-observability-39 | Attribution and reports:<br>• `tokens.sh` attributes turns to dwarf, archivist or session, deduplicated by message id;<br>• `model-switch-report.sh` gives $/bead as `$?` (never `$0`) with no cost data;<br>• `released-defects.sh` counts only introductions that reached base before the fix, and gives `?` for an unresolvable repo. | COR, FC | T1 cert (tokens, report); T2 bCI (released-defects, real git) |
+| UC-cockpit-observability-39 | Attribution and reports:<br>• `released-defects.sh` counts only introductions that reached base before the fix, and gives `?` for an unresolvable repo. | COR, FC | T2 bCI (real git) |
 | UC-cockpit-observability-40 | `cockpit/resolve.sh` exits non-zero and relays bd's complaint (from stdout or stderr) on a failed close, and prints `resolved` on success. | FC, OBS | T1 cert |
 
 ### D. Layout (layout.sh / rebuild.sh / tmux)
@@ -312,7 +312,7 @@ Current cost is the ci_secs from main-push run 35947142904. The Rust sources car
 | 36 | the retired ctx-pointer suite (13) | T1, 5 | KEEP |
 | 37 | the retired limits suite (28) | T1, 13 | KEEP (exemplary). An optional speed-up is to generate the blobs once per file. |
 | 38 | (test-statusline.sh retired with its subject) | - | DELETED |
-| 39 | the retired tokens suite (8); test-model-switch-report.sh (6); test-released-defects.sh (5) | T1/T1/T3: 16 + 1 + 8 | KEEP tokens and report. Investigate the 16 s for 4 runs of tokens.sh (header says under 1 s; possibly scanning a real transcript dir, a hermeticity leak). released-defects: **DEMOTE-TO-T2**, with a bd graph JSON fixture and real git. |
+| 39 | test-released-defects.sh (5) | T3: 8 | released-defects: **DEMOTE-TO-T2**, with a bd graph JSON fixture and real git. |
 | 40 | test-resolve-output.sh (7) | T1, 1 | KEEP. Fix: a missing subject exits 0 ("SKIP"); make it 77 or a failure. |
 | 41 | test-cockpit-layout-identity.sh (5); the retired rebuild suite::health tag/one session pane | T2 tmux, 3 | KEEP one tmux case in the shared-server suite. **DEMOTE the predicate to T1** over argv strings. |
 | 42 | the retired layout-mail suite (5 groups); the retired rebuild suite::mail build | T2 tmux: 5 + part of 18 | **MERGE** layout-mail INTO a shared-tmux-server suite with rebuild. Drop rebuild's mail build case, which duplicates it. |

@@ -257,9 +257,8 @@ mod tests {
     #[test_id(th3i9bi)]
     #[test]
     fn the_store_callers_name_no_bd() {
-        let files: [(&str, &str); 6] = [
+        let files: [(&str, &str); 5] = [
             ("spira/deploy.sh", include_str!("../../spira/deploy.sh")),
-            ("spira/schema-apply.sh", include_str!("../../spira/schema-apply.sh")),
             ("spira/schema.sh", include_str!("../../spira/schema.sh")),
             ("spira/pre-activate.sh", include_str!("../../spira/pre-activate.sh")),
             ("env_bootstrap.rs", include_str!("../../spira-config/src/env_bootstrap.rs")),

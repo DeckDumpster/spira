@@ -9,7 +9,7 @@
 # not be read — and must never be read as "nothing holds them"
 # (law-a-control-that-cannot-check-must-refuse).
 #
-# Iterates existing `spira/*` branches, the same way held.sh does, rather than querying every
+# Iterates existing `spira/*` branches rather than querying every
 # open bead and deriving its branch name: a bead with no branch cut yet holds nothing by
 # construction, and a branch whose bead was closed or deleted is skipped without failing the
 # run — both fall out of walking branches that exist rather than beads that might.

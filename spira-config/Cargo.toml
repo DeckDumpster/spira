@@ -30,11 +30,6 @@ path = "tests/fresh_clone.rs"
 required-features = ["integration"]
 
 [[test]]
-name = "hold_scripts"
-path = "tests/hold_scripts.rs"
-required-features = ["integration"]
-
-[[test]]
 name = "locate_parity"
 path = "tests/locate_parity.rs"
 required-features = ["integration"]
@@ -87,11 +82,6 @@ required-features = ["integration"]
 [[test]]
 name = "cadence_tool"
 path = "tests/cadence_tool.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "configure_tool"
-path = "tests/configure_tool.rs"
 required-features = ["integration"]
 
 [[test]]

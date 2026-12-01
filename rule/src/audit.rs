@@ -320,7 +320,7 @@ mod tests {
     #[test_id(tdqarnp)]
     #[test]
     fn prose_after_a_script_name_is_not_a_verb() {
-        let r = extract_refs("the stamp is read by mimir-trigger.sh reads it; bead.sh status works");
+        let r = extract_refs("the stamp is read by groom-trigger.sh reads it; bead.sh status works");
         assert_eq!(r[0].verb, None);
         assert_eq!(r[1].verb.as_deref(), Some("status"));
     }
