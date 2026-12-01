@@ -52,6 +52,8 @@ SHIM
 chmod +x "$nix_bin/nix"
 
 cd /root/tree
+# The container image's own apt hook deletes downloaded .debs mid-install; the real build has none.
+rm -f /etc/apt/apt.conf.d/docker-clean
 bash -x round-vm/ami-setup.sh /root/tree "$toolchain" /root/.cargo
 
 # Names the recipe's cargo commands pass to -p must each resolve to exactly one package.

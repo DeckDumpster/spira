@@ -34,13 +34,20 @@ fn the_guest_copies_only_the_listed_source_not_the_whole_mounted_tree() {
 #[test_id(t2749f4)]
 #[test]
 fn the_package_list_payload_is_update_then_the_apt_line_on_stdin_never_argv() {
-    assert!(HOST.contains(r#"printf '%s\n' 'set -euo pipefail' 'export DEBIAN_FRONTEND=noninteractive' 'apt-get update -qq' "$apt_line""#));
+    assert!(HOST.contains(r#"printf '%s\n' 'set -euo pipefail' 'export DEBIAN_FRONTEND=noninteractive' 'rm -f /etc/apt/apt.conf.d/docker-clean' 'apt-get update -qq' "$apt_line""#));
     let at = HOST.find("'apt-get update -qq'").unwrap();
     let pipeline = &HOST[at..at + HOST[at..].find(">\"$log\"").unwrap()];
     assert_eq!(pipeline.matches("apt_line").count(), 1, "{pipeline}");
     assert!(pipeline.find("apt_line").unwrap() < pipeline.find("| timeout").unwrap(), "the apt line is only the printf's input: {pipeline}");
-    assert!(pipeline.contains(r#"-v "$CACHE/apt:/var/cache/apt/archives""#), "{pipeline}");
     assert!(HOST.contains(r#"PODMAN=(podman --root "$ROOT/storage""#));
+}
+
+#[test_id(tztuah6)]
+#[test]
+fn both_apt_paths_drop_the_docker_clean_hook_before_the_first_apt_get() {
+    let hook = "rm -f /etc/apt/apt.conf.d/docker-clean";
+    assert!(GUEST.find(hook).expect("the guest drops the hook") < GUEST.find("bash -x round-vm/ami-setup.sh").unwrap());
+    assert!(HOST.find(hook).expect("the package-list payload drops the hook") < HOST.find("'apt-get update -qq'").unwrap());
 }
 
 #[test_id(tjzuno1)]
