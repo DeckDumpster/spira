@@ -29,9 +29,8 @@ logs to `<run>/unit-run-dbus.log`.
 unit names of the form `run-r<hex>.service` are collapsed to `run-*.service` in the label.
 
 **Library:** `dbus::{Conn, Msg, Val, bus_path, unit_object_path, encode_call, encode_call_with, encode_signal,
-encode_empty_return, decode, message_len}`; `watch::{Tracker, Next, arm, subscribe, catch_up, step, unit_name,
-metric_unit, superseded, restart_now, MANAGER, MATCH_RULES}`; and `Record`, `record_fields`, `Triggers`,
-`Backlog`, `written_ids`, `ensure_io_accounting`.
+encode_empty_return, decode, message_len}`; `watch::{Tracker, Next, unit_name, MANAGER, MATCH_RULES}`;
+`Record`, `record_fields`, `ensure_io_accounting`; and `run_cli`, the program itself.
 
 ## State it owns
 

@@ -89,7 +89,7 @@ its bead held until the lease expires and charges the attempt. If a unit would n
 not take the halt it prints `stop INCOMPLETE` and exits 1.
 
 **Start.** `start` removes the stamps, asks the scheduler to resume, which releases held effects in order,
-and starts the units. If the scheduler does not take the resume it reports the world as running degraded
+and lifts the checkpoint holds. It starts no unit. If the scheduler does not take the resume it reports the world as running degraded
 and exits 1. It refuses while cutover mode is on.
 
 **Drain.** A drain stops new claims and lets running work finish. `drain` writes the drain stamp, halts the

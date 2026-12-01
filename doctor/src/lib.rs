@@ -20,12 +20,6 @@ pub enum Level {
     Ok,
     Warn,
     Fail,
-    /// An informational line printed verbatim, with no `FAIL`/`warn`/`ok` tag and no
-    /// indentation. No current check emits this — it backed `check_config_files`'s
-    /// migrate-then-validate note before that check's rewrite (per Ryan 2026-10-05: one
-    /// source of config retired the legacy spira.conf/migrate flow it logged) — but the
-    /// printer below still handles it, for a future check that needs an unranked line.
-    Raw,
 }
 
 #[derive(Debug, Clone)]
@@ -143,10 +137,6 @@ pub fn run(w: &dyn World) -> i32 {
         w.out("");
         w.out(s.title);
         for l in &s.lines {
-            if l.level == Level::Raw {
-                w.out(&l.msg);
-                continue;
-            }
             let tag = match l.level {
                 Level::Fail => {
                     fatal += 1;
@@ -157,7 +147,6 @@ pub fn run(w: &dyn World) -> i32 {
                     "warn "
                 }
                 Level::Ok => "ok   ",
-                Level::Raw => unreachable!(),
             };
             w.out(&format!("  {tag} {}", l.msg));
             if let Some(d) = &l.detail {

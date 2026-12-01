@@ -13,9 +13,8 @@
 //! "anybody reaching for 'one dwarf' has to know that lanes exist... that is a rung-4
 //! problem"). Config reads and writes go straight through the `spira-config` crate — the
 //! crate that already owns the box's config file (law-config-through-the-cli-only) — never
-//! through conf.sh's bash wrapper. The live-now count and the reactive report still need lib.sh (see
-//! `spira_world::fleet` and `spira_world::seam` for why, and why it is one seam, not a
-//! hand-rolled `.rune` parser).
+//! through conf.sh's bash wrapper. The reactive report still needs lib.sh (see
+//! `spira_world::seam` for why it is one seam, not a hand-rolled `.rune` parser).
 
 use std::env;
 use std::path::PathBuf;
