@@ -37,9 +37,9 @@ them back at the installed copy would make the gate test the code already in for
 
 ## Tests
 
-The tree carries no shell suite: tests are Rust (`tools/test-sandbox/runner --around cargo test`, `tests/` under `--features
-integration`, and `sim/` for behaviour over time). `no-new-shell-suite` refuses a new
-`spira/test-*.sh`, and an empty suite corpus selects nothing rather than refusing.
+The tree carries no shell suite: tests are Rust (`work test`, which runs under the test sandbox and builds the
+declared test-bins first; `tests/` under `--features integration`, and `sim/` for behaviour over time).
+`no-new-shell-suite` refuses a new `spira/test-*.sh`, and an empty suite corpus selects nothing rather than refusing.
 
 Three properties a test here should have:
 

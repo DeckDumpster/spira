@@ -57,7 +57,7 @@ diff that touches what the suite exercises outranks it.
   commit on that member's branch, saying what it is, inside your deadline; name it in your
   `work mender outcome` diagnosis. A second, unrelated defect would get its own bead
   (`law-a-second-defect-gets-its-own-bead`); you file none, so it goes in the diagnosis.
-- Before `mended`: run `tools/test-sandbox/runner --around cargo test -p <crate>` for every crate the mend touched, and, through
+- Before `mended`: run `work test -p <crate>` (it runs under the test sandbox and builds the declared test-bins first) for every crate the mend touched, and, through
   `{{TESTENV}} --suites <suite> <member-branch> {{REPO_NAME}}`, the suites that reference any touched non-Rust file — in the pass tree the spec
   names, inside your deadline. Never run a suite on the host. If a check fails, the outcome is
   `return`, not `mended`; list only what passed in `--checks`. Push the fix to each member's `spira/<bead>` branch first: that head is the mended tip.

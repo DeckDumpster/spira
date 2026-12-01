@@ -165,7 +165,7 @@ Run suites only through testenv; `testenv --help` is its manual.
 
 ### work crates
 Prints the `-p` words for your diff: touched crates plus their direct dependents.
-Use when: Before `cargo test`/`build`/`check`: `tools/test-sandbox/runner --around cargo test $(work crates)` runs unit tests only; add `--features integration` to run the integration targets under `tests/`. Empty output means nothing buildable changed. Never use `--workspace`.
+Use when: Before `cargo build`/`check`, or to see what `work test` selects when you name no `-p`. Run tests with `work test`. Empty output means nothing buildable changed. Never use `--workspace`.
 Arguments:
   [<base>]   (default local/main)
 Checks:
@@ -176,7 +176,31 @@ Refusals:
   - cargo metadata failed
     Fix: run it from inside the workspace
   - {err}
-    Fix: the diff could not be mapped to crates; test the crate you edited by name with `tools/test-sandbox/runner --around cargo test -p <crate>`
+    Fix: the diff could not be mapped to crates; test the crate you edited by name with `work test -p <crate>`
+
+### work test
+Runs Rust tests under the test sandbox (`tools/test-sandbox/runner --around cargo test`), printing each command before it runs. When the run enables the integration targets, it first builds every binary the selected crates declare in `[package.metadata.spira] test-bins`, into the same `debug` directory the tests read. With no `-p`, it tests the crates `work crates` prints.
+Use when: To run Rust tests; bare `cargo test` is refused. It runs unit tests only; add `--features integration` to run the integration targets under `tests/`.
+Arguments:
+  [-p <crate>]… [cargo test args] [-- <libtest args>]   (every argument reaches `cargo test` unchanged, except `-h`/`--help`, which anywhere prints this entry; for libtest's own help run the test binary cargo names)
+Checks:
+  - run it inside your worktree
+  - a build step runs only when `--features`/`-F` names `integration` or `<crate>/integration`, or with `--all-features`
+  - a failed build exits with its code and runs no tests; otherwise the exit code is cargo test's
+  - with no `-p` and a diff that touches no crate, it says so and exits 0
+Refusals:
+  - {flag} is refused
+    Fix: name the crates with `-p`, or name none to test your diff's crates
+  - not inside a git worktree
+    Fix: run it from inside your worktree
+  - git diff {base}...HEAD failed
+    Fix: check `local/main` exists, or name the crates with `-p`
+  - cargo metadata failed
+    Fix: run it from inside the workspace
+  - {err}
+    Fix: if the diff could not be mapped to crates, name the crate with `-p <crate>`; otherwise fix the `Cargo.toml` it names
+  - cannot run the test sandbox runner: {err}
+    Fix: run it from a worktree that holds `tools/test-sandbox/runner`
 
 ### work checks
 Runs each `[[check]]` row the repository declares in `.spira/checks.toml`, each bounded by its budget, and prints `-- <name>: ok` or `FAIL` per row. A row with `build = "<package>"` runs the binary built from this worktree; every other program resolves from the release `bin/`, except in a tree whose flake names `devShells`: there every row runs with that dev shell's environment, its PATH alone, and a tool the shell lacks fails the row. A program that resolves in no release dir fails the row and names the program, before anything runs. `{affected}` in a row becomes `-p` for each crate the diff against `local/main` touches plus its dependents (the round's unit-tier selection), or `--workspace` when a workspace-wide input changed; a row naming it is skipped when the diff affects no crate. `{branch}` becomes the current branch. A row that declares `deferred_to = "<stage>"` and is cut at its budget prints `deferred to the <stage>` instead of failing, and no pass is recorded; a `gate` row's FAIL line names `work submit --unit-red-on-base <bead-id>`. Every `fence-<name>` row is deferred to the `round`, which runs each fence again under the fence's own limit. A non-cargo row cut at its budget has its whole process tree killed at that moment, descendants in their own process group included. A pass is recorded for the tip, so `work submit` on that clean tip does not run the checks again. It also runs one `fence-<name>` row per fence of the tree's `gate.steps`, the list the round runs before its suites, so a fence added there is checked here with no edit.

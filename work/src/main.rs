@@ -18,6 +18,7 @@ extern crate spira_test_id;
 use work::help::{refusal, R};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::ExitStatusExt;
 use std::process::Command;
 use std::time::Duration;
 
@@ -81,6 +82,9 @@ fn main() {
     }
     if verb == "checks" {
         { let code = checks(&verb_args, "checks"); spira_otel::run::finish(code); std::process::exit(code) };
+    }
+    if verb == "test" {
+        { let code = test(&verb_args); spira_otel::run::finish(code); std::process::exit(code) };
     }
     if work::LOCAL_VERBS.contains(&verb.as_str()) {
         { let code = crates(&verb_args); spira_otel::run::finish(code); std::process::exit(code) };
@@ -448,20 +452,13 @@ fn statute_check(args: &[String]) -> i32 {
 /// `check` or `test`; empty output means nothing buildable changed.
 fn crates(args: &[String]) -> i32 {
     let base = args.first().map(String::as_str).unwrap_or("local/main");
-    let run = |argv: &[&str]| spira_config::bounded::bounded(argv[0]).args(&argv[1..]).output();
-    let diff = match run(&["git", "diff", "--raw", "-z", "--no-renames", &format!("{base}...HEAD")]) {
-        Ok(o) if o.status.success() => o.stdout,
-        _ => {
-            eprintln!("{}", refusal(R::CratesGit, "crates", &[("base", base)]));
-            return REFUSED;
-        }
+    let Some(diff) = diff_against(base) else {
+        eprintln!("{}", refusal(R::CratesGit, "crates", &[("base", base)]));
+        return REFUSED;
     };
-    let meta = match run(&["cargo", "metadata", "--format-version", "1", "--no-deps"]) {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
-        _ => {
-            eprintln!("{}", refusal(R::CratesCargo, "crates", &[]));
-            return REFUSED;
-        }
+    let Some(meta) = cargo_metadata() else {
+        eprintln!("{}", refusal(R::CratesCargo, "crates", &[]));
+        return REFUSED;
     };
     match work::crates_selection(&diff, &meta) {
         Ok(c) => {
@@ -473,6 +470,56 @@ fn crates(args: &[String]) -> i32 {
             REFUSED
         }
     }
+}
+
+fn diff_against(base: &str) -> Option<Vec<u8>> {
+    let o = spira_config::bounded::bounded("git").args(["diff", "--raw", "-z", "--no-renames", &format!("{base}...HEAD")]).output();
+    o.ok().filter(|o| o.status.success()).map(|o| o.stdout)
+}
+
+fn cargo_metadata() -> Option<String> {
+    let o = spira_config::bounded::bounded("cargo").args(["metadata", "--format-version", "1", "--no-deps"]).output();
+    o.ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+}
+
+/// `work test [cargo test args]`: `work::test_plan`'s commands, each under the worktree's test
+/// sandbox. The first that fails ends the run with its code.
+fn test(args: &[String]) -> i32 {
+    let refuse = |id: R, vars: &[(&str, &str)]| {
+        eprintln!("{}", refusal(id, "test", vars));
+        REFUSED
+    };
+    let Some(root) = git_line(&["rev-parse", "--show-toplevel"]) else { return refuse(R::TestWorktree, &[]) };
+    let Some(meta) = cargo_metadata() else { return refuse(R::TestCargo, &[]) };
+    let members = match gate::compose::parse_metadata(&meta) {
+        Ok(m) => m,
+        Err(e) => return refuse(R::TestSelect, &[("err", &e)]),
+    };
+    let mut selection = Vec::new();
+    if work::named_packages(args).is_empty() {
+        let base = work::CHECKS_BASE;
+        let Some(diff) = diff_against(base) else { return refuse(R::TestGit, &[("base", base)]) };
+        selection = match work::crates_selection(&diff, &meta) {
+            Ok(c) => c,
+            Err(e) => return refuse(R::TestSelect, &[("err", &e)]),
+        };
+    }
+    let plan = match work::test_plan(args, &members, &selection) {
+        Ok(p) => p,
+        Err(flag) => return refuse(R::TestWorkspace, &[("flag", &flag)]),
+    };
+    if plan.is_empty() {
+        println!("work test: the diff touches no crate — nothing to run");
+        return 0;
+    }
+    let runner = std::path::Path::new(&root).join("tools/test-sandbox/runner");
+    let ran = work::run_plan(&plan, |argv| {
+        println!("work test: {} --around {}", runner.display(), argv.join(" "));
+        // batch-job: a build or a test run takes as long as the crates need; no deadline.
+        let status = spira_config::bounded::bounded_for(&runner, "0").arg("--around").args(argv).current_dir(&root).status();
+        status.map(|s| s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0)))
+    });
+    ran.unwrap_or_else(|e| refuse(R::TestRunner, &[("err", &e.to_string())]))
 }
 
 /// `work review`: the bound bead's text and the branch diff, read by one reviewer session.
@@ -910,14 +957,11 @@ impl RowLog {
 /// What `{affected}` expands to for this worktree's diff against `base`. A diff or a workspace
 /// that cannot be read checks the whole workspace: the safe direction.
 fn affected_scope(base: &str) -> work::Affected {
-    let run = |argv: &[&str]| spira_config::bounded::bounded(argv[0]).args(&argv[1..]).output().ok().filter(|o| o.status.success()).map(|o| o.stdout);
-    let diff = run(&["git", "diff", "--raw", "-z", "--no-renames", &format!("{base}...HEAD")]);
-    let meta = run(&["cargo", "metadata", "--format-version", "1", "--no-deps"]);
-    let (Some(diff), Some(meta)) = (diff, meta) else {
+    let (Some(diff), Some(meta)) = (diff_against(base), cargo_metadata()) else {
         println!("work checks: cannot read the diff against {base} or the cargo workspace; checking the whole workspace");
         return work::Affected::Workspace(Vec::new());
     };
-    work::affected_scope(&diff, &String::from_utf8_lossy(&meta)).unwrap_or_else(|e| {
+    work::affected_scope(&diff, &meta).unwrap_or_else(|e| {
         println!("work checks: cannot select the affected crates ({e}); checking the whole workspace");
         work::Affected::Workspace(Vec::new())
     })
@@ -926,11 +970,8 @@ fn affected_scope(base: &str) -> work::Affected {
 /// The crates `work crates` selects for this worktree's diff against `base`; empty when the diff
 /// or the workspace cannot be read.
 fn selected_crates(base: &str) -> Vec<String> {
-    let run = |argv: &[&str]| spira_config::bounded::bounded(argv[0]).args(&argv[1..]).output().ok().filter(|o| o.status.success()).map(|o| o.stdout);
-    let diff = run(&["git", "diff", "--raw", "-z", "--no-renames", &format!("{base}...HEAD")]);
-    let meta = run(&["cargo", "metadata", "--format-version", "1", "--no-deps"]);
-    let (Some(diff), Some(meta)) = (diff, meta) else { return Vec::new() };
-    work::crates_selection(&diff, &String::from_utf8_lossy(&meta)).unwrap_or_default()
+    let (Some(diff), Some(meta)) = (diff_against(base), cargo_metadata()) else { return Vec::new() };
+    work::crates_selection(&diff, &meta).unwrap_or_default()
 }
 
 fn git_line(args: &[&str]) -> Option<String> {

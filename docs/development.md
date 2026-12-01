@@ -116,7 +116,7 @@ pinned by `rust-toolchain.toml`.
 
 ## Tests
 
-The tree carries no shell suite: tests are Rust (`tools/test-sandbox/runner --around cargo test`, `tests/` under `--features
+The tree carries no shell suite: tests are Rust (`work test`, `tests/` under `--features
 integration`, and `sim/` for behaviour over time). `no-new-shell-suite` refuses a new
 `spira/test-*.sh`, and an empty suite corpus selects nothing rather than refusing.
 `testenv` stages the tree and runs a corpus in a podman container; never run a suite directly
@@ -128,12 +128,14 @@ testenv status [--json] <results-dir>
 ```
 
 `testenv testdb …` manages throwaway Dolt instances for suites that need the real engine.
-Rust unit tests run with `tools/test-sandbox/runner --around cargo test -p <crate>`; `work crates` prints the `-p` words for your
-branch's diff.
+Rust tests run with `work test [-p <crate>]… [cargo test args] [-- <libtest args>]`. It runs under the test sandbox
+(`tools/test-sandbox/runner`) and, when integration targets are enabled, first builds every binary the selected crates
+declare in `[package.metadata.spira] test-bins`. With no `-p` it tests the crates `work crates` prints for your branch's
+diff.
 
 Integration tests are opt-in. Every `tests/` target is declared `[[test]]` with
 `required-features = ["integration"]` and its package sets `autotests = false`, so plain
-`tools/test-sandbox/runner --around cargo test -p <crate>` runs unit tests only and the same with `--features integration`
+`work test -p <crate>` runs unit tests only and the same with `--features integration`
 runs both. The gate, the round, `make test` and `work checks` pass the feature. `spira-lint`'s
 `integration-opt-in` rule refuses a `tests/` target that is undeclared, declared without the
 feature, or declared at a path that is not on disk; a new `tests/` file needs its `[[test]]`.
