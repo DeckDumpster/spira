@@ -256,6 +256,8 @@ pub struct Effects {
     pub pr_topics: OnceLock<Option<pr_topics::PrTopics>>,
     /// intake.gh's `issue/<repo>/<n>` publisher, built at its first use, as `pr_topics` is.
     pub issue_topics: OnceLock<Option<resident_topics::ResidentTopics>>,
+    /// Asked once: a down broker must not make every observe wait out the connect deadline.
+    pub issue_asked_to_connect: AtomicBool,
     /// The watch rows' publisher, built at its first use; `None` when the configuration names
     /// no broker.
     pub watch_topics: OnceLock<Option<watch_topics::WatchTopics>>,
@@ -295,9 +297,23 @@ impl Effects {
         self.pr_topics.get_or_init(build).as_ref()
     }
 
-    pub(crate) fn issue_publish(&self, input: &str) -> Result<String, String> {
+    fn issue_topics(&self) -> Option<&resident_topics::ResidentTopics> {
         let build = || spira_pub::Publisher::new("intake.gh").inspect_err(|e| eprintln!("intake.gh: nothing will be published: {e}")).ok().map(resident_topics::ResidentTopics::new);
-        self.issue_topics.get_or_init(build).as_ref().map_or_else(|| Ok("not published: no broker configured".into()), |t| t.publish(input))
+        self.issue_topics.get_or_init(build).as_ref()
+    }
+
+    /// The first call connects, so `publisher/intake.gh` reads up before any issue moves; the
+    /// publisher reconnects by itself after that.
+    pub(crate) fn issue_connect(&self) {
+        if let Some(topics) = self.issue_topics() {
+            if !self.issue_asked_to_connect.swap(true, Ordering::SeqCst) {
+                topics.connect();
+            }
+        }
+    }
+
+    pub(crate) fn issue_publish(&self, input: &str) -> Result<String, String> {
+        self.issue_topics().map_or_else(|| Ok("not published: no broker configured".into()), |t| t.publish(input))
     }
 
     /// Puts `alarm/<key>` on the broker, answering the keys whose clear it took.

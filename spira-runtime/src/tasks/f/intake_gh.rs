@@ -857,6 +857,7 @@ fn file_first_reads(targets: &[Target], seen: &mut BTreeMap<String, Vec<u64>>) {
 /// `intake.gh.observe`: the targets, the store's refs, every open issue page and, for each
 /// issue not yet handled, GitHub's trust answer.
 pub fn run_observe(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, String> {
+    e.issue_connect();
     e.watch_track(&s.input);
     let mut input: ObserveInput = serde_json::from_str(&s.input).map_err(|e| format!("{NAME}: unreadable input: {e}"))?;
     let cfg = &input.cfg.clone();

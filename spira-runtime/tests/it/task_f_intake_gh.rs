@@ -548,3 +548,54 @@ fn a_published_issue_state_is_retained_as_resident_intake_ghs() {
     stamp.sort_unstable();
     assert_eq!(stamp, [("spira-publisher".to_string(), "intake.gh".to_string()), ("spira-resident".to_string(), "true".to_string())]);
 }
+
+const LONG_CONNECT: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn observing(socket: &std::path::Path, log: spira_pub::Log) -> (testkit::TempDir, spira_runtime::Effects) {
+    use runtime::ports::{SeededRng, VirtualClock};
+    use spira_pub::{Options, Publisher};
+    use spira_runtime::resident_topics::ResidentTopics;
+    let dir = testkit::TempDir::new("intake-gh-observe");
+    std::fs::write(dir.path().join("world.halted"), "").unwrap();
+    let mut fx = spira_runtime::Effects::default();
+    fx.world.run_dir = dir.path().to_path_buf();
+    let mut options = Options::new(socket, Arc::new(VirtualClock::new(0)), Box::new(SeededRng::new(1)));
+    options.log = log;
+    options.connect_deadline = LONG_CONNECT;
+    assert!(fx.issue_topics.set(Some(ResidentTopics::new(Publisher::with("intake.gh", options).unwrap()))).is_ok());
+    (dir, fx)
+}
+
+fn observe(fx: &spira_runtime::Effects) {
+    run_observe(fx, "k", &runtime::event::EffectSpec::keyed(OBSERVE, "k", r#"{"cfg":{}}"#, 1_000)).unwrap();
+}
+
+#[test_id(telc9zv)]
+#[test]
+fn an_observe_alone_brings_publisher_intake_gh_up() {
+    let broker = testkit::broker::Broker::up();
+    let (_dir, fx) = observing(broker.socket(), Arc::new(|line| eprintln!("{line}")));
+
+    observe(&fx);
+    fx.issue_topics.get().unwrap().as_ref().unwrap().flush(std::time::Duration::from_secs(30)).unwrap();
+
+    let held = broker.retained("publisher/intake.gh");
+    let said: serde_json::Value = serde_json::from_str(&held.first().expect("nothing retained on publisher/intake.gh").1).unwrap();
+    assert_eq!(said["state"].as_str(), Some("up"), "{said}");
+}
+
+#[test_id(tyujgpg)]
+#[test]
+fn with_the_broker_stopped_only_the_first_observe_tries_to_connect() {
+    let mut broker = testkit::broker::Broker::up();
+    broker.stop();
+    let said = Arc::new(Mutex::new(Vec::<String>::new()));
+    let heard = said.clone();
+    let (_dir, fx) = observing(broker.socket(), Arc::new(move |line| heard.lock().unwrap().push(line.to_string())));
+
+    observe(&fx);
+    observe(&fx);
+
+    let said = said.lock().unwrap();
+    assert_eq!(said.iter().filter(|l| l.contains("publish failed (connect)")).count(), 1, "{said:?}");
+}
