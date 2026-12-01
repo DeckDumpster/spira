@@ -245,9 +245,6 @@ fn main() {
     let env = Env::new(original.clone(), snap.env.clone()).with_seam_path(seam_path);
     let conf = Conf::new(&snap, &home);
     let rune = Rune::from_vars(&cli.rune, &snap.vars);
-    if let Some(w) = conf::retired_sop_required_warning(&snap.vars, &cli.rune) {
-        eprintln!("{w}");
-    }
     let claim_bin = spira_config::release_env::tool("spira-claim").unwrap_or_else(|e| fatal(&format!("dwarf: {e}")));
 
     let seam = BashSeam { lib: home.join("lib.sh"), rune_file: rune_file.clone(), rune: cli.rune.clone(), env: &env };

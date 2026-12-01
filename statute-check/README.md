@@ -29,7 +29,7 @@ Options: `--dir <shelf>`, `--vocab <file>`, `--max <n>` (default 5), and for the
 
 The hook always exits 0; its answer is the JSON it prints.
 
-**Library.** `load_shelf`, `Vocab`, `rank`, `render`; `hook::{find, classify, decide, response, Inputs,
+**Library.** `load_shelf`, `Vocab`, `rank`, `render`; `hook::{find, decide, response, Inputs,
 Outcome}`; `doors::{Registry, Resource, parse, glob}`.
 
 **Config keys.** `SPIRA_STATUTE_DIR` (the shelf) and `SPIRA_RUN`. Environment: `STATUTE_CHECK_CONSIDERED`

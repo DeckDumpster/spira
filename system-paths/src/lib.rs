@@ -72,8 +72,6 @@ pub const BIN_ECHO: &str = "/bin/echo";
 pub const USR_BIN_ENV: &str = "/usr/bin/env";
 /// The true binary under /usr/bin.
 pub const USR_BIN_TRUE: &str = "/usr/bin/true";
-/// The tmux binary.
-pub const USR_BIN_TMUX: &str = "/usr/bin/tmux";
 /// The shell of an account that cannot log in.
 pub const USR_SBIN_NOLOGIN: &str = "/usr/sbin/nologin";
 /// A path that never exists.

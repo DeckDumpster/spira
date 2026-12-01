@@ -242,4 +242,5 @@ pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[
     RetiredKey { key: "kit_repo", bead: "sp-rmvjf3" },
     RetiredKey { key: "open_promote_grace_secs", bead: "sp-o5xkq9" },
     RetiredKey { key: "local_backlog_ref_max_age", bead: "sp-p72hr6" },
+    RetiredKey { key: "cockpit_heal_cooldown", bead: "sp-0yks4k" },
 ];

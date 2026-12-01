@@ -222,8 +222,7 @@ pub fn repo_sections(
             "push" => LandMode::Push,
             "pr" => LandMode::Pr,
             "hold" => LandMode::Hold,
-            "queue" => LandMode::Queue,
-            "queue.forge" => LandMode::QueueForge,
+            "queue" | "queue.forge" => LandMode::QueueForge,
             "queue.local" => LandMode::QueueLocal,
             other => {
                 warnings.push(format!(

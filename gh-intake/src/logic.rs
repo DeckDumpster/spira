@@ -390,7 +390,7 @@ fn ingest_repo(mut r: Report, http: &dyn Http, bd: &dyn Bd, lc: &dyn Lifecycle, 
     }
 
     if !new_untrusted.is_empty() && !cfg.dry_run {
-        let digest = render_digest(&new_untrusted, &cfg.repo);
+        let digest = render_digest(&new_untrusted);
         let subject = digest_subject(new_untrusted.len(), &cfg.repo);
         if !mail.send_operator_note(&subject, digest.as_bytes()) {
             r.log("WARNING: could not send digest mail");
@@ -548,8 +548,7 @@ fn truncate(s: &str, n: usize) -> String {
     }
 }
 
-pub fn render_digest(items: &[(u64, String, String, String)], repo_label: &str) -> String {
-    let _ = repo_label;
+pub fn render_digest(items: &[(u64, String, String, String)]) -> String {
     let mut b = String::new();
     b.push_str("## Note\n\n");
     b.push_str(&format!("{} new untrusted GitHub issue(s) from the tracker:\n\n", items.len()));

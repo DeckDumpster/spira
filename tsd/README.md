@@ -46,7 +46,7 @@ window for tests.
 `parse_ts`, `iso_utc`, `now_iso`, `default_host`; `store::{moved, push_row, push_rows, Pusher, Reader,
 endpoint, MOVED}`; `query::{Source, Failure, ...}`; `prune::{prune_root, prune_file, keep_days,
 floor_days, parse_overrides, families, oldest_ts, READER_WINDOW_DAYS}`; `pass::{Cause, Place, PassRecord,
-exactly_one, disk_peak_bytes}`; and four typed record modules, each with `validate`, `fields`,
+disk_peak_bytes}`; and four typed record modules, each with `validate`, `fields`,
 `from_row` and `write`:
 
 | Module | Family | One row per |
@@ -179,9 +179,7 @@ verdict and cause, the seconds series `spira_cert_pass_capacity_wait_seconds`, `
 labelled with repository, place and fence. `from_row` reads a row back and treats `attribution_s`, `fence_s`,
 `disk_peak_b`, `detail`, `members`, `vcpus` and the unit-tier fields as optional.
 
-Two helpers serve the writers of pass records. `exactly_one(text, expected)` checks that each expected
-`(repo, batch, pass)` has exactly one valid record in a file's text and names those with none or several.
-`disk_peak_bytes(text)` returns the largest byte count on a `round-vm: DISK <phase> total|peak <bytes> ...`
+One helper serves the writers of pass records: `disk_peak_bytes(text)` returns the largest byte count on a `round-vm: DISK <phase> total|peak <bytes> ...`
 line of a pass's output, ignoring `sample` lines and figures marked unread.
 
 ## How it fails

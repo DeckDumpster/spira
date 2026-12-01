@@ -3,7 +3,6 @@
 //! that refuses what it cannot place: an unknown cause is an error, never a free-text string.
 
 use serde_json::Value;
-use std::collections::BTreeMap;
 use std::path::Path;
 
 pub const FAMILY: &str = "cert-pass";
@@ -228,33 +227,6 @@ impl PassRecord {
         for (fence, s) in &self.fences {
             sink.push(&[Point::Seconds { name: "spira_cert_pass_fence_seconds", value: *s as f64 }], &[("repo", self.repo.as_str()), ("place", self.place.as_str()), ("fence", fence.as_str())]);
         }
-    }
-}
-
-/// Checks that every `(repo, batch, pass)` expected has exactly one row in `text`, and counts
-/// passes by key, not lines: a line that is not a pass record is not a pass.
-pub fn exactly_one(text: &str, expected: &[(&str, &str, &str)]) -> Result<(), String> {
-    let mut seen: BTreeMap<(String, String, String), usize> = BTreeMap::new();
-    for line in text.lines() {
-        let Ok(row) = serde_json::from_str::<Value>(line) else { continue };
-        if row.get("family").and_then(Value::as_str) != Some(FAMILY) {
-            continue;
-        }
-        if let Ok(r) = PassRecord::from_row(&row) {
-            *seen.entry((r.repo, r.batch, r.pass)).or_default() += 1;
-        }
-    }
-    let mut bad = Vec::new();
-    for (repo, batch, pass) in expected {
-        let n = seen.get(&(repo.to_string(), batch.to_string(), pass.to_string())).copied().unwrap_or(0);
-        if n != 1 {
-            bad.push(format!("{repo}/{batch}/{pass}: {n} records"));
-        }
-    }
-    if bad.is_empty() {
-        Ok(())
-    } else {
-        Err(bad.join("; "))
     }
 }
 

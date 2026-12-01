@@ -1149,7 +1149,7 @@ pub fn run_digest(_: &Effects, _key: &str, s: &EffectSpec) -> Result<String, Str
         return Err("an empty digest is not sent".into());
     }
     let subject = gh::digest_subject(p.act.items.len(), &p.act.slug);
-    mail(&p.cfg).send_operator_note(&subject, gh::render_digest(&p.act.items, &p.act.slug).as_bytes()).then(|| subject.clone()).ok_or_else(|| format!("could not send: {subject}"))
+    mail(&p.cfg).send_operator_note(&subject, gh::render_digest(&p.act.items).as_bytes()).then(|| subject.clone()).ok_or_else(|| format!("could not send: {subject}"))
 }
 
 /// `intake.gh.unverifiable`: the operator note naming a login whose membership GitHub hides.

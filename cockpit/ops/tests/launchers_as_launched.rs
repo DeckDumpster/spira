@@ -243,7 +243,6 @@ fn the_ops_pane_start_command_resolves_its_config_and_draws_the_lifecycle_view()
         right_pct: 33,
         bottom_pct: 28,
         mail_cmd: None,
-        heal_cooldown_secs: 60,
         idle_secs: 0,
         mouse_on: true,
         clipboard_on: true,

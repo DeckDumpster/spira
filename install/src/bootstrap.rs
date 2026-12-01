@@ -121,7 +121,7 @@ pub fn host_from(instance: &str, env_map: &std::collections::BTreeMap<String, St
     let home = resolve_home(get("SPIRA_HOME"), repo_env.clone(), argv0_path().as_deref())?;
     let repo = repo_env.unwrap_or_else(|| {
         let mapped = spira_config::repos::Registry::from_env(env_map.clone(), Path::new(&home)).root("");
-        let derived = spira_config::resolve::derive_repo_filesystem(Path::new(&home), env_map).to_string_lossy().into_owned();
+        let derived = spira_config::resolve::derive_repo_filesystem(Path::new(&home)).to_string_lossy().into_owned();
         units_repo(mapped, derived, |p| p.join(".git").exists())
     });
     let cockpit = cfg("SPIRA_COCKPIT")?;

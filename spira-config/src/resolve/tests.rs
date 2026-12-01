@@ -122,7 +122,7 @@
         assert_eq!(derive_home_repo(&home, &e), Path::new("explicit/override"));
     }
 
-    // The tests' own `git init` needs PATH; derive_repo_filesystem itself reads only the
+    // The tests' own `git init` needs PATH; derive_repo_filesystem reads only the
     // filesystem now, so a poisoned map (GIT_DIR below) cannot steer it.
     fn env_with_path(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         let mut m = env(pairs);
@@ -247,7 +247,6 @@
             ("SPIRA_STRAND_GRACE", "900"),
             ("SPIRA_DRAIN_TTL", "1800"),
             ("SPIRA_LOOM_TICK", "5"),
-            ("COCKPIT_HEAL_COOLDOWN", "60"),
         ] {
             assert_eq!(r.get(key), want, "{key}");
         }

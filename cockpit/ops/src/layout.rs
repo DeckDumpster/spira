@@ -78,6 +78,9 @@ impl Role {
     }
 }
 
+/// Seconds after a rebuild attempt before `ensure` tries another.
+const HEAL_COOLDOWN_SECS: i64 = 60;
+
 /// Configuration, resolved once at startup from the process environment — the same
 /// variables `conf.sh` exports, read directly rather than re-sourcing 2,700 lines of bash
 /// per invocation. See `../DESIGN.md` "Configuration".
@@ -89,7 +92,6 @@ pub struct Conf {
     pub right_pct: u32,
     pub bottom_pct: u32,
     pub mail_cmd: Option<String>,
-    pub heal_cooldown_secs: u64,
     pub idle_secs: i64,
     pub mouse_on: bool,
     pub clipboard_on: bool,
@@ -199,7 +201,6 @@ impl Conf {
         let mail_cmd = cfg("COCKPIT_MAIL").ok().filter(|s| !s.is_empty());
         let mail_cmd = installed_mail_cmd(mail_cmd);
 
-        let heal_cooldown_secs = cfg_parse("COCKPIT_HEAL_COOLDOWN")?;
         let idle_secs = cfg("COCKPIT_CLIENT_IDLE_SECS")
             .ok()
             .and_then(|s| s.parse().ok())
@@ -219,7 +220,6 @@ impl Conf {
             right_pct,
             bottom_pct,
             mail_cmd,
-            heal_cooldown_secs,
             idle_secs,
             mouse_on,
             clipboard_on,
@@ -954,7 +954,7 @@ impl Layout {
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
-        now_epoch() - mtime >= self.conf.heal_cooldown_secs as i64
+        now_epoch() - mtime >= HEAL_COOLDOWN_SECS
     }
 
     fn touch_heal_stamp(&self) {
@@ -1367,7 +1367,6 @@ mod tests {
             right_pct: 33,
             bottom_pct: 28,
             mail_cmd: None,
-            heal_cooldown_secs: 60,
             idle_secs: 0,
             mouse_on: true,
             clipboard_on: false,
@@ -1404,7 +1403,6 @@ mod tests {
             right_pct: 33,
             bottom_pct: 28,
             mail_cmd: None,
-            heal_cooldown_secs: 60,
             idle_secs: 21600,
             mouse_on: true,
             clipboard_on: true,
@@ -1811,25 +1809,5 @@ mod tests {
         let refs: Vec<&PaneRow> = rows.iter().collect();
         assert!(window_is_healthy(&refs, &facts(&role_by_pid, &|_| false, false)));
         assert!(!window_is_healthy(&refs, &facts(&role_by_pid, &|_| false, true)));
-    }
-
-    #[test_id(thfqnfs)]
-    #[test]
-    fn the_heal_cooldown_is_the_declared_value_and_a_missing_key_is_refused_by_name() {
-        let dir = testkit::TempDir::new("layout-heal-cooldown");
-        let run = dir.join("run").display().to_string();
-        let missing = spira_config::process::fixture_toml_without(dir.path(), &[("SPIRA_RUN", &run)], "COCKPIT_HEAL_COOLDOWN");
-        let env = |toml: &std::path::Path| {
-            testkit::env(&[("SPIRA_TOML", toml.to_str()), ("SPIRA_RELEASE", Some("rel")), ("COCKPIT_HEAL_COOLDOWN", None)])
-        };
-        {
-            let _env = env(&missing);
-            let err = Conf::from_env().map(|c| c.heal_cooldown_secs).expect_err("a missing key must refuse");
-            assert!(err.contains("COCKPIT_HEAL_COOLDOWN"), "{err}");
-        }
-        let set = spira_config::process::fixture_toml(dir.path(), &[("SPIRA_RUN", &run), ("COCKPIT_HEAL_COOLDOWN", "7")]);
-        let _env = env(&set);
-        let got = spira_config::process::with_fresh(|| Conf::from_env().map(|c| c.heal_cooldown_secs)).unwrap();
-        assert_eq!(got, Ok(7));
     }
 }

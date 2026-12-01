@@ -145,7 +145,6 @@ pub fn rows_from_toml(doc: &crate::SpiraToml) -> Vec<Row> {
                 LandMode::Push => "push",
                 LandMode::Pr => "pr",
                 LandMode::Hold => "hold",
-                LandMode::Queue => "queue",
                 LandMode::QueueForge => "queue.forge",
                 LandMode::QueueLocal => "queue.local",
             }
@@ -983,7 +982,7 @@ pub fn registry_env(mut env: std::collections::BTreeMap<String, String>, home: &
     }
     env.insert(
         "SPIRA_REPO_DERIVED".to_string(),
-        crate::resolve::derive_repo_filesystem(home, &env).to_string_lossy().into_owned(),
+        crate::resolve::derive_repo_filesystem(home).to_string_lossy().into_owned(),
     );
     const KEYS: [&str; 4] = ["SPIRA_REPO_MAP", "SPIRA_HOME_REPO", "SPIRA_REPO", "SPIRA_REPO_DERIVED"];
     if KEYS.iter().all(|k| env.get(*k).is_some_and(|v| !v.is_empty())) {
