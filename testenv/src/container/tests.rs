@@ -260,6 +260,7 @@ fn conf(root: &str) -> Conf {
         basic_retry_sleep: 2,
         target_cap: 0,
         scratch_root: PathBuf::from("s"),
+        keep_log: None,
     }
 }
 
@@ -815,6 +816,32 @@ fn a_failed_build_names_disk_exhaustion_or_shows_its_tail() {
     let e = f.errs();
     assert!(e.contains("check Containerfile in h/spira/testenv"));
     assert!(e.contains("line 49") && e.contains("line 10") && !e.contains("line 9\n"));
+}
+
+#[test_id(tngujhs)]
+#[test]
+fn a_failed_build_keeps_its_log_and_reports_the_whole_failing_step() {
+    let f = Fake::new();
+    harness(&f, "h");
+    f.when(&["image", "exists"], 1, "");
+    f.build_rc.set(1);
+    let step: Vec<String> = (0..60).map(|i| format!("out {i}")).collect();
+    *f.build_log.borrow_mut() =
+        format!("STEP 1/2: FROM x\nearly\nSTEP 2/2: RUN y\n{}\n", step.join("\n"));
+    let c = Conf { keep_log: Some(PathBuf::from("kept/p.log")), ..conf("h") };
+    assert_eq!(Driver { host: &f, conf: &c }.cmd_image(), 1);
+    let kept = String::from_utf8(f.read(Path::new("kept/p.log")).unwrap()).unwrap();
+    assert!(kept.contains("early") && kept.contains("out 59"));
+    let e = f.errs();
+    assert!(e.contains("STEP 2/2: RUN y") && e.contains("out 0"));
+    assert!(e.contains("out 59") && !e.contains("early"));
+}
+
+#[test_id(tgenq8d)]
+#[test]
+fn failing_step_is_the_text_from_the_last_step_header() {
+    assert_eq!(failing_step("a\nSTEP 1/2: x\nb\n[2/2] STEP 1/3: y\nc\n"), "[2/2] STEP 1/3: y\nc\n");
+    assert_eq!(failing_step("no steps\n"), "no steps\n");
 }
 
 // ---- sp-xjnzl: staging spira-config into the build context for doctor-check -------------
