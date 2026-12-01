@@ -673,16 +673,23 @@ fn step_label(step: &str) -> String {
 /// `&&` chain of steps runs every step and prints one `gate-step <ok|RED> rc=<n> :: <unit>`
 /// line for each; the exit is the first non-zero status, except that a step's 75 (it could
 /// not judge) wins, because a red elsewhere must never let an unjudged step read as passed.
-/// Any other string is returned unchanged.
+/// Any other string is returned unchanged. Each step's start, and the chain's end, go to
+/// `SPIRA_GATE_STEPS` ([`step_secs`](crate::parse::step_secs)); without the end line the last
+/// step would absorb the phases that follow the chain.
 pub fn run_all(cmd: &str) -> String {
     let Some(steps) = chain_steps(cmd) else { return cmd.to_string() };
+    let mark = |name: &str| {
+        format!("[ -z \"${{SPIRA_GATE_STEPS:-}}\" ] || printf '%s\\t%(%s)T\\n' '{name}' -1 >>\"$SPIRA_GATE_STEPS\"\n")
+    };
     let mut s = String::from("_g_rc=0; _g_hard=0\n");
     for st in &steps {
         let l = step_label(st);
+        s.push_str(&mark(&l));
         s.push_str(&format!(
             "( {st}\n); _g_r=$?; if [ \"$_g_r\" -eq 0 ]; then echo \"gate-step ok rc=0 :: {l}\"; else echo \"gate-step RED rc=$_g_r :: {l}\"; [ \"$_g_rc\" -eq 0 ] && _g_rc=$_g_r; [ \"$_g_r\" -eq 75 ] && _g_hard=75; fi\n"
         ));
     }
+    s.push_str(&mark(crate::parse::STEPS_END));
     s.push_str("[ \"$_g_hard\" -ne 0 ] && exit \"$_g_hard\"; exit \"$_g_rc\"");
     s
 }
@@ -983,6 +990,41 @@ mod tests {
     fn run_all_leaves_a_string_it_cannot_split_alone() {
         for c in ["true", "bash a/b.sh || bash a/c.sh", "bash a/b.sh; bash a/c.sh", "echo x && echo y"] {
             assert_eq!(run_all(c), c);
+        }
+    }
+
+    #[test_id(tg1dwy9)]
+    #[test]
+    fn run_all_writes_each_steps_start_and_the_chains_end_to_the_steps_file() {
+        // Spawns real bash: only running the script shows what it writes.
+        let tmp = testkit::TempDir::new("gate-run-all-steps");
+        std::fs::create_dir_all(tmp.path().join("spira")).unwrap();
+        for (n, rc) in [("alpha", 0), ("beta", 3), ("gamma", 0)] {
+            std::fs::write(tmp.path().join(format!("spira/{n}.sh")), format!("exit {rc}\n")).unwrap();
+        }
+        let steps = tmp.path().join("steps");
+        std::fs::write(&steps, "").unwrap();
+        let script = run_all("bash spira/alpha.sh && bash spira/beta.sh && bash spira/gamma.sh");
+        let run = |file: Option<&str>| {
+            let mut c = std::process::Command::new(system_paths::BIN_BASH);
+            c.args(["-c", &script]).current_dir(tmp.path()).env_clear().env("PATH", system_paths::SYSTEM_PATH_MIN);
+            if let Some(f) = file {
+                c.env("SPIRA_GATE_STEPS", f);
+            }
+            c.output().unwrap()
+        };
+        assert_eq!(run_all("echo x && echo y"), "echo x && echo y");
+        let out = run(steps.to_str());
+        assert_eq!(out.status.code(), Some(3));
+        let text = std::fs::read_to_string(&steps).unwrap();
+        let rows: Vec<(&str, u64)> = text.lines().map(|l| l.split_once('\t').unwrap()).map(|(n, e)| (n, e.parse().unwrap())).collect();
+        let names: Vec<&str> = rows.iter().map(|r| r.0).collect();
+        assert_eq!(names, ["alpha", "beta", "gamma", crate::parse::STEPS_END]);
+        assert!(rows.windows(2).all(|w| w[0].1 <= w[1].1), "{text}");
+        for unset in [None, Some("")] {
+            let out = run(unset);
+            assert_eq!(out.status.code(), Some(3));
+            assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
         }
     }
 
