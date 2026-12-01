@@ -17,17 +17,25 @@ for the account that will own the installation. Everything else falls into three
 `<release>/spira` the scripts. Nothing is installed into system directories.
 
 **Pinned external programs, supplied by `spira-env`.** `flake.nix` at the root of the tree defines one
-package, `spira-env`, pinned to a single nixpkgs revision. It supplies `dolt` (the SQL server), `duckdb`
-(the query engine), `mosquitto` (the message broker), `gh`, `jq`, `zstd`, `sccache`, `cargo-nextest`, `aws`,
-`inotifywait`, `aerc` (the mail client), `hunk`, `go`, `tailscale`, `node`, `openssl`,
-`rust-code-analysis-cli`, `shellcheck`, `mold` (the linker), `clang` and `terraform`. The installer builds
-this environment with `nix` and every unit puts it on `PATH`, so `nix` must be installed first. `doctor`
-warns when a program `deps.toml` marks `provider = "spira-env"` resolves from anywhere else.
+package, `spira-env`, pinned to a single nixpkgs revision. It supplies `git`, `python3`, `tmux`, `flock` and
+`ionice` (util-linux), `tar`, `gunzip`, `timeout`, `nice` and `stty` (coreutils), `hostname`, `dolt` (the SQL
+server), `duckdb` (the query engine), `mosquitto` (the message broker), `gh`, `jq`, `zstd`, `sccache`,
+`cargo-nextest`, `aws`, `inotifywait`, `aerc` (the mail client), `hunk`, `go`, `tailscale`, `node`,
+`openssl`, `rust-code-analysis-cli`, `shellcheck`, `mold` (the linker), `clang` and `terraform`. The
+installer builds this environment with `nix`, and every unit and dwarf session puts it on `PATH`, so `nix`
+must be installed first. `doctor` warns when a program `deps.toml` marks `provider = "spira-env"` resolves
+from anywhere else.
 
-**Programs the host supplies.** `spira-env` does not carry these: `git`, `python3`, `flock`, `tar`,
-`gunzip`, `tmux`, `claude` (the agent client), `hostname`, `stty`, `nice`, `ionice`, and systemd's
-`journalctl` and `systemd-analyze`; to build or test the harness, also the Rust toolchain that
-`rust-toolchain.toml` pins (`rustup`, `cargo`, `rustc`), `nix`, `podman` and `bwrap`.
+**Programs the host supplies.** Only what `nix` cannot, besides Linux, its systemd user manager and `nix`.
+`spira-config deps provided host` prints the programs `deps.toml` marks this way.
+
+- `/bin/bash` and `/usr/bin/env`: shebangs and the harness reach them by absolute path.
+- `claude`, the agent client: its vendor installs and updates it.
+- systemd's `journalctl` and `systemd-analyze`: they must match the running systemd.
+- The Rust toolchain (`rustup`, `cargo`, `rustc`), to build or test the harness: `rustup` installs the
+  toolchain `rust-toolchain.toml` pins.
+- For development, `bwrap` and `podman`: where AppArmor restricts user namespaces, only the binaries its
+  profiles name may create them, and a `/nix/store` copy has no profile.
 
 **Programs only test fixtures use.** `flake.nix`'s separate `spira-dev-env` supplies `bd`. `bd-embedded` is a
 CGO build of `bd` that you put on `PATH` under that name, and `bdsim` is built from this tree.

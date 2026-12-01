@@ -521,7 +521,6 @@ pub fn from_env(tmux: Tmux, force: bool) -> Rebuild {
 mod tests {
     use super::*;
     use crate::tmux::fake::FakeTmux;
-    use std::os::unix::process::CommandExt;
 
     #[test_id(txcw7n2)]
     #[test]
@@ -566,11 +565,13 @@ mod tests {
     /// fail, the sessions `rebuild` is to create.
     fn world(name: &str, briefed: bool, mail: bool, mail_wanted: bool, server_dead: bool) -> World {
         let dir = testkit::TempDir::new(name);
-        let mut sleeper = std::process::Command::new("sleep");
+        // The flag rides as sh's $0, not sleep's argv[0]: a multicall coreutils dispatches on argv[0].
+        let mut sleeper = std::process::Command::new("sh");
+        sleeper.args(["-c", "sleep 30; :"]);
         if briefed {
-            sleeper.arg0("--append-system-prompt");
+            sleeper.arg("--append-system-prompt");
         }
-        let session = testkit::ChildGuard::spawn(sleeper.arg("30"));
+        let session = testkit::ChildGuard::spawn(&mut sleeper);
         let tags = if mail { "\nhealth\nmail\n" } else { "\nhealth\n" };
         let mut fake = FakeTmux::new(&dir);
         if server_dead {

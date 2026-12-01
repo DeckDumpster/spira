@@ -221,7 +221,7 @@ mod tests {
         let i = b.argv.iter().position(|a| a == "-i").unwrap();
         assert_eq!(b.argv[i - 1], system_paths::USR_BIN_ENV);
         let pairs: BTreeMap<String, String> = b.argv[i + 1..].iter().take_while(|a| a.contains('=')).filter_map(|a| a.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        assert_eq!(pairs["PATH"], format!("{}:{}/model-bin:{}/.cargo/bin", system_paths::SYSTEM_PATH_MIN, rel.display(), home.display()));
+        assert_eq!(pairs["PATH"], format!("{}/.local/lib/spira-env/bin:{}:{}/model-bin:{}/.cargo/bin", home.display(), system_paths::SYSTEM_PATH_MIN, rel.display(), home.display()));
         assert_eq!(pairs["SPIRA_RUNE"], "ops");
         assert_eq!(pairs["SPIRA_LC_SOCKET"], "run/lc.sock");
         for k in ["BEADS_DIR", "SPIRA_DB", "SPIRA_WORK_BEAD_ID"] {

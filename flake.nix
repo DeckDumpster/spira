@@ -7,8 +7,11 @@
   # pins the revision, so the host, the round VM, the CI template and the spill AMI resolve the
   # same versions. Upgrades are reviewed changes to flake.lock (or a named override below).
   #
-  # Phase 1 (host) carries the tools whose drift has cost us; host basics (git, podman, tmux,
-  # python3, coreutils, systemd tools) stay on the host until phase 2 brings the images along.
+  # The host keeps only what nix cannot supply: claude (its vendor installs and updates it),
+  # systemd's own tools (they must match the running systemd), the rustup toolchain
+  # rust-toolchain.toml pins, nix itself (it builds this env), podman and bwrap (only binaries an
+  # AppArmor profile names may create user namespaces, and a /nix/store copy has no profile), and
+  # /bin/bash and /usr/bin/env (reached by absolute path). spira/deps.toml says why, row by row.
   description = "spira-env: pinned third-party tools for the Spira harness";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/7fd4004d0511991fff3a0524856a9be09e28c5f0";
@@ -54,6 +57,14 @@
         spira-env = pkgs.buildEnv {
           name = "spira-env";
           paths = with pkgs; [
+            git           # every repository operation
+            python3       # the harness's scripts parse JSON with it
+            tmux          # the cockpit panes
+            util-linux    # flock, ionice
+            gnutar        # tar
+            gzip          # gunzip
+            coreutils     # timeout, nice, stty
+            hostname-debian   # hostname
             dolt          # 2.4.2 — the SQL server under the bead store
             duckdb        # the query layer over run/tsd
             gh
