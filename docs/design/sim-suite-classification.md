@@ -223,7 +223,6 @@ Every `spira/test-*.sh` on `local/main`, by name. Scenario `new:` names refer to
 | conf-registry-merge | no | - | ? | static, configuration or single-tool contract: no hand-off between loop actors |
 | conf-registry-parity | no | - | ? | static, configuration or single-tool contract: no hand-off between loop actors |
 | conf-toml | no | - | 35 | static, configuration or single-tool contract: no hand-off between loop actors |
-| conf-writeback | no | - | ? | static, configuration or single-tool contract: no hand-off between loop actors |
 | conf | no | - | 3 | static, configuration or single-tool contract: no hand-off between loop actors |
 | config-compat-master-base | partly | new:second-repo | 18 | a master-based repo through the whole loop; needs a second repo in the world |
 | configure | no | - | 4 | install, activation, unit and packaging contracts: acceptance A–D and the unit lints own them |

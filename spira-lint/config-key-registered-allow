@@ -101,7 +101,6 @@ SPIRA_CAPACITY_WITHDRAWN dwarf/src/conf.rs
 SPIRA_CAPACITY_WITHDRAWN spira/capacity.sh
 SPIRA_CAPACITY_WITHDRAWN spira/lib.sh
 SPIRA_CGROUP_ROOT watchtower/src/process.rs
-SPIRA_CLAUDE spira-config/src/resolve.rs
 SPIRA_CLOSED_STRANDED_WARN_H watchtower/src/process.rs
 SPIRA_CLOSE_REASON_OVERRIDE dwarf/src/seam.rs
 SPIRA_CLOSE_REASON_OVERRIDE dwarf/src/verdict.rs
@@ -119,9 +118,6 @@ SPIRA_CONF spira-lint/src/rules/config_literal_fallback.rs
 SPIRA_CONF spira-lint/src/rules/literal_lint.rs
 SPIRA_CONF spira/acceptance-local.sh
 SPIRA_CONFIG_BIN spira/hooks/concierge-raw-pr-fence.sh
-SPIRA_CONFIG_HOME spira/conf.sh
-SPIRA_CONFIG_HOME spira/deploy.sh
-SPIRA_CONFIG_WRITE spira-config/src/main.rs
 SPIRA_CONF_DEFAULT_EOF spira-config/src/registry.rs
 SPIRA_CONF_FILE cockpit/ops/src/health_main.rs
 SPIRA_CONF_FILE doctor/src/lib.rs

@@ -35,7 +35,6 @@ A `file` argument of `-` means standard input. Verbs that write refuse a path co
 | `env-bootstrap --sh`, `path-tail` | Print the extra directories appended to the launcher `PATH`. |
 | `set [--release DIR] <path> <value> <file>` | Sets one key, preserving comments. `--release` types the value against that release's registry. |
 | `unset [--release DIR] <path> <file>` | Removes one key. |
-| `rename-persona <old> <new> <file>` | Renames a `[persona.<name>]` table and its references. |
 | `schema` | Prints a JSON Schema of the document. |
 | `rune names\|get\|roster\|task\|reactive\|partitions\|taking\|for-labels\|model` | Questions about personas (`[persona.*]`) and their runes. |
 | `unit <base> [service\|timer]` | Prints the installed unit name systemd actually has loaded, or `?`. |
@@ -45,7 +44,6 @@ A `file` argument of `-` means standard input. Verbs that write refuse a path co
 | `link-model-bin <release>`, `model-bins` | Create, or list, the short directory of programs a dwarf's model may call. |
 | `registry-index <home>` | Writes the registry index a release ships. |
 | `local-pass record\|check` | Records or checks that a local test pass exists for a commit, under `<run>/local-pass/<kind>/<sha>`. |
-| `convert`, `convert-legacy`, `migrate`, `writeback` | Turn older configuration files into `spira.toml`, and name the file a regenerating caller should write. |
 
 `repo` subcommands:
 
@@ -189,7 +187,7 @@ them from the file alone:
 
 | Key | Rule |
 |---|---|
-| `SPIRA_AGENT` | The declared value; else the environment variable `SPIRA_CLAUDE` with a deprecation warning; else `claude`. This is the one place an environment variable supplies a key's value. |
+| `SPIRA_AGENT` | The declared value; else `claude`. |
 | `SPIRA_RUNES_DIR` | The declared value if non-empty; else `<home>/runes`. |
 | `SPIRA_RELEASE_REPO` | The declared value; an empty one falls back to the `release-repo` line of a `MANIFEST` at the root of `SPIRA_REPO`, when there is one. |
 | `SPIRA_WAKE` | The declared value; else a command built from the checkout's operator-session script when that file is executable; else empty. |

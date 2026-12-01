@@ -4,7 +4,7 @@ version = "1.0.0"
 edition = "2021"
 autotests = false
 default-run = "spira-config"
-description = "spira-config — typed spira.toml: schema, validate, get, export --sh, and a converter from spira.conf/repo-map/rune."
+description = "spira-config — typed spira.toml: schema, validate, get, set, export --sh."
 
 [package.metadata.spira]
 test-bins = ["install"]
@@ -22,11 +22,6 @@ required-features = ["integration"]
 [[test]]
 name = "config_lock_cli"
 path = "tests/config_lock_cli.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "convert"
-path = "tests/convert.rs"
 required-features = ["integration"]
 
 [[test]]

@@ -115,7 +115,6 @@ pub mod ticked;
 pub mod unit;
 pub mod unit_tier;
 pub mod vtime;
-pub mod writeback;
 
 pub use locate::LocateOutcome;
 
@@ -137,22 +136,6 @@ pub fn find_under(dir: &Path) -> Option<PathBuf> {
 /// `spira.toml` or `repo-map`).
 pub fn toml_path_at(dir: &Path) -> PathBuf {
     dir.join(FILE_NAME)
-}
-
-/// `spira-config convert --conf <conf> --home <home> --out <out> [--repo-map <repo_map>]
-/// [--rune <f>]...`, built (not run) — for a writer at a root other than this process's
-/// own (`install`'s cross-checkout instance seed, sp-31dm0), which must not name this
-/// binary's own flags itself (config-fence: only spira-config names `repo-map`).
-pub fn convert_command(conf: &Path, home: &Path, out: &Path, repo_map: Option<&Path>, rune: &[PathBuf]) -> Result<std::process::Command, String> {
-    let mut cmd = std::process::Command::new(crate::release_env::tool("spira-config")?);
-    cmd.arg("convert").arg("--conf").arg(conf).arg("--home").arg(home).arg("--out").arg(out);
-    if let Some(rm) = repo_map {
-        cmd.arg("--repo-map").arg(rm);
-    }
-    for f in rune {
-        cmd.arg("--rune").arg(f);
-    }
-    Ok(cmd)
 }
 
 /// The search a host-wide reader with no explicit path resolves one from: `explicit` if
@@ -980,75 +963,6 @@ fn require_roster_covers_partitions(root: &toml::Value) -> Result<(), String> {
 /// hyphen, which is the separator between the prefix and the id.
 pub fn valid_id_prefix(p: &str) -> bool {
     !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
-/// sp-oppza: the ONE-TIME UPGRADE MIGRATION for a box that last wrote its config before
-/// sp-k6m1m retired the goal concept. Such a box's `[spira]` table (or legacy `spira.conf`)
-/// names a `goal` shaped like a bead id — `"<prefix>-<rest>"` — the exact prefix this
-/// installation's own bead ids carry (`conf.sh` used to derive `SPIRA_ID_PREFIX` from it as
-/// `${SPIRA_GOAL%%-*}`). With id_prefix now required and nothing deriving it, that derivation
-/// is reproduced here so an existing box migrates instead of failing activation outright.
-/// `None` when `goal` is not bead-id-shaped (no hyphen, or a prefix `valid_id_prefix` rejects)
-/// — that box gets the ordinary "required" refusal naming the key, same as one with no goal
-/// at all.
-pub fn id_prefix_from_goal(goal: &str) -> Option<String> {
-    let (prefix, _) = goal.split_once('-')?;
-    valid_id_prefix(prefix).then(|| prefix.to_string())
-}
-
-/// sp-oppza: `spira-config migrate` — the automatic form of `the_migration_is_one_set`
-/// (spira-config/tests/validate.rs): read, `set_path spira.id_prefix`, write. Run by the
-/// installer (pre-activate, doctor) before either checks `spira.id_prefix` is set, so a box
-/// whose config predates sp-k6m1m migrates instead of failing activation on every one of
-/// them. `Ok(None)` when there is nothing to do — no `[spira]` table, `id_prefix` ALREADY SET
-/// (production's own state, set by hand: a true no-op, checked first), or `goal` is not
-/// bead-id-shaped (that box gets the ordinary "required" refusal naming the key, same as one
-/// with no goal at all). `Ok(Some((new_text, message)))` otherwise: the migrated document,
-/// with `goal` gone (the ordinary retirement already drops it — [`validate`] strips it before
-/// this ever reaches `set_path`), and a message for the caller to log.
-pub fn migrate_goal_to_id_prefix(text: &str) -> Result<Option<(String, String)>, String> {
-    let root: toml::Value = text.parse().map_err(|e: toml::de::Error| e.to_string())?;
-    let prefix = match root.get("spira").and_then(|v| v.as_table()) {
-        Some(spira) if !spira.contains_key("id_prefix") => {
-            match spira.get("goal").and_then(|v| v.as_str()).and_then(id_prefix_from_goal) {
-                Some(p) => p,
-                None => return Ok(None),
-            }
-        }
-        _ => return Ok(None),
-    };
-    let doc = validate(text)?;
-    let migrated = set_path(&doc, "spira.id_prefix", &prefix)?;
-    let out = toml::to_string_pretty(&migrated).map_err(|e| e.to_string())?;
-    let msg = format!("migrated: goal implied id_prefix = {prefix:?} (sp-k6m1m/sp-oppza, one-time) — goal removed");
-    Ok(Some((out, msg)))
-}
-
-/// File wrapper for [`migrate_goal_to_id_prefix`]: reads `file` and, when a migration
-/// applies, writes the result back atomically (via [`write_atomic`]) and returns the message
-/// to log. A missing or empty file is nothing to migrate, not an error — `spira-config
-/// migrate` is meant to run unconditionally, ahead of every `validate`, same as this crate's
-/// other idempotent seams (`spira_toml_resolve`'s auto-convert).
-pub fn migrate_goal_to_id_prefix_in_file(file: &std::path::Path) -> Result<Option<String>, String> {
-    let pending = || {
-        let text = match std::fs::read_to_string(file) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(format!("{}: {e}", file.display())),
-        };
-        if text.trim().is_empty() {
-            return Ok(None);
-        }
-        migrate_goal_to_id_prefix(&text)
-    };
-    // A no-op needs only read access.
-    if pending()?.is_none() {
-        return Ok(None);
-    }
-    let lock = lock_config(file).map_err(|e| format!("{}: {e}", file.display()))?;
-    let Some((out, msg)) = pending()? else { return Ok(None) };
-    write_locked(&lock, file, &out)?;
-    Ok(Some(msg))
 }
 
 /// THE ID PREFIX FAILS CLOSED (sp-k6m1m). A `[spira]` table that sets anything must name

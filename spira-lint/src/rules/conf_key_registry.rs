@@ -1,14 +1,13 @@
-//! `conf-key-registry` — every key `spira/conf.sh` accepts survives spira-config's
-//! `convert` → `export --sh` unchanged. Moved from spira-config's
-//! `every_conf_sh_key_survives_convert_and_export` (sp-9nljd). Contract: DESIGN.md.
+//! `conf-key-registry` — every key `spira/conf.sh` accepts survives spira-config's typed
+//! `[spira]` section → `export --sh` unchanged. Contract: DESIGN.md.
 
 use spira_config::bounded::Counted as _;
 use std::process::Command;
 use std::collections::BTreeMap;
 
-use spira_config::convert::convert_with;
+use spira_config::convert::{typed_section, ConvertWarnings};
 use spira_config::registry::Registry;
-use spira_config::export_sh;
+use spira_config::{export_sh, SpiraToml};
 
 use crate::{Entry, Finding, LintError, Rule, Tree};
 
@@ -51,7 +50,7 @@ fn conf_keys_via_registry(root: &std::path::Path) -> Option<Vec<String>> {
 }
 
 /// Keys the schema types as something other than a bare string: (value written into the
-/// synthetic spira.conf, value `export --sh` must give back), read off the registry's TYPE.
+/// typed section, value `export --sh` must give back), read off the registry's TYPE.
 /// Any other key is a string field, and the key's own name is written and must come back
 /// byte-for-byte.
 pub fn typed_cases(reg: &Registry) -> BTreeMap<String, (&'static str, &'static str)> {
@@ -86,28 +85,30 @@ fn exported_map(sh: &str, keys: &[String]) -> BTreeMap<String, String> {
     out
 }
 
-/// Each problem with carrying `keys` through convert and export, one message per key.
+/// Each problem with carrying `keys` through the typed section and export, one message per key.
 pub fn round_trip(keys: &[String], reg: &Registry) -> Vec<String> {
     let typed = typed_cases(reg);
-    let mut conf_text = String::new();
+    let mut raw = BTreeMap::new();
     let mut expected = BTreeMap::new();
     for key in keys {
         let (conf_val, exported_val) = typed.get(key.as_str()).copied().unwrap_or((key.as_str(), key.as_str()));
-        conf_text.push_str(&format!("{key} = {conf_val}\n"));
+        raw.insert(key.clone(), conf_val.to_string());
         expected.insert(key.clone(), exported_val.to_string());
     }
-    let (doc, warnings) = match convert_with(&conf_text, "opt/fixture-home", "", &[], reg) {
-        Ok(v) => v,
-        Err(errors) => return errors.into_iter().map(|e| format!("convert refused: {e}")).collect(),
+    let mut warnings = ConvertWarnings::default();
+    let section = match typed_section(&raw, &mut warnings, reg) {
+        Ok(s) => s,
+        Err(errors) => return errors.into_iter().map(|e| format!("typing refused: {e}")).collect(),
     };
-    let mut out: Vec<String> = warnings.0.iter().map(|w| format!("convert warned (the key would be dropped): {w}")).collect();
+    let doc = SpiraToml { spira: Some(section), ..Default::default() };
+    let mut out: Vec<String> = warnings.0.iter().map(|w| format!("typing warned (the key would be dropped): {w}")).collect();
     let exported = exported_map(&export_sh(&doc), keys);
     for (key, want) in &expected {
         if spira_config::is_secret_shaped(key) {
             continue;
         }
         match exported.get(key) {
-            None => out.push(format!("{key}: accepted by conf.sh, dropped by spira-config convert/export")),
+            None => out.push(format!("{key}: accepted by conf.sh, dropped by spira-config typing/export")),
             Some(got) if got != want => out.push(format!("{key}: exported as {got:?}, want {want:?}")),
             Some(_) => {}
         }

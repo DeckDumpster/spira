@@ -75,8 +75,8 @@ the registry.
 
 `flips` and `rates` read `test.result` events from the log store and run nothing.
 
-On opening, the file's schema version is checked. An older file is migrated in place, rewriting rows keyed by
-test name to `test:<id>`; a file newer than the binary is refused.
+On opening, the file's schema version is checked: missing tables are created, and a file newer than the binary is
+refused.
 
 ## How it fails
 
@@ -93,5 +93,5 @@ test name to `test:<id>`; a file newer than the binary is refused.
 ## How it is tested
 
 Unit tests in `store.rs`, `id.rs` and `cli.rs` run against in-memory SQLite connections with a fixed clock and
-a seeded id stream, and cover each verb, expiry, migration and the refusals. The integration test
+a seeded id stream, and cover each verb, expiry and the refusals. The integration test
 `tests/git_walk.rs` runs `stamp` against a real git work tree.

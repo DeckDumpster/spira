@@ -8,7 +8,6 @@ use std::path::Path;
 use spira_store::lc_call::{LcClient, Reply};
 
 use crate::audit::{to_file, Finding};
-use crate::vocab::Entry;
 use crate::{find_duplicate, is_in_force, mirror};
 
 /// `content memories --json` as parsed: every key and value in the book.
@@ -62,18 +61,6 @@ pub struct Enacted<T> {
     pub gate: T,
     pub before: Memories,
     pub put: Put,
-}
-
-/// What `rename_apply` wrote.
-#[derive(Debug, Default)]
-pub struct Renamed {
-    pub after: Memories,
-    pub written: usize,
-    pub statutes: usize,
-    pub runbooks: usize,
-    /// Each renamed statute: old slug, new slug, whether the old one holds a section.
-    pub statute_renames: Vec<(String, String, bool)>,
-    pub failed: bool,
 }
 
 /// The mirror in `dir`; only a book never mirrored connects to the store, and that read fills
@@ -221,74 +208,6 @@ impl Book {
             None => self.forget(key),
         };
         Some(restored.is_ok())
-    }
-
-    /// The book's half of `rename-vocabulary`: `gate` plans from the book and decides whether
-    /// to write, then every entry is written. `record` is the retirement record body for a key
-    /// renamed from `.1` to `.2`.
-    pub fn rename<T>(
-        &self,
-        gate: impl FnOnce(&Memories) -> ControlFlow<i32, (Vec<Entry>, T)>,
-        record: impl Fn(&Memories, &str, &str) -> String,
-    ) -> Result<(Renamed, T), Stop> {
-        let before = self.memories().map_err(Stop::Unreachable)?;
-        match gate(&before) {
-            ControlFlow::Continue((entries, t)) => Ok((self.rename_apply(&entries, &before, |from, to| record(&before, from, to)), t)),
-            ControlFlow::Break(rc) => Err(Stop::Gate(rc)),
-        }
-    }
-
-    /// Writes every amendment and rename of a vocabulary plan, each proved by a read-back.
-    fn rename_apply(&self, entries: &[Entry], before: &Memories, record: impl Fn(&str, &str) -> String) -> Renamed {
-        let mut done = Renamed { after: before.clone(), ..Renamed::default() };
-        for e in entries {
-            let (key, text, from) = match e {
-                Entry::Amend { key, text } => (key, text, None),
-                Entry::Rename { from, to, text, numbered } => (to, text, Some((from, *numbered))),
-                _ => continue,
-            };
-            let wrote = self.remember(key, text);
-            if !self.memories().is_ok_and(|m| is_in_force(&m, key, text)) {
-                eprintln!("rule: failed to write {key}: {}", wrote.err().unwrap_or_default());
-                done.failed = true;
-                continue;
-            }
-            if let Err(err) = wrote {
-                eprintln!("{}", Put::InForceDespite(err).notice(key).unwrap_or_default());
-            }
-            done.after.insert(key.clone(), serde_json::Value::String(text.clone()));
-            let runbook = from.map_or(key, |(f, _)| f).starts_with("sop-");
-            if let Some((from, numbered)) = from {
-                let record_key = if runbook { sop::shelf::retired_key(from) } else { crate::code::retired_key(from) };
-                if let Err(err) = self.remember(&record_key, &record(from, key)) {
-                    eprintln!("rule: failed to record the retirement of {from}: {err}");
-                    let _ = self.forget(key);
-                    done.after.remove(key);
-                    done.failed = true;
-                    continue;
-                }
-                if let Err(err) = self.forget(from) {
-                    eprintln!("rule: failed to forget {from}: {err}");
-                    let _ = self.forget(&record_key);
-                    done.failed = true;
-                    continue;
-                }
-                done.after.remove(from);
-                if !runbook {
-                    done.statute_renames.push((from.clone(), key.clone(), numbered));
-                }
-                println!("renamed {from} → {key}");
-            } else {
-                println!("amended {key}");
-            }
-            if runbook {
-                done.runbooks += 1;
-            } else {
-                done.statutes += 1;
-            }
-            done.written += 1;
-        }
-        done
     }
 }
 

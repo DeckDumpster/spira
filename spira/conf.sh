@@ -53,8 +53,7 @@ SPIRA_CONF_LOADED=1
 # function must not disturb it. But conf.d/ and conf-gen.sh live beside conf.sh's REAL file,
 # not beside wherever a test symlinked it, so this one path is read with the link followed;
 # `dirname "${BASH_SOURCE[0]}"` alone resolved to the fixture's empty spira/ directory and
-# refused every such suite with "conf-gen.sh failed to regenerate" (caught by the
-# conf-toml and conf-writeback suites).
+# refused every such suite with "conf-gen.sh failed to regenerate".
 _spira_conf_gen_ensure() {   # _spira_conf_gen_ensure <keys|defaults> -> sources the named
                              # generated fragment, regenerating first if it is stale
     local _dir _which="${1:?_spira_conf_gen_ensure needs keys or defaults}" _gen _src _stale="" _real
@@ -95,7 +94,6 @@ _spira_conf_gen_ensure keys || return 1
 # --------------------------------------------------------------------------------------
 _spira_conf_here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 SPIRA_HOME="${SPIRA_HOME:-$_spira_conf_here}"
-SPIRA_CONFIG_HOME="${SPIRA_CONFIG_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/spira}"
 
 # The checkout the harness is installed in. `git -C ... --show-toplevel` rather than
 # "two directories up", because the harness may be installed anywhere, and because a
@@ -144,16 +142,6 @@ spira_toml_file() {
     printf '%s' "$SPIRA_TOML"
 }
 
-# _spira_rune_paths -> every "*.rune" file under the runes in force, one per line.
-# SPIRA_RUNES_OVERLAY only replaces prompt text (dwarf.sh's *.md overlay); rune files
-# themselves are never overlaid, so only SPIRA_RUNES_DIR (or its default) is read here.
-_spira_rune_paths() {
-    local dir="${SPIRA_RUNES_DIR:-$SPIRA_HOME/runes}" f
-    for f in "$dir"/*.rune; do
-        [ -f "$f" ] && printf '%s\n' "$f"
-    done
-}
-
 # spira_toml_resolve -> $SPIRA_TOML; spira_toml_write_target -> its LAST layer (a suite's
 # override file; in production, the one file). Nothing is converted or redirected.
 spira_toml_resolve() { spira_toml_file; }
@@ -175,13 +163,7 @@ _spira_config_write() {
 }
 
 # spira_config_set <SPIRA_KEY> <value> — write one key into THIS process's own config file in
-# force. deploy.sh's SPIRA_PROD writer is the live bash caller (dwarves.sh's fleet-ceiling
-# writer used to be the other one; the native `dwarves` binary now calls `spira_config::set_path`
-# directly and never sources conf.sh for this). Both used to hand-edit spira.conf directly,
-# which is exactly the write spira_toml_resolve's auto-convert used to exist to survive. A
-# spira.conf deleted out from under one of those one-key rewrites created a fresh, one-key
-# spira.conf that the next read converted over a richer spira.toml — the "gutted spira.toml"
-# failure this bead (sp-usxfl) retires.
+# force. deploy.sh's SPIRA_PROD writer is the live bash caller.
 spira_config_set() {
     _spira_config_write set "$(spira_toml_write_target)" "$1" "$2"
 }
