@@ -665,6 +665,14 @@ mod tests {
         assert_eq!(fault_detail("gate: command: x"), "");
     }
 
+    #[test_id(t95tvs6)]
+    #[test]
+    fn a_preflight_gap_reads_as_the_runners_fault_reason() {
+        let out = "batch: preflight: MISSING jq\nVERDICT FAULT rc=2 ran=0 reason=preflight\n";
+        assert_eq!(testenv_fault_reason(out).as_deref(), Some("preflight"));
+        assert_eq!(verdict_ran(out), Some(0));
+    }
+
     #[test_id(t3guv0c)]
     #[test]
     fn harness_fault_detail_takes_the_last() {
