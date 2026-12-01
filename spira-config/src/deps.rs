@@ -342,6 +342,9 @@ version_probe = ""
         let mut host = provided_by(&supplied, "host");
         host.sort();
         assert_eq!(host, ["cargo", "claude", "journalctl", "systemd-analyze"]);
+        let mut every_host_row = provided_by(&shipped(), "host");
+        every_host_row.sort();
+        assert_eq!(every_host_row, ["bwrap", "cargo", "claude", "journalctl", "nix", "podman", "rustc", "rustup", "systemd-analyze"], "what `spira-config deps provided host` prints, and the docs list");
     }
 
     /// The attributes `flake.nix` lists in `spira-env`'s `paths`.
