@@ -243,6 +243,24 @@
         assert_eq!(with_defaults(&repo2, &doc, &e).get("SPIRA_WORKSPACES"), moved.path().to_str().unwrap());
     }
 
+    #[test_id(thh7lkh)]
+    #[test]
+    fn a_fresh_config_resolves_each_reader_tunable_to_its_registered_default() {
+        let ws = testkit::TempDir::new("spira-config-tunable-defaults");
+        let (_home, repo) = fixture_home_repo(&ws);
+        let r = with_defaults(&repo, &declared(&[]), &env(&[("HOME", "h")]));
+        for (key, want) in [
+            ("SPIRA_STRAND_GRACE", "900"),
+            ("SPIRA_DRAIN_TTL", "1800"),
+            ("SPIRA_LOOM_TICK", "5"),
+            ("COCKPIT_HEAL_COOLDOWN", "60"),
+            ("SPIRA_GATE_POLL", "480"),
+            ("SPIRA_GATE_TICK", "3"),
+        ] {
+            assert_eq!(r.get(key), want, "{key}");
+        }
+    }
+
     // covers: UC-config-store-preflight-04
     #[test_id(ts1kxk9)]
     #[test]

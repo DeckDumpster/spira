@@ -189,9 +189,7 @@ impl Conf {
         let mail_cmd = cfg("COCKPIT_MAIL").ok().filter(|s| !s.is_empty());
         let mail_cmd = installed_mail_cmd(mail_cmd);
 
-        let heal_cooldown_secs = env_nonempty("COCKPIT_HEAL_COOLDOWN")
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(60);
+        let heal_cooldown_secs = cfg_parse("COCKPIT_HEAL_COOLDOWN")?;
         let idle_secs = cfg("COCKPIT_CLIENT_IDLE_SECS")
             .ok()
             .and_then(|s| s.parse().ok())
@@ -1763,5 +1761,37 @@ mod tests {
         let refs: Vec<&PaneRow> = rows.iter().collect();
         assert!(window_is_healthy(&refs, &facts(&role_by_pid, &|_| false, false)));
         assert!(!window_is_healthy(&refs, &facts(&role_by_pid, &|_| false, true)));
+    }
+
+    /// `spira-config` keeps the file its first read found for the life of the process; pinning
+    /// none first lets a test read a fixture without deciding what a later one sees.
+    fn missing_key_toml(dir: &std::path::Path, declare: &[(&str, &str)], field: &str) -> std::path::PathBuf {
+        {
+            let _env = testkit::env(&[("SPIRA_TOML", None)]);
+            let _ = spira_config::process::cfg("SPIRA_RUN");
+        }
+        let toml = spira_config::process::fixture_toml(dir, declare);
+        spira_config::unset_paths_in_file(&toml, &[&format!("spira.{field}")]).unwrap();
+        toml
+    }
+
+    #[test_id(thfqnfs)]
+    #[test]
+    fn the_heal_cooldown_is_the_declared_value_and_a_missing_key_is_refused_by_name() {
+        let dir = testkit::TempDir::new("layout-heal-cooldown");
+        let run = dir.join("run").display().to_string();
+        let missing = missing_key_toml(dir.path(), &[("SPIRA_RUN", &run)], "cockpit_heal_cooldown");
+        let env = |toml: &std::path::Path| {
+            testkit::env(&[("SPIRA_TOML", toml.to_str()), ("SPIRA_RELEASE", Some("rel")), ("COCKPIT_HEAL_COOLDOWN", None)])
+        };
+        {
+            let _env = env(&missing);
+            let err = Conf::from_env().map(|c| c.heal_cooldown_secs).expect_err("a missing key must refuse");
+            assert!(err.contains("COCKPIT_HEAL_COOLDOWN"), "{err}");
+        }
+        let set = spira_config::process::fixture_toml(dir.path(), &[("SPIRA_RUN", &run), ("COCKPIT_HEAL_COOLDOWN", "7")]);
+        let _env = env(&set);
+        let got = spira_config::process::with_fresh(|| Conf::from_env().map(|c| c.heal_cooldown_secs)).unwrap();
+        assert_eq!(got, Ok(7));
     }
 }

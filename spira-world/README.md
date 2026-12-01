@@ -47,11 +47,8 @@ unknown bead.
 Releases also install each program under the alias `world.sh`, `dwarves.sh` and `slay.sh`.
 
 **Config keys:** `SPIRA_RUNTIME_SOCKET`, `SPIRA_RUN`, `SPIRA_MAIL`, `SPIRA_PROD`,
-`SPIRA_SCOPED_STOP_REVIEW_SECS`, `SPIRA_SUBMITTED_LABEL`, `SPIRA_DB`, and the two dwarf limits.
-
-**Environment variable:** `SPIRA_DRAIN_TTL`, the default drain timeout in seconds for `world drain`. It is
-not a registered key, so `spira.toml` cannot set it; `world` reads it from the process environment and uses
-1800 when it is unset or does not parse.
+`SPIRA_SCOPED_STOP_REVIEW_SECS`, `SPIRA_SUBMITTED_LABEL`, `SPIRA_DB`, the two dwarf limits, and
+`SPIRA_DRAIN_TTL` (the `world drain` timeout in seconds when no flag gives a usable one).
 
 **Library `spira_world`:** `scheduler` (the control socket client and `mismatch`), `sysctl` (unit queries),
 `slay` (the decisions, behind ports), and `freeze`, `cutover`, `drain`, `checkpoint`, `fleet`, `stoprec`.

@@ -532,8 +532,14 @@ fn cmd_start(args: &[String]) -> i32 {
     0
 }
 
+/// The seconds a drain runs under when no flag gives a limit.
+fn drain_ttl() -> Result<u64, String> {
+    spira_config::process::cfg_parse("SPIRA_DRAIN_TTL")
+}
+
 fn cmd_drain(args: &[String]) -> i32 {
-    let mut dtimeout: u64 = env::var("SPIRA_DRAIN_TTL").ok().and_then(|v| v.parse().ok()).unwrap_or(1800);
+    let ttl = drain_ttl().unwrap_or_else(|e| die(&e));
+    let mut dtimeout: u64 = ttl;
     let mut dfor: u64 = dtimeout;
     let mut dslay = false;
     let mut reboot = false;
@@ -566,16 +572,16 @@ fn cmd_drain(args: &[String]) -> i32 {
                 i += 2;
             }
             "--timeout" => {
-                dtimeout = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(1800);
+                dtimeout = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(ttl);
                 i += 2;
             }
             "--for" => {
-                dfor = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(1800);
+                dfor = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(ttl);
                 for_given = true;
                 i += 2;
             }
             "--deadline" => {
-                dtimeout = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(1800);
+                dtimeout = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(ttl);
                 dslay = true;
                 i += 2;
             }
@@ -1279,5 +1285,32 @@ mod tests {
         let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(run_command(&a(&["sh", "-c", "exit 3"])), 3);
         assert_eq!(run_command(&a(&["sh", "-c", "kill -9 $$"])), 137);
+    }
+
+    /// `spira-config` keeps the file its first read found for the life of the process; pinning
+    /// none first lets a test read a fixture without deciding what a later one sees.
+    fn missing_key_toml(dir: &std::path::Path, declare: &[(&str, &str)], field: &str) -> std::path::PathBuf {
+        {
+            let _env = testkit::env(&[("SPIRA_TOML", None)]);
+            let _ = spira_config::process::cfg("SPIRA_RUN");
+        }
+        let toml = spira_config::process::fixture_toml(dir, declare);
+        spira_config::unset_paths_in_file(&toml, &[&format!("spira.{field}")]).unwrap();
+        toml
+    }
+
+    #[test_id(t297zbf)]
+    #[test]
+    fn the_drain_ttl_is_the_declared_value_and_a_missing_key_is_refused_by_name() {
+        let dir = testkit::TempDir::new("world-drain-ttl");
+        let missing = missing_key_toml(dir.path(), &[], "drain_ttl");
+        {
+            let _env = testkit::env(&[("SPIRA_TOML", missing.to_str()), ("SPIRA_DRAIN_TTL", None)]);
+            let err = drain_ttl().expect_err("a missing key must refuse");
+            assert!(err.contains("SPIRA_DRAIN_TTL"), "{err}");
+        }
+        let set = spira_config::process::fixture_toml(dir.path(), &[("SPIRA_DRAIN_TTL", "7")]);
+        let _env = testkit::env(&[("SPIRA_TOML", set.to_str()), ("SPIRA_DRAIN_TTL", None)]);
+        assert_eq!(spira_config::process::with_fresh(drain_ttl).unwrap(), Ok(7));
     }
 }

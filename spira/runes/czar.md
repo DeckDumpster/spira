@@ -135,7 +135,7 @@ failed is not in the member's file list. Merge each member touching the flagged 
 the base in a throwaway tree, run the red suite, and eject the one that fails.
 
 **Case 11 — Starved partition** (czar-trigger cause: `starved`): strand found ready
-work in a partition with no serving dwarves for longer than `${SPIRA_STRAND_GRACE:-900}`
+work in a partition with no serving dwarves for longer than `spira.strand_grace`
 seconds. Read when the sentinel last fired from the `sentinel-pass` line of
 `world scheduler-status`, and the strand state from `work strand report` for CHECK7's stated
 reason, then act:

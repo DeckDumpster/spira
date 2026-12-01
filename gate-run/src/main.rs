@@ -261,6 +261,14 @@ fn stop_run(world: &dyn World, paths: &Paths) {
 }
 
 fn run_wait(world: &dyn World, run: &Path, branch: &str, repo_name: &str) -> i32 {
+    // Read before anything is stopped or spawned: a refusal leaves the recorded run alone.
+    let (poll, tick) = match poll_secs().and_then(|poll| Ok((poll, tick_secs()?))) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("gate-run: {e}");
+            return 1;
+        }
+    };
     let (_, key) = match resolve_key(world, branch, repo_name) {
         Ok(v) => v,
         Err(c) => return c,
@@ -304,11 +312,9 @@ fn run_wait(world: &dyn World, run: &Path, branch: &str, repo_name: &str) -> i32
             }
             world.sleep_ms(500);
         }
-        world.eprintln(engine::render_wait_started(branch, repo_name, poll_secs()).trim_end());
+        world.eprintln(engine::render_wait_started(branch, repo_name, poll).trim_end());
     }
 
-    let poll = poll_secs();
-    let tick = tick_secs();
     let deadline = world.now() + poll;
     loop {
         if world.exists(&paths.rc) {
@@ -344,9 +350,46 @@ fn run_wait(world: &dyn World, run: &Path, branch: &str, repo_name: &str) -> i32
     code
 }
 
-fn poll_secs() -> u64 {
-    std::env::var("SPIRA_GATE_POLL").ok().and_then(|v| v.parse().ok()).unwrap_or(480)
+fn poll_secs() -> Result<u64, String> {
+    spira_config::process::cfg_parse("SPIRA_GATE_POLL")
 }
-fn tick_secs() -> u64 {
-    std::env::var("SPIRA_GATE_TICK").ok().and_then(|v| v.parse().ok()).unwrap_or(3)
+fn tick_secs() -> Result<u64, String> {
+    spira_config::process::cfg_parse("SPIRA_GATE_TICK")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `spira-config` keeps the file its first read found for the life of the process; pinning
+    /// none first lets a test read a fixture without deciding what a later one sees.
+    fn missing_key_toml(dir: &std::path::Path, declare: &[(&str, &str)], field: &str) -> std::path::PathBuf {
+        {
+            let _env = testkit::env(&[("SPIRA_TOML", None)]);
+            let _ = spira_config::process::cfg("SPIRA_RUN");
+        }
+        let toml = spira_config::process::fixture_toml(dir, declare);
+        spira_config::unset_paths_in_file(&toml, &[&format!("spira.{field}")]).unwrap();
+        toml
+    }
+
+    #[test_id(tx5pit9)]
+    #[test]
+    fn the_wait_poll_and_tick_are_the_declared_values_and_a_missing_key_is_refused_by_name() {
+        let dir = testkit::TempDir::new("gate-run-poll");
+        for (key, field, read) in [
+            ("SPIRA_GATE_POLL", "gate_poll", poll_secs as fn() -> Result<u64, String>),
+            ("SPIRA_GATE_TICK", "gate_tick", tick_secs),
+        ] {
+            let missing = missing_key_toml(dir.path(), &[], field);
+            {
+                let _env = testkit::env(&[("SPIRA_TOML", missing.to_str()), (key, None)]);
+                let err = read().expect_err("a missing key must refuse");
+                assert!(err.contains(key), "{err}");
+            }
+            let set = spira_config::process::fixture_toml(dir.path(), &[(key, "7")]);
+            let _env = testkit::env(&[("SPIRA_TOML", set.to_str()), (key, None)]);
+            assert_eq!(spira_config::process::with_fresh(read).unwrap(), Ok(7), "{key}");
+        }
+    }
 }

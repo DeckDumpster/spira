@@ -1805,8 +1805,7 @@ spira_reaplog() {        # spira_reaplog <verb> <id> <detail> — ported to Rust
 # pairs' counts under a race. One file per pair races only with itself, and the worst
 # outcome of that race is one duplicate row.
 # --------------------------------------------------------------------------------------
-# Not in SPIRA_CONF_KEYS deliberately, alongside SPIRA_GHOST_GRACE and SPIRA_STRAND_GRACE
-# in strand.sh: it is an environment knob with a working default, and every key added to
+# Not in SPIRA_CONF_KEYS deliberately, alongside SPIRA_GHOST_GRACE: it is an environment knob with a working default, and every key added to
 # that allowlist is a key the config file may then carry into a gate.
 SPIRA_EVENT_COOLDOWN="${SPIRA_EVENT_COOLDOWN:-3600}"
 

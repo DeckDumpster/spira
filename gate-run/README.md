@@ -32,8 +32,9 @@ Every line it prints starts with `gate-run:`. A pass prints
 is in that line, and `gate-run` itself exits 1 for every recorded non-zero result. A caller that needs to tell
 "the branch is red" from "the gate could not judge" reads the gate's `VERDICT=` line in that output.
 
-It reads `SPIRA_GATE_POLL` (how long one call waits, default 480 seconds) and `SPIRA_GATE_TICK` (the polling
-interval, default 3 seconds) from the environment. With no `repo-name` it uses the harness's home repository.
+The config keys `SPIRA_GATE_POLL` (how long one call waits) and `SPIRA_GATE_TICK` (the polling interval),
+both in seconds, are read through `spira-config`; a waiting call that cannot read them exits 1 naming the key,
+before it stops or starts a run. With no `repo-name` it uses the harness's home repository.
 The dwarf's teardown calls `--status`, through the wrapper script `gate-run.sh`, to learn whether a gate is
 still running for its branch, and the dwarf counts a change to the `rc`, `out` or `started` file as progress.
 
