@@ -25,16 +25,16 @@ pub struct Build {
     pub fresh: u64,
     pub slowest: Vec<Unit>,
     pub units: BTreeSet<Key>,
-    /// Units both reports compiled: the two builds resolved something differently.
+    /// Compiles of a unit an earlier report already compiled: the builds resolved something differently.
     pub twice: u64,
 }
 
 impl Build {
-    /// Two reports of one build phase as one: counts summed, the slowest units of both.
+    /// Two reports of one trial's builds as one: counts summed, the slowest units of both.
     pub fn plus(mut self, o: Build) -> Build {
         self.compiled += o.compiled;
         self.fresh += o.fresh;
-        self.twice = self.units.intersection(&o.units).count() as u64;
+        self.twice += o.twice + self.units.intersection(&o.units).count() as u64;
         self.units.extend(o.units);
         self.slowest.extend(o.slowest);
         self.slowest.sort_by(|a, b| b.secs.total_cmp(&a.secs));

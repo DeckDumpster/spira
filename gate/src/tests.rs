@@ -104,6 +104,10 @@ struct Fake {
     unit_runs: RefCell<UnitRuns>,
     /// What a tree's `target/cargo-timings/cargo-timing.html` reads as.
     timing_report: RefCell<Option<String>>,
+    /// Reports answered one per read, in order, ahead of `timing_report`.
+    timing_reports: RefCell<std::collections::VecDeque<String>>,
+    /// A report an earlier trial left in the tree: read until something removes it.
+    stale_report: RefCell<Option<String>>,
     /// Every command run_gate was handed, in order.
     cmds: RefCell<Vec<String>>,
     /// Seconds each run_gate advances the clock by, per command kind.
@@ -343,6 +347,8 @@ impl Fake {
             metadata: RefCell::new(HashMap::new()),
             unit_runs: RefCell::new(HashMap::new()),
             timing_report: RefCell::new(None),
+            timing_reports: RefCell::default(),
+            stale_report: RefCell::default(),
             cmds: RefCell::new(Vec::new()),
             phase_secs: Cell::new(7),
             marks: RefCell::new(Default::default()),
@@ -472,7 +478,7 @@ impl Fake {
             return (0, out.join("\n") + "\nVERDICT GREEN");
         }
         if cmd.starts_with("cargo ") || cmd.starts_with("CARGO_BUILD_JOBS=") || cmd.starts_with("tools/test-sandbox/runner --around cargo ") {
-            let kind = if cmd.starts_with("cargo build") || cmd.contains("cargo test --no-run") {
+            let kind = if cmd.contains("cargo build") || cmd.contains("cargo test --no-run") {
                 "build"
             } else if cmd.contains(" -E 'test(=") || cmd.contains(" -- --exact ") {
                 "test-rerun"
@@ -625,7 +631,8 @@ impl World for Fake {
     }
     fn read(&self, p: &Path) -> Option<String> {
         if p.ends_with(crate::buildtiming::REPORT) {
-            return self.timing_report.borrow().clone();
+            let stale = self.stale_report.borrow().clone();
+            return stale.or_else(|| self.timing_reports.borrow_mut().pop_front()).or_else(|| self.timing_report.borrow().clone());
         }
         self.files.borrow().get(p).cloned()
     }
@@ -674,6 +681,9 @@ impl World for Fake {
         self.appended.borrow_mut().push(line.to_string());
     }
     fn remove(&self, p: &Path) {
+        if p.ends_with(crate::buildtiming::REPORT) {
+            self.stale_report.take();
+        }
         self.removed.borrow_mut().push(p.to_path_buf());
     }
     fn list_dir(&self, dir: &Path) -> Vec<String> {
@@ -5974,6 +5984,118 @@ fn a_diff_inside_the_tools_closure_builds_the_tools_from_the_tree() {
         let log = gate_log(&f);
         assert!(log.contains(" tools=tree:") && log.contains("phases=tools:"), "{changed}: {log}");
     }
+}
+
+/// A unit trial that builds its tools from its tree: spira-config is in spira-lint's closure.
+/// lifecycle-guard is a tool the change does not affect.
+fn tree_tools_unit_fake() -> Fake {
+    let steps = format!("{STEPS}bin SPIRA_GUARD_BIN lifecycle-guard\n");
+    let f = tree_owned(Some(&steps), Some(&steps));
+    *f.mode.borrow_mut() = Ok(GateMode::Unit);
+    touch(&f, &["spira-config/src/lib.rs"]);
+    f.metadata.borrow_mut().insert(
+        MERGE_SHA.into(),
+        Ok(metadata_json(&[("spira-lint", &["spira-config"]), ("spira-config", &[]), ("queue", &["spira-config"]), ("lifecycle-guard", &[])])),
+    );
+    f
+}
+
+fn without_tool_proofs(cmd: &str) -> &str {
+    cmd.split_once(" && { [ -x ").map_or(cmd, |(build, _)| build)
+}
+
+fn first_unit_build(cmds: &[String]) -> &String {
+    cmds.iter().skip(1).find(|c| c.starts_with("CARGO_BUILD_JOBS=")).unwrap_or_else(|| panic!("{cmds:?}"))
+}
+
+#[test_id(tgl1u5j)]
+#[test]
+fn a_unit_trials_tools_phase_runs_the_build_phases_first_command() {
+    let f = tree_tools_unit_fake();
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    let cmds = f.cmds.borrow().clone();
+    let tools = &cmds[0];
+    assert!(tools.contains(" && { [ -x target/debug/spira-lint ] || "), "the proof stays: {tools}");
+    let build = first_unit_build(&cmds);
+    assert_eq!(without_tool_proofs(tools), build, "{cmds:?}");
+    assert!(build.ends_with("-p queue -p spira-config -p spira-lint -p lifecycle-guard --bins"), "{build}");
+    assert!(gate_log(&f).contains(" tools=tree:"), "{}", gate_log(&f));
+}
+
+#[test_id(t1ujnuz)]
+#[test]
+fn tools_reused_from_the_same_tree_leave_the_build_command_unchanged() {
+    let f = tree_tools_unit_fake();
+    let dir = format!("{GATE_TREE}/target/tree-tools/{}", want());
+    f.files.borrow_mut().insert(PathBuf::from(format!("{dir}/TREE")), format!("{}\n", want()));
+    for tool in ["spira-lint", "lifecycle-guard"] {
+        f.files.borrow_mut().insert(PathBuf::from(format!("{dir}/{tool}")), "#!built".into());
+    }
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    assert!(f.stderr().contains("reused from"), "{}", f.stderr());
+    let cmds = f.cmds.borrow().clone();
+    assert!(!cmds.iter().any(|c| c.contains("[ -x ")), "no tools phase: {cmds:?}");
+    assert!(cmds.iter().any(|c| c.ends_with("-p spira-lint -p lifecycle-guard --bins")), "{cmds:?}");
+}
+
+#[test_id(tvkxrv6)]
+#[test]
+fn a_unit_trial_on_the_releases_tools_builds_only_the_affected_crates() {
+    let f = tree_tools_unit_fake();
+    touch(&f, &["queue/src/lib.rs"]);
+    for tool in ["spira-lint", "lifecycle-guard"] {
+        f.files.borrow_mut().insert(PathBuf::from(format!("rel/bin/{tool}")), "#!release".into());
+    }
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    let cmds = f.cmds.borrow().clone();
+    assert!(gate_log(&f).contains(" tools=release"), "{}", gate_log(&f));
+    let builds: Vec<&String> = cmds.iter().filter(|c| c.contains("cargo build") || c.contains("--no-run")).collect();
+    assert_eq!(builds, [&crate::compose::unit_build_commands(&["queue".into()], &[], &[], 8)[0]], "{cmds:?}");
+}
+
+/// The tools phase does the bins build's compiling, so its report is where a unit compiled
+/// again by the test build shows.
+#[test_id(tcls5k6)]
+#[test]
+fn a_unit_the_tools_phase_compiled_and_the_test_build_compiles_again_is_counted_twice() {
+    let f = tree_tools_unit_fake();
+    let report = |dirty: u64, units: &str| {
+        format!("<td>Fresh units:</td><td>1</td><td>Dirty units:</td><td>{dirty}</td>\nconst UNIT_DATA = [{units}];")
+    };
+    let tokio = r#"{"name":"tokio","target":"","start":0.0,"duration":2.0}"#;
+    f.timing_reports.borrow_mut().extend([report(1, tokio), report(0, ""), report(1, tokio)]);
+    f.phase_secs.set(7);
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    let m = gate_log(&f);
+    assert!(m.contains(" compiled=2 fresh=3 "), "{m}");
+    assert!(m.contains(" twice=1"), "{m}");
+    assert_eq!(*f.first_builds.borrow(), [(PathBuf::from(GATE_TREE).join("target/debug"), 21)], "the tools compile is part of the folder's first build");
+}
+
+#[test_id(t71elaf)]
+#[test]
+fn a_compile_red_in_the_unit_tools_build_is_the_branchs_at_the_tools_phase() {
+    let f = tree_tools_unit_fake();
+    f.phase_secs.set(7);
+    f.unit_runs.borrow_mut().insert((MERGE_SHA.into(), "build"), (101, "error: could not compile `queue`".into()));
+    assert_eq!(f.run(), FAIL, "{}", f.stderr());
+    assert!(f.verdict_line().contains("reason=branch-red"), "{}", f.verdict_line());
+    assert!(f.stderr().contains("phase 'tools' failed (exit 101)"), "{}", f.stderr());
+    assert!(gate_log(&f).contains(" phases=tools:7,base-"), "the branch trial stopped at its tools: {}", gate_log(&f));
+    assert!(f.first_builds.borrow().is_empty(), "{:?}", f.first_builds.borrow());
+}
+
+#[test_id(tgfgcsw)]
+#[test]
+fn a_timing_report_left_in_the_tree_is_not_counted_as_the_tools_builds() {
+    let f = tree_tools_unit_fake();
+    *f.stale_report.borrow_mut() =
+        Some("<td>Fresh units:</td><td>0</td><td>Dirty units:</td><td>99</td>\nconst UNIT_DATA = [];".into());
+    f.timing_report.borrow_mut().clone_from(&Some(
+        "<td>Fresh units:</td><td>1</td><td>Dirty units:</td><td>2</td>\nconst UNIT_DATA = [];".into(),
+    ));
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    assert!(gate_log(&f).contains(" compiled=6 fresh=3 "), "{}", gate_log(&f));
 }
 
 /// The base trial takes the release's tools even when the branch trial built from its tree:

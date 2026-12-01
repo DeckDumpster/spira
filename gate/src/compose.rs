@@ -755,7 +755,7 @@ pub fn unit_commands(crates: &[String], targets: Targets, jobs: u64, deny: &tier
     unit_commands_with(crates, &[], targets, jobs, deny)
 }
 
-/// [`unit_commands`], its build phase first building every `--bins` of `test_bins` ([`unit_build_argvs`]).
+/// [`unit_commands`], its build phase first building every `--bins` of `test_bins` ([`unit_build_argvs`]), with no tools of the tree's.
 pub fn unit_commands_with(crates: &[String], test_bins: &[String], targets: Targets, jobs: u64, deny: &tier::DenyList) -> [(&'static str, String); 2] {
     let mut test = format!(
         "{AROUND} cargo nextest --version >/dev/null 2>&1 || {{ echo 'gate: the test sandbox could not start cargo nextest — refusing to judge unit tests without it'; exit 75; }}; _g_rc=0",
@@ -766,22 +766,29 @@ pub fn unit_commands_with(crates: &[String], test_bins: &[String], targets: Targ
         ));
     }
     test.push_str("; exit $_g_rc");
-    let build = unit_build_commands(crates, test_bins, jobs).join(" && ");
+    let build = unit_build_commands(crates, test_bins, &[], jobs).join(" && ");
     [("build", build), ("test", test)]
 }
 
-/// The build phase's commands, each a shell line, in the order they run: the `--bins` of the
-/// affected crates and of `test_bins` ([`unit_build_argvs`]), then the test harnesses.
-pub fn unit_build_commands(crates: &[String], test_bins: &[String], jobs: u64) -> Vec<String> {
-    unit_build_argvs(crates, test_bins).iter().map(|a| format!("CARGO_BUILD_JOBS={jobs} {}", a.join(" "))).collect()
+/// The build phase's commands, each a shell line, in the order they run: the `--bins` build
+/// ([`unit_build_argvs`]), then the test harnesses.
+pub fn unit_build_commands(crates: &[String], test_bins: &[String], tools: &[String], jobs: u64) -> Vec<String> {
+    unit_build_argvs(crates, test_bins, tools).iter().map(|a| format!("CARGO_BUILD_JOBS={jobs} {}", a.join(" "))).collect()
 }
 
-/// The build phase's argv lists: with `test_bins`, the `--bins` build over `crates` plus those
-/// crates, so one feature unification covers both builds, then [`unit_build_words`].
-pub fn unit_build_argvs(crates: &[String], test_bins: &[String]) -> Vec<Vec<String>> {
+/// The build phase's argv lists: with `test_bins` or `tools` (the gate's tools, when the tree
+/// builds them), the `--bins` build over `crates` plus those packages, so one feature
+/// unification covers them all, then [`unit_build_words`]. The tools phase runs that first
+/// command too ([`crate::engine::tools_for`]), so it is already fresh here.
+pub fn unit_build_argvs(crates: &[String], test_bins: &[String], tools: &[String]) -> Vec<Vec<String>> {
     let mut argvs = Vec::new();
-    if !test_bins.is_empty() {
-        let sel: Vec<String> = crates.iter().chain(test_bins.iter().filter(|b| !crates.contains(b))).cloned().collect();
+    if !test_bins.is_empty() || !tools.is_empty() {
+        let mut sel = crates.to_vec();
+        for p in test_bins.iter().chain(tools) {
+            if !sel.contains(p) {
+                sel.push(p.clone());
+            }
+        }
         let mut words: Vec<String> = ["cargo"].into_iter().map(String::from).collect();
         words.extend(spira_config::unit_tier::bin_build_words(pkgs(&sel).trim()).split_whitespace().map(String::from));
         words.insert(2, "--timings".into());
@@ -1608,13 +1615,27 @@ mod tests {
     #[test]
     fn the_bins_command_names_the_crates_and_the_test_bins_and_no_test_bins_is_one_build() {
         let crates = ["a".to_string(), "b".to_string()];
-        let argvs = unit_build_argvs(&crates, &["b".to_string(), "c".to_string()]);
+        let argvs = unit_build_argvs(&crates, &["b".to_string(), "c".to_string()], &[]);
         assert_eq!(argvs.len(), 2);
         let bins = argvs[0].join(" ");
         assert!(bins.starts_with("cargo build --timings "), "{bins}");
         assert!(bins.ends_with("-p a -p b -p c --bins"), "{bins}");
         assert_eq!(argvs[1], unit_build_words(&crates));
-        assert_eq!(unit_build_argvs(&crates, &[]), vec![unit_build_words(&crates)]);
+        assert_eq!(unit_build_argvs(&crates, &[], &[]), vec![unit_build_words(&crates)]);
+    }
+
+    #[test_id(temqucl)]
+    #[test]
+    fn the_tool_packages_join_the_bins_selection_and_leave_the_test_build_alone() {
+        let crates = ["a".to_string(), "b".to_string()];
+        let tools = ["b".to_string(), "t".to_string()];
+        let argvs = unit_build_argvs(&crates, &[], &tools);
+        assert_eq!(argvs.len(), 2, "{argvs:?}");
+        let bins = argvs[0].join(" ");
+        assert!(bins.ends_with("-p a -p b -p t --bins"), "{bins}");
+        assert_eq!(argvs[1], unit_build_words(&crates));
+        let both = unit_build_argvs(&crates, &["c".to_string(), "t".to_string()], &tools)[0].join(" ");
+        assert!(both.ends_with("-p a -p b -p c -p t --bins"), "{both}");
     }
 
     fn two(v: &[String]) -> [String; 2] {
