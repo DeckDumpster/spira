@@ -312,12 +312,20 @@ pub fn sha256_file(fs: &dyn Fs, path: &Path) -> Result<String, String> {
         .collect())
 }
 
-/// A ship directory written before sums were objects holds them in `sums/`, never uploaded.
+/// A ship directory written before sums were objects holds them in `sums/`, never uploaded. Each
+/// is queued; an already sent snapshot's is also put beside it, so a restore from `sent/` does not
+/// wait on the upload.
 fn queue_unshipped_sums(fs: &dyn Fs, dir: &Path) -> Result<(), String> {
     let (old, queue) = (dir.join("sums"), dir.join("queue").join(SUM));
     for n in names(fs, &old)? {
+        let from = old.join(&n);
+        match fs.metadata(&dir.join("sent").join(SNAPSHOT).join(&n)) {
+            Ok(_) => write_durably(fs, &dir.join("sent").join(SUM).join(&n), &fs.read(&from).map_err(io(&from))?)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io(&from)(e)),
+        }
         fs.create_dir(&queue).map_err(io(&queue))?;
-        fs.rename(&old.join(&n), &queue.join(&n)).map_err(io(&queue))?;
+        fs.rename(&from, &queue.join(&n)).map_err(io(&queue))?;
         fs.sync_dir(&queue).map_err(io(&queue))?;
     }
     Ok(())

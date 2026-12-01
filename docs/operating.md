@@ -485,14 +485,16 @@ says it replayed through with what you expect.
 
 3. Put it in place. Choose a `spira.lc_backup_url` prefix that has never been used: the restored store's
 revisions repeat ones already shipped. `STORE` is `spira.lc_store_path`, `SHIP` is `spira.lc_ship_dir`
-(`<run>/lc-ship` while that is empty), `NEW` is the `<path>` you restored to, and `CONFIG` is the config
-file to write. `store-maintenance` holds `lc-serve` stopped while the commands run and starts it when they
-end. The old store's `-wal`, `-shm`, outbox and day files move aside with it: the restored store must
+(`<run>/lc-ship` while that is empty), `NEW` is the `<path>` you restored to, `CONFIG` is the config
+file to write and `RUNTIME` is `spira-runtime-<instance>.service`. `store-maintenance` holds `lc-serve`
+stopped while the commands run and starts it when they end. It leaves the scheduler running, and the
+scheduler's upload task keeps the URL and ship directory it started with, so the last command restarts
+it: otherwise it would upload the restored store over the old backup. The old store's `-wal`, `-shm`, outbox and day files move aside with it: the restored store must
 find none of them.
 
 ```
 world store-maintenance --owner "$USER" --why "control store restore" -- \
-  env STORE="$STORE" SHIP="$SHIP" NEW="$NEW" CONFIG="$CONFIG" URL="s3://<bucket>/<new prefix>/" sh -ec '
+  env STORE="$STORE" SHIP="$SHIP" NEW="$NEW" CONFIG="$CONFIG" RUNTIME="$RUNTIME" URL="s3://<bucket>/<new prefix>/" sh -ec '
 ASIDE="$STORE.before-restore"; mkdir "$ASIDE"
 for f in "$STORE" "$STORE-wal" "$STORE-shm" "$STORE.outbox" "${STORE%.db}".events-*.db* "${STORE%.db}".receipts-*.db*; do
   if [ -e "$f" ]; then mv "$f" "$ASIDE"/; fi
@@ -500,6 +502,7 @@ done
 if [ -e "$SHIP" ]; then mv "$SHIP" "$SHIP.before-restore"; fi
 mv "$NEW" "$STORE"
 spira-config set spira.lc_backup_url "$URL" "$CONFIG"
+systemctl --user restart "$RUNTIME"
 '
 ```
 

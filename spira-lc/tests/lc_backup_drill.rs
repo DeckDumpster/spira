@@ -355,10 +355,39 @@ fn a_restore_missing_a_flag_or_naming_a_path_as_its_database_is_a_usage_error() 
     }
 }
 
-#[test_id(tbnx3ut)]
+#[test_id(teaktyn)]
 #[test]
-fn the_script_dispatches_the_restore_verb() {
-    assert!(SCRIPT.contains("restore) shift; cmd_restore \"$@\"; exit $? ;;"));
+fn running_the_script_with_the_restore_verb_restores_the_database() {
+    let tmp = testkit::TempDir::new("lc-backup-dispatch");
+    let d = tmp.path();
+    std::fs::create_dir_all(d.join("bin")).unwrap();
+    for n in ["dolt", "spira-lc"] {
+        testkit::write_exe(d.join("bin").join(n), STUBS);
+    }
+    std::fs::write(d.join("lc-backup.sh"), SCRIPT).unwrap();
+    std::fs::write(d.join("lib.sh"), "").unwrap();
+    std::fs::write(d.join("clock"), "0\n").unwrap();
+    let out = Command::new("bash")
+        .args(["lc-backup.sh", "restore", "--from", "D", "--db", "spira", "--into", "into"])
+        .current_dir(d)
+        .env_clear()
+        .env("PATH", format!("{}:/usr/local/bin:/usr/bin:/bin", d.join("bin").display()))
+        .env("SPIRA_RUN", d.join("run"))
+        .env("STUB_LOG", d.join("log"))
+        .env("STUB_CLOCK", d.join("clock"))
+        .env("STUB_ADV_ASSEMBLE", "0")
+        .env("STUB_ADV_RESTORE", "0")
+        .env("STUB_MANIFEST", "20261120T164737186Z-hhhh")
+        .env("STUB_SET_HEAD", "hhhh")
+        .env("STUB_RESTORED_HEAD", "hhhh")
+        .env("STUB_CONTAINS", "1")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    assert!(said.contains("lc-backup: restore ok") && d.join("into/spira").is_dir(), "{said}");
+    let log = std::fs::read_to_string(d.join("log")).unwrap();
+    assert!(log.contains("admin-dolt-assemble --from D --db spira ") && log.contains("dolt backup restore "), "{log}");
 }
 
 const REGISTRY_STUBS: &str = r#"#!/bin/bash

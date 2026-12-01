@@ -1579,9 +1579,9 @@ fn a_drain_ships_each_snapshots_sum_ahead_of_the_snapshot_it_checks() {
     assert_eq!(std::fs::read_to_string(off.join("sum").join(&name)).unwrap(), want);
 }
 
-#[test_id(tfrtj3o)]
+#[test_id(t9mjgxn)]
 #[test]
-fn a_ship_directory_that_kept_its_sums_apart_queues_them_for_upload_when_it_opens() {
+fn a_ship_directory_that_kept_its_sums_apart_drills_at_once_when_it_opens_and_queues_them_for_upload() {
     let dir = TempDir::new("ship-sum-adopt");
     let clock = VirtualClock::new(1_000);
     let (c, s) = shipped_store(dir.path(), &clock);
@@ -1593,6 +1593,8 @@ fn a_ship_directory_that_kept_its_sums_apart_queues_them_for_upload_when_it_open
     std::fs::rename(ship_dir.join("sent/sum").join(&name), ship_dir.join("sums").join(&name)).unwrap();
     std::fs::remove_file(off.join("sum").join(&name)).unwrap();
     let mut s = Shipper::open_staging(c.backend().clone(), ship_cfg(dir.path(), u64::MAX), Arc::new(clock.clone())).unwrap();
+    let (_, rep) = drill::drill(s.dir(), &dir.path().join("scratch"), Exclusions::CONTRACT).expect("no drain has run yet");
+    assert!(rep.passed(), "{}", drill::render(&rep));
     s.tick().unwrap();
     let drained = ship::drain(&RealFs, s.dir(), file_put(&off).as_ref()).unwrap();
     assert!(drained.uploaded.contains(&format!("sum/{name}")), "{drained:?}");
