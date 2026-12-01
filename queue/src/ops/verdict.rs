@@ -269,8 +269,8 @@ fn pytest_failures(out: &str) -> Vec<(String, String)> {
 }
 
 /// Failing tests named in a failed step's log tail: `FAILED <file>::<test>` files (also from
-/// the failure excerpt) and nextest red binaries, else the repo's own `CI FAILED during step: <tier>`, else a bare `N failed`
-/// count as `tests`.
+/// the failure excerpt) and nextest red binaries, else the repo's own
+/// `CI FAILED during step: <tier>`, else a bare `N failed` count as `tests`.
 fn test_red_csv(out: &str) -> String {
     let mut seen: Vec<String> = Vec::new();
     let mut tier: Option<String> = None;
