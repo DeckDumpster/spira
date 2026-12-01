@@ -127,6 +127,7 @@ timestamp is always the wall clock. Key files older than twice the window are pr
 | `--kind` with `--for` | `bead: --kind and --for are mutually exclusive` | 2 | Use one. |
 | Work bead without persona or repository | `bead: --for <persona> required`, `bead: --repo <name> required` | 2 | Supply the flag. |
 | Repository not in the map | `bead: repo:<r> is not in the repo map; valid keys: <list>` | 2 | Use a mapped name. |
+| Kind lookup could not run | `bead: cannot look up kind <k>: <observed> — the lookup did not run to an answer; retry` | 75 | Retry; if it repeats, run `<home>/schema.sh type-of <k>` and read its stderr. |
 | Unknown persona, or one without lane labels | `bead: no such persona: <p>`, `bead: persona <p> has no partition labels` | 2 | Name an existing rune. |
 | Lane not admitted | `bead: repo:<r> does not admit lane <l> — refused by …`, then `bead: override: SPIRA_BEAD_LANE_OVERRIDE=1` | 2 | File for an admitted lane, or set the override. |
 | Identity guard | `bead: refusing: this bead is for repo:<r> but carries another repo's identity terms:` and the terms | 2 | Remove the terms or change the repository. |
