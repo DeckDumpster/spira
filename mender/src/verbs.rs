@@ -425,7 +425,7 @@ mod tests {
 
     fn mend_world() -> Fake {
         let mut w = Fake::new();
-        w.lc_answers.insert("mending tips --batch b-1 --beads sp-a,sp-b".into(), (0, "{}".into()));
+        w.lc_answers.insert("mending tips --batch r-9 --beads sp-a,sp-b".into(), (0, "{}".into()));
         w.git_out.insert("rev-parse --verify refs/heads/spira/sp-a^{commit}".into(), "a2\n".into());
         w.git_out.insert("rev-parse --verify refs/heads/spira/sp-b^{commit}".into(), "bbb\n".into());
         w.git_out.insert("merge-base --is-ancestor aaa a2".into(), String::new());
