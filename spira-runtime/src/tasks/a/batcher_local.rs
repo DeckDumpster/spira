@@ -91,6 +91,7 @@
 //! | `batcher.local.rebase_stale` | unit | 600 s (unverified) | bead + base sha | not due (`io.rs:178`) |
 //! | `batcher.local.image_build` | unit (class `image-build`) | `SPIRA_BATCHER_WALL_SECS` | `<repo>:image:<tag>` | a second build of the same tag |
 //! | `batcher.local.image_clean` | git | 60 s | `<repo>:image:<tag>:clean` | the tag's build is running (also asked by each tick's sweep of leftover checkouts) |
+//! | `batcher.local.image_rework` | store | 30 s | `<repo>:image:<tag>:rework` | a member that moved off its tip or out of SUBMITTED/CERTIFIED is skipped and logged |
 //! | `batcher.local.certify` | unit | wall secs | batch | head ≠ worktree (`io.rs:1662`) |
 //! | `batcher.local.lc_certify` | store | 10 s | bead + `round:<key>` | state ≠ SUBMITTED (`io.rs:830-849`) |
 //! | `batcher.local.land` | host | 900 s (unverified) | batch | not certified; lock busy retried ×`LAND_LOCK_ATTEMPTS` (`io.rs:2002`) |
@@ -146,6 +147,7 @@ pub const STAGE_TEST: &str = "batcher.local.stage_test";
 pub const NOTE_LEFT_OUT: &str = "batcher.local.note_left_out";
 pub const IMAGE_BUILD: &str = "batcher.local.image_build";
 pub const IMAGE_CLEAN: &str = "batcher.local.image_clean";
+pub const IMAGE_REWORK: &str = "batcher.local.image_rework";
 /// The `round open` refusal kind a built testenv image lifts.
 const IMAGE_ABSENT: &str = "image-absent";
 const IMAGE_KEY: &str = ".image-";
@@ -192,6 +194,7 @@ pub const ACTS: &[(&str, u64)] = &[
     (NOTE_LEFT_OUT, 60_000),
     (IMAGE_BUILD, 60_000),
     (IMAGE_CLEAN, 60_000),
+    (IMAGE_REWORK, 30_000),
     (EJECT, 30_000),
     (EJECT_GATE_RED, 30_000),
     (WITHDRAW, 10_000),
@@ -215,7 +218,7 @@ pub const ACTS: &[(&str, u64)] = &[
 pub const EMITS: &[EventKindTag] = &[super::queue_step::PUBLISH_WANTED];
 /// Hand-offs that wake it at once, besides its tick: a submission sifted, a batch settled.
 pub const WAKES: &[EventKindTag] = &[kit::WORK_SUBMITTED, super::queue_step::CUT_WANTED];
-pub const EFFECTS: &[&str] = &[runtime::units::UNIT_FACTS, runtime::units::UNIT_STOP, OBSERVE, FETCH, ASSEMBLE, ROUND_OPEN, CORPUS, STAGE, STAGE_TEST, NOTE_LEFT_OUT, EJECT, EJECT_GATE_RED, WITHDRAW, REBASE_STALE, CERTIFY, LC_CERTIFY, LAND, ABANDON, PROMOTE, REDRIVE, FILE, SUPERSEDE_REDS, CLEAR_LANDED, PAUSE, PAUSE_ASK, PAUSE_ALARM, PAUSE_CLEAR, KEEP_CERTIFY_OUTPUT, IMAGE_BUILD, IMAGE_CLEAN];
+pub const EFFECTS: &[&str] = &[runtime::units::UNIT_FACTS, runtime::units::UNIT_STOP, OBSERVE, FETCH, ASSEMBLE, ROUND_OPEN, CORPUS, STAGE, STAGE_TEST, NOTE_LEFT_OUT, EJECT, EJECT_GATE_RED, WITHDRAW, REBASE_STALE, CERTIFY, LC_CERTIFY, LAND, ABANDON, PROMOTE, REDRIVE, FILE, SUPERSEDE_REDS, CLEAR_LANDED, PAUSE, PAUSE_ASK, PAUSE_ALARM, PAUSE_CLEAR, KEEP_CERTIFY_OUTPUT, IMAGE_BUILD, IMAGE_CLEAN, IMAGE_REWORK];
 pub const KEYS: &[&str] = &[
     "SPIRA_RUN",
     "SPIRA_DB",
@@ -862,8 +865,36 @@ fn image_leg(repo: &str, tag: &str, want: &ImageWant) -> Leg {
     Leg { key: format!("{repo}:image:{tag}"), unit: image_unit_key(repo, tag), image: tag.to_string(), head: want.tip.clone(), ..Leg::on(repo) }
 }
 
+/// The clean that also removes the kept log: asked only for a tag no want names.
+fn image_clean_with_log(repo: &str, tag: &str) -> Act {
+    Leg { key: format!("{repo}:image:{tag}:clean"), unit: image_unit_key(repo, tag), image: tag.to_string(), log: image_log_name(repo, tag), ..Leg::on(repo) }.act(IMAGE_CLEAN)
+}
+
 fn image_clean(repo: &str, tag: &str) -> Act {
     Leg { key: format!("{repo}:image:{tag}:clean"), unit: image_unit_key(repo, tag), image: tag.to_string(), ..Leg::on(repo) }.act(IMAGE_CLEAN)
+}
+
+/// Why a testenv image build gave no image; the word is the leg's `cause`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ImageFail {
+    Exit,
+    Wall,
+    Harness,
+}
+
+impl ImageFail {
+    fn word(self) -> &'static str {
+        match self {
+            ImageFail::Exit => "exit",
+            ImageFail::Wall => "wall",
+            ImageFail::Harness => "harness",
+        }
+    }
+}
+
+/// The file name of the kept log of the build of `tag`, beside its checkout under `<run>/worktree`.
+fn image_log_name(repo: &str, tag: &str) -> String {
+    format!(".image-{repo}-{tag}.log")
 }
 
 /// A held eject, and whether its act is out: the round is waiting on that act's outcome.
@@ -1056,6 +1087,12 @@ pub struct Leg {
     /// The attribution names suspects from the red suites' `# covers:` instead of mending.
     #[serde(default)]
     pub confirmed: bool,
+    /// Why an image build gave no image: `exit`, `wall` or `harness`.
+    #[serde(default)]
+    pub cause: String,
+    /// The kept build log an image rework quotes, and removes.
+    #[serde(default)]
+    pub log: String,
 }
 
 /// Where the corpus leg `unit` of the round tree `wt` keeps its results.
@@ -2394,10 +2431,14 @@ impl Machine<'_> {
     }
 
     /// The build of `tag` gave no image: it is not built again, and the log says how to.
-    fn image_failed(&mut self, tag: &str, how: &str) {
+    fn image_failed(&mut self, tag: &str, cause: ImageFail, how: &str, said: &str) {
         let Some(want) = self.rc.images.get_mut(tag) else { return };
         want.unit = None;
         want.failed = true;
+        let members: Vec<(String, String)> = want.members.iter().filter(|id| want.tips.get(*id) == Some(&want.tip)).map(|id| (id.clone(), want.tip.clone())).collect();
+        if !members.is_empty() {
+            self.acts.push(Leg { key: format!("{}:image:{tag}:rework", self.repo), image: tag.to_string(), head: want.tip.clone(), members, cause: cause.word().into(), why: said.to_string(), log: image_log_name(self.repo, tag), ..Leg::on(self.repo) }.act(IMAGE_REWORK));
+        }
         eprintln!("{NAME} {}: testenv image build for localhost/spira-testenv:{tag} failed ({how}); {} stay(s) out of the cut — build it by hand from a checkout of {} with `{}`", self.repo, want.members.join(", "), want.tip, spira_config::recipe::HAND_BUILD);
     }
 
@@ -2407,12 +2448,14 @@ impl Machine<'_> {
         let overdue: Vec<(String, Option<String>)> = self.rc.images.iter().filter(|(tag, w)| !w.failed && !repo.images_present.contains(tag) && self.now_ms.saturating_sub(w.at_ms) > policy.wall_ms + LEG_GRACE_MS).map(|(tag, w)| (tag.clone(), w.unit.clone())).collect();
         for (tag, unit) in overdue {
             let Some(unit) = unit else {
-                self.image_failed(&tag, "it passed but the host store does not hold the tag");
+                let how = "it passed but the host store does not hold the tag";
+                self.image_failed(&tag, ImageFail::Harness, how, how);
                 continue;
             };
             self.stop_unit(&unit);
             self.acts.push(image_clean(self.repo, &tag));
-            self.image_failed(&tag, "no result within the wall");
+            let secs = policy.wall_ms / 1000;
+            self.image_failed(&tag, ImageFail::Wall, "no result within the wall", &format!("no result within SPIRA_BATCHER_WALL_SECS ({secs} s)"));
         }
     }
 
@@ -2420,8 +2463,10 @@ impl Machine<'_> {
     /// that is still running.
     fn sweep_image_trees(&mut self, repo: &Repo) {
         for tag in &repo.image_trees {
-            if self.rc.images.get(tag).is_none_or(|w| w.unit.is_none()) {
-                self.acts.push(image_clean(self.repo, tag));
+            match self.rc.images.get(tag) {
+                None => self.acts.push(image_clean_with_log(self.repo, tag)),
+                Some(w) if w.unit.is_none() => self.acts.push(image_clean(self.repo, tag)),
+                Some(_) => {}
             }
         }
     }
@@ -3054,7 +3099,8 @@ pub fn on_outcome(carry: &Carry, effect: &str, ok: bool, body: &str, leg: &Leg, 
             m.acts.push(image_leg(&leg.repo, &leg.image, want).act(IMAGE_BUILD));
         } else if !ok {
             m.acts.push(image_clean(&leg.repo, &leg.image));
-            m.image_failed(&leg.image, &format!("the build did not start: {body}"));
+            let how = format!("the build did not start: {body}");
+            m.image_failed(&leg.image, ImageFail::Harness, &how, &how);
         }
         store(&mut next, &leg.repo, m.rc);
         return (next, m.acts);
@@ -3130,7 +3176,8 @@ fn image_ran(carry: &Carry, repo: &str, tag: &str, exit: Exit, out: &RanOutput, 
                 want.at_ms = now_ms;
             }
         } else {
-            m.image_failed(tag, &format!("{exit:?}, last output: {}", said_by(out).lines().last().unwrap_or("none")));
+            let said = said_by(out);
+            m.image_failed(tag, ImageFail::Exit, &format!("{exit:?}, last output: {}", said.lines().last().unwrap_or("none")), &said);
         }
         store(&mut next, repo, m.rc);
     }
@@ -3543,8 +3590,9 @@ pub mod edge {
         };
         let prefix = format!(".image-{repo}-");
         let is_tag = |tag: &str| tag.len() == 12 && tag.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-        let mut tags: Vec<String> = entries.filter_map(|e| e.ok()?.file_name().to_str()?.strip_prefix(&prefix).filter(|t| is_tag(t)).map(str::to_string)).collect();
+        let mut tags: Vec<String> = entries.filter_map(|e| { let name = e.ok()?.file_name().to_str()?.to_string(); let rest = name.strip_prefix(&prefix)?; let tag = rest.strip_suffix(".log").unwrap_or(rest); is_tag(tag).then(|| tag.to_string()) }).collect();
         tags.sort();
+        tags.dedup();
         tags
     }
 
@@ -3557,7 +3605,8 @@ pub mod edge {
         let tree = image_tree(run, &leg.repo, &leg.image);
         io::worktree_remove(repo, &tree)?;
         io::worktree_reset(repo, &tree, &leg.head)?;
-        let argv = vec![testenv, "container".into(), "image".into(), "--tree".into(), tree.display().to_string()];
+        let log = run.join("worktree").join(super::image_log_name(&leg.repo, &leg.image));
+        let argv = vec![testenv, "container".into(), "image".into(), "--tree".into(), tree.display().to_string(), "--keep-log".into(), log.display().to_string()];
         start_scope(e, super::NAME, &leg.unit, argv, vars, None)
     }
 
@@ -3569,7 +3618,87 @@ pub mod edge {
     pub fn remove_image_tree(e: &Effects, repo: &batcher_cut::io::Repo, run: &Path, leg: &Leg) -> Result<String, String> {
         if !unit_running(e, super::NAME, &leg.unit)? {
             io::worktree_remove(repo, &image_tree(run, &leg.repo, &leg.image))?;
+            if !leg.log.is_empty() {
+                remove_log(&run.join("worktree").join(&leg.log))?;
+            }
         }
+        Ok("{}".into())
+    }
+
+    fn remove_log(log: &Path) -> Result<(), String> {
+        match std::fs::remove_file(log) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", log.display())),
+            _ => Ok(()),
+        }
+    }
+
+    /// What `image_rework` does to the world: the lifecycle, the bead's notes and the kept log.
+    pub trait ReworkIo {
+        fn gate_red(&mut self, id: &str, tip: &str, step: &str, message: &str) -> Result<(), String>;
+        fn send_back(&mut self, id: &str, tip: &str, text: &str) -> Result<(), String>;
+        fn note(&mut self, id: &str, text: &str) -> Result<(), String>;
+        fn read_log(&self) -> Option<String>;
+        fn remove_log(&mut self) -> Result<(), String>;
+    }
+
+    struct LiveRework<'a> {
+        env: &'a Env,
+        log: PathBuf,
+    }
+
+    impl ReworkIo for LiveRework<'_> {
+        fn gate_red(&mut self, id: &str, tip: &str, step: &str, message: &str) -> Result<(), String> {
+            io::lc_gate_red_at(self.env, id, tip, lifecycle::reason::GateRedReason::ImageBuild.as_str(), step, message)
+        }
+        fn send_back(&mut self, id: &str, tip: &str, text: &str) -> Result<(), String> {
+            io::lc_send_back(self.env, id, tip, text, "batcher")
+        }
+        fn note(&mut self, id: &str, text: &str) -> Result<(), String> {
+            io::bead_note(self.env, id, text)
+        }
+        fn read_log(&self) -> Option<String> {
+            std::fs::read(&self.log).ok().map(|b| String::from_utf8_lossy(&b).into_owned())
+        }
+        fn remove_log(&mut self) -> Result<(), String> {
+            remove_log(&self.log)
+        }
+    }
+
+    pub fn image_rework(_: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
+        let (env, leg) = (env()?, leg(spec)?);
+        let log = env.run.join("worktree").join(&leg.log);
+        rework_members(&mut LiveRework { env: &env, log }, &leg)
+    }
+
+    /// Sends each member of a failed image build back to REWORK at its tip, with the failing step
+    /// for its builder; a member that moved is skipped.
+    pub fn rework_members(io: &mut dyn ReworkIo, leg: &Leg) -> Result<String, String> {
+        let log = io.read_log();
+        let step = log.as_deref().map(testenv::container::failing_step);
+        let header = step.and_then(|s| s.lines().next()).filter(|l| testenv::container::is_step_header(l)).unwrap_or("").to_string();
+        let hand = format!("Build the image by hand from a checkout of {} with `{}`", leg.head, spira_config::recipe::HAND_BUILD);
+        let evidence = match (leg.cause.as_str(), step) {
+            ("exit", Some(step)) => step.to_string(),
+            ("exit", None) => format!("{}\n(the kept build log was absent; this is the build unit's captured output)", leg.why),
+            ("wall", _) => format!("{}\n{}", leg.why, if header.is_empty() { "no STEP in the build log".to_string() } else { format!("furthest step: {header}") }),
+            _ => format!("The build harness failed and the tree is not known red: {}", leg.why),
+        };
+        let note = format!("The testenv image {} did not build.\n{evidence}\n{hand}", leg.image);
+        let summary = if header.is_empty() { leg.why.lines().next().unwrap_or("").to_string() } else { header };
+        for (id, tip) in &leg.members {
+            if let Err(why) = io.gate_red(id, tip, "image-build", &summary) {
+                if !why.contains("moved since screening") {
+                    return Err(format!("{id}: {why}"));
+                }
+                eprintln!("{}: image rework of {id} skipped: {why}", super::NAME);
+                continue;
+            }
+            let sent = io.send_back(id, tip, &note).and_then(|()| io.note(id, &note));
+            if let Err(why) = sent {
+                eprintln!("{}: {id} sent back for image {} but its evidence was not written: {why}", super::NAME, leg.image);
+            }
+        }
+        io.remove_log()?;
         Ok("{}".into())
     }
 
@@ -4661,6 +4790,113 @@ pub mod edge {
         #[test]
         fn a_green_round_with_no_driver_is_adopted_and_landed() {
             assert!(lands(false));
+        }
+    }
+
+    #[cfg(test)]
+    mod image_rework_tests {
+        use super::{rework_members, Leg, ReworkIo};
+
+        #[derive(Default)]
+        struct Fake {
+            log: Option<String>,
+            reds: Vec<(String, String, String, String)>,
+            sent: Vec<String>,
+            notes: Vec<(String, String)>,
+            removed: bool,
+        }
+
+        impl ReworkIo for Fake {
+            fn gate_red(&mut self, id: &str, tip: &str, step: &str, message: &str) -> Result<(), String> {
+                if id == "sp-moved" {
+                    return Err("moved since screening".into());
+                }
+                self.reds.push((id.into(), tip.into(), step.into(), message.into()));
+                Ok(())
+            }
+            fn send_back(&mut self, id: &str, _: &str, _: &str) -> Result<(), String> {
+                self.sent.push(id.into());
+                Ok(())
+            }
+            fn note(&mut self, id: &str, text: &str) -> Result<(), String> {
+                self.notes.push((id.into(), text.into()));
+                Ok(())
+            }
+            fn read_log(&self) -> Option<String> {
+                self.log.clone()
+            }
+            fn remove_log(&mut self) -> Result<(), String> {
+                self.removed = true;
+                Ok(())
+            }
+        }
+
+        fn leg(cause: &str) -> Leg {
+            Leg { image: "tagz".into(), head: "t2".into(), cause: cause.into(), why: "said".into(), members: vec![("sp-moved".into(), "t2".into()), ("sp-b".into(), "t2".into())], ..Leg::on("spira") }
+        }
+
+        #[test_id(tqy6kva)]
+        #[test]
+        fn a_failed_build_sends_each_member_back_with_the_whole_failing_step_and_removes_the_log() {
+            let mut f = Fake { log: Some("STEP 1/2: FROM x\nfirst-step-line\nSTEP 2/2: RUN y\nsecond-a\nsecond-b\n".into()), ..Fake::default() };
+            rework_members(&mut f, &leg("exit")).unwrap();
+            assert_eq!(f.reds, [("sp-b".into(), "t2".into(), "image-build".into(), "STEP 2/2: RUN y".into())], "the moved member is skipped");
+            assert_eq!(f.sent, ["sp-b"]);
+            let note = &f.notes[0].1;
+            assert!(note.contains("STEP 2/2: RUN y\nsecond-a\nsecond-b") && !note.contains("first-step-line"), "{note}");
+            assert!(note.contains(spira_config::recipe::HAND_BUILD), "{note}");
+            assert!(f.removed);
+        }
+
+        #[test_id(tm7irg1)]
+        #[test]
+        fn an_absent_log_falls_back_to_the_units_output_and_says_so() {
+            let mut f = Fake::default();
+            rework_members(&mut f, &leg("exit")).unwrap();
+            assert!(f.notes[0].1.contains("said") && f.notes[0].1.contains("log was absent"), "{:?}", f.notes);
+            assert_eq!(f.reds[0].3, "said");
+        }
+
+        #[test_id(t787l0t)]
+        #[test]
+        fn a_store_failure_is_an_error_that_keeps_the_log_for_the_retry() {
+            struct Down(Fake);
+            impl ReworkIo for Down {
+                fn gate_red(&mut self, _: &str, _: &str, _: &str, _: &str) -> Result<(), String> {
+                    Err("lc: unreachable".into())
+                }
+                fn send_back(&mut self, id: &str, tip: &str, text: &str) -> Result<(), String> {
+                    self.0.send_back(id, tip, text)
+                }
+                fn note(&mut self, id: &str, text: &str) -> Result<(), String> {
+                    self.0.note(id, text)
+                }
+                fn read_log(&self) -> Option<String> {
+                    self.0.read_log()
+                }
+                fn remove_log(&mut self) -> Result<(), String> {
+                    self.0.remove_log()
+                }
+            }
+            let mut f = Down(Fake::default());
+            assert!(rework_members(&mut f, &leg("exit")).is_err());
+            assert!(!f.0.removed && f.0.notes.is_empty());
+        }
+
+        #[test_id(tfhzf84)]
+        #[test]
+        fn a_log_with_no_step_header_gives_no_step_message() {
+            let mut f = Fake { log: Some("some\nerror\n".into()), ..Fake::default() };
+            rework_members(&mut f, &leg("exit")).unwrap();
+            assert_eq!(f.reds[0].3, "said");
+        }
+
+        #[test_id(tvdcsoa)]
+        #[test]
+        fn a_harness_failure_says_the_tree_is_not_known_red() {
+            let mut f = Fake::default();
+            rework_members(&mut f, &leg("harness")).unwrap();
+            assert!(f.notes[0].1.contains("not known red"), "{:?}", f.notes);
         }
     }
 

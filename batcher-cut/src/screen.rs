@@ -27,8 +27,7 @@ impl Acts for Live<'_> {
         io::lc_gate_red(self.env, id, tip, reason)
     }
     fn send_back(&mut self, id: &str, tip: &str, text: &str) -> Result<(), String> {
-        let cause = spira_config::send_back::encode(tip, text);
-        io::lcq(self.env, &["fact", "add", id, "--kind", spira_config::fact_kind::SEND_BACK.as_str(), "--actor", "sift", "--cause", &cause]).map(|_| ())
+        io::lc_send_back(self.env, id, tip, text, "sift")
     }
     fn supersede(&mut self, id: &str, keeper: &str) -> Result<(), String> {
         io::lc_supersede(self.env, id, keeper)

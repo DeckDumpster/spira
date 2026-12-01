@@ -81,6 +81,8 @@ pub enum GateRedReason {
     Confine,
     /// The branch cites a bead id that does not exist; no suite ran.
     PhantomBeadId,
+    /// The testenv image the item waits on failed to build; no suite ran.
+    ImageBuild,
 }
 
 impl GateRedReason {
@@ -93,6 +95,7 @@ impl GateRedReason {
             GateRedReason::Timeout => "timeout",
             GateRedReason::Confine => "confine",
             GateRedReason::PhantomBeadId => "phantom-bead-id",
+            GateRedReason::ImageBuild => "image-build",
         }
     }
 
@@ -106,6 +109,7 @@ impl GateRedReason {
             "timeout" => GateRedReason::Timeout,
             "confine" => GateRedReason::Confine,
             "phantom-bead-id" => GateRedReason::PhantomBeadId,
+            "image-build" => GateRedReason::ImageBuild,
             _ => return None,
         })
     }
@@ -246,6 +250,15 @@ mod tests {
         for r in ALL_GATE_RED {
             assert_eq!(GateRedReason::from_str(r.as_str()), Some(r));
         }
+    }
+
+    #[test_id(tvbmfvy)]
+    #[test]
+    fn the_image_build_gate_red_reason_is_named_and_serialises_by_that_name() {
+        assert_eq!(GateRedReason::ImageBuild.as_str(), "image-build");
+        let json = serde_json::to_string(&GateRedReason::ImageBuild).unwrap();
+        assert_eq!(json, "\"image-build\"");
+        assert_eq!(serde_json::from_str::<GateRedReason>(&json).unwrap(), GateRedReason::ImageBuild);
     }
 
     #[test_id(tvc89nz)]
