@@ -3,7 +3,7 @@
 //! description, create, close, dependency edges and supersede. Each verb makes the row changes
 //! bd makes for it: the row itself, `updated_at`, and the `events` row bd files (none for a
 //! comment). A write whose preconditions bd would refuse, or that the port does not cover, is
-//! left to bd, which refuses it in its own words.
+//! refused (`bd.rs` `sql_only`).
 
 use crate::rows::escape;
 
@@ -15,6 +15,8 @@ const ACTOR: &str = "spira-lc";
 
 /// The statuses a create or an update sets directly: a close is its own verb, with its own policy.
 const SETTABLE: [&str; 6] = ["open", "in_progress", "blocked", "deferred", "pinned", "hooked"];
+/// Only a create may name it: it files a record that is born closed.
+const CLOSED: &str = "closed";
 const TYPES: [&str; 11] = ["bug", "feature", "task", "epic", "chore", "decision", "message", "molecule", "gate", "spike", "story"];
 const BLOCKING: [&str; 3] = ["blocks", "conditional-blocks", "parent-child"];
 
@@ -608,7 +610,7 @@ fn create_spec(args: &[&str], body: Option<&str>) -> Option<Create> {
     let bounded = c.title.len() <= 500 && c.labels.iter().all(|l| l.chars().count() <= 255) && c.assignee.chars().count() <= 255;
     let consistent = c.id.is_none() || c.parent.is_none();
     let parent_edge_free = c.parent.as_ref().is_none_or(|p| c.deps.iter().all(|(_, t)| t != p));
-    (titled && from_body == body.is_some() && !c.title.is_empty() && bounded && consistent && parent_edge_free && SETTABLE.contains(&c.status.as_str())).then(|| {
+    (titled && from_body == body.is_some() && !c.title.is_empty() && bounded && consistent && parent_edge_free && (c.status == CLOSED || SETTABLE.contains(&c.status.as_str()))).then(|| {
         c.shape = if json {
             Shape::Json
         } else if silent {
@@ -1112,14 +1114,15 @@ fn create_script(db: &str, env: &Env, c: &Create, id: &str, labels: &[String], c
         s.extend(touch_coordination(db, p, env));
     }
     s.push(format!(
-        "INSERT INTO {db}.issues (id, content_hash, title, description, design, acceptance_criteria, notes, status, priority, issue_type, assignee, created_at, created_by, owner, updated_at, external_ref, spec_id, work_type, row_lock) VALUES ('{q}', '{hash}', {}, {}, '', '', '', {}, {}, {}, {}, UTC_TIMESTAMP(), '{ACTOR}', '', UTC_TIMESTAMP(), {}, '', '', {ROW_LOCK})",
+        "INSERT INTO {db}.issues (id, content_hash, title, description, design, acceptance_criteria, notes, status, priority, issue_type, assignee, created_at, created_by, owner, updated_at, external_ref, spec_id, work_type, closed_at, close_reason, row_lock) VALUES ('{q}', '{hash}', {}, {}, '', '', '', {}, {}, {}, {}, UTC_TIMESTAMP(), '{ACTOR}', '', UTC_TIMESTAMP(), {}, '', '', {}, '', {ROW_LOCK})",
         lit(&c.title),
         lit(&c.description),
         lit(&c.status),
         c.priority,
         lit(&c.issue_type),
         optional(&c.assignee),
-        optional(&c.external_ref)
+        optional(&c.external_ref),
+        if c.status == CLOSED { "UTC_TIMESTAMP()" } else { "NULL" }
     ));
     s.push(event_row(db, &q, "created", "''", "''", "NULL", ""));
     for l in labels {
@@ -1282,7 +1285,7 @@ mod tests {
             &["create", "--type", "task"],
             &["create", "T", "--force"],
             &["create", "T", "--priority", "9"],
-            &["create", "T", "--status", "closed"],
+            &["create", "T", "--status", "done"],
             &["create", "T", "--deps", "blocks:sp-b"],
             &["create", "T", "--id", "sp-x", "--parent", "sp-y"],
             &["close", "sp-a", "--reason", ""],
@@ -1307,6 +1310,7 @@ mod tests {
             (&["create", "--parent", "sp-e", "--silent", "--title", "T", "--no-inherit-labels"], None),
             (&["create", "T", "-t", "bug", "-p", "P1", "-l", "a,b", "--external-ref", "gh-1", "--deps", "sp-b,discovered-from:sp-c", "--json"], None),
             (&["create", "T", "--body-file", "-"], Some("b")),
+            (&["create", "T", "--status", "closed"], None),
             (&["update", "sp-a", "--status", "open", "--assignee", ""], None),
             (&["update", "sp-a", "--assignee", "x", "--force"], None),
             (&["update", "sp-a", "--body-file", "-"], Some("text")),
