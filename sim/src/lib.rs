@@ -4,9 +4,7 @@
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
-pub mod actors;
 pub mod doubles;
-pub mod fit;
 pub mod replay;
 pub mod units;
 
@@ -19,12 +17,6 @@ use runtime::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-
-pub fn actor_command(prog: &str, now: u64) -> std::process::Command {
-    let mut cmd = std::process::Command::new(prog);
-    cmd.envs(spira_config::vtime::actor_env(now));
-    cmd
-}
 
 pub struct Rng(u64);
 
@@ -39,18 +31,6 @@ impl Rng {
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         z ^ (z >> 31)
-    }
-
-    /// Uniform in `[0, 1)`.
-    pub fn unit(&mut self) -> f64 {
-        (self.next_u64() >> 11) as f64 / (1u64 << 53) as f64
-    }
-
-    /// Standard normal (Box-Muller; always consumes two draws).
-    pub fn normal(&mut self) -> f64 {
-        let u1 = 1.0 - self.unit();
-        let u2 = self.unit();
-        (-2.0 * u1.ln()).sqrt() * (std::f64::consts::TAU * u2).cos()
     }
 
     /// Uniform in `lo..=hi`.
@@ -459,19 +439,5 @@ mod tests {
         let seen = seen.borrow();
         assert_eq!(seen[0], (50, None, Some("now".into())));
         assert_eq!(seen[2], (101, Some("new".into()), Some("now".into())));
-    }
-}
-
-#[cfg(test)]
-mod vtime_tests {
-
-
-    const VIRTUAL: u64 = 1_800_000_000;
-
-    #[test_id(tpqmefh)]
-    #[test]
-    fn actor_env_sets_spira_now() {
-        let env = spira_config::vtime::actor_env(VIRTUAL);
-        assert!(env.contains(&("SPIRA_NOW", VIRTUAL.to_string())));
     }
 }

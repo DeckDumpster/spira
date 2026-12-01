@@ -368,9 +368,7 @@ tasks racing, a scheduler crash between two store writes, a round that goes red 
 | A loop-world test | Several tasks through the real engine, with every effect a double and no process started. | `spira/sim/tests/it/loop_*.rs`, building a `loopworld::Script`. |
 | A scenario file | A named situation worth keeping. | `spira/sim/scenarios/<name>.toml`; `sim run <name> [--seed N]` runs it. |
 
-A failing run prints `seed <N>: <why>`; `sim run <scenario> --seed <N>` repeats it. World scenarios, which
-run real programs from a release against a private store, are not run by the gate; run them by hand with
-a prebuilt release. See [simulator](components/simulator.md).
+A failing run prints `seed <N>: <why>`; `sim run <scenario> --seed <N>` repeats it. See [simulator](components/simulator.md).
 
 ## Conventions the code enforces
 

@@ -56,7 +56,7 @@ Library entry points used by other crates:
 
 | Module | Used by | For |
 |---|---|---|
-| `lcgather` (`gather_fast`, `gather_slow`, `write_document`, `publish_once`) | `spira-runtime`, the simulator | Reading and writing the ops document |
+| `lcgather` (`gather_fast`, `gather_slow`, `write_document`, `publish_once`) | `spira-runtime` | Reading and writing the ops document |
 | `lcview` (`Snapshot`, `View`, `view`, `read_document`, `read_fresh_claim`, `claim_keys`) | `loom`, `spira-runtime` | The document's shape and everything derived from it |
 | `lctui` (`tree`, `layout`) and `sections` | `loom` | The navigable tree and the registry of its sections |
 | `layout::Conf` | `spira-runtime` (`cockpit.ensure`) | The cockpit's configuration, as `layout` resolves it |

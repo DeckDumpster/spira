@@ -114,7 +114,7 @@ pub fn pids_budget() -> u32 {
 
 /// The lane whose suites run in a container of their own (`# lane: sim`).
 pub const SIM_LANE: &str = "sim";
-/// The sim container's own `--pids-limit`, `--memory` and slots: a sim world is a dolt server
+/// The sim container's own `--pids-limit`, `--memory` and slots: a sim suite runs a dolt server
 /// plus the harness, so its footprint must not draw on the main container's budget.
 pub const SIM_PIDS_LIMIT: u32 = 4096;
 pub const SIM_MEMORY: &str = "12g";

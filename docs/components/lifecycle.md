@@ -187,7 +187,7 @@ row's are refused as `LateBoundary`.
 | [Messaging and law](messaging-and-law.md) | The broker for retained topics; `mail` carries an ask to the operator and closes it | Topics `bead/<id>/state`, `bead/<id>/sessions`, `incident/<ref>`, `ask/<id>`; the ask records |
 | [Cockpit](cockpit.md) | Nothing | `ops-view`, `ops-bead`, `ops-graph`, `ops-transitions`, `ops-refusals`; `reply` and `close-ask` |
 | [Intake](intake.md) | Close reasons that name an outcome for externally filed beads | `gh-closeout`, and `lifecycle::provenance::trace` to follow a request through supersedes |
-| [Simulator](simulator.md) | Nothing | The same binary and machines run in simulated worlds; `work-run` stands in for the scheduler there; `event_names` describes the graph; `spira_lc::goodput` counts landings |
+| [Simulator](simulator.md) | Nothing | The same machines move the loop world's in-memory rows; `event_names` describes the graph; `spira_lc::goodput` counts landings |
 
 Two contracts hold across all of them. A caller treats exit 2 as "state unknown" and never as "no": it retries
 or stops, but does not act as if the event was refused. And no caller reads the planning store's status to

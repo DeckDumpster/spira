@@ -45,6 +45,11 @@ path = "tests/help_flag.rs"
 required-features = ["integration"]
 
 [[test]]
+name = "read_tip"
+path = "tests/read_tip.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "id_prefix"
 path = "tests/id_prefix.rs"
 required-features = ["integration"]

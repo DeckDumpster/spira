@@ -149,8 +149,8 @@ pub fn env_from_cfg(home: PathBuf, run: PathBuf, round_vm: Option<PathBuf>) -> R
     })
 }
 
-/// `SPIRA_BATCHER_POLL_SECS` as the gap between polls: seconds, fractions allowed so a world
-/// whose jobs finish in milliseconds is not held to a whole second; 2 s when unset or unreadable.
+/// `SPIRA_BATCHER_POLL_SECS` as the gap between polls: seconds, fractions allowed;
+/// 2 s when unset or unreadable.
 pub fn poll_interval(secs: Option<&str>) -> std::time::Duration {
     let s = secs
         .and_then(|v| v.trim().parse::<f64>().ok())

@@ -22,10 +22,7 @@ const EXEMPT_TOML_FROM_STR: &[&str] = &[
     "reconciler-flow/src/io.rs",
     "spira-lint/src/rules/lockfile_lint.rs",
     "spira-lint/src/rules/integration_opt_in.rs",
-    "sim/src/actors.rs",
     "statute-check/src/doors.rs",
-    "sim/src/fit.rs",
-    "spira/sim/src/drive.rs",
 ];
 
 const USE_INSTEAD: &str = "use spira_config::process::spec() (the path) or spira_config::load (the parse)";
@@ -151,7 +148,7 @@ mod tests {
     #[test]
     fn exempt_documents_comments_and_test_code_are_clean() {
         let got = run(&[
-            ("sim/src/actors.rs", "fn f() { let _: A = toml::from_str(&t).unwrap(); }\n"),
+            ("desired-state/src/store.rs", "fn f() { let _: A = toml::from_str(&t).unwrap(); }\n"),
             ("a/src/lib.rs", "// env::var(\"SPIRA_TOML\")\n#[cfg(test)]\nmod tests {\n    fn t() { let _ = p.join(\"spira@toml\"); }\n}\n"),
             ("gated/src/main.rs", "#[cfg(test)]\nmod tests;\nfn main() {}\n"),
             ("gated/src/tests.rs", "fn t() { let _ = std::env::var(\"SPIRA_TOML\"); }\n"),
@@ -162,7 +159,7 @@ mod tests {
     #[test_id(tdfgq34)]
     #[test]
     fn an_exempt_file_still_may_not_resolve_the_path() {
-        let got = run(&[("sim/src/actors.rs", "fn f() { let _ = p.join(\"spira@toml\"); }\n")]);
+        let got = run(&[("desired-state/src/store.rs", "fn f() { let _ = p.join(\"spira@toml\"); }\n")]);
         assert_eq!(got.len(), 1, "{got:?}");
     }
 

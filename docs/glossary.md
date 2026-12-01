@@ -183,9 +183,8 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
 - **Dismissal**: deleting an ask's mail, treated as taking its default. [mail](../mail/README.md)
 - **Disposition**: (1) the single outcome a dwarf's teardown picks for a session; (2) the cleanup sweep's
   decision for a branch (send, reap, archive, keep, orphan). [dwarf](../dwarf/README.md), [hel](../hel/README.md)
-- **Divergence**: (1) the first event at which a re-derived simulator run differs from the recorded one;
-  (2) disagreement between the suspension record and unit state.
-  [simulator](components/simulator.md), [spira-ctrl](../spira-ctrl/README.md)
+- **Divergence**: disagreement between the suspension record and unit state.
+  [spira-ctrl](../spira-ctrl/README.md)
 - **Door**: the sanctioned tool for a guarded resource, listed in `spira/doors.toml`; a session reaching
   for the resource by hand is shown the door. [statute-check](../statute-check/README.md)
 - **Drain**: (1) stopping new work while live dwarves finish, marked by `<run>/world.draining`; (2) deferred
@@ -222,8 +221,6 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
   signatures. [mender](../mender/README.md)
 - **Exit 75 / 77**: no verdict (the thing was not tested) / skipped.
   [scripts, units and workflows](components/scripts-units-and-workflows.md)
-- **Expectation**: a query over a simulator trace that must return a row by the end of the run.
-  [simulator](components/simulator.md)
 - **Express**: a flag on a lifecycle row that puts the bead first in claim order.
   [spira-claim](../spira-claim/README.md)
 - **Fact**: a per-bead record of something that happened (an attempt, poison, kept logs); a git fact is a
@@ -312,8 +309,7 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
   [gates and tests](components/gates-and-tests.md)
 - **Intent**: the goodput loop's instruction to a section's owner to close one gap.
   [desired-state](../desired-state/README.md)
-- **Invariant**: (1) a query over a simulator trace whose rows are violations; (2) a condition a reconciler
-  checks each pass. [simulator](components/simulator.md), [reconciler](../reconciler/README.md)
+- **Invariant**: a condition a reconciler checks each pass. [reconciler](../reconciler/README.md)
 - **Journal**: the scheduler's durable record of task state, open effects, schedule and poison rows, kept
   under `runtime/` in the control store. [runtime](components/runtime.md)
 - **Jump (on open)**: advancing the store's head by 1,000 at each open so no revision is issued twice after
@@ -440,13 +436,10 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
 - **Presence topic**: `publisher/<name>` or `subscriber/<name>`, holding `up` or `gone`.
   [spira-pub](../spira-pub/README.md)
 - **Probe**: (1) a read-only request a task makes, kept in memory, never journaled, run even in observe
-  mode and under a halt; (2) a collector function returning `KEY=value` pairs for the cockpit; (3) the read
-  of a simulated world taken after each event.
+  mode and under a halt; (2) a collector function returning `KEY=value` pairs for the cockpit.
   [runtime tasks](components/runtime-tasks.md), [cockpit-collect](../cockpit-collect/README.md)
 - **Product host**: a machine running a deployed product that writes findings for the harness to collect.
   [filings-collect](../filings-collect/README.md)
-- **Production locator**: an environment variable whose presence makes world-building refuse.
-  [simulator](components/simulator.md)
 - **Projection**: (1) an in-memory copy of hot store records kept current by watch, refusing reads when
   stale; (2) a handler's view of its own stream. [store-view](../store-view/README.md),
   [runtime](../runtime/README.md)
@@ -477,8 +470,7 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
   [detection and repair](components/detection-and-repair.md)
 - **Repeat guard**: refusal of operator mail with the same sender, subject and mailbox inside a window.
   [mail](../mail/README.md)
-- **Replay**: repeating a seeded run, re-deriving a kept world's run, or putting captured history on the
-  virtual clock. [simulator](components/simulator.md)
+- **Replay**: repeating a seeded run, or putting captured history on the virtual clock. [simulator](components/simulator.md)
 - **Reply / resolve**: answering a bead's ask and lifting its hold; closing an ask that no longer applies.
   [cockpit](components/cockpit.md)
 - **Repo map / repository registry**: the `[repo.*]` tables naming each worked-on repository, its land mode
@@ -516,7 +508,7 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
 - **Rune**: a persona: a key file (`<name>.rune`) plus a prompt template (`<name>.md`).
   [dwarves and work](components/dwarves-and-work.md)
 - **Salvage**: saving a worktree's uncommitted work under `<run>/reaped/` before removal. [hel](../hel/README.md)
-- **Scenario**: a TOML file describing a simulator run: a world scenario, a loop world or a call world.
+- **Scenario**: a TOML file describing a simulator run: a loop world or a call world.
   [simulator](components/simulator.md)
 - **Scheduler**: the single long-running `spira-runtime` process that hosts every task of the loop.
   [runtime](components/runtime.md)
@@ -528,8 +520,8 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
   operator published. [cr](../cr/README.md)
 - **Section**: a component's published description of itself in the desired-state schema, which the
   goodput loop reads. [desired-state](../desired-state/README.md)
-- **Seed**: (1) the one number from which the simulator draws every decision it makes; (2) a bead filed
-  into a scenario; (3) building a durable copy for the first time.
+- **Seed**: (1) the one number from which the simulator draws every decision it makes; (2) building a
+  durable copy for the first time.
   [simulator](components/simulator.md), [store-persist](../store-persist/README.md)
 - **Send-back**: returning a screened bead to its dwarf with evidence. [sift](../sift/README.md)
 - **Sentinel**: the library of the scheduler's periodic judgements about the bead graph and the dwarf
@@ -564,8 +556,6 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
 - **Staleness bound**: how long a projection may go unconfirmed by the store before its reads are refused.
   [store-view](../store-view/README.md)
 - **Stall**: a handler call in flight when the scheduler process died. [runtime](../runtime/README.md)
-- **Stand-in**: the simulator binary linked under another tool's name inside a world; the stub agent plays
-  scripted steps where the coding agent would run. [simulator](components/simulator.md)
 - **Standing condition / sustain period**: a watchtower probe result that describes a state, and how long
   it must stand before it is raised. [watchtower](../watchtower/README.md)
 - **State (message class)**: a fact that stays true until replaced; published retained.
@@ -582,8 +572,7 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
   [statute-check](../statute-check/README.md)
 - **Statute shelf / mirror**: the directory of `law-*.txt` files readers use in place of the store.
   [rule](../rule/README.md)
-- **Step**: (1) one command of the gate's chain in `gate.steps`; (2) a command scheduled once at a virtual
-  time in a scenario. [gate](../gate/README.md), [simulator](components/simulator.md)
+- **Step**: one command of the gate's chain in `gate.steps`. [gate](../gate/README.md)
 - **Stream**: the named sequence an event belongs to; each task owns one. [runtime](../runtime/README.md)
 - **Subscription**: a standing topic filter, or a timed reminder, held by `spira-sub run`.
   [spira-sub](../spira-sub/README.md)
@@ -618,8 +607,7 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
   `flake.nix`. [configuration and releases](components/configuration-and-releases.md)
 - **Topic / topic family**: a slash-separated name a value is published on; a family is the shape with
   variable levels written `+`. [messaging and law](components/messaging-and-law.md)
-- **Trace**: (1) `<run>/<bead>.log`, a session's stream output; (2) the tables of events and snapshots a
-  world scenario records. [dwarf](../dwarf/README.md), [simulator](components/simulator.md)
+- **Trace**: `<run>/<bead>.log`, a session's stream output. [dwarf](../dwarf/README.md)
 - **Transaction**: compares plus a then-branch and an else-branch, evaluated and applied at one head.
   [stores](components/stores.md)
 - **Trigger bead**: a bead a scheduler task files on a schedule so that a tending rune has something to
@@ -643,7 +631,7 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
 - **Version**: a lifecycle row's counter, raised by one per applied event and named by every event as its
   compare-and-swap token. [lifecycle](components/lifecycle.md)
 - **Virtual time / virtual clock**: a millisecond counter that moves only when the simulation driver
-  advances it; handed to child programs as `SPIRA_NOW`. [simulator](components/simulator.md)
+  advances it. [simulator](components/simulator.md)
 - **Wake**: (1) a registration that runs a task when the store changes under declared key prefixes;
   (2) typing a line into the Concierge's prompt only when it is idle.
   [runtime tasks](components/runtime-tasks.md), [cockpit](components/cockpit.md)
@@ -663,10 +651,7 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
   [work](../work/README.md)
 - **Work request**: a `work` verb the store server recorded for the scheduler to run with `work-exec`.
   [spira-lc](../spira-lc/README.md)
-- **World**: (1) everything the harness runs on one machine, as `world stop` and `world start` see it; (2) a
-  scratch world, a marked directory holding a private release, repositories, stores and broker for the
-  simulator. [spira-world](../spira-world/README.md), [simulator](components/simulator.md)
-- **World scenario**: a scenario with no `driver` key: real programs in a scratch world, driven by the
-  simulator's event loop. [simulator](components/simulator.md)
+- **World**: everything the harness runs on one machine, as `world stop` and `world start` see it.
+  [spira-world](../spira-world/README.md)
 - **Worktree**: a bead's private git checkout at `<run>/worktree/<bead>` on branch `spira/<bead>`.
   [dwarf](../dwarf/README.md)

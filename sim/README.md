@@ -5,7 +5,7 @@ workflow engine on one virtual clock, with every decision the loop makes between
 that share an instant, how long a run takes, timer jitter) drawn from one seeded generator. It exists so that a
 run of the harness can be repeated exactly from a number. It sits on top of the [`runtime`](../runtime/README.md)
 crate (scheduler, engine, virtual driver, scripted unit manager) and the simulated ports that crate re-exports
-from [`ports`](../ports/README.md). Its callers are the scratch-world driver in
+from [`ports`](../ports/README.md). Its callers are the loop world in
 [`spira/sim`](../spira/sim/README.md), its own tests, and one test in `spira-runtime` that checks the table of
 effect names kept here. The crate also carries a second, separate facility: the replay of captured history
 slices through the lifecycle section verbs, and the `sim-replay` program that runs the checks over it.
@@ -34,16 +34,12 @@ Exit codes of `sim-replay`:
 | Item | Use |
 |---|---|
 | `Sim` | The event loop. `Sim::new(seed)` prints `sim seed: <seed>` before anything else happens. |
-| `Rng` | The seeded generator (`next_u64`, `unit`, `normal`, `range`). `Sim::rng` is the one every decision draws from. |
-| `actor_command(prog, now)` | A `std::process::Command` whose environment carries the virtual time (`spira_config::vtime::actor_env`, which sets `SPIRA_NOW`). |
+| `Rng` | The seeded generator (`next_u64`, `range`). `Sim::rng` is the one every decision draws from. |
 | `doubles::Doubles` | An effect runner made of named closures; see "Effect doubles" below. |
 | `doubles::service()` | The quiet world: every effect of every service task answers `{}`. |
 | `doubles::for_tasks(names)` | The quiet world for the named tasks only. |
 | `doubles::TASK_EFFECTS`, `SHARED_EFFECTS` | The effect names each service task declares, by task. |
 | `units::with_units(doubles, units)` | Routes the unit effects (`unit.start`, `unit.stop`, ...) to a `runtime::units::ScriptedUnits`. |
-| `units::parse_timer`, `parse_span`, `timer_target`, `require_oneshot`, `Schedule::fire_times` | Read a systemd timer and service text into a schedule of virtual fire times. |
-| `actors::parse_specs` | Reads `actors.toml`. |
-| `fit::Durations`, `fit::Series` | Reads `durations.toml`; `Series::sample_ms` draws one duration. |
 | `replay::{Replay, ReplayWorld, Store, ScriptedOwner, Slice, load}` | The replay of a captured slice. |
 | `replay::checks` | The whole-slice checks `sim-replay` runs. |
 
@@ -66,9 +62,6 @@ The main `Sim` methods:
 
 | File | Format | Read by |
 |---|---|---|
-| `actors.toml` | `[[actor]]` tables: `name`, `command`, `timer`, `duration`, `staged`, `sim_only` | `actors::parse_specs`, for a world scenario's `real_actors` |
-| `units/*.timer`, `units/*.service` | systemd unit text, never installed | `units::parse_timer` and friends |
-| `durations.toml` | `[series."<name>"]` tables: `n`, `mu`, `sigma`, `min`, `max` (log-normal, seconds) | `fit::Durations::parse` |
 | `fixtures/replay/<slice>/*.ndjson` | one typed JSON record per line; seven files per slice | `replay::load` |
 | `fixtures/replay/landed-20d.tsv` | per-day landing counts | a test here and a test in `spira-lc` |
 | `coverage-scope.toml` | `[[scope]]` tables naming functions of `replay.rs` | no reader found in code |
@@ -139,21 +132,6 @@ and fails when a task gains an effect the simulator cannot answer. `service()` b
 list: every effect succeeds with `{}`, so an act does nothing and an observe whose snapshot needs fields reads
 as no answer and its task stays idle. A scenario replaces only the doubles it cares about.
 
-### Timers and durations
-
-`units::parse_timer` reads the `[Timer]` section of a unit's text: `OnBootSec`, `OnStartupSec` and `OnActiveSec`
-give the first fire time, `OnUnitActiveSec` the interval, `OnCalendar` a calendar (parsed by
-`runtime::calendar`), `RandomizedDelaySec` and `AccuracySec` the jitter bounds. `Schedule::fire_times` lists the
-fire times inside a horizon and adds to each a random delay and an accuracy jitter drawn from the seeded
-generator. `require_oneshot` insists the service a timer starts is `Type=oneshot`, since an actor is one pass.
-
-`fit::Series` is a log-normal model of a duration in seconds, clamped to the observed minimum and maximum.
-`sample_ms` draws from it with the seeded generator.
-
-`actors::parse_specs` accepts only actors marked `sim_only`: their units live under `sim/units`, which nothing
-installs. The one actor the tree declares is the forge batcher's pass. A job the service runs as a task is
-simulated through its real registration and doubles, never as an actor process.
-
 ### Replay of a captured slice
 
 A slice is a directory of seven NDJSON files recorded from the harness's own history: round state changes,
@@ -193,16 +171,13 @@ stack stands.
 | an effect with no double | the effect fails with `no runner for effect <name>`; the handler sees a failed effect | add a double, or start from `doubles::service()` |
 | `Doubles::for_tasks` with an unknown task | `the simulator has no doubles for task <name>` | add the task's row to `TASK_EFFECTS` |
 | a task gains an effect not listed in `TASK_EFFECTS` | the comparing test in `spira-runtime` fails and prints the list to paste | update the list |
-| `parse_timer` on a timer that never fires, uses `OnUnitInactiveSec`, or has `OnUnitActiveSec=0` | `Err` naming the reason | fix the unit text |
-| `actors::parse_specs` on an actor without `sim_only = true`, or an empty file | `Err` naming the actor | simulate the job as a task with doubles |
 | `replay::load` on a line that does not fit its record type or stamp | `Err("<file>:<line>: <reason>")` | re-capture the fixture; fixtures are not edited by hand |
 | `Replay::from_dir` with an empty window | `Err("the window ... is empty")` | pass start before end |
 | `replay::fixtures_root` with no fixtures directory | `Err("<dir>: no captured fixtures — pass --fixtures <dir>")` | name the directory with `--fixtures` |
 
 ## How it is tested
 
-Unit tests in `src/` cover seeded tie order, staged writes, the virtual-time environment, the unit doubles and
-the fixtures root.
+Unit tests in `src/` cover seeded tie order, staged writes, the unit doubles and the fixtures root.
 
 The integration tests need the `integration` feature. `tests/it/` is one test binary:
 
@@ -211,7 +186,6 @@ The integration tests need the `integration` feature. `tests/it/` is one test bi
 | `runtime_tasks` | The service's whole task table booted as the service boots it and run for virtual hours on the quiet world: the same seed gives the same journal and the same effects in the same order, and no process is spawned (a `CountingProc` that refuses every spawn counts them). |
 | `whole_loop` | A bead filed, claimed, submitted, screened, cut into a round, certified and landed on the service's real registrations, with doubles that answer from an in-memory lifecycle store driven by `lifecycle::bead::apply`. It also kills the scheduler at chosen points (a `FaultyJournal`), restarts it over the surviving journal, store and units, and requires the result to equal the uninterrupted run. |
 | `fixture_schema` | Every fixture line parses into a closed shape with anonymised ids. |
-| `actors` | Timer refusals, and that every actor is `sim_only` with its units in the tree. |
 | `replay` | The whole-slice check, marked ignored because it costs seconds, plus a test that every check has such a test. |
 | `profile_tasks` | An ignored diagnostic that counts journal events and handler time per stream. |
 

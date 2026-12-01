@@ -443,7 +443,8 @@ impl<'a> Lib for RealLib<'a> {
             nfiles,
         };
         let (subj, body) = crate::ask::rebase_loop_mail(id, branch, repo, n, conflicts, others, base, &rctx, self.s.rebase_decompose_files, &self.s.rebase_generated_files);
-        self.send_mail("concierge", "Landing gate <gate@spira>", &subj, "note", None, id, &body);
+        let (to, kind) = crate::ask::REBASE_LOOP_TO;
+        self.send_mail(to, "Landing gate <gate@spira>", &subj, kind, None, id, &body);
     }
     /// lib.sh `spira_ask_red_recurring` — ported natively (sp-31hjr; was the S7 seam).
     fn ask_red_recurring(&self, id: &str, branch: &str, repo: &str, class: &str, first_at: &str) {

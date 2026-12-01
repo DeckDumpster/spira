@@ -58,7 +58,7 @@ contracts with the other groups. The crate lists below are the member tables of 
 | [Messaging and law](components/messaging-and-law.md) | Publishing and subscribing to topics, mail and asks, statutes and runbooks. | `spira-pub`, `spira-sub`, `mail`, `spira-submission`, `rule`, `statute-check`, `sop` |
 | [Cockpit](components/cockpit.md) | The terminal layout, the collector and ops pane, the status line, ask tools and the review flows. | `cockpit-ops` (in `cockpit/ops`), `panel` (in `cockpit/panel`), `cockpit-collect`, `ctx-meter`, `cr`, `margin-client`, `design-review` |
 | [Intake](components/intake.md) | Work entering from forge issues, shared-crate releases, product hosts and runtimes leaving support. | `gh-intake`, `kit-bump`, `filings-collect`, `runtime-watch` |
-| [Simulator](components/simulator.md) | The seeded virtual-time loop, effect doubles, scratch worlds and scenarios. | `sim`, `spira-sim` (in `spira/sim`) |
+| [Simulator](components/simulator.md) | The seeded virtual-time loop, effect doubles and scenarios. | `sim`, `spira-sim` (in `spira/sim`) |
 | [Scripts, units and workflows](components/scripts-units-and-workflows.md) | The shell layer, the unit templates, the CI workflows and the top-level files. | no crates; the directories `spira`, `systemd`, `.github/workflows`, `tools`, `.spira`, `.config` |
 
 Every directory in the tree that holds a cargo package appears in exactly one row above. A crate's document

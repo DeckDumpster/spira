@@ -27,12 +27,6 @@ pub fn passthrough() -> Vec<(&'static str, String)> {
         .collect()
 }
 
-/// The environment the simulator gives an actor run at virtual time `now` (epoch seconds).
-pub fn actor_env(now: u64) -> Vec<(&'static str, String)> {
-    let date = format!("{now} +0000");
-    vec![(VAR, now.to_string()), (GIT_DATE_VARS[0], date.clone()), (GIT_DATE_VARS[1], date)]
-}
-
 /// Runs `f` with `SPIRA_NOW` set to `now`, serialised against other callers in this process.
 #[doc(hidden)]
 pub fn with_now_for_test<R>(now: u64, f: impl FnOnce() -> R) -> R {

@@ -20,9 +20,6 @@ pub use message::{Exchange, UnixDial, UnixPort};
 
 pub const LC_TIMEOUT: Duration = Duration::from_secs(15); // batch-job: spira-lc requests queue behind a loaded Dolt in the round VM
 
-/// The file a sim world's directory carries.
-pub const SIM_WORLD_MARKER: &str = ".sim-world";
-
 /// spira-lc's exit code for a request the machine looked at and refused.
 pub const REFUSED: i32 = 3;
 /// spira-lc's exit code for "cannot tell": the machine could not answer.

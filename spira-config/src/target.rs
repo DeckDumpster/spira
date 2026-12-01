@@ -97,7 +97,7 @@ mod tests {
     use super::*;
 
     const ASK: &str = "ask-fixture";
-    const T: &str = "sim world wall < 10 s";
+    const T: &str = "sim run wall < 10 s";
 
     fn a(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()

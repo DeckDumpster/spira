@@ -3,20 +3,9 @@
 
 #[macro_use]
 extern crate spira_test_id;
-mod agent;
 mod callworld;
-mod ci;
-mod jq;
 mod loop_gate;
 mod loop_ports;
 mod loop_registry;
 mod loop_rounds;
 mod loop_supersede;
-mod pilgrim;
-mod probe;
-mod proctrace;
-mod roundvm;
-mod runstate;
-mod scenario;
-mod scenarios_load;
-mod world;

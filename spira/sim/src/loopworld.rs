@@ -7,13 +7,13 @@
 //!
 //! The world the doubles answer from is one in-memory lifecycle store whose rows move only
 //! through the store's own machine (`lifecycle::bead::apply`). It widens `sim/tests/it/whole_loop.rs`
-//! with what the world scenarios of `spira/sim/scenarios/` scripted: a dwarf session may submit
+//! with what its scenarios script: a dwarf session may submit
 //! more than once (a moved tip); beads carry a priority and a file they touch, so two siblings
 //! can conflict and the dwarf claims in priority order; REWORK is claimable again; a gate outside
 //! the loop can write verdicts at fixed virtual times; and the repo can publish by PR.
 //!
 //! A scenario file with `driver = "loop"` is one of these ([`parse`]); `sim run` drives it and
-//! writes `exec.log` in the kept run directory, one line per effect in the world's own format
+//! writes `exec.log` in the kept run directory, one line per effect
 //! (`=== t=<vt> <effect> exit status: <rc> in <ms>ms`).
 
 use std::collections::BTreeMap;
@@ -218,7 +218,7 @@ pub fn parse(text: &str) -> Result<Script, String> {
         return Err("loop scenario: until must be a positive virtual time".into());
     }
     if let Some(g) = &s.goal {
-        let (b, _) = crate::drive::parse_bead_state(g)?;
+        let (b, _) = crate::rundir::parse_bead_state(g)?;
         if !s.beads.iter().any(|x| x.id == b) && !s.flips.iter().any(|f| f.follow_on == b) {
             return Err(format!("loop scenario: goal {g:?} names no bead the scenario files or a flip files"));
         }
@@ -1250,7 +1250,7 @@ impl Run {
             return Some(format!("an effect had no double: {e}"));
         }
         if let Some(g) = &script.goal {
-            let (bead, state) = crate::drive::parse_bead_state(g).ok()?;
+            let (bead, state) = crate::rundir::parse_bead_state(g).ok()?;
             let at = self.rows.get(&bead).map(|r| r.state.as_str().to_string());
             if at.as_deref() != Some(state.as_str()) {
                 return Some(format!("goal {g} unmet: {bead} is {at:?}"));

@@ -186,5 +186,5 @@ Units: `systemd/cockpit-ensure.service` (oneshot, `layout ensure`) and `systemd/
 | [Detection and repair](detection-and-repair.md) | `rebuild` prints `watchd status`. `watchtower` parses `cockpit.env` with `cockpit_ops::health`. When run, `panel` lists the watchdog's conditions and may acknowledge or silence them, never close them |
 | [Dwarves and work](dwarves-and-work.md) | The collector's probes read live dwarves and slots. `reply` tells a live dwarf holding the bead about the answer. The archivist reads `ctx-meter env` |
 | [Configuration and releases](configuration-and-releases.md) | Every key is resolved through `spira-config`. Pane commands and units run binaries from `<release>/bin`, and `layout ensure` refuses to run from anywhere else. `release session-hook install` registers `ctx-meter line` as the client's status-line command, and `concierge.sh start` runs it first |
-| [Simulator](simulator.md) | The simulator calls `lcgather::publish_once` to produce an ops document for a simulated world |
+| [Simulator](simulator.md) | The loop world reads the operations pane's queue section |
 | The Margin reader (external) | Reached only through `margin-client`, with a base URL and a token file that have no defaults |

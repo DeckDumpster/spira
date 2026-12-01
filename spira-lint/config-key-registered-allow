@@ -306,7 +306,6 @@ SPIRA_HOME spira/deploy.sh
 SPIRA_HOME spira/hooks/session.sh
 SPIRA_HOME spira/lib.sh
 SPIRA_HOME spira/seed.sh
-SPIRA_HOME spira/sim/src/drive.rs
 SPIRA_HOME spira/uninstall.sh
 SPIRA_HOME spira/wiki-hooks-install.sh
 SPIRA_HOME spira/worktree-hooks.sh
@@ -370,7 +369,6 @@ SPIRA_INSTALL_PROD_GIT_CONSIDERED install/src/bin/install.rs
 SPIRA_INSTALL_SH skew/src/lib.rs
 SPIRA_INSTALL_SH spira/deploy.sh
 SPIRA_IN_TESTENV install/src/bin/units_install.rs
-SPIRA_IN_TESTENV spira/sim/src/world.rs
 SPIRA_IN_TESTENV spira/suite-covers.sh
 SPIRA_IN_TESTENV suite-select/src/main.rs
 SPIRA_IN_TESTENV testenv/src/fixture.rs
@@ -392,11 +390,8 @@ SPIRA_LC_ADMIN_USER spira-lc/src/admin_drop.rs
 SPIRA_LC_BACKUP_LOCK_WAIT_SECS spira/lc-backup.sh
 SPIRA_LC_BIN spira-config/src/convert.rs
 SPIRA_LC_BIN spira-store/src/lifecycle_row.rs
-SPIRA_LC_HOST spira/sim/src/world.rs
 SPIRA_LC_HOST spira/uninstall.sh
-SPIRA_LC_PORT spira/sim/src/world.rs
 SPIRA_LC_PORT spira/uninstall.sh
-SPIRA_LC_USER spira/sim/src/world.rs
 SPIRA_LIFECYCLE_ENFORCE spira-config/src/convert.rs
 SPIRA_LIFECYCLE_ENFORCE spira-config/src/lib.rs
 SPIRA_LINT_BIN gate/src/compose.rs
@@ -434,7 +429,6 @@ SPIRA_NOTES_REPO spira/acceptance-ci.sh
 SPIRA_NOW bead/src/main.rs
 SPIRA_NOW census/src/real.rs
 SPIRA_NOW spira-config/src/vtime.rs
-SPIRA_NOW spira/sim/scenarios/steps/claim-rank.sh
 SPIRA_NOW strand/src/timefmt.rs
 SPIRA_NOW watchd/src/context.rs
 SPIRA_OOM_HOLD_SECS sentinel/src/tower.rs
@@ -585,12 +579,6 @@ SPIRA_SELECT_INERT suite-select/src/select.rs
 SPIRA_SELECT_PLUMBING suite-select/src/select.rs
 SPIRA_SELECT_SOURCE suite-select/src/select.rs
 SPIRA_SENTINEL_PASS_TARGET_SECS spira-runtime/src/tasks/a/sentinel_pass.rs
-SPIRA_SIM_CACHE spira/sim/src/world.rs
-SPIRA_SIM_DUCKDB spira/sim/src/trace.rs
-SPIRA_SIM_RELEASE spira/sim/src/roundvm.rs
-SPIRA_SIM_RELEASE spira/sim/src/world.rs
-SPIRA_SIM_SCENARIO spira/sim/src/agent.rs
-SPIRA_SIM_STATE spira/sim/src/agent.rs
 SPIRA_SKEW_SH spira/deploy.sh
 SPIRA_SKIP_RECLAIM spira-runtime/src/tasks/a/sentinel_pass.rs
 SPIRA_SLAY_SH spira/deploy.sh
@@ -702,8 +690,7 @@ SPIRA_TOML spira/acceptance-local.sh
 SPIRA_TOML spira/conf.sh
 SPIRA_TOML spira/hooks/session.sh
 SPIRA_TOML spira/pre-activate.sh
-SPIRA_TOML spira/sim/src/drive.rs
-SPIRA_TOML spira/sim/src/world.rs
+SPIRA_TOML spira/sim/src/rundir.rs
 SPIRA_TOML spira/testenv/doctor-check.sh
 SPIRA_TOML testenv/src/fixture.rs
 SPIRA_TOML_FILE dwarf/src/seam.rs
@@ -746,7 +733,6 @@ SPIRA_WORK_ACTOR spira-runtime/src/tasks/f/persona_archivist.rs
 SPIRA_WORK_ACTOR work/src/main.rs
 SPIRA_WORK_BEAD_ID broker/src/login.rs
 SPIRA_WORK_BEAD_ID dwarf/src/restrict.rs
-SPIRA_WORK_BEAD_ID spira/sim/src/call.rs
 SPIRA_WORK_BEAD_ID testenv/src/run.rs
 SPIRA_WORK_BEAD_ID testenv/src/shots.rs
 SPIRA_WORK_BEAD_ID work/src/main.rs
