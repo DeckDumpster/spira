@@ -44,6 +44,11 @@ pub fn dwarf_started(now: i64) {
     units_moved();
 }
 
+/// Whether a dwarf started so recently at `now` that no answer about units is held.
+pub fn units_settling(now: i64) -> bool {
+    now < UNITS_SETTLE_UNTIL.load(Ordering::SeqCst)
+}
+
 /// The inputs of one probe, folded into its [`Key`].
 pub struct Inputs(DefaultHasher);
 
@@ -66,7 +71,7 @@ impl Inputs {
     #[must_use]
     pub fn units(&mut self) -> bool {
         UNITS_MOVED.load(Ordering::SeqCst).hash(&mut self.0);
-        crate::io::now() >= UNITS_SETTLE_UNTIL.load(Ordering::SeqCst)
+        !units_settling(crate::io::now())
     }
 
     /// For a probe that shows a configured value or the scheduler's reading of one: the config
@@ -250,7 +255,9 @@ pub fn key_of(name: &str) -> Option<Key> {
         }
         _ => return None,
     }
-    Some(i.key(if name == "tsd" { UNSURE_HOLD_SECS } else { MAX_HOLD_SECS }))
+    // `now` and `slots` also show what the scheduler says of itself (armed timers, bounds), which
+    // no key watches: asking it is the read an idle pass must not make.
+    Some(i.key(if matches!(name, "tsd" | "now" | "slots") { UNSURE_HOLD_SECS } else { MAX_HOLD_SECS }))
 }
 
 fn value<'a>(kv: &'a Kv, key: &str) -> &'a str {

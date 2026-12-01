@@ -1809,6 +1809,22 @@ pub(crate) mod in_process_tests {
         assert!(!inflight(&with(run.join("absent.sock").display().to_string())).await.readable, "no reply is stale");
     }
 
+    #[test_id(tyemkqn)]
+    #[test]
+    fn an_ops_document_left_unwritten_is_as_old_as_its_writers_last_fire() {
+        let runtime = testkit::TempDir::new("loom-quiet-document");
+        let dir = spira_config::cockpit_view_dir(runtime.path());
+        let path = cockpit_ops::lcview::document_path(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&path, serde_json::to_string(&cockpit_ops::lcview::Snapshot::default()).unwrap()).unwrap();
+        std::fs::File::open(&path).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000)).unwrap();
+        let socket = runtime.join("c.sock");
+        scheduler_saying(&socket, format!(r#"{{"tasks":[{{"name":"cockpit-tier-5s","last_fired_at":{}}}]}}"#, (now_s() - 3) * 1000));
+        let age = |scheduler_socket: String| lifecycle_snapshot(&Loom::new(Config { runtime_dir: runtime.path().to_string_lossy().into_owned(), scheduler_socket, ..test_config() })).unwrap().1;
+        assert!(age(socket.display().to_string()) <= LIFECYCLE_STALE_S);
+        assert!(age(runtime.join("absent.sock").display().to_string()) > LIFECYCLE_STALE_S);
+    }
+
     #[test_id(t1z734n)]
     #[tokio::test]
     async fn the_goodput_routes_say_so_when_the_snapshot_cannot_be_read() {

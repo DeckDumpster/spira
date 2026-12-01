@@ -809,3 +809,29 @@ mod once_tests {
         assert_eq!(ran.get(), 1);
     }
 }
+
+#[cfg(test)]
+mod unit_effect_tests {
+    use super::*;
+    use cockpit_collect::probes::inputs;
+    use runtime::units::{ScriptedUnits, UnitFacts, UnitHandle, UnitState, DWARF_PREFIX, UNIT_START_INSTALLED};
+
+    #[test_id(tms8zhm)]
+    #[test]
+    fn a_unit_started_through_the_effect_moves_the_cockpits_unit_readers_and_a_dwarfs_start_lets_nothing_be_held() {
+        let units = std::sync::Arc::new(ScriptedUnits::new(std::sync::Arc::new(runtime::ports::VirtualClock::new(0))));
+        let effects = Effects { units: Some(units.clone()), ..Effects::default() };
+        let start = |name: &str| {
+            units.install(name, UnitFacts { state: UnitState::Inactive, ..UnitFacts::absent() });
+            let input = serde_json::to_string(&UnitHandle::named(name)).unwrap();
+            effects.unit(&EffectSpec::keyed(UNIT_START_INSTALLED, name, input, 1_000)).unwrap();
+        };
+        let now = spira_config::vtime::wall_epoch() as i64;
+        let before = inputs::units_count();
+        start("planted.service");
+        assert!(inputs::units_count() > before);
+        assert!(!inputs::units_settling(now));
+        start(&format!("{DWARF_PREFIX}planted.service"));
+        assert!(inputs::units_settling(now + 1));
+    }
+}

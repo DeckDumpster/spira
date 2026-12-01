@@ -86,9 +86,10 @@ pub fn unit_ended(name: &str) {
     }
 }
 
-/// Whether [`UNIT`] has ended since the last call.
-pub fn take_unit_ended() -> bool {
-    UNIT_ENDED.swap(false, Ordering::SeqCst)
+/// `asked`, with a scan due too if [`UNIT`] has ended since the last call.
+pub fn with_ended(mut asked: Ask) -> Ask {
+    asked.scan |= UNIT_ENDED.swap(false, Ordering::SeqCst);
+    asked
 }
 
 /// What a tick hands the observe: whether `/proc` is due, and what was last seen.
@@ -189,9 +190,8 @@ pub fn observe_at(proc_root: &Path, conf: &cockpit_ops::layout::Conf, asked: &As
 
 /// The observe runner: `proc_root` (the settings' `/proc`) and the cockpit's own conf, as `layout` resolves it.
 pub fn observe(proc_root: &Path, input: &str) -> Result<String, String> {
-    let mut asked: Ask = serde_json::from_str(input).map_err(|e| format!("{OBSERVE}: input: {e}"))?;
-    asked.scan |= take_unit_ended();
-    let obs = observe_at(proc_root, &cockpit_ops::layout::Conf::from_env()?, &asked)?;
+    let asked: Ask = serde_json::from_str(input).map_err(|e| format!("{OBSERVE}: input: {e}"))?;
+    let obs = observe_at(proc_root, &cockpit_ops::layout::Conf::from_env()?, &with_ended(asked))?;
     serde_json::to_string(&obs).map_err(|e| e.to_string())
 }
 
@@ -434,5 +434,20 @@ pub(crate) mod tests {
     fn the_unit_it_starts_is_one_the_installer_ships() {
         let m = install::manifest::build(&install::manifest::Inputs::default());
         assert!(m.units.iter().any(|u| u.name == UNIT), "{UNIT} is not in the manifest");
+    }
+
+    #[test_id(txahike)]
+    #[test]
+    fn a_start_of_the_unit_that_answered_makes_the_next_tick_ask_for_a_scan() {
+        let mut view = Projection::default();
+        let event = |id: &str, kind: EventKind, cause: Option<&str>| Event { id: EventId(id.into()), stream: StreamKey(STREAM.into()), kind, at: NOW, cause: cause.map(|c| EventId(c.into())), correlation: CorrelationId("c".into()) };
+        let (carry, starts) = decide(&Carry::default(), &obs(), NOW);
+        view.push(&event("s1", EventKind::new(STATE, &serde_json::to_string(&carry).unwrap()), None));
+        view.push(&event("r1", EventKind::new(EFFECT_REQUESTED, &serde_json::json!({ "spec": starts[0], "deadline_at": NOW }).to_string()), None));
+        let done = event("d1", EventKind::new(EFFECT_SUCCEEDED, ""), Some("r1"));
+        view.push(&done);
+        let cmds = CockpitEnsure.handle(&Ctx::new(NOW, 0), &view, &done);
+        let [Command::Emit(state)] = &cmds[..] else { panic!("the carry is emitted") };
+        assert!(ask(&serde_json::from_str(&state.body).unwrap(), NOW + CADENCE_MS).scan);
     }
 }

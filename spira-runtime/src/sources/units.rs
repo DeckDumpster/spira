@@ -67,20 +67,25 @@ mod tests {
     use runtime::units::{Exit, ScriptedUnits, UnitHandle, Units, UnitSpec, UNIT_RAN};
 
     #[test_id(thywrc2)]
-    #[test]
-    fn an_end_drained_through_the_source_reaches_the_cockpits_unit_readers_and_its_ensure() {
+    #[tokio::test]
+    async fn an_end_drained_through_the_source_reaches_the_cockpits_unit_readers_and_its_ensure() {
         let clock = Arc::new(VirtualClock::new(0));
         let units = Arc::new(ScriptedUnits::new(clock.clone()));
         units.script("planted.ends", 1_000, Exit::Code(0));
         units.start(&UnitSpec { task: "planted.ends".into(), key: "r1".into(), argv: vec!["true".into()], env: vec![], cwd: None }).unwrap();
         clock.advance(2_000);
         let before = cockpit_collect::probes::inputs::units_count();
-        assert_eq!(Counted(units).ended().unwrap().len(), 1);
+        let (tx, mut rx) = mpsc::channel(4);
+        let h = tokio::spawn(Box::new(over(units, clock)).run(tx));
+        rx.recv().await.expect("the run's end");
+        drop(rx);
+        h.await.unwrap();
         assert!(cockpit_collect::probes::inputs::units_count() > before);
+        let asked = || cockpit_ensure::with_ended(cockpit_ensure::Ask::default()).scan;
         cockpit_ensure::unit_ended("planted.other.service");
-        assert!(!cockpit_ensure::take_unit_ended());
+        assert!(!asked());
         cockpit_ensure::unit_ended(cockpit_ensure::UNIT);
-        assert!(cockpit_ensure::take_unit_ended() && !cockpit_ensure::take_unit_ended());
+        assert!(asked() && !asked());
     }
 
     #[test_id(tnnols7)]
