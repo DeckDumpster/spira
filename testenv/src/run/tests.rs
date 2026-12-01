@@ -118,6 +118,31 @@ fn verdict_lines() {
     );
 }
 
+#[test_id(t8qz7gu)]
+#[test]
+fn a_run_whose_preflight_finds_a_missing_host_dependency_is_a_harness_fault_not_a_red() {
+    let suites = testkit::TempDir::new("testenv-preflight-suites");
+    fs::write(
+        suites.join("test-a.sh"),
+        "#!/usr/bin/env bash\n# host-requires: spira-no-such-tool\necho ok\n",
+    )
+    .unwrap();
+    let dir = suites.path().display().to_string();
+    let (last, _, _, lines) = admission_wait::run_flags_env(
+        "none",
+        "test-a.sh",
+        None,
+        None,
+        &["--suites", "test-a.sh"],
+        "",
+        &[("SPIRA_BATCH_SUITE_DIR", &dir)],
+    );
+    assert!(
+        last.starts_with("VERDICT FAULT rc=2 ran=0 reason=preflight"),
+        "{lines:#?}"
+    );
+}
+
 // ---- --artifacts: prebuilt executables, no cargo (DESIGN.md D8) ------------------------
 
 // ---- the whole trial under the budget (DESIGN.md §11, D9) -------------------------------
@@ -291,7 +316,7 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn run_flags_env(pool: &str, suite: &str, deny: Option<&str>, state: Option<&str>, flags: &[&str], shell_only: &str, more_env: &[(&str, &str)]) -> (String, Vec<String>, usize, Vec<String>) {
+    pub(super) fn run_flags_env(pool: &str, suite: &str, deny: Option<&str>, state: Option<&str>, flags: &[&str], shell_only: &str, more_env: &[(&str, &str)]) -> (String, Vec<String>, usize, Vec<String>) {
         run_flags_rt(pool, suite, deny, state, flags, shell_only, more_env, &|_, _| {}, &|| {})
     }
 

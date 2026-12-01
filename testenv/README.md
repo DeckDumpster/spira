@@ -474,7 +474,7 @@ next run boots cold.
 | `reason=container-run`, `cache-wait`, `no-test-entry`, `test-entry-invalid` | For a repository with its own tiers: podman failed, the warm cache stayed held, or the declaration is absent or does not parse. | Fix the declaration or wait. |
 | `reason=over-cap` | The run exceeded its cap and stopped itself, or the cap check killed it. | Narrow the selection or raise the cap. |
 | `reason=interrupted` | The run received a signal. | None. |
-| `VERDICT RED ran=0 red=0`, exit 1 | A suite about to run names a host requirement the host lacks. The missing items are listed above the line. | Install them; `testenv preflight` checks ahead of time. |
+| `reason=preflight` | A suite about to run names a host requirement the host lacks. The missing items are listed above the line. | Install them; `testenv preflight` checks ahead of time. |
 | `VERDICT EMPTY` | Every selected suite was skipped. | Check why they skipped. |
 | `rc=101 reason=exit-101` | The runner panicked. | Report it; the tree was not judged. |
 

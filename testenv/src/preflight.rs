@@ -1,6 +1,6 @@
 //! `testenv preflight`: every dependency of the suites about to run, verified before anything
 //! is built or run. A suite declares what the host must supply on `# host-requires:`, as
-//! commands or `py:<module>`; a gap is a real failure (exit 1), never the retry code.
+//! commands or `py:<module>`. This verb exits 1 on a gap; a run ends `VERDICT FAULT reason=preflight`.
 
 use spira_config::bounded::Counted as _;
 use std::collections::BTreeMap;

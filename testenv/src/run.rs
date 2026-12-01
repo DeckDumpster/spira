@@ -1733,7 +1733,7 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
             for l in crate::preflight::report(&gaps).lines() {
                 deps.log(l);
             }
-            return Finish::fault(1, "preflight", 0);
+            return Finish::fault(2, "preflight", 0);
         }
     }
 
