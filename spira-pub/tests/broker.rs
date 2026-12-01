@@ -275,7 +275,7 @@ fn slow_path(broker: &Path, socket: &Path, delay: Duration) {
         for client in listener.incoming().map_while(Result::ok) {
             let broker = broker.clone();
             std::thread::spawn(move || {
-                std::thread::sleep(delay);
+                std::thread::sleep(delay); // clock-safe: the lateness under test, set against a real socket deadline; each outcome is then waited on by signal
                 let server = UnixStream::connect(&broker).unwrap();
                 let (mut up_from, mut up_to) = (client.try_clone().unwrap(), server.try_clone().unwrap());
                 // A client that gave up while the connection waited ends either copy with an error.
