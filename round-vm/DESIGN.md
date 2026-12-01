@@ -311,8 +311,8 @@ start naming what is missing; the pool then stays local and says so.
 the test Containerfile), and refuses when none does, naming the newest image's tag.
 `round-vm recipe-sha --tree <dir>` hashes a source tree's recipe and `round-vm ami-for <sha>` names
 the newest image built from one: a round whose head changes the recipe dispatches the build on a
-`spira-round-candidate/*` branch and launches that image by id. The CI workflow
-`round-ami-build.yml` builds and tags that image from the same recipe.
+`spira-round-candidate/*` branch and launches that image by id. The tree carries no workflow that
+builds the image, so the forge refuses that dispatch and the round is left unjudged.
 
 ### 2.6a Rounds on the host
 

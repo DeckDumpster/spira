@@ -1,7 +1,7 @@
 #!/bin/bash
 #
 # round-image-preflight-guest.sh — inside the throwaway base-OS container: run the image
-# setup through the entry the Round AMI workflow uses. $1 toolchain.
+# setup through the entry the real builds use. $1 toolchain.
 # Like the real builds (Proxmox setup_command, EC2 ssm-commands.jq), it passes ami-setup.sh no
 # foreign checkouts: a foreign repo's own dependency check is not the image's (sp-hyfjgl).
 #
@@ -57,6 +57,6 @@ bash -x round-vm/ami-setup.sh /root/tree "$toolchain" /root/.cargo
 # Names the recipe's cargo commands pass to -p must each resolve to exactly one package.
 export PATH="/root/.cargo/bin:$PATH"
 cd /src
-for n in $(cat round-vm/src/template.sh .github/workflows/round-ami-build.yml | grep -o -- 'cargo [a-z]* [^|]*' | grep -o -- '-p [A-Za-z0-9_-]*' | cut -d' ' -f2 | sort -u); do
+for n in $(grep -o -- 'cargo [a-z]* [^|]*' round-vm/src/template.sh | grep -o -- '-p [A-Za-z0-9_-]*' | cut -d' ' -f2 | sort -u); do
     set -x; cargo pkgid --locked -p "$n" >/dev/null; { set +x; } 2>/dev/null
 done

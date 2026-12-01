@@ -19,7 +19,6 @@ pub enum R {
     StoreNotRunning,
     SubmitNoTip,
     SubmitTipArg,
-    SubmitImageRebuild,
     StatuteUsage,
     StatuteStdin,
     StatuteConfig,
@@ -52,7 +51,7 @@ pub enum R {
 impl R {
     pub const ALL: &'static [R] = &[
         R::UnknownVerb, R::ReservedFlag, R::NotBound, R::ForeignBead, R::ForFlag, R::TwoBodies, R::BodyRead, R::NoBinding, R::IdPrefix, R::SocketUnreachable, R::StoreNotRunning, R::SubmitNoTip,
-        R::SubmitTipArg, R::SubmitImageRebuild, R::StatuteUsage, R::StatuteStdin, R::StatuteConfig, R::StatuteConfigUnset, R::StatuteRegistry, R::StatuteReport,
+        R::SubmitTipArg, R::StatuteUsage, R::StatuteStdin, R::StatuteConfig, R::StatuteConfigUnset, R::StatuteRegistry, R::StatuteReport,
         R::StatuteNoteNotRecorded, R::CratesGit, R::CratesCargo, R::CratesSelect, R::HelpUsage, R::HelpUnknown, R::LawUsage, R::LawNotFound,
         R::ReviewArgs, R::ReviewShow, R::ReviewGit, R::ReviewConfig, R::ReviewAgentUnset, R::ReviewTimedOut, R::ReviewFailed,
         R::ChecksUsage, R::ChecksGit, R::ChecksConfig, R::ChecksBuild, R::SubmitScratch, R::SubmitReads,
@@ -316,12 +315,10 @@ pub static ENTRIES: &[Entry] = &[
         group: Group::Submit,
         does: "Moves your bead to SUBMITTED; the landing pass certifies and lands it.",
         when: "The work is committed on your branch, its commit subject names your bead. No rebase is needed: the round merges it onto local/main. Do not run the full gate first.",
-        args: &["--met \"<measured value and where>\" | --contradicted \"<evidence>\" | --short \"<value>\" with --follow-on <id> or --escalation <id>   (only when the description carries a `Target:` line)", "[--unit-red-on-base <bead-id>]   (a filed bead recording that the failing unit-tests row is red on the base too)", "[--image-rebuild \"<what changed>\"]   (only after the round image run at this tip failed: build the same tip again)"],
+        args: &["--met \"<measured value and where>\" | --contradicted \"<evidence>\" | --short \"<value>\" with --follow-on <id> or --escalation <id>   (only when the description carries a `Target:` line)", "[--unit-red-on-base <bead-id>]   (a filed bead recording that the failing unit-tests row is red on the base too)"],
         checks: &[
             "the tip is read from your branch, never taken from you",
             "a tip whose merge onto local/main has a content conflict is refused, naming the conflicting paths; a tip that is only behind is submitted",
-            "in a repository carrying the round image workflow, a branch whose diff against its landing ref touches the recipe takes the tip's newest Round AMI run: a green one passes, a queued or running one is waited on, and only a tip with none has a build dispatched; a failed one refuses, naming the run, the step and its last log lines, until `--image-rebuild` says what changed",
-            "a submit refused or cut off while its run is unfinished leaves the run and its candidate branch; `work submit` again at the same tip waits on it",
             "in a repository other than the home repo, a branch whose diff against its landing ref changes flake.nix, flake.lock, .spira/checks.toml, .spira/testenv.toml or .spira/deploy.toml, and leaves the environment, submit-checks, test-tiers or deploy clause of `repo-contract check` not met on its tip, is refused, naming the clause line",
             "a branch whose diff against its landing ref adds a path under `.runtime/session-tmp-*` is refused, naming the paths",
             "in the home repo, a branch that deletes a round-image recipe or tag input file, or a fixture key the active release's config registry still requires, is refused, naming it",
@@ -333,7 +330,6 @@ pub static ENTRIES: &[Entry] = &[
             Refusal { id: R::SubmitNoTip, text: "no tip could be read from the worktree", fix: "run it from your worktree after committing; your branch is spira/<bead>" },
             Refusal { id: R::SubmitScratch, text: "{err}", fix: "`git rm -r --cached .runtime`, commit, and run `work submit` again" },
             Refusal { id: R::SubmitReads, text: "refused: {err}", fix: "land the change that stops the active release reading it first; submit the removal once a release carrying that change is in effect (`rule.sh show a-removal-the-round-machinery-reads-lands-in-two-steps`)" },
-            Refusal { id: R::SubmitImageRebuild, text: "--image-rebuild takes one non-empty statement of what changed", fix: "run `work submit --image-rebuild \"<what changed>\"`, giving the flag once" },
             Refusal { id: R::SubmitTipArg, text: "{flag} is read from the worktree, never taken from the caller", fix: "drop {flag}; commit and run `work submit` bare" },
         ],
     },
@@ -377,7 +373,6 @@ pub static ENTRIES: &[Entry] = &[
     lane("landing-pass", "Runs the landing pass.", "Landing persona only.", &["<sub>"]),
     lane("strand", "Runs the stranded-work tool.", "Operations persona only.", &["<sub>"]),
     lane("fence", "Runs the fence tool.", "Operations persona only.", &["<sub>"]),
-    lane("forge", "Reads and starts the round image build on the forge for your bead's candidate branch. `work submit` calls it for you.", "Never by hand: submit runs it when the branch changes the round image recipe.", &["ami-result|ami-delete <candidate-branch> | ami-dispatch <candidate-branch> [force] | ami-push <candidate-branch> <tip> | ami-log <run-id> <lines> | ami-at <tip>"]),
     lane("hel", "Runs the hel tool.", "Operations persona only.", &["<sub>"]),
     lane("mender", "Runs the mender tool.", "Mender persona only.", &["diagnose|outcome <path> ... (text on stdin)"]),
     Entry {

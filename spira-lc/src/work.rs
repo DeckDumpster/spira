@@ -51,7 +51,6 @@ fn run(bead_id: &str, verb: &str, rest: &[String]) -> (i32, String) {
         "logs" => cmd_logs(bead_id, rest),
         "cite-check" => cmd_cite_check(bead_id, rest, &mut |ids| crate::callers::Bd::known(&mut crate::bd::LiveBd, ids)),
         "fence" => cmd_fence(rest),
-        "forge" => cmd_forge(bead_id, rest),
         other if LANE_VERBS.contains(&other) => cmd_lane(bead_id, other, rest),
         other => (
             CANNOT_TELL,
@@ -1762,7 +1761,7 @@ fn landing_commit(id: &str) -> Option<String> {
 /// bead the client is bound to; these name their target (or none) themselves.
 pub const LANE_VERBS: &[&str] = &[
     "ask", "read", "list", "search", "open-items", "note-on", "label-add", "label-remove", "dep-add", "relate", "reopen", "close-other", "close-ask", "file", "groom", "incident",
-    "sop", "census", "queue", "landing-pass", "strand", "fence", "hel", "mender", "forge", "claim",
+    "sop", "census", "queue", "landing-pass", "strand", "fence", "hel", "mender", "claim",
 ];
 
 const BOUND_VERBS: &[&str] = &["show", "note", "submit", "done", "blocked", "file-followup", "split", "superseded-by", "ack", "logs", "cite-check"];
@@ -1986,12 +1985,6 @@ pub const ALLOW: &[(&str, &[&str])] = &[
     ("strand report", &["czar", "groomer"]),
     ("strand detect-livelocked", &["groomer"]),
     ("fence", &["czar"]),
-    ("forge ami-result", &["builder"]),
-    ("forge ami-dispatch", &["builder"]),
-    ("forge ami-log", &["builder"]),
-    ("forge ami-push", &["builder"]),
-    ("forge ami-delete", &["builder"]),
-    ("forge ami-at", &["builder"]),
     ("hel --dry-run", &["ops", "czar"]),
     ("mender start", &["mender"]),
     ("mender pack", &["mender"]),
@@ -2074,7 +2067,6 @@ pub fn bind_peer(argv: &[String], peer_uid: Option<u32>, map: &[(u32, String)]) 
 /// The operation key [`ALLOW`] is read with.
 pub fn op_key(verb: &str, args: &[String]) -> String {
     match TOOLS.iter().find(|(v, _)| *v == verb) {
-        None if verb == "forge" => format!("{verb} {}", args.first().map(String::as_str).unwrap_or("")),
         Some(_) if verb != "census" => format!("{verb} {}", args.first().map(String::as_str).unwrap_or("")),
         _ => verb.to_string(),
     }
@@ -2527,128 +2519,6 @@ fn cmd_fence(rest: &[String]) -> (i32, String) {
     // process's own environment.
     let stage = spira_config::process::cfg(&var).ok();
     fence_answer(class, stage.as_deref())
-}
-
-/// What a session may ask the forge for on its own bead's behalf: the round image build and
-/// nothing else. The session holds no forge credentials; the service that does acts here, on
-/// a candidate branch that names the bound bead, so no other branch can be pushed or deleted.
-#[derive(Debug, PartialEq, Eq)]
-pub enum ForgeOp {
-    Verb { verb: &'static str, args: Vec<String> },
-    Push { branch: String, tip: String },
-    Delete { branch: String },
-}
-
-fn is_hex_tip(tip: &str) -> bool {
-    (7..=64).contains(&tip.len()) && tip.chars().all(|c| c.is_ascii_hexdigit())
-}
-
-pub fn forge_op(bound: &str, args: &[String]) -> Result<ForgeOp, (i32, String)> {
-    let candidate = |b: &str| -> Result<String, (i32, String)> {
-        let prefix = format!("spira-round-candidate/{bound}-");
-        let ok = b.starts_with(&prefix) && !b.contains("..") && b.chars().all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c));
-        if ok { Ok(b.to_string()) } else { Err(usage("forge", &format!("{b:?} is not a round image candidate branch of {bound}"))) }
-    };
-    match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-        ["ami-result", b] => Ok(ForgeOp::Verb { verb: "ami-result", args: vec![candidate(b)?] }),
-        ["ami-dispatch", b] => Ok(ForgeOp::Verb { verb: "ami-dispatch", args: vec![candidate(b)?] }),
-        ["ami-dispatch", b, "force"] => Ok(ForgeOp::Verb { verb: "ami-dispatch", args: vec![candidate(b)?, "force".to_string()] }),
-        ["ami-delete", b] => Ok(ForgeOp::Delete { branch: candidate(b)? }),
-        ["ami-push", b, tip] if is_hex_tip(tip) => Ok(ForgeOp::Push { branch: candidate(b)?, tip: tip.to_string() }),
-        ["ami-log", run, n] if run.chars().all(|c| c.is_ascii_digit()) && n.chars().all(|c| c.is_ascii_digit()) => Ok(ForgeOp::Verb { verb: "ami-log", args: vec![run.to_string(), n.to_string()] }),
-        // The prefix comes from the bound bead, so a caller can list no other bead's runs.
-        ["ami-at", tip] if is_hex_tip(tip) => Ok(ForgeOp::Verb { verb: "ami-at", args: vec![format!("spira-round-candidate/{bound}-"), tip.to_string()] }),
-        _ => Err(usage("forge", "want ami-result|ami-delete <candidate-branch>, ami-dispatch <candidate-branch> [force], ami-push <candidate-branch> <tip>, ami-log <run-id> <lines>, or ami-at <tip>")),
-    }
-}
-
-/// `work forge <sub> ...`: the round image build's forge reads and writes, run here because
-/// the calling session has no forge credentials.
-fn cmd_forge(bound: &str, rest: &[String]) -> (i32, String) {
-    let call = split_reserved(rest);
-    let op = match forge_op(bound, &call.args) {
-        Ok(o) => o,
-        Err(e) => return e,
-    };
-    let actor = call.actor.as_deref().unwrap_or("-");
-    let repo = match forge_repo(bound) {
-        Ok(r) => r,
-        Err(e) => return (CANNOT_TELL, format!("work forge: {e}")),
-    };
-    match op {
-        ForgeOp::Verb { verb, args } => {
-            let forge = match spira_config::process::cfg("SPIRA_FORGE") {
-                Ok(f) => f,
-                Err(e) => return (CANNOT_TELL, format!("work forge: {e}")),
-            };
-            let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            let r = forge::client::run(&forge::client::route_of(std::path::Path::new(&forge)), verb, &repo, &args, None);
-            if r.ok() {
-                return (r.code, r.out);
-            }
-            let line = format!("work forge {verb}: refused for persona {actor}: {}", forge_said(&format!("{}{}", r.out, r.err), r.code));
-            log_forge_refusal(&line);
-            (r.code, line)
-        }
-        ForgeOp::Push { branch, tip } => forge_refspec(&repo, "ami-push", actor, &format!("{tip}:refs/heads/{branch}")),
-        ForgeOp::Delete { branch } => forge_refspec(&repo, "ami-delete", actor, &format!(":refs/heads/{branch}")),
-    }
-}
-
-fn forge_repo(bound: &str) -> Result<std::path::PathBuf, String> {
-    let name = crate::bd::repo_label(bound)?.ok_or_else(|| format!("{bound} carries no repo: label"))?;
-    crate::repo_config::registered_root(&name)
-}
-
-/// A network round trip outlasts the five-second store-call bound; the request's own
-/// deadline (`TOOL_DEADLINE`) is the outer limit.
-const FORGE_PUSH_SECS: &str = "120";
-
-fn forge_refspec(repo: &std::path::Path, verb: &str, actor: &str, refspec: &str) -> (i32, String) {
-    let remote = match spira_config::process::cfg("SPIRA_PUBLISH_REMOTE") {
-        Ok(r) => r,
-        Err(e) => return (CANNOT_TELL, format!("work forge: {e}")),
-    };
-    let (code, out) = forge_git(repo, &remote, refspec, verb, actor, FORGE_PUSH_SECS);
-    if code != 0 {
-        log_forge_refusal(&out);
-    }
-    (code, out)
-}
-
-/// A refusal names the verb, the persona and what git said, and says so when git said
-/// nothing (a run cut off at its deadline).
-fn forge_git(repo: &std::path::Path, remote: &str, refspec: &str, verb: &str, actor: &str, secs: &str) -> (i32, String) {
-    let o = match state_store::phases::child("git", || crate::proc::bounded_for("git", secs).map_err(std::io::Error::other)?.args(["push", "--", remote, refspec]).current_dir(repo).output()) {
-        Ok(o) => o,
-        Err(e) => return (CANNOT_TELL, format!("work forge {verb}: persona {actor}: git: {e}")),
-    };
-    if o.status.success() {
-        return (0, String::new());
-    }
-    let said = String::from_utf8_lossy(&o.stderr);
-    let why = match o.status.code() {
-        Some(124) if said.trim().is_empty() => format!("git did not finish within {secs}s and was stopped"),
-        code => forge_said(&said, code.unwrap_or(-1)),
-    };
-    (REFUSED, format!("work forge {verb}: refused for persona {actor}: the forge remote {remote} failed: {why}"))
-}
-
-fn forge_said(said: &str, code: i32) -> String {
-    match said.trim() {
-        "" => format!("exit {code}, and the forge printed nothing"),
-        t => t.to_string(),
-    }
-}
-
-fn log_forge_refusal(line: &str) {
-    if let Some(run) = spira_config::process::cfg("SPIRA_RUN").ok().filter(|r| !r.is_empty()) {
-        append_refusal(std::path::Path::new(&run), line);
-    }
-}
-
-fn append_refusal(run: &std::path::Path, line: &str) {
-    crate::disk::log_line(&run.join("broker.log"), format!("{line}\n"));
 }
 
 /// `groom split-piece <original-id> "<title>" [flags]`: the tail reaches `bd create`, so it
@@ -3461,13 +3331,25 @@ mod tests {
     #[test_id(tz7tibq)]
     #[test]
     fn every_verb_that_starts_a_program_is_recorded_and_the_reads_stay_in_the_service() {
-        for verb in ["submit", "ack", "file-followup", "split", "blocked", "superseded-by", "groom", "incident", "sop", "census", "queue", "landing-pass", "strand", "hel", "mender", "forge", "file", "ask"] {
+        for verb in ["submit", "ack", "file-followup", "split", "blocked", "superseded-by", "groom", "incident", "sop", "census", "queue", "landing-pass", "strand", "hel", "mender", "file", "ask"] {
             assert!(super::exec_verb(verb), "{verb} starts a program, so the scheduler runs it");
         }
         for verb in ["show", "note", "done", "logs", "cite-check", "read", "list", "search", "open-items", "fence", "note-on", "label-add", "label-remove", "no-such-verb"] {
             assert!(!super::exec_verb(verb), "{verb} starts no program in the service");
         }
         assert!(super::exec_bound_ms("groom") >= super::exec_bound_ms("submit") && super::exec_bound_ms("submit") == super::TOOL_SECS * 1000);
+    }
+
+    #[test_id(t92nlou)]
+    #[test]
+    fn work_forge_is_an_unknown_verb_that_no_persona_may_run() {
+        let args: Vec<String> = ["ami-push", "cand", "x", "--actor", "builder"].iter().map(|a| a.to_string()).collect();
+        assert!(super::permitted(&super::op_key("forge", &args[..3]), Some("builder"), false).is_err());
+        let mut argv = vec!["sp-me1".to_string(), "forge".to_string()];
+        argv.extend(args);
+        let (code, out) = super::dispatch(&argv);
+        assert_eq!(code, super::CANNOT_TELL, "{out}");
+        assert!(out.contains("unknown verb \"forge\""), "{out}");
     }
 
     fn cite_check_of(msg: &str, held: &[&str], store_down: bool) -> (i32, String) {
@@ -3501,116 +3383,6 @@ mod tests {
     #[test]
     fn cite_check_cannot_tell_when_the_store_errs() {
         assert_eq!(cite_check_of("sp-me1: x", &[], true).0, CANNOT_TELL);
-    }
-
-    fn send_tip(repo: &std::path::Path, remote: &std::path::Path, secs: &str) -> (i32, String) {
-        let tip = testkit::git(repo, &["rev-parse", "HEAD"]);
-        super::forge_git(repo, remote.to_str().unwrap(), &format!("{}:refs/heads/spira-round-candidate/sp-x-1", tip.trim()), "ami-push", "builder", secs)
-    }
-
-    fn forge_fixture(tag: &str) -> (testkit::TempDir, std::path::PathBuf, std::path::PathBuf) {
-        let dir = testkit::TempDir::new(tag);
-        let (repo, remote) = (dir.path().join("repo"), dir.path().join("forge.git"));
-        std::fs::create_dir_all(&repo).unwrap();
-        testkit::git(dir.path(), &["init", "--bare", "-q", remote.to_str().unwrap()]);
-        testkit::git(&repo, &["init", "-q"]);
-        testkit::git(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-q", "-m", "x"]);
-        (dir, repo, remote)
-    }
-
-    fn forge_hook(remote: &std::path::Path, body: &str) {
-        testkit::write_exe(remote.join("hooks/pre-receive"), &format!("#!/bin/sh\n{body}\n"));
-    }
-
-    #[test_id(tnq38xy)]
-    #[test]
-    fn a_forge_refusal_prints_the_verb_the_persona_and_the_forges_message() {
-        let (_dir, repo, remote) = forge_fixture("forge-refuse");
-        forge_hook(&remote, "echo 'stub forge: protected branch' >&2\nexit 1");
-        let (code, out) = send_tip(&repo, &remote, "20");
-        assert_eq!(code, super::REFUSED);
-        for want in ["ami-push", "builder", "stub forge: protected branch"] {
-            assert!(out.contains(want), "{want} missing from {out:?}");
-        }
-    }
-
-    #[test_id(t7zelhy)]
-    #[test]
-    fn a_forge_call_cut_off_at_its_deadline_says_so_instead_of_printing_nothing() {
-        let (_dir, repo, remote) = forge_fixture("forge-slow");
-        forge_hook(&remote, "sleep 30");
-        let (code, out) = send_tip(&repo, &remote, "0.3");
-        assert_eq!(code, super::REFUSED);
-        assert!(out.contains("did not finish within 0.3s"), "{out:?}");
-    }
-
-    #[test_id(td2p8wm)]
-    #[test]
-    fn a_forge_call_gets_more_than_a_store_call_and_the_request_deadline_covers_it() {
-        let secs: f64 = super::FORGE_PUSH_SECS.parse().unwrap();
-        assert!(secs > spira_config::bounded::CALL_TIMEOUT_SECS.parse::<f64>().unwrap());
-        assert!(secs < crate::serve::TOOL_DEADLINE.as_secs_f64());
-        assert!(super::brokers_tool("forge"));
-    }
-
-    #[test_id(tagyfh8)]
-    #[test]
-    fn a_forge_refusal_is_appended_to_the_broker_log_under_the_run_dir() {
-        let dir = testkit::TempDir::new("forge-log");
-        super::append_refusal(dir.path(), "work forge ami-push: refused for persona builder: x");
-        super::append_refusal(dir.path(), "second");
-        let log = std::fs::read_to_string(dir.path().join("broker.log")).unwrap();
-        assert_eq!(log, "work forge ami-push: refused for persona builder: x\nsecond\n");
-    }
-
-    #[test_id(t9o3h3s)]
-    #[test]
-    fn a_builder_may_ask_the_forge_about_its_own_round_image_candidate_and_no_other_branch() {
-        let v = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        let own = "spira-round-candidate/sp-95s21z.2-0123456789ab-7";
-        assert_eq!(super::forge_op("sp-95s21z.2", &v(&["ami-result", own])).unwrap(), super::ForgeOp::Verb { verb: "ami-result", args: v(&[own]) });
-        assert_eq!(super::forge_op("sp-95s21z.2", &v(&["ami-push", own, "0123456789abcdef"])).unwrap(), super::ForgeOp::Push { branch: own.into(), tip: "0123456789abcdef".into() });
-        for refused in [
-            v(&["ami-delete", "main"]),
-            v(&["ami-push", "main", "0123456789abcdef"]),
-            v(&["ami-delete", "spira-round-candidate/sp-other-0123456789ab-7"]),
-            v(&["ami-delete", "spira-round-candidate/sp-95s21z.2-../main"]),
-            v(&["ami-push", own, "--force"]),
-            v(&["ami-runs"]),
-        ] {
-            assert!(super::forge_op("sp-95s21z.2", &refused).is_err(), "{refused:?}");
-        }
-        let op = super::op_key("forge", &v(&["ami-result", own]));
-        assert!(super::permitted(&op, Some("builder"), false).is_ok());
-        assert!(super::permitted(&op, Some("groomer"), false).is_err());
-    }
-
-    #[test_id(t0vph7m)]
-    #[test]
-    fn ami_at_lists_runs_under_the_bound_beads_prefix_only() {
-        let v = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        assert_eq!(
-            super::forge_op("sp-95s21z.2", &v(&["ami-at", "0123456789abcdef"])).unwrap(),
-            super::ForgeOp::Verb { verb: "ami-at", args: v(&["spira-round-candidate/sp-95s21z.2-", "0123456789abcdef"]) }
-        );
-        for refused in [v(&["ami-at"]), v(&["ami-at", "main"]), v(&["ami-at", "012345"]), v(&["ami-at", "--limit"]), v(&["ami-at", "spira-round-candidate/sp-other-", "0123456789abcdef"])] {
-            let (_, said) = super::forge_op("sp-95s21z.2", &refused).unwrap_err();
-            assert!(said.contains("or ami-at <tip>"), "{refused:?}: {said}");
-        }
-        let op = super::op_key("forge", &v(&["ami-at", "0123456789abcdef"]));
-        assert!(super::permitted(&op, Some("builder"), false).is_ok());
-        assert!(super::permitted(&op, Some("groomer"), false).is_err());
-    }
-
-    #[test_id(tc4elbj)]
-    #[test]
-    fn a_builder_may_force_its_candidates_image_build_and_pass_no_other_dispatch_word() {
-        let v = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        let own = "spira-round-candidate/sp-95s21z.2-0123456789ab-7";
-        assert_eq!(super::forge_op("sp-95s21z.2", &v(&["ami-dispatch", own, "force"])).unwrap(), super::ForgeOp::Verb { verb: "ami-dispatch", args: v(&[own, "force"]) });
-        let (_, said) = super::forge_op("sp-95s21z.2", &v(&["ami-dispatch", own, "other"])).unwrap_err();
-        assert!(said.contains("ami-dispatch <candidate-branch> [force]"), "{said}");
-        assert!(super::forge_op("sp-95s21z.2", &v(&["ami-dispatch", "main", "force"])).is_err());
     }
 
     #[test_id(trazvhp)]

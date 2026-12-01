@@ -231,12 +231,9 @@ Use when: The work is committed on your branch, its commit subject names your be
 Arguments:
   --met "<measured value and where>" | --contradicted "<evidence>" | --short "<value>" with --follow-on <id> or --escalation <id>   (only when the description carries a `Target:` line)
   [--unit-red-on-base <bead-id>]   (a filed bead recording that the failing unit-tests row is red on the base too)
-  [--image-rebuild "<what changed>"]   (only after the round image run at this tip failed: build the same tip again)
 Checks:
   - the tip is read from your branch, never taken from you
   - a tip whose merge onto local/main has a content conflict is refused, naming the conflicting paths; a tip that is only behind is submitted
-  - in a repository carrying the round image workflow, a branch whose diff against its landing ref touches the recipe takes the tip's newest Round AMI run: a green one passes, a queued or running one is waited on, and only a tip with none has a build dispatched; a failed one refuses, naming the run, the step and its last log lines, until `--image-rebuild` says what changed
-  - a submit refused or cut off while its run is unfinished leaves the run and its candidate branch; `work submit` again at the same tip waits on it
   - in a repository other than the home repo, a branch whose diff against its landing ref changes flake.nix, flake.lock, .spira/checks.toml, .spira/testenv.toml or .spira/deploy.toml, and leaves the environment, submit-checks, test-tiers or deploy clause of `repo-contract check` not met on its tip, is refused, naming the clause line
   - a branch whose diff against its landing ref adds a path under `.runtime/session-tmp-*` is refused, naming the paths
   - in the home repo, a branch that deletes a round-image recipe or tag input file, or a fixture key the active release's config registry still requires, is refused, naming it
@@ -250,8 +247,6 @@ Refusals:
     Fix: `git rm -r --cached .runtime`, commit, and run `work submit` again
   - refused: {err}
     Fix: land the change that stops the active release reading it first; submit the removal once a release carrying that change is in effect (`rule.sh show a-removal-the-round-machinery-reads-lands-in-two-steps`)
-  - --image-rebuild takes one non-empty statement of what changed
-    Fix: run `work submit --image-rebuild "<what changed>"`, giving the flag once
   - {flag} is read from the worktree, never taken from the caller
     Fix: drop {flag}; commit and run `work submit` bare
 
@@ -461,14 +456,6 @@ Runs the fence tool.
 Use when: Operations persona only.
 Arguments:
   <sub>
-Checks:
-  - the broker's allow row for your persona names this verb
-
-### work forge
-Reads and starts the round image build on the forge for your bead's candidate branch. `work submit` calls it for you.
-Use when: Never by hand: submit runs it when the branch changes the round image recipe.
-Arguments:
-  ami-result|ami-delete <candidate-branch> | ami-dispatch <candidate-branch> [force] | ami-push <candidate-branch> <tip> | ami-log <run-id> <lines> | ami-at <tip>
 Checks:
   - the broker's allow row for your persona names this verb
 

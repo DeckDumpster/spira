@@ -48,3 +48,8 @@ required-features = ["integration"]
 name = "id_prefix"
 path = "tests/id_prefix.rs"
 required-features = ["integration"]
+
+[[test]]
+name = "submit_image"
+path = "tests/submit_image.rs"
+required-features = ["integration"]

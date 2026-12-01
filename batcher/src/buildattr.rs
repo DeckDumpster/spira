@@ -213,8 +213,8 @@ fn one(e: &CompileError, members: &[MemberDiff]) -> Option<Action> {
     }
 }
 
-/// The paths whose change makes the round image build, as `round-ami-build.yml` triggers on them.
-pub const RECIPE_PATHS: [&str; 12] = [
+/// The paths whose change makes the round image build.
+pub const RECIPE_PATHS: [&str; 11] = [
     "round-vm/ami-setup.sh",
     "round-vm/src/template.sh",
     "round-vm/src/recipe.rs",
@@ -226,7 +226,6 @@ pub const RECIPE_PATHS: [&str; 12] = [
     "flake.nix",
     "flake.lock",
     "spira/testenv/Containerfile",
-    ".github/workflows/round-ami-build.yml",
 ];
 
 /// The line round-vm prints when the merged tree's config delta cannot be applied.

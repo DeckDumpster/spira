@@ -7297,7 +7297,7 @@ pub(crate) mod tests {
         let mut ops = Ops {
             diffs: vec![
                 md("m1", "doc/x.md", "+p\n"),
-                md("m2", ".github/workflows/round-ami-build.yml", "+x\n"),
+                md("m2", "round-vm/setup-attempt.sh", "+x\n"),
                 md("m3", "doc/y.md", "+q\n"),
             ],
             ..Ops::default()

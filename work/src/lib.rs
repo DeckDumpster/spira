@@ -8,7 +8,6 @@
 extern crate spira_test_id;
 pub mod contract;
 pub mod help;
-pub mod image;
 pub mod reads;
 pub mod review;
 pub mod scratch;
@@ -148,22 +147,6 @@ pub fn failing_tests(output: &str) -> Vec<String> {
 /// The value of `--unit-red-on-base` in a `submit`'s arguments.
 pub fn unit_red_on_base<'a>(prefix: &str, args: &'a [String]) -> Option<&'a str> {
     args.iter().position(|a| a == UNIT_RED_ON_BASE).and_then(|i| args.get(i + 1)).map(String::as_str).filter(|v| looks_like_bead_id(prefix, v))
-}
-
-pub const IMAGE_REBUILD: &str = "--image-rebuild";
-
-/// `submit`'s arguments without [`IMAGE_REBUILD`] and its value; the image gate runs in this
-/// process, so neither is sent to the broker.
-pub fn take_image_rebuild(args: &[String]) -> Result<(Vec<String>, Option<String>), String> {
-    let mut rest = args.to_vec();
-    let Some(i) = rest.iter().position(|a| a == IMAGE_REBUILD) else { return Ok((rest, None)) };
-    let why = rest.get(i + 1).map(|v| v.trim().to_string()).filter(|v| !v.is_empty() && !v.starts_with('-'));
-    let Some(why) = why else { return Err(refusal(R::SubmitImageRebuild, "submit", &[])) };
-    rest.drain(i..i + 2);
-    if rest.iter().any(|a| a == IMAGE_REBUILD) {
-        return Err(refusal(R::SubmitImageRebuild, "submit", &[]));
-    }
-    Ok((rest, Some(why)))
 }
 
 pub const UNIT_RED_ON_BASE: &str = "--unit-red-on-base";
@@ -341,13 +324,13 @@ pub const BOUND_VERBS: &[&str] = &["show", "note", "submit", "done", "blocked", 
 /// this client's — a client-side check is one the caller could skip.
 pub const LANE_VERBS: &[&str] = &[
     "ask", "read", "list", "search", "open-items", "note-on", "label-add", "label-remove", "dep-add", "relate", "reopen", "close-other", "close-ask", "file", "groom", "incident",
-    "sop", "census", "queue", "landing-pass", "strand", "fence", "hel", "mender", "forge", "claim",
+    "sop", "census", "queue", "landing-pass", "strand", "fence", "hel", "mender", "claim",
 ];
 
 pub const VERBS: &[&str] = &[
     "show", "note", "submit", "done", "blocked", "file-followup", "split", "superseded-by", "ack", "logs", "cite-check", "ask", "read", "list", "search", "open-items", "note-on", "label-add",
     "label-remove", "dep-add", "relate", "reopen", "close-other", "close-ask", "file", "groom", "incident", "sop", "census", "queue", "landing-pass", "strand",
-    "fence", "hel", "mender", "forge", "claim",
+    "fence", "hel", "mender", "claim",
 ];
 
 /// Verbs answered in this process, never sent to the socket.
@@ -781,26 +764,6 @@ mod tests {
             build_request("sp", "sp-3m1p9", "note-on", &v(&["sp-other1", "hi"]), None, "groomer").unwrap(),
             v(&["work", "sp-3m1p9", "note-on", "sp-other1", "hi", "--actor", "groomer"])
         );
-    }
-
-    #[test_id(topn8s5)]
-    #[test]
-    fn the_image_gate_reaches_the_forge_as_a_brokered_verb_of_the_bound_bead() {
-        assert_eq!(
-            build_request("sp", "sp-95s21z.2", "forge", &v(&["ami-result", "spira-round-candidate/sp-95s21z.2-abc-1"]), None, "builder").unwrap(),
-            v(&["work", "sp-95s21z.2", "forge", "ami-result", "spira-round-candidate/sp-95s21z.2-abc-1", "--actor", "builder"])
-        );
-    }
-
-    #[test_id(tp96sr7)]
-    #[test]
-    fn image_rebuild_is_taken_from_submits_arguments_and_must_say_what_changed() {
-        let (rest, why) = super::take_image_rebuild(&v(&["--image-rebuild", "new runner", "--met", "x"])).unwrap();
-        assert_eq!((rest, why), (v(&["--met", "x"]), Some("new runner".to_string())));
-        assert_eq!(super::take_image_rebuild(&v(&["--met", "x"])).unwrap(), (v(&["--met", "x"]), None));
-        for bad in [v(&["--image-rebuild"]), v(&["--image-rebuild", " "]), v(&["--image-rebuild", "--met"]), v(&["--image-rebuild", "a", "--image-rebuild", "b"])] {
-            assert!(super::take_image_rebuild(&bad).unwrap_err().contains("--image-rebuild"), "{bad:?}");
-        }
     }
 
     #[test_id(tgy3076)]

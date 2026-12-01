@@ -174,57 +174,6 @@ fn several_errors_in_real_compiler_output_each_map_and_a_bare_summary_line_is_sk
     assert_eq!(attribute(&e, &members).len(), 2);
 }
 
-#[test_id(tkuaa2l)]
-#[test]
-fn the_recipe_paths_are_the_ones_the_image_workflow_builds_on() {
-    let yml = std::fs::read_to_string(
-        spira_config::resolve::checkout_root_for_process().unwrap().join(".github/workflows/round-ami-build.yml"),
-    )
-    .unwrap();
-    let mut triggers: Vec<&str> = yml
-        .lines()
-        .skip_while(|l| !l.contains("paths:"))
-        .skip(1)
-        .map_while(|l| l.trim().strip_prefix("- "))
-        .collect();
-    let mut ours = super::RECIPE_PATHS.to_vec();
-    triggers.sort_unstable();
-    ours.sort_unstable();
-    assert_eq!(ours, triggers);
-}
-
-#[test_id(tt7ys6e)]
-#[test]
-fn every_round_vm_script_the_image_workflow_runs_is_a_path_it_builds_on() {
-    let root = spira_config::resolve::checkout_root_for_process().unwrap();
-    let yml = std::fs::read_to_string(root.join(".github/workflows/round-ami-build.yml")).unwrap();
-    let attempt = std::fs::read_to_string(root.join("round-vm/setup-attempt.sh")).unwrap();
-    let steps = &yml[yml.find("\njobs:").expect("the workflow has jobs")..];
-    assert!(steps.contains("bash round-vm/setup-attempt.sh"), "the workflow does not run the attempt script");
-    let words: Vec<&str> = steps.split_whitespace().chain(attempt.split_whitespace()).collect();
-    let ran: Vec<&str> = words
-        .windows(2)
-        .filter(|w| matches!(w[0], "bash" | "-f"))
-        .map(|w| w[1].trim_end_matches([')', '"', ';']))
-        .filter(|f| f.starts_with("round-vm/"))
-        .collect();
-    assert!(!ran.is_empty(), "the matcher found no round-vm script in the workflow");
-    let missing: Vec<&&str> = ran.iter().filter(|f| !super::RECIPE_PATHS.contains(*f)).collect();
-    assert!(missing.is_empty(), "the workflow runs {missing:?} but builds on no change to them");
-}
-
-#[test_id(tswadj6)]
-#[test]
-fn a_forced_candidate_build_is_not_skipped_for_having_an_image() {
-    let yml = std::fs::read_to_string(
-        spira_config::resolve::checkout_root_for_process().unwrap().join(".github/workflows/round-ami-build.yml"),
-    )
-    .unwrap();
-    let skips: Vec<&str> = yml.lines().filter(|l| l.contains(r#""$GITHUB_REF" != refs/heads/main"#) && l.contains("fresh=1")).collect();
-    assert_eq!(skips.len(), 1, "the matcher must find the candidate skip clause: {skips:?}");
-    assert!(skips[0].contains(r#"[ "${{ inputs.force }}" != true ]"#), "{}", skips[0]);
-}
-
 #[test_id(t8gvcn6)]
 #[test]
 fn only_a_signal_exit_of_the_runner_is_a_signal_death() {

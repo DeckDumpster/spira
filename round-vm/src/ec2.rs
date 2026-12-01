@@ -34,8 +34,7 @@ pub struct Inst {
 pub const AMI_AUTO: &str = "auto";
 pub const AMI_OWNER_TAG: (&str, &str) = ("spill:owner", "round");
 pub const AMI_RECIPE_TAG: &str = "recipe-sha";
-/// The round image's root device: the build workflow maps its volume as `/dev/sda1`
-/// (.github/workflows/round-ami-build.yml), the Ubuntu base image's own root name.
+/// The round image's root device: `/dev/sda1`, the Ubuntu base image's own root name.
 pub const ROOT_DEVICE: &str = system_paths::guest::ROOT_DEVICE;
 
 /// A round image as the CI build tagged it.

@@ -2042,66 +2042,6 @@ pub fn ami_result(gh: &dyn Gh, repo: &Path, branch: &str) -> Out {
     ok(lines)
 }
 
-/// The Round AMI runs of `tip` on branches under `prefix`, newest first, one `<state> <id>
-/// <branch>` line each (`queued`, `running`, `success`, `failure`), or `none`; then `stale
-/// <branch>` for each branch under the prefix whose runs are finished and none at `tip`. `?`
-/// when the forge cannot be read.
-pub fn ami_at(gh: &dyn Gh, repo: &Path, prefix: &str, tip: &str) -> Out {
-    if prefix.is_empty() || tip.is_empty() {
-        warn!("forge: ami-at: branch prefix and tip required");
-        return fail(vec![]);
-    }
-    let list = |filter: [&str; 2], fields: &str| -> Option<Vec<Value>> {
-        let r = gh.call(Some(repo), &["run", "list", "--workflow", ROUND_AMI_WORKFLOW, filter[0], filter[1], "--json", fields]);
-        (r.code == 0).then(|| parse(&r.stdout)).flatten().and_then(|v| v.as_array().cloned())
-    };
-    let (Some(at), Some(recent)) = (list(["--commit", tip], "databaseId,status,conclusion,headBranch"), list(["--limit", "50"], "databaseId,status,headBranch,headSha")) else {
-        return ok(vec!["?".into()]);
-    };
-    let under = |run: &Value| jstr(run, "headBranch").filter(|b| b.starts_with(prefix));
-    let mut runs: Vec<(u64, &str, String)> = at
-        .iter()
-        .filter_map(|run| {
-            let state = match (jstr(run, "status").as_deref(), jstr(run, "conclusion").as_deref()) {
-                (Some("completed"), Some("success")) => "success",
-                (Some("completed"), _) => "failure",
-                (Some("queued" | "waiting" | "pending" | "requested"), _) => "queued",
-                // What is left of an unfinished run is the forge's in-progress.
-                _ => "running",
-            };
-            Some((run.get("databaseId").and_then(Value::as_u64)?, state, under(run)?))
-        })
-        .collect();
-    runs.sort_by_key(|r| std::cmp::Reverse(r.0));
-    let mut lines: Vec<String> = runs.iter().map(|(id, state, branch)| format!("{state} {id} {branch}")).collect();
-    if lines.is_empty() {
-        lines.push("none".into());
-    }
-    let live: std::collections::BTreeSet<String> = recent
-        .iter()
-        .filter(|run| jstr(run, "status").as_deref() != Some("completed") || jstr(run, "headSha").is_none_or(|sha| sha.starts_with(tip)))
-        .filter_map(&under)
-        .collect();
-    let stale: std::collections::BTreeSet<String> = recent.iter().filter_map(&under).filter(|b| !live.contains(b)).collect();
-    lines.extend(stale.iter().map(|b| format!("stale {b}")));
-    ok(lines)
-}
-
-/// The last `tail` lines of a Round AMI run's failed-step log; `?` when the forge cannot be read.
-pub fn ami_log(gh: &dyn Gh, repo: &Path, run: &str, tail: usize) -> Out {
-    if run.is_empty() {
-        warn!("forge: ami-log: run id required");
-        return fail(vec![]);
-    }
-    let r = gh.call(Some(repo), &["run", "view", run, "--log-failed"]);
-    if r.code != 0 {
-        return ok(vec!["?".into()]);
-    }
-    let text = r.text();
-    let lines: Vec<&str> = text.lines().collect();
-    ok(lines[lines.len().saturating_sub(tail)..].iter().map(|l| l.to_string()).collect())
-}
-
 fn passthrough(r: &GhOut) -> Vec<String> {
     let t = r.text();
     if t.is_empty() {
