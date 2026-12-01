@@ -1,6 +1,6 @@
 //! An in-memory reader that records every post. Cloning shares the state, so a test keeps a handle.
 
-use crate::{Anchor, Changes, Collection, CollectionInfo, Comment, CommentRef, Doc, DocRef, Margin, Source, Thread, READER};
+use crate::{Anchor, Collection, CollectionInfo, Comment, CommentRef, Doc, DocRef, Margin, Source, Thread, READER};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -214,10 +214,5 @@ impl Margin for FakeMargin {
         self.gate("PATCH /api/collections/{id}")?;
         self.0.borrow_mut().closed.push(collection.to_string());
         Ok(())
-    }
-
-    fn changes(&self, after: u64, _hold_secs: u64) -> Result<Changes, String> {
-        self.gate("GET /api/changes")?;
-        Ok(Changes { through: after, changes: vec![] })
     }
 }

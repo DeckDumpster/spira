@@ -227,19 +227,6 @@ impl Margin for HttpMargin {
     fn close(&self, collection: &str) -> Result<(), String> {
         self.quick::<Value>("PATCH", &format!("{API}/collections/{collection}"), Some(&json!({"state": "closed"}))).map(|_| ())
     }
-
-    fn changes(&self, after: u64, hold_secs: u64) -> Result<Changes, String> {
-        let req = self.changes_request(after, hold_secs)?;
-        let sent = ureq::AgentBuilder::new().timeout(req.timeout).build().get(&req.url).set("Authorization", &format!("Bearer {}", req.token)).set("Accept", ACCEPT).call();
-        match sent {
-            Ok(r) => {
-                let status = r.status();
-                req.reply(status, &r.into_string().map_err(|e| e.to_string())?)
-            }
-            Err(ureq::Error::Status(code, r)) => req.reply(code, &r.into_string().unwrap_or_default()),
-            Err(e) => Err(req.silent(&e.to_string())),
-        }
-    }
 }
 
 const ACCEPT: &str = "application/json";

@@ -19,7 +19,6 @@ The `Margin` trait is what callers hold:
 | `threads(collection)` | `GET /api/collections/<id>/threads` | Every thread, held ones included, following pagination |
 | `document_text(document, version)` | `GET /api/documents/<id>/versions/<n>` | The text of one version |
 | `close(collection)` | `PATCH /api/collections/<id>` | Set the state to `closed` |
-| `changes(after, hold_secs)` | `GET /api/changes?after=<n>&wait=<s>` | Long-poll the change feed |
 
 Three implementations:
 
@@ -48,9 +47,9 @@ transport error message has the token replaced by `<token>` before it is returne
 
 Ordinary calls wait up to 5 seconds. Listings request pages of 200 and follow the reader's `next` cursor
 until none is returned. The change feed holds the request open for up to 30 seconds, and its deadline is the
-call timeout plus the hold. `HttpMargin::changes_request` returns the feed request as data (URL, token,
-deadline) so a caller can send it over a transport of its own and hand the status and body to
-`ChangesRequest::reply`.
+call timeout plus the hold. The feed is not a `Margin` method: `HttpMargin::changes_request` returns the
+request (`GET /api/changes?after=<n>&wait=<s>`) as data (URL, token, deadline) so a caller can send it over
+a transport of its own and hand the status and body to `ChangesRequest::reply`.
 
 The reader identifies the document version a thread stands on by an internal version id. A `Resolver` turns
 that into a document id, version number and path: it checks the collection's current versions first and only
