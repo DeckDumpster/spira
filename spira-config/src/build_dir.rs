@@ -44,8 +44,10 @@
 //!   a finished reap has left them: one that began after they arrived (`<base>/.reap.done`), or
 //!   at once when the entry's name carries no arrival. The rest are about to go.
 //!
-//! - **Trim on release.** [`trim`] drops what no later build can use: idle profiles, and
-//!   incremental, `deps`, `.fingerprint` and `build` entries untouched in the lease and a day old.
+//! - **Trim on release.** [`trim`] drops what no later build can use: idle profiles;
+//!   incremental, `deps`, `.fingerprint` and `build` entries untouched in the lease and a day old;
+//!   and at any age the `deps` outputs of a unit whose `.fingerprint` is gone, which is what a
+//!   clean leaves of a changed crate.
 //!
 //! - **Every lease reports.** Its holder logs and pushes one [`LeaseReport`] when it releases.
 //!
@@ -1055,14 +1057,15 @@ pub struct Trimmed {
     pub idle_profiles: u64,
     pub incremental: u64,
     pub stale: u64,
+    pub orphaned: u64,
 }
 
 impl std::fmt::Display for Trimmed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{} bytes before, {} after; removed {} in idle profiles, {} of stale incremental state, {} of stale deps/fingerprint/build",
-            self.before, self.after, self.idle_profiles, self.incremental, self.stale
+            "{} bytes before, {} after; removed {} in idle profiles, {} of stale incremental state, {} of stale deps/fingerprint/build, {} of outputs with no fingerprint",
+            self.before, self.after, self.idle_profiles, self.incremental, self.stale, self.orphaned
         )
     }
 }
@@ -1103,10 +1106,35 @@ fn dirs(p: &Path) -> Vec<PathBuf> {
     children(p).into_iter().filter(|c| std::fs::symlink_metadata(c).is_ok_and(|m| m.is_dir())).collect()
 }
 
+/// Remove each `<profile>/deps` output whose unit hash no `.fingerprint` directory carries: cargo
+/// rebuilds such a unit from nothing, so no build reuses it. Nothing goes unless the whole of
+/// `.fingerprint` can be listed. Returns the bytes removed.
+fn remove_orphaned(profile: &Path) -> u64 {
+    let listed = std::fs::read_dir(profile.join(".fingerprint")).and_then(|rd| rd.map(|e| e.map(|e| e.file_name())).collect::<std::io::Result<Vec<_>>>());
+    let Ok(listed) = listed else { return 0 };
+    let live: BTreeSet<&str> = listed.iter().filter_map(|n| unit_hash(n.to_str()?)).collect();
+    let mut bytes = 0;
+    for p in children(&profile.join("deps")) {
+        let stem = p.file_name().and_then(|n| n.to_str()).and_then(|n| n.split('.').next());
+        if stem.and_then(unit_hash).is_some_and(|h| !live.contains(h)) {
+            bytes += crate::build::size_of(&p);
+            remove_any(&p);
+        }
+    }
+    bytes
+}
+
+/// The hash ending a cargo unit's name, `<name>-<16 hex digits>`.
+fn unit_hash(name: &str) -> Option<&str> {
+    let (_, hash) = name.rsplit_once('-')?;
+    (hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then_some(hash)
+}
+
 /// Trim a released build directory of what no later build can use: a profile folder nothing
 /// wrote in [`PROFILE_IDLE_AFTER`]; then, per remaining profile, incremental session folders and
 /// `deps`/`.fingerprint`/`build` entries that neither the lease (from `lease_start`) nor the last
-/// [`STALE_AFTER`] read or wrote. `now` is injected.
+/// [`STALE_AFTER`] read or wrote; then, at any age, the outputs with no fingerprint
+/// ([`remove_orphaned`]). `now` is injected.
 pub fn trim(dir: &Path, lease_start: SystemTime, now: SystemTime) -> Trimmed {
     let mut t = Trimmed { before: crate::build::size_of(dir), ..Trimmed::default() };
     let stale_cut = lease_start.min(now - STALE_AFTER);
@@ -1122,6 +1150,7 @@ pub fn trim(dir: &Path, lease_start: SystemTime, now: SystemTime) -> Trimmed {
         for sub in ["deps", ".fingerprint", "build"] {
             t.stale += remove_untouched(children(&profile.join(sub)), stale_cut);
         }
+        t.orphaned += remove_orphaned(&profile);
     }
     t.after = crate::build::size_of(dir);
     t
@@ -1685,6 +1714,44 @@ mod tests {
         assert!(t.stale > 0 && t.incremental == 0, "{t:?}");
     }
 
+    #[test_id(tjay0sr)]
+    #[test]
+    fn releasing_a_lease_drops_the_outputs_of_units_whose_fingerprint_is_gone() {
+        let d = testkit::TempDir::new("bdir-release-orphans");
+        let base = d.path().join("base");
+        let l = lease(std::slice::from_ref(&base), "sp-a").unwrap();
+        let p = l.dir().join("debug");
+        let (live, gone) = ("00000000000000aa", "00000000000000bb");
+        touch(&p.join(format!(".fingerprint/ours-{live}/lib-ours")), 0, 0);
+        let outputs = |hash: &str| {
+            ["libours-H.rlib", "libours-H.rmeta", "ours-H", "ours-H.d", "ours-H.ours.0a1b-cgu.0.rcgu.dwo"].map(|n| p.join("deps").join(n.replace('H', hash)))
+        };
+        for f in outputs(live).iter().chain(&outputs(gone)) {
+            touch(f, 0, 0);
+        }
+        let unhashed = ["deps/libplugin.so", "deps/odd-name.d"].map(|n| p.join(n));
+        unhashed.iter().for_each(|f| touch(f, 0, 0));
+        let t = l.release();
+        for f in outputs(gone) {
+            assert!(!f.exists(), "no later build can reuse {}", f.display());
+        }
+        for f in outputs(live).iter().chain(&unhashed) {
+            assert!(f.exists(), "{} must stay", f.display());
+        }
+        assert!(t.trimmed.orphaned > 0, "{t:?}");
+    }
+
+    #[test_id(t56sjoh)]
+    #[test]
+    fn trim_removes_no_output_as_orphaned_when_the_fingerprints_cannot_be_listed() {
+        let d = testkit::TempDir::new("bdir-trim-no-fp");
+        let out = d.path().join("debug/deps/libours-00000000000000bb.rlib");
+        touch(&out, 0, 0);
+        let t = trim(d.path(), SystemTime::now(), SystemTime::now());
+        assert!(out.exists(), "an unlisted .fingerprint is not an empty one");
+        assert_eq!(t.orphaned, 0, "{t:?}");
+    }
+
     #[test_id(ty9ixba)]
     #[test]
     fn trim_drops_a_profile_nothing_wrote_in_six_hours_and_keeps_a_fresh_one() {
@@ -1705,9 +1772,9 @@ mod tests {
     #[test_id(t9k0vio)]
     #[test]
     fn trimmed_display_names_bytes_before_after_and_each_step() {
-        let t = Trimmed { before: 900, after: 100, idle_profiles: 5, incremental: 7, stale: 11 };
+        let t = Trimmed { before: 900, after: 100, idle_profiles: 5, incremental: 7, stale: 11, orphaned: 13 };
         let line = t.to_string();
-        for want in ["900 bytes before", "100 after", "5 in idle profiles", "7 of stale incremental", "11 of stale deps"] {
+        for want in ["900 bytes before", "100 after", "5 in idle profiles", "7 of stale incremental", "11 of stale deps", "13 of outputs with no fingerprint"] {
             assert!(line.contains(want), "{line}");
         }
         assert!(!line.contains('\n'));

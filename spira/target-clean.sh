@@ -347,8 +347,8 @@ if [ -n "$manifest" ] && [ -f "$BUILT" ] && [ -n "${changed:-}" ]; then
       echo "unit-tests: cleaning the workspace crates whose bytes changed:${to_clean[*]//-p/}"
       record_gone clean-failed
       rm -f "$BUILT" || exit 2
-      # Dropping a changed crate's fingerprints makes cargo rebuild it and its dependents; its
-      # outputs stay for rustc to overwrite. Deleting them (cargo clean -p) cost gigabytes a lease.
+      # Dropping a changed crate's fingerprints makes cargo rebuild it and its dependents. The
+      # release's trim takes the outputs still left with no fingerprint.
       unit_bytes=0
       unit_files=0
       for name in "${cleaned[@]}"; do
