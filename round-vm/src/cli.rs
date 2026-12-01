@@ -657,6 +657,16 @@ fn image_check_verb(args: &[String]) -> i32 {
 mod tests {
     use super::*;
 
+    #[test_id(tdrh7f9)]
+    #[test]
+    fn the_removed_image_and_cloud_probe_verbs_are_unknown_and_exit_2_with_the_usage() {
+        for verb in ["ami-check", "ec2-probe", "ami-for", "ami-prune"] {
+            assert!(!USAGE.contains(verb), "{verb} is still in the usage");
+            assert!(!crate::telemetry::OPERATIONS.contains(&verb), "{verb} is still an operation");
+            assert_eq!(main_with(vec![verb.into()]), 2, "{verb}");
+        }
+    }
+
     #[test_id(tnwchdx)]
     #[test]
     fn no_pressure_sampler_verb_is_served() {
