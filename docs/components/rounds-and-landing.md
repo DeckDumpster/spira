@@ -19,7 +19,7 @@ The word decides which crates touch the repository at all.
 | Mode | How a branch lands | Who does it |
 |---|---|---|
 | `push` (or empty) | gated alone, then its commits are merged into the landing ref and pushed | `landing-pass land`, or `queue submit` |
-| `pr` | one pull request per branch with squash auto-merge armed; the pull request's CI is the gate | `landing-pass --pass` |
+| `pr` | one pull request per branch, squash auto-merge armed where the base requires a status check; the pull request's CI is the gate | `landing-pass --pass` |
 | `hold` | gated alone and recorded as "gated and held"; the landing ref is not touched | `landing-pass land`; an operator lands |
 | `queue.local` | certified, batched into a round judged on this machine; a green round fast-forwards the local landing ref, and a publish pull request carries it to the forge later | `batcher-cut`, `queue`, `round-vm` |
 | `queue.forge` | certified, batched into a round opened as one batch pull request; the forge's CI judges it and the merge lands it | `batcher-cut`, `queue`, `forge` |
