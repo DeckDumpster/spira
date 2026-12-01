@@ -8,7 +8,10 @@ use std::process::{Command, Output};
 const BASE_DELTA: &str = "removed_tasks = [\"gone\"]\nremoved = [\"spira.gone\"] # keep\n[spira]\nadded = 1\n";
 const KEY: &str = "TYPE=string\nGROUP=g\nDOC=d\nDEFAULT<<'SPIRA_CONF_DEFAULT_EOF'\n    : \"${SPIRA_OLD_KNOB:=x}\"\nSPIRA_CONF_DEFAULT_EOF\n";
 const RETIRED: &str = "spira-config/src/retired_keys.rs";
-const LIST: &str = "pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[\n    RetiredKey { key: \"gone\", bead: \"sp-g\" },\n];\n";
+const LIST: &str = "pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[\n    RetiredKey { key: \"gone\", bead: \"sp-g\" },\n    RetiredKey { key: \"gone_knob\", bead: \"sp-g\" },\n    RetiredKey { key: \"back_knob\", bead: \"sp-g\" },\n    RetiredKey { key: \"live_knob\", bead: \"sp-g\" },\n    RetiredKey { key: \"cockpit_live\", bead: \"sp-g\" },\n    RetiredKey { key: \"only_toml_back\", bead: \"sp-g\" },\n    RetiredKey { key: \"tree_knob\", bead: \"sp-g\" },\n];\n";
+const FIXTURE: &str = "spira/testlib/complete.toml";
+const SWEPT_FIXTURE: &str = "[spira]\nold_knob = \"x\"\ngone_knob = \"\"\"\nmany\nlines\"\"\"\n# about kept\nkept = \"x\"\nback_knob = \"x\"\nlive_knob = \"x\"\ncockpit_live = \"x\"\nonly_toml_back = \"x\"\ntree_knob = \"x\"\ntask_modes = \"x\"\nonly_toml = \"x\"\n";
+const GONE_LINES: &str = "gone_knob = \"\"\"\nmany\nlines\"\"\"\n";
 const TASKS: &str = "TYPE=string\nGROUP=g\nDOC=d\nDEFAULT<<'SPIRA_CONF_DEFAULT_EOF'\n    : \"${SPIRA_TASK_MODES:=alpha=act old.task=act omega=act}\"\nSPIRA_CONF_DEFAULT_EOF\n";
 
 fn tree() -> testkit::TempDir {
@@ -22,13 +25,57 @@ fn tree() -> testkit::TempDir {
     w("spira/conf.d/SPIRA_KEPT", &KEY.replace("OLD_KNOB", "KEPT"));
     w("spira/conf.d/SPIRA_TASK_MODES", TASKS);
     w("spira/conf.toml.d/SPIRA_ONLY_TOML", &KEY.replace("OLD_KNOB", "ONLY_TOML"));
-    w("spira/testlib/complete.toml", "[spira]\nold_knob = \"x\"\nkept = \"x\"\ntask_modes = \"x\"\nonly_toml = \"x\"\n");
+    w(FIXTURE, SWEPT_FIXTURE);
     w("spira/config-delta.toml", BASE_DELTA);
     w(RETIRED, LIST);
     testkit::git(t.path(), &["init", "-q", "-b", "main"]);
     testkit::git(t.path(), &["add", "-A"]);
     testkit::git(t.path(), &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"]);
+    // The landing ref registers keys the tree no longer does.
+    testkit::git(t.path(), &["checkout", "-q", "-b", "landing"]);
+    w("spira/conf.d/SPIRA_BACK_KNOB", &KEY.replace("OLD_KNOB", "BACK_KNOB"));
+    w("spira/conf.toml.d/SPIRA_ONLY_TOML_BACK", &KEY.replace("OLD_KNOB", "ONLY_TOML_BACK"));
+    std::fs::remove_file(t.path().join("spira/conf.d/SPIRA_OLD_KNOB")).unwrap();
+    testkit::git(t.path(), &["add", "-A"]);
+    testkit::git(t.path(), &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "landing"]);
+    testkit::git(t.path(), &["checkout", "-q", "main"]);
+    // Registered again here only: neither landed nor released yet.
+    w("spira/conf.d/SPIRA_TREE_KNOB", &KEY.replace("OLD_KNOB", "TREE_KNOB"));
+    testkit::git(t.path(), &["add", "-A"]);
+    testkit::git(t.path(), &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "tree only"]);
     t
+}
+
+/// The config naming `tree` as the home repo with `landing` as its landing ref, and an active release.
+fn world(tree: &Path) -> testkit::TempDir {
+    let d = testkit::TempDir::new("retire-world");
+    let map = d.path().join("repo-map");
+    std::fs::write(&map, format!("fx | {} | queue.local | landing | fmt |  | plan\n", tree.display())).unwrap();
+    spira_config::process::fixture_toml(d.path(), &[("SPIRA_REPO_MAP", map.to_str().unwrap()), ("SPIRA_HOME_REPO", "fx")]);
+    let conf = d.path().join("release/spira/conf.d");
+    std::fs::create_dir_all(&conf).unwrap();
+    std::fs::create_dir_all(d.path().join("release/spira/conf.toml.d")).unwrap();
+    for key in ["SPIRA_LIVE_KNOB", "COCKPIT_LIVE"] {
+        std::fs::write(conf.join(key), KEY).unwrap();
+    }
+    d
+}
+
+fn in_world(world: &Path, root: &Path, args: &[&str], release: bool) -> Output {
+    let mut c = Command::new(testkit::bin_exe("spira-config"));
+    c.env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .env("SPIRA_TOML", world.join(spira_config::FILE_NAME))
+        .env("SPIRA_HOME", spira_config::resolve::locate_home_for_process().unwrap());
+    if release {
+        c.env("SPIRA_RELEASE", world.join("release"));
+    }
+    c.arg("retire").args(args).arg("--tree").arg(root).output().unwrap()
+}
+
+fn said(o: &Output) -> String {
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8_lossy(&o.stdout).into_owned()
 }
 
 fn retire(root: &Path, args: &[&str]) -> Output {
@@ -43,7 +90,8 @@ fn read(root: &Path, rel: &str) -> String {
 #[test]
 fn retiring_a_key_removes_its_registry_file_names_it_in_the_delta_and_keeps_the_fixture_line() {
     let t = tree();
-    let out = retire(t.path(), &["spira.old_knob"]);
+    let w = world(t.path());
+    let out = in_world(w.path(), t.path(), &["spira.old_knob", "--bead", "sp-x"], true);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(!t.path().join("spira/conf.d/SPIRA_OLD_KNOB").exists());
     assert!(t.path().join("spira/conf.d/SPIRA_KEPT").exists());
@@ -56,10 +104,80 @@ fn retiring_a_key_removes_its_registry_file_names_it_in_the_delta_and_keeps_the_
     assert!(read(t.path(), "spira/testlib/complete.toml").contains("old_knob = \"x\""), "the landing ref still requires the line");
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(!said.contains("follow-up"), "{said}");
-    assert!(said.contains("complete.toml") && said.contains("later branch") && said.contains("deletes the line"), "{said}");
+    assert!(!said.contains("old_knob = ") && !said.contains("complete.toml: old_knob") && !said.contains("later branch"), "{said}");
     assert!(said.contains("code that reads"), "{said}");
     assert!(read(t.path(), RETIRED).contains("    RetiredKey { key: \"old_knob\", bead: \"sp-x\" },\n];"), "{}", read(t.path(), RETIRED));
     assert!(said.contains(&format!("{RETIRED}: old_knob added to RETIRED_SPIRA_KEYS")), "{said}");
+}
+
+#[test_id(ty0im0z)]
+#[test]
+fn retiring_a_key_sweeps_only_fixture_lines_no_ref_registers() {
+    let t = tree();
+    let w = world(t.path());
+    let said = said(&in_world(w.path(), t.path(), &["spira.old_knob", "--bead", "sp-x"], true));
+    assert_eq!(read(t.path(), FIXTURE), SWEPT_FIXTURE.replace(GONE_LINES, ""), "{said}");
+    assert!(said.contains(&format!("changed: {FIXTURE}: gone_knob line deleted")), "{said}");
+    assert_eq!(said.matches("line deleted").count(), 1, "{said}");
+}
+
+#[test_id(tuz3fqz)]
+#[test]
+fn sweep_alone_deletes_only_the_dead_fixture_lines_and_changes_no_other_file() {
+    let t = tree();
+    let w = world(t.path());
+    let said = said(&in_world(w.path(), t.path(), &["--sweep"], true));
+    assert_eq!(said, format!("changed: {FIXTURE}: gone_knob line deleted\n"));
+    assert_eq!(read(t.path(), FIXTURE), SWEPT_FIXTURE.replace(GONE_LINES, ""));
+    assert_eq!(testkit::git(t.path(), &["status", "--porcelain", "--untracked-files=all"]).trim(), format!("M {FIXTURE}"));
+}
+
+#[test_id(tvuvx2f)]
+#[test]
+fn a_comment_above_a_swept_line_survives() {
+    let t = tree();
+    let w = world(t.path());
+    std::fs::write(t.path().join(FIXTURE), "[spira]\n# about gone\ngone_knob = \"x\"\nkept = \"x\"\n# trailing\ngone = \"x\"\n[other]\n").unwrap();
+    said(&in_world(w.path(), t.path(), &["--sweep"], true));
+    assert_eq!(read(t.path(), FIXTURE), "[spira]\n# about gone\nkept = \"x\"\n# trailing\n[other]\n");
+}
+
+#[test_id(tm8sv38)]
+#[test]
+fn a_side_that_cannot_be_read_sweeps_nothing_names_it_and_the_retirement_succeeds() {
+    let t = tree();
+    let w = world(t.path());
+    let out = said(&in_world(w.path(), t.path(), &["spira.old_knob", "--bead", "sp-x"], false));
+    assert_eq!(read(t.path(), FIXTURE), SWEPT_FIXTURE, "{out}");
+    assert!(out.lines().any(|l| l.starts_with("left to you:") && l.contains("active release")), "{out}");
+    assert!(!t.path().join("spira/conf.d/SPIRA_OLD_KNOB").exists());
+
+    let t = tree();
+    let w = world(t.path());
+    testkit::git(t.path(), &["branch", "-q", "-D", "landing"]);
+    let out = said(&in_world(w.path(), t.path(), &["--sweep"], true));
+    assert_eq!(read(t.path(), FIXTURE), SWEPT_FIXTURE, "{out}");
+    assert!(out.lines().any(|l| l.starts_with("left to you:") && l.contains("landing ref")), "{out}");
+}
+
+#[test_id(taw80px)]
+#[test]
+fn sweep_takes_no_key_bead_or_task() {
+    let t = tree();
+    let w = world(t.path());
+    for args in [&["--sweep", "spira.old_knob"][..], &["--sweep", "--bead", "sp-x"][..], &["--sweep", "--task"][..]] {
+        assert!(!in_world(w.path(), t.path(), args, true).status.success(), "{args:?}");
+    }
+    assert_eq!(read(t.path(), FIXTURE), SWEPT_FIXTURE);
+}
+
+#[test_id(tap902p)]
+#[test]
+fn retiring_a_task_sweeps_the_dead_fixture_lines_too() {
+    let t = tree();
+    let w = world(t.path());
+    let said = said(&in_world(w.path(), t.path(), &["--task", "old.task", "--bead", "sp-x"], true));
+    assert!(said.contains("gone_knob line deleted") && !read(t.path(), FIXTURE).contains("gone_knob"), "{said}");
 }
 
 #[test_id(t4thx1a)]
