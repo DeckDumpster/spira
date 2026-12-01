@@ -496,27 +496,21 @@ mod tests {
         testkit::env(&[("SPIRA_TOML", toml.to_str()), ("SPIRA_HOME", home.to_str()), ("PATH", path)])
     }
 
-    #[test_id(tm900o1)]
+    #[test_id(t655yd8)]
     #[test]
-    fn the_section_reads_the_configured_transcripts_and_starts_no_tokens_sh() {
+    fn the_section_reads_the_configured_transcripts_on_every_pass() {
         let dir = testkit::TempDir::new("cockpit-tokens-section");
         let projects = dir.path().join("projects");
         std::fs::create_dir_all(projects.join("-p")).unwrap();
         let ts = iso(crate::timeutil::now_secs() - 60);
         std::fs::write(projects.join("-p/s.jsonl"), format!("{{\"type\":\"assistant\",\"timestamp\":\"{ts}\",\"message\":{{\"id\":\"m\",\"usage\":{{\"input_tokens\":1,\"cache_creation_input_tokens\":2,\"cache_read_input_tokens\":3,\"output_tokens\":4}}}}}}\n")).unwrap();
-        let bin = dir.path().join("bin");
-        let marker = dir.path().join("started");
-        std::fs::create_dir_all(&bin).unwrap();
-        testkit::write_exe(bin.join("tokens.sh"), &format!("#!/bin/sh\necho started >> {}\nexit 1\n", marker.display()));
-        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
-        let _env = token_env(&dir, &projects, "7", Some(&path));
+        let _env = token_env(&dir, &projects, "7", None);
         for _ in 0..2 {
             let mut out = Kv::new();
             spira_config::process::with_fresh(|| tokens_section(&mut out)).unwrap();
             let get = |k: &str| out.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
             assert_eq!((get("SP_TOK_WINDOW_H").as_deref(), get("SP_TOK_SESS_TURNS").as_deref(), get("SP_TOK_WIN").as_deref()), (Some("7"), Some("1"), Some("10")));
         }
-        assert!(!marker.exists(), "tokens.sh was started");
     }
 
     #[test_id(tpvc2wp)]

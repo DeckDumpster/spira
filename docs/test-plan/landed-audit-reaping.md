@@ -2,7 +2,7 @@
 
 Part of [[test-plan-2026-09-23]], section 5. Area id `landed-audit-reaping`; use-case ids are `UC-landed-audit-reaping-NN`.
 
-Scope: 31 primary suites (459 CI suite-seconds on main-push run 35947142904) and 1 secondary suite (`test-cockpit-unlanded.sh`, 15 s, owned by cockpit-observability). Subjects: `sentinel.sh` CHECK 5 (lines 605–945), `lib.sh` `landed` / `content_landed` / `spira_destroy_branch` / `spira_destroy_worktree` / `mark_queue_waiters` / `check2_protect_waiting`, `hel.sh`, `pilgrimage.sh`, `held.sh`, `slay.sh` parking, and `cockpit-metrics.py:hel_metrics`.
+Scope: 31 primary suites (459 CI suite-seconds on main-push run 35947142904) and 1 secondary suite (`test-cockpit-unlanded.sh`, 15 s, owned by cockpit-observability). Subjects: `sentinel.sh` CHECK 5 (lines 605–945), `lib.sh` `landed` / `content_landed` / `spira_destroy_branch` / `spira_destroy_worktree` / `mark_queue_waiters` / `check2_protect_waiting`, `hel.sh`, the epic check, `slay.sh` parking, and `cockpit-metrics.py:hel_metrics`.
 
 **Boundary correction.** Two primaries do not belong here: `test-check2-reclaim.sh` tests CHECK 2's ask protection, which belongs to dispatch/reclaim, and `test-dependents.sh` tests queue-wait holding, which belongs to landing-merge-queue. Their verdicts are still given below, and their seconds are counted, so the totals reconcile with the taxonomy.
 
@@ -79,8 +79,7 @@ Tier key: T0 static · T1 unit · T2 component · T3 integration · T4 acceptanc
 - **UC-landed-audit-reaping-23.** `slay --bead --close` deletes a landed branch without parking it. An unlanded tip is parked (default release keeps the branch instead) at `refs/slain/<id>` (same SHA) and the command reports "parked". — recovery, fail-closed · **T1** (`spira_world::slay` tests) · cert.
 
 ### Epics and held branches
-- **UC-landed-audit-reaping-24.** `pilgrimage.sh check` announces a completed Spira-labelled epic once (a mail naming the epic, target and children) and then closes it. It skips epics that are unfinished or not Spira's. It defers the close while any live push-mode child branch lacks LANDED landstate, and pr-mode children are exempt. — correctness, idempotency, fail-closed · **T2** (`pilgrimage_branches_landed`, git + files) + **T3** once (announce/close/dedup) · cert / batch.
-- **UC-landed-audit-reaping-25.** `held.sh` classifies branches in hold repos: HELD (ahead, bead exists), EMPTY (zero ahead) or ORPHAN (no bead). `--summary` stays silent when nothing is held. A repo argument restricts output to that repo *and excludes the others*. An unreadable bead store must not be reported as "bead is gone". — correctness, fail-closed, observability · **T2** (stub bd) · cert.
+- **UC-landed-audit-reaping-24.** The sentinel's epic check announces a completed Spira-labelled epic once (a mail naming the epic, target and children) and then closes it. It skips epics that are unfinished or not Spira's. It defers the close while any live push-mode child branch lacks LANDED landstate, and pr-mode children are exempt. — correctness, idempotency, fail-closed · **T2** (`pilgrimage_branches_landed`, git + files) + **T3** once (announce/close/dedup) · cert / batch.
 
 ### Misplaced (verdict given; move them out)
 - **UC-landed-audit-reaping-26.** Handled by `test-check2-reclaim.sh`: CHECK 2 protects an in_progress bead whose only open dependency is an ask, and removes that protection when the ask closes. → dispatch.
@@ -145,8 +144,6 @@ Verdict key: **KEEP** · **MERGE-INTO** · **DEMOTE-TO-T1** · **DELETE** · **S
 | row reader | the `\x1f` reader in `sentinel.sh` and the python emitter at 910–945 | `landed-no-delivers` restating the idiom | Move the python emitter into a named function, `check5_rows`, fed JSON on stdin. A T1 test pipes canned `bd list` JSON through the real emitter and the real reader and checks the columns, including the `dependency_type`/`type` spellings. |
 | commit search | `lib.sh:landed` 2980; the inlined walk in `sentinel.sh` 813–829 | 401-commit sentinel suites | CHECK 5 re-implements `landed` over a cached `git log %B`. Make both call one `landed_in <subjects> <id>` token matcher, so T1 can table substring and body cases against a string. |
 | Hel disposition | `hel.sh:sweep_repo` 182–345 | 6 suites × real bd | The disposition is a function of (holder, content_landed, superseded, closed, pr_tip == br_tip, ahead, is_ancestor, landed, has_bead). Extract `send_disposition`. bd is only read through `bdjson show`, so a stub bd returning canned JSON plus `--status-from` removes testdb entirely. |
-| epic close gate | `pilgrimage.sh:pilgrimage_branches_landed` 108 | the pilgrimage suite with 4 db resets | Already a function. Stub `children_ids` and `spira_repos`; only git show-ref and landstate files remain (T2, under 1 s). |
-| held classification | `held.sh:_collect` 76 | real testdb | `_bead_status` is the only bd touch; override it. The classification itself could be a T1 function of (bead_state, ahead). |
 | queue-wait classification | `lib.sh:mark_queue_waiters` 946 | 5 reseeds (dependents) | The landstate→"holds dependents" predicate: CERTIFIED/BATCHED with a tip hold; none, GATED or CERTIFIED with tip=none do not. |
 
 ## 6. Gaps
@@ -177,7 +174,6 @@ Verdict key: **KEEP** · **MERGE-INTO** · **DEMOTE-TO-T1** · **DELETE** · **S
    - Exit status when `failed>0`.
 
    → UC-16, 19, 20, 21.
-9. **held.sh fail-open misreport.** When bd is unreadable, `_bead_status` prints `(none)`, and `_collect` then labels every branch "ORPHAN — bead is gone" and tells the operator it is safe to drop. That is an honest-unknown violation. The named-repo filter's exclusion of other repos is not asserted either. → UC-25.
 10. **Header claims the code does not honour:**
     - `test-cockpit-unlanded.sh` claims "a body mention does not count", but has no fixture for it.
     - `test-check5-delivers-action.sh` claims to cover incident.sh and watchtower.sh.
@@ -208,7 +204,6 @@ Verdict key: **KEEP** · **MERGE-INTO** · **DEMOTE-TO-T1** · **DELETE** · **S
 | test-hel.sh (stub bd, one pass, ~14 rows) | T2 | 4 | the git-only share of today's 5–9 s suites; the testdb_up (~4–6 s) is gone |
 | worktree-absent + hel-metrics | KEEP | 2 | unchanged 1 + 1 |
 | pilgrimage: T2 gate table + one bd seed | T2 + T3 | 9 | 1 + one reset in place of four (22/4 ≈ 5.5, plus the fixture) ≈ 8–9 |
-| held.sh with stub bd | T2 | 2 | testdb removed |
 | check2-reclaim | KEEP (move area) | 7 | unchanged |
 | dependents: T1 classification + one seed | T1 + T3 | 8 | 18 s at 5 reseeds, down to 1 |
 
@@ -256,20 +251,8 @@ brief, and each noting the dependency it is blocked on:
   additions use the existing per-suite `ok/bad/is/want` convention and should be swept into
   testlib by sp-qvjzb's own migration once it lands, the same as every other suite.
 
-### UC-24, UC-25, UC-26, UC-27 (added by sp-fcdru)
+### UC-26, UC-27 (added by sp-fcdru)
 
-- **UC-24** (pilgrimage epic-close gate): `pilgrimage.sh` gained the same
-  `BASH_SOURCE[0] != $0` guard `landing.sh` already carries, so a suite can source it and
-  call `pilgrimage_branches_landed` directly. `test-pilgrimage.sh` now has a T2 section (git
-  + files, `children_ids`/`spira_repos` stubbed) covering the sp-qj8n landstate assertion in
-  four rows — missing entry, GATED, LANDED, pr-mode-not-checked — and a T3 section with one
-  bd seed carrying all three CLI-path epics (announce/close, unfinished, alien), asserted
-  across two `check` passes instead of four `testdb_reset`s.
-- **UC-25** (held.sh): the fail-open misreport gap 9 describes was already fixed
-  (sp-f84wv, landed before this bead ran) — only the test reshape and the missing assertion
-  remained. `test-held.sh` replaces `testdb_up` with a hand-written `SPIRA_BD` stub answering
-  held.sh's one bd seam (`bdjson show <id>`), and adds the "named-repo argument excludes the
-  other repo" assertion the coverage map calls out as missing.
 - **UC-26** (test-check2-reclaim.sh, dispatch/reclaim's CHECK 2 ask-protection): not
   reassigned to a new bead here — `docs/test-plan/dispatch.md` already exists, already
   catalogues this ground as `UC-dispatch-21`/gap D7 including an explicit note ("other area
@@ -336,7 +319,7 @@ SEND content-landed, labelled iff `ahead > 0`.
 
 Gaps filled directly in `test-hel.sh`: HELD (including the mid-send recheck inside
 `send_branch`, exercised by calling it directly now that `hel.sh` carries the same
-`BASH_SOURCE[0] != $0` guard `landing.sh`/`pilgrimage.sh` already do), UNADOPTED, pass-2
+`BASH_SOURCE[0] != $0` guard `landing.sh` already does), UNADOPTED, pass-2
 orphaned-worktree SENT, legacy `.landing`/`.rebase` RETIRED, SKIP for an unresolvable land
 ref, the remote branch delete and `branch:` label removal (with the dwarf log confirmed
 kept), and the FAILED/non-zero-exit path (a worktree whose `.git` pointer is corrupted, so

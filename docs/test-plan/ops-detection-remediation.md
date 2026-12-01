@@ -7,9 +7,9 @@ branch became a shared catch-all across five beads and was never merged — see
 differs from its draft.
 
 Subjects: `incident.sh`, `census.sh` (and the `cluster.py`/`cluster_merge.py`/`covers.py` files it
-calls), `mimir-trigger.sh` + `runes/mimir.md`, the `reconcile.heimdall` task + the `heimdall` library,
+calls), the `mimir-trigger` program + `runes/mimir.md`, the `reconcile.heimdall` task + the `heimdall` library,
 `strand.sh` + `strand-classify.py`, `watchtower.sh`, `czar-fence.sh`, `groomer`, `groom-trigger.sh`,
-`hold.sh`/`unhold.sh`, `cockpit.sh livelock` + `strand close-reason`, `archivist`.
+`cockpit.sh livelock` + `strand close-reason`, `archivist`.
 
 ---
 

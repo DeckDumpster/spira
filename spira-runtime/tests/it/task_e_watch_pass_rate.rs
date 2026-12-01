@@ -86,7 +86,7 @@ fn t4_every_effect_has_a_runner_and_a_double_and_the_module_spawns_nothing() {
     assert_eq!(effects_runnable(EFFECTS, &real, &sim), Ok(()));
 }
 
-/// The lines `spira/pass-rate.sh:195-201` mailed to the concierge mailbox.
+/// The lines mailed to the concierge mailbox.
 #[test_id(ts2vltb)]
 #[test]
 fn t5_the_lines_are_the_ones_pass_rate_mailed() {

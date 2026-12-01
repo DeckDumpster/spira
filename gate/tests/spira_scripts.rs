@@ -1,4 +1,4 @@
-//! The gate's three helper scripts, run for real under `bash`: each is the subject, so no Rust
+//! The gate's two helper scripts, run for real under `bash`: each is the subject, so no Rust
 //! seam can stand in for it. `spira-config` is a stub answering only `resolve`, because an
 //! integration target of this crate is not built with that binary; flock, pgrep, git and
 //! python3 are the real ones.
@@ -82,52 +82,6 @@ fn hold(dir: &Path, lock: &Path) -> ChildGuard {
     BufReader::new(std::fs::File::open(&fifo).unwrap()).read_line(&mut line).unwrap();
     assert_eq!(line.trim(), "held", "the holder took {}", lock.display());
     g
-}
-
-fn dead_pid() -> u32 {
-    let mut c = Command::new("true").spawn().unwrap();
-    let pid = c.id();
-    c.wait().unwrap();
-    pid
-}
-
-fn row<'a>(out: &'a str, label: &str) -> &'a str {
-    out.lines().find(|l| l.starts_with(&format!("harness.{label} "))).unwrap_or_else(|| panic!("no row for {label} in:\n{out}"))
-}
-
-// covers: UC-gate-verdict-19
-#[test_id(thtdezk)]
-#[test]
-fn gate_locks_reads_a_dead_pid_whose_group_lives_as_held_and_a_dead_group_as_stale() {
-    let rig = Rig::new(&[]);
-    let run = rig.dir.join("run");
-    let wt = run.join("worktree");
-    std::fs::create_dir_all(&wt).unwrap();
-    let lock = |name: &str| {
-        let p = wt.join(format!(".gate.harness.{name}.lock"));
-        std::fs::write(&p, "").unwrap();
-        p
-    };
-    let _free = lock("free");
-    let held = lock("held");
-    let inherit = lock("inherit");
-    let stale = lock("stale");
-    let (g_held, g_inherit, _g_stale) = (hold(&rig.dir, &held), hold(&rig.dir, &inherit), hold(&rig.dir, &stale));
-    let gone = dead_pid();
-    std::fs::write(format!("{}.holder", held.display()), format!("{} {}\n", g_held.id(), g_held.id())).unwrap();
-    std::fs::write(format!("{}.holder", inherit.display()), format!("{gone} {}\n", g_inherit.id())).unwrap();
-    std::fs::write(format!("{}.holder", stale.display()), format!("{gone} {gone}\n")).unwrap();
-
-    let out = rig.script("gate-locks.sh", &[run.to_str().unwrap()], &[]);
-
-    assert!(row(&out, "free").contains("FREE"), "{out}");
-    let r = row(&out, "held");
-    assert!(r.contains("HELD") && r.contains(&g_held.id().to_string()), "{r}");
-    let r = row(&out, "inherit");
-    assert!(r.contains("HELD") && !r.contains("STALE") && r.contains("inherited fd"), "a dead pid whose group lives is held: {r}");
-    assert!(row(&out, "stale").contains("STALE"), "{out}");
-    assert!(out.contains("1 stale lock(s)"), "{out}");
-    assert_eq!(out.lines().filter(|l| l.starts_with("harness.")).count(), 4, "exactly the four locks that exist are listed: {out}");
 }
 
 fn age(path: &Path, secs: u64) {

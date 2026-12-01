@@ -1152,7 +1152,7 @@ mod tests {
                 },
             ),
             (&["gate/src/engine.rs", "spira/lib.sh"], s("script")),
-            (&["cockpit/moot-sweep.sh"], s("script")),
+            (&["cockpit/tmux-env.sh"], s("script")),
             (&["systemd/units.sh"], s("script")),
             (&["rule.sh"], s("script")),
             (&["tools/helper.py"], s("script")),

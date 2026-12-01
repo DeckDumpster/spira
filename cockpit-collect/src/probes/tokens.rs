@@ -1,8 +1,7 @@
-//! The pane's token spend, counted in this process. `tokens.sh report` is the human's full
-//! read; this reads only the bytes appended to a transcript since the last pass.
+//! The pane's token spend, counted in this process, reading only the bytes appended to a
+//! transcript since the last pass.
 //!
-//! Buckets, usage fields and the once-per-message-id rule are `tokens.sh`'s: a turn is
-//! billed to the highest-precedence input that carries it (dwarf log, worktree transcript,
+//! A turn is billed once per message id, to the highest-precedence input that carries it (dwarf log, worktree transcript,
 //! archivist transcript, session transcript).
 
 use super::follow::FileState;
@@ -343,7 +342,7 @@ mod tests {
 
     #[test_id(ttb89oh)]
     #[test]
-    fn a_turn_is_billed_once_to_the_best_input_and_buckets_sum_as_tokens_sh_did() {
+    fn a_turn_is_billed_once_to_the_best_input_and_the_buckets_sum() {
         let w = world();
         let kv = Reader::new().pass(&w.src, NOW).unwrap();
         let want = [
@@ -526,25 +525,5 @@ mod tests {
             assert_eq!(out.len(), KEYS.len());
             assert!(out.iter().all(|(k, v)| v == "?" && KEYS.contains(&k.as_str())), "{out:?}");
         }
-    }
-
-    #[test_id(talgd9t)]
-    #[test]
-    fn the_section_starts_no_tokens_sh_however_many_passes_run() {
-        let w = world();
-        let bin = w._dir.path().join("bin");
-        let marker = w._dir.path().join("started");
-        std::fs::create_dir_all(&bin).unwrap();
-        let script = bin.join("tokens.sh");
-        testkit::write_exe(&script, &format!("#!/bin/sh\necho started >> {}\nexit 1\n", marker.display()));
-        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
-        let _env = testkit::env(&[("PATH", Some(&path))]);
-        let held = Mutex::new(None);
-        for _ in 0..2 {
-            let mut out = Kv::new();
-            section_in(&held, &mut out, Ok(w.src.clone()), NOW);
-            assert_eq!(get(&out, "SP_TOK_WIN"), "530");
-        }
-        assert!(!marker.exists(), "tokens.sh was started");
     }
 }

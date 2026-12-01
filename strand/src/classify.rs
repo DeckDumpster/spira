@@ -347,7 +347,7 @@ impl<'a> Partition<'a> {
         }
         let live: Vec<&Bead> = kids.into_iter().filter(|c| !c.is_closed()).collect();
         if live.is_empty() {
-            return; // complete; pilgrimage.sh owns that
+            return; // complete; the sentinel's epic check owns that
         }
         if live.iter().any(|c| self.moving(c)) {
             return; // moving (R2)

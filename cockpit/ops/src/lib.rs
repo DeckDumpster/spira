@@ -6,8 +6,7 @@
 //!
 //! One crate, five binaries (`health`, `layout`, `rebuild`, `resolve`, `reply`), because the
 //! five scripts already shared one concern — the cockpit that is on screen right now — and a
-//! crate per script would recreate the five-copies-of-one-idea problem `cockpit/db.sh`'s own
-//! header names as the reason it is one function and not five.
+//! crate per script would give one idea five copies.
 
 #[cfg(test)]
 #[macro_use]

@@ -405,9 +405,6 @@ mod tests {
         let concierge = include_str!("../../concierge.sh");
         assert!(!reads_rune_model(concierge));
         assert!(concierge.contains("MODEL=\"$(persona_model \"$RUNE\")\""));
-        let reflect = include_str!("../../spira/reflect.sh");
-        assert!(!reflect.contains("--model claude-opus-5"));
-        assert!(reflect.contains("SPIRA_REFLECT_MODEL:-claude-opus-5"));
     }
 
     #[test_id(t95r3w0)]

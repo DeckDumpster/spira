@@ -216,7 +216,7 @@ impl Real {
 
     /// `hel destroy-branch`'s own entry point: the trait only has the combined `send`
     /// (witness recheck + full reap), so a standalone destroy-branch (for bash callers that
-    /// are not the sweep itself — `held.sh`, and lib.sh's `spira_destroy_branch` shim) goes
+    /// are not the sweep itself — lib.sh's `spira_destroy_branch` shim) goes
     /// through this instead.
     #[allow(clippy::too_many_arguments)]
     pub fn destroy_branch(&self, id: &str, br: &str, repo: &Path, why: &str, caller: &str, base: Option<&str>) -> Result<(), reap::DestroyBranchErr> {
