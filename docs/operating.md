@@ -366,10 +366,9 @@ What the common findings mean:
 | A reconciler mail to the Concierge | reconciler | A structural invariant stayed broken after its one remedy. | `<run>/reconciler.log` |
 | Refused-event incident | refusal-watch | One lifecycle event is being refused repeatedly. | `spira-lc history <bead-id>` |
 
-Some detectors only observe as shipped: kinds listed in `spira.reconciler_shadow_kinds` and landing-queue
-classes whose `spira.czar_stage_<class>` is `shadow` are logged and not acted on. A task set to `observe`
-in `spira.task_modes` records what it would have done. The owner of each condition is tabulated in
-[detection and repair](components/detection-and-repair.md).
+Some detectors only observe as shipped: kinds listed in `spira.reconciler_shadow_kinds` are logged and not
+acted on. A task set to `observe` in `spira.task_modes` records what it would have done. The owner of each
+condition is tabulated in [detection and repair](components/detection-and-repair.md).
 
 ### The goodput loop's sections
 

@@ -8,8 +8,7 @@ differs from its draft.
 
 Subjects: `incident.sh`, `census.sh` (and the `cluster.py`/`cluster_merge.py`/`covers.py` files it
 calls), `mimir-trigger.sh` + `runes/mimir.md`, the `reconcile.heimdall` task + the `heimdall` library,
-`strand.sh` + `strand-classify.py`, `watchtower.sh`, `czar-pass` → `czar-pass/src/main.rs` (on
-the reconciler-engine, sp-pu7v6), `czar-fence.sh`, `groomer`, `groom-trigger.sh`,
+`strand.sh` + `strand-classify.py`, `watchtower.sh`, `czar-fence.sh`, `groomer`, `groom-trigger.sh`,
 `hold.sh`/`unhold.sh`, `cockpit.sh livelock` + `strand close-reason`, `archivist`.
 
 ---
@@ -23,14 +22,11 @@ Detectors each read one kind of evidence:
 - **watchtower**: cockpit.env, landstate, gate.log and lapse records.
 - **Heimdall**: the sentinel log, DB reachability and the systemd restart count.
 - **strand**: ready beads against live dwarves.
-- **czar-pass**: landing.log, forge CI state and strands.json, through the reconciler
-  engine's hysteresis (`reconciler-engine/src/core.rs`) rather than a hand-rolled
-  first-seen marker file.
 - **census**: bump_* and reopen events.
 - **livelock**: bead predicates and close reasons.
 
 The detectors share three rules:
-- An unreadable input renders `?` (`RawStatus::Unobservable` in czar-pass's case), never
+- An unreadable input renders `?` (`RawStatus::Unobservable` on the reconciler engine), never
   `0`, and is never treated as all-clear.
 - Deliberate states suppress the alarm they would otherwise cause: halted, draining,
   capacity-paused, pool-paused and fleet-saturated.
@@ -48,14 +44,14 @@ landed suppresses its class. Mimir is triggered by a landing count or a time gap
 must not blind its own window.
 
 Mechanical remedies are applied idempotently, and a dry run reports without writing: the
-groomer sweep (and its refusal to close a bead as "unwanted"); the czar, staged
+groomer sweep (and its refusal to close a bead as "unwanted"); the czar's mutation fence, staged
 shadow→act per class; hold liveness witnesses; archivist capacity back-off.
 
 ---
 
 ## 2. Use cases
 
-Tier key: T0 static · T1 unit · T2 component · T3 integration · T4 acceptance. The 40
+Tier key: T0 static · T1 unit · T2 component · T3 integration · T4 acceptance. The 39
 declarations live in `ops-detection-remediation.toml`; see that file for id/tier/statement.
 Four of them (37-40 — the lapse writer/reader contract, trigger-lock concurrency, the
 Heimdall-to-panel label contract, and strand partition isolation) carry an
@@ -95,8 +91,6 @@ produced the 36 use cases. Columns marked **applied** reflect code that is actua
 | 11-15 | Extract census's heredoc python to `spira/census/*.py`; table-test on canned rows; keep one server-mode suite for the SQL-writes-events and since-filter contract. | **Applied** (`sp-fhzib.3`): `spira/census/{count,merge,covers,covers_closed}.py`; then moved into Rust (`sp-wj9o75.2`): cells 11, 13, 14, 15 are unit tests in `census/src`, cell 12 in `spira-lc/src/facts.rs`; `test-census-pipeline.sh` and `test-census-tz-boundary.sh` deleted, `test-census.sh` (T3) remains for the real-store rows. |
 | 16-17 | Keep `test-mimir-trigger.sh`; delete `test-mimir-blind-window.sh` and `test-mimir-sibling-blind.sh`. | **Applied** (`sp-fhzib.3`); then moved into Rust (`sp-wj9o75.6`): cell 16 is unit tests in `mimir-trigger/src/main.rs`, cell 17 in `dwarf/src/mimir_brief_tests.rs`; `test-mimir-trigger.sh`, `test-mimir.sh` and `test-mimir-closed-record.sh` deleted. |
 | 18-22 | Split Heimdall's classifier half into its own T1 suite; merge the five `test-strand-*` classifier files into one table; the lock suite is now `check::tests` in `strand`. | **Partly applied.** The reconciler half is in `spira-runtime/tests/it/task_b_reconcile_heimdall.rs` (cell 19), the classifier half in the unit tests of `heimdall/src/hosted.rs` (cell 18; `test-heimdall-classify.sh` is gone), and the five `test-strand-*.sh` files are unchanged. `sp-fhzib.4` did this work on the retired branch; it was reopened as its own bead and has not landed on `main`. |
-| 23 | Port the four log-pattern detectors plus CI-STALLED/CI-RED/STARVED to Rust `#[test]`s against the real reconciler-engine code; retire `test-watchtower-queue.sh` once ported. | **Applied, then superseded.** czar-pass was rewritten onto the reconciler engine (`sp-pu7v6`) after the original Rust port landed, which deleted the marker-file helpers (`fs_record`/`fs_get`/`fs_clear`/`fs_path`/`latency_secs`) those tests exercised; 5 of the 22 tests named functions that no longer exist, so `cargo test -p czar-pass` did not even compile on `main`. **This bead removes those 5 dead tests and adds 25 new ones,** bringing the file to 42 passing tests, exercising every `detect_*` function's fire/silent boundary against the current `Config`/`StateMap`/reconciler-engine shape — see §8. `test-watchtower-queue.sh` is gone (`sp-fhzib.5`). `test-czar-pass.sh` is gone too (`sp-wj9o75.4`): the unthresholded, coexistence and unobservable cases of every detector are `czar-pass/src/cells.rs`. |
-| 24 | Keep the smoke rows in `test-czar-pass.sh`; fix its two tautological exit-code assertions (gap G5). | **Applied, then ported** (`sp-wj9o75.4`): budget, flock, halted and shadow/act are in-process tests in `czar-pass/src/cells.rs` over `run_pass` and the detectors, and the fence is `bead/src/guard.rs`; the suite is gone. |
 | 25-36 | Demote watchtower's czar-outcome classifier, snapshot renderers and sweep thresholds to T1; merge livelock/close-reason/groomer/hold/archivist predicate logic out of their T2/T3 hosts. | **Not applied**, same as 18-22: `sp-fhzib.4`'s scope, reopened separately, not landed. The one exception is the watchtower render/sweep decomposition itself, which even the retired branch's own author found overstated (`snapshot()` is one heredoc reading ~50 globals, not callable functions) and deferred further, to `sp-m0qeh`. |
 
 ---
@@ -109,8 +103,7 @@ produced the 36 use cases. Columns marked **applied** reflect code that is actua
 | D2 | Fenrir escalation at FENRIR_AT | test-fenrir-exempt.sh, test-incident-recur-cause.sh | Resolved (`sp-fhzib.2`) |
 | D3 | NULL-cause / empty new_value distinct-bead count | test-census-events.sh ×2, test-census-reopen.sh, test-census.sh | Resolved (`sp-fhzib.3`) |
 | D4 | Since-watermark counting / trigger watermark | test-census-watermark.sh, test-mimir-blind-window.sh, test-mimir-trigger.sh | Resolved (`sp-fhzib.3`) |
-| D5 | czar-pass CI-STALLED/STARVED/halted | test-watchtower-queue.sh, test-czar-pass.sh | Resolved (`sp-fhzib.5`, `sp-wj9o75.4`): both suites deleted; the properties are `czar-pass/src/cells.rs`. |
-| D6 | Shadow vs act staging + stage-key allowlist | test-czar-shadow.sh, `czar-pass/src/cells.rs` | Resolved: conf keys live at T0, czar-shadow keeps the fence. |
+| D6 | Shadow vs act staging + stage-key allowlist | test-czar-shadow.sh | Resolved: conf keys live at T0, czar-shadow keeps the fence. |
 | D7 | strand-classify.py harness + `starved` positive control | 6 test-strand-* files | **Open** (`sp-fhzib.4`) |
 | D8 | `strand.sh check --from` + mail stub | strand-capacity, strand-pool-paused, strand-partition, strand-lock | **Open** (`sp-fhzib.4`) |
 | D9 | Halted-world skip + stable-ref pattern | watchtower.sh, watchtower-czar-outcome.sh, watchtower-queue.sh, czar-pass.sh | Partially resolved: watchtower-queue.sh is gone; the remaining three still each carry their own halt-guard assertion (`sp-fhzib.4`'s shared T1 table is `sp-fhzib.5`'s further scope, undone). |
@@ -189,27 +182,6 @@ What `sp-fhzib` itself still owed, on a fresh branch from `origin/main`:
   `test-census-pipeline.sh` (since moved to Rust), the two suites whose `# covers:` lines already named
   `UC-ops-detection-remediation-NN` ids with no catalogue to resolve them against (a hard
   `plan-lint.sh` failure once those files are the ones being checked), now resolve clean.
-- **UC-23, rewritten against current code — and a compile break found and fixed along the
-  way.** `cargo test -p czar-pass` did not compile on `main`: 5 of its 22 tests
-  (`fs_path_replaces_class_separators_that_would_escape_the_directory`,
-  `fs_record_is_first_write_wins`, `fs_clear_removes_the_marker`,
-  `latency_secs_is_zero_with_no_recorded_first_sighting`,
-  `latency_secs_measures_from_the_first_sighting`) called `fs_record`/`fs_get`/
-  `fs_clear`/`fs_path`/`latency_secs`, the marker-file helpers the reconciler-engine port
-  (`sp-pu7v6`) deleted when it moved hysteresis into `HysteresisState`/`StateMap`. Those 5
-  were dead tests for dead code and are removed. `czar-pass/src/main.rs` also gained a
-  `test_config()` helper (a `Config` literal pointed at a scratch dir, avoiding
-  `Config::from_env()`'s ambient-env reads) and 25 `#[test]`s exercising `detect_deadlock`,
-  `detect_attribution_failed`, `detect_sort_failed`, `detect_loop_stalled`, `detect_ci`
-  (both its ci-stalled and ci-red halves), `detect_base_red` and `detect_starved` at their
-  fire/silent boundary: a silent case with the raw condition absent, a fire case just past
-  the detector's own threshold, and — where the detector has one — an `Unobservable` case
-  (a forge call that fails, a strands.json that fails to parse) proving the detector
-  reports `?` and takes no remedy action rather than reading the failure as clear. All of
-  it runs in Shadow stage (the default with no `SPIRA_CZAR_STAGE_*` set), so no test spawns
-  a real `forge.sh workflow-rerun` or files a real incident — `det_action`/`infer` only log
-  `CZAR-WOULD` in that stage, which is what a unit test wants from a side-effecting
-  detector.
 - **The Fenrir real-events row (UC-07/UC-12), deferred by `sp-fhzib.3` until `sp-fhzib.2`
   landed.** `test-census.sh` — the one suite already holding a real `testdb_up` fixture for
   UC-12/UC-14 — gained a fourth section: three Fenrir-escalation events for one ref (below

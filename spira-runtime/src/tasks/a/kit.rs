@@ -105,7 +105,7 @@ pub const WORK_SUBMITTED: EventKindTag = "work.submitted";
 pub fn targets(tag: &str) -> &'static [&'static str] {
     use super::{batcher_forge, batcher_local, publish, queue_step, sentinel_call};
     match tag {
-        sentinel_call::CALL_WANTED | super::czar::CALL_REQUESTED => &[sentinel_call::STREAM],
+        sentinel_call::CALL_WANTED => &[sentinel_call::STREAM],
         WORK_SUBMITTED | queue_step::CUT_WANTED => &[batcher_local::STREAM, batcher_forge::STREAM],
         queue_step::PUBLISH_WANTED => &[publish::STREAM],
         batcher_forge::SETTLE_WANTED => &[queue_step::STREAM],
@@ -414,7 +414,7 @@ mod tests {
     #[test_id(thll668)]
     #[test]
     fn a_hand_off_is_delivered_to_the_streams_it_wakes() {
-        use super::super::super::{batcher_forge, batcher_local, czar, queue_step, sentinel_call};
+        use super::super::super::{batcher_forge, batcher_local, queue_step, sentinel_call};
         let shape = Shape { name: "t", stream: "s", tick: "t.tick", state: "t.state", observe: "t.observe", observe_deadline_ms: 1 };
         let to = |tag: &'static str| -> Vec<String> {
             commands(&shape, &[], &[tag], &0, &0, vec![Act::new(tag, "k")])
@@ -427,7 +427,6 @@ mod tests {
                 .collect()
         };
         assert_eq!(to(sentinel_call::CALL_WANTED), [sentinel_call::STREAM]);
-        assert_eq!(to(czar::CALL_REQUESTED), [sentinel_call::STREAM]);
         assert_eq!(to(WORK_SUBMITTED), [batcher_local::STREAM, batcher_forge::STREAM]);
         assert_eq!(to(queue_step::CUT_WANTED), [batcher_local::STREAM, batcher_forge::STREAM]);
         assert_eq!(to(batcher_forge::SETTLE_WANTED), [queue_step::STREAM]);

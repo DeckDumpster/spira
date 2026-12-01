@@ -28,16 +28,14 @@ they have stood for a per-condition sustain period and cleared on the first read
 
 **3. Remedy.** Where a fault has a mechanical fix, the detector applies it once per occurrence and checks
 on the next pass whether it worked. A remedy that did not close the gap is never repeated silently; the
-finding moves to stage 4. Kinds listed in `SPIRA_RECONCILER_SHADOW_KINDS`, and
-[czar-pass](../../czar-pass/README.md) classes whose stage is not `act`, are observed and recorded but not
-remedied. As shipped, the shadow list holds the goodput sections `Lifecycle` and `Alarms`, and every
-`czar-pass` class is in shadow.
+finding moves to stage 4. Kinds listed in `SPIRA_RECONCILER_SHADOW_KINDS` are observed and recorded but not
+remedied. As shipped, the shadow list holds the goodput sections `Lifecycle` and `Alarms`.
 
 **4. Tell someone.** There are four sinks, and which one a detector uses is fixed:
 
 | Sink | What it is | Used by |
 |---|---|---|
-| Incident bead | A work item, one per reference, deduplicated by [incident](../../incident/README.md) | `refusal-watch`, `czar-pass` when a class is in `act`, and the gate and landing crates |
+| Incident bead | A work item, one per reference, deduplicated by [incident](../../incident/README.md) | `refusal-watch`, and the gate and landing crates |
 | Alarm topic | A retained value on `alarm/<key>`, standing while the condition is true | `watchtower` (every finding, through `incident`'s `alarm`), `heimdall`, `strand` for `unrostered` only (`alarm/strand/...`) |
 | Condition | A record under `conditions/heimdall/<key>` in the control store | `heimdall` |
 | Mail | One message per gap streak or episode | `reconciler` and `reconciler-flow` to the Concierge; `strand` (every kind but `unrostered`), `watchd`, the alarms pass and heimdall's broker page to the operator |
@@ -67,7 +65,7 @@ disk on a fixed cadence regardless of any finding.
 | `reconciler-alert` | The engine's alert rules as a program; no caller in the harness | [README](../../reconciler-alert/README.md) |
 | `desired-state` | The desired-state composite and the section and intent schemas | [README](../../desired-state/README.md) |
 | `heimdall` | Judges whether the loop is running; conditions and alarm topics | [README](../../heimdall/README.md) |
-| `czar-pass` | Landing queue conditions; remedy, then an incident for the Czar; all shadow as shipped | [README](../../czar-pass/README.md) |
+| `czar-pass` | Refuses a Czar default that disables or relaxes a check (`--lint-default`); detects nothing | [README](../../czar-pass/README.md) |
 | `strand` | Why work is not moving, per partition; dwarf liveness probes | [README](../../strand/README.md) |
 | `watchtower` | The Ops sweep, twelve host detectors raising alarms, the `Host` section | [README](../../watchtower/README.md) |
 | `perf-watch` | Times read commands end to end against a budget | [README](../../perf-watch/README.md) |
@@ -85,7 +83,7 @@ detector acts and what every other observer does. Four words mark an observer th
 
 | Word | Meaning |
 |---|---|
-| shadow | The detector runs and logs what it would do; a stage or shadow-list key holds the action back. |
+| shadow | The detector runs and logs what it would do; a shadow-list key holds the action back. |
 | unfed | The rule exists and runs, but no producer supplies its input, so it never fires. |
 | uncalled | The code exists and nothing in the harness invokes it. |
 | reports | The detector shows or classifies the condition for a reader and raises nothing of its own. |
@@ -95,17 +93,15 @@ detector acts and what every other observer does. Four words mark an observer th
 | A declared unit is down or disabled | `reconciler` `units*`: enable or restart, then mail the Concierge. `watchtower` sweep: alarm `incident:failed-unit-<unit>` once per failure. `watchtower` conditions `failing-units`, `oom-restarts`: alarms | `heimdall` `restart-loop:<unit>`: unfed (no restart counts are supplied). `watchd` unit health: unfed (the shipped manifest has no unit rows). `incident systemd`: a manual door |
 | Disk below its floor | `reconciler` `disk:<path>`: reap and prune; when the `Host` section is armed this kind is shadowed and the goodput loop's reap step acts instead. `watchtower` condition `disk-room`: alarm. `reclaim`: frees space on a timer whatever the level | `watchtower` sweep: reports |
 | Ready work with too few dwarves | `reconciler` `fleet:<labels>`: asks the call pass to run; when `DwarfFleet` is armed this kind is shadowed and the goodput loop steps the ceiling. `strand` `starved`: operator mail after its grace. `reconciler-flow` `flow:idle-capacity`: Concierge mail. `watchtower` sweep: alarm `incident:idle-while-ready:<rune>` | `strand` `fleet-saturated`: reports |
-| Landing loop stalled or deadlocked | `watchtower` `throttle`: stamps the throttle and raises a stall alarm; its sweep raises alarms for batches stranded or open too long. `reconciler-flow` `flow:velocity:queue`: Concierge mail | `czar-pass` `loop-stalled`, `deadlock`, `pool-idle`: shadow |
+| Landing loop stalled or deadlocked | `watchtower` `throttle`: stamps the throttle and raises a stall alarm; its sweep raises alarms for batches stranded or open too long. `reconciler-flow` `flow:velocity:queue`: Concierge mail | none |
 | Queue lock held too long | `reconciler` `queue-lock-age`: Concierge mail. `watchtower` `lock-holders`: alarm naming the process | none |
-| CI job queued with no runner | `reconciler` `queue-stranded-runs`: re-runs the workflow | `czar-pass` `ci-stalled:<repo>`: shadow |
-| Base ref red | `reconciler` `main-health`: runs the lint and lifecycle fences on the landing ref and mails the Concierge. `heimdall` `gate-red-streak/<repo>`: condition and alarm when several beads fail at one line. The gate and landing crates file the round-red incident themselves | `czar-pass` `base-red:<repo>` and `ci-red:<repo>`: shadow |
+| CI job queued with no runner | `reconciler` `queue-stranded-runs`: re-runs the workflow | none |
+| Base ref red | `reconciler` `main-health`: runs the lint and lifecycle fences on the landing ref and mails the Concierge. `heimdall` `gate-red-streak/<repo>`: condition and alarm when several beads fail at one line. The gate and landing crates file the round-red incident themselves | none |
 | Gate producing no verdicts | `heimdall` `gate-noverdict-streak/<repo>`: condition and alarm. `watchtower` sweep: alarm for a silent or slow gate | none |
 | Sentinel not running | `heimdall` `sentinel-stale`: condition and alarm. `strand` `<task>-silent`: operator mail. `reconciler-flow` `flow:sentinel-overrun`: Concierge mail on pass duration | none |
 | Work held by a dead dwarf | `reconciler` `lc-orphans`: requeue | `watchtower` `lapsed`: reports in the sweep. `strand`: reports the partition. `heimdall` `lease-unreclaimed`: unfed |
 | Slow store reads | `perf-watch`: alarm per probe over budget. `watchtower` `slow-query`: alarm from the server's slow log | none |
 | Release not current | `watchtower` `release-skew` and condition `release-currency`: alarms. `reconciler` `release`: Concierge mail when the production checkout is off the activated release | none |
-| Reconciler not running | nothing | `czar-pass` `reconciler-stale`: shadow |
-| Queue attribution or ranking failed | nothing | `czar-pass` `attribution-failed`, `sort-failed`: shadow |
 | Czar outcome not holding | `watchtower` `czar-outcome`: alarm | none |
 | Goodput pass not running | `incident` alarms pass, dead-man: operator page | none |
 | Goodput gaps in `Lifecycle` and `Alarms` | nothing: both sections are on the shadow list, so a step is planned and recorded and no intent is written | none |
@@ -122,7 +118,7 @@ references. Nothing reconciles them.
 Two pieces of logic exist twice. The mail that reports a reconciler gap is composed in `reconciler` and
 again in `reconciler-alert`, both from `reconciler_engine::alert`; `reconciler-alert` is uncalled. And the
 moot-sweep of operator asks exists in `watchtower`'s sweep module while the scheduler runs its own task for
-the same purpose. The standalone programs of this group (`czar-pass`, `watchtower`, `strand`, `perf-watch`,
+the same purpose. The standalone programs of this group (`watchtower`, `strand`, `perf-watch`,
 `refusal-watch`, `mimir-trigger`) repeat passes the scheduler already runs from the libraries.
 
 ## Contracts with other groups
@@ -130,7 +126,7 @@ the same purpose. The standalone programs of this group (`czar-pass`, `watchtowe
 - **Runtime.** The scheduler hosts every pass here as a task and carries each one's state in its journal.
   A detector's library must be pure in its decision step and name its effects; see
   [runtime](runtime.md) and [runtime tasks](runtime-tasks.md). The halt and drain stamps in the run
-  directory stop remedies group-wide: the reconciler and `czar-pass` skip, the sentinel runs only
+  directory stop remedies group-wide: the reconciler skips, the sentinel runs only
   `watchtower`'s load fence, and `heimdall` stops judging the sentinel.
 - **Stores.** Conditions, sections, intents, the reconciler lock, pass records and incident intake rows all
   live in the control store, whose server `spira-lc` enforces the schemas `desired-state` defines and refuses writes whose
@@ -144,13 +140,13 @@ the same purpose. The standalone programs of this group (`czar-pass`, `watchtowe
   enter the same queue as any other work and are claimed by the rune their labels name. See
   [dwarves and work](dwarves-and-work.md).
 - **Gates and rounds.** The gate and landing crates file their own incidents through `incident`;
-  `heimdall` and `czar-pass` read gate rows and the landing log but write to neither. See
+  `heimdall` reads gate rows and the landing log but writes to neither. See
   [gates and tests](gates-and-tests.md) and [rounds and landing](rounds-and-landing.md).
 - **Messaging.** Alarm topics are retained values on the broker, and mail to the Concierge and operator goes
   through the mail library in-process. `incident`'s fallback page writes the mailbox directory directly, so
   a page does not depend on the mail library being healthy. See [messaging and law](messaging-and-law.md).
 - **Configuration.** Every threshold named in the member documents is a registered key; the shadow list
-  `SPIRA_RECONCILER_SHADOW_KINDS` and the `SPIRA_CZAR_STAGE_<CLASS>` keys switch between observing and
+  `SPIRA_RECONCILER_SHADOW_KINDS` switches between observing and
   acting. See
   [configuration and releases](configuration-and-releases.md).
 - **Cockpit.** The cockpit shows `strand`'s report, the sweep and standing alarms; it reads and never

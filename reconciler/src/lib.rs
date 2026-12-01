@@ -7,12 +7,9 @@
 // observers against in-process reads (`Host`) and decides with the same `decide`.
 //
 // The pure diff-plus-hysteresis logic (grace periods, unobservable, remedy verification)
-// lives in reconciler-engine and is shared with czar-pass; this crate owns observation
-// (units, tmux, git, the queue) and the deterministic remedies for the resources czar-pass
-// does not already watch: Fleet, Units, Store, Cockpit, Production/Release, Disk, and two
-// Queue checks czar-pass's own detectors do not cover (the base gate itself is base-red,
-// already watched there — reconciling it a second time here would file a second incident
-// for the same fault).
+// lives in reconciler-engine; this crate owns observation (units, tmux, git, the queue) and
+// the deterministic remedies for Fleet, Units, Store, Cockpit, Production/Release, Disk and
+// the Queue checks.
 
 #[cfg(test)]
 #[macro_use]
@@ -847,9 +844,7 @@ fn fresh_main_health_tree(git: &str, repo: &str, tree: &Path, sha: &str, deadlin
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
-// Repo map — copied from czar-pass's own reader; the two binaries share the
-// file's format but not a crate, so this stays a small, literal copy rather than a new
-// cross-crate dependency for six lines of parsing.
+// Repo map
 // ──────────────────────────────────────────────────────────────────────────────
 
 fn repo_map_rows(repo_map: &Option<PathBuf>) -> Vec<(String, PathBuf)> {
@@ -1732,10 +1727,7 @@ pub fn observe_untagged_images(cfg: &Config) -> Vec<Check> {
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
-// ──────────────────────────────────────────────────────────────────────────────
-// Queue: two structural checks czar-pass's own detectors do not already cover. The base
-// gate itself is base-red, already watched by czar-pass — reconciling it here too would
-// file a second incident for the same fault, so it is deliberately not repeated.
+// Queue: structural checks
 // ──────────────────────────────────────────────────────────────────────────────
 
 fn branch_mergeable(git: &str, repo: &Path, base: &str, branch: &str) -> Option<bool> {

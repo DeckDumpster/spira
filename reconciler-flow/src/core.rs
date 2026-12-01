@@ -4,8 +4,7 @@
 //!
 //! Hysteresis (grace period, one-clean-pass-closes, unobservable-is-never-satisfied) is not
 //! reimplemented here: every function returns a [`RawStatus`] that the caller feeds straight
-//! into [`reconciler_engine::core::step`], the same engine czar-pass's structural invariants
-//! use (sp-pu7v6). A flow gap has no deterministic remedy (per the design), so nothing here
+//! into [`reconciler_engine::core::step`], the same engine the structural reconciler uses. A flow gap has no deterministic remedy (per the design), so nothing here
 //! ever proposes one — the caller's only action on `is_gap` is the Concierge alert path.
 
 use reconciler_engine::core::RawStatus;
