@@ -1,12 +1,9 @@
-//! The nine threshold escalations filed after a non-nominal sweep writes its prompt file,
-//! plus the failed-units state update and the moot-sweep call. Each mirrors one bash
-//! section 1:1 (DESIGN.md §5); every one guards on its number
-//! being numeric — a `?` means the probe failed, and filing on a failed probe sounds the
-//! alarm without evidence (law-absence-needs-a-positive-control).
+//! The threshold escalations over one sweep's data. Each guards on its number being numeric
+//! — a `?` means the probe failed, and filing on a failed probe sounds the alarm without
+//! evidence (law-absence-needs-a-positive-control).
 
 use super::collect::SweepData;
 use super::Cfg;
-use crate::failed_units;
 use crate::incident::{self, Finding};
 use crate::log::log;
 
@@ -18,16 +15,9 @@ fn num(env_val: &str) -> Option<i64> {
     }
 }
 
-/// What a threshold escalation does with its finding: today `incident alarm`, in a host that
-/// acts later (the scheduler's `watch.tower`) a collector of the alarms to request.
+/// What a threshold escalation does with its finding: a host that acts later (the scheduler's
+/// `watch.tower`) collects the alarms to request.
 pub type Raise<'a> = &'a mut dyn FnMut(&Finding) -> incident::AlarmOutcome;
-
-pub fn run(d: &SweepData, cfg: &Cfg) {
-    failed_units_escalation(d, cfg);
-    drain_check(d);
-    thresholds(d, cfg, &mut |f| incident::alarm_outcome(f));
-    moot_sweep(cfg);
-}
 
 /// Whether this sweep positively shows that the condition behind `reference`, one of this
 /// module's, has ended. A reading that is missing or `?` ends nothing, nor does another
@@ -62,7 +52,7 @@ pub fn ended(d: &SweepData, cfg: &Cfg, reference: &str) -> bool {
 const DRAINING: &str = "DRAINING: world.sh calls gated";
 
 /// The threshold escalations over one sweep's data, each finding handed to `raise`: every one
-/// but the failed-unit escalation (whose first-seen rows are state) and the drain check (an act).
+/// but the failed-unit escalation, whose first-seen rows are the caller's state.
 pub fn thresholds(d: &SweepData, cfg: &Cfg, raise: Raise) {
     drain_escalation(d, cfg, raise);
     hel_oldest_unsent(d, cfg, raise);
@@ -83,45 +73,6 @@ pub fn failed_unit_finding(db: &str, home_repo: &str, unit: &str, invocation: &s
     let age_mins = (now - first_seen) / 60;
     let body = format!("{unit} has one failed run (invocation {invocation}) standing for {age_mins}m (it failed at {first_disp}); it has not been re-run since\n\nCheck: systemctl --user status {unit}\n");
     Finding::new(db, home_repo, &format!("FAILED UNIT: {unit} failing for {age_mins}m"), &body).priority(1).reference(format!("incident:failed-unit-{unit}")).cause("failed-unit")
-}
-
-/// True unless the store positively answers that no unfinished bead holds the unit. A failed
-/// query counts as tracked: re-filing on a probe that did not answer is noise.
-pub fn tracked_by_open_bead(lc: &spira_store::lc_call::LcClient, unit: &str) -> bool {
-    !matches!(crate::conditions::open_beads_on(lc, &format!("incident:failed-unit-{unit}")), Ok(live) if live.is_empty())
-}
-
-fn failed_units_escalation(d: &SweepData, cfg: &Cfg) {
-    let Some(units) = &d.failed_units else { return };
-    let invocation_of = |u: &str| d.failed_invocations.get(u).cloned().unwrap_or_default();
-    let state_path = cfg.failed_units_state();
-    let prev_rows = failed_units::read_state_file(&state_path);
-    let mut new_rows = Vec::new();
-    for unit in units {
-        let prev = prev_rows.iter().find(|r| &r.unit == unit);
-        let (row, decided) = failed_units::decide(d.now, unit, &invocation_of(unit), prev, cfg.failed_units_warn_mins);
-        let should_escalate = decided || (row.escalated && !tracked_by_open_bead(&cfg.lc, unit));
-        if should_escalate {
-            let age_mins = (d.now - row.first_seen) / 60;
-            incident::alarm(&failed_unit_finding(&cfg.db, &cfg.home_repo, unit, &row.invocation, row.first_seen, d.now));
-            log(&format!("watchtower: failed-unit escalation filed ({unit}, {age_mins}m)"));
-        }
-        new_rows.push(row);
-    }
-    failed_units::write_state_file(&state_path, &new_rows);
-}
-
-/// The drain's own cap and owner-liveness checks live in `world drain-check`, which pages
-/// the Concierge once per condition and never lifts the drain.
-fn drain_check(d: &SweepData) {
-    if !matches!(d.drain, super::collect::Drain::Draining { .. }) {
-        return;
-    }
-    // FORK-EDGE: needs spira_world::drain check-and-page as a library fn (world.rs drain_check_and_page is binary-private)
-    match spira_config::bounded::bounded("world").arg("drain-check").output() {
-        Ok(o) if o.status.success() => {}
-        _ => log("watchtower: `world drain-check` failed — the drain's cap and owner were not checked"),
-    }
 }
 
 fn drain_finding(cfg: &Cfg, since: &str, mins: i64) -> Finding {
@@ -388,11 +339,6 @@ fn idle_while_ready(d: &SweepData, cfg: &Cfg, raise: Raise) {
     }
 }
 
-fn moot_sweep(cfg: &Cfg) {
-    super::moot::sweep(&cfg.moot(), true);
-    log("watchtower: moot-sweep ran");
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -430,15 +376,6 @@ mod tests {
 
     fn captured() -> String {
         incident::recorder::raised_text()
-    }
-
-    #[test_id(teyv1id)]
-    #[test]
-    fn a_failed_unit_is_tracked_only_when_the_content_door_names_a_live_bead() {
-        let (t, lc) = crate::lc::scripted::scripted(0, "[]");
-        assert!(!tracked_by_open_bead(&lc, "spira-x.service"), "no bead carries the reference");
-        assert_eq!(t.seen.lock().unwrap()[0], ["content", "ref", "incident:failed-unit-spira-x.service", "--json"]);
-        assert!(tracked_by_open_bead(&crate::lc::scripted::scripted(2, "cannot tell").1, "spira-x.service"), "a store that did not answer counts as tracked");
     }
 
     fn drain(mins: Option<i64>) -> SweepData {

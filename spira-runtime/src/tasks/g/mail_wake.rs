@@ -38,7 +38,7 @@
 //! # Replaces
 //!
 //! `spira-mail-deliver-<instance>.service` (with the source), its `flock` per mailbox (the
-//! in-flight check), `sleep` backoff (timers), `mail unread-age` and `ls | wc -l` (the probe).
+//! in-flight check), `sleep` backoff (timers), the oldest-unread and unread-count probes.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

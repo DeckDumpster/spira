@@ -12,9 +12,9 @@ fn an_unconfigured_or_wildcard_address_never_listens() {
         }
         .to_string())
     };
-    assert!(Config::from_values(&vals(""), vec![]).unwrap().is_none());
-    assert!(Config::from_values(&vals("0.0.0.0"), vec![]).unwrap_err().contains("wildcard"));
-    assert!(Config::from_values(&vals("100.64.0.1"), vec![]).unwrap().is_some());
+    assert!(Config::from_values(&vals("")).unwrap().is_none());
+    assert!(Config::from_values(&vals("0.0.0.0")).unwrap_err().contains("wildcard"));
+    assert!(Config::from_values(&vals("100.64.0.1")).unwrap().is_some());
     let no_cert = |k: &str| -> Result<String, String> {
         Ok(match k {
             "SPIRA_SUBMISSION_ADDR" => "100.64.0.1",
@@ -24,5 +24,5 @@ fn an_unconfigured_or_wildcard_address_never_listens() {
         }
         .to_string())
     };
-    assert!(Config::from_values(&no_cert, vec![]).unwrap().is_none());
+    assert!(Config::from_values(&no_cert).unwrap().is_none());
 }

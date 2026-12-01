@@ -16,18 +16,13 @@ statute check on outgoing text, and `tsd` to record alarm attempts.
 | Verb | Purpose |
 |---|---|
 | `send <mailbox> --from <who> --subject <text> [flags] < body` | deliver one message; flags below |
-| `template <kind>` | print the body template of a kind |
 | `list <mailbox> [--unread]` | one line per message |
 | `read <mailbox> [<message>]` | print a message (the oldest unread if none is named) and mark it seen |
 | `count <mailbox>` | number of unread messages |
 | `done <mailbox> <message> [<note>]` | mark seen and replied, appending the note |
 | `archive <mailbox> <message> --why <text>` | move a message to the archive |
-| `unread-age <mailbox>` | age of the oldest unread message |
 | `sendmail [--to <mailbox>] [--check]` | deliver an RFC 5322 message from standard input, routed by its headers |
-| `reconcile` | apply replies to the beads they answer |
-| `tidy <mailbox> [--dry-run]` | archive messages that no longer need attention |
 | `ensure <mailbox>` | create a mailbox; exit 2 on an invalid name |
-| `sweep-dismissed [<mailbox>]` | close asks whose mail the operator deleted (default mailbox `operator`) |
 
 `send` flags: `--kind <kind>`, `--urgent`, `--default <text>`, `--class <permissions|policy|destructive|design>`,
 `--bead <id>`, `--requested-by <who>`, `--digest`, `--condition <key>`, `--dry-run`. On success it prints
@@ -35,7 +30,7 @@ statute check on outgoing text, and `tsd` to record alarm attempts.
 `(rerouted from operator: <why>)` when the message was redirected.
 
 **Library.** `cmds::send_with` and `send_recorded` (the send path), `sendmail::{deliver, find_message_by_id}`,
-`reconcile::{pass, pending, mark}`, `tidy`, `maildir` (mailbox primitives, `mark_seen_by_id`,
+`reconcile::{pending, mark, inbox_row}`, `tidy`, `maildir` (mailbox primitives, `mark_seen_by_id`,
 `reader_mailboxes`), `message` and `rfc822` (parsing), `lint`, `kinds`, `env::Env`.
 
 **Config keys.** `SPIRA_MAIL` (mailbox root), `SPIRA_MAIL_KINDS`, `SPIRA_MAIL_INDEX`, `SPIRA_MAIL_MUTE`,
@@ -108,13 +103,15 @@ It finds the message named by `In-Reply-To`, delivers the reply to the mailbox o
 persona name or a missing mailbox falls back to `concierge`), and marks the original replied. It changes no
 bead. `--check` only proves that parsing works and the `concierge` mailbox is writable.
 
-Headers are read in two ways on purpose (`message.rs`). `list` and `tidy` scan the whole file for the
+Headers are read in two ways on purpose (`message.rs`). `list` and the tidy rules scan the whole file for the
 first line starting with the header's name, case-sensitively. `sendmail` reads only the header block, up
 to the first empty line, and ignores case, so a body line that happens to start with `Subject:` or
 `In-Reply-To:` is never taken for a header of the reply.
 
-**Reconciling.** `reconcile::pass` connects replies to beads. For every reply younger than three days it
-runs these steps, recording each in the reply's ledger so a rerun resumes rather than repeats:
+**Reconciling.** The runtime's `mail.reconcile` task connects replies to beads. `reconcile::pending` lists
+every reply younger than three days whose ledger is not complete, with what its ledger already records, and
+`reconcile::mark` appends to that ledger, so a rerun resumes rather than repeats. The task decides and runs
+the steps (see [Runtime tasks](../docs/components/runtime-tasks.md)):
 
 | Step | Effect |
 |---|---|
@@ -124,22 +121,20 @@ runs these steps, recording each in the reply's ledger so a rerun resumes rather
 | `lift` | lift the ask hold on the work bead |
 | `answer` | record the ask as answered |
 
-A step that fails thirty times is abandoned with a message to the Concierge. The pass prints
-`reconcile: converged N, pending N, refused N`. The runtime's mail task drives the same steps through
-`pending` and `mark`.
+A step that fails thirty times is abandoned with a message to the Concierge.
 
-**Tidying.** `tidy` archives what no longer needs a reader. It keeps the first message of a subject while
-its bead is an open ask, while it is a read alarm whose condition is still raised (asked of the owning
-tool), or while it is fresh and its bead is not closed. If the store cannot be read, nothing is archived.
+**Tidying.** The runtime's `mail.tidy` task archives what no longer needs a reader, by this crate's `tidy`
+rules (`scan`, `keeps`, `open_asks`, `archive`). It keeps the first message of a subject while its bead is an
+open ask, while it is a read alarm whose condition is still raised (asked of the owning tool), or while it is
+fresh and its bead is not closed. If the store cannot be read, nothing is archived.
 
-**Dismissal.** Deleting an ask's mail is an answer. `sweep-dismissed` finds index rows whose message is gone
-while the ask is open and unanswered, closes the ask as "default taken" and lifts the hold on the work bead.
+Deleting an ask's mail does not close the ask.
 
 ## How it fails
 
 | Trigger | What is printed | What clears it |
 |---|---|---|
-| operator ask missing class, default or sections | `refusing an ask for the operator` and what is missing | supply them; `mail template <kind>` shows the shape |
+| operator ask missing class, default or sections | `refusing an ask for the operator` and what is missing | supply them; the kind file under `spira/mail/kinds/` shows the shape |
 | lint violation | the rule broken | fix the message, or set `SPIRA_MAIL_LINT_CONSIDERED` with a reason |
 | repeat inside the window | the earlier message is named | wait, or set `SPIRA_MAIL_REPEAT_CONSIDERED` |
 | statute refuses the text | the statute's slug and text | change the plan, or set the statute override with a reason |
@@ -149,7 +144,6 @@ while the ask is open and unanswered, closes the ask as "default taken" and lift
 | ask could not be filed | the send fails before delivery | the store answering |
 | delivery failed after the ask was filed | the ask is abandoned; the send fails | fix the mailbox |
 | `sendmail` cannot deliver | the message stays in `<run>/spira-sendmail/` | redeliver from the spool |
-| lifecycle refuses a close during reconcile | note on the bead and a line to the Concierge | act on the bead by hand |
 
 ## How it is tested
 

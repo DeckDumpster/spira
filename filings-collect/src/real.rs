@@ -10,10 +10,6 @@ pub struct Real {
 }
 
 impl Real {
-    pub fn new() -> Result<Real, String> {
-        Ok(Self::over(spira_store::lc_call::LcClient::configured()?))
-    }
-
     /// Store reads through `client`.
     pub fn over(client: spira_store::lc_call::LcClient) -> Real {
         Real { ssh: "ssh".into(), client }

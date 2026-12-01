@@ -5133,8 +5133,7 @@ mod tests {
         let (dir, started) = results_with_unit_timings(0);
         let u = unit_timings(dir.path(), started);
         assert_eq!((u.build_secs, u.run_secs, u.timings.tests), (41, 73, 2));
-        let a: Vec<String> = "--repo r --batch b --pass 1 --where proxmox --cause green".split(' ').map(String::from).collect();
-        let r = with_unit_timings(tsd::pass::from_args(&a).unwrap(), &u);
+        let r = with_unit_timings(green_pass("b", "", &[]), &u);
         assert_eq!((r.unit_build_secs, r.unit_run_secs, r.unit_tests, r.unit_slowest.as_str()), (41, 73, 2, "queue/b::u:9.5,gate/a::t:2"));
     }
 
@@ -5143,8 +5142,7 @@ mod tests {
     fn a_unit_timings_file_older_than_the_pass_is_not_counted() {
         let (dir, started) = results_with_unit_timings(10_000);
         assert_eq!(unit_timings(dir.path(), started), Default::default());
-        let a: Vec<String> = "--repo r --batch b --pass 1 --where proxmox --cause green".split(' ').map(String::from).collect();
-        let r = with_unit_timings(tsd::pass::from_args(&a).unwrap(), &unit_timings(dir.path(), started));
+        let r = with_unit_timings(green_pass("b", "", &[]), &unit_timings(dir.path(), started));
         assert_eq!((r.unit_build_secs, r.unit_run_secs, r.unit_tests, r.unit_slowest.as_str()), (0, 0, 0, ""));
         assert_eq!(unit_timings(&dir.path().join("none"), started), Default::default());
     }
@@ -5178,9 +5176,13 @@ mod tests {
         (dir, started)
     }
 
+    fn green_pass(batch: &str, instance_type: &str, members: &[&str]) -> tsd::pass::PassRecord {
+        let row = serde_json::json!({"repo": "r", "batch": batch, "pass": "1", "members": members, "instance_type": instance_type, "where": "proxmox", "cause": "green", "capacity_wait_s": 0, "boot_s": 0, "build_s": 0, "suites_s": 0});
+        tsd::pass::PassRecord::from_row(&row).unwrap()
+    }
+
     fn pass_of_two_members() -> tsd::pass::PassRecord {
-        let a: Vec<String> = "--repo r --batch round-9 --pass 1 --where proxmox --cause green --instance-type c7i.8xlarge --members sp-a,sp-b".split(' ').map(String::from).collect();
-        tsd::pass::from_args(&a).unwrap()
+        green_pass("round-9", "c7i.8xlarge", &["sp-a", "sp-b"])
     }
 
     fn text_of(e: &spira_otel::fixture::Event, key: &str) -> String {

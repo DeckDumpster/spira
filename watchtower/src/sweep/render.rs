@@ -60,20 +60,6 @@ fn throttle_section(d: &SweepData) -> String {
     }
 }
 
-pub fn is_nominal(d: &SweepData, snap_stale_s: i64, noverdict_max: i64) -> bool {
-    let lapsed_zero = matches!(d.lapsed.count, crate::lapsed::Count::Known(0));
-    lapsed_zero
-        && d.snap_age.map(|a| a < snap_stale_s).unwrap_or(false)
-        && d.nv_worst < noverdict_max
-        && matches!(d.drain, Drain::NotDraining)
-        && d.throttle.since.is_none()
-        && !d.disk.disk_breach
-        && !d.disk.mem_breach
-        && !d.cpu_throttle_breach
-        && d.slow_probes.is_empty()
-        && d.failed_units.as_ref().map(|v| v.is_empty()).unwrap_or(false)
-}
-
 pub fn render(d: &SweepData) -> String {
     let nv_worst_key = d.nv_worst_key.as_deref().unwrap_or("none");
     let last_land_disp = d.last_land_id.as_deref().unwrap_or("none recorded");
@@ -325,96 +311,11 @@ mod tests {
         assert!(!task.contains("bd create") && !task.contains("bdq create"));
     }
 
-    #[test_id(to4fcmk)]
-    #[test]
-    fn the_green_fixture_is_nominal() {
-        let d = SweepData::fixture_nominal(1_700_000_000);
-        assert!(is_nominal(&d, 60, 3));
-    }
-
-    #[test_id(tabxrnt)]
-    #[test]
-    fn a_lapse_since_the_last_sweep_makes_it_not_nominal() {
-        let mut d = SweepData::fixture_nominal(1_700_000_000);
-        d.lapsed.count = crate::lapsed::Count::Known(1);
-        assert!(!is_nominal(&d, 60, 3));
-    }
-
-    #[test_id(tujaeqq)]
-    #[test]
-    fn a_stale_snapshot_makes_it_not_nominal() {
-        let mut d = SweepData::fixture_nominal(1_700_000_000);
-        d.snap_age = Some(120);
-        assert!(!is_nominal(&d, 60, 3));
-    }
-
-    #[test_id(tcko3g9)]
-    #[test]
-    fn snapshot_age_is_judged_against_the_given_threshold() {
-        let mut d = SweepData::fixture_nominal(1_700_000_000);
-        d.snap_age = Some(20);
-        assert!(!is_nominal(&d, 7, 3));
-        d.snap_age = Some(0);
-        assert!(is_nominal(&d, 7, 3));
-    }
-
-    #[test_id(tnwag29)]
-    #[test]
-    fn an_unreadable_snapshot_age_makes_it_not_nominal() {
-        let mut d = SweepData::fixture_nominal(1_700_000_000);
-        d.snap_age = None;
-        assert!(!is_nominal(&d, 60, 3));
-    }
-
-    #[test_id(t1mx39h)]
-    #[test]
-    fn a_no_verdict_streak_below_the_escalation_bar_is_nominal_and_at_the_bar_is_not() {
-        let mut d = SweepData::fixture_nominal(1_700_000_000);
-        d.nv_worst = 2;
-        assert!(is_nominal(&d, 60, 3));
-        d.nv_worst = 3;
-        assert!(!is_nominal(&d, 60, 3));
-    }
-
     #[test_id(td24nkr)]
     #[test]
     fn the_no_verdict_line_names_the_window_it_reads() {
         let out = render(&SweepData::fixture_nominal(1_700_000_000));
         assert!(out.contains("worst no-verdict streak, last 2d"), "{out}");
-    }
-
-    #[test_id(tvfs2hw)]
-    #[test]
-    fn draining_throttled_disk_and_mem_breach_and_failed_units_each_make_it_not_nominal() {
-        let base = SweepData::fixture_nominal(1_700_000_000);
-
-        let mut d = SweepData::fixture_nominal(base.now);
-        d.drain = Drain::Draining { since: "x".into(), mins: Some(1) };
-        assert!(!is_nominal(&d, 60, 3));
-
-        let mut d = SweepData::fixture_nominal(base.now);
-        d.throttle.since = Some("x".into());
-        assert!(!is_nominal(&d, 60, 3));
-
-        let mut d = SweepData::fixture_nominal(base.now);
-        d.disk.disk_breach = true;
-        assert!(!is_nominal(&d, 60, 3));
-
-        let mut d = SweepData::fixture_nominal(base.now);
-        d.disk.mem_breach = true;
-        assert!(!is_nominal(&d, 60, 3));
-
-        let mut d = SweepData::fixture_nominal(base.now);
-        d.cpu_throttle_breach = true;
-        assert!(!is_nominal(&d, 60, 3));
-
-        let mut d = SweepData::fixture_nominal(base.now);
-        d.failed_units = Some(vec!["spira-x.service".into()]);
-        assert!(!is_nominal(&d, 60, 3));
-
-        let mut d = SweepData::fixture_nominal(base.now);
-        d.failed_units = None;
-        assert!(!is_nominal(&d, 60, 3));
     }
 
     // covers: UC-ops-detection-remediation-26
@@ -452,13 +353,12 @@ mod tests {
         assert!(out.contains("branches finished but not landed    ?"));
     }
 
-    #[test_id(ty3cajt)]
+    #[test_id(t16lgd3)]
     #[test]
-    fn a_slow_probe_is_named_and_breaks_nominal() {
+    fn a_slow_probe_is_named() {
         let mut d = SweepData::fixture_nominal(1_700_000_000);
-        assert!(is_nominal(&d, 60, 3) && !render(&d).contains("SLOW PROBES"));
+        assert!(!render(&d).contains("SLOW PROBES"));
         d.slow_probes = vec!["dwarves alive / ready (bd) (>30s)".to_string()];
-        assert!(!is_nominal(&d, 60, 3));
         assert!(render(&d).contains("SLOW PROBES (rendered `?`, deadline hit): dwarves alive / ready (bd) (>30s)"));
     }
 

@@ -130,7 +130,7 @@ What this group offers:
 - To [Runtime tasks](runtime-tasks.md): the `gate-check` engine, run as the task `gate.check`; the
   `gate-worker` library, run as `gate.worker`; and the `testenv` cap check, run as `watch.testenv_cap`.
 - To [Detection and repair](detection-and-repair.md): the topics `gate/<repo>/<bead>` and `test/<id>/red`,
-  the `testenv-cap` reports, and the `ci.failed` event.
+  the over-cap kill reports, and the `ci.failed` event.
 - To [Scripts, units and workflows](scripts-units-and-workflows.md): the programs the gate and image
   workflows call, and the `gate.steps` format.
 - To every crate: the rules in `spira-lint`, which apply to all source in the repository, and the requirement

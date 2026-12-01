@@ -400,7 +400,6 @@ Every `spira/test-*.sh` on `local/main`, by name. Scenario `new:` names refer to
 | rebase-branch | no | - | 4 | single-tool or static contract: no hand-off between loop actors |
 | rebase-escalation | replaceable | conflicting-siblings | 8 | a rebase loop tells the Concierge, naming the conflicting files |
 | reclaim-slay-branch-guard | no | - | 24 | ops detector or janitor over its own fixture: fault and anomaly paths the sim excludes (no fault injection) |
-| reconciler-alert | no | - | 29 | lifecycle store, schema and read models against a real Dolt: the store is the sim world's dependency, not its subject |
 | reconciler-flow | no | - | 34 | lifecycle store, schema and read models against a real Dolt: the store is the sim world's dependency, not its subject |
 | reconciler | no | - | 33 | lifecycle store, schema and read models against a real Dolt: the store is the sim world's dependency, not its subject |
 | release-workflow | no | - | 2 | install, activation, unit and packaging contracts: acceptance A–D and the unit lints own them |

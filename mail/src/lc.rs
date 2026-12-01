@@ -2,9 +2,8 @@
 //!
 //! `work ask` (and `work blocked`) place `Hold { Ask }` on the asking session's own bead, and
 //! only a `Reply` or an `AskWithdrawn` event lifts it — so every path by which an answer
-//! arrives has to emit one, or the bead waits forever. mail owns two of those paths: a reply
-//! through `sendmail` (aerc's reply, its accept-default, any `In-Reply-To` answer) and the
-//! operator's dismissal that `sweep-dismissed` turns into "default taken". The work bead an
+//! arrives has to emit one, or the bead waits forever. mail's path is a reply through
+//! `sendmail` (aerc's reply, its accept-default, any `In-Reply-To` answer). The work bead an
 //! ask is about travels on the ask mail as `X-Spira-Work-Bead` and in the index's sixth field.
 //!
 //! A refusal is not a failure here: a bead whose session never held (a question citing
@@ -19,17 +18,6 @@ pub trait Lc {
 /// The verbs the store's socket does not serve: spira-lc's CLI answers them itself, so they
 /// still run it as a program. Everything else mail asks goes over [`LcClient`].
 pub const UNSERVED: &[&str] = &["state", "reply", "withdraw-ask"];
-
-/// The live service: [`LcClient`] for what the socket serves (and for `close-ask`, which the
-/// client itself hands to the CLI), the program for [`UNSERVED`].
-pub struct LcCli;
-
-impl Lc for LcCli {
-    fn call(&self, args: &[String]) -> (i32, String) {
-        let client = spira_store::lc_call::LcClient::configured().map(|c| c.within(spira_store::lc_call::LC_TIMEOUT));
-        Routed { client: client.as_ref().map_err(String::as_str), unserved: &LcProgram }.call(args)
-    }
-}
 
 /// [`Lc`] split by verb: [`UNSERVED`] to `unserved`, the rest through `client` (a client that
 /// could not be built answers "cannot tell" with why).
@@ -108,15 +96,6 @@ pub fn answer_ask(lc: &dyn Lc, ask: &str, quote: &str, actor: &str, channel: &st
     match lc.call(&args) {
         (0, _) | (1, _) | (3, _) => None,
         (code, out) => Some(format!("mail: the answer to {ask} was not recorded on the ask machine (spira-lc close-ask exit {code}): {}", out.trim())),
-    }
-}
-
-/// A dismissal: the ask closes as DEFAULT_TAKEN, quoting the default that was executed.
-pub fn take_default(lc: &dyn Lc, ask: &str, default: &str, actor: &str) -> Option<String> {
-    let args: Vec<String> = ["close-ask", ask, "--exit", "default", "--quote", default, "--actor", actor].iter().map(|s| s.to_string()).collect();
-    match lc.call(&args) {
-        (0, _) | (1, _) | (3, _) => None,
-        (code, out) => Some(format!("mail: the dismissal of {ask} was not recorded on the ask machine (spira-lc close-ask exit {code}): {}", out.trim())),
     }
 }
 

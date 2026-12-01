@@ -334,8 +334,8 @@ A detector that finds something tells you in one of four ways: an alarm (a retai
 reference), a condition record in the control store, or mail.
 
 **To see what stands:** `incident list` prints open incidents and unfiled intake rows.
-`spira-lc condition list` prints standing conditions. `watchtower --show` gathers and prints the host
-sweep and changes nothing. `watchd status` prints one row per watched log with its unread count, and
+`spira-lc condition list` prints standing conditions. `<run>/ops-sweep-prompt.txt` holds the last host
+sweep. `watchd status` prints one row per watched log with its unread count, and
 `watchd peek [name]` prints the unread lines without marking them read.
 
 **To clear or quiet one:** an alarm clears itself when its condition ends. `incident alarm --clear
@@ -356,7 +356,7 @@ What the common findings mean:
 | `incident:failed-unit-<unit>` | watchtower | A unit is in the failed state. | The unit's log under `<run>` |
 | `incident:queue-throttle-stall` | watchtower | The landing queue is deep and not draining. | `queue round status`, `<run>/landing.log` |
 | `incident:release-skew` | watchtower | Running programs come from a release other than the active one. | `release status`, `units-install --diff` |
-| `disk-room`, `pressure`, `oom-restarts` | watchtower | A standing host condition. | `watchtower --show` |
+| `disk-room`, `pressure`, `oom-restarts` | watchtower | A standing host condition. | `<run>/ops-sweep-prompt.txt` |
 | `STRANDED <kind> <id>` (mail) | strand | Ready work has not moved past its grace period. | `strand report` |
 | A reconciler mail to the Concierge | reconciler | A structural invariant stayed broken after its one remedy. | `<run>/reconciler.log` |
 | Refused-event incident | refusal-watch | One lifecycle event is being refused repeatedly. | `spira-lc history <bead-id>` |

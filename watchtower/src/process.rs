@@ -1,6 +1,6 @@
 //! The process's config: the toml door for registered keys, the environment then the resolved
-//! registry for the env-only ones, and the sweep's `Cfg` built from both. Shared by `main.rs`
-//! and by a host (the scheduler's `watch.tower` task) that runs the sweep in-process.
+//! registry for the env-only ones, and the sweep's `Cfg` built from both. Used by a host (the
+//! scheduler's `watch.tower` task) that runs the sweep in-process.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -116,17 +116,9 @@ pub fn sweep_cfg() -> Result<sweep::Cfg, String> {
         prompt_file: getenv("SPIRA_WATCH_PROMPT_FILE").map(PathBuf::from),
         lapsed_dir: getenv("SPIRA_LAPSED_DIR").map(PathBuf::from),
         lapsed_marker: getenv("SPIRA_LAPSED_MARKER").map(PathBuf::from),
-        failed_units_state: getenv("SPIRA_FAILED_UNITS_STATE").map(PathBuf::from),
         throttle_stamp: getenv("SPIRA_THROTTLE_STAMP").map(PathBuf::from),
         queue_throttle_override: reg("SPIRA_QUEUE_THROTTLE_OVERRIDE")?,
-        cockpit_db: spira_config::process::cfg("COCKPIT_DB").ok().filter(|d| !d.is_empty()),
-        moot_timeout_s: getenv_i64("SPIRA_MOOT_TIMEOUT", 30).max(1) as u64,
-        resolve_bin: match getenv("SPIRA_RESOLVE_SH") {
-            Some(r) => r,
-            None => spira_config::release_env::tool("resolve")?,
-        },
         lc: spira_store::lc_call::LcClient::configured()?,
-        lc_bin: spira_store::lifecycle_row::lc_bin()?,
     })
 }
 

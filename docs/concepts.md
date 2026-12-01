@@ -86,7 +86,7 @@ Read more: [lifecycle](components/lifecycle.md).
 An ask is a question or decision the harness is waiting on the operator for. It is filed as a bead that
 tracks the question, mailed to the operator with a stated default, and it places an ask hold on the work
 bead it concerns. Asks exist because the operator is the only source of some decisions, and a question
-shown once on a screen is lost; an ask stands until it is answered, dismissed (which takes its default),
+shown once on a screen is lost; an ask stands until it is answered, closed with its default taken,
 withdrawn, or found to be settled by a fact. The ask has a state machine of its own with one open state and
 three ends: `ANSWERED`, `DEFAULT_TAKEN` and `WITHDRAWN`.
 

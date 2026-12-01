@@ -1730,7 +1730,7 @@ fn submission_healthy_is_all_ok() {
 fn submission_not_listening_hint_points_at_the_producers_log() {
     let out = submission(&HEALTHY.replace("listening=1", "listening=0"));
     let hint = out.iter().find(|l| l.msg.contains("not listening")).and_then(|l| l.detail.clone()).unwrap_or_default();
-    assert!(hint.contains("spira-submission.log"), "{hint}");
+    assert!(hint.contains("scheduler's log") && hint.contains("`spira-submission:`"), "{hint}");
     assert!(!hint.contains("journal"), "{hint}");
 }
 

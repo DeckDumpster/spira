@@ -994,12 +994,12 @@ pub fn check_submission(w: &dyn World) -> Vec<Line> {
         return vec![if get("operator") == "missing" {
             warn(
                 "spira-submission cannot get a tailscale certificate: this user is not the tailscale operator, so submission stays unconfigured",
-                "Run once: sudo tailscale set --operator=$USER (then: spira-submission provision)",
+                "Run once: sudo tailscale set --operator=$USER (the scheduler's submission-provision task then provisions on its daily run)",
             )
         } else if get("tailnet") == "1" {
             warn(
                 "spira-submission is not configured although tailscale is up — the operator cannot send from a mail client",
-                "Run: spira-submission provision (the provision timer does this daily)",
+                "The scheduler's submission-provision task does this daily and after a scheduler start; check: world scheduler-status",
             )
         } else {
             ok("spira-submission is not configured (spira.submission_addr empty) and tailscale is not up")
@@ -1010,13 +1010,13 @@ pub fn check_submission(w: &dyn World) -> Vec<Line> {
     if get("listening") != "1" {
         out.push(fail(
             format!("spira-submission is configured for {addr} but not listening"),
-            "Check: systemctl --user status 'spira-submission-*.service'; the log is spira-submission.log under SPIRA_RUN",
+            "Check: world scheduler-status; the scheduler's submission source listens, and its lines in the scheduler's log begin `spira-submission:`",
         ));
     } else {
         match get("firewall") {
             "closed" => out.push(fail(
                 format!("spira-submission is listening on {addr} but unreachable on the tailnet interface — the firewall has no allow rule for it"),
-                format!("As root: ufw allow in on {} to any port {} proto tcp (spira-submission provision does this where it has sudo)", get("iface"), addr.rsplit(':').next().unwrap_or("")),
+                format!("As root: ufw allow in on {} to any port {} proto tcp (the scheduler's submission-provision task does this where it has sudo)", get("iface"), addr.rsplit(':').next().unwrap_or("")),
             )),
             "unknown" => out.push(warn(
                 format!("spira-submission is listening on {addr} but the firewall cannot be read, so tailnet reachability is unverified"),
@@ -1026,18 +1026,18 @@ pub fn check_submission(w: &dyn World) -> Vec<Line> {
         }
     }
     match get("cert_days").parse::<i64>() {
-        Err(_) => out.push(fail("spira-submission has no readable certificate", "Run: spira-submission provision")),
-        Ok(d) if d <= 0 => out.push(fail("spira-submission certificate has expired", "Run: spira-submission provision")),
+        Err(_) => out.push(fail("spira-submission has no readable certificate", "Check the scheduler's submission-provision task: world scheduler-status")),
+        Ok(d) if d <= 0 => out.push(fail("spira-submission certificate has expired", "Check the scheduler's submission-provision task: world scheduler-status")),
         Ok(d) if d < 21 => out.push(warn(
             format!("spira-submission certificate expires in {d} days — the renewal timer is not keeping it fresh"),
-            "systemctl --user status 'spira-submission-provision-*.timer'; run: spira-submission provision",
+            "Check the scheduler's submission-provision task: world scheduler-status",
         )),
         Ok(d) => out.push(ok(format!("spira-submission certificate has {d} days left"))),
     }
     match get("password") {
-        "missing" => out.push(fail("spira-submission password file is missing", "Run: spira-submission provision")),
-        "mode" => out.push(fail("spira-submission password file has group or other permission bits — the server refuses it", "Run: spira-submission provision")),
-        "drifted" => out.push(fail("spira-submission password file has drifted from the IMAP users file — the phone's password no longer matches", "Run: spira-submission provision")),
+        "missing" => out.push(fail("spira-submission password file is missing", "Check the scheduler's submission-provision task: world scheduler-status")),
+        "mode" => out.push(fail("spira-submission password file has group or other permission bits — the server refuses it", "Check the scheduler's submission-provision task: world scheduler-status")),
+        "drifted" => out.push(fail("spira-submission password file has drifted from the IMAP users file — the phone's password no longer matches", "Check the scheduler's submission-provision task: world scheduler-status")),
         "nosource" => out.push(fail("spira-submission cannot read its password source (spira.submission_users_file)", "")),
         "ok" => out.push(ok("spira-submission password file matches the IMAP users file")),
         _ => {}

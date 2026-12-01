@@ -661,7 +661,7 @@ fn check3c(v: &sentinel::pass_checks::View, snap: &Snapshot, acts: &mut Vec<Act>
 pub const LAND_ESCALATE_SUBJECT: &str = "Spira is landing nothing";
 const LAND_ESCALATE_DEFAULT: &str = "run `landing-pass land` by hand to see the failure, then file the fix as a bead";
 
-/// The ask a stale landing leg sends: what `decide` emits and `spira-runtime land-escalate` sends by hand.
+/// The ask a stale landing leg sends.
 pub fn land_escalation(age_secs: u64, log_tail: &str) -> Write {
     let subject = format!("{LAND_ESCALATE_SUBJECT} — nothing has completed a landing pass in {age_secs}s");
     let text = format!(
@@ -687,7 +687,7 @@ fn land_escalate(carry: &Carry, next: &mut Carry, snap: &Snapshot, acts: &mut Ve
         return;
     }
     let w = land_escalation(age, &snap.land_log_tail);
-    acts.push(act(ASK, format!("land-escalate:{}", snap.now_ms / 1000), w));
+    acts.push(act(ASK, format!("stale-landing:{}", snap.now_ms / 1000), w));
     next.land_escalated_at_ms = Some(snap.now_ms);
 }
 
@@ -1355,7 +1355,7 @@ mod land_ask_tests {
     #[test_id(tyn5dba)]
     #[test]
     fn the_land_escalation_clears_the_mail_lint_unmodified() {
-        let tmp = testkit::TempDir::new("land-escalate");
+        let tmp = testkit::TempDir::new("stale-landing");
         let root = tmp.path().to_path_buf();
         std::fs::create_dir_all(root.join("run")).unwrap();
         let env = mail::env::Env {

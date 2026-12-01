@@ -1,7 +1,7 @@
-//! CHECK 6's twelve watchtower detectors, in-process: the same `watchtower` library entry each
-//! `watchtower --<check>` ran, with the configuration its `main.rs` resolved, read through the
-//! one config door. A key that does not resolve refuses that one check naming the key, never
-//! the process. A halted world skips every check but `load-fence`, as the binary does.
+//! CHECK 6's twelve watchtower detectors: each one's `watchtower` library entry, its
+//! configuration read through the one config door. A key that does not resolve refuses that
+//! one check naming the key, never the process. A halted world skips every check but
+//! `load-fence`.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -181,13 +181,26 @@ fn publish_pressure(n: i64, run: &Path, psi_dir: &Path) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    #[test_id(txxtcns)]
+    use super::*;
+
+    // covers: UC-landing-merge-queue-12, UC-ops-detection-remediation-25
+    #[test_id(tlmjmc7)]
     #[test]
-    fn the_twelve_are_check_6s() {
-        assert_eq!(super::super::CHECKS.len(), 12);
-        let src = include_str!("../../watchtower/src/main.rs");
-        for c in super::super::CHECKS.iter().filter(|c| **c != "conditions-check" && **c != "drift-check") {
-            assert!(src.contains(&format!("\"--{c}\"")), "{c} is a watchtower flag");
-        }
+    fn a_halted_world_skips_every_check_but_the_load_fence() {
+        let t = testkit::TempDir::new("tower-halted");
+        let run_dir = t.path().display().to_string();
+        let toml = spira_config::process::fixture_toml(t.path(), &[("SPIRA_RUN", &run_dir)]);
+        let home = spira_config::process::fixture_home().display().to_string();
+        // No process carries this name, so the load fence touches nothing.
+        let _env = testkit::env(&[("SPIRA_TOML", toml.to_str()), ("SPIRA_HOME", Some(&home)), ("SPIRA_RELEASE", None), ("SPIRA_LOAD_FENCE_COMMS", Some("no-such-comm"))]);
+        std::fs::write(t.path().join("world.halted"), "").unwrap();
+        let carry = Carry::default();
+        spira_config::process::with_fresh(|| {
+            for check in CHECKS.iter().filter(|c| **c != "load-fence-check") {
+                assert_eq!(run(check, &carry), Ok(format!("watchtower: {check} skipped — world is halted")));
+            }
+            assert_eq!(run("load-fence-check", &carry), Ok("watchtower: load-fence-check ran".to_string()));
+        })
+        .unwrap();
     }
 }

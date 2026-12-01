@@ -9,21 +9,15 @@ description = "refusal-watch — groups the lifecycle machine's refused bead eve
 name = "refusal_watch"
 path = "src/lib.rs"
 
-[[bin]]
-name = "refusal-watch"
-path = "src/main.rs"
-test = false
-
 [[test]]
 name = "no_fork_edges"
 path = "tests/no_fork_edges.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["incident/integration", "spira-config/integration", "spira-store/integration", "testkit/integration", "spira-test-id/integration"]
+integration = ["incident/integration", "spira-store/integration", "testkit/integration", "spira-test-id/integration"]
 [dependencies]
 serde_json = "1"
-spira-config = { path = "../spira-config" }
 spira-store = { path = "../spira-store" }
 incident = { path = "../incident" }
 

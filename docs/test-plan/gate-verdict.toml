@@ -194,7 +194,7 @@ statement = "Yield reporting. The configured window (`SPIRA_YIELD_WINDOW`) exclu
 [[use_case]]
 id = "UC-gate-verdict-24"
 tier = "T1"
-statement = "Yield reaches Ops and the cockpit: `watchtower --show` carries the yield columns, and every `SP_YIELD_*` key is written by the collector, read by the pane and defaults to `?`."
+statement = "Yield reaches Ops and the cockpit: the ops sweep carries the yield columns, and every `SP_YIELD_*` key is written by the collector, read by the pane and defaults to `?`."
 
 [[use_case]]
 id = "UC-gate-verdict-25"

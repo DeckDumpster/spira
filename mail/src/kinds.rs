@@ -20,24 +20,22 @@ pub struct Kind {
     pub requires: Vec<String>,
     /// `## Section` names appearing after the frontmatter, in order.
     pub sections: Vec<String>,
-    /// Everything after the closing `---` line, verbatim — the body `mail template` prints.
-    pub template: String,
 }
 
 /// Parses a kind file's text. Two lines that are exactly `---` delimit the frontmatter;
-/// `requires:` is read only from within it (delim == 1); sections and the template come
-/// from everything after the second `---` line.
+/// `requires:` is read only from within it (delim == 1); sections come from everything
+/// after the second `---` line.
 pub fn parse(text: &str) -> Kind {
     let lines: Vec<&str> = text.lines().collect();
     let mut delim = 0usize;
     let mut requires_line: Option<&str> = None;
-    let mut template_start: Option<usize> = None;
+    let mut body_start: Option<usize> = None;
 
     for (i, line) in lines.iter().enumerate() {
         if *line == "---" {
             delim += 1;
-            if delim == 2 && template_start.is_none() {
-                template_start = Some(i + 1);
+            if delim == 2 && body_start.is_none() {
+                body_start = Some(i + 1);
             }
             continue;
         }
@@ -48,20 +46,19 @@ pub fn parse(text: &str) -> Kind {
         }
     }
 
-    let start = template_start.unwrap_or(lines.len());
+    let start = body_start.unwrap_or(lines.len());
     let body_lines = &lines[start.min(lines.len())..];
     let sections = body_lines
         .iter()
         .filter_map(|l| l.strip_prefix("## ").map(|s| s.to_string()))
         .collect();
-    let template = body_lines.join("\n");
     let requires = requires_line
         .unwrap_or("")
         .split_whitespace()
         .map(|s| s.to_string())
         .collect();
 
-    Kind { requires, sections, template }
+    Kind { requires, sections }
 }
 
 pub fn load(dir: &Path, kind: &str) -> Option<Kind> {

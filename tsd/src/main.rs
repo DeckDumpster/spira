@@ -41,7 +41,6 @@ fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("escape") => run_escape(&args[1..]),
-        Some("pass") => run_pass(&args[1..]),
         _ => run(&args),
     };
     match result {
@@ -51,19 +50,6 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
-}
-
-/// `tsd-write pass --repo R --batch B --pass N --where proxmox|local|host --cause <cause> [...]` — one
-/// certification-pass record from a lane that is not round-vm (a forge batch's per-run record).
-fn run_pass(args: &[String]) -> Result<(), String> {
-    let Some(root) = env::var("SPIRA_RUN").ok().filter(|v| !v.is_empty()).map(PathBuf::from) else {
-        return Err("SPIRA_RUN is not set — refusing to write a pass record to a relative path".into());
-    };
-    let rec = tsd::pass::from_args(args)?;
-    rec.write(&root, &default_host(), &now_iso())?;
-    let endpoint = env::var("SPIRA_METRICS_ENDPOINT").ok();
-    rec.push_metrics(&spira_otel::metrics::MetricsSink::new(endpoint.as_deref(), "spira-tsd", std::time::Duration::from_secs(2)));
-    Ok(())
 }
 
 /// `tsd-write escape <member> <suite> <class> [batch_id]` — `_tsd_escape`'s own door: one

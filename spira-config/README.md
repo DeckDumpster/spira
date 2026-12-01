@@ -17,7 +17,6 @@ subprocesses, build directories, rune rosters) that live here because every call
 | `spira-config` | Read, validate, resolve and edit the configuration; the verbs are listed below. |
 | `spira-admit` | `status [--json]` prints the host-wide admission pools. |
 | `spira-build-dir` | `lease --who <label> --pid <pid> [--root <tree>] --repo <name>` leases an owned build directory and prints it for use as `CARGO_TARGET_DIR`. |
-| `tsd-prune` | `[--dry-run]` applies the retention bound to the time-series directory under the run directory (`SPIRA_TSD_KEEP_DAYS`, `SPIRA_TSD_KEEP_DAYS_BY_FAMILY`). |
 
 ### `spira-config` verbs
 

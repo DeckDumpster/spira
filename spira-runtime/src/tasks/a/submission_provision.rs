@@ -1,8 +1,8 @@
 //! # submission-provision — contract
 //!
 //! Pattern P4 (calendar tick) from [[scheduler-consolidation-2026-11-03]] §3, family A row
-//! `submission-provision`. Today: `spira-submission provision` (`spira-submission/src/main.rs:16-18`,
-//! `main.rs:76-97`). Paths are relative to `spira-releases/current`.
+//! `submission-provision`. The `provision.rs` line numbers below cite the one-shot
+//! provisioning driver this task replaced. Paths are relative to `spira-releases/current`.
 //!
 //! ## Tick
 //!
@@ -491,7 +491,7 @@ pub fn observe() -> Result<String, String> {
     let firewall = match &iface {
         None => Firewall::Absent,
         Some(i) => {
-            let lib_plan = p::Plan { toml_spec: String::new(), addr: plan.addr.clone(), cert: String::new(), key: String::new(), password_file: String::new(), from: String::new(), user: plan.user.clone(), port: plan.port.parse().map_err(|e| format!("SPIRA_SUBMISSION_PORT does not parse: {e}"))?, rcpt_domain: String::new(), users_file: String::new(), dir: dir.clone(), ufw_conf: format!("{}/ufw/ufw.conf", system_paths::ETC).into(), spira_config: String::new() };
+            let lib_plan = p::Plan { addr: plan.addr.clone(), cert: String::new(), password_file: String::new(), user: plan.user.clone(), port: plan.port.parse().map_err(|e| format!("SPIRA_SUBMISSION_PORT does not parse: {e}"))?, users_file: String::new(), ufw_conf: format!("{}/ufw/ufw.conf", system_paths::ETC).into() };
             match p::firewall_state(&host, &lib_plan, i) {
                 p::Firewall::Closed => Firewall::Closed,
                 p::Firewall::Open => Firewall::Open,

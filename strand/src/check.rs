@@ -643,7 +643,7 @@ pub fn operator_send_args<'a>(title: &'a str, condition: &'a str) -> Vec<&'a str
     vec!["send", "operator", "--from", "Strand check <strand@spira>", "--subject", title, "--kind", "alert", "--condition", condition]
 }
 
-/// The `X-Spira-Condition` of a stranded-work alarm: the owner `mail tidy` asks, and the episode
+/// The `X-Spira-Condition` of a stranded-work alarm: the owner `mail.tidy` asks, and the episode
 /// key in `strands.json`.
 pub fn condition_key(part: &str, kind: &str, id: &str) -> String {
     format!("{CONDITION_PREFIX}{}", state::key(part, kind, id))

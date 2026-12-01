@@ -2,7 +2,7 @@
 //! returns a `Report` — stdout lines, stderr lines, exit code — so `main.rs` is a thin
 //! dispatch and every handler is testable through fakes.
 
-use crate::ledger::{digest_lines, log_lines, LogFilter, LogOutcome, Record};
+use crate::ledger::{log_lines, LogFilter, LogOutcome, Record};
 use crate::ports::{Bd, Clock, Proc};
 use crate::shelf;
 use crate::validate::{match_line, metric_line, validate};
@@ -374,43 +374,6 @@ pub fn log(ledger_text: Option<&str>, f: &LogFilter) -> Report {
         LogOutcome::Empty => r.fail(1, "no matching record"),
         LogOutcome::Corrupt(n) => r.fail(2, format!("{n} ledger line(s) and not one parsed as JSON — this ledger is corrupt, not empty")),
     }
-}
-
-// ───────────────────────────── digest ─────────────────────────────
-
-pub fn digest(bd: &dyn Bd) -> Report {
-    let mut r = Report::ok();
-    let raw = bd.memories_json();
-    let Some(raw) = raw else {
-        return r.fail(2, "could not read the shelf — this is not an empty shelf");
-    };
-    let Some(map) = shelf::parse(&raw) else {
-        return r.fail(2, "the shelf did not parse cleanly — this is not an empty shelf");
-    };
-    for l in digest_lines(&map) {
-        r.say(l);
-    }
-    r
-}
-
-// ───────────────────────────── ledger-init ─────────────────────────────
-
-pub fn ledger_init(ledger_path: &std::path::Path) -> Report {
-    let mut r = Report::ok();
-    if ledger_path.exists() {
-        r.say(format!("ledger present: {}", ledger_path.display()));
-        return r;
-    }
-    if let Some(parent) = ledger_path.parent() {
-        if std::fs::create_dir_all(parent).is_err() {
-            return r.fail(1, "cannot create ledger directory");
-        }
-    }
-    if std::fs::OpenOptions::new().create(true).append(true).open(ledger_path).is_err() {
-        return r.fail(1, format!("cannot create the ledger at {}", ledger_path.display()));
-    }
-    r.say(format!("created empty ledger: {}", ledger_path.display()));
-    r
 }
 
 // ───────────────────────────── retire ─────────────────────────────

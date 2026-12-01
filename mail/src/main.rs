@@ -1,22 +1,17 @@
-//! `mail` — CLI shell. Every subcommand's actual behaviour lives in `cmds`, `tidy` or
+//! `mail` — CLI shell. Every subcommand's actual behaviour lives in `cmds` or
 //! `sendmail`; this file only parses argv, wires up the real `Bd`, and maps results to
 //! stdout/stderr/exit code. Replaces spira/mail.sh (sp-ooh1k).
 //!
 //!   mail send <mailbox> --from "<s>" --subject "<s>" [--kind K] [--urgent]
 //!                       [--default D] [--class permissions|policy|destructive|design] [--bead ID] [--requested-by "<his words>"] [--digest] [--condition KEY] [--dry-run] < body
 //!                     stdout: `mail send: sent <msgid> to <mailbox>[; ask <id>][ (rerouted from operator: <why>)]`
-//!   mail template <kind>
 //!   mail list <mailbox> [--unread]   (first column is the id `read` and `done` take)
 //!   mail read <mailbox> [<message>]
 //!   mail count <mailbox>
 //!   mail done <mailbox> <message> [<note>]
 //!   mail archive <mailbox> <message> --why <text>
-//!   mail unread-age <mailbox>
 //!   mail sendmail [--to <mailbox>]    RFC 5322 on stdin
-//!   mail reconcile                    apply delivered replies to the beads they answer
-//!   mail tidy <mailbox> [--dry-run]
 //!   mail ensure <mailbox>
-//!   mail sweep-dismissed [mailbox]
 
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
@@ -24,8 +19,7 @@ use std::process::ExitCode;
 use mail::bead::BdCli;
 use mail::cmds::{self, SendArgs};
 use mail::env::Env;
-use mail::lc::LcCli;
-use mail::{reconcile, sendmail, tidy};
+use mail::sendmail;
 
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -33,7 +27,7 @@ fn main() -> ExitCode {
     let cmd = it.next().map(String::as_str).unwrap_or("");
     let rest: Vec<String> = it.cloned().collect();
 
-    const OPS: [&str; 13] = ["send", "template", "list", "read", "count", "unread-age", "done", "archive", "sendmail", "reconcile", "tidy", "ensure", "sweep-dismissed"];
+    const OPS: [&str; 8] = ["send", "list", "read", "count", "done", "archive", "sendmail", "ensure"];
     let op = if OPS.contains(&cmd) { cmd } else { "unknown" };
     let run = spira_otel::metrics::Run::begin(spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref(), "mail", op);
     let code = dispatch(cmd, &rest);
@@ -45,18 +39,13 @@ fn dispatch(cmd: &str, rest: &[String]) -> ExitCode {
     let rest = rest.to_vec();
     match cmd {
         "send" => run_send(&rest),
-        "template" => run_template(&rest),
         "list" => run_list(&rest),
         "read" => run_read(&rest),
         "count" => run_count(&rest),
-        "unread-age" => run_unread_age(&rest),
         "done" => run_done(&rest),
         "archive" => run_archive(&rest),
         "sendmail" => run_sendmail(&rest),
-        "reconcile" => run_reconcile(&rest),
-        "tidy" => run_tidy(&rest),
         "ensure" => run_ensure(&rest),
-        "sweep-dismissed" => run_sweep_dismissed(&rest),
         other => {
             eprintln!("mail: unknown command: {other}");
             ExitCode::FAILURE
@@ -176,21 +165,6 @@ fn run_send(args: &[String]) -> ExitCode {
     }
 }
 
-fn run_template(args: &[String]) -> ExitCode {
-    let kind = args.first().cloned().unwrap_or_default();
-    let env = match Env::load() {
-        Ok(e) => e,
-        Err(e) => return fail(e),
-    };
-    match cmds::template(&env.kinds_dir, &kind) {
-        Ok(t) => {
-            println!("{t}");
-            ExitCode::SUCCESS
-        }
-        Err(e) => fail(format!("template: {e}")),
-    }
-}
-
 fn run_list(args: &[String]) -> ExitCode {
     let mailbox = args.first().cloned().unwrap_or_default();
     let unread_only = args.get(1).map(String::as_str) == Some("--unread");
@@ -238,22 +212,6 @@ fn run_count(args: &[String]) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => fail(format!("count: {e}")),
-    }
-}
-
-fn run_unread_age(args: &[String]) -> ExitCode {
-    let mailbox = args.first().cloned().unwrap_or_default();
-    let env = match Env::load() {
-        Ok(e) => e,
-        Err(e) => return fail(e),
-    };
-    match cmds::unread_age(&env, &mailbox) {
-        Ok(Some(secs)) => {
-            println!("{secs}");
-            ExitCode::SUCCESS
-        }
-        Ok(None) => ExitCode::SUCCESS,
-        Err(e) => fail(format!("unread-age: {e}")),
     }
 }
 
@@ -331,57 +289,6 @@ fn run_sendmail(args: &[String]) -> ExitCode {
     }
 }
 
-fn run_reconcile(_args: &[String]) -> ExitCode {
-    let env = match Env::load() {
-        Ok(e) => e,
-        Err(e) => return fail(e),
-    };
-    let bd = match bd_cli(&env) {
-        Ok(b) => b,
-        Err(e) => return fail(e),
-    };
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let r = reconcile::pass(&bd, &LcCli, !env.db.is_empty(), &env.mail_root, &env.run_dir.join("mail-reconcile"), now);
-    println!("reconcile: converged {}, pending {}, refused {}", r.converged, r.pending, r.refused);
-    ExitCode::SUCCESS
-}
-
-fn run_tidy(args: &[String]) -> ExitCode {
-    let mailbox = args.first().cloned().unwrap_or_default();
-    let mut dry_run = false;
-    for a in &args[1.min(args.len())..] {
-        match a.as_str() {
-            "--dry-run" => dry_run = true,
-            other => {
-                eprintln!("mail tidy: unknown option: {other}");
-                return ExitCode::FAILURE;
-            }
-        }
-    }
-    let env = match Env::load() {
-        Ok(e) => e,
-        Err(e) => return fail(e),
-    };
-    if let Err(e) = mail::maildir::mailbox_valid(&mailbox) {
-        return fail(format!("tidy: {e}"));
-    }
-    if env.ask_label.is_empty() {
-        return fail("tidy: ask label does not resolve — refusing to guess one");
-    }
-    let bd = match bd_cli(&env) {
-        Ok(b) => b,
-        Err(e) => return fail(e),
-    };
-    let db_configured = !env.db.is_empty();
-    match tidy::tidy(&bd, db_configured, &env.mail_root, &env.run_dir, &mailbox, &env.ask_label, env.tidy_fresh_s, dry_run) {
-        Ok(r) => {
-            println!("tidy: archived {}, kept {}", r.archived, r.kept);
-            ExitCode::SUCCESS
-        }
-        Err(e) => fail(format!("tidy: {e}")),
-    }
-}
-
 fn run_ensure(args: &[String]) -> ExitCode {
     let mailbox = args.first().cloned().unwrap_or_default();
     let env = match Env::load() {
@@ -395,32 +302,5 @@ fn run_ensure(args: &[String]) -> ExitCode {
     match cmds::ensure(&env, &mailbox) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => fail(format!("ensure: {e}")),
-    }
-}
-
-fn run_sweep_dismissed(args: &[String]) -> ExitCode {
-    let mailbox = args.first().cloned().unwrap_or_else(|| "operator".to_string());
-    let env = match Env::load() {
-        Ok(e) => e,
-        Err(e) => return fail(e),
-    };
-    if let Err(e) = mail::maildir::mailbox_valid(&mailbox) {
-        return fail(format!("sweep-dismissed: {e}"));
-    }
-    let bd = match bd_cli(&env) {
-        Ok(b) => b,
-        Err(e) => return fail(e),
-    };
-    let db_configured = !env.db.is_empty();
-    match cmds::sweep_dismissed(&bd, &LcCli, db_configured, &env.mail_root, &env.index_file, &mailbox, &env.operator_actor) {
-        Ok(cmds::SweepOutcome::NothingToDismiss) => {
-            println!("sweep-dismissed: nothing to dismiss");
-            ExitCode::SUCCESS
-        }
-        Ok(cmds::SweepOutcome::Report(r)) => {
-            println!("sweep-dismissed: dismissed {}, kept {}", r.dismissed, r.kept);
-            ExitCode::SUCCESS
-        }
-        Err(e) => fail(format!("sweep-dismissed: {e}")),
     }
 }

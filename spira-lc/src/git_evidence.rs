@@ -1,9 +1,6 @@
-//! Content-on-base evidence for the migration classifier: an ancestry check, then a
-//! merge-tree fallback — the algorithm lib.sh's bash content check (now retired) used,
-//! ported here because the migration fixture requirement recorded on this bead
-//! prohibits reaching for a commit-subject match instead. Three production shapes are
-//! misclassified by exactly that (see `lifecycle::classify`'s own fixtures for the general
-//! form): a subject that never matched `"spira: land <id>"` or `"<id>:..."`, on work that
+//! Content-on-base evidence: an ancestry check, then a merge-tree fallback — the algorithm
+//! lib.sh's bash content check (now retired) used. A commit-subject match is not evidence:
+//! in production the subject has matched neither `"spira: land <id>"` nor `"<id>:..."` on work that
 //! was demonstrably on base by ancestry or by merge-tree content.
 
 use std::path::Path;

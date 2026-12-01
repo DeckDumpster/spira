@@ -1,5 +1,4 @@
 use crate::credential::Credential;
-use std::io::{Read, Write};
 use std::path::PathBuf;
 
 const MAX_COMMAND_LINE: usize = 4096;
@@ -29,28 +28,6 @@ pub struct Envelope<'a> {
     pub in_reply_to: &'a str,
 }
 
-pub trait Sink {
-    fn deliver(&self, message: &[u8]) -> Result<(), String>;
-
-    /// One accepted message with its envelope: the client is answered `250` on `Ok` and `451`
-    /// on `Err`. A sink that records the session (the scheduler's `submission` source) overrides
-    /// this; the default delivers the message alone.
-    fn accept(&self, envelope: &Envelope, message: &[u8]) -> Result<(), String> {
-        let _ = envelope;
-        self.deliver(message)
-    }
-
-    /// A session outcome the client was refused (auth, sender, relay, size, TLS or delivery),
-    /// with the reason as the audit line names it. The default records nothing beyond the log.
-    fn refused(&self, peer: &str, user: &str, from: &str, reason: &str) {
-        let _ = (peer, user, from, reason);
-    }
-
-    fn log(&self, line: &str) {
-        eprintln!("spira-submission: {line}");
-    }
-}
-
 /// The audit line for one session outcome.
 pub fn attempt_line(peer: &str, user: &str, from: &str, outcome: &str) -> String {
     format!("ts={} peer={peer} user={user:?} from={from:?} {outcome}", crate::clock::iso(crate::clock::now()))
@@ -59,14 +36,6 @@ pub fn attempt_line(peer: &str, user: &str, from: &str, outcome: &str) -> String
 /// The reason in an outcome that was a refusal.
 pub fn refusal_reason(outcome: &str) -> Option<&str> {
     outcome.split_once("refused: ").map(|(_, reason)| reason)
-}
-
-/// The audit line for one session outcome, and, for a refusal, the sink's [`Sink::refused`].
-pub fn attempt(sink: &dyn Sink, peer: &str, user: &str, from: &str, outcome: &str) {
-    sink.log(&attempt_line(peer, user, from, outcome));
-    if let Some(reason) = refusal_reason(outcome) {
-        sink.refused(peer, user, from, reason);
-    }
 }
 
 /// An [`Envelope`] a session owns, handed out with an accepted message.
@@ -96,7 +65,7 @@ pub enum Step {
     Verify { password: String },
     /// A finished DATA phase: deliver it, answer `250` on `Ok` and `451` on `Err`.
     Accept { envelope: OwnedEnvelope, message: Vec<u8> },
-    /// One outcome for the audit line; a refusal also reaches [`Sink::refused`] (see [`attempt`]).
+    /// One outcome for the audit line ([`attempt_line`]); [`refusal_reason`] reads a refusal's.
     Attempt { user: String, from: String, outcome: String },
     /// End the connection.
     Close,
@@ -472,32 +441,6 @@ pub fn verify_credential(p: &Policy, password: &str) -> bool {
     }
 }
 
-/// [`Session`] driven over a blocking stream.
-pub fn serve_session<S: Read + Write>(mut stream: S, p: &Policy, sink: &dyn Sink) {
-    let mut session = Session::new(p.clone());
-    let mut steps: std::collections::VecDeque<Step> = session.start().into();
-    loop {
-        while let Some(step) = steps.pop_front() {
-            match step {
-                Step::Send(text) => {
-                    if stream.write_all(text.as_bytes()).and_then(|_| stream.flush()).is_err() {
-                        return;
-                    }
-                }
-                Step::Attempt { user, from, outcome } => attempt(sink, &p.peer, &user, &from, &outcome),
-                Step::Verify { password } => steps.extend(session.verified(verify_credential(p, &password))),
-                Step::Accept { envelope, message } => steps.extend(session.accepted(sink.accept(&envelope.as_envelope(), &message))),
-                Step::Close => return,
-            }
-        }
-        let mut chunk = [0u8; 4096];
-        match stream.read(&mut chunk) {
-            Ok(0) | Err(_) => return,
-            Ok(n) => steps.extend(session.feed(&chunk[..n])),
-        }
-    }
-}
-
 fn b64_decode(s: &str) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     let (mut acc, mut bits) = (0u32, 0u32);
@@ -588,45 +531,6 @@ fn recipient_allowed(addr: &str, domain: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
-
-    #[derive(Default)]
-    struct Recording {
-        delivered: RefCell<Vec<Vec<u8>>>,
-        refused: RefCell<Vec<String>>,
-    }
-
-    impl Sink for Recording {
-        fn deliver(&self, message: &[u8]) -> Result<(), String> {
-            self.delivered.borrow_mut().push(message.to_vec());
-            Ok(())
-        }
-
-        fn refused(&self, peer: &str, user: &str, from: &str, reason: &str) {
-            self.refused.borrow_mut().push(format!("{peer}|{user}|{from}|{reason}"));
-        }
-
-        fn log(&self, _: &str) {}
-    }
-
-    #[test_id(taiwme9)]
-    #[test]
-    fn a_refused_outcome_reaches_the_sink_with_its_reason_and_an_accepted_one_does_not() {
-        let s = Recording::default();
-        attempt(&s, "10.0.0.3:6666", "ryan", "x@y", "rcpt: refused: relay denied to \"a@b\"");
-        attempt(&s, "10.0.0.3:6666", "ryan", "", "auth: accepted");
-        assert_eq!(*s.refused.borrow(), ["10.0.0.3:6666|ryan|x@y|relay denied to \"a@b\""]);
-    }
-
-    #[test_id(tqnt2h4)]
-    #[test]
-    fn the_default_accept_delivers_the_message_alone() {
-        let s = Recording::default();
-        let to = vec!["c@spira".to_string()];
-        let env = Envelope { peer: "p", user: "u", from: "f", to: &to, message_id: "<m>", in_reply_to: "" };
-        assert_eq!(s.accept(&env, b"hello"), Ok(()));
-        assert_eq!(*s.delivered.borrow(), [b"hello".to_vec()]);
-    }
 
     fn policy() -> Policy {
         Policy { host: "h".into(), user: "ryan".into(), from: "me@example.org".into(), rcpt_domain: "spira".into(), password_file: "unused".into(), max_message_bytes: 16, peer: "p:1".into() }
@@ -740,48 +644,4 @@ mod tests {
         assert!(sent(&steps).ends_with("552 5.3.4 message too large\r\n250 2.0.0 ok\r\n"), "{}", sent(&steps));
     }
 
-    struct Duplex {
-        input: std::io::Cursor<Vec<u8>>,
-        output: Vec<u8>,
-    }
-
-    impl Read for Duplex {
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            self.input.read(buf)
-        }
-    }
-
-    impl Write for Duplex {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.output.write(buf)
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    #[test_id(tftjks1)]
-    #[test]
-    fn serve_session_drives_the_session_over_a_blocking_stream_and_reaches_the_sink() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = testkit::TempDir::new("serve-session");
-        let pw = dir.path().join("pw");
-        std::fs::write(&pw, "hunter2\n").unwrap();
-        std::fs::set_permissions(&pw, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let p = Policy { password_file: pw, max_message_bytes: 1024, ..policy() };
-        let script = format!(
-            "AUTH PLAIN {}\r\nMAIL FROM:<me@example.org>\r\nRCPT TO:<elsewhere@example.net>\r\nRCPT TO:<c@spira>\r\nDATA\r\nMessage-ID: <m>\r\n\r\nhi\r\n.\r\nAUTH PLAIN {}\r\nQUIT\r\n",
-            b64("\0ryan\0hunter2"),
-            b64("\0ryan\0nope")
-        );
-        let mut stream = Duplex { input: std::io::Cursor::new(script.into_bytes()), output: Vec::new() };
-        let sink = Recording::default();
-        serve_session(&mut stream, &p, &sink);
-        let out = String::from_utf8(stream.output).unwrap();
-        let codes: Vec<&str> = out.lines().map(|l| &l[..3]).collect();
-        assert_eq!(codes, ["220", "235", "250", "550", "250", "354", "250", "503", "221"], "{out}");
-        assert_eq!(*sink.delivered.borrow(), [b"Message-ID: <m>\n\nhi\n".to_vec()]);
-        assert_eq!(*sink.refused.borrow(), ["p:1|ryan|me@example.org|relay denied to \"elsewhere@example.net\""]);
-    }
 }

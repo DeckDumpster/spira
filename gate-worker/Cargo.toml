@@ -2,28 +2,16 @@
 name = "gate-worker"
 version = "1.0.0"
 edition = "2021"
-description = "gate-worker — drains the gate queue one branch at a time, owns the gate tree's lock wait, and files each gate's verdict for the landing pass to apply."
+description = "gate-worker — the lock wait a gate is given and how its status is read as a verdict, for the scheduler's gate.worker task."
 
 [lib]
 name = "gate_worker"
 path = "src/lib.rs"
 
-[[bin]]
-name = "gate-worker"
-path = "src/main.rs"
-
 [features]
-integration = ["gate/integration", "landing-pass/integration", "spira-config/integration", "spira-otel/integration", "spira-store/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration"]
+integration = ["landing-pass/integration", "spira-test-id/integration"]
 [dependencies]
-spira-otel = { path = "../spira-otel" }
 landing-pass = { path = "../landing-pass" }
-libc = "0.2"
-gate = { path = "../gate" }
-serde_json = "1"
-spira-store = { path = "../spira-store" }
-tsd = { path = "../tsd" }
-spira-config = { path = "../spira-config" }
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }
-testkit = { path = "../testkit" }

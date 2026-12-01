@@ -42,7 +42,6 @@ pub struct Config {
     pub window_secs: u64,
     pub baseline: u64,
     pub repeat_secs: u64,
-    pub max_files: usize,
 }
 
 fn num(v: &Value) -> Option<i64> {
@@ -87,20 +86,6 @@ pub fn parse(json: &str) -> Result<(i64, Vec<Class>), String> {
         });
     }
     Ok((now, out))
-}
-
-pub fn parse_state(raw: &str) -> BTreeMap<String, i64> {
-    raw.lines()
-        .filter_map(|l| l.rsplit_once('\t'))
-        .filter_map(|(k, t)| Some((k.to_string(), t.parse().ok()?)))
-        .collect()
-}
-
-pub fn render_state(state: &BTreeMap<String, i64>) -> String {
-    state.iter().fold(String::new(), |mut out, (k, t)| {
-        out.push_str(&format!("{k}\t{t}\n"));
-        out
-    })
 }
 
 /// Classes over baseline that were not filed within the repeat window, worst first.
@@ -152,43 +137,6 @@ pub fn body(c: &Class, cfg: &Config) -> String {
     }
     b.push_str("\nFind why the caller repeats a move the machine refuses and fix the caller or the machine; `spira-lc ops-bead <bead>` shows the whole timeline.\n");
     b
-}
-
-pub struct Outcome {
-    pub filed: Vec<String>,
-    pub failed: Vec<String>,
-    pub deferred: usize,
-    pub state: BTreeMap<String, i64>,
-}
-
-/// Files at most `max_files` due classes through `file(title, body)`. A class is recorded as
-/// filed only when the filing succeeded, so a failure is retried on the next pass.
-pub fn pass(
-    classes: &[Class],
-    now: i64,
-    cfg: &Config,
-    mut state: BTreeMap<String, i64>,
-    file: &mut dyn FnMut(&str, &str) -> Result<(), String>,
-) -> Outcome {
-    let due = due(classes, cfg, &state, now);
-    let deferred = due.len().saturating_sub(cfg.max_files);
-    let (mut filed, mut failed) = (Vec::new(), Vec::new());
-    for c in due.into_iter().take(cfg.max_files) {
-        match file(&c.title(), &body(c, cfg)) {
-            Ok(()) => {
-                state.insert(c.key(), now);
-                filed.push(c.title());
-            }
-            Err(e) => failed.push(format!("{}: {e}", c.title())),
-        }
-    }
-    state.retain(|_, t| now - *t < (cfg.repeat_secs as i64).saturating_mul(7));
-    Outcome {
-        filed,
-        failed,
-        deferred,
-        state,
-    }
 }
 
 /// The refused events of the last `window` seconds, from the store over `client`.

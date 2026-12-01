@@ -1,6 +1,7 @@
-//! Provisioning for spira-submission: the tailnet address, a renewed tailscale certificate, the
-//! password file derived from the IMAP users file, and the firewall rule. Every effect on the
-//! host goes through [`Host`], so the decisions here are testable without tailscale or root.
+//! The readings and writes provisioning spira-submission is made of: the tailnet address, the
+//! tailscale certificate, the password file derived from the IMAP users file, and the firewall
+//! rule. The scheduler's `submission-provision` task decides; effects on the host go through
+//! [`Host`], so they are testable without tailscale or root.
 
 use spira_config::bounded::Counted as _;
 use crate::clock;
@@ -39,9 +40,6 @@ pub fn defaults(dir: &Path, cert: &str, key: &str, user: &str, rcpt_domain: &str
     ]
 }
 
-/// What a provisioning run that changed the listener's inputs says instead of restarting it.
-pub const SOURCE_PICKS_UP: &str = "the scheduler's submission source picks this up: the certificate, key and password on its next connection, a first configuration on its next config read";
-
 pub const OPERATOR_NOTE: &str = "tailscale will not issue a certificate to this user; run once: sudo tailscale set --operator=$USER";
 
 pub fn needs_operator(err: &str) -> bool {
@@ -75,41 +73,28 @@ impl Host for RealHost {
 
 #[derive(Debug, Clone)]
 pub struct Plan {
-    pub toml_spec: String,
     pub addr: String,
     pub cert: String,
-    pub key: String,
     pub password_file: String,
-    pub from: String,
     pub user: String,
     pub port: u16,
-    pub rcpt_domain: String,
     pub users_file: String,
-    pub dir: PathBuf,
     pub ufw_conf: PathBuf,
-    /// The `spira-config` that writes the provisioned values: the declared release's.
-    pub spira_config: String,
 }
 
 impl Plan {
-    pub fn from_spira(dir: PathBuf, ufw_conf: PathBuf) -> Result<Plan, String> {
+    pub fn from_spira(ufw_conf: PathBuf) -> Result<Plan, String> {
         let get = spira_config::process::cfg;
         let port: u16 = get("SPIRA_SUBMISSION_PORT")?.trim().parse().map_err(|e| format!("SPIRA_SUBMISSION_PORT does not parse: {e}"))?;
         let s = |k: &str| get(k).map(|v| v.trim().to_string());
         Ok(Plan {
-            toml_spec: spira_config::process::spec()?,
             addr: s("SPIRA_SUBMISSION_ADDR")?,
             cert: s("SPIRA_SUBMISSION_CERT")?,
-            key: s("SPIRA_SUBMISSION_KEY")?,
             password_file: s("SPIRA_SUBMISSION_PASSWORD_FILE")?,
-            from: s("SPIRA_SUBMISSION_FROM")?,
             user: s("SPIRA_SUBMISSION_USER")?,
             port,
-            rcpt_domain: s("SPIRA_SUBMISSION_RCPT_DOMAIN")?,
             users_file: s("SPIRA_SUBMISSION_USERS_FILE")?,
-            dir,
             ufw_conf,
-            spira_config: spira_config::release_env::tool("spira-config")?,
         })
     }
 }
@@ -224,10 +209,6 @@ pub fn derive_line(users: &str, user: &str) -> Option<String> {
     })
 }
 
-fn derived(plan: &Plan) -> Result<String, Password> {
-    derived_of(&plan.users_file, &plan.user)
-}
-
 fn derived_of(users_file: &str, user: &str) -> Result<String, Password> {
     let text = std::fs::read_to_string(users_file).map_err(|e| Password::NoSource(format!("{users_file}: {e}")))?;
     derive_line(&text, user).ok_or_else(|| Password::NoSource(format!("{users_file} has no entry for {user}")))
@@ -282,123 +263,6 @@ pub fn cert_days(cert: &Path, now: i64) -> Option<i64> {
     let f = std::fs::File::open(cert).ok()?;
     let der = rustls_pemfile::certs(&mut std::io::BufReader::new(f)).next()?.ok()?;
     Some((clock::not_after(&der)? - now).div_euclid(86400))
-}
-
-#[derive(Debug, Default)]
-pub struct Report {
-    pub notes: Vec<String>,
-    pub errors: Vec<String>,
-}
-
-pub fn provision(host: &dyn Host, plan: &Plan) -> Report {
-    let mut r = Report::default();
-    // Whether a value the listener reads changed: said once, never a restart. The listener is the
-    // scheduler's `submission` source; it reads the certificate, key and password per
-    // connection and re-reads its config while dormant, so nothing here restarts anything.
-    let mut changed = false;
-    let layer = plan.toml_spec.rsplit(':').next().unwrap_or("").to_string();
-    let mut eff = plan.clone();
-
-    let ip = host.run(&["tailscale", "ip", "-4"]).ok().and_then(|o| tailnet_ip(&o));
-    let name = host.run(&["tailscale", "status", "--json"]).ok().and_then(|o| dns_name(&o));
-    if ip.is_none() {
-        r.notes.push("tailscale is not up: no tailnet address, certificate or firewall rule to provision".into());
-    }
-
-    let set = |r: &mut Report, key: &str, value: &str, changed: &mut bool| -> bool {
-        match host.run(&[&plan.spira_config, "set", &format!("spira.{key}"), value, &layer]) {
-            Ok(_) => {
-                r.notes.push(format!("set spira.{key} = {value}"));
-                *changed = true;
-                true
-            }
-            Err(e) => {
-                r.errors.push(format!("cannot set spira.{key}: {e}"));
-                false
-            }
-        }
-    };
-    let want_addr = if eff.addr.is_empty() { ip.clone().unwrap_or_default() } else { eff.addr.clone() };
-    if !want_addr.is_empty() {
-        let [(_, cert), (_, key), password, from, addr] = defaults(&plan.dir, &eff.cert, &eff.key, &plan.user, &plan.rcpt_domain, &want_addr);
-        if let Err(e) = std::fs::create_dir_all(&plan.dir).and_then(|_| std::fs::set_permissions(&plan.dir, std::fs::Permissions::from_mode(0o700))) {
-            r.errors.push(format!("{}: {e}", plan.dir.display()));
-        }
-
-        let mut obtained = Path::new(&cert).is_file() && Path::new(&key).is_file();
-        if let Some(name) = &name {
-            let now = host.now();
-            let days = cert_days(Path::new(&cert), now);
-            if renew_due(obtained, days) {
-                let before = (std::fs::read(&cert).ok(), std::fs::read(&key).ok());
-                match host.run(&["tailscale", "cert", "--cert-file", &cert, "--key-file", &key, name]) {
-                    Err(e) if needs_operator(&e) => r.notes.push(format!("{OPERATOR_NOTE} (tailscale cert {name}: {e})")),
-                    Err(e) => r.errors.push(format!("tailscale cert {name}: {e}")),
-                    Ok(_) => {
-                        let _ = std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600));
-                        let after = (std::fs::read(&cert).ok(), std::fs::read(&key).ok());
-                        if after != before {
-                            r.notes.push(format!("renewed the certificate for {name}"));
-                            changed = true;
-                        } else {
-                            r.notes.push(format!("tailscale cert left the certificate unchanged ({} days left)", cert_days(Path::new(&cert), now).map_or("?".into(), |d| d.to_string())));
-                        }
-                    }
-                }
-                obtained = Path::new(&cert).is_file() && Path::new(&key).is_file();
-            } else {
-                r.notes.push(format!("certificate for {name} has {} days left", days.unwrap_or(0)));
-            }
-        }
-
-        if obtained {
-            for ((k, default), cur) in [("submission_cert", cert), ("submission_key", key), password, from, addr].into_iter().zip([&mut eff.cert, &mut eff.key, &mut eff.password_file, &mut eff.from, &mut eff.addr]) {
-                if cur.is_empty() && set(&mut r, k, &default, &mut changed) {
-                    *cur = default;
-                }
-            }
-        } else if eff.addr.is_empty() {
-            r.notes.push("no certificate yet: spira.submission_* left unset, submission stays not configured".into());
-        }
-    }
-
-    if !plan.users_file.is_empty() && !eff.password_file.is_empty() && !eff.addr.is_empty() {
-        match password_state(&eff, &eff.password_file) {
-            Password::Ok => {}
-            Password::NoSource(e) => r.errors.push(format!("password source unusable: {e}")),
-            _ => match derived(&eff) {
-                Ok(line) => match write_private(Path::new(&eff.password_file), format!("{line}\n").as_bytes()) {
-                    Ok(()) => r.notes.push(format!("wrote {} from {}", eff.password_file, plan.users_file)),
-                    Err(e) => r.errors.push(e),
-                },
-                Err(Password::NoSource(e)) => r.errors.push(format!("password source unusable: {e}")),
-                Err(_) => {}
-            },
-        }
-    }
-
-    if let (Some(ip), false) = (&ip, eff.addr.is_empty()) {
-        match host.run(&["ip", "-o", "-4", "addr", "show"]).ok().and_then(|o| iface_for(ip, &o)) {
-            None => r.errors.push(format!("no interface owns {ip}: cannot place the firewall rule")),
-            Some(iface) => match firewall_state(host, &eff, &iface) {
-                Firewall::Closed => {
-                    let cmd = allow_command(&iface, eff.port);
-                    let argv: Vec<&str> = cmd.iter().map(String::as_str).collect();
-                    match host.run(&argv) {
-                        Ok(_) => r.notes.push(format!("opened {}/tcp on {iface}", eff.port)),
-                        Err(e) => r.errors.push(format!("cannot open {}/tcp on {iface} ({e}); as root: {}", eff.port, cmd[2..].join(" "))),
-                    }
-                }
-                Firewall::Unknown(e) => r.errors.push(format!("cannot read the firewall ({e}); as root: {}", allow_command(&iface, eff.port)[2..].join(" "))),
-                Firewall::Open | Firewall::Absent => {}
-            },
-        }
-    }
-
-    if changed {
-        r.notes.push(SOURCE_PICKS_UP.into());
-    }
-    r
 }
 
 fn operator_granted(host: &dyn Host) -> Option<bool> {

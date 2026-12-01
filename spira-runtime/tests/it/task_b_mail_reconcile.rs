@@ -58,6 +58,19 @@ fn t3_a_reply_steps_to_complete_once_and_a_second_complete_is_refused() {
     assert_eq!(names(&acts).into_iter().filter(|n| *n != spira_runtime::watchers::WATCH_PUBLISH).collect::<Vec<_>>(), [task::INBOX], "an abandoned step is said once");
 }
 
+#[test_id(t9e6bqu)]
+#[test]
+fn a_work_bead_is_noted_and_its_ask_hold_lifted_only_as_the_answered_mail_routes_it() {
+    let routed = |kind: &str, bead: &str, work: &str| {
+        let mut r = reply("m1", kind, &[]);
+        r.orig = Some(Orig { bead: bead.into(), kind: kind.into(), work_bead: work.into(), subject: "decide X".into() });
+        names(&task::plan(&r, 1)).into_iter().map(str::to_string).collect::<Vec<_>>()
+    };
+    assert_eq!(routed("question", "", "sp-w1"), [task::NOTE, task::LIFT], "a routed question notes the work bead and closes nothing");
+    assert_eq!(routed("question", "sp-q1", "sp-w1"), [task::CLOSE, task::LIFT, task::ANSWER], "an ask about a work bead lifts its hold");
+    assert_eq!(routed("alert", "sp-w1", ""), [task::NOTE], "a notice notes its bead, closes and lifts nothing");
+}
+
 #[test_id(tted4yl)]
 #[test]
 fn t4_its_effects_are_runnable_and_the_module_spawns_neither_bdq_nor_spira_lc() {
@@ -81,6 +94,7 @@ fn marked(cfg: &spira_runtime::tasks::b::kit::Cfg, effect: &str, ok: bool, body:
     serde_json::from_str::<task::Job>(&acts[0].input).unwrap().step
 }
 
+// covers: UC-operator-channel-19
 #[test_id(t3mc0o8)]
 #[test]
 fn a_close_refusal_is_the_runners_typed_answer_not_text_in_the_failure() {

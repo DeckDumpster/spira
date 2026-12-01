@@ -16,4 +16,3 @@ landing-pass/src/signals.rs
 round-vm/src/cli.rs
 strand/src/main.rs
 watchd/src/main.rs
-watchtower/src/main.rs

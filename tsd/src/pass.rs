@@ -2,7 +2,7 @@
 //! A pass that ends with no record is a lost verified result, so the record is a closed shape
 //! that refuses what it cannot place: an unknown cause is an error, never a free-text string.
 
-use serde_json::{Map, Value};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -258,44 +258,14 @@ pub fn exactly_one(text: &str, expected: &[(&str, &str, &str)]) -> Result<(), St
     }
 }
 
-/// Reads `key=value` fields from a CLI into a record: the door for lanes that are not round-vm.
-pub fn from_args(args: &[String]) -> Result<PassRecord, String> {
-    let mut m: Map<String, Value> = Map::new();
-    let mut members = Vec::new();
-    let mut i = 0;
-    while i < args.len() {
-        let key = args[i].strip_prefix("--").ok_or_else(|| format!("unexpected argument {:?}", args[i]))?;
-        i += 1;
-        let val = args.get(i).ok_or_else(|| format!("--{key} needs a value"))?;
-        i += 1;
-        match key {
-            "members" => members = val.split(',').filter(|s| !s.is_empty()).map(str::to_string).collect(),
-            "repo" | "batch" | "pass" | "instance-type" | "where" | "cause" | "detail" => {
-                m.insert(key.replace('-', "_"), Value::String(val.clone()));
-            }
-            "vcpus" | "capacity-wait-s" | "boot-s" | "build-s" | "suites-s" | "attribution-s" => {
-                let n: u64 = val.parse().map_err(|_| format!("--{key} must be a whole number"))?;
-                m.insert(key.replace('-', "_"), Value::from(n));
-            }
-            other => return Err(format!("unknown option --{other}")),
-        }
-    }
-    m.insert("members".into(), members.into());
-    m.entry("instance_type").or_insert(Value::String(String::new()));
-    for k in ["capacity_wait_s", "boot_s", "build_s", "suites_s", "attribution_s"] {
-        m.entry(k).or_insert(Value::from(0));
-    }
-    m.insert("where".into(), m.get("where").cloned().ok_or("--where is required")?);
-    let rec = PassRecord::from_row(&Value::Object(m))?;
-    if rec.place == Place::Ec2 {
-        return Err("where ec2 only reads old rows: no pass runs there".into());
-    }
-    Ok(rec)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn record(place: &str, cause: &str) -> PassRecord {
+        let row = serde_json::json!({"repo": "r", "batch": "b", "pass": "1", "instance_type": "", "where": place, "cause": cause, "capacity_wait_s": 0, "boot_s": 0, "build_s": 0, "suites_s": 0});
+        PassRecord::from_row(&row).unwrap()
+    }
 
     #[test_id(tau6rtk)]
     #[test]
@@ -311,15 +281,13 @@ mod tests {
     fn a_host_round_is_a_place_a_row_can_carry() {
         assert_eq!(Place::parse("host"), Ok(Place::Host));
         assert_eq!(Place::Host.as_str(), "host");
-        let a: Vec<String> = "--repo r --batch b --pass 1 --where host --cause green".split(' ').map(String::from).collect();
-        assert_eq!(from_args(&a).unwrap().place, Place::Host);
+        assert_eq!(record("host", "green").place, Place::Host);
     }
 
     #[test_id(tszwihb)]
     #[test]
     fn a_pass_carries_its_attribution_seconds_and_an_older_row_reads_as_zero() {
-        let a: Vec<String> = "--repo r --batch b --pass 1 --where host --cause green --attribution-s 42".split(' ').map(String::from).collect();
-        let r = from_args(&a).unwrap();
+        let r = PassRecord { attribution_s: 42, ..record("host", "green") };
         let mut row: serde_json::Map<String, Value> = r.fields().into_iter().collect();
         assert_eq!(row["attribution_s"], Value::from(42));
         assert_eq!(PassRecord::from_row(&Value::Object(row.clone())).unwrap().attribution_s, 42);
@@ -337,31 +305,18 @@ mod tests {
         assert_eq!(Cause::from_exit(3, false), Cause::Infra);
     }
 
-    #[test_id(t7t7jex)]
+    #[test_id(twoqnzn)]
     #[test]
-    fn an_old_ec2_row_still_reads_and_no_new_one_can_be_written() {
-        let a: Vec<String> = "--repo r --batch b --pass 1 --where proxmox --cause green".split(' ').map(String::from).collect();
-        let mut row: serde_json::Map<String, Value> = from_args(&a).unwrap().fields().into_iter().collect();
+    fn an_old_ec2_row_still_reads() {
+        let mut row: serde_json::Map<String, Value> = record("proxmox", "green").fields().into_iter().collect();
         row.insert("where".into(), "ec2".into());
         assert_eq!(PassRecord::from_row(&Value::Object(row)).unwrap().place, Place::Ec2);
-        let a: Vec<String> = "--repo r --batch b --pass 1 --where ec2 --cause green".split(' ').map(String::from).collect();
-        assert!(from_args(&a).unwrap_err().contains("old rows"));
-    }
-
-    #[test_id(txgjudi)]
-    #[test]
-    fn from_args_builds_a_forge_batch_record() {
-        let a: Vec<String> = "--repo r --batch b --pass 1 --where proxmox --cause vm-lost --vcpus 8 --members a,b".split(' ').map(String::from).collect();
-        let r = from_args(&a).unwrap();
-        assert_eq!((r.cause, r.vcpus, r.members.len()), (Cause::VmLost, Some(8), 2));
-        assert!(from_args(&["--repo".into(), "r".into()]).is_err());
     }
 
     #[test_id(tl5iecn)]
     #[test]
     fn a_pass_carries_its_unit_timings_through_its_row_and_an_older_row_reads_them_as_empty() {
-        let a: Vec<String> = "--repo r --batch b --pass 1 --where proxmox --cause green".split(' ').map(String::from).collect();
-        let mut r = from_args(&a).unwrap();
+        let mut r = record("proxmox", "green");
         (r.unit_build_secs, r.unit_run_secs, r.unit_tests, r.unit_slowest) = (41, 73, 12, "a/t:2.5".into());
         let mut row: serde_json::Map<String, Value> = r.fields().into_iter().collect();
         assert_eq!(PassRecord::from_row(&Value::Object(row.clone())).unwrap(), r);
@@ -375,8 +330,7 @@ mod tests {
     #[test_id(td1hoqy)]
     #[test]
     fn a_pass_records_its_disk_peak_through_its_row_and_an_unread_one_stays_null() {
-        let a: Vec<String> = "--repo r --batch b --pass 1 --where proxmox --cause green".split(' ').map(String::from).collect();
-        let mut r = from_args(&a).unwrap();
+        let mut r = record("proxmox", "green");
         assert_eq!(r.disk_peak_b, None);
         r.disk_peak_b = Some(4_000_000_000);
         let row: serde_json::Map<String, Value> = r.fields().into_iter().collect();

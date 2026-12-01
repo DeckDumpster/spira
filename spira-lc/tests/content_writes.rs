@@ -1112,20 +1112,6 @@ fn a_failed_admin_store_statement_exits_non_zero_with_the_servers_error() {
     assert_eq!(out, "");
 }
 
-#[test_id(ttzsfev)]
-#[test]
-fn the_exporters_event_query_answers_rows_it_can_parse_and_stamp() {
-    let Some(store) = Store::up() else { return };
-    let lc = Lc::new(&store, "ax", "");
-    let bead = store.create_bead();
-    store.sql(&format!("INSERT INTO events (id, issue_id, event_type, actor, new_value, created_at) VALUES (UUID(), '{bead}', 'claimed', 'dwarf-1', NULL, '2026-09-15 10:00:00'), (UUID(), '{bead}', 'closed', 'dwarf-1', 'done', '2026-09-15 11:00:00')"));
-    let (rc, out, err) = admin_store(&lc, &["sql", "--json"], &tsd_lifecycle_export::legacy_events_query("2026-09-15T10:30:00Z"));
-    assert_eq!(rc, 0, "{err}");
-    let events: Vec<tsd_lifecycle_export::BdAuditEvent> = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"));
-    assert_eq!(events.iter().map(|e| (e.event_type.as_str(), e.created_at.as_str())).collect::<Vec<_>>(), [("closed", "2026-09-15T11:00:00Z")]);
-    assert!(tsd::parse_ts(&events[0].created_at).is_some());
-}
-
 #[test_id(tktq8jo)]
 #[test]
 fn changed_after_lists_a_bead_whose_only_change_is_a_label_add_and_not_an_untouched_one() {

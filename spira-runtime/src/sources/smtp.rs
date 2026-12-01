@@ -312,7 +312,6 @@ pub mod test_client {
             user: "ryan".into(),
             from: "me@example.org".into(),
             rcpt_domain: "spira".into(),
-            sendmail: vec![],
         };
         let delivery = Delivery { run_dir: run.clone(), home: run, mail_root: dir.path().join("mail"), mute: true };
         Box_ { dir, cfg, delivery }

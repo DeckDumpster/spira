@@ -32,7 +32,7 @@ pub fn save_state(path: &Path, state: &StateMap) -> std::io::Result<()> {
 
 /// Which streak (`since`) each invariant last alerted for — the persisted half of
 /// [`crate::alert::should_alert`]'s dedup, shared by every caller of the alert path
-/// (reconciler-alert, reconciler-flow) instead of each keeping its own copy of this file
+/// (reconciler-flow among them) instead of each keeping its own copy of this file
 /// format.
 pub type AlertedSinceMap = BTreeMap<String, u64>;
 

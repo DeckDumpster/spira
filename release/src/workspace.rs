@@ -9,7 +9,7 @@ use std::path::Path;
 /// its explicit `[[bin]]` tables, or (when it has none) the package name when
 /// `src/main.rs` exists (cargo's own default). THE SOURCE OF TRUTH, not the Makefile's
 /// `install` list — that list is hand-maintained prose and had already drifted as of
-/// 2026-09-29 (missing reconciler-alert, lifecycle-guard, spira-lc and test-plan, all
+/// 2026-09-29 (missing lifecycle-guard, spira-lc and test-plan, all
 /// already built and already running). A list that must be remembered and edited by hand
 /// for every new binary crate is exactly the failure mode this bead exists to close: the
 /// workspace's own manifests cannot go stale relative to what cargo actually builds.

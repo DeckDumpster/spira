@@ -149,7 +149,7 @@ fn overrides_key(dir: &Path) -> Option<String> {
 }
 
 /// One `<exporter> <mode>` run under `timeout` (`lifecycle` brings the `bead-stage` family up to the
-/// lifecycle log, `check` fails when it trails the log); a failed run names its exit code and what it said on stderr.
+/// lifecycle log); a failed run names its exit code and what it said on stderr.
 pub fn exporter_run(bin: &str, mode: &str) -> Result<(), String> {
     // FORK-EDGE: sibling binary tsd-lifecycle-export (the bead-stage exporter).
     let out = spira_config::bounded::bounded(bin).arg(mode).stdin(Stdio::null()).output().map_err(|e| format!("{bin}: {e}"))?;

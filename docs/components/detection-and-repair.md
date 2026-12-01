@@ -62,7 +62,6 @@ disk on a fixed cadence regardless of any finding.
 | `reconciler-engine` | Hysteresis, alert rules, the hold sweep and the goodput loop, as a library | [README](../../reconciler-engine/README.md) |
 | `reconciler` | Fourteen structural invariants with one remedy each; hosts the hold sweep | [README](../../reconciler/README.md) |
 | `reconciler-flow` | Flow invariants: backlog, velocity, dwell, rework, round health | [README](../../reconciler-flow/README.md) |
-| `reconciler-alert` | The engine's alert rules as a program; no caller in the harness | [README](../../reconciler-alert/README.md) |
 | `desired-state` | The desired-state composite and the section and intent schemas | [README](../../desired-state/README.md) |
 | `heimdall` | Judges whether the loop is running; conditions and alarm topics | [README](../../heimdall/README.md) |
 | `czar-pass` | Refuses a Czar default that disables or relaxes a check (`--lint-default`); detects nothing | [README](../../czar-pass/README.md) |
@@ -115,11 +114,8 @@ Where two detectors both act on one condition, the reader gets two signals: for 
 mail and an alarm, for a held queue lock the same pair, for slow reads two alarms under different
 references. Nothing reconciles them.
 
-Two pieces of logic exist twice. The mail that reports a reconciler gap is composed in `reconciler` and
-again in `reconciler-alert`, both from `reconciler_engine::alert`; `reconciler-alert` is uncalled. And the
-moot-sweep of operator asks exists in `watchtower`'s sweep module while the scheduler runs its own task for
-the same purpose. The standalone programs of this group (`watchtower`, `strand`, `perf-watch`,
-`refusal-watch`, `mimir-trigger`) repeat passes the scheduler already runs from the libraries.
+The standalone programs of this group (`strand`, `mimir-trigger`) repeat passes the scheduler already runs
+from the libraries.
 
 ## Contracts with other groups
 
