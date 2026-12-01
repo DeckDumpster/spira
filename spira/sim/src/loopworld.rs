@@ -638,7 +638,7 @@ fn batcher_assemble(w: &World, input: &str) -> Result<String, String> {
             merged.push((id.clone(), tip.clone()));
         }
     }
-    json(&bl::Assembled { merged, conflicts, base_conflicts, wt: format!("sim/wt/{}", bl::digest(&leg.round_key)), base: leg.base, suites: true, ..bl::Assembled::default() })
+    json(&bl::Assembled { merged, conflicts, base_conflicts, wt: format!("sim/wt/{}", bl::digest(&leg.round_key)), base: leg.base, ..bl::Assembled::default() })
 }
 
 pub fn batcher_round_open(w: &World, input: &str) -> Result<String, String> {
