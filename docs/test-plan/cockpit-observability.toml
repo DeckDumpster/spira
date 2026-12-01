@@ -14,7 +14,7 @@ statement = "`SP_AT` is stamped before any section data; `SP_WINDOW_HOURS`, `SP_
 [[use_case]]
 id = "UC-cockpit-observability-06"
 tier = "T2"
-statement = "a collector pass killed by TERM/INT/HUP removes its `.cockpit.*` temp, re-raises (exits 128+signo), and never disturbs the published `cockpit.env`; orphan temps are swept at startup by `cockpit-collect` (sp-kt4l3, formerly swept separately by `cockpit.sh` and `collect.sh`)"
+statement = "a collector pass killed by TERM/INT/HUP removes its `.cockpit.*` temp, re-raises (exits 128+signo), and never disturbs the published `cockpit.env`"
 
 [[use_case]]
 id = "UC-cockpit-observability-07"

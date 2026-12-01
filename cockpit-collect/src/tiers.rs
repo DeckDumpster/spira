@@ -328,24 +328,6 @@ pub fn slots_sample(run_dir: &Path, fields_text: &str) -> Result<String, String>
     Ok(String::new())
 }
 
-/// Removes the `.cockpit.*` temps a crashed publish left behind.
-pub fn sweep_stale_snapshot_tmps(run_dir: &std::path::Path) {
-    let mut n = 0;
-    if let Ok(entries) = std::fs::read_dir(run_dir) {
-        for e in entries.flatten() {
-            let name = e.file_name();
-            let name = name.to_string_lossy();
-            if name.starts_with(".cockpit.")
-                && std::fs::remove_file(e.path()).is_ok() {
-                    n += 1;
-                }
-        }
-    }
-    if n > 0 {
-        eprintln!("cockpit-collect: swept {n} stale temp(s) from {}", run_dir.display());
-    }
-}
-
 /// The history row's values, every column but `ts`, as the snapshot at `snap_path` holds them.
 fn history_values(snap_path: &Path) -> String {
     let snap: HashMap<String, String> = std::fs::read_to_string(snap_path).unwrap_or_default().lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.to_string(), v.trim_matches('\'').to_string())).collect();
@@ -355,7 +337,6 @@ fn history_values(snap_path: &Path) -> String {
 }
 
 const HIST_COLS: &str = "ts,tok_win,tok_dwarf_win,tok_sess_win,tok_dwarf_turns,tok_sess_turns,ratelim_5h,ratelim_7d";
-/// Named outside the `.cockpit.*` temps [`sweep_stale_snapshot_tmps`] removes.
 const HIST_LOCK: &str = ".cockpit-history.lock";
 
 /// `append_history`: read the snapshot back (never the probe's own in-memory output — the
@@ -764,8 +745,6 @@ mod tests {
             }
         });
         assert_eq!(whole_rows(run.path()).len(), THREADS * APPENDS);
-        sweep_stale_snapshot_tmps(run.path());
-        assert!(run.path().join(HIST_LOCK).exists(), "the startup sweep leaves the lock alone");
     }
 
     #[test_id(t84lcew)]
@@ -813,22 +792,6 @@ mod tests {
         std::fs::create_dir(run.path().join(HIST_LOCK)).unwrap();
         append_history(run.path());
         assert!(!run.path().join("cockpit-history.csv").exists());
-    }
-
-    // covers: UC-cockpit-observability-06
-    #[test_id(tn2k7qw)]
-    #[test]
-    fn startup_sweep_removes_orphaned_snapshot_temps_and_leaves_the_published_snapshot() {
-        let dir = testkit::TempDir::new("cc-sweep");
-        let run = dir.path();
-        std::fs::write(run.join("cockpit.env"), "SP_AT='1'\n").unwrap();
-        std::fs::write(run.join(".cockpit.99999"), "").unwrap();
-        std::fs::write(run.join(".cockpit.orphan"), "").unwrap();
-        std::fs::write(run.join("cockpit-history.csv"), "h\n").unwrap();
-        sweep_stale_snapshot_tmps(run);
-        let left: Vec<String> = std::fs::read_dir(run).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-        assert!(!left.iter().any(|n| n.starts_with(".cockpit.")), "{left:?}");
-        assert!(left.contains(&"cockpit.env".to_string()) && left.contains(&"cockpit-history.csv".to_string()), "{left:?}");
     }
 
     // covers: UC-cockpit-observability-02

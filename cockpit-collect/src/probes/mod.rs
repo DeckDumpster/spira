@@ -160,37 +160,6 @@ pub fn render(kv: &Kv) -> String {
     s
 }
 
-/// `probe()`: the full backward-compatible serial pass `cockpit.sh once`/`loop` ran, in the
-/// bash's own order. SP_AT first (`now_keys` emits it as its first line), SP_PASS_SECS last.
-pub fn full_pass(cfg: &Cfg) -> Kv {
-    let start = io::now();
-    let mut out = Kv::new();
-    out.extend(now_keys(cfg));
-    out.extend(core_detail::core_detail_keys(cfg));
-    out.extend(core_counts_keys());
-    out.extend(slots_keys(cfg));
-    out.extend(admission::admission_keys());
-    out.extend(tsd::tsd_keys());
-    out.extend(unsent::unsent_keys(cfg));
-    out.extend(queue::queue_keys(cfg));
-    out.extend(round::round_keys(cfg.round_cap_secs));
-    out.extend(inflight::inflight_keys(cfg));
-    out.extend(goodput::goodput_keys());
-    out.extend(reachable::reachable_keys(cfg));
-    out.extend(well_keys(cfg));
-    out.extend(repo_label_keys(cfg));
-    out.extend(strand_keys());
-    out.extend(dup_refs_keys());
-    out.extend(livelock_keys());
-    out.extend(sop_keys());
-    out.extend(ratelim::ratelim_keys());
-    out.extend(statute_keys(cfg));
-    out.extend(drift_keys_one_shot());
-    out.extend(czar_triggers_keys(cfg));
-    out.push(("SP_PASS_SECS".to_string(), (io::now() - start).to_string()));
-    out
-}
-
 /// The keys a probe with no read to show still names, so the merge publishes each as `?`.
 pub fn unread_keys(probe: &str) -> Kv {
     let keys: &[&str] = if probe == "drift" { &["SP_CHECKOUT_DRIFT", "SP_UNIT_DRIFT"] } else { &[] };

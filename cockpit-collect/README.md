@@ -5,7 +5,7 @@ reads one aspect of the system (live dwarves, the round in flight, the queue, ra
 returns a list of `KEY=value` pairs, plus the tier machinery that runs groups of probes under timeouts and
 merges their answers into one snapshot file, `<run>/cockpit.env`. The scheduler (`spira-runtime`) links the
 library and calls it from three tier tasks; nothing else writes the snapshot. A small command-line program
-over the same library runs a probe or a whole pass by hand. It reads through `spira-store`, `store-view`,
+over the same library runs a probe by hand. It reads through `spira-store`, `store-view`,
 `dwarf`, `queue`, `tsd`, `strand`, `mail` and `runtime`, and it updates the status-line files of `ctx-meter`.
 
 ## Interface
@@ -14,12 +14,7 @@ Program `cockpit-collect`:
 
 | Verb | Effect |
 |---|---|
-| (none), `once` | Run every probe serially and print the result. Never writes `cockpit.env` |
 | `probe <name>` | Run one probe and print its keys |
-| `history` | Append one row to the history file from the snapshot already on disk, running no probe, and print the file's path and row count |
-| `sweep-temps` | Remove `.cockpit.*` temporary files left in the run directory by a crashed publish |
-| `metrics <reap.log> <dwarf-ledger.log> [hours]` | Print counts derived from two log files over a window (default 24 hours) |
-| `sparklines` | Read history rows on standard input and print sparkline keys |
 | `check-config` | Verify that the configuration this program needs resolves |
 
 Probe names accepted by `probe` and by the tiers: `now`, `core`, `core_detail`, `slots`, `admission`, `tsd`,
@@ -33,7 +28,7 @@ Library entry points:
 | `tiers::observe(probes)` | The scheduler's tier tasks | Run the named probes concurrently, each within its own timeout; return one `Fragment` per probe |
 | `tiers::publish(run, status_root, tier, kv)` | The tier tasks' publish effect | Write the tier's keys and re-merge every tier into `cockpit.env` |
 | `tiers::published`, `tiers::keep_status_alive`, `tiers::slots_sample` | The tier tasks | Presence check, status-line upkeep, and the `slots` time-series row |
-| `probes::run(name, cfg)`, `probes::full_pass`, `probes::render` | The tiers and the CLI | One probe, the serial pass, and `KEY=value` rendering |
+| `probes::run(name, cfg)`, `probes::render` | The tiers and the CLI | One probe, and `KEY=value` rendering |
 | `probes::Cfg::pinned()` | Long-lived callers | The probe configuration, loaded once per process |
 | `probes::set_units` | The scheduler | Hand the probes a unit manager so they ask it instead of starting a program |
 
@@ -119,9 +114,6 @@ request is closed or merged while the batch is still live. With no live batch it
 name, verdict and time. The first stop in force on the `rounds` lane is carried as `SP_ROUND_STOP` with its
 owner, reason and release condition.
 
-The serial pass (`probes::full_pass`) runs the probes in a fixed order, emitting `SP_AT` (the pass's start
-time) first and `SP_PASS_SECS` last, so the snapshot's age bounds its oldest reading.
-
 Bead content is read through the store's content verbs over its socket. Reads shared between probes go
 through `io::shared_read`, a file-backed memo with a time-to-live and a lock, so several callers asking for
 the same listing make one fetch. The command-line program resolves the harness configuration into its own
@@ -132,18 +124,15 @@ environment at startup (`io::bootstrap_config`), never overwriting a variable al
 | Trigger | Result | What clears it |
 |---|---|---|
 | The run directory does not resolve | The configuration error, exit 1 | `SPIRA_RUN` resolving |
-| `once` or `probe`: the probe configuration does not load | `cockpit-collect: <configuration error>`, exit 1 | The named key resolving |
-| Unknown verb | `cockpit-collect: unknown subcommand '<x>'`, then `usage: cockpit-collect [once\|history\|sweep-temps\|probe <name>\|check-config]` and a second line saying no arguments means `once`; exit 1 | A listed verb |
+| `probe`: the probe configuration does not load | `cockpit-collect: <configuration error>`, exit 1 | The named key resolving |
+| No verb, or an unknown one | For an unknown verb `cockpit-collect: unknown subcommand '<x>'`; then `usage: cockpit-collect <probe <name>\|check-config>`; exit 1 | A listed verb |
 | `probe` with no name | The same usage, exit 1 | A probe name |
 | `probe` with a name no probe answers to | `usage: cockpit-collect probe [now\|core\|core_detail\|unsent\|strands\|sops\|ratelim\|reachable\|well\|repo_labels\|livelock\|dup_refs\|statute\|drift\|mail\|czar_triggers\|hel\|goodput\|queue\|slots\|admission\|tsd]`, exit 1 | A probe name |
-| `metrics` with fewer than two paths | `usage: cockpit-collect metrics <reap.log> <dwarf-ledger.log> [hours]`, exit 1 | Both paths |
-| `metrics` with hours that is not a number | `cockpit-collect metrics: bad hours: <error>`, exit 1 | A number |
 | In the scheduler: `Cfg::pinned` cannot load | The error is returned to the caller and nothing is pinned | The next call loads again; a loaded configuration is kept for the life of the process |
 | In a tier: a probe fails, panics or overruns its timeout | Its fragment is `stale` (last good keys), or `error` / `timeout` (its unread keys as `?`); other probes are unaffected | The probe's next run that answers in time |
 | In a tier: a probe is still running from an earlier observe | It is not started again and is answered as a fault | The earlier run finishing |
 | `publish` given an empty tier name or one containing `/` | `not a tier name: "<x>"` returned to the caller; nothing is written | A valid tier name |
 | The history lock cannot be taken | `cockpit-collect: history row skipped, cannot lock <run>/.cockpit-history.lock: <error>` on standard error; the snapshot is still written | The next publish with a changed history column |
-| `sweep-temps` found leftovers | `cockpit-collect: swept <n> stale temp(s) from <run>` on standard error; exit 0 | Not a failure |
 
 ## How it is tested
 
