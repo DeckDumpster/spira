@@ -91,8 +91,9 @@ struct Fake {
     err: RefCell<Vec<String>>,
     clock: Cell<u64>,
     signal: Cell<bool>,
-    /// The throwaway broker the trial publishes to; none publishes nothing.
-    broker: RefCell<Option<PathBuf>>,
+    /// Every message the trial handed the publish port.
+    published: RefCell<Vec<(String, serde_json::Value)>>,
+    publish_discards: Cell<bool>,
     // ---- composition (sp-2ghui)
     mode: RefCell<Result<GateMode, String>>,
     touched: RefCell<Result<Vec<Changed>, String>>,
@@ -396,7 +397,8 @@ impl Fake {
             machine: RefCell::default(),
             machine_err: RefCell::default(),
             cancel_at: Cell::new(None),
-            broker: RefCell::default(),
+            published: RefCell::default(),
+            publish_discards: Cell::new(false),
         }
     }
     fn plain_run(&self, tree: &Path, env: &[(String, String)], timeout: &str, cmd: &str) -> (i32, String) {
@@ -974,15 +976,9 @@ impl World for Fake {
         self.clock.get()
     }
     fn publish(&self, messages: &[(String, serde_json::Value)]) {
-        let Some(socket) = self.broker.borrow().clone() else { return };
-        #[cfg(feature = "integration")]
-        {
-            let clock = std::sync::Arc::new(ports::VirtualClock::new(0));
-            let options = spira_pub::Options::new(socket, clock, Box::new(ports::SeededRng::new(1)));
-            crate::publish::send(spira_pub::Publisher::with("gate", options), messages);
+        if !self.publish_discards.get() {
+            self.published.borrow_mut().extend_from_slice(messages);
         }
-        #[cfg(not(feature = "integration"))]
-        let _ = (socket, messages);
     }
     fn cgroup_mark(&self) -> Option<spira_otel::cgroup::Mark> {
         self.marks.borrow_mut().pop_front()
@@ -7097,131 +7093,97 @@ fn a_branch_that_deletes_the_declaration_the_landing_ref_has_is_not_certified_on
 // ---- what a trial publishes
 
 /// A unit red twice on the same tree, in the crate the branch touches.
-#[cfg(feature = "integration")]
 fn published_red_fake() -> Fake {
     const RED: &str = "        FAIL [   0.010s] (1/1) gate t::t0aaaaa\n     Summary [   0.010s] 1 test run: 0 passed, 1 failed, 0 skipped";
     rerun_fake(RED, Some(RED))
 }
 
-/// The next `n` messages, by topic.
-#[cfg(feature = "integration")]
-fn delivered(sub: &mut testkit::broker::Subscriber, n: usize) -> std::collections::BTreeMap<String, serde_json::Value> {
-    (0..n).map(|_| sub.recv()).map(|m| (m.topic, serde_json::from_slice(&m.payload).unwrap())).collect()
+fn published(f: &Fake, topic: &str) -> serde_json::Value {
+    let sent = f.published.borrow();
+    sent.iter().find(|(t, _)| t == topic).unwrap_or_else(|| panic!("nothing published on {topic}: {sent:?}")).1.clone()
 }
 
-#[cfg(feature = "integration")]
 #[test_id(t6e8sv7)]
 #[test]
 fn a_red_trial_publishes_its_result_and_its_red_test() {
-    let broker = testkit::broker::Broker::up();
-    let mut sub = testkit::broker::Subscriber::to(broker.socket(), &["gate/#", "test/#"]);
     let f = published_red_fake();
-    *f.broker.borrow_mut() = Some(broker.socket().to_path_buf());
 
     assert_eq!(f.run(), FAIL, "{}", f.stderr());
 
-    let seen = delivered(&mut sub, 2);
     assert_eq!(
-        seen.get("gate/spira/sp-a"),
-        Some(&serde_json::json!({"status": "FAIL", "rc": 1, "reason": "branch-red", "over_cap": false, "killed_by": null})),
-        "{seen:?}"
+        published(&f, "gate/spira/sp-a"),
+        serde_json::json!({"status": "FAIL", "rc": 1, "reason": "branch-red", "over_cap": false, "killed_by": null})
     );
-    let red = &seen["test/t0aaaaa/red"];
+    let red = published(&f, "test/t0aaaaa/red");
     assert_eq!((red["tree"].as_str(), red["touches_crate"].as_bool()), (Some("tree-of-spira/sp-a"), Some(true)), "{red}");
     assert!(red["at"].is_u64(), "{red}");
 }
 
-#[cfg(feature = "integration")]
+/// A later subscriber missing a chatter message and getting a state one is spira-pub's tulqtgh.
 #[test_id(tb148by)]
 #[test]
-fn a_red_test_reaches_a_connected_subscriber_and_is_retained_for_no_later_one() {
-    let broker = testkit::broker::Broker::up();
-    let mut sub = testkit::broker::Subscriber::to(broker.socket(), &["test/#"]);
+fn a_red_test_is_published_as_chatter_and_the_trial_result_as_state() {
     let f = published_red_fake();
-    *f.broker.borrow_mut() = Some(broker.socket().to_path_buf());
 
     assert_eq!(f.run(), FAIL, "{}", f.stderr());
 
-    assert!(delivered(&mut sub, 1).contains_key("test/t0aaaaa/red"));
-    assert_eq!(broker.retained("test/#"), []);
-    let topics: Vec<String> = broker.retained("gate/#").into_iter().map(|(t, _)| t).collect();
-    assert_eq!(topics, ["gate/spira/sp-a"]);
+    let classes: Vec<(String, spira_pub::Class)> =
+        f.published.borrow().iter().map(|(t, _)| (t.clone(), crate::publish::class_of(t))).collect();
+    assert_eq!(
+        classes,
+        [("gate/spira/sp-a".to_string(), spira_pub::Class::State), ("test/t0aaaaa/red".to_string(), spira_pub::Class::Chatter)]
+    );
 }
 
-#[cfg(feature = "integration")]
 #[test_id(t6lsjx1)]
 #[test]
 fn a_trial_whose_testenv_run_was_stopped_publishes_who_sent_the_signal() {
-    use std::io::{BufRead, BufReader};
-    use std::process::{Command, Stdio};
-    let dir = testkit::TempDir::new("gate-stopped");
-    let record = dir.join("record");
-    let mut supervisor = Command::new(testkit::bin_exe("testenv"))
-        .arg("sandbox-supervise")
-        .arg(&record)
-        .args(["sh", "-c", "echo ready; exec sleep 29.5"])
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut ready = String::new();
-    BufReader::new(supervisor.stdout.take().unwrap()).read_line(&mut ready).unwrap();
-    assert_eq!(ready.trim(), "ready");
-    let mut killer = Command::new("kill").args(["-TERM", &supervisor.id().to_string()]).spawn().unwrap();
-    supervisor.wait().unwrap();
-    killer.wait().unwrap();
-    let recorded = std::fs::read_to_string(&record).unwrap();
-    let stopped = crate::stopped::Stopped::parse(recorded.lines().next().unwrap()).expect("testenv's record parses");
-
-    let broker = testkit::broker::Broker::up();
-    let mut sub = testkit::broker::Subscriber::to(broker.socket(), &["gate/#"]);
-    let out = format!("VERDICT RED ran=1 red=1 first=unit-tests.sh: exit 143 {}", stopped.verdict_field());
+    let stopped = crate::stopped::Stopped { sig: 15, by_pid: Some(4242), cmd: "kill".into(), cgroup: "sender.service".into() }; // not a path: a cgroup name
     let f = Fake::new();
     f.put_var("SPIRA_GATE_BEAD", "sp-a");
     f.ctx.borrow_mut().as_mut().unwrap().gate_cmd = "bash spira/fence.sh && testenv run".into();
+    let out = format!("VERDICT RED ran=1 red=1 first=unit-tests.sh: exit 143 {}", stopped.verdict_field());
     f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, out));
-    *f.broker.borrow_mut() = Some(broker.socket().to_path_buf());
+
     f.run();
 
-    let result = &delivered(&mut sub, 1)["gate/spira/sp-a"];
+    let result = published(&f, "gate/spira/sp-a");
     assert_eq!(
         result["killed_by"],
-        serde_json::json!({"sig": 15, "by_pid": killer.id(), "cmd": "kill", "cgroup": stopped.unit()}),
+        serde_json::json!({"sig": 15, "by_pid": 4242, "cmd": "kill", "cgroup": "sender.service"}), // not a path: a cgroup name
         "{result}"
     );
 }
 
-#[cfg(feature = "integration")]
+/// That an unreachable broker yields this error promptly is spira-pub's tbvwg01.
 #[test_id(ts0etej)]
 #[test]
-fn a_trial_with_the_broker_stopped_ends_as_it_does_with_none() {
-    let mut broker = testkit::broker::Broker::up();
-    broker.stop();
-    let stopped = published_red_fake();
-    *stopped.broker.borrow_mut() = Some(broker.socket().to_path_buf());
-    let without = published_red_fake();
+fn a_trial_whose_publish_reaches_no_broker_ends_as_it_does_with_one_that_takes_nothing() {
+    let sent = published_red_fake();
+    let discarded = published_red_fake();
+    discarded.publish_discards.set(true);
 
-    assert_eq!((stopped.run(), without.run()), (FAIL, FAIL), "{}", stopped.stderr());
+    assert_eq!((sent.run(), discarded.run()), (FAIL, FAIL), "{}", sent.stderr());
 
-    assert_eq!(stopped.full_verdict_line(), without.full_verdict_line());
-    assert_eq!(*stopped.appended.borrow(), *without.appended.borrow(), "gate.log");
-    assert_eq!(stopped.tsd.borrow().len(), 1);
+    assert!(!sent.published.borrow().is_empty() && discarded.published.borrow().is_empty());
+    assert_eq!(sent.full_verdict_line(), discarded.full_verdict_line());
+    assert_eq!(*sent.appended.borrow(), *discarded.appended.borrow(), "gate.log");
+    assert_eq!(sent.tsd.borrow().len(), 1);
     let row = |f: &Fake| f.tsd.borrow()[0].clone();
-    assert_eq!(row(&stopped), row(&without), "the gate-run row");
+    assert_eq!(row(&sent), row(&discarded), "the gate-run row");
+    crate::publish::send(Err(spira_pub::PubError::Unreachable { why: "x".into() }), &sent.published.borrow());
 }
 
-#[cfg(feature = "integration")]
 #[test_id(tcldycw)]
 #[test]
 fn a_trial_that_ran_no_testenv_takes_no_sender_from_what_its_tests_print() {
-    let broker = testkit::broker::Broker::up();
-    let mut sub = testkit::broker::Subscriber::to(broker.socket(), &["gate/#"]);
     let printed = crate::stopped::Stopped { sig: 9, by_pid: Some(1), cmd: "kill".into(), cgroup: "x".into() };
     let f = flip_fake_with(&format!("VERDICT RED ran=1 red=1 {}", printed.verdict_field()), Ok(vec![]));
-    *f.broker.borrow_mut() = Some(broker.socket().to_path_buf());
 
     f.run();
 
-    assert_eq!(delivered(&mut sub, 1)["gate/spira/sp-a"]["killed_by"], serde_json::Value::Null);
+    let result = published(&f, "gate/spira/sp-a");
+    assert_eq!(result.get("killed_by"), Some(&serde_json::Value::Null), "{result}");
 }
 
 // ---------------------------------------------------------------------------- test.result events

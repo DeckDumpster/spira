@@ -682,7 +682,6 @@ version = "0.1.0"
 dependencies = [
  "incident",
  "libc",
- "ports",
  "runtime",
  "serde",
  "serde_json",
