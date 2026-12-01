@@ -328,6 +328,23 @@ fn maintenance_starts_at_gits_own_thresholds_and_not_below_them() {
     assert_eq!(maintain_keys(&json(&Snapshot { repos, ..idle() })), ["maintain:loose", "maintain:packs"]);
 }
 
+#[test_id(thvgz5z)]
+#[test]
+fn the_wiki_checkout_is_one_more_row_and_an_empty_wiki_adds_none() {
+    let alpha = task::Repo { name: "alpha".into(), path: "a".into(), ..Default::default() };
+    let wiki = task::Repo { name: "wiki".into(), path: "/w".into(), ..Default::default() };
+    assert_eq!(task::with_wiki(vec![alpha.clone()], "/w"), [alpha.clone(), wiki]);
+    assert_eq!(task::with_wiki(vec![alpha.clone()], ""), [alpha]);
+}
+
+#[test_id(ttfnhf9)]
+#[test]
+fn a_wiki_with_a_loose_backlog_is_maintained_by_name() {
+    let mut repos = task::with_wiki(vec![], "/w");
+    repos[0].backlog = Some(task::Backlog { loose: 2021, unindexed_packs: 0 });
+    assert_eq!(maintain_keys(&json(&Snapshot { repos, ..idle() })), ["maintain:wiki"]);
+}
+
 #[test_id(ta2h0jp)]
 #[test]
 fn an_unreadable_repo_map_still_reaches_maintain_through_a_whole_observation() {

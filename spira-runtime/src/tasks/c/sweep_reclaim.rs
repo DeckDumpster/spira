@@ -4,7 +4,7 @@
 //! its Acceptance section is the test file `tests/it/task_c_sweep_reclaim.rs`.
 //!
 //! Four clean-ups, nothing else: the sccache store is trimmed to its cap, idle top-level tmp
-//! directories are reaped, git maintenance runs on each mapped repo with a backlog, and appended logs are held to a
+//! directories are reaped, git maintenance runs on each mapped repo and the wiki checkout with a backlog, and appended logs are held to a
 //! size cap. The first three are lossless; the log cap drops the lines older than the copies it keeps.
 //! Build-target directories and
 //! free space belong to `sweep.target` and the reconciler's disk remedy; this task does not react to them.
@@ -21,6 +21,7 @@
 //! `sweep.reclaim.observe` (class `host`, deadline 120 s). Snapshot:
 //! `{repos:[{name, path, error, backlog}], cache:[{mtime, bytes, path}], tmp:[{path, bytes, age, verdict}],
 //! logs:[{path, bytes}]}`.
+//! - `repos` is the repo map's rows, then one row named `wiki` at `SPIRA_WIKI` unless that is empty (`with_wiki`).
 //! - `backlog` is `{loose, unindexed_packs}`, read from the repo's object directory in this process
 //!   (`reclaim::git_backlog`), or null when the row has an `error` or the directory cannot be read.
 //! - `cache` is the file list under the cache dir, leaving out `.tmp` files younger than 1 h
@@ -41,7 +42,7 @@
 //!
 //! 1. One `remove_tmp` per `Reclaim` tmp candidate, whatever the free space: a tmpfs costs RAM before it
 //!    costs space.
-//! 2. One `maintain` per row of the repo map that has an `error`, an unknown backlog, at least 100 loose
+//! 2. One `maintain` per `repos` row (the wiki's included) that has an `error`, an unknown backlog, at least 100 loose
 //!    objects, or at least 10 packs newer than its `multi-pack-index` (what `git maintenance run --auto`
 //!    asks for at git's defaults).
 //! 3. If the cache total is over the cap (`SPIRA_RECLAIM_CACHE_CAP_GIB`), one `trim_cache` for the oldest
@@ -81,7 +82,7 @@
 //!
 //! `SPIRA_RUNTIME_SWEEP_RECLAIM_SECS`, `SPIRA_RECLAIM_CACHE_DIR` (else `SPIRA_SCCACHE_DAV_ROOT`, else `$SPIRA_RUN/sccache-dav`),
 //! `SPIRA_RECLAIM_CACHE_CAP_GIB`, `SPIRA_TMP_PROBE_PATH` (shared with watchtower), `SPIRA_RECLAIM_TMP_IDLE_HOURS`,
-//! `SPIRA_RECLAIM_LOG_CAP_MB` and `SPIRA_RECLAIM_LOG_KEEP`.
+//! `SPIRA_RECLAIM_LOG_CAP_MB`, `SPIRA_RECLAIM_LOG_KEEP` and `SPIRA_WIKI`.
 //!
 //! ## Reverse
 //!
@@ -123,7 +124,7 @@ pub const TMP_ROOT_KEY: &str = "SPIRA_TMP_PROBE_PATH";
 pub const TMP_IDLE_KEY: &str = "SPIRA_RECLAIM_TMP_IDLE_HOURS";
 pub const LOG_CAP_KEY: &str = "SPIRA_RECLAIM_LOG_CAP_MB";
 pub const LOG_KEEP_KEY: &str = "SPIRA_RECLAIM_LOG_KEEP";
-pub const KEYS: &[&str] = &[CADENCE_KEY, CACHE_DIR_KEY, STORE_ROOT_KEY, "SPIRA_RUN", CACHE_CAP_KEY, TMP_ROOT_KEY, TMP_IDLE_KEY, LOG_CAP_KEY, LOG_KEEP_KEY];
+pub const KEYS: &[&str] = &[CADENCE_KEY, CACHE_DIR_KEY, STORE_ROOT_KEY, "SPIRA_RUN", CACHE_CAP_KEY, TMP_ROOT_KEY, TMP_IDLE_KEY, LOG_CAP_KEY, LOG_KEEP_KEY, "SPIRA_WIKI"];
 
 pub const SPEC: Spec = Spec { name: NAME, stream: STREAM, tick: TICK, state: STATE, probe: OBSERVE, probe_deadline_ms: 120_000, cadence_key: CADENCE_KEY, calendar: false, effects: EFFECTS, keys: KEYS, probe_input_key: None, jitter_key: None };
 
@@ -156,7 +157,7 @@ pub struct CacheFile {
     pub path: String,
 }
 
-/// One row of the repo map.
+/// One checkout to maintain: a row of the repo map, or the wiki.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Repo {
@@ -192,7 +193,7 @@ pub struct LogFile {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Snapshot {
-    /// Every registered checkout; each with something to maintain gets one [`MAINTAIN`] per pass.
+    /// Every registered checkout and the wiki's; each with something to maintain gets one [`MAINTAIN`] per pass.
     pub repos: Vec<Repo>,
     pub cache: Vec<CacheFile>,
     /// Top-level directories of the tmp root, oldest first.
@@ -374,6 +375,14 @@ fn log_sizes(p: &Pinned) -> Vec<LogFile> {
             Some(LogFile { path: path.display().to_string(), bytes: meta.len() })
         })
         .collect()
+}
+
+/// The repo map does not hold the wiki checkout, whose export commits would otherwise stay loose.
+pub fn with_wiki(mut repos: Vec<Repo>, wiki: &str) -> Vec<Repo> {
+    if !wiki.trim().is_empty() {
+        repos.push(Repo { name: "wiki".into(), path: wiki.into(), ..Repo::default() });
+    }
+    repos
 }
 
 /// The runner of [`OBSERVE`]: the host's facts, read in this process.
