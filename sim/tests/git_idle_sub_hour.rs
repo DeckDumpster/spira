@@ -81,7 +81,7 @@ fn the_sub_hour_observes_run_no_git_over_an_idle_hour_and_a_moved_ref_wakes_only
             git(&f.local, &["branch", "-f", "local/main"], 1);
         }
         t if t == idle + 16 * MINUTE => {
-            touch(&f.release.join("bin/health"), 1_000_000_005);
+            touch(&f.release.join("bin/lc-view"), 1_000_000_005);
             let backlog = last_output(&f, "publish-backlog.observe");
             assert!(backlog.contains("\"count\":1"), "a landing commit is one unpublished: {backlog}");
             git(f.dir_path(), &["clone", "-q", f.forge.to_str().unwrap(), second.to_str().unwrap()], 1);
@@ -132,7 +132,7 @@ fn the_sub_hour_observes_run_no_git_over_an_idle_hour_and_a_moved_ref_wakes_only
     assert_eq!(yields_at_idle - yields_at_warm, 0, "an idle virtual hour started yield.sh");
     assert!(unsent_before.contains("SP_YIELD_REDS") && unsent_before.contains("test-planted.sh x1"), "the unsent section carries the reading of the record under the run directory: {unsent_before}");
     assert_eq!((ensures_at_warm, ensures_at_idle), (1, 1), "the cockpit is ensured once on the first tick and not over an idle hour");
-    assert_eq!(ensures_after_touch, 2, "a touched bin/health is one more start on the next tick");
+    assert_eq!(ensures_after_touch, 2, "a touched bin/lc-view is one more start on the next tick");
     assert_eq!(ensures(&f), 2, "a new tmux client alone moves nothing watched, so /proc is not read again for it before the idle limit; nothing else started one after the touch");
     assert_eq!(started(&f, "tmux"), 0, "the cockpit task read /proc and started no tmux");
     assert!(pool_at_warm >= 1, "the warm-up never published VmPool/pool, so the idle hour proves nothing about it");

@@ -275,7 +275,7 @@ pub fn fixture(edit_env: EnvEdit) -> Fixture {
         std::fs::create_dir_all(proc_root.join(pid.to_string())).unwrap();
         std::fs::write(proc_root.join(pid.to_string()).join("stat"), format!("{pid} ({comm}) S {ppid} 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 {} {pid}0 0\n", ["0"; 2].join(" "))).unwrap();
     }
-    for role in ["health", "layout"] {
+    for role in ["lc-view", "layout"] {
         std::fs::write(release.join("bin").join(role), "").unwrap();
     }
     let units = Arc::new(runtime::units::ScriptedUnits::new(Arc::new(runtime::ports::WallClock)));
