@@ -137,7 +137,7 @@ version_probe = "node --version"
 [[dep]]
 name = "cargo"
 tier = "optional"
-purpose = "building the decisions panel; not needed to run the loop"
+purpose = "building the harness from source; not needed to run the loop"
 version_min = "1.78.0"
 version_probe = "cargo --version"
 

@@ -140,18 +140,18 @@ holds its own `README.md`. The grouping is that of the group documents.
 
 | Group | Directories |
 |---|---|
-| [Foundations](docs/components/foundations.md) | `ports`, `system-paths`, `testkit`, `spira-test-id`, `spira-otel`, `tsd`, `tsd-lifecycle-export`, `unit-run`, `proc-starts`, `supervise` |
+| [Foundations](docs/components/foundations.md) | `ports`, `system-paths`, `testkit`, `spira-test-id`, `spira-otel`, `tsd`, `tsd-lifecycle-export`, `unit-run`, `proc-starts` |
 | [Configuration and releases](docs/components/configuration-and-releases.md) | `spira-config`, `install`, `release`, `skew`, `doctor`, `repo-contract` |
 | [Stores](docs/components/stores.md) | `state-store`, `state-store-sqlite`, `spira-store`, `store-view`, `store-persist`, `loom` |
 | [Lifecycle](docs/components/lifecycle.md) | `lifecycle`, `spira-lc`, `lifecycle-guard` |
 | [Runtime](docs/components/runtime.md) | `runtime`, `spira-runtime`, `watchdog`, `spira-ctrl`, `spira-world` |
 | [Runtime tasks](docs/components/runtime-tasks.md) | No directory of its own: the catalogue of the tasks `spira-runtime` hosts |
 | [Dwarves and work](docs/components/dwarves-and-work.md) | `dwarf`, `work`, `spira-claim`, `sentinel`, `bead`, `habits`, `groomer`, `mender`, `archivist`, `pilgrimage`, `pilgrim-login` |
-| [Gates and tests](docs/components/gates-and-tests.md) | `gate`, `gate-run`, `gate-worker`, `gate-diag`, `gate-check`, `testenv`, `suite-select`, `test-registry`, `test-plan`, `spira-lint` |
+| [Gates and tests](docs/components/gates-and-tests.md) | `gate`, `gate-worker`, `gate-diag`, `gate-check`, `testenv`, `suite-select`, `test-registry`, `test-plan`, `spira-lint` |
 | [Rounds and landing](docs/components/rounds-and-landing.md) | `queue`, `batcher`, `batcher-cut`, `landing-pass`, `sift`, `rebase-stale`, `round-vm`, `sccache-dav`, `hel`, `forge`, `broker` |
 | [Detection and repair](docs/components/detection-and-repair.md) | `reconciler-engine`, `reconciler`, `reconciler-flow`, `reconciler-alert`, `desired-state`, `heimdall`, `czar-pass`, `strand`, `watchtower`, `perf-watch`, `refusal-watch`, `watchd`, `incident`, `census`, `mimir-trigger`, `reclaim` |
 | [Messaging and law](docs/components/messaging-and-law.md) | `spira-pub`, `spira-sub`, `mail`, `spira-submission`, `rule`, `statute-check`, `sop` |
-| [Cockpit](docs/components/cockpit.md) | `cockpit` (crates `cockpit/ops` and `cockpit/panel`, plus scripts), `cockpit-collect`, `ctx-meter`, `cr`, `margin-client`, `design-review`, `aerc` (example mail client configuration, not a crate) |
+| [Cockpit](docs/components/cockpit.md) | `cockpit` (crate `cockpit/ops`, plus scripts), `cockpit-collect`, `ctx-meter`, `cr`, `margin-client`, `design-review`, `aerc` (example mail client configuration, not a crate) |
 | [Intake](docs/components/intake.md) | `gh-intake`, `kit-bump`, `filings-collect`, `runtime-watch` |
 | [Simulator](docs/components/simulator.md) | `sim`, and the crate at `spira/sim` |
 | [Scripts, units and workflows](docs/components/scripts-units-and-workflows.md) | Not crates: `spira` (shell scripts, hooks, the configuration key registry, data files), `systemd` (unit templates), `.github/workflows` (CI), `tools` (the test sandbox and recorded fixtures), `.spira` and `.config` |

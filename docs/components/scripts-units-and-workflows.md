@@ -23,7 +23,7 @@ output of `spira-config resolve` and exports the result. The set of legal keys i
 `spira/conf.d/`, one file per key, which `spira-config` also reads at run time. Shell and Rust therefore
 read one registry.
 
-**3. A shim hands over to the binary.** Many scripts (`gate.sh`, `gate-run.sh`, `gate-diag.sh`,
+**3. A shim hands over to the binary.** Many scripts (`gate.sh`, `gate-diag.sh`,
 `incident.sh`, `bead.sh`, `loom.sh`, `rule.sh`) do nothing but source `conf.sh` and run the binary of the
 same name. They exist so that callers, runes and the repository map can name one path that does not change
 when the implementation does. A shim exits 75 when its binary is not on `PATH`; callers read 75 as "no
@@ -248,7 +248,7 @@ anything when it does not. A red run creates no tag, release or note.
   `resolve`, `env-bootstrap`, `set` and `unset`; the `release` binary for `verify`, `activate`,
   `config-stage`, `acceptance` and `session-hook install`; and `install`, which renders the unit templates
   and decides which a host gets.
-- From [gates and tests](gates-and-tests.md): the binaries the shims run (`gate`, `gate-run`, `gate-diag`),
+- From [gates and tests](gates-and-tests.md): the binaries the shims run (`gate`, `gate-diag`),
   `suite-select` for suite header parsing, and `testenv` to run suites in the container.
 - From [runtime](runtime.md) and [runtime tasks](runtime-tasks.md): the scheduler, which starts the
   on-demand units.
