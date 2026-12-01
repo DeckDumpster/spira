@@ -37,8 +37,9 @@
 //! and is asked for again each tick it stays open, with no second digest.
 //! A number whose untrusted record shows also joins `untrusted`; while it carries `spira:accept`
 //! it is looked up, asked about and decided again, until promoted. Unlabelled, it costs nothing.
-//! A hidden accept actor is told once while the label stays (`warned`). A slug carrying no
-//! `untrusted` set has each seen issue's record looked up once, to build it.
+//! A reopen's untrusted record does not join: the reopen actor decides, and a label carries no
+//! date to show it answers that reopen. A hidden accept actor is told once per issue (`warned`).
+//! A slug carrying no `untrusted` set has each seen issue's record looked up once, to build it.
 //! Beside that, each good read moves the slug's `open` set to its page: a number entering it is
 //! `OPEN` or `REOPENED`, one leaving it `CLOSED` once the probe answers for it (until then it
 //! stays), or silently dropped when GitHub no longer has it. A slug's first read publishes
@@ -251,8 +252,8 @@ pub struct Carry {
     /// Per slug, the seen numbers recorded as untrusted and not promoted. A slug with no entry
     /// has not had its seen numbers looked up for a record.
     pub untrusted: BTreeMap<String, Vec<u64>>,
-    /// Per slug, the numbers whose hidden accept actor the operator has been told of.
-    pub warned: BTreeMap<String, Vec<u64>>,
+    /// Per slug, each number and hidden accept actor the operator has been told of.
+    pub warned: BTreeMap<String, Vec<(u64, String)>>,
 }
 
 /// Why a ref's work filing failed, as first heard, `at` ms.
@@ -395,8 +396,7 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>, Option
             let holds = |store: &[KnownRef], prefix: &str, n: u64| find(store, &format!("{prefix}:{}#{n}", t.slug)).is_some();
             recorded.extend(open.iter().map(|i| i.number).filter(|n| skip.contains(n) && holds(&untrusted, "github-untrusted", *n) && !holds(&work, "github", *n)));
         }
-        let told_hidden = next.warned.remove(&t.slug).unwrap_or_default();
-        let mut warned = vec![];
+        let mut warned = next.warned.remove(&t.slug).unwrap_or_default();
         let mut handled = skip.clone();
         // Both rebuilt from this page, so a number no longer open drops out.
         let asked = next.filing.remove(&t.slug).unwrap_or_default();
@@ -445,6 +445,10 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>, Option
                     }
                 }
             } else if baseline {
+                // A record closed through the backfill is first met again here.
+                if beads.is_empty() && find(&untrusted, &uref).is_some() && !recorded.contains(&issue.number) {
+                    recorded.push(issue.number);
+                }
                 continue;
             } else {
                 beads.first().map(|k| k.id.clone())
@@ -489,19 +493,22 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>, Option
                 continue;
             }
             // A settled reopen is decided again every tick, so it is told only when first recorded.
+            let heard = (issue.number, actor.clone());
             let tell = match refile {
-                None => !told_hidden.contains(&issue.number),
+                None => !warned.contains(&heard),
                 Some(_) => find(&untrusted, &uref).is_none() && !told.contains(&issue.number),
             };
             if tell && hidden && !actor.is_empty() {
                 note_unverifiable(&actor, &mut acts);
+                if refile.is_none() {
+                    warned.push(heard);
+                }
             }
             if find(&untrusted, &uref).is_some() {
-                if refile.is_none() && hidden && !actor.is_empty() {
-                    warned.push(issue.number);
-                }
                 handled.push(issue.number);
-                recorded.push(issue.number);
+                if refile.is_none() {
+                    recorded.push(issue.number);
+                }
                 continue;
             }
             if refile.is_none() && snap.contributor_hidden.iter().any(|(s, l, hidden)| *hidden && s == &t.slug && l == &issue.author) {
@@ -813,7 +820,7 @@ pub fn run_observe(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, St
                     closed.extend(closed_answers(&http, &api, &t.slug, carried, &issues, now, &mut lookups));
                 }
                 let by_ref = |r: &str| gh_intake::real::by_ref_on(&lc, r);
-                let read = read_slug(&http, &api, &t.slug, issues, input.seen.get(&t.slug), input.untrusted.get(&t.slug), &by_ref, &gh_intake::real::RealLifecycle::over(lc.clone()))?;
+                let read = read_slug(&http, &api, &t.slug, issues, &input, &by_ref, &gh_intake::real::RealLifecycle::over(lc.clone()))?;
                 store.extend(read.store);
                 accept.extend(read.accept);
                 hidden.extend(read.contributor_hidden);
@@ -915,7 +922,8 @@ struct SlugRead {
     reopens: Vec<Reopened>,
 }
 
-fn read_slug(http: &dyn gh_intake::ports::Http, api: &str, slug: &str, issues: Vec<gh_intake::model::GhIssue>, seen: Option<&Vec<u64>>, untrusted: Option<&Vec<u64>>, by_ref: &dyn Fn(&str) -> Result<Vec<gh_intake::store::KnownRef>, String>, lc: &dyn gh_intake::ports::Lifecycle) -> Result<SlugRead, String> {
+fn read_slug(http: &dyn gh_intake::ports::Http, api: &str, slug: &str, issues: Vec<gh_intake::model::GhIssue>, input: &ObserveInput, by_ref: &dyn Fn(&str) -> Result<Vec<gh_intake::store::KnownRef>, String>, lc: &dyn gh_intake::ports::Lifecycle) -> Result<SlugRead, String> {
+    let (seen, untrusted) = (input.seen.get(slug), input.untrusted.get(slug));
     let mut store = known_for(slug, &issues, seen, untrusted, by_ref)?;
     let reopens = reopen_answers(http, api, slug, &issues, &mut store, lc)?;
     let (accept, contributor_hidden) = trust_answers(http, api, slug, &issues, seen, untrusted);
@@ -1317,6 +1325,24 @@ mod tests {
         ids.iter().map(|id| bead(id, "", 0)).collect()
     }
 
+    #[test_id(tgn5kby)]
+    #[test]
+    fn the_probe_reads_the_record_and_the_accept_actor_of_a_labelled_recorded_issue() {
+        let api = "https://api.example";
+        let http = Fake(HashMap::from([
+            (format!("{api}/repos/acme/widgets/issues/7/events"), (200, br#"[{"event":"labeled","label":{"name":"spira:accept"},"actor":{"login":"maintainer"}}]"#.to_vec())),
+            (format!("{api}/orgs/acme/members/maintainer"), (204, vec![])),
+        ]));
+        let labelled = gh_intake::model::GhIssue { labels: vec!["spira:accept".into()], ..issue(7) };
+        let by_ref = |r: &str| Ok(if r == "github-untrusted:acme/widgets#7" { vec![row("u-7", r)] } else { vec![] });
+        let input: ObserveInput = serde_json::from_str(r#"{"cfg":{},"seen":{"acme/widgets":[7]},"untrusted":{"acme/widgets":[7]}}"#).unwrap();
+
+        let read = read_slug(&http, api, "acme/widgets", vec![labelled], &input, &by_ref, &States(&[], Default::default())).unwrap();
+
+        assert_eq!(read.store.iter().map(|k| k.id.as_str()).collect::<Vec<_>>(), ["u-7"]);
+        assert_eq!(read.accept.iter().map(|a| (a.actor.as_deref(), a.has_access)).collect::<Vec<_>>(), [(Some("maintainer"), true)]);
+    }
+
     #[test_id(tn43g1b)]
     #[test]
     fn known_for_asks_about_a_seen_number_once_it_is_reopened() {
@@ -1437,9 +1463,9 @@ mod tests {
         let issues = gh::fetch_open_issues(&http, "https://api.example", "acme/widgets").unwrap();
         let by_ref = |r: &str| Ok(if r == "github:acme/widgets#7" { vec![gh_intake::store::KnownRef { labels: vec!["spira".into()], ..row("sp-a", r) }] } else { vec![] });
         let lc = States(&[("sp-a", "LANDED", 400)], Default::default());
-        let seen = vec![7];
+        let input: ObserveInput = serde_json::from_str(r#"{"cfg":{},"seen":{"acme/widgets":[7]},"untrusted":{"acme/widgets":[]}}"#).unwrap();
 
-        let read = read_slug(&http, "https://api.example", "acme/widgets", issues, Some(&seen), Some(&vec![]), &by_ref, &lc).unwrap();
+        let read = read_slug(&http, "https://api.example", "acme/widgets", issues, &input, &by_ref, &lc).unwrap();
 
         let (carry, base) = reopened_world(vec![], true);
         let snap = Snapshot { store: read.store, accept: read.accept, contributor_hidden: read.contributor_hidden, reopens: read.reopens, closed: vec![], pages: BTreeMap::from([("acme/widgets".to_string(), Pages::Issues(read.issues))]), ..base };

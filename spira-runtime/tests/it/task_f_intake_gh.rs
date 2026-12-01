@@ -267,8 +267,8 @@ impl gh_intake::ports::Http for Forge {
     fn get(&self, url: &str, _: u64) -> Result<(u16, Vec<u8>), String> {
         self.0.lock().unwrap().push(url.to_string());
         Ok(match url {
-            u if u.contains("/issues/2/events") => (200, br#"[{"event":"labeled","label":{"name":"spira:accept"},"actor":{"login":"maintainer"}}]"#.to_vec()),
-            u if u.ends_with("/orgs/o/members/maintainer") => (204, vec![]),
+            u if u.contains("/issues/2/events") => (200, br#"[{"event":"labeled","label":{"name":"spira:accept"},"actor":{"login":"maintainer"}}]"#.to_vec()), // not a path: a URL suffix
+            u if u.ends_with("/orgs/o/members/maintainer") => (204, vec![]), // not a path: a URL suffix
             _ => (404, vec![]),
         })
     }
@@ -281,11 +281,14 @@ struct Reads {
     forge: Arc<Mutex<Vec<String>>>,
 }
 
+/// Per tick, how many store lookups and forge calls the probe made.
+type Counts = Arc<Mutex<Vec<(usize, usize)>>>;
+
 /// A rig past the baseline whose probe reads #2 through `known_for` and `trust_answers`, from the
 /// carried sets it was handed: tick `n` (1 on) is labelled as `labelled(n)` says, and the store
 /// holds #2's untrusted record from tick 2. `reads[n - 1]` is what tick `n` asked.
-fn probing(labelled: fn(u64) -> bool) -> (TaskRig, Arc<Mutex<Vec<(usize, usize)>>>) {
-    let reads: Arc<Mutex<Vec<(usize, usize)>>> = Arc::default();
+fn probing(labelled: fn(u64) -> bool) -> (TaskRig, Counts) {
+    let reads = Counts::default();
     let log = reads.clone();
     let calls = AtomicU64::new(0);
     let r = rig(1, |_| snap(vec![issue(1, "ryan")], vec![])).double(OBSERVE, move |input| {
@@ -346,14 +349,15 @@ fn refused(number: u64) -> Accept {
     Accept { slug: "o/r".into(), number, actor: Some("quiet".into()), has_access: false, hidden: true }
 }
 
-#[test_id(t2r5h41)]
+#[test_id(tmwvx0a)]
 #[test]
-fn a_hidden_accept_actor_on_a_recorded_issue_is_told_once_while_the_label_stays() {
-    let world = holding(snap(vec![issue(1, "ryan"), issue(2, "stranger")], vec![refused(2)]), "github-untrusted:o/r#2");
-    let (mut carry, first, _) = decide(&asking(&[2]), &world);
-    assert_eq!(names(&first), [UNVERIFIABLE]);
-    for _ in 0..2 {
-        let (next, acts, _) = decide(&carry, &world);
+fn a_hidden_accept_actor_is_told_once_from_first_sight_through_an_unanswered_tick() {
+    let world = |accept| snap(vec![issue(1, "ryan"), issue(2, "stranger")], accept);
+    let (seeded, _, _) = decide(&Carry::default(), &snap(vec![issue(1, "ryan")], vec![]));
+    let (mut carry, first, _) = decide(&seeded, &world(vec![refused(2)]));
+    assert_eq!(names(&first), [UNVERIFIABLE, FILE_UNTRUSTED, DIGEST, PUBLISH]);
+    for accept in [vec![refused(2)], vec![refused(2)], vec![], vec![refused(2)]] {
+        let (next, acts, _) = decide(&carry, &holding(world(accept), "github-untrusted:o/r#2"));
         assert!(acts.is_empty(), "{:?}", names(&acts));
         carry = next;
     }
@@ -367,17 +371,39 @@ fn a_record_carried_from_before_the_untrusted_set_is_still_promoted_by_a_later_l
     let asked = Mutex::new(vec![]);
     let by_ref = |r: &str| {
         asked.lock().unwrap().push(r.to_string());
-        Ok(vec![])
+        let held = r == "github-untrusted:o/r#2";
+        Ok(if held { vec![gh_intake::store::KnownRef { id: "sp-u".into(), ext_ref: r.into(), labels: vec![] }] } else { vec![] })
     };
     known_for("o/r", &listed(false), Some(&vec![2]), None, &by_ref).unwrap();
-    assert_eq!(*asked.lock().unwrap(), ["github-untrusted:o/r#2"], "a carry with no set looks for the record once");
+    assert_eq!(*asked.lock().unwrap(), ["github-untrusted:o/r#2", "github:o/r#2"], "a record found is checked for a promotion");
+    let promoted = holding(holding(snap(issues(), vec![]), "github-untrusted:o/r#2"), "github:o/r#2");
+    assert_eq!(kept(&decide(&old, &promoted).0, "untrusted"), serde_json::json!([]), "a promoted record stays out");
     let (settled, acts, _) = decide(&old, &holding(snap(issues(), vec![]), "github-untrusted:o/r#2"));
     assert!(acts.is_empty(), "{:?}", names(&acts));
+    assert_eq!(kept(&settled, "untrusted"), serde_json::json!([2]));
 
     let accept = Accept { slug: "o/r".into(), number: 2, actor: Some("maintainer".into()), has_access: true, hidden: false };
     let (_, acts, _) = decide(&settled, &holding(snap(issues(), vec![accept]), "github-untrusted:o/r#2"));
 
     assert_eq!(names(&acts), [CLOSE_PROMOTED, FILE_WORK]);
+}
+
+#[test_id(t4pd3lv)]
+#[test]
+fn a_record_closed_through_the_backfill_is_promoted_by_a_label_after_its_reopen() {
+    let old: Carry = serde_json::from_value(serde_json::json!({ "seen": { "o/r": [1, 2] } })).unwrap();
+    let (closed, _, _) = decide(&old, &snap(vec![issue(1, "ryan")], vec![]));
+    let reopened = |accept| {
+        let issues = vec![issue(1, "ryan"), GhIssue { reopened: true, ..issue(2, "stranger") }];
+        holding(snap(issues, accept), "github-untrusted:o/r#2")
+    };
+    let (met, acts, _) = decide(&closed, &reopened(vec![]));
+    assert!(!names(&acts).contains(&FILE_WORK), "{:?}", names(&acts));
+    let accept = Accept { slug: "o/r".into(), number: 2, actor: Some("maintainer".into()), has_access: true, hidden: false };
+
+    let (_, acts, _) = decide(&met, &reopened(vec![accept]));
+
+    assert!(names(&acts).contains(&FILE_WORK) && names(&acts).contains(&CLOSE_PROMOTED), "{:?}", names(&acts));
 }
 
 fn trusted_once_then_not(call: u64) -> Snapshot {
