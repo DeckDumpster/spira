@@ -321,8 +321,7 @@ restore is listed under `UNDO INCOMPLETE`.
 | Command | Finding | Exit |
 |---|---|---|
 | `skew check` | `NOT-LATEST`: a newer release exists. `MANIFEST-MISMATCH`: the tag and the release disagree. | 0 none, 1 a finding, 3 could not check |
-| `skew units` | Installed unit files differ from what the release renders. | the same |
-| `skew gap [repo]` | How many commits a checkout is behind its landing ref. | the same |
+| `units-install --diff` | Installed unit files differ from what the release renders. | the same |
 | `skew refresh [repo]` | Brings a checkout, or the running release, up to its landing ref. | 0 done, 1 declined or failed, 3 could not check |
 
 Exit 3 is never "no finding". See [install](install.md) for upgrades and hotfixes.
@@ -360,7 +359,7 @@ What the common findings mean:
 | `builder-still:<bead>` | heimdall | A live builder has written nothing for too long. | `<run>/<bead>.log` |
 | `incident:failed-unit-<unit>` | watchtower | A unit is in the failed state. | The unit's log under `<run>` |
 | `incident:queue-throttle-stall` | watchtower | The landing queue is deep and not draining. | `queue round status`, `<run>/landing.log` |
-| `incident:release-skew` | watchtower | Running programs come from a release other than the active one. | `release status`, `skew units` |
+| `incident:release-skew` | watchtower | Running programs come from a release other than the active one. | `release status`, `units-install --diff` |
 | `disk-room`, `pressure`, `oom-restarts` | watchtower | A standing host condition. | `watchtower --show` |
 | `STRANDED <kind> <id>` (mail) | strand | Ready work has not moved past its grace period. | `strand report` |
 | A reconciler mail to the Concierge | reconciler | A structural invariant stayed broken after its one remedy. | `<run>/reconciler.log` |

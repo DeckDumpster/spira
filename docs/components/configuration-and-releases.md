@@ -72,7 +72,7 @@ A few terms recur across the six crates.
    `activated` and publishes `release/active`.
 
 4. **Check.** `doctor` reports health. `skew check` reports whether the activated release is the latest;
-   `skew units` reports whether installed units still match the templates.
+   `units-install --diff` reports whether installed units still match the templates.
 
 5. **Keep current.** The scheduler's skew task and the landing pass call `skew refresh`, which in release
    mode runs build, verify and activate for a new tip of the landing ref. For a repository that lands

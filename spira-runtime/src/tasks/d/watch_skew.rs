@@ -75,7 +75,6 @@
 //!   - `git` (`real.rs:65-89,216`)
 //!   - `release verify/status/build/activate` (`real.rs:236,250,261`)
 //!   - `overrides.sh apply` (`real.rs:281`)
-//!   - `units-install --diff` (`real.rs:288`; `skew units`, not on the timer)
 //!   - `gh release list` (`real.rs:321`)
 //!   - `mail send` (`real.rs:339`)
 //!   - `date -u` (`real.rs:363`)
@@ -257,9 +256,6 @@ impl World for SnapWorld<'_> {
     fn is_git_repo(&self, p: &Path) -> bool {
         p == Path::new(&self.snap.repo) && self.snap.tip.is_some()
     }
-    fn harness_in(&self, _: &Path) -> Vec<String> {
-        vec![]
-    }
     fn harness_in_ref(&self, _: &Path, _: &str) -> Vec<String> {
         vec![]
     }
@@ -331,15 +327,6 @@ impl World for SnapWorld<'_> {
         Err("the snapshot world writes nothing".into())
     }
     fn overrides_apply(&self, _: &Path) {}
-    fn install_diff(&self, _: &Path) -> (i32, String) {
-        (0, String::new())
-    }
-    fn which(&self, _: &str) -> Option<String> {
-        None
-    }
-    fn is_executable(&self, _: &Path) -> bool {
-        false
-    }
     fn gh_release_list(&self, _: &str) -> Result<String, String> {
         Err("the snapshot carries the release tags".into())
     }

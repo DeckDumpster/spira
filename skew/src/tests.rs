@@ -39,10 +39,6 @@ pub struct Fake {
     pub release_status: RefCell<String>,
     pub release_bva_ok: RefCell<bool>,
     pub overrides_applied: RefCell<Vec<PathBuf>>,
-    pub install_diff_rc: RefCell<i32>,
-    pub install_diff_out: RefCell<String>,
-    pub which: RefCell<BTreeMap<String, String>>,
-    pub not_executable: RefCell<Vec<PathBuf>>,
     pub gh_tags_json: RefCell<Option<Result<String, String>>>,
     pub mail_calls: RefCell<Vec<(String, String, String)>>,
     pub mail_ok: RefCell<bool>,
@@ -58,7 +54,6 @@ pub struct Fake {
     pub stderr: RefCell<Vec<String>>,
     pub changed: RefCell<BTreeMap<String, Vec<String>>>,
     pub harness_dirs_ref: RefCell<BTreeMap<String, Vec<String>>>, // key "<repo>|<ref>"
-    pub harness_dirs_wd: RefCell<BTreeMap<String, Vec<String>>>,  // key "<repo>"
     pub now: RefCell<String>,
     pub queue_locked: RefCell<bool>,
     pub lock_age: RefCell<Option<u64>>,
@@ -111,9 +106,6 @@ impl World for Fake {
     }
     fn is_git_repo(&self, p: &Path) -> bool {
         self.git_repos.borrow().iter().any(|r| r == p)
-    }
-    fn harness_in(&self, repo: &Path) -> Vec<String> {
-        self.harness_dirs_wd.borrow().get(&repo.to_string_lossy().into_owned()).cloned().unwrap_or_default()
     }
     fn harness_in_ref(&self, repo: &Path, ref_: &str) -> Vec<String> {
         let key = format!("{}|{ref_}", repo.to_string_lossy());
@@ -192,9 +184,6 @@ impl World for Fake {
     fn overrides_apply(&self, repo: &Path) {
         self.overrides_applied.borrow_mut().push(repo.to_path_buf());
     }
-    fn install_diff(&self, _installer: &Path) -> (i32, String) {
-        (*self.install_diff_rc.borrow(), self.install_diff_out.borrow().clone())
-    }
     fn gh_release_list(&self, _slug: &str) -> Result<String, String> {
         self.gh_tags_json.borrow().clone().unwrap_or_else(|| Err("no gh fixture set".into()))
     }
@@ -222,12 +211,6 @@ impl World for Fake {
     }
     fn read_to_string(&self, p: &Path) -> Option<String> {
         self.files.borrow().get(p).cloned()
-    }
-    fn which(&self, name: &str) -> Option<String> {
-        self.which.borrow().get(name).cloned()
-    }
-    fn is_executable(&self, p: &Path) -> bool {
-        !self.not_executable.borrow().contains(&p.to_path_buf())
     }
     fn write_staged(&self, p: &Path, content: &[u8], executable: bool) -> Result<(), String> {
         self.written.borrow_mut().insert(p.to_path_buf(), (content.to_vec(), executable));
@@ -529,39 +512,13 @@ fn foreign_change_outside_the_copy_allows() {
     assert_eq!(foreign(&f, "some/repo", "base", "ref"), 0);
 }
 
-// ============================================================================ copies()
-
-#[test_id(tv43gei)]
-#[test]
-fn copies_found_reports_self_and_second() {
-    let f = Fake::default();
-    f.set_env("SPIRA_REPO", "repo-a");
-    f.repo_roots.borrow_mut().insert("a".into(), PathBuf::from("repo-a"));
-    f.repo_roots.borrow_mut().insert("b".into(), PathBuf::from("repo-b"));
-    f.existing.borrow_mut().push(PathBuf::from("repo-a"));
-    f.existing.borrow_mut().push(PathBuf::from("repo-b"));
-    f.harness_dirs_wd.borrow_mut().insert("repo-a".into(), vec!["vendor/h".into()]);
-    f.harness_dirs_wd.borrow_mut().insert("repo-b".into(), vec!["vendor/h".into()]);
-
-    assert_eq!(copies(&f), 0);
-    let out = f.stdout_joined();
-    assert!(out.contains("a repo-a vendor/h self"));
-    assert!(out.contains("b repo-b vendor/h second"));
-}
-
-#[test_id(tkekhgi)]
-#[test]
-fn copies_none_found_is_a_finding() {
-    let f = Fake::default();
-    assert_eq!(copies(&f), 1);
-}
-
-// ============================================================================ gap()
+// ============================================================================ checkout mode
 
 #[test_id(tlvbryn)]
 #[test]
 fn gap_clean() {
     let f = Fake::default();
+    f.set_env("SPIRA_RELEASES", "releases");
     f.set_env("SPIRA_REPO", "repo");
     f.git_repos.borrow_mut().push(PathBuf::from("repo"));
     f.landrefs.borrow_mut().insert("repo".into(), "origin/main".into());
@@ -570,16 +527,7 @@ fn gap_clean() {
     f.rev_parse_short.borrow_mut().insert("repo|HEAD".into(), "abc".into());
     f.rev_parse_short.borrow_mut().insert("repo|origin/main".into(), "x".into());
 
-    assert_eq!(gap(&f, None), EXIT_OK);
-}
-
-#[test_id(tquppdn)]
-#[test]
-fn gap_not_a_checkout_cannot_check() {
-    let f = Fake::default();
-    f.set_env("SPIRA_REPO", "repo");
-    assert_eq!(gap(&f, None), EXIT_CANNOT_CHECK);
-    assert!(f.stderr_joined().contains("not a git checkout"));
+    assert_eq!(check(&f, false), EXIT_OK);
 }
 
 // covers: UC-instance-lifecycle-37
@@ -587,6 +535,8 @@ fn gap_not_a_checkout_cannot_check() {
 #[test]
 fn gap_behind_is_a_finding() {
     let f = Fake::default();
+    f.set_env("SPIRA_RELEASES", "releases");
+    f.set_env("SPIRA_REPO", "r");
     f.git_repos.borrow_mut().push(PathBuf::from("r"));
     f.landrefs.borrow_mut().insert("r".into(), "origin/main".into());
     f.rev_parse.borrow_mut().insert("r|origin/main".into(), "x".into());
@@ -594,7 +544,7 @@ fn gap_behind_is_a_finding() {
     f.rev_parse_short.borrow_mut().insert("r|HEAD".into(), "abc".into());
     f.rev_parse_short.borrow_mut().insert("r|origin/main".into(), "x".into());
 
-    assert_eq!(gap(&f, Some("r")), EXIT_FINDING);
+    assert_eq!(check(&f, false), EXIT_FINDING);
     assert!(f.stdout_joined().contains("4 commit(s) behind"));
 }
 
@@ -712,22 +662,26 @@ fn refresh_with_an_unresolvable_base_is_cannot_check_on_stderr_naming_the_repo()
 #[test]
 fn gap_with_an_unresolvable_base_names_the_repo() {
     let f = Fake::default();
+    f.set_env("SPIRA_RELEASES", "releases");
     f.set_env("SPIRA_REPO", "trees/prod");
     f.git_repos.borrow_mut().push(PathBuf::from("trees/prod"));
-    let rc = gap(&f, None);
-    assert_cannot_check(&f, rc, "cannot resolve the ref trees/prod lands on");
+    let rc = check(&f, false);
+    assert_eq!(rc, EXIT_CANNOT_CHECK);
+    assert!(f.stdout_joined().contains("cannot resolve the ref trees/prod lands on"), "{}", f.stdout_joined());
 }
 
 #[test_id(tfv5smb)]
 #[test]
 fn gap_that_cannot_count_commits_names_the_base_ref() {
     let f = Fake::default();
+    f.set_env("SPIRA_RELEASES", "releases");
     f.set_env("SPIRA_REPO", "trees/prod");
     f.git_repos.borrow_mut().push(PathBuf::from("trees/prod"));
     f.landrefs.borrow_mut().insert("trees/prod".into(), "origin/main".into());
     f.rev_parse.borrow_mut().insert("trees/prod|origin/main".into(), "tip".into());
-    let rc = gap(&f, None);
-    assert_cannot_check(&f, rc, "cannot count commits between HEAD and origin/main");
+    let rc = check(&f, false);
+    assert_eq!(rc, EXIT_CANNOT_CHECK);
+    assert!(f.stdout_joined().contains("cannot count commits between HEAD and origin/main"), "{}", f.stdout_joined());
 }
 
 #[test_id(t8c1sq0)]
@@ -1056,78 +1010,6 @@ fn refresh_checkout_mode_stages_and_swaps() {
     assert!(executable);
     assert!(f.removed.borrow().contains(&PathBuf::from("repo/spira/old.sh")));
     assert_eq!(f.overrides_applied.borrow().len(), 1);
-}
-
-// ============================================================================ units()
-
-// covers: UC-instance-lifecycle-34
-#[test_id(th9s2y6)]
-#[test]
-fn units_installer_missing_cannot_check() {
-    let f = Fake::default();
-    // units-install is a compiled binary now (sp-31dm0): neither SPIRA_INSTALL_SH nor a
-    // PATH hit resolves it -- units() must refuse, not guess a bash-script path.
-    assert_eq!(units(&f), EXIT_CANNOT_CHECK);
-    assert!(f.stderr_joined().contains("units-install"));
-}
-
-// covers: UC-instance-lifecycle-34
-#[test_id(tpam9am)]
-#[test]
-fn units_clean() {
-    let f = Fake::default();
-    f.which.borrow_mut().insert("units-install".into(), "bin/units-install".into());
-    *f.install_diff_rc.borrow_mut() = 0;
-
-    assert_eq!(units(&f), EXIT_OK);
-    assert!(f.stdout_joined().contains("match what this box renders"));
-}
-
-// covers: UC-instance-lifecycle-34
-#[test_id(t6vjtyn)]
-#[test]
-fn units_stale_is_a_finding() {
-    let f = Fake::default();
-    f.which.borrow_mut().insert("units-install".into(), "bin/units-install".into());
-    *f.install_diff_rc.borrow_mut() = 1;
-    *f.install_diff_out.borrow_mut() = "DIFFERS spira-gate.service\n".into();
-
-    assert_eq!(units(&f), EXIT_FINDING);
-    assert!(f.stdout_joined().contains("DIFFERS"));
-}
-
-/// SPIRA_INSTALL_SH, when set, is an explicit pin that wins over a PATH lookup — matching
-/// skew.sh's own fix (sp-31dm0): an operator who built units-install somewhere non-standard
-/// must be able to point skew at it without touching PATH.
-#[test_id(tipup3l)]
-#[test]
-fn units_spira_install_sh_env_wins_over_path() {
-    let f = Fake::default();
-    f.set_env("SPIRA_INSTALL_SH", "explicit/units-install");
-    // Deliberately NOT registered in `which` -- if units() fell back to a PATH lookup
-    // instead of honoring the env var, this would resolve to None and refuse.
-    *f.install_diff_rc.borrow_mut() = 0;
-
-    assert_eq!(units(&f), EXIT_OK);
-}
-
-/// EMPTY OR NOT EXECUTABLE both refuse — skew.sh's own
-/// `[ -z "$installer" ] || [ ! -x "$installer" ]`. A SPIRA_INSTALL_SH pin pointing at
-/// something that exists but is not executable (or does not exist at all) is exactly as
-/// unanswerable as no pin and no PATH hit; it must never be handed to install_diff and
-/// reported as a "finding" (exit 1) instead of CANNOT_CHECK (exit 3).
-#[test_id(tza7qtr)]
-#[test]
-fn units_spira_install_sh_set_but_not_executable_cannot_check() {
-    let f = Fake::default();
-    f.set_env("SPIRA_INSTALL_SH", "explicit/units-install");
-    f.not_executable.borrow_mut().push(PathBuf::from("explicit/units-install"));
-    // If units() fell through to install_diff anyway, this would be exit 0 -- the fixture
-    // deliberately makes "ran it successfully" distinguishable from "refused to run it".
-    *f.install_diff_rc.borrow_mut() = 0;
-
-    assert_eq!(units(&f), EXIT_CANNOT_CHECK);
-    assert!(f.stderr_joined().contains("units-install"));
 }
 
 fn dirty_checkout(dirty: &str) -> Fake {

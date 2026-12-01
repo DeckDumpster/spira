@@ -1,5 +1,5 @@
 //! The production [`crate::ports::World`]: git, the sibling tools (`release`, `overrides.sh`,
-//! `units-install`, `exclude.sh`), `gh`, and in-process the mail library, the clock and the
+//! `exclude.sh`), `gh`, and in-process the mail library, the clock and the
 //! config resolution.
 
 use spira_config::bounded::Counted as _;
@@ -192,10 +192,6 @@ impl World for Real {
         p.join(".git").exists()
     }
 
-    fn harness_in(&self, repo: &Path) -> Vec<String> {
-        let (_, files) = self.git(repo, &["ls-files"]);
-        pipe_through_exclude(&self.home, &files)
-    }
     fn harness_in_ref(&self, repo: &Path, ref_: &str) -> Vec<String> {
         let (_, files) = self.git(repo, &["ls-tree", "-r", "--name-only", ref_]);
         pipe_through_exclude(&self.home, &files)
@@ -351,37 +347,6 @@ impl World for Real {
             return;
         }
         let _ = spira_config::bounded::bounded("overrides.sh").arg("apply").arg(repo).stdin(Stdio::null()).status();
-    }
-    fn install_diff(&self, installer: &Path) -> (i32, String) {
-        // units-install is a compiled binary now (sp-31dm0): exec it directly, never
-        // through bash -- the old install.sh needed `bash <installer>` because it was a
-        // script with no guaranteed +x bit; a binary is run like any other.
-        // batch-job: this runs whatever its caller names, as long as that takes
-        let out = Command::new(installer).arg("--diff").stdin(Stdio::null()).counted().output();
-        match out {
-            Ok(o) => (
-                o.status.code().unwrap_or(-1),
-                format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)),
-            ),
-            Err(e) => (3, e.to_string()),
-        }
-    }
-    fn which(&self, name: &str) -> Option<String> {
-        // PATH is not a registered config key, so this can never actually fail — but
-        // `env()` is now fallible in general, and `which()` has no Result of its own to
-        // propagate into, so a resolution failure (impossible here) refuses loudly and
-        // answers "not found" rather than silently reading it as PATH being unset.
-        let path = match self.env("PATH") {
-            Ok(v) => v?,
-            Err(e) => {
-                eprintln!("skew: {e}");
-                return None;
-            }
-        };
-        std::env::split_paths(&path).map(|d| d.join(name)).find(|p| is_exec(p)).map(|p| p.to_string_lossy().into_owned())
-    }
-    fn is_executable(&self, p: &Path) -> bool {
-        is_exec(p)
     }
     fn gh_release_list(&self, slug: &str) -> Result<String, String> {
         let gh_timeout = std::env::var("GH_TIMEOUT").unwrap_or_else(|_| "120".to_string());
@@ -544,11 +509,6 @@ fn pipe_through_exclude(home: &Path, text: &str) -> Vec<String> {
         .ok()
         .map(|o| String::from_utf8_lossy(&o.stdout).lines().map(str::to_string).filter(|l| !l.is_empty()).collect())
         .unwrap_or_default()
-}
-
-fn is_exec(p: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(p).map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false)
 }
 
 #[cfg(test)]

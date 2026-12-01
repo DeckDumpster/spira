@@ -319,7 +319,7 @@ swap puts the previous state back and prints `activating <sha> failed, rolled ba
 | `world scheduler-status` | Exit 0 (running). Exit 1 means the scheduler does not answer, 2 that it is halted. |
 | `world status` | The world is not halted or draining. |
 | `skew check` | Exit 0: the activated release is the latest. Exit 3 means it could not check. |
-| `skew units` | Exit 0: installed unit files match the templates. |
+| `units-install --diff` | Exit 0: installed unit files match the templates. |
 | `systemctl --user status spira-runtime-<instance>.service` | Active. |
 
 Then file one bead (see [operating](operating.md)) and watch it move through its states in the cockpit.

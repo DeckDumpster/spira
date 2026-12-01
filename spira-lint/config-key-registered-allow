@@ -365,7 +365,6 @@ SPIRA_INSTALL_FORCE testenv/src/fixture.rs
 SPIRA_INSTALL_LC_STORE_CONSIDERED install/src/bin/install.rs
 SPIRA_INSTALL_LC_STORE_CONSIDERED release/src/config.rs
 SPIRA_INSTALL_PROD_GIT_CONSIDERED install/src/bin/install.rs
-SPIRA_INSTALL_SH skew/src/lib.rs
 SPIRA_INSTALL_SH spira/deploy.sh
 SPIRA_IN_TESTENV install/src/bin/units_install.rs
 SPIRA_IN_TESTENV spira/suite-covers.sh
