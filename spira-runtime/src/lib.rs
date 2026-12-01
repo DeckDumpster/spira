@@ -121,7 +121,6 @@ fn boot_retry(s: &Settings, bound: Duration) -> runtime::engine::BootRetry {
 
 /// `bound` is how long the journal may stay unanswered before the open gives up.
 pub fn open_engine(s: &Settings, journal: Arc<dyn Journal>, clock: Arc<dyn runtime::ports::Clock>, marker: Arc<dyn Marker>, sink: Arc<dyn WideSink>, extra: Vec<Registration>, bound: Duration) -> runtime::Result<Engine> {
-    remove_pulse_files(&s.run_dir);
     let mut regs = registrations(s);
     regs.extend(extra);
     let mut engine = Engine::open_with(journal, clock, regs, 0, boot_retry(s, bound))?;
@@ -195,16 +194,6 @@ impl Journal for Overheard {
 
 /// The installed store views, the table of the revision applied to them, and the store's socket.
 pub type StoreViews = (Arc<store_view::Projection>, Arc<store::ChangeTable>, std::path::PathBuf);
-
-/// Removes the per-task pulse files an older release left; nothing writes them now.
-fn remove_pulse_files(run_dir: &std::path::Path) {
-    let dir = run_dir.join("task-ticked");
-    if let Err(e) = std::fs::remove_dir_all(&dir) {
-        if e.kind() != std::io::ErrorKind::NotFound {
-            eprintln!("{}", stamped(&format!("spira-runtime: cannot remove {}: {e}", dir.display())));
-        }
-    }
-}
 
 /// Everything that must finish before the dispatch loop can start. The journal is asked for at
 /// most half of `deadline`, so a store that cannot tell is reported here with time left to print it.

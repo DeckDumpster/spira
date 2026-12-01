@@ -99,8 +99,6 @@ Each use case is declared once, as the schema in docs/test-plan/README.md requir
 
 ### F. CI-wait gates and forge adapters
 
-* `UC-landing-merge-queue-52` [T1] — `gate-check` runs `gate check`. It reports a gate with no await_id as stuck. It parses ESCALATE lines for any `SPIRA_ID_PREFIX`. Its stderr is silent on a clean pass. *(tier: T1 over a stub bd; dim: corr, ctr, obs; where: cert)*
-* `UC-landing-merge-queue-53` [T1] — Retired: gate-to-CI-run discovery is gone. *(tier: T1; dim: ctr)*
 * `UC-landing-merge-queue-54` [T1] — `forge.sh` maps gh JSON to the line protocol for every verb Spira consumes: check-status (`pending`/`green`/`red`/`harness_fault`/`provision_fault`, `red-suite:`, `head-sha:`), runs-active (`?` never 0), run-metadata (max activity), workflow-rerun (never `--failed`, cancels in-progress), and also pr-mergeability, pr-list-queue, batch-ci-status, queued-since, run-id and pr-number. *(tier: T1, a recorded-fixture contract; dim: ctr, fc; where: cert)*
 * `UC-landing-merge-queue-55` [T1] — The broker refuses verbs outside its policy table, and refuses czar-only verbs from any other rune, without calling gh. Shadow mode records CZAR-WOULD. Act mode executes and audits. The read verbs shape gh argv exactly. *(tier: T1 via cargo `#[test]`, plus T2 for one bash smoke; dim: fc, ctr; where: cert)*
 * `UC-landing-merge-queue-57` [T2] — When a bead with a GitHub ref lands, its issue is commented (short SHA + link) and closed once, with a marker. An unlanded bead's issue is never closed. Backfill decides landed-ness by ancestry of `spira: land <id>`. The unlanded scan asks once, logs refusals, and marks issues already closed on the forge. *(dim: idem, fc, obs; where: batch)*
@@ -163,7 +161,6 @@ The **ci_secs** column is per file, from signals.tsv. Where one file covers seve
 | 49 | test-verdict::21, 22, 23 | integration / (236) | KEEP, move to nightly; replace the 8 s sleeps with a concurrency counter (max simultaneous replays) plus 1 s stubs |
 | 50 | test-verdict-timer::(all); test-timer-templates::(verdict rows) | static / 2, 10 | KEEP only the ExecStart chain and the limits in verdict-timer; DELETE its UNITS/_ENABLE_TMPL/periodic rows (subsumed) |
 | 51 | test-ci-park::classifier table ×16 | integration / 24 | split: the table → T1 file (<1 s); the brief and ops-pane sections go to dwarf-execution and cockpit |
-| 52 | test-gate-discover-branch::(all); test-gh-run-gate::part 3; test-gate-check-stuck::(all); test-gate-check-stderr::(all) | unit / 1; integration / 7, 6, 3 | SUPERSEDED sp-ubw2o: gate-check.sh's discover-branch logic moved to the Rust `gate-check` crate (`engine::discover_branches`, `cargo test -p gate-check`), which never constructs a bare `discover` call at all — the bug this row's two suites pinned is now structurally impossible, not just tested-around. Both **discover-branch and gh-run-gate part 3 were deleted** rather than kept/merged. stuck and stderr (real-bd wiring, untouched by the rewrite) are unaffected; their KEEP/MERGE recommendation still stands. The discover logic and `engine::discover_branches` are since retired (sp-kf9sp2). |
 | 53 | none | — | RETIRED (sp-kf9sp2): gate-to-CI-run discovery is gone, and its test with it |
 | 54 | test-forge-check-status; test-forge-run-metadata; test-forge-runs-active | component / 5, 5, 4 | MERGE into one `test-forge-contract.sh` over recorded JSON (no git init; add env -i to runs-active); extend it to the untested verbs (gap G1) |
 | 55 | test-broker::(all); broker crate has no tests | component / 12 | DEMOTE-TO-T1 via cargo `#[test]` (policy table, intent serde, argv); keep one bash smoke; DELETE the "FAILS OPEN" tautology; SOURCE-GREP the conf/build greps → T0 allowlist lint |
@@ -183,8 +180,6 @@ The **ci_secs** column is per file, from signals.tsv. Where one file covers seve
 10. **Uncontested land + skew refresh.** Found in test-landing::control, test-landing-race::control and queue repo checkout advanced, and test-landing-rebase::refresh ×4. **Keep test-landing::control.** The refresh cases move to the skew suite (config-store area). The race file keeps only race cases.
 11. **rebase_branch committer identity.** Found in test-git-identity and test-landing-rebase::identity ×2. **Keep one git-only T2 file.** The "landing merge" half of test-git-identity runs plain `git -c user.name=… merge` supplied by the test itself, so it is tautological. DELETE it.
 12. **Escalation at threshold / db-91ox guard.** Found in test-landing::escalate at threshold and test-landing-pr::merge-conflict event dedupe. **Keep both assertions in test-landing** (dedupe is a push-mode concern that was bundled into the PR file).
-13. **gate-check discover `--branch`.** test-gh-run-gate part 3 is a near-verbatim copy of test-gate-discover-branch (same stub bd, same asserts). Superseded sp-ubw2o: both deleted — the logic moved to Rust and the bug is now structurally impossible (see item 52).
-14. **gate-check clean pass on real bd.** Found in test-gate-check-stderr and test-gate-check-stuck part 2. **Fold the stderr-silent assertion into stuck.**
 15. **Forge parser vs consumer.** check-status, run-metadata and runs-active each have their own file with the same gh-stub harness. **Keep one contract file.** Consumers (verdict, attribution, idle-cut) keep their stand-in forges.
 16. **Timer install/enable/periodic.** test-verdict-timer's UNITS/_ENABLE_TMPL/OnUnitActiveSec rows repeat test-timer-templates. **Keep timer-templates** for those rows, and verdict-timer for its specific limits.
 17. **Submit.** test-submit and test-queue-submit both drive `queue.sh submit`. test-submit's three transition blocks are copies of the same 4 assertions, and test-queue-submit cases 2 and 5 are near-duplicates. **Merge them into test-queue-submit** as one table.
@@ -240,7 +235,7 @@ The **ci_secs** column is per file, from signals.tsv. Where one file covers seve
 | Certification | certify 79, queue-early 59, basefail-fix 57, base-fail 34, landing-order 29, gate-wait 17, cert-lint 14, phase2-order 12, certify-suites-off 6, cert-gate-reopen-note 2 | 309 |
 | Landing core | landing 249, rebase 129, pr 71, race 21, superseded 14, halt 11, mode-map 6, build 2, git-identity 1 | 504 |
 | Queue ops | protect 15, eject 14, sort-large 14, queue-submit 10, abandon 6, flush 5, submit 5 | 69 |
-| CI-wait gates | ci-park 24, gh-run-gate 7, gate-check-stuck 6, gate-check-stderr 3, discover-branch 1 | 41 |
+| CI-wait gates | ci-park 24, gh-run-gate 7, two retired gate suites 9, discover-branch 1 | 41 |
 | Forge / broker / closeout / throttle | gh-issue-closeout 33, broker 12, throttle 14, check-status 5, run-metadata 5, runs-active 4, pve 3 | 76 |
 | **Total** | | **1,506** |
 
@@ -255,7 +250,7 @@ The biggest single lever is the **server-Dolt pin**. Six files export `SPIRA_TES
 | Certification | gate-wait T1 1 + order T1 + one disjoint case 8 + phase2 T1 1 + basefail-fix (3 branches) 15 + base-fail (embedded) 15 + cert-lint merged into certify 0 (+2 there) + certify (idle to T1, timing to nightly) 60 + suites-off 5 + reopen-note 0 + queue-early (embedded, 2 passes ≈ 10) 10 | 117 |
 | Landing core | landing (embedded ≈ 20 passes × 5 s + setup ≈ 110, plus merged dedupe case +5, minus TTL/bulk lifts) ≈ 150 + rebase-branch T2 3 + rebase survivors/defer T3 embedded ≈ 40 + refresh cases moved out (counted in skew) 10 + pr (embedded, 13 passes) 35 + race (fences to T0) 18 + superseded 14 + halt 11 + build 2 + mode-map at T0 1 + git-identity 0 | 284 |
 | Queue ops | queue-ops (eject + abandon, stub bd + 1 real) 10 + flush 3 + protect T1 4 + sort-large (after conf.sh profiling) 3 + submit merged 8 | 28 |
-| CI-wait gates | ci-park area share 22 (the T1 table < 1 s; the brief and pane stay until those areas split them) + gate-check-stuck T1 2 + discover 1 + gh-run-gate contract 5 | 30 |
+| CI-wait gates | ci-park area share 22 (the T1 table < 1 s; the brief and pane stay until those areas split them) + a retired gate suite T1 2 + discover 1 + gh-run-gate contract 5 | 30 |
 | Forge / broker / closeout / throttle | forge-contract (3 files → 1, plus new verbs) 5 + pve 3 + broker (cargo test + smoke) 6 + gh-issue-closeout (embedded, no *.sh copy) 12 + throttle T1 + 1 git case 5 | 31 |
 | New T1 files (≈10 at < 1 s) | 10 × 0.8 | 8 |
 | **Total** | 200 + 67 + 117 + 284 + 28 + 30 + 31 + 8 | **≈765** |
@@ -264,7 +259,7 @@ That is **1,506 → ≈765 suite-seconds (−49%)**. Separately, about 90 s of t
 
 **Verdict counts:**
 
-- **DELETE or MERGE: 17 files.** attribution, cert-lint, cert-gate-reopen-note, submit, queue-abandon, git-identity, gate-check-stderr, batch-certified-landed, batch-certified-orphan, batch-closed-red-live, batch-express, batch-idle-cut, landing-phase2-order, forge-run-metadata, forge-runs-active, landing-gate-wait (all absorbed into T1 tables or into siblings), plus gh-run-gate part 3.
+- **DELETE or MERGE: 16 files.** attribution, cert-lint, cert-gate-reopen-note, submit, queue-abandon, git-identity, batch-certified-landed, batch-certified-orphan, batch-closed-red-live, batch-express, batch-idle-cut, landing-phase2-order, forge-run-metadata, forge-runs-active, landing-gate-wait (all absorbed into T1 tables or into siblings), plus gh-run-gate part 3.
 - **DEMOTE-TO-T1: 14 logic units** (section 5 rows, excluding the T2 ones).
 - **SOURCE-GREP to replace: 7.** cert-gate-reopen-note, certify-suites-off §3–4, queue-flush wiring, throttle sentinel order, broker conf/build greps, landing-mode-map unscoped arms, gh-run-gate part 4.
 

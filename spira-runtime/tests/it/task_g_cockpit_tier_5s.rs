@@ -1,8 +1,7 @@
 //! Acceptance T1–T6 for `cockpit-tier-5s`, from its contract
-//! (`wiki/projects/spira/designs/tasks/cockpit-tier-5s.md`, Acceptance) on `TaskRig`. Red until
-//! the port lands: `decide` and `step` are `unimplemented!`, and the row waits in
-//! `tasks::g::PENDING`. The three sub-probes ride one observe, so T2's one-probe rule holds. T6 runs
-//! two virtual days (the contract asks one).
+//! (`wiki/projects/spira/designs/tasks/cockpit-tier-5s.md`, Acceptance) on `TaskRig`. The three
+//! sub-probes ride one observe, so T2's one-probe rule holds. T6 runs two virtual days (the
+//! contract asks one).
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -53,7 +52,7 @@ fn rig(seed: u64, world: impl Fn(u64) -> Snapshot + Send + Sync + 'static) -> Ta
 #[test_id(ta34w83)]
 #[test]
 fn t1_the_task_is_registered_boots_and_arms_its_cadence_with_its_three_probes() {
-    let row = tasks::all().find(|t| t.name == NAME).unwrap_or_else(|| panic!("{NAME} is not in tasks::all(): its row waits in tasks::g::PENDING"));
+    let row = tasks::all().find(|t| t.name == NAME).unwrap_or_else(|| panic!("{NAME} is not in tasks::all()"));
     assert_eq!(row.stream(), STREAM);
     assert!(row.keys.iter().flat_map(|k| k.iter()).any(|k| *k == CADENCE_KEY), "the cadence is pinned config");
     assert_eq!(PROBES.iter().map(|p| p.0).collect::<Vec<_>>(), ["cockpit.now", "cockpit.round", "cockpit.inflight", "cockpit.view"]);

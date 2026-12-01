@@ -55,9 +55,7 @@ certificate.
 
 Continuous integration uses them a third way. The workflow takes the tree's suite corpus as its list,
 runs `testenv` for them, runs selected `spira-lint` rules, and then runs
-[`gate-diag`](../../gate-diag/README.md) to turn the results into reports and annotations. Later,
-[`gate-check`](../../gate-check/README.md) reads those annotations and files beads for suites that flake and
-for a main branch that stays red. A separate workflow builds and publishes the `testenv` container image
+[`gate-diag`](../../gate-diag/README.md) to turn the results into reports and annotations. A separate workflow builds and publishes the `testenv` container image
 whenever its inputs change, so runs find it ready.
 
 ## Members
@@ -67,7 +65,6 @@ whenever its inputs change, so runs find it ready.
 | `gate` | Judges one branch merged onto its landing ref and prints a verdict. | [gate](../../gate/README.md) |
 | `gate-worker` | The logic that drains the landing pass's queue of gate jobs, run by the task `gate.worker`. | [gate-worker](../../gate-worker/README.md) |
 | `gate-diag` | Turns a finished batch's result files into JSON, JUnit and a printed diagnosis. | [gate-diag](../../gate-diag/README.md) |
-| `gate-check` | Watches the workflow runs that beads wait on, and files beads for flaky suites and a red main branch. | [gate-check](../../gate-check/README.md) |
 | `testenv` | Builds a tree, runs tests in an isolated container or sandbox, and reports one verdict. | [testenv](../../testenv/README.md) |
 | `suite-select` | Maps a diff to the suites that cover it and fits them to a time budget. | [suite-select](../../suite-select/README.md) |
 | `test-registry` | Records which tests are disabled or quarantined, why and until when, and issues test ids. | [test-registry](../../test-registry/README.md) |
@@ -127,10 +124,10 @@ What this group offers:
   `gate-worker`; the tree certificate the landing queue requires; the `testenv` runner; the deny list; and the
   flip handling the round shares.
 - To [Dwarves and work](dwarves-and-work.md): `testenv` for running tests before a branch is certified.
-- To [Runtime tasks](runtime-tasks.md): the `gate-check` engine, run as the task `gate.check`; the
+- To [Runtime tasks](runtime-tasks.md): the
   `gate-worker` library, run as `gate.worker`; and the `testenv` cap check, run as `watch.testenv_cap`.
 - To [Detection and repair](detection-and-repair.md): the topics `gate/<repo>/<bead>` and `test/<id>/red`,
-  the over-cap kill reports, and the `ci.failed` event.
+  and the over-cap kill reports.
 - To [Scripts, units and workflows](scripts-units-and-workflows.md): the programs the gate and image
   workflows call, and the `gate.steps` format.
 - To every crate: the rules in `spira-lint`, which apply to all source in the repository, and the requirement

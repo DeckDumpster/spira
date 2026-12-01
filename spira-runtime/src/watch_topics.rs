@@ -201,7 +201,6 @@ pub fn say_again(row: &str, published: &Published, now_ms: u64) -> Option<Effect
 
 /// The input of one publish: the values to retain and the subjects to forget under `prefix`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "Journaled<V>", bound(deserialize = "V: Deserialize<'de>"))]
 pub struct Change<V = Condition> {
     pub prefix: String,
     pub set: BTreeMap<String, V>,
@@ -216,27 +215,6 @@ pub struct Change<V = Condition> {
 
 fn unordered(seq: &u64) -> bool {
     *seq == 0
-}
-
-/// A [`Change`] as a journal may hold it: one asked before topics took a prefix names its
-/// watch `row`, and may still be owed after the upgrade's restart.
-#[derive(Deserialize)]
-struct Journaled<V> {
-    #[serde(default)]
-    prefix: String,
-    row: Option<String>,
-    set: BTreeMap<String, V>,
-    clear: Vec<String>,
-    #[serde(default)]
-    seq: u64,
-    #[serde(default)]
-    event: Option<Report>,
-}
-
-impl<V> From<Journaled<V>> for Change<V> {
-    fn from(j: Journaled<V>) -> Change<V> {
-        Change { prefix: j.row.map_or(j.prefix, |row| prefix(&row)), set: j.set, clear: j.clear, seq: j.seq, event: j.event }
-    }
 }
 
 /// What an observe was last told had been published under `prefix`.

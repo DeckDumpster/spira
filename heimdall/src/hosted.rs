@@ -1,6 +1,5 @@
 //! Heimdall's in-scheduler checks, for the `reconcile.heimdall` task: each cause is read from
-//! what owns the fact — a sibling task's `scheduler status`, the beads mirror file's mtime,
-//! the unit manager's restart counts.
+//! what owns the fact — a sibling task's `scheduler status`, the beads mirror file's mtime.
 //! The scheduler itself is watched from outside by the watchdog, not here. Pure: `now` and the
 //! readings in, the firing set out; no clock read, no child, no file.
 
@@ -18,15 +17,11 @@ pub struct Readings {
     pub sentinel_armed: bool,
     /// When the sentinel task last fired, if it ever has.
     pub sentinel_last_fired: Option<i64>,
-    /// (unit, restarts in the window) for the units that remain processes.
-    pub restart_alerts: Vec<(String, u64)>,
     pub mirror_age_secs: Option<u64>,
     /// A wiki is configured and holds no mirror file.
     pub mirror_missing: bool,
     pub world_halted: bool,
     pub world_draining: bool,
-    /// Beads holding a lease with no live dwarf past the ghost threshold.
-    pub strands: Vec<String>,
     /// Per repo, its newest gate-run rows first.
     pub gate_runs: Vec<(String, Vec<serde_json::Value>)>,
     /// Each live builder whose command tree has stopped moving.
@@ -50,8 +45,6 @@ pub struct Still {
 pub struct Thresholds {
     pub pass_stale: i64,
     pub mirror_stale: i64,
-    pub restart_threshold: i64,
-    pub restart_window: i64,
     pub red_streak: i64,
     pub noverdict_streak: i64,
     pub still_secs: i64,
@@ -87,19 +80,6 @@ pub fn classify(r: &Readings, th: &Thresholds) -> Vec<Firing> {
     }
     if let Some(a) = r.mirror_age_secs.map(|a| a as i64).filter(|a| *a > th.mirror_stale) {
         alert("mirror-stale".into(), format!("The beads mirror has not been rewritten in {}", age(a)), format!("WRITTEN   {} ago\nTHRESHOLD {}\n\nThe mirror is the copy of the database that reaches git, review and the phone.", age(a), age(th.mirror_stale)));
-    }
-    if !r.strands.is_empty() {
-        alert("lease-unreclaimed".into(), format!("{} bead(s) hold a lease with no live dwarf", r.strands.len()), format!("--- ghosts ---\n{}", r.strands.iter().map(|s| format!("  {s}")).collect::<Vec<_>>().join("\n")));
-    }
-    for (unit, delta) in &r.restart_alerts {
-        if (*delta as i64) <= th.restart_threshold {
-            continue;
-        }
-        alert(
-            format!("restart-loop:{unit}"),
-            format!("{unit} restarted {delta} time(s) in the last {}", age(th.restart_window)),
-            format!("UNIT      {unit}\nRESTARTS  {delta} in this {} window (threshold {})\n\nA unit that restarts forever never reaches 'failed' — incident intake misses it.", age(th.restart_window), th.restart_threshold),
-        );
     }
     for (repo, rows) in &r.gate_runs {
         if let Some(s) = crate::streak::find(rows, th.red_streak.max(0) as usize) {
@@ -192,7 +172,7 @@ mod tests {
         assert_eq!(classify(&r, &Thresholds { still_secs: 900, ..TH }), []);
     }
 
-    const TH: Thresholds = Thresholds { pass_stale: 900, mirror_stale: 90_000, restart_threshold: 5, restart_window: 3600, red_streak: 4, noverdict_streak: 4, still_secs: 180 };
+    const TH: Thresholds = Thresholds { pass_stale: 900, mirror_stale: 90_000, red_streak: 4, noverdict_streak: 4, still_secs: 180 };
 
     // covers: UC-ops-detection-remediation-18
     #[test_id(tg86ckg)]

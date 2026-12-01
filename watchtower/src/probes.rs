@@ -228,7 +228,7 @@ pub struct OomShow {
     pub result: String,
 }
 
-/// Only units that count restarts (services) can be restart-looping.
+/// Only units that count restarts (services) can be caught restarting repeatedly.
 pub fn oom_reads(units: &[UnitDetail]) -> Vec<OomShow> {
     units.iter().filter(|u| u.state != UnitState::Absent).filter_map(|u| Some(OomShow { unit: u.name.clone(), restarts: i64::from(u.n_restarts?), result: u.result.clone().unwrap_or_default() })).collect()
 }

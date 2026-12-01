@@ -1,6 +1,6 @@
 //! Which tasks act and which only observe: `SPIRA_TASK_MODES`, a `name=observe|act` list read
-//! once at boot. Every registered task must be named and every name must be registered or a
-//! pending row (`tasks::pending()`); there is no default mode (law-a-config-value-has-no-fallback).
+//! once at boot. Every registered task must be named and every name must be registered; there
+//! is no default mode (law-a-config-value-has-no-fallback).
 
 use std::collections::BTreeMap;
 
@@ -29,19 +29,8 @@ pub fn parse(value: &str) -> Result<BTreeMap<String, Mode>, String> {
 }
 
 /// Every registration with its configured mode, or the first way the table disagrees with them.
-/// A name may be a registration or a row in `tasks::pending()`: the table names every pending
-/// row ahead of its port, so moving a row into `TASKS` touches no config line. A pending name
-/// boots nothing; a name in neither is refused.
 pub fn apply(regs: Vec<Registration>, table: &BTreeMap<String, Mode>) -> Result<Vec<Registration>, String> {
-    let pending: Vec<&str> = crate::tasks::pending().map(|t| t.name).collect();
-    apply_with(regs, table, &pending)
-}
-
-/// [`apply`] against an explicit set of pending names, so the rule holds and is tested whether or
-/// not any row is still pending.
-fn apply_with(regs: Vec<Registration>, table: &BTreeMap<String, Mode>, pending: &[&str]) -> Result<Vec<Registration>, String> {
-    let known = |k: &str| regs.iter().any(|r| r.name == k) || pending.contains(&k);
-    if let Some(stray) = table.keys().find(|k| !known(k)) {
+    if let Some(stray) = table.keys().find(|k| !regs.iter().any(|r| r.name == **k)) {
         return Err(format!("{KEY} names {stray}, which no task registers"));
     }
     regs.into_iter()
@@ -96,19 +85,6 @@ mod tests {
         assert!(err.contains("hearbeat"), "{err}");
     }
 
-    #[test_id(tp346r3)]
-    #[test]
-    fn a_pending_row_may_be_named_before_it_is_ported_and_is_not_booted() {
-        // Every family's rows are ported, so the pending set is planted rather than read.
-        let pending = "planted.pending_row";
-        let table = parse(&format!("heartbeat=act {pending}=act")).unwrap();
-        let out = apply_with(regs(&["heartbeat"]), &table, &[pending]).expect("a pending name is known, not stray");
-        assert_eq!(out.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["heartbeat"], "a pending row is named, not registered");
-        assert!(apply(regs(&["heartbeat"]), &table).is_err(), "the same name is stray once no row is pending under it");
-        let err = apply_with(regs(&["heartbeat"]), &parse(&format!("heartbeat=act {pending}x=act")).unwrap(), &[pending]).err().expect("a name in neither table is refused");
-        assert!(err.contains(&format!("{pending}x")), "{err}");
-    }
-
     /// The `SPIRA_TASK_MODES` value in the shipped default (`spira/conf.d`) and in the complete
     /// fixture (`spira/testlib/complete.toml`).
     fn declared_tables() -> Vec<(&'static str, String)> {
@@ -122,12 +98,12 @@ mod tests {
 
     #[test_id(tlkqojd)]
     #[test]
-    fn the_shipped_default_and_the_complete_fixture_name_every_core_and_pending_task_in_act() {
-        let mut want: Vec<&str> = crate::tasks::all().chain(crate::tasks::pending()).map(|t| t.name).collect();
+    fn the_shipped_default_and_the_complete_fixture_name_every_task_in_act() {
+        let mut want: Vec<&str> = crate::tasks::all().map(|t| t.name).collect();
         want.sort();
         for (place, value) in declared_tables() {
             let table = parse(&value).unwrap_or_else(|e| panic!("{place}: {e}"));
-            assert_eq!(table.keys().map(String::as_str).collect::<Vec<_>>(), want, "{place} must name every CORE and PENDING task");
+            assert_eq!(table.keys().map(String::as_str).collect::<Vec<_>>(), want, "{place} must name every task");
             let observe: Vec<&String> = table.iter().filter(|(_, m)| **m != Mode::Act).map(|(n, _)| n).collect();
             assert!(observe.is_empty(), "{place}: every task lands in Act mode (D4): {observe:?}");
         }

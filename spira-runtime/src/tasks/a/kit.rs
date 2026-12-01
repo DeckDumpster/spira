@@ -152,26 +152,12 @@ pub fn pin(settings: &crate::Settings, task: &str, keys: &[&str]) -> BTreeMap<St
     pinned(keys, &get).unwrap_or_else(|e| panic!("{task} refuses to build: {e}"))
 }
 
-/// The unported-handler signal every stub's `decide` raises.
-#[macro_export]
-macro_rules! not_ported {
-    ($task:expr) => {
-        unimplemented!("{}: not ported yet", $task)
-    };
-}
-
 // ---------------------------------------------------------------------------------------------
 // What the acceptance tests share.
 
 /// The row named `name` among the tasks the service boots.
 pub fn registered(name: &str) -> Option<&'static super::super::Task> {
     super::super::all().find(|t| t.name == name)
-}
-
-/// The row named `name` in family A: in `PENDING` until its port lands, in `TASKS` after, so
-/// the contract checks on the row hold across the move.
-pub fn pending(name: &str) -> &'static super::super::Task {
-    super::PENDING.iter().chain(super::TASKS).find(|t| t.name == name).unwrap_or_else(|| panic!("{name} has no row in tasks::a::PENDING or tasks::a::TASKS"))
 }
 
 /// Panics with the quarantine message when a handler on `stream` panicked or was refused. A
@@ -315,7 +301,7 @@ macro_rules! family_a_acceptance {
         #[test_id($id1)]
         #[test]
         fn t1_registered_boots_and_arms_its_tick() {
-            let row = kit::registered(NAME).unwrap_or_else(|| panic!("{} is not in tasks::all(): its row waits in tasks::a::PENDING until the port lands", NAME));
+            let row = kit::registered(NAME).unwrap_or_else(|| panic!("{} is not in tasks::all()", NAME));
             let (_, stream, kind) = (row.boot)();
             assert_eq!(stream, STREAM);
             let mut r = TaskRig::new(1, registration()).unwrap();
@@ -325,8 +311,8 @@ macro_rules! family_a_acceptance {
 
         #[test_id($id2)]
         #[test]
-        fn t1_the_pending_row_is_this_contract() {
-            let row = kit::pending(NAME);
+        fn t1_the_row_is_this_contract() {
+            let row = kit::registered(NAME).unwrap_or_else(|| panic!("{} is not in tasks::all()", NAME));
             assert_eq!(row.effects, EFFECTS);
             assert_eq!(row.stream(), STREAM);
             let mut r = TaskRig::new(1, registration()).unwrap();

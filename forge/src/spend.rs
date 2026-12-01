@@ -115,15 +115,15 @@ mod tests {
     #[test]
     fn a_named_caller_is_pushed_under_its_own_label_whatever_verb_the_thread_is_in() {
         set_caller("pr-state");
-        note_as("gate-check:run-list", &["run", "list"], 0);
-        note_as("gate-check:run-list", &["run", "list"], 0);
-        note_as("gate-check:run-list", &["run", "list"], 1);
-        note_as("gate-check:run-list", &["auth", "token"], 0);
+        note_as("release:run-list", &["run", "list"], 0);
+        note_as("release:run-list", &["run", "list"], 0);
+        note_as("release:run-list", &["run", "list"], 1);
+        note_as("release:run-list", &["auth", "token"], 0);
         let (_, got) = fixture::capture(flush);
         assert_eq!(
             (
-                series_of(&got, "gate-check:run-list", FRESH),
-                series_of(&got, "gate-check:run-list", FAILED)
+                series_of(&got, "release:run-list", FRESH),
+                series_of(&got, "release:run-list", FAILED)
             ),
             (Some(2), Some(1)),
             "{got:?}"

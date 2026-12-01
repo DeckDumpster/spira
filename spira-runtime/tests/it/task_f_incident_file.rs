@@ -89,7 +89,7 @@ fn the_task_reads_only_the_incident_rows_and_the_drain_is_gone() {
     let row = tasks::all().find(|t| t.name == NAME).expect("the row is in tasks::all()");
     assert_eq!((row.stream(), row.reads), (STREAM, Reads::Only(&["incidents/"])));
     assert!(tasks::watched_prefixes().contains(&"incidents/"));
-    assert!(!tasks::all().chain(tasks::pending()).any(|t| t.name == "incident.drain"));
+    assert!(!tasks::all().any(|t| t.name == "incident.drain"));
 }
 
 #[test_id(tragl6k)]

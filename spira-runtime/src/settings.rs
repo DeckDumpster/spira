@@ -138,26 +138,6 @@ impl Settings {
         out
     }
 
-    /// Every key a row in `tasks::pending()` declares, each once. None is read until its row is
-    /// ported, but each is registered config already, so porting a row changes no registry.
-    pub fn pending_keys() -> Vec<&'static str> {
-        let mut out: Vec<&'static str> = vec![];
-        for k in crate::tasks::pending().flat_map(|t| t.keys.iter().flat_map(|ks| ks.iter())) {
-            if !out.contains(k) {
-                out.push(k);
-            }
-        }
-        out
-    }
-
-    /// Keys a pending row may declare that the one config door cannot carry, so none is
-    /// registered: the config file spells a field `SPIRA_<FIELD>`, or `COCKPIT_<FIELD>` when the
-    /// field starts `cockpit_`, so a key such as `BD_TIMEOUT` has no
-    /// field that reads back as it. A row's port renames or drops each before the row moves to
-    /// `TASKS`, where `from_lookup` would refuse it. Empty since every row that declared one
-    /// (`BD_TIMEOUT`, the retired `SPIRA_LC_BIN`) dropped it.
-    pub const UNDECLARABLE: &'static [&'static str] = &[];
-
     pub fn load() -> Result<Settings, String> {
         let mut settings = Self::from_lookup(&cfg)?.with_environment(&|k| std::env::var(k).ok().filter(|v| !v.is_empty()))?;
         settings.reconciler.home = spira_config::resolve::locate_home_for_process()?.to_string_lossy().into_owned();
@@ -353,30 +333,16 @@ mod tests {
     use super::*;
     use crate::fixture::{complete_fixture, lookup};
 
-    #[test_id(tgsa4qc)]
-    #[test]
-    fn every_key_a_pending_row_declares_is_registered_and_the_fixture_resolves_it() {
-        assert_eq!(complete_fixture("SPIRA_POOL_CAP_CONTAINER").as_deref(), Some("2"), "the fixture reader must find a known key");
-        assert_eq!(complete_fixture("SPIRA_PLANTED_NOT_A_KEY"), None);
-        let pending = Settings::pending_keys();
-        let conf_d = spira_config::resolve::locate_home_for_process().unwrap().join("conf.d");
-        let unregistered: Vec<&str> = pending.iter().copied().filter(|k| !conf_d.join(k).is_file() && !Settings::UNDECLARABLE.contains(k)).collect();
-        assert!(unregistered.is_empty(), "keys pending rows declare that spira/conf.d does not register: {unregistered:?}");
-        let stale: Vec<&&str> = Settings::UNDECLARABLE.iter().filter(|k| conf_d.join(k).is_file() || !pending.contains(k)).collect();
-        assert!(stale.is_empty(), "an undeclarable key is now registered or no longer declared: {stale:?}");
-        let get = lookup("7");
-        let unresolved: Vec<&str> = Settings::keys().into_iter().chain(pending).filter(|k| get(k).is_err()).collect();
-        assert!(unresolved.is_empty(), "keys of CORE and the pending rows the settings fixture does not resolve: {unresolved:?}");
-    }
-
     #[test_id(tmppqhn)]
     #[test]
-    fn every_key_a_ported_or_pending_row_declares_resolves_in_the_fixture() {
+    fn every_key_a_row_declares_resolves_in_the_fixture() {
+        assert_eq!(complete_fixture("SPIRA_POOL_CAP_CONTAINER").as_deref(), Some("2"), "the fixture reader must find a known key");
+        assert_eq!(complete_fixture("SPIRA_PLANTED_NOT_A_KEY"), None);
         let get = lookup("7");
-        let rows: Vec<&str> = crate::tasks::all().chain(crate::tasks::pending()).flat_map(|t| t.keys.iter().flat_map(|ks| ks.iter().copied())).collect();
-        assert!(rows.len() > Settings::pending_keys().len(), "the scan must see the ported rows' keys as well as the pending ones");
-        let unresolved: Vec<&str> = rows.into_iter().filter(|k| get(k).is_err()).collect();
-        assert!(unresolved.is_empty(), "keys of rows in tasks::all() or tasks::pending() the settings fixture does not resolve: {unresolved:?}");
+        let rows: Vec<&str> = crate::tasks::all().flat_map(|t| t.keys.iter().flat_map(|ks| ks.iter().copied())).collect();
+        assert!(!rows.is_empty(), "the scan must see the rows' keys");
+        let unresolved: Vec<&str> = Settings::keys().into_iter().chain(rows).filter(|k| get(k).is_err()).collect();
+        assert!(unresolved.is_empty(), "keys of CORE and the rows of tasks::all() the settings fixture does not resolve: {unresolved:?}");
     }
 
     #[test_id(trefqx3)]
