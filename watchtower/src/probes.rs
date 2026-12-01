@@ -1418,16 +1418,14 @@ mod tests {
     #[test]
     fn an_explained_pass_leaves_a_filed_incident_open_and_the_stall_ending_clears_it() {
         let h = Host::new("wt-io-filed");
-        let inc = h.d.join("inc.sh");
-        std::fs::write(&inc, "#!/usr/bin/env bash\n").unwrap();
         let lc = crate::lc::scripted::scripted_by(&[("content ref", 0, "[]"), ("list --ids", 0, "[]")]).1;
-        let alarm = |_: &str, _: &crate::incident::Finding| crate::incident::AlarmOutcome::Noted;
+        let alarm = |_: &crate::incident::Finding| crate::incident::AlarmOutcome::Noted;
         let cleared = std::cell::Cell::new(0);
-        let clear = |_: &str, _: &Path, _: &str| {
+        let clear = |_: &Path, _: &str| {
             cleared.set(cleared.get() + 1);
             true
         };
-        let ctx = crate::conditions::Ctx { alarm: &alarm, clear: &clear, ..crate::conditions::Ctx::new(h.d.path(), "db", "spira", inc.to_str().unwrap(), &lc, "bin", 5) };
+        let ctx = crate::conditions::Ctx { alarm: &alarm, clear: &clear, ..crate::conditions::Ctx::new(h.d.path(), "db", "spira", &lc, "bin", 5) };
         let pass = |now| crate::conditions::reconcile(now, &ctx, "pressure", pressure_with(&h.c, now, &mut h.carry.borrow_mut(), &|_| None, &|_| false));
         let filed = h.d.join("conditions/filed/pressure/psi-io");
         h.unit(GATE, &["cargo"], 1000);
@@ -1448,15 +1446,13 @@ mod tests {
     #[test]
     fn a_restart_onto_an_old_io_seed_files_nothing_while_builds_still_explain_the_stall() {
         let h = Host::new("wt-io-old-seed");
-        let inc = h.d.join("inc.sh");
-        std::fs::write(&inc, "#!/usr/bin/env bash\n").unwrap();
         let lc = crate::lc::scripted::scripted(0, "[]").1;
         let raised = std::cell::Cell::new(0);
-        let alarm = |_: &str, _: &crate::incident::Finding| {
+        let alarm = |_: &crate::incident::Finding| {
             raised.set(raised.get() + 1);
             crate::incident::AlarmOutcome::Noted
         };
-        let ctx = crate::conditions::Ctx { alarm: &alarm, ..crate::conditions::Ctx::new(h.d.path(), "db", "spira", inc.to_str().unwrap(), &lc, "bin", 5) };
+        let ctx = crate::conditions::Ctx { alarm: &alarm, ..crate::conditions::Ctx::new(h.d.path(), "db", "spira", &lc, "bin", 5) };
         let pass = |minute: i64| {
             h.unit(GATE, &["cargo"], 1000 + 900 * minute as u64);
             h.wrote(5000 + 1000 * minute as u64);
@@ -1492,16 +1488,14 @@ mod tests {
     #[test]
     fn a_build_storm_files_no_incident_until_its_writers_stall_for_the_sustain_window() {
         let h = Host::new("wt-io-reconcile");
-        let inc = h.d.join("inc.sh");
-        std::fs::write(&inc, "#!/usr/bin/env bash\n").unwrap();
         let lc = crate::lc::scripted::scripted(0, "[]").1;
         let raised = std::cell::RefCell::new(Vec::new());
         let at = std::cell::Cell::new(0);
-        let alarm = |_: &str, f: &crate::incident::Finding| {
+        let alarm = |f: &crate::incident::Finding| {
             raised.borrow_mut().push((at.get(), f.reference.clone().unwrap_or_default()));
             crate::incident::AlarmOutcome::Noted
         };
-        let ctx = crate::conditions::Ctx { alarm: &alarm, ..crate::conditions::Ctx::new(h.d.path(), "db", "spira", inc.to_str().unwrap(), &lc, "bin", 5) };
+        let ctx = crate::conditions::Ctx { alarm: &alarm, ..crate::conditions::Ctx::new(h.d.path(), "db", "spira", &lc, "bin", 5) };
         let mut written = 1000;
         for minute in 0..=20 {
             if minute <= 10 {

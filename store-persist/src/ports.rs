@@ -1,6 +1,17 @@
 //! What store-persist needs from outside itself: a clock, and a Dolt engine.
 
+use spira_otel::metrics::{MetricsSink, Point};
 use std::path::Path;
+
+pub trait Metrics {
+    fn push(&self, points: &[Point], labels: &[(&str, &str)]);
+}
+
+impl Metrics for MetricsSink {
+    fn push(&self, points: &[Point], labels: &[(&str, &str)]) {
+        MetricsSink::push(self, points, labels)
+    }
+}
 
 pub trait Clock {
     fn now_ms(&self) -> u64;

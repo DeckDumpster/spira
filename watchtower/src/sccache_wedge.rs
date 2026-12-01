@@ -85,12 +85,12 @@ fn sccache(cfg: &Cfg, arg: &str) -> String {
     }
 }
 
-pub fn run(now: i64, proc_root: &Path, run_dir: &Path, db: &str, home_repo: &str, incident_sh: &str, cfg: &Cfg) {
+pub fn run(now: i64, proc_root: &Path, run_dir: &Path, db: &str, home_repo: &str, cfg: &Cfg) {
     let s = scan(proc_root, now);
     if !wedged(&s, cfg.stale_secs) {
         // A process table that cannot be read scans as healthy, and ends nothing.
         if fs::read_dir(proc_root).is_ok() {
-            incident::clear_ended(incident_sh, run_dir, |r| r == "incident:sccache-wedge");
+            incident::clear_ended(run_dir, |r| r == "incident:sccache-wedge");
         }
         return;
     }
@@ -98,9 +98,6 @@ pub fn run(now: i64, proc_root: &Path, run_dir: &Path, db: &str, home_repo: &str
     log(&format!("watchtower: sccache-wedge-check — WEDGED ({} client(s), oldest {oldest}s, 0 rustc); stopping server", s.clients.len()));
     let stats = sccache(cfg, "--show-stats");
     let stop = sccache(cfg, "--stop-server");
-    if !incident::is_usable(incident_sh) {
-        return;
-    }
     let body = format!(
         "{} sccache client(s) (oldest {oldest}s) are alive with no rustc running: the cache server is wedged and every Rust build stalls behind it. The server was restarted with `sccache --stop-server`; the next client starts a fresh one.\n\n--show-stats before restart:\n{stats}\n\n--stop-server:\n{stop}\n",
         s.clients.len()
@@ -109,7 +106,7 @@ pub fn run(now: i64, proc_root: &Path, run_dir: &Path, db: &str, home_repo: &str
         .priority(2)
         .reference("incident:sccache-wedge")
         .cause("sccache-wedge");
-    incident::alarm(incident_sh, &f);
+    incident::alarm(&f);
 }
 
 #[cfg(test)]
@@ -155,11 +152,12 @@ mod tests {
         let procr = dir.join("proc");
         fake(&procr, 11, &["sccache"]);
         let cfg = Cfg { sccache: "nonexistent/sccache".into(), stale_secs: 600, cmd_timeout_secs: 1 };
+        incident::recorder::start();
         crate::log::capture::start();
-        run(0, &procr, &dir, "db", "spira", "", &cfg);
+        run(0, &procr, &dir, "db", "spira", &cfg);
         assert_eq!(crate::log::capture::take(), Vec::<String>::new());
         fake(&procr, 10, &["sccache", "rustc", "--crate-name", "a"]);
-        run(i64::MAX / 4, &procr, &dir, "db", "spira", "", &cfg);
+        run(i64::MAX / 4, &procr, &dir, "db", "spira", &cfg);
         let said = crate::log::capture::take();
         assert!(matches!(&said[..], [one] if one.starts_with("watchtower: sccache-wedge-check — WEDGED (1 client(s), oldest ") && one.ends_with("s, 0 rustc); stopping server")), "{said:?}");
     }

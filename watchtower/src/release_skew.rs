@@ -87,11 +87,11 @@ pub fn decide(releases: usize, since: Option<i64>, now: i64, max_secs: i64) -> V
     }
 }
 
-pub fn run(now: i64, run_dir: &Path, db: &str, home_repo: &str, incident_sh: &str, cfg: &Cfg) {
-    let _ = check(runtime::units::host(cfg.systemctl.as_deref()).as_ref(), now, run_dir, db, home_repo, incident_sh, cfg);
+pub fn run(now: i64, run_dir: &Path, db: &str, home_repo: &str, cfg: &Cfg) {
+    let _ = check(runtime::units::host(cfg.systemctl.as_deref()).as_ref(), now, run_dir, db, home_repo, cfg);
 }
 
-pub fn check(units: &dyn Units, now: i64, run_dir: &Path, db: &str, home_repo: &str, incident_sh: &str, cfg: &Cfg) -> Option<Verdict> {
+pub fn check(units: &dyn Units, now: i64, run_dir: &Path, db: &str, home_repo: &str, cfg: &Cfg) -> Option<Verdict> {
     let active: Vec<UnitDetail> = match units.list("spira-*") {
         Ok(all) => all.into_iter().filter(|u| u.state == UnitState::Active).collect(),
         Err(e) => {
@@ -111,7 +111,7 @@ pub fn check(units: &dyn Units, now: i64, run_dir: &Path, db: &str, home_repo: &
     match &verdict {
         Verdict::Clear => {
             let _ = std::fs::remove_file(&stamp);
-            incident::clear_ended(incident_sh, run_dir, |r| r == "incident:release-skew");
+            incident::clear_ended(run_dir, |r| r == "incident:release-skew");
         }
         &Verdict::Since(s) => {
             if since != Some(s) {
@@ -128,9 +128,7 @@ pub fn check(units: &dyn Units, now: i64, run_dir: &Path, db: &str, home_repo: &
                 .priority(1)
                 .reference("incident:release-skew")
                 .cause("release-skew");
-            if incident::is_usable(incident_sh) {
-                incident::alarm(incident_sh, &f);
-            }
+            incident::alarm(&f);
             log("watchtower: release-skew-check filed escalation");
         }
     }
@@ -282,10 +280,11 @@ mod tests {
     #[test_id(tnstfze)]
     #[test]
     fn two_live_releases_through_the_unit_manager_raise_skew_once_they_outlast_the_window() {
+        crate::incident::recorder::start();
         let d = testkit::TempDir::new("wt-skew-live");
         let units = two_live_releases();
-        assert_eq!(check(&units, 100, d.path(), "", "", "", &cfg()), Some(Verdict::Since(100)));
-        assert_eq!(check(&units, 100 + 3601, d.path(), "", "", "", &cfg()), Some(Verdict::Anomaly));
+        assert_eq!(check(&units, 100, d.path(), "", "", &cfg()), Some(Verdict::Since(100)));
+        assert_eq!(check(&units, 100 + 3601, d.path(), "", "", &cfg()), Some(Verdict::Anomaly));
     }
 
     #[test_id(t6kkbk9)]
@@ -295,7 +294,7 @@ mod tests {
         let mut stopped = detail("spira-old.service", &["SPIRA_RELEASE=/r/ccc"], Some(1));
         stopped.state = UnitState::Inactive;
         let units = scripted(vec![detail("spira-watchd.service", &["SPIRA_RELEASE=/r/aaa"], Some(1)), stopped]);
-        assert_eq!(check(&units, 100, d.path(), "", "", "", &cfg()), Some(Verdict::Clear));
+        assert_eq!(check(&units, 100, d.path(), "", "", &cfg()), Some(Verdict::Clear));
     }
 
     #[test_id(ts2gi1m)]
@@ -304,7 +303,7 @@ mod tests {
         let d = testkit::TempDir::new("wt-skew-down");
         std::fs::write(d.join("release-skew.since"), "5").unwrap();
         let down = runtime::units::unreachable("bus gone");
-        assert_eq!(check(down.as_ref(), 100, d.path(), "", "", "", &cfg()), None);
+        assert_eq!(check(down.as_ref(), 100, d.path(), "", "", &cfg()), None);
         assert_eq!(std::fs::read_to_string(d.join("release-skew.since")).unwrap(), "5");
     }
 

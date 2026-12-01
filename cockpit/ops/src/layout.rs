@@ -42,9 +42,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::lcgather::mtime_secs;
 use crate::procfs;
 use crate::tmux::Tmux;
 use spira_config::cockpit_hooks;
+
+pub const HEALTH_BIN: &str = "lc-view";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
@@ -57,6 +60,13 @@ impl Role {
         match self {
             Role::Health => "health",
             Role::Mail => "mail",
+        }
+    }
+    /// The release binary this role's pane runs; the mail pane runs the operator's own client.
+    pub fn release_bin(self) -> Option<&'static str> {
+        match self {
+            Role::Health => Some(HEALTH_BIN),
+            Role::Mail => None,
         }
     }
     pub fn parse(s: &str) -> Option<Role> {
@@ -243,7 +253,7 @@ impl Conf {
     /// it reads state only from the lifecycle machine and publishes the phone page's snapshot.
     /// Interactive since sp-5j35g5: it reads keys and clicks, and sizes itself to the pane.
     pub fn health_cmd(&self) -> String {
-        format!("{}lc-view tui 15", self.rel_prefix())
+        format!("{}{HEALTH_BIN} tui 15", self.rel_prefix())
     }
 
     pub fn down_marker(&self) -> PathBuf {
@@ -1133,29 +1143,24 @@ impl Layout {
         }
     }
 
+    /// The installed binary `role`'s pane runs.
+    fn pane_binary(&self, role: Role) -> Option<PathBuf> {
+        Some(Path::new(&self.conf.spira_release).join("bin").join(role.release_bin()?))
+    }
+
     /// Would `restart_if_stale` respawn the health pane whose process is `pid`? An unreadable
     /// start time counts: that path logs, and logging belongs to the repairing path.
     fn health_needs_restart(&self, pid: i32) -> bool {
-        let src = std::path::Path::new(&self.conf.spira_release).join("bin").join(Role::Health.as_str());
-        let Ok(src_meta) = fs::metadata(&src) else { return false };
+        let Some(src) = self.pane_binary(Role::Health) else { return false };
+        let Some(mtime) = mtime_secs(&src) else { return false };
         let Some(started) = proc_start(pid) else { return true };
-        let mtime = src_meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
         mtime > started
     }
 
     fn restart_if_stale(&self, window: &str, role: Role) {
         let Some(pane) = self.tagged(window, role) else { return };
-        // The BINARY's own path, not a script under `$SPIRA_COCKPIT` (there is no
-        // `cockpit/health` file any more — the bash original compared against its own
-        // script's mtime; the equivalent fact for a compiled binary is the installed
-        // binary's mtime on `$SPIRA_RELEASE/bin`).
-        let src = std::path::Path::new(&self.conf.spira_release).join("bin").join(role.as_str());
-        let Ok(src_meta) = fs::metadata(&src) else { return };
+        let Some(src) = self.pane_binary(role) else { return };
+        let Some(mtime) = mtime_secs(&src) else { return };
         let Some(list) = self
             .tmux
             .run(&["list-panes", "-t", window, "-F", "#{@cockpit} #{pane_pid}"])
@@ -1174,12 +1179,6 @@ impl Layout {
             self.heal_log(&format!("{window}: {} start time unreadable — leaving it alone", role.as_str()));
             return;
         };
-        let mtime = src_meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
         if mtime <= started {
             return;
         }
@@ -1754,6 +1753,57 @@ mod tests {
         short[1].pane_height = Some(12);
         let refs: Vec<&PaneRow> = short.iter().collect();
         assert!(!window_is_healthy(&refs, &facts(&role_by_pid, &|_| false, true)));
+    }
+
+    #[test_id(tryz116)]
+    #[test]
+    fn a_health_pane_older_than_its_lc_view_needs_a_restart_whatever_the_age_of_bin_health() {
+        let dir = testkit::TempDir::new("layout-stale-lc-view");
+        let bin = dir.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let mut pane = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let layout = Layout { tmux: FakeTmux::new(&dir).tmux(), conf: conf_with(dir.path().to_str().unwrap(), "") };
+        let hour = std::time::Duration::from_secs(3600);
+        let write = |name: &str, mtime: SystemTime| fs::File::create(bin.join(name)).unwrap().set_modified(mtime).unwrap();
+
+        write("health", SystemTime::now() - hour);
+        write("lc-view", SystemTime::now() + hour);
+        let newer_lc_view = layout.health_needs_restart(pane.id() as i32);
+        write("health", SystemTime::now() + hour);
+        write("lc-view", SystemTime::now() - hour);
+        let newer_health_only = layout.health_needs_restart(pane.id() as i32);
+        let _ = pane.kill();
+        let _ = pane.wait();
+
+        assert!(newer_lc_view, "the pane runs lc-view, which is newer than it");
+        assert!(!newer_health_only, "the pane does not run bin/health");
+    }
+
+    #[test_id(tm97y84)]
+    #[test]
+    fn a_health_pane_older_than_its_lc_view_is_respawned_with_the_health_command() {
+        let dir = testkit::TempDir::new("layout-respawn-lc-view");
+        let bin = dir.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let mut pane = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let fake = FakeTmux::new(&dir)
+            .answer("#{pane_id}", "health %2\n")
+            .answer("#{pane_pid}", &format!("health {}\n", pane.id()));
+        let mut conf = conf_with(dir.path().to_str().unwrap(), "");
+        conf.run = dir.path().to_path_buf();
+        let layout = Layout { tmux: fake.tmux(), conf };
+        let hour = std::time::Duration::from_secs(3600);
+        let write = |name: &str, mtime: SystemTime| fs::File::create(bin.join(name)).unwrap().set_modified(mtime).unwrap();
+        write("health", SystemTime::now() - hour);
+        write("lc-view", SystemTime::now() + hour);
+
+        layout.restart_if_stale("cockpit:0", Role::Health);
+        let _ = pane.kill();
+        let _ = pane.wait();
+
+        let respawns: Vec<String> = fake.calls().into_iter().filter(|c| c.contains("respawn-pane")).collect();
+        assert_eq!(respawns.len(), 1, "{respawns:?}");
+        assert!(respawns[0].contains("-k -t %2") && respawns[0].contains("lc-view tui 15"), "{respawns:?}");
     }
 
     #[test_id(tn6v3ho)]

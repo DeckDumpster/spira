@@ -429,7 +429,7 @@ fn gather_config(env: &Env, s: &mut Snapshot) {
     }
 }
 
-fn mtime_secs(path: &Path) -> Option<i64> {
+pub(crate) fn mtime_secs(path: &Path) -> Option<i64> {
     let m = std::fs::metadata(path).ok()?.modified().ok()?;
     Some(m.duration_since(UNIX_EPOCH).ok()?.as_secs() as i64)
 }

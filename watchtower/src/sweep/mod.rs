@@ -25,7 +25,7 @@ pub fn run_sweep(now: i64, cfg: &Cfg) {
     let data = collect(now, cfg);
     let report = write_report(&data, cfg);
     if data.halt.is_none() {
-        crate::incident::clear_ended(&cfg.incident_sh, &cfg.spira_run, |r| escalate::ended(&data, cfg, r));
+        crate::incident::clear_ended(&cfg.spira_run, |r| escalate::ended(&data, cfg, r));
     }
     if report {
         escalate::run(&data, cfg);
@@ -119,7 +119,7 @@ mod tests {
 
     fn world(tag: &str) -> (testkit::TempDir, Cfg) {
         let d = testkit::TempDir::new(tag);
-        let cfg = Cfg::fixture(d.path(), "inc".into());
+        let cfg = Cfg::fixture(d.path());
         (d, cfg)
     }
 

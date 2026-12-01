@@ -98,7 +98,7 @@ Units and callers: `cockpit.sh` runs `rebuild` and `layout ensure`. `systemd/coc
 |---|---|
 | The tmux server processes, their direct children, and the tmux client processes, each by pid and start time | `/proc/<pid>/stat`, matched on process name |
 | Whether the down marker exists | `<run>/cockpit.down` |
-| The modification times of two binaries | `<release>/bin/health` and `<release>/bin/layout` |
+| The modification times of two binaries | `<release>/bin/lc-view` and `<release>/bin/layout` |
 | Six configuration values | `COCKPIT_RIGHT_PCT`, `COCKPIT_BOTTOM_PCT`, `COCKPIT_MAIL`, `COCKPIT_MOUSE`, `COCKPIT_CLIPBOARD`, `COCKPIT_CLIENT_IDLE_SECS` |
 
 It starts the unit on its first tick, when that observation differs from the one the last start ran
@@ -155,8 +155,8 @@ and the global hooks. From that single read it:
 3. detaches clients idle longer than `COCKPIT_CLIENT_IDLE_SECS`;
 4. writes only the options that differ from the configured mouse, clipboard and window-size settings;
 5. judges each cockpit window with `window_is_healthy`: tags match what runs, one ops pane at full height, a
-   session pane, a mail pane when wanted, an active pane, and an ops pane started no earlier than the modification time of `<release>/bin/health`
-   (the check names that file, although the pane runs `lc-view`).
+   session pane, a mail pane when wanted, an active pane, and an ops pane started no earlier than the modification time of `<release>/bin/lc-view`,
+   the binary it runs.
 
 A healthy window gets no further tmux call beyond its resize hooks. An unhealthy one is repaired pane by
 pane: duplicate ops panes closed, a missing ops or mail pane cut back in, a short ops pane rebuilt at full

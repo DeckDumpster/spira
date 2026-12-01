@@ -180,7 +180,6 @@ reap the oldest tenth of stale build output. It acknowledges the intent as appli
 | The detectors' lane (`heimdall`) is stopped on every repository | The check or sweep logs the stop and does nothing; an unreadable stop state is `refused`. |
 | A config key does not resolve when building the sweep | `watchtower: FATAL: <error>`, exit 1. |
 | The sweep file cannot be written | Logged; no escalation runs and the lapse marker does not advance. |
-| The file named by `SPIRA_INCIDENT_SH` (or `incident.sh` on the path) is not readable | Each raise is skipped with `<path> is missing — ... not filed`, although the file is never run: raising is in-process. |
 | The incident library cannot raise (broker refuses, lock busy, bead store port unavailable) | `watchtower: not filing <title>: <error>`. Nothing is kept by the detector; a standing condition is raised again on a later pass because the alarm was not recorded. |
 | A finding's cause is suspended in the control file | Logged and not raised. |
 | A clear fails | `<reference> ended but was not cleared: <error>`; the alarm stays listed and is tried again. |
@@ -195,9 +194,9 @@ reap the oldest tenth of stale build output. It acknowledges the intent as appli
 
 Every module has unit tests on scripted readings and temp directories; raises and clears are captured by a
 per-thread recorder in `incident.rs` in place of a broker. The larger sets: `probes` (60), `sweep/render`
-(22), `sweep/escalate` (20), `sweep/collect` (19), `pr_stall` (18), `release_skew` (16), `czar_outcome` (15),
+(22), `sweep/escalate` (19), `sweep/collect` (19), `pr_stall` (18), `release_skew` (16), `czar_outcome` (15),
 `slow_query` (15), `cpu_throttle` (12), `failed_units` (12), `gate_wait` (11), `throttle` (11), `drift` (10),
-`branch_guard` (9), `incident` (9), `conditions` (8), `sweep/moot` (8).
+`branch_guard` (9), `incident` (5), `conditions` (8), `sweep/moot` (8).
 
 Integration tests need the `integration` feature:
 

@@ -1,8 +1,30 @@
-use super::ports::{Clock, Conn, Dolt};
+use super::ports::{Clock, Conn, Dolt, Metrics};
+use spira_otel::metrics::Point;
 use super::*;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use testkit::TempDir;
+
+struct NoMetrics;
+
+impl Metrics for NoMetrics {
+    fn push(&self, _: &[Point], _: &[(&str, &str)]) {}
+}
+
+type Pushed = (String, f64, Vec<(String, String)>);
+
+#[derive(Default)]
+struct Recorded(RefCell<Vec<Pushed>>);
+
+impl Metrics for Recorded {
+    fn push(&self, points: &[Point], labels: &[(&str, &str)]) {
+        let labels: Vec<(String, String)> = labels.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        for p in points {
+            let Point::Gauge { name, value } = p else { panic!("store-persist pushes gauges only") };
+            self.0.borrow_mut().push((name.to_string(), *value, labels.clone()));
+        }
+    }
+}
 
 struct FakeClock(Cell<u64>);
 
@@ -329,7 +351,7 @@ fn the_daemon_reports_a_recovery_once() {
     live_server(&w, 4242);
     w.dolt.fail_sync.set(2);
     let mut log = Vec::new();
-    run(&w.cfg, &w.dolt, &w.clock, Some(5), &mut |l| log.push(l.to_string()));
+    run(&w.cfg, &w.dolt, &w.clock, Some(5), &NoMetrics, &mut |l| log.push(l.to_string()));
     assert_eq!(log.len(), 3, "{log:?}");
     assert!(log[0].contains("failed") && log[1].contains("failed") && log[2].contains("recovered"), "{log:?}");
     assert_eq!(w.clock.now_ms(), 1_000 + 4 * 7 * 1000, "one interval between passes");
@@ -355,7 +377,7 @@ fn the_daemon_collects_the_live_store_once_per_gc_interval_between_passes() {
     let w = serving();
     keep_upkeep(&w, 0, 0);
     let mut log = Vec::new();
-    run(&w.cfg, &w.dolt, &w.clock, Some(32), &mut |l| log.push(l.to_string()));
+    run(&w.cfg, &w.dolt, &w.clock, Some(32), &NoMetrics, &mut |l| log.push(l.to_string()));
     assert_eq!(w.dolt.gcs.borrow().len(), 2 * 2, "interval 7s, gc every 100s: two collections of both databases in 32 passes");
     assert!(log.iter().any(|l| l.contains("collected, live")), "{log:?}");
 }
@@ -366,7 +388,7 @@ fn a_gc_interval_of_zero_leaves_collection_to_the_daily_rebuild() {
     let mut w = serving();
     w.cfg.gc_interval_secs = 0;
     keep_upkeep(&w, 0, 0);
-    run(&w.cfg, &w.dolt, &w.clock, Some(30), &mut |_| {});
+    run(&w.cfg, &w.dolt, &w.clock, Some(30), &NoMetrics, &mut |_| {});
     assert!(w.dolt.gcs.borrow().is_empty());
 }
 
@@ -376,7 +398,7 @@ fn the_daemon_collects_whatever_the_free_space_and_never_says_not_collected() {
     let w = serving();
     keep_upkeep(&w, 0, 0);
     let mut log = Vec::new();
-    run(&w.cfg, &w.dolt, &w.clock, Some(30), &mut |l| log.push(l.to_string()));
+    run(&w.cfg, &w.dolt, &w.clock, Some(30), &NoMetrics, &mut |l| log.push(l.to_string()));
     assert!(!w.dolt.gcs.borrow().is_empty());
     assert!(!log.iter().any(|l| l.contains("not collected")), "{log:?}");
 }
@@ -386,7 +408,7 @@ fn the_daemon_collects_whatever_the_free_space_and_never_says_not_collected() {
 fn a_restarted_daemon_with_overdue_times_collects_and_rebuilds_on_its_first_loop() {
     let w = serving();
     keep_upkeep(&w, 7200, 2 * COMPACT_EVERY_SECS);
-    run(&w.cfg, &w.dolt, &w.clock, Some(2), &mut |_| {});
+    run(&w.cfg, &w.dolt, &w.clock, Some(2), &NoMetrics, &mut |_| {});
     assert_eq!(*w.dolt.gcs.borrow(), ["spira", "spira_aux"], "the daily check collects each database once");
     let kept = read_upkeep(&layout(&w));
     assert_eq!(kept.last_compact_ms, 10 * COMPACT_EVERY_SECS * 1000);
@@ -398,7 +420,7 @@ fn a_restarted_daemon_with_overdue_times_collects_and_rebuilds_on_its_first_loop
 fn a_restarted_daemon_within_its_intervals_neither_collects_nor_checks() {
     let w = serving();
     keep_upkeep(&w, 60, 3600);
-    run(&w.cfg, &w.dolt, &w.clock, Some(2), &mut |_| {});
+    run(&w.cfg, &w.dolt, &w.clock, Some(2), &NoMetrics, &mut |_| {});
     assert!(w.dolt.gcs.borrow().is_empty());
     assert_eq!(read_upkeep(&layout(&w)).last_compact_ms, w.clock.now_ms() - 3600 * 1000 - 7000, "untouched");
 }
@@ -411,7 +433,7 @@ fn the_daemon_rebuilds_a_copy_past_its_ratio_once_a_day_without_a_compact_verb()
     put(&layout(&w).db("spira").join("shed-chunks"), &"x".repeat(4096));
     let bloated = tree_bytes(&layout(&w).db("spira"));
     let mut log = Vec::new();
-    run(&w.cfg, &w.dolt, &w.clock, Some(3), &mut |l| log.push(l.to_string()));
+    run(&w.cfg, &w.dolt, &w.clock, Some(3), &NoMetrics, &mut |l| log.push(l.to_string()));
     assert!(tree_bytes(&layout(&w).db("spira")) < bloated);
     assert_eq!(log.iter().filter(|l| l.contains("rebuilt, copy")).count(), 1, "only the bloated copy, once: {log:?}");
 }
@@ -423,12 +445,12 @@ fn a_failed_daily_collection_writes_one_line_naming_the_database_and_dolts_error
     keep_upkeep(&w, 7200, 2 * COMPACT_EVERY_SECS);
     *w.dolt.fail_gc.borrow_mut() = Some("spira".into());
     *w.dolt.gc_message.borrow_mut() = "disk quota exceeded".into();
-    run(&w.cfg, &w.dolt, &w.clock, Some(40), &mut |_| {});
+    run(&w.cfg, &w.dolt, &w.clock, Some(40), &NoMetrics, &mut |_| {});
     let text = fs::read_to_string(w.cfg.run.join(COLLECT_LOG)).unwrap();
     assert_eq!(text.lines().count(), 1, "{text}");
     assert!(text.contains("spira: collection failed: disk quota exceeded"), "{text}");
     assert!(text.starts_with("1970-01-11T00:00:"), "an iso8601 stamp of the fake clock: {text}");
-    run(&w.cfg, &w.dolt, &w.clock, Some(40), &mut |_| {});
+    run(&w.cfg, &w.dolt, &w.clock, Some(40), &NoMetrics, &mut |_| {});
     assert_eq!(fs::read_to_string(w.cfg.run.join(COLLECT_LOG)).unwrap(), text, "a later hourly failure on the same day adds nothing");
 }
 
@@ -439,7 +461,7 @@ fn a_rebuild_that_fails_is_a_failure_line_naming_the_database() {
     keep_upkeep(&w, 7200, 2 * COMPACT_EVERY_SECS);
     put(&layout(&w).db("spira").join("shed-chunks"), &"x".repeat(4096));
     w.dolt.fail_sync.set(100);
-    run(&w.cfg, &w.dolt, &w.clock, Some(2), &mut |_| {});
+    run(&w.cfg, &w.dolt, &w.clock, Some(2), &NoMetrics, &mut |_| {});
     let text = fs::read_to_string(w.cfg.run.join(COLLECT_LOG)).unwrap();
     assert!(text.contains("store-persist: spira: rebuild failed: planted sync failure"), "{text}");
 }
@@ -449,7 +471,7 @@ fn a_rebuild_that_fails_is_a_failure_line_naming_the_database() {
 fn a_quiet_daily_check_writes_no_failure_log() {
     let w = serving();
     keep_upkeep(&w, 7200, 2 * COMPACT_EVERY_SECS);
-    run(&w.cfg, &w.dolt, &w.clock, Some(3), &mut |_| {});
+    run(&w.cfg, &w.dolt, &w.clock, Some(3), &NoMetrics, &mut |_| {});
     assert!(!w.cfg.run.join(COLLECT_LOG).exists());
 }
 
@@ -784,7 +806,7 @@ fn run_prunes_the_spool_once_a_minute_not_on_every_pass() {
     spill(&w.cfg.data, "planted-0", 1, 0);
     let clock = PlantingClock { now: Cell::new(NOW_MS), dir: w.cfg.data.join(".dolt/tmp"), sleeps: Cell::new(0), survived_first_gap: Cell::new(false) };
     let mut log = Vec::new();
-    run(&w.cfg, &w.dolt, &clock, Some(4), &mut |l| log.push(l.to_string()));
+    run(&w.cfg, &w.dolt, &clock, Some(4), &NoMetrics, &mut |l| log.push(l.to_string()));
     let pruned = |n: u32| log.iter().filter(|l| l.contains(&format!("planted-{n} "))).count();
     assert_eq!((pruned(0), pruned(1), pruned(2)), (1, 1, 1), "{log:?}");
     assert!(clock.survived_first_gap.get(), "the 30 s pass pruned");
@@ -906,4 +928,30 @@ fn a_failed_squash_sends_a_failed_op_and_a_log_within_the_bound_sends_none() {
     w.dolt.log.set(w.cfg.history_keep + 1);
     compact(&w.cfg, &w.dolt).unwrap();
     assert!(op_records(&w).is_empty());
+}
+
+#[test_id(tukp5q7)]
+#[test]
+fn the_daemon_pushes_its_lag_after_a_pass() {
+    let w = seeded();
+    restore(&w.cfg, &w.dolt).unwrap();
+    live_server(&w, 4242);
+    let pushed = Recorded::default();
+    run(&w.cfg, &w.dolt, &w.clock, Some(1), &pushed, &mut |_| {});
+    let component = vec![("component".to_string(), "store-persist".to_string())];
+    assert_eq!(*pushed.0.borrow(), [("spira_store_persist_lag_seconds".to_string(), 0.0, component)]);
+}
+
+#[test_id(t3sayxm)]
+#[test]
+fn the_daemon_pushes_a_lag_that_grows_while_its_passes_fail() {
+    let w = seeded();
+    restore(&w.cfg, &w.dolt).unwrap();
+    live_server(&w, 4242);
+    pass(&w.cfg, Mode::Online, &w.dolt, &w.clock).unwrap();
+    w.dolt.fail_sync.set(100);
+    let pushed = Recorded::default();
+    run(&w.cfg, &w.dolt, &w.clock, Some(3), &pushed, &mut |_| {});
+    let lags: Vec<f64> = pushed.0.borrow().iter().map(|p| p.1).collect();
+    assert_eq!(lags, [0.0, 7.0, 14.0]);
 }
