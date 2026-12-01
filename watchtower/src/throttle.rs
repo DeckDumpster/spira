@@ -105,7 +105,6 @@ pub struct Ctx<'a> {
     pub override_off: bool,
     pub repo: Option<&'a str>,
     pub land_ref: Option<&'a str>,
-    pub land_ref_default_for_log: &'a str,
 }
 
 /// Ends each `incident:queue-throttle-<name>` alarm the intake holds.
@@ -354,7 +353,6 @@ mod tests {
             override_off: true,
             repo: None,
             land_ref: None,
-            land_ref_default_for_log: "main",
         };
         run(0, &cfg(), &ctx);
         assert!(!stamp.exists());
@@ -365,7 +363,7 @@ mod tests {
     fn an_override_off_pass_logs_only_when_it_lifts_an_engaged_throttle() {
         let dir = testkit::TempDir::new("throttle-off-log");
         let stamp = dir.path().join("queue-throttled");
-        let ctx = Ctx { run: dir.path(), db: "", home_repo: "", stamp: &stamp, override_off: true, repo: None, land_ref: None, land_ref_default_for_log: "main" };
+        let ctx = Ctx { run: dir.path(), db: "", home_repo: "", stamp: &stamp, override_off: true, repo: None, land_ref: None };
         crate::log::capture::start();
         run(0, &cfg(), &ctx);
         assert_eq!(crate::log::capture::take(), Vec::<String>::new());
@@ -379,7 +377,7 @@ mod tests {
     fn a_clear_queue_logs_nothing_and_a_lift_says_so() {
         let dir = testkit::TempDir::new("throttle-clear-log");
         let stamp = dir.path().join("queue-throttled");
-        let ctx = Ctx { run: dir.path(), db: "", home_repo: "", stamp: &stamp, override_off: false, repo: None, land_ref: None, land_ref_default_for_log: "main" };
+        let ctx = Ctx { run: dir.path(), db: "", home_repo: "", stamp: &stamp, override_off: false, repo: None, land_ref: None };
         incident::recorder::start();
         crate::log::capture::start();
         judge(3, Some(2), &cfg(), &ctx);
@@ -395,7 +393,7 @@ mod tests {
     fn a_deep_queue_with_no_landing_past_the_stall_bound_raises_the_stall_alarm() {
         let dir = testkit::TempDir::new("throttle-stall");
         let stamp = dir.path().join("queue-throttled");
-        let ctx = Ctx { run: dir.path(), db: "db", home_repo: "spira", stamp: &stamp, override_off: false, repo: None, land_ref: None, land_ref_default_for_log: "main" };
+        let ctx = Ctx { run: dir.path(), db: "db", home_repo: "spira", stamp: &stamp, override_off: false, repo: None, land_ref: None };
         let cfg = cfg();
         incident::recorder::start();
         crate::log::capture::start();

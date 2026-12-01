@@ -42,6 +42,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::lcgather::mtime_secs;
 use crate::procfs;
 use crate::tmux::Tmux;
 use spira_config::cockpit_hooks;
@@ -1191,13 +1192,6 @@ impl Layout {
     }
 }
 
-/// `None` when there is no such file; an unreadable modification time is 0, which restarts nothing.
-fn mtime_secs(path: &Path) -> Option<i64> {
-    let meta = fs::metadata(path).ok()?;
-    let secs = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64);
-    Some(secs.unwrap_or(0))
-}
-
 fn session_of(window: &str) -> &str {
     window.split(':').next().unwrap_or(window)
 }
@@ -1783,6 +1777,33 @@ mod tests {
 
         assert!(newer_lc_view, "the pane runs lc-view, which is newer than it");
         assert!(!newer_health_only, "the pane does not run bin/health");
+    }
+
+    #[test_id(tm97y84)]
+    #[test]
+    fn a_health_pane_older_than_its_lc_view_is_respawned_with_the_health_command() {
+        let dir = testkit::TempDir::new("layout-respawn-lc-view");
+        let bin = dir.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let mut pane = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let fake = FakeTmux::new(&dir)
+            .answer("#{pane_id}", "health %2\n")
+            .answer("#{pane_pid}", &format!("health {}\n", pane.id()));
+        let mut conf = conf_with(dir.path().to_str().unwrap(), "");
+        conf.run = dir.path().to_path_buf();
+        let layout = Layout { tmux: fake.tmux(), conf };
+        let hour = std::time::Duration::from_secs(3600);
+        let write = |name: &str, mtime: SystemTime| fs::File::create(bin.join(name)).unwrap().set_modified(mtime).unwrap();
+        write("health", SystemTime::now() - hour);
+        write("lc-view", SystemTime::now() + hour);
+
+        layout.restart_if_stale("cockpit:0", Role::Health);
+        let _ = pane.kill();
+        let _ = pane.wait();
+
+        let respawns: Vec<String> = fake.calls().into_iter().filter(|c| c.contains("respawn-pane")).collect();
+        assert_eq!(respawns.len(), 1, "{respawns:?}");
+        assert!(respawns[0].contains("-k -t %2") && respawns[0].contains("lc-view tui 15"), "{respawns:?}");
     }
 
     #[test_id(tn6v3ho)]

@@ -131,7 +131,6 @@ fn main() {
                 override_off: reg("SPIRA_QUEUE_THROTTLE_OVERRIDE") == "off",
                 repo: tc_repo.as_deref(),
                 land_ref: tc_land_ref.as_deref(),
-                land_ref_default_for_log: "origin/main",
             };
             throttle::run(n, &cfg, &ctx);
         }

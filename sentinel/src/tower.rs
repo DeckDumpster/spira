@@ -98,7 +98,7 @@ fn throttle_check(n: i64, run: &Path) -> Result<(), String> {
     let repo = getenv("SPIRA_TC_REPO").or_else(|| getenv("SPIRA_REPO"));
     let land_ref = getenv("SPIRA_TC_LAND_REF").or_else(|| repo.as_deref().and_then(git::spira_landref));
     let override_off = reg("SPIRA_QUEUE_THROTTLE_OVERRIDE")? == "off";
-    let ctx = throttle::Ctx { run, db: &db, home_repo: &home_repo, stamp: &stamp, override_off, repo: repo.as_deref(), land_ref: land_ref.as_deref(), land_ref_default_for_log: "origin/main" };
+    let ctx = throttle::Ctx { run, db: &db, home_repo: &home_repo, stamp: &stamp, override_off, repo: repo.as_deref(), land_ref: land_ref.as_deref() };
     throttle::run(n, &cfg, &ctx);
     Ok(())
 }
