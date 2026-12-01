@@ -22,7 +22,6 @@
 //!   world.sh status
 //!   world.sh scheduler-status [--json]   (exit 0 running, 1 not answering, 2 halted)
 //!   world.sh cockpit-age  (seconds since the cockpit's writer task last fired; 1 when unknown)
-//!   world.sh guard        (every work unit's ExecStartPre: refuses while the work plane is halted)
 //!
 //! CUTOVER MODE holds a stopped world with scoped stops instead of the halt stamp
 //! (`spira_world::cutover`): every lane but `rounds` stopped on every registered repo, the

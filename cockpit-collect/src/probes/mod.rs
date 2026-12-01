@@ -54,8 +54,8 @@ fn push(out: &mut Kv, k: &str, v: impl Into<String>) {
 /// Every registered config key this probe library reads, resolved ONCE through
 /// `spira_config::process::cfg`/`cfg_parse` (the one door, per Ryan 2026-10-05: one source of
 /// config) and passed down to every `*_keys` function that needs a value — never read a
-/// second time via `std::env::var`. Built by [`Cfg::load`], called once per `once`/`probe`
-/// invocation (`main::cmd_once`/`cmd_probe`), after `io::bootstrap_config` (which still
+/// second time via `std::env::var`. Built by [`Cfg::load`], called once per `probe`
+/// invocation (`main::cmd_probe`), after `io::bootstrap_config` (which still
 /// exports resolved config into this process's own environment, but only so the frozen
 /// `lib.sh` bridge's children see it — never as a second path back into this crate's own
 /// Rust logic). `Default` exists for tests only: every field defaults to empty/zero, never a

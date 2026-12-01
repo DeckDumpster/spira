@@ -9,7 +9,7 @@ statement = "The scheduler's cockpit tier tasks are the only writer of `cockpit.
 [[use_case]]
 id = "UC-cockpit-observability-02"
 tier = "T1"
-statement = "`SP_AT` is stamped before any section data; `SP_WINDOW_HOURS`, `SP_PASS_SECS` and `SP_COLLECTOR_REV` are always emitted"
+statement = "`SP_AT` is stamped before any section data; `SP_WINDOW_HOURS` and `SP_COLLECTOR_REV` are always emitted"
 
 [[use_case]]
 id = "UC-cockpit-observability-07"

@@ -172,7 +172,8 @@ move is an event with a reason; the event log is what `status --json` reads back
 | `Released`, `Doomed` | given back; marked for destruction |
 | `Destroyed` | verified gone |
 
-An acquire hands out the ready machine or provisions one, retrying for as long as the deadline allows. A
+Nothing starts a spare: a machine is ready only if `_provision-bg` was run for it, and a lease is handed
+out only to `run`. An acquire hands out the ready machine or provisions one, retrying for as long as the deadline allows. A
 lease names the process that holds it; a lease whose holder is gone is stale and the next pool operation
 destroys its machine. `release` records the machine as doomed first, then destroys it and verifies it is
 gone, so a crash mid-destroy is finished by the next caller. `provider.rs` holds these guarantees once, for
