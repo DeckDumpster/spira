@@ -171,23 +171,6 @@ fn observations(text: &str) -> Vec<Obs> {
         .collect()
 }
 
-/// Mean wall seconds per suite over every row (what LPT orders by). Unparseable rows are
-/// skipped, never fatal; the `__batch__` row is not a suite.
-pub fn mean_wall_by_suite(text: &str) -> HashMap<String, f64> {
-    let mut acc: HashMap<String, (f64, u64)> = HashMap::new();
-    for o in observations(text) {
-        if o.suite == BATCH_ROW {
-            continue;
-        }
-        let e = acc.entry(o.suite).or_insert((0.0, 0));
-        e.0 += o.wall;
-        e.1 += 1;
-    }
-    acc.into_iter()
-        .map(|(k, (s, n))| (k, s / n as f64))
-        .collect()
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SuiteMedian {
     pub suite: String,
@@ -290,8 +273,6 @@ mod tests {
         assert_eq!(v["setup_secs"], 31);
         assert_eq!(v["warm"], "spare");
         assert_eq!(v["phases"], "resolve:1,up:0");
-        // readers of the per-suite fields are unaffected
-        assert!(mean_wall_by_suite(&line).is_empty());
     }
 
     #[test_id(tx4vq25)]
@@ -323,16 +304,6 @@ mod tests {
         let text = fs::read_to_string(dir.join("tsd/suite-timing.jsonl")).unwrap();
         assert_eq!(text.lines().count(), 2);
         let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test_id(tf88rew)]
-    #[test]
-    fn means_skip_batch_rows_and_garbage() {
-        let text = "{\"suite\":\"a\",\"wall_secs\":10}\n{\"suite\":\"a\",\"wall_secs\":20}\nnot json\n{\"suite\":\"__batch__\",\"wall_secs\":999}\n{\"suite\":\"b\"}\n";
-        let m = mean_wall_by_suite(text);
-        assert_eq!(m.get("a"), Some(&15.0));
-        assert!(!m.contains_key("__batch__"));
-        assert!(!m.contains_key("b"));
     }
 
     #[test_id(tk0sjs2)]

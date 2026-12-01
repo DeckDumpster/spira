@@ -1,7 +1,7 @@
 //! The decision logic driven through a recording fake of every boundary (DESIGN.md "Boundaries").
 
 use crate::compose::Changed;
-use crate::engine::{hands_on_build, Args, Trial, Verdict, BASEFAIL, BASE_RERUN_MARK, FAIL, NOVERDICT, PASS};
+use crate::engine::{hands_on_build, Args, Trial, Verdict, BASEFAIL, FAIL, NOVERDICT, PASS};
 use crate::fencecache;
 use crate::key;
 use crate::ports::{Ctx, Merge, World};
@@ -136,14 +136,8 @@ struct Fake {
     /// What `<landing ref>^{commit}` resolves to on each successive read; the last repeats.
     /// Empty: the ref is its own commit (the name).
     landref_tips: RefCell<Vec<String>>,
-    /// (status, output) of the base re-run by (the revision, the `--suites` list); absent,
-    /// every named suite passes.
-    reruns: RefCell<HashMap<(String, String), (i32, String)>>,
     /// Suites the base does not have (`ls_tree_has spira/<suite>` is false).
     base_lacks: RefCell<HashSet<String>>,
-    /// (status, output) of the re-entry phase by the tree revision (sp-p3srm); absent, every
-    /// suite it names reports `ok`.
-    reentry_runs: RefCell<HashMap<String, (i32, String)>>,
     covered_runs: RefCell<HashMap<String, (i32, String)>>,
     // ---- positive controls (sp-ufbkh)
     /// Fences that exit 0 without their `fence: <name> checked` line. Every other fence the
@@ -191,13 +185,8 @@ struct Fake {
     released: RefCell<Vec<(PathBuf, bool)>>,
     hand_on: RefCell<Vec<bool>>,
     release_caps: RefCell<Vec<u64>>,
-    // ---- the base-suite cache (sp-kqger)
-    /// What `testenv container tag` answers; a real image tag by default so every test not
-    /// about this cache specifically exercises it exactly as it would for real.
-    image_tag: RefCell<(i32, String)>,
-    /// `<BASE>^{tree}` answers this instead of the default `tree-of-<BASE>` (not a real git
-    /// object id, so `basecache::path` refuses it) when a test needs a real-looking tree id
-    /// to exercise the cache's own file path.
+    /// `<BASE>^{tree}` answers this instead of the default `tree-of-<BASE>`, for a test that needs a
+    /// real-looking tree id.
     base_tree_override: RefCell<Option<String>>,
     // ---- admission (sp-q20wb)
     /// What `certify_par_live` answers once `certify_par_live_after` calls have passed;
@@ -280,7 +269,8 @@ impl Fake {
             (0, "test-a.sh ok\ntest-b.sh ok".to_string()),
         );
         runs.insert(BR.to_string(), (0, "test-a.sh ok".to_string()));
-        runs.insert(BASE.to_string(), (0, "test-a.sh ok".to_string()));
+        // The landing ref runs the suites the branch trials redden, and they pass on it.
+        runs.insert(BASE.to_string(), (0, "test-a.sh ok\ntest-b.sh ok".to_string()));
         Fake {
             ctx: RefCell::new(Ok(ctx())),
             readable: RefCell::new(readable),
@@ -366,9 +356,7 @@ impl Fake {
             kept_outs: RefCell::new(Vec::new()),
             build_script: Cell::new(None),
             landref_tips: RefCell::new(Vec::new()),
-            reruns: RefCell::new(HashMap::new()),
             base_lacks: RefCell::new(HashSet::new()),
-            reentry_runs: RefCell::new(HashMap::new()),
             covered_runs: RefCell::new(HashMap::new()),
             silent_fences: RefCell::new(HashSet::new()),
             fence_prints: RefCell::new(vec![("spira/fence.sh".into(), vec!["fence".into()])]),
@@ -394,7 +382,6 @@ impl Fake {
             released: RefCell::new(Vec::new()),
             hand_on: RefCell::new(Vec::new()),
             release_caps: RefCell::new(Vec::new()),
-            image_tag: RefCell::new((0, "tag1".into())),
             base_tree_override: RefCell::new(None),
             certify_par_live: Cell::new(None),
             certify_par_live_after: Cell::new(0),
@@ -428,12 +415,6 @@ impl Fake {
                 self.files.borrow_mut().insert(PathBuf::from(path), text);
             }
         }
-        // sp-kqger: the base-suite cache's fourth key component, queried once per base trial
-        // that has an uncached red suite to ask about. Kept apart from the `--suites`/`cargo`
-        // branches below so it is never mistaken for a rerun or a unit phase.
-        if cmd == "\"${SPIRA_TESTENV_BIN:-testenv}\" container tag" {
-            return self.image_tag.borrow().clone();
-        }
         let br = env
             .iter()
             .find(|(k, _)| k == "SPIRA_GATE_BRANCH")
@@ -445,37 +426,6 @@ impl Fake {
         }
         if let Some(r) = self.repo_build_result.borrow().clone().filter(|_| cmd.contains("--suites build")) {
             return r;
-        }
-        if let Some(list) = cmd
-            .split_once("--suites ")
-            .and_then(|(_, r)| r.split_whitespace().next())
-        {
-            // The base re-run (sp-hh5h0) names itself; anything else is the re-entry phase.
-            if cmd.starts_with(BASE_RERUN_MARK) {
-                let uncached = env.iter().any(|(k, v)| k == "SPIRA_BUILD_CACHE" && v == "off");
-                if uncached {
-                    if let Some(r) = self.reruns.borrow().get(&(format!("{br}:uncached"), list.to_string())) {
-                        return r.clone();
-                    }
-                }
-                if let Some(r) = self.reruns.borrow().get(&(br.clone(), list.to_string())) {
-                    return r.clone();
-                }
-                let lines: Vec<String> = list
-                    .split(',')
-                    .map(|s| format!("  {s:<32} ok      1s"))
-                    .collect();
-                return (0, lines.join("\n"));
-            }
-            let at = self.checkouts.borrow().last().cloned().unwrap_or_default();
-            if let Some(r) = self.reentry_runs.borrow().get(&at) {
-                return r.clone();
-            }
-            let out: Vec<String> = list
-                .split(',')
-                .map(|s| format!("  {s:<32} ok      3s"))
-                .collect();
-            return (0, out.join("\n") + "\nVERDICT GREEN");
         }
         if cmd.starts_with("cargo ") || cmd.starts_with("CARGO_BUILD_JOBS=") || cmd.starts_with("tools/test-sandbox/runner --around cargo ") {
             let kind = if cmd.contains("cargo build") || cmd.contains("cargo test --no-run") {
@@ -1137,19 +1087,20 @@ fn the_trial_env_carries_spira_toml_so_the_box_tools_a_suites_step_runs_can_reso
 
 #[test_id(t7ak8vp)]
 #[test]
-fn the_gated_item_reaches_the_gate_string_and_the_re_entry_env() {
+fn the_gated_item_reaches_the_gate_string_and_the_unit_phases_env() {
     let f = Fake::new();
     f.ancestor.set(true);
     f.put_var("SPIRA_GATE_BEAD", "sp-a");
     assert_eq!(f.run(), PASS);
     assert_eq!(f.env_of(0, "SPIRA_GATE_BEAD"), "sp-a");
 
-    let f = returned(unit_fake(&["gate/src/x.rs"]), "test-b.sh");
+    let f = unit_fake(&["gate/src/x.rs"]);
+    f.put_var("SPIRA_GATE_BEAD", "sp-a");
     f.runs.borrow_mut().insert(MERGE_SHA.into(), (0, "build-fence: make build ok".into()));
     assert_eq!(f.run(), PASS, "{}", f.stderr());
     let n = f.cmds.borrow().len();
     for i in [0, n - 1] {
-        assert_eq!(f.env_of(i, "SPIRA_GATE_BEAD"), "sp-a", "step {i}: the gate string and the re-entry both name the item");
+        assert_eq!(f.env_of(i, "SPIRA_GATE_BEAD"), "sp-a", "step {i}: the gate string and the unit phases both name the item");
     }
 }
 
@@ -1231,7 +1182,8 @@ fn branch_red_on_a_green_base_is_the_branchs() {
     assert_eq!(f.run(), FAIL);
     assert_eq!(
         f.verdict_line(),
-        "gate: VERDICT=FAIL reason=branch-red branch=spira/sp-a repo=spira suite=test-b.sh"
+        "gate: VERDICT=FAIL reason=branch-red branch=spira/sp-a repo=spira suite=test-b.sh",
+        "{}", f.stderr()
     );
     assert!(f
         .stderr()
@@ -1258,7 +1210,6 @@ fn a_red_the_base_shares_is_the_bases() {
     f.runs
         .borrow_mut()
         .insert(BASE.into(), (1, "test-b.sh RED\ntest-c.sh RED".into()));
-    f.reruns.borrow_mut().insert((BASE.into(), "test-b.sh,test-c.sh".into()), (1, "test-b.sh RED\ntest-c.sh RED".into()));
     assert_eq!(f.run(), PASS);
     assert_eq!(
         f.verdict_line(),
@@ -1281,7 +1232,7 @@ fn a_red_only_on_the_branch_is_the_branchs_even_on_a_red_base() {
         .insert(MERGE_SHA.into(), (1, "test-b.sh RED\ntest-d.sh RED".into()));
     f.runs
         .borrow_mut()
-        .insert(BASE.into(), (1, "test-b.sh RED".into()));
+        .insert(BASE.into(), (1, "test-b.sh RED\ntest-d.sh ok".into()));
     assert_eq!(f.run(), FAIL);
     let e = f.stderr();
     assert!(e.contains("red on this branch and not on local/main: test-d.sh\ngate: inherited, not judged (red on local/main too): test-b.sh"), "{e}");
@@ -1320,7 +1271,6 @@ fn the_base_trial_judges_the_base_the_merge_was_cut_from() {
         "new-base".into(),
         (0, format!("  test-a.sh ok\n  {SUITE} ok")),
     );
-    f.reruns.borrow_mut().insert(("old-base".into(), SUITE.into()), (1, red(SUITE)));
     assert_eq!(f.run(), PASS);
     assert_eq!(
         f.verdict_line(),
@@ -1350,357 +1300,15 @@ fn the_same_suite_red_on_the_branch_and_the_base_is_base_red() {
     f.runs
         .borrow_mut()
         .insert(BASE.into(), (1, format!("  test-a.sh ok\n{}", red(SUITE))));
-    f.reruns.borrow_mut().insert((BASE.into(), SUITE.into()), (1, red(SUITE)));
     assert_eq!(f.run(), PASS);
     assert!(f.stderr().contains("gate: inherited, not judged"), "{}", f.stderr());
     assert!(f.verdict_line().ends_with(&format!("suite={SUITE}")));
-    assert_eq!(f.ran.borrow().len(), 3, "the base ran it: only the confirming retry follows");
+    assert_eq!(f.ran.borrow().len(), 2, "the branch trial and the base trial");
 }
 
-/// Acceptance 2: the base trial did not select the branch's red suite. It is run on the
-/// base by name before judging; red there too → base-red, not branch-red.
-#[test_id(ta05hd0)]
-#[test]
-fn a_red_the_base_trial_did_not_run_is_run_on_the_base_first() {
-    let f = Fake::new();
-    f.runs.borrow_mut().insert(
-        MERGE_SHA.into(),
-        (1, format!("  test-a.sh ok\n{}", red(SUITE))),
-    );
-    f.runs
-        .borrow_mut()
-        .insert(BASE.into(), (0, "  test-a.sh ok".into()));
-    f.reruns
-        .borrow_mut()
-        .insert((BASE.into(), SUITE.into()), (1, red(SUITE)));
-    assert_eq!(f.run(), PASS);
-    assert!(f.stderr().contains("inherited, not judged"), "{}", f.stderr());
-    let cmds = f.cmds.borrow();
-    assert_eq!(
-        cmds.len(),
-        5,
-        "branch trial, base trial, the cache's image tag, base re-run, confirming retry: {cmds:?}"
-    );
-    assert_eq!(cmds[2], "\"${SPIRA_TESTENV_BIN:-testenv}\" container tag", "sp-kqger: the cache is consulted first");
-    assert!(
-        cmds[3].contains(&format!(
-            "\"${{SPIRA_TESTENV_BIN:-testenv}}\" --suites {SUITE} \"$SPIRA_GATE_BRANCH\""
-        )),
-        "{}",
-        cmds[3]
-    );
-    assert!(
-        !cmds[3].contains("--deadline"),
-        "the re-run is not cut by a deadline"
-    );
-    assert_eq!(f.env_of(3, "SPIRA_GATE_BRANCH"), BASE, "re-run on the base");
-    assert!(f
-        .stderr()
-        .contains(&format!("gate: re-ran on local/main (local/main): {SUITE}")));
-    assert!(meter_row(&f).contains(",base-rerun:7"), "{}", meter_row(&f));
-    assert!(meter_row(&f).contains("base-image-tag:7"), "{}", meter_row(&f));
-}
-
-/// The same red, reproduced by the retry, is BASE_FAIL.
-#[test_id(to1z6wz)]
-#[test]
-fn a_base_red_that_reproduces_is_inherited_not_judged() {
-    let f = Fake::new();
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, red(SUITE)));
-    f.runs.borrow_mut().insert(BASE.into(), (1, red(SUITE)));
-    f.reruns.borrow_mut().insert((BASE.into(), SUITE.into()), (1, red(SUITE)));
-    assert_eq!(f.run(), PASS);
-    assert!(f.stderr().contains("inherited, not judged"), "{}", f.stderr());
-}
-
-/// The re-run finds the suite green on the base: now, and only now, it is the branch's.
-#[test_id(tdrjiij)]
-#[test]
-fn a_red_the_base_re_run_passes_is_the_branchs() {
-    let f = Fake::new();
-    f.runs
-        .borrow_mut()
-        .insert(MERGE_SHA.into(), (1, red(SUITE)));
-    f.runs
-        .borrow_mut()
-        .insert(BASE.into(), (0, "  test-a.sh ok".into()));
-    assert_eq!(f.run(), FAIL);
-    assert!(f.verdict_line().ends_with(&format!("suite={SUITE}")));
-    assert_eq!(
-        f.cmds.borrow().len(),
-        4,
-        "branch trial, base trial, the cache's image tag, base re-run: {:?}",
-        f.cmds.borrow()
-    );
-}
-
-// ------------------------------------------------- the base-suite cache (sp-kqger)
-
-/// A real-looking git tree id (40 hex chars) — the cache's own directory component,
-/// `basecache::path` refuses anything else. The default fixture's `tree-of-<rev>` stands in
-/// for the base tree everywhere else; these tests need it real enough to build a path.
+/// A real-looking git tree id (40 hex chars). The default fixture's `tree-of-<rev>` stands in
+/// for the base tree everywhere else.
 const BASE_TREE_HEX: &str = "0123456789abcdef0123456789abcdef01234567";
-
-fn base_cache_path(suite: &str) -> PathBuf {
-    PathBuf::from(format!("run/verdicts/base-suites/spira/{BASE_TREE_HEX}/{suite}"))
-}
-
-/// A full cache hit answers every red suite without running anything extra on the base — the
-/// acceptance this bead exists for: "a flip-suspect (base green in cache, branch red) re-runs
-/// nothing extra."
-#[test_id(td3wlkl)]
-#[test]
-fn a_fresh_base_suite_cache_hit_skips_the_rerun_entirely() {
-    let f = Fake::new();
-    *f.base_tree_override.borrow_mut() = Some(BASE_TREE_HEX.into());
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, red(SUITE)));
-    f.runs
-        .borrow_mut()
-        .insert(BASE.into(), (0, "  test-a.sh ok".into()));
-    f.files.borrow_mut().insert(
-        base_cache_path(SUITE),
-        crate::basecache::render(true, "harness", "tag1", "2026-09-30T00:00:00Z", 100),
-    );
-    assert_eq!(f.run(), FAIL, "{}", f.stderr());
-    assert!(f.verdict_line().ends_with(&format!("suite={SUITE}")));
-    assert!(
-        f.cmds.borrow().iter().any(|c| c == "\"${SPIRA_TESTENV_BIN:-testenv}\" container tag"),
-        "the cache is still consulted: {:?}",
-        f.cmds.borrow()
-    );
-    assert!(
-        !f.cmds.borrow().iter().any(|c| c.contains("--suites")),
-        "a full cache hit re-runs nothing extra: {:?}",
-        f.cmds.borrow()
-    );
-}
-
-/// A cached base-red is exactly as informative as a freshly-run one: it still names the
-/// suite, and BASEFAIL still follows.
-#[test_id(toiuxyy)]
-#[test]
-fn a_cached_base_red_still_names_the_suite() {
-    let f = Fake::new();
-    *f.base_tree_override.borrow_mut() = Some(BASE_TREE_HEX.into());
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, red(SUITE)));
-    f.runs
-        .borrow_mut()
-        .insert(BASE.into(), (0, "  test-a.sh ok".into()));
-    f.files.borrow_mut().insert(
-        base_cache_path(SUITE),
-        crate::basecache::render(false, "harness", "tag1", "2026-09-30T00:00:00Z", 100),
-    );
-    f.reruns.borrow_mut().insert((BASE.into(), SUITE.into()), (1, red(SUITE)));
-    assert_eq!(f.run(), PASS);
-    assert!(
-        f.stderr().contains(&format!("inherited, not judged (red on local/main too, so not this branch's): {SUITE}")),
-        "a cached red still names the suite: {}",
-        f.stderr()
-    );
-    assert_eq!(
-        f.cmds.borrow().iter().filter(|c| c.contains("--suites")).count(),
-        1,
-        "only the confirming retry runs: {:?}",
-        f.cmds.borrow()
-    );
-}
-
-/// FAIL CLOSED: an entry recorded under a different harness or testenv image is a miss, not
-/// a wrong answer with the right shape — the gate runs the suite rather than trust it.
-#[test_id(tp6zudz)]
-#[test]
-fn a_cache_entry_under_a_different_harness_is_a_miss_and_runs() {
-    let f = Fake::new();
-    *f.base_tree_override.borrow_mut() = Some(BASE_TREE_HEX.into());
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, red(SUITE)));
-    f.runs
-        .borrow_mut()
-        .insert(BASE.into(), (0, "  test-a.sh ok".into()));
-    f.files.borrow_mut().insert(
-        base_cache_path(SUITE),
-        // Recorded PASS, but under a harness this trial's is not — must not be trusted.
-        crate::basecache::render(true, "an-older-harness", "tag1", "2026-09-30T00:00:00Z", 100),
-    );
-    f.reruns.borrow_mut().insert(
-        (BASE.into(), SUITE.into()),
-        (0, format!("  {SUITE:<32} ok      1s")),
-    );
-    assert_eq!(f.run(), FAIL, "the stale entry is a miss: the fresh rerun answers green");
-    assert!(
-        f.cmds.borrow().iter().any(|c| c.contains("--suites")),
-        "a mismatched entry still runs: {:?}",
-        f.cmds.borrow()
-    );
-}
-
-/// An unreadable image tag (the query failed) never trusts any cache entry, matching or not.
-#[test_id(tdfsgzt)]
-#[test]
-fn an_unresolved_image_tag_never_trusts_the_cache() {
-    let f = Fake::new();
-    *f.base_tree_override.borrow_mut() = Some(BASE_TREE_HEX.into());
-    *f.image_tag.borrow_mut() = (1, String::new());
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, red(SUITE)));
-    f.runs
-        .borrow_mut()
-        .insert(BASE.into(), (0, "  test-a.sh ok".into()));
-    f.files.borrow_mut().insert(
-        base_cache_path(SUITE),
-        crate::basecache::render(true, "harness", "tag1", "2026-09-30T00:00:00Z", 100),
-    );
-    f.reruns.borrow_mut().insert(
-        (BASE.into(), SUITE.into()),
-        (0, format!("  {SUITE:<32} ok      1s")),
-    );
-    assert_eq!(f.run(), FAIL, "no image tag, so no lookup: the fresh rerun answers green");
-    assert!(f.cmds.borrow().iter().any(|c| c.contains("--suites")), "fail closed: still runs");
-}
-
-/// A fresh rerun (no prior cache entry) warms the cache for the next gate on this base tree.
-#[test_id(tdysoxq)]
-#[test]
-fn a_fresh_rerun_warms_the_cache_for_the_next_gate() {
-    let f = Fake::new();
-    *f.base_tree_override.borrow_mut() = Some(BASE_TREE_HEX.into());
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, red(SUITE)));
-    f.runs
-        .borrow_mut()
-        .insert(BASE.into(), (0, "  test-a.sh ok".into()));
-    f.reruns
-        .borrow_mut()
-        .insert((BASE.into(), SUITE.into()), (1, red(SUITE)));
-    assert_eq!(f.run(), PASS);
-    let path = base_cache_path(SUITE);
-    let written = f.written.borrow();
-    assert!(
-        written.iter().any(|(p, c)| p == &path
-            && c.contains("verdict=FAIL")
-            && c.contains("harness=harness")
-            && c.contains("image=tag1")),
-        "a fresh run warms the cache: {written:?}"
-    );
-}
-
-/// A suite the base never reports on (a fault, an unexpected timeout) is left uncached — the
-/// next gate asks again rather than trusting a run that did not actually answer.
-#[test_id(tenhmql)]
-#[test]
-fn a_rerun_that_faulted_writes_no_cache_entry() {
-    let f = Fake::new();
-    *f.base_tree_override.borrow_mut() = Some(BASE_TREE_HEX.into());
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, red(SUITE)));
-    f.runs
-        .borrow_mut()
-        .insert(BASE.into(), (0, "  test-a.sh ok".into()));
-    f.reruns
-        .borrow_mut()
-        .insert((BASE.into(), SUITE.into()), (75, "batch: no image".into()));
-    assert_eq!(f.run(), NOVERDICT);
-    let path = base_cache_path(SUITE);
-    assert!(
-        !f.written.borrow().iter().any(|(p, _)| p == &path),
-        "a run that did not answer is never cached"
-    );
-}
-
-/// THE PRODUCTION REGRESSION (2026-10-01, landed 23:17Z): base-untestable jumped from 1 in
-/// 52 gates to 7 in 50 once this bead made the targeted rerun the primary path for every red
-/// suite, not a rare fallback. Root cause: `spira`'s own `gate.steps` declares `bin
-/// SPIRA_TESTENV_BIN testenv` ("the release's testenv could not run such a branch's suites
-/// at all", sp-isom7) — the targeted rerun (and the cache's image-tag query) called bare
-/// `testenv` on the release's PATH regardless, which exits 127 for such a tree, mapped to
-/// NO_VERDICT. `base_out` then never gained the suite's line at all, so
-/// `parse::attribute` found the branch's red suite nowhere in it: not run, not red —
-/// `BaseUntestable`, not a judgement. This is the fixture `test-gate-base-selection.sh`
-/// cannot reach (its gate command is a bare shell snippet, never a tree-owned `bin`), so it
-/// passed throughout.
-///
-/// A branch red on an uncached suite, on a tree that owns a `bin SPIRA_TESTENV_BIN testenv`,
-/// must still rerun X on the base through that binary and attribute branch-red or base-red
-/// — never base-untestable because the rerun could not even start.
-#[test_id(t2ovhj4)]
-#[test]
-fn a_tree_owned_testenv_reruns_through_its_own_binary_never_bare_testenv() {
-    const WITH_TESTENV: &str = "# the tree's gate\nbin SPIRA_TESTENV_BIN testenv\nstep bash spira/fence.sh\n";
-    let f = tree_owned(Some(WITH_TESTENV), Some(WITH_TESTENV));
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, red(SUITE)));
-    // The base's own fences (now Composition::Fences, sp-kqger) pass — unrelated to the
-    // regression; what matters is that the rerun below is actually judged.
-    f.runs
-        .borrow_mut()
-        .insert(BASE.into(), (0, "fence: a-fence checked 1 files".into()));
-    f.reruns.borrow_mut().insert(
-        (BASE.into(), SUITE.into()),
-        (0, format!("  {SUITE:<32} ok      1s")),
-    );
-    assert_eq!(f.run(), FAIL, "{}", f.stderr());
-    assert!(
-        f.verdict_line().contains("reason=branch-red"),
-        "a rerun that actually ran must attribute, never base-untestable: {}",
-        f.verdict_line()
-    );
-    // Prove it ran through the tree's OWN testenv, not a bare name that this tree's release
-    // copy cannot run: the rerun call's env names the tree-keyed binary.
-    let cmds = f.cmds.borrow();
-    let rerun_idx = cmds
-        .iter()
-        .position(|c| c.contains("--suites"))
-        .expect("the targeted rerun ran");
-    assert_eq!(
-        f.env_of(rerun_idx, "SPIRA_TESTENV_BIN"),
-        format!("{GATE_TREE}/target/tree-tools/tree-of-{BASE}/testenv"),
-        "the rerun used the base's own tree-built testenv"
-    );
-}
-
-/// The same regression, but the rerun never gets the chance to run at all — if it did (the
-/// defect, before the fix), this is exactly the silent BaseUntestable production saw: no
-/// `SPIRA_TESTENV_BIN` reaching a tree that declared one would make a real `testenv`
-/// resolve to nothing on the release's PATH. Asserting the env reaches the image-tag query
-/// too (the cache's own first call) covers sp-kqger's other new call site.
-#[test_id(tnw03l2)]
-#[test]
-fn the_image_tag_query_also_uses_the_tree_owned_testenv() {
-    const WITH_TESTENV: &str = "# the tree's gate\nbin SPIRA_TESTENV_BIN testenv\nstep bash spira/fence.sh\n";
-    let f = tree_owned(Some(WITH_TESTENV), Some(WITH_TESTENV));
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, red(SUITE)));
-    f.runs
-        .borrow_mut()
-        .insert(BASE.into(), (0, "fence: a-fence checked 1 files".into()));
-    f.run();
-    let cmds = f.cmds.borrow();
-    let tag_idx = cmds
-        .iter()
-        .position(|c| c.contains("container tag"))
-        .expect("the image tag was queried");
-    assert_eq!(
-        f.env_of(tag_idx, "SPIRA_TESTENV_BIN"),
-        format!("{GATE_TREE}/target/tree-tools/tree-of-{BASE}/testenv")
-    );
-}
-
-/// testenv's --deadline deferred the suite on the base: not run, so re-run.
-#[test_id(twzm9ra)]
-#[test]
-fn a_red_the_base_deferred_by_deadline_is_re_run() {
-    let f = Fake::new();
-    f.runs
-        .borrow_mut()
-        .insert(MERGE_SHA.into(), (1, red(SUITE)));
-    f.runs.borrow_mut().insert(
-        BASE.into(),
-        (
-            0,
-            format!(
-                "  {SUITE:<32} DEFERRED deadline\nVERDICT GREEN ran=0 deferred=1 (deadline 300s)"
-            ),
-        ),
-    );
-    f.reruns
-        .borrow_mut()
-        .insert((BASE.into(), SUITE.into()), (1, red(SUITE)));
-    assert_eq!(f.run(), PASS);
-}
 
 /// A red suite the base does not have is the branch's own; nothing to run on the base.
 #[test_id(tuqrrsi)]
@@ -1717,96 +1325,6 @@ fn a_red_suite_the_base_lacks_is_the_branchs_without_a_re_run() {
     assert_eq!(f.run(), FAIL);
     assert!(f.verdict_line().ends_with("suite=test-new.sh"));
     assert_eq!(f.cmds.borrow().len(), 2);
-}
-
-#[test_id(ta31f8y)]
-#[test]
-fn the_re_run_names_only_shell_safe_suites() {
-    let c = crate::engine::base_rerun_cmd(&[
-        "test-a.sh".into(),
-        "x;rm -rf /.sh".into(),
-        "test-b.sh".into(),
-    ]);
-    assert!(
-        c.contains("--suites test-a.sh,test-b.sh \"$SPIRA_GATE_BRANCH\""),
-        "{c}"
-    );
-}
-
-/// sp-kqger fix: a tree that declares its own testenv (`bin SPIRA_TESTENV_BIN testenv`,
-/// sp-isom7 — "the release's testenv could not run such a branch's suites at all") needs
-/// that binary for the rerun too. The command names it with a default, so a repository with
-/// no such binding keeps today's bare `testenv`.
-#[test_id(tznqhkv)]
-#[test]
-fn the_re_run_prefers_a_tree_owned_testenv_with_a_bare_fallback() {
-    let c = crate::engine::base_rerun_cmd(&["test-a.sh".into()]);
-    assert!(
-        c.contains("\"${SPIRA_TESTENV_BIN:-testenv}\" --suites test-a.sh"),
-        "{c}"
-    );
-}
-
-/// THE PRODUCTION REGRESSION (2026-10-01, after sp-e5v53 landed): base-untestable via a
-/// different path than the bare-testenv defect sp-e5v53 fixed — concierge/sp-g3uwp (red on
-/// test-persona-model.sh) and sp-ooh1k (red on test-install-dolt-*) both showed the rerun
-/// genuinely ran (`gate.log` phases named a real `base-rerun` wall time, 13-26s, not the
-/// instant 0-1s a 127 exit gives), yet still ended `base-untestable`.
-///
-/// Root cause: the repository's own gate string always hands testenv a *second* positional
-/// argument, the repo (`"$SPIRA_TESTENV_BIN" --deadline … --suites … "$SPIRA_GATE_BRANCH"
-/// "$SPIRA_GATE_REPO"`, gate.steps) — `base_rerun_cmd` never has, since sp-hh5h0. Reproduced
-/// directly: `testenv --suites <suite> <rev>` with no repo argument and no `$SPIRA_REPO` in
-/// the environment (never set in the gate command's `env -i`, DESIGN.md "The gate command's
-/// environment") faults `VERDICT FAULT rc=2 reason=base-ref` — `resolve_repo` falls back to
-/// the harness root, whose basename matches no configured repo, so `landref` finds no base
-/// column for it. Adding the repo as a second argument (confirmed by hand against this very
-/// repository) resolves it and the suite actually runs.
-///
-/// This is this bead's own positive control for the fix: the generated command must carry
-/// the repo, in the same position the real gate string puts it, so a real `testenv` can
-/// resolve its base ref instead of faulting before a single suite runs.
-#[test_id(t0amiz0)]
-#[test]
-fn the_re_run_also_names_the_repo_so_testenv_can_resolve_its_base_ref() {
-    let c = crate::engine::base_rerun_cmd(&["test-persona-model.sh".into()]);
-    assert!(
-        c.contains("--suites test-persona-model.sh \"$SPIRA_GATE_BRANCH\" \"$SPIRA_GATE_REPO\""),
-        "the repo must follow the branch, exactly as the repository's own gate string orders \
-         them: {c}"
-    );
-}
-
-/// The end-to-end shape of the regression: a rerun that genuinely cannot judge (here,
-/// standing in for testenv's own `VERDICT FAULT rc=2 reason=base-ref`) still ends
-/// `base-untestable` — a fault that reaches the rerun is not a verdict either way — but the
-/// verdict message must say exactly why, not just that it "cannot be established": a reader
-/// should never have to go read `gate.log`'s phases to learn the rerun was even tried.
-#[test_id(tvrwj2q)]
-#[test]
-fn a_rerun_that_faults_on_its_own_base_ref_is_untestable_and_says_why() {
-    let f = Fake::new();
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, red(SUITE)));
-    f.runs
-        .borrow_mut()
-        .insert(BASE.into(), (0, "  test-a.sh ok".into()));
-    f.reruns.borrow_mut().insert(
-        (BASE.into(), SUITE.into()),
-        (
-            75,
-            format!(
-                "batch: cannot resolve the base ref for spira\nbatch: add a base column to the repo-map, or run: git remote set-head origin -a\nVERDICT FAULT rc=2 ran=0 reason={}",
-                "base-ref"
-            ),
-        ),
-    );
-    assert_eq!(f.run(), NOVERDICT);
-    assert!(f.verdict_line().contains("reason=base-untestable"));
-    assert!(
-        f.stderr().contains("cannot resolve the base ref"),
-        "the fault that actually happened is named, not just \"cannot be established\": {}",
-        f.stderr()
-    );
 }
 
 #[test_id(tewap5e)]
@@ -2299,10 +1817,6 @@ fn ejected_suites_come_from_the_ejected_file() {
     );
     assert_eq!(f.run(), PASS);
     assert_eq!(
-        f.env_of(0, "SPIRA_GATE_EJECTED_SUITES"),
-        "test-x.sh,test-y.sh"
-    );
-    assert_eq!(
         f.written.borrow()[0].0,
         PathBuf::from(format!(
             "{RUN}/verdicts/{}",
@@ -2318,8 +1832,11 @@ fn a_sidecar_under_the_retired_landstate_ledger_is_not_read() {
     let f = Fake::new();
     f.put_var("SPIRA_GATE_BEAD", "sp-a");
     f.files.borrow_mut().insert(PathBuf::from(format!("{RUN}/landstate/sp-a.ejected")), "test-z.sh\n".into());
-    f.run();
-    assert_eq!(f.env_of(0, "SPIRA_GATE_EJECTED_SUITES"), "");
+    assert_eq!(f.run(), PASS);
+    assert_eq!(
+        f.written.borrow()[0].0,
+        PathBuf::from(format!("{RUN}/verdicts/{}", key_for(&f, "", "sp-a")))
+    );
 }
 
 // ---------------------------------------------------------------------------- admission & lock
@@ -2627,7 +2144,7 @@ fn certification_events_follow_the_outcome() {
     for (rc, out, base, want) in [
         (0, "test-a.sh ok", 0, "pass"),
         (1, "test-b.sh RED", 0, "red"),
-        (1, "test-b.sh RED", 1, "infra"),
+        (75, "", 0, "infra"),
     ] {
         let f = Fake::new();
         f.put_var("SPIRA_GATE_BEAD", "sp-a");
@@ -2639,7 +2156,7 @@ fn certification_events_follow_the_outcome() {
             (
                 base,
                 if base == 0 {
-                    String::new()
+                    "test-b.sh ok".to_string()
                 } else {
                     out.to_string()
                 },
@@ -3121,13 +2638,13 @@ fn a_deny_list_reaches_the_nextest_config_the_integration_command_and_the_suites
     let written = f.deny_written.borrow();
     assert!(written.iter().any(|(p, c)| p.ends_with("target/gate-deny-list") && c.contains("test:t0aaaaa")), "{written:?}");
 
-    let f = returned(unit_fake(&["gate/src/x.rs"]), "test-b.sh");
+    let f = unit_fake(&["gate/src/x.rs"]);
     *f.deny.borrow_mut() = Ok(list.to_string());
     f.runs.borrow_mut().insert(MERGE_SHA.into(), (0, "build-fence: make build ok".into()));
     assert_eq!(f.run(), PASS);
     let n = f.cmds.borrow().len();
     for i in [0, n - 1] {
-        assert!(f.env_of(i, "SPIRA_TEST_DENY_LIST").ends_with("target/gate-deny-list"), "step {i}: the gate string and the re-entry both name the list");
+        assert!(f.env_of(i, "SPIRA_TEST_DENY_LIST").ends_with("target/gate-deny-list"), "step {i}: the gate string and the unit phases both name the list");
     }
 
     let header = "# test-registry deny-list at=1 rows=0\n";
@@ -3297,7 +2814,7 @@ fn unit_mode_nothing_buildable_runs_the_fences_only() {
 #[test_id(togs57y)]
 #[test]
 fn no_step_of_a_gate_receives_the_retired_suite_selection_variables() {
-    for f in [Fake::new(), returned(Fake::new(), "test-b.sh"), unit_fake(&["gate/src/x.rs"]), fences_fake(&["docs/x.md"])] {
+    for f in [Fake::new(), unit_fake(&["gate/src/x.rs"]), fences_fake(&["docs/x.md"])] {
         f.run();
         for env in f.ran.borrow().iter() {
             for (k, _) in env {
@@ -3501,295 +3018,6 @@ fn an_unreadable_config_composes_as_suites() {
 // ---------------------------------------------------------------------------- re-entry (sp-p3srm)
 
 const GATE_TREE: &str = "run/worktree/.gate.spira.spira-sp-a";
-
-/// A fake whose bead the round returned with `suites` (the `.ejected` sidecar), each of which
-/// exists on the gate tree. Its gate string runs fences only (prints no suite line) on both
-/// the merge and the base.
-fn returned(f: Fake, suites: &str) -> Fake {
-    for at in [MERGE_SHA, BASE] {
-        f.runs
-            .borrow_mut()
-            .insert(at.into(), (0, "fences ok".into()));
-    }
-    f.put_var("SPIRA_GATE_BEAD", "sp-a");
-    f.files.borrow_mut().insert(
-        PathBuf::from(format!("{RUN}/ejected/sp-a")),
-        format!("{suites}\n"),
-    );
-    for s in suites.split(',') {
-        f.files
-            .borrow_mut()
-            .insert(PathBuf::from(format!("{GATE_TREE}/spira/{s}")), "#!".into());
-    }
-    f
-}
-
-#[test_id(thf254e)]
-#[test]
-fn unit_mode_rust_only_returned_bead_runs_its_unit_gate_then_exactly_the_named_suites() {
-    let f = returned(unit_fake(&["gate/src/x.rs"]), "test-b.sh,test-c.sh");
-    f.runs
-        .borrow_mut()
-        .insert(MERGE_SHA.into(), (0, "build-fence: make build ok".into()));
-    assert_eq!(f.run(), PASS);
-    let cmds = f.cmds.borrow().clone();
-    assert_eq!(cmds.len(), 4, "fences, build, test, reentry: {cmds:?}");
-    assert!(cmds[1].contains("--features integration --config profile.dev.incremental=false -p gate"));
-    assert!(
-        cmds[3].contains("--suites test-b.sh,test-c.sh \"$SPIRA_GATE_BRANCH\""),
-        "{}",
-        cmds[3]
-    );
-    assert!(
-        !cmds[3].contains("--deadline"),
-        "the round named them: no budget cuts them"
-    );
-    assert!(meter(&f).contains("compose=unit+reentry phases=fences:7,build:7,test:7,reentry:7"));
-    assert!(f.stderr().contains(
-        "gate: re-entry — the round named suites against sp-a; each must pass in this gate: test-b.sh test-c.sh"
-    ));
-    assert!(f
-        .stderr()
-        .contains("gate PASS covered suites: test-b.sh,test-c.sh"));
-}
-
-#[test_id(tzna3dk)]
-#[test]
-fn a_named_suite_red_again_on_a_green_base_fails_the_branch() {
-    let f = returned(unit_fake(&["gate/src/x.rs"]), "test-b.sh");
-    f.reentry_runs.borrow_mut().insert(
-        MERGE_SHA.into(),
-        (
-            1,
-            "  test-b.sh   RED     rc=1 after 4s\nVERDICT RED ran=1 red=1".into(),
-        ),
-    );
-    assert_eq!(f.run(), FAIL);
-    assert!(f.verdict_line().contains("reason=branch-red"));
-    assert!(f.verdict_line().contains("suite=test-b.sh"));
-    assert!(meter(&f).contains(
-        "phases=fences:7,build:7,test:7,reentry:7,base-fences:7,base-reentry:7"
-    ));
-    assert!(f
-        .written
-        .borrow()
-        .iter()
-        .all(|(p, _)| !p.starts_with("run/verdicts/trees")));
-}
-
-#[test_id(tbkumxa)]
-#[test]
-fn a_named_suite_red_on_the_base_too_is_the_bases() {
-    let f = returned(unit_fake(&["gate/src/x.rs"]), "test-b.sh");
-    for at in [MERGE_SHA, BASE] {
-        f.reentry_runs
-            .borrow_mut()
-            .insert(at.into(), (1, "  test-b.sh   RED     rc=1 after 4s".into()));
-    }
-    f.reruns.borrow_mut().insert((BASE.into(), "test-b.sh".into()), (1, "  test-b.sh   RED     rc=1 after 4s".into()));
-    assert_eq!(f.run(), PASS);
-    assert!(f.stderr().contains("inherited, not judged"));
-}
-
-#[test_id(tbfph9b)]
-#[test]
-fn a_cached_replay_of_a_passed_suite_proves_it() {
-    let f = returned(unit_fake(&["gate/src/x.rs"]), "test-b.sh");
-    f.reentry_runs.borrow_mut().insert(
-        MERGE_SHA.into(),
-        (
-            0,
-            "batch: tree already passed at 2026-11-16T07:33:31Z — key batch-k\n  test-b.sh   ok      334s\nVERDICT GREEN ran=0 cached=2026-11-16T07:33:31Z".into(),
-        ),
-    );
-    assert_eq!(f.run(), PASS);
-    assert!(f.written.borrow()[0].1.contains("suites=test-b.sh"), "{:?}", f.written.borrow());
-}
-
-#[test_id(t2pgfqy)]
-#[test]
-fn a_cached_replay_without_a_passed_suite_line_proves_nothing() {
-    for body in [
-        "VERDICT GREEN ran=0 cached=2026-11-16T07:33:31Z",
-        "  test-b.sh   SKIPPED\nVERDICT GREEN ran=0 cached=2026-11-16T07:33:31Z",
-    ] {
-        let f = returned(unit_fake(&["gate/src/x.rs"]), "test-b.sh");
-        f.reentry_runs.borrow_mut().insert(MERGE_SHA.into(), (0, body.into()));
-        assert_eq!(f.run(), NOVERDICT, "{body}");
-        assert!(f.verdict_line().contains("reason=reentry-unproven"), "{}", f.verdict_line());
-    }
-}
-
-#[test_id(tud1aj7)]
-#[test]
-fn a_named_suite_that_only_skips_proves_nothing() {
-    let f = returned(unit_fake(&["gate/src/x.rs"]), "test-b.sh");
-    f.reentry_runs.borrow_mut().insert(
-        MERGE_SHA.into(),
-        (
-            0,
-            "  test-b.sh   SKIP-REQ requires:docker\nVERDICT GREEN ran=1".into(),
-        ),
-    );
-    assert_eq!(f.run(), NOVERDICT);
-    assert!(
-        f.verdict_line().contains("reason=reentry-unproven"),
-        "{}",
-        f.verdict_line()
-    );
-    assert!(f.verdict_line().contains("suite=test-b.sh"));
-    assert!(
-        f.written.borrow().is_empty(),
-        "no PASS cached, no certificate"
-    );
-}
-
-#[test_id(txnhlsw)]
-#[test]
-fn a_fences_only_branch_still_reruns_the_named_suites() {
-    let f = returned(unit_fake(&["docs/x.md"]), "test-b.sh");
-    assert_eq!(f.run(), PASS);
-    let cmds = f.cmds.borrow().clone();
-    assert_eq!(cmds.len(), 2, "{cmds:?}");
-    assert!(meter(&f).contains("compose=fences+reentry phases=fences:7,reentry:7"));
-}
-
-#[test_id(tzp5wc1)]
-#[test]
-fn the_reentry_selector_defers_suites_against_the_configured_budget() {
-    let f = returned(unit_fake(&["docs/x.md"]), "test-b.sh,test-c.sh");
-    f.put_var("SPIRA_GATE_DEADLINE", "900");
-    f.put_var("SPIRA_GATE_BUDGET", "420");
-    let row = |s: &str, w: u32| format!("{{\"suite\":\"{s}\",\"ts\":\"2026-11-18T00:00:00Z\",\"wall_secs\":{w}}}\n");
-    f.files.borrow_mut().insert(PathBuf::from(format!("{RUN}/tsd/suite-timing.jsonl")), row("test-b.sh", 400) + &row("test-c.sh", 100));
-    assert_eq!(f.run(), PASS, "{}", f.verdict_line());
-    let err = f.stderr();
-    assert!(err.contains("test-c.sh deferred to the round") && err.contains("the gate's 420s suite budget"), "{err}");
-    assert!(!err.contains("test-b.sh deferred"), "400s fits a 420s budget, not a 260s literal: {err}");
-}
-
-#[test_id(t0qhvbp)]
-#[test]
-fn a_script_branch_in_unit_mode_with_certify_suites_off_still_reruns_them() {
-    // Production today: certify_suites = "off". The selector then exits before it ever
-    // unions SPIRA_GATE_EJECTED_SUITES in, so the promise "recertification will force these
-    // suites" was never kept. The re-entry phase keeps it.
-    let f = returned(unit_fake(&["spira/lib.sh"]), "test-b.sh");
-    f.runs
-        .borrow_mut()
-        .insert(MERGE_SHA.into(), (0, String::new()));
-    assert_eq!(f.run(), PASS);
-    assert_eq!(f.cmds.borrow().len(), 2);
-    assert!(meter(&f).contains("compose=suites(script)+reentry phases=gate:7,reentry:7"));
-}
-
-#[test_id(t9conl8)]
-#[test]
-fn suites_mode_that_already_ran_the_named_suites_adds_no_phase() {
-    let f = returned(Fake::new(), "test-b.sh");
-    f.runs.borrow_mut().insert(
-        MERGE_SHA.into(),
-        (
-            0,
-            "  test-a.sh   ok 2s\n  test-b.sh   ok 3s\nVERDICT GREEN ran=2".into(),
-        ),
-    );
-    assert_eq!(f.run(), PASS);
-    assert_eq!(f.cmds.borrow().len(), 1);
-    assert_eq!(f.env_of(0, "SPIRA_GATE_EJECTED_SUITES"), "test-b.sh");
-    assert!(meter(&f).contains("compose=suites(mode)+reentry phases=gate:7"));
-}
-
-#[test_id(ttcazd6)]
-#[test]
-fn a_named_suite_the_gate_strings_budget_deferred_is_rerun_alone() {
-    let f = returned(Fake::new(), "test-b.sh,test-c.sh");
-    f.runs.borrow_mut().insert(
-        MERGE_SHA.into(),
-        (0, "  test-b.sh   ok 3s\n  test-c.sh   DEFERRED deadline\nVERDICT GREEN ran=1 deferred=1 (deadline 300s)".into()),
-    );
-    assert_eq!(f.run(), PASS);
-    let cmds = f.cmds.borrow().clone();
-    assert_eq!(cmds.len(), 2, "{cmds:?}");
-    assert!(cmds[1].contains("--suites test-c.sh "), "{}", cmds[1]);
-}
-
-#[test_id(t463iqj)]
-#[test]
-fn a_named_suite_no_longer_on_the_tree_is_said_and_not_run() {
-    let f = unit_fake(&["gate/src/x.rs"]);
-    f.put_var("SPIRA_GATE_BEAD", "sp-a");
-    f.files.borrow_mut().insert(
-        PathBuf::from(format!("{RUN}/ejected/sp-a")),
-        "test-gone.sh,../evil.sh\n".into(),
-    );
-    assert_eq!(f.run(), PASS);
-    assert_eq!(f.cmds.borrow().len(), 3);
-    assert!(meter(&f).contains("compose=unit phases="));
-    assert!(f
-        .stderr()
-        .contains("(no longer on the tree, nothing to run: test-gone.sh)"));
-    assert!(f
-        .stderr()
-        .contains("(not suite names, ignored: ../evil.sh)"));
-}
-
-#[test_id(t4ymonu)]
-#[test]
-fn a_branch_that_deletes_a_named_suite_is_answered_by_the_deletion() {
-    let f = unit_fake(&["gate/src/x.rs"]);
-    f.put_var("SPIRA_GATE_BEAD", "sp-a");
-    f.files.borrow_mut().insert(
-        PathBuf::from(format!("{RUN}/ejected/sp-a")),
-        "test-del.sh\n".into(),
-    );
-    f.files
-        .borrow_mut()
-        .insert(PathBuf::from(format!("{GATE_TREE}/spira/test-del.sh")), "#!".into());
-    f.gone.borrow_mut().insert(format!("{MERGE_SHA}:spira/test-del.sh"));
-    assert_eq!(f.run(), PASS);
-    assert_eq!(f.cmds.borrow().len(), 3, "no re-entry phase: {:?}", f.cmds.borrow());
-    assert!(meter(&f).contains("compose=unit phases="));
-    assert!(f
-        .stderr()
-        .contains("re-entry: test-del.sh deleted by this branch — the deletion answers it"));
-}
-
-#[test_id(tr9vgc9)]
-#[test]
-fn a_named_suite_on_neither_the_base_nor_the_branch_still_refuses() {
-    let f = unit_fake(&["gate/src/x.rs"]);
-    f.put_var("SPIRA_GATE_BEAD", "sp-a");
-    f.files.borrow_mut().insert(
-        PathBuf::from(format!("{RUN}/ejected/sp-a")),
-        "test-typo.sh\n".into(),
-    );
-    f.gone.borrow_mut().insert(format!("{BASE}:spira/test-typo.sh"));
-    f.gone.borrow_mut().insert(format!("{MERGE_SHA}:spira/test-typo.sh"));
-    assert_eq!(f.run(), NOVERDICT);
-    assert!(f.verdict_line().contains("reason=reentry-missing"), "{}", f.verdict_line());
-    assert!(f.stderr().contains("test-typo.sh"));
-}
-
-#[test_id(t8jkj2s)]
-#[test]
-fn the_batchers_ejected_sidecar_drives_the_rerun() {
-    let f = unit_fake(&["gate/src/x.rs"]);
-    f.runs
-        .borrow_mut()
-        .insert(MERGE_SHA.into(), (0, "fences ok".into()));
-    f.put_var("SPIRA_GATE_BEAD", "sp-a");
-    f.files.borrow_mut().insert(
-        PathBuf::from(format!("{RUN}/ejected/sp-a")),
-        "test-b.sh\n".into(),
-    );
-    f.files.borrow_mut().insert(
-        PathBuf::from(format!("{GATE_TREE}/spira/test-b.sh")),
-        "#!".into(),
-    );
-    assert_eq!(f.run(), PASS);
-    assert!(f.cmds.borrow()[3].contains("--suites test-b.sh "));
-}
 
 #[test_id(t2po8p5)]
 #[test]
@@ -5102,44 +4330,6 @@ fn a_red_before_the_suites_step_is_judged_on_the_bases_fences_only() {
     assert!(meter(&f).contains("compose=suites("), "{}", meter(&f));
 }
 
-/// sp-kqger: a red inside the suites step used to make the base trial re-run the branch's
-/// whole suite selection — the 275-337 s mirror this
-/// bead removes. The base's main command is fences-only now, whatever the branch's red
-/// looked like; the red suite itself is still judged, by the cache or a targeted rerun.
-#[test_id(tttkcbu)]
-#[test]
-fn a_red_inside_the_suites_step_is_still_judged_on_the_base_per_suite() {
-    let f = Fake::new();
-    f.runs.borrow_mut().insert(
-        MERGE_SHA.into(),
-        (1, format!("{}\nVERDICT RED ran=3 red=1", red("test-b.sh"))),
-    );
-    f.reruns.borrow_mut().insert(
-        (BASE.into(), "test-b.sh".into()),
-        (0, "  test-b.sh                          ok      1s".into()),
-    );
-    assert_eq!(f.run(), FAIL);
-    assert!(f.cmds.borrow().iter().any(|c| c == "\"${SPIRA_TESTENV_BIN:-testenv}\" container tag"), "{:?}", f.cmds.borrow());
-    assert!(
-        f.cmds.borrow().iter().any(|c| c.contains("--suites test-b.sh")),
-        "the red suite is still judged on the base, just not by a mirrored selection: {:?}",
-        f.cmds.borrow()
-    );
-
-    // a runner that faulted with rc 4 (the candidate did not build) also reached the step,
-    // but names no suite — nothing for the cache or a rerun to ask about.
-    let f = Fake::new();
-    f.runs.borrow_mut().insert(
-        MERGE_SHA.into(),
-        (4, "VERDICT FAULT rc=4 ran=0 reason=build".into()),
-    );
-    f.run();
-    assert!(
-        !f.cmds.borrow().iter().any(|c| c == "\"${SPIRA_TESTENV_BIN:-testenv}\" container tag"),
-        "no suite named: nothing to ask the cache about"
-    );
-}
-
 #[test_id(tsmfpix)]
 #[test]
 fn the_runners_budget_knobs_reach_the_gate_command() {
@@ -5522,54 +4712,6 @@ fn a_trial_that_cannot_create_the_cache_temp_dir_twice_is_build_cache_fault() {
     assert!(f.stderr().contains("os error 2) at path"), "{}", f.stderr());
 }
 
-/// The same fault on the base re-run, twice, is build-cache-fault quoting the server's line.
-#[test_id(tv3glth)]
-#[test]
-fn a_base_rerun_that_cannot_create_the_cache_temp_dir_twice_is_build_cache_fault() {
-    let f = Fake::new();
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, red(SUITE)));
-    f.reruns.borrow_mut().insert((BASE.into(), SUITE.into()), (1, TEMP_DIR_FAULT.into()));
-    f.reruns.borrow_mut().insert((format!("{BASE}:uncached"), SUITE.into()), (1, TEMP_DIR_FAULT.into()));
-    assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
-    assert!(f.verdict_line().contains("reason=build-cache-fault"), "{}", f.verdict_line());
-    assert!(f.stderr().contains("os error 2) at path"), "{}", f.stderr());
-}
-
-/// A base re-run that loses its sccache server is run once more with the cache off; a
-/// re-run that then passes lets the branch's red stand as the branch's own.
-#[test_id(t0mddil)]
-#[test]
-fn a_base_rerun_that_loses_sccache_retries_once_without_the_cache_then_passes() {
-    let wedged = "sccache: error: failed to execute compile\ncaused by: Connection reset by peer (os error 104)";
-    let f = Fake::new();
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, red(SUITE)));
-    f.reruns.borrow_mut().insert((BASE.into(), SUITE.into()), (1, wedged.into()));
-    f.reruns.borrow_mut().insert((format!("{BASE}:uncached"), SUITE.into()), (0, format!("  {SUITE:<32} ok      1s")));
-    assert_eq!(f.run(), FAIL, "{}", f.stderr());
-    assert!(f.verdict_line().contains("reason=branch-red"), "{}", f.verdict_line());
-    assert!(f.stderr().contains("retrying it once without the compiler cache"), "{}", f.stderr());
-    let cmds = f.cmds.borrow();
-    let reruns: Vec<usize> = (0..cmds.len()).filter(|&i| cmds[i].starts_with(BASE_RERUN_MARK)).collect();
-    assert_eq!(reruns.len(), 2, "{cmds:?}");
-    assert_eq!(f.env_of(reruns[0], "SPIRA_BUILD_CACHE"), "");
-    assert_eq!(f.env_of(reruns[1], "SPIRA_BUILD_CACHE"), "off");
-    assert!(meter_row(&f).contains(",base-rerun:14"), "{}", meter_row(&f));
-}
-
-/// A base re-run that fails the same way after the retry is the gate's NO_VERDICT, retried once.
-#[test_id(t1dlsyz)]
-#[test]
-fn a_base_rerun_that_loses_sccache_twice_is_build_cache_fault() {
-    let wedged = "sccache: error: failed to execute compile\ncaused by: Connection reset by peer (os error 104)";
-    let f = Fake::new();
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, red(SUITE)));
-    f.reruns.borrow_mut().insert((BASE.into(), SUITE.into()), (1, wedged.into()));
-    f.reruns.borrow_mut().insert((format!("{BASE}:uncached"), SUITE.into()), (1, wedged.into()));
-    assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
-    assert!(f.verdict_line().contains("reason=build-cache-fault"), "{}", f.verdict_line());
-    assert_eq!(f.stderr().matches("retrying it once").count(), 1, "{}", f.stderr());
-}
-
 /// A trial whose cache is already off, or whose red is not a cache fault, is never retried; a
 /// retry that fails the same way is the verdict.
 #[test_id(trds6hr)]
@@ -5770,24 +4912,6 @@ fn the_gates_cargo_compiles_through_sccache_even_with_spira_admit_on_the_path() 
     }
 }
 
-#[test_id(tlh14t4)]
-#[test]
-fn the_base_trial_never_names_a_suite_the_base_does_not_have() {
-    let f = returned(unit_fake(&["gate/src/x.rs"]), "test-b.sh,test-new.sh");
-    f.base_lacks.borrow_mut().insert("test-new.sh".into());
-    f.reentry_runs.borrow_mut().insert(
-        MERGE_SHA.into(),
-        (1, "  test-b.sh   RED     rc=1 after 4s\nVERDICT RED ran=2 red=1".into()),
-    );
-    f.run();
-    let cmds = f.cmds.borrow().clone();
-    let base_reentry: Vec<&String> = cmds.iter().filter(|c| c.contains("--suites") && !c.contains("test-new.sh") && c.contains("test-b.sh")).collect();
-    let named_new_on_base = cmds.iter().skip(4).any(|c| c.contains("--suites") && c.contains("test-new.sh"));
-    assert!(!named_new_on_base, "the base trial named a suite the base lacks: {cmds:?}");
-    assert!(!base_reentry.is_empty(), "the base trial still re-runs the suites the base has: {cmds:?}");
-    assert!(!f.verdict_line().contains("base-untestable"), "{}", f.verdict_line());
-}
-
 #[test_id(t06hk90)]
 #[test]
 fn a_phase_that_outlasts_the_deadline_is_no_verdict_naming_the_phase() {
@@ -5870,7 +4994,6 @@ fn the_gate_phase_is_cut_at_the_configured_budget_never_a_literal() {
         .expect("a gate phase ran");
     assert_eq!(to, "420", "the gate phase's cutoff is the configured budget: {t:?}");
     assert_eq!(crate::engine::phase_cap("base-gate", 420), Some(420));
-    assert_eq!(crate::engine::phase_cap("reentry", 420), None);
     assert_eq!(crate::engine::phase_cap("publish", 420), None);
     assert_eq!(crate::engine::phase_cap("tools", 420), None);
 }
@@ -5912,7 +5035,6 @@ fn a_phase_killed_at_its_cap_is_not_a_deadline() {
     assert!(at_cap.msg.contains("`gate`") && at_cap.msg.contains("260s cap"), "{}", at_cap.msg);
     assert_eq!(killed_verdict(&ph("gate", 40), 260, 300, 300, "c", "o").reason, "deadline");
     assert_eq!(killed_verdict(&ph("gate", 260), 260, 270, 270, "c", "o").reason, "deadline");
-    assert_eq!(killed_verdict(&ph("reentry", 500), 260, 300, 100, "c", "o").reason, "deadline");
 }
 
 #[test_id(t5519ry)]
@@ -6176,7 +5298,6 @@ fn a_branch_green_but_for_the_bases_reds_passes_with_them_inherited() {
     let f = Fake::new();
     f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, "gate-step RED rc=1 :: fence-f\n  test-s1.sh RED rc=1 after 3s\n  test-s9.sh ok".into()));
     f.runs.borrow_mut().insert(BASE.into(), (1, BASE_F_S1.into()));
-    f.reruns.borrow_mut().insert((BASE.into(), "test-s1.sh".into()), (1, "  test-s1.sh RED rc=1".into()));
     assert_eq!(f.run(), PASS);
     let e = f.stderr();
     assert!(e.contains("inherited, not judged (red on local/main too, so not this branch's): test-s1.sh fence-f"), "{e}");
@@ -6191,8 +5312,6 @@ fn a_branch_that_adds_a_suite_red_and_a_fence_red_is_held_for_those_only() {
         (1, "gate-step RED rc=1 :: fence-f\ngate-step RED rc=1 :: fence-g\n  test-s1.sh RED rc=1\n  test-s2.sh RED rc=1".into()),
     );
     f.runs.borrow_mut().insert(BASE.into(), (1, BASE_F_S1.into()));
-    f.reruns.borrow_mut().insert((BASE.into(), "test-s1.sh,test-s2.sh".into()), (1, "  test-s1.sh RED rc=1\n  test-s2.sh ok".into()));
-    f.reruns.borrow_mut().insert((BASE.into(), "test-s2.sh".into()), (0, "  test-s2.sh ok".into()));
     assert_eq!(f.run(), FAIL);
     let e = f.stderr();
     assert!(e.contains("red on this branch and not on local/main: test-s2.sh fence-g"), "{e}");
@@ -6406,7 +5525,6 @@ fn an_inherited_red_carries_the_bases_own_output() {
     let f = Fake::new();
     f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, red("test-shared.sh")));
     f.runs.borrow_mut().insert(BASE.into(), (1, format!("{}\nBASE-ONLY-EVIDENCE", red("test-shared.sh"))));
-    f.reruns.borrow_mut().insert((BASE.into(), "test-shared.sh".into()), (1, red("test-shared.sh")));
     assert_eq!(f.run(), PASS);
     let e = f.stderr();
     assert!(e.contains("inherited, not judged") && e.contains("BASE-ONLY-EVIDENCE"), "{e}");
@@ -6420,7 +5538,6 @@ fn a_base_with_reds_and_timeouts_inherits_the_shared_red() {
     let f = Fake::new();
     f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, both.clone()));
     f.runs.borrow_mut().insert(BASE.into(), (1, both));
-    f.reruns.borrow_mut().insert((BASE.into(), "test-real.sh".into()), (1, red("test-real.sh")));
     assert_eq!(f.run(), PASS);
     assert!(f.stderr().contains("inherited, not judged") && f.stderr().contains("test-real.sh"));
 }
@@ -6484,7 +5601,7 @@ fn fences_mode_runs_the_fence_tools_the_fences_and_the_build_fence_and_no_test_o
     assert!(cmds[0].contains("-p spira-lint") && cmds[0].contains("-p lifecycle-guard"), "{}", cmds[0]);
     assert!(!cmds[0].contains("suite-select") && !cmds[0].contains("testenv"), "{}", cmds[0]);
     // The fences: the checked-in definition without its suites step, the build fence kept.
-    let want = crate::def::parse(&checked_in_steps()).unwrap().fences_only(&[]).command();
+    let want = crate::def::parse(&checked_in_steps()).unwrap().fences_only().command();
     assert_eq!(cmds[1], want);
     assert!(cmds[1].contains("bash spira/build-fence.sh"), "{}", cmds[1]);
     assert!(cmds[1].contains("\"$SPIRA_LINT_BIN\"") && cmds[1].contains("\"$SPIRA_GUARD_BIN\""), "{}", cmds[1]);
@@ -6505,7 +5622,7 @@ fn fences_mode_a_planted_fence_violation_still_fails_the_gate_and_the_base_runs_
     assert_eq!(f.run(), FAIL, "{}", f.stderr());
     assert!(f.verdict_line().contains("reason=branch-red"), "{}", f.verdict_line());
     let runs = gate_runs(&f);
-    let want = crate::def::parse(&checked_in_steps()).unwrap().fences_only(&[]).command();
+    let want = crate::def::parse(&checked_in_steps()).unwrap().fences_only().command();
     assert_eq!(runs, [want.clone(), want], "the base trial composes fences mode too");
     assert!(!f.cmds.borrow().iter().any(|c| c.contains("; tools/test-sandbox/runner --around cargo nextest run ")));
 }
@@ -6524,59 +5641,6 @@ fn fences_mode_a_unit_test_failure_in_a_touched_crate_fails_the_branch_at_the_ga
     d.unit_runs.borrow_mut().insert((MERGE_SHA.into(), "test"), (101, "test x ... FAILED\n     Summary [   0.010s] 1 test run: 0 passed, 1 failed, 0 skipped".into()));
     assert_eq!(d.run(), PASS, "{}", d.stderr());
     assert!(!d.cmds.borrow().iter().any(|c| c.contains("cargo nextest run")));
-}
-
-#[test_id(t4lfip0)]
-#[test]
-fn fences_mode_a_re_entering_bead_runs_exactly_its_named_suites_and_a_fresh_one_none() {
-    // sp-p3srm holds in fences mode: the round's named suites, and the suites the branch
-    // changed, run against the tree — through the tree's own suite runner, which the tools
-    // phase then builds.
-    let f = returned(fences_fake(&["docs/x.md", "spira/test-c.sh"]), "test-b.sh");
-    *f.diff.borrow_mut() = Ok("docs/x.md\nspira/test-c.sh".into());
-    f.files.borrow_mut().insert(PathBuf::from(format!("{GATE_TREE}/spira/test-c.sh")), "#!".into());
-    assert_eq!(f.run(), PASS, "{}", f.stderr());
-    let cmds = f.cmds.borrow().clone();
-    assert_eq!(cmds.len(), 3, "tools, fences, re-entry: {cmds:?}");
-    assert!(cmds[0].contains("-p testenv"), "{}", cmds[0]);
-    assert!(!cmds[1].contains("--suites") && !cmds[1].contains("SPIRA_SELECT_BIN"), "{}", cmds[1]);
-    assert!(cmds[2].contains("--suites test-b.sh,test-c.sh \"$SPIRA_GATE_BRANCH\""), "{}", cmds[2]);
-    assert!(f.env_of(2, "SPIRA_TESTENV_BIN").ends_with("/testenv"), "the tree's own runner");
-    assert!(!cmds.iter().any(|c| c.contains("cargo nextest run")), "{cmds:?}");
-    assert!(meter(&f).contains("compose=fences+reentry phases=tools:7,fences:7,reentry:7"), "{}", meter(&f));
-    assert!(f.stderr().contains("gate PASS covered suites: test-b.sh,test-c.sh"), "{}", f.stderr());
-
-    // A named suite red again fails the bead before it rides a round.
-    let r = returned(fences_fake(&["docs/x.md"]), "test-b.sh");
-    r.reentry_runs.borrow_mut().insert(MERGE_SHA.into(), (1, "  test-b.sh   RED     rc=1 after 4s\nVERDICT RED ran=1 red=1".into()));
-    assert_eq!(r.run(), FAIL, "{}", r.stderr());
-    assert!(r.verdict_line().contains("suite=test-b.sh"), "{}", r.verdict_line());
-
-    // A fresh bead (nothing named, no suite changed): no suite of any kind, no runner built.
-    let fresh = fences_fake(&["docs/x.md"]);
-    *fresh.diff.borrow_mut() = Ok("docs/x.md".into());
-    assert_eq!(fresh.run(), PASS, "{}", fresh.stderr());
-    let cmds = fresh.cmds.borrow().clone();
-    assert_eq!(cmds.len(), 2, "tools, fences: {cmds:?}");
-    assert!(!cmds.iter().any(|c| c.contains("release config-stage")), "no re-entry command: {cmds:?}");
-    assert!(!meter(&fresh).contains("reentry"), "{}", meter(&fresh));
-}
-
-#[test_id(t4dd3cq)]
-#[test]
-fn fences_mode_a_branch_touching_one_suite_runs_that_suite_through_the_trees_runner() {
-    let f = fences_fake(&["spira/test-c.sh"]);
-    *f.diff.borrow_mut() = Ok("spira/test-c.sh".into());
-    f.files.borrow_mut().insert(PathBuf::from(format!("{GATE_TREE}/spira/test-c.sh")), "#!".into());
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (0, "fences ok".into()));
-    assert_eq!(f.run(), PASS, "{}", f.stderr());
-    let cmds = f.cmds.borrow().clone();
-    assert_eq!(cmds.len(), 3, "tools, fences, re-entry: {cmds:?}");
-    assert!(cmds[0].contains("-p testenv"), "{}", cmds[0]);
-    assert!(cmds[2].contains("--suites test-c.sh \"$SPIRA_GATE_BRANCH\""), "{}", cmds[2]);
-    assert!(f.env_of(2, "SPIRA_TESTENV_BIN").ends_with("/testenv"), "the tree's own runner");
-    assert!(!f.env_of(2, "SPIRA_GATE_REPO").is_empty());
-    assert!(cmds[2].contains("release config-stage ."), "the runner reads the tree's config delta: {}", cmds[2]);
 }
 
 #[test_id(t01wy26)]
@@ -6617,10 +5681,8 @@ fn every_verdict_is_recorded_with_its_branch_suite_and_tree_and_a_failing_record
 #[test_id(tjlwivt)]
 #[test]
 fn a_harness_fault_record_carries_the_runners_words() {
-    let f = fences_fake(&["spira/test-c.sh"]);
-    *f.diff.borrow_mut() = Ok("spira/test-c.sh".into());
-    f.files.borrow_mut().insert(PathBuf::from(format!("{GATE_TREE}/spira/test-c.sh")), "#!".into());
-    f.reentry_runs.borrow_mut().insert(MERGE_SHA.into(), (75, "batch: SPIRA_X is not declared; refusing\nVERDICT FAULT rc=2 ran=0 reason=settings-refused".into()));
+    let f = Fake::new();
+    f.runs.borrow_mut().insert(MERGE_SHA.into(), (75, "batch: SPIRA_X is not declared; refusing\nVERDICT FAULT rc=2 ran=0 reason=settings-refused".into()));
     assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
     let y = f.yields.borrow().iter().find(|y| y.get(1).map(String::as_str) == Some("record")).cloned().expect("a record");
     let detail = y.last().unwrap();
@@ -6741,69 +5803,27 @@ fn a_gate_with_no_lease_wait_configured_does_not_look_for_the_builders_directory
     assert_eq!(f.builders.borrow()[0], None);
 }
 
-const REENTRY_PHASES: &str = "  test-b.sh   ok   3s\nbatch: phases: resolve:0,build:290,up:1,suites:8 (setup 291s, warm: cold)\nVERDICT GREEN";
-
-#[test_id(t8clq9n)]
-#[test]
-fn a_reentry_phase_is_charged_for_its_suites_not_its_container_build() {
-    let f = returned(unit_fake(&["gate/src/x.rs"]), "test-b.sh");
-    f.phase_secs.set(53);
+fn cut_by_the_deadline_saying(out: String) -> String {
+    let f = unit_fake(&["gate/src/x.rs"]);
     f.runs.borrow_mut().insert(MERGE_SHA.into(), (0, "build-fence: make build ok".into()));
-    f.reentry_runs.borrow_mut().insert(MERGE_SHA.into(), (0, REENTRY_PHASES.into()));
-    assert_eq!(f.run(), PASS, "{}", f.stderr());
-    let line = meter(&f);
-    assert!(line.contains("test_clock=61s"), "{line}");
-    assert!(line.contains("reentry-build:45,reentry:8"), "{line}");
-}
-
-#[test_id(t0am1gx)]
-#[test]
-fn a_reentry_whose_suites_run_past_the_deadline_is_still_a_deadline() {
-    let f = returned(unit_fake(&["gate/src/x.rs"]), "test-b.sh");
-    f.phase_secs.set(53);
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (0, "build-fence: make build ok".into()));
-    let slow = REENTRY_PHASES.replace("suites:8", "suites:400");
-    f.reentry_runs.borrow_mut().insert(MERGE_SHA.into(), (0, slow));
+    f.unit_runs.borrow_mut().insert((MERGE_SHA.into(), "test"), (124, out));
     assert_eq!(f.run(), NOVERDICT, "{}", f.stderr());
-    assert!(f.verdict_line().contains("reason=deadline"), "{}", f.verdict_line());
+    let y = f.yields.borrow().iter().find(|y| y.get(1).map(String::as_str) == Some("record")).cloned().expect("a record");
+    y.last().unwrap().clone()
 }
 
 #[test_id(t7s450c)]
 #[test]
 fn a_deadline_record_carries_the_tail_of_the_phase_output() {
-    let f = returned(unit_fake(&["gate/src/x.rs"]), "test-b.sh");
-    f.phase_secs.set(53);
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (0, "build-fence: make build ok".into()));
-    let slow = REENTRY_PHASES.replace("suites:8", "suites:400").replace("test-b.sh   ok", "test-b.sh   RUNNING-WHEN-CUT");
-    f.reentry_runs.borrow_mut().insert(MERGE_SHA.into(), (0, slow));
-    assert_eq!(f.run(), NOVERDICT);
-    let y = f.yields.borrow().iter().find(|y| y.get(1).map(String::as_str) == Some("record")).cloned().expect("a record");
-    let detail = y.last().unwrap();
-    assert!(detail.contains("RUNNING-WHEN-CUT"), "{y:?}");
-}
-
-#[test_id(tdg0ljk)]
-#[test]
-fn a_reentry_with_no_phases_report_is_charged_its_whole_wall() {
-    let f = returned(unit_fake(&["gate/src/x.rs"]), "test-b.sh");
-    f.phase_secs.set(53);
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (0, "build-fence: make build ok".into()));
-    assert_eq!(f.run(), PASS, "{}", f.stderr());
-    assert!(meter(&f).contains("test_clock=106s"), "{}", meter(&f));
+    let detail = cut_by_the_deadline_saying("test tests::slow ... RUNNING-WHEN-CUT".into());
+    assert!(detail.contains("RUNNING-WHEN-CUT"), "{detail}");
 }
 
 #[test_id(t9md1co)]
 #[test]
 fn a_deadline_record_keeps_only_the_last_4000_bytes() {
-    let f = returned(unit_fake(&["gate/src/x.rs"]), "test-b.sh");
-    f.phase_secs.set(53);
-    f.runs.borrow_mut().insert(MERGE_SHA.into(), (0, "build-fence: make build ok".into()));
-    let long = format!("HEAD-MARK\n{}\n{}", "x".repeat(6000), REENTRY_PHASES.replace("suites:8", "suites:400"));
-    f.reentry_runs.borrow_mut().insert(MERGE_SHA.into(), (0, long));
-    assert_eq!(f.run(), NOVERDICT);
-    let y = f.yields.borrow().iter().find(|y| y.get(1).map(String::as_str) == Some("record")).cloned().expect("a record");
-    let detail = y.last().unwrap();
-    assert!(detail.contains("suites:400") && !detail.contains("HEAD-MARK") && detail.len() <= 4100, "{}", detail.len());
+    let detail = cut_by_the_deadline_saying(format!("HEAD-MARK\n{}\nTAIL-MARK", "x".repeat(6000)));
+    assert!(detail.contains("TAIL-MARK") && !detail.contains("HEAD-MARK") && detail.len() <= 4100, "{}", detail.len());
 }
 
 /// The configured cap on the gate's target root also bounds the warm build directory.

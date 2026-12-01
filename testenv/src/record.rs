@@ -120,25 +120,17 @@ impl Mode {
 pub enum Producer {
     /// a person or dwarf named the suites via `--suites`
     Explicit,
-    /// the selector derived them from the branch diff
-    Diff,
-    /// the diff had an unmapped file; the whole corpus ran as a fallback
-    All,
 }
 
 impl Producer {
     pub fn as_str(self) -> &'static str {
         match self {
             Producer::Explicit => "explicit",
-            Producer::Diff => "diff",
-            Producer::All => "all",
         }
     }
     pub fn parse(s: &str) -> Option<Producer> {
         match s.trim() {
             "explicit" => Some(Producer::Explicit),
-            "diff" => Some(Producer::Diff),
-            "all" => Some(Producer::All),
             _ => None,
         }
     }
@@ -518,12 +510,12 @@ mod tests {
             "test-a.sh",
             false,
             Mode::Parallel,
-            Producer::Diff,
+            Producer::Explicit,
             1_790_000_000,
         );
         let line = r.to_string();
         assert!(line.starts_with("red 1790000000 12 "));
-        assert!(line.ends_with(" parallel diff 3"));
+        assert!(line.ends_with(" parallel explicit 3"));
         assert_eq!(ResultRecord::parse(&line), Some(r));
     }
 
@@ -663,7 +655,7 @@ mod tests {
             secs: 3,
             fingerprint: "skip:no widget available".into(),
             mode: Some(Mode::Parallel),
-            producer: Some(Producer::Diff),
+            producer: Some(Producer::Explicit),
             rc: Some(77),
         };
         assert_eq!(
@@ -690,7 +682,7 @@ mod tests {
             secs: 1,
             fingerprint: fingerprint.into(),
             mode: Some(Mode::Parallel),
-            producer: Some(Producer::Diff),
+            producer: Some(Producer::Explicit),
             rc: None,
         }
     }
@@ -731,10 +723,10 @@ mod tests {
             secs: 0,
             fingerprint: "requires:jq".into(),
             mode: Some(Mode::Parallel),
-            producer: Some(Producer::Diff),
+            producer: Some(Producer::Explicit),
             rc: None,
         };
-        assert_eq!(r.to_string(), "skip-req 9 0 requires:jq parallel diff -");
+        assert_eq!(r.to_string(), "skip-req 9 0 requires:jq parallel explicit -");
     }
 
     #[test_id(t9wy99b)]
@@ -800,8 +792,8 @@ mod tests {
             ResultRecord::parse(&killed.to_string()),
             Some(killed.clone())
         );
-        let never = ResultRecord::deferred("test-z.sh", None, Mode::Serial, Producer::Diff, 8);
-        assert_eq!(never.to_string(), "deferred 8 0 - serial diff -");
+        let never = ResultRecord::deferred("test-z.sh", None, Mode::Serial, Producer::Explicit, 8);
+        assert_eq!(never.to_string(), "deferred 8 0 - serial explicit -");
         assert!(!Status::Deferred.executed());
         assert!(!Status::Deferred.blocking());
         assert_eq!(

@@ -685,10 +685,6 @@ fn landref_configured(repo: &RepoRef, deps: &Deps) -> Option<String> {
     sym("HEAD")
 }
 
-fn read_file_bytes(p: &Path) -> Vec<u8> {
-    fs::read(p).unwrap_or_default()
-}
-
 /// Run a helper script on the host, on testenv's own (launcher-set) PATH; stdout returned,
 /// stderr passed on.
 fn helper(
@@ -1405,15 +1401,16 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
         args.profile.clone()
     };
 
+    let producer = Producer::Explicit;
     let suite_dir = s.suite_dir.clone().unwrap_or_else(|| wt.path.join("spira"));
     let exists = |n: &str| selection::plausible_name(n) && suite_dir.join(n).is_file();
 
     // ---- selection -----------------------------------------------------------------
-    let (selected, producer) = match &args.suites {
+    let selected = match &args.suites {
         Some(SuitesArg::List(list)) => match selection::from_list(&crate::unit::resolve(list), &exists) {
             Ok(v) => {
                 deps.log(&format!("--suites: selected {} explicit suite(s)", v.len()));
-                (v, Producer::Explicit)
+                v
             }
             Err(selection::UnknownSuite(n)) => {
                 stderr(&format!("batch: unknown suite: {n}"));
@@ -1434,7 +1431,7 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
                     "--suites -: selected {} suite(s) from stdin",
                     v.len()
                 ));
-                (v, Producer::Explicit)
+                v
             }
             Err(selection::UnknownSuite(n)) => {
                 stderr(&format!("batch: unknown suite: {n}"));
@@ -1448,7 +1445,7 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
         None if args.tests.is_some() => match selection::from_list(&crate::unit::resolve(crate::unit::NAME), &exists) {
             Ok(v) => {
                 deps.log("--tests: no --suites, so the unit-tests tier alone is selected");
-                (v, Producer::Explicit)
+                v
             }
             Err(selection::UnknownSuite(n)) => {
                 stderr(&format!("batch: unknown suite: {n}"));
@@ -1456,57 +1453,8 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
             }
         },
         None => {
-            // The ONE selector, linked (sp-wx2tw). It fails closed: a selection it cannot
-            // compute is a fault here, never an empty selection read as "nothing to do".
-            let head = s.select_head.clone().unwrap_or_else(|| br.clone());
-            let env = |k: &str| std::env::var(k).ok();
-            let opts = diff_select_options(
-                &s.tiers,
-                match suite_select::reach::Reach::load(&repo.path) {
-                    Ok(r) => r,
-                    Err(r) => {
-                        stderr(&format!("batch: suite selection refused: {r}"));
-                        return Finish::fault(2, "select-refused", 0);
-                    }
-                },
-            );
-            let corpus = match suite_select::corpus::Corpus::load(&suite_dir) {
-                Ok(c) => c,
-                Err(r) => {
-                    stderr(&format!("batch: suite selection refused: {r}"));
-                    return Finish::fault(2, "select-refused", 0);
-                }
-            };
-            match suite_select::io::select_diff(
-                &suite_select::io::RealGit,
-                &repo.path,
-                &corpus,
-                &base,
-                &head,
-                &suite_select::select::Buckets::from_env(&env),
-                &opts,
-            ) {
-                Ok(sel) => {
-                    for l in &sel.log {
-                        deps.log(l);
-                    }
-                    let producer = match sel.mode {
-                        suite_select::select::Mode::All => Producer::All,
-                        suite_select::select::Mode::Diff => Producer::Diff,
-                    };
-                    (sel.suites, producer)
-                }
-                Err(suite_select::select::Fail::Unclaimed { files, .. }) => {
-                    for f in &files {
-                        stderr(&format!("batch: select: unclaimed source file: {f}"));
-                    }
-                    return Finish::fault(2, "select-unclaimed", 0);
-                }
-                Err(suite_select::select::Fail::Refused(r)) => {
-                    stderr(&format!("batch: suite selection refused: {r}"));
-                    return Finish::fault(2, "select-refused", 0);
-                }
-            }
+            deps.log(&format!("no --suites and the tree declares no {} — nothing to run", foreign::DECL));
+            return Finish::nothing();
         }
     };
     subject.select(&selected);
@@ -1618,14 +1566,6 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
             "-".into()
         }
     };
-    let mut identity = deps.runner_identity.clone();
-    // testenv-guard.sh, plan-lint.sh and escape-classify.sh now read a suite's header
-    // by shelling out to the `suite-select` binary, which is NOT linked into this runner
-    // executable (unlike the in-process `select`/`gate`/`budget` paths, which are — hence
-    // `runner_identity` alone already covers those). A change to that binary changes what a
-    // suite observes without changing testenv's own exe bytes, so its bytes go into the
-    // identity explicitly, the same way suite-covers.sh's did before it.
-    identity.extend(read_file_bytes(&deps.harness.bin("suite-select")));
     // sp-7p5la8: decided before the key, which names the runner.
     let unit_only = selected.len() == 1 && crate::unit::selected(&selected);
     let route = crate::sandbox::route(args.tests.as_deref(), unit_only, args.runner.unwrap_or(s.unit_runner), &crate::sandbox::container_tests(&wt.path));
@@ -1659,7 +1599,7 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
         tree: tree.clone(),
         image_tag: image_tag.clone(),
         suites: selected.clone(),
-        harness_hash: verdict::sha256_hex(&identity),
+        harness_hash: verdict::sha256_hex(&deps.runner_identity),
         mode: args.mode,
         producer,
         profile: key_profile.clone(),
@@ -1814,9 +1754,7 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
             (deps.env)("GITHUB_RUN_ATTEMPT").as_deref(),
         );
         let first_attempt = (deps.env)("GITHUB_RUN_ATTEMPT").as_deref() == Some("1");
-        let digests = suite_input_digests(&repo.path, &wt.path, &suite_dir, &tree);
-        deps.log(&format!("resume: {} suite(s) keyed by their input closure as well as the tree", digests.len()));
-        let store = crate::resume::Store::new(backend, &key_inputs, &label, !first_attempt).with_inputs(digests);
+        let store = crate::resume::Store::new(backend, &key_inputs, &label, !first_attempt);
         let removed = store.prune(s.results_retention.rounds_keep);
         if removed > 0 {
             deps.log(&format!("resume: removed {removed} tree and environment directories beyond the newest {}", s.results_retention.rounds_keep));
@@ -1829,7 +1767,7 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
         for n in std::mem::take(&mut active) {
             match store.passed(&n).filter(|_| !quarantined.contains(&n)) {
                 Some(from) => {
-                    deps.log(&format!("resumed: {n} passed in run/attempt {from} for this tree or one with its identical input closure — not run again"));
+                    deps.log(&format!("resumed: {n} passed in run/attempt {from} for this tree — not run again"));
                     let rec = ResultRecord {
                         status: Status::Ok,
                         epoch: now_epoch(),
@@ -2031,62 +1969,15 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
     let _ = fs::create_dir_all(&home);
     let guard = ContainerGuard::new(&session, owner_file, Some(key_owner), home, deps);
 
-    let in_sim = |n: &&String| {
-        schedule::is_sim(&Job {
-            lane: headers[*n].lane.clone(),
-            ..Job::new(n, headers[*n].exclusive.clone())
-        })
-    };
-    let sim_wanted = args.mode == Mode::Parallel && active.iter().any(|n| in_sim(&n));
     // sp-vkmgmx: only a `# requires: testenv` suite uses the instance's systemd user units, so
     // a session whose suites declare none is configured (every suite's SPIRA_TOML) and never
     // installed. The unit tier is not a corpus suite and declares nothing, so it keeps its
-    // install. A sim-lane suite runs in the sim session when there is one (split_sim, below),
-    // so only the suites left in main decide main's install.
-    let main_provision = Provision::for_batch(
+    // install.
+    let provision = Provision::for_batch(
         !s.skip_install && !(unit_tests_only && prebuilt.is_none()),
-        unit_batch
-            || active
-                .iter()
-                .filter(|n| !(sim_wanted && in_sim(n)))
-                .any(|n| headers[n].needs_install()),
+        unit_batch || active.iter().any(|n| headers[n].needs_install()),
     );
-    let sim_provision = Provision::for_batch(
-        !s.skip_install,
-        active.iter().filter(in_sim).any(|n| headers[n].needs_install()),
-    );
-    deps.log(&format!(
-        "setup: main session {}{}",
-        main_provision.describe(),
-        if sim_wanted {
-            format!(", sim session {}", sim_provision.describe())
-        } else {
-            String::new()
-        }
-    ));
-    let sim_session = sim_wanted.then(|| {
-        let mut ss = Session::new(deps.rt, &format!("{instance}-sim"), &pdir);
-        ss.bins = session.bins.clone();
-        ss.liveness_retries = session.liveness_retries;
-        ss.liveness_sleep = session.liveness_sleep;
-        ss.setup_deadline = session.setup_deadline;
-        ss.queue_bound = session.queue_bound;
-        ss.pids_limit = Some(schedule::SIM_PIDS_LIMIT);
-        ss.memory = Some(schedule::SIM_MEMORY.to_string());
-        ss.testdb_cache = session.testdb_cache.clone();
-        ss
-    });
-    let mut sim_guard = None;
-    if let Some(ss) = &sim_session {
-        let owner_file = deps.owner_dir.join(format!("{}.owner", ss.name));
-        if !claim_owner(&owner_file) {
-            deps.log(&format!("{} is claimed by another live pid — refusing to share it", ss.name));
-            return Finish::fault(2, "concurrent-run", 0);
-        }
-        let home = deps.owner_dir.join(format!("spira-batch-{}", ss.instance));
-        let _ = fs::create_dir_all(&home);
-        sim_guard = Some(ContainerGuard::new(ss, owner_file, None, home, deps));
-    }
+    deps.log(&format!("setup: session {}", provision.describe()));
     let runner = match crate::plan::stage_runner(&wt.path, &deps.runner_exe) {
         Ok(_) => format!("{WORKSPACE}/{}", crate::plan::RUNNER_REL),
         Err(e) => {
@@ -2097,75 +1988,31 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
             return Finish::fault(2, "stage", 0);
         }
     };
-    let out_fn = deps.out;
-    let sim_log = move |m: &str| out_fn(&format!("{} spira: batch: {m}", iso_utc(now_epoch())));
-    let sim_steps = std::sync::Mutex::new(Vec::<String>::new());
-    let bring_sim = |ss: &Session| -> Result<Fixtures, Finish> {
-        sim_log(&format!(
-            "starting sim-lane container {} (pids {}, memory {}, slots {})",
-            ss.name,
-            schedule::SIM_PIDS_LIMIT,
-            schedule::SIM_MEMORY,
-            schedule::SIM_SLOTS
-        ));
-        if let Err(f) = ss.up(&wt.path) {
-            sim_log(f.message());
-            return Err(Finish::fault(f.rc(), "container-up", 0));
-        }
-        let sim_setup = ss
-            .setup(&runner, sim_provision, std::iter::empty(), &|m| {
-                sim_steps.lock().unwrap_or_else(|e| e.into_inner()).push(m.to_string());
-                sim_log(m)
-            })
-            .map_err(|SetupFault { fault, reason }| {
-                sim_log(fault.message());
-                if !matches!(fault, crate::fixture::Fault::Deadline(_)) {
-                    let steps = sim_steps.lock().unwrap_or_else(|e| e.into_inner()).join("\n");
-                    append_fixture_fault(&results, &fixture_fault_text("sim", fault.message(), reason, &steps));
-                }
-                Finish::fault(fault.rc(), reason, 0).in_session("sim")
-            })?;
-        if let Some(m) = ss.keep_template(&sim_setup.template) {
-            sim_log(&m);
-        }
-        Ok(if sim_setup.template.ok() {
-            Fixtures::Server
-        } else {
-            match ss.baseline().0 {
-                Some(t) => Fixtures::Shared(t),
-                None => Fixtures::PerSuite,
-            }
-        })
-    };
     let setup_log = std::sync::Mutex::new(Vec::<String>::new());
-    let (up, setup_res, sim_res) = std::thread::scope(|sc| {
-        let sim = sim_session.as_ref().map(|ss| sc.spawn(|| bring_sim(ss)));
-        let up = if claimed {
-            deps.log(&format!(
-                "claimed warm spare {} (branch {br}) — booted before this trial, torn down after it",
-                session.name
-            ));
-            session.probe()
-        } else {
-            deps.log(&format!(
-                "starting container {} (branch {br})",
-                session.name
-            ));
-            session.up(&wt.path)
-        };
-        ph.mark("up");
-        let setup_res = up.is_ok().then(|| {
-            session.setup(
-                &runner,
-                main_provision,
-                active.iter().flat_map(|n| headers[n].checkable_requires()),
-                &|m| {
-                    setup_log.lock().unwrap_or_else(|e| e.into_inner()).push(m.to_string());
-                    deps.log(m)
-                },
-            )
-        });
-        (up, setup_res, sim.map(|h| h.join()))
+    let up = if claimed {
+        deps.log(&format!(
+            "claimed warm spare {} (branch {br}) — booted before this trial, torn down after it",
+            session.name
+        ));
+        session.probe()
+    } else {
+        deps.log(&format!(
+            "starting container {} (branch {br})",
+            session.name
+        ));
+        session.up(&wt.path)
+    };
+    ph.mark("up");
+    let setup_res = up.is_ok().then(|| {
+        session.setup(
+            &runner,
+            provision,
+            active.iter().flat_map(|n| headers[n].checkable_requires()),
+            &|m| {
+                setup_log.lock().unwrap_or_else(|e| e.into_inner()).push(m.to_string());
+                deps.log(m)
+            },
+        )
     });
     if let Err(f) = up {
         if let crate::fixture::Fault::Deadline(p) = f {
@@ -2205,12 +2052,6 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
             return Finish::fault(fault.rc(), reason, 0).in_session("main");
         }
         None => return Finish::fault(2, "container-up", 0),
-    };
-    let sim_fixtures = match sim_res {
-        None => None,
-        Some(Ok(Ok(f))) => Some(f),
-        Some(Ok(Err(fin))) => return fin,
-        Some(Err(_)) => return Finish::fault(2, "container-up", 0),
     };
     // podman's own cost of the exec is the install phase's, where each exec used to pay it;
     // the testdb share stays open for the embedded fallback below (D11).
@@ -2264,9 +2105,6 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
             .cloned()
             .collect();
         guard.settle();
-        if let Some(g) = sim_guard.take() {
-            g.settle();
-        }
         if reds.is_empty() {
             deps.log("all suites pre-empted by unmet requirements — nothing to run");
             return Finish::empty(0);
@@ -2373,38 +2211,14 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
         .iter()
         .map(|n| Job {
             weight: headers[n].pids.unwrap_or(schedule::DEFAULT_PIDS_WEIGHT),
-            lane: headers[n].lane.clone(),
             ..Job::new(n, headers[n].exclusive.clone().or_else(|| (n == crate::unit::SCRIPT && runnable.len() > 1).then(|| UNIT_ALONE.to_string())))
         })
         .collect();
-    // Order is never implicit (per Ryan 2026-10-03, sp-kitrt). An explicit --suites list is the
-    // caller's order and runs exactly as given (exclusive suites first, in their given order). A
-    // selector-produced selection is ordered longest-first by timing history, and a missing or
-    // unreadable history is a fault — it used to read as an empty map and quietly became input
-    // order, so the run order depended on whether a file happened to exist on the machine.
-    let jobs = match (args.mode, producer) {
-        (Mode::Serial, _) => jobs,
-        (Mode::Parallel, Producer::Explicit) => schedule::given(&jobs),
-        (Mode::Parallel, _) => {
-            let path = tsd::family_path(&s.run, timing::SUITE_TIMING);
-            let timing_text = match fs::read_to_string(&path) {
-                Ok(t) if !t.trim().is_empty() => t,
-                _ => {
-                    stderr(&format!(
-                        "batch: no suite timing history at {} — refusing to order {} suite(s) implicitly; pass an explicit --suites list in the order to run",
-                        path.display(),
-                        jobs.len()
-                    ));
-                    return Finish::fault(2, "no-timing-history", 0);
-                }
-            };
-            schedule::order(&jobs, &timing::mean_wall_by_suite(&timing_text))
-        }
-    };
-    let (jobs, sim_jobs) = if args.mode == Mode::Parallel {
-        schedule::split_sim(jobs)
-    } else {
-        (jobs, Vec::new())
+    // Order is never implicit: an explicit --suites list is the caller's order and runs exactly
+    // as given (exclusive suites first, in their given order).
+    let jobs = match args.mode {
+        Mode::Serial => jobs,
+        Mode::Parallel => schedule::given(&jobs),
     };
     match args.mode {
         // sp-tj8k3: maxpar is always a positive, bounded count now — "unlimited" is no
@@ -2481,7 +2295,6 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
         timeout: (s.suite_timeout > 0).then(|| Duration::from_secs(s.suite_timeout)),
         maxpar: mx.value,
         pids_budget: schedule::pids_budget(),
-        lane_slots: schedule::LANE_SLOTS,
         exec_fault_threshold: s.exec_fault_threshold,
         quarantined: quarantined.clone(),
         psi_pause: Duration::from_secs(5),
@@ -2509,31 +2322,9 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
     }
     let cpu0 = util::cpu_jiffies(&util::read(&format!("{}/stat", system_paths::PROC)));
     let t_suites = Instant::now();
-    let outcome = match (&sim_session, &sim_fixtures) {
-        (Some(ss), Some(sf)) => {
-            let sim_cfg = batch::sim_cfg(&cfg);
-            let (mut main_out, sim_out) = std::thread::scope(|sc| {
-                let sim = sc.spawn(|| batch::run(ss, &sim_cfg, &hooks, sf, &sim_jobs));
-                let main = batch::run(&session, &cfg, &hooks, &fixtures, &jobs);
-                (main, sim.join().unwrap_or_default())
-            });
-            main_out.absorb(sim_out);
-            main_out
-        }
-        _ => batch::run(&session, &cfg, &hooks, &fixtures, &jobs),
-    };
+    let outcome = batch::run(&session, &cfg, &hooks, &fixtures, &jobs);
     if let Some((volume, item)) = &unit_clean {
         crate::unit::push_clean_report(&wt.path, volume, item, &repo.name, &clean_sink());
-    }
-    if let Some(line) = sim_session.as_ref().and_then(|x| x.pids_peak_line()) {
-        deps.log(&format!("sim container: {line}"));
-    }
-    if let Some(peak) = sim_session.as_ref().and_then(|x| x.cgroup_peak_mib()) {
-        deps.log(&format!(
-            "sim container: cgroup peak {peak}MiB of {} (slots {})",
-            schedule::SIM_MEMORY,
-            schedule::SIM_SLOTS
-        ));
     }
     if let Some(store) = &resume {
         store.flush();
@@ -2716,9 +2507,6 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
     ph.mark("post");
     let t_down = Instant::now();
     guard.settle();
-    if let Some(g) = sim_guard.take() {
-        g.settle();
-    }
     ph.mark("teardown");
     deps.log(&format!("tail: teardown {}s", t_down.elapsed().as_secs()));
     let batch_wall = t_batch.elapsed().as_secs();
@@ -2904,9 +2692,6 @@ fn run_recorded(args: &RunArgs, deps: &Deps, subject: &Subject, started: &std::c
         let _ = fs::write(&verdict_path, f.render());
     }
     if deferred.is_empty() {
-        if args.tests.is_none() {
-            record_full_suite_pass(&s.run, &commit, &selected, &suite_dir, &|m| deps.log(m));
-        }
         deps.log("all suites passed");
     } else {
         deps.log("every suite that finished before the deadline passed");
@@ -2946,37 +2731,6 @@ fn write_results_jsonl(results: &Path, suite_dir: &Path) -> std::io::Result<()> 
         rows.push_str(&crate::tap::jsonl_rows(suite, &source, out.as_deref(), status, &secs.to_string()));
     }
     fs::write(results.join("results.jsonl"), rows)
-}
-
-/// A green, undeferred run whose selection is every suite in the tree is the full-suite round
-/// that publish looks for (law-nothing-runs-on-ci-until-it-passes-locally).
-/// Each suite's input-closure digest for `tree` (over-broad-scopes #1, sp-ipwlic): the paths
-/// the test plan maps to it, its own files, the scripts it
-/// runs and the crates its binaries are built from, by blob id (suite_select::closure). A
-/// suite whose closure cannot be computed is left out, so it resumes by its own tree alone and
-/// is otherwise run, never skipped; a tree or corpus that cannot be read keys nothing.
-fn suite_input_digests(repo: &Path, wt: &Path, suite_dir: &Path, tree: &str) -> std::collections::HashMap<String, String> {
-    let Ok(corpus) = suite_select::corpus::Corpus::load(suite_dir) else { return Default::default() };
-    let Ok(reach) = suite_select::reach::Reach::load(wt) else { return Default::default() };
-    let files = git(repo, &["ls-tree", "-r", "--full-tree", tree]).ok().map(|t| suite_select::closure::parse_ls_tree(&t));
-    suite_select::closure::suite_inputs(&corpus, reach.as_ref(), files.as_ref(), &[])
-        .into_iter()
-        .filter_map(|(s, text)| Some((s, verdict::sha256_hex(text?.as_bytes()))))
-        .collect()
-}
-
-pub(crate) fn record_full_suite_pass(run: &Path, commit: &str, selected: &[String], suite_dir: &Path, log: &dyn Fn(&str)) {
-    let mut got: Vec<&str> = selected.iter().map(String::as_str).collect();
-    got.sort_unstable();
-    let all = crate::selection::population(suite_dir);
-    if got != all.iter().map(String::as_str).collect::<Vec<_>>() {
-        return;
-    }
-    let now = iso_utc(now_epoch());
-    match spira_config::local_pass::record(run, spira_config::local_pass::Kind::FullSuite, commit, "testenv", &now) {
-        Ok(()) => log(&format!("recorded a full-suite local pass for {commit}")),
-        Err(e) => log(&format!("could not record the full-suite pass: {e}")),
-    }
 }
 
 /// `testenv warm refill <i>` (DESIGN.md §11.2): wait for slot `i`'s lock, run the orphan
@@ -3449,18 +3203,6 @@ fn refuse_repeat(
         ];
         let title = format!("repeat attempt: no change — {br}");
         let _ = helper(&incident, &["alarm", &title, "-"], &env, Some(&body));
-    }
-}
-
-/// The selector options of a diff-derived run: the tier filter narrows only the always-run
-/// suites, never a suite the diff selected by `# covers:`.
-fn diff_select_options(tiers: &str, reach: Option<suite_select::reach::Reach>) -> suite_select::select::Options {
-    suite_select::select::Options {
-        no_all_fallback: true,
-        no_nocov: false,
-        tiers: suite_select::select::parse_tiers(tiers),
-        covers_outrank_tiers: true,
-        reach,
     }
 }
 

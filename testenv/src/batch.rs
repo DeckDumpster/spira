@@ -35,8 +35,6 @@ pub struct BatchCfg {
     pub maxpar: u32,
     /// Process-weight budget the running suites' `# pids:` declarations may fill.
     pub pids_budget: u32,
-    /// Suites of one lane running at once; 0 = no per-lane cap.
-    pub lane_slots: u32,
     pub exec_fault_threshold: usize,
     pub quarantined: BTreeSet<String>,
     pub psi_pause: Duration,
@@ -48,18 +46,6 @@ pub struct BatchCfg {
     /// their own environment (sp-gjx1b).
     pub embedded_only: BTreeSet<String>,
     pub resume: Option<crate::resume::Store>,
-}
-
-/// The sim container is its own pool: `SIM_SLOTS` bounds the lane and its own pids budget
-/// applies, so the per-lane cap of the shared pool is off.
-pub fn sim_cfg(main: &BatchCfg) -> BatchCfg {
-    BatchCfg {
-        unit_build: None,
-        maxpar: crate::schedule::SIM_SLOTS,
-        pids_budget: crate::schedule::sim_pids_budget(),
-        lane_slots: 0,
-        ..main.clone()
-    }
 }
 
 /// Side effects the executor reports through, so tests can observe them.
@@ -87,17 +73,6 @@ pub struct BatchOutcome {
 }
 
 impl BatchOutcome {
-    /// Folds a concurrently-run lane's outcome into this one.
-    pub fn absorb(&mut self, other: BatchOutcome) {
-        self.records.extend(other.records);
-        self.container_dead = self.container_dead.take().or(other.container_dead);
-        self.exec_fault = self.exec_fault.take().or(other.exec_fault);
-        self.account_fault = self.account_fault.take().or(other.account_fault);
-        self.disk_fault = self.disk_fault.take().or(other.disk_fault);
-        self.cancelled |= other.cancelled;
-        self.deadline_hit |= other.deadline_hit;
-    }
-
     pub fn blocking_reds(&self) -> Vec<String> {
         self.records
             .iter()
@@ -375,10 +350,10 @@ impl Shared<'_> {
     }
 }
 
-struct DoneOnDrop(mpsc::Sender<(u32, Option<String>)>, (u32, Option<String>));
+struct DoneOnDrop(mpsc::Sender<u32>, u32);
 impl Drop for DoneOnDrop {
     fn drop(&mut self) {
-        let _ = self.0.send(self.1.clone());
+        let _ = self.0.send(self.1);
     }
 }
 
@@ -521,14 +496,14 @@ fn run_serial(sh: &Shared, jobs: &[Job], outcome: &mut BatchOutcome) {
 }
 
 fn run_parallel(sh: &Shared, jobs: &[Job], outcome: &mut BatchOutcome) {
-    let (tx, rx) = mpsc::channel::<(u32, Option<String>)>();
-    let mut adm = Admission::new(sh.cfg.maxpar, sh.cfg.pids_budget, sh.cfg.lane_slots);
+    let (tx, rx) = mpsc::channel::<u32>();
+    let mut adm = Admission::new(sh.cfg.maxpar, sh.cfg.pids_budget);
     let mut last_alive: Option<Instant> = None;
     std::thread::scope(|scope| {
         let wait_one = |adm: &mut Admission| {
             if adm.running() > 0 {
-                if let Ok((w, lane)) = rx.recv() {
-                    adm.release(w, &lane);
+                if let Ok(w) = rx.recv() {
+                    adm.release(w);
                 }
             }
         };
@@ -538,8 +513,8 @@ fn run_parallel(sh: &Shared, jobs: &[Job], outcome: &mut BatchOutcome) {
                 outcome.cancelled = true;
                 break;
             }
-            // The first suite that fits, so a lane at its slots or a heavy suite waiting on
-            // weight never idles the pool; an exclusive suite is a barrier nothing passes.
+            // The first suite that fits, so a heavy suite waiting on weight never idles the
+            // pool; an exclusive suite is a barrier nothing passes.
             let pos = pending
                 .iter()
                 .enumerate()
@@ -590,7 +565,7 @@ fn run_parallel(sh: &Shared, jobs: &[Job], outcome: &mut BatchOutcome) {
                 outcome.account_fault = Some(d);
                 break;
             }
-            let done = DoneOnDrop(tx.clone(), (job.weight, job.lane.clone()));
+            let done = DoneOnDrop(tx.clone(), job.weight);
             let name = job.name.clone();
             scope.spawn(move || {
                 let _done = done;
@@ -669,7 +644,6 @@ mod tests {
             timeout: None,
             maxpar,
             pids_budget: crate::schedule::pids_budget(),
-            lane_slots: crate::schedule::LANE_SLOTS,
             exec_fault_threshold: 5,
             quarantined: BTreeSet::new(),
             psi_pause: Duration::from_millis(1),

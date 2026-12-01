@@ -393,9 +393,6 @@ pub struct Session<'a> {
     pub setup_deadline: Option<Instant>,
     /// Seconds `up` may wait for a container slot before it is a queue fault, not a boot one.
     pub queue_bound: Option<u64>,
-    /// `up`'s `--pids-limit` / `--memory` for a container with a budget of its own.
-    pub pids_limit: Option<u32>,
-    pub memory: Option<String>,
     /// A named volume to mount as the container's cargo target (`up --cargo-target-volume`).
     pub cargo_target_volume: Option<String>,
     /// The host's template cache ([`host_testdb_cache`]), bound read-only at
@@ -420,8 +417,6 @@ impl<'a> Session<'a> {
             liveness_sleep: Duration::from_secs(3),
             setup_deadline: None,
             queue_bound: None,
-            pids_limit: None,
-            memory: None,
             cargo_target_volume: None,
             testdb_cache: None,
         }
@@ -510,12 +505,6 @@ impl<'a> Session<'a> {
             args.extend(["--queue-timeout".into(), b.to_string()]);
         }
         args.push("--no-build".into());
-        if let Some(p) = self.pids_limit {
-            args.extend(["--pids-limit".into(), p.to_string()]);
-        }
-        if let Some(m) = &self.memory {
-            args.extend(["--memory".into(), m.clone()]);
-        }
         if let Some(v) = &self.cargo_target_volume {
             args.extend(["--cargo-target-volume".into(), v.clone()]);
         }

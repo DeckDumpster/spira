@@ -153,40 +153,11 @@ fn a_run_whose_preflight_finds_a_missing_host_dependency_is_a_harness_fault_not_
 
 // ---------------------------------------------------------------- admission (sp-f4ig1)
 
-#[test_id(tzm1x5n)]
-#[test]
-fn a_green_run_records_a_full_suite_pass_only_when_it_selected_every_suite() {
-    use spira_config::local_pass::{check, Kind, Verdict};
-    let t = testkit::TempDir::new("full-pass");
-    let (run, dir) = (t.path().join("run"), t.path().join("spira"));
-    fs::create_dir_all(&dir).unwrap();
-    for n in ["test-a.sh", "test-b.sh", "not-a-suite.sh"] {
-        fs::write(dir.join(n), "").unwrap();
-    }
-    let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    record_full_suite_pass(&run, "aaaa", &names(&["test-a.sh"]), &dir, &|_| {});
-    assert!(check(&run, Kind::FullSuite, "aaaa", None, "u", "0").is_err());
-    record_full_suite_pass(&run, "aaaa", &names(&["test-b.sh", "test-a.sh"]), &dir, &|_| {});
-    assert_eq!(check(&run, Kind::FullSuite, "aaaa", None, "u", "0"), Ok(Verdict::Passed));
-}
-
 #[test_id(t85ceeg)]
 #[test]
 fn a_run_with_no_warm_slot_and_no_deadline_never_sweeps_inline() {
     assert_eq!(sweep_placement(None), SweepPlacement::Detached);
     assert_eq!(sweep_placement(Some(0)), SweepPlacement::WarmRefill);
-}
-
-#[test_id(ttitzbc)]
-#[test]
-fn a_diff_selected_run_with_tiers_excluding_t1_runs_a_t1_suite_whose_covers_names_the_changed_file() {
-    use suite_select::{corpus::{Corpus, Suite}, select::{select, Buckets, Change}};
-    let corpus = Corpus::new(vec![
-        Suite::parse("test-testdb-pin.sh", "# tier: T1\n# covers: spira/testdb.sh\n").unwrap(),
-    ]);
-    let opts = diff_select_options("T3", None);
-    let got = select(&corpus, &[Change::modified("spira/testdb.sh")], &mut |_| vec![], &Buckets::default(), &opts).unwrap();
-    assert_eq!(got.suites, ["test-testdb-pin.sh"]);
 }
 
 // ---- a caught signal while waiting for an admission slot ends the wait (sp-1qbffh) ----------
@@ -252,10 +223,8 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         instance: get("SPIRA_BATCH_INSTANCE"),
         suite_dir: get("SPIRA_BATCH_SUITE_DIR").map(PathBuf::from),
         skip_install: env.get("SPIRA_BATCH_SKIP_INSTALL").is_some_and(|v| !v.is_empty()),
-        tiers: get("SPIRA_BATCH_TIERS").unwrap_or_else(|| "T2,T3".into()),
         mail_cmd: get("SPIRA_BATCH_MAIL_CMD").map(PathBuf::from),
         incident_cmd: get("SPIRA_BATCH_INCIDENT_CMD").map(PathBuf::from),
-        select_head: get("SPIRA_GATE_SELECT_HEAD"),
         round_batch_id: get("SPIRA_ROUND_BATCH_ID"),
         round_members: num!("SPIRA_ROUND_MEMBERS").unwrap_or(0),
         run_id: get("GITHUB_RUN_ID")
@@ -441,6 +410,14 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
             return Some(here);
         }
         fs::read_dir(dir).ok()?.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).find_map(|e| find_file(&e.path(), rel))
+    }
+
+    #[test_id(tughh6n)]
+    #[test]
+    fn a_run_naming_no_suites_over_an_undeclared_tree_runs_nothing_and_says_so() {
+        let (last, _, _, lines) = run_flags("none", "test-a.sh", None, None, &[], "");
+        assert!(last.starts_with("VERDICT GREEN ran=0 selected=0"), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("no --suites and the tree declares no .spira/testenv.toml — nothing to run")), "{lines:#?}");
     }
 
     #[test_id(t36eoy3)]

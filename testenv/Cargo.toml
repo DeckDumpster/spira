@@ -4,7 +4,7 @@ version = "1.0.0"
 edition = "2021"
 autotests = false
 default-run = "testenv"
-description = "testenv — the harness's test runner (replaces spira/testenv-batch.sh, sp-5odic): select suites for a tree, build that tree in place with cargo, run the suites in the fixture container, report a verdict, per-suite results and timings, and cache the verdict by tree."
+description = "testenv — the harness's test runner (replaces spira/testenv-batch.sh, sp-5odic): take the named suites for a tree, build that tree in place with cargo, run the suites in the fixture container, report a verdict, per-suite results and timings, and cache the verdict by tree."
 
 [lib]
 name = "testenv"
@@ -51,7 +51,7 @@ path = "tests/watch_topics.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["ports/integration", "spira-pub/integration", "gate/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "suite-select/integration", "system-paths/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration"]
+integration = ["ports/integration", "spira-pub/integration", "gate/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "system-paths/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration"]
 [dependencies]
 ports = { path = "../ports" }
 spira-pub = { path = "../spira-pub" }
@@ -65,7 +65,6 @@ spira-config = { path = "../spira-config" }
 spira-store = { path = "../spira-store" }
 gate = { path = "../gate" }
 tsd = { path = "../tsd" }
-suite-select = { path = "../suite-select" }
 system-paths = { path = "../system-paths" }
 
 

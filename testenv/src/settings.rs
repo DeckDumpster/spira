@@ -78,10 +78,8 @@ pub struct Settings {
     pub instance: Option<String>,
     pub suite_dir: Option<PathBuf>,
     pub skip_install: bool,
-    pub tiers: String,
     pub mail_cmd: Option<PathBuf>,
     pub incident_cmd: Option<PathBuf>,
-    pub select_head: Option<String>,
     pub round_batch_id: Option<String>,
     pub round_members: u64,
     pub run_id: String,
@@ -238,12 +236,8 @@ impl Settings {
             skip_install: src
                 .env_raw("SPIRA_BATCH_SKIP_INSTALL")
                 .is_some_and(|v| !v.is_empty()),
-            tiers: src
-                .get("SPIRA_BATCH_TIERS")
-                .unwrap_or_else(|| "T2,T3".into()),
             mail_cmd: path("SPIRA_BATCH_MAIL_CMD"),
             incident_cmd: path("SPIRA_BATCH_INCIDENT_CMD"),
-            select_head: src.get("SPIRA_GATE_SELECT_HEAD"),
             round_batch_id: src.get(ROUND_BATCH_ID_ENV),
             round_members: src.num("SPIRA_ROUND_MEMBERS").unwrap_or(0),
             run_id: src
