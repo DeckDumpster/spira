@@ -420,7 +420,7 @@ fn still_contains_base(w: &World, c: &Ctx, path: &Path, base: &str, a: &Args, po
     if w.git.is_ancestor(path, &head, a.tip) {
         return Ok(());
     }
-    w.err(format!("queue.sh hand-land: {base} moved to {head} while this waited and {} does not contain it — rebase the tip and run again; nothing landed, the cut hold is lifted", a.tip));
+    w.err(format!("queue hand-land: {base} moved to {head} while this waited and {} does not contain it — rebase the tip and run again; nothing landed, the cut hold is lifted", a.tip));
     log(w, c, a, policy, voided, "refused: base moved");
     Err(FAIL)
 }
