@@ -1,4 +1,0 @@
-[spira]
-bdi_capped = ""
-bdi_max_ratio = "5"
-bdi_sysfs = "/sys/class/bdi"
