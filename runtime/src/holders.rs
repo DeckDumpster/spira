@@ -106,18 +106,20 @@ mod tests {
     fn stopping_the_holders_ends_a_process_that_ignores_term() {
         let dir = scratch("holders-stop");
         let tree = dir.path().to_path_buf();
-        let child = Command::new("sh")
+        let mut child = Command::new("sh")
             .args(["-c", "trap '' TERM; exec sleep 30"])
             .current_dir(&tree)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap();
         let pid = child.id();
-        let reaper = std::thread::spawn(move || {
-            let mut c = child;
-            c.wait()
-        });
-        let stopped = stop_holders(Path::new(system_paths::PROC), &tree, &[], Duration::from_millis(300)).unwrap();
-        let _ = reaper.join();
+        let stopped = stop_holders(Path::new(system_paths::PROC), &tree, &[], Duration::from_millis(300));
+        // A stop that missed must fail here by name, not wait out the child's sleep.
+        let _ = child.kill();
+        let _ = child.wait();
+        let stopped = stopped.unwrap();
         assert!(stopped.iter().any(|h| h.pid == pid), "{stopped:?}");
         assert!(holders(Path::new(system_paths::PROC), &tree, &[]).is_empty());
     }
