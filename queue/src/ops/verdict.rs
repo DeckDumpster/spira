@@ -247,9 +247,58 @@ pub fn red_suites_csv(out: &str) -> String {
     seen.join(",")
 }
 
-/// Failing tests named in a failed step's log tail: `FAILED <file>::<test>` files and nextest
-/// red binaries, else the repo's own `CI FAILED during step: <tier>`, else a bare `N failed`
-/// count as `tests`.
+/// The `<file>::<test>` id of a pytest `FAILED <id> - <reason>` line.
+fn pytest_id(l: &str) -> Option<&str> {
+    l.strip_prefix("FAILED ")
+        .map(|rest| rest.split_once(" - ").map_or(rest, |(id, _)| id).trim())
+        .filter(|id| id.contains("::"))
+}
+
+/// `(file, line)` for each pytest `FAILED <file>::<test>` line of the log tail or the failure
+/// excerpt, each line once.
+fn pytest_failures(out: &str) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = Vec::new();
+    let mut lines = tagged(out, "step-log: ");
+    lines.extend(tagged(out, "fail-evidence: "));
+    for l in lines.into_iter().map(str::trim) {
+        let Some((file, _)) = pytest_id(l).and_then(|id| id.split_once("::")) else {
+            continue;
+        };
+        if !file.is_empty()
+            && !file.contains(char::is_whitespace)
+            && !found.iter().any(|(_, seen)| seen == l)
+        {
+            found.push((file.to_string(), l.to_string()));
+        }
+    }
+    found
+}
+
+/// `FAILED` lines cut one by one and in total: they travel as a single argument.
+fn capped<'a>(lines: impl ExactSizeIterator<Item = &'a str>) -> Vec<String> {
+    let all = lines.len();
+    let mut kept: Vec<String> = Vec::new();
+    let mut size = 0;
+    for l in lines {
+        let cut: String = l.chars().take(FLIP_LINE_MAX).collect();
+        size += cut.len() + 1;
+        if size > SECTION_MAX {
+            let dropped = all - kept.len();
+            kept.push(format!("... ({dropped} more FAILED lines in the run log)"));
+            break;
+        }
+        kept.push(cut);
+    }
+    kept
+}
+
+fn capped_failures(out: &str) -> Vec<String> {
+    capped(pytest_failures(out).iter().map(|(_, l)| l.as_str()))
+}
+
+/// Failing tests named in a failed step's log tail: `FAILED <file>::<test>` files (also from
+/// the failure excerpt) and nextest red binaries, else the repo's own
+/// `CI FAILED during step: <tier>`, else a bare `N failed` count as `tests`.
 fn test_red_csv(out: &str) -> String {
     let mut seen: Vec<String> = Vec::new();
     let mut tier: Option<String> = None;
@@ -279,6 +328,11 @@ fn test_red_csv(out: &str) -> String {
             counted = true;
         }
     }
+    for (file, _) in pytest_failures(out) {
+        if !seen.contains(&file) {
+            seen.push(file);
+        }
+    }
     if seen.is_empty() {
         if let Some(t) = tier {
             seen.push(t);
@@ -291,11 +345,7 @@ fn test_red_csv(out: &str) -> String {
 
 /// The failed test a step-log line names: a pytest `FAILED <id>::<test>` or a nextest red.
 fn named_test(l: &str) -> Option<String> {
-    let pytest = l
-        .strip_prefix("FAILED ")
-        .map(|rest| rest.split_once(" - ").map_or(rest, |(id, _)| id).trim())
-        .filter(|id| id.contains("::"))
-        .map(str::to_string);
+    let pytest = pytest_id(l).map(str::to_string);
     let test =
         pytest.or_else(|| nextest_red_in(l).map(|(binary, test)| format!("{binary} {test}")))?;
     // `flip_tests` is a CSV.
@@ -316,8 +366,19 @@ fn counted_failures(l: &str) -> usize {
         .sum()
 }
 
-/// `(test, its line)` for each failing test of the red. None when any failed job names no test
-/// or counts more failures than it names: a rerun would leave some without a fix bead.
+/// A test runner's own summary line.
+fn is_test_summary(l: &str) -> bool {
+    let mut words = l.trim_start_matches('=').split_whitespace();
+    l.contains("tests run:")
+        || (words.next().is_some_and(|n| n.parse::<u32>().is_ok())
+            && words
+                .next()
+                .is_some_and(|w| w.starts_with("failed") || w.starts_with("passed")))
+}
+
+/// `(test, its line)` for each failing test of the red, from the log tail and the failure
+/// excerpt. None when any failed job names no test or counts more failures than it names: a
+/// rerun would leave some without a fix bead.
 fn named_failures(out: &str) -> Option<Vec<(String, String)>> {
     // One block per `failed-step:`, after the lines that precede the first.
     let mut jobs: Vec<Vec<&str>> = vec![Vec::new()];
@@ -326,6 +387,14 @@ fn named_failures(out: &str) -> Option<Vec<(String, String)>> {
             jobs.push(Vec::new());
         } else if let (Some(line), Some(job)) = (l.strip_prefix("step-log: "), jobs.last_mut()) {
             job.push(line.trim());
+        } else if let (Some(line), Some(job)) =
+            (l.strip_prefix("fail-evidence: "), jobs.last_mut())
+        {
+            // The excerpt's context is arbitrary job output, whose numbers count no tests.
+            let line = line.trim();
+            if named_test(line).is_some() || is_test_summary(line) {
+                job.push(line);
+            }
         }
     }
     let mut named: Vec<(String, String)> = Vec::new();
@@ -841,7 +910,10 @@ pub fn settle_publish_red(w: &World, c: &Ctx, path: &Path, out: &str) -> i32 {
             })
             .unwrap_or_default()
     };
-    let fail_lines = fail_lines.trim_end().to_string();
+    let mut fail_lines = fail_lines.trim_end().to_string();
+    if fail_lines.is_empty() {
+        fail_lines = capped_failures(out).join("\n");
+    }
     w.lib.cancel_runs(&c.s.forge, path, &field("branch"));
     w.forge.pr_close(&c.s.forge, path, &pr);
 
@@ -2104,7 +2176,20 @@ fn located_lines(out: &str) -> Vec<(String, String)> {
 
 /// Members whose own changed files a failed step's log names with a file:line, with those lines.
 fn member_lint_reds(w: &World, b: &Batch, out: &str) -> Vec<(Member, Vec<String>)> {
-    let hits = located_lines(out);
+    members_changing(w, b, &located_lines(out))
+}
+
+/// Members whose own changed files hold a failed pytest test, with the lines naming them.
+fn member_test_reds(w: &World, b: &Batch, out: &str) -> Vec<(Member, Vec<String>)> {
+    let mut faulty = members_changing(w, b, &pytest_failures(out));
+    for (_, lines) in &mut faulty {
+        *lines = capped(lines.iter().map(String::as_str));
+    }
+    faulty
+}
+
+/// Each member whose own diff changed the path of any `(path, line)` hit, with those lines.
+fn members_changing(w: &World, b: &Batch, hits: &[(String, String)]) -> Vec<(Member, Vec<String>)> {
     if hits.is_empty() {
         return Vec::new();
     }
@@ -2118,7 +2203,7 @@ fn member_lint_reds(w: &World, b: &Batch, out: &str) -> Vec<(Member, Vec<String>
             continue;
         };
         let mut lines: Vec<String> = Vec::new();
-        for (path, line) in &hits {
+        for (path, line) in hits {
             if changed.iter().any(|(f, _, _)| f == path) && !lines.contains(line) {
                 lines.push(line.clone());
             }
@@ -2249,16 +2334,20 @@ fn eject_red_members(
     }
 }
 
+fn first_failed_step(out: &str) -> String {
+    tagged(out, "failed-step: ")
+        .first()
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
+
 /// A red with no suite annotations is a setup red: re-run it once in full, then abandon the
 /// batch with the evidence if it is still red. The re-run may be refused (no input changed),
 /// so the grace is a clock, not a verdict; the next batch is what changes the input.
 fn setup_red(w: &World, c: &Ctx, b: &Batch, out: &str, bo: &str) -> i32 {
     let (name, pr) = (b.name, &b.pr);
     let now = w.clock.now();
-    let step = tagged(out, "failed-step: ")
-        .first()
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default();
+    let step = first_failed_step(out);
     let rerun_at: Option<u64> = b.kv.get("setup_rerun").and_then(|t| t.trim().parse().ok());
     let mut refused: Option<String> = None;
     if let Some(t) = rerun_at {
@@ -2343,19 +2432,28 @@ fn setup_red(w: &World, c: &Ctx, b: &Batch, out: &str, bo: &str) -> i32 {
         lines.extend(unread.lines().map(str::to_string));
         return eject_red_members(w, c, b, &[(b.members[0].clone(), lines)], &step, bo);
     }
+    let failing = if tagged(out, "fail-evidence: ").is_empty() {
+        String::new()
+    } else {
+        format!("Failing lines:\n{}\n", failure_evidence(out).trim())
+    };
     let evidence = format!(
         "no suite annotations ({same}); failed step: {shown}; {unread}log tail:\n{log}"
     );
-    w.forge.pr_comment(
-        &c.s.forge,
-        b.path,
-        &b.pr,
-        &crate::ident::bounded_text(&format!("Batch abandoned: {evidence}")),
-    );
+    let mut comment = crate::ident::bounded_text(&format!("Batch abandoned: {evidence}"));
+    if !failing.is_empty() {
+        // The argv-text cap would cut the lines the section exists to carry.
+        comment.push_str("\n\n");
+        comment.extend(failing.chars().take(SECTION_MAX));
+        if failing.chars().count() > SECTION_MAX {
+            comment.push_str("\n... (cut; the queue mail holds the whole section)");
+        }
+    }
+    w.forge.pr_comment(&c.s.forge, b.path, &b.pr, &comment);
     w.scripts.mail_operator(
         &format!("Merge queue: {name} PR {pr} red in setup, abandoned"),
         &format!(
-            "## Batch abandoned\nBatch PR {pr} for {name} (head {}) is red with no suite annotations ({same}); members are requeued and the next batch is cut.\n\nFailed step: {shown}\nFirst failed step: {}\n{unread}\nLog tail:\n{log}\n",
+            "## Batch abandoned\nBatch PR {pr} for {name} (head {}) is red with no suite annotations ({same}); members are requeued and the next batch is cut.\n\nFailed step: {shown}\nFirst failed step: {}\n{unread}\n{failing}\nLog tail:\n{log}\n",
             b.head,
             if first.is_empty() { "unknown" } else { &first }
         ),
@@ -2453,6 +2551,8 @@ const FLIP_RERUN: &str = "flip_rerun";
 const FLIP_TESTS: &str = "flip_tests";
 const FLIP_FIRST: &str = "flip_first";
 const FLIP_LINE_MAX: usize = 300;
+/// Keeps one argument's failing lines well under the kernel's limit on it.
+const SECTION_MAX: usize = 8000;
 
 /// The one discriminating rerun of a red that names only tests
 /// (law-a-flipping-test-is-disabled-by-a-registry-row). `None`: no rerun, judge the red.
@@ -2575,7 +2675,8 @@ fn unread_wait(w: &World, c: &Ctx, b: &Batch, out: &str, bo: &str) -> Option<i32
     Some(OK)
 }
 
-/// A red batch PR goes to the batcher persona (D1): the suites and a run link, nothing else
+/// A red naming a test in a member's own file ejects that member. Any other test red goes to
+/// the batcher persona (D1): the suites, a run link and the failing lines, nothing else
 /// touched — the PR and its members stay exactly as they are.
 fn red(w: &World, c: &Ctx, b: &Batch, out: &str) -> i32 {
     let (name, pr) = (b.name, &b.pr);
@@ -2606,16 +2707,16 @@ fn red(w: &World, c: &Ctx, b: &Batch, out: &str) -> i32 {
         }
         let faulty = member_lint_reds(w, b, out);
         if !faulty.is_empty() {
-            let step = tagged(out, "failed-step: ")
-                .first()
-                .map(|s| s.trim().to_string())
-                .unwrap_or_default();
-            return eject_red_members(w, c, b, &faulty, &step, bo);
+            return eject_red_members(w, c, b, &faulty, &first_failed_step(out), bo);
         }
         return setup_red(w, c, b, out, bo);
     }
     if let Some(rc) = flip_rerun(w, c, b, out, bo) {
         return rc;
+    }
+    let faulty = member_test_reds(w, b, out);
+    if !faulty.is_empty() {
+        return eject_red_members(w, c, b, &faulty, &first_failed_step(out), bo);
     }
     super::round::raise_forge_reds(w, c, &b.kv, &suites);
     for m in &b.members {
@@ -2648,6 +2749,9 @@ fn red(w: &World, c: &Ctx, b: &Batch, out: &str) -> i32 {
     }
     if let Some(run) = b.kv.get(FLIP_RERUN) {
         evidence.push_str(&format!(" — red twice on the same run {run}"));
+    }
+    for line in capped_failures(out) {
+        evidence.push_str(&format!("\n{line}"));
     }
     let r = w
         .scripts

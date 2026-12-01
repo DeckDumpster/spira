@@ -334,6 +334,8 @@ fn a_red_the_verdict_leg_already_judged_is_not_judged_again() {
 fn the_flip_speaks_for_a_named_test_red_and_for_the_green_or_merge_that_owes_a_fix_bead() {
     let hold = |rerun, owed, judged, merged, out: &str| flip_hold(&FlipRecord { rerun, owed, judged }, merged, out);
     assert_eq!(hold(false, false, false, false, NAMED_TEST_RED), Flip::VerdictPass);
+    let excerpt_only = "red\nfailed-step: gate / Run tests\nstep-log: ##[error]exit 1\nfail-evidence: FAILED tests/test_a.py::test_x - boom\n";
+    assert_eq!(hold(false, false, false, false, excerpt_only), Flip::VerdictPass);
     assert_eq!(hold(true, true, false, false, NAMED_TEST_RED), Flip::VerdictPass);
     assert_eq!(hold(true, true, false, false, "green\n"), Flip::VerdictPass);
     assert_eq!(hold(true, true, false, true, ""), Flip::VerdictPass);
