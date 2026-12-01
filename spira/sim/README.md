@@ -7,8 +7,7 @@ crate exists so that a scenario can drive real harness programs, or the service'
 stated goal from one seed without touching a production store. It builds two programs, `sim` and `sim-agent`.
 It calls the event loop in the [`sim`](../../sim/README.md) crate, the runtime's virtual driver, and release
 tools (`spira-lc`, `spira-claim`, `work`, `testenv`, `dwarf`, `queue`, `gate`) by name. It is called by an
-operator or test at the shell, and by the [`dwarf`](../../dwarf/README.md) crate, which builds a world for each
-session of the `pilgrim` rune.
+operator or test at the shell.
 
 The package name is `spira-sim` and its library is `spira_sim`. The package named `sim` is the separate crate
 at the repository root; this crate depends on it.
