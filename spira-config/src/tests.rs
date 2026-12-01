@@ -591,80 +591,6 @@
         assert!(toml::to_string_pretty(&fences).unwrap().contains("gate_mode = \"fences\""));
     }
 
-    // ---- sp-oppza: migrate_goal_to_id_prefix — the automatic one-time upgrade migration ----
-
-    #[test_id(tyewlw8)]
-    #[test]
-    fn id_prefix_from_goal_reads_the_prefix_and_refuses_what_is_not_bead_shaped() {
-        assert_eq!(id_prefix_from_goal("sp-spira").as_deref(), Some("sp"));
-        assert_eq!(id_prefix_from_goal("tt-own-thing").as_deref(), Some("tt"));
-        for bad in ["nohyphen", "-leadinghyphen", "sp with space-x", ""] {
-            assert_eq!(id_prefix_from_goal(bad), None, "{bad:?}");
-        }
-    }
-
-    #[test_id(tm9xja4)]
-    #[test]
-    fn migrate_derives_id_prefix_from_a_bead_shaped_goal_and_drops_goal() {
-        let (out, msg) = migrate_goal_to_id_prefix("[spira]\ngoal = \"sp-spira\"\ndb = \"db\"\n")
-            .expect("parses")
-            .expect("a migration applies");
-        assert!(msg.contains("sp-k6m1m") && msg.contains("sp-oppza"), "{msg}");
-        let (doc, _) = validate_strict(&out).expect("the migrated document passes the same check doctor/pre-activate run");
-        let s = doc.spira.unwrap();
-        assert_eq!(s.get_str("SPIRA_ID_PREFIX").unwrap().as_deref(), Some("sp"));
-        assert_eq!(s.get_str("SPIRA_DB").unwrap().as_deref(), Some("db"), "the rest of [spira] survives");
-        assert!(!out.contains("goal"), "{out}");
-    }
-
-    #[test_id(t6ftdl1)]
-    #[test]
-    fn migrate_is_a_true_no_op_once_id_prefix_is_set_by_hand() {
-        // Production's own state: id_prefix already set BY HAND. Checked first, so a goal
-        // left behind alongside it changes nothing — no rewrite, same as the retired-key
-        // warning path already covers.
-        assert_eq!(migrate_goal_to_id_prefix("[spira]\nid_prefix = \"sp\"\ngoal = \"sp-spira\"\n").unwrap(), None);
-        assert_eq!(migrate_goal_to_id_prefix("[spira]\nid_prefix = \"tt\"\n").unwrap(), None);
-    }
-
-    #[test_id(t8wrtwa)]
-    #[test]
-    fn migrate_is_a_no_op_with_nothing_to_migrate() {
-        assert_eq!(migrate_goal_to_id_prefix("[spira]\ndb = \"db\"\n").unwrap(), None, "no goal at all");
-        assert_eq!(migrate_goal_to_id_prefix("[spira]\ngoal = \"nohyphen\"\n").unwrap(), None, "goal not bead-shaped");
-        assert_eq!(migrate_goal_to_id_prefix("[repo.a]\npath = \"/a\"\nmode = \"push\"\n").unwrap(), None, "no [spira] table at all");
-        assert_eq!(migrate_goal_to_id_prefix("").unwrap(), None, "empty document");
-    }
-
-    #[test_id(ta6tfs1)]
-    #[test]
-    fn migrate_in_file_writes_atomically_and_a_second_run_is_silent() {
-        let dir = testkit::TempDir::new("spira-config-migrate");
-        let path = dir.join("spira.toml");
-        std::fs::write(&path, "[spira]\ngoal = \"sp-spira\"\ndb = \"db\"\n").unwrap();
-
-        let msg = migrate_goal_to_id_prefix_in_file(&path).unwrap().expect("first run migrates");
-        assert!(msg.contains("sp-oppza"), "{msg}");
-        let after = std::fs::read_to_string(&path).unwrap();
-        assert!(after.contains("id_prefix = \"sp\""), "{after}");
-        assert!(!after.contains("goal"), "{after}");
-
-        // SECOND RUN IS SILENT: id_prefix is there now, so this is the true no-op path —
-        // proof the migration ran exactly once, not on every invocation.
-        assert_eq!(migrate_goal_to_id_prefix_in_file(&path).unwrap(), None);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), after, "unchanged on the second run");
-    }
-
-    #[test_id(taner51)]
-    #[test]
-    fn migrate_in_file_is_a_no_op_on_a_missing_or_empty_file() {
-        let dir = testkit::TempDir::new("spira-config-migrate-missing");
-        assert_eq!(migrate_goal_to_id_prefix_in_file(&dir.join("nonexistent.toml")).unwrap(), None);
-        let empty = dir.join("empty.toml");
-        std::fs::write(&empty, "").unwrap();
-        assert_eq!(migrate_goal_to_id_prefix_in_file(&empty).unwrap(), None);
-    }
-
     #[test_id(tvd0vi4)]
     #[test]
     fn set_path_repo_land_writes_the_mode_field() {
@@ -805,26 +731,6 @@
         let doc = validate(&after).unwrap();
         assert!(doc.publish.is_empty(), "{after}");
         assert_eq!(get_path(&doc, "repo.r.format").as_deref(), Some("held"));
-    }
-
-    #[test_id(tcrwcy3)]
-    #[test]
-    fn the_goal_migration_waits_for_the_lock_and_keeps_what_its_holder_wrote() {
-        let before = "[spira]\ngoal = \"sp-goal\"\n";
-        let held = format!("{before}max_dwarves = 3\n");
-        let after = edit_behind_the_lock(before, &held, |p| assert!(migrate_goal_to_id_prefix_in_file(p).unwrap().is_some()));
-        assert!(after.contains("id_prefix") && after.contains("max_dwarves = 3"), "{after}");
-    }
-
-    #[test_id(tq9aagi)]
-    #[test]
-    fn a_migration_with_nothing_to_do_leaves_no_lock_file_behind() {
-        let tmp = testkit::TempDir::new("spira-config-test-noop-migrate");
-        let path = tmp.path().join("spira.toml");
-        assert_eq!(migrate_goal_to_id_prefix_in_file(&path), Ok(None));
-        std::fs::write(&path, "[spira]\nid_prefix = \"sp\"\n").unwrap();
-        assert_eq!(migrate_goal_to_id_prefix_in_file(&path), Ok(None));
-        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
     }
 
     #[test_id(thw9r5b)]

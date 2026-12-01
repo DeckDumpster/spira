@@ -9,7 +9,7 @@
 //! The environment never overrides it, and reading applies no default: an undeclared key is
 //! refused, except the few this function computes. The environment says only where things are
 //! (`SPIRA_TOML`, `SPIRA_HOME`/`SPIRA_RELEASE`, `SPIRA_REPO`, the `SPIRA_LC_*_PASSWORD_FILE`
-//! paths), plus `SPIRA_CLAUDE`, a deprecated stand-in for an undeclared `SPIRA_AGENT`.
+//! paths).
 //! Defaults apply only under [`resolve_with_defaults`], which writes a new document; there an
 //! explicitly empty value is replaced under [`resolve_colon`] and kept under [`resolve_eq`].
 //!
@@ -346,9 +346,8 @@ pub fn key_for_process(key: &str) -> Result<String, String> {
     resolve_key(&env, &home, key)
 }
 
-/// Every resolved key, plus any warning `resolve` itself produced (today, only the
-/// `SPIRA_CLAUDE` deprecation notice) — a caller prints these to stderr; `resolve` itself
-/// never writes anywhere.
+/// Every resolved key, plus any warning `resolve` itself produced — a caller prints these to
+/// stderr; `resolve` itself never writes anywhere.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Resolved {
     pub values: BTreeMap<String, String>,
@@ -1009,17 +1008,8 @@ fn resolve_unchecked(input: ResolveInput<'_>, registry: &BTreeMap<String, regist
     }))?;
     set!("SPIRA_PROD", prod);
 
-    // 29. SPIRA_AGENT (+ SPIRA_CLAUDE deprecation)
-    let agent_seed = seed("SPIRA_AGENT", env, &toml_map).filter(|v| !v.is_empty());
-    let claude_val = env.get("SPIRA_CLAUDE").cloned().unwrap_or_default();
-    let agent = match agent_seed {
-        Some(v) => v,
-        None if !claude_val.is_empty() => {
-            warnings.push("spira: SPIRA_CLAUDE is deprecated; rename it to SPIRA_AGENT in spira.toml".to_string());
-            claude_val
-        }
-        None => "claude".to_string(),
-    };
+    // 29. SPIRA_AGENT
+    let agent = seed("SPIRA_AGENT", env, &toml_map).filter(|v| !v.is_empty()).unwrap_or_else(|| "claude".to_string());
     set!("SPIRA_AGENT", agent);
 
     // 30. SPIRA_REPO_MAP

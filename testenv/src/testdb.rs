@@ -326,7 +326,7 @@ pub fn is_greeting(head: &[u8; 5]) -> bool {
 }
 
 /// Is `p` (or its nearest existing ancestor) on a tmpfs? A test database is thrown away, so
-/// its fsyncs are pure cost; on a disk-backed root they queue behind the host's writeback
+/// its fsyncs are pure cost; on a disk-backed root they queue behind the host's page flushing
 /// and a `bd init` overran bd's 10 s read timeout under load (sp-t26yx).
 pub fn on_tmpfs(p: &Path) -> bool {
     const TMPFS_MAGIC: i64 = 0x0102_1994;

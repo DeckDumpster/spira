@@ -1,27 +1,16 @@
-//! The `spira.conf` / `repo-map` / `runes/*.rune` → `spira.toml` converter.
+//! Typed sections built from line-oriented text: registry values into `[spira]`, repo map
+//! rows into `[repo.*]`, and a rune file into `[persona.*]`.
 //!
-//! `spira.conf` is explicitly not shell (conf.sh's own header: "IT IS NOT SOURCED"), so its
-//! reader here is a direct port of `spira_conf_read`'s semantics — same trimming, same
-//! one-layer quote strip, same `~`/`$HOME` expansion, same "unknown key is reported, not
-//! obeyed." `repo-map` is pipe-delimited data; its reader is a port of `lib.sh`'s
-//! `repo_field` column heuristic, kept identical so a row this converter reads the same way
-//! the shell reader already does.
-//!
-//! `runes/*.rune` files ARE shell — sourced, with values built from `${VAR:+text}`
-//! parameter expansion referencing `[spira]` keys like `SPIRA_SCOPE_LABEL`. Reimplementing
-//! bash is out of scope; a small, bounded expander for exactly the forms these files use
-//! (`${NAME:+repl}` and bare `$NAME`) is not.
+//! Rune files ARE shell, with values built from `${VAR:+text}` expansion over `[spira]` keys.
+//! Only the forms those files use are expanded (`${NAME:+repl}` and bare `$NAME`).
 
 use std::collections::BTreeMap;
 
 use crate::registry::{self, RegistryKey};
-use crate::{LandMode, Lane, Lease, PersonaSection, RepoSection, SpiraSection, SpiraToml};
+use crate::{LandMode, Lane, Lease, PersonaSection, RepoSection, SpiraSection};
 
-/// Everything that came from the inputs but had nowhere to go in the schema: an unknown
-/// `spira.conf` key, a row with an unknown land mode, a rune field this schema does not
-/// carry. Never fatal — matching `spira_conf_read`'s own "report, don't refuse" — but
-/// returned so a caller can show what a widened schema would still need to capture. An
-/// unrecognized lane token is not among these: see [`convert`]'s `Err`.
+/// Everything that came from the input but had nowhere to go in the schema: a value of the
+/// wrong type, a row with an unknown land mode. Never fatal; returned so a caller can show it.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ConvertWarnings(pub Vec<String>);
 
@@ -29,36 +18,6 @@ impl ConvertWarnings {
     fn push(&mut self, w: impl Into<String>) {
         self.0.push(w.into());
     }
-}
-
-/// Parses `spira.conf` text into raw `KEY -> value` pairs, applying exactly
-/// `spira_conf_read`'s trimming, quote-stripping and `~`/`$HOME` expansion. Does not filter
-/// by the allowlist — that happens in [`spira_section`], which is where "unknown key" is
-/// reported instead of just "read."
-pub fn read_conf(text: &str, home: &str) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
-    for raw_line in text.lines() {
-        let line = raw_line.trim_start();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let Some((key, val)) = line.split_once('=') else {
-            continue;
-        };
-        let key = key.trim().to_string();
-        let mut val = val.trim().to_string();
-        if (val.starts_with('"') && val.ends_with('"') && val.len() >= 2)
-            || (val.starts_with('\'') && val.ends_with('\'') && val.len() >= 2)
-        {
-            val = val[1..val.len() - 1].to_string();
-        }
-        if val == "~" || val.starts_with("~/") {
-            val = format!("{home}{}", &val[1..]);
-        }
-        let val = val.replace("$HOME", home).replace("${HOME}", home);
-        out.insert(key, val);
-    }
-    out
 }
 
 fn parse_int(w: &mut ConvertWarnings, key: &str, val: &str, ty: &str) -> Option<toml::Value> {
@@ -96,19 +55,9 @@ fn conf_value(rk: &RegistryKey, val: &str, warnings: &mut ConvertWarnings) -> Op
     }
 }
 
-/// Builds `[spira]` from the raw key/value pairs [`read_conf`] produced. The `KEY => field`
-/// mapping is the config key registry's; only the retired
-/// keys are written out here. A key neither arm recognises is refused rather than dropped,
-/// because silently ignoring a key conf.sh accepts is how ~200 of them vanished (sp-9nljd).
-pub fn spira_section(
-    raw: &BTreeMap<String, String>,
-    warnings: &mut ConvertWarnings,
-) -> Result<SpiraSection, Vec<String>> {
-    spira_section_with(raw, warnings, registry::for_process().map_err(|e| vec![e])?)
-}
-
-/// [`spira_section`] against a registry the caller already holds.
-pub fn spira_section_with(
+/// `[spira]` from `KEY -> text` pairs, each typed by the registry. A key the registry does
+/// not declare is refused rather than dropped.
+pub fn typed_section(
     raw: &BTreeMap<String, String>,
     warnings: &mut ConvertWarnings,
     reg: &registry::Registry,
@@ -116,49 +65,12 @@ pub fn spira_section_with(
     let mut s = SpiraSection::default();
     let mut errors = Vec::new();
     for (key, val) in raw {
-        match key.as_str() {
-            "SPIRA_GOAL" => warnings.push(format!(
-                "spira.conf: {key} is retired (sp-k6m1m: there is no goal bead; set SPIRA_ID_PREFIX) and ignored — remove it"
-            )),
-            "SPIRA_DWARF_CPU_QUOTA" | "SPIRA_LAND_CPU_QUOTA" => warnings.push(format!(
-                "spira.conf: {key} is retired (sp-b4oct: no explicit CPU quotas) and ignored — remove it"
-            )),
-            "SPIRA_QUARANTINE_CLEAN_RUNS" => warnings.push(format!(
-                "spira.conf: {key} is retired (sp-op2c2: flaky suites are deleted, not quarantined, so nothing reactivates) and ignored — remove it"
-            )),
-            "SPIRA_BATCHER_BIN" => {
-                if crate::batcher_bin_means_off(val) && !raw.contains_key("SPIRA_BATCHER_ENABLE") {
-                    s.0.insert("batcher_enable".into(), toml::Value::String("0".into()));
-                    warnings.push(format!("spira.conf: {key} is retired (sp-gypjk); its non-batcher value is read as batcher_enable = \"0\""));
-                } else {
-                    warnings.push(format!("spira.conf: {key} is retired (sp-gypjk: tools are invoked by name) and ignored — remove it"));
-                }
-            }
-            "SPIRA_LIFECYCLE_ENFORCE" => match crate::check_lifecycle_switch_env(Some(val)) {
-                Ok(_) => warnings.push(format!(
-                    "spira.conf: {key} is retired (sp-v62vn: the lifecycle machine is the only mode) and ignored — remove it"
-                )),
-                Err(e) => errors.push(format!("spira.conf: {e}")),
-            },
-            "SPIRA_LC_BIN" | "SPIRA_PANEL" | "SPIRA_BROKER_BIN" | "SPIRA_CZAR_PASS_BIN" | "SPIRA_QUEUE_WATCH_BIN"
-            | "SPIRA_LANDING_PASS_BIN" | "SPIRA_TSD_BIN" | "SPIRA_TSD_LIFECYCLE_EXPORT_BIN"
-            | "SPIRA_RECONCILER_BIN" | "SPIRA_TEST_PLAN_BIN" | "SPIRA_RECONCILER_FLOW_BIN" | "SPIRA_LOOM_BIN" => warnings.push(format!(
-                "spira.conf: {key} is retired (sp-gypjk: tools are invoked by name) and ignored — remove it"
-            )),
-            other => {
-                if let Some(rk) = reg.get(other) {
-                    if let Some(v) = conf_value(rk, val, warnings) {
-                        s.0.insert(rk.field.clone(), v);
-                    }
-                } else if let Some(rk) = retired_conf_key(other) {
-                    warnings.push(format!("spira.conf: {other} is retired ({}) and ignored — remove it", rk.bead));
-                } else {
-                    errors.push(format!(
-                        "spira.conf: unknown key {other}, refused (not in conf.sh's SPIRA_CONF_KEYS \
-                         or a typo — declare the key in spira/conf.d)"
-                    ));
-                }
-            }
+        let Some(rk) = reg.get(key) else {
+            errors.push(format!("unknown key {key}, refused (a typo, or declare the key in spira/conf.d)"));
+            continue;
+        };
+        if let Some(v) = conf_value(rk, val, warnings) {
+            s.0.insert(rk.field.clone(), v);
         }
     }
     if errors.is_empty() {
@@ -166,11 +78,6 @@ pub fn spira_section_with(
     } else {
         Err(errors)
     }
-}
-
-fn retired_conf_key(key: &str) -> Option<&'static crate::RetiredKey> {
-    let field = key.strip_prefix("SPIRA_")?.to_lowercase();
-    crate::RETIRED_SPIRA_KEYS.iter().find(|r| r.key == field)
 }
 
 fn is_lane_ident(s: &str) -> bool {
@@ -546,95 +453,6 @@ pub fn persona_section(
     )
 }
 
-/// Converts a full set of legacy inputs into one `SpiraToml`, plus every warning collected
-/// along the way (an unknown `spira.conf` key, an unparseable repo-map row, ...). `Err` means
-/// at least one repo-map row's `lanes` column named an unrecognized mode word or lane label —
-/// refused rather than silently narrowed, on this path and every other caller of `convert`.
-pub fn convert(
-    conf_text: &str,
-    home: &str,
-    repo_map_text: &str,
-    rune_texts: &[(&str, &str)],
-) -> Result<(SpiraToml, ConvertWarnings), Vec<String>> {
-    convert_with(conf_text, home, repo_map_text, rune_texts, registry::for_process().map_err(|e| vec![e])?)
-}
-
-/// [`convert`] against a registry the caller already holds.
-pub fn convert_with(
-    conf_text: &str,
-    home: &str,
-    repo_map_text: &str,
-    rune_texts: &[(&str, &str)],
-    reg: &registry::Registry,
-) -> Result<(SpiraToml, ConvertWarnings), Vec<String>> {
-    let mut warnings = ConvertWarnings::default();
-    let raw = read_conf(conf_text, home);
-    let spira = spira_section_with(&raw, &mut warnings, reg)?;
-    let repo = repo_sections(repo_map_text, &mut warnings)?;
-    let mut persona = BTreeMap::new();
-    for (_path, text) in rune_texts {
-        let (name, section) = persona_section(text, &spira, &mut warnings);
-        if name.is_empty() {
-            warnings.push("rune: no RUNE_NAME, skipped".to_string());
-            continue;
-        }
-        persona.insert(name, section);
-    }
-    let doc = SpiraToml {
-        spira: Some(spira),
-        repo,
-        persona,
-        publish: Default::default(),
-        unknown_values: Default::default(),
-    };
-    // A conf without SPIRA_ID_PREFIX still converts: the refusal is `spira-config validate`'s
-    // (doctor, pre-activate), the one place the required key is checked (sp-k6m1m).
-    Ok((doc, warnings))
-}
-
-/// What [`convert_legacy_dir`] found in a config directory.
-#[derive(Debug, PartialEq, Eq)]
-pub enum LegacyOutcome {
-    /// A `spira.toml` already stands there; nothing was read or written.
-    Present(std::path::PathBuf),
-    /// No `spira.toml` and no `spira.conf`: a fresh install with nothing to convert.
-    Nothing,
-    /// `spira.conf` (and `repo-map`, when present) were converted into the returned `spira.toml`.
-    Converted(std::path::PathBuf, ConvertWarnings),
-}
-
-/// Upgrade a pre-cutover config directory in place: when `dir` holds `spira.conf` but no
-/// `spira.toml`, write the `spira.toml` that [`convert`] makes from the conf, the `repo-map`
-/// beside it and `runes`. An existing `spira.toml` is never read or overwritten, so a second
-/// run converts nothing.
-pub fn convert_legacy_dir(
-    dir: &std::path::Path,
-    home: &str,
-    runes: &[std::path::PathBuf],
-) -> Result<LegacyOutcome, String> {
-    let toml_path = crate::toml_path_at(dir);
-    if toml_path.is_file() {
-        return Ok(LegacyOutcome::Present(toml_path));
-    }
-    let read = |p: &std::path::Path| std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()));
-    let conf_path = dir.join("spira.conf");
-    if !conf_path.is_file() {
-        return Ok(LegacyOutcome::Nothing);
-    }
-    let conf = read(&conf_path)?;
-    let map_path = dir.join("repo-map");
-    let repo_map = if map_path.is_file() { read(&map_path)? } else { String::new() };
-    let mut texts = Vec::new();
-    for f in runes {
-        texts.push((f.display().to_string(), read(f)?));
-    }
-    let refs: Vec<(&str, &str)> = texts.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
-    let (doc, warnings) = convert(&conf, home, &repo_map, &refs).map_err(|e| e.join("; "))?;
-    let out = toml::to_string_pretty(&doc).map_err(|e| e.to_string())?;
-    crate::write_atomic(&toml_path, &out).map_err(|e| format!("{}: {e}", toml_path.display()))?;
-    Ok(LegacyOutcome::Converted(toml_path, warnings))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -652,6 +470,20 @@ mod tests {
 
     fn sections(map: &str) -> Result<BTreeMap<String, RepoSection>, Vec<String>> {
         repo_sections(map, &mut ConvertWarnings::default())
+    }
+
+    #[test_id(t0lchjp)]
+    #[test]
+    fn queue_forge_and_queue_local_land_modes_convert() {
+        let mut warnings = ConvertWarnings::default();
+        let map = "alpha | /tmp/alpha | queue.forge | origin/main | | |\n\
+                   beta  | /tmp/beta  | queue.local | local/main  | | |\n";
+        let got = repo_sections(map, &mut warnings).unwrap();
+        assert!(warnings.0.is_empty(), "unexpected warnings: {:?}", warnings.0);
+        assert_eq!(got["alpha"].mode, LandMode::QueueForge);
+        assert_eq!(got["alpha"].base.as_deref(), Some("origin/main"));
+        assert_eq!(got["beta"].mode, LandMode::QueueLocal);
+        assert_eq!(got["beta"].base.as_deref(), Some("local/main"));
     }
 
     // covers: UC-config-store-preflight-12

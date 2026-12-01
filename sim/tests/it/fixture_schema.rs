@@ -202,7 +202,6 @@ enum BeadEvent {
     Disposition,
     Supersede,
     Drop,
-    Reclassify,
 }
 
 /// A round line's cause: the closed `tsd::pass::Cause` set for the end of a pass, otherwise the

@@ -13,10 +13,6 @@ pub enum BatchState {
     Open,
     CiRunning,
     Green,
-    /// Green and being landed: the ref has not moved yet.
-    Landing,
-    /// The ref moved and the members are marked; the release is being published.
-    Deploying,
     Attributing,
     Rebuilding,
     Landed,
@@ -36,8 +32,6 @@ impl BatchState {
             BatchState::Open => "OPEN",
             BatchState::CiRunning => "CI_RUNNING",
             BatchState::Green => "GREEN",
-            BatchState::Landing => "LANDING",
-            BatchState::Deploying => "DEPLOYING",
             BatchState::Attributing => "ATTRIBUTING",
             BatchState::Rebuilding => "REBUILDING",
             BatchState::Landed => "LANDED",
@@ -54,8 +48,6 @@ impl BatchState {
             "OPEN" => BatchState::Open,
             "CI_RUNNING" => BatchState::CiRunning,
             "GREEN" => BatchState::Green,
-            "LANDING" => BatchState::Landing,
-            "DEPLOYING" => BatchState::Deploying,
             "ATTRIBUTING" => BatchState::Attributing,
             "REBUILDING" => BatchState::Rebuilding,
             "LANDED" => BatchState::Landed,
@@ -161,9 +153,6 @@ pub enum BatchEventKind {
     PassRed { n: u32, red_suites: Vec<String>, suites_s: u64, build_s: u64, #[serde(default)] runner: Option<PassRunner> },
     /// Any phase -> ATTRIBUTING: the pass produced no verdict (over the cap, VM lost).
     PassIncomplete { n: u32, reason: String },
-    /// Any phase -> ATTRIBUTING: the pass was stopped on purpose, with `done` of `total`
-    /// suites finished and `red_suites` already red.
-    PassPreempted { n: u32, done: u32, total: u32, red_suites: Vec<String> },
     /// One suite of the running pass went red, reported mid-pass; the pass itself is untouched.
     /// Valid only in phase suites, for the current pass; for a judged pass it is `LateBoundary`.
     /// Per-failure bookkeeping: the batch does not move, and a mender's MENDING row is opened for it.
@@ -171,27 +160,15 @@ pub enum BatchEventKind {
     /// ATTRIBUTING -> OPEN for the next pass, at the head the survivors were rebuilt to.
     PassRebuilt { head: String },
     Green,
-    Red,
     BaseMoved,
-    Rebuilt,
     FastForward { sha: String },
-    /// GREEN -> LANDING: the landing took its lock and has not moved the ref.
-    LandStarted,
-    /// LANDING -> GREEN: the landing was refused before the ref moved.
-    LandAborted { reason: String },
-    /// DEPLOYING -> LANDED: the release is in force.
-    Deployed,
-    /// DEPLOYING -> LANDED: the landing stands and the release was not activated.
-    DeployFaulted { why: String },
-    /// Valid only while ATTRIBUTING. Per-member bookkeeping; does not itself move the batch.
-    Attributed { bead_id: String, outcome: String },
     Settle,
     Abandon { reason: String },
     /// A manual, operator/czar-initiated single-member eject, valid while OPEN, ATTRIBUTING,
     /// GREEN (which returns to OPEN: the head changed), or CI_RUNNING for a forge batch (one
-    /// with a `run`); a queue round's running pass refuses it — before any Red event exists. Distinct from the CI-driven
-    /// Red->Attributing->Settle path: that path's per-member exit is logged only once CI
-    /// has actually run, so a live-batch eject cannot reuse it without fabricating a Red
+    /// with a `run`); a queue round's running pass refuses it — before any verdict exists. Distinct from the CI-driven
+    /// PassRed->Attributing->Settle path: that path's per-member exit is logged only once CI
+    /// has actually run, so a live-batch eject cannot reuse it without fabricating a verdict
     /// that never happened (design: the event log is the record of what happened).
     /// Per-member bookkeeping; does not itself move the batch.
     Eject { bead_id: String, reason: String },
@@ -251,7 +228,7 @@ pub fn apply(row: &BatchRow, ev: &BatchEvent) -> Outcome<BatchRow> {
             if row.state.is_terminal() {
                 return terminal(row);
             }
-            if matches!(row.state, BatchState::Staged | BatchState::Landing | BatchState::Deploying) {
+            if row.state == BatchState::Staged {
                 return illegal(row, &ev.kind);
             }
             let mut new = row.clone();
@@ -269,19 +246,11 @@ pub fn apply(row: &BatchRow, ev: &BatchEvent) -> Outcome<BatchRow> {
         | BatchEventKind::PassGreen { .. }
         | BatchEventKind::PassRed { .. }
         | BatchEventKind::PassIncomplete { .. }
-        | BatchEventKind::PassPreempted { .. }
         | BatchEventKind::Failed { .. }
         | BatchEventKind::PassRebuilt { .. }
         | BatchEventKind::Green
-        | BatchEventKind::Red
         | BatchEventKind::BaseMoved
-        | BatchEventKind::Rebuilt
         | BatchEventKind::FastForward { .. }
-        | BatchEventKind::LandStarted
-        | BatchEventKind::LandAborted { .. }
-        | BatchEventKind::Deployed
-        | BatchEventKind::DeployFaulted { .. }
-        | BatchEventKind::Attributed { .. }
         | BatchEventKind::Settle
         | BatchEventKind::Eject { .. }
         | BatchEventKind::Promote { .. }
@@ -329,14 +298,13 @@ fn primary_transition(row: &BatchRow, kind: &BatchEventKind) -> Outcome<BatchRow
                 Outcome::applied(new)
             }
             PassStarted { n, head } => started(n, Some(head)),
-            Green | Red | BaseMoved | Rebuilt | FastForward { .. } | Attributed { .. } | Settle | Abandon { .. } | SuitesStarted { .. }
-            | PassGreen { .. } | PassRed { .. } | PassIncomplete { .. } | PassPreempted { .. } | Failed { .. } | PassRebuilt { .. } | Promote { .. } | Discard { .. } | LandStarted | LandAborted { .. } | Deployed | DeployFaulted { .. } => illegal(row, kind),
+            Green | BaseMoved | FastForward { .. } | Settle | Abandon { .. } | SuitesStarted { .. }
+            | PassGreen { .. } | PassRed { .. } | PassIncomplete { .. } | Failed { .. } | PassRebuilt { .. } | Promote { .. } | Discard { .. } => illegal(row, kind),
         },
 
         BatchState::CiRunning => match kind {
             SuitesStarted { n } | Failed { n, .. } if *n < row.pass => late(row, kind, *n),
             Green => Outcome::applied(moved(BatchState::Green, None)),
-            Red => Outcome::applied(moved(BatchState::Attributing, None)),
             Eject { .. } if row.run.is_some() => Outcome::applied(stays()),
             Eject { .. } => Outcome::refuse(
                 row.clone(),
@@ -347,10 +315,10 @@ fn primary_transition(row: &BatchRow, kind: &BatchEventKind) -> Outcome<BatchRow
                 Outcome::applied(moved(BatchState::CiRunning, Some(BatchPhase::Suites)))
             }
             PassGreen { n, .. } if *n == row.pass && row.phase == Some(BatchPhase::Suites) => Outcome::applied(moved(BatchState::Green, None)),
-            PassRed { n, .. } | PassIncomplete { n, .. } | PassPreempted { n, .. } if *n == row.pass => Outcome::applied(moved(BatchState::Attributing, None)),
+            PassRed { n, .. } | PassIncomplete { n, .. } if *n == row.pass => Outcome::applied(moved(BatchState::Attributing, None)),
             MemberAdded { .. } | CiStarted { .. } | PassStarted { .. } | SuitesStarted { .. } | PassGreen { .. } | PassRed { .. }
-            | PassIncomplete { .. } | PassPreempted { .. } | Failed { .. } | PassRebuilt { .. } | BaseMoved | Rebuilt | FastForward { .. } | Attributed { .. } | Settle
-            | Abandon { .. } | Promote { .. } | Discard { .. } | LandStarted | LandAborted { .. } | Deployed | DeployFaulted { .. } => illegal(row, kind),
+            | PassIncomplete { .. } | Failed { .. } | PassRebuilt { .. } | BaseMoved | FastForward { .. } | Settle
+            | Abandon { .. } | Promote { .. } | Discard { .. } => illegal(row, kind),
         },
 
         BatchState::Green => match kind {
@@ -360,64 +328,27 @@ fn primary_transition(row: &BatchRow, kind: &BatchEventKind) -> Outcome<BatchRow
                 new.reason = Some(sha.clone());
                 Outcome::applied(new)
             }
-            LandStarted => Outcome::applied(moved(BatchState::Landing, None)),
             BaseMoved => Outcome::applied(moved(BatchState::Rebuilding, None)),
             Eject { .. } => Outcome::applied(moved(BatchState::Open, None)),
             MemberAdded { .. } | CiStarted { .. } | PassStarted { .. } | SuitesStarted { .. } | PassGreen { .. } | PassRed { .. }
-            | PassIncomplete { .. } | PassPreempted { .. } | Failed { .. } | PassRebuilt { .. } | Green | Red | Rebuilt | Attributed { .. } | Settle | Abandon { .. }
-            | Promote { .. } | Discard { .. } | LandAborted { .. } | Deployed | DeployFaulted { .. } => {
+            | PassIncomplete { .. } | Failed { .. } | PassRebuilt { .. } | Green | Settle | Abandon { .. }
+            | Promote { .. } | Discard { .. } => {
                 illegal(row, kind)
             }
         },
 
-        BatchState::Landing => match kind {
-            SuitesStarted { n } | Failed { n, .. } if *n <= row.pass => late(row, kind, *n),
-            FastForward { sha } => {
-                let mut new = moved(BatchState::Deploying, None);
-                new.reason = Some(sha.clone());
-                Outcome::applied(new)
-            }
-            LandAborted { reason } => {
-                let mut new = moved(BatchState::Green, None);
-                new.reason = Some(reason.clone());
-                Outcome::applied(new)
-            }
-            MemberAdded { .. } | CiStarted { .. } | PassStarted { .. } | SuitesStarted { .. } | PassGreen { .. } | PassRed { .. }
-            | PassIncomplete { .. } | PassPreempted { .. } | Failed { .. } | PassRebuilt { .. } | Green | Red | BaseMoved | Rebuilt | Attributed { .. } | Settle
-            | Abandon { .. } | Eject { .. } | Promote { .. } | Discard { .. } | LandStarted | Deployed | DeployFaulted { .. } => illegal(row, kind),
-        },
-
-        BatchState::Deploying => match kind {
-            SuitesStarted { n } | Failed { n, .. } if *n <= row.pass => late(row, kind, *n),
-            Deployed => Outcome::applied(moved(BatchState::Landed, None)),
-            DeployFaulted { why } => {
-                let mut new = moved(BatchState::Landed, None);
-                let sha = row.reason.as_deref().unwrap_or_default();
-                new.reason = Some(format!("{sha} deploy-fault: {why}"));
-                Outcome::applied(new)
-            }
-            MemberAdded { .. } | CiStarted { .. } | PassStarted { .. } | SuitesStarted { .. } | PassGreen { .. } | PassRed { .. }
-            | PassIncomplete { .. } | PassPreempted { .. } | Failed { .. } | PassRebuilt { .. } | Green | Red | BaseMoved | Rebuilt | FastForward { .. } | Attributed { .. }
-            | Settle | Abandon { .. } | Eject { .. } | Promote { .. } | Discard { .. } | LandStarted | LandAborted { .. } => illegal(row, kind),
-        },
-
         BatchState::Rebuilding => match kind {
             SuitesStarted { n } | Failed { n, .. } if *n <= row.pass => late(row, kind, *n),
-            Rebuilt => {
-                let mut new = moved(BatchState::CiRunning, Some(BatchPhase::Build));
-                new.pass += 1;
-                Outcome::applied(new)
-            }
             PassStarted { n, head } => started(n, Some(head)),
-            MemberAdded { .. } | CiStarted { .. } | SuitesStarted { .. } | PassGreen { .. } | PassRed { .. } | PassIncomplete { .. } | PassPreempted { .. } | Failed { .. }
-            | PassRebuilt { .. } | Green | Red | BaseMoved | FastForward { .. } | Attributed { .. } | Settle | Abandon { .. }
-            | Eject { .. } | Promote { .. } | Discard { .. } | LandStarted | LandAborted { .. } | Deployed | DeployFaulted { .. } => illegal(row, kind),
+            MemberAdded { .. } | CiStarted { .. } | SuitesStarted { .. } | PassGreen { .. } | PassRed { .. } | PassIncomplete { .. } | Failed { .. }
+            | PassRebuilt { .. } | Green | BaseMoved | FastForward { .. } | Settle | Abandon { .. }
+            | Eject { .. } | Promote { .. } | Discard { .. } => illegal(row, kind),
         },
 
         BatchState::Attributing => match kind {
             SuitesStarted { n } | Failed { n, .. } | PassIncomplete { n, .. } if *n <= row.pass => late(row, kind, *n),
             PassStarted { n, head } => started(n, Some(head)),
-            Attributed { .. } | Eject { .. } => Outcome::applied(stays()),
+            Eject { .. } => Outcome::applied(stays()),
             Settle => Outcome::applied(moved(BatchState::Settled, None)),
             PassRebuilt { head } => {
                 let mut new = moved(BatchState::Open, None);
@@ -425,7 +356,7 @@ fn primary_transition(row: &BatchRow, kind: &BatchEventKind) -> Outcome<BatchRow
                 Outcome::applied(new)
             }
             MemberAdded { .. } | CiStarted { .. } | SuitesStarted { .. } | PassGreen { .. } | PassRed { .. }
-            | PassIncomplete { .. } | PassPreempted { .. } | Failed { .. } | Green | Red | BaseMoved | Rebuilt | FastForward { .. } | Abandon { .. } | Promote { .. } | Discard { .. } | LandStarted | LandAborted { .. } | Deployed | DeployFaulted { .. } => illegal(row, kind),
+            | PassIncomplete { .. } | Failed { .. } | Green | BaseMoved | FastForward { .. } | Abandon { .. } | Promote { .. } | Discard { .. } => illegal(row, kind),
         },
 
         BatchState::Staged => match kind {
@@ -441,26 +372,24 @@ fn primary_transition(row: &BatchRow, kind: &BatchEventKind) -> Outcome<BatchRow
                 Outcome::applied(new)
             }
             MemberAdded { .. } | CiStarted { .. } | PassStarted { .. } | SuitesStarted { .. } | PassGreen { .. } | PassRed { .. }
-            | PassIncomplete { .. } | PassPreempted { .. } | Failed { .. } | PassRebuilt { .. } | Green | Red | BaseMoved | Rebuilt | FastForward { .. } | Attributed { .. }
-            | Settle | Abandon { .. } | Eject { .. } | LandStarted | LandAborted { .. } | Deployed | DeployFaulted { .. } => illegal(row, kind),
+            | PassIncomplete { .. } | Failed { .. } | PassRebuilt { .. } | Green | BaseMoved | FastForward { .. }
+            | Settle | Abandon { .. } | Eject { .. } => illegal(row, kind),
         },
 
         BatchState::Landed | BatchState::Settled | BatchState::Abandoned | BatchState::Discarded => match kind {
             MemberAdded { .. } | CiStarted { .. } | PassStarted { .. } | SuitesStarted { .. } | PassGreen { .. } | PassRed { .. }
-            | PassIncomplete { .. } | PassPreempted { .. } | Failed { .. } | PassRebuilt { .. } | Green | Red | BaseMoved | Rebuilt | FastForward { .. } | Attributed { .. }
-            | Settle | Abandon { .. } | Eject { .. } | Promote { .. } | Discard { .. } | LandStarted | LandAborted { .. } | Deployed | DeployFaulted { .. } => terminal(row),
+            | PassIncomplete { .. } | Failed { .. } | PassRebuilt { .. } | Green | BaseMoved | FastForward { .. }
+            | Settle | Abandon { .. } | Eject { .. } | Promote { .. } | Discard { .. } => terminal(row),
         },
     }
 }
 
 /// Every state the machine has, in declaration order.
-pub const STATES: [BatchState; 12] = [
+pub const STATES: [BatchState; 10] = [
     BatchState::Staged,
     BatchState::Open,
     BatchState::CiRunning,
     BatchState::Green,
-    BatchState::Landing,
-    BatchState::Deploying,
     BatchState::Attributing,
     BatchState::Rebuilding,
     BatchState::Landed,
@@ -488,19 +417,11 @@ fn kind_name(kind: &BatchEventKind) -> &'static str {
         BatchEventKind::PassGreen { .. } => "PassGreen",
         BatchEventKind::PassRed { .. } => "PassRed",
         BatchEventKind::PassIncomplete { .. } => "PassIncomplete",
-        BatchEventKind::PassPreempted { .. } => "PassPreempted",
         BatchEventKind::Failed { .. } => "Failed",
         BatchEventKind::PassRebuilt { .. } => "PassRebuilt",
         BatchEventKind::Green => "Green",
-        BatchEventKind::Red => "Red",
         BatchEventKind::BaseMoved => "BaseMoved",
-        BatchEventKind::Rebuilt => "Rebuilt",
         BatchEventKind::FastForward { .. } => "FastForward",
-        BatchEventKind::LandStarted => "LandStarted",
-        BatchEventKind::LandAborted { .. } => "LandAborted",
-        BatchEventKind::Deployed => "Deployed",
-        BatchEventKind::DeployFaulted { .. } => "DeployFaulted",
-        BatchEventKind::Attributed { .. } => "Attributed",
         BatchEventKind::Settle => "Settle",
         BatchEventKind::Abandon { .. } => "Abandon",
         BatchEventKind::Eject { .. } => "Eject",
@@ -520,19 +441,11 @@ fn event_probes() -> Vec<BatchEventKind> {
         BatchEventKind::PassGreen { n: 1, suites_s: 1, build_s: 1, runner: None },
         BatchEventKind::PassRed { n: 1, red_suites: vec!["test-x.sh".into()], suites_s: 1, build_s: 1, runner: None },
         BatchEventKind::PassIncomplete { n: 1, reason: "cap".into() },
-        BatchEventKind::PassPreempted { n: 1, done: 3, total: 9, red_suites: vec![] },
         BatchEventKind::Failed { suite: "test-x.sh".into(), n: 1 },
         BatchEventKind::PassRebuilt { head: "h2".into() },
         BatchEventKind::Green,
-        BatchEventKind::Red,
         BatchEventKind::BaseMoved,
-        BatchEventKind::Rebuilt,
         BatchEventKind::FastForward { sha: "sha1".into() },
-        BatchEventKind::LandStarted,
-        BatchEventKind::LandAborted { reason: "base moved".into() },
-        BatchEventKind::Deployed,
-        BatchEventKind::DeployFaulted { why: "unit failed".into() },
-        BatchEventKind::Attributed { bead_id: "sp-1".into(), outcome: "requeue".into() },
         BatchEventKind::Settle,
         BatchEventKind::Abandon { reason: "r".into() },
         BatchEventKind::Eject { bead_id: "sp-1".into(), reason: "manual".into() },
@@ -580,7 +493,7 @@ pub fn legal_edges() -> Vec<LegalEdge> {
 mod tests {
     use super::*;
 
-    const ALL_STATES: [BatchState; 12] = STATES;
+    const ALL_STATES: [BatchState; 10] = STATES;
 
     fn kinds() -> Vec<BatchEventKind> {
         event_probes()
@@ -693,62 +606,15 @@ mod tests {
         r
     }
 
-    #[test_id(t36nh6u)]
-    #[test]
-    fn landing_and_deploying_apply_every_legal_move_and_refuse_the_rest_naming_the_state() {
-        use BatchEventKind::*;
-        let legal: [(BatchState, BatchEventKind, BatchState); 5] = [
-            (BatchState::Green, LandStarted, BatchState::Landing),
-            (BatchState::Landing, FastForward { sha: "sha1".into() }, BatchState::Deploying),
-            (BatchState::Landing, LandAborted { reason: "base moved".into() }, BatchState::Green),
-            (BatchState::Deploying, Deployed, BatchState::Landed),
-            (BatchState::Deploying, DeployFaulted { why: "unit failed".into() }, BatchState::Landed),
-        ];
-        for (from, kind, to) in &legal {
-            let r = rows_in(*from);
-            let out = apply(&r, &ev(*from, r.version, kind.clone()));
-            assert!(out.applied, "{from:?} {kind:?}: {:?}", out.refusal);
-            assert_eq!(out.row.state, *to);
-            assert_eq!(out.row.version, r.version + 1);
-        }
-        for from in [BatchState::Landing, BatchState::Deploying] {
-            for kind in kinds() {
-                if legal.iter().any(|(f, k, _)| *f == from && *k == kind) {
-                    continue;
-                }
-                let r = rows_in(from);
-                let out = apply(&r, &ev(from, r.version, kind.clone()));
-                assert!(!out.applied, "{from:?} must refuse {kind:?}");
-                match out.refusal {
-                    Some(Refusal::IllegalTransition { state, .. }) => assert!(state.contains(from.as_str()), "{state}"),
-                    other => panic!("{other:?}"),
-                }
-                assert_eq!(out.row, r);
-            }
-        }
-    }
-
-    #[test_id(t65bag7)]
-    #[test]
-    fn a_deploy_fault_lands_the_batch_and_keeps_the_sha_and_the_fault() {
-        let r = row(BatchState::Green);
-        let r = step(&r, BatchEventKind::LandStarted);
-        let r = step(&r, BatchEventKind::FastForward { sha: "sha1".into() });
-        assert_eq!(r.reason.as_deref(), Some("sha1"));
-        let r = step(&r, BatchEventKind::DeployFaulted { why: "unit failed".into() });
-        assert_eq!((r.state, r.reason.as_deref()), (BatchState::Landed, Some("sha1 deploy-fault: unit failed")));
-        assert!(BatchState::from_str("LANDING") == Some(BatchState::Landing) && BatchState::from_str("DEPLOYING") == Some(BatchState::Deploying));
-    }
-
     #[test_id(tu18qd8)]
     #[test]
     fn red_path_to_settled_via_attributing() {
         let r = row(BatchState::CiRunning);
-        let out = apply(&r, &ev(BatchState::CiRunning, r.version, BatchEventKind::Red));
+        let out = apply(&r, &ev(BatchState::CiRunning, r.version, BatchEventKind::PassRed { n: 0, red_suites: vec!["a".into()], suites_s: 1, build_s: 1, runner: None }));
         assert!(out.applied);
         assert_eq!(out.row.state, BatchState::Attributing);
         let r = out.row;
-        let out = apply(&r, &ev(BatchState::Attributing, r.version, BatchEventKind::Attributed { bead_id: "sp-1".into(), outcome: "eject".into() }));
+        let out = apply(&r, &ev(BatchState::Attributing, r.version, BatchEventKind::Eject { bead_id: "sp-1".into(), reason: "red".into() }));
         assert!(out.applied);
         assert_eq!(out.row.state, BatchState::Attributing);
         let r = out.row;
@@ -765,7 +631,7 @@ mod tests {
         assert!(out.applied);
         assert_eq!(out.row.state, BatchState::Rebuilding);
         let r = out.row;
-        let out = apply(&r, &ev(BatchState::Rebuilding, r.version, BatchEventKind::Rebuilt));
+        let out = apply(&r, &ev(BatchState::Rebuilding, r.version, BatchEventKind::PassStarted { n: 1, head: "h2".into() }));
         assert!(out.applied);
         assert_eq!(out.row.state, BatchState::CiRunning);
     }
@@ -911,18 +777,6 @@ mod tests {
         assert!(!green.applied);
     }
 
-    #[test_id(tk2yisg)]
-    #[test]
-    fn a_pass_preempted_in_any_phase_goes_to_attributing_and_only_for_the_current_pass() {
-        let preempt = |n| BatchEventKind::PassPreempted { n, done: 3, total: 9, red_suites: vec!["test-x.sh".into()] };
-        let building = step(&row(BatchState::Open), BatchEventKind::PassStarted { n: 1, head: "h".into() });
-        assert_eq!(step(&building, preempt(1)).state, BatchState::Attributing);
-        let suites = step(&building, BatchEventKind::SuitesStarted { n: 1 });
-        assert_eq!(step(&suites, preempt(1)).state, BatchState::Attributing);
-        refused(&suites, preempt(2));
-        refused(&row(BatchState::Open), preempt(1));
-    }
-
     #[test_id(tw34lwe)]
     #[test]
     fn pass_events_must_name_the_current_pass_and_phase() {
@@ -984,7 +838,7 @@ mod tests {
     #[test_id(tbm3a7k)]
     #[test]
     fn a_boundary_for_a_pass_that_has_its_verdict_is_late_in_every_state_and_changes_nothing() {
-        let judged = [BatchState::Green, BatchState::Landing, BatchState::Deploying, BatchState::Rebuilding, BatchState::Attributing];
+        let judged = [BatchState::Green, BatchState::Rebuilding, BatchState::Attributing];
         for &state in &ALL_STATES {
             let r = at_pass(state, 2);
             for n in [1, 2, 3] {

@@ -242,7 +242,7 @@ fn where_runs(batch: &Value) -> String {
 }
 
 fn badge(verdict: &str) -> String {
-    let class = if matches!(verdict, "red" | "abandoned" | "incomplete" | "fault" | "preempted") { " red" } else if matches!(verdict, "green" | "landed" | "settled" | "ok") { " ok" } else { "" };
+    let class = if matches!(verdict, "red" | "abandoned" | "incomplete" | "fault") { " red" } else if matches!(verdict, "green" | "landed" | "settled" | "ok") { " ok" } else { "" };
     format!("<span class=\"badge{class}\">{}</span>", esc(verdict))
 }
 

@@ -1,4 +1,4 @@
-//! `spira-config` — validate, read, export and convert `spira.toml`.
+//! `spira-config` — validate, read, export and edit `spira.toml`.
 //!
 //!   spira-config init [--out F] [--answers F] [--<key> V]...
 //!                                       a fresh box's spira.toml from the operator's
@@ -24,22 +24,9 @@
 //!                                       reads PATH, HOME, SPIRA_PATH from this
 //!                                       process's own environment, same as `resolve` reads
 //!                                       SPIRA_HOME/SPIRA_REPO from its own
-//!   spira-config convert-legacy DIR   DIR/spira.conf + repo-map -> DIR/spira.toml, only if absent
-//!   spira-config convert ...            spira.conf + repo-map + *.rune -> spira.toml
 //!   spira-config set <path> <v> <file>  write one value into <file> in place
 //!   spira-config unset <path> <file>    remove one value from <file> in place
-//!   spira-config rename-persona <old> <new> <file>  move [persona.<old>] and its runes entry
-//!   spira-config writeback <candidate>  the write target any REGENERATING caller resolves
-//!                                       through first (wave 4.7, sp-ksrss) — `candidate`
-//!                                       unchanged on the installed release or
-//!                                       SPIRA_CONFIG_WRITE=1, else redirected under
-//!                                       SPIRA_REPO, then XDG_CONFIG_HOME, then a scratch
-//!                                       file, at the first of those that is writable;
-//!                                       reads SPIRA_CONFIG_WRITE/SPIRA_HOME/SPIRA_PROD/
-//!                                       SPIRA_REPO/HOME/XDG_CONFIG_HOME from this
-//!                                       process's own environment, same as `resolve`
 //!   spira-config schema                 the JSON Schema spira.toml is validated against
-//!   spira-config migrate <file>         one-time: a pre-k6m1m goal implies id_prefix (sp-oppza)
 //!   spira-config rune ...              the runes registry (wave 4.22, sp-r5zd2) — names,
 //!                                       get, roster, task, lane, partitions, for-labels, model
 //!   spira-config unit <base> [kind]      `spira_unit` (wave 4.10, sp-wqj3o): the unit name
@@ -85,9 +72,8 @@ use spira_config::registry::Registry as ConfRegistry;
 use spira_config::repos::{Column, Registry};
 use spira_config::resolve::{resolve, ResolveError, ResolveInput, EXPORT_KEYS};
 use spira_config::{
-    atomic_write_commit, atomic_write_start, backup_existing, convert, export_sh, lock_config, ConfigLock,
-    get_path, json_schema, load, migrate_goal_to_id_prefix_in_file, set_path, shrink_reason,
-    unset_path, validate, validate_strict, write_atomic, LocateOutcome, SpiraToml,
+    atomic_write_commit, atomic_write_start, backup_existing, export_sh, lock_config, ConfigLock,
+    get_path, json_schema, load, set_path, unset_path, validate, validate_strict, LocateOutcome, SpiraToml,
 };
 
 /// What `read_input`'s no-file-argument path prints on refusal: what was tried.
@@ -254,24 +240,6 @@ fn cmd_validate(file: Option<&str>) -> ExitCode {
         }
         Err(e) => {
             eprintln!("spira-config: {e}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
-/// `migrate <file>` — sp-oppza's one-time upgrade migration, run by the installer
-/// (pre-activate, doctor) before `validate`: a box whose config predates sp-k6m1m (goal set,
-/// no id_prefix) is repaired in place instead of failing activation. Idempotent: a file
-/// already migrated, or one with nothing to migrate, is untouched and prints nothing.
-fn cmd_migrate(file: &str) -> ExitCode {
-    match migrate_goal_to_id_prefix_in_file(Path::new(file)) {
-        Ok(Some(msg)) => {
-            println!("spira-config migrate: {file}: {msg}");
-            ExitCode::SUCCESS
-        }
-        Ok(None) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("spira-config migrate: {e}");
             ExitCode::FAILURE
         }
     }
@@ -1255,28 +1223,6 @@ fn cmd_set(reg: Option<&ConfRegistry>, path: &str, value: &str, file: &str) -> E
     }
 }
 
-/// `rename-persona <old> <new> <file>` — move a persona table and its roster and lane entries.
-fn cmd_rename_persona(old: &str, new: &str, file: &str) -> ExitCode {
-    let lock = match lock_for_write(file, "rename-persona") {
-        Ok(l) => l,
-        Err(code) => return code,
-    };
-    let text = match fs::read_to_string(file) {
-        Ok(t) => t,
-        Err(e) => {
-            eprintln!("spira-config rename-persona: {file}: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    match spira_config::rename::rename_persona_text(&text, old, new) {
-        Ok(out) => write_doc(lock, file, &out, "rename-persona", None),
-        Err(e) => {
-            eprintln!("spira-config rename-persona: {file}: {e}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
 /// `unset [--release <dir>] <dotted.path> <file>` — remove one path's value from `file` in
 /// place, so the key stops appearing rather than being left behind as an empty string.
 fn cmd_unset(reg: Option<&ConfRegistry>, path: &str, file: &str) -> ExitCode {
@@ -1307,240 +1253,6 @@ fn cmd_unset(reg: Option<&ConfRegistry>, path: &str, file: &str) -> ExitCode {
         Ok(out) => write_doc(lock, file, &out, "unset", reg),
         Err(e) => {
             eprintln!("spira-config unset: {file}: {e}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
-/// `writeback <candidate>` (conf.sh's `spira_config_writeback`; wave 4.7, sp-ksrss) — reads
-/// `SPIRA_CONFIG_WRITE`, `SPIRA_HOME`, `SPIRA_PROD`, `SPIRA_REPO`, `HOME` and
-/// `XDG_CONFIG_HOME` from this process's own environment (passed explicitly by `conf.sh`'s
-/// one-line shim, same reason `cmd_resolve_sh`/`cmd_env_bootstrap_sh` do — several of these
-/// are deliberately unexported per-copy facts) and prints [`spira_config::writeback::writeback`]'s
-/// answer. Always succeeds: the whole point of the scratch-file fallback is that this never
-/// has nothing to print.
-fn cmd_writeback(candidate: &str) -> ExitCode {
-    use spira_config::writeback::{writeback, WritebackInput};
-
-    let config_write = env::var("SPIRA_CONFIG_WRITE").map(|v| v == "1").unwrap_or(false);
-    let home = PathBuf::from(env::var("SPIRA_HOME").unwrap_or_default());
-    let prod = env::var("SPIRA_PROD").ok().filter(|v| !v.is_empty()).map(PathBuf::from);
-    // Unset is no repository, not a default one: an empty path is never writable, so the
-    // write is never redirected there (writeback::is_writable).
-    let repo = match env::var("SPIRA_REPO") {
-        Ok(r) => PathBuf::from(r),
-        Err(_) => PathBuf::new(),
-    };
-    let xdg = env::var("XDG_CONFIG_HOME")
-        .ok()
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env::var("HOME").unwrap_or_default()).join(".config"))
-        .join("spira");
-
-    let input = WritebackInput { config_write, home: &home, prod: prod.as_deref(), repo: &repo, xdg_spira_dir: xdg };
-    println!("{}", writeback(Path::new(candidate), &input).display());
-    ExitCode::SUCCESS
-}
-
-fn cmd_convert(args: &[String]) -> ExitCode {
-    let mut conf_path = None;
-    let mut repo_map_path = None;
-    let mut rune_paths: Vec<String> = Vec::new();
-    let mut out_path = None;
-    let mut home = env::var("HOME").unwrap_or_default();
-    let mut force_shrink = false;
-
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--conf" => {
-                conf_path = args.get(i + 1).cloned();
-                i += 2;
-            }
-            "--repo-map" => {
-                repo_map_path = args.get(i + 1).cloned();
-                i += 2;
-            }
-            "--rune" => {
-                if let Some(p) = args.get(i + 1) {
-                    rune_paths.push(p.clone());
-                }
-                i += 2;
-            }
-            "--out" => {
-                out_path = args.get(i + 1).cloned();
-                i += 2;
-            }
-            "--home" => {
-                if let Some(h) = args.get(i + 1) {
-                    home = h.clone();
-                }
-                i += 2;
-            }
-            "--force-shrink" => {
-                force_shrink = true;
-                i += 1;
-            }
-            other => {
-                eprintln!("spira-config convert: unknown argument {other:?}");
-                return ExitCode::FAILURE;
-            }
-        }
-    }
-
-    let conf_text = conf_path.as_deref().map(fs::read_to_string).transpose();
-    let conf_text = match conf_text {
-        Ok(t) => t.unwrap_or_default(),
-        Err(e) => {
-            eprintln!("spira-config convert: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let repo_map_text = repo_map_path.as_deref().map(fs::read_to_string).transpose();
-    let repo_map_text = match repo_map_text {
-        Ok(t) => t.unwrap_or_default(),
-        Err(e) => {
-            eprintln!("spira-config convert: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-
-    let mut rune_texts: Vec<(String, String)> = Vec::new();
-    for p in &rune_paths {
-        match fs::read_to_string(p) {
-            Ok(t) => rune_texts.push((p.clone(), t)),
-            Err(e) => {
-                eprintln!("spira-config convert: {p}: {e}");
-                return ExitCode::FAILURE;
-            }
-        }
-    }
-    let rune_refs: Vec<(&str, &str)> = rune_texts
-        .iter()
-        .map(|(p, t)| (p.as_str(), t.as_str()))
-        .collect();
-
-    let (mut doc, warnings) = match convert::convert(&conf_text, &home, &repo_map_text, &rune_refs)
-    {
-        Ok(r) => r,
-        Err(errors) => {
-            for e in &errors {
-                eprintln!("spira-config convert: {e}");
-            }
-            return ExitCode::FAILURE;
-        }
-    };
-    for w in &warnings.0 {
-        eprintln!("spira-config convert: {w}");
-    }
-    // A CALLER THAT OMITS --conf ENTIRELY IS ASKING FOR A NARROWER REFRESH (conf.sh's
-    // persona-only regenerate passes just --rune), not "this box has no [spira]/[repo]
-    // config" — read_conf against empty text returns only defaults, and writing that over an
-    // --out file with real content would silently erase every scalar spira.toml key the
-    // omitted input didn't re-supply (shrink_reason only counts [repo.*] tables and the
-    // runes list, so a scalar wipe like this passes it unnoticed). Fall back to whatever the
-    // target already holds for [spira]/[repo] when there is no --conf to derive them from.
-    //
-    // ONLY WHEN --conf ITSELF IS ABSENT, not merely --repo-map: a caller that passes --conf
-    // without --repo-map is doing a real (if incomplete) conversion, and shrink_reason's
-    // refusal is the intended backstop for that shape (sp-zs04v.2) — preserving [repo.*] out
-    // from under it here would silence the exact refusal that guard exists to raise.
-    if conf_path.is_none() {
-        if let Some(p) = &out_path {
-            if let Ok(existing_text) = fs::read_to_string(p) {
-                if let Ok(existing) = validate(&existing_text) {
-                    doc.spira = existing.spira;
-                    if repo_map_path.is_none() {
-                        doc.repo = existing.repo;
-                    }
-                }
-            }
-        }
-    }
-    let out = match toml::to_string_pretty(&doc) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("spira-config convert: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    match out_path {
-        Some(p) => {
-            if !force_shrink {
-                if let Ok(existing_text) = fs::read_to_string(&p) {
-                    if let Ok(existing) = validate(&existing_text) {
-                        if let Some(reason) = shrink_reason(&existing, &doc) {
-                            eprintln!(
-                                "spira-config convert: refuses to shrink {p}: {reason} \
-                                 (pass --force-shrink to write it anyway)"
-                            );
-                            return ExitCode::FAILURE;
-                        }
-                    }
-                }
-            }
-            if let Err(e) = write_atomic(Path::new(&p), &out) {
-                eprintln!("spira-config convert: {p}: {e}");
-                return ExitCode::FAILURE;
-            }
-        }
-        None => print!("{out}"),
-    }
-    ExitCode::SUCCESS
-}
-
-/// `convert-legacy <dir> [--home DIR] [--rune F]...` — prints the `spira.toml` now in force in
-/// `<dir>` (converting a pre-cutover `spira.conf` + `repo-map` first if that is all it holds),
-/// or nothing when the directory holds neither.
-fn cmd_convert_legacy(args: &[String]) -> ExitCode {
-    let mut dir = None;
-    let mut runes = Vec::new();
-    let mut home = env::var("HOME").unwrap_or_default();
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--home" => {
-                if let Some(h) = args.get(i + 1) {
-                    home = h.clone();
-                }
-                i += 2;
-            }
-            "--rune" => {
-                if let Some(p) = args.get(i + 1) {
-                    runes.push(PathBuf::from(p));
-                }
-                i += 2;
-            }
-            other if dir.is_none() && !other.starts_with("--") => {
-                dir = Some(PathBuf::from(other));
-                i += 1;
-            }
-            other => {
-                eprintln!("spira-config convert-legacy: unknown argument {other:?}");
-                return ExitCode::FAILURE;
-            }
-        }
-    }
-    let Some(dir) = dir else {
-        eprintln!("usage: spira-config convert-legacy <config-dir> [--home DIR] [--rune F]...");
-        return ExitCode::FAILURE;
-    };
-    match convert::convert_legacy_dir(&dir, &home, &runes) {
-        Ok(convert::LegacyOutcome::Present(p)) => {
-            println!("{}", p.display());
-            ExitCode::SUCCESS
-        }
-        Ok(convert::LegacyOutcome::Nothing) => ExitCode::SUCCESS,
-        Ok(convert::LegacyOutcome::Converted(p, warnings)) => {
-            for w in &warnings.0 {
-                eprintln!("spira-config convert-legacy: {w}");
-            }
-            println!("{}", p.display());
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            eprintln!("spira-config convert-legacy: {e}");
             ExitCode::FAILURE
         }
     }
@@ -1846,7 +1558,6 @@ fn dispatch(args: &[String]) -> ExitCode {
                 ExitCode::FAILURE
             }
         }
-        Some("convert") => cmd_convert(&args[1..]),
         Some("repo") => cmd_repo(&args[1..]),
         Some("retire") => cmd_retire(&args[1..]),
         Some("set") => match split_release(&args[1..]) {
@@ -1871,20 +1582,6 @@ fn dispatch(args: &[String]) -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        Some("rename-persona") => match (args.get(1), args.get(2), args.get(3)) {
-            (Some(old), Some(new), Some(file)) => cmd_rename_persona(old, new, file),
-            _ => {
-                eprintln!("usage: spira-config rename-persona <old> <new> <file>");
-                ExitCode::FAILURE
-            }
-        },
-        Some("writeback") => match args.get(1) {
-            Some(candidate) => cmd_writeback(candidate),
-            None => {
-                eprintln!("usage: spira-config writeback <candidate>");
-                ExitCode::FAILURE
-            }
-        },
         Some("link-model-bin") => match args.get(1) {
             Some(release) => cmd_link_model_bin(release),
             None => {
@@ -1904,20 +1601,11 @@ fn dispatch(args: &[String]) -> ExitCode {
         Some("rune") => cmd_rune(&args[1..]),
         Some("unit") => cmd_unit(&args[1..]),
         Some("deps") => cmd_deps(&args[1..]),
-        Some("convert-legacy") => cmd_convert_legacy(&args[1..]),
         Some("local-pass") => cmd_local_pass(&args[1..]),
-        Some("migrate") => match args.get(1) {
-            Some(file) => cmd_migrate(file),
-            None => {
-                eprintln!("usage: spira-config migrate <file>");
-                ExitCode::FAILURE
-            }
-        },
         _ => {
             eprintln!(
                 "usage: spira-config <validate|get|export|resolve|env-bootstrap|\n\
-                 \x20       convert|set|unset|writeback|schema|rune|unit|deps|\n\
-                 \x20       convert-legacy|migrate|repo> ...\n\
+                 \x20       set|unset|schema|rune|unit|deps|repo> ...\n\
                  \n\
                  \x20 init [--out F] [--answers F] [--<key> VALUE]...\n\
                  \x20 validate [file]\n\
@@ -1925,19 +1613,14 @@ fn dispatch(args: &[String]) -> ExitCode {
                  \x20 export --sh [file]\n\
                  \x20 resolve --sh|--sh-all [--conf-d DIR] [file]\n\
                  \x20 env-bootstrap --sh\n\
-                 \x20 convert --conf F --repo-map F [--rune F]... [--home DIR] [--out F]\n\
-                 \x20         [--force-shrink]\n\
-                 \x20 convert-legacy <config-dir> [--home DIR] [--rune F]...\n\
                  \x20 set [--release DIR] <dotted.path> <value> <file>\n\
                  \x20 unset [--release DIR] <dotted.path> <file>\n\
-                 \x20 writeback <candidate>\n\
                  \x20 link-model-bin <release>\n\
                  \x20 registry-index <home>\n\
                  \x20 schema\n\
                  \x20 rune <names|get|roster|task|lane|partitions|taking|for-labels|model> ...\n\
                  \x20 unit <base> [service|timer]\n\
                  \x20 deps <list [tier]|tier <bin>|purpose <bin>|absent <bin>|require <bin>...>\n\
-                 \x20 migrate <file>\n\
                  \x20 repo <field|names|all|home-repo|root|land|land-queued|gate|format|base|\n\
                  \x20      name-at|same|containment-check> ..."
             );

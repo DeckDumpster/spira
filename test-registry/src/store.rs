@@ -93,40 +93,8 @@ pub fn init(conn: &Connection) -> Result<(), String> {
     ] {
         exec(&tx, ddl, [])?;
     }
-    migrate_name_keys(&tx)?;
     exec(&tx, "PRAGMA user_version = 2", [])?;
     tx.commit().map_err(sql)
-}
-
-/// Rewrites each `unit:`/`integration:` row to `test:<id>` by its path's last segment; a row whose
-/// last segment is no id names a path the stamp retired and is activated, with the reason recorded.
-fn migrate_name_keys(conn: &Connection) -> Result<(), String> {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
-    let old: Vec<String> = {
-        let mut st = conn
-            .prepare("SELECT test FROM test_state WHERE test LIKE 'unit:%' OR test LIKE 'integration:%'")
-            .map_err(sql)?;
-        let rows = st.query_map([], |r| r.get(0)).map_err(sql)?;
-        rows.collect::<Result<_, _>>().map_err(sql)?
-    };
-    for name in old {
-        let id = spira_config::unit_tier::test_id_of(&name);
-        match id {
-            Some(id) => {
-                let new = format!("test:{id}");
-                exec(conn, "DELETE FROM test_state WHERE test = ?1 AND EXISTS (SELECT 1 FROM test_state WHERE test = ?2)", params![name, new])?;
-                exec(conn, "UPDATE test_state SET test = ?2 WHERE test = ?1", params![name, new])?;
-                exec(conn, "UPDATE test_state_history SET test = ?2 WHERE test = ?1", params![name, new])?;
-            }
-            None => {
-                exec(conn, "DELETE FROM test_state WHERE test = ?1", [&name])?;
-                exec(conn, "INSERT INTO test_state_history(at, verb, test, state, reason, actor) VALUES (?1,'activate',?2,'active',?3,'test-registry')", params![now, name, format!("retired by the test-id migration: named {name}")])?;
-            }
-        }
-    }
-    Ok(())
 }
 
 fn set(
@@ -444,32 +412,6 @@ mod tests {
                     disabled\ttest:t0aaaaa\tsp-abc123\t900\n\
                     quarantined\ttest:t0bbbbb\tsp-abc123\t800\n";
         assert_eq!(deny_list(&c, 50), want);
-    }
-
-    #[test_id(tm1g4t2)]
-    #[test]
-    fn a_v1_file_opens_as_v2_with_ids_rewritten_and_retired_paths_activated() {
-        let c = Connection::open_in_memory().unwrap();
-        for ddl in [
-            "CREATE TABLE test_state(test TEXT PRIMARY KEY, state TEXT NOT NULL CHECK (state IN ('disabled','quarantined')), since INTEGER NOT NULL, until INTEGER NOT NULL, bead TEXT NOT NULL, reason TEXT NOT NULL, actor TEXT NOT NULL)",
-            "CREATE TABLE test_state_history(seq INTEGER PRIMARY KEY, at INTEGER NOT NULL, verb TEXT NOT NULL, test TEXT NOT NULL, state TEXT NOT NULL, since INTEGER, until INTEGER, bead TEXT, reason TEXT NOT NULL, actor TEXT NOT NULL)",
-            "INSERT INTO test_state VALUES ('unit:loom a::b::t0aaaaa','disabled',1,9999999999,'sp-x','flaky','a')",
-            "INSERT INTO test_state VALUES ('unit:loom a::old','disabled',1,9999999999,'sp-y','flaky','a')",
-            "INSERT INTO test_state VALUES ('suite:x.sh','disabled',1,9999999999,'sp-z','flaky','a')",
-            "INSERT INTO test_state_history(at,verb,test,state,reason,actor) VALUES (1,'disable','unit:loom a::b::t0aaaaa','disabled','flaky','a')",
-            "PRAGMA user_version = 1",
-        ] {
-            exec(&c, ddl, []).unwrap();
-        }
-        init(&c).unwrap();
-        assert_eq!(scalar(&c, "PRAGMA user_version").unwrap(), 2);
-        let rows: Vec<(String, String)> = list(&c).unwrap().into_iter().map(|r| (r.test, r.state)).collect();
-        assert_eq!(rows, [("suite:x.sh".into(), "disabled".into()), ("test:t0aaaaa".into(), "disabled".into())]);
-        assert_eq!(history(&c, "test:t0aaaaa").unwrap().len(), 1, "history follows the rename");
-        let old = history(&c, "unit:loom a::old").unwrap();
-        assert_eq!(old.len(), 1);
-        assert_eq!(old[0]["verb"], "activate");
-        assert_eq!(old[0]["reason"], "retired by the test-id migration: named unit:loom a::old");
     }
 
     #[test_id(tcwkruk)]

@@ -361,7 +361,7 @@ mod tests {
     fn a_dropped_bead_still_holding_wait_is_terminal_and_a_live_one_is_not() {
         let dropped = r#"[
           {"seq":1,"event":"Hold","applied":1,"to_state":"READY","evidence":{"Hold":{"kind":"Wait"}}},
-          {"seq":2,"event":"Reclassify","applied":1,"to_state":"DROPPED","evidence":{}},
+          {"seq":2,"event":"Drop","applied":1,"to_state":"DROPPED","evidence":{}},
           {"seq":3,"event":"Unhold","applied":0,"to_state":"DROPPED","refusal":"Terminal","evidence":{}}
         ]"#;
         assert!(ends_terminal(dropped).unwrap());

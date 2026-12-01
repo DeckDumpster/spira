@@ -89,7 +89,7 @@ impl RealSeam {
 
     fn lib_call(&self, body: &str) -> Result<(bool, String), String> {
         // Sourcing's own stdout goes to OUR stderr (never silently dropped — conf.sh's
-        // deprecation warnings live here, e.g. SPIRA_CLAUDE) and is inherited so it
+        // warnings live here) and is inherited so it
         // still reaches whoever is reading this process's output, the same seam idiom
         // `sentinel::seams::PROBE` uses (`. "$LIB" >&2 || exit 97`).
         let script = format!(r#". "$0" >&2 || exit 97; {body}"#);
@@ -159,8 +159,8 @@ impl Seam for RealSeam {
 
     fn probe(&self) -> HashMap<String, String> {
         // See `lib_call`: sourcing's stdout goes to our stderr, inherited, so conf.sh's
-        // own warnings (SPIRA_CLAUDE's deprecation notice among them) are never silently
-        // dropped just because this process happens to be reading lib.sh's variables.
+        // own warnings are never silently dropped just because this process happens to be
+        // reading lib.sh's variables.
         let script = r#". "$0" >&2 || exit 97; for _v in $(compgen -v SPIRA_); do printf '%s\0' "$_v=${!_v:-}"; done"#;
         let Ok(envs) = spira_config::release_env::child_path_env_for_process() else { return HashMap::new() };
         // batch-job: runs a gate, build or forge script that takes as long as its work

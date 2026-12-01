@@ -1636,7 +1636,7 @@ pub fn unlanded_rounds(batches: &[Value], now: u64) -> Vec<Unlanded> {
     batches
         .iter()
         .filter_map(|b| {
-            let state = b["state"].as_str().filter(|s| matches!(*s, "GREEN" | "LANDING"))?;
+            let state = b["state"].as_str().filter(|s| *s == "GREEN")?;
             let last = b["last_at"].as_i64()?.max(0) as u64;
             Some(Unlanded { repo: b["repo"].as_str()?.to_string(), batch: b["batch_id"].as_str()?.to_string(), state: state.to_string(), age_s: now.saturating_sub(last) })
         })

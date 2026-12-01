@@ -849,10 +849,10 @@ fn a_round_open_in_another_repo_does_not_suppress_this_repos_stall() {
 #[test]
 fn every_non_terminal_batch_state_counts_as_an_open_round_for_its_repo() {
     let row = |repo: &str, state: &str| serde_json::json!({"repo": repo, "state": state});
-    let mut rows: Vec<_> = ["OPEN", "CI_RUNNING", "ATTRIBUTING", "REBUILDING", "GREEN", "LANDING", "DEPLOYING"].iter().map(|s| row("spira", s)).collect();
+    let mut rows: Vec<_> = ["OPEN", "CI_RUNNING", "ATTRIBUTING", "REBUILDING", "GREEN"].iter().map(|s| row("spira", s)).collect();
     rows.extend([row("spira", "LANDED"), row("spira", "ABANDONED"), row("other", "SETTLED"), row("other", "DISCARDED"), row("other", "OPEN"), serde_json::json!({"state": "OPEN"})]);
     let open = spira_runtime::world::open_rounds_by_repo(&rows);
-    assert_eq!(open, BTreeMap::from([("spira".to_string(), 7), ("other".to_string(), 1)]));
+    assert_eq!(open, BTreeMap::from([("spira".to_string(), 5), ("other".to_string(), 1)]));
 }
 
 #[test_id(t3xvpj2)]

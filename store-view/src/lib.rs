@@ -40,9 +40,9 @@ const IDS_PER_READ: usize = 200;
 const BATCHES: &str = "batches/";
 /// Every spelling of a state the batch machine has not ended, as a record can hold it (serde's
 /// variant name, or the machine's word), so no spelling hides an open round.
-const OPEN_STATES: [&str; 16] = [
-    "Staged", "Open", "CiRunning", "Green", "Landing", "Deploying", "Attributing", "Rebuilding",
-    "STAGED", "OPEN", "CI_RUNNING", "GREEN", "LANDING", "DEPLOYING", "ATTRIBUTING", "REBUILDING",
+const OPEN_STATES: [&str; 12] = [
+    "Staged", "Open", "CiRunning", "Green", "Attributing", "Rebuilding",
+    "STAGED", "OPEN", "CI_RUNNING", "GREEN", "ATTRIBUTING", "REBUILDING",
 ];
 const ENDED_STATES: [&str; 8] = ["Landed", "Settled", "Abandoned", "Discarded", "LANDED", "SETTLED", "ABANDONED", "DISCARDED"];
 /// The most open rounds the store is asked for across every repo; more is refused, never cut short.
@@ -1115,7 +1115,7 @@ mod tests {
     #[test_id(tt3dtmn)]
     #[test]
     fn the_state_lists_name_every_spelling_of_each_batch_state_the_store_writes() {
-        let words = ["STAGED", "OPEN", "CI_RUNNING", "GREEN", "LANDING", "DEPLOYING", "ATTRIBUTING", "REBUILDING", "LANDED", "SETTLED", "ABANDONED", "DISCARDED"];
+        let words = ["STAGED", "OPEN", "CI_RUNNING", "GREEN", "ATTRIBUTING", "REBUILDING", "LANDED", "SETTLED", "ABANDONED", "DISCARDED"];
         for word in words {
             let state = BatchState::from_str(word).unwrap();
             let serde_name = serde_json::to_value(state).unwrap();

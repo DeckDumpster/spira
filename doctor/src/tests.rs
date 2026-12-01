@@ -18,7 +18,6 @@ pub struct Fake {
     pub deps_release: RefCell<Vec<String>>,
     pub release_status: RefCell<String>,
     pub config_valid: RefCell<Result<(), String>>,
-    pub config_migrate: RefCell<String>,
     pub md_files: RefCell<BTreeMap<PathBuf, Vec<String>>>,
     pub overrides: RefCell<Result<String, String>>,
     pub repo_names: RefCell<Vec<String>>,
@@ -78,7 +77,6 @@ impl Default for Fake {
             deps_release: RefCell::new(Vec::new()),
             release_status: RefCell::new(String::new()),
             config_valid: RefCell::new(Ok(())),
-            config_migrate: RefCell::new(String::new()),
             md_files: RefCell::new(BTreeMap::new()),
             overrides: RefCell::new(Ok(String::new())),
             repo_names: RefCell::new(Vec::new()),
@@ -162,9 +160,6 @@ impl World for Fake {
     }
     fn spira_config_validate(&self, _toml_path: &Path) -> Result<(), String> {
         self.config_valid.borrow().clone()
-    }
-    fn spira_config_migrate(&self, _toml_path: &Path) -> String {
-        self.config_migrate.borrow().clone()
     }
     fn find_md_files(&self, dir: &Path) -> Vec<String> {
         self.md_files.borrow().get(dir).cloned().unwrap_or_default()

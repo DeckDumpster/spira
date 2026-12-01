@@ -1,6 +1,0 @@
-TYPE=string
-GROUP=repo
-DOC=No longer read: kit-bump acts on releases in SPIRA_KIT_REGISTRY, not on the kit repo's commits.
-DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
-    : "${SPIRA_KIT_REPO:=}"
-SPIRA_CONF_DEFAULT_EOF

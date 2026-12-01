@@ -3,8 +3,8 @@
 //! and sends the result as `--on-ref` and `--names-bead`; the service runs no git. The proof is
 //! ancestry, SHA reachable from REF, and either a message on SHA that names the bead or SHA
 //! being the row's own recorded tip (a row whose tip is itself a landing commit names another
-//! bead, and its tip on the ref is the stronger proof). A delivery still BATCHED, PR_OPEN or
-//! PUSHING exits Delivered with SHA.
+//! bead, and its tip on the ref is the stronger proof). A delivery still BATCHED exits
+//! Delivered with SHA.
 
 use lifecycle::bead::{BeadEvent, BeadEventKind};
 use lifecycle::delivery::{DeliveryEvent, DeliveryEventKind, DeliveryState};
@@ -86,7 +86,7 @@ pub fn settle<B: Backend>(store: &Store<B>, id: &str, landing: &Landing, actor: 
     }
     let mut delivered = false;
     match store.delivery(id) {
-        Ok(Some(d)) if matches!(d.value.state, DeliveryState::Batched | DeliveryState::PrOpen | DeliveryState::Pushing) => {
+        Ok(Some(d)) if d.value.state == DeliveryState::Batched => {
             let dev = DeliveryEvent {
                 expect: d.value.state,
                 version: d.value.version,

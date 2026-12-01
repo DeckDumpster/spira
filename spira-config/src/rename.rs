@@ -1,4 +1,4 @@
-//! Renaming a persona across the one source: its `[persona.<old>]` table (lease included) and
+//! Renaming a persona across the one source: its `[persona.<old>]` table (lease included)
 //! and its name in `spira.runes`. `set` and `unset` cannot
 //! do this: they edit through the typed schema, which refuses a half-built persona table.
 
@@ -15,19 +15,10 @@ fn rewrite_words(words: impl Iterator<Item = String>, old: &str, new: &str) -> V
     out
 }
 
-/// Strict: `old` must be declared. See [`rename_persona_lenient`] for the activation form.
-pub fn rename_persona_text(text: &str, old: &str, new: &str) -> Result<String, String> {
-    rename_persona_with(text, old, new, true)
-}
-
 /// A layer without `persona.<old>` still has its roster entry rewritten, and a
 /// layer already holding `persona.<new>` with no `<old>` is left as it is, so applying a
 /// rename twice changes nothing.
 pub fn rename_persona_lenient(text: &str, old: &str, new: &str) -> Result<String, String> {
-    rename_persona_with(text, old, new, false)
-}
-
-fn rename_persona_with(text: &str, old: &str, new: &str, strict: bool) -> Result<String, String> {
     if old.is_empty() || new.is_empty() || old.contains(['.', ' ']) || new.contains(['.', ' ']) {
         return Err(format!("persona names are single words, got {old:?} -> {new:?}"));
     }
@@ -41,7 +32,6 @@ fn rename_persona_with(text: &str, old: &str, new: &str, strict: bool) -> Result
             let table = personas.remove(old).ok_or("unreachable")?;
             personas.insert(new, table);
         }
-        _ if strict => return Err(format!("persona.{old} is not declared")),
         _ => {}
     }
     if let Some(spira) = doc.get_mut("spira").and_then(Item::as_table_like_mut) {
@@ -70,17 +60,16 @@ mod tests {
     #[test_id(tm5y2py)]
     #[test]
     fn renames_table_lease_and_roster() {
-        let out = rename_persona_text(SRC, "maechen", "mimir").unwrap(); // ffx-ok
+        let out = rename_persona_lenient(SRC, "maechen", "mimir").unwrap(); // ffx-ok
         let v: toml::Value = out.parse().unwrap();
         assert!(v["persona"].get("maechen").is_none()); // ffx-ok
         assert_eq!(v["persona"]["mimir"]["lease"]["ttl"].as_integer(), Some(5));
         assert_eq!(v["spira"]["runes"][1].as_str(), Some("mimir"));
     }
 
-    #[test_id(t63t0qm)]
+    #[test_id(tfymz43)]
     #[test]
-    fn refuses_a_missing_source_and_an_existing_target() {
-        assert!(rename_persona_text(SRC, "nope", "x").is_err());
-        assert!(rename_persona_text(SRC, "maechen", "ops").is_err()); // ffx-ok
+    fn refuses_an_existing_target() {
+        assert!(rename_persona_lenient(SRC, "maechen", "ops").is_err()); // ffx-ok
     }
 }

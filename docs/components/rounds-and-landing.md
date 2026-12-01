@@ -100,15 +100,13 @@ or refuses each one.
 |---|---|---|
 | `STAGED` | prepared behind a running round | promote to `OPEN`; discard to `DISCARDED` |
 | `OPEN` | open, no pass running | a pass starts: `CI_RUNNING` |
-| `CI_RUNNING` | a pass is running | green: `GREEN`; red, incomplete or preempted: `ATTRIBUTING` |
-| `GREEN` | the last pass was green on the current head | land: `LANDING` or `LANDED`; base moved: `REBUILDING`; eject: `OPEN` |
+| `CI_RUNNING` | a pass is running | green: `GREEN`; red or incomplete: `ATTRIBUTING` |
+| `GREEN` | the last pass was green on the current head | land: `LANDED`; base moved: `REBUILDING`; eject: `OPEN` |
 | `REBUILDING` | the base moved; the tree is being rebuilt | a pass starts: `CI_RUNNING` |
 | `ATTRIBUTING` | the cause of a red or missing verdict is being found | tree rebuilt: `OPEN`; a pass starts: `CI_RUNNING`; settle: `SETTLED` |
-| `LANDING` | the landing ref is being moved | fast-forward: `DEPLOYING`; abort: `GREEN` |
-| `DEPLOYING` | the release is being activated | deployed or deploy faulted: `LANDED` |
 | `LANDED`, `SETTLED`, `ABANDONED`, `DISCARDED` | terminal | nothing |
 
-A round can be abandoned from any state that is not terminal, `STAGED`, `LANDING` or `DEPLOYING`.
+A round can be abandoned from any state that is not terminal or `STAGED`.
 
 ## A pass's phases and verdicts
 

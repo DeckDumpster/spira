@@ -50,20 +50,6 @@ fn main() -> ExitCode {
 fn run_main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
-    // --seed-prod-instance <conf> <toml> <instance> <home> — the underlying function alone,
-    // for spira-config/tests/seed_instance.rs (docs/test-plan/instance-lifecycle.md UC-29); the real
-    // call site is seed_prod_instance_if_split, wired into the ordinary run below.
-    if args.first().map(String::as_str) == Some("--seed-prod-instance") {
-        let (Some(conf), Some(toml), Some(instance), Some(home)) = (args.get(1), args.get(2), args.get(3), args.get(4)) else {
-            eprintln!("usage: units-install --seed-prod-instance <conf> <toml> <instance> <home>");
-            return ExitCode::from(2);
-        };
-        if let Some(msg) = install::seed_instance::seed_prod_instance(Path::new(conf), Path::new(toml), instance, Path::new(home)) {
-            println!("{msg}");
-        }
-        return ExitCode::SUCCESS;
-    }
-
     let mut instance_arg: Option<String> = None;
     let mut mode: Option<&str> = None;
     for a in &args {
