@@ -2694,20 +2694,20 @@ mod tests {
     #[test_id(t60f03j)]
     #[test]
     fn a_schema_answer_is_the_trimmed_stdout_of_a_clean_exit() {
-        assert_eq!(schema_answer("/h/schema.sh", "name", ended(0, " spira\n", "")), Ok("spira".to_string()));
+        assert_eq!(schema_answer("h/schema.sh", "name", ended(0, " spira\n", "")), Ok("spira".to_string()));
     }
 
     #[test_id(ti2ztul)]
     #[test]
     fn a_schema_answer_that_did_not_run_names_the_program_verb_observation_and_stderr() {
         let cases = [
-            (ended(124 << 8, "", "slow\n"), "/h/schema.sh kinds: exit 124: slow"),
-            (ended(1 << 8, "partial", "boom"), "/h/schema.sh kinds: exit 1: boom"),
-            (ended(9, "", ""), "/h/schema.sh kinds: signal 9: "),
-            (Err(std::io::Error::new(std::io::ErrorKind::NotFound, "gone")), "/h/schema.sh kinds: spawn error: gone"),
+            (ended(124 << 8, "", "slow\n"), "h/schema.sh kinds: exit 124: slow"),
+            (ended(1 << 8, "partial", "boom"), "h/schema.sh kinds: exit 1: boom"),
+            (ended(9, "", ""), "h/schema.sh kinds: signal 9: "),
+            (Err(std::io::Error::new(std::io::ErrorKind::NotFound, "gone")), "h/schema.sh kinds: spawn error: gone"),
         ];
         for (ran, want) in cases {
-            assert_eq!(schema_answer("/h/schema.sh", "kinds", ran), Err(want.to_string()));
+            assert_eq!(schema_answer("h/schema.sh", "kinds", ran), Err(want.to_string()));
         }
     }
 
@@ -2716,23 +2716,23 @@ mod tests {
     fn an_event_filing_whose_schema_name_lookup_failed_refuses_with_75_and_calls_no_door() {
         let dir = testkit::TempDir::new("bead-file-name-fails");
         let d = install(vec![("content create", 0, "sp-new\n")]);
-        TEST_SCHEMA_NAME.with(|t| t.set(Some(Err("/h/schema.sh name scope: exit 1: boom"))));
+        TEST_SCHEMA_NAME.with(|t| t.set(Some(Err("h/schema.sh name scope: exit 1: boom"))));
         let rc = file_through_the_command(dir.path(), &["--kind", "event"]);
         TEST_SCHEMA_NAME.with(|t| t.set(None));
         assert_eq!(rc, 75);
         assert!(d.sent.lock().unwrap().is_empty(), "{:?}", d.sent.lock().unwrap());
-        assert_eq!(said(), "bead: cannot read schema name scope: /h/schema.sh name scope: exit 1: boom; retry");
+        assert_eq!(said(), "bead: cannot read schema name scope: h/schema.sh name scope: exit 1: boom; retry");
     }
 
     #[test_id(tklanmf)]
     #[test]
     fn a_contract_whose_kinds_lookup_failed_refuses_with_75_before_printing_anything() {
         TEST_SAID.with(|s| s.borrow_mut().clear());
-        TEST_SCHEMA_KINDS.with(|t| t.set(Some(Err("/h/schema.sh kinds: exit 1: boom"))));
-        let rc = cmd_contract("/nonexistent");
+        TEST_SCHEMA_KINDS.with(|t| t.set(Some(Err("h/schema.sh kinds: exit 1: boom"))));
+        let rc = cmd_contract("nowhere");
         TEST_SCHEMA_KINDS.with(|t| t.set(None));
         assert_eq!(rc, 75);
-        assert_eq!(said(), "bead: cannot list kinds: /h/schema.sh kinds: exit 1: boom; retry");
+        assert_eq!(said(), "bead: cannot list kinds: h/schema.sh kinds: exit 1: boom; retry");
     }
 
     #[test_id(tm2wmfi)]
