@@ -41,8 +41,10 @@ Exit codes of `spira-install`:
 | 5 | A conflict with another installation. `SPIRA_INSTALL_CONFLICT_CONSIDERED=1` overrides. |
 
 `units-install [<instance>]` accepts `--diff` (print differences, change nothing), `--render` (render to
-stdout), `--laptop`, and listing flags `--list-manifest`, `--list-enable`, `--list-optional`,
-`--list-templates`, `--list-union`, `--list-manifest-union`.
+stdout), `--laptop`, `--drift` (print the unit drift check's lines or `units: clean`, change nothing; exit 0
+clean, 1 drift, 3 unreadable), and listing flags `--list-manifest`, `--list-enable`, `--list-optional`,
+`--list-templates`, `--list-union`, `--list-manifest-union`. Any other flag is refused with the usage line,
+exit 2, before anything is installed.
 
 `unit-ensure [--diff] [--retire]` writes missing or changed unit files and reloads systemd. `--retire` also
 stops, disables and deletes units the release no longer ships.

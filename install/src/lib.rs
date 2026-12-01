@@ -32,4 +32,5 @@ pub mod seed_instance;
 pub mod systemctl;
 pub mod telemetry;
 pub mod unit_drift;
+pub mod units_cli;
 pub mod values;
