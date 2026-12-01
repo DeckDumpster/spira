@@ -146,7 +146,9 @@ Register one with `spira-config repo add <name> --path P --queue local|forge [--
 [--publish-mode pr|push]]` (`--publish` is required with `--queue local`, and refused with `forge`) and audit with `spira-config repo check
 <name>|--all`. With `--queue local` and no `--land-ref`, the landing ref is `local/<the checkout's
 branch>` (`local/main` for a repository `add` initialises), created if missing. `add` commits any
-missing `.spira/` plumbing to the landing ref without switching branches, and fetches the publish
+missing `.spira/` plumbing to the landing ref without switching branches (with `--queue forge`, to the
+local branch the remote landing ref names, for you to push; with no such branch it reports that it
+seeded nothing), and fetches the publish
 remote once; a failed fetch is reported and does not fail the add. Change a field with `spira-config repo set <name> path|queue|land|format|lanes|publish-remote|publish-branch|publish-mode
 <value>` (prints old and new; `queue` is the mode, `land` the landing ref; an empty
 `publish-branch` or `publish-mode` clears it), read the publish target with `spira-config repo

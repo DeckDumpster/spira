@@ -17,8 +17,8 @@ const TESTENV_TEMPLATE: &str = "# Placeholder entry point: replace argv with the
 const UNITS_TEMPLATE: &str =
     "# Globs of the systemd units this repository's own deploy installs, one per line.\n";
 const SEED_SUBJECT: &str = "spira: seed .spira plumbing";
-/// The bound the publish-backlog watcher puts on its own fetch of the forge tip.
-const PUBLISH_FETCH_SECS: &str = "20";
+/// The bound on a fetch of a forge tip, here and in the publish-backlog watcher.
+pub const FORGE_FETCH_SECS: u64 = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Queue {
@@ -389,7 +389,7 @@ fn fetch_publish_target(a: &AddArgs, t: &Targets, did: &mut Vec<String>) -> Resu
         return Ok(());
     };
     let args = ["fetch", "--quiet", remote, branch.as_str()];
-    let why = match git_command(PUBLISH_FETCH_SECS, &a.path, &args).output() {
+    let why = match git_command(&FORGE_FETCH_SECS.to_string(), &a.path, &args).output() {
         Ok(out) if out.status.success() => return Ok(()),
         Ok(out) => match String::from_utf8_lossy(&out.stderr).trim() {
             "" => out.status.to_string(),
@@ -459,15 +459,28 @@ fn seed(a: &AddArgs, land_ref: &str, did: &mut Vec<String>) -> Result<(), String
     git(repo, &["update-ref", &tip, &new, &old])?;
     did.push(format!("seeded {names}"));
     did.push(format!("committed the seeded files on {branch}"));
-    if git(repo, &["symbolic-ref", "-q", "HEAD"]).is_ok_and(|head| head == tip) {
+    for tree in checkouts_of(repo, &tip)? {
         for (rel, _) in &missing {
-            follow_head(repo, rel)?;
+            follow_head(&tree, rel)?;
         }
     }
     Ok(())
 }
 
-/// The seeded branch is the checked-out one, so its index would read the new file as a staged
+/// Every working tree, linked ones included, that has `full_ref` checked out.
+fn checkouts_of(repo: &Path, full_ref: &str) -> Result<Vec<PathBuf>, String> {
+    let listed = git(repo, &["worktree", "list", "--porcelain"])?;
+    let branch = format!("branch {full_ref}");
+    Ok(listed
+        .split("\n\n")
+        .filter(|entry| entry.lines().any(|l| l == branch))
+        .filter_map(|entry| entry.lines().find_map(|l| l.strip_prefix("worktree ")))
+        .map(PathBuf::from)
+        .filter(|tree| tree.is_dir())
+        .collect())
+}
+
+/// A tree with the seeded branch checked out would read the new file as a staged
 /// deletion. A file already in the working tree is the user's and keeps its content.
 fn follow_head(repo: &Path, rel: &str) -> Result<(), String> {
     if git_ok(repo, &["ls-files", "--error-unmatch", "--", rel]) {
@@ -1710,6 +1723,64 @@ mod tests {
         let did = add(&a, &both(&g)).unwrap();
         let line = did.iter().find(|d| d.starts_with("could not fetch origin main: ")).unwrap_or_else(|| panic!("{did:?}"));
         assert!(line.ends_with("; the backlog watcher reads fixture BLIND until a fetch succeeds"), "{line}");
+    }
+
+    #[test_id(tdezoi3)]
+    #[test]
+    fn a_linked_worktree_on_the_landing_ref_stays_clean_through_the_seed() {
+        let f = fx();
+        let repo = local_checkout(f._d.path(), false);
+        let linked = f._d.path().join("linked");
+        git(&repo, &["worktree", "add", "-q", &linked.display().to_string(), "local/main"]).unwrap();
+        add(&add_args(&repo, Some("none")), &both(&f)).unwrap();
+        assert_eq!(status(&linked), "");
+        assert!(linked.join(TESTENV_DECL).is_file() && linked.join(UNITS_DECL).is_file());
+        assert_eq!(status(&repo), "");
+        assert!(!repo.join(TESTENV_DECL).exists());
+    }
+
+    #[test_id(tc3bzbz)]
+    #[test]
+    fn a_checkout_already_on_a_local_branch_registers_that_branch() {
+        let f = fx();
+        let repo = local_checkout(f._d.path(), false);
+        git(&repo, &["checkout", "-q", "local/main"]).unwrap();
+        add(&add_args(&repo, Some("none")), &both(&f)).unwrap();
+        assert_eq!(crate::load(&f.toml).unwrap().repo["fixture"].base.as_deref(), Some("local/main"));
+        assert_eq!(status(&repo), "");
+    }
+
+    fn forge_args(repo: &Path) -> AddArgs {
+        let mut a = add_args(repo, None);
+        a.queue = Queue::Forge;
+        a
+    }
+
+    #[test_id(tm4hjpa)]
+    #[test]
+    fn a_forge_repository_gets_its_seed_on_the_local_branch_behind_the_landing_ref() {
+        let f = fx();
+        let repo = repo_with_commit(f._d.path());
+        let main = sha(&repo, "main");
+        git(&repo, &["checkout", "-q", "-b", "feature"]).unwrap();
+        add(&forge_args(&repo), &both(&f)).unwrap();
+        assert_seed_commit_on(&repo, "main", &main);
+        assert_eq!(sha(&repo, "feature"), main);
+        assert_eq!(status(&repo), "");
+        assert!(!git_ok(&repo, &["rev-parse", "--verify", "-q", "refs/heads/origin/main"]));
+    }
+
+    #[test_id(txowid8)]
+    #[test]
+    fn a_forge_repository_without_that_local_branch_is_told_it_was_not_seeded() {
+        let f = fx();
+        let repo = repo_with_commit(f._d.path());
+        git(&repo, &["branch", "-m", "trunk"]).unwrap();
+        let trunk = sha(&repo, "trunk");
+        let did = add(&forge_args(&repo), &both(&f)).unwrap();
+        assert!(did.iter().any(|d| d == &format!("did not seed {TESTENV_DECL}, {UNITS_DECL}: there is no local branch main")), "{did:?}");
+        assert_eq!(sha(&repo, "trunk"), trunk);
+        assert_eq!(status(&repo), "");
     }
 
     #[test_id(tl3p0ac)]
