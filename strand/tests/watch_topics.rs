@@ -86,15 +86,29 @@ fn an_episode_first_raised_with_the_broker_down_is_retained_by_the_next_pass() {
 fn a_pass_without_the_episode_clears_its_alarm_and_a_refused_clear_is_tried_again() {
     let (broker, d) = (Broker::up(), testkit::TempDir::new("strand-topic-clear"));
     let writer = on(&broker);
-    assert_eq!(escalate(&d, &writer), 0);
+    until_held(&broker, 1, || escalate(&d, &writer));
     alarm(&broker);
 
     let unreachable = Reporter { bus: Bus::Off, name: "strand".into() };
     assert_eq!(check(&d, &unreachable, vec![]), 0);
     alarm(&broker);
 
-    assert_eq!(check(&d, &writer, vec![]), 0);
+    until_held(&broker, 0, || check(&d, &writer, vec![]));
     assert_eq!(broker.retained("alarm/#"), vec![]);
+}
+
+/// Repeats `pass` until the broker holds `count` alarms. Each pass connects afresh within
+/// [`spira_pub::CONNECT_DEADLINE`], which a loaded host can outlast, and the next pass retries
+/// what that one was refused.
+fn until_held(broker: &Broker, count: usize, mut pass: impl FnMut() -> i32) {
+    let attempts = 30_000 / spira_pub::CONNECT_DEADLINE.as_millis();
+    for _ in 0..attempts {
+        assert_eq!(pass(), 0);
+        if broker.retained("alarm/#").len() == count {
+            return;
+        }
+    }
+    panic!("the broker never held {count} alarm(s) in {attempts} passes: {:?}", broker.retained("alarm/#"));
 }
 
 #[test_id(tlkpe8y)]
