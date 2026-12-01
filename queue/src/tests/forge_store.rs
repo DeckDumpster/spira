@@ -618,6 +618,26 @@ fn a_pr_whose_auto_merge_cannot_be_armed_stays_open_and_the_open_fails_naming_it
     );
 }
 
+#[test_id(tzm9we9)]
+#[test]
+fn a_batch_pr_on_an_unprotected_base_stays_open_unarmed_and_the_open_succeeds() {
+    let t = forge_world();
+    let line = "unprotected: main requires no status check — run queue protect spira";
+    *t.forge.arm_unprotected.borrow_mut() = Some(line.into());
+    assert_eq!(t.run(&open_args()), 0, "{}", t.err());
+    assert_eq!(
+        record(&t, "spira-20260929T010203Z").1.get("forge.phase"),
+        Some("open")
+    );
+    assert!(t.out().contains("\npr=77\n"), "{}", t.out());
+    assert!(
+        t.err().contains(&format!("queue open-batch: PR 77: {line}")),
+        "{}",
+        t.err()
+    );
+    assert!(!t.err().contains("could not be armed"), "{}", t.err());
+}
+
 #[test_id(td2mlwd)]
 #[test]
 fn a_named_batch_open_is_refused_while_another_holder_leases_it() {

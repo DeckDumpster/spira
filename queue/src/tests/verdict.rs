@@ -2551,6 +2551,9 @@ fn green_on_an_unmoved_base_fast_forwards_lands_every_member_and_cleans_up() {
     let t = T::new(LandMode::Queue);
     t.submitted(&["sp-a", "sp-b"]);
     batch(&t);
+    // Never armed: an unprotected base leaves the batch here, and its own green still lands it.
+    let unarmed = record(&t);
+    t.open_record(&format!("{unarmed}forge.phase=open\n"));
     t.git.set("refs/heads/spira/queue/x", "h1");
     t.git.set("refs/heads/spira/queue/old", "o1");
     t.git.ancestor("spira/queue/old", "origin/main");

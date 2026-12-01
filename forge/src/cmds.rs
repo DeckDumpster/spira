@@ -382,10 +382,13 @@ pub fn pr_red(gh: &dyn Gh, repo: &Path, selector: &str) -> Out {
 
 // ── pr-automerge (new) ───────────────────────────────────────────────────────────────────
 
-/// Arms auto-merge — `land_pr`'s `ghq pr merge --auto --squash` (DESIGN.md §6); `method` is
-/// `merge`, `squash` or `rebase`, empty meaning squash. Silent; exit 0 armed, 1 not armed.
-/// Armed means read back: gh's own exit is not believed until the PR shows an
-/// autoMergeRequest (or has already merged).
+/// [`pr_automerge`]'s exit when it made no merge call because the base requires no check.
+pub const PR_AUTOMERGE_UNPROTECTED: i32 = 3;
+
+/// Arms auto-merge; `method` is `merge`, `squash` or `rebase`, empty meaning squash. Exit 0
+/// armed, 1 not armed, [`PR_AUTOMERGE_UNPROTECTED`] with one `unprotected:` line. On a base
+/// that requires no status check gh merges at once instead of arming, so no merge call is made
+/// there, and only a read-back autoMergeRequest counts as armed: a merged PR does not.
 pub fn pr_automerge(gh: &dyn Gh, repo: &Path, selector: &str, method: &str) -> Out {
     let flag = match method {
         "" | "squash" => "--squash",
@@ -393,29 +396,40 @@ pub fn pr_automerge(gh: &dyn Gh, repo: &Path, selector: &str, method: &str) -> O
         "rebase" => "--rebase",
         _ => return fail(vec![]),
     };
+    let view = |fields: &str| parse(&gh.call(Some(repo), &["pr", "view", selector, "--json", fields]).stdout);
+    let Some(base) = view("baseRefName").and_then(|v| jstr(&v, "baseRefName")).filter(|b| !b.is_empty()) else {
+        return unprotected(repo, "the pull request's base");
+    };
+    if !requires_a_check(gh, repo, &base) {
+        return unprotected(repo, &base);
+    }
     if !gh
         .call(Some(repo), &["pr", "merge", "--auto", flag, selector])
         .ok()
     {
         return fail(vec![]);
     }
-    let r = gh.call(
-        Some(repo),
-        &["pr", "view", selector, "--json", "autoMergeRequest,state"],
-    );
-    match parse(&r.stdout) {
-        Some(v)
-            if jstr(&v, "state").as_deref() == Some("MERGED")
-                || v.get("autoMergeRequest").is_some_and(|a| !a.is_null()) =>
-        {
-            ok(vec![])
-        }
+    match view("autoMergeRequest,state") {
+        Some(v) if v.get("autoMergeRequest").is_some_and(|a| !a.is_null()) => ok(vec![]),
         _ => fail(vec![]),
     }
 }
 
+/// True only when the forge positively shows a required status check; any other answer is no.
+fn requires_a_check(gh: &dyn Gh, repo: &Path, base: &str) -> bool {
+    let path = format!("repos/{{owner}}/{{repo}}/branches/{base}/protection/required_status_checks");
+    let r = gh.call(Some(repo), &["api", &path]);
+    r.ok() && parse(&r.stdout).is_some_and(|v| ["checks", "contexts"].iter().any(|k| v.get(*k).and_then(Value::as_array).is_some_and(|a| !a.is_empty())))
+}
+
+fn unprotected(repo: &Path, base: &str) -> Out {
+    let name = crate::client::repo_name(repo);
+    Out { code: PR_AUTOMERGE_UNPROTECTED, lines: vec![format!("unprotected: {base} requires no status check — run queue protect {name}")] }
+}
+
 /// The reconciler: arms every open batch PR (`spira/queue/*`) that has no auto-merge
-/// request. One `armed <n>` / `failed <n>` line per PR touched; exit 1 if any failed.
+/// request. One `armed <n>` / `unprotected <n>` / `failed <n>` line per PR touched; exit 1 if
+/// any failed.
 pub fn pr_arm_queue(gh: &dyn Gh, repo: &Path, method: &str) -> Out {
     let r = gh.call(
         Some(repo),
@@ -448,11 +462,13 @@ pub fn pr_arm_queue(gh: &dyn Gh, repo: &Path, method: &str) -> Out {
         if !batch || !unarmed {
             continue;
         }
-        if pr_automerge(gh, repo, &n, method).code == 0 {
-            lines.push(format!("armed {n}"));
-        } else {
-            bad = true;
-            lines.push(format!("failed {n}"));
+        match pr_automerge(gh, repo, &n, method).code {
+            0 => lines.push(format!("armed {n}")),
+            PR_AUTOMERGE_UNPROTECTED => lines.push(format!("unprotected {n}")),
+            _ => {
+                bad = true;
+                lines.push(format!("failed {n}"));
+            }
         }
     }
     if bad {

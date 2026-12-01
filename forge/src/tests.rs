@@ -1108,6 +1108,23 @@ fn pr_list_open_lists_every_open_pr_with_its_branch() {
 
 const ARMED: &str = r#"{"autoMergeRequest":{"mergeMethod":"MERGE"},"state":"OPEN"}"#;
 const UNARMED: &str = r#"{"autoMergeRequest":null,"state":"OPEN"}"#;
+const MERGED_UNREQUESTED: &str = r#"{"autoMergeRequest":null,"state":"MERGED"}"#;
+const PROTECTION: &str = "repos/{owner}/{repo}/branches/trunk/protection/required_status_checks";
+const UNPROTECTED_LINE: &str = "unprotected: trunk requires no status check — run queue protect repo-does-not-need-to-exist";
+
+fn based_on_trunk(gh: &FakeGh, selector: &str) {
+    gh.on(&["pr", "view", selector, "--json", "baseRefName"], 0, r#"{"baseRefName":"trunk"}"#);
+}
+
+/// The PR's base requires a status check.
+fn protected(gh: &FakeGh, selector: &str) {
+    based_on_trunk(gh, selector);
+    gh.on(&["api", PROTECTION], 0, r#"{"contexts":[],"checks":[{"context":"gate"}]}"#);
+}
+
+fn merge_calls(gh: &FakeGh) -> usize {
+    gh.calls.borrow().iter().filter(|c| c.starts_with(&["pr".to_string(), "merge".to_string()])).count()
+}
 
 #[test_id(t9y9m54)]
 #[test]
@@ -1122,6 +1139,7 @@ fn pr_comment_reports_gh_s_exit() {
 #[test]
 fn pr_automerge_arms_squash_and_reports_gh_s_exit() {
     let gh = FakeGh::default();
+    protected(&gh, "spira/sp-a");
     gh.on(&["pr", "merge", "--auto", "--squash", "spira/sp-a"], 0, "");
     gh.on(
         &[
@@ -1136,8 +1154,10 @@ fn pr_automerge_arms_squash_and_reports_gh_s_exit() {
     );
     assert_eq!(pr_automerge(&gh, repo(), "spira/sp-a", "").code, 0);
     let gh2 = FakeGh::default();
+    protected(&gh2, "spira/sp-a");
     assert_eq!(pr_automerge(&gh2, repo(), "spira/sp-a", "").code, 1);
     let gh3 = FakeGh::default();
+    protected(&gh3, "7");
     gh3.on(&["pr", "merge", "--auto", "--merge", "7"], 0, "");
     gh3.on(
         &["pr", "view", "7", "--json", "autoMergeRequest,state"],
@@ -1152,6 +1172,7 @@ fn pr_automerge_arms_squash_and_reports_gh_s_exit() {
 #[test]
 fn pr_automerge_is_not_armed_until_the_pr_shows_the_request() {
     let gh = FakeGh::default();
+    protected(&gh, "7");
     gh.on(&["pr", "merge", "--auto", "--merge", "7"], 0, "");
     gh.on(
         &["pr", "view", "7", "--json", "autoMergeRequest,state"],
@@ -1159,14 +1180,62 @@ fn pr_automerge_is_not_armed_until_the_pr_shows_the_request() {
         UNARMED,
     );
     assert_eq!(pr_automerge(&gh, repo(), "7", "merge").code, 1);
-    let gh2 = FakeGh::default();
-    gh2.on(&["pr", "merge", "--auto", "--merge", "7"], 0, "");
-    gh2.on(
-        &["pr", "view", "7", "--json", "autoMergeRequest,state"],
+}
+
+#[test_id(thjrs6g)]
+#[test]
+fn pr_automerge_that_merged_instead_of_arming_is_not_armed() {
+    let gh = FakeGh::default();
+    protected(&gh, "7");
+    gh.on(&["pr", "merge", "--auto", "--merge", "7"], 0, "");
+    gh.on(&["pr", "view", "7", "--json", "autoMergeRequest,state"], 0, MERGED_UNREQUESTED);
+    assert_eq!(pr_automerge(&gh, repo(), "7", "merge").code, 1);
+}
+
+#[test_id(txavw2z)]
+#[test]
+fn pr_automerge_on_a_base_that_requires_no_check_never_calls_pr_merge() {
+    for (code, answer) in [
+        (1, r#"{"message":"Branch not protected"}"#),
+        (1, r#"{"checks":[{"context":"gate"}]}"#),
+        (0, "not json"),
+        (0, r#"{"contexts":[],"checks":[]}"#),
+        (0, r#"{"strict":true}"#),
+    ] {
+        let gh = FakeGh::default();
+        based_on_trunk(&gh, "7");
+        gh.on(&["api", PROTECTION], code, answer);
+        gh.on(&["pr", "merge", "--auto", "--merge", "7"], 0, "");
+        gh.on(&["pr", "view", "7", "--json", "autoMergeRequest,state"], 0, MERGED_UNREQUESTED);
+        let o = pr_automerge(&gh, repo(), "7", "merge");
+        assert_eq!((o.code, o.lines), (3, vec![UNPROTECTED_LINE.to_string()]), "{code} {answer}");
+        assert_eq!(merge_calls(&gh), 0, "{:?}", gh.calls.borrow());
+    }
+    let no_base = FakeGh::default();
+    assert_eq!(pr_automerge(&no_base, repo(), "7", "merge").code, 3);
+    assert_eq!(merge_calls(&no_base), 0);
+    let contexts_only = FakeGh::default();
+    based_on_trunk(&contexts_only, "7");
+    contexts_only.on(&["api", PROTECTION], 0, r#"{"contexts":["gate"]}"#);
+    pr_automerge(&contexts_only, repo(), "7", "merge");
+    assert_eq!(merge_calls(&contexts_only), 1);
+}
+
+#[test_id(twjrb5k)]
+#[test]
+fn pr_arm_queue_reports_an_unprotected_batch_pr_without_failing() {
+    let gh = FakeGh::default();
+    gh.on(
+        &["pr", "list", "--state", "open", "--json", "number,headRefName,autoMergeRequest"],
         0,
-        r#"{"autoMergeRequest":null,"state":"MERGED"}"#,
+        r#"[{"number":1,"headRefName":"spira/queue/a","autoMergeRequest":null}]"#,
     );
-    assert_eq!(pr_automerge(&gh2, repo(), "7", "merge").code, 0);
+    based_on_trunk(&gh, "1");
+    gh.on(&["api", PROTECTION], 1, r#"{"message":"Branch not protected"}"#);
+    gh.on(&["pr", "merge", "--auto", "--merge", "1"], 0, "");
+    let o = pr_arm_queue(&gh, repo(), "merge");
+    assert_eq!((o.code, o.lines), (0, vec!["unprotected 1".to_string()]));
+    assert_eq!(merge_calls(&gh), 0);
 }
 
 #[test_id(tvnzvu5)]
@@ -1187,6 +1256,7 @@ fn pr_arm_queue_arms_only_unarmed_batch_prs() {
             {"number":2,"headRefName":"spira/queue/b","autoMergeRequest":{"mergeMethod":"MERGE"}},
             {"number":3,"headRefName":"spira/sp-x","autoMergeRequest":null}]"#,
     );
+    protected(&gh, "1");
     gh.on(&["pr", "merge", "--auto", "--merge", "1"], 0, "");
     gh.on(
         &["pr", "view", "1", "--json", "autoMergeRequest,state"],
@@ -1196,6 +1266,7 @@ fn pr_arm_queue_arms_only_unarmed_batch_prs() {
     let o = pr_arm_queue(&gh, repo(), "merge");
     assert_eq!((o.code, o.lines), (0, vec!["armed 1".to_string()]));
     let none = FakeGh::default();
+    protected(&none, "1");
     none.on(
         &[
             "pr",
