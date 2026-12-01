@@ -183,6 +183,19 @@ mod tests {
         assert_eq!(super::super::tree_channel(d), None);
     }
 
+    #[test_id(tkz63th)]
+    #[test]
+    fn the_workspace_toolchain_declares_clippy_and_keeps_its_channel_readable() {
+        let (_, text) = super::super::INPUTS.iter().find(|(name, _)| *name == "rust-toolchain.toml").unwrap();
+        let manifest: toml::Value = toml::from_str(text).unwrap();
+        let toolchain = &manifest["toolchain"];
+        let components = toolchain.get("components").and_then(|c| c.as_array());
+        assert!(components.is_some_and(|c| c.iter().any(|v| v.as_str() == Some("clippy"))), "no clippy in {toolchain}");
+        let tmp = testkit::TempDir::new("tc-workspace");
+        std::fs::write(tmp.path().join("rust-toolchain.toml"), text).unwrap();
+        assert_eq!(super::super::tree_channel(tmp.path()).as_deref(), toolchain["channel"].as_str());
+    }
+
     const APT: &str = "apt-get install -y -qq podman git bubblewrap";
     const HEAD: &str = "#!/bin/bash\napt-get update -qq\napt-get install -y -qq podman git bubblewrap\nsystemctl enable ssh\n";
     const APT_DIFF: &str = "-apt-get install -y -qq podman git\n+apt-get install -y -qq podman git bubblewrap\n";

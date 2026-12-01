@@ -3,5 +3,7 @@
 # from this workspace resolve to the same version CI does — a local `cargo
 # build` on a newer host toolchain cannot silently re-resolve Cargo.lock to a
 # crate the gate's toolchain cannot parse.
+# It also names the components the checks and the gate fences use.
 [toolchain]
 channel = "1.99.1"
+components = ["clippy"]
