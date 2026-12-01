@@ -65,6 +65,7 @@ disk on a fixed cadence regardless of any finding.
 | `reconciler-alert` | The engine's alert rules as a program; no caller in the harness | [README](../../reconciler-alert/README.md) |
 | `desired-state` | The desired-state composite and the section and intent schemas | [README](../../desired-state/README.md) |
 | `heimdall` | Judges whether the loop is running; conditions and alarm topics | [README](../../heimdall/README.md) |
+| `czar-pass` | Refuses a Czar default that disables or relaxes a check (`--lint-default`); detects nothing | [README](../../czar-pass/README.md) |
 | `strand` | Why work is not moving, per partition; dwarf liveness probes | [README](../../strand/README.md) |
 | `watchtower` | The Ops sweep, twelve host detectors raising alarms, the `Host` section | [README](../../watchtower/README.md) |
 | `perf-watch` | Times read commands end to end against a budget | [README](../../perf-watch/README.md) |
