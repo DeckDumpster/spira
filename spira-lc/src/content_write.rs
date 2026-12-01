@@ -1005,15 +1005,16 @@ fn create(w: &Writer, c: &Create) -> Result<Option<String>, Failure> {
     let config = rows(w, &format!("SELECT `key` AS k, value AS v FROM {db}.config WHERE `key` IN ('issue_prefix', 'issue_id_mode', 'max_collision_prob', 'min_hash_length', 'max_hash_length', 'types.custom', 'allowed_prefixes')"))?;
     let conf = |k: &str| config.iter().find(|r| cell(r, "k") == k).map(|r| cell(r, "v")).filter(|v| !v.is_empty());
     let Some(prefix) = conf("issue_prefix") else {
-        return Ok(None);
+        return Err(Failure::Store("no bead id can be allocated: the store has no issue_prefix".into()));
     };
     if conf("issue_id_mode").as_deref() == Some("counter") {
-        return Ok(None);
+        return Err(Failure::Store("no bead id can be allocated: the store counts its ids, which the SQL writer does not serve".into()));
     }
-    if !TYPES.contains(&c.issue_type.as_str()) {
-        let table = rows(w, &format!("SELECT name FROM {db}.custom_types")).unwrap_or_default().iter().map(|r| cell(r, "name")).collect::<Vec<_>>();
-        let listed = conf("types.custom").unwrap_or_default();
-        if !table.contains(&c.issue_type) && !listed.split(',').any(|t| t.trim() == c.issue_type) {
+    let listed = conf("types.custom").unwrap_or_default();
+    if !TYPES.contains(&c.issue_type.as_str()) && !listed.split(',').any(|t| t.trim() == c.issue_type) {
+        // A table that cannot be read settles nothing: the type is not refused on it.
+        let table = rows(w, &format!("SELECT name FROM {db}.custom_types"))?;
+        if !table.iter().any(|r| cell(r, "name") == c.issue_type) {
             return Ok(None);
         }
     }
