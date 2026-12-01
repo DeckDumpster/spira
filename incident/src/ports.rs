@@ -4,6 +4,7 @@
 //! without a database.
 
 use crate::decide::{BeadRow, Scope};
+use spira_config::fact_kind::{self, FactKind};
 use spira_store::incident::{Payload, Recorded, Row};
 
 /// The control store's unfiled incidents (`spira-lc incidents`). Each call is one store call.
@@ -72,20 +73,20 @@ pub trait Bd {
     /// incident" from "the database could not be reached" when the dedup scan is empty.
     fn reachable(&self, db: &str) -> bool;
     /// One attempt-history fact in the lifecycle event log (`spira-lc fact add`), true when written.
-    fn fact(&self, id: &str, kind: &str, cause: &str) -> bool;
+    fn fact(&self, id: &str, kind: FactKind, cause: &str) -> bool;
     /// How many facts of `kind` the log holds for `id`; None when it could not be read.
     fn fact_count(&self, id: &str, kind: &str) -> Option<usize>;
 }
 
 /// The recurrence counter (`bump_recur`/`recurs_of`): `recurred` facts in the lifecycle event log.
 pub fn bump_recur(bd: &dyn Bd, id: &str, cause: &str) -> bool {
-    bd.fact(id, "recurred", cause)
+    bd.fact(id, fact_kind::RECURRED, cause)
 }
 
 /// `None` means the log could not be read and the count is genuinely unknown (blind), never 0 —
 /// law-absence-needs-a-positive-control (sp-39yd3).
 pub fn recurs_of(bd: &dyn Bd, id: &str) -> Option<u32> {
-    bd.fact_count(id, "recurred").map(|n| n as u32)
+    bd.fact_count(id, fact_kind::RECURRED.as_str()).map(|n| n as u32)
 }
 
 pub trait Mailer {

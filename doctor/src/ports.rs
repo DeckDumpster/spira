@@ -6,6 +6,8 @@
 
 use std::path::{Path, PathBuf};
 
+use spira_config::fact_kind::FactKind;
+
 /// `dolt_mode` / `dolt_server_host` / `dolt_server_port` from a store's `metadata.json`.
 #[derive(Debug, Clone, Default)]
 pub struct StoreMeta {
@@ -77,7 +79,7 @@ pub trait World {
     /// The first bead id `content list --limit 1 --json` returns, or None.
     fn bd_first_id(&self) -> Option<String>;
     /// `_bump_write_event_try <id> <event-type> <actor>` (lib.sh seam) -> whether it wrote.
-    fn bump_write_event_try(&self, id: &str, etype: &str, actor: &str) -> bool;
+    fn bump_write_event_try(&self, id: &str, kind: FactKind, actor: &str) -> bool;
     /// `_counter_events_query <id> <event-type>` (lib.sh seam) -> a decimal count, or "?" on
     /// a read failure — matching bash's own "never choke on a non-digit" guard.
     fn counter_events_query(&self, id: &str, etype: &str) -> String;

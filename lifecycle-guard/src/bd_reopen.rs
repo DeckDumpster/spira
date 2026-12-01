@@ -53,7 +53,7 @@ pub fn scan_text(rel: &str, text: &str) -> Vec<Finding> {
             break;
         }
         // A const/static table is data, not a call: a list of fact kinds naming "reopen" hands
-        // nothing to bd (law-a-matcher-reads-code-not-prose; spira-lc/src/facts.rs KINDS).
+        // nothing to bd (law-a-matcher-reads-code-not-prose; spira-config/src/fact_kind.rs).
         let decl = n.trim_start();
         if ["const ", "pub const ", "static ", "pub static "].iter().any(|p| decl.starts_with(p)) {
             continue;

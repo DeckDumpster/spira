@@ -1,6 +1,7 @@
 //! The production [`World`]: git, the helper scripts, lib.sh, flock, the filesystem.
 
 use spira_config::bounded::Counted as _;
+use spira_config::fact_kind;
 use crate::compose::{self, Changed};
 use crate::ports::{Ctx, Merge, TargetOutcome, World};
 use crate::telemetry::{BuildDir, BuilderMiss, PoolMiss};
@@ -918,7 +919,7 @@ impl World for Real {
     }
     fn lc_gate_start(&self, bead: &str) {
         let _ = spira_config::bounded::bounded("spira-lc")
-            .args(["fact", "add", bead, "--kind", "gate-start", "--actor", "gate"])
+            .args(["fact", "add", bead, "--kind", fact_kind::GATE_START.as_str(), "--actor", "gate"])
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .stdout(Stdio::null())
@@ -1189,7 +1190,7 @@ impl World for Real {
     }
     fn lc_build_dir(&self, bead: &str) -> Option<(String, PathBuf)> {
         let out = spira_config::bounded::bounded("spira-lc")
-            .args(["fact", "list", "--ids", bead, "--kinds", "build-dir"])
+            .args(["fact", "list", "--ids", bead, "--kinds", fact_kind::BUILD_DIR.as_str()])
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .output()

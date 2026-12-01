@@ -10,6 +10,7 @@ use crate::cli::Text;
 use crate::model::LandMode;
 use crate::ports::{ref_branch, Emit};
 use crate::records;
+use spira_config::fact_kind;
 
 /// conf.sh's spira_gate_outcome.
 pub fn gate_outcome(rc: i32) -> &'static str {
@@ -317,7 +318,7 @@ fn checks_proven(
                     .collect();
                 let cause = format!("{check} at {tip} not run: every test the ejection named is disabled in the test registry now: {}", named.join("; "));
                 w.out(format!("queue.sh {verb}: {cause}"));
-                if let Err((rc, e)) = w.lc.fact(id, spira_config::fact_kind::CHECK_WAIVED_DISABLED, by, &cause) {
+                if let Err((rc, e)) = w.lc.fact(id, fact_kind::CHECK_WAIVED_DISABLED, by, &cause) {
                     w.err(format!("queue.sh {verb}: cannot record the waiver of {check}: rc={rc}: {e} — refused"));
                     return None;
                 }
@@ -416,7 +417,7 @@ fn drop_deleted_suites(w: &World, c: &Ctx, id: &str, by: &str) -> bool {
     };
     let record = |cause: &str| {
         w.out(format!("queue.sh resubmit: {cause}"));
-        w.lc.fact(id, "suite-dropped", by, cause).map_err(|(rc, e)| format!("rc={rc}: {e}"))
+        w.lc.fact(id, fact_kind::SUITE_DROPPED, by, cause).map_err(|(rc, e)| format!("rc={rc}: {e}"))
     };
     match spira_config::proof::drop_deleted_suites(&c.s.run, id, root, landref, &record) {
         Ok(_) => true,
@@ -1029,7 +1030,7 @@ pub fn rework(w: &World, id: &str, repo: Option<&str>, by: &str, reason: &Text) 
         ));
         return FAIL;
     }
-    if let Err((rc, e)) = w.lc.fact(id, spira_config::send_back::KIND, by, &spira_config::send_back::encode(&tip, &reason)) {
+    if let Err((rc, e)) = w.lc.fact(id, fact_kind::SEND_BACK, by, &spira_config::send_back::encode(&tip, &reason)) {
         w.err(format!("queue.sh rework: {id} is sent back, but its send-back fact was not recorded (rc={rc}): {e}"));
     }
     w.lib.comment(

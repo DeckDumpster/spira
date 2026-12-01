@@ -124,7 +124,7 @@ impl Seam for LibSeam {
         }
         let db = (self.cfg)("SPIRA_DB")?;
         let cause = if cause.is_empty() { "unrecorded" } else { cause };
-        (self.claim)(&["write-event", id, "poison.cleared", cause, "--db", &db].map(String::from));
+        (self.claim)(&["write-event", id, spira_config::fact_kind::POISON_CLEARED.as_str(), cause, "--db", &db].map(String::from));
         Ok(())
     }
 

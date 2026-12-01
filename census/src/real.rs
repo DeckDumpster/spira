@@ -125,7 +125,7 @@ impl Real {
     // batch-job: census report, bounded at 30 s.
     fn fact_rows(&self, since: Option<i64>) -> Result<Vec<crate::facts::FactRow>, String> {
         let mut cmd = Command::new("timeout");
-        cmd.arg("30").arg(&self.lc).args(["fact", "list", "--kinds", crate::facts::KINDS]);
+        cmd.arg("30").arg(&self.lc).args(["fact", "list", "--kinds", &crate::facts::kinds()]);
         if let Some(t) = since.filter(|&t| t > 0) {
             cmd.args(["--since", &t.to_string()]);
         }

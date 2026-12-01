@@ -6,6 +6,7 @@
 //! derives is captured ONCE at startup, so every check reads a consistent snapshot rather than re-sourcing per call.
 
 use crate::ports::{Placement, RootScan, RootWriter, StoreMeta, World};
+use spira_config::fact_kind::FactKind;
 use std::collections::BTreeMap;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
@@ -325,13 +326,13 @@ impl World for Real {
         let text = String::from_utf8_lossy(&out.stdout);
         first_json_id(&text)
     }
-    fn bump_write_event_try(&self, id: &str, etype: &str, actor: &str) -> bool {
+    fn bump_write_event_try(&self, id: &str, kind: FactKind, actor: &str) -> bool {
         let script = format!(
             ". \"{}/conf.sh\" >/dev/null 2>&1; . \"{}/lib.sh\" >/dev/null 2>&1; _bump_write_event_try \"$1\" \"$2\" \"$3\"",
             self.home.display(),
             self.home.display()
         );
-        spira_config::bounded::bounded("bash").arg("-c").arg(script).arg("--").arg(id).arg(etype).arg(actor).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
+        spira_config::bounded::bounded("bash").arg("-c").arg(script).arg("--").arg(id).arg(kind.as_str()).arg(actor).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
     }
     fn counter_events_query(&self, id: &str, etype: &str) -> String {
         let out = self.seam("_counter_events_query \"$1\" \"$2\"", &[id, etype]);

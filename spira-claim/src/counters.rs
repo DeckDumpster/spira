@@ -16,6 +16,7 @@
 //! threshold/label/lifecycle/note machinery around it.
 
 use serde_json::Value;
+use spira_config::fact_kind::{self, FactKind};
 
 use crate::store::Store;
 use crate::unpoison::bounded_cause;
@@ -28,8 +29,8 @@ use crate::unpoison::bounded_cause;
 
 /// The `spira-lc` argv that appends one fact. Actor and cause are bounded the way the bd
 /// INSERT bounded them, so a hostile cause cannot reshape the argv or the stored record.
-pub fn fact_args(actor: &str, id: &str, etype: &str, cause: &str) -> Vec<String> {
-    ["fact", "add", id, "--kind", etype, "--actor", &bounded_cause(actor), "--cause", &bounded_cause(cause)]
+pub fn fact_args(actor: &str, id: &str, etype: FactKind, cause: &str) -> Vec<String> {
+    ["fact", "add", id, "--kind", etype.as_str(), "--actor", &bounded_cause(actor), "--cause", &bounded_cause(cause)]
         .iter()
         .map(|s| s.to_string())
         .collect()
@@ -37,7 +38,7 @@ pub fn fact_args(actor: &str, id: &str, etype: &str, cause: &str) -> Vec<String>
 
 /// One fact. Callers (the lib.sh shims) enforce `_bump_write_event_try`'s own no-op early
 /// return on an empty `id`/`etype` before ever reaching this — this function always writes.
-pub fn write_event(store: &Store, actor: &str, id: &str, etype: &str, cause: &str) -> Result<(), String> {
+pub fn write_event(store: &Store, actor: &str, id: &str, etype: FactKind, cause: &str) -> Result<(), String> {
     let args = fact_args(actor, id, etype, cause);
     store.lc_run(&args).map(|_| ())
 }
@@ -149,8 +150,8 @@ pub fn thrash_streak_bump(store: &Store, id: &str, tip: &str, note: &str) -> u32
     let prev_streak: u32 = bead_metadata(store, id, "thrash_streak").trim().parse().unwrap_or(0);
     let mut streak = next_streak(&prev_tip, prev_streak, tip);
     if !tip.is_empty() && tip != "?" {
-        let counted = write_event(store, "harness", id, NO_PROGRESS_KIND, tip)
-            .and_then(|()| count_events_at(store, id, NO_PROGRESS_KIND, tip));
+        let counted = write_event(store, "harness", id, fact_kind::NO_PROGRESS, tip)
+            .and_then(|()| count_events_at(store, id, fact_kind::NO_PROGRESS.as_str(), tip));
         if let Ok(n) = counted {
             streak = n.max(1);
         }
@@ -163,8 +164,6 @@ pub fn thrash_streak_bump(store: &Store, id: &str, tip: &str, note: &str) -> u32
     let _ = store.lc_full(&args);
     streak
 }
-
-const NO_PROGRESS_KIND: &str = "no-progress";
 
 fn count_events_at(store: &Store, id: &str, etype: &str, cause: &str) -> Result<u32, String> {
     let args = ["fact".to_string(), "list".to_string(), "--ids".into(), id.to_string(), "--kinds".into(), etype.to_string()];

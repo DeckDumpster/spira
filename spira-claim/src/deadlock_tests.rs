@@ -89,7 +89,7 @@ impl World for Fake {
         self.lc.insert(id.to_string(), r);
         LcApply::Applied
     }
-    fn write_event(&mut self, _id: &str, _event_type: &str, _value: &str) -> Result<(), String> {
+    fn write_event(&mut self, _id: &str, _kind: spira_config::fact_kind::FactKind, _value: &str) -> Result<(), String> {
         unreachable!("deadlocked never writes an event")
     }
     fn clear_ask_history(&mut self, _id: &str) -> Result<(), String> {
@@ -309,7 +309,7 @@ fn still_poisoned_after_apply_is_refused() {
         fn lc_unhold_poison(&mut self, _id: &str, _row: &LcRow, _actor: &str) -> LcApply {
             LcApply::Applied // pretend to release it, but never actually do it — the stuck case
         }
-        fn write_event(&mut self, id: &str, t: &str, v: &str) -> Result<(), String> {
+        fn write_event(&mut self, id: &str, t: spira_config::fact_kind::FactKind, v: &str) -> Result<(), String> {
             World::write_event(&mut self.0, id, t, v)
         }
         fn clear_ask_history(&mut self, id: &str) -> Result<(), String> {

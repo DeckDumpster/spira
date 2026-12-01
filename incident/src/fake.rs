@@ -225,11 +225,11 @@ impl Bd for FakeBd {
     fn reachable(&self, _db: &str) -> bool {
         self.reachable
     }
-    fn fact(&self, id: &str, kind: &str, cause: &str) -> bool {
+    fn fact(&self, id: &str, kind: spira_config::fact_kind::FactKind, cause: &str) -> bool {
         if self.fact_fails {
             return false;
         }
-        self.facts.borrow_mut().push((id.into(), kind.into(), cause.into()));
+        self.facts.borrow_mut().push((id.into(), kind.to_string(), cause.into()));
         true
     }
     fn fact_count(&self, id: &str, kind: &str) -> Option<usize> {

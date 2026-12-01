@@ -2,14 +2,13 @@
 //! count and the poison decision fold, kept on the control store (`control::facts`).
 
 use serde_json::Value;
+use spira_config::fact_kind::{self, FactKind};
 
 use crate::control::facts::Fact;
 use crate::db;
 
 const CANNOT_TELL: i32 = 2;
 const REFUSED: i32 = 3;
-
-pub use spira_config::fact_kind::{KINDS, LONG_KINDS};
 
 pub const CAUSE_MAX: usize = 200;
 pub const READ_MAX: usize = 120;
@@ -31,7 +30,7 @@ fn bounded_long(s: &str) -> String {
     s.chars().filter(|c| *c == '\n' || !c.is_control()).take(LONG_MAX).collect()
 }
 
-pub fn fact_of(key: &str, kind: &str, cause: &str, actor: &str, at: i64) -> Fact {
+pub fn fact_of(key: &str, kind: FactKind, cause: &str, actor: &str, at: i64) -> Fact {
     Fact { bead: key.to_string(), kind: kind.to_string(), cause: cause.to_string(), actor: actor.to_string(), at }
 }
 
@@ -81,19 +80,19 @@ fn cmd_fact(args: &[String], put: Put) -> (i32, String) {
     let (Some(kind), Some(actor)) = (flag(args, "--kind"), flag(args, "--actor")) else {
         return (CANNOT_TELL, "fact add: --kind and --actor are required".into());
     };
-    if !KINDS.contains(&kind.as_str()) {
-        return (REFUSED, format!("fact add: unknown kind {kind:?} (want one of {})", KINDS.join(", ")));
-    }
+    let Some(kind) = FactKind::parse(&kind) else {
+        return (REFUSED, format!("fact add: unknown kind {kind:?} (want one of {})", fact_kind::accepted()));
+    };
     if key.is_empty() || actor.is_empty() {
         return (CANNOT_TELL, "fact add: empty <bead-id> or --actor".into());
     }
     let raw = flag(args, "--cause").unwrap_or_default();
-    let cause = match kind.as_str() {
-        k if LONG_KINDS.contains(&k) => bounded_long(&raw),
-        "build-dir" => bounded_tabbed(&raw),
+    let cause = match kind {
+        k if k.is_long() => bounded_long(&raw),
+        fact_kind::BUILD_DIR => bounded_tabbed(&raw),
         _ => bounded(&raw),
     };
-    match put(&[fact_of(key, &kind, &cause, &bounded(&actor), db::now_epoch())]) {
+    match put(&[fact_of(key, kind, &cause, &bounded(&actor), db::now_epoch())]) {
         Ok(()) => (0, String::new()),
         Err(e) => (CANNOT_TELL, format!("cannot tell: {e}")),
     }
@@ -101,7 +100,7 @@ fn cmd_fact(args: &[String], put: Put) -> (i32, String) {
 
 /// The fact of a submit's `build-dir`: the tip submitted and the directory it was built in.
 pub fn build_dir(bead: &str, tip: &str, dir: &str, actor: &str, at: i64) -> Fact {
-    fact_of(bead, "build-dir", &format!("{tip}\t{dir}"), &bounded(actor), at)
+    fact_of(bead, fact_kind::BUILD_DIR, &format!("{tip}\t{dir}"), &bounded(actor), at)
 }
 
 /// The facts of `ids` of `kinds` after `since`, each bead's oldest first, as rows of
@@ -125,7 +124,7 @@ pub(crate) fn read_on<B: state_store::Backend>(store: &crate::control::store::St
         .filter(|f| kinds.is_empty() || kinds.contains(&f.kind))
         .filter(|f| since.is_none_or(|t| f.at > t))
         .map(|f| {
-            let max = if LONG_KINDS.contains(&f.kind.as_str()) { LONG_MAX } else { READ_MAX };
+            let max = if FactKind::parse(&f.kind).is_some_and(FactKind::is_long) { LONG_MAX } else { READ_MAX };
             serde_json::json!({ "issue_id": f.bead, "event_type": f.kind, "new_value": f.cause.chars().take(max).collect::<String>(), "actor": f.actor, "at": f.at.to_string() })
         })
         .collect())
@@ -177,8 +176,12 @@ mod tests {
         crate::control::store::Store::new(c, 1_000)
     }
 
+    fn known(kind: &str) -> FactKind {
+        FactKind::parse(kind).unwrap()
+    }
+
     fn put(s: &crate::control::store::Store<MemBackend>, bead: &str, kind: &str, cause: &str, at: i64) {
-        append_on(s, &[fact_of(bead, kind, cause, "harness", at)]).unwrap();
+        append_on(s, &[fact_of(bead, known(kind), cause, "harness", at)]).unwrap();
     }
 
     fn argv(a: &[&str]) -> Vec<String> {
@@ -221,23 +224,9 @@ mod tests {
         }
     }
 
-    #[test_id(tgzg9le)]
-    #[test]
-    fn the_send_back_kind_is_accepted_and_is_a_long_kind() {
-        assert!(KINDS.contains(&spira_config::send_back::KIND));
-        assert!(LONG_KINDS.contains(&spira_config::send_back::KIND));
-    }
-
-    #[test_id(t13x1m6)]
-    #[test]
-    fn the_gate_start_kind_the_gate_sends_is_one_the_fact_verb_accepts() {
-        assert!(KINDS.contains(&"gate-start"));
-    }
-
     #[test_id(tmbemi9)]
     #[test]
     fn a_build_dir_fact_keeps_the_tab_between_the_tip_and_the_directory() {
-        assert!(KINDS.contains(&"build-dir"));
         assert_eq!(bounded_tabbed("abc\tb/dir.1\n"), "abc\tb/dir.1");
         assert_eq!(bounded("abc\tdef"), "abcdef", "no other kind keeps a tab");
         assert_eq!(build_dir("sp-a", "abc", "b/dir.3", "builder", 7).cause, "abc\tb/dir.3");
@@ -253,7 +242,6 @@ mod tests {
     #[test_id(toyhnf2)]
     #[test]
     fn a_fast_tier_red_keeps_its_lines_and_reads_back_whole() {
-        assert!(KINDS.contains(&"fast-tier-red"));
         assert!(bounded_long("a\nb").contains('\n'));
         assert_eq!(bounded_long(&"x".repeat(LONG_MAX + 50)).len(), LONG_MAX);
         let s = store();
@@ -289,7 +277,7 @@ mod tests {
                 n if n % 100 == 50 && n < 1_000 => ("eject-failure", floor - 1 - n),
                 n => ("claimed", floor + n),
             };
-            batch.push(fact_of(&format!("sp-{:03}", n % 200), kind, "c", "harness", at));
+            batch.push(fact_of(&format!("sp-{:03}", n % 200), known(kind), "c", "harness", at));
         }
         for chunk in batch.chunks(100) {
             append_on(&s, chunk).unwrap();
@@ -320,7 +308,7 @@ mod tests {
             .map(|n| {
                 fact_of(
                     "sp-b",
-                    if n == 1 { "reclaimed" } else { "requeued" },
+                    if n == 1 { fact_kind::RECLAIMED } else { fact_kind::REQUEUED },
                     "old",
                     "harness",
                     5 + n,

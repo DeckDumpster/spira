@@ -3,10 +3,16 @@
 //! The folds, exclusions, actor filter and since-bound mirror the SQL in `sql.rs`.
 
 use serde_json::Value;
+use spira_config::fact_kind::{self, FactKind};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The kinds the folds read: the `fact list --kinds` filter.
-pub const KINDS: &str = "requeued,reclaimed,recurred,lapsed,reopen";
+/// The kinds the folds read.
+const READ: [FactKind; 5] = [fact_kind::REQUEUED, fact_kind::RECLAIMED, fact_kind::RECURRED, fact_kind::LAPSED, fact_kind::REOPEN];
+
+/// The `fact list --kinds` filter.
+pub fn kinds() -> String {
+    READ.map(FactKind::as_str).join(",")
+}
 
 const BURST_WINDOW_S: i64 = 60;
 
@@ -95,7 +101,7 @@ const FOLDS: [Fold; 5] = [
 ];
 
 fn main_class(r: &FactRow, causes: &[String], desc_folded: bool) -> bool {
-    KINDS.split(',').any(|k| k == r.event_type)
+    READ.iter().any(|k| k.as_str() == r.event_type)
         && !is_merge_conflict(r)
         && !is(r, "reopen", "rebase-conflict")
         && !is(r, "requeued", "rebase-conflict")
@@ -241,7 +247,7 @@ pub fn event_rows(rows: &[FactRow], since: Option<i64>, causes: &[String]) -> St
 pub fn handwritten(rows: &[FactRow]) -> String {
     let mut groups: BTreeMap<(&str, &str, &str), Vec<&FactRow>> = BTreeMap::new();
     for r in rows.iter().filter(|r| {
-        (KINDS.split(',').any(|k| k == r.event_type) || r.event_type == "reopened")
+        (READ.iter().any(|k| k.as_str() == r.event_type) || r.event_type == "reopened")
             && !harness_actor(r)
     }) {
         groups

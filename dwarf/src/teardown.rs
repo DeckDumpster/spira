@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+use spira_config::fact_kind;
+
 use crate::bd;
 use crate::decide::{self, DispositionIn, NoteKey};
 use crate::ledger;
@@ -310,7 +312,7 @@ impl Run<'_> {
             self.log(&format!("{}: {} REOPENED — fast tier harness failure, no attempt charged", self.f(), self.s.bead));
             return;
         }
-        self.record_fact(crate::fast_tier::KIND, &crate::fast_tier::with_tip(&digest, &self.head_tip()));
+        self.record_fact(fact_kind::FAST_TIER_RED, &crate::fast_tier::with_tip(&digest, &self.head_tip()));
         self.bead_reopen("fast-tier-red", &format!("Reopened by dwarf.sh: {br} failed the in-session fast tier (lint, build fence, rebase check) and was not handed to certification.\n\n{digest}\n\n{kept}"));
         self.log(&format!("{}: {} REOPENED — fast tier red, handoff refused", self.f(), self.s.bead));
         self.ledger.write(self.now(), &format!("reopened {} {} fast-tier-red", self.f(), self.s.bead));
@@ -359,7 +361,7 @@ impl Run<'_> {
         if log.contains("cargo check") || log.contains("build-fence") {
             return;
         }
-        self.record_fact("blind-rework", "ended without submitting; never ran cargo check against the last fast-tier red");
+        self.record_fact(fact_kind::BLIND_REWORK, "ended without submitting; never ran cargo check against the last fast-tier red");
         self.note("Blind rework: the previous closeout's fast tier named a compile error, and this session ended without submitting or ever running cargo check against it. Reproduce the error first.");
     }
 

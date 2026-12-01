@@ -144,6 +144,7 @@ use std::collections::{BTreeMap, HashSet};
 use runtime::event::*;
 use runtime::units::{self, UnitRan, UNIT_RAN};
 use serde::{Deserialize, Serialize};
+use spira_config::fact_kind::{self, FactKind};
 use spira_store::lc_call::{LcClient, ThreadReads};
 
 use super::kit::{self, Act, Cadence, Shape};
@@ -543,7 +544,7 @@ fn check2(rows: &[Row], lc: &[sentinel::model::LcRow], snap: &Snapshot, now: i64
         let Some(row) = rows.iter().find(|r| r.id == id) else { continue };
         let expect = lc_row(row).state;
         acts.push(act(LC_EVENT, format!("{id}:{}:HolderDead", row.version), Write { id: id.clone(), expect, version: row.version, kind: sentinel::lifecycle_events::HOLDER_DEAD.into(), ..Write::default() }));
-        acts.push(act(LC_FACT, format!("{id}:reclaimed:stale-lease:{now}"), Write { id: id.clone(), kind: "reclaimed".into(), cause: "stale-lease".into(), ..Write::default() }));
+        acts.push(act(LC_FACT, format!("{id}:reclaimed:stale-lease:{now}"), Write { id: id.clone(), kind: fact_kind::RECLAIMED.as_str().into(), cause: "stale-lease".into(), ..Write::default() }));
         let text = if ago > 0 { format!("Reclaimed by CHECK 2: in_progress with a lease that expired {}m ago and was never released.", ago / 60) } else { "Reclaimed by CHECK 2: the holder's session is gone and never released the claim.".to_string() };
         acts.push(act(CONTENT_NOTE, format!("{id}:{}", text.len()), Write { id, text, ..Write::default() }));
     }
@@ -1078,7 +1079,8 @@ pub fn lc_unhold(e: &Effects, spec: &EffectSpec) -> Result<String, String> {
 
 pub fn lc_fact(e: &Effects, spec: &EffectSpec) -> Result<String, String> {
     let w = write_of(&spec.input, LC_FACT)?;
-    answer(&client(e, spec.deadline_ms), &["fact", "add", &w.id, "--kind", &w.kind, "--actor", "harness", "--cause", &w.cause])
+    let kind = FactKind::parse(&w.kind).ok_or_else(|| format!("{LC_FACT}: unknown fact kind {:?} for {}", w.kind, w.id))?;
+    answer(&client(e, spec.deadline_ms), &["fact", "add", &w.id, "--kind", kind.as_str(), "--actor", "harness", "--cause", &w.cause])
 }
 
 pub fn lc_close(e: &Effects, spec: &EffectSpec) -> Result<String, String> {
@@ -1390,6 +1392,38 @@ mod land_ask_tests {
         for need in ["nothing has completed a landing pass in 7200s", "## Default", "landing gate keeps failing"] {
             assert!(text.contains(need), "{need}: {text}");
         }
+    }
+}
+
+#[cfg(test)]
+mod fact_effect_tests {
+    use super::{lc_fact, Write, LC_FACT};
+    use runtime::event::EffectSpec;
+    use std::os::unix::net::UnixListener;
+
+    /// `lc_fact` for `kind` against a socket that never answers: its result, and whether
+    /// anything connected to send.
+    fn send(kind: &str) -> (Result<String, String>, bool) {
+        let dir = testkit::TempDir::new("sentinel-lc-fact");
+        let sock = dir.path().join("lc.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut e = crate::Effects::default();
+        e.world.lc_socket = sock;
+        let w = Write { id: "sp-a".into(), kind: kind.into(), cause: "stale-lease".into(), ..Write::default() };
+        let r = lc_fact(&e, &EffectSpec::keyed(LC_FACT, "k", serde_json::to_string(&w).unwrap(), 50));
+        (r, listener.accept().is_ok())
+    }
+
+    #[test_id(t9ldxe2)]
+    #[test]
+    fn a_fact_effect_of_an_unknown_kind_is_refused_by_name_and_sends_nothing() {
+        assert!(send("reclaimed").1, "the positive control: an accepted kind is sent");
+
+        let (r, sent) = send("not-a-kind");
+
+        assert!(r.as_ref().is_err_and(|e| e.contains("not-a-kind")), "{r:?}");
+        assert!(!sent);
     }
 }
 

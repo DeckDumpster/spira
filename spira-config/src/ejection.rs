@@ -5,7 +5,8 @@
 
 use std::process::Stdio;
 
-pub const KIND: &str = "eject-failure";
+use crate::fact_kind::{EJECT_FAILURE, SEND_BACK_LOGS};
+
 const TIP_PREFIX: &str = "tip ";
 const FILES_PREFIX: &str = "files ";
 const FILES_CUT_PREFIX: &str = "files-cut ";
@@ -380,10 +381,8 @@ pub fn record(lc: &dyn Fn(&[String]) -> Result<String, String>, bead: &str, tip:
     let d = digest_steps(tip, files, why, steps);
     let prior = prior(lc, now() - LOOKBACK_SECS).unwrap_or_default();
     let d = with_shared(&d, &shared_reds(bead, &d, &prior));
-    lc(&["fact".into(), "add".into(), bead.into(), "--kind".into(), KIND.into(), "--actor".into(), actor.into(), "--cause".into(), d]).map(|_| ())
+    lc(&["fact".into(), "add".into(), bead.into(), "--kind".into(), EJECT_FAILURE.as_str().into(), "--actor".into(), actor.into(), "--cause".into(), d]).map(|_| ())
 }
-
-pub const LOGS_KIND: &str = "send-back-logs";
 
 /// Keeps one entry of `files` and records it as a `send-back-logs` fact on each bead in `beads`.
 /// Answers the entry id; no bead is told of an entry that was not written.
@@ -402,14 +401,14 @@ pub fn keep_sift(lc: &dyn Fn(&[String]) -> Result<String, String>, run: &std::pa
 /// Writes the `send-back-logs` fact naming `id` on each bead.
 pub fn reference(lc: &dyn Fn(&[String]) -> Result<String, String>, beads: &[&str], actor: &str, id: &str) -> Result<(), String> {
     for b in beads {
-        lc(&["fact".into(), "add".into(), (*b).into(), "--kind".into(), LOGS_KIND.into(), "--actor".into(), actor.into(), "--cause".into(), id.into()])?;
+        lc(&["fact".into(), "add".into(), (*b).into(), "--kind".into(), SEND_BACK_LOGS.as_str().into(), "--actor".into(), actor.into(), "--cause".into(), id.into()])?;
     }
     Ok(())
 }
 
 /// The `eject-failure` digests recorded since `since`, as (bead, digest).
 pub fn prior(lc: &dyn Fn(&[String]) -> Result<String, String>, since: i64) -> Result<Vec<(String, String)>, String> {
-    lc(&["fact".into(), "list".into(), "--kinds".into(), KIND.into(), "--since".into(), since.to_string()]).map(|o| prior_digests(&o))
+    lc(&["fact".into(), "list".into(), "--kinds".into(), EJECT_FAILURE.as_str().into(), "--since".into(), since.to_string()]).map(|o| prior_digests(&o))
 }
 
 fn prior_digests(facts_json: &str) -> Vec<(String, String)> {
@@ -624,7 +623,7 @@ mod tests {
     #[test]
     fn record_writes_the_fact_after_reading_prior_reds() {
         let first = digest("t1", &["x.rs".into()], OUT);
-        let facts = serde_json::json!([{"issue_id": "sp-a", "event_type": KIND, "new_value": first}]).to_string();
+        let facts = serde_json::json!([{"issue_id": "sp-a", "event_type": EJECT_FAILURE.as_str(), "new_value": first}]).to_string();
         let calls: RefCell<Vec<Vec<String>>> = RefCell::new(Vec::new());
         let lc = |a: &[String]| {
             calls.borrow_mut().push(a.to_vec());
@@ -782,7 +781,7 @@ mod tests {
         let calls = calls.borrow();
         assert_eq!(calls.len(), 2);
         for (c, b) in calls.iter().zip(["sp-a", "sp-b"]) {
-            assert_eq!(c[..7], ["fact", "add", b, "--kind", LOGS_KIND, "--actor", "round"].map(String::from));
+            assert_eq!(c[..7], ["fact", "add", b, "--kind", SEND_BACK_LOGS.as_str(), "--actor", "round"].map(String::from));
             assert_eq!(c[8], id);
         }
         assert!(crate::sendback::read(run.path(), &id, "pass_x.out").is_ok());

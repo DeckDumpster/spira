@@ -833,8 +833,9 @@ pub fn check_events_probe(w: &dyn World) -> Vec<Line> {
             "This is expected on a store that has not been used yet. The probe resumes once a bead exists.",
         )];
     };
-    let etype = "__doctor_probe__";
-    let wrote = w.bump_write_event_try(&id, etype, "doctor");
+    let kind = spira_config::fact_kind::DOCTOR_PROBE;
+    let etype = kind.as_str();
+    let wrote = w.bump_write_event_try(&id, kind, "doctor");
     let count = w.counter_events_query(&id, etype);
     let count_positive = count.parse::<i64>().map(|n| n > 0).unwrap_or(false);
     if count_positive {
