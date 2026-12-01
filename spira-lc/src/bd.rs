@@ -20,7 +20,8 @@ pub(crate) fn record_call(args: &[&str], started: std::time::Instant, ok: bool) 
     use spira_otel::metrics::{MetricsSink, Point};
     let Ok(endpoint) = spira_config::process::cfg("SPIRA_METRICS_ENDPOINT") else { return };
     let verb = verb_of(args);
-    MetricsSink::new(Some(&endpoint), "spira-lc", std::time::Duration::from_millis(250)).push(
+    spira_lc::metrics_handoff::push(
+        &MetricsSink::new(Some(&endpoint), "spira-lc", std::time::Duration::from_millis(250)),
         &[Point::Count { name: "spira_bead_store_calls", value: 1 }, Point::Seconds { name: "spira_bead_store_call_seconds", value: started.elapsed().as_secs_f64() }],
         &[("verb", verb), ("outcome", if ok { "ok" } else { "error" })],
     );
@@ -428,7 +429,8 @@ pub fn edges(id: &str) -> Result<Vec<(String, String)>, String> {
 pub fn record_event(name: &'static str, op: &str) {
     use spira_otel::metrics::{MetricsSink, Point};
     let Ok(endpoint) = spira_config::process::cfg("SPIRA_METRICS_ENDPOINT") else { return };
-    MetricsSink::new(Some(&endpoint), "spira-lc", std::time::Duration::from_millis(250)).push(&[Point::Count { name, value: 1 }], &[("op", op)]);
+    let sink = MetricsSink::new(Some(&endpoint), "spira-lc", std::time::Duration::from_millis(250));
+    spira_lc::metrics_handoff::push(&sink, &[Point::Count { name, value: 1 }], &[("op", op)]);
 }
 
 pub fn label_add(id: &str, label: &str) -> Result<(), String> {

@@ -194,7 +194,8 @@ fn outcome(a: &Answer) -> (&'static str, &str) {
 
 pub fn record(sink: &MetricsSink, verb: &str, kind: &str, a: &Answer) {
     let (name, reason) = outcome(a);
-    sink.push(
+    crate::metrics_handoff::push(
+        sink,
         &[Point::Count { name, value: 1 }],
         &[("verb", verb), ("kind", kind), ("reason", reason)],
     );

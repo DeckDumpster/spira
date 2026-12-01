@@ -517,6 +517,17 @@ impl Collector {
         }
     }
 
+    /// Whether the sender of held post `index` still waits for its answer. For a collector
+    /// that has hung since it started, where each post has its held connection.
+    pub fn sender_waits(&self, index: usize) -> bool {
+        let mut g = self.held.0.lock().unwrap();
+        let conn = &mut g.conns[index];
+        conn.set_nonblocking(true).unwrap();
+        let read = conn.read(&mut [0u8; 1]);
+        conn.set_nonblocking(false).unwrap();
+        matches!(read, Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+    }
+
     pub fn posts(&self) -> Vec<Post> {
         self.held.0.lock().unwrap().posts.clone()
     }

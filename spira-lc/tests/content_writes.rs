@@ -380,6 +380,25 @@ fn with_a_provisioned_writer_every_note_and_label_verb_writes_in_sql_and_starts_
     }
 }
 
+#[test_id(t3ulvxl)]
+#[test]
+fn a_content_write_is_answered_while_the_metrics_sink_still_stalls_its_push() {
+    let Some(store) = Store::up() else { return };
+    let id = store.create_bead();
+    let writer = store.dir.join("writer.credential");
+    let sink = Collector::hanging();
+    let mut lc = Lc::with_keys(&store, "stall", &writer.display().to_string(), &[("SPIRA_METRICS_ENDPOINT", sink.addr())]);
+    provision(&lc);
+    lc.admin("admin-provision-writer");
+    lc.serve();
+    let (rc, out) = lc.settled(&["content", "note", &id, "written past a stalled sink"], None);
+    assert_eq!(rc, 0, "{out}");
+    let store_call = |posts: &[Post]| posts.iter().position(|p| p.body.windows(22).any(|w| w == b"spira_bead_store_calls"));
+    assert!(sink.wait_until(|posts| store_call(posts).is_some(), Duration::from_secs(30)), "the write pushes its store call");
+    let push = store_call(&sink.posts()).unwrap();
+    assert!(sink.sender_waits(push), "the answer waited for the sink: the pusher had given up on its push before it arrived");
+}
+
 #[test_id(tp4mu6r)]
 #[test]
 fn a_content_write_against_a_store_with_no_writer_key_is_refused_by_the_key_and_starts_no_bd() {

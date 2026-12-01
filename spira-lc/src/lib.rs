@@ -8,6 +8,7 @@ extern crate spira_test_id;
 pub mod effect_ledger;
 pub mod goodput;
 pub mod keys;
+pub mod metrics_handoff;
 pub mod rc;
 pub mod sections;
 
