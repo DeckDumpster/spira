@@ -454,9 +454,9 @@ impl Tools for FakeTools {
     fn forge_pr_red(&self, _: &Path, _: &str) -> Option<crate::ports::PrRed> {
         None
     }
-    fn forge_pr_automerge(&self, _: &Path, selector: &str) -> bool {
+    fn forge_pr_automerge(&self, _: &Path, selector: &str) -> Result<(), String> {
         self.forge_calls.borrow_mut().push(format!("pr-automerge {selector}"));
-        self.forge_automerge_ok.get()
+        if self.forge_automerge_ok.get() { Ok(()) } else { Err(String::new()) }
     }
 }
 
@@ -2071,7 +2071,7 @@ impl Tools for Injecting<'_> {
     fn forge_pr_red(&self, r: &Path, s: &str) -> Option<crate::ports::PrRed> {
         self.t.forge_pr_red(r, s)
     }
-    fn forge_pr_automerge(&self, r: &Path, s: &str) -> bool {
+    fn forge_pr_automerge(&self, r: &Path, s: &str) -> Result<(), String> {
         self.t.forge_pr_automerge(r, s)
     }
 }

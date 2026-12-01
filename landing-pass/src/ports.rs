@@ -177,8 +177,9 @@ pub trait Tools {
     /// `forge pr-red <repo> <selector>` → the PR's red required check, or None when it is
     /// not red or cannot be read.
     fn forge_pr_red(&self, repo: &Path, selector: &str) -> Option<PrRed>;
-    /// `forge pr-automerge <repo> <selector>` → armed?
-    fn forge_pr_automerge(&self, repo: &Path, selector: &str) -> bool;
+    /// `forge pr-automerge <repo> <selector>`: `Ok` armed; `Err` what the forge printed, which is
+    /// its `unprotected:` line when the base requires no status check and may be empty otherwise.
+    fn forge_pr_automerge(&self, repo: &Path, selector: &str) -> Result<(), String>;
 }
 
 pub trait Procs {

@@ -1329,10 +1329,11 @@ impl Tools for RealTools {
         }
         crate::ports::PrRed::parse(&String::from_utf8_lossy(&so))
     }
-    fn forge_pr_automerge(&self, repo: &Path, selector: &str) -> bool {
+    fn forge_pr_automerge(&self, repo: &Path, selector: &str) -> Result<(), String> {
         let mut c = command("forge");
         c.arg("pr-automerge").arg(repo).arg(selector).stdin(Stdio::null());
-        run_capture(c).0 == 0
+        let (rc, so, _) = run_capture(c);
+        if rc == 0 { Ok(()) } else { Err(String::from_utf8_lossy(&so).trim().to_string()) }
     }
 }
 

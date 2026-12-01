@@ -181,15 +181,16 @@ fn land_pr(c: &Ctx, repo: &Path, br: &str, id: &str, remote: &str, base_branch: 
         let pr_title = format!("{id}: {title}");
         let body = "Filed by Spira for bead ".to_string()
             + id
-            + ". The bead is closed in the Spira database; this\npull request is how the work lands, so it is not done until this merges.\n\nAuto-merge is armed — a green run merges it without anyone waiting on it.\n";
+            + ". The bead is closed in the Spira database; this\npull request is how the work lands, so it is not done until this merges.\n\nWhere the base branch requires a status check, auto-merge is armed — a green run merges it without anyone waiting on it.\n";
         let Some(n) = c.tools.forge_pr_create(repo, br, base_branch, &pr_title, &body) else {
             (c.log)(&format!("{id}: gh pr create failed for {br}"));
             return false;
         };
         num = Some(n);
     }
-    if !c.tools.forge_pr_automerge(repo, br) {
-        (c.log)(&format!("{id}: pull request {} is open but auto-merge could not be armed", num.map(|n| n.to_string()).unwrap_or_else(|| "?".into())));
+    if let Err(why) = c.tools.forge_pr_automerge(repo, br) {
+        let why = if why.is_empty() { why } else { format!(": {why}") };
+        (c.log)(&format!("{id}: pull request {} is open but auto-merge could not be armed{why}", num.map(|n| n.to_string()).unwrap_or_else(|| "?".into())));
     }
     (c.log)(&format!("{id}: pull request {} open on {br} — its CI is the gate now", num.map(|n| n.to_string()).unwrap_or_else(|| "?".into())));
     true
@@ -446,6 +447,7 @@ mod tests {
         pr_create_n: Cell<Option<u64>>,
         pr_list_open: RefCell<Vec<(u64, String)>>,
         automerge_ok: Cell<bool>,
+        automerge_says: RefCell<String>,
         forge_calls: RefCell<Vec<String>>,
     }
     impl Tools for FTools {
@@ -496,9 +498,9 @@ mod tests {
             self.forge_calls.borrow_mut().push(format!("pr-red {selector}"));
             self.pr_red.borrow().clone()
         }
-        fn forge_pr_automerge(&self, _: &Path, selector: &str) -> bool {
+        fn forge_pr_automerge(&self, _: &Path, selector: &str) -> Result<(), String> {
             self.forge_calls.borrow_mut().push(format!("pr-automerge {selector}"));
-            self.automerge_ok.get()
+            if self.automerge_ok.get() { Ok(()) } else { Err(self.automerge_says.borrow().clone()) }
         }
     }
 
@@ -555,6 +557,20 @@ mod tests {
         assert_eq!(rc, 0);
         assert!(f.lib.has("force_push origin spira/sp-a"));
         assert!(f.logs.borrow().iter().any(|l| l.contains("opened a pull request")));
+    }
+
+    #[test_id(t34q97f)]
+    #[test]
+    fn a_pull_request_on_an_unprotected_base_stays_open_and_the_log_says_why() {
+        let f = Fixture::new();
+        let line = "unprotected: main requires no status check — run queue protect spira";
+        *f.tools.automerge_says.borrow_mut() = line.into();
+        f.tools.pr_create_n.set(Some(9));
+        f.git.tips.borrow_mut().insert("spira/sp-a".into(), "t1".into());
+        assert_eq!(f.run("spira/sp-a", "sp-a", "t1"), 0);
+        let logs = f.logs.borrow();
+        assert!(logs.iter().any(|l| *l == format!("sp-a: pull request 9 is open but auto-merge could not be armed: {line}")), "{logs:?}");
+        assert!(logs.iter().any(|l| l.contains("pull request 9 open on spira/sp-a")), "{logs:?}");
     }
 
     #[test_id(tdohmp9)]
