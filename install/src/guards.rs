@@ -338,14 +338,14 @@ mod tests {
     #[test]
     fn conflict_dwarf_matches_the_full_argv_entry_only() {
         let check = |cmd: &str| conflict_dwarf(&["home"], [("123", cmd)]);
-        let live = check("/rels/t1/bin/dwarf\0--home\0home\0builder").unwrap_err();
+        let live = check("rels/t1/bin/dwarf\0--home\0home\0builder").unwrap_err();
         assert!(live.message.contains("pid 123"), "{}", live.message);
-        assert!(check("/rels/t1/bin/dwarf\0--home\0other\0builder").is_ok());
+        assert!(check("rels/t1/bin/dwarf\0--home\0other\0builder").is_ok());
         // A caller whose OWN cmdline merely mentions the path must not match —
         // law-a-pattern-match-is-not-an-identity-check.
-        assert!(check("grep\0-alFf\0/dev/stdin\0/rels/t1/bin/dwarf --home home").is_ok());
-        assert!(check("bash\0/rels/t1/bin/dwarf\0--home\0home").is_ok(), "argv[0] is not dwarf");
-        assert!(check("/rels/t1/bin/dwarf\0--home\0home\0--escape\0builder").is_err());
+        assert!(check("grep\0-alFf\0/dev/stdin\0rels/t1/bin/dwarf --home home").is_ok());
+        assert!(check("bash\0rels/t1/bin/dwarf\0--home\0home").is_ok(), "argv[0] is not dwarf");
+        assert!(check("rels/t1/bin/dwarf\0--home\0home\0--escape\0builder").is_err());
         assert!(live.remedy.contains("world stop") && !live.remedy.contains("world.sh"), "{}", live.remedy);
     }
 
