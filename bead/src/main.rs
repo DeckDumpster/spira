@@ -259,9 +259,10 @@ fn door_create_writes(id_text: &mut Option<String>, args: &[String], body: Optio
         created_at.set(std::time::Instant::now());
         sent
     };
-    let sends = |flag: &str| argv.iter().skip_while(|a| **a != flag).nth(1).copied();
-    let labels: Vec<&str> = sends("-l").map(|v| v.split(',').filter(|l| !l.is_empty()).collect()).unwrap_or_default();
-    let issue_type = sends("--type");
+    let sent_labels = bead::filing::labels_of(args);
+    let labels: Vec<&str> = sent_labels.iter().map(String::as_str).collect();
+    // A create that names no type makes a task.
+    let issue_type = Some(argv.iter().skip_while(|a| **a != "--type").nth(1).copied().unwrap_or("task"));
     let mut others = Vec::new();
     let mut read = || {
         let (list_code, listing) = door(&s(&["list", "--limit", "0", "--json"]));
@@ -281,7 +282,7 @@ fn door_create_writes(id_text: &mut Option<String>, args: &[String], body: Optio
     let (code, stdout) = bead::filing::create_or_find(lookup_title, &mut bead::filing::CreateDoor { create: &mut create, read: &mut read, wait: &mut wait, utc: &utc, say: &mut say, json: argv.contains(&"--json") });
     if create_sent && code == 0 && parse_created_id(&stdout).is_some() {
         for (id, held) in &others {
-            eprintln!("bead: file: {id} shares the title but is not this filing's ({held}); filed a new bead");
+            complain(&format!("bead: file: {id} shares the title but is not this filing's ({held}); filed a new bead"));
         }
     }
     let by_hand = unrecovered(None, express, incident.map(|(i, _)| i));
@@ -2400,6 +2401,32 @@ mod tests {
         assert_eq!(door_create(&mut out, &args, None, None, &[], Some("T"), Some("T"), false, None, Some("r"), Some("sp-req")), 0);
         assert!(sent(&d).iter().all(|a| a[1] != "create"));
         assert_eq!(String::from_utf8(out).unwrap().trim(), "sp-item");
+    }
+
+    const LISTED_OTHERS: &str = r#"[{"id":"sp-other","title":"T","issue_type":"task","labels":["incident"],"created_at":"2999-01-01T00:00:00Z"},{"id":"sp-record","title":"T","issue_type":"escalation","labels":["repo:r"],"created_at":"2999-01-01T00:00:00Z"}]"#;
+    const LISTED_OWN_AND_OTHER: &str = r#"[{"id":"sp-other","title":"T","issue_type":"task","labels":["incident"],"created_at":"2999-01-01T00:00:00Z"},{"id":"sp-own","title":"T","issue_type":"task","labels":["repo:r"],"created_at":"2999-01-01T00:00:00Z"}]"#;
+
+    #[test_id(tjny3wf)]
+    #[test]
+    fn a_filing_that_passes_over_a_bead_of_its_title_names_it_and_a_found_retry_names_none() {
+        let dir = testkit::TempDir::new("bead-door-other");
+        let _env = configured(dir.path());
+        let args = argv(&["create", "T", "-l", "repo:r", "--silent"]);
+        let filed = |listed: &'static str| {
+            script_git(vec![]);
+            let d = install(vec![("content list", 0, listed), ("content create", 0, "sp-new\n")]);
+            let mut out = Vec::new();
+            assert_eq!(door_create(&mut out, &args, None, None, &[], Some("T"), Some("T"), false, None, Some("r"), None), 0);
+            (sent(&d).iter().filter(|a| a[1] == "create").count(), String::from_utf8(out).unwrap(), said())
+        };
+        let (creates, out, lines) = filed(LISTED_OTHERS);
+        assert_eq!((creates, out.as_str()), (1, "sp-new\n"));
+        assert_eq!(
+            lines,
+            "bead: file: sp-other shares the title but is not this filing's (labels incident; type task); filed a new bead\n\
+             bead: file: sp-record shares the title but is not this filing's (labels repo:r; type escalation); filed a new bead"
+        );
+        assert_eq!(filed(LISTED_OWN_AND_OTHER), (0, "sp-own\n".to_string(), String::new()));
     }
 
     const LISTED_NOW: &str = r#"[{"id":"sp-held","title":"T","issue_type":"task","created_at":"2999-01-01T00:00:00Z"}]"#;

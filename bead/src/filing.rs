@@ -479,7 +479,8 @@ fn value<'a>(args: &'a [String], long: &[&str]) -> Vec<&'a str> {
     out
 }
 
-fn labels_of(args: &[String]) -> Vec<String> {
+/// The labels a create's argv sends, as the store keeps them.
+pub fn labels_of(args: &[String]) -> Vec<String> {
     value(args, &["--labels", "--label", "-l"]).iter().flat_map(|v| v.split(',')).map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
 }
 

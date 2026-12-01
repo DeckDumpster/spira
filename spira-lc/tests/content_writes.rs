@@ -1855,12 +1855,15 @@ fn a_filing_never_takes_another_partitions_bead_of_the_same_title_for_its_own() 
         ["description", "labels", "dependencies", "notes"].map(|k| row[k].clone())
     };
     let body = "## Build\nthe artifact, in spira-lc\n";
-    let file = |title: &str, to: &[&str]| {
+    let file_with = |title: &str, to: &[&str], body: &str| {
         let mut args = vec!["work", "-", "file", title];
         args.extend_from_slice(to);
         args.extend(["--body-file", "-", "--stdin", body, "--actor", "ops"]);
         first_line(&ok(&args, None))
     };
+    let file = |title: &str, to: &[&str]| file_with(title, to, body);
+    // A changed body is a new request id, so only the lookup can answer with the first bead.
+    let retried = "## Build\nthe artifact, sent again\n";
 
     let incident = first_line(&ok(&["content", "create", "a refusal by reconcile", "--labels", "fixture-alarm,repo:spira", "--silent"], None));
     let before = kept(&incident);
@@ -1871,7 +1874,7 @@ fn a_filing_never_takes_another_partitions_bead_of_the_same_title_for_its_own() 
     assert!(filed["description"].as_str().unwrap_or_default().contains("the artifact, in spira-lc"), "{filed}");
     let labels: Vec<&str> = filed["labels"].as_array().unwrap().iter().filter_map(|l| l.as_str()).collect();
     assert!(labels.contains(&"plan") && labels.contains(&"repo:spira") && !labels.contains(&"fixture-alarm"), "{labels:?}");
-    assert_eq!(file("a refusal by reconcile", &["--for", "builder", "--repo", "spira"]), item, "a retry is answered with the filing's own bead");
+    assert_eq!(file_with("a refusal by reconcile", &["--for", "builder", "--repo", "spira"], retried), item, "a retry is answered with the filing's own bead");
 
     store.sql("INSERT INTO custom_types (name) VALUES ('escalation')");
     let waiting = file("a waiting outcome", &["--for", "builder", "--repo", "spira"]);
@@ -1879,6 +1882,7 @@ fn a_filing_never_takes_another_partitions_bead_of_the_same_title_for_its_own() 
     let record = file("a waiting outcome", &["--kind", "escalation"]);
     assert_ne!(record, waiting);
     assert_eq!(kept(&waiting), before, "the waiting item is untouched");
+    assert_eq!(file_with("a waiting outcome", &["--kind", "escalation"], retried), record, "a record's retry is answered with the record");
 }
 
 #[test_id(t3xplmr)]
