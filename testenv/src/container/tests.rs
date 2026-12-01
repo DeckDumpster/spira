@@ -1855,8 +1855,16 @@ fn the_image_takes_git_python3_tmux_flock_tar_and_gunzip_from_nix_not_apt() {
         at("COPY --from=nix-tools /out/bin/") < at("RUN git config --system"),
         "the nix tools must be copied before the first RUN that calls git"
     );
-    assert!(
-        text.contains("apt-get purge -y python3-pip") && !text.contains("apt-get purge -y python3 "),
+    let duckdb = run_block(&text, "ubuntu:24.04", "duckdb-cli==");
+    let purged: Vec<&str> = duckdb
+        .split("apt-get purge")
+        .nth(1)
+        .and_then(|t| t.split("&&").next())
+        .map(|t| t.split_whitespace().filter(|w| !w.starts_with('-')).collect())
+        .unwrap_or_default();
+    assert_eq!(
+        purged,
+        ["python3-pip"],
         "the duckdb step purges only pip: aerc depends on Debian python3, and purging it removes aerc"
     );
 }
