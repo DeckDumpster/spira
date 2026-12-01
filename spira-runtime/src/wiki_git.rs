@@ -76,6 +76,10 @@ const HOLD_MS: u64 = 3_600_000;
 /// the pass reads has changed since the last success, and that pass is under an hour old at `now`,
 /// no child starts: `needed()` is arbitrary shell, so only the hour bounds what no key can list.
 pub fn overrides_apply(dir: &Path, now: Option<u64>, held: &Held) -> Result<String, String> {
+    apply_with(Path::new("overrides.sh"), dir, now, held)
+}
+
+fn apply_with(program: &Path, dir: &Path, now: Option<u64>, held: &Held) -> Result<String, String> {
     if !spira_config::overrides::declared(dir)? {
         return Ok(String::new());
     }
@@ -87,7 +91,7 @@ pub fn overrides_apply(dir: &Path, now: Option<u64>, held: &Held) -> Result<Stri
         }
     }
     // FORK-EDGE: overrides.sh is 223 lines of shell (over the ~100-line port bound).
-    let ran = spira_config::bounded::bounded("overrides.sh").arg("apply").stdin(Stdio::null()).output().map_err(|e| format!("overrides.sh: {e}"));
+    let ran = spira_config::bounded::bounded(program).arg("apply").stdin(Stdio::null()).output().map_err(|e| format!("overrides.sh: {e}"));
     let out = match ran {
         Ok(out) => out,
         Err(e) => {
@@ -101,7 +105,18 @@ pub fn overrides_apply(dir: &Path, now: Option<u64>, held: &Held) -> Result<Stri
         _ => None,
     };
     *held.lock().unwrap_or_else(|e| e.into_inner()) = kept;
-    if out.status.success() { Ok(said.trim().to_string()) } else { Err(said.trim().to_string()) }
+    if out.status.success() { Ok(said.trim().to_string()) } else { Err(apply_failure(out.status.code(), said.trim())) }
+}
+
+/// Never empty: a killed or unstartable call prints nothing, so the exit code carries the cause.
+fn apply_failure(code: Option<i32>, said: &str) -> String {
+    let what = match code {
+        Some(124) => format!("overrides.sh apply killed at its {}s deadline", spira_config::bounded::CALL_TIMEOUT_SECS),
+        Some(126) => "overrides.sh apply could not start (exit 126: not executable)".to_string(),
+        Some(127) => "overrides.sh apply could not start (exit 127: not found)".to_string(),
+        code => format!("overrides.sh apply exited {}", code.unwrap_or(-1)),
+    };
+    if said.is_empty() { what } else { format!("{what}: {said}") }
 }
 
 /// What an apply pass depends on: each declared spec, each config layer, the landing ref's sha
@@ -259,6 +274,28 @@ mod overrides_tests {
 
     fn overrides_apply(dir: &std::path::Path) -> Result<String, String> {
         apply(dir, None, &Default::default())
+    }
+
+    #[test_id(tkr604h)]
+    #[test]
+    fn a_silent_failed_apply_names_its_exit_code() {
+        let d = testkit::TempDir::new("overrides-silent");
+        std::fs::write(d.join("a.override"), "").unwrap();
+        let bin = d.join("overrides-stub");
+        testkit::write_exe(&bin, "#!/bin/sh\nexit 3\n");
+        let e = super::super::apply_with(&bin, d.path(), None, &Default::default()).unwrap_err();
+        assert!(e.starts_with("overrides.sh apply exited 3"), "{e:?}");
+    }
+
+    #[test_id(tqg0eom)]
+    #[test]
+    fn a_killed_or_unstartable_apply_names_the_cause_and_keeps_what_it_said() {
+        use super::super::apply_failure;
+        let deadline = format!("overrides.sh apply killed at its {}s deadline", spira_config::bounded::CALL_TIMEOUT_SECS);
+        assert_eq!(apply_failure(Some(124), ""), deadline);
+        assert_eq!(apply_failure(Some(126), ""), "overrides.sh apply could not start (exit 126: not executable)");
+        assert_eq!(apply_failure(Some(127), "sh: jq: not found"), "overrides.sh apply could not start (exit 127: not found): sh: jq: not found");
+        assert_eq!(apply_failure(Some(1), "override x failed"), "overrides.sh apply exited 1: override x failed");
     }
 
     #[test_id(tuwwq3n)]

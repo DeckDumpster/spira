@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 #[derive(Default)]
 pub struct Fake {
     pub env: RefCell<BTreeMap<String, String>>,
+    pub unreadable_env: RefCell<Vec<String>>,
     pub repo_roots: RefCell<BTreeMap<String, PathBuf>>,
     pub repo_fields: RefCell<BTreeMap<(String, String), String>>,
     pub repo_lands: RefCell<BTreeMap<String, String>>,
@@ -205,6 +206,9 @@ impl World for Fake {
         self.now.borrow().clone()
     }
     fn env(&self, k: &str) -> Result<Option<String>, String> {
+        if self.unreadable_env.borrow().iter().any(|u| u == k) {
+            return Err(format!("cannot read {k}"));
+        }
         Ok(self.env.borrow().get(k).cloned())
     }
     fn is_symlink(&self, p: &Path) -> bool {
@@ -681,6 +685,105 @@ fn a_check_without_escalate_prints_the_finding_and_mails_nobody() {
 }
 
 // ============================================================================ refresh()
+
+fn assert_cannot_check(f: &Fake, rc: i32, cause: &str) {
+    assert_eq!(rc, EXIT_CANNOT_CHECK, "{cause}: stdout {:?} stderr {:?}", f.stdout_joined(), f.stderr_joined());
+    assert!(f.stderr_joined().contains(cause), "{cause}: stderr {:?}", f.stderr_joined());
+    assert!(!f.stdout_joined().contains(cause), "{cause}: stdout {:?}", f.stdout_joined());
+}
+
+#[test_id(thd2keu)]
+#[test]
+fn refresh_with_an_unresolvable_base_is_cannot_check_on_stderr_naming_the_repo() {
+    let checkout = Fake::default();
+    checkout.git_repos.borrow_mut().push(PathBuf::from("trees/prod"));
+    let rc = refresh(&checkout, Some("trees/prod"), false);
+    assert_cannot_check(&checkout, rc, "cannot resolve the ref trees/prod lands on");
+
+    let release = Fake::default();
+    release.set_env("SPIRA_RELEASES", "releases");
+    release.symlinks.borrow_mut().insert(PathBuf::from("releases/current"), "rel-2".into());
+    release.git_repos.borrow_mut().push(PathBuf::from("trees/prod"));
+    let rc = refresh(&release, Some("trees/prod"), false);
+    assert_cannot_check(&release, rc, "cannot resolve the ref trees/prod lands on");
+}
+
+#[test_id(tfupjtu)]
+#[test]
+fn gap_with_an_unresolvable_base_names_the_repo() {
+    let f = Fake::default();
+    f.set_env("SPIRA_REPO", "trees/prod");
+    f.git_repos.borrow_mut().push(PathBuf::from("trees/prod"));
+    let rc = gap(&f, None);
+    assert_cannot_check(&f, rc, "cannot resolve the ref trees/prod lands on");
+}
+
+#[test_id(tfv5smb)]
+#[test]
+fn gap_that_cannot_count_commits_names_the_base_ref() {
+    let f = Fake::default();
+    f.set_env("SPIRA_REPO", "trees/prod");
+    f.git_repos.borrow_mut().push(PathBuf::from("trees/prod"));
+    f.landrefs.borrow_mut().insert("trees/prod".into(), "origin/main".into());
+    f.rev_parse.borrow_mut().insert("trees/prod|origin/main".into(), "tip".into());
+    let rc = gap(&f, None);
+    assert_cannot_check(&f, rc, "cannot count commits between HEAD and origin/main");
+}
+
+#[test_id(t8c1sq0)]
+#[test]
+fn refresh_over_a_path_that_is_not_a_checkout_is_cannot_check() {
+    let f = Fake::default();
+    let rc = refresh(&f, Some("trees/none"), false);
+    assert_cannot_check(&f, rc, "trees/none is not a git checkout");
+}
+
+#[test_id(togq078)]
+#[test]
+fn refresh_that_cannot_read_its_environment_is_cannot_check() {
+    for key in ["SPIRA_REPO", "SPIRA_RELEASES"] {
+        let f = Fake::default();
+        f.unreadable_env.borrow_mut().push(key.into());
+        let rc = refresh(&f, (key == "SPIRA_RELEASES").then_some("trees/prod"), false);
+        assert_cannot_check(&f, rc, &format!("cannot read {key}"));
+    }
+}
+
+#[test_id(tf6ni9z)]
+#[test]
+fn queue_local_refresh_that_cannot_check_exits_3_on_stderr() {
+    let world = || {
+        let f = Fake::default();
+        f.repo_roots.borrow_mut().insert("home".into(), PathBuf::from("repo"));
+        f.repo_lands.borrow_mut().insert("home".into(), "queue.local".into());
+        *f.home_repo.borrow_mut() = "home".into();
+        f.git_repos.borrow_mut().push(PathBuf::from("repo"));
+        f
+    };
+    let no_base = world();
+    let rc = refresh(&no_base, Some("repo"), false);
+    assert_cannot_check(&no_base, rc, "cannot resolve the ref repo lands on");
+
+    let dangling = world();
+    dangling.landrefs.borrow_mut().insert("home".into(), "local/main".into());
+    let rc = refresh(&dangling, Some("repo"), false);
+    assert_cannot_check(&dangling, rc, "ref local/main does not resolve");
+
+    let blind = world();
+    blind.landrefs.borrow_mut().insert("home".into(), "local/main".into());
+    blind.rev_parse.borrow_mut().insert("repo|local/main".into(), "tip".into());
+    blind.unreadable_env.borrow_mut().push("SPIRA_RELEASES".into());
+    let rc = refresh(&blind, Some("repo"), false);
+    assert_cannot_check(&blind, rc, "cannot read SPIRA_RELEASES");
+
+    let no_manifest = world();
+    no_manifest.landrefs.borrow_mut().insert("home".into(), "local/main".into());
+    no_manifest.rev_parse.borrow_mut().insert("repo|local/main".into(), "tip".into());
+    no_manifest.set_env("SPIRA_RELEASES", "releases");
+    no_manifest.symlinks.borrow_mut().insert(PathBuf::from("releases/current"), "rel-2".into());
+    let rc = refresh(&no_manifest, Some("repo"), false);
+    assert_cannot_check(&no_manifest, rc, "MANIFEST missing or unreadable at releases/rel-2/MANIFEST");
+}
 
 #[test_id(te27n35)]
 #[test]
