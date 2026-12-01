@@ -67,17 +67,13 @@ fn newly_retired(retired: Option<&str>) -> bool {
     retired.is_some()
 }
 
-pub fn run(now: i64, repo: &str, db: &str, home_repo: &str, incident_sh: &str, run_dir: &std::path::Path, bdi: &BdiCfg) {
+pub fn run(now: i64, repo: &str, db: &str, home_repo: &str, run_dir: &std::path::Path, bdi: &BdiCfg) {
     let units = || probe_of(install::unit_drift::units_drift(&install::unit_drift::default_unit_dir()));
-    pass(now, repo, db, home_repo, incident_sh, run_dir, bdi, &units);
+    pass(now, repo, db, home_repo, run_dir, bdi, &units);
 }
 
 #[allow(clippy::too_many_arguments)]
-fn pass(now: i64, repo: &str, db: &str, home_repo: &str, incident_sh: &str, run_dir: &std::path::Path, bdi: &BdiCfg, units: &dyn Fn() -> Probe) {
-    if !incident::is_usable(incident_sh) {
-        log("watchtower: drift-check skipped — incident.sh not readable");
-        return;
-    }
+fn pass(now: i64, repo: &str, db: &str, home_repo: &str, run_dir: &std::path::Path, bdi: &BdiCfg, units: &dyn Fn() -> Probe) {
     let classes: [(&str, &str, String); 3] = [
         (
             "checkout-drift",
@@ -97,7 +93,7 @@ fn pass(now: i64, repo: &str, db: &str, home_repo: &str, incident_sh: &str, run_
         if what == "checkout" && !repo.is_empty() && is_retired_release(repo) {
             bump(&state, false);
             let retired = [format!("incident:{cause}"), format!("incident:drift-unreadable-{what}")];
-            incident::clear_ended(incident_sh, run_dir, |r| retired.iter().any(|x| x == r));
+            incident::clear_ended(run_dir, |r| retired.iter().any(|x| x == r));
             if newly_retired(Some(repo)) {
                 log(&format!("watchtower: drift-check: checkout half retired — {repo} is a release directory, not a git checkout"));
             }
@@ -115,7 +111,7 @@ fn pass(now: i64, repo: &str, db: &str, home_repo: &str, incident_sh: &str, run_
         let blind = matches!(probe, Probe::Unreadable | Probe::NoAnswer);
         let n = bump(&state, blind);
         if !blind {
-            incident::clear_ended(incident_sh, run_dir, |r| r == format!("incident:drift-unreadable-{what}"));
+            incident::clear_ended(run_dir, |r| r == format!("incident:drift-unreadable-{what}"));
         }
         found |= !matches!(probe, Probe::Clean);
         match probe {
@@ -124,7 +120,7 @@ fn pass(now: i64, repo: &str, db: &str, home_repo: &str, incident_sh: &str, run_
                     .reference(format!("incident:{cause}"))
                     .cause(cause);
                 f.fenrir_exempt = false;
-                incident::alarm_if_due(incident_sh, run_dir, now, &f);
+                incident::alarm_if_due(run_dir, now, &f);
                 log(&format!("watchtower: drift-check filed {cause} escalation"));
             }
             Probe::Unreadable | Probe::NoAnswer => {
@@ -135,12 +131,12 @@ fn pass(now: i64, repo: &str, db: &str, home_repo: &str, incident_sh: &str, run_
                     let f = Finding::new(db, home_repo, &title, &body)
                         .reference(format!("incident:drift-unreadable-{what}"))
                         .cause(format!("drift-unreadable-{what}"));
-                    incident::alarm_if_due(incident_sh, run_dir, now, &f);
+                    incident::alarm_if_due(run_dir, now, &f);
                     log(&format!("watchtower: drift-check filed {what} unreadable escalation"));
                 }
             }
             Probe::Clean => {
-                incident::clear_ended(incident_sh, run_dir, |r| r == format!("incident:{cause}"));
+                incident::clear_ended(run_dir, |r| r == format!("incident:{cause}"));
             }
         }
     }
@@ -169,8 +165,6 @@ mod tests {
         std::fs::create_dir_all(&disk).unwrap();
         std::fs::write(disk.join("strict_limit"), "0\n").unwrap();
         std::fs::write(disk.join("max_ratio"), "100\n").unwrap();
-        let inc = d.join("inc.sh");
-        std::fs::write(&inc, "").unwrap();
         let sysfs = d.join("sysfs").display().to_string();
         let toml = spira_config::process::fixture_toml(&d, &[("SPIRA_BDI_CAPPED", "8:32"), ("SPIRA_BDI_MAX_RATIO", "7"), ("SPIRA_BDI_SYSFS", &sysfs)]);
         let home = spira_config::process::spira_home();
@@ -180,7 +174,7 @@ mod tests {
         incident::recorder::start();
         spira_config::process::with_fresh(|| {
             let cfg = BdiCfg::read(spira_config::process::cfg).unwrap();
-            run(1000, "", "db", "spira", inc.to_str().unwrap(), &d.join("run"), &cfg);
+            run(1000, "", "db", "spira", &d.join("run"), &cfg);
         })
         .unwrap();
         let raised: Vec<Finding> = incident::recorder::calls()
@@ -286,14 +280,12 @@ mod tests {
         let release = spira_config::process::fixture_release(&d, true);
         let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap())), ("SPIRA_HOME", home.to_str()), ("SPIRA_RELEASE", release.to_str())]);
         incident::recorder::start();
-        let inc = d.join("inc.sh");
-        std::fs::write(&inc, "").unwrap();
         let repo = d.join("a-release");
         std::fs::create_dir_all(&repo).unwrap();
         let repo = repo.to_string_lossy().into_owned();
         crate::log::capture::start();
         let said = |units: &dyn Fn() -> Probe| {
-            super::pass(0, &repo, "db", "spira", inc.to_str().unwrap(), &d, &no_disks(), units);
+            super::pass(0, &repo, "db", "spira", &d, &no_disks(), units);
             crate::log::capture::take()
         };
         let want = format!("watchtower: drift-check: checkout half retired — {repo} is a release directory, not a git checkout");
@@ -311,14 +303,12 @@ mod tests {
         let release = spira_config::process::fixture_release(&d, true);
         let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap())), ("SPIRA_HOME", home.to_str()), ("SPIRA_RELEASE", release.to_str())]);
         incident::recorder::start();
-        let inc = d.join("inc.sh");
-        std::fs::write(&inc, "").unwrap();
         let repo = d.join("a-release");
         std::fs::create_dir_all(&repo).unwrap();
         crate::log::capture::start();
         let mut said = Vec::new();
         for _ in 0..UNREADABLE_LIMIT {
-            super::pass(0, repo.to_str().unwrap(), "db", "spira", inc.to_str().unwrap(), &d, &no_disks(), &|| Probe::NoAnswer);
+            super::pass(0, repo.to_str().unwrap(), "db", "spira", &d, &no_disks(), &|| Probe::NoAnswer);
             said.extend(crate::log::capture::take());
         }
         let want = format!("watchtower: drift-check: units check could not run ({UNREADABLE_LIMIT} consecutive)");

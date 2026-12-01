@@ -426,7 +426,7 @@ pub fn prompt(input: &str) -> Result<String, String> {
 /// cause the control plane suspends is refused there.
 pub fn alarm(input: &str) -> Result<String, String> {
     let f: watchtower::incident::Finding = serde_json::from_str(input).map_err(|e| format!("{ALARM}: {e}"))?;
-    match watchtower::incident::alarm_outcome(&watchtower::process::resolved_incident_sh(), &f) {
+    match watchtower::incident::alarm_outcome(&f) {
         watchtower::incident::AlarmOutcome::Noted => Ok(format!("noted {}", f.title)),
         watchtower::incident::AlarmOutcome::Deduped => Ok(format!("deduped {}", f.title)),
         watchtower::incident::AlarmOutcome::Failed => Err(format!("incident alarm failed for {}", f.title)),
@@ -435,7 +435,7 @@ pub fn alarm(input: &str) -> Result<String, String> {
 
 /// `incident alarm --clear`: the sweep saw the reference's condition end.
 pub fn clear(reference: &str) -> Result<String, String> {
-    watchtower::incident::clear(&watchtower::process::resolved_incident_sh(), reference).map(|()| format!("cleared {reference}"))
+    watchtower::incident::clear(reference).map(|()| format!("cleared {reference}"))
 }
 
 /// `world drain-check`: the drain's own cap and owner checks.

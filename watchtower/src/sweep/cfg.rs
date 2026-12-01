@@ -49,7 +49,6 @@ pub struct Cfg {
     pub throttle_stamp: Option<PathBuf>,
     pub queue_throttle_override: String,
 
-    pub incident_sh: String,
     /// The store's client: bd's rows through its content door.
     pub lc: spira_store::lc_call::LcClient,
     /// `COCKPIT_DB`; `None` when it does not resolve (the moot-sweep then checks nothing).
@@ -105,7 +104,7 @@ impl Cfg {
 impl Cfg {
     /// A sweep config over `d` with every threshold at a plain value, every path inside `d`, and
     /// no live store, unit or binary behind it.
-    pub fn fixture(d: &std::path::Path, incident_sh: String) -> Cfg {
+    pub fn fixture(d: &std::path::Path) -> Cfg {
         Cfg {
             spira_run: d.to_path_buf(),
             cockpit_view_dir: Some(d.join("view")),
@@ -142,7 +141,6 @@ impl Cfg {
             failed_units_state: Some(d.join("failed-units.state")),
             throttle_stamp: None,
             queue_throttle_override: String::new(),
-            incident_sh,
             lc: spira_store::lc_call::LcClient::socket("does/not/exist/lc.sock"),
             cockpit_db: None,
             moot_timeout_s: 30,

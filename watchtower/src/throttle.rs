@@ -60,8 +60,7 @@ pub fn minutes_since_last_landed(now: i64) -> Option<i64> {
 pub enum Primary {
     /// depth >= depth_at, drain active (since_land known and below stall_mins).
     HighDepthDrainOk { already_throttled: bool },
-    /// depth >= depth_at, drain not active (`?` or >= stall_mins) — needs the deliberate-
-    /// stall check (async gate commits on the land ref) before a verdict.
+    /// depth >= depth_at, drain not active (`?` or >= stall_mins) — a queue fault.
     HighDepthDrainZero,
     /// Was throttled, depth has dropped below release_at.
     Lift,
@@ -94,16 +93,6 @@ pub fn decide(
     }
 }
 
-/// True iff the stall is the known deliberate one: the async-gate epic (sp-c8w16,
-/// sp-74gwk) is NOT fully on the land ref yet, so the landing loop legitimately freezes
-/// pending that implementation. False — a real fault, escalate — only when BOTH commits
-/// are already on the land ref and the queue is stalled anyway, which the carve-out was
-/// never meant to excuse. An exact count of 2 for "fully landed", not "at least 2": a
-/// third, unrelated commit mentioning either id must not silently widen the carve-out.
-pub fn is_deliberate_stall(async_on_main_count: u32) -> bool {
-    async_on_main_count != 2
-}
-
 pub fn disp(v: Option<i64>) -> String {
     v.map(|n| n.to_string()).unwrap_or_else(|| "?".into())
 }
@@ -112,7 +101,6 @@ pub struct Ctx<'a> {
     pub run: &'a Path,
     pub db: &'a str,
     pub home_repo: &'a str,
-    pub incident_sh: &'a str,
     pub stamp: &'a Path,
     pub override_off: bool,
     pub repo: Option<&'a str>,
@@ -122,12 +110,12 @@ pub struct Ctx<'a> {
 
 /// Ends each `incident:queue-throttle-<name>` alarm the intake holds.
 fn end(ctx: &Ctx, names: &[&str]) {
-    incident::clear_ended(ctx.incident_sh, ctx.run, |r| r.strip_prefix("incident:queue-throttle-").is_some_and(|n| names.contains(&n)));
+    incident::clear_ended(ctx.run, |r| r.strip_prefix("incident:queue-throttle-").is_some_and(|n| names.contains(&n)));
 }
 
 /// Gathers, decides and performs the side effects (stamp write/remove, incident filing),
-/// logging exactly the lines the bash logged. `world.halted` and the incident.sh presence
-/// guard are checked by the caller (`main.rs`) — shared by all four checks.
+/// logging exactly the lines the bash logged. `world.halted` is checked by the caller
+/// (`main.rs`) — shared by all four checks.
 pub fn run(now: i64, cfg: &Cfg, ctx: &Ctx) {
     if ctx.override_off {
         if std::fs::remove_file(ctx.stamp).is_ok() {
@@ -181,60 +169,48 @@ fn judge(depth: i64, since_land: Option<i64>, cfg: &Cfg, ctx: &Ctx) {
                 "watchtower: throttle engaged — depth={}>={}, since_land={}m",
                 depth, cfg.depth_at, since_land_m
             ));
-            if let Some(inc) = Some(ctx.incident_sh).filter(|p| incident::is_usable(p)) {
+            let body = format!(
+                "Queue admission throttled: CERTIFIED depth {} (threshold: {} branches), last landing {}m ago.\n\nBuilders are held; Ops, groomer, and other lanes continue.\n\nEngages when depth >= {} AND drain active (< {}m since landing).\nLifts when depth < {}.\nOverride: SPIRA_QUEUE_THROTTLE_OVERRIDE=off in spira.conf\n",
+                depth, cfg.depth_at, since_land_m, cfg.depth_at, cfg.stall_mins, cfg.release_at
+            );
+            let f = Finding::new(
+                ctx.db,
+                ctx.home_repo,
+                &format!(
+                    "QUEUE THROTTLED: depth {}, drain {}m since landing",
+                    depth, since_land_m
+                ),
+                &body,
+            )
+            .priority(2)
+            .reference("incident:queue-throttle-engaged")
+            .cause("throttle-engaged");
+            incident::alarm(&f);
+            log("watchtower: throttle-engage escalation filed");
+        }
+        Primary::HighDepthDrainZero => {
+            log(&format!(
+                "watchtower: throttle-check — depth={}>={} but since_land={}m>={}m stall — not throttling (fault)",
+                depth, cfg.depth_at, disp(since_land), cfg.stall_mins
+            ));
+            if !already_throttled {
                 let body = format!(
-                    "Queue admission throttled: CERTIFIED depth {} (threshold: {} branches), last landing {}m ago.\n\nBuilders are held; Ops, groomer, and other lanes continue.\n\nEngages when depth >= {} AND drain active (< {}m since landing).\nLifts when depth < {}.\nOverride: SPIRA_QUEUE_THROTTLE_OVERRIDE=off in spira.conf\n",
-                    depth, cfg.depth_at, since_land_m, cfg.depth_at, cfg.stall_mins, cfg.release_at
+                    "Queue depth {} above throttle threshold ({}) but drain has been zero for {}m (stall threshold: {}m).\n\nThis is a QUEUE FAULT, not a capacity condition. Throttling builders delays repairs.\nInvestigate: landing loop, batch CI, gate status.\n",
+                    depth, cfg.depth_at, disp(since_land), cfg.stall_mins
                 );
                 let f = Finding::new(
                     ctx.db,
                     ctx.home_repo,
                     &format!(
-                        "QUEUE THROTTLED: depth {}, drain {}m since landing",
-                        depth, since_land_m
+                        "QUEUE: deep+stalled (depth {}, no landings for {}m)",
+                        depth, disp(since_land)
                     ),
                     &body,
                 )
-                .priority(2)
-                .reference("incident:queue-throttle-engaged")
-                .cause("throttle-engaged");
-                incident::alarm(inc, &f);
-            }
-            log("watchtower: throttle-engage escalation filed");
-        }
-        Primary::HighDepthDrainZero => {
-            let rev = ctx.land_ref.unwrap_or(ctx.land_ref_default_for_log);
-            let async_on_main =
-                git::oneline_log_matches(ctx.repo, rev, &["sp-c8w16", "sp-74gwk"]);
-            if is_deliberate_stall(async_on_main) {
-                log(&format!(
-                    "watchtower: throttle-check — depth={}>={} but stall is deliberate (async gate not on main) — not escalating",
-                    depth, cfg.depth_at
-                ));
-            } else {
-                log(&format!(
-                    "watchtower: throttle-check — depth={}>={} but since_land={}m>={}m stall — not throttling (fault)",
-                    depth, cfg.depth_at, disp(since_land), cfg.stall_mins
-                ));
-                if !already_throttled && incident::is_usable(ctx.incident_sh) {
-                    let body = format!(
-                        "Queue depth {} above throttle threshold ({}) but drain has been zero for {}m (stall threshold: {}m).\n\nThis is a QUEUE FAULT, not a capacity condition. Throttling builders delays repairs.\nInvestigate: landing loop, batch CI, gate status.\n",
-                        depth, cfg.depth_at, disp(since_land), cfg.stall_mins
-                    );
-                    let f = Finding::new(
-                        ctx.db,
-                        ctx.home_repo,
-                        &format!(
-                            "QUEUE: deep+stalled (depth {}, no landings for {}m)",
-                            depth, disp(since_land)
-                        ),
-                        &body,
-                    )
-                    .priority(1)
-                    .reference("incident:queue-throttle-stall")
-                    .cause("throttle-stall");
-                    incident::alarm(ctx.incident_sh, &f);
-                }
+                .priority(1)
+                .reference("incident:queue-throttle-stall")
+                .cause("throttle-stall");
+                incident::alarm(&f);
             }
         }
         Primary::Lift => {
@@ -243,22 +219,20 @@ fn judge(depth: i64, since_land: Option<i64>, cfg: &Cfg, ctx: &Ctx) {
                 "watchtower: throttle lifted — depth={}<{}",
                 depth, cfg.release_at
             ));
-            if incident::is_usable(ctx.incident_sh) {
-                let body = format!(
-                    "Queue throttle lifted: CERTIFIED depth now {} (below release threshold {}).\n\nBuilder admission is no longer throttled.\n",
-                    depth, cfg.release_at
-                );
-                let f = Finding::new(
-                    ctx.db,
-                    ctx.home_repo,
-                    &format!("QUEUE THROTTLE LIFTED: depth {}", depth),
-                    &body,
-                )
-                .priority(2)
-                .reference("incident:queue-throttle-lifted")
-                .cause("throttle-lifted");
-                incident::alarm(ctx.incident_sh, &f);
-            }
+            let body = format!(
+                "Queue throttle lifted: CERTIFIED depth now {} (below release threshold {}).\n\nBuilder admission is no longer throttled.\n",
+                depth, cfg.release_at
+            );
+            let f = Finding::new(
+                ctx.db,
+                ctx.home_repo,
+                &format!("QUEUE THROTTLE LIFTED: depth {}", depth),
+                &body,
+            )
+            .priority(2)
+            .reference("incident:queue-throttle-lifted")
+            .cause("throttle-lifted");
+            incident::alarm(&f);
             log("watchtower: throttle-lift escalation filed");
         }
         Primary::NoAction { throttled: false } => {}
@@ -300,18 +274,6 @@ mod tests {
     fn stall_not_engage_when_depth_high_and_drain_zero() {
         assert_eq!(decide(16, None, false, &cfg()), Primary::HighDepthDrainZero);
         assert_eq!(decide(16, Some(51), false, &cfg()), Primary::HighDepthDrainZero);
-    }
-
-    #[test_id(t74giqv)]
-    #[test]
-    fn deliberate_stall_is_false_only_at_an_exact_match_on_two() {
-        // Both async-gate commits on the land ref: the freeze has no excuse left. Real fault.
-        assert!(!is_deliberate_stall(2));
-        // Anything else (including a third, unrelated commit mentioning either id): the
-        // implementation is not fully landed, so the freeze is still the deliberate one.
-        assert!(is_deliberate_stall(0));
-        assert!(is_deliberate_stall(1));
-        assert!(is_deliberate_stall(3));
     }
 
     // --- hysteresis --------------------------------------------------------------------
@@ -387,7 +349,7 @@ mod tests {
             run: dir.path(),
             db: "",
             home_repo: "",
-            incident_sh: "",
+           
             stamp: &stamp,
             override_off: true,
             repo: None,
@@ -403,7 +365,7 @@ mod tests {
     fn an_override_off_pass_logs_only_when_it_lifts_an_engaged_throttle() {
         let dir = testkit::TempDir::new("throttle-off-log");
         let stamp = dir.path().join("queue-throttled");
-        let ctx = Ctx { run: dir.path(), db: "", home_repo: "", incident_sh: "", stamp: &stamp, override_off: true, repo: None, land_ref: None, land_ref_default_for_log: "main" };
+        let ctx = Ctx { run: dir.path(), db: "", home_repo: "", stamp: &stamp, override_off: true, repo: None, land_ref: None, land_ref_default_for_log: "main" };
         crate::log::capture::start();
         run(0, &cfg(), &ctx);
         assert_eq!(crate::log::capture::take(), Vec::<String>::new());
@@ -417,7 +379,8 @@ mod tests {
     fn a_clear_queue_logs_nothing_and_a_lift_says_so() {
         let dir = testkit::TempDir::new("throttle-clear-log");
         let stamp = dir.path().join("queue-throttled");
-        let ctx = Ctx { run: dir.path(), db: "", home_repo: "", incident_sh: "", stamp: &stamp, override_off: false, repo: None, land_ref: None, land_ref_default_for_log: "main" };
+        let ctx = Ctx { run: dir.path(), db: "", home_repo: "", stamp: &stamp, override_off: false, repo: None, land_ref: None, land_ref_default_for_log: "main" };
+        incident::recorder::start();
         crate::log::capture::start();
         judge(3, Some(2), &cfg(), &ctx);
         assert_eq!(crate::log::capture::take(), Vec::<String>::new());
@@ -425,5 +388,23 @@ mod tests {
         judge(3, Some(2), &cfg(), &ctx);
         let said = crate::log::capture::take();
         assert!(said.contains(&"watchtower: throttle lifted — depth=3<8".to_string()), "{said:?}");
+    }
+
+    #[test_id(tctodow)]
+    #[test]
+    fn a_deep_queue_with_no_landing_past_the_stall_bound_raises_the_stall_alarm() {
+        let dir = testkit::TempDir::new("throttle-stall");
+        let stamp = dir.path().join("queue-throttled");
+        let ctx = Ctx { run: dir.path(), db: "db", home_repo: "spira", stamp: &stamp, override_off: false, repo: None, land_ref: None, land_ref_default_for_log: "main" };
+        let cfg = cfg();
+        incident::recorder::start();
+        crate::log::capture::start();
+
+        judge(cfg.depth_at, Some(cfg.stall_mins), &cfg, &ctx);
+
+        let said = crate::log::capture::take();
+        let raised = incident::recorder::raised_text();
+        assert!(raised.starts_with("incident:queue-throttle-stall|1|"), "{raised:?} {said:?}");
+        assert!(!stamp.exists(), "a fault does not throttle admission");
     }
 }

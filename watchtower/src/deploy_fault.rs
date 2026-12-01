@@ -145,7 +145,7 @@ fn fault_title(repo: &str, head: &str, why: &str) -> String {
     format!("LAND DEPLOY FAULT: {repo} release {short} not activated — {}", first_failure(why))
 }
 
-pub fn run(now: i64, queue_dir: &Path, run_dir: &Path, db: &str, home_repo: &str, incident_sh: &str, cfg: &Cfg) {
+pub fn run(now: i64, queue_dir: &Path, run_dir: &Path, db: &str, home_repo: &str, cfg: &Cfg) {
     let Ok(entries) = std::fs::read_dir(queue_dir) else { return };
     // The faults still standing, and the repos whose marker says nothing either way.
     let (mut standing, mut unread) = (Vec::new(), Vec::new());
@@ -197,12 +197,10 @@ pub fn run(now: i64, queue_dir: &Path, run_dir: &Path, db: &str, home_repo: &str
             .reference(format!("incident:deploy-fault:{name}:{head}"))
             .cause("deploy-fault");
         standing.push(format!("incident:deploy-fault:{name}:{head}"));
-        if incident::is_usable(incident_sh) {
-            incident::alarm(incident_sh, &f);
-        }
+        incident::alarm(&f);
         log(&format!("watchtower: deploy-fault-check: {name} {head} — {retried}"));
     }
-    incident::clear_ended(incident_sh, run_dir, |r| {
+    incident::clear_ended(run_dir, |r| {
         r.starts_with("incident:deploy-fault:") && !standing.iter().any(|s| s == r) && !unread.iter().any(|u| r.starts_with(u.as_str()))
     });
 }
@@ -256,7 +254,7 @@ mod tests {
         std::fs::write(queue.join("spira/deploy-fault"), format!("{head} no release binary at /gone/release\n")).unwrap();
         std::fs::write(run_dir.join("deploy-fault-retry.spira"), format!("{old} 990")).unwrap();
         let cfg = Cfg { release_bin: status.display().to_string(), repo: repo.display().to_string(), retry_secs: 1800, build_timeout_secs: 5, releases: Some(releases.clone()) };
-        run(1000, &queue, &run_dir, "db", "spira", "", &cfg);
+        run(1000, &queue, &run_dir, "db", "spira", &cfg);
         let got = std::fs::read_to_string(&calls).unwrap_or_default();
         assert!(got.starts_with(&format!("activate {head} --repo {}", repo.display())), "the check activates the release: {got:?}");
         assert!(!queue.join("spira/deploy-fault").exists(), "a successful activation clears the marker");

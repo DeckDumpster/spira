@@ -6,7 +6,7 @@
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
-use watchtower::process::{self, getenv, getenv_i64, resolved_incident_sh};
+use watchtower::process::{self, getenv, getenv_i64};
 use watchtower::{host_real, conditions, czar_outcome, deploy_fault, drift, git, load_fence, lock_holders, log, pr_stall, pressure_topic, probes, release_skew, sccache_wedge, dolt_drop, slow_query, sweep, throttle};
 
 use std::path::PathBuf;
@@ -108,7 +108,6 @@ fn main() {
                 log::log(&why);
                 return;
             }
-            let inc = resolved_incident_sh();
             let db = reg("SPIRA_DB");
             let home_repo = reg("SPIRA_HOME_REPO");
             let cfg = throttle::Cfg {
@@ -128,7 +127,6 @@ fn main() {
                 run: &run,
                 db: &db,
                 home_repo: &home_repo,
-                incident_sh: &inc,
                 stamp: &stamp,
                 override_off: reg("SPIRA_QUEUE_THROTTLE_OVERRIDE") == "off",
                 repo: tc_repo.as_deref(),
@@ -154,7 +152,6 @@ fn main() {
                 &run,
                 &reg("SPIRA_DB"),
                 &reg("SPIRA_HOME_REPO"),
-                &resolved_incident_sh(),
                 &cfg,
             );
         }
@@ -173,7 +170,6 @@ fn main() {
                 &run,
                 &reg("SPIRA_DB"),
                 &reg("SPIRA_HOME_REPO"),
-                &resolved_incident_sh(),
                 &cfg,
             );
         }
@@ -192,7 +188,7 @@ fn main() {
             };
             let since = throttle::minutes_since_last_landed(n);
             if depth == 0 || since.map(|m| m < stall_mins).unwrap_or(false) {
-                lock_holders::unstalled(&resolved_incident_sh(), &run);
+                lock_holders::unstalled(&run);
                 log::log(&format!("watchtower: lock-holders-check — no stall (depth={depth} since_land={}m)", throttle::disp(since)));
                 return;
             }
@@ -206,7 +202,6 @@ fn main() {
                     proc_root: std::path::Path::new(system_paths::PROC),
                     db: &reg("SPIRA_DB"),
                     home_repo: &reg("SPIRA_HOME_REPO"),
-                    incident_sh: &resolved_incident_sh(),
                 },
             );
         }
@@ -225,7 +220,6 @@ fn main() {
                 &run,
                 &reg("SPIRA_DB"),
                 &reg("SPIRA_HOME_REPO"),
-                &resolved_incident_sh(),
                 &cfg,
             );
         }
@@ -251,7 +245,6 @@ fn main() {
                 &run,
                 &reg("SPIRA_DB"),
                 &reg("SPIRA_HOME_REPO"),
-                &resolved_incident_sh(),
                 &cfg,
             );
         }
@@ -271,7 +264,6 @@ fn main() {
                 &run,
                 &reg("SPIRA_DB"),
                 &reg("SPIRA_HOME_REPO"),
-                &resolved_incident_sh(),
                 &cfg,
             );
         }
@@ -323,10 +315,9 @@ fn main() {
             };
             let db = reg("SPIRA_DB");
             let home_repo = reg("SPIRA_HOME_REPO");
-            let inc = resolved_incident_sh();
             let lc_bin = required(spira_store::lifecycle_row::lc_bin());
             let lc = required_client();
-            let ctx = conditions::Ctx::new(&run, &db, &home_repo, &inc, &lc, &lc_bin, reg_i64("SPIRA_CONDITIONS_MAX_FILE").max(1) as usize);
+            let ctx = conditions::Ctx::new(&run, &db, &home_repo, &lc, &lc_bin, reg_i64("SPIRA_CONDITIONS_MAX_FILE").max(1) as usize);
             conditions::reconcile(n, &ctx, "release-currency", probes::release_currency(&cfg));
             conditions::reconcile(n, &ctx, "failing-units", probes::failing_units(&cfg, &run));
             conditions::reconcile(n, &ctx, "oom-restarts", probes::oom_restarts(&cfg, n, &run));
@@ -370,7 +361,6 @@ fn main() {
                 &run,
                 &getenv("SPIRA_DB").unwrap_or_default(),
                 &getenv("SPIRA_HOME_REPO").unwrap_or_else(|| "spira".to_string()),
-                &resolved_incident_sh(),
                 getenv_i64("SPIRA_DOLT_DROP_WINDOW_MINS", 5).max(1) as usize,
                 getenv_i64("SPIRA_DOLT_DROP_PER_MIN", 30).max(1) as usize,
             );
@@ -394,7 +384,6 @@ fn main() {
                 &log_path,
                 &reg("SPIRA_DB"),
                 &reg("SPIRA_HOME_REPO"),
-                &resolved_incident_sh(),
                 threshold_ms,
             );
         }
@@ -408,7 +397,6 @@ fn main() {
                 &drift::checkout_target(getenv("SPIRA_REPO"), getenv("SPIRA_RELEASE")).unwrap_or_default(),
                 &reg("SPIRA_DB"),
                 &reg("SPIRA_HOME_REPO"),
-                &resolved_incident_sh(),
                 &run,
                 &drift::BdiCfg::read(|k| Ok(reg(k))).unwrap_or_else(|e| {
                     eprintln!("watchtower: FATAL: {e}");

@@ -247,8 +247,6 @@ pub fn fixture(edit_env: EnvEdit) -> Fixture {
     testkit::write_exe(bin.join("branch-guard.sh"), "#!/bin/sh\n");
     testkit::write_exe(release.join("bin/resolve"), "#!/bin/sh\n");
     std::fs::write(run_dir.join("dwarf-ledger.log"), "").unwrap();
-    let incident = dir.join("incident.sh");
-    testkit::write_exe(&incident, "#!/bin/sh\nexit 0\n");
     let psi = dir.join("psi");
     std::fs::create_dir(&psi).unwrap();
     std::fs::write(psi.join("io"), "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n").unwrap();
@@ -258,7 +256,6 @@ pub fn fixture(edit_env: EnvEdit) -> Fixture {
         ("HOME", unit_home.to_str()),
         ("PATH", Some(&path)),
         ("SPIRA_LC_BIN", None),
-        ("SPIRA_INCIDENT_SH", incident.to_str()),
         ("SPIRA_PSI_DIR", psi.to_str()),
         ("SPIRA_WATCHERS", watchers.to_str()),
         ("SPIRA_RELEASE", release.to_str()),

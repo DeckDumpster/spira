@@ -234,14 +234,7 @@ fn escalate_unopened(reg: &spira_config::repos::Registry, now: i64, act: &Acting
     Some(standing)
 }
 
-pub fn run(now: i64, run_dir: &Path, db: &str, home_repo: &str, incident_sh: &str, cfg: &Cfg) {
-    if !incident::is_usable(incident_sh) {
-        log(&format!(
-            "watchtower: pr-stall-check skipped — {} not readable",
-            incident_sh
-        ));
-        return;
-    }
+pub fn run(now: i64, run_dir: &Path, db: &str, home_repo: &str, cfg: &Cfg) {
     let Some(lc) = lc::client() else {
         log("watchtower: pr-stall-check skipped — spira-lc is unreachable");
         return;
@@ -254,9 +247,9 @@ pub fn run(now: i64, run_dir: &Path, db: &str, home_repo: &str, incident_sh: &st
         }
     };
     let seen = pass(&registry, now, &Acting { lc: &lc, cfg, db, home_repo }, &mut |f| {
-        incident::alarm(incident_sh, f);
+        incident::alarm(f);
     });
-    incident::clear_ended(incident_sh, run_dir, |r| seen.ended(r));
+    incident::clear_ended(run_dir, |r| seen.ended(r));
 }
 
 /// One check pass over `reg`: certified-but-unopened escalations, then each stalled PR handled

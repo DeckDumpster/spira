@@ -63,10 +63,6 @@ pub fn lib_sh_dir() -> String {
         .unwrap_or_default()
 }
 
-pub fn resolved_incident_sh() -> String {
-    incident::resolve(getenv("SPIRA_INCIDENT_SH")).unwrap_or_else(|| "incident.sh".to_string())
-}
-
 
 fn reg(key: &str) -> Result<String, String> {
     spira_config::process::cfg(key)
@@ -123,7 +119,6 @@ pub fn sweep_cfg() -> Result<sweep::Cfg, String> {
         failed_units_state: getenv("SPIRA_FAILED_UNITS_STATE").map(PathBuf::from),
         throttle_stamp: getenv("SPIRA_THROTTLE_STAMP").map(PathBuf::from),
         queue_throttle_override: reg("SPIRA_QUEUE_THROTTLE_OVERRIDE")?,
-        incident_sh: resolved_incident_sh(),
         cockpit_db: spira_config::process::cfg("COCKPIT_DB").ok().filter(|d| !d.is_empty()),
         moot_timeout_s: getenv_i64("SPIRA_MOOT_TIMEOUT", 30).max(1) as u64,
         resolve_bin: match getenv("SPIRA_RESOLVE_SH") {

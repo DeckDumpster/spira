@@ -119,12 +119,11 @@ pub struct Ctx<'a> {
     pub proc_root: &'a Path,
     pub db: &'a str,
     pub home_repo: &'a str,
-    pub incident_sh: &'a str,
 }
 
 /// No lock is stalling the queue: ends the alarm that named the holders.
-pub fn unstalled(incident_sh: &str, run_dir: &Path) {
-    incident::clear_ended(incident_sh, run_dir, |r| r == "incident:queue-lock-holders");
+pub fn unstalled(run_dir: &Path) {
+    incident::clear_ended(run_dir, |r| r == "incident:queue-lock-holders");
 }
 
 /// Called only once a stall is established. Files nothing when no lock is held: then the
@@ -134,14 +133,11 @@ pub fn run(now: i64, stalled_for: &str, ctx: &Ctx) {
     let hs = holders(ctx.proc_root, &locks, now);
     if hs.is_empty() {
         log(&format!("watchtower: lock-holders-check — stalled ({stalled_for}) but none of {} lock files is held", locks.len()));
-        unstalled(ctx.incident_sh, ctx.run);
+        unstalled(ctx.run);
         return;
     }
     let suspects = hs.iter().filter(|h| h.suspect()).count();
     log(&format!("watchtower: lock-holders-check — stalled ({stalled_for}); {} holder(s), {suspects} suspect", hs.len()));
-    if !incident::is_usable(ctx.incident_sh) {
-        return;
-    }
     let body = format!(
         "The queue has stalled ({stalled_for}). Processes holding landing/gate lock files:\n\n{}\nA holder that is not a gate/lander process inherited the lock fd and outlived the locked section; killing it releases the lock.\n",
         render(&hs)
@@ -150,7 +146,7 @@ pub fn run(now: i64, stalled_for: &str, ctx: &Ctx) {
         .priority(if suspects > 0 { 1 } else { 2 })
         .reference("incident:queue-lock-holders")
         .cause("queue-lock-holders");
-    incident::alarm(ctx.incident_sh, &f);
+    incident::alarm(&f);
 }
 
 #[cfg(test)]

@@ -26,8 +26,8 @@ pub fn peak(by: &BTreeMap<String, usize>, window: usize) -> Option<(String, usiz
     by.iter().rev().take(window).max_by_key(|(_, c)| **c).map(|(m, c)| (m.clone(), *c))
 }
 
-pub fn run(log_path: &Path, run_dir: &Path, db: &str, home_repo: &str, incident_sh: &str, window: usize, threshold: usize) {
-    let ended = || incident::clear_ended(incident_sh, run_dir, |r| r == "incident:dolt-client-drop-burst");
+pub fn run(log_path: &Path, run_dir: &Path, db: &str, home_repo: &str, window: usize, threshold: usize) {
+    let ended = || incident::clear_ended(run_dir, |r| r == "incident:dolt-client-drop-burst");
     let Ok(bytes) = std::fs::read(log_path) else {
         log("watchtower: dolt-drop-check — no dolt log");
         return;
@@ -42,16 +42,12 @@ pub fn run(log_path: &Path, run_dir: &Path, db: &str, home_repo: &str, incident_
         ended();
         return;
     }
-    if !incident::is_usable(incident_sh) {
-        log(&format!("watchtower: dolt-drop-check skipped — {incident_sh} not readable"));
-        return;
-    }
     let body = format!("Dolt is dropping client connections.\n\npeak: {n} warnings/min at {minute}\nthreshold: {threshold}/min over the last {window} minute(s) logged\n\nSee sop-dolt-client-drop-bursts; correlate with load.\n");
     let f = Finding::new(db, home_repo, "DOLT CLIENT-DROP BURST", &body)
         .priority(2)
         .reference("incident:dolt-client-drop-burst".to_string())
         .cause("dolt-client-drop");
-    incident::alarm(incident_sh, &f);
+    incident::alarm(&f);
     log(&format!("watchtower: dolt-drop-check filed incident (peak {n}/min)"));
 }
 
@@ -85,11 +81,9 @@ mod tests {
         let home = spira_config::process::spira_home();
         let release = spira_config::process::fixture_release(&d, true);
         let _env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap())), ("SPIRA_HOME", home.to_str()), ("SPIRA_RELEASE", release.to_str())]);
-        let inc = d.join("inc.sh");
-        std::fs::write(&inc, "").unwrap();
         incident::recorder::start();
         std::fs::write(d.join("incident-alarms.tsv"), "incident:dolt-client-drop-burst\t1\t1\tburst\n").unwrap();
-        let check = |log: &str| run(&d.join(log), &d, "db", "spira", inc.to_str().unwrap(), 5, 30);
+        let check = |log: &str| run(&d.join(log), &d, "db", "spira", 5, 30);
         check("absent.log");
         assert!(incident::recorder::calls().is_empty());
         std::fs::write(d.join("dolt.log"), "all well\n").unwrap();
@@ -101,17 +95,29 @@ mod tests {
     #[test]
     fn a_log_with_no_burst_logs_nothing_and_a_burst_is_named() {
         let d = testkit::TempDir::new("wt-dolt-lines");
-        let inc = d.join("inc.sh");
-        std::fs::write(&inc, "").unwrap();
         incident::recorder::start();
         crate::log::capture::start();
         let check = |text: String| {
             std::fs::write(d.join("dolt.log"), text).unwrap();
-            run(&d.join("dolt.log"), &d, "db", "spira", inc.to_str().unwrap(), 5, 3);
+            run(&d.join("dolt.log"), &d, "db", "spira", 5, 3);
             crate::log::capture::take()
         };
         assert_eq!(check("all well\n".into()), Vec::<String>::new());
         assert_eq!(check(line("13:15").repeat(2)), Vec::<String>::new());
         assert_eq!(check(line("13:15").repeat(3)), ["watchtower: dolt-drop-check filed incident (peak 3/min)"]);
+    }
+
+    #[test_id(tfsc8dk)]
+    #[test]
+    fn a_burst_is_raised_though_the_named_incident_sh_does_not_exist() {
+        let d = testkit::TempDir::new("wt-dolt-no-incident-sh");
+        let missing = d.join("no-such-incident.sh");
+        let _env = testkit::env(&[("SPIRA_INCIDENT_SH", missing.to_str())]);
+        std::fs::write(d.join("dolt.log"), line("13:15").repeat(3)).unwrap();
+        incident::recorder::start();
+
+        run(&d.join("dolt.log"), &d, "db", "spira", 5, 3);
+
+        assert!(incident::recorder::raised_text().starts_with("incident:dolt-client-drop-burst|2|"), "{:?}", incident::recorder::calls());
     }
 }
