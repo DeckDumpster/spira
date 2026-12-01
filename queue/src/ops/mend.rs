@@ -241,7 +241,7 @@ fn mended(
     let members: Vec<Member> = kv.members();
     let base = kv.get("base").unwrap_or("").to_string();
     let beads: Vec<String> = wanted.iter().map(|(b, _)| b.clone()).collect();
-    let recorded: BTreeMap<String, String> = match w.lc.mend_tips(&beads) {
+    let recorded: BTreeMap<String, String> = match w.lc.mend_tips(batch, &beads) {
         Ok(t) => t,
         Err(e) => {
             w.err(format!(

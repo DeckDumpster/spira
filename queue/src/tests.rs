@@ -1244,8 +1244,8 @@ struct FLc {
     /// A SuitesStarted or Failed for a pass the batch has left (or judged) is refused as the
     /// machine refuses a late boundary.
     late_boundaries: Cell<bool>,
-    /// The latest mended tip per bead.
-    mend_tips: RefCell<BTreeMap<String, String>>,
+    /// The latest mended tip per (batch, bead).
+    mend_tips: RefCell<BTreeMap<(String, String), String>>,
     /// Set: the batch machine is on this control store, so the rounds are its `batches/` records.
     store: std::cell::OnceCell<crate::batches::mem::MemDoor>,
     /// `abandon-batch` is refused with this text.
@@ -1822,8 +1822,14 @@ impl Lc for FLc {
             None => Ok(()),
         }
     }
-    fn mend_tips(&self, _: &[String]) -> Result<BTreeMap<String, String>, String> {
-        Ok(self.mend_tips.borrow().clone())
+    fn mend_tips(&self, batch: &str, _: &[String]) -> Result<BTreeMap<String, String>, String> {
+        Ok(self
+            .mend_tips
+            .borrow()
+            .iter()
+            .filter(|((b, _), _)| b == batch)
+            .map(|((_, bead), tip)| (bead.clone(), tip.clone()))
+            .collect())
     }
     fn certify(&self, bead: &str, tip: &str, _: &str, _: &str) -> Result<(), (i32, String)> {
         self.calls

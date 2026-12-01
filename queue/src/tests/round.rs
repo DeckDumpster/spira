@@ -8934,7 +8934,8 @@ fn a_recorded_mend_moves_the_next_pass_head_to_the_mended_tip() {
     declare_own_testenv(&t);
     t.lc.mend_tips
         .borrow_mut()
-        .insert("sp-a".into(), "ta2".into());
+        .insert((batch.clone(), "sp-a".into()), "ta2".into());
+    t.git.ancestor("ta", "ta2");
     t.git.ancestor("b0", "ta2");
 
     t.run(&["round", "certify", &batch]);
@@ -8953,6 +8954,51 @@ fn a_recorded_mend_moves_the_next_pass_head_to_the_mended_tip() {
         "the head is rebuilt from the mended tip: {:?}",
         t.git.calls.borrow()
     );
+}
+
+#[test_id(t7hoxf8)]
+#[test]
+fn a_recorded_mend_not_built_on_the_round_tip_refuses_the_certify_before_a_pass_runs() {
+    let t = round_world();
+    assert_eq!(t.run(&["round", "open", "--members", "sp-a:ta,sp-b:tb"]), 0, "{}", t.err());
+    let batch = batch_of(&t);
+    declare_own_testenv(&t);
+    let before = kv_of(&t, "round");
+    t.lc.mend_tips
+        .borrow_mut()
+        .insert((batch.clone(), "sp-a".into()), "tx".into());
+    t.git.ancestor("b0", "tx");
+
+    assert_eq!(t.run(&["round", "certify", &batch]), 1);
+    let err = t.err();
+    assert!(
+        err.contains("sp-a") && err.contains("tx") && err.contains("ta") && err.contains("nothing run"),
+        "{err}"
+    );
+    assert!(!t.git.calls.borrow().iter().any(|c| c.starts_with("merge tx")));
+    assert!(!events_of(&t, &batch).iter().any(|e| e.contains("PassStarted")));
+    let after = kv_of(&t, "round");
+    assert_eq!((&after["head"], &after["members"]), (&before["head"], &before["members"]));
+}
+
+#[test_id(tt5bmck)]
+#[test]
+fn a_mend_recorded_under_another_batch_does_not_move_the_member() {
+    let t = round_world();
+    assert_eq!(t.run(&["round", "open", "--members", "sp-a:ta,sp-b:tb"]), 0, "{}", t.err());
+    let batch = batch_of(&t);
+    declare_own_testenv(&t);
+    let before = kv_of(&t, "round");
+    t.lc.mend_tips
+        .borrow_mut()
+        .insert(("an-earlier-round".into(), "sp-a".into()), "tx".into());
+    t.git.ancestor("b0", "tx");
+
+    t.run(&["round", "certify", &batch]);
+    let after = kv_of(&t, "round");
+    assert_eq!((&after["head"], &after["members"]), (&before["head"], &before["members"]));
+    assert!(!t.git.calls.borrow().iter().any(|c| c.starts_with("merge tx")));
+    assert!(!events_of(&t, &batch).iter().any(|e| e.contains("PassRebuilt")));
 }
 
 fn forget_pass_ledger(t: &T) {
@@ -10443,6 +10489,19 @@ fn a_concierge_hand_mends_a_waiting_failure_with_provenance_and_the_mender_bead_
     );
     assert!(t.lib.has("bead_close sp-m1"), "{:?}", t.lib.calls.borrow());
     assert!(marker(&t, &batch, "mender-1-test-z.sh.retired").exists());
+}
+
+#[test_id(td97nvw)]
+#[test]
+fn a_mend_is_built_on_the_round_tip_when_the_bead_was_only_mended_in_another_round() {
+    let t = round_world();
+    let batch = failed_round_with_mender(&t, "test-z.sh", "sp-m1");
+    t.lc.mend_tips
+        .borrow_mut()
+        .insert(("an-earlier-round".into(), "sp-a".into()), "tx".into());
+    let tip = format!("--tips=sp-a:{T_HAND}");
+    assert_eq!(t.run(&["round", "mended", &batch, "test-z.sh", &tip, "--checked=crate:queue"]), 0, "{}", t.err());
+    assert!(t.lc.has("mend "), "{:?}", t.lc.calls.borrow());
 }
 
 #[test_id(t1mwjfv)]

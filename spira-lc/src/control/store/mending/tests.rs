@@ -7,7 +7,7 @@ use state_store::{Backend, Config, Contract, MemBackend, Object, Ports, Request,
 use super::Store;
 use crate::control::store::counting::Counting;
 use crate::control::records::encode;
-use crate::control::store::MendingRecord;
+use crate::control::store::{MendRecord, MendingRecord};
 use crate::control::keys;
 use crate::control::state::{self, Call};
 
@@ -133,6 +133,28 @@ impl<B: Backend> Rig<B> {
         self.event("batch", "b-1", "CI_RUNNING", self.round_version(), &kind)
     }
 
+    fn mend_of_another_batch(&self, bead: &str, from: &str, tip: &str) {
+        let m = MendRecord {
+            batch_id: "b-0".into(),
+            pass: 1,
+            suite: "s".into(),
+            bead_id: bead.into(),
+            from_tip: from.into(),
+            tip: tip.into(),
+            ask_id: None,
+            checked: vec![],
+            diagnosis: None,
+            at: AT - 10,
+            opened_at: AT - 10,
+        };
+        let key = keys::mend(bead, 1, 0);
+        let req = Request::new("seed", "test", "t");
+        self.s
+            .contract()
+            .txn(&Txn::new().put(&key, Object::new(serde_json::to_value(&m).unwrap())), &req)
+            .unwrap();
+    }
+
     fn row_state(&self, suite: &str) -> MendingState {
         self.s.mending("b-1", 1, suite).unwrap().unwrap().row.state
     }
@@ -213,7 +235,7 @@ fn a_mend_moves_the_branch_the_next_mender_builds_on_and_a_stale_one_returns_the
         (0, "MENDED".into())
     );
     assert_eq!(
-        r.ok(&["mending", "tips", "--beads", "sp-a,sp-x"]),
+        r.ok(&["mending", "tips", "--batch", "b-1", "--beads", "sp-a,sp-x"]),
         format!(r#"{{"sp-a":"{T2}","sp-x":null}}"#)
     );
     r.pickup("test-b.sh", "600");
@@ -224,6 +246,42 @@ fn a_mend_moves_the_branch_the_next_mender_builds_on_and_a_stale_one_returns_the
         "{out}"
     );
     assert_eq!(r.row_state("test-b.sh"), MendingState::Returned);
+}
+
+#[test_id(ty3ae5s)]
+#[test]
+fn a_mend_recorded_in_one_batch_is_not_the_tip_of_another() {
+    let r = Rig::new();
+    r.suites();
+    r.fail("test-a.sh");
+    r.pickup("test-a.sh", "600");
+    assert_eq!(
+        r.mend("test-a.sh", &format!("sp-a:{T1}:{T2}")),
+        (0, "MENDED".into())
+    );
+    assert_eq!(
+        r.ok(&["mending", "tips", "--batch", "b-2", "--beads", "sp-a"]),
+        r#"{"sp-a":null}"#
+    );
+    assert_eq!(
+        r.ok(&["mending", "tips", "--batch", "b-1", "--beads", "sp-a"]),
+        format!(r#"{{"sp-a":"{T2}"}}"#)
+    );
+    assert_eq!(r.lc(&["mending", "tips", "--beads", "sp-a"]).0, 2);
+}
+
+#[test_id(t44qpjg)]
+#[test]
+fn a_mend_built_on_the_round_tip_is_not_stale_against_another_batchs_mend() {
+    let r = Rig::new();
+    r.suites();
+    r.mend_of_another_batch("sp-a", T1, "3333333333333333333333333333333333333333");
+    r.fail("test-a.sh");
+    r.pickup("test-a.sh", "600");
+    assert_eq!(
+        r.mend("test-a.sh", &format!("sp-a:{T1}:{T2}")),
+        (0, "MENDED".into())
+    );
 }
 
 #[test_id(tzvd959)]
@@ -322,7 +380,7 @@ fn a_concierge_hand_mends_a_waiting_failure_with_provenance_and_the_next_certify
     );
     assert_eq!(r.row_state("test-a.sh"), MendingState::Mended);
     assert_eq!(
-        r.ok(&["mending", "tips", "--beads", "sp-a"]),
+        r.ok(&["mending", "tips", "--batch", "b-1", "--beads", "sp-a"]),
         format!(r#"{{"sp-a":"{T2}"}}"#)
     );
 }

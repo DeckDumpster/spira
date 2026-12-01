@@ -367,7 +367,7 @@ impl LiveOps<'_> {
             .flat_map(|f| f.members.clone())
             .collect();
         if !owners.is_empty() {
-            let tips = io::lcq(self.env, &["mending", "tips", "--beads", &owners.join(",")])?;
+            let tips = io::lcq(self.env, &["mending", "tips", "--batch", batch, "--beads", &owners.join(",")])?;
             let tips: BTreeMap<String, Option<String>> = serde_json::from_str(&tips)
                 .map_err(|e| format!("mending tips: unparsed reply: {e}"))?;
             for m in members.iter().filter(|m| ids.contains(&m.id)) {
