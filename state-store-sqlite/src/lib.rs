@@ -1775,6 +1775,7 @@ impl SqliteBackend {
             }
         }
         set_meta(&tx, "head", rev)?;
+        ask_since::unmark(&tx)?;
         tx.commit().map_err(db)?;
         *lock(&self.0.history) = History::new(rev, self.0.history_bytes);
         self.0.head.store(rev, Ordering::SeqCst);
@@ -1823,6 +1824,7 @@ impl SqliteBackend {
         }
         set_meta(&tx, "head", head)?;
         set_meta(&tx, "compacted", head)?;
+        ask_since::unmark(&tx)?;
         tx.commit().map_err(db)?;
         *lock(&self.0.history) = History::new(head, self.0.history_bytes);
         self.0.head.store(head, Ordering::SeqCst);
@@ -3976,6 +3978,12 @@ mod tests {
             "evidence": { "Hold": { "kind": "Ask", "cause": "operator-question", "detail": "q" } } })
     }
 
+    /// Leaves the file as one written before the fill was recorded.
+    fn forget_the_fill(path: &Path) {
+        let conn = Connection::open(path).unwrap();
+        assert_eq!(exec(&conn, "DELETE FROM meta WHERE name = 'ask_since_filled'", []).unwrap(), 1);
+    }
+
     fn ask_put(key: &str, value: Vec<u8>, prev: Option<Rev>) -> Write {
         Write::Put { key: key.into(), value, create_rev: Rev::new(1, 0), prev }
     }
@@ -4010,10 +4018,61 @@ mod tests {
             assert!(files.iter().any(|f| f.family == "events" && !f.files.is_empty()), "an events day file exists");
         }
         Connection::open(&path).unwrap().pragma_update(None, "user_version", 9).unwrap();
+        forget_the_fill(&path);
         let b = SqliteBackend::open(&path, opts()).unwrap();
-        let head = b.head().unwrap();
-        let v = b.get("lifecycle/sp-a", head).unwrap().unwrap().value;
-        assert_eq!(serde_json::from_slice::<serde_json::Value>(&v).unwrap()["data"]["ask_since"], serde_json::json!(30));
+        assert_eq!(stored_ask_since(&b), serde_json::json!(30));
+    }
+
+    /// Commits an ask-held record lacking `ask_since`, with the raise in its history: a scan
+    /// that runs over it fills it, so one left unfilled shows no scan ran.
+    fn plant_unfilled_ask(b: &SqliteBackend) {
+        b.commit(b.head().unwrap(), &[
+            ask_put("lifecycle/sp-a", ask_obj(serde_json::json!({ "bead_id": "sp-a", "holds": ["Ask"] })), None),
+            ask_put("history/sp-a/0/import/1", ask_obj(serde_json::json!({ "seq": 1, "audit": ask_hold(30, true) })), None),
+        ])
+        .unwrap();
+    }
+
+    fn stored_ask_since(b: &SqliteBackend) -> serde_json::Value {
+        let v = b.get("lifecycle/sp-a", b.head().unwrap()).unwrap().unwrap().value;
+        serde_json::from_slice::<serde_json::Value>(&v).unwrap()["data"]["ask_since"].clone()
+    }
+
+    #[test_id(td7bm1s)]
+    #[test]
+    fn a_second_open_of_a_filled_store_runs_no_lifecycle_scan() {
+        let dir = testkit::TempDir::new("sqlite-ask-since-once");
+        let path = dir.path().join("a.db");
+        let opts = || Options { jump_on_open: false, ..Options::default() };
+        plant_unfilled_ask(&SqliteBackend::open(&path, opts()).unwrap());
+        let b = SqliteBackend::open(&path, opts()).unwrap();
+        assert_eq!(stored_ask_since(&b), serde_json::Value::Null);
+        drop(b);
+        forget_the_fill(&path);
+        let b = SqliteBackend::open(&path, opts()).unwrap();
+        assert_eq!(stored_ask_since(&b), serde_json::json!(30), "the plant is one a scan fills");
+    }
+
+    #[test_id(teema3b)]
+    #[test]
+    fn rows_loaded_after_open_are_filled_by_the_next_open() {
+        let dir = testkit::TempDir::new("sqlite-ask-since-loaded");
+        let opts = || Options { jump_on_open: false, ..Options::default() };
+        let rows = || {
+            [
+                ("history/sp-a/0/import/1".to_string(), ask_obj(serde_json::json!({ "seq": 1, "audit": ask_hold(30, true) }))),
+                ("lifecycle/sp-a".to_string(), ask_obj(serde_json::json!({ "bead_id": "sp-a", "holds": ["Ask"] }))),
+            ]
+        };
+        let bulk = dir.path().join("bulk.db");
+        SqliteBackend::open(&bulk, opts()).unwrap().bulk_load(2, rows()).unwrap();
+        assert_eq!(stored_ask_since(&SqliteBackend::open(&bulk, opts()).unwrap()), serde_json::json!(30), "bulk_load");
+        let stored = dir.path().join("stored.db");
+        SqliteBackend::open(&stored, opts())
+            .unwrap()
+            .import_as_stored(2, &[], rows().map(|(k, value)| Ok(StoredRow { key: k.into_bytes(), main: 2, sub: 0, value, create_main: Some(2), create_sub: Some(0), version: 1 })))
+            .unwrap();
+        assert_eq!(stored_ask_since(&SqliteBackend::open(&stored, opts()).unwrap()), serde_json::json!(30), "import_as_stored");
     }
 
     /// An ask-held record with no Ask hold anywhere in its history opens, stays without
@@ -4029,7 +4088,9 @@ mod tests {
             let b = SqliteBackend::open(&path, opts()).unwrap();
             b.commit(0, &[ask_put("lifecycle/sp-a", held.clone(), None)]).unwrap();
         }
+        forget_the_fill(&path);
         let b = SqliteBackend::open(&path, opts()).unwrap();
+        ask_since::unmark(&b.0.writer.lock().conn).unwrap();
         let unfilled = ask_since::fill(&b).unwrap();
         assert_eq!(unfilled, vec!["sp-a".to_string()]);
         let line = ask_since::warning(&unfilled).unwrap();

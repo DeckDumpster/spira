@@ -44,7 +44,7 @@ Beside the main file `<store>` the backend is the only writer of:
 
 | Path | Format |
 |---|---|
-| `<store>` | SQLite, write-ahead-log mode. Table `latest` holds one row per live key (key, revisions, value, version) with generated, indexed columns for `data.state`, `metadata.expiresAt`, `data.opened_at`, a fact's kind and time, and an imported history entry's `seq`. `owner_refs` indexes `(owner, key)`. `meta` holds `head` and drain cursors. `jumps` records revisions that were never used. `PRAGMA user_version` counts applied schema migrations. |
+| `<store>` | SQLite, write-ahead-log mode. Table `latest` holds one row per live key (key, revisions, value, version) with generated, indexed columns for `data.state`, `metadata.expiresAt`, `data.opened_at`, a fact's kind and time, and an imported history entry's `seq`. `owner_refs` indexes `(owner, key)`. `meta` holds `head`, drain cursors and the `ask_since` fill's mark. `jumps` records revisions that were never used. `PRAGMA user_version` counts applied schema migrations. |
 | `<store>-wal`, `<store>-shm` | SQLite's write-ahead log and its index. |
 | `<store>.lock` | An advisory lock file held for the life of the handle: the exclusive opener. |
 | `<stem>.receipts-<YYYY-MM-DD>.db` | Day files for `requests/` keys; today's and yesterday's are kept. |
@@ -117,7 +117,9 @@ and expired keys are excluded by name and counted.
 
 **Schema.** A store that has applied more migrations than the binary knows is refused. After open, records
 under an `Ask` hold that lack `ask_since` are filled from their history, because that needs the day files and
-cannot be a SQL migration.
+cannot be a SQL migration. The fill runs once: it is marked in `meta` in its own transaction, and later opens
+scan nothing, so the ids it could not fill are logged only then. `bulk_load` and `import_as_stored` clear the
+mark.
 
 ## How it fails
 
