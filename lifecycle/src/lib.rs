@@ -42,11 +42,8 @@ pub enum Refusal {
     /// A `claim`'s proposed `stack_depth` exceeds `stack_max_depth` (design stacked-
     /// dependents-2026-09-28 §1: "the meter and the cap").
     DepthExceeded { depth: u32, max: u32 },
-    /// A `base_withdrawn` (or `prereq_landed`) named a `(prereq, tip)` the row's own `stack`
-    /// does not carry — a misrouted or stale cascade, not evidence about this row.
-    NotInStack { prereq: String, tip: String },
-    /// `submit` while the row's `stack` still names a tip `base_withdrawn` disowned, or a
-    /// `claim` whose proposed `stack` names a prerequisite tip that is no longer current.
+    /// `submit` while the row's `stack` names a prerequisite tip that is no longer current, or
+    /// a `claim` whose proposed `stack` does.
     StackStale { prereqs: Vec<String> },
     /// The row holds an `ask`: an escalation gate closes only through a `reply` carrying the
     /// reply's message id (`law-a-gate-closes-on-the-reply`), never on marker text alone.

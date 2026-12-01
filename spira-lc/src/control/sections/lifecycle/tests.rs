@@ -473,20 +473,6 @@ fn publish_reads_no_record_outside_its_window() {
     assert!(states.len() == 1 && states[0].1.to_lowercase().contains("certified"), "{states:?}");
 }
 
-#[test_id(tflzha2)]
-#[test]
-fn a_landing_by_reclassify_counts() {
-    let r = rig();
-    let now = r.now();
-    r.store.create("rc", Some("harness"), None, (now - 2 * H) as i64, &r.req("create")).unwrap();
-    let kind = BeadEventKind::Reclassify { state: BeadState::Landed, rule: "terminal-landing-line".into() };
-    let ev = BeadEvent { expect: BeadState::Ready, version: 0, kind, actor: "classifier".into(), at: Some((now - H) as i64) };
-    let out = r.store.apply("rc", &ev, &r.req("reclassify")).unwrap();
-    assert!(matches!(out, crate::control::store::Outcome::Applied { .. }), "{out:?}");
-    r.publish();
-    assert_eq!(value(&r.status()["landed_24h"]), 1.0);
-}
-
 #[test_id(t0aj4z2)]
 #[test]
 fn an_index_short_of_the_window_is_unobservable_not_zero() {

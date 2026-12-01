@@ -455,7 +455,6 @@ pub(crate) fn refusal_name(r: &lifecycle::Refusal) -> String {
         lifecycle::Refusal::TipMismatch { .. } => "TipMismatch".to_string(),
         lifecycle::Refusal::Terminal { .. } => "Terminal".to_string(),
         lifecycle::Refusal::DepthExceeded { .. } => "DepthExceeded".to_string(),
-        lifecycle::Refusal::NotInStack { .. } => "NotInStack".to_string(),
         lifecycle::Refusal::StackStale { .. } => "StackStale".to_string(),
         lifecycle::Refusal::AwaitingReply { .. } => "AwaitingReply".to_string(),
         lifecycle::Refusal::PassRunning { .. } => "PassRunning".to_string(),

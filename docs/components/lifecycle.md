@@ -83,8 +83,8 @@ States: `OPEN`, `READY`, `WORKING`, `SUBMITTED`, `CERTIFIED`, `IN_DELIVERY`, `RE
 | `SUBMITTED`, `CERTIFIED` | `Restack` | `SUBMITTED` | `queue`, raw, after rebasing a bead onto a moved prerequisite |
 | `SUBMITTED`, `CERTIFIED` | `Sifted` | Unchanged | `spira-runtime` sift task and `batcher-cut`, raw |
 | `IN_DELIVERY` | `Delivered` | `LANDED` | `spira-lc land`, for each member still in the batch (called by `queue`) |
-| `WORKING`, `REWORK` | `Delivered` | `LANDED` | No sender |
-| `IN_DELIVERY` | `Returned` | `REWORK` | `spira-lc eject-member` and `abandon-batch` (called by `queue`); raw from `queue` and `batcher-cut`; `spira-lc reopen`; `spira-lc deliver pr-closed` and `push-returned` (called by `landing-pass`) |
+| `WORKING`, `REWORK` | `Delivered` | `LANDED` | `spira-lc land`, for a member still in the batch whose bead left delivery (called by `queue`) |
+| `IN_DELIVERY` | `Returned` | `REWORK` | `spira-lc eject-member` and `abandon-batch` (called by `queue`); raw from `queue` and `batcher-cut`; `spira-lc reopen` |
 | `IN_DELIVERY` | `Requeued` | `CERTIFIED`, `SUBMITTED` or `REWORK` | `spira-lc abandon-batch` and `requeue-orphans` (called by `queue`); raw from `queue` for a stranded member. `CERTIFIED` only with a gate key and the same tip; `REWORK` if the tip is the ejected red tip. |
 | `REWORK` | `Absolve` | `SUBMITTED` | `queue`, verb `absolve`, with break-glass, only for the ejected red tip |
 | Any live state | `ContentOnBase` | `LANDED` | `hel`, `landing-pass` and the `spira-runtime` hel task through `spira_store::lifecycle_row::content_on_base_on`; raw from `queue` and `batcher-cut`; `spira-lc close-on-land` (called by `hel`, `landing-pass`, `spira/lib.sh`); `spira-lc reconcile-landed` (no caller) |
@@ -97,32 +97,21 @@ States: `OPEN`, `READY`, `WORKING`, `SUBMITTED`, `CERTIFIED`, `IN_DELIVERY`, `RE
 | Any live state | `Express`, `Unexpress` | Unchanged | `spira_store::lifecycle_row::set_express_on`, verb `express` or `unexpress` |
 | `READY`, `REWORK`, `WORKING` | `Takeover` | Unchanged | `dwarf direct`, verb `takeover` |
 | `READY`, `REWORK`, `WORKING` | `TakeoverEnd` | Unchanged | `dwarf direct`, verb `takeover-end`; `spira-runtime` sentinel task, raw. Machine-checked: the owner must match. |
-| Stacked rows | `BaseWithdrawn` | `REWORK` from `SUBMITTED` or `CERTIFIED`; otherwise unchanged | No sender. `spira-lc` only reacts to one arriving, by telling the holder. |
-| Stacked rows | `PrereqLanded` | Unchanged | No sender |
 | `DROPPED` | `Done` | `DONE` | Machine-checked: actor `delivered-correction` only |
-| Terminal, reason is the residue rule | `Reclassify` | As classified | Machine-checked: actor `classifier` only. No sender. |
 
 Every pair not listed is refused: `IllegalTransition` from a live state, `Terminal` from a terminal one.
 
 ## The delivery machine
 
-Modes: `queue` and `local` (landed by a round), `pr` (a pull request), `push` (a direct push).
+Every row is a round's: its mode is `queue`.
 
 | From | Event | To | Who sends it |
 |---|---|---|---|
 | none | row created | `QUEUED` | `spira-lc cut`, `stack` and `stage`, for each member with no delivery or one that had `EXITED` |
 | `QUEUED` | `Cut` | `BATCHED` | The same verbs, in the same transaction |
 | `BATCHED` | `Delivered` | `EXITED` (delivered) | `spira-lc land`; `spira-lc reconcile-landed`; `queue`, raw |
-| `PR_OPEN`, `PUSHING` | `Delivered` | `EXITED` (delivered) | `landing-pass` through `spira_store::lifecycle_row`, raw, and verb `deliver pr-merged` or `push-delivered` |
-| `BATCHED`, `PR_OPEN`, `PUSHING` | `Returned` | `EXITED` (returned) | `spira-lc eject-member` and `abandon-batch`; `landing-pass`, raw |
-| `BATCHED`, `PUSHING` | `Requeued` | `EXITED` (requeued) | `spira-lc abandon-batch` and `requeue-orphans`; `landing-pass`, raw |
-| `PR_OPEN` | `Requeued` | `EXITED` (requeued) | `watchtower`, raw. Machine-checked: actor `harness` only. |
-| `EXITED`, local mode | `PublishStarted` | `PUBLISHING` | No sender |
-| `PUBLISHING` | `PublishCi` | `PUBLISHING` | No sender |
-| `EXITED`, `PUBLISHING` | `Published` | `PUBLISHED` | No sender |
-| `EXITED`, `PUBLISHING` | `PublishRed` | `PUBLISH_RED` | No sender |
-
-No code calls the constructors for `pr`, `push` or `local` rows (`start_pr`, `start_push`, `start_local`).
+| `BATCHED` | `Returned` | `EXITED` (returned) | `spira-lc eject-member` and `abandon-batch` |
+| `BATCHED` | `Requeued` | `EXITED` (requeued) | `spira-lc abandon-batch` and `requeue-orphans` |
 
 ## The batch machine
 
@@ -140,21 +129,14 @@ All batch events from `queue` carry the actor `queue`. "Raw" here is `spira-lc e
 | `CI_RUNNING` | `Failed` | `CI_RUNNING` | `queue`, raw, once per failed suite |
 | `CI_RUNNING` | `PassGreen` | `GREEN` | `queue`, raw |
 | `CI_RUNNING` | `PassRed`, `PassIncomplete` | `ATTRIBUTING` | `queue`, raw |
-| `CI_RUNNING` | `PassPreempted` | `ATTRIBUTING` | No sender |
 | `OPEN` | `CiStarted` | `CI_RUNNING` (build) | `queue`, raw, for a round whose run is a forge pull request |
 | `CI_RUNNING` | `Green` | `GREEN` | `queue`, raw, on the same path |
-| `CI_RUNNING` | `Red` | `ATTRIBUTING` | No sender |
 | `GREEN` | `FastForward` | `LANDED` | `queue`, verb `land` |
 | `GREEN` | `BaseMoved` | `REBUILDING` | `queue`, raw |
-| `REBUILDING` | `Rebuilt` | `CI_RUNNING` | No sender; `queue` leaves `REBUILDING` with `PassStarted` |
 | `OPEN`, `GREEN`, `ATTRIBUTING`, and `CI_RUNNING` of a forge-run batch | `Eject` | `OPEN` from `GREEN`; otherwise unchanged | `queue`, verb `eject-member` |
 | `ATTRIBUTING` | `PassRebuilt` | `OPEN` | `queue`, raw, after rebuilding the head without the culprit |
-| `ATTRIBUTING` | `Attributed` | `ATTRIBUTING` | No sender |
 | `ATTRIBUTING` | `Settle` | `SETTLED` | Verb `settle`; no caller |
-| `GREEN` | `LandStarted` | `LANDING` | No sender |
-| `LANDING` | `FastForward`, `LandAborted` | `DEPLOYING`, `GREEN` | No sender, since nothing enters `LANDING` |
-| `DEPLOYING` | `Deployed`, `DeployFaulted` | `LANDED` | No sender |
-| Any live state except `STAGED`, `LANDING`, `DEPLOYING` | `Abandon` | `ABANDONED` | `queue`, verbs `abandon-batch` and `requeue-orphans` |
+| Any live state except `STAGED` | `Abandon` | `ABANDONED` | `queue`, verbs `abandon-batch` and `requeue-orphans` |
 
 An `Eject` while a locally run pass is in progress is refused as `PassRunning`; events for a pass older than the
 row's are refused as `LateBoundary`.

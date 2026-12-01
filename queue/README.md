@@ -188,7 +188,6 @@ event and the machine accepts or refuses it.
 | `OPEN` | open, no pass running |
 | `CI_RUNNING` | a pass is running, in phase `build` and then `suites` |
 | `GREEN` | the last pass was green on the current head |
-| `LANDING`, `DEPLOYING` | the landing ref is moving; the release is being activated |
 | `ATTRIBUTING` | the last pass was red or had no verdict; the cause is being found |
 | `REBUILDING` | the base moved under a green round; the tree is being rebuilt |
 | `LANDED`, `SETTLED`, `ABANDONED`, `DISCARDED` | ended |

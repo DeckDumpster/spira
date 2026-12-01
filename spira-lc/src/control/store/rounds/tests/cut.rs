@@ -41,7 +41,7 @@ fn a_delivery_written_after_the_plan_makes_the_cut_lose() {
     let mine = vec![("sp-a".to_string(), T1.to_string())];
     let planned = r.s.plan_cut(&r.cut_spec(&mine)).unwrap();
     // Another writer gives sp-a a delivery the plan never saw.
-    let born = lifecycle::delivery::DeliveryRow::start_push("sp-a");
+    let born = lifecycle::delivery::DeliveryRow::start_queue("sp-a");
     let t = state_store::Txn::new().put(
         &keys::delivery("sp-a"),
         state_store::Object::new(serde_json::to_value(&born).unwrap()),
@@ -53,7 +53,7 @@ fn a_delivery_written_after_the_plan_makes_the_cut_lose() {
     assert_eq!(applied, vec![false; 3]);
     assert_eq!(
         r.s.delivery("sp-a").unwrap().unwrap().value.state,
-        DeliveryState::Pushing
+        DeliveryState::Queued
     );
 }
 

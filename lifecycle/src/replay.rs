@@ -9,20 +9,11 @@
 
 use crate::batch::{self, BatchEvent, BatchRow};
 use crate::bead::{self, BeadEvent, LifecycleRow};
-use crate::delivery::{self, DeliveryEvent, DeliveryRow};
 
 pub fn fold_bead(bead_id: &str, events: &[BeadEvent]) -> LifecycleRow {
     let mut row = LifecycleRow::filed(bead_id);
     for ev in events {
         row = bead::apply(&row, ev).row;
-    }
-    row
-}
-
-pub fn fold_delivery(initial: DeliveryRow, events: &[DeliveryEvent]) -> DeliveryRow {
-    let mut row = initial;
-    for ev in events {
-        row = delivery::apply(&row, ev).row;
     }
     row
 }
@@ -40,7 +31,6 @@ mod tests {
     use super::*;
     use crate::bead::{BeadEventKind, BeadState};
     use crate::batch::{BatchEventKind, BatchState};
-    use crate::delivery::{DeliveryEventKind, DeliveryState};
     use crate::reason::GateRedReason;
 
     fn bead_ev(expect: BeadState, version: u64, kind: BeadEventKind) -> BeadEvent {
@@ -99,23 +89,6 @@ mod tests {
         }
 
         assert_eq!(whole, resumed);
-    }
-
-    #[test_id(tzssgwq)]
-    #[test]
-    fn delivery_replay_matches_incremental_application() {
-        let log = vec![
-            DeliveryEvent { expect: DeliveryState::Queued, version: 0, kind: DeliveryEventKind::Cut { batch_id: "b1".into() }, actor: "batcher".into() },
-            DeliveryEvent { expect: DeliveryState::Batched, version: 1, kind: DeliveryEventKind::Delivered { merge_sha: "m1".into(), proof: "ancestry".into() }, actor: "batch".into() },
-        ];
-        let initial = DeliveryRow::start_queue("sp-x");
-
-        let mut incremental = initial.clone();
-        for ev in &log {
-            incremental = delivery::apply(&incremental, ev).row;
-        }
-        let replayed = fold_delivery(initial, &log);
-        assert_eq!(incremental, replayed);
     }
 
     #[test_id(teobuf7)]

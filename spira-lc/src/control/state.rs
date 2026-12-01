@@ -564,26 +564,7 @@ fn event<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, St
         },
         _ => store.apply(key, &ev, &req),
     };
-    if let (BeadEventKind::BaseWithdrawn { prereq, tip }, Ok(Outcome::Applied { record, .. })) = (&ev.kind, &outcome) {
-        tell_holder_of_withdrawn_base(key, &record.row, prereq, tip);
-    }
     answer(outcome)
-}
-
-/// A base_withdrawn that leaves the record WORKING does not itself unblock its holder: the
-/// eventual submit is refused until it rebases. Nothing else surfaces that mid-session, so the
-/// holder is told once. Best-effort: a note that fails to post does not undo an applied move.
-fn tell_holder_of_withdrawn_base(key: &str, row: &lifecycle::bead::LifecycleRow, prereq: &str, tip: &str) {
-    if row.state != BeadState::Working {
-        return;
-    }
-    let holder = row.holder.as_deref().unwrap_or("its holder");
-    let _ = crate::bd::note(
-        key,
-        &format!(
-            "Base withdrawn: {prereq}'s certified tip {tip} — the one this claim's stack was built on — no longer stands. {holder} is still WORKING, but its eventual submit is refused until it rebases onto the current stack."
-        ),
-    );
 }
 
 /// A renewal with no live claim lock: the machine's refusal when it has one, as the dolt path

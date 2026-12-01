@@ -2439,7 +2439,7 @@ fn unstackable(w: &World, kv: &Kv) -> Option<String> {
         Some((s, _))
             if matches!(
                 s.as_str(),
-                "OPEN" | "CI_RUNNING" | "REBUILDING" | "GREEN" | "LANDING" | "DEPLOYING"
+                "OPEN" | "CI_RUNNING" | "REBUILDING" | "GREEN"
             ) =>
         {
             None
