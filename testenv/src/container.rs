@@ -1314,7 +1314,7 @@ impl Driver<'_> {
     }
 }
 
-fn is_step_header(line: &str) -> bool {
+pub fn is_step_header(line: &str) -> bool {
     static STEP: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     STEP.get_or_init(|| {
         Regex::new(r"^(\[[0-9]+/[0-9]+\] )?STEP [0-9]+/[0-9]+:").expect("static regex")

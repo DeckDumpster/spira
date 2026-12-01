@@ -839,6 +839,23 @@ fn a_failed_build_keeps_its_log_and_reports_the_whole_failing_step() {
 
 #[test_id(tgenq8d)]
 #[test]
+fn a_green_build_removes_its_kept_log_and_dispatch_reads_the_flag() {
+    let f = Fake::new();
+    harness(&f, "h");
+    f.when(&["image", "exists"], 1, "");
+    *f.build_log.borrow_mut() = "STEP 1/1: x\n".into();
+    let c = Conf { keep_log: Some(PathBuf::from("kept/p.log")), ..conf("h") };
+    assert_eq!(Driver { host: &f, conf: &c }.cmd_image(), 0);
+    assert!(!f.is_file(Path::new("kept/p.log")));
+
+    let f = Fake::new();
+    let args: Vec<String> = ["image", "--tree", "h", "--keep-log", ""].map(String::from).to_vec();
+    assert_eq!(Driver { host: &f, conf: &conf("h") }.dispatch(&args), 1);
+    assert!(f.errs().contains("usage"));
+}
+
+#[test_id(tpyrbsh)]
+#[test]
 fn failing_step_is_the_text_from_the_last_step_header() {
     assert_eq!(failing_step("a\nSTEP 1/2: x\nb\n[2/2] STEP 1/3: y\nc\n"), "[2/2] STEP 1/3: y\nc\n");
     assert_eq!(failing_step("no steps\n"), "no steps\n");

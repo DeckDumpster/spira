@@ -2014,6 +2014,12 @@ pub fn lc_gate_red(env: &Env, id: &str, tip: &str, reason: &str) -> Result<(), S
     lc_gate_red_at(env, id, tip, reason, "", "")
 }
 
+/// Records `text` as the reason `id` was sent back at `tip`, as `actor`.
+pub fn lc_send_back(env: &Env, id: &str, tip: &str, text: &str, actor: &str) -> Result<(), String> {
+    let cause = spira_config::send_back::encode(tip, text);
+    lcq(env, &["fact", "add", id, "--kind", spira_config::fact_kind::SEND_BACK.as_str(), "--actor", actor, "--cause", &cause]).map(|_| ())
+}
+
 /// [`lc_gate_red`] carrying the step that was red and its message; an empty one is left off.
 pub fn lc_gate_red_at(env: &Env, id: &str, tip: &str, reason: &str, step: &str, message: &str) -> Result<(), String> {
     let v: serde_json::Value = serde_json::from_str(&lcq(env, &["show", id])?)

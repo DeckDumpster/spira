@@ -3651,8 +3651,7 @@ pub mod edge {
             io::lc_gate_red_at(self.env, id, tip, lifecycle::reason::GateRedReason::ImageBuild.as_str(), step, message)
         }
         fn send_back(&mut self, id: &str, tip: &str, text: &str) -> Result<(), String> {
-            let cause = spira_config::send_back::encode(tip, text);
-            io::lcq(self.env, &["fact", "add", id, "--kind", spira_config::fact_kind::SEND_BACK.as_str(), "--actor", "batcher", "--cause", &cause]).map(|_| ())
+            io::lc_send_back(self.env, id, tip, text, "batcher")
         }
         fn note(&mut self, id: &str, text: &str) -> Result<(), String> {
             io::bead_note(self.env, id, text)
@@ -3676,7 +3675,7 @@ pub mod edge {
     pub fn rework_members(io: &mut dyn ReworkIo, leg: &Leg) -> Result<String, String> {
         let log = io.read_log();
         let step = log.as_deref().map(testenv::container::failing_step);
-        let header = step.and_then(|s| s.lines().next()).unwrap_or("").to_string();
+        let header = step.and_then(|s| s.lines().next()).filter(|l| testenv::container::is_step_header(l)).unwrap_or("").to_string();
         let hand = format!("Build the image by hand from a checkout of {} with `{}`", leg.head, spira_config::recipe::HAND_BUILD);
         let evidence = match (leg.cause.as_str(), step) {
             ("exit", Some(step)) => step.to_string(),
@@ -3688,6 +3687,9 @@ pub mod edge {
         let summary = if header.is_empty() { leg.why.lines().next().unwrap_or("").to_string() } else { header };
         for (id, tip) in &leg.members {
             if let Err(why) = io.gate_red(id, tip, "image-build", &summary) {
+                if !why.contains("moved since screening") {
+                    return Err(format!("{id}: {why}"));
+                }
                 eprintln!("{}: image rework of {id} skipped: {why}", super::NAME);
                 continue;
             }
@@ -4856,6 +4858,40 @@ pub mod edge {
         }
 
         #[test_id(t787l0t)]
+        #[test]
+        fn a_store_failure_is_an_error_that_keeps_the_log_for_the_retry() {
+            struct Down(Fake);
+            impl ReworkIo for Down {
+                fn gate_red(&mut self, _: &str, _: &str, _: &str, _: &str) -> Result<(), String> {
+                    Err("lc: unreachable".into())
+                }
+                fn send_back(&mut self, id: &str, tip: &str, text: &str) -> Result<(), String> {
+                    self.0.send_back(id, tip, text)
+                }
+                fn note(&mut self, id: &str, text: &str) -> Result<(), String> {
+                    self.0.note(id, text)
+                }
+                fn read_log(&self) -> Option<String> {
+                    self.0.read_log()
+                }
+                fn remove_log(&mut self) -> Result<(), String> {
+                    self.0.remove_log()
+                }
+            }
+            let mut f = Down(Fake::default());
+            assert!(rework_members(&mut f, &leg("exit")).is_err());
+            assert!(!f.0.removed && f.0.notes.is_empty());
+        }
+
+        #[test_id(tfhzf84)]
+        #[test]
+        fn a_log_with_no_step_header_gives_no_step_message() {
+            let mut f = Fake { log: Some("some\nerror\n".into()), ..Fake::default() };
+            rework_members(&mut f, &leg("exit")).unwrap();
+            assert_eq!(f.reds[0].3, "said");
+        }
+
+        #[test_id(tvdcsoa)]
         #[test]
         fn a_harness_failure_says_the_tree_is_not_known_red() {
             let mut f = Fake::default();
