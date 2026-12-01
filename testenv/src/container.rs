@@ -144,6 +144,8 @@ pub struct Conf {
     pub target_cap: u64,
     /// Where an image build stages its context, log and buildah's `TMPDIR`.
     pub scratch_root: PathBuf,
+    /// `image --keep-log`: the build log lives here, outliving its stage.
+    pub keep_log: Option<PathBuf>,
 }
 
 /// SPIRA_TESTENV_CPUS: trimmed and kept only when it parses as a positive number — a given
@@ -173,6 +175,7 @@ impl Conf {
             target_cap: cfg_parse::<u64>("SPIRA_TESTENV_TARGET_CAP_MIB")?.saturating_mul(1 << 20),
             scratch_root: crate::worktree::scratch_root(&cfg(crate::worktree::SCRATCH_ROOT_KEY)?)?,
             harness,
+            keep_log: None,
         })
     }
 
@@ -448,10 +451,8 @@ impl Driver<'_> {
     /// One heartbeat: furthest STEP (multi-stage `[i/n] STEP` too, sp-dvfea), last output
     /// line, elapsed, free disk and memory.
     pub fn heartbeat(&self, start: u64, log: &str) {
-        let step =
-            Regex::new(r"^(\[[0-9]+/[0-9]+\] )?STEP [0-9]+/[0-9]+:.*").expect("static regex");
-        let stage = log
-            .lines().rfind(|l| step.is_match(l))
+        let stage = failing_step(log)
+            .lines().next().filter(|l| is_step_header(l))
             .map(|l| l.chars().take(100).collect::<String>())
             .unwrap_or_else(|| "(no build output yet)".into());
         let last = log
@@ -582,7 +583,7 @@ impl Driver<'_> {
         // The index's stamp hashes mtimes, which the context copy changes: left in, conf.sh
         // refuses it as stale. The directories it was derived from are in the context.
         self.host.remove(&context.join(spira_config::registry::INDEX_FILE));
-        let log = stage.join("build.log");
+        let log = self.conf.keep_log.clone().unwrap_or_else(|| stage.join("build.log"));
         let tmp = stage.join("tmp");
         let start = self.host.now();
         let args = vec![
@@ -607,6 +608,9 @@ impl Driver<'_> {
         let text = read_log();
         self.host.remove_tree(&stage);
         if rc == 0 {
+            if self.conf.keep_log.is_some() {
+                self.host.remove(&log);
+            }
             return true;
         }
         let lower = text.to_lowercase();
@@ -620,8 +624,7 @@ impl Driver<'_> {
                 "testenv: image build failed — check Containerfile in {}",
                 dir.join("testenv").display()
             ));
-            let lines: Vec<&str> = text.lines().collect();
-            for l in &lines[lines.len().saturating_sub(40)..] {
+            for l in failing_step(&text).lines() {
                 self.err(l);
             }
         }
@@ -1275,11 +1278,19 @@ impl Driver<'_> {
 
     pub fn dispatch(&self, args: &[String]) -> i32 {
         let rest = args.get(1..).unwrap_or(&[]);
-        if let (Some(verb @ ("tag" | "image")), [flag, tree]) =
-            (args.first().map(String::as_str), rest)
+        let tree_args = match rest {
+            [flag, tree] if flag == "--tree" => Some((tree, None)),
+            [flag, tree, kflag, path] if flag == "--tree" && kflag == "--keep-log" => {
+                Some((tree, Some(path)))
+            }
+            _ => None,
+        };
+        if let (Some(verb @ ("tag" | "image")), Some((tree, keep))) =
+            (args.first().map(String::as_str), tree_args)
         {
-            if flag == "--tree" && !tree.is_empty() {
-                let conf = self.conf_for_tree(Path::new(tree));
+            if !tree.is_empty() && keep.is_none_or(|k| !k.is_empty() && verb == "image") {
+                let mut conf = self.conf_for_tree(Path::new(tree));
+                conf.keep_log = keep.map(PathBuf::from);
                 let d = Driver { host: self.host, conf: &conf };
                 return if verb == "tag" { d.cmd_tag() } else { d.cmd_image() };
             }
@@ -1301,6 +1312,31 @@ impl Driver<'_> {
             }
         }
     }
+}
+
+pub fn is_step_header(line: &str) -> bool {
+    static STEP: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    STEP.get_or_init(|| {
+        Regex::new(r"^(\[[0-9]+/[0-9]+\] )?STEP [0-9]+/[0-9]+:").expect("static regex")
+    })
+    .is_match(line)
+}
+
+/// The log from its last STEP header to the end; the last 40 lines when it holds none.
+pub fn failing_step(log: &str) -> &str {
+    let mut at = 0;
+    let mut last = None;
+    for l in log.split_inclusive('\n') {
+        if is_step_header(l) {
+            last = Some(at);
+        }
+        at += l.len();
+    }
+    let from = last.unwrap_or_else(|| {
+        let lines: Vec<&str> = log.split_inclusive('\n').collect();
+        lines[..lines.len().saturating_sub(40)].iter().map(|l| l.len()).sum()
+    });
+    &log[from..]
 }
 
 /// The `executable` cargo reports for the binary target `name`, from

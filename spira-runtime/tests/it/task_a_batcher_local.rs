@@ -1334,6 +1334,11 @@ fn sp_822b8l_a_refused_member_stays_out_until_its_tip_or_the_base_moves() {
 // --- sp-4pne6q: an image-absent refusal builds its tag once and readmits when the store holds it ---
 
 const BUILD: &str = "batcher.local.image_build";
+const REWORK: &str = "batcher.local.image_rework";
+
+fn reworks(acts: &[Act]) -> Vec<Leg> {
+    acts.iter().filter(|a| a.effect == REWORK).map(|a| serde_json::from_str(&a.input).unwrap()).collect()
+}
 
 /// `rc` read from `v`, so a field the release under test lacks is ignored rather than refused.
 fn rc_of(v: serde_json::Value) -> RepoCarry {
@@ -1447,9 +1452,76 @@ fn sp_4pne6q_a_failed_image_build_marks_the_want_failed_and_starts_nothing() {
     assert_eq!(unit, "spira.image-tagz");
     let (next, acts) = image_ran(&carry, &unit, 3, "STEP 4/9\nerror: no such package\n");
     assert_eq!(image_wants(&next)["tagz"]["failed"], true);
-    assert_eq!(acts.iter().map(|a| a.effect.as_str()).collect::<Vec<_>>(), [IMAGE_CLEAN], "nothing is started");
+    assert_eq!(acts.iter().map(|a| a.effect.as_str()).collect::<Vec<_>>(), [IMAGE_CLEAN, REWORK], "nothing is started");
     let (_, again) = image_ran(&next, &unit, 3, "");
+    assert!(!again.iter().any(|a| a.effect == REWORK), "a second delivery reworks nothing: {again:?}");
     assert!(!again.iter().any(|a| a.effect == BUILD), "a second delivery starts nothing: {again:?}");
+}
+
+#[test_id(t079lce)]
+#[test]
+fn a_failed_image_build_reworks_the_member_at_the_build_tip_naming_the_log() {
+    let (carry, unit) = building();
+    let (_, acts) = image_ran(&carry, &unit, 3, "STEP 4/9\nerror: no such package\n");
+    let legs = reworks(&acts);
+    assert_eq!(legs.len(), 1, "{acts:?}");
+    assert_eq!(legs[0].members, [("sp-b".to_string(), "t2".to_string())]);
+    assert_eq!((legs[0].cause.as_str(), legs[0].image.as_str()), ("exit", "tagz"));
+    assert!(legs[0].log.ends_with(".log") && legs[0].log.contains("tagz"), "{:?}", legs[0].log);
+    assert_eq!(acts.iter().find(|a| a.effect == REWORK).unwrap().key, "spira:image:tagz:rework");
+}
+
+#[test_id(tdcoijm)]
+#[test]
+fn a_build_past_the_wall_or_a_green_one_without_its_tag_reworks_its_members() {
+    let (carry, _) = building();
+    let late = Snapshot { now_ms: NOW + Policy::default().wall_ms + LEG_GRACE_MS + 1, ..observing(&[]) };
+    let (_, acts) = decide(&carry_idle(&carry), &late);
+    let effects: Vec<&str> = acts.iter().map(|a| a.effect.as_str()).collect();
+    assert!(effects.contains(&runtime::units::UNIT_STOP) && effects.contains(&IMAGE_CLEAN), "{effects:?}");
+    let legs = reworks(&acts);
+    assert_eq!((legs.len(), legs[0].cause.as_str()), (1, "wall"), "{acts:?}");
+    assert!(legs[0].why.contains("SPIRA_BATCHER_WALL_SECS (3600 s)"), "{}", legs[0].why);
+
+    let (carry, unit) = building();
+    let (green, _) = image_ran(&carry, &unit, 0, "");
+    let (_, acts) = decide(&carry_idle(&green), &late);
+    let legs = reworks(&acts);
+    assert_eq!((legs.len(), legs[0].cause.as_str()), (1, "harness"), "{acts:?}");
+}
+
+#[test_id(trb2tfb)]
+#[test]
+fn a_build_that_did_not_start_reworks_its_members_but_one_lost_at_a_restart_does_not() {
+    let (carry, _) = building();
+    let (_, acts) = refusing_image(&opening(), &[("sp-b", "tagz")]);
+    let leg = builds(&acts).remove(0);
+    let (_, acts) = on_outcome(&carry, BUILD, false, "boom", &leg, NOW);
+    let legs = reworks(&acts);
+    assert_eq!((legs.len(), legs[0].cause.as_str()), (1, "harness"), "{acts:?}");
+    assert!(legs[0].why.contains("boom"));
+    let (_, acts) = on_outcome(&carry, BUILD, false, runtime::engine::LOST_AT_RESTART, &leg, NOW);
+    assert!(reworks(&acts).is_empty(), "{acts:?}");
+}
+
+#[test_id(t25qkdn)]
+#[test]
+fn a_member_whose_carried_tip_moved_off_the_wants_tip_is_not_reworked() {
+    let (carry, unit) = building();
+    let mut moved = serde_json::to_value(&carry).unwrap();
+    moved["repos"]["spira"]["images"]["tagz"]["tips"]["sp-b"] = "t9".into();
+    let (_, acts) = image_ran(&serde_json::from_value(moved).unwrap(), &unit, 3, "boom");
+    assert!(reworks(&acts).is_empty(), "{acts:?}");
+}
+
+#[test_id(t6zffpj)]
+#[test]
+fn a_kept_image_log_no_want_names_is_swept_with_its_checkout() {
+    let mut snap = serde_json::to_value(observing(&[])).unwrap();
+    snap["repos"]["spira"]["image_trees"] = serde_json::json!(["abcdef012345"]);
+    let (_, acts) = decide(&Carry::default(), &serde_json::from_value(snap).unwrap());
+    let clean: Leg = serde_json::from_str(&acts.iter().find(|a| a.effect == IMAGE_CLEAN).expect("a clean").input).unwrap();
+    assert_eq!(clean.log, ".image-spira-abcdef012345.log");
 }
 
 #[test_id(tciy8zr)]
