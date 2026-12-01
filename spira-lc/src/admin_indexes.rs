@@ -4,7 +4,7 @@
 /// `(table, column)` of each index a time-window read needs.
 pub const WINDOW_INDEXES: [(&str, &str); 2] = [("issues", "updated_at"), ("issues", "closed_at")];
 
-use crate::admin_drop::Dolt;
+use crate::admin_login::Dolt;
 use crate::db::Conn;
 use crate::{CANNOT_TELL, REFUSED};
 
@@ -42,7 +42,7 @@ pub fn run(_args: &[String]) -> (i32, String) {
         Ok(d) => d.to_string(),
         Err(e) => return cannot(e),
     };
-    let (user, password) = match crate::admin_drop::local_administrator() {
+    let (user, password) = match crate::admin_login::local_administrator() {
         Ok(c) => c,
         Err(e) => return cannot(e),
     };

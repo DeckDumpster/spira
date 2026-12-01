@@ -28,7 +28,6 @@ Library entry points:
 | `durability::drill::{drill, render}` | Restore the newest local snapshot and prove the result. |
 | `durability::dolt::{ship, newest_manifest, assemble}` | The same put-only discipline for a Dolt store's backup directory. |
 | `compact::compact(path)` | Convert a stopped store's main file to incremental auto-vacuum, once. |
-| `relayout::relayout(from, to, clock)` | Build a store in the current layout from a stopped one in the old layout, and certify every row. |
 
 Configuration: the crate itself reads `SPIRA_LC_BACKUP_PART_BYTES` (multipart part size) and, for an S3
 destination, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_DEFAULT_REGION` or `AWS_REGION`, optional

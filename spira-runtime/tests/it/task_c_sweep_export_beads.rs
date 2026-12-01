@@ -259,7 +259,7 @@ fn an_unreadable_mirror_fails_the_probe_instead_of_reading_as_empty() {
 
 #[test_id(t82aaq3)]
 #[test]
-fn the_lifecycle_store_is_read_as_cursor_pages_never_as_list_all() {
+fn the_lifecycle_store_is_read_as_cursor_pages() {
     let wiki = testkit::TempDir::new("export-beads-pages");
     let store = std::sync::Arc::new(Store::new(2 * 1000 + 1));
     let lc = spira_store::lc_call::LcClient::over(store.clone(), true);
@@ -267,7 +267,6 @@ fn the_lifecycle_store_is_read_as_cursor_pages_never_as_list_all() {
     let snap: Snapshot = serde_json::from_str(&task::observe(&lc, wiki.path().to_str().unwrap(), &held, "").unwrap()).unwrap();
     assert_eq!(snap.lifecycle.len(), 2001);
     let calls = store.calls.lock().unwrap().clone();
-    assert!(calls.iter().all(|a| a[0] != "list-all"), "{calls:?}");
     let lists: Vec<&Vec<String>> = calls.iter().filter(|a| a[0] == "list").collect();
     assert_eq!(lists.len(), 3, "{lists:?}");
     assert!(lists.iter().all(|a| a.ends_with(&["--limit".into(), "1000".into()])), "{lists:?}");

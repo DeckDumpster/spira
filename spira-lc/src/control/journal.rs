@@ -123,16 +123,6 @@ pub struct PoisonRow {
     pub message: String,
 }
 
-/// The journal's rows as another store held them, each effect and schedule row with whether it
-/// had been resolved or fired.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Carried {
-    pub state: Vec<StateRow>,
-    pub effects: Vec<(EffectRow, bool)>,
-    pub schedules: Vec<(ScheduleRow, bool)>,
-    pub poison: Vec<PoisonRow>,
-}
-
 /// One turn's writes, in the order they apply.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Turn {
@@ -252,45 +242,6 @@ impl<B: Backend> Store<B> {
             return Ok(());
         }
         Err(state_store::Error::Backend(format!("a journal turn lost its race {ATTEMPTS} times")))
-    }
-
-    /// Rows carried over from another store: each is written only where its key is still free, so
-    /// what the runtime has written here since is never overwritten. A schedule row with an empty
-    /// id refuses the whole carry before any write. Returns how many rows were written.
-    pub fn journal_carry(&self, rows: &Carried, actor: &str) -> Result<usize> {
-        if let Some((s, _)) = rows.schedules.iter().find(|(s, _)| s.id.is_empty()) {
-            return Err(state_store::Error::Backend(format!("journal carry refused: a schedule row has an empty id: stream={} kind={} at={}", s.stream, s.tag, s.at)));
-        }
-        let mut written = 0;
-        let mut one = |key: String, row: Object, extra: Vec<(String, Object)>| -> Result<()> {
-            let mut t = Txn::new().when(Compare::ModRev(key.clone(), None)).put(&key, row);
-            for (k, o) in extra {
-                t = t.put(&k, o);
-            }
-            let req = Request::new(&super::served::request_id(), actor, "carry-journal");
-            written += usize::from(self.contract().txn(&t, &req)?.succeeded);
-            Ok(())
-        };
-        for r in &rows.state {
-            one(keys::runtime(STATE, &[&r.task, &r.skey]), Object::new(json!({ "task": r.task, "skey": r.skey, "value": r.value, "at": r.at })), vec![])?;
-        }
-        for (e, _) in rows.effects.iter().filter(|(_, resolved)| !resolved) {
-            let row = json!({ "task": e.task, "ekey": e.ekey, "request_id": e.request_id, "stream": e.stream, "spec": e.spec, "requested_at": e.requested_at, "deadline_at": e.deadline_at });
-            let index = (keys::runtime(OPEN_EFFECT, &[&e.request_id]), open_effect(&e.task, &e.ekey));
-            one(keys::runtime(EFFECT, &[&e.task, &e.ekey]), Object::new(row), vec![index])?;
-        }
-        for (s, fired) in &rows.schedules {
-            let row = json!({ "id": s.id, "at": s.at, "stream": s.stream, "tag": s.tag, "body": s.body, "cause": s.cause, "correlation": s.correlation });
-            let extra = match fired {
-                true => (keys::runtime(FIRED, &[&s.id]), Object::new(json!({}))),
-                false => (keys::runtime(PENDING, &[&s.id]), pending(&s.id)),
-            };
-            one(keys::runtime(SCHEDULE, &[&s.id]), Object::new(row), vec![extra])?;
-        }
-        for p in &rows.poison {
-            one(keys::runtime(POISON, &[&p.stream]), Object::new(json!({ "stream": p.stream, "event": p.event, "handler": p.handler, "message": p.message })), vec![])?;
-        }
-        Ok(written)
     }
 
     /// At most `limit` state rows after the store key `after`, in key order, and the key to resume

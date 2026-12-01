@@ -325,7 +325,7 @@ fn door_create_writes(id_text: &mut Option<String>, args: &[String], body: Optio
         }
     }
     if express {
-        if let Err(e) = spira_store::lifecycle_row::set_express(&new_id, true) {
+        if let Err(e) = spira_store::lifecycle_row::set_express(&new_id) {
             eprintln!("bead: file: {new_id} filed but not marked express: {e}; mark it: bead.sh amend {new_id} --express");
             rc = 1;
         }
@@ -1396,7 +1396,7 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
         }
     }
     if express {
-        match spira_store::lifecycle_row::set_express(&id, true) {
+        match spira_store::lifecycle_row::set_express(&id) {
             Ok(()) => {
                 bead::claimdesc::append_change(&mut changed, "Marked express.");
                 applied.push("marked express".into());

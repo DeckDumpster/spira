@@ -240,4 +240,5 @@ pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[
     RetiredKey { key: "gate_poll", bead: "sp-90tzey" },
     RetiredKey { key: "gate_tick", bead: "sp-90tzey" },
     RetiredKey { key: "kit_repo", bead: "sp-rmvjf3" },
+    RetiredKey { key: "open_promote_grace_secs", bead: "sp-o5xkq9" },
 ];

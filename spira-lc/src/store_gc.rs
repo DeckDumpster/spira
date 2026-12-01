@@ -125,14 +125,14 @@ impl StoreGc for Live {
     }
 }
 
-/// The verb on the real server, from the environment `admin-drop-lifecycle` reads.
+/// The verb on the real server, with the administrator [`crate::admin_login::administrator`] names.
 pub fn admin_store_gc(args: &[String]) -> (i32, String) {
     if matches!(parse(args), Ok(None)) {
         return (0, USAGE.to_string());
     }
     let cannot = |why: String| (CANNOT_TELL, format!("admin-store-gc: {why}"));
     let get = |k: &str| std::env::var(k).ok();
-    let (user, password) = match crate::admin_drop::administrator(get, crate::admin_drop::provisioned) {
+    let (user, password) = match crate::admin_login::administrator(get, crate::admin_login::provisioned) {
         Ok(c) => c,
         Err(e) => return cannot(e),
     };

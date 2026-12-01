@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 
 use crate::rows::escape;
-use crate::admin_drop::Dolt;
+use crate::admin_login::Dolt;
 use crate::db::Conn;
 use crate::{CANNOT_TELL, REFUSED};
 
@@ -121,7 +121,7 @@ fn config_set(admin: &Conn, db: &str, key: &str, value: &str) -> Result<String, 
 fn administrator() -> Result<(Conn, &'static str), String> {
     let settings = crate::content_sql::Settings::from_config()?;
     let db = crate::plan::content_db()?;
-    let (user, password) = crate::admin_drop::local_administrator()?;
+    let (user, password) = crate::admin_login::local_administrator()?;
     let mut admin = Conn::administrator(&settings.host, settings.port, &user, password);
     admin.database = db.trim_matches('`').to_string();
     Ok((admin, db))

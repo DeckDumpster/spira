@@ -1,5 +1,4 @@
-//! The beads database's reader, and the one-shot administrator's connection `admin-drop-lifecycle`
-//! uses. Both speak the MySQL protocol to Dolt's `sql-server` themselves (`wire.rs`) over reused
+//! The beads database's reader, and the administrator's connection the `admin-*` verbs use. Both speak the MySQL protocol to Dolt's `sql-server` themselves (`wire.rs`) over reused
 //! connections; forking the `dolt` CLI per query cost a process start on every call. The
 //! lifecycle machine itself never touches this: it lives in the control store.
 

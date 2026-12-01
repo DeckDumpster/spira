@@ -79,7 +79,6 @@ pub const VERBS: &[&str] = &[
     "release",
     "holder-dead",
     "drop",
-    "returned",
     "content-on-base",
     "supersede",
     "state",
@@ -87,7 +86,6 @@ pub const VERBS: &[&str] = &[
     "held",
     "list-held",
     "list-state",
-    "list-all",
     "deliver",
     "certify",
     "resubmit",
@@ -98,7 +96,6 @@ pub const VERBS: &[&str] = &[
     "phase",
     "disposition",
     "express",
-    "unexpress",
     "takeover",
     "takeover-end",
 ];
@@ -176,12 +173,11 @@ pub fn run(verb: &str, args: &[String], m: &mut dyn Machine) -> Answer {
             }
             with_row(m, &a(0), &actor_or(args.get(1), "sentinel"), |_| Ok(BeadEventKind::Release))
         }
-        "express" | "unexpress" => {
+        "express" => {
             if !need(1) {
-                return usage(&format!("{verb} <bead-id> [actor]"));
+                return usage("express <bead-id> [actor]");
             }
-            let kind = if verb == "express" { BeadEventKind::Express } else { BeadEventKind::Unexpress };
-            with_row(m, &a(0), &actor_or(args.get(1), "bead"), |_| Ok(kind.clone()))
+            with_row(m, &a(0), &actor_or(args.get(1), "bead"), |_| Ok(BeadEventKind::Express))
         }
         "takeover" => {
             if !need(3) {
@@ -210,15 +206,6 @@ pub fn run(verb: &str, args: &[String], m: &mut dyn Machine) -> Answer {
                 return usage("drop <bead-id> <reason> [actor]");
             }
             with_row(m, &a(0), &actor_or(args.get(2), "sentinel"), |_| Ok(BeadEventKind::Drop { reason: DropReason::Unwanted }))
-        }
-        // ReturnedReason likewise: the one caller (queue eject) is always batch-ejected.
-        "returned" => {
-            if !need(2) {
-                return usage("returned <bead-id> <reason> [actor]");
-            }
-            with_row(m, &a(0), &actor_or(args.get(2), "sentinel"), |_| {
-                Ok(BeadEventKind::Returned { reason: ReturnedReason::BatchEjected })
-            })
         }
         "content-on-base" => {
             if !need(2) {
@@ -283,11 +270,6 @@ pub fn run(verb: &str, args: &[String], m: &mut dyn Machine) -> Answer {
                 format!("{}\t{}\t{}", s(r, "bead_id"), s(r, "lease_until"), holds_of(r.get("holds")).join(","))
             })
         }
-        "list-all" => Answer {
-            code: REFUSED,
-            stderr: "refused: list-all reads every row ever filed and cannot answer inside the request deadline; read by state (list-state <S> | list --state S), by key (list --ids a,b), or by page (list --bare --after <id> --limit <n>)\n".into(),
-            ..Default::default()
-        },
         "deliver" => deliver(args, m),
         "certify" => {
             if !need(3) {

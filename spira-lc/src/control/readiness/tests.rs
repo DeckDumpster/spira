@@ -1,4 +1,4 @@
-//! The readiness, claim, birth and sweep verbs, driven through the verbs a caller sends, on the
+//! The readiness, claim and birth verbs, driven through the verbs a caller sends, on the
 //! in-memory backend and a virtual clock.
 
 use runtime::ports::VirtualClock;
@@ -325,81 +325,6 @@ fn a_record_from_filing_is_unclaimable_until_promoted_and_ready_born_records_are
     r.ok(&["create-bead", "sp-r", "--ready"]);
     assert_eq!(r.state("sp-r"), "READY");
     assert_eq!(r.call(&["promote-filed", "sp-none"]).0, crate::CANNOT_TELL);
-}
-
-fn sweep(r: &Rig, extra: &[&str]) -> Value {
-    let mut argv = vec!["sweep-open", "--grace-secs", "300"];
-    argv.extend_from_slice(extra);
-    serde_json::from_str(&r.ok(&argv)).unwrap()
-}
-
-#[test_id(trjzmh3)]
-#[test]
-fn an_open_record_past_the_grace_is_promoted_when_its_bead_is_open_and_left_inside_it() {
-    let r = Rig::new();
-    r.ok(&["create-bead", "sp-o"]);
-    r.clock.advance(299_000);
-    assert_eq!(sweep(&r, &["--open", "sp-o"])["promoted"], json!([]));
-    assert_eq!(r.state("sp-o"), "OPEN");
-    r.clock.advance(1_000);
-    assert_eq!(sweep(&r, &["--open", "sp-o"])["promoted"], json!(["sp-o"]));
-    assert_eq!(r.state("sp-o"), "READY");
-}
-
-#[test_id(tb76edm)]
-#[test]
-fn an_open_record_whose_bead_is_gone_is_named_for_escalation_exactly_once() {
-    let r = Rig::new();
-    r.ok(&["create-bead", "sp-g"]);
-    r.ok(&["create-bead", "sp-u"]);
-    r.clock.advance(301_000);
-    let first = sweep(&r, &["--gone", "sp-g"]);
-    assert_eq!(
-        first["escalate"],
-        json!(["sp-g"]),
-        "sp-u has no answer and is left"
-    );
-    let marked = sweep(&r, &["--gone", "sp-g", "--escalated", "sp-g"]);
-    assert_eq!(marked["escalated"], json!(["sp-g"]));
-    let again = sweep(&r, &["--gone", "sp-g"]);
-    assert_eq!(
-        (again["escalate"].clone(), again["escalated"].clone()),
-        (json!([]), json!([]))
-    );
-    assert_eq!(
-        (r.state("sp-g"), r.state("sp-u")),
-        ("OPEN".into(), "OPEN".into())
-    );
-}
-
-#[test_id(tc5dtob)]
-#[test]
-fn an_expired_claim_returns_to_the_state_it_was_claimed_from_once_its_holder_is_stopped() {
-    let r = Rig::new();
-    r.ok(&["create-bead", "sp-ready", "--ready"]);
-    r.ok(&["create-bead", "sp-rework", "--submitted-tip", TIP]);
-    r.applied(
-        "sp-rework",
-        json!({ "GateRed": { "tip": TIP, "reason": "suites-failed" } }),
-    );
-    r.ok(&["create-bead", "sp-live", "--ready"]);
-    for id in ["sp-ready", "sp-rework"] {
-        assert_eq!(r.claim(id).0, 0, "{id}");
-    }
-    r.clock.advance(61_000);
-    assert_eq!(r.claim("sp-live").0, 0);
-    let out: Value =
-        serde_json::from_str(&r.ok(&["expire-claims", "--stopped", "sp-rework,sp-live"])).unwrap();
-    assert_eq!(
-        out["returned"],
-        json!(["sp-rework"]),
-        "sp-live's lock is live; sp-ready's holder was not stopped"
-    );
-    assert_eq!(r.state("sp-rework"), "REWORK");
-    assert_eq!(r.state("sp-ready"), "WORKING");
-    r.ok(&["expire-claims", "--stopped", "sp-ready"]);
-    assert_eq!(r.state("sp-ready"), "READY");
-    assert_eq!(r.state("sp-live"), "WORKING");
 }
 
 #[test_id(tsyk02c)]

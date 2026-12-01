@@ -112,9 +112,6 @@ pub struct Readiness {
     /// answer, and a verdict pass no longer restamps `judged_at_rev`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub judged_for_claim: bool,
-    /// The record was escalated for staying OPEN with no open bead behind it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub open_escalated: bool,
 }
 
 /// One member of a round, at the tip it was cut at.

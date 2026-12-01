@@ -259,3 +259,16 @@ fn a_round_cut_with_one_member_twice_writes_no_discontinuous_delivery_event() {
     assert_eq!(r.s.contract().head().unwrap(), head, "a refused cut writes nothing");
     assert!(r.s.delivery("sp-a").unwrap().is_none());
 }
+
+#[test_id(tqhyc6z)]
+#[test]
+fn a_cut_or_a_stage_past_the_member_cap_is_refused_naming_the_count() {
+    let r = Rig::new();
+    let cap = state_store::limits::MAX_CUT_MEMBERS;
+    let members: Vec<(String, String)> = (0..=cap).map(|i| (format!("sp-m{i:02}"), T1.to_string())).collect();
+    let named = format!("would hold {}", cap + 1);
+    let planned = r.s.plan_cut(&r.cut_spec(&members)).unwrap();
+    assert!(matches!(planned, Planned::Ran(Ran::Turned(Turned::Refused(ref m))) if m.contains(&named)));
+    let staged = r.s.stage(&Cut { parent: Some("b-0"), ..r.cut_spec(&members) }, &r.req()).unwrap();
+    assert!(matches!(staged, Ran::Turned(Turned::Refused(ref m)) if m.contains(&named)));
+}

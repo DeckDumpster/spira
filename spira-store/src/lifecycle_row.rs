@@ -118,15 +118,13 @@ fn status_on(c: &LcClient, args: &[&str]) -> Result<(), String> {
     }
 }
 
-/// `express`/`unexpress` is a caller verb of the CLI; the socket serves its primitives, so a
-/// socket client reads the row and sends the event itself, as the CLI does.
-pub fn set_express_on(c: &LcClient, id: &str, on: bool) -> Result<(), String> {
-    let verb = if on { "express" } else { "unexpress" };
+/// `express` is a caller verb of the CLI; the socket serves its primitives, so a socket client
+/// reads the row and sends the event itself, as the CLI does.
+pub fn set_express_on(c: &LcClient, id: &str) -> Result<(), String> {
     if !c.is_socket() {
-        return status_on(c, &[verb, id]);
+        return status_on(c, &["express", id]);
     }
-    let kind = if on { BeadEventKind::Express } else { BeadEventKind::Unexpress };
-    bead_event_on(c, id, &kind, "bead")
+    bead_event_on(c, id, &BeadEventKind::Express, "bead")
 }
 
 /// A caller verb is not served by the socket: read the row, then send the primitive event.
@@ -418,13 +416,13 @@ pub fn ensure_row_with(bin: &str, id: &str, repo: Option<&str>) -> Result<(), St
     lc_status(bin, &create_row_args(id, repo))
 }
 
-/// Record `Express`/`Unexpress` on the bead's lifecycle row: express is lifecycle state.
-pub fn set_express_with(bin: &str, id: &str, on: bool) -> Result<(), String> {
-    set_express_on(&client(bin)?, id, on).map_err(|e| format!("{bin} {e}"))
+/// Record `Express` on the bead's lifecycle row: express is lifecycle state.
+pub fn set_express_with(bin: &str, id: &str) -> Result<(), String> {
+    set_express_on(&client(bin)?, id).map_err(|e| format!("{bin} {e}"))
 }
 
-pub fn set_express(id: &str, on: bool) -> Result<(), String> {
-    set_express_with(&lc_bin()?, id, on)
+pub fn set_express(id: &str) -> Result<(), String> {
+    set_express_with(&lc_bin()?, id)
 }
 
 /// Filing has finished: the row born OPEN before the bead's edges were written becomes READY.

@@ -236,7 +236,6 @@ pub(crate) struct Door {
     pub(crate) ledger: Ledger,
     pub(crate) work: Work,
     pub(crate) deadlines: Deadlines,
-    pub(crate) personas: std::path::PathBuf,
 }
 
 fn live_work() -> Work {
@@ -285,33 +284,7 @@ fn return_freed_memory(idle: bool) {
     }
 }
 
-/// `args` without `--loop-socket <path>`, and the path.
-fn split_loop_socket(args: &[String]) -> Result<(Vec<String>, Option<String>), String> {
-    let mut rest = Vec::new();
-    let mut path = None;
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        if a != "--loop-socket" {
-            rest.push(a.clone());
-            continue;
-        }
-        match it.next() {
-            Some(p) if path.is_none() && !p.is_empty() => path = Some(p.clone()),
-            _ => return Err("--loop-socket takes one path, once".to_string()),
-        }
-    }
-    Ok((rest, path))
-}
-
 pub fn run(args: &[String]) -> i32 {
-    let (args, loop_socket) = match split_loop_socket(args) {
-        Ok(split) => split,
-        Err(e) => {
-            eprintln!("spira-lc serve: {e}");
-            return 2;
-        }
-    };
-    let args = &args[..];
     // SAFETY: mallopt only sets a glibc tunable, before any thread exists.
     unsafe {
         libc::mallopt(libc::M_ARENA_MAX, MALLOC_ARENAS);
@@ -532,15 +505,6 @@ pub fn run(args: &[String]) -> i32 {
     };
     startup.mark("bind");
     eprintln!("spira-lc serve: listening on {socket_path}");
-    let loop_thread = match loop_socket.as_deref().map(start_loop) {
-        None => None,
-        Some(Ok(t)) => Some(t),
-        Some(Err(e)) => {
-            eprintln!("spira-lc serve: {e}");
-            let _ = std::fs::remove_file(&socket_path);
-            return 2;
-        }
-    };
     let flights = Arc::new(Flights::default());
     let (done, finished) = std::sync::mpsc::channel::<()>();
     let (running, accepting) = std::sync::mpsc::channel::<()>();
@@ -575,59 +539,7 @@ pub fn run(args: &[String]) -> i32 {
     }
     crate::disk::flush();
     eprintln!("{}", stopped_line(drained, took, answered, wall_ms()));
-    if let Some(t) = loop_thread {
-        match t.join() {
-            Ok(cut) => eprintln!("spira-lc serve: the loop stopped, answered {cut} at the bound"),
-            Err(_) => eprintln!("spira-lc serve: the loop thread panicked"),
-        }
-    }
     0
-}
-
-/// Binds the loop socket and starts the `lc-loop` thread, returning once it runs; the thread
-/// ends, with the connections it cut at the drain bound, after SIGTERM.
-fn start_loop(path: &str) -> Result<std::thread::JoinHandle<usize>, String> {
-    let listener = crate::net::RealNet.listen(path).map_err(|e| format!("cannot bind {path}: {e}"))?;
-    let door = Door {
-        ledger: LEDGER.get().expect("the ledger is set before the socket is bound").clone(),
-        work: live_work(),
-        deadlines: DEADLINES.get().expect("the deadlines are set before the socket is bound").clone(),
-        personas: personas_path().into(),
-    };
-    let pool = runtime::offload::Pool::new(crate::control::served::READERS, runtime::offload::QUEUE_DEPTH);
-    let shared = Arc::new(crate::serve_loop::Shared::new(Arc::new(door), pool, SPANS.get()));
-    let (running, started) = mpsc::channel::<()>();
-    let shown = path.to_string();
-    let path = shown.clone();
-    let thread = std::thread::Builder::new()
-        .name("lc-loop".into())
-        .spawn(move || {
-            let _ = running.send(());
-            let gone = path.clone();
-            run_loop_on(listener, shared, &STOPPING, DRAIN_BOUND, move || {
-                if let Err(e) = std::fs::remove_file(&gone) {
-                    eprintln!("spira-lc serve: cannot remove {gone}: {e}");
-                }
-            })
-        })
-        .map_err(|e| format!("cannot start the loop thread: {e}"))?;
-    let _ = started.recv();
-    eprintln!("spira-lc serve: loop listening on {shown}");
-    Ok(thread)
-}
-
-/// The loop server on this thread, current-thread tokio, until `stopping` and its drain.
-#[cfg(test)]
-pub(crate) fn run_loop(listener: UnixListener, shared: Arc<crate::serve_loop::Shared>, stopping: &AtomicBool, drain_bound: Duration, on_stop: impl FnOnce()) -> usize {
-    let listener = Box::new(crate::net::RealListener::adopt(listener).expect("the loop listener is made non-blocking"));
-    run_loop_on(listener, shared, stopping, drain_bound, on_stop)
-}
-
-fn run_loop_on(listener: Box<dyn ports::Listener>, shared: Arc<crate::serve_loop::Shared>, stopping: &AtomicBool, drain_bound: Duration, on_stop: impl FnOnce()) -> usize {
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a current-thread runtime builds");
-    runtime.block_on(async {
-        crate::serve_loop::serve(listener, shared, stopping, drain_bound, on_stop).await
-    })
 }
 
 /// Wall-clock milliseconds since the epoch, for a log line's timestamp.
@@ -1141,7 +1053,7 @@ fn alarm_tick() {
 }
 
 fn handle(stream: UnixStream, accepted: Instant) {
-    let door = Door { ledger: LEDGER.get().expect("the ledger is set before the socket is bound").clone(), work: live_work(), deadlines: DEADLINES.get().expect("the deadlines are set before the socket is bound").clone(), personas: personas_path().into() };
+    let door = Door { ledger: LEDGER.get().expect("the ledger is set before the socket is bound").clone(), work: live_work(), deadlines: DEADLINES.get().expect("the deadlines are set before the socket is bound").clone() };
     serve_one(stream, SPANS.get(), accepted, &door);
 }
 
@@ -1162,7 +1074,7 @@ fn serve_one(stream: UnixStream, spans: Option<&spira_otel::Sink>, accepted: Ins
             return;
         }
     };
-    let mut called = call_request(req, peer_of(&stream), door, received, accepted, Cut::Within);
+    let mut called = call_request(req, peer_of(&stream), door, received, accepted);
     if crate::slow::first_of_verb(&called.verb) {
         log_rss(&format!("after-first-{}", called.verb));
     }
@@ -1230,7 +1142,6 @@ pub(crate) fn record_unread(spans: Option<&spira_otel::Sink>, size: usize, msg: 
 pub(crate) use crate::net::peer_of;
 pub(crate) use ports::Peer;
 use crate::net::bind_socket;
-use ports::Net;
 
 #[cfg(test)]
 pub(crate) fn peer_uid(stream: &UnixStream) -> Option<u32> {
@@ -1240,14 +1151,6 @@ pub(crate) fn peer_uid(stream: &UnixStream) -> Option<u32> {
 #[cfg(test)]
 fn peer_pid(stream: &UnixStream) -> Option<i32> {
     peer_of(stream).pid
-}
-
-/// Where a request's deadline is kept: by `within`, on a runner thread of its own, or by the
-/// caller, which has already put the request on a thread it can stop waiting for.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Cut {
-    Within,
-    ByCaller,
 }
 
 /// One request worked: the answer and what the counters and the span are made from.
@@ -1275,36 +1178,8 @@ pub(crate) struct Called {
 }
 
 impl Called {
-    /// A request answered without being worked: refused, or cut at `cut_at` while its work
-    /// was still running.
-    pub(crate) fn unworked(req: &Request, caller: String, ans: Answer, cut_at: Option<Duration>, accepted: Instant) -> Called {
-        let now = Instant::now();
-        Called {
-            ans,
-            caller,
-            verb: req.argv.first().cloned().unwrap_or_default(),
-            argv: req.argv.clone(),
-            task: req.task.clone(),
-            cut_at,
-            cut_open: None,
-            cut_steps: Vec::new(),
-            cut_holder: None,
-            accepted,
-            worked: (now, now),
-            after: vec![("cut_bookkeeping", now)],
-            began: Default::default(),
-            recorder: Default::default(),
-        }
-    }
-
     pub(crate) fn step_ended(&mut self, step: &'static str, at: Instant) {
         self.after.push((step, at));
-    }
-
-    /// A step this server does not run: it ends where it began.
-    pub(crate) fn step_skipped(&mut self, step: &'static str) {
-        let began = self.after.last().map_or(self.worked.1, |(_, end)| *end);
-        self.step_ended(step, began);
     }
 
     pub(crate) fn read_ended(&self) -> bool {
@@ -1317,12 +1192,10 @@ impl Called {
     }
 }
 
-/// `req` worked as the one function both servers call: who the caller is, the persona its
-/// uid is bound to, the request's deadline and store scopes, then the work.
-pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Instant, accepted: Instant, cut: Cut) -> Called {
+/// `req` worked: who the caller is, the request's deadline and store scopes, then the work.
+pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Instant, accepted: Instant) -> Called {
     let caller = peer.pid.map(crate::slow::caller_of_pid).unwrap_or_else(|| "-".to_string());
     let verb = req.argv.first().cloned().unwrap_or_default();
-    let map = crate::disk::read_to_string(&door.personas).map(|t| crate::work::parse_persona_uids(&t)).unwrap_or_default();
     let argv_seen = req.argv.clone();
     let task = req.task.clone();
     let recorder = Arc::new(state_store::phases::Recorder::default());
@@ -1331,62 +1204,51 @@ pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Inst
     let mut cut_open = None;
     let mut cut_steps = Vec::new();
     let mut cut_holder = None;
-    let worked;
-    let ans = match crate::work::bind_peer(&req.argv, peer.uid, &map) {
-        Ok(argv) => {
-            let who = caller.clone();
-            let holder_verb = verb.clone();
-            let began = Arc::clone(&started_work);
-            let limit = request_deadline(&argv, &door.deadlines);
-            let abandonable = only_reads(&argv);
-            let ledgered = req.request_id.clone().filter(|_| !abandonable);
-            let request_id = req.request_id;
-            let req = Request { argv, stdin: req.stdin, caller: req.caller, task: None, request_id: request_id.clone() };
-            let worker_rec = Arc::clone(&recorder);
-            let finished = Arc::clone(&recorder);
-            let work = Arc::clone(&door.work);
-            let run = move || {
-                let _tracking = state_store::phases::track_scoped(worker_rec);
-                let _holder = state_store::phases::holder_scoped(&holder_verb, &who);
-                *began.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
-                crate::slow::set_verb(&holder_verb);
-                crate::slow::set_caller(&who);
-                let _deadline = bind_deadline(received, limit);
-                let _abandon = abandonable.then(crate::db::abandon_reads_scoped);
-                let _request = crate::control::served::client_request_scoped(request_id);
-                let verb = holder_verb.clone();
-                let ans = work(req);
-                if state_store::phases::deadline_passed() {
-                    eprintln!("{}", finished_late_line(&verb, received.elapsed(), &finished.snapshot()));
-                }
-                ans
-            };
-            let wait = limit.saturating_sub(received.elapsed());
-            let handed = Instant::now();
-            let in_time = match (ledgered, cut) {
-                (Some(id), _) => door.ledger.answer_in_time(&id, wait, run),
-                (None, Cut::Within) => within(wait, run),
-                (None, Cut::ByCaller) => Ok(run()),
-            };
-            worked = (handed, Instant::now());
-            in_time.unwrap_or_else(|lost| {
-                cut_at = (lost == NoAnswer::Timeout).then_some(limit);
-                if cut_at.is_some() {
-                    let at_cut = recorder.snapshot();
-                    (cut_open, cut_steps) = (at_cut.open, at_cut.open_for);
-                }
-                if cut_open == Some(state_store::phases::Phase::WriterWait.name()) {
-                    cut_holder = state_store::phases::writer_holder();
-                }
-                deadline_answer()
-            })
+    let who = caller.clone();
+    let holder_verb = verb.clone();
+    let began = Arc::clone(&started_work);
+    let limit = request_deadline(&req.argv, &door.deadlines);
+    let abandonable = only_reads(&req.argv);
+    let ledgered = req.request_id.clone().filter(|_| !abandonable);
+    let request_id = req.request_id.clone();
+    let req = Request { task: None, ..req };
+    let worker_rec = Arc::clone(&recorder);
+    let finished = Arc::clone(&recorder);
+    let work = Arc::clone(&door.work);
+    let run = move || {
+        let _tracking = state_store::phases::track_scoped(worker_rec);
+        let _holder = state_store::phases::holder_scoped(&holder_verb, &who);
+        *began.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+        crate::slow::set_verb(&holder_verb);
+        crate::slow::set_caller(&who);
+        let _deadline = bind_deadline(received, limit);
+        let _abandon = abandonable.then(crate::db::abandon_reads_scoped);
+        let _request = crate::control::served::client_request_scoped(request_id);
+        let verb = holder_verb.clone();
+        let ans = work(req);
+        if state_store::phases::deadline_passed() {
+            eprintln!("{}", finished_late_line(&verb, received.elapsed(), &finished.snapshot()));
         }
-        Err((code, out)) => {
-            let now = Instant::now();
-            worked = (now, now);
-            Answer::out(code, out)
-        }
+        ans
     };
+    let wait = limit.saturating_sub(received.elapsed());
+    let handed = Instant::now();
+    let in_time = match ledgered {
+        Some(id) => door.ledger.answer_in_time(&id, wait, run),
+        None => within(wait, run),
+    };
+    let worked = (handed, Instant::now());
+    let ans = in_time.unwrap_or_else(|lost| {
+        cut_at = (lost == NoAnswer::Timeout).then_some(limit);
+        if cut_at.is_some() {
+            let at_cut = recorder.snapshot();
+            (cut_open, cut_steps) = (at_cut.open, at_cut.open_for);
+        }
+        if cut_open == Some(state_store::phases::Phase::WriterWait.name()) {
+            cut_holder = state_store::phases::writer_holder();
+        }
+        deadline_answer()
+    });
     let bookkept = if cut_at.is_some() { Instant::now() } else { worked.1 };
     let after = vec![("cut_bookkeeping", bookkept)];
     Called { ans, caller, verb, argv: argv_seen, task, cut_at, cut_open, cut_holder, accepted, worked, after, began: started_work, recorder, cut_steps }
@@ -1508,25 +1370,25 @@ pub(crate) struct Request {
 const MAX_BODY: u64 = 16 << 20;
 
 /// A request's first line, parsed: what follows it on the wire is `len` bytes of stdin.
-pub(crate) struct Head {
+struct Head {
     argv: Vec<String>,
-    pub(crate) len: Option<u64>,
+    len: Option<u64>,
     caller: std::collections::BTreeMap<String, String>,
     task: Option<String>,
     request_id: Option<String>,
-    pub(crate) line_len: usize,
+    line_len: usize,
 }
 
 /// The refusal for a request that cannot be read, with the bytes read so far.
-pub(crate) type Unread = (usize, String);
+type Unread = (usize, String);
 
-pub(crate) fn body_unread(line_len: usize, n: u64, why: &dyn std::fmt::Display) -> Unread {
+fn body_unread(line_len: usize, n: u64, why: &dyn std::fmt::Display) -> Unread {
     (line_len, format!("bad request: the {n}-byte body: {why}"))
 }
 
 /// The pure half of reading a request: its first line, a JSON argv array or an
 /// `{"argv"[, "len"][, "caller"][, "task"][, "request_id"]}` object.
-pub(crate) fn parse_head(line: &str) -> Result<Head, Unread> {
+fn parse_head(line: &str) -> Result<Head, Unread> {
     let bad = |e: &dyn std::fmt::Display| (line.len(), format!("bad request: {e}"));
     let head: serde_json::Value = serde_json::from_str(line.trim()).map_err(|e| bad(&e))?;
     let (argv, len, caller, task, request_id) = match head {
@@ -1560,7 +1422,7 @@ pub(crate) fn parse_head(line: &str) -> Result<Head, Unread> {
 }
 
 /// The pure half of reading a request's body: `head` and the `len` bytes that followed it.
-pub(crate) fn finish_request(head: Head, body: Option<Vec<u8>>) -> Result<(Request, usize), Unread> {
+fn finish_request(head: Head, body: Option<Vec<u8>>) -> Result<(Request, usize), Unread> {
     let Head { argv, caller, task, request_id, line_len, .. } = head;
     let stdin = match body {
         None => None,
@@ -1784,11 +1646,6 @@ impl Runners {
     }
 }
 
-/// Beside the socket, so the one configured socket path locates it: `<uid> <persona>` lines.
-fn personas_path() -> String {
-    format!("{}.personas", spira_config::process::cfg("SPIRA_LC_SOCKET").unwrap_or_default())
-}
-
 /// A header line, then the stdout bytes; a non-empty stderr follows them, its length in the
 /// header's `err_len` (a client that predates it reads `len` bytes and stops).
 fn write_response(stream: &UnixStream, exit_code: i32, stdout: &str, stderr: &str, read_ended: bool) -> std::io::Result<()> {
@@ -1806,7 +1663,7 @@ fn write_response(stream: &UnixStream, exit_code: i32, stdout: &str, stderr: &st
 }
 
 /// The bytes of one answer: the header line, then stdout, then stderr.
-pub(crate) fn encode_response(exit_code: i32, stdout: &str, stderr: &str, read_ended: bool) -> Vec<u8> {
+fn encode_response(exit_code: i32, stdout: &str, stderr: &str, read_ended: bool) -> Vec<u8> {
     let mut buf = Vec::with_capacity(stdout.len() + stderr.len() + 64);
     let mut head = serde_json::json!({"exit_code": exit_code, "len": stdout.len()});
     if !stderr.is_empty() {
