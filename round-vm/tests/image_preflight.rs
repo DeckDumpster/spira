@@ -270,3 +270,11 @@ fn a_failure_after_the_install_is_red_even_on_an_unchanged_line() {
     let (rc, err) = run_failed_install("preflight-setup-fails", "apt_same=1\\n", "setup");
     assert_eq!((rc, err.contains("NO VERDICT")), (Some(1), false), "{err}");
 }
+
+#[test_id(tyz1f9d)]
+#[test]
+fn the_guest_marks_install_then_setup_before_it_runs_ami_setup() {
+    let at = |needle: &str| GUEST.find(needle).unwrap_or_else(|| panic!("guest lacks {needle}"));
+    let order = [at("echo install > /phase"), at("bash /install.sh"), at("echo setup > /phase"), at("bash -x round-vm/ami-setup.sh")];
+    assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
+}
