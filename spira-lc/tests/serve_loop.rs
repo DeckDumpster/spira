@@ -246,3 +246,24 @@ fn on_sigterm_the_server_ends_and_takes_the_loop_socket_away() {
     assert!(status.success(), "{status}");
     assert!(!server.loop_socket.exists(), "the loop socket was left behind");
 }
+
+#[test_id(tugi85r)]
+#[test]
+fn a_serving_process_with_a_destination_answers_ship_status_with_the_oldest_unshipped_revision() {
+    let off = testkit::TempDir::new("spira-lc-serve-ship");
+    let url = format!("file://{}", off.path().display());
+    let server = start_server_with(&[("SPIRA_LC_BACKUP_URL", &url)]);
+    let ask = |words: &[&str]| {
+        let reply = spira_store::lc_call::exchange_once(spira_store::lc_call::connect(&server.socket).unwrap(), &argv(words), None).expect("the server answers");
+        assert_eq!(reply.code, 0, "{words:?}: {}", reply.text());
+        reply.out
+    };
+    let said = |text: String| serde_json::from_str::<serde_json::Value>(&text).unwrap();
+    ask(&["create-bead", "sp-shipa1", "--ready"]);
+    let status = said(ask(&["ship-status"]));
+    let (rev, since) = (status["oldest_unshipped"]["rev"].as_u64(), status["oldest_unshipped"]["since_ms"].as_u64());
+    assert!(rev.is_some_and(|r| r <= status["head"].as_u64().unwrap()) && since.is_some_and(|t| t > 0), "nothing drains, so the commit waits: {status}");
+    ask(&["create-bead", "sp-shipb2", "--ready"]);
+    assert_eq!(said(ask(&["ship-status"]))["oldest_unshipped"], status["oldest_unshipped"], "the wait keeps its start while the head moves");
+}
+

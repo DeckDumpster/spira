@@ -444,6 +444,8 @@ pub mod kit {
         fn persisted(carry: &Self::Carry) -> Self::Carry {
             carry.clone()
         }
+        /// The effects that write, among those this task asks for as a `probe`.
+        const QUIET: &'static [&'static str] = &[];
         /// The events beyond the kit's own that wake this task, on whatever stream they come.
         const HEARS: &'static [EventKindTag] = &[];
         /// What an event of [`Stub::HEARS`] asks for.
@@ -586,8 +588,13 @@ pub mod kit {
                     cmds.push(if T::OFF_JOURNAL || T::persisted(&next) == T::persisted(&carry) { Command::Note(state) } else { Command::Emit(state) });
                 }
                 for a in acts {
+                    let quiet = T::QUIET.contains(&a.name.as_str());
                     let spec = EffectSpec::keyed(a.name, a.key, a.input, a.deadline_ms);
-                    cmds.push(if a.probe { Command::Probe(spec) } else { Command::Effect(spec) });
+                    cmds.push(match a.probe {
+                        true if quiet => Command::Quiet(spec),
+                        true => Command::Probe(spec),
+                        false => Command::Effect(spec),
+                    });
                 }
                 cmds
             }

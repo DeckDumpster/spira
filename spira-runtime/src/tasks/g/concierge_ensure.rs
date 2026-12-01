@@ -208,8 +208,22 @@ impl ConciergeEnsure {
     }
 }
 
+/// What of a carry is a row: whether the session ever acked, not when it last did, which moves
+/// with every delivery.
+fn persisted(carry: &Carry) -> Carry {
+    Carry { reading_acked_ms: carry.reading_acked_ms.map(|_| 0), ..carry.clone() }
+}
+
 fn carry_commands(before: &Carry, after: &Carry, acts: Vec<EffectSpec>) -> Vec<Command> {
-    pattern::commands(STATE, before, after, acts)
+    let mut out = pattern::commands(STATE, before, after, acts);
+    if persisted(before) == persisted(after) {
+        for c in &mut out {
+            if let Command::Emit(kind) = c {
+                *c = Command::Note(kind.clone());
+            }
+        }
+    }
+    out
 }
 
 impl Handler for ConciergeEnsure {
@@ -646,6 +660,21 @@ mod tests {
         for (mail, state) in sent.iter().zip(["unconfirmed", "gone", "gone"]) {
             assert!(mail.body.contains(&format!(": {state}, ")) && mail.body.contains("last_ack_ms 77"), "{}", mail.body);
         }
+    }
+
+    #[test_id(ty2cyfn)]
+    #[test]
+    fn an_ack_time_that_only_moves_commits_nothing() {
+        let now = std::sync::Arc::new(std::sync::Mutex::new(said(ReadingState::Reading, Some(77))));
+        let mut rig = watching(now.clone());
+        rig.advance(CADENCE_MS).unwrap();
+        let warm = rig.journal.commits().len();
+        for ack in 78..82 {
+            now.lock().unwrap().last_ack_ms = Some(ack);
+            rig.advance(CADENCE_MS).unwrap();
+        }
+        assert!(rig.requested().iter().filter(|r| r.name == OBSERVE).count() >= 5, "positive control: it did look");
+        assert_eq!(rig.journal.commits().split_off(warm), vec![]);
     }
 
     #[test_id(tq2t3q1)]

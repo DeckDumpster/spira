@@ -1183,7 +1183,8 @@ impl Engine {
                     self.enqueue_local(note.clone());
                     self.wrote(own, note, true);
                 }
-                Command::Probe(spec) => {
+                Command::Quiet(spec) if mode != Mode::Act || (self.halted && reg.plane_of(&spec.name) == Plane::Work) => *admitted -= 1,
+                Command::Quiet(spec) | Command::Probe(spec) => {
                     let deadline_at = ev.at.saturating_add(spec.deadline_ms);
                     let body = serde_json::to_string(&RequestBody { spec, deadline_at, task: Some(handler.into()) }).map_err(|e| RuntimeError::new(e.to_string()))?;
                     let req = self.local_event(&ev.stream, EventKind::new(EFFECT_REQUESTED, &body), ev.at, Some(ev));

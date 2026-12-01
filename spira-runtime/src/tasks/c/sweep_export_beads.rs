@@ -82,9 +82,9 @@
 //!
 //! ## Silence
 //!
-//! An unchanged pass emits only `touch`; T2 allows exactly one per tick (4 per day). heimdall's
-//! `mirror-stale` reads the mirror's mtime, so `touch` stays: a refused pass emits none, and the
-//! mirror ages.
+//! An unchanged pass asks only for `touch`, memory-only (`Command::Quiet`), so it commits
+//! nothing; an observed or halted task does not run it. heimdall's `mirror-stale` reads the
+//! mirror's mtime, so `touch` stays: a refused pass asks for none, and the mirror ages.
 //!
 //! ## Replaces
 //!
@@ -373,7 +373,8 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
                 match carry.phase {
                     Phase::Written if pending => Ok((carry.clone(), vec![act(COMMIT, format!("export/commit/{sha}"), sha, 60_000)])),
                     Phase::Committed if pending => Ok((carry.clone(), vec![act(PUBLISH, format!("export/push/{sha}"), sha, 150_000)])),
-                    _ => Ok((carry.clone(), vec![act(TOUCH, format!("export/touch/{now_ms}"), String::new(), 5_000)])),
+                    // Memory-only: a touch records no change, and one that is lost is asked again.
+                    _ => Ok((carry.clone(), vec![Act { probe: true, ..act(TOUCH, format!("export/touch/{now_ms}"), String::new(), 5_000) }])),
                 }
             }
         },
@@ -798,6 +799,7 @@ const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("phase"),
 crate::tasks::b::hosted!(
     SweepExportBeads,
     extra = {
+        const QUIET: &'static [&'static str] = &[TOUCH];
         fn probe_input(_cfg: &Cfg, carry: &Carry) -> String {
             cursor_input(carry)
         }

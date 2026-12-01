@@ -69,16 +69,22 @@ fn same_but_observed(existing: &Section, incoming: &Section) -> bool {
     incoming == *existing
 }
 
-/// Whether the stored copy is rewritten although only `observedAt` moved: past half its
-/// `max_age`, so that a restart that forgets what was heard still reads it fresh, and its row
-/// is renewed long before the TTL.
+/// The longest `target_latency` of an owner that is heard again soon enough after a restart
+/// that its stored copy need not stay fresh.
+const PROMPT_LATENCY_SECS: u64 = 300;
+
+/// Whether the stored copy is rewritten although only `observedAt` moved: past half its TTL, so
+/// the row is renewed long before it expires, and for a slower owner past half its `max_age`
+/// too, so that a restart that forgets what was heard still reads it fresh. A prompt owner's
+/// section costs no revision while it does not change.
 fn due_rewrite(existing: &Section, incoming: &Section, now_ms: u64) -> bool {
     let meta = &existing.metadata;
     let observed = meta.observed_at.as_deref().and_then(section::parse_rfc3339);
     let (Some(observed), Some(max_age)) = (observed, meta.max_age.as_deref().and_then(section::parse_duration)) else {
         return true;
     };
-    let half = max_age.min(SECTION_TTL_SECS) / 2;
+    let prompt = meta.target_latency.as_deref().and_then(section::parse_duration).is_some_and(|l| l <= PROMPT_LATENCY_SECS);
+    let half = if prompt { SECTION_TTL_SECS } else { max_age.min(SECTION_TTL_SECS) } / 2;
     (now_ms / 1000).saturating_sub(observed) > half
         && incoming.metadata.observed_at.as_deref().is_some_and(|o| newer(o, meta.observed_at.as_deref()))
 }

@@ -44,3 +44,48 @@ fn act_mode_requests_the_write() {
     assert_eq!(count(&*j, EFFECT_REQUESTED), 1);
     assert_eq!(count(&*j, EFFECT_SHADOWED), 0);
 }
+
+/// On `start`: one memory-only write.
+struct QuietTask;
+impl Handler for QuietTask {
+    fn interests(&self) -> &[EventKindTag] {
+        &["start"]
+    }
+    fn handle(&self, _: &Ctx, _: &Projection, _: &Event) -> Vec<Command> {
+        vec![Command::Quiet(EffectSpec { name: "touch".into(), input: String::new(), deadline_ms: 1000, key: "touch".into() })]
+    }
+}
+
+/// The memory-only writes pending after one `start` under `mode`, halted or not, and what was journaled of them.
+fn quiet_writes(mode: Mode, halted: bool) -> (usize, usize) {
+    let (j, clock) = (MemJournal::new(), VirtualClock::new(0));
+    let mut e = Engine::open(j.clone(), Arc::new(clock), vec![Registration::new("task", QuietTask).with_mode(mode)], 1).unwrap();
+    if halted {
+        e.halt_at_boot("a halt").unwrap();
+        e.run_until_idle().unwrap();
+        assert!(e.is_halted());
+    }
+    e.submit("s1", "s", EventKind::new("start", "p")).unwrap();
+    e.run_until_idle().unwrap();
+    use runtime::Executor;
+    (e.pending_effects().len(), count(&*j, EFFECT_REQUESTED) + count(&*j, EFFECT_SHADOWED))
+}
+
+#[test_id(tclu1j7)]
+#[test]
+fn a_quiet_write_runs_in_act_and_is_not_journaled() {
+    assert_eq!(quiet_writes(Mode::Act, false), (1, 0));
+}
+
+#[test_id(tqvycdi)]
+#[test]
+fn a_quiet_write_does_not_run_under_observe() {
+    assert_eq!(quiet_writes(Mode::Observe, false), (0, 0));
+}
+
+#[test_id(tdgo60b)]
+#[test]
+fn a_quiet_write_does_not_run_while_a_halt_holds_its_plane() {
+    assert_eq!(quiet_writes(Mode::Act, true), (0, 0));
+}
+

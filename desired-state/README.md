@@ -96,7 +96,10 @@ numbers, field names, `+ - * /`, `max`, `min` and parentheses, so it cannot reac
 the kind's types, conditions must be among those the kind declares, the distance must parse over declared
 numeric fields, and a section with actions may not use a window longer than an hour. `admit_publish` adds
 that an owner's publish states when it observed and how long that stays good. `freshness` is the one rule
-readers use: fresh while `now - observedAt <= max_age`.
+readers use: fresh while `now - observedAt <= max_age`. The store keeps the `observedAt` of a publish
+that moves nothing else in memory and commits nothing, so an owner keeps an unchanged section fresh by
+republishing it. An owner whose `target_latency` is within five minutes is heard again that soon after a
+restart, so its stored copy is rewritten only to renew its TTL; a slower one's also past half its `max_age`.
 
 An intent is a reconciler step stored at its own key, never inside a section, so an operator's spec apply
 cannot overwrite it. The reconciler writes it with the lock token, the target section's owner acknowledges

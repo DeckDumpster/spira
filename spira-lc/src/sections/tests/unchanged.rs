@@ -53,21 +53,54 @@ fn a_status_with_a_changed_condition_is_written_at_once_and_reads_its_own_observ
     assert_eq!(observed(&r), NOW, "what was heard of the replaced status says nothing about this one");
 }
 
-#[test_id(tcg4op7)]
+/// `status` as an owner of that cadence declares it.
+fn slow(at: &str) -> Value {
+    let mut s = status("a", 0, at);
+    s["metadata"]["target_latency"] = json!("10m");
+    s["metadata"]["max_age"] = json!("1h");
+    s
+}
+
+#[test_id(tq8s2ew)]
 #[test]
-fn an_unchanged_publish_is_written_once_the_stored_observation_is_past_half_its_max_age() {
+fn a_slow_owners_unchanged_publish_is_written_once_the_stored_observation_is_past_half_its_max_age() {
     let r = rig();
-    r.publish(&status("a", 0, NOW));
+    r.publish(&slow(NOW));
     let head = r.head();
-    r.clock.advance(7 * MIN + MIN / 2);
-    r.publish(&status("a", 0, &at(&r)));
+    r.clock.advance(30 * MIN);
+    r.publish(&slow(&at(&r)));
     assert_eq!(r.head(), head, "at half of max_age the stored copy still stands");
     r.clock.advance(1_000);
     let late = at(&r);
-    r.publish(&status("a", 0, &late));
+    r.publish(&slow(&late));
     assert_eq!(r.head(), head + 1);
     let item = r.store.get("telemetry/sections/Probe/a").unwrap().unwrap();
     assert_eq!(item.value.data["metadata"]["observedAt"], late.as_str());
+}
+
+#[test_id(tmpaira)]
+#[test]
+fn a_prompt_owners_unchanged_publishes_commit_nothing_over_an_hour_and_read_fresh() {
+    let r = rig();
+    r.publish(&status("a", 0, NOW));
+    let head = r.head();
+    for _ in 0..60 {
+        r.clock.advance(MIN);
+        r.publish(&status("a", 0, &at(&r)));
+    }
+    assert_eq!(r.head(), head, "an unchanged section is no revision");
+    assert_eq!(r.ok(&["section", "get", "Probe/a"], None)["freshness"]["state"], "Fresh");
+}
+
+#[test_id(tagrft8)]
+#[test]
+fn a_prompt_owners_unchanged_section_is_still_renewed_before_its_ttl() {
+    let r = rig();
+    r.publish(&status("a", 0, NOW));
+    let head = r.head();
+    r.clock.advance((spira_desired_state::section::SECTION_TTL_SECS / 2 + 1) * 1_000);
+    r.publish(&status("a", 0, &at(&r)));
+    assert_eq!(r.head(), head + 1);
 }
 
 #[test_id(tjamjtt)]
@@ -137,9 +170,9 @@ fn an_older_unchanged_publish_never_moves_the_answered_observation_back() {
 #[test]
 fn a_replayed_observation_past_half_its_max_age_commits_nothing() {
     let r = rig();
-    r.publish(&status("a", 0, NOW));
+    r.publish(&slow(NOW));
     let head = r.head();
-    r.clock.advance(8 * MIN);
-    r.publish(&status("a", 0, NOW));
+    r.clock.advance(31 * MIN);
+    r.publish(&slow(NOW));
     assert_eq!(r.head(), head);
 }

@@ -99,7 +99,7 @@ fn t4_every_effect_has_a_runner_and_a_double_and_the_module_spawns_nothing() {
 #[test]
 fn t5_the_prompt_and_the_alarm_are_the_ones_watchtower_wrote() {
     let r = rig(1, Arc::new(Mutex::new(nominal())));
-    assert_eq!(asked(&r, PROMPT).iter().map(|p| p.contains("SWEEP:NOMINAL lapsed=0 snap_age=12s nv_worst=0")).collect::<Vec<_>>(), [true]);
+    assert_eq!(asked(&r, PROMPT).iter().map(|p| p.contains("SWEEP:NOMINAL lapsed=0 nv_worst=0")).collect::<Vec<_>>(), [true]);
     let mut r = rig(1, Arc::new(Mutex::new(failing())));
     r.advance(4 * CADENCE_MS).unwrap();
     acc::assert_healthy(&r, STREAM);
@@ -178,3 +178,19 @@ fn a_condition_read_as_ended_is_cleared_and_its_return_is_raised_at_once() {
     acc::assert_healthy(&r, STREAM);
     assert_eq!(asked(&r, ALARM).len(), 2, "well inside the reminder window");
 }
+
+#[test_id(t7siq52)]
+#[test]
+fn a_nominal_sweep_whose_snapshot_only_ages_commits_nothing() {
+    let world = Arc::new(Mutex::new(nominal()));
+    let mut r = rig(1, world.clone());
+    r.advance(CADENCE_MS).unwrap();
+    let warm = r.journal.commits().len();
+    for age in 1..=4u64 {
+        world.lock().unwrap().snap_age_s = Some(12 + age);
+        r.advance(CADENCE_MS).unwrap();
+    }
+    acc::assert_healthy(&r, STREAM);
+    assert_eq!(r.journal.commits().split_off(warm), vec![]);
+}
+

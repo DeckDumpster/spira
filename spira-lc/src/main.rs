@@ -358,11 +358,17 @@ pub(crate) fn lifecycle_run_dir() -> Result<std::path::PathBuf, String> {
     Ok(std::path::PathBuf::from(dir))
 }
 
-/// The served store's newest revision, as `{"head": N}`. Read from the store, never from the
-/// shipper, so it is right while nothing ships; no control store is a refusal to answer.
+/// The served store's newest revision, as `{"head": N}`, read from the store, so it is right
+/// while nothing ships; no control store is a refusal to answer. A process with a shipper adds
+/// `oldest_unshipped`: `{"rev": R, "since_ms": T}`, or null with nothing waiting.
 fn ship_status() -> (i32, String) {
-    match control::served::store().and_then(|s| s.contract().head().map_err(|e| e.to_string())) {
-        Ok(head) => (0, serde_json::json!({ "head": head }).to_string()),
+    let said = || -> Result<serde_json::Value, String> {
+        let waiting = durability::served_oldest_unshipped().transpose()?;
+        let head = control::served::store()?.contract().head().map_err(|e| e.to_string())?;
+        Ok(durability::status_json(head, waiting))
+    };
+    match said() {
+        Ok(v) => (0, v.to_string()),
         Err(e) => (CANNOT_TELL, format!("cannot tell: ship-status: {e}")),
     }
 }
