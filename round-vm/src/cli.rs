@@ -83,9 +83,9 @@ pub fn no_panic(f: impl FnOnce() -> i32) -> i32 {
 }
 
 /// `round-vm preflight-plan (--force | --tree DIR --base REF --head REF)`: prints `key=value` lines
-/// (`plan`, `npaths`, `touched`, `apt_line`) for spira/round-image-preflight.sh.
+/// (`plan`, `npaths`, `touched`, `apt_line`, `apt_same`) for spira/round-image-preflight.sh.
 fn preflight_plan_verb(args: &[String]) -> i32 {
-    use crate::recipe::{preflight_plan, tree_paths, PreflightPlan};
+    use crate::recipe::{apt_lines, preflight_plan, tree_paths, PreflightPlan};
     let (mut tree, mut base, mut head, mut force) = (None, None, None, false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -102,7 +102,7 @@ fn preflight_plan_verb(args: &[String]) -> i32 {
     }
     let npaths = tree_paths().len();
     if force {
-        println!("plan=full\nnpaths={npaths}\ntouched=\napt_line=");
+        println!("plan=full\nnpaths={npaths}\ntouched=\napt_line=\napt_same=0");
         return 0;
     }
     let (Some(tree), Some(base), Some(head)) = (tree, base, head) else {
@@ -129,12 +129,19 @@ fn preflight_plan_verb(args: &[String]) -> i32 {
     let touched = spira_config::recipe::drop_same_image(names.lines().collect::<Vec<&str>>(), |p| (from.as_deref().and_then(|f| show(f, p)), show(head, p)));
     let head_setup = std::fs::read_to_string(std::path::Path::new(tree).join("round-vm/ami-setup.sh")).unwrap_or_default();
     let hit: Vec<&str> = touched.iter().copied().filter(|p| tree_paths().contains(p)).collect();
-    let (plan, apt_line) = match preflight_plan(&touched, &diff, &head_setup) {
-        PreflightPlan::Skip => ("skip", String::new()),
-        PreflightPlan::PackageList { apt_line } => ("package-list", apt_line),
-        PreflightPlan::FullSetup => ("full", String::new()),
+    let single = |setup: &str| match apt_lines(setup).as_slice() {
+        [line] => line.to_string(),
+        _ => String::new(),
     };
-    println!("plan={plan}\nnpaths={npaths}\ntouched={}\napt_line={apt_line}", hit.join(" "));
+    let (plan, apt_line, apt_same) = match preflight_plan(&touched, &diff, &head_setup) {
+        PreflightPlan::Skip => ("skip", String::new(), false),
+        PreflightPlan::PackageList { apt_line } => ("package-list", apt_line, false),
+        PreflightPlan::FullSetup => {
+            let base_setup = from.as_deref().and_then(|f| show(f, "round-vm/ami-setup.sh"));
+            ("full", single(&head_setup), base_setup.is_some_and(|b| apt_lines(&b) == apt_lines(&head_setup)))
+        }
+    };
+    println!("plan={plan}\nnpaths={npaths}\ntouched={}\napt_line={apt_line}\napt_same={}", hit.join(" "), u8::from(apt_same));
     0
 }
 

@@ -63,6 +63,11 @@ pub enum PreflightPlan {
 const AMI_SETUP: &str = "round-vm/ami-setup.sh";
 const APT_PREFIX: &str = "apt-get install ";
 
+/// The lines of an `ami-setup.sh` that install packages; the install phase's only input from the tree.
+pub fn apt_lines(setup: &str) -> Vec<&str> {
+    setup.lines().filter(|l| l.starts_with(APT_PREFIX)).collect()
+}
+
 /// `ami_setup_diff` is a `-U0` diff of `ami-setup.sh` without its `---`/`+++` headers.
 pub fn preflight_plan(touched: &[&str], ami_setup_diff: &str, head_ami_setup: &str) -> PreflightPlan {
     let hit: Vec<&&str> = touched.iter().filter(|p| TREE_PATHS.contains(p)).collect();
@@ -76,9 +81,8 @@ pub fn preflight_plan(touched: &[&str], ami_setup_diff: &str, head_ami_setup: &s
     if changed.is_empty() || !changed.iter().all(|l| l[1..].starts_with(APT_PREFIX)) {
         return PreflightPlan::FullSetup;
     }
-    let mut apt = head_ami_setup.lines().filter(|l| l.starts_with(APT_PREFIX));
-    match (apt.next(), apt.next()) {
-        (Some(line), None) => PreflightPlan::PackageList { apt_line: line.to_string() },
+    match apt_lines(head_ami_setup).as_slice() {
+        [line] => PreflightPlan::PackageList { apt_line: line.to_string() },
         _ => PreflightPlan::FullSetup,
     }
 }
