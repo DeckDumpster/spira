@@ -1840,6 +1840,12 @@ impl Lc for FLc {
         }
         Ok(())
     }
+    fn submit_only(&self, bead: &str, tip: &str, _: &str) -> Result<(), (i32, String)> {
+        self.calls
+            .borrow_mut()
+            .push(format!("submit_only {bead} {tip}"));
+        Ok(())
+    }
     fn retip(
         &self,
         bead: &str,
@@ -5653,6 +5659,39 @@ fn submit_green_in_a_queue_mode_certifies_on_spira_lc_and_keeps_no_record_of_its
         .landing_log()
         .contains("QUEUE GATE_COST 1000 branch=sp-a seconds=0"));
     assert!(t.out().contains("queue submit: certified spira/sp-a"));
+}
+
+fn local_submit_world(check: Option<ImageCheck>, file: &str) -> T {
+    let t = T::new(LandMode::QueueLocal);
+    t.git.set("refs/heads/spira/sp-a", "t1");
+    t.git.stat("local/main", "t1", &[(file, 3, 1)]);
+    if let Some(c) = check {
+        t.scripts.image_check.borrow_mut().insert("t1".into(), c);
+    }
+    t
+}
+
+#[test_id(ttijpzn)]
+#[test]
+fn local_submit_of_a_tag_input_mover_whose_image_is_absent_stays_submitted() {
+    let t = local_submit_world(Some(ImageCheck::Absent("tagz".into())), "spira/testenv/Containerfile");
+    assert_eq!(t.run(&["submit", "spira/sp-a"]), 0, "{}", t.err());
+    assert!(t.lc.has("submit_only sp-a t1") && !t.lc.has("certify"));
+    assert!(t.out().contains("localhost/spira-testenv:tagz"), "{}", t.out());
+    assert!(!t.out().contains("certified spira/sp-a"));
+}
+
+#[test_id(tpd3zy0)]
+#[test]
+fn local_submit_certifies_when_the_image_is_present_or_no_tag_input_moves() {
+    let t = local_submit_world(Some(ImageCheck::Present), "spira/testenv/Containerfile");
+    assert_eq!(t.run(&["submit", "spira/sp-a"]), 0, "{}", t.err());
+    assert!(t.lc.has("certify sp-a t1") && !t.lc.has("submit_only"));
+
+    let t = local_submit_world(Some(ImageCheck::Absent("tagz".into())), "README.md");
+    assert_eq!(t.run(&["submit", "spira/sp-a"]), 0, "{}", t.err());
+    assert!(t.lc.has("certify sp-a t1"));
+    assert_eq!(count_calls(&t, "image-check"), 0);
 }
 
 // covers: UC-landing-merge-queue-27

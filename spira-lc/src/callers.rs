@@ -726,13 +726,14 @@ fn claim_unheld_ready(m: &mut dyn Machine, id: &str, st: &str, ver: &str, row: &
 /// tip is voided by Submit (the tip invariant, as bead.rs's own Certified+Submit arm has it). None: the row is unreadable.
 fn reach_submitted(m: &mut dyn Machine, id: &str, tip: &str, outcome: &str, detail: &str, actor: &str) -> Option<(String, String)> {
     let (mut st, mut ver, row) = state_version(m, id)?;
-    if st == "READY" && outcome == "pass" && detail == BRANCH_TIP_DETAIL {
+    let branch_tip = matches!(outcome, "pass" | "submit") && detail == BRANCH_TIP_DETAIL;
+    if st == "READY" && branch_tip {
         (st, ver) = claim_unheld_ready(m, id, &st, &ver, &row, actor)?;
     }
     let resubmit = match st.as_str() {
-        "WORKING" => outcome == "pass" && detail == BRANCH_TIP_DETAIL,
+        "WORKING" => branch_tip,
         "CERTIFIED" => bead_field(&row, "tip") != tip,
-        "SUBMITTED" => outcome == "pass" && detail == BRANCH_TIP_DETAIL && bead_field(&row, "tip") != tip,
+        "SUBMITTED" => branch_tip && bead_field(&row, "tip") != tip,
         _ => false,
     };
     if resubmit {
@@ -763,8 +764,15 @@ fn certify(m: &mut dyn Machine, id: &str, tip: &str, outcome: &str, detail: &str
     // A pass on a row already CERTIFIED at this tip (reach_submitted resubmits any other
     // tip) is the same verdict again: idempotent success, no event. Answering "skip" made a
     // fail-closed caller treat a certified bead as uncertified (sp-e9o2y's CHECK6).
-    if state == "CERTIFIED" && outcome == "pass" {
-        return Answer::cert(APPLIED, "already", format!("pass tip={tip} — already CERTIFIED"));
+    if state == "CERTIFIED" && matches!(outcome, "pass" | "submit") {
+        return Answer::cert(APPLIED, "already", format!("{outcome} tip={tip} — already CERTIFIED"));
+    }
+    if outcome == "submit" {
+        return if state == "SUBMITTED" {
+            Answer::cert(APPLIED, "submitted", format!("submitted tip={tip}"))
+        } else {
+            Answer::cert(REFUSED, "skip", format!("state={state} tip={tip} outcome=submit — not SUBMITTED"))
+        };
     }
     let in_round = state == "IN_DELIVERY" && outcome == "red";
     if state != "SUBMITTED" && !in_round {

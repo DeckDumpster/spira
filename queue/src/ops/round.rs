@@ -1797,22 +1797,28 @@ fn tag_inputs_touched(w: &World, repo: &Path, base: &str, tip: &str) -> Vec<Stri
 /// A member whose tip changes the testenv image tag and whose image this host's store does not
 /// hold: no round builds one. Its skip names the tag and the command that builds it by hand.
 fn image_absent(w: &World, repo: &Path, base: &str, m: &Member) -> Option<Skip> {
-    if tag_inputs_touched(w, repo, base, &m.tip).is_empty() {
-        return None;
-    }
-    let tag = match w.scripts.image_check(repo, &m.tip) {
-        ImageCheck::Present => return None,
-        ImageCheck::Absent(tag) => tag,
-        ImageCheck::Unreadable(e) => {
-            w.err(format!("queue round open: cannot check {}'s testenv image ({e}) — admitted; the pass refuses an absent image", m.id));
-            return None;
-        }
-    };
+    let tag = absent_image_tag(w, repo, base, &m.id, &m.tip, "queue round open", "admitted; the pass refuses an absent image")?;
     let why = format!(
         "{}: {} needs testenv image localhost/spira-testenv:{tag}, which this host's container store does not hold, and no round builds one — not admitted; build it from a checkout of {} with `{}`",
         m.id, m.tip, m.tip, spira_config::recipe::HAND_BUILD
     );
     Some(Skip { image: Some(tag), ..skip(&m.id, "image-absent", why) })
+}
+
+/// The tag of the testenv image `tip` needs when it changes a tag input and this host's store
+/// lacks that image; an unreadable check is reported under `verb` and answers `None`.
+pub(super) fn absent_image_tag(w: &World, repo: &Path, base: &str, id: &str, tip: &str, verb: &str, unreadable_rule: &str) -> Option<String> {
+    if tag_inputs_touched(w, repo, base, tip).is_empty() {
+        return None;
+    }
+    match w.scripts.image_check(repo, tip) {
+        ImageCheck::Present => None,
+        ImageCheck::Absent(tag) => Some(tag),
+        ImageCheck::Unreadable(e) => {
+            w.err(format!("{verb}: cannot check {id}'s testenv image ({e}) — {unreadable_rule}"));
+            None
+        }
+    }
 }
 
 /// One named member `round open` did not admit: its id, the kind of refusal (a word a caller
