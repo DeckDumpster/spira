@@ -2,13 +2,16 @@
 //! an input of the cockpit moved. It never judges cockpit health; that stays in `Layout::ensure`,
 //! which it asks by starting the unit.
 //!
-//! Observe reads `/proc` and a few files and starts no program. Decide starts the unit on the
+//! Observe stats a few files and starts no program. It reads `/proc` only when the tick asks: on
+//! the first, after a start of the unit (or a `unit.ran` of it), past the idle limit, or when
+//! one of those files moved; else the processes are the ones last seen. Decide starts the unit on the
 //! first tick, when the observation differs from the one the last start ran against, or when the
 //! last start is older than `COCKPIT_CLIENT_IDLE_SECS` (idle-client detach). The carry is that
 //! observation and the time of the start, recorded when the start is asked, so a failed run is
 //! not retried until an input moves; the red stays on the unit and in `run/cockpit-heal.log`.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::UNIX_EPOCH;
 
 use runtime::event::*;
@@ -16,7 +19,7 @@ use runtime::units::{UnitHandle, UNIT_START_INSTALLED};
 use serde::{Deserialize, Serialize};
 
 use crate::tasks::d::pattern;
-use crate::watchers::carried;
+use crate::watchers::{answered_effect, carried};
 
 pub const NAME: &str = "cockpit.ensure";
 pub const STREAM: &str = "cockpit.ensure";
@@ -67,21 +70,59 @@ pub struct Observation {
 pub struct Carry {
     pub held: Option<Observation>,
     pub started_ms: u64,
+    /// The unit started or ended since the processes were last scanned.
+    #[serde(default)]
+    pub unit_moved: bool,
+}
+
+/// Set by the `unit.ran` source when [`UNIT`] ends. An installed unit names no task, so its
+/// `unit.ran` reaches no task's stream.
+static UNIT_ENDED: AtomicBool = AtomicBool::new(false);
+
+/// `name` ended.
+pub fn unit_ended(name: &str) {
+    if name == UNIT {
+        UNIT_ENDED.store(true, Ordering::SeqCst);
+    }
+}
+
+/// `asked`, with a scan due too if [`UNIT`] has ended since the last call.
+pub fn with_ended(mut asked: Ask) -> Ask {
+    asked.scan |= UNIT_ENDED.swap(false, Ordering::SeqCst);
+    asked
+}
+
+/// What a tick hands the observe: whether `/proc` is due, and what was last seen.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ask {
+    pub scan: bool,
+    pub held: Option<Observation>,
+}
+
+fn idle_ms(idle_secs: i64) -> u64 {
+    u64::try_from(idle_secs).unwrap_or(0).saturating_mul(1000)
+}
+
+/// What the tick at `now_ms` asks of the observe.
+pub fn ask(carry: &Carry, now_ms: u64) -> Ask {
+    let idle = carry.held.as_ref().map_or(0, |h| idle_ms(h.conf.idle_secs));
+    let scan = carry.held.is_none() || carry.unit_moved || (idle > 0 && now_ms.saturating_sub(carry.started_ms) >= idle);
+    Ask { scan, held: carry.held.clone() }
 }
 
 /// The pure decision: the unit starts on the first tick, on a moved observation, or when the
 /// held start is older than the idle-client limit (never when it is 0).
 pub fn decide(carry: &Carry, obs: &Observation, now_ms: u64) -> (Carry, Vec<EffectSpec>) {
-    let idle_ms = u64::try_from(obs.conf.idle_secs).unwrap_or(0).saturating_mul(1000);
+    let idle_ms = idle_ms(obs.conf.idle_secs);
     let due = match &carry.held {
         None => true,
         Some(held) => held != obs || (idle_ms > 0 && now_ms.saturating_sub(carry.started_ms) >= idle_ms),
     };
     if !due {
-        return (carry.clone(), vec![]);
+        return (Carry { unit_moved: false, ..carry.clone() }, vec![]);
     }
     let input = serde_json::to_string(&UnitHandle::named(UNIT)).unwrap_or_default();
-    (Carry { held: Some(obs.clone()), started_ms: now_ms }, vec![EffectSpec::keyed(UNIT_START_INSTALLED, format!("{NAME}:{now_ms}"), input, START_DEADLINE_MS)])
+    (Carry { held: Some(obs.clone()), started_ms: now_ms, unit_moved: false }, vec![EffectSpec::keyed(UNIT_START_INSTALLED, format!("{NAME}:{now_ms}"), input, START_DEADLINE_MS)])
 }
 
 struct Stat {
@@ -126,23 +167,31 @@ pub fn scan_proc(proc_root: &Path) -> Result<Procs, String> {
     Ok((of(&|p| p.comm == SERVER), of(&|p| servers.contains(&p.ppid)), of(&|p| p.comm == CLIENT)))
 }
 
-pub fn observe_at(proc_root: &Path, conf: &cockpit_ops::layout::Conf) -> Result<Observation, String> {
-    let (servers, children, clients) = scan_proc(proc_root)?;
+pub fn observe_at(proc_root: &Path, conf: &cockpit_ops::layout::Conf, asked: &Ask) -> Result<Observation, String> {
     let bin = Path::new(&conf.spira_release).join("bin");
-    Ok(Observation {
-        servers,
-        children,
-        clients,
+    let files = Observation {
+        servers: vec![],
+        children: vec![],
+        clients: vec![],
         down: conf.down_marker().exists(),
         health_mtime_ns: mtime_ns(&bin.join("health")),
         layout_mtime_ns: mtime_ns(&bin.join("layout")),
         conf: Conf { right_pct: conf.right_pct, bottom_pct: conf.bottom_pct, mail: conf.mail_cmd.clone(), mouse: conf.mouse_on, clipboard: conf.clipboard_on, idle_secs: conf.idle_secs },
-    })
+    };
+    if let Some(held) = asked.held.as_ref().filter(|_| !asked.scan) {
+        let seen = Observation { servers: held.servers.clone(), children: held.children.clone(), clients: held.clients.clone(), ..files.clone() };
+        if seen == *held {
+            return Ok(seen);
+        }
+    }
+    let (servers, children, clients) = scan_proc(proc_root)?;
+    Ok(Observation { servers, children, clients, ..files })
 }
 
 /// The observe runner: `proc_root` (the settings' `/proc`) and the cockpit's own conf, as `layout` resolves it.
-pub fn observe(proc_root: &Path) -> Result<String, String> {
-    let obs = observe_at(proc_root, &cockpit_ops::layout::Conf::from_env()?)?;
+pub fn observe(proc_root: &Path, input: &str) -> Result<String, String> {
+    let asked: Ask = serde_json::from_str(input).map_err(|e| format!("{OBSERVE}: input: {e}"))?;
+    let obs = observe_at(proc_root, &cockpit_ops::layout::Conf::from_env()?, &with_ended(asked))?;
     serde_json::to_string(&obs).map_err(|e| e.to_string())
 }
 
@@ -170,11 +219,15 @@ impl Handler for CockpitEnsure {
         if ev.kind.tag == TICK && ev.kind.body == BOOT {
             return vec![Command::Timer { at: ev.at + BOOT_DELAY_MS, kind: EventKind::new(TICK, "") }];
         }
+        let carry = carried::<Carry>(view, &ev.stream, STATE);
         if ev.kind.tag == TICK {
-            return pattern::tick(ev, OBSERVE, String::new(), OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
+            let input = serde_json::to_string(&ask(&carry, ev.at)).unwrap_or_default();
+            return pattern::tick(ev, OBSERVE, input, OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
+        }
+        if ev.kind.tag == EFFECT_SUCCEEDED && answered_effect(view, ev).as_deref() == Some(UNIT_START_INSTALLED) {
+            return pattern::commands(STATE, &carry, &Carry { unit_moved: true, ..carry.clone() }, vec![]);
         }
         let Some(obs) = pattern::answer::<Observation>(view, ev, OBSERVE) else { return vec![] };
-        let carry = carried::<Carry>(view, &ev.stream, STATE);
         let (next, acts) = decide(&carry, &obs, ev.at);
         pattern::commands(STATE, &carry, &next, acts)
     }
@@ -199,7 +252,7 @@ pub(crate) mod tests {
     }
 
     fn held(o: &Observation) -> Carry {
-        Carry { held: Some(o.clone()), started_ms: NOW }
+        Carry { held: Some(o.clone()), started_ms: NOW, unit_moved: false }
     }
 
     fn starts(carry: &Carry, o: &Observation, now: u64) -> usize {
@@ -340,14 +393,40 @@ pub(crate) mod tests {
             spira_conf: None,
             runtime_dir: None,
         };
-        let before = observe_at(&proc_root, &conf).unwrap();
+        let before = observe_at(&proc_root, &conf, &Ask { scan: true, held: None }).unwrap();
         assert_eq!((before.down, before.health_mtime_ns, before.layout_mtime_ns), (false, None, None));
         assert_eq!(before.conf, Conf { right_pct: 41, bottom_pct: 17, mail: Some("neomutt".into()), mouse: false, clipboard: false, idle_secs: 99 });
         std::fs::write(conf.down_marker(), "").unwrap();
         std::fs::write(release.join("bin/health"), "").unwrap();
-        let after = observe_at(&proc_root, &conf).unwrap();
+        let after = observe_at(&proc_root, &conf, &Ask { scan: true, held: None }).unwrap();
         assert!(after.down && after.health_mtime_ns.is_some() && after.layout_mtime_ns.is_none(), "{after:?}");
         assert_ne!(before, after);
+    }
+
+    #[test_id(tj50xke)]
+    #[test]
+    fn proc_is_scanned_only_when_the_unit_moved_the_idle_limit_passed_or_a_watched_file_did() {
+        let dir = testkit::TempDir::new("cockpit-ensure-scan");
+        let (run, release, proc_root) = (dir.join("run"), dir.join("release"), dir.join("proc"));
+        for d in [&run, &release.join("bin"), &proc_root] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let conf = cockpit_ops::layout::Conf { spira_release: release.display().to_string(), cock: dir.join("cockpit"), run, cwd: String::new(), right_pct: 41, bottom_pct: 17, mail_cmd: None, heal_cooldown_secs: 60, idle_secs: 99, mouse_on: false, clipboard_on: false, spira_repo: String::new(), spira_conf: None, runtime_dir: None };
+        put(&proc_root, 100, "tmux: server", 1, 5000);
+        let first = observe_at(&proc_root, &conf, &ask(&Carry::default(), NOW)).unwrap();
+        assert_eq!(first.servers.len(), 1, "the first tick scans");
+        let carry = held(&first);
+
+        put(&proc_root, 200, "tmux: client", 50, 6000);
+        let idle = ask(&carry, NOW + 60_000);
+        assert!(!idle.scan);
+        assert_eq!(observe_at(&proc_root, &conf, &idle).unwrap(), first, "an idle tick keeps the processes last seen");
+
+        for (what, asked) in [("the unit moved", ask(&Carry { unit_moved: true, ..carry.clone() }, NOW + 60_000)), ("the idle limit", ask(&carry, NOW + 99_000))] {
+            assert_eq!(observe_at(&proc_root, &conf, &asked).unwrap().clients.len(), 1, "{what}");
+        }
+        std::fs::write(conf.down_marker(), "").unwrap();
+        assert_eq!(observe_at(&proc_root, &conf, &idle).unwrap().clients.len(), 1, "a moved file scans");
     }
 
     #[test_id(t092cnj)]
@@ -355,5 +434,20 @@ pub(crate) mod tests {
     fn the_unit_it_starts_is_one_the_installer_ships() {
         let m = install::manifest::build(&install::manifest::Inputs::default());
         assert!(m.units.iter().any(|u| u.name == UNIT), "{UNIT} is not in the manifest");
+    }
+
+    #[test_id(txahike)]
+    #[test]
+    fn a_start_of_the_unit_that_answered_makes_the_next_tick_ask_for_a_scan() {
+        let mut view = Projection::default();
+        let event = |id: &str, kind: EventKind, cause: Option<&str>| Event { id: EventId(id.into()), stream: StreamKey(STREAM.into()), kind, at: NOW, cause: cause.map(|c| EventId(c.into())), correlation: CorrelationId("c".into()) };
+        let (carry, starts) = decide(&Carry::default(), &obs(), NOW);
+        view.push(&event("s1", EventKind::new(STATE, &serde_json::to_string(&carry).unwrap()), None));
+        view.push(&event("r1", EventKind::new(EFFECT_REQUESTED, &serde_json::json!({ "spec": starts[0], "deadline_at": NOW }).to_string()), None));
+        let done = event("d1", EventKind::new(EFFECT_SUCCEEDED, ""), Some("r1"));
+        view.push(&done);
+        let cmds = CockpitEnsure.handle(&Ctx::new(NOW, 0), &view, &done);
+        let [Command::Emit(state)] = &cmds[..] else { panic!("the carry is emitted") };
+        assert!(ask(&serde_json::from_str(&state.body).unwrap(), NOW + CADENCE_MS).scan);
     }
 }

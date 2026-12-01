@@ -10,8 +10,9 @@ use std::time::Duration;
 
 use runtime::ports::Clock;
 use runtime::sources::UnitRanSource;
-use runtime::units::UnitCompletions;
+use runtime::units::{RanOutput, UnitCompletions, UnitRan, Wake};
 
+use crate::tasks::g::cockpit_ensure;
 use crate::tasks::g::unit_ran::NAME;
 
 /// How often the source drains a backend that has no wake to wait on, and retries a failed drain.
@@ -21,7 +22,29 @@ pub const DRAIN_EVERY: Duration = Duration::from_millis(500);
 /// transient unit's captured output and every signal its connection subscribed to are drained
 /// by the one reader. This is the form `main.rs` registers.
 pub fn over(completions: Arc<dyn UnitCompletions>, clock: Arc<dyn Clock>) -> UnitRanSource {
-    UnitRanSource::polled(NAME, completions, clock, DRAIN_EVERY).routed(stream_of)
+    UnitRanSource::polled(NAME, Arc::new(Counted(completions)), clock, DRAIN_EVERY).routed(stream_of)
+}
+
+/// Tells the cockpit probes that read unit states that a unit ended.
+struct Counted(Arc<dyn UnitCompletions>);
+
+impl UnitCompletions for Counted {
+    fn wake(&self) -> runtime::Result<Option<Wake>> {
+        self.0.wake()
+    }
+
+    fn ran(&self) -> runtime::Result<Vec<UnitRan>> {
+        self.0.ran()
+    }
+
+    fn ended(&self) -> runtime::Result<Vec<(UnitRan, RanOutput)>> {
+        let ended = self.0.ended()?;
+        if !ended.is_empty() {
+            cockpit_collect::probes::inputs::units_moved();
+        }
+        ended.iter().for_each(|(ran, _)| cockpit_ensure::unit_ended(&ran.handle.name));
+        Ok(ended)
+    }
 }
 
 /// The same source over the simulator's units, for a virtual-time driver: routed alike.
@@ -41,7 +64,29 @@ mod tests {
     use runtime::ports::VirtualClock;
     use runtime::sources::Source;
     use tokio::sync::mpsc;
-    use runtime::units::{Exit, ScriptedUnits, UnitHandle, UnitRan, Units, UnitSpec, UNIT_RAN};
+    use runtime::units::{Exit, ScriptedUnits, UnitHandle, Units, UnitSpec, UNIT_RAN};
+
+    #[test_id(thywrc2)]
+    #[tokio::test]
+    async fn an_end_drained_through_the_source_reaches_the_cockpits_unit_readers_and_its_ensure() {
+        let clock = Arc::new(VirtualClock::new(0));
+        let units = Arc::new(ScriptedUnits::new(clock.clone()));
+        units.script("planted.ends", 1_000, Exit::Code(0));
+        units.start(&UnitSpec { task: "planted.ends".into(), key: "r1".into(), argv: vec!["true".into()], env: vec![], cwd: None }).unwrap();
+        clock.advance(2_000);
+        let before = cockpit_collect::probes::inputs::units_count();
+        let (tx, mut rx) = mpsc::channel(4);
+        let h = tokio::spawn(Box::new(over(units, clock)).run(tx));
+        rx.recv().await.expect("the run's end");
+        drop(rx);
+        h.await.unwrap();
+        assert!(cockpit_collect::probes::inputs::units_count() > before);
+        let asked = || cockpit_ensure::with_ended(cockpit_ensure::Ask::default()).scan;
+        cockpit_ensure::unit_ended("planted.other.service");
+        assert!(!asked());
+        cockpit_ensure::unit_ended(cockpit_ensure::UNIT);
+        assert!(asked() && !asked());
+    }
 
     #[test_id(tnnols7)]
     #[tokio::test]

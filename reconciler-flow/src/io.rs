@@ -5,9 +5,11 @@
 //! this directly, so the pure half never needs a duckdb binary, a bead store or a mailbox to
 //! run its own tests.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -53,12 +55,64 @@ pub fn backlog_of(ids: &[String], lc: &std::collections::HashMap<String, spira_s
     ids.iter().filter(|id| lc.get(*id).is_some_and(|r| !r.terminal())).count() as u64
 }
 
-/// Every `bead-stage` row the store holds, once per pass, shared by the stage queries below. The
-/// whole retention is read: [`rework_metrics`] reports how much history exists. A store that
-/// cannot be reached, or holds no row, is the `Err` every one of them then returns by name.
-pub fn stage_rows(endpoint: Option<&str>) -> Result<Vec<Value>, String> {
-    let reader = tsd::store::Reader::new(endpoint).map_err(|e| e.to_string())?;
-    reader.rows("bead-stage", 0).map_err(|e| e.to_string())
+/// How far behind the newest row held a later read reaches: rows carry their event time, and
+/// the exporter's check fails at this lag.
+const LATE_ROW_SECS: u64 = tsd::query::STAGE_LAG_LIMIT_SECS;
+
+/// By store endpoint and family, its rows, oldest first.
+type ByFamily = BTreeMap<(String, &'static str), Arc<Vec<Value>>>;
+
+/// The rows read so far, kept so a later read asks only for what is past the newest of them.
+#[derive(Default)]
+struct HeldRows(Mutex<ByFamily>);
+
+impl HeldRows {
+    /// `family`'s rows from `since` on: those held, and what the store has past the newest of
+    /// them. A window holding no row is an `Err`, and a failed read drops what was held.
+    fn from(&self, endpoint: Option<&str>, family: &'static str, since: u64) -> Result<Arc<Vec<Value>>, String> {
+        let reader = tsd::store::Reader::new(endpoint).map_err(|e| e.to_string())?;
+        let key = (endpoint.unwrap_or_default().to_string(), family);
+        let mut held = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let mut rows = held.remove(&key).unwrap_or_default();
+        if rows.first().is_some_and(|r| tsd::query::ts_of(r).is_some_and(|t| t < since)) {
+            Arc::make_mut(&mut rows).retain(|r| tsd::query::ts_of(r).is_some_and(|t| t >= since));
+        }
+        match rows.last().and_then(tsd::query::ts_of) {
+            None => rows = Arc::new(reader.rows(family, since).map_err(|e| e.to_string())?),
+            Some(newest) => {
+                let from = newest.saturating_sub(LATE_ROW_SECS).max(since);
+                merge(&mut rows, from, reader.rows_or_empty(family, from).map_err(|e| e.to_string())?);
+            }
+        }
+        held.insert(key, rows.clone());
+        Ok(rows)
+    }
+}
+
+/// Adds to `rows` each of `read`, a read from `from` on, that it does not hold, keeping order.
+fn merge(rows: &mut Arc<Vec<Value>>, from: u64, read: Vec<Value>) {
+    let at = |r: &Value| (tsd::query::ts_of(r), seq(r));
+    let tail = rows.partition_point(|r| tsd::query::ts_of(r).is_some_and(|t| t < from));
+    let fresh: Vec<Value> = read.into_iter().filter(|r| !rows[tail..].contains(r)).collect();
+    if fresh.is_empty() {
+        return;
+    }
+    let rows = Arc::make_mut(rows);
+    rows.extend(fresh);
+    rows[tail..].sort_by(|a, b| at(a).partial_cmp(&at(b)).unwrap_or(std::cmp::Ordering::Equal));
+}
+
+fn held_rows() -> &'static HeldRows {
+    static HELD: OnceLock<HeldRows> = OnceLock::new();
+    HELD.get_or_init(Default::default)
+}
+
+/// Every `bead-stage` row the store holds, shared by the stage queries below. The whole
+/// retention is read once and then only what is past it: [`rework_metrics`] reports how much
+/// history exists. A store that cannot be reached, or holds no row, is the `Err` every one of
+/// them then returns by name.
+pub fn stage_rows(endpoint: Option<&str>) -> Result<Arc<Vec<Value>>, String> {
+    held_rows().from(endpoint, "bead-stage", 0)
 }
 
 fn ts_secs(row: &Value) -> Option<f64> {
@@ -347,8 +401,10 @@ pub fn slots_samples(duckdb_bin: &str, root: &Path) -> Result<(crate::core::Slot
 /// Only rows within `window_secs` are read: a sentinel that has not run in that long is `Err`,
 /// not a stale pass read as healthy.
 pub fn sentinel_pass_wall_seconds(endpoint: Option<&str>, now: u64, window_secs: u64) -> Result<u64, String> {
-    let reader = tsd::store::Reader::new(endpoint).map_err(|e| e.to_string())?;
-    let rows = reader.rows("sentinel-phase", now.saturating_sub(window_secs)).map_err(|e| e.to_string())?;
+    let rows = held_rows().from(endpoint, "sentinel-phase", now.saturating_sub(window_secs))?;
+    if rows.is_empty() {
+        return Err(format!("sentinel-phase: no row since {}", tsd::iso_utc(now.saturating_sub(window_secs))));
+    }
     sentinel_wall(&rows).ok_or_else(|| "sentinel-phase: no row carries a pass id".to_string())
 }
 
@@ -741,5 +797,45 @@ mod dwell_tests {
         assert_eq!((d.n, d.baseline_n, d.baseline_p95_seconds), (2, 2, 100.0));
         let raw = dwell_raw(&DwellObserved { p95_seconds: d.p95_seconds, n: d.n, slowest: d.slowest.clone() }, None, Some(d.baseline_p95_seconds));
         assert!(matches!(raw, RawStatus::Gap { .. }), "{raw:?}");
+    }
+}
+
+#[cfg(test)]
+mod held_rows_tests {
+    use super::*;
+    use spira_otel::fixture::FakeStore;
+
+    const NOW: u64 = 1_800_000_000;
+
+    fn push(store: &FakeStore, family: &str, at: u64, key: &str) {
+        let fields = [("machine".to_string(), Value::from("bead")), ("key".to_string(), Value::from(key)), ("pass".to_string(), Value::from(key)), ("secs".to_string(), Value::from(5))];
+        tsd::store::Pusher::new(Some(store.addr().to_string())).push(family, &tsd::iso_utc(at), &fields).unwrap();
+    }
+
+    #[test_id(t6hxv9a)]
+    #[test]
+    fn a_second_stage_read_asks_only_past_the_newest_row_held_and_holds_each_row_once() {
+        let store = FakeStore::start();
+        push(&store, "bead-stage", NOW - 90_000, "sp-old");
+        push(&store, "bead-stage", NOW - 5_000, "sp-new");
+        let first = stage_rows(Some(store.addr())).unwrap();
+        assert_eq!(first.len(), 2);
+        assert_eq!(*stage_rows(Some(store.addr())).unwrap(), *first, "nothing new is the same rows");
+        push(&store, "bead-stage", NOW - 10, "sp-later");
+        let grown = stage_rows(Some(store.addr())).unwrap();
+        assert_eq!(grown.iter().filter_map(|r| tsd::query::text(r, "key")).collect::<Vec<_>>(), ["sp-old", "sp-new", "sp-later"]);
+        let behind = (NOW - 5_000 - LATE_ROW_SECS) as i64;
+        assert_eq!(store.export_starts(), [0, behind, behind], "the whole retention once, then only past the newest held");
+    }
+
+    #[test_id(tez4htr)]
+    #[test]
+    fn a_second_sentinel_read_asks_only_past_the_newest_row_and_still_refuses_an_aged_out_window() {
+        let store = FakeStore::start();
+        push(&store, "sentinel-phase", NOW - 100, "p1");
+        assert_eq!(sentinel_pass_wall_seconds(Some(store.addr()), NOW, 3_600), Ok(5));
+        assert_eq!(sentinel_pass_wall_seconds(Some(store.addr()), NOW + 60, 3_600), Ok(5));
+        assert_eq!(store.export_starts(), [(NOW - 3_600) as i64, (NOW - 100 - LATE_ROW_SECS) as i64]);
+        assert!(sentinel_pass_wall_seconds(Some(store.addr()), NOW + 7_200, 3_600).is_err());
     }
 }

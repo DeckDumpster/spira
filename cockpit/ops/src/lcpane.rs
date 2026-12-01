@@ -1,10 +1,11 @@
 //! The interactive ops pane over an injected terminal and clock. It reads the one document the
-//! scheduler keeps (`lcview::document_path`) on each repaint and draws it; it starts no program,
-//! thread or store connection, and writes only the operator's own view state (`ui.json`) on a key
+//! scheduler keeps (`lcview::document_path`) on each repaint and draws it; for one gone unwritten
+//! it asks the scheduler whether the writer runs. It starts no program, thread or store
+//! connection, and writes only the operator's own view state (`ui.json`) on a key
 //! or a click.
 
 use crate::lctui::{layout, parent_key, Frame, Mode, Ui};
-use crate::lcview::{aged, document_path, read_document, view, View};
+use crate::lcview::{aged, document_path, read_document_of, scheduler_writer_age, view, View};
 use crossterm::event::{Event, KeyCode, KeyEventKind, MouseButton, MouseEventKind};
 use std::io;
 use std::os::unix::fs::MetadataExt;
@@ -39,13 +40,13 @@ fn save_ui(path: Option<&Path>, ui: &Ui) {
 }
 
 /// What the document is, as the loop tells whether a publish replaced it.
-fn stamp(path: &Path) -> Option<(u64, u64)> {
+pub(crate) fn stamp(path: &Path) -> Option<(u64, u64)> {
     std::fs::metadata(path).ok().map(|m| (m.ino(), m.len()))
 }
 
 /// The view a repaint draws at `now`, or the line saying why there is none.
 pub fn read_view(view_dir: &Path, now: i64) -> Result<View, String> {
-    let (doc, untouched) = read_document(view_dir, now).map_err(|e| format!("lc-view: {e} — is the scheduler running?"))?;
+    let (doc, untouched) = read_document_of(view_dir, now, scheduler_writer_age).map_err(|e| format!("lc-view: {e} — is the scheduler running?"))?;
     Ok(view(&aged(doc, untouched, now)))
 }
 

@@ -222,7 +222,7 @@ fn read_drain(run: &std::path::Path, now: i64) -> Drain {
 
 /// The claimable count the claim view gives, or `?` when it is missing or stale.
 fn claim_ready(view_dir: Option<&std::path::Path>, now: i64) -> String {
-    let claim = view_dir.and_then(|d| cockpit_ops::lcview::read_fresh_claim(d, now));
+    let claim = view_dir.and_then(|d| cockpit_ops::lcview::read_fresh_claim(d, now, cockpit_ops::lcview::scheduler_writer_age));
     claim.map(|c| cockpit_ops::lcview::claim_keys(&c)).and_then(|k| k.into_iter().find(|(k, _)| k == "SP_READY")).map_or_else(|| "?".to_string(), |(_, v)| v)
 }
 

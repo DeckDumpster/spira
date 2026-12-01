@@ -10,8 +10,12 @@ use serde::{Deserialize, Serialize};
 use crate::files::write_by_rename;
 use crate::{archivist, archivist_segment, growth, transcript, Config};
 
-/// Seconds a status file may go untouched before the refresh prints plain client figures.
+/// Seconds the cockpit writer may go without firing before its in-flight segment is unknown.
 pub const STALE_SECS: i64 = 60;
+
+/// Seconds a status file may go untouched before the refresh prints plain client figures. An
+/// unchanged one is touched once a minute, so this spans two touches and a pass.
+pub const FILE_STALE_SECS: i64 = 150;
 
 static LOCK: Mutex<()> = Mutex::new(());
 

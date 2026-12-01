@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit};
 
-use crate::engine::{Engine, Executor, Outcome, PendingEffect, Spent};
+use crate::engine::{Engine, Executor, LateReturn, Outcome, PendingEffect, Spent};
 use crate::event::{EffectSpec, EventKind};
 use crate::offload::{self, Offloaded, Pool, Spill};
 use crate::pools::{ClassPools, Deferred, EffectClass, PoolCaps};
@@ -116,6 +116,8 @@ enum Done {
     Started(String),
     Deferred(String, EffectClass),
     Outcome(String, Outcome, Spent),
+    /// A runner written off at its deadline has returned: what it spent.
+    Late(LateReturn),
     Spilled(String, Spill),
 }
 
@@ -159,6 +161,7 @@ fn apply(t: &mut Turn) -> Result<()> {
                     return Err(e);
                 }
             }
+            Done::Late(late) => t.engine.note_late_return(&late),
             Done::Deferred(key, class) => t.engine.note_deferred(&key, class.name()),
             Done::Spilled(..) => {}
         }
@@ -390,7 +393,7 @@ pub async fn serve_with(
 fn absorb(d: &Done, in_flight: &mut BTreeMap<String, String>, backoff: &mut Duration, retry_at: &mut Instant, spilled: &impl Fn(&Spill, &mut Duration, &mut Instant)) {
     match d {
         Done::Started(_) => *backoff = BACKOFF_FIRST,
-        Done::Deferred(..) => {}
+        Done::Deferred(..) | Done::Late(..) => {}
         Done::Outcome(key, ..) => {
             in_flight.remove(key);
         }
@@ -474,17 +477,22 @@ fn launch_effect(workers: &Arc<Pool>, permit: OwnedSemaphorePermit, runner: &Arc
             Some(match tokio::time::timeout(deadline, &mut h).await {
                 Err(_) => {
                     drop(permit.lock().unwrap_or_else(|e| e.into_inner()).take()); // loop-safe: uncontended except for the instant the runner returns
-                    Outcome::TimedOut
+                    (Outcome::TimedOut, Some(h))
                 }
-                Ok(Ok(Ok(d))) => Outcome::Succeeded(d),
-                Ok(Ok(Err(e))) => Outcome::Failed(e),
-                Ok(Err(e)) => Outcome::Failed(format!("effect task: {e}")),
+                Ok(Ok(Ok(d))) => (Outcome::Succeeded(d), None),
+                Ok(Ok(Err(e))) => (Outcome::Failed(e), None),
+                Ok(Err(e)) => (Outcome::Failed(format!("effect task: {e}")), None),
             })
         }
         .await;
-        if let Some(outcome) = outcome {
+        if let Some((outcome, overrunning)) = outcome {
             let children = started.close(); // loop-safe: its lock is held only to take or add a count
+            let late = overrunning.map(|h| (h, LateReturn { key: p.key.clone(), task: p.task.clone(), effect: p.spec.name.clone(), effect_key: p.spec.key.clone(), cpu_us: None, read_calls: None }));
             let _ = tx.send(Done::Outcome(p.key, outcome, Spent { children, cpu_us: cpu.get().copied(), read_calls: read_calls.get().copied() }));
+            if let Some((h, late)) = late {
+                let _ = h.await;
+                let _ = tx.send(Done::Late(LateReturn { cpu_us: cpu.get().copied(), read_calls: read_calls.get().copied(), ..late }));
+            }
         }
     });
 }

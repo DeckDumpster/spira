@@ -371,11 +371,16 @@ async fn ops_route(State(loom): State<Arc<Loom>>) -> Response {
 /// The lifecycle-lens ops view (sp-lpw5ol): the snapshot the cockpit's `lc-view` pane wrote on
 /// its last pass, rendered from the same `View` the pane drew — so the phone page and the pane
 /// cannot disagree. Read from the scheduler's document under the runtime directory, drawn at the
-/// time of the read; its age is that of its last write or touch. Never runs `bd`.
+/// time of the read; its age is that of its last write, or of its writer's last fire. Never runs `bd`.
 fn lifecycle_snapshot(loom: &Loom) -> Result<(cockpit_ops::lcview::Snapshot, i64), String> {
     let dir = spira_config::cockpit_view_dir(std::path::Path::new(&loom.config().runtime_dir));
     let now = now_s();
-    let (mut snap, age) = cockpit_ops::lcview::read_document(&dir, now).map_err(|e| format!("{e} — is the scheduler running?"))?;
+    let socket = loom.config().scheduler_socket.trim().to_string();
+    let writer_age = |now| {
+        let reply = (!socket.is_empty()).then(|| spira_config::scheduler_link::call(std::path::Path::new(&socket), &["scheduler", "status"]).ok()).flatten();
+        spira_config::scheduler_link::cockpit_writer_age(reply.as_deref(), now)
+    };
+    let (mut snap, age) = cockpit_ops::lcview::read_document_of(&dir, now, writer_age).map_err(|e| format!("{e} — is the scheduler running?"))?;
     snap.now = now;
     Ok((snap, age))
 }
@@ -1802,6 +1807,22 @@ pub(crate) mod in_process_tests {
         let (snap, _, _) = dwarves_data(&live).await.unwrap();
         assert_eq!(snap.get("SP_DWARF0_MIN"), Some("10"));
         assert!(!inflight(&with(run.join("absent.sock").display().to_string())).await.readable, "no reply is stale");
+    }
+
+    #[test_id(tyemkqn)]
+    #[test]
+    fn an_ops_document_left_unwritten_is_as_old_as_its_writers_last_fire() {
+        let runtime = testkit::TempDir::new("loom-quiet-document");
+        let dir = spira_config::cockpit_view_dir(runtime.path());
+        let path = cockpit_ops::lcview::document_path(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&path, serde_json::to_string(&cockpit_ops::lcview::Snapshot::default()).unwrap()).unwrap();
+        std::fs::File::open(&path).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000)).unwrap();
+        let socket = runtime.join("c.sock");
+        scheduler_saying(&socket, format!(r#"{{"tasks":[{{"name":"cockpit-tier-5s","last_fired_at":{}}}]}}"#, (now_s() - 3) * 1000));
+        let age = |scheduler_socket: String| lifecycle_snapshot(&Loom::new(Config { runtime_dir: runtime.path().to_string_lossy().into_owned(), scheduler_socket, ..test_config() })).unwrap().1;
+        assert!(age(socket.display().to_string()) <= LIFECYCLE_STALE_S);
+        assert!(age(runtime.join("absent.sock").display().to_string()) > LIFECYCLE_STALE_S);
     }
 
     #[test_id(t1z734n)]

@@ -35,7 +35,7 @@ pub static TASKS: &[Task] = &[
         boot: cockpit_ensure::CockpitEnsure::boot,
         cadence_ms: |_| cockpit_ensure::BOOT_DELAY_MS,
         effects: cockpit_ensure::EFFECTS,
-        runners: &[(cockpit_ensure::OBSERVE, |e, _, _| cockpit_ensure::observe(&e.world.proc_dir))],
+        runners: &[(cockpit_ensure::OBSERVE, |e, _, s| cockpit_ensure::observe(&e.world.proc_dir, &s.input))],
         keys: &[],
         build: |_| cockpit_ensure::CockpitEnsure.registration(),
     },
@@ -337,7 +337,7 @@ pub mod cockpit {
         let probes: Vec<(String, std::time::Duration)> = input.probes.iter().map(|p| (registry_name(&p.name).to_string(), std::time::Duration::from_millis(p.timeout_ms))).collect();
         let supervised = input.config.get(WRITE_KEY).is_some_and(|v| matches!(v.as_str(), "1" | "true"));
         view::set_context(e, supervised);
-        let got = cockpit_collect::tiers::observe_with(&probes, view::probe);
+        let got = cockpit_collect::tiers::observe_gated(&probes, view::probe, &view::key_of);
         let fragments = input
             .probes
             .iter()
@@ -354,8 +354,8 @@ pub mod cockpit {
         serde_json::to_string(&snap).map_err(|e| e.to_string())
     }
 
-    /// What every pass does whether or not it publishes: the ops document, which touches itself
-    /// when it shows nothing new, and the status line files, whose touch says their writer runs.
+    /// What every pass does whether or not it publishes: the ops document, written only when it
+    /// shows something new, and the status line files, whose touch says their writer runs.
     fn every_pass(e: &crate::Effects, tier: Option<&str>, snap: &mut Snapshot) {
         if snap.fragments.contains_key(view::FAST_PROBE) && !e.world.cockpit_view_dir.as_os_str().is_empty() {
             if let Err(why) = view::publish(&e.world.cockpit_view_dir) {
@@ -397,6 +397,7 @@ pub mod cockpit {
         use std::path::{Path, PathBuf};
         use std::sync::{Arc, Mutex, MutexGuard};
 
+        use cockpit_collect::probes::inputs::{self, Inputs, Key};
         use cockpit_ops::lcgather::{self, Held};
         use spira_store::lc_call::{LcClient, LcError};
 
@@ -493,6 +494,72 @@ pub mod cockpit {
             Some(Vec::new())
         }
 
+        /// The key of the probe `name`: [`inputs::key_of`] for the library's, and for the two
+        /// groups here what their gather reads. `None` runs it.
+        pub fn key_of(name: &str) -> Option<Key> {
+            let fast = match name {
+                FAST => true,
+                SLOW => false,
+                _ => return inputs::key_of(name),
+            };
+            let mut i = Inputs::watched()?;
+            let (supervised, run, pool) = {
+                let ctx = CONTEXT.lock().unwrap_or_else(|p| p.into_inner());
+                let c = ctx.as_ref()?;
+                (c.supervised, c.run_dir.clone(), c.pool.as_ref().map(|p| p.state_dir.clone()))
+            };
+            i.value((name, supervised, &run));
+            i.store();
+            let group = held(if fast { &FAST_HELD } else { &SLOW_HELD }).clone();
+            let unsure = group.as_ref().is_some_and(Held::unsure);
+            // The slow group counts over trailing windows of its sources' own.
+            let max_age = if unsure || !fast { inputs::UNSURE_HOLD_SECS } else { inputs::MAX_HOLD_SECS };
+            if fast {
+                // A live dwarf's trace and a leased VM move with nothing here to say so.
+                let doc = group.as_ref().and_then(Held::fast);
+                // Nor does the scheduler taking a pending ceiling.
+                if doc.is_some_and(|d| d.live.as_ref().is_some_and(|l| !l.is_empty()) || d.vm_runs.iter().any(|r| !r.idle) || !d.ceiling_pending.is_empty()) {
+                    return None;
+                }
+                if !i.units() {
+                    return None;
+                }
+                i.config();
+                for file in ["cockpit.env", "concierge-session"] {
+                    i.file(&run.join(file));
+                }
+                i.file(&spira_world::halt_stamp_in(&run));
+                i.tree(&run.join("archivist"), 1);
+                i.file(&tsd::family_path(&run, "gate-run"));
+                if let Some(state) = pool {
+                    i.tree(&state, 1);
+                }
+                i.home_refs();
+            }
+            Some(i.key(max_age))
+        }
+
+        /// Tells the probes that read unit states that the effect `name` moved a unit.
+        pub fn unit_effect(name: &str, input: &str) {
+            use runtime::units::{UNIT_RESTART, UNIT_RUN_SCOPE, UNIT_START, UNIT_START_INSTALLED, UNIT_STOP};
+            if ![UNIT_START, UNIT_START_INSTALLED, UNIT_STOP, UNIT_RESTART, UNIT_RUN_SCOPE].contains(&name) {
+                return;
+            }
+            if input.contains(runtime::units::DWARF_TASK) || input.contains(runtime::units::DWARF_PREFIX) {
+                inputs::dwarf_started(now());
+            } else {
+                inputs::units_moved();
+            }
+        }
+
+        /// The claim view as the document in memory holds it; none until both groups have read.
+        pub fn claim(now: i64) -> Option<cockpit_ops::lcview::Snapshot> {
+            let (fast, slow) = (held(&FAST_HELD), held(&SLOW_HELD));
+            let mut doc = Held::document(fast.as_ref()?, slow.as_ref()?)?;
+            doc.now = now;
+            Some(doc)
+        }
+
         /// The tiers' two groups, written by [`lcgather::write_document`].
         pub fn publish(dir: &Path) -> Result<(), String> {
             if dir.as_os_str().is_empty() {
@@ -515,7 +582,7 @@ pub mod cockpit {
     /// One `slots` tsd row under the run dir, if a field changed.
     fn sample_slots(e: &crate::Effects, slots: &BTreeMap<String, String>) -> Result<String, String> {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-        let claim = cockpit_ops::lcview::read_fresh_claim(&e.world.cockpit_view_dir, now);
+        let claim = view::claim(now);
         cockpit_collect::tiers::slots_sample(&e.world.run_dir, &with_ready(&sampled(slots), claim.as_ref()))
     }
 

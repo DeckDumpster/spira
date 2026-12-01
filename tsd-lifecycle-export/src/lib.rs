@@ -235,7 +235,7 @@ where
     }
 }
 
-pub const LAG_LIMIT_SECS: i64 = 600;
+pub const LAG_LIMIT_SECS: i64 = tsd::query::STAGE_LAG_LIMIT_SECS as i64;
 
 /// Fails when the newest `bead-stage` row trails the newest lifecycle event by over [`LAG_LIMIT_SECS`].
 pub fn check(lc: &spira_store::lc_call::LcClient, metrics: &spira_otel::query::Store) -> Result<(), String> {

@@ -2,6 +2,7 @@
 //! the tests headline from the `test.result` events.
 //! A query that fails, prints nothing parseable or names no known fields is `?`, never `0`.
 
+use super::windowed::{file_stamp, FileStamp};
 use super::{push, Kv};
 use crate::io;
 use serde_json::Value;
@@ -32,9 +33,10 @@ fn tsd_keys_in(root: &std::path::Path, endpoint: Option<&str>, logs: Option<&str
     let src = Source { reader: reader.as_ref(), root };
     let now = now.max(0) as u64;
     let tests = test_summary(logs, now);
+    let pushed = file_stamp(&tsd::query::stage_checkpoint(root));
     STAGE_CACHE.with_borrow_mut(|caches| {
         let cache = caches.entry(endpoint.unwrap_or_default().to_string()).or_default();
-        flow_keys(cache.refresh(now, |from| fetch_stage(&src, now, from)), now, tests)
+        flow_keys(cache.refresh(now, pushed, |from| fetch_stage(&src, now, from)), now, tests)
     })
 }
 
@@ -57,10 +59,12 @@ thread_local! {
     static STAGE_CACHE: RefCell<HashMap<String, StageRows>> = RefCell::default();
 }
 
-/// How far behind the last refresh a slice reaches. Rows carry their event time, so this must
-/// exceed the lag at which the exporter's check fails (`tsd_lifecycle_export::LAG_LIMIT_SECS`,
-/// 600). That does not bound lateness: a row arriving further back than this is not read until
-/// the next full read.
+/// How far behind the newest row held a slice reaches: the lag at which the exporter's check
+/// fails. Rows carry their event time, so one pushed
+/// later than that after a newer row is not read until the next full read.
+const LATE_ROW_SECS: u64 = tsd::query::STAGE_LAG_LIMIT_SECS;
+
+/// How long a row's fingerprint is kept past the newest, which must cover [`LATE_ROW_SECS`].
 const LOOKBACK_SECS: u64 = 3600;
 
 /// The applied bead moves of the query window, kept between refreshes. A window with no row of
@@ -74,7 +78,8 @@ struct StageRows {
     aggregates: Aggregates,
     /// `ts` of the newest row fetched, used or not: the window is empty once it falls below it.
     newest: Option<u64>,
-    last_now: u64,
+    /// The pusher's checkpoint as of the last read that answered.
+    pushed: Option<FileStamp>,
     #[cfg_attr(not(test), allow(dead_code))]
     converted: u64,
     #[cfg_attr(not(test), allow(dead_code))]
@@ -90,34 +95,40 @@ struct Aggregates {
 }
 
 impl StageRows {
-    /// The window's aggregates at `now`; `fetch(from)` reads the store from `from` on.
-    /// A failed read or an empty window is `None`; a failed read also drops what was held.
-    fn refresh(&mut self, now: u64, fetch: impl Fn(u64) -> Result<Vec<Value>, Failure>) -> Option<&Aggregates> {
+    /// The window's aggregates at `now`; `fetch(from)` reads the store from `from` on, from the
+    /// newest row held (less [`LATE_ROW_SECS`]). While `pushed`, the pusher's checkpoint, is
+    /// where the last read found it, the store is asked nothing. A failed read or an empty window
+    /// is `None`; a failed read also drops what was held.
+    fn refresh(&mut self, now: u64, pushed: FileStamp, fetch: impl Fn(u64) -> Result<Vec<Value>, Failure>) -> Option<&Aggregates> {
         let floor = tsd::query::since(now, QUERY_HOURS);
-        let behind = self.last_now.saturating_sub(LOOKBACK_SECS);
-        let full = self.newest.is_none_or(|ts| ts < floor) || behind <= floor;
-        if full {
-            self.drop_held();
-        }
-        let Ok(fresh) = fetch(if full { floor } else { behind }) else {
-            self.drop_held();
-            return None;
-        };
-        let mut changed = full;
+        let unmoved = pushed.is_some() && self.pushed == Some(pushed);
         // A row that only aged out leaves the aggregates standing: the clock alone moves nothing.
         while self.rows.front().is_some_and(|r| r.ts < floor) {
             self.rows.pop_front();
         }
-        let horizon = now.saturating_sub(LOOKBACK_SECS);
-        for row in &fresh {
-            changed |= self.admit(row, full, horizon);
+        if !unmoved {
+            let full = self.newest.is_none_or(|ts| ts < floor);
+            if full {
+                self.drop_held();
+            }
+            let from = self.newest.filter(|_| !full).map_or(floor, |ts| ts.saturating_sub(LATE_ROW_SECS).max(floor + 1));
+            let Ok(fresh) = fetch(from) else {
+                self.drop_held();
+                return None;
+            };
+            let mut changed = full;
+            // Fingerprints are kept back from the newest row, where the next slice starts.
+            let horizon = fresh.iter().filter_map(ts_of).max().max(self.newest).unwrap_or(now).saturating_sub(LOOKBACK_SECS);
+            for row in &fresh {
+                changed |= self.admit(row, full, horizon);
+            }
+            self.recent.retain(|_, ts| *ts >= horizon);
+            if changed {
+                self.aggregates = Aggregates { live: tsd::query::live_stages(&self.rows), rework: tsd::query::rework_of_typed(&self.rows), computed_at: now };
+                self.recomputes += 1;
+            }
+            self.pushed = Some(pushed);
         }
-        self.recent.retain(|_, ts| *ts >= horizon);
-        if changed {
-            self.aggregates = Aggregates { live: tsd::query::live_stages(&self.rows), rework: tsd::query::rework_of_typed(&self.rows), computed_at: now };
-            self.recomputes += 1;
-        }
-        self.last_now = now;
         self.newest.is_some_and(|ts| ts >= floor).then_some(&self.aggregates)
     }
 
@@ -146,6 +157,7 @@ impl StageRows {
         self.recent.clear();
         self.aggregates = Aggregates::default();
         self.newest = None;
+        self.pushed = None;
     }
 }
 
@@ -628,7 +640,8 @@ mod tests {
         flow(Some(store.addr()), NOW);
         let idle = flow(Some(store.addr()), NOW + 60);
         flow(Some(store.addr()), NOW + 120);
-        assert_eq!(store.export_starts(), vec![NOW - WINDOW, NOW - 3600, NOW + 60 - 3600], "an empty slice keeps the cache");
+        let behind = NOW - 120 * HOUR - 600;
+        assert_eq!(store.export_starts(), vec![NOW - WINDOW, behind, behind], "an empty slice keeps the cache");
         assert_eq!(idle, full_read(store.addr(), NOW + 60));
         assert_eq!(idle.0, "WORKING 1 (120h)");
     }
@@ -683,7 +696,7 @@ mod tests {
     }
 
     fn headlines(cache: &mut StageRows, now: i64, fetch: impl Fn(u64) -> Result<Vec<Value>, Failure>) -> (String, String) {
-        let kv = flow_keys(cache.refresh(now as u64, fetch), now as u64, None);
+        let kv = flow_keys(cache.refresh(now as u64, None, fetch), now as u64, None);
         (shown(get(&kv, "SP_TSD_WHERE"), now), get(&kv, "SP_TSD_REWORK").to_string())
     }
 
@@ -692,8 +705,8 @@ mod tests {
     fn two_passes_a_minute_apart_over_the_same_live_beads_give_identical_bytes() {
         let stored = [stage_value(NOW - 300, "sp-a", 1, "WORKING"), stage_value(NOW - 7300, "sp-b", 1, "READY"), stage_value(NOW - 400, "sp-c", 1, "READY")];
         let mut cache = StageRows::default();
-        let first = flow_keys(cache.refresh(NOW as u64, from_on(&stored)), NOW as u64, None);
-        let later = flow_keys(cache.refresh(NOW as u64 + 61, |_| Ok(vec![])), NOW as u64 + 61, None);
+        let first = flow_keys(cache.refresh(NOW as u64, None, from_on(&stored)), NOW as u64, None);
+        let later = flow_keys(cache.refresh(NOW as u64 + 61, None, |_| Ok(vec![])), NOW as u64 + 61, None);
         assert!(get(&first, "SP_TSD_WHERE").contains("WORKING 1"), "{first:?}");
         assert_eq!(first, later);
     }
@@ -766,7 +779,7 @@ mod tests {
             from_on(&stored)(f)
         });
         assert_eq!(idle, empty);
-        assert_eq!(from.get(), (NOW - HOUR) as u64, "only the trailing slice");
+        assert_eq!(from.get(), (NOW - 1200) as u64, "only what is past the newest row, less the exporter's lag");
         assert_eq!((cache.converted, cache.recomputes), (1, 1));
     }
 
@@ -818,5 +831,29 @@ mod tests {
         push_move(&store, NOW - 120 * HOUR, "sp-a", 1, "WORKING");
         assert_ne!(flow(Some(&addr), NOW + 120), unread);
         assert_eq!(store.export_starts(), vec![NOW + 120 - WINDOW]);
+    }
+
+    #[test_id(tecenl0)]
+    #[test]
+    fn a_refresh_with_no_new_stage_row_pushed_asks_the_metrics_store_nothing() {
+        let root = testkit::TempDir::new("cockpit-collect-tsd-unpushed");
+        let store = spira_otel::fixture::FakeStore::start();
+        let checkpoint = tsd::query::stage_checkpoint(root.path());
+        std::fs::create_dir_all(checkpoint.parent().unwrap()).unwrap();
+        std::fs::write(&checkpoint, r#"{"last_seq":1}"#).unwrap();
+        push_move(&store, NOW - 120 * HOUR, "sp-a", 1, "WORKING");
+        let pass = |now: i64| tsd_keys_in(root.path(), Some(store.addr()), None, now);
+        let first = pass(NOW);
+        let asked = store.export_requests();
+        for later in [60, 2 * HOUR] {
+            assert_eq!(pass(NOW + later), first);
+        }
+        assert_eq!(store.export_requests(), asked, "nothing was pushed, so nothing is asked");
+
+        push_move(&store, NOW + 2 * HOUR, "sp-b", 1, "SUBMITTED");
+        std::fs::write(&checkpoint, r#"{"last_seq":22}"#).unwrap();
+        let moved = pass(NOW + 2 * HOUR + 60);
+        assert!(get(&moved, "SP_TSD_WHERE").contains("SUBMITTED 1"), "{moved:?}");
+        assert_eq!(store.export_starts().last(), Some(&(NOW - 120 * HOUR - 600)), "from the newest row held");
     }
 }

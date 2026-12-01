@@ -119,7 +119,7 @@ fn read_checkpoint<T: Default + serde::de::DeserializeOwned>(path: &Path) -> T {
 
 fn run_lifecycle() -> Result<(), String> {
     let run = spira_run()?;
-    let cp_path = checkpoint_path(&run, "lifecycle");
+    let cp_path = tsd::query::stage_checkpoint(&run);
     let cp: LifecycleCheckpoint = read_checkpoint(&cp_path);
     let lc = spira_store::lc_call::LcClient::configured()?;
     drain(cp, |after| lifecycle_batch(&lc, after), write_rows, |cp| write_checkpoint(&cp_path, cp)).map(|_| ())

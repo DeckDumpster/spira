@@ -16,6 +16,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use runtime::event::EffectSpec;
+use runtime::ports::cpu_charge::{charging, Charge};
+use runtime::ports::{read_calls_since, thread_read_calls};
+use std::os::unix::fs::MetadataExt;
 use serde_json::{json, Value};
 use spira_runtime::tasks::g::cockpit::{self, Carry, Snapshot, WRITE_KEY};
 use spira_runtime::world::World;
@@ -99,9 +102,11 @@ fn rig(name: &str) -> Rig {
 
     let map = spira_config::process::fixture_repo_map(dir.path(), &["spira"]);
     let text = |p: &std::path::Path| p.display().to_string();
+    // The status files are touched once per 60 s tier interval: an hour keeps that touch out of
+    // the idle passes however slow the box.
     let toml = spira_config::process::fixture_toml(
         dir.path(),
-        &[("SPIRA_RUN", &text(&run)), ("SPIRA_REPO_MAP", &text(&map)), ("SPIRA_HOME_REPO", "spira"), ("SPIRA_WORKSPACES", &text(dir.path())), ("SPIRA_LC_SOCKET", &text(&socket)), ("SPIRA_MAIL", &text(&mail)), ("SPIRA_WIKI", &text(&wiki)), ("SPIRA_TOKEN_PROJECTS", &text(&projects)), ("SPIRA_PROD", &text(&prod)), ("SPIRA_LOCAL_UNITS", &text(&dir.join("local-units.toml"))), ("SPIRA_VICTORIALOGS_URL", ""), ("SPIRA_TOKEN_WINDOW_H", "5")],
+        &[("SPIRA_RUN", &text(&run)), ("SPIRA_REPO_MAP", &text(&map)), ("SPIRA_HOME_REPO", "spira"), ("SPIRA_WORKSPACES", &text(dir.path())), ("SPIRA_LC_SOCKET", &text(&socket)), ("SPIRA_CTRL", &text(&dir.join("ctrl.json"))), ("SPIRA_MAIL", &text(&mail)), ("SPIRA_WIKI", &text(&wiki)), ("SPIRA_TOKEN_PROJECTS", &text(&projects)), ("SPIRA_PROD", &text(&prod)), ("SPIRA_LOCAL_UNITS", &text(&dir.join("local-units.toml"))), ("SPIRA_VICTORIALOGS_URL", ""), ("SPIRA_TOKEN_WINDOW_H", "5"), ("SPIRA_RUNTIME_COCKPIT_TIER_60S_SECS", "3600")],
     );
     let home = spira_config::process::fixture_home();
     let set = |v: &std::path::Path| Some(text(v));
@@ -371,8 +376,162 @@ fn a_second_observe_of_an_unchanged_store_sends_it_nothing_and_an_ask_change_rer
 
     two_idle_passes_write_nothing(&r, [FIVE, MINUTE]);
 
+    an_idle_collection_does_nothing(&r);
+
     drop(_watching);
     only_an_input_moves_a_windowed_value(&mut r);
+
+    each_gated_probe_reads_again_when_its_input_moves(&r);
+}
+
+/// A probe's key as the observe takes it.
+fn key(name: &str) -> u64 {
+    cockpit::view::key_of(name).unwrap_or_else(|| panic!("{name} is never held")).digest
+}
+
+/// Appends a line to `path`, made with its directories if absent.
+fn append(path: &std::path::Path) {
+    use std::io::Write;
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap().write_all(b"x\n").unwrap();
+}
+
+fn every_probe() -> Vec<&'static str> {
+    [FIVE, MINUTE, TEN_MINUTES].iter().flat_map(|t| t.probes).map(|(n, _)| n.strip_prefix("cockpit.").unwrap()).collect()
+}
+
+/// Every probe of every tier is gated: its key stands while nothing moves, moves with the file it
+/// reads, with a store change and, for the probes that read unit states, with a unit's end. Then a
+/// moved input is published by the same pass.
+fn each_gated_probe_reads_again_when_its_input_moves(r: &Rig) {
+    let _watching = r.watch();
+    pass(r, &mut Default::default());
+    let all = || every_probe().into_iter().map(|n| (n, key(n))).collect::<BTreeMap<_, _>>();
+    let moved = |was: &BTreeMap<&'static str, u64>| all().into_iter().filter(|(n, k)| was[n] != *k).map(|(n, _)| n).collect::<Vec<_>>();
+
+    let still = all();
+    append(&r.run.join("lc-latency.log"));
+    assert_eq!(moved(&still), Vec::<&str>::new(), "a log no probe follows is no probe's input");
+
+    let cfg = cockpit_collect::probes::Cfg::pinned().unwrap();
+    let dir = r._dir.path();
+    let inputs: Vec<(&str, PathBuf)> = vec![
+        ("now", r.run.join("gate-run/g1/pid")),
+        ("round", r.run.join("scoped-stops/repo-spira.json")),
+        ("inflight", r.run.join("world.draining")),
+        ("view", r.run.join("concierge-session")),
+        ("slots", r.run.join("capacity-pause")),
+        ("admission", r.run.join("test-admission/waiter")),
+        ("reachable", PathBuf::from(&cfg.ctrl)),
+        ("tsd", tsd::query::stage_checkpoint(&r.run)),
+        ("ratelim", r.run.join("sp-new.log")),
+        ("strands", r.run.join("strands.json")),
+        ("repo_labels", PathBuf::from(&cfg.repo_map)),
+        ("queue", PathBuf::from(&cfg.repo_map)),
+        ("mail", PathBuf::from(&cfg.mail).join("concierge/new/m1")),
+        ("livelock", r.run.join("invalid-closed.allow")),
+        ("drift", dir.join("home/.config/systemd/user/x.service")),
+        ("core_detail", r.run.join("dwarf-ledger.log")),
+        ("sops", r.run.join("sop/applied.jsonl")),
+        ("unsent", r.run.join("landing.status")),
+        ("hel", r.run.join("reap.log")),
+    ];
+    for (name, input) in &inputs {
+        let was = all();
+        // The repo map is read by others too, and must stay one the registry reads.
+        if input == std::path::Path::new(&cfg.repo_map) {
+            let mut map = std::fs::read_to_string(input).unwrap();
+            map.push_str("# moved\n");
+            std::fs::write(input, map).unwrap();
+        } else {
+            std::fs::create_dir_all(input.parent().unwrap()).unwrap_or_else(|e| panic!("{name}: {}: {e}", input.display()));
+            append(input);
+        }
+        assert!(moved(&was).contains(name), "{name} reads {} and its key stood", input.display());
+    }
+    let was = all();
+    testkit::git(std::path::Path::new(&cfg.wiki), &["init", "-q", "-b", "main"]);
+    assert!(moved(&was).contains(&"statute"), "the wiki's refs");
+
+    let was = all();
+    cockpit_collect::probes::inputs::units_moved();
+    assert_eq!(moved(&was), ["admission", "inflight", "now", "slots", "tsd", "view"], "a unit's end moves only the readers of unit states");
+
+    let was = all();
+    r.changed("planning/watermark");
+    let mut unmoved: Vec<&str> = every_probe();
+    let stored = moved(&was);
+    unmoved.retain(|n| !stored.contains(n));
+    unmoved.sort();
+    assert_eq!(unmoved, ["admission", "drift", "hel", "mail", "ratelim", "strands", "tsd"], "a store change moves only the keys of the store's readers");
+
+    // The checkouts `queue`, `unsent` and the rest read refs of.
+    let prod = PathBuf::from(cfg.prod.trim_end_matches("/spira")); // not a path: suffix of a repo path
+    std::fs::create_dir_all(&prod).unwrap();
+    let was = all();
+    testkit::git(&prod, &["init", "-q", "-b", "main"]);
+    assert!(moved(&was).contains(&"unsent"), "the refs ACCEPTANCE reads");
+
+    let mut carried: [Carry; 3] = Default::default();
+    pass(r, &mut carried);
+    std::fs::write(r.run.join("strands.json"), r#"{"a:ghost:b":{}}"#).unwrap();
+    assert!(pass(r, &mut carried).contains(&t60::PUBLISH), "a moved input republishes in the same pass");
+    let env = std::fs::read_to_string(r.run.join("cockpit.env")).unwrap();
+    assert!(env.lines().any(|l| l == "SP_STRAND_GHOST='1'"), "{env}");
+}
+
+/// Every file under `dirs`, with what a write, a touch or a replacement would move.
+fn stamps(dirs: &[PathBuf]) -> BTreeMap<PathBuf, (u64, u64, std::time::SystemTime)> {
+    let mut found = BTreeMap::new();
+    let mut left = dirs.to_vec();
+    while let Some(dir) = left.pop() {
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let m = e.metadata().unwrap();
+            if m.is_dir() {
+                left.push(e.path());
+            } else {
+                found.insert(e.path(), (m.len(), m.ino(), m.modified().unwrap()));
+            }
+        }
+    }
+    found
+}
+
+/// Twenty passes of all three tiers over an unchanged world, after a warm-up: the store is
+/// asked nothing, no read call is made for an observe, nothing under the run or runtime
+/// directory is written or touched, and no publish is asked.
+fn an_idle_collection_does_nothing(r: &Rig) {
+    let mut carried: [Carry; 3] = Default::default();
+    // Charged, so what earlier uncharged observes left to bill goes to the warm pass. The view
+    // is observed before the pass publishes `cockpit.env`, its input, so the warm-up reads that too.
+    charging(Charge::default(), || {
+        pass(r, &mut carried);
+        pass(r, &mut carried);
+    });
+    let dirs = [r.run.clone(), r._dir.path().join("runtime")];
+    let before = stamps(&dirs);
+    assert!(before.keys().any(|f| f.ends_with("spira-cockpit/snapshot.json")), "the ops document is among the files watched: {before:?}");
+    r.asked();
+    let charge = Charge::default();
+    let mut own = 0;
+    let mut published = Vec::new();
+    for _ in 0..20 {
+        for (t, carry) in [FIVE, MINUTE, TEN_MINUTES].into_iter().zip(carried.iter_mut()) {
+            let from = thread_read_calls().unwrap();
+            let snap = charging(charge.clone(), || r.observe_as(t.observe, t.probes));
+            own += read_calls_since(from).unwrap();
+            let (next, acts) = (t.decide)(carry, &snap).unwrap();
+            for publish in acts.iter().filter(|a| a.name == t.publish) {
+                r.publish(t.publish, &publish.input);
+                published.push(t.publish);
+            }
+            *carry = next;
+        }
+    }
+    let after = stamps(&dirs);
+    let moved: Vec<&PathBuf> = before.keys().chain(after.keys()).filter(|f| before.get(*f) != after.get(*f)).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    let probes = charge.take_read_calls();
+    assert_eq!((r.asked(), published, moved, probes, own), (Vec::<String>::new(), Vec::<&str>::new(), Vec::<&PathBuf>::new(), 0, 0), "(store requests, publishes, files moved, probe threads' read calls, observing thread's read calls) over 20 idle passes");
 }
 
 const TEN_MIN: u64 = 600;
@@ -407,7 +566,7 @@ fn only_an_input_moves_a_windowed_value(r: &mut Rig) {
     let transcript = r._dir.path().join("projects/-p/s.jsonl");
     std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
     std::fs::write(&transcript, turn("m-leaving", leaves_5h) + &turn("m-later", leaves_5h + TEN_MIN) + &turn("m-staying", start - 60)).unwrap();
-    std::fs::write(r.run.join("a.log"), format!("{}\n", json!({ "type": "rate_limit_event", "rate_limit_info": { "unifiedWindows": { "five_hour": { "utilization": 0.5, "resetsAt": start + 86_400 }, "seven_day": { "utilization": 0.2, "resetsAt": start + 7 * 86_400 } } } }))).unwrap();
+    std::fs::write(r.run.join("sp-a.log"), format!("{}\n", json!({ "type": "rate_limit_event", "rate_limit_info": { "unifiedWindows": { "five_hour": { "utilization": 0.5, "resetsAt": start + 86_400 }, "seven_day": { "utilization": 0.2, "resetsAt": start + 7 * 86_400 } } } }))).unwrap();
     std::fs::create_dir_all(r.run.join("sop")).unwrap();
     std::fs::write(r.run.join("sop/applied.jsonl"), format!("{}\n", json!({ "sop": "sop-x", "ts": tsd::iso_utc(leaves_day), "epoch": leaves_day, "check": "pass", "held": "no" }))).unwrap();
     std::fs::create_dir_all(r.run.join("gate-yield")).unwrap();
