@@ -643,6 +643,11 @@ pub fn refresh_args(args: &[String]) -> Result<(Option<&str>, bool), &str> {
 // and activate (release mode), or check-only alarm (queue.local). See DESIGN.md §8.
 // =============================================================================================
 
+fn cannot_check(w: &dyn World, line: &str) -> i32 {
+    w.err(line);
+    EXIT_CANNOT_CHECK
+}
+
 /// `no_fetch` is for a caller that has just fetched the base's remote itself.
 pub fn refresh(w: &dyn World, repo_arg: Option<&str>, no_fetch: bool) -> i32 {
     let mut repo = match repo_arg {
@@ -654,8 +659,7 @@ pub fn refresh(w: &dyn World, repo_arg: Option<&str>, no_fetch: bool) -> i32 {
                 _ => match w.env("SPIRA_REPO") {
                     Ok(v) => PathBuf::from(v.unwrap_or_default()),
                     Err(e) => {
-                        w.out(&format!("skew: refresh: {e}"));
-                        return 1;
+                        return cannot_check(w, &format!("skew: refresh: {e}"));
                     }
                 },
             }
@@ -665,8 +669,7 @@ pub fn refresh(w: &dyn World, repo_arg: Option<&str>, no_fetch: bool) -> i32 {
         repo = match w.env("SPIRA_REPO") {
             Ok(v) => PathBuf::from(v.unwrap_or_default()),
             Err(e) => {
-                w.out(&format!("skew: refresh: {e}"));
-                return 1;
+                return cannot_check(w, &format!("skew: refresh: {e}"));
             }
         };
     }
@@ -682,8 +685,7 @@ pub fn refresh(w: &dyn World, repo_arg: Option<&str>, no_fetch: bool) -> i32 {
     let releases = match w.env("SPIRA_RELEASES") {
         Ok(v) => v.filter(|v| !v.is_empty()),
         Err(e) => {
-            w.out(&format!("skew: refresh: {e}"));
-            return 1;
+            return cannot_check(w, &format!("skew: refresh: {e}"));
         }
     };
     let current_is_symlink = releases
@@ -693,12 +695,10 @@ pub fn refresh(w: &dyn World, repo_arg: Option<&str>, no_fetch: bool) -> i32 {
 
     if current_is_symlink && !is_product_repo {
         if !w.is_git_repo(&repo) {
-            w.out(&format!("skew: refresh: {} is not a git checkout", repo.display()));
-            return 1;
+            return cannot_check(w, &format!("skew: refresh: {} is not a git checkout", repo.display()));
         }
         let Some(base) = w.landref(&repo) else {
-            w.out("skew: refresh: cannot resolve the ref $repo lands on");
-            return 1;
+            return cannot_check(w, &format!("skew: refresh: cannot resolve the ref {} lands on", repo.display()));
         };
         if !no_fetch {
             fetch_base(w, &repo, &base);
@@ -728,12 +728,10 @@ pub fn refresh(w: &dyn World, repo_arg: Option<&str>, no_fetch: bool) -> i32 {
     }
 
     if !w.is_git_repo(&repo) {
-        w.out(&format!("skew: refresh: {} is not a git checkout", repo.display()));
-        return 1;
+        return cannot_check(w, &format!("skew: refresh: {} is not a git checkout", repo.display()));
     }
     let Some(base) = w.landref(&repo) else {
-        w.out("skew: refresh: cannot resolve the ref $repo lands on");
-        return 1;
+        return cannot_check(w, &format!("skew: refresh: cannot resolve the ref {} lands on", repo.display()));
     };
     let base_branch = w.ref_branch(&base);
     if !no_fetch {
@@ -921,27 +919,23 @@ fn refresh_check_only(w: &dyn World, repo: &Path, name: &str) -> i32 {
     // for this path, already resolved by the caller; `landref(repo)` would re-derive a
     // weaker guess and can disagree with it (skew.sh's own `spira_landref "$name"`).
     let Some(base) = w.landref(Path::new(name)) else {
-        w.out(&format!("skew: refresh: queue.local — cannot resolve the ref {} lands on", repo.display()));
-        return 1;
+        return cannot_check(w, &format!("skew: refresh: queue.local — cannot resolve the ref {} lands on", repo.display()));
     };
     let Some(base_sha) = w.rev_parse(repo, &base, false) else {
-        w.out(&format!("skew: refresh: queue.local — ref {base} does not resolve"));
-        return 1;
+        return cannot_check(w, &format!("skew: refresh: queue.local — ref {base} does not resolve"));
     };
 
     let releases = match w.env("SPIRA_RELEASES") {
         Ok(v) => v.filter(|v| !v.is_empty()),
         Err(e) => {
-            w.out(&format!("skew: refresh: {e}"));
-            return 1;
+            return cannot_check(w, &format!("skew: refresh: {e}"));
         }
     };
     let running: String = if let Some(r) = &releases {
         let current_link = PathBuf::from(r).join("current");
         if !w.is_symlink(&current_link) {
             if !w.is_git_repo(repo) {
-                w.out(&format!("skew: refresh: {} is not a git checkout", repo.display()));
-                return 1;
+                return cannot_check(w, &format!("skew: refresh: {} is not a git checkout", repo.display()));
             }
             w.rev_parse(repo, "HEAD", false).unwrap_or_default()
         } else {
@@ -955,15 +949,13 @@ fn refresh_check_only(w: &dyn World, repo: &Path, name: &str) -> i32 {
             match commit {
                 Some(c) if !c.is_empty() => c,
                 _ => {
-                    w.out(&format!("skew: refresh: queue.local — MANIFEST missing or unreadable at {}", manifest.display()));
-                    return 1;
+                    return cannot_check(w, &format!("skew: refresh: queue.local — MANIFEST missing or unreadable at {}", manifest.display()));
                 }
             }
         }
     } else {
         if !w.is_git_repo(repo) {
-            w.out(&format!("skew: refresh: {} is not a git checkout", repo.display()));
-            return 1;
+            return cannot_check(w, &format!("skew: refresh: {} is not a git checkout", repo.display()));
         }
         w.rev_parse(repo, "HEAD", false).unwrap_or_default()
     };
@@ -1011,7 +1003,7 @@ fn gap_line(w: &dyn World, repo: &Path) -> (i32, String) {
         return (EXIT_CANNOT_CHECK, format!("skew: gap: {} is not a git checkout", repo.display()));
     }
     let Some(base) = w.landref(repo) else {
-        return (EXIT_CANNOT_CHECK, "skew: gap: cannot resolve the ref $repo lands on".to_string());
+        return (EXIT_CANNOT_CHECK, format!("skew: gap: cannot resolve the ref {} lands on", repo.display()));
     };
     let remote = w.ref_remote(&base, repo);
     if let Some(r) = &remote {
@@ -1023,7 +1015,7 @@ fn gap_line(w: &dyn World, repo: &Path) -> (i32, String) {
         return (EXIT_CANNOT_CHECK, format!("skew: gap: ref {base} does not resolve — cannot report gap"));
     }
     let Some(behind) = w.rev_list_count(repo, &format!("HEAD..{base}")) else {
-        return (EXIT_CANNOT_CHECK, "skew: gap: cannot count commits between HEAD and {base}".to_string());
+        return (EXIT_CANNOT_CHECK, format!("skew: gap: cannot count commits between HEAD and {base}"));
     };
     let current = w.rev_parse_short(repo, "HEAD").unwrap_or_default();
     let base_short = w.rev_parse_short(repo, &base).unwrap_or_default();

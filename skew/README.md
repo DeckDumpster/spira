@@ -30,11 +30,11 @@ Exit codes of `check`, `units`, `gap` and `copies`:
 | 2 | Unknown verb. |
 | 3 | Could not check. Never to be read as "no finding". |
 
-`refresh` and `foreign` return only 0 or 1: for `refresh` 1 means it declined or failed, for `foreign` 1
-means refused. Before any verb runs, an unresolvable configuration or a missing harness home exits 3.
+`refresh` returns 0, 1 (it declined, failed, or found `LOCAL-SKEW`) or 3 (it could not check). `foreign`
+returns only 0 or 1: 1 means refused. Before any verb runs, an unresolvable configuration or a missing harness home exits 3.
 
 Findings go to stdout; the reason a check could not complete goes to stderr. Callers capture stdout only.
-`refresh` prints everything on stdout.
+`refresh` prints its progress and findings on stdout; why it could not check goes to stderr.
 
 Keys read through `spira-config`: `SPIRA_RELEASES`, `SPIRA_RELEASE_REPO`, `SPIRA_GH_INTAKE_REPO`,
 `SPIRA_GH`, `SPIRA_RUN`, `SPIRA_QUEUE_DIR`, `SPIRA_OVERRIDES`, plus the repository registry. Read from the
@@ -164,6 +164,7 @@ and anything else is printed. `copies` prints one line per copy: repository name
 | Forge release list fails | `could not list the releases of <repo> with gh ...`; exit 3 | Make a forge credential visible to user units. |
 | `units-install` not found | `unit staleness has no answer`; exit 3 | Run from a release. |
 | No repository carries a harness (`copies`) | `the map or the matcher is wrong`; exit 3 | Fix the repository registry. |
+| Refresh cannot check: unreadable environment key, unresolvable landing ref, not a git checkout, or `queue.local` `MANIFEST` missing | The cause, on stderr; exit 3 | Fix what the line names. |
 | Refresh declined: wrong branch | `refresh declined — checkout is on <x>, not <branch>` | Switch branch. |
 | Refresh declined: dirty and stash failed | `refresh declined — tracked files are modified and stash failed`, the files, and a `STALE-INDEX-LOCK` note when one exists | Clean the checkout; remove the lock by hand once confirmed. |
 | A staged write fails | `stage-and-swap failed for <n> file(s)`; the branch is not moved | Fix permissions or disk space; run again. |
