@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 pub enum RawStatus {
     Satisfied,
     /// `since_hint` is the true since-when when the observation itself carries one (e.g. a
-    /// forge `queued-since` timestamp) — more accurate than the pass on which czar-pass
+    /// forge `queued-since` timestamp) — more accurate than the pass that
     /// first happened to notice. `None` falls back to that first-noticed pass.
     Gap { desired: String, observed: String, since_hint: Option<u64> },
     Unobservable { reason: String },
@@ -31,7 +31,7 @@ impl RawStatus {
 }
 
 /// Per-invariant memory carried from pass to pass. Persisted verbatim by the IO seam so a
-/// restart of czar-pass does not forget a streak already in progress.
+/// restart does not forget a streak already in progress.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HysteresisState {
     /// When the current not-satisfied streak began. `None` while satisfied.

@@ -9,7 +9,7 @@ Before any queue mutation, check whether your class is in shadow:
     work fence <class>
 
 The class is the `SPIRA_INCIDENT_CAUSE` on your trigger bead — one of: `deadlock`,
-`attribution-failed`, `sort-failed`, `loop-stalled`, `ci-stalled`, `starved`, `ci-red`.
+`attribution-failed`, `sort-failed`, `loop-stalled`, `ci-stalled`, `ci-red`.
 
 The per-class stage is `SPIRA_CZAR_STAGE_<CLASS>` in spira.conf (default: `shadow`).
 `work fence` gives `czar-fence.sh`'s answer from this installation's own configuration: it

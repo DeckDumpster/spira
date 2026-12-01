@@ -1,0 +1,2 @@
+removed_tasks = ["czar"]
+removed = ["spira.loop_stall_secs", "spira.ci_queued_max_secs", "spira.ci_red_max_secs", "spira.base_ci_unreadable_grace_secs", "spira.queue_round_min_n", "spira.queue_round_stall_secs", "spira.czar_stage_starved"]

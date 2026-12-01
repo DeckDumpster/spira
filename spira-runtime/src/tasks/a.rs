@@ -16,7 +16,6 @@ pub mod kit;
 
 pub mod batcher_forge;
 pub mod batcher_local;
-pub mod czar;
 pub mod gate_check;
 pub mod gate_worker;
 pub mod landing;
@@ -73,21 +72,6 @@ pub static TASKS: &[Task] = &[
         ],
         keys: &[sentinel_pass::KEYS],
         build: |s| sentinel_pass::SentinelPass::from_settings(s).registration(),
-    },
-    Task {
-        name: czar::NAME,
-        reads: Reads::Polled(&["batches/", "lifecycle/"]),
-        plane: runtime::Plane::Work,
-        signal: &[],
-        boot: czar::Czar::boot,
-        cadence_ms: |_| czar::CADENCE_MS,
-        effects: czar::EFFECTS,
-        runners: &[(czar::OBSERVE, |e, _, s| {
-            e.watch_track(&s.input);
-            czar::observe(e, &s.input)
-        }), (czar::FILE_INCIDENT, |_, _, s| czar::file(&s.input)), (czar::FILE_BASE_RED, |_, _, s| czar::file(&s.input)), (czar::RERUN_WORKFLOW, |_, _, s| czar::rerun_workflow(&s.input)), (czar::RESTART_LANDING, |e, _, _| czar::restart_landing(e)), (czar::STATUS, |e, _, s| czar::status(e, &s.input))],
-        keys: &[czar::KEYS],
-        build: |s| czar::Czar::from_settings(s).registration(),
     },
     Task {
         name: sift::NAME,

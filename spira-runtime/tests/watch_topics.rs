@@ -364,7 +364,7 @@ fn a_report_reaches_a_live_subscriber_and_leaves_nothing_retained() {
 #[test_id(thatdrl)]
 #[test]
 fn a_new_process_says_each_observes_carried_condition_again() {
-    use spira_runtime::tasks::a::{czar, submission_provision};
+    use spira_runtime::tasks::a::submission_provision;
     use spira_runtime::tasks::b::asks_verify;
     use spira_runtime::tasks::e::{watch_ci_spill as ci_spill, watch_off_box as off_box, watch_store_unit as store_unit};
     use spira_runtime::tasks::f::{intake_filings, intake_gh, persona_ops};
@@ -377,7 +377,6 @@ fn a_new_process_says_each_observes_carried_condition_again() {
         ("design-asks", design_asks::OBSERVE),
         ("publish-backlog", publish_backlog::OBSERVE),
         ("cr-cadence", cr_cadence::OBSERVE),
-        (czar::NAME, czar::OBSERVE),
         (submission_provision::NAME, submission_provision::OBSERVE),
         (asks_verify::NAME, asks_verify::OBSERVE),
         (off_box::ROW, off_box::OBSERVE),

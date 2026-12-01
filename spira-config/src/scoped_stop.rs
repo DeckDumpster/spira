@@ -8,8 +8,8 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// `land` is landing-pass, `dwarves` a dwarf deciding to work, `czar` czar-pass, `heimdall` the
-/// detectors that page (heimdall, watchtower), `remedies` the reconciler.
+/// `land` is landing-pass, `dwarves` a dwarf deciding to work, `czar` has no reader, `heimdall`
+/// the detectors that page (heimdall, watchtower), `remedies` the reconciler.
 pub const LANES: [&str; 8] = ["claims", "rounds", "publish", "land", "dwarves", "czar", "heimdall", "remedies"];
 
 /// The label of a work bead that brings a repo in line with the landing contract: the one filing

@@ -122,14 +122,9 @@ date = "2026-11-29"
 bead = "sp-8ajwq8"
 
 [[use_case]]
-id = "UC-ops-detection-remediation-23"
-tier = "T1"
-statement = "czar-pass's reconciler-engine detectors — DEADLOCK, ATTRIBUTION-FAILED, SORT-FAILED, LOOP-STALLED, CI-STALLED, CI-RED, base-red and pool-idle — each fire only past their own threshold and stay silent under it, coexist in one pass, and treat an unreadable input as `?` (unobservable), never as clear."
-
-[[use_case]]
 id = "UC-ops-detection-remediation-24"
 tier = "T2"
-statement = "A czar pass has four guarantees: it runs to completion and reports every class; a concurrent pass is skipped under flock; a halted world exits 0 without acting; a shadow-stage class logs `CZAR-WOULD` and files nothing, while act files. `czar-fence <class>` refuses by default and names the stage var."
+statement = "`czar-fence <class>` refuses by default and names the stage var; `act` allows."
 
 [[use_case]]
 id = "UC-ops-detection-remediation-25"

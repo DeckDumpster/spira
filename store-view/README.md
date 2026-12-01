@@ -6,7 +6,7 @@ frequent reads, such as the open batch of a repository, the open rounds, the liv
 counts, without a store call each time, and can refuse to answer when it can no longer vouch for what it
 holds. The one type is `Projection`. It calls [`spira-store`](../spira-store/README.md) for the client and the
 row types, and `spira-config` for two keys. It is called by `spira-runtime`, `cockpit-collect`, `batcher-cut`,
-`spira-claim`, `czar-pass` and [`loom`](../loom/README.md). The group is described in
+`spira-claim` and [`loom`](../loom/README.md). The group is described in
 [Stores](../docs/components/stores.md).
 
 ## Interface
