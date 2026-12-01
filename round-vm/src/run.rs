@@ -1087,10 +1087,11 @@ fi
 # each run in the tree root against the mirrored landing ref, one after another and all before the
 # unit tier starts, and without the round's sccache: a fence that compiles (build-fence) must not
 # load the server the unit tests' own cargo builds connect to. Each one's seconds go to the
-# fence-times file; a red one is recorded as fence-<name>.result and makes the round red. A
+# fence-times file; a red one is recorded as fence-<name>.result and makes the round red; one that exits 75 could not judge: it is a fault phase and exit 3, never a red. A
 # green one writes no .result: the top directory of the results holds .result files only when
 # the pass ended before the suites.
 fence_fail=""
+fence_unjudged=""
 fence_res="$HOME/round-work/.runtime/spira/batch-results"
 fence_run() {
     local name="$1" cmd="$2" t0 frc
@@ -1099,7 +1100,13 @@ fence_run() {
     frc=$?
     mkdir -p "$fence_res"
     echo "$name $(( $(date +%s) - t0 )) $frc" >> "$fence_res/fence-times"
-    if [ "$frc" -ne 0 ]; then
+    if [ "$frc" -eq 75 ]; then
+        echo "round-vm: FENCE $name: NO VERDICT (rc=75)" >&2
+        head -40 ~/round-fence-"$name".out >&2
+        fence_unjudged="$fence_unjudged $name"
+        fault_phase="fence-$name" fault_rc=75
+        cp ~/round-fence-"$name".out "$fence_res/fence-$name.out"
+    elif [ "$frc" -ne 0 ]; then
         echo "round-vm: FENCE $name: RED (rc=$frc)" >&2
         head -40 ~/round-fence-"$name".out >&2
         fence_fail="$fence_fail $name"
@@ -1114,6 +1121,11 @@ if [ -n "$lint" ]; then
         [ -n "$fname" ] || continue
         fence_run "$fname" "$fcmd"
     done <<< "$fences"
+fi
+if [ -n "$fence_unjudged" ]; then
+    echo "round-vm: FENCE NO VERDICT:$fence_unjudged: the round is not judged" >&2
+    kill "$sampler_pid" 2>/dev/null
+    exit 3
 fi
 # LINT AND FENCES ARE LOW-PASS FILTERS: a red one ends the pass HERE, before any unit test or
 # suite runs, so no validation work is spent on a tree they already refuse (per Ryan 2026-10-29).
@@ -5263,6 +5275,25 @@ mod tests {
         let units = REMOTE_SCRIPT.find("unit_nextest > ~/round-unit-tests.log 2>&1 &").expect("the unit tier's launch");
         assert!(fences < early && early < units, "the fences run in the foreground and the unit tier starts only after them");
         assert!(!REMOTE_SCRIPT[fences..fences + 80].contains('&'), "the fence loop is not backgrounded");
+    }
+
+    #[test_id(tz5raxb)]
+    #[test]
+    fn a_fence_that_exits_75_ends_the_pass_unjudged_not_red() {
+        let func = REMOTE_SCRIPT.find("fence_run() {").unwrap();
+        let loop_at = REMOTE_SCRIPT.find("fence_run \"$fname\" \"$fcmd\"").unwrap();
+        let body = &REMOTE_SCRIPT[func..loop_at];
+        let branch = body.find("\"$frc\" -eq 75").expect("fence_run has a branch for rc 75");
+        let red = body.find("\"$frc\" -ne 0").unwrap();
+        let unjudged = &body[branch..red];
+        assert!(unjudged.contains("fault_phase=\"fence-$name\""), "{unjudged}");
+        assert!(!unjudged.contains(".result") && !unjudged.contains("fence_fail="), "{unjudged}");
+        let exit3 = REMOTE_SCRIPT[loop_at..].find("exit 3").expect("an exit 3 for it") + loop_at;
+        let red_block = REMOTE_SCRIPT.find("verdict RED lint-or-fence").unwrap();
+        let guard = REMOTE_SCRIPT[loop_at..].find("[ -n \"$fence_unjudged\" ]").expect("exit 3 is guarded by the unjudged fences") + loop_at;
+        let lint_red = REMOTE_SCRIPT[loop_at..].find("[ -n \"$fence_fail\" ]").unwrap() + loop_at;
+        assert!(guard < exit3 && exit3 - guard < 200 && exit3 < lint_red, "the guard leads to exit 3 ahead of the red condition");
+        assert!(loop_at < exit3 && exit3 < red_block, "the no-verdict exit sits between the fence loop and the RED block");
     }
 
     #[test_id(tn1me3y)]
