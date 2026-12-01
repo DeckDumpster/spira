@@ -270,11 +270,11 @@ pub fn triage_poison(bd: &dyn Bd, seam: &dyn Seam, id: &str, verdict: &str, evid
 }
 
 /// `unwanted …` — REFUSED, always. Closing a bead as unwanted changes the backlog's
-/// declared desired state, a POLICY call that belongs to Ryan by the escalation policy.
+/// declared desired state, a POLICY call that belongs to the operator by the escalation policy.
 /// This refusal is in the code, not a sentence in a brief.
 pub fn unwanted() -> CmdResult {
     refused(
-        "groomer: REFUSED — closing a bead as unwanted is a policy decision, not a hygiene operation.\ngroomer: escalate to Ryan: mail send operator --from \"<sender>\" --subject \"<question>\" --kind question --default \"close <id> as unwanted\"",
+        "groomer: REFUSED — closing a bead as unwanted is a policy decision, not a hygiene operation.\ngroomer: escalate to the operator: mail send operator --from \"<sender>\" --subject \"<question>\" --kind question --default \"close <id> as unwanted\"",
     )
 }
 
@@ -500,6 +500,14 @@ mod cmds_tests {
         let err = unwanted().unwrap_err();
         assert_eq!(err.0, 2);
         assert!(err.1.contains("REFUSED"));
+    }
+
+    #[test_id(t6hheni)]
+    #[test]
+    fn unwanted_escalates_to_the_operator_by_role_and_names_no_person() {
+        let text = unwanted().unwrap_err().1;
+        assert!(text.contains("escalate to the operator: mail send operator"), "{text}");
+        assert!(!text.contains("Ryan"), "{text}");
     }
 
     fn gate_seam() -> FakeSeam {

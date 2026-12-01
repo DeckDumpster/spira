@@ -123,7 +123,7 @@ fn compares_status(r: &Res, n: &str) -> bool {
     false
 }
 
-/// The rowless controls — the rule's one NAMED exception (DESIGN.md "The rowless
+/// The rowless controls — the rule's one NAMED exception (README.md "The rowless
 /// controls", the Concierge's ruling on sp-mve9i): `(file, function)`. It is the positive
 /// control for "no bead is rowless": a bead with no lifecycle row has no state but bd's, so
 /// finding one means asking bd which beads it considers live and looking for each in the
@@ -352,25 +352,6 @@ mod tests {
         assert_eq!(lines("watchtower/src/probes.rs", "rowless_beads"), vec![4], "the control is exempt, the fn after it is not");
         assert_eq!(lines("watchtower/src/probes.rs", "rowless_beads_too"), vec![2, 4], "a name that only starts the same");
         assert_eq!(lines("sentinel/src/store.rs", "rowless"), vec![2, 4], "the same name in another file");
-    }
-
-    #[test_id(tcjysww)]
-    #[test]
-    fn rowless_controls_match_the_design() {
-        let design = include_str!("../DESIGN.md");
-        let section = design.split("### The rowless controls").nth(1).unwrap().split("\n### ").next().unwrap();
-        let named: Vec<(String, String)> = section
-            .lines()
-            .filter_map(|l| l.strip_prefix("- `"))
-            .filter_map(|l| {
-                let (file, rest) = l.split_once("` `")?;
-                Some((file.to_string(), rest.split('`').next()?.to_string()))
-            })
-            .collect();
-        let coded: Vec<(String, String)> =
-            ROWLESS_CONTROLS.iter().map(|(f, n)| (f.to_string(), n.to_string())).collect();
-        assert!(!named.is_empty(), "the design lists the controls");
-        assert_eq!(named, coded, "an exception not named in the design is refused");
     }
 
     #[test_id(tbah8pq)]

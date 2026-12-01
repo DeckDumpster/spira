@@ -1661,6 +1661,23 @@ fn spira_env_names_a_provided_tool_missing_from_the_env() {
     assert!(missing[0].msg.contains("h/.local/lib/spira-env/bin/clang"), "{out:?}");
 }
 
+#[test_id(tw4uwm2)]
+#[test]
+fn a_host_copy_of_a_pinned_tool_ahead_of_spira_env_is_flagged_from_the_shipped_manifest() {
+    let manifest = spira_config::deps::load(&spira_config::process::fixture_home().join("deps.toml"));
+    let provided = spira_config::deps::provided_by(&manifest, "spira-env");
+    for tool in ["jq", "duckdb", "gh", "zstd", "openssl"] {
+        let f = env_fixture(DIGEST_A, DIGEST_A, "h/.local/lib/spira-env/bin/bd");
+        *f.env_provided.borrow_mut() = provided.clone();
+        *f.env_files.borrow_mut() = provided.clone();
+        f.which.borrow_mut().clear();
+        f.which.borrow_mut().insert(tool.into(), PathBuf::from(format!("usr/bin/{tool}")));
+        let out = check_spira_env(&f);
+        let flagged = format!("{tool} resolves to usr/bin/{tool}, outside spira-env");
+        assert!(out.iter().any(|l| l.level == Level::Warn && l.msg == flagged), "{tool}: {out:?}");
+    }
+}
+
 #[test_id(tjmsxum)]
 #[test]
 fn the_real_world_reads_the_stamp_the_releases_digest_and_the_env_bin() {

@@ -1,11 +1,11 @@
-//! The brief (DESIGN.md §1.4): the runes template, the operator's overlays, the
+//! The brief (README.md "How it works", **Brief**): the runes template, the operator's overlays, the
 //! session-specific blocks and the split into system.md / task.md.
 //!
 //! Pure: every input is in the arguments. Nothing here claims, selects or reads the store —
 //! claim selection lives in claim.rs and never touches this module (sp-f0qhr). What the
 //! session is told about finishing is the `work` verbs' alone (sp-wmcvb, sp-v62vn).
 //!
-//! Texts are dwarf.sh's and lib.sh's, verbatim. Substitution is literal (DESIGN.md §8.1).
+//! Texts are dwarf.sh's and lib.sh's, verbatim. Substitution is literal.
 
 use std::collections::BTreeMap;
 use std::path::Path;
