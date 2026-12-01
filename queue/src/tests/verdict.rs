@@ -1829,6 +1829,89 @@ fn a_pytest_failure_with_no_annotations_is_a_test_red_not_a_setup_red() {
     assert!(t.out().contains("called judgement (sp-j3)"), "{}", t.out());
 }
 
+const MCP_FAILED: &str = "FAILED tests/test_mcp_tools.py::test_x - AttributeError: module 'tests.mcp_world' has no attribute 'FIXTURE'";
+
+/// `lc_batch` with sp-a's diff holding the red test's file, and a judgement the batcher can file.
+fn named_red_world() -> T {
+    let mut t = T::new(LandMode::Queue);
+    lc_batch(&t);
+    t.git.stat("b0", "ta", &[("tests/test_mcp_tools.py", 40, 0)]);
+    t.git.stat("b0", "tb", &[("app/other.py", 1, 0)]);
+    t.lib.s.batcher_bin = Some(PathBuf::from("batcher"));
+    *t.scripts.judgement.borrow_mut() = RunOut { rc: 0, out: "id=sp-j4\n".into(), err: String::new() };
+    *t.forge.run.borrow_mut() = Some("77".into());
+    *t.forge.rerun_decided.borrow_mut() = Some("run 77 is at attempt 2".into());
+    t
+}
+
+fn only_sp_a_is_ejected_with(t: &T, line: &str) {
+    assert!(t.lc.has("eject-member spira-1 sp-a"), "{:?} / {}", t.lc.calls.borrow(), t.out());
+    assert!(!t.lc.has("eject-member spira-1 sp-b"), "{:?}", t.lc.calls.borrow());
+    assert_eq!(fs::read_to_string(t.qfile("red-tips")).unwrap(), "sp-a ta\n");
+    assert!(has_call(&t.forge.calls, "pr-close 12"), "{:?}", t.forge.calls.borrow());
+    assert!(
+        t.lib.calls.borrow().iter().any(|c| c.starts_with("comment sp-a") && c.contains("Ejected") && c.contains(line)),
+        "{:?}",
+        t.lib.calls.borrow()
+    );
+    assert!(!has_call(&t.scripts.calls, "judgement-ci"), "{:?}", t.scripts.calls);
+}
+
+#[test_id(t6r5npb)]
+#[test]
+fn a_named_test_red_in_a_file_a_member_changed_ejects_that_member_with_the_failing_line() {
+    let t = named_red_world();
+    let red = format!("red\nfailed-step: gate / Run CI\nstep-log: {MCP_FAILED}\nstep-log: 1 failed, 3461 passed, 195 skipped\nstep-log: ==> Unit tests FAILED (exit 1)\n");
+    assert_eq!(pass_on(&t, &red), 0, "{}", t.err());
+    only_sp_a_is_ejected_with(&t, MCP_FAILED);
+}
+
+#[test_id(te9nwt8)]
+#[test]
+fn a_named_test_only_in_the_fail_evidence_ejects_the_member_that_changed_its_file() {
+    let t = named_red_world();
+    let red = format!("red\nfailed-step: gate / Run CI\nstep-log: ##[error]Process completed with exit code 1.\nfail-evidence: {MCP_FAILED}\n");
+    assert_eq!(pass_on(&t, &red), 0, "{}", t.err());
+    only_sp_a_is_ejected_with(&t, MCP_FAILED);
+}
+
+#[test_id(tven8nm)]
+#[test]
+fn a_named_test_in_a_file_no_member_changed_is_judged_with_the_failing_line_as_evidence() {
+    let t = named_red_world();
+    let long = format!("FAILED tests/test_other.py::test_long - {}", "x".repeat(400));
+    let line = "FAILED tests/test_other.py::test_y - boom";
+    let red = format!("red\nfailed-step: gate / Run CI\nrun-url: http://r/77\nstep-log: {line}\nstep-log: {long}\nstep-log: 2 failed, 9 passed\nfail-evidence: {line}\n");
+    assert_eq!(pass_on(&t, &red), 0, "{}", t.err());
+    assert!(!t.lc.has("eject-member"), "{:?}", t.lc.calls.borrow());
+    let j = t.scripts.calls.borrow().iter().find(|c| c.starts_with("judgement-ci")).cloned().expect("judged");
+    assert!(j.contains("PR 12 — http://r/77"), "{j}");
+    assert_eq!(j.matches(line).count(), 1, "{j}");
+    let cut: String = long.chars().take(300).collect();
+    assert!(j.contains(&cut) && !j.contains(&long), "{j}");
+}
+
+#[test_id(tok2y0r)]
+#[test]
+fn an_abandoned_setup_red_carries_the_failing_lines_in_its_mail_and_pr_comment() {
+    let t = T::new(LandMode::Queue);
+    lc_batch(&t);
+    refused_setup_red(&t);
+    t.forge.status.borrow_mut().clear();
+    t.forge.status.borrow_mut().push(Some(
+        "red\nfailed-step: gate / Deploy\nstep-log: boom\nfail-evidence: !! unit did not start\nfail-evidence: assert 3 == 2\n".into(),
+    ));
+    assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
+    let calls = t.scripts.calls.borrow().join("\n");
+    let section = calls.split_once("Failing lines:").unwrap_or_else(|| panic!("{calls}")).1;
+    assert!(section.contains("!! unit did not start") && section.contains("assert 3 == 2"), "{calls}");
+    assert!(
+        t.forge.calls.borrow().iter().any(|c| c.starts_with("pr-comment 12") && c.contains("Failing lines:") && c.contains("!! unit did not start")),
+        "{:?}",
+        t.forge.calls.borrow()
+    );
+}
+
 #[test_id(tsogawz)]
 #[test]
 fn a_nextest_failure_with_no_annotations_is_a_test_red_not_a_setup_red() {

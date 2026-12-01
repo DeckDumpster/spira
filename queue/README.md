@@ -343,14 +343,19 @@ an empty answer is `pending`, and `provision_fault` is treated as `harness_fault
 
 A red that already carries `judgement=` on the record is left alone. A red with a `step-log-unread:` line is not judged: the record keeps `log_unread`, the time of the first such pass, and each pass reads the run again until the log is read (which clears it, as any other answer does) or `SPIRA_QUEUE_CI_IDLE_SEC` has passed. A red judged after that bound as a setup red says in its abandon notice since when the log was unread. A `queue.local` publish red that names no suite or test waits the same way, on the publish record. A red that names no suite and whose
 failed step or log is the CI infrastructure's own is never pinned on a member. A red that names suites or
-tests bars each member's tip and is handed to `batcher judgement-ci`; the id it answers is written to the
-record as `judgement=`. With `SPIRA_BATCHER_ENABLE=0` the judgement cannot be called and the pass exits 1.
+tests is first matched against the members' own diffs: each pytest `FAILED <file>::<test>` line, from the
+log tail or the failure excerpt, ejects every member that changed `<file>`, with those lines on its bead, and
+requeues the others. A nextest red names no file and is not attributed. When no member changed a named file,
+the red bars each member's tip and is handed to `batcher judgement-ci` with those lines as evidence; the id
+it answers is written to the record as `judgement=`. With `SPIRA_BATCHER_ENABLE=0` the judgement cannot be
+called and the pass exits 1. A setup red's abandon mail and pull-request comment carry the failure excerpt.
 
-Before that hand-off, a red that names only tests gets one discriminating rerun. The pass writes
+
+Before either, a red that names only tests gets one discriminating rerun. The pass writes
 `flip_rerun=<run>`, `flip_tests=<csv>` and `flip_first=<the first run's lines>` to the record and only then
 asks the forge for `workflow-rerun --flip`. The keys are written first so a pass that dies between the two
 leaves a later red read as the second one; the other order could land a flaky test with no record of it.
-If the rerun does not start the keys are dropped and the red is judged. A red on the rerun strikes
+If the rerun does not start the keys are dropped and the red is attributed or judged. A red on the rerun strikes
 `flip_tests`: red on both runs is a defect, not a flip. A green on the rerun owes one fix bead per test
 still in `flip_tests`, filed before the batch lands; a filing that fails ends the pass with exit 1 and the
 record open. A rebuild on a moved base drops all three keys, because the new head's run is a new one.

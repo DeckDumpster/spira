@@ -247,8 +247,29 @@ pub fn red_suites_csv(out: &str) -> String {
     seen.join(",")
 }
 
-/// Failing tests named in a failed step's log tail: `FAILED <file>::<test>` files and nextest
-/// red binaries, else the repo's own `CI FAILED during step: <tier>`, else a bare `N failed`
+/// `(file, line)` for each pytest `FAILED <file>::<test>` line of the log tail or the failure
+/// excerpt, each line once.
+fn pytest_failures(out: &str) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = Vec::new();
+    let mut lines = tagged(out, "step-log: ");
+    lines.extend(tagged(out, "fail-evidence: "));
+    for l in lines.into_iter().map(str::trim) {
+        let id = l.strip_prefix("FAILED ").and_then(|r| r.split_once("::"));
+        let Some((file, _)) = id else {
+            continue;
+        };
+        if !file.is_empty()
+            && !file.contains(char::is_whitespace)
+            && !found.iter().any(|(_, seen)| seen == l)
+        {
+            found.push((file.to_string(), l.to_string()));
+        }
+    }
+    found
+}
+
+/// Failing tests named in a failed step's log tail: `FAILED <file>::<test>` files (also from
+/// the failure excerpt) and nextest red binaries, else the repo's own `CI FAILED during step: <tier>`, else a bare `N failed`
 /// count as `tests`.
 fn test_red_csv(out: &str) -> String {
     let mut seen: Vec<String> = Vec::new();
@@ -277,6 +298,11 @@ fn test_red_csv(out: &str) -> String {
                 .is_some_and(|n| n.parse::<u32>().is_ok())
         {
             counted = true;
+        }
+    }
+    for (file, _) in pytest_failures(out) {
+        if !seen.contains(&file) {
+            seen.push(file);
         }
     }
     if seen.is_empty() {
@@ -2104,7 +2130,16 @@ fn located_lines(out: &str) -> Vec<(String, String)> {
 
 /// Members whose own changed files a failed step's log names with a file:line, with those lines.
 fn member_lint_reds(w: &World, b: &Batch, out: &str) -> Vec<(Member, Vec<String>)> {
-    let hits = located_lines(out);
+    members_changing(w, b, &located_lines(out))
+}
+
+/// Members whose own changed files hold a failed pytest test, with the lines naming them.
+fn member_test_reds(w: &World, b: &Batch, out: &str) -> Vec<(Member, Vec<String>)> {
+    members_changing(w, b, &pytest_failures(out))
+}
+
+/// Each member whose own diff changed the path of any `(path, line)` hit, with those lines.
+fn members_changing(w: &World, b: &Batch, hits: &[(String, String)]) -> Vec<(Member, Vec<String>)> {
     if hits.is_empty() {
         return Vec::new();
     }
@@ -2118,7 +2153,7 @@ fn member_lint_reds(w: &World, b: &Batch, out: &str) -> Vec<(Member, Vec<String>
             continue;
         };
         let mut lines: Vec<String> = Vec::new();
-        for (path, line) in &hits {
+        for (path, line) in hits {
             if changed.iter().any(|(f, _, _)| f == path) && !lines.contains(line) {
                 lines.push(line.clone());
             }
@@ -2249,16 +2284,20 @@ fn eject_red_members(
     }
 }
 
+fn first_failed_step(out: &str) -> String {
+    tagged(out, "failed-step: ")
+        .first()
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
+
 /// A red with no suite annotations is a setup red: re-run it once in full, then abandon the
 /// batch with the evidence if it is still red. The re-run may be refused (no input changed),
 /// so the grace is a clock, not a verdict; the next batch is what changes the input.
 fn setup_red(w: &World, c: &Ctx, b: &Batch, out: &str, bo: &str) -> i32 {
     let (name, pr) = (b.name, &b.pr);
     let now = w.clock.now();
-    let step = tagged(out, "failed-step: ")
-        .first()
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default();
+    let step = first_failed_step(out);
     let rerun_at: Option<u64> = b.kv.get("setup_rerun").and_then(|t| t.trim().parse().ok());
     let mut refused: Option<String> = None;
     if let Some(t) = rerun_at {
@@ -2343,8 +2382,14 @@ fn setup_red(w: &World, c: &Ctx, b: &Batch, out: &str, bo: &str) -> i32 {
         lines.extend(unread.lines().map(str::to_string));
         return eject_red_members(w, c, b, &[(b.members[0].clone(), lines)], &step, bo);
     }
+    let failing = if tagged(out, "fail-evidence: ").is_empty() {
+        String::new()
+    } else {
+        format!("Failing lines:\n{}\n", failure_evidence(out).trim())
+    };
+    // Ahead of the log tail: the comment is cut from the end.
     let evidence = format!(
-        "no suite annotations ({same}); failed step: {shown}; {unread}log tail:\n{log}"
+        "no suite annotations ({same}); {failing}failed step: {shown}; {unread}log tail:\n{log}"
     );
     w.forge.pr_comment(
         &c.s.forge,
@@ -2355,7 +2400,7 @@ fn setup_red(w: &World, c: &Ctx, b: &Batch, out: &str, bo: &str) -> i32 {
     w.scripts.mail_operator(
         &format!("Merge queue: {name} PR {pr} red in setup, abandoned"),
         &format!(
-            "## Batch abandoned\nBatch PR {pr} for {name} (head {}) is red with no suite annotations ({same}); members are requeued and the next batch is cut.\n\nFailed step: {shown}\nFirst failed step: {}\n{unread}\nLog tail:\n{log}\n",
+            "## Batch abandoned\nBatch PR {pr} for {name} (head {}) is red with no suite annotations ({same}); members are requeued and the next batch is cut.\n\nFailed step: {shown}\nFirst failed step: {}\n{unread}\n{failing}\nLog tail:\n{log}\n",
             b.head,
             if first.is_empty() { "unknown" } else { &first }
         ),
@@ -2575,7 +2620,8 @@ fn unread_wait(w: &World, c: &Ctx, b: &Batch, out: &str, bo: &str) -> Option<i32
     Some(OK)
 }
 
-/// A red batch PR goes to the batcher persona (D1): the suites and a run link, nothing else
+/// A red naming a test in a member's own file ejects that member. Any other test red goes to
+/// the batcher persona (D1): the suites, a run link and the failing lines, nothing else
 /// touched — the PR and its members stay exactly as they are.
 fn red(w: &World, c: &Ctx, b: &Batch, out: &str) -> i32 {
     let (name, pr) = (b.name, &b.pr);
@@ -2606,16 +2652,16 @@ fn red(w: &World, c: &Ctx, b: &Batch, out: &str) -> i32 {
         }
         let faulty = member_lint_reds(w, b, out);
         if !faulty.is_empty() {
-            let step = tagged(out, "failed-step: ")
-                .first()
-                .map(|s| s.trim().to_string())
-                .unwrap_or_default();
-            return eject_red_members(w, c, b, &faulty, &step, bo);
+            return eject_red_members(w, c, b, &faulty, &first_failed_step(out), bo);
         }
         return setup_red(w, c, b, out, bo);
     }
     if let Some(rc) = flip_rerun(w, c, b, out, bo) {
         return rc;
+    }
+    let faulty = member_test_reds(w, b, out);
+    if !faulty.is_empty() {
+        return eject_red_members(w, c, b, &faulty, &first_failed_step(out), bo);
     }
     super::round::raise_forge_reds(w, c, &b.kv, &suites);
     for m in &b.members {
@@ -2648,6 +2694,10 @@ fn red(w: &World, c: &Ctx, b: &Batch, out: &str) -> i32 {
     }
     if let Some(run) = b.kv.get(FLIP_RERUN) {
         evidence.push_str(&format!(" — red twice on the same run {run}"));
+    }
+    for (_, line) in pytest_failures(out) {
+        let cut: String = line.chars().take(FLIP_LINE_MAX).collect();
+        evidence.push_str(&format!("\n{cut}"));
     }
     let r = w
         .scripts
