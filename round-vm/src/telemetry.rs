@@ -6,11 +6,17 @@ pub fn endpoint() -> Option<String> {
 }
 
 pub fn operation(args: &[String]) -> &'static str {
-    spira_otel::metrics::run::operation_label(args.first().map(String::as_str), OPERATIONS)
+    match spira_otel::metrics::operation(args.first().map(String::as_str), OPERATIONS) {
+        "other" => "unknown",
+        known => known,
+    }
 }
 
-pub fn metered_code(args: &[String], f: impl FnOnce() -> i32) -> i32 {
-    spira_otel::metrics::run::metered_code(endpoint, COMPONENT, operation(args), f)
+pub fn metered(args: &[String], f: impl FnOnce() -> i32) -> i32 {
+    let mut run = spira_otel::metrics::Run::begin(None, COMPONENT, operation(args));
+    let code = f();
+    run.set_endpoint(endpoint().as_deref());
+    run.finish(code)
 }
 
 /// One placed pass: where it ran, on what instance type, how long it waited for capacity and booted.
@@ -24,12 +30,12 @@ pub fn push_pass(rec: &tsd::pass::PassRecord) {
 }
 
 fn push_pass_to(endpoint: Option<&str>, rec: &tsd::pass::PassRecord) {
-    rec.push_metrics(&spira_otel::metrics::MetricsSink::new(endpoint, "spira-round-vm", spira_otel::metrics::run::DEADLINE));
+    rec.push_metrics(&spira_otel::metrics::MetricsSink::for_component(endpoint, "spira-round-vm"));
 }
 
 fn push_placement_to(endpoint: Option<&str>, place: &str, instance_type: &str, wait_s: u64, boot_s: u64) {
     use spira_otel::metrics::Point;
-    spira_otel::metrics::MetricsSink::new(endpoint, "spira-round-vm", spira_otel::metrics::run::DEADLINE).push(
+    spira_otel::metrics::MetricsSink::for_component(endpoint, "spira-round-vm").push(
         &[
             Point::Count { name: "spira_round_vm_placements", value: 1 },
             Point::Seconds { name: "spira_round_vm_capacity_wait_seconds", value: wait_s as f64 },
@@ -46,9 +52,9 @@ mod tests {
     #[test_id(tsdrcr5)]
     #[test]
     fn a_failed_verb_pushes_its_count_duration_and_error_outcome() {
-        let (addr, h) = spira_otel::metrics::run::fixture_sink();
+        let (addr, h) = spira_otel::metrics::fixture::fixture_sink();
         let args = vec!["run".to_string()];
-        let code = spira_otel::metrics::run::metered_code(|| Some(addr), COMPONENT, operation(&args), || 1);
+        let code = spira_otel::metrics::Run::begin(Some(&addr), COMPONENT, operation(&args)).finish(1);
         assert_eq!(code, 1);
         let body = h.join().unwrap();
         for want in ["spira_component_invocations", "spira_component_duration_seconds", "round-vm", "run", "error"] {
@@ -59,7 +65,7 @@ mod tests {
     #[test_id(to8r0kz)]
     #[test]
     fn a_placed_pass_pushes_its_place_instance_type_wait_and_boot() {
-        let (addr, h) = spira_otel::metrics::run::fixture_sink();
+        let (addr, h) = spira_otel::metrics::fixture::fixture_sink();
         push_placement_to(Some(&addr), "host", "16vcpu", 30, 90);
         let body = h.join().unwrap();
         for want in ["spira_round_vm_placements", "spira_round_vm_capacity_wait_seconds", "spira_round_vm_boot_seconds", "16vcpu", "host"] {
@@ -72,7 +78,7 @@ mod tests {
     fn a_judged_pass_pushes_its_verdict_cause_place_and_phases() {
         use tsd::pass::{Cause, PassRecord, Place};
         for (cause, verdict) in [(Cause::Green, "green"), (Cause::RedAttributed, "red")] {
-            let (addr, h) = spira_otel::metrics::run::fixture_sink();
+            let (addr, h) = spira_otel::metrics::fixture::fixture_sink();
             let rec = PassRecord {
                 repo: "r".into(),
                 batch: "b".into(),

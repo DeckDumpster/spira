@@ -1094,7 +1094,7 @@ mod tests {
         (crate::control::store::Store::new(open(), 1_000), open(), clock, armed)
     }
 
-    fn sweep_timed(s: &crate::control::store::Store<counting::Costed>, clock: &VirtualClock, dry_run: bool) -> (Value, u64) {
+    fn sweep_costed(s: &crate::control::store::Store<counting::Costed>, clock: &VirtualClock, dry_run: bool) -> (Value, u64) {
         let mut slowest = 0;
         let mut inner = in_process(s);
         let (code, out) = sweep_until_done(&mut |argv| {
@@ -1123,7 +1123,7 @@ mod tests {
             }
         }
         for dry_run in [true, false] {
-            let (v, slowest) = sweep_timed(&s, &clock, dry_run);
+            let (v, slowest) = sweep_costed(&s, &clock, dry_run);
             assert_eq!((v["legacy_deleted"].clone(), v["indexed_effects"].clone(), v["deleted_effects"].clone(), v["deleted_markers"].clone()), (json!(300), json!(100), json!(100), json!(100)), "{v}");
             assert!(slowest <= 100, "a step took {slowest} ms of virtual time (dry_run {dry_run})");
         }

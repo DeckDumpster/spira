@@ -190,7 +190,7 @@ fn cmd_schema() -> ExitCode {
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
-    spira_desired_state::telemetry::metered_exit(&args, || run_main(&args))
+    spira_desired_state::telemetry::metered(&args, || run_main(&args))
 }
 
 fn run_main(args: &[String]) -> ExitCode {

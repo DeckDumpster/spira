@@ -510,7 +510,7 @@ fn run(argv: &[String]) -> Result<(), (u8, String)> {
 
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    release::telemetry::metered_exit(&argv, || run_main(&argv))
+    release::telemetry::metered(&argv, || run_main(&argv))
 }
 
 fn run_main(argv: &[String]) -> ExitCode {

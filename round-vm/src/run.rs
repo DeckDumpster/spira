@@ -3887,16 +3887,16 @@ fn after_batch(
     }
     let _pin = env.pool.pin_pull(&vm.handle);
     let remote = env.remote;
-    let timed = |what: &str, remote_path: &str, local: &Path| {
+    let pull_phase = |what: &str, remote_path: &str, local: &Path| {
         let t0 = std::time::Instant::now();
         let ok = pull_retry(remote, cfg, &vm.addr, remote_path, local);
         eprintln!("round-vm run: PULL {what}: {}s ({})", t0.elapsed().as_secs(), if ok { "ok" } else { "failed" });
         ok
     };
     let (pulled_ok, tsd_ok) = std::thread::scope(|sc| {
-        let tsd_pull = sc.spawn(|| timed("tsd", TSD_DIR, &tsd));
-        let bins_pull = sc.spawn(|| timed("bins", REMOTE_BINS, &bins));
-        let results_ok = timed("results", REMOTE_RESULTS, &pulled);
+        let tsd_pull = sc.spawn(|| pull_phase("tsd", TSD_DIR, &tsd));
+        let bins_pull = sc.spawn(|| pull_phase("bins", REMOTE_BINS, &bins));
+        let results_ok = pull_phase("results", REMOTE_RESULTS, &pulled);
         let _ = bins_pull.join();
         (results_ok, tsd_pull.join().unwrap_or(false))
     });

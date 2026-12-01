@@ -53,14 +53,14 @@ fn die(msg: &str) -> ! {
 }
 
 fn main() {
-    spira_otel::run::begin("groomer", spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref());
+    spira_otel::metrics::process::begin_with("groomer", || spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok());
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (cmd, rest) = match args.split_first() {
         Some((c, r)) => (c.clone(), r.to_vec()),
         None => usage(),
     };
 
-    spira_otel::run::operation(&cmd);
+    spira_otel::metrics::process::operation(&cmd);
     let bd = RealBd { lc: spira_store::lc_call::LcClient::configured() };
 
     let home = locate_home(std::env::var("SPIRA_HOME").ok().as_deref(), std::env::var(spira_config::RELEASE_ENV).ok().as_deref());
@@ -78,7 +78,7 @@ fn main() {
                 Ok(out) => print!("{out}"),
                 Err((code, msg)) => {
                     eprintln!("groomer: {msg}");
-                    { spira_otel::run::finish(code); std::process::exit(code) };
+                    { spira_otel::metrics::process::finish(code); std::process::exit(code) };
                 }
             }
         }
@@ -125,7 +125,7 @@ fn main() {
             let opts = unpoison::parse(id, flags.values.get("--cause").map(String::as_str), flags.values.get("--evidence").map(String::as_str)).unwrap_or_else(|e| die(&e));
             let (code, out) = unpoison::run("spira-claim", &opts);
             print!("{out}");
-            { spira_otel::run::finish(code); std::process::exit(code) };
+            { spira_otel::metrics::process::finish(code); std::process::exit(code) };
         }
         "triage-poison" => {
             let Some((id, tail)) = rest.split_first() else {
@@ -142,7 +142,7 @@ fn main() {
                 Ok(out) => print!("{out}"),
                 Err((code, msg)) => {
                     eprintln!("groomer: {msg}");
-                    { spira_otel::run::finish(code); std::process::exit(code) };
+                    { spira_otel::metrics::process::finish(code); std::process::exit(code) };
                 }
             }
         }
@@ -151,7 +151,7 @@ fn main() {
             for a in &rest {
                 if a != "--apply" {
                     eprintln!("groomer: deadlocked: unknown option: {a}");
-                    { let code = 1; spira_otel::run::finish(code); std::process::exit(code) };
+                    { let code = 1; spira_otel::metrics::process::finish(code); std::process::exit(code) };
                 }
             }
             let Some(home) = home else {
@@ -160,7 +160,7 @@ fn main() {
             let seam = LibSeam::new(home.join("lib.sh"));
             let (code, out) = deadlocked::run(&seam, apply, "spira-claim");
             print!("{out}");
-            { spira_otel::run::finish(code); std::process::exit(code) };
+            { spira_otel::metrics::process::finish(code); std::process::exit(code) };
         }
         "section" => {
             let interval: u64 = spira_config::process::cfg_parse("SPIRA_RUNTIME_TRIGGER_GROOM_SECS").unwrap_or_else(|e| die(&e));
@@ -174,13 +174,13 @@ fn main() {
         "unwanted" => match cmds::unwanted() {
             Err((code, msg)) => {
                 eprintln!("{msg}");
-                { spira_otel::run::finish(code); std::process::exit(code) };
+                { spira_otel::metrics::process::finish(code); std::process::exit(code) };
             }
             Ok(_) => unreachable!("unwanted always refuses"),
         },
         _ => usage(),
     }
-    spira_otel::run::finish(0);
+    spira_otel::metrics::process::finish(0);
 }
 
 fn die_str(msg: &str) -> ! {

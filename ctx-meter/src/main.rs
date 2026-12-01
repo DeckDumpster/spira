@@ -61,9 +61,9 @@ fn main() -> ExitCode {
         Ok(a) if a.mode == "line" => a.metrics.clone().filter(|m| !m.is_empty()),
         _ => spira_config::process::metrics_endpoint(),
     };
-    spira_otel::oneshot::begin(endpoint.as_deref(), "ctx-meter", "line");
+    spira_otel::metrics::process::begin(endpoint.as_deref(), "ctx-meter", "line");
     let code = match parsed.and_then(|a| {
-        spira_otel::oneshot::operation(&a.mode);
+        spira_otel::metrics::process::operation(&a.mode);
         run(&a)
     }) {
         Ok(()) => 0,
@@ -72,6 +72,6 @@ fn main() -> ExitCode {
             c
         }
     };
-    spira_otel::oneshot::end(code as i32);
+    spira_otel::metrics::process::finish(code as i32);
     ExitCode::from(code)
 }

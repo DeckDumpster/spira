@@ -285,7 +285,7 @@ mod tests {
     }
 
     /// A timing per probe of [`PROBES`], as the task times them: a probe with no cost could not run.
-    fn timed(costs: &[(&str, u64)]) -> Vec<Timing> {
+    fn timings_of(costs: &[(&str, u64)]) -> Vec<Timing> {
         parse_probes(PROBES)
             .unwrap()
             .iter()
@@ -299,7 +299,7 @@ mod tests {
     fn run(costs: &[(&str, u64)], limit: u64) -> Vec<String> {
         let prior = Health { sample_at: Some(0), ..Health::default() };
         let cfg = Settings { budget_ms: limit, interval_secs: 0, remind_secs: 1800 };
-        settle(&cfg, &prior, 60, timed(costs), Some(caller_counts(STATS))).lines
+        settle(&cfg, &prior, 60, timings_of(costs), Some(caller_counts(STATS))).lines
     }
 
     #[test_id(tdiyp5g)]
@@ -308,7 +308,7 @@ mod tests {
         let cfg = Settings { budget_ms: 500, interval_secs: 0, remind_secs: 1800 };
         let mut health = Health::default();
         let mut pass_at = |epoch: u64| {
-            let out = settle(&cfg, &health, epoch, timed(&[("list", 730), ("show", 1), ("gone", 0)]), Some(caller_counts(STATS)));
+            let out = settle(&cfg, &health, epoch, timings_of(&[("list", 730), ("show", 1), ("gone", 0)]), Some(caller_counts(STATS)));
             health = out.health;
             out.lines.len()
         };
@@ -426,7 +426,7 @@ mod tests {
     /// A pass at `epoch` when one is due.
     fn stepped(epoch: u64, prior: &Health, cost: u64) -> Option<Pass> {
         let cfg = Settings { budget_ms: 500, interval_secs: 60, remind_secs: 600 };
-        due(&cfg, prior, epoch).then(|| settle(&cfg, prior, epoch, timed(&[("list", cost), ("show", 1), ("gone", 0)]), Some(caller_counts(STATS))))
+        due(&cfg, prior, epoch).then(|| settle(&cfg, prior, epoch, timings_of(&[("list", cost), ("show", 1), ("gone", 0)]), Some(caller_counts(STATS))))
     }
 
     #[test_id(t5tiyf7)]

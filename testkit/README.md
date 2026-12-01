@@ -16,7 +16,6 @@ No program. The library's entry points:
 | `TempDir::new(tag)` | A fresh, empty, canonical scratch directory under the system temp directory, removed on drop. Derefs to `Path`. |
 | `ChildGuard::spawn(cmd)` | A child process in its own process group, killed with the whole group on drop. `pipes()`, `id()`, `kill()`. |
 | `write_exe(path, body)` | Writes an executable (mode 0755) without this process ever holding a write descriptor on it. |
-| `retry_busy(attempt)` | Re-runs an attempt while it fails with `ETXTBSY`, up to 100 times 20 ms apart. |
 | `env(edits)` → `EnvGuard` | Sets or unsets environment variables under a process-wide lock; restores them on drop. |
 | `env_read()` → `EnvReadGuard` | Holds the same lock for a test that only reads the environment. Re-entrant on one thread. |
 | `env_edits()` | How many times this thread called `env`: evidence that code under test edited no environment. |
@@ -28,8 +27,7 @@ No program. The library's entry points:
 | `index_touch_by(repo, file, read)` | Whether a git read took `index.lock` or rewrote the index while a file's cached stat data was stale. |
 | `alive(pid)`, `gone(pid)` | Whether a process has not died (a zombie has); and a bounded wait for it to die. |
 | `flock_has_waiter(lock)` | Whether the kernel lists a `flock` request queued behind the holder of a lock file. |
-| `OtlpSink::start()` | A fixture OTLP/HTTP endpoint that answers 204 until pushes stop, then returns all request bytes as text. |
-| `otlp::Sink::start()` | A second fixture endpoint that keeps request bodies and offers `expect(needles, within)`. |
+| `otlp::Sink::start()` | A fixture OTLP/HTTP endpoint that keeps request bodies and offers `expect(needles, within)`. |
 | `broker::Broker::up()` | A throwaway MQTT broker: the `mosquitto` on `PATH` running the shipped configuration on a Unix socket. |
 | `broker::Process::start(dir, conf)`, `stop_clean()` | One `mosquitto` process running a configuration the test placed itself. `stop_clean` ends it with SIGTERM and requires a clean exit, which is when a persisting broker writes its database. |
 | `broker::Subscriber::to(socket, filters)`, `to_v5`, `recv()` | An independent subscriber over MQTT 3.1.1 or 5, returned once the broker has acknowledged every filter. `recv` returns the next message. |
@@ -65,7 +63,7 @@ signalled, so a reused pid is never hit. `Drop` calls `kill` again as a backstop
 inherits open descriptors until it execs. `write_exe` therefore has a child shell write the file (`/bin/sh -c
 '/bin/cat > "$1"'`, both by absolute path so a test that changed `PATH` cannot break it), then sets the mode,
 which opens nothing. It returns after the writer has exited, so the file is complete and can be executed at
-once. `retry_busy` is for the other case, a file that the code under test wrote itself.
+once.
 
 **Environment.** `env` takes a static mutex, records each key's old value, applies the edits and returns a
 guard that restores them in reverse and releases the lock. `env_read` takes the same mutex unless the thread

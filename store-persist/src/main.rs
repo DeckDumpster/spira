@@ -148,7 +148,8 @@ fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let sink = spira_otel::metrics::MetricsSink::for_component(spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref(), "spira-store-persist");
     let operation = argv.first().map_or("none", String::as_str).to_string();
-    ExitCode::from(spira_otel::metrics::instrument(&sink, "store-persist", &operation, || i32::from(run(&argv, &sink))) as u8)
+    let metered = spira_otel::metrics::Run::on(sink.clone(), "store-persist", &operation);
+    ExitCode::from(metered.finish(i32::from(run(&argv, &sink))) as u8)
 }
 
 fn run(argv: &[String], sink: &spira_otel::metrics::MetricsSink) -> u8 {

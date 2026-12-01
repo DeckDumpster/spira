@@ -330,8 +330,8 @@ impl<'a> Run<'a> {
     fn meter_after_submit(&self, status: &str) {
         let (Some(submitted), Some(exited)) = (self.s.submitted_at, self.s.session_exited_at) else { return };
         let labels = |part: &'static str| [("part", part), ("rune", self.f()), ("status", status)];
-        spira_otel::run::seconds("dwarf_after_submit_seconds", (exited - submitted).max(0) as f64, &labels("session"));
-        spira_otel::run::seconds("dwarf_after_submit_seconds", (self.now() - exited).max(0) as f64, &labels("teardown"));
+        spira_otel::metrics::process::seconds("dwarf_after_submit_seconds", (exited - submitted).max(0) as f64, &labels("session"));
+        spira_otel::metrics::process::seconds("dwarf_after_submit_seconds", (self.now() - exited).max(0) as f64, &labels("teardown"));
     }
 
     /// The last `n` `done` lines this bead has in the ledger, a held worktree and a refused
@@ -414,7 +414,7 @@ impl<'a> Run<'a> {
                 self.log(&format!("{}: {id} rejected {} times — claim runs on {model}", self.f(), st.rejections));
                 self.record_fact(fact_kind::ESCALATED, &format!("model={model} rejections={}", st.rejections));
                 self.s.rejection_brief = escalation::history_brief(&st.history, &model);
-                spira_otel::run::event("escalated", &[("rune", self.f()), ("model", &model)]);
+                spira_otel::metrics::process::event("escalated", &[("rune", self.f()), ("model", &model)]);
                 self.s.model_override = Some(model);
                 None
             }
@@ -423,7 +423,7 @@ impl<'a> Run<'a> {
                 None
             }
             Tier::Hold => {
-                spira_otel::run::event("held", &[("rune", self.f())]);
+                spira_otel::metrics::process::event("held", &[("rune", self.f())]);
                 self.release_unjudged("escalation-hold");
                 let reason = escalation::hold_reason(st.stronger_rejections);
                 self.record_fact(fact_kind::ESCALATED, &format!("hold rejections={}", st.stronger_rejections));
@@ -518,7 +518,7 @@ impl<'a> Run<'a> {
             return self.dry_run();
         }
         if let Err(code) = self.claim() { return code }
-        spira_otel::run::event("call", &[("rune", self.f())]);
+        spira_otel::metrics::process::event("call", &[("rune", self.f())]);
         // ---- armed: every exit from here runs the teardown ----
         let rc = std::thread::scope(|sc| {
             let done = self.work(sc);
@@ -1471,7 +1471,7 @@ impl<'a> Run<'a> {
             Some(m) => m.clone(),
             None => conf::persona_model(self.f(), &self.conf.s("SPIRA_TOML"))?,
         };
-        spira_otel::run::event("attempt", &[("rune", self.f()), ("model", &model), ("rework", if self.s.model_override.is_some() { "escalated" } else { "first" })]);
+        spira_otel::metrics::process::event("attempt", &[("rune", self.f()), ("model", &model), ("rework", if self.s.model_override.is_some() { "escalated" } else { "first" })]);
         let mut a = s(&["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--system-prompt-snapshot", "on", flag, &sys_file.display().to_string()]);
         a.extend(s(&["--model", &model, "--allowedTools", &self.rune.tools, "--dangerously-skip-permissions"]));
         if self.rune.project_instructions == "none" {

@@ -21,7 +21,7 @@ use spira_world::{proc, sysctl};
 
 fn fatal(msg: &str) -> ! {
     eprintln!("{msg}");
-    spira_otel::oneshot::exit(1);
+    spira_otel::metrics::process::finish_and_exit(1);
 }
 
 fn epoch() -> u64 {
@@ -294,14 +294,14 @@ fn main() {
         Ok(Parsed::Run(a)) => a,
         Ok(Parsed::Help) => {
             print!("{}", slay::usage_text());
-            spira_otel::oneshot::exit(0);
+            spira_otel::metrics::process::finish_and_exit(0);
         }
         Err(e) => {
             eprint!("{}", e.message());
-            spira_otel::oneshot::exit(2);
+            spira_otel::metrics::process::finish_and_exit(2);
         }
     };
-    spira_otel::oneshot::begin(spira_config::process::metrics_endpoint().as_deref(), "spira-slay", "slay");
+    spira_otel::metrics::process::begin(spira_config::process::metrics_endpoint().as_deref(), "spira-slay", "slay");
     let run = spira_world::spira_run().unwrap_or_else(|e| fatal(&format!("spira: FATAL slay: {e}")));
     let submitted_label = spira_config::process::cfg("SPIRA_SUBMITTED_LABEL").unwrap_or_else(|e| fatal(&format!("slay.sh: FATAL: {e}")));
     let home = spira_world::locate_home().unwrap_or_else(|| fatal("slay.sh: cannot locate lib.sh — the bead's claim, note and work were NOT touched"));
@@ -324,9 +324,9 @@ fn main() {
         eprintln!("{l}");
     }
     if report.code == 0 {
-        spira_otel::oneshot::end(0);
+        spira_otel::metrics::process::finish(0);
     }
-    spira_otel::oneshot::exit(report.code);
+    spira_otel::metrics::process::finish_and_exit(report.code);
 }
 
 #[cfg(test)]

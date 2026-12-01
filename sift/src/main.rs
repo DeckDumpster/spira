@@ -55,18 +55,18 @@ fn main() -> ExitCode {
         eprintln!("sift: {e}");
         std::process::exit(2);
     }
-    spira_otel::run::begin("sift", spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref());
+    spira_otel::metrics::process::begin_with("sift", || spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok());
     match run() {
         Ok(out) => {
             if !out.is_empty() {
                 println!("{out}");
             }
-            spira_otel::run::finish(0);
+            spira_otel::metrics::process::finish(0);
             ExitCode::SUCCESS
         }
         Err((code, msg)) => {
             eprintln!("{msg}");
-            spira_otel::run::finish(i32::from(code));
+            spira_otel::metrics::process::finish(i32::from(code));
             ExitCode::from(code)
         }
     }

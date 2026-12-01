@@ -34,7 +34,7 @@ fn main() {
     let cmd = args.next().unwrap_or_default();
     let rest: Vec<String> = args.collect();
 
-    spira_otel::oneshot::begin(spira_config::process::metrics_endpoint().as_deref(), "spira-bead", &cmd);
+    spira_otel::metrics::process::begin(spira_config::process::metrics_endpoint().as_deref(), "spira-bead", &cmd);
     let rc = match cmd.as_str() {
         "file" => cmd_file(&home, &rest),
         "pilgrimage" => cmd_pilgrimage(&home, &rest),
@@ -70,7 +70,7 @@ fn main() {
             2
         }
     };
-    spira_otel::oneshot::exit(rc);
+    spira_otel::metrics::process::finish_and_exit(rc);
 }
 
 // =========================================================================================
@@ -444,7 +444,7 @@ const GITHUB_REF_PREFIX: &str = "github:";
 /// and its row.
 fn skuld_gate(op: &str, title: &str, body: &str, drafted_by: Option<&str>) -> Result<(String, bead::ShowRow), i32> {
     let refuse = |why: String| {
-        spira_otel::oneshot::event("spira_skuld_refusals", 1, &[("op", op)]);
+        spira_otel::metrics::process::count("spira_skuld_refusals", 1, &[("op", op)]);
         eprintln!("bead: refusing: {why}");
         Err(2)
     };
@@ -621,7 +621,7 @@ fn cfg_label(key: &str) -> String {
         Ok(v) => v,
         Err(e) => {
             eprintln!("bead: {e}");
-            spira_otel::oneshot::exit(1);
+            spira_otel::metrics::process::finish_and_exit(1);
         }
     }
 }
@@ -1034,7 +1034,7 @@ fn cmd_file(home: &str, args: &[String]) -> i32 {
         }
         let rc = door_create(&mut std::io::stdout(), &bd_args, create_body.as_deref(), incident_parent, &bead::filing::blockers(stack_after.as_deref(), &depends_on), Some(&title_for_row), Some(&title_for_row), express, tip.as_deref().zip(checkout.as_deref()), Some(repo.as_str()), request_id.as_deref());
         if rc == 0 {
-            spira_otel::oneshot::event("spira_beads_filed", 1, &[("persona", &for_rune), ("repo", &repo), ("kind", "work")]);
+            spira_otel::metrics::process::count("spira_beads_filed", 1, &[("persona", &for_rune), ("repo", &repo), ("kind", "work")]);
         }
         rc
     } else {
@@ -1095,7 +1095,7 @@ fn cmd_file(home: &str, args: &[String]) -> i32 {
         }
         let rc = door_create(&mut std::io::stdout(), &bd_args, create_body.as_deref(), incident_parent, &[], None, Some(&title_for_lookup), express, None, None, None);
         if rc == 0 {
-            spira_otel::oneshot::event("spira_beads_filed", 1, &[("persona", ""), ("repo", repo.as_deref().unwrap_or("")), ("kind", &kind)]);
+            spira_otel::metrics::process::count("spira_beads_filed", 1, &[("persona", ""), ("repo", repo.as_deref().unwrap_or("")), ("kind", &kind)]);
         }
         rc
     }

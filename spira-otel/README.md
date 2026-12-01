@@ -18,9 +18,8 @@ No program. The modules, and what other crates use them for:
 |---|---|---|
 | crate root | `Sink::buffered`, `Sink::emit(&Call)`, `Sink::flush`, `dropped`, `span_request`, `utc_date`, `dir_of`, `exit::ExitCode` | One span per served call, queued and pushed to the Collector. Used by the lifecycle controller. |
 | `metrics` | `MetricsSink::{new, for_component, push, try_push, try_push_series}`, `Point`, `Series`, `push_failed` | Metric samples pushed straight to the metrics store. |
-| `metrics` (run helpers) | `instrument`, `instrument_result`, `instrument_with`, `Run::{begin, end, end_with}`, `timed`, `timed_as`, `sink_for`, `operation`, `outcome_of`, `outcome_of_exit`, `run::{RunMeter, metered_code, metered_exit, operation_label, verb}` | Several wrappers that push one "this component ran" sample pair. |
-| `run` | `begin`, `begin_with`, `operation`, `event`, `seconds`, `phase`, `finish`, `discard` | Process-global run metrics for a command-line program, with an `atexit` backstop and optional phase timing. |
-| `oneshot` | `begin`, `operation`, `event`, `end`, `finish`, `exit` | A simpler process-global variant for one-shot programs. |
+| `metrics` (runs) | `Run::{begin, on, end, end_with, finish, finish_exit, event, count, seconds, set_endpoint, set_operation}`, `sink_for`, `operation`, `verb`, `outcome_of`, `outcome_of_exit` | The one meter of a component's run or unit of work. |
+| `metrics::process` | `begin`, `begin_with`, `operation`, `event`, `count`, `seconds`, `phase`, `finish`, `finish_exit`, `finish_and_exit`, `discard` | The one `Run` of a command-line process, with an `atexit` backstop and optional phase timing. |
 | `logs` | `LogSink`, `LogQueue`, `LogPush`, `Attr`, `read_all`, `dropped`, `queue_dropped`, `push_failed` | Log records, appended to a file the Collector tails or pushed to the Collector. |
 | `vlogs` | `Shipper`, `Logs`, `LogsError`, `Stats`, `transition_record`, `transitions_filter`, `transitions_window`, `bead_id` | Ships JSON records to VictoriaLogs and runs LogsQL counts against it. |
 | `query` | `Store`, `Exported`, `QueryError` | Reads series back from the metrics store's export endpoint. |
@@ -28,7 +27,7 @@ No program. The modules, and what other crates use them for:
 | `ops` | `emit`, `Op`, `Cost`, `EVENT`, `ops_query` | The `op.done` log record for a heavy operation. |
 | `testresult` | `Result`, `Tier`, `Outcome`, `attrs`, `suite_results`, `Logs::{flips, rates, has_test_result, test_summary}` | The `test.result` log record and the queries over it. |
 | `cgroup` | `read`, `Counters`, `DiskIo`, `Mark::{own, cost_since}` | Parses a cgroup directory's CPU, IO and pid counters. |
-| `fixture`, `metrics::fixture`, `metrics::run::fixture_sink*`, `vlogs::fake` | `Sink`, `FakeStore`, `Collector`, `Capture`, `FakeLogs` | Test doubles for the three back ends. |
+| `fixture`, `metrics::fixture`, `vlogs::fake` | `Sink`, `FakeStore`, `Collector`, `Capture`, `FakeLogs` | Test doubles for the three back ends. |
 
 The crate reads no configuration. Callers resolve `SPIRA_METRICS_ENDPOINT` (metrics store, `host:port`),
 `SPIRA_VICTORIALOGS_URL` and the Collector's address through [`spira-config`](../spira-config/README.md) and
@@ -36,14 +35,17 @@ pass them in. An empty or absent metrics endpoint disables `MetricsSink::push` s
 variables are read directly, both set by a caller timing the process: `PERFWATCH_PHASES` (print phase timings
 at exit) and `PERFWATCH_T0_US` (the caller's start stamp).
 
-Metric names the helpers emit:
+Metric names a run emits:
 
-| Helper | Count | Duration | Labels |
-|---|---|---|---|
-| `run` | `spira_component_runs` | `spira_component_run_seconds` | `component`, `operation`, `outcome`, `error_class` |
-| `run::event` | `spira_component_events` | | `component`, `operation`, `kind`, caller's |
-| `oneshot`, `metrics::Run`, `metrics::timed`, `metrics::run::RunMeter` | `spira_component_invocations` | `spira_component_duration_seconds` | `component`, `operation`, `outcome` (`oneshot` adds `error_class`) |
-| `metrics::instrument*` | `spira_component_invocations` | `spira_component_run_seconds` | `component`, `operation`, `outcome` (`ok` or `exit_<code>`) |
+| Call | Series | Labels |
+|---|---|---|
+| ending a `Run` | `spira_component_invocations`, `spira_component_duration_seconds`, any `end_with` extras | `component`, `operation`, `outcome`, and `error_class` (`exit_<code>`, or `exit_unrecorded`) on a failure that has one |
+| `event` | `spira_component_events` | `component`, `operation`, `kind`, caller's |
+| `count`, `seconds` | the caller's name | `component`, `operation`, caller's |
+
+`outcome` is `ok` or `error`, except where a caller passes its own bounded class to `end`. The OTLP service name is
+`spira-<component>` for `Run::begin` and `process::begin_with`, and the component itself for `process::begin`. A unit test reads every shipped
+dashboard and refuses a `spira_component_*` name outside these.
 
 ## State it owns
 
@@ -69,14 +71,16 @@ OTLP service name is the sink's `service`. `try_push_series` sends `Series` valu
 timestamps and labels, for a producer replaying records that happened earlier; unlike `push` it returns the
 error, for callers whose record has no other copy.
 
-**Run metrics.** `run::begin(component, endpoint)` stores a `Run` in a process-wide slot and registers an
-`atexit` hook. `finish(code)` takes the run and pushes one count and one duration, with `outcome` `ok` or
-`error` and `error_class` `exit_<code>`. If the process leaves through a deep `process::exit` without calling
-`finish`, the hook pushes the run with `error_class="exit_unrecorded"`. `discard` ends the run with no push,
-for a hot read path. The push deadline is 250 ms. When `PERFWATCH_PHASES` is set, the run prints
-`PERFWATCH_PHASES=name=ms,...` and `PERFWATCH_END_US=<epoch µs>` to stderr at exit: phases recorded with
-`phase`, a computed `client` remainder and the `push` time; given `PERFWATCH_T0_US`, also `spawn`, `load` and
-`config` derived from the process start time in `/proc/self/stat`.
+**Run metrics.** `Run::finish(code)` pushes one count and one duration and returns the code. A run built with
+no endpoint can be given one by `set_endpoint` before it ends, for a config that resolves only during the work.
+`process::begin(endpoint, component, operation)` stores a `Run` in a process-wide slot and registers an
+`atexit` hook. `process::finish(code)` takes the run and ends it. If the process leaves through a deep
+`process::exit` without finishing, the hook pushes the run with `error_class="exit_unrecorded"`. `discard`
+ends the run with no push, for a hot read path. The process run's push deadline is 250 ms; `Run::begin` allows 1 s, `set_endpoint` 2 s, and `Run::on` keeps
+its caller's sink. When `PERFWATCH_PHASES` is set, the process run prints `PERFWATCH_PHASES=name=ms,...` and
+`PERFWATCH_END_US=<epoch µs>` to stderr at exit: phases recorded with `phase`, a computed `client` remainder
+and the `push` time; given `PERFWATCH_T0_US`, also `spawn`, `load` and `config` derived from the process start
+time in `/proc/self/stat`.
 
 **The bounded queue.** `push::Push<T>` is one queue and one writer thread, shared by the span sink and
 `LogPush`. `emit` never blocks: an item is refused and counted when the queue is closed or an item or byte
@@ -127,7 +131,7 @@ Write paths do not return errors (except `try_push`, `try_push_series`, `LogSink
 | `LogQueue::emit`, `LogPush::emit` | Queue full or closed | Record lost | `logs::queue_dropped()` |
 | `LogPush` writer | Post fails | Batch lost | `logs::push_failed()` |
 | `Shipper::ship` | Queue full / post fails | Record or batch lost | `ShipCounts::dropped()` / `failed()` |
-| `run` | Process exits without `finish` | Run pushed as `exit_unrecorded` | The metric's `error_class` |
+| `metrics::process` | Process exits without `finish` | Run pushed as `exit_unrecorded` | The metric's `error_class` |
 
 Read paths return named errors whose `Display` begins with a stable name:
 
@@ -147,7 +151,7 @@ All of them clear when the store is reachable and configured again; nothing is c
 Unit tests in every module, all against loopback listeners. The span sink is tested with `fixture::Collector`,
 which can hold a request unanswered to prove `emit` returns, batches form, the byte bound drops, and a slow
 Collector is counted. `push` is tested with a scripted send closure. Metrics tests decode pushes with
-`fixture::Sink`, `metrics::fixture::Capture` or the one-shot `fixture_sink` variants. `query` and `vlogs` tests
+`fixture::Sink`, `metrics::fixture::Capture` or its one-shot `fixture_sink` variants. `query` and `vlogs` tests
 serve canned HTTP answers; `vlogs::fake::FakeLogs` records inserts and answers queries from a script.
 `fixture::FakeStore` accepts OTLP pushes and answers `/api/v1/export` with equality and alternation selectors;
 [`tsd`](../tsd/README.md) has an integration test that checks it against a real VictoriaMetrics container.

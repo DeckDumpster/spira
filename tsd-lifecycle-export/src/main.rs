@@ -19,10 +19,12 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mode = args.first().map(String::as_str);
     let sink = spira_otel::metrics::MetricsSink::for_component(spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref(), "spira-tsd-lifecycle-export");
-    let result = spira_otel::metrics::instrument_result(&sink, "tsd-lifecycle-export", mode.unwrap_or("none"), || match mode {
+    let metered = spira_otel::metrics::Run::on(sink, "tsd-lifecycle-export", mode.unwrap_or("none"));
+    let result = match mode {
         Some("lifecycle") => run_lifecycle(),
         _ => Err("usage: tsd-lifecycle-export lifecycle".to_string()),
-    });
+    };
+    metered.finish(i32::from(result.is_err()));
     if let Err(e) = result {
         eprintln!("tsd-lifecycle-export: {e}");
         std::process::exit(1);

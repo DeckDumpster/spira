@@ -175,9 +175,9 @@ fn run_bash_stdin() -> i32 {
 }
 
 fn main() {
-    spira_otel::run::begin("dwarf", spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref());
+    spira_otel::metrics::process::begin_with("dwarf", || spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok());
     let t0 = util::now_epoch();
-    spira_otel::run::operation(&operation_of(&std::env::args().skip(1).collect::<Vec<_>>()));
+    spira_otel::metrics::process::operation(&operation_of(&std::env::args().skip(1).collect::<Vec<_>>()));
     let args: Vec<String> = std::env::args().skip(1).collect();
     // `dwarf dwarf-named <pidfile>` (wave 4.23, sp-0ffox): lib.sh's own one-line shim target
     // for `dwarf_named` — the only caller left after dwarf_name_take's in-process switch is
@@ -188,22 +188,22 @@ fn main() {
             fatal("usage: dwarf dwarf-named <pidfile>");
         };
         print!("{}", dwarf::naming::dwarf_named(Path::new(pf)));
-        { let code = 0; spira_otel::run::finish(code); std::process::exit(code) };
+        { let code = 0; spira_otel::metrics::process::finish(code); std::process::exit(code) };
     }
     if args.first().map(String::as_str) == Some("fast-tier") {
-        { let code = run_fast_tier(&args[1..]); spira_otel::run::finish(code); std::process::exit(code) };
+        { let code = run_fast_tier(&args[1..]); spira_otel::metrics::process::finish(code); std::process::exit(code) };
     }
     if args.first().map(String::as_str) == Some("search-fence") {
-        { let code = run_search_fence(&args[1..]); spira_otel::run::finish(code); std::process::exit(code) };
+        { let code = run_search_fence(&args[1..]); spira_otel::metrics::process::finish(code); std::process::exit(code) };
     }
     if args.first().map(String::as_str) == Some("bash-stdin") {
-        { let code = run_bash_stdin(); spira_otel::run::finish(code); std::process::exit(code) };
+        { let code = run_bash_stdin(); spira_otel::metrics::process::finish(code); std::process::exit(code) };
     }
     if args.first().map(String::as_str) == Some("stop") {
-        { let code = run_stop(&args[1..]); spira_otel::run::finish(code); std::process::exit(code) };
+        { let code = run_stop(&args[1..]); spira_otel::metrics::process::finish(code); std::process::exit(code) };
     }
     if args.first().map(String::as_str) == Some("capacity") {
-        { let code = run_capacity(&args[1..]); spira_otel::run::finish(code); std::process::exit(code) };
+        { let code = run_capacity(&args[1..]); spira_otel::metrics::process::finish(code); std::process::exit(code) };
     }
     let mut cli = match parse(&args) {
         Ok(c) => c,
@@ -260,7 +260,7 @@ fn main() {
         let call_bin = original.get("SPIRA_CALL").cloned().filter(|s| !s.is_empty()).unwrap_or_else(|| "systemd-run".to_string());
         let call_argv = dwarf::escape::call_argv(&home, &cli.rune, None).unwrap_or_else(|e| fatal(&format!("dwarf: {e}")));
         let rc = dwarf::escape::run(&seam, &exec, &env, &sink, &conf, &call_bin, &call_argv, &home, &cli.rune, cli.escape_dry_run, util::now_epoch());
-        { let code = rc; spira_otel::run::finish(code); std::process::exit(code) };
+        { let code = rc; spira_otel::metrics::process::finish(code); std::process::exit(code) };
     }
     if let Some(req) = &cli.direct {
         let exec = RealExec { env: &env, timeout: None };
@@ -273,7 +273,7 @@ fn main() {
         let dwarf_path = dwarf::escape::find_on_path(&path, "dwarf", dwarf::escape::is_executable);
         let call_bin = original.get("SPIRA_CALL").cloned().filter(|s| !s.is_empty()).unwrap_or_else(|| "systemd-run".to_string());
         let rc = dwarf::direct::run(&exec, &StdSink, &|d| std::thread::sleep(d), &conf.run, req, &home, dwarf_path.as_deref(), &call_bin, &call_argv, util::now_epoch());
-        { let code = rc; spira_otel::run::finish(code); std::process::exit(code) };
+        { let code = rc; spira_otel::metrics::process::finish(code); std::process::exit(code) };
     }
     let bd = BdCli {
         // Not a registered config key — `Conf::or`, not the strict `Conf::s`.
@@ -307,7 +307,7 @@ fn main() {
         s: State::default(),
     };
     let code = run.main();
-    { spira_otel::run::finish(code); std::process::exit(code) };
+    { spira_otel::metrics::process::finish(code); std::process::exit(code) };
 }
 
 /// The bounded operation label of an argv: a subcommand, `escape`, or the run mode.

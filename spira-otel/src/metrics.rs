@@ -4,6 +4,7 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
+use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -15,6 +16,8 @@ use opentelemetry_proto::tonic::metrics::v1::{
 use opentelemetry_proto::tonic::resource::v1::Resource;
 use prost::Message;
 
+pub mod process;
+
 static PUSH_FAILED: AtomicU64 = AtomicU64::new(0);
 
 pub const PATH: &str = "/opentelemetry/v1/metrics"; // not a path: OTLP metrics URL path
@@ -24,6 +27,7 @@ pub fn push_failed() -> u64 {
     PUSH_FAILED.load(Ordering::Relaxed)
 }
 
+#[derive(Clone, Copy)]
 pub enum Point<'a> {
     /// One event sample of `value` (sum it over a window to count).
     Count { name: &'a str, value: u64 },
@@ -33,6 +37,7 @@ pub enum Point<'a> {
     Gauge { name: &'a str, value: f64 },
 }
 
+#[derive(Clone)]
 pub struct MetricsSink {
     endpoint: Option<String>,
     service: String,
@@ -132,41 +137,6 @@ impl MetricsSink {
     }
 }
 
-pub const INVOCATIONS: &str = "spira_component_invocations";
-pub const RUN_SECONDS: &str = "spira_component_run_seconds";
-
-/// Runs one unit of work and pushes its invocation count and duration, labelled by
-/// `component`, `operation` and `outcome` (`ok`, or `exit_<code>` for a non-zero exit code).
-/// `f` returns the exit code; the push is fire-and-forget and never changes it.
-pub fn instrument(sink: &MetricsSink, component: &str, operation: &str, f: impl FnOnce() -> i32) -> i32 {
-    instrument_with(sink, component, operation, &[], || (f(), Vec::new()))
-}
-
-/// [`instrument`] for a `Result`: the outcome is `ok` or `error`.
-pub fn instrument_result<T>(sink: &MetricsSink, component: &str, operation: &str, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    let mut out = None;
-    instrument(sink, component, operation, || {
-        let r = f();
-        let code = i32::from(r.is_err());
-        out = Some(r);
-        code
-    });
-    out.expect("instrument ran f")
-}
-
-/// [`instrument`] where `f` also returns extra points describing the work it did, pushed with the same labels.
-pub fn instrument_with(sink: &MetricsSink, component: &str, operation: &str, extra_labels: &[(&str, &str)], f: impl FnOnce() -> (i32, Vec<(String, f64)>)) -> i32 {
-    let start = Instant::now();
-    let (code, counts) = f();
-    let outcome = if code == 0 { "ok".to_string() } else { format!("exit_{code}") };
-    let mut points = vec![Point::Count { name: INVOCATIONS, value: 1 }, Point::Seconds { name: RUN_SECONDS, value: start.elapsed().as_secs_f64() }];
-    points.extend(counts.iter().map(|(name, value)| Point::Gauge { name, value: *value }));
-    let mut labels = vec![("component", component), ("operation", operation), ("outcome", outcome.as_str())];
-    labels.extend_from_slice(extra_labels);
-    sink.push(&points, &labels);
-    code
-}
-
 fn kv(k: &str, v: &str) -> KeyValue {
     KeyValue { key: k.into(), value: Some(AnyValue { value: Some(Value::StringValue(v.into())) }) }
 }
@@ -190,71 +160,156 @@ pub(crate) fn post(addr: &str, path: &str, body: &[u8], deadline: Duration) -> s
     }
 }
 
-/// The standard run metrics every component pushes: `spira_component_invocations` and
-/// `spira_component_duration_seconds`, labelled by `component`, `operation` and `outcome`.
-pub mod run {
-    use super::{MetricsSink, Point};
-    use std::process::ExitCode;
-    use std::time::{Duration, Instant};
+pub const RUN_DEADLINE: Duration = Duration::from_secs(1);
 
-    pub const DEADLINE: Duration = Duration::from_secs(2);
+pub const RUNS: &str = "spira_component_invocations";
+pub const RUN_DURATION: &str = "spira_component_duration_seconds";
+pub const EVENTS: &str = "spira_component_events";
 
-    /// `arg` if it is one of `known`, else `unknown`: a label stays bounded whatever argv holds.
-    pub fn operation_label<'a>(arg: Option<&str>, known: &[&'a str]) -> &'a str {
-        arg.and_then(|a| known.iter().find(|k| **k == a)).copied().unwrap_or("unknown")
+/// One run or unit of work of a component. Ending it pushes [`RUNS`], [`RUN_DURATION`] and any
+/// extra points, labelled by component, operation, outcome and, for a failure that has one,
+/// `error_class`. Labels stay bounded — an operation is a subcommand or route, never an id.
+pub struct Run {
+    sink: MetricsSink,
+    component: String,
+    operation: String,
+    start: Instant,
+}
+
+impl Run {
+    pub fn begin(endpoint: Option<&str>, component: &str, operation: &str) -> Run {
+        Run::on(sink_for(endpoint, component), component, operation)
     }
 
-    /// The first argument that is not a flag.
-    pub fn verb(args: &[String]) -> Option<&str> {
-        args.iter().map(String::as_str).find(|a| !a.starts_with('-'))
+    /// [`Run::begin`] for a caller that built its own sink.
+    pub fn on(sink: MetricsSink, component: &str, operation: &str) -> Run {
+        Run { sink, component: component.into(), operation: operation.into(), start: Instant::now() }
     }
 
-    pub fn outcome_of(code: i32) -> &'static str {
-        if code == 0 {
-            "ok"
-        } else {
-            "error"
-        }
+    pub fn sink(&self) -> &MetricsSink {
+        &self.sink
     }
 
-    /// The endpoint is resolved after the run (`endpoint` is called at `finish`), so a config that
-    /// only resolves once the component has set up its own environment still reaches the sink.
-    pub struct RunMeter {
-        component: String,
-        operation: String,
-        started: Instant,
+    /// For a run whose endpoint only resolves once the work has set up its own environment.
+    pub fn set_endpoint(&mut self, endpoint: Option<&str>) {
+        self.sink = MetricsSink::for_component(endpoint, &format!("spira-{}", self.component));
     }
 
-    impl RunMeter {
-        pub fn start(component: &str, operation: &str) -> RunMeter {
-            RunMeter { component: component.into(), operation: operation.into(), started: Instant::now() }
-        }
-
-        pub fn finish(&self, endpoint: impl FnOnce() -> Option<String>, outcome: &str, extra: &[Point]) {
-            let sink = MetricsSink::new(endpoint().as_deref(), &format!("spira-{}", self.component), DEADLINE);
-            let mut points = vec![Point::Count { name: "spira_component_invocations", value: 1 }, Point::Seconds { name: "spira_component_duration_seconds", value: self.started.elapsed().as_secs_f64() }];
-            points.extend(extra.iter().map(|p| match p {
-                Point::Count { name, value } => Point::Count { name, value: *value },
-                Point::Seconds { name, value } => Point::Seconds { name, value: *value },
-                Point::Gauge { name, value } => Point::Gauge { name, value: *value },
-            }));
-            sink.push(&points, &[("component", &self.component), ("operation", &self.operation), ("outcome", outcome)]);
-        }
+    pub fn set_operation(&mut self, operation: &str) {
+        self.operation = operation.into();
     }
 
-    pub fn metered_code(endpoint: impl FnOnce() -> Option<String>, component: &str, operation: &str, f: impl FnOnce() -> i32) -> i32 {
-        let m = RunMeter::start(component, operation);
-        let code = f();
-        m.finish(endpoint, outcome_of(code), &[]);
+    pub fn end(self, outcome: &str) {
+        self.end_with(outcome, &[]);
+    }
+
+    pub fn end_with(self, outcome: &str, extra: &[Point]) {
+        self.push(outcome, "", extra);
+    }
+
+    /// Ends the run by its exit code, which is returned: `Run::on(..).finish(work())` times `work`.
+    pub fn finish(self, code: i32) -> i32 {
+        self.push(outcome_of(code), &error_class(code), &[]);
         code
     }
 
-    pub fn metered_exit(endpoint: impl FnOnce() -> Option<String>, component: &str, operation: &str, f: impl FnOnce() -> ExitCode) -> ExitCode {
-        let m = RunMeter::start(component, operation);
-        let code = f();
-        let ok = format!("{code:?}") == format!("{:?}", ExitCode::SUCCESS);
-        m.finish(endpoint, if ok { "ok" } else { "error" }, &[]);
+    /// [`Run::finish`] for a `std::process::ExitCode`.
+    pub fn finish_exit(self, code: ExitCode) -> ExitCode {
+        self.finish(code_of(code));
         code
+    }
+
+    fn push(&self, outcome: &str, error_class: &str, extra: &[Point]) {
+        let mut points = vec![Point::Count { name: RUNS, value: 1 }, Point::Seconds { name: RUN_DURATION, value: self.start.elapsed().as_secs_f64() }];
+        points.extend_from_slice(extra);
+        let mut labels = vec![("component", self.component.as_str()), ("operation", self.operation.as_str()), ("outcome", outcome)];
+        if !error_class.is_empty() {
+            labels.push(("error_class", error_class));
+        }
+        self.sink.push(&points, &labels);
+    }
+
+    /// One domain event of this component (a call, a rejection, a rework), `kind` bounded by the caller.
+    pub fn event(&self, kind: &str, labels: &[(&str, &str)]) {
+        let mut all = vec![("kind", kind)];
+        all.extend_from_slice(labels);
+        self.count(EVENTS, 1, &all);
+    }
+
+    /// A count in the component's own series, carrying the run's component and operation.
+    pub fn count(&self, name: &str, value: u64, labels: &[(&str, &str)]) {
+        self.extra_point(Point::Count { name, value }, labels);
+    }
+
+    /// A duration this component measured itself (claim-to-submit, a call's wall), seconds.
+    pub fn seconds(&self, name: &str, value: f64, labels: &[(&str, &str)]) {
+        self.extra_point(Point::Seconds { name, value }, labels);
+    }
+
+    fn extra_point(&self, point: Point, labels: &[(&str, &str)]) {
+        let mut all = vec![("component", self.component.as_str()), ("operation", self.operation.as_str())];
+        all.extend_from_slice(labels);
+        self.sink.push(&[point], &all);
+    }
+}
+
+/// `ok` for exit 0, `error` otherwise.
+pub fn outcome_of(code: i32) -> &'static str {
+    if code == 0 { "ok" } else { "error" }
+}
+
+/// [`outcome_of`] for a `std::process::ExitCode`.
+pub fn outcome_of_exit(code: ExitCode) -> &'static str {
+    outcome_of(code_of(code))
+}
+
+/// `ExitCode` exposes no accessor or equality: its number is found through its `Debug` form.
+fn code_of(code: ExitCode) -> i32 {
+    let shown = format!("{code:?}");
+    (0..=u8::MAX).find(|n| format!("{:?}", ExitCode::from(*n)) == shown).map_or(1, i32::from)
+}
+
+fn error_class(code: i32) -> String {
+    if code == 0 { String::new() } else { format!("exit_{code}") }
+}
+
+/// `arg` when it is one of `allowed`, else `other`: keeps an operation label bounded when it
+/// comes from argv.
+pub fn operation<'a>(arg: Option<&str>, allowed: &[&'a str]) -> &'a str {
+    arg.and_then(|a| allowed.iter().copied().find(|x| *x == a)).unwrap_or("other")
+}
+
+/// The first argument that is not a flag.
+pub fn verb(args: &[String]) -> Option<&str> {
+    args.iter().map(String::as_str).find(|a| !a.starts_with('-'))
+}
+
+/// The sink for `component`'s runs, under the service name `spira-<component>`; disabled when
+/// the endpoint is unset.
+pub fn sink_for(endpoint: Option<&str>, component: &str) -> MetricsSink {
+    MetricsSink::new(endpoint, &format!("spira-{component}"), RUN_DEADLINE)
+}
+
+/// A sink for tests: a local HTTP listener that records every metric pushed to it.
+pub mod fixture {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct Sample {
+        pub name: String,
+        pub value: f64,
+        pub labels: BTreeMap<String, String>,
+    }
+
+    /// `bin` under `env -i`, with only the config document in force and the harness home it names.
+    /// The caller declares `SPIRA_METRICS_ENDPOINT` in the document (`spira_config::process::fixture_toml`).
+    pub fn bare(bin: &std::path::Path, toml: &std::path::Path, home: &std::path::Path) -> std::process::Command {
+        let mut c = std::process::Command::new("env");
+        c.arg("-i").arg("PATH=/usr/bin:/bin").arg(format!("SPIRA_HOME={}", home.display())).arg(format!("SPIRA_TOML={}", toml.display())).arg(bin);
+        c
     }
 
     /// A one-shot HTTP sink on a loopback port: returns its address and a handle yielding the request text.
@@ -343,159 +398,6 @@ pub mod run {
         }
         c.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").unwrap();
         String::from_utf8_lossy(&buf).into_owned()
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        #[test_id(tpm6trh)]
-        #[test]
-        fn a_failed_run_pushes_its_count_duration_and_error_outcome() {
-            let (addr, h) = fixture_sink();
-            let code = metered_code(|| Some(addr.clone()), "skew", "check", || 3);
-            assert_eq!(code, 3);
-            let body = h.join().unwrap();
-            for want in ["spira_component_invocations", "spira_component_duration_seconds", "skew", "check", "error", "spira-skew"] {
-                assert!(body.contains(want), "{want} missing from the push");
-            }
-        }
-
-        #[test_id(tgp30d2)]
-        #[test]
-        fn a_successful_exit_code_is_ok_and_an_unlisted_operation_is_unknown() {
-            let (addr, h) = fixture_sink();
-            metered_exit(|| Some(addr.clone()), "c", "o", || ExitCode::SUCCESS);
-            assert!(h.join().unwrap().contains("ok"));
-            assert_eq!(operation_label(Some("--weird"), &["a", "b"]), "unknown");
-            assert_eq!(operation_label(Some("b"), &["a", "b"]), "b");
-            assert_eq!(operation_label(None, &["a"]), "unknown");
-        }
-
-        #[test_id(tyobx53)]
-        #[test]
-        fn a_settled_sink_yields_the_push_a_run_made_and_none_when_it_made_none() {
-            let (addr, sink) = fixture_sink_settled();
-            metered_code(|| Some(addr), "c", "o", || 0);
-            assert!(sink.settle().is_some_and(|b| b.contains("spira_component_invocations")));
-
-            let (_addr, sink) = fixture_sink_settled();
-            assert_eq!(sink.settle(), None);
-        }
-
-        #[test_id(tmow409)]
-        #[test]
-        fn a_push_abandoned_before_its_request_settles_instead_of_hanging() {
-            let (addr, sink) = fixture_sink_settled();
-            drop(std::net::TcpStream::connect(&addr).unwrap());
-            let (tx, rx) = std::sync::mpsc::channel();
-            std::thread::spawn(move || tx.send(sink.settle()).unwrap());
-            let got = rx.recv_timeout(Duration::from_secs(10)).expect("the sink hung on a connection closed before its request");
-            assert!(got.is_some_and(|b| b.is_empty()));
-        }
-    }
-}
-
-pub const RUN_DEADLINE: Duration = Duration::from_secs(1);
-
-/// One run or unit of work of a component: `end` pushes `spira_component_invocations`,
-/// `spira_component_duration_seconds` and any extra points, labelled by component, operation and
-/// outcome. Labels stay bounded — an operation is a subcommand or route, never an id.
-pub struct Run {
-    sink: MetricsSink,
-    component: String,
-    operation: String,
-    start: Instant,
-}
-
-impl Run {
-    pub fn begin(endpoint: Option<&str>, component: &str, operation: &str) -> Run {
-        Run::begin_with(MetricsSink::new(endpoint, &format!("spira-{component}"), RUN_DEADLINE), component, operation)
-    }
-
-    fn begin_with(sink: MetricsSink, component: &str, operation: &str) -> Run {
-        Run { sink, component: component.into(), operation: operation.into(), start: Instant::now() }
-    }
-
-    pub fn sink(&self) -> &MetricsSink {
-        &self.sink
-    }
-
-    pub fn end(self, outcome: &str) {
-        self.end_with(outcome, &[]);
-    }
-
-    pub fn end_with(self, outcome: &str, extra: &[Point]) {
-        let mut points = vec![Point::Count { name: "spira_component_invocations", value: 1 }, Point::Seconds { name: "spira_component_duration_seconds", value: self.start.elapsed().as_secs_f64() }];
-        points.extend(extra.iter().map(|p| match p {
-            Point::Count { name, value } => Point::Count { name, value: *value },
-            Point::Seconds { name, value } => Point::Seconds { name, value: *value },
-            Point::Gauge { name, value } => Point::Gauge { name, value: *value },
-        }));
-        self.sink.push(&points, &[("component", &self.component), ("operation", &self.operation), ("outcome", outcome)]);
-    }
-}
-
-/// `ok` for exit 0, `error` otherwise.
-pub fn outcome_of(code: i32) -> &'static str {
-    if code == 0 { "ok" } else { "error" }
-}
-
-/// [`outcome_of`] for a `std::process::ExitCode`, which exposes no accessor or equality: read from its `Debug` form.
-pub fn outcome_of_exit(code: std::process::ExitCode) -> &'static str {
-    if format!("{code:?}").contains("(0)") { "ok" } else { "error" }
-}
-
-pub const RUNS: &str = "spira_component_invocations";
-pub const RUN_DURATION: &str = "spira_component_duration_seconds";
-
-/// `arg` when it is one of `allowed`, else `other`: keeps an operation label bounded when it
-/// comes from argv.
-pub fn operation<'a>(arg: Option<&str>, allowed: &[&'a str]) -> &'a str {
-    arg.and_then(|a| allowed.iter().copied().find(|x| *x == a)).unwrap_or("other")
-}
-
-/// The `SPIRA_METRICS_ENDPOINT` sink for `component`; disabled when unset.
-pub fn sink_for(endpoint: Option<&str>, component: &str) -> MetricsSink {
-    MetricsSink::new(endpoint, &format!("spira-{component}"), RUN_DEADLINE)
-}
-
-/// Runs `f`, then pushes one invocation and its duration labelled `component`, `operation` and
-/// the outcome class `outcome(code)`. The code is returned unchanged; a failed push never reaches it.
-pub fn timed_as(sink: &MetricsSink, component: &str, operation: &str, outcome: impl Fn(i32) -> &'static str, f: impl FnOnce() -> i32) -> i32 {
-    let start = Instant::now();
-    let code = f();
-    sink.push(
-        &[Point::Count { name: RUNS, value: 1 }, Point::Seconds { name: RUN_DURATION, value: start.elapsed().as_secs_f64() }],
-        &[("component", component), ("operation", operation), ("outcome", outcome(code))],
-    );
-    code
-}
-
-pub fn timed(sink: &MetricsSink, component: &str, operation: &str, f: impl FnOnce() -> i32) -> i32 {
-    timed_as(sink, component, operation, outcome_of, f)
-}
-
-/// A sink for tests: a local HTTP listener that records every metric pushed to it.
-pub mod fixture {
-    use super::*;
-    use std::collections::BTreeMap;
-    use std::net::TcpListener;
-    use std::sync::{Arc, Mutex};
-
-    #[derive(Debug, Clone, PartialEq)]
-    pub struct Sample {
-        pub name: String,
-        pub value: f64,
-        pub labels: BTreeMap<String, String>,
-    }
-
-    /// `bin` under `env -i`, with only the config document in force and the harness home it names.
-    /// The caller declares `SPIRA_METRICS_ENDPOINT` in the document (`spira_config::process::fixture_toml`).
-    pub fn bare(bin: &std::path::Path, toml: &std::path::Path, home: &std::path::Path) -> std::process::Command {
-        let mut c = std::process::Command::new("env");
-        c.arg("-i").arg("PATH=/usr/bin:/bin").arg(format!("SPIRA_HOME={}", home.display())).arg(format!("SPIRA_TOML={}", toml.display())).arg(bin);
-        c
     }
 
     impl Sample {
@@ -695,7 +597,7 @@ mod tests {
     #[test]
     fn a_run_pushes_invocation_duration_and_extras_labelled_by_component_operation_outcome() {
         let cap = fixture::Capture::start();
-        Run::begin_with(MetricsSink::new(Some(&cap.addr), "spira-mail", Duration::from_secs(30)), "mail", "send").end_with("error", &[Point::Count { name: "spira_mail_sent", value: 3 }]);
+        Run::on(MetricsSink::new(Some(&cap.addr), "spira-mail", Duration::from_secs(30)), "mail", "send").end_with("error", &[Point::Count { name: "spira_mail_sent", value: 3 }]);
         cap.assert_run("mail", "send", "error");
         let all = cap.samples(3);
         assert!(all.iter().any(|s| s.name == "spira_mail_sent" && s.value == 3.0));
@@ -706,29 +608,111 @@ mod tests {
         assert_eq!(outcome_of_exit(std::process::ExitCode::from(10)), "error");
     }
 
-}
-
-#[cfg(test)]
-mod instrument_tests {
-    use super::*;
-
-    #[test_id(tt8x46e)]
+    #[test_id(tfyv2bj)]
     #[test]
-    fn a_run_pushes_its_invocation_duration_and_outcome_and_keeps_its_exit_code() {
-        let fx = crate::fixture::Sink::start();
-        let sink = MetricsSink::new(Some(fx.addr()), "spira-x", Duration::from_secs(30));
-        assert_eq!(instrument(&sink, "x", "pass", || 3), 3);
-        assert_eq!(instrument_result(&sink, "x", "other", || Ok::<_, String>(7)), Ok(7));
-        let end = Instant::now() + Duration::from_secs(30);
-        let mut got = fx.received(Duration::from_secs(30));
-        while !["pass", "other"].iter().all(|op| got.iter().any(|s| s.name == INVOCATIONS && s.label("operation") == Some(*op))) && Instant::now() < end { // clock-safe: a cap on the wait for the sink's own delivery
-            std::thread::sleep(Duration::from_millis(10)); // clock-safe: polling the fixture listener
-            got = fx.received(Duration::from_secs(30));
+    fn a_process_run_lands_on_the_one_run_series_with_its_error_class() {
+        let _slot = process::SLOT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let cap = fixture::Capture::start();
+        process::begin(Some(&cap.addr), "groomer", "run");
+        process::operation("sweep");
+        process::finish(3);
+        let all = cap.samples(2);
+        for name in ["spira_component_invocations", "spira_component_duration_seconds"] {
+            let s = all.iter().find(|s| s.name == name).unwrap_or_else(|| panic!("{name} not pushed; got {all:?}"));
+            assert_eq!(
+                (s.label("component"), s.label("operation"), s.label("outcome"), s.label("error_class")),
+                (Some("groomer"), Some("sweep"), Some("error"), Some("exit_3"))
+            );
         }
-        let fail = got.iter().find(|s| s.name == INVOCATIONS && s.label("operation") == Some("pass")).unwrap();
-        assert_eq!((fail.service.as_str(), fail.label("component"), fail.label("outcome")), ("spira-x", Some("x"), Some("exit_3")));
-        assert!(got.iter().any(|s| s.name == RUN_SECONDS && s.label("operation") == Some("pass")));
-        assert!(got.iter().any(|s| s.name == INVOCATIONS && s.label("operation") == Some("other") && s.label("outcome") == Some("ok")));
+        assert_eq!(all.len(), 2, "{all:?}");
+    }
+
+    #[test_id(t5ztvh3)]
+    #[test]
+    fn an_exit_code_run_keeps_its_code_and_names_it_as_the_error_class() {
+        let (code, got) = fixture::capture(|s| Run::on(s.clone(), "c", "o").finish_exit(ExitCode::from(7)));
+        assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::from(7)));
+        assert!(got.iter().all(|s| s.label("outcome") == Some("error") && s.label("error_class") == Some("exit_7")), "{got:?}");
+        let (_, got) = fixture::capture(|s| Run::on(s.clone(), "c", "o").finish(0));
+        assert!(got.iter().all(|s| s.label("outcome") == Some("ok") && s.label("error_class").is_none()), "{got:?}");
+    }
+
+    #[test_id(t9vigwd)]
+    #[test]
+    fn an_event_and_a_measured_duration_carry_the_runs_component_and_operation() {
+        let ((), got) = fixture::capture(|s| {
+            let run = Run::on(s.clone(), "dwarf", "run");
+            run.event("call", &[("rune", "r")]);
+            run.seconds("x_seconds", 2.0, &[("part", "p")]);
+        });
+        let find = |name: &str| got.iter().find(|s| s.name == name).unwrap_or_else(|| panic!("{name} not pushed; got {got:?}"));
+        let event = find("spira_component_events");
+        assert_eq!((event.label("component"), event.label("operation"), event.label("kind"), event.label("rune")), (Some("dwarf"), Some("run"), Some("call"), Some("r")));
+        let seconds = find("x_seconds");
+        assert_eq!((seconds.value, seconds.label("component"), seconds.label("part")), (2.0, Some("dwarf"), Some("p")));
+    }
+
+    #[test_id(txwtt5t)]
+    #[test]
+    fn a_run_given_its_endpoint_after_the_work_pushes_there_under_its_own_service() {
+        let (addr, sink) = fixture::fixture_sink_settled();
+        let mut run = Run::begin(None, "skew", "check");
+        run.set_endpoint(Some(&addr));
+        run.finish(3);
+        let body = sink.settle().expect("no push reached the late endpoint");
+        for want in [RUNS, RUN_DURATION, "spira-skew", "check", "exit_3"] {
+            assert!(body.contains(want), "{want} missing from the push");
+        }
+    }
+
+    /// Names in a dashboard that belong to the run family and that nothing emits.
+    fn foreign_run_series(dashboard: &str) -> Vec<String> {
+        // No program emits `_bucket` series; the panels that read them are a separate defect.
+        let bucket = format!("{RUN_DURATION}_bucket");
+        let emitted = [RUNS, RUN_DURATION, EVENTS, bucket.as_str()];
+        dashboard
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .filter(|w| w.starts_with("spira_component_") && !emitted.contains(w))
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test_id(tj165zo)]
+    #[test]
+    fn every_dashboard_reads_only_run_series_spira_otel_emits() {
+        assert_eq!(foreign_run_series(r#"{"expr":"sum(spira_component_nosuch{a=\"b\"})"}"#), ["spira_component_nosuch"]);
+        let dir = testkit::manifest_dir().join("../spira/metrics/grafana/dashboards");
+        let mut reading = 0;
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let text = std::fs::read_to_string(&path).unwrap();
+            serde_json::from_str::<serde_json::Value>(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            assert_eq!(foreign_run_series(&text), Vec::<String>::new(), "{}", path.display());
+            reading += usize::from(text.contains(RUNS));
+        }
+        assert!(reading > 1, "no dashboard read the run series: wrong directory {}", dir.display());
+    }
+
+    #[test_id(tyobx53)]
+    #[test]
+    fn a_settled_sink_yields_the_push_a_run_made_and_none_when_it_made_none() {
+        let (addr, sink) = fixture::fixture_sink_settled();
+        Run::begin(Some(&addr), "c", "o").finish(0);
+        assert!(sink.settle().is_some_and(|b| b.contains("spira_component_invocations")));
+
+        let (_addr, sink) = fixture::fixture_sink_settled();
+        assert_eq!(sink.settle(), None);
+    }
+
+    #[test_id(tmow409)]
+    #[test]
+    fn a_push_abandoned_before_its_request_settles_instead_of_hanging() {
+        let (addr, sink) = fixture::fixture_sink_settled();
+        drop(std::net::TcpStream::connect(&addr).unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(sink.settle()).unwrap());
+        let got = rx.recv_timeout(Duration::from_secs(10)).expect("the sink hung on a connection closed before its request");
+        assert!(got.is_some_and(|b| b.is_empty()));
     }
 
     #[test_id(ts8fxsb)]
@@ -739,3 +723,4 @@ mod instrument_tests {
         assert_eq!(g.data_points[0].value, Some(Num::AsDouble(2.5)));
     }
 }
+

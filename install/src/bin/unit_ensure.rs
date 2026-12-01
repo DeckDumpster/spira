@@ -12,7 +12,7 @@ use install::systemctl::RealSystemctl;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    install::telemetry::metered_exit("unit-ensure", run_main)
+    install::telemetry::metered("unit-ensure", run_main)
 }
 
 fn run_main() -> ExitCode {

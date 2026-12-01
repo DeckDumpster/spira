@@ -45,7 +45,7 @@ fn main() {
     let cmd = args.next().unwrap_or_default();
     let rest: Vec<String> = args.collect();
 
-    spira_otel::oneshot::begin(spira_config::process::metrics_endpoint().as_deref(), "spira-rule", &cmd);
+    spira_otel::metrics::process::begin(spira_config::process::metrics_endpoint().as_deref(), "spira-rule", &cmd);
 
     let rc = match cmd.as_str() {
         "enact" => with_book(|book| cmd_enact(book, &home, &rest)),
@@ -63,9 +63,9 @@ fn main() {
         }
     };
     if rc == 0 && matches!(cmd.as_str(), "enact" | "retire") {
-        spira_otel::oneshot::event("spira_statutes_changed", 1, &[("change", if cmd == "enact" { "enacted" } else { "retired" })]);
+        spira_otel::metrics::process::count("spira_statutes_changed", 1, &[("change", if cmd == "enact" { "enacted" } else { "retired" })]);
     }
-    spira_otel::oneshot::exit(rc);
+    spira_otel::metrics::process::finish_and_exit(rc);
 }
 
 fn configured_book() -> Result<Book, String> {
@@ -278,13 +278,13 @@ fn cmd_enact(book: &Book, home: &str, rest: &[String]) -> i32 {
 
     if let Some(m) = rule::vocabulary_refusal(&key, &text) {
         eprintln!("{m}");
-        spira_otel::oneshot::event("spira_statute_refused", 1, &[("reason", "retired-vocabulary")]);
+        spira_otel::metrics::process::count("spira_statute_refused", 1, &[("reason", "retired-vocabulary")]);
         return 1;
     }
 
     if let Some(m) = rule::inventory_refusal(&text) {
         eprintln!("{m}");
-        spira_otel::oneshot::event("spira_statute_refused", 1, &[("reason", "inventory-fence")]);
+        spira_otel::metrics::process::count("spira_statute_refused", 1, &[("reason", "inventory-fence")]);
         return 1;
     }
 

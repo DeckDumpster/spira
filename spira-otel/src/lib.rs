@@ -10,12 +10,10 @@ pub mod cgroup;
 pub mod fixture;
 pub mod logs;
 pub mod metrics;
-pub mod oneshot;
 pub mod ops;
 pub(crate) mod push;
 pub mod query;
 pub mod rounds;
-pub mod run;
 pub mod testresult;
 pub mod vlogs;
 

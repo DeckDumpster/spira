@@ -7,9 +7,9 @@ use std::env;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    spira_otel::run::begin("czar-pass", spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok().as_deref());
+    spira_otel::metrics::process::begin_with("czar-pass", || spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok());
     let code = run(&env::args().skip(1).collect::<Vec<_>>());
-    spira_otel::run::finish(code);
+    spira_otel::metrics::process::finish(code);
     ExitCode::from(code as u8)
 }
 
@@ -21,7 +21,7 @@ fn run(args: &[String]) -> i32 {
         eprintln!("usage: czar-pass --lint-default <default>");
         return 2;
     }
-    spira_otel::run::operation("lint-default");
+    spira_otel::metrics::process::operation("lint-default");
     let text = args.get(1).map(String::as_str).unwrap_or("");
     if default_relaxes_a_check(text) {
         eprintln!("czar-pass: refused — a default may not disable or relax a check; restore the component, or escalate the restoration as the operator's order");

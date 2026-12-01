@@ -79,7 +79,7 @@ use spira_world::spira_prod_or_home;
 /// `SPIRA_RUN`.
 fn die(msg: &str) -> ! {
     eprintln!("spira: FATAL world: {msg}");
-    spira_otel::oneshot::exit(1);
+    spira_otel::metrics::process::finish_and_exit(1);
 }
 
 fn run_or_die() -> PathBuf {
@@ -1155,7 +1155,7 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let cmd = args.first().cloned().unwrap_or_else(|| "status".to_string());
     let rest = if args.is_empty() { &[][..] } else { &args[1..] };
-    spira_otel::oneshot::begin(spira_config::process::metrics_endpoint().as_deref(), "spira-world", &cmd);
+    spira_otel::metrics::process::begin(spira_config::process::metrics_endpoint().as_deref(), "spira-world", &cmd);
     let rc = match cmd.as_str() {
         "stop" => cmd_stop(rest),
         "start" => cmd_start(rest),
@@ -1208,9 +1208,9 @@ fn main() {
         }
     };
     if rc == 0 && matches!(cmd.as_str(), "stop" | "start" | "drain" | "resume" | "cutover-mode") {
-        spira_otel::oneshot::event("spira_world_state_changes", 1, &[("to", &cmd)]);
+        spira_otel::metrics::process::count("spira_world_state_changes", 1, &[("to", &cmd)]);
     }
-    spira_otel::oneshot::exit(rc);
+    spira_otel::metrics::process::finish_and_exit(rc);
 }
 
 #[cfg(test)]

@@ -238,7 +238,7 @@ async fn served_requests_are_tallied_and_flushed_as_hits_and_misses() {
     assert_eq!(req(addr, "PUT", "/k", None, b"v").await.code, 201); // not a path: WebDAV request target
     assert_eq!(req(addr, "GET", "/k", None, b"").await.code, 200); // not a path: WebDAV request target
     assert_eq!(req(addr, "GET", "/absent", None, b"").await.code, 404); // not a path: WebDAV request target
-    let (sink_addr, h) = spira_otel::metrics::run::fixture_sink();
+    let (sink_addr, h) = spira_otel::metrics::fixture::fixture_sink();
     let sink = spira_otel::metrics::MetricsSink::new(Some(&sink_addr), "spira-sccache-dav", std::time::Duration::from_secs(2));
     let flushed = tokio::task::spawn_blocking(move || {
         tally.flush(&sink);

@@ -1291,7 +1291,7 @@ fn a_tree_that_is_no_cargo_workspace_reports_no_act() {
 #[test]
 fn a_lease_pushes_what_its_clean_removed_under_its_holder_and_mode() {
     let b = setup("bdcli-report-push");
-    let (addr, sink) = spira_otel::metrics::run::fixture_sink_within(Duration::from_secs(20));
+    let (addr, sink) = spira_otel::metrics::fixture::fixture_sink_within(Duration::from_secs(20));
     let toml = spira_config::process::fixture_toml(
         b._d.path(),
         &[

@@ -1883,14 +1883,14 @@ fn open(
     worktree: Option<&Path>,
 ) -> i32 {
     let steps = Steps::new(w);
-    let rc = open_timed(w, by, repo, members_arg, name, worktree, &steps);
+    let rc = open_with_steps(w, by, repo, members_arg, name, worktree, &steps);
     if rc != OK && !steps.done.borrow().is_empty() {
         w.err(format!("steps={}", steps.field()));
     }
     rc
 }
 
-fn open_timed(
+fn open_with_steps(
     w: &World,
     by: &str,
     repo: Option<&str>,

@@ -84,7 +84,7 @@ fn run_hook(o: &Opts) -> i32 {
     if found.classes.is_empty() && found.used_doors.is_empty() {
         return 0;
     }
-    spira_otel::oneshot::begin(spira_config::process::metrics_endpoint().as_deref(), "statute-check", "hook");
+    spira_otel::metrics::process::begin(spira_config::process::metrics_endpoint().as_deref(), "statute-check", "hook");
     let shelf = cfg_path(&o.dir, "SPIRA_STATUTE_DIR", "").and_then(|d| load_shelf(&d));
     let state = cfg_path(&o.state, "SPIRA_RUN", "statute-check");
     let log = cfg_path(&o.log, "SPIRA_RUN", "statute-check/overrides.log");
@@ -130,33 +130,33 @@ fn main() {
                 eprintln!("statute-check: {e}");
             }
             eprintln!("{USAGE}");
-            spira_otel::oneshot::exit(2);
+            spira_otel::metrics::process::finish_and_exit(2);
         }
     };
     if hook_mode {
-        spira_otel::oneshot::exit(run_hook(&o));
+        spira_otel::metrics::process::finish_and_exit(run_hook(&o));
     }
-    spira_otel::oneshot::begin(spira_config::process::metrics_endpoint().as_deref(), "statute-check", "rank");
+    spira_otel::metrics::process::begin(spira_config::process::metrics_endpoint().as_deref(), "statute-check", "rank");
     let query = match &o.command {
         Some(c) => format!("{c} {}", o.context),
         None => o.words.join(" "),
     };
     if query.trim().is_empty() {
         eprintln!("{USAGE}");
-        spira_otel::oneshot::exit(2);
+        spira_otel::metrics::process::finish_and_exit(2);
     }
     let shelf = match cfg_path(&o.dir, "SPIRA_STATUTE_DIR", "").and_then(|d| load_shelf(&d)) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("statute-check: refusing: {e}");
-            spira_otel::oneshot::exit(2);
+            spira_otel::metrics::process::finish_and_exit(2);
         }
     };
     let hits = rank(&shelf, &vocab_of(&o), &query, o.max);
     if hits.is_empty() {
         eprintln!("statute-check: no statute in force governs this text");
-        spira_otel::oneshot::exit(1);
+        spira_otel::metrics::process::finish_and_exit(1);
     }
     print!("{}", render(&hits));
-    spira_otel::oneshot::exit(0);
+    spira_otel::metrics::process::finish_and_exit(0);
 }

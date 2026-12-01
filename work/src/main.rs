@@ -33,24 +33,24 @@ const TOOL_TIMEOUT: Duration = Duration::from_secs(310);
 
 
 fn main() {
-    spira_otel::run::begin_with("work", || spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok());
+    spira_otel::metrics::process::begin_with("work", || spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok());
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(verb) = args.first().cloned() else {
         eprintln!("usage: work <verb> [args...] (verbs: {}, {})", work::VERBS.join(", "), work::LOCAL_VERBS.join(", "));
-        { let code = CANNOT_TELL; spira_otel::run::finish(code); std::process::exit(code) };
+        { let code = CANNOT_TELL; spira_otel::metrics::process::finish(code); std::process::exit(code) };
     };
     let verb_args = args[1..].to_vec();
-    spira_otel::run::operation(if work::VERBS.contains(&verb.as_str()) || work::LOCAL_VERBS.contains(&verb.as_str()) { &verb } else { "unknown" });
+    spira_otel::metrics::process::operation(if work::VERBS.contains(&verb.as_str()) || work::LOCAL_VERBS.contains(&verb.as_str()) { &verb } else { "unknown" });
     if let Some(t) = work::help::help_requested(&verb, &verb_args) {
         print!("{t}");
-        { spira_otel::run::finish(0); std::process::exit(0) };
+        { spira_otel::metrics::process::finish(0); std::process::exit(0) };
     }
     if verb == "prime" {
         print!("{}", work::help::prime());
         for w in unresolved_programs() {
             println!("\nwork prime: warning: {w}");
         }
-        { spira_otel::run::finish(0); std::process::exit(0) };
+        { spira_otel::metrics::process::finish(0); std::process::exit(0) };
     }
     if verb == "help" {
         let code = match verb_args.as_slice() {
@@ -69,25 +69,25 @@ fn main() {
                 REFUSED
             }
         };
-        { spira_otel::run::finish(code); std::process::exit(code) };
+        { spira_otel::metrics::process::finish(code); std::process::exit(code) };
     }
     if verb == "statute-check" {
-        { let code = statute_check(&verb_args); spira_otel::run::finish(code); std::process::exit(code) };
+        { let code = statute_check(&verb_args); spira_otel::metrics::process::finish(code); std::process::exit(code) };
     }
     if verb == "review" {
-        { let code = review(&verb_args); spira_otel::run::finish(code); std::process::exit(code) };
+        { let code = review(&verb_args); spira_otel::metrics::process::finish(code); std::process::exit(code) };
     }
     if verb == "law" {
-        { let code = law(&verb_args); spira_otel::run::finish(code); std::process::exit(code) };
+        { let code = law(&verb_args); spira_otel::metrics::process::finish(code); std::process::exit(code) };
     }
     if verb == "checks" {
-        { let code = checks(&verb_args, "checks"); spira_otel::run::finish(code); std::process::exit(code) };
+        { let code = checks(&verb_args, "checks"); spira_otel::metrics::process::finish(code); std::process::exit(code) };
     }
     if verb == "test" {
-        { let code = test(&verb_args); spira_otel::run::finish(code); std::process::exit(code) };
+        { let code = test(&verb_args); spira_otel::metrics::process::finish(code); std::process::exit(code) };
     }
     if work::LOCAL_VERBS.contains(&verb.as_str()) {
-        { let code = crates(&verb_args); spira_otel::run::finish(code); std::process::exit(code) };
+        { let code = crates(&verb_args); spira_otel::metrics::process::finish(code); std::process::exit(code) };
     }
 
     // A lane verb (sp-st0mm) runs unbound too — the archivist has no bead of its own — and
@@ -97,7 +97,7 @@ fn main() {
         _ if !work::needs_binding(&verb) => "-".to_string(),
         _ => {
             eprintln!("{}", refusal(R::NoBinding, "", &[]));
-            { let code = CANNOT_TELL; spira_otel::run::finish(code); std::process::exit(code) };
+            { let code = CANNOT_TELL; spira_otel::metrics::process::finish(code); std::process::exit(code) };
         }
     };
     let actor = std::env::var("SPIRA_RUNE").or_else(|_| std::env::var("SPIRA_WORK_ACTOR")).unwrap_or_else(|_| "dwarf".to_string());
@@ -105,7 +105,7 @@ fn main() {
     let prefix = if work::needs_binding(&verb) {
         match id_prefix() {
             Ok(p) => p,
-            Err(code) => { spira_otel::run::finish(code); std::process::exit(code) }
+            Err(code) => { spira_otel::metrics::process::finish(code); std::process::exit(code) }
         }
     } else {
         String::new()
@@ -119,12 +119,12 @@ fn main() {
         code != 0
     } {
         eprintln!("work submit: refused: the repository's done checks failed (output above) — fix them, commit, and run `work submit` again; `work checks` runs them alone");
-        { let code = REFUSED; spira_otel::run::finish(code); std::process::exit(code) };
+        { let code = REFUSED; spira_otel::metrics::process::finish(code); std::process::exit(code) };
     }
     if verb == "submit" {
         if let Err(e) = scratch_gate() {
             eprintln!("{}", refusal(R::SubmitScratch, "submit", &[("err", &e)]));
-            { let code = REFUSED; spira_otel::run::finish(code); std::process::exit(code) };
+            { let code = REFUSED; spira_otel::metrics::process::finish(code); std::process::exit(code) };
         }
     }
 
@@ -135,14 +135,14 @@ fn main() {
             } else {
                 eprintln!("work submit: refused: the branch changes the repository's landing contract and it cannot be judged: {e}");
             }
-            { let code = REFUSED; spira_otel::run::finish(code); std::process::exit(code) };
+            { let code = REFUSED; spira_otel::metrics::process::finish(code); std::process::exit(code) };
         }
     }
 
     if verb == "submit" {
         if let Err(e) = reads_gate() {
             eprintln!("{}", refusal(R::SubmitReads, "submit", &[("err", &e)]));
-            { let code = REFUSED; spira_otel::run::finish(code); std::process::exit(code) };
+            { let code = REFUSED; spira_otel::metrics::process::finish(code); std::process::exit(code) };
         }
     }
 
@@ -161,7 +161,7 @@ fn main() {
         Ok(r) => r,
         Err(e) => {
             eprintln!("{e}");
-            { let code = REFUSED; spira_otel::run::finish(code); std::process::exit(code) };
+            { let code = REFUSED; spira_otel::metrics::process::finish(code); std::process::exit(code) };
         }
     };
 
@@ -175,7 +175,7 @@ fn main() {
         }
         Err(e) => {
             eprintln!("{e}");
-            { let code = REFUSED; spira_otel::run::finish(code); std::process::exit(code) };
+            { let code = REFUSED; spira_otel::metrics::process::finish(code); std::process::exit(code) };
         }
     };
 
@@ -185,15 +185,15 @@ fn main() {
     let wait = if runs_tool { TOOL_TIMEOUT } else { REPLY_WAIT };
     let asked = std::time::Instant::now();
     let answer = answered(&send, &req, wait);
-    spira_otel::run::phase("reply", asked.elapsed().as_millis() as u64);
+    spira_otel::metrics::process::phase("reply", asked.elapsed().as_millis() as u64);
     match answer {
         Ok((code, out)) => {
             spira_store::lc_call::print_answer(code, &out);
-            { spira_otel::run::finish(code); std::process::exit(code) };
+            { spira_otel::metrics::process::finish(code); std::process::exit(code) };
         }
         Err(e) => {
             let code = report_unsent(e);
-            spira_otel::run::finish(code);
+            spira_otel::metrics::process::finish(code);
             std::process::exit(code)
         }
     }

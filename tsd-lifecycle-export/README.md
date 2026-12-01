@@ -26,7 +26,7 @@ it.
 `map_lifecycle_row`, `stage_line`, `push_stage_rows`, the checkpoint type) is public for the program and for
 tests.
 
-**Metrics.** Each run pushes `spira_component_invocations` and `spira_component_run_seconds` with
+**Metrics.** Each run pushes `spira_component_invocations` and `spira_component_duration_seconds` with
 `component="tsd-lifecycle-export"` and the mode as `operation`.
 
 ## State it owns
