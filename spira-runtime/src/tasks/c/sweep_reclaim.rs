@@ -483,14 +483,7 @@ pub fn maintain(proc: &dyn runtime::ports::Proc, input: &str) -> Result<String, 
 
 const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("phase"), runtime::rows::Part::Field("pending")];
 
-/// `observing` is the stretch between a tick and its observation, so it is held in memory: a
-/// tick that finds nothing to reclaim writes no row.
-fn persisted(carry: &Carry) -> Carry {
-    let phase = if carry.phase == Phase::Observing { Phase::Idle } else { carry.phase };
-    Carry { phase, ..carry.clone() }
-}
-
-crate::tasks::b::hosted!(SweepReclaim, extra = { fn persisted(carry: &Carry) -> Carry { persisted(carry) } }, failure = crate::tasks::b::kit::plain_failure);
+crate::tasks::b::hosted!(SweepReclaim);
 
 #[cfg(test)]
 mod tests {
