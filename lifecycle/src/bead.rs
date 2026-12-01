@@ -2696,7 +2696,7 @@ mod tests {
     // accepted — which today's code (`reason: String`) cannot do at all: any string, known
     // or not, applies.
 
-    const ALL_GATE_RED_REASONS: [GateRedReason; 7] = [
+    const ALL_GATE_RED_REASONS: [GateRedReason; 8] = [
         GateRedReason::SuitesFailed,
         GateRedReason::Syntax,
         GateRedReason::PolicyViolation,
@@ -2704,6 +2704,7 @@ mod tests {
         GateRedReason::Timeout,
         GateRedReason::Confine,
         GateRedReason::PhantomBeadId,
+        GateRedReason::ImageBuild,
     ];
     const ALL_RETURNED_REASONS: [ReturnedReason; 6] = [
         ReturnedReason::PrClosedUnmerged,

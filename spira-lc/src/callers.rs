@@ -692,6 +692,7 @@ pub fn gate_red_reason(raw: &str) -> GateRedReason {
         "timeout" => GateRedReason::Timeout,
         "confine" => GateRedReason::Confine,
         "phantom-bead-id" => GateRedReason::PhantomBeadId,
+        "image-build" => GateRedReason::ImageBuild,
         _ => GateRedReason::SuitesFailed,
     }
 }
