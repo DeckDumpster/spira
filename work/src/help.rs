@@ -291,7 +291,7 @@ pub static ENTRIES: &[Entry] = &[
         group: Group::Verify,
         does: "Runs Rust tests under the test sandbox (`tools/test-sandbox/runner --around cargo test`), printing each command before it runs. When the run enables the integration targets, it first builds every binary the selected crates declare in `[package.metadata.spira] test-bins`, into the same `debug` directory the tests read. With no `-p`, it tests the crates `work crates` prints.",
         when: "To run Rust tests; bare `cargo test` is refused. It runs unit tests only; add `--features integration` to run the integration targets under `tests/`.",
-        args: &["[-p <crate>]… [cargo test args] [-- <libtest args>]   (every argument reaches `cargo test` unchanged)"],
+        args: &["[-p <crate>]… [cargo test args] [-- <libtest args>]   (every argument reaches `cargo test` unchanged, except `-h`/`--help`, which anywhere prints this entry; for libtest's own help run the test binary cargo names)"],
         checks: &[
             "run it inside your worktree",
             "a build step runs only when `--features`/`-F` names `integration` or `<crate>/integration`, or with `--all-features`",

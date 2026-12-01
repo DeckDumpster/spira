@@ -532,19 +532,13 @@ fn test(args: &[String]) -> i32 {
         return 0;
     }
     let runner = std::path::Path::new(&root).join("tools/test-sandbox/runner");
-    for argv in plan {
+    let ran = work::run_plan(&plan, |argv| {
         println!("work test: {} --around {}", runner.display(), argv.join(" "));
         // batch-job: a build or a test run takes as long as the crates need; no deadline.
-        let ran = spira_config::bounded::bounded_for(&runner, "0").arg("--around").args(&argv).current_dir(&root).status();
-        let code = match ran {
-            Ok(s) => s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0)),
-            Err(e) => return refuse(R::TestRunner, &[("err", &e.to_string())]),
-        };
-        if code != 0 {
-            return code;
-        }
-    }
-    0
+        let status = spira_config::bounded::bounded_for(&runner, "0").arg("--around").args(argv).current_dir(&root).status();
+        status.map(|s| s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0)))
+    });
+    ran.unwrap_or_else(|e| refuse(R::TestRunner, &[("err", &e.to_string())]))
 }
 
 /// `work review`: the bound bead's text and the branch diff, read by one reviewer session.
@@ -1096,14 +1090,11 @@ impl RowLog {
 /// What `{affected}` expands to for this worktree's diff against `base`. A diff or a workspace
 /// that cannot be read checks the whole workspace: the safe direction.
 fn affected_scope(base: &str) -> work::Affected {
-    let run = |argv: &[&str]| spira_config::bounded::bounded(argv[0]).args(&argv[1..]).output().ok().filter(|o| o.status.success()).map(|o| o.stdout);
-    let diff = run(&["git", "diff", "--raw", "-z", "--no-renames", &format!("{base}...HEAD")]);
-    let meta = run(&["cargo", "metadata", "--format-version", "1", "--no-deps"]);
-    let (Some(diff), Some(meta)) = (diff, meta) else {
+    let (Some(diff), Some(meta)) = (diff_against(base), cargo_metadata()) else {
         println!("work checks: cannot read the diff against {base} or the cargo workspace; checking the whole workspace");
         return work::Affected::Workspace(Vec::new());
     };
-    work::affected_scope(&diff, &String::from_utf8_lossy(&meta)).unwrap_or_else(|e| {
+    work::affected_scope(&diff, &meta).unwrap_or_else(|e| {
         println!("work checks: cannot select the affected crates ({e}); checking the whole workspace");
         work::Affected::Workspace(Vec::new())
     })
@@ -1112,11 +1103,8 @@ fn affected_scope(base: &str) -> work::Affected {
 /// The crates `work crates` selects for this worktree's diff against `base`; empty when the diff
 /// or the workspace cannot be read.
 fn selected_crates(base: &str) -> Vec<String> {
-    let run = |argv: &[&str]| spira_config::bounded::bounded(argv[0]).args(&argv[1..]).output().ok().filter(|o| o.status.success()).map(|o| o.stdout);
-    let diff = run(&["git", "diff", "--raw", "-z", "--no-renames", &format!("{base}...HEAD")]);
-    let meta = run(&["cargo", "metadata", "--format-version", "1", "--no-deps"]);
-    let (Some(diff), Some(meta)) = (diff, meta) else { return Vec::new() };
-    work::crates_selection(&diff, &String::from_utf8_lossy(&meta)).unwrap_or_default()
+    let (Some(diff), Some(meta)) = (diff_against(base), cargo_metadata()) else { return Vec::new() };
+    work::crates_selection(&diff, &meta).unwrap_or_default()
 }
 
 fn git_line(args: &[&str]) -> Option<String> {

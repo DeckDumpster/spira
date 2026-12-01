@@ -458,6 +458,18 @@ pub fn test_plan(args: &[String], members: &[gate::compose::Member], selection: 
     Ok(plan)
 }
 
+/// Runs `plan` in order through `run`, which answers a command's exit code. The first non-zero
+/// code ends the run and is the result.
+pub fn run_plan<E>(plan: &[Vec<String>], mut run: impl FnMut(&[String]) -> Result<i32, E>) -> Result<i32, E> {
+    for argv in plan {
+        let code = run(argv)?;
+        if code != 0 {
+            return Ok(code);
+        }
+    }
+    Ok(0)
+}
+
 /// The tokens the client appends itself; a caller typing one could otherwise name another
 /// persona (`--actor`) or smuggle a body (`--stdin`) past the broker's trailer parse.
 pub const RESERVED: &[&str] = &["--actor", "--stdin", UNIT_RED_TESTS];
@@ -1341,10 +1353,10 @@ mod row_dirs_tests {
 
     fn tool_members() -> Vec<gate::compose::Member> {
         let package = |name: &str, bins: serde_json::Value| {
-            serde_json::json!({"id": name, "name": name, "manifest_path": format!("/w/{name}/Cargo.toml"), "metadata": {"spira": {"test-bins": bins}}})
+            serde_json::json!({"id": name, "name": name, "manifest_path": format!("w/{name}/Cargo.toml"), "metadata": {"spira": {"test-bins": bins}}})
         };
         let json = serde_json::json!({
-            "workspace_root": "/w",
+            "workspace_root": "w",
             "workspace_members": ["spira-lc", "plain"],
             "packages": [package("spira-lc", serde_json::json!(["bead", "mail", "testenv"])), package("plain", serde_json::json!([]))],
         });
@@ -1419,6 +1431,31 @@ mod row_dirs_tests {
     #[test]
     fn no_named_package_and_an_untouched_workspace_runs_nothing() {
         assert!(planned("--features integration", &[]).is_empty());
+    }
+
+    fn ran(codes: &[i32]) -> (i32, Vec<String>) {
+        let plan = [vec!["build".to_string()], vec!["test".to_string()]];
+        let mut codes = codes.iter();
+        let mut seen = Vec::new();
+        let code = run_plan(&plan, |argv| {
+            seen.push(argv.join(" "));
+            Ok::<_, ()>(*codes.next().unwrap())
+        });
+        (code.unwrap(), seen)
+    }
+
+    #[test_id(t86bo59)]
+    #[test]
+    fn a_failed_build_ends_the_run_with_its_code_and_runs_no_tests() {
+        assert_eq!(ran(&[17]), (17, vec!["build".to_string()]));
+    }
+
+    #[test_id(tsjv8ah)]
+    #[test]
+    fn after_a_good_build_the_exit_code_is_the_test_runs() {
+        let both = vec!["build".to_string(), "test".to_string()];
+        assert_eq!(ran(&[0, 101]), (101, both.clone()));
+        assert_eq!(ran(&[0, 0]), (0, both));
     }
 
     #[test_id(t8dsv3r)]
