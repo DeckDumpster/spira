@@ -33,7 +33,7 @@ trap 'rm -rf ${stage:+"$stage"}; rm -f ${log:+"$log"} ${list:+"$list"}' EXIT
 IMAGE="${SPIRA_PREFLIGHT_BASE_IMAGE:-docker.io/library/ubuntu:26.04}"
 LIMIT="${SPIRA_PREFLIGHT_TIMEOUT:-1500}"
 
-plan="" npaths="" hit="" apt_line=""
+plan="" npaths="" hit="" apt_line="" apt_same=0
 if [ "$FORCE" = 1 ]; then
     plan_args=(--force)
 else
@@ -44,7 +44,7 @@ if round-vm preflight-plan --force >/dev/null 2>&1; then plan_cmd=(round-vm)
 else plan_cmd=(timeout "$LIMIT" cargo run -q --manifest-path "$TREE/Cargo.toml" -p round-vm --); fi
 plan_out="$("${plan_cmd[@]}" preflight-plan "${plan_args[@]}")" || exit 2
 while IFS='=' read -r k v; do
-    case "$k" in plan) plan="$v" ;; npaths) npaths="$v" ;; touched) hit="$v" ;; apt_line) apt_line="$v" ;; esac
+    case "$k" in plan) plan="$v" ;; npaths) npaths="$v" ;; touched) hit="$v" ;; apt_line) apt_line="$v" ;; apt_same) apt_same="$v" ;; esac
 done <<<"$plan_out"
 [ -n "$plan" ] && [ "${npaths:-0}" -gt 0 ] || { echo "round-image-preflight: round-vm preflight-plan gave no plan" >&2; exit 1; }
 if [ "$plan" = skip ]; then
@@ -113,6 +113,7 @@ mounts=(-v "$TREE:/src:ro" -v "$list:/tree.list:ro" -v "$HERE/round-image-prefli
         -v "$CACHE/toolchains:/cache/toolchains")
 
 pkg_only=0
+phase_file=""
 [ "$plan" = package-list ] && pkg_only=1
 
 start=$SECONDS
@@ -123,6 +124,11 @@ if [ "$pkg_only" = 1 ]; then
 else
     toolchain="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' "$TREE/rust-toolchain.toml")"
     [ -n "$toolchain" ] || { echo "round-image-preflight: no channel in rust-toolchain.toml" >&2; exit 1; }
+    if [ -n "$apt_line" ]; then
+        phase_file="$stage/phase"; : > "$phase_file"
+        printf '%s\n' 'set -euo pipefail' 'export DEBIAN_FRONTEND=noninteractive' 'apt-get update -qq' "$apt_line" > "$stage/install.sh"
+        mounts+=(-v "$stage/install.sh:/install.sh:ro" -v "$phase_file:/phase")
+    fi
     timeout "$LIMIT" "${PODMAN[@]}" run --rm --network host "${mounts[@]}" "$IMAGE" \
         bash /guest.sh "$toolchain" >"$log" 2>&1
 fi
@@ -136,6 +142,10 @@ if [ "$rc" -ne 0 ]; then
     echo "round-image-preflight: failing setup line: ${line:-<none traced>}" >&2
     echo "round-image-preflight: last 40 lines:" >&2
     tail -n 40 "$log" | cut -c1-300 >&2
+    if [ "$apt_same" = 1 ] && [ -n "$phase_file" ] && [ "$(cat "$phase_file" 2>/dev/null)" = install ]; then
+        echo "round-image-preflight: NO VERDICT — the package install failed before the tree was used, on an install line identical to ${BASE}'s; the preflight's environment, not the branch" >&2
+        exit 75
+    fi
     exit 1
 fi
 if [ "$pkg_only" = 1 ]; then

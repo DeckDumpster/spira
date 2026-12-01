@@ -89,6 +89,13 @@ fn the_verb_reads_a_real_diff_into_a_plan() {
     let (rc, out, _) = verb("HEAD~1");
     assert_eq!(rc, Some(0));
     assert!(out.contains("plan=package-list\n") && out.contains("touched=round-vm/ami-setup.sh\n") && out.contains("apt_line=apt-get install -y curl git\n"), "{out}");
+    assert!(out.contains("apt_same=0\n"), "{out}");
+    std::fs::write(d.join("flake.nix"), "{}\n").unwrap();
+    git(d, &["add", "-A"]);
+    git(d, &["commit", "-qm", "flake only"]);
+    let (rc, out, _) = verb("HEAD~1");
+    assert_eq!(rc, Some(0));
+    assert!(out.contains("plan=full\n") && out.contains("apt_line=apt-get install -y curl git\n") && out.contains("apt_same=1\n"), "{out}");
     let (rc, out, _) = verb("HEAD");
     assert_eq!((rc, out.contains("plan=skip\n")), (Some(0), true), "{out}");
     let (rc, _, err) = verb("no-such-ref");
@@ -211,4 +218,55 @@ fn a_forced_run_refused_staging_names_no_rebase() {
     assert!(err.contains(REFUSAL), "{err}");
     assert!(err.contains("round-image-preflight: cannot stage the tree config delta\n"), "{err}");
     assert!(!err.contains("rebase onto"), "{err}");
+}
+
+const INSTALL_PLAN: &str = "plan=full\\nnpaths=9\\ntouched=flake.nix\\napt_line=apt-get install -y curl\\n";
+
+/// Runs the whole script past staging and the disk check, with a podman that records `phase` as the guest's phase file and exits 100.
+fn run_failed_install(name: &str, plan_tail: &str, phase: &str) -> (Option<i32>, String) {
+    let st = Stubbed::new(name, "#!/bin/bash\necho \"$TMPDIR/staged.toml\"\n", &format!("{INSTALL_PLAN}{plan_tail}"));
+    let root = st.tmp.path();
+    let bin = root.join("bin");
+    for tool in ["mkdir", "realpath", "cat", "head", "tr", "awk", "ls", "readlink", "basename", "tail", "cut", "grep", "sed", "timeout", "dirname"] {
+        let real = std::env::split_paths(&std::env::var_os("PATH").unwrap()).map(|d| d.join(tool)).find(|p| p.is_file()).expect(tool);
+        let _ = std::os::unix::fs::symlink(real, bin.join(tool));
+    }
+    testkit::write_exe(bin.join("git"), "#!/bin/bash\nexit 0\n");
+    testkit::write_exe(bin.join("findmnt"), "#!/bin/bash\necho 1:1\n");
+    testkit::write_exe(
+        bin.join("podman"),
+        &format!("#!/bin/bash\nfor a in \"$@\"; do case \"$a\" in *:/phase) echo {phase} > \"${{a%:/phase}}\" ;; esac; done\necho 'dpkg: error: cannot access archive'\nexit 100\n"),
+    );
+    std::fs::write(root.join("tree/rust-toolchain.toml"), "channel = \"1.0\"\n").unwrap();
+    std::fs::write(root.join("tree/spira/conf.sh"), format!("SPIRA_PREFLIGHT_CACHE_ROOT={}\n", root.join("cache").display())).unwrap();
+    let disk = root.join("sys/block/d");
+    std::fs::create_dir_all(disk.join("queue")).unwrap();
+    std::fs::write(disk.join("queue/rotational"), "0\n").unwrap();
+    std::fs::create_dir_all(root.join("sys/dev/block")).unwrap();
+    std::os::unix::fs::symlink(&disk, root.join("sys/dev/block/1:1")).unwrap();
+    let (rc, out, err) = st.run(&["--tree", root.join("tree").to_str().unwrap(), "--base", "HEAD", "--sysfs", root.join("sys").to_str().unwrap()]);
+    (rc, format!("{out}{err}"))
+}
+
+#[test_id(t8k2mqz)]
+#[test]
+fn an_install_that_fails_on_the_landing_refs_own_install_line_is_no_verdict_not_red() {
+    let (rc, err) = run_failed_install("preflight-install-same", "apt_same=1\\n", "install");
+    assert_eq!(rc, Some(75), "{err}");
+    assert!(err.contains("RED rc=100"), "{err}");
+    assert!(err.contains("NO VERDICT"), "{err}");
+}
+
+#[test_id(t3vh9ra)]
+#[test]
+fn an_install_that_fails_on_a_line_the_branch_changed_is_red() {
+    let (rc, err) = run_failed_install("preflight-install-changed", "apt_same=0\\n", "install");
+    assert_eq!((rc, err.contains("RED rc=100"), err.contains("NO VERDICT")), (Some(1), true, false), "{err}");
+}
+
+#[test_id(t5pw1cd)]
+#[test]
+fn a_failure_after_the_install_is_red_even_on_an_unchanged_line() {
+    let (rc, err) = run_failed_install("preflight-setup-fails", "apt_same=1\\n", "setup");
+    assert_eq!((rc, err.contains("NO VERDICT")), (Some(1), false), "{err}");
 }
