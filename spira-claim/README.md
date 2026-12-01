@@ -155,9 +155,10 @@ that count poisons it again.
 | `select` with no ready set | `cannot tell: select: no ready set on stdin — pipe the rows of …, or pass --ready F`, exit 2 | Supply the rows. |
 | `stack` bead unknown to the store | `cannot tell: <bead>: bd has no record`, exit 2 | Name an existing bead. |
 | `stack` on a bead that is not claimable | `{"claimable": false, "reason": "<verdict>"}` on stdout, exit 3 | The blocking condition ending. |
-| `rune-ready` for a rune with no key file | `spira-claim: rune_ready: no rune in the runes: <path>`, stdout `0`, exit 2 | Name an existing rune. |
-| `rune-ready` rune predicate unusable | `spira-claim: rune_ready: <why>`, stdout `0`, exit 3 | Fix the rune's labels. |
-| `rune-ready` or `ready-count` query failed | `spira-claim: rune_ready: …` or `spira-claim: ready_count: …`, stdout `0`, exit 1 | The store answering; callers must read the exit code, not the `0`. |
+| A failed `ready-count` or `rune-ready` below | stdout is empty, or `{"error":"<cause>"}` with `--json` | Read the exit code first. |
+| `rune-ready` for a rune with no key file | `spira-claim: rune_ready: no rune in the runes: <path>`, no number on stdout, exit 2 | Name an existing rune. |
+| `rune-ready` rune predicate unusable | `spira-claim: rune_ready: <why>`, no number on stdout, exit 3 | Fix the rune's labels. |
+| `rune-ready` or `ready-count` query failed | `spira-claim: rune_ready: …` or `spira-claim: ready_count: …`, no number on stdout, exit 1 | The store answering. |
 | `urgent` query failed | `spira-claim: urgent: …`, exit 1 | The store answering. |
 | `unpoison` of a bead under a live session | `FAIL <id>: held by <holder> — live work is never touched: …`, exit 3 | That dwarf finishing or being stopped. |
 | `unpoison` final check still says poison | `FAIL <id>: did not verify:<reasons> (attempts N, check4=<decision>)`, exit 3 | Read the steps printed; rerun. |
