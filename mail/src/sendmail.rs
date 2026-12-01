@@ -130,7 +130,7 @@ impl SendmailOutcome {
             ("", b) => format!("bead {b}"),
             (w, b) => format!("work bead {w}, bead {b}"),
         };
-        let next = "the next mail reconcile pass";
+        let next = "the next mail.reconcile pass";
         let effect = match (work_bead.as_str(), bead.as_str()) {
             _ if self.revision => "a revision copy, no bead changes".to_string(),
             ("", "") => "no bead changes".to_string(),
@@ -300,7 +300,7 @@ mod tests {
         assert_eq!(out.dest_mailbox, "concierge");
         assert_eq!(
             out.summary(),
-            format!("delivered to concierge; answers <{msgid}@spira> (work bead sp-work1): the next mail reconcile pass notes the answer and lifts its ask hold")
+            format!("delivered to concierge; answers <{msgid}@spira> (work bead sp-work1): the next mail.reconcile pass notes the answer and lifts its ask hold")
         );
     }
 
@@ -311,10 +311,10 @@ mod tests {
         let home = d.path().join("home");
         fs::create_dir_all(home.join("runes")).unwrap();
         for (headers, tail) in [
-            ("X-Spira-Kind: question\nX-Spira-Bead: sp-ask1\nX-Spira-Work-Bead: sp-work1\n", " (work bead sp-work1, bead sp-ask1): the next mail reconcile pass notes the answer and lifts the ask hold on sp-work1"),
-            ("X-Spira-Kind: decision\nX-Spira-Bead: sp-dec1\n", " (bead sp-dec1): the next mail reconcile pass closes it with the answer"),
-            ("X-Spira-Kind: suit\nX-Spira-Bead: sp-suit1\n", " (bead sp-suit1): the next mail reconcile pass closes it with the verdict"),
-            ("X-Spira-Kind: alert\nX-Spira-Bead: sp-note1\n", " (bead sp-note1): the next mail reconcile pass notes the answer on it and lifts no ask hold"),
+            ("X-Spira-Kind: question\nX-Spira-Bead: sp-ask1\nX-Spira-Work-Bead: sp-work1\n", " (work bead sp-work1, bead sp-ask1): the next mail.reconcile pass notes the answer and lifts the ask hold on sp-work1"),
+            ("X-Spira-Kind: decision\nX-Spira-Bead: sp-dec1\n", " (bead sp-dec1): the next mail.reconcile pass closes it with the answer"),
+            ("X-Spira-Kind: suit\nX-Spira-Bead: sp-suit1\n", " (bead sp-suit1): the next mail.reconcile pass closes it with the verdict"),
+            ("X-Spira-Kind: alert\nX-Spira-Bead: sp-note1\n", " (bead sp-note1): the next mail.reconcile pass notes the answer on it and lifts no ask hold"),
             ("", " (names no bead): no bead changes"),
         ] {
             let msgid = send_question(d.path(), headers);

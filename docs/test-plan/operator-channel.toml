@@ -4,7 +4,7 @@ area = "operator-channel"
 [[use_case]]
 id = "UC-operator-channel-01"
 tier = "T2"
-statement = "send delivers atomically via tmp/ into new/; read prints headers+body and moves new→cur; read with nothing unread fails; list [--unread], count and unread-age…"
+statement = "send delivers atomically via tmp/ into new/; read prints headers+body and moves new→cur; read with nothing unread fails; list [--unread] and count…"
 
 [[use_case]]
 id = "UC-operator-channel-02"
@@ -14,7 +14,7 @@ statement = "Lint refuses a message with no From or no Subject, a subject that i
 [[use_case]]
 id = "UC-operator-channel-03"
 tier = "T1"
-statement = "Kinds are data. An unknown kind is refused and named. template <kind> prints the skeleton. The requires: fields in a kind file drive validation:…"
+statement = "Kinds are data. An unknown kind is refused and named. The requires: fields in a kind file drive validation:…"
 
 [[use_case]]
 id = "UC-operator-channel-04"

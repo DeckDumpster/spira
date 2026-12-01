@@ -44,7 +44,7 @@ system-paths      spira-test-id (proc macro, dev only)
  spira-otel         testkit (dev only, also uses system-paths)
      │
     tsd
-     ├── tsd-lifecycle-export   (also: lifecycle, spira-store, spira-config)
+     ├── tsd-lifecycle-export   (also: spira-store, spira-config)
      ├── unit-run               (also: spira-config)
 proc-starts   (spira-otel, ports, spira-config, runtime)
 ```
@@ -137,7 +137,7 @@ what they hold, and exit so that systemd restarts them on the new release.
 | From | What |
 |---|---|
 | [Configuration and releases](configuration-and-releases.md) | Resolved values for `SPIRA_RUN`, `SPIRA_METRICS_ENDPOINT`, `SPIRA_VICTORIALOGS_URL`, `SPIRA_INSTANCE`, `SPIRA_SNAP_STALE_S` and the retention keys; the release root and its `current` link; the `spira-config get` program that `tsd` shells out to. |
-| [Stores](stores.md) and [Lifecycle](lifecycle.md) | The lifecycle controller's `audits`, `audits --newest` and `admin-store sql` verbs, the client that calls them, and the bead classifier used for legacy events. |
+| [Stores](stores.md) and [Lifecycle](lifecycle.md) | The lifecycle controller's `audits`, `audits --newest` and `admin-store sql` verbs, and the client that calls them. |
 | [Runtime](runtime.md) | The unit-name grammar `proc-starts` uses to classify cgroups; the task that runs the lifecycle exporter and the one that prunes `tsd` files. |
 | [Scripts, units and workflows](scripts-units-and-workflows.md) | The unit templates for the two feeders, the broker configuration `testkit` renders, the Collector configuration and dashboards that `spira-otel`'s tests pin, and the observability stack itself (Collector, metrics store, log store). |
 | [Gates and tests](gates-and-tests.md) | The test registry that mints ids, and the lint rules that enforce these crates' conventions: no absolute path literal outside `system-paths`, scratch space only through `TempDir`, environment edits only through `env`. |

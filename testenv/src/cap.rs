@@ -2,7 +2,7 @@
 //!
 //! A run with `--deadline` is a gate tier and carries the larger of the gate cap and its own
 //! deadline; any other run carries the suite cap. At the cap the run cancels itself (killing its containers through the same path a
-//! signal takes) and finishes `FAULT reason=over-cap`, naming what was running. `testenv-cap`
+//! signal takes) and finishes `FAULT reason=over-cap`, naming what was running. The `watch.testenv_cap` task
 //! scans live runs and kills any that outlive their cap plus [`GRACE`], plus the load-wait
 //! bound for a suite-tier run, whose cap starts only once load admission lets it in. The run's
 //! own clock stands still for the whole of every admission-slot or warm-cache wait ([`hold`]) and it
@@ -808,7 +808,7 @@ mod tests {
     #[test]
     fn a_trip_report_names_each_running_units_step_and_log() {
         ONLY_MY_UNITS.with(|o| o.set(true));
-        let dir = testkit::TempDir::new("testenv-cap-trip");
+        let dir = testkit::TempDir::new("over-cap-trip");
         let log = dir.path().join("rust.log");
         let body: String = (1..100).map(|n| format!("line {n}\n")).chain(["==> CI passed in 450s.\n".to_string()]).collect();
         std::fs::write(&log, body).unwrap();
@@ -831,7 +831,7 @@ mod tests {
     #[test]
     fn a_trip_report_tails_only_the_oldest_units_and_names_the_rest() {
         ONLY_MY_UNITS.with(|o| o.set(true));
-        let dir = testkit::TempDir::new("testenv-cap-bound");
+        let dir = testkit::TempDir::new("over-cap-bound");
         let body: String = (1..=100).map(|n| format!("line {n}\n")).collect();
         let names: Vec<String> = (1..=6).map(|n| format!("unit-{n}")).collect();
         let units: Vec<(Running, PathBuf)> = names
@@ -861,7 +861,7 @@ mod tests {
     #[test]
     fn a_log_is_either_named_by_the_cut_and_kept_or_removed_and_not_named() {
         ONLY_MY_UNITS.with(|o| o.set(true));
-        let dir = testkit::TempDir::new("testenv-cap-pin");
+        let dir = testkit::TempDir::new("over-cap-pin");
         let (early, late) = (dir.path().join("early"), dir.path().join("late"));
         std::fs::write(&early, "x\n").unwrap();
         std::fs::write(&late, "x\n").unwrap();
@@ -933,7 +933,7 @@ mod tests {
             p(4, 300 + SETTLE + GRACE + 1, &["testenv", "--deadline=300", "b"]),
             p(5, 99_999, &["testenv", "wait", "out"]),
             p(6, 99_999, &["sleep", "9999"]),
-            p(7, 99_999, &["bin/testenv-cap", "watch"]),
+            p(7, 99_999, &["bin/target-reap", "watch"]),
         ];
         let got: Vec<(u32, &str)> = breaches(&procs, 900, 300, 0, 0, GRACE, None).iter().map(|b| (b.proc.pid, b.tier)).collect();
         assert_eq!(got, vec![(2, "suite"), (4, "gate")]);
@@ -1015,7 +1015,7 @@ mod tests {
     #[test_id(t48dljh)]
     #[test]
     fn the_scan_does_not_count_the_slot_waits_a_run_published() {
-        let dir = testkit::TempDir::new("testenv-cap-ledger");
+        let dir = testkit::TempDir::new("over-cap-ledger");
         let run = dir.path().to_path_buf();
         let me = std::process::id();
         let mine = live().into_iter().find(|q| q.pid == me).unwrap();
@@ -1034,7 +1034,7 @@ mod tests {
     #[test_id(tyn5w28)]
     #[test]
     fn arm_leaves_a_ledger_before_any_hold() {
-        let dir = testkit::TempDir::new("testenv-cap-arm-ledger");
+        let dir = testkit::TempDir::new("over-cap-arm-ledger");
         let run = dir.path().to_path_buf();
         let me = std::process::id();
         let mine = live().into_iter().find(|q| q.pid == me).unwrap();
@@ -1050,7 +1050,7 @@ mod tests {
     #[test_id(tjzjn40)]
     #[test]
     fn arm_removes_the_ledgers_of_runs_that_died() {
-        let dir = testkit::TempDir::new("testenv-cap-sweep");
+        let dir = testkit::TempDir::new("over-cap-sweep");
         let run = dir.path().to_path_buf();
         let me = std::process::id();
         let mine = live().into_iter().find(|q| q.pid == me).unwrap();

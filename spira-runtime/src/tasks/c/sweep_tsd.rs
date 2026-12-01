@@ -25,7 +25,7 @@
 //! ```
 //!
 //! - `families`: every `<family>.jsonl` under `$SPIRA_RUN/tsd/` that passes `tsd::valid_family`
-//!   (`spira-config/src/tsd_prune_main.rs:53-65`, `tsd/src/prune.rs:146-150`). The tsd directory
+//!   (`tsd/src/prune.rs`, `families`). The tsd directory
 //!   **is** the store for this data; the reading component is `tsd::prune`, so this is not a
 //!   re-derivation.
 //! - `default_days` / `overrides`: pinned config, not read per tick (S10).
@@ -45,7 +45,7 @@
 //!
 //! | Effect | Class | Deadline | Idempotency key | Refuses |
 //! |---|---|---|---|---|
-//! | `sweep.tsd.prune` (one per family) | host | 300 s per family (unit total today 1800 s) | `sweep.tsd/<family>/<cutoff-epoch>` | a family file replaced while pruning (`tsd/src/prune.rs:118-120`, "left for the next pass"); an empty `SPIRA_RUN` (`tsd_prune_main.rs:27-29`) |
+//! | `sweep.tsd.prune` (one per family) | host | 300 s per family (unit total today 1800 s) | `sweep.tsd/<family>/<cutoff-epoch>` | a family file replaced while pruning (`tsd/src/prune.rs:118-120`, "left for the next pass"); an empty `SPIRA_RUN` |
 //!
 //! The runner is `tsd::prune::prune_file(path, cutoff)` (`tsd/src/prune.rs:76-135`): stream into
 //! `<file>.prune.tmp`, take the appenders' `flock`, copy the tail, rename. Rewrites nothing when no
@@ -72,8 +72,7 @@
 //! - Children: none.
 //! - Config keys pinned: `SPIRA_RUN`, `SPIRA_TSD_KEEP_DAYS` (default 30,
 //!   `spira/conf.d.defaults.generated.sh:1170`), `SPIRA_TSD_KEEP_DAYS_BY_FAMILY` (default empty,
-//!   `:1358`); read at `tsd_prune_main.rs:26-32`, listed in `spira-config/src/resolve.rs:489-490`.
-//! - `tsd-prune --dry-run` stays as an operator CLI over the same library.
+//!   `:1358`); listed in `spira-config/src/resolve.rs:489-490`.
 //!
 //! ## Reverse
 //!

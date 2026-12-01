@@ -96,7 +96,7 @@ fn t4_every_effect_has_a_runner_and_a_double_and_the_module_spawns_nothing() {
     assert_eq!(effects_runnable(EFFECTS, &real, &sim), Ok(()));
 }
 
-/// `cap::breaches` on the `cap.rs` cases and `report`'s line (`cap_main.rs:23-37`), no tag. A gate run
+/// `cap::breaches` on the `cap.rs` cases and `report`'s line, no tag. A gate run
 /// carries its cap plus `SETTLE` (`cap.rs:16`): 300 + 30 + slot wait 30 + grace 60 = 420.
 #[test_id(trk9lvt)]
 #[test]

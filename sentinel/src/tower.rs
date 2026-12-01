@@ -1,7 +1,7 @@
-//! CHECK 6's twelve watchtower detectors, in-process: the same `watchtower` library entry each
-//! `watchtower --<check>` ran, with the configuration its `main.rs` resolved, read through the
-//! one config door. A key that does not resolve refuses that one check naming the key, never
-//! the process. A halted world skips every check but `load-fence`, as the binary does.
+//! CHECK 6's twelve watchtower detectors: each one's `watchtower` library entry, its
+//! configuration read through the one config door. A key that does not resolve refuses that
+//! one check naming the key, never the process. A halted world skips every check but
+//! `load-fence`.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

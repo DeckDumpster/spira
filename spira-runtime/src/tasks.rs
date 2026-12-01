@@ -224,7 +224,7 @@ pub const SIGNAL_EFFECTS: &[&str] = &[WATCH_PUBLISH];
 /// A signal effect missing here is one [`signal_violations`] reports.
 pub const SIGNAL_SAFE: &[(&str, &str)] = &[
     (WATCH_PUBLISH, "publishes a watch row's conditions to watch/<row>/<subject> on the broker"),
-    (g::mail_wake::OBSERVE, "reads each mailbox's unread age (mail unread-age, ls)"),
+    (g::mail_wake::OBSERVE, "reads each mailbox's unread age and count"),
     (g::mail_wake::WAKE, "runs the mailbox reader's own wake command through the process port"),
     (e::incident_probe::OBSERVE, "reads the newest probe attempt under the run dir"),
     (e::incident_probe::SEND, "mails the probe through the mail store (bdq); refuses any other mailbox"),

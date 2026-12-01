@@ -4,7 +4,7 @@
 //! mail, checking whether the Concierge is running — is a caller's job (sp-fufyb); nothing
 //! here reads a clock, a file or a socket.
 //!
-//! Used by reconciler, reconciler-flow and reconciler-alert: one note per gap streak.
+//! Used by reconciler and reconciler-flow: one note per gap streak.
 
 use crate::core::{RawStatus, Verdict};
 

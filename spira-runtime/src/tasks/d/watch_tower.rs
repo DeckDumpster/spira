@@ -1,8 +1,8 @@
 //! # watch.tower — contract
 //!
-//! Replaces `spira-watchtower-prod` (`ExecStart=bin/watchtower`, the bare sweep: `watchtower/src/main.rs:220` → `sweep::run_sweep`), pattern P1. It gathers the pipeline's vital signs, writes the ops persona's prompt, and raises the threshold alarms.
+//! Replaces `spira-watchtower-prod` (the bare sweep), pattern P1. It gathers the pipeline's vital signs, writes the ops persona's prompt, and raises the threshold alarms.
 //!
-//! The other subcommands (`--throttle-check`, the sentinel's detectors, `pr_stall`) are not on this timer and are out of scope here.
+//! The sentinel's detectors (`sentinel::tower`) are not on this timer and are out of scope here.
 //!
 //! ## Tick
 //!
@@ -411,7 +411,7 @@ fn atomic_write(path: &std::path::Path, body: &str) -> Result<(), String> {
 }
 
 /// `run/ops-sweep-prompt.txt`, atomically (`persona.ops` reads it as its stdin), then the
-/// lapse marker, as `run_sweep` wrote them.
+/// lapse marker, as `sweep::write_report` writes them.
 pub fn prompt(input: &str) -> Result<String, String> {
     let p: Prompt = serde_json::from_str(input).map_err(|e| format!("{PROMPT}: {e}"))?;
     let cfg = watchtower::process::sweep_cfg()?;

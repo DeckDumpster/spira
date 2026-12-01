@@ -1,8 +1,8 @@
 //! # submission-provision — contract
 //!
 //! Pattern P4 (calendar tick) from [[scheduler-consolidation-2026-11-03]] §3, family A row
-//! `submission-provision`. Today: `spira-submission provision` (`spira-submission/src/main.rs:16-18`,
-//! `main.rs:76-97`). Paths are relative to `spira-releases/current`.
+//! `submission-provision`. The `provision.rs` line numbers below cite the one-shot
+//! provisioning driver this task replaced. Paths are relative to `spira-releases/current`.
 //!
 //! ## Tick
 //!

@@ -422,7 +422,7 @@ set -uo pipefail
 cd \"\$HOME\"
 export SPIRA_ACCEPTANCE_FORENSICS=\"\$HOME/acceptance-forensics\"
 mkdir -p \"\$SPIRA_ACCEPTANCE_FORENSICS\" \"\$HOME/al-stubs\"
-# The GitHub runner has a tailnet address, so spira-submission provisions and execs
+# The GitHub runner has a tailnet address, so submission provisioning runs and execs
 # spira-config; the container has no tailscale and never reached that exec. This stub gives
 # it an address, on a PATH that (like the runner's fresh install) lacks the release bin.
 printf '#!/bin/sh\\n[ \"\$1 \$2\" = \"ip -4\" ] && echo 100.64.0.1 && exit 0\\nexit 1\\n' > \"\$HOME/al-stubs/tailscale\"

@@ -10,7 +10,7 @@
 //!
 //! `watch.refusals.observe` returns `{ now, classes: [{actor, event, from_state, refusal, n, first_at, last_at, examples[(bead, at)]}] }`.
 //!
-//! - The source is the store verb `ops-refusals <window>`, today forked as `spira-lc ops-refusals 86400` (`refusal-watch/src/main.rs:42-56`) and parsed by `parse` (`refusal-watch/src/lib.rs:189-215`).
+//! - The source is the store verb `ops-refusals <window>`, forked before the port as `spira-lc ops-refusals 86400` and parsed by `parse` (`refusal-watch/src/lib.rs:189-215`).
 //! - In the task it is the same method over the in-process `LcClient` (S7a). The lifecycle store decides what a refusal is; the task never re-derives it from events.
 //! - An unreadable answer is "could not check" (today exit 3, `main.rs:96-102`). The task journals `watch.refusals.blind`, never a green pass.
 //!

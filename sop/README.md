@@ -22,14 +22,11 @@ planning store through `spira-lc`'s content door and calls `spira-lint` and `coc
 | `validate <slug>` | run the validator on text from standard input, without touching the shelf |
 | `applied <slug> (--bead <id> \| --pass <id>) --check pass\|fail --held yes\|no\|unknown [--why -\|<file>]` | record a use |
 | `log [--bead <id>] [--pass <id>] [--sop <slug>] [--check pass\|fail] [--since <epoch>]` | read the ledger, oldest first |
-| `digest` | one `<key> <sha256>` line per runbook |
-| `ledger-init` | create an empty ledger if none exists |
 | `retire <slug> --reason <why>` | remove a runbook, recording who, when and why |
-| `synth` | regenerate the wiki page of all runbooks |
 | `lint` | validate every runbook on the shelf |
 
-Exit codes: 0 success; 1 refusal or failure; 2 when the content door is not configured, and from `log` and
-`digest` when the ledger or shelf is missing or corrupt rather than empty.
+Exit codes: 0 success; 1 refusal or failure; 2 when the content door is not configured, and from `log` when
+the ledger is missing or corrupt rather than empty.
 
 **Library.** `logic` (one function per verb, returning a `Report` of output lines and exit code),
 `validate::validate`, `match_sop::score`, `run_spec::{parse, RunSpec, FIELDS}`, `shelf` (parsing and
@@ -93,7 +90,7 @@ and downgrades to `unknown` unless the value is zero. It then writes a note on t
 ledger line. If the shelf cannot be read, the record is still written, marked unverified.
 
 **Reading the shelf strictly.** The store read is retried four times with growing pauses. Verbs that draw a
-conclusion (`lint`, `digest`, `retire`, `write`) treat an unreadable shelf as an error, never as an empty
+conclusion (`lint`, `retire`, `write`) treat an unreadable shelf as an error, never as an empty
 one. `list` and `match` are informational and treat an unparseable answer as empty.
 
 **Ports.** `logic.rs` reaches the outside only through three traits: `Bd` (the store), `Proc` (the lint scan
@@ -111,7 +108,7 @@ and the metric probe) and `Clock`. Tests and the runtime task supply their own i
 | shelf unreadable | the verb's refusal to report zero or clean | the store answering |
 | `applied` without an incident or with invalid values | the valid choices, explained | supply them |
 | ledger line written but bead note failed | told to add the note by hand; exit 1 | add it |
-| ledger missing or every line unparseable | `log` exits 2 | `ledger-init`, or repair the file |
+| ledger missing or every line unparseable | `log` exits 2 | `applied` creates it; repair a corrupt file |
 | page committed but not pushed | `page committed locally, not pushed` | push the wiki checkout |
 
 ## How it is tested

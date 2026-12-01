@@ -1,6 +1,5 @@
 //! watchtower as a library: the sweep's gather, render and escalations and the sentinel's
-//! detectors, so the scheduler's `watch.tower` task calls them in-process. `main.rs` is argv
-//! dispatch and environment resolution over these modules.
+//! detectors, called in-process by the scheduler's `watch.tower` task and the sentinel's pass.
 
 #[cfg(test)]
 #[macro_use]

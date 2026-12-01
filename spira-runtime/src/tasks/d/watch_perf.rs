@@ -13,7 +13,7 @@
 //! `watch.perf.observe` returns `Snapshot { timings: [{name, micros, millis, phases?, error?}], callers: {caller → count} }`.
 //!
 //! - Probe list: `spira/perf-probes` (seven named read paths: `lc-list`, `lc-show`, `lc-ops-view`, `work-list`, `claim-check`, `lc-ready`, `content-read`), parsed by `parse_probes` (`perf-watch/src/lib.rs:32`), loaded once at boot (`perf-watch/src/main.rs:126-129`).
-//! - Each probe today is a **forked CLI** timed inside `systemd-run --user --scope bash -c` (`perf-watch/src/main.rs:27,55-56`), 5 s deadline (`main.rs:10,74-77`). `time_one` stamps `PERFWATCH_T0_US` before the fork so the probe's phases open with `spawn`, `load` and `config` (fork, exec and dynamic link, config until `begin`), and appends `exit` (the probe's `PERFWATCH_END_US` stamp to the reap), so the phases add up to the wall time.
+//! - Each probe today is a **forked CLI** timed inside `systemd-run --user --scope bash -c`, 5 s deadline. `time_one` stamps `PERFWATCH_T0_US` before the fork so the probe's phases open with `spawn`, `load` and `config` (fork, exec and dynamic link, config until `begin`), and appends `exit` (the probe's `PERFWATCH_END_US` stamp to the reap), so the phases add up to the wall time.
 //! - Caller counts come from `spira-lc stats` (`main.rs:112`, parsed by `caller_counts`, `lib.rs:55`).
 //! - **Open point.** The thing measured is the fork-and-socket path that S7 removes. After S7 the probe should time the in-process `LcClient` / projection read for the same six names, and `stats` becomes the store's `stats` socket method. The probe file's names are kept, so the metric series and alarm keys do not change. Until then the observe needs the `host` class to fork the probe argv, the one place a P1 task keeps a Spira child (unverified that W1 can allow-list it).
 //!
@@ -214,7 +214,7 @@ pub fn decide(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Car
 }
 
 const WRITE_DEADLINE_MS: u64 = 5_000;
-/// Each probe's own bound (`perf-watch/src/main.rs:10`).
+/// Each probe's own bound.
 const PROBE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The probe file the unit was started with, `spira/perf-probes` in the release.

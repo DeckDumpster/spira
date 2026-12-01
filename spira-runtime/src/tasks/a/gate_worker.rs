@@ -90,7 +90,7 @@
 //! - `spira-gate-worker-prod.{service,timer}`. Its `ExecStartPre` was `world guard`. Its
 //!   `TimeoutStartSec=infinity` goes away because deadlines now live on the effects.
 //! - Children:
-//!   - the N−1 `gate-worker run --worker` self re-execs (`main.rs:95-107`)
+//!   - the N−1 helper-process re-execs
 //!   - `bash` lib.sh context (`landing-pass/src/real.rs:33`)
 //!   - `gate.sh`, `gate`, then testenv and podman (`real.rs:1107`)
 //!   - `git rev-parse` (`main.rs:31`)

@@ -1,12 +1,12 @@
 //! # watch.testenv_cap — contract
 //!
-//! watchd row `testenv-cap` (`spira/watchers:175`), target `testenv-cap watch --interval 15` (crate `testenv`, bin `testenv-cap` = `testenv/src/cap_main.rs`, `testenv/Cargo.toml:23`); pattern P1 (§3 of [[scheduler-consolidation-2026-11-03]]).
+//! The backstop behind testenv's own wall-clock cap (`testenv::cap`); pattern P1 (§3 of [[scheduler-consolidation-2026-11-03]]).
 //!
-//! Catalogue differs: children "—" is right for forks, but the unit is not a passive watcher — it **SIGKILLs** over-cap `testenv` runs and their descendants (`testenv/src/cap.rs:339-347`) and pushes a metric (`cap_main.rs:52`). The kill is a host effect with its own refusal.
+//! Catalogue differs: children "—" is right for forks, but the unit is not a passive watcher — it **SIGKILLs** over-cap `testenv` runs and their descendants (`testenv/src/cap.rs:339-347`) and pushes a metric. The kill is a host effect with its own refusal.
 //!
 //! ## Tick
 //!
-//! - Cadence 15 s (`spira/watchers:175`; loop `cap_main.rs:87-99`). Extra wake worth adding: a `unit.ran`/start of a testenv run is not needed — the cap is age-based. Single-flight; at 15 s the observe must stay cheap (one `/proc` walk).
+//! - Cadence 15 s. Extra wake worth adding: a `unit.ran`/start of a testenv run is not needed — the cap is age-based. Single-flight; at 15 s the observe must stay cheap (one `/proc` walk).
 //!
 //! ## Observe
 //!
@@ -16,7 +16,7 @@
 //! Snapshot { procs: Vec<Proc { pid, start_ticks, argv, age_secs, ledgered }> }   // testenv runs only; age_secs is less the slot waits the run's ledger publishes
 //! ```
 //!
-//! - From procfs: `cap::live()` (`testenv/src/cap.rs:320-337`) reads `/proc/<pid>/cmdline`, `/proc/<pid>/stat` field 22 and `/proc/uptime`; filtered to runs by `cap::is_run` (`:267-273`, basename `testenv`, not a subcommand). The kernel is the authority on which runs exist and their wall age; each run's ledger under `SPIRA_RUN/testenv-slot-wait` (the observe input) says how much of it was slot waiting (`cap::uncounted`); testenv's in-run cap (`cap::arm`, `:192`) is the primary and this task is its backstop (`cap_main.rs:1-4`).
+//! - From procfs: `cap::live()` (`testenv/src/cap.rs:320-337`) reads `/proc/<pid>/cmdline`, `/proc/<pid>/stat` field 22 and `/proc/uptime`; filtered to runs by `cap::is_run` (`:267-273`, basename `testenv`, not a subcommand). The kernel is the authority on which runs exist and their wall age; each run's ledger under `SPIRA_RUN/testenv-slot-wait` (the observe input) says how much of it was slot waiting (`cap::uncounted`); testenv's in-run cap (`cap::arm`, `:192`) is the primary and this task is its backstop.
 //!
 //! ## Decide
 //!
@@ -35,7 +35,7 @@
 //!
 //! The report and `metric` are emitted on the **outcome** of `kill` (`effect.succeeded` with `killed`), never alongside it: nothing is said of a refused kill.
 //!
-//! Health (`testenv-cap health`, `cap_main.rs:62-68`: the four cap keys parse) → S13 `scheduler status`, plus S10 refusing a bad key at load, which makes the parse check redundant.
+//! A bad cap key is refused at config load.
 //!
 //! ## Topics
 //!
@@ -47,10 +47,8 @@
 //!
 //! ## Replaces
 //!
-//! - The `testenv-cap` watcher row and its unit.
-//! - Children: none forked; the in-process `kill(2)` calls move from the bin into the `kill` runner.
-//! - Files retired: `run/watchd/testenv-cap.{log,restarts}`.
-//! - Config pinned: `SPIRA_TESTENV_SUITE_CAP`, `SPIRA_TESTENV_GATE_CAP`, `SPIRA_TESTENV_LOAD_WAIT`, `SPIRA_TESTENV_SLOT_WAIT` (`cap_main.rs:15-18`), `SPIRA_RUN` (the ledger directory).
+//! - The watcher row it replaced and its unit.
+//! - Config pinned: `SPIRA_TESTENV_SUITE_CAP`, `SPIRA_TESTENV_GATE_CAP`, `SPIRA_TESTENV_LOAD_WAIT`, `SPIRA_TESTENV_SLOT_WAIT`, `SPIRA_RUN` (the ledger directory).
 //!
 //! ## Reverse
 //!
@@ -153,7 +151,7 @@ pub fn decide(snap: &Snapshot, cfg: &Config) -> Vec<EffectSpec> {
         .collect()
 }
 
-/// `report`'s line (`testenv/src/cap_main.rs`).
+/// `cap::report`'s line.
 pub fn line(k: &Kill) -> String {
     format!("testenv over-cap killed: pid {} tier={} wall={}s cap={}s cmd={}", k.proc.pid, k.tier, k.proc.age_secs, k.cap_s, k.proc.argv.join(" "))
 }
@@ -187,7 +185,7 @@ pub fn kill(input: &str) -> Result<String, String> {
     Ok(if testenv::cap::kill_verified(&to_cap(&k.proc)) { KILLED } else { REFUSED }.into())
 }
 
-/// `spira_testenv_over_cap_kills{tier}` +1, as `cap_main.rs:52` pushed it.
+/// `spira_testenv_over_cap_kills{tier}` +1.
 pub fn metric(tier: &str) -> Result<String, String> {
     testenv::telemetry::push_over_cap(&testenv::telemetry::sink(), tier);
     Ok(format!("over-cap kill pushed for tier {tier}"))

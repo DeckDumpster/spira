@@ -119,7 +119,7 @@ impl Refused {
 static RELOADS: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::channel(0).0);
 
 /// How often a dormant source reads its config anew on its own, so a first configuration
-/// written by `spira-submission provision` from outside the scheduler is picked up too.
+/// written from outside the scheduler is picked up too.
 pub const DORMANT_RECHECK: Duration = Duration::from_secs(60);
 
 /// Asks the running `source` to reload. Only this source reloads; any other name is refused.

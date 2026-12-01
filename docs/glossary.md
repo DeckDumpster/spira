@@ -180,7 +180,6 @@ reading order see [concepts](concepts.md); for how they fit on one machine see
   configured; for fixtures. [spira-store](../spira-store/README.md)
 - **Directed claim**: a claim on one named bead that ignores holds, blockers and pool caps.
   [dwarf](../dwarf/README.md)
-- **Dismissal**: deleting an ask's mail, treated as taking its default. [mail](../mail/README.md)
 - **Disposition**: (1) the single outcome a dwarf's teardown picks for a session; (2) the cleanup sweep's
   decision for a branch (send, reap, archive, keep, orphan). [dwarf](../dwarf/README.md), [hel](../hel/README.md)
 - **Divergence**: disagreement between the suspension record and unit state.

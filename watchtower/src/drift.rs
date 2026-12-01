@@ -127,7 +127,7 @@ fn pass(now: i64, repo: &str, db: &str, home_repo: &str, run_dir: &std::path::Pa
                 log(&format!("watchtower: drift-check: {what} check could not run ({n} consecutive)"));
                 if n >= UNREADABLE_LIMIT {
                     let title = format!("DRIFT CHECK BLIND: the {what} drift check could not run {n} times in a row");
-                    let body = format!("the {what} drift check exited without a verdict {n} consecutive runs; the {what} half of watchtower --drift-check is not checking anything.");
+                    let body = format!("the {what} drift check exited without a verdict {n} consecutive runs; the {what} half of the drift check is not checking anything.");
                     let f = Finding::new(db, home_repo, &title, &body)
                         .reference(format!("incident:drift-unreadable-{what}"))
                         .cause(format!("drift-unreadable-{what}"));

@@ -1,6 +1,6 @@
 //! The process's config: the toml door for registered keys, the environment then the resolved
-//! registry for the env-only ones, and the sweep's `Cfg` built from both. Shared by `main.rs`
-//! and by a host (the scheduler's `watch.tower` task) that runs the sweep in-process.
+//! registry for the env-only ones, and the sweep's `Cfg` built from both. Used by a host (the
+//! scheduler's `watch.tower` task) that runs the sweep in-process.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

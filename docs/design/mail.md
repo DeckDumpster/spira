@@ -63,11 +63,9 @@ never to code.
 ## `mail` — the one door
 
     mail send <mailbox> --from "<sender>" --subject "<s>" --kind K [--urgent] [--bead ID] < body
-    mail template <kind>                 print the kind's body skeleton to fill
     mail list <mailbox> [--unread]       one line per message: sender, subject, age
     mail read <mailbox> [<message>]      prints, and moves new -> cur
     mail count <mailbox>                 number of unread messages
-    mail unread-age <mailbox>            seconds since the oldest unread message; empty if none
     mail sendmail                        RFC 5322 on stdin — the mail client's outgoing command
 
 **Send refuses**, naming the rule:
@@ -109,8 +107,8 @@ and marks nothing read. It prints no Monitor instructions.
 
 ## Health
 
-One check, on the existing notify timer, over every registered mailbox: `mail unread-age`
-above `SPIRA_MAIL_UNREAD_AGE` (default 1800) mails the operator once per distinct backlog —
+One check, on the existing notify timer, over every registered mailbox: the oldest unread
+message's age above `SPIRA_MAIL_UNREAD_AGE` (default 1800) mails the operator once per distinct backlog —
 "<reader> is not reading its mail". Cleared when the mailbox is empty.
 
 ## The operator's side
@@ -130,11 +128,11 @@ the attention pane from the cockpit layout, and the Monitor guidance from the co
 
 ## Work breakdown
 
-1. `mail`: store, send with the fixed lint, list, read, count, unread-age.
-2. Kinds as data: the kinds directory, `template`, and per-kind validation in `send`.
+1. `mail`: store, send with the fixed lint, list, read, count.
+2. Kinds as data: the kinds directory and per-kind validation in `send`.
 3. The delivery daemon over registered mailboxes, with the count-only wake.
 4. The session hook prints the unread count.
-5. The unread-age health check over registered mailboxes.
+5. The unread-mail health check over registered mailboxes.
 6. Senders move to `mail send`: every `ask.sh` caller migrated, `ask.sh` deleted.
 7. Replies: `mail sendmail`, verdict execution, aerc example config.
 8. The fence: writes into `SPIRA_MAIL` only through `mail`.
@@ -145,7 +143,7 @@ the attention pane from the cockpit layout, and the Monitor guidance from the co
 Every suite runs through `testenv-batch.sh` and plants its offender before trusting silence.
 
 - `mail`: delivery is atomic (no partial file is ever listed); read moves new to cur;
-  count and unread-age are right with zero, one and many messages; every lint rule refuses a
+  count is right with zero, one and many messages; every lint rule refuses a
   planted offender and names itself, and the override is recorded in the header.
 - Kinds: an unknown kind, a missing header and an empty section are each refused; editing a
   kind's file changes what is accepted with no code change.

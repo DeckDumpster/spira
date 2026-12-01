@@ -5,7 +5,7 @@ first is the invariant engine: one raw reading per invariant goes in, and a verd
 out, so a gap must outlast a grace period before anything acts on it. The second is the goodput loop: it
 assembles the sections components publish, ranks their gaps by estimated cost in landed beads per day, and
 selects at most one corrective step per gap. The crate observes nothing itself. Callers (`reconciler`,
-`reconciler-flow`, `reconciler-alert`, `incident`, `watchtower`, `sentinel`, `groomer`,
+`reconciler-flow`, `incident`, `watchtower`, `sentinel`, `groomer`,
 `round-vm`, `spira-lc` and the scheduler) read the world and hand the result in.
 
 ## Interface

@@ -102,12 +102,10 @@ only), `SPIRA_BATCH_RESULTS` and `SPIRA_VERDICTS` (where results and verdict fil
 `SPIRA_BATCH_EXEC_FAULT_THRESHOLD` (5), `SPIRA_WORK_BEAD_ID` (marks a run as a dwarf's) and
 `SPIRA_TESTENV_TIER_EVENTS`.
 
-### `testenv-cap`
+### The over-cap backstop
 
-`testenv-cap scan [--dry-run]`, `watch --interval <secs>` and `health`. It finds runs that have outlived
-their cap plus a grace period, kills them, and reports on the topic `watch/testenv-cap/event`. In a running
-installation the same check is made every 15 seconds by the runtime task `watch.testenv_cap`, which uses this
-crate's `cap` module; no unit starts the program.
+The runtime task `watch.testenv_cap` finds, every 15 seconds, runs that have outlived their cap plus a grace
+period, kills them through this crate's `cap` module, and reports on the topic `watch/testenv-cap/event`.
 
 ### `target-reap`
 

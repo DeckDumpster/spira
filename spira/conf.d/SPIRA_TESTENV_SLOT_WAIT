@@ -1,8 +1,8 @@
 TYPE=u64
 GROUP=testenv
-DOC=Seconds of admission-slot waiting testenv-cap allows a run on top of its cap before it kills it
+DOC=Seconds of admission-slot waiting the watch.testenv_cap task allows a run on top of its cap before it kills it
 DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
-    # The run's own cap excludes all slot waiting; the testenv-cap scan cannot see it, so it
+    # The run's own cap excludes all slot waiting; the the watch.testenv_cap task scan cannot see it, so it
     # allows this much on top of the cap in a run's total age.
     : "${SPIRA_TESTENV_SLOT_WAIT:=600}"
 SPIRA_CONF_DEFAULT_EOF

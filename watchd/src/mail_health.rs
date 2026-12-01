@@ -1,7 +1,7 @@
-//! The unread-age check over every registered mailbox and the operator's reply path, run in the
+//! The aged-unread check over every registered mailbox and the operator's reply path, run in the
 //! scheduler's process. Exit 0: nothing to report. 1: mailed. 3: could not check.
 //!
-//! State under `$SPIRA_RUN/mail-health/<name>` holds what was last mailed; `mail tidy` reads it
+//! State under `$SPIRA_RUN/mail-health/<name>` holds what was last mailed; the `mail.tidy` task reads it
 //! through [`mail::tidy::mail_health_raised`] to end an alarm whose state is gone.
 
 use std::path::{Path, PathBuf};

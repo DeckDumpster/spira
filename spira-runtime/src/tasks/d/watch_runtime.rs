@@ -165,7 +165,7 @@ pub struct Bump {
     pub body: String,
 }
 
-/// What `watch.runtime.metrics` pushes (`runtime-watch/src/main.rs:59-61`).
+/// What `watch.runtime.metrics` pushes.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Metrics {
     pub cannot_check: u64,

@@ -155,7 +155,7 @@ publisher's absence blinds which subscription.
 
 - A retained topic holds the latest value or nothing; a cleared topic means the thing ended.
 - A line delivered to a session is repeated until the session's transcript shows it.
-- A question to the operator always has a tracking ask, and the ask closes only by a reply, a dismissal or
-  an explicit lifecycle verb.
+- A question to the operator always has a tracking ask, and the ask closes only by a reply or an explicit
+  lifecycle verb.
 - A statute that `rule` reports as in force is readable from the mirror.
 - An unreadable shelf, registry or store is reported as such and never treated as empty.
