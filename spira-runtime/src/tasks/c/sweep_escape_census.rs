@@ -6,7 +6,7 @@
 //! ## Tick
 //!
 //! - **Calendar:** `OnCalendar=Mon *-*-* 06:15:00`, `AccuracySec=5min`, `Persistent=true`, no
-//!   jitter. The sim parser already reads this form (`sim/src/units.rs:80-94`).
+//!   jitter.
 //! - **Catch-up:** an overdue tick fires **once**; `last_fired` carried in
 //!   `sweep.escape_census.state`.
 //! - **Single-flight:** yes. No `world guard`.

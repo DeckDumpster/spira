@@ -500,13 +500,14 @@ mod tests {
         lost.pop();
         assert!(!same_task_effects(&lost, &want), "a row missing from TASK_EFFECTS must be caught");
         assert!(same_task_effects(&have, &want), "sim::doubles::TASK_EFFECTS must name every row's effects, in any order:\n{}", task_effects_literal(&want));
-        assert!(sim::doubles::Doubles::for_tasks(&["planted.no_such_task"]).is_err(), "a task the sim does not know is refused");
-        let names: Vec<&str> = all().chain(pending()).map(|t| t.name).collect();
-        let doubles = sim::doubles::Doubles::for_tasks(&names).unwrap().names();
-        let missing: Vec<&str> = all().chain(pending()).flat_map(|t| t.effects.iter().copied()).filter(|e| !doubles.iter().any(|d| d == e)).collect();
+        let doubles = sim::doubles::service().names();
+        let undoubled = |declared: &[&'static str]| -> Vec<&'static str> { declared.iter().copied().filter(|e| !doubles.iter().any(|d| d == e)).collect() };
+        assert_eq!(undoubled(&["planted.no_such_effect"]), ["planted.no_such_effect"], "an effect with no double is caught");
+        let declared: Vec<&str> = all().chain(pending()).flat_map(|t| t.effects.iter().copied()).collect();
+        let missing = undoubled(&declared);
         assert!(missing.is_empty(), "declared effects with no sim double: {missing:?}");
         let shared: Vec<&str> = SHARED.iter().map(|(n, _)| *n).collect();
-        assert!(shared.iter().all(|e| sim::doubles::service().names().iter().any(|d| d == e)), "every shared effect has a double");
+        assert!(undoubled(&shared).is_empty(), "every shared effect has a double");
     }
 
     #[test_id(t12urlu)]

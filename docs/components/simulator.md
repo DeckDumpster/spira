@@ -11,10 +11,10 @@ and the scenario formats.
 
 | Crate | Path | What it is | Document |
 |---|---|---|---|
-| `sim` | `sim/` | The seeded virtual-time event loop, the effect doubles for every service task, and the replay of captured history slices. Builds `sim-replay`. | [sim/README.md](../../sim/README.md) |
+| `sim` | `sim/` | The seeded virtual-time event loop, the effect doubles for every service task, and the replay of captured history slices. | [sim/README.md](../../sim/README.md) |
 | `spira-sim` | `spira/sim/` | The `sim` program: runs loop-world and call-world scenarios in-process. | [spira/sim/README.md](../../spira/sim/README.md) |
 
-The names cross: the package called `sim` is a library with one small program, and the program called `sim` is
+The names cross: the package called `sim` is a library, and the program called `sim` is
 built by the package called `spira-sim`. `spira-sim` depends on `sim`; nothing in `sim` depends on `spira-sim`.
 
 ## What is simulated and what is real
@@ -82,7 +82,7 @@ scripts directly on `sim::Sim` or the `VirtualDriver`.
 | What | Command or entry | Input | Result |
 |---|---|---|---|
 | Repeat a run | `sim run <scenario> --seed <N>` | the scenario and the seed | the same event sequence; for a loop world, the same journal |
-| Replay captured history | `sim-replay`, `sim::replay::Replay` | NDJSON slices under `sim/fixtures/replay/` | the recorded day applied at its recorded times; sections published and read back through the lifecycle section verbs |
+| Replay captured history | `sim::replay::Replay` | NDJSON slices under `sim/fixtures/replay/` | the recorded day applied at its recorded times; sections published and read back through the lifecycle section verbs |
 
 The first is about a simulated run. The second is a separate facility in the `sim` crate: it puts a slice of
 the harness's own recorded history on the virtual clock and asks what a reader of the published sections would
@@ -130,11 +130,11 @@ composition selects those crates, builds their test binaries and runs them with 
 `--features integration` inside the test sandbox: first the unit tier (library and binary targets), then the
 integration tier (the `tests/` targets), one process per test under a per-test deadline. See
 [gate](../../gate/README.md). A round runs the same two tiers over the whole workspace. The workspace
-profile compiles both simulator crates and the crates the replay drives at optimisation level 2 so these tests fit their deadlines.
+profile compiles both simulator crates and several crates under them at optimisation level 2.
 
 What that covers:
 
-- the event loop's determinism and staged writes;
+- the event loop's determinism;
 - the whole task table of the service run for virtual hours on the quiet world, deterministic and spawning
   nothing;
 - the whole loop on the service's registrations, including scheduler crashes at chosen store writes and the
@@ -145,8 +145,7 @@ What that covers:
 
 What it does not run:
 
-- the whole-slice replay check. Its test is marked ignored, and `sim-replay`, the program meant to run it
-  optimised, is listed among the release's tools but is called by no gate step, suite or workflow.
+- the whole-slice replay check. Its test is marked ignored.
 
 The test environment has a `sim` lane: a suite whose header names it runs in a separate container with its own
 process and memory limits. No suite file in the tree carries that header.
