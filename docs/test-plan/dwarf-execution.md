@@ -166,7 +166,6 @@ Every seam below turns a full `dwarf.sh` or `sentinel.sh` run on a real Dolt sto
 | G3 | Timeout disposition: rc 124 with nothing committed → no charge, note, ledger `timeout`; and rc 124 **with** a commit falls through | dwarf.sh 826-836; the retired timeout suite checks only line order |
 | G4 | Capacity lost mid-session in a bead dwarf → `capacity_pause_set`, release, ledger `capacity`, no charge | dwarf.sh 715-726; `capacity_reset_at` is referenced only by the archivist's capacity-refusal unit test |
 | G5 | Dwarf-side handling of a slain bead (release, ledger `slain`, no charge) | dwarf.sh 727-734; test-slay.sh tests slay.sh, not the dwarf's cleanup |
-| G6 | Gate still running when the bead is **open** → released, ledger `gate-unfinished`, no charge | dwarf.sh 772-790; test-dwarf-gate-close-silent.sh covers only the closed-bead switch |
 | G7 | Read-after-claim poison race → release, ledger `poison-raced` | dwarf.sh 430-446; grep in the retired timeout suite only |
 | G8 | **Precedence** between teardown branches (e.g. `.thrash` marker plus an open decision blocker; slain during capacity loss) | ordering exists only as `if` order in `cleanup()`; nothing asserts it |
 | G9 | Eviction-race cap: more than 2 `eviction-race` reopens per hour → no reopen, note "Guard defect suspected", ask label | dwarf.sh 1918-1925; flagged untested by the mapper for test-dwarf-eviction-race.sh |
@@ -270,7 +269,7 @@ sp-hgg3e's snapshot import) were both reachable from `origin/main`, so the block
 recorded no longer applied.
 
 Landed: `dwarf_disposition` (lib.sh) — the teardown-decision seam over dwarf.sh `cleanup()`'s
-13 open-bead branches (capacity, slain, thrash bare/streak-charged, lapsed, gate-unfinished,
+12 open-bead branches (capacity, slain, thrash bare/streak-charged, lapsed,
 decision-blocked, timeout, harness requeue-cause, operator-wait, yield-headless, pre-session,
 session_outcome unlanded/not-judged) — and `bead_has_label`, factored out of the
 read-after-claim poison check. `cleanup()` now gathers inputs (short-circuited in the
@@ -279,7 +278,7 @@ consumed early) and performs only the side effects the returned verdict names.
 
 `spira/test-dwarf-disposition.sh` (T1, testlib.sh, 34 cases, ~1-2s) covers UC-dwarf-execution-11
 and UC-dwarf-execution-03, and closes gaps G1 (lapsed), G3 (timeout with/without a commit), G4
-(capacity), G5 (slain), G6 (gate-unfinished), G7 (poison-race), G8 (precedence — every
+(capacity), G5 (slain), G7 (poison-race), G8 (precedence — every
 adjacent branch pair asserted head-to-head), and G15 (unjudged-<cause> for killed/refused/
 unknown). Seen red against a deliberately swapped precedence order before landing
 (law-a-regression-test-must-be-seen-to-fail).

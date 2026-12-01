@@ -146,12 +146,12 @@ pub fn spira_section_with(
                 "spira.conf: {key} is retired (sp-gypjk: tools are invoked by name) and ignored — remove it"
             )),
             other => {
-                if let Some(rk) = retired_conf_key(other) {
-                    warnings.push(format!("spira.conf: {other} is retired ({}) and ignored — remove it", rk.bead));
-                } else if let Some(rk) = reg.get(other) {
+                if let Some(rk) = reg.get(other) {
                     if let Some(v) = conf_value(rk, val, warnings) {
                         s.0.insert(rk.field.clone(), v);
                     }
+                } else if let Some(rk) = retired_conf_key(other) {
+                    warnings.push(format!("spira.conf: {other} is retired ({}) and ignored — remove it", rk.bead));
                 } else {
                     errors.push(format!(
                         "spira.conf: unknown key {other}, refused (not in conf.sh's SPIRA_CONF_KEYS \

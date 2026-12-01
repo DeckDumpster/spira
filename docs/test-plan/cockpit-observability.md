@@ -190,7 +190,7 @@ The cockpit gives the operator a view of Spira that is **read-only and honest**.
   - self-heal from a timer without stealing focus or killing the session pane;
   - rebuild from a dead server into linked windows;
   - pin its config, and exit so it is restarted when that config changes.
-- **Boundary.** No view changes bead state. The exceptions are the panel's explicit operator acts and `resolve.sh`, and those must surface `bd` failures verbatim.
+- **Boundary.** No view changes bead state. The exception is `resolve.sh`, which must surface `bd` failures verbatim.
 
 ## 2. Use cases
 
