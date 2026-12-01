@@ -130,7 +130,7 @@ composition selects those crates, builds their test binaries and runs them with 
 `--features integration` inside the test sandbox: first the unit tier (library and binary targets), then the
 integration tier (the `tests/` targets), one process per test under a per-test deadline. See
 [gate](../../gate/README.md). A round runs the same two tiers over the whole workspace. The workspace
-profile compiles both simulator crates and the crates the replay drives at optimisation level 2 so these tests fit their deadlines.
+profile compiles both simulator crates and several crates under them at optimisation level 2.
 
 What that covers:
 

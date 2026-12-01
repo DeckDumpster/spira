@@ -190,8 +190,6 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.sim]
 opt-level = 2
-# The captured-day replay runs through these; at opt-level 0 it outruns the suite case
-# deadline.
 [profile.dev.package.spira-desired-state]
 opt-level = 2
 [profile.dev.package.state-store]
@@ -256,8 +254,6 @@ opt-level = 2
 opt-level = 2
 [profile.dwarf.package.sim]
 opt-level = 2
-# The captured-day replay runs through these; at opt-level 0 it outruns the suite case
-# deadline.
 [profile.dwarf.package.spira-lc]
 opt-level = 2
 [profile.dwarf.package.spira-desired-state]
