@@ -277,10 +277,10 @@ impl Drop for Holder {
     }
 }
 
-// sleep is never exec'd under the fake name: a multicall coreutils dispatches on argv[0].
+// The transcript is open before the process reads as the fake name; sleep is never exec'd under it (a multicall coreutils dispatches on argv[0]).
 fn holder(argv0: &str, transcript: &Path, detached: bool) -> Holder {
     let mut cmd = Command::new("bash");
-    cmd.args(["-c", "exec -a \"$1\" sh -c 'exec 3< \"$1\"; sleep 60; :' x \"$2\"", "bash", argv0]).arg(transcript).stdout(Stdio::null());
+    cmd.args(["-c", "exec 3< \"$2\"; exec -a \"$1\" sh -c 'sleep 60; :'", "bash", argv0]).arg(transcript).stdout(Stdio::null());
     if detached {
         unsafe {
             cmd.pre_exec(|| if libc::setsid() >= 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) });
@@ -288,7 +288,10 @@ fn holder(argv0: &str, transcript: &Path, detached: bool) -> Holder {
     }
     let child = Holder(cmd.spawn().unwrap());
     let cmdline = format!("{}/{}/cmdline", system_paths::PROC, child.id());
-    while !std::fs::read(&cmdline).map(|c| c.starts_with(argv0.as_bytes())).unwrap_or(false) {
+    let held = format!("{}/{}/fd/3", system_paths::PROC, child.id());
+    while !std::fs::read(&cmdline).map(|c| c.starts_with(argv0.as_bytes())).unwrap_or(false)
+        || std::fs::read_link(&held).map(|l| l != transcript).unwrap_or(true)
+    {
         std::thread::yield_now();
     }
     child
