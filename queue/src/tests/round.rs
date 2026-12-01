@@ -11883,6 +11883,7 @@ fn a_round_vm_rc_3_naming_a_fence_phase_is_an_incomplete_pass_not_a_red() {
     let batch = batch_of(&t);
     vm_names_the_fault(&t, "ROUND-FAULT: FAULT phase=fence-round-image-preflight rc=75: round-vm: FENCE round-image-preflight: NO VERDICT (rc=75)\n--- the last 40 lines of the VM's script log ---\npodman absent\n");
     t.scripts.round_vm.borrow_mut().rc = 3;
+    t.scripts.round_vm_files.borrow_mut().push(("round-phase".into(), "phase=fence-round-image-preflight rc=75\n".into()));
     assert_eq!(t.run(&["round", "certify", &batch]), 4, "{}{}", t.out(), t.err());
     let err = t.err();
     assert!(err.contains("phase=fence-round-image-preflight rc=75"), "{err}");

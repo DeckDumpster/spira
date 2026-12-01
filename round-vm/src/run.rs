@@ -1087,7 +1087,7 @@ fi
 # each run in the tree root against the mirrored landing ref, one after another and all before the
 # unit tier starts, and without the round's sccache: a fence that compiles (build-fence) must not
 # load the server the unit tests' own cargo builds connect to. Each one's seconds go to the
-# fence-times file; a red one is recorded as fence-<name>.result and makes the round red. A
+# fence-times file; a red one is recorded as fence-<name>.result and makes the round red; one that exits 75 could not judge: it is a fault phase and exit 3, never a red. A
 # green one writes no .result: the top directory of the results holds .result files only when
 # the pass ended before the suites.
 fence_fail=""
@@ -5290,6 +5290,9 @@ mod tests {
         assert!(!unjudged.contains(".result") && !unjudged.contains("fence_fail="), "{unjudged}");
         let exit3 = REMOTE_SCRIPT[loop_at..].find("exit 3").expect("an exit 3 for it") + loop_at;
         let red_block = REMOTE_SCRIPT.find("verdict RED lint-or-fence").unwrap();
+        let guard = REMOTE_SCRIPT[loop_at..].find("[ -n \"$fence_unjudged\" ]").expect("exit 3 is guarded by the unjudged fences") + loop_at;
+        let lint_red = REMOTE_SCRIPT[loop_at..].find("[ -n \"$fence_fail\" ]").unwrap() + loop_at;
+        assert!(guard < exit3 && exit3 - guard < 200 && exit3 < lint_red, "the guard leads to exit 3 ahead of the red condition");
         assert!(loop_at < exit3 && exit3 < red_block, "the no-verdict exit sits between the fence loop and the RED block");
     }
 
