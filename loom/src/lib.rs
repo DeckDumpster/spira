@@ -1590,11 +1590,26 @@ pub(crate) mod in_process_tests {
             String::from_utf8(axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap()
         }
         let forge = forge_rounds::Batch { repo: "deck".into(), pr: "12".into(), members: vec![("sp-a".into(), "abc".into())], ..Default::default() };
+        std::fs::write(d.join("cockpit.env"), "SP_AT='1'\n").unwrap();
+        let (units_loom, _) = counting_loom();
+        let at = now_s() - 7200;
+        let stuck_rows = stuck::build(now_s(), &[], &[json!({"bead_id": "sp-a", "state": "WORKING", "holds": "[]", "entered_at": at, "p95_s": 60, "samples": 20})], &Default::default());
+        assert!(!stuck_rows.is_empty(), "the stuck page draws a row to link");
+        let bead = json!({"bead": {"state": "WORKING", "holds": "[]", "title": "t", "gate_key": "waits on sp-abcd12"}, "events": []});
+        let batch = json!({"batch_id": "r1", "state": "OPEN", "members": [{"bead_id": "sp-a"}]});
+        let round = rounds::Detail { now: now_s(), batch: &batch, logs: Vec::new(), selected: None, tail: String::new() };
         let pages = [
             ("/", html(next_route(State(loom.clone()), "/".parse().unwrap()).await).await),
             ("/rounds/{batch}", html(vm_round_route(State(loom.clone()), axum::extract::Path("r1".into())).await).await), // not a path: route URL
             ("/rounds/{repo}/{batch}", forge_rounds::render_detail(now_s(), &forge, &forge_rounds::CiView::NoRun, "")), // not a path: route URL
-            ("/stuck", stuck::render_page(now_s(), &[])), // not a path: route URL
+            ("/stuck", stuck::render_page(now_s(), &stuck_rows)), // not a path: route URL
+            ("/beads/{id}", stuck::render_bead(now_s(), "sp-a", &bead, "")), // not a path: route URL
+            ("/beads/{ask}", stuck::render_ask(now_s(), "sp-q", &json!({"state": "OPEN", "work_bead": "sp-a"}), &Value::Null)), // not a path: route URL
+            ("/rounds", rounds::render_list(now_s(), std::slice::from_ref(&batch), None)), // not a path: route URL
+            ("/rounds/spira/{id}", rounds::render_detail(&round, None)), // not a path: route URL
+            ("/units", html(units_page_route(State(units_loom)).await).await), // not a path: route URL
+            ("/dwarves", html(dwarves_page_route(State(loom.clone())).await).await), // not a path: route URL
+            ("/goodput", html(goodput_page_route(State(loom.clone())).await).await), // not a path: route URL
             ("/factory", html(factory_page_route(State(loom.clone())).await).await), // not a path: route URL
         ];
         for (path, page) in pages {
