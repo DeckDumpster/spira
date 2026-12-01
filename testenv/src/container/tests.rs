@@ -1804,7 +1804,7 @@ fn cargos_json_names_the_executable_wherever_the_target_directory_is() {
 }
 
 fn shipped_containerfile() -> String {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../spira/testenv/Containerfile");
+    let p = testkit::manifest_dir().join("../spira/testenv/Containerfile");
     std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
 }
 
@@ -1846,4 +1846,17 @@ fn the_image_takes_git_python3_tmux_flock_tar_and_gunzip_from_nix_not_apt() {
             "stage 3 apt list still installs {pkg}"
         );
     }
+    assert!(
+        nix.contains("*-util-linux-*) [ \"$n\" = flock ] || continue;;") && nix.contains("\"$p\"/bin/*"),
+        "util-linux must link only flock, every other package its whole bin/"
+    );
+    let at = |needle: &str| text.find(needle).unwrap_or_else(|| panic!("no {needle:?}"));
+    assert!(
+        at("COPY --from=nix-tools /out/bin/") < at("RUN git config --system"),
+        "the nix tools must be copied before the first RUN that calls git"
+    );
+    assert!(
+        text.contains("apt-get purge -y python3 python3-pip"),
+        "the duckdb step must purge the Debian python3 it installed"
+    );
 }
