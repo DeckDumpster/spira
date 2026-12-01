@@ -361,27 +361,12 @@ fn tick_secs() -> Result<u64, String> {
 mod tests {
     use super::*;
 
-    /// `spira-config` keeps the file its first read found for the life of the process; pinning
-    /// none first lets a test read a fixture without deciding what a later one sees.
-    fn missing_key_toml(dir: &std::path::Path, declare: &[(&str, &str)], field: &str) -> std::path::PathBuf {
-        {
-            let _env = testkit::env(&[("SPIRA_TOML", None)]);
-            let _ = spira_config::process::cfg("SPIRA_RUN");
-        }
-        let toml = spira_config::process::fixture_toml(dir, declare);
-        spira_config::unset_paths_in_file(&toml, &[&format!("spira.{field}")]).unwrap();
-        toml
-    }
-
     #[test_id(tx5pit9)]
     #[test]
     fn the_wait_poll_and_tick_are_the_declared_values_and_a_missing_key_is_refused_by_name() {
         let dir = testkit::TempDir::new("gate-run-poll");
-        for (key, field, read) in [
-            ("SPIRA_GATE_POLL", "gate_poll", poll_secs as fn() -> Result<u64, String>),
-            ("SPIRA_GATE_TICK", "gate_tick", tick_secs),
-        ] {
-            let missing = missing_key_toml(dir.path(), &[], field);
+        for (key, read) in [("SPIRA_GATE_POLL", poll_secs as fn() -> Result<u64, String>), ("SPIRA_GATE_TICK", tick_secs)] {
+            let missing = spira_config::process::fixture_toml_without(dir.path(), &[], key);
             {
                 let _env = testkit::env(&[("SPIRA_TOML", missing.to_str()), (key, None)]);
                 let err = read().expect_err("a missing key must refuse");
@@ -391,5 +376,101 @@ mod tests {
             let _env = testkit::env(&[("SPIRA_TOML", set.to_str()), (key, None)]);
             assert_eq!(spira_config::process::with_fresh(read).unwrap(), Ok(7), "{key}");
         }
+    }
+
+    /// A recorded run for another tree: [`run_wait`] stops it and starts over.
+    #[derive(Default)]
+    struct StaleRun {
+        effects: std::cell::RefCell<Vec<&'static str>>,
+    }
+
+    impl StaleRun {
+        fn did(&self, what: &'static str) {
+            self.effects.borrow_mut().push(what);
+        }
+    }
+
+    impl World for StaleRun {
+        fn rev_parse(&self, _: &Path, _: &str) -> Option<String> {
+            Some("tip".into())
+        }
+        fn resolve_repo(&self, _: &str) -> Result<PathBuf, String> {
+            Ok("repo".into())
+        }
+        fn landref(&self, _: &Path) -> Option<String> {
+            None
+        }
+        fn exists(&self, p: &Path) -> bool {
+            !p.ends_with("rc")
+        }
+        fn read(&self, p: &Path) -> Option<String> {
+            p.ends_with("key").then(|| "another tree".to_string())
+        }
+        fn read_raw(&self, _: &Path) -> Option<String> {
+            None
+        }
+        fn read_i32(&self, _: &Path) -> Option<i32> {
+            None
+        }
+        fn mkdir_p(&self, _: &Path) {
+            self.did("mkdir");
+        }
+        fn write_atomic(&self, _: &Path, _: &str) {
+            self.did("write");
+        }
+        fn remove_dir_all(&self, _: &Path) {
+            self.did("remove");
+        }
+        fn now(&self) -> u64 {
+            0
+        }
+        fn sleep(&self, _: u64) {}
+        fn sleep_ms(&self, _: u64) {}
+        fn pid(&self) -> i64 {
+            1
+        }
+        fn proc_exists(&self, _: i64) -> bool {
+            false
+        }
+        fn proc_cmdline(&self, _: i64) -> Option<String> {
+            None
+        }
+        fn proc_pgid(&self, _: i64) -> Option<i64> {
+            None
+        }
+        fn list_other_procs(&self, _: i64) -> Vec<(i64, String)> {
+            Vec::new()
+        }
+        fn kill(&self, _: i64, _: bool) {
+            self.did("kill");
+        }
+        fn spawn_detached(&self, _: &str, _: &str) {
+            self.did("spawn");
+        }
+        fn run_gate(&self, _: &Path, _: &str, _: &str, _: &Path) -> i32 {
+            0
+        }
+        fn eprintln(&self, _: &str) {}
+        fn print(&self, _: &str) {}
+    }
+
+    #[test_id(tq5qk8l)]
+    #[test]
+    fn a_wait_missing_either_key_exits_1_leaving_the_recorded_run_alone() {
+        let dir = testkit::TempDir::new("gate-run-wait-refusal");
+        let wait = || {
+            let world = StaleRun::default();
+            let code = run_wait(&world, dir.path(), "branch", "repo");
+            (code, world.effects.into_inner())
+        };
+        for key in ["SPIRA_GATE_POLL", "SPIRA_GATE_TICK"] {
+            let missing = spira_config::process::fixture_toml_without(dir.path(), &[], key);
+            let _env = testkit::env(&[("SPIRA_TOML", missing.to_str())]);
+            assert_eq!(wait(), (1, vec![]), "{key}");
+        }
+        let set = spira_config::process::fixture_toml(dir.path(), &[]);
+        let _env = testkit::env(&[("SPIRA_TOML", set.to_str())]);
+        let (_, effects) = spira_config::process::with_fresh(wait).unwrap();
+        assert!(effects.contains(&"remove") && effects.contains(&"spawn"), "positive control: {effects:?}");
     }
 }

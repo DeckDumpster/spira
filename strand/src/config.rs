@@ -249,23 +249,11 @@ mod tests {
         assert_eq!(home_of(&NoEnv), None);
     }
 
-    /// `spira-config` keeps the file its first read found for the life of the process; pinning
-    /// none first lets a test read a fixture without deciding what a later one sees.
-    fn missing_key_toml(dir: &std::path::Path, declare: &[(&str, &str)], field: &str) -> std::path::PathBuf {
-        {
-            let _env = testkit::env(&[("SPIRA_TOML", None)]);
-            let _ = spira_config::process::cfg("SPIRA_RUN");
-        }
-        let toml = spira_config::process::fixture_toml(dir, declare);
-        spira_config::unset_paths_in_file(&toml, &[&format!("spira.{field}")]).unwrap();
-        toml
-    }
-
     #[test_id(tj77f1j)]
     #[test]
     fn strand_grace_is_the_declared_value_and_a_missing_key_is_refused_by_name() {
         let dir = testkit::TempDir::new("strand-grace");
-        let missing = missing_key_toml(dir.path(), &[], "strand_grace");
+        let missing = spira_config::process::fixture_toml_without(dir.path(), &[], "SPIRA_STRAND_GRACE");
         {
             let _env = testkit::env(&[("SPIRA_TOML", missing.to_str()), ("SPIRA_STRAND_GRACE", None)]);
             let err = Config::resolve(&NoEnv).map(|c| c.strand_grace).expect_err("a missing key must refuse");

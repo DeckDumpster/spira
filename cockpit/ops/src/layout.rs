@@ -1763,24 +1763,12 @@ mod tests {
         assert!(!window_is_healthy(&refs, &facts(&role_by_pid, &|_| false, true)));
     }
 
-    /// `spira-config` keeps the file its first read found for the life of the process; pinning
-    /// none first lets a test read a fixture without deciding what a later one sees.
-    fn missing_key_toml(dir: &std::path::Path, declare: &[(&str, &str)], field: &str) -> std::path::PathBuf {
-        {
-            let _env = testkit::env(&[("SPIRA_TOML", None)]);
-            let _ = spira_config::process::cfg("SPIRA_RUN");
-        }
-        let toml = spira_config::process::fixture_toml(dir, declare);
-        spira_config::unset_paths_in_file(&toml, &[&format!("spira.{field}")]).unwrap();
-        toml
-    }
-
     #[test_id(thfqnfs)]
     #[test]
     fn the_heal_cooldown_is_the_declared_value_and_a_missing_key_is_refused_by_name() {
         let dir = testkit::TempDir::new("layout-heal-cooldown");
         let run = dir.join("run").display().to_string();
-        let missing = missing_key_toml(dir.path(), &[("SPIRA_RUN", &run)], "cockpit_heal_cooldown");
+        let missing = spira_config::process::fixture_toml_without(dir.path(), &[("SPIRA_RUN", &run)], "COCKPIT_HEAL_COOLDOWN");
         let env = |toml: &std::path::Path| {
             testkit::env(&[("SPIRA_TOML", toml.to_str()), ("SPIRA_RELEASE", Some("rel")), ("COCKPIT_HEAL_COOLDOWN", None)])
         };
