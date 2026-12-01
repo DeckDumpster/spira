@@ -110,6 +110,7 @@ and the metric probe) and `Clock`. Tests and the runtime task supply their own i
 | ledger line written but bead note failed | told to add the note by hand; exit 1 | add it |
 | ledger missing or every line unparseable | `log` exits 2 | `applied` creates it; repair a corrupt file |
 | page committed but not pushed | `page committed locally, not pushed` | push the wiki checkout |
+| wiki checkout holds other uncommitted changes | `committed … locally; not pushed: the checkout holds other writers' changes`; exit 0 | nothing: a later `sop` commit pass that finds the tree clean pushes it; nothing is stashed |
 
 ## How it is tested
 

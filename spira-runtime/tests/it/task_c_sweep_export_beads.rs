@@ -798,3 +798,33 @@ fn a_changed_bead_mirrored_before_its_row_was_born_gets_its_state_though_no_even
     let full = probe_of(&std::sync::Arc::new(Store::new(3)), &wiki, &ExportRender::default(), "");
     assert_eq!((snap.render_sha, snap.lifecycle_read), (full.render_sha, 1), "{:?}", store.calls());
 }
+
+#[test_id(tfixjuq)]
+#[test]
+fn publish_never_autostashes_another_writers_files() {
+    use runtime::ports::{Proc, ProcOutput, ProcSpec};
+    #[derive(Default)]
+    struct DirtyWiki(std::sync::Mutex<Vec<Vec<String>>>);
+    impl Proc for DirtyWiki {
+        fn run(&self, spec: &ProcSpec) -> Result<ProcOutput, String> {
+            assert_eq!((spec.prog.as_str(), spec.args[0].as_str()), ("git", "-C"));
+            let args = spec.args[2..].to_vec();
+            self.0.lock().unwrap().push(args.clone());
+            let answer = |code, out: &str, err: &str| Ok(ProcOutput { code: Some(code), stdout: out.into(), stderr: err.into() });
+            match args[0].as_str() {
+                "rev-parse" => answer(0, ".git\n", ""),
+                "remote" => answer(0, "origin\n", ""),
+                "pull" => answer(128, "", "error: cannot pull with rebase: You have unstaged changes."),
+                _ => answer(0, "", ""),
+            }
+        }
+    }
+    let wiki = DirtyWiki::default();
+    let err = task::publish(&wiki, "wiki", "s1").unwrap_err();
+    let calls = wiki.0.into_inner().unwrap();
+    assert!(!calls.iter().flatten().any(|a| a == "--autostash" || a == "stash"), "{calls:?}");
+    let pull = calls.iter().position(|a| a[0] == "pull").expect("a pull");
+    assert_eq!(calls[pull], ["pull", "--rebase", "--no-autostash"]);
+    assert_eq!(calls[pull + 1..], [vec!["rebase".to_string(), "--abort".to_string()]], "abort, and no push");
+    assert!(err.contains("cannot pull with rebase"), "{err}");
+}

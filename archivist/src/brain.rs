@@ -4,6 +4,7 @@
 //! and dirty now: whatever was already dirty belongs to someone else and is never staged.
 
 use spira_config::bounded::Counted as _;
+pub use spira_config::dirty_checkout::is_dirty_checkout_refusal;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
@@ -15,33 +16,17 @@ const LOCAL_DEADLINE_SECS: &str = "30";
 const NETWORK_DEADLINE_SECS: &str = "60";
 const TIMEOUT_EXIT: i32 = 124;
 
-struct Git {
-    program: String,
-    local_deadline: String,
-}
-
-impl Git {
-    fn real() -> Git {
-        #[cfg(test)]
-        if let Some(program) = tests::GIT_PROGRAM.with(|p| p.borrow().clone()) {
-            return Git { program, local_deadline: LOCAL_DEADLINE_SECS.to_string() };
-        }
-        Git { program: "git".to_string(), local_deadline: LOCAL_DEADLINE_SECS.to_string() }
-    }
-}
+/// Runs `git <args>` in the checkout, with `stdin` when given.
+type Runner<'a> = dyn Fn(&[&str], Option<&str>) -> Result<String, String> + 'a;
 
 fn git(dir: &Path, args: &[&str], stdin: Option<&str>) -> Result<String, String> {
-    run_git(&Git::real(), dir, args, stdin)
-}
-
-fn run_git(g: &Git, dir: &Path, args: &[&str], stdin: Option<&str>) -> Result<String, String> {
     let network = matches!(args.first(), Some(&"pull") | Some(&"push"));
-    let deadline = if network { NETWORK_DEADLINE_SECS } else { g.local_deadline.as_str() };
+    let deadline = if network { NETWORK_DEADLINE_SECS } else { LOCAL_DEADLINE_SECS };
     let mut c = Command::new("timeout");
     // A read killed at its deadline must not leave `index.lock`; writes still take their required locks.
     c.env("GIT_OPTIONAL_LOCKS", "0")
         .arg(deadline)
-        .arg(&g.program)
+        .arg("git")
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -230,11 +215,11 @@ fn vet(dir: &Path, paths: &[String]) -> (Vec<String>, Vec<String>) {
 
 /// Stage exactly `paths`, commit, rebase onto the remote, push. Returns the count committed.
 pub fn commit_paths(dir: &Path, paths: &[String], subject: &str) -> Result<usize, String> {
-    commit_paths_with(&Git::real(), dir, paths, subject)
+    commit_paths_with(&|args, stdin| git(dir, args, stdin), dir, paths, subject)
 }
 
 /// A failed stage or commit unstages `paths`, so a later plain `git commit` cannot sweep them in.
-fn commit_paths_with(g: &Git, dir: &Path, paths: &[String], subject: &str) -> Result<usize, String> {
+fn commit_paths_with(run: &Runner, dir: &Path, paths: &[String], subject: &str) -> Result<usize, String> {
     let (vetted, refused) = vet(dir, paths);
     let paths = &vetted[..];
     if paths.is_empty() {
@@ -244,25 +229,23 @@ fn commit_paths_with(g: &Git, dir: &Path, paths: &[String], subject: &str) -> Re
     add.extend(paths.iter().map(String::as_str));
     let mut commit: Vec<&str> = vec!["commit", "-F", "-", "--only", "--"];
     commit.extend(paths.iter().map(String::as_str));
-    let staged = run_git(g, dir, &add, None).and_then(|_| match run_git(g, dir, &commit, Some(subject)) {
-        Err(e) if timed_out(&e) => run_git(g, dir, &commit, Some(subject)),
+    let staged = run(&add, None).and_then(|_| match run(&commit, Some(subject)) {
+        Err(e) if timed_out(&e) => run(&commit, Some(subject)),
         r => r,
     });
     if let Err(e) = staged {
         let mut reset: Vec<&str> = vec!["reset", "-q", "--"];
         reset.extend(paths.iter().map(String::as_str));
-        let _ = run_git(g, dir, &reset, None);
+        let _ = run(&reset, None);
         return Err(e);
     }
-    run_git(g, dir, &["pull", "--rebase", "--autostash"], None)?;
-    run_git(g, dir, &["push"], None)?;
+    // --no-autostash overrides `rebase.autoStash`: another writer's files are never stashed.
+    if let Err(e) = run(&["pull", "--rebase", "--no-autostash"], None) {
+        let _ = run(&["rebase", "--abort"], None);
+        return Err(e);
+    }
+    run(&["push"], None)?;
     if refused.is_empty() { Ok(paths.len()) } else { Err(refusal(&refused)) }
-}
-
-/// A `pull --rebase` refused because the checkout holds another writer's uncommitted
-/// changes. Transient: retried later, and the changes are never stashed or discarded here.
-pub fn is_dirty_checkout_refusal(err: &str) -> bool {
-    err.contains("cannot pull with rebase") || err.contains("You have unstaged changes") || err.contains("Your local changes would be overwritten")
 }
 
 fn refusal(refused: &[String]) -> String {
@@ -272,11 +255,6 @@ fn refusal(refused: &[String]) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-
-    thread_local! {
-        /// A stand-in for `git` that only this thread's `Git::real()` uses.
-        pub(crate) static GIT_PROGRAM: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
-    }
 
     fn snap(paths: &[&str]) -> Snapshot {
         paths.iter().map(|p| (p.to_string(), "h".to_string())).collect()
@@ -302,5 +280,26 @@ pub(crate) mod tests {
     fn the_dirty_checkout_refusal_is_recognised_and_other_failures_are_not() {
         assert!(is_dirty_checkout_refusal("git pull --rebase failed: exit 128: error: cannot pull with rebase: You have unstaged changes."));
         assert!(!is_dirty_checkout_refusal("could not read from remote repository"));
+    }
+
+    #[test_id(tfqrg0i)]
+    #[test]
+    fn a_pull_never_autostashes_and_a_dirty_refusal_is_retried() {
+        let calls = std::cell::RefCell::new(Vec::<Vec<String>>::new());
+        let run = |args: &[&str], _: Option<&str>| {
+            calls.borrow_mut().push(args.iter().map(|a| a.to_string()).collect());
+            match args[0] {
+                "pull" => Err("git pull --rebase failed: exit 128: error: cannot pull with rebase: You have unstaged changes.".to_string()),
+                _ => Ok(String::new()),
+            }
+        };
+        let err = commit_paths_with(&run, Path::new("no-such-checkout"), &["log.md".to_string()], "s").unwrap_err();
+        let calls = calls.into_inner();
+        assert!(!calls.iter().flatten().any(|a| a == "--autostash" || a == "stash"), "{calls:?}");
+        let pull = calls.iter().position(|a| a[0] == "pull").expect("a pull");
+        assert_eq!(calls[pull], ["pull", "--rebase", "--no-autostash"]);
+        assert_eq!(calls[pull + 1..], [vec!["rebase".to_string(), "--abort".to_string()]], "abort, and no push");
+        assert!(is_dirty_checkout_refusal(&err), "{err}");
+        assert_eq!(crate::run::Outcome::of(0, &Some(Err(err))), crate::run::Outcome::Retry);
     }
 }
