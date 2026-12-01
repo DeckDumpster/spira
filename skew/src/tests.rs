@@ -718,6 +718,18 @@ fn gap_with_an_unresolvable_base_names_the_repo() {
     assert_cannot_check(&f, rc, "cannot resolve the ref trees/prod lands on");
 }
 
+#[test_id(tfv5smb)]
+#[test]
+fn gap_that_cannot_count_commits_names_the_base_ref() {
+    let f = Fake::default();
+    f.set_env("SPIRA_REPO", "trees/prod");
+    f.git_repos.borrow_mut().push(PathBuf::from("trees/prod"));
+    f.landrefs.borrow_mut().insert("trees/prod".into(), "origin/main".into());
+    f.rev_parse.borrow_mut().insert("trees/prod|origin/main".into(), "tip".into());
+    let rc = gap(&f, None);
+    assert_cannot_check(&f, rc, "cannot count commits between HEAD and origin/main");
+}
+
 #[test_id(t8c1sq0)]
 #[test]
 fn refresh_over_a_path_that_is_not_a_checkout_is_cannot_check() {

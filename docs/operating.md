@@ -323,7 +323,7 @@ restore is listed under `UNDO INCOMPLETE`.
 | `skew check` | `NOT-LATEST`: a newer release exists. `MANIFEST-MISMATCH`: the tag and the release disagree. | 0 none, 1 a finding, 3 could not check |
 | `skew units` | Installed unit files differ from what the release renders. | the same |
 | `skew gap [repo]` | How many commits a checkout is behind its landing ref. | the same |
-| `skew refresh [repo]` | Brings a checkout, or the running release, up to its landing ref. | 0 done, 1 declined or failed |
+| `skew refresh [repo]` | Brings a checkout, or the running release, up to its landing ref. | 0 done, 1 declined or failed, 3 could not check |
 
 Exit 3 is never "no finding". See [install](install.md) for upgrades and hotfixes.
 
