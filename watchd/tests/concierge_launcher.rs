@@ -277,9 +277,10 @@ impl Drop for Holder {
     }
 }
 
+// sleep is never exec'd under the fake name: a multicall coreutils dispatches on argv[0].
 fn holder(argv0: &str, transcript: &Path, detached: bool) -> Holder {
     let mut cmd = Command::new("bash");
-    cmd.args(["-c", "exec -a \"$1\" sleep 60 < \"$2\"", "bash", argv0]).arg(transcript).stdout(Stdio::null());
+    cmd.args(["-c", "exec -a \"$1\" sh -c 'exec 3< \"$1\"; sleep 60; :' x \"$2\"", "bash", argv0]).arg(transcript).stdout(Stdio::null());
     if detached {
         unsafe {
             cmd.pre_exec(|| if libc::setsid() >= 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) });
