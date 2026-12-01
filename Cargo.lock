@@ -768,6 +768,7 @@ dependencies = [
 name = "gh-intake"
 version = "1.0.0"
 dependencies = [
+ "bead",
  "lifecycle",
  "mail",
  "serde_json",

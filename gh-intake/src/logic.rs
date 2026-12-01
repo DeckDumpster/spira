@@ -2,7 +2,7 @@
 //! the sequence gh-intake.sh's bottom half did: resolve the repo, page GitHub's issues, triage each one, and check the post-condition.
 
 use crate::model::{association_trusted, comments_after, own_bot_acceptance, has_accept_label, last_accept_actor, last_close_commit, last_reopen, page_len, parse_issues_page, permission_grants_access, Comment, GhIssue, ReopenEvent};
-use crate::ports::{Bd, Http, Lifecycle, Mail, Repo, Seen, Stamp};
+use crate::ports::{Bd, ExistingIssues, Http, Lifecycle, Mail, Repo, Seen, Stamp};
 use crate::store::{shown_labels, KnownRef};
 use lifecycle::bead::BeadState;
 use std::collections::HashMap;
@@ -161,7 +161,7 @@ pub fn run(http: &dyn Http, bd: &dyn Bd, lc: &dyn Lifecycle, repo: &dyn Repo, ma
 
     for t in &targets {
         let tcfg = Config { repo: t.slug.clone(), bead_repo: t.bead_repo.clone(), ..cfg.clone() };
-        r = ingest_repo(r, http, bd, lc, mail, stamp, seen, &tcfg);
+        r = ingest_repo(r, http, bd, lc, repo, mail, stamp, seen, &tcfg);
         if r.stop {
             break;
         }
@@ -170,7 +170,7 @@ pub fn run(http: &dyn Http, bd: &dyn Bd, lc: &dyn Lifecycle, repo: &dyn Repo, ma
 }
 
 #[allow(clippy::too_many_arguments)]
-fn ingest_repo(mut r: Report, http: &dyn Http, bd: &dyn Bd, lc: &dyn Lifecycle, mail: &dyn Mail, stamp: &dyn Stamp, seen: &dyn Seen, cfg: &Config) -> Report {
+fn ingest_repo(mut r: Report, http: &dyn Http, bd: &dyn Bd, lc: &dyn Lifecycle, repo: &dyn Repo, mail: &dyn Mail, stamp: &dyn Stamp, seen: &dyn Seen, cfg: &Config) -> Report {
     let mut refs = Lookups { bd, found: HashMap::new() };
     if let Some((last_ref, last_id)) = seen.last_filed(&cfg.repo) {
         match refs.get(&last_ref) {
@@ -195,8 +195,13 @@ fn ingest_repo(mut r: Report, http: &dyn Http, bd: &dyn Bd, lc: &dyn Lifecycle, 
 
     if all_issues.is_empty() {
         r.log("no open issues found (all items may be pull requests) — ingest is complete");
-        if !cfg.dry_run && seen.load(&cfg.repo).is_none() {
-            seen.save(&cfg.repo, &[]);
+        if seen.load(&cfg.repo).is_none() {
+            match repo.existing_issues(&cfg.bead_repo) {
+                Ok(None) => r.log(no_choice(&cfg.bead_repo)),
+                Ok(Some(_)) if !cfg.dry_run => seen.save(&cfg.repo, &[]),
+                Ok(Some(_)) => {}
+                Err(e) => return r.die(e),
+            }
         }
         return r;
     }
@@ -216,7 +221,23 @@ fn ingest_repo(mut r: Report, http: &dyn Http, bd: &dyn Bd, lc: &dyn Lifecycle, 
             if tracked {
                 Vec::new()
             } else {
-                return first_read(r, seen, cfg, &all_issues);
+                match repo.existing_issues(&cfg.bead_repo) {
+                    Ok(Some(ExistingIssues::File)) => {
+                        if cfg.dry_run {
+                            r.log(format!("would file the {} existing open issue(s) of {} (existing-issues: file)", all_issues.len(), cfg.repo));
+                        } else {
+                            seen.save(&cfg.repo, &[]);
+                            r.log(format!("first read of {}: filing its {} existing open issue(s) (existing-issues: file)", cfg.repo, all_issues.len()));
+                        }
+                        Vec::new()
+                    }
+                    Ok(Some(ExistingIssues::FromNow)) => return first_read(r, seen, cfg, &all_issues),
+                    Ok(None) => {
+                        r.log(no_choice(&cfg.bead_repo));
+                        return r;
+                    }
+                    Err(e) => return r.die(e),
+                }
             }
         }
     };
@@ -414,10 +435,20 @@ impl Lookups<'_> {
     }
 }
 
+/// The line for an unread repository with no `existing-issues` choice.
+pub fn no_choice(bead_repo: &str) -> String {
+    format!("no existing-issues choice for {bead_repo} — recorded nothing; set it with {}", set_choice_command(bead_repo))
+}
+
+/// The command that records `bead_repo`'s choice.
+pub fn set_choice_command(bead_repo: &str) -> String {
+    format!("`spira-config repo set {bead_repo} existing-issues <{}>`", ExistingIssues::WORDS)
+}
+
 fn first_read(mut r: Report, seen: &dyn Seen, cfg: &Config, issues: &[GhIssue]) -> Report {
     let numbers: Vec<u64> = issues.iter().map(|i| i.number).collect();
     if cfg.dry_run {
-        r.log(format!("would record {} existing open issue(s) of {} as seen and file none", numbers.len(), cfg.repo));
+        r.log(format!("would record {} existing open issue(s) of {} as seen and file none (existing-issues: from-now)", numbers.len(), cfg.repo));
     } else {
         seen.save(&cfg.repo, &numbers);
         r.log(format!("first read of {}: recorded {} existing open issue(s) as seen, filed none", cfg.repo, numbers.len()));

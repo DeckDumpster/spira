@@ -1704,6 +1704,19 @@ mod tests {
         assert_eq!(choice(&f), Some(crate::ExistingIssues::File));
     }
 
+    #[test_id(tu4gqvf)]
+    #[test]
+    fn a_choice_this_release_does_not_know_is_an_error_and_an_absent_one_is_no_choice() {
+        let f = fx();
+        registered(&f);
+        assert_eq!(crate::repo_existing_issues(&crate::load(&f.toml).unwrap(), "fixture"), Ok(None));
+        crate::set_paths_in_file(&f.toml, &[("repo.fixture.existing_issues", "file")]).unwrap();
+        let text = std::fs::read_to_string(&f.toml).unwrap().replace("\"file\"", "\"later\"");
+        std::fs::write(&f.toml, text).unwrap();
+        let e = crate::repo_existing_issues(&crate::load(&f.toml).unwrap(), "fixture").unwrap_err();
+        assert!(e.contains("later") && e.contains("file|from-now"), "{e}");
+    }
+
     fn stored(f: &Fx) -> crate::PublishSection {
         crate::load(&f.toml).unwrap().publish.get("fixture").cloned().unwrap_or_default()
     }

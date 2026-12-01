@@ -20,8 +20,9 @@ path = "tests/no_fork_edges.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["lifecycle/integration", "mail/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "testkit/integration", "spira-test-id/integration"]
+integration = ["bead/integration", "lifecycle/integration", "mail/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "testkit/integration", "spira-test-id/integration"]
 [dependencies]
+bead = { path = "../bead" }
 lifecycle = { path = "../lifecycle" }
 mail = { path = "../mail" }
 serde_json = "1"

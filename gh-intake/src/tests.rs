@@ -4,7 +4,7 @@
 
 use crate::logic::{run, Config};
 use crate::store::{known_refs, KnownRef};
-use crate::ports::{Bd, Http, LcBead, Lifecycle, Mail, Repo, Seen, Stamp};
+use crate::ports::{Bd, ExistingIssues, Http, LcBead, Lifecycle, Mail, Repo, Seen, Stamp};
 use serde_json::json;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -149,8 +149,12 @@ struct FakeRepo {
     root: Option<String>,
     /// (registered name, forge slug)
     registered: Vec<(&'static str, &'static str)>,
+    existing: Option<ExistingIssues>,
 }
 impl Repo for FakeRepo {
+    fn existing_issues(&self, _name: &str) -> Result<Option<ExistingIssues>, String> {
+        Ok(self.existing)
+    }
     fn root_with_git(&self, _name: &str) -> Option<String> {
         self.root.clone()
     }
@@ -252,7 +256,7 @@ fn a_trusted_issue_is_filed_as_a_skuld_request_carrying_its_github_ref() {
     );
     let bd = FakeBd::default();
     bd.seed("some-other-ref", "sp-existing", &["spira"]); // non-empty store, unrelated
-    let repo = FakeRepo { root: Some("repos/widgets".to_string()), registered: vec![] };
+    let repo = FakeRepo { root: Some("repos/widgets".to_string()), registered: vec![], existing: Some(ExistingIssues::FromNow) };
     let mail = FakeMail::default();
 
     let report = run(&http, &bd, &FakeLc::default(), &repo, &mail, &stamp(), &seen_of(&cfg), &cfg);
@@ -294,7 +298,7 @@ fn a_refused_filing_warns_with_the_stores_own_reason() {
         let bd = FakeBd::default();
         bd.seed("seed", "sp-seed", &["spira"]);
         *bd.refuse_create.borrow_mut() = Some(why.to_string());
-        let repo = FakeRepo { root: Some("repos/widgets".to_string()), registered: vec![] };
+        let repo = FakeRepo { root: Some("repos/widgets".to_string()), registered: vec![], existing: Some(ExistingIssues::FromNow) };
 
         let report = run(&http, &bd, &FakeLc::default(), &repo, &FakeMail::default(), &stamp(), &seen_of(&cfg), &cfg);
 
@@ -315,7 +319,7 @@ fn rerun_is_idempotent_and_notes_the_existing_bead() {
     );
     let bd = FakeBd::default();
     bd.seed("github:acme/widgets#1", "sp-abc12", &["spira", "plan"]);
-    let repo = FakeRepo { root: Some("repos/widgets".to_string()), registered: vec![] };
+    let repo = FakeRepo { root: Some("repos/widgets".to_string()), registered: vec![], existing: Some(ExistingIssues::FromNow) };
     let mail = FakeMail::default();
 
     let report = run(&http, &bd, &FakeLc::default(), &repo, &mail, &stamp(), &seen_of(&cfg), &cfg);
@@ -340,7 +344,7 @@ fn untrusted_author_gets_an_untrusted_record_and_a_digest() {
     );
     let bd = FakeBd::default();
     bd.seed("seed", "sp-seed", &["spira"]);
-    let repo = FakeRepo { root: Some("repos/widgets".to_string()), registered: vec![] };
+    let repo = FakeRepo { root: Some("repos/widgets".to_string()), registered: vec![], existing: Some(ExistingIssues::FromNow) };
     let mail = FakeMail::default();
 
     let report = run(&http, &bd, &FakeLc::default(), &repo, &mail, &stamp(), &seen_of(&cfg), &cfg);
@@ -367,7 +371,7 @@ fn pull_requests_are_excluded() {
     );
     let bd = FakeBd::default();
     bd.seed("seed", "sp-seed", &["spira"]);
-    let repo = FakeRepo { root: Some("repos/widgets".to_string()), registered: vec![] };
+    let repo = FakeRepo { root: Some("repos/widgets".to_string()), registered: vec![], existing: Some(ExistingIssues::FromNow) };
     let mail = FakeMail::default();
 
     let report = run(&http, &bd, &FakeLc::default(), &repo, &mail, &stamp(), &seen_of(&cfg), &cfg);
@@ -395,7 +399,7 @@ fn spira_accept_promotes_when_the_actor_has_access() {
 
     let bd = FakeBd::default();
     bd.seed("github-untrusted:acme/widgets#5", "sp-untr5", &[]);
-    let repo = FakeRepo { root: Some("repos/widgets".to_string()), registered: vec![] };
+    let repo = FakeRepo { root: Some("repos/widgets".to_string()), registered: vec![], existing: Some(ExistingIssues::FromNow) };
     let mail = FakeMail::default();
 
     let report = run(&http, &bd, &FakeLc::default(), &repo, &mail, &stamp(), &seen_of(&cfg), &cfg);
@@ -426,7 +430,7 @@ fn spira_accept_does_not_promote_without_access() {
 
     let bd = FakeBd::default();
     bd.seed("seed", "sp-seed", &["spira"]);
-    let repo = FakeRepo { root: Some("repos/widgets".to_string()), registered: vec![] };
+    let repo = FakeRepo { root: Some("repos/widgets".to_string()), registered: vec![], existing: Some(ExistingIssues::FromNow) };
     let mail = FakeMail::default();
 
     let report = run(&http, &bd, &FakeLc::default(), &repo, &mail, &stamp(), &seen_of(&cfg), &cfg);
@@ -450,7 +454,7 @@ fn dry_run_makes_no_bd_writes() {
     );
     let bd = FakeBd::default();
     bd.seed("seed", "sp-seed", &["spira"]);
-    let repo = FakeRepo { root: Some("repos/widgets".to_string()), registered: vec![] };
+    let repo = FakeRepo { root: Some("repos/widgets".to_string()), registered: vec![], existing: Some(ExistingIssues::FromNow) };
     let mail = FakeMail::default();
 
     let report = run(&http, &bd, &FakeLc::default(), &repo, &mail, &stamp(), &seen_of(&cfg), &cfg);
@@ -476,7 +480,7 @@ fn pagination_follows_a_full_first_page() {
 
     let bd = FakeBd::default();
     bd.seed("seed", "sp-seed", &["spira"]);
-    let repo = FakeRepo { root: Some("repos/widgets".to_string()), registered: vec![] };
+    let repo = FakeRepo { root: Some("repos/widgets".to_string()), registered: vec![], existing: Some(ExistingIssues::FromNow) };
     let mail = FakeMail::default();
 
     let report = run(&http, &bd, &FakeLc::default(), &repo, &mail, &stamp(), &seen_of(&cfg), &cfg);
@@ -492,7 +496,7 @@ fn an_unresolvable_repo_map_entry_is_refused() {
     let cfg = base_cfg();
     let http = FakeHttp::default();
     let bd = FakeBd::default();
-    let repo = FakeRepo { root: None, registered: vec![] };
+    let repo = FakeRepo { root: None, registered: vec![], existing: Some(ExistingIssues::FromNow) };
     let mail = FakeMail::default();
 
     let report = run(&http, &bd, &FakeLc::default(), &repo, &mail, &stamp(), &seen_of(&cfg), &cfg);
@@ -514,7 +518,7 @@ fn an_empty_bead_repo_is_refused_by_key_before_anything_is_read_or_filed() {
     let bd = FakeBd::default();
     bd.seed("some-other-ref", "sp-existing", &["spira"]);
     // The registry answers the home checkout for an empty name, so resolving cannot catch it.
-    let repo = FakeRepo { root: Some("repos/home".to_string()), registered: vec![] };
+    let repo = FakeRepo { root: Some("repos/home".to_string()), registered: vec![], existing: Some(ExistingIssues::FromNow) };
     let mail = FakeMail::default();
 
     let report = run(&http, &bd, &FakeLc::default(), &repo, &mail, &stamp(), &seen_of(&cfg), &cfg);
@@ -531,7 +535,7 @@ fn no_configured_repo_and_none_registered_is_a_real_no_op() {
     let cfg = Config { repo: String::new(), ..base_cfg() };
     let http = FakeHttp::default();
     let bd = FakeBd::default();
-    let repo = FakeRepo { root: Some("repos/widgets".to_string()), registered: vec![] };
+    let repo = FakeRepo { root: Some("repos/widgets".to_string()), registered: vec![], existing: Some(ExistingIssues::FromNow) };
     let mail = FakeMail::default();
 
     let report = run(&http, &bd, &FakeLc::default(), &repo, &mail, &stamp(), &seen_of(&cfg), &cfg);
@@ -549,7 +553,7 @@ fn the_api_refusing_a_page_is_named_not_swallowed() {
     http.set(&issues_url(&cfg, 1), 404, r#"{"message":"Not Found"}"#);
     let bd = FakeBd::default();
     bd.seed("seed", "sp-seed", &["spira"]);
-    let repo = FakeRepo { root: Some("repos/widgets".to_string()), registered: vec![] };
+    let repo = FakeRepo { root: Some("repos/widgets".to_string()), registered: vec![], existing: Some(ExistingIssues::FromNow) };
     let mail = FakeMail::default();
 
     let report = run(&http, &bd, &FakeLc::default(), &repo, &mail, &stamp(), &seen_of(&cfg), &cfg);
@@ -575,7 +579,7 @@ fn a_bead_the_store_silently_dropped_the_scope_label_from_is_caught_by_the_post_
     bd.seed("seed", "sp-seed", &["spira"]);
     *bd.force_labels.borrow_mut() = Some(vec!["plan".to_string(), "repo:widgets".to_string()]); // no "spira"
 
-    let repo = FakeRepo { root: Some("repos/widgets".to_string()), registered: vec![] };
+    let repo = FakeRepo { root: Some("repos/widgets".to_string()), registered: vec![], existing: Some(ExistingIssues::FromNow) };
     let mail = FakeMail::default();
 
     let report = run(&http, &bd, &FakeLc::default(), &repo, &mail, &stamp(), &seen_of(&cfg), &cfg);
@@ -649,7 +653,7 @@ fn rate_limited_world(status: u16) -> (Config, FakeHttp, FakeBd, FakeRepo, FakeM
     http.set(&format!("{}/rate_limit", cfg.api), 200, r#"{"resources":{"core":{"limit":60,"remaining":0,"reset":1792773140}}}"#);
     let bd = FakeBd::default();
     bd.seed("some-other-ref", "sp-existing", &["spira"]);
-    (cfg, http, bd, FakeRepo { root: Some("repos/widgets".to_string()), registered: vec![] }, FakeMail::default())
+    (cfg, http, bd, FakeRepo { root: Some("repos/widgets".to_string()), registered: vec![], existing: Some(ExistingIssues::FromNow) }, FakeMail::default())
 }
 
 #[test_id(t8gzhv7)]
@@ -699,7 +703,7 @@ fn a_completed_poll_marks_success() {
     let bd = FakeBd::default();
     bd.seed("some-other-ref", "sp-existing", &["spira"]);
     let st = stamp();
-    run(&http, &bd, &FakeLc::default(), &FakeRepo { root: Some("r".to_string()), registered: vec![] }, &FakeMail::default(), &st, &seen_of(&cfg), &cfg);
+    run(&http, &bd, &FakeLc::default(), &FakeRepo { root: Some("r".to_string()), registered: vec![], existing: Some(ExistingIssues::FromNow) }, &FakeMail::default(), &st, &seen_of(&cfg), &cfg);
     assert_eq!(*st.last.borrow(), Some(st.now));
 }
 
@@ -715,6 +719,7 @@ fn two_repo_world() -> (Config, FakeHttp, FakeBd, FakeRepo) {
     let repo = FakeRepo {
         root: None,
         registered: vec![("widgets", "acme/widgets"), ("gadgets", "acme/gadgets")],
+        existing: Some(ExistingIssues::FromNow),
     };
     (cfg, http, bd, repo)
 }
@@ -804,7 +809,7 @@ fn contributor_with_hidden_org_membership_is_named_unverifiable() {
     http.set(&format!("{}/orgs/acme/members/hidden1", cfg.api), 404, "");
     let bd = FakeBd::default();
     bd.seed("seed", "sp-seed", &["spira"]);
-    let repo = FakeRepo { root: Some("repos/widgets".to_string()), registered: vec![] };
+    let repo = FakeRepo { root: Some("repos/widgets".to_string()), registered: vec![], existing: Some(ExistingIssues::FromNow) };
     let mail = FakeMail::default();
 
     let report = run(&http, &bd, &FakeLc::default(), &repo, &mail, &stamp(), &seen_of(&cfg), &cfg);
@@ -826,7 +831,7 @@ fn run_bot_issue(login: &str, ty: &str, labels: &str) -> FakeBd {
     http.set(&issues_url(&cfg, 1), 200, &bot_issue(login, ty, labels));
     let bd = FakeBd::default();
     bd.seed("some-other-ref", "sp-existing", &["spira"]);
-    let repo = FakeRepo { root: Some("repos/widgets".to_string()), registered: vec![] };
+    let repo = FakeRepo { root: Some("repos/widgets".to_string()), registered: vec![], existing: Some(ExistingIssues::FromNow) };
     let report = run(&http, &bd, &FakeLc::default(), &repo, &FakeMail::default(), &stamp(), &seen_of(&cfg), &cfg);
     assert_eq!(report.code, 0, "{:?}", report.err);
     bd
@@ -880,7 +885,7 @@ fn a_write_access_author_shown_as_contributor_still_becomes_work() {
     http.set(&format!("{}/repos/acme/widgets/collaborators/rgantt/permission", cfg.api), 200, r#"{"permission":"admin"}"#);
     let bd = FakeBd::default();
     bd.seed("seed", "sp-seed", &["spira"]);
-    let repo = FakeRepo { root: Some("repos/widgets".to_string()), registered: vec![] };
+    let repo = FakeRepo { root: Some("repos/widgets".to_string()), registered: vec![], existing: Some(ExistingIssues::FromNow) };
 
     let report = run(&http, &bd, &FakeLc::default(), &repo, &FakeMail::default(), &stamp(), &seen_of(&cfg), &cfg);
 
@@ -900,7 +905,7 @@ fn a_member_author_becomes_work_without_any_permission_call() {
     http.set(&issues_url(&cfg, 1), 200, &format!("[{}]", issue_json(7, "MEMBER")));
     let bd = FakeBd::default();
     bd.seed("seed", "sp-seed", &["spira"]);
-    let repo = FakeRepo { root: Some("repos/widgets".to_string()), registered: vec![] };
+    let repo = FakeRepo { root: Some("repos/widgets".to_string()), registered: vec![], existing: Some(ExistingIssues::FromNow) };
 
     let report = run(&http, &bd, &FakeLc::default(), &repo, &FakeMail::default(), &stamp(), &seen_of(&cfg), &cfg);
 
@@ -917,7 +922,7 @@ fn three_issue_world() -> (Config, FakeHttp, FakeBd, FakeRepo) {
     let bd = FakeBd::default();
     bd.seed("github:acme/widgets#1", "sp-tracked", &["spira", "plan"]);
     bd.seed("github-untrusted:acme/widgets#2", "sp-untrusted", &["gh-untrusted"]);
-    let repo = FakeRepo { root: Some("repos/widgets".to_string()), registered: vec![] };
+    let repo = FakeRepo { root: Some("repos/widgets".to_string()), registered: vec![], existing: Some(ExistingIssues::FromNow) };
     (cfg, http, bd, repo)
 }
 
@@ -1009,6 +1014,71 @@ fn an_unread_repo_with_no_tracked_issue_is_a_first_read_and_files_none() {
     assert!(!bd.calls.borrow().iter().any(|c| c.starts_with("create")));
 }
 
+/// [`three_issue_world`] over an empty store, with the registry answering `existing`.
+fn unread_world(existing: Option<ExistingIssues>) -> (Config, FakeHttp, FakeBd, FakeRepo) {
+    let (cfg, http, _, repo) = three_issue_world();
+    (cfg, http, FakeBd::default(), FakeRepo { existing, ..repo })
+}
+
+fn creates(bd: &FakeBd) -> Vec<String> {
+    bd.calls.borrow().iter().filter(|c| c.starts_with("create")).cloned().collect()
+}
+
+#[test_id(tk0im4h)]
+#[test]
+fn a_first_read_with_the_choice_file_triages_the_open_issues_like_new_ones() {
+    let (cfg, http, bd, repo) = unread_world(Some(ExistingIssues::File));
+    let seen = FakeSeen::default();
+
+    let report = run(&http, &bd, &FakeLc::default(), &repo, &FakeMail::default(), &stamp(), &seen, &cfg);
+
+    assert_eq!(report.code, 0, "stderr: {:?}", report.err);
+    assert_eq!(creates(&bd), ["create github:acme/widgets#1", "create github-untrusted:acme/widgets#2", "create github:acme/widgets#3"]);
+    assert_eq!(seen.load(&cfg.repo), Some(vec![]), "read, with nothing baselined");
+}
+
+#[test_id(tvkhnif)]
+#[test]
+fn a_first_read_with_no_choice_records_nothing_and_names_the_command_that_sets_one() {
+    for page in [None, Some("[]")] {
+        let (cfg, http, bd, repo) = unread_world(None);
+        if let Some(body) = page {
+            http.set(&issues_url(&cfg, 1), 200, body);
+        }
+        let seen = FakeSeen::default();
+
+        let report = run(&http, &bd, &FakeLc::default(), &repo, &FakeMail::default(), &stamp(), &seen, &cfg);
+
+        assert_eq!(report.code, 0, "stderr: {:?}", report.err);
+        assert!(creates(&bd).is_empty());
+        assert_eq!(seen.load(&cfg.repo), None);
+        let out = report.out.join("\n");
+        assert!(out.contains("no existing-issues choice for widgets") && out.contains("spira-config repo set widgets existing-issues <file|from-now>"), "{out}");
+    }
+}
+
+#[test_id(t7k4xsh)]
+#[test]
+fn the_dry_run_says_which_first_read_the_choice_makes_and_writes_nothing() {
+    let cases = [
+        (Some(ExistingIssues::File), "would file the 3 existing open issue(s) of acme/widgets"),
+        (Some(ExistingIssues::FromNow), "would record 3 existing open issue(s) of acme/widgets as seen and file none (existing-issues: from-now)"),
+        (None, "no existing-issues choice for widgets — recorded nothing; set it with"),
+    ];
+    for (existing, line) in cases {
+        let (cfg, http, bd, repo) = unread_world(existing);
+        let cfg = Config { dry_run: true, ..cfg };
+        let seen = FakeSeen::default();
+
+        let report = run(&http, &bd, &FakeLc::default(), &repo, &FakeMail::default(), &stamp(), &seen, &cfg);
+
+        let out = report.out.join("\n");
+        assert!(out.contains(line), "{existing:?}: {out}");
+        assert!(creates(&bd).is_empty());
+        assert_eq!(seen.load(&cfg.repo), None);
+    }
+}
+
 #[test_id(tq6yluk)]
 #[test]
 fn an_unread_repo_asks_both_refs_of_every_open_issue_before_deciding() {
@@ -1064,7 +1134,7 @@ impl Reopening {
     }
 
     fn run(&self) -> crate::logic::Report {
-        let repo = FakeRepo { root: Some("repos/widgets".to_string()), registered: vec![] };
+        let repo = FakeRepo { root: Some("repos/widgets".to_string()), registered: vec![], existing: Some(ExistingIssues::FromNow) };
         run(&self.http, &self.bd, &self.lc, &repo, &self.mail, &stamp(), &self.seen, &self.cfg)
     }
 
