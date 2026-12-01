@@ -927,6 +927,17 @@ fn handed_doc(env: &BTreeMap<String, String>) -> Option<crate::SpiraToml> {
     loaded.map_err(|e| eprintln!("spira-config repos: cannot read the repo registry's config {spec}: {e}")).ok()
 }
 
+/// `[repo.<name>] existing_issues` in the document the registry built from `env` reads.
+pub fn existing_issues_of(env: BTreeMap<String, String>, home: &Path, name: &str) -> Result<Option<crate::ExistingIssues>, String> {
+    let env = registry_env(env, home);
+    let spec = env.get(crate::process::TOML_ENV).filter(|s| !s.is_empty()).ok_or("cannot read the repo registry: no config is named")?;
+    let doc = match crate::locate::locate_spec(Some(spec)) {
+        crate::locate::LocateOutcome::Found(p) => crate::load(&p),
+        crate::locate::LocateOutcome::NotFound { tried } => Err(format!("not a file: {tried:?}")),
+    };
+    crate::repo_existing_issues(&doc.map_err(|e| format!("cannot read the repo registry's config {spec}: {e}"))?, name)
+}
+
 /// The registry's inputs — `SPIRA_REPO_MAP`, `SPIRA_HOME_REPO`, `SPIRA_REPO`,
 /// `SPIRA_REPO_DERIVED` — filled in when this process's environment lacks them. conf.sh
 /// resolves all four but exports none, and a binary run from a unit or a shell that never

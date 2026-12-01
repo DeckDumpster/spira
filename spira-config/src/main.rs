@@ -659,7 +659,7 @@ fn cmd_repo_containment_check() -> ExitCode {
 }
 
 fn cmd_repo_add(args: &[String]) -> ExitCode {
-    const USAGE: &str = "usage: spira-config repo add <name> --path P --queue local|forge [--remote URL] [--land-ref R] [--format CMD] [--publish <remote>|none [--publish-branch B] [--publish-mode pr|push]]  (--publish is required with --queue local)";
+    const USAGE: &str = "usage: spira-config repo add <name> --path P --queue local|forge [--remote URL] [--land-ref R] [--format CMD] [--publish <remote>|none [--publish-branch B] [--publish-mode pr|push]] [--existing-issues file|from-now]  (--publish is required with --queue local)";
     let Some(name) = args.first().filter(|a| !a.starts_with("--")) else {
         eprintln!("{USAGE}");
         return ExitCode::FAILURE;
@@ -667,6 +667,7 @@ fn cmd_repo_add(args: &[String]) -> ExitCode {
     let (mut path, mut queue, mut remote, mut land_ref, mut format, mut gate) =
         (None, None, None, None, String::new(), String::new());
     let (mut publish, mut publish_branch, mut publish_mode) = (None, None, None);
+    let mut existing_issues = None;
     let mut i = 1;
     while i < args.len() {
         let val = args.get(i + 1).cloned();
@@ -680,6 +681,13 @@ fn cmd_repo_add(args: &[String]) -> ExitCode {
             ("--publish", Some(v)) => publish = Some(v),
             ("--publish-branch", Some(v)) => publish_branch = Some(v),
             ("--publish-mode", Some(v)) => publish_mode = Some(v),
+            ("--existing-issues", Some(v)) => {
+                let Some(choice) = spira_config::ExistingIssues::parse(&v) else {
+                    eprintln!("repo add: --existing-issues is file or from-now, not {v:?}");
+                    return ExitCode::FAILURE;
+                };
+                existing_issues = Some(choice);
+            }
             _ => {
                 eprintln!("{USAGE}");
                 return ExitCode::FAILURE;
@@ -703,6 +711,7 @@ fn cmd_repo_add(args: &[String]) -> ExitCode {
         publish,
         publish_branch,
         publish_mode,
+        existing_issues,
     };
     match spira_config::repo_admin::add(&a, &targets) {
         Ok(did) => {
@@ -713,6 +722,9 @@ fn cmd_repo_add(args: &[String]) -> ExitCode {
                 println!("repo add: {name} already registered, nothing changed");
             } else {
                 repo_map_written();
+            }
+            if let Some(line) = spira_config::repo_admin::existing_issues_notice(name, &targets) {
+                println!("repo add: {line}");
             }
             let code = cmd_repo_check(&repo_registry(), std::slice::from_ref(name));
             print_contract(name);
@@ -781,7 +793,7 @@ fn cmd_repo_import(args: &[String]) -> ExitCode {
 
 fn cmd_repo_set(args: &[String]) -> ExitCode {
     let [name, field, value] = args else {
-        eprintln!("usage: spira-config repo set <name> <path|queue|land|format|lanes|publish-remote|publish-branch|publish-mode> <value>");
+        eprintln!("usage: spira-config repo set <name> <path|queue|land|format|lanes|existing-issues|publish-remote|publish-branch|publish-mode> <value>");
         return ExitCode::FAILURE;
     };
     match spira_config::repo_admin::set(name, field, value, &repo_targets()) {

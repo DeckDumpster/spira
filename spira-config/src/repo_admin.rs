@@ -62,6 +62,7 @@ pub struct AddArgs {
     pub publish: Option<String>,
     pub publish_branch: Option<String>,
     pub publish_mode: Option<String>,
+    pub existing_issues: Option<crate::ExistingIssues>,
 }
 
 /// The toml every verb writes (`[repo.<name>]`, `[publish.<name>]`), and the repo-map in force:
@@ -278,6 +279,7 @@ pub fn add(a: &AddArgs, t: &Targets) -> Result<Vec<String>, String> {
     }
     let branch = repos::ref_branch(&land_ref);
     let publish_pairs = preflight_publish(a, t)?;
+    preflight_existing_issues(a, t)?;
 
     if !a.path.join(".git").exists() {
         std::fs::create_dir_all(&a.path).map_err(|e| format!("{}: {e}", a.path.display()))?;
@@ -503,10 +505,8 @@ fn register(a: &AddArgs, land_ref: &str, t: &Targets, did: &mut Vec<String>) -> 
             && have.land == a.queue.mode()
             && have.base == land_ref
             && have.format == a.format;
-        return if same {
-            Ok(())
-        } else {
-            Err(format!(
+        if !same {
+            return Err(format!(
                 "repo add: {} is already registered differently in {} ({} | {} | {} | {})",
                 a.name,
                 toml.display(),
@@ -514,16 +514,26 @@ fn register(a: &AddArgs, land_ref: &str, t: &Targets, did: &mut Vec<String>) -> 
                 have.land,
                 have.base,
                 have.format
-            ))
-        };
+            ));
+        }
+        if let Some(choice) = a.existing_issues.filter(|_| stored_existing_issues(&a.name, toml).is_none()) {
+            let key = format!("repo.{}.existing_issues", a.name);
+            crate::set_paths_in_file(&write_layer(toml, "repo", &a.name), &[(&key, choice.as_str())])?;
+            did.push(existing_issues_line(choice));
+        }
+        return Ok(());
     }
     let n = &a.name;
     let mut table = serde_json::json!({"mode": a.queue.mode(), "path": path_s, "base": land_ref, "lanes": ["plan"]});
     if !a.format.is_empty() {
         table["format"] = serde_json::Value::String(a.format.clone());
     }
+    if let Some(choice) = a.existing_issues {
+        table["existing_issues"] = serde_json::Value::String(choice.as_str().to_string());
+    }
     crate::set_paths_in_file(&write_layer(toml, "repo", n), &[(&format!("repo.{n}"), &table.to_string())])?;
     did.push(format!("wrote [repo.{n}] to {}", toml.display()));
+    did.extend(a.existing_issues.map(existing_issues_line));
     Ok(())
 }
 
@@ -602,6 +612,13 @@ pub fn set(name: &str, field: &str, value: &str, t: &Targets) -> Result<(String,
             (row.base, "base", base.clone())
         }
         "format" => (row.format, "format", value.to_string()),
+        "existing-issues" => {
+            let choice = crate::ExistingIssues::parse(value).ok_or_else(|| {
+                format!("repo set: existing-issues is file or from-now, not {value:?}")
+            })?;
+            let old = stored_existing_issues(name, toml).map_or("", crate::ExistingIssues::as_str);
+            (old.to_string(), "existing_issues", choice.as_str().to_string())
+        }
         "lanes" => {
             let word = |l: &str| {
                 !l.is_empty() && l.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
@@ -613,7 +630,7 @@ pub fn set(name: &str, field: &str, value: &str, t: &Targets) -> Result<(String,
         }
         other => {
             return Err(format!(
-                "repo set: unknown field {other:?} (path, queue, land, format, lanes)"
+                "repo set: unknown field {other:?} (path, queue, land, format, lanes, existing-issues)"
             ))
         }
     };
@@ -776,6 +793,47 @@ fn set_publish(name: &str, key: &str, value: &str, t: &Targets) -> Result<(Strin
         crate::set_paths_in_file(toml, &[(&path, value)])?;
     }
     Ok((old, value.to_string()))
+}
+
+/// The line `repo add` prints for a repository intake will read that has no choice recorded.
+pub fn existing_issues_notice(name: &str, t: &Targets) -> Option<String> {
+    let doc = crate::load(t.toml.as_ref()?).ok()?;
+    let section = doc.repo.get(name).filter(|r| r.existing_issues.is_none())?;
+    let slug = crate::git_refs::forge_slug_of_checkout(Path::new(&section.path))?;
+    Some(format!(
+        "no existing-issues choice is recorded for {name} — intake waits on it before reading the open issues of {slug}; set it with `spira-config repo set {name} existing-issues <{}>`",
+        crate::ExistingIssues::WORDS
+    ))
+}
+
+fn existing_issues_line(choice: crate::ExistingIssues) -> String {
+    let meaning = match choice {
+        crate::ExistingIssues::File => "intake files the open issues it finds on its first read",
+        crate::ExistingIssues::FromNow => "intake records the open issues on its first read as seen and files none",
+    };
+    format!("existing issues: {} — {meaning}", choice.as_str())
+}
+
+fn stored_existing_issues(name: &str, toml: &Path) -> Option<crate::ExistingIssues> {
+    crate::load(toml).ok()?.repo.get(name)?.existing_issues
+}
+
+/// Refuses, before anything is touched, a choice that differs from the stored one.
+fn preflight_existing_issues(a: &AddArgs, t: &Targets) -> Result<(), String> {
+    let (Some(want), Some(toml)) = (a.existing_issues, t.toml.as_ref()) else {
+        return Ok(());
+    };
+    match stored_existing_issues(&a.name, toml) {
+        Some(have) if have != want => Err(format!(
+            "repo add: {n} is already registered differently in {}: [repo.{n}] existing_issues = {:?}, not {:?}; change it with `spira-config repo set {n} existing-issues {}`",
+            toml.display(),
+            have.as_str(),
+            want.as_str(),
+            want.as_str(),
+            n = a.name
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// The stored publish target of a registered repository as a JSON object; an unset key is `null`.
@@ -1554,6 +1612,7 @@ mod tests {
             publish: publish.map(str::to_string),
             publish_branch: None,
             publish_mode: None,
+            existing_issues: None,
         }
     }
 
@@ -1568,6 +1627,81 @@ mod tests {
             git(repo, &["for-each-ref", "--format=%(refname) %(objectname)"]).unwrap()
                 + &git(repo, &["status", "--porcelain", "-uall"]).unwrap(),
         )
+    }
+
+    fn choice(f: &Fx) -> Option<crate::ExistingIssues> {
+        crate::load(&f.toml).unwrap().repo["fixture"].existing_issues
+    }
+
+    #[test_id(te2n99e)]
+    #[test]
+    fn add_writes_the_existing_issues_choice_and_says_what_it_means() {
+        let f = fx();
+        let repo = local_checkout(f._d.path(), false);
+        let a = AddArgs { existing_issues: Some(crate::ExistingIssues::File), ..add_args(&repo, Some("none")) };
+        let did = add(&a, &both(&f)).unwrap();
+        assert!(std::fs::read_to_string(&f.toml).unwrap().contains("existing_issues = \"file\""), "{}", std::fs::read_to_string(&f.toml).unwrap());
+        assert_eq!(choice(&f), Some(crate::ExistingIssues::File));
+        assert!(did.iter().any(|d| d == "existing issues: file — intake files the open issues it finds on its first read"), "{did:?}");
+        assert!(add(&a, &both(&f)).unwrap().is_empty(), "a rerun changes nothing");
+    }
+
+    #[test_id(t2h3a8w)]
+    #[test]
+    fn add_gives_a_registered_repository_its_first_choice_and_refuses_a_different_one() {
+        let f = fx();
+        let repo = local_checkout(f._d.path(), false);
+        let plain = add_args(&repo, Some("none"));
+        add(&plain, &both(&f)).unwrap();
+        assert_eq!(choice(&f), None);
+        let chosen = AddArgs { existing_issues: Some(crate::ExistingIssues::FromNow), ..plain.clone() };
+        let did = add(&chosen, &both(&f)).unwrap();
+        assert!(did.iter().any(|d| d.starts_with("existing issues: from-now — ")), "{did:?}");
+        let before = snapshot(&f, &repo);
+        let e = add(&AddArgs { existing_issues: Some(crate::ExistingIssues::File), ..plain }, &both(&f)).unwrap_err();
+        assert!(e.contains("existing_issues") && e.contains("spira-config repo set fixture existing-issues"), "{e}");
+        assert_eq!(snapshot(&f, &repo), before);
+    }
+
+    #[test_id(tw9kh9f)]
+    #[test]
+    fn add_without_a_choice_names_the_command_only_for_a_forge_remote() {
+        let f = fx();
+        let repo = local_checkout(f._d.path(), false);
+        let a = add_args(&repo, Some("none"));
+        add(&a, &both(&f)).unwrap();
+        assert_eq!(existing_issues_notice("fixture", &both(&f)), None, "no remote, nothing for intake to read");
+        git(&repo, &["remote", "add", "origin", "https://github.com/acme/widgets.git"]).unwrap();
+        let line = existing_issues_notice("fixture", &both(&f)).unwrap();
+        assert!(line.contains("no existing-issues choice is recorded") && line.contains("spira-config repo set fixture existing-issues <file|from-now>"), "{line}");
+        set("fixture", "existing-issues", "file", &both(&f)).unwrap();
+        assert_eq!(existing_issues_notice("fixture", &both(&f)), None);
+    }
+
+    #[test_id(tb98lea)]
+    #[test]
+    fn set_records_the_existing_issues_choice_and_returns_the_old_value() {
+        let f = fx();
+        let t = registered(&f);
+        assert_eq!(set("fixture", "existing-issues", "from-now", &t).unwrap(), (String::new(), "from-now".to_string()));
+        assert_eq!(choice(&f), Some(crate::ExistingIssues::FromNow));
+        assert_eq!(set("fixture", "existing-issues", "file", &t).unwrap().0, "from-now");
+        let before = files(&f);
+        let e = set("fixture", "existing-issues", "later", &t).unwrap_err();
+        assert!(e.contains("file") && e.contains("from-now") && e.contains("later"), "{e}");
+        assert_eq!(files(&f), before);
+    }
+
+    #[test_id(twa4trr)]
+    #[test]
+    fn import_keeps_the_existing_issues_choice() {
+        let f = fx();
+        let t = registered(&f);
+        set("fixture", "existing-issues", "file", &t).unwrap();
+        std::fs::write(&f.map, format!("fixture | {} | queue.local | local/main | other-fmt | | plan\n", fx_checkout(&f))).unwrap();
+        let did = import(&t).unwrap();
+        assert!(did.iter().any(|d| d.contains("format")), "{did:?}");
+        assert_eq!(choice(&f), Some(crate::ExistingIssues::File));
     }
 
     fn stored(f: &Fx) -> crate::PublishSection {
