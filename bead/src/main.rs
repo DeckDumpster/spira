@@ -252,14 +252,22 @@ fn door_create_writes(id_text: &mut Option<String>, args: &[String], body: Optio
     let since = bead::bdq::utc_stamp_nanos(std::time::SystemTime::now() - std::time::Duration::from_secs(window));
     let created_at = std::cell::Cell::new(std::time::Instant::now());
     let request = bead::filing::create_request_id(&std::env::var("BEADS_ACTOR").unwrap_or_default(), &argv_owned, body);
+    let mut create_sent = false;
     let mut create = || {
+        create_sent = true;
         let sent = put_capture_under(&argv, body, Some(&request));
         created_at.set(std::time::Instant::now());
         sent
     };
+    let sends = |flag: &str| argv.iter().skip_while(|a| **a != flag).nth(1).copied();
+    let labels: Vec<&str> = sends("-l").map(|v| v.split(',').filter(|l| !l.is_empty()).collect()).unwrap_or_default();
+    let issue_type = sends("--type");
+    let mut others = Vec::new();
     let mut read = || {
         let (list_code, listing) = door(&s(&["list", "--limit", "0", "--json"]));
-        bead::readback(list_code, &listing, lookup_title.unwrap_or_default(), &since[..19], drafted_by)
+        let title = lookup_title.unwrap_or_default();
+        others = bead::passed_over(list_code, &listing, title, &since[..19], drafted_by, &labels, issue_type);
+        bead::readback(list_code, &listing, title, &since[..19], drafted_by, &labels, issue_type)
     };
     let mut wait = || {
         if created_at.get().elapsed() >= spira_store::lc_call::DEADLINE {
@@ -271,6 +279,11 @@ fn door_create_writes(id_text: &mut Option<String>, args: &[String], body: Optio
     let utc = || bead::bdq::utc_stamp_nanos(std::time::SystemTime::now())[..19].to_string() + "Z";
     let mut say = |t: &str| eprintln!("{t}");
     let (code, stdout) = bead::filing::create_or_find(lookup_title, &mut bead::filing::CreateDoor { create: &mut create, read: &mut read, wait: &mut wait, utc: &utc, say: &mut say, json: argv.contains(&"--json") });
+    if create_sent && code == 0 && parse_created_id(&stdout).is_some() {
+        for (id, held) in &others {
+            eprintln!("bead: file: {id} shares the title but is not this filing's ({held}); filed a new bead");
+        }
+    }
     let by_hand = unrecovered(None, express, incident.map(|(i, _)| i));
     if code == CANNOT_TELL && parse_created_id(&stdout).is_none() && !by_hand.is_empty() {
         eprintln!("bead: file: bead-sweep cannot restore these if the bead turns up{by_hand}");

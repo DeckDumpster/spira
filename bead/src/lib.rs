@@ -1024,28 +1024,65 @@ pub enum Readback {
     Unreadable,
 }
 
-/// Reads a `bd list --json` answer for the bead a lost create may have written: the one
-/// non-event bead titled `title` created at or after `since` (a UTC `YYYY-MM-DDTHH:MM:SS`
-/// prefix), so an older bead of the same title is never taken for this one. A listing that
-/// failed or is not JSON is `Unreadable`, never `Absent`: only a readable listing without the
-/// bead proves nothing was written. A row whose id is `except` (the request a draft came from)
-/// is not a hit, so a draft is not answered with the request that shares its title.
-pub fn readback(list_code: i32, listing: &str, title: &str, since: &str, except: Option<&str>) -> Readback {
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(listing) else { return Readback::Unreadable };
-    let Some(rows) = v.as_array().filter(|_| list_code == 0) else { return Readback::Unreadable };
-    let mut hits = rows.iter().filter(|d| {
+/// The rows of a title read-back: non-event, titled `title`, created at or after `since` (a UTC
+/// `YYYY-MM-DDTHH:MM:SS` prefix). A row whose id is `except` (the request a draft came from) is
+/// left out, so a draft is not answered with the request that shares its title.
+fn titled_since<'a>(rows: &'a [serde_json::Value], title: &'a str, since: &'a str, except: Option<&'a str>) -> impl Iterator<Item = &'a serde_json::Value> {
+    rows.iter().filter(move |d| {
         let at = d.get("created_at").and_then(|t| t.as_str()).unwrap_or("");
         d.get("title").and_then(|t| t.as_str()) == Some(title)
             && except.is_none_or(|e| d.get("id").and_then(|i| i.as_str()) != Some(e))
             && d.get("issue_type").and_then(|t| t.as_str()) != Some("event")
             && at.ends_with('Z')
             && at.get(..19).is_some_and(|p| p >= since)
-    });
+    })
+}
+
+fn row_labels(row: &serde_json::Value) -> Vec<&str> {
+    row.get("labels").and_then(|l| l.as_array()).map(|l| l.iter().filter_map(|l| l.as_str()).collect()).unwrap_or_default()
+}
+
+/// Whether `row` has what the create sends: every one of `labels`, and `issue_type` when it
+/// names one. A record kind's labels can be a subset of a work bead's, so the type tells them apart.
+fn shaped_as(row: &serde_json::Value, labels: &[&str], issue_type: Option<&str>) -> bool {
+    let held = row_labels(row);
+    labels.iter().all(|l| held.contains(l)) && issue_type.is_none_or(|t| row.get("issue_type").and_then(|v| v.as_str()) == Some(t))
+}
+
+fn listed_rows(list_code: i32, listing: &str) -> Option<Vec<serde_json::Value>> {
+    match serde_json::from_str(listing) {
+        Ok(serde_json::Value::Array(rows)) if list_code == 0 => Some(rows),
+        _ => None,
+    }
+}
+
+/// Reads a `bd list --json` answer for the bead a lost create may have written: the one
+/// non-event bead titled `title`, created at or after `since`, that carries every one of
+/// `labels` and has the `issue_type` the create names. A title is not an identity: any other
+/// bead is another filing's, as is an older one. A listing that failed or is not JSON is
+/// `Unreadable`, never `Absent`: only a readable listing without the bead proves nothing was
+/// written. See [`titled_since`] for `since` and `except`.
+pub fn readback(list_code: i32, listing: &str, title: &str, since: &str, except: Option<&str>, labels: &[&str], issue_type: Option<&str>) -> Readback {
+    let Some(rows) = listed_rows(list_code, listing) else { return Readback::Unreadable };
+    let mut hits = titled_since(&rows, title, since, except).filter(|d| shaped_as(d, labels, issue_type));
     let Some(first) = hits.next() else { return Readback::Absent };
     match (first.get("id").and_then(|i| i.as_str()), hits.next()) {
         (Some(id), None) => Readback::Found(id.to_string()),
         _ => Readback::Ambiguous,
     }
+}
+
+/// The beads of the title that [`readback`] passes over for their shape alone: each id with
+/// what tells it apart. An unreadable listing names none.
+pub fn passed_over(list_code: i32, listing: &str, title: &str, since: &str, except: Option<&str>, labels: &[&str], issue_type: Option<&str>) -> Vec<(String, String)> {
+    let rows = listed_rows(list_code, listing).unwrap_or_default();
+    titled_since(&rows, title, since, except)
+        .filter(|d| !shaped_as(d, labels, issue_type))
+        .filter_map(|d| {
+            let held = format!("labels {}; type {}", row_labels(d).join(","), d.get("issue_type").and_then(|t| t.as_str()).unwrap_or("unknown"));
+            Some((d.get("id")?.as_str()?.to_string(), held))
+        })
+        .collect()
 }
 
 /// The `branch:` label a bead carries, if any (first one found, matching the bash's
@@ -2090,23 +2127,44 @@ mod tests {
     #[test]
     fn readback_tells_a_missing_bead_from_an_unreadable_store() {
         let since = "2026-11-13T10:00:00";
-        let row = |id: &str, title: &str, at: &str| format!(r#"{{"id":"{id}","title":"{title}","created_at":"{at}"}}"#);
+        let row = |id: &str, title: &str, at: &str| format!(r#"{{"id":"{id}","title":"{title}","created_at":"{at}","labels":["l"]}}"#);
         let new = row("sp-a", "t", "2026-11-13T10:00:05.1Z");
         let old = row("sp-old", "t", "2026-11-01T10:00:05Z");
-        assert_eq!(readback(0, &format!("[{new},{}]", row("sp-b", "u", "2026-11-13T10:00:06Z")), "t", since, None), Readback::Found("sp-a".into()));
-        assert_eq!(readback(0, &format!("[{old},{new}]"), "t", since, None), Readback::Found("sp-a".into()), "an older bead of the same title is not this create");
-        assert_eq!(readback(0, &format!("[{old}]"), "t", since, None), Readback::Absent);
-        assert_eq!(readback(0, &format!("[{new}]"), "gone", since, None), Readback::Absent);
-        assert_eq!(readback(0, &format!("[{new},{}]", row("sp-c", "t", "2026-11-13T10:00:09Z")), "t", since, None), Readback::Ambiguous);
-        assert_eq!(readback(0, &format!("[{}]", row("sp-z", "t", "2026-11-13T10:00:09+02:00")), "t", since, None), Readback::Absent, "a zone it cannot compare is not proof");
-        assert_eq!(readback(2, "", "t", since, None), Readback::Unreadable);
-        assert_eq!(readback(2, "[]", "t", since, None), Readback::Unreadable);
-        assert_eq!(readback(0, "{}", "t", since, None), Readback::Unreadable);
+        assert_eq!(readback(0, &format!("[{new},{}]", row("sp-b", "u", "2026-11-13T10:00:06Z")), "t", since, None, &["l"], None), Readback::Found("sp-a".into()));
+        assert_eq!(readback(0, &format!("[{old},{new}]"), "t", since, None, &["l"], None), Readback::Found("sp-a".into()), "an older bead of the same title is not this create");
+        assert_eq!(readback(0, &format!("[{old}]"), "t", since, None, &["l"], None), Readback::Absent);
+        assert_eq!(readback(0, &format!("[{new}]"), "gone", since, None, &["l"], None), Readback::Absent);
+        assert_eq!(readback(0, &format!("[{new},{}]", row("sp-c", "t", "2026-11-13T10:00:09Z")), "t", since, None, &["l"], None), Readback::Ambiguous);
+        assert_eq!(readback(0, &format!("[{}]", row("sp-z", "t", "2026-11-13T10:00:09+02:00")), "t", since, None, &["l"], None), Readback::Absent, "a zone it cannot compare is not proof");
+        assert_eq!(readback(2, "", "t", since, None, &["l"], None), Readback::Unreadable);
+        assert_eq!(readback(2, "[]", "t", since, None, &["l"], None), Readback::Unreadable);
+        assert_eq!(readback(0, "{}", "t", since, None, &["l"], None), Readback::Unreadable);
         let (req, item, other) = (row("sp-req", "t", "2026-11-13T10:00:05Z"), row("sp-item", "t", "2026-11-13T10:00:06Z"), row("sp-o", "t", "2026-11-13T10:00:07Z"));
-        assert_eq!(readback(0, &format!("[{req}]"), "t", since, Some("sp-req")), Readback::Absent);
-        assert_eq!(readback(0, &format!("[{req},{item}]"), "t", since, Some("sp-req")), Readback::Found("sp-item".into()));
-        assert_eq!(readback(0, &format!("[{req},{item},{other}]"), "t", since, Some("sp-req")), Readback::Ambiguous);
-        assert_eq!(readback(2, "[]", "t", since, Some("sp-req")), Readback::Unreadable);
+        assert_eq!(readback(0, &format!("[{req}]"), "t", since, Some("sp-req"), &["l"], None), Readback::Absent);
+        assert_eq!(readback(0, &format!("[{req},{item}]"), "t", since, Some("sp-req"), &["l"], None), Readback::Found("sp-item".into()));
+        assert_eq!(readback(0, &format!("[{req},{item},{other}]"), "t", since, Some("sp-req"), &["l"], None), Readback::Ambiguous);
+        assert_eq!(readback(2, "[]", "t", since, Some("sp-req"), &["l"], None), Readback::Unreadable);
+    }
+
+    #[test_id(t0lx2x8)]
+    #[test]
+    fn readback_takes_a_bead_of_the_same_title_only_when_it_carries_the_filings_labels() {
+        let since = "2026-11-13T10:00:00";
+        let row = |id: &str, labels: &str| format!(r#"{{"id":"{id}","title":"t","created_at":"2026-11-13T10:00:05Z","labels":[{labels}]}}"#);
+        let incident = row("sp-inc", r#""incident""#);
+        let own = row("sp-own", r#""express-not","repo:spira","builder-lane""#);
+        let want = ["builder-lane", "repo:spira"];
+        let read = |rows: &str| readback(0, rows, "t", since, None, &want, None);
+        assert_eq!(read(&format!("[{incident}]")), Readback::Absent);
+        assert_eq!(read(&format!("[{}]", row("sp-half", r#""repo:spira""#))), Readback::Absent, "every label, not any");
+        assert_eq!(read(&format!("[{own}]")), Readback::Found("sp-own".into()));
+        assert_eq!(read(&format!("[{incident},{own}]")), Readback::Found("sp-own".into()));
+        let typed = row("sp-task", r#""spira","plan""#).replace(r#""title""#, r#""issue_type":"task","title""#);
+        assert_eq!(readback(0, &format!("[{typed}]"), "t", since, None, &["spira"], Some("escalation")), Readback::Absent, "a record's labels may all sit on a work bead");
+        assert_eq!(readback(0, &format!("[{typed}]"), "t", since, None, &["spira"], Some("task")), Readback::Found("sp-task".into()));
+        assert_eq!(passed_over(0, &format!("[{incident},{own}]"), "t", since, None, &want, None), [("sp-inc".to_string(), "labels incident; type unknown".to_string())]);
+        assert!(passed_over(0, &format!("[{incident}]"), "t", since, Some("sp-inc"), &want, None).is_empty(), "the drafting request is not named");
+        assert!(passed_over(2, &format!("[{incident}]"), "t", since, None, &want, None).is_empty(), "a failed listing names nothing");
     }
 
     #[test_id(tbefgmn)]

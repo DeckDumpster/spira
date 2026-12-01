@@ -135,8 +135,8 @@ fn found_output(id: &str, json: bool) -> String {
     if json { format!("{{\"id\":\"{id}\"}}\n") } else { format!("{id}\n") }
 }
 
-/// A create whose reply may be lost. A bead already titled `title` in the window is reported, not
-/// created again; a create the store could not answer is read back until the title is found or the
+/// A create whose reply may be lost. A bead `read` finds to be this filing's own is reported, not
+/// created again; a create the store could not answer is read back until it is found or the
 /// deadline passes, because a write can commit after the client gave up. Returns exit and stdout.
 pub fn create_or_find(title: Option<&str>, d: &mut CreateDoor) -> (i32, String) {
     let Some(title) = title else { return (d.create)() };
