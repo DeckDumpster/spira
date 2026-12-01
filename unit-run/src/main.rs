@@ -4,5 +4,5 @@
 //! the metrics store (family `unit-run-dbus`), and pushing its counts and duration there too.
 
 fn main() {
-    unit_run::run_cli()
+    std::process::exit(unit_run::run_cli())
 }
