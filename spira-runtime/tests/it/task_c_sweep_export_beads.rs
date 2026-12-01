@@ -825,17 +825,21 @@ fn publish_never_autostashes_another_writers_files() {
     assert!(!calls.iter().flatten().any(|a| a == "--autostash" || a == "stash"), "{calls:?}");
     let pull = calls.iter().position(|a| a[0] == "pull").expect("a pull");
     assert_eq!(calls[pull], ["pull", "--rebase", "--no-autostash"]);
-    assert_eq!(calls[pull + 1..], [vec!["rebase".to_string(), "--abort".to_string()]], "abort, and no push");
+    let after: Vec<String> = calls[pull + 1..].iter().map(|a| a.join(" ")).collect();
+    assert_eq!(after, ["rebase --abort", "diff --name-only HEAD"], "abort, a read of what is dirty, and no push");
     assert!(err.contains("cannot pull with rebase"), "{err}");
 }
 
-/// The wiki's git as the exporter asks it: HEAD's copy of the mirror is held here, and a blob's
-/// id is the sha of its bytes.
+/// The wiki's git as the exporter asks it, over a checkout with a remote: HEAD's copies of the
+/// mirror and manifest are held here, a blob's id is the sha of its bytes, and a pull over a
+/// file that differs from HEAD's is refused.
 #[derive(Default)]
 struct Git {
     /// The wiki, when it is a checkout.
     root: Option<std::path::PathBuf>,
     head: std::sync::Mutex<Option<Vec<u8>>>,
+    head_manifest: std::sync::Mutex<Option<Vec<u8>>>,
+    unpushed: std::sync::Mutex<usize>,
     ran: std::sync::Mutex<Vec<Vec<String>>>,
 }
 
@@ -847,6 +851,15 @@ impl Git {
     /// A checkout whose HEAD holds `head` as the mirror.
     fn over(wiki: &testkit::TempDir, head: Option<Vec<u8>>) -> std::sync::Arc<Self> {
         std::sync::Arc::new(Git { root: Some(wiki.path().to_path_buf()), head: std::sync::Mutex::new(head), ..Git::default() })
+    }
+
+    /// The files that differ from HEAD's, among those HEAD holds.
+    fn dirty(&self, root: &std::path::Path) -> Vec<&'static str> {
+        [(task::REL, &self.head), (task::MANIFEST, &self.head_manifest)]
+            .into_iter()
+            .filter(|(path, head)| head.lock().unwrap().as_ref().is_some_and(|h| std::fs::read(root.join(path)).ok().as_ref() != Some(h)))
+            .map(|(path, _)| path)
+            .collect()
     }
 
     fn verbs(&self, verb: &str) -> Vec<Vec<String>> {
@@ -872,7 +885,16 @@ impl runtime::ports::Proc for Git {
                 Ok(bytes) => answer(0, blob(&bytes)),
                 Err(_) => answer(128, String::new()),
             },
-            ["add", ..] | ["remote"] => answer(0, String::new()),
+            ["add", ..] | ["rebase", "--abort"] => answer(0, String::new()),
+            ["remote"] => answer(0, "origin\n".into()),
+            ["rev-list", "--count", "@{u}..HEAD"] => answer(0, format!("{}\n", self.unpushed.lock().unwrap())),
+            ["diff", "--name-only", "HEAD"] => answer(0, self.dirty(root).iter().map(|p| format!("{p}\n")).collect()),
+            ["pull", "--rebase", "--no-autostash"] if self.dirty(root).is_empty() => answer(0, String::new()),
+            ["pull", "--rebase", "--no-autostash"] => answer(128, "error: cannot pull with rebase: You have unstaged changes.".into()),
+            ["push"] => {
+                *self.unpushed.lock().unwrap() = 0;
+                answer(0, String::new())
+            }
             ["commit", ..] => {
                 let bytes = std::fs::read(root.join(task::REL)).unwrap();
                 let mut head = self.head.lock().unwrap();
@@ -880,6 +902,8 @@ impl runtime::ports::Proc for Git {
                     return answer(1, "nothing to commit".into());
                 }
                 *head = Some(bytes);
+                *self.head_manifest.lock().unwrap() = std::fs::read(root.join(task::MANIFEST)).ok();
+                *self.unpushed.lock().unwrap() += 1;
                 answer(0, String::new())
             }
             other => panic!("unexpected git {other:?}"),
@@ -895,13 +919,18 @@ fn real_rig(wiki: &std::sync::Arc<testkit::TempDir>, git: &std::sync::Arc<Git>) 
     let (probe_root, probe_git, probe_held) = (root.clone(), git.clone(), held.clone());
     let (write_root, commit_root, publish_root) = (root.clone(), root.clone(), root);
     let (commit_git, publish_git) = (git.clone(), git.clone());
+    let writes = std::sync::atomic::AtomicU64::new(0);
     TaskRig::new(1, t::handler::<H>(SET).registration())
         .unwrap()
         .double(task::OBSERVE, move |input| {
             let lc = spira_store::lc_call::LcClient::over(std::sync::Arc::new(Store::new(3)), true);
             task::observe(&lc, &*probe_git, &probe_root, &probe_held, input)
         })
-        .double(task::WRITE, move |sha| task::write(&lc_double(), &write_root, &held, sha, 0))
+        .double(task::WRITE, move |sha| {
+            // Each write is a minute later, as the manifest's timestamp is.
+            let at = 60 * writes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            task::write(&lc_double(), &write_root, &held, sha, at)
+        })
         .double(task::COMMIT, move |sha| task::commit(&*commit_git, &commit_root, "0", sha, 0))
         .double(task::PUBLISH, move |sha| task::publish(&*publish_git, &publish_root, sha))
         .double(task::TOUCH, |_| Ok("touched".into()))
@@ -992,6 +1021,39 @@ fn a_mirror_cut_mid_line_is_rewritten_and_committed() {
     assert_eq!(git.head.lock().unwrap().as_deref(), Some(full.as_bytes()));
 }
 
+#[test_id(tc2put6)]
+#[test]
+fn a_cut_working_copy_of_the_committed_mirror_is_restored_and_the_next_pass_touches() {
+    let wiki = std::sync::Arc::new(testkit::TempDir::new("export-beads-cut-working-copy"));
+    let git = Git::over(&wiki, None);
+    let mut r = real_rig(&wiki, &git);
+    boot_pass(&mut r);
+    let full = mirror_of(&wiki);
+    std::fs::write(wiki.path().join(task::REL), &full[..full.len() - 20]).unwrap();
+    let (mark, commits) = (r.requested().len(), git.verbs("commit").len());
+    r.advance(TICK).unwrap();
+    assert_eq!(asked_since(&r, mark), [task::WRITE, task::COMMIT, task::PUBLISH]);
+    assert_eq!((mirror_of(&wiki), git.verbs("commit").len()), (full, commits));
+    assert_eq!(t::recorded::<H>(&r).unwrap().phase, Phase::Published);
+    let mark = r.requested().len();
+    r.advance(TICK).unwrap();
+    assert_eq!(asked_since(&r, mark), [task::TOUCH]);
+}
+
+#[test_id(t924mr3)]
+#[test]
+fn an_unpushed_commit_is_pushed_past_the_manifest_the_exporter_left_uncommitted() {
+    let wiki = fully_mirrored("export-beads-unpushed", Store::new(2));
+    let committed = |path| Some(std::fs::read(wiki.path().join(path)).unwrap());
+    let git = Git::over(&wiki, committed(task::REL));
+    *git.head_manifest.lock().unwrap() = committed(task::MANIFEST);
+    *git.unpushed.lock().unwrap() = 1;
+    std::fs::write(wiki.path().join(task::MANIFEST), "rewritten\n").unwrap();
+    task::publish(&*git, wiki.path().to_str().unwrap(), "s1").unwrap();
+    assert_eq!((*git.unpushed.lock().unwrap(), git.verbs("push").len()), (0, 1));
+    assert_eq!(manifest_of(&wiki), "rewritten\n", "no file is moved to push");
+}
+
 #[test_id(t53r2mq)]
 #[test]
 fn a_manifest_that_disagrees_with_the_mirror_is_rewritten() {
@@ -1008,6 +1070,7 @@ fn a_manifest_that_disagrees_with_the_mirror_is_rewritten() {
         assert_eq!(asked_since(&r, mark), [task::WRITE, task::COMMIT, task::PUBLISH]);
         assert!(manifest_of(&wiki).contains(" 3 beads,"), "{}", manifest_of(&wiki));
         assert_eq!((git.verbs("add").len(), git.verbs("commit").len()), (adds, commits), "the manifest alone never commits");
+        assert_eq!(t::recorded::<H>(&r).unwrap().phase, Phase::Published, "the manifest left uncommitted stops no publish");
     }
     let mark = r.requested().len();
     r.advance(TICK).unwrap();

@@ -85,7 +85,7 @@
 //! also when the abandoned runner has since renamed the mirror. Both files are renamed into place.
 //! `commit` stages and commits both (`:97-99`), and only when the mirror differs from HEAD's: a
 //! rewritten manifest alone stays uncommitted. `publish` pull-rebases and pushes the brain
-//! remote. `touch` exists
+//! remote when HEAD is ahead of it, and pushes past that uncommitted manifest. `touch` exists
 //! because an unchanged pass still bumps the mirror's mtime (`:58`).
 //!
 //! ## Silence
@@ -809,10 +809,21 @@ pub fn commit(proc: &dyn Proc, wiki: &str, retry_wait: &str, sha: &str, now_secs
     Ok(sha.to_string())
 }
 
+/// Whether the one tracked file differing from HEAD is [`MANIFEST`], as a repair leaves it.
+fn only_manifest_dirty(proc: &dyn Proc, wiki: &str) -> bool {
+    git(proc, wiki, &["diff", "--name-only", "HEAD"], 30).is_ok_and(|out| out.lines().count() == 1 && out.trim().ends_with(MANIFEST))
+}
+
 /// The runner of [`PUBLISH`]: pull-rebase and push the brain remote, two attempts; a failed
-/// pull aborts its rebase. Nothing to do without a checkout or a remote. Answers the sha.
+/// pull aborts its rebase. A pull refused only for the exporter's own uncommitted manifest is
+/// pushed without it, which moves no file. Nothing to do without a checkout or a remote, or with
+/// no commit ahead of the upstream. Answers the sha.
 pub fn publish(proc: &dyn Proc, wiki: &str, sha: &str) -> Result<String, String> {
     if !is_checkout(proc, wiki) || git(proc, wiki, &["remote"], 10).map(|r| r.trim().is_empty()).unwrap_or(true) {
+        return Ok(sha.to_string());
+    }
+    // An upstream git cannot count against is pulled and pushed.
+    if git(proc, wiki, &["rev-list", "--count", "@{u}..HEAD"], 10).is_ok_and(|n| n.trim() == "0") {
         return Ok(sha.to_string());
     }
     let mut last = String::new();
@@ -820,7 +831,9 @@ pub fn publish(proc: &dyn Proc, wiki: &str, sha: &str) -> Result<String, String>
         // --no-autostash overrides `rebase.autoStash`: another writer's files are never stashed.
         if let Err(e) = git(proc, wiki, &["pull", "--rebase", "--no-autostash"], 60) {
             let _ = git(proc, wiki, &["rebase", "--abort"], 10);
-            return Err(format!("git pull --rebase failed: {e}"));
+            if !(spira_config::dirty_checkout::is_dirty_checkout_refusal(&e) && only_manifest_dirty(proc, wiki)) {
+                return Err(format!("git pull --rebase failed: {e}"));
+            }
         }
         match git(proc, wiki, &["push"], 60) {
             Ok(_) => return Ok(sha.to_string()),
