@@ -353,6 +353,31 @@ fn a_restart_with_a_pass_unfinished_probes_at_once() {
     assert!(r.requested()[mark..].iter().any(|q| q.name == task::OBSERVE && q.at == now), "{:?}", &r.requested()[mark..]);
 }
 
+#[test_id(tmbq3ya)]
+#[test]
+fn a_pass_left_unfinished_after_an_earlier_publish_probes_at_once() {
+    let renders = vec![seen(&["sp-a", "sp-b"], 2, "old"), seen(&["sp-a", "sp-c"], 2, "old")];
+    let commits = std::sync::atomic::AtomicUsize::new(0);
+    let mut r = TaskRig::new(1, t::handler::<H>(SET).registration())
+        .unwrap()
+        .double(task::OBSERVE, kit::cycling(renders, 1))
+        .double(task::WRITE, |sha| Ok(sha.to_string()))
+        .double(task::COMMIT, move |sha| match commits.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+            0 => Ok(sha.to_string()),
+            _ => Err("index.lock exists".into()),
+        })
+        .double(task::PUBLISH, |sha| Ok(sha.to_string()));
+    let (_, stream, kind) = H::boot();
+    r.tick(stream, kind).unwrap();
+    r.advance(3_600_000).unwrap();
+    r.tick(stream, runtime::event::EventKind::new(task::TICK, FIRE)).unwrap();
+    let carry = t::recorded::<H>(&r).unwrap();
+    assert_eq!((carry.phase, carry.published_at), (Phase::Written, Some(0)));
+    let (mark, now) = (r.requested().len(), r.now());
+    restarted(&mut r);
+    assert!(r.requested()[mark..].iter().any(|q| q.name == task::OBSERVE && q.at == now), "{:?}", &r.requested()[mark..]);
+}
+
 #[test_id(to9lba0)]
 #[test]
 fn a_restart_with_a_recorded_pass_in_the_future_waits_at_most_one_cadence() {
