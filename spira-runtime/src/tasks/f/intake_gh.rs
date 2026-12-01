@@ -35,11 +35,16 @@
 //! each, the reopen actor's access decides between a `file_work` naming those beads and an
 //! untrusted record. A number joins `seen` once its filing shows in the store; until then it waits in `filing`
 //! and is asked for again each tick it stays open, with no second digest.
+//! A number whose untrusted record shows also joins `untrusted`; while it carries `spira:accept`
+//! it is looked up, asked about and decided again, until promoted. Unlabelled, it costs nothing.
+//! A hidden accept actor is told once while the label stays (`warned`). A slug carrying no
+//! `untrusted` set has each seen issue's record looked up once, to build it.
 //! Beside that, each good read moves the slug's `open` set to its page: a number entering it is
 //! `OPEN` or `REOPENED`, one leaving it `CLOSED` once the probe answers for it (until then it
 //! stays), or silently dropped when GitHub no longer has it. A slug's first read publishes
 //! nothing.
-//! Carried state is `intake.gh.state { seen, filing, digested, refused, last_ok_hour, open }`. Fixtures port
+//! Carried state is `intake.gh.state { seen, filing, digested, refused, last_ok_hour, open,
+//! untrusted, warned }`. Fixtures port
 //! `gh-intake/src/tests.rs` (13 cases) and `spira/test-gh-intake.sh`.
 //!
 //! # Act
@@ -73,7 +78,8 @@
 //! # Silence
 //!
 //! An idle tick (no new issues, every number seen, the open set unchanged) emits only the probe,
-//! and no `intake.gh.state` when the `seen`, `filing`, `digested` and `open` sets and `last_ok`
+//! and no `intake.gh.state` when the `seen`, `filing`, `digested`, `open`, `untrusted` and
+//! `warned` sets and `last_ok`
 //! (carried at hour granularity) are unchanged.
 //!
 //! # Replaces
@@ -242,6 +248,11 @@ pub struct Carry {
     /// Per slug, the open issue numbers of the last good page read.
     #[serde(default)]
     pub open: BTreeMap<String, Vec<u64>>,
+    /// Per slug, the seen numbers recorded as untrusted and not promoted. A slug with no entry
+    /// has not had its seen numbers looked up for a record.
+    pub untrusted: BTreeMap<String, Vec<u64>>,
+    /// Per slug, the numbers whose hidden accept actor the operator has been told of.
+    pub warned: BTreeMap<String, Vec<u64>>,
 }
 
 /// Why a ref's work filing failed, as first heard, `at` ms.
@@ -374,8 +385,18 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>, Option
         follow_open(t, &open, snap, &mut next.open, &mut changed);
         let Some(skip) = next.seen.get(&t.slug).cloned() else {
             next.seen.insert(t.slug.clone(), open.iter().map(|i| i.number).collect());
+            next.untrusted.insert(t.slug.clone(), vec![]);
             continue;
         };
+        let carried_records = next.untrusted.remove(&t.slug);
+        let backfill = carried_records.is_none();
+        let mut recorded = carried_records.unwrap_or_default();
+        if backfill {
+            let holds = |store: &[KnownRef], prefix: &str, n: u64| find(store, &format!("{prefix}:{}#{n}", t.slug)).is_some();
+            recorded.extend(open.iter().map(|i| i.number).filter(|n| skip.contains(n) && holds(&untrusted, "github-untrusted", *n) && !holds(&work, "github", *n)));
+        }
+        let told_hidden = next.warned.remove(&t.slug).unwrap_or_default();
+        let mut warned = vec![];
         let mut handled = skip.clone();
         // Both rebuilt from this page, so a number no longer open drops out.
         let asked = next.filing.remove(&t.slug).unwrap_or_default();
@@ -391,8 +412,12 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>, Option
                 acts.push(act(UNVERIFIABLE, format!("{}/{login}", t.slug), &Unverifiable { slug: t.slug.clone(), login: login.into() }, NOTE_DEADLINE_MS));
             }
         };
-        for issue in open.into_iter().filter(|i| i.reopened || !skip.contains(&i.number)) {
-            let baseline = skip.contains(&issue.number);
+        // The probe answers for a recorded number only while it carries the accept label. A set
+        // built this pass is not yet answered for.
+        let reconsider = |n: u64| !backfill && recorded.contains(&n) && snap.accept.iter().any(|a| a.slug == t.slug && a.number == n);
+        let again: Vec<u64> = open.iter().map(|i| i.number).filter(|n| reconsider(*n)).collect();
+        for issue in open.into_iter().filter(|i| i.reopened || !skip.contains(&i.number) || again.contains(&i.number)) {
+            let baseline = skip.contains(&issue.number) && !again.contains(&issue.number);
             let retry = asked.contains(&issue.number);
             let ext_ref = format!("github:{}#{}", t.slug, issue.number);
             let uref = format!("github-untrusted:{}#{}", t.slug, issue.number);
@@ -429,6 +454,7 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>, Option
                     acts.push(act(NOTE_SEEN, format!("{id}/{ext_ref}"), &Note { id, text: gh::seen_again_note(&ext_ref, issue.number) }, NOTE_DEADLINE_MS));
                 }
                 handled.push(issue.number);
+                recorded.retain(|n| *n != issue.number);
                 continue;
             }
             unfiled.push(ext_ref.clone());
@@ -457,15 +483,25 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>, Option
                 if told.contains(&issue.number) {
                     digested.push(issue.number);
                 }
+                // Unseen until the store shows the work, so a lost filing is asked for again.
+                handled.retain(|n| *n != issue.number);
+                recorded.retain(|n| *n != issue.number);
                 continue;
             }
             // A settled reopen is decided again every tick, so it is told only when first recorded.
-            let tell = refile.is_none() || (find(&untrusted, &uref).is_none() && !told.contains(&issue.number));
+            let tell = match refile {
+                None => !told_hidden.contains(&issue.number),
+                Some(_) => find(&untrusted, &uref).is_none() && !told.contains(&issue.number),
+            };
             if tell && hidden && !actor.is_empty() {
                 note_unverifiable(&actor, &mut acts);
             }
             if find(&untrusted, &uref).is_some() {
+                if refile.is_none() && hidden && !actor.is_empty() {
+                    warned.push(issue.number);
+                }
                 handled.push(issue.number);
+                recorded.push(issue.number);
                 continue;
             }
             if refile.is_none() && snap.contributor_hidden.iter().any(|(s, l, hidden)| *hidden && s == &t.slug && l == &issue.author) {
@@ -487,6 +523,12 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>, Option
         handled.sort_unstable();
         handled.dedup();
         next.seen.insert(t.slug.clone(), handled);
+        recorded.sort_unstable();
+        recorded.dedup();
+        next.untrusted.insert(t.slug.clone(), recorded);
+        if !warned.is_empty() {
+            next.warned.insert(t.slug.clone(), warned);
+        }
         if !filing.is_empty() {
             next.filing.insert(t.slug.clone(), filing);
         }
@@ -614,7 +656,7 @@ impl IntakeGh {
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "seen", drop: &[] }, runtime::rows::Part::Map { name: "filing", drop: &[] }, runtime::rows::Part::Map { name: "digested", drop: &[] }, runtime::rows::Part::Map { name: "refused", drop: &[] }, runtime::rows::Part::Field("last_ok_hour"), runtime::rows::Part::Field("watch"), runtime::rows::Part::Map { name: "open", drop: &[] }];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "seen", drop: &[] }, runtime::rows::Part::Map { name: "filing", drop: &[] }, runtime::rows::Part::Map { name: "digested", drop: &[] }, runtime::rows::Part::Map { name: "refused", drop: &[] }, runtime::rows::Part::Field("last_ok_hour"), runtime::rows::Part::Field("watch"), runtime::rows::Part::Map { name: "open", drop: &[] }, runtime::rows::Part::Map { name: "untrusted", drop: &[] }, runtime::rows::Part::Map { name: "warned", drop: &[] }];
 
 impl Handler for IntakeGh {
     fn interests(&self) -> &[EventKindTag] {
@@ -642,7 +684,7 @@ impl Handler for IntakeGh {
                 None => vec![],
             };
         }
-        let input = || watch_topics::asked_with(serde_json::json!({ "cfg": self.config, "seen": carry.seen, "open": carry.open }), NAME, &carry.watch.published);
+        let input = || watch_topics::asked_with(serde_json::json!({ "cfg": self.config, "seen": carry.seen, "untrusted": carry.untrusted, "open": carry.open }), NAME, &carry.watch.published);
         CYCLE.handle(self.interval_ms, view, ev, input, |body| {
             let Ok(snap) = serde_json::from_str::<Snapshot>(body) else { return vec![] };
             let (mut next, mut acts, refused) = decide(&carry, &snap);
@@ -709,6 +751,8 @@ struct ObserveInput {
     #[serde(default)]
     seen: BTreeMap<String, Vec<u64>>,
     #[serde(default)]
+    untrusted: BTreeMap<String, Vec<u64>>,
+    #[serde(default)]
     open: BTreeMap<String, Vec<u64>>,
 }
 
@@ -769,7 +813,7 @@ pub fn run_observe(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, St
                     closed.extend(closed_answers(&http, &api, &t.slug, carried, &issues, now, &mut lookups));
                 }
                 let by_ref = |r: &str| gh_intake::real::by_ref_on(&lc, r);
-                let read = read_slug(&http, &api, &t.slug, issues, input.seen.get(&t.slug), &by_ref, &gh_intake::real::RealLifecycle::over(lc.clone()))?;
+                let read = read_slug(&http, &api, &t.slug, issues, input.seen.get(&t.slug), input.untrusted.get(&t.slug), &by_ref, &gh_intake::real::RealLifecycle::over(lc.clone()))?;
                 store.extend(read.store);
                 accept.extend(read.accept);
                 hidden.extend(read.contributor_hidden);
@@ -871,27 +915,44 @@ struct SlugRead {
     reopens: Vec<Reopened>,
 }
 
-fn read_slug(http: &dyn gh_intake::ports::Http, api: &str, slug: &str, issues: Vec<gh_intake::model::GhIssue>, seen: Option<&Vec<u64>>, by_ref: &dyn Fn(&str) -> Result<Vec<gh_intake::store::KnownRef>, String>, lc: &dyn gh_intake::ports::Lifecycle) -> Result<SlugRead, String> {
-    let mut store = known_for(slug, &issues, seen, by_ref)?;
+fn read_slug(http: &dyn gh_intake::ports::Http, api: &str, slug: &str, issues: Vec<gh_intake::model::GhIssue>, seen: Option<&Vec<u64>>, untrusted: Option<&Vec<u64>>, by_ref: &dyn Fn(&str) -> Result<Vec<gh_intake::store::KnownRef>, String>, lc: &dyn gh_intake::ports::Lifecycle) -> Result<SlugRead, String> {
+    let mut store = known_for(slug, &issues, seen, untrusted, by_ref)?;
     let reopens = reopen_answers(http, api, slug, &issues, &mut store, lc)?;
-    let (accept, contributor_hidden) = trust_answers(http, api, slug, &issues, seen);
+    let (accept, contributor_hidden) = trust_answers(http, api, slug, &issues, seen, untrusted);
     let issues = issues.into_iter().map(|i| GhIssue { number: i.number, title: i.title, body: i.body, author: i.login, is_pr: false, reopened: i.reopened }).collect();
     Ok(SlugRead { issues, store, accept, contributor_hidden, reopens })
 }
 
+/// A seen issue recorded as untrusted that now carries the accept label.
+fn accept_asked(i: &gh_intake::model::GhIssue, untrusted: Option<&Vec<u64>>) -> bool {
+    untrusted.is_some_and(|u| u.contains(&i.number)) && gh_intake::model::has_accept_label(&i.labels)
+}
+
 /// The store's beads for the refs `decide` will ask about: one point lookup per work and
-/// untrusted ref of each open issue not yet handled or reopened. A slug with no carried set baselines and asks nothing.
-pub fn known_for(slug: &str, issues: &[gh_intake::model::GhIssue], seen: Option<&Vec<u64>>, by_ref: &dyn Fn(&str) -> Result<Vec<gh_intake::store::KnownRef>, String>) -> Result<Vec<KnownRef>, String> {
+/// untrusted ref of each open issue not yet handled, reopened, or recorded as untrusted and now
+/// labelled. With no `untrusted` set, each other seen issue is asked for its untrusted record, and
+/// for its work ref only if it has one. A slug with no carried set baselines and asks nothing.
+pub fn known_for(slug: &str, issues: &[gh_intake::model::GhIssue], seen: Option<&Vec<u64>>, untrusted: Option<&Vec<u64>>, by_ref: &dyn Fn(&str) -> Result<Vec<gh_intake::store::KnownRef>, String>) -> Result<Vec<KnownRef>, String> {
     let Some(seen) = seen else { return Ok(vec![]) };
     let mut out: Vec<KnownRef> = vec![];
-    for i in issues.iter().filter(|i| i.reopened || !seen.contains(&i.number)) {
-        for prefix in ["github", "github-untrusted"] {
-            let ext_ref = format!("{prefix}:{slug}#{}", i.number);
-            for k in by_ref(&ext_ref)? {
-                if k.ext_ref == ext_ref && !out.iter().any(|o| o.id == k.id) {
-                    out.push(KnownRef { id: k.id, ext_ref: k.ext_ref, labels: k.labels, state: String::new(), updated_at: 0 });
-                }
+    // Whether the store holds the ref.
+    let mut ask = |prefix: &str, number: u64| -> Result<bool, String> {
+        let ext_ref = format!("{prefix}:{slug}#{number}");
+        let mut held = false;
+        for k in by_ref(&ext_ref)?.into_iter().filter(|k| k.ext_ref == ext_ref) {
+            held = true;
+            if !out.iter().any(|o| o.id == k.id) {
+                out.push(KnownRef { id: k.id, ext_ref: k.ext_ref, labels: k.labels, state: String::new(), updated_at: 0 });
             }
+        }
+        Ok(held)
+    };
+    for i in issues {
+        if i.reopened || !seen.contains(&i.number) || accept_asked(i, untrusted) {
+            ask("github", i.number)?;
+            ask("github-untrusted", i.number)?;
+        } else if untrusted.is_none() && ask("github-untrusted", i.number)? {
+            ask("github", i.number)?;
         }
     }
     Ok(out)
@@ -930,10 +991,11 @@ pub fn reopen_answers(http: &dyn gh_intake::ports::Http, api: &str, slug: &str, 
     Ok(out)
 }
 
-/// Trust answers for the issues not seen before: who is admitted, and which CONTRIBUTOR authors are hidden members.
-pub fn trust_answers(http: &dyn gh_intake::ports::Http, api: &str, slug: &str, issues: &[gh_intake::model::GhIssue], seen: Option<&Vec<u64>>) -> (Vec<Accept>, Vec<(String, String, bool)>) {
+/// Trust answers for the issues not seen before, and those recorded as untrusted and now
+/// labelled: who is admitted, and which CONTRIBUTOR authors are hidden members.
+pub fn trust_answers(http: &dyn gh_intake::ports::Http, api: &str, slug: &str, issues: &[gh_intake::model::GhIssue], seen: Option<&Vec<u64>>, untrusted: Option<&Vec<u64>>) -> (Vec<Accept>, Vec<(String, String, bool)>) {
     let (mut accept, mut hidden) = (vec![], vec![]);
-    for i in issues.iter().filter(|i| seen.is_some_and(|s| !s.contains(&i.number))) {
+    for i in issues.iter().filter(|i| seen.is_some_and(|s| !s.contains(&i.number) || accept_asked(i, untrusted))) {
         if gh::author_has_access(http, api, slug, i) {
             accept.push(Accept { slug: slug.to_string(), number: i.number, actor: None, has_access: true, hidden: false });
             continue;
@@ -1055,7 +1117,7 @@ mod tests {
             asked.borrow_mut().push(r.to_string());
             Ok(if r == "github:acme/widgets#7" { vec![row("b-1", r), row("b-x", "github:acme/widgets#70")] } else { vec![] })
         };
-        let got = known_for("acme/widgets", &[issue(3), issue(7)], Some(&vec![3]), &by_ref).unwrap();
+        let got = known_for("acme/widgets", &[issue(3), issue(7)], Some(&vec![3]), Some(&vec![]), &by_ref).unwrap();
         assert_eq!(*asked.borrow(), ["github:acme/widgets#7", "github-untrusted:acme/widgets#7"]);
         assert_eq!(got.iter().map(|k| k.id.as_str()).collect::<Vec<_>>(), ["b-1"]);
     }
@@ -1069,7 +1131,7 @@ mod tests {
             _ => vec![],
         });
         let list = vec![issue(7), issue(8)];
-        let store = known_for("acme/widgets", &list, Some(&vec![1]), &by_ref).unwrap();
+        let store = known_for("acme/widgets", &list, Some(&vec![1]), Some(&vec![]), &by_ref).unwrap();
         let pages = BTreeMap::from([("acme/widgets".to_string(), Pages::Issues(list.into_iter().map(|i| GhIssue { number: i.number, title: i.title, body: i.body, author: i.login, is_pr: false, reopened: false }).collect()))]);
         let targets = vec![Target { slug: "acme/widgets".into(), bead_repo: "r".into(), root_ok: true }];
         let snap = Snapshot { halted: false, targets, store, now: 0, pages, accept: vec![], contributor_hidden: vec![], reopens: vec![], closed: vec![] };
@@ -1082,14 +1144,14 @@ mod tests {
     #[test]
     fn known_for_asks_nothing_on_a_slugs_first_read() {
         let by_ref = |_: &str| -> Result<Vec<gh_intake::store::KnownRef>, String> { panic!("asked") };
-        assert!(known_for("acme/widgets", &[issue(1)], None, &by_ref).unwrap().is_empty());
+        assert!(known_for("acme/widgets", &[issue(1)], None, None, &by_ref).unwrap().is_empty());
     }
 
     #[test_id(t0e15x4)]
     #[test]
     fn known_for_surfaces_a_failed_lookup() {
         let by_ref = |_: &str| Err("deadline".to_string());
-        assert_eq!(known_for("acme/widgets", &[issue(1)], Some(&vec![]), &by_ref).unwrap_err(), "deadline");
+        assert_eq!(known_for("acme/widgets", &[issue(1)], Some(&vec![]), Some(&vec![]), &by_ref).unwrap_err(), "deadline");
     }
 
     /// As the real registry does, answers a checkout for any name, the empty one included.
@@ -1135,7 +1197,7 @@ mod tests {
             (format!("{api}/orgs/acme/members/rgantt"), (404, vec![])),
             (format!("{api}/repos/acme/widgets/collaborators/rgantt/permission"), (200, br#"{"permission":"admin"}"#.to_vec())),
         ]));
-        let (accept, hidden) = trust_answers(&http, api, "acme/widgets", &[contributor("rgantt")], Some(&vec![]));
+        let (accept, hidden) = trust_answers(&http, api, "acme/widgets", &[contributor("rgantt")], Some(&vec![]), None);
         assert_eq!(accept.len(), 1);
         assert!(accept[0].actor.is_none() && accept[0].has_access && !accept[0].hidden);
         assert!(hidden.is_empty());
@@ -1146,7 +1208,7 @@ mod tests {
     fn a_contributor_without_access_stays_a_hidden_member_question() {
         let api = "https://api.example";
         let http = Fake(HashMap::from([(format!("{api}/orgs/acme/members/rgantt"), (404, vec![]))]));
-        let (accept, hidden) = trust_answers(&http, api, "acme/widgets", &[contributor("rgantt")], Some(&vec![]));
+        let (accept, hidden) = trust_answers(&http, api, "acme/widgets", &[contributor("rgantt")], Some(&vec![]), None);
         assert!(accept.is_empty());
         assert_eq!(hidden.len(), 1);
     }
@@ -1259,7 +1321,7 @@ mod tests {
     #[test]
     fn known_for_asks_about_a_seen_number_once_it_is_reopened() {
         let by_ref = |r: &str| Ok(if r == "github:acme/widgets#7" { vec![row("sp-a", r)] } else { vec![] });
-        let got = known_for("acme/widgets", &[issue(3), reopened_issue(7)], Some(&vec![3, 7]), &by_ref).unwrap();
+        let got = known_for("acme/widgets", &[issue(3), reopened_issue(7)], Some(&vec![3, 7]), Some(&vec![]), &by_ref).unwrap();
         assert_eq!(got.iter().map(|k| k.id.as_str()).collect::<Vec<_>>(), ["sp-a"]);
     }
 
@@ -1377,7 +1439,7 @@ mod tests {
         let lc = States(&[("sp-a", "LANDED", 400)], Default::default());
         let seen = vec![7];
 
-        let read = read_slug(&http, "https://api.example", "acme/widgets", issues, Some(&seen), &by_ref, &lc).unwrap();
+        let read = read_slug(&http, "https://api.example", "acme/widgets", issues, Some(&seen), Some(&vec![]), &by_ref, &lc).unwrap();
 
         let (carry, base) = reopened_world(vec![], true);
         let snap = Snapshot { store: read.store, accept: read.accept, contributor_hidden: read.contributor_hidden, reopens: read.reopens, closed: vec![], pages: BTreeMap::from([("acme/widgets".to_string(), Pages::Issues(read.issues))]), ..base };

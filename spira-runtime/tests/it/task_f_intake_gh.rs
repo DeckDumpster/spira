@@ -253,6 +253,133 @@ fn a_promotion_whose_work_filing_has_not_shown_is_asked_for_again_beside_its_unt
     assert_eq!(kept(&next, "filing"), serde_json::json!([2]));
 }
 
+/// #2 as the forge lists it, with `spira:accept` on it when `labelled`.
+fn listed(labelled: bool) -> Vec<gh_intake::model::GhIssue> {
+    let label = if labelled { r#"{"name":"spira:accept"}"# } else { "" };
+    let page = format!(r#"[{{"number":2,"title":"issue 2","body":"b","user":{{"login":"stranger","type":"User"}},"labels":[{label}],"author_association":"NONE"}}]"#);
+    gh_intake::model::parse_issues_page(page.as_bytes()).unwrap()
+}
+
+/// A forge where only `maintainer` has access, and `maintainer` applied the label.
+struct Forge(Arc<Mutex<Vec<String>>>);
+
+impl gh_intake::ports::Http for Forge {
+    fn get(&self, url: &str, _: u64) -> Result<(u16, Vec<u8>), String> {
+        self.0.lock().unwrap().push(url.to_string());
+        Ok(match url {
+            u if u.contains("/issues/2/events") => (200, br#"[{"event":"labeled","label":{"name":"spira:accept"},"actor":{"login":"maintainer"}}]"#.to_vec()),
+            u if u.ends_with("/orgs/o/members/maintainer") => (204, vec![]),
+            _ => (404, vec![]),
+        })
+    }
+}
+
+/// What a probe's reads of the store and the forge came to.
+#[derive(Default)]
+struct Reads {
+    store: Arc<Mutex<Vec<String>>>,
+    forge: Arc<Mutex<Vec<String>>>,
+}
+
+/// A rig past the baseline whose probe reads #2 through `known_for` and `trust_answers`, from the
+/// carried sets it was handed: tick `n` (1 on) is labelled as `labelled(n)` says, and the store
+/// holds #2's untrusted record from tick 2. `reads[n - 1]` is what tick `n` asked.
+fn probing(labelled: fn(u64) -> bool) -> (TaskRig, Arc<Mutex<Vec<(usize, usize)>>>) {
+    let reads: Arc<Mutex<Vec<(usize, usize)>>> = Arc::default();
+    let log = reads.clone();
+    let calls = AtomicU64::new(0);
+    let r = rig(1, |_| snap(vec![issue(1, "ryan")], vec![])).double(OBSERVE, move |input| {
+        let n = calls.fetch_add(1, Ordering::SeqCst) + 1;
+        let input: serde_json::Value = serde_json::from_str(input).unwrap();
+        let carried = |k: &str| input[k].get("o/r").map(|v| serde_json::from_value::<Vec<u64>>(v.clone()).unwrap());
+        let (seen, untrusted) = (carried("seen"), carried("untrusted"));
+        let asked = Reads::default();
+        let record = gh_intake::store::KnownRef { id: "sp-u".into(), ext_ref: "github-untrusted:o/r#2".into(), labels: vec![] };
+        let by_ref = |r: &str| {
+            asked.store.lock().unwrap().push(r.to_string());
+            Ok(if n > 1 && r == record.ext_ref { vec![record.clone()] } else { vec![] })
+        };
+        let listed = listed(labelled(n));
+        let known = known_for("o/r", &listed, seen.as_ref(), untrusted.as_ref(), &by_ref).unwrap();
+        let (accept, _) = trust_answers(&Forge(asked.forge.clone()), "https://api.example", "o/r", &listed, seen.as_ref(), untrusted.as_ref());
+        log.lock().unwrap().push((asked.store.lock().unwrap().len(), asked.forge.lock().unwrap().len()));
+        let mut world = snap(vec![issue(2, "stranger")], accept);
+        world.store.extend(known.into_iter().map(|k| KnownRef { id: k.id, ext_ref: k.ext_ref, labels: k.labels, state: String::new(), updated_at: 0 }));
+        Ok(serde_json::to_string(&world).unwrap())
+    });
+    (r, reads)
+}
+
+fn writes(r: &TaskRig) -> Vec<&str> {
+    r.requested().iter().map(|q| q.name.as_str()).filter(|n| [FILE_WORK, FILE_UNTRUSTED, CLOSE_PROMOTED, DIGEST, NOTE_SEEN].contains(n)).collect()
+}
+
+#[test_id(tee2zn0)]
+#[test]
+fn an_accept_label_added_after_the_untrusted_record_showed_promotes_the_issue() {
+    let (mut r, _) = probing(|n| n >= 3);
+    r.advance(2 * CADENCE_MS).unwrap();
+    running(&r);
+    assert_eq!(writes(&r), [FILE_UNTRUSTED, DIGEST]);
+
+    r.advance(CADENCE_MS).unwrap();
+
+    running(&r);
+    let mut promoted = writes(&r).split_off(2);
+    promoted.sort_unstable();
+    assert_eq!(promoted, [CLOSE_PROMOTED, FILE_WORK]);
+}
+
+#[test_id(tla45uj)]
+#[test]
+fn an_untrusted_issue_left_unlabelled_costs_no_lookup_and_no_trust_answer_once_its_record_shows() {
+    let (mut r, reads) = probing(|_| false);
+    r.advance(4 * CADENCE_MS).unwrap();
+    running(&r);
+    let reads = reads.lock().unwrap();
+    assert!(reads[0].0 > 0 && reads[0].1 > 0, "the counters must see a first sighting: {reads:?}");
+    assert_eq!(reads[2..], [(0, 0), (0, 0)], "{reads:?}");
+    assert_eq!(writes(&r), [FILE_UNTRUSTED, DIGEST]);
+}
+
+fn refused(number: u64) -> Accept {
+    Accept { slug: "o/r".into(), number, actor: Some("quiet".into()), has_access: false, hidden: true }
+}
+
+#[test_id(t2r5h41)]
+#[test]
+fn a_hidden_accept_actor_on_a_recorded_issue_is_told_once_while_the_label_stays() {
+    let world = holding(snap(vec![issue(1, "ryan"), issue(2, "stranger")], vec![refused(2)]), "github-untrusted:o/r#2");
+    let (mut carry, first, _) = decide(&asking(&[2]), &world);
+    assert_eq!(names(&first), [UNVERIFIABLE]);
+    for _ in 0..2 {
+        let (next, acts, _) = decide(&carry, &world);
+        assert!(acts.is_empty(), "{:?}", names(&acts));
+        carry = next;
+    }
+}
+
+#[test_id(t7lgk1e)]
+#[test]
+fn a_record_carried_from_before_the_untrusted_set_is_still_promoted_by_a_later_label() {
+    let old: Carry = serde_json::from_value(serde_json::json!({ "seen": { "o/r": [1, 2] } })).unwrap();
+    let issues = || vec![issue(1, "ryan"), issue(2, "stranger")];
+    let asked = Mutex::new(vec![]);
+    let by_ref = |r: &str| {
+        asked.lock().unwrap().push(r.to_string());
+        Ok(vec![])
+    };
+    known_for("o/r", &listed(false), Some(&vec![2]), None, &by_ref).unwrap();
+    assert_eq!(*asked.lock().unwrap(), ["github-untrusted:o/r#2"], "a carry with no set looks for the record once");
+    let (settled, acts, _) = decide(&old, &holding(snap(issues(), vec![]), "github-untrusted:o/r#2"));
+    assert!(acts.is_empty(), "{:?}", names(&acts));
+
+    let accept = Accept { slug: "o/r".into(), number: 2, actor: Some("maintainer".into()), has_access: true, hidden: false };
+    let (_, acts, _) = decide(&settled, &holding(snap(issues(), vec![accept]), "github-untrusted:o/r#2"));
+
+    assert_eq!(names(&acts), [CLOSE_PROMOTED, FILE_WORK]);
+}
+
 fn trusted_once_then_not(call: u64) -> Snapshot {
     if call == 1 {
         a_trusted_issue(call)
