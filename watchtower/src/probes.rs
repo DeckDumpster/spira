@@ -525,26 +525,17 @@ pub fn read_fs(path: &str) -> Option<FsReading> {
 
 const MIN_SPAN_SECS: i64 = 600;
 
-/// The least-squares line of free space on time over `samples` and the current reading, as an exact
-/// `(rise, run)` fraction in MiB per second; `None` when the points span too little time to trust.
-fn trend(samples: &[(i64, i64)], now: i64, avail_mib: i64) -> Option<(i128, i128)> {
-    let points = || samples.iter().copied().chain([(now, avail_mib)]);
-    if points().map(|(t, _)| t).max()? - points().map(|(t, _)| t).min()? < MIN_SPAN_SECS {
+/// Seconds the window's loss would take to consume what is left, when the samples cover the whole
+/// `window` and free space never recovered across it. Any recovery (an eviction) beyond `noise_mib`
+/// means the series is a sawtooth, not a fill, so there is nothing to report.
+pub fn secs_to_empty(samples: &[(i64, i64)], now: i64, avail_mib: i64, window: i64, noise_mib: i64) -> Option<i64> {
+    let points: Vec<(i64, i64)> = samples.iter().copied().filter(|(t, _)| now - t <= window).chain([(now, avail_mib)]).collect();
+    let (start, first) = *points.first()?;
+    if now - start < window - MIN_SPAN_SECS || points.windows(2).any(|w| w[1].1 - w[0].1 > noise_mib) {
         return None;
     }
-    let (mut n, mut x, mut y, mut xx, mut xy) = (0i128, 0i128, 0i128, 0i128, 0i128);
-    for (t, a) in points() {
-        let (dt, a) = (i128::from(t - now), i128::from(a));
-        (n, x, y, xx, xy) = (n + 1, x + dt, y + a, xx + dt * dt, xy + dt * a);
-    }
-    Some((n * xy - x * y, n * xx - x * x))
-}
-
-/// Seconds until `avail_mib` is gone at the window's trend, so a fall that the rest of the window
-/// makes good is not a fill; `None` when free space is not trending down.
-pub fn secs_to_empty(samples: &[(i64, i64)], now: i64, avail_mib: i64) -> Option<i64> {
-    let (rise, run) = trend(samples, now, avail_mib).filter(|(rise, _)| *rise < 0)?;
-    Some(i64::try_from(i128::from(avail_mib) * run / -rise).unwrap_or(i64::MAX))
+    let lost = first - avail_mib;
+    (lost > 0 && lost >= avail_mib).then(|| i64::try_from(i128::from(avail_mib) * i128::from(now - start) / i128::from(lost)).unwrap_or(i64::MAX))
 }
 
 fn load_samples(path: &Path) -> BTreeMap<u64, Vec<(i64, i64)>> {
@@ -596,6 +587,10 @@ pub fn watch_paths(run: &Path, extra: &str, build_base: &str, hand_roots: &str, 
     [ROOT_PATH, &run.to_string_lossy()].into_iter().chain(build_base.split_whitespace()).chain(hand_roots.split_whitespace()).chain(store_data.split_whitespace()).chain(extra.split_whitespace()).map(String::from).collect()
 }
 
+fn secs_to_gib_per_hour(avail_mib: i64, secs: i64) -> f64 {
+    avail_mib as f64 / secs.max(1) as f64 * 3600.0 / 1024.0
+}
+
 pub fn disk_room(cfg: &Cfg, now: i64, carry: &mut DiskCarry, read: &dyn Fn(&str) -> Option<FsReading>) -> Reading {
     let window = cfg.disk_fill_hours.max(1) * 3600;
     let mut seen = BTreeMap::new();
@@ -621,12 +616,12 @@ pub fn disk_room(cfg: &Cfg, now: i64, carry: &mut DiskCarry, read: &dyn Fn(&str)
             ));
         }
         let samples = held.samples.entry(*dev).or_default();
-        if let Some(secs) = secs_to_empty(samples, now, r.avail_mib).filter(|s| *s <= window) {
-            let gib_per_hour = trend(samples, now, r.avail_mib).map_or(0.0, |(rise, run)| -rise as f64 / run as f64 * 3600.0 / 1024.0);
+        if let Some(secs) = secs_to_empty(samples, now, r.avail_mib, window, r.size_mib / 100) {
+            let gib_per_hour = secs_to_gib_per_hour(r.avail_mib, secs);
             standing.push(cond(
                 &format!("disk-fill-{key}"),
-                format!("FILLING: {path} empties in about {}h at its {}h trend, within the {}h bound", secs / 3600, cfg.disk_fill_hours, cfg.disk_fill_hours),
-                format!("The filesystem holding {path} has {} MiB free of {} MiB and is losing {gib_per_hour:.1} GiB/h on trend, fast enough to be empty in about {}m.\n\nFind what is growing: `du -xh --max-depth=2 {path} | sort -h | tail -30`.\n", r.avail_mib, r.size_mib, secs / 60),
+                format!("FILLING: {path} empties in about {}h at its {}h loss, with no recovery in the window", secs / 3600, cfg.disk_fill_hours),
+                format!("The filesystem holding {path} has {} MiB free of {} MiB and is losing {gib_per_hour:.1} GiB/h over a window with no recovery, fast enough to be empty in about {}m.\n\nFind what is growing: `du -xh --max-depth=2 {path} | sort -h | tail -30`.\n", r.avail_mib, r.size_mib, secs / 60),
                 0,
             ));
         }
@@ -1636,8 +1631,8 @@ mod tests {
         let c = cfg(&d);
         let t0 = 1_000_000;
         let mut carry = DiskCarry::default();
-        assert!(keys(disk_room(&c, t0, &mut carry, &|_| fs(1, 192, 64))).is_empty(), "the first sample has no rate");
-        let five_hours = t0 + 5 * 3600;
+        assert!(keys(disk_room(&c, t0, &mut carry, &|_| fs(1, 192, 64))).is_empty(), "the first sample spans no window");
+        let five_hours = t0 + 6 * 3600;
         let s = standing(disk_room(&c, five_hours, &mut carry, &|_| fs(1, 29, 95 - 10)));
         assert_eq!(s.iter().map(|c| c.key.as_str()).collect::<Vec<_>>(), vec!["disk-fill-run-dir"]);
         assert!(s[0].title.contains("FILLING"), "{}", s[0].title);
@@ -1647,23 +1642,22 @@ mod tests {
     #[test]
     fn a_cleanup_inside_the_window_does_not_read_as_a_fill() {
         let h = 3600;
-        let samples = [(0, 20 * 1024), (h, 200 * 1024)];
-        assert_eq!(secs_to_empty(&samples, 2 * h, 100 * 1024), None, "the window as a whole gained space");
-        assert_eq!(secs_to_empty(&[(0, 50), (h, 90)], 2 * h, 100), None, "a disk gaining space is not filling");
+        let samples = [(0, 20 * 1024), (h, 200 * 1024), (2 * h, 150 * 1024)];
+        assert_eq!(secs_to_empty(&samples, 3 * h, 100 * 1024, 3 * h, 1024), None, "the window recovered");
+        assert_eq!(secs_to_empty(&[(0, 50), (h, 90)], 2 * h, 100, 2 * h, 1), None, "a disk gaining space is not filling");
     }
 
     #[test_id(tnejwh1)]
     #[test]
-    fn a_reading_below_the_first_is_not_a_fill_while_the_trend_rises() {
-        let h = 3600;
-        assert_eq!(secs_to_empty(&[(0, 100), (h, 50), (2 * h, 150)], 3 * h, 99), None);
+    fn a_window_the_samples_do_not_span_is_not_a_fill() {
+        assert_eq!(secs_to_empty(&[(0, 200)], 3600, 100, 6 * 3600, 1), None);
+        assert_eq!(secs_to_empty(&[(0, 200)], 6 * 3600, 100, 6 * 3600, 1), Some(6 * 3600));
     }
 
     #[test_id(th11hxh)]
     #[test]
-    fn a_fall_is_not_trusted_until_the_samples_span_ten_minutes() {
-        assert_eq!(secs_to_empty(&[(0, 200)], 599, 100), None);
-        assert_eq!(secs_to_empty(&[(0, 200)], 600, 100), Some(600));
+    fn a_rise_within_the_noise_does_not_hide_a_fill() {
+        assert_eq!(secs_to_empty(&[(0, 200), (3600, 150), (7200, 151)], 7200 + 3600, 100, 7200 + 3600, 2), Some(3600 * 3 / 2 * 2));
     }
 
     /// Feeds every `(time, MiB free)` point through `disk_room`, one pass each, and returns what stands on the last.
@@ -1682,23 +1676,45 @@ mod tests {
         let (&(now, avail), samples) = series.split_last().unwrap();
         assert_eq!(avail, 135 * 1024, "the series ends on a trough");
         assert_eq!(samples[samples.len() - 10], (now - 600, 140 * 1024), "right after a fall");
-        assert_eq!(secs_to_empty(samples, now, avail), None);
+        assert_eq!(secs_to_empty(samples, now, avail, 6 * 3600, 0), None);
         let keys: Vec<String> = replay(&cfg(&d), &series).into_iter().map(|c| c.key).collect();
         assert!(!keys.iter().any(|k| k.starts_with("disk-fill-")), "{keys:?}");
+    }
+
+    #[test_id(th01905)]
+    #[test]
+    fn the_incident_sawtooth_with_its_net_loss_is_not_a_fill() {
+        let g = |gib: i64| gib * 1024;
+        let h = 3600;
+        let samples = [(0, g(200)), (h, g(128)), (2 * h, g(124)), (3 * h, g(148)), (4 * h, g(169)), (5 * h, g(163))];
+        assert_eq!(secs_to_empty(&samples, 6 * h, g(156), 6 * h, g(5)), None);
+    }
+
+    #[test_id(t0xorqp)]
+    #[test]
+    fn a_rise_past_one_percent_of_the_filesystem_clears_a_fill_and_a_smaller_one_does_not() {
+        let d = testkit::TempDir::new("wt-disk-rise");
+        let gib = |m: i64, rise: i64| 1024 * (90 - m / 6 + if m >= 180 { rise } else { 0 });
+        let fires = |rise: i64| {
+            let series: Vec<(i64, i64)> = (0..=360).map(|m| (m * 60, gib(m, rise))).collect();
+            replay(&cfg(&d), &series).iter().any(|c| c.key.starts_with("disk-fill-"))
+        };
+        assert!(fires(3), "a 3 GiB recovery on a 540 GiB disk is noise");
+        assert!(!fires(10), "a 10 GiB recovery is an eviction");
     }
 
     #[test_id(tm0ro39)]
     #[test]
     fn a_steady_decline_pages_with_the_hours_the_trend_leaves() {
         let d = testkit::TempDir::new("wt-disk-decline");
-        // 10 GiB/h from 50 GiB, to the nearest MiB.
-        let series: Vec<(i64, i64)> = (0..=120).map(|m: i64| (m * 60, 50 * 1024 - (m * 10 * 1024 + 30) / 60)).collect();
+        // 10 GiB/h from 90 GiB for the whole 6h window, to the nearest MiB.
+        let series: Vec<(i64, i64)> = (0..=360).map(|m: i64| (m * 60, 90 * 1024 - (m * 10 * 1024 + 30) / 60)).collect();
         let (&(now, avail), samples) = series.split_last().unwrap();
         assert_eq!(avail, 30 * 1024);
-        assert_eq!(secs_to_empty(samples, now, avail).map(|s| s / 3600), Some(3));
+        assert_eq!(secs_to_empty(samples, now, avail, 6 * 3600, 0).map(|s| s / 3600), Some(3));
         let s = replay(&cfg(&d), &series);
         assert_eq!(s.iter().map(|c| c.key.as_str()).collect::<Vec<_>>(), vec!["disk-fill-run-dir"]);
-        assert!(s[0].title.contains("about 3h at its 6h trend"), "{}", s[0].title);
+        assert!(s[0].title.contains("about 3h at its 6h loss"), "{}", s[0].title);
         assert!(s[0].body.contains("10.0 GiB/h"), "{}", s[0].body);
     }
 
@@ -1844,13 +1860,14 @@ mod tests {
 
     #[test_id(trpi6u0)]
     #[test]
-    fn a_restart_carries_the_fill_trend_on_from_the_seed_file_and_does_not_rewrite_it_early() {
+    fn a_restart_carries_the_fill_window_on_from_the_seed_file_and_does_not_rewrite_it_early() {
         let d = testkit::TempDir::new("wt-disk-restart");
         let c = cfg(&d);
         let t0 = 1_000_000;
-        std::fs::write(&c.disk_state, format!("1 {t0} {}\n", 50 * 1024)).unwrap();
+        let window = 6 * 3600;
+        std::fs::write(&c.disk_state, format!("1 {t0} {}\n1 {} {}\n", 50 * 1024, t0 + window - 1800, 25 * 1024)).unwrap();
         let before = pinned(&c.disk_state);
-        let s = standing(disk_room(&c, t0 + 1800, &mut DiskCarry::default(), &|_| fs(1, 45, 50)));
+        let s = standing(disk_room(&c, t0 + window, &mut DiskCarry::default(), &|_| fs(1, 20, 50)));
         assert_eq!(s.iter().map(|c| c.key.as_str()).collect::<Vec<_>>(), ["disk-fill-run-dir"]);
         untouched(&c.disk_state, &before);
     }

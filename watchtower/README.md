@@ -121,14 +121,15 @@ What each probe reads:
 | `failing-units` | A harness unit has failed a number of consecutive invocations. Its reference, `incident:failed-unit-<unit>`, is the one the sweep uses, so the two raise one alarm. | `SPIRA_FAILED_UNIT_RUNS` |
 | `oom-restarts` | A restarting unit in `SPIRA_OOM_UNITS` was stopped by the out-of-memory killer within the hold period. | `SPIRA_OOM_HOLD_SECS` |
 | `pressure` | The temp filesystem has less free than the floor, or holds more than a share of memory; or the `full avg60` pressure reading for io or memory has been at the line for the sustain period. A temp filesystem smaller than the floor is not reported: no pass could clear it. | `SPIRA_TMPFS_SHED_FREE_MIB`, `SPIRA_TMPFS_HELD_MAX_PCT`, `SPIRA_PSI_FULL_AVG60`, `SPIRA_PSI_SUSTAIN_SECS` |
-| `disk-room` | A watched filesystem is under the free floor, or its free space is trending to empty within the fill bound. Watched are the filesystems holding root, the run directory, the dwarf build base, the hand-build target roots, the store's data directory and the paths in `SPIRA_DISK_WATCH_PATHS`, one reading per device. | `SPIRA_DISK_FLOOR_PCT`, `SPIRA_DISK_FILL_HOURS` |
+| `disk-room` | A watched filesystem is under the free floor, or its free space fell without recovery across the fill window by at least what is left. Watched are the filesystems holding root, the run directory, the dwarf build base, the hand-build target roots, the store's data directory and the paths in `SPIRA_DISK_WATCH_PATHS`, one reading per device. | `SPIRA_DISK_FLOOR_PCT`, `SPIRA_DISK_FILL_HOURS` |
 | `cold-overlap` | Two or more cold builds hold the cold-build pool while io pressure is at the line. | `SPIRA_PSI_FULL_AVG60`, `SPIRA_PSI_SUSTAIN_SECS` |
 | `release-store` | The release store holds more trees than pruning keeps plus a slack. | `SPIRA_RELEASES_KEEP`, `SPIRA_RELEASE_STORE_SLACK` |
 | `rowless-beads` | Open beads have no lifecycle row. Between full sweeps only beads created since the last check, and those already flagged, are looked up. | `SPIRA_ROWLESS_SUSTAIN_SECS`, `SPIRA_ROWLESS_FULL_SWEEP_SECS`, `SPIRA_ROWLESS_CAP` |
 | `content-drift` | More beads than a slack are open in content while their lifecycle says they should be closed. Only beads with a lifecycle event since the last pass, and those still drifted, are read. | `SPIRA_CONTENT_DRIFT_SUSTAIN_SECS`, `SPIRA_CONTENT_DRIFT_SLACK` |
 
-The fill rate of `disk-room` is the least-squares trend of free space over the samples of the fill window
-plus the current reading, so a fall that the rest of the window makes good is not a fill.
+`disk-room` reports a fill only when the samples cover the whole fill window and free space did not
+recover anywhere in it (a rise past 1% of the filesystem is an eviction), and the window's loss is at least
+what is left. A pool that fills and is evicted in cycles never reports one; the free floor still does.
 
 Io pressure does not stand while build work explains it (`io_writers`). Between two passes the probe
 compares the bytes written by build writers with the bytes the host wrote. Build writers are the gate
