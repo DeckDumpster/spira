@@ -55,7 +55,7 @@ pub fn run(c: &Ctx, repo: &Path, br: &str, id: &str, baseref: &str, name: &str, 
             return 0;
         }
         Some("closed") => {
-            (c.log)(&format!("{br}'s pull request was closed unmerged in {name} — returned"));
+            (c.log)(&format!("{br}'s pull request was closed unmerged in {name} — nothing recorded"));
             return 8;
         }
         Some("open") if !c.git.is_ancestor(repo, base_fq, br) => {
@@ -667,6 +667,16 @@ mod tests {
         assert_eq!(rc, 0);
         assert!(f.lib.has("force_push origin spira/sp-a"));
         assert!(!f.lib.has("reopen"));
+    }
+
+    #[test_id(t1z1oju)]
+    #[test]
+    fn a_pr_closed_unmerged_ends_the_branch_and_records_nothing_in_the_store() {
+        let f = Fixture::new();
+        *f.tools.pr_state.borrow_mut() = Some("closed".into());
+        assert_eq!(f.run("spira/sp-a", "sp-a", "t1"), 8);
+        assert!(f.lib.calls.borrow().iter().all(|c| !c.starts_with("deliver") && !c.starts_with("reopen")), "{:?}", f.lib.calls.borrow());
+        assert!(f.logs.borrow().iter().any(|l| l.contains("closed unmerged")));
     }
 
     #[test_id(tnwy1v7)]
