@@ -1294,7 +1294,7 @@ pub(crate) fn capture_late_lines() -> mpsc::Receiver<String> {
 
 /// Whether a `content` subcommand's first operand is a bead id; any other's is a key or free text.
 fn names_a_bead_first(sub: &str) -> bool {
-    matches!(sub, "show" | "note" | "update" | "close" | "comments-add" | "label-add" | "label-remove" | "label-list" | "dep-add" | "dep-remove" | "dep-relate" | "dep-list" | "set-state" | "duplicate" | "gate-resolve")
+    matches!(sub, "show" | "note" | "update" | "close" | "comments-add" | "label-add" | "label-remove" | "label-list" | "dep-add" | "dep-remove" | "dep-relate" | "dep-list" | "state" | "comments" | "comments-list" | "set-state" | "duplicate" | "gate-resolve")
 }
 
 /// What a late request is reported as: a `content` call by its subcommand and the bead it names.
