@@ -131,6 +131,7 @@ timestamp is always the wall clock. Key files older than twice the window are pr
 | Unknown persona, or one without lane labels | `bead: no such persona: <p>`, `bead: persona <p> has no partition labels` | 2 | Name an existing rune. |
 | Lane not admitted | `bead: repo:<r> does not admit lane <l> — refused by …`, then `bead: override: SPIRA_BEAD_LANE_OVERRIDE=1` | 2 | File for an admitted lane, or set the override. |
 | Identity guard | `bead: refusing: this bead is for repo:<r> but carries another repo's identity terms:` and the terms | 2 | Remove the terms or change the repository. |
+| `schema.sh name <key>` or `schema.sh kinds` cannot run (spawn error, non-zero exit, deadline kill, signal) | `bead: cannot read schema name <key>: <schema.sh> name <key>: <observation>: <stderr>; retry`, `bead: cannot list kinds: …; retry` | 75 | Retry once schema.sh runs. |
 | Statute registry unreadable | `bead: refusing: cannot read the statute registry <path>: <error>` | 2 | Restore the registry. |
 | No draft | `a builder bead the Concierge files needs --drafted-by <request-id>: …` | 2 | Get a Skuld draft and file its text. |
 | Draft request missing | `--drafted-by <id>: no such bead; get a draft or review: …` | 2 | Name the request. |
