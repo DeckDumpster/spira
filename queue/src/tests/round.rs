@@ -11874,3 +11874,17 @@ fn a_subscriber_attaching_after_a_round_is_forgotten_is_handed_nothing_for_it() 
     let first = testkit::broker::Subscriber::to(broker.socket(), &[&topic, "publisher/queue"]).recv();
     assert_eq!(first.topic, "publisher/queue", "{}: {}", first.topic, String::from_utf8_lossy(&first.payload));
 }
+
+#[test_id(tbz0acb)]
+#[test]
+fn a_round_vm_rc_3_naming_a_fence_phase_is_an_incomplete_pass_not_a_red() {
+    let t = round_world();
+    assert_eq!(t.run(&["round", "open", "--members", "sp-a"]), 0, "{}", t.err());
+    let batch = batch_of(&t);
+    vm_names_the_fault(&t, "ROUND-FAULT: FAULT phase=fence-round-image-preflight rc=75: round-vm: FENCE round-image-preflight: NO VERDICT (rc=75)\n--- the last 40 lines of the VM's script log ---\npodman absent\n");
+    t.scripts.round_vm.borrow_mut().rc = 3;
+    assert_eq!(t.run(&["round", "certify", &batch]), 4, "{}{}", t.out(), t.err());
+    let err = t.err();
+    assert!(err.contains("phase=fence-round-image-preflight rc=75"), "{err}");
+    assert!(err.contains("the round is not judged"), "{err}");
+}
