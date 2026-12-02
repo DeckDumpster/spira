@@ -35,9 +35,9 @@ impl Held {
     }
 }
 
-/// A trace written to last may hold an old event, and events carry no time. Utilization only
-/// rises inside a window, so the current reading is the highest one of the latest window.
-/// Answers whether `raw` was a reading at all.
+/// Merge for many traces read in no order (the cockpit probe): events carry no time, and
+/// utilization only rises inside a window, so the current reading is the highest one of the
+/// latest window. Answers whether `raw` was a reading at all.
 pub fn offer(held: &mut Option<Held>, raw: &Value, observed_at: i64, now: i64) -> bool {
     let Window { util: Some(util), reset: Some(reset) } = win_vals(raw, now) else { return false };
     match held {
@@ -99,14 +99,27 @@ pub fn parse(bytes: &[u8]) -> Option<Reading> {
     })
 }
 
-/// Merges one event's windows into `dir`'s reading and writes it atomically. A window the
-/// event lacks keeps its stored value. Nothing is written when the event holds no reading.
+/// Merge for one session's trace read in order: the newest event is the newest reading, so a
+/// different reset replaces the stored window and the same reset keeps the higher util.
+fn offer_in_order(held: &mut Option<Held>, raw: &Value, now: i64) -> bool {
+    let Window { util: Some(util), reset: Some(reset) } = win_vals(raw, now) else { return false };
+    *held = Some(match held {
+        Some(h) if h.reset == reset => Held { util: h.util.max(util), reset, observed_at: now },
+        _ => Held { util, reset, observed_at: now },
+    });
+    true
+}
+
+/// Merges one in-order event's windows into `dir`'s reading and writes it atomically. A window
+/// the event lacks keeps its stored value unless its reset has passed. Nothing is written when
+/// the event holds no reading.
 pub fn record(run: &Path, dir: &Path, windows: &(Option<Value>, Option<Value>), now: i64) -> std::io::Result<()> {
     let mut cur = read(run, dir).unwrap_or_default();
     let mut found = false;
     for (held, raw) in [(&mut cur.five_hour, &windows.0), (&mut cur.seven_day, &windows.1)] {
+        held.take_if(|h| h.reset <= now);
         if let Some(raw) = raw {
-            found |= offer(held, raw, now, now);
+            found |= offer_in_order(held, raw, now);
         }
     }
     if !found {
@@ -180,6 +193,38 @@ mod tests {
         record(run.path(), a, &event(Some((0.05, FAR + 1)), None), NOW + 2).unwrap();
         let h = read(run.path(), a).unwrap().five_hour.unwrap();
         assert_eq!((h.util, h.reset), (0.05, FAR + 1));
+    }
+
+    #[test_id(tkcsop5)]
+    #[test]
+    fn a_later_event_with_an_earlier_reset_replaces_the_stored_window() {
+        let run = testkit::TempDir::new("usage");
+        let a = Path::new("acc/a");
+        record(run.path(), a, &event(None, Some((0.17, FAR + 1))), NOW).unwrap();
+        record(run.path(), a, &event(None, Some((0.02, FAR))), NOW + 5).unwrap();
+        assert_eq!(read(run.path(), a).unwrap().seven_day, Some(Held { util: 0.02, reset: FAR, observed_at: NOW + 5 }));
+    }
+
+    #[test_id(tuj9d9c)]
+    #[test]
+    fn a_lower_event_in_the_same_window_keeps_the_util_and_refreshes_observed_at() {
+        let run = testkit::TempDir::new("usage");
+        let a = Path::new("acc/a");
+        record(run.path(), a, &event(None, Some((0.50, FAR))), NOW).unwrap();
+        record(run.path(), a, &event(None, Some((0.40, FAR))), NOW + 5).unwrap();
+        assert_eq!(read(run.path(), a).unwrap().seven_day, Some(Held { util: 0.50, reset: FAR, observed_at: NOW + 5 }));
+    }
+
+    #[test_id(tzgsntj)]
+    #[test]
+    fn a_stored_window_whose_reset_has_passed_is_dropped_by_the_next_record() {
+        let run = testkit::TempDir::new("usage");
+        let a = Path::new("acc/a");
+        record(run.path(), a, &event(Some((0.30, NOW + 10)), Some((0.20, FAR))), NOW).unwrap();
+        record(run.path(), a, &event(None, Some((0.25, FAR))), NOW + 10).unwrap();
+        let r = read(run.path(), a).unwrap();
+        assert_eq!(r.five_hour, None);
+        assert_eq!(r.seven_day.unwrap().util, 0.25);
     }
 
     #[test_id(t1gg3ju)]

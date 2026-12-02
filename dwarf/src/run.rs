@@ -1905,7 +1905,10 @@ pub struct RealBeat<'a> {
 
 /// The reader of a session's trace for its account's usage; `None` on the default sign-in.
 pub fn usage_tail_for(dir: Option<&Path>, trace: PathBuf, run: PathBuf) -> Option<crate::usage_tail::UsageTail> {
-    dir.map(|d| crate::usage_tail::UsageTail { trace, run, dir: d.to_path_buf(), offset: 0 })
+    dir.map(|d| {
+        let offset = std::fs::metadata(&trace).map_or(0, |m| m.len());
+        crate::usage_tail::UsageTail { trace, run, dir: d.to_path_buf(), offset }
+    })
 }
 
 impl Beat for RealBeat<'_> {

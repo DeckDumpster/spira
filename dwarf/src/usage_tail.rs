@@ -91,6 +91,29 @@ mod tests {
         assert_eq!(claude_usage::read(d.path(), Path::new("acc/builder")).unwrap().five_hour.unwrap().util, 0.6);
     }
 
+    #[test_id(t786kpm)]
+    #[test]
+    fn a_re_attempt_records_only_its_own_events_and_its_earlier_window_replaces_the_stored_one() {
+        let d = testkit::TempDir::new("usage-tail");
+        let ev = |five: Option<(f64, i64)>, seven: (f64, i64)| {
+            let f = five.map_or(String::new(), |(u, r)| format!(r#""five_hour":{{"utilization":{u},"resetsAt":{r}}},"#));
+            format!(
+                r#"{{"type":"rate_limit_event","rate_limit_info":{{"unifiedWindows":{{{f}"seven_day":{{"utilization":{},"resetsAt":{}}}}}}}}}"#,
+                seven.0, seven.1
+            ) + "\n"
+        };
+        let trace = d.path().join("trace.log");
+        std::fs::write(&trace, "=== spira attempt 1\n".to_string() + &ev(Some((1.0, FAR)), (0.17, FAR + 400_000))).unwrap();
+        let mut t = crate::run::usage_tail_for(Some(Path::new("acc/builder")), trace.clone(), d.path().to_path_buf()).unwrap();
+        let mut f = std::fs::OpenOptions::new().append(true).open(&trace).unwrap();
+        f.write_all(ev(None, (0.02, FAR)).as_bytes()).unwrap();
+        t.step(1_000, false);
+        let r = claude_usage::read(d.path(), Path::new("acc/builder")).unwrap();
+        assert_eq!(r.five_hour, None);
+        let h = r.seven_day.unwrap();
+        assert_eq!((h.util, h.reset, h.observed_at), (0.02, FAR, 1_000));
+    }
+
     #[test_id(tublch7)]
     #[test]
     fn a_session_on_no_account_directory_writes_nothing_under_account_reading() {
