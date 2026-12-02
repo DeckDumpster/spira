@@ -368,10 +368,10 @@ mod tests {
         let fx = Fx::new();
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
         let q = fx.question("archive", "");
-        let aged = std::time::SystemTime::now() - std::time::Duration::from_secs(WINDOW_S + 3600);
-        let old = maildir::sorted_entries(&fx.root().join("archive").join("new")).remove(0);
-        fs::File::open(&old).unwrap().set_modified(aged).unwrap();
         fx.reply(&q, "r1", "yes");
+        let aged = std::time::SystemTime::now() - std::time::Duration::from_secs(WINDOW_S + 3600);
+        let old = ["new", "cur"].iter().flat_map(|sub| maildir::sorted_entries(&fx.root().join("archive").join(sub))).next().unwrap();
+        fs::File::open(&old).unwrap().set_modified(aged).unwrap();
         let mut reads = std::collections::HashMap::new();
         let got = pending_with(&fx.root(), &fx.state(), now, &mut |p| {
             *reads.entry(p.to_path_buf()).or_insert(0u32) += 1;
