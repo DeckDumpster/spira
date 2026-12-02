@@ -326,7 +326,9 @@ pub fn hand_land(w: &World, a: &Args) -> i32 {
     ));
     w.out(format!("queue {label}: {}", consequence(&rounds, a.round)));
     // A text-only tip takes the release in force's binaries, so there is nothing to build for it.
-    let needs_build = a.worktree.is_none() && super::land::lent_bins(w, &c.s, &c.r.name, &path, a.tip).is_err();
+    let needs_build = a.worktree.is_none()
+        && super::land::tree_bins(w, &c.s, &c.r.name, &path, a.tip).is_err()
+        && super::land::lent_bins(w, &c.s, &c.r.name, &path, a.tip).is_err();
     if needs_build {
         let last = read_text_file(w, &c.s.run.join(BUILD_SECS_FILE))
             .and_then(|t| t.trim().parse::<u64>().ok())
