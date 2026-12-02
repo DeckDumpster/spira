@@ -68,7 +68,8 @@ fn podman_run_in(args: &[String], flush: Option<&str>, data: &str, xdg: Option<&
     let all: Vec<String> = fs::read_to_string(d.join("podman.log.all")).unwrap_or_default().lines().map(String::from).collect();
     if out.status.code() == Some(2) {
         let err = String::from_utf8_lossy(&out.stderr);
-        assert!(err.contains("SPIRA_METRICS_FLUSH_MINUTES") || err.contains("XDG_RUNTIME_DIR"), "{args:?}");
+        let named = if xdg.is_some_and(|x| x.starts_with('/')) { "SPIRA_METRICS_FLUSH_MINUTES" } else { "XDG_RUNTIME_DIR" };
+        assert!(err.contains(named), "{args:?}: {err}");
         assert!(!log.exists(), "podman ran: {args:?}");
         return (None, all);
     }
@@ -344,7 +345,7 @@ fn every_metrics_podman_call_uses_the_metrics_store() {
     }
 }
 
-#[test_id(tk8d2ne)]
+#[test_id(t9vzpt8)]
 #[test]
 fn a_metrics_store_without_an_absolute_runtime_dir_exits_2_naming_it_and_runs_no_podman() {
     for part in ["vm", "logs", "collector", "grafana"] {
