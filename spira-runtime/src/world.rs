@@ -1930,21 +1930,32 @@ mod pr_snapshot_tests {
         let exit = r#"[{"annotation_level":"failure","message":"Process completed with exit code 143."}]"#;
         let reclaim = "runner ci-spira-46876140035-1 was reclaimed by EC2 spot (Server.SpotInstanceTermination)";
         let teardown = format!(r#"[{{"annotation_level":"warning","message":"unrelated"}},{{"annotation_level":"warning","message":"{reclaim}"}}]"#);
-        let judge = |answers: Vec<String>| {
-            let (api, seen) = stub(answers.iter().map(|b| if b == "500" { answer("500 Internal Server Error", "", "{}") } else { answer("200 OK", "", b) }).collect());
+        let judge = |jobs: &str, answers: Vec<&str>| {
+            let mut bodies = vec![runs, jobs];
+            bodies.extend(answers);
+            let (api, seen) = stub(bodies.iter().map(|b| if *b == "500" { answer("500 Internal Server Error", "", "{}") } else { answer("200 OK", "", b) }).collect());
             let forge = forge_at(api);
             let get = |caller: &str, path: &str| forge.try_get(caller, path);
             let Ok(DeployRun::Completed(run)) = acceptance_run_judged(&get, "o/r") else { panic!("no completed run") };
             drop(forge);
-            let _ = seen;
-            run
+            (run, seen.join().unwrap())
         };
-        let run = judge(vec![runs.into(), jobs.into(), exit.into(), teardown]);
-        assert_eq!((run.failed, run.unread), (vec![reclaim.to_string(), "Process completed with exit code 143.".to_string()], None));
-        let run = judge(vec![runs.into(), jobs.into(), exit.into(), r#"[{"annotation_level":"warning","message":"unrelated"}]"#.into()]);
-        assert_eq!((run.failed, run.unread), (vec!["Process completed with exit code 143.".to_string()], None));
-        let run = judge(vec![runs.into(), jobs.into(), exit.into(), "500".into()]);
-        assert_eq!((run.failed, run.unread), (vec!["Process completed with exit code 143.".to_string()], None));
+        let code = vec!["Process completed with exit code 143.".to_string()];
+        let (run, seen) = judge(jobs, vec![exit, &teardown]);
+        assert_eq!((run.failed, run.unread), (vec![reclaim.to_string(), code[0].clone()], None));
+        assert_eq!(seen.len(), 4, "{seen:?}");
+        assert!(seen[1].contains("/actions/runs/9/jobs?") && seen[2].contains("/check-runs/21/annotations?") && seen[3].contains("/check-runs/22/annotations?"), "{seen:?}"); // not a path: request URL path
+        let (run, _) = judge(jobs, vec![exit, r#"[{"annotation_level":"warning","message":"unrelated"}]"#]);
+        assert_eq!((run.failed, run.unread), (code.clone(), None));
+        let (run, _) = judge(jobs, vec![exit, "500"]);
+        assert_eq!((run.failed, run.unread), (code.clone(), None));
+        let only_acceptance = r#"{"total_count":1,"jobs":[{"id":21,"name":"acceptance","conclusion":"failure"}]}"#;
+        let (run, seen) = judge(only_acceptance, vec![exit]);
+        assert_eq!((run.failed, run.unread, seen.len()), (code, None, 3));
+        let failed_teardown = r#"{"total_count":1,"jobs":[{"id":22,"name":"teardown","conclusion":"failure"}]}"#;
+        let both = format!(r#"[{{"annotation_level":"warning","message":"{reclaim}"}},{{"annotation_level":"failure","message":"teardown broke"}}]"#);
+        let (run, seen) = judge(failed_teardown, vec![&both]);
+        assert_eq!((run.failed, run.unread, seen.len()), (vec![reclaim.to_string(), "teardown broke".to_string()], None, 3), "{seen:?}");
         let ok = runs.replace("\"failure\"", "\"success\"");
         let (api, seen) = stub(vec![answer("200 OK", "", &ok)]);
         let forge = forge_at(api);

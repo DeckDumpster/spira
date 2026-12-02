@@ -225,8 +225,10 @@ fn messages_at(annotations: &[Annotation], level: &str, containing: &str) -> Vec
     annotations.iter().filter(|a| a.annotation_level.as_deref() == Some(level)).filter_map(|a| a.message.clone()).filter(|m| m.contains(containing)).collect()
 }
 
+type JobAnnotations = Vec<(u64, Vec<Annotation>)>;
+
 /// The failure lines of the failed jobs, and the annotations read for each job by id.
-fn failed_job_lines(get: &Get, slug: &str, jobs: &[Job]) -> Result<(Vec<String>, Vec<(u64, Vec<Annotation>)>), String> {
+fn failed_job_lines(get: &Get, slug: &str, jobs: &[Job]) -> Result<(Vec<String>, JobAnnotations), String> {
     let mut lines = vec![];
     let mut read = vec![];
     for job in jobs.iter().filter(|j| j.conclusion.as_deref() == Some("failure")) {
