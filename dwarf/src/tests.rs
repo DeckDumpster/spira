@@ -1378,6 +1378,7 @@ pub(crate) mod verdict_run {
             r.s.bead = "sp-a".into();
             r.s.logf = Some(log.clone());
             r.s.claude_config_dir = own.map(PathBuf::from);
+            r.hb_done.store(true, std::sync::atomic::Ordering::SeqCst);
             r.teardown(0);
         });
         dir
