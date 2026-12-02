@@ -1,0 +1,19 @@
+name: nix on PATH
+description: Puts an installed nix on PATH for later steps, installing one when the runner has none.
+
+runs:
+  using: composite
+  steps:
+    - name: Find an installed nix
+      id: nix
+      shell: bash
+      run: |
+        if command -v nix >/dev/null 2>&1; then have=true
+        elif [ -x /nix/var/nix/profiles/default/bin/nix ]; then
+          have=true
+          printf '/nix/var/nix/profiles/default/bin\n' >> "$GITHUB_PATH"
+        else have=false; fi
+        printf 'have=%s\n' "$have" >> "$GITHUB_OUTPUT"
+
+    - uses: cachix/install-nix-action@v31
+      if: steps.nix.outputs.have != 'true'

@@ -26,16 +26,4 @@ runs:
           exit 1
         }
 
-    - name: Find an installed nix
-      id: nix
-      shell: bash
-      run: |
-        if command -v nix >/dev/null 2>&1; then have=true
-        elif [ -x /nix/var/nix/profiles/default/bin/nix ]; then
-          have=true
-          printf '/nix/var/nix/profiles/default/bin\n' >> "$GITHUB_PATH"
-        else have=false; fi
-        printf 'have=%s\n' "$have" >> "$GITHUB_OUTPUT"
-
-    - uses: cachix/install-nix-action@v31
-      if: steps.nix.outputs.have != 'true'
+    - uses: ./.github/actions/nix

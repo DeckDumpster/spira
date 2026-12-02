@@ -519,6 +519,7 @@ pub fn judge(w: &Workflows) -> Vec<(&'static str, String)> {
                 ("provision is gated on the guard output", "needs.guard.outputs.already-published"),
                 ("acceptance is gated on the guard output", "needs: [provision, guard]"),
                 ("teardown is gated on the guard output", "needs: [provision, acceptance, guard]"),
+                ("acceptance puts nix on PATH for spira-install", "uses: ./.github/actions/nix"),
             ] {
                 j.want(ACCEPTANCE, d, n, a);
             }
@@ -830,6 +831,13 @@ mod tests {
         assert!(got.iter().any(|m| m.contains("fires on release tags")), "{got:?}");
         assert!(on_block("on:\n  push:\n    tags: [x]\njobs:\n  a:\n").contains("tags"));
         assert!(!on_block("on:\n  push:\n    tags: [x]\njobs:\n  a:\n").contains("jobs"));
+    }
+
+    #[test_id(ttj00wm)]
+    #[test]
+    fn an_acceptance_without_nix_on_path_is_caught() {
+        let got = planted(acc, "uses: ./.github/actions/nix", "uses: ./.github/actions/none");
+        assert!(got.iter().any(|m| m.contains("acceptance puts nix on PATH")), "{got:?}");
     }
 
     #[test_id(t4gvqh1)]
