@@ -14,7 +14,7 @@ const OWN_FILE_READS: u64 = 16;
 
 /// A fixture cgroup tree holding the one podman scope that makes `sample` look up conmon names.
 fn cgroup_with_a_scope(root: &std::path::Path) {
-    let own = std::fs::read_to_string("/proc/self/cgroup").unwrap();
+    let own = std::fs::read_to_string(format!("{}/self/cgroup", system_paths::PROC)).unwrap();
     let own = own.lines().last().unwrap().rsplit(':').next().unwrap().trim_start_matches('/').to_string();
     let parts: Vec<&str> = own.split('/').collect();
     let manager = match parts.iter().position(|c| c.starts_with("user@") && c.ends_with(".service")) {

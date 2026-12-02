@@ -153,7 +153,7 @@ mod tests {
         let d = root.join(pid.to_string());
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("stat"), format!("{pid} ({comm}) S 1 0 0 0 0 0 0 0 0 0 0 0 0 0 20 5 1 0 777 0\n")).unwrap();
-        std::fs::write(d.join("cmdline"), format!("/bin/{comm}\0--x\0")).unwrap();
+        std::fs::write(d.join("cmdline"), format!("bin/{comm}\0--x\0")).unwrap();
     }
 
     fn reads_in(f: impl FnOnce()) -> u64 {
@@ -188,7 +188,7 @@ mod tests {
         let mut got = None;
         assert!(reads_in(|| got = t.cmdline(21)) > 0);
         assert_eq!(reads_in(|| assert_eq!(t.cmdline(21), got)), 0);
-        assert_eq!(got.unwrap().as_slice(), b"/bin/x\0--x\0");
+        assert_eq!(got.unwrap().as_slice(), b"bin/x\0--x\0");
         assert_eq!(t.environ(22), None);
     }
 }
