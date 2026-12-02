@@ -79,6 +79,11 @@ path = "tests/release_notes_cap.rs"
 required-features = ["integration"]
 
 [[test]]
+name = "release_retract"
+path = "tests/release_retract.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "release_cut_gh"
 path = "tests/release_cut_gh.rs"
 required-features = ["integration"]
