@@ -1,2 +1,0 @@
-removed_tasks = ["gate.check", "sweep.escape_census"]
-removed = ["spira.flaky_gh_repo", "spira.runtime_sweep_escape_census_calendar", "spira.heimdall_restarts", "spira.heimdall_restart_window", "spira.heimdall_ghost_stale"]
