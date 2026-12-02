@@ -21,7 +21,7 @@ if [ "$verb" = stop ]; then
     case "${SPIRA_METRICS_PODMAN_ROOT:-}" in /*) ;; *) printf 'metrics-stack: SPIRA_METRICS_PODMAN_ROOT=%q must be an absolute directory\n' "${SPIRA_METRICS_PODMAN_ROOT:-}" >&2; exit 2 ;; esac
     pm=(--root "$SPIRA_METRICS_PODMAN_ROOT/storage" --runroot "$SPIRA_METRICS_PODMAN_ROOT/run")
     case "$part" in vm) name=victoria-metrics ;; logs) name=victoria-logs ;; collector) name=otel-collector ;; grafana) name=grafana ;; esac
-    exec podman "${pm[@]}" stop --ignore -t "$grace" "$name"
+    exec podman "${pm[@]}" stop --ignore -t "$grace" "$name"  # batch-job: stop waits out the unit grace period
 fi
 if [ -z "${SPIRA_METRICS_DATA:-}" ]; then
     printf 'metrics-stack: SPIRA_METRICS_DATA is empty — %s stays idle\n' "$part" >&2
