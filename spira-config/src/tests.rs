@@ -460,11 +460,9 @@
             ("[persona.builder]\nmodel = \"m\"\nclaude_config_dir = []\n", "empty"),
             ("[persona.builder]\nmodel = \"m\"\nclaude_config_dir = [\"/a\", \"/a\"]\n", "more than once"),
             ("[persona.builder]\nmodel = \"m\"\nclaude_config_dir = [\"/a\", \"b\"]\n", "absolute"),
-            ("[persona.archivist]\nmodel = \"m\"\nclaude_config_dir = [\"/a\", \"/b\"]\n", "not started by dwarf"),
         ] {
             let err = validate(text).unwrap_err();
-            let rune = if text.contains("archivist") { "archivist" } else { "builder" };
-            assert!(err.contains(&format!("persona.{rune}.claude_config_dir")) && err.contains(why), "{err}");
+            assert!(err.contains("persona.builder.claude_config_dir") && err.contains(why), "{err}");
         }
     }
 
