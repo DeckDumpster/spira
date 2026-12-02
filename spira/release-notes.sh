@@ -3,6 +3,7 @@
 # release-notes.sh — generate a release body from the landed beads between two commits.
 #
 #   release-notes.sh --prev <ref> --this <ref> [--tag T] [--prev-tag P] [--repo <dir>] [--run-url U]
+#                     [--compare-url U]
 #
 # Commit subjects of the form "<prefix>: land <bead> — <title>" are the changes; the paths
 # each touched decide its area. Config keys, units and migrations are read from the diff.
@@ -10,7 +11,12 @@
 # spira/inventory-deny never leave this script.
 set -uo pipefail
 
-prev="" this="" tag="" prev_tag="" repo="." run_url=""
+# GitHub answers a longer release body with: HTTP 422 ... body is too long (maximum is 125000 characters)
+GITHUB_RELEASE_BODY_MAX=125000
+# release.yml appends "\ncommit: <sha>\nutc: <stamp>\n" (72 bytes) after this script's output.
+RELEASE_TRAILER_ROOM=128
+
+prev="" this="" tag="" prev_tag="" repo="." run_url="" compare_url=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --prev) prev="$2"; shift 2 ;;
@@ -19,6 +25,7 @@ while [ $# -gt 0 ]; do
         --prev-tag) prev_tag="$2"; shift 2 ;;
         --repo) repo="$2"; shift 2 ;;
         --run-url) run_url="$2"; shift 2 ;;
+        --compare-url) compare_url="$2"; shift 2 ;;
         *) printf 'release-notes: unknown argument %s\n' "$1" >&2; exit 2 ;;
     esac
 done
@@ -123,4 +130,25 @@ generate() {
     fi
 }
 
-generate | scrub
+cap() {
+    LC_ALL=C awk -v max=$((GITHUB_RELEASE_BODY_MAX - RELEASE_TRAILER_ROOM)) -v url="$compare_url" '
+        { line[NR] = $0; total += length($0) + 1 }
+        END {
+            if (total <= max) { for (i = 1; i <= NR; i++) print line[i]; exit }
+            dropped[NR + 1] = 0
+            for (i = NR; i >= 1; i--) dropped[i] = dropped[i + 1] + (substr(line[i], 1, 2) == "- ")
+            used[0] = 0
+            for (i = 1; i <= NR; i++) used[i] = used[i - 1] + length(line[i]) + 1
+            for (k = NR; k >= 0; k--) {
+                n = dropped[k + 1]
+                note = n " more items left out" (url == "" ? "." : "; the full list is at " url)
+                if (used[k] + 1 + length(note) + 1 <= max) break
+            }
+            while (k > 0 && line[k] == "") k--
+            for (i = 1; i <= k; i++) print line[i]
+            print ""
+            print note
+        }'
+}
+
+generate | scrub | cap
