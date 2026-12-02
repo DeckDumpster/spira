@@ -593,7 +593,10 @@ mod tests {
         assert!(has("SUBMITTED", "GatePass", "CERTIFIED"), "{out}");
         assert!(has("CERTIFIED", "GateRed", "REWORK"), "{out}");
         let terminal = ["LANDED", "DROPPED", "SUPERSEDED", "DONE"];
-        assert!(!edges.iter().any(|e| terminal.iter().any(|t| e["from"] == *t)), "no exit from a terminal state: {out}");
+        let exits = |e: &&Value| terminal.iter().any(|t| e["from"] == *t);
+        let revert = |e: &Value| e["from"] == "LANDED" && e["event"] == "Reverted" && e["to"] == "REWORK";
+        assert!(edges.iter().filter(exits).all(revert), "the only exit from a terminal state is a revert: {out}");
+        assert!(edges.iter().any(revert), "{out}");
     }
 
     #[test_id(twtwfip)]
