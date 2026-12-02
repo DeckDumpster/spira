@@ -1855,7 +1855,7 @@ mod pr_snapshot_tests {
         let out = snapshot_of(&RecordedPrs::new(), &targets, &forge_at(api), &Carry::default()).unwrap();
         let seen = seen.join().unwrap();
         assert_eq!(seen.len(), 1, "{seen:?}");
-        assert!(seen[0].contains("/workflows/acceptance-daily.yml/runs?"), "{}", seen[0]);
+        assert!(seen[0].contains("/workflows/acceptance-daily.yml/runs?"), "{}", seen[0]); // not a path: request URL path
         let obs = &snapshot(&out).repos[0].1;
         assert!(matches!(&obs.acceptance, Some(DeployRun::Completed(r)) if r.id == 9 && r.failed.is_empty()), "{:?}", obs.acceptance);
         assert!(obs.runs.is_empty());
@@ -1919,7 +1919,7 @@ mod pr_snapshot_tests {
         assert_eq!(forge.acceptance_run("o/r"), Ok(DeployRun::NoWorkflow));
         assert_eq!(forge.acceptance_run("o/r"), Ok(DeployRun::NotYet));
         let seen = seen.join().unwrap();
-        assert!(seen[0].starts_with("get /repos/o/r/actions/workflows/acceptance-daily.yml/runs?branch=main&status=completed&per_page=1"), "{}", seen[0]);
+        assert!(seen[0].starts_with("get /repos/o/r/actions/workflows/acceptance-daily.yml/runs?branch=main&status=completed&per_page=1"), "{}", seen[0]); // not a path: request URL path
     }
 
     /// What `judged_run` answers over a forge that serves `jobs` and `annotations`, and the paths it asked.
