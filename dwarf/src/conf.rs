@@ -285,6 +285,17 @@ pub fn persona_escalation_model(name: &str, spec: &str) -> Option<String> {
     doc.persona.get(name)?.escalation_model.clone().filter(|m| !m.is_empty())
 }
 
+/// `persona.<name>.claude_config_dir`: the Claude config directory the rune's sessions sign in
+/// from; `None` when unset (the default sign-in). A config that cannot be read is an `Err`, never
+/// `None`: a rune put on its own account must not fall back to the default one.
+pub fn persona_claude_config_dir(name: &str, spec: &str) -> Result<Option<PathBuf>, String> {
+    if spec.is_empty() {
+        return Err("SPIRA_TOML is not set — it names the one source of config".into());
+    }
+    let doc = spira_config::load(Path::new(&spec))?;
+    Ok(doc.persona.get(name).and_then(|p| p.claude_config_dir.clone()).filter(|d| !d.is_empty()).map(PathBuf::from))
+}
+
 /// Where the harness's `spira/` directory is: `--home`, else `SPIRA_HOME`, else
 /// `$SPIRA_RELEASE/spira` — declared, never searched for. A refusal names what is missing.
 pub fn resolve_home(flag: Option<&str>, env: &BTreeMap<String, String>) -> Result<PathBuf, String> {

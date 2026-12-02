@@ -72,6 +72,8 @@ pub struct Deps<'a> {
 /// Everything learned along the way — dwarf.sh's globals, now fields.
 #[derive(Debug, Default)]
 pub struct State {
+    /// The rune's configured Claude config directory, once `main` has found a sign-in in it.
+    pub claude_config_dir: Option<PathBuf>,
     /// Why each directed claim attempt was turned away, for the refusal the launcher reports.
     pub refused: Vec<String>,
     pub dwarf: String,
@@ -497,12 +499,21 @@ impl<'a> Run<'a> {
 
     // ==== the whole run ================================================================
 
+    pub(crate) fn resolve_sign_in(&mut self) -> Result<(), String> {
+        self.s.claude_config_dir = restrict::sign_in_dir(self.f(), &self.conf.s("SPIRA_TOML"))?;
+        Ok(())
+    }
+
     pub fn main(&mut self) -> i32 {
         if let Err(lines) = conf::fenced(self.f(), &self.rune.labels, &self.conf.s("SPIRA_SCOPE_LABEL")) {
             for l in lines {
                 self.log(&l);
             }
             self.die_line(&format!("{}: refusing to claim behind an unfenced predicate", self.f()));
+            return 1;
+        }
+        if let Err(why) = self.resolve_sign_in() {
+            self.die_line(&why);
             return 1;
         }
         self.ledger.trim();
@@ -1601,7 +1612,10 @@ impl<'a> Run<'a> {
                 Ok(d) => d,
                 Err(e) => return Err(Abort::Die(format!("work-env: {e}"))),
             };
-            let model_env = restrict::restricted_env(&bead, &child, &model_bin);
+            let mut model_env = restrict::restricted_env(&bead, &child, &model_bin);
+            if let Some(dir) = &self.s.claude_config_dir {
+                model_env.insert(restrict::SIGN_IN_VAR.to_string(), dir.display().to_string());
+            }
             if self.rune.name == pilgrim_site::RUNE {
                 if site.is_some() {
                     login = spira_config::release_env::tool("pilgrim-login").map_err(|e| Abort::Harness(format!("pilgrim sign-in: {e}")))?;
@@ -1742,13 +1756,13 @@ impl<'a> Run<'a> {
     /// The session-id arguments for this launch. A checkpoint left by a world stop is
     /// resumed (the task file becomes the message that the world was down); one that cannot
     /// be resumed falls back to a cold claim of the kept branch, and the bead note says why.
-    fn checkpoint_args(&mut self, work: &Path, task_file: &Path) -> Vec<String> {
+    pub(crate) fn checkpoint_args(&mut self, work: &Path, task_file: &Path) -> Vec<String> {
         let bead = self.s.bead.clone();
         let who = self.s.dwarf.clone();
         let facts = self.d.exec.exec("spira-lc", &s(&["fact", "list", "--ids", &bead, "--kinds", &format!("{},{}", fact_kind::SESSION, fact_kind::CHECKPOINTED)]), None, None);
         let facts = if facts.success() { checkpoint::parse_facts(&facts.stdout) } else { Vec::new() };
         let persona = checkpoint::persona_hash(&std::fs::read(self.home().join("runes").join(format!("{}.md", self.f()))).unwrap_or_default());
-        let cfg = checkpoint::config_dir(&self.d.env.child());
+        let cfg = checkpoint::config_dir(self.s.claude_config_dir.as_deref(), &self.d.env.child());
         let plan = checkpoint::plan(&facts, self.f(), &persona, work.is_dir(), |id| checkpoint::transcript_exists(&cfg, id));
         let (id, args) = match plan {
             checkpoint::Plan::Resume { session, stopped_at } => {

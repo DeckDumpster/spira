@@ -98,6 +98,7 @@ pub fn claude_args(home: &Path, run: &Path, prod: &str, rune: &Rune, sys_file: &
 /// session's environment is exactly the model's, never the manager's.
 #[allow(clippy::too_many_arguments)]
 pub fn brief(home: &Path, run: &Path, rune: &Rune, prompt: &str, id: &str, cfg: &BriefCfg, now: i64, base: &BTreeMap<String, String>, is_exe: &dyn Fn(&Path) -> bool, memories: &dyn Fn() -> Result<String, String>) -> Result<SweepBrief, String> {
+    let sign_in = crate::restrict::sign_in_env(&rune.name, &cfg.toml)?;
     let release = spira_config::release_env::release_root(base.get(spira_config::RELEASE_ENV).map(String::as_str))?;
     let statutes = statutes(rune, cfg, &release, now, memories)?;
     let path = base.get("PATH").cloned().unwrap_or_default();
@@ -123,8 +124,10 @@ pub fn brief(home: &Path, run: &Path, rune: &Rune, prompt: &str, id: &str, cfg: 
     }
     session.insert("GIT_AUTHOR_EMAIL".to_string(), format!("{actor}@spira.local"));
     session.insert("GIT_COMMITTER_EMAIL".to_string(), format!("{actor}@spira.local"));
+    let mut model_env = crate::restrict::unbound_env(&session, &model_bin);
+    model_env.extend(sign_in.map(|(k, v)| (k.to_string(), v)));
     let mut argv = vec![system_paths::USR_BIN_ENV.to_string(), "-i".to_string()];
-    argv.extend(crate::restrict::unbound_env(&session, &model_bin).into_iter().map(|(k, v)| format!("{k}={v}")));
+    argv.extend(model_env.into_iter().map(|(k, v)| format!("{k}={v}")));
     argv.extend([system_paths::BIN_SH.to_string(), "-c".to_string(), "t=$1; l=$2; shift 2; exec \"$@\" <\"$t\" >>\"$l\" 2>&1".to_string(), "sh".to_string(), task_file.display().to_string(), log.display().to_string(), cfg.agent.clone()]);
     argv.extend(claude_args(home, run, &cfg.prod, rune, &sys_file, &cfg.toml)?);
     Ok(SweepBrief { name, sys_file, task_file, log, argv, env: Vec::new() })
@@ -229,6 +232,47 @@ mod tests {
         }
         assert!(!pairs["PATH"].split(':').any(|d| d.ends_with(".local/bin") || d.ends_with("rel/bin")));
         assert!(b.env.is_empty());
+    }
+
+    fn signed_in_dir(root: &Path) -> PathBuf {
+        let dir = root.join("accounts/ops");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(".credentials.json"), r#"{"claudeAiOauth":{"refreshToken":"fixture-refresh"}}"#).unwrap();
+        dir
+    }
+
+    fn brief_with_ops_dir(tag: &str, dir: impl FnOnce(&Path) -> Option<PathBuf>) -> (Result<SweepBrief, String>, Option<PathBuf>) {
+        let (_root, home, run, rel) = setup(tag, true);
+        let dir = dir(&home);
+        let c = cfg(&home);
+        if let Some(d) = &dir {
+            std::fs::write(&c.toml, format!("[persona.ops]\nmodel = \"claude-x\"\nclaude_config_dir = \"{}\"\n", d.display())).unwrap();
+        }
+        let b = brief(&home, &run, &rune_for_test(), "task", "r1", &c, 0, &base(&home, &rel), &exe(&rel), &|| Ok("[]".into()));
+        (b, dir)
+    }
+
+    #[test_id(t99dqgv)]
+    #[test]
+    fn the_sweep_argv_carries_the_runes_configured_claude_config_dir() {
+        let (b, dir) = brief_with_ops_dir("signin", |h| Some(signed_in_dir(h)));
+        let want = format!("CLAUDE_CONFIG_DIR={}", dir.unwrap().display());
+        assert!(b.unwrap().argv.contains(&want));
+    }
+
+    #[test_id(t9ht0lc)]
+    #[test]
+    fn the_sweep_argv_carries_no_claude_config_dir_when_the_key_is_unset() {
+        let (b, _) = brief_with_ops_dir("nosignin", |_| None);
+        assert!(!b.unwrap().argv.iter().any(|a| a.starts_with("CLAUDE_CONFIG_DIR")));
+    }
+
+    #[test_id(tqqvhux)]
+    #[test]
+    fn a_sweep_whose_configured_directory_holds_no_sign_in_is_refused() {
+        let (b, dir) = brief_with_ops_dir("badsignin", |h| Some(h.join("empty")));
+        let e = b.unwrap_err();
+        assert!(e.contains(&dir.unwrap().display().to_string()) && e.contains("/login") && e.contains("spira-config unset persona.ops.claude_config_dir"), "{e}");
     }
 
     #[test_id(toc93zz)]

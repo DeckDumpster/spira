@@ -794,6 +794,149 @@ pub(crate) mod verdict_run {
         assert!(!env.contains_key("CARGO_BUILD_JOBS") && !env.contains_key("RUST_TEST_THREADS"), "{env:?}");
     }
 
+    fn signed_in_dir(root: &Path) -> PathBuf {
+        let dir = root.join("accounts/builder");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(".credentials.json"), r#"{"claudeAiOauth":{"refreshToken":"fixture-refresh","subscriptionType":"max"}}"#).unwrap();
+        dir
+    }
+
+    /// The complete fixture with `over` layered on top, as `$SPIRA_TOML`.
+    fn spec_over(root: &Path, over: &str) -> String {
+        let over_file = root.join("over.toml");
+        std::fs::write(&over_file, over).unwrap();
+        format!("{}:{}", super::complete_vars()["SPIRA_TOML"], over_file.display())
+    }
+
+    fn builder_names(dir: Option<&Path>) -> String {
+        let key = dir.map(|d| format!("claude_config_dir = \"{}\"\n", d.display())).unwrap_or_default();
+        format!("[persona.builder]\nmodel = \"claude-x\"\n{key}[persona.ops]\nmodel = \"claude-x\"\n")
+    }
+
+    /// The env `Run::session` hands the launcher for `rune` under `over`, with `exported` set in
+    /// the dwarf's own environment.
+    fn session_env_signed(root: &Path, rune: &str, over: &str, exported: Option<&str>) -> BTreeMap<String, String> {
+        let _otel = OTEL.lock().unwrap_or_else(|e| e.into_inner());
+        let cap = Capture(Default::default());
+        let mut vars = super::complete_vars();
+        vars.insert("SPIRA_REPO".into(), "shared".into());
+        vars.insert("SPIRA_TOML".into(), spec_over(root, over));
+        let cwd = std::env::current_dir().unwrap();
+        let res = with_run_launching(vars, &NoBd, Dirty(vec![]), &Lc, &|| 0, &Seams(Default::default()), &Mute::default(), &cap, "", |r| {
+            r.s.logf = Some(root.join("log"));
+            r.rune = Rune::from_vars(rune, &Default::default());
+            if let Some(e) = exported {
+                r.d.env.set("CLAUDE_CONFIG_DIR", e);
+            }
+            r.resolve_sign_in()?;
+            let bin = root.join("model-bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            testkit::write_exe(bin.join("work"), "#!/bin/sh\n");
+            r.d.env.set(spira_config::release_env::MODEL_BIN_OVERRIDE_ENV, &bin.display().to_string());
+            r.session(root).map_err(|a| format!("{a:?}"))
+        });
+        std::env::set_current_dir(cwd).unwrap();
+        res.unwrap();
+        let envs = cap.0.lock().unwrap();
+        assert_eq!(envs.len(), 1);
+        envs[0].clone()
+    }
+
+    #[test_id(twlsmsg)]
+    #[test]
+    fn a_builder_session_signs_in_from_its_runes_configured_directory_and_ops_does_not() {
+        let root = testkit::TempDir::new("dwarf-signin");
+        let dir = signed_in_dir(root.path());
+        let over = builder_names(Some(&dir));
+        let builder = session_env_signed(root.path(), "builder", &over, None);
+        assert_eq!(builder.get("CLAUDE_CONFIG_DIR"), Some(&dir.display().to_string()));
+        let ops = session_env_signed(root.path(), "ops", &over, None);
+        assert!(!ops.contains_key("CLAUDE_CONFIG_DIR"), "{ops:?}");
+    }
+
+    #[test_id(tn4us7p)]
+    #[test]
+    fn with_the_key_unset_a_config_dir_exported_to_the_dwarf_changes_nothing() {
+        let root = testkit::TempDir::new("dwarf-signin-unset");
+        let over = builder_names(None);
+        let plain = session_env_signed(root.path(), "builder", &over, None);
+        let exported = session_env_signed(root.path(), "builder", &over, Some("/somewhere/else"));
+        assert!(!plain.contains_key("CLAUDE_CONFIG_DIR"), "{plain:?}");
+        assert_eq!(plain, exported);
+    }
+
+    #[derive(Default)]
+    struct Loud(Mutex<Vec<String>>);
+    impl Sink for Loud {
+        fn out(&self, line: &str) {
+            self.0.lock().unwrap().push(line.to_string());
+        }
+        fn err(&self, line: &str) {
+            self.0.lock().unwrap().push(line.to_string());
+        }
+    }
+
+    #[test_id(tqzoy0y)]
+    #[test]
+    fn a_runes_directory_with_no_sign_in_refuses_the_run_before_any_claim_or_launch() {
+        let root = testkit::TempDir::new("dwarf-signin-refused");
+        let empty = root.path().join("accounts/builder");
+        std::fs::create_dir_all(&empty).unwrap();
+        let mut vars = crate::tests::complete_vars();
+        vars.insert("SPIRA_REPO".into(), "shared".into());
+        vars.insert("SPIRA_TOML".into(), spec_over(root.path(), &builder_names(Some(&empty))));
+        let (cap, seam, sink) = (Capture(Default::default()), Seams(Default::default()), Loud::default());
+        let rc = with_run_launching(vars, &NoBd, Dirty(vec![]), &Lc, &|| 0, &seam, &sink, &cap, "", |r| {
+            r.rune.labels = r.conf.s("SPIRA_SCOPE_LABEL");
+            r.main()
+        });
+        assert_eq!(rc, 1);
+        assert!(cap.0.lock().unwrap().is_empty(), "the launcher ran");
+        assert!(seam.0.lock().unwrap().is_empty(), "{:?}", seam.0.lock().unwrap());
+        let lines = sink.0.lock().unwrap().join("\n");
+        for want in [&empty.display().to_string(), "/login", "spira-config unset persona.builder.claude_config_dir"] {
+            assert!(lines.contains(want), "{want} not in {lines}");
+        }
+    }
+
+    struct Checkpointed {
+        id: &'static str,
+        persona: String,
+        worktree: String,
+    }
+    impl Exec for Checkpointed {
+        fn exec(&self, prog: &str, args: &[String], _: Option<Vec<u8>>, _: Option<&Path>) -> Out {
+            if prog == "spira-lc" && args.first().map(String::as_str) == Some("fact") {
+                let session = crate::checkpoint::SessionFact { id: self.id.into(), rune: "builder".into(), persona: self.persona.clone(), worktree: self.worktree.clone() };
+                return Out::ok(serde_json::json!([
+                    {"event_type": spira_config::fact_kind::SESSION.as_str(), "new_value": session.cause(), "actor": "d", "created_at": "2001-09-09T01:46:40Z"},
+                    {"event_type": spira_config::fact_kind::CHECKPOINTED.as_str(), "new_value": "1000000100", "actor": "d", "created_at": "2001-09-09T01:48:20Z"},
+                ]).to_string());
+            }
+            Out::ok("")
+        }
+    }
+
+    #[test_id(t9sgycf)]
+    #[test]
+    fn a_world_stop_resumes_from_a_transcript_in_the_runes_configured_directory() {
+        let root = testkit::TempDir::new("dwarf-signin-resume");
+        let dir = signed_in_dir(root.path());
+        let id = "0b9d6f3a-1c2e-4f5a-8b7c-9d0e1f2a3b4c";
+        std::fs::create_dir_all(dir.join("projects/x")).unwrap();
+        std::fs::write(dir.join(format!("projects/x/{id}.jsonl")), "").unwrap();
+        let mut vars = crate::tests::complete_vars();
+        vars.insert("SPIRA_REPO".into(), "shared".into());
+        vars.insert("SPIRA_TOML".into(), spec_over(root.path(), &builder_names(Some(&dir))));
+        let exec = Checkpointed { id, persona: crate::checkpoint::persona_hash(b""), worktree: "w".into() };
+        let task = root.path().join("task.md");
+        let args = with_run_launching(vars, &NoBd, Dirty(vec![]), &exec, &|| 0, &Seams(Default::default()), &Mute::default(), &NoLaunch, "", |r| {
+            r.resolve_sign_in().unwrap();
+            r.checkpoint_args(root.path(), &task)
+        });
+        assert_eq!(args, vec!["--resume".to_string(), id.to_string()]);
+    }
+
     /// Every command the launch ran. It answers a world bring-up as a real one would, so a launch
     /// that still asks for one gets as far as handing its variables to the model.
     #[derive(Default)]
