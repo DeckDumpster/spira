@@ -70,11 +70,29 @@ pub fn gate(root: &Path, land: &str, release: &str) -> Result<(), String> {
     }
 }
 
-/// The commit the release directory `release` (`$SPIRA_RELEASE`) is named for, in the repository at `root`.
+/// The value of the `key` line of the `MANIFEST` in the release directory `release`.
+fn manifest_value(release: &Path, key: &str) -> Option<String> {
+    let text = std::fs::read_to_string(release.join("MANIFEST")).ok()?;
+    text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(' ')).map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+}
+
+/// Whether the release at `release` (`$SPIRA_RELEASE`) records, in its `MANIFEST`, that it was built
+/// from a repository other than `home_repo`: nothing a branch of `home_repo` deletes is read by it.
+pub fn release_of_another_repository(release: Option<&str>, home_repo: &str) -> bool {
+    let Some(dir) = release.filter(|v| !v.is_empty()).and_then(|d| std::fs::canonicalize(d).ok()) else { return false };
+    manifest_value(&dir, "repo").is_some_and(|repo| repo != home_repo)
+}
+
+/// The commit the release directory `release` (`$SPIRA_RELEASE`) was built from, in the repository at `root`:
+/// the one its `MANIFEST` records, else the one its directory is named for.
 pub fn release_commit(root: &Path, release: Option<&str>) -> Result<String, String> {
     let dir = release.filter(|v| !v.is_empty()).ok_or("SPIRA_RELEASE is not set, so what the active release reads cannot be known")?;
     let dir = std::fs::canonicalize(dir).map_err(|e| format!("SPIRA_RELEASE={dir} cannot be resolved: {e}"))?;
-    let sha = dir.file_name().ok_or_else(|| format!("the release directory {} has no name", dir.display()))?.to_string_lossy().into_owned();
+    let named = || dir.file_name().ok_or_else(|| format!("the release directory {} has no name", dir.display())).map(|n| n.to_string_lossy().into_owned());
+    let sha = match manifest_value(&dir, "commit") {
+        Some(c) => c,
+        None => named()?,
+    };
     let found = spira_config::bounded::bounded("git").arg("-C").arg(root).args(["cat-file", "-e", &format!("{sha}^{{commit}}")]).output();
     if !found.is_ok_and(|o| o.status.success()) {
         return Err(format!("the active release directory {} is not named for a commit of this repository: git finds no commit {sha}", dir.display()));
