@@ -510,7 +510,6 @@ pub fn judge(w: &Workflows) -> Vec<(&'static str, String)> {
             for (d, n) in [
                 ("acceptance.yml was read (positive control)", "workflow_dispatch"),
                 ("acceptance.yml accepts a tag input", "tag:"),
-                ("acceptance.yml accepts a prev-tag input", "prev-tag:"),
                 // 25. the tag must agree with the tested MANIFEST (sp-j7t1e)
                 ("acceptance.yml verifies the tag before publishing", "Verify the tag is bound to the tested commit"),
                 ("the verify step resolves the tag to a commit", "git rev-parse \"${_tag}^{commit}\""),

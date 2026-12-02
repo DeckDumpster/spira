@@ -1,48 +1,24 @@
-# acceptance.yml — run `release acceptance` against a release tag on a genuinely
-# clean machine and record PASS/FAIL in refs/notes/acceptance on the tag.
+# acceptance.yml — run `release smoke` against a release tag's own tarball on a genuinely
+# clean machine, record PASS/FAIL in refs/notes/acceptance on the tag, publish the draft
+# release on PASS and retract it otherwise.
 #
-# THE RUN IS THE CANDIDATE'S OWN BINARY (sp-ak7qm; release/DESIGN.md "acceptance").
-# The "Stage the candidate's release binary" step takes bin/release out of the draft
-# release's own tarball onto ~/.local/bin; acceptance-ci.sh runs `release acceptance`
-# from there. Nothing is compiled on the machine under test.
+# The candidate's own bin/release is taken out of the draft release's tarball and runs the
+# smoke against that tarball: the command `release smoke-local` runs locally. Nothing is
+# compiled on the machine under test. Every FAIL line of the smoke is an ::error::
+# annotation on the failed job.
 #
 # TRIGGERS
-#   push to spira-release-* tags: fired by gate.yml's cut job, which pushes the
-#     tag using a GitHub App installation token so the anti-recursion rule does
-#     not apply. prev-tag is derived by acceptance-prev-tag.sh, which excludes
-#     drafts, when not provided. A push run cannot be waived by hand after the
-#     fact — cancelling it does not stop its job on the runner, so a later
-#     waived workflow_dispatch run only races its retract step for the tag
-#     (sp-rpjn5). The WAIVE_UPGRADE_COMMIT repository variable, set by the
-#     operator/Concierge to the exact commit before the cut, is how this run
-#     honours a waiver itself: acceptance-ci.sh applies it only when it names
-#     this tag's own commit, so a later release never inherits it.
-#   workflow_dispatch: for manual runs or testing outside the release pipeline.
-#     The waive-upgrade input skips derivation and phases B/C/D entirely — an
-#     operator escape hatch for when no predecessor has ever passed acceptance;
-#     the recorded verdict says so, so a waived publish is never mistaken for a
-#     tested upgrade.
+#   push to spira-release-* / spira-<x>.<y>.<n> tags: fired by gate.yml's cut job, which
+#     pushes the tag using a GitHub App installation token so the anti-recursion rule does
+#     not apply.
+#   workflow_dispatch: for manual runs outside the release pipeline.
 #
-# THE STUB AGENT. acceptance-agent.sh replaces claude so no model credential is
-# needed. It commits acceptance-probe-<bead-id>.txt and closes the bead — proving the full
-# sentinel → call → claim → branch → commit → land path deterministically.
+# The note's first line is PASS or FAIL (cockpit reads it); the second is
+# `<rfc3339> <tag>  <n> passed, <m> failed`.
 #
-# TARBALL INSTALL. Phase A downloads the candidate tarball from the draft GitHub
-# release created by release.yml and installs via release install-tarball + install --skip-build
-# (sp-31dm0: install is a compiled binary now, not a script).
-# On PASS the draft is published (undrafted). On FAIL the draft is deleted and the
-# tag is retracted so no incomplete release is left visible.
-#
-# RECORDING. release acceptance --record writes refs/notes/acceptance on the tag.
-# When --prev-tag is given, the note also includes an aged-install from=<prev> line
-# so each (from, to) upgrade path is queryable. The Push notes step pushes those
-# notes back so the verdict persists on the repo. The Step summary step writes a
-# one-line summary to the workflow run page.
-#
-# ACTION REFERENCES. The provision and teardown jobs reference the operator's own
-# runner infrastructure (DeckDumpster/ephemeral-ci). A clone replaces these with
-# its own or removes the provision/teardown jobs and points runs-on at whatever
-# runner it has.
+# The provision and teardown jobs reference the operator's own runner infrastructure
+# (DeckDumpster/ephemeral-ci). A clone replaces these with its own or removes them and
+# points runs-on at whatever runner it has.
 
 name: Acceptance
 
@@ -56,15 +32,6 @@ on:
       tag:
         description: Release tag to test (spira-release-* or spira-<major>.<minor>.<N>)
         required: true
-      prev-tag:
-        description: Previous tag for upgrade/rollback/aged-install phases (optional)
-        required: false
-        default: ''
-      waive-upgrade:
-        description: Skip prev-tag derivation and phases B/C/D entirely (operator waiver)
-        type: boolean
-        required: false
-        default: false
 
 concurrency:
   group: acceptance-${{ inputs.tag || github.ref_name }}
@@ -185,10 +152,8 @@ jobs:
     # always() did.
     if: ${{ !cancelled() && needs.provision.result == 'success' && needs.guard.outputs.already-published != 'true' }}
     runs-on: [self-hosted, "${{ needs.provision.outputs.label }}"]
-    # Phase D (aged-install) adds ~30 min to the fresh-install run. 90 min
-    # covers all four phases (A fresh, B upgrade, C rollback, D aged-install)
-    # with margin for slow package installs on the ephemeral VM.
-    timeout-minutes: 90
+    # The asset wait (up to 10 min), machine preparation and the smoke's 900 s budget.
+    timeout-minutes: 45
     permissions:
       contents: write
     steps:
@@ -264,7 +229,8 @@ jobs:
             printf 'acceptance: no spira-*.tar.gz asset on %s — release.yml upload never appeared\n' "$_tag" >&2
             exit 1
           }
-          mkdir -p "$HOME/.local/bin"
+          mkdir -p "$HOME/.local/bin" "$HOME/candidate"
+          cp "$_dl"/spira-*.tar.gz "$HOME/candidate/"
           tar -xzOf "$_dl"/spira-*.tar.gz --wildcards '*/bin/release' > "$HOME/.local/bin/release" || {
             printf 'acceptance: %s tarball carries no bin/release\n' "$_tag" >&2
             exit 1
@@ -280,43 +246,49 @@ jobs:
             sudo install -m 0755 spira/acceptance-claude-stub.sh /usr/local/bin/claude
           fi
 
-      - name: Run acceptance (scratch repo, config, run, verdict)
-        # acceptance-ci.sh creates the scratch repo with --initial-branch=main,
-        # writes the repo-map, calls release acceptance, pushes notes, and writes
-        # the step summary. (Its suite, test-acceptance-ci.sh, was deleted as a flip 2026-09-27.)
+      - name: Run release smoke
+        run: |
+          set -uo pipefail
+          "$HOME/.local/bin/release" smoke --tarball "$(ls "$HOME"/candidate/spira-*.tar.gz)" \
+            2>&1 | tee "$HOME/acceptance-smoke.log"
+          exit "${PIPESTATUS[0]}"
+
+      - name: Annotate every FAIL line of the smoke
+        if: failure()
+        run: |
+          [ -f "$HOME/acceptance-smoke.log" ] || exit 0
+          grep -E '^  FAIL  ' "$HOME/acceptance-smoke.log" | while IFS= read -r _l; do
+            _l="${_l//'%'/%25}"; _l="${_l//$'\r'/%0D}"; _l="${_l//$'\n'/%0A}"
+            printf '::error::%s\n' "$_l"
+          done
+
+      - name: Record the verdict in refs/notes/acceptance
+        if: always()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Declared waiver (see TRIGGERS above): acceptance-ci.sh applies this
-          # only when it names the commit THIS tag resolves to.
-          SPIRA_WAIVE_UPGRADE_COMMIT: ${{ vars.WAIVE_UPGRADE_COMMIT }}
-          STANDING_WAIVER: ${{ vars.ACCEPTANCE_WAIVE_UPGRADE }}
         run: |
           set -uo pipefail
           _tag="${{ inputs.tag || github.ref_name }}"
-          _prev="${{ inputs.prev-tag || '' }}"
-          _waive="$(bash spira/acceptance-waiver.sh --event "$GITHUB_EVENT_NAME" \
-                      --input "${{ inputs.waive-upgrade || 'false' }}" \
-                      --standing "${STANDING_WAIVER:-}")" || exit 1
-          [ "$_waive" = "waive" ] && _waive=true
-          _args=("$_tag"
-                 --agent  "$GITHUB_WORKSPACE/spira/acceptance-agent.sh"
-                 --record)
-          if [ "$_waive" = "true" ]; then
-            # Operator input or the standing ruling (see acceptance-waiver.sh): skip
-            # derivation entirely so no prev-tag is passed at all, and release acceptance
-            # prints its existing "skip phase B+C / phase D" lines.
-            _args+=(--waive-upgrade)
-            [ "$GITHUB_EVENT_NAME" = "push" ] && [ "${STANDING_WAIVER:-}" = "standing" ] && _args+=(--standing-waiver)
-          else
-            # When triggered by a tag push the prev-tag input is unavailable; derive
-            # the newest PUBLISHED predecessor so upgrade/rollback phases test a tag
-            # that actually passed acceptance, never an unaccepted draft.
-            if [ -z "${_prev:-}" ]; then
-              _prev="$(bash spira/acceptance-prev-tag.sh "$_tag" --repo "$GITHUB_REPOSITORY" || true)"
-            fi
-            [ -n "${_prev:-}" ] && _args+=(--prev-tag "$_prev")
-          fi
-          bash spira/acceptance-ci.sh "${_args[@]}"
+          _log="$HOME/acceptance-smoke.log"
+          _counts="$(grep -E '^[0-9]+ passed, [0-9]+ failed$' "$_log" 2>/dev/null | tail -1)"
+          if [ "$(sed -n 's/^verdict: //p' "$_log" 2>/dev/null | tail -1)" = PASS ]; then _v=PASS; else _v=FAIL; fi
+          [ -n "$_counts" ] || _counts="no verdict reached"
+          _note="$(printf '%s\n%s %s  %s' "$_v" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$_tag" "$_counts")"
+          git config user.email "acceptance@spira.local"
+          git config user.name "Spira Acceptance"
+          git fetch origin '+refs/notes/acceptance:refs/notes/acceptance' 2>/dev/null || true
+          git notes --ref=acceptance add -f -m "$_note" "refs/tags/$_tag"
+          _pushed=0
+          for _attempt in 1 2 3; do
+            if git push origin 'refs/notes/acceptance' 2>&1; then _pushed=1; break; fi
+            git fetch origin '+refs/notes/acceptance:refs/notes/acceptance' 2>/dev/null || true
+            git notes --ref=acceptance add -f -m "$_note" "refs/tags/$_tag"
+          done
+          {
+            printf '## Acceptance: %s\n\n```\n%s\n```\n' "$_tag" "$_note"
+            [ "$_pushed" -eq 1 ] && printf 'pushed refs/notes/acceptance\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+          [ "$_pushed" -eq 1 ]
 
       - name: Upload forensics
         if: always()

@@ -1,19 +1,10 @@
-# acceptance-daily.yml — fresh-install acceptance (phase A, no predecessor) of the published
-# main, once a day, on a machine that has never run anything else.
+# acceptance-daily.yml — `release smoke` of main's tested commit on a freshly provisioned
+# machine, once a day: the command `release smoke-local` runs locally.
 #
-# A RED RUN CUTS NOTHING. It builds a tarball from the checked-out commit and runs
-# `release acceptance` against that tarball; the run itself creates no tag, release or note.
-# Upgrade phases are not run. A scheduled run that passes then asks gate.yml to cut and
-# publish exactly the commit it tested (the cut job below), never whatever main is by then.
-#
-# GREEN is the run itself. RED opens, or comments on, one GitHub issue per distinct failing
-# check (spira/acceptance-daily-report.sh), titled "acceptance-daily: <check>", carrying the
-# FAIL lines verbatim and the run link. A run that never reached a verdict (provision or
-# build failure) files one issue of its own: it is never silent.
-#
-# THE TRUST ROUTE. The report step uses the default GITHUB_TOKEN (issues: write), so the issue
-# is authored by github-actions[bot] and labelled `spira:acceptance`; gh-intake trusts exactly
-# that author and label together. No personal token is involved.
+# A RED RUN CUTS AND FILES NOTHING. The annotations are the signal: every FAIL line of the
+# smoke is printed as an ::error:: annotation on the failed job. A scheduled run that passes
+# asks gate.yml to cut and publish exactly the commit it tested (the cut job below), never
+# whatever main is by then. A dispatch never cuts.
 #
 # The provision and teardown jobs reference the operator's own runner infrastructure, as
 # acceptance.yml's do; a clone replaces them or points runs-on at its own runner.
@@ -77,7 +68,9 @@ jobs:
     needs: provision
     if: ${{ !cancelled() && needs.provision.result == 'success' }}
     runs-on: [self-hosted, "${{ needs.provision.outputs.label }}"]
-    timeout-minutes: 60
+    # The previous 60 for checkout, machine preparation and the build, plus the smoke's
+    # 900 s budget; lower it once a run on the runner shows the build's real time.
+    timeout-minutes: 75
     permissions:
       contents: read
     steps:
@@ -156,13 +149,20 @@ jobs:
           chmod +x "$HOME/.local/bin/release"
           printf 'TARBALL=%s\n' "$_tb" >> "$GITHUB_ENV"
 
-      - name: Run acceptance (phase A)
+      - name: Run release smoke
         run: |
           set -uo pipefail
-          bash spira/acceptance-ci.sh "local-$(git rev-parse --short=12 HEAD)" \
-            --agent "$GITHUB_WORKSPACE/spira/acceptance-agent.sh" \
-            --tarball "$TARBALL" 2>&1 | tee "$HOME/acceptance-daily.log"
+          "$HOME/.local/bin/release" smoke --tarball "$TARBALL" 2>&1 | tee "$HOME/acceptance-daily.log"
           exit "${PIPESTATUS[0]}"
+
+      - name: Annotate every FAIL line of the smoke
+        if: failure()
+        run: |
+          [ -f "$HOME/acceptance-daily.log" ] || exit 0
+          grep -E '^  FAIL  ' "$HOME/acceptance-daily.log" | while IFS= read -r _l; do
+            _l="${_l//'%'/%25}"; _l="${_l//$'\r'/%0D}"; _l="${_l//$'\n'/%0A}"
+            printf '::error::%s\n' "$_l"
+          done
 
       - name: Upload log and forensics
         if: always()
@@ -173,38 +173,6 @@ jobs:
             ~/acceptance-daily.log
             ~/acceptance-forensics
           if-no-files-found: warn
-
-  # ---------------------------------------------------------------------------
-  # A red run, or one that never reached a verdict, becomes issues.
-  # ---------------------------------------------------------------------------
-  report:
-    needs: [provision, acceptance]
-    if: ${{ !cancelled() && (needs.provision.result != 'success' || needs.acceptance.result != 'success') }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      issues: write
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/download-artifact@v4
-        continue-on-error: true
-        with:
-          name: acceptance-daily
-          path: ${{ runner.temp }}/artifact
-
-      - name: File or append the issues
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -uo pipefail
-          _log="$(find "$RUNNER_TEMP/artifact" -name acceptance-daily.log 2>/dev/null | head -1)"
-          if [ -z "$_log" ]; then
-            _log="$RUNNER_TEMP/acceptance-daily.log"
-            printf 'no log: provision=%s acceptance=%s (the acceptance job uploaded no log)\n' "${{ needs.provision.result }}" "${{ needs.acceptance.result }}" > "$_log"
-          fi
-          bash spira/acceptance-daily-report.sh --log "$_log" --sha "${{ github.sha }}" \
-            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
 
   # ---------------------------------------------------------------------------
   # A green scheduled run releases the commit it tested. The dispatch names that SHA, and
