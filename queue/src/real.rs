@@ -246,7 +246,7 @@ impl Git for RealGit {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .spawn()
+            .counted().spawn()
             .map_err(|_| Vec::new())?;
         if let Some(mut stdin) = child.stdin.take() {
             if stdin.write_all(message.as_bytes()).is_err() {
