@@ -86,7 +86,6 @@ SPIRA_CAPACITY_PAUSE archivist/src/seam.rs
 SPIRA_CAPACITY_PAUSE cockpit-collect/src/probes/mod.rs
 SPIRA_CAPACITY_PAUSE dwarf/src/conf.rs
 SPIRA_CAPACITY_PAUSE spira-runtime/src/tasks/f/persona_ops.rs
-SPIRA_CAPACITY_PAUSE spira/capacity.sh
 SPIRA_CAPACITY_PAUSE spira/lib.sh
 SPIRA_CAPACITY_PAUSE strand/src/config.rs
 SPIRA_CAPACITY_PROBE_LAST dwarf/src/conf.rs

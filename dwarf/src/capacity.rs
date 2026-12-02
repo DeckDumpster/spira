@@ -783,11 +783,11 @@ mod tests {
         let d = dir();
         let conf = conf_over(d.path());
         let exec = FakeExec(Mutex::new(vec![]), 1);
-        let file = write_rune_pause(d.path(), "builder", "/old/dir");
-        let v = check_and_probe(&conf, &exec, NOW, &Account { rune: "builder", dir: Some(Path::new("/new/dir")) });
+        let file = write_rune_pause(d.path(), "builder", "old/dir");
+        let v = check_and_probe(&conf, &exec, NOW, &Account { rune: "builder", dir: Some(Path::new("new/dir")) });
         assert_eq!(v.state, Paused::Open);
         assert!(!file.exists(), "the stale pause is removed");
-        assert!(v.log.iter().any(|l| l.contains("/old/dir") && l.contains("/new/dir")), "{:?}", v.log);
+        assert!(v.log.iter().any(|l| l.contains("old/dir") && l.contains("new/dir")), "{:?}", v.log);
         assert!(exec.0.lock().unwrap().is_empty(), "a stale pause is not probed");
     }
 
@@ -797,11 +797,11 @@ mod tests {
         let d = dir();
         let conf = conf_over(d.path());
         let exec = FakeExec(Mutex::new(vec![]), 1);
-        let file = write_rune_pause(d.path(), "builder", "/old/dir");
+        let file = write_rune_pause(d.path(), "builder", "old/dir");
         let v = check_and_probe(&conf, &exec, NOW, &Account { rune: "builder", dir: None });
         assert_eq!(v.state, Paused::Open, "the default pause is absent");
         assert!(!file.exists());
-        assert!(v.log.iter().any(|l| l.contains("/old/dir") && l.contains("builder")), "{:?}", v.log);
+        assert!(v.log.iter().any(|l| l.contains("old/dir") && l.contains("builder")), "{:?}", v.log);
     }
 
     #[test_id(twiii8z)]
@@ -810,12 +810,12 @@ mod tests {
         let d = dir();
         let conf = conf_over(d.path());
         let exec = FakeExec(Mutex::new(vec![]), 1);
-        write_rune_pause(d.path(), "builder", "/builder/dir");
-        let v = check_and_probe(&conf, &exec, NOW, &Account { rune: "builder", dir: Some(Path::new("/builder/dir")) });
+        write_rune_pause(d.path(), "builder", "builder/dir");
+        let v = check_and_probe(&conf, &exec, NOW, &Account { rune: "builder", dir: Some(Path::new("builder/dir")) });
         assert!(matches!(v.state, Paused::Paused(_)), "{:?}", v.state);
         let ran = exec.0.lock().unwrap().clone();
         assert_eq!(ran.len(), 1, "{ran:?}");
-        assert!(ran[0].starts_with(system_paths::USR_BIN_ENV) && ran[0].contains("CLAUDE_CONFIG_DIR=/builder/dir"), "{ran:?}");
+        assert!(ran[0].starts_with(system_paths::USR_BIN_ENV) && ran[0].contains("CLAUDE_CONFIG_DIR=builder/dir"), "{ran:?}");
         assert!(d.path().join("capacity-probe-last.d/builder").exists());
         assert!(!d.path().join("capacity-probe-last").exists());
 
@@ -831,12 +831,12 @@ mod tests {
     #[test]
     fn a_runes_own_pause_records_its_directory_and_leaves_the_default_alone() {
         let d = dir();
-        let file = pause_path(&d.path().join("capacity-pause"), "builder", Some(Path::new("/b")));
-        pause_set_in(&file, Some(Path::new("/b")), &d.path().join("ledger"), NOW, 60, NOW + 600, "sp-x");
-        assert_eq!(std::fs::read_to_string(&file).unwrap().lines().nth(1), Some("/b"));
+        let file = pause_path(&d.path().join("capacity-pause"), "builder", Some(Path::new("b")));
+        pause_set_in(&file, Some(Path::new("b")), &d.path().join("ledger"), NOW, 60, NOW + 600, "sp-x");
+        assert_eq!(std::fs::read_to_string(&file).unwrap().lines().nth(1), Some("b"));
         assert!(!d.path().join("capacity-pause").exists());
         assert_eq!(rune_pauses(&d.path().join("capacity-pause"), NOW).len(), 1);
-        assert_eq!(read_pause_in(&file, Some(Path::new("/other"))), PauseState::Open);
+        assert_eq!(read_pause_in(&file, Some(Path::new("other"))), PauseState::Open);
     }
 
     // ---- fingerprint / withdrawal ledger --------------------------------------------------

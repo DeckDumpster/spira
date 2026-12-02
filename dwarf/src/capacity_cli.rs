@@ -32,7 +32,7 @@ pub fn run(conf: &Conf, exec: &dyn Exec, now: i64, args: &[String]) -> i32 {
     let args = &args[..];
     let verb = args.first().map(String::as_str).unwrap_or("");
     let needs_account = !matches!(verb, "pause-clear" | "pauses");
-    let own_dir = match rune.as_deref().filter(|_| needs_account).map(|r| crate::conf::persona_claude_config_dir(r, &conf.s("SPIRA_TOML"))) {
+    let own_dir = match rune.as_deref().filter(|_| needs_account).map(|r| crate::conf::persona_claude_config_dir(r, &conf.s(spira_config::process::TOML_ENV))) {
         Some(Err(why)) => {
             eprintln!("dwarf capacity: {why}");
             return 2;

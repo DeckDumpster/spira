@@ -1386,9 +1386,9 @@ pub(crate) mod verdict_run {
     #[test_id(tqjd35h)]
     #[test]
     fn a_refused_session_pauses_its_runes_own_account_and_a_default_one_pauses_the_default() {
-        let own = refused_builder_run(Some("/accounts/builder"));
+        let own = refused_builder_run(Some("accounts/builder"));
         let pause = std::fs::read_to_string(own.path().join("capacity-pause.d/builder")).unwrap();
-        assert_eq!(pause.lines().nth(1), Some("/accounts/builder"), "{pause}");
+        assert_eq!(pause.lines().nth(1), Some("accounts/builder"), "{pause}");
         assert!(!own.path().join("capacity-pause").exists(), "the default pause is not written");
         let default = refused_builder_run(None);
         assert!(default.path().join("capacity-pause").exists());

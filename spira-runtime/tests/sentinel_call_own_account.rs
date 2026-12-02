@@ -11,7 +11,7 @@ fn unit_start_with_builder_on_its_own_account(rune: &str, pause_files: &[&str]) 
     let run = testkit::TempDir::new("sentinel-call-own-run");
     let cfg = testkit::TempDir::new("sentinel-call-own-cfg");
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
-    let own = "/own/builder-account";
+    let own = &format!("{}/builder-account", cfg.path().display());
     let base = spira_config::process::fixture_toml(cfg.path(), &[]);
     let over = cfg.path().join("over.toml");
     std::fs::write(&over, format!("[persona.builder]\nmodel = \"claude-x\"\nclaude_config_dir = \"{own}\"\n")).unwrap();

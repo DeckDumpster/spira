@@ -138,7 +138,7 @@ pub fn run(seam: &dyn Seam, exec: &dyn Exec, env: &Env, sink: &dyn Sink, conf: &
     if let Some(line) = &gate {
         sink.out(&util::log_line(now, line));
     }
-    let capacity_left = match crate::conf::persona_claude_config_dir(rune, &conf.s("SPIRA_TOML")) {
+    let capacity_left = match crate::conf::persona_claude_config_dir(rune, &conf.s(spira_config::process::TOML_ENV)) {
         Err(why) => {
             sink.out(&util::log_line(now, &format!("CAPACITY: {rune}: {why} — treating its account as paused")));
             Some("?".to_string())
