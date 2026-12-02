@@ -1934,28 +1934,47 @@ impl Host for GitHost {
         let addrfile = self.state_dir.join("git-daemon.addr");
         let bound_to = fs::read_to_string(&addrfile).ok().map(|s| s.trim().to_string());
         let cgroup = pid.map(|p| fs::read_to_string(format!("{}/{p}/cgroup", system_paths::PROC)).unwrap_or_default()).unwrap_or_default();
-        match mirror_action(running(&pidfile), bound_to.as_deref(), listen, &cgroup) {
+        let replaced = match mirror_action(running(&pidfile), bound_to.as_deref(), listen, &cgroup) {
             MirrorAction::Reuse => return Ok(()),
-            MirrorAction::Replace => stop_mirror(&self.state_dir)?,
-            MirrorAction::Start => {}
-        }
-        let _ = fs::remove_file(&pidfile);
-        let _ = fs::remove_file(&addrfile);
+            MirrorAction::Replace => {
+                stop_mirror(&self.state_dir)?;
+                let _ = fs::remove_file(&addrfile);
+                true
+            }
+            MirrorAction::Start => {
+                let unchanged = fs::read_to_string(&pidfile).ok().and_then(|s| s.trim().parse::<i32>().ok()) == pid;
+                if unchanged {
+                    let _ = fs::remove_file(&pidfile);
+                    let _ = fs::remove_file(&addrfile);
+                }
+                false
+            }
+        };
         let git_path = which_on_path("git").ok_or("git: not found on PATH")?;
         let argv = mirror_start_argv(&git_path, listen, self.mirror_port, &self.state_dir, &pidfile);
-        let o = command(&argv[0]).args(&argv[1..]).stdin(Stdio::null()).counted().output().map_err(|e| format!("systemd-run: {e}"))?;
-        let stderr = String::from_utf8_lossy(&o.stderr);
-        if !o.status.success() && !start_lost_race(&stderr) {
-            return Err(format!("systemd-run exited {}: {}", o.status.code().unwrap_or(-1), stderr.trim()));
+        let mut last = String::new();
+        for _ in 0..20 {
+            let o = command(&argv[0]).args(&argv[1..]).stdin(Stdio::null()).counted().output().map_err(|e| format!("systemd-run: {e}"))?;
+            let stderr = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            if o.status.success() {
+                break;
+            }
+            if !start_lost_race(&stderr) {
+                return Err(format!("systemd-run exited {}: {stderr}", o.status.code().unwrap_or(-1)));
+            }
+            last = stderr;
+            if !replaced {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        let st = o.status;
         for _ in 0..20 {
             if running(&pidfile) {
                 return fs::write(&addrfile, listen).map_err(|e| format!("{}: {e}", addrfile.display()));
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        Err(format!("git daemon did not start on port {} (exit {:?})", self.mirror_port, st.code()))
+        Err(format!("git daemon did not start on port {} (systemd-run: {last})", self.mirror_port))
     }
 
     fn drop_round_ref(&self, round_ref: &str) {
@@ -6030,20 +6049,20 @@ mod tests {
     #[test_id(tcaamz0)]
     #[test]
     fn a_mirror_daemon_starts_in_its_own_unit_and_never_detaches() {
-        let argv = mirror_start_argv(Path::new("/usr/bin/git"), "10.0.0.1", 9430, Path::new("/s"), Path::new("/s/git-daemon.pid"));
+        let argv = mirror_start_argv(Path::new("bin/git"), "10.0.0.1", 9430, Path::new("s"), Path::new("s/git-daemon.pid"));
         assert_eq!(argv[0], "systemd-run");
         for want in ["--user", "--unit=round-vm-mirror", "--collect"] {
             assert!(argv.iter().any(|a| a == want), "{want} missing: {argv:?}");
         }
         let dash = argv.iter().position(|a| a == "--").expect("a -- before the command");
-        assert_eq!(argv[dash + 1], "/usr/bin/git");
+        assert_eq!(argv[dash + 1], "bin/git");
         assert!(!argv.iter().any(|a| a == "--detach"));
     }
 
     #[test_id(tk20u6k)]
     #[test]
     fn a_live_mirror_in_a_round_scope_is_replaced_not_reused() {
-        let app = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/";
+        let app = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/"; // not a path: a /proc/<pid>/cgroup line
         let scope = format!("{app}spira-round-spira.5c9f91aac11e-1796154452-0.scope");
         let unit = format!("{app}round-vm-mirror.service");
         assert_eq!(mirror_action(true, Some("a"), "a", &scope), MirrorAction::Replace);
