@@ -1108,7 +1108,7 @@ fn up_with_a_state_volume_mounts_it_over_the_users_data_directory_and_only_then(
         a.extend(extra);
         assert_eq!(Driver { host: &f, conf: &c }.cmd_up(&args(&a)), 0);
         let run = f.calls_with("run");
-        let mounted = run[0].windows(2).any(|w| w == args(&["--volume", "n1-state:/home/spirauser/.local/share"]));
+        let mounted = run[0].windows(2).any(|w| w == args(&["--volume", &format!("n1-state:{}", system_paths::guest::USER_DATA)]));
         assert_eq!(mounted, want, "{:?}", run[0]);
     }
 }

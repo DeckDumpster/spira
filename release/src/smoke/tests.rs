@@ -288,7 +288,7 @@ fn smoke_local_gives_the_container_its_own_data_disk_and_removes_it_with_the_con
     local_run(&h);
     let log = h.log.borrow();
     assert!(log.iter().any(|l| l.contains("container up") && l.contains("--state-volume")), "{log:?}");
-    assert!(log.iter().any(|l| l.contains("chown spirauser:spirauser /home/spirauser/.local/share")), "{log:?}");
+    assert!(log.iter().any(|l| l.contains("chown spirauser:spirauser \"$2\"") && l.contains(system_paths::guest::USER_DATA)), "{log:?}");
     let downs: Vec<_> = log.iter().filter(|l| l.contains("container down")).collect();
     assert!(downs.len() >= 2 && downs.iter().all(|l| l.ends_with("--volumes")), "{downs:?}");
 }

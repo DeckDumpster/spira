@@ -110,8 +110,8 @@ fn build_and_run(h: &dyn Host, a: &LocalArgs) -> u8 {
     }
     let root = h.run(&exec_as(
         "root",
-        "set -e; install -D -m 0644 \"$1/managed-settings.json\" /etc/claude-code/managed-settings.json; install -m 0755 \"$1/claude-stub.sh\" /usr/local/bin/claude; chmod 0755 \"$1/release\"; chown spirauser:spirauser /home/spirauser/.local/share",
-        &[stage],
+        "set -e; install -D -m 0644 \"$1/managed-settings.json\" /etc/claude-code/managed-settings.json; install -m 0755 \"$1/claude-stub.sh\" /usr/local/bin/claude; chmod 0755 \"$1/release\"; chown spirauser:spirauser \"$2\"",
+        &[stage, system_paths::guest::USER_DATA],
     ));
     if root.rc != 0 {
         return fail(&format!("could not give the container a claude client and its managed settings:\n{}", root.text));

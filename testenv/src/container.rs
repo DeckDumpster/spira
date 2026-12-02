@@ -21,7 +21,7 @@ pub const CONTAINER_CARGO: &str = system_paths::guest::VAR_SPIRA_CARGO;
 pub const CONTAINER_CARGO_TARGET: &str = system_paths::guest::VAR_SPIRA_CARGO_TARGET;
 /// The container user's data directory; `up --state-volume` mounts a named volume there so it
 /// sits on a real disk rather than the overlay root.
-pub const CONTAINER_USER_DATA: &str = "/home/spirauser/.local/share";
+pub const CONTAINER_USER_DATA: &str = system_paths::guest::USER_DATA;
 /// The stem of the named volume a unit-tests batch mounts as its cargo target; each branch
 /// mounts its own, [`unit_target_volume`]. The sweep (prune.rs) bounds them all together.
 pub const UNIT_TARGET_VOLUME: &str = "spira-unit-cargo-target";

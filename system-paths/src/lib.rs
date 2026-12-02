@@ -131,6 +131,8 @@ pub mod guest {
     pub const SHOTS: &str = "/shots";
     /// The screenshot-script mount.
     pub const SPIRA_SHOTS: &str = "/spira-shots";
+    /// The container user's data directory.
+    pub const USER_DATA: &str = "/home/spirauser/.local/share";
     /// The cargo home in a container.
     pub const VAR_SPIRA_CARGO: &str = "/var/spira/cargo";
     /// The cargo target dir in a container.
