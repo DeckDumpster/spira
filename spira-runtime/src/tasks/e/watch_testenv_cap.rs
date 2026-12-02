@@ -246,7 +246,7 @@ impl Handler for WatchTestenvCap {
             return vec![];
         }
         let next = match (pattern::answer::<Snapshot>(view, ev, OBSERVE), &self.config) {
-            (Some(snap), Ok(config)) => next_look_ms(&snap, config).max(CADENCE_MS),
+            (Some(snap), Ok(config)) => Some(next_look_ms(&snap, config)).filter(|&ms| ms > 0).unwrap_or(CADENCE_MS),
             _ => CADENCE_MS,
         };
         let mut out = pattern::on_answer(ctx, view, ev, OBSERVE, STATE, &self.config, |_: &(), snap: &Snapshot, _, config: &Config| ((), decide(snap, config)));

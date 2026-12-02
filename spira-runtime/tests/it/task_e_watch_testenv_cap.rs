@@ -238,3 +238,12 @@ fn a_run_already_over_cap_is_not_looked_at_again_in_the_same_instant() {
     let r = boot_rig(shipped_caps(), move |_| Ok(serde_json::to_string(&*w.lock().unwrap()).unwrap()));
     assert_eq!(r.engine().next_timer_at(), Some(CADENCE_MS));
 }
+
+#[test_id(ty3bdms)]
+#[test]
+fn an_unledgered_suite_run_is_looked_at_when_its_cap_and_waits_and_grace_are_spent() {
+    let cfg = Config { suite_cap_s: 900, gate_cap_s: 300, load_wait_s: 40, slot_wait_s: 25, run: "q/run".into() };
+    let w = world(vec![run(7, 700, SUITE)]);
+    let r = boot_rig(cfg, move |_| Ok(serde_json::to_string(&*w.lock().unwrap()).unwrap()));
+    assert_eq!(r.engine().next_timer_at(), Some((900 + 40 + 25 + 60 - 700) * 1000));
+}
