@@ -991,14 +991,16 @@ fn last_reading(w: &dyn World, dir: &Path) -> String {
     let Some(r) = w.read_file(&path).and_then(|t| spira_config::claude_usage::parse(t.as_bytes())) else { return "no reading yet".into() };
     let pct = |h: Option<spira_config::claude_usage::Held>| h.map_or("?".to_string(), |h| format!("{}%", (h.util * 100.0).round()));
     let Some(seen) = [r.five_hour, r.seven_day].into_iter().flatten().map(|h| h.observed_at).max() else { return "no reading yet".into() };
-    let age = (spira_config::vtime::now_epoch() as i64 - seen).max(0);
+    let held = r.held_at.filter(|&h| h > seen);
+    let age = (spira_config::vtime::now_epoch() as i64 - held.unwrap_or(seen)).max(0);
     let age = match age {
         0..=59 => format!("{age}s"),
         60..=3599 => format!("{}m", age / 60),
         3600..=86399 => format!("{}h", age / 3600),
         _ => format!("{}d", age / 86400),
     };
-    format!("last reading {} 5h / {} 7d, {age} ago", pct(r.five_hour), pct(r.seven_day))
+    let by = if held.is_some() { ", held by a live session" } else { "" };
+    format!("last reading {} 5h / {} 7d, {age} ago{by}", pct(r.five_hour), pct(r.seven_day))
 }
 
 // ============================================================================ snapshot freshness

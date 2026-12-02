@@ -78,6 +78,8 @@ pub fn pause_file(default: &Path, rune: &str, dir: &Path) -> PathBuf {
 pub struct Reading {
     pub five_hour: Option<Held>,
     pub seven_day: Option<Held>,
+    /// When a live session last saw this reading still current without a new event.
+    pub held_at: Option<i64>,
 }
 
 /// Where `dir`'s reading is kept under `run`.
@@ -96,6 +98,7 @@ pub fn parse(bytes: &[u8]) -> Option<Reading> {
     Some(Reading {
         five_hour: v.get("five_hour").and_then(Held::from_json),
         seven_day: v.get("seven_day").and_then(Held::from_json),
+        held_at: v.get("held_at").and_then(Value::as_i64),
     })
 }
 
@@ -125,17 +128,29 @@ pub fn record(run: &Path, dir: &Path, windows: &(Option<Value>, Option<Value>), 
     if !found {
         return Ok(());
     }
+    write(run, dir, &cur)
+}
+
+fn write(run: &Path, dir: &Path, r: &Reading) -> std::io::Result<()> {
     let path = reading_path(run, dir);
     let parent = path.parent().expect("reading file has a parent");
     std::fs::create_dir_all(parent)?;
     let body = serde_json::json!({
         "dir": dir.to_string_lossy(),
-        "five_hour": cur.five_hour.map(Held::to_json),
-        "seven_day": cur.seven_day.map(Held::to_json),
+        "five_hour": r.five_hour.map(Held::to_json),
+        "seven_day": r.seven_day.map(Held::to_json),
+        "held_at": r.held_at,
     });
     let tmp = parent.join(format!(".{}.{}.tmp", account_key(dir), std::process::id()));
     std::fs::write(&tmp, serde_json::to_vec(&body).expect("json serialises"))?;
     std::fs::rename(&tmp, &path)
+}
+
+/// Marks `dir`'s stored reading as still held at `now`; writes nothing when there is none.
+pub fn hold(run: &Path, dir: &Path, now: i64) -> std::io::Result<()> {
+    let Some(mut r) = read(run, dir) else { return Ok(()) };
+    r.held_at = Some(now);
+    write(run, dir, &r)
 }
 
 #[cfg(test)]

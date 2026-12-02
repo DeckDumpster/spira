@@ -1961,6 +1961,24 @@ fn a_signed_in_directory_line_names_both_percents_and_the_age_of_its_reading() {
     assert!(out[0].msg.ends_with("last reading 34% 5h / 61% 7d, 4m ago"), "{out:?}");
 }
 
+#[test_id(tsk4m2e)]
+#[test]
+fn a_reading_held_by_a_live_session_shows_the_hold_age_and_says_so() {
+    let creds = r#"{"claudeAiOauth":{"refreshToken":"r","subscriptionType":"max","rateLimitTier":"max_5x"}}"#;
+    let f = builder_on_its_own_account(Some(creds));
+    f.set("SPIRA_RUN", "run-fixture");
+    let now = spira_config::vtime::now_epoch() as i64;
+    let (seen, held) = (now - 2400, now - 60);
+    let body = format!(
+        r#"{{"dir":"accounts/builder","five_hour":null,"seven_day":{{"util":0.61,"resets_at":{},"observed_at":{seen}}},"held_at":{held}}}"#,
+        now + 90000
+    );
+    let path = spira_config::claude_usage::reading_path(Path::new("run-fixture"), Path::new("accounts/builder"));
+    f.contents.borrow_mut().insert(path, body);
+    let out = check_claude_sign_ins(&f);
+    assert!(out[0].msg.ends_with("1m ago, held by a live session"), "{out:?}");
+}
+
 #[test_id(to8mpcs)]
 #[test]
 fn a_signed_in_directory_with_no_reading_says_so_and_stays_ok() {

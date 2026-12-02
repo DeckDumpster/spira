@@ -10,35 +10,50 @@ pub struct UsageTail {
     pub run: PathBuf,
     pub dir: PathBuf,
     pub offset: u64,
+    pub recorded: bool,
 }
 
 impl UsageTail {
     /// Records every event line appended since the last step. A line not yet ended waits,
     /// unless this is the `last` step, when the session has ended and nothing more will end it.
+    /// Between events a live session with a recorded reading holds it current; the `last` step
+    /// does not, so the reading ages from the session's end.
     pub fn step(&mut self, now: i64, last: bool) {
-        let Ok(mut f) = std::fs::File::open(&self.trace) else { return };
+        let before = self.recorded;
+        let saw = self.ingest(now, last);
+        self.recorded |= saw;
+        if before && !saw && !last {
+            let _ = claude_usage::hold(&self.run, &self.dir, now);
+        }
+    }
+
+    fn ingest(&mut self, now: i64, last: bool) -> bool {
+        let mut saw = false;
+        let Ok(mut f) = std::fs::File::open(&self.trace) else { return false };
         let len = f.metadata().map_or(0, |m| m.len());
         if len < self.offset {
             self.offset = 0;
         }
         if f.seek(SeekFrom::Start(self.offset)).is_err() {
-            return;
+            return false;
         }
         let mut buf = Vec::new();
         if f.take(len - self.offset).read_to_end(&mut buf).is_err() {
-            return;
+            return false;
         }
         let end = match buf.iter().rposition(|&b| b == b'\n') {
             _ if last => buf.len(),
             Some(i) => i + 1,
-            None => return,
+            None => return false,
         };
         self.offset += end as u64;
         for line in buf[..end].split(|&b| b == b'\n') {
             if let Some(w) = claude_usage::event_windows(line) {
                 let _ = claude_usage::record(&self.run, &self.dir, &w, now);
+                saw = true;
             }
         }
+        saw
     }
 }
 
@@ -59,7 +74,7 @@ mod tests {
     fn tail(d: &testkit::TempDir, dir: Option<&str>) -> (UsageTail, PathBuf) {
         let trace = d.path().join("trace.log");
         std::fs::write(&trace, "").unwrap();
-        let t = UsageTail { trace: trace.clone(), run: d.path().to_path_buf(), dir: PathBuf::from(dir.unwrap_or("acc/none")), offset: 0 };
+        let t = UsageTail { trace: trace.clone(), run: d.path().to_path_buf(), dir: PathBuf::from(dir.unwrap_or("acc/none")), offset: 0, recorded: false };
         (t, trace)
     }
 
@@ -120,6 +135,55 @@ mod tests {
         let d = testkit::TempDir::new("usage-tail");
         let beat = crate::run::usage_tail_for(None, d.path().join("trace.log"), d.path().to_path_buf());
         assert!(beat.is_none());
+        assert!(!d.path().join("account-reading.d").exists());
+    }
+
+    fn builder_and_other(d: &testkit::TempDir) -> (Vec<PathBuf>, impl Fn(&Path) -> Option<claude_usage::Reading> + '_) {
+        let dirs = vec![PathBuf::from("acc/builder"), PathBuf::from("acc/other")];
+        let w = |u: f64| (None, Some(serde_json::json!({"utilization": u, "resetsAt": FAR})));
+        claude_usage::record(d.path(), Path::new("acc/other"), &w(0.30), 2_100).unwrap();
+        (dirs, move |p: &Path| claude_usage::read(d.path(), p))
+    }
+
+    #[test_id(tsk4m2a)]
+    #[test]
+    fn a_session_with_no_new_event_keeps_its_accounts_reading_current() {
+        let d = testkit::TempDir::new("usage-tail");
+        let (mut t, trace) = tail(&d, Some("acc/builder"));
+        std::fs::write(&trace, line(0.5, 0.5)).unwrap();
+        t.step(1_000, false);
+        t.step(1_600, false);
+        t.step(2_200, false);
+        let (dirs, rd) = builder_and_other(&d);
+        let p = crate::account_pick::pick(&dirs, &rd, &|_| true, 2_200);
+        assert_eq!(p.scores[0], crate::account_pick::DirScore::Score(50.0));
+        assert_eq!(p.index, 1);
+        let r = claude_usage::read(d.path(), Path::new("acc/builder")).unwrap();
+        assert_eq!((r.held_at, r.seven_day.unwrap().observed_at), (Some(2_200), 1_000));
+    }
+
+    #[test_id(tsk4m2b)]
+    #[test]
+    fn a_reading_goes_stale_once_the_last_step_has_passed() {
+        let d = testkit::TempDir::new("usage-tail");
+        let (mut t, trace) = tail(&d, Some("acc/builder"));
+        std::fs::write(&trace, line(0.5, 0.5)).unwrap();
+        t.step(1_000, false);
+        t.step(2_000, false);
+        t.step(3_000, true);
+        let dirs = vec![PathBuf::from("acc/builder"), PathBuf::from("acc/other")];
+        let rd = |p: &Path| claude_usage::read(d.path(), p);
+        let p = crate::account_pick::pick(&dirs, &rd, &|_| true, 3_000 + 901);
+        assert_eq!(p.scores[0], crate::account_pick::DirScore::Score(0.0));
+    }
+
+    #[test_id(tsk4m2c)]
+    #[test]
+    fn a_tail_that_has_recorded_no_event_writes_no_file_on_steps() {
+        let d = testkit::TempDir::new("usage-tail");
+        let (mut t, _) = tail(&d, Some("acc/builder"));
+        t.step(1_000, false);
+        t.step(1_600, false);
         assert!(!d.path().join("account-reading.d").exists());
     }
 }

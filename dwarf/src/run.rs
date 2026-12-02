@@ -1907,7 +1907,7 @@ pub struct RealBeat<'a> {
 pub fn usage_tail_for(dir: Option<&Path>, trace: PathBuf, run: PathBuf) -> Option<crate::usage_tail::UsageTail> {
     dir.map(|d| {
         let offset = std::fs::metadata(&trace).map_or(0, |m| m.len());
-        crate::usage_tail::UsageTail { trace, run, dir: d.to_path_buf(), offset }
+        crate::usage_tail::UsageTail { trace, run, dir: d.to_path_buf(), offset, recorded: false }
     })
 }
 

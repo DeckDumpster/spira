@@ -1069,7 +1069,7 @@ mod tests {
 
     fn usage_beat(d: &testkit::TempDir, account: Option<&str>) -> FakeBeat {
         std::fs::write(d.join("trace.log"), EVENT).unwrap();
-        let tail = account.map(|a| crate::usage_tail::UsageTail { trace: d.join("trace.log"), run: d.to_path_buf(), dir: PathBuf::from(a), offset: 0 });
+        let tail = account.map(|a| crate::usage_tail::UsageTail { trace: d.join("trace.log"), run: d.to_path_buf(), dir: PathBuf::from(a), offset: 0, recorded: false });
         FakeBeat { mtimes: Mutex::new(vec![5]), fuse: "?".into(), stop_after: 2, run: d.to_path_buf(), usage_tail: Mutex::new(tail), ..Default::default() }
     }
 

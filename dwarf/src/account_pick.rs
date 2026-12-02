@@ -39,8 +39,8 @@ impl Pick {
     }
 }
 
-fn window(w: Option<Held>, now: i64) -> f64 {
-    w.filter(|h| now - h.observed_at <= READING_MAX_AGE_SECS && now < h.reset).map_or(0.0, |h| h.util * 100.0)
+fn window(w: Option<Held>, held_at: Option<i64>, now: i64) -> f64 {
+    w.filter(|h| now - h.observed_at.max(held_at.unwrap_or(i64::MIN)) <= READING_MAX_AGE_SECS && now < h.reset).map_or(0.0, |h| h.util * 100.0)
 }
 
 /// The lowest-scoring open directory; the first listed wins a tie. With none open, the first
@@ -56,7 +56,7 @@ pub fn pick(dirs: &[PathBuf], reading: &dyn Fn(&Path) -> Option<Reading>, open: 
                 return DirScore::Skipped("capacity paused or unreadable");
             }
             let r = reading(d).unwrap_or_default();
-            DirScore::Score(window(r.five_hour, now).max(window(r.seven_day, now)))
+            DirScore::Score(window(r.five_hour, r.held_at, now).max(window(r.seven_day, r.held_at, now)))
         })
         .collect();
     let mut best: Option<(usize, f64)> = None;
@@ -87,7 +87,7 @@ mod tests {
     }
 
     fn reading(five: Option<Held>, seven: Option<Held>) -> Reading {
-        Reading { five_hour: five, seven_day: seven }
+        Reading { five_hour: five, seven_day: seven, held_at: None }
     }
 
     fn pick_over(n: usize, readings: &[(&str, Reading)], open: &[&str]) -> Pick {
@@ -121,6 +121,14 @@ mod tests {
         assert_eq!(p.index, 1, "no reading at all");
         let edge = pick_over(2, &[ten, ("acc/b", reading(held(0.9, 900, FAR), None))], &ALL);
         assert_eq!(edge.index, 0, "a reading exactly 15 minutes old still counts");
+    }
+
+    #[test_id(tsk4m2d)]
+    #[test]
+    fn a_reading_held_by_a_live_session_counts_though_its_event_is_old() {
+        let r = Reading { held_at: Some(NOW - 30), ..reading(held(0.4, 20 * 60, FAR), None) };
+        let p = pick_over(2, &[("acc/a", r)], &ALL);
+        assert_eq!(p.scores[0], DirScore::Score(40.0));
     }
 
     #[test_id(t06pzi5)]
