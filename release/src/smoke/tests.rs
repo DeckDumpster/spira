@@ -47,6 +47,9 @@ impl Fake {
             ("systemctl", ["--user", "list-unit-files", g, ..]) if g.starts_with("spira-sentinel") => ok(if self.sentinel_unit { r#"[{"unit_file":"spira-sentinel.service","state":"enabled"}]"# } else { "[]" }),
             ("systemctl", ["--user", "start", "spira-sentinel.service"]) if self.sentinel_unit => Out { rc: 5, text: "Unit failed".into(), out: String::new() },
             ("systemctl", ["--user", "list-unit-files", g, ..]) => ok(if g.contains("-watch") { "[]" } else { r#"[{"unit_file":"spira-runtime.service","state":"enabled"}]"# }),
+            ("systemctl", ["--user", "show", _, "-p", props]) if props.contains("Environment") && props.contains("FragmentPath") => {
+                ok("ActiveState=failed\nResult=exit-code\nEnvironment=SPIRA_RELEASE=r PATH=r/bin:/usr/bin\nFragmentPath=/u/spira-runtime.service\n")
+            }
             ("systemctl", ["--user", "show", ..]) => ok("ActiveState=failed\nResult=exit-code\n"),
             ("systemctl", _) => ok(""),
             (p, ["install-tarball", ..]) if p.ends_with("release") => {
@@ -339,7 +342,7 @@ fn a_kick_whose_unit_fails_to_start_is_named_in_the_fail_line() {
     let f = Fake { unclaimed: true, sentinel_unit: true, scheduler_fires: false, ..Fake::new() };
     let t = text(&run(&f, &opts(&root)).unwrap());
     let claimed = t.split("FAIL  built").next().unwrap();
-    for want in ["spira-sentinel.service", "exit 5", "Unit failed", "sentinel-call did not fire", "ActiveState=failed Result=exit-code"] {
+    for want in ["spira-sentinel.service", "exit 5", "Unit failed", "sentinel-call did not fire", "ActiveState=failed Result=exit-code", "PATH=r/bin:/usr/bin", "FragmentPath=/u/spira-runtime.service"] {
         assert!(claimed.contains(want), "{want}: {t}");
     }
 }

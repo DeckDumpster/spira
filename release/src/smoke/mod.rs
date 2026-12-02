@@ -353,7 +353,7 @@ impl<'h> Smoke<'h> {
             return;
         };
         let start = self.h.run(&Cmd::new("systemctl").args(["--user", "start", &unit]));
-        let state = self.h.run(&Cmd::new("systemctl").args(["--user", "show", &unit, "-p", "ActiveState,SubState,Result,ExecMainStatus"]));
+        let state = self.h.run(&Cmd::new("systemctl").args(["--user", "show", &unit, "-p", "ActiveState,SubState,Result,ExecMainStatus,Environment,FragmentPath,ExecStart"]));
         let verdict = match self.wait(KICK_SECS, || {
             let now = fired(self);
             now.is_some() && now != before
