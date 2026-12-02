@@ -37,7 +37,7 @@ impl Run<'_> {
         c.push_str(&format!("run = {}\n", Self::s(&self.o.spira_run)));
         c.push_str(&format!("releases = {}\n", Self::s(releases)));
         c.push_str(&format!("dolt_data = {}\n", Self::s(&data.join("dolt"))));
-        c.push_str("operated = 0\n");
+        c.push_str("operated = 0\ncr_tz = UTC\ncr_open_hour = 6\n");
         // Typed keys with no registered default: the installer refuses until they are answered.
         c.push_str("metrics_flush_minutes = 60\ngate_target_cap_mib = 81920\n");
         c.push_str(&format!("release_repo = {}\n", Self::s(&self.o.release_src())));

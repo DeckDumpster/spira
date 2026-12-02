@@ -155,3 +155,11 @@ fn an_observe_that_fails_changes_nothing() {
     let asked: Vec<String> = rig.requested().iter().map(|q| q.name.clone()).filter(|n| n != OBSERVE).collect();
     assert_eq!(asked, Vec::<String>::new());
 }
+
+#[test_id(tfgfdrj)]
+#[test]
+fn the_zone_and_hour_a_fresh_install_writes_let_the_snapshot_observe() {
+    let t = testkit::TempDir::new("cr-cadence-fresh-install");
+    let w = spira_runtime::world::World { run_dir: t.path().into(), cr_tz: "UTC".into(), cr_open_hour: "6".into(), ..Default::default() };
+    assert!(w.cr_cadence_snapshot("").is_ok());
+}
