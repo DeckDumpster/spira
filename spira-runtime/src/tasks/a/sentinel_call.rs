@@ -1084,6 +1084,17 @@ mod tests {
         assert_eq!(back.reading, carry.reading);
     }
 
+    #[test_id(tgbaxlw)]
+    #[test]
+    fn a_last_start_is_kept_as_its_own_row_and_reads_back() {
+        let last = LastStart { unit: "u".into(), rune: "builder".into(), ok: false, detail: Some("refused".into()), at_ms: 7 };
+        let carry = Carry { last_start: Some(last), ..Carry::default() };
+        let rows = runtime::rows::split(&serde_json::to_string(&carry).unwrap(), ROW_PARTS);
+        assert!(rows.contains_key("last_start"), "{rows:?}");
+        let back: Carry = serde_json::from_str(&runtime::rows::join(&rows, ROW_PARTS)).unwrap();
+        assert_eq!(back.last_start, carry.last_start);
+    }
+
     #[test_id(teo12k6)]
     #[test]
     fn the_time_of_the_last_judgement_is_not_a_stored_row() {

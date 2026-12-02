@@ -444,6 +444,7 @@ fn a_unit_start_lost_at_a_restart_is_not_counted_as_a_failed_start() {
     r.reopen(registration()).unwrap();
     r.run_until_idle().unwrap();
     assert!(!r.requested().iter().any(|q| q.name == METRIC && q.input.contains("failed")), "{:?}", r.requested());
+    assert!(!carried_body(&r).contains("\"last_start\":{"), "{}", carried_body(&r));
 }
 
 fn rig_starting(start: Result<String, String>, metric: Result<String, String>) -> TaskRig {
