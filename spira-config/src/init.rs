@@ -25,6 +25,8 @@ pub const REQUIRED: &[(&str, &str)] = &[
     ("db", "the beads database directory"),
     ("run", "the runtime state directory"),
     ("releases", "the directory releases are installed under"),
+    ("cr_tz", "the time zone, as the tz database names it, the scheduled review cadence reads its hour in"),
+    ("cr_open_hour", "the local hour (0 to 23) the next scheduled review opens"),
     ("dolt_data", "the Dolt server's data directory"),
 ];
 
@@ -127,6 +129,11 @@ pub fn render(answers: &BTreeMap<String, String>, out: &Path, reg: &Registry<'_>
     // leaves every store-served verb (create-bead among them) answering cannot-tell.
     if a.get("lc_store_path").is_none_or(|v| v.is_empty()) {
         a.insert("lc_store_path".into(), PathBuf::from(&a["run"]).join("lc-control.db").display().to_string());
+    }
+    // The tasks that read SPIRA_RELEASE from the config resolve the installed release through
+    // the stable `current` link; a declaration left empty makes each of them refuse every tick.
+    if a.get("release").is_none_or(|v| v.is_empty()) {
+        a.insert("release".into(), PathBuf::from(&a["releases"]).join("current").display().to_string());
     }
     let row_keys: Vec<&str> = HOME_REPO_ROW.iter().map(|(k, _, _)| *k).collect();
     let mut doc = crate::SpiraToml::default();
@@ -366,7 +373,7 @@ mod tests {
     fn full() -> BTreeMap<String, String> {
         parse_answers(
             concat!(
-                "# a box\ninstance = acc\nid_prefix = sp\nhome_repo = scratch\ndb = b/db\nrun = b/run\nreleases = \"b/rel\"\nspira.dolt_data = b/dolt\noperated = 0\n",
+                "# a box\ninstance = acc\nid_prefix = sp\nhome_repo = scratch\ndb = b/db\nrun = b/run\nreleases = \"b/rel\"\ncr_tz = UTC\ncr_open_hour = 6\nspira.dolt_data = b/dolt\noperated = 0\n",
                 "spira.metrics_flush_minutes = 60\nspira.gate_target_cap_mib = 81920\n",
             ),
         )
@@ -389,6 +396,22 @@ mod tests {
         a.remove("db");
         a.insert("run".into(), " ".into());
         assert_eq!(missing(&a), vec!["db", "run"]);
+        let mut b = full();
+        b.remove("cr_tz");
+        assert_eq!(missing(&b), vec!["cr_tz"]);
+    }
+
+    #[test_id(t5cadm7)]
+    #[test]
+    fn a_fresh_config_declares_the_installed_release_under_releases_unless_answered() {
+        let d = testkit::TempDir::new("spira-config-init-release");
+        let out = d.path().join("spira.toml");
+        let text = render(&full(), &out, &reg()).unwrap();
+        assert!(text.contains("release = \"b/rel/current\""), "{text}");
+        assert!(text.contains("cr_tz = \"UTC\"") && text.contains("cr_open_hour = \"6\""), "{text}");
+        let mut a = full();
+        a.insert("release".into(), "b/elsewhere".into());
+        assert!(render(&a, &out, &reg()).unwrap().contains("release = \"b/elsewhere\""));
     }
 
     #[test_id(tl3ncpm)]
