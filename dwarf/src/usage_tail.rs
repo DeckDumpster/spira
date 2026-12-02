@@ -13,8 +13,9 @@ pub struct UsageTail {
 }
 
 impl UsageTail {
-    /// Records every event line appended since the last step. A line not yet ended waits.
-    pub fn step(&mut self, now: i64) {
+    /// Records every event line appended since the last step. A line not yet ended waits,
+    /// unless this is the `last` step, when the session has ended and nothing more will end it.
+    pub fn step(&mut self, now: i64, last: bool) {
         let Ok(mut f) = std::fs::File::open(&self.trace) else { return };
         let len = f.metadata().map_or(0, |m| m.len());
         if len < self.offset {
@@ -27,8 +28,12 @@ impl UsageTail {
         if f.take(len - self.offset).read_to_end(&mut buf).is_err() {
             return;
         }
-        let Some(end) = buf.iter().rposition(|&b| b == b'\n') else { return };
-        self.offset += end as u64 + 1;
+        let end = match buf.iter().rposition(|&b| b == b'\n') {
+            _ if last => buf.len(),
+            Some(i) => i + 1,
+            None => return,
+        };
+        self.offset += end as u64;
         for line in buf[..end].split(|&b| b == b'\n') {
             if let Some(w) = claude_usage::event_windows(line) {
                 let _ = claude_usage::record(&self.run, &self.dir, &w, now);
@@ -58,6 +63,18 @@ mod tests {
         (t, trace)
     }
 
+    #[test_id(tkqo6zw)]
+    #[test]
+    fn an_unterminated_last_line_is_recorded_only_on_the_last_step() {
+        let d = testkit::TempDir::new("usage-tail");
+        let (mut t, trace) = tail(&d, Some("acc/builder"));
+        std::fs::write(&trace, line(0.2, 0.3).trim_end()).unwrap();
+        t.step(1_000, false);
+        assert!(claude_usage::read(d.path(), Path::new("acc/builder")).is_none());
+        t.step(1_001, true);
+        assert_eq!(claude_usage::read(d.path(), Path::new("acc/builder")).unwrap().five_hour.unwrap().util, 0.2);
+    }
+
     #[test_id(tye8t9p)]
     #[test]
     fn two_events_between_beats_leave_the_newest_reading_in_the_directorys_file() {
@@ -65,12 +82,12 @@ mod tests {
         let (mut t, trace) = tail(&d, Some("acc/builder"));
         let mut f = std::fs::OpenOptions::new().append(true).open(&trace).unwrap();
         f.write_all((line(0.2, 0.3) + &line(0.4, 0.5) + "{\"type\":\"assistant\"}\n").as_bytes()).unwrap();
-        t.step(1_000);
+        t.step(1_000, false);
         let r = claude_usage::read(d.path(), Path::new("acc/builder")).unwrap();
         assert_eq!((r.five_hour.unwrap().util, r.seven_day.unwrap().util), (0.4, 0.5));
         assert_eq!(r.five_hour.unwrap().observed_at, 1_000);
         f.write_all(line(0.6, 0.7).as_bytes()).unwrap();
-        t.step(1_030);
+        t.step(1_030, false);
         assert_eq!(claude_usage::read(d.path(), Path::new("acc/builder")).unwrap().five_hour.unwrap().util, 0.6);
     }
 

@@ -200,7 +200,7 @@ pub trait Beat: Send + Sync {
     fn now(&self) -> i64;
     fn trace_mtime(&self) -> i64;
     /// Takes in what the trace gained since the last call as the account's usage reading.
-    fn usage(&self, _now: i64) {}
+    fn usage(&self, _now: i64, _last: bool) {}
     /// The byte offset where the trace's last line that is not a client heartbeat ends.
     fn trace_progress(&self) -> u64;
     /// `dwarf_fuse_minutes` (an integer, or `?`).
@@ -405,18 +405,18 @@ impl Heartbeat {
             let t = Instant::now();
             while t.elapsed() < self.every {
                 if shutdown.load(Ordering::SeqCst) {
-                    b.usage(b.now());
+                    b.usage(b.now(), true);
                     return None;
                 }
                 std::thread::sleep(Duration::from_millis(20).min(self.every));
             }
             if shutdown.load(Ordering::SeqCst) {
-                b.usage(b.now());
+                b.usage(b.now(), true);
                 return None;
             }
             let cur = b.trace_mtime();
             let now = b.now();
-            b.usage(now);
+            b.usage(now, false);
             let fuse = b.fuse();
             self.renew_identity(now);
             if let Some(feed) = b.feed() {
@@ -512,8 +512,14 @@ mod tests {
         feed: Option<Arc<SessionFeed>>,
         /// The beat (1-based) from which the renewal is refused (0: never).
         refused_at: usize,
+        usage_tail: Mutex<Option<crate::usage_tail::UsageTail>>,
     }
     impl Beat for FakeBeat {
+        fn usage(&self, now: i64, last: bool) {
+            if let Some(t) = self.usage_tail.lock().unwrap().as_mut() {
+                t.step(now, last);
+            }
+        }
         fn feed(&self) -> Option<&SessionFeed> {
             self.feed.as_deref()
         }
@@ -1053,5 +1059,46 @@ mod tests {
         assert!(b.still_seen.lock().unwrap().iter().any(Option::is_some), "still before the lapse");
         assert!(!d.join("dwarf/sp-a.still").exists());
         assert_eq!(sent(), [(-PLACEHOLDER_PGID, libc::SIGTERM)]);
+    }
+
+    const EVENT: &str = concat!(
+        r#"{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":0.25,"resetsAt":9999999999},"#,
+        r#""seven_day":{"utilization":0.5,"resetsAt":9999999999}}}}"#,
+        "\n"
+    );
+
+    fn usage_beat(d: &testkit::TempDir, account: Option<&str>) -> FakeBeat {
+        std::fs::write(d.join("trace.log"), EVENT).unwrap();
+        let tail = account.map(|a| crate::usage_tail::UsageTail { trace: d.join("trace.log"), run: d.to_path_buf(), dir: PathBuf::from(a), offset: 0 });
+        FakeBeat { mtimes: Mutex::new(vec![5]), fuse: "?".into(), stop_after: 2, run: d.to_path_buf(), usage_tail: Mutex::new(tail), ..Default::default() }
+    }
+
+    #[test_id(tv4ksd1)]
+    #[test]
+    fn each_beat_records_the_trace_reading_with_the_beats_own_clock() {
+        let d = tmp("usage-beat");
+        let b = usage_beat(&d, Some("acc/builder"));
+        still_hb(&d).run(&b, &recording_stop(PLACEHOLDER_PGID), &AtomicBool::new(false));
+        let r = spira_config::claude_usage::read(&d, Path::new("acc/builder")).unwrap();
+        assert_eq!(r.five_hour.unwrap().util, 0.25);
+        assert_eq!(r.five_hour.unwrap().observed_at, 120);
+    }
+
+    #[test_id(tk69evb)]
+    #[test]
+    fn a_session_ended_before_its_first_beat_still_records_its_reading() {
+        let d = tmp("usage-short");
+        let b = usage_beat(&d, Some("acc/builder"));
+        still_hb(&d).run(&b, &recording_stop(PLACEHOLDER_PGID), &AtomicBool::new(true));
+        assert_eq!(spira_config::claude_usage::read(&d, Path::new("acc/builder")).unwrap().seven_day.unwrap().util, 0.5);
+    }
+
+    #[test_id(tdvw28n)]
+    #[test]
+    fn a_session_on_the_default_sign_in_writes_no_account_reading() {
+        let d = tmp("usage-default");
+        let b = usage_beat(&d, None);
+        still_hb(&d).run(&b, &recording_stop(PLACEHOLDER_PGID), &AtomicBool::new(false));
+        assert!(!d.join("account-reading.d").exists());
     }
 }

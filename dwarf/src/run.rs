@@ -1908,9 +1908,9 @@ impl Beat for RealBeat<'_> {
     fn now(&self) -> i64 {
         (self.clock)()
     }
-    fn usage(&self, now: i64) {
+    fn usage(&self, now: i64, last: bool) {
         if let Some(t) = self.usage.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-            t.step(now);
+            t.step(now, last);
         }
     }
     fn trace_mtime(&self) -> i64 {
