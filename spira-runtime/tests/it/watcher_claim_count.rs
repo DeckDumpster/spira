@@ -22,7 +22,7 @@ fn step(r: &LifecycleRow, actor: &str, kind: BeadEventKind) -> LifecycleRow {
 }
 
 fn claim(r: &LifecycleRow) -> LifecycleRow {
-    step(r, "dwarf-a", BeadEventKind::Claim { holder: "dwarf-a".into(), lease_until: 1, stack: Default::default(), stack_depth: 0, stack_max_depth: 4, persona: Some("builder".into()), directed: None })
+    step(r, "dwarf-a", BeadEventKind::Claim { holder: "dwarf-a".into(), lease_until: 1, stack: Default::default(), stack_depth: 0, stack_max_depth: 4, persona: Some("builder".into()), directed: None, account: None })
 }
 
 fn red(r: &LifecycleRow, by: &str, reason: GateRedReason) -> LifecycleRow {

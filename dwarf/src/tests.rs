@@ -224,6 +224,10 @@ pub(crate) mod verdict_run {
 
     /// `Run::claim()` in `mode` with `run` as SPIRA_RUN.
     fn claim_in(store: &Claimable, bd: &dyn Bd, run: &Path, mode: Mode, then: impl FnOnce(&mut Run)) -> (Vec<String>, String) {
+        claim_prepared(store, bd, run, mode, |_| {}, then)
+    }
+
+    fn claim_prepared(store: &Claimable, bd: &dyn Bd, run: &Path, mode: Mode, before: impl FnOnce(&mut Run), then: impl FnOnce(&mut Run)) -> (Vec<String>, String) {
         let mut vars = super::complete_vars();
         vars.insert("SPIRA_RUN".into(), run.display().to_string());
         vars.insert("SPIRA_REPO".into(), "shared".into());
@@ -231,6 +235,7 @@ pub(crate) mod verdict_run {
         let sink = Mute::default();
         with_run_sink(vars, bd, Dirty(vec![]), store, &|| 0, store, &sink, "", |r| {
             r.mode = mode;
+            before(r);
             r.claim_bin = "spira-claim".into();
             r.ledger = Ledger { path: ledger.clone(), dry: false };
             let _ = r.claim();
@@ -331,8 +336,24 @@ pub(crate) mod verdict_run {
         let sent = store.called(&["lc_claim_bead"]);
         assert_eq!(sent.len(), 1, "{lines:?}");
         assert_eq!((sent[0][1].as_str(), sent[0][4].as_str()), ("sp-x", "{}"));
-        assert!(sent[0].last().is_some_and(|d| d.contains("concierge")), "{sent:?}");
+        assert!(sent[0].get(8).is_some_and(|d| d.contains("concierge")), "{sent:?}");
         assert_claim_kept(&store, &ledger);
+    }
+
+    #[test_id(tj11ijt)]
+    #[test]
+    fn a_claim_sends_the_sign_in_directory_as_its_ninth_argument_and_empty_on_the_default_sign_in() {
+        let sent_for = |dir: Option<&str>| {
+            let store = Claimable { proposal: UNSTACKED, ..Default::default() };
+            let tmp = testkit::TempDir::new("dwarf-claim-account");
+            let mode = Mode::Directed(crate::direct::Direct { bead: "sp-x".into(), by: "concierge".into(), reason: "loop fix".into(), replaced: None });
+            claim_prepared(&store, &CountingBd(Default::default()), tmp.path(), mode, |r| r.s.claude_config_dir = dir.map(Into::into), |_| {});
+            store.called(&["lc_claim_bead"])
+        };
+        let (on, default) = (sent_for(Some("x/acct")), sent_for(None));
+        assert_eq!((on.len(), default.len()), (1, 1));
+        assert_eq!((on[0].len(), on[0][9].as_str()), (10, "x/acct"));
+        assert_eq!((default[0].len(), default[0][9].as_str()), (10, ""));
     }
 
     #[test_id(t4pqsut)]

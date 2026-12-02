@@ -538,7 +538,7 @@ fn sentinel_unit_start(w: &World, input: &str) -> Result<String, String> {
     let mut lc = w.lc();
     let (bead, stack) = lc.claimable(&w.script).ok_or("the dwarf found nothing ready")?;
     let (stack_depth, stack_max_depth) = if stack.is_empty() { (0, 0) } else { (1, 4) };
-    lc.apply(now, &bead, &unit, BeadEventKind::Claim { holder: unit.clone(), lease_until: ((now + DWARF_MS) / 1000) as i64 + 600, stack: stack.clone(), stack_depth, stack_max_depth, persona: None, directed: None })?;
+    lc.apply(now, &bead, &unit, BeadEventKind::Claim { holder: unit.clone(), lease_until: ((now + DWARF_MS) / 1000) as i64 + 600, stack: stack.clone(), stack_depth, stack_max_depth, persona: None, directed: None, account: None })?;
     lc.claims.push((bead.clone(), stack));
     *lc.sessions.entry(bead.clone()).or_default() += 1;
     let submits = w.bead(&bead).map_or(vec![DWARF_MS - 1], |b| b.submits.clone());

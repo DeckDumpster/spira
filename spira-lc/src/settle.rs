@@ -654,7 +654,7 @@ mod tests {
         let w = World::new();
         w.file("sp-a", "task", Some("sp-e"), &[]);
         w.ok(&["create-bead", "sp-a", "--ready"]);
-        let claim = serde_json::to_string(&lifecycle::bead::BeadEventKind::Claim { holder: "d".into(), lease_until: 1, stack: Default::default(), stack_depth: 0, stack_max_depth: 4, persona: None, directed: None }).unwrap();
+        let claim = serde_json::to_string(&lifecycle::bead::BeadEventKind::Claim { holder: "d".into(), lease_until: 1, stack: Default::default(), stack_depth: 0, stack_max_depth: 4, persona: None, directed: None, account: None }).unwrap();
         w.ok(&["event", "bead", "sp-a", "--expect", "READY", "--version", "0", "--actor", "d", "--kind", &claim]);
         let settler = installed();
         assert!(owe_reopen("sp-a"));

@@ -920,7 +920,7 @@ mod tests {
             let (id, at) = (format!("sp-{i}"), now - 5 * DAY_S + i * 60);
             let stay = 10 + i * i * 37;
             s.create(&id, Some("harness"), None, at - 1, &Request::new(&format!("c{i}"), "t", "t")).unwrap();
-            let claim = BeadEvent { expect: BeadState::Ready, version: 0, kind: BeadEventKind::Claim { holder: "d".into(), lease_until: at + 3_600, stack: Default::default(), stack_depth: 0, stack_max_depth: 0, persona: None, directed: None }, actor: "d".into(), at: Some(at) };
+            let claim = BeadEvent { expect: BeadState::Ready, version: 0, kind: BeadEventKind::Claim { holder: "d".into(), lease_until: at + 3_600, stack: Default::default(), stack_depth: 0, stack_max_depth: 0, persona: None, directed: None, account: None }, actor: "d".into(), at: Some(at) };
             s.claim(&id, &claim, &Request::new(&format!("k{i}"), "t", "t")).unwrap();
             let version = s.record(&id).unwrap().unwrap().value.row.version;
             let release = BeadEvent { expect: BeadState::Working, version, kind: BeadEventKind::Release, actor: "d".into(), at: Some(at + stay) };
@@ -987,7 +987,7 @@ mod tests {
             let s = store();
             let stay = |id: &str, from: i64, to: i64| {
                 s.create(id, Some("harness"), None, from - 1, &Request::new(&format!("c-{id}"), "t", "t")).unwrap();
-                let claim = BeadEvent { expect: BeadState::Ready, version: 0, kind: BeadEventKind::Claim { holder: "d".into(), lease_until: from + 3_600, stack: Default::default(), stack_depth: 0, stack_max_depth: 0, persona: None, directed: None }, actor: "d".into(), at: Some(from) };
+                let claim = BeadEvent { expect: BeadState::Ready, version: 0, kind: BeadEventKind::Claim { holder: "d".into(), lease_until: from + 3_600, stack: Default::default(), stack_depth: 0, stack_max_depth: 0, persona: None, directed: None, account: None }, actor: "d".into(), at: Some(from) };
                 s.claim(id, &claim, &Request::new(&format!("k-{id}"), "t", "t")).unwrap();
                 let version = s.record(id).unwrap().unwrap().value.row.version;
                 let release = BeadEvent { expect: BeadState::Working, version, kind: BeadEventKind::Release, actor: "d".into(), at: Some(to) };
@@ -1016,7 +1016,7 @@ mod tests {
         let s = store();
         let at = now - DAY_S;
         s.create("sp-a", Some("harness"), None, at - 1, &Request::new("c-a", "t", "t")).unwrap();
-        let claim = BeadEvent { expect: BeadState::Ready, version: 0, kind: BeadEventKind::Claim { holder: "d".into(), lease_until: at + 3_600, stack: Default::default(), stack_depth: 0, stack_max_depth: 0, persona: None, directed: None }, actor: "d".into(), at: Some(at) };
+        let claim = BeadEvent { expect: BeadState::Ready, version: 0, kind: BeadEventKind::Claim { holder: "d".into(), lease_until: at + 3_600, stack: Default::default(), stack_depth: 0, stack_max_depth: 0, persona: None, directed: None, account: None }, actor: "d".into(), at: Some(at) };
         s.claim("sp-a", &claim, &Request::new("k-a", "t", "t")).unwrap();
         s.fold_stays(now, 10_000).unwrap();
         let stale = crate::control::keys::stay_day("WORKING", (now - 14 * DAY_S).div_euclid(DAY_S) - 1);
@@ -1037,7 +1037,7 @@ mod tests {
     /// One bead claimed at `from` and released at `to`: a READY stay and a WORKING stay end.
     fn one_stay(s: &Store<MemBackend>, id: &str, from: i64, to: i64) {
         s.create(id, Some("harness"), None, from - 1, &Request::new(&format!("c-{id}"), "t", "t")).unwrap();
-        let claim = BeadEvent { expect: BeadState::Ready, version: 0, kind: BeadEventKind::Claim { holder: "d".into(), lease_until: from + 3_600, stack: Default::default(), stack_depth: 0, stack_max_depth: 0, persona: None, directed: None }, actor: "d".into(), at: Some(from) };
+        let claim = BeadEvent { expect: BeadState::Ready, version: 0, kind: BeadEventKind::Claim { holder: "d".into(), lease_until: from + 3_600, stack: Default::default(), stack_depth: 0, stack_max_depth: 0, persona: None, directed: None, account: None }, actor: "d".into(), at: Some(from) };
         s.claim(id, &claim, &Request::new(&format!("k-{id}"), "t", "t")).unwrap();
         let version = s.record(id).unwrap().unwrap().value.row.version;
         let release = BeadEvent { expect: BeadState::Working, version, kind: BeadEventKind::Release, actor: "d".into(), at: Some(to) };
@@ -1357,7 +1357,7 @@ mod tests {
         let s = open_on(Counting::<MemBackend>::default());
         let entered = now - 20 * DAY_S;
         s.create("sp-old", Some("harness"), None, entered - 5, &Request::new("c", "t", "t")).unwrap();
-        let claim = BeadEvent { expect: BeadState::Ready, version: 0, kind: BeadEventKind::Claim { holder: "d".into(), lease_until: entered + 3_600, stack: Default::default(), stack_depth: 0, stack_max_depth: 0, persona: None, directed: None }, actor: "d".into(), at: Some(entered) };
+        let claim = BeadEvent { expect: BeadState::Ready, version: 0, kind: BeadEventKind::Claim { holder: "d".into(), lease_until: entered + 3_600, stack: Default::default(), stack_depth: 0, stack_max_depth: 0, persona: None, directed: None, account: None }, actor: "d".into(), at: Some(entered) };
         s.claim("sp-old", &claim, &Request::new("k", "t", "t")).unwrap();
         s.contract().backend().take();
         let (rc, out) = view_rows(&s, "ops_dwell", now);

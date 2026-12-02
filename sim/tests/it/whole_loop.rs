@@ -58,7 +58,7 @@ fn tip_of(id: &str) -> String {
 
 enum Due {
     File(String),
-    Event { bead: String, actor: String, kind: BeadEventKind },
+    Event { bead: String, actor: String, kind: Box<BeadEventKind> },
 }
 
 /// The round the queue holds open: its batch, members and the worktree it was opened with.
@@ -117,7 +117,7 @@ impl Lc {
             match d {
                 Due::File(id) => self.file(at, &id),
                 Due::Event { bead, actor, kind } => {
-                    let _ = self.apply(at, &bead, &actor, kind);
+                    let _ = self.apply(at, &bead, &actor, *kind);
                 }
             }
         }
@@ -259,15 +259,15 @@ fn sentinel_unit_start(w: &World, input: &str) -> Result<String, String> {
     let unit = units::unit_name(sc::NAME, &start.key).map_err(|e| e.0)?;
     let mut lc = w.lc();
     let bead = lc.claimable(now).first().map(|r| r.bead_id.clone()).ok_or("the dwarf found nothing ready")?;
-    w.write("sentinel_unit_start", &mut lc, &bead, &unit, BeadEventKind::Claim { holder: unit.clone(), lease_until: ((now + DWARF_MS) / 1000) as i64 + 600, stack: Default::default(), stack_depth: 0, stack_max_depth: 0, persona: None, directed: None })?;
+    w.write("sentinel_unit_start", &mut lc, &bead, &unit, BeadEventKind::Claim { holder: unit.clone(), lease_until: ((now + DWARF_MS) / 1000) as i64 + 600, stack: Default::default(), stack_depth: 0, stack_max_depth: 0, persona: None, directed: None, account: None })?;
     match w.script.no_progress_snooze_ms.filter(|_| lc.released.insert(bead.clone())) {
         Some(snooze) => {
             let at = now + MIN;
             let hold = BeadEventKind::Hold { kind: lifecycle::bead::HoldKind::Wait, cause: lifecycle::reason::HoldCause::UnlandedBlocker, detail: Some(spira_store::lc_state::snooze_reason(((at + snooze) / 1000) as i64)) };
-            lc.due.push((at, Due::Event { bead: bead.clone(), actor: unit.clone(), kind: BeadEventKind::Release }));
-            lc.due.push((at, Due::Event { bead: bead.clone(), actor: unit.clone(), kind: hold }));
+            lc.due.push((at, Due::Event { bead: bead.clone(), actor: unit.clone(), kind: Box::new(BeadEventKind::Release) }));
+            lc.due.push((at, Due::Event { bead: bead.clone(), actor: unit.clone(), kind: Box::new(hold) }));
         }
-        None => lc.due.push((now + DWARF_MS - 1, Due::Event { bead: bead.clone(), actor: unit.clone(), kind: BeadEventKind::Submit { tip: tip_of(&bead) } })),
+        None => lc.due.push((now + DWARF_MS - 1, Due::Event { bead: bead.clone(), actor: unit.clone(), kind: Box::new(BeadEventKind::Submit { tip: tip_of(&bead) }) })),
     }
     lc.dwarves.insert(unit, now + DWARF_MS);
     drop(lc);
@@ -361,7 +361,7 @@ fn batcher_corpus(w: &World, input: &str) -> Result<String, String> {
         if let Some(g) = guilty {
             let now = w.now();
             let tip = tip_of(g);
-            w.lc().due.push((now + ATTRIBUTE_MS - 1, Due::Event { bead: g.into(), actor: "batcher attribute".into(), kind: BeadEventKind::GateRed { tip, reason: GateRedReason::SuitesFailed, step: None, message: None } }));
+            w.lc().due.push((now + ATTRIBUTE_MS - 1, Due::Event { bead: g.into(), actor: "batcher attribute".into(), kind: Box::new(BeadEventKind::GateRed { tip, reason: GateRedReason::SuitesFailed, step: None, message: None }) }));
         }
         let line = format!("attribution\t{}\n", serde_json::json!({ "end": "land", "members": survivors, "attribution_secs": ATTRIBUTE_MS / 1000, "mended": false }));
         w.units.script(bl::NAME, ATTRIBUTE_MS, Exit::Code(0));
