@@ -1915,7 +1915,7 @@ fn a_signed_in_directory_is_ok_with_its_subscription_and_tier() {
     let f = builder_on_its_own_account(Some(r#"{"claudeAiOauth":{"refreshToken":"r","subscriptionType":"max","rateLimitTier":"max_5x"}}"#));
     let out = check_claude_sign_ins(&f);
     assert_eq!(levels(&out), vec![Level::Ok], "{out:?}");
-    assert_eq!(out[0].msg, "builder: accounts/builder signed in (max, max_5x)");
+    assert_eq!(out[0].msg, "builder: accounts/builder signed in (max, max_5x); no reading yet");
 }
 
 #[test_id(tqsguxv)]
@@ -1927,6 +1927,36 @@ fn a_directory_with_no_sign_in_fails_with_the_login_and_unset_commands() {
     assert!(out[0].msg.contains("builder: accounts/builder holds no Claude sign-in"), "{out:?}");
     let detail = out[0].detail.as_deref().unwrap();
     assert!(detail.contains("CLAUDE_CONFIG_DIR=accounts/builder claude") && detail.contains("/login") && detail.contains("spira-config unset persona.builder.claude_config_dir"), "{detail}");
+}
+
+#[test_id(toyxw51)]
+#[test]
+fn a_signed_in_directory_line_names_both_percents_and_the_age_of_its_reading() {
+    let creds = r#"{"claudeAiOauth":{"refreshToken":"r","subscriptionType":"max","rateLimitTier":"max_5x"}}"#;
+    let f = builder_on_its_own_account(Some(creds));
+    f.set("SPIRA_RUN", "run-fixture");
+    let seen = spira_config::vtime::now_epoch() as i64 - 240;
+    let body = format!(
+        r#"{{"dir":"accounts/builder","five_hour":{{"util":0.34,"resets_at":{},"observed_at":{seen}}},"seven_day":{{"util":0.61,"resets_at":{},"observed_at":{seen}}}}}"#,
+        seen + 9000,
+        seen + 90000
+    );
+    let path = spira_config::claude_usage::reading_path(Path::new("run-fixture"), Path::new("accounts/builder"));
+    f.contents.borrow_mut().insert(path, body);
+    let out = check_claude_sign_ins(&f);
+    assert_eq!(levels(&out), vec![Level::Ok], "{out:?}");
+    assert!(out[0].msg.ends_with("last reading 34% 5h / 61% 7d, 4m ago"), "{out:?}");
+}
+
+#[test_id(to8mpcs)]
+#[test]
+fn a_signed_in_directory_with_no_reading_says_so_and_stays_ok() {
+    let creds = r#"{"claudeAiOauth":{"refreshToken":"r"}}"#;
+    let f = builder_on_its_own_account(Some(creds));
+    f.set("SPIRA_RUN", "run-fixture");
+    let out = check_claude_sign_ins(&f);
+    assert_eq!(levels(&out), vec![Level::Ok], "{out:?}");
+    assert!(out[0].msg.ends_with("no reading yet"), "{out:?}");
 }
 
 #[test_id(tqydm63)]

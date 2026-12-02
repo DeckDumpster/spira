@@ -34,6 +34,7 @@ pub mod direct;
 pub mod sweep;
 pub mod teardown;
 pub mod trace;
+pub mod usage_tail;
 pub mod util;
 pub mod verdict;
 pub mod worktree;

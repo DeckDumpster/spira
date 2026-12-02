@@ -1,0 +1,102 @@
+//! A session's trace read for `rate_limit_event` lines, each recorded as its Claude config
+//! directory's last usage reading.
+
+use spira_config::claude_usage;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::PathBuf;
+
+pub struct UsageTail {
+    pub trace: PathBuf,
+    pub run: PathBuf,
+    pub dir: PathBuf,
+    pub offset: u64,
+}
+
+impl UsageTail {
+    /// Records every event line appended since the last step. A line not yet ended waits,
+    /// unless this is the `last` step, when the session has ended and nothing more will end it.
+    pub fn step(&mut self, now: i64, last: bool) {
+        let Ok(mut f) = std::fs::File::open(&self.trace) else { return };
+        let len = f.metadata().map_or(0, |m| m.len());
+        if len < self.offset {
+            self.offset = 0;
+        }
+        if f.seek(SeekFrom::Start(self.offset)).is_err() {
+            return;
+        }
+        let mut buf = Vec::new();
+        if f.take(len - self.offset).read_to_end(&mut buf).is_err() {
+            return;
+        }
+        let end = match buf.iter().rposition(|&b| b == b'\n') {
+            _ if last => buf.len(),
+            Some(i) => i + 1,
+            None => return,
+        };
+        self.offset += end as u64;
+        for line in buf[..end].split(|&b| b == b'\n') {
+            if let Some(w) = claude_usage::event_windows(line) {
+                let _ = claude_usage::record(&self.run, &self.dir, &w, now);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::path::Path;
+
+    const FAR: i64 = 9_999_999_999;
+
+    fn line(five: f64, seven: f64) -> String {
+        format!(
+            r#"{{"type":"rate_limit_event","rate_limit_info":{{"unifiedWindows":{{"five_hour":{{"utilization":{five},"resetsAt":{FAR}}},"seven_day":{{"utilization":{seven},"resetsAt":{FAR}}}}}}}}}"#
+        ) + "\n"
+    }
+
+    fn tail(d: &testkit::TempDir, dir: Option<&str>) -> (UsageTail, PathBuf) {
+        let trace = d.path().join("trace.log");
+        std::fs::write(&trace, "").unwrap();
+        let t = UsageTail { trace: trace.clone(), run: d.path().to_path_buf(), dir: PathBuf::from(dir.unwrap_or("acc/none")), offset: 0 };
+        (t, trace)
+    }
+
+    #[test_id(tkqo6zw)]
+    #[test]
+    fn an_unterminated_last_line_is_recorded_only_on_the_last_step() {
+        let d = testkit::TempDir::new("usage-tail");
+        let (mut t, trace) = tail(&d, Some("acc/builder"));
+        std::fs::write(&trace, line(0.2, 0.3).trim_end()).unwrap();
+        t.step(1_000, false);
+        assert!(claude_usage::read(d.path(), Path::new("acc/builder")).is_none());
+        t.step(1_001, true);
+        assert_eq!(claude_usage::read(d.path(), Path::new("acc/builder")).unwrap().five_hour.unwrap().util, 0.2);
+    }
+
+    #[test_id(tye8t9p)]
+    #[test]
+    fn two_events_between_beats_leave_the_newest_reading_in_the_directorys_file() {
+        let d = testkit::TempDir::new("usage-tail");
+        let (mut t, trace) = tail(&d, Some("acc/builder"));
+        let mut f = std::fs::OpenOptions::new().append(true).open(&trace).unwrap();
+        f.write_all((line(0.2, 0.3) + &line(0.4, 0.5) + "{\"type\":\"assistant\"}\n").as_bytes()).unwrap();
+        t.step(1_000, false);
+        let r = claude_usage::read(d.path(), Path::new("acc/builder")).unwrap();
+        assert_eq!((r.five_hour.unwrap().util, r.seven_day.unwrap().util), (0.4, 0.5));
+        assert_eq!(r.five_hour.unwrap().observed_at, 1_000);
+        f.write_all(line(0.6, 0.7).as_bytes()).unwrap();
+        t.step(1_030, false);
+        assert_eq!(claude_usage::read(d.path(), Path::new("acc/builder")).unwrap().five_hour.unwrap().util, 0.6);
+    }
+
+    #[test_id(tublch7)]
+    #[test]
+    fn a_session_on_no_account_directory_writes_nothing_under_account_reading() {
+        let d = testkit::TempDir::new("usage-tail");
+        let beat = crate::run::usage_tail_for(None, d.path().join("trace.log"), d.path().to_path_buf());
+        assert!(beat.is_none());
+        assert!(!d.path().join("account-reading.d").exists());
+    }
+}

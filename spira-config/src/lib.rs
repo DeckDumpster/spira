@@ -56,6 +56,7 @@ pub mod cite;
 pub mod cockpit_hooks;
 pub mod claude_channel;
 pub mod claude_signin;
+pub mod claude_usage;
 pub mod build;
 pub mod build_dir;
 pub mod runes;

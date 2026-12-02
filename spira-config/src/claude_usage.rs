@@ -1,0 +1,180 @@
+//! A Claude account's usage windows as read from `rate_limit_event` lines in session traces,
+//! and the last reading kept per config directory under `<run>/account-reading.d`.
+
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+
+pub struct Window {
+    pub util: Option<f64>,
+    pub reset: Option<i64>,
+}
+
+pub fn win_vals(w: &Value, now: i64) -> Window {
+    let u = w.get("utilization").and_then(|v| if v.is_boolean() { None } else { v.as_f64() });
+    let r = w.get("resetsAt").and_then(|v| if v.is_boolean() { None } else { v.as_f64() });
+    match (u, r) {
+        (Some(u), Some(r)) if (0.0..=1.0).contains(&u) && (r as i64) > now => Window { util: Some(u), reset: Some(r as i64) },
+        _ => Window { util: None, reset: None },
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Held {
+    pub util: f64,
+    pub reset: i64,
+    pub observed_at: i64,
+}
+
+impl Held {
+    pub fn to_json(self) -> Value {
+        serde_json::json!({"util": self.util, "resets_at": self.reset, "observed_at": self.observed_at})
+    }
+
+    pub fn from_json(v: &Value) -> Option<Held> {
+        Some(Held { util: v.get("util")?.as_f64()?, reset: v.get("resets_at")?.as_i64()?, observed_at: v.get("observed_at")?.as_i64()? })
+    }
+}
+
+/// A trace written to last may hold an old event, and events carry no time. Utilization only
+/// rises inside a window, so the current reading is the highest one of the latest window.
+/// Answers whether `raw` was a reading at all.
+pub fn offer(held: &mut Option<Held>, raw: &Value, observed_at: i64, now: i64) -> bool {
+    let Window { util: Some(util), reset: Some(reset) } = win_vals(raw, now) else { return false };
+    match held {
+        Some(h) if (reset, util) < (h.reset, h.util) => {}
+        Some(h) if (reset, util) == (h.reset, h.util) => h.observed_at = h.observed_at.max(observed_at),
+        _ => *held = Some(Held { util, reset, observed_at }),
+    }
+    true
+}
+
+/// The `(five_hour, seven_day)` windows of one trace line that is a `rate_limit_event`.
+pub fn event_windows(line: &[u8]) -> Option<(Option<Value>, Option<Value>)> {
+    const MARK: &[u8] = b"\"rate_limit_event\"";
+    if !line.windows(MARK.len()).any(|w| w == MARK) {
+        return None;
+    }
+    let d: Value = serde_json::from_slice(line.trim_ascii()).ok()?;
+    if d.get("type").and_then(Value::as_str) != Some("rate_limit_event") {
+        return None;
+    }
+    let uw = d.get("rate_limit_info")?.get("unifiedWindows")?;
+    Some((uw.get("five_hour").cloned(), uw.get("seven_day").cloned()))
+}
+
+/// One file-name-safe key per config directory.
+pub fn account_key(dir: &Path) -> String {
+    dir.to_string_lossy().replace('/', "%")
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Reading {
+    pub five_hour: Option<Held>,
+    pub seven_day: Option<Held>,
+}
+
+/// Where `dir`'s reading is kept under `run`.
+pub fn reading_path(run: &Path, dir: &Path) -> PathBuf {
+    run.join("account-reading.d").join(account_key(dir))
+}
+
+/// The last reading recorded for `dir`; `None` when there is none or the file is unreadable.
+pub fn read(run: &Path, dir: &Path) -> Option<Reading> {
+    parse(&std::fs::read(reading_path(run, dir)).ok()?)
+}
+
+/// A reading file's bytes as a reading; `None` when they are not one.
+pub fn parse(bytes: &[u8]) -> Option<Reading> {
+    let v: Value = serde_json::from_slice(bytes).ok()?;
+    Some(Reading {
+        five_hour: v.get("five_hour").and_then(Held::from_json),
+        seven_day: v.get("seven_day").and_then(Held::from_json),
+    })
+}
+
+/// Merges one event's windows into `dir`'s reading and writes it atomically. A window the
+/// event lacks keeps its stored value. Nothing is written when the event holds no reading.
+pub fn record(run: &Path, dir: &Path, windows: &(Option<Value>, Option<Value>), now: i64) -> std::io::Result<()> {
+    let mut cur = read(run, dir).unwrap_or_default();
+    let mut found = false;
+    for (held, raw) in [(&mut cur.five_hour, &windows.0), (&mut cur.seven_day, &windows.1)] {
+        if let Some(raw) = raw {
+            found |= offer(held, raw, now, now);
+        }
+    }
+    if !found {
+        return Ok(());
+    }
+    let path = reading_path(run, dir);
+    let parent = path.parent().expect("reading file has a parent");
+    std::fs::create_dir_all(parent)?;
+    let body = serde_json::json!({
+        "dir": dir.to_string_lossy(),
+        "five_hour": cur.five_hour.map(Held::to_json),
+        "seven_day": cur.seven_day.map(Held::to_json),
+    });
+    let tmp = parent.join(format!(".{}.{}.tmp", account_key(dir), std::process::id()));
+    std::fs::write(&tmp, serde_json::to_vec(&body).expect("json serialises"))?;
+    std::fs::rename(&tmp, &path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: i64 = 1_000;
+    const FAR: i64 = 9_999_999_999;
+
+    fn event(five: Option<(f64, i64)>, seven: Option<(f64, i64)>) -> (Option<Value>, Option<Value>) {
+        let w = |x: Option<(f64, i64)>| x.map(|(u, r)| serde_json::json!({"utilization": u, "resetsAt": r}));
+        (w(five), w(seven))
+    }
+
+    #[test_id(t1q4cb7)]
+    #[test]
+    fn recording_an_event_creates_only_that_directorys_file_with_both_windows() {
+        let run = testkit::TempDir::new("usage");
+        let (a, b) = (Path::new("acc/a"), Path::new("acc/b"));
+        record(run.path(), a, &event(Some((0.34, FAR)), Some((0.61, FAR))), NOW).unwrap();
+        let r = read(run.path(), a).unwrap();
+        assert_eq!(r.five_hour, Some(Held { util: 0.34, reset: FAR, observed_at: NOW }));
+        assert_eq!(r.seven_day, Some(Held { util: 0.61, reset: FAR, observed_at: NOW }));
+        assert!(!reading_path(run.path(), b).exists());
+    }
+
+    #[test_id(txp5de6)]
+    #[test]
+    fn an_event_with_only_seven_day_keeps_the_stored_five_hour() {
+        let run = testkit::TempDir::new("usage");
+        let a = Path::new("acc/a");
+        record(run.path(), a, &event(Some((0.34, FAR)), Some((0.61, FAR))), NOW).unwrap();
+        record(run.path(), a, &event(None, Some((0.70, FAR))), NOW + 5).unwrap();
+        let r = read(run.path(), a).unwrap();
+        assert_eq!(r.five_hour.unwrap().util, 0.34);
+        assert_eq!(r.seven_day, Some(Held { util: 0.70, reset: FAR, observed_at: NOW + 5 }));
+    }
+
+    #[test_id(tc1wooc)]
+    #[test]
+    fn a_lower_reading_in_the_same_window_loses_and_a_later_window_wins() {
+        let run = testkit::TempDir::new("usage");
+        let a = Path::new("acc/a");
+        record(run.path(), a, &event(Some((0.50, FAR)), None), NOW).unwrap();
+        record(run.path(), a, &event(Some((0.20, FAR)), None), NOW + 1).unwrap();
+        assert_eq!(read(run.path(), a).unwrap().five_hour.unwrap().util, 0.50);
+        record(run.path(), a, &event(Some((0.05, FAR + 1)), None), NOW + 2).unwrap();
+        let h = read(run.path(), a).unwrap().five_hour.unwrap();
+        assert_eq!((h.util, h.reset), (0.05, FAR + 1));
+    }
+
+    #[test_id(t1gg3ju)]
+    #[test]
+    fn a_corrupt_file_reads_as_none() {
+        let run = testkit::TempDir::new("usage");
+        let a = Path::new("acc/a");
+        let f = reading_path(run.path(), a);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(&f, b"{not json").unwrap();
+        assert_eq!(read(run.path(), a), None);
+    }
+}

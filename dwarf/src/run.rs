@@ -1859,6 +1859,7 @@ impl<'a> Run<'a> {
             clock: self.d.clock,
             repos: self.conf.repos.clone(),
             feed: self.s.feed.clone(),
+            usage: std::sync::Mutex::new(usage_tail_for(self.s.claude_config_dir.as_deref(), self.s.logf.clone().unwrap_or_default(), self.conf.run.clone())),
         };
         let stop = Arc::clone(&self.stop);
         let shutdown = Arc::clone(&self.hb_shutdown);
@@ -1895,11 +1896,22 @@ pub struct RealBeat<'a> {
     /// `Registry` is cheap to clone (a repo-map's rows, a handful of strings).
     pub repos: spira_config::repos::Registry,
     pub feed: Option<Arc<SessionFeed>>,
+    pub usage: std::sync::Mutex<Option<crate::usage_tail::UsageTail>>,
+}
+
+/// The reader of a session's trace for its account's usage; `None` on the default sign-in.
+pub fn usage_tail_for(dir: Option<&Path>, trace: PathBuf, run: PathBuf) -> Option<crate::usage_tail::UsageTail> {
+    dir.map(|d| crate::usage_tail::UsageTail { trace, run, dir: d.to_path_buf(), offset: 0 })
 }
 
 impl Beat for RealBeat<'_> {
     fn now(&self) -> i64 {
         (self.clock)()
+    }
+    fn usage(&self, now: i64, last: bool) {
+        if let Some(t) = self.usage.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            t.step(now, last);
+        }
     }
     fn trace_mtime(&self) -> i64 {
         session::mtime(&self.logf)
