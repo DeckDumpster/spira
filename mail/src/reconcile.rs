@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use crate::lc;
 use crate::maildir;
 use crate::message;
-use crate::sendmail::{find_message_by_id, first_paragraph};
+use crate::sendmail::first_paragraph;
 
 pub const WINDOW_S: u64 = 3 * 86_400;
 
@@ -104,42 +104,81 @@ pub struct Pending {
 /// Every reply in `mail_root`'s mailboxes younger than [`WINDOW_S`] whose ledger under
 /// `state_dir` is not `complete`: `new/` before `cur/`, one per Message-ID.
 pub fn pending(mail_root: &Path, state_dir: &Path, now_s: u64) -> Vec<Pending> {
+    pending_with(mail_root, state_dir, now_s, &mut |p| fs::read_to_string(p).ok())
+}
+
+fn strip_angle_brackets(s: &str) -> String {
+    s.chars().filter(|c| *c != '<' && *c != '>').collect()
+}
+
+type TextCache = std::collections::HashMap<PathBuf, Option<String>>;
+
+fn text_of(f: &Path, in_window: bool, cache: &mut TextCache, read: &mut dyn FnMut(&Path) -> Option<String>) -> Option<String> {
+    if let Some(t) = cache.get(f) {
+        return t.clone();
+    }
+    let t = read(f);
+    if in_window {
+        cache.insert(f.to_path_buf(), t.clone());
+    }
+    t
+}
+
+/// Message-ID → the original `find_message_by_id` would return, over `files` in its order.
+fn original_index(files: &[PathBuf], now_s: u64, cache: &mut TextCache, read: &mut dyn FnMut(&Path) -> Option<String>) -> std::collections::HashMap<String, Orig> {
+    let mut index = std::collections::HashMap::new();
+    for f in files {
+        let in_window = now_s.saturating_sub(maildir::mtime_secs(f)) <= WINDOW_S;
+        let text = text_of(f, in_window, cache, read).unwrap_or_default();
+        let id = strip_angle_brackets(&message::header_ci_before_blank(&text, "message-id"));
+        if !id.is_empty() {
+            index.entry(id).or_insert_with(|| Orig::read(&text));
+        }
+    }
+    index
+}
+
+fn pending_with(mail_root: &Path, state_dir: &Path, now_s: u64, read: &mut dyn FnMut(&Path) -> Option<String>) -> Vec<Pending> {
     let mut out = vec![];
     let mut mailboxes: Vec<String> = fs::read_dir(mail_root).into_iter().flatten().filter_map(|e| e.ok()).filter(|e| e.path().is_dir()).filter_map(|e| e.file_name().into_string().ok()).collect();
     mailboxes.sort();
+    let mut files = vec![];
     for sub in ["new", "cur"] {
         for mbox in &mailboxes {
-            for f in maildir::sorted_entries(&mail_root.join(mbox).join(sub)) {
-                if now_s.saturating_sub(maildir::mtime_secs(&f)) > WINDOW_S {
-                    continue;
-                }
-                let Ok(text) = fs::read_to_string(&f) else { continue };
-                if message::header_ci_before_blank(&text, "in-reply-to").is_empty() || is_revision(&text) {
-                    continue;
-                }
-                let own: String = message::header_ci_before_blank(&text, "message-id").chars().filter(|c| *c != '<' && *c != '>').collect();
-                let key = if own.is_empty() { f.file_name().and_then(|n| n.to_str()).unwrap_or("").split(':').next().unwrap_or("").to_string() } else { own };
-                if key.is_empty() || out.iter().any(|p: &Pending| p.key == key) {
-                    continue;
-                }
-                let done = Done::load(state_dir, &key);
-                if done.has("complete") {
-                    continue;
-                }
-                let in_reply_to: String = message::header_ci_before_blank(&text, "in-reply-to").chars().filter(|c| *c != '<' && *c != '>').collect();
-                let orig = find_message_by_id(mail_root, &in_reply_to).map(|p| Orig::read(&fs::read_to_string(p).unwrap_or_default()));
-                let mut para = first_paragraph(&text);
-                if para.is_empty() {
-                    para = format!("answered by mail <{in_reply_to}> \"{}\" (reply body empty)", orig.as_ref().map(|o| o.subject.as_str()).unwrap_or_default());
-                }
-                let mut fails = std::collections::BTreeMap::new();
-                for l in &done.failures {
-                    *fails.entry(l.trim_start_matches("fail:").to_string()).or_insert(0u32) += 1;
-                }
-                let lines = done.lines.iter().filter(|l| !l.starts_with("fail:")).cloned().collect();
-                out.push(Pending { key, in_reply_to, actor: lc::actor_of(&message::header_ci_before_blank(&text, "from"), "operator"), para, orig, done: lines, fails });
-            }
+            files.extend(maildir::sorted_entries(&mail_root.join(mbox).join(sub)));
         }
+    }
+    let mut cache = TextCache::new();
+    let mut index: Option<std::collections::HashMap<String, Orig>> = None;
+    for f in &files {
+        if now_s.saturating_sub(maildir::mtime_secs(f)) > WINDOW_S {
+            continue;
+        }
+        let Some(text) = text_of(f, true, &mut cache, read) else { continue };
+        if message::header_ci_before_blank(&text, "in-reply-to").is_empty() || is_revision(&text) {
+            continue;
+        }
+        let own = strip_angle_brackets(&message::header_ci_before_blank(&text, "message-id"));
+        let key = if own.is_empty() { f.file_name().and_then(|n| n.to_str()).unwrap_or("").split(':').next().unwrap_or("").to_string() } else { own };
+        if key.is_empty() || out.iter().any(|p: &Pending| p.key == key) {
+            continue;
+        }
+        let done = Done::load(state_dir, &key);
+        if done.has("complete") {
+            continue;
+        }
+        let in_reply_to = strip_angle_brackets(&message::header_ci_before_blank(&text, "in-reply-to"));
+        let orig = if in_reply_to.is_empty() { None } else { index.get_or_insert_with(|| original_index(&files, now_s, &mut cache, read)).get(&in_reply_to).cloned() };
+        let mut para = first_paragraph(&text);
+        if para.is_empty() {
+            para = format!("answered by mail <{in_reply_to}> \"{}\" (reply body empty)", orig.as_ref().map(|o| o.subject.as_str()).unwrap_or_default());
+        }
+        let mut fails = std::collections::BTreeMap::new();
+        for l in &done.failures {
+            *fails.entry(l.trim_start_matches("fail:").to_string()).or_insert(0u32) += 1;
+        }
+        let lines = done.lines.iter().filter(|l| !l.starts_with("fail:")).cloned().collect();
+        out.push(Pending { key, in_reply_to, actor: lc::actor_of(&message::header_ci_before_blank(&text, "from"), "operator"), para, orig, done: lines, fails });
     }
     out
 }
@@ -154,7 +193,7 @@ mod tests {
     use super::*;
     use crate::bead::fake::FakeBd;
     use crate::bead::BdOut;
-    use crate::sendmail::sendmail;
+    use crate::sendmail::{find_message_by_id, sendmail};
 
     struct Fx {
         d: testkit::TempDir,
@@ -260,5 +299,66 @@ mod tests {
         fx.reply(&q, "ans-1", "");
         let para = fx.pending().remove(0).para;
         assert!(para.contains(&q) && para.contains("May I?"), "{para}");
+    }
+
+    #[test_id(t509m9g)]
+    #[test]
+    fn a_pass_reads_each_mail_file_once_and_no_aged_file_once_every_reply_is_complete() {
+        let fx = Fx::new();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        for _ in 0..300 {
+            fx.question("archive", "");
+        }
+        let aged = std::time::SystemTime::now() - std::time::Duration::from_secs(WINDOW_S + 3600);
+        let mut aged_paths = vec![];
+        for sub in ["new", "cur"] {
+            for f in maildir::sorted_entries(&fx.root().join("archive").join(sub)) {
+                fs::File::open(&f).unwrap().set_modified(aged).unwrap();
+                aged_paths.push(f);
+            }
+        }
+        assert_eq!(aged_paths.len(), 300);
+        let qs: Vec<String> = (0..5).map(|_| fx.question("operator", "")).collect();
+        for (i, q) in qs.iter().enumerate() {
+            fx.reply(q, &format!("r{i}"), "yes");
+        }
+        let counts = |reads: &std::collections::HashMap<PathBuf, u32>| reads.values().copied().max().unwrap_or(0);
+        let mut reads = std::collections::HashMap::new();
+        let got = pending_with(&fx.root(), &fx.state(), now, &mut |p| {
+            *reads.entry(p.to_path_buf()).or_insert(0u32) += 1;
+            fs::read_to_string(p).ok()
+        });
+        assert_eq!(got.len(), 5);
+        assert!(got.iter().all(|p| p.orig.as_ref().is_some_and(|o| o.kind == "question")));
+        assert_eq!(counts(&reads), 1, "a path was read more than once");
+
+        for p in &got {
+            mark(&fx.state(), &p.key, "complete");
+        }
+        let mut reads = std::collections::HashMap::new();
+        let got = pending_with(&fx.root(), &fx.state(), now, &mut |p| {
+            *reads.entry(p.to_path_buf()).or_insert(0u32) += 1;
+            fs::read_to_string(p).ok()
+        });
+        assert!(got.is_empty());
+        assert!(aged_paths.iter().all(|p| !reads.contains_key(p)));
+    }
+
+    #[test_id(t74c2y9)]
+    #[test]
+    fn the_original_of_a_reply_is_the_new_copy_before_the_cur_copy_of_its_message_id() {
+        let fx = Fx::new();
+        let root = fx.root();
+        let msg = |subject: &str| format!("From: B <b@spira>\nSubject: {subject}\nX-Spira-Kind: question\nMessage-ID: <dup@spira>\n\nq\n");
+        for (mbox, sub, subject) in [("a", "cur", "from-a-cur"), ("b", "new", "from-b-new")] {
+            fs::create_dir_all(root.join(mbox).join(sub)).unwrap();
+            fs::write(root.join(mbox).join(sub).join("m1"), msg(subject)).unwrap();
+        }
+        fx.reply("dup", "r1", "yes");
+        let got = fx.pending();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].orig.as_ref().unwrap().subject, "from-b-new");
+        let first = find_message_by_id(&root, "dup@spira").unwrap();
+        assert!(first.starts_with(root.join("b")));
     }
 }
