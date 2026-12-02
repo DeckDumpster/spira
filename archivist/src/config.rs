@@ -4,6 +4,15 @@
 //! naming the key; this file carries no default of its own (per Ryan 2026-10-05, one
 //! source of config).
 
+use std::path::PathBuf;
+
+pub const RUNE: &str = "archivist";
+
+/// The archivist's own sign-in directory, or a refusal naming the key: never the default sign-in.
+pub fn sign_in() -> Result<Option<PathBuf>, String> {
+    dwarf::restrict::sign_in_dir(RUNE, &spira_config::process::spec()?)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Env {
     pub db: String,
@@ -24,6 +33,7 @@ pub struct Env {
     pub timeout_retries: u32,
     pub fail_retries: u32,
     pub fail_backoff: u64,
+    pub claude_config_dir: Option<PathBuf>,
 }
 
 impl Env {
@@ -38,10 +48,13 @@ impl Env {
 /// the configured meaning "no wiki configured", not a fallback this crate invents, so it
 /// becomes `None` rather than `Some(String::new())`.
 pub fn resolve() -> Result<Env, String> {
-    from_lookup(&|k| spira_config::process::cfg(k))
+    let mut env = from_lookup(&|k| spira_config::process::cfg(k))?;
+    env.claude_config_dir = sign_in()?;
+    Ok(env)
 }
 
-/// [`resolve`] over any lookup: the scheduler's task hands in the config it pinned at boot.
+/// [`resolve`] over any lookup, with no sign-in directory: the scheduler's task hands in the
+/// config it pinned at boot and fills the sign-in itself.
 pub fn from_lookup(get: &dyn Fn(&str) -> Result<String, String>) -> Result<Env, String> {
     let num = |k: &str| -> Result<u64, String> { get(k)?.trim().parse().map_err(|e| format!("{k}: {e}")) };
     let wiki = get("SPIRA_WIKI")?;
@@ -64,5 +77,6 @@ pub fn from_lookup(get: &dyn Fn(&str) -> Result<String, String>) -> Result<Env, 
         timeout_retries: num("SPIRA_ARCHIVIST_TIMEOUT_RETRIES")? as u32,
         fail_retries: num("SPIRA_ARCHIVIST_FAIL_RETRIES")? as u32,
         fail_backoff: num("SPIRA_ARCHIVIST_FAIL_BACKOFF")?,
+        claude_config_dir: None,
     })
 }

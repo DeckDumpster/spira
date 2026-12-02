@@ -224,6 +224,7 @@ pub fn archive(seam: &dyn Seam, cfg: &Env, arc: &Path, sid: &str, tp: &Path, at:
         logfile: &p.logf,
         cwd: &arc.join("cwd"),
         mail_from: MAIL_FROM,
+        claude_config_dir: cfg.claude_config_dir.as_deref(),
     };
     let rc = seam.run_agent(&spec);
     let committed = commit_after(cfg, sid, p.before);
@@ -772,6 +773,24 @@ mod tests {
             timeout_retries: 3,
             fail_retries: 3,
             fail_backoff: 600,
+            claude_config_dir: None,
+        }
+    }
+
+    #[test_id(twcpwpk)]
+    #[test]
+    fn archive_hands_the_session_the_configured_sign_in_directory() {
+        for dir in [Some(PathBuf::from("/acct/archivist")), None] {
+            let tmp = testkit::TempDir::new("archivist-signin");
+            let arc = tmp.join("archivist");
+            std::fs::create_dir_all(arc.join("cwd")).unwrap();
+            let tp = tmp.join("t.jsonl");
+            std::fs::write(&tp, "").unwrap();
+            std::fs::write(tmp.join("archivist.md"), "prompt").unwrap();
+            let seam = FakeSeam::new();
+            let cfg = Env { claude_config_dir: dir.clone(), runes: tmp.display().to_string(), ..cfg() };
+            archive(&seam, &cfg, &arc, "s1", &tp, 1, "0", "why", false);
+            assert_eq!(*seam.agent_dirs.borrow(), vec![dir]);
         }
     }
 

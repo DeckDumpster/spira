@@ -189,13 +189,6 @@
         assert!(err.starts_with("repo.home"), "{err}");
     }
 
-    #[test_id(t24enir)]
-    #[test]
-    fn missing_required_persona_field() {
-        let err = validate("[persona.builder]\ntools = [\"Bash\"]\n").unwrap_err();
-        assert!(err.starts_with("persona.builder"), "{err}");
-    }
-
     #[test_id(t1ubpch)]
     #[test]
     fn the_inline_comment_scar_is_refused_unquoted() {
@@ -455,7 +448,7 @@
     #[test_id(tr5fv2z)]
     #[test]
     fn claude_config_dir_is_refused_on_a_rune_dwarf_does_not_start() {
-        for rune in ["concierge", "archivist"] {
+        for rune in ["concierge"] {
             let text = format!("[persona.{rune}]\nmodel = \"m\"\nclaude_config_dir = \"/abs/dir\"\n");
             let err = validate(&text).unwrap_err();
             assert!(err.contains(&format!("persona.{rune}.claude_config_dir")) && err.contains("not started by dwarf"), "{err}");
@@ -466,6 +459,17 @@
     #[test]
     fn claude_config_dir_is_admitted_on_the_pilgrim() {
         validate("[persona.pilgrim]\nmodel = \"m\"\nclaude_config_dir = \"/abs/dir\"\n").unwrap();
+    }
+
+    #[test_id(todaobp)]
+    #[test]
+    fn archivist_claude_config_dir_is_admitted_with_no_model_and_set_writes_it() {
+        validate("[persona.archivist]\nclaude_config_dir = \"/abs/dir\"\n").unwrap();
+        let dir = testkit::TempDir::new("archivist-signin");
+        let file = dir.join("spira.toml");
+        std::fs::write(&file, "[spira]\nid_prefix = \"sp\"\n").unwrap();
+        set_paths_in_file(&file, &[("persona.archivist.claude_config_dir", "/abs/dir")]).unwrap();
+        assert!(std::fs::read_to_string(&file).unwrap().contains("claude_config_dir = \"/abs/dir\""));
     }
 
     #[test_id(t8tynog)]

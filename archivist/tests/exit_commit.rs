@@ -27,6 +27,7 @@ fn env(wiki: &Path) -> Env {
         timeout_retries: 3,
         fail_retries: 3,
         fail_backoff: 600,
+        claude_config_dir: None,
     }
 }
 

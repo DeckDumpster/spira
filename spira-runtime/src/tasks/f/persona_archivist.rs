@@ -508,10 +508,11 @@ fn parse<T: serde::de::DeserializeOwned>(input: &str) -> Result<Pinned<T>, Strin
 
 /// The archivist's config from the pinned map, its state directory and its seam.
 fn setup(cfg: &BTreeMap<String, String>) -> Result<(archivist::config::Env, PathBuf, archivist::seam::RealSeam), String> {
-    let env = archivist::config::from_lookup(&|k| cfg.get(k).cloned().ok_or_else(|| format!("{k} is not pinned")))?;
+    let mut env = archivist::config::from_lookup(&|k| cfg.get(k).cloned().ok_or_else(|| format!("{k} is not pinned")))?;
+    env.claude_config_dir = archivist::config::sign_in()?;
     let arc = Path::new(&env.run).join("archivist");
     let home = spira_config::resolve::locate_home_for_process()?;
-    let seam = archivist::seam::RealSeam { lib_sh: home.join("lib.sh"), meter: env.meter() };
+    let seam = archivist::seam::RealSeam { lib_sh: home.join("lib.sh"), meter: env.meter(), own_dir: env.claude_config_dir.clone() };
     Ok((env, arc, seam))
 }
 
@@ -555,6 +556,24 @@ fn before_file(arc: &Path, sid: &str) -> PathBuf {
     arc.join(format!("{sid}.wiki-before.json"))
 }
 
+/// The environment the brief's unit starts with.
+pub fn unit_env(prepared: &archivist::run::Prepared, env: &archivist::config::Env) -> Vec<(String, String)> {
+    let mut unit_env = vec![
+        ("SPIRA_MAIL_FROM".to_string(), archivist::run::MAIL_FROM.to_string()),
+        ("SPIRA_WORK_ACTOR".to_string(), "archivist".to_string()),
+        ("SPIRA_ARCHIVIST_SECS".to_string(), prepared.timeout_secs.to_string()),
+        ("SPIRA_ARCHIVIST_TASK".to_string(), prepared.taskfile.display().to_string()),
+        ("SPIRA_ARCHIVIST_LOG".to_string(), prepared.logf.display().to_string()),
+    ];
+    if let Some(w) = env.wiki.as_deref() {
+        unit_env.push(("SPIRA_WIKI".to_string(), w.to_string()));
+    }
+    if let Some(d) = env.claude_config_dir.as_deref() {
+        unit_env.push(dwarf::restrict::sign_in_pair(d));
+    }
+    unit_env
+}
+
 /// `persona.archivist.brief`: both locks for the brief, the state `sweeping`, the prompt, the
 /// two files, the wiki's snapshot (kept beside the session's state for the commit) and the
 /// argv: `/bin/sh -c 'exec timeout <secs> <agent> <args…> <task >log 2>&1'`, as
@@ -585,16 +604,7 @@ pub fn run_brief(_: &Effects, _key: &str, s: &EffectSpec) -> Result<String, Stri
     }
     let mut argv = vec![system_paths::BIN_SH.to_string(), "-c".to_string(), "exec timeout \"$SPIRA_ARCHIVIST_SECS\" \"$0\" \"$@\" <\"$SPIRA_ARCHIVIST_TASK\" >\"$SPIRA_ARCHIVIST_LOG\" 2>&1".to_string(), env.agent.clone()];
     argv.extend(archivist::run::agent_args(&prepared.sysfile, &env.model, env.wiki.as_deref()));
-    let mut unit_env = vec![
-        ("SPIRA_MAIL_FROM".to_string(), archivist::run::MAIL_FROM.to_string()),
-        ("SPIRA_WORK_ACTOR".to_string(), "archivist".to_string()),
-        ("SPIRA_ARCHIVIST_SECS".to_string(), prepared.timeout_secs.to_string()),
-        ("SPIRA_ARCHIVIST_TASK".to_string(), prepared.taskfile.display().to_string()),
-        ("SPIRA_ARCHIVIST_LOG".to_string(), prepared.logf.display().to_string()),
-    ];
-    if let Some(w) = env.wiki.as_deref() {
-        unit_env.push(("SPIRA_WIKI".to_string(), w.to_string()));
-    }
+    let unit_env = unit_env(&prepared, &env);
     let b = Briefed {
         sysfile: prepared.sysfile.display().to_string(),
         taskfile: prepared.taskfile.display().to_string(),
