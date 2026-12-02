@@ -460,7 +460,7 @@ mod landing_log_rotation {
     /// The leg starts, or stops only for want of the `landing-pass` binary, which comes after
     /// rotation: a rotation that stopped the leg would name itself.
     fn reached_the_binary_lookup(r: &Result<String, String>) -> bool {
-        r.is_ok() || r.as_ref().is_err_and(|e| e.contains("landing-pass not found"))
+        r.is_ok() || r.as_ref().is_err_and(|e| e.contains("landing-pass is not in") || e.contains("cannot resolve landing-pass"))
     }
 
     fn start(e: &spira_runtime::Effects, cap_mb: u64, keep: u64) -> Result<String, String> {
@@ -774,6 +774,7 @@ pub(crate) mod observe_store_calls {
 
     use runtime::units::ScriptedUnits;
     use serde_json::{json, Value};
+    use spira_runtime::tasks::a::sentinel_pass as sp;
     use spira_store::lc_call::LcClient;
 
     const CHILD: &str = "SPIRA_TEST_OBSERVE_CHILD";
@@ -931,6 +932,45 @@ pub(crate) mod observe_store_calls {
             let mut sent: Vec<String> = second.iter().map(|argv| argv.iter().take(2).take_while(|w| !w.starts_with('-')).cloned().collect::<Vec<_>>().join(" ")).collect();
             sent.sort();
             assert_eq!(sent, ["audits", "reconcile-content", "section snapshot"], "all the unchanged pass sends: two verbs the view never holds, and the section snapshot, aged out");
+        });
+    }
+
+    fn pass_rig(dir: &Path) -> (spira_runtime::Effects, Arc<ScriptedUnits>) {
+        let units = Arc::new(ScriptedUnits::new(Arc::new(runtime::ports::WallClock)));
+        units.script("sentinel-pass", 1_000, runtime::units::Exit::Code(0));
+        let e = spira_runtime::Effects { world: spira_runtime::world::World { run_dir: dir.join("run"), ..Default::default() }, units: Some(units.clone()), ..Default::default() };
+        (e, units)
+    }
+
+    fn started_argv0(units: &ScriptedUnits) -> String {
+        let calls = units.calls();
+        let name = calls.iter().find_map(|c| c.strip_prefix("start ")).unwrap_or_else(|| panic!("no unit started: {calls:?}"));
+        units.argv(name)[0].clone()
+    }
+
+    #[test_id(tqeykui)]
+    #[test]
+    fn landing_start_execs_the_landing_pass_the_release_ships_whatever_the_path_holds() {
+        in_own_process(module_path!(), |dir| {
+            let landing = Path::new(&std::env::var("SPIRA_RELEASE").unwrap()).join("bin/landing-pass");
+            testkit::write_exe(&landing, "");
+            let (e, units) = pass_rig(dir);
+            let spec = runtime::event::EffectSpec::keyed(sp::LANDING_START, sp::LANDING_UNIT, serde_json::to_string(&sp::Write::default()).unwrap(), 10_000);
+            sp::landing_start(&e, &spec).expect("the release's landing-pass starts");
+            assert_eq!(started_argv0(&units), landing.to_string_lossy());
+        });
+    }
+
+    #[test_id(tug5snl)]
+    #[test]
+    fn reflect_execs_the_runtime_the_release_ships_whatever_the_path_holds() {
+        in_own_process(module_path!(), |dir| {
+            let bin = Path::new(&std::env::var("SPIRA_RELEASE").unwrap()).join("bin").join(sp::REFLECT_BIN);
+            testkit::write_exe(&bin, "");
+            let (e, units) = pass_rig(dir);
+            let spec = runtime::event::EffectSpec::keyed(sp::REFLECT, "reflect", serde_json::to_string(&sp::Write::default()).unwrap(), 10_000);
+            sp::reflect(&e, &spec).expect("the release's runtime starts");
+            assert_eq!(started_argv0(&units), bin.to_string_lossy());
         });
     }
 }
