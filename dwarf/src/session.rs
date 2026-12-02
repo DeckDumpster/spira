@@ -199,6 +199,8 @@ pub fn watch_signals(stop: Arc<Stop>) {
 pub trait Beat: Send + Sync {
     fn now(&self) -> i64;
     fn trace_mtime(&self) -> i64;
+    /// Takes in what the trace gained since the last call as the account's usage reading.
+    fn usage(&self, _now: i64) {}
     /// The byte offset where the trace's last line that is not a client heartbeat ends.
     fn trace_progress(&self) -> u64;
     /// `dwarf_fuse_minutes` (an integer, or `?`).
@@ -403,15 +405,18 @@ impl Heartbeat {
             let t = Instant::now();
             while t.elapsed() < self.every {
                 if shutdown.load(Ordering::SeqCst) {
+                    b.usage(b.now());
                     return None;
                 }
                 std::thread::sleep(Duration::from_millis(20).min(self.every));
             }
             if shutdown.load(Ordering::SeqCst) {
+                b.usage(b.now());
                 return None;
             }
             let cur = b.trace_mtime();
             let now = b.now();
+            b.usage(now);
             let fuse = b.fuse();
             self.renew_identity(now);
             if let Some(feed) = b.feed() {
