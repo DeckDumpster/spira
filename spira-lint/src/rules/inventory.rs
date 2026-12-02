@@ -94,7 +94,7 @@ fn decode_one(c: &[u8], i: usize) -> Option<(char, usize)> {
         b'f' => simple('\u{c}'),
         b'x' => {
             let v = hex_value(c.get(i + 2..i + 4)?)?;
-            (v <= 0x7f).then(|| (v as u8 as char, 4))
+            (v <= 0x7f).then_some((v as u8 as char, 4))
         }
         b'u' if c.get(i + 2) == Some(&b'{') => {
             let close = c[i + 3..].iter().take(7).position(|&b| b == b'}')?;
@@ -241,7 +241,7 @@ mod tests {
     #[test]
     fn an_escaped_home_path_in_a_toml_line_is_refused_and_names_the_escape() {
         let hits = scan(br#"metrics_podman_root = "\u002fhome/alice/spira/x""#, &re());
-        assert_eq!(hits, vec!["/home/alice/ (written \\u002fhome/alice/)".to_string()]);
+        assert_eq!(hits, vec![format!("{}home/alice/ (written \\u002fhome/alice/)", "/")]);
     }
 
     #[test_id(tm7388s)]
