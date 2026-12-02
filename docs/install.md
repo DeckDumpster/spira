@@ -348,11 +348,9 @@ activates the release as part of landing.
 bead landed since the previous tag, and `release.sh show <tag>` prints one. Locally, `release build
 <commit>` is the cut: it records the release in the state `cut`.
 
-**Acceptance.** A cut is proved on a clean machine before it is published. `release acceptance <tag>
---scratch-repo <path>` installs the tag's tarball, files a probe bead and watches it land, and, given
-`--prev-tag`, upgrades from the predecessor, rolls back and upgrades an aged install. It prints `PASS`,
-`PARTIAL` or `FAIL`. `spira/acceptance-local.sh <tree>` runs the same thing in a container from a working
-tree before any tag exists. In CI the acceptance workflow runs on every release tag and publishes the
+**Acceptance.** A cut is proved on a clean machine before it is published. `release smoke --tarball
+<path>` installs the tarball, files a probe bead and watches it land, and prints `PASS` or `FAIL`.
+`release smoke-local <tree>` runs the same thing in a container from a working tree before any tag exists. In CI the acceptance workflow runs on every release tag and publishes the
 release only on a pass.
 
 **Activate.** On a machine that builds its own releases: `release build`, `release verify`, `release

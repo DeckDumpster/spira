@@ -106,7 +106,6 @@ Every `spira/test-*.sh` on `local/main`, by name. Scenario `new:` names refer to
 | acceptance-local-stop-live | no | - | ? | install, activation, unit and packaging contracts: acceptance A–D and the unit lints own them |
 | acceptance-local-stop | no | - | ? | install, activation, unit and packaging contracts: acceptance A–D and the unit lints own them |
 | acceptance-local | no | - | 1 | install, activation, unit and packaging contracts: acceptance A–D and the unit lints own them |
-| acceptance-prev-tag | no | - | 1 | install, activation, unit and packaging contracts: acceptance A–D and the unit lints own them |
 | dwarf-base-ref-qualify | no | - | 4 | persona, brief or real-dwarf session wiring: the stub agent does not run dwarf, so the sim cannot see it |
 | dwarf-runes-overlay-mech | no | - | ? | persona, brief or real-dwarf session wiring: the stub agent does not run dwarf, so the sim cannot see it |
 | dwarf-runes-overlay | no | - | 33 | persona, brief or real-dwarf session wiring: the stub agent does not run dwarf, so the sim cannot see it |

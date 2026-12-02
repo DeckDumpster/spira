@@ -210,10 +210,10 @@ jobs:
           sudo install -m 0755 "$_env/bin/dolt" /usr/local/bin/dolt
 
       - name: Stage the candidate's release binary
-        # `release acceptance` is the candidate's own bin/release, taken from the tarball
+        # `release smoke` is the candidate's own bin/release, taken from the tarball
         # release.yml attached to the draft. The upload can trail the tag push (sp-5olmi),
-        # so wait for the asset, bounded, as phase A itself does; no asset fails the job,
-        # which retracts the draft exactly as a phase A "release asset appears" FAIL did.
+        # so wait for the asset, bounded, as the smoke does; no asset fails the job,
+        # which retracts the draft exactly as a failed smoke would.
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

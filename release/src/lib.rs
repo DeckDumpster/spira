@@ -6,7 +6,6 @@
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
-pub mod acceptance;
 pub mod activate;
 pub mod broker;
 pub mod build;

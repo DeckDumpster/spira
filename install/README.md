@@ -196,5 +196,5 @@ directories; no real systemd is touched. `src/cells.rs` names the use cases the 
 Four integration tests behind the `integration` feature (`tests/units_lint.rs`, `broker.rs`,
 `metrics_stack.rs`, `seed.rs`) render the real templates under `systemd/` and check them.
 
-A full install on a real machine is exercised only by `release acceptance` and the acceptance workflow, not
+A full install on a real machine is exercised only by `release smoke` and the acceptance workflows, not
 by this crate's own tests. The root-only phases are not run by any test here.

@@ -13,7 +13,6 @@ that converts it.
 |---|---|---|---|
 | `concierge.sh` 499, 524 — `sleep 3` after new-session | the tmux session and pane to exist | yes: `has-session`, `list-panes` | sp-4gcxuz.2 |
 | `concierge.sh` 613, 614 — wake settle sleep, uncapped input-busy poll | the pane's input line to be idle | yes: `capture-pane` | sp-4gcxuz.2 |
-| `release/src/acceptance/phases.rs` — `sleep(30)`, `sleep(120)` | spira-* units to be active or failed | yes: `systemctl list-units` | sp-4gcxuz.3 |
 | `release/src/activate.rs`, `release/src/install.rs` — `settle` | restarted units to be active or failed | yes: `systemctl` | sp-4gcxuz.4 |
 | `round-vm/src/pool.rs` — fixed `retry_interval` between acquires | a slot to free | yes: `list_vms` | sp-4gcxuz.5 |
 | `store-persist/probe/probe.sh` — `while kill -0` | the pid to exit | yes, but uncapped | sp-4gcxuz.7 |

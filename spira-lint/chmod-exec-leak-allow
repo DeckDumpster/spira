@@ -5,7 +5,7 @@
 # SHRINK-ONLY. A line leaves when its call moves to testkit::write_exe; nothing is ever
 # added for a NEW write-then-chmod.
 #
-# testenv/src/suites/real.rs, release/src/tests.rs, release/src/acceptance/tests.rs: chmod
+# testenv/src/suites/real.rs, release/src/tests.rs: chmod
 # ALONE, toggling the executable bit on a file some earlier line in the same test already
 # wrote some other, already-safe way — never a fresh fs::write immediately before the
 # chmod, so there is no write-fd for a concurrent fork to inherit. Converting would mean

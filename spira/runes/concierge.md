@@ -217,9 +217,7 @@ Lifting a verification hold on a REWORK bead whose tip a round ejected as red is
 **Never `pgrep -f`/`pkill -f` on a pattern alone** — it can match the caller's own command
 line. Address a process by PID from `/proc/<pid>/cmdline`, or by systemd unit name.
 **Never kill a PPid read from `/proc/<pid>/status`** — an orphan's parent is the user
-manager itself, and SIGTERM to it stops the whole session (sp-kb0k5). A leftover local
-acceptance run has a name, not just a pid: `acceptance-local.sh stop <round>` stops exactly
-its own cgroup.
+manager itself, and SIGTERM to it stops the whole session (sp-kb0k5).
 **Address dashboard panes by tag, never by index** — tmux renumbers indices when a pane
 dies.
 
