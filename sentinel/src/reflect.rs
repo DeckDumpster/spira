@@ -153,6 +153,19 @@ pub struct Cfg {
     pub recur: Recur,
 }
 
+fn sign_in() -> Result<Option<std::path::PathBuf>, String> {
+    let run = std::path::PathBuf::from(spira_config::process::cfg("SPIRA_RUN")?);
+    let default_pause = match spira_config::process::cfg("SPIRA_CAPACITY_PAUSE") {
+        Ok(v) if !v.is_empty() => std::path::PathBuf::from(v),
+        _ => run.join("capacity-pause"),
+    };
+    let signed = dwarf::restrict::sign_in_dir(RUNE, &spira_config::process::spec()?, &run, &default_pause, now())?;
+    if let Some(line) = signed.as_ref().and_then(|s| s.pick_line.as_deref()) {
+        eprintln!("{RUNE}: {line}");
+    }
+    Ok(signed.map(|s| s.dir))
+}
+
 impl Cfg {
     /// From the one config door; a key that does not resolve refuses the run naming it.
     pub fn resolve() -> Result<Cfg, String> {
@@ -160,7 +173,7 @@ impl Cfg {
         let num = |k: &str| get(k).and_then(|v| v.trim().parse::<i64>().map_err(|_| format!("{k} must be a whole number, got {v:?}")));
         Ok(Cfg {
             agent: Some(get("SPIRA_AGENT")?).filter(|a| !a.is_empty()).ok_or("SPIRA_AGENT is empty: name the agent program, or unset it for the registry default")?,
-            claude_config_dir: dwarf::restrict::sign_in_dir(RUNE, &spira_config::process::spec()?)?,
+            claude_config_dir: sign_in()?,
             model: get("SPIRA_REFLECT_MODEL")?,
             design: get("SPIRA_DESIGN").unwrap_or_default(),
             operator: get("SPIRA_OPERATOR")?,
