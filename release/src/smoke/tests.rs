@@ -115,6 +115,7 @@ fn text(v: &Verdict) -> String {
     v.lines.join("\n")
 }
 
+// covers: UC-instance-lifecycle-47
 #[test_id(t0h78tz)]
 #[test]
 fn a_run_where_every_step_succeeds_is_pass_and_exits_0() {
