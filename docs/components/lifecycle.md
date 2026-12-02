@@ -98,8 +98,10 @@ States: `OPEN`, `READY`, `WORKING`, `SUBMITTED`, `CERTIFIED`, `IN_DELIVERY`, `RE
 | `READY`, `REWORK`, `WORKING` | `Takeover` | Unchanged | `dwarf direct`, verb `takeover` |
 | `READY`, `REWORK`, `WORKING` | `TakeoverEnd` | Unchanged | `dwarf direct`, verb `takeover-end`; `spira-runtime` sentinel task, raw. Machine-checked: the owner must match. |
 | `DROPPED` | `Done` | `DONE` | Machine-checked: actor `delivered-correction` only |
+| `LANDED` | `Reverted` | `REWORK` | `queue`, verb `revert`, with break-glass; the tip is the re-application commit and is recorded as the ejected red tip |
 
-Every pair not listed is refused: `IllegalTransition` from a live state, `Terminal` from a terminal one.
+Every pair not listed is refused: `IllegalTransition` from a live state, `Terminal` from a terminal one. The terminal states
+have two exits: `DROPPED` to `DONE`, and `LANDED` to `REWORK` by `Reverted`.
 
 ## The delivery machine
 
