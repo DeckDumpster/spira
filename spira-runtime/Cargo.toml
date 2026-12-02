@@ -103,6 +103,11 @@ path = "tests/world_sweep_repair.rs"
 required-features = ["integration"]
 
 [[test]]
+name = "sentinel_call_own_account"
+path = "tests/sentinel_call_own_account.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "world_sweep_snapshot"
 path = "tests/world_sweep_snapshot.rs"
 required-features = ["integration"]

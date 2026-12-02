@@ -276,10 +276,31 @@ pub fn dwarves_live_total(cfg: &Config) -> u32 {
 // Correct refusals the starved rule must recognise
 // ------------------------------------------------------------------------------------------
 
-/// Some(detail) while the capacity pause runs. Read-only (DESIGN.md §2.3).
-pub fn capacity(cfg: &Config, now: i64) -> Option<String> {
-    let path = cfg.capacity_pause_path()?;
+/// `persona.<rune>.claude_config_dir`; none when unset or the config cannot be read.
+pub fn own_dir(rune: &str) -> Option<PathBuf> {
+    let doc = spira_config::load(Path::new(&spira_config::process::spec().ok()?)).ok()?;
+    doc.persona.get(rune)?.claude_config_dir.clone().filter(|d| !d.is_empty()).map(PathBuf::from)
+}
+
+/// Some(detail) while the capacity pause of the account `rune`'s sessions sign in on runs, given the
+/// rune's own directory (`None`: the default sign-in's). Read-only (DESIGN.md §2.3). A rune's pause file is `<default>.d/<rune>` and
+/// names the directory it was earned on in its second line; one naming another is not read.
+fn capacity_in(cfg: &Config, now: i64, rune: &str, own: Option<&Path>) -> Option<String> {
+    let default = cfg.capacity_pause_path()?;
+    let path = match own {
+        None => default,
+        Some(_) => {
+            let mut d = default.into_os_string();
+            d.push(".d");
+            PathBuf::from(d).join(rune)
+        }
+    };
     let text = fs::read_to_string(path).ok()?;
+    if let Some(own) = own {
+        if text.lines().nth(1).map(str::trim) != Some(&own.display().to_string()) {
+            return None;
+        }
+    }
     let at: i64 = text.lines().next()?.split_whitespace().next()?.parse().ok()?;
     (at > now).then(|| {
         format!(
@@ -288,6 +309,16 @@ pub fn capacity(cfg: &Config, now: i64) -> Option<String> {
             crate::timefmt::local_hhmm(at)
         )
     })
+}
+
+/// The pause that starves a partition: every one of its runes is out of capacity on its own
+/// account. A partition naming no rune is read on the default sign-in.
+pub fn partition_capacity(cfg: &Config, now: i64, runes: &[String], own: &dyn Fn(&str) -> Option<PathBuf>) -> Option<String> {
+    if runes.is_empty() {
+        return capacity_in(cfg, now, "", None);
+    }
+    let paused: Vec<Option<String>> = runes.iter().map(|r| capacity_in(cfg, now, r, own(r).as_deref())).collect();
+    paused.iter().all(Option::is_some).then(|| paused.into_iter().flatten().next()).flatten()
 }
 
 pub fn throttle(cfg: &Config) -> Throttle {

@@ -469,12 +469,10 @@ impl<'a> Run<'a> {
     /// `capacity_paused`, in-process now (wave 4.26 — family K's home is this crate; dwarf
     /// is the probe's one owner). Shared by `decline()` and `sweep()`.
     pub(crate) fn capacity_check(&self) -> crate::capacity::Verdict {
-        let v = crate::capacity::check_and_probe(&self.conf, self.d.exec, self.now());
+        let acct = crate::capacity::Account { rune: self.f(), dir: self.s.claude_config_dir.as_deref() };
+        let v = crate::capacity::check_and_probe(&self.conf, self.d.exec, self.now(), &acct);
         for l in &v.log {
             self.log(l);
-        }
-        if v.clear_file {
-            let _ = std::fs::remove_file(self.conf.capacity_pause());
         }
         v
     }

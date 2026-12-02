@@ -6,8 +6,11 @@
 #   capacity.sh scan                every session log whose session the account refused
 #   capacity.sh reclassify          what would be given back (changes nothing)
 #   capacity.sh reclassify --apply  give it back
-#   capacity.sh pause <seconds>     shut the window by hand, for a drill or a known outage
-#   capacity.sh resume              lift a pause early
+#   capacity.sh pause <seconds> [<rune>]  shut the window by hand, for a drill or a known outage
+#   capacity.sh resume [<rune>|--all]     lift a pause early; bare resume lifts the default one
+#
+# A rune that signs in from its own Claude config directory has its own pause; status prints
+# one row for it, and pause/resume name it. Every other rune shares the default pause.
 #
 # WHY RECLASSIFY IS EVIDENCE-DRIVEN AND NOT A LIST OF IDS
 # ------------------------------------------------------
@@ -69,9 +72,14 @@ status)
             "$SPIRA_CAPACITY_LEFT" \
             "$(date -d "@$(capacity_pause_until)" +%H:%M 2>/dev/null)" \
             "$(capacity_pause_why 2>/dev/null || echo 'an unrecorded session')"
-        exit 0
+    else
+        printf 'OPEN    no capacity pause is in force\n'
     fi
-    printf 'OPEN    no capacity pause is in force\n'
+    now="$(date +%s)"
+    dwarf capacity pauses | while IFS=$'\t' read -r rune until why dir; do
+        printf 'PAUSED  %s: out for another %ss (until %s), because of %s, signed in from %s\n' \
+            "$rune" "$(( until - now ))" "$(date -d "@$until" +%H:%M 2>/dev/null)" "$why" "$dir"
+    done
     ;;
 
 scan)
@@ -174,13 +182,21 @@ reclassify)
 
 pause)
     secs="${1:-900}"
-    capacity_pause_set "$(( $(date +%s) + secs ))" "a pause set by hand"
+    if [ -n "${2:-}" ]; then
+        dwarf capacity pause-set --rune "$2" "$(( $(date +%s) + secs ))" "a pause set by hand"
+    else
+        capacity_pause_set "$(( $(date +%s) + secs ))" "a pause set by hand"
+    fi
     ;;
 
 resume)
-    rm -f "$SPIRA_CAPACITY_PAUSE"
+    case "${1:-}" in
+    "") dwarf capacity pause-clear ;;
+    --all) dwarf capacity pause-clear --all ;;
+    *) dwarf capacity pause-clear --rune "$1" ;;
+    esac
     printf 'the pause is lifted\n'
     ;;
 
-*) printf 'usage: capacity.sh [status|scan|reclassify [--apply]|pause <seconds>|resume]\n' >&2; exit 1 ;;
+*) printf 'usage: capacity.sh [status|scan|reclassify [--apply]|pause <seconds> [<rune>]|resume [<rune>|--all]]\n' >&2; exit 1 ;;
 esac

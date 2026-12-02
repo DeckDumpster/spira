@@ -126,7 +126,11 @@ pub struct CallWorld {
     pub world: World,
     /// The release skew refusal (`skew_gate`), when this process is not the current release.
     pub skew: Option<String>,
+    /// The default sign-in's pause, which gates every rune absent from `capacity_by_rune`.
     pub capacity: Capacity,
+    /// The pause of each rune that signs in from its own Claude config directory; such a rune
+    /// is gated by its own entry alone.
+    pub capacity_by_rune: BTreeMap<String, Capacity>,
     /// The planned runes, then the reactive runes, each in roster order.
     pub task: Vec<Rune>,
     pub reactive: Vec<Rune>,
@@ -386,6 +390,21 @@ impl Planner<'_> {
     }
 }
 
+impl CallWorld {
+    /// Why `rune` may not be called for want of capacity: its own account's pause when it signs
+    /// in from its own directory, the default sign-in's otherwise. `None` when its account is open.
+    fn capacity_refusal(&self, rune: &str) -> Option<String> {
+        let own = self.capacity_by_rune.get(rune);
+        match (own.copied().unwrap_or(self.capacity), own) {
+            (Capacity::Open, _) => None,
+            (Capacity::Paused, None) => Some("the account is out of capacity — not calling".to_string()),
+            (Capacity::Paused, Some(_)) => Some(format!("{rune}'s own account is out of capacity — not calling {rune}")),
+            (Capacity::Unknown, None) => Some("the capacity pause file could not be read — not calling (failing closed)".to_string()),
+            (Capacity::Unknown, Some(_)) => Some(format!("{rune}'s own capacity pause file could not be read — not calling {rune} (failing closed)")),
+        }
+    }
+}
+
 /// The calls one CHECK 7 pass makes over `w`, and at most one preemption.
 pub fn plan(w: &CallWorld) -> CallPlan {
     let mut p = Planner { w, live: BTreeMap::new(), ready: BTreeMap::new(), plan: CallPlan::default() };
@@ -393,27 +412,42 @@ pub fn plan(w: &CallWorld) -> CallPlan {
         p.live.insert(r.name.clone(), r.live);
         p.ready.insert(r.name.clone(), r.ready);
     }
-    let gate = match w.world {
+    let world_gate = match w.world {
         World::Halted => Some("halted — not calling (world.sh start to lift)".to_string()),
         World::Draining => Some("draining — not calling (world.sh resume to lift)".to_string()),
         World::Running => w.skew.as_ref().map(|s| format!("RELEASE SKEW — {s}; not spawning successors")),
-    }
-    .or(match w.capacity {
-        Capacity::Open => None,
-        Capacity::Paused => Some("the account is out of capacity — not calling".to_string()),
-        Capacity::Unknown => Some("the capacity pause file could not be read — not calling (failing closed)".to_string()),
+    };
+    let roster: Vec<&Rune> = w.task.iter().chain(&w.reactive).collect();
+    let refusals: BTreeMap<&str, String> = roster.iter().filter_map(|r| Some((r.name.as_str(), w.capacity_refusal(&r.name)?))).collect();
+    let nobody_callable = if roster.is_empty() { w.capacity_refusal("").is_some() } else { refusals.len() == roster.len() };
+    let gate = world_gate.or_else(|| {
+        let mut whys: Vec<String> = refusals.values().cloned().collect();
+        whys.sort();
+        whys.dedup();
+        if whys.is_empty() {
+            whys.extend(w.capacity_refusal(""));
+        }
+        nobody_callable.then(|| whys.join("; "))
     });
     if let Some(why) = gate {
         p.log(format!("CHECK7: {why}"));
         for r in w.task.iter().chain(&w.reactive) {
             if r.ready != Some(0) {
-                p.plan.uncalled.insert(r.name.clone(), why.clone());
+                p.plan.uncalled.insert(r.name.clone(), refusals.get(r.name.as_str()).cloned().unwrap_or_else(|| why.clone()));
             }
         }
         p.plan.refusal = Some(why);
         p.set_task_limit(Some(p.fleet_limit("closed", 0)));
         p.plan.bound = p.bound();
         return p.plan;
+    }
+    for r in &roster {
+        if let Some(why) = refusals.get(r.name.as_str()) {
+            p.log(format!("CHECK7: {}: {why}", r.name));
+            if r.ready != Some(0) {
+                p.plan.uncalled.insert(r.name.clone(), why.clone());
+            }
+        }
     }
     let mut pool: Option<i64> = None;
     let limit = if w.throttled {
@@ -438,7 +472,7 @@ pub fn plan(w: &CallWorld) -> CallPlan {
             None => hold = Some("the urgent read did not answer".into()),
         }
     }
-    for r in &w.reactive {
+    for r in w.reactive.iter().filter(|r| !refusals.contains_key(r.name.as_str())) {
         match &hold {
             Some(why) if r.uses.iter().any(|c| w.limits.contains_key(c)) => {
                 p.refuse(&r.name, format!("yielding — {why}"));
@@ -453,7 +487,7 @@ pub fn plan(w: &CallWorld) -> CallPlan {
         require_express = w.express_ready == Some(true);
         pool = Some(check7_pool_decision(true, pool.unwrap_or(0), require_express));
     }
-    for t in &w.task {
+    for t in w.task.iter().filter(|t| !refusals.contains_key(t.name.as_str())) {
         let mut fill = 0;
         while p.call(&t.name, pool, require_express) {
             pool = pool.map(|n| (n - 1).max(0));
@@ -513,6 +547,27 @@ mod tests {
             let p = plan(&w);
             assert!(p.calls.is_empty() && p.refusal.is_some(), "{w:?}");
         }
+    }
+
+    #[test_id(td32d8l)]
+    #[test]
+    fn a_rune_on_its_own_account_is_gated_by_that_accounts_pause_alone() {
+        let w = |default, builder| CallWorld {
+            task: vec![rune("builder", 1), rune("ops", 1)],
+            capacity: default,
+            capacity_by_rune: BTreeMap::from([("builder".to_string(), builder)]),
+            ..world()
+        };
+        let p = plan(&w(Capacity::Open, Capacity::Paused));
+        assert_eq!(called(&p), ["ops"], "{:?}", p.log);
+        assert!(p.uncalled["builder"].contains("builder's own account"), "{:?}", p.uncalled);
+        assert!(p.log.iter().any(|l| l.starts_with("CHECK7: builder: builder's own account is out of capacity")), "{:?}", p.log);
+        let p = plan(&w(Capacity::Paused, Capacity::Open));
+        assert_eq!(called(&p), ["builder"], "{:?}", p.log);
+        assert!(p.uncalled["ops"].contains("the account is out of capacity"), "{:?}", p.uncalled);
+        let p = plan(&w(Capacity::Paused, Capacity::Paused));
+        assert!(p.calls.is_empty() && p.refusal.is_some(), "{:?}", p.log);
+        assert_eq!(called(&plan(&w(Capacity::Open, Capacity::Open))), ["builder", "ops"]);
     }
 
     #[test_id(tqne8an)]

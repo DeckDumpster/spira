@@ -138,17 +138,22 @@ pub fn run(seam: &dyn Seam, exec: &dyn Exec, env: &Env, sink: &dyn Sink, conf: &
     if let Some(line) = &gate {
         sink.out(&util::log_line(now, line));
     }
-    let cv = crate::capacity::check_and_probe(conf, exec, now);
-    for l in &cv.log {
-        sink.out(&util::log_line(now, l));
-    }
-    if cv.clear_file {
-        let _ = std::fs::remove_file(conf.capacity_pause());
-    }
-    let capacity_left = match cv.state {
-        crate::capacity::Paused::Open => None,
-        crate::capacity::Paused::Paused(n) => Some(n.to_string()),
-        crate::capacity::Paused::Unknown => Some("?".to_string()),
+    let capacity_left = match crate::conf::persona_claude_config_dir(rune, &conf.s(spira_config::process::TOML_ENV)) {
+        Err(why) => {
+            sink.out(&util::log_line(now, &format!("CAPACITY: {rune}: {why} — treating its account as paused")));
+            Some("?".to_string())
+        }
+        Ok(dir) => {
+            let cv = crate::capacity::check_and_probe(conf, exec, now, &crate::capacity::Account { rune, dir: dir.as_deref() });
+            for l in &cv.log {
+                sink.out(&util::log_line(now, l));
+            }
+            match cv.state {
+                crate::capacity::Paused::Open => None,
+                crate::capacity::Paused::Paused(n) => Some(n.to_string()),
+                crate::capacity::Paused::Unknown => Some("?".to_string()),
+            }
+        }
     };
     let fr = seam.call("_dwarf_rune_ready", &[]);
     let path = env.child().get("PATH").cloned().unwrap_or_default();

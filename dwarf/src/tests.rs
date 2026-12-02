@@ -1363,6 +1363,39 @@ pub(crate) mod verdict_run {
         (mails, holds, notes)
     }
 
+    /// The run directory a builder session refused for capacity leaves, with its own directory or without.
+    fn refused_builder_run(own: Option<&str>) -> testkit::TempDir {
+        let dir = testkit::TempDir::new("dwarf-capacity-teardown");
+        let mut vars = super::complete_vars();
+        vars.insert("SPIRA_RUN".into(), dir.path().display().to_string());
+        vars.insert("SPIRA_CAPACITY_PAUSE".into(), dir.path().join("capacity-pause").display().to_string());
+        let log = dir.path().join("sp-a.log");
+        std::fs::write(&log, "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\",\"resetsAt\":4102444800}}\n").unwrap();
+        let (seam, exec) = (Seams(Default::default()), Calls(Default::default()));
+        let notes = Notes(Default::default());
+        with_run_over(vars, &notes, Dirty(vec![]), &exec, &|| 0, &seam, "", |r| {
+            r.ledger = Ledger { path: dir.path().join("dwarf-ledger.log"), dry: false };
+            r.s.bead = "sp-a".into();
+            r.s.logf = Some(log.clone());
+            r.s.claude_config_dir = own.map(PathBuf::from);
+            r.hb_done.store(true, std::sync::atomic::Ordering::SeqCst);
+            r.teardown(0);
+        });
+        dir
+    }
+
+    #[test_id(tqjd35h)]
+    #[test]
+    fn a_refused_session_pauses_its_runes_own_account_and_a_default_one_pauses_the_default() {
+        let own = refused_builder_run(Some("accounts/builder"));
+        let pause = std::fs::read_to_string(own.path().join("capacity-pause.d/builder")).unwrap();
+        assert_eq!(pause.lines().nth(1), Some("accounts/builder"), "{pause}");
+        assert!(!own.path().join("capacity-pause").exists(), "the default pause is not written");
+        let default = refused_builder_run(None);
+        assert!(default.path().join("capacity-pause").exists());
+        assert!(!default.path().join("capacity-pause.d").exists());
+    }
+
     #[test_id(ton58d9)]
     #[test]
     fn a_third_harness_red_start_in_a_row_asks_the_concierge_once_and_holds_the_bead() {
