@@ -84,6 +84,7 @@ Topics published (retained, through the broker): `session/<bead>/state` and
 | `<run>/worktree/<bead>/` | The bead's git worktree on branch `spira/<bead>`. |
 | `<run>/dwarf/<bead>.stop` | A stop request: one line of reason. |
 | `<run>/capacity-pause`, `capacity-probe-last`, `capacity-withdrawn` | The account capacity pause, the last probe time, and the ledger of refusals already repaid. |
+| `<run>/capacity-pause.d/<rune>`, `capacity-probe-last.d/<rune>` | The same for a rune that signs in from its own `claude_config_dir`; the pause's second line names that directory, and a pause naming another is ignored and removed. |
 | `<mail>/dwarf-<bead>/{new,cur,tmp}` | The dwarf's mailbox, open while its session runs. |
 | `<gitdir>/spira-dirty-before` | Files dirty in the worktree before the session, one per line. |
 | Lifecycle facts `session` and `checkpointed` | `session` is `<uuid> <rune> <persona hash> <worktree>`; `checkpointed` is an epoch. |

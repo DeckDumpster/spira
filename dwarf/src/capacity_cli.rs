@@ -31,7 +31,8 @@ pub fn run(conf: &Conf, exec: &dyn Exec, now: i64, args: &[String]) -> i32 {
     let (args, rune) = take_rune(args);
     let args = &args[..];
     let verb = args.first().map(String::as_str).unwrap_or("");
-    let own_dir = match rune.as_deref().map(|r| crate::conf::persona_claude_config_dir(r, &conf.s("SPIRA_TOML"))) {
+    let needs_account = !matches!(verb, "pause-clear" | "pauses");
+    let own_dir = match rune.as_deref().filter(|_| needs_account).map(|r| crate::conf::persona_claude_config_dir(r, &conf.s("SPIRA_TOML"))) {
         Some(Err(why)) => {
             eprintln!("dwarf capacity: {why}");
             return 2;
@@ -157,5 +158,50 @@ pub fn run(conf: &Conf, exec: &dyn Exec, now: i64, args: &[String]) -> i32 {
             eprintln!("dwarf capacity: unknown verb '{other}'");
             2
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ports::Exec;
+    use crate::util::Out;
+    use std::path::Path;
+
+    struct NoExec;
+    impl Exec for NoExec {
+        fn exec(&self, _: &str, _: &[String], _: Option<Vec<u8>>, _: Option<&Path>) -> Out {
+            unreachable!("resume never probes")
+        }
+    }
+
+    fn args(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn pauses_in(run: &Path) -> Vec<&'static str> {
+        ["capacity-pause", "capacity-pause.d/builder", "capacity-pause.d/skuld"].into_iter().filter(|f| run.join(f).exists()).collect()
+    }
+
+    fn resumed(a: &[&str]) -> Vec<&'static str> {
+        let dir = testkit::TempDir::new("dwarf-capacity-resume");
+        std::fs::create_dir_all(dir.path().join("capacity-pause.d")).unwrap();
+        for f in ["capacity-pause", "capacity-pause.d/builder", "capacity-pause.d/skuld"] {
+            std::fs::write(dir.path().join(f), "9999999999 iso why\n/d\n").unwrap();
+        }
+        let mut vars = crate::tests::complete_vars();
+        vars.insert("SPIRA_RUN".into(), dir.path().display().to_string());
+        vars.insert("SPIRA_CAPACITY_PAUSE".into(), dir.path().join("capacity-pause").display().to_string());
+        let conf = Conf::new(&crate::seam::Snapshot { vars, ..Default::default() }, Path::new("h/spira"));
+        assert_eq!(run(&conf, &NoExec, 1, &args(a)), 0);
+        pauses_in(dir.path())
+    }
+
+    #[test_id(tqtrga0)]
+    #[test]
+    fn resume_lifts_the_pause_it_names_and_no_other() {
+        assert_eq!(resumed(&["pause-clear"]), ["capacity-pause.d/builder", "capacity-pause.d/skuld"], "bare resume lifts only the default");
+        assert_eq!(resumed(&["pause-clear", "--rune", "builder"]), ["capacity-pause", "capacity-pause.d/skuld"]);
+        assert!(resumed(&["pause-clear", "--all"]).is_empty());
     }
 }

@@ -183,7 +183,6 @@ pub fn classify_live(cfg: &Config, ready_of: &ReadyReader) -> Result<Classified,
     let run_dir = cfg.run.clone().ok_or("SPIRA_RUN is unknown (not in the environment, no [spira].run)")?;
     let live = probe::live_units(cfg)?;
     let total_live = live.len() as u32;
-    let capacity = probe::capacity(cfg, now);
     let throttle = probe::throttle(cfg);
     let uncalled = probe::scheduler_uncalled();
 
@@ -219,7 +218,7 @@ pub fn classify_live(cfg: &Config, ready_of: &ReadyReader) -> Result<Classified,
             live: runes.iter().map(|f| live.iter().filter(|u| runtime::units::is_dwarf_of(u, f, f)).count() as u32).sum(),
             total_live,
             max_dwarves: cfg.max_live_dwarves,
-            capacity_paused: capacity.clone(),
+            capacity_paused: probe::partition_capacity(cfg, now, &runes, &probe::own_dir),
             pool_paused: cfg.max_dwarves == Some(0),
             world: world_state(&run_dir),
             throttle: throttle.clone(),

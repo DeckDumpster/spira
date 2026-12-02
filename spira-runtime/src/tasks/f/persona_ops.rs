@@ -551,7 +551,9 @@ pub fn run_observe(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, St
         .map(|l| l.iter().filter(|d| matches!(d.state, UnitState::Active | UnitState::Activating)).count() as u32)
         .unwrap_or(0);
     let pause_file = Some(get(&cfg, "SPIRA_CAPACITY_PAUSE")).filter(|p| !p.is_empty()).map(PathBuf::from).unwrap_or_else(|| run.join("capacity-pause"));
-    let pause = match dwarf::capacity::pause_state(&pause_file, now_secs()) {
+    let own = spira_config::process::spec().ok().and_then(|spec| dwarf::conf::persona_claude_config_dir(RUNE, &spec).ok().flatten());
+    let pause_file = dwarf::capacity::pause_path(&pause_file, RUNE, own.as_deref());
+    let pause = match dwarf::capacity::pause_state_in(&pause_file, own.as_deref(), now_secs()) {
         dwarf::capacity::PauseState::Open => Pause::Open,
         dwarf::capacity::PauseState::Paused { until, .. } => Pause::Paused { left_s: (until - now_secs()) as u64 },
         dwarf::capacity::PauseState::Unknown => Pause::Unknown,

@@ -758,6 +758,87 @@ mod tests {
         assert!(exec.0.lock().unwrap().is_empty(), "within the interval — no second probe");
     }
 
+    // ---- one pause per account ------------------------------------------------------------
+
+    fn conf_over(run: &Path) -> Conf {
+        let mut vars = crate::tests::complete_vars();
+        vars.insert("SPIRA_RUN".into(), run.display().to_string());
+        vars.insert("SPIRA_CAPACITY_PAUSE".into(), run.join("capacity-pause").display().to_string());
+        vars.insert("SPIRA_CAPACITY_PROBE_LAST".into(), run.join("capacity-probe-last").display().to_string());
+        Conf::new(&crate::seam::Snapshot { vars, ..Default::default() }, Path::new("h/spira"))
+    }
+
+    const NOW: i64 = 1_000_000;
+
+    fn write_rune_pause(run: &Path, rune: &str, dir: &str) -> PathBuf {
+        let p = pause_path(&run.join("capacity-pause"), rune, Some(Path::new(dir)));
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, format!("{} iso why\n{dir}\n", NOW + 864_000)).unwrap();
+        p
+    }
+
+    #[test_id(th1jfxy)]
+    #[test]
+    fn a_pause_earned_on_a_directory_the_rune_left_is_open_and_removed() {
+        let d = dir();
+        let conf = conf_over(d.path());
+        let exec = FakeExec(Mutex::new(vec![]), 1);
+        let file = write_rune_pause(d.path(), "builder", "/old/dir");
+        let v = check_and_probe(&conf, &exec, NOW, &Account { rune: "builder", dir: Some(Path::new("/new/dir")) });
+        assert_eq!(v.state, Paused::Open);
+        assert!(!file.exists(), "the stale pause is removed");
+        assert!(v.log.iter().any(|l| l.contains("/old/dir") && l.contains("/new/dir")), "{:?}", v.log);
+        assert!(exec.0.lock().unwrap().is_empty(), "a stale pause is not probed");
+    }
+
+    #[test_id(tn1z8bz)]
+    #[test]
+    fn a_pause_left_by_a_rune_that_no_longer_has_a_directory_is_ignored_and_removed() {
+        let d = dir();
+        let conf = conf_over(d.path());
+        let exec = FakeExec(Mutex::new(vec![]), 1);
+        let file = write_rune_pause(d.path(), "builder", "/old/dir");
+        let v = check_and_probe(&conf, &exec, NOW, &Account { rune: "builder", dir: None });
+        assert_eq!(v.state, Paused::Open, "the default pause is absent");
+        assert!(!file.exists());
+        assert!(v.log.iter().any(|l| l.contains("/old/dir") && l.contains("builder")), "{:?}", v.log);
+    }
+
+    #[test_id(twiii8z)]
+    #[test]
+    fn a_probe_asks_the_account_that_refused_and_stamps_its_own_interval() {
+        let d = dir();
+        let conf = conf_over(d.path());
+        let exec = FakeExec(Mutex::new(vec![]), 1);
+        write_rune_pause(d.path(), "builder", "/builder/dir");
+        let v = check_and_probe(&conf, &exec, NOW, &Account { rune: "builder", dir: Some(Path::new("/builder/dir")) });
+        assert!(matches!(v.state, Paused::Paused(_)), "{:?}", v.state);
+        let ran = exec.0.lock().unwrap().clone();
+        assert_eq!(ran.len(), 1, "{ran:?}");
+        assert!(ran[0].starts_with(system_paths::USR_BIN_ENV) && ran[0].contains("CLAUDE_CONFIG_DIR=/builder/dir"), "{ran:?}");
+        assert!(d.path().join("capacity-probe-last.d/builder").exists());
+        assert!(!d.path().join("capacity-probe-last").exists());
+
+        std::fs::write(d.path().join("capacity-pause"), format!("{} iso why\n", NOW + 864_000)).unwrap();
+        check_and_probe(&conf, &exec, NOW, &Account { rune: "ops", dir: None });
+        let ran = exec.0.lock().unwrap().clone();
+        assert_eq!(ran.len(), 2, "{ran:?}");
+        assert!(ran[1].starts_with("timeout ") && !ran[1].contains("CLAUDE_CONFIG_DIR"), "{ran:?}");
+        assert!(d.path().join("capacity-probe-last").exists());
+    }
+
+    #[test_id(t4mvxff)]
+    #[test]
+    fn a_runes_own_pause_records_its_directory_and_leaves_the_default_alone() {
+        let d = dir();
+        let file = pause_path(&d.path().join("capacity-pause"), "builder", Some(Path::new("/b")));
+        pause_set_in(&file, Some(Path::new("/b")), &d.path().join("ledger"), NOW, 60, NOW + 600, "sp-x");
+        assert_eq!(std::fs::read_to_string(&file).unwrap().lines().nth(1), Some("/b"));
+        assert!(!d.path().join("capacity-pause").exists());
+        assert_eq!(rune_pauses(&d.path().join("capacity-pause"), NOW).len(), 1);
+        assert_eq!(read_pause_in(&file, Some(Path::new("/other"))), PauseState::Open);
+    }
+
     // ---- fingerprint / withdrawal ledger --------------------------------------------------
 
     #[test_id(tu2lw28)]
