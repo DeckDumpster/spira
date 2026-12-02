@@ -417,6 +417,12 @@
         assert_eq!(doc.spira.unwrap().get_str("SPIRA_INSTANCE").unwrap(), Some("123".to_string()));
     }
 
+    #[test_id(tj6z1xr)]
+    #[test]
+    fn a_sentinel_table_naming_only_a_sign_in_validates() {
+        validate("[persona.sentinel]\nclaude_config_dir = \"/abs/dir\"\n").unwrap();
+    }
+
     #[test_id(teye1nc)]
     #[test]
     fn claude_config_dir_sets_and_unsets_on_a_rune_dwarf_starts() {

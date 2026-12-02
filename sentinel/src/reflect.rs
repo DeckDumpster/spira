@@ -127,9 +127,25 @@ pub fn recur_body(hits: usize, days: i64, text: &str, key: &str) -> String {
     format!("## Build\n\nImplement the deterministic check the judgement tier (CHECK 8) proposed {hits} times in\n{days} days, so it is never asked about this stall again:\n\n{text}\n\nKey: {key}\n")
 }
 
+/// The rune whose `persona.<rune>.claude_config_dir` the judgement call signs in from.
+pub const RUNE: &str = "sentinel";
+
+/// The program and arguments of the judgement call; a configured sign-in rides `env`.
+pub fn agent_call(cfg: &Cfg) -> (String, Vec<String>) {
+    let tail = ["-p", "--model", &cfg.model, "--settings", DENY, "--dangerously-skip-permissions"].map(String::from);
+    match &cfg.claude_config_dir {
+        Some(d) => {
+            let (var, val) = dwarf::restrict::sign_in_pair(d);
+            ("env".into(), [format!("{var}={val}"), cfg.agent.clone()].into_iter().chain(tail).collect())
+        }
+        None => (cfg.agent.clone(), tail.into()),
+    }
+}
+
 /// The configuration the leg reads.
 pub struct Cfg {
     pub agent: String,
+    pub claude_config_dir: Option<std::path::PathBuf>,
     pub model: String,
     pub design: String,
     pub operator: String,
@@ -143,7 +159,8 @@ impl Cfg {
         let get = spira_config::process::cfg;
         let num = |k: &str| get(k).and_then(|v| v.trim().parse::<i64>().map_err(|_| format!("{k} must be a whole number, got {v:?}")));
         Ok(Cfg {
-            agent: get("SPIRA_AGENT").ok().filter(|a| !a.is_empty()).unwrap_or_else(|| "claude".into()),
+            agent: Some(get("SPIRA_AGENT")?).filter(|a| !a.is_empty()).ok_or("SPIRA_AGENT is empty: name the agent program, or unset it for the registry default")?,
+            claude_config_dir: dwarf::restrict::sign_in_dir(RUNE, &spira_config::process::spec()?)?,
             model: get("SPIRA_REFLECT_MODEL")?,
             design: get("SPIRA_DESIGN").unwrap_or_default(),
             operator: get("SPIRA_OPERATOR")?,
@@ -178,8 +195,8 @@ pub fn run(ids: &[String]) -> Result<String, String> {
     // status field, which is inert for a work bead (design §3.4).
     let blocked = blocked_rows(&spira_store::lc_state::list_live_on(&lc).unwrap_or_default());
     let text = prompt(&state, &blocked, &cfg.design, &cfg.operator);
-    let args = ["-p", "--model", &cfg.model, "--settings", DENY, "--dangerously-skip-permissions"].iter().map(|s| s.to_string()).collect();
-    let o = SysProc.run(&ProcSpec { prog: cfg.agent.clone(), args, stdin: text.into_bytes(), deadline: std::time::Duration::from_secs(AGENT_TIMEOUT_SECS) })?;
+    let (prog, args) = agent_call(&cfg);
+    let o = SysProc.run(&ProcSpec { prog, args, stdin: text.into_bytes(), deadline: std::time::Duration::from_secs(AGENT_TIMEOUT_SECS) })?;
     let out = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     let mut log = format!("\n===== {} =====\n{out}\n", tsd::now_iso());
     let a = answer(&out);
@@ -239,6 +256,28 @@ fn file_bead(title: &str, body: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn call_cfg(dir: Option<&str>) -> Cfg {
+        Cfg { agent: "claude-x".into(), claude_config_dir: dir.map(Into::into), model: "m1".into(), design: String::new(), operator: String::new(), ledger: "l".into(), recur: Recur { days: 1, hits: 1, weekly_cap: 1 } }
+    }
+
+    #[test_id(tktfofe)]
+    #[test]
+    fn agent_call_with_a_sign_in_runs_the_agent_under_env() {
+        let (prog, args) = agent_call(&call_cfg(Some("/abs/dir")));
+        assert_eq!(prog, "env");
+        assert_eq!(args[..6], ["CLAUDE_CONFIG_DIR=/abs/dir", "claude-x", "-p", "--model", "m1", "--settings"]);
+        assert_eq!(args[6], DENY);
+        assert_eq!(args[7], "--dangerously-skip-permissions");
+    }
+
+    #[test_id(ttxrlk9)]
+    #[test]
+    fn agent_call_without_a_sign_in_runs_the_agent_directly() {
+        let (prog, args) = agent_call(&call_cfg(None));
+        assert_eq!(prog, "claude-x");
+        assert_eq!(args, ["-p", "--model", "m1", "--settings", DENY, "--dangerously-skip-permissions"]);
+    }
 
     struct NoStore;
 
