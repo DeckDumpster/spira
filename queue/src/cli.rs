@@ -156,6 +156,15 @@ pub enum Cmd {
         dry_run: bool,
         worktree: Option<PathBuf>,
     },
+    Revert {
+        id: String,
+        repo: Option<String>,
+        by: String,
+        reason: Text,
+        round: Option<String>,
+        tip: Option<String>,
+        dry_run: bool,
+    },
     Publish {
         repo: Option<String>,
     },
@@ -315,7 +324,7 @@ pub enum Round {
     },
 }
 
-pub const USAGE: &str = "usage: queue submit <branch> [<repo>] | queue protect [<repo>] | queue stats | queue backfill-carriers [--apply] | queue flush [<repo>] | queue step <repo> | queue step --all | queue verdict <repo> | queue eject <id> [--reason <text>] [--harness-fault] [--dry-run] [<repo>] | queue abandon [<repo>] --reason <text> [--dry-run] | queue batch open [--repo <repo>] [--members <id[@tip]>,...] [--head <sha> --body-file <path|->] [--name <id> [--lease-token <t>]] [--owner <who>] [--skip-pregate] [--dry-run] [--replace --reason <why>] (alias: open-batch [<repo>]) | queue batch sweep --repo <repo> | queue batch show --repo <repo> [--ended <n>] | queue claim [<repo>] --reason <text> [--force] | queue release [<repo>] | queue resubmit <id> [<repo>] --tip <40-hex> --by concierge --reason <why> | queue rework <id> [<repo>] --by <concierge|operator> --reason <evidence> | queue absolve <id> [<repo>] --by <concierge|operator> --reason <why> --evidence <checks> --evidence-tip <tip> | queue settle-landed <id> [<repo>] --by <actor> --evidence-tip <sha> | queue forced-suites <id> [<repo>] [--clear --by <concierge|operator> --reason <why>] | queue regate --bead <id> [--repo <repo>] --by <batcher|concierge|operator> --reason <why> | queue land-local [<repo>] --head <sha> --members <id:tip[,id:tip...]> | queue hand-land <id> [<repo>] --tip <40-hex> --by <actor> --reason <why> --evidence <checks> --evidence-tip <tip> [--evidence-full-suite] --round <wait|subvert> [--worktree <dir>] [--dry-run] | queue publish [<repo>] | queue publish-settle [<repo>] | queue to-forge [<repo>] | queue to-local [<repo>] | queue mode-switch <repo> <queue.forge|queue.local> | queue rollback-local [<repo>] | queue rebase-waiting [<repo>] | queue round open [<repo>] --by <actor> --members <id[:tip],...> [--name <n>] [--worktree <dir>] | queue round certify <batch> [<repo>] --by <actor> [--attest <head> --ran <n>] [--rehead <head>] [--place host] [--lease-token <t>] | queue round eject <batch> <id> [<repo>] --by <actor> --reason <text> [--suites <csv>] [--red] [--harness-fault] [--no-rebuild] [--with <id>[,<id>...]] [--lease-token <t>] | queue round land <batch> [<repo>] --by <actor> [--lease-token <t>] | queue round abandon <batch> [<repo>] --by <actor> --reason <text> [--cause <word>] [--lease-token <t>] | queue round sweep-locks [--repo <repo> | --all] | queue round pass-start <batch> [<repo>] [--resume] | queue round suites-started <batch> [<repo>] | queue round failed <batch> [<repo>] --suite <name> | queue round mended <batch> <failure> [<repo>] --tips <id:tip,...> --checked <crate:x|suite:y,...> [--ask <id>] [--reason <text>] [--by <concierge|operator> --evidence <checks> --evidence-tip <tip>] | queue round return <batch> <failure> [<repo>] --members <id,...> --reason <text> | queue round environment|flaky|unsure <batch> <failure> [<repo>] --reason <text> | queue round triage-ended <batch> <failure> [<repo>] | queue round await-ask <batch> <failure> [<repo>] --ask <id> | queue round pass-verdict <batch> [<repo>] --verdict <green|red|incomplete> [--red-suites <csv>] [--suites-s <n>] [--build-s <n>] [--reason <text>] | queue round stop [<repo>] --by <owner> --reason <text> --until <condition> | queue round start [<repo>] --by <owner> --reason <text> | queue round status [<repo>] (round=open|none and rounds=<n>, 0 when none, say whether a round is in progress; phase= is the head round's batch state, which reads opened before the first certify and again between an eject and the re-certify) | queue round stage [<repo>] --by <actor> --members <id[:tip],...> [--name <n>] [--worktree <dir>] | queue round stage-test [<repo>] --by <actor> | queue round promote [<repo>] --by <actor> | queue round discard [<repo>] --by <actor> --reason <text>";
+pub const USAGE: &str = "usage: queue submit <branch> [<repo>] | queue protect [<repo>] | queue stats | queue backfill-carriers [--apply] | queue flush [<repo>] | queue step <repo> | queue step --all | queue verdict <repo> | queue eject <id> [--reason <text>] [--harness-fault] [--dry-run] [<repo>] | queue abandon [<repo>] --reason <text> [--dry-run] | queue batch open [--repo <repo>] [--members <id[@tip]>,...] [--head <sha> --body-file <path|->] [--name <id> [--lease-token <t>]] [--owner <who>] [--skip-pregate] [--dry-run] [--replace --reason <why>] (alias: open-batch [<repo>]) | queue batch sweep --repo <repo> | queue batch show --repo <repo> [--ended <n>] | queue claim [<repo>] --reason <text> [--force] | queue release [<repo>] | queue resubmit <id> [<repo>] --tip <40-hex> --by concierge --reason <why> | queue rework <id> [<repo>] --by <concierge|operator> --reason <evidence> | queue absolve <id> [<repo>] --by <concierge|operator> --reason <why> --evidence <checks> --evidence-tip <tip> | queue settle-landed <id> [<repo>] --by <actor> --evidence-tip <sha> | queue forced-suites <id> [<repo>] [--clear --by <concierge|operator> --reason <why>] | queue regate --bead <id> [--repo <repo>] --by <batcher|concierge|operator> --reason <why> | queue land-local [<repo>] --head <sha> --members <id:tip[,id:tip...]> | queue hand-land <id> [<repo>] --tip <40-hex> --by <actor> --reason <why> --evidence <checks> --evidence-tip <tip> [--evidence-full-suite] --round <wait|subvert> [--worktree <dir>] [--dry-run] | queue revert <id> [<repo>] --by <batcher|concierge|operator> --reason <evidence> --round <wait|subvert> [--tip <40-hex>] [--dry-run] | queue publish [<repo>] | queue publish-settle [<repo>] | queue to-forge [<repo>] | queue to-local [<repo>] | queue mode-switch <repo> <queue.forge|queue.local> | queue rollback-local [<repo>] | queue rebase-waiting [<repo>] | queue round open [<repo>] --by <actor> --members <id[:tip],...> [--name <n>] [--worktree <dir>] | queue round certify <batch> [<repo>] --by <actor> [--attest <head> --ran <n>] [--rehead <head>] [--place host] [--lease-token <t>] | queue round eject <batch> <id> [<repo>] --by <actor> --reason <text> [--suites <csv>] [--red] [--harness-fault] [--no-rebuild] [--with <id>[,<id>...]] [--lease-token <t>] | queue round land <batch> [<repo>] --by <actor> [--lease-token <t>] | queue round abandon <batch> [<repo>] --by <actor> --reason <text> [--cause <word>] [--lease-token <t>] | queue round sweep-locks [--repo <repo> | --all] | queue round pass-start <batch> [<repo>] [--resume] | queue round suites-started <batch> [<repo>] | queue round failed <batch> [<repo>] --suite <name> | queue round mended <batch> <failure> [<repo>] --tips <id:tip,...> --checked <crate:x|suite:y,...> [--ask <id>] [--reason <text>] [--by <concierge|operator> --evidence <checks> --evidence-tip <tip>] | queue round return <batch> <failure> [<repo>] --members <id,...> --reason <text> | queue round environment|flaky|unsure <batch> <failure> [<repo>] --reason <text> | queue round triage-ended <batch> <failure> [<repo>] | queue round await-ask <batch> <failure> [<repo>] --ask <id> | queue round pass-verdict <batch> [<repo>] --verdict <green|red|incomplete> [--red-suites <csv>] [--suites-s <n>] [--build-s <n>] [--reason <text>] | queue round stop [<repo>] --by <owner> --reason <text> --until <condition> | queue round start [<repo>] --by <owner> --reason <text> | queue round status [<repo>] (round=open|none and rounds=<n>, 0 when none, say whether a round is in progress; phase= is the head round's batch state, which reads opened before the first certify and again between an eject and the re-certify) | queue round stage [<repo>] --by <actor> --members <id[:tip],...> [--name <n>] [--worktree <dir>] | queue round stage-test [<repo>] --by <actor> | queue round promote [<repo>] --by <actor> | queue round discard [<repo>] --by <actor> --reason <text>";
 
 /// A usage error: the message queue.sh printed (without trailing newline) and exit 2.
 #[derive(Debug, PartialEq, Eq)]
@@ -1180,6 +1189,36 @@ pub fn parse(argv: &[String]) -> Result<Cmd, Usage> {
                 dry_run,
                 worktree,
             })
+        }
+        "revert" => {
+            let id = pos(0).ok_or_else(|| Usage("queue revert: bead id required".into()))?;
+            let mut w = Walk {
+                cmd: "revert",
+                args: &args[1..],
+                i: 0,
+            };
+            let (mut repo, mut by, mut reason, mut tip) = (None, String::new(), Text::None, None);
+            let (mut round, mut dry_run) = (None, false);
+            while let Some(t) = w.next() {
+                match t {
+                    Tok::Opt(k, v) if reason_opt(&mut w, k, v.clone(), &mut reason) => {}
+                    Tok::Opt("tip", v) => tip = Some(w.value(v)),
+                    Tok::Opt("by", v) => by = w.value(v),
+                    Tok::Opt("round", v) => round = Some(w.value(v)),
+                    Tok::Opt("dry-run", _) => dry_run = true,
+                    Tok::Opt(k, _) => return Err(w.unknown(k)),
+                    Tok::Pos(p) => repo = Some(p.to_string()),
+                }
+            }
+            if by.is_empty() {
+                return Err(Usage("queue revert: --by is required".into()));
+            }
+            if let Some(r) = &round {
+                if crate::ops::hand_land::Policy::parse(r).is_none() {
+                    return Err(Usage(format!("queue revert: --round {r:?}: want wait or subvert")));
+                }
+            }
+            Ok(Cmd::Revert { id, repo, by, reason, round, tip, dry_run })
         }
         "publish" => Ok(Cmd::Publish {
             repo: repo_only("publish", args)?,

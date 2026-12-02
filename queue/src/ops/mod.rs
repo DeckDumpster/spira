@@ -14,6 +14,7 @@ pub mod mend;
 pub mod publish;
 pub mod rebase;
 pub mod reconcile;
+pub mod revert;
 pub mod round;
 mod round_files;
 mod round_rerun;

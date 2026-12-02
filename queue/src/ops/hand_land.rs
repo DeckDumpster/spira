@@ -17,7 +17,7 @@ use crate::records::one_line;
 
 const POLL_SECS: u64 = 30;
 const CONF_DIR: &str = "spira/conf.d/";
-const HOLD_MARGIN_SECS: u64 = 900;
+pub(super) const HOLD_MARGIN_SECS: u64 = 900;
 const BUILD_SECS_FILE: &str = "release-build-secs";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -35,7 +35,7 @@ impl Policy {
         }
     }
 
-    fn word(self) -> &'static str {
+    pub(super) fn word(self) -> &'static str {
         match self {
             Policy::Wait => "wait",
             Policy::Subvert => "subvert",
@@ -57,16 +57,24 @@ pub struct Args<'a> {
     pub worktree: Option<&'a Path>,
 }
 
-struct OpenRound {
-    batch: String,
-    base: String,
-    phase: String,
-    minutes: u64,
-    members: Vec<Member>,
-    greens: usize,
+pub(super) struct OpenRound {
+    pub(super) batch: String,
+    pub(super) base: String,
+    pub(super) phase: String,
+    pub(super) minutes: u64,
+    pub(super) members: Vec<Member>,
+    pub(super) greens: usize,
 }
 
-fn open_rounds(w: &World, c: &Ctx, path: &Path) -> Result<Vec<OpenRound>, String> {
+pub(super) fn release_in_force_name(c: &Ctx) -> Option<String> {
+    c.s.releases
+        .as_deref()
+        .map(super::deploy::current_name)
+        .and_then(|n| Path::new(&n).file_name().map(|f| f.to_string_lossy().into_owned()))
+        .filter(|n| n != "absent")
+}
+
+pub(super) fn open_rounds(w: &World, c: &Ctx, path: &Path) -> Result<Vec<OpenRound>, String> {
     Ok(live_records(w, c)?
         .into_iter()
         .map(|kv| {
@@ -98,7 +106,7 @@ fn round_green(w: &World, c: &Ctx, path: &Path, head: &str) -> bool {
         .is_some_and(|cert| matches!(cert.source, gate::cert::Source::Round))
 }
 
-fn ids(members: &[Member]) -> String {
+pub(super) fn ids(members: &[Member]) -> String {
     members
         .iter()
         .map(|m| m.id.as_str())
@@ -106,7 +114,7 @@ fn ids(members: &[Member]) -> String {
         .join(",")
 }
 
-fn names(rounds: &[OpenRound]) -> String {
+pub(super) fn names(rounds: &[OpenRound]) -> String {
     rounds
         .iter()
         .map(|r| r.batch.as_str())
@@ -159,10 +167,10 @@ fn read_text_file(w: &World, p: &Path) -> Option<String> {
 
 /// A worktree at the tip with the release built in it, for a landing nobody handed one: both
 /// the worktree and the build directory lease go when it is dropped.
-struct TipBuild<'a> {
+pub(super) struct TipBuild<'a> {
     w: &'a World<'a>,
     repo: &'a Path,
-    wt: std::path::PathBuf,
+    pub(super) wt: std::path::PathBuf,
     _lease: Box<dyn std::any::Any>,
 }
 
@@ -174,18 +182,18 @@ impl Drop for TipBuild<'_> {
 
 /// Rebuilds from the tip because no round holds a build to land (law-deploy-the-tested-artifacts
 /// forbids a rebuild only where a tested one exists); the landing still checks the tree and binaries.
-fn build_tip<'a>(w: &'a World<'a>, c: &Ctx, path: &'a Path, a: &Args) -> Result<TipBuild<'a>, String> {
-    let wt = c.s.run.join("worktree").join(format!(".hand-land-{}-{}", a.bead, w.env.pid()));
+pub(super) fn build_tip<'a>(w: &'a World<'a>, c: &Ctx, path: &'a Path, bead: &str, tip: &str) -> Result<TipBuild<'a>, String> {
+    let wt = c.s.run.join("worktree").join(format!(".hand-land-{bead}-{}", w.env.pid()));
     w.git.worktree_prune(path);
     w.git.worktree_remove(path, &wt);
     if let Some(p) = wt.parent() {
         let _ = std::fs::create_dir_all(p);
     }
-    if !w.git.worktree_add_detached(path, &wt, a.tip) {
-        return Err(format!("cannot create a worktree at {} for the build", a.tip));
+    if !w.git.worktree_add_detached(path, &wt, tip) {
+        return Err(format!("cannot create a worktree at {tip} for the build"));
     }
     let started = w.clock.now();
-    match w.scripts.build_release(&wt, a.bead, &c.r.name) {
+    match w.scripts.build_release(&wt, bead, &c.r.name) {
         Ok(lease) => {
             if let Err(e) = std::fs::write(c.s.run.join(BUILD_SECS_FILE), format!("{}\n", w.clock.now().saturating_sub(started))) {
                 w.err(format!("queue hand-land: could not record the build duration: {e}"));
@@ -207,7 +215,7 @@ fn list(v: &[String]) -> String {
     }
 }
 
-fn consequence(rounds: &[OpenRound], policy: Option<Policy>) -> String {
+pub(super) fn consequence(rounds: &[OpenRound], policy: Option<Policy>) -> String {
     if rounds.is_empty() {
         return "no round open".into();
     }
@@ -222,9 +230,36 @@ fn consequence(rounds: &[OpenRound], policy: Option<Policy>) -> String {
     )
 }
 
-struct HoldGuard<'a> {
-    c: &'a Ctx,
-    pid: u32,
+pub(super) fn hold_cut<'a>(w: &World, c: &'a Ctx, owner: String, reason: &str, label: &str) -> Result<HoldGuard<'a>, i32> {
+    let now = w.clock.now();
+    let hold = spira_config::cut_hold::CutHold {
+        owner,
+        reason: one_line(reason),
+        pid: w.env.pid(),
+        since: now,
+        until: now + c.s.round_wall_secs + HOLD_MARGIN_SECS,
+    };
+    if let Err(e) = spira_config::cut_hold::place(&c.s.queue_dir, &c.r.name, &hold) {
+        w.err(format!("queue {label}: {e} — refused, nothing changed"));
+        return Err(FAIL);
+    }
+    Ok(HoldGuard { c, pid: hold.pid })
+}
+
+/// Whether landing `tip` needs a release built for it: no release has its tree and it is not text-only from the release in force.
+pub(super) fn needs_release_build(w: &World, c: &Ctx, path: &Path, tip: &str) -> bool {
+    super::land::tree_bins(w, &c.s, &c.r.name, path, tip).is_err() && super::land::lent_bins(w, &c.s, &c.r.name, path, tip).is_err()
+}
+
+pub(super) fn last_build(w: &World, c: &Ctx) -> String {
+    read_text_file(w, &c.s.run.join(BUILD_SECS_FILE))
+        .and_then(|t| t.trim().parse::<u64>().ok())
+        .map_or("no build measured yet".to_string(), |s| format!("last build took {s}s"))
+}
+
+pub(super) struct HoldGuard<'a> {
+    pub(super) c: &'a Ctx,
+    pub(super) pid: u32,
 }
 
 impl Drop for HoldGuard<'_> {
@@ -326,13 +361,9 @@ pub fn hand_land(w: &World, a: &Args) -> i32 {
     ));
     w.out(format!("queue {label}: {}", consequence(&rounds, a.round)));
     // A tip that is text-only from the release in force, or whose tree is a release's, takes that release's binaries: nothing to build.
-    let needs_build = a.worktree.is_none()
-        && super::land::tree_bins(w, &c.s, &c.r.name, &path, a.tip).is_err()
-        && super::land::lent_bins(w, &c.s, &c.r.name, &path, a.tip).is_err();
+    let needs_build = a.worktree.is_none() && needs_release_build(w, &c, &path, a.tip);
     if needs_build {
-        let last = read_text_file(w, &c.s.run.join(BUILD_SECS_FILE))
-            .and_then(|t| t.trim().parse::<u64>().ok())
-            .map_or("no build measured yet".to_string(), |s| format!("last build took {s}s"));
+        let last = last_build(w, &c);
         w.out(format!("queue {label}: will build the release from the tip before landing ({last})"));
     }
     if a.dry_run {
@@ -347,6 +378,7 @@ pub fn hand_land(w: &World, a: &Args) -> i32 {
         reason: format!("hand-land {}: {} — evidence: {}", a.bead, reason, evidence),
         by: a.by.to_string(),
         evidence: a.evidence_tip.to_string(),
+        reverts: None,
     };
     if let Err(refusal) = super::land::certified(w, &path, &c.r.name, &c.s, a.tip, a.tip) {
         if let Err(why) = ungated_admitted(w, &path, a.tip, &ungated) {
@@ -357,7 +389,7 @@ pub fn hand_land(w: &World, a: &Args) -> i32 {
     // Built before the cut is held: the clean and build can fail slowly, and must stall no cut.
     let built = if needs_build {
         w.out(format!("queue {label}: building the release from {} for {}", a.tip, a.bead));
-        match build_tip(w, &c, &path, a) {
+        match build_tip(w, &c, &path, a.bead, a.tip) {
             Ok(b) => Some(b),
             Err(e) => {
                 w.err(format!("queue {label}: the release build failed: {e}"));
@@ -368,19 +400,10 @@ pub fn hand_land(w: &World, a: &Args) -> i32 {
         None
     };
     let wait_bound = c.s.round_wall_secs;
-    let now = w.clock.now();
-    let hold = spira_config::cut_hold::CutHold {
-        owner: format!("hand-land {} by {}", a.bead, a.by),
-        reason: one_line(&reason),
-        pid: w.env.pid(),
-        since: now,
-        until: now + wait_bound + HOLD_MARGIN_SECS,
+    let _hold = match hold_cut(w, &c, format!("hand-land {} by {}", a.bead, a.by), &reason, label) {
+        Ok(g) => g,
+        Err(rc) => return rc,
     };
-    if let Err(e) = spira_config::cut_hold::place(&c.s.queue_dir, &c.r.name, &hold) {
-        w.err(format!("queue {label}: {e} — refused, nothing changed"));
-        return FAIL;
-    }
-    let _hold = HoldGuard { c: &c, pid: hold.pid };
     let shown = names(&rounds);
     let rounds = match open_rounds(w, &c, &path) {
         Ok(r) => r,
@@ -399,7 +422,7 @@ pub fn hand_land(w: &World, a: &Args) -> i32 {
     }
 
     let voided = match policy {
-        Policy::Subvert => match subvert(w, &c, a, &reason, &rounds) {
+        Policy::Subvert => match subvert(w, &c, a.by, a.bead, &reason, &rounds) {
             Ok(v) => v,
             Err(rc) => return rc,
         },
@@ -427,7 +450,7 @@ fn still_contains_base(w: &World, c: &Ctx, path: &Path, base: &str, a: &Args, po
     Err(FAIL)
 }
 
-fn subvert(w: &World, c: &Ctx, a: &Args, reason: &str, rounds: &[OpenRound]) -> Result<String, i32> {
+pub(super) fn subvert(w: &World, c: &Ctx, by: &str, bead: &str, reason: &str, rounds: &[OpenRound]) -> Result<String, i32> {
     let mut voided = Vec::new();
     for r in rounds {
         let before: Vec<(String, String)> = r
@@ -443,12 +466,10 @@ fn subvert(w: &World, c: &Ctx, a: &Args, reason: &str, rounds: &[OpenRound]) -> 
             }
         };
         let why = format!(
-            "cause=hand-landing by={} bead={} — {}",
-            a.by,
-            a.bead,
+            "cause=hand-landing by={by} bead={bead} — {}",
             one_line(reason)
         );
-        let rc = abandon_for_landing(w, a.by, &r.batch, &c.r.name, &why, token.as_deref());
+        let rc = abandon_for_landing(w, by, &r.batch, &c.r.name, &why, token.as_deref());
         if rc != OK {
             w.err(format!("queue hand-land: round {} could not be voided (rc={rc}) — refused, nothing landed", r.batch));
             return Err(FAIL);
@@ -462,7 +483,7 @@ fn subvert(w: &World, c: &Ctx, a: &Args, reason: &str, rounds: &[OpenRound]) -> 
     Ok(if voided.is_empty() { "-".into() } else { voided.join(",") })
 }
 
-fn wait_out(w: &World, c: &Ctx, path: &Path, rounds: &[OpenRound], bound: u64) -> Result<(), i32> {
+pub(super) fn wait_out(w: &World, c: &Ctx, path: &Path, rounds: &[OpenRound], bound: u64) -> Result<(), i32> {
     if rounds.is_empty() {
         return Ok(());
     }
@@ -532,13 +553,7 @@ fn land_and_verify(
             }
         }
     }
-    let previous = c
-        .s
-        .releases
-        .as_deref()
-        .map(super::deploy::current_name)
-        .and_then(|n| Path::new(&n).file_name().map(|f| f.to_string_lossy().into_owned()))
-        .filter(|n| n != "absent");
+    let previous = release_in_force_name(c);
     let (rc, pending) = super::land::land_local_deferring(
         w,
         Some(&c.r.name),
@@ -562,8 +577,8 @@ fn land_and_verify(
     }
     let rollback = pending.as_ref().map(|p| p.rollback_plan());
     let outcome = pending.map(|p| p.activate(w));
-    let verify = verify_release(w, a, &outcome, rollback.as_ref(), previous.as_deref());
-    let publishable = record_full_suite(w, c, path, a);
+    let verify = verify_release(w, a.bead, &outcome, rollback.as_ref(), previous.as_deref());
+    let publishable = record_full_suite(w, c, path, a.tip, a.evidence_full_suite, a.bead, a.by);
     log(w, c, a, policy, voided, &verify.line);
     w.out(format!("queue {label}: {} landed at {} onto {base}; verify: {}", a.bead, a.tip, verify.line));
     if !publishable {
@@ -578,20 +593,20 @@ fn land_and_verify(
 
 /// Records the full-suite pass `publish` asks for: on the caller's word (`--evidence-full-suite`)
 /// or because a round was green for the tip's tree. Returns whether a pass is now on record.
-fn record_full_suite(w: &World, c: &Ctx, path: &Path, a: &Args) -> bool {
-    if !a.evidence_full_suite && !round_green(w, c, path, a.tip) {
+pub(super) fn record_full_suite(w: &World, c: &Ctx, path: &Path, tip: &str, full_suite: bool, bead: &str, by: &str) -> bool {
+    if !full_suite && !round_green(w, c, path, tip) {
         return false;
     }
     match spira_config::local_pass::record(
         &c.s.run,
         spira_config::local_pass::Kind::FullSuite,
-        a.tip,
-        &format!("hand-land {} by {}", a.bead, a.by),
+        tip,
+        &format!("hand-land {bead} by {by}"),
         &w.clock.now().to_string(),
     ) {
         Ok(()) => true,
         Err(e) => {
-            w.err(format!("queue hand-land: WARNING — the full-suite local pass for {} was not recorded ({e}); publish will refuse this head until it is", a.tip));
+            w.err(format!("queue hand-land: WARNING — the full-suite local pass for {tip} was not recorded ({e}); publish will refuse this head until it is"));
             true
         }
     }
@@ -603,14 +618,14 @@ fn did_not_land(w: &World, c: &Ctx, a: &Args, policy: Policy, voided: &str, base
     if rc == OK { FAIL } else { rc }
 }
 
-struct Verify {
-    ok: bool,
-    line: String,
+pub(super) struct Verify {
+    pub(super) ok: bool,
+    pub(super) line: String,
 }
 
-fn verify_release(
+pub(super) fn verify_release(
     w: &World,
-    a: &Args,
+    bead: &str,
     outcome: &Option<super::deploy::Outcome>,
     plan: Option<&super::deploy::Plan>,
     previous: Option<&str>,
@@ -634,8 +649,8 @@ fn verify_release(
         Some(Outcome::Fault(why)) => failed(format!("activation failed: {why}")),
         Some(Outcome::Activated(sha)) => {
             for (what, args) in [
-                ("lifecycle read", vec!["show", a.bead]),
-                ("content read", vec!["content", "show", a.bead]),
+                ("lifecycle read", vec!["show", bead]),
+                ("content read", vec!["content", "show", bead]),
             ] {
                 if let Err(e) = w.lc.fresh_read(&args) {
                     return failed(format!("the {what} (`spira-lc {}`) through release {sha} was refused: {e}", args.join(" ")));
