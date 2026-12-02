@@ -252,4 +252,20 @@ mod tests {
         std::fs::write(&f, b"{not json").unwrap();
         assert_eq!(read(run.path(), a), None);
     }
+
+    #[test_id(t61kn0t)]
+    #[test]
+    fn hold_marks_an_existing_reading_and_record_carries_it_through() {
+        let d = testkit::TempDir::new("claude-usage");
+        let dir = Path::new("acc/a");
+        hold(d.path(), dir, 500).unwrap();
+        assert!(!reading_path(d.path(), dir).exists());
+        record(d.path(), dir, &event(None, Some((0.2, FAR))), NOW).unwrap();
+        assert_eq!(read(d.path(), dir).unwrap().held_at, None);
+        hold(d.path(), dir, 1_500).unwrap();
+        let held = read(d.path(), dir).unwrap();
+        assert_eq!((held.held_at, held.seven_day.unwrap().observed_at), (Some(1_500), NOW));
+        record(d.path(), dir, &event(None, Some((0.3, FAR))), 1_600).unwrap();
+        assert_eq!(read(d.path(), dir).unwrap().held_at, Some(1_500));
+    }
 }
