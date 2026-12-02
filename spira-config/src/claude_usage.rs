@@ -78,6 +78,8 @@ pub fn pause_file(default: &Path, rune: &str, dir: &Path) -> PathBuf {
 pub struct Reading {
     pub five_hour: Option<Held>,
     pub seven_day: Option<Held>,
+    /// When a live session last saw this reading still current without a new event.
+    pub held_at: Option<i64>,
 }
 
 /// Where `dir`'s reading is kept under `run`.
@@ -96,6 +98,7 @@ pub fn parse(bytes: &[u8]) -> Option<Reading> {
     Some(Reading {
         five_hour: v.get("five_hour").and_then(Held::from_json),
         seven_day: v.get("seven_day").and_then(Held::from_json),
+        held_at: v.get("held_at").and_then(Value::as_i64),
     })
 }
 
@@ -125,17 +128,29 @@ pub fn record(run: &Path, dir: &Path, windows: &(Option<Value>, Option<Value>), 
     if !found {
         return Ok(());
     }
+    write(run, dir, &cur)
+}
+
+fn write(run: &Path, dir: &Path, r: &Reading) -> std::io::Result<()> {
     let path = reading_path(run, dir);
     let parent = path.parent().expect("reading file has a parent");
     std::fs::create_dir_all(parent)?;
     let body = serde_json::json!({
         "dir": dir.to_string_lossy(),
-        "five_hour": cur.five_hour.map(Held::to_json),
-        "seven_day": cur.seven_day.map(Held::to_json),
+        "five_hour": r.five_hour.map(Held::to_json),
+        "seven_day": r.seven_day.map(Held::to_json),
+        "held_at": r.held_at,
     });
     let tmp = parent.join(format!(".{}.{}.tmp", account_key(dir), std::process::id()));
     std::fs::write(&tmp, serde_json::to_vec(&body).expect("json serialises"))?;
     std::fs::rename(&tmp, &path)
+}
+
+/// Marks `dir`'s stored reading as still held at `now`; writes nothing when there is none.
+pub fn hold(run: &Path, dir: &Path, now: i64) -> std::io::Result<()> {
+    let Some(mut r) = read(run, dir) else { return Ok(()) };
+    r.held_at = Some(now);
+    write(run, dir, &r)
 }
 
 #[cfg(test)]
@@ -236,5 +251,21 @@ mod tests {
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
         std::fs::write(&f, b"{not json").unwrap();
         assert_eq!(read(run.path(), a), None);
+    }
+
+    #[test_id(t61kn0t)]
+    #[test]
+    fn hold_marks_an_existing_reading_and_record_carries_it_through() {
+        let d = testkit::TempDir::new("claude-usage");
+        let dir = Path::new("acc/a");
+        hold(d.path(), dir, 500).unwrap();
+        assert!(!reading_path(d.path(), dir).exists());
+        record(d.path(), dir, &event(None, Some((0.2, FAR))), NOW).unwrap();
+        assert_eq!(read(d.path(), dir).unwrap().held_at, None);
+        hold(d.path(), dir, 1_500).unwrap();
+        let held = read(d.path(), dir).unwrap();
+        assert_eq!((held.held_at, held.seven_day.unwrap().observed_at), (Some(1_500), NOW));
+        record(d.path(), dir, &event(None, Some((0.3, FAR))), 1_600).unwrap();
+        assert_eq!(read(d.path(), dir).unwrap().held_at, Some(1_500));
     }
 }
