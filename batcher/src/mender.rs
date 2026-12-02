@@ -209,7 +209,7 @@ mod tests {
             certified_at: 0,
             stack: BTreeMap::new(),
             blocked_by: vec![],
-        provisional: false,
+            provisional: false,
         }
     }
     fn round() -> Vec<Member> {
@@ -547,9 +547,20 @@ mod tests {
         let mut b = member("b", "b0");
         b.stack.insert("a".into(), "a0".into());
         let round = vec![member("a", "a0"), b];
-        let d = decide("h", &round, &BTreeMap::new(), &[f("t1", Outcome::Returned, &["a"])], &Prior::default());
-        let Next::Pass { left, .. } = d.next else { panic!("stopped") };
-        let dependents: Vec<(&str, bool)> = left.iter().map(|l| (l.id.as_str(), l.is_stacked_dependent(&round))).collect();
+        let d = decide(
+            "h",
+            &round,
+            &BTreeMap::new(),
+            &[f("t1", Outcome::Returned, &["a"])],
+            &Prior::default(),
+        );
+        let Next::Pass { left, .. } = d.next else {
+            panic!("stopped")
+        };
+        let dependents: Vec<(&str, bool)> = left
+            .iter()
+            .map(|l| (l.id.as_str(), l.is_stacked_dependent(&round)))
+            .collect();
         assert_eq!(dependents, [("a", false), ("b", true)]);
     }
 }
