@@ -507,6 +507,7 @@ mod observe_store_calls {
 
     use runtime::units::{ScriptedUnits, UnitFacts, UnitState};
     use serde_json::{json, Value};
+    use spira_runtime::tasks::a::sentinel_call as sc;
     use spira_runtime::tasks::a::sentinel_call::{decide, observe, Carry, ObserveIn, Snapshot};
     use spira_store::lc_call::LcClient;
 
@@ -767,6 +768,51 @@ mod observe_store_calls {
                 rig.carry.reading.as_mut().expect("a read is carried").at.reader = 1;
                 reads_again(rig);
             })
+        });
+    }
+
+    fn release() -> std::path::PathBuf {
+        std::path::PathBuf::from(std::env::var("SPIRA_RELEASE").unwrap())
+    }
+
+    fn started_argv0(units: &ScriptedUnits) -> String {
+        let calls = units.calls();
+        let name = calls.iter().find_map(|c| c.strip_prefix("start ")).unwrap_or_else(|| panic!("no unit started: {calls:?}"));
+        units.argv(name)[0].clone()
+    }
+
+    fn unit_start_rig(dir: &Path) -> (spira_runtime::Effects, Arc<ScriptedUnits>) {
+        let units = Arc::new(ScriptedUnits::new(Arc::new(runtime::ports::WallClock)));
+        units.script(sc::NAME, 1_000, runtime::units::Exit::Code(0));
+        let e = spira_runtime::Effects { world: spira_runtime::world::World { run_dir: dir.join("run"), ..Default::default() }, units: Some(units.clone()), ..Default::default() };
+        (e, units)
+    }
+
+    fn start_builder(e: &spira_runtime::Effects) -> Result<String, String> {
+        let input = serde_json::to_string(&sc::Start { rune: "builder".into(), key: "builder-1-0".into(), require_express: false }).unwrap();
+        sc::unit_start(e, &runtime::event::EffectSpec::keyed(sc::UNIT_START, "k", input, 10_000))
+    }
+
+    #[test_id(t3a4ccu)]
+    #[test]
+    fn unit_start_execs_the_dwarf_the_release_ships_whatever_the_path_holds() {
+        in_own_process(module_path!(), |dir| {
+            let dwarf = release().join("bin/dwarf");
+            testkit::write_exe(&dwarf, "");
+            let (e, units) = unit_start_rig(dir);
+            start_builder(&e).expect("the release's dwarf starts");
+            assert_eq!(started_argv0(&units), dwarf.to_string_lossy());
+        });
+    }
+
+    #[test_id(tof3grf)]
+    #[test]
+    fn unit_start_refuses_naming_the_release_when_it_ships_no_dwarf() {
+        in_own_process(module_path!(), |dir| {
+            let (e, units) = unit_start_rig(dir);
+            let err = start_builder(&e).unwrap_err();
+            assert!(err.contains("SPIRA_RELEASE") && err.contains(release().to_str().unwrap()) && !err.contains("PATH"), "{err}");
+            assert!(units.calls().is_empty(), "{:?}", units.calls());
         });
     }
 }

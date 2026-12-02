@@ -1251,6 +1251,8 @@ struct Script {
     /// A run's exit, its start and its end.
     last: BTreeMap<String, (Exit, u64, u64)>,
     calls: Vec<String>,
+    /// The argv each unit was last started with, by unit name.
+    argvs: BTreeMap<String, Vec<String>>,
     ended: VecDeque<(UnitRan, RanOutput)>,
 }
 
@@ -1307,6 +1309,11 @@ impl ScriptedUnits {
         lock(&self.s).props.get(name).cloned().unwrap_or_default()
     }
 
+    /// The argv unit `name` was last started with; empty for one never started.
+    pub fn argv(&self, name: &str) -> Vec<String> {
+        lock(&self.s).argvs.get(name).cloned().unwrap_or_default()
+    }
+
     /// Every call that changes a unit, in order, as `<verb> <unit>`.
     pub fn calls(&self) -> Vec<String> {
         lock(&self.s).calls.clone()
@@ -1339,6 +1346,7 @@ impl ScriptedUnits {
         }
         let out = out(&s);
         s.calls.push(format!("{verb} {}", h.name));
+        s.argvs.insert(h.name.clone(), spec.argv.clone());
         s.live.insert(h.name.clone(), Live { start: self.clock.now_ms(), duration, exit, out });
         Ok(h)
     }

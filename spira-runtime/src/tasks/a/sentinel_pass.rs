@@ -1187,10 +1187,10 @@ pub fn reflect_ids(args: impl IntoIterator<Item = String>) -> Vec<String> {
 /// appending to `$SPIRA_RUN/reflect.log`; one model call runs for minutes.
 pub fn reflect(e: &Effects, spec: &EffectSpec) -> Result<String, String> {
     let w = write_of(&spec.input, REFLECT)?;
-    let reflect_bin = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).map(|d| d.join(REFLECT_BIN)).find(|p| p.is_file()).ok_or_else(|| format!("{REFLECT_BIN} not found on PATH"))?;
+    let reflect_bin = spira_config::release_env::tool(REFLECT_BIN).map_err(|e| format!("{REFLECT}: {e}"))?;
     let pass_env = ["PATH", "SPIRA_RELEASE", "SPIRA_TOML", "HOME", "SPIRA_HOME", "SPIRA_RUN"];
     let env = pass_env.iter().filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), v))).collect();
-    let argv = reflect_argv(&reflect_bin, &w.ids);
+    let argv = reflect_argv(std::path::Path::new(&reflect_bin), &w.ids);
     let unit = units::UnitSpec { task: NAME.into(), key: format!("reflect-{:016x}", runtime::event::fnv1a(&spec.input)), argv, env, cwd: None };
     let props = units::UnitProps { output_append: Some(e.world.run_dir.join("reflect.log")), runtime_max_ms: Some((sentinel::reflect::AGENT_TIMEOUT_SECS + 60) * 1000), ..units::UnitProps::default() };
     let input = serde_json::to_string(&units::StartSpec { unit, props }).map_err(|e| e.to_string())?;
@@ -1243,10 +1243,10 @@ pub fn landing_start(e: &Effects, spec: &EffectSpec) -> Result<String, String> {
             }
         }
     }
-    let landing = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).map(|d| d.join("landing-pass")).find(|p| p.is_file()).ok_or("landing-pass not found on PATH")?;
+    let landing = spira_config::release_env::tool("landing-pass").map_err(|e| format!("{LANDING_START}: {e}"))?;
     let pass_env = ["PATH", "SPIRA_RELEASE", "SPIRA_TOML", "HOME", "SPIRA_HOME", "SPIRA_RUN", "SPIRA_DB", "SPIRA_REPO", "SPIRA_REPO_MAP"];
     let env = pass_env.iter().filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), v))).collect();
-    let unit = units::UnitSpec { task: NAME.into(), key: LANDING_KEY.into(), argv: vec![landing.to_string_lossy().into_owned(), "land".into()], env, cwd: None };
+    let unit = units::UnitSpec { task: NAME.into(), key: LANDING_KEY.into(), argv: vec![landing, "land".into()], env, cwd: None };
     let props = landing_props(&w, &e.world.run_dir);
     let input = serde_json::to_string(&units::StartSpec { unit, props }).map_err(|e| e.to_string())?;
     e.unit(&EffectSpec::keyed(units::UNIT_START, spec.key.clone(), input, spec.deadline_ms))

@@ -907,11 +907,6 @@ fn scan_pidfiles(run: &Path, snap: &mut Snapshot, rune_name: &dyn Fn(&str) -> St
     snap.live_dwarves.sort_by(|a, b| b.started_ms.cmp(&a.started_ms).then_with(|| a.unit.cmp(&b.unit)));
 }
 
-/// `dwarf` on this process's PATH, strictly: a bare name is never handed to the unit manager.
-fn on_path(name: &str) -> Option<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(name)).find(|p| p.is_file())
-}
-
 /// `sentinel-call.unit_start`: the dwarf for one rune, as a unit under the naming rule. Each
 /// gate decide read is read again here, so a world that halted since the probe calls nobody.
 pub fn unit_start(e: &Effects, spec: &EffectSpec) -> Result<String, String> {
@@ -931,12 +926,12 @@ pub fn unit_start(e: &Effects, spec: &EffectSpec) -> Result<String, String> {
     if !spira_config::runes::runes_dir(&home).join(format!("{}.rune", start.rune)).is_file() {
         return Err(format!("{UNIT_START} {}: no rune in the runes", start.rune));
     }
-    let dwarf = on_path("dwarf").ok_or_else(|| format!("{UNIT_START} {}: dwarf not found on PATH — not calling", start.rune))?;
+    let dwarf = spira_config::release_env::tool("dwarf").map_err(|e| format!("{UNIT_START} {}: {e} — not calling", start.rune))?;
     let mut env = spira_config::release_env::dwarf_unit_env()?;
     if start.require_express {
         env.push(("SPIRA_REQUIRE_EXPRESS".into(), "1".into()));
     }
-    let unit = UnitSpec { task: NAME.into(), key: start.key.clone(), argv: vec![dwarf.to_string_lossy().into_owned(), "--home".into(), home.to_string_lossy().into_owned(), start.rune.clone()], env, cwd: None };
+    let unit = UnitSpec { task: NAME.into(), key: start.key.clone(), argv: vec![dwarf, "--home".into(), home.to_string_lossy().into_owned(), start.rune.clone()], env, cwd: None };
     let timeout = spira_config::runes::rune_get(&home, &start.rune, "RUNE_TIMEOUT_SECONDS", "3600");
     let input = serde_json::to_string(&units::StartSpec { unit, props: units::dwarf_props(&timeout)? }).map_err(|e| e.to_string())?;
     e.unit(&EffectSpec::keyed(units::UNIT_START, spec.key.clone(), input, spec.deadline_ms))
