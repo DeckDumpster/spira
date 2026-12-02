@@ -561,6 +561,7 @@ mod tests {
         let p = plan(&w(Capacity::Open, Capacity::Paused));
         assert_eq!(called(&p), ["ops"], "{:?}", p.log);
         assert!(p.uncalled["builder"].contains("builder's own account"), "{:?}", p.uncalled);
+        assert!(p.log.iter().any(|l| l.starts_with("CHECK7: builder: builder's own account is out of capacity")), "{:?}", p.log);
         let p = plan(&w(Capacity::Paused, Capacity::Open));
         assert_eq!(called(&p), ["builder"], "{:?}", p.log);
         assert!(p.uncalled["ops"].contains("the account is out of capacity"), "{:?}", p.uncalled);

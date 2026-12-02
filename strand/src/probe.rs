@@ -276,19 +276,14 @@ pub fn dwarves_live_total(cfg: &Config) -> u32 {
 // Correct refusals the starved rule must recognise
 // ------------------------------------------------------------------------------------------
 
-/// Some(detail) while the capacity pause of the account `rune`'s sessions sign in on runs; the
-/// default sign-in's when `rune` has no directory of its own. Read-only (DESIGN.md §2.3).
-pub fn capacity(cfg: &Config, now: i64, rune: &str) -> Option<String> {
-    capacity_in(cfg, now, rune, own_dir(rune).as_deref())
-}
-
 /// `persona.<rune>.claude_config_dir`; none when unset or the config cannot be read.
 pub fn own_dir(rune: &str) -> Option<PathBuf> {
     let doc = spira_config::load(Path::new(&spira_config::process::spec().ok()?)).ok()?;
     doc.persona.get(rune)?.claude_config_dir.clone().filter(|d| !d.is_empty()).map(PathBuf::from)
 }
 
-/// [`capacity`] given the rune's own directory. A rune's pause file is `<default>.d/<rune>` and
+/// Some(detail) while the capacity pause of the account `rune`'s sessions sign in on runs, given the
+/// rune's own directory (`None`: the default sign-in's). Read-only (DESIGN.md §2.3). A rune's pause file is `<default>.d/<rune>` and
 /// names the directory it was earned on in its second line; one naming another is not read.
 fn capacity_in(cfg: &Config, now: i64, rune: &str, own: Option<&Path>) -> Option<String> {
     let default = cfg.capacity_pause_path()?;
