@@ -47,7 +47,7 @@ fn route_of(declared: Result<String, String>) -> Result<Route, String> {
 /// Otherwise the service's answer, or exit 2 naming the service when it does not answer.
 pub fn try_socket(args: &[String]) -> Option<(i32, String)> {
     // The admin verbs run with the caller's own credentials and environment, never the service's.
-    if matches!(args.first().map(|s| s.as_str()), Some("serve") | Some("admin-create-store") | Some("admin-store") | Some("admin-provision-reader") | Some("admin-provision-writer") | Some("admin-ensure-indexes")) {
+    if matches!(args.first().map(|s| s.as_str()), Some("serve") | Some("admin-create-store") | Some("admin-store") | Some("admin-close-root") | Some("admin-provision-reader") | Some("admin-provision-writer") | Some("admin-ensure-indexes")) {
         return None;
     }
     // One source of config (per Ryan 2026-10-05): $SPIRA_TOML's declared socket path, never
@@ -128,7 +128,7 @@ mod tests {
     #[test_id(twn8y1h)]
     #[test]
     fn admin_verbs_never_go_through_the_socket() {
-        for verb in ["admin-create-store", "admin-store", "admin-provision-reader", "admin-provision-writer", "admin-ensure-indexes", "serve"] {
+        for verb in ["admin-create-store", "admin-store", "admin-close-root", "admin-provision-reader", "admin-provision-writer", "admin-ensure-indexes", "serve"] {
             assert!(super::super::try_socket(&[verb.to_string(), "x".to_string()]).is_none(), "{verb}");
         }
     }

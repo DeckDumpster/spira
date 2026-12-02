@@ -1379,6 +1379,19 @@ fn prod_checkout_all_under_releases_is_ok() {
     assert_eq!(levels(&check_prod_checkout(&f)), vec![Level::Ok]);
 }
 
+#[test_id(tslc20g)]
+#[test]
+fn prod_checkout_a_program_in_the_pinned_tool_environment_is_ok_and_a_lookalike_is_not() {
+    let f = Fake::default();
+    f.set("SPIRA_RELEASES", "fixture/releases");
+    f.set("HOME", "fixture/home");
+    let env_bin = spira_config::spira_env_bin("fixture/home");
+    *f.unit_execs.borrow_mut() = Ok(vec![exec_row("spira-broker-prod.service", "enabled", &format!("{env_bin}/mosquitto"))]);
+    assert_eq!(levels(&check_prod_checkout(&f)), vec![Level::Ok]);
+    *f.unit_execs.borrow_mut() = Ok(vec![exec_row("spira-x.service", "enabled", &format!("{env_bin}-old/mosquitto"))]);
+    assert_eq!(levels(&check_prod_checkout(&f)), vec![Level::Fail]);
+}
+
 #[test_id(t9c1p7r)]
 #[test]
 fn prod_checkout_sibling_prefix_is_outside() {

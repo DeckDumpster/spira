@@ -871,7 +871,8 @@ pub fn check_failed_units(w: &dyn World) -> Vec<Line> {
 // ============================================================================ prod checkout
 
 /// Every installed (non-transient, non-dwarf) unit's ExecStart must resolve under
-/// `$SPIRA_RELEASES`; anywhere else, a merge to the checkout deploys with no gate.
+/// `$SPIRA_RELEASES` or the pinned tool environment's `bin/` (a third-party program such as the
+/// broker); anywhere else, a merge to the checkout deploys with no gate.
 pub fn check_prod_checkout(w: &dyn World) -> Vec<Line> {
     let rows = match w.systemd_installed_unit_execs() {
         Ok(r) => r,
@@ -879,9 +880,11 @@ pub fn check_prod_checkout(w: &dyn World) -> Vec<Line> {
     };
     let releases = w.env("SPIRA_RELEASES").unwrap_or_default();
     let root = format!("{}/", releases.trim_end_matches('/'));
+    let env_root = w.env("HOME").filter(|h| !h.is_empty()).map(|h| format!("{}/", spira_config::spira_env_bin(&h)));
     let mut out = Vec::new();
     for (unit, state, path) in &rows {
-        if state == "transient" || unit.starts_with("spira-dwarf-") || path.is_empty() || path.starts_with(&root) {
+        let in_env = env_root.as_deref().is_some_and(|e| path.starts_with(e));
+        if state == "transient" || unit.starts_with("spira-dwarf-") || path.is_empty() || path.starts_with(&root) || in_env {
             continue;
         }
         out.push(fail(
