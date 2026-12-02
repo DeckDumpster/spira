@@ -176,6 +176,14 @@ pub struct FireCommands {
     pub admitted: usize,
 }
 
+/// The last effect of a task that failed, timed out or was lost, and why; a later success does not clear it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct EffectFailure {
+    pub effect: String,
+    pub detail: String,
+    pub at: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct TaskStatus {
     pub name: String,
@@ -193,6 +201,7 @@ pub struct TaskStatus {
     /// Engine clock when the task's own `<task>.observe` probe last answered `Ok`.
     pub observed_at: Option<u64>,
     pub last_outcome: Option<LastOutcome>,
+    pub last_failure: Option<EffectFailure>,
     /// What its last fire returned and how much of it the engine took up.
     pub last_commands: Option<FireCommands>,
     /// Idempotency keys of its effects and probes with no outcome yet.
@@ -251,6 +260,7 @@ struct Track {
     due_at: Option<u64>,
     observed_at: Option<u64>,
     outcome: Option<LastOutcome>,
+    failure: Option<EffectFailure>,
     commands: Option<FireCommands>,
     runs_by_wake: BTreeMap<String, u64>,
     sweep_found: u64,
@@ -701,6 +711,7 @@ impl Engine {
                     next_due_at: rows.iter().filter(|row| interests.contains(&row.kind.tag.as_str())).map(|row| row.at).chain(self.ticking.get(&r.name).filter(|t| t.stream.is_some()).and_then(|t| t.pending_at())).chain(self.ticking.get(&r.name).filter(|t| !t.wake.polls).and_then(|_| self.sweep.as_ref().map(|w| w.at))).min(),
                     observed_at: t.and_then(|t| t.observed_at),
                     last_outcome: t.and_then(|t| t.outcome),
+                    last_failure: t.and_then(|t| t.failure.clone()),
                     last_commands: t.and_then(|t| t.commands),
                     in_flight: self.pending.keys().filter(|k| self.owners.get(*k) == Some(&r.name)).cloned().collect(),
                     runs_by_wake: t.map(|t| t.runs_by_wake.clone()).unwrap_or_default(),
@@ -892,6 +903,7 @@ impl Engine {
         self.finish(&w);
         let detail = format!("{task}: effect {} input is {bytes} bytes, over the {EFFECT_INPUT_MAX}-byte bound", spec.name);
         let deadline_at = at.saturating_add(spec.deadline_ms);
+        let spec_name = spec.name.clone();
         let spec = EffectSpec { input: String::new(), ..spec };
         let body = serde_json::to_string(&RequestBody { spec, deadline_at, task: Some(task.into()) }).map_err(|e| RuntimeError::new(e.to_string()))?;
         let req = self.local_event(stream, EventKind::new(EFFECT_REQUESTED, &body), at, Some(cause));
@@ -899,7 +911,9 @@ impl Engine {
         self.requesters.insert(req.id.0.clone(), task.into());
         let failed = self.local_event(stream, EventKind::new(EFFECT_FAILED, &detail), at, Some(&req));
         self.enqueue_local(failed);
-        self.tracks.entry(task.into()).or_default().outcome = Some(LastOutcome::Failed);
+        let track = self.tracks.entry(task.into()).or_default();
+        track.outcome = Some(LastOutcome::Failed);
+        track.failure = Some(EffectFailure { effect: spec_name, detail, at });
         Ok(())
     }
 
@@ -1905,6 +1919,9 @@ impl Executor for Engine {
             let track = self.tracks.entry(owner).or_default();
             if observed {
                 track.observed_at = Some(ev.at);
+            }
+            if !matches!(outcome, Outcome::Succeeded(_)) {
+                track.failure = Some(EffectFailure { effect: p.spec.name.clone(), detail: clip(&outcome.detail(), EFFECT_DETAIL_MAX).into(), at: ev.at });
             }
             track.outcome = Some(match outcome {
                 Outcome::Succeeded(_) => LastOutcome::Succeeded,

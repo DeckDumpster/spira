@@ -163,6 +163,30 @@ fn last_outcome_after(outcome: Outcome) -> Option<LastOutcome> {
     e.status().tasks.iter().find(|t| t.name == "shrugger").unwrap().last_outcome
 }
 
+#[test_id(tics897)]
+#[test]
+fn the_last_failure_is_kept_through_a_quiet_fire_and_a_later_success() {
+    let (j, clock) = (MemJournal::new(), VirtualClock::new(0));
+    let mut e = Engine::open(j, Arc::new(clock.clone()), vec![Registration::new("shrugger", Shrugger).with_mode(Mode::Act)], 1).unwrap();
+    let failure = |e: &Engine| e.status().tasks.iter().find(|t| t.name == "shrugger").unwrap().last_failure.clone();
+    e.submit("b1", "b", EventKind::new("build", "mail")).unwrap();
+    e.run_until_idle().unwrap();
+    assert_eq!(failure(&e), None);
+    let key = e.pending_effects()[0].key.clone();
+    e.complete(&key, Outcome::Failed("bus gone".into())).unwrap();
+    e.run_until_idle().unwrap();
+    let f = failure(&e).expect("the failed effect is kept");
+    assert_eq!((f.effect.as_str(), f.detail.as_str()), ("mail", "bus gone"));
+    e.submit("b2", "b", EventKind::new("build", "page")).unwrap();
+    e.run_until_idle().unwrap();
+    let key = e.pending_effects()[0].key.clone();
+    e.complete(&key, Outcome::Succeeded("ok".into())).unwrap();
+    e.run_until_idle().unwrap();
+    let t = e.status().tasks.into_iter().find(|t| t.name == "shrugger").unwrap();
+    assert_eq!(t.last_outcome, Some(LastOutcome::Quiet));
+    assert_eq!(t.last_failure, Some(f));
+}
+
 #[test_id(t9cn1hy)]
 #[test]
 fn a_failed_effect_the_handler_answers_with_nothing_stays_failed() {

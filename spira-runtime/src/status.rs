@@ -38,6 +38,7 @@ pub fn document(s: &SchedulerStatus) -> serde_json::Value {
                     LastOutcome::Deferred => "deferred",
                     LastOutcome::Quiet => "quiet",
                 }),
+                "last_failure": t.last_failure.as_ref().map(|f| serde_json::json!({ "effect": f.effect, "detail": f.detail, "at": f.at })),
                 "last_commands": t.last_commands,
                 "in_flight": t.in_flight,
             })
@@ -99,9 +100,14 @@ impl Control {
                 let uncalled = self.call_carry()?.uncalled.ok_or_else(|| RuntimeError::new(NO_PASS))?;
                 serde_json::to_string(&uncalled).map_err(|e| RuntimeError::new(e.to_string()))
             }
+            ["scheduler", "state", task] => {
+                let Some(s) = self.board.get() else { return Err(RuntimeError::refused(format!("{task} carries no state yet"))) };
+                let t = s.tasks.iter().find(|t| t.name == *task).ok_or_else(|| RuntimeError::refused(format!("no task {task}")))?;
+                t.state.as_ref().map(|c| c.body.clone()).ok_or_else(|| RuntimeError::refused(format!("{task} carries no state yet")))
+            }
             ["scheduler", "halt", reason @ ..] => self.gate(SCHEDULER_HALTED, &reason.join(" ")),
             ["scheduler", "resume"] => self.gate(SCHEDULER_RESUMED, ""),
-            _ => Err(RuntimeError::refused(format!("unknown request {argv:?} (scheduler status|halt [reason]|resume|repin <key>|running <key>|bound|uncalled)"))),
+            _ => Err(RuntimeError::refused(format!("unknown request {argv:?} (scheduler status|halt [reason]|resume|repin <key>|running <key>|bound|uncalled|state <task>)"))),
         }
     }
 

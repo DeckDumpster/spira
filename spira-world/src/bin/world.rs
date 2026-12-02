@@ -21,6 +21,7 @@
 //!   world.sh cutover-mode --rev REV --reason WHY [--owner O]
 //!   world.sh status
 //!   world.sh scheduler-status [--json]   (exit 0 running, 1 not answering, 2 halted)
+//!   world.sh scheduler-state TASK   (the task's carried state body; exit codes as scheduler-status)
 //!   world.sh cockpit-age  (seconds since the cockpit's writer task last fired; 1 when unknown)
 //!
 //! CUTOVER MODE holds a stopped world with scoped stops instead of the halt stamp
@@ -278,7 +279,7 @@ fn notify_dwarves(notifier: &mut spira_world::notice::Notifier, what: &str, elap
     });
 }
 
-const USAGE: &str = "usage: world.sh {stop [--why \"...\"] [--cause operator|incident|deploy|reboot|drain|landing] [--work|--observability|--maintenance|--all|--hard] [--round-drain] [--round-drain-timeout SECS] [--grace SECS] | drain [--until WHAT] [--owner O] [--owner-pid PID | --owner-unit UNIT] [--reboot] [--timeout SECS | --deadline SECS] | drain-check | resume | start [--work|--observability|--maintenance|--all] | pause --repo R [--lanes claims,rounds,publish] [--bead B] [--cause C] --reason WHY --until COND [--owner O] | pause --reserve BEADS --reason WHY [--owner O] | unpause --repo R [--lanes L] | unpause --reserve BEADS | cutover-mode --rev REV --reason WHY [--owner O] | status | scheduler-status [--json] | cockpit-age | thaw-store | store-maintenance --owner O --why WHY -- COMMAND [ARGS...]}";
+const USAGE: &str = "usage: world.sh {stop [--why \"...\"] [--cause operator|incident|deploy|reboot|drain|landing] [--work|--observability|--maintenance|--all|--hard] [--round-drain] [--round-drain-timeout SECS] [--grace SECS] | drain [--until WHAT] [--owner O] [--owner-pid PID | --owner-unit UNIT] [--reboot] [--timeout SECS | --deadline SECS] | drain-check | resume | start [--work|--observability|--maintenance|--all] | pause --repo R [--lanes claims,rounds,publish] [--bead B] [--cause C] --reason WHY --until COND [--owner O] | pause --reserve BEADS --reason WHY [--owner O] | unpause --repo R [--lanes L] | unpause --reserve BEADS | cutover-mode --rev REV --reason WHY [--owner O] | status | scheduler-status [--json] | scheduler-state TASK | cockpit-age | thaw-store | store-maintenance --owner O --why WHY -- COMMAND [ARGS...]}";
 
 fn cmd_stop(args: &[String]) -> i32 {
     let cause = cause_or_die(args, tsd::stop::Reason::Operator);
@@ -1172,6 +1173,20 @@ fn main() {
                 }
                 rc
             }
+        }
+        "scheduler-state" => {
+            let Some(task) = rest.first() else {
+                eprintln!("{USAGE}");
+                std::process::exit(64);
+            };
+            let sock = runtime_socket_or_die();
+            let (rc, out) = scheduler::state(&scheduler::Socket(&sock), task);
+            if rc == scheduler::RC_UNANSWERED {
+                eprintln!("{out}");
+            } else {
+                println!("{out}");
+            }
+            rc
         }
         _ => {
             eprintln!("{USAGE}");
