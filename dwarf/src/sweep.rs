@@ -99,7 +99,11 @@ impl Run<'_> {
             stdin_file: task_file,
             log: logf.clone(),
             cwd: std::env::current_dir().unwrap_or_else(|_| run.clone()),
-            env: self.d.env.child(),
+            env: {
+                let mut env = self.d.env.child();
+                env.extend(self.s.claude_config_dir.as_deref().map(crate::restrict::sign_in_pair));
+                env
+            },
             timeout: self.rune.timeout_seconds,
             halted: None,
         };

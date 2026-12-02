@@ -1024,11 +1024,16 @@ pub(crate) mod verdict_run {
     struct Walk(Mutex<Vec<String>>);
     impl Exec for Walk {
         fn exec(&self, prog: &str, args: &[String], _: Option<Vec<u8>>, _: Option<&Path>) -> Out {
-            let line = args.join(" ");
-            if line.starts_with("mcp ") {
-                self.0.lock().unwrap().push(format!("{prog} {}", args[..2].join(" ")));
+            let (dir, args) = match args.split_first() {
+                Some((first, rest)) if prog == "env" && first.starts_with("CLAUDE_CONFIG_DIR=") => (format!(" {first}"), rest),
+                _ => (String::new(), args),
+            };
+            let prog = if prog == "env" && !dir.is_empty() && !args.is_empty() && !args[0].starts_with("SPIRA_") { args[0].as_str() } else { prog };
+            let args = if prog != "env" && !dir.is_empty() { &args[1..] } else { args };
+            if args.first().is_some_and(|a| a == "mcp") {
+                self.0.lock().unwrap().push(format!("{prog} {}{dir}", args[..2].join(" ")));
             } else if prog == "env" {
-                self.0.lock().unwrap().push("sign-in".into());
+                self.0.lock().unwrap().push(format!("sign-in{dir}"));
             }
             Out::ok("")
         }
@@ -1036,7 +1041,8 @@ pub(crate) mod verdict_run {
     impl Launcher for Walk {
         fn run(&self, spec: &SessionSpec, _: &Stop) -> i32 {
             let tools = spec.args.iter().position(|a| a == "--allowedTools").map(|i| spec.args[i + 1].clone()).unwrap_or_default();
-            self.0.lock().unwrap().push(format!("launch {tools}"));
+            let dir = spec.env.get("CLAUDE_CONFIG_DIR").map(|d| format!(" CLAUDE_CONFIG_DIR={d}")).unwrap_or_default();
+            self.0.lock().unwrap().push(format!("launch {tools}{dir}"));
             0
         }
     }
@@ -1095,6 +1101,20 @@ pub(crate) mod verdict_run {
         assert!(launch.ends_with(",mcp__shop"), "{launch}");
         let order: Vec<&str> = calls.iter().map(|c| if c.starts_with("launch ") { "launch" } else { c }).collect();
         assert_eq!(order, ["agent-x mcp add", "sign-in", "launch", "agent-x mcp remove"]);
+    }
+
+    #[test_id(t77b7ge)]
+    #[test]
+    fn a_pilgrim_with_a_named_config_dir_attaches_signs_in_launches_and_releases_on_it() {
+        let root = testkit::TempDir::new("dwarf-pilgrim-dir");
+        let dir = signed_in_dir(root.path());
+        let walk = Walk::default();
+        walk_a_site("walker@test", &walk, &walk, |s| s.claude_config_dir = Some(dir.clone())).unwrap();
+        let pair = format!(" CLAUDE_CONFIG_DIR={}", dir.display());
+        let calls = walk.0.lock().unwrap().clone();
+        let order: Vec<String> = calls.iter().map(|c| if c.starts_with("launch ") { format!("launch{pair}") } else { c.clone() }).collect();
+        assert_eq!(order, [format!("agent-x mcp add{pair}"), format!("sign-in{pair}"), format!("launch{pair}"), format!("agent-x mcp remove{pair}")]);
+        assert!(calls[2].ends_with(&pair) && calls[2].contains(",mcp__shop"), "{calls:?}");
     }
 
     #[test_id(ta75kgd)]
@@ -1677,6 +1697,30 @@ pub(crate) mod verdict_run {
         let (rc, lines) = at_live("ops", &[], 1, true);
         assert_eq!(rc, Some(0));
         assert!(lines.iter().any(|l| l.contains("at capacity (1/1), not sweeping")), "{lines:?}");
+    }
+
+    #[test_id(t6h9lbr)]
+    #[test]
+    fn a_sweep_of_a_rune_with_a_named_config_dir_launches_on_it() {
+        let _otel = OTEL.lock().unwrap_or_else(|e| e.into_inner());
+        let root = testkit::TempDir::new("dwarf-sweep-signin");
+        let dir = signed_in_dir(root.path());
+        let cap = Capture(Default::default());
+        let mut vars = super::super::complete_vars();
+        vars.insert("SPIRA_REPO".into(), "shared".into());
+        vars.insert("SPIRA_RUN".into(), root.path().join("run").display().to_string());
+        vars.insert("SPIRA_TOML".into(), spec_over(root.path(), &builder_names(Some(&dir))));
+        let cwd = std::env::current_dir().unwrap();
+        let res = with_run_launching(vars, &NoBd, Dirty(vec![]), &Lc, &|| 0, &Live(0), &Mute::default(), &cap, "", |r| {
+            r.rune = Rune::from_vars("builder", &Default::default());
+            r.resolve_sign_in()?;
+            Ok::<i32, String>(r.sweep(None))
+        });
+        std::env::set_current_dir(cwd).unwrap();
+        res.unwrap();
+        let envs = cap.0.lock().unwrap();
+        assert_eq!(envs.len(), 1, "{envs:?}");
+        assert_eq!(envs[0].get("CLAUDE_CONFIG_DIR"), Some(&dir.display().to_string()));
     }
 
     fn stop_lane(run: &Path, repo: &str, lane: &str) {

@@ -455,11 +455,17 @@
     #[test_id(tr5fv2z)]
     #[test]
     fn claude_config_dir_is_refused_on_a_rune_dwarf_does_not_start() {
-        for rune in ["concierge", "pilgrim", "archivist"] {
+        for rune in ["concierge", "archivist"] {
             let text = format!("[persona.{rune}]\nmodel = \"m\"\nclaude_config_dir = \"/abs/dir\"\n");
             let err = validate(&text).unwrap_err();
             assert!(err.contains(&format!("persona.{rune}.claude_config_dir")) && err.contains("not started by dwarf"), "{err}");
         }
+    }
+
+    #[test_id(tfcgsrn)]
+    #[test]
+    fn claude_config_dir_is_admitted_on_the_pilgrim() {
+        validate("[persona.pilgrim]\nmodel = \"m\"\nclaude_config_dir = \"/abs/dir\"\n").unwrap();
     }
 
     #[test_id(t8tynog)]

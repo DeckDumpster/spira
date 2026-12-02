@@ -1618,7 +1618,7 @@ impl<'a> Run<'a> {
                 } else {
                     self.log(&format!("{}: {} names no pilgrim MCP server — this walk has no site sign-in", self.f(), self.s.repo_name));
                 }
-                let signin = site_sign_in(&site, &agent, &login, &bead, work);
+                let signin = site_sign_in(&site, &agent, &login, &bead, work, self.s.claude_config_dir.as_deref());
                 let said = pilgrim_site::open(self.d.exec, signin.as_ref(), &|k| self.conf.s(k)).map_err(Abort::Harness)?;
                 for l in said.lines().filter(|l| !l.trim().is_empty()) {
                     self.log(&format!("{}: {l}", self.f()));
@@ -1626,7 +1626,7 @@ impl<'a> Run<'a> {
             }
             (agent.clone(), argv, model_env)
         };
-        let signin = site_sign_in(&site, &agent, &login, &bead, work);
+        let signin = site_sign_in(&site, &agent, &login, &bead, work, self.s.claude_config_dir.as_deref());
         let spec = SessionSpec { prog, args, stdin_file: task_file, log: logf, cwd: work.to_path_buf(), env: spec_env, timeout: self.rune.timeout_seconds, halted: Some(self.run_dir().join("world.halted")) };
         if let Some(why) = brief::spent_wall(self.s.wall_deadline, self.now()) {
             pilgrim_site::close(self.d.exec, signin.as_ref());
@@ -1985,8 +1985,8 @@ TESTDB_SHARED=0
 . "$__lib" && testdb_drop
 "#;
 
-fn site_sign_in<'a>(site: &'a Option<(String, String)>, agent: &'a str, login: &'a str, bead: &'a str, work: &'a Path) -> Option<pilgrim_site::SignIn<'a>> {
-    site.as_ref().map(|(name, url)| pilgrim_site::SignIn { name, url, agent, login, bead, work })
+fn site_sign_in<'a>(site: &'a Option<(String, String)>, agent: &'a str, login: &'a str, bead: &'a str, work: &'a Path, config_dir: Option<&'a Path>) -> Option<pilgrim_site::SignIn<'a>> {
+    site.as_ref().map(|(name, url)| pilgrim_site::SignIn { name, url, agent, login, bead, work, config_dir })
 }
 
 pub fn is_executable(p: &Path) -> bool {
