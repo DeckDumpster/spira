@@ -250,14 +250,14 @@ jobs:
         run: |
           set -uo pipefail
           "$HOME/.local/bin/release" smoke --tarball "$(ls "$HOME"/candidate/spira-*.tar.gz)" \
-            2>&1 | tee "$HOME/acceptance-daily.log"
+            2>&1 | tee "$HOME/acceptance-smoke.log"
           exit "${PIPESTATUS[0]}"
 
       - name: Annotate every FAIL line of the smoke
         if: failure()
         run: |
-          [ -f "$HOME/acceptance-daily.log" ] || exit 0
-          grep -E '^  FAIL  ' "$HOME/acceptance-daily.log" | while IFS= read -r _l; do
+          [ -f "$HOME/acceptance-smoke.log" ] || exit 0
+          grep -E '^  FAIL  ' "$HOME/acceptance-smoke.log" | while IFS= read -r _l; do
             _l="${_l//'%'/%25}"; _l="${_l//$'\r'/%0D}"; _l="${_l//$'\n'/%0A}"
             printf '::error::%s\n' "$_l"
           done
@@ -269,19 +269,19 @@ jobs:
         run: |
           set -uo pipefail
           _tag="${{ inputs.tag || github.ref_name }}"
-          _log="$HOME/acceptance-daily.log"
+          _log="$HOME/acceptance-smoke.log"
           _counts="$(grep -E '^[0-9]+ passed, [0-9]+ failed$' "$_log" 2>/dev/null | tail -1)"
           if [ "$(sed -n 's/^verdict: //p' "$_log" 2>/dev/null | tail -1)" = PASS ]; then _v=PASS; else _v=FAIL; fi
           [ -n "$_counts" ] || _counts="no verdict reached"
           _note="$(printf '%s\n%s %s  %s' "$_v" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$_tag" "$_counts")"
           git config user.email "acceptance@spira.local"
           git config user.name "Spira Acceptance"
-          git fetch origin 'refs/notes/acceptance:refs/notes/acceptance' 2>/dev/null || true
+          git fetch origin '+refs/notes/acceptance:refs/notes/acceptance' 2>/dev/null || true
           git notes --ref=acceptance add -f -m "$_note" "refs/tags/$_tag"
           _pushed=0
           for _attempt in 1 2 3; do
             if git push origin 'refs/notes/acceptance' 2>&1; then _pushed=1; break; fi
-            git fetch origin 'refs/notes/acceptance:refs/notes/acceptance' 2>/dev/null || true
+            git fetch origin '+refs/notes/acceptance:refs/notes/acceptance' 2>/dev/null || true
             git notes --ref=acceptance add -f -m "$_note" "refs/tags/$_tag"
           done
           {
