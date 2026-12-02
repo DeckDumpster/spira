@@ -43,6 +43,9 @@ name = "git_errors"
 path = "tests/git_errors.rs"
 required-features = ["integration"]
 
+[package.metadata.spira]
+test-bins = ["spira-config"]
+
 [features]
 integration = ["runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "state-store/integration", "system-paths/integration", "testkit/integration", "spira-test-id/integration", "bead/integration", "spira-pub/integration", "spira-lint/integration"]
 [dependencies]
@@ -73,4 +76,9 @@ required-features = ["integration"]
 [[test]]
 name = "release_notes_cap"
 path = "tests/release_notes_cap.rs"
+required-features = ["integration"]
+
+[[test]]
+name = "release_cut_gh"
+path = "tests/release_cut_gh.rs"
 required-features = ["integration"]
