@@ -320,7 +320,8 @@ impl<'h> Smoke<'h> {
         let show = self.show(id);
         let hist = self.history(id);
         let sched = self.h.run(&self.tool("world").args(["scheduler-status", "--json"]));
-        for (line, o) in [(format!("spira-lc show {id}"), &show), (format!("spira-lc history {id}"), &hist), ("world scheduler-status --json".to_string(), &sched)] {
+        let call_state = self.h.run(&self.tool("world").args(["scheduler-state", "sentinel-call"]));
+        for (line, o) in [(format!("spira-lc show {id}"), &show), (format!("spira-lc history {id}"), &hist), ("world scheduler-status --json".to_string(), &sched), ("world scheduler-state sentinel-call".to_string(), &call_state)] {
             text.push_str(&format!("\n  {line}: exit {}\n{}", o.rc, o.text));
         }
         for k in self.kicks.borrow().iter() {

@@ -220,6 +220,14 @@ pub fn raw(c: &dyn Control) -> (i32, String) {
     }
 }
 
+/// `world scheduler-state <task>`: the task's carried state body, with [`raw`]'s exit codes; the error line when the scheduler refuses or does not answer.
+pub fn state(c: &dyn Control, task: &str) -> (i32, String) {
+    match c.call(&["scheduler", "state", task]) {
+        Ok(body) => (RC_RUNNING, body),
+        Err(e) => (RC_UNANSWERED, format!("spira: scheduler UNKNOWN — {e}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -403,6 +411,18 @@ mod tests {
         let down = Fake { calls: RefCell::new(Vec::new()), reply: Err("not answering".into()) };
         assert_eq!(raw(&down).0, RC_UNANSWERED);
         assert_eq!(raw(&Fake::ok("garbage")).0, RC_UNANSWERED);
+    }
+
+    #[test_id(tg7y2ws)]
+    #[test]
+    fn state_hands_back_the_carried_body_or_the_error_line() {
+        let f = Fake::ok(r#"{"uncalled":{}}"#);
+        assert_eq!(state(&f, "sentinel-call"), (RC_RUNNING, r#"{"uncalled":{}}"#.to_string()));
+        assert_eq!(*f.calls.borrow(), vec![vec!["scheduler".to_string(), "state".into(), "sentinel-call".into()]]);
+        let down = Fake { calls: RefCell::new(Vec::new()), reply: Err("sentinel-call carries no state yet".into()) };
+        let (rc, line) = state(&down, "sentinel-call");
+        assert_eq!(rc, RC_UNANSWERED);
+        assert!(line.starts_with("spira: scheduler UNKNOWN — ") && line.contains("carries no state yet"), "{line}");
     }
 
     #[test_id(tjuwng9)]

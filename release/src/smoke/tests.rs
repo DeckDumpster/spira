@@ -57,6 +57,7 @@ impl Fake {
                 let n = if self.scheduler_fires { self.clock.get() * 1000 } else { 1000 };
                 ok(&format!(r#"{{"tasks":[{{"name":"sentinel-call","last_fired_at":{n}}},{{"name":"landing","last_fired_at":{n}}}]}}"#))
             }
+            ("world", ["scheduler-state", "sentinel-call"]) => ok(r#"{"refusal":null,"uncalled":{"builder":"the fleet ceiling (2) is full — not calling"}}"#),
             ("bash", ["-c", _, ..]) if self.conf_fails => Out { rc: 1, text: "conf.sh: line 3: boom".into(), out: String::new() },
             ("bash", ["-c", script, ..]) => ok(if script.contains("SPIRA_PLAN_LABEL") { "plan-x" } else { "scope-y" }),
             ("bash", _) => ok(""),
@@ -325,7 +326,7 @@ fn an_item_never_claimed_fails_naming_its_state_claim_view_and_the_schedulers_an
     let t = text(&v);
     let claimed = t.split("FAIL  built").next().unwrap();
     assert!(claimed.contains("FAIL  claimed:"), "{t}");
-    for want in ["READY", "blocked", "sp-zzz", "\"tasks\"", "world scheduler-status --json", "kick sentinel-call"] {
+    for want in ["READY", "blocked", "sp-zzz", "\"tasks\"", "world scheduler-status --json", "kick sentinel-call", "world scheduler-state sentinel-call", "the fleet ceiling (2) is full"] {
         assert!(claimed.contains(want), "{want}: {t}");
     }
     assert!(t.contains("saw [READY]") && !t.contains("saw []"), "{t}");

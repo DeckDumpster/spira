@@ -167,6 +167,50 @@ fn scheduler_uncalled_refuses_before_the_first_pass_and_answers_the_carried_map(
     assert_eq!(got, serde_json::json!({"skuld": "yielding — urgent bead(s) unclaimed: sp-x"}));
 }
 
+#[test_id(th9u5r6)]
+#[test]
+fn scheduler_state_answers_the_carried_body_and_refuses_what_has_none() {
+    let body = r#"{"uncalled":{"builder":"the fleet ceiling (2) is full — not calling"}}"#;
+    let (mut e, path, _dir, clock) = bound_rig(body);
+    let early = lc_call(&path, &["scheduler", "state", "sentinel-call"]).unwrap_err();
+    assert!(early.is_refused() && early.0.contains("carries no state yet"), "{early}");
+    e.submit("t1", "t", EventKind::new("tick", "")).unwrap();
+    clock.advance_to(10);
+    e.run_until_idle().unwrap();
+    assert_eq!(lc_call(&path, &["scheduler", "state", "sentinel-call"]).unwrap(), body);
+    let none = lc_call(&path, &["scheduler", "state", "nosuch"]).unwrap_err();
+    assert!(none.is_refused() && none.0.contains("no task nosuch"), "{none}");
+}
+
+struct Failing;
+impl Handler for Failing {
+    fn interests(&self) -> &[EventKindTag] {
+        &["tick"]
+    }
+    fn handle(&self, _: &Ctx, _: &Projection, _: &Event) -> Vec<Command> {
+        vec![Command::Effect(EffectSpec::keyed("probe", "probe", String::new(), 5000))]
+    }
+}
+
+#[test_id(tlv85nb)]
+#[test]
+fn the_status_document_carries_the_last_failure_or_null() {
+    let clock = VirtualClock::new(0);
+    let board = Arc::new(StatusBoard::default());
+    let regs = vec![Registration::new("failing", Failing).with_mode(Mode::Act), Registration::new("calm", Silent)];
+    let mut e = Engine::open(MemJournal::new(), Arc::new(clock.clone()), regs, 1).unwrap().with_status_board(board.clone());
+    e.submit("t1", "t", EventKind::new("tick", "")).unwrap();
+    e.run_until_idle().unwrap();
+    let key = e.pending_effects()[0].key.clone();
+    e.complete(&key, Outcome::Failed("no unit manager".into())).unwrap();
+    e.run_until_idle().unwrap();
+    let doc = status::document(&board.get().unwrap());
+    let task = |n: &str| doc["tasks"].as_array().unwrap().iter().find(|t| t["name"] == n).unwrap().clone();
+    assert_eq!(task("failing")["last_failure"]["detail"], "no unit manager");
+    assert_eq!(task("failing")["last_failure"]["effect"], "probe");
+    assert!(task("calm")["last_failure"].is_null());
+}
+
 #[test_id(t47mitc)]
 #[test]
 fn the_reconciler_host_reads_uncalled_from_the_carry_scheduler_uncalled_serves() {
