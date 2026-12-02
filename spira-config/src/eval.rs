@@ -88,10 +88,8 @@ fn eval_brace(
         None
     } else if rest.is_empty() {
         Some(None)
-    } else if let Some(d) = rest.strip_prefix(":-").or_else(|| rest.strip_prefix('-')) {
-        Some(Some(d))
     } else {
-        None
+        rest.strip_prefix(":-").or_else(|| rest.strip_prefix('-')).map(Some)
     };
     let Some(default) = default else {
         return Err(format!("eval_expr: unsupported ${{…}} form in {expr:?}"));
