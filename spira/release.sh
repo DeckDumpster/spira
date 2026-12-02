@@ -45,6 +45,17 @@ set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 . "$HERE/lib.sh"
 
+# gh_refusal <status> <deadline> <stderr-file> <what> — the cut's refusal, with its cause.
+gh_refusal() {
+    printf 'release: %s — refusing to guess the next number\n' "$4" >&2
+    if [ "$1" -eq 124 ]; then
+        printf 'release: gh gave no answer within %s s\n' "$2" >&2
+    else
+        cat "$3" >&2
+    fi
+    rm -f "$3"
+}
+
 # ---------------------------------------------------------------------------
 # cut — create a release tag whenever the land ref moved since the last tag.
 # ---------------------------------------------------------------------------
@@ -165,16 +176,19 @@ do_cut() {
     local tagname="${tag_prefix}${ts}"
     local n=1
     if [ -n "$versioned" ]; then
-        local listed
-        listed="$(cd "$repo" && timeout 5 gh release list --limit 1000 --json tagName --jq '.[].tagName')" || {
-            printf 'release: cannot list the forge releases — refusing to guess the next number\n' >&2
+        local deadline="${GH_TIMEOUT:-5}" listed ran err rc
+        err="$(mktemp)"
+        listed="$(cd "$repo" && GH_TIMEOUT="$deadline" ghq release list --limit 1000 --json tagName --jq '.[].tagName' 2>"$err")" || {
+            rc=$?
+            gh_refusal "$rc" "$deadline" "$err" 'cannot list the forge releases'
             exit 1
         }
-        local ran
-        ran="$(cd "$repo" && timeout 5 gh run list --workflow acceptance.yml --event push --limit 1000 --json headBranch --jq '.[].headBranch')" || {
-            printf 'release: cannot list the acceptance runs — refusing to guess the next number\n' >&2
+        ran="$(cd "$repo" && GH_TIMEOUT="$deadline" ghq run list --workflow acceptance.yml --event push --limit 1000 --json headBranch --jq '.[].headBranch' 2>"$err")" || {
+            rc=$?
+            gh_refusal "$rc" "$deadline" "$err" 'cannot list the acceptance runs'
             exit 1
         }
+        rm -f "$err"
         local next
         next="$(printf '%s\n' "$listed" | bash "$HERE/release-order.sh" next \
             <({ git -C "$repo" tag -l 'spira-*'; printf '%s\n' "$ran"; }))"
