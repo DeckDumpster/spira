@@ -177,3 +177,154 @@ fn the_carry_is_kept_as_rows_and_not_as_one_whole_row() {
 fn a_boot_repeats_no_side_effect_and_misses_none() {
     kit::assert_boot_matches_an_unstopped_run(index_stale_after_a_failed_rewrite, || t::handler::<H>(SET).registration(), task::STREAM, runtime::event::EventKind::new(task::TICK, FIRE));
 }
+
+mod extra_roots {
+    use std::path::{Path, PathBuf};
+
+    use runtime::ports::SysProc;
+    use spira_runtime::tasks::c::sweep_archive::{archive, paths, Store};
+
+    const SID: &str = "11111111-2222-3333-4444-555555555555";
+    const REL: &str = "claude-config/builder/-w-x/11111111-2222-3333-4444-555555555555.jsonl";
+
+    fn line(i: usize) -> String {
+        format!("{{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:{:02}Z\",\"sessionId\":\"{SID}\",\"n\":{i}}}\n", i % 60)
+    }
+
+    fn spec(tmp: &Path, acct: Option<&Path>) -> String {
+        let key = acct.map(|a| format!("claude_config_dir = \"{}\"\n", a.display())).unwrap_or_default();
+        let f = tmp.join("spec.toml");
+        std::fs::write(&f, format!("[persona.builder]\nmodel = \"claude-x\"\n{key}")).unwrap();
+        f.display().to_string()
+    }
+
+    fn resolved(tmp: &Path, acct: Option<&Path>) -> archive::Paths {
+        let get = |k: &str| -> Result<String, String> {
+            match k {
+                "SPIRA_ARCHIVE" => Ok(tmp.join("archive").display().to_string()),
+                "SPIRA_TOKEN_PROJECTS" => Ok(tmp.join("projects").display().to_string()),
+                other => Err(other.into()),
+            }
+        };
+        paths(&get, &tmp.join("home"), &spec(tmp, acct)).unwrap()
+    }
+
+    fn tmp(name: &str) -> (testkit::TempDir, PathBuf) {
+        let t = testkit::TempDir::new(name);
+        let p = t.path().to_path_buf();
+        std::fs::create_dir_all(p.join("projects/-d-e")).unwrap();
+        std::fs::write(p.join("projects/-d-e/default.jsonl"), line(0)).unwrap();
+        (t, p)
+    }
+
+    fn rows(p: &archive::Paths) -> Vec<serde_json::Value> {
+        archive::load_index(&p.index()).into_iter().map(serde_json::Value::Object).collect()
+    }
+
+    fn pass(p: &archive::Paths, rels: &[String]) {
+        for rel in rels {
+            archive::store(p, &SysProc, &Store { rel: rel.clone(), size: 0, mtime: 0 }, 1_800_000_000).unwrap();
+        }
+        archive::index(p).unwrap();
+    }
+
+    fn sha(b: &[u8]) -> String {
+        let mut h = archive::Sha::new();
+        h.update(b);
+        h.hex()
+    }
+
+    fn rels(p: &archive::Paths) -> Vec<String> {
+        archive::observe(p).sources.into_iter().map(|s| s.rel).collect()
+    }
+
+    #[test_id(tc3vkt7)]
+    #[test]
+    fn a_rune_transcript_under_its_own_config_dir_is_archived_under_a_prefixed_source() {
+        let (_t, d) = tmp("sweep-extra-store");
+        let acct = d.join("acct");
+        std::fs::create_dir_all(acct.join("projects/-w-x")).unwrap();
+        let body = line(1) + &line(2);
+        std::fs::write(acct.join("projects/-w-x").join(format!("{SID}.jsonl")), &body).unwrap();
+        let p = resolved(&d, Some(&acct));
+        assert!(rels(&p).contains(&REL.to_string()), "{:?}", rels(&p));
+        pass(&p, &rels(&p));
+        let row = rows(&p).into_iter().find(|r| r["source"] == REL).expect("a row for the builder transcript");
+        assert_eq!(row["sha256"].as_str().unwrap(), sha(body.as_bytes()));
+        assert!(p.archive.join(row["path"].as_str().unwrap()).exists());
+        assert!(row["path"].as_str().unwrap().starts_with("bodies/"));
+    }
+
+    #[test_id(tn2nht1)]
+    #[test]
+    fn a_grown_rune_transcript_appends_to_its_body_through_the_cursor() {
+        let (_t, d) = tmp("sweep-extra-grow");
+        let acct = d.join("acct");
+        std::fs::create_dir_all(acct.join("projects/-w-x")).unwrap();
+        let file = acct.join("projects/-w-x").join(format!("{SID}.jsonl"));
+        std::fs::write(&file, line(1)).unwrap();
+        let p = resolved(&d, Some(&acct));
+        pass(&p, &[REL.to_string()]);
+        assert!(p.archive.join("cursors").join(format!("{REL}.json")).exists());
+        let all = line(1) + &line(2);
+        std::fs::write(&file, &all).unwrap();
+        pass(&p, &[REL.to_string()]);
+        let row = rows(&p).into_iter().rfind(|r| r["source"] == REL).unwrap();
+        assert_eq!(row["sha256"].as_str().unwrap(), sha(all.as_bytes()));
+        assert_eq!(row["bytes"].as_u64().unwrap(), all.len() as u64);
+    }
+
+    #[test_id(tk4cz6v)]
+    #[test]
+    fn an_extra_root_that_does_not_exist_adds_no_sources() {
+        let (_t, d) = tmp("sweep-extra-missing");
+        let p = resolved(&d, Some(&d.join("never-signed-in")));
+        assert_eq!(rels(&p), ["-d-e/default.jsonl"]);
+        assert!(archive::observe(&p).projects_dir_exists);
+    }
+
+    #[test_id(to1fdpn)]
+    #[test]
+    fn an_extra_root_alone_is_swept_when_the_default_root_is_missing() {
+        let (_t, d) = tmp("sweep-extra-only");
+        std::fs::remove_dir_all(d.join("projects")).unwrap();
+        let acct = d.join("acct");
+        std::fs::create_dir_all(acct.join("projects/-w-x")).unwrap();
+        std::fs::write(acct.join("projects/-w-x").join(format!("{SID}.jsonl")), line(1)).unwrap();
+        let snap = archive::observe(&resolved(&d, Some(&acct)));
+        assert!(snap.projects_dir_exists && snap.projects_dir_configured);
+        assert_eq!(snap.sources.iter().map(|s| s.rel.as_str()).collect::<Vec<_>>(), [REL]);
+    }
+
+    #[test_id(tdnmwv3)]
+    #[test]
+    fn a_claude_config_rel_naming_no_configured_rune_is_refused() {
+        let (_t, d) = tmp("sweep-extra-unknown");
+        let p = resolved(&d, None);
+        let err = archive::store(&p, &SysProc, &Store { rel: "claude-config/ghost/-w/x.jsonl".into(), size: 0, mtime: 0 }, 1).unwrap_err();
+        assert!(err.contains("outside every transcript root"), "{err}");
+    }
+
+    #[test_id(tuumb37)]
+    #[test]
+    fn a_persona_whose_name_would_break_the_source_key_gets_no_extra_root() {
+        let (_t, d) = tmp("sweep-extra-badname");
+        let f = d.join("spec.toml");
+        std::fs::write(&f, "[persona.\"a/b\"]\nmodel = \"claude-x\"\nclaude_config_dir = \"/x\"\n").unwrap();
+        let get = |k: &str| -> Result<String, String> { Ok(d.join(k).display().to_string()) };
+        assert!(paths(&get, &d, &f.display().to_string()).unwrap().extra.is_empty());
+    }
+
+    #[test_id(t436l9f)]
+    #[test]
+    fn with_no_persona_setting_the_key_the_sources_and_index_are_the_default_roots_alone() {
+        let (_t, d) = tmp("sweep-extra-none");
+        let p = resolved(&d, None);
+        assert!(p.extra.is_empty());
+        assert_eq!(rels(&p), ["-d-e/default.jsonl"]);
+        pass(&p, &rels(&p));
+        let all = rows(&p);
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0]["source"], "-d-e/default.jsonl");
+    }
+}
