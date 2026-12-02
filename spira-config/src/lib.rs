@@ -974,7 +974,7 @@ fn require_roster_declares_models(root: &toml::Value) -> Result<(), String> {
     Ok(())
 }
 
-const PERSONAS_NOT_STARTED_BY_DWARF: &[&str] = &["concierge", "pilgrim", "archivist"];
+const PERSONAS_NOT_STARTED_BY_DWARF: &[&str] = &["concierge", "archivist"];
 
 /// `persona.<name>.claude_config_dir` must be absolute and name a rune that dwarf starts.
 fn require_claude_config_dirs_usable(root: &toml::Value) -> Result<(), String> {

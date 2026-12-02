@@ -150,8 +150,13 @@ impl Drop for Cleanup {
     }
 }
 
-pub fn clear_needs_auth(home: &Path, name: &str) -> bool {
-    let cache = home.join(".claude").join("mcp-needs-auth-cache.json");
+/// The directory the client reads its state from: the named one, else `$HOME/.claude`.
+pub fn client_config_dir(named: Option<&std::ffi::OsStr>, home: Option<&std::ffi::OsStr>) -> Option<std::path::PathBuf> {
+    named.filter(|d| !d.is_empty()).map(std::path::PathBuf::from).or_else(|| home.map(|h| Path::new(h).join(".claude")))
+}
+
+pub fn clear_needs_auth(config_dir: &Path, name: &str) -> bool {
+    let cache = config_dir.join("mcp-needs-auth-cache.json");
     let Ok(text) = std::fs::read_to_string(&cache) else { return false };
     let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&text) else { return false };
     let Some(obj) = v.as_object_mut() else { return false };
@@ -204,8 +209,10 @@ pub fn run(t: &Tools, name: &str, project: &Path, base: &str) -> Result<(), Stri
     match status {
         Some(s) if s.success() => {
             println!("pilgrim-login: claude mcp login succeeded\n{tail}");
-            if let Some(home) = std::env::var_os("HOME") {
-                if clear_needs_auth(Path::new(&home), name) {
+            let named = std::env::var_os("CLAUDE_CONFIG_DIR");
+            let home = std::env::var_os("HOME");
+            if let Some(dir) = client_config_dir(named.as_deref(), home.as_deref()) {
+                if clear_needs_auth(&dir, name) {
                     println!("pilgrim-login: cleared the cached needs-auth for {name}");
                 }
             }

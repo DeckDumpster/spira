@@ -1388,6 +1388,7 @@ dependencies = [
  "spira-config",
  "spira-otel",
  "spira-test-id",
+ "testkit",
 ]
 
 [[package]]

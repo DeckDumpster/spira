@@ -25,6 +25,7 @@ pub struct SignIn<'a> {
     pub login: &'a str,
     pub bead: &'a str,
     pub work: &'a Path,
+    pub config_dir: Option<&'a Path>,
 }
 
 fn configured(cfg: &dyn Fn(&str) -> String) -> Result<(), String> {
@@ -50,15 +51,28 @@ fn run_in(exec: &dyn Exec, prog: &str, args: &[&str], work: &Path, what: &str) -
 
 /// Attaches the site's server and signs it in; returns what the sign-in printed (masked by it).
 fn sign_in(exec: &dyn Exec, to: &SignIn) -> Result<String, String> {
-    run_in(exec, to.agent, &["mcp", "add", "--transport", "http", "--scope", "local", to.name, to.url], to.work, "mcp add")?;
+    under_config_dir(exec, to, to.agent, &["mcp", "add", "--transport", "http", "--scope", "local", to.name, to.url], "mcp add")?;
     // The broker mints a code only for rune pilgrim bound to a bead; `Exec` carries no environment.
     let rune = format!("SPIRA_RUNE={RUNE}");
     let bead = format!("SPIRA_WORK_BEAD_ID={}", to.bead);
-    run_in(exec, "env", &[&rune, &bead, to.login, to.name, &to.work.display().to_string()], to.work, "pilgrim-login")
+    let work = to.work.display().to_string();
+    under_config_dir(exec, to, "env", &[&rune, &bead, to.login, to.name, &work], "pilgrim-login")
+}
+
+/// Runs `prog args` under the sign-in's named config directory, through `env`, when it has one.
+fn under_config_dir(exec: &dyn Exec, to: &SignIn, prog: &str, args: &[&str], what: &str) -> Result<String, String> {
+    let Some(dir) = to.config_dir else {
+        return run_in(exec, prog, args, to.work, what);
+    };
+    let (var, val) = crate::restrict::sign_in_pair(dir);
+    let pair = format!("{var}={val}");
+    let mut full = vec![pair.as_str(), prog];
+    full.extend_from_slice(args);
+    run_in(exec, "env", &full, to.work, what)
 }
 
 fn release(exec: &dyn Exec, from: &SignIn) {
-    exec.exec(from.agent, &s(&["mcp", "remove", "--scope", "local", from.name]), None, Some(from.work));
+    let _ = under_config_dir(exec, from, from.agent, &["mcp", "remove", "--scope", "local", from.name], "mcp remove");
 }
 
 /// Signs the session in when the repository has a site, and returns what the sign-in printed.
@@ -113,7 +127,7 @@ mod tests {
     const MAP: &str = "other=https://o.test/mcp dumpstar=https://x.test/mcp";
 
     fn signed_in<'a>(site: &'a (String, String), work: &'a Path) -> SignIn<'a> {
-        SignIn { name: &site.0, url: &site.1, agent: "claude", login: "pilgrim-login", bead: "sp-walk", work }
+        SignIn { name: &site.0, url: &site.1, agent: "claude", login: "pilgrim-login", bead: "sp-walk", work, config_dir: None }
     }
 
     fn all_set(k: &str) -> String {
@@ -138,6 +152,26 @@ mod tests {
         exec.calls.lock().unwrap().clear();
         close(&exec, signin.as_ref());
         assert_eq!(*exec.calls.lock().unwrap(), ["claude mcp remove --scope local dumpstar @wt"]);
+    }
+
+    #[test_id(tsnbp5w)]
+    #[test]
+    fn a_named_config_dir_prefixes_every_call_through_env_including_the_release() {
+        let exec = Recorder::default();
+        let site = mcp_server(MAP, "dumpstar");
+        let work = Path::new("wt");
+        let dir = Path::new("acct");
+        let signin = site.as_ref().map(|s| SignIn { config_dir: Some(dir), ..signed_in(s, work) });
+        open(&exec, signin.as_ref(), &all_set).unwrap();
+        close(&exec, signin.as_ref());
+        assert_eq!(
+            *exec.calls.lock().unwrap(),
+            [
+                "env CLAUDE_CONFIG_DIR=acct claude mcp add --transport http --scope local dumpstar https://x.test/mcp @wt",
+                "env CLAUDE_CONFIG_DIR=acct env SPIRA_RUNE=pilgrim SPIRA_WORK_BEAD_ID=sp-walk pilgrim-login dumpstar wt @wt",
+                "env CLAUDE_CONFIG_DIR=acct claude mcp remove --scope local dumpstar @wt",
+            ]
+        );
     }
 
     #[test_id(t5sba6a)]
