@@ -310,6 +310,17 @@ fn map_rows(text: &str) -> Vec<MapRow> {
         .collect()
 }
 
+fn held_key(key: impl FnOnce(&mut cockpit_collect::probes::inputs::Inputs)) -> u64 {
+    let mut inputs = cockpit_collect::probes::inputs::Inputs::bare();
+    key(&mut inputs);
+    inputs.key(0).digest
+}
+
+/// `read`, held process-wide under the `key` of the inputs it reads and anchored at `anchor`.
+fn held_on<T: Clone + Send + 'static>(question: &str, anchor: &Path, key: impl FnOnce(&mut cockpit_collect::probes::inputs::Inputs), read: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    spira_config::git_refs::held(anchor, question, &held_key(key).to_string(), read)
+}
+
 /// The work plane's stamp, if the plane is halted. Its age is its mtime; the present stands in
 /// when the filesystem will not say.
 pub fn read_halt(run_dir: &Path) -> Option<Halt> {
@@ -1207,10 +1218,11 @@ impl World {
     fn throughput_observed(&self, input: &str) -> Result<String, String> {
         let p: ThroughputParams = serde_json::from_str(input).map_err(|e| format!("throughput params unparsed: {e}"))?;
         let day = 24 * 3600;
-        let halt = read_halt(&self.run_dir);
-        let activated_at = crate::watchers::last_activation(&self.run_dir);
-        let activation = crate::watchers::current_activation(&self.run_dir);
-        let maintenance = spira_world::freeze::read_maintenance(&self.run_dir);
+        let halt = held_on("throughput halt", &self.run_dir, |i| i.file(&self.run_dir.join("world.halted")), || Ok(read_halt(&self.run_dir))).unwrap_or_default();
+        let releases = held_on("throughput releases", &self.run_dir, |i| i.tree(&self.run_dir.join("release/machine"), 1), || release::machine::all(&self.run_dir.join("release"))).ok();
+        let activated_at = releases.as_deref().and_then(crate::watchers::last_activation_in);
+        let activation = releases.as_deref().and_then(crate::watchers::current_activation_in);
+        let maintenance = held_on("throughput maintenance", &self.run_dir, |i| i.file(&spira_world::freeze::maintenance_path(&self.run_dir)), || Ok(spira_world::freeze::read_maintenance(&self.run_dir))).unwrap_or_default();
         let blind = |why: String| ThroughputSnapshot { readable: false, halt: halt.clone(), activated_at, maintenance: maintenance.clone(), why, ..Default::default() };
         // Only a store read can fail because an activation is restarting the store.
         let store_down = |why: String| ThroughputSnapshot { store_down: true, activation: activation.clone(), ..blind(why) };
@@ -1297,7 +1309,8 @@ impl World {
     /// time of the last such commit. A repo whose ref cannot be resolved or read is an error.
     pub fn landed_on_refs(&self, now: u64, prefix: &str) -> Result<Vec<RepoLanding>, String> {
         let day = 24 * 3600;
-        let map = fs::read_to_string(&self.repo_map).map_err(|e| format!("{}: {e}", self.repo_map.display()))?;
+        let map_key = held_key(|i| i.file(&self.repo_map));
+        let map = held_on("throughput map", &self.repo_map, |i| i.file(&self.repo_map), || fs::read_to_string(&self.repo_map).map_err(|e| format!("{}: {e}", self.repo_map.display())))?;
         let env = BTreeMap::from([("SPIRA_HOME_REPO".to_string(), self.home_repo.clone())]);
         let mut reg = spira_config::repos::Registry::new(Some(&map), &env, Path::new(""));
         if let Some(git) = &self.git_bin {
@@ -1307,9 +1320,18 @@ impl World {
         let since = format!("--since=@{from}");
         let mut out = vec![];
         for row in map_rows(&map) {
-            let land = spira_config::repos::landref_explained(&reg, &row.name)
-                .or_else(|e| if self.has_time_to_reread() { spira_config::repos::landref_explained(&reg, &row.name) } else { Err(e) })
-                .map_err(|why| format!("{}: no landing ref resolves: {why}", row.name))?;
+            let root = Path::new(&row.path);
+            let resolve = || -> Result<(String, Option<String>), String> {
+                let land = spira_config::repos::landref_explained(&reg, &row.name)
+                    .or_else(|e| if self.has_time_to_reread() { spira_config::repos::landref_explained(&reg, &row.name) } else { Err(e) })
+                    .map_err(|why| format!("{}: no landing ref resolves: {why}", row.name))?;
+                let tip = spira_config::git_refs::sha_of(root, &land);
+                Ok((land, tip))
+            };
+            let (land, tip) = match spira_config::git_refs::refs_digest(root) {
+                Some(refs) => spira_config::git_refs::held(root, "throughput landref", &format!("{refs}:{map_key}"), resolve)?,
+                None => resolve()?,
+            };
             let git = self.git_bin.as_deref().unwrap_or(Path::new("git"));
             let log_args = ["log", land.as_str(), &since, "--format=%ct %s"];
             let read = || -> Result<Vec<(u64, String)>, String> {
@@ -1318,7 +1340,7 @@ impl World {
                     .map_err(|e| format!("{}: git log {land} in {}: {e}", row.name, row.path))?;
                 Ok(String::from_utf8_lossy(&log).lines().filter_map(|l| l.split_once(' ')).filter_map(|(at, subject)| Some((at.parse::<u64>().ok()?, subject.to_string()))).collect())
             };
-            let rows = match spira_config::git_refs::sha_of(Path::new(&row.path), &land) {
+            let rows = match tip {
                 Some(tip) => spira_config::git_refs::held(Path::new(&row.path), &format!("landed {land}"), &tip, read)?,
                 None => read()?,
             };
@@ -1444,7 +1466,8 @@ impl World {
         if !self.batches_on_store {
             return install::round_records::Partition { clear: vec![], held: vec![] };
         }
-        let (named, bare): (Vec<_>, Vec<_>) = install::round_records::round_files(&self.queue_dir).into_iter().partition(|f| !f.batch.is_empty() || !f.pr.is_empty());
+        let files = held_on("throughput round files", &self.queue_dir, |i| i.tree(&self.queue_dir, 2), || Ok(install::round_records::round_files(&self.queue_dir))).unwrap_or_default();
+        let (named, bare): (Vec<_>, Vec<_>) = files.into_iter().partition(|f| !f.batch.is_empty() || !f.pr.is_empty());
         let mut parts = install::round_records::partition(&named, |batch| match self.lc_json(&["show-batch", batch]) {
             Ok(v) => Ok(v["state"].as_str().map(str::to_string)),
             Err(e) if e.trim() == "{}" => Ok(None),
