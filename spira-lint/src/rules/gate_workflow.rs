@@ -295,12 +295,13 @@ pub fn judge(w: &Workflows) -> Vec<(&'static str, String)> {
     j.want(GATE, "the concurrency block was found (positive control)", "group:", &conc);
     j.want(GATE, "the push group is keyed on the commit", "github.sha", &conc);
     j.want(GATE, "a pull request still supersedes itself", "cancel-in-progress", &conc);
-    // 13b. a closed PR still enters the gate-ref group (sp-1p04d)
+    // 13b. a closed PR joins its own PR's group, never the ref main shares with a dispatch (sp-i09tf9)
     let pr = block(g, "pull_request");
     j.located(GATE, "the pull_request trigger block", &pr);
     j.want(GATE, "the pull_request trigger adds the closed type", "closed", &pr);
     j.want(GATE, "the pull_request trigger keeps opened", "opened", &pr);
-    j.want(GATE, "the group still keys every pull_request run on the ref", "github.ref", &conc);
+    j.want(GATE, "a pull_request run keys its group on its PR number, never on the ref a merged PR shares with main", "github.event.pull_request.number", &conc);
+    j.want(GATE, "the pull_request arm is chosen before the ref fallback", "github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)", &conc);
     // 13c. a closed-PR run does no work
     let sel_job = block(g, "select");
     j.located(GATE, "the select job block", &sel_job);
@@ -715,6 +716,17 @@ mod tests {
     fn a_push_that_can_reach_cut_is_caught() {
         let got = planted(gate, "inputs.cut == true", "inputs.cut == true || github.event_name == 'push'");
         assert!(got.iter().any(|m| m.contains("a push event cannot reach cut")), "{got:?}");
+    }
+
+    #[test_id(tdodknx)]
+    #[test]
+    fn a_pull_request_group_keyed_on_the_ref_is_caught() {
+        let got = planted(
+            gate,
+            "group: gate-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || (github.event_name == 'push' || github.event_name == 'merge_group') && github.sha || github.ref }}",
+            "group: gate-${{ (github.event_name == 'push' || github.event_name == 'merge_group') && github.sha || github.ref }}",
+        );
+        assert!(got.iter().any(|m| m.contains("keys its group on its PR number")), "{got:?}");
     }
 
     #[test_id(tvemal9)]

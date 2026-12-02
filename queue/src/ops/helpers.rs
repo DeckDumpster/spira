@@ -193,8 +193,8 @@ fn append_log(run_dir: &Path, name: &str, line: &str) {
 /// `queue_cancel_branch_runs <forge-bin> <repo> <branch> [tag]`: cancel every non-completed
 /// Gate run on `branch` and log each attempt to `landing.log`. GitHub does not cancel a
 /// workflow run when its PR closes, and each batch branch is a fresh `spira/queue/<stamp>`,
-/// so the `gate-${ref}` concurrency group has no earlier run on that branch to collide with
-/// and cancel for free — closing the PR must cancel the run itself. A failed cancel is
+/// so the `gate-pr-<n>` concurrency group cancels only a later run of the same PR, and
+/// nothing cancels the closed PR's own run for free — closing the PR must cancel the run itself. A failed cancel is
 /// logged loudly (stderr), never swallowed: the run stays non-completed and its PR stays
 /// closed, so the next abandon retries it.
 pub fn cancel_branch_runs(forge: &Path, repo: &Path, branch: &str, tag: &str) -> bool {
