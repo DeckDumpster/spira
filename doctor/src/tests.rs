@@ -64,6 +64,7 @@ pub struct Fake {
     pub tool_versions: RefCell<BTreeMap<PathBuf, String>>,
     pub submission: RefCell<Option<String>>,
     pub plugin_list: RefCell<Result<String, String>>,
+    pub claude_dirs: RefCell<Vec<(String, PathBuf)>>,
     pub root_scan: RefCell<crate::ports::RootScan>,
     pub root_targets: RefCell<Vec<PathBuf>>,
 }
@@ -122,6 +123,7 @@ impl Default for Fake {
             tool_versions: RefCell::new(BTreeMap::new()),
             submission: RefCell::new(None),
             plugin_list: RefCell::new(Err("no fixture".into())),
+            claude_dirs: RefCell::new(Vec::new()),
             root_scan: RefCell::new(crate::ports::RootScan::Seen(Vec::new())),
             root_targets: RefCell::new(Vec::new()),
         }
@@ -142,6 +144,9 @@ impl Fake {
 impl World for Fake {
     fn claude_plugin_list(&self) -> Result<String, String> {
         self.plugin_list.borrow().clone()
+    }
+    fn claude_config_dirs(&self) -> Vec<(String, PathBuf)> {
+        self.claude_dirs.borrow().clone()
     }
     fn env(&self, k: &str) -> Option<String> {
         self.env.borrow().get(k).cloned()
@@ -1892,6 +1897,50 @@ fn an_unset_releases_directory_is_named_rather_than_read_as_a_relative_path() {
     let out = check_channel_plugin_installed(&f);
     assert_eq!(levels(&out), vec![Level::Fail]);
     assert!(out[0].msg.contains("SPIRA_RELEASES is not set"), "{out:?}");
+}
+
+fn builder_on_its_own_account(credentials: Option<&str>) -> Fake {
+    let f = Fake::default();
+    let dir = PathBuf::from("accounts/builder");
+    f.claude_dirs.borrow_mut().push(("builder".into(), dir.clone()));
+    if let Some(c) = credentials {
+        f.contents.borrow_mut().insert(dir.join(".credentials.json"), c.to_string());
+    }
+    f
+}
+
+#[test_id(tvblcva)]
+#[test]
+fn a_signed_in_directory_is_ok_with_its_subscription_and_tier() {
+    let f = builder_on_its_own_account(Some(r#"{"claudeAiOauth":{"refreshToken":"r","subscriptionType":"max","rateLimitTier":"max_5x"}}"#));
+    let out = check_claude_sign_ins(&f);
+    assert_eq!(levels(&out), vec![Level::Ok], "{out:?}");
+    assert_eq!(out[0].msg, "builder: accounts/builder signed in (max, max_5x)");
+}
+
+#[test_id(tqsguxv)]
+#[test]
+fn a_directory_with_no_sign_in_fails_with_the_login_and_unset_commands() {
+    let f = builder_on_its_own_account(None);
+    let out = check_claude_sign_ins(&f);
+    assert_eq!(levels(&out), vec![Level::Fail], "{out:?}");
+    assert!(out[0].msg.contains("builder: accounts/builder holds no Claude sign-in"), "{out:?}");
+    let detail = out[0].detail.as_deref().unwrap();
+    assert!(detail.contains("CLAUDE_CONFIG_DIR=accounts/builder claude") && detail.contains("/login") && detail.contains("spira-config unset persona.builder.claude_config_dir"), "{detail}");
+}
+
+#[test_id(tqydm63)]
+#[test]
+fn installing_only_warns_of_a_directory_with_no_sign_in() {
+    let f = builder_on_its_own_account(None);
+    f.set("SPIRA_DOCTOR_INSTALLING", "1");
+    assert_eq!(levels(&check_claude_sign_ins(&f)), vec![Level::Warn]);
+}
+
+#[test_id(t2h350u)]
+#[test]
+fn with_no_rune_naming_a_directory_the_section_prints_nothing() {
+    assert!(check_claude_sign_ins(&Fake::default()).is_empty());
 }
 
 #[test_id(tdqrrqb)]

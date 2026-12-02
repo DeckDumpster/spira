@@ -13,16 +13,24 @@ pub struct SignIn {
 /// `<dir>/.credentials.json` holds a non-empty `claudeAiOauth.refreshToken`; else which of those
 /// facts fails, naming `dir`.
 pub fn check(dir: &Path) -> Result<SignIn, String> {
-    let shown = dir.display();
     if !dir.is_dir() {
-        return Err(format!("{shown} is not a directory"));
+        return Err(format!("{} is not a directory", dir.display()));
     }
     let file = dir.join(".credentials.json");
     if !file.is_file() {
-        return Err(format!("{shown} has no .credentials.json"));
+        return judge(dir, None);
     }
-    let text = std::fs::read_to_string(&file).map_err(|e| format!("{} is unreadable: {}", file.display(), e.kind()))?;
-    let creds: Value = serde_json::from_str(&text).map_err(|_| format!("{} is not JSON", file.display()))?;
+    match std::fs::read_to_string(&file) {
+        Ok(text) => judge(dir, Some(&text)),
+        Err(e) => Err(format!("{} is unreadable: {}", file.display(), e.kind())),
+    }
+}
+
+/// [`check`] over the text of `<dir>/.credentials.json`, `None` when it could not be read.
+pub fn judge(dir: &Path, credentials: Option<&str>) -> Result<SignIn, String> {
+    let file = dir.join(".credentials.json");
+    let Some(text) = credentials else { return Err(format!("{} has no readable .credentials.json", dir.display())) };
+    let creds: Value = serde_json::from_str(text).map_err(|_| format!("{} is not JSON", file.display()))?;
     let oauth = &creds["claudeAiOauth"];
     if oauth["refreshToken"].as_str().is_none_or(str::is_empty) {
         return Err(format!("{} holds no claudeAiOauth sign-in", file.display()));
@@ -74,7 +82,7 @@ mod tests {
     #[test_id(tihgz1k)]
     #[test]
     fn a_directory_without_a_credentials_file_is_refused() {
-        refused(&dir_with(None), "no .credentials.json");
+        refused(&dir_with(None), "no readable .credentials.json");
     }
 
     #[test_id(t7hcqws)]

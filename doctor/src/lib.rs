@@ -126,6 +126,10 @@ pub fn run(w: &dyn World) -> i32 {
         Section { title: "git hooks", lines: check_hooks_path(w) },
         Section { title: "spira-env", lines: check_spira_env(w) },
     ];
+    let sign_ins = check_claude_sign_ins(w);
+    if !sign_ins.is_empty() {
+        sections.push(Section { title: "claude sign-ins", lines: sign_ins });
+    }
     let submission = check_submission(w);
     if !submission.is_empty() {
         sections.push(Section { title: "mail submission", lines: submission });
@@ -950,6 +954,26 @@ pub fn check_channel_plugin_installed(w: &dyn World) -> Vec<Line> {
             judged(msg, detail)
         }
     }
+}
+
+/// Each rune that names its own Claude config directory must find a sign-in there; a rune with no
+/// key is on the default sign-in and is not listed.
+pub fn check_claude_sign_ins(w: &dyn World) -> Vec<Line> {
+    w.claude_config_dirs()
+        .into_iter()
+        .map(|(rune, dir)| {
+            let found = spira_config::claude_signin::judge(&dir, w.read_file(&dir.join(".credentials.json")).as_deref());
+            match found {
+                Ok(s) => ok(format!("{rune}: {} signed in ({}, {})", dir.display(), s.subscription.as_deref().unwrap_or("unknown subscription"), s.tier.as_deref().unwrap_or("unknown tier"))),
+                Err(why) => {
+                    let d = dir.display();
+                    let msg = format!("{rune}: {d} holds no Claude sign-in ({why})");
+                    let detail = format!("Sign in once: CLAUDE_CONFIG_DIR={d} claude, then /login; or put {rune} back on the default sign-in: spira-config unset persona.{rune}.claude_config_dir \"$SPIRA_TOML\"");
+                    if installing(w) { warn(msg, detail) } else { fail(msg, detail) }
+                }
+            }
+        })
+        .collect()
 }
 
 // ============================================================================ snapshot freshness
