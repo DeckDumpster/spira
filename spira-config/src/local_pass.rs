@@ -12,7 +12,6 @@ pub const MIN_OVERRIDE_REASON: usize = 10;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     FullSuite,
-    AcceptanceAd,
     Smoke,
 }
 
@@ -20,7 +19,6 @@ impl Kind {
     pub fn parse(s: &str) -> Option<Kind> {
         match s {
             "full-suite" => Some(Kind::FullSuite),
-            "acceptance-ad" => Some(Kind::AcceptanceAd),
             "smoke" => Some(Kind::Smoke),
             _ => None,
         }
@@ -29,7 +27,6 @@ impl Kind {
     pub fn as_str(self) -> &'static str {
         match self {
             Kind::FullSuite => "full-suite",
-            Kind::AcceptanceAd => "acceptance-ad",
             Kind::Smoke => "smoke",
         }
     }
@@ -37,7 +34,6 @@ impl Kind {
     fn producer(self) -> &'static str {
         match self {
             Kind::FullSuite => "a green round, or `queue hand-land --evidence-full-suite`",
-            Kind::AcceptanceAd => "acceptance-local.sh <tree-at-that-commit> --predecessor <tag> (phases A-D green records it)",
             Kind::Smoke => "release smoke-local <tree-at-that-commit> (a green run records it)",
         }
     }
@@ -115,15 +111,15 @@ mod tests {
         record(d.path(), Kind::FullSuite, SHA, "t", "now").unwrap();
         assert_eq!(check(d.path(), Kind::FullSuite, SHA, None, "me", "now"), Ok(Verdict::Passed));
         assert!(check(d.path(), Kind::FullSuite, OTHER, None, "me", "now").is_err());
-        assert!(check(d.path(), Kind::AcceptanceAd, SHA, None, "me", "now").is_err());
+        assert!(check(d.path(), Kind::Smoke, SHA, None, "me", "now").is_err());
     }
 
     #[test_id(tw33rli)]
     #[test]
     fn the_refusal_names_the_missing_record_and_the_producing_command() {
         let d = run_dir("refuse");
-        let e = check(d.path(), Kind::AcceptanceAd, SHA, None, "me", "now").unwrap_err();
-        assert!(e.contains("acceptance-ad") && e.contains(SHA) && e.contains("acceptance-local.sh") && e.contains(OVERRIDE_ENV), "{e}");
+        let e = check(d.path(), Kind::Smoke, SHA, None, "me", "now").unwrap_err();
+        assert!(e.contains("smoke") && e.contains(SHA) && e.contains("release smoke-local") && e.contains(OVERRIDE_ENV), "{e}");
     }
 
     #[test_id(tqmwr9w)]

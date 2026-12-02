@@ -57,7 +57,7 @@ answer the decision will need, so that `decide` makes no calls:
   none started more than 45 s after the first).
 
 **Author triage.** The rule is the library's. An author is trusted by GitHub's own association (`OWNER`,
-`MEMBER`, `COLLABORATOR`), as the repository's own workflow bot on an issue labelled `spira:acceptance`, or by
+`MEMBER`, `COLLABORATOR`), or by
 current write access. An untrusted author's issue is admitted only if a login with write access applied the
 label `spira:accept`. Every check fails closed: an error is "no access".
 

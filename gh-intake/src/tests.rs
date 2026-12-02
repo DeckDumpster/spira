@@ -821,56 +821,6 @@ fn contributor_with_hidden_org_membership_is_named_unverifiable() {
     assert!(notes[0].1.contains("make their org membership public"));
 }
 
-fn bot_issue(login: &str, ty: &str, labels: &str) -> String {
-    format!(r#"[{{"number":5,"title":"acceptance red","body":"b","user":{{"login":"{login}","type":"{ty}"}},"author_association":"NONE","labels":[{labels}]}}]"#)
-}
-
-fn run_bot_issue(login: &str, ty: &str, labels: &str) -> FakeBd {
-    let cfg = base_cfg();
-    let http = FakeHttp::default();
-    http.set(&issues_url(&cfg, 1), 200, &bot_issue(login, ty, labels));
-    let bd = FakeBd::default();
-    bd.seed("some-other-ref", "sp-existing", &["spira"]);
-    let repo = FakeRepo { root: Some("repos/widgets".to_string()), registered: vec![], existing: Some(ExistingIssues::FromNow) };
-    let report = run(&http, &bd, &FakeLc::default(), &repo, &FakeMail::default(), &stamp(), &seen_of(&cfg), &cfg);
-    assert_eq!(report.code, 0, "{:?}", report.err);
-    bd
-}
-
-fn work_beads(bd: &FakeBd) -> Vec<serde_json::Value> {
-    bd.beads.borrow().iter().filter(|b| b["external_ref"] == "github:acme/widgets#5").cloned().collect()
-}
-
-#[test_id(t5qfno3)]
-#[test]
-fn own_bot_on_an_acceptance_issue_becomes_a_work_bead_with_provenance() {
-    let bd = run_bot_issue("github-actions[bot]", "Bot", r#"{"name":"spira:acceptance"}"#);
-    let made = work_beads(&bd);
-    assert_eq!(made.len(), 1);
-    assert!(made[0]["body"].as_str().unwrap().contains("Admitted: the repo's own github-actions[bot]"));
-}
-
-#[test_id(tsi4ddb)]
-#[test]
-fn own_bot_without_the_acceptance_label_is_not_trusted() {
-    let bd = run_bot_issue("github-actions[bot]", "Bot", "");
-    assert!(work_beads(&bd).is_empty());
-}
-
-#[test_id(ti070jl)]
-#[test]
-fn another_bot_with_the_acceptance_label_is_not_trusted() {
-    let bd = run_bot_issue("dependabot[bot]", "Bot", r#"{"name":"spira:acceptance"}"#);
-    assert!(work_beads(&bd).is_empty());
-}
-
-#[test_id(t5yxxsq)]
-#[test]
-fn a_user_named_like_the_bot_is_not_trusted() {
-    let bd = run_bot_issue("github-actions[bot]", "User", r#"{"name":"spira:acceptance"}"#);
-    assert!(work_beads(&bd).is_empty());
-}
-
 #[test_id(tpvxk9l)]
 #[test]
 fn a_write_access_author_shown_as_contributor_still_becomes_work() {

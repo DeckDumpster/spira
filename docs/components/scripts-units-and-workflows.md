@@ -211,27 +211,23 @@ than at release time.
 
 ### `acceptance.yml`
 
-**Triggers.** A push of a release tag; a manual dispatch naming a tag, with optional `prev-tag` and
-`waive-upgrade` inputs.
+**Triggers.** A push of a release tag; a manual dispatch naming a tag.
 
 **Jobs.** `guard` skips a tag whose release is already published. `provision` creates the machine.
 `acceptance` stages `release` from the draft's own tarball, installs the stand-in agent and client
-(`spira/acceptance-agent.sh`, `spira/acceptance-claude-stub.sh`), derives the predecessor with
-`spira/acceptance-prev-tag.sh`, decides the waiver with `spira/acceptance-waiver.sh`, and runs
-`spira/acceptance-ci.sh`. It then checks the tag still names the tested commit and publishes the release.
+(`spira/acceptance-agent.sh`, `spira/acceptance-claude-stub.sh`), and runs
+`release smoke --tarball` from that tarball's own binary. It then checks the tag still names the tested commit and publishes the release.
 `retract` runs `spira/release-retract.sh` when acceptance did not succeed. `teardown` always runs.
 
 **What it proves.** That the release installs on a clean machine and carries one bead from call to landing
-with no model credential; with a predecessor, that upgrade, rollback and aged install work from that
-predecessor. The verdict is recorded as a git note on the tag. A waived run records that it was waived.
+with no model credential. The verdict is recorded as a git note on the tag.
 
 ### `acceptance-daily.yml`
 
 **Triggers.** A daily schedule; manual dispatch.
 
-**Jobs.** `acceptance` builds a tarball from the checked-out commit and runs the fresh-install phase only.
-`report` runs `spira/acceptance-daily-report.sh` on a red or unfinished run and files one issue per failing
-check. `cut`, on a green scheduled run, mints an App token with `spira/app-token.sh` and dispatches
+**Jobs.** `acceptance` builds a tarball from the checked-out commit and runs `release smoke`.
+`cut`, on a green scheduled run, mints an App token with `spira/app-token.sh` and dispatches
 `gate.yml` with `cut` set for exactly the tested commit. `stale-drafts` runs `spira/stale-drafts.sh` and
 fails when a draft release is more than a day old. `teardown` always runs.
 

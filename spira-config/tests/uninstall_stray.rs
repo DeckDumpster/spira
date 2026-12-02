@@ -1,6 +1,6 @@
 //! `spira/uninstall.sh` is the subject: its stray sweep runs under `bash` against a throwaway
 //! unit directory and a stub `systemctl`. The install-to-uninstall round trip on real systemd
-//! stays acceptance's (`release/src/acceptance/phases.rs`).
+//! stays `release smoke`'s (`release/src/smoke/`).
 
 #[macro_use]
 extern crate spira_test_id;

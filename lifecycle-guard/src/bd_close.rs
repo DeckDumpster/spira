@@ -69,11 +69,7 @@ pub(crate) fn in_scope(rel: &str) -> bool {
         || rel.starts_with("lifecycle-guard/")
         || rel == "spira-lc/src/bd.rs"
         || rel == "spira-lc/src/content.rs"
-        || rel == "spira-store/src/lifecycle_row.rs"
-        // Acceptance seeds a PREDECESSOR install as it was before an upgrade — an aged store
-        // whose closed bead is closed the way that release closed it. It is a fixture for a
-        // scratch install, never this box's store.
-        || rel.starts_with("release/src/acceptance/"))
+        || rel == "spira-store/src/lifecycle_row.rs")
 }
 
 pub fn scan_rust(files: &[PathBuf], root: &Path) -> Vec<Finding> {

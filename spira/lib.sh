@@ -64,7 +64,7 @@ _spira_lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 # THIS FILE'S OWN DELETION IS THEREFORE BLOCKED ON GROUPS 5-7 OF
 # wiki/projects/spira/remaining-bash-inventory.md (operator surface, install/units, persona
 # passes), not on anything left to port here. About twenty of THEIR scripts still `.
-# "$HERE/lib.sh"` for a name this file shims — acceptance-local.sh, branch-guard.sh,
+# "$HERE/lib.sh"` for a name this file shims — branch-guard.sh,
 # cadence.sh, citations.sh, groom-trigger.sh, holds.sh,
 # released-defects.sh, release.sh and the deploy script — plus roughly fifty of this directory's own
 # `test-*.sh` suites that exercise a shim (or one of the allow-listed functions) directly

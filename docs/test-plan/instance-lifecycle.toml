@@ -229,7 +229,7 @@ statement = "unit-file invariants: every timer template is in UNITS (or OPTIONAL
 [[use_case]]
 id = "UC-instance-lifecycle-32"
 tier = "T1"
-statement = "`cadence.sh` changes a timer's cadence via a revertible drop-in and never leaves it without a next elapse; it refuses unknown units and verify refuses an empty sweep; acceptance phase A proves the never-disarms property on a real `systemctl --user`"
+statement = "`cadence.sh` changes a timer's cadence via a revertible drop-in and never leaves it without a next elapse; it refuses unknown units and verify refuses an empty sweep"
 
 [[use_case]]
 id = "UC-instance-lifecycle-33"
@@ -284,7 +284,7 @@ bead = "sp-sr11sm"
 [[use_case]]
 id = "UC-instance-lifecycle-40"
 tier = "T2"
-statement = "`uninstall.sh`'s stray sweep reports a spira unit it does not own, by name, and leaves it in place; the install→ready→uninstall round trip on real systemd is acceptance's, and leaves the user unit directory byte-identical"
+statement = "`uninstall.sh`'s stray sweep reports a spira unit it does not own, by name, and leaves it in place; the install→ready round trip is `release smoke`'s"
 
 [[use_case]]
 id = "UC-instance-lifecycle-41"
@@ -322,24 +322,9 @@ tier = "T1"
 statement = "`ctrl`: a suspension needs a reason and an owner; divergence reports suspended-but-running and masked-but-undeclared units"
 
 [[use_case]]
-id = "UC-instance-lifecycle-46"
-tier = "T2"
-statement = "`acceptance-ci.sh` builds a scratch repo on `main` with a git identity and a repo-map, puts `~/.local/bin` on PATH, passes `XDG_RUNTIME_DIR`, and propagates `release acceptance`'s exit code"
-
-[use_case.uncovered]
-reason = "its shell suite pinned calls or wording and was deleted; the Rust test that restores it is the named refactor bead"
-date = "2026-11-12"
-bead = "sp-ugnv1x"
-
-[[use_case]]
 id = "UC-instance-lifecycle-47"
 tier = "T1"
-statement = "`release acceptance` (was `acceptance-run.sh`) runs install with `SPIRA_OPERATED=0`, runs the clone's own `ready.sh` unmasked, extracts bead ids robustly, proves landing by ancestry, records a git note, and emits a single PASS/FAIL line"
-
-[use_case.uncovered]
-reason = "its shell suite pinned calls or wording and was deleted; the Rust test that restores it is the named refactor bead"
-date = "2026-11-12"
-bead = "sp-ugnv1x"
+statement = "`release smoke` installs a tarball on a clean machine, runs the clone's own `ready.sh` unmasked, lands one bead by ancestry, and emits a single PASS/FAIL line"
 
 
 [[use_case]]

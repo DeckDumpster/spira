@@ -1,9 +1,9 @@
-//! `acceptance::RealHost` at its boundary: a real subprocess.
+//! `smoke::RealHost` at its boundary: a real subprocess.
 
 #[macro_use]
 extern crate spira_test_id;
 
-use release::acceptance::{Cmd, Host, RealHost};
+use release::smoke::{Cmd, Host, RealHost};
 
 #[test_id(tdh4rwf)]
 #[test]

@@ -169,10 +169,10 @@ name = "rustup"
 tier = "dev"
 provider = "host"
 host_reason = "rust-toolchain.toml already pins the toolchain through rustup, which installs it"
-purpose = "acceptance-local.sh: pins the tarball build to release.yml's own Rust toolchain (the channel in rust-toolchain.toml)"
+purpose = "release smoke-local: pins the tarball build to release.yml's own Rust toolchain (the channel in rust-toolchain.toml)"
 version_min = ""
 version_probe = "rustup --version"
-absent = "acceptance-local.sh builds with whatever cargo resolves to on PATH instead of the pinned release toolchain, and says so"
+absent = "release smoke-local builds with whatever cargo resolves to on PATH instead of the pinned release toolchain, and says so"
 
 [[dep]]
 name = "rust-code-analysis-cli"

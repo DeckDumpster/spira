@@ -40,7 +40,7 @@ key the file does not declare is refused, not defaulted. The environment only na
 | `config-delta.toml`, `config-delta.d/` | The keys a release adds to or removes from the operator's config file at activation. A change adds its own file under `config-delta.d/`; the release tool folds them into the main file. | `release` (activation and `config-stage`), the gate's `fixture-config` step, `batcher-cut` |
 | `ci-config.sh` | On a hosted CI runner, writes a resolvable config to the runner's temp directory by filling the empty keys of `testlib/complete.toml`. | `gate.yml`, `testenv-image.yml` |
 | `testlib/complete.toml` | The complete fixture config: every registered key with a fixture value. Lints and gate fences resolve against it, never against the operator's file. | `lint-staged.sh`, `ci-config.sh`, the gate's `fixture-config` step, crate tests |
-| `cadence.sh` | Overrides how often an installed timer fires by writing a systemd drop-in, then verifies the timer has a next elapse (`list`, `show`, `set`, `clear`, `verify`). | operator; `release acceptance` phase A |
+| `cadence.sh` | Overrides how often an installed timer fires by writing a systemd drop-in, then verifies the timer has a next elapse (`list`, `show`, `set`, `clear`, `verify`). | operator; `release smoke` |
 | `overrides.sh` | Applies, lists and checks operator overrides held against a production checkout (`apply`, `list`, `doctor`). | `skew` (after a refresh), `spira-runtime`, `doctor` |
 
 ## Gate helpers
@@ -109,39 +109,34 @@ settings a launcher passes to the agent client.
 | File | What it does | What calls it |
 |---|---|---|
 | `build.sh` | Runs `make build` in the repository; `--skip-build` only prints the expected binaries. | `install` |
-| `build-tarball.sh` | `build` assembles a release tarball: every tracked file at a commit, `bin/<name>` per workspace binary, a vendored `aerc`, and a `MANIFEST` with the commit and a hash per binary. `verify` checks a release directory against a repository. | `release.yml`, `release-dry.yml`, `acceptance-daily.yml`, `acceptance-local.sh` |
+| `build-tarball.sh` | `build` assembles a release tarball: every tracked file at a commit, `bin/<name>` per workspace binary, a vendored `aerc`, and a `MANIFEST` with the commit and a hash per binary. `verify` checks a release directory against a repository. | `release.yml`, `release-dry.yml`, `acceptance-daily.yml`, `release smoke-local` |
 | `build-aerc.sh` | Builds the static mail client from the flake and places it under the tarball's `vendor/bin`; fails when the result refers into the nix store or reports the wrong version. | `build-tarball.sh` |
 | `release.sh` | `cut` creates an annotated release tag naming every bead landed since the previous tag; `show` prints one. Refuses a cut when the forge release list cannot be read. | `gate.yml` (cut job), operator |
-| `release-order.sh` | The one ordering of release tags, read from stdin (`sort`, `latest`, `next`, `stem`, `tag`). | `release.sh`, `deploy.sh`, `acceptance-local.sh`, `acceptance-prev-tag.sh`, `release.yml` |
+| `release-order.sh` | The one ordering of release tags, read from stdin (`sort`, `latest`, `next`, `stem`, `tag`). | `release.sh`, `deploy.sh`, `release.yml` |
 | `release-notes.sh` | Generates a release body from the landed beads between two commits, scrubbed of home paths, the host name and `inventory-deny` matches. | `release.yml` |
 | `release-retract.sh` | Deletes the draft release and tag of a cut that did not publish. Never touches a published release. | `acceptance.yml` |
 | `stale-drafts.sh` | Lists draft releases older than a day and exits 1 if any exist. | `acceptance-daily.yml` |
-| `deploy.sh` | Operator deploy of a named release or `latest`: downloads the tarball (or takes `--tarball`), checks the store's layout, drains the world, runs `release install-tarball --skip-restart`, re-renders and restarts the units with `units-install`, resumes the world, and rolls back to the previous release when `world status`, `skew check` or `doctor` fails; it then runs `verify-landed.sh` and `first-run.sh`. It calls neither `release verify` nor `release activate`. Refuses a draft unless `--allow-draft`. | operator; `release acceptance` |
+| `deploy.sh` | Operator deploy of a named release or `latest`: downloads the tarball (or takes `--tarball`), checks the store's layout, drains the world, runs `release install-tarball --skip-restart`, re-renders and restarts the units with `units-install`, resumes the world, and rolls back to the previous release when `world status`, `skew check` or `doctor` fails; it then runs `verify-landed.sh` and `first-run.sh`. It calls neither `release verify` nor `release activate`. Refuses a draft unless `--allow-draft`. | operator; `release smoke` |
 | `pre-activate.sh` | The checks a release must pass before the `current` link moves to it: config validates against the release's schema, every key a binary reads is registered, the store is reachable and has the expected columns, the self-test passes. | `release verify` |
 | `self-test.sh` | Checks that every binary in a release's `MANIFEST` is present, executable and has the recorded hash. | `pre-activate.sh` |
 | `verify-landed.sh` | After activation, runs the `verify:` command each landed bead declared; a pass is a comment on the bead, a failure files a child bead. | `deploy.sh` |
 | `first-run.sh` | After activation, starts once each oneshot unit whose template changed between two releases; a failure files a bead. | `deploy.sh` |
 | `schema.sh` | The one declaration of the bead model: kinds, statuses, labels (`contract`, `check`, `name`, `kinds`, `statuses`, `dims`). | `bead`, `spira-lint` |
 | `seed.sh` | Writes the shipped statutes into the installation's store; never overwrites one in force unless `--force`. | `install`, `ready.sh` (`--list`) |
-| `ready.sh`, `ready-lib.sh` | The post-install check: can this installation receive work now (scheduler running, timers armed, store reachable, statutes seeded). `ready-lib.sh` holds its row printers. Its cockpit row looks for tmux panes tagged `panel` and `health`; the layout tags panes only `health` (the ops pane) and `mail`, so the `panel` row always warns that the pane is absent. | `install`, `release acceptance`, operator |
+| `ready.sh`, `ready-lib.sh` | The post-install check: can this installation receive work now (scheduler running, timers armed, store reachable, statutes seeded). `ready-lib.sh` holds its row printers. Its cockpit row looks for tmux panes tagged `panel` and `health`; the layout tags panes only `health` (the ops pane) and `mail`, so the `panel` row always warns that the pane is absent. | `install`, `release smoke`, operator |
 | `owned.sh` | Declares and verifies what one installation owns outside its checkout (`list`, `check`). | `uninstall.sh` |
-| `uninstall.sh` | Removes what `owned.sh` lists. Keeps data unless `--purge` or `--purge-database`. | operator; `release acceptance` |
+| `uninstall.sh` | Removes what `owned.sh` lists. Keeps data unless `--purge` or `--purge-database`. | operator; `release smoke` |
 | `runner-deps.sh` | Makes a cold CI machine able to run the suite corpus; `--check` asserts only. | `gate.yml` |
 
 ## Acceptance
 
-Acceptance installs a release on a clean machine and drives one bead through the loop. The run itself is
-`release acceptance`; these scripts are its shell-only edges.
+The smoke installs a release on a clean machine and drives one bead through the loop. The run itself is
+`release smoke` (`release smoke-local <tree>` runs it in a container before a cut); these scripts are its stand-ins.
 
 | File | What it does | What calls it |
 |---|---|---|
-| `acceptance-ci.sh` | Parses the workflow's arguments and runs `release acceptance` from the candidate's own binary. `--tarball` tests a locally built tarball and refuses `--record`. | `acceptance.yml`, `acceptance-daily.yml` |
-| `acceptance-local.sh` | Builds a tarball from a working tree and runs acceptance inside a test container, before any release is cut (`<tree>`, `start`, `stop`). | operator; `release.sh` requires its recorded pass |
-| `acceptance-agent.sh` | Stand-in for the agent client: drains the prompt, commits a probe file, runs `work submit`, prints a minimal result. | set as the agent by both acceptance workflows and `acceptance-local.sh` |
-| `acceptance-claude-stub.sh` | Stand-in `claude` that answers only the plugin commands the installer runs; every other call exits 127. | both acceptance workflows, `acceptance-local.sh` |
-| `acceptance-prev-tag.sh` | Prints the newest published release tag other than the one under test, or nothing. | `acceptance.yml` |
-| `acceptance-waiver.sh` | Prints `waive` or `run` for the upgrade phases, from the event type and the standing repository variable. | `acceptance.yml` |
-| `acceptance-daily-report.sh` | Turns a red daily run into forge issues, one per failing check, commenting on an open one instead of duplicating it. | `acceptance-daily.yml` |
+| `acceptance-agent.sh` | Stand-in for the agent client: drains the prompt, commits a probe file, runs `work submit`, prints a minimal result. | set as the agent by `release smoke` and both acceptance workflows |
+| `acceptance-claude-stub.sh` | Stand-in `claude` that answers only the plugin commands the installer runs; every other call exits 127. | `release smoke` and both acceptance workflows |
 
 ## Credentials and the forge app
 

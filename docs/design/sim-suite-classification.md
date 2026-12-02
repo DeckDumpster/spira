@@ -103,10 +103,6 @@ Every `spira/test-*.sh` on `local/main`, by name. Scenario `new:` names refer to
 |---|---|---|---|---|
 | acceptance-agent | partly | happy-path | ? | the stub agent acceptance uses; the sim's stub agent v2 now does this job |
 | acceptance-ci-scratch-queue | partly | publish-then-cut | ? | acceptance-ci's queue.local scratch repo gets a local base ref |
-| acceptance-local-stop-live | no | - | ? | install, activation, unit and packaging contracts: acceptance A–D and the unit lints own them |
-| acceptance-local-stop | no | - | ? | install, activation, unit and packaging contracts: acceptance A–D and the unit lints own them |
-| acceptance-local | no | - | 1 | install, activation, unit and packaging contracts: acceptance A–D and the unit lints own them |
-| acceptance-prev-tag | no | - | 1 | install, activation, unit and packaging contracts: acceptance A–D and the unit lints own them |
 | dwarf-base-ref-qualify | no | - | 4 | persona, brief or real-dwarf session wiring: the stub agent does not run dwarf, so the sim cannot see it |
 | dwarf-runes-overlay-mech | no | - | ? | persona, brief or real-dwarf session wiring: the stub agent does not run dwarf, so the sim cannot see it |
 | dwarf-runes-overlay | no | - | 33 | persona, brief or real-dwarf session wiring: the stub agent does not run dwarf, so the sim cannot see it |

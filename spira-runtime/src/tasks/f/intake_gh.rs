@@ -31,7 +31,7 @@
 //! records its open issues as seen and files nothing; `file` triages them that same pass, and the
 //! probe asks about them as it does about new ones; with no choice nothing of the slug is carried,
 //! and it waits for the operator, which fails nothing. A ref already tracked gets a note; trusted
-//! authors, own-bot acceptance or `spira:accept` from someone with access become work; everything
+//! authors or `spira:accept` from someone with access become work; everything
 //! else gets an untrusted record; one digest mail per slug; a rate-limit deferral alarms after
 //! 3 h. A reopened issue is examined even when seen: while `reopen_verdict` says tracked it draws
 //! nothing (an unseen one its note), and once every bead is terminal and the reopen is newer than
@@ -201,7 +201,7 @@ pub enum Pages {
 }
 
 /// GitHub's trust answer for one issue, settled inside the probe. `actor` is the login that
-/// applied `spira:accept`; `None` with `has_access` is a trusted author or the repo's own bot.
+/// applied `spira:accept`; `None` with `has_access` is a trusted author.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Accept {
     pub slug: String,
@@ -499,8 +499,7 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<EffectSpec>, Option
                         (key, gh::reopen_body(&ext_ref, &earlier, &r.actor, &r.at_text, &r.comments), earlier)
                     }
                     None => {
-                        let own_bot = actor.is_empty() && issue.author == "github-actions[bot]";
-                        (ext_ref.clone(), gh::work_body(&ext_ref, &issue.author, own_bot, &issue.body), vec![])
+                        (ext_ref.clone(), gh::work_body(&ext_ref, &issue.author, &issue.body), vec![])
                     }
                 };
                 acts.push(act(FILE_WORK, key, &Filing { title: issue.title.clone(), ext_ref, bead_repo: t.bead_repo.clone(), body, reopen_of }, STORE_DEADLINE_MS));

@@ -26,7 +26,6 @@ const USAGE: &str = "usage:
   release prune [--keep N]
   release status [--json]
   release install-tarball <tarball> [--answers FILE] [--dry-run] [--settle SECS] [--skip-restart]
-  release acceptance <tag> --scratch-repo <path> [...]   (release acceptance --help)
   release smoke --tarball <path> [--agent <path>]   install fresh, land one item, PASS|FAIL
   release smoke-local <tree>   build <tree>'s tarball, run smoke in a container, record the pass
   release session-hook install|status|uninstall|prune <substring>
@@ -516,11 +515,6 @@ fn main() -> ExitCode {
 }
 
 fn run_main(argv: &[String]) -> ExitCode {
-    // acceptance has its own flags (DESIGN.md "acceptance") and, on a clean machine, no
-    // config document to resolve — it never reaches the shared parser or Config.
-    if argv.first().map(String::as_str) == Some("acceptance") {
-        return ExitCode::from(release::acceptance::main(&argv[1..]));
-    }
     match argv.first().map(String::as_str) {
         Some("smoke") => return ExitCode::from(release::smoke::main(&argv[1..])),
         Some("smoke-local") => return ExitCode::from(release::smoke::local_main(&argv[1..])),

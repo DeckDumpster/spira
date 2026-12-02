@@ -10,11 +10,11 @@ placeholders. Never rename the tarball: `release install-tarball` refuses any na
 
 ## What proves this runbook
 
-Steps 3–7 are the human form of acceptance phase A (`release/src/acceptance/phases.rs`): in a
+Steps 3–7 are the human form of `release smoke` (`release/src/smoke/mod.rs`): in a
 clean container, as an unprivileged user, a release tarball is unpacked, a config is generated
 from an answers file, `spira-install` runs, `ready.sh` passes, one bead is filed and walked
 `READY → WORKING → SUBMITTED → CERTIFIED → LANDED`, and `uninstall.sh` leaves nothing behind.
-Re-run it against any release with `release acceptance <tag> --scratch-repo <path>` (`--help` lists the rest). Acceptance uses a stub agent and a
+Re-run it against any release tarball with `release smoke --tarball <path>`. The smoke uses a stub agent and a
 local scratch remote, so a **Not rehearsed** note marks each place a real box differs.
 
 ## 1. Before you start

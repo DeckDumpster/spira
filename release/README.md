@@ -27,7 +27,8 @@ for a usage error.
 | `config-stage <tree>` | Prints a `SPIRA_TOML` spec in which a source tree's config delta is applied in scratch layers. |
 | `session-hook install\|status\|uninstall\|prune <substring>` | Manages the agent client's session-start hook and status line. |
 | `intake install\|status\|uninstall` | Wires failing units to the incident script. |
-| `acceptance <tag> --scratch-repo <path> [...]` | Runs the acceptance test of a published release. |
+| `smoke --tarball <path> [--agent <path>]` | Installs a tarball on a clean machine, lands one item with a stub agent, and prints PASS or FAIL. |
+| `smoke-local <tree>` | Builds a tree's tarball, runs `smoke` in a container, and records the `smoke` local pass. |
 
 `round-recert --batch <id> --repo <repo>` runs one certify-then-land pass of an open round in a transient
 user unit, so the pass survives a restart of its caller.
@@ -286,38 +287,6 @@ template's `@probe` instance.
 status line, addressed through `current` so they follow activations. `intake` writes `OnFailure=` drop-ins
 for units matching the alert glob.
 
-### Acceptance
-
-`acceptance <tag>` proves a published release on a scratch machine. It starts with prerequisites (required
-programs on `PATH`, a user systemd manager, the scratch repository is a git repository) and stops if one is
-missing. Each phase begins with a positive control, a check that must fail on purpose, so a check that
-cannot fail is caught. Every check prints `ok` or `FAIL` with a name starting `phase <letter>:`.
-
-| Phase | What it does | Needs |
-|---|---|---|
-| A, fresh install | Obtains the tag's tarball (`--tarball`, or waits for the forge asset and downloads it), writes operator answers, runs `release install-tarball`, checks the required programs and `model-bin/`, checks the scratch setup has a repository in each landing mode and that readiness passes. Then files a probe bead, sees a builder can claim it, watches it move through its lifecycle states in order, checks no log records a missing program, checks the cadence tool, and uninstalls, leaving no harness units. | The tag. |
-| B, upgrade | Installs the predecessor, snapshots the unit set, deploys the tag, and checks: no rollback happened, one-shot units ran, the tag sidecar names the tag, and the production path points into the releases directory. | `--prev-tag` |
-| C, rollback | Deploys the predecessor again and checks the unit set equals the snapshot, then uninstalls. | `--prev-tag` |
-| D, aged install | Installs an older release (`--aged-tag`, else the predecessor), writes real state (an open bead, a closed bead, two memories), confirms the loop is live, upgrades to the tag, and checks the old beads have lifecycle rows, no unit is failed, and a new bead lands. | `--prev-tag` |
-
-The verdict line is `PASS` when nothing failed and the upgrade phases ran or were waived, `PARTIAL` when
-nothing failed but they were skipped without a waiver, and `FAIL` otherwise. `--waive-upgrade` records a
-waiver for one cut; a cut whose predecessor was waived must run the upgrade phases unless a waiver is
-declared for its own commit or a standing waiver is in force. With `--record`, the verdict is written as a
-git note on the tag in the notes repository. Logs and state are kept in a forensics directory that the last
-line names.
-
-Each check also appends one JSON line to `<forensics>/checks.jsonl` with its phase, name, verdict, reason and
-timing. The first failure in a phase takes a snapshot into `<forensics>/NN-first-fail-<phase>/` (timers, unit
-status, journals, store reads, the run directory, process and disk state), and the end of the run takes
-another; a failure to take a snapshot never changes the verdict. A check that cannot look at what it checks
-reports `FAIL`: a count that cannot be read is a failure, not zero. Every store read goes through the
-installed release's own `spira-lc` under that release's launcher environment. The exit code is 0 when every
-check passed, 1 when one failed, and 2 for a usage error or a failed prerequisite; `--record` without
-`--notes-repo` or `SPIRA_NOTES_REPO` is a usage error. `SPIRA_ACCEPT_CALL_SECS` (default 180) bounds each
-call, `SPIRA_ACCEPT_ASSET_WAIT_SECS` (default 600) bounds the wait for the forge asset, and
-`SPIRA_ACCEPTANCE_FORENSICS` names the forensics directory.
-
 ### `round-recert`
 
 `round-recert --batch <id> --repo <repo>` drives one open round to its end outside the scheduler. It first
@@ -358,12 +327,11 @@ queue lock, or the lifecycle store unreachable).
 
 ## How it is tested
 
-Unit tests in `src/tests.rs` and `src/acceptance/tests.rs` drive build, verify, activate, rollback, prune and
-the acceptance phases against fakes: `FakeGit`, `FakeCargo`, `FakeSystemctl` and a fake `Host` with a fake
+Unit tests in `src/tests.rs` and `src/smoke/tests.rs` drive build, verify, activate, rollback, prune and
+the smoke run against fakes: `FakeGit`, `FakeCargo`, `FakeSystemctl` and a fake `Host` with a fake
 clock. They touch no real systemd and run no real compiler.
 
-Five integration tests behind the `integration` feature cover the acceptance host, the pre-activation store
+Five integration tests behind the `integration` feature cover the smoke host, the pre-activation store
 check, activation against a real registry, the handover to a release's own program, and git error reporting.
 
-The real end-to-end path (install from a tarball, land a bead, upgrade, roll back) runs only in the
-acceptance workflows. The nix build of the tool environment is faked everywhere in this crate.
+The real end-to-end path (install from a tarball, land a bead) runs only in `release smoke` and the acceptance workflows. The nix build of the tool environment is faked everywhere in this crate.

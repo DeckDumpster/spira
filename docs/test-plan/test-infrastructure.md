@@ -58,7 +58,7 @@ Inputs: 53 primary files (42 with CI timings, 531 suite-seconds; 11 absent from 
 
 The T0 to T4 ladder fits most of this area. Two facts from this area break it:
 
-1. **Nested podman does not exist in CI.** Eleven suites (`the testenv suite*.sh` ×9, `test-parallel-isolation.sh`, `test-requires.sh`, `test-suites-containment.sh`) exit 77 at a podman pre-flight inside the testenv container. They are absent from the main-push record. Their **container-free parts** also never run: `test-testenv-batch.sh` Part C/D, `test-testenv-mode.sh` Part A, `test-requires.sh` Part A and `test-testenv-stdin.sh` Part A/B all sit behind the skip or are not counted. Today, T3 "real container" coverage for the runner is zero in CI. **Add a tier, T3c (container smoke):** runs where podman is native, meaning the `testenv-image.yml` job (when the image closure tag changes) and the release acceptance VM. It is not part of the per-branch batch.
+1. **Nested podman does not exist in CI.** Eleven suites (`the testenv suite*.sh` ×9, `test-parallel-isolation.sh`, `test-requires.sh`, `test-suites-containment.sh`) exit 77 at a podman pre-flight inside the testenv container. They are absent from the main-push record. Their **container-free parts** also never run: `test-testenv-batch.sh` Part C/D, `test-testenv-mode.sh` Part A, `test-requires.sh` Part A and `test-testenv-stdin.sh` Part A/B all sit behind the skip or are not counted. Today, T3 "real container" coverage for the runner is zero in CI. **Add a tier, T3c (container smoke):** runs where podman is native, meaning the `testenv-image.yml` job (when the image closure tag changes) and the release smoke VM. It is not part of the per-branch batch.
 2. **T0 lints currently pay container and suite overhead.** Examples: `test-script-exec.sh` costs 5 s for a stat walk, and `test-covers-entries.sh` costs 5 s. Split **T0** out as a **lint stage** that runs before the batch (next to `inventory.sh`, `literal-lint.sh` and `scratch-fence.sh` in gate.yml), not as `test-*.sh` inside the batch.
 
 Where each tier runs, in the terms used below:
@@ -329,7 +329,7 @@ The runner-classification cluster (suites, cluster, result-files, unreached, red
 25+8+1+3+3+2+4+3+1+0+1+3+0+2+8+1+2+1+2+6+4+1+2+1+3+3+3+8+8+2+2+8 = 121 suite-seconds
 ```
 
-**531 → 121 s (−410 s, −77%)** of batch suite-seconds. At the same time CI coverage grows: the logic of the 11 NA suites (UC-11 to UC-20, now with zero CI coverage) moves into testenv-batch-unit and runs on every push. The 5 s of T0 moves out of the container batch into the lint stage. What remains truly container-bound goes to a new **T3c container smoke**: B1/B2/B3 green/red/kill, one containment probe, and the testenv up/probe/systemctl image suite. It costs an estimated ~60–90 s in `testenv-image.yml` and the release acceptance VM, and **0 s** per branch. File count for the area goes from 53 to about 32 (25 DELETE/MERGE; 4 new).
+**531 → 121 s (−410 s, −77%)** of batch suite-seconds. At the same time CI coverage grows: the logic of the 11 NA suites (UC-11 to UC-20, now with zero CI coverage) moves into testenv-batch-unit and runs on every push. The 5 s of T0 moves out of the container batch into the lint stage. What remains truly container-bound goes to a new **T3c container smoke**: B1/B2/B3 green/red/kill, one containment probe, and the testenv up/probe/systemctl image suite. It costs an estimated ~60–90 s in `testenv-image.yml` and the release smoke VM, and **0 s** per branch. File count for the area goes from 53 to about 32 (25 DELETE/MERGE; 4 new).
 
 ---
 

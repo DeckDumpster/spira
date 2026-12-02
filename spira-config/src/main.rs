@@ -1405,7 +1405,7 @@ fn cmd_rune(args: &[String]) -> ExitCode {
 fn cmd_local_pass(args: &[String]) -> ExitCode {
     use spira_config::local_pass::{check, record, Kind, Verdict, OVERRIDE_ENV};
     let usage = || {
-        eprintln!("usage: spira-config local-pass <record|check> <full-suite|acceptance-ad|smoke> <commit-sha> [producer]");
+        eprintln!("usage: spira-config local-pass <record|check> <full-suite|smoke> <commit-sha> [producer]");
         ExitCode::from(2)
     };
     let (Some(op), Some(kind), Some(sha)) = (args.first(), args.get(1).and_then(|k| Kind::parse(k)), args.get(2)) else {

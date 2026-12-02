@@ -90,8 +90,7 @@ Each remaining issue is triaged in number order:
    lookup per reference, cached for the pass. If one carries the scope label, that bead gets a note saying the
    issue was seen again, and nothing is filed.
 2. **Trusted author.** `author_has_access` admits an author whose `author_association` is `OWNER`, `MEMBER` or
-   `COLLABORATOR`; or the repository's own `github-actions[bot]` (user type `Bot`) on an issue labelled
-   `spira:acceptance`; or a login that `actor_has_access` confirms.
+   `COLLABORATOR`; or a login that `actor_has_access` confirms.
 3. **Accepted by a trusted login.** If the issue carries the label `spira:accept`, the issue's events name who
    last applied it, and that login is checked with `actor_has_access`. The label alone admits nothing.
 4. **Otherwise untrusted.** An untrusted record is created unless one exists.

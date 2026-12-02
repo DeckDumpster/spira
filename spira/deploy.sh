@@ -6,8 +6,7 @@
 #
 #   --tarball <path>  deploy the NAMED release from a local tarball instead of downloading it,
 #                  making no forge call at all (no draft check, no asset lookup, no download).
-#                  For LOCAL release acceptance only (acceptance-local.sh --predecessor,
-#                  sp-oskp7): the release under test there was never uploaded, and the
+#                  For local smoke runs only (release smoke-local): the release under test there was never uploaded, and the
 #                  container has no forge credential. Needs a named tag, which the .tags
 #                  sidecar records; never implied, never read from config.
 #

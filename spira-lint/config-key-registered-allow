@@ -4,15 +4,6 @@
 # SHRINK-ONLY. This lists variables that are NOT config (the environment is their only source);
 # a config key is registered in spira/conf.d and read through spira_config::process::cfg.
 # Never add a line for new code.
-SPIRA_ACCEPTANCE_FORENSICS release/src/acceptance/mod.rs
-SPIRA_ACCEPTANCE_FORENSICS spira/acceptance-ci.sh
-SPIRA_ACCEPTANCE_LOCAL_FORENSICS spira/acceptance-local.sh
-SPIRA_ACCEPTANCE_LOCAL_HOSTDB_PORT spira/acceptance-local.sh
-SPIRA_ACCEPTANCE_LOCAL_KEEP spira/acceptance-local.sh
-SPIRA_ACCEPTANCE_LOCAL_NAME spira/acceptance-local.sh
-SPIRA_ACCEPTANCE_LOCAL_PATH spira/acceptance-local.sh
-SPIRA_ACCEPT_ASSET_WAIT_SECS release/src/acceptance/mod.rs
-SPIRA_ACCEPT_CALL_SECS release/src/acceptance/mod.rs
 SPIRA_ACTIVATE_SH spira/deploy.sh
 SPIRA_ADMISSION spira-config/src/admission.rs
 SPIRA_ADOPT_CONFIGURE_DEFAULT spira/conf.sh
@@ -76,7 +67,6 @@ SPIRA_BUILD_CACHE gate/src/real.rs
 SPIRA_BUILD_CACHE spira-config/src/build.rs
 SPIRA_CALL dwarf/src/main.rs
 SPIRA_CALL dwarf/src/seam.rs
-SPIRA_CALL spira/acceptance-local.sh
 SPIRA_CALL strand/src/config.rs
 SPIRA_CAPACITY_BACKOFF archivist/src/seam.rs
 SPIRA_CAPACITY_BACKOFF dwarf/src/conf.rs
@@ -111,7 +101,6 @@ SPIRA_CONCIERGE spira-sub/src/main.rs
 SPIRA_CONF cockpit/ops/src/layout.rs
 SPIRA_CONF spira-lint/src/rules/config_literal_fallback.rs
 SPIRA_CONF spira-lint/src/rules/literal_lint.rs
-SPIRA_CONF spira/acceptance-local.sh
 SPIRA_CONFIG_BIN spira/hooks/concierge-raw-pr-fence.sh
 SPIRA_CONF_DEFAULT_EOF spira-config/src/registry.rs
 SPIRA_CONF_FILE cockpit/ops/src/health_main.rs
@@ -120,7 +109,6 @@ SPIRA_CONF_FILE install/src/bin/install.rs
 SPIRA_CONF_FILE install/src/checks.rs
 SPIRA_CONF_FILE watchd/src/context.rs
 SPIRA_CONF_KEYS spira/conf.sh
-SPIRA_CONF_LOADED release/src/acceptance/phases.rs
 SPIRA_CONF_LOADED release/src/smoke/mod.rs
 SPIRA_CONF_LOADED spira/conf.sh
 SPIRA_CONTENT_DRIFT_SLACK sentinel/src/tower.rs
@@ -263,7 +251,6 @@ SPIRA_HOME spira-runtime/src/tasks/a/batcher_local.rs
 SPIRA_HOME spira-runtime/src/tasks/a/gate_worker.rs
 SPIRA_HOME spira-runtime/src/tasks/a/sentinel_pass.rs
 SPIRA_HOME spira-runtime/src/tasks/d/acceptance.rs
-SPIRA_HOME spira/acceptance-local.sh
 SPIRA_HOME spira/conf.sh
 SPIRA_HOME spira/deploy.sh
 SPIRA_HOME spira/hooks/session.sh
@@ -368,8 +355,6 @@ SPIRA_MEMORIES_CMD rule/src/main.rs
 SPIRA_MEM_WARN_MB watchtower/src/process.rs
 SPIRA_METRICS_IDLE_ONCE spira/metrics-stack.sh
 SPIRA_MODEL_BIN_CONSIDERED spira-config/src/release_env.rs
-SPIRA_NOTES_REPO release/src/acceptance/mod.rs
-SPIRA_NOTES_REPO spira/acceptance-ci.sh
 SPIRA_NOW bead/src/main.rs
 SPIRA_NOW census/src/real.rs
 SPIRA_NOW spira-config/src/vtime.rs
@@ -412,7 +397,6 @@ SPIRA_REF_SANCTIONED hel/src/git.rs
 SPIRA_REF_SANCTIONED landing-pass/src/real.rs
 SPIRA_REF_SANCTIONED queue/src/real.rs
 SPIRA_RELEASE_BIN sentinel/src/tower.rs
-SPIRA_RELEASE_BIN spira/acceptance-ci.sh
 SPIRA_RELEASE_SERIES spira/release.sh
 SPIRA_RELEASE_SKEW_DWARF_MAX_SECS sentinel/src/tower.rs
 SPIRA_RELEASE_SKEW_MAX_SECS sentinel/src/tower.rs
@@ -440,7 +424,6 @@ SPIRA_REPO spira-config/src/resolve.rs
 SPIRA_REPO spira-lint/src/rules/config_literal_fallback.rs
 SPIRA_REPO spira-runtime/src/tasks/a/sentinel_pass.rs
 SPIRA_REPO spira-runtime/src/tasks/d/watch_skew.rs
-SPIRA_REPO spira/acceptance-local.sh
 SPIRA_REPO spira/build.sh
 SPIRA_REPO spira/conf.sh
 SPIRA_REPO spira/deploy.sh
@@ -533,7 +516,6 @@ SPIRA_SYSTEMCTL watchd/src/context.rs
 SPIRA_SYSTEMCTL watchtower/src/process.rs
 SPIRA_SYSTEMCTL_RELOAD release/src/main.rs
 SPIRA_SYSTEMD_RUN watchd/src/ops.rs
-SPIRA_SYSTEMD_USER_DIR release/src/acceptance/phases.rs
 SPIRA_SYSTEMD_USER_DIR spira/cadence.sh
 SPIRA_TC_LAND_REF sentinel/src/tower.rs
 SPIRA_TC_REPO sentinel/src/tower.rs
@@ -576,7 +558,6 @@ SPIRA_TOML gate/src/real.rs
 SPIRA_TOML install/src/bin/install.rs
 SPIRA_TOML install/src/install_units.rs
 SPIRA_TOML install/src/values.rs
-SPIRA_TOML release/src/acceptance/phases.rs
 SPIRA_TOML release/src/config.rs
 SPIRA_TOML release/src/config_delta.rs
 SPIRA_TOML release/src/main.rs
@@ -595,7 +576,6 @@ SPIRA_TOML spira-lint/src/rules/literal_lint.rs
 SPIRA_TOML spira-lint/src/rules/workflow_config.rs
 SPIRA_TOML spira-otel/src/fixture.rs
 SPIRA_TOML spira-runtime/src/tasks/a/sentinel_pass.rs
-SPIRA_TOML spira/acceptance-local.sh
 SPIRA_TOML spira/conf.sh
 SPIRA_TOML spira/hooks/session.sh
 SPIRA_TOML spira/pre-activate.sh
@@ -625,7 +605,6 @@ SPIRA_VERDICT_REPEAT_CONSIDERED gate/src/engine.rs
 SPIRA_VERDICT_REPEAT_CONSIDERED gate/src/real.rs
 SPIRA_VERDICT_REPEAT_CONSIDERED testenv/src/settings.rs
 SPIRA_VERIFY_BEAD_SH spira/verify-landed.sh
-SPIRA_WAIVE_UPGRADE_COMMIT spira/acceptance-ci.sh
 SPIRA_WATCH_GATE_SILENCE_WINDOW watchtower/src/process.rs
 SPIRA_WATCH_GATE_WINDOW watchtower/src/process.rs
 SPIRA_WATCH_PROMPT_FILE watchtower/src/process.rs

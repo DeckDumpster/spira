@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 /// mail, spira-claim, bead, sentinel, queue, ...), so naming it gave the model a route to
 /// the database. Every entry is a relative symlink `<name> -> ../bin/<name>`, made by the
 /// release builders (`release::build`, `spira/build-tarball.sh`, testenv's stage script)
-/// and checked by `release verify` and acceptance phase A ([`model_bin_problems`]).
+/// and checked by `release verify` and `release smoke` ([`model_bin_problems`]).
 pub const MODEL_BIN_DIR: &str = "model-bin";
 
 /// What `MODEL_BIN_DIR` holds: every binary a model may run, and nothing else.

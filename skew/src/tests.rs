@@ -336,7 +336,7 @@ fn resolve_all_tags_reads_local_tag_sidecars_not_git_tag() {
 /// FRESH RELEASE INSTALL (sp-wecsq): a release is activated (symlink + MANIFEST both
 /// present), `home_repo()` is not `queue.local` (no `repo:spira` row at all on a box that
 /// only runs installed releases), and `SPIRA_REPO` names no real git checkout -- exactly
-/// release acceptance phase B's shape, where `spira-skew-prod.service` exited 3 on every
+/// an upgraded install's shape, where `spira-skew-prod.service` exited 3 on every
 /// run. There is no git checkout anywhere for this branch to resolve a release tag's commit
 /// against, so this is not a transient "could not check" (CANNOT-VERIFY, exit 3); the
 /// question does not apply on this kind of install at all, and must say so on stdout at

@@ -100,16 +100,6 @@ pub fn association_trusted(assoc: &str) -> bool {
     matches!(assoc, "OWNER" | "MEMBER" | "COLLABORATOR")
 }
 
-/// A repo's own workflow token posts as `github-actions[bot]`; only workflows committed to
-/// that repo can hold `issues:write` there, so the bot is trusted on the acceptance label alone.
-pub fn own_bot_acceptance(issue: &GhIssue) -> bool {
-    issue.user_type == "Bot"
-        && issue.login == "github-actions[bot]"
-        && issue.labels.iter().any(|l| l == ACCEPTANCE_LABEL)
-}
-
-pub const ACCEPTANCE_LABEL: &str = "spira:acceptance";
-
 /// `spira:accept` as a whole label, not a substring — the bash matched
 /// `case " $gh_labels " in *" spira:accept "*)`, which is exact-token matching over a
 /// space-joined list; this is the same test over the parsed label vector.
