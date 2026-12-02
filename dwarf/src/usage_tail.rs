@@ -54,7 +54,7 @@ mod tests {
     fn tail(d: &testkit::TempDir, dir: Option<&str>) -> (UsageTail, PathBuf) {
         let trace = d.path().join("trace.log");
         std::fs::write(&trace, "").unwrap();
-        let t = UsageTail { trace: trace.clone(), run: d.path().to_path_buf(), dir: PathBuf::from(dir.unwrap_or("/none")), offset: 0 };
+        let t = UsageTail { trace: trace.clone(), run: d.path().to_path_buf(), dir: PathBuf::from(dir.unwrap_or("acc/none")), offset: 0 };
         (t, trace)
     }
 
@@ -62,16 +62,16 @@ mod tests {
     #[test]
     fn two_events_between_beats_leave_the_newest_reading_in_the_directorys_file() {
         let d = testkit::TempDir::new("usage-tail");
-        let (mut t, trace) = tail(&d, Some("/acc/builder"));
+        let (mut t, trace) = tail(&d, Some("acc/builder"));
         let mut f = std::fs::OpenOptions::new().append(true).open(&trace).unwrap();
         f.write_all((line(0.2, 0.3) + &line(0.4, 0.5) + "{\"type\":\"assistant\"}\n").as_bytes()).unwrap();
         t.step(1_000);
-        let r = claude_usage::read(d.path(), Path::new("/acc/builder")).unwrap();
+        let r = claude_usage::read(d.path(), Path::new("acc/builder")).unwrap();
         assert_eq!((r.five_hour.unwrap().util, r.seven_day.unwrap().util), (0.4, 0.5));
         assert_eq!(r.five_hour.unwrap().observed_at, 1_000);
         f.write_all(line(0.6, 0.7).as_bytes()).unwrap();
         t.step(1_030);
-        assert_eq!(claude_usage::read(d.path(), Path::new("/acc/builder")).unwrap().five_hour.unwrap().util, 0.6);
+        assert_eq!(claude_usage::read(d.path(), Path::new("acc/builder")).unwrap().five_hour.unwrap().util, 0.6);
     }
 
     #[test_id(tublch7)]

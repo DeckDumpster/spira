@@ -134,7 +134,7 @@ mod tests {
     #[test]
     fn recording_an_event_creates_only_that_directorys_file_with_both_windows() {
         let run = testkit::TempDir::new("usage");
-        let (a, b) = (Path::new("/acc/a"), Path::new("/acc/b"));
+        let (a, b) = (Path::new("acc/a"), Path::new("acc/b"));
         record(run.path(), a, &event(Some((0.34, FAR)), Some((0.61, FAR))), NOW).unwrap();
         let r = read(run.path(), a).unwrap();
         assert_eq!(r.five_hour, Some(Held { util: 0.34, reset: FAR, observed_at: NOW }));
@@ -146,7 +146,7 @@ mod tests {
     #[test]
     fn an_event_with_only_seven_day_keeps_the_stored_five_hour() {
         let run = testkit::TempDir::new("usage");
-        let a = Path::new("/acc/a");
+        let a = Path::new("acc/a");
         record(run.path(), a, &event(Some((0.34, FAR)), Some((0.61, FAR))), NOW).unwrap();
         record(run.path(), a, &event(None, Some((0.70, FAR))), NOW + 5).unwrap();
         let r = read(run.path(), a).unwrap();
@@ -158,7 +158,7 @@ mod tests {
     #[test]
     fn a_lower_reading_in_the_same_window_loses_and_a_later_window_wins() {
         let run = testkit::TempDir::new("usage");
-        let a = Path::new("/acc/a");
+        let a = Path::new("acc/a");
         record(run.path(), a, &event(Some((0.50, FAR)), None), NOW).unwrap();
         record(run.path(), a, &event(Some((0.20, FAR)), None), NOW + 1).unwrap();
         assert_eq!(read(run.path(), a).unwrap().five_hour.unwrap().util, 0.50);
@@ -171,7 +171,7 @@ mod tests {
     #[test]
     fn a_corrupt_file_reads_as_none() {
         let run = testkit::TempDir::new("usage");
-        let a = Path::new("/acc/a");
+        let a = Path::new("acc/a");
         let f = reading_path(run.path(), a);
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
         std::fs::write(&f, b"{not json").unwrap();
