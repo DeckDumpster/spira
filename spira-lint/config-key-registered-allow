@@ -89,6 +89,7 @@ SPIRA_CAPACITY_PAUSE dwarf/src/conf.rs
 SPIRA_CAPACITY_PAUSE spira-runtime/src/tasks/f/persona_ops.rs
 SPIRA_CAPACITY_PAUSE spira/lib.sh
 SPIRA_CAPACITY_PAUSE strand/src/config.rs
+SPIRA_CAPACITY_PAUSE sentinel/src/reflect.rs
 SPIRA_CAPACITY_PROBE_LAST dwarf/src/conf.rs
 SPIRA_CAPACITY_PROBE_LAST spira/lib.sh
 SPIRA_CAPACITY_WITHDRAWN dwarf/src/conf.rs
