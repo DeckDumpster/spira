@@ -19,9 +19,9 @@ fi
 
 if [ "$verb" = stop ]; then
     case "${SPIRA_METRICS_PODMAN_ROOT:-}" in /*) ;; *) printf 'metrics-stack: SPIRA_METRICS_PODMAN_ROOT=%q must be an absolute directory\n' "${SPIRA_METRICS_PODMAN_ROOT:-}" >&2; exit 2 ;; esac
-    pm=(podman --root "$SPIRA_METRICS_PODMAN_ROOT/storage" --runroot "$SPIRA_METRICS_PODMAN_ROOT/run")
+    pm=(--root "$SPIRA_METRICS_PODMAN_ROOT/storage" --runroot "$SPIRA_METRICS_PODMAN_ROOT/run")
     case "$part" in vm) name=victoria-metrics ;; logs) name=victoria-logs ;; collector) name=otel-collector ;; grafana) name=grafana ;; esac
-    exec "${pm[@]}" stop --ignore -t "$grace" "$name"
+    exec podman "${pm[@]}" stop --ignore -t "$grace" "$name"
 fi
 if [ -z "${SPIRA_METRICS_DATA:-}" ]; then
     printf 'metrics-stack: SPIRA_METRICS_DATA is empty — %s stays idle\n' "$part" >&2
@@ -36,7 +36,7 @@ if [ -z "${SPIRA_METRICS_DATA:-}" ]; then
 fi
 case "$SPIRA_METRICS_DATA" in /*) ;; *) printf 'metrics-stack: SPIRA_METRICS_DATA must be absolute\n' >&2; exit 2 ;; esac
 case "${SPIRA_METRICS_PODMAN_ROOT:-}" in /*) ;; *) printf 'metrics-stack: SPIRA_METRICS_PODMAN_ROOT=%q must be an absolute directory\n' "${SPIRA_METRICS_PODMAN_ROOT:-}" >&2; exit 2 ;; esac
-pm=(podman --root "$SPIRA_METRICS_PODMAN_ROOT/storage" --runroot "$SPIRA_METRICS_PODMAN_ROOT/run")
+pm=(--root "$SPIRA_METRICS_PODMAN_ROOT/storage" --runroot "$SPIRA_METRICS_PODMAN_ROOT/run")
 command -v podman >/dev/null 2>&1 || { printf 'metrics-stack: podman not found on PATH (%s)\n' "$PATH" >&2; exit 2; }
 
 . "$HERE/metrics/stack.env"
@@ -47,7 +47,7 @@ case "$part" in vm|logs)
 esac
 
 mkdir -p "$data/vm" "$data/logs" "$data/collector/logs" "$data/grafana" || exit 2
-timeout 5 "${pm[@]}" network exists "$NETWORK" || timeout 5 "${pm[@]}" network create "$NETWORK" >/dev/null || exit 2
+timeout 5 podman "${pm[@]}" network exists "$NETWORK" || timeout 5 podman "${pm[@]}" network create "$NETWORK" >/dev/null || exit 2
 
 # passthrough hands the unit's own stdout and stderr to the container, so no process relays them.
 common=(run --rm --replace --network "$NETWORK" --cgroups=split --sdnotify=conmon -d --log-driver=passthrough --security-opt no-new-privileges)
@@ -55,7 +55,7 @@ common=(run --rm --replace --network "$NETWORK" --cgroups=split --sdnotify=conmo
 case "$part" in
 vm)
     # batch-job: returns once the container is started, pulling its image first if need be
-    exec "${pm[@]}" "${common[@]}" --name victoria-metrics -e "GOMAXPROCS=$VM_GOMAXPROCS" \
+    exec podman "${pm[@]}" "${common[@]}" --name victoria-metrics -e "GOMAXPROCS=$VM_GOMAXPROCS" \
         -p 127.0.0.1:8428:8428 -v "$data/vm:/storage" "$VM_IMAGE" \
         -storageDataPath=/storage -retentionPeriod="$RETENTION" -httpListenAddr=:8428 -inmemoryDataFlushInterval="${minutes}m"
     ;;
@@ -63,7 +63,7 @@ logs)
     keep="${SPIRA_OTEL_KEEP_DAYS:?metrics-stack: SPIRA_OTEL_KEEP_DAYS unset}"
     case "$keep" in ''|*[!0-9]*|0) printf 'metrics-stack: SPIRA_OTEL_KEEP_DAYS=%q is not a positive number of days\n' "$keep" >&2; exit 2 ;; esac
     # batch-job: returns once the container is started, pulling its image first if need be
-    exec "${pm[@]}" "${common[@]}" --name victoria-logs -e "GOMAXPROCS=$VL_GOMAXPROCS" \
+    exec podman "${pm[@]}" "${common[@]}" --name victoria-logs -e "GOMAXPROCS=$VL_GOMAXPROCS" \
         -p 127.0.0.1:9428:9428 -v "$data/logs:/storage" "$VL_IMAGE" \
         -storageDataPath=/storage -retentionPeriod="${keep}d" -httpListenAddr=:9428 -inmemoryDataFlushInterval="${minutes}m"
     ;;
@@ -71,7 +71,7 @@ collector)
     otel="${SPIRA_RUN:?metrics-stack: SPIRA_RUN unset}/otel"
     mkdir -p "$otel" || exit 2
     # batch-job: returns once the container is started, pulling its image first if need be
-    exec "${pm[@]}" "${common[@]}" --name otel-collector -e "GOMAXPROCS=$COLLECTOR_GOMAXPROCS" \
+    exec podman "${pm[@]}" "${common[@]}" --name otel-collector -e "GOMAXPROCS=$COLLECTOR_GOMAXPROCS" \
         -p 127.0.0.1:4318:4318 \
         -v "$HERE/metrics/collector.yaml:/etc/otelcol/config.yaml:ro" \
         -v "$otel:/otel:ro" -v "$data/collector:/state" \
@@ -89,7 +89,7 @@ grafana)
     chmod 600 "$cred" || exit 2
     [ -n "${SPIRA_METRICS_PAGE_URL:-}" ] || echo 'metrics-stack: SPIRA_METRICS_PAGE_URL is empty — metric alerts page nobody' >&2
     # batch-job: returns once the container is started, pulling its image first if need be
-    exec "${pm[@]}" "${common[@]}" --name grafana -e "GOMAXPROCS=$GRAFANA_GOMAXPROCS" \
+    exec podman "${pm[@]}" "${common[@]}" --name grafana -e "GOMAXPROCS=$GRAFANA_GOMAXPROCS" \
         --user 0:0 -p "$host:$port:3000" \
         -e GF_SECURITY_ADMIN_PASSWORD__FILE=/run/credential \
         -e GF_ANALYTICS_REPORTING_ENABLED=false -e GF_ANALYTICS_CHECK_FOR_UPDATES=false -e GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false -e GF_USERS_ALLOW_SIGN_UP=false -e GF_AUTH_ANONYMOUS_ENABLED=false -e "GF_INSTALL_PLUGINS=$VL_PLUGIN" \
