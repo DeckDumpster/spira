@@ -421,6 +421,11 @@ pub enum BeadEventKind {
     /// infrastructure failure). Legal only while `ejected_red_tip` is that tip; a REWORK row
     /// goes back to SUBMITTED at it. Break-glass: refused unless `break_glass` is complete.
     Absolve { tip: String, break_glass: BreakGlass },
+    /// A LANDED row whose landing was reverted on the landing ref returns to REWORK at `tip`, the
+    /// re-application commit on top of the revert `revert_sha`; `tip` is recorded as the ejected red
+    /// tip so submitting it unchanged is refused. The one exit from LANDED. Break-glass:
+    /// `break_glass.evidence_tip` must be `revert_sha`.
+    Reverted { revert_sha: String, tip: String, break_glass: BreakGlass },
     /// Filing has finished: an OPEN record, born before its planning writes, becomes READY.
     Promote,
     /// Reserve a READY, REWORK or WORKING row for a directed claim; a newer one replaces.
@@ -660,6 +665,7 @@ fn record_builder_session(before: &LifecycleRow, ev: &BeadEvent, after: &mut Lif
                 Some(format!("{}:{}{}", kind_name(&ev.kind), reason.as_str(), step.as_ref().map_or(String::new(), |s| format!("@{s}"))))
             }
             BeadEventKind::Returned { reason } => Some(format!("{}:{}", kind_name(&ev.kind), reason.as_str())),
+            BeadEventKind::Reverted { revert_sha, .. } => Some(format!("{}:{revert_sha}", kind_name(&ev.kind))),
             _ => None,
         };
         if let (Some(last), Some(why)) = (after.session_ends.last_mut(), why) {
@@ -688,6 +694,14 @@ fn apply_transition(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow>
     if let BeadEventKind::Submit { tip } | BeadEventKind::Resubmit { tip, .. } | BeadEventKind::Restack { tip, .. } = &ev.kind {
         if !is_full_sha(tip) {
             return Outcome::refuse(row.clone(), Refusal::MalformedTip { tip: tip.clone() });
+        }
+    }
+
+    if let BeadEventKind::Reverted { revert_sha, tip, .. } = &ev.kind {
+        if row.state == BeadState::Landed {
+            if let Some(bad) = [revert_sha, tip].into_iter().find(|t| !is_full_sha(t)) {
+                return Outcome::refuse(row.clone(), Refusal::MalformedTip { tip: bad.clone() });
+            }
         }
     }
 
@@ -835,6 +849,22 @@ fn apply_transition(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow>
             new.stack_depth = *stack_depth;
             new.gate_key = None;
             new.sifted_tip = None;
+            new.version += 1;
+            Outcome::applied(new)
+        }
+        BeadEventKind::Reverted { revert_sha, tip, break_glass } => {
+            if row.state != BeadState::Landed {
+                return if row.state.is_terminal() { terminal(row) } else { illegal(row, &ev.kind) };
+            }
+            if let Some(missing) = break_glass.gap(&ev.actor, revert_sha) {
+                return Outcome::refuse(row.clone(), Refusal::BreakGlassIncomplete { missing });
+            }
+            let mut new = row.clone();
+            new.state = BeadState::Rework;
+            new.tip = Some(tip.clone());
+            new.ejected_red_tip = Some(tip.clone());
+            new.gate_key = None;
+            new.reason = Some(format!("reverted:{revert_sha}"));
             new.version += 1;
             Outcome::applied(new)
         }
@@ -1050,7 +1080,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             }
             Release | HolderDead | Submit { .. } | GatePass { .. } | GateRed { .. }
             | GateInfra { .. } | GateNothing { .. } | Deliver | Delivered { .. } | Returned { .. } | Requeued { .. }
-            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | Absolve { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } => illegal(row, kind),
+            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | Absolve { .. } | Reverted { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } => illegal(row, kind),
         },
 
         BeadState::Open => illegal(row, kind),
@@ -1107,7 +1137,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             Delivered { merge_sha, proof: _ } => landed_under_holder(row, merge_sha),
             Claim { .. } | GatePass { .. } | GateRed { .. } | GateInfra { .. } | GateNothing { .. } | Deliver
             | Returned { .. } | Requeued { .. }
-            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | Absolve { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } | Resubmit { .. } => illegal(row, kind),
+            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | Absolve { .. } | Reverted { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } | Resubmit { .. } => illegal(row, kind),
         },
 
         BeadState::Submitted => match kind {
@@ -1198,7 +1228,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             }
             Claim { .. } | Release | Done { .. } | Delivered { .. }
             | Returned { .. } | Requeued { .. }
-            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | Absolve { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } | Resubmit { .. } => illegal(row, kind),
+            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | Absolve { .. } | Reverted { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } | Resubmit { .. } => illegal(row, kind),
         },
 
         BeadState::Certified => match kind {
@@ -1240,7 +1270,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             }
             Claim { .. } | Release | HolderDead | Done { .. } | GatePass { .. }
             | GateInfra { .. } | GateNothing { .. } | Delivered { .. } | Returned { .. } | Requeued { .. }
-            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | Absolve { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } | Resubmit { .. } => {
+            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | Absolve { .. } | Reverted { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } | Resubmit { .. } => {
                 illegal(row, kind)
             }
         },
@@ -1298,7 +1328,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             }
             Claim { .. } | Release | HolderDead | Submit { .. } | Done { .. } | GatePass { .. }
             | GateInfra { .. } | GateNothing { .. } | Deliver
-            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | Absolve { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } | Resubmit { .. } => illegal(row, kind),
+            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | Absolve { .. } | Reverted { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } | Resubmit { .. } => illegal(row, kind),
         },
 
         BeadState::Rework => match kind {
@@ -1339,7 +1369,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             Delivered { merge_sha, proof: _ } => landed_under_holder(row, merge_sha),
             Release | HolderDead | Submit { .. } | Done { .. } | GatePass { .. } | GateRed { .. }
             | GateInfra { .. } | GateNothing { .. } | Deliver | Returned { .. } | Requeued { .. }
-            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | Absolve { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } => illegal(row, kind),
+            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | Absolve { .. } | Reverted { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } => illegal(row, kind),
         },
 
         // Terminal states: every primary event is illegal here, because there is no
@@ -1352,7 +1382,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             Claim { .. } | Release | HolderDead | Submit { .. } | Done { .. } | GatePass { .. }
             | GateRed { .. } | GateInfra { .. } | GateNothing { .. } | Deliver | Delivered { .. } | Returned { .. }
             | Requeued { .. }
-            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | Absolve { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } | Resubmit { .. } => terminal(row),
+            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | Absolve { .. } | Reverted { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } | Resubmit { .. } => terminal(row),
         },
     }
 }
@@ -1474,6 +1504,7 @@ fn kind_name(kind: &BeadEventKind) -> &'static str {
         BeadEventKind::Restack { .. } => "Restack",
         BeadEventKind::Absolve { .. } => "Absolve",
         BeadEventKind::Resubmit { .. } => "Resubmit",
+        BeadEventKind::Reverted { .. } => "Reverted",
         BeadEventKind::Promote => "Promote",
         BeadEventKind::Takeover { .. } => "Takeover",
         BeadEventKind::TakeoverEnd { .. } => "TakeoverEnd",
@@ -1516,6 +1547,7 @@ fn edge_probes() -> Vec<BeadEventKind> {
         BeadEventKind::Restack { tip: TIP.into(), stack: Stack::from([("sp-base".to_string(), "t0".to_string())]), stack_depth: 1 },
         BeadEventKind::Absolve { tip: TIP.into(), break_glass: BreakGlass::default() },
         BeadEventKind::Resubmit { tip: TIP.into(), break_glass: BreakGlass { reason: "r".into(), evidence: "e".into(), evidence_tip: TIP.into() } },
+        BeadEventKind::Reverted { revert_sha: TIP.into(), tip: OTHER_TIP.into(), break_glass: BreakGlass { reason: "r".into(), evidence: "e".into(), evidence_tip: TIP.into() } },
         BeadEventKind::Promote,
         BeadEventKind::Takeover { by: "op".into(), owner: "o".into() },
         BeadEventKind::TakeoverEnd { owner: "o".into() },
@@ -1631,10 +1663,74 @@ mod tests {
             BeadEventKind::Hold { kind: HoldKind::Poison, cause: HoldCause::AttemptsExhausted, detail: None },
             BeadEventKind::Unhold { kind: HoldKind::Poison, break_glass: BreakGlass::default() },
             BeadEventKind::Renew { lease_until: 2 },
+            BeadEventKind::Reverted { revert_sha: "1111111111111111111111111111111111111111".into(), tip: "2222222222222222222222222222222222222222".into(), break_glass: BreakGlass::default() },
             BeadEventKind::Promote,
             BeadEventKind::Takeover { by: "op".into(), owner: "o".into() },
             BeadEventKind::TakeoverEnd { owner: "o".into() },
         ]
+    }
+
+    fn revert(revert_sha: &str, tip: &str, g: BreakGlass) -> BeadEventKind {
+        BeadEventKind::Reverted { revert_sha: revert_sha.into(), tip: tip.into(), break_glass: g }
+    }
+
+    #[test_id(tmnvdvu)]
+    #[test]
+    fn a_landed_row_reverted_returns_to_rework_at_the_new_tip_with_it_barred() {
+        let (rv, tip) = (TIP, OTHER_TIP);
+        let mut landed = row(BeadState::Landed);
+        landed.tip = Some(TIP.into());
+        landed.gate_key = Some("k".into());
+        landed.session_ends.push(SessionEnd { claim: 1, left: "Done by dwarf".into(), back: None, at: None });
+        let mut e = ev(BeadState::Landed, landed.version, revert(rv, tip, bg(rv)));
+        e.actor = "concierge".into();
+        let out = apply(&landed, &e);
+        assert!(out.applied, "{:?}", out.refusal);
+        let r = out.row;
+        assert_eq!(r.session_ends.last().and_then(|s| s.back.as_deref()), Some(format!("Reverted:{rv} by concierge").as_str()));
+        assert_eq!((r.state, r.tip.as_deref(), r.ejected_red_tip.as_deref(), r.gate_key.clone()), (BeadState::Rework, Some(tip), Some(tip), None));
+        assert_eq!((r.reason.as_deref(), r.version), (Some(format!("reverted:{rv}").as_str()), landed.version + 1));
+
+        let claim = BeadEventKind::Claim { holder: "h".into(), lease_until: 1, stack: Stack::new(), stack_depth: 0, stack_max_depth: 4, persona: None, directed: None, account: None };
+        let working = apply(&r, &ev(BeadState::Rework, r.version, claim));
+        assert!(working.applied, "{:?}", working.refusal);
+        let submit = apply(&working.row, &ev(BeadState::Working, working.row.version, BeadEventKind::Submit { tip: tip.into() }));
+        assert!(!submit.applied && matches!(submit.refusal, Some(Refusal::EjectedRedTip { .. })), "{:?}", submit.refusal);
+    }
+
+    #[test_id(tgvrif3)]
+    #[test]
+    fn revert_is_refused_without_complete_break_glass_or_off_landed() {
+        let (rv, tip) = (TIP, OTHER_TIP);
+        let mut landed = row(BeadState::Landed);
+        landed.tip = Some(TIP.into());
+        type Case = (BeadEventKind, &'static str, &'static str, fn(&Option<Refusal>) -> bool);
+        let cases: [Case; 6] = [
+            (revert(rv, tip, BreakGlass { reason: String::new(), ..bg(rv) }), "concierge", "empty reason", |r| matches!(r, Some(Refusal::BreakGlassIncomplete { .. }))),
+            (revert(rv, tip, BreakGlass { evidence: String::new(), ..bg(rv) }), "concierge", "empty evidence", |r| matches!(r, Some(Refusal::BreakGlassIncomplete { .. }))),
+            (revert(rv, tip, bg(tip)), "concierge", "evidence tip is not the revert commit", |r| matches!(r, Some(Refusal::BreakGlassIncomplete { .. }))),
+            (revert(rv, tip, bg(rv)), "", "empty actor", |r| matches!(r, Some(Refusal::BreakGlassIncomplete { .. }))),
+            (revert("abc", tip, bg("abc")), "concierge", "short revert sha", |r| matches!(r, Some(Refusal::MalformedTip { .. }))),
+            (revert(rv, "abc", bg(rv)), "concierge", "short tip", |r| matches!(r, Some(Refusal::MalformedTip { .. }))),
+        ];
+        for (kind, actor, why, expected) in cases {
+            let mut e = ev(BeadState::Landed, landed.version, kind);
+            e.actor = actor.into();
+            let out = apply(&landed, &e);
+            assert!(!out.applied && out.row == landed && expected(&out.refusal), "{why}: {:?}", out.refusal);
+        }
+        for state in ALL_STATES.into_iter().filter(|s| *s != BeadState::Landed) {
+            let r = row(state);
+            let mut e = ev(state, r.version, revert(rv, tip, bg(rv)));
+            e.actor = "concierge".into();
+            let out = apply(&r, &e);
+            let right = if state.is_terminal() {
+                matches!(out.refusal, Some(Refusal::Terminal { .. }))
+            } else {
+                matches!(out.refusal, Some(Refusal::IllegalTransition { .. }))
+            };
+            assert!(!out.applied && out.row == r && right, "{state:?}: {:?}", out.refusal);
+        }
     }
 
     #[test_id(to9hu14)]
@@ -1799,7 +1895,8 @@ mod tests {
         assert!(has(BeadState::InDelivery, "Requeued", BeadState::Submitted));
         assert!(has(BeadState::InDelivery, "Returned", BeadState::Rework));
         assert!(!has(BeadState::Ready, "Renew", BeadState::Ready), "a move that stays put is not an edge");
-        assert!(edges.iter().all(|e| !e.from.is_terminal()), "terminal states have no exits");
+        assert!(edges.iter().all(|e| !e.from.is_terminal() || (e.from == BeadState::Landed && e.event == "Reverted")), "the one exit from a terminal state is a revert");
+        assert!(has(BeadState::Landed, "Reverted", BeadState::Rework));
         assert!(edges.iter().all(|e| e.from != e.to));
         assert!(has(BeadState::Open, "Promote", BeadState::Ready));
         assert!(has(BeadState::Working, "Submit", BeadState::Submitted));

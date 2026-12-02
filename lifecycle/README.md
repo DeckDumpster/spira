@@ -87,7 +87,8 @@ Invariants that `apply` holds after every applied event:
 - Entering `REWORK` clears the holder, persona and lease.
 - Entering a terminal state clears the holder, every hold, the manual-hold record and any takeover.
 - A terminal row refuses everything with `Terminal`, with one exception: the actor `delivered-correction` may
-  move `DROPPED` to `DONE`.
+  move `DROPPED` to `DONE`, and a complete `Reverted` (break-glass evidence on the revert commit) returns `LANDED`
+  to `REWORK` at the re-application tip, barred as an ejected red tip.
 - While an ask hold stands, the events that would end the bead (`Done`, `ContentOnBase`, `Supersede`, `Drop`) and
   a plain `Unhold` of the ask are refused as `AwaitingReply`. Only `Reply` or `AskWithdrawn` lifts an ask hold.
 - A bead delivered straight from `SUBMITTED` carries the reason `delivered-from-submitted`, or
