@@ -428,10 +428,12 @@
     #[test]
     fn claude_config_dir_sets_and_unsets_on_a_rune_dwarf_starts() {
         let doc = validate("[persona.builder]\nmodel = \"m\"\n").unwrap();
-        let doc = set_path(&doc, "persona.builder.claude_config_dir", "/abs/dir").unwrap();
-        assert_eq!(doc.persona["builder"].claude_config_dir.as_deref(), Some("/abs/dir"));
+        let dir = testkit::TempDir::new("claude-config-dir");
+        let abs = dir.path().to_str().unwrap();
+        let doc = set_path(&doc, "persona.builder.claude_config_dir", abs).unwrap();
+        assert_eq!(doc.persona["builder"].claude_config_dir.as_deref(), Some(abs));
         let out = toml::to_string_pretty(&doc).unwrap();
-        assert!(out.contains("claude_config_dir = \"/abs/dir\""), "{out}");
+        assert!(out.contains(&format!("claude_config_dir = \"{abs}\"")), "{out}");
         let doc = unset_path(&doc, "persona.builder.claude_config_dir").unwrap();
         assert!(!toml::to_string_pretty(&doc).unwrap().contains("claude_config_dir"));
     }

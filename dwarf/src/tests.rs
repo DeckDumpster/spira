@@ -860,7 +860,7 @@ pub(crate) mod verdict_run {
         let root = testkit::TempDir::new("dwarf-signin-unset");
         let over = builder_names(None);
         let plain = session_env_signed(root.path(), "builder", &over, None);
-        let exported = session_env_signed(root.path(), "builder", &over, Some("/somewhere/else"));
+        let exported = session_env_signed(root.path(), "builder", &over, Some(root.path().join("elsewhere").to_str().unwrap()));
         assert!(!plain.contains_key("CLAUDE_CONFIG_DIR"), "{plain:?}");
         assert_eq!(plain, exported);
     }
@@ -894,7 +894,8 @@ pub(crate) mod verdict_run {
         assert!(cap.0.lock().unwrap().is_empty(), "the launcher ran");
         assert!(seam.0.lock().unwrap().is_empty(), "{:?}", seam.0.lock().unwrap());
         let lines = sink.0.lock().unwrap().join("\n");
-        for want in [&empty.display().to_string(), "/login", "spira-config unset persona.builder.claude_config_dir"] {
+        let login = "/login"; // not a path: the client's login command
+        for want in [&empty.display().to_string(), login, "spira-config unset persona.builder.claude_config_dir"] {
             assert!(lines.contains(want), "{want} not in {lines}");
         }
     }
