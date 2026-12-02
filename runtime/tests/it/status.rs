@@ -187,6 +187,43 @@ fn the_last_failure_is_kept_through_a_quiet_fire_and_a_later_success() {
     assert_eq!(t.last_failure, Some(f));
 }
 
+#[test_id(t4t36pk)]
+#[test]
+fn a_timed_out_effect_is_kept_as_the_last_failure_with_no_detail() {
+    let (j, clock) = (MemJournal::new(), VirtualClock::new(0));
+    let mut e = Engine::open(j, Arc::new(clock.clone()), vec![Registration::new("shrugger", Shrugger).with_mode(Mode::Act)], 1).unwrap();
+    let failure = |e: &Engine| e.status().tasks.iter().find(|t| t.name == "shrugger").unwrap().last_failure.clone().expect("a failure is kept");
+    e.submit("b1", "b", EventKind::new("build", "mail")).unwrap();
+    e.run_until_idle().unwrap();
+    let key = e.pending_effects()[0].key.clone();
+    e.complete(&key, Outcome::TimedOut).unwrap();
+    e.run_until_idle().unwrap();
+    let f = failure(&e);
+    assert_eq!((f.effect.as_str(), f.detail.as_str()), ("mail", ""));
+}
+
+struct Bulky;
+impl Handler for Bulky {
+    fn interests(&self) -> &[EventKindTag] {
+        &["build"]
+    }
+    fn handle(&self, _: &Ctx, _: &Projection, _: &Event) -> Vec<Command> {
+        vec![Command::Effect(EffectSpec { name: "write".into(), input: "x".repeat(runtime::engine::EFFECT_INPUT_MAX + 1), deadline_ms: 10_000, key: "w".into() })]
+    }
+}
+
+#[test_id(tcjgkt4)]
+#[test]
+fn an_oversize_input_refused_at_request_is_the_last_failure() {
+    let (j, clock) = (MemJournal::new(), VirtualClock::new(0));
+    let mut e = Engine::open(j, Arc::new(clock.clone()), vec![Registration::new("bulky", Bulky).with_mode(Mode::Act)], 1).unwrap();
+    e.submit("b1", "b", EventKind::new("build", "")).unwrap();
+    e.run_until_idle().unwrap();
+    let f = e.status().tasks.into_iter().find(|t| t.name == "bulky").unwrap().last_failure.expect("the refusal is kept");
+    assert_eq!(f.effect, "write");
+    assert!(f.detail.contains("over the") && f.detail.contains("-byte bound"), "{f:?}");
+}
+
 #[test_id(t9cn1hy)]
 #[test]
 fn a_failed_effect_the_handler_answers_with_nothing_stays_failed() {
