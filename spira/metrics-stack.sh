@@ -17,6 +17,12 @@ if [ "$verb" = stop ]; then
     case "$grace" in ''|*[!0-9]*) usage ;; esac
 fi
 
+if [ "$verb" = stop ]; then
+    case "${SPIRA_METRICS_PODMAN_ROOT:-}" in /*) ;; *) printf 'metrics-stack: SPIRA_METRICS_PODMAN_ROOT=%q must be an absolute directory\n' "${SPIRA_METRICS_PODMAN_ROOT:-}" >&2; exit 2 ;; esac
+    pm=(podman --root "$SPIRA_METRICS_PODMAN_ROOT/storage" --runroot "$SPIRA_METRICS_PODMAN_ROOT/run")
+    case "$part" in vm) name=victoria-metrics ;; logs) name=victoria-logs ;; collector) name=otel-collector ;; grafana) name=grafana ;; esac
+    exec "${pm[@]}" stop --ignore -t "$grace" "$name"
+fi
 if [ -z "${SPIRA_METRICS_DATA:-}" ]; then
     printf 'metrics-stack: SPIRA_METRICS_DATA is empty — %s stays idle\n' "$part" >&2
     systemd-notify --ready || echo 'metrics-stack: could not report ready to systemd' >&2
@@ -30,14 +36,10 @@ if [ -z "${SPIRA_METRICS_DATA:-}" ]; then
 fi
 case "$SPIRA_METRICS_DATA" in /*) ;; *) printf 'metrics-stack: SPIRA_METRICS_DATA must be absolute\n' >&2; exit 2 ;; esac
 case "${SPIRA_METRICS_PODMAN_ROOT:-}" in /*) ;; *) printf 'metrics-stack: SPIRA_METRICS_PODMAN_ROOT=%q must be an absolute directory\n' "${SPIRA_METRICS_PODMAN_ROOT:-}" >&2; exit 2 ;; esac
+pm=(podman --root "$SPIRA_METRICS_PODMAN_ROOT/storage" --runroot "$SPIRA_METRICS_PODMAN_ROOT/run")
 command -v podman >/dev/null 2>&1 || { printf 'metrics-stack: podman not found on PATH (%s)\n' "$PATH" >&2; exit 2; }
 
 . "$HERE/metrics/stack.env"
-pm=(podman --root "$SPIRA_METRICS_PODMAN_ROOT/storage" --runroot "$SPIRA_METRICS_PODMAN_ROOT/run")
-if [ "$verb" = stop ]; then
-    case "$part" in vm) name=victoria-metrics ;; logs) name=victoria-logs ;; collector) name=otel-collector ;; grafana) name=grafana ;; esac
-    exec "${pm[@]}" stop --ignore -t "$grace" "$name"
-fi
 data="$SPIRA_METRICS_DATA"
 case "$part" in vm|logs)
     minutes="${SPIRA_METRICS_FLUSH_MINUTES:-}"

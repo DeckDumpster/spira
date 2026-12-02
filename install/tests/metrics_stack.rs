@@ -365,3 +365,27 @@ fn each_store_unit_stop_reaches_the_metrics_store() {
         assert!(calls.ends_with(&format!(" {container} ")), "{n}: {calls}");
     }
 }
+
+#[test_id(tz1r6hb)]
+#[test]
+fn a_stop_verb_stops_in_the_metrics_store_even_when_the_data_key_is_empty() {
+    let t = testkit::TempDir::new("metrics-stack-stop-idle");
+    let d = t.path();
+    fs::create_dir_all(d.join("bin")).unwrap();
+    fs::write(d.join("conf.sh"), "").unwrap();
+    testkit::write_exe(d.join("bin/podman"), "#!/bin/bash\nprintf '%s ' \"$@\" >> \"$PODMAN_LOG\"\n");
+    fs::write(d.join("metrics-stack.sh"), fs::read_to_string(root().join("spira/metrics-stack.sh")).unwrap()).unwrap();
+    let log = d.join("podman.log");
+    let out = Command::new("bash")
+        .args([d.join("metrics-stack.sh").to_str().unwrap(), "stop", "vm", "75"])
+        .env_clear()
+        .env("PATH", format!("{}:{}", d.join("bin").display(), std::env::var("PATH").unwrap()))
+        .env("PODMAN_LOG", &log)
+        .env("SPIRA_METRICS_DATA", "")
+        .env("SPIRA_METRICS_PODMAN_ROOT", podman_root())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    let calls = fs::read_to_string(log).unwrap();
+    assert!(calls.starts_with(&format!("{} stop --ignore -t 75 victoria-metrics", store_flags())), "{calls}");
+}
