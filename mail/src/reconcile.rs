@@ -361,4 +361,24 @@ mod tests {
         let first = find_message_by_id(&root, "dup@spira").unwrap();
         assert!(first.starts_with(root.join("b")));
     }
+
+    #[test_id(tv7u2ih)]
+    #[test]
+    fn an_original_older_than_the_window_is_found_by_the_index_walk_and_read_once() {
+        let fx = Fx::new();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let q = fx.question("archive", "");
+        let aged = std::time::SystemTime::now() - std::time::Duration::from_secs(WINDOW_S + 3600);
+        let old = maildir::sorted_entries(&fx.root().join("archive").join("new")).remove(0);
+        fs::File::open(&old).unwrap().set_modified(aged).unwrap();
+        fx.reply(&q, "r1", "yes");
+        let mut reads = std::collections::HashMap::new();
+        let got = pending_with(&fx.root(), &fx.state(), now, &mut |p| {
+            *reads.entry(p.to_path_buf()).or_insert(0u32) += 1;
+            fs::read_to_string(p).ok()
+        });
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].orig.as_ref().unwrap().kind, "question");
+        assert_eq!(reads[&old], 1);
+    }
 }
