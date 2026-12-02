@@ -4109,7 +4109,7 @@ fn required_key_world(layer: &str) -> (World, PathBuf) {
     file(Path::new(&w.cfg.toml_spec().unwrap()), layer);
     let rel = w.cfg.releases.join("new");
     fs::create_dir_all(rel.join("bin")).unwrap();
-    testkit::write_exe(rel.join("bin/spira-config"), "#!/bin/sh\nexit 0\n");
+    testkit::write_exe(rel.join("bin/spira-config"), &format!("#!/bin/sh\ntouch {}\nexit 0\n", rel.join("ran").display()));
     file(
         &rel.join("spira/conf.d/SPIRA_METRICS_PODMAN_ROOT"),
         "TYPE=string\nGROUP=metrics\nDOC=podman store dir\nSCHEMA=REQUIRED: Absolute directory of the podman store. No default.\nDEFAULT<<'SPIRA_CONF_DEFAULT_EOF'\n    # NO DEFAULT. Resolves to an empty string unless the environment or the config sets it.\nSPIRA_CONF_DEFAULT_EOF\n",
@@ -4124,6 +4124,9 @@ fn activation_refuses_a_delta_that_leaves_a_required_key_empty() {
     let empty = config_delta::Delta::parse("[spira]\nmetrics_podman_root = \"\"\n").unwrap();
     let err = config_delta::prepare(&w.cfg, &rel, &empty, true).err().expect("refused");
     assert!(err.contains("SPIRA_METRICS_PODMAN_ROOT") && err.contains("spira.metrics_podman_root"), "{err}");
+    assert!(!rel.join("ran").exists(), "no binary runs before the refusal");
+    let blank = config_delta::Delta::parse("[spira]\nmetrics_podman_root = \"  \"\n").unwrap();
+    assert!(config_delta::prepare(&w.cfg, &rel, &blank, true).is_err(), "whitespace only is empty");
     config_delta::prepare(&w.cfg, &rel, &empty, false).expect("rollback does not run the check");
     let set = config_delta::Delta::parse("[spira]\nmetrics_podman_root = \"/srv/x/storage\"\n").unwrap();
     config_delta::prepare(&w.cfg, &rel, &set, true).expect("a non-empty value is accepted");
