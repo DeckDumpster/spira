@@ -1402,8 +1402,8 @@ fn the_shipped_delta_pins_the_metrics_podman_store_to_the_pair_it_was_created_wi
     let tree = spira_config::resolve::checkout_root_for_process().unwrap();
     let d = config_delta::load(&tree).unwrap().expect("the tree ships a delta");
     let get = |k: &str| d.added.get(k).and_then(|v| v.as_str()).unwrap_or_else(|| panic!("{k} is not in the delta")).to_string();
-    assert_eq!(get("spira.metrics_podman_root"), "/home/ryan/spira/containers-boot/storage");
-    assert_eq!(get("spira.metrics_podman_runroot"), "/run/user/1000/containers");
+    assert_eq!(get("spira.metrics_podman_root"), format!("{}/ryan/spira/containers-boot/storage", system_paths::HOME));
+    assert_eq!(get("spira.metrics_podman_runroot"), format!("{}/user/1000/containers", system_paths::RUN));
 }
 
 #[test_id(txbvjzk)]
