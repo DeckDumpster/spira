@@ -292,3 +292,14 @@ fn smoke_local_gives_the_container_its_own_data_disk_and_removes_it_with_the_con
     let downs: Vec<_> = log.iter().filter(|l| l.contains("container down")).collect();
     assert!(downs.len() >= 2 && downs.iter().all(|l| l.ends_with("--volumes")), "{downs:?}");
 }
+
+#[test_id(thdevrn)]
+#[test]
+fn the_filed_item_is_born_ready_in_the_scratch_repo_so_the_loop_can_claim_it() {
+    let root = TempDir::new("smoke-ready");
+    let f = Fake::new();
+    run(&f, &opts(&root)).unwrap();
+    let log = f.log.borrow();
+    let create = log.iter().find(|c| c.args.first().map(String::as_str) == Some("create-bead")).expect("create-bead ran");
+    assert_eq!(&create.args[2..], ["--repo", "smoke-repo", "--ready"], "{:?}", create.args);
+}
