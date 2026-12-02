@@ -6,6 +6,7 @@
 use spira_config::bounded::Counted as _;
 use crate::incident::{self, Finding};
 use crate::log::log;
+use spira_config::procs;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -28,8 +29,8 @@ pub struct Scan {
     pub rustc: usize,
 }
 
-fn argv(pid_dir: &Path) -> Vec<String> {
-    let raw = fs::read(pid_dir.join("cmdline")).unwrap_or_default();
+fn argv(table: &procs::Table, pid: u32) -> Vec<String> {
+    let raw = table.cmdline(pid).unwrap_or_default();
     raw.split(|b| *b == 0)
         .filter(|a| !a.is_empty())
         .map(|a| String::from_utf8_lossy(a).into_owned())
@@ -47,15 +48,14 @@ pub fn is_client(argv: &[String]) -> bool {
 
 pub fn scan(proc_root: &Path, now: i64) -> Scan {
     let mut out = Scan::default();
-    let Ok(rd) = fs::read_dir(proc_root) else { return out };
-    for e in rd.flatten() {
-        let Some(pid) = e.file_name().to_string_lossy().parse::<u32>().ok() else { continue };
-        let a = argv(&e.path());
+    let table = procs::table_at(proc_root, procs::WINDOW);
+    for &pid in table.pids() {
+        let a = argv(&table, pid);
         let Some(first) = a.first() else { continue };
         if base(first) == "rustc" {
             out.rustc += 1;
         } else if is_client(&a) {
-            let age_s = fs::metadata(e.path())
+            let age_s = fs::metadata(proc_root.join(pid.to_string()))
                 .and_then(|m| m.modified())
                 .ok()
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())

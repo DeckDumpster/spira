@@ -68,6 +68,11 @@ path = "tests/store_quiet_tick.rs"
 required-features = ["integration"]
 
 [[test]]
+name = "proc_table_shared"
+path = "tests/proc_table_shared.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "task_e_watch_dwarf_usage"
 path = "tests/task_e_watch_dwarf_usage.rs"
 required-features = ["integration"]

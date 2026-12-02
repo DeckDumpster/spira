@@ -5,6 +5,7 @@
 
 use crate::incident::{self, Finding};
 use crate::log::log;
+use spira_config::procs;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -59,13 +60,13 @@ pub fn lock_files(run: &Path, queue_dir: &Path) -> Vec<PathBuf> {
     set.into_iter().collect()
 }
 
-fn argv0(pid_dir: &Path) -> String {
-    let raw = fs::read(pid_dir.join("cmdline")).unwrap_or_default();
+fn argv0(table: &procs::Table, pid: u32) -> String {
+    let raw = table.cmdline(pid).unwrap_or_default();
     let first = raw.split(|b| *b == 0).next().unwrap_or(&[]);
     let s = String::from_utf8_lossy(first).into_owned();
     let base = s.rsplit('/').next().unwrap_or("").to_string();
     if base.is_empty() {
-        fs::read_to_string(pid_dir.join("comm")).map(|c| c.trim().to_string()).unwrap_or_else(|_| "?".into())
+        table.row(pid).map(|r| r.comm.clone()).unwrap_or_else(|| "?".into())
     } else {
         base
     }
@@ -76,21 +77,21 @@ fn argv0(pid_dir: &Path) -> String {
 pub fn holders(proc_root: &Path, locks: &[PathBuf], now: i64) -> Vec<Holder> {
     let want: BTreeSet<PathBuf> = locks.iter().map(|l| fs::canonicalize(l).unwrap_or_else(|_| l.clone())).collect();
     let mut out = Vec::new();
-    let Ok(rd) = fs::read_dir(proc_root) else { return out };
-    for e in rd.flatten() {
-        let Some(pid) = e.file_name().to_string_lossy().parse::<u32>().ok() else { continue };
-        let Ok(fds) = fs::read_dir(e.path().join("fd")) else { continue };
+    let table = procs::table_at(proc_root, procs::WINDOW);
+    for &pid in table.pids() {
+        let dir = proc_root.join(pid.to_string());
+        let Ok(fds) = fs::read_dir(dir.join("fd")) else { continue };
         let mut seen = BTreeSet::new();
         for fd in fds.flatten() {
             let Ok(target) = fs::read_link(fd.path()) else { continue };
             if want.contains(&target) && seen.insert(target.clone()) {
-                let age_s = fs::metadata(e.path())
+                let age_s = fs::metadata(&dir)
                     .and_then(|m| m.modified())
                     .ok()
                     .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                     .map(|d| (now - d.as_secs() as i64).max(0))
                     .unwrap_or(0);
-                out.push(Holder { lock: target, pid, argv0: argv0(&e.path()), age_s });
+                out.push(Holder { lock: target, pid, argv0: argv0(&table, pid), age_s });
             }
         }
     }

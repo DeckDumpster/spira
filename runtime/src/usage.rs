@@ -381,9 +381,9 @@ fn libpod_scopes(dir: &Path, out: &mut Vec<PathBuf>) {
 /// Container id to name, from the `-c <id> -n <name>` of each conmon command line.
 fn conmon_names(proc_dir: &Path) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
-    let Ok(rd) = std::fs::read_dir(proc_dir) else { return out };
-    for e in rd.flatten() {
-        let raw = std::fs::read(e.path().join("cmdline")).unwrap_or_default();
+    let table = spira_config::procs::table_at(proc_dir, spira_config::procs::WINDOW);
+    for &pid in table.pids() {
+        let raw = table.cmdline(pid).unwrap_or_default();
         let args: Vec<String> = raw.split(|b| *b == 0).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
         if !args.first().is_some_and(|a| a.rsplit('/').next() == Some("conmon")) {
             continue;
@@ -414,6 +414,7 @@ pub fn sample(roots: &Roots) -> Vec<Sample> {
     };
     let rel = |p: &Path| p.strip_prefix(&roots.cgroup).map_or_else(|_| p.display().to_string(), |r| r.display().to_string());
 
+    let procs = spira_config::procs::table_at(&roots.proc_dir, spira_config::procs::WINDOW);
     let mut dwarves = vec![];
     let mut slices: Vec<PathBuf> = std::fs::read_dir(&manager).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_dir() && basename(p).ends_with(".slice")).collect()).unwrap_or_default();
     slices.sort();
@@ -425,7 +426,8 @@ pub fn sample(roots: &Roots) -> Vec<Sample> {
             let unit = basename(&dir);
             let mut env = BTreeMap::new();
             for pid in pids(&dir) {
-                for (k, v) in env_of(&std::fs::read(roots.proc_dir.join(&pid).join("environ")).unwrap_or_default()) {
+                let raw = pid.parse().ok().and_then(|n| procs.environ(n)).unwrap_or_default();
+                for (k, v) in env_of(&raw) {
                     env.entry(k).or_insert(v);
                 }
             }
@@ -461,24 +463,21 @@ pub fn sample(roots: &Roots) -> Vec<Sample> {
     // cgroup they run in.
     let hand_root = roots.run_dir.join("worktree");
     let mut hands: BTreeMap<String, HandRow> = BTreeMap::new();
-    if let Ok(rd) = std::fs::read_dir(&roots.proc_dir) {
-        for e in rd.flatten() {
-            let pid = e.file_name().to_string_lossy().into_owned();
-            if !pid.bytes().all(|b| b.is_ascii_digit()) {
-                continue;
-            }
-            let Ok(cwd) = std::fs::read_link(e.path().join("cwd")) else { continue };
+    {
+        for &pid in procs.pids() {
+            let dir = roots.proc_dir.join(pid.to_string());
+            let Ok(cwd) = std::fs::read_link(dir.join("cwd")) else { continue };
             let Ok(under) = cwd.strip_prefix(&hand_root) else { continue };
             let Some(top) = under.components().next().map(|c| c.as_os_str().to_string_lossy().into_owned()) else { continue };
             let Some(bead) = top.strip_suffix(HAND_SUFFIX) else { continue };
-            let Some(cg) = cgroup_of(&read(&e.path().join("cgroup"))) else { continue };
+            let Some(cg) = cgroup_of(&procs.cgroup(pid).unwrap_or_default()) else { continue };
             if dwarves.iter().any(|d| cg == d.cgroup || cg.starts_with(&format!("{}/", d.cgroup))) {
                 continue;
             }
             let row = hands.entry(cg).or_default();
             row.0.insert(bead.to_string());
             row.1.insert(hand_root.join(&top).display().to_string());
-            let target = env_of(&std::fs::read(e.path().join("environ")).unwrap_or_default()).remove("CARGO_TARGET_DIR");
+            let target = env_of(&procs.environ(pid).unwrap_or_default()).remove("CARGO_TARGET_DIR");
             row.2.extend(target);
         }
     }

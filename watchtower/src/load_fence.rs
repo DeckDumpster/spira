@@ -4,7 +4,7 @@
 //! came from (cgroup unit, ancestry) so an ownerless build can be traced afterwards.
 
 use crate::log::log;
-use std::fs;
+use spira_config::procs::{self, Row, Table};
 use std::path::Path;
 
 pub const DEFAULT_COMMS: &str = "rustc cargo cc1 cc1plus ld lld hunk";
@@ -34,35 +34,14 @@ impl Proc {
     }
 }
 
-fn stat_fields(pid_dir: &Path) -> Option<(i64, u32)> {
-    let stat = fs::read_to_string(pid_dir.join("stat")).ok()?;
-    let rest = &stat[stat.rfind(')')? + 1..];
-    let f: Vec<&str> = rest.split_whitespace().collect();
-    Some((f.get(16)?.parse().ok()?, f.get(1)?.parse().ok()?))
-}
-
-fn read_proc(pid_dir: &Path, pid: u32) -> Option<Proc> {
-    let comm = fs::read_to_string(pid_dir.join("comm")).ok()?.trim().to_string();
-    let (nice, ppid) = stat_fields(pid_dir)?;
-    let cgroup = fs::read_to_string(pid_dir.join("cgroup"))
-        .ok()
-        .and_then(|t| t.lines().last().map(|l| l.rsplit(':').next().unwrap_or("").to_string()))
-        .unwrap_or_default();
-    Some(Proc { pid, comm, nice, ppid, cgroup })
+fn proc_of(table: &Table, row: &Row) -> Proc {
+    let cgroup = table.cgroup(row.pid).and_then(|t| t.lines().last().map(|l| l.rsplit(':').next().unwrap_or("").to_string())).unwrap_or_default();
+    Proc { pid: row.pid, comm: row.comm.clone(), nice: row.nice, ppid: row.ppid, cgroup }
 }
 
 pub fn scan(proc_root: &Path, cfg: &Cfg) -> Vec<Proc> {
-    let Ok(rd) = fs::read_dir(proc_root) else { return Vec::new() };
-    let mut v: Vec<Proc> = rd
-        .flatten()
-        .filter_map(|e| {
-            let pid = e.file_name().to_string_lossy().parse::<u32>().ok()?;
-            let p = read_proc(&e.path(), pid)?;
-            cfg.comms.contains(&p.comm).then_some(p)
-        })
-        .collect();
-    v.sort_by_key(|p| p.pid);
-    v
+    let table = procs::table_at(proc_root, procs::WINDOW);
+    table.rows().filter(|r| cfg.comms.contains(&r.comm)).map(|r| proc_of(&table, r)).collect()
 }
 
 pub fn ownerless(p: &Proc, cfg: &Cfg) -> bool {
@@ -71,13 +50,13 @@ pub fn ownerless(p: &Proc, cfg: &Cfg) -> bool {
 
 /// `comm`s from `pid` up through its parents, nearest first, at most `depth` deep.
 pub fn ancestry(proc_root: &Path, pid: u32, depth: usize) -> Vec<String> {
+    let table = procs::table_at(proc_root, procs::WINDOW);
     let mut out = Vec::new();
     let mut cur = pid;
     while out.len() < depth && cur > 1 {
-        let d = proc_root.join(cur.to_string());
-        let Some(p) = read_proc(&d, cur) else { break };
-        out.push(p.comm);
-        cur = p.ppid;
+        let Some(r) = table.row(cur) else { break };
+        out.push(r.comm.clone());
+        cur = r.ppid;
     }
     out
 }
@@ -128,6 +107,7 @@ pub fn run(proc_root: &Path, cfg: &Cfg) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn fake(root: &Path, pid: u32, comm: &str, nice: i64, ppid: u32, cgroup: &str) {
         let d = root.join(pid.to_string());

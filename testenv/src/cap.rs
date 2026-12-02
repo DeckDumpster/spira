@@ -748,23 +748,24 @@ fn start_ticks(pid: u32) -> Option<u64> {
 
 pub(crate) fn argv_of(pid: u32) -> Option<Vec<String>> {
     let raw = std::fs::read(format!("{}/{pid}/cmdline", system_paths::PROC)).ok()?;
-    Some(raw.split(|b| *b == 0).filter(|s| !s.is_empty()).map(|s| String::from_utf8_lossy(s).into_owned()).collect())
+    Some(argv_from(&raw))
 }
 
+fn argv_from(raw: &[u8]) -> Vec<String> {
+    raw.split(|b| *b == 0).filter(|s| !s.is_empty()).map(|s| String::from_utf8_lossy(s).into_owned()).collect()
+}
+
+/// Every process the shared table holds; `kill_verified` re-reads the pid live.
 pub fn live() -> Vec<Proc> {
     let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as u64;
-    let up = std::fs::read_to_string(format!("{}/uptime", system_paths::PROC))
-        .ok()
-        .and_then(|s| s.split_whitespace().next().and_then(|v| v.parse::<f64>().ok()))
-        .unwrap_or(0.0);
-    let Ok(rd) = std::fs::read_dir(system_paths::PROC) else { return Vec::new() };
-    rd.flatten()
-        .filter_map(|e| e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()))
-        .filter_map(|pid| {
-            let argv = argv_of(pid)?;
-            let t = start_ticks(pid)?;
-            let age = (up - t as f64 / hz as f64).max(0.0) as u64;
-            Some(Proc { pid, start_ticks: t, argv, age_secs: age, ledgered: false })
+    let table = spira_config::procs::table(spira_config::procs::WINDOW);
+    let up = table.uptime_secs();
+    table
+        .rows()
+        .filter_map(|r| {
+            let argv = argv_from(&table.cmdline(r.pid)?);
+            let age = (up - r.start_ticks as f64 / hz as f64).max(0.0) as u64;
+            Some(Proc { pid: r.pid, start_ticks: r.start_ticks, argv, age_secs: age, ledgered: false })
         })
         .collect()
 }
@@ -785,6 +786,15 @@ mod tests {
 
     fn p(pid: u32, age: u64, argv: &[&str]) -> Proc {
         Proc { pid, start_ticks: 1, argv: argv.iter().map(|s| s.to_string()).collect(), age_secs: age, ledgered: false }
+    }
+
+    #[test_id(t3k5yzn)]
+    #[test]
+    fn live_shows_this_process_as_a_live_read_of_it_does() {
+        let me = std::process::id();
+        let held = live().into_iter().find(|p| p.pid == me).expect("this process is in the table");
+        assert_eq!(Some(held.argv), argv_of(me));
+        assert_eq!(Some(held.start_ticks), start_ticks(me));
     }
 
     #[test_id(twzph60)]
