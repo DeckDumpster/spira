@@ -7,12 +7,12 @@
 //! FAIL. The external world — `git`, `gh`, `systemctl`, the release's own tools and scripts —
 //! is reached only through [`Host`], so the whole run is unit-tested against a fake.
 
-pub mod host;
+
 mod phases;
 #[cfg(test)]
 mod tests;
 
-pub use host::{Cmd, Host, Out, RealHost};
+pub use crate::smoke::host::{self, Cmd, Host, Out, RealHost};
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
