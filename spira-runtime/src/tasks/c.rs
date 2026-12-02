@@ -171,7 +171,7 @@ pub static TASKS: &[Task] = &[
 /// `sweep.archive`'s paths from the pinned config; the home directory names the default
 /// transcript directory the sweep does not refuse on.
 fn archive_paths() -> Result<sweep_archive::archive::Paths, String> {
-    sweep_archive::paths(&spira_config::process::cfg, &std::env::home_dir().unwrap_or_default())
+    sweep_archive::paths(&spira_config::process::cfg, &std::env::home_dir().unwrap_or_default(), &spira_config::process::spec()?)
 }
 
 /// The hel world the hel tasks act through: this run, the pinned release, the store's socket.

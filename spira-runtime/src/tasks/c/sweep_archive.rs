@@ -21,7 +21,9 @@
 //! Snapshot { sources: Vec<{rel, size, mtime}>, index: BTreeMap<rel, {bytes, mtime, body_exists}>, projects_dir_exists: bool }
 //! ```
 //!
-//! - `sources`: every `*.jsonl` under `$SPIRA_TOKEN_PROJECTS` (`:268-274`), stat only.
+//! - `sources`: every `*.jsonl` under `$SPIRA_TOKEN_PROJECTS` (`:268-274`), stat only; and under
+//!   each `persona.<rune>.claude_config_dir/projects`, keyed `claude-config/<rune>/<rel>`. A missing
+//!   extra root adds nothing.
 //! - `index`: `$SPIRA_ARCHIVE/index.jsonl` (`:227-239`) — the archive is the component that owns
 //!   this; the probe reads its index, not re-derived from bodies.
 //! - No lifecycle-store reads. Today the unit forks no Spira binary.
@@ -279,9 +281,24 @@ pub mod archive {
         pub projects: PathBuf,
         /// `~/.claude/projects`: missing before the box's first session, which is not a refusal.
         pub default_projects: PathBuf,
+        /// `(rune, <claude_config_dir>/projects)` per rune that signs in from its own directory.
+        pub extra: Vec<(String, PathBuf)>,
     }
 
+    pub const EXTRA_PREFIX: &str = "claude-config";
+
     impl Paths {
+        /// The directory a rel is read from: an extra root when it carries that root's prefix.
+        pub fn source(&self, rel: &str) -> PathBuf {
+            let mut parts = rel.splitn(3, '/');
+            if let (Some(EXTRA_PREFIX), Some(rune), Some(under)) = (parts.next(), parts.next(), parts.next()) {
+                if let Some((_, root)) = self.extra.iter().find(|(r, _)| r == rune) {
+                    return root.join(under);
+                }
+            }
+            self.projects.join(rel)
+        }
+
         pub fn index(&self) -> PathBuf {
             self.archive.join("index.jsonl")
         }
@@ -376,7 +393,7 @@ pub mod archive {
             walk(&p.projects, &mut files);
         }
         files.sort();
-        let sources = files
+        let mut sources: Vec<Source> = files
             .iter()
             .filter_map(|f| {
                 let m = std::fs::metadata(f).ok().filter(|m| m.is_file())?;
@@ -384,6 +401,16 @@ pub mod archive {
                 Some(Source { rel, size: m.len(), mtime: mtime_of(&m) })
             })
             .collect();
+        for (rune, root) in &p.extra {
+            let mut found = vec![];
+            walk(root, &mut found);
+            found.sort();
+            sources.extend(found.iter().filter_map(|f| {
+                let m = std::fs::metadata(f).ok().filter(|m| m.is_file())?;
+                let under = f.strip_prefix(root).ok()?.to_string_lossy().into_owned();
+                Some(Source { rel: format!("{EXTRA_PREFIX}/{rune}/{under}"), size: m.len(), mtime: mtime_of(&m) })
+            }));
+        }
         let index = load_index(&p.index())
             .into_iter()
             .filter_map(|r| {
@@ -789,7 +816,7 @@ pub mod archive {
         if job.rel.split('/').any(|c| c == "..") || Path::new(&job.rel).is_absolute() {
             return Err(fail(format!("outside {}", p.projects.display())));
         }
-        let src = p.projects.join(&job.rel);
+        let src = p.source(&job.rel);
         std::fs::metadata(&src).map_err(|e| fail(format!("cannot read: {e}")))?;
         let _lock = Lock::take(&p.archive, Duration::from_secs(240)).map_err(fail)?;
         let stem = p.archive.join("bodies").join(&job.rel);
@@ -907,8 +934,15 @@ pub mod archive {
 }
 
 /// The paths from the pinned config; `HOME` names the default projects dir the script exempts.
-pub fn paths(get: &dyn Fn(&str) -> Result<String, String>, home: &std::path::Path) -> Result<archive::Paths, String> {
-    Ok(archive::Paths { archive: get("SPIRA_ARCHIVE")?.into(), projects: get("SPIRA_TOKEN_PROJECTS")?.into(), default_projects: home.join(".claude").join("projects") })
+pub fn paths(get: &dyn Fn(&str) -> Result<String, String>, home: &std::path::Path, spec: &str) -> Result<archive::Paths, String> {
+    let doc = spira_config::load(std::path::Path::new(spec))?;
+    let extra = doc
+        .persona
+        .iter()
+        .filter(|(rune, _)| !rune.is_empty() && !rune.contains('/'))
+        .filter_map(|(rune, p)| Some((rune.clone(), std::path::PathBuf::from(p.claude_config_dir.clone().filter(|d| !d.is_empty())?).join("projects"))))
+        .collect();
+    Ok(archive::Paths { archive: get("SPIRA_ARCHIVE")?.into(), projects: get("SPIRA_TOKEN_PROJECTS")?.into(), default_projects: home.join(".claude").join("projects"), extra })
 }
 
 /// The runner of [`OBSERVE`].
@@ -970,7 +1004,7 @@ mod tests {
     fn world() -> (testkit::TempDir, Paths) {
         let dir = testkit::TempDir::new("sweep-archive");
         std::fs::create_dir_all(dir.path().join("projects/p")).unwrap();
-        let paths = Paths { archive: dir.path().join("archive"), projects: dir.path().join("projects"), default_projects: dir.path().join("home") };
+        let paths = Paths { archive: dir.path().join("archive"), projects: dir.path().join("projects"), default_projects: dir.path().join("home"), extra: vec![] };
         (dir, paths)
     }
 
