@@ -47,6 +47,7 @@ impl Fake {
             ("systemctl", ["--user", "list-unit-files", g, ..]) if g.starts_with("spira-sentinel") => ok(if self.sentinel_unit { r#"[{"unit_file":"spira-sentinel.service","state":"enabled"}]"# } else { "[]" }),
             ("systemctl", ["--user", "start", "spira-sentinel.service"]) if self.sentinel_unit => Out { rc: 5, text: "Unit failed".into(), out: String::new() },
             ("systemctl", ["--user", "list-unit-files", g, ..]) => ok(if g.contains("-watch") { "[]" } else { r#"[{"unit_file":"spira-runtime.service","state":"enabled"}]"# }),
+            ("systemctl", ["--user", "show", ..]) => ok("ActiveState=failed\nResult=exit-code\n"),
             ("systemctl", _) => ok(""),
             (p, ["install-tarball", ..]) if p.ends_with("release") => {
                 self.clock.set(self.clock.get() + self.install_secs);
@@ -337,7 +338,7 @@ fn a_kick_whose_unit_fails_to_start_is_named_in_the_fail_line() {
     let f = Fake { unclaimed: true, sentinel_unit: true, scheduler_fires: false, ..Fake::new() };
     let t = text(&run(&f, &opts(&root)).unwrap());
     let claimed = t.split("FAIL  built").next().unwrap();
-    for want in ["spira-sentinel.service", "exit 5", "Unit failed", "sentinel-call did not fire"] {
+    for want in ["spira-sentinel.service", "exit 5", "Unit failed", "sentinel-call did not fire", "ActiveState=failed Result=exit-code"] {
         assert!(claimed.contains(want), "{want}: {t}");
     }
 }
@@ -350,4 +351,16 @@ fn a_label_that_does_not_resolve_fails_item_filed_with_conf_shs_stderr() {
     let t = text(&run(&f, &opts(&root)).unwrap());
     let line = t.split("FAIL  item filed:").nth(1).expect(&t).split("FAIL  claimed").next().unwrap();
     assert!(line.contains("boom"), "{t}");
+}
+
+#[test_id(tpcbpwp)]
+#[test]
+fn a_cut_at_the_budget_carries_the_same_record_as_a_timed_out_wait() {
+    let root = TempDir::new("smoke-cut");
+    let f = Fake { unclaimed: true, install_secs: 700, scheduler_fires: false, ..Fake::new() };
+    let t = text(&run(&f, &opts(&root)).unwrap());
+    assert!(t.contains("not reached — cut at the 900 s budget"), "{t}");
+    for want in ["READY", "blocked", "sp-zzz", "\"tasks\"", "kick sentinel-call"] {
+        assert!(t.contains(want), "{want}: {t}");
+    }
 }

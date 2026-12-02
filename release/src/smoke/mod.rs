@@ -345,21 +345,21 @@ impl<'h> Smoke<'h> {
             .unit_files("spira-sentinel*.service")
             .into_iter()
             .next()
-            .or_else(|| self.unit_files("spira-runtime*.service").into_iter().find(|u| !watchers.contains(u)));
+            .or_else(|| self.unit_files("spira-runtime*.service").into_iter().find(|u| watchers.iter().all(|w| w != u)));
         let Some(unit) = unit else {
             self.kicks.borrow_mut().push(format!("kick {task}: no spira-sentinel or spira-runtime service unit file is installed, so nothing was started"));
             return;
         };
         let start = self.h.run(&Cmd::new("systemctl").args(["--user", "start", &unit]));
         let state = self.h.run(&Cmd::new("systemctl").args(["--user", "show", &unit, "-p", "ActiveState,SubState,Result,ExecMainStatus"]));
-        let fired_now = matches!(
-            self.wait(KICK_SECS, || {
-                let now = fired(self);
-                now.is_some() && now != before
-            }),
-            Wait::Met
-        );
-        let verdict = if fired_now { format!("{task} fired") } else { format!("{task} did not fire within {KICK_SECS} s of the kick") };
+        let verdict = match self.wait(KICK_SECS, || {
+            let now = fired(self);
+            now.is_some() && now != before
+        }) {
+            Wait::Met => format!("{task} fired"),
+            Wait::TimedOut => format!("{task} did not fire within {KICK_SECS} s of the kick"),
+            Wait::Cut => format!("the {BUDGET_SECS} s budget ended the wait before {task} fired"),
+        };
         self.kicks.borrow_mut().push(format!(
             "kick {task}: `systemctl --user start {unit}` exit {}, output {:?}; unit state {}; {verdict}",
             start.rc,
