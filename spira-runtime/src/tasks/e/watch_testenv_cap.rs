@@ -62,7 +62,7 @@ use spira_config::process::{cfg, cfg_parse};
 
 use crate::tasks::d::pattern;
 use crate::watch_topics;
-use crate::watchers::{answered_spec, WATCH_PUBLISH};
+use crate::watchers::{answered_spec, answers_observe, WATCH_PUBLISH};
 
 pub const NAME: &str = "watch.testenv_cap";
 pub const STREAM: &str = "watch.testenv_cap";
@@ -141,6 +141,19 @@ fn from_cap(p: &testenv::cap::Proc) -> Proc {
     Proc { pid: p.pid, start_ticks: p.start_ticks, argv: p.argv.clone(), age_secs: p.age_secs, ledgered: p.ledgered }
 }
 
+/// Milliseconds until a look could find a breach: a run not yet started needs the shorter tier's cap plus grace, a live one its remaining bound.
+pub fn next_look_ms(snap: &Snapshot, cfg: &Config) -> u64 {
+    let fresh = cfg.suite_cap_s.min(cfg.gate_cap_s + testenv::cap::SETTLE) + GRACE_S;
+    snap.procs
+        .iter()
+        .map(|p| {
+            let (_, _, bound) = testenv::cap::run_bound(&to_cap(p), cfg.suite_cap_s, cfg.gate_cap_s, cfg.load_wait_s, cfg.slot_wait_s);
+            (bound + GRACE_S).saturating_sub(p.age_secs)
+        })
+        .fold(fresh, u64::min)
+        * 1000
+}
+
 /// `cap::breaches` over the runs: one `kill` per breach, and nothing else.
 pub fn decide(snap: &Snapshot, cfg: &Config) -> Vec<EffectSpec> {
     let procs: Vec<testenv::cap::Proc> = snap.procs.iter().map(to_cap).collect();
@@ -215,7 +228,7 @@ impl WatchTestenvCap {
 
 impl Handler for WatchTestenvCap {
     fn interests(&self) -> &[EventKindTag] {
-        &[TICK, EFFECT_SUCCEEDED]
+        &[TICK, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT]
     }
 
     fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
@@ -223,12 +236,22 @@ impl Handler for WatchTestenvCap {
             return vec![];
         }
         if ev.kind.tag == TICK {
-            return pattern::tick(ev, OBSERVE, self.config.as_ref().map(|c| c.run.to_string_lossy().into_owned()).unwrap_or_default(), OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
+            let input = self.config.as_ref().map(|c| c.run.to_string_lossy().into_owned()).unwrap_or_default();
+            return vec![Command::Probe(EffectSpec::probe(OBSERVE, input, OBSERVE_DEADLINE_MS))];
         }
         if let Some(kill) = answered_spec(view, ev).filter(|s| s.name == KILL && ev.kind.tag == EFFECT_SUCCEEDED && self.config.is_ok()) {
             return killed(&kill, &ev.kind.body, ev.at).into_iter().map(Command::Effect).collect();
         }
-        pattern::on_answer(ctx, view, ev, OBSERVE, STATE, &self.config, |_: &(), snap: &Snapshot, _, config: &Config| ((), decide(snap, config)))
+        if !answers_observe(view, ev, OBSERVE) {
+            return vec![];
+        }
+        let next = match (pattern::answer::<Snapshot>(view, ev, OBSERVE), &self.config) {
+            (Some(snap), Ok(config)) => next_look_ms(&snap, config).max(CADENCE_MS),
+            _ => CADENCE_MS,
+        };
+        let mut out = pattern::on_answer(ctx, view, ev, OBSERVE, STATE, &self.config, |_: &(), snap: &Snapshot, _, config: &Config| ((), decide(snap, config)));
+        out.push(Command::Timer { at: ev.at + next, kind: EventKind::new(TICK, "") });
+        out
     }
 }
 
