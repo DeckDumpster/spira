@@ -5,6 +5,7 @@
 
 use spira_config::bounded::Counted as _;
 use ports::Keep;
+use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -162,27 +163,45 @@ pub fn exporter_run(bin: &str, mode: &str) -> Result<(), String> {
 /// Exit code (none when killed by a signal), stdout, stderr.
 type Ran = (Option<i32>, Vec<u8>, Vec<u8>);
 
+trait Running {
+    /// Outer `None` while running; inner the exit code, `None` for a signal.
+    fn try_wait(&mut self) -> std::io::Result<Option<Option<i32>>>;
+    fn kill_and_reap(&mut self);
+}
+
+impl Running for std::process::Child {
+    fn try_wait(&mut self) -> std::io::Result<Option<Option<i32>>> {
+        std::process::Child::try_wait(self).map(|s| s.map(|s| s.code()))
+    }
+    fn kill_and_reap(&mut self) {
+        let _ = self.kill();
+        let _ = self.wait();
+    }
+}
+
 fn bounded(mut cmd: Command, deadline: Duration) -> Result<Ran, String> {
     let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).counted().spawn().map_err(|e| format!("spawn: {e}"))?;
     let out = child.stdout.take().ok_or("no stdout pipe")?;
     let err = child.stderr.take().ok_or("no stderr pipe")?;
+    collect(child, out, err, deadline)
+}
+
+fn collect<C: Running>(mut child: C, out: impl Read + Send + 'static, err: impl Read + Send + 'static, deadline: Duration) -> Result<Ran, String> {
     let drains = ports::drain("spira-runtime-stdout", out, Keep::All)
         .and_then(|o| Ok((o, ports::drain("spira-runtime-stderr", err, Keep::All)?)));
     let (out, err) = match drains {
         Ok(d) => d,
         Err(e) => {
-            let _ = child.kill();
-            let _ = child.wait();
+            child.kill_and_reap();
             return Err(format!("output reader: {e}"));
         }
     };
     let started = Instant::now();
     let code = loop {
         match child.try_wait().map_err(|e| e.to_string())? {
-            Some(status) => break status.code(),
+            Some(code) => break code,
             None if started.elapsed() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
+                child.kill_and_reap();
                 return Err(format!("timed out after {} ms (deadline {deadline:?})", started.elapsed().as_millis()));
             }
             None => std::thread::sleep(Duration::from_millis(5)),
@@ -214,7 +233,8 @@ mod exporter_tests {
 
 #[cfg(test)]
 mod bounded_tests {
-    use super::bounded;
+    use super::{bounded, collect};
+    use std::io::Write;
     use std::process::Command;
     use std::time::Duration;
 
@@ -241,11 +261,22 @@ mod bounded_tests {
         assert!(e.starts_with("spawn:"), "{e}");
     }
 
+    struct Writer(Option<std::thread::JoinHandle<()>>);
+
+    impl super::Running for Writer {
+        fn try_wait(&mut self) -> std::io::Result<Option<Option<i32>>> {
+            self.0.take().expect("polled after exit").join().expect("writer thread");
+            Ok(Some(Some(3)))
+        }
+        fn kill_and_reap(&mut self) {}
+    }
+
     #[test_id(ttos16a)]
     #[test]
-    fn a_chatty_stderr_does_not_stall_the_process_and_is_returned() {
-        let d = testkit::TempDir::new("bounded-stderr");
-        let (code, _, err) = bounded(script(d.path(), "yes x | head -c 204800 >&2; exit 3"), Duration::from_secs(5)).unwrap();
+    fn a_chatty_stderr_is_drained_while_the_child_runs_and_is_returned() {
+        let (r, mut w) = std::io::pipe().unwrap();
+        let writer = std::thread::spawn(move || w.write_all(&[b'x'; 204800]).unwrap());
+        let (code, _, err) = collect(Writer(Some(writer)), std::io::empty(), r, Duration::from_secs(5)).unwrap();
         assert_eq!(code, Some(3));
         assert_eq!(err.len(), 204800);
     }
