@@ -27,6 +27,8 @@ const USAGE: &str = "usage:
   release status [--json]
   release install-tarball <tarball> [--answers FILE] [--dry-run] [--settle SECS] [--skip-restart]
   release acceptance <tag> --scratch-repo <path> [...]   (release acceptance --help)
+  release smoke --tarball <path> [--agent <path>]   install fresh, land one item, PASS|FAIL
+  release smoke-local <tree>   build <tree>'s tarball, run smoke in a container, record the pass
   release session-hook install|status|uninstall|prune <substring>
   release intake install|status|uninstall
   release round-recert --batch <id> --repo <repo>   (drive one certification pass of an open round in its own unit)
@@ -518,6 +520,11 @@ fn run_main(argv: &[String]) -> ExitCode {
     // config document to resolve — it never reaches the shared parser or Config.
     if argv.first().map(String::as_str) == Some("acceptance") {
         return ExitCode::from(release::acceptance::main(&argv[1..]));
+    }
+    match argv.first().map(String::as_str) {
+        Some("smoke") => return ExitCode::from(release::smoke::main(&argv[1..])),
+        Some("smoke-local") => return ExitCode::from(release::smoke::local_main(&argv[1..])),
+        _ => {}
     }
     if argv.first().map(String::as_str) == Some("round-recert") {
         return ExitCode::from(release::round_recert::main(&argv[1..]));

@@ -1,6 +1,6 @@
-//! What `release acceptance` does to the world, behind a trait: run a program (captured or
+//! What `release smoke` does to the world, behind a trait: run a program (captured or
 //! shown), look a program up on `PATH`, read the clock, sleep. The real host does these for
-//! real; the unit tests script a fake one with a fake clock (DESIGN.md "acceptance").
+//! real; the unit tests script a fake one with a fake clock.
 
 use spira_config::bounded::Counted as _;
 use std::io::Write;

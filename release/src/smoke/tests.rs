@@ -1,0 +1,242 @@
+//! `release smoke` and `release smoke-local` against a fake host with a fake clock.
+
+use super::local::{run_local, LocalArgs};
+use super::*;
+use std::cell::{Cell, RefCell};
+use testkit::TempDir;
+
+struct Fake {
+    clock: Cell<u64>,
+    log: RefCell<Vec<Cmd>>,
+    claude: bool,
+    install_rc: i32,
+    install_secs: u64,
+    reaches: &'static str,
+    commit_on_origin: bool,
+}
+
+impl Fake {
+    fn new() -> Fake {
+        Fake { clock: Cell::new(1_000), log: RefCell::new(vec![]), claude: true, install_rc: 0, install_secs: 0, reaches: "LANDED", commit_on_origin: true }
+    }
+
+    fn history(&self) -> String {
+        let chain = ["WORKING", "SUBMITTED", "CERTIFIED", "LANDED"];
+        let upto = chain.iter().position(|s| *s == self.reaches).unwrap();
+        let mut prev = "READY";
+        let mut ev = vec![];
+        for s in &chain[..=upto] {
+            ev.push(format!(r#"{{"from_state":"{prev}","to_state":"{s}","applied":"1"}}"#));
+            prev = s;
+        }
+        format!("[{}]", ev.join(","))
+    }
+
+    fn answer(&self, c: &Cmd) -> Out {
+        let ok = |s: &str| Out::stdout(0, s);
+        let args: Vec<&str> = c.args.iter().map(String::as_str).collect();
+        match (c.prog.as_str(), args.as_slice()) {
+            ("systemctl", ["--user", "is-system-running"]) => ok("running\n"),
+            ("systemctl", ["--user", "list-unit-files", g, ..]) => ok(if g.contains("-watch") { "[]" } else { r#"[{"unit_file":"spira-runtime.service","state":"enabled"}]"# }),
+            ("systemctl", _) => ok(""),
+            (p, ["install-tarball", ..]) if p.ends_with("release") => {
+                self.clock.set(self.clock.get() + self.install_secs);
+                Out { rc: self.install_rc, text: "install: unit file refused\nstderr line two\n".into(), out: String::new() }
+            }
+            ("world", ["scheduler-status", "--json"]) => {
+                let n = self.clock.get() * 1000;
+                ok(&format!(r#"{{"tasks":[{{"name":"sentinel-call","last_fired_at":{n}}},{{"name":"landing","last_fired_at":{n}}}]}}"#))
+            }
+            ("bash", _) => ok("label"),
+            ("spira-lc", ["content", "create", ..]) => ok("Created issue: sp-abc123 — smoke\n"),
+            ("spira-lc", ["history", _]) => ok(&self.history()),
+            ("git", ["-C", _, "rev-parse", "origin/main"]) => ok("sha0\n"),
+            ("git", ["-C", _, "log", "--oneline", _]) => ok("abc sp-abc123: probe\n"),
+            ("git", ["-C", _, "log", "--format=%s", _]) => ok(if self.commit_on_origin { "sp-abc123: probe\n" } else { "" }),
+            _ => ok(""),
+        }
+    }
+}
+
+impl Host for Fake {
+    fn run(&self, c: &Cmd) -> Out {
+        self.log.borrow_mut().push(c.clone());
+        self.clock.set(self.clock.get() + 1);
+        self.answer(c)
+    }
+    fn show(&self, c: &Cmd) -> i32 {
+        self.run(c).rc
+    }
+    fn on_path(&self, prog: &str) -> bool {
+        prog != "claude" || self.claude
+    }
+    fn now(&self) -> u64 {
+        self.clock.get()
+    }
+    fn sleep(&self, secs: u64) {
+        self.clock.set(self.clock.get() + secs);
+    }
+}
+
+fn opts(root: &TempDir) -> Opts {
+    std::fs::create_dir_all(root.join("tmp")).unwrap();
+    std::fs::write(root.join("a.tar.gz"), "tb").unwrap();
+    std::fs::write(root.join("managed-settings.json"), "{}").unwrap();
+    Opts {
+        tarball: root.join("a.tar.gz"),
+        agent: None,
+        home: root.join("home"),
+        xdg_config: root.join("config"),
+        tmp: root.join("tmp"),
+        release_bin: PathBuf::from("opt/release"),
+        base_path: "usr/bin".into(),
+        managed_settings: root.join("managed-settings.json"),
+    }
+}
+
+fn text(v: &Verdict) -> String {
+    v.lines.join("\n")
+}
+
+#[test_id(t0h78tz)]
+#[test]
+fn a_run_where_every_step_succeeds_is_pass_and_exits_0() {
+    let root = TempDir::new("smoke-pass");
+    let v = run(&Fake::new(), &opts(&root)).unwrap();
+    assert_eq!((v.fail, v.code()), (0, 0), "{}", text(&v));
+    assert!(text(&v).ends_with("verdict: PASS"), "{}", text(&v));
+    let row = std::fs::read_to_string(spira_config::repos::map_path_at(&root.join("config/spira"))).unwrap();
+    assert!(row.starts_with("smoke-repo | ") && row.contains("| push | origin/main |"), "{row}");
+}
+
+#[test_id(trvls19)]
+#[test]
+fn a_failed_install_fails_with_the_commands_whole_output_and_later_checks_not_reached() {
+    let root = TempDir::new("smoke-install");
+    let f = Fake { install_rc: 3, ..Fake::new() };
+    let v = run(&f, &opts(&root)).unwrap();
+    let t = text(&v);
+    assert_eq!(v.code(), 1);
+    assert!(t.contains("FAIL  install-tarball:") && t.contains("exit 3") && t.contains("install: unit file refused\nstderr line two"), "{t}");
+    for later in ["spira-install", "doctor", "world", "item filed", "claimed", "built", "gated", "landed"] {
+        assert!(t.contains(&format!("FAIL  {later}: not reached")), "{later}: {t}");
+    }
+    assert!(t.contains("verdict: FAIL"));
+}
+
+#[test_id(tj7hr8c)]
+#[test]
+fn a_wait_past_the_budget_is_fail_not_reached_never_pass() {
+    let root = TempDir::new("smoke-budget");
+    let f = Fake { install_secs: 880, reaches: "CERTIFIED", ..Fake::new() };
+    let v = run(&f, &opts(&root)).unwrap();
+    let t = text(&v);
+    assert_eq!(v.code(), 1, "{t}");
+    assert!(t.contains("FAIL  landed: not reached — cut at the 900 s budget"), "{t}");
+    assert!(!t.contains("verdict: PASS"));
+}
+
+#[test_id(tax3yzl)]
+#[test]
+fn a_missing_prerequisite_exits_2_and_names_its_fix() {
+    let root = TempDir::new("smoke-prereq");
+    let f = Fake { claude: false, ..Fake::new() };
+    let missing = run(&f, &opts(&root)).unwrap_err();
+    assert_eq!(missing.len(), 1);
+    assert!(missing[0].contains("claude is not on PATH") && missing[0].contains("install"), "{missing:?}");
+    assert!(f.log.borrow().iter().all(|c| c.prog != "git"), "nothing ran before the prerequisites passed");
+}
+
+#[test_id(t7zq62p)]
+#[test]
+fn landed_needs_the_commit_on_origin_and_landed_in_history() {
+    let root = TempDir::new("smoke-landed");
+    let f = Fake { reaches: "CERTIFIED", ..Fake::new() };
+    let v = run(&f, &opts(&root)).unwrap();
+    let t = text(&v);
+    assert_eq!(v.code(), 1, "{t}");
+    assert!(t.contains("FAIL  landed:") && t.contains("history misses LANDED") && t.contains("spira-lc history sp-abc123"), "{t}");
+    assert!(t.contains("  ok    gated"), "{t}");
+
+    let f = Fake { commit_on_origin: false, ..Fake::new() };
+    let v = run(&f, &opts(&TempDir::new("smoke-landed2"))).unwrap();
+    assert!(text(&v).contains("FAIL  landed:"), "history alone is not landing");
+}
+
+struct Local {
+    log: RefCell<Vec<String>>,
+    smoke_rc: i32,
+    dirty: bool,
+}
+
+impl Host for Local {
+    fn run(&self, c: &Cmd) -> Out {
+        self.log.borrow_mut().push(c.line());
+        match (c.prog.as_str(), c.args.first().map(String::as_str)) {
+            ("bash", _) if c.line().contains("build-tarball.sh") => Out::stdout(0, "building\nw/spira-20261201T000000Z.tar.gz\n"),
+            ("git", _) if c.line().contains("status") => Out::stdout(0, if self.dirty { " M f\n" } else { "" }),
+            ("git", _) if c.line().contains("rev-parse HEAD") => Out::stdout(0, "0123456789abcdef0123456789abcdef01234567\n"),
+            _ => Out::stdout(0, ""),
+        }
+    }
+    fn show(&self, c: &Cmd) -> i32 {
+        self.log.borrow_mut().push(c.line());
+        if c.line().contains("smoke.tar.gz") {
+            self.smoke_rc
+        } else {
+            0
+        }
+    }
+    fn on_path(&self, _: &str) -> bool {
+        false
+    }
+    fn now(&self) -> u64 {
+        0
+    }
+    fn sleep(&self, _: u64) {}
+}
+
+fn local_run(h: &Local) -> (u8, Vec<String>) {
+    let root = TempDir::new("smoke-local");
+    std::fs::write(root.join("rust-toolchain.toml"), "[toolchain]\nchannel = \"1.90.0\"\n").unwrap();
+    std::fs::create_dir_all(root.join("w")).unwrap();
+    let a = LocalArgs { tree: root.path().to_path_buf(), home_repo: "home".into(), work: root.join("w") };
+    let recorded = RefCell::new(vec![]);
+    let rc = run_local(h, &a, &|sha| {
+        recorded.borrow_mut().push(sha.to_string());
+        Ok(())
+    });
+    (rc, recorded.into_inner())
+}
+
+#[test_id(tpda2ds)]
+#[test]
+fn smoke_local_records_the_pass_only_on_exit_0_with_a_clean_tree() {
+    let clean = Local { log: RefCell::new(vec![]), smoke_rc: 0, dirty: false };
+    assert_eq!(local_run(&clean), (0, vec!["0123456789abcdef0123456789abcdef01234567".to_string()]));
+    for (rc, dirty) in [(0, true), (1, false)] {
+        let h = Local { log: RefCell::new(vec![]), smoke_rc: rc, dirty };
+        assert_eq!(local_run(&h), (rc as u8, vec![]), "rc {rc} dirty {dirty}");
+    }
+}
+
+#[test_id(tc2lis4)]
+#[test]
+fn smoke_local_brings_the_container_down_when_the_run_fails() {
+    let h = Local { log: RefCell::new(vec![]), smoke_rc: 1, dirty: false };
+    local_run(&h);
+    let log = h.log.borrow();
+    assert!(log.last().unwrap().contains("container down"), "{log:?}");
+    assert!(log.iter().any(|l| l.contains("container up")));
+}
+
+#[test_id(tacb4p6)]
+#[test]
+fn the_pure_readers_read_a_real_reply_and_refuse_a_foreign_one() {
+    assert_eq!(extract_bead_id("warning: x\n✓ Created issue: sp-xxxx — title").as_deref(), Some("sp-xxxx"));
+    assert_eq!(extract_bead_id("error: cannot connect"), None);
+    let h = r#"[{"from_state":"READY","to_state":"WORKING","applied":"1"},{"from_state":"WORKING","to_state":"SUBMITTED","applied":"0"}]"#;
+    assert_eq!(lifecycle_states(h), vec!["READY", "WORKING"]);
+    assert_eq!(missing_in_order(&["READY", "LANDED"], &lifecycle_states(h)), Some("LANDED"));
+    assert_eq!(listed_json("warn\n{\"a\":1}").map(|v| v.len()), Some(1));
+}
