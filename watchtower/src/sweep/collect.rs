@@ -424,8 +424,6 @@ pub fn collect(now: i64, cfg: &Cfg) -> SweepData {
     }
 }
 
-/// Minutes since the newest `LANDED` record and the bead it names; `?` and no bead when the
-/// store cannot say or holds no readable landing — never `0`, which would read as "just landed".
 /// `pending()` answers empty for a missing directory, so the queue counts as read only when
 /// its inbox exists.
 fn read_gate_queue(run: &std::path::Path, gate_log_text: &str, now: i64, window_s: i64) -> (bool, Option<gate_wait::Silence>) {
@@ -436,6 +434,8 @@ fn read_gate_queue(run: &std::path::Path, gate_log_text: &str, now: i64, window_
     (true, gate_wait::silence(&pending, gate_wait::last_gate(gate_log_text), now, window_s))
 }
 
+/// Minutes since the newest `LANDED` record and the bead it names; `?` and no bead when the
+/// store cannot say or holds no readable landing — never `0`, which would read as "just landed".
 fn landing_field(lc: &spira_store::lc_call::LcClient, now: i64) -> (String, Option<String>) {
     match lc::last_landed_on(lc) {
         Some((id, at)) => (((now - at) / 60).to_string(), Some(id)),
@@ -854,5 +854,23 @@ SP_UNSENT_OLDEST_H='{}'
         std::fs::create_dir_all(run.join("gate-worker/inbox")).unwrap();
         let (read, silence) = read_gate_queue(&run, "", 1_700_100_000, 3600);
         assert!(read && silence.is_none(), "an empty inbox is a healthy read");
+    }
+
+    #[test_id(tf1ca4f)]
+    #[test]
+    fn only_an_old_inbox_job_in_the_run_queue_is_silence() {
+        use landing_pass::gateq::{GateQueue, Job};
+        let tmp = testkit::TempDir::new("gateq-jobs");
+        let q = GateQueue::new(tmp.path());
+        let now = 1_700_100_000_i64;
+        let mut old = Job::new("spira", "spira/sp-old", "sp-old", "aaa", false);
+        old.queued = (now - 7200) as u128 * 1_000_000_000;
+        assert!(q.enqueue(&old).unwrap());
+        let (read, silence) = read_gate_queue(tmp.path(), "", now, 3600);
+        let waiting = silence.expect("the unclaimed job is silence").waiting;
+        assert!(read);
+        assert_eq!(waiting, vec![("sp-old".to_string(), "spira".to_string(), 7200)]);
+        let (_, silence) = read_gate_queue(tmp.path(), "", now - 7000, 3600);
+        assert!(silence.is_none(), "inside the window it is only waiting");
     }
 }

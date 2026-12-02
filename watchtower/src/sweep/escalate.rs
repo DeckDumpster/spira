@@ -507,6 +507,24 @@ mod tests {
         assert!(raised[0].body.contains("the deadline is 777s"), "{}", raised[0].body);
     }
 
+    #[test_id(tyruaaz)]
+    #[test]
+    fn gate_silent_names_the_waiting_jobs_the_last_gate_and_the_exit() {
+        let silent = |d: &mut SweepData, _: &mut Cfg| {
+            d.gate_silence = Some(crate::gate_wait::Silence {
+                waiting: vec![("sp-old".into(), "spira".into(), 7200)],
+                last_gate: Some("2026-12-02T00:13:42Z".into()),
+            });
+        };
+        let filed = raised("wt-esc-gsilent", gate_silent, &silent);
+        assert_eq!(filed.len(), 1);
+        for want in ["sp-old (spira, 7200s)", "2026-12-02T00:13:42Z", "gate.worker", "gate-admission"] {
+            assert!(filed[0].body.contains(want), "{want}: {}", filed[0].body);
+        }
+        assert!(filed[0].title.starts_with("GATE SILENT: "), "{}", filed[0].title);
+        assert!(raised("wt-esc-gsilent0", gate_silent, &|_, _| {}).is_empty());
+    }
+
     // covers: UC-ops-detection-remediation-27
     #[test_id(txgo7zt)]
     #[test]
