@@ -83,6 +83,7 @@ SPIRA_CAPACITY_BACKOFF dwarf/src/conf.rs
 SPIRA_CAPACITY_BACKOFF spira/lib.sh
 SPIRA_CAPACITY_LEFT spira/capacity.sh
 SPIRA_CAPACITY_PAUSE archivist/src/seam.rs
+SPIRA_CAPACITY_PAUSE archivist/src/config.rs
 SPIRA_CAPACITY_PAUSE cockpit-collect/src/probes/mod.rs
 SPIRA_CAPACITY_PAUSE dwarf/src/conf.rs
 SPIRA_CAPACITY_PAUSE spira-runtime/src/tasks/f/persona_ops.rs
