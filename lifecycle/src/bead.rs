@@ -1704,7 +1704,8 @@ mod tests {
         let (rv, tip) = (TIP, OTHER_TIP);
         let mut landed = row(BeadState::Landed);
         landed.tip = Some(TIP.into());
-        let cases: [(BeadEventKind, &str, &str, fn(&Option<Refusal>) -> bool); 6] = [
+        type Case = (BeadEventKind, &'static str, &'static str, fn(&Option<Refusal>) -> bool);
+        let cases: [Case; 6] = [
             (revert(rv, tip, BreakGlass { reason: String::new(), ..bg(rv) }), "concierge", "empty reason", |r| matches!(r, Some(Refusal::BreakGlassIncomplete { .. }))),
             (revert(rv, tip, BreakGlass { evidence: String::new(), ..bg(rv) }), "concierge", "empty evidence", |r| matches!(r, Some(Refusal::BreakGlassIncomplete { .. }))),
             (revert(rv, tip, bg(tip)), "concierge", "evidence tip is not the revert commit", |r| matches!(r, Some(Refusal::BreakGlassIncomplete { .. }))),
