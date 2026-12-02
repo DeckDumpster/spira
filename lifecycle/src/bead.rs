@@ -2197,8 +2197,8 @@ mod tests {
     #[test_id(t6nbv77)]
     #[test]
     fn a_claim_records_the_account_it_signed_in_on_and_a_legacy_claim_has_none() {
-        let with: BeadEventKind = serde_json::from_str(r#"{"Claim":{"holder":"h","lease_until":1,"account":"/x/acct"}}"#).unwrap();
-        assert!(matches!(&with, BeadEventKind::Claim { account: Some(a), .. } if a == "/x/acct"));
+        let with: BeadEventKind = serde_json::from_str(r#"{"Claim":{"holder":"h","lease_until":1,"account":"x/acct"}}"#).unwrap();
+        assert!(matches!(&with, BeadEventKind::Claim { account: Some(a), .. } if a == "x/acct"));
         let legacy: BeadEventKind = serde_json::from_str(r#"{"Claim":{"holder":"h","lease_until":1}}"#).unwrap();
         assert!(matches!(legacy, BeadEventKind::Claim { account: None, .. }));
     }

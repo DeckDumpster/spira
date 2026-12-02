@@ -350,9 +350,9 @@ pub(crate) mod verdict_run {
             claim_prepared(&store, &CountingBd(Default::default()), tmp.path(), mode, |r| r.s.claude_config_dir = dir.map(Into::into), |_| {});
             store.called(&["lc_claim_bead"])
         };
-        let (on, default) = (sent_for(Some("/x/acct")), sent_for(None));
+        let (on, default) = (sent_for(Some("x/acct")), sent_for(None));
         assert_eq!((on.len(), default.len()), (1, 1));
-        assert_eq!((on[0].len(), on[0][9].as_str()), (10, "/x/acct"));
+        assert_eq!((on[0].len(), on[0][9].as_str()), (10, "x/acct"));
         assert_eq!((default[0].len(), default[0][9].as_str()), (10, ""));
     }
 
