@@ -1235,7 +1235,7 @@ fn base_fix_ids(
         &[
             "plan",
             "items",
-            "--external-contains",
+            "--external-prefix",
             &format!("basefail:{}:", repo.name),
         ],
     ) else {

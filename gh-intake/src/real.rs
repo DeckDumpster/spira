@@ -249,7 +249,7 @@ pub const WORK_REF_PREFIX: &str = "github:";
 /// The beads whose external reference contains `needle`, as the rows `store::ingested` reads.
 /// Err carries the store's own text: a refusal, a deadline or a reply that is no item list.
 pub fn github_refs_on(lc: &spira_store::lc_call::LcClient, needle: &str) -> Result<serde_json::Value, String> {
-    let out = lc.answer(&["plan", "items", "--external-contains", needle, "--full"])?;
+    let out = lc.answer(&["plan", "items", "--external-prefix", needle, "--full"])?;
     let mut v: serde_json::Value = serde_json::from_str(&out).map_err(|e| format!("plan items: unparsed reply: {e}"))?;
     match v.get_mut("items").map(serde_json::Value::take) {
         Some(items @ serde_json::Value::Array(_)) => Ok(items),
@@ -725,10 +725,10 @@ mod transport_tests {
     #[test]
     fn the_github_refs_are_a_bounded_plan_read_the_store_serves_to_a_scheduler_task() {
         let t = Arc::new(Bounded(Mutex::default(), 0));
-        let got = github_refs_on(&LcClient::over(t.clone(), true), "o/r#").unwrap();
+        let got = github_refs_on(&LcClient::over(t.clone(), true), "github:o/r#").unwrap();
         assert!(t.0.lock().unwrap().iter().all(|a| !spira_store::lc_call::reads_whole_history(a)));
         assert_eq!(crate::store::ingested(&got)[0].id, "sp-1");
-        let refused = github_refs_on(&LcClient::over(Arc::new(Bounded(Mutex::default(), 3)), true), "o/r#").unwrap_err();
+        let refused = github_refs_on(&LcClient::over(Arc::new(Bounded(Mutex::default(), 3)), true), "github:o/r#").unwrap_err();
         assert!(refused.contains("reads every bead"), "{refused}");
     }
 
