@@ -53,7 +53,10 @@ fn t3_the_recorded_carry_is_the_carry_read() {
     let mut r = rig(1, busy());
     r.advance(60_000).unwrap();
     kit::assert_unpoisoned(&r, STREAM);
-    kit::assert_read_equals_record::<Carry>(&r, STATE, OBSERVE);
+    let recorded: Carry = serde_json::from_str(&carried_body(&r)).unwrap();
+    let read: ObserveIn = serde_json::from_str(&r.requested().iter().rev().find(|q| q.name == OBSERVE).expect("observe was never asked").input).unwrap();
+    // A start answered after the last observe moves last_start past what that observe read.
+    assert_eq!(Carry { last_start: None, ..read.carry }, Carry { last_start: None, ..recorded });
 }
 
 /// `call::tests` (`call.rs:964`): throttled with one express bead ready and 5 free grants 1, not 5.
@@ -441,6 +444,56 @@ fn a_unit_start_lost_at_a_restart_is_not_counted_as_a_failed_start() {
     r.reopen(registration()).unwrap();
     r.run_until_idle().unwrap();
     assert!(!r.requested().iter().any(|q| q.name == METRIC && q.input.contains("failed")), "{:?}", r.requested());
+}
+
+fn rig_starting(start: Result<String, String>, metric: Result<String, String>) -> TaskRig {
+    let mut r = TaskRig::new(1, registration()).unwrap().double(OBSERVE, |_| Ok(serde_json::to_string(&busy()).unwrap()));
+    for e in EFFECTS.iter().filter(|e| ![OBSERVE, UNIT_START, METRIC].contains(e)) {
+        r = r.double(e, |_| Ok("{}".into()));
+    }
+    r = r.double(UNIT_START, move |_| start.clone()).double(METRIC, move |_| metric.clone());
+    r.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+    r.run_until_idle().unwrap();
+    r
+}
+
+fn carried_body(r: &TaskRig) -> String {
+    r.journaled().into_iter().rev().find(|e| e.kind.tag == STATE).expect("no carried state").kind.body
+}
+
+fn last_start(body: &str) -> serde_json::Value {
+    serde_json::from_str::<serde_json::Value>(body).unwrap()["last_start"].clone()
+}
+
+#[test_id(t3wq8kd)]
+#[test]
+fn a_refused_builder_start_stays_in_the_carried_state_after_its_metric_fails() {
+    let r = rig_starting(Err("sentinel-call.unit_start builder: SPIRA_RELEASE is not set — x".into()), Err("call: row not stored: metrics endpoint is not configured".into()));
+    let body = carried_body(&r);
+    assert!(body.contains("last_start") && body.contains("SPIRA_RELEASE is not set"), "{body}");
+    let last = last_start(&body);
+    assert_eq!(last["rune"], "builder");
+    assert_eq!(last["ok"], false);
+    assert!(last["detail"].as_str().unwrap().contains("SPIRA_RELEASE is not set"), "{last}");
+}
+
+#[test_id(tz6h2np)]
+#[test]
+fn a_started_builder_shows_ok_in_the_carried_state() {
+    let r = rig_starting(Ok("{}".into()), Ok("{}".into()));
+    let body = carried_body(&r);
+    assert!(body.contains("last_start"), "{body}");
+    let last = last_start(&body);
+    assert!(last["ok"] == true && last["detail"].is_null(), "{last}");
+}
+
+#[test_id(tq4v9xe)]
+#[test]
+fn a_failing_metric_push_does_not_stop_the_next_ticks_builder_start() {
+    let mut r = rig_starting(Ok("{}".into()), Err("call: row not stored: metrics endpoint is not configured".into()));
+    r.advance(60_000).unwrap();
+    r.run_until_idle().unwrap();
+    assert!(r.requested().iter().filter(|q| q.name == UNIT_START).count() >= 2, "{:?}", r.requested());
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -360,6 +360,19 @@ pub struct Carry {
     /// Each rune that ended the last pass with ready work and no call, with why; `None` before the first pass.
     pub uncalled: Option<BTreeMap<String, String>>,
     pub reading: Option<Reading>,
+    /// The answer to the last builder start, kept apart from the engine's per-task last failure,
+    /// which a later effect's failure replaces.
+    #[serde(default)]
+    pub last_start: Option<LastStart>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastStart {
+    pub unit: String,
+    pub rune: String,
+    pub ok: bool,
+    pub detail: Option<String>,
+    pub at_ms: u64,
 }
 
 fn moved<S: Copy + PartialEq + std::fmt::Debug, E: Copy + PartialEq + std::fmt::Debug>(table: &[(S, E, S)], state: S, event: E) -> Result<S, String> {
@@ -512,7 +525,7 @@ impl SentinelCall {
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("state"), runtime::rows::Part::Field("refusal"), runtime::rows::Part::Field("room_since_ms"), runtime::rows::Part::Field("bound"), runtime::rows::Part::Field("task_limit"), runtime::rows::Part::Field("reading"), runtime::rows::Part::Map { name: "in_flight", drop: &[] }, runtime::rows::Part::Map { name: "uncalled", drop: &[] }];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("state"), runtime::rows::Part::Field("refusal"), runtime::rows::Part::Field("room_since_ms"), runtime::rows::Part::Field("bound"), runtime::rows::Part::Field("task_limit"), runtime::rows::Part::Field("reading"), runtime::rows::Part::Field("last_start"), runtime::rows::Part::Map { name: "in_flight", drop: &[] }, runtime::rows::Part::Map { name: "uncalled", drop: &[] }];
 
 impl Handler for SentinelCall {
     fn interests(&self) -> &[EventKindTag] {
@@ -544,11 +557,11 @@ impl Handler for SentinelCall {
             let Ok(start) = serde_json::from_str::<Start>(&spec.input) else { return vec![] };
             let ok = ev.kind.tag == EFFECT_SUCCEEDED;
             let mut next = carry.clone();
-            if !ok {
-                if let Ok(unit) = units::unit_name(NAME, &start.key) {
-                    next.in_flight.remove(&unit);
-                }
+            let unit = units::unit_name(NAME, &start.key).ok();
+            if let (false, Some(unit)) = (ok, &unit) {
+                next.in_flight.remove(unit);
             }
+            next.last_start = Some(LastStart { unit: unit.unwrap_or_default(), rune: start.rune.clone(), ok, detail: (!ok).then(|| ev.kind.body.clone()), at_ms: ev.at });
             let metric = Act::new(METRIC, &start.key).with_input(serde_json::json!({"rune": start.rune, "result": if ok { "ok" } else { "failed" }}).to_string());
             return kit::commands(&SHAPE, ACTS, EMITS, &carry, &next, vec![metric])
                 .into_iter()
