@@ -17,7 +17,7 @@ TimeoutStartSec=900
 # An unclean stop loses up to twice SPIRA_METRICS_FLUSH_MINUTES of metrics.
 ExecStart=@SPIRA_PROD@/metrics-stack.sh vm
 # Instances share container names, so only a unit whose main process is conmon stops one.
-ExecStop=/bin/sh -c '[ "$$(cat /proc/$${MAINPID:-0}/comm 2>/dev/null)" != conmon ] || exec podman stop --ignore -t 75 victoria-metrics'
+ExecStop=/bin/sh -c '[ "$$(cat /proc/$${MAINPID:-0}/comm 2>/dev/null)" != conmon ] || exec @SPIRA_PROD@/metrics-stack.sh stop vm 75'
 CPUQuota=100%
 KillMode=mixed
 TimeoutStopSec=90
