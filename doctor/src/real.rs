@@ -218,7 +218,7 @@ impl World for Real {
         }
     }
     fn ref_has_cargo_toml_within(&self, path: &Path, base: &str) -> bool {
-        let out = std::process::Command::new("timeout").arg("10").arg("git").arg("-C").arg(path).args(["ls-tree", "-r", "--name-only", base]).stdin(Stdio::null()).output();
+        let out = std::process::Command::new("timeout").arg("5").arg("git").arg("-C").arg(path).args(["ls-tree", "-r", "--name-only", base]).stdin(Stdio::null()).output();
         out.is_ok_and(|o| {
             o.status.success()
                 && String::from_utf8_lossy(&o.stdout).lines().any(|l| l == "Cargo.toml" || (l.ends_with("/Cargo.toml") && l.matches('/').count() == 1))

@@ -479,9 +479,9 @@ fn answer(land: &str, source: DefinitionSource, command: &str, build_tier: bool)
 
 fn rust_repo(f: &Fake, name: &str, checkout_ref: &str, gate: DefinitionAnswer) {
     f.repo_names.borrow_mut().push(name.into());
-    f.repo_fields.borrow_mut().insert((name.into(), "path".into()), format!("/r/{name}"));
+    f.repo_fields.borrow_mut().insert((name.into(), "path".into()), format!("r/{name}"));
     f.repo_fields.borrow_mut().insert((name.into(), "base".into()), checkout_ref.into());
-    f.cargo_dirs.borrow_mut().push((PathBuf::from(format!("/r/{name}")), checkout_ref.into()));
+    f.cargo_dirs.borrow_mut().push((PathBuf::from(format!("r/{name}")), checkout_ref.into()));
     f.gate_defs.borrow_mut().insert(name.into(), Ok(gate));
 }
 
