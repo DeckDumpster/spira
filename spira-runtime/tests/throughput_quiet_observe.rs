@@ -137,6 +137,13 @@ fn an_observe_whose_inputs_have_not_moved_reads_nothing_and_each_moved_input_is_
     // The halt record written.
     std::fs::write(run.join("world.halted"), "why: second drill, longer\n").unwrap();
     assert_eq!(snapshot(now).halt.map(|h| h.why).as_deref(), Some("second drill, longer"));
+    // A newer activation record.
+    let mut later = release::machine::Release::new(&"b".repeat(40));
+    for to in [release::machine::ReleaseState::Cut, release::machine::ReleaseState::Accepted, release::machine::ReleaseState::Published, release::machine::ReleaseState::Activated] {
+        later.record(to, "t", now - 5).unwrap();
+    }
+    release::machine::save(&run.join("release"), &later).unwrap();
+    assert_eq!(snapshot(now).activated_at, Some(now - 5), "a new release record is read");
     // A second repository in the map.
     std::fs::write(&map, format!("{one}beta|{}|queue.local|main\n", beta.display())).unwrap();
     let two = snapshot(now);

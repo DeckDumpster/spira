@@ -1219,14 +1219,14 @@ impl World {
         let p: ThroughputParams = serde_json::from_str(input).map_err(|e| format!("throughput params unparsed: {e}"))?;
         let day = 24 * 3600;
         let halt = held_on("throughput halt", &self.run_dir, |i| i.file(&self.run_dir.join("world.halted")), || Ok(read_halt(&self.run_dir))).unwrap_or_default();
-        let releases = held_on("throughput releases", &self.run_dir, |i| i.tree(&self.run_dir.join("release/machine"), 1), || release::machine::all(&self.run_dir.join("release"))).ok();
+        let releases = held_on("throughput releases", &self.run_dir, |i| i.tree(&self.run_dir.join("release/machine"), 1), || Ok(release::machine::all(&self.run_dir.join("release")).ok())).ok().flatten();
         let activated_at = releases.as_deref().and_then(crate::watchers::last_activation_in);
         let activation = releases.as_deref().and_then(crate::watchers::current_activation_in);
         let maintenance = held_on("throughput maintenance", &self.run_dir, |i| i.file(&spira_world::freeze::maintenance_path(&self.run_dir)), || Ok(spira_world::freeze::read_maintenance(&self.run_dir))).unwrap_or_default();
         let blind = |why: String| ThroughputSnapshot { readable: false, halt: halt.clone(), activated_at, maintenance: maintenance.clone(), why, ..Default::default() };
         // Only a store read can fail because an activation is restarting the store.
         let store_down = |why: String| ThroughputSnapshot { store_down: true, activation: activation.clone(), ..blind(why) };
-        let prefix = match spira_config::process::cfg("SPIRA_ID_PREFIX") {
+        let prefix = match held_on("throughput id prefix", &self.run_dir, |i| i.config(), || spira_config::process::cfg("SPIRA_ID_PREFIX")) {
             Ok(p) => p,
             Err(e) => return to_json(&blind(format!("SPIRA_ID_PREFIX: {e}"))),
         };
