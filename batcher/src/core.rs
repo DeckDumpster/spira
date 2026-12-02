@@ -194,7 +194,11 @@ pub struct BlockedRefusal {
 
 impl std::fmt::Display for BlockedRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}: depends on {} (unlanded) — not cut", self.id, self.blocker)
+        write!(
+            f,
+            "{}: depends on {} (unlanded) — not cut",
+            self.id, self.blocker
+        )
     }
 }
 
@@ -209,9 +213,16 @@ pub fn refuse_blocked(pool: Vec<Member>) -> (Vec<Member>, Vec<BlockedRefusal>) {
         let (ok, blocked): (Vec<Member>, Vec<Member>) = kept
             .into_iter()
             .partition(|m| m.blocked_by.iter().all(|b| ids.contains(b)));
-        refusals.extend(blocked.iter().map(|m| BlockedRefusal {
-            id: m.id.clone(),
-            blocker: m.blocked_by.iter().find(|b| !ids.contains(*b)).unwrap_or(&m.blocked_by[0]).clone(),
+        refusals.extend(blocked.iter().map(|m| {
+            BlockedRefusal {
+                id: m.id.clone(),
+                blocker: m
+                    .blocked_by
+                    .iter()
+                    .find(|b| !ids.contains(*b))
+                    .unwrap_or(&m.blocked_by[0])
+                    .clone(),
+            }
         }));
         kept = ok;
         if blocked.is_empty() {

@@ -139,7 +139,12 @@ pub trait RoundRunner {
     }
     /// [`RoundRunner::filter_green_in`] on a serving VM pinned to the host runner, which replaces
     /// the current one: every probe after it runs there. `None` when the host gave no verdict.
-    fn filter_green_on_host(&mut self, _name: &str, _scope: &[String], _members: &[Member]) -> Option<bool> {
+    fn filter_green_on_host(
+        &mut self,
+        _name: &str,
+        _scope: &[String],
+        _members: &[Member],
+    ) -> Option<bool> {
         None
     }
     /// Whether testenv suite `suite` is green with exactly `members` merged onto the base; `None`
@@ -854,17 +859,35 @@ struct Probed {
 
 impl Probed {
     fn none() -> Self {
-        Probed { verdict: None, output: String::new(), kept: String::new() }
+        Probed {
+            verdict: None,
+            output: String::new(),
+            kept: String::new(),
+        }
     }
 }
 
 /// Runs the filter on `members` and collects what a red or a base run says.
-fn probed<R: RoundRunner>(runner: &mut R, f: &FilterRed, scope: &[String], members: &[Member], on_host: bool) -> Probed {
+fn probed<R: RoundRunner>(
+    runner: &mut R,
+    f: &FilterRed,
+    scope: &[String],
+    members: &[Member],
+    on_host: bool,
+) -> Probed {
     let verdict = filter_green_told(runner, f, scope, members, on_host);
     Probed {
         verdict,
-        output: if verdict == Some(false) { runner.probe_output() } else { String::new() },
-        kept: if members.is_empty() { runner.probe_kept() } else { String::new() },
+        output: if verdict == Some(false) {
+            runner.probe_output()
+        } else {
+            String::new()
+        },
+        kept: if members.is_empty() {
+            runner.probe_kept()
+        } else {
+            String::new()
+        },
     }
 }
 
@@ -887,7 +910,12 @@ impl Probes {
 
     /// Runs `probe` on `members` unless the ceiling is reached, which answers `None` without running.
     /// A verdict already had for the same scope and members is answered again, uncharged.
-    fn run(&mut self, scope: &[String], members: &[Member], probe: impl FnOnce() -> Probed) -> Probed {
+    fn run(
+        &mut self,
+        scope: &[String],
+        members: &[Member],
+        probe: impl FnOnce() -> Probed,
+    ) -> Probed {
         let mut ids: Vec<Id> = members.iter().map(|m| m.id.clone()).collect();
         ids.sort();
         let key = (scope.to_vec(), ids);
@@ -918,7 +946,9 @@ impl Probes {
     fn verdict(&self, scope: &[String], members: &[Member]) -> Option<bool> {
         let mut ids: Vec<Id> = members.iter().map(|m| m.id.clone()).collect();
         ids.sort();
-        self.seen.get(&(scope.to_vec(), ids)).and_then(|p| p.verdict)
+        self.seen
+            .get(&(scope.to_vec(), ids))
+            .and_then(|p| p.verdict)
     }
 
     /// How many leading `members` a run at `scope` already found green.
@@ -945,7 +975,10 @@ impl Probes {
         probe: &mut dyn FnMut(&[Member], usize) -> Probed,
     ) -> Control {
         for attempt in 0..2 {
-            let scope = scopes.get(attempt).or(scopes.last()).map_or(&[][..], |s| s.as_slice());
+            let scope = scopes
+                .get(attempt)
+                .or(scopes.last())
+                .map_or(&[][..], |s| s.as_slice());
             let got = self.run(scope, members, || probe(members, attempt));
             match got.verdict {
                 Some(true) => return Control::Green,
@@ -992,16 +1025,31 @@ fn told(runner: &mut impl RoundRunner, f: &FilterRed, verdict: Option<bool>) -> 
     if verdict != Some(false) {
         return verdict;
     }
-    let round: Vec<&str> = f.failed.iter().filter_map(|l| unitattr::failing_words(l)).map(|[_, _, t]| t).collect();
+    let round: Vec<&str> = f
+        .failed
+        .iter()
+        .filter_map(|l| unitattr::failing_words(l))
+        .map(|[_, _, t]| t)
+        .collect();
     let probe = runner.probe_failed();
     if round.is_empty() || probe.is_empty() || probe.iter().any(|t| round.contains(&t.as_str())) {
         return verdict;
     }
-    runner.probe_untold(&format!("red on {}, none of the tests the round failed ({})", probe.join(", "), round.join(", ")));
+    runner.probe_untold(&format!(
+        "red on {}, none of the tests the round failed ({})",
+        probe.join(", "),
+        round.join(", ")
+    ));
     None
 }
 
-fn filter_green_told<R: RoundRunner>(runner: &mut R, f: &FilterRed, scope: &[String], members: &[Member], on_host: bool) -> Option<bool> {
+fn filter_green_told<R: RoundRunner>(
+    runner: &mut R,
+    f: &FilterRed,
+    scope: &[String],
+    members: &[Member],
+    on_host: bool,
+) -> Option<bool> {
     let v = if on_host {
         runner.filter_green_on_host(&f.name, scope, members)
     } else {
@@ -1036,18 +1084,27 @@ fn probe_filter_owners<R: RoundRunner>(
         }
         got.verdict
     };
-    if follow != Follow::Nothing && known_green == 0 && members.len() > 1 && green_in(runner, members) == Some(true) {
+    if follow != Follow::Nothing
+        && known_green == 0
+        && members.len() > 1
+        && green_in(runner, members) == Some(true)
+    {
         return (vec![], "unattributed", String::new());
     }
-    let mut actions =
-        bisect_members(&red, &mut |m| green_in(runner, m), members, known_green).unwrap_or_default();
+    let mut actions = bisect_members(&red, &mut |m| green_in(runner, m), members, known_green)
+        .unwrap_or_default();
     if actions.is_empty() {
         actions = sole_member_culprit(&red, members);
     }
     if actions.is_empty() && follow == Follow::Anything && members.len() > 1 {
         return (actions, "unattributed", String::new());
     }
-    if actions.is_empty() && follow == Follow::Wider && members.len() > 1 && full_known_green && green_in(runner, &[]) != Some(false) {
+    if actions.is_empty()
+        && follow == Follow::Wider
+        && members.len() > 1
+        && full_known_green
+        && green_in(runner, &[]) != Some(false)
+    {
         return (actions, "unattributed", String::new());
     }
     if actions.is_empty() && members.len() > 1 {
@@ -1059,17 +1116,28 @@ fn probe_filter_owners<R: RoundRunner>(
                     String::new(),
                 )
             }
-            Alone::Base(said) if unitattr::scope_is_exact(scope) => return (actions, "base", with_kept_output(said, &base_kept)),
+            Alone::Base(said) if unitattr::scope_is_exact(scope) => {
+                return (actions, "base", with_kept_output(said, &base_kept))
+            }
             Alone::Base(_) => {
-                let ran = if scope.is_empty() { "workspace".to_string() } else { scope.join(" ") };
+                let ran = if scope.is_empty() {
+                    "workspace".to_string()
+                } else {
+                    scope.join(" ")
+                };
                 return (
                     actions,
                     "unattributed",
-                    with_kept_output(format!("base red on a wider run than the failing tests (scope: {ran})"), &base_kept),
+                    with_kept_output(
+                        format!("base red on a wider run than the failing tests (scope: {ran})"),
+                        &base_kept,
+                    ),
                 );
             }
             Alone::Unconverged => return (actions, "unattributed", String::new()),
-            Alone::Cleared(said) => return (actions, "unattributed", with_kept_output(said, &base_kept)),
+            Alone::Cleared(said) => {
+                return (actions, "unattributed", with_kept_output(said, &base_kept))
+            }
             Alone::Flipped(said) => return (actions, "unattributed", said),
         }
     }
@@ -1169,7 +1237,11 @@ fn convict_recurring<R: RoundRunner, O: RoundOps>(
             .collect()
     };
     let rest = without(&recurring);
-    if probes.run(scope, &rest, || probed(runner, f, scope, &rest, false)).verdict != Some(true) {
+    if probes
+        .run(scope, &rest, || probed(runner, f, scope, &rest, false))
+        .verdict
+        != Some(true)
+    {
         return vec![];
     }
     let mut convicted = recurring.clone();
@@ -1224,7 +1296,9 @@ fn probe_suspects<R: RoundRunner>(
     match suspects {
         [] => vec![],
         [only] => {
-            let got = probes.run(scope, suspects, || probed(runner, f, scope, suspects, false));
+            let got = probes.run(scope, suspects, || {
+                probed(runner, f, scope, suspects, false)
+            });
             if got.verdict != Some(false) {
                 return vec![];
             }
@@ -1233,7 +1307,13 @@ fn probe_suspects<R: RoundRunner>(
                 "{} red{tests} with only {} merged (bisected by running member subsets)",
                 f.name, only.id
             );
-            with_probe_output(vec![Action::Eject { id: only.id.clone(), line }], &said)
+            with_probe_output(
+                vec![Action::Eject {
+                    id: only.id.clone(),
+                    line,
+                }],
+                &said,
+            )
         }
         _ => probe_filter_owners(runner, f, tests, scope, suspects, probes, follow).0,
     }
@@ -1255,7 +1335,10 @@ fn base_lines_why(f: &FilterRed) -> Option<String> {
         0 => String::new(),
         n => format!(" (and {n} more)"),
     };
-    Some(format!("{} red on a line no member owns: {first}{more}", f.name))
+    Some(format!(
+        "{} red on a line no member owns: {first}{more}",
+        f.name
+    ))
 }
 
 /// A filter's red names its owners: they leave with the red as their evidence and the survivors
@@ -1311,7 +1394,9 @@ fn eject_filter_owners<R: RoundRunner, O: RoundOps>(
         let mut cleared = String::new();
         let mut probes = Probes::new(members.len());
         let moved = match (runner.prior_runner(), runner.green_runner(&f.name)) {
-            (Some(red_on), Some(green_on)) if red_on != green_on && members.len() > 1 => Some((red_on, green_on)),
+            (Some(red_on), Some(green_on)) if red_on != green_on && members.len() > 1 => {
+                Some((red_on, green_on))
+            }
             _ => None,
         };
         let host_key = |s: &[String]| {
@@ -1322,10 +1407,14 @@ fn eject_filter_owners<R: RoundRunner, O: RoundOps>(
             key
         };
         let reproduced = |runner: &mut R, probes: &mut Probes| {
-            probes.control(&[host_key(&packages), host_key(&scope)], members, &mut |m, attempt| {
-                let ran = if attempt == 0 { &packages } else { &scope };
-                probed(runner, f, ran, m, moved.is_some())
-            })
+            probes.control(
+                &[host_key(&packages), host_key(&scope)],
+                members,
+                &mut |m, attempt| {
+                    let ran = if attempt == 0 { &packages } else { &scope };
+                    probed(runner, f, ran, m, moved.is_some())
+                },
+            )
         };
         let control = reproduced(runner, &mut probes);
         let red_again = matches!(control, Control::Red);
@@ -1343,7 +1432,9 @@ fn eject_filter_owners<R: RoundRunner, O: RoundOps>(
                 if let Some((red_on, green_on)) = &moved {
                     faults.push_str(&format!("; the red ran on {red_on}, the tier last ran green on {green_on}, and the control on {green_on} gave no verdict either"));
                 }
-                if let Some((id, line)) = unitattr::assertion_owner(&f.assertion_lines, &diffs, &vias) {
+                if let Some((id, line)) =
+                    unitattr::assertion_owner(&f.assertion_lines, &diffs, &vias)
+                {
                     let via = vias.get(&id).cloned().unwrap_or_default();
                     let why = format!(
                         "{} red{tests}: its diff adds `{line}`, the line the failing assertion's one side holds and the other lacks; it reaches {via}; the control probe gave no verdict{faults}",
@@ -1371,7 +1462,7 @@ fn eject_filter_owners<R: RoundRunner, O: RoundOps>(
                     touched.join("; "),
                     ops.round_name(),
                     ops.repo_name()
-                )))
+                )));
             }
             Control::Green => kind = "flipped",
             Control::Red => probes.smallest_red = None,
@@ -1381,13 +1472,19 @@ fn eject_filter_owners<R: RoundRunner, O: RoundOps>(
             && (members.len() == 1 || scope == packages)
             && vias.is_empty()
             && !packages.is_empty()
-            && graph.as_ref().is_some_and(|g| packages.iter().all(|p| g.dirs.contains_key(p)));
+            && graph
+                .as_ref()
+                .is_some_and(|g| packages.iter().all(|p| g.dirs.contains_key(p)));
         if unreached {
             let base = probes.run(&scope, &[], || probed(runner, f, &scope, &[], false));
             match base.verdict {
                 Some(false) if unitattr::scope_is_exact(&scope) => {
                     let base_kept = base.kept;
-                    let said = if base_kept.is_empty() { "base red".to_string() } else { format!("base red; output kept at {base_kept}") };
+                    let said = if base_kept.is_empty() {
+                        "base red".to_string()
+                    } else {
+                        format!("base red; output kept at {base_kept}")
+                    };
                     let mut page = vec![f.name.clone()];
                     page.extend(f.failed.iter().take(MAX_NOTED_TESTS).cloned());
                     page.push(format!("run alone: {said}"));
@@ -1407,13 +1504,19 @@ fn eject_filter_owners<R: RoundRunner, O: RoundOps>(
                 Some(true) => base_ran_green = true,
                 Some(false) => {}
                 None if members.len() == 1 => {
-                    return Ok(FilterEject::Unnamed(format!("{tests} (the base run gave no verdict)")));
+                    return Ok(FilterEject::Unnamed(format!(
+                        "{tests} (the base run gave no verdict)"
+                    )));
                 }
                 None => {}
             }
         }
         if let (true, [only]) = (red_again, members) {
-            let base_note = if base_ran_green { "; the same tests ran green on the base alone" } else { "" };
+            let base_note = if base_ran_green {
+                "; the same tests ran green on the base alone"
+            } else {
+                ""
+            };
             let actions = vec![Action::Eject {
                 id: only.id.clone(),
                 line: format!(
@@ -1439,9 +1542,29 @@ fn eject_filter_owners<R: RoundRunner, O: RoundOps>(
                 .filter(|m| vias.contains_key(&m.id))
                 .cloned()
                 .collect();
-            let mut found = probe_suspects(runner, f, &tests, &scope, &suspects, &mut probes, if scope != packages { Follow::Wider } else { Follow::Anything });
+            let mut found = probe_suspects(
+                runner,
+                f,
+                &tests,
+                &scope,
+                &suspects,
+                &mut probes,
+                if scope != packages {
+                    Follow::Wider
+                } else {
+                    Follow::Anything
+                },
+            );
             if found.is_empty() && scope != packages {
-                found = probe_suspects(runner, f, &tests, &packages, &suspects, &mut probes, Follow::Anything);
+                found = probe_suspects(
+                    runner,
+                    f,
+                    &tests,
+                    &packages,
+                    &suspects,
+                    &mut probes,
+                    Follow::Anything,
+                );
             }
             actions = found
                 .into_iter()
@@ -1466,11 +1589,30 @@ fn eject_filter_owners<R: RoundRunner, O: RoundOps>(
             actions = convict_recurring(runner, ops, f, &tests, &scope, members, &mut probes);
         }
         if actions.is_empty() && kind != "flipped" {
-            let narrow = probe_filter_owners(runner, f, &tests, &scope, members, &mut probes, if scope != packages { Follow::Wider } else { Follow::Nothing });
+            let narrow = probe_filter_owners(
+                runner,
+                f,
+                &tests,
+                &scope,
+                members,
+                &mut probes,
+                if scope != packages {
+                    Follow::Wider
+                } else {
+                    Follow::Nothing
+                },
+            );
             (actions, kind, cleared) = narrow;
             if actions.is_empty() && kind == "unattributed" && scope != packages {
-                (actions, kind, cleared) =
-                    probe_filter_owners(runner, f, &tests, &packages, members, &mut probes, Follow::Nothing);
+                (actions, kind, cleared) = probe_filter_owners(
+                    runner,
+                    f,
+                    &tests,
+                    &packages,
+                    members,
+                    &mut probes,
+                    Follow::Nothing,
+                );
             }
         }
         if actions.is_empty() && probes.exhausted {
@@ -1537,7 +1679,9 @@ fn eject_filter_owners<R: RoundRunner, O: RoundOps>(
     for m in members {
         if out.contains_key(&m.id) {
             match named.iter().find(|(id, _)| *id == m.id) {
-                Some((_, line)) => ops.eject_on(m, &f.name, line, &f.failed, true).map_err(refused)?,
+                Some((_, line)) => ops
+                    .eject_on(m, &f.name, line, &f.failed, true)
+                    .map_err(refused)?,
                 None => ops
                     .eject(m, std::slice::from_ref(&f.name), false)
                     .map_err(refused)?,
@@ -1580,7 +1724,11 @@ pub fn flip_ids(failed: &[String]) -> Option<Vec<String>> {
 fn line_id(line: &str) -> Option<String> {
     let [_, _, test] = crate::unitattr::failing_words(line)?;
     let id = test.rsplit("::").next()?;
-    let id_shaped = id.len() == 7 && id.starts_with('t') && id[1..].bytes().all(|b| b.is_ascii_digit() || b.is_ascii_lowercase());
+    let id_shaped = id.len() == 7
+        && id.starts_with('t')
+        && id[1..]
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b.is_ascii_lowercase());
     id_shaped.then(|| format!("test:{id}"))
 }
 
@@ -1628,7 +1776,11 @@ fn deadline_faults<R: RoundRunner, O: RoundOps>(
     let mut faults = vec![];
     for suite in reds {
         match runner.deadline_red(suite) {
-            Some(d) if ops.touching(suite, std::slice::from_ref(&only.id)).is_empty() => {
+            Some(d)
+                if ops
+                    .touching(suite, std::slice::from_ref(&only.id))
+                    .is_empty() =>
+            {
                 let load = d.load.as_deref().unwrap_or("load unknown");
                 faults.push(format!(
                     "{suite} case {} exceeded its {}s deadline ({load}); {}'s diff does not reach {suite}",
@@ -1720,7 +1872,8 @@ fn confirmed_attribution<R: RoundRunner, O: RoundOps>(
     reds: &[String],
 ) -> Result<RoundEnd, String> {
     let ids: Vec<Id> = members.iter().map(|m| m.id.clone()).collect();
-    let touched: Vec<(&String, Vec<Id>)> = reds.iter().map(|s| (s, ops.touching(s, &ids))).collect();
+    let touched: Vec<(&String, Vec<Id>)> =
+        reds.iter().map(|s| (s, ops.touching(s, &ids))).collect();
     let suspects: Vec<Member> = members
         .iter()
         .filter(|m| touched.iter().any(|(_, t)| t.contains(&m.id)))
@@ -1731,20 +1884,45 @@ fn confirmed_attribution<R: RoundRunner, O: RoundOps>(
     let mut base_red: Vec<String> = vec![];
     let mut said: Vec<String> = vec![];
     if let [only] = suspects.as_slice() {
-        let its: Vec<String> = touched.iter().filter(|(_, t)| t.contains(&only.id)).map(|(s, _)| (*s).clone()).collect();
+        let its: Vec<String> = touched
+            .iter()
+            .filter(|(_, t)| t.contains(&only.id))
+            .map(|(s, _)| (*s).clone())
+            .collect();
         println!("batcher: {named} red on two certify passes; {} is the only member whose diff they cover", only.id);
         ops.eject(only, &its, false).map_err(refused)?;
-        let out = leaving(members, &[Action::Eject { id: only.id.clone(), line: String::new() }], &named);
-        for m in members.iter().filter(|m| m.id != only.id && out.contains_key(&m.id)) {
+        let out = leaving(
+            members,
+            &[Action::Eject {
+                id: only.id.clone(),
+                line: String::new(),
+            }],
+            &named,
+        );
+        for m in members
+            .iter()
+            .filter(|m| m.id != only.id && out.contains_key(&m.id))
+        {
             ops.eject(m, &its, false).map_err(refused)?;
         }
         let left = who_left(members, &out);
-        let survivors: Vec<Member> = members.iter().filter(|m| !out.contains_key(&m.id)).cloned().collect();
-        let rebuilt = if survivors.is_empty() { vec![] } else { ops.rebuild(&survivors)? };
+        let survivors: Vec<Member> = members
+            .iter()
+            .filter(|m| !out.contains_key(&m.id))
+            .cloned()
+            .collect();
+        let rebuilt = if survivors.is_empty() {
+            vec![]
+        } else {
+            ops.rebuild(&survivors)?
+        };
         return Ok(if rebuilt.is_empty() {
             RoundEnd::Emptied(format!("{named} red {left}"))
         } else {
-            RoundEnd::Land { members: rebuilt, attribution_secs: None }
+            RoundEnd::Land {
+                members: rebuilt,
+                attribution_secs: None,
+            }
         });
     }
     let mut pools: Vec<&[Member]> = vec![];
@@ -1779,21 +1957,33 @@ fn confirmed_attribution<R: RoundRunner, O: RoundOps>(
         }
     }
     if !found.is_empty() {
-        return Ok(match apply_build_actions(ops, members, &found, &named, &[])? {
-            Some(next) => RoundEnd::Land { members: next, attribution_secs: None },
-            None => RoundEnd::Emptied(format!("{named} red ejected every member")),
-        });
+        return Ok(
+            match apply_build_actions(ops, members, &found, &named, &[])? {
+                Some(next) => RoundEnd::Land {
+                    members: next,
+                    attribution_secs: None,
+                },
+                None => RoundEnd::Emptied(format!("{named} red ejected every member")),
+            },
+        );
     }
     if !base_red.is_empty() {
         ops.incident("base", &base_red);
         let paths: Vec<String> = base_red.iter().map(|s| format!(":(glob)**/{s}")).collect();
         return Ok(RoundEnd::BaseRed {
             base: ops.base_sha(),
-            why: base_why(ops, &paths, &format!("{} (run alone: {})", base_red.join(","), said.join("; "))),
+            why: base_why(
+                ops,
+                &paths,
+                &format!("{} (run alone: {})", base_red.join(","), said.join("; ")),
+            ),
         });
     }
     ops.judge(reds, &ids);
-    Ok(RoundEnd::Blocked(format!("unattributed red: {named} (run alone: {})", said.join("; "))))
+    Ok(RoundEnd::Blocked(format!(
+        "unattributed red: {named} (run alone: {})",
+        said.join("; ")
+    )))
 }
 
 /// The base-red reason: what failed, then the last commit on the base that touched it.
@@ -1819,7 +2009,11 @@ enum FilterEject {
     /// The control probe on the full membership gave no verdict twice: the round is not judged.
     Faulted(String),
     /// Green on the host the tier last ran green on: nobody is charged.
-    RunnerDifference { tests: Vec<String>, red_on: String, green_on: String },
+    RunnerDifference {
+        tests: Vec<String>,
+        red_on: String,
+        green_on: String,
+    },
     /// The probe ceiling was reached: the end the round takes.
     Unconverged(RoundEnd),
 }
@@ -1959,9 +2153,9 @@ fn apply_build_actions<O: RoundOps>(
         match actions.iter().find(
             |a| matches!(a, Action::Eject { id, .. } | Action::Sequence { id, .. } if *id == m.id),
         ) {
-            Some(Action::Eject { line, .. }) => {
-                ops.eject_on(m, filter, line, failed, true).map_err(refused)?
-            }
+            Some(Action::Eject { line, .. }) => ops
+                .eject_on(m, filter, line, failed, true)
+                .map_err(refused)?,
             Some(Action::Sequence { behind, line, .. }) => {
                 ops.sequence(m, behind, line).map_err(refused)?
             }
@@ -2040,14 +2234,32 @@ fn fault_reasons(faults: Vec<String>) -> String {
 /// `red_alone` for a suite, after a positive control on the full membership and under the probe ceiling.
 fn suite_alone<R: RoundRunner>(runner: &mut R, suite: &str, members: &[Member]) -> (Alone, Probes) {
     let mut probes = Probes::new(members.len());
-    match probes.control(&[vec![]], members, &mut |m, _| Probed { verdict: runner.suite_green(suite, m), ..Probed::none() }) {
+    match probes.control(&[vec![]], members, &mut |m, _| Probed {
+        verdict: runner.suite_green(suite, m),
+        ..Probed::none()
+    }) {
         Control::Green => return (Alone::Flipped(NOT_IN_PROBE.into()), probes),
-        Control::Fault => return (Alone::Cleared(format!("control probe gave no verdict{}", fault_reasons(runner.probe_faults()))), probes),
+        Control::Fault => {
+            return (
+                Alone::Cleared(format!(
+                    "control probe gave no verdict{}",
+                    fault_reasons(runner.probe_faults())
+                )),
+                probes,
+            )
+        }
         Control::Red => {}
     }
     let found = red_alone(
         &format!("{suite} red"),
-        &mut |m| probes.run(&[], m, || Probed { verdict: runner.suite_green(suite, m), ..Probed::none() }).verdict,
+        &mut |m| {
+            probes
+                .run(&[], m, || Probed {
+                    verdict: runner.suite_green(suite, m),
+                    ..Probed::none()
+                })
+                .verdict
+        },
         members,
     );
     let found = match found {
@@ -2200,12 +2412,19 @@ const EJECT_REFUSED: &str = "\u{1}eject-refused\u{1}";
 
 /// The lifted rows whose owner is still in the round.
 fn lifted_in<O: RoundOps + ?Sized>(ops: &O, members: &[Member]) -> Vec<(String, Id)> {
-    ops.lifted().into_iter().filter(|(_, o)| members.iter().any(|m| &m.id == o)).collect()
+    ops.lifted()
+        .into_iter()
+        .filter(|(_, o)| members.iter().any(|m| &m.id == o))
+        .collect()
 }
 
 enum Check {
     Suite(String),
-    Filter { name: String, scope: Vec<String>, lines: Vec<String> },
+    Filter {
+        name: String,
+        scope: Vec<String>,
+        lines: Vec<String>,
+    },
 }
 
 struct LiftedRed {
@@ -2221,7 +2440,11 @@ enum Lifted {
 }
 
 /// A filter red split into the failing lines that belong to lifted rows and the filter's own remainder.
-fn split_lifted_filter<O: RoundOps>(ops: &O, f: &FilterRed, members: &[Member]) -> (Vec<LiftedRed>, FilterRed) {
+fn split_lifted_filter<O: RoundOps>(
+    ops: &O,
+    f: &FilterRed,
+    members: &[Member],
+) -> (Vec<LiftedRed>, FilterRed) {
     let lifted = lifted_in(ops, members);
     if lifted.is_empty() {
         return (vec![], f.clone());
@@ -2254,11 +2477,14 @@ fn suite_reds<O: RoundOps>(ops: &O, suites: &[String], members: &[Member]) -> Ve
         .iter()
         .filter_map(|s| {
             let id = format!("suite:{s}");
-            lifted.iter().find(|(t, _)| *t == id).map(|(t, o)| LiftedRed {
-                test: t.clone(),
-                owner: o.clone(),
-                check: Check::Suite(s.clone()),
-            })
+            lifted
+                .iter()
+                .find(|(t, _)| *t == id)
+                .map(|(t, o)| LiftedRed {
+                    test: t.clone(),
+                    owner: o.clone(),
+                    check: Check::Suite(s.clone()),
+                })
         })
         .collect()
 }
@@ -2281,34 +2507,54 @@ fn settle_lifted<R: RoundRunner, O: RoundOps>(
         };
         match green(&[]) {
             Some(false) => {
-                let base_lines: Vec<String> = Some(runner.probe_output()).filter(|t| !t.trim().is_empty()).into_iter().collect();
+                let base_lines: Vec<String> = Some(runner.probe_output())
+                    .filter(|t| !t.trim().is_empty())
+                    .into_iter()
+                    .collect();
                 let merged: &[String] = match &red.check {
                     Check::Filter { lines, .. } => lines,
                     Check::Suite(_) => &[],
                 };
-                println!("batcher: {} red on the base too — the row stays, its owner {} lands", red.test, red.owner);
+                println!(
+                    "batcher: {} red on the base too — the row stays, its owner {} lands",
+                    red.test, red.owner
+                );
                 match ops.keep_lifted(&red.test, &red.owner, merged, &base_lines) {
                     Ok(bead) => println!("batcher: {} kept, re-pointed at {bead}", red.test),
                     Err(e) => {
-                        return Ok(Lifted::Blocked(format!("cannot keep the row of {}: {e}", red.test)));
+                        return Ok(Lifted::Blocked(format!(
+                            "cannot keep the row of {}: {e}",
+                            red.test
+                        )));
                     }
                 }
             }
             Some(true) => {
                 let culprits: Vec<&Member> = if members.len() > 1 {
-                    members.iter().filter(|m| green(std::slice::from_ref(m)) == Some(false)).collect()
+                    members
+                        .iter()
+                        .filter(|m| green(std::slice::from_ref(m)) == Some(false))
+                        .collect()
                 } else {
                     vec![]
                 };
                 let named: Vec<(Id, String)> = if culprits.is_empty() {
                     vec![(
                         red.owner.clone(),
-                        format!("{} still red on the merged tree with {}'s fix, green on the base", red.test, red.owner),
+                        format!(
+                            "{} still red on the merged tree with {}'s fix, green on the base",
+                            red.test, red.owner
+                        ),
                     )]
                 } else {
                     culprits
                         .iter()
-                        .map(|m| (m.id.clone(), format!("{} red with only {} merged onto the base", red.test, m.id)))
+                        .map(|m| {
+                            (
+                                m.id.clone(),
+                                format!("{} red with only {} merged onto the base", red.test, m.id),
+                            )
+                        })
                         .collect()
                 };
                 for (id, line) in named {
@@ -2319,17 +2565,28 @@ fn settle_lifted<R: RoundRunner, O: RoundOps>(
                 tests.push(&red.test);
             }
             None => {
-                return Ok(Lifted::Blocked(format!("cannot tell whether {} is red on the base", red.test)));
+                return Ok(Lifted::Blocked(format!(
+                    "cannot tell whether {} is red on the base",
+                    red.test
+                )));
             }
         }
     }
     if actions.is_empty() {
-        return Ok(Lifted::Members { members: members.to_vec(), ejected: false });
+        return Ok(Lifted::Members {
+            members: members.to_vec(),
+            ejected: false,
+        });
     }
-    Ok(match apply_build_actions(ops, members, &actions, &tests.join(","), &[])? {
-        Some(next) => Lifted::Members { members: next, ejected: true },
-        None => Lifted::Emptied(format!("{} red with the owner's fix", tests.join(","))),
-    })
+    Ok(
+        match apply_build_actions(ops, members, &actions, &tests.join(","), &[])? {
+            Some(next) => Lifted::Members {
+                members: next,
+                ejected: true,
+            },
+            None => Lifted::Emptied(format!("{} red with the owner's fix", tests.join(","))),
+        },
+    )
 }
 
 fn refused(reason: String) -> String {
@@ -2361,13 +2618,28 @@ pub fn attribute_round<R: RoundRunner, O: RoundOps>(
 
 pub const RUNNER_DIFFERENCE: &str = "runner-difference";
 
-fn runner_difference<O: RoundOps>(ops: &mut O, tests: Vec<String>, red_on: String, green_on: String) -> RoundEnd {
-    let named: Vec<String> = tests.iter().map(|t| t.rsplit(' ').next().unwrap_or(t).to_string()).collect();
+fn runner_difference<O: RoundOps>(
+    ops: &mut O,
+    tests: Vec<String>,
+    red_on: String,
+    green_on: String,
+) -> RoundEnd {
+    let named: Vec<String> = tests
+        .iter()
+        .map(|t| t.rsplit(' ').next().unwrap_or(t).to_string())
+        .collect();
     ops.incident(
         RUNNER_DIFFERENCE,
-        &[format!("{}: red on {red_on}, green on {green_on}", named.join(", "))],
+        &[format!(
+            "{}: red on {red_on}, green on {green_on}",
+            named.join(", ")
+        )],
     );
-    RoundEnd::RunnerDifference { tests, red_on, green_on }
+    RoundEnd::RunnerDifference {
+        tests,
+        red_on,
+        green_on,
+    }
 }
 
 pub fn is_filter_suite(name: &str) -> bool {
@@ -2406,7 +2678,10 @@ fn eject_returned_owners<O: RoundOps>(
             .collect();
         let named = f.members.join(",");
         let evidence = format!("{} — returned by the mender of {}", f.diagnosis, f.suite);
-        println!("batcher: the mender returned {named} for {}: {evidence}", f.suite);
+        println!(
+            "batcher: the mender returned {named} for {}: {evidence}",
+            f.suite
+        );
         for m in members.iter().filter(|m| out.contains_key(&m.id)) {
             if f.members.contains(&m.id) {
                 ops.eject_returned(m, &out[&m.id], &evidence)
@@ -2496,7 +2771,10 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
                 Lifted::Members { members: next, .. } => members = next,
             }
             if rest.failed.is_empty() {
-                return Ok(RoundEnd::Land { members, attribution_secs: None });
+                return Ok(RoundEnd::Land {
+                    members,
+                    attribution_secs: None,
+                });
             }
             rest
         };
@@ -2513,7 +2791,10 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
                     )));
                 }
                 if !prior_suites.iter().any(|s| corpus.contains(s)) {
-                    return Ok(RoundEnd::Land { members, attribution_secs: None });
+                    return Ok(RoundEnd::Land {
+                        members,
+                        attribution_secs: None,
+                    });
                 }
             }
             FilterEject::BaseLines(why) => return Ok(RoundEnd::Blocked(why)),
@@ -2543,9 +2824,11 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
                 )))
             }
             FilterEject::Faulted(why) => return Ok(RoundEnd::Faulted(why)),
-            FilterEject::RunnerDifference { tests, red_on, green_on } => {
-                return Ok(runner_difference(ops, tests, red_on, green_on))
-            }
+            FilterEject::RunnerDifference {
+                tests,
+                red_on,
+                green_on,
+            } => return Ok(runner_difference(ops, tests, red_on, green_on)),
             FilterEject::Unconverged(end) => return Ok(end),
         }
     }
@@ -2556,7 +2839,11 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
     let lifted_prior = suite_reds(&*ops, &prior_reds, &members);
     let prior_reds: Vec<String> = prior_reds
         .into_iter()
-        .filter(|s| !lifted_prior.iter().any(|r| matches!(&r.check, Check::Suite(x) if x == s)))
+        .filter(|s| {
+            !lifted_prior
+                .iter()
+                .any(|r| matches!(&r.check, Check::Suite(x) if x == s))
+        })
         .collect();
     if !lifted_prior.is_empty() {
         match settle_lifted(runner, ops, &lifted_prior, &members)? {
@@ -2565,7 +2852,10 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
             Lifted::Members { members: next, .. } => members = next,
         }
         if prior_reds.is_empty() {
-            return Ok(RoundEnd::Land { members, attribution_secs: None });
+            return Ok(RoundEnd::Land {
+                members,
+                attribution_secs: None,
+            });
         }
     }
     if !prior_reds.is_empty() {
@@ -2597,7 +2887,9 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
     // With no suite to run, nothing would build the tree again, and an empty list reads as green.
     if build_unnamed && suites.is_empty() {
         ops.incident(WORKSPACE_BUILD, &[WORKSPACE_BUILD.to_string()]);
-        return Ok(RoundEnd::Blocked("the round's workspace failed to build".into()));
+        return Ok(RoundEnd::Blocked(
+            "the round's workspace failed to build".into(),
+        ));
     }
     for iteration in 0..bound {
         if runner.abandoned() {
@@ -2771,9 +3063,11 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
                     )))
                 }
                 FilterEject::Faulted(why) => return Ok(RoundEnd::Faulted(why)),
-                FilterEject::RunnerDifference { tests, red_on, green_on } => {
-                    return Ok(runner_difference(ops, tests, red_on, green_on))
-                }
+                FilterEject::RunnerDifference {
+                    tests,
+                    red_on,
+                    green_on,
+                } => return Ok(runner_difference(ops, tests, red_on, green_on)),
                 FilterEject::Unconverged(end) => return Ok(end),
             };
             runner.stop_main()?;
@@ -2837,8 +3131,14 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
             match settle_lifted(runner, ops, &lifted_reds, &members)? {
                 Lifted::Blocked(why) => return Ok(RoundEnd::Blocked(why)),
                 Lifted::Emptied(why) => return Ok(RoundEnd::Emptied(why)),
-                Lifted::Members { members: next, ejected: true } => {
-                    println!("batcher: an owner left for its lifted row — re-cutting {} member(s)", next.len());
+                Lifted::Members {
+                    members: next,
+                    ejected: true,
+                } => {
+                    println!(
+                        "batcher: an owner left for its lifted row — re-cutting {} member(s)",
+                        next.len()
+                    );
                     runner.stop_main()?;
                     members = next;
                     suites = d.records.iter().map(|r| r.suite.clone()).collect();
@@ -3324,10 +3624,16 @@ pub(crate) mod tests {
     }
 
     impl Fake {
-        fn filter_green_in_say(&mut self, name: &str, packages: &[String], members: &[Member]) -> Option<bool> {
+        fn filter_green_in_say(
+            &mut self,
+            name: &str,
+            packages: &[String],
+            members: &[Member],
+        ) -> Option<bool> {
             self.scoped.push(packages.to_vec());
             if self.on_host {
-                self.host_asked.push(members.iter().map(|m| m.id.clone()).collect());
+                self.host_asked
+                    .push(members.iter().map(|m| m.id.clone()).collect());
             }
             if self.rerun_green && members.len() == self.members.len() {
                 self.probes
@@ -3459,9 +3765,15 @@ pub(crate) mod tests {
         fn green_runner(&mut self, _tier: &str) -> Option<String> {
             self.green_runner.clone()
         }
-        fn filter_green_on_host(&mut self, _name: &str, _scope: &[String], members: &[Member]) -> Option<bool> {
+        fn filter_green_on_host(
+            &mut self,
+            _name: &str,
+            _scope: &[String],
+            members: &[Member],
+        ) -> Option<bool> {
             self.on_host = true;
-            self.host_asked.push(members.iter().map(|m| m.id.clone()).collect());
+            self.host_asked
+                .push(members.iter().map(|m| m.id.clone()).collect());
             self.host_verdict
         }
         fn deadline_red(&mut self, suite: &str) -> Option<DeadlineRed> {
@@ -3513,7 +3825,9 @@ pub(crate) mod tests {
             let v = self.filter_green_in_say(name, packages, members);
             let wide = !packages.iter().any(|p| p.contains('='));
             self.last_failed = match &self.fails_other {
-                Some(t) if v == Some(false) && (wide || !self.fails_other_wide_only) => vec![t.clone()],
+                Some(t) if v == Some(false) && (wide || !self.fails_other_wide_only) => {
+                    vec![t.clone()]
+                }
                 _ => vec![],
             };
             v
@@ -3676,8 +3990,7 @@ pub(crate) mod tests {
             failed: &[String],
             owner: bool,
         ) -> Result<(), String> {
-            self.eject_failed
-                .push((member.id.clone(), failed.to_vec()));
+            self.eject_failed.push((member.id.clone(), failed.to_vec()));
             self.eject_evidence
                 .push((member.id.clone(), line.to_string()));
             self.eject(member, &[filter.to_string()], owner)
@@ -3778,11 +4091,22 @@ pub(crate) mod tests {
         fn lifted(&self) -> Vec<(String, Id)> {
             self.lifted.clone()
         }
-        fn keep_lifted(&mut self, test: &str, owner: &Id, merged: &[String], base: &[String]) -> Result<String, String> {
+        fn keep_lifted(
+            &mut self,
+            test: &str,
+            owner: &Id,
+            merged: &[String],
+            base: &[String],
+        ) -> Result<String, String> {
             if let Some(why) = &self.keep_refused {
                 return Err(why.clone());
             }
-            self.kept.push((test.to_string(), owner.clone(), merged.to_vec(), base.to_vec()));
+            self.kept.push((
+                test.to_string(),
+                owner.clone(),
+                merged.to_vec(),
+                base.to_vec(),
+            ));
             Ok(format!("sp-kept{}", self.kept.len()))
         }
         fn record(&mut self, iteration: u32, decision: &Decision) {
@@ -4479,16 +4803,34 @@ pub(crate) mod tests {
             })
         }));
         let mut ops = Ops::default();
-        let end = attribute_round(&mut f, &mut ops, &corpus(3), three(), Budget { slots: 6, maxpar: 2 }).unwrap();
+        let end = attribute_round(
+            &mut f,
+            &mut ops,
+            &corpus(3),
+            three(),
+            Budget {
+                slots: 6,
+                maxpar: 2,
+            },
+        )
+        .unwrap();
         (end, ops)
     }
 
     #[test_id(tqwz4xp)]
     #[test]
-    fn a_filter_red_the_base_fails_only_on_a_wider_run_than_the_failing_tests_is_unattributed_not_base_red() {
+    fn a_filter_red_the_base_fails_only_on_a_wider_run_than_the_failing_tests_is_unattributed_not_base_red(
+    ) {
         let (end, ops) = base_red_filter_round("FAIL test:nowhere x::y");
-        assert!(ops.incidents.iter().all(|(k, _)| k != "base"), "{:?}", ops.incidents);
-        assert!(matches!(&end, RoundEnd::Blocked(why) if why.contains("wider run than the failing tests")), "{end:?}");
+        assert!(
+            ops.incidents.iter().all(|(k, _)| k != "base"),
+            "{:?}",
+            ops.incidents
+        );
+        assert!(
+            matches!(&end, RoundEnd::Blocked(why) if why.contains("wider run than the failing tests")),
+            "{end:?}"
+        );
     }
 
     #[test_id(t6qve5b)]
@@ -4509,7 +4851,9 @@ pub(crate) mod tests {
                 harness: vec![],
                 name: "spira-lint".into(),
                 named: vec![],
-                failed: vec!["FAIL spira-lc::bin/spira-lc a::b".into()], ..Default::default() })
+                failed: vec!["FAIL spira-lc::bin/spira-lc a::b".into()],
+                ..Default::default()
+            })
         }));
         let mut ops = Ops::default();
         let end = attribute_round(
@@ -4582,7 +4926,11 @@ pub(crate) mod tests {
             },
         )
         .unwrap();
-        assert!(f.main_kind.iter().all(|(k, _)| *k != MainKind::Corpus), "{:?}", f.main_kind);
+        assert!(
+            f.main_kind.iter().all(|(k, _)| *k != MainKind::Corpus),
+            "{:?}",
+            f.main_kind
+        );
         assert!(
             f.main_kind
                 .iter()
@@ -4754,7 +5102,9 @@ pub(crate) mod tests {
             harness: vec![],
             name: "integration-tests".into(),
             named: vec![],
-            failed: vec!["FAIL dir:testenv t".into()], ..Default::default() };
+            failed: vec!["FAIL dir:testenv t".into()],
+            ..Default::default()
+        };
         let mut f = Fake::new(|_, _| false);
         f.bisects = true;
         f.filter = Some(Box::new({
@@ -4786,9 +5136,9 @@ pub(crate) mod tests {
             f.main_kind
         );
         assert!(
-            ops.eject_evidence
-                .iter()
-                .any(|(id, line)| id == "m1" && line.contains("FAIL dir:testenv t") && line.contains("red again on a rerun")),
+            ops.eject_evidence.iter().any(|(id, line)| id == "m1"
+                && line.contains("FAIL dir:testenv t")
+                && line.contains("red again on a rerun")),
             "{:?}",
             ops.eject_evidence
         );
@@ -4800,7 +5150,9 @@ pub(crate) mod tests {
             harness: vec![],
             name: "fence-round-image-preflight".into(),
             named: vec![],
-            failed: vec![], ..Default::default() };
+            failed: vec![],
+            ..Default::default()
+        };
         f.bisects = true;
         f.filter = Some(Box::new({
             let red = red.clone();
@@ -4866,31 +5218,59 @@ pub(crate) mod tests {
     }
 
     fn reds3() -> Vec<String> {
-        vec!["test-00.sh".into(), "test-01.sh".into(), "test-02.sh".into()]
+        vec![
+            "test-00.sh".into(),
+            "test-01.sh".into(),
+            "test-02.sh".into(),
+        ]
     }
 
     fn touching_ops(pairs: &[(&str, &[&str])]) -> Ops {
         let mut ops = Ops::default();
         for (suite, ids) in pairs {
-            ops.touch.insert(suite.to_string(), ids.iter().map(|i| i.to_string()).collect());
+            ops.touch.insert(
+                suite.to_string(),
+                ids.iter().map(|i| i.to_string()).collect(),
+            );
         }
         ops
     }
 
     #[test_id(tw6kay2)]
     #[test]
-    fn a_confirmed_red_whose_suites_only_one_member_touches_ejects_it_without_a_probe_or_a_mender() {
+    fn a_confirmed_red_whose_suites_only_one_member_touches_ejects_it_without_a_probe_or_a_mender()
+    {
         let mut f = Fake::new(|_, _| false);
         f.confirmed = true;
         f.runs_alone = true;
         f.prior_suites = reds3();
-        let mut ops = touching_ops(&[("test-00.sh", &["m1"]), ("test-01.sh", &["m1"]), ("test-02.sh", &["m1"])]);
-        ops.menders = vec![crate::mender::Next::Stop { page: String::new() }];
-        let end = attribute_round(&mut f, &mut ops, &corpus(4), vec![member("m1"), member("m2")], budget6()).unwrap();
+        let mut ops = touching_ops(&[
+            ("test-00.sh", &["m1"]),
+            ("test-01.sh", &["m1"]),
+            ("test-02.sh", &["m1"]),
+        ]);
+        ops.menders = vec![crate::mender::Next::Stop {
+            page: String::new(),
+        }];
+        let end = attribute_round(
+            &mut f,
+            &mut ops,
+            &corpus(4),
+            vec![member("m1"), member("m2")],
+            budget6(),
+        )
+        .unwrap();
         assert_eq!(ops.ejected, vec![("m1".to_string(), reds3())]);
-        assert!(matches!(&end, RoundEnd::Land { members, .. } if members.len() == 1 && members[0].id == "m2"), "{end:?}");
+        assert!(
+            matches!(&end, RoundEnd::Land { members, .. } if members.len() == 1 && members[0].id == "m2"),
+            "{end:?}"
+        );
         assert!(f.alone.is_empty(), "no probe runs: {:?}", f.alone);
-        assert!(f.main_kind.is_empty(), "no corpus or rerun pass: {:?}", f.main_kind);
+        assert!(
+            f.main_kind.is_empty(),
+            "no corpus or rerun pass: {:?}",
+            f.main_kind
+        );
         assert_eq!(ops.menders.len(), 1, "no mender settled");
     }
 
@@ -4903,11 +5283,25 @@ pub(crate) mod tests {
         f.prior_suites = reds3();
         let t: &[&str] = &["m1", "m2"];
         let mut ops = touching_ops(&[("test-00.sh", t), ("test-01.sh", t), ("test-02.sh", t)]);
-        let end = attribute_round(&mut f, &mut ops, &corpus(4), vec![member("m1"), member("m2"), member("m3")], budget6()).unwrap();
+        let end = attribute_round(
+            &mut f,
+            &mut ops,
+            &corpus(4),
+            vec![member("m1"), member("m2"), member("m3")],
+            budget6(),
+        )
+        .unwrap();
         let gone: Vec<&str> = ops.ejected.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!(gone, ["m2"]);
-        assert!(matches!(&end, RoundEnd::Land { members, .. } if members.len() == 2), "{end:?}");
-        assert!(f.alone.iter().all(|(_, t)| !t.contains(&"m3".to_string())), "m3 is no suspect: {:?}", f.alone);
+        assert!(
+            matches!(&end, RoundEnd::Land { members, .. } if members.len() == 2),
+            "{end:?}"
+        );
+        assert!(
+            f.alone.iter().all(|(_, t)| !t.contains(&"m3".to_string())),
+            "m3 is no suspect: {:?}",
+            f.alone
+        );
     }
 
     #[test_id(tsibuun)]
@@ -4918,9 +5312,19 @@ pub(crate) mod tests {
         f.runs_alone = true;
         f.prior_suites = reds3();
         let mut ops = touching_ops(&[]);
-        let end = attribute_round(&mut f, &mut ops, &corpus(4), vec![member("m1"), member("m2")], budget6()).unwrap();
+        let end = attribute_round(
+            &mut f,
+            &mut ops,
+            &corpus(4),
+            vec![member("m1"), member("m2")],
+            budget6(),
+        )
+        .unwrap();
         assert!(ops.ejected.is_empty(), "{:?}", ops.ejected);
-        assert!(matches!(&end, RoundEnd::Blocked(why) if why.starts_with("unattributed red: test-00.sh,test-01.sh,test-02.sh")), "{end:?}");
+        assert!(
+            matches!(&end, RoundEnd::Blocked(why) if why.starts_with("unattributed red: test-00.sh,test-01.sh,test-02.sh")),
+            "{end:?}"
+        );
     }
 
     #[test_id(tmrrtcl)]
@@ -4932,10 +5336,20 @@ pub(crate) mod tests {
         f.prior_suites = reds3();
         let t: &[&str] = &["m1", "m2"];
         let mut ops = touching_ops(&[("test-00.sh", t), ("test-01.sh", t), ("test-02.sh", t)]);
-        let end = attribute_round(&mut f, &mut ops, &corpus(4), vec![member("m1"), member("m2"), member("m3")], budget6()).unwrap();
+        let end = attribute_round(
+            &mut f,
+            &mut ops,
+            &corpus(4),
+            vec![member("m1"), member("m2"), member("m3")],
+            budget6(),
+        )
+        .unwrap();
         let gone: Vec<&str> = ops.ejected.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!(gone, ["m3"]);
-        assert!(matches!(&end, RoundEnd::Land { members, .. } if members.len() == 2), "{end:?}");
+        assert!(
+            matches!(&end, RoundEnd::Land { members, .. } if members.len() == 2),
+            "{end:?}"
+        );
     }
 
     #[test_id(tig5ioo)]
@@ -4946,10 +5360,25 @@ pub(crate) mod tests {
         f.runs_alone = true;
         f.prior_suites = reds3();
         let mut ops = touching_ops(&[]);
-        let end = attribute_round(&mut f, &mut ops, &corpus(4), vec![member("m1"), member("m2")], budget6()).unwrap();
+        let end = attribute_round(
+            &mut f,
+            &mut ops,
+            &corpus(4),
+            vec![member("m1"), member("m2")],
+            budget6(),
+        )
+        .unwrap();
         assert!(ops.ejected.is_empty(), "{:?}", ops.ejected);
-        assert_eq!(f.alone.len(), 3, "one control probe per red suite: {:?}", f.alone);
-        assert!(matches!(&end, RoundEnd::Blocked(why) if why.contains(NOT_IN_PROBE)), "{end:?}");
+        assert_eq!(
+            f.alone.len(),
+            3,
+            "one control probe per red suite: {:?}",
+            f.alone
+        );
+        assert!(
+            matches!(&end, RoundEnd::Blocked(why) if why.contains(NOT_IN_PROBE)),
+            "{end:?}"
+        );
     }
 
     #[test_id(tov3n50)]
@@ -4960,7 +5389,14 @@ pub(crate) mod tests {
         f.runs_alone = true;
         f.prior_suites = reds3();
         let mut ops = touching_ops(&[]);
-        let end = attribute_round(&mut f, &mut ops, &corpus(4), vec![member("m1"), member("m2")], budget6()).unwrap();
+        let end = attribute_round(
+            &mut f,
+            &mut ops,
+            &corpus(4),
+            vec![member("m1"), member("m2")],
+            budget6(),
+        )
+        .unwrap();
         assert!(matches!(end, RoundEnd::BaseRed { .. }), "{end:?}");
         assert!(ops.ejected.is_empty());
     }
@@ -4972,9 +5408,20 @@ pub(crate) mod tests {
         f.needs_runner = true;
         f.prior_suites = reds3();
         let mut ops = touching_ops(&[("test-00.sh", &["m1"])]);
-        attribute_round(&mut f, &mut ops, &corpus(4), vec![member("m1"), member("m2")], budget6()).unwrap();
+        attribute_round(
+            &mut f,
+            &mut ops,
+            &corpus(4),
+            vec![member("m1"), member("m2")],
+            budget6(),
+        )
+        .unwrap();
         assert!(!f.launched.is_empty(), "the attribution ran its jobs");
-        assert!(f.main_kind.iter().all(|(k, _)| *k != MainKind::Corpus), "{:?}", f.main_kind);
+        assert!(
+            f.main_kind.iter().all(|(k, _)| *k != MainKind::Corpus),
+            "{:?}",
+            f.main_kind
+        );
     }
 
     #[test_id(tiss9nc)]
@@ -4984,13 +5431,34 @@ pub(crate) mod tests {
         f.needs_runner = true;
         f.prior_suites = vec!["test-01.sh".into()];
         let mut ops = touching_ops(&[("test-01.sh", &["m1"])]);
-        let end = attribute_round(&mut f, &mut ops, &corpus(4), vec![member("m1"), member("m2")], budget6()).unwrap();
+        let end = attribute_round(
+            &mut f,
+            &mut ops,
+            &corpus(4),
+            vec![member("m1"), member("m2")],
+            budget6(),
+        )
+        .unwrap();
         let gone: Vec<&str> = ops.ejected.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!(gone, ["m1"]);
-        assert!(matches!(&end, RoundEnd::Land { members, .. } if members.len() == 1), "{end:?}");
-        assert!(f.main_kind.iter().all(|(k, _)| *k != MainKind::Corpus), "{:?}", f.main_kind);
+        assert!(
+            matches!(&end, RoundEnd::Land { members, .. } if members.len() == 1),
+            "{end:?}"
+        );
+        assert!(
+            f.main_kind.iter().all(|(k, _)| *k != MainKind::Corpus),
+            "{:?}",
+            f.main_kind
+        );
         let first = &f.launched[0];
-        assert_eq!((first.suite.as_str(), first.purpose.clone(), first.removal.is_empty()), ("test-01.sh", Purpose::Plain, true));
+        assert_eq!(
+            (
+                first.suite.as_str(),
+                first.purpose.clone(),
+                first.removal.is_empty()
+            ),
+            ("test-01.sh", Purpose::Plain, true)
+        );
     }
 
     #[test_id(t81crsn)]
@@ -5000,9 +5468,19 @@ pub(crate) mod tests {
         f.needs_runner = true;
         f.prior_suites = vec!["test-01.sh".into()];
         let mut ops = touching_ops(&[("test-01.sh", &["m1"])]);
-        let end = attribute_round(&mut f, &mut ops, &corpus(4), vec![member("m1"), member("m2")], budget6()).unwrap();
+        let end = attribute_round(
+            &mut f,
+            &mut ops,
+            &corpus(4),
+            vec![member("m1"), member("m2")],
+            budget6(),
+        )
+        .unwrap();
         assert!(ops.ejected.is_empty(), "{:?}", ops.ejected);
-        assert!(matches!(&end, RoundEnd::Land { members, .. } if members.len() == 2), "{end:?}");
+        assert!(
+            matches!(&end, RoundEnd::Land { members, .. } if members.len() == 2),
+            "{end:?}"
+        );
     }
 
     #[test_id(tt8x3f8)]
@@ -5058,7 +5536,11 @@ pub(crate) mod tests {
     }
 
     fn spike_deadline() -> DeadlineRed {
-        DeadlineRed { case: 1, secs: 45, load: Some("load1 75.2 on 32 cores".into()) }
+        DeadlineRed {
+            case: 1,
+            secs: 45,
+            load: Some("load1 75.2 on 32 cores".into()),
+        }
     }
 
     fn deadline_corpus() -> Vec<String> {
@@ -5066,7 +5548,17 @@ pub(crate) mod tests {
     }
 
     fn run_sole(f: &mut Fake, ops: &mut Ops) -> RoundEnd {
-        attribute_round(f, ops, &deadline_corpus(), vec![member("m1")], Budget { slots: 6, maxpar: 2 }).unwrap()
+        attribute_round(
+            f,
+            ops,
+            &deadline_corpus(),
+            vec![member("m1")],
+            Budget {
+                slots: 6,
+                maxpar: 2,
+            },
+        )
+        .unwrap()
     }
 
     #[test_id(trxhy00)]
@@ -5094,19 +5586,26 @@ pub(crate) mod tests {
         let mut ops = touching_ops(&[("test-spike.sh", &["m1"])]);
         let end = run_sole(&mut f, &mut ops);
         assert!(matches!(end, RoundEnd::Emptied(_)), "{end:?}");
-        assert_eq!(ops.ejected, vec![("m1".to_string(), vec!["test-spike.sh".to_string()])]);
+        assert_eq!(
+            ops.ejected,
+            vec![("m1".to_string(), vec!["test-spike.sh".to_string()])]
+        );
     }
 
     #[test_id(t353gfj)]
     #[test]
-    fn a_sole_member_with_an_untouched_deadline_red_and_an_ordinary_red_is_ejected_on_the_ordinary_one_only() {
+    fn a_sole_member_with_an_untouched_deadline_red_and_an_ordinary_red_is_ejected_on_the_ordinary_one_only(
+    ) {
         let mut f = Fake::new(|_, _| false);
         f.prior_suites = vec!["test-01.sh".into(), "test-spike.sh".into()];
         f.deadlines.insert("test-spike.sh".into(), spike_deadline());
         let mut ops = touching_ops(&[("test-01.sh", &["m1"])]);
         let end = run_sole(&mut f, &mut ops);
         assert!(matches!(end, RoundEnd::Emptied(_)), "{end:?}");
-        assert_eq!(ops.ejected, vec![("m1".to_string(), vec!["test-01.sh".to_string()])]);
+        assert_eq!(
+            ops.ejected,
+            vec![("m1".to_string(), vec!["test-01.sh".to_string()])]
+        );
     }
 
     #[test_id(t32bd4p)]
@@ -5117,7 +5616,10 @@ pub(crate) mod tests {
         let mut ops = touching_ops(&[("test-01.sh", &["m1"])]);
         let end = run_sole(&mut f, &mut ops);
         assert!(matches!(end, RoundEnd::Emptied(_)), "{end:?}");
-        assert_eq!(ops.ejected, vec![("m1".to_string(), vec!["test-01.sh".to_string()])]);
+        assert_eq!(
+            ops.ejected,
+            vec![("m1".to_string(), vec!["test-01.sh".to_string()])]
+        );
     }
 
     #[test_id(t8w4snn)]
@@ -5364,11 +5866,27 @@ pub(crate) mod tests {
     #[test]
     fn a_returned_member_is_ejected_with_the_diagnosis_and_no_probe_runs() {
         let (mut f, mut ops, round) = six_members_with_a_return_of_m3();
-        let end = attribute_round(&mut f, &mut ops, &["test-spike.sh".to_string()], round, budget6()).unwrap();
-        assert!(f.alone.is_empty() && f.probes.is_empty(), "{:?} {:?}", f.alone, f.probes);
+        let end = attribute_round(
+            &mut f,
+            &mut ops,
+            &["test-spike.sh".to_string()],
+            round,
+            budget6(),
+        )
+        .unwrap();
+        assert!(
+            f.alone.is_empty() && f.probes.is_empty(),
+            "{:?} {:?}",
+            f.alone,
+            f.probes
+        );
         assert_eq!(ops.returned.len(), 1);
         assert_eq!(ops.returned[0].0, "m3");
-        assert!(ops.returned[0].1.contains("bad at x.rs:9"), "{:?}", ops.returned);
+        assert!(
+            ops.returned[0].1.contains("bad at x.rs:9"),
+            "{:?}",
+            ops.returned
+        );
         let gone: Vec<&str> = ops.ejected.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!(gone, ["m3"]);
         match end {
@@ -5379,10 +5897,20 @@ pub(crate) mod tests {
 
     #[test_id(tt5vvta)]
     #[test]
-    fn a_returned_member_is_ejected_though_the_suite_would_stay_red_without_it_and_nobody_else_leaves() {
+    fn a_returned_member_is_ejected_though_the_suite_would_stay_red_without_it_and_nobody_else_leaves(
+    ) {
         let (mut f, mut ops, round) = six_members_with_a_return_of_m3();
-        f.red = Box::new(|s, tree| s == "test-spike.sh" && (tree.contains("m3") || tree.contains("m5")));
-        let end = attribute_round(&mut f, &mut ops, &["test-spike.sh".to_string()], round, budget6()).unwrap();
+        f.red = Box::new(|s, tree| {
+            s == "test-spike.sh" && (tree.contains("m3") || tree.contains("m5"))
+        });
+        let end = attribute_round(
+            &mut f,
+            &mut ops,
+            &["test-spike.sh".to_string()],
+            round,
+            budget6(),
+        )
+        .unwrap();
         assert!(f.alone.is_empty(), "{:?}", f.alone);
         let gone: Vec<&str> = ops.ejected.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!(gone, ["m3"]);
@@ -5394,8 +5922,20 @@ pub(crate) mod tests {
     fn a_returned_member_is_ejected_when_no_run_could_tell_whether_the_suite_is_green_without_it() {
         let (mut f, mut ops, round) = six_members_with_a_return_of_m3();
         f.runs_alone = false;
-        let _ = attribute_round(&mut f, &mut ops, &["test-spike.sh".to_string()], round, budget6());
-        assert_eq!(ops.returned.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["m3"]);
+        let _ = attribute_round(
+            &mut f,
+            &mut ops,
+            &["test-spike.sh".to_string()],
+            round,
+            budget6(),
+        );
+        assert_eq!(
+            ops.returned
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>(),
+            ["m3"]
+        );
     }
 
     #[test_id(tl3r3ep)]
@@ -5403,9 +5943,21 @@ pub(crate) mod tests {
     fn a_return_naming_a_member_outside_the_round_is_not_probed() {
         let (mut f, mut ops, round) = six_members_with_a_return_of_m3();
         ops.attributed_returns = vec![returned_failure("test-spike.sh", "gone")];
-        let _ = attribute_round(&mut f, &mut ops, &["test-spike.sh".to_string()], round, budget6());
+        let _ = attribute_round(
+            &mut f,
+            &mut ops,
+            &["test-spike.sh".to_string()],
+            round,
+            budget6(),
+        );
         assert!(ops.returned.is_empty());
-        assert!(f.alone.iter().all(|(_, t)| t.len() != 6 - 1 || t.contains(&"m3".to_string())), "{:?}", f.alone);
+        assert!(
+            f.alone
+                .iter()
+                .all(|(_, t)| t.len() != 6 - 1 || t.contains(&"m3".to_string())),
+            "{:?}",
+            f.alone
+        );
     }
 
     #[test_id(t22v71w)]
@@ -5417,8 +5969,17 @@ pub(crate) mod tests {
             name: "spira-lint".into(),
             named: vec![],
             failed: vec![],
-            harness: vec![], ..Default::default() });
-        let end = attribute_round(&mut f, &mut ops, &["test-spike.sh".to_string()], round, budget6()).unwrap();
+            harness: vec![],
+            ..Default::default()
+        });
+        let end = attribute_round(
+            &mut f,
+            &mut ops,
+            &["test-spike.sh".to_string()],
+            round,
+            budget6(),
+        )
+        .unwrap();
         assert!(f.probes.is_empty(), "{:?}", f.probes);
         assert_eq!(ops.returned[0].0, "m3");
         assert!(matches!(end, RoundEnd::Land { members, .. } if members.len() == 5));
@@ -5429,9 +5990,18 @@ pub(crate) mod tests {
     fn a_returned_filter_that_was_not_red_is_not_probed() {
         let (mut f, mut ops, round) = six_members_with_a_return_of_m3();
         ops.attributed_returns = vec![returned_failure("spira-lint", "m3")];
-        let _ = attribute_round(&mut f, &mut ops, &["test-spike.sh".to_string()], round, budget6());
+        let _ = attribute_round(
+            &mut f,
+            &mut ops,
+            &["test-spike.sh".to_string()],
+            round,
+            budget6(),
+        );
         assert!(ops.returned.is_empty(), "{:?}", ops.returned);
-        assert!(f.probes.iter().all(|t| t.len() != 5 || t.contains(&"m3".to_string())));
+        assert!(f
+            .probes
+            .iter()
+            .all(|t| t.len() != 5 || t.contains(&"m3".to_string())));
     }
 
     fn slow_a_and_a_return_at_30(
@@ -5789,7 +6359,9 @@ pub(crate) mod tests {
                         "member={culprit} ffx-vocabulary: dwarf/src/lib.rs:26: the term \"banned\""
                     ),
                 )],
-                failed: vec![], ..Default::default() })
+                failed: vec![],
+                ..Default::default()
+            })
         })
     }
 
@@ -5804,7 +6376,9 @@ pub(crate) mod tests {
                 harness: vec![],
                 name: "unit-tests".into(),
                 named: vec![],
-                failed: FAILING.iter().map(|l| l.to_string()).collect(), ..Default::default() })
+                failed: FAILING.iter().map(|l| l.to_string()).collect(),
+                ..Default::default()
+            })
         })
     }
 
@@ -5870,7 +6444,10 @@ pub(crate) mod tests {
             ops.ejected,
             vec![("m4".to_string(), vec!["unit-tests".to_string()])]
         );
-        assert!(!f.probes.is_empty(), "a mapped red is probed before it ejects");
+        assert!(
+            !f.probes.is_empty(),
+            "a mapped red is probed before it ejects"
+        );
         let note = &ops.eject_evidence[0].1;
         assert!(
             note.contains("mapped by package") && FAILING.iter().all(|l| note.contains(l)),
@@ -5882,7 +6459,8 @@ pub(crate) mod tests {
         );
     }
 
-    const CONFIG_FAILING: &str = "FAIL spira-config runes::tests::the_shipped_runes_declare_build_disk";
+    const CONFIG_FAILING: &str =
+        "FAIL spira-config runes::tests::the_shipped_runes_declare_build_disk";
 
     fn config_red_when(culprit: &'static str) -> FilterFn {
         Box::new(move |tree| {
@@ -5890,7 +6468,9 @@ pub(crate) mod tests {
                 harness: vec![],
                 name: "unit-tests".into(),
                 named: vec![],
-                failed: vec![CONFIG_FAILING.to_string()], ..Default::default() })
+                failed: vec![CONFIG_FAILING.to_string()],
+                ..Default::default()
+            })
         })
     }
 
@@ -5963,7 +6543,9 @@ pub(crate) mod tests {
         );
         assert!(!f.probes.is_empty());
         assert!(
-            ops.eject_evidence[0].1.contains("spira/runes/disabled/qa.rune"),
+            ops.eject_evidence[0]
+                .1
+                .contains("spira/runes/disabled/qa.rune"),
             "{}",
             ops.eject_evidence[0].1
         );
@@ -5989,7 +6571,11 @@ pub(crate) mod tests {
             ops.ejected,
             vec![("m3".to_string(), vec!["unit-tests".to_string()])]
         );
-        assert!(f.probes.iter().any(|p| p == &["m1".to_string()]), "{:?}", f.probes);
+        assert!(
+            f.probes.iter().any(|p| p == &["m1".to_string()]),
+            "{:?}",
+            f.probes
+        );
         assert!(matches!(end, RoundEnd::Land { ref members, .. } if members.len() == 2));
     }
 
@@ -6002,7 +6588,9 @@ pub(crate) mod tests {
                 harness: vec![],
                 name: "unit-tests".into(),
                 named: vec![],
-                failed: vec![RELEASE_FAILING.to_string()], ..Default::default() })
+                failed: vec![RELEASE_FAILING.to_string()],
+                ..Default::default()
+            })
         })
     }
 
@@ -6094,7 +6682,10 @@ pub(crate) mod tests {
             graph: Some(release_graph()),
             diffs: vec![
                 diff_paths("m1", &["spira-config/src/x.rs"]),
-                diff_paths("m2", &["spira-runtime/src/f.rs", "spira/conf.d/SPIRA_TASK_MODES"]),
+                diff_paths(
+                    "m2",
+                    &["spira-runtime/src/f.rs", "spira/conf.d/SPIRA_TASK_MODES"],
+                ),
             ],
             ..Ops::default()
         };
@@ -6132,7 +6723,11 @@ pub(crate) mod tests {
             vec![("m2".to_string(), vec!["unit-tests".to_string()])]
         );
         assert!(!f.probes.is_empty(), "the suspects are probed");
-        assert_eq!(f.probes[0].len(), 4, "the control probe runs the full membership first");
+        assert_eq!(
+            f.probes[0].len(),
+            4,
+            "the control probe runs the full membership first"
+        );
         assert!(
             f.probes[1..]
                 .iter()
@@ -6151,7 +6746,10 @@ pub(crate) mod tests {
         let mut ops = two_suspects();
         let end = attribute_round(&mut f, &mut ops, &corpus(3), four(), budget6()).unwrap();
         assert!(ops.ejected.is_empty(), "{:?}", ops.ejected);
-        assert!(matches!(end, RoundEnd::Faulted(_)), "no verdict from the control probe: {end:?}");
+        assert!(
+            matches!(end, RoundEnd::Faulted(_)),
+            "no verdict from the control probe: {end:?}"
+        );
     }
 
     const SANDBOX_FAILING: [&str; 2] = [
@@ -6159,7 +6757,11 @@ pub(crate) mod tests {
         "FAIL testenv::test_sandbox around_without_the_command_on_path_is_no_verdict_and_names_the_path",
     ];
 
-    fn moved_between_runners(red_on: Option<&str>, green_on: Option<&str>, host: Option<bool>) -> (Fake, Ops, RoundEnd) {
+    fn moved_between_runners(
+        red_on: Option<&str>,
+        green_on: Option<&str>,
+        host: Option<bool>,
+    ) -> (Fake, Ops, RoundEnd) {
         let mut f = Fake::new(|_, _| false);
         f.bisects = false;
         f.filter = Some(release_red_when("m2"));
@@ -6179,21 +6781,41 @@ pub(crate) mod tests {
 
     #[test_id(tbylehh)]
     #[test]
-    fn a_unit_red_on_another_runner_than_its_last_green_that_is_green_on_the_host_charges_nobody_and_files_the_difference() {
+    fn a_unit_red_on_another_runner_than_its_last_green_that_is_green_on_the_host_charges_nobody_and_files_the_difference(
+    ) {
         let (f, ops, end) = moved_between_runners(Some("ec2"), Some("host"), Some(true));
         match end {
-            RoundEnd::RunnerDifference { tests, red_on, green_on } => {
-                assert!(SANDBOX_FAILING.iter().all(|t| tests.iter().any(|x| x == t)), "{tests:?}");
+            RoundEnd::RunnerDifference {
+                tests,
+                red_on,
+                green_on,
+            } => {
+                assert!(
+                    SANDBOX_FAILING.iter().all(|t| tests.iter().any(|x| x == t)),
+                    "{tests:?}"
+                );
                 assert_eq!((red_on.as_str(), green_on.as_str()), ("ec2", "host"));
             }
             other => panic!("{other:?}"),
         }
         assert!(ops.ejected.is_empty(), "{:?}", ops.ejected);
-        let [(kind, said)] = &ops.incidents[..] else { panic!("{:?}", ops.incidents) };
+        let [(kind, said)] = &ops.incidents[..] else {
+            panic!("{:?}", ops.incidents)
+        };
         assert_eq!(kind, "runner-difference");
         let said = said.join(" ");
-        assert!(said.contains("around_finds_the_cargo") && said.contains("around_without_the_command") && said.contains("ec2") && said.contains("host"), "{said}");
-        assert_eq!(f.host_asked, vec![vec!["m1".to_string(), "m2".to_string()]], "the control ran once on the host, on the full membership");
+        assert!(
+            said.contains("around_finds_the_cargo")
+                && said.contains("around_without_the_command")
+                && said.contains("ec2")
+                && said.contains("host"),
+            "{said}"
+        );
+        assert_eq!(
+            f.host_asked,
+            vec![vec!["m1".to_string(), "m2".to_string()]],
+            "the control ran once on the host, on the full membership"
+        );
     }
 
     #[test_id(taj3dlo)]
@@ -6202,7 +6824,12 @@ pub(crate) mod tests {
         let (_, ops, end) = moved_between_runners(Some("ec2"), Some("host"), None);
         assert!(ops.ejected.is_empty());
         match end {
-            RoundEnd::Faulted(why) => assert!(why.contains("gave no verdict twice") && why.contains("ec2") && why.contains("host"), "{why}"),
+            RoundEnd::Faulted(why) => assert!(
+                why.contains("gave no verdict twice")
+                    && why.contains("ec2")
+                    && why.contains("host"),
+                "{why}"
+            ),
             other => panic!("{other:?}"),
         }
     }
@@ -6211,17 +6838,40 @@ pub(crate) mod tests {
     #[test]
     fn a_unit_red_on_another_runner_that_is_red_on_the_host_goes_on_attributing_there() {
         let (f, ops, end) = moved_between_runners(Some("ec2"), Some("host"), Some(false));
-        assert!(!matches!(end, RoundEnd::RunnerDifference { .. } | RoundEnd::Faulted(_)), "{end:?}");
-        assert!(ops.incidents.iter().all(|(k, _)| k != "runner-difference"), "{:?}", ops.incidents);
-        assert!(f.host_asked.len() > 1, "the probes after the control are asked on the host too: {:?}", f.host_asked);
+        assert!(
+            !matches!(
+                end,
+                RoundEnd::RunnerDifference { .. } | RoundEnd::Faulted(_)
+            ),
+            "{end:?}"
+        );
+        assert!(
+            ops.incidents.iter().all(|(k, _)| k != "runner-difference"),
+            "{:?}",
+            ops.incidents
+        );
+        assert!(
+            f.host_asked.len() > 1,
+            "the probes after the control are asked on the host too: {:?}",
+            f.host_asked
+        );
     }
 
     #[test_id(tkkft9t)]
     #[test]
-    fn a_unit_red_on_the_runner_of_its_last_green_or_with_either_runner_unrecorded_asks_no_host_probe() {
-        for (red_on, green_on) in [(Some("host"), Some("host")), (None, Some("host")), (Some("ec2"), None), (None, None)] {
+    fn a_unit_red_on_the_runner_of_its_last_green_or_with_either_runner_unrecorded_asks_no_host_probe(
+    ) {
+        for (red_on, green_on) in [
+            (Some("host"), Some("host")),
+            (None, Some("host")),
+            (Some("ec2"), None),
+            (None, None),
+        ] {
             let (f, _, end) = moved_between_runners(red_on, green_on, Some(true));
-            assert!(matches!(end, RoundEnd::Faulted(ref why) if why.contains("gave no verdict twice")), "{red_on:?} {green_on:?}: {end:?}");
+            assert!(
+                matches!(end, RoundEnd::Faulted(ref why) if why.contains("gave no verdict twice")),
+                "{red_on:?} {green_on:?}: {end:?}"
+            );
             assert!(f.host_asked.is_empty(), "{red_on:?} {green_on:?}");
         }
     }
@@ -6255,9 +6905,17 @@ pub(crate) mod tests {
     #[test]
     fn a_faulted_control_charges_the_one_member_whose_diff_adds_the_assertions_line() {
         let (end, ops) = faulted_unit_red_adding("+other = 1\n", &format!("+{SKIP_LINE}\n"));
-        assert_eq!(ops.ejected, vec![("m3".to_string(), vec!["unit-tests".to_string()])]);
+        assert_eq!(
+            ops.ejected,
+            vec![("m3".to_string(), vec!["unit-tests".to_string()])]
+        );
         let note = &ops.eject_evidence[0].1;
-        assert!(note.contains(SKIP_LINE) && note.contains("config-delta") && note.contains("shipped_delta_carries"), "{note}");
+        assert!(
+            note.contains(SKIP_LINE)
+                && note.contains("config-delta")
+                && note.contains("shipped_delta_carries"),
+            "{note}"
+        );
         assert!(!matches!(end, RoundEnd::Faulted(_)), "{end:?}");
     }
 
@@ -6277,8 +6935,15 @@ pub(crate) mod tests {
         assert!(ops.ejected.is_empty(), "{:?}", ops.ejected);
         match end {
             RoundEnd::Faulted(why) => {
-                assert!(why.contains("spira/conf.d/SPIRA_TASK_MODES") && why.contains("spira/config-delta.d/m3.toml"), "{why}");
-                assert!(why.contains("queue round eject b-now <id> repo-x --by concierge --reason"), "{why}");
+                assert!(
+                    why.contains("spira/conf.d/SPIRA_TASK_MODES")
+                        && why.contains("spira/config-delta.d/m3.toml"),
+                    "{why}"
+                );
+                assert!(
+                    why.contains("queue round eject b-now <id> repo-x --by concierge --reason"),
+                    "{why}"
+                );
             }
             other => panic!("{other:?}"),
         }
@@ -6294,7 +6959,11 @@ pub(crate) mod tests {
         let mut ops = two_suspects();
         let end = attribute_round(&mut f, &mut ops, &corpus(3), four(), budget6()).unwrap();
         match end {
-            RoundEnd::Faulted(why) => assert!(why.contains("gave no verdict twice") && why.contains("b1 unit [m1,m2]: no round-vm is running"), "{why}"),
+            RoundEnd::Faulted(why) => assert!(
+                why.contains("gave no verdict twice")
+                    && why.contains("b1 unit [m1,m2]: no round-vm is running"),
+                "{why}"
+            ),
             other => panic!("{other:?}"),
         }
     }
@@ -6364,7 +7033,9 @@ pub(crate) mod tests {
                 harness: vec![],
                 name: "unit-tests".into(),
                 named: vec![],
-                failed: vec![FAILING[0].to_string()], ..Default::default() })
+                failed: vec![FAILING[0].to_string()],
+                ..Default::default()
+            })
         }));
         let mut ops = Ops {
             graph: Some(loom_graph()),
@@ -6404,8 +7075,21 @@ pub(crate) mod tests {
     }
 
     fn unreached_round(f: &mut Fake, members: Vec<Member>) -> (RoundEnd, Ops) {
-        let mut ops = Ops { graph: Some(loom_graph()), ..Ops::default() };
-        let end = attribute_round(f, &mut ops, &corpus(3), members, Budget { slots: 6, maxpar: 2 }).unwrap();
+        let mut ops = Ops {
+            graph: Some(loom_graph()),
+            ..Ops::default()
+        };
+        let end = attribute_round(
+            f,
+            &mut ops,
+            &corpus(3),
+            members,
+            Budget {
+                slots: 6,
+                maxpar: 2,
+            },
+        )
+        .unwrap();
         (end, ops)
     }
 
@@ -6417,19 +7101,29 @@ pub(crate) mod tests {
             let (end, ops) = unreached_round(&mut f, members);
             assert!(ops.ejected.is_empty(), "{:?}", ops.ejected);
             assert!(matches!(end, RoundEnd::BaseRed { .. }), "{end:?}");
-            assert!(f.scoped.iter().any(|s| s == &["gate=gate::tests::a_test"]), "{:?}", f.scoped);
+            assert!(
+                f.scoped.iter().any(|s| s == &["gate=gate::tests::a_test"]),
+                "{:?}",
+                f.scoped
+            );
         }
     }
 
     #[test_id(tk00lep)]
     #[test]
-    fn a_red_no_member_reaches_that_the_base_runs_green_ejects_the_only_member_naming_the_base_run() {
+    fn a_red_no_member_reaches_that_the_base_runs_green_ejects_the_only_member_naming_the_base_run()
+    {
         let mut f = unreached_unit_red(false);
         let (end, ops) = unreached_round(&mut f, vec![member("m1")]);
         assert!(matches!(end, RoundEnd::Emptied(_)), "{end:?}");
-        assert_eq!(ops.ejected, vec![("m1".to_string(), vec!["unit-tests".to_string()])]);
+        assert_eq!(
+            ops.ejected,
+            vec![("m1".to_string(), vec!["unit-tests".to_string()])]
+        );
         assert!(
-            ops.eject_evidence.iter().any(|(id, l)| id == "m1" && l.contains("ran green on the base")),
+            ops.eject_evidence
+                .iter()
+                .any(|(id, l)| id == "m1" && l.contains("ran green on the base")),
             "{:?}",
             ops.eject_evidence
         );
@@ -6445,7 +7139,9 @@ pub(crate) mod tests {
                 harness: vec![],
                 name: "integration-tests".into(),
                 named: vec![],
-                failed: vec![FAILING[0].to_string()], ..Default::default() })
+                failed: vec![FAILING[0].to_string()],
+                ..Default::default()
+            })
         }));
         let mut ops = Ops {
             graph: Some(loom_graph()),
@@ -6475,7 +7171,9 @@ pub(crate) mod tests {
                 harness: vec![],
                 name: "unit-tests".into(),
                 named: vec![],
-                failed: vec![FAILING[0].to_string()], ..Default::default() })
+                failed: vec![FAILING[0].to_string()],
+                ..Default::default()
+            })
         }));
         let mut ops = Ops {
             graph: Some(loom_graph()),
@@ -6590,15 +7288,37 @@ pub(crate) mod tests {
 
     const E0004: &str = "error[E0004]: non-exhaustive patterns: `Alone::Flipped` not covered\n --> batcher/src/x.rs:10:5\n";
 
-    fn run_prior_build(prior: &str, diffs: Vec<MemberDiff>, members: Vec<Member>) -> (Fake, Ops, RoundEnd) {
+    fn run_prior_build(
+        prior: &str,
+        diffs: Vec<MemberDiff>,
+        members: Vec<Member>,
+    ) -> (Fake, Ops, RoundEnd) {
         run_prior_build_over(&corpus(3), prior, diffs, members)
     }
 
-    fn run_prior_build_over(suites: &[String], prior: &str, diffs: Vec<MemberDiff>, members: Vec<Member>) -> (Fake, Ops, RoundEnd) {
+    fn run_prior_build_over(
+        suites: &[String],
+        prior: &str,
+        diffs: Vec<MemberDiff>,
+        members: Vec<Member>,
+    ) -> (Fake, Ops, RoundEnd) {
         let mut f = Fake::new(|_, _| false);
         f.prior_build = Some(prior.to_string());
-        let mut ops = Ops { diffs, ..Ops::default() };
-        let end = attribute_round(&mut f, &mut ops, suites, members, Budget { slots: 6, maxpar: 2 }).unwrap();
+        let mut ops = Ops {
+            diffs,
+            ..Ops::default()
+        };
+        let end = attribute_round(
+            &mut f,
+            &mut ops,
+            suites,
+            members,
+            Budget {
+                slots: 6,
+                maxpar: 2,
+            },
+        )
+        .unwrap();
         (f, ops, end)
     }
 
@@ -6607,13 +7327,28 @@ pub(crate) mod tests {
     fn a_prior_build_red_at_a_file_one_member_changes_ejects_it_without_a_main_run() {
         let (f, ops, end) = run_prior_build(
             E0004,
-            vec![md("m1", "batcher/src/x.rs", "+x\n"), md("m2", "doc/y.md", "+q\n")],
+            vec![
+                md("m1", "batcher/src/x.rs", "+x\n"),
+                md("m2", "doc/y.md", "+q\n"),
+            ],
             vec![member("m1"), member("m2")],
         );
-        let RoundEnd::Land { members, .. } = end else { panic!("{end:?}") };
-        assert_eq!(members.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), vec!["m2"]);
-        assert_eq!(ops.ejected, vec![("m1".to_string(), vec![WORKSPACE_BUILD.to_string()])]);
-        assert!(ops.eject_evidence[0].1.contains("E0004"), "{:?}", ops.eject_evidence);
+        let RoundEnd::Land { members, .. } = end else {
+            panic!("{end:?}")
+        };
+        assert_eq!(
+            members.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            vec!["m2"]
+        );
+        assert_eq!(
+            ops.ejected,
+            vec![("m1".to_string(), vec![WORKSPACE_BUILD.to_string()])]
+        );
+        assert!(
+            ops.eject_evidence[0].1.contains("E0004"),
+            "{:?}",
+            ops.eject_evidence
+        );
         assert!(f.main_kind.is_empty(), "{:?}", f.main_kind);
     }
 
@@ -6630,9 +7365,17 @@ pub(crate) mod tests {
             ],
             vec![member("m1"), member("m2"), member("m3")],
         );
-        let RoundEnd::Land { members, .. } = end else { panic!("{end:?}") };
-        assert_eq!(members.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), vec!["m1", "m3"]);
-        assert_eq!(ops.ejected, vec![("m2".to_string(), vec![WORKSPACE_BUILD.to_string()])]);
+        let RoundEnd::Land { members, .. } = end else {
+            panic!("{end:?}")
+        };
+        assert_eq!(
+            members.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            vec!["m1", "m3"]
+        );
+        assert_eq!(
+            ops.ejected,
+            vec![("m2".to_string(), vec![WORKSPACE_BUILD.to_string()])]
+        );
         assert!(f.main_kind.is_empty(), "{:?}", f.main_kind);
     }
 
@@ -6654,10 +7397,16 @@ pub(crate) mod tests {
         let out = "round image build failed\n";
         let (f, ops, end) = run_prior_build(
             out,
-            vec![md("m1", buildattr::RECIPE_PATHS[0], "+x\n"), md("m2", "doc/y.md", "+q\n")],
+            vec![
+                md("m1", buildattr::RECIPE_PATHS[0], "+x\n"),
+                md("m2", "doc/y.md", "+q\n"),
+            ],
             vec![member("m1"), member("m2")],
         );
-        assert!(matches!(end, RoundEnd::Land { ref members, .. } if members.len() == 1), "{end:?}");
+        assert!(
+            matches!(end, RoundEnd::Land { ref members, .. } if members.len() == 1),
+            "{end:?}"
+        );
         assert_eq!(ops.ejected[0].0, "m1");
         assert!(f.main_kind.is_empty());
     }
@@ -6667,14 +7416,24 @@ pub(crate) mod tests {
     fn a_one_member_round_with_a_prior_build_red_ejects_it_on_the_first_error() {
         let (f, ops, end) = run_prior_build(E0004, vec![], vec![member("m1")]);
         assert!(matches!(end, RoundEnd::Emptied(_)), "{end:?}");
-        assert!(ops.eject_evidence[0].1.contains("E0004"), "{:?}", ops.eject_evidence);
+        assert!(
+            ops.eject_evidence[0].1.contains("E0004"),
+            "{:?}",
+            ops.eject_evidence
+        );
         assert!(f.main_kind.is_empty());
     }
 
     #[test_id(tejpbxu)]
     #[test]
-    fn a_prior_build_red_that_names_nobody_with_no_suite_to_rerun_files_the_incident_and_lands_nothing() {
-        let (_, ops, end) = run_prior_build_over(&[], E0004, vec![md("m1", "doc/x.md", "+x\n"), md("m2", "doc/y.md", "+q\n")], vec![member("m1"), member("m2")]);
+    fn a_prior_build_red_that_names_nobody_with_no_suite_to_rerun_files_the_incident_and_lands_nothing(
+    ) {
+        let (_, ops, end) = run_prior_build_over(
+            &[],
+            E0004,
+            vec![md("m1", "doc/x.md", "+x\n"), md("m2", "doc/y.md", "+q\n")],
+            vec![member("m1"), member("m2")],
+        );
         assert!(matches!(end, RoundEnd::Blocked(_)), "{end:?}");
         assert!(ops.ejected.is_empty(), "{:?}", ops.ejected);
         assert_eq!(ops.incidents.len(), 1, "{:?}", ops.incidents);
@@ -6684,8 +7443,12 @@ pub(crate) mod tests {
     #[test]
     fn a_prior_build_red_that_ejects_every_member_ends_the_round_emptied() {
         let both = format!("{E0004}{}", E0004.replace("src/x.rs", "src/z.rs"));
-        let diffs = vec![md("m1", "batcher/src/x.rs", "+x\n"), md("m2", "batcher/src/z.rs", "+q\n")];
-        let (_, ops, end) = run_prior_build_over(&[], &both, diffs, vec![member("m1"), member("m2")]);
+        let diffs = vec![
+            md("m1", "batcher/src/x.rs", "+x\n"),
+            md("m2", "batcher/src/z.rs", "+q\n"),
+        ];
+        let (_, ops, end) =
+            run_prior_build_over(&[], &both, diffs, vec![member("m1"), member("m2")]);
         assert!(matches!(end, RoundEnd::Emptied(_)), "{end:?}");
         assert_eq!(ops.ejected.len(), 2, "{:?}", ops.ejected);
     }
@@ -6696,7 +7459,12 @@ pub(crate) mod tests {
         let diffs = vec![md("m1", "flake.nix", "+x\n"), md("m2", "doc/y.md", "+q\n")];
         let mut stacked = member("m2");
         stacked.stack.insert("m1".into(), "tip".into());
-        let (_, ops, end) = run_prior_build_over(&[], "round image build 7 failed", diffs, vec![member("m1"), stacked]);
+        let (_, ops, end) = run_prior_build_over(
+            &[],
+            "round image build 7 failed",
+            diffs,
+            vec![member("m1"), stacked],
+        );
         assert!(matches!(end, RoundEnd::Emptied(_)), "{end:?}");
         assert!(ops.incidents.is_empty(), "{:?}", ops.incidents);
     }
@@ -7594,7 +8362,9 @@ pub(crate) mod tests {
                     harness: vec![],
                     name: "unit-tests".into(),
                     named: vec![],
-                    failed: vec![], ..Default::default() })
+                    failed: vec![],
+                    ..Default::default()
+                })
         })
     }
 
@@ -7642,7 +8412,9 @@ pub(crate) mod tests {
                 name: "spira-lint".into(),
                 named: vec![],
                 failed: vec![],
-                harness: vec![line.clone()], ..Default::default() })
+                harness: vec![line.clone()],
+                ..Default::default()
+            })
         }));
         let mut ops = Ops::default();
         let end = attribute_round(
@@ -7658,13 +8430,20 @@ pub(crate) mod tests {
         .unwrap();
         match end {
             RoundEnd::Faulted(why) => assert!(
-                why.contains("harness fault") && why.contains("config-delta-folded") && why.contains(sha),
+                why.contains("harness fault")
+                    && why.contains("config-delta-folded")
+                    && why.contains(sha),
                 "{why}"
             ),
             other => panic!("{other:?}"),
         }
         assert!(ops.ejected.is_empty(), "{:?}", ops.ejected);
-        assert_eq!(ops.incidents.first().map(|(k, _)| k.as_str()), Some("harness"), "{:?}", ops.incidents);
+        assert_eq!(
+            ops.incidents.first().map(|(k, _)| k.as_str()),
+            Some("harness"),
+            "{:?}",
+            ops.incidents
+        );
         assert!(f.probes.is_empty(), "{:?}", f.probes);
     }
 
@@ -7679,7 +8458,9 @@ pub(crate) mod tests {
             name: "spira-lint".into(),
             named: vec![],
             failed: vec![],
-            harness: vec![line], ..Default::default() });
+            harness: vec![line],
+            ..Default::default()
+        });
         let mut ops = Ops::default();
         let end = attribute_round(
             &mut f,
@@ -7694,13 +8475,20 @@ pub(crate) mod tests {
         .unwrap();
         match end {
             RoundEnd::Faulted(why) => assert!(
-                why.contains("harness fault") && why.contains("config-delta-folded") && why.contains(sha),
+                why.contains("harness fault")
+                    && why.contains("config-delta-folded")
+                    && why.contains(sha),
                 "{why}"
             ),
             other => panic!("{other:?}"),
         }
         assert!(ops.ejected.is_empty(), "{:?}", ops.ejected);
-        assert_eq!(ops.incidents.first().map(|(k, _)| k.as_str()), Some("harness"), "{:?}", ops.incidents);
+        assert_eq!(
+            ops.incidents.first().map(|(k, _)| k.as_str()),
+            Some("harness"),
+            "{:?}",
+            ops.incidents
+        );
         assert!(f.probes.is_empty(), "{:?}", f.probes);
     }
 
@@ -7735,12 +8523,28 @@ pub(crate) mod tests {
     fn a_base_red_filter_end_names_where_the_base_probe_kept_its_output() {
         let mut f = Fake::new(|_, _| false);
         f.filter = Some(Box::new(|_| {
-            Some(FilterRed { harness: vec![], name: "unit-tests".into(), named: vec![], failed: vec!["FAIL spira-lc::bin/spira-lc a::b".into()], ..Default::default() })
+            Some(FilterRed {
+                harness: vec![],
+                name: "unit-tests".into(),
+                named: vec![],
+                failed: vec!["FAIL spira-lc::bin/spira-lc a::b".into()],
+                ..Default::default()
+            })
         }));
         f.bisects = true;
         f.probe_kept = "r-1/probes/b1".into();
         let mut ops = Ops::default();
-        let end = attribute_round(&mut f, &mut ops, &corpus(3), three(), Budget { slots: 6, maxpar: 2 }).unwrap();
+        let end = attribute_round(
+            &mut f,
+            &mut ops,
+            &corpus(3),
+            three(),
+            Budget {
+                slots: 6,
+                maxpar: 2,
+            },
+        )
+        .unwrap();
         let text = format!("{end:?} {:?} {:?}", ops.incidents, ops.eject_evidence);
         assert!(text.contains("base red; output: r-1/probes/b1"), "{text}");
     }
@@ -7820,7 +8624,9 @@ pub(crate) mod tests {
                 harness: vec![],
                 name: "unit-tests".into(),
                 named: vec![],
-                failed: vec![], ..Default::default() })
+                failed: vec![],
+                ..Default::default()
+            })
         }));
         f.bisects = true;
         let mut ops = Ops::default();
@@ -7845,7 +8651,9 @@ pub(crate) mod tests {
             harness: vec![],
             name: "unit-tests".into(),
             named: vec![],
-            failed: failed.iter().map(|l| l.to_string()).collect(), ..Default::default() }
+            failed: failed.iter().map(|l| l.to_string()).collect(),
+            ..Default::default()
+        }
     }
 
     fn red_once_on_the_whole_tree(red: FilterRed) -> FilterFn {
@@ -7962,7 +8770,8 @@ pub(crate) mod tests {
     fn when_no_single_recurring_member_turns_the_round_green_alone_they_are_ejected_together() {
         let prior = prior_red_of(&[RECUR], &[("m2", &tip("m2")), ("m3", &tip("m3"))]);
         let red: FilterFn = Box::new(|tree| {
-            (tree.contains("m2") || tree.contains("m3")) .then(|| flip_red(&[RECUR]))
+            (tree.contains("m2") || tree.contains("m3"))
+                .then(|| flip_red(&[RECUR]))
                 .filter(|_| tree.len() >= 3)
         });
         let (end, ops) = recur_round(prior, red);
@@ -8005,12 +8814,16 @@ pub(crate) mod tests {
 
     #[test_id(tqyeaiw)]
     #[test]
-    fn a_lifted_suite_red_on_the_round_tree_and_the_base_keeps_its_row_and_lands_the_owner_whose_diff_touches_it() {
+    fn a_lifted_suite_red_on_the_round_tree_and_the_base_keeps_its_row_and_lands_the_owner_whose_diff_touches_it(
+    ) {
         let mut f = Fake::new(|s, _| s == LIFTED_SUITE);
         let mut ops = lifted_ops("suite:test-01.sh");
         let end = lifted_suite_round(&mut f, &mut ops);
         assert_eq!(ops.kept.len(), 1, "{:?}", ops.kept);
-        assert_eq!((ops.kept[0].0.as_str(), ops.kept[0].1.as_str()), ("suite:test-01.sh", "m2"));
+        assert_eq!(
+            (ops.kept[0].0.as_str(), ops.kept[0].1.as_str()),
+            ("suite:test-01.sh", "m2")
+        );
         assert!(ops.ejected.is_empty(), "{:?}", ops.ejected);
         assert!(ops.disabled.is_empty());
         assert_eq!(land_ids(end), vec!["m1", "m2", "m3"]);
@@ -8018,13 +8831,20 @@ pub(crate) mod tests {
 
     #[test_id(tb8nboh)]
     #[test]
-    fn a_lifted_suite_red_on_the_round_tree_green_on_the_base_and_alone_ejects_the_owner_for_not_fixing_its_flip() {
+    fn a_lifted_suite_red_on_the_round_tree_green_on_the_base_and_alone_ejects_the_owner_for_not_fixing_its_flip(
+    ) {
         let mut f = Fake::new(|s, tree| s == LIFTED_SUITE && tree.len() == 3);
         let mut ops = lifted_ops("suite:test-01.sh");
         let end = lifted_suite_round(&mut f, &mut ops);
         let gone: Vec<&str> = ops.eject_evidence.iter().map(|(i, _)| i.as_str()).collect();
         assert_eq!(gone, ["m2"]);
-        assert!(ops.eject_evidence[0].1.contains("still red on the merged tree with m2's fix, green on the base"), "{:?}", ops.eject_evidence);
+        assert!(
+            ops.eject_evidence[0]
+                .1
+                .contains("still red on the merged tree with m2's fix, green on the base"),
+            "{:?}",
+            ops.eject_evidence
+        );
         assert!(ops.disabled.is_empty());
         assert!(ops.kept.is_empty());
         assert_eq!(land_ids(end), vec!["m1", "m3"]);
@@ -8060,7 +8880,10 @@ pub(crate) mod tests {
         let mut ops = lifted_ops("suite:test-01.sh");
         ops.keep_refused = Some("registry busy".into());
         let end = lifted_suite_round(&mut f, &mut ops);
-        assert!(matches!(&end, RoundEnd::Blocked(w) if w.contains("registry busy")), "{end:?}");
+        assert!(
+            matches!(&end, RoundEnd::Blocked(w) if w.contains("registry busy")),
+            "{end:?}"
+        );
     }
 
     #[test_id(t9prrkp)]
@@ -8081,7 +8904,9 @@ pub(crate) mod tests {
     fn a_lifted_unit_red_in_the_round_pass_and_green_on_the_base_ejects_the_owner() {
         let mut f = Fake::new(|_, _| false);
         let fired = std::cell::Cell::new(false);
-        f.filter = Some(Box::new(move |tree| (tree.len() == 3 && !fired.replace(true)).then(|| flip_red(&[FLIP_UNIT]))));
+        f.filter = Some(Box::new(move |tree| {
+            (tree.len() == 3 && !fired.replace(true)).then(|| flip_red(&[FLIP_UNIT]))
+        }));
         f.bisects = true;
         f.runs_alone = true;
         let mut ops = lifted_ops(LIFTED_UNIT);
@@ -8130,11 +8955,13 @@ pub(crate) mod tests {
 
     #[test_id(tnj8anm)]
     #[test]
-    fn a_lifted_unit_red_in_the_round_pass_and_on_the_base_keeps_its_row_and_the_corpus_runs_again() {
+    fn a_lifted_unit_red_in_the_round_pass_and_on_the_base_keeps_its_row_and_the_corpus_runs_again()
+    {
         let mut f = Fake::new(|_, _| false);
         let fired = std::cell::Cell::new(false);
         f.filter = Some(Box::new(move |tree| {
-            (tree.is_empty() || (tree.len() == 3 && !fired.replace(true))).then(|| flip_red(&[FLIP_UNIT]))
+            (tree.is_empty() || (tree.len() == 3 && !fired.replace(true)))
+                .then(|| flip_red(&[FLIP_UNIT]))
         }));
         f.bisects = true;
         let mut ops = lifted_ops(LIFTED_UNIT);
@@ -8151,7 +8978,9 @@ pub(crate) mod tests {
         let (end, ops) = lifted_unit_round(Some(red), true);
         let gone: Vec<&str> = ops.eject_evidence.iter().map(|(i, _)| i.as_str()).collect();
         assert_eq!(gone, ["m2"]);
-        assert!(ops.eject_evidence[0].1.contains("still red on the merged tree with m2's fix, green on the base"));
+        assert!(ops.eject_evidence[0]
+            .1
+            .contains("still red on the merged tree with m2's fix, green on the base"));
         assert!(ops.disabled.is_empty());
         assert!(ops.kept.is_empty());
         assert_eq!(land_ids(end), vec!["m1", "m3"]);
@@ -8166,7 +8995,14 @@ pub(crate) mod tests {
         f.prior_suites = reds3();
         let mut ops = touching_ops(&[]);
         ops.lifted = vec![("suite:test-09.sh".into(), "m1".into())];
-        let end = attribute_round(&mut f, &mut ops, &corpus(4), vec![member("m1"), member("m2")], budget6()).unwrap();
+        let end = attribute_round(
+            &mut f,
+            &mut ops,
+            &corpus(4),
+            vec![member("m1"), member("m2")],
+            budget6(),
+        )
+        .unwrap();
         assert!(matches!(end, RoundEnd::BaseRed { .. }), "{end:?}");
         assert!(ops.kept.is_empty() && ops.ejected.is_empty());
     }
@@ -8195,10 +9031,7 @@ pub(crate) mod tests {
         f.rerun_green = true;
         let mut ops = Ops::default();
         let end = flip_round(&mut f, &mut ops);
-        assert_eq!(
-            ops.disabled,
-            vec![vec!["test:t0facta".to_string()]]
-        );
+        assert_eq!(ops.disabled, vec![vec!["test:t0facta".to_string()]]);
         assert!(ops.ejected.is_empty(), "{:?}", ops.ejected);
         assert_eq!(
             f.main_kind.len(),
@@ -8223,10 +9056,7 @@ pub(crate) mod tests {
         f.rerun_green = true;
         let mut ops = Ops::default();
         let end = flip_round(&mut f, &mut ops);
-        assert_eq!(
-            ops.disabled,
-            vec![vec!["test:t0facta".to_string()]]
-        );
+        assert_eq!(ops.disabled, vec![vec!["test:t0facta".to_string()]]);
         assert!(f.main_kind.is_empty(), "no corpus run: {:?}", f.main_kind);
         assert_eq!(land_ids(end), vec!["m1", "m2", "m3"]);
     }
@@ -8247,7 +9077,8 @@ pub(crate) mod tests {
 
     #[test_id(thx11xq)]
     #[test]
-    fn a_unit_test_killed_past_the_slow_threshold_that_is_green_on_the_rerun_is_disabled_and_the_round_lands() {
+    fn a_unit_test_killed_past_the_slow_threshold_that_is_green_on_the_rerun_is_disabled_and_the_round_lands(
+    ) {
         let mut f = Fake::new(|_, _| false);
         f.filter = Some(red_once_on_the_whole_tree(flip_red(&[TIMEOUT_UNIT])));
         f.bisects = true;
@@ -8256,7 +9087,12 @@ pub(crate) mod tests {
         let end = flip_round(&mut f, &mut ops);
         assert_eq!(ops.disabled, vec![vec!["test:t0facta".to_string()]]);
         assert!(ops.ejected.is_empty(), "{:?}", ops.ejected);
-        assert_eq!(f.main_kind.len(), 2, "the round certifies again: {:?}", f.main_kind);
+        assert_eq!(
+            f.main_kind.len(),
+            2,
+            "the round certifies again: {:?}",
+            f.main_kind
+        );
         assert_eq!(land_ids(end), vec!["m1", "m2", "m3"]);
     }
 
@@ -8264,7 +9100,10 @@ pub(crate) mod tests {
     #[test]
     fn a_unit_test_killed_past_the_slow_threshold_that_is_red_on_the_rerun_is_not_disabled() {
         let mut f = Fake::new(|_, _| false);
-        f.filter = Some(Box::new(|tree| (tree.contains("m1") && tree.contains("m2") && tree.contains("m3")).then(|| flip_red(&[TIMEOUT_UNIT]))));
+        f.filter = Some(Box::new(|tree| {
+            (tree.contains("m1") && tree.contains("m2") && tree.contains("m3"))
+                .then(|| flip_red(&[TIMEOUT_UNIT]))
+        }));
         f.bisects = true;
         let mut ops = Ops::default();
         let end = flip_round(&mut f, &mut ops);
@@ -8273,7 +9112,17 @@ pub(crate) mod tests {
     }
 
     fn one_member_round(f: &mut Fake, ops: &mut Ops) -> RoundEnd {
-        attribute_round(f, ops, &corpus(4), vec![member("m1")], Budget { slots: 6, maxpar: 2 }).unwrap()
+        attribute_round(
+            f,
+            ops,
+            &corpus(4),
+            vec![member("m1")],
+            Budget {
+                slots: 6,
+                maxpar: 2,
+            },
+        )
+        .unwrap()
     }
 
     #[test_id(to5rjno)]
@@ -8303,9 +9152,14 @@ pub(crate) mod tests {
         assert!(matches!(end, RoundEnd::Emptied(_)), "{end:?}");
         assert_eq!(f.scoped.len(), 1, "{:?}", f.scoped);
         assert!(ops.disabled.is_empty());
-        assert_eq!(ops.ejected, vec![("m1".to_string(), vec!["unit-tests".to_string()])]);
+        assert_eq!(
+            ops.ejected,
+            vec![("m1".to_string(), vec!["unit-tests".to_string()])]
+        );
         assert!(
-            ops.eject_evidence.iter().any(|(id, l)| id == "m1" && l.contains("red again on a rerun")),
+            ops.eject_evidence
+                .iter()
+                .any(|(id, l)| id == "m1" && l.contains("red again on a rerun")),
             "{:?}",
             ops.eject_evidence
         );
@@ -8332,10 +9186,7 @@ pub(crate) mod tests {
         f.unknown_alone = Some("m2".into());
         let mut ops = Ops::default();
         let end = flip_round(&mut f, &mut ops);
-        assert_eq!(
-            ops.disabled,
-            vec![vec!["test:t0facta".to_string()]]
-        );
+        assert_eq!(ops.disabled, vec![vec!["test:t0facta".to_string()]]);
         assert_eq!(f.probes.len(), 1, "one probe, no search: {:?}", f.probes);
         assert_eq!(land_ids(end), vec!["m1", "m2", "m3"]);
     }
@@ -8365,7 +9216,9 @@ pub(crate) mod tests {
             harness: vec![],
             name: "integration-tests".into(),
             named: vec![],
-            failed: vec!["FAIL dir:testenv lint_x::t0lintx".into()], ..Default::default() }));
+            failed: vec!["FAIL dir:testenv lint_x::t0lintx".into()],
+            ..Default::default()
+        }));
         f.bisects = true;
         f.rerun_green = true;
         let graph = PackageGraph {
@@ -8378,10 +9231,7 @@ pub(crate) mod tests {
             ..Ops::default()
         };
         let end = flip_round(&mut f, &mut ops);
-        assert_eq!(
-            ops.disabled,
-            vec![vec!["test:t0lintx".to_string()]]
-        );
+        assert_eq!(ops.disabled, vec![vec!["test:t0lintx".to_string()]]);
         assert_eq!(land_ids(end), vec!["m1", "m2", "m3"]);
     }
 
@@ -8393,12 +9243,22 @@ pub(crate) mod tests {
             harness: vec![],
             name: "integration-tests".into(),
             named: vec![],
-            failed: vec!["FAIL test:conformance_sqlite the_wal_x::t0walx0".into()], ..Default::default() }));
+            failed: vec!["FAIL test:conformance_sqlite the_wal_x::t0walx0".into()],
+            ..Default::default()
+        }));
         f.bisects = true;
         f.rerun_green = true;
         let graph = PackageGraph {
-            dirs: [("state-store-sqlite".to_string(), "state-store-sqlite".to_string())].into(),
-            tests: [("conformance_sqlite".to_string(), vec!["state-store-sqlite".to_string()])].into(),
+            dirs: [(
+                "state-store-sqlite".to_string(),
+                "state-store-sqlite".to_string(),
+            )]
+            .into(),
+            tests: [(
+                "conformance_sqlite".to_string(),
+                vec!["state-store-sqlite".to_string()],
+            )]
+            .into(),
             ..Default::default()
         };
         let mut ops = Ops {
@@ -8406,16 +9266,14 @@ pub(crate) mod tests {
             ..Ops::default()
         };
         let end = flip_round(&mut f, &mut ops);
-        assert_eq!(
-            ops.disabled,
-            vec![vec!["test:t0walx0".to_string()]]
-        );
+        assert_eq!(ops.disabled, vec![vec!["test:t0walx0".to_string()]]);
         assert_eq!(land_ids(end), vec!["m1", "m2", "m3"]);
     }
 
     #[test_id(turnuxw)]
     #[test]
-    fn a_red_named_only_by_a_test_target_several_packages_share_is_probed_on_that_test_in_each_owner() {
+    fn a_red_named_only_by_a_test_target_several_packages_share_is_probed_on_that_test_in_each_owner(
+    ) {
         let red = FilterRed {
             harness: vec![],
             name: "integration-tests".into(),
@@ -8426,10 +9284,16 @@ pub(crate) mod tests {
         let mut f = Fake::new(|_, _| false);
         f.bisects = true;
         f.m3_alone_fails_named_tests = true;
-        f.filter = Some(Box::new(move |tree| tree.contains("m3").then(|| red.clone())));
+        f.filter = Some(Box::new(move |tree| {
+            tree.contains("m3").then(|| red.clone())
+        }));
         let mut ops = Ops {
             graph: Some(PackageGraph {
-                dirs: [("a".to_string(), "a".to_string()), ("b".to_string(), "b".to_string())].into(),
+                dirs: [
+                    ("a".to_string(), "a".to_string()),
+                    ("b".to_string(), "b".to_string()),
+                ]
+                .into(),
                 tests: [("it".to_string(), vec!["a".to_string(), "b".to_string()])].into(),
                 ..Default::default()
             }),
@@ -8456,18 +9320,37 @@ pub(crate) mod tests {
             ops.ejected,
             vec![("m3".to_string(), vec!["integration-tests".to_string()])]
         );
-        assert!(ops.eject_evidence[0].1.contains("FAIL test:it x::y"), "{:?}", ops.eject_evidence);
-        assert!(ops.incidents.iter().all(|(k, _)| k != "base"), "{:?}", ops.incidents);
+        assert!(
+            ops.eject_evidence[0].1.contains("FAIL test:it x::y"),
+            "{:?}",
+            ops.eject_evidence
+        );
+        assert!(
+            ops.incidents.iter().all(|(k, _)| k != "base"),
+            "{:?}",
+            ops.incidents
+        );
         assert!(!f.scoped.is_empty());
-        assert_eq!(f.scoped[0], ["a", "b"], "the control keeps both owners whole");
-        assert!(f.scoped[1..].iter().all(|s| s == &["a=x::y", "b=x::y"]), "{:?}", f.scoped);
+        assert_eq!(
+            f.scoped[0],
+            ["a", "b"],
+            "the control keeps both owners whole"
+        );
+        assert!(
+            f.scoped[1..].iter().all(|s| s == &["a=x::y", "b=x::y"]),
+            "{:?}",
+            f.scoped
+        );
         assert_eq!(land_ids(end), vec!["m1", "m2", "m4"]);
     }
 
     #[test_id(t69wdg9)]
     #[test]
     fn a_path_attribution_line_is_no_failing_test_id_and_a_failing_line_is() {
-        assert_eq!(flip_ids(&["unit-tests: names spira-lc/src/serve/tests/sweep.rs".into()]), None);
+        assert_eq!(
+            flip_ids(&["unit-tests: names spira-lc/src/serve/tests/sweep.rs".into()]),
+            None
+        );
         assert_eq!(
             flip_ids(&["FAIL spira-lc::bin/spira-lc serve::tests::sweep::t::t0aaaaa".into()]),
             Some(vec!["test:t0aaaaa".to_string()])
@@ -8477,8 +9360,14 @@ pub(crate) mod tests {
     #[test_id(tl1d2e3)]
     #[test]
     fn line_id_is_the_last_segment_of_the_test_name_when_it_is_an_id() {
-        assert_eq!(line_id("FAIL tiny t::drop::t0aaaaa"), Some("test:t0aaaaa".to_string()));
-        assert_eq!(line_id("FAIL dir:x t::drop::t0aaaaa"), Some("test:t0aaaaa".to_string()));
+        assert_eq!(
+            line_id("FAIL tiny t::drop::t0aaaaa"),
+            Some("test:t0aaaaa".to_string())
+        );
+        assert_eq!(
+            line_id("FAIL dir:x t::drop::t0aaaaa"),
+            Some("test:t0aaaaa".to_string())
+        );
         assert_eq!(line_id("FAIL tiny t::drop"), None);
         assert_eq!(line_id("FAIL tiny t::drop::T0aaaaa"), None);
     }
@@ -8486,8 +9375,14 @@ pub(crate) mod tests {
     #[test_id(tn2o3t4)]
     #[test]
     fn an_eject_note_names_the_id_beside_each_failing_line_that_has_one() {
-        let failed = ["FAIL tiny t::drop::t0aaaaa".to_string(), "FAIL tiny t::bare".to_string()];
-        assert_eq!(noted_tests(&failed), ": FAIL tiny t::drop::t0aaaaa [test:t0aaaaa]; FAIL tiny t::bare");
+        let failed = [
+            "FAIL tiny t::drop::t0aaaaa".to_string(),
+            "FAIL tiny t::bare".to_string(),
+        ];
+        assert_eq!(
+            noted_tests(&failed),
+            ": FAIL tiny t::drop::t0aaaaa [test:t0aaaaa]; FAIL tiny t::bare"
+        );
     }
 
     #[test_id(tk88cxb)]
@@ -8553,10 +9448,7 @@ pub(crate) mod tests {
         assert!(matches!(end, RoundEnd::Unconverged { .. }), "{end:?}");
         assert_eq!(
             ops.incidents,
-            vec![(
-                "unattributed".to_string(),
-                vec!["unit-tests".to_string()]
-            )]
+            vec![("unattributed".to_string(), vec!["unit-tests".to_string()])]
         );
     }
 
@@ -8574,7 +9466,9 @@ pub(crate) mod tests {
                     harness: vec![],
                     name: "integration-tests".into(),
                     named: vec![],
-                    failed: INTEG_FAILING.iter().map(|l| l.to_string()).collect(), ..Default::default() })
+                    failed: INTEG_FAILING.iter().map(|l| l.to_string()).collect(),
+                    ..Default::default()
+                })
         })
     }
 
@@ -8620,7 +9514,9 @@ pub(crate) mod tests {
             harness: vec![],
             name: "integration-tests".into(),
             named: vec![],
-            failed: vec!["FAIL dir:testenv lint_does_not_refuse_a_key".into()], ..Default::default() };
+            failed: vec!["FAIL dir:testenv lint_does_not_refuse_a_key".into()],
+            ..Default::default()
+        };
         let mut f = Fake::new(|_, _| false);
         f.bisects = true;
         f.runs_alone = true;
@@ -8680,7 +9576,9 @@ pub(crate) mod tests {
         f.runs_alone = true;
         f.fails_other = Some(other.into());
         f.fails_other_wide_only = wide_only;
-        f.filter = Some(Box::new(move |tree| tree.contains("m2").then(|| red.clone())));
+        f.filter = Some(Box::new(move |tree| {
+            tree.contains("m2").then(|| red.clone())
+        }));
         let ops = Ops {
             graph: Some(PackageGraph {
                 dirs: [("testenv".to_string(), "testenv".to_string())].into(),
@@ -8693,7 +9591,17 @@ pub(crate) mod tests {
     }
 
     fn run_other_test_round(f: &mut Fake, ops: &mut Ops) -> RoundEnd {
-        attribute_round(f, ops, &corpus(4), vec![member("m1"), member("m2")], Budget { slots: 6, maxpar: 2 }).unwrap()
+        attribute_round(
+            f,
+            ops,
+            &corpus(4),
+            vec![member("m1"), member("m2")],
+            Budget {
+                slots: 6,
+                maxpar: 2,
+            },
+        )
+        .unwrap()
     }
 
     #[test_id(tnjpaq2)]
@@ -8709,7 +9617,11 @@ pub(crate) mod tests {
         }
         assert_eq!(f.scoped.len(), 2, "{:?}", f.scoped);
         assert!(ops.ejected.is_empty(), "{:?}", ops.ejected);
-        assert!(ops.incidents.iter().all(|(k, _)| k != "base"), "{:?}", ops.incidents);
+        assert!(
+            ops.incidents.iter().all(|(k, _)| k != "base"),
+            "{:?}",
+            ops.incidents
+        );
     }
 
     #[test_id(ttirfyx)]
@@ -8717,7 +9629,10 @@ pub(crate) mod tests {
     fn a_wide_probe_red_on_another_test_is_retried_on_the_exact_scope_and_ejects_the_owner() {
         let (mut f, mut ops) = other_test_round("other_broker_test", true);
         run_other_test_round(&mut f, &mut ops);
-        assert_eq!(ops.ejected, vec![("m2".to_string(), vec!["integration-tests".to_string()])]);
+        assert_eq!(
+            ops.ejected,
+            vec![("m2".to_string(), vec!["integration-tests".to_string()])]
+        );
         assert!(!f.untold.is_empty());
     }
 
@@ -8726,7 +9641,10 @@ pub(crate) mod tests {
     fn a_probe_red_on_the_round_failed_test_keeps_its_verdict() {
         let (mut f, mut ops) = other_test_round("lint_x", false);
         run_other_test_round(&mut f, &mut ops);
-        assert_eq!(ops.ejected, vec![("m2".to_string(), vec!["integration-tests".to_string()])]);
+        assert_eq!(
+            ops.ejected,
+            vec![("m2".to_string(), vec!["integration-tests".to_string()])]
+        );
         assert!(f.untold.is_empty(), "{:?}", f.untold);
     }
 
@@ -8737,7 +9655,9 @@ pub(crate) mod tests {
             harness: vec![],
             name: "integration-tests".into(),
             named: vec![],
-            failed: vec!["FAIL dir:testenv lint_x".into()], ..Default::default() };
+            failed: vec!["FAIL dir:testenv lint_x".into()],
+            ..Default::default()
+        };
         let mut f = Fake::new(|_, _| false);
         f.bisects = true;
         f.runs_alone = true;
@@ -8786,7 +9706,9 @@ pub(crate) mod tests {
             harness: vec![],
             name: "integration-tests".into(),
             named: vec![],
-            failed: vec!["FAIL dir:testenv lint_x".into()], ..Default::default() };
+            failed: vec!["FAIL dir:testenv lint_x".into()],
+            ..Default::default()
+        };
         let mut f = Fake::new(|_, _| false);
         f.prior = Some(red);
         let mut ops = Ops::default();
@@ -8812,7 +9734,9 @@ pub(crate) mod tests {
             harness: vec![],
             name: "integration-tests".into(),
             named: vec![],
-            failed: vec!["FAIL dir:testenv t".into()], ..Default::default() };
+            failed: vec!["FAIL dir:testenv t".into()],
+            ..Default::default()
+        };
         let mut f = Fake::new(|_, _| false);
         f.bisects = true;
         f.filter = Some(Box::new({
@@ -8966,7 +9890,9 @@ pub(crate) mod tests {
                 harness: vec![],
                 name: "integration-tests".into(),
                 named: vec![],
-                failed: vec![], ..Default::default() })
+                failed: vec![],
+                ..Default::default()
+            })
         }));
         let mut ops = Ops::default();
         let end = attribute_round(
@@ -9001,7 +9927,17 @@ pub(crate) mod tests {
             })
         }));
         let mut ops = Ops::default();
-        let end = attribute_round(&mut f, &mut ops, &corpus(3), vec![member("m1")], Budget { slots: 6, maxpar: 2 }).unwrap();
+        let end = attribute_round(
+            &mut f,
+            &mut ops,
+            &corpus(3),
+            vec![member("m1")],
+            Budget {
+                slots: 6,
+                maxpar: 2,
+            },
+        )
+        .unwrap();
         match end {
             RoundEnd::Blocked(why) => assert!(why.contains("h.rs:3"), "{why}"),
             other => panic!("{other:?}"),
@@ -9017,17 +9953,38 @@ pub(crate) mod tests {
             Some(FilterRed {
                 name: "spira-lint".into(),
                 named: vec![("m1".into(), "member=m1 r: a.rs:1: x".into())],
-                unnamed: vec!["member=the base itself (z) r: h.rs:3: z".into(), "member=the base itself (z) r: h.rs:4: z".into()],
+                unnamed: vec![
+                    "member=the base itself (z) r: h.rs:3: z".into(),
+                    "member=the base itself (z) r: h.rs:4: z".into(),
+                ],
                 ..Default::default()
             })
         }));
         let mut ops = Ops::default();
-        let end = attribute_round(&mut f, &mut ops, &corpus(3), vec![member("m1"), member("m2")], Budget { slots: 6, maxpar: 2 }).unwrap();
+        let end = attribute_round(
+            &mut f,
+            &mut ops,
+            &corpus(3),
+            vec![member("m1"), member("m2")],
+            Budget {
+                slots: 6,
+                maxpar: 2,
+            },
+        )
+        .unwrap();
         match end {
-            RoundEnd::Blocked(why) => assert!(why.contains("h.rs:3") && why.contains("1 more"), "{why}"),
+            RoundEnd::Blocked(why) => {
+                assert!(why.contains("h.rs:3") && why.contains("1 more"), "{why}")
+            }
             other => panic!("{other:?}"),
         }
-        assert_eq!(ops.ejected.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["m1"]);
+        assert_eq!(
+            ops.ejected
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>(),
+            ["m1"]
+        );
     }
 
     #[test_id(tgedtm8)]
@@ -9040,7 +9997,9 @@ pub(crate) mod tests {
                 harness: vec![],
                 name: "spira-lint".into(),
                 named: vec![],
-                failed: vec![], ..Default::default() })
+                failed: vec![],
+                ..Default::default()
+            })
         }));
         let mut ops = Ops::default();
         let end = attribute_round(
@@ -9073,7 +10032,9 @@ pub(crate) mod tests {
                 harness: vec![],
                 name: "fence-fixture-config".into(),
                 named: vec![],
-                failed: vec![], ..Default::default() })
+                failed: vec![],
+                ..Default::default()
+            })
         }));
         let mut ops = Ops::default();
         let end = attribute_round(
@@ -9102,7 +10063,8 @@ pub(crate) mod tests {
 
     #[test_id(tvww93u)]
     #[test]
-    fn a_reproducible_red_whose_probes_never_isolate_an_owner_ends_unconverged_at_the_probe_ceiling() {
+    fn a_reproducible_red_whose_probes_never_isolate_an_owner_ends_unconverged_at_the_probe_ceiling(
+    ) {
         let mut f = Fake::new(|_, _| false);
         f.bisects = true;
         f.filter = Some(Box::new(|tree| {
@@ -9116,12 +10078,13 @@ pub(crate) mod tests {
         );
         assert_eq!(f.probes.len(), 8, "{:?}", f.probes);
         assert!(ops.ejected.is_empty());
-        let kept = ops.unnamed.expect("the red is kept for the next round to convict");
+        let kept = ops
+            .unnamed
+            .expect("the red is kept for the next round to convict");
         assert_eq!(kept.failed, vec![RECUR.to_string()]);
         assert_eq!(ops.incidents.len(), 1);
         assert_eq!(ops.incidents[0].0, "unattributed");
     }
-
 
     fn wide_only_red() -> FilterRed {
         FilterRed {
@@ -9155,7 +10118,12 @@ pub(crate) mod tests {
         ops.diffs = vec![];
         let end = attribute_round(&mut f, &mut ops, &corpus(3), six(), budget6()).unwrap();
         assert!(matches!(end, RoundEnd::Unconverged { .. }), "{end:?}");
-        assert!(f.scoped.len() <= 8, "{} probes: {:?}", f.scoped.len(), f.scoped);
+        assert!(
+            f.scoped.len() <= 8,
+            "{} probes: {:?}",
+            f.scoped.len(),
+            f.scoped
+        );
         assert!(ops.ejected.is_empty());
         assert!(ops.unnamed.is_some(), "the red is kept for the next round");
     }
@@ -9167,7 +10135,9 @@ pub(crate) mod tests {
         let mut f = Fake::new(|_, _| false);
         f.bisects = true;
         f.narrow_clears = true;
-        f.filter = Some(Box::new(move |tree| tree.contains("m2").then(|| red.clone())));
+        f.filter = Some(Box::new(move |tree| {
+            tree.contains("m2").then(|| red.clone())
+        }));
         let mut ops = testenv_graph();
         let end = attribute_round(
             &mut f,
@@ -9177,7 +10147,12 @@ pub(crate) mod tests {
             budget6(),
         )
         .unwrap();
-        assert!(f.scoped.len() <= 4, "{} probes: {:?}", f.scoped.len(), f.scoped);
+        assert!(
+            f.scoped.len() <= 4,
+            "{} probes: {:?}",
+            f.scoped.len(),
+            f.scoped
+        );
         assert_eq!(
             ops.ejected,
             vec![("m2".to_string(), vec!["integration-tests".to_string()])]
@@ -9186,7 +10161,11 @@ pub(crate) mod tests {
     }
 
     fn probed_as(verdict: bool, output: &str) -> Probed {
-        Probed { verdict: Some(verdict), output: output.into(), kept: String::new() }
+        Probed {
+            verdict: Some(verdict),
+            output: output.into(),
+            kept: String::new(),
+        }
     }
 
     #[test_id(t5rf2r6)]
@@ -9231,7 +10210,10 @@ pub(crate) mod tests {
         let mut probes = Probes::new(3);
         let members = [member("m1"), member("m2")];
         assert!(matches!(
-            probes.control(&[vec![]], &members, &mut |_, _| probed_as(false, "the red's output")),
+            probes.control(&[vec![]], &members, &mut |_, _| probed_as(
+                false,
+                "the red's output"
+            )),
             Control::Red
         ));
         let again = probes.run(&[], &members, || unreachable!("answered from the record"));
@@ -9261,7 +10243,9 @@ pub(crate) mod tests {
                 harness: vec![],
                 name: "spira-lint".into(),
                 named: vec![],
-                failed: vec![], ..Default::default() })
+                failed: vec![],
+                ..Default::default()
+            })
         }));
         let mut ops = Ops::default();
         let end = attribute_round(

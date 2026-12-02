@@ -236,7 +236,10 @@ fn with_three_manifest_touchers_only_the_last_is_ejected() {
         .to_vec();
     let acts = attribute(&compile_errors(DUP_KEY), &members);
     assert_eq!(acts.len(), 1, "{acts:?}");
-    assert!(matches!(&acts[0], Action::Eject { id, .. } if id == "c"), "{acts:?}");
+    assert!(
+        matches!(&acts[0], Action::Eject { id, .. } if id == "c"),
+        "{acts:?}"
+    );
 }
 
 #[test_id(talucoi)]
@@ -255,7 +258,15 @@ fn two_touchers_of_a_source_file_with_no_provider_stay_unattributed() {
 fn a_hand_written_resolve_steps_refusal_is_a_config_fault() {
     let none = testkit::TempDir::new("batcher-hand-step");
     let env = Default::default();
-    let input = spira_config::resolve::ResolveInput { env: &env, home: none.path(), repo: none.path(), toml: None, conf_d: none.path() };
-    let refusal = spira_config::resolve::resolve(input).unwrap_err().to_string();
+    let input = spira_config::resolve::ResolveInput {
+        env: &env,
+        home: none.path(),
+        repo: none.path(),
+        toml: None,
+        conf_d: none.path(),
+    };
+    let refusal = spira_config::resolve::resolve(input)
+        .unwrap_err()
+        .to_string();
     assert!(is_config_fault(&refusal), "{refusal}");
 }

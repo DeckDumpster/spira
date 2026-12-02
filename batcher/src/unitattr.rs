@@ -48,18 +48,20 @@ impl PackageGraph {
     pub fn resolve(&self, packages: &[String]) -> Vec<String> {
         packages
             .iter()
-            .map(|p| match (p.strip_prefix("dir:"), p.strip_prefix("test:")) {
-                (Some(dir), _) => self
-                    .dirs
-                    .iter()
-                    .find(|(_, d)| d.as_str() == if dir == "." { "" } else { dir })
-                    .map_or(p.clone(), |(name, _)| name.clone()),
-                (_, Some(target)) => match self.tests.get(target).map(Vec::as_slice) {
-                    Some([only]) => only.clone(),
+            .map(
+                |p| match (p.strip_prefix("dir:"), p.strip_prefix("test:")) {
+                    (Some(dir), _) => self
+                        .dirs
+                        .iter()
+                        .find(|(_, d)| d.as_str() == if dir == "." { "" } else { dir })
+                        .map_or(p.clone(), |(name, _)| name.clone()),
+                    (_, Some(target)) => match self.tests.get(target).map(Vec::as_slice) {
+                        Some([only]) => only.clone(),
+                        _ => p.clone(),
+                    },
                     _ => p.clone(),
                 },
-                _ => p.clone(),
-            })
+            )
             .collect()
     }
 
@@ -96,7 +98,11 @@ fn token_of(package: &str, test: &str) -> String {
 /// Whether a scope token (`package` or `package=test`) is made only of what a package or test
 /// filter can carry, so the VM script never takes a name it would have to quote.
 pub fn scope_token_ok(token: &str) -> bool {
-    let word = |w: &str, extra: &[u8]| !w.is_empty() && w.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || extra.contains(&b));
+    let word = |w: &str, extra: &[u8]| {
+        !w.is_empty()
+            && w.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || extra.contains(&b))
+    };
     match token.split_once('=') {
         Some((p, test)) => word(p, b"") && word(test, b":"),
         None => word(token, b""),
@@ -125,14 +131,21 @@ pub fn rerun_scope(failed: &[String], graph: Option<&PackageGraph>) -> Vec<Strin
         };
         for package in packages {
             let token = token_of(&package, test);
-            let token = if scope_token_ok(&token) { token } else { package.clone() };
+            let token = if scope_token_ok(&token) {
+                token
+            } else {
+                package.clone()
+            };
             if !out.contains(&token) {
                 out.push(token);
             }
         }
     }
     let whole: Vec<String> = out.iter().filter(|t| !t.contains('=')).cloned().collect();
-    out.retain(|t| t.split_once('=').is_none_or(|(p, _)| !whole.iter().any(|w| w == p)));
+    out.retain(|t| {
+        t.split_once('=')
+            .is_none_or(|(p, _)| !whole.iter().any(|w| w == p))
+    });
     out
 }
 
@@ -204,11 +217,17 @@ pub fn reaching(
         .iter()
         .filter_map(|d| {
             reach.iter().find_map(|(failing, closure)| {
-                let via = match closure.iter().find(|p| d.paths.iter().any(|path| graph.owns(p, path))) {
+                let via = match closure
+                    .iter()
+                    .find(|p| d.paths.iter().any(|path| graph.owns(p, path)))
+                {
                     Some(hit) if hit == failing => failing.to_string(),
                     Some(hit) => format!("{hit} (a dependency of {failing})"),
                     None => {
-                        let path = d.paths.iter().find(|path| readers_of(path).contains(failing))?;
+                        let path = d
+                            .paths
+                            .iter()
+                            .find(|path| readers_of(path).contains(failing))?;
                         format!("{path} (read by {failing}'s tests)")
                     }
                 };
@@ -262,13 +281,22 @@ pub fn assertion_delta(out: &str) -> Vec<String> {
                 break;
             }
         }
-        let (Some(left), Some(right)) = (left, right) else { continue };
+        let (Some(left), Some(right)) = (left, right) else {
+            continue;
+        };
         let side = |t: &str| -> BTreeSet<String> {
-            t.lines().map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect()
+            t.lines()
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+                .map(String::from)
+                .collect()
         };
         let (a, b) = (side(&left), side(&right));
         for line in left.lines().chain(right.lines()).map(str::trim) {
-            if !line.is_empty() && a.contains(line) != b.contains(line) && !delta.iter().any(|d| d == line) {
+            if !line.is_empty()
+                && a.contains(line) != b.contains(line)
+                && !delta.iter().any(|d| d == line)
+            {
                 delta.push(line.to_string());
             }
         }
@@ -285,7 +313,12 @@ pub fn assertion_owner(
 ) -> Option<(Id, String)> {
     let mut hits: Vec<(Id, String)> = vec![];
     for d in diffs.iter().filter(|d| reach.contains_key(&d.id)) {
-        let found = d.added.lines().filter_map(|l| l.strip_prefix('+')).map(str::trim).find(|a| delta.iter().any(|x| x == a));
+        let found = d
+            .added
+            .lines()
+            .filter_map(|l| l.strip_prefix('+'))
+            .map(str::trim)
+            .find(|a| delta.iter().any(|x| x == a));
         if let Some(line) = found {
             hits.push((d.id.clone(), line.to_string()));
         }
@@ -327,13 +360,24 @@ mod tests {
     #[test_id(tca1klv)]
     #[test]
     fn assertion_owner_wants_exactly_one_reaching_member_with_the_whole_line() {
-        let add = |id: &str, a: &str| MemberDiff { id: id.into(), paths: vec![], added: a.into() };
-        let reach: BTreeMap<Id, String> = [("a".into(), "x".to_string()), ("b".into(), "x".to_string())].into();
+        let add = |id: &str, a: &str| MemberDiff {
+            id: id.into(),
+            paths: vec![],
+            added: a.into(),
+        };
+        let reach: BTreeMap<Id, String> =
+            [("a".into(), "x".to_string()), ("b".into(), "x".to_string())].into();
         let delta = vec!["k = 1".to_string()];
         let one = [add("a", "+other\n"), add("b", "+  k = 1\n")];
-        assert_eq!(assertion_owner(&delta, &one, &reach), Some(("b".into(), "k = 1".into())));
+        assert_eq!(
+            assertion_owner(&delta, &one, &reach),
+            Some(("b".into(), "k = 1".into()))
+        );
         let sub = [add("a", "+k = 11\n"), add("b", "+k = 1\n")];
-        assert_eq!(assertion_owner(&delta, &sub, &reach).map(|o| o.0), Some("b".into()));
+        assert_eq!(
+            assertion_owner(&delta, &sub, &reach).map(|o| o.0),
+            Some("b".into())
+        );
         let two = [add("a", "+k = 1\n"), add("b", "+k = 1\n")];
         assert_eq!(assertion_owner(&delta, &two, &reach), None);
         let unreached = [add("c", "+k = 1\n")];
@@ -375,13 +419,19 @@ mod tests {
             ..Default::default()
         };
         let failed = vec!["FAIL dir:testenv lint_does_not_refuse_a_key".to_string()];
-        assert_eq!(rerun_scope(&failed, Some(&g)), vec!["testenv=lint_does_not_refuse_a_key"]);
+        assert_eq!(
+            rerun_scope(&failed, Some(&g)),
+            vec!["testenv=lint_does_not_refuse_a_key"]
+        );
     }
 
     #[test_id(tzsqs4h)]
     #[test]
     fn a_failure_whose_name_a_test_filter_cannot_take_reruns_its_whole_package() {
-        let failed = vec!["FAIL runtime::bin odd$name".to_string(), "FAIL runtime::bin ok::t".to_string()];
+        let failed = vec![
+            "FAIL runtime::bin odd$name".to_string(),
+            "FAIL runtime::bin ok::t".to_string(),
+        ];
         assert_eq!(rerun_scope(&failed, None), vec!["runtime"]);
     }
 
@@ -417,15 +467,26 @@ mod tests {
     #[test]
     fn a_member_reaches_the_package_whose_tests_read_a_file_it_touches_and_no_other() {
         let g = PackageGraph {
-            dirs: [("release", "release"), ("spira-world", "spira-world")].iter().map(|(p, d)| (p.to_string(), d.to_string())).collect(),
+            dirs: [("release", "release"), ("spira-world", "spira-world")]
+                .iter()
+                .map(|(p, d)| (p.to_string(), d.to_string()))
+                .collect(),
             deps: BTreeMap::new(),
             ..Default::default()
         };
-        let d = [diff("a", "spira/config-delta.d/x.toml"), diff("b", "docs/x.md")];
+        let d = [
+            diff("a", "spira/config-delta.d/x.toml"),
+            diff("b", "docs/x.md"),
+        ];
         let got = reaching(&g, &["release".to_string()], &d);
         assert_eq!(got.len(), 1, "{got:?}");
         assert_eq!(got[0].0.as_str(), "a");
-        assert!(got[0].1.contains("spira/config-delta.d/x.toml (read by release's tests)"), "{got:?}");
+        assert!(
+            got[0]
+                .1
+                .contains("spira/config-delta.d/x.toml (read by release's tests)"),
+            "{got:?}"
+        );
         assert!(reaching(&g, &["spira-world".to_string()], &d).is_empty());
     }
 
@@ -481,7 +542,11 @@ mod tests {
     #[test]
     fn a_test_word_resolves_to_its_sole_owner_and_stays_unresolved_otherwise() {
         let g = PackageGraph {
-            dirs: [("a".to_string(), "a".to_string()), ("b".to_string(), "b".to_string())].into(),
+            dirs: [
+                ("a".to_string(), "a".to_string()),
+                ("b".to_string(), "b".to_string()),
+            ]
+            .into(),
             tests: [
                 ("solo".to_string(), vec!["a".to_string()]),
                 ("shared".to_string(), vec!["a".to_string(), "b".to_string()]),
@@ -500,7 +565,11 @@ mod tests {
     #[test]
     fn a_test_word_two_packages_share_reruns_the_test_in_each_owner() {
         let g = PackageGraph {
-            dirs: [("a".to_string(), "a".to_string()), ("b".to_string(), "b".to_string())].into(),
+            dirs: [
+                ("a".to_string(), "a".to_string()),
+                ("b".to_string(), "b".to_string()),
+            ]
+            .into(),
             tests: [("it".to_string(), vec!["a".to_string(), "b".to_string()])].into(),
             ..Default::default()
         };

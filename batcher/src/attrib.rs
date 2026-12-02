@@ -625,8 +625,10 @@ pub fn touches(paths: &[String]) -> bool {
 
 /// A red's suspects: members that touch it first, then the rest; each group in round order.
 pub fn suspect_order(members: &[Id], changed: &BTreeMap<Id, Vec<String>>) -> Vec<Id> {
-    let (mut hit, rest): (Vec<Id>, Vec<Id>) =
-        members.iter().cloned().partition(|m| changed.get(m).is_some_and(|p| touches(p)));
+    let (mut hit, rest): (Vec<Id>, Vec<Id>) = members
+        .iter()
+        .cloned()
+        .partition(|m| changed.get(m).is_some_and(|p| touches(p)));
     hit.extend(rest);
     hit
 }
