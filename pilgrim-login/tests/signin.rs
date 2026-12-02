@@ -25,9 +25,9 @@ fn the_needs_auth_cache_is_read_from_the_config_directory_itself() {
 #[test_id(tf60nas)]
 #[test]
 fn the_client_dir_is_the_named_one_else_home_dot_claude() {
-    let (named, home) = (Some(OsStr::new("/acct")), Some(OsStr::new("/h")));
-    assert_eq!(client_config_dir(named, home).unwrap(), std::path::Path::new("/acct"));
-    assert_eq!(client_config_dir(Some(OsStr::new("")), home).unwrap(), std::path::Path::new("/h/.claude"));
-    assert_eq!(client_config_dir(None, home).unwrap(), std::path::Path::new("/h/.claude"));
+    let (named, home) = (Some(OsStr::new("acct")), Some(OsStr::new("h")));
+    assert_eq!(client_config_dir(named, home).unwrap(), std::path::Path::new("acct"));
+    assert_eq!(client_config_dir(Some(OsStr::new("")), home).unwrap(), std::path::Path::new("h/.claude"));
+    assert_eq!(client_config_dir(None, home).unwrap(), std::path::Path::new("h/.claude"));
     assert!(client_config_dir(None, None).is_none());
 }

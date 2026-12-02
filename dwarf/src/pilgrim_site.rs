@@ -160,16 +160,16 @@ mod tests {
         let exec = Recorder::default();
         let site = mcp_server(MAP, "dumpstar");
         let work = Path::new("wt");
-        let dir = Path::new("/acct");
+        let dir = Path::new("acct");
         let signin = site.as_ref().map(|s| SignIn { config_dir: Some(dir), ..signed_in(s, work) });
         open(&exec, signin.as_ref(), &all_set).unwrap();
         close(&exec, signin.as_ref());
         assert_eq!(
             *exec.calls.lock().unwrap(),
             [
-                "env CLAUDE_CONFIG_DIR=/acct claude mcp add --transport http --scope local dumpstar https://x.test/mcp @wt",
-                "env CLAUDE_CONFIG_DIR=/acct env SPIRA_RUNE=pilgrim SPIRA_WORK_BEAD_ID=sp-walk pilgrim-login dumpstar wt @wt",
-                "env CLAUDE_CONFIG_DIR=/acct claude mcp remove --scope local dumpstar @wt",
+                "env CLAUDE_CONFIG_DIR=acct claude mcp add --transport http --scope local dumpstar https://x.test/mcp @wt",
+                "env CLAUDE_CONFIG_DIR=acct env SPIRA_RUNE=pilgrim SPIRA_WORK_BEAD_ID=sp-walk pilgrim-login dumpstar wt @wt",
+                "env CLAUDE_CONFIG_DIR=acct claude mcp remove --scope local dumpstar @wt",
             ]
         );
     }
