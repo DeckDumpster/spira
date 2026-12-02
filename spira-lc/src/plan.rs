@@ -184,7 +184,7 @@ pub(crate) fn answer_with(args: &[String], conn: &dyn Sql, cdb: &str, watermark:
 
 fn items_answer(args: &[String], conn: &dyn Sql, cdb: &str) -> Result<Vec<Value>, String> {
     let plain = !args.iter().any(|a| a == "--full" || a == "--open");
-    if plain && flag(args, "--ids").is_some() && flag(args, "--external-contains").is_none() && flag(args, "--label").is_none() && flag(args, "--type").is_none() {
+    if plain && flag(args, "--ids").is_some() && flag(args, "--external-prefix").is_none() && flag(args, "--label").is_none() && flag(args, "--type").is_none() {
         let mut rows = items_held_in(conn, cdb, &ids_of(args)?)?;
         rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
         return Ok(rows);
@@ -196,7 +196,7 @@ fn inflow_args(args: &[String]) -> Result<u32, String> {
     flag(args, "--window-secs").and_then(|w| w.parse().ok()).ok_or_else(|| "plan inflow: --window-secs <n> is required".to_string())
 }
 
-const USAGE: &str = "usage: plan items (--ids a,b|- | --label L [--status a,b] | --external-contains S | --type T | --open) [--full] [--open] | plan edges --ids a,b|- [--dependents] | plan children --ids a,b|- [--full] [--open] | plan inflow --window-secs N | plan repo-labels --valid a,b | plan watermark | plan stamp | plan schema";
+const USAGE: &str = "usage: plan items (--ids a,b|- | --label L [--status a,b] | --external-prefix S | --type T | --open) [--full] [--open] | plan edges --ids a,b|- [--dependents] | plan children --ids a,b|- [--full] [--open] | plan inflow --window-secs N | plan repo-labels --valid a,b | plan watermark | plan stamp | plan schema";
 
 fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(String::as_str)
@@ -210,13 +210,13 @@ fn ids_of(args: &[String]) -> Result<Vec<&str>, String> {
 fn items(args: &[String], conn: &dyn Sql, cdb: &str) -> Result<Vec<Value>, String> {
     let full = args.iter().any(|a| a == "--full");
     let open = args.iter().any(|a| a == "--open");
-    match (flag(args, "--ids"), flag(args, "--external-contains"), flag(args, "--label"), flag(args, "--type")) {
+    match (flag(args, "--ids"), flag(args, "--external-prefix"), flag(args, "--label"), flag(args, "--type")) {
         (Some(_), None, None, None) => fetch_with(conn, cdb, &ids_of(args)?, full, open),
         (None, Some(needle), None, None) => by_external_ref(conn, cdb, needle, full, open),
         (None, None, Some(label), None) => by_label(conn, cdb, label, flag(args, "--status"), full),
         (None, None, None, Some(kind)) => by_type(conn, cdb, kind, full, open),
         (None, None, None, None) if open && flag(args, "--status").is_none() => every_open(conn, cdb, full),
-        _ => Err("plan items: exactly one of --ids <a,b,…>, --external-contains <text>, --label <label> [--status a,b], --type <type> or --open alone is required".into()),
+        _ => Err("plan items: exactly one of --ids <a,b,…>, --external-prefix <prefix>, --label <label> [--status a,b], --type <type> or --open alone is required".into()),
     }
 }
 
@@ -729,9 +729,10 @@ const TEXT_COLUMNS: &str = ", description, notes, external_ref, close_reason, DA
 
 fn by_external_ref(conn: &dyn Sql, cdb: &str, needle: &str, full: bool, open: bool) -> Result<Vec<Value>, String> {
     if needle.is_empty() {
-        return Err("plan items: --external-contains needs a non-empty text".into());
+        return Err("plan items: --external-prefix needs a non-empty prefix".into());
     }
-    let sql = format!("SELECT id FROM {cdb}.issues WHERE LOCATE('{}', external_ref) > 0 ORDER BY id", rows::escape(needle));
+    let pattern = needle.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+    let sql = format!("SELECT id FROM {cdb}.issues WHERE external_ref LIKE '{}%' ORDER BY id", rows::escape(&pattern));
     let found = rows_of(conn, &sql)?;
     let ids: Vec<&str> = found.iter().filter_map(|r| s(r, "id")).collect();
     fetch_with(conn, cdb, &ids, full, open)
@@ -1155,5 +1156,40 @@ mod merge_tests {
         assert_eq!(tail, ["title", "priority", "repo"], "{keys:?}");
         assert_eq!((rows[0]["title"].clone(), rows[0]["priority"].clone()), (json!("the title"), json!(1)));
         assert_eq!((rows[1]["title"].clone(), rows[1]["priority"].clone()), (Value::Null, Value::Null), "a record bd does not know stays untitled");
+    }
+}
+
+#[cfg(test)]
+mod external_prefix_tests {
+    use super::*;
+
+    struct Recorder(Mutex<Vec<String>>);
+
+    impl Sql for Recorder {
+        fn rows(&self, sql: &str) -> Result<Vec<Value>, crate::content_sql::Failure> {
+            self.0.lock().unwrap().push(sql.to_string());
+            Ok(Vec::new())
+        }
+    }
+
+    #[test_id(t4rin57)]
+    #[test]
+    fn the_external_ref_lookup_is_an_index_prefix_match_with_wildcards_escaped() {
+        let r = Recorder(Mutex::new(Vec::new()));
+        by_external_ref(&r, "c", "basefail:a_b%:", false, false).unwrap();
+        let sql = r.0.lock().unwrap()[0].clone();
+        assert!(!sql.contains("LOCATE"), "{sql}");
+        assert!(sql.contains(r"external_ref LIKE 'basefail:a\\_b\\%:%'"), "{sql}");
+    }
+
+    #[test_id(tqsvin7)]
+    #[test]
+    fn the_prefix_flag_reaches_the_lookup_and_the_old_contains_flag_is_refused() {
+        let r = Recorder(Mutex::new(Vec::new()));
+        let args = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        items(&args(&["--external-prefix", "basefail:r:"]), &r, "c").unwrap();
+        assert!(r.0.lock().unwrap()[0].contains("LIKE 'basefail:r:%'"));
+        let refused = items(&args(&["--external-contains", "basefail:r:"]), &r, "c").unwrap_err();
+        assert!(refused.contains("exactly one of"), "{refused}");
     }
 }
