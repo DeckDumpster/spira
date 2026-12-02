@@ -73,13 +73,19 @@ pub struct Reading {
     pub seven_day: Option<Held>,
 }
 
-fn file_of(run: &Path, dir: &Path) -> PathBuf {
+/// Where `dir`'s reading is kept under `run`.
+pub fn reading_path(run: &Path, dir: &Path) -> PathBuf {
     run.join("account-reading.d").join(account_key(dir))
 }
 
 /// The last reading recorded for `dir`; `None` when there is none or the file is unreadable.
 pub fn read(run: &Path, dir: &Path) -> Option<Reading> {
-    let v: Value = serde_json::from_slice(&std::fs::read(file_of(run, dir)).ok()?).ok()?;
+    parse(&std::fs::read(reading_path(run, dir)).ok()?)
+}
+
+/// A reading file's bytes as a reading; `None` when they are not one.
+pub fn parse(bytes: &[u8]) -> Option<Reading> {
+    let v: Value = serde_json::from_slice(bytes).ok()?;
     Some(Reading {
         five_hour: v.get("five_hour").and_then(Held::from_json),
         seven_day: v.get("seven_day").and_then(Held::from_json),
@@ -99,7 +105,7 @@ pub fn record(run: &Path, dir: &Path, windows: &(Option<Value>, Option<Value>), 
     if !found {
         return Ok(());
     }
-    let path = file_of(run, dir);
+    let path = reading_path(run, dir);
     let parent = path.parent().expect("reading file has a parent");
     std::fs::create_dir_all(parent)?;
     let body = serde_json::json!({
@@ -133,7 +139,7 @@ mod tests {
         let r = read(run.path(), a).unwrap();
         assert_eq!(r.five_hour, Some(Held { util: 0.34, reset: FAR, observed_at: NOW }));
         assert_eq!(r.seven_day, Some(Held { util: 0.61, reset: FAR, observed_at: NOW }));
-        assert!(!file_of(run.path(), b).exists());
+        assert!(!reading_path(run.path(), b).exists());
     }
 
     #[test_id(txp5de6)]
@@ -166,7 +172,7 @@ mod tests {
     fn a_corrupt_file_reads_as_none() {
         let run = testkit::TempDir::new("usage");
         let a = Path::new("/acc/a");
-        let f = file_of(run.path(), a);
+        let f = reading_path(run.path(), a);
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
         std::fs::write(&f, b"{not json").unwrap();
         assert_eq!(read(run.path(), a), None);

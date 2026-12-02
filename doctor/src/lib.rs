@@ -964,7 +964,13 @@ pub fn check_claude_sign_ins(w: &dyn World) -> Vec<Line> {
         .map(|(rune, dir)| {
             let found = spira_config::claude_signin::judge(&dir, w.read_file(&dir.join(".credentials.json")).as_deref());
             match found {
-                Ok(s) => ok(format!("{rune}: {} signed in ({}, {})", dir.display(), s.subscription.as_deref().unwrap_or("unknown subscription"), s.tier.as_deref().unwrap_or("unknown tier"))),
+                Ok(s) => ok(format!(
+                    "{rune}: {} signed in ({}, {}); {}",
+                    dir.display(),
+                    s.subscription.as_deref().unwrap_or("unknown subscription"),
+                    s.tier.as_deref().unwrap_or("unknown tier"),
+                    last_reading(w, &dir)
+                )),
                 Err(why) => {
                     let d = dir.display();
                     let msg = format!("{rune}: {d} holds no Claude sign-in ({why})");
@@ -974,6 +980,22 @@ pub fn check_claude_sign_ins(w: &dyn World) -> Vec<Line> {
             }
         })
         .collect()
+}
+
+fn last_reading(w: &dyn World, dir: &Path) -> String {
+    let run = w.env("SPIRA_RUN").unwrap_or_default();
+    let path = spira_config::claude_usage::reading_path(Path::new(&run), dir);
+    let Some(r) = w.read_file(&path).and_then(|t| spira_config::claude_usage::parse(t.as_bytes())) else { return "no reading yet".into() };
+    let pct = |h: Option<spira_config::claude_usage::Held>| h.map_or("?".to_string(), |h| format!("{}%", (h.util * 100.0).round()));
+    let Some(seen) = [r.five_hour, r.seven_day].into_iter().flatten().map(|h| h.observed_at).max() else { return "no reading yet".into() };
+    let age = (spira_config::vtime::now_epoch() as i64 - seen).max(0);
+    let age = match age {
+        0..=59 => format!("{age}s"),
+        60..=3599 => format!("{}m", age / 60),
+        3600..=86399 => format!("{}h", age / 3600),
+        _ => format!("{}d", age / 86400),
+    };
+    format!("last reading {} 5h / {} 7d, {age} ago", pct(r.five_hour), pct(r.seven_day))
 }
 
 // ============================================================================ snapshot freshness
