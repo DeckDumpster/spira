@@ -449,6 +449,7 @@ pub fn persona_section(
             lease,
             system_prompt,
             escalation_model: None,
+            claude_config_dir: None,
         },
     )
 }

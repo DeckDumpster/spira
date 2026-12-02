@@ -137,6 +137,26 @@ pub fn restricted_env(bead_id: &str, base: &BTreeMap<String, String>, work_dir: 
     env
 }
 
+/// The one variable that puts a rune's sessions on its own Claude sign-in.
+pub const SIGN_IN_VAR: &str = "CLAUDE_CONFIG_DIR";
+
+/// The rune's configured Claude config directory, when it names one that holds a sign-in. `None`
+/// when the key is unset; an `Err` refusal when it names a directory with no sign-in. Never read
+/// from the dwarf's own environment.
+pub fn sign_in_dir(rune: &str, spec: &str) -> Result<Option<std::path::PathBuf>, String> {
+    let Some(dir) = crate::conf::persona_claude_config_dir(rune, spec)? else { return Ok(None) };
+    spira_config::claude_signin::check(&dir).map_err(|why| {
+        let d = dir.display();
+        format!("{rune}: persona.{rune}.claude_config_dir names {d}, which holds no Claude sign-in ({why}) — not starting a session. Sign in once: {SIGN_IN_VAR}={d} claude, then /login; or put {rune} back on the default sign-in: spira-config unset persona.{rune}.claude_config_dir \"$SPIRA_TOML\"")
+    })?;
+    Ok(Some(dir))
+}
+
+/// The env pair that puts a session on the directory [`sign_in_dir`] found.
+pub fn sign_in_pair(dir: &std::path::Path) -> (String, String) {
+    (SIGN_IN_VAR.to_string(), dir.display().to_string())
+}
+
 /// [`restricted_env`] for a session with no bead (an ops sweep): `SPIRA_WORK_BEAD_ID` is absent,
 /// so `work`'s bound verbs refuse with `NotBound`.
 pub fn unbound_env(base: &BTreeMap<String, String>, work_dir: &str) -> BTreeMap<String, String> {

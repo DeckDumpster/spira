@@ -107,6 +107,10 @@ pub trait World {
     /// `claude plugin list --json`'s stdout; Err names a client that is not on `PATH`, or how it failed.
     fn claude_plugin_list(&self) -> Result<String, String>;
 
+    // ---- claude sign-ins ----
+    /// `(rune, dir)` for each persona that sets `claude_config_dir`, from the loaded config.
+    fn claude_config_dirs(&self) -> Vec<(String, PathBuf)>;
+
     // ---- compilation cache ----
     /// `sccache --help`'s stdout, verbatim; `None` if `sccache` could not be run at all
     /// (absent is reported separately via [`World::which`] — this is "it ran, here is what

@@ -38,6 +38,8 @@ escalation_model = "claude-opus-5-5"
 tools = ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "TodoWrite"]
 labels = ["myproject", "plan"]
 system_prompt = "append"
+# Sign this rune in from its own Claude account; log in once with: CLAUDE_CONFIG_DIR=<dir> claude, then /login
+# claude_config_dir = "/var/lib/spira/claude-accounts/builder"
 
 [persona.builder.lease]
 minutes = 90

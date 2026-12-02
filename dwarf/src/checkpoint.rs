@@ -130,7 +130,12 @@ pub fn transcript_exists(config_dir: &Path, id: &str) -> bool {
     rd.flatten().any(|d| d.path().join(format!("{id}.jsonl")).is_file())
 }
 
-pub fn config_dir(env: &std::collections::BTreeMap<String, String>) -> PathBuf {
+/// Where the session's transcript lives: the rune's configured directory, else the client's own
+/// default.
+pub fn config_dir(configured: Option<&Path>, env: &std::collections::BTreeMap<String, String>) -> PathBuf {
+    if let Some(d) = configured {
+        return d.to_path_buf();
+    }
     match env.get("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {
         Some(d) => PathBuf::from(d),
         None => PathBuf::from(env.get("HOME").cloned().unwrap_or_default()).join(".claude"),
@@ -245,6 +250,15 @@ mod tests {
         std::fs::write(&log, &beats).unwrap();
         let from = beats.len() - 64 * 1024;
         assert_eq!(trace_progress(&log), (from + beats[from..].find('\n').unwrap() + 1) as u64);
+    }
+
+    #[test_id(t7p13f9)]
+    #[test]
+    fn a_configured_config_dir_is_the_one_the_transcript_is_looked_for_in() {
+        let env: std::collections::BTreeMap<String, String> =
+            [("CLAUDE_CONFIG_DIR", "env/dir"), ("HOME", "h")].map(|(k, v)| (k.to_string(), v.to_string())).into();
+        assert_eq!(config_dir(Some(Path::new("conf/dir")), &env), PathBuf::from("conf/dir"));
+        assert_eq!(config_dir(None, &env), PathBuf::from("env/dir"));
     }
 
     #[test_id(th4a1hd)]

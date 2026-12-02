@@ -424,6 +424,44 @@
         assert_eq!(doc.spira.unwrap().get_str("SPIRA_INSTANCE").unwrap(), Some("123".to_string()));
     }
 
+    #[test_id(teye1nc)]
+    #[test]
+    fn claude_config_dir_sets_and_unsets_on_a_rune_dwarf_starts() {
+        let doc = validate("[persona.builder]\nmodel = \"m\"\n").unwrap();
+        let dir = testkit::TempDir::new("claude-config-dir");
+        let abs = dir.path().to_str().unwrap();
+        let doc = set_path(&doc, "persona.builder.claude_config_dir", abs).unwrap();
+        assert_eq!(doc.persona["builder"].claude_config_dir.as_deref(), Some(abs));
+        let out = toml::to_string_pretty(&doc).unwrap();
+        assert!(out.contains(&format!("claude_config_dir = \"{abs}\"")), "{out}");
+        let doc = unset_path(&doc, "persona.builder.claude_config_dir").unwrap();
+        assert!(!toml::to_string_pretty(&doc).unwrap().contains("claude_config_dir"));
+    }
+
+    #[test_id(t0tw73v)]
+    #[test]
+    fn claude_config_dir_refuses_a_relative_path() {
+        let err = validate("[persona.builder]\nmodel = \"m\"\nclaude_config_dir = \"rel/dir\"\n").unwrap_err();
+        assert!(err.contains("persona.builder.claude_config_dir") && err.contains("absolute"), "{err}");
+        let dir = testkit::TempDir::new("claude-config-dir-rel");
+        let file = dir.path().join("spira.toml");
+        let text = "[persona.builder]\nmodel = \"m\"\n";
+        std::fs::write(&file, text).unwrap();
+        let e = set_paths_in_file(&file, &[("persona.builder.claude_config_dir", "rel/dir")]).unwrap_err();
+        assert!(e.contains("persona.builder.claude_config_dir"), "{e}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    }
+
+    #[test_id(tr5fv2z)]
+    #[test]
+    fn claude_config_dir_is_refused_on_a_rune_dwarf_does_not_start() {
+        for rune in ["concierge", "pilgrim", "archivist"] {
+            let text = format!("[persona.{rune}]\nmodel = \"m\"\nclaude_config_dir = \"/abs/dir\"\n");
+            let err = validate(&text).unwrap_err();
+            assert!(err.contains(&format!("persona.{rune}.claude_config_dir")) && err.contains("not started by dwarf"), "{err}");
+        }
+    }
+
     #[test_id(t8tynog)]
     #[test]
     fn unset_path_removes_the_key_and_keeps_siblings() {

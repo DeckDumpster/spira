@@ -55,6 +55,7 @@ pub mod broker;
 pub mod cite;
 pub mod cockpit_hooks;
 pub mod claude_channel;
+pub mod claude_signin;
 pub mod build;
 pub mod build_dir;
 pub mod runes;
@@ -841,6 +842,10 @@ pub struct PersonaSection {
     /// persona has no stronger model and its claims keep `model`.
     #[serde(default)]
     pub escalation_model: Option<String>,
+    /// The Claude config directory this rune's dwarf sessions sign in from
+    /// (`CLAUDE_CONFIG_DIR`). Absent means the default sign-in, with no configuration.
+    #[serde(default)]
+    pub claude_config_dir: Option<String>,
 }
 
 /// The JSON Schema for [`SpiraToml`] against this process's registry ([`json_schema_with`]).
@@ -969,6 +974,24 @@ fn require_roster_declares_models(root: &toml::Value) -> Result<(), String> {
     Ok(())
 }
 
+const PERSONAS_NOT_STARTED_BY_DWARF: &[&str] = &["concierge", "pilgrim", "archivist"];
+
+/// `persona.<name>.claude_config_dir` must be absolute and name a rune that dwarf starts.
+fn require_claude_config_dirs_usable(root: &toml::Value) -> Result<(), String> {
+    let Some(personas) = root.get("persona").and_then(|v| v.as_table()) else { return Ok(()) };
+    for (name, p) in personas {
+        let Some(dir) = p.get("claude_config_dir").and_then(|v| v.as_str()) else { continue };
+        let key = format!("persona.{name}.claude_config_dir");
+        if PERSONAS_NOT_STARTED_BY_DWARF.contains(&name.as_str()) {
+            return Err(format!("{key} is refused: {name} sessions are not started by dwarf and would ignore it"));
+        }
+        if !std::path::Path::new(dir).is_absolute() {
+            return Err(format!("{key} is {dir:?}, which is not an absolute path"));
+        }
+    }
+    Ok(())
+}
+
 const TIMER_PARTITION_PERSONAS: &[&str] = &["groomer", "mimir", "czar", "warden", "mender", "pilgrim", "skuld"];
 
 /// A timer-filed partition label whose persona is not in an explicit `spira.runes` roster is
@@ -1042,6 +1065,7 @@ pub fn validate_with_warnings(text: &str) -> Result<(SpiraToml, Vec<String>), St
 /// never a text round trip after a merge.
 fn validate_value(mut root: toml::Value, reg: &registry::Registry) -> Result<(SpiraToml, Vec<String>), String> {
     let mut warnings = Vec::new();
+    require_claude_config_dirs_usable(&root)?;
     if let Some(spira) = root.get_mut("spira").and_then(|v| v.as_table_mut()) {
         // BEFORE the generic strip: a batcher_bin that is not the batcher switched the cuts
         // off, and dropping it silently would switch them back on (sp-gypjk).

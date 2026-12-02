@@ -146,6 +146,12 @@ impl World for Real {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
+    fn claude_config_dirs(&self) -> Vec<(String, PathBuf)> {
+        let Some(spec) = self.env(spira_config::process::TOML_ENV).filter(|s| !s.is_empty()) else { return Vec::new() };
+        let Ok(doc) = spira_config::load(Path::new(&spec)) else { return Vec::new() };
+        doc.persona.iter().filter_map(|(name, p)| Some((name.clone(), PathBuf::from(p.claude_config_dir.clone().filter(|d| !d.is_empty())?)))).collect()
+    }
+
     fn deps_list_release(&self) -> Vec<String> {
         self.seam("spira_deps_list release", &[]).lines().map(str::to_string).filter(|l| !l.is_empty()).collect()
     }
