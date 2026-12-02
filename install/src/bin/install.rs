@@ -251,19 +251,30 @@ fn set_dolt_metrics_disabled(path: &Path) -> Result<(), String> {
     std::fs::rename(&tmp, path).map_err(|e| format!("install {}: {e}", path.display()))
 }
 
+/// Whether to build spira-env: `Ok(false)` for a release with no flake, an error when it has
+/// one and nix is absent, because every unit resolves its tools from spira-env.
+fn spira_env_plan(has_flake: bool, nix: Option<&str>, home: &str) -> Result<bool, String> {
+    match (has_flake, nix) {
+        (false, _) => Ok(false),
+        (true, Some(_)) => Ok(true),
+        (true, None) => Err(format!(
+            "cannot build spira-env: this release carries flake.nix but nix is not on PATH; every unit resolves its tools from {home}/{} — put nix on PATH and re-run install",
+            spira_config::SPIRA_ENV_REL
+        )),
+    }
+}
+
 /// Builds the pinned tool environment (`flake.nix` at the release root) into
 /// `~/.local/lib/spira-env`; every unit's PATH and `dolt-beads.service`'s ExecStart resolve
 /// dolt and bd from it. Idempotent: an unchanged lock rebuilds to the same store path. Once the
 /// previous env is rooted it starts a garbage collection, which the install does not wait for.
 fn build_spira_env(dry: bool, home: &str, release_root: Option<&Path>) -> Result<(), String> {
-    let Some(root) = release_root.filter(|r| release::spira_env::has_flake(r)) else {
+    let root = release_root.filter(|r| release::spira_env::has_flake(r));
+    if !spira_env_plan(root.is_some(), which_prog("nix").as_deref(), home)? {
         info("skipping spira-env: no flake.nix/flake.lock in this release");
         return Ok(());
-    };
-    if which_prog("nix").is_none() {
-        info("skipping spira-env: nix is not installed (doctor reports tools resolved outside it)");
-        return Ok(());
     }
+    let root = root.expect("a plan to build implies a flake");
     let gc = match gc_plan(spira_config::process::cfg("SPIRA_NIX_PROFILE_BIN"), spira_config::process::cfg("SPIRA_RUN"), root) {
         Ok(g) => Some(g),
         Err(e) => {
@@ -2506,6 +2517,17 @@ mod nix_gc_tests {
         gc.profile_bin = f.td.path().join("nowhere");
         build_spira_env_with(false, &home, &f.root, &runner(&f, "new", &calls, false), Some(&*f.units as &dyn Units), Some(&gc)).unwrap();
         assert!(f.units.calls().is_empty(), "no binary, no unit");
+    }
+
+    #[test_id(tn0vvay)]
+    #[test]
+    fn a_flake_release_without_nix_is_refused_at_phase_minus_one() {
+        let err = spira_env_plan(true, None, "/h").unwrap_err();
+        assert!(err.contains("nix") && err.contains("spira-env"), "{err}");
+        assert!(err.contains("/h/"), "{err}");
+        assert_eq!(spira_env_plan(false, None, "/h"), Ok(false));
+        assert_eq!(spira_env_plan(false, Some("/bin/nix"), "/h"), Ok(false));
+        assert_eq!(spira_env_plan(true, Some("/bin/nix"), "/h"), Ok(true));
     }
 }
 
