@@ -98,7 +98,7 @@ pub fn claude_args(home: &Path, run: &Path, prod: &str, rune: &Rune, sys_file: &
 /// session's environment is exactly the model's, never the manager's.
 #[allow(clippy::too_many_arguments)]
 pub fn brief(home: &Path, run: &Path, rune: &Rune, prompt: &str, id: &str, cfg: &BriefCfg, now: i64, base: &BTreeMap<String, String>, is_exe: &dyn Fn(&Path) -> bool, memories: &dyn Fn() -> Result<String, String>) -> Result<SweepBrief, String> {
-    let sign_in = crate::restrict::sign_in_env(&rune.name, &cfg.toml)?;
+    let sign_in = crate::restrict::sign_in_dir(&rune.name, &cfg.toml)?;
     let release = spira_config::release_env::release_root(base.get(spira_config::RELEASE_ENV).map(String::as_str))?;
     let statutes = statutes(rune, cfg, &release, now, memories)?;
     let path = base.get("PATH").cloned().unwrap_or_default();
@@ -125,7 +125,7 @@ pub fn brief(home: &Path, run: &Path, rune: &Rune, prompt: &str, id: &str, cfg: 
     session.insert("GIT_AUTHOR_EMAIL".to_string(), format!("{actor}@spira.local"));
     session.insert("GIT_COMMITTER_EMAIL".to_string(), format!("{actor}@spira.local"));
     let mut model_env = crate::restrict::unbound_env(&session, &model_bin);
-    model_env.extend(sign_in.map(|(k, v)| (k.to_string(), v)));
+    model_env.extend(sign_in.as_deref().map(crate::restrict::sign_in_pair));
     let mut argv = vec![system_paths::USR_BIN_ENV.to_string(), "-i".to_string()];
     argv.extend(model_env.into_iter().map(|(k, v)| format!("{k}={v}")));
     argv.extend([system_paths::BIN_SH.to_string(), "-c".to_string(), "t=$1; l=$2; shift 2; exec \"$@\" <\"$t\" >>\"$l\" 2>&1".to_string(), "sh".to_string(), task_file.display().to_string(), log.display().to_string(), cfg.agent.clone()]);

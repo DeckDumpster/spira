@@ -152,9 +152,9 @@ pub fn sign_in_dir(rune: &str, spec: &str) -> Result<Option<std::path::PathBuf>,
     Ok(Some(dir))
 }
 
-/// [`sign_in_dir`] as the env pair a session is started with.
-pub fn sign_in_env(rune: &str, spec: &str) -> Result<Option<(&'static str, String)>, String> {
-    Ok(sign_in_dir(rune, spec)?.map(|d| (SIGN_IN_VAR, d.display().to_string())))
+/// The env pair that puts a session on the directory [`sign_in_dir`] found.
+pub fn sign_in_pair(dir: &std::path::Path) -> (String, String) {
+    (SIGN_IN_VAR.to_string(), dir.display().to_string())
 }
 
 /// [`restricted_env`] for a session with no bead (an ops sweep): `SPIRA_WORK_BEAD_ID` is absent,

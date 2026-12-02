@@ -1613,9 +1613,7 @@ impl<'a> Run<'a> {
                 Err(e) => return Err(Abort::Die(format!("work-env: {e}"))),
             };
             let mut model_env = restrict::restricted_env(&bead, &child, &model_bin);
-            if let Some(dir) = &self.s.claude_config_dir {
-                model_env.insert(restrict::SIGN_IN_VAR.to_string(), dir.display().to_string());
-            }
+            model_env.extend(self.s.claude_config_dir.as_deref().map(restrict::sign_in_pair));
             if self.rune.name == pilgrim_site::RUNE {
                 if site.is_some() {
                     login = spira_config::release_env::tool("pilgrim-login").map_err(|e| Abort::Harness(format!("pilgrim sign-in: {e}")))?;

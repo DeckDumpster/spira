@@ -443,9 +443,13 @@
     fn claude_config_dir_refuses_a_relative_path() {
         let err = validate("[persona.builder]\nmodel = \"m\"\nclaude_config_dir = \"rel/dir\"\n").unwrap_err();
         assert!(err.contains("persona.builder.claude_config_dir") && err.contains("absolute"), "{err}");
-        let doc = validate("[persona.builder]\nmodel = \"m\"\n").unwrap();
-        let doc = set_path(&doc, "persona.builder.claude_config_dir", "rel/dir");
-        assert!(doc.is_err() || validate(&toml::to_string_pretty(&doc.unwrap()).unwrap()).is_err());
+        let dir = testkit::TempDir::new("claude-config-dir-rel");
+        let file = dir.path().join("spira.toml");
+        let text = "[persona.builder]\nmodel = \"m\"\n";
+        std::fs::write(&file, text).unwrap();
+        let e = set_paths_in_file(&file, &[("persona.builder.claude_config_dir", "rel/dir")]).unwrap_err();
+        assert!(e.contains("persona.builder.claude_config_dir"), "{e}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
     }
 
     #[test_id(tr5fv2z)]
