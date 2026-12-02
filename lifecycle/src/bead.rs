@@ -1681,11 +1681,13 @@ mod tests {
         let mut landed = row(BeadState::Landed);
         landed.tip = Some(TIP.into());
         landed.gate_key = Some("k".into());
+        landed.session_ends.push(SessionEnd { claim: 1, left: "Done by dwarf".into(), back: None, at: None });
         let mut e = ev(BeadState::Landed, landed.version, revert(rv, tip, bg(rv)));
         e.actor = "concierge".into();
         let out = apply(&landed, &e);
         assert!(out.applied, "{:?}", out.refusal);
         let r = out.row;
+        assert_eq!(r.session_ends.last().and_then(|s| s.back.as_deref()), Some(format!("Reverted:{rv} by concierge").as_str()));
         assert_eq!((r.state, r.tip.as_deref(), r.ejected_red_tip.as_deref(), r.gate_key.clone()), (BeadState::Rework, Some(tip), Some(tip), None));
         assert_eq!((r.reason.as_deref(), r.version), (Some(format!("reverted:{rv}").as_str()), landed.version + 1));
 
@@ -1702,30 +1704,31 @@ mod tests {
         let (rv, tip) = (TIP, OTHER_TIP);
         let mut landed = row(BeadState::Landed);
         landed.tip = Some(TIP.into());
-        let cases = [
-            (revert(rv, tip, BreakGlass { reason: String::new(), ..bg(rv) }), "empty reason"),
-            (revert(rv, tip, BreakGlass { evidence: String::new(), ..bg(rv) }), "empty evidence"),
-            (revert(rv, tip, bg(tip)), "evidence tip is not the revert commit"),
-            (revert("abc", tip, bg("abc")), "short revert sha"),
-            (revert(rv, "abc", bg(rv)), "short tip"),
+        let cases: [(BeadEventKind, &str, &str, fn(&Option<Refusal>) -> bool); 6] = [
+            (revert(rv, tip, BreakGlass { reason: String::new(), ..bg(rv) }), "concierge", "empty reason", |r| matches!(r, Some(Refusal::BreakGlassIncomplete { .. }))),
+            (revert(rv, tip, BreakGlass { evidence: String::new(), ..bg(rv) }), "concierge", "empty evidence", |r| matches!(r, Some(Refusal::BreakGlassIncomplete { .. }))),
+            (revert(rv, tip, bg(tip)), "concierge", "evidence tip is not the revert commit", |r| matches!(r, Some(Refusal::BreakGlassIncomplete { .. }))),
+            (revert(rv, tip, bg(rv)), "", "empty actor", |r| matches!(r, Some(Refusal::BreakGlassIncomplete { .. }))),
+            (revert("abc", tip, bg("abc")), "concierge", "short revert sha", |r| matches!(r, Some(Refusal::MalformedTip { .. }))),
+            (revert(rv, "abc", bg(rv)), "concierge", "short tip", |r| matches!(r, Some(Refusal::MalformedTip { .. }))),
         ];
-        for (kind, why) in cases {
+        for (kind, actor, why, expected) in cases {
             let mut e = ev(BeadState::Landed, landed.version, kind);
-            e.actor = "concierge".into();
+            e.actor = actor.into();
             let out = apply(&landed, &e);
-            assert!(!out.applied && out.row == landed, "{why}: {:?}", out.refusal);
+            assert!(!out.applied && out.row == landed && expected(&out.refusal), "{why}: {:?}", out.refusal);
         }
         for state in ALL_STATES.into_iter().filter(|s| *s != BeadState::Landed) {
             let r = row(state);
             let mut e = ev(state, r.version, revert(rv, tip, bg(rv)));
             e.actor = "concierge".into();
             let out = apply(&r, &e);
-            let want_terminal = state.is_terminal();
-            assert!(
-                !out.applied && out.row == r && matches!(out.refusal, Some(Refusal::Terminal { .. })) == want_terminal,
-                "{state:?}: {:?}",
-                out.refusal
-            );
+            let right = if state.is_terminal() {
+                matches!(out.refusal, Some(Refusal::Terminal { .. }))
+            } else {
+                matches!(out.refusal, Some(Refusal::IllegalTransition { .. }))
+            };
+            assert!(!out.applied && out.row == r && right, "{state:?}: {:?}", out.refusal);
         }
     }
 
