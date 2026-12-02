@@ -1844,6 +1844,31 @@ mod pr_snapshot_tests {
         assert!(gitea.is_empty());
     }
 
+    #[test_id(t9cebw3)]
+    #[test]
+    fn only_the_home_target_reads_the_acceptance_run_and_an_unanswered_read_is_none() {
+        let tmp = testkit::TempDir::new("pr-acc");
+        let rows = vec![checkout(tmp.path(), "spira", "git@github.com:acme/spira.git")];
+        let targets = pr_targets(rows, "spira", &|_| published("origin", Some(NEW)));
+        let runs = r#"{"workflow_runs":[{"id":9,"status":"completed","conclusion":"success","html_url":"http://u","head_sha":"abc"}]}"#;
+        let (api, seen) = stub(vec![answer("200 OK", "", runs)]);
+        let out = snapshot_of(&RecordedPrs::new(), &targets, &forge_at(api), &Carry::default()).unwrap();
+        let seen = seen.join().unwrap();
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert!(seen[0].contains("/workflows/acceptance-daily.yml/runs?"), "{}", seen[0]);
+        let obs = &snapshot(&out).repos[0].1;
+        assert!(matches!(&obs.acceptance, Some(DeployRun::Completed(r)) if r.id == 9 && r.failed.is_empty()), "{:?}", obs.acceptance);
+        assert!(obs.runs.is_empty());
+        let (api, _seen) = stub(vec![answer("500 Internal Server Error", "", "{}")]);
+        let out = snapshot_of(&RecordedPrs::new(), &targets, &forge_at(api), &Carry::default()).unwrap();
+        assert_eq!(snapshot(&out).repos[0].1.acceptance, None);
+        let other = vec![target("r", "queue.local")];
+        let (api, seen) = stub(vec![]);
+        let out = snapshot_of(&RecordedPrs::new(), &other, &forge_at(api), &Carry::default()).unwrap();
+        assert!(seen.join().unwrap().is_empty());
+        assert_eq!(snapshot(&out).repos[0].1.acceptance, None);
+    }
+
     #[test_id(t9hc2m7)]
     #[test]
     fn an_unanswered_deploy_listing_is_not_a_verdict() {

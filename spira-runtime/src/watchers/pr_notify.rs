@@ -861,6 +861,21 @@ mod tests {
 
     #[test_id(tv1oc6z)]
     #[test]
+    fn an_acceptance_run_with_no_annotation_or_unread_or_long_lines_says_which_and_keeps_the_url() {
+        let said = |obs: RepoObs| published(&decide(&cfg(), &Carry::default(), &one(obs), 1000).1).set["r"].text.clone();
+        assert_eq!(said(acceptance(5, "failure", &[])), "ACCEPTANCE RED [r] fedcba987: no failure annotation on the run http://acc");
+        let mut unread = acceptance(5, "failure", &[]);
+        if let Some(DeployRun::Completed(run)) = &mut unread.acceptance {
+            run.unread = Some("status code 500".into());
+        }
+        assert_eq!(said(unread), "ACCEPTANCE RED [r] fedcba987: the run's failure lines could not be read: status code 500 http://acc");
+        let long = "é\n".repeat(4000);
+        let text = said(acceptance(5, "failure", &[&long, "second"]));
+        assert!(text.len() <= crate::watch_topics::LINE_BYTES && text.ends_with("… http://acc") && !text.contains('\n'), "{text}");
+    }
+
+    #[test_id(tml3pfc)]
+    #[test]
     fn an_unanswered_forge_keeps_the_last_judgement() {
         let (c, _) = decide(&cfg(), &Carry::default(), &one(acceptance(5, "failure", &["FAIL: a"])), 1000);
         for obs in [RepoObs { home: true, acceptance: None, ..open(vec![]) }, RepoObs { home: true, acceptance: Some(DeployRun::NotYet), ..open(vec![]) }] {
