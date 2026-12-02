@@ -489,3 +489,18 @@ fn strict_validation_refuses_a_timer_partition_label_whose_persona_is_unrostered
 fn the_complete_fixture_roster_covers_its_lanes_and_timer_labels() {
     spira_config::validate_strict(&spira_config::process::complete_fixture_text()).expect("a roster that omits a lane's persona strands that lane's beads");
 }
+
+#[test_id(t4lugob)]
+#[test]
+fn every_registered_default_is_a_form_the_evaluator_implements() {
+    let root = testkit::manifest_dir().join("..");
+    for dir in ["spira/conf.d", "spira/conf.toml.d"] {
+        let keys = spira_config::registry::load(&root.join(dir)).unwrap();
+        for (name, key) in keys {
+            if let Some(expr) = key.default_expr() {
+                spira_config::eval::eval_expr(expr, &Default::default())
+                    .unwrap_or_else(|e| panic!("{name}: {e}"));
+            }
+        }
+    }
+}
