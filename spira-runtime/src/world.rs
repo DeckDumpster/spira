@@ -323,6 +323,34 @@ pub fn read_halt(run_dir: &Path) -> Option<Halt> {
 }
 
 /// A top-level frontmatter value, unquoted; empty when the page has none.
+const WORK_BEAD_HEADER: &str = "X-Spira-Work-Bead: ";
+
+type Stamp = (u64, u64, i64, i64);
+
+struct HeldMail {
+    named: Vec<String>,
+    text: Option<String>,
+}
+
+struct HeldPage {
+    status: String,
+    writer: String,
+    urls: Vec<String>,
+}
+
+type MailHold = BTreeMap<PathBuf, BTreeMap<(u64, u64), (Stamp, HeldMail)>>;
+type PageHold = BTreeMap<PathBuf, BTreeMap<PathBuf, (Stamp, HeldPage)>>;
+
+/// Per mailbox root, per (device, inode): what the file named when last read.
+static MAIL_HOLD: Mutex<MailHold> = Mutex::new(BTreeMap::new());
+static PAGE_HOLD: Mutex<PageHold> = Mutex::new(BTreeMap::new());
+
+fn file_stamp(p: &Path) -> Option<((u64, u64), Stamp)> {
+    use std::os::unix::fs::MetadataExt;
+    let m = fs::metadata(p).ok()?;
+    Some(((m.dev(), m.ino()), (m.ino(), m.len(), m.mtime(), m.mtime_nsec())))
+}
+
 fn frontmatter(text: &str, key: &str) -> String {
     let mut lines = text.split('\n');
     if lines.next() != Some("---") {
@@ -533,25 +561,43 @@ impl World {
     }
 
     /// Per wanted bead, the mail files naming it as work bead, in mailbox order: every `new/` then
-    /// every `cur/`. Each file is read once, however many beads are wanted.
+    /// every `cur/`. A file is read only when new or moved by inode, length or mtime ([`MAIL_HOLD`]).
     fn mails_by_bead(&self, ids: &BTreeSet<String>, read: &dyn Fn(&Path) -> Option<String>) -> BTreeMap<String, Vec<String>> {
         let mut boxes: Vec<PathBuf> = fs::read_dir(&self.mail).into_iter().flatten().flatten().map(|e| e.path()).collect();
         boxes.sort();
-        let wanted: Vec<(&String, String)> = ids.iter().map(|id| (id, format!("X-Spira-Work-Bead: {id}"))).collect();
+        let mut hold_all = MAIL_HOLD.lock().unwrap_or_else(|e| e.into_inner());
+        let hold = hold_all.entry(self.mail.clone()).or_default();
+        let mut seen: BTreeSet<(u64, u64)> = BTreeSet::new();
         let mut hits: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for sub in ["new", "cur"] {
             for b in &boxes {
                 let mut files: Vec<PathBuf> = fs::read_dir(b.join(sub)).into_iter().flatten().flatten().map(|e| e.path()).collect();
                 files.sort();
-                for text in files.iter().filter_map(|f| read(f)) {
-                    for (id, want) in &wanted {
-                        if text.lines().any(|l| l == want) {
-                            hits.entry((*id).clone()).or_default().push(text.clone());
+                for f in &files {
+                    let Some((key, stamp)) = file_stamp(f) else { continue };
+                    seen.insert(key);
+                    if hold.get(&key).is_none_or(|(held, _)| *held != stamp) {
+                        match read(f) {
+                            Some(text) => {
+                                let named: Vec<String> = text.lines().filter_map(|l| l.strip_prefix(WORK_BEAD_HEADER)).map(str::to_string).collect();
+                                let text = (!named.is_empty()).then_some(text);
+                                hold.insert(key, (stamp, HeldMail { named, text }));
+                            }
+                            None => {
+                                hold.remove(&key);
+                                continue;
+                            }
                         }
+                    }
+                    let Some((_, mail)) = hold.get(&key) else { continue };
+                    let Some(text) = &mail.text else { continue };
+                    for id in ids.iter().filter(|id| mail.named.contains(id)) {
+                        hits.entry(id.clone()).or_default().push(text.clone());
                     }
                 }
             }
         }
+        hold.retain(|k, _| seen.contains(k));
         hits
     }
 
@@ -606,9 +652,9 @@ impl World {
     }
 
     /// Every open ask's JSON, then the mail of every held ask.
-    fn asks_text(&self) -> Result<String, String> {
+    fn asks_text(&self, read: &dyn Fn(&Path) -> Option<String>) -> Result<String, String> {
         let listed = self.open_asks_json()?;
-        Ok(self.ask_text_from(listed, self.held_asks()?, &Self::read_mail))
+        Ok(self.ask_text_from(listed, self.held_asks()?, read))
     }
 
     fn ask_text_from(&self, listed: String, held: Vec<String>, read: &dyn Fn(&Path) -> Option<String>) -> String {
@@ -638,6 +684,10 @@ impl World {
     }
 
     pub fn design_asks_snapshot(&self) -> Result<String, String> {
+        self.design_asks_snapshot_from(&|read| self.asks_text(read), &Self::read_mail)
+    }
+
+    fn design_asks_snapshot_from(&self, asks_text: &dyn Fn(&dyn Fn(&Path) -> Option<String>) -> Result<String, String>, read: &dyn Fn(&Path) -> Option<String>) -> Result<String, String> {
         let failed = |why: String| serde_json::to_string(&design_asks::Snapshot { failure: Some(why), ..Default::default() }).map_err(|e| e.to_string());
         if self.wiki.as_os_str().is_empty() {
             return failed("SPIRA_WIKI is not set".into());
@@ -646,24 +696,36 @@ impl World {
         if !brain.is_dir() {
             return failed(format!("{} is not a directory", brain.display()));
         }
-        let asks = match self.asks_text() {
+        let asks = match asks_text(read) {
             Ok(a) => a,
             Err(why) => return failed(format!("the ask store could not be read: {why}")),
         };
         let mut pages = vec![];
+        let mut hold_all = PAGE_HOLD.lock().unwrap_or_else(|e| e.into_inner());
+        let hold = hold_all.entry(self.wiki.clone()).or_default();
+        let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
         let mut projects: Vec<PathBuf> = fs::read_dir(&brain).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| !p.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(b"."))).collect();
         projects.sort();
         for project in projects {
             let mut files: Vec<PathBuf> = fs::read_dir(project.join("designs")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "md") && !p.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(b"."))).collect();
             files.sort();
             for f in files {
-                let Ok(text) = fs::read_to_string(&f) else { continue };
                 let Ok(rel) = f.strip_prefix(&brain) else { continue };
-                let writer = ["bead", "session", "author"].iter().map(|k| frontmatter(&text, k)).find(|v| !v.is_empty()).unwrap_or_default();
-                let urls = artifact_urls(&text);
-                pages.push(Page { rel: format!("wiki/projects/{}", rel.display()), status: frontmatter(&text, "status"), writer, urls });
+                let Some((_, stamp)) = file_stamp(&f) else { continue };
+                if hold.get(&f).is_none_or(|(held, _)| *held != stamp) {
+                    let Some(text) = read(&f) else {
+                        hold.remove(&f);
+                        continue;
+                    };
+                    let writer = ["bead", "session", "author"].iter().map(|k| frontmatter(&text, k)).find(|v| !v.is_empty()).unwrap_or_default();
+                    hold.insert(f.clone(), (stamp, HeldPage { status: frontmatter(&text, "status"), writer, urls: artifact_urls(&text) }));
+                }
+                seen.insert(f.clone());
+                let Some((_, page)) = hold.get(&f) else { continue };
+                pages.push(Page { rel: format!("wiki/projects/{}", rel.display()), status: page.status.clone(), writer: page.writer.clone(), urls: page.urls.clone() });
             }
         }
+        hold.retain(|p, _| seen.contains(p));
         serde_json::to_string(&design_asks::Snapshot { failure: None, asks, pages }).map_err(|e| e.to_string())
     }
 
@@ -2702,7 +2764,106 @@ mod ask_mail_tests {
         for id in &ids {
             w.mails_by_bead(&[id.clone()].into(), &counting);
         }
-        assert_eq!(reads.get(), 900, "one call per bead, as the pre-fix mails_for was, rereads every file");
+        assert_eq!(reads.get(), 0, "a file unmoved since the first pass is not read again, whichever bead asks");
+    }
+
+    struct Fixture {
+        dir: testkit::TempDir,
+        reads: Cell<usize>,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let dir = testkit::TempDir::new("design-asks-holds");
+            let root = dir.path();
+            for (n, status) in [("one", "draft"), ("two", "approved"), ("three", "in-review")] {
+                fs::create_dir_all(root.join("wiki/projects/p/designs")).unwrap();
+                fs::write(root.join(format!("wiki/projects/p/designs/{n}.md")), format!("---\nstatus: {status}\nbead: sp-{n}\n---\nbody\n")).unwrap();
+            }
+            for sub in ["new", "cur"] {
+                fs::create_dir_all(root.join("mail/a").join(sub)).unwrap();
+            }
+            for i in 0..100 {
+                let text = match i {
+                    10 => mail("sp-one", "first", "d1", "<m1>"),
+                    20 => mail("sp-two", "other", "d2", "<m2>"),
+                    30 => mail("sp-three", "third", "d3", "<m3>"),
+                    _ => "Subject: noise\n\nbody\n".into(),
+                };
+                fs::write(root.join("mail/a/new").join(format!("{i:03}")), text).unwrap();
+            }
+            Fixture { dir, reads: Cell::new(0) }
+        }
+
+        fn pass(&self) -> design_asks::Snapshot {
+            let root = self.dir.path();
+            let w = World { mail: root.join("mail"), wiki: root.into(), lc_socket: root.join("absent.sock"), ..World::default() };
+            let counting = |p: &Path| { self.reads.set(self.reads.get() + 1); fs::read_to_string(p).ok() };
+            let held = ["sp-one", "sp-two", "sp-three"].map(String::from).to_vec();
+            let asks = |read: &dyn Fn(&Path) -> Option<String>| Ok(w.ask_text_from("[]".into(), held.clone(), read));
+            self.reads.set(0);
+            serde_json::from_str(&w.design_asks_snapshot_from(&asks, &counting).unwrap()).unwrap()
+        }
+    }
+
+    #[test_id(tsqpbvk)]
+    #[test]
+    fn a_second_design_asks_pass_with_nothing_moved_reads_no_file() {
+        let f = Fixture::new();
+        let first = f.pass();
+        assert_eq!(f.reads.get(), 103);
+        assert_eq!(first.pages.len(), 3);
+        let second = f.pass();
+        assert_eq!(f.reads.get(), 0);
+        assert_eq!(second, first);
+    }
+
+    #[test_id(tkdwmrz)]
+    #[test]
+    fn a_new_mail_naming_a_held_ask_is_read_and_its_text_is_in_asks() {
+        let f = Fixture::new();
+        f.pass();
+        fs::write(f.dir.path().join("mail/a/new/zzz"), mail("sp-one", "late", "d9", "<m9>")).unwrap();
+        let third = f.pass();
+        assert_eq!(f.reads.get(), 1);
+        assert!(third.asks.contains("Subject: late"));
+    }
+
+    #[test_id(tnhgxcj)]
+    #[test]
+    fn a_page_whose_status_is_edited_changes_pages() {
+        let f = Fixture::new();
+        f.pass();
+        let page = f.dir.path().join("wiki/projects/p/designs/one.md");
+        fs::write(&page, "---\nstatus: approved\nbead: sp-one\n---\nbody plus more\n").unwrap();
+        let third = f.pass();
+        assert_eq!(f.reads.get(), 1);
+        let one = third.pages.iter().find(|p| p.rel.ends_with("one.md")).unwrap();
+        assert_eq!(one.status, "approved");
+    }
+
+    #[test_id(tvbyrfe)]
+    #[test]
+    fn a_mail_moved_from_new_to_cur_is_not_read_again() {
+        let f = Fixture::new();
+        let first = f.pass();
+        let root = f.dir.path().join("mail/a");
+        fs::rename(root.join("new/010"), root.join("cur/010")).unwrap();
+        let third = f.pass();
+        assert_eq!(f.reads.get(), 0);
+        assert_eq!(third, first);
+    }
+
+    #[test_id(tuaczpm)]
+    #[test]
+    fn a_deleted_page_leaves_pages() {
+        let f = Fixture::new();
+        f.pass();
+        fs::remove_file(f.dir.path().join("wiki/projects/p/designs/two.md")).unwrap();
+        let third = f.pass();
+        assert_eq!(f.reads.get(), 0);
+        assert!(third.pages.iter().all(|p| !p.rel.ends_with("two.md")));
+        assert_eq!(third.pages.len(), 2);
     }
 }
 
