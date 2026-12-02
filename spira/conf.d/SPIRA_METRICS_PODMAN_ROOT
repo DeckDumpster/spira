@@ -1,0 +1,7 @@
+TYPE=string
+GROUP=metrics
+DOC=The metrics stack's own podman graph root (podman --root); beside the metrics data, empty while that is empty
+SCHEMA=Absolute graph root of the podman store the four observability containers run in (podman --root), so the box's default store carries only build and test containers. Defaults beside SPIRA_METRICS_DATA; empty while that is empty, when the stack is idle. metrics-stack.sh passes it and SPIRA_METRICS_PODMAN_RUNROOT on every podman call.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_METRICS_PODMAN_ROOT:=${SPIRA_METRICS_DATA:+$SPIRA_METRICS_DATA/podman}}"
+SPIRA_CONF_DEFAULT_EOF
