@@ -2522,12 +2522,12 @@ mod nix_gc_tests {
     #[test_id(tn0vvay)]
     #[test]
     fn a_flake_release_without_nix_is_refused_at_phase_minus_one() {
-        let err = spira_env_plan(true, None, "/h").unwrap_err();
+        let err = spira_env_plan(true, None, "h").unwrap_err();
         assert!(err.contains("nix") && err.contains("spira-env"), "{err}");
-        assert!(err.contains("/h/"), "{err}");
-        assert_eq!(spira_env_plan(false, None, "/h"), Ok(false));
-        assert_eq!(spira_env_plan(false, Some("/bin/nix"), "/h"), Ok(false));
-        assert_eq!(spira_env_plan(true, Some("/bin/nix"), "/h"), Ok(true));
+        assert!(err.contains("h/"), "{err}");
+        assert_eq!(spira_env_plan(false, None, "h"), Ok(false));
+        assert_eq!(spira_env_plan(false, Some("bin/nix"), "h"), Ok(false));
+        assert_eq!(spira_env_plan(true, Some("bin/nix"), "h"), Ok(true));
     }
 }
 
