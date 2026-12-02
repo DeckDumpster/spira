@@ -86,7 +86,9 @@
 //!
 //! ## Silence
 //!
-//! An idle tick (no reply in window without `complete`) emits only the observe probe. Today the
+//! The pass after a reply's last step (every step recorded, abandoned steps reported, or no
+//! original) marks `complete` once; the passes after that are silent. An idle tick (no reply in
+//! window without `complete`) emits only the observe probe. Today the
 //! unit prints `reconcile: converged 0, pending 0, refused 0` every minute (`main.rs:321`) — that
 //! line is dropped.
 //!
@@ -216,6 +218,8 @@ pub const TRANSITIONS: &[(Phase, &str, Phase)] = &[
     (Phase::Pending, "close:refused", Phase::Refused),
     (Phase::Refused, "complete", Phase::Complete),
     (Phase::Pending, "fails:max", Phase::Abandoned),
+    (Phase::Abandoned, "complete", Phase::Complete),
+    (Phase::Pending, "complete", Phase::Complete),
 ];
 
 /// What is retained on the broker. The replies' state is the per-message ledger, not this.
@@ -427,6 +431,9 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
             }
             acts.extend(s.replies.iter().flat_map(|r| {
                 let mut acts = plan(r, retries);
+                if acts.is_empty() {
+                    return vec![act(MARK, &Job { key: r.key.clone(), step: "complete".into(), conn_retries: retries, ..Job::default() }, MARK_MS)];
+                }
                 let told = reports(r, &acts, now_ms);
                 acts.extend(told);
                 acts

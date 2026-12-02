@@ -80,12 +80,39 @@ fn t4_its_effects_are_runnable_and_the_module_spawns_neither_bdq_nor_spira_lc() 
 
 #[test_id(txsp87s)]
 #[test]
-fn t5_a_question_closes_and_answers_and_a_second_pass_is_silent() {
+fn t5_a_question_closes_and_answers_and_a_second_pass_marks_it_complete() {
     let h = t::handler::<H>(SET);
     let (_, acts) = task::decide(&h.cfg, &Carry::default(), &Input::Observed(Snapshot { replies: vec![reply("m1", "question", &[])], ..Default::default() }), MIN).unwrap();
     assert_eq!(names(&acts), [task::CLOSE, task::ANSWER], "close the tracking bead, then close-ask --exit answered");
     let (_, acts) = task::decide(&h.cfg, &Carry::default(), &Input::Observed(Snapshot { replies: vec![reply("m1", "question", &["close", "answer"])], ..Default::default() }), 2 * MIN).unwrap();
-    assert!(acts.is_empty(), "the ledger makes the second pass silent: {acts:?}");
+    assert_eq!(names(&acts), [task::MARK], "the second pass repeats no step and marks the reply complete");
+    assert_eq!(serde_json::from_str::<task::Job>(&acts[0].input).unwrap().step, "complete");
+}
+
+#[test_id(t9u524z)]
+#[test]
+fn a_reply_with_no_act_left_is_marked_complete_and_one_with_a_step_left_is_not() {
+    let h = t::handler::<H>(SET);
+    let ask = |done: &[&str]| {
+        let mut r = reply("m1", "question", done);
+        r.orig = Some(Orig { bead: String::new(), kind: "question".into(), work_bead: "sp-w1".into(), subject: "decide X".into() });
+        r
+    };
+    let mut closed = reply("m1", "question", &["lift", "close", "answer"]);
+    closed.orig.as_mut().unwrap().work_bead = "sp-w1".into();
+    closed.fails.insert("close".into(), 1);
+    let mut gone = reply("m1", "notice", &[]);
+    gone.orig = None;
+    let mut abandoned = reply("m1", "notice", &["abandoned-inbox"]);
+    abandoned.fails.insert("note-orig".into(), task::MAX_ATTEMPTS);
+    let cases = [ask(&["note-work", "lift"]), closed, reply("m1", "alert", &["note-orig"]), gone, abandoned];
+    for r in cases {
+        let (_, acts) = task::decide(&h.cfg, &Carry::default(), &Input::Observed(Snapshot { replies: vec![r.clone()], ..Default::default() }), MIN).unwrap();
+        assert_eq!(names(&acts), [task::MARK], "{r:?}");
+        assert_eq!(serde_json::from_str::<task::Job>(&acts[0].input).unwrap().step, "complete", "{r:?}");
+    }
+    let (_, acts) = task::decide(&h.cfg, &Carry::default(), &Input::Observed(Snapshot { replies: vec![ask(&["lift"])], ..Default::default() }), MIN).unwrap();
+    assert_eq!(names(&acts), [task::NOTE], "a reply with a step left asks no complete");
 }
 
 fn marked(cfg: &spira_runtime::tasks::b::kit::Cfg, effect: &str, ok: bool, body: &str) -> String {
