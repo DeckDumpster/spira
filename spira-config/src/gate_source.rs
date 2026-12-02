@@ -16,6 +16,33 @@ pub enum GateSource {
     Nothing { declares_tiers: bool },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DefinitionSource {
+    Tree,
+    Column,
+    Testenv,
+}
+
+/// What `gate --definition --json` prints and doctor reads.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DefinitionAnswer {
+    pub land: String,
+    pub source: DefinitionSource,
+    pub command: String,
+    pub build_tier: bool,
+}
+
+impl DefinitionAnswer {
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("a DefinitionAnswer serialises")
+    }
+
+    pub fn from_json(text: &str) -> Result<Self, String> {
+        serde_json::from_str(text.trim()).map_err(|e| format!("gate --definition --json: {e}"))
+    }
+}
+
 fn doc(text: &str) -> Result<toml::Value, String> {
     parse_foreign(text)
 }

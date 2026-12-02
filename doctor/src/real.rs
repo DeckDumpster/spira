@@ -217,13 +217,17 @@ impl World for Real {
             Some(out)
         }
     }
-    fn dir_has_cargo_toml_within(&self, path: &Path) -> bool {
-        has_file_within(path, "Cargo.toml", 2)
+    fn ref_has_cargo_toml_within(&self, path: &Path, base: &str) -> bool {
+        let out = std::process::Command::new("timeout").arg("10").arg("git").arg("-C").arg(path).args(["ls-tree", "-r", "--name-only", base]).stdin(Stdio::null()).output();
+        out.is_ok_and(|o| {
+            o.status.success()
+                && String::from_utf8_lossy(&o.stdout).lines().any(|l| l == "Cargo.toml" || (l.ends_with("/Cargo.toml") && l.matches('/').count() == 1))
+        })
     }
-    fn gate_definition(&self, home: &Path, name: &str) -> Result<String, String> {
-        let out = spira_config::bounded::bounded("gate").arg("--home").arg(home).arg("--definition").arg(name).stdin(Stdio::null()).output();
+    fn gate_definition(&self, home: &Path, name: &str) -> Result<spira_config::gate_source::DefinitionAnswer, String> {
+        let out = spira_config::bounded::bounded("gate").arg("--home").arg(home).args(["--definition", "--json"]).arg(name).stdin(Stdio::null()).output();
         match out {
-            Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).trim_end().to_string()),
+            Ok(o) if o.status.success() => spira_config::gate_source::DefinitionAnswer::from_json(&String::from_utf8_lossy(&o.stdout)),
             Ok(o) => Err(format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)).trim().to_string()),
             Err(e) => Err(e.to_string()),
         }
@@ -559,23 +563,6 @@ pub fn loaded_failed_units(listing: &str) -> Vec<String> {
 fn is_exec(p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(p).map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false)
-}
-
-fn has_file_within(path: &Path, name: &str, max_depth: u32) -> bool {
-    fn walk(dir: &Path, name: &str, depth: u32) -> bool {
-        let Ok(rd) = std::fs::read_dir(dir) else { return false };
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.is_file() && p.file_name().map(|n| n == name).unwrap_or(false) {
-                return true;
-            }
-            if depth > 0 && p.is_dir() && walk(&p, name, depth - 1) {
-                return true;
-            }
-        }
-        false
-    }
-    walk(path, name, max_depth.saturating_sub(1))
 }
 
 /// Tiny, fixed-shape JSON helpers — the same "not worth a crate" call `skew` makes for
