@@ -8,9 +8,20 @@ use std::path::PathBuf;
 
 pub const RUNE: &str = "archivist";
 
-/// The archivist's own sign-in directory, or a refusal naming the key: never the default sign-in.
-pub fn sign_in() -> Result<Option<PathBuf>, String> {
-    dwarf::restrict::sign_in_dir(RUNE, &spira_config::process::spec()?)
+/// The archivist's own sign-in directory (the least-full of a listed set, its pick logged to
+/// stderr), or a refusal naming the key: never the default sign-in.
+pub fn sign_in(run: &str) -> Result<Option<PathBuf>, String> {
+    let run = PathBuf::from(run);
+    let default_pause = match spira_config::process::cfg("SPIRA_CAPACITY_PAUSE") {
+        Ok(v) if !v.is_empty() => PathBuf::from(v),
+        _ => run.join("capacity-pause"),
+    };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let signed = dwarf::restrict::sign_in_dir(RUNE, &spira_config::process::spec()?, &run, &default_pause, now)?;
+    if let Some(line) = signed.as_ref().and_then(|s| s.pick_line.as_deref()) {
+        eprintln!("archivist: {line}");
+    }
+    Ok(signed.map(|s| s.dir))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,7 +60,7 @@ impl Env {
 /// becomes `None` rather than `Some(String::new())`.
 pub fn resolve() -> Result<Env, String> {
     let mut env = from_lookup(&|k| spira_config::process::cfg(k))?;
-    env.claude_config_dir = sign_in()?;
+    env.claude_config_dir = sign_in(&env.run)?;
     Ok(env)
 }
 
