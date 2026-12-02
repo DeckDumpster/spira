@@ -154,6 +154,26 @@ mod tests {
         assert_eq!(*exec.calls.lock().unwrap(), ["claude mcp remove --scope local dumpstar @wt"]);
     }
 
+    #[test_id(tsnbp5w)]
+    #[test]
+    fn a_named_config_dir_prefixes_every_call_through_env_including_the_release() {
+        let exec = Recorder::default();
+        let site = mcp_server(MAP, "dumpstar");
+        let work = Path::new("wt");
+        let dir = Path::new("/acct");
+        let signin = site.as_ref().map(|s| SignIn { config_dir: Some(dir), ..signed_in(s, work) });
+        open(&exec, signin.as_ref(), &all_set).unwrap();
+        close(&exec, signin.as_ref());
+        assert_eq!(
+            *exec.calls.lock().unwrap(),
+            [
+                "env CLAUDE_CONFIG_DIR=/acct claude mcp add --transport http --scope local dumpstar https://x.test/mcp @wt",
+                "env CLAUDE_CONFIG_DIR=/acct env SPIRA_RUNE=pilgrim SPIRA_WORK_BEAD_ID=sp-walk pilgrim-login dumpstar wt @wt",
+                "env CLAUDE_CONFIG_DIR=/acct claude mcp remove --scope local dumpstar @wt",
+            ]
+        );
+    }
+
     #[test_id(t5sba6a)]
     #[test]
     fn empty_sign_in_config_is_refused_naming_every_empty_key_before_anything_runs() {
