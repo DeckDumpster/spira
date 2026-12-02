@@ -6145,6 +6145,28 @@ fn the_definition_of_a_declared_repository_is_the_testenv_call() {
     assert!(d.contains("testenv") && !d.contains("--suites") && !d.contains("bash gate.sh"), "{d}");
 }
 
+#[test_id(thw6n80)]
+#[test]
+fn definition_json_names_land_source_and_build_tier() {
+    use spira_config::gate_source::DefinitionSource;
+    let f = testenv_gated(&format!("{DECLARED_CI}[tier.build]\ncmd = \"y\"\n"));
+    let a = crate::engine::definition_answer(&f, Some("spira")).unwrap();
+    assert_eq!((a.land.as_str(), a.source, a.build_tier), ("queue.local", DefinitionSource::Testenv, true));
+    let bare = testenv_gated(DECLARED_CI);
+    assert!(!crate::engine::definition_answer(&bare, Some("spira")).unwrap().build_tier);
+    let forge = Fake::new();
+    {
+        let mut c = forge.ctx.borrow_mut();
+        let c = c.as_mut().unwrap();
+        c.gate_cmd = "bash ci.sh".into();
+        c.land = "queue.forge".into();
+    }
+    let a = crate::engine::definition_answer(&forge, Some("spira")).unwrap();
+    assert_eq!((a.land.as_str(), a.source, a.command.as_str()), ("queue.forge", DefinitionSource::Column, "bash ci.sh"));
+    let back = spira_config::gate_source::DefinitionAnswer::from_json(&a.to_json()).unwrap();
+    assert_eq!(back, a);
+}
+
 #[test_id(ts4hbwm)]
 #[test]
 fn a_branch_removing_the_declaration_or_its_ci_entry_fails_the_definition() {

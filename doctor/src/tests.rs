@@ -22,8 +22,8 @@ pub struct Fake {
     pub overrides: RefCell<Result<String, String>>,
     pub repo_names: RefCell<Vec<String>>,
     pub repo_fields: RefCell<BTreeMap<(String, String), String>>,
-    pub cargo_dirs: RefCell<Vec<PathBuf>>,
-    pub gate_defs: RefCell<BTreeMap<String, Result<String, String>>>,
+    pub cargo_dirs: RefCell<Vec<(PathBuf, String)>>,
+    pub gate_defs: RefCell<BTreeMap<String, Result<spira_config::gate_source::DefinitionAnswer, String>>>,
     pub dirs: RefCell<Vec<PathBuf>>,
     pub files: RefCell<Vec<PathBuf>>,
     pub contents: RefCell<BTreeMap<PathBuf, String>>,
@@ -178,10 +178,10 @@ impl World for Fake {
     fn repo_field(&self, name: &str, field: &str) -> Option<String> {
         self.repo_fields.borrow().get(&(name.to_string(), field.to_string())).cloned()
     }
-    fn dir_has_cargo_toml_within(&self, path: &Path) -> bool {
-        self.cargo_dirs.borrow().iter().any(|d| d == path)
+    fn ref_has_cargo_toml_within(&self, path: &Path, base: &str) -> bool {
+        self.cargo_dirs.borrow().iter().any(|(d, b)| d == path && b == base)
     }
-    fn gate_definition(&self, _home: &Path, name: &str) -> Result<String, String> {
+    fn gate_definition(&self, _home: &Path, name: &str) -> Result<spira_config::gate_source::DefinitionAnswer, String> {
         self.gate_defs.borrow().get(name).cloned().unwrap_or_else(|| Err("no fixture".into()))
     }
     fn dir_exists(&self, p: &Path) -> bool {
@@ -471,6 +471,65 @@ fn overrides_problems_are_failures() {
 
 // ============================================================================ gate compile check
 
+use spira_config::gate_source::{DefinitionAnswer, DefinitionSource};
+
+fn answer(land: &str, source: DefinitionSource, command: &str, build_tier: bool) -> DefinitionAnswer {
+    DefinitionAnswer { land: land.into(), source, command: command.into(), build_tier }
+}
+
+fn rust_repo(f: &Fake, name: &str, checkout_ref: &str, gate: DefinitionAnswer) {
+    f.repo_names.borrow_mut().push(name.into());
+    f.repo_fields.borrow_mut().insert((name.into(), "path".into()), format!("r/{name}"));
+    f.repo_fields.borrow_mut().insert((name.into(), "base".into()), checkout_ref.into());
+    f.cargo_dirs.borrow_mut().push((PathBuf::from(format!("r/{name}")), checkout_ref.into()));
+    f.gate_defs.borrow_mut().insert(name.into(), Ok(gate));
+}
+
+#[test_id(tdi4fzz)]
+#[test]
+fn gate_compile_check_forge_landed_repo_is_ok() {
+    let f = Fake::default();
+    rust_repo(&f, "a", "origin/main", answer("queue.forge", DefinitionSource::Column, "", false));
+    rust_repo(&f, "b", "origin/main", answer("pr", DefinitionSource::Column, "", false));
+    let out = check_gate_compile_check(&f);
+    assert_eq!(out.len(), 2);
+    assert!(out.iter().all(|l| l.level == Level::Ok), "{:?}", out.iter().map(|l| &l.msg).collect::<Vec<_>>());
+}
+
+#[test_id(t5ftp7z)]
+#[test]
+fn gate_compile_check_testenv_build_tier_is_ok() {
+    let f = Fake::default();
+    rust_repo(&f, "a", "local/main", answer("queue.local", DefinitionSource::Testenv, "testenv x", true));
+    let out = check_gate_compile_check(&f);
+    assert_eq!(out[0].level, Level::Ok);
+    assert!(out[0].msg.contains("build tier"));
+}
+
+#[test_id(ti4emoq)]
+#[test]
+fn gate_compile_check_testenv_without_build_tier_fails() {
+    let f = Fake::default();
+    rust_repo(&f, "a", "local/main", answer("queue.local", DefinitionSource::Testenv, "testenv x", false));
+    let out = check_gate_compile_check(&f);
+    assert_eq!(out[0].level, Level::Fail);
+    assert!(out[0].msg.contains("declares no build tier"), "{}", out[0].msg);
+}
+
+#[test_id(t3h90da)]
+#[test]
+fn gate_compile_check_reads_rust_from_the_landing_ref() {
+    let f = Fake::default();
+    rust_repo(&f, "a", "local/main", answer("queue.local", DefinitionSource::Testenv, "testenv x", true));
+    let out = check_gate_compile_check(&f);
+    assert_eq!(out.len(), 1);
+    assert!(!out[0].msg.contains("no repository"));
+    let g = Fake::default();
+    rust_repo(&g, "a", "local/main", answer("queue.local", DefinitionSource::Testenv, "testenv x", true));
+    g.repo_fields.borrow_mut().insert(("a".into(), "base".into()), "other/ref".into());
+    assert!(check_gate_compile_check(&g)[0].msg.contains("no repository"), "a ref without Cargo.toml is skipped");
+}
+
 #[test_id(tsbeaq6)]
 #[test]
 fn gate_compile_check_no_rust_repos() {
@@ -481,14 +540,41 @@ fn gate_compile_check_no_rust_repos() {
     assert!(out[0].msg.contains("no repository"));
 }
 
+#[test_id(t264exj)]
+#[test]
+fn gate_compile_check_without_a_landing_ref_fails_visibly() {
+    let f = Fake::default();
+    rust_repo(&f, "a", "local/main", answer("queue.local", DefinitionSource::Testenv, "testenv x", true));
+    f.repo_fields.borrow_mut().remove(&("a".into(), "base".into()));
+    let out = check_gate_compile_check(&f);
+    assert_eq!(out[0].level, Level::Fail);
+}
+
+#[test_id(to5lcu0)]
+#[test]
+fn cargo_toml_is_found_within_two_levels_of_the_landing_ref_only() {
+    use crate::real::lists_cargo_toml_within_two_levels as within;
+    assert!(within("README\nCargo.toml\n") && within("a/Cargo.toml\n"));
+    assert!(!within("a/b/Cargo.toml\nCargo.lock\nx/NotCargo.toml\n") && !within(""));
+}
+
+#[test_id(tscc9iy)]
+#[test]
+fn definition_json_that_is_not_the_typed_answer_is_refused() {
+    assert!(DefinitionAnswer::from_json("gate: warning\n{}").is_err());
+    let ok = answer("pr", DefinitionSource::Column, "c", false);
+    assert_eq!(DefinitionAnswer::from_json(&format!("{}\n", ok.to_json())).unwrap(), ok);
+}
+
 #[test_id(tux4ul2)]
 #[test]
 fn gate_compile_check_reaches_build_fence() {
     let f = Fake::default();
     f.repo_names.borrow_mut().push("spira".into());
     f.repo_fields.borrow_mut().insert(("spira".into(), "path".into()), "repo".into());
-    f.cargo_dirs.borrow_mut().push(PathBuf::from("repo"));
-    f.gate_defs.borrow_mut().insert("spira".into(), Ok("fence1.sh && bash spira/build-fence.sh && fence2.sh".into()));
+    f.repo_fields.borrow_mut().insert(("spira".into(), "base".into()), "local/main".into());
+    f.cargo_dirs.borrow_mut().push((PathBuf::from("repo"), "local/main".into()));
+    f.gate_defs.borrow_mut().insert("spira".into(), Ok(answer("queue.local", DefinitionSource::Tree, "fence1.sh && bash spira/build-fence.sh && fence2.sh", false)));
     let out = check_gate_compile_check(&f);
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].level, Level::Ok);
@@ -500,8 +586,9 @@ fn gate_compile_check_missing_build_fence_fails() {
     let f = Fake::default();
     f.repo_names.borrow_mut().push("spira".into());
     f.repo_fields.borrow_mut().insert(("spira".into(), "path".into()), "repo".into());
-    f.cargo_dirs.borrow_mut().push(PathBuf::from("repo"));
-    f.gate_defs.borrow_mut().insert("spira".into(), Ok("fence1.sh && fence2.sh".into()));
+    f.repo_fields.borrow_mut().insert(("spira".into(), "base".into()), "local/main".into());
+    f.cargo_dirs.borrow_mut().push((PathBuf::from("repo"), "local/main".into()));
+    f.gate_defs.borrow_mut().insert("spira".into(), Ok(answer("queue.local", DefinitionSource::Tree, "fence1.sh && fence2.sh", false)));
     let out = check_gate_compile_check(&f);
     assert_eq!(out[0].level, Level::Fail);
 }
@@ -512,7 +599,8 @@ fn gate_compile_check_unresolved_gate_fails() {
     let f = Fake::default();
     f.repo_names.borrow_mut().push("spira".into());
     f.repo_fields.borrow_mut().insert(("spira".into(), "path".into()), "repo".into());
-    f.cargo_dirs.borrow_mut().push(PathBuf::from("repo"));
+    f.repo_fields.borrow_mut().insert(("spira".into(), "base".into()), "local/main".into());
+    f.cargo_dirs.borrow_mut().push((PathBuf::from("repo"), "local/main".into()));
     f.gate_defs.borrow_mut().insert("spira".into(), Err("no gate.steps".into()));
     let out = check_gate_compile_check(&f);
     assert_eq!(out[0].level, Level::Fail);

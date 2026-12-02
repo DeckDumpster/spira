@@ -14,6 +14,7 @@ use crate::stall;
 use crate::stopped::Stopped;
 use crate::tier::{self, Tier};
 use crate::toolkey;
+use spira_config::gate_source::{DefinitionAnswer, DefinitionSource};
 use spira_config::GateMode;
 use std::path::{Path, PathBuf};
 
@@ -2885,11 +2886,16 @@ pub fn fence_env<'a>(branch: &'a str, base: &'a str) -> [(&'static str, &'a str)
     [("SPIRA_GATE_BRANCH", branch), ("SPIRA_GATE_BASE", base)]
 }
 
-/// `gate --definition [repo-name]` (sp-quu2w): the gate command the landing ref's tree
+/// `gate --definition [--json] [repo-name]` (sp-quu2w): the gate command the landing ref's tree
 /// defines for the repository — its `gate.steps`, composed; or its repo-map column when the
 /// landing ref never carried one. The one reader of a repository's gate outside a trial
 /// (doctor.sh's compile-check check), so the resolution lives here and nowhere else.
 pub fn definition<W: World>(w: &W, repo: Option<&str>) -> Result<String, String> {
+    definition_answer(w, repo).map(|a| a.command)
+}
+
+/// `definition`, typed: `gate --definition --json`.
+pub fn definition_answer<W: World>(w: &W, repo: Option<&str>) -> Result<DefinitionAnswer, String> {
     let ctx = w.context(repo)?;
     let name = ctx.repo_name.clone();
     let root = ctx
@@ -2905,10 +2911,11 @@ pub fn definition<W: World>(w: &W, repo: Option<&str>) -> Result<String, String>
     let local = ctx.land == spira_config::gate_source::QUEUE_LOCAL;
     let decl = local.then(|| w.show_blob(&root, &base, own::DECL).map(|b| String::from_utf8_lossy(&b).into_owned())).flatten();
     let side = def::Side { steps: blob.as_deref(), declaration: decl.as_deref(), containerfile: local && w.ls_tree_has(&root, &base, own::HARNESS_IMAGE) };
+    let answer = |source, command: String, build_tier| DefinitionAnswer { land: ctx.land.clone(), source, command, build_tier };
     match def::resolve_base(side, &ctx.land, &ctx.gate_cmd)? {
-        Resolved::Tree(d) => Ok(d.command()),
-        Resolved::Column(c) => Ok(c),
-        Resolved::Testenv { .. } => Ok(testenv_cmd(None, None, None)),
+        Resolved::Tree(d) => Ok(answer(DefinitionSource::Tree, d.command(), false)),
+        Resolved::Column(c) => Ok(answer(DefinitionSource::Column, c, false)),
+        Resolved::Testenv { build_tier, .. } => Ok(answer(DefinitionSource::Testenv, testenv_cmd(None, None, None), build_tier)),
         Resolved::Refused { why, .. } => Err(why),
     }
 }

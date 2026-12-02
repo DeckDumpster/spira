@@ -17,7 +17,7 @@ The crate builds one program, `gate`, and a library other crates link for its pu
 | Invocation | What it does |
 |---|---|
 | `gate [--home <dir>] [--release-bins] <branch> [repo-name]` | Judge the branch. `--release-bins` also builds the workspace's release binaries after a PASS. |
-| `gate --definition [repo]` | Print the gate command the landing ref defines, without running it. Exit 1 names why it cannot. |
+| `gate --definition [--json] [repo]` | Print the gate command the landing ref defines, without running it; `--json` prints `{land, source, command, build_tier}` instead. Exit 1 names why it cannot. |
 | `gate fences --tree <dir> [--bin-dir <dir>]` | Print `name<TAB>command` for each fence step of the tree's definition. |
 | `gate fence-run <name> --repo <root> --tip <sha> --base <ref>` | Run one fence in a throwaway worktree. Exit 0 pass, 1 fail, 2 could not run. |
 | `gate fixture-config --tree <dir> [--base <rev>]` | Check that the test fixture config resolves against the tree's config registry and the landing ref's. |

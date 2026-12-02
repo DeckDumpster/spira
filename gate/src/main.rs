@@ -1,5 +1,5 @@
 //! `gate [--home <spira-dir>] [--release-bins] <branch> [repo-name]` — see DESIGN.md.
-//! `gate [--home <spira-dir>] --definition [repo-name]` — the landing ref's gate command.
+//! `gate [--home <spira-dir>] --definition [--json] [repo-name]` — the landing ref's gate command.
 //! `gate fences --tree <dir> [--bin-dir <dir>]` — the fences a round runs on its tree.
 
 use gate::engine::{Args, Trial};
@@ -85,11 +85,12 @@ fn main() {
         argv.remove(0);
     }
     if argv.first().map(String::as_str) == Some("--definition") {
-        let repo = argv.get(1).filter(|r| !r.is_empty()).cloned();
+        let json = argv.get(1).map(String::as_str) == Some("--json");
+        let repo = argv.get(if json { 2 } else { 1 }).filter(|r| !r.is_empty()).cloned();
         let world = Real::new(home.clone());
-        match gate::engine::definition(&world, repo.as_deref()) {
-            Ok(cmd) => {
-                println!("{cmd}");
+        match gate::engine::definition_answer(&world, repo.as_deref()) {
+            Ok(answer) => {
+                println!("{}", if json { answer.to_json() } else { answer.command });
                 std::process::exit(0);
             }
             Err(e) => {

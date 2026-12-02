@@ -331,32 +331,42 @@ pub fn check_overrides(w: &dyn World) -> Vec<Line> {
 // ============================================================================ gate compile check
 
 pub fn check_gate_compile_check(w: &dyn World) -> Vec<Line> {
+    use spira_config::gate_source::DefinitionSource;
     let home = w.env("SPIRA_HOME").unwrap_or_default();
     let mut out = Vec::new();
     let mut checked = 0u32;
     for name in w.repo_names() {
         let Some(path) = w.repo_field(&name, "path").filter(|p| !p.is_empty()) else { continue };
         let path = Path::new(&path);
-        if !w.dir_has_cargo_toml_within(path) {
+        let Some(base) = w.repo_field(&name, "base").filter(|b| !b.is_empty()) else {
+            out.push(fail_bare(format!("{name}: no landing ref is configured, so its compile check cannot be judged")));
+            continue;
+        };
+        if !w.ref_has_cargo_toml_within(path, &base) {
             continue;
         }
         checked += 1;
-        match w.gate_definition(Path::new(&home), &name) {
-            Ok(gate) if gate.contains("build-fence.sh") => out.push(ok(format!("{name}: gate command reaches a compile check"))),
-            Ok(gate) => out.push(fail(
+        let fence_missing = |gate: String| {
+            fail(
                 format!("{name}: gate command has no reachable compile check"),
                 format!(
                     "gate: {gate}\n        A Rust compile break in {} certifies green. Add `step bash spira/build-fence.sh`\n        to the repository's gate.steps (or a call to it to the row's gate column).",
                     path.display()
                 ),
+            )
+        };
+        match w.gate_definition(Path::new(&home), &name) {
+            Ok(a) if a.source != DefinitionSource::Tree && matches!(a.land.as_str(), "queue.forge" | "queue" | "pr") => {
+                out.push(ok(format!("{name}: lands through its forge CI ({}); spira's gate is not its compile check", a.land)))
+            }
+            Ok(a) if a.source == DefinitionSource::Testenv && a.build_tier => out.push(ok(format!("{name}: gate runs its testenv build tier"))),
+            Ok(a) if a.source == DefinitionSource::Testenv => out.push(fail(
+                format!("{name}: testenv gate declares no build tier"),
+                format!("A Rust compile break in {} certifies green. Add a `[tier.build]` to its .spira/testenv.toml.", path.display()),
             )),
-            Err(e) => out.push(fail(
-                format!("{name}: gate command has no reachable compile check"),
-                format!(
-                    "gate: <unresolved: {e}>\n        A Rust compile break in {} certifies green. Add `step bash spira/build-fence.sh`\n        to the repository's gate.steps (or a call to it to the row's gate column).",
-                    path.display()
-                ),
-            )),
+            Ok(a) if a.command.contains("build-fence.sh") => out.push(ok(format!("{name}: gate command reaches a compile check"))),
+            Ok(a) => out.push(fence_missing(a.command)),
+            Err(e) => out.push(fence_missing(format!("<unresolved: {e}>"))),
         }
     }
     if checked == 0 {

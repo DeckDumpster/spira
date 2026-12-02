@@ -39,7 +39,7 @@ pub mod warm;
 
 pub const USAGE: &str = "usage:
   gate [--home <spira-dir>] [--release-bins] <branch> [repo-name]   judge a branch merged onto its landing ref
-  gate [--home <spira-dir>] --definition [repo-name]               print the landing ref's gate command
+  gate [--home <spira-dir>] --definition [--json] [repo-name]     print the landing ref's gate command (--json: land, source, build tier)
   gate fences --tree <dir> [--bin-dir <dir>]                       run a round's fences on a tree
   gate fixture-config --tree <dir> [--base <rev>]
   gate spawn-tally --tree <dir> --base <rev>                       refuse an uncounted program start

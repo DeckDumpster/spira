@@ -231,7 +231,7 @@ examined nothing fails instead of passing.
 passes its path as `$VAR`, so a branch that changes a tool is judged by its own build; `own <path>` marks a
 path whose change must be certified by its own gate before a round takes it. `gate fences --tree .` prints
 each fence step as `name<TAB>command`, and `gate --definition` prints the whole command the landing ref
-defines. A step that meets a tool failure must exit 75, not 1, so the gate does not blame the branch. Every
+defines (`--json` adds the land mode, the source and whether a testenv gate has a build tier). A step that meets a tool failure must exit 75, not 1, so the gate does not blame the branch. Every
 fence prints a line `fence: <name> checked <n> <unit>` on success. A trial that exits 0 while a fence it ran
 is missing its line, or reports `checked 0`, is `NO_VERDICT` with `reason=fence-silent`, never a pass.
 

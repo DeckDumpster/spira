@@ -47,10 +47,11 @@ pub trait World {
     // ---- lib.sh repository-map seam (never re-derived; see skew/DESIGN.md §2 for the same rule) ----
     fn repo_names(&self) -> Vec<String>;
     fn repo_field(&self, name: &str, field: &str) -> Option<String>;
-    fn dir_has_cargo_toml_within(&self, path: &Path) -> bool; // maxdepth 2
-    /// `gate --home <home> --definition <name>` -> Ok(the gate string) or Err(why it could
-    /// not resolve — printed as `<unresolved: ...>`, matching bash's `||` fallback).
-    fn gate_definition(&self, home: &Path, name: &str) -> Result<String, String>;
+    /// Whether `base` (a ref of the checkout at `path`) carries a `Cargo.toml` within two levels.
+    fn ref_has_cargo_toml_within(&self, path: &Path, base: &str) -> bool;
+    /// `gate --home <home> --definition --json <name>` -> the typed answer, or Err(why it could
+    /// not resolve — printed as `<unresolved: ...>`).
+    fn gate_definition(&self, home: &Path, name: &str) -> Result<spira_config::gate_source::DefinitionAnswer, String>;
 
     // ---- store ----
     fn dir_exists(&self, p: &Path) -> bool;
