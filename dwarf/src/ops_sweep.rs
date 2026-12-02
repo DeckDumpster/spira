@@ -35,6 +35,8 @@ pub struct BriefCfg {
     pub prod: String,
     /// The path `SPIRA_TOML` names: where `persona.<name>.model` is declared.
     pub toml: String,
+    /// `SPIRA_CAPACITY_PAUSE`; empty means `<run>/capacity-pause`.
+    pub capacity_pause: String,
 }
 
 /// Marks the refusal a missing core statute raises, so the machine can tell it from the rest.
@@ -98,7 +100,15 @@ pub fn claude_args(home: &Path, run: &Path, prod: &str, rune: &Rune, sys_file: &
 /// session's environment is exactly the model's, never the manager's.
 #[allow(clippy::too_many_arguments)]
 pub fn brief(home: &Path, run: &Path, rune: &Rune, prompt: &str, id: &str, cfg: &BriefCfg, now: i64, base: &BTreeMap<String, String>, is_exe: &dyn Fn(&Path) -> bool, memories: &dyn Fn() -> Result<String, String>) -> Result<SweepBrief, String> {
-    let sign_in = crate::restrict::sign_in_dir(&rune.name, &cfg.toml)?;
+    let default_pause = Some(cfg.capacity_pause.as_str()).filter(|p| !p.is_empty()).map_or_else(|| run.join("capacity-pause"), PathBuf::from);
+    let signed = crate::restrict::sign_in_dir(&rune.name, &cfg.toml, run, &default_pause, now)?;
+    if let Some(line) = signed.as_ref().and_then(|s| s.pick_line.as_deref()) {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(run.join("ops.log")) {
+            let _ = writeln!(f, "{} spira: ops sweep {id} {line}", crate::util::iso_utc(now));
+        }
+    }
+    let sign_in = signed.map(|s| s.dir);
     let release = spira_config::release_env::release_root(base.get(spira_config::RELEASE_ENV).map(String::as_str))?;
     let statutes = statutes(rune, cfg, &release, now, memories)?;
     let path = base.get("PATH").cloned().unwrap_or_default();
@@ -258,6 +268,25 @@ mod tests {
         let (b, dir) = brief_with_ops_dir("signin", |h| Some(signed_in_dir(h)));
         let want = format!("CLAUDE_CONFIG_DIR={}", dir.unwrap().display());
         assert!(b.unwrap().argv.contains(&want));
+    }
+
+    #[test_id(tnyxivr)]
+    #[test]
+    fn with_two_directories_the_sweep_argv_carries_the_least_full_one() {
+        let (_root, home, run, rel) = setup("pick", true);
+        let a = signed_in_dir(&home);
+        let b = home.join("accounts/second");
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::copy(a.join(".credentials.json"), b.join(".credentials.json")).unwrap();
+        let c = cfg(&home);
+        std::fs::write(&c.toml, format!("[persona.ops]\nmodel = \"claude-x\"\nclaude_config_dir = [\"{}\", \"{}\"]\n", a.display(), b.display())).unwrap();
+        let now = 1_000_000;
+        let reading = |util: f64| (None, Some(serde_json::json!({"utilization": util, "resetsAt": now + 3600})));
+        spira_config::claude_usage::record(&run, &a, &reading(0.9), now).unwrap();
+        spira_config::claude_usage::record(&run, &b, &reading(0.2), now).unwrap();
+        let b_out = brief(&home, &run, &rune_for_test(), "task", "r1", &c, now, &base(&home, &rel), &exe(&rel), &|| Ok("[]".into())).unwrap();
+        assert!(b_out.argv.contains(&format!("CLAUDE_CONFIG_DIR={}", b.display())), "{:?}", b_out.argv);
+        assert!(!b_out.argv.contains(&format!("CLAUDE_CONFIG_DIR={}", a.display())));
     }
 
     #[test_id(t9ht0lc)]

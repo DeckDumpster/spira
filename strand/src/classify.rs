@@ -913,10 +913,10 @@ mod tests {
     fn a_capacity_pause_starves_only_the_partitions_whose_runes_it_refused() {
         let run = testkit::TempDir::new("strand-own-pause");
         let cfg = Config { capacity_pause: Some(run.path().join("capacity-pause")), ..Config::test_fixture() };
-        let own = |r: &str| (r == "builder").then(|| PathBuf::from("own/builder"));
+        let own = |r: &str| if r == "builder" { vec![PathBuf::from("own/builder")] } else { vec![] };
         let now = 1_000;
         std::fs::create_dir_all(run.path().join("capacity-pause.d")).unwrap();
-        std::fs::write(run.path().join("capacity-pause.d/builder"), "5000 iso why\nown/builder\n").unwrap();
+        std::fs::write(run.path().join("capacity-pause.d/builder@own%builder"), "5000 iso why\nown/builder\n").unwrap();
         let s = store(vec![bead("r", "open", PLAN, None, &[])]);
         let kind_for = |rune: &str| {
             let f = Facts { capacity_paused: probe::partition_capacity(&cfg, now, &[rune.to_string()], &own), ..Facts::default() };
@@ -926,8 +926,23 @@ mod tests {
         assert_eq!(kind_for("ops"), "starved");
         std::fs::write(run.path().join("capacity-pause"), "5000 iso why\n").unwrap();
         assert_eq!(kind_for("ops"), "capacity-paused");
-        std::fs::write(run.path().join("capacity-pause.d/builder"), "5000 iso why\nold/dir\n").unwrap();
+        std::fs::write(run.path().join("capacity-pause.d/builder@own%builder"), "5000 iso why\nold/dir\n").unwrap();
         assert_eq!(kind_for("builder"), "starved");
+    }
+
+    #[test_id(tvk1v0j)]
+    #[test]
+    fn a_rune_on_two_directories_is_paused_only_when_both_are() {
+        let run = testkit::TempDir::new("strand-two-dirs");
+        let cfg = Config { capacity_pause: Some(run.path().join("capacity-pause")), ..Config::test_fixture() };
+        let own = |_: &str| vec![PathBuf::from("own/a"), PathBuf::from("own/b")];
+        let now = 1_000;
+        std::fs::create_dir_all(run.path().join("capacity-pause.d")).unwrap();
+        std::fs::write(run.path().join("capacity-pause.d/builder@own%a"), "5000 iso why\nown/a\n").unwrap();
+        assert_eq!(probe::partition_capacity(&cfg, now, &["builder".to_string()], &own), None, "one paused directory leaves the rune callable");
+        std::fs::write(run.path().join("capacity-pause.d/builder@own%b"), "4000 iso why\nown/b\n").unwrap();
+        let got = probe::partition_capacity(&cfg, now, &["builder".to_string()], &own).expect("both paused");
+        assert!(got.contains("3000s"), "{got}");
     }
 
     #[test_id(tq4wqxr)]

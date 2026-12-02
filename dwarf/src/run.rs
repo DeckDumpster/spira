@@ -498,7 +498,11 @@ impl<'a> Run<'a> {
     // ==== the whole run ================================================================
 
     pub(crate) fn resolve_sign_in(&mut self) -> Result<(), String> {
-        self.s.claude_config_dir = restrict::sign_in_dir(self.f(), &self.conf.s("SPIRA_TOML"))?;
+        let signed = restrict::sign_in_dir(self.f(), &self.conf.s("SPIRA_TOML"), self.run_dir(), &self.conf.capacity_pause(), self.now())?;
+        if let Some(line) = signed.as_ref().and_then(|s| s.pick_line.as_deref()) {
+            self.log(line);
+        }
+        self.s.claude_config_dir = signed.map(|s| s.dir);
         Ok(())
     }
 

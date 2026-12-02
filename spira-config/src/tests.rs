@@ -430,11 +430,42 @@
         let dir = testkit::TempDir::new("claude-config-dir");
         let abs = dir.path().to_str().unwrap();
         let doc = set_path(&doc, "persona.builder.claude_config_dir", abs).unwrap();
-        assert_eq!(doc.persona["builder"].claude_config_dir.as_deref(), Some(abs));
+        assert_eq!(doc.persona["builder"].claude_config_dirs(), [std::path::PathBuf::from(abs)]);
         let out = toml::to_string_pretty(&doc).unwrap();
         assert!(out.contains(&format!("claude_config_dir = \"{abs}\"")), "{out}");
         let doc = unset_path(&doc, "persona.builder.claude_config_dir").unwrap();
         assert!(!toml::to_string_pretty(&doc).unwrap().contains("claude_config_dir"));
+    }
+
+    #[test_id(t70bq6y)]
+    #[test]
+    fn claude_config_dir_takes_a_list_and_writes_a_toml_array() {
+        let doc = validate("[persona.builder]\nmodel = \"m\"\n").unwrap();
+        let root = testkit::TempDir::new("claude-config-dirs");
+        let (one, two) = (root.path().join("one"), root.path().join("two"));
+        let list = serde_json::json!([one, two]).to_string();
+        let doc = set_path(&doc, "persona.builder.claude_config_dir", &list).unwrap();
+        assert_eq!(doc.persona["builder"].claude_config_dirs(), [one.clone(), two.clone()]);
+        let out = toml::to_string_pretty(&doc).unwrap();
+        assert!(out.contains("claude_config_dir = [") && out.contains(two.to_str().unwrap()), "{out}");
+        assert!(validate(&out).is_ok(), "{out}");
+        let single = set_path(&doc, "persona.builder.claude_config_dir", one.to_str().unwrap()).unwrap();
+        assert!(toml::to_string_pretty(&single).unwrap().contains(&format!("claude_config_dir = \"{}\"", one.display())));
+    }
+
+    #[test_id(t2jp6uk)]
+    #[test]
+    fn claude_config_dir_refuses_an_empty_repeated_relative_or_undispatched_list() {
+        for (text, why) in [
+            ("[persona.builder]\nmodel = \"m\"\nclaude_config_dir = []\n", "empty"),
+            ("[persona.builder]\nmodel = \"m\"\nclaude_config_dir = [\"/a\", \"/a\"]\n", "more than once"),
+            ("[persona.builder]\nmodel = \"m\"\nclaude_config_dir = [\"/a\", \"b\"]\n", "absolute"),
+            ("[persona.archivist]\nmodel = \"m\"\nclaude_config_dir = [\"/a\", \"/b\"]\n", "not started by dwarf"),
+        ] {
+            let err = validate(text).unwrap_err();
+            let rune = if text.contains("archivist") { "archivist" } else { "builder" };
+            assert!(err.contains(&format!("persona.{rune}.claude_config_dir")) && err.contains(why), "{err}");
+        }
     }
 
     #[test_id(t0tw73v)]

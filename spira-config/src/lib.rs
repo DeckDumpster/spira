@@ -848,7 +848,26 @@ pub struct PersonaSection {
     /// The Claude config directory this rune's dwarf sessions sign in from
     /// (`CLAUDE_CONFIG_DIR`). Absent means the default sign-in, with no configuration.
     #[serde(default)]
-    pub claude_config_dir: Option<String>,
+    pub claude_config_dir: Option<ClaudeConfigDirs>,
+}
+
+/// `persona.<rune>.claude_config_dir`: one directory, or a list the session picks from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum ClaudeConfigDirs {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl PersonaSection {
+    /// The directories this rune may sign in on, in list order; empty means the default sign-in.
+    pub fn claude_config_dirs(&self) -> Vec<std::path::PathBuf> {
+        match &self.claude_config_dir {
+            None => vec![],
+            Some(ClaudeConfigDirs::One(d)) => Some(d).filter(|d| !d.is_empty()).map(std::path::PathBuf::from).into_iter().collect(),
+            Some(ClaudeConfigDirs::Many(ds)) => ds.iter().map(std::path::PathBuf::from).collect(),
+        }
+    }
 }
 
 /// The JSON Schema for [`SpiraToml`] against this process's registry ([`json_schema_with`]).
@@ -979,17 +998,33 @@ fn require_roster_declares_models(root: &toml::Value) -> Result<(), String> {
 
 const PERSONAS_NOT_STARTED_BY_DWARF: &[&str] = &["concierge"];
 
-/// `persona.<name>.claude_config_dir` must be absolute and name a rune that dwarf starts.
+/// `persona.<name>.claude_config_dir` is one absolute directory or a list of distinct absolute
+/// ones, and names a rune that dwarf starts: nothing else would pick among a list.
 fn require_claude_config_dirs_usable(root: &toml::Value) -> Result<(), String> {
     let Some(personas) = root.get("persona").and_then(|v| v.as_table()) else { return Ok(()) };
     for (name, p) in personas {
-        let Some(dir) = p.get("claude_config_dir").and_then(|v| v.as_str()) else { continue };
+        let Some(v) = p.get("claude_config_dir") else { continue };
         let key = format!("persona.{name}.claude_config_dir");
         if PERSONAS_NOT_STARTED_BY_DWARF.contains(&name.as_str()) {
             return Err(format!("{key} is refused: {name} sessions are not started by dwarf and would ignore it"));
         }
-        if !std::path::Path::new(dir).is_absolute() {
-            return Err(format!("{key} is {dir:?}, which is not an absolute path"));
+        let dirs: Vec<&str> = match v {
+            toml::Value::String(d) => vec![d.as_str()],
+            toml::Value::Array(a) => {
+                if a.is_empty() {
+                    return Err(format!("{key} is an empty list; unset it for the default sign-in"));
+                }
+                a.iter().filter_map(|e| e.as_str()).collect()
+            }
+            _ => continue,
+        };
+        for (i, dir) in dirs.iter().enumerate() {
+            if !std::path::Path::new(dir).is_absolute() {
+                return Err(format!("{key} is {dir:?}, which is not an absolute path"));
+            }
+            if dirs[..i].contains(dir) {
+                return Err(format!("{key} lists {dir:?} more than once"));
+            }
         }
     }
     Ok(())
@@ -1591,6 +1626,11 @@ pub fn set_path(doc: &SpiraToml, path: &str, value: &str) -> Result<SpiraToml, S
 /// [`set_path`] typed against `reg` rather than this process's release: a staged release's
 /// registry declares keys the installed one does not yet.
 pub fn set_path_with(reg: &registry::Registry, doc: &SpiraToml, path: &str, value: &str) -> Result<SpiraToml, String> {
+    if let Ok(list @ serde_json::Value::Array(_)) = serde_json::from_str::<serde_json::Value>(value) {
+        if let Ok(d) = set_path_leaf(reg, doc, path, list) {
+            return Ok(d);
+        }
+    }
     let as_string_err = match set_path_leaf(reg, doc, path, serde_json::Value::String(value.to_string()))
     {
         Ok(d) => return Ok(d),

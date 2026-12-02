@@ -40,6 +40,8 @@ labels = ["myproject", "plan"]
 system_prompt = "append"
 # Sign this rune (builder, pilgrim, archivist, sentinel, …) in from its own Claude account; log in once with: CLAUDE_CONFIG_DIR=<dir> claude, then /login
 # claude_config_dir = "/var/lib/spira/claude-accounts/builder"
+# or a list: each session signs in on the account with the most headroom
+# claude_config_dir = ["/var/lib/spira/claude-accounts/builder", "/var/lib/spira/claude-accounts/second"]
 
 [persona.builder.lease]
 minutes = 90

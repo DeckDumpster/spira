@@ -875,6 +875,36 @@ pub(crate) mod verdict_run {
         assert!(!ops.contains_key("CLAUDE_CONFIG_DIR"), "{ops:?}");
     }
 
+    #[test_id(t9kj8q5)]
+    #[test]
+    fn a_rune_with_two_directories_signs_in_on_the_one_with_the_lower_usage_and_logs_both_scores() {
+        let root = testkit::TempDir::new("dwarf-signin-pick");
+        let a = signed_in_dir(root.path());
+        let b = root.path().join("accounts/second");
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::copy(a.join(".credentials.json"), b.join(".credentials.json")).unwrap();
+        let over = format!("[persona.builder]\nmodel = \"claude-x\"\nclaude_config_dir = [\"{}\", \"{}\"]\n", a.display(), b.display());
+        let mut vars = crate::tests::complete_vars();
+        vars.insert("SPIRA_REPO".into(), "shared".into());
+        vars.insert("SPIRA_TOML".into(), spec_over(root.path(), &over));
+        vars.insert("SPIRA_RUN".into(), root.path().join("run").display().to_string());
+        let sink = Loud::default();
+        let chosen = with_run_launching(vars, &NoBd, Dirty(vec![]), &Lc, &|| 1_000_000, &Seams(Default::default()), &sink, &Capture(Default::default()), "", |r| {
+            let now = r.now();
+            let reading = |util: f64| (None, Some(serde_json::json!({"utilization": util, "resetsAt": now + 3600})));
+            std::fs::create_dir_all(r.run_dir()).unwrap();
+            spira_config::claude_usage::record(r.run_dir(), &a, &reading(0.97), now).unwrap();
+            spira_config::claude_usage::record(r.run_dir(), &b, &reading(0.40), now).unwrap();
+            r.resolve_sign_in().unwrap();
+            r.s.claude_config_dir.clone()
+        });
+        assert_eq!(chosen, Some(b.clone()));
+        let lines = sink.0.lock().unwrap().join("\n");
+        let picks: Vec<&str> = lines.lines().filter(|l| l.contains("ACCOUNT:")).collect();
+        assert_eq!(picks.len(), 1, "{lines}");
+        assert!(picks[0].contains(&format!("signing in on {}", b.display())) && picks[0].contains("97%") && picks[0].contains("40%"), "{}", picks[0]);
+    }
+
     #[test_id(tn4us7p)]
     #[test]
     fn with_the_key_unset_a_config_dir_exported_to_the_dwarf_changes_nothing() {
@@ -1429,7 +1459,7 @@ pub(crate) mod verdict_run {
     #[test]
     fn a_refused_session_pauses_its_runes_own_account_and_a_default_one_pauses_the_default() {
         let own = refused_builder_run(Some("accounts/builder"));
-        let pause = std::fs::read_to_string(own.path().join("capacity-pause.d/builder")).unwrap();
+        let pause = std::fs::read_to_string(own.path().join("capacity-pause.d/builder@accounts%builder")).unwrap();
         assert_eq!(pause.lines().nth(1), Some("accounts/builder"), "{pause}");
         assert!(!own.path().join("capacity-pause").exists(), "the default pause is not written");
         let default = refused_builder_run(None);
