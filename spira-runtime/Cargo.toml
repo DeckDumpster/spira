@@ -58,6 +58,11 @@ path = "tests/cockpit_tiers_idle.rs"
 required-features = ["integration"]
 
 [[test]]
+name = "throughput_quiet_observe"
+path = "tests/throughput_quiet_observe.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "store_quiet_tick"
 path = "tests/store_quiet_tick.rs"
 required-features = ["integration"]

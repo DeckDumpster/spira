@@ -60,6 +60,11 @@ impl Inputs {
         Some(Inputs(DefaultHasher::new()))
     }
 
+    /// Empty inputs for a reader that holds its own answer under the key, watched or not.
+    pub fn bare() -> Inputs {
+        Inputs(DefaultHasher::new())
+    }
+
     /// For a probe that reads the store: its change count.
     pub fn store(&mut self) {
         store_view::shared().map(|v| v.changes()).hash(&mut self.0);
