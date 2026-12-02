@@ -10,6 +10,7 @@ mod tests;
 pub use host::{Cmd, Host, Out, RealHost};
 pub use local::{local_main, run_local, LocalArgs};
 
+use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -165,6 +166,7 @@ struct Smoke<'h> {
     /// Why every later check is not reached: the first failure, or the budget.
     blocked: Option<String>,
     item: Option<String>,
+    kicks: RefCell<Vec<String>>,
 }
 
 fn cut_reason() -> String {
@@ -204,7 +206,7 @@ impl<'h> Smoke<'h> {
         }
         match self.blocked.clone() {
             Some(why) => {
-                let hist = self.item.clone().filter(|_| first_cut).map(|id| self.history_failure(&id)).unwrap_or_default();
+                let hist = self.item.clone().filter(|_| first_cut).map(|id| self.item_failure(&id)).unwrap_or_default();
                 self.fail += 1;
                 self.emit(format!("  FAIL  {name}: not reached — {why}{hist}"));
                 false
@@ -215,7 +217,7 @@ impl<'h> Smoke<'h> {
 
     fn cut(&mut self, name: &str, id: &str) {
         self.blocked = Some(cut_reason());
-        let hist = self.history_failure(id);
+        let hist = self.item_failure(id);
         self.fail += 1;
         self.emit(format!("  FAIL  {name}: not reached — {}{hist}", cut_reason()));
     }
@@ -283,11 +285,11 @@ impl<'h> Smoke<'h> {
         c
     }
 
-    fn conf_value(&self, key: &str, extra: &[(&str, &str)]) -> Option<String> {
+    fn conf_value(&self, key: &str, extra: &[(&str, &str)]) -> Result<String, String> {
         let conf_sh = self.o.current().join("spira/conf.sh");
         let mut c = Cmd::new("bash")
             .arg("-c")
-            .arg(format!(". \"$1\" 2>/dev/null; printf '%s' \"${{{key}:-}}\""))
+            .arg(format!(". \"$1\"; printf '%s' \"${{{key}:-}}\""))
             .arg("_")
             .arg(Self::s(&conf_sh))
             .envs(&self.launcher_env())
@@ -296,37 +298,60 @@ impl<'h> Smoke<'h> {
             c = c.env(*k, *v);
         }
         let out = self.h.run(&c);
-        (out.rc == 0 && !out.out.is_empty()).then_some(out.out)
+        if out.rc == 0 && !out.out.is_empty() {
+            Ok(out.out)
+        } else {
+            Err(format!("{key}: sourcing conf.sh gave exit {} and {:?}; its output:\n{}", out.rc, out.out, out.text))
+        }
     }
 
     fn history(&self, id: &str) -> Out {
         self.h.run(&self.tool("spira-lc").args(["history", id]))
     }
 
-    fn history_failure(&self, id: &str) -> String {
-        let h = self.history(id);
-        format!("\n  spira-lc history {id}: exit {}\n{}", h.rc, h.text)
+    fn show(&self, id: &str) -> Out {
+        self.h.run(&self.tool("spira-lc").args(["show", id]))
+    }
+
+    /// The item's lifecycle record, the scheduler's answer and every kick so far, each with
+    /// the command that produced it.
+    fn item_failure(&self, id: &str) -> String {
+        let mut text = String::new();
+        let show = self.show(id);
+        let hist = self.history(id);
+        let sched = self.h.run(&self.tool("world").args(["scheduler-status", "--json"]));
+        for (line, o) in [(format!("spira-lc show {id}"), &show), (format!("spira-lc history {id}"), &hist), ("world scheduler-status --json".to_string(), &sched)] {
+            text.push_str(&format!("\n  {line}: exit {}\n{}", o.rc, o.text));
+        }
+        for k in self.kicks.borrow().iter() {
+            text.push_str(&format!("\n  {k}"));
+        }
+        text
+    }
+
+    fn unit_files(&self, glob: &str) -> Vec<String> {
+        let o = self.h.run(&Cmd::new("systemctl").args(["--user", "list-unit-files", glob, "--output=json"]));
+        let rows: Vec<serde_json::Value> = serde_json::from_str(&o.out).unwrap_or_default();
+        rows.iter().filter_map(|r| r["unit_file"].as_str().map(str::to_string)).collect()
     }
 
     /// Make the loop take its next step: start the scheduler unit and wait until `task` fires.
+    /// What it did is kept for the failure text.
     fn kick(&self, task: &str) {
         let fired = |s: &Smoke| spira_config::scheduler_link::last_fired_ms(&s.h.run(&s.tool("world").args(["scheduler-status", "--json"])).out, task);
         let before = fired(self);
-        let sentinel = self.h.run(&Cmd::new("systemctl").args(["--user", "list-unit-files", "spira-sentinel*.service", "--output=json"]));
-        let sentinels: Vec<serde_json::Value> = serde_json::from_str(&sentinel.out).unwrap_or_default();
-        if let Some(u) = sentinels.iter().find_map(|r| r["unit_file"].as_str()) {
-            self.h.run(&Cmd::new("systemctl").args(["--user", "start", u]));
+        let watchers = self.unit_files("spira-runtime*-watch*.service");
+        let unit = self
+            .unit_files("spira-sentinel*.service")
+            .into_iter()
+            .next()
+            .or_else(|| self.unit_files("spira-runtime*.service").into_iter().find(|u| !watchers.contains(u)));
+        let Some(unit) = unit else {
+            self.kicks.borrow_mut().push(format!("kick {task}: no spira-sentinel or spira-runtime service unit file is installed, so nothing was started"));
             return;
-        }
-        let listed = |glob: &str| {
-            let o = self.h.run(&Cmd::new("systemctl").args(["--user", "list-unit-files", glob, "--output=json"]));
-            let rows: Vec<serde_json::Value> = serde_json::from_str(&o.out).unwrap_or_default();
-            rows.iter().filter_map(|r| r["unit_file"].as_str().map(str::to_string)).collect::<Vec<_>>()
         };
-        let watchers = listed("spira-runtime*-watch*.service");
-        if let Some(u) = listed("spira-runtime*.service").into_iter().find(|u| !watchers.contains(u)) {
-            self.h.run(&Cmd::new("systemctl").args(["--user", "start", &u]));
-        }
+        let start = self.h.run(&Cmd::new("systemctl").args(["--user", "start", &unit]));
+        let state = self.h.run(&Cmd::new("systemctl").args(["--user", "show", &unit, "-p", "ActiveState,SubState,Result,ExecMainStatus"]));
         let fired_now = matches!(
             self.wait(KICK_SECS, || {
                 let now = fired(self);
@@ -334,9 +359,13 @@ impl<'h> Smoke<'h> {
             }),
             Wait::Met
         );
-        if !fired_now {
-            eprintln!("smoke: {task} did not fire within {KICK_SECS} s of the kick");
-        }
+        let verdict = if fired_now { format!("{task} fired") } else { format!("{task} did not fire within {KICK_SECS} s of the kick") };
+        self.kicks.borrow_mut().push(format!(
+            "kick {task}: `systemctl --user start {unit}` exit {}, output {:?}; unit state {}; {verdict}",
+            start.rc,
+            start.text,
+            state.text.split_whitespace().collect::<Vec<_>>().join(" ")
+        ));
     }
 
     fn prerequisites(&self) -> Vec<String> {
@@ -442,9 +471,10 @@ impl<'h> Smoke<'h> {
         }
         let plan = self.conf_value("SPIRA_PLAN_LABEL", &[("SPIRA_HOME_REPO", SCRATCH_NAME)]);
         let scope = self.conf_value("SPIRA_SCOPE_LABEL", &[]);
-        let (Some(plan), Some(scope)) = (plan, scope) else {
+        let (Ok(plan), Ok(scope)) = (&plan, &scope) else {
             let conf = self.o.current().join("spira/conf.sh");
-            self.bad(name, &format!("{} gives no SPIRA_PLAN_LABEL or SPIRA_SCOPE_LABEL, so the item cannot be labelled for a builder", conf.display()));
+            let why: Vec<String> = [&plan, &scope].into_iter().filter_map(|r| r.as_ref().err().cloned()).collect();
+            self.bad(name, &format!("{} gives no SPIRA_PLAN_LABEL or SPIRA_SCOPE_LABEL, so the item cannot be labelled for a builder\n{}", conf.display(), why.join("\n")));
             return None;
         };
         let labels = format!("{plan},{scope},repo:{SCRATCH_NAME}");
@@ -478,7 +508,13 @@ impl<'h> Smoke<'h> {
 
     fn states(&self, id: &str) -> Vec<String> {
         let h = self.history(id);
-        if h.rc == 0 { lifecycle_states(&h.out) } else { Vec::new() }
+        let applied = if h.rc == 0 { lifecycle_states(&h.out) } else { Vec::new() };
+        if !applied.is_empty() {
+            return applied;
+        }
+        let shown = self.show(id);
+        let state = if shown.rc == 0 { listed_json(&shown.out).and_then(|v| v.first().and_then(|b| b["bead"]["state"].as_str().map(str::to_string))) } else { None };
+        state.into_iter().collect()
     }
 
     /// One wait of the item's chain: its own failure, or the budget, ends the check.
@@ -496,7 +532,7 @@ impl<'h> Smoke<'h> {
                 false
             }
             Wait::TimedOut => {
-                let hist = self.history_failure(id);
+                let hist = self.item_failure(id);
                 self.bad(name, &format!("{what} not seen within {own} s{hist}"));
                 false
             }
@@ -539,7 +575,7 @@ impl<'h> Smoke<'h> {
 
 /// Run the smoke against `o`; `Err` is the list of missing prerequisites.
 pub fn run(h: &dyn Host, o: &Opts) -> Result<Verdict, Vec<String>> {
-    let mut s = Smoke { h, o, pass: 0, fail: 0, lines: Vec::new(), deadline: None, blocked: None, item: None };
+    let mut s = Smoke { h, o, pass: 0, fail: 0, lines: Vec::new(), deadline: None, blocked: None, item: None, kicks: RefCell::new(Vec::new()) };
     let missing = s.prerequisites();
     if !missing.is_empty() {
         return Err(missing);

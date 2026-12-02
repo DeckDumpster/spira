@@ -13,14 +13,21 @@ struct Fake {
     install_secs: u64,
     reaches: &'static str,
     commit_on_origin: bool,
+    unclaimed: bool,
+    sentinel_unit: bool,
+    scheduler_fires: bool,
+    conf_fails: bool,
 }
 
 impl Fake {
     fn new() -> Fake {
-        Fake { clock: Cell::new(1_000), log: RefCell::new(vec![]), claude: true, install_rc: 0, install_secs: 0, reaches: "LANDED", commit_on_origin: true }
+        Fake { clock: Cell::new(1_000), log: RefCell::new(vec![]), claude: true, install_rc: 0, install_secs: 0, reaches: "LANDED", commit_on_origin: true, unclaimed: false, sentinel_unit: false, scheduler_fires: true, conf_fails: false }
     }
 
     fn history(&self) -> String {
+        if self.unclaimed {
+            return "[]".into();
+        }
         let chain = ["WORKING", "SUBMITTED", "CERTIFIED", "LANDED"];
         let upto = chain.iter().position(|s| *s == self.reaches).unwrap();
         let mut prev = "READY";
@@ -37,6 +44,8 @@ impl Fake {
         let args: Vec<&str> = c.args.iter().map(String::as_str).collect();
         match (c.prog.as_str(), args.as_slice()) {
             ("systemctl", ["--user", "is-system-running"]) => ok("running\n"),
+            ("systemctl", ["--user", "list-unit-files", g, ..]) if g.starts_with("spira-sentinel") => ok(if self.sentinel_unit { r#"[{"unit_file":"spira-sentinel.service","state":"enabled"}]"# } else { "[]" }),
+            ("systemctl", ["--user", "start", "spira-sentinel.service"]) if self.sentinel_unit => Out { rc: 5, text: "Unit failed".into(), out: String::new() },
             ("systemctl", ["--user", "list-unit-files", g, ..]) => ok(if g.contains("-watch") { "[]" } else { r#"[{"unit_file":"spira-runtime.service","state":"enabled"}]"# }),
             ("systemctl", _) => ok(""),
             (p, ["install-tarball", ..]) if p.ends_with("release") => {
@@ -44,13 +53,15 @@ impl Fake {
                 Out { rc: self.install_rc, text: "install: unit file refused\nstderr line two\n".into(), out: String::new() }
             }
             ("world", ["scheduler-status", "--json"]) => {
-                let n = self.clock.get() * 1000;
+                let n = if self.scheduler_fires { self.clock.get() * 1000 } else { 1000 };
                 ok(&format!(r#"{{"tasks":[{{"name":"sentinel-call","last_fired_at":{n}}},{{"name":"landing","last_fired_at":{n}}}]}}"#))
             }
+            ("bash", ["-c", _, ..]) if self.conf_fails => Out { rc: 1, text: "conf.sh: line 3: boom".into(), out: String::new() },
             ("bash", ["-c", script, ..]) => ok(if script.contains("SPIRA_PLAN_LABEL") { "plan-x" } else { "scope-y" }),
             ("bash", _) => ok(""),
             ("spira-lc", ["content", "create", ..]) => ok("Created issue: sp-abc123 — smoke\n"),
             ("spira-lc", ["history", _]) => ok(&self.history()),
+            ("spira-lc", ["show", _]) if self.unclaimed => ok(r#"{"bead":{"id":"sp-abc123","state":"READY","holder":null,"holds":[]},"claim_view":{"verdict":"blocked","blockers":["sp-zzz"]}}"#),
             ("git", ["-C", _, "rev-parse", "origin/main"]) => ok("sha0\n"),
             ("git", ["-C", _, "log", "--oneline", _]) => ok("abc sp-abc123: probe\n"),
             ("git", ["-C", _, "log", "--format=%s", _]) => ok(if self.commit_on_origin { "sp-abc123: probe\n" } else { "" }),
@@ -302,4 +313,41 @@ fn the_filed_item_is_born_ready_in_the_scratch_repo_so_the_loop_can_claim_it() {
     let log = f.log.borrow();
     let create = log.iter().find(|c| c.args.first().map(String::as_str) == Some("create-bead")).expect("create-bead ran");
     assert_eq!(&create.args[2..], ["--repo", "smoke-repo", "--ready"], "{:?}", create.args);
+}
+
+#[test_id(t1g2rik)]
+#[test]
+fn an_item_never_claimed_fails_naming_its_state_claim_view_and_the_schedulers_answer() {
+    let root = TempDir::new("smoke-unclaimed");
+    let f = Fake { unclaimed: true, ..Fake::new() };
+    let v = run(&f, &opts(&root)).unwrap();
+    let t = text(&v);
+    let claimed = t.split("FAIL  built").next().unwrap();
+    assert!(claimed.contains("FAIL  claimed:"), "{t}");
+    for want in ["READY", "blocked", "sp-zzz", "\"tasks\"", "world scheduler-status --json", "kick sentinel-call"] {
+        assert!(claimed.contains(want), "{want}: {t}");
+    }
+    assert!(t.contains("saw [READY]") && !t.contains("saw []"), "{t}");
+}
+
+#[test_id(ttgb8wq)]
+#[test]
+fn a_kick_whose_unit_fails_to_start_is_named_in_the_fail_line() {
+    let root = TempDir::new("smoke-kick");
+    let f = Fake { unclaimed: true, sentinel_unit: true, scheduler_fires: false, ..Fake::new() };
+    let t = text(&run(&f, &opts(&root)).unwrap());
+    let claimed = t.split("FAIL  built").next().unwrap();
+    for want in ["spira-sentinel.service", "exit 5", "Unit failed", "sentinel-call did not fire"] {
+        assert!(claimed.contains(want), "{want}: {t}");
+    }
+}
+
+#[test_id(tsznqug)]
+#[test]
+fn a_label_that_does_not_resolve_fails_item_filed_with_conf_shs_stderr() {
+    let root = TempDir::new("smoke-conf");
+    let f = Fake { conf_fails: true, ..Fake::new() };
+    let t = text(&run(&f, &opts(&root)).unwrap());
+    let line = t.split("FAIL  item filed:").nth(1).expect(&t).split("FAIL  claimed").next().unwrap();
+    assert!(line.contains("boom"), "{t}");
 }
