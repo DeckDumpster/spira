@@ -182,6 +182,23 @@ pub(crate) fn deploy_run_from(get: &Get, slug: &str, sha: &str) -> Result<Deploy
     Ok(DeployRun::Completed(Run { conclusion: r["conclusion"].as_str().unwrap_or("unknown").to_string(), secs, url: text(r, "html_url"), id, ..Run::default() }))
 }
 
+const ACCEPTANCE_RUNS: &str = "actions/workflows/acceptance-daily.yml/runs?branch=main&status=completed&per_page=1"; // not a path: GitHub API route or JSON pointer
+
+/// The newest completed run of the daily acceptance workflow on `main`.
+pub(crate) fn acceptance_run_from(get: &Get, slug: &str) -> Result<DeployRun, String> {
+    let path = format!("/repos/{slug}/{ACCEPTANCE_RUNS}"); // not a path: GitHub API route or JSON pointer
+    let runs = match get("acceptance_run", &path) {
+        Err(why) if why.ends_with(": status code 404") => return Ok(DeployRun::NoWorkflow),
+        other => other?,
+    };
+    let listed = runs["workflow_runs"].as_array().ok_or_else(|| format!("{path} has no workflow_runs"))?;
+    let Some(r) = listed.first() else { return Ok(DeployRun::NotYet) };
+    let at = |key: &str| r[key].as_str().and_then(epoch);
+    let secs = at("updated_at").zip(at("created_at")).map_or(0, |(u, c)| u.saturating_sub(c));
+    let id = r["id"].as_u64().ok_or_else(|| format!("{path} lists a run with no id"))?;
+    Ok(DeployRun::Completed(Run { conclusion: r["conclusion"].as_str().unwrap_or("unknown").to_string(), secs, url: text(r, "html_url"), id, sha: text(r, "head_sha"), ..Run::default() }))
+}
+
 pub(crate) fn failure_lines_from(get: &Get, slug: &str, run_id: u64) -> Result<Vec<String>, String> {
     fn read_as<T: serde::de::DeserializeOwned>(get: &Get, path: &str) -> Result<T, String> {
         serde_json::from_value(get("failure_lines", path)?).map_err(|e| format!("{path}: {e}"))
@@ -361,6 +378,11 @@ impl Forge {
     /// What the deploy workflow's listing says of a commit; an `Err` is a call that did not answer.
     pub fn deploy_run(&self, slug: &str, sha: &str) -> Result<DeployRun, String> {
         deploy_run_from(&|caller, path| self.try_get(caller, path), slug, sha)
+    }
+
+    /// The newest completed daily acceptance run on `main`; an `Err` is a call that did not answer.
+    pub fn acceptance_run(&self, slug: &str) -> Result<DeployRun, String> {
+        acceptance_run_from(&|caller, path| self.try_get(caller, path), slug)
     }
 
     /// The messages of the `failure` annotations on a run's failed jobs, in order. A listing that
