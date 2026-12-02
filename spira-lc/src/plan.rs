@@ -1181,4 +1181,15 @@ mod external_prefix_tests {
         assert!(!sql.contains("LOCATE"), "{sql}");
         assert!(sql.contains(r"external_ref LIKE 'basefail:a\\_b\\%:%'"), "{sql}");
     }
+
+    #[test_id(tqsvin7)]
+    #[test]
+    fn the_prefix_flag_reaches_the_lookup_and_the_old_contains_flag_is_refused() {
+        let r = Recorder(Mutex::new(Vec::new()));
+        let args = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        items(&args(&["--external-prefix", "basefail:r:"]), &r, "c").unwrap();
+        assert!(r.0.lock().unwrap()[0].contains("LIKE 'basefail:r:%'"));
+        let refused = items(&args(&["--external-contains", "basefail:r:"]), &r, "c").unwrap_err();
+        assert!(refused.contains("exactly one of"), "{refused}");
+    }
 }
