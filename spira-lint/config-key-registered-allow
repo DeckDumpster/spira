@@ -120,6 +120,7 @@ SPIRA_CONF_FILE install/src/checks.rs
 SPIRA_CONF_FILE watchd/src/context.rs
 SPIRA_CONF_KEYS spira/conf.sh
 SPIRA_CONF_LOADED release/src/acceptance/phases.rs
+SPIRA_CONF_LOADED release/src/smoke/mod.rs
 SPIRA_CONF_LOADED spira/conf.sh
 SPIRA_CONTENT_DRIFT_SLACK sentinel/src/tower.rs
 SPIRA_CONTENT_DRIFT_SUSTAIN_SECS sentinel/src/tower.rs
@@ -578,6 +579,7 @@ SPIRA_TOML release/src/config.rs
 SPIRA_TOML release/src/config_delta.rs
 SPIRA_TOML release/src/main.rs
 SPIRA_TOML release/src/round_recert.rs
+SPIRA_TOML release/src/smoke/mod.rs
 SPIRA_TOML release/src/verify.rs
 SPIRA_TOML spira-config/src/init.rs
 SPIRA_TOML spira-config/src/locate.rs

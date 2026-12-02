@@ -13,6 +13,7 @@ pub const MIN_OVERRIDE_REASON: usize = 10;
 pub enum Kind {
     FullSuite,
     AcceptanceAd,
+    Smoke,
 }
 
 impl Kind {
@@ -20,6 +21,7 @@ impl Kind {
         match s {
             "full-suite" => Some(Kind::FullSuite),
             "acceptance-ad" => Some(Kind::AcceptanceAd),
+            "smoke" => Some(Kind::Smoke),
             _ => None,
         }
     }
@@ -28,6 +30,7 @@ impl Kind {
         match self {
             Kind::FullSuite => "full-suite",
             Kind::AcceptanceAd => "acceptance-ad",
+            Kind::Smoke => "smoke",
         }
     }
 
@@ -35,6 +38,7 @@ impl Kind {
         match self {
             Kind::FullSuite => "a green round, or `queue hand-land --evidence-full-suite`",
             Kind::AcceptanceAd => "acceptance-local.sh <tree-at-that-commit> --predecessor <tag> (phases A-D green records it)",
+            Kind::Smoke => "release smoke-local <tree-at-that-commit> (a green run records it)",
         }
     }
 }
@@ -120,6 +124,18 @@ mod tests {
         let d = run_dir("refuse");
         let e = check(d.path(), Kind::AcceptanceAd, SHA, None, "me", "now").unwrap_err();
         assert!(e.contains("acceptance-ad") && e.contains(SHA) && e.contains("acceptance-local.sh") && e.contains(OVERRIDE_ENV), "{e}");
+    }
+
+    #[test_id(tqmwr9w)]
+    #[test]
+    fn smoke_parses_round_trips_and_its_refusal_names_smoke_local() {
+        assert_eq!(Kind::parse("smoke"), Some(Kind::Smoke));
+        assert_eq!(Kind::Smoke.as_str(), "smoke");
+        let d = run_dir("smoke");
+        let e = check(d.path(), Kind::Smoke, SHA, None, "me", "now").unwrap_err();
+        assert!(e.contains("release smoke-local"), "{e}");
+        record(d.path(), Kind::Smoke, SHA, "t", "now").unwrap();
+        assert_eq!(check(d.path(), Kind::Smoke, SHA, None, "me", "now"), Ok(Verdict::Passed));
     }
 
     #[test_id(t0ss6sw)]

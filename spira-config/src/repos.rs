@@ -188,6 +188,11 @@ pub fn map_path(env: BTreeMap<String, String>, home: &Path) -> Option<PathBuf> {
     registry_env(env, home).get("SPIRA_REPO_MAP").filter(|p| !p.is_empty()).map(PathBuf::from)
 }
 
+/// The repo registry file inside the config directory `dir`, for a caller that writes one without naming it.
+pub fn map_path_at(dir: &Path) -> PathBuf {
+    dir.join("repo-map")
+}
+
 /// [`map_path`] for this process.
 pub fn process_map_path() -> Option<PathBuf> {
     map_path(std::env::vars().collect(), &crate::resolve::locate_home_for_process().unwrap_or_default())
