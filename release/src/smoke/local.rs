@@ -46,7 +46,7 @@ fn fail(msg: &str) -> u8 {
 /// of a clean tree.
 pub fn run_local(h: &dyn Host, a: &LocalArgs, record: &dyn Fn(&str) -> Result<(), String>) -> u8 {
     let rc = build_and_run(h, a);
-    h.run(&testenv(&["down", "--name", CONTAINER]));
+    h.run(&testenv(&["down", "--name", CONTAINER, "--volumes"]));
     if rc == 0 {
         let dirty = h.run(&Cmd::new("git").args(["-C", &s(&a.tree), "status", "--porcelain", "--untracked-files=no"]));
         let head = h.run(&Cmd::new("git").args(["-C", &s(&a.tree), "rev-parse", "HEAD"]));
@@ -84,6 +84,7 @@ fn build_and_run(h: &dyn Host, a: &LocalArgs) -> u8 {
     }
     let stem = Path::new(&tarball).file_name().map(|n| n.to_string_lossy().trim_end_matches(".tar.gz").to_string()).unwrap_or_default();
 
+    let tarball_name = format!("{stem}.tar.gz");
     let ex = format!("{wd}/extract");
     let _ = fs::create_dir_all(&ex);
     let members = [format!("{stem}/bin/release"), format!("{stem}/spira/claude-plugins/managed-settings.json"), format!("{stem}/spira/acceptance-claude-stub.sh")];
@@ -92,8 +93,8 @@ fn build_and_run(h: &dyn Host, a: &LocalArgs) -> u8 {
         return fail(&format!("could not take {} out of the tarball:\n{}", members.join(", "), untar.text));
     }
 
-    h.run(&testenv(&["down", "--name", CONTAINER]));
-    if h.show(&testenv(&["up", "--name", CONTAINER, "--checkout", &tree])) != 0 {
+    h.run(&testenv(&["down", "--name", CONTAINER, "--volumes"]));
+    if h.show(&testenv(&["up", "--name", CONTAINER, "--checkout", &tree, "--state-volume"])) != 0 {
         return fail("container did not come up");
     }
     let stage = system_paths::TMP;
@@ -101,7 +102,7 @@ fn build_and_run(h: &dyn Host, a: &LocalArgs) -> u8 {
     let copied = [
         cp(&format!("{ex}/{}", members[1]), "managed-settings.json"),
         cp(&format!("{ex}/{}", members[2]), "claude-stub.sh"),
-        cp(&tarball, "smoke.tar.gz"),
+        cp(&tarball, &tarball_name),
         cp(&format!("{ex}/{}", members[0]), "release"),
     ];
     if let Some(bad) = copied.iter().find(|o| o.rc != 0) {
@@ -109,8 +110,8 @@ fn build_and_run(h: &dyn Host, a: &LocalArgs) -> u8 {
     }
     let root = h.run(&exec_as(
         "root",
-        "set -e; install -D -m 0644 \"$1/managed-settings.json\" /etc/claude-code/managed-settings.json; install -m 0755 \"$1/claude-stub.sh\" /usr/local/bin/claude; chmod 0755 \"$1/release\"",
-        &[stage],
+        "set -e; install -D -m 0644 \"$1/managed-settings.json\" /etc/claude-code/managed-settings.json; install -m 0755 \"$1/claude-stub.sh\" /usr/local/bin/claude; chmod 0755 \"$1/release\"; chown spirauser:spirauser \"$2\"",
+        &[stage, system_paths::guest::USER_DATA],
     ));
     if root.rc != 0 {
         return fail(&format!("could not give the container a claude client and its managed settings:\n{}", root.text));
@@ -119,7 +120,7 @@ fn build_and_run(h: &dyn Host, a: &LocalArgs) -> u8 {
     if reach.rc != 0 {
         return fail(&format!("the container can connect to 127.0.0.1:{HOSTDB_PORT} — the host database is reachable; refusing to run"));
     }
-    u8::try_from(h.show(&exec_as("spirauser", RUN_SCRIPT, &[&format!("{stage}/smoke.tar.gz"), BARE_PATH, &format!("{stage}/release")]))).unwrap_or(1)
+    u8::try_from(h.show(&exec_as("spirauser", RUN_SCRIPT, &[&format!("{stage}/{tarball_name}"), BARE_PATH, &format!("{stage}/release")]))).unwrap_or(1)
 }
 
 const RUN_SCRIPT: &str = r#"set -uo pipefail

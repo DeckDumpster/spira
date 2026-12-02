@@ -458,7 +458,7 @@ impl<'h> Smoke<'h> {
             self.bad(name, &format!("`{}` {}", create.line(), whole(&out)));
             return None;
         };
-        let create_bead = self.tool("spira-lc").args(["create-bead", &id]);
+        let create_bead = self.tool("spira-lc").args(["create-bead", &id, "--repo", SCRATCH_NAME, "--ready"]);
         let mut last = self.h.run(&create_bead);
         if last.rc != 0 {
             // The store answers late right after an install; create-bead is idempotent.

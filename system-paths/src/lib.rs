@@ -119,6 +119,13 @@ macro_rules! foreign_deny_list {
     };
 }
 
+#[macro_export]
+macro_rules! guest_user_home {
+    () => {
+        "/home/spirauser"
+    };
+}
+
 /// Paths absolute inside a container or VM this code builds.
 pub mod guest {
     /// The checkout mount in a container.
@@ -131,6 +138,8 @@ pub mod guest {
     pub const SHOTS: &str = "/shots";
     /// The screenshot-script mount.
     pub const SPIRA_SHOTS: &str = "/spira-shots";
+    /// The container user's data directory.
+    pub const USER_DATA: &str = concat!(crate::guest_user_home!(), "/.local/share");
     /// The cargo home in a container.
     pub const VAR_SPIRA_CARGO: &str = "/var/spira/cargo";
     /// The cargo target dir in a container.

@@ -76,7 +76,7 @@ Primitive verbs read or write one row. Everything else is built from them.
 | Runtime records | `journal turn\|state\|open-effects\|due\|done\|has-done\|poison\|poisoned\|sweep`, `fact add\|list`, `git-fact put\|get`, `unpublished <repo>`, `watch <prefix> --from-rev N [--wait-ms M]`, `event-seq`, `topics` | The scheduler's journal, per-bead facts, cached git answers, and a change feed |
 | Read models | `ops-view <view>`, `ops-refusals`, `ops-transitions`, `ops-bead`, `ops-graph`, `audits`, `dwell`, `stats`, `store-usage`, `ship-status`, `writer-grants`, `plane-bead`, `plane-ejected`, `plane-gate-red`, `planning-watermark`, `skew-check`, `plane-watermarks` | Answers for the cockpit and for watchers |
 | Local checks | `check-config`, `cite-check`, `content-landed <repo> <branch> <base>`, `deadline-check`, `deadline lower` | Run in the calling process; no store write |
-| Administration | `admin-create-store`, `admin-create-beads`, `admin-provision-reader`, `admin-provision-writer`, `admin-ensure-indexes`, `admin-store-gc`, `admin-store-compact`, `admin-restore`, `admin-drill`, `admin-dolt-ship`, `admin-dolt-assemble`, `admin-archive-put` | Create, maintain, back up and restore the stores; never forwarded to the service |
+| Administration | `admin-create-store`, `admin-create-beads`, `admin-close-root`, `admin-provision-reader`, `admin-provision-writer`, `admin-ensure-indexes`, `admin-store-gc`, `admin-store-compact`, `admin-restore`, `admin-drill`, `admin-dolt-ship`, `admin-dolt-assemble`, `admin-archive-put` | Create, maintain, back up and restore the stores; never forwarded to the service |
 
 An unknown verb exits 2 and prints the usage line, which lists every verb with its arguments.
 

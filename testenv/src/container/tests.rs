@@ -1097,6 +1097,22 @@ fn up_boots_with_the_label_limit_and_volumes_and_records_its_caller() {
     assert!(f.errs().contains("user@1001.service active"));
 }
 
+#[test_id(tkjjedp)]
+#[test]
+fn up_with_a_state_volume_mounts_it_over_the_users_data_directory_and_only_then() {
+    for (extra, want) in [(&["--state-volume"][..], true), (&[][..], false)] {
+        let f = Fake::new();
+        booting(&f);
+        let c = conf("h");
+        let mut a = vec!["--name", "n1", "--checkout", "wt"];
+        a.extend(extra);
+        assert_eq!(Driver { host: &f, conf: &c }.cmd_up(&args(&a)), 0);
+        let run = f.calls_with("run");
+        let mounted = run[0].windows(2).any(|w| w == args(&["--volume", &format!("n1-state:{}", system_paths::guest::USER_DATA)]));
+        assert_eq!(mounted, want, "{:?}", run[0]);
+    }
+}
+
 fn network_of_run(f: &Fake) -> String {
     let c = conf("h");
     assert_eq!(
@@ -1478,7 +1494,7 @@ fn a_no_grace_down_force_removes_with_no_stop_and_drops_the_original_names_volum
     let v: BTreeSet<Vec<String>> = f.calls_with("volume").into_iter().collect();
     assert_eq!(
         v,
-        [args(&["volume", "rm", "c-cargo-reg"]), args(&["volume", "rm", "c-cargo-git"])]
+        [args(&["volume", "rm", "c-cargo-reg"]), args(&["volume", "rm", "c-cargo-git"]), args(&["volume", "rm", "c-state"])]
             .into_iter()
             .collect(),
         "the volumes are the original name's, never the reap name's"

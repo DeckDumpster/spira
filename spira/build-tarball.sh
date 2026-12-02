@@ -8,7 +8,7 @@
 #
 #   The 'build' subcommand is the default: omitting it is equivalent.
 #   --workspace <path>: auto-discover all [[bin]] targets via cargo metadata, then look
-#     each up under <path>/target/release. Requires cargo on PATH.
+#     each up under cargo's target directory for <path>. Requires cargo on PATH.
 #   --bin-dir <dir>: ship every executable file found directly under <dir>, named for
 #     itself — no cargo call, no workspace needed. Takes priority over --workspace.
 #   --repo-name <name>: the identity stamped into MANIFEST's `repo` line (see below).
@@ -121,7 +121,7 @@ do_build() {
 
     # Binary resolution: --bin-dir enumerates a directory directly (every executable file
     # ships, named for itself); --workspace auto-discovers names via cargo metadata, then
-    # looks them up under target/release.
+    # looks them up under cargo's target directory for the workspace.
     #
     # --BIN-DIR NEVER CALLS CARGO, EVEN COMBINED WITH --WORKSPACE. Its caller (queue.sh
     # land-local) already knows exactly what the round's corpus built — that corpus IS
@@ -146,15 +146,19 @@ do_build() {
         command -v cargo >/dev/null 2>&1 || {
             printf 'build-tarball.sh: cargo not on PATH (required for --workspace)\n' >&2; exit 1; }
         local _meta
-        _meta="$(cargo metadata --format-version=1 --no-deps \
+        _meta="$(cd "$workspace" && cargo metadata --format-version=1 --no-deps \
             --manifest-path "$workspace/Cargo.toml" 2>/dev/null)" || {
             printf 'build-tarball.sh: cargo metadata failed for %s/Cargo.toml\n' "$workspace" >&2; exit 1; }
+        local _target_dir
+        _target_dir="$(printf '%s' "$_meta" | python3 -c "import json, sys; print(json.load(sys.stdin)['target_directory'])")" || {
+            printf 'build-tarball.sh: cargo metadata named no target_directory for %s\n' "$workspace" >&2; exit 1; }
         local _binname
         while IFS= read -r _binname; do
             [ -n "$_binname" ] || continue
-            local _binpath="$workspace/target/release/$_binname"
+            local _binpath="$_target_dir/release/$_binname"
             if [ ! -f "$_binpath" ]; then
                 printf 'build-tarball.sh: binary not built: %s\n' "$_binpath" >&2
+                printf 'build-tarball.sh:   %s is cargo'"'"'s target directory for %s\n' "$_target_dir" "$workspace" >&2
                 printf 'build-tarball.sh:   run: make build\n' >&2
                 exit 1
             fi

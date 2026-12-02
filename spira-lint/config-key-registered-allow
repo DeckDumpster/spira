@@ -333,6 +333,7 @@ SPIRA_LAPSED_DIR watchtower/src/process.rs
 SPIRA_LAPSED_MARKER watchtower/src/process.rs
 SPIRA_LC_ADMIN_PASSWORD spira-lc/src/admin_login.rs
 SPIRA_LC_ADMIN_PASSWORD_FILE spira-config/src/resolve.rs
+SPIRA_LC_ADMIN_PASSWORD_FILE spira-lc/src/admin_root.rs
 SPIRA_LC_ADMIN_PASSWORD_FILE spira-lc/src/admin_login.rs
 SPIRA_LC_ADMIN_USER spira-lc/src/admin_login.rs
 SPIRA_LC_BACKUP_LOCK_WAIT_SECS spira/lc-backup.sh

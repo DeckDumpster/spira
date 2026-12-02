@@ -64,3 +64,8 @@ spira-lint = { path = "../spira-lint" }
 bead = { path = "../bead" }
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }
+
+[[test]]
+name = "build_tarball_target_dir"
+path = "tests/build_tarball_target_dir.rs"
+required-features = ["integration"]

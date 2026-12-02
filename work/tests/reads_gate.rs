@@ -143,3 +143,20 @@ fn a_release_that_cannot_be_identified_refuses_saying_why() {
     assert!(why(releases.path().join("absent").to_str()).contains("cannot be resolved"));
     assert!(why(releases.path().join("not-a-commit").to_str()).contains("finds no commit not-a-commit"));
 }
+
+#[test_id(tia8xsn)]
+#[test]
+fn a_release_names_its_commit_in_its_manifest_and_a_manifest_of_another_repository_exempts_the_gate() {
+    let d = fixture();
+    let sha = testkit::git(d.path(), &["rev-parse", "HEAD"]).trim().to_string();
+    let releases = testkit::TempDir::new("releases");
+    let rel = releases.path().join("spira-20261202T000000Z");
+    std::fs::create_dir(&rel).unwrap();
+    assert!(work::reads::release_commit(d.path(), rel.to_str()).is_err(), "positive control: a timestamp name alone is no commit");
+    std::fs::write(rel.join("MANIFEST"), format!("commit {sha}\nbuilt 2026-12-02T00:00:00Z\nrepo spira\n")).unwrap();
+    assert_eq!(work::reads::release_commit(d.path(), rel.to_str()), Ok(sha));
+    assert!(!work::reads::release_of_another_repository(rel.to_str(), "spira"));
+    assert!(work::reads::release_of_another_repository(rel.to_str(), "smoke-repo"));
+    assert!(!work::reads::release_of_another_repository(releases.path().join("absent").to_str(), "smoke-repo"));
+    assert!(!work::reads::release_of_another_repository(None, "smoke-repo"));
+}
