@@ -493,7 +493,6 @@ testenv_target_cap_mib
 untagged_images_max
 metrics_endpoint
 metrics_data
-metrics_podman_root
 metrics_grafana_addr
 git_lock_stale_secs
 stack_shared_files
