@@ -25,6 +25,7 @@ if [ "$verb" = stop ]; then
 fi
 
 if [ "$verb" = stop ]; then
+    [ -n "${SPIRA_METRICS_PODMAN_ROOT:-}${SPIRA_METRICS_PODMAN_RUNROOT:-}" ] || { printf 'metrics-stack: no metrics store is configured — nothing to stop\n' >&2; exit 0; }
     metrics_store_flags
     case "$part" in vm) name=victoria-metrics ;; logs) name=victoria-logs ;; collector) name=otel-collector ;; grafana) name=grafana ;; esac
     exec podman "${pm[@]}" stop --ignore -t "$grace" "$name"  # batch-job: stop waits out the unit grace period

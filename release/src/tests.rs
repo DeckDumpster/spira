@@ -1398,12 +1398,22 @@ fn the_shipped_delta_carries_every_required_key_with_every_task_in_act_on_system
 
 #[test_id(tj7tzea)]
 #[test]
-fn the_shipped_delta_pins_the_metrics_podman_store_to_the_pair_it_was_created_with() {
+fn the_metrics_podman_store_keys_default_beside_the_metrics_data_and_stay_empty_with_it() {
     let tree = spira_config::resolve::checkout_root_for_process().unwrap();
     let d = config_delta::load(&tree).unwrap().expect("the tree ships a delta");
-    let get = |k: &str| d.added.get(k).and_then(|v| v.as_str()).unwrap_or_else(|| panic!("{k} is not in the delta")).to_string();
-    assert_eq!(get("spira.metrics_podman_root"), format!("{}/ryan/spira/containers-boot/storage", system_paths::HOME));
-    assert_eq!(get("spira.metrics_podman_runroot"), format!("{}/user/1000/containers", system_paths::RUN));
+    for k in ["spira.metrics_podman_root", "spira.metrics_podman_runroot"] {
+        assert_eq!(d.added.get(k).and_then(|v| v.as_str()), Some(""), "{k} ships no box path in the delta");
+    }
+    for (key, leaf) in [("SPIRA_METRICS_PODMAN_ROOT", "podman"), ("SPIRA_METRICS_PODMAN_RUNROOT", "podman-run")] {
+        let text = fs::read_to_string(tree.join("spira/conf.d").join(key)).unwrap();
+        assert!(!text.contains("SCHEMA=REQUIRED"), "{key} resolves empty while the stack is idle");
+        let run = |data: &str| {
+            let script = format!("data='{data}'; SPIRA_METRICS_DATA=$data; {}; printf %s \"${key}\"", text.split("DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'\n").nth(1).unwrap().split("\nSPIRA_CONF_DEFAULT_EOF").next().unwrap());
+            String::from_utf8(std::process::Command::new("bash").args(["-c", &script]).env_clear().output().unwrap().stdout).unwrap()
+        };
+        assert_eq!(run("m/data"), format!("m/data/{leaf}"));
+        assert_eq!(run(""), "");
+    }
 }
 
 #[test_id(txbvjzk)]
