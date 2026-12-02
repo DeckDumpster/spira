@@ -408,8 +408,11 @@ mod tests {
         let out = d.path().join("spira.toml");
         let text = render(&full(), &out, &reg()).unwrap();
         assert!(text.contains("release = \"b/rel/current\""), "{text}");
-        assert!(text.contains("cr_tz = \"UTC\"") && text.contains("cr_open_hour = \"6\""), "{text}");
         let mut a = full();
+        a.insert("cr_tz".into(), "Asia/Tokyo".into());
+        a.insert("cr_open_hour".into(), "11".into());
+        let zoned = render(&a, &out, &reg()).unwrap();
+        assert!(zoned.contains("cr_tz = \"Asia/Tokyo\"") && zoned.contains("cr_open_hour = \"11\""), "{zoned}");
         a.insert("release".into(), "b/elsewhere".into());
         assert!(render(&a, &out, &reg()).unwrap().contains("release = \"b/elsewhere\""));
     }
