@@ -5,8 +5,8 @@
 use std::path::Path;
 
 use super::hand_land::{
-    self, build_tip, consequence, open_rounds, record_full_suite, release_in_force_name,
-    subvert, verify_release, wait_out, HoldGuard, Policy, HOLD_MARGIN_SECS,
+    self, build_tip, consequence, hold_cut, last_build, needs_release_build, open_rounds, record_full_suite, release_in_force_name,
+    subvert, verify_release, wait_out, Policy,
 };
 use super::land::UngatedOverride;
 use super::{
@@ -207,12 +207,9 @@ pub fn revert(w: &World, a: &Args) -> i32 {
         built.revert
     ));
     w.out(format!("queue {label}: {}", consequence(&rounds, a.round)));
-    let reusable = super::land::tree_bins(w, &c.s, &c.r.name, &path, &built.revert).is_ok()
-        || super::land::lent_bins(w, &c.s, &c.r.name, &path, &built.revert).is_ok();
-    let needs_build = !reusable
-        && super::land::ships_release(&c.s, &c.r.name);
+    let needs_build = super::land::ships_release(&c.s, &c.r.name) && needs_release_build(w, &c, &path, &built.revert);
     if needs_build {
-        w.out(format!("queue {label}: will build the release from the revert before landing"));
+        w.out(format!("queue {label}: will build the release from the revert before landing ({})", last_build(w, &c)));
     } else if super::land::ships_release(&c.s, &c.r.name) {
         w.out(format!("queue {label}: the release reuses an existing release's binaries; nothing to build"));
     }
@@ -236,19 +233,10 @@ pub fn revert(w: &World, a: &Args) -> i32 {
         None
     };
     let wait_bound = c.s.round_wall_secs;
-    let now = w.clock.now();
-    let hold = spira_config::cut_hold::CutHold {
-        owner: format!("revert {} by {}", a.id, a.by),
-        reason: one_line(&reason),
-        pid: w.env.pid(),
-        since: now,
-        until: now + wait_bound + HOLD_MARGIN_SECS,
+    let _hold = match hold_cut(w, &c, format!("revert {} by {}", a.id, a.by), &reason, label) {
+        Ok(g) => g,
+        Err(rc) => return rc,
     };
-    if let Err(e) = spira_config::cut_hold::place(&c.s.queue_dir, &c.r.name, &hold) {
-        w.err(format!("queue {label}: {e} — refused, nothing changed"));
-        return FAIL;
-    }
-    let _hold = HoldGuard { c: &c, pid: hold.pid };
     let rounds = match open_rounds(w, &c, &path) {
         Ok(r) => r,
         Err(e) => {
@@ -309,7 +297,7 @@ pub fn revert(w: &World, a: &Args) -> i32 {
         }
         w.err(format!("queue {label}: {} did not land; {base} is unchanged", built.revert));
         log(w, &c, a, &built, policy, &voided, "refused: landing", &reason);
-        return if rc == OK { FAIL } else { rc };
+        return rc;
     }
     let rollback = pending.as_ref().map(|p| p.rollback_plan());
     let outcome = pending.map(|p| p.activate(w));

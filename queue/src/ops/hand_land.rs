@@ -230,6 +230,33 @@ pub(super) fn consequence(rounds: &[OpenRound], policy: Option<Policy>) -> Strin
     )
 }
 
+pub(super) fn hold_cut<'a>(w: &World, c: &'a Ctx, owner: String, reason: &str, label: &str) -> Result<HoldGuard<'a>, i32> {
+    let now = w.clock.now();
+    let hold = spira_config::cut_hold::CutHold {
+        owner,
+        reason: one_line(reason),
+        pid: w.env.pid(),
+        since: now,
+        until: now + c.s.round_wall_secs + HOLD_MARGIN_SECS,
+    };
+    if let Err(e) = spira_config::cut_hold::place(&c.s.queue_dir, &c.r.name, &hold) {
+        w.err(format!("queue {label}: {e} — refused, nothing changed"));
+        return Err(FAIL);
+    }
+    Ok(HoldGuard { c, pid: hold.pid })
+}
+
+/// Whether landing `tip` needs a release built for it: no release has its tree and it is not text-only from the release in force.
+pub(super) fn needs_release_build(w: &World, c: &Ctx, path: &Path, tip: &str) -> bool {
+    super::land::tree_bins(w, &c.s, &c.r.name, path, tip).is_err() && super::land::lent_bins(w, &c.s, &c.r.name, path, tip).is_err()
+}
+
+pub(super) fn last_build(w: &World, c: &Ctx) -> String {
+    read_text_file(w, &c.s.run.join(BUILD_SECS_FILE))
+        .and_then(|t| t.trim().parse::<u64>().ok())
+        .map_or("no build measured yet".to_string(), |s| format!("last build took {s}s"))
+}
+
 pub(super) struct HoldGuard<'a> {
     pub(super) c: &'a Ctx,
     pub(super) pid: u32,
@@ -334,13 +361,9 @@ pub fn hand_land(w: &World, a: &Args) -> i32 {
     ));
     w.out(format!("queue {label}: {}", consequence(&rounds, a.round)));
     // A tip that is text-only from the release in force, or whose tree is a release's, takes that release's binaries: nothing to build.
-    let needs_build = a.worktree.is_none()
-        && super::land::tree_bins(w, &c.s, &c.r.name, &path, a.tip).is_err()
-        && super::land::lent_bins(w, &c.s, &c.r.name, &path, a.tip).is_err();
+    let needs_build = a.worktree.is_none() && needs_release_build(w, &c, &path, a.tip);
     if needs_build {
-        let last = read_text_file(w, &c.s.run.join(BUILD_SECS_FILE))
-            .and_then(|t| t.trim().parse::<u64>().ok())
-            .map_or("no build measured yet".to_string(), |s| format!("last build took {s}s"));
+        let last = last_build(w, &c);
         w.out(format!("queue {label}: will build the release from the tip before landing ({last})"));
     }
     if a.dry_run {
@@ -377,19 +400,10 @@ pub fn hand_land(w: &World, a: &Args) -> i32 {
         None
     };
     let wait_bound = c.s.round_wall_secs;
-    let now = w.clock.now();
-    let hold = spira_config::cut_hold::CutHold {
-        owner: format!("hand-land {} by {}", a.bead, a.by),
-        reason: one_line(&reason),
-        pid: w.env.pid(),
-        since: now,
-        until: now + wait_bound + HOLD_MARGIN_SECS,
+    let _hold = match hold_cut(w, &c, format!("hand-land {} by {}", a.bead, a.by), &reason, label) {
+        Ok(g) => g,
+        Err(rc) => return rc,
     };
-    if let Err(e) = spira_config::cut_hold::place(&c.s.queue_dir, &c.r.name, &hold) {
-        w.err(format!("queue {label}: {e} — refused, nothing changed"));
-        return FAIL;
-    }
-    let _hold = HoldGuard { c: &c, pid: hold.pid };
     let shown = names(&rounds);
     let rounds = match open_rounds(w, &c, &path) {
         Ok(r) => r,

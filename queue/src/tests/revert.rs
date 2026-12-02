@@ -224,3 +224,77 @@ fn the_batcher_may_revert() {
     assert_eq!(t.run(&["revert", "sp-z", "--by", "batcher", "--reason", "red on the landing ref", "--round", "subvert"]), 0, "{}", t.err());
     assert_eq!(t.landed_ref().as_deref(), Some(REVERT));
 }
+
+fn building_world() -> T {
+    let mut t = world();
+    t.lib.s.home_repo = "spira".into();
+    release_in_force(&t);
+    t.git.set("HEAD", REVERT);
+    t.git.trees.borrow_mut().insert(REVERT.into(), T1.into());
+    t
+}
+
+#[test_id(tzdzxc5)]
+#[test]
+fn a_revert_whose_tree_no_release_has_is_built_in_a_worktree_at_the_revert() {
+    let t = building_world();
+    fs::write(t.s().run.join("release-build-secs"), "412\n").unwrap();
+    assert_eq!(revert(&t, &["--dry-run"]), 0, "{}", t.err());
+    assert!(t.out().contains("will build the release from the revert before landing (last build took 412s)"), "{}", t.out());
+    assert_eq!(revert(&t, &["--round", "subvert"]), 0, "{}", t.err());
+    let builds: Vec<String> = t.scripts.calls.borrow().iter().filter(|c| c.starts_with("build_release ")).cloned().collect();
+    assert!(builds.len() == 1 && builds[0].contains("/worktree/") && builds[0].ends_with(" sp-z"), "{builds:?}");
+    assert!(release_argv(&t).iter().any(|a| a.starts_with(&format!("activate {REVERT} "))), "{:?}", release_argv(&t));
+    assert_eq!(t.landed_ref().as_deref(), Some(REVERT));
+}
+
+#[test_id(twivtqm)]
+#[test]
+fn a_failed_release_build_lands_nothing_and_voids_no_round() {
+    let t = building_world();
+    *t.scripts.build_refused.borrow_mut() = Some("cargo build --profile release failed (rc=101)".into());
+    assert_eq!(revert(&t, &["--round", "subvert"]), 1);
+    assert!(t.err().contains("the release build failed") && t.err().contains("nothing landed"), "{}", t.err());
+    assert_eq!(t.landed_ref().as_deref(), Some("hd"));
+    assert_eq!(t.git.get(BRANCH).as_deref(), Some(TIP));
+    assert!(t.qfile("round").exists() && !t.qfile("cut-hold").exists());
+    assert!(!lc_calls(&t).iter().any(|c| c.starts_with("event bead sp-z")));
+}
+
+#[test_id(tr1sgbh)]
+#[test]
+fn wait_lands_after_the_round_ends_and_rebuilds_the_revert_on_the_head_it_moved_to() {
+    let t = world();
+    let seen = std::rc::Rc::new(Cell::new(0u32));
+    let s = seen.clone();
+    let (lc, git): (*const FLc, *const FGit) = (&t.lc, &t.git);
+    *t.clock.on_sleep.borrow_mut() = Some(Box::new(move || {
+        s.set(s.get() + 1);
+        if s.get() == 2 {
+            // SAFETY: the world outlives the verb that sleeps.
+            let (lc, git) = unsafe { (&*lc, &*git) };
+            lc.batch_states.borrow_mut().insert("hand-1".into(), ("LANDED".into(), "9".into()));
+            git.set("refs/heads/local/main", "hd2");
+            git.ancestor("hd", "hd2");
+            git.ancestor("l0", "hd2");
+        }
+    }));
+    assert_eq!(revert(&t, &["--round", "wait"]), 0, "{}", t.err());
+    let git = calls(&t);
+    assert!(git.iter().any(|c| c.starts_with("revert-onto onto=hd commit=l0")), "{git:?}");
+    assert!(git.iter().any(|c| c.starts_with("revert-onto onto=hd2 commit=l0 parent=b0")), "{git:?}");
+    assert_eq!(t.landed_ref().as_deref(), Some(REVERT));
+    assert!(!t.lc.has("abandon-batch"), "wait voids nothing");
+}
+
+#[test_id(tezqb4m)]
+#[test]
+fn a_reapplication_that_cannot_be_built_keeps_the_landing_and_leaves_the_row_landed() {
+    let t = world();
+    t.git.revert_conflicts.borrow_mut().insert(REVERT.into(), vec!["x".into()]);
+    assert_eq!(revert(&t, &["--round", "subvert"]), 1);
+    assert!(t.err().contains("re-application could not be built"), "{}", t.err());
+    assert_eq!(t.landed_ref().as_deref(), Some(REVERT));
+    assert_eq!(t.git.get(BRANCH).as_deref(), Some(TIP));
+    assert_eq!(t.lc.bead_row("sp-z").map(|r| r.state).as_deref(), Some("LANDED"));
+}
