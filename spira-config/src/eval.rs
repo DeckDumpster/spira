@@ -78,12 +78,23 @@ fn eval_brace(
     let end = find_matching_brace(expr, start)
         .ok_or_else(|| format!("eval_expr: unbalanced '{{' in {expr:?}"))?;
     let inner = &expr[start..end];
-    let (name, default) = match inner.find(":-").or_else(|| inner.find('-')) {
-        Some(p) if inner[..p].chars().all(|c| c.is_ascii_alphanumeric() || c == '_') => {
-            let op_len = if inner[p..].starts_with(":-") { 2 } else { 1 };
-            (&inner[..p], Some(&inner[p + op_len..]))
-        }
-        _ => (inner, None),
+    let name_len = inner
+        .bytes()
+        .enumerate()
+        .take_while(|(i, c)| c.is_ascii_alphabetic() || *c == b'_' || (*i > 0 && c.is_ascii_digit()))
+        .count();
+    let (name, rest) = inner.split_at(name_len);
+    let default = if name.is_empty() {
+        None
+    } else if rest.is_empty() {
+        Some(None)
+    } else if let Some(d) = rest.strip_prefix(":-").or_else(|| rest.strip_prefix('-')) {
+        Some(Some(d))
+    } else {
+        None
+    };
+    let Some(default) = default else {
+        return Err(format!("eval_expr: unsupported ${{…}} form in {expr:?}"));
     };
     let value = known.get(name).cloned().unwrap_or_default();
     let result = if value.is_empty() {
@@ -296,6 +307,15 @@ mod tests {
             eval_expr("${SPIRA_HOME}/runes", &known(&[("SPIRA_HOME", "h")])).unwrap(),
             "h/runes"
         );
+    }
+
+    #[test_id(tmjxhpi)]
+    #[test]
+    fn a_brace_form_the_evaluator_does_not_implement_is_refused() {
+        for e in ["${A:+$A/x}", "${A+x}", "${A:?x}", "${#A}", "${A:+${X:-/r}/p}", "${A:=x}", "${A#x}", "${A%x}"] {
+            let err = eval_expr(e, &known(&[("A", "a")])).unwrap_err();
+            assert!(err.contains("unsupported"), "{e}: {err}");
+        }
     }
 
     #[test_id(t360edu)]
