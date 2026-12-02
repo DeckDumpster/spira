@@ -199,24 +199,70 @@ pub(crate) fn acceptance_run_from(get: &Get, slug: &str) -> Result<DeployRun, St
     Ok(DeployRun::Completed(Run { conclusion: r["conclusion"].as_str().unwrap_or("unknown").to_string(), secs, url: text(r, "html_url"), id, sha: text(r, "head_sha"), ..Run::default() }))
 }
 
-pub(crate) fn failure_lines_from(get: &Get, slug: &str, run_id: u64) -> Result<Vec<String>, String> {
-    fn read_as<T: serde::de::DeserializeOwned>(get: &Get, path: &str) -> Result<T, String> {
-        serde_json::from_value(get("failure_lines", path)?).map_err(|e| format!("{path}: {e}"))
-    }
+fn read_as<T: serde::de::DeserializeOwned>(get: &Get, path: &str) -> Result<T, String> {
+    serde_json::from_value(get("failure_lines", path)?).map_err(|e| format!("{path}: {e}"))
+}
+
+fn listed_jobs(get: &Get, slug: &str, run_id: u64) -> Result<Vec<Job>, String> {
     let path = format!("/repos/{slug}/actions/runs/{run_id}/jobs?{PAGE}"); // not a path: GitHub API route or JSON pointer
     let Jobs { total_count, jobs } = read_as(get, &path)?;
     if total_count > jobs.len() as u64 {
         return Err(format!("{path} is cut short at {} of {total_count} rows", jobs.len()));
     }
-    let mut lines = vec![];
-    for job in jobs.iter().filter(|j| j.conclusion.as_deref() == Some("failure")) {
-        let path = format!("/repos/{slug}/check-runs/{}/annotations?{PAGE}", job.id); // not a path: GitHub API route or JSON pointer
-        let annotations: Vec<Annotation> = read_as(get, &path)?;
-        if annotations.len() >= PAGE_SIZE {
-            return Err(format!("{path} fills a page, so it may be cut short"));
-        }
-        lines.extend(annotations.into_iter().filter(|a| a.annotation_level.as_deref() == Some("failure")).filter_map(|a| a.message));
+    Ok(jobs)
+}
+
+fn annotations_of(get: &Get, slug: &str, job_id: u64) -> Result<Vec<Annotation>, String> {
+    let path = format!("/repos/{slug}/check-runs/{job_id}/annotations?{PAGE}"); // not a path: GitHub API route or JSON pointer
+    let annotations: Vec<Annotation> = read_as(get, &path)?;
+    if annotations.len() >= PAGE_SIZE {
+        return Err(format!("{path} fills a page, so it may be cut short"));
     }
+    Ok(annotations)
+}
+
+fn messages_at(annotations: &[Annotation], level: &str, containing: &str) -> Vec<String> {
+    annotations.iter().filter(|a| a.annotation_level.as_deref() == Some(level)).filter_map(|a| a.message.clone()).filter(|m| m.contains(containing)).collect()
+}
+
+/// The failure lines of the failed jobs, and the annotations read for each job by id.
+fn failed_job_lines(get: &Get, slug: &str, jobs: &[Job]) -> Result<(Vec<String>, Vec<(u64, Vec<Annotation>)>), String> {
+    let mut lines = vec![];
+    let mut read = vec![];
+    for job in jobs.iter().filter(|j| j.conclusion.as_deref() == Some("failure")) {
+        let annotations = annotations_of(get, slug, job.id)?;
+        lines.extend(messages_at(&annotations, "failure", ""));
+        read.push((job.id, annotations));
+    }
+    Ok((lines, read))
+}
+
+pub(crate) fn failure_lines_from(get: &Get, slug: &str, run_id: u64) -> Result<Vec<String>, String> {
+    let jobs = listed_jobs(get, slug, run_id)?;
+    Ok(failed_job_lines(get, slug, &jobs)?.0)
+}
+
+/// What ephemeral-ci's `scripts/teardown.sh` warns when the runner's instance was reclaimed.
+const SPOT_RECLAIM: &str = "was reclaimed by EC2 spot";
+
+/// `failure_lines_from`, with a spot reclaim warned on the `teardown` job put first: a lost runner leaves only an exit-143 line.
+pub(crate) fn acceptance_failure_lines_from(get: &Get, slug: &str, run_id: u64) -> Result<Vec<String>, String> {
+    let jobs = listed_jobs(get, slug, run_id)?;
+    let (failed, read) = failed_job_lines(get, slug, &jobs)?;
+    let Some(teardown) = jobs.iter().find(|j| j.name.as_deref() == Some("teardown")) else { return Ok(failed) };
+    let fetched;
+    let annotations = match read.iter().find(|(id, _)| *id == teardown.id) {
+        Some((_, read)) => read,
+        None => match annotations_of(get, slug, teardown.id) {
+            Ok(got) => {
+                fetched = got;
+                &fetched
+            }
+            Err(_) => return Ok(failed),
+        },
+    };
+    let mut lines = messages_at(annotations, "warning", SPOT_RECLAIM);
+    lines.extend(failed);
     Ok(lines)
 }
 
@@ -229,6 +275,7 @@ struct Jobs {
 #[derive(Deserialize)]
 struct Job {
     id: u64,
+    name: Option<String>,
     conclusion: Option<String>,
 }
 

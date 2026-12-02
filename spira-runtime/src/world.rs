@@ -15,7 +15,7 @@ use crate::forge::{self, slug, Forge};
 use crate::watchers::asks;
 use cockpit_ops::resolve::work_beads;
 use crate::watchers::cr_cadence;
-use crate::forge::{acceptance_run_from, deploy_run_from, failure_lines_from, Get};
+use crate::forge::{acceptance_run_from, acceptance_failure_lines_from, deploy_run_from, failure_lines_from, Get};
 use crate::watchers::pr_notify::{self, DeployRun, RepoObs};
 use crate::watchers::design_asks::{self, Page};
 use crate::hunk;
@@ -184,18 +184,18 @@ pub fn pr_snapshot_from(records: &RecordedPrs, targets: &[PrTarget], forge: &For
 
 /// The listed deploy run of a commit, with its failure lines when it did not succeed.
 fn judged_run(get: &Get, slug: &str, sha: &str) -> Result<DeployRun, String> {
-    with_failure_lines(get, slug, deploy_run_from(get, slug, sha)?)
+    with_failure_lines(get, slug, deploy_run_from(get, slug, sha)?, failure_lines_from)
 }
 
 /// The newest completed daily acceptance run, with its failure lines when it did not succeed.
 fn acceptance_run_judged(get: &Get, slug: &str) -> Result<DeployRun, String> {
-    with_failure_lines(get, slug, acceptance_run_from(get, slug)?)
+    with_failure_lines(get, slug, acceptance_run_from(get, slug)?, acceptance_failure_lines_from)
 }
 
-fn with_failure_lines(get: &Get, slug: &str, mut listed: DeployRun) -> Result<DeployRun, String> {
+fn with_failure_lines(get: &Get, slug: &str, mut listed: DeployRun, read: fn(&Get, &str, u64) -> Result<Vec<String>, String>) -> Result<DeployRun, String> {
     if let DeployRun::Completed(run) = &mut listed {
         if run.conclusion != "success" {
-            match failure_lines_from(get, slug, run.id) {
+            match read(get, slug, run.id) {
                 Ok(lines) => run.failed = fitted(lines),
                 Err(why) => run.unread = Some(why),
             }
@@ -1920,6 +1920,38 @@ mod pr_snapshot_tests {
         assert_eq!(forge.acceptance_run("o/r"), Ok(DeployRun::NotYet));
         let seen = seen.join().unwrap();
         assert!(seen[0].starts_with("get /repos/o/r/actions/workflows/acceptance-daily.yml/runs?branch=main&status=completed&per_page=1"), "{}", seen[0]); // not a path: request URL path
+    }
+
+    #[test_id(tvq8s4o)]
+    #[test]
+    fn a_spot_reclaim_on_the_teardown_job_leads_the_acceptance_failure_lines() {
+        let runs = r#"{"workflow_runs":[{"id":9,"status":"completed","conclusion":"failure","html_url":"http://u","head_sha":"abc"}]}"#;
+        let jobs = r#"{"total_count":2,"jobs":[{"id":21,"name":"acceptance","conclusion":"failure"},{"id":22,"name":"teardown","conclusion":"success"}]}"#;
+        let exit = r#"[{"annotation_level":"failure","message":"Process completed with exit code 143."}]"#;
+        let reclaim = "runner ci-spira-46876140035-1 was reclaimed by EC2 spot (Server.SpotInstanceTermination)";
+        let teardown = format!(r#"[{{"annotation_level":"warning","message":"unrelated"}},{{"annotation_level":"warning","message":"{reclaim}"}}]"#);
+        let judge = |answers: Vec<String>| {
+            let (api, seen) = stub(answers.iter().map(|b| if b == "500" { answer("500 Internal Server Error", "", "{}") } else { answer("200 OK", "", b) }).collect());
+            let forge = forge_at(api);
+            let get = |caller: &str, path: &str| forge.try_get(caller, path);
+            let Ok(DeployRun::Completed(run)) = acceptance_run_judged(&get, "o/r") else { panic!("no completed run") };
+            drop(forge);
+            let _ = seen;
+            run
+        };
+        let run = judge(vec![runs.into(), jobs.into(), exit.into(), teardown]);
+        assert_eq!((run.failed, run.unread), (vec![reclaim.to_string(), "Process completed with exit code 143.".to_string()], None));
+        let run = judge(vec![runs.into(), jobs.into(), exit.into(), r#"[{"annotation_level":"warning","message":"unrelated"}]"#.into()]);
+        assert_eq!((run.failed, run.unread), (vec!["Process completed with exit code 143.".to_string()], None));
+        let run = judge(vec![runs.into(), jobs.into(), exit.into(), "500".into()]);
+        assert_eq!((run.failed, run.unread), (vec!["Process completed with exit code 143.".to_string()], None));
+        let ok = runs.replace("\"failure\"", "\"success\"");
+        let (api, seen) = stub(vec![answer("200 OK", "", &ok)]);
+        let forge = forge_at(api);
+        let get = |caller: &str, path: &str| forge.try_get(caller, path);
+        assert!(matches!(acceptance_run_judged(&get, "o/r"), Ok(DeployRun::Completed(_))));
+        drop(forge);
+        assert_eq!(seen.join().unwrap().len(), 1);
     }
 
     /// What `judged_run` answers over a forge that serves `jobs` and `annotations`, and the paths it asked.
