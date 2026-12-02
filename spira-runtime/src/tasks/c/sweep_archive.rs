@@ -40,7 +40,7 @@
 //!
 //! | Effect | Class | Deadline | Idempotency key | Refuses |
 //! |---|---|---|---|---|
-//! | `sweep.archive.store` (one per changed rel, one in flight at a time) | host | 300 s per transcript | `archive/<rel>/<size>/<mtime>` | a source outside `$SPIRA_TOKEN_PROJECTS`; an unreadable source (skipped); the lock held > 900 s by the hook |
+//! | `sweep.archive.store` (one per changed rel, one in flight at a time) | host | 300 s per transcript | `archive/<rel>/<size>/<mtime>` | a source outside `$SPIRA_TOKEN_PROJECTS` and every `claude-config/<rune>` root; an unreadable source (skipped); the lock held > 900 s by the hook |
 //! | `sweep.archive.index` | host | 60 s | `archive/index/<sha of row set>` | — ; appends the pending rows; rewrites the index only when its lines exceed twice its distinct sources |
 //!
 //! `store` reads the source once, from its cursor to the size at open, in 8 MiB frames: each frame is
@@ -289,14 +289,13 @@ pub mod archive {
 
     impl Paths {
         /// The directory a rel is read from: an extra root when it carries that root's prefix.
-        pub fn source(&self, rel: &str) -> PathBuf {
+        pub fn source(&self, rel: &str) -> Option<PathBuf> {
             let mut parts = rel.splitn(3, '/');
-            if let (Some(EXTRA_PREFIX), Some(rune), Some(under)) = (parts.next(), parts.next(), parts.next()) {
-                if let Some((_, root)) = self.extra.iter().find(|(r, _)| r == rune) {
-                    return root.join(under);
-                }
+            match (parts.next(), parts.next(), parts.next()) {
+                (Some(EXTRA_PREFIX), Some(rune), Some(under)) => self.extra.iter().find(|(r, _)| r == rune).map(|(_, root)| root.join(under)),
+                (Some(EXTRA_PREFIX), ..) => None,
+                _ => Some(self.projects.join(rel)),
             }
-            self.projects.join(rel)
         }
 
         pub fn index(&self) -> PathBuf {
@@ -386,10 +385,10 @@ pub mod archive {
 
     /// The probe: the transcripts stat'd, the index as the fast path reads it.
     pub fn observe(p: &Paths) -> Snapshot {
-        let exists = p.projects.is_dir();
+        let exists = p.projects.is_dir() || p.extra.iter().any(|(_, root)| root.is_dir());
         let configured = p.projects != p.default_projects;
         let mut files = vec![];
-        if exists {
+        if p.projects.is_dir() {
             walk(&p.projects, &mut files);
         }
         files.sort();
@@ -816,7 +815,7 @@ pub mod archive {
         if job.rel.split('/').any(|c| c == "..") || Path::new(&job.rel).is_absolute() {
             return Err(fail(format!("outside {}", p.projects.display())));
         }
-        let src = p.source(&job.rel);
+        let src = p.source(&job.rel).ok_or_else(|| fail("outside every transcript root".into()))?;
         std::fs::metadata(&src).map_err(|e| fail(format!("cannot read: {e}")))?;
         let _lock = Lock::take(&p.archive, Duration::from_secs(240)).map_err(fail)?;
         let stem = p.archive.join("bodies").join(&job.rel);

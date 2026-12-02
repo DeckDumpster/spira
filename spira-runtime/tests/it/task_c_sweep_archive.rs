@@ -283,6 +283,38 @@ mod extra_roots {
         assert!(archive::observe(&p).projects_dir_exists);
     }
 
+    #[test_id(to1fdpn)]
+    #[test]
+    fn an_extra_root_alone_is_swept_when_the_default_root_is_missing() {
+        let (_t, d) = tmp("sweep-extra-only");
+        std::fs::remove_dir_all(d.join("projects")).unwrap();
+        let acct = d.join("acct");
+        std::fs::create_dir_all(acct.join("projects/-w-x")).unwrap();
+        std::fs::write(acct.join("projects/-w-x").join(format!("{SID}.jsonl")), line(1)).unwrap();
+        let snap = archive::observe(&resolved(&d, Some(&acct)));
+        assert!(snap.projects_dir_exists && snap.projects_dir_configured);
+        assert_eq!(snap.sources.iter().map(|s| s.rel.as_str()).collect::<Vec<_>>(), [REL]);
+    }
+
+    #[test_id(tdnmwv3)]
+    #[test]
+    fn a_claude_config_rel_naming_no_configured_rune_is_refused() {
+        let (_t, d) = tmp("sweep-extra-unknown");
+        let p = resolved(&d, None);
+        let err = archive::store(&p, &SysProc, &Store { rel: "claude-config/ghost/-w/x.jsonl".into(), size: 0, mtime: 0 }, 1).unwrap_err();
+        assert!(err.contains("outside every transcript root"), "{err}");
+    }
+
+    #[test_id(tuumb37)]
+    #[test]
+    fn a_persona_whose_name_would_break_the_source_key_gets_no_extra_root() {
+        let (_t, d) = tmp("sweep-extra-badname");
+        let f = d.join("spec.toml");
+        std::fs::write(&f, "[persona.\"a/b\"]\nmodel = \"claude-x\"\nclaude_config_dir = \"/x\"\n").unwrap();
+        let get = |k: &str| -> Result<String, String> { Ok(d.join(k).display().to_string()) };
+        assert!(paths(&get, &d, &f.display().to_string()).unwrap().extra.is_empty());
+    }
+
     #[test_id(t436l9f)]
     #[test]
     fn with_no_persona_setting_the_key_the_sources_and_index_are_the_default_roots_alone() {
