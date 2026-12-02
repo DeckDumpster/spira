@@ -624,6 +624,9 @@ pub fn prepare(cfg: &Config, rel: &Path, delta: &Delta, defer: bool) -> Result<T
         Default::default()
     };
     let (pre, post, undo) = apply(&original, delta, &retired, defer)?;
+    if defer {
+        refuse_empty_required(&post, rel)?;
+    }
     let delta = &expanded;
     let mut deferred: Vec<String> = if defer { delta.removed.iter().filter(|k| original.iter().any(|t| get(t, k).is_some())).cloned().collect() } else { Vec::new() };
     for k in held {
@@ -634,6 +637,22 @@ pub fn prepare(cfg: &Config, rel: &Path, delta: &Delta, defer: bool) -> Result<T
     let txn = Txn { files, modes, original_text, original, pre, post, undo, deferred };
     txn.validate(cfg, rel)?;
     Ok(txn)
+}
+
+fn refuse_empty_required(post: &[Table], rel: &Path) -> Result<(), String> {
+    let empty: Vec<String> = registry_keys(rel)?
+        .into_iter()
+        .filter(|k| k.required)
+        .filter_map(|k| {
+            let path = key_path(&k.name);
+            let blank = post.iter().rev().find_map(|t| get(t, &path)).and_then(Value::as_str).is_some_and(|v| v.trim().is_empty());
+            blank.then(|| format!("{} (config key {path}): {}", k.name, k.doc))
+        })
+        .collect();
+    if empty.is_empty() {
+        return Ok(());
+    }
+    Err(format!("this release leaves REQUIRED config keys empty; set each to a value in the config or its config delta and retry; nothing changed:\n  {}", empty.join("\n  ")))
 }
 
 impl Txn {

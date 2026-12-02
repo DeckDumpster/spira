@@ -4103,3 +4103,36 @@ fn a_failed_nix_run_reports_what_nix_wrote_to_stderr() {
     let e = spira_env::verdict(Path::new("p/nix"), &said(1)).unwrap_err();
     assert!(e.contains("p/nix failed") && e.contains("attribute 'spira-env' missing"), "{e}");
 }
+
+fn required_key_world(layer: &str) -> (World, PathBuf) {
+    let w = World::with_git(delta_git(""));
+    file(Path::new(&w.cfg.toml_spec().unwrap()), layer);
+    let rel = w.cfg.releases.join("new");
+    fs::create_dir_all(rel.join("bin")).unwrap();
+    testkit::write_exe(rel.join("bin/spira-config"), "#!/bin/sh\nexit 0\n");
+    file(
+        &rel.join("spira/conf.d/SPIRA_METRICS_PODMAN_ROOT"),
+        "TYPE=string\nGROUP=metrics\nDOC=podman store dir\nSCHEMA=REQUIRED: Absolute directory of the podman store. No default.\nDEFAULT<<'SPIRA_CONF_DEFAULT_EOF'\n    # NO DEFAULT. Resolves to an empty string unless the environment or the config sets it.\nSPIRA_CONF_DEFAULT_EOF\n",
+    );
+    (w, rel)
+}
+
+#[test_id(ti4z120)]
+#[test]
+fn activation_refuses_a_delta_that_leaves_a_required_key_empty() {
+    let (w, rel) = required_key_world("[spira]\nid_prefix = \"sp\"\n");
+    let empty = config_delta::Delta::parse("[spira]\nmetrics_podman_root = \"\"\n").unwrap();
+    let err = config_delta::prepare(&w.cfg, &rel, &empty, true).err().expect("refused");
+    assert!(err.contains("SPIRA_METRICS_PODMAN_ROOT") && err.contains("spira.metrics_podman_root"), "{err}");
+    config_delta::prepare(&w.cfg, &rel, &empty, false).expect("rollback does not run the check");
+    let set = config_delta::Delta::parse("[spira]\nmetrics_podman_root = \"/srv/x/storage\"\n").unwrap();
+    config_delta::prepare(&w.cfg, &rel, &set, true).expect("a non-empty value is accepted");
+}
+
+#[test_id(tjyd6jv)]
+#[test]
+fn activation_refuses_a_required_key_a_layer_already_sets_empty() {
+    let (w, rel) = required_key_world("[spira]\nid_prefix = \"sp\"\nmetrics_podman_root = \"\"\n");
+    let err = config_delta::prepare(&w.cfg, &rel, &config_delta::Delta::default(), true).err().expect("refused");
+    assert!(err.contains("spira.metrics_podman_root"), "{err}");
+}
