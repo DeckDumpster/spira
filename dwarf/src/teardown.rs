@@ -480,7 +480,9 @@ impl Run<'_> {
             }
             NoteKey::Capacity => {
                 let at: i64 = reset.trim().parse().unwrap_or(0);
-                if let Some(line) = crate::capacity::pause_set(&self.conf.capacity_pause(), &self.conf.ledger(), self.now(), self.conf.capacity_backoff(), at, &id) {
+                let dir = self.s.claude_config_dir.as_deref();
+                let pause = crate::capacity::Account { rune: self.f(), dir }.pause_file(&self.conf);
+                if let Some(line) = crate::capacity::pause_set_in(&pause, dir, &self.conf.ledger(), self.now(), self.conf.capacity_backoff(), at, &id) {
                     self.log(&line);
                 }
                 self.release();
