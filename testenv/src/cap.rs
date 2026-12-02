@@ -788,6 +788,15 @@ mod tests {
         Proc { pid, start_ticks: 1, argv: argv.iter().map(|s| s.to_string()).collect(), age_secs: age, ledgered: false }
     }
 
+    #[test_id(t3k5yzn)]
+    #[test]
+    fn live_shows_this_process_as_a_live_read_of_it_does() {
+        let me = std::process::id();
+        let held = live().into_iter().find(|p| p.pid == me).expect("this process is in the table");
+        assert_eq!(Some(held.argv), argv_of(me));
+        assert_eq!(Some(held.start_ticks), start_ticks(me));
+    }
+
     #[test_id(twzph60)]
     #[test]
     fn the_cut_off_removes_every_container_the_run_still_holds() {

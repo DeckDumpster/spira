@@ -191,4 +191,13 @@ mod tests {
         assert_eq!(got.unwrap().as_slice(), b"bin/x\0--x\0");
         assert_eq!(t.environ(22), None);
     }
+
+    #[test_id(tv3kuzf)]
+    #[test]
+    fn a_stat_longer_than_the_read_buffer_still_parses() {
+        let d = testkit::TempDir::new("procs-long");
+        fake(d.path(), 31, &"x".repeat(STAT_BUF));
+        let t = Table::read(d.path());
+        assert_eq!(t.row(31).map(|r| (r.comm.len(), r.ppid, r.start_ticks)), Some((STAT_BUF, 1, 777)));
+    }
 }
