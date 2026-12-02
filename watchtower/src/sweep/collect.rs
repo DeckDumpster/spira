@@ -281,15 +281,13 @@ pub fn collect(now: i64, cfg: &Cfg) -> SweepData {
 
     // GATE WAIT ------------------------------------------------------------------------
     let gate_log = std::fs::read_to_string(cfg.gate_log());
-    let submitted = lc::beads_in("SUBMITTED");
-    let gate_read = gate_log.is_ok() && submitted.is_some();
     let gate_log_text = gate_log.unwrap_or_default();
     let gw = gate_wait::compute(&gate_log_text, now, cfg.gate_window_s);
     let gate_win_label = gate_wait::window_label(cfg.gate_window_s);
     let gate_slow = gate_wait::slow(&gate_log_text, now, 86400, cfg.gate_deadline_s, GATE_SLOW_MIN_ROWS);
     let gate_slow_judged = gate_wait::judged(&gate_log_text, now, 86400, GATE_SLOW_MIN_ROWS);
     let gate_build_p90 = gate_wait::build_p90(&gate_log_text, now, 86400);
-    let gate_silence = gate_wait::silence(&gate_log_text, &submitted.unwrap_or_default(), now, cfg.gate_silence_window_s);
+    let (gate_read, gate_silence) = read_gate_queue(run, &gate_log_text, now, cfg.gate_silence_window_s);
 
     // YIELD ------------------------------------------------------------------------------
     for (key, value) in strand::yield_report::report(&cfg.yield_dir, &cfg.gate_log(), cfg.yield_window_s.max(0) as u64, now.max(0) as u64) {
@@ -424,6 +422,16 @@ pub fn collect(now: i64, cfg: &Cfg) -> SweepData {
         release_status,
         slow_probes: crate::deadline::slow_probes(),
     }
+}
+
+/// `pending()` answers empty for a missing directory, so the queue counts as read only when
+/// its inbox exists.
+fn read_gate_queue(run: &std::path::Path, gate_log_text: &str, now: i64, window_s: i64) -> (bool, Option<gate_wait::Silence>) {
+    if !run.join("gate-worker").join("inbox").is_dir() {
+        return (false, None);
+    }
+    let pending = landing_pass::gateq::GateQueue::new(run).pending();
+    (true, gate_wait::silence(&pending, gate_wait::last_gate(gate_log_text), now, window_s))
 }
 
 /// Minutes since the newest `LANDED` record and the bead it names; `?` and no bead when the
@@ -834,5 +842,35 @@ SP_UNSENT_OLDEST_H='{}'
         assert_eq!(none(scripted_by(&[("audits", 0, "not json")]).1), ("?".to_string(), None), "a malformed answer");
         assert_eq!(none(scripted_by(&[("audits", 2, "cannot tell")]).1), ("?".to_string(), None), "an unreachable store");
         assert_eq!(landing_field(&scripted_by(&[("audits", 0, r#"{"newest_at":10000,"lc_key":"sp-now"}"#)]).1, 10_000).0, "0", "0 only for a true zero");
+    }
+
+    #[test_id(tlqnxon)]
+    #[test]
+    fn the_gate_queue_is_read_only_when_its_inbox_exists() {
+        let tmp = testkit::TempDir::new("gateq");
+        let run = tmp.path().to_path_buf();
+        let (read, silence) = read_gate_queue(&run, "", 1_700_100_000, 3600);
+        assert!(!read && silence.is_none(), "no inbox is an unread queue");
+        std::fs::create_dir_all(run.join("gate-worker/inbox")).unwrap();
+        let (read, silence) = read_gate_queue(&run, "", 1_700_100_000, 3600);
+        assert!(read && silence.is_none(), "an empty inbox is a healthy read");
+    }
+
+    #[test_id(tf1ca4f)]
+    #[test]
+    fn only_an_old_inbox_job_in_the_run_queue_is_silence() {
+        use landing_pass::gateq::{GateQueue, Job};
+        let tmp = testkit::TempDir::new("gateq-jobs");
+        let q = GateQueue::new(tmp.path());
+        let now = 1_700_100_000_i64;
+        let mut old = Job::new("spira", "spira/sp-old", "sp-old", "aaa", false);
+        old.queued = (now - 7200) as u128 * 1_000_000_000;
+        assert!(q.enqueue(&old).unwrap());
+        let (read, silence) = read_gate_queue(tmp.path(), "", now, 3600);
+        let waiting = silence.expect("the unclaimed job is silence").waiting;
+        assert!(read);
+        assert_eq!(waiting, vec![("sp-old".to_string(), "spira".to_string(), 7200)]);
+        let (_, silence) = read_gate_queue(tmp.path(), "", now - 7000, 3600);
+        assert!(silence.is_none(), "inside the window it is only waiting");
     }
 }

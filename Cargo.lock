@@ -3290,6 +3290,7 @@ dependencies = [
  "cockpit-ops",
  "incident",
  "install",
+ "landing-pass",
  "libc",
  "ports",
  "reconciler-engine",

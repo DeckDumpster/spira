@@ -68,34 +68,40 @@ pub fn compute(gate_log_text: &str, now: i64, window_s: i64) -> GateWait {
 }
 
 pub struct Silence {
-    pub submitted: Vec<String>,
+    /// Each unclaimed inbox job past the window: bead, repo, seconds waited; longest wait first.
+    pub waiting: Vec<(String, String, i64)>,
     pub last_gate: Option<String>,
 }
 
-/// A bead reached SUBMITTED inside the window while `gate.log` gained no line in it. The
-/// last gate timestamp is taken over the whole log, not the window, so the alarm can name it.
-pub fn silence(gate_log_text: &str, submitted_beads: &[crate::lc::BeadRow], now: i64, window_s: i64) -> Option<Silence> {
-    let since = fmt_iso(now - window_s);
-    let mut last_gate: Option<&str> = None;
-    for line in gate_log_text.lines() {
-        let Some(ts) = line.split_whitespace().next() else { continue };
-        if is_iso_timestamp(ts) && last_gate.map(|l| ts > l).unwrap_or(true) {
-            last_gate = Some(ts);
-        }
-    }
-    if last_gate.map(|l| l >= since.as_str()).unwrap_or(false) {
-        return None;
-    }
-    let mut submitted: Vec<String> = submitted_beads
+/// The newest timestamp in `gate.log`, for the alarm body only; it decides nothing.
+pub fn last_gate(gate_log_text: &str) -> Option<String> {
+    gate_log_text
+        .lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .filter(|ts| is_iso_timestamp(ts))
+        .max()
+        .map(str::to_string)
+}
+
+/// A job has sat in the gate queue's inbox, unclaimed, for longer than the window. A claimed
+/// job is being gated, and an item with no job was taken by a round or is not queued yet.
+pub fn silence(
+    pending: &[(landing_pass::gateq::Where, landing_pass::gateq::Job)],
+    last_gate: Option<String>,
+    now: i64,
+    window_s: i64,
+) -> Option<Silence> {
+    let mut waiting: Vec<(String, String, i64)> = pending
         .iter()
-        .filter(|r| r.since.map(|a| a >= now - window_s).unwrap_or(false))
-        .map(|r| r.id.clone())
+        .filter(|(w, _)| matches!(w, landing_pass::gateq::Where::Inbox))
+        .map(|(_, j)| (j.bead.clone(), j.repo.clone(), now - (j.queued / 1_000_000_000) as i64))
+        .filter(|(_, _, waited)| *waited > window_s)
         .collect();
-    if submitted.is_empty() {
+    if waiting.is_empty() {
         return None;
     }
-    submitted.sort();
-    Some(Silence { submitted, last_gate: last_gate.map(str::to_string) })
+    waiting.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+    Some(Silence { waiting, last_gate })
 }
 
 /// The gates in the window that carry a test clock, sorted.
@@ -257,39 +263,41 @@ mod tests {
         assert_eq!(gw.oldest_wait, None);
     }
 
-    fn rec(id: &str, at: i64) -> crate::lc::BeadRow {
-        crate::lc::BeadRow { id: id.into(), since: Some(at), ..Default::default() }
+    use landing_pass::gateq::{Job, Where};
+
+    fn job(bead: &str, queued_s_ago: i64) -> Job {
+        let mut j = Job::new("spira", &format!("spira/{bead}"), bead, "abc123", false);
+        j.queued = (NOW - queued_s_ago) as u128 * 1_000_000_000;
+        j
     }
 
-    #[test_id(t4936wn)]
+    #[test_id(tvgeqkb)]
     #[test]
-    fn submission_with_a_stale_gate_log_is_silence_and_names_the_last_gate() {
-        let old = fmt_iso(NOW - 50_000);
-        let log = format!("{old} gate sp-a waited=1s ok\n");
-        let s = silence(&log, &[rec("sp-b", NOW - 600)], NOW, 3600).expect("silence");
-        assert_eq!(s.submitted, vec!["sp-b"]);
-        assert_eq!(s.last_gate.as_deref(), Some(old.as_str()));
+    fn a_claimed_gate_and_a_fresh_submission_are_not_silence_whatever_gate_log_says() {
+        let stale = last_gate(&format!("{} gate sp-a waited=1s ok\n", fmt_iso(NOW - 10_800)));
+        assert!(stale.is_some());
+        let pending = [(Where::Claimed, job("sp-uniiwg", 360))];
+        assert!(silence(&pending, stale, NOW, 3600).is_none());
     }
 
-    #[test_id(tjwric9)]
+    #[test_id(tcgks0v)]
     #[test]
-    fn a_fresh_gate_line_is_not_silence() {
-        let log = format!("{} gate sp-a waited=1s ok\n", fmt_iso(NOW - 60));
-        assert!(silence(&log, &[rec("sp-b", NOW - 600)], NOW, 3600).is_none());
+    fn an_inbox_job_past_the_window_is_silence_naming_bead_and_wait() {
+        let pending = [
+            (Where::Inbox, job("sp-old", 3601)),
+            (Where::Inbox, job("sp-edge", 3599)),
+            (Where::Claimed, job("sp-claimed", 10_800)),
+        ];
+        let s = silence(&pending, Some("2026-12-02T00:13:42Z".into()), NOW, 3600).expect("silence");
+        assert_eq!(s.waiting, vec![("sp-old".to_string(), "spira".to_string(), 3601)]);
+        assert_eq!(s.last_gate.as_deref(), Some("2026-12-02T00:13:42Z"));
+        assert!(silence(&pending[1..], None, NOW, 3600).is_none());
     }
 
-    #[test_id(tva3p5v)]
+    #[test_id(tx6l07h)]
     #[test]
-    fn no_submission_in_the_window_is_not_silence() {
-        let log = format!("{} gate sp-a waited=1s ok\n", fmt_iso(NOW - 50_000));
-        let recs = [rec("sp-b", NOW - 7200), rec("sp-c", NOW - 8000)];
-        assert!(silence(&log, &recs, NOW, 3600).is_none());
-    }
-
-    #[test_id(tzty3m6)]
-    #[test]
-    fn an_absent_gate_log_with_a_submission_is_silence_with_no_last_gate() {
-        let s = silence("", &[rec("sp-b", NOW - 60)], NOW, 3600).expect("silence");
-        assert_eq!(s.last_gate, None);
+    fn last_gate_is_the_newest_timestamp_and_absent_for_an_empty_log() {
+        assert_eq!(last_gate("2026-12-01T01:00:00Z a\n2026-12-02T01:00:00Z b\nnoise\n").as_deref(), Some("2026-12-02T01:00:00Z"));
+        assert_eq!(last_gate(""), None);
     }
 }
