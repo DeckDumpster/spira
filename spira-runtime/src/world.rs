@@ -322,10 +322,10 @@ pub fn read_halt(run_dir: &Path) -> Option<Halt> {
     Some(Halt { since, why })
 }
 
-/// A top-level frontmatter value, unquoted; empty when the page has none.
 const WORK_BEAD_HEADER: &str = "X-Spira-Work-Bead: ";
 
 type Stamp = (u64, u64, i64, i64);
+type Reader<'a> = dyn Fn(&Path) -> Option<String> + 'a;
 
 struct HeldMail {
     named: Vec<String>,
@@ -338,19 +338,21 @@ struct HeldPage {
     urls: Vec<String>,
 }
 
-type MailHold = BTreeMap<PathBuf, BTreeMap<(u64, u64), (Stamp, HeldMail)>>;
+type FileKey = (u64, u64);
+type MailHold = BTreeMap<PathBuf, BTreeMap<FileKey, (Stamp, HeldMail)>>;
 type PageHold = BTreeMap<PathBuf, BTreeMap<PathBuf, (Stamp, HeldPage)>>;
 
 /// Per mailbox root, per (device, inode): what the file named when last read.
 static MAIL_HOLD: Mutex<MailHold> = Mutex::new(BTreeMap::new());
 static PAGE_HOLD: Mutex<PageHold> = Mutex::new(BTreeMap::new());
 
-fn file_stamp(p: &Path) -> Option<((u64, u64), Stamp)> {
+fn file_stamp(p: &Path) -> Option<(FileKey, Stamp)> {
     use std::os::unix::fs::MetadataExt;
     let m = fs::metadata(p).ok()?;
     Some(((m.dev(), m.ino()), (m.ino(), m.len(), m.mtime(), m.mtime_nsec())))
 }
 
+/// A top-level frontmatter value, unquoted; empty when the page has none.
 fn frontmatter(text: &str, key: &str) -> String {
     let mut lines = text.split('\n');
     if lines.next() != Some("---") {
@@ -567,7 +569,7 @@ impl World {
         boxes.sort();
         let mut hold_all = MAIL_HOLD.lock().unwrap_or_else(|e| e.into_inner());
         let hold = hold_all.entry(self.mail.clone()).or_default();
-        let mut seen: BTreeSet<(u64, u64)> = BTreeSet::new();
+        let mut seen: BTreeSet<FileKey> = BTreeSet::new();
         let mut hits: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for sub in ["new", "cur"] {
             for b in &boxes {
@@ -687,7 +689,7 @@ impl World {
         self.design_asks_snapshot_from(&|read| self.asks_text(read), &Self::read_mail)
     }
 
-    fn design_asks_snapshot_from(&self, asks_text: &dyn Fn(&dyn Fn(&Path) -> Option<String>) -> Result<String, String>, read: &dyn Fn(&Path) -> Option<String>) -> Result<String, String> {
+    fn design_asks_snapshot_from(&self, asks_text: &dyn Fn(&Reader<'_>) -> Result<String, String>, read: &Reader<'_>) -> Result<String, String> {
         let failed = |why: String| serde_json::to_string(&design_asks::Snapshot { failure: Some(why), ..Default::default() }).map_err(|e| e.to_string());
         if self.wiki.as_os_str().is_empty() {
             return failed("SPIRA_WIKI is not set".into());
@@ -2800,7 +2802,7 @@ mod ask_mail_tests {
             let w = World { mail: root.join("mail"), wiki: root.into(), lc_socket: root.join("absent.sock"), ..World::default() };
             let counting = |p: &Path| { self.reads.set(self.reads.get() + 1); fs::read_to_string(p).ok() };
             let held = ["sp-one", "sp-two", "sp-three"].map(String::from).to_vec();
-            let asks = |read: &dyn Fn(&Path) -> Option<String>| Ok(w.ask_text_from("[]".into(), held.clone(), read));
+            let asks = |read: &Reader<'_>| Ok(w.ask_text_from("[]".into(), held.clone(), read));
             self.reads.set(0);
             serde_json::from_str(&w.design_asks_snapshot_from(&asks, &counting).unwrap()).unwrap()
         }
