@@ -203,10 +203,11 @@ jobs:
             sudo apt-get update -q && sudo apt-get install -yq gh
           fi
 
+      - uses: ./.github/actions/nix
+
       - name: Install dolt
         # dolt comes from the harness flake's spira-env, pinned by flake.lock.
         run: |
-          export PATH="/nix/var/nix/profiles/default/bin:$PATH"
           _env="$(nix --extra-experimental-features 'nix-command flakes' build "path:$PWD#spira-env" --no-link --print-out-paths)"
           sudo install -m 0755 "$_env/bin/dolt" /usr/local/bin/dolt
 

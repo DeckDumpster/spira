@@ -9,6 +9,7 @@ on:
       - '.github/workflows/release.yml'
       - '.github/workflows/release-dry.yml'
       - '.github/actions/release-toolchain/**'
+      - '.github/actions/nix/**'
       - '.github/workflows/acceptance-daily.yml'
       - 'spira/build-aerc.sh'
       - 'spira/build-tarball.sh'
