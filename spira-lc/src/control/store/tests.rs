@@ -52,6 +52,7 @@ fn claim(holder: &str, lease_until: i64) -> BeadEventKind {
         stack_max_depth: 4,
         persona: None,
         directed: None,
+        account: None,
     }
 }
 

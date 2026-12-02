@@ -108,7 +108,7 @@ fn abandoned_at_the_pass(ended: Option<bool>, restarted: bool) -> Rig {
 fn claim_of_b_on(r: &Rig, tip: &str) -> crate::control::store::Outcome {
     let v = r.s.record("sp-b").unwrap().unwrap().value.row.version;
     let stack = std::collections::BTreeMap::from([("sp-a".to_string(), tip.to_string())]);
-    let kind = lifecycle::bead::BeadEventKind::Claim { holder: "dwarf-2".into(), lease_until: AT + 3_600, stack, stack_depth: 1, stack_max_depth: 4, persona: None, directed: None };
+    let kind = lifecycle::bead::BeadEventKind::Claim { holder: "dwarf-2".into(), lease_until: AT + 3_600, stack, stack_depth: 1, stack_max_depth: 4, persona: None, directed: None, account: None };
     let ev = lifecycle::bead::BeadEvent { expect: BeadState::Ready, version: v, kind, actor: "dwarf-2".into(), at: Some(AT + 30) };
     r.s.claim("sp-b", &ev, &r.req()).unwrap().0
 }

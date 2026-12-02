@@ -714,7 +714,7 @@ impl<'a> Run<'a> {
             }
             let o = self.d.seam.call(
                 "lc_claim_bead",
-                &s(&[id, &holder, &until, &stack::stack_json(&p.stack), &p.stack_depth.to_string(), &p.stack_max_depth.to_string(), &self.rune.name, &directs]),
+                &s(&[id, &holder, &until, &stack::stack_json(&p.stack), &p.stack_depth.to_string(), &p.stack_max_depth.to_string(), &self.rune.name, &directs, &self.s.claude_config_dir.as_deref().map(|d| d.display().to_string()).unwrap_or_default()]),
             );
             o.stdout.lines().for_each(|l| self.d.sink.out(l));
             o.stderr.lines().for_each(|l| self.d.sink.err(l));

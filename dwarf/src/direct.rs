@@ -596,7 +596,7 @@ mod tests {
             out.applied
         }
         fn claim(holder: &str, directed: Option<Direction>) -> BeadEventKind {
-            BeadEventKind::Claim { holder: holder.into(), lease_until: 9, stack: Default::default(), stack_depth: 0, stack_max_depth: 4, persona: None, directed }
+            BeadEventKind::Claim { holder: holder.into(), lease_until: 9, stack: Default::default(), stack_depth: 0, stack_max_depth: 4, persona: None, directed, account: None }
         }
         fn takeover_left(&self) -> bool {
             self.row.lock().unwrap().takeover.is_some()

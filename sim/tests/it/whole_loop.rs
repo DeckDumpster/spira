@@ -259,7 +259,7 @@ fn sentinel_unit_start(w: &World, input: &str) -> Result<String, String> {
     let unit = units::unit_name(sc::NAME, &start.key).map_err(|e| e.0)?;
     let mut lc = w.lc();
     let bead = lc.claimable(now).first().map(|r| r.bead_id.clone()).ok_or("the dwarf found nothing ready")?;
-    w.write("sentinel_unit_start", &mut lc, &bead, &unit, BeadEventKind::Claim { holder: unit.clone(), lease_until: ((now + DWARF_MS) / 1000) as i64 + 600, stack: Default::default(), stack_depth: 0, stack_max_depth: 0, persona: None, directed: None })?;
+    w.write("sentinel_unit_start", &mut lc, &bead, &unit, BeadEventKind::Claim { holder: unit.clone(), lease_until: ((now + DWARF_MS) / 1000) as i64 + 600, stack: Default::default(), stack_depth: 0, stack_max_depth: 0, persona: None, directed: None, account: None })?;
     match w.script.no_progress_snooze_ms.filter(|_| lc.released.insert(bead.clone())) {
         Some(snooze) => {
             let at = now + MIN;
