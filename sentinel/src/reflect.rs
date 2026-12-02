@@ -136,7 +136,7 @@ pub fn agent_call(cfg: &Cfg) -> (String, Vec<String>) {
     match &cfg.claude_config_dir {
         Some(d) => {
             let (var, val) = dwarf::restrict::sign_in_pair(d);
-            ("env".into(), [format!("{var}={val}"), cfg.agent.clone()].into_iter().chain(tail).collect())
+            (system_paths::USR_BIN_ENV.into(), [format!("{var}={val}"), cfg.agent.clone()].into_iter().chain(tail).collect())
         }
         None => (cfg.agent.clone(), tail.into()),
     }
@@ -264,9 +264,9 @@ mod tests {
     #[test_id(tktfofe)]
     #[test]
     fn agent_call_with_a_sign_in_runs_the_agent_under_env() {
-        let (prog, args) = agent_call(&call_cfg(Some("/abs/dir")));
-        assert_eq!(prog, "env");
-        assert_eq!(args[..6], ["CLAUDE_CONFIG_DIR=/abs/dir", "claude-x", "-p", "--model", "m1", "--settings"]);
+        let (prog, args) = agent_call(&call_cfg(Some("rel/dir")));
+        assert_eq!(prog, system_paths::USR_BIN_ENV);
+        assert_eq!(args[..6], ["CLAUDE_CONFIG_DIR=rel/dir", "claude-x", "-p", "--model", "m1", "--settings"]);
         assert_eq!(args[6], DENY);
         assert_eq!(args[7], "--dangerously-skip-permissions");
     }
