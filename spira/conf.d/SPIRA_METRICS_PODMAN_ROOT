@@ -1,7 +1,7 @@
 TYPE=string
 GROUP=metrics
-DOC=Directory holding the metrics stack's own podman store (storage/ and run/); required when SPIRA_METRICS_DATA is set
-SCHEMA=Absolute directory of the podman store the four observability containers run in, so the box's default store carries only build and test containers. metrics-stack.sh passes --root <dir>/storage --runroot <dir>/run on every podman call and refuses to start without it when SPIRA_METRICS_DATA is set. No default.
+DOC=The metrics stack's own podman graph root (podman --root); required
+SCHEMA=REQUIRED: absolute graph root of the podman store the four observability containers run in (podman --root), so the box's default store carries only build and test containers. Pair it with SPIRA_METRICS_PODMAN_RUNROOT, the run root that store was created with. metrics-stack.sh passes both on every podman call. No default.
 DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
     # NO DEFAULT. Resolves to an empty string unless the environment or spira.toml sets it.
 SPIRA_CONF_DEFAULT_EOF

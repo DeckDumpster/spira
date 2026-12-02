@@ -28,11 +28,15 @@ fn podman_root() -> String {
     root().join("metrics-podman-root").display().to_string()
 }
 
-fn podman_run_with(args: &[String], flush: Option<&str>) -> Option<Vec<String>> {
-    podman_run_in(args, flush, Some(&podman_root())).0
+fn podman_runroot() -> String {
+    root().join("metrics-podman-runroot").display().to_string()
 }
 
-fn podman_run_in(args: &[String], flush: Option<&str>, podman_root: Option<&str>) -> (Option<Vec<String>>, Vec<String>) {
+fn podman_run_with(args: &[String], flush: Option<&str>) -> Option<Vec<String>> {
+    podman_run_in(args, flush, Some(&podman_root()), Some(&podman_runroot())).0
+}
+
+fn podman_run_in(args: &[String], flush: Option<&str>, podman_root: Option<&str>, podman_runroot: Option<&str>) -> (Option<Vec<String>>, Vec<String>) {
     let t = testkit::TempDir::new("metrics-stack");
     let d = t.path();
     fs::create_dir_all(d.join("bin")).unwrap();
@@ -51,6 +55,9 @@ fn podman_run_in(args: &[String], flush: Option<&str>, podman_root: Option<&str>
     if let Some(r) = podman_root {
         cmd.env("SPIRA_METRICS_PODMAN_ROOT", r);
     }
+    if let Some(r) = podman_runroot {
+        cmd.env("SPIRA_METRICS_PODMAN_RUNROOT", r);
+    }
     let out = cmd
         .env("PATH", path)
         .env("HOME", d.join("home"))
@@ -64,7 +71,7 @@ fn podman_run_in(args: &[String], flush: Option<&str>, podman_root: Option<&str>
     let all: Vec<String> = fs::read_to_string(d.join("podman.log.all")).unwrap_or_default().lines().map(String::from).collect();
     if out.status.code() == Some(2) {
         let err = String::from_utf8_lossy(&out.stderr);
-        assert!(err.contains("SPIRA_METRICS_FLUSH_MINUTES") || err.contains("SPIRA_METRICS_PODMAN_ROOT"), "{args:?}");
+        assert!(err.contains("SPIRA_METRICS_FLUSH_MINUTES") || err.contains("SPIRA_METRICS_PODMAN_ROOT") || err.contains("SPIRA_METRICS_PODMAN_RUNROOT"), "{args:?}");
         assert!(!log.exists(), "podman ran: {args:?}");
         return (None, all);
     }
@@ -280,6 +287,7 @@ fn podman_calls_from_exec_stop(unit_name: &str, main_process: &str) -> String {
         .env("MAINPID", main.id().to_string())
         .env("SPIRA_METRICS_DATA", d.join("data"))
         .env("SPIRA_METRICS_PODMAN_ROOT", podman_root())
+        .env("SPIRA_METRICS_PODMAN_RUNROOT", podman_runroot())
         .status()
         .unwrap();
     drop(main.stdin.take());
@@ -326,15 +334,14 @@ fn an_idle_part_reports_ready_to_systemd_itself() {
 }
 
 fn store_flags() -> String {
-    let r = podman_root();
-    format!("--root {r}/storage --runroot {r}/run")
+    format!("--root {} --runroot {}", podman_root(), podman_runroot())
 }
 
 #[test_id(tm3s7qa)]
 #[test]
 fn every_metrics_podman_call_uses_the_metrics_store() {
     for (part, _) in PARTS {
-        let (run, all) = podman_run_in(&[part.to_string()], Some("5"), Some(&podman_root()));
+        let (run, all) = podman_run_in(&[part.to_string()], Some("5"), Some(&podman_root()), Some(&podman_runroot()));
         assert!(run.is_some(), "{part}");
         assert!(all.iter().any(|c| c.contains(" network ")), "{part}: {all:?}");
         for call in &all {
@@ -348,10 +355,49 @@ fn every_metrics_podman_call_uses_the_metrics_store() {
 fn a_metrics_store_without_a_podman_root_key_exits_2_naming_it_and_runs_no_podman() {
     for part in ["vm", "logs", "collector", "grafana"] {
         for root in [None, Some(""), Some("relative/dir")] {
-            let (run, all) = podman_run_in(&[part.to_string()], Some("5"), root);
+            let (run, all) = podman_run_in(&[part.to_string()], Some("5"), root, Some(&podman_runroot()));
             assert!(run.is_none(), "{part} {root:?}");
             assert!(all.is_empty(), "{part} {root:?}: {all:?}");
         }
+    }
+}
+
+#[test_id(tj0ovnb)]
+#[test]
+fn a_metrics_store_without_a_podman_runroot_key_exits_2_naming_it_and_runs_no_podman() {
+    for part in ["vm", "logs", "collector", "grafana"] {
+        for runroot in [None, Some(""), Some("relative/dir")] {
+            let (run, all) = podman_run_in(&[part.to_string()], Some("5"), Some(&podman_root()), runroot);
+            assert!(run.is_none(), "{part} {runroot:?}");
+            assert!(all.is_empty(), "{part} {runroot:?}: {all:?}");
+        }
+    }
+}
+
+#[test_id(tmfxsvl)]
+#[test]
+fn a_stop_verb_without_an_absolute_runroot_exits_2_naming_it_and_runs_no_podman() {
+    let t = testkit::TempDir::new("metrics-stack-stop-runroot");
+    let d = t.path();
+    fs::create_dir_all(d.join("bin")).unwrap();
+    fs::write(d.join("conf.sh"), "").unwrap();
+    testkit::write_exe(d.join("bin/podman"), "#!/bin/bash\nprintf '%s ' \"$@\" >> \"$PODMAN_LOG\"\n");
+    fs::write(d.join("metrics-stack.sh"), fs::read_to_string(root().join("spira/metrics-stack.sh")).unwrap()).unwrap();
+    let log = d.join("podman.log");
+    for runroot in [None, Some(""), Some("relative/dir")] {
+        let mut cmd = Command::new("bash");
+        cmd.args([d.join("metrics-stack.sh").to_str().unwrap(), "stop", "vm", "75"])
+            .env_clear()
+            .env("PATH", format!("{}:{}", d.join("bin").display(), std::env::var("PATH").unwrap()))
+            .env("PODMAN_LOG", &log)
+            .env("SPIRA_METRICS_PODMAN_ROOT", podman_root());
+        if let Some(r) = runroot {
+            cmd.env("SPIRA_METRICS_PODMAN_RUNROOT", r);
+        }
+        let out = cmd.output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{runroot:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("SPIRA_METRICS_PODMAN_RUNROOT"), "{runroot:?}");
+        assert!(!log.exists(), "{runroot:?}");
     }
 }
 
@@ -383,6 +429,7 @@ fn a_stop_verb_stops_in_the_metrics_store_even_when_the_data_key_is_empty() {
         .env("PODMAN_LOG", &log)
         .env("SPIRA_METRICS_DATA", "")
         .env("SPIRA_METRICS_PODMAN_ROOT", podman_root())
+        .env("SPIRA_METRICS_PODMAN_RUNROOT", podman_runroot())
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));

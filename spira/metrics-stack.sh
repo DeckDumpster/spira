@@ -7,6 +7,13 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 . "$HERE/conf.sh"
 
+metrics_store_flags() {
+    local k
+    for k in SPIRA_METRICS_PODMAN_ROOT SPIRA_METRICS_PODMAN_RUNROOT; do
+        case "${!k:-}" in /*) ;; *) printf 'metrics-stack: %s=%q must be an absolute path\n' "$k" "${!k:-}" >&2; exit 2 ;; esac
+    done
+    pm=(--root "$SPIRA_METRICS_PODMAN_ROOT" --runroot "$SPIRA_METRICS_PODMAN_RUNROOT")
+}
 usage() { printf 'usage: metrics-stack.sh vm|logs|collector|grafana | stop <part> <grace-secs>\n' >&2; exit 2; }
 verb=start
 [ "${1:-}" != stop ] || { verb=stop; shift; }
@@ -18,8 +25,7 @@ if [ "$verb" = stop ]; then
 fi
 
 if [ "$verb" = stop ]; then
-    case "${SPIRA_METRICS_PODMAN_ROOT:-}" in /*) ;; *) printf 'metrics-stack: SPIRA_METRICS_PODMAN_ROOT=%q must be an absolute directory\n' "${SPIRA_METRICS_PODMAN_ROOT:-}" >&2; exit 2 ;; esac
-    pm=(--root "$SPIRA_METRICS_PODMAN_ROOT/storage" --runroot "$SPIRA_METRICS_PODMAN_ROOT/run")
+    metrics_store_flags
     case "$part" in vm) name=victoria-metrics ;; logs) name=victoria-logs ;; collector) name=otel-collector ;; grafana) name=grafana ;; esac
     exec podman "${pm[@]}" stop --ignore -t "$grace" "$name"  # batch-job: stop waits out the unit grace period
 fi
@@ -35,8 +41,7 @@ if [ -z "${SPIRA_METRICS_DATA:-}" ]; then
     exit 0
 fi
 case "$SPIRA_METRICS_DATA" in /*) ;; *) printf 'metrics-stack: SPIRA_METRICS_DATA must be absolute\n' >&2; exit 2 ;; esac
-case "${SPIRA_METRICS_PODMAN_ROOT:-}" in /*) ;; *) printf 'metrics-stack: SPIRA_METRICS_PODMAN_ROOT=%q must be an absolute directory\n' "${SPIRA_METRICS_PODMAN_ROOT:-}" >&2; exit 2 ;; esac
-pm=(--root "$SPIRA_METRICS_PODMAN_ROOT/storage" --runroot "$SPIRA_METRICS_PODMAN_ROOT/run")
+metrics_store_flags
 command -v podman >/dev/null 2>&1 || { printf 'metrics-stack: podman not found on PATH (%s)\n' "$PATH" >&2; exit 2; }
 
 . "$HERE/metrics/stack.env"

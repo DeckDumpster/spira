@@ -1,0 +1,7 @@
+TYPE=string
+GROUP=metrics
+DOC=The metrics stack's own podman run root (podman --runroot); required
+SCHEMA=REQUIRED: absolute run root (podman --runroot) the metrics podman store was created with. Podman records a store's run root and refuses to open it with another, and one graph root must never be paired with a second run root. No default.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    # NO DEFAULT. Resolves to an empty string unless the environment or spira.toml sets it.
+SPIRA_CONF_DEFAULT_EOF
