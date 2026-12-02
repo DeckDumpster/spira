@@ -6577,6 +6577,39 @@ fn a_harness_head_whose_tree_is_the_release_in_forces_lands_with_its_binaries() 
     lands_with_release_bins(&t, "r0");
 }
 
+#[test_id(t9uvrqz)]
+#[test]
+fn a_head_whose_tree_matches_no_release_and_is_not_text_only_is_refused() {
+    let t = tree_release_world(true);
+    t.git.trees.borrow_mut().insert("r0".into(), "other-tree-2".into());
+    assert_ne!(t.run(&["land-local", "--head", "h1", "--members", "sp-z:h1"]), 0);
+    assert_eq!(t.landed_ref().as_deref(), Some("b0"));
+    assert!(t.err().contains(&format!("no release has h1's tree {T1}")), "{}", t.err());
+}
+
+#[test_id(ty1k60y)]
+#[test]
+fn a_release_of_the_heads_tree_without_an_executable_release_binary_is_skipped() {
+    let t = tree_release_world(true);
+    let rel = t.s().releases.clone().unwrap();
+    fs::write(rel.join("r0/bin/release"), "").unwrap();
+    fs::set_permissions(rel.join("r0/bin/release"), std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
+    assert_ne!(t.run(&["land-local", "--head", "h1", "--members", "sp-z:h1"]), 0);
+    assert_eq!(t.landed_ref().as_deref(), Some("b0"));
+}
+
+#[test_id(tnkozcw)]
+#[test]
+fn of_two_releases_with_the_heads_tree_the_one_in_force_lends() {
+    let t = tree_release_world(true);
+    let rel = t.s().releases.clone().unwrap();
+    t.git.ancestor("r", "h1");
+    t.git.trees.borrow_mut().insert("r".into(), T1.into());
+    fs::create_dir_all(rel.join("r/bin")).unwrap();
+    testkit::write_exe(rel.join("r/bin/release"), "#!/bin/sh\n");
+    lands_with_release_bins(&t, "r0");
+}
+
 #[test_id(tx1egd7)]
 #[test]
 fn a_head_whose_tree_matches_a_release_not_in_force_lends_that_release() {

@@ -325,7 +325,7 @@ pub fn hand_land(w: &World, a: &Args) -> i32 {
         list(&retired)
     ));
     w.out(format!("queue {label}: {}", consequence(&rounds, a.round)));
-    // A text-only tip takes the release in force's binaries, so there is nothing to build for it.
+    // A tip that is text-only from the release in force, or whose tree is a release's, takes that release's binaries: nothing to build.
     let needs_build = a.worktree.is_none()
         && super::land::tree_bins(w, &c.s, &c.r.name, &path, a.tip).is_err()
         && super::land::lent_bins(w, &c.s, &c.r.name, &path, a.tip).is_err();
