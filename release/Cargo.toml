@@ -69,3 +69,8 @@ testkit = { path = "../testkit" }
 name = "build_tarball_target_dir"
 path = "tests/build_tarball_target_dir.rs"
 required-features = ["integration"]
+
+[[test]]
+name = "release_notes_cap"
+path = "tests/release_notes_cap.rs"
+required-features = ["integration"]

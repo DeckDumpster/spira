@@ -193,7 +193,7 @@ filter: the tag is computed by the same function the gate calls, so the two cann
 **Triggers.** Called by `gate.yml`'s `publish` job with a tag. It has no push trigger.
 
 **Jobs.** `release` checks out the tag, builds with the pinned toolchain, assembles the tarball with
-`spira/build-tarball.sh`, writes the body with `spira/release-notes.sh`, and creates a draft forge release.
+`spira/build-tarball.sh`, writes the body with `spira/release-notes.sh` (cut to the forge body limit, with a count of items left out and a compare link), and creates a draft forge release.
 
 **What it proves.** That the tagged tree builds with the pinned toolchain and yields a tarball. It publishes
 nothing visible: the release stays a draft until acceptance passes.

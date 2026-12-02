@@ -103,6 +103,7 @@ jobs:
           notes="$(mktemp)"
           if [ -n "$prev_tag" ]; then
             bash spira/release-notes.sh --prev "$prev_tag" --this "$sha" --tag "$tag" --prev-tag "$prev_tag" \
+              --compare-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$prev_tag...$tag" \
               --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/workflows/acceptance.yml?query=branch%3A$tag" > "$notes" \
               || printf 'Release %s.\n' "$tag" > "$notes"
           else
