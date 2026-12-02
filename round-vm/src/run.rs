@@ -1748,6 +1748,64 @@ fn pid_alive(pid: i32) -> bool {
     pid > 0 && unsafe { libc::kill(pid, 0) } == 0
 }
 
+/// The transient user service that owns the shared mirror daemon; no round's scope holds it.
+pub const MIRROR_UNIT: &str = "round-vm-mirror";
+
+fn which_on_path(program: &str) -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(program)).find(|p| p.is_file())
+}
+
+pub fn mirror_start_argv(git: &Path, listen: &str, port: u16, state_dir: &Path, pidfile: &Path) -> Vec<String> {
+    [
+        "systemd-run".to_string(),
+        "--user".into(),
+        format!("--unit={MIRROR_UNIT}"),
+        "--collect".into(),
+        "--quiet".into(),
+        "-p".into(),
+        "StandardOutput=null".into(),
+        "-p".into(),
+        "StandardError=null".into(),
+        "--".into(),
+        git.display().to_string(),
+        "daemon".into(),
+        "--reuseaddr".into(),
+        format!("--listen={listen}"),
+        format!("--port={port}"),
+        format!("--base-path={}", state_dir.display()),
+        "--export-all".into(),
+        format!("--pid-file={}", pidfile.display()),
+    ]
+    .into()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum MirrorAction {
+    Reuse,
+    Replace,
+    Start,
+}
+
+fn cgroup_unit(cgroup: &str) -> Option<&str> {
+    cgroup.lines().find_map(|l| l.strip_prefix("0::")).and_then(|p| p.rsplit('/').next())
+}
+
+pub fn mirror_action(alive: bool, bound_to: Option<&str>, listen: &str, cgroup: &str) -> MirrorAction {
+    if !alive {
+        return MirrorAction::Start;
+    }
+    let own_unit = cgroup_unit(cgroup) == Some(format!("{MIRROR_UNIT}.service").as_str());
+    if bound_to == Some(listen) && own_unit {
+        MirrorAction::Reuse
+    } else {
+        MirrorAction::Replace
+    }
+}
+
+pub fn start_lost_race(stderr: &str) -> bool {
+    stderr.contains("already exists") || stderr.contains("already loaded")
+}
+
 /// Stops the mirror daemon `prepare_mirror` left running for `state_dir`, and waits for it
 /// to be gone. Nothing running is success.
 pub fn stop_mirror(state_dir: &Path) -> Result<(), String> {
@@ -1871,30 +1929,26 @@ impl Host for GitHost {
         git(&["--git-dir", &m, "fetch", "--quiet", &tree.to_string_lossy(), &format!("+HEAD:{round_ref}")])?;
 
         let pidfile = self.state_dir.join("git-daemon.pid");
+        let pid = fs::read_to_string(&pidfile).ok().and_then(|s| s.trim().parse::<i32>().ok());
         let running = |p: &Path| fs::read_to_string(p).ok().and_then(|s| s.trim().parse().ok()).map(pid_alive).unwrap_or(false);
         let addrfile = self.state_dir.join("git-daemon.addr");
         let bound_to = fs::read_to_string(&addrfile).ok().map(|s| s.trim().to_string());
-        if running(&pidfile) {
-            if bound_to.as_deref() == Some(listen) {
-                return Ok(());
-            }
-            stop_mirror(&self.state_dir)?;
+        let cgroup = pid.map(|p| fs::read_to_string(format!("{}/{p}/cgroup", system_paths::PROC)).unwrap_or_default()).unwrap_or_default();
+        match mirror_action(running(&pidfile), bound_to.as_deref(), listen, &cgroup) {
+            MirrorAction::Reuse => return Ok(()),
+            MirrorAction::Replace => stop_mirror(&self.state_dir)?,
+            MirrorAction::Start => {}
         }
         let _ = fs::remove_file(&pidfile);
         let _ = fs::remove_file(&addrfile);
-        let mut daemon = command("git");
-        daemon.arg("daemon").arg("--reuseaddr").arg(format!("--listen={listen}"));
-        let st = daemon
-            .arg(format!("--port={}", self.mirror_port))
-            .arg(format!("--base-path={}", self.state_dir.display()))
-            .arg("--export-all")
-            .arg(format!("--pid-file={}", pidfile.display()))
-            .arg("--detach")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .counted().status()
-            .map_err(|e| format!("git daemon: {e}"))?;
+        let git_path = which_on_path("git").ok_or("git: not found on PATH")?;
+        let argv = mirror_start_argv(&git_path, listen, self.mirror_port, &self.state_dir, &pidfile);
+        let o = command(&argv[0]).args(&argv[1..]).stdin(Stdio::null()).counted().output().map_err(|e| format!("systemd-run: {e}"))?;
+        let stderr = String::from_utf8_lossy(&o.stderr);
+        if !o.status.success() && !start_lost_race(&stderr) {
+            return Err(format!("systemd-run exited {}: {}", o.status.code().unwrap_or(-1), stderr.trim()));
+        }
+        let st = o.status;
         for _ in 0..20 {
             if running(&pidfile) {
                 return fs::write(&addrfile, listen).map_err(|e| format!("{}: {e}", addrfile.display()));
@@ -5974,6 +6028,38 @@ mod tests {
     // ── run end to end against fakes ────────────────────────────────────────────────
 
     #[test_id(tcaamz0)]
+    #[test]
+    fn a_mirror_daemon_starts_in_its_own_unit_and_never_detaches() {
+        let argv = mirror_start_argv(Path::new("/usr/bin/git"), "10.0.0.1", 9430, Path::new("/s"), Path::new("/s/git-daemon.pid"));
+        assert_eq!(argv[0], "systemd-run");
+        for want in ["--user", "--unit=round-vm-mirror", "--collect"] {
+            assert!(argv.iter().any(|a| a == want), "{want} missing: {argv:?}");
+        }
+        let dash = argv.iter().position(|a| a == "--").expect("a -- before the command");
+        assert_eq!(argv[dash + 1], "/usr/bin/git");
+        assert!(!argv.iter().any(|a| a == "--detach"));
+    }
+
+    #[test_id(tk20u6k)]
+    #[test]
+    fn a_live_mirror_in_a_round_scope_is_replaced_not_reused() {
+        let app = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/";
+        let scope = format!("{app}spira-round-spira.5c9f91aac11e-1796154452-0.scope");
+        let unit = format!("{app}round-vm-mirror.service");
+        assert_eq!(mirror_action(true, Some("a"), "a", &scope), MirrorAction::Replace);
+        assert_eq!(mirror_action(true, Some("a"), "a", &unit), MirrorAction::Reuse);
+        assert_eq!(mirror_action(false, Some("a"), "a", &unit), MirrorAction::Start);
+        assert_eq!(mirror_action(true, Some("b"), "a", &unit), MirrorAction::Replace);
+    }
+
+    #[test_id(tk424mp)]
+    #[test]
+    fn a_lost_start_race_waits_for_the_winner() {
+        assert!(start_lost_race("Unit round-vm-mirror.service already exists."));
+        assert!(!start_lost_race("Failed to connect to bus: No such file or directory"));
+    }
+
+    #[test_id(tfbdpj5)]
     #[test]
     fn host_addresses_reads_ip_br_addr() {
         let out = "lo UNKNOWN 127.0.0.1/8 ::1/128\neth0 UP 192.168.15.174/22 fe80::1/64\n";
