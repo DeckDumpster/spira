@@ -164,6 +164,7 @@ struct Smoke<'h> {
     deadline: Option<u64>,
     /// Why every later check is not reached: the first failure, or the budget.
     blocked: Option<String>,
+    item: Option<String>,
 }
 
 fn cut_reason() -> String {
@@ -197,23 +198,26 @@ impl<'h> Smoke<'h> {
 
     /// Whether `name` may run; when not, it is printed as not reached.
     fn begin(&mut self, name: &str) -> bool {
+        let first_cut = self.over() && self.blocked.is_none();
         if self.over() {
             self.blocked = Some(cut_reason());
         }
         match self.blocked.clone() {
             Some(why) => {
+                let hist = self.item.clone().filter(|_| first_cut).map(|id| self.history_failure(&id)).unwrap_or_default();
                 self.fail += 1;
-                self.emit(format!("  FAIL  {name}: not reached — {why}"));
+                self.emit(format!("  FAIL  {name}: not reached — {why}{hist}"));
                 false
             }
             None => true,
         }
     }
 
-    fn cut(&mut self, name: &str) {
+    fn cut(&mut self, name: &str, id: &str) {
         self.blocked = Some(cut_reason());
+        let hist = self.history_failure(id);
         self.fail += 1;
-        self.emit(format!("  FAIL  {name}: not reached — {}", cut_reason()));
+        self.emit(format!("  FAIL  {name}: not reached — {}{hist}", cut_reason()));
     }
 
     fn wait(&self, own: u64, mut cond: impl FnMut() -> bool) -> Wait {
@@ -308,6 +312,12 @@ impl<'h> Smoke<'h> {
     fn kick(&self, task: &str) {
         let fired = |s: &Smoke| spira_config::scheduler_link::last_fired_ms(&s.h.run(&s.tool("world").args(["scheduler-status", "--json"])).out, task);
         let before = fired(self);
+        let sentinel = self.h.run(&Cmd::new("systemctl").args(["--user", "list-unit-files", "spira-sentinel*.service", "--output=json"]));
+        let sentinels: Vec<serde_json::Value> = serde_json::from_str(&sentinel.out).unwrap_or_default();
+        if let Some(u) = sentinels.iter().find_map(|r| r["unit_file"].as_str()) {
+            self.h.run(&Cmd::new("systemctl").args(["--user", "start", u]));
+            return;
+        }
         let listed = |glob: &str| {
             let o = self.h.run(&Cmd::new("systemctl").args(["--user", "list-unit-files", glob, "--output=json"]));
             let rows: Vec<serde_json::Value> = serde_json::from_str(&o.out).unwrap_or_default();
@@ -317,10 +327,16 @@ impl<'h> Smoke<'h> {
         if let Some(u) = listed("spira-runtime*.service").into_iter().find(|u| !watchers.contains(u)) {
             self.h.run(&Cmd::new("systemctl").args(["--user", "start", &u]));
         }
-        self.wait(KICK_SECS, || {
-            let now = fired(self);
-            now.is_some() && now != before
-        });
+        let fired_now = matches!(
+            self.wait(KICK_SECS, || {
+                let now = fired(self);
+                now.is_some() && now != before
+            }),
+            Wait::Met
+        );
+        if !fired_now {
+            eprintln!("smoke: {task} did not fire within {KICK_SECS} s of the kick");
+        }
     }
 
     fn prerequisites(&self) -> Vec<String> {
@@ -424,8 +440,13 @@ impl<'h> Smoke<'h> {
         if !self.begin(name) {
             return None;
         }
-        let plan = self.conf_value("SPIRA_PLAN_LABEL", &[("SPIRA_HOME_REPO", SCRATCH_NAME)]).unwrap_or_else(|| "plan".into());
-        let scope = self.conf_value("SPIRA_SCOPE_LABEL", &[]).unwrap_or_else(|| SCRATCH_NAME.into());
+        let plan = self.conf_value("SPIRA_PLAN_LABEL", &[("SPIRA_HOME_REPO", SCRATCH_NAME)]);
+        let scope = self.conf_value("SPIRA_SCOPE_LABEL", &[]);
+        let (Some(plan), Some(scope)) = (plan, scope) else {
+            let conf = self.o.current().join("spira/conf.sh");
+            self.bad(name, &format!("{} gives no SPIRA_PLAN_LABEL or SPIRA_SCOPE_LABEL, so the item cannot be labelled for a builder", conf.display()));
+            return None;
+        };
         let labels = format!("{plan},{scope},repo:{SCRATCH_NAME}");
         let body = "Smoke test: prove an item lands end to end.\n\n## Build\n\nCreate smoke-probe-<bead-id>.txt at the root of this repository containing the bead id, commit it on the bead's branch, and submit.\n";
         let create = self
@@ -451,6 +472,7 @@ impl<'h> Smoke<'h> {
             return None;
         }
         self.ok(&format!("{name} ({id})"));
+        self.item = Some(id.clone());
         Some(id)
     }
 
@@ -470,7 +492,7 @@ impl<'h> Smoke<'h> {
                 true
             }
             Wait::Cut => {
-                self.cut(name);
+                self.cut(name, id);
                 false
             }
             Wait::TimedOut => {
@@ -517,7 +539,7 @@ impl<'h> Smoke<'h> {
 
 /// Run the smoke against `o`; `Err` is the list of missing prerequisites.
 pub fn run(h: &dyn Host, o: &Opts) -> Result<Verdict, Vec<String>> {
-    let mut s = Smoke { h, o, pass: 0, fail: 0, lines: Vec::new(), deadline: None, blocked: None };
+    let mut s = Smoke { h, o, pass: 0, fail: 0, lines: Vec::new(), deadline: None, blocked: None, item: None };
     let missing = s.prerequisites();
     if !missing.is_empty() {
         return Err(missing);
