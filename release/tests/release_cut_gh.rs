@@ -75,3 +75,14 @@ fn a_cut_whose_gh_call_times_out_says_so() {
     assert!(e.contains("release: cannot list the acceptance runs"), "{e}");
     assert!(e.contains("release: gh gave no answer within 1 s"), "{e}");
 }
+
+#[test_id(tt5dvw1)]
+#[test]
+fn a_cut_whose_gh_calls_succeed_tags_the_next_number() {
+    let dir = testkit::TempDir::new("cut-gh-ok");
+    let gh = "#!/bin/sh\ncase \"$1\" in\n  release) echo spira-0.1.1 ;;\n  run) echo spira-0.1.1 ;;\nesac\n";
+    let o = cut(&dir, gh, None);
+    let e = stderr(&o);
+    assert_eq!(o.status.code(), Some(0), "{e}");
+    assert!(String::from_utf8_lossy(&o.stdout).contains("spira-0.1.2"), "{e}{:?}", o.stdout);
+}
