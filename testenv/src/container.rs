@@ -19,6 +19,9 @@ pub const CONTAINER_CHECKOUT: &str = system_paths::guest::WORKSPACE;
 pub const CONTAINER_CARGO: &str = system_paths::guest::VAR_SPIRA_CARGO;
 /// Cargo's build output lives on the named volume, never in the host-owned bind mount.
 pub const CONTAINER_CARGO_TARGET: &str = system_paths::guest::VAR_SPIRA_CARGO_TARGET;
+/// The container user's data directory; `up --state-volume` mounts a named volume there so it
+/// sits on a real disk rather than the overlay root.
+pub const CONTAINER_USER_DATA: &str = "/home/spirauser/.local/share";
 /// The stem of the named volume a unit-tests batch mounts as its cargo target; each branch
 /// mounts its own, [`unit_target_volume`]. The sweep (prune.rs) bounds them all together.
 pub const UNIT_TARGET_VOLUME: &str = "spira-unit-cargo-target";
@@ -194,7 +197,7 @@ pub const HARNESS_MARKER: &str = "spira/testenv/Containerfile";
 
 pub const USAGE: &[&str] = &[
     "usage: testenv container up|down|exec|probe|tag|image|publish [OPTIONS]",
-    "  up      [--name NAME] [--checkout PATH] [--queue-timeout SECS] [--pids-limit N] [--memory SIZE] [--testdb-cache DIR]",
+    "  up      [--name NAME] [--checkout PATH] [--queue-timeout SECS] [--pids-limit N] [--memory SIZE] [--testdb-cache DIR] [--state-volume]",
     "  down    [--name NAME] [--volumes | --volumes-of NAME] [--no-grace] [--force-foreign]",
     "  exec    [--name NAME] [--user USER] CMD ARGS...",
     "  probe   [--name NAME]",
@@ -922,10 +925,16 @@ impl Driver<'_> {
         let mut memory: Option<String> = None;
         let mut target_volume: Option<String> = None;
         let mut testdb_cache: Option<String> = None;
+        let mut state_volume = false;
         let mut i = 0;
         while i < args.len() {
             if args[i] == "--no-build" {
                 build = false;
+                i += 1;
+                continue;
+            }
+            if args[i] == "--state-volume" {
+                state_volume = true;
                 i += 1;
                 continue;
             }
@@ -1047,6 +1056,7 @@ impl Driver<'_> {
         .chain(memory.iter().flat_map(|m| [s("--memory"), m.clone()]))
         .chain(extra_mounts)
         .chain(target_volume.iter().flat_map(|v| [s("--volume"), format!("{v}:{CONTAINER_CARGO_TARGET}")]))
+        .chain(state_volume.then(|| [s("--volume"), format!("{name}-state:{CONTAINER_USER_DATA}")]).into_iter().flatten())
         .chain(testdb_cache.iter().flat_map(|c| {
             [s("--volume"), format!("{c}:{}:ro", crate::fixture::CONTAINER_TESTDB_CACHE)]
         }))
@@ -1189,6 +1199,7 @@ impl Driver<'_> {
         if let Some(base) = volumes_of.as_deref().or(volumes.then_some(name.as_str())) {
             self.pq(&["volume", "rm", &format!("{base}-cargo-reg")]);
             self.pq(&["volume", "rm", &format!("{base}-cargo-git")]);
+            self.pq(&["volume", "rm", &format!("{base}-state")]);
         }
         0
     }

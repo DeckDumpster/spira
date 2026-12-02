@@ -280,3 +280,15 @@ fn smoke_local_hands_the_inner_smoke_a_tarball_install_tarball_accepts() {
         assert_eq!(crate::install::release_name_from_tarball(Path::new(&path)), Ok("spira-20261201T000000Z".to_string()), "{path}");
     }
 }
+
+#[test_id(t2gtkj7)]
+#[test]
+fn smoke_local_gives_the_container_its_own_data_disk_and_removes_it_with_the_container() {
+    let h = Local { log: RefCell::new(vec![]), smoke_rc: 0, dirty: false, host_db_reachable: false };
+    local_run(&h);
+    let log = h.log.borrow();
+    assert!(log.iter().any(|l| l.contains("container up") && l.contains("--state-volume")), "{log:?}");
+    assert!(log.iter().any(|l| l.contains("chown spirauser:spirauser /home/spirauser/.local/share")), "{log:?}");
+    let downs: Vec<_> = log.iter().filter(|l| l.contains("container down")).collect();
+    assert!(downs.len() >= 2 && downs.iter().all(|l| l.ends_with("--volumes")), "{downs:?}");
+}

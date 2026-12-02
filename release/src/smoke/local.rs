@@ -46,7 +46,7 @@ fn fail(msg: &str) -> u8 {
 /// of a clean tree.
 pub fn run_local(h: &dyn Host, a: &LocalArgs, record: &dyn Fn(&str) -> Result<(), String>) -> u8 {
     let rc = build_and_run(h, a);
-    h.run(&testenv(&["down", "--name", CONTAINER]));
+    h.run(&testenv(&["down", "--name", CONTAINER, "--volumes"]));
     if rc == 0 {
         let dirty = h.run(&Cmd::new("git").args(["-C", &s(&a.tree), "status", "--porcelain", "--untracked-files=no"]));
         let head = h.run(&Cmd::new("git").args(["-C", &s(&a.tree), "rev-parse", "HEAD"]));
@@ -93,8 +93,8 @@ fn build_and_run(h: &dyn Host, a: &LocalArgs) -> u8 {
         return fail(&format!("could not take {} out of the tarball:\n{}", members.join(", "), untar.text));
     }
 
-    h.run(&testenv(&["down", "--name", CONTAINER]));
-    if h.show(&testenv(&["up", "--name", CONTAINER, "--checkout", &tree])) != 0 {
+    h.run(&testenv(&["down", "--name", CONTAINER, "--volumes"]));
+    if h.show(&testenv(&["up", "--name", CONTAINER, "--checkout", &tree, "--state-volume"])) != 0 {
         return fail("container did not come up");
     }
     let stage = system_paths::TMP;
@@ -110,7 +110,7 @@ fn build_and_run(h: &dyn Host, a: &LocalArgs) -> u8 {
     }
     let root = h.run(&exec_as(
         "root",
-        "set -e; install -D -m 0644 \"$1/managed-settings.json\" /etc/claude-code/managed-settings.json; install -m 0755 \"$1/claude-stub.sh\" /usr/local/bin/claude; chmod 0755 \"$1/release\"",
+        "set -e; install -D -m 0644 \"$1/managed-settings.json\" /etc/claude-code/managed-settings.json; install -m 0755 \"$1/claude-stub.sh\" /usr/local/bin/claude; chmod 0755 \"$1/release\"; chown spirauser:spirauser /home/spirauser/.local/share",
         &[stage],
     ));
     if root.rc != 0 {
