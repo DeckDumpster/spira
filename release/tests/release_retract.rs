@@ -78,3 +78,25 @@ fn a_clean_retract_deletes_release_then_tag() {
     assert!(calls[1].starts_with("release delete spira-0.1.2"));
     assert!(calls[2].starts_with("api --method DELETE repos/o/r/git/refs/tags/spira-0.1.2"));
 }
+
+#[test_id(t3x9kpv)]
+#[test]
+fn no_repository_to_name_the_tag_in_fails_instead_of_claiming_retracted() {
+    let dir = testkit::TempDir::new("rr-noslug");
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    testkit::write_exe(bin.join("gh"), STUB);
+    let script = testkit::manifest_dir().parent().unwrap().join("spira/release-retract.sh");
+    let o = Command::new("bash")
+        .arg(script)
+        .arg("spira-0.1.2")
+        .env_clear()
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .env("STUB_LOG", dir.join("calls.log"))
+        .env("STUB_IS_DRAFT", "true")
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("could not delete tag spira-0.1.2"));
+    assert!(!String::from_utf8_lossy(&o.stdout).contains("retracted draft"));
+}

@@ -29,7 +29,11 @@ if ! _err="$(timeout 5 gh release delete "$_tag" --yes "${_repo[@]}" 2>&1)"; the
     exit 1
 fi
 _slug="${_repo[1]:-${GITHUB_REPOSITORY:-}}"
-if [ -n "$_slug" ] && ! _err="$(timeout 5 gh api --method DELETE "repos/$_slug/git/refs/tags/$_tag" 2>&1)"; then
+if [ -z "$_slug" ]; then
+    printf 'release-retract: could not delete tag %s: no --repo and no GITHUB_REPOSITORY\n' "$_tag" >&2
+    exit 1
+fi
+if ! _err="$(timeout 5 gh api --method DELETE "repos/$_slug/git/refs/tags/$_tag" 2>&1)"; then
     printf 'release-retract: could not delete tag %s: %s\n' "$_tag" "$_err" >&2
     exit 1
 fi
