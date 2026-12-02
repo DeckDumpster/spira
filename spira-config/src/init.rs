@@ -118,6 +118,11 @@ pub fn render(answers: &BTreeMap<String, String>, out: &Path, reg: &Registry<'_>
     if a.get("lc_password_file").is_none_or(|v| v.is_empty()) {
         a.insert("lc_password_file".into(), crate::resolve::lc_credential_default(reg.env));
     }
+    // The content writer's secret, beside the service credential: an empty path leaves every
+    // content write refused, and the install's own statute seeding is one.
+    if a.get("beads_sql_writer_password_file").is_none_or(|v| v.is_empty()) {
+        a.insert("beads_sql_writer_password_file".into(), format!("{}-rw", a["lc_password_file"]));
+    }
     // The control store lc-serve opens: pinned under the run directory, because an empty path
     // leaves every store-served verb (create-bead among them) answering cannot-tell.
     if a.get("lc_store_path").is_none_or(|v| v.is_empty()) {
@@ -436,6 +441,18 @@ mod tests {
         a.insert("lc_store_path".into(), "b/run/elsewhere.db".into());
         let text = render(&a, Path::new("x/spira.toml"), &reg()).unwrap();
         assert!(text.contains("lc_store_path = \"b/run/elsewhere.db\""), "{text}");
+    }
+
+    #[test_id(t2jiif7)]
+    #[test]
+    fn a_fresh_config_declares_a_content_writer_secret_beside_the_service_credential_unless_answered() {
+        let mut a = full();
+        a.insert("lc_password_file".into(), "c/spira-lc.credential".into());
+        let text = render(&a, Path::new("x/spira.toml"), &reg()).unwrap();
+        assert!(text.contains("beads_sql_writer_password_file = \"c/spira-lc.credential-rw\""), "{text}");
+        a.insert("beads_sql_writer_password_file".into(), "w/own".into());
+        let text = render(&a, Path::new("x/spira.toml"), &reg()).unwrap();
+        assert!(text.contains("beads_sql_writer_password_file = \"w/own\""), "{text}");
     }
 
     #[test_id(t3gvzw2)]
