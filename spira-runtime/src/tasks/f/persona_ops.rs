@@ -613,6 +613,11 @@ pub fn run_brief(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, Stri
     let mut base: std::collections::BTreeMap<String, String> = std::env::vars().collect();
     base.insert("SPIRA_LC_SOCKET".to_string(), e.world.lc_socket.display().to_string());
     let b = dwarf::ops_sweep::brief(&home, &run, &rune, prompt.trim_end_matches('\n'), &p.act.run_id, &bc, now_secs(), &base, &dwarf::escape::is_executable, &memories)?;
+    if let Some(line) = &b.pick {
+        use std::io::Write;
+        let line = format!("{} spira: ops sweep {} {line}\n", dwarf::util::iso_utc(now_secs()), p.act.run_id);
+        let _ = std::fs::OpenOptions::new().create(true).append(true).open(run.join("ops.log")).and_then(|mut f| f.write_all(line.as_bytes()));
+    }
     serde_json::to_string(&b).map_err(|e| e.to_string())
 }
 

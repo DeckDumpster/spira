@@ -68,16 +68,17 @@ pub fn run(conf: &Conf, exec: &dyn Exec, now: i64, args: &[String]) -> i32 {
                 }
                 states.push(v.state);
             }
-            if states.contains(&Paused::Open) {
-                return 1;
+            match capacity::open_across(&states) {
+                Paused::Open => 1,
+                Paused::Paused(n) => {
+                    print!("{n}");
+                    0
+                }
+                Paused::Unknown => {
+                    print!("?");
+                    0
+                }
             }
-            if states.contains(&Paused::Unknown) {
-                print!("?");
-                return 0;
-            }
-            let left = states.iter().filter_map(|s| if let Paused::Paused(n) = s { Some(*n) } else { None }).min().unwrap_or(0);
-            print!("{left}");
-            0
         }
         "pause-set" => {
             let (Some(at), Some(why)) = (args.get(1), args.get(2)) else {
@@ -233,10 +234,7 @@ mod tests {
         assert!(resumed(&["pause-clear", "--all"]).is_empty());
     }
 
-    #[test_id(tqk5a0v)]
-    #[test]
-    fn pause_set_on_a_rune_with_two_directories_needs_dir_and_writes_only_that_directorys_file() {
-        let dir = testkit::TempDir::new("dwarf-capacity-two");
+    fn builder_on_two_directories(dir: &testkit::TempDir) -> (Conf, std::path::PathBuf, std::path::PathBuf) {
         let toml = dir.path().join("over.toml");
         let (a, b) = (dir.path().join("acc/a"), dir.path().join("acc/b"));
         std::fs::write(&toml, format!("[persona.builder]\nmodel = \"m\"\nclaude_config_dir = [\"{}\", \"{}\"]\n", a.display(), b.display())).unwrap();
@@ -244,7 +242,46 @@ mod tests {
         vars.insert("SPIRA_RUN".into(), dir.path().display().to_string());
         vars.insert("SPIRA_CAPACITY_PAUSE".into(), dir.path().join("capacity-pause").display().to_string());
         vars.insert(spira_config::process::TOML_ENV.into(), format!("{}:{}", crate::tests::complete_vars()[spira_config::process::TOML_ENV], toml.display()));
-        let conf = Conf::new(&crate::seam::Snapshot { vars, ..Default::default() }, Path::new("h/spira"));
+        (Conf::new(&crate::seam::Snapshot { vars, ..Default::default() }, Path::new("h/spira")), a, b)
+    }
+
+    fn write_pause(dir: &testkit::TempDir, rune: &str, account: &Path) {
+        let f = spira_config::claude_usage::pause_file(&dir.path().join("capacity-pause"), rune, account);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, format!("{} iso why\n{}\n", 1 + 60, account.display())).unwrap();
+    }
+
+    #[test_id(tvjnf57)]
+    #[test]
+    fn paused_answers_for_the_whole_list_open_while_one_directory_is_and_paused_when_none_is() {
+        let dir = testkit::TempDir::new("dwarf-capacity-paused-two");
+        let (conf, a, b) = builder_on_two_directories(&dir);
+        write_pause(&dir, "builder", &a);
+        assert_eq!(run(&conf, &NoExec, 1, &args(&["paused", "--rune", "builder"])), 1, "B is open");
+        write_pause(&dir, "builder", &b);
+        assert_eq!(run(&conf, &NoExec, 1, &args(&["paused", "--rune", "builder"])), 0, "both paused");
+    }
+
+    #[test_id(t1wdf7n)]
+    #[test]
+    fn pauses_lists_one_row_per_directory_and_pause_clear_removes_every_file_of_the_rune() {
+        let dir = testkit::TempDir::new("dwarf-capacity-clear-two");
+        let (conf, a, b) = builder_on_two_directories(&dir);
+        write_pause(&dir, "builder", &a);
+        write_pause(&dir, "builder", &b);
+        write_pause(&dir, "skuld", &a);
+        let rows = capacity::rune_pauses(&conf.capacity_pause(), 1);
+        assert_eq!(rows.iter().filter(|r| r.0 == "builder").map(|r| r.3.clone()).collect::<Vec<_>>(), [a.display().to_string(), b.display().to_string()]);
+        assert_eq!(run(&conf, &NoExec, 1, &args(&["pause-clear", "--rune", "builder"])), 0);
+        let left = capacity::rune_pauses(&conf.capacity_pause(), 1);
+        assert_eq!(left.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["skuld"]);
+    }
+
+    #[test_id(tqk5a0v)]
+    #[test]
+    fn pause_set_on_a_rune_with_two_directories_needs_dir_and_writes_only_that_directorys_file() {
+        let dir = testkit::TempDir::new("dwarf-capacity-two");
+        let (conf, a, b) = builder_on_two_directories(&dir);
         assert_eq!(run(&conf, &NoExec, 1, &args(&["pause-set", "--rune", "builder", "99999999999", "why"])), 2, "no --dir names the list");
         assert_eq!(run(&conf, &NoExec, 1, &args(&["pause-set", "--rune", "builder", "--dir", dir.path().join("acc/z").to_str().unwrap(), "99999999999", "why"])), 2);
         assert!(!dir.path().join("capacity-pause.d").exists());

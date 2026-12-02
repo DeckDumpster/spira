@@ -153,12 +153,10 @@ pub fn run(seam: &dyn Seam, exec: &dyn Exec, env: &Env, sink: &dyn Sink, conf: &
                 }
                 states.push(cv.state);
             }
-            if states.contains(&crate::capacity::Paused::Open) {
-                None
-            } else if states.contains(&crate::capacity::Paused::Unknown) {
-                Some("?".to_string())
-            } else {
-                states.iter().filter_map(|s| if let crate::capacity::Paused::Paused(n) = s { Some(*n) } else { None }).min().map(|n| n.to_string())
+            match crate::capacity::open_across(&states) {
+                crate::capacity::Paused::Open => None,
+                crate::capacity::Paused::Paused(n) => Some(n.to_string()),
+                crate::capacity::Paused::Unknown => Some("?".to_string()),
             }
         }
     };

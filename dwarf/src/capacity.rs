@@ -391,6 +391,18 @@ pub fn check_and_probe(conf: &Conf, exec: &dyn Exec, now: i64, acct: &Account) -
     v
 }
 
+/// One verdict for a rune on several accounts: `Open` when any is, else `Unknown` when any is, else
+/// `Paused` for the shortest wait.
+pub fn open_across(states: &[Paused]) -> Paused {
+    if states.contains(&Paused::Open) {
+        return Paused::Open;
+    }
+    if states.contains(&Paused::Unknown) {
+        return Paused::Unknown;
+    }
+    states.iter().filter_map(|s| if let Paused::Paused(n) = s { Some(*n) } else { None }).min().map_or(Paused::Open, Paused::Paused)
+}
+
 /// `capacity_probe_maybe`: the timestamp is written BEFORE the probe runs, so a process
 /// killed mid-probe still respects the interval on the next call instead of looping
 /// (law-bound-the-rare-path — the bash version's own comment, carried over unchanged).
@@ -903,6 +915,14 @@ mod tests {
     }
 
     #[test_id(twwe5ai)]
+    #[test]
+    fn a_rune_on_several_accounts_is_open_when_any_is_and_waits_the_shortest_when_none_is() {
+        assert_eq!(open_across(&[Paused::Paused(60), Paused::Open]), Paused::Open);
+        assert_eq!(open_across(&[Paused::Paused(60), Paused::Unknown]), Paused::Unknown);
+        assert_eq!(open_across(&[Paused::Paused(60), Paused::Paused(30)]), Paused::Paused(30));
+    }
+
+    #[test_id(tf657tw)]
     #[test]
     fn a_pause_at_the_old_name_is_removed_with_a_log_line() {
         let d = dir();

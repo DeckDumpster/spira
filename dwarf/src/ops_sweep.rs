@@ -22,6 +22,9 @@ pub struct SweepBrief {
     pub argv: Vec<String>,
     #[serde(default)]
     pub env: Vec<(String, String)>,
+    /// The line saying which of a list of directories the session signs in on.
+    #[serde(default)]
+    pub pick: Option<String>,
 }
 
 /// What the brief needs from the pinned config.
@@ -102,12 +105,7 @@ pub fn claude_args(home: &Path, run: &Path, prod: &str, rune: &Rune, sys_file: &
 pub fn brief(home: &Path, run: &Path, rune: &Rune, prompt: &str, id: &str, cfg: &BriefCfg, now: i64, base: &BTreeMap<String, String>, is_exe: &dyn Fn(&Path) -> bool, memories: &dyn Fn() -> Result<String, String>) -> Result<SweepBrief, String> {
     let default_pause = Some(cfg.capacity_pause.as_str()).filter(|p| !p.is_empty()).map_or_else(|| run.join("capacity-pause"), PathBuf::from);
     let signed = crate::restrict::sign_in_dir(&rune.name, &cfg.toml, run, &default_pause, now)?;
-    if let Some(line) = signed.as_ref().and_then(|s| s.pick_line.as_deref()) {
-        use std::io::Write;
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(run.join("ops.log")) {
-            let _ = writeln!(f, "{} spira: ops sweep {id} {line}", crate::util::iso_utc(now));
-        }
-    }
+    let pick = signed.as_ref().and_then(|s| s.pick_line.clone());
     let sign_in = signed.map(|s| s.dir);
     let release = spira_config::release_env::release_root(base.get(spira_config::RELEASE_ENV).map(String::as_str))?;
     let statutes = statutes(rune, cfg, &release, now, memories)?;
@@ -140,7 +138,7 @@ pub fn brief(home: &Path, run: &Path, rune: &Rune, prompt: &str, id: &str, cfg: 
     argv.extend(model_env.into_iter().map(|(k, v)| format!("{k}={v}")));
     argv.extend([system_paths::BIN_SH.to_string(), "-c".to_string(), "t=$1; l=$2; shift 2; exec \"$@\" <\"$t\" >>\"$l\" 2>&1".to_string(), "sh".to_string(), task_file.display().to_string(), log.display().to_string(), cfg.agent.clone()]);
     argv.extend(claude_args(home, run, &cfg.prod, rune, &sys_file, &cfg.toml)?);
-    Ok(SweepBrief { name, sys_file, task_file, log, argv, env: Vec::new() })
+    Ok(SweepBrief { name, sys_file, task_file, log, argv, env: Vec::new(), pick })
 }
 
 /// One ledger line of a sweep: `awake <rune> <what>`, or `done <rune> sweep rc=<rc> status=<s>`
@@ -287,6 +285,8 @@ mod tests {
         let b_out = brief(&home, &run, &rune_for_test(), "task", "r1", &c, now, &base(&home, &rel), &exe(&rel), &|| Ok("[]".into())).unwrap();
         assert!(b_out.argv.contains(&format!("CLAUDE_CONFIG_DIR={}", b.display())), "{:?}", b_out.argv);
         assert!(!b_out.argv.contains(&format!("CLAUDE_CONFIG_DIR={}", a.display())));
+        let line = b_out.pick.unwrap();
+        assert!(line.contains("90%") && line.contains("20%") && line.contains(&format!("signing in on {}", b.display())), "{line}");
     }
 
     #[test_id(t9ht0lc)]
