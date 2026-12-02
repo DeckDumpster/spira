@@ -292,4 +292,11 @@ mod tests {
         let s = silence("", &[rec("sp-b", NOW - 60)], NOW, 3600).expect("silence");
         assert_eq!(s.last_gate, None);
     }
+
+    #[test_id(tvgeqkb)]
+    #[test]
+    fn a_claimed_gate_and_a_fresh_submission_are_not_silence_whatever_gate_log_says() {
+        let stale = format!("{} gate sp-a waited=1s ok\n", fmt_iso(NOW - 10_800));
+        assert!(silence(&stale, &[rec("sp-uniiwg", NOW - 360), rec("sp-xwcpo3", NOW - 2)], NOW, 3600).is_none());
+    }
 }
