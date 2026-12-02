@@ -24,16 +24,21 @@ fn unit_args(name: &str) -> Vec<String> {
     rest.split_whitespace().map(String::from).collect()
 }
 
-const DATA: &str = "/metrics-data";
-const XDG: &str = "/xdg-runtime";
+fn dirs() -> (testkit::TempDir, String, String) {
+    let t = testkit::TempDir::new("metrics-stack-dirs");
+    let data = t.path().join("data").display().to_string();
+    let xdg = t.path().join("xdg").display().to_string();
+    (t, data, xdg)
+}
 
 fn store_flags_for(data: &str, xdg: &str) -> String {
     format!("--root {data}/podman --runroot {xdg}/spira-metrics-podman")
 }
 
 fn podman_run_with(args: &[String], flush: Option<&str>) -> Option<Vec<String>> {
+    let (_t, _, xdg) = dirs();
     let t = testkit::TempDir::new("metrics-stack-data");
-    podman_run_in(args, flush, &t.path().display().to_string(), Some(XDG)).0
+    podman_run_in(args, flush, &t.path().display().to_string(), Some(&xdg)).0
 }
 
 fn podman_run_in(args: &[String], flush: Option<&str>, data: &str, xdg: Option<&str>) -> (Option<Vec<String>>, Vec<String>) {
@@ -263,7 +268,7 @@ fn each_shipped_unit_waits_for_conmon_and_stops_its_container_inside_its_stop_ti
     }
 }
 
-fn podman_calls_from_exec_stop(unit_name: &str, main_process: &str) -> String {
+fn podman_calls_from_exec_stop(unit_name: &str, main_process: &str, data: &str, xdg: &str) -> String {
     let t = testkit::TempDir::new("metrics-stack-stop");
     let d = t.path();
     fs::create_dir_all(d.join("bin")).unwrap();
@@ -283,8 +288,8 @@ fn podman_calls_from_exec_stop(unit_name: &str, main_process: &str) -> String {
         .env("PATH", format!("{}:{}", d.join("bin").display(), std::env::var("PATH").unwrap()))
         .env("PODMAN_LOG", &log)
         .env("MAINPID", main.id().to_string())
-        .env("SPIRA_METRICS_DATA", DATA)
-        .env("XDG_RUNTIME_DIR", XDG)
+        .env("SPIRA_METRICS_DATA", data)
+        .env("XDG_RUNTIME_DIR", xdg)
         .status()
         .unwrap();
     drop(main.stdin.take());
@@ -296,11 +301,12 @@ fn podman_calls_from_exec_stop(unit_name: &str, main_process: &str) -> String {
 #[test_id(t5ahsp4)]
 #[test]
 fn a_unit_stops_the_named_container_only_when_its_main_process_is_conmon() {
+    let (_t, data, xdg) = dirs();
     for (part, container) in PARTS {
         let n = format!("spira-metrics-{part}.service");
-        assert!(podman_calls_from_exec_stop(&n, "conmon").ends_with(&format!(" {container} ")), "{n}");
+        assert!(podman_calls_from_exec_stop(&n, "conmon", &data, &xdg).ends_with(&format!(" {container} ")), "{n}");
         // Container names are shared across instances: an idle unit must not stop another's.
-        assert_eq!(podman_calls_from_exec_stop(&n, "idle-script"), "", "{n}");
+        assert_eq!(podman_calls_from_exec_stop(&n, "idle-script", &data, &xdg), "", "{n}");
     }
 }
 
@@ -334,13 +340,12 @@ fn an_idle_part_reports_ready_to_systemd_itself() {
 #[test]
 fn every_metrics_podman_call_uses_the_metrics_store() {
     for (part, _) in PARTS {
-        let t = testkit::TempDir::new("metrics-stack-data");
-        let data = t.path().display().to_string();
-        let (run, all) = podman_run_in(&[part.to_string()], Some("5"), &data, Some(XDG));
+        let (_t, data, xdg) = dirs();
+        let (run, all) = podman_run_in(&[part.to_string()], Some("5"), &data, Some(&xdg));
         assert!(run.is_some(), "{part}");
         assert!(all.iter().any(|c| c.contains(" network ")), "{part}: {all:?}");
         for call in &all {
-            assert!(call.starts_with(&format!("{} ", store_flags_for(&data, XDG))), "{part}: {call}");
+            assert!(call.starts_with(&format!("{} ", store_flags_for(&data, &xdg))), "{part}: {call}");
         }
     }
 }
@@ -356,6 +361,7 @@ fn a_metrics_store_without_an_absolute_runtime_dir_exits_2_naming_it_and_runs_no
             assert!(all.is_empty(), "{part} {xdg:?}: {all:?}");
         }
     }
+    let (_dt, data, _) = dirs();
     let t = testkit::TempDir::new("metrics-stack-stop-xdg");
     let d = t.path();
     fs::create_dir_all(d.join("bin")).unwrap();
@@ -369,7 +375,7 @@ fn a_metrics_store_without_an_absolute_runtime_dir_exits_2_naming_it_and_runs_no
             .env_clear()
             .env("PATH", format!("{}:{}", d.join("bin").display(), std::env::var("PATH").unwrap()))
             .env("PODMAN_LOG", &log)
-            .env("SPIRA_METRICS_DATA", DATA);
+            .env("SPIRA_METRICS_DATA", &data);
         if let Some(x) = xdg {
             cmd.env("XDG_RUNTIME_DIR", x);
         }
@@ -385,8 +391,9 @@ fn a_metrics_store_without_an_absolute_runtime_dir_exits_2_naming_it_and_runs_no
 fn each_store_unit_stop_reaches_the_metrics_store() {
     for (part, container) in PARTS {
         let n = format!("spira-metrics-{part}.service");
-        let calls = podman_calls_from_exec_stop(&n, "conmon");
-        assert!(calls.starts_with(&format!("{} stop --ignore -t ", store_flags_for(DATA, XDG))), "{n}: {calls}");
+        let (_t, data, xdg) = dirs();
+        let calls = podman_calls_from_exec_stop(&n, "conmon", &data, &xdg);
+        assert!(calls.starts_with(&format!("{} stop --ignore -t ", store_flags_for(&data, &xdg))), "{n}: {calls}");
         assert!(calls.ends_with(&format!(" {container} ")), "{n}: {calls}");
     }
 }
