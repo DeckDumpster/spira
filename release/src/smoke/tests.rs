@@ -189,7 +189,7 @@ impl Host for Local {
     }
     fn show(&self, c: &Cmd) -> i32 {
         self.log.borrow_mut().push(c.line());
-        if c.line().contains("smoke.tar.gz") {
+        if c.line().contains("smoke --tarball") {
             self.smoke_rc
         } else {
             0
@@ -255,7 +255,7 @@ fn smoke_local_runs_the_inner_smoke_as_spirauser_under_a_bare_env_and_refuses_a_
     let h = Local { log: RefCell::new(vec![]), smoke_rc: 0, dirty: false, host_db_reachable: false };
     local_run(&h);
     let log = h.log.borrow();
-    let run = log.iter().find(|l| l.contains("smoke.tar.gz") && l.contains("env -i")).expect("the inner run");
+    let run = log.iter().find(|l| l.contains("smoke --tarball") && l.contains("env -i")).expect("the inner run");
     assert!(run.contains("--user spirauser") && run.contains("smoke --tarball"), "{run}");
 
     let h = Local { log: RefCell::new(vec![]), smoke_rc: 0, dirty: false, host_db_reachable: true };
@@ -264,4 +264,19 @@ fn smoke_local_runs_the_inner_smoke_as_spirauser_under_a_bare_env_and_refuses_a_
     assert_eq!((rc, recorded.len()), (2, 0));
     assert!(!log.iter().any(|l| l.contains("env -i")), "the inner run must not start");
     assert!(log.last().unwrap().contains("container down"));
+}
+
+#[test_id(tliabhw)]
+#[test]
+fn smoke_local_hands_the_inner_smoke_a_tarball_install_tarball_accepts() {
+    let h = Local { log: RefCell::new(vec![]), smoke_rc: 0, dirty: false, host_db_reachable: false };
+    local_run(&h);
+    let log = h.log.borrow();
+    let tarball_in = |line: &str| line.split_whitespace().find(|w| w.ends_with(".tar.gz")).map(str::to_string).unwrap_or_default();
+    let run = log.iter().find(|l| l.contains("smoke --tarball") && l.contains("env -i")).expect("the inner run");
+    let cp = log.iter().find(|l| l.starts_with("podman cp") && l.ends_with(".tar.gz")).expect("the tarball copy");
+    let into = tarball_in(cp.rsplit(' ').next().unwrap());
+    for path in [tarball_in(run), into] {
+        assert_eq!(crate::install::release_name_from_tarball(Path::new(&path)), Ok("spira-20261201T000000Z".to_string()), "{path}");
+    }
 }

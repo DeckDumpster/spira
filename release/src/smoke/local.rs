@@ -84,6 +84,7 @@ fn build_and_run(h: &dyn Host, a: &LocalArgs) -> u8 {
     }
     let stem = Path::new(&tarball).file_name().map(|n| n.to_string_lossy().trim_end_matches(".tar.gz").to_string()).unwrap_or_default();
 
+    let tarball_name = format!("{stem}.tar.gz");
     let ex = format!("{wd}/extract");
     let _ = fs::create_dir_all(&ex);
     let members = [format!("{stem}/bin/release"), format!("{stem}/spira/claude-plugins/managed-settings.json"), format!("{stem}/spira/acceptance-claude-stub.sh")];
@@ -101,7 +102,7 @@ fn build_and_run(h: &dyn Host, a: &LocalArgs) -> u8 {
     let copied = [
         cp(&format!("{ex}/{}", members[1]), "managed-settings.json"),
         cp(&format!("{ex}/{}", members[2]), "claude-stub.sh"),
-        cp(&tarball, "smoke.tar.gz"),
+        cp(&tarball, &tarball_name),
         cp(&format!("{ex}/{}", members[0]), "release"),
     ];
     if let Some(bad) = copied.iter().find(|o| o.rc != 0) {
@@ -119,7 +120,7 @@ fn build_and_run(h: &dyn Host, a: &LocalArgs) -> u8 {
     if reach.rc != 0 {
         return fail(&format!("the container can connect to 127.0.0.1:{HOSTDB_PORT} — the host database is reachable; refusing to run"));
     }
-    u8::try_from(h.show(&exec_as("spirauser", RUN_SCRIPT, &[&format!("{stage}/smoke.tar.gz"), BARE_PATH, &format!("{stage}/release")]))).unwrap_or(1)
+    u8::try_from(h.show(&exec_as("spirauser", RUN_SCRIPT, &[&format!("{stage}/{tarball_name}"), BARE_PATH, &format!("{stage}/release")]))).unwrap_or(1)
 }
 
 const RUN_SCRIPT: &str = r#"set -uo pipefail
