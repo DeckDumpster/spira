@@ -248,17 +248,17 @@ mod tests {
     #[test]
     fn each_escape_form_is_refused_like_the_plain_token() {
         let deny = pattern_re(&["secrethost".into()]).unwrap();
-        let rows: [(&[u8], &Regex); 6] = [
-            (br#"p = "\/home\/alice\/x""#, &re()),
-            (br#"p = "\U0000002fhome/alice/x""#, &re()),
-            (br#"p = "\u{2f}home/alice/x""#, &re()),
-            (br#"p = "\x2fhome/alice/x""#, &re()),
-            (br#"m = "bob\u0040corp.io""#, &re()),
-            (br#"h = "secr\u0065thost""#, &deny),
+        let rows: [(&[u8], &Regex, &str); 6] = [
+            (br#"p = "\/home\/alice\/x""#, &re(), "/home/alice/"),
+            (br#"p = "\U0000002fhome/alice/x""#, &re(), "/home/alice/"),
+            (br#"p = "\u{2f}home/alice/x""#, &re(), "/home/alice/"),
+            (br#"p = "\x2fhome/alice/x""#, &re(), "/home/alice/"),
+            (br#"m = "bob\u0040corp.io""#, &re(), "bob@corp.io"),
+            (br#"h = "secr\u0065thost""#, &deny, "secrethost"),
         ];
-        for (line, pat) in rows {
+        for (line, pat, decoded) in rows {
             let hits = scan(line, pat);
-            assert!(hits.len() == 1 && hits[0].contains("(written "), "{}: {hits:?}", String::from_utf8_lossy(line));
+            assert!(hits.len() == 1 && hits[0].starts_with(&format!("{decoded} (written ")), "{}: {hits:?}", String::from_utf8_lossy(line));
         }
     }
 
@@ -266,6 +266,8 @@ mod tests {
     #[test]
     fn an_escaped_backslash_is_not_an_escape() {
         assert!(scan(br#"x = "\\u002fhome/alice/""#, &re()).is_empty());
+        let plain = scan(br#"a = "\\n" /home/bob/x"#, &re());
+        assert_eq!(plain, vec![format!("{}home/bob/", "/")]);
     }
 
     #[test_id(ti3yux3)]
@@ -284,5 +286,11 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].path, "spira/config-delta.d/x.toml");
         assert!(found[0].message.contains("\\u002fhome/alice/"), "{}", found[0].message);
+    }
+
+    #[test_id(texe1ne)]
+    #[test]
+    fn the_hint_says_a_string_escape_does_not_pass() {
+        assert!(Inventory.hint().contains("string escape"));
     }
 }
