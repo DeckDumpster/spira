@@ -338,7 +338,10 @@ pub fn check_gate_compile_check(w: &dyn World) -> Vec<Line> {
     for name in w.repo_names() {
         let Some(path) = w.repo_field(&name, "path").filter(|p| !p.is_empty()) else { continue };
         let path = Path::new(&path);
-        let base = w.repo_field(&name, "base").unwrap_or_default();
+        let Some(base) = w.repo_field(&name, "base").filter(|b| !b.is_empty()) else {
+            out.push(fail_bare(format!("{name}: no landing ref is configured, so its compile check cannot be judged")));
+            continue;
+        };
         if !w.ref_has_cargo_toml_within(path, &base) {
             continue;
         }

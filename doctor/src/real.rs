@@ -220,8 +220,7 @@ impl World for Real {
     fn ref_has_cargo_toml_within(&self, path: &Path, base: &str) -> bool {
         let out = std::process::Command::new("timeout").arg("5").arg("git").arg("-C").arg(path).args(["ls-tree", "-r", "--name-only", base]).stdin(Stdio::null()).output();
         out.is_ok_and(|o| {
-            o.status.success()
-                && String::from_utf8_lossy(&o.stdout).lines().any(|l| l == "Cargo.toml" || (l.ends_with("/Cargo.toml") && l.matches('/').count() == 1))
+            o.status.success() && lists_cargo_toml_within_two_levels(&String::from_utf8_lossy(&o.stdout))
         })
     }
     fn gate_definition(&self, home: &Path, name: &str) -> Result<spira_config::gate_source::DefinitionAnswer, String> {
@@ -563,6 +562,10 @@ pub fn loaded_failed_units(listing: &str) -> Vec<String> {
 fn is_exec(p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(p).map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false)
+}
+
+pub(crate) fn lists_cargo_toml_within_two_levels(ls_tree: &str) -> bool {
+    ls_tree.lines().any(|l| l == "Cargo.toml" || (l.ends_with("/Cargo.toml") && l.matches('/').count() == 1))
 }
 
 /// Tiny, fixed-shape JSON helpers — the same "not worth a crate" call `skew` makes for

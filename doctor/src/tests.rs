@@ -521,7 +521,6 @@ fn gate_compile_check_testenv_without_build_tier_fails() {
 fn gate_compile_check_reads_rust_from_the_landing_ref() {
     let f = Fake::default();
     rust_repo(&f, "a", "local/main", answer("queue.local", DefinitionSource::Testenv, "testenv x", true));
-    f.repo_fields.borrow_mut().insert(("a".into(), "base".into()), "local/main".into());
     let out = check_gate_compile_check(&f);
     assert_eq!(out.len(), 1);
     assert!(!out[0].msg.contains("no repository"));
@@ -539,6 +538,32 @@ fn gate_compile_check_no_rust_repos() {
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].level, Level::Ok);
     assert!(out[0].msg.contains("no repository"));
+}
+
+#[test_id(t264exj)]
+#[test]
+fn gate_compile_check_without_a_landing_ref_fails_visibly() {
+    let f = Fake::default();
+    rust_repo(&f, "a", "local/main", answer("queue.local", DefinitionSource::Testenv, "testenv x", true));
+    f.repo_fields.borrow_mut().remove(&("a".into(), "base".into()));
+    let out = check_gate_compile_check(&f);
+    assert_eq!(out[0].level, Level::Fail);
+}
+
+#[test_id(to5lcu0)]
+#[test]
+fn cargo_toml_is_found_within_two_levels_of_the_landing_ref_only() {
+    use crate::real::lists_cargo_toml_within_two_levels as within;
+    assert!(within("README\nCargo.toml\n") && within("a/Cargo.toml\n"));
+    assert!(!within("a/b/Cargo.toml\nCargo.lock\nx/NotCargo.toml\n") && !within(""));
+}
+
+#[test_id(tscc9iy)]
+#[test]
+fn definition_json_that_is_not_the_typed_answer_is_refused() {
+    assert!(DefinitionAnswer::from_json("gate: warning\n{}").is_err());
+    let ok = answer("pr", DefinitionSource::Column, "c", false);
+    assert_eq!(DefinitionAnswer::from_json(&format!("{}\n", ok.to_json())).unwrap(), ok);
 }
 
 #[test_id(tux4ul2)]
