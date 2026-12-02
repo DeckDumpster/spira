@@ -276,25 +276,16 @@ pub fn dwarves_live_total(cfg: &Config) -> u32 {
 // Correct refusals the starved rule must recognise
 // ------------------------------------------------------------------------------------------
 
-/// `persona.<rune>.claude_config_dir`; none when unset or the config cannot be read.
-pub fn own_dir(rune: &str) -> Option<PathBuf> {
-    let doc = spira_config::load(Path::new(&spira_config::process::spec().ok()?)).ok()?;
-    doc.persona.get(rune)?.claude_config_dir.clone().filter(|d| !d.is_empty()).map(PathBuf::from)
+/// `persona.<rune>.claude_config_dir`, in list order; empty when unset or the config cannot be read.
+pub fn own_dirs(rune: &str) -> Vec<PathBuf> {
+    let Some(spec) = spira_config::process::spec().ok() else { return vec![] };
+    let Ok(doc) = spira_config::load(Path::new(&spec)) else { return vec![] };
+    doc.persona.get(rune).map(|p| p.claude_config_dirs()).unwrap_or_default()
 }
 
-/// Some(detail) while the capacity pause of the account `rune`'s sessions sign in on runs, given the
-/// rune's own directory (`None`: the default sign-in's). Read-only (DESIGN.md §2.3). A rune's pause file is `<default>.d/<rune>` and
-/// names the directory it was earned on in its second line; one naming another is not read.
-fn capacity_in(cfg: &Config, now: i64, rune: &str, own: Option<&Path>) -> Option<String> {
-    let default = cfg.capacity_pause_path()?;
-    let path = match own {
-        None => default,
-        Some(_) => {
-            let mut d = default.into_os_string();
-            d.push(".d");
-            PathBuf::from(d).join(rune)
-        }
-    };
+/// When one pause file's pause ends, if it is in force at `now`. A pause that names another directory
+/// than `own` is not read.
+fn pause_until(path: &Path, now: i64, own: Option<&Path>) -> Option<i64> {
     let text = fs::read_to_string(path).ok()?;
     if let Some(own) = own {
         if text.lines().nth(1).map(str::trim) != Some(&own.display().to_string()) {
@@ -302,22 +293,30 @@ fn capacity_in(cfg: &Config, now: i64, rune: &str, own: Option<&Path>) -> Option
         }
     }
     let at: i64 = text.lines().next()?.split_whitespace().next()?.parse().ok()?;
-    (at > now).then(|| {
-        format!(
-            "the account is out for another {}s (until {})",
-            at - now,
-            crate::timefmt::local_hhmm(at)
-        )
-    })
+    (at > now).then_some(at)
+}
+
+/// Some(detail) while the capacity pause of the account `rune`'s sessions sign in on runs, given the
+/// rune's own directories (none: the default sign-in's). Read-only (DESIGN.md §2.3). Each directory has its
+/// own pause file, `<default>.d/<rune>@<key>`; the rune is paused only when every one is.
+fn capacity_in(cfg: &Config, now: i64, rune: &str, own: &[PathBuf]) -> Option<String> {
+    let default = cfg.capacity_pause_path()?;
+    let at = if own.is_empty() {
+        pause_until(&default, now, None)?
+    } else {
+        let ends: Vec<Option<i64>> = own.iter().map(|d| pause_until(&spira_config::claude_usage::pause_file(&default, rune, d), now, Some(d))).collect();
+        ends.into_iter().collect::<Option<Vec<i64>>>()?.into_iter().min()?
+    };
+    Some(format!("the account is out for another {}s (until {})", at - now, crate::timefmt::local_hhmm(at)))
 }
 
 /// The pause that starves a partition: every one of its runes is out of capacity on its own
 /// account. A partition naming no rune is read on the default sign-in.
-pub fn partition_capacity(cfg: &Config, now: i64, runes: &[String], own: &dyn Fn(&str) -> Option<PathBuf>) -> Option<String> {
+pub fn partition_capacity(cfg: &Config, now: i64, runes: &[String], own: &dyn Fn(&str) -> Vec<PathBuf>) -> Option<String> {
     if runes.is_empty() {
-        return capacity_in(cfg, now, "", None);
+        return capacity_in(cfg, now, "", &[]);
     }
-    let paused: Vec<Option<String>> = runes.iter().map(|r| capacity_in(cfg, now, r, own(r).as_deref())).collect();
+    let paused: Vec<Option<String>> = runes.iter().map(|r| capacity_in(cfg, now, r, &own(r))).collect();
     paused.iter().all(Option::is_some).then(|| paused.into_iter().flatten().next()).flatten()
 }
 

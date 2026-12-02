@@ -67,6 +67,13 @@ pub fn account_key(dir: &Path) -> String {
     dir.to_string_lossy().replace('/', "%")
 }
 
+/// The capacity-pause (or probe-last) file of `rune` signed in on `dir`: `<default>.d/<rune>@<key>`.
+pub fn pause_file(default: &Path, rune: &str, dir: &Path) -> PathBuf {
+    let mut d = default.as_os_str().to_owned();
+    d.push(".d");
+    PathBuf::from(d).join(format!("{rune}@{}", account_key(dir)))
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Reading {
     pub five_hour: Option<Held>,
@@ -128,6 +135,14 @@ mod tests {
     fn event(five: Option<(f64, i64)>, seven: Option<(f64, i64)>) -> (Option<Value>, Option<Value>) {
         let w = |x: Option<(f64, i64)>| x.map(|(u, r)| serde_json::json!({"utilization": u, "resetsAt": r}));
         (w(five), w(seven))
+    }
+
+    #[test_id(t0aokj2)]
+    #[test]
+    fn a_pause_file_is_one_per_rune_and_directory_beside_the_default() {
+        let f = pause_file(Path::new("run/capacity-pause"), "builder", Path::new("acc/a"));
+        assert_eq!(f, Path::new("run/capacity-pause.d/builder@acc%a"));
+        assert_ne!(f, pause_file(Path::new("run/capacity-pause"), "builder", Path::new("acc/b")));
     }
 
     #[test_id(t1q4cb7)]

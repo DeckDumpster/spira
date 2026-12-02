@@ -634,32 +634,30 @@ fn skew() -> Option<String> {
 }
 
 fn capacity_of(run: &Path, now_s: i64) -> Capacity {
-    capacity_in(&run.join("capacity-pause"), None, now_s)
+    capacity_of_dirs(run, "", &[], now_s)
 }
 
-fn capacity_in(pause_file: &Path, dir: Option<&Path>, now_s: i64) -> Capacity {
-    match sentinel::capacity::pause_state_in(pause_file, dir, now_s) {
+/// Each of `runes` that signs in from its own Claude config directories, with them in list order. A
+/// config that cannot be read names none: dwarf refuses the session itself then, so the default
+/// pause is all that is left to gate on.
+fn own_dirs<'a>(runes: impl IntoIterator<Item = &'a String>) -> BTreeMap<String, Vec<PathBuf>> {
+    let Some(doc) = spira_config::process::spec().ok().and_then(|spec| spira_config::load(Path::new(&spec)).ok()) else { return BTreeMap::new() };
+    runes.into_iter().filter_map(|r| Some((r.clone(), doc.persona.get(r)?.claude_config_dirs())).filter(|(_, d)| !d.is_empty())).collect()
+}
+
+fn capacity_of_dirs(run: &Path, rune: &str, dirs: &[PathBuf], now_s: i64) -> Capacity {
+    match sentinel::capacity::rune_pause_state(&run.join("capacity-pause"), rune, dirs, now_s) {
         sentinel::capacity::PauseState::Open => Capacity::Clear,
         sentinel::capacity::PauseState::Paused { .. } => Capacity::Paused,
         sentinel::capacity::PauseState::Unknown => Capacity::Unknown,
     }
 }
 
-/// Each of `runes` that signs in from its own Claude config directory, with that directory. A
-/// config that cannot be read names none: dwarf refuses the session itself then, so the default
-/// pause is all that is left to gate on.
-fn own_dirs<'a>(runes: impl IntoIterator<Item = &'a String>) -> BTreeMap<String, PathBuf> {
-    let Some(doc) = spira_config::process::spec().ok().and_then(|spec| spira_config::load(Path::new(&spec)).ok()) else { return BTreeMap::new() };
-    runes
-        .into_iter()
-        .filter_map(|r| Some((r.clone(), PathBuf::from(doc.persona.get(r)?.claude_config_dir.clone().filter(|d| !d.is_empty())?))))
-        .collect()
-}
-
-/// The pause of the account `rune` signs in on: its own when it has its own directory.
+/// The pause of the account `rune` signs in on: its own when it has its own directories, paused
+/// only when every one is.
 fn capacity_of_rune(run: &Path, rune: &str, now_s: i64) -> Capacity {
     match own_dirs([&rune.to_string()]).remove(rune) {
-        Some(d) => capacity_in(&sentinel::capacity::pause_path(&run.join("capacity-pause"), rune, Some(&d)), Some(&d), now_s),
+        Some(dirs) => capacity_of_dirs(run, rune, &dirs, now_s),
         None => capacity_of(run, now_s),
     }
 }
@@ -762,7 +760,7 @@ pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
         })
         .collect();
     let snap_ms = now_ms();
-    let capacity_by_rune = own_dirs(&roster).into_iter().map(|(r, d)| (r.clone(), capacity_in(&sentinel::capacity::pause_path(&run.join("capacity-pause"), &r, Some(&d)), Some(&d), (snap_ms / 1000) as i64))).collect();
+    let capacity_by_rune = own_dirs(&roster).into_iter().map(|(r, d)| (r.clone(), capacity_of_dirs(&run, &r, &d, (snap_ms / 1000) as i64))).collect();
     let mut snap = Snapshot { world: world_of(&run), skew: skew(), capacity: capacity_of(&run, (snap_ms / 1000) as i64), capacity_by_rune, roster: roster.clone(), runes, now_ms: snap_ms, ..Snapshot::default() };
     snap.max_dwarves = pinned_num(pinned, "SPIRA_MAX_DWARVES");
     snap.max_live = pinned_num(pinned, "SPIRA_MAX_LIVE_DWARVES");

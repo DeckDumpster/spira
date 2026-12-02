@@ -140,16 +140,30 @@ pub fn restricted_env(bead_id: &str, base: &BTreeMap<String, String>, work_dir: 
 /// The one variable that puts a rune's sessions on its own Claude sign-in.
 pub const SIGN_IN_VAR: &str = "CLAUDE_CONFIG_DIR";
 
-/// The rune's configured Claude config directory, when it names one that holds a sign-in. `None`
-/// when the key is unset; an `Err` refusal when it names a directory with no sign-in. Never read
-/// from the dwarf's own environment.
-pub fn sign_in_dir(rune: &str, spec: &str) -> Result<Option<std::path::PathBuf>, String> {
-    let Some(dir) = crate::conf::persona_claude_config_dir(rune, spec)? else { return Ok(None) };
+/// The directory a session signs in on, and the one line saying why when it was picked from a list.
+pub struct SignIn {
+    pub dir: std::path::PathBuf,
+    pub pick_line: Option<String>,
+}
+
+/// The Claude config directory the rune's session signs in on. `None` when the key is unset; one
+/// listed directory is used as is; of several, [`crate::account_pick::pick`] takes the open one with
+/// the lowest recorded usage. The chosen directory must hold a sign-in, else an `Err` refusal: it
+/// never moves on to the next. Never read from the dwarf's own environment.
+pub fn sign_in_dir(rune: &str, spec: &str, run: &std::path::Path, default_pause: &std::path::Path, now: i64) -> Result<Option<SignIn>, String> {
+    let dirs = crate::conf::persona_claude_config_dirs(rune, spec)?;
+    if dirs.is_empty() {
+        return Ok(None);
+    }
+    let open = |d: &std::path::Path| matches!(crate::capacity::pause_state_in(&crate::capacity::pause_path(default_pause, rune, Some(d)), Some(d), now), crate::capacity::PauseState::Open);
+    let picked = crate::account_pick::pick(&dirs, &|d| spira_config::claude_usage::read(run, d), &open, now);
+    let dir = dirs[picked.index].clone();
     spira_config::claude_signin::check(&dir).map_err(|why| {
         let d = dir.display();
         format!("{rune}: persona.{rune}.claude_config_dir names {d}, which holds no Claude sign-in ({why}) — not starting a session. Sign in once: {SIGN_IN_VAR}={d} claude, then /login; or put {rune} back on the default sign-in: spira-config unset persona.{rune}.claude_config_dir \"$SPIRA_TOML\"")
     })?;
-    Ok(Some(dir))
+    let pick_line = (dirs.len() > 1).then(|| picked.describe(&dirs));
+    Ok(Some(SignIn { dir, pick_line }))
 }
 
 /// The env pair that puts a session on the directory [`sign_in_dir`] found.

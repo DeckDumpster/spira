@@ -509,7 +509,7 @@ fn parse<T: serde::de::DeserializeOwned>(input: &str) -> Result<Pinned<T>, Strin
 /// The archivist's config from the pinned map, its state directory and its seam.
 fn setup(cfg: &BTreeMap<String, String>) -> Result<(archivist::config::Env, PathBuf, archivist::seam::RealSeam), String> {
     let mut env = archivist::config::from_lookup(&|k| cfg.get(k).cloned().ok_or_else(|| format!("{k} is not pinned")))?;
-    env.claude_config_dir = archivist::config::sign_in()?;
+    env.claude_config_dir = archivist::config::sign_in(&env.run)?;
     let arc = Path::new(&env.run).join("archivist");
     let home = spira_config::resolve::locate_home_for_process()?;
     let seam = archivist::seam::RealSeam { lib_sh: home.join("lib.sh"), meter: env.meter(), own_dir: env.claude_config_dir.clone() };

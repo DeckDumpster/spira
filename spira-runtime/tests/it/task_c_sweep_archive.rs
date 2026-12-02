@@ -315,6 +315,27 @@ mod extra_roots {
         assert!(paths(&get, &d, &f.display().to_string()).unwrap().extra.is_empty());
     }
 
+    #[test_id(t2dl9xr)]
+    #[test]
+    fn a_list_of_directories_gets_one_root_each_keyed_by_account_and_one_directory_keeps_the_plain_key() {
+        let (_t, d) = tmp("sweep-extra-list");
+        let (a, b) = (d.join("acc/a"), d.join("acc/b"));
+        for acct in [&a, &b] {
+            std::fs::create_dir_all(acct.join("projects/-w-x")).unwrap();
+            std::fs::write(acct.join(format!("projects/-w-x/{SID}.jsonl")), line(1)).unwrap();
+        }
+        let f = d.join("spec.toml");
+        std::fs::write(&f, format!("[persona.builder]\nmodel = \"claude-x\"\nclaude_config_dir = [\"{}\", \"{}\"]\n", a.display(), b.display())).unwrap();
+        let get = |k: &str| -> Result<String, String> { Ok(d.join(k).display().to_string()) };
+        let p = paths(&get, &d, &f.display().to_string()).unwrap();
+        let key = |acct: &Path| format!("claude-config/builder/{}/-w-x/{SID}.jsonl", spira_config::claude_usage::account_key(acct));
+        let got = rels(&p);
+        assert!(got.contains(&key(&a)) && got.contains(&key(&b)), "{got:?}");
+        assert_eq!(p.source(&key(&b)), Some(b.join(format!("projects/-w-x/{SID}.jsonl"))));
+        let one = resolved(&d, Some(&a));
+        assert_eq!(one.source(REL), Some(a.join(format!("projects/-w-x/{SID}.jsonl"))));
+    }
+
     #[test_id(t436l9f)]
     #[test]
     fn with_no_persona_setting_the_key_the_sources_and_index_are_the_default_roots_alone() {

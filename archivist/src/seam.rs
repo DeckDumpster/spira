@@ -301,7 +301,8 @@ mod tests {
     #[test]
     fn the_archivists_pause_is_its_own_file_only_once_it_has_its_own_sign_in() {
         let default = Path::new("run/capacity-pause");
-        assert_eq!(pause_file(default, Some(Path::new("acct"))), Path::new("run/capacity-pause.d/archivist"));
+        let own = Path::new("acct");
+        assert_eq!(pause_file(default, Some(own)), spira_config::claude_usage::pause_file(default, "archivist", own));
         assert_eq!(pause_file(default, None), default);
     }
 

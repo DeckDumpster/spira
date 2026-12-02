@@ -22,7 +22,7 @@
 //! ```
 //!
 //! - `sources`: every `*.jsonl` under `$SPIRA_TOKEN_PROJECTS` (`:268-274`), stat only; and under
-//!   each `persona.<rune>.claude_config_dir/projects`, keyed `claude-config/<rune>/<rel>`. A missing
+//!   each `persona.<rune>.claude_config_dir/projects`, keyed `claude-config/<rune>/<rel>` (`claude-config/<rune>/<account_key>/<rel>` per directory of a list). A missing
 //!   extra root adds nothing.
 //! - `index`: `$SPIRA_ARCHIVE/index.jsonl` (`:227-239`) — the archive is the component that owns
 //!   this; the probe reads its index, not re-derived from bodies.
@@ -281,7 +281,7 @@ pub mod archive {
         pub projects: PathBuf,
         /// `~/.claude/projects`: missing before the box's first session, which is not a refusal.
         pub default_projects: PathBuf,
-        /// `(rune, <claude_config_dir>/projects)` per rune that signs in from its own directory.
+        /// `(label, <claude_config_dir>/projects)` per directory a rune signs in from; the label is the rune, or `<rune>/<account_key>` when it lists several.
         pub extra: Vec<(String, PathBuf)>,
     }
 
@@ -290,12 +290,10 @@ pub mod archive {
     impl Paths {
         /// The directory a rel is read from: an extra root when it carries that root's prefix.
         pub fn source(&self, rel: &str) -> Option<PathBuf> {
-            let mut parts = rel.splitn(3, '/');
-            match (parts.next(), parts.next(), parts.next()) {
-                (Some(EXTRA_PREFIX), Some(rune), Some(under)) => self.extra.iter().find(|(r, _)| r == rune).map(|(_, root)| root.join(under)),
-                (Some(EXTRA_PREFIX), ..) => None,
-                _ => Some(self.projects.join(rel)),
-            }
+            let Some(rest) = rel.strip_prefix(EXTRA_PREFIX).and_then(|r| r.strip_prefix('/')) else {
+                return (rel != EXTRA_PREFIX).then(|| self.projects.join(rel));
+            };
+            self.extra.iter().find_map(|(label, root)| rest.strip_prefix(label.as_str()).and_then(|r| r.strip_prefix('/')).map(|under| root.join(under)))
         }
 
         pub fn index(&self) -> PathBuf {
@@ -939,7 +937,14 @@ pub fn paths(get: &dyn Fn(&str) -> Result<String, String>, home: &std::path::Pat
         .persona
         .iter()
         .filter(|(rune, _)| !rune.is_empty() && !rune.contains('/'))
-        .filter_map(|(rune, p)| Some((rune.clone(), std::path::PathBuf::from(p.claude_config_dir.clone().filter(|d| !d.is_empty())?).join("projects"))))
+        .flat_map(|(rune, p)| {
+            let dirs = p.claude_config_dirs();
+            let many = dirs.len() > 1;
+            dirs.into_iter().map(move |d| {
+                let label = if many { format!("{rune}/{}", spira_config::claude_usage::account_key(&d)) } else { rune.clone() };
+                (label, d.join("projects"))
+            })
+        })
         .collect();
     Ok(archive::Paths { archive: get("SPIRA_ARCHIVE")?.into(), projects: get("SPIRA_TOKEN_PROJECTS")?.into(), default_projects: home.join(".claude").join("projects"), extra })
 }

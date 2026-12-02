@@ -13,10 +13,9 @@ use crate::conf::Conf;
 use crate::ports::Exec;
 use crate::util;
 
-/// `--rune <name>` anywhere after the verb, removed from the arguments: the verb then acts on
-/// that rune's own pause when it signs in from its own directory, else on the default.
-fn take_rune(args: &[String]) -> (Vec<String>, Option<String>) {
-    match args.iter().position(|a| a == "--rune") {
+/// `--<flag> <value>` anywhere after the verb, removed from the arguments.
+fn take_flag(args: &[String], flag: &str) -> (Vec<String>, Option<String>) {
+    match args.iter().position(|a| a == flag) {
         Some(i) if i + 1 < args.len() => {
             let mut rest = args.to_vec();
             let name = rest.remove(i + 1);
@@ -27,28 +26,49 @@ fn take_rune(args: &[String]) -> (Vec<String>, Option<String>) {
     }
 }
 
+/// The directory a verb that writes one pause acts on: the rune's only one, or the `--dir` it names
+/// among several. `Err` names the list.
+fn write_dir(rune: &str, dirs: &[std::path::PathBuf], named: Option<&str>) -> Result<Option<std::path::PathBuf>, String> {
+    match (dirs, named) {
+        ([], _) => Ok(None),
+        ([one], None) => Ok(Some(one.clone())),
+        (_, Some(n)) => dirs.iter().find(|d| d.as_path() == std::path::Path::new(n)).cloned().map(Some).ok_or_else(|| format!("--dir {n} is not one of {rune}'s directories: {}", list(dirs))),
+        _ => Err(format!("{rune} signs in on several directories ({}); name one with --dir", list(dirs))),
+    }
+}
+
+fn list(dirs: &[std::path::PathBuf]) -> String {
+    dirs.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(", ")
+}
+
 pub fn run(conf: &Conf, exec: &dyn Exec, now: i64, args: &[String]) -> i32 {
-    let (args, rune) = take_rune(args);
+    let (args, rune) = take_flag(args, "--rune");
+    let (args, named_dir) = take_flag(&args, "--dir");
     let args = &args[..];
     let verb = args.first().map(String::as_str).unwrap_or("");
     let needs_account = !matches!(verb, "pause-clear" | "pauses");
-    let own_dir = match rune.as_deref().filter(|_| needs_account).map(|r| crate::conf::persona_claude_config_dir(r, &conf.s(spira_config::process::TOML_ENV))) {
+    let dirs = match rune.as_deref().filter(|_| needs_account).map(|r| crate::conf::persona_claude_config_dirs(r, &conf.s(spira_config::process::TOML_ENV))) {
         Some(Err(why)) => {
             eprintln!("dwarf capacity: {why}");
             return 2;
         }
         Some(Ok(d)) => d,
-        None => None,
+        None => vec![],
     };
-    let acct = crate::capacity::Account { rune: rune.as_deref().unwrap_or(""), dir: own_dir.as_deref() };
-    let pause_file = acct.pause_file(conf);
+    let rune_name = rune.as_deref().unwrap_or("");
+    let default = conf.capacity_pause();
     match verb {
         "paused" => {
-            let v = capacity::check_and_probe(conf, exec, now, &acct);
-            for l in &v.log {
-                eprintln!("{}", util::log_line(now, l));
+            let accts: Vec<capacity::Account> = if dirs.is_empty() { vec![capacity::Account { rune: rune_name, dir: None }] } else { dirs.iter().map(|d| capacity::Account { rune: rune_name, dir: Some(d) }).collect() };
+            let mut states = vec![];
+            for acct in &accts {
+                let v = capacity::check_and_probe(conf, exec, now, acct);
+                for l in &v.log {
+                    eprintln!("{}", util::log_line(now, l));
+                }
+                states.push(v.state);
             }
-            match v.state {
+            match capacity::open_across(&states) {
                 Paused::Open => 1,
                 Paused::Paused(n) => {
                     print!("{n}");
@@ -66,25 +86,33 @@ pub fn run(conf: &Conf, exec: &dyn Exec, now: i64, args: &[String]) -> i32 {
                 return 2;
             };
             let at: i64 = at.trim().parse().unwrap_or(0);
-            if let Some(line) = capacity::pause_set_in(&pause_file, acct.dir, &conf.ledger(), now, conf.capacity_backoff(), at, why) {
+            let dir = match write_dir(rune_name, &dirs, named_dir.as_deref()) {
+                Ok(d) => d,
+                Err(why) => {
+                    eprintln!("dwarf capacity: {why}");
+                    return 2;
+                }
+            };
+            let pause_file = capacity::pause_path(&default, rune_name, dir.as_deref());
+            if let Some(line) = capacity::pause_set_in(&pause_file, dir.as_deref(), &conf.ledger(), now, conf.capacity_backoff(), at, why) {
                 println!("{}", util::log_line(now, &line));
             }
             0
         }
         "pause-until" => {
-            let at = match capacity::read_pause_in(&pause_file, acct.dir) {
+            let at = match capacity::rune_pause_state(&default, rune_name, &dirs, now) {
                 crate::capacity::PauseState::Paused { until, .. } => until,
                 _ => 0,
             };
             print!("{at}");
             0
         }
-        "pause-why" => match capacity::pause_why_in(&pause_file, acct.dir) {
-            Some(w) => {
-                print!("{w}");
+        "pause-why" => match capacity::rune_pause_state(&default, rune_name, &dirs, now) {
+            capacity::PauseState::Paused { why, .. } if !why.is_empty() => {
+                print!("{why}");
                 0
             }
-            None => 1,
+            _ => 1,
         },
         "pauses" => {
             for (rune, until, why, dir) in capacity::rune_pauses(&conf.capacity_pause(), now) {
@@ -93,12 +121,13 @@ pub fn run(conf: &Conf, exec: &dyn Exec, now: i64, args: &[String]) -> i32 {
             0
         }
         "pause-clear" => {
-            let default = conf.capacity_pause();
             if args.iter().any(|a| a == "--all") {
                 let _ = std::fs::remove_file(&default);
-                let _ = std::fs::remove_dir_all(capacity::pause_path(&default, "", Some(std::path::Path::new(""))));
+                let _ = std::fs::remove_dir_all(capacity::pause_dir(&default));
             } else if let Some(r) = &rune {
-                let _ = std::fs::remove_file(capacity::pause_path(&default, r, Some(std::path::Path::new(""))));
+                for f in capacity::rune_files(&default, r) {
+                    let _ = std::fs::remove_file(f);
+                }
             } else {
                 let _ = std::fs::remove_file(&default);
             }
@@ -180,13 +209,13 @@ mod tests {
     }
 
     fn pauses_in(run: &Path) -> Vec<&'static str> {
-        ["capacity-pause", "capacity-pause.d/builder", "capacity-pause.d/skuld"].into_iter().filter(|f| run.join(f).exists()).collect()
+        ["capacity-pause", "capacity-pause.d/builder@%d", "capacity-pause.d/skuld@%d"].into_iter().filter(|f| run.join(f).exists()).collect()
     }
 
     fn resumed(a: &[&str]) -> Vec<&'static str> {
         let dir = testkit::TempDir::new("dwarf-capacity-resume");
         std::fs::create_dir_all(dir.path().join("capacity-pause.d")).unwrap();
-        for f in ["capacity-pause", "capacity-pause.d/builder", "capacity-pause.d/skuld"] {
+        for f in ["capacity-pause", "capacity-pause.d/builder@%d", "capacity-pause.d/skuld@%d"] {
             std::fs::write(dir.path().join(f), "9999999999 iso why\n/d\n").unwrap();
         }
         let mut vars = crate::tests::complete_vars();
@@ -200,8 +229,65 @@ mod tests {
     #[test_id(tqtrga0)]
     #[test]
     fn resume_lifts_the_pause_it_names_and_no_other() {
-        assert_eq!(resumed(&["pause-clear"]), ["capacity-pause.d/builder", "capacity-pause.d/skuld"], "bare resume lifts only the default");
-        assert_eq!(resumed(&["pause-clear", "--rune", "builder"]), ["capacity-pause", "capacity-pause.d/skuld"]);
+        assert_eq!(resumed(&["pause-clear"]), ["capacity-pause.d/builder@%d", "capacity-pause.d/skuld@%d"], "bare resume lifts only the default");
+        assert_eq!(resumed(&["pause-clear", "--rune", "builder"]), ["capacity-pause", "capacity-pause.d/skuld@%d"]);
         assert!(resumed(&["pause-clear", "--all"]).is_empty());
+    }
+
+    fn builder_on_two_directories(dir: &testkit::TempDir) -> (Conf, std::path::PathBuf, std::path::PathBuf) {
+        let toml = dir.path().join("over.toml");
+        let (a, b) = (dir.path().join("acc/a"), dir.path().join("acc/b"));
+        std::fs::write(&toml, format!("[persona.builder]\nmodel = \"m\"\nclaude_config_dir = [\"{}\", \"{}\"]\n", a.display(), b.display())).unwrap();
+        let mut vars = crate::tests::complete_vars();
+        vars.insert("SPIRA_RUN".into(), dir.path().display().to_string());
+        vars.insert("SPIRA_CAPACITY_PAUSE".into(), dir.path().join("capacity-pause").display().to_string());
+        vars.insert(spira_config::process::TOML_ENV.into(), format!("{}:{}", crate::tests::complete_vars()[spira_config::process::TOML_ENV], toml.display()));
+        (Conf::new(&crate::seam::Snapshot { vars, ..Default::default() }, Path::new("h/spira")), a, b)
+    }
+
+    fn write_pause(dir: &testkit::TempDir, rune: &str, account: &Path) {
+        let f = spira_config::claude_usage::pause_file(&dir.path().join("capacity-pause"), rune, account);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, format!("{} iso why\n{}\n", 1 + 60, account.display())).unwrap();
+    }
+
+    #[test_id(tvjnf57)]
+    #[test]
+    fn paused_answers_for_the_whole_list_open_while_one_directory_is_and_paused_when_none_is() {
+        let dir = testkit::TempDir::new("dwarf-capacity-paused-two");
+        let (conf, a, b) = builder_on_two_directories(&dir);
+        write_pause(&dir, "builder", &a);
+        assert_eq!(run(&conf, &NoExec, 1, &args(&["paused", "--rune", "builder"])), 1, "B is open");
+        write_pause(&dir, "builder", &b);
+        assert_eq!(run(&conf, &NoExec, 1, &args(&["paused", "--rune", "builder"])), 0, "both paused");
+    }
+
+    #[test_id(t1wdf7n)]
+    #[test]
+    fn pauses_lists_one_row_per_directory_and_pause_clear_removes_every_file_of_the_rune() {
+        let dir = testkit::TempDir::new("dwarf-capacity-clear-two");
+        let (conf, a, b) = builder_on_two_directories(&dir);
+        write_pause(&dir, "builder", &a);
+        write_pause(&dir, "builder", &b);
+        write_pause(&dir, "skuld", &a);
+        let rows = capacity::rune_pauses(&conf.capacity_pause(), 1);
+        assert_eq!(rows.iter().filter(|r| r.0 == "builder").map(|r| r.3.clone()).collect::<Vec<_>>(), [a.display().to_string(), b.display().to_string()]);
+        assert_eq!(run(&conf, &NoExec, 1, &args(&["pause-clear", "--rune", "builder"])), 0);
+        let left = capacity::rune_pauses(&conf.capacity_pause(), 1);
+        assert_eq!(left.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["skuld"]);
+    }
+
+    #[test_id(tqk5a0v)]
+    #[test]
+    fn pause_set_on_a_rune_with_two_directories_needs_dir_and_writes_only_that_directorys_file() {
+        let dir = testkit::TempDir::new("dwarf-capacity-two");
+        let (conf, a, b) = builder_on_two_directories(&dir);
+        assert_eq!(run(&conf, &NoExec, 1, &args(&["pause-set", "--rune", "builder", "99999999999", "why"])), 2, "no --dir names the list");
+        assert_eq!(run(&conf, &NoExec, 1, &args(&["pause-set", "--rune", "builder", "--dir", dir.path().join("acc/z").to_str().unwrap(), "99999999999", "why"])), 2);
+        assert!(!dir.path().join("capacity-pause.d").exists());
+        assert_eq!(run(&conf, &NoExec, 1, &args(&["pause-set", "--rune", "builder", "--dir", b.to_str().unwrap(), "99999999999", "why"])), 0);
+        let key = |d: &Path| spira_config::claude_usage::pause_file(&dir.path().join("capacity-pause"), "builder", d);
+        assert!(key(&b).exists() && !key(&a).exists());
+        assert_eq!(run(&conf, &NoExec, 1, &args(&["pause-until", "--rune", "builder"])), 0, "paused on one directory only: not paused");
     }
 }
