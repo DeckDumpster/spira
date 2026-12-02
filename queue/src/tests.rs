@@ -1195,6 +1195,7 @@ struct FLc {
     /// The rows an applied `abandon-batch` leaves behind; they become `moved_rows`.
     requeue_on_abandon: RefCell<std::collections::HashMap<String, LcBeadRow>>,
     certify_refused: Cell<bool>,
+    submit_only_refused: Cell<bool>,
     land_refused: Cell<Option<&'static str>>,
     /// Another landing records the batch first: the next record writes LANDED and is refused.
     landed_first: Cell<bool>,
@@ -1273,6 +1274,7 @@ impl Default for FLc {
             bead_rows: RefCell::default(),
             rows: RefCell::new(Ok(Vec::new())),
             certify_refused: Cell::new(false),
+            submit_only_refused: Cell::new(false),
             land_refused: Cell::new(None),
             landed_first: Cell::new(false),
             land_no_reply_once: Cell::new(false),
@@ -1844,6 +1846,9 @@ impl Lc for FLc {
         self.calls
             .borrow_mut()
             .push(format!("submit_only {bead} {tip}"));
+        if self.submit_only_refused.get() {
+            return Err((3, "refused".into()));
+        }
         Ok(())
     }
     fn retip(
@@ -5683,6 +5688,24 @@ fn local_submit_of_a_tag_input_mover_whose_image_is_absent_stays_submitted() {
 
 #[test_id(tpd3zy0)]
 #[test]
+fn local_submit_fails_when_spira_lc_refuses_to_leave_the_row_submitted() {
+    let t = local_submit_world(Some(ImageCheck::Absent("tagz".into())), "spira/deps.toml");
+    t.lc.submit_only_refused.set(true);
+    assert_eq!(t.run(&["submit", "spira/sp-a"]), 1);
+    assert!(t.err().contains("spira-lc submit refused for sp-a (rc=3)"), "{}", t.err());
+}
+
+#[test_id(teru4zt)]
+#[test]
+fn local_submit_with_an_unreadable_image_check_certifies_and_says_so() {
+    let t = local_submit_world(Some(ImageCheck::Unreadable("no round-vm".into())), "spira/deps.toml");
+    assert_eq!(t.run(&["submit", "spira/sp-a"]), 0, "{}", t.err());
+    assert!(t.lc.has("certify sp-a t1") && !t.lc.has("submit_only"));
+    assert!(t.err().contains("cannot check sp-a's testenv image (no round-vm)"), "{}", t.err());
+}
+
+#[test_id(tb665mo)]
+#[test]
 fn local_submit_certifies_when_the_image_is_present_or_no_tag_input_moves() {
     let t = local_submit_world(Some(ImageCheck::Present), "spira/testenv/Containerfile");
     assert_eq!(t.run(&["submit", "spira/sp-a"]), 0, "{}", t.err());
@@ -5691,7 +5714,7 @@ fn local_submit_certifies_when_the_image_is_present_or_no_tag_input_moves() {
     let t = local_submit_world(Some(ImageCheck::Absent("tagz".into())), "README.md");
     assert_eq!(t.run(&["submit", "spira/sp-a"]), 0, "{}", t.err());
     assert!(t.lc.has("certify sp-a t1"));
-    assert_eq!(count_calls(&t, "image-check"), 0);
+    assert!(!t.scripts.calls.borrow().iter().any(|c| c.starts_with("image-check")));
 }
 
 // covers: UC-landing-merge-queue-27
