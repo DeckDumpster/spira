@@ -24,10 +24,12 @@ fn unit_args(name: &str) -> Vec<String> {
     rest.split_whitespace().map(String::from).collect()
 }
 
-const PODMAN_ROOT: &str = "/metrics-podman-root";
+fn podman_root() -> String {
+    root().join("metrics-podman-root").display().to_string()
+}
 
 fn podman_run_with(args: &[String], flush: Option<&str>) -> Option<Vec<String>> {
-    podman_run_in(args, flush, Some(PODMAN_ROOT)).0
+    podman_run_in(args, flush, Some(&podman_root())).0
 }
 
 fn podman_run_in(args: &[String], flush: Option<&str>, podman_root: Option<&str>) -> (Option<Vec<String>>, Vec<String>) {
@@ -277,7 +279,7 @@ fn podman_calls_from_exec_stop(unit_name: &str, main_process: &str) -> String {
         .env("PODMAN_LOG", &log)
         .env("MAINPID", main.id().to_string())
         .env("SPIRA_METRICS_DATA", d.join("data"))
-        .env("SPIRA_METRICS_PODMAN_ROOT", PODMAN_ROOT)
+        .env("SPIRA_METRICS_PODMAN_ROOT", podman_root())
         .status()
         .unwrap();
     drop(main.stdin.take());
@@ -323,17 +325,20 @@ fn an_idle_part_reports_ready_to_systemd_itself() {
     }
 }
 
-const STORE_FLAGS: [&str; 4] = ["--root", "/metrics-podman-root/storage", "--runroot", "/metrics-podman-root/run"];
+fn store_flags() -> String {
+    let r = podman_root();
+    format!("--root {r}/storage --runroot {r}/run")
+}
 
 #[test_id(tm3s7qa)]
 #[test]
 fn every_metrics_podman_call_uses_the_metrics_store() {
     for (part, _) in PARTS {
-        let (run, all) = podman_run_in(&[part.to_string()], Some("5"), Some(PODMAN_ROOT));
+        let (run, all) = podman_run_in(&[part.to_string()], Some("5"), Some(&podman_root()));
         assert!(run.is_some(), "{part}");
         assert!(all.iter().any(|c| c.contains(" network ")), "{part}: {all:?}");
         for call in &all {
-            assert!(call.starts_with(&format!("{} ", STORE_FLAGS.join(" "))), "{part}: {call}");
+            assert!(call.starts_with(&format!("{} ", store_flags())), "{part}: {call}");
         }
     }
 }
@@ -356,7 +361,7 @@ fn each_store_unit_stop_reaches_the_metrics_store() {
     for (part, container) in PARTS {
         let n = format!("spira-metrics-{part}.service");
         let calls = podman_calls_from_exec_stop(&n, "conmon");
-        assert!(calls.starts_with(&format!("{} stop --ignore -t ", STORE_FLAGS.join(" "))), "{n}: {calls}");
+        assert!(calls.starts_with(&format!("{} stop --ignore -t ", store_flags())), "{n}: {calls}");
         assert!(calls.ends_with(&format!(" {container} ")), "{n}: {calls}");
     }
 }
