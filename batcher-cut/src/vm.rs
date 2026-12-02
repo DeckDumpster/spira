@@ -16,7 +16,7 @@ use batcher::core::{Id, Member, MergeResult};
 
 use crate::io::{self, Env, Repo};
 use batcher::drive::{DeadlineRed, FilterRed, MainEnd, MainKind, MainPoll, RoundRunner};
-use batcher::pathattr::{attribute, MemberPaths, Red, Verdict};
+use batcher::pathattr::{attribute_named, MemberPaths, Red, Verdict};
 
 /// Only these extensions may differ for a rerun to reuse the round's release binaries.
 fn binary_neutral(path: &str) -> bool {
@@ -855,7 +855,7 @@ fn phase_owner(
         own: vec![],
     };
     let paths = member_paths(members, changed);
-    match attribute(&[red], &paths) {
+    match attribute_named(&[red], &paths) {
         Verdict::Eject(owners) => owners,
         Verdict::Ambiguous(_) => vec![],
     }
@@ -2379,9 +2379,47 @@ mod tests {
         );
     }
 
+    #[test_id(tsonvpn)]
+    #[test]
+    fn a_red_unit_phase_naming_a_file_no_member_changed_names_no_member_though_one_touches_its_crate() {
+        let d = testkit::TempDir::new("vm-unit-crate-only");
+        let mk = |id: &str| Member {
+            id: id.to_string(),
+            tip: String::new(),
+            title: String::new(),
+            priority: None,
+            express: false,
+            base_fix: false,
+            certified_at: 0,
+            stack: BTreeMap::new(),
+            blocked_by: Vec::new(),
+            provisional: false,
+        };
+        let ms = vec![mk("sp-a"), mk("sp-b")];
+        let changed = BTreeMap::from([
+            (
+                "sp-a".to_string(),
+                vec!["spira-runtime/src/tasks/f/persona_archivist.rs".to_string()],
+            ),
+            ("sp-b".to_string(), vec!["docs/x.md".to_string()]),
+        ]);
+        fs::write(
+            d.path().join("unit.json"),
+            "{\"stage\":\"unit-tests\",\"verdict\":\"red\"}",
+        )
+        .unwrap();
+        fs::write(
+            d.path().join("unit-tests.out"),
+            "FAIL spira-runtime wiki_git::bounded_tests::bounded::ttos16a\nthread 'wiki_git::bounded_tests::bounded::ttos16a' panicked at spira-runtime/src/wiki_git.rs:248:118:\ntimed out after 8458 ms (deadline 5s)\n",
+        )
+        .unwrap();
+        let red = filter_red_in(d.path(), &ms, &changed, &[], &[]).unwrap();
+        assert!(red.named.is_empty(), "{:?}", red.named);
+    }
+
     #[test_id(tytpt7y)]
     #[test]
-    fn a_red_integration_phase_naming_a_test_file_names_the_one_member_that_touches_its_crate() {
+    fn a_red_integration_phase_naming_a_test_file_no_member_changed_names_no_member() {
         let d = testkit::TempDir::new("vm-integration-red");
         let mk = |id: &str| Member {
             id: id.to_string(),
@@ -2405,7 +2443,7 @@ mod tests {
             "{\"stage\":\"integration-tests\",\"verdict\":\"red\"}",
         )
         .unwrap();
-        fs::write(d.path().join("integration-tests.out"), "thread 'main' panicked at round-vm/tests/unit_deadline_real.rs:39:5:\nerror: the package 'tiny' does not contain this feature: integration\n").unwrap();
+        fs::write(d.path().join("integration-tests.out"), "thread 'main' panicked at round-vm/tests/unit_cov_real.rs:39:5:\nerror: the package 'tiny' does not contain this feature: integration\n").unwrap();
         let red = filter_red_in(d.path(), &ms, &changed, &[], &[]).unwrap();
         assert_eq!(
             (
@@ -2415,7 +2453,7 @@ mod tests {
                     .map(|(i, _)| i.as_str())
                     .collect::<Vec<_>>()
             ),
-            ("integration-tests", vec!["sp-a"])
+            ("integration-tests", Vec::<&str>::new())
         );
     }
 
@@ -2454,7 +2492,7 @@ mod tests {
             filter_red_in(d.path(), &ms, &changed, &[], &[]).unwrap().named.len()
         };
         assert_eq!(named("watchtower/tests/conditions_on_store.rs"), 0);
-        assert_eq!(named("spira-lc/src/lib.rs"), 1);
+        assert_eq!(named("spira-lc/tests/serve_memory.rs"), 1);
     }
 
     #[test_id(tbmqskg)]

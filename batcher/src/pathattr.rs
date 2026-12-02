@@ -134,7 +134,7 @@ fn glob(pat: &str, s: &str) -> bool {
     true
 }
 
-fn row(red: &Red, members: &[MemberPaths]) -> Row {
+fn row(red: &Red, members: &[MemberPaths], named_only: bool) -> Row {
     let tokens = named_paths(&red.evidence);
     let mut candidates: BTreeMap<Id, Vec<String>> = BTreeMap::new();
     for m in members {
@@ -147,7 +147,7 @@ fn row(red: &Red, members: &[MemberPaths]) -> Row {
             candidates.insert(m.id.clone(), hit.into_iter().cloned().collect());
         }
     }
-    if candidates.is_empty() {
+    if candidates.is_empty() && !named_only {
         let crates: BTreeSet<&str> = tokens.iter().filter_map(|t| crate_dir(t)).collect();
         for m in members {
             let hit: BTreeSet<&String> = m
@@ -160,7 +160,7 @@ fn row(red: &Red, members: &[MemberPaths]) -> Row {
             }
         }
     }
-    if candidates.is_empty() {
+    if candidates.is_empty() && !named_only {
         for m in members {
             let hit: BTreeSet<&String> = m
                 .paths
@@ -179,7 +179,15 @@ fn row(red: &Red, members: &[MemberPaths]) -> Row {
 }
 
 pub fn attribute(reds: &[Red], members: &[MemberPaths]) -> Verdict {
-    let rows: Vec<Row> = reds.iter().map(|r| row(r, members)).collect();
+    verdict(reds.iter().map(|r| row(r, members, false)).collect())
+}
+
+/// Only members whose own changed paths the evidence names: a red naming none is left to rerun attribution.
+pub fn attribute_named(reds: &[Red], members: &[MemberPaths]) -> Verdict {
+    verdict(reds.iter().map(|r| row(r, members, true)).collect())
+}
+
+fn verdict(rows: Vec<Row>) -> Verdict {
     if rows.is_empty() || rows.iter().any(|r| r.candidates.len() != 1) {
         return Verdict::Ambiguous(rows);
     }
