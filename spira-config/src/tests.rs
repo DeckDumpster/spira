@@ -468,8 +468,9 @@
         let dir = testkit::TempDir::new("archivist-signin");
         let file = dir.join("spira.toml");
         std::fs::write(&file, "[spira]\nid_prefix = \"sp\"\n").unwrap();
-        set_paths_in_file(&file, &[("persona.archivist.claude_config_dir", "/abs/dir")]).unwrap();
-        assert!(std::fs::read_to_string(&file).unwrap().contains("claude_config_dir = \"/abs/dir\""));
+        let acct = dir.join("acct").display().to_string();
+        set_paths_in_file(&file, &[("persona.archivist.claude_config_dir", acct.as_str())]).unwrap();
+        assert!(std::fs::read_to_string(&file).unwrap().contains(&format!("claude_config_dir = \"{acct}\"")));
     }
 
     #[test_id(t8tynog)]

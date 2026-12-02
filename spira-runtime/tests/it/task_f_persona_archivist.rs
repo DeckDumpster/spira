@@ -217,8 +217,8 @@ fn archivist_env(dir: Option<&str>) -> archivist::config::Env {
 #[test_id(tk3m9qa)]
 #[test]
 fn the_brief_env_carries_the_archivists_own_sign_in_only_when_it_has_one() {
-    let with = unit_env(&prepared(), &archivist_env(Some("/acct/archivist")));
-    assert!(with.contains(&("CLAUDE_CONFIG_DIR".to_string(), "/acct/archivist".to_string())), "{with:?}");
+    let with = unit_env(&prepared(), &archivist_env(Some("acct/archivist")));
+    assert!(with.contains(&("CLAUDE_CONFIG_DIR".to_string(), "acct/archivist".to_string())), "{with:?}");
     let without = unit_env(&prepared(), &archivist_env(None));
     assert!(!without.iter().any(|(k, _)| k == "CLAUDE_CONFIG_DIR"), "{without:?}");
 }

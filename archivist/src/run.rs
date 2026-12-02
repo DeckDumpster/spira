@@ -780,7 +780,7 @@ mod tests {
     #[test_id(twcpwpk)]
     #[test]
     fn archive_hands_the_session_the_configured_sign_in_directory() {
-        for dir in [Some(PathBuf::from("/acct/archivist")), None] {
+        for dir in [Some(PathBuf::from("acct/archivist")), None] {
             let tmp = testkit::TempDir::new("archivist-signin");
             let arc = tmp.join("archivist");
             std::fs::create_dir_all(arc.join("cwd")).unwrap();
