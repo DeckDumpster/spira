@@ -203,3 +203,22 @@ fn a_boot_keeps_the_run_and_leaves_the_queue_to_the_next_observe() {
     let after = carry_after(&r);
     assert_eq!(after, Carry { queue: vec![], ..before });
 }
+
+fn prepared() -> archivist::run::Prepared {
+    archivist::run::Prepared { sysfile: "sys".into(), taskfile: "task".into(), task: String::new(), logf: "log".into(), timeout_secs: 60, timeout_count: 0, before: None, guards: vec![], live: None }
+}
+
+fn archivist_env(dir: Option<&str>) -> archivist::config::Env {
+    archivist::config::from_lookup(&|k| Ok(if k.contains("EVERY") || k.contains("IDLE") || k.contains("TIMEOUT") || k.contains("PER_PASS") || k.contains("RETRIES") || k.contains("BACKOFF") || k.contains("CTX") { "1".to_string() } else { "x".to_string() }))
+        .map(|e| archivist::config::Env { claude_config_dir: dir.map(Into::into), wiki: None, ..e })
+        .unwrap()
+}
+
+#[test_id(tk3m9qa)]
+#[test]
+fn the_brief_env_carries_the_archivists_own_sign_in_only_when_it_has_one() {
+    let with = unit_env(&prepared(), &archivist_env(Some("acct/archivist")));
+    assert!(with.contains(&("CLAUDE_CONFIG_DIR".to_string(), "acct/archivist".to_string())), "{with:?}");
+    let without = unit_env(&prepared(), &archivist_env(None));
+    assert!(!without.iter().any(|(k, _)| k == "CLAUDE_CONFIG_DIR"), "{without:?}");
+}

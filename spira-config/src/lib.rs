@@ -818,11 +818,13 @@ pub struct Lease {
 }
 
 /// `[persona.<name>]` — a rune, cut down to what the harness itself reads to call and
-/// dispatch it. `model` is the one field with no sensible default: a dwarf called under
-/// no model is not a cheaper dwarf, it is a dead one, so it is required.
+/// dispatch it. `model` has no sensible default: a dwarf called under no model is not a
+/// cheaper dwarf, it is a dead one. A table that only names a sign-in (archivist, sentinel)
+/// carries none, and a called rune with none is refused by its reader.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PersonaSection {
+    #[serde(default)]
     pub model: String,
     #[serde(default)]
     pub tools: Vec<String>,
@@ -975,7 +977,7 @@ fn require_roster_declares_models(root: &toml::Value) -> Result<(), String> {
     Ok(())
 }
 
-const PERSONAS_NOT_STARTED_BY_DWARF: &[&str] = &["concierge", "archivist"];
+const PERSONAS_NOT_STARTED_BY_DWARF: &[&str] = &["concierge"];
 
 /// `persona.<name>.claude_config_dir` must be absolute and name a rune that dwarf starts.
 fn require_claude_config_dirs_usable(root: &toml::Value) -> Result<(), String> {

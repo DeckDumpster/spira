@@ -22,6 +22,7 @@ pub struct AgentSpec<'a> {
     pub logfile: &'a Path,
     pub cwd: &'a Path,
     pub mail_from: &'a str,
+    pub claude_config_dir: Option<&'a Path>,
 }
 
 pub trait Seam {
@@ -67,6 +68,13 @@ pub const DIGEST_FROM: &str = "Archivist <archivist@spira>";
 pub struct RealSeam {
     pub lib_sh: PathBuf,
     pub meter: ctx_meter::Config,
+    pub own_dir: Option<PathBuf>,
+}
+
+/// The pause an archivist refusal is recorded in and read from: its own file once it has its
+/// own sign-in, the default one otherwise.
+pub fn pause_file(default: &Path, own: Option<&Path>) -> PathBuf {
+    dwarf::capacity::pause_path(default, crate::config::RUNE, own)
 }
 
 impl RealSeam {
@@ -77,7 +85,8 @@ impl RealSeam {
     /// applied.
     fn capacity_pause_file(&self, run: &str) -> PathBuf {
         let v = self.conf("SPIRA_CAPACITY_PAUSE");
-        if v.is_empty() { PathBuf::from(run).join("capacity-pause") } else { PathBuf::from(v) }
+        let default = if v.is_empty() { PathBuf::from(run).join("capacity-pause") } else { PathBuf::from(v) };
+        pause_file(&default, self.own_dir.as_deref())
     }
     fn capacity_backoff(&self) -> i64 {
         self.conf("SPIRA_CAPACITY_BACKOFF").trim().parse().unwrap_or(900)
@@ -129,7 +138,7 @@ impl Seam for RealSeam {
             }
         };
         let now = dwarf::util::now_epoch();
-        match dwarf::capacity::pause_state(&self.capacity_pause_file(&run), now) {
+        match dwarf::capacity::pause_state_in(&self.capacity_pause_file(&run), self.own_dir.as_deref(), now) {
             dwarf::capacity::PauseState::Paused { until, .. } => Some(until - now),
             // Fail closed (never "OK"/None on an unreadable file — wave4-decomposition.md
             // (c)3): treat as paused for at least one backoff interval, never as open.
@@ -146,7 +155,7 @@ impl Seam for RealSeam {
         let pause = self.capacity_pause_file(&run);
         let ledger = PathBuf::from(&run).join("dwarf-ledger.log");
         let now = dwarf::util::now_epoch();
-        let _ = dwarf::capacity::pause_set(&pause, &ledger, now, self.capacity_backoff(), at, why);
+        let _ = dwarf::capacity::pause_set_in(&pause, self.own_dir.as_deref(), &ledger, now, self.capacity_backoff(), at, why);
     }
 
     fn capacity_reset_at(&self, logfile: &Path) -> Option<i64> {
@@ -228,6 +237,10 @@ impl Seam for RealSeam {
         if let Some(w) = spec.wiki_dir {
             c.env("SPIRA_WIKI", w);
         }
+        if let Some(d) = spec.claude_config_dir {
+            let (k, v) = dwarf::restrict::sign_in_pair(d);
+            c.env(k, v);
+        }
         c.current_dir(spec.cwd)
             .env("SPIRA_MAIL_FROM", spec.mail_from)
             // The persona `work` sends to the broker (sp-st0mm): the archivist is bound to no
@@ -284,6 +297,14 @@ pub fn locate_home(env_home: Option<&str>, exe: &Path) -> Option<PathBuf> {
 mod tests {
     use super::*;
 
+    #[test_id(t0a9ktr)]
+    #[test]
+    fn the_archivists_pause_is_its_own_file_only_once_it_has_its_own_sign_in() {
+        let default = Path::new("run/capacity-pause");
+        assert_eq!(pause_file(default, Some(Path::new("acct"))), Path::new("run/capacity-pause.d/archivist"));
+        assert_eq!(pause_file(default, None), default);
+    }
+
     #[test_id(tj1n8o9)]
     #[test]
     fn the_real_seam_measures_a_transcript_in_process_with_the_runs_thresholds() {
@@ -292,7 +313,7 @@ mod tests {
         let tp = dir.join("s1.jsonl");
         std::fs::write(&tp, (0..3).map(row).collect::<String>()).unwrap();
         let meter = ctx_meter::Config { warn: 300_000, high: 900_000, limit: 2_000_000, projects: dir.join("projects"), run: dir.join("run"), scheduler_socket: Default::default(), status: Default::default(), idle: 7, hhmm: ctx_meter::fmt::local_hhmm };
-        let seam = RealSeam { lib_sh: dir.join("lib.sh"), meter };
+        let seam = RealSeam { lib_sh: dir.join("lib.sh"), meter, own_dir: None };
         let env = seam.ctx_meter_env(&tp);
         assert_eq!(env.get("SP_CTX_NOW").map(String::as_str), Some("253000"));
         assert_eq!(env.get("SP_CTX_TURNS").map(String::as_str), Some("3"));
@@ -319,6 +340,7 @@ pub mod fake {
         pub digest_accepts: RefCell<bool>,
         pub agent_rc: RefCell<i32>,
         pub agent_calls: RefCell<Vec<String>>,
+        pub agent_dirs: RefCell<Vec<Option<PathBuf>>>,
         pub today_value: RefCell<String>,
         pub agent_writes: RefCell<Vec<(PathBuf, String)>>,
     }
@@ -359,6 +381,7 @@ pub mod fake {
         }
         fn run_agent(&self, spec: &AgentSpec) -> i32 {
             self.agent_calls.borrow_mut().push(spec.task_stdin.to_string());
+            self.agent_dirs.borrow_mut().push(spec.claude_config_dir.map(Path::to_path_buf));
             for (p, text) in self.agent_writes.borrow().iter() {
                 std::fs::write(p, text).unwrap();
             }
