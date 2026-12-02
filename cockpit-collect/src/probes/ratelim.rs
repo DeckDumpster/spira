@@ -13,6 +13,7 @@ use super::{push, Kv};
 use crate::io;
 use ports::state::{replace_if_changed, Unchanged};
 use serde_json::Value;
+use spira_config::claude_usage::{event_windows, offer, Held};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -30,64 +31,6 @@ const KEYS: &[&str] = &[
 
 fn all_question_marks() -> Kv {
     KEYS.iter().map(|k| (k.to_string(), "?".to_string())).collect()
-}
-
-struct Window {
-    util: Option<f64>,
-    reset: Option<i64>,
-}
-
-fn win_vals(w: &Value, now: i64) -> Window {
-    let u = w.get("utilization").and_then(|v| if v.is_boolean() { None } else { v.as_f64() });
-    let r = w.get("resetsAt").and_then(|v| if v.is_boolean() { None } else { v.as_f64() });
-    match (u, r) {
-        (Some(u), Some(r)) if (0.0..=1.0).contains(&u) && (r as i64) > now => Window { util: Some(u), reset: Some(r as i64) },
-        _ => Window { util: None, reset: None },
-    }
-}
-
-#[derive(Clone, Copy)]
-struct Held {
-    util: f64,
-    reset: i64,
-    observed_at: i64,
-}
-
-impl Held {
-    fn to_json(self) -> Value {
-        serde_json::json!({"util": self.util, "resets_at": self.reset, "observed_at": self.observed_at})
-    }
-
-    fn from_json(v: &Value) -> Option<Held> {
-        Some(Held { util: v.get("util")?.as_f64()?, reset: v.get("resets_at")?.as_i64()?, observed_at: v.get("observed_at")?.as_i64()? })
-    }
-}
-
-/// A trace written to last may hold an old event, and events carry no time. Utilization only
-/// rises inside a window, so the current reading is the highest one of the latest window.
-/// Answers whether `raw` was a reading at all.
-fn offer(held: &mut Option<Held>, raw: &Value, observed_at: i64, now: i64) -> bool {
-    let Window { util: Some(util), reset: Some(reset) } = win_vals(raw, now) else { return false };
-    match held {
-        Some(h) if (reset, util) < (h.reset, h.util) => {}
-        Some(h) if (reset, util) == (h.reset, h.util) => h.observed_at = h.observed_at.max(observed_at),
-        _ => *held = Some(Held { util, reset, observed_at }),
-    }
-    true
-}
-
-/// The `(five_hour, seven_day)` windows of one trace line that is a `rate_limit_event`.
-fn event_windows(line: &[u8]) -> Option<(Option<Value>, Option<Value>)> {
-    const MARK: &[u8] = b"\"rate_limit_event\"";
-    if !line.windows(MARK.len()).any(|w| w == MARK) {
-        return None;
-    }
-    let d: Value = serde_json::from_slice(line.trim_ascii()).ok()?;
-    if d.get("type").and_then(Value::as_str) != Some("rate_limit_event") {
-        return None;
-    }
-    let uw = d.get("rate_limit_info")?.get("unifiedWindows")?;
-    Some((uw.get("five_hour").cloned(), uw.get("seven_day").cloned()))
 }
 
 /// The traces as followed so far, and the reading held for each window.
@@ -445,6 +388,7 @@ fn ratelim_in(held: &Mutex<Option<Follower>>, run: &Path, prefix: &str, now: i64
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spira_config::claude_usage::win_vals;
 
     fn pass_in(held: &Mutex<Option<Follower>>, run: &Path, now: i64) -> Kv {
         ratelim_in(held, run, "sp", now)
