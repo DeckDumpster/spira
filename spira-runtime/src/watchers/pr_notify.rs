@@ -6,7 +6,9 @@
 //! only DEPLOY FAILED and NOT LIVE are notes to the operator. Each tick asks the world
 //! for one snapshot; the decision over snapshot and carried state is `decide`, which does no IO.
 //! Topic: a condition, retained on `watch/pr-notify/<repo>` from a failed deploy until a later
-//! one succeeds.
+//! one succeeds; and, for the home repo, the newest completed daily acceptance run on main when it
+//! did not succeed, held as `ACCEPTANCE RED` with its failure lines until a later run succeeds. The
+//! same failure lines on a later red run are the same condition; different ones replace it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -105,6 +107,12 @@ pub struct RepoCarry {
     /// The newest deploy run given a verdict, green or red.
     #[serde(default)]
     pub deploy_run_judged: u64,
+    /// The newest daily acceptance run given a verdict.
+    #[serde(default)]
+    pub acceptance_run_judged: u64,
+    /// The red daily acceptance run no later run has replaced.
+    #[serde(default)]
+    pub acceptance_red: Option<Red>,
 }
 
 /// `at` is when its commit was queued. `lines` are the run's failure annotations, or the one
@@ -157,6 +165,9 @@ pub struct Run {
     pub url: String,
     #[serde(default)]
     pub id: u64,
+    /// The commit the run ran at, where the listing names it.
+    #[serde(default)]
+    pub sha: String,
     /// The run's failure annotations, for a run that did not succeed.
     #[serde(default)]
     pub failed: Vec<String>,
@@ -191,6 +202,9 @@ pub struct RepoObs {
     /// The home repo, which gets no deploy verdict.
     #[serde(default)]
     pub home: bool,
+    /// The newest completed daily acceptance run, for the home repo; `None` is a forge that did not answer.
+    #[serde(default)]
+    pub acceptance: Option<DeployRun>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -480,6 +494,27 @@ fn red_line(repo: &str, red: &Red) -> String {
     format!("{head} {why} {}", red.url)
 }
 
+fn acceptance_judged(run: &Run, now: u64, rc: &mut RepoCarry) {
+    if run.id <= rc.acceptance_run_judged {
+        return;
+    }
+    rc.acceptance_run_judged = run.id;
+    rc.acceptance_red = (run.conclusion != "success").then(|| {
+        let lines = match &run.unread {
+            Some(why) => vec![format!("the run's failure lines could not be read: {why}")],
+            None => run.failed.clone(),
+        };
+        Red { sha: run.sha.clone(), url: run.url.clone(), lines, at: now }
+    });
+}
+
+fn acceptance_line(repo: &str, red: &Red) -> String {
+    let head = format!("ACCEPTANCE RED [{repo}] {}:", short(&red.sha));
+    let mut why = if red.lines.is_empty() { "no failure annotation on the run".to_string() } else { red.lines.join("; ").replace(['\n', '\r'], " ") };
+    watch_topics::cut(&mut why, watch_topics::LINE_BYTES.saturating_sub(head.len() + red.url.len() + 2 + '…'.len_utf8()));
+    format!("{head} {why} {}", red.url)
+}
+
 /// Says what was observed instead of a run. It is no PR topic state.
 fn not_live(repo: &str, d: &Deploy, observed: &str, obs: &RepoObs, say: &mut Said) {
     let commit = short(&d.sha);
@@ -506,11 +541,16 @@ pub fn decide(cfg: &PrNotify, carry: &Carry, snap: &Snapshot, now: u64) -> (Carr
             follow_tip(obs, now, &mut rc);
         }
         deploys(repo, obs, now, cfg.deploy_giveup_secs, &mut rc, &mut say);
+        if let Some(DeployRun::Completed(run)) = &obs.acceptance {
+            acceptance_judged(run, now, &mut rc);
+        }
         c.repos.insert(repo.clone(), rc);
     }
     c.repos.retain(|repo, _| snap.repos.iter().any(|(observed, _)| observed == repo));
     let red = c.repos.iter().filter_map(|(repo, rc)| rc.deploy_red.as_ref().map(|red| (repo, red)));
-    let held = red.map(|(repo, red)| c.watch.kept(&format!("deploy-failed/{}", red.sha), repo, || red_line(repo, red))).collect();
+    let mut held: Vec<_> = red.map(|(repo, red)| c.watch.kept(&format!("deploy-failed/{}", red.sha), repo, || red_line(repo, red))).collect();
+    let acceptance = c.repos.iter().filter_map(|(repo, rc)| rc.acceptance_red.as_ref().map(|red| (repo, red)));
+    held.extend(acceptance.map(|(repo, red)| c.watch.kept(&format!("acceptance-red/{}", watch_topics::digest_id("acc", &red.lines.join("\n"))), repo, || acceptance_line(repo, red))));
     say.watch = c.watch.pass(NAME, held, now * 1000);
     (c, say)
 }
@@ -774,6 +814,59 @@ mod tests {
         let (c, _) = decide(&cfg(), &carry, &one(answered(NEW, ran(20, "success"))), 1100);
         let (c, say) = decide(&cfg(), &c, &one(answered(OLD, ran(10, "failure"))), 1110);
         assert_eq!((say.watch, c.repos["r"].deploy_red.clone(), say.notes.len()), (None, None, 1), "the note is still sent");
+    }
+
+    fn acceptance(id: u64, conclusion: &str, lines: &[&str]) -> RepoObs {
+        let run = Run { id, sha: "fedcba9876543210".into(), conclusion: conclusion.into(), url: "http://acc".into(), failed: lines.iter().map(|l| l.to_string()).collect(), ..Run::default() };
+        RepoObs { home: true, acceptance: Some(DeployRun::Completed(run)), ..open(vec![]) }
+    }
+
+    #[test_id(thj7o5z)]
+    #[test]
+    fn a_red_acceptance_run_holds_one_condition_with_its_failure_lines() {
+        let (_, say) = decide(&cfg(), &Carry::default(), &one(acceptance(5, "failure", &["FAIL: a", "FAIL: b"])), 1000);
+        let change = published(&say);
+        assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>(), change.clear.len()), ("watch/pr-notify", vec!["r"], 0));
+        assert_eq!(change.set["r"].text, "ACCEPTANCE RED [r] fedcba987: FAIL: a; FAIL: b http://acc");
+        assert!(say.notes.is_empty());
+    }
+
+    #[test_id(tlxadrl)]
+    #[test]
+    fn the_same_failures_on_a_later_red_run_keep_the_condition_without_a_new_delivery() {
+        let (c, first) = decide(&cfg(), &Carry::default(), &one(acceptance(5, "failure", &["FAIL: a"])), 1000);
+        assert!(first.watch.is_some());
+        let (c, say) = decide(&cfg(), &c, &one(acceptance(6, "failure", &["FAIL: a"])), 1090);
+        assert_eq!(say.watch, None);
+        assert_eq!(c.repos["r"].acceptance_run_judged, 6);
+    }
+
+    #[test_id(tbp4mhd)]
+    #[test]
+    fn different_failures_replace_the_condition() {
+        let (c, _) = decide(&cfg(), &Carry::default(), &one(acceptance(5, "failure", &["FAIL: a"])), 1000);
+        let (_, say) = decide(&cfg(), &c, &one(acceptance(6, "failure", &["FAIL: b"])), 1090);
+        let change = published(&say);
+        assert_eq!(change.set["r"].text, "ACCEPTANCE RED [r] fedcba987: FAIL: b http://acc");
+    }
+
+    #[test_id(t681y14)]
+    #[test]
+    fn a_later_green_run_clears_the_condition() {
+        let (c, _) = decide(&cfg(), &Carry::default(), &one(acceptance(5, "failure", &["FAIL: a"])), 1000);
+        let (c, say) = decide(&cfg(), &c, &one(acceptance(6, "success", &[])), 1090);
+        assert_eq!(published(&say).clear, ["r"]);
+        assert_eq!(c.repos["r"].acceptance_red, None);
+    }
+
+    #[test_id(tv1oc6z)]
+    #[test]
+    fn an_unanswered_forge_keeps_the_last_judgement() {
+        let (c, _) = decide(&cfg(), &Carry::default(), &one(acceptance(5, "failure", &["FAIL: a"])), 1000);
+        for obs in [RepoObs { home: true, acceptance: None, ..open(vec![]) }, RepoObs { home: true, acceptance: Some(DeployRun::NotYet), ..open(vec![]) }] {
+            let (after, say) = decide(&cfg(), &c, &one(obs), 1090);
+            assert_eq!((say.watch, after.repos["r"].acceptance_red.is_some()), (None, true));
+        }
     }
 
     fn ran(id: u64, conclusion: &str) -> DeployRun {

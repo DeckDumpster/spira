@@ -15,7 +15,7 @@ use crate::forge::{self, slug, Forge};
 use crate::watchers::asks;
 use cockpit_ops::resolve::work_beads;
 use crate::watchers::cr_cadence;
-use crate::forge::{deploy_run_from, failure_lines_from, Get};
+use crate::forge::{acceptance_run_from, deploy_run_from, failure_lines_from, Get};
 use crate::watchers::pr_notify::{self, DeployRun, RepoObs};
 use crate::watchers::design_asks::{self, Page};
 use crate::hunk;
@@ -162,7 +162,9 @@ pub fn pr_snapshot_from(records: &RecordedPrs, targets: &[PrTarget], forge: &For
         if let Some(slug) = &t.slug {
             obs.slug = slug.clone();
             observe_prs(records, t, slug, forge, &prev, &mut obs);
-            if !t.home {
+            if t.home {
+                obs.acceptance = acceptance_run_judged(&|caller, path| forge.try_get(caller, path), slug).ok();
+            } else {
                 let moved = t.tip.as_deref().filter(|tip| prev.moved_to(tip));
                 for sha in prev.deploys.iter().map(|d| d.sha.as_str()).chain(moved) {
                     let Ok(run) = judged_run(&|caller, path| forge.try_get(caller, path), slug, sha) else { continue };
@@ -182,7 +184,15 @@ pub fn pr_snapshot_from(records: &RecordedPrs, targets: &[PrTarget], forge: &For
 
 /// The listed deploy run of a commit, with its failure lines when it did not succeed.
 fn judged_run(get: &Get, slug: &str, sha: &str) -> Result<DeployRun, String> {
-    let mut listed = deploy_run_from(get, slug, sha)?;
+    with_failure_lines(get, slug, deploy_run_from(get, slug, sha)?)
+}
+
+/// The newest completed daily acceptance run, with its failure lines when it did not succeed.
+fn acceptance_run_judged(get: &Get, slug: &str) -> Result<DeployRun, String> {
+    with_failure_lines(get, slug, acceptance_run_from(get, slug)?)
+}
+
+fn with_failure_lines(get: &Get, slug: &str, mut listed: DeployRun) -> Result<DeployRun, String> {
     if let DeployRun::Completed(run) = &mut listed {
         if run.conclusion != "success" {
             match failure_lines_from(get, slug, run.id) {
@@ -1870,6 +1880,21 @@ mod pr_snapshot_tests {
         assert!(seen[1].starts_with("get /repos/o/r/check-runs/12/annotations?"), "{}", seen[1]);
         let (api, _seen) = stub(vec![answer("200 OK", "", JOBS), answer("500 Internal Server Error", "", "{}")]);
         assert!(forge_at(api).failure_lines("o/r", 9).is_err());
+    }
+
+    #[test_id(tjg4t5u)]
+    #[test]
+    fn acceptance_run_reads_the_newest_completed_daily_run_and_its_failure_lines() {
+        let runs = r#"{"workflow_runs":[{"id":9,"status":"completed","conclusion":"failure","html_url":"http://u","head_sha":"abc"}]}"#;
+        let (api, seen) = stub(vec![answer("200 OK", "", runs), answer("200 OK", "", JOBS), answer("200 OK", "", ANNOTATIONS), answer("404 Not Found", "", "{}"), answer("200 OK", "", r#"{"workflow_runs":[]}"#)]);
+        let forge = forge_at(api);
+        let get = |caller: &str, path: &str| forge.try_get(caller, path);
+        let Ok(DeployRun::Completed(run)) = acceptance_run_judged(&get, "o/r") else { panic!("no completed run") };
+        assert_eq!((run.id, run.sha.as_str(), run.failed), (9, "abc", vec!["apply-mcp.sh failed (exit 1)".to_string(), "Process completed with exit code 1.".to_string()]));
+        assert_eq!(forge.acceptance_run("o/r"), Ok(DeployRun::NoWorkflow));
+        assert_eq!(forge.acceptance_run("o/r"), Ok(DeployRun::NotYet));
+        let seen = seen.join().unwrap();
+        assert!(seen[0].starts_with("get /repos/o/r/actions/workflows/acceptance-daily.yml/runs?branch=main&status=completed&per_page=1"), "{}", seen[0]);
     }
 
     /// What `judged_run` answers over a forge that serves `jobs` and `annotations`, and the paths it asked.
