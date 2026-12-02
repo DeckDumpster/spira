@@ -433,6 +433,22 @@ fn a_hand_landing_given_a_worktree_builds_nothing() {
     assert!(build_calls(&t).is_empty());
 }
 
+#[test_id(tl6bugv)]
+#[test]
+fn a_hand_landing_of_a_release_tree_builds_nothing() {
+    let (t, _keep) = certified_harness_world();
+    let rel = t.s().releases.clone().unwrap();
+    t.git.ancestor("r0", TIP);
+    t.git.trees.borrow_mut().insert("r0".into(), T1.into());
+    fs::create_dir_all(rel.join("r0/bin")).unwrap();
+    testkit::write_exe(rel.join("r0/bin/release"), "#!/bin/sh\n");
+    assert_eq!(hand_land(&t, &["--dry-run"]), 0, "{}", t.err());
+    assert!(!t.out().contains("will build the release"), "{}", t.out());
+    assert_eq!(hand_land(&t, &["--round", "wait"]), 0, "{}", t.err());
+    assert!(build_calls(&t).is_empty());
+    assert_eq!(t.landed_ref().as_deref(), Some(TIP));
+}
+
 #[test_id(tkwu8t2)]
 #[test]
 fn a_refused_landing_step_exits_non_zero_and_says_the_bead_did_not_land() {

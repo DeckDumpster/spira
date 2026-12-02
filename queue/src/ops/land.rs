@@ -82,6 +82,52 @@ pub fn lent_bins(
     Ok(Some(bin))
 }
 
+/// The `bin/` of a release whose tree is `head`'s: the tested build of exactly that tree
+/// (law-deploy-the-tested-artifacts). The release in force is tried first. `Ok(None)` when
+/// landing `repo` publishes no release.
+pub fn tree_bins(
+    w: &World,
+    s: &crate::ports::Settings,
+    repo: &str,
+    path: &Path,
+    head: &str,
+) -> Result<Option<PathBuf>, String> {
+    if !ships_release(s, repo) {
+        return Ok(None);
+    }
+    let Some(releases) = s.releases.as_deref() else {
+        return Ok(None);
+    };
+    let Some(tree) = w.git.rev_parse(path, &format!("{head}^{{tree}}")) else {
+        return Err(format!("cannot resolve {head}^{{tree}}"));
+    };
+    let current = fs::read_link(releases.join("current"))
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
+    let mut names: Vec<String> = fs::read_dir(releases)
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n != "current")
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    if let Some(c) = current {
+        names.retain(|n| *n != c);
+        names.insert(0, c);
+    }
+    for name in names {
+        let bin = releases.join(&name).join("bin");
+        if w.git.rev_parse(path, &format!("{name}^{{tree}}")).as_deref() == Some(tree.as_str())
+            && super::simple::is_executable(&bin.join("release"))
+        {
+            return Ok(Some(bin));
+        }
+    }
+    Err(format!("no release has {head}'s tree {tree}"))
+}
+
 /// True when landing `repo` publishes a release: it is the harness and a release is in force.
 pub fn ships_release(s: &crate::ports::Settings, repo: &str) -> bool {
     repo == s.home_repo
@@ -819,27 +865,40 @@ fn deploy_plan(
 ) -> Result<super::deploy::Plan, String> {
     let bins = match bins {
         Some(b) => b,
-        None => match lent_bins(w, s, &s.home_repo, repo, head) {
-            Ok(Some(dir)) => {
-                let rel = dir
-                    .parent()
-                    .and_then(|p| p.file_name())
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                w.err(format!(
-                    "queue land-local: {head} is text-only from release {rel}: its release takes {rel}'s tested binaries ({})",
-                    dir.display()
-                ));
-                dir
+        None => {
+            let tree_res = tree_bins(w, s, &s.home_repo, repo, head);
+            let lent = match &tree_res {
+                Ok(Some(dir)) => {
+                    let tree = w.git.rev_parse(repo, &format!("{head}^{{tree}}")).unwrap_or_default();
+                    Ok(Some((dir.clone(), format!("{head}'s tree {tree} is release {{rel}}'s"))))
+                }
+                _ => lent_bins(w, s, &s.home_repo, repo, head)
+                    .map(|o| o.map(|d| (d, format!("{head} is text-only from release {{rel}}")))),
+            };
+            match lent {
+                Ok(Some((dir, why))) => {
+                    let rel = dir
+                        .parent()
+                        .and_then(|p| p.file_name())
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    w.err(format!(
+                        "queue land-local: {}: its release takes {rel}'s tested binaries ({})",
+                        why.replace("{rel}", &rel),
+                        dir.display()
+                    ));
+                    dir
+                }
+                Ok(None) => return Err(format!("no binaries to ship for {}", s.home_repo)),
+                Err(why) => {
+                    let tree_why = tree_res.err().map(|e| format!(", or a head whose tree is a release's ({e})")).unwrap_or_default();
+                    return Err(format!(
+                        "--worktree <round worktree> is required to land {} (its release ships the round's own tested build, law-deploy-the-tested-artifacts){tree_why}, or a head whose diff from the release in force is text only: {why}",
+                        s.home_repo
+                    ));
+                }
             }
-            Ok(None) => return Err(format!("no binaries to ship for {}", s.home_repo)),
-            Err(why) => {
-                return Err(format!(
-                    "--worktree <round worktree> is required to land {} (its release ships the round's own tested build, law-deploy-the-tested-artifacts), or a head whose diff from the release in force is text only: {why}",
-                    s.home_repo
-                ))
-            }
-        },
+        }
     };
     Ok(super::deploy::Plan {
         repo: repo.to_path_buf(),
