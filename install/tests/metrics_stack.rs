@@ -7,7 +7,7 @@ extern crate spira_test_id;
 use std::fs;
 use std::process::Command;
 
-const STUB_PODMAN: &str = "#!/bin/bash\n[ \"$1\" = run ] || exit 0\nprintf '%s\\n' \"$@\" > \"$PODMAN_LOG\"\n";
+const STUB_PODMAN: &str = "#!/bin/bash\nprintf '%s ' \"$@\" >> \"$PODMAN_LOG.all\"; echo >> \"$PODMAN_LOG.all\"\nwhile [ \"${1:0:2}\" = -- ]; do shift 2; done\n[ \"$1\" = run ] || exit 0\nprintf '%s\\n' \"$@\" > \"$PODMAN_LOG\"\n";
 
 fn root() -> std::path::PathBuf {
     spira_config::resolve::checkout_root_for_process().unwrap()
@@ -24,7 +24,24 @@ fn unit_args(name: &str) -> Vec<String> {
     rest.split_whitespace().map(String::from).collect()
 }
 
+fn dirs() -> (testkit::TempDir, String, String) {
+    let t = testkit::TempDir::new("metrics-stack-dirs");
+    let data = t.path().join("data").display().to_string();
+    let xdg = t.path().join("xdg").display().to_string();
+    (t, data, xdg)
+}
+
+fn store_flags_for(data: &str, xdg: &str) -> String {
+    format!("--root {data}/podman --runroot {xdg}/spira-metrics-podman")
+}
+
 fn podman_run_with(args: &[String], flush: Option<&str>) -> Option<Vec<String>> {
+    let (_t, _, xdg) = dirs();
+    let t = testkit::TempDir::new("metrics-stack-data");
+    podman_run_in(args, flush, &t.path().display().to_string(), Some(&xdg)).0
+}
+
+fn podman_run_in(args: &[String], flush: Option<&str>, data: &str, xdg: Option<&str>) -> (Option<Vec<String>>, Vec<String>) {
     let t = testkit::TempDir::new("metrics-stack");
     let d = t.path();
     fs::create_dir_all(d.join("bin")).unwrap();
@@ -40,23 +57,29 @@ fn podman_run_with(args: &[String], flush: Option<&str>) -> Option<Vec<String>> 
     if let Some(m) = flush {
         cmd.env("SPIRA_METRICS_FLUSH_MINUTES", m);
     }
+    if let Some(x) = xdg {
+        cmd.env("XDG_RUNTIME_DIR", x);
+    }
     let out = cmd
         .env("PATH", path)
         .env("HOME", d.join("home"))
         .env("PODMAN_LOG", &log)
-        .env("SPIRA_METRICS_DATA", d.join("data"))
+        .env("SPIRA_METRICS_DATA", data)
         .env("SPIRA_OTEL_KEEP_DAYS", "9")
         .env("SPIRA_RUN", d.join("run"))
         .env("SPIRA_METRICS_GRAFANA_ADDR", "127.0.0.1:3000")
         .output()
         .unwrap();
+    let all: Vec<String> = fs::read_to_string(d.join("podman.log.all")).unwrap_or_default().lines().map(String::from).collect();
     if out.status.code() == Some(2) {
-        assert!(String::from_utf8_lossy(&out.stderr).contains("SPIRA_METRICS_FLUSH_MINUTES"), "{args:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        let named = if xdg.is_some_and(|x| x.starts_with('/')) { "SPIRA_METRICS_FLUSH_MINUTES" } else { "XDG_RUNTIME_DIR" };
+        assert!(err.contains(named), "{args:?}: {err}");
         assert!(!log.exists(), "podman ran: {args:?}");
-        return None;
+        return (None, all);
     }
     assert!(out.status.success(), "{args:?}");
-    Some(fs::read_to_string(log).unwrap().lines().map(String::from).collect())
+    (Some(fs::read_to_string(log).unwrap().lines().map(String::from).collect()), all)
 }
 
 fn has(run: &[String], flag: &str) -> bool {
@@ -227,7 +250,7 @@ fn each_part_detaches_podman_and_hands_conmon_the_readiness_and_the_unit_output(
 #[test_id(t73bivc)]
 #[test]
 fn each_shipped_unit_waits_for_conmon_and_stops_its_container_inside_its_stop_timeout() {
-    for (part, container) in PARTS {
+    for (part, _) in PARTS {
         let n = format!("spira-metrics-{part}.service");
         assert_eq!(setting(&n, "Type"), "notify", "{n}");
         assert_eq!(setting(&n, "NotifyAccess"), "all", "{n}");
@@ -236,25 +259,28 @@ fn each_shipped_unit_waits_for_conmon_and_stops_its_container_inside_its_stop_ti
         // An image pull now counts against the start timeout.
         assert_eq!(setting(&n, "TimeoutStartSec"), "900", "{n}");
         let stop = setting(&n, "ExecStop");
-        let (_, args) = stop.split_once("podman stop ").unwrap_or_else(|| panic!("{n}: {stop}"));
+        let (_, args) = stop.split_once("metrics-stack.sh stop ").unwrap_or_else(|| panic!("{n}: {stop}"));
         let args: Vec<&str> = args.trim_end_matches('\'').split_whitespace().collect();
-        assert_eq!(args.last(), Some(&container), "{n}: {stop}");
-        assert!(args.contains(&"--ignore"), "{n}: {stop}");
-        let grace: u32 = args[args.iter().position(|a| *a == "-t").unwrap() + 1].parse().unwrap();
+        assert_eq!(args[0], part, "{n}: {stop}");
+        let grace: u32 = args[1].parse().unwrap();
         let limit: u32 = setting(&n, "TimeoutStopSec").parse().unwrap();
         assert!(grace < limit, "{n}: -t {grace} is not inside TimeoutStopSec={limit}");
     }
 }
 
-fn podman_calls_from_exec_stop(unit_name: &str, main_process: &str) -> String {
+fn podman_calls_from_exec_stop(unit_name: &str, main_process: &str, data: &str, xdg: &str) -> String {
     let t = testkit::TempDir::new("metrics-stack-stop");
     let d = t.path();
     fs::create_dir_all(d.join("bin")).unwrap();
     testkit::write_exe(d.join("bin/podman"), "#!/bin/bash\nprintf '%s ' \"$@\" >> \"$PODMAN_LOG\"\n");
     testkit::write_exe(d.join(main_process), "#!/bin/bash\nread -r _\n");
+    fs::write(d.join("conf.sh"), "").unwrap();
+    fs::create_dir_all(d.join("metrics")).unwrap();
+    testkit::write_exe(d.join("metrics-stack.sh"), &fs::read_to_string(root().join("spira/metrics-stack.sh")).unwrap());
+    fs::write(d.join("metrics/stack.env"), fs::read_to_string(root().join("spira/metrics/stack.env")).unwrap()).unwrap();
     let mut main = Command::new(d.join(main_process)).stdin(std::process::Stdio::piped()).spawn().unwrap();
     let stop = setting(unit_name, "ExecStop");
-    let script = stop.split_once(" -c '").unwrap().1.strip_suffix('\'').unwrap().replace("$$", "$");
+    let script = stop.split_once(" -c '").unwrap().1.strip_suffix('\'').unwrap().replace("$$", "$").replace("@SPIRA_PROD@", &d.display().to_string());
     let log = d.join("podman.log");
     let status = Command::new("sh")
         .args(["-c", &script])
@@ -262,6 +288,8 @@ fn podman_calls_from_exec_stop(unit_name: &str, main_process: &str) -> String {
         .env("PATH", format!("{}:{}", d.join("bin").display(), std::env::var("PATH").unwrap()))
         .env("PODMAN_LOG", &log)
         .env("MAINPID", main.id().to_string())
+        .env("SPIRA_METRICS_DATA", data)
+        .env("XDG_RUNTIME_DIR", xdg)
         .status()
         .unwrap();
     drop(main.stdin.take());
@@ -273,11 +301,12 @@ fn podman_calls_from_exec_stop(unit_name: &str, main_process: &str) -> String {
 #[test_id(t5ahsp4)]
 #[test]
 fn a_unit_stops_the_named_container_only_when_its_main_process_is_conmon() {
+    let (_t, data, xdg) = dirs();
     for (part, container) in PARTS {
         let n = format!("spira-metrics-{part}.service");
-        assert!(podman_calls_from_exec_stop(&n, "conmon").ends_with(&format!(" {container} ")), "{n}");
+        assert!(podman_calls_from_exec_stop(&n, "conmon", &data, &xdg).ends_with(&format!(" {container} ")), "{n}");
         // Container names are shared across instances: an idle unit must not stop another's.
-        assert_eq!(podman_calls_from_exec_stop(&n, "idle-script"), "", "{n}");
+        assert_eq!(podman_calls_from_exec_stop(&n, "idle-script", &data, &xdg), "", "{n}");
     }
 }
 
@@ -305,4 +334,87 @@ fn an_idle_part_reports_ready_to_systemd_itself() {
         assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(fs::read_to_string(log).unwrap_or_default(), "--ready\n", "{part}");
     }
+}
+
+#[test_id(tm3s7qa)]
+#[test]
+fn every_metrics_podman_call_uses_the_metrics_store() {
+    for (part, _) in PARTS {
+        let (_t, data, xdg) = dirs();
+        let (run, all) = podman_run_in(&[part.to_string()], Some("5"), &data, Some(&xdg));
+        assert!(run.is_some(), "{part}");
+        assert!(all.iter().any(|c| c.contains(" network ")), "{part}: {all:?}");
+        for call in &all {
+            assert!(call.starts_with(&format!("{} ", store_flags_for(&data, &xdg))), "{part}: {call}");
+        }
+    }
+}
+
+#[test_id(t9vzpt8)]
+#[test]
+fn a_metrics_store_without_an_absolute_runtime_dir_exits_2_naming_it_and_runs_no_podman() {
+    for part in ["vm", "logs", "collector", "grafana"] {
+        for xdg in [None, Some("rel")] {
+            let t = testkit::TempDir::new("metrics-stack-data");
+            let (run, all) = podman_run_in(&[part.to_string()], Some("5"), &t.path().display().to_string(), xdg);
+            assert!(run.is_none(), "{part} {xdg:?}");
+            assert!(all.is_empty(), "{part} {xdg:?}: {all:?}");
+        }
+    }
+    let (_dt, data, _) = dirs();
+    let t = testkit::TempDir::new("metrics-stack-stop-xdg");
+    let d = t.path();
+    fs::create_dir_all(d.join("bin")).unwrap();
+    fs::write(d.join("conf.sh"), "").unwrap();
+    testkit::write_exe(d.join("bin/podman"), "#!/bin/bash\nprintf '%s ' \"$@\" >> \"$PODMAN_LOG\"\n");
+    fs::write(d.join("metrics-stack.sh"), fs::read_to_string(root().join("spira/metrics-stack.sh")).unwrap()).unwrap();
+    let log = d.join("podman.log");
+    for xdg in [None, Some("rel")] {
+        let mut cmd = Command::new("bash");
+        cmd.args([d.join("metrics-stack.sh").to_str().unwrap(), "stop", "vm", "75"])
+            .env_clear()
+            .env("PATH", format!("{}:{}", d.join("bin").display(), std::env::var("PATH").unwrap()))
+            .env("PODMAN_LOG", &log)
+            .env("SPIRA_METRICS_DATA", &data);
+        if let Some(x) = xdg {
+            cmd.env("XDG_RUNTIME_DIR", x);
+        }
+        let out = cmd.output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "stop {xdg:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("XDG_RUNTIME_DIR"), "stop {xdg:?}");
+        assert!(!log.exists(), "stop {xdg:?}");
+    }
+}
+
+#[test_id(tq5w9xc)]
+#[test]
+fn each_store_unit_stop_reaches_the_metrics_store() {
+    for (part, container) in PARTS {
+        let n = format!("spira-metrics-{part}.service");
+        let (_t, data, xdg) = dirs();
+        let calls = podman_calls_from_exec_stop(&n, "conmon", &data, &xdg);
+        assert!(calls.starts_with(&format!("{} stop --ignore -t ", store_flags_for(&data, &xdg))), "{n}: {calls}");
+        assert!(calls.ends_with(&format!(" {container} ")), "{n}: {calls}");
+    }
+}
+
+#[test_id(toj4s96)]
+#[test]
+fn a_stop_verb_with_no_metrics_store_configured_exits_0_and_runs_no_podman() {
+    let t = testkit::TempDir::new("metrics-stack-stop-idle");
+    let d = t.path();
+    fs::create_dir_all(d.join("bin")).unwrap();
+    fs::write(d.join("conf.sh"), "").unwrap();
+    testkit::write_exe(d.join("bin/podman"), "#!/bin/bash\nprintf '%s ' \"$@\" >> \"$PODMAN_LOG\"\n");
+    fs::write(d.join("metrics-stack.sh"), fs::read_to_string(root().join("spira/metrics-stack.sh")).unwrap()).unwrap();
+    let log = d.join("podman.log");
+    let out = Command::new("bash")
+        .args([d.join("metrics-stack.sh").to_str().unwrap(), "stop", "vm", "75"])
+        .env_clear()
+        .env("PATH", format!("{}:{}", d.join("bin").display(), std::env::var("PATH").unwrap()))
+        .env("PODMAN_LOG", &log)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert!(!log.exists());
 }

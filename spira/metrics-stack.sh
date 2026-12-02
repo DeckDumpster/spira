@@ -2,13 +2,31 @@
 #
 # metrics-stack.sh <vm|logs|collector|grafana> — start one container of the metrics stack for the
 # Type=notify unit that execs it: podman exits once it is up, and the unit's main process is conmon.
+# metrics-stack.sh stop <part> <grace-secs> — stop that container in the same podman store.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 . "$HERE/conf.sh"
 
+metrics_store_flags() {
+    case "${XDG_RUNTIME_DIR:-}" in /*) ;; *) printf 'metrics-stack: XDG_RUNTIME_DIR=%q must be an absolute path\n' "${XDG_RUNTIME_DIR:-}" >&2; exit 2 ;; esac
+    pm=(--root "$SPIRA_METRICS_DATA/podman" --runroot "$XDG_RUNTIME_DIR/spira-metrics-podman")
+}
+usage() { printf 'usage: metrics-stack.sh vm|logs|collector|grafana | stop <part> <grace-secs>\n' >&2; exit 2; }
+verb=start
+[ "${1:-}" != stop ] || { verb=stop; shift; }
 part="${1:-}"
-case "$part" in vm|logs|collector|grafana) shift ;; *) printf 'usage: metrics-stack.sh vm|logs|collector|grafana\n' >&2; exit 2 ;; esac
+case "$part" in vm|logs|collector|grafana) shift ;; *) usage ;; esac
+if [ "$verb" = stop ]; then
+    grace="${1:-}"
+    case "$grace" in ''|*[!0-9]*) usage ;; esac
+fi
 
+if [ "$verb" = stop ]; then
+    [ -n "${SPIRA_METRICS_DATA:-}" ] || { printf 'metrics-stack: no metrics store is configured — nothing to stop\n' >&2; exit 0; }
+    metrics_store_flags
+    case "$part" in vm) name=victoria-metrics ;; logs) name=victoria-logs ;; collector) name=otel-collector ;; grafana) name=grafana ;; esac
+    exec podman "${pm[@]}" stop --ignore -t "$grace" "$name"  # batch-job: stop waits out the unit grace period
+fi
 if [ -z "${SPIRA_METRICS_DATA:-}" ]; then
     printf 'metrics-stack: SPIRA_METRICS_DATA is empty — %s stays idle\n' "$part" >&2
     systemd-notify --ready || echo 'metrics-stack: could not report ready to systemd' >&2
@@ -21,6 +39,7 @@ if [ -z "${SPIRA_METRICS_DATA:-}" ]; then
     exit 0
 fi
 case "$SPIRA_METRICS_DATA" in /*) ;; *) printf 'metrics-stack: SPIRA_METRICS_DATA must be absolute\n' >&2; exit 2 ;; esac
+metrics_store_flags
 command -v podman >/dev/null 2>&1 || { printf 'metrics-stack: podman not found on PATH (%s)\n' "$PATH" >&2; exit 2; }
 
 . "$HERE/metrics/stack.env"
@@ -31,7 +50,7 @@ case "$part" in vm|logs)
 esac
 
 mkdir -p "$data/vm" "$data/logs" "$data/collector/logs" "$data/grafana" || exit 2
-timeout 5 podman network exists "$NETWORK" || timeout 5 podman network create "$NETWORK" >/dev/null || exit 2
+timeout 5 podman "${pm[@]}" network exists "$NETWORK" || timeout 5 podman "${pm[@]}" network create "$NETWORK" >/dev/null || exit 2
 
 # passthrough hands the unit's own stdout and stderr to the container, so no process relays them.
 common=(run --rm --replace --network "$NETWORK" --cgroups=split --sdnotify=conmon -d --log-driver=passthrough --security-opt no-new-privileges)
@@ -39,7 +58,7 @@ common=(run --rm --replace --network "$NETWORK" --cgroups=split --sdnotify=conmo
 case "$part" in
 vm)
     # batch-job: returns once the container is started, pulling its image first if need be
-    exec podman "${common[@]}" --name victoria-metrics -e "GOMAXPROCS=$VM_GOMAXPROCS" \
+    exec podman "${pm[@]}" "${common[@]}" --name victoria-metrics -e "GOMAXPROCS=$VM_GOMAXPROCS" \
         -p 127.0.0.1:8428:8428 -v "$data/vm:/storage" "$VM_IMAGE" \
         -storageDataPath=/storage -retentionPeriod="$RETENTION" -httpListenAddr=:8428 -inmemoryDataFlushInterval="${minutes}m"
     ;;
@@ -47,7 +66,7 @@ logs)
     keep="${SPIRA_OTEL_KEEP_DAYS:?metrics-stack: SPIRA_OTEL_KEEP_DAYS unset}"
     case "$keep" in ''|*[!0-9]*|0) printf 'metrics-stack: SPIRA_OTEL_KEEP_DAYS=%q is not a positive number of days\n' "$keep" >&2; exit 2 ;; esac
     # batch-job: returns once the container is started, pulling its image first if need be
-    exec podman "${common[@]}" --name victoria-logs -e "GOMAXPROCS=$VL_GOMAXPROCS" \
+    exec podman "${pm[@]}" "${common[@]}" --name victoria-logs -e "GOMAXPROCS=$VL_GOMAXPROCS" \
         -p 127.0.0.1:9428:9428 -v "$data/logs:/storage" "$VL_IMAGE" \
         -storageDataPath=/storage -retentionPeriod="${keep}d" -httpListenAddr=:9428 -inmemoryDataFlushInterval="${minutes}m"
     ;;
@@ -55,7 +74,7 @@ collector)
     otel="${SPIRA_RUN:?metrics-stack: SPIRA_RUN unset}/otel"
     mkdir -p "$otel" || exit 2
     # batch-job: returns once the container is started, pulling its image first if need be
-    exec podman "${common[@]}" --name otel-collector -e "GOMAXPROCS=$COLLECTOR_GOMAXPROCS" \
+    exec podman "${pm[@]}" "${common[@]}" --name otel-collector -e "GOMAXPROCS=$COLLECTOR_GOMAXPROCS" \
         -p 127.0.0.1:4318:4318 \
         -v "$HERE/metrics/collector.yaml:/etc/otelcol/config.yaml:ro" \
         -v "$otel:/otel:ro" -v "$data/collector:/state" \
@@ -73,7 +92,7 @@ grafana)
     chmod 600 "$cred" || exit 2
     [ -n "${SPIRA_METRICS_PAGE_URL:-}" ] || echo 'metrics-stack: SPIRA_METRICS_PAGE_URL is empty — metric alerts page nobody' >&2
     # batch-job: returns once the container is started, pulling its image first if need be
-    exec podman "${common[@]}" --name grafana -e "GOMAXPROCS=$GRAFANA_GOMAXPROCS" \
+    exec podman "${pm[@]}" "${common[@]}" --name grafana -e "GOMAXPROCS=$GRAFANA_GOMAXPROCS" \
         --user 0:0 -p "$host:$port:3000" \
         -e GF_SECURITY_ADMIN_PASSWORD__FILE=/run/credential \
         -e GF_ANALYTICS_REPORTING_ENABLED=false -e GF_ANALYTICS_CHECK_FOR_UPDATES=false -e GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false -e GF_USERS_ALLOW_SIGN_UP=false -e GF_AUTH_ANONYMOUS_ENABLED=false -e "GF_INSTALL_PLUGINS=$VL_PLUGIN" \
