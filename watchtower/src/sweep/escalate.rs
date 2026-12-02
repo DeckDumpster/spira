@@ -285,13 +285,14 @@ fn dedup_meter(d: &SweepData, cfg: &Cfg, raise: Raise) {
 fn gate_silent(d: &SweepData, cfg: &Cfg, raise: Raise) {
     let Some(s) = &d.gate_silence else { return };
     let last = s.last_gate.as_deref().unwrap_or("none (gate.log has no timestamped line)");
+    let waiting: Vec<String> = s.waiting.iter().map(|(bead, repo, w)| format!("{bead} ({repo}, {w}s)")).collect();
     let body = format!(
-        "{} bead(s) reached SUBMITTED in the last {}m but gate.log gained no line in that time.\n\nLast gate.log timestamp: {last}\nSubmitted: {}\n\nA gate that stops running is otherwise silent: submitted branches reach rounds ungated. Check that the landing pass runs the gate for submitted branches before certifying them.\n",
-        s.submitted.len(),
+        "{} gate job(s) have waited unclaimed in the gate queue for over {}m: {}\n\nLast gate.log timestamp: {last}\n\nNothing is claiming them. Check that gate.worker is claiming: the run/gate-admission slots and the spira-run-gate.worker-* units.\n",
+        s.waiting.len(),
         cfg.gate_silence_window_s / 60,
-        s.submitted.join(" ")
+        waiting.join(", ")
     );
-    let f = Finding::new(&cfg.db, &cfg.home_repo, "GATE SILENT: submissions with no gate.log activity", &body)
+    let f = Finding::new(&cfg.db, &cfg.home_repo, "GATE SILENT: gate jobs unclaimed in the queue", &body)
         .priority(1)
         .reference("incident:gate-silent")
         .cause("gate-silent");

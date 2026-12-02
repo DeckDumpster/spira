@@ -54,6 +54,7 @@ reconciler-engine = { path = "../reconciler-engine" }
 cockpit-ops = { path = "../cockpit/ops" }
 testenv = { path = "../testenv" }
 incident = { path = "../incident" }
+landing-pass = { path = "../landing-pass" }
 spira-pub = { path = "../spira-pub" }
 
 [lib]
