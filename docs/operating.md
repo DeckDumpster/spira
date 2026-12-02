@@ -292,6 +292,7 @@ replaces it and records who acted.
 | Path | Command | Evidence demanded |
 |---|---|---|
 | Land one bead by hand | `queue hand-land <id> --tip <40-hex> --by <actor> --reason <why> --evidence <checks> --evidence-tip <tip> --round <wait\|subvert>` | The checks run, on exactly the tip being landed. `--round` must say whether the landing waits for the open round or voids it. `--dry-run` shows the plan. |
+| Revert a landed bead | `queue revert <id> --by <batcher\|concierge\|operator> --reason <evidence> --round <wait\|subvert> [--tip <40-hex>]` | The evidence the landing is unfit. Lands the revert, activates its release (rolled back on a fault), and sends the bead to REWORK on `spira/<id>`, re-applied on top of the revert. `--tip` hands in a revert built by hand; `--dry-run` shows the plan. |
 | Absolve an ejected red tip | `queue absolve ...` (above) | The checks run and the tip they ran on. |
 | Lift a verification hold on an ejected red tip | `spira-lc unhold <id> manual --reason ... --evidence ... --evidence-tip ...` | The same three. |
 | Record a mend made by a person | `queue round mended <batch> <failure> --tips <id:tip,...> --checked <crate:x\|suite:y,...> --by <concierge\|operator> --evidence <checks> --evidence-tip <tip>` | What was re-run and on which tip. |

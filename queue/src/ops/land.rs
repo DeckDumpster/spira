@@ -199,6 +199,8 @@ pub struct UngatedOverride {
     pub reason: String,
     pub by: String,
     pub evidence: String,
+    /// `<id>:<tip>` when the head only undoes that landing and delivers no member.
+    pub reverts: Option<String>,
 }
 
 /// Whether an ungated landing of `head` would be admitted, without landing anything.
@@ -214,7 +216,8 @@ fn break_glass(
     given: Option<&UngatedOverride>,
 ) -> Result<BreakGlass, String> {
     let by = given.map_or_else(|| w.var("SPIRA_LAND_UNGATED_BY").unwrap_or_default(), |o| o.by.clone());
-    if by != "concierge" && by != "operator" {
+    let reverting = given.is_some_and(|o| o.reverts.is_some());
+    if by != "concierge" && by != "operator" && !(reverting && by == "batcher") {
         return Err(format!(
             "SPIRA_LAND_UNGATED_BY must be concierge or operator (got {by:?})"
         ));
@@ -429,6 +432,7 @@ pub fn land_local_deferring(
     if !czar_ok(w) {
         return rc(FAIL);
     }
+    let reverts = given.and_then(|o| o.reverts.clone());
     let members_text = match read_text(w, members) {
         Ok(t) => t,
         Err(e) => {
@@ -436,7 +440,7 @@ pub fn land_local_deferring(
             return rc(USAGE);
         }
     };
-    if members_text.trim().is_empty() {
+    if reverts.is_none() && members_text.trim().is_empty() {
         w.err("queue land-local: --members is required");
         return rc(USAGE);
     }
@@ -478,7 +482,7 @@ pub fn land_local_deferring(
             return rc(FAIL);
         }
     }
-    let ms = land_members(&members_text, &head);
+    let ms = if reverts.is_some() { Vec::new() } else { land_members(&members_text, &head) };
     for m in &ms {
         if idents(
             w,
@@ -645,7 +649,7 @@ pub fn land_local_deferring(
         w.out(format!("queue land-local: {} landed at {head}", m.id));
     }
     let landed_ids: Vec<String> = ms.iter().map(|m| m.id.clone()).collect();
-    match w.scripts.clear_landed(&landed_ids) {
+    match if landed_ids.is_empty() { Ok(Vec::new()) } else { w.scripts.clear_landed(&landed_ids) } {
         Ok(ids) if ids.is_empty() => {}
         Ok(ids) => w.out(format!(
             "queue land-local: landing cleared registry row(s) {}",
@@ -695,18 +699,19 @@ pub fn land_local_deferring(
             let _ = fs::remove_file(pin);
         }
     }
-    let listed = ms.iter().map(Member::render).collect::<Vec<_>>().join(",");
+    let listed = if ms.is_empty() { "-".to_string() } else { ms.iter().map(Member::render).collect::<Vec<_>>().join(",") };
+    let reverts_field = reverts.as_ref().map(|r| format!(" reverts={r}")).unwrap_or_default();
     let mail = LandingMail {
         mailbox: c.s.mailbox.clone(),
         repo: name.clone(),
         subject: format!("local landing (round {n})"),
         body: format!(
-            "{base} fast-forwarded to {head} (round {n}, archived at {archive}). Members: {listed}{}",
+            "{base} fast-forwarded to {head} (round {n}, archived at {archive}). Members: {listed}{reverts_field}{}",
             ungated.as_ref().map(|r| format!(". UNGATED — no gate PASS or round GREEN for this tree; SPIRA_LAND_UNGATED={} by={} evidence={}", r.reason, r.by, r.evidence)).unwrap_or_default()
         ),
         ungated: ungated.is_some(),
         run: c.s.run.clone(),
-        record: format!("QUEUE LANDED {} repo={name} round={n} base={base} head={head} members={listed}", w.clock.now()),
+        record: format!("QUEUE LANDED {} repo={name} round={n} base={base} head={head} members={listed}{reverts_field}", w.clock.now()),
     };
     match pending.as_mut() {
         Some(p) => p.mail = Some(mail),

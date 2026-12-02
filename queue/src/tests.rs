@@ -15,6 +15,7 @@ use crate::testutil::tmpdir;
 
 mod forge_store;
 mod hand_land;
+mod revert;
 mod rebase;
 mod round;
 mod round_store;
@@ -60,6 +61,10 @@ struct FGit {
     materialise: Cell<bool>,
     /// A sha `worktree_add_detached` refuses to check out.
     add_refused: RefCell<Option<String>>,
+    /// The sha `revert_onto` answers for a commit; a commit not listed answers `rv-<commit>`.
+    revert_shas: RefCell<BTreeMap<String, String>>,
+    /// Commits whose revert conflicts, with the paths named.
+    revert_conflicts: RefCell<BTreeMap<String, Vec<String>>>,
 }
 
 impl FGit {
@@ -271,6 +276,31 @@ impl Git for FGit {
         true
     }
     fn merge_abort(&self, _: &Path) {}
+    fn revert_onto(
+        &self,
+        _: &Path,
+        onto: &str,
+        commit: &str,
+        parent: &str,
+        message: &str,
+        _: &str,
+        _: &str,
+    ) -> Result<String, Vec<String>> {
+        self.calls
+            .borrow_mut()
+            .push(format!("revert-onto onto={onto} commit={commit} parent={parent} message={}", message.replace('\n', "|")));
+        if let Some(paths) = self.revert_conflicts.borrow().get(commit) {
+            return Err(paths.clone());
+        }
+        let sha = self
+            .revert_shas
+            .borrow()
+            .get(commit)
+            .cloned()
+            .unwrap_or_else(|| format!("rv-{commit}"));
+        self.ancestor(onto, &sha);
+        Ok(sha)
+    }
     fn rebase_onto(
         &self,
         _: &Path,
@@ -1718,6 +1748,16 @@ impl Lc for FLc {
                     if let Ok(rows) = self.rows.borrow_mut().as_mut() {
                         if let Some(r) = rows.iter_mut().find(|r| r.bead_id == bead) {
                             r.ejected_red_tip = r.tip.clone();
+                        }
+                    }
+                }
+                if kind.contains("\"Reverted\"") && !self.event_ignored.get() {
+                    self.bead_rows
+                        .borrow_mut()
+                        .insert(bead.into(), ("REWORK".into(), "9".into()));
+                    if let Ok(rows) = self.rows.borrow_mut().as_mut() {
+                        if let Some(r) = rows.iter_mut().find(|r| r.bead_id == bead) {
+                            r.state = "REWORK".into();
                         }
                     }
                 }

@@ -157,6 +157,20 @@ pub trait Git {
     fn merge_base(&self, repo: &Path, a: &str, b: &str) -> Option<String>;
     /// Merging `tip` onto `base` in memory: None when it merges cleanly, else the conflicting paths.
     fn base_conflict_paths(&self, repo: &Path, base: &str, tip: &str) -> Option<Vec<String>>;
+    /// A commit on `onto` that undoes `parent..commit`, made with no worktree: the tree of
+    /// `merge-tree --merge-base=<commit> <onto> <parent>`, committed as `git_name <git_email>`
+    /// with `message`. Err is the conflicting paths (empty when git cannot say).
+    #[allow(clippy::too_many_arguments)]
+    fn revert_onto(
+        &self,
+        repo: &Path,
+        onto: &str,
+        commit: &str,
+        parent: &str,
+        message: &str,
+        git_name: &str,
+        git_email: &str,
+    ) -> Result<String, Vec<String>>;
     /// `update-ref <ref> <new> [<old>]` — a CAS when `old` is given.
     fn update_ref(&self, repo: &Path, refname: &str, new: &str, old: Option<&str>) -> bool;
     /// `show-ref --verify --quiet <ref>`.

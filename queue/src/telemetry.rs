@@ -18,6 +18,7 @@ pub const OPERATIONS: &[&str] = &[
     "resubmit",
     "absolve",
     "rework",
+    "revert",
     "forced-suites",
     "regate",
     "land-local",

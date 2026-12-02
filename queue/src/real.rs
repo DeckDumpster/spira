@@ -201,6 +201,66 @@ impl Git for RealGit {
         }
         Some(paths)
     }
+    fn revert_onto(
+        &self,
+        repo: &Path,
+        onto: &str,
+        commit: &str,
+        parent: &str,
+        message: &str,
+        git_name: &str,
+        git_email: &str,
+    ) -> Result<String, Vec<String>> {
+        use std::io::Write;
+        let o = git(repo)
+            .args(["merge-tree", "--write-tree", "--name-only", "--no-messages"])
+            .arg(format!("--merge-base={commit}"))
+            .args([onto, parent])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .counted()
+            .output()
+            .map_err(|_| Vec::new())?;
+        let so = String::from_utf8_lossy(&o.stdout);
+        let tree = so.lines().next().unwrap_or("").to_string();
+        let tree_ok = tree.len() >= 40 && tree.bytes().all(|b| b.is_ascii_hexdigit());
+        match o.status.code() {
+            Some(0) if tree_ok => {}
+            Some(1) if tree_ok => {
+                let mut paths: Vec<String> = Vec::new();
+                for l in so.lines().skip(1).filter(|l| !l.is_empty()) {
+                    if !paths.iter().any(|p| p == l) {
+                        paths.push(l.to_string());
+                    }
+                }
+                return Err(paths);
+            }
+            _ => return Err(Vec::new()),
+        }
+        let mut child = git(repo)
+            .arg("-c")
+            .arg(format!("user.name={git_name}"))
+            .arg("-c")
+            .arg(format!("user.email={git_email}"))
+            .args(["-c", "commit.gpgsign=false", "commit-tree", &tree, "-p", onto, "-F", "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| Vec::new())?;
+        if let Some(mut stdin) = child.stdin.take() {
+            if stdin.write_all(message.as_bytes()).is_err() {
+                return Err(Vec::new());
+            }
+        }
+        let out = child.wait_with_output().map_err(|_| Vec::new())?;
+        let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if out.status.success() && !sha.is_empty() {
+            Ok(sha)
+        } else {
+            Err(Vec::new())
+        }
+    }
     fn update_ref(&self, repo: &Path, refname: &str, new: &str, old: Option<&str>) -> bool {
         ok(update_ref_cmd(repo, refname, new, old).stderr(Stdio::null()))
     }
@@ -3510,6 +3570,56 @@ mod vtime_tests {
         assert_eq!(RealGit.branches(d.path(), "refs/heads/spira/"), want);
         fs::write(g.join("refs/heads/spira/sp-loose"), format!("{}\n", sha('6'))).unwrap();
         assert_eq!(RealGit.branches(d.path(), "refs/heads/spira/")[1].1, sha('6'), "nothing is cached between reads");
+    }
+
+    fn git_in(dir: &Path, args: &[&str]) -> String {
+        let o = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    }
+
+    #[test_id(t1t5jwu)]
+    #[test]
+    fn revert_onto_undoes_a_merge_keeps_later_work_and_reports_conflicts() {
+        let d = testkit::TempDir::new("real-revert-onto");
+        let r = d.path();
+        git_in(r, &["init", "-q", "-b", "main"]);
+        fs::write(r.join("a"), "one\n").unwrap();
+        fs::write(r.join("c"), "c0\n").unwrap();
+        git_in(r, &["add", "."]);
+        git_in(r, &["commit", "-q", "-m", "base"]);
+        let base = git_in(r, &["rev-parse", "HEAD"]);
+        git_in(r, &["checkout", "-q", "-b", "feat"]);
+        fs::write(r.join("b"), "feature\n").unwrap();
+        fs::write(r.join("c"), "c-feature\n").unwrap();
+        git_in(r, &["add", "."]);
+        git_in(r, &["commit", "-q", "-m", "feature"]);
+        git_in(r, &["checkout", "-q", "main"]);
+        git_in(r, &["merge", "-q", "--no-ff", "-m", "land", "feat"]);
+        let land = git_in(r, &["rev-parse", "HEAD"]);
+        fs::write(r.join("a"), "one\ntwo\n").unwrap();
+        git_in(r, &["commit", "-q", "-am", "later"]);
+        let head = git_in(r, &["rev-parse", "HEAD"]);
+        let rev = RealGit.revert_onto(r, &head, &land, &base, "Revert \"land\"\n\nbody\n", "queue", "q@q").unwrap();
+        assert_eq!(git_in(r, &["rev-parse", &format!("{rev}^")]), head);
+        assert_eq!(git_in(r, &["log", "-1", "--format=%B", &rev]), "Revert \"land\"\n\nbody");
+        assert!(!git_in(r, &["ls-tree", "--name-only", &rev]).lines().any(|l| l == "b"), "the feature file is gone");
+        assert_eq!(git_in(r, &["show", &format!("{rev}:a")]), "one\ntwo", "later work survives");
+        assert_eq!(git_in(r, &["show", &format!("{rev}:c")]), "c0");
+        let again = RealGit.revert_onto(r, &rev, &rev, &head, "Reapply\n", "queue", "q@q").unwrap();
+        assert_eq!(git_in(r, &["rev-parse", &format!("{again}^{{tree}}")]), git_in(r, &["rev-parse", &format!("{head}^{{tree}}")]));
+        assert_ne!(again, head, "the re-application is a commit that is not on the base");
+        fs::write(r.join("c"), "c-later\n").unwrap();
+        git_in(r, &["commit", "-q", "-am", "touch c"]);
+        let clash = git_in(r, &["rev-parse", "HEAD"]);
+        let paths = RealGit.revert_onto(r, &clash, &land, &base, "x\n", "queue", "q@q").unwrap_err();
+        assert_eq!(paths, vec!["c".to_string()]);
     }
 }
 
