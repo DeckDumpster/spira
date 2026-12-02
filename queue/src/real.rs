@@ -2636,6 +2636,14 @@ impl Lc for RealLc {
             Err((rc, out.trim().to_string()))
         }
     }
+    fn submit_only(&self, bead: &str, tip: &str, actor: &str) -> Result<(), (i32, String)> {
+        let (rc, out) = self.run(&["certify", bead, tip, "submit", "queue-submit", actor]);
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err((rc, out.trim().to_string()))
+        }
+    }
     fn retip(
         &self,
         bead: &str,

@@ -101,6 +101,19 @@ pub fn submit(w: &World, branch: &str, repo: Option<&str>) -> i32 {
 
     match mode {
         LandMode::Queue | LandMode::QueueLocal => {
+            if mode == LandMode::QueueLocal {
+                let landref = c.r.landref.clone().unwrap_or_default();
+                if let Some(tag) = super::round::absent_image_tag(w, &path, &landref, &id, &tip, "queue submit", "certifying; the pass refuses an absent image") {
+                    if let Err((rc, e)) = w.lc.submit_only(&id, &tip, &super::actor(w)) {
+                        w.err(format!("queue submit: spira-lc submit refused for {id} (rc={rc}): {e}"));
+                        return FAIL;
+                    }
+                    w.out(format!(
+                        "queue submit: {id} needs testenv image localhost/spira-testenv:{tag}, absent from this host — left SUBMITTED; batcher.local builds it when a round reaches it and the round certifies it"
+                    ));
+                    return OK;
+                }
+            }
             // The lifecycle row is the one certification record; the queue keeps none of
             // its own (sp-lck63).
             if lc_certify(w, &id, &tip).is_err() {

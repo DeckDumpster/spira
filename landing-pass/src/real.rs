@@ -3,7 +3,7 @@
 
 use spira_config::bounded::Counted as _;
 use crate::model::{BeadRow, IncidentFiling, LandMode, Rebase, Recut, RepoRow, Settings};
-use crate::ports::{Beads, Clock, Git, Lib, Procs, Tools};
+use crate::ports::{Beads, Clock, Git, ImageCheck, Lib, Procs, Tools};
 use crate::report::Reporter;
 use crate::seam::{self, Op, FIELD};
 use crate::util::{command, run_capture, unix_now};
@@ -813,6 +813,14 @@ impl Beads for RealBeads {
 // git
 // ──────────────────────────────────────────────────────────────────────────────
 
+fn parse_image_check(out: &str) -> ImageCheck {
+    match out.trim().split_once(' ') {
+        None if out.trim() == "present" => ImageCheck::Present,
+        Some(("absent", tag)) if !tag.trim().is_empty() => ImageCheck::Absent(tag.trim().to_string()),
+        _ => ImageCheck::Unreadable(format!("unrecognised image-check answer {:?}", out.trim())),
+    }
+}
+
 pub struct RealGit;
 
 use spira_config::git_refs;
@@ -946,6 +954,11 @@ impl Git for RealGit {
         let mut c = git(repo);
         c.args(["merge-base", a, b]);
         git_out(c).map(|s| s.trim().to_string())
+    }
+    fn changed_paths(&self, repo: &Path, from: &str, to: &str) -> Option<Vec<String>> {
+        let mut c = git(repo);
+        c.args(["diff", "--name-only", from, to]);
+        git_out(c).map(|s| s.lines().map(str::to_string).collect())
     }
     fn log_subjects(&self, repo: &Path, range: &str, paths: &[&str]) -> Option<String> {
         let mut c = git(repo);
@@ -1209,6 +1222,26 @@ impl RealTools {
 }
 
 impl Tools for RealTools {
+    fn image_check(&self, tree: &Path, rev: &str) -> ImageCheck {
+        let round_vm = match spira_config::release_env::tool("round-vm") {
+            Ok(r) => r,
+            Err(e) => return ImageCheck::Unreadable(e),
+        };
+        // batch-job: git archive and a tag computation, hang-guarded at 60 s
+        // FORK-EDGE: machine leg round-vm (image-check)
+        match std::process::Command::new("timeout")
+            .args(["60", round_vm.as_str(), "image-check", "--tree"])
+            .arg(tree)
+            .args(["--rev", rev])
+            .stdin(Stdio::null())
+            .counted()
+            .output()
+        {
+            Ok(o) if o.status.code() == Some(0) => parse_image_check(&String::from_utf8_lossy(&o.stdout)),
+            Ok(o) => ImageCheck::Unreadable(String::from_utf8_lossy(&o.stderr).trim().to_string()),
+            Err(e) => ImageCheck::Unreadable(format!("cannot run round-vm: {e}")),
+        }
+    }
     fn gate(&self, branch: &str, repo: &str, lock_wait: &str, bead: &str) -> (i32, String) {
         combined(self.gate_command(branch, repo, lock_wait, bead))
     }

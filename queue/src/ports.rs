@@ -725,6 +725,8 @@ pub trait Lc {
         detail: &str,
         actor: &str,
     ) -> Result<(), (i32, String)>;
+    /// `certify <bead> <tip> submit queue-submit <actor>`: the row reaches SUBMITTED at `tip`, no verdict.
+    fn submit_only(&self, bead: &str, tip: &str, actor: &str) -> Result<(), (i32, String)>;
     /// `retip <bead> <tip> <actor> <reason> <evidence> <evidence-tip>`: a REWORK bead held manual,
     /// or an unclaimed READY one, moves to SUBMITTED at `tip`, no gate verdict. Break-glass: the
     /// machine refuses a move without its provenance, or a REWORK row with no manual hold.

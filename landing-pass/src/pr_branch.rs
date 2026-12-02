@@ -336,6 +336,9 @@ mod tests {
         tips: RefCell<HashMap<String, String>>,
     }
     impl Git for FGit {
+        fn changed_paths(&self, _: &Path, _: &str, _: &str) -> Option<Vec<String>> {
+            None
+        }
         fn spira_refs(&self, _: &Path) -> Vec<(String, String)> {
             Vec::new()
         }
@@ -445,6 +448,9 @@ mod tests {
         forge_calls: RefCell<Vec<String>>,
     }
     impl Tools for FTools {
+        fn image_check(&self, _: &Path, _: &str) -> crate::ports::ImageCheck {
+            crate::ports::ImageCheck::Present
+        }
         fn gate(&self, _: &str, _: &str, _: &str, _: &str) -> (i32, String) {
             (0, String::new())
         }
@@ -764,6 +770,9 @@ mod tests {
         // already carries br's work by overriding content_on_base via a second fixture git.
         struct DupGit(FGit);
         impl Git for DupGit {
+            fn changed_paths(&self, r: &Path, a: &str, b: &str) -> Option<Vec<String>> {
+                self.0.changed_paths(r, a, b)
+            }
             fn spira_refs(&self, r: &Path) -> Vec<(String, String)> {
                 self.0.spira_refs(r)
             }

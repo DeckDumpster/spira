@@ -650,6 +650,27 @@ fn certify_by_queue_submit_still_walks_a_working_bead_through_submit_to_its_verd
     assert_eq!(kinds, ["Submit", "GatePass"]);
 }
 
+#[test_id(t82ts76)]
+#[test]
+fn certify_submit_walks_a_working_bead_to_submitted_with_no_verdict_and_leaves_a_certified_one() {
+    let tip = "f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6";
+    let mut f = Fake::default();
+    f.bead("sp-w", BeadState::Working).holder = Some("dwarf".into());
+    let a = go(&mut f, "certify", &["sp-w", tip, "submit", "queue-submit"]);
+    assert_eq!((a.code, a.cert_log.map(|c| c.0)), (APPLIED, Some("submitted".into())), "{}", a.stderr);
+    assert_eq!((f.state("sp-w"), f.beads["sp-w"].tip.as_deref()), ("SUBMITTED", Some(tip)));
+    let kinds: Vec<String> = f.events.iter().map(|e| e.5.chars().skip(2).take_while(|c| c.is_alphabetic()).collect()).collect();
+    assert_eq!(kinds, ["Submit"]);
+
+    let mut f = Fake::default();
+    let r = f.bead("sp-c", BeadState::Certified);
+    r.tip = Some(tip.into());
+    let a = go(&mut f, "certify", &["sp-c", tip, "submit", "queue-submit"]);
+    assert_eq!(a.code, APPLIED);
+    assert!(f.events.is_empty());
+    assert_eq!(f.state("sp-c"), "CERTIFIED");
+}
+
 #[test_id(to3fraj)]
 #[test]
 fn certify_by_queue_submit_walks_an_unclaimed_ready_bead_through_claim_and_submit() {
