@@ -60,8 +60,8 @@ on:
   pull_request:
     # closed is added to the default set (opened, synchronize, reopened) as a backstop:
     # whoever closes a batch PR — eviction, abandon, or a human — this queues a run in
-    # the same ref-keyed concurrency group below, and cancel-in-progress kills whatever
-    # gate run was still going for it. select's own `if:` (below) keeps this run from
+    # the same PR-keyed concurrency group below (gate-pr-<n>), and cancel-in-progress kills
+    # whatever gate run was still going for it. select's own `if:` (below) keeps this run from
     # provisioning a machine.
     types: [opened, synchronize, reopened, closed]
     branches: [main]
@@ -111,15 +111,17 @@ on:
 # expression did not hold: two consecutive pushes were each cancelled at the instant
 # the next arrived, so neither was gated and neither was cut. Keying the group on the
 # commit makes two push runs structurally incapable of sharing a group, so there is
-# nothing for cancellation to act on however the flag is coerced. A pull request still
-# keys on its ref and still supersedes itself, which is wanted: no release is cut from
-# a pull-request run, so cancelling one costs nothing.
+# nothing for cancellation to act on however the flag is coerced. A pull request keys on
+# its PR number (gate-pr-<n>, closed run included) and supersedes itself, which is
+# wanted: no release is cut from a pull-request run. It must not key on the ref: a
+# merged PR's ref is the base branch, which would put the closed run in the group of a
+# workflow_dispatch on main and cancel a release cut (sp-i09tf9).
 #
 # merge_group behaves like push: each entry has a unique SHA, so keying on the SHA
 # prevents cancellation between distinct queue entries. A re-run of the same entry
 # would share a group and cancel the old run, which is wanted.
 concurrency:
-  group: gate-${{ (github.event_name == 'push' || github.event_name == 'merge_group') && github.sha || github.ref }}
+  group: gate-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || (github.event_name == 'push' || github.event_name == 'merge_group') && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -136,7 +138,7 @@ jobs:
   # ---------------------------------------------------------------------------
   select:
     runs-on: ubuntu-latest
-    # A closed PR enters the run only to occupy the concurrency group and trigger
+    # A closed PR enters the run only to occupy its PR's gate-pr-<n> group and trigger
     # cancel-in-progress on the run this superseded; it does nothing else.
     if: github.event.action != 'closed'
     outputs:
