@@ -1,7 +1,0 @@
-TYPE=string
-GROUP=metrics
-DOC=The metrics stack's own podman run root (podman --runroot); under the user runtime dir (tmpfs), empty while the metrics data is empty
-SCHEMA=Absolute run root (podman --runroot) of the metrics podman store. Podman records a store's run root and refuses to open it with another, and one graph root must never be paired with a second run root. Defaults under the user runtime dir so podman sees a reboot; empty while SPIRA_METRICS_DATA is empty.
-DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
-    : "${SPIRA_METRICS_PODMAN_RUNROOT:=${SPIRA_METRICS_DATA:+${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/spira-metrics-podman}}"
-SPIRA_CONF_DEFAULT_EOF
