@@ -326,11 +326,6 @@ id = "UC-instance-lifecycle-47"
 tier = "T1"
 statement = "`release smoke` installs a tarball on a clean machine, runs the clone's own `ready.sh` unmasked, lands one bead by ancestry, and emits a single PASS/FAIL line"
 
-[use_case.uncovered]
-reason = "its shell suite pinned calls or wording and was deleted; the Rust test that restores it is the named refactor bead"
-date = "2026-11-12"
-bead = "sp-ugnv1x"
-
 
 [[use_case]]
 id = "UC-instance-lifecycle-48"
