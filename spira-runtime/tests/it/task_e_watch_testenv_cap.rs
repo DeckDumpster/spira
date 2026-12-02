@@ -190,3 +190,60 @@ fn observe_reads_the_ledger_under_the_run_dir_it_is_given() {
     let ledgered = |pid| snap.procs.iter().filter(|p| p.pid == pid).map(|p| p.ledgered).collect::<Vec<_>>();
     assert_eq!((ledgered(7), ledgered(8), ledgered(9)), (vec![true], vec![false], vec![]));
 }
+
+fn shipped_caps() -> Config {
+    Config { suite_cap_s: 900, gate_cap_s: 300, load_wait_s: 0, slot_wait_s: 600, run: "q/run".into() }
+}
+
+fn boot_rig(config: Config, observe: impl Fn(&str) -> Result<String, String> + Send + Sync + 'static) -> TaskRig {
+    let (_, stream, kind) = WatchTestenvCap::boot();
+    let mut r = TaskRig::new(1, WatchTestenvCap::new(config).registration()).unwrap().double(OBSERVE, observe).double(KILL, killed).double(WATCH_PUBLISH, |l| Ok(l.into())).double(METRIC, |_| Ok("{}".into()));
+    r.tick(stream, kind).unwrap();
+    r
+}
+
+#[test_id(tknacqa)]
+#[test]
+fn an_idle_box_is_looked_at_once_per_shortest_possible_breach_not_every_fifteen_seconds() {
+    let w = world(vec![]);
+    let mut r = boot_rig(shipped_caps(), move |_| Ok(serde_json::to_string(&*w.lock().unwrap()).unwrap()));
+    r.advance(390_000).unwrap();
+    assert_eq!(asked(&r, OBSERVE).len(), 2);
+}
+
+#[test_id(t4m6u2b)]
+#[test]
+fn a_live_gate_run_is_looked_at_when_it_could_first_be_over_its_cap_and_killed_then() {
+    let w = world(vec![Proc { ledgered: true, ..run(7, 300, &["r/bin/testenv", "--deadline", "100", "x"]) }]);
+    let shared = w.clone();
+    let mut r = boot_rig(shipped_caps(), move |_| Ok(serde_json::to_string(&*shared.lock().unwrap()).unwrap()));
+    assert_eq!(r.engine().next_timer_at(), Some(90_000));
+    assert!(asked(&r, KILL).is_empty());
+    w.lock().unwrap().procs[0].age_secs = 391;
+    r.advance(90_000).unwrap();
+    assert_eq!(asked(&r, KILL).len(), 1);
+}
+
+#[test_id(tcgbmhx)]
+#[test]
+fn a_failed_observe_is_looked_at_again_after_the_retry_interval() {
+    let r = boot_rig(shipped_caps(), |_| Err("proc unreadable".into()));
+    assert_eq!(r.engine().next_timer_at(), Some(CADENCE_MS));
+}
+
+#[test_id(ts2v632)]
+#[test]
+fn a_run_already_over_cap_is_not_looked_at_again_in_the_same_instant() {
+    let w = world(vec![run(7, 5_000, SUITE)]);
+    let r = boot_rig(shipped_caps(), move |_| Ok(serde_json::to_string(&*w.lock().unwrap()).unwrap()));
+    assert_eq!(r.engine().next_timer_at(), Some(CADENCE_MS));
+}
+
+#[test_id(ty3bdms)]
+#[test]
+fn an_unledgered_suite_run_is_looked_at_when_its_cap_and_waits_and_grace_are_spent() {
+    let cfg = Config { suite_cap_s: 900, gate_cap_s: 300, load_wait_s: 40, slot_wait_s: 25, run: "q/run".into() };
+    let w = world(vec![run(7, 700, SUITE)]);
+    let r = boot_rig(cfg, move |_| Ok(serde_json::to_string(&*w.lock().unwrap()).unwrap()));
+    assert_eq!(r.engine().next_timer_at(), Some((900 + 40 + 25 + 60 - 700) * 1000));
+}

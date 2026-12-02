@@ -733,12 +733,18 @@ pub fn breaches(
         .iter()
         .filter(|p| is_run(&p.argv) && exe.is_none_or(|e| p.argv[0] == e))
         .filter_map(|p| {
-            let gate = has_deadline(&p.argv);
-            let cap = limit(suite_cap, gate_cap, gate.then(|| deadline_of(&p.argv).unwrap_or(0))).secs;
-            let waited = if gate { 0 } else { load_wait } + if p.ledgered { 0 } else { slot_wait };
-            (p.age_secs > cap + waited + grace).then(|| Breach { proc: p.clone(), tier: if gate { "gate" } else { "suite" }, cap })
+            let (gate, cap, bound) = run_bound(p, suite_cap, gate_cap, load_wait, slot_wait);
+            (p.age_secs > bound + grace).then(|| Breach { proc: p.clone(), tier: if gate { "gate" } else { "suite" }, cap })
         })
         .collect()
+}
+
+/// A run's `(is_gate, cap, cap + waits)`: its age is over its limit once it passes the last, plus grace.
+pub fn run_bound(p: &Proc, suite_cap: u64, gate_cap: u64, load_wait: u64, slot_wait: u64) -> (bool, u64, u64) {
+    let gate = has_deadline(&p.argv);
+    let cap = limit(suite_cap, gate_cap, gate.then(|| deadline_of(&p.argv).unwrap_or(0))).secs;
+    let waited = if gate { 0 } else { load_wait } + if p.ledgered { 0 } else { slot_wait };
+    (gate, cap, cap + waited)
 }
 
 fn start_ticks(pid: u32) -> Option<u64> {
