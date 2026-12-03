@@ -2845,7 +2845,7 @@ pub fn warm_sweep(deps: &Deps) -> i32 {
     0
 }
 
-/// Fixture scratch no live process holds, older than a day (SPIRA_SCRATCH_SWEEP_PREFIXES /
+/// Fixture scratch older than a day (SPIRA_SCRATCH_SWEEP_PREFIXES /
 /// SPIRA_SCRATCH_SWEEP_MIN_AGE_HOURS): a crashed suite's leftovers must not fill the
 /// shared tmpfs for the next gate.
 fn sweep_scratch(deps: &Deps) {
@@ -2858,7 +2858,6 @@ fn sweep_scratch(deps: &Deps) {
         Path::new(system_paths::TMP),
         &prefixes,
         std::time::Duration::from_secs(hours * 3600),
-        &spira_config::scratch::held_by_process,
     );
     if !gone.is_empty() {
         deps.log(&format!("swept {} stale scratch entries from /tmp", gone.len()));
