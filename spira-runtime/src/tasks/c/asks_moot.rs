@@ -409,7 +409,17 @@ pub fn withdraw(lc: &LcClient, input: &str) -> Result<String, String> {
 
 const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "asks", drop: &[] }, runtime::rows::Part::Map { name: "timeouts", drop: &[] }, runtime::rows::Part::Map { name: "held", drop: &[] }];
 
-crate::tasks::b::hosted!(AsksMoot);
+crate::tasks::b::hosted!(
+    AsksMoot,
+    catch_up = crate::tasks::b::kit::no_catch_up,
+    extra = {
+        /// A predicate is a `bash -c` no event announces the end of: while one is open it is asked again a cadence on.
+        fn due_after(cfg: &Cfg, _carry: &Carry, snapshot: &Snapshot, now_ms: u64) -> Option<u64> {
+            let cadence_ms = cfg.get(CADENCE_KEY)?.trim().parse::<u64>().ok()? * 1000;
+            snapshot.asks.iter().any(|a| !a.pred.trim().is_empty()).then_some(now_ms + cadence_ms)
+        }
+    }
+);
 
 #[cfg(test)]
 mod tests {

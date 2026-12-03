@@ -211,6 +211,20 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
     }
 }
 
+/// The directory of family files the observe reads.
+pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
+    vec![s.world.run_dir.join("tsd")]
+}
+
+/// The first moment a family's oldest row is past its retention: a second after `oldest_ts + keep_days`, the bound `decide` prunes strictly past.
+pub fn due(snap: &Snapshot, now_ms: u64) -> Option<u64> {
+    snap.families
+        .iter()
+        .filter_map(|f| Some(f.oldest_ts? + u64::from(tsd::prune::keep_days(&f.family, snap.default_days, &snap.overrides)) * DAY_SECS * 1000 + 1000))
+        .filter(|at| *at > now_ms)
+        .min()
+}
+
 /// The runner of [`OBSERVE`]: every family under `<run>/tsd/` with its oldest row, and the
 /// retention bounds from the pinned config.
 pub fn observe(run: &std::path::Path, default_days: &str, by_family: &str) -> Result<String, String> {
@@ -238,4 +252,12 @@ pub fn prune(run: &std::path::Path, input: &str) -> Result<String, String> {
 
 const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("phase"), runtime::rows::Part::Field("last_fired"), runtime::rows::Part::Field("in_flight")];
 
-crate::tasks::b::hosted!(SweepTsd);
+crate::tasks::b::hosted!(
+    SweepTsd,
+    catch_up = crate::tasks::b::kit::catch_up_always,
+    extra = {
+        fn due_after(_cfg: &Cfg, _carry: &Carry, snapshot: &Snapshot, now_ms: u64) -> Option<u64> {
+            due(snapshot, now_ms)
+        }
+    }
+);

@@ -26,7 +26,7 @@ pub const PUBLISH: &str = "roundvm.section.publish";
 pub const EFFECTS: &[&str] = &[OBSERVE, PUBLISH];
 pub const KEYS: &[&str] = &[];
 
-pub const BOOT_DELAY_MS: u64 = 60_000;
+/// The shortest time between two of its ticks.
 pub const CADENCE_MS: u64 = 300_000;
 
 pub const SPEC: Spec = Spec { name: NAME, stream: STREAM, tick: TICK, state: STATE, probe: OBSERVE, probe_deadline_ms: 10_000, cadence_key: "", calendar: false, effects: EFFECTS, keys: KEYS, probe_input_key: None, jitter_key: None };
@@ -121,6 +121,16 @@ impl Stub for RoundvmSection {
     fn catch_up(_: &Carry, _: u64, _: &Cadence) -> Option<String> {
         None
     }
+
+    fn due_after(_: &Cfg, _: &Carry, reading: &Reading, now_ms: u64) -> Option<u64> {
+        reading.oldest_leaves_in.map(|secs| now_ms + secs * 1000)
+    }
+}
+
+/// The tsd `cert-pass` family file and the pool's state file the observe reads.
+pub fn files(_: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
+    let Ok(cfg) = round_vm::config::Config::load() else { return vec![] };
+    vec![tsd::family_path(&cfg.run_dir, tsd::pass::FAMILY), round_vm::cli::pool_for(&cfg).state_file()]
 }
 
 impl RoundvmSection {
@@ -140,9 +150,6 @@ impl Handler for RoundvmSection {
     }
 
     fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
-        if ev.stream.0 == STREAM && ev.kind.tag == TICK && ev.kind.body == kit::BOOT {
-            return vec![Command::Timer { at: ev.at + BOOT_DELAY_MS, kind: EventKind::new(TICK, kit::FIRE) }];
-        }
         kit::handle(self, ctx, view, ev)
     }
 }
@@ -154,7 +161,7 @@ mod tests {
     const NOW: u64 = 1_793_664_000_000;
 
     fn reading(passes: u64) -> Reading {
-        Reading { passes, infra_incomplete_share: 0.0, over_cap_share: 0.0, slots_in_use: vec![("proxmox".into(), 0)] }
+        Reading { passes, infra_incomplete_share: 0.0, over_cap_share: 0.0, slots_in_use: vec![("proxmox".into(), 0)], oldest_leaves_in: None }
     }
 
     fn published(r: Reading) -> Carry {
@@ -184,7 +191,7 @@ mod tests {
 
     #[test_id(t69vdfn)]
     #[test]
-    fn an_unchanged_reading_over_an_hour_commits_nothing() {
+    fn an_unchanged_reading_observed_again_commits_nothing() {
         use runtime::taskrig::TaskRig;
         let seen = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counted = seen.clone();
@@ -196,13 +203,12 @@ mod tests {
         });
         let (_, stream, kind) = RoundvmSection::boot();
         rig.tick(stream, kind).unwrap();
-        rig.advance(BOOT_DELAY_MS + CADENCE_MS).unwrap();
         let warm = rig.journal.commits().len();
         assert!(warm > 0 && seen.load(std::sync::atomic::Ordering::SeqCst) > 0, "the first publish is journaled, so the quiet below proves something");
         for _ in 0..12 {
-            rig.advance(CADENCE_MS).unwrap();
+            rig.tick(STREAM, EventKind::new(TICK, kit::FIRE)).unwrap();
         }
-        assert!(seen.load(std::sync::atomic::Ordering::SeqCst) >= 12, "the store still hears each tick");
+        assert!(seen.load(std::sync::atomic::Ordering::SeqCst) >= 12, "the store still hears each pass");
         assert_eq!(rig.journal.commits().split_off(warm), vec![]);
     }
 
@@ -220,14 +226,29 @@ mod tests {
 
     #[test_id(t7ss814)]
     #[test]
-    fn the_first_tick_is_a_minute_after_boot_then_every_five_minutes() {
+    fn the_boot_tick_observes_at_once_and_arms_no_timer_of_its_own_period() {
         use runtime::taskrig::TaskRig;
         let mut rig = TaskRig::new(1, RoundvmSection::new().registration()).unwrap();
         let (_, stream, kind) = RoundvmSection::boot();
         rig.tick(stream, kind).unwrap();
-        assert_eq!(rig.engine().next_timer_at(), Some(BOOT_DELAY_MS));
-        assert!(rig.requested().is_empty(), "nothing is asked before the first tick");
-        rig.advance(BOOT_DELAY_MS).unwrap();
-        assert_eq!(rig.engine().next_timer_at(), Some(BOOT_DELAY_MS + CADENCE_MS));
+        assert!(rig.requested().iter().any(|q| q.name == OBSERVE), "the boot tick observes: {:?}", rig.requested());
+    }
+
+    #[test_id(tvhjlb3)]
+    #[test]
+    fn the_oldest_row_leaving_the_hour_arms_the_run_that_republishes() {
+        use runtime::taskrig::TaskRig;
+        let leaving = Reading { oldest_leaves_in: Some(1_200), ..reading(3) };
+        let answer = serde_json::to_string(&leaving).unwrap();
+        let registration = RoundvmSection::new().registration().with_wake(runtime::Wake { period_ms: None, min_gap_ms: CADENCE_MS, ..Default::default() });
+        let mut rig = TaskRig::new(1, registration).unwrap().with_sweep().double(OBSERVE, move |_| Ok(answer.clone())).double(PUBLISH, |_| Ok(serde_json::to_string(&reading(2)).unwrap()));
+        let (_, stream, kind) = RoundvmSection::boot();
+        rig.tick(stream, kind).unwrap();
+        let observes = |rig: &TaskRig| rig.requested().iter().filter(|q| q.name == OBSERVE).count();
+        assert_eq!(observes(&rig), 1);
+        rig.advance(1_199_999).unwrap();
+        assert_eq!(observes(&rig), 1, "nothing runs before the row leaves the window");
+        rig.advance(1).unwrap();
+        assert_eq!(observes(&rig), 2, "the observe runs when the oldest row leaves the window");
     }
 }
