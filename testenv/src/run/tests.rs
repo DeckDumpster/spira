@@ -207,6 +207,7 @@ fn test_settings(env: &HashMap<String, String>) -> Settings {
         load_max_pct: num!("SPIRA_TESTENV_LOAD_MAX_PCT").unwrap_or(0),
         load_wait: num!("SPIRA_TESTENV_LOAD_WAIT").unwrap_or(0),
         slot_wait: num!("SPIRA_TESTENV_SLOT_WAIT").unwrap_or(600),
+        run_scope: false,
         maxpar_requested,
         maxpar_refusal,
         maxpar_ceiling: num!("SPIRA_BATCH_MAXPAR_CEILING"),

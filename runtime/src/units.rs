@@ -699,6 +699,13 @@ pub fn gate_quota_scope_unit(pid: u32) -> String {
     format!("{GATE_QUOTA_SCOPE_PREFIX}{pid}")
 }
 
+const TESTENV_RUN_SCOPE_PREFIX: &str = "spira-testenv-";
+
+/// The scope a `testenv` run re-execs into, without the `.scope` suffix.
+pub fn testenv_run_scope_unit(pid: u32) -> String {
+    format!("{TESTENV_RUN_SCOPE_PREFIX}{pid}")
+}
+
 /// Whether `name` is a scope [`round_scope_unit`] or [`gate_quota_scope_unit`] named.
 pub fn is_round_or_gate_scope(name: &str) -> bool {
     name.ends_with(".scope") && [ROUND_SCOPE_PREFIX, GATE_QUOTA_SCOPE_PREFIX].iter().any(|p| name.starts_with(p))

@@ -1066,7 +1066,7 @@ pub fn run(args: &RunArgs, deps: &Deps, subject: &Subject) -> Finish {
             load::Admit::Immediate => {}
         }
     }
-    let armed = cap::arm(cap, Some(cap::ledger_path(&deps.settings.run, std::process::id())));
+    let armed = cap::arm(cap);
     let (endpoint, cut_subject) = (deps.settings.otlp_endpoint.clone(), subject.clone());
     armed.on_cut_off(move |reason, timing| {
         let fin = Finish { timing: Some(Box::new(timing)), ..Finish::fault(2, reason, 0) };

@@ -1,0 +1,3 @@
+removed_tasks = ["watch.testenv_cap"]
+[spira]
+testenv_run_scope = false

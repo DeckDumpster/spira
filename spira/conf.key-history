@@ -489,6 +489,7 @@ testenv_suite_cap
 testenv_load_max_pct
 testenv_load_wait
 testenv_slot_wait
+testenv_run_scope
 testenv_target_cap_mib
 untagged_images_max
 metrics_endpoint

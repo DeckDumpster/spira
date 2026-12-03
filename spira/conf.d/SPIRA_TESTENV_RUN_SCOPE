@@ -1,0 +1,7 @@
+TYPE=bool
+GROUP=testenv
+DOC=Whether a host testenv run re-execs into its own transient systemd scope whose RuntimeMaxSec the run keeps equal to its cap, so systemd stops the run and every descendant together.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    # Off by default: a run without a user systemd manager cannot start a scope.
+    : "${SPIRA_TESTENV_RUN_SCOPE:=0}"
+SPIRA_CONF_DEFAULT_EOF

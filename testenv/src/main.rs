@@ -78,6 +78,7 @@ fn main() -> ExitCode {
         let argv: Vec<String> = std::env::args().skip(2).collect();
         return ExitCode::from(testenv::sandbox::supervise(&argv).clamp(0, 255) as u8);
     }
+    testenv::scope::mark_start();
     testenv::util::drop_activation_env();
     let first = std::env::args().nth(1).unwrap_or_default();
     let op = match first.as_str() {
@@ -293,6 +294,12 @@ fn real_main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if let Some(cli::Invocation::Run(run_args)) = &inv {
+        if testenv::scope::wanted(true, settings.run_scope, testenv::scope::confined()) {
+            let bound = testenv::scope::initial_bound(settings.suite_cap, settings.gate_cap, settings.load_wait, settings.slot_wait, run_args.deadline);
+            eprintln!("batch: cannot start in its own scope, running without one: {}", testenv::scope::confine(&args, bound));
+        }
+    }
     let registry = spira_config::repos::Registry::from_env(
         std::env::vars().collect(),
         &harness.root,

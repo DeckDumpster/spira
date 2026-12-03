@@ -74,7 +74,6 @@
 #   lc-ship                            task watch.off_box
 #   ci-spill-guard                     task watch.ci_spill
 #   pass-rate                          task watch.pass_rate
-#   testenv-cap                        task watch.testenv_cap
 #   alarms-probe                       task incident.probe
 #   notify (the timer)                 task inbox.notify
 #

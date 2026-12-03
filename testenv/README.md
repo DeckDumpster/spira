@@ -86,7 +86,7 @@ resolve refuses the run. The main ones: `SPIRA_TESTENV_SCRATCH_ROOT` (required, 
 `SPIRA_BATCH_MAXPAR`, `SPIRA_BATCH_MAXPAR_CEILING`, `SPIRA_BATCH_MEM_RESERVE_MIB`,
 `SPIRA_BATCH_MEM_PER_SUITE_MIB`, `SPIRA_BATCH_PSI_THRESHOLD`, `SPIRA_BATCH_ORPHAN_MIN_AGE`,
 `SPIRA_SUITE_TIMEOUT`, `SPIRA_TESTENV_SUITE_CAP`, `SPIRA_TESTENV_GATE_CAP`, `SPIRA_TESTENV_LOAD_MAX_PCT`,
-`SPIRA_TESTENV_LOAD_WAIT`, `SPIRA_TESTENV_SLOT_WAIT`, `SPIRA_TESTENV_MAX_RUNS`,
+`SPIRA_TESTENV_LOAD_WAIT`, `SPIRA_TESTENV_SLOT_WAIT`, `SPIRA_TESTENV_RUN_SCOPE`, `SPIRA_TESTENV_MAX_RUNS`,
 `SPIRA_TESTENV_MAX_CONCURRENT`, `SPIRA_TESTENV_QUEUE_TIMEOUT`, `SPIRA_TESTENV_QUEUE_POLL`,
 `SPIRA_TESTENV_TARGET_CAP_MIB`, `SPIRA_TESTENV_UNIT_RUNNER`, `SPIRA_TESTENV_BUILD_HANG_SECS`,
 `SPIRA_TESTENV_PIDS_LIMIT`, `SPIRA_TESTENV_REGISTRY`, `SPIRA_VERDICT_TTL`, `SPIRA_RESULTS_KEEP_DAYS` and
@@ -104,8 +104,12 @@ only), `SPIRA_BATCH_RESULTS` and `SPIRA_VERDICTS` (where results and verdict fil
 
 ### The over-cap backstop
 
-The runtime task `watch.testenv_cap` finds, every 15 seconds, runs that have outlived their cap plus a grace
-period, kills them through this crate's `cap` module, and reports on the topic `watch/testenv-cap/event`.
+With `SPIRA_TESTENV_RUN_SCOPE` on, a run re-execs into its own transient systemd scope (`spira-testenv-<pid>`)
+whose `RuntimeMaxSec` the run keeps equal to its cap: the flat bound (cap, a suite run's load wait, the slot wait
+and a grace) when the scope starts, then cap left plus grace at arming and at the last release of an admission
+or compile hold, and `infinity` while one is held. At the limit systemd stops the whole scope, so the run and
+every descendant die together; no watcher finds the run. The scope carries the caller's own `cpu.max` and
+`memory.max`. A run that cuts itself off sets the limit one second ahead before it exits.
 
 ### `target-reap`
 
@@ -219,10 +223,9 @@ a run without `--deadline`, and the larger of the gate cap and the deadline, plu
 it. The cap's clock stands still while the run waits for admission or compiles. At the cap the run cancels
 itself through its signal path, kills its containers, and ends `reason=over-cap`, naming each suite or
 phase that was still running and quoting the last 60 log lines of the four longest-running ones. A run that
-has not unwound 30 seconds later kills its descendants and exits. A dwarf's run (one with
-`SPIRA_WORK_BEAD_ID` set) may not pass a `--deadline` above the suite cap. The cap check in the runtime is
-the backstop: it kills, by pid and after re-reading the command line and start time, any run older than its
-cap plus 60 seconds and its allowed waits.
+has not unwound 30 seconds later removes its containers and exits, leaving its scope a second to stop the rest. A dwarf's run (one with
+`SPIRA_WORK_BEAD_ID` set) may not pass a `--deadline` above the suite cap. The backstop is the
+run's scope (see the over-cap backstop below).
 
 Environment. The fixture container runs as an unprivileged user on an isolated network with no route out,
 with the worktree mounted at `/workspace`. Its image is built from `spira/testenv/Containerfile` and tagged

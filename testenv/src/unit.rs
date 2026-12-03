@@ -853,7 +853,7 @@ mod tests {
     #[test]
     fn the_cap_stands_still_while_the_script_compiles_and_runs_once_the_marker_is_written() {
         let tree = testkit::TempDir::new("testenv-build-watch");
-        let armed = crate::cap::arm(crate::cap::Cap { secs: 600, source: "test" }, None);
+        let armed = crate::cap::arm(crate::cap::Cap { secs: 600, source: "test" });
         let watch = hold_until_built(tree.path(), Duration::from_secs(600)).unwrap();
         let (before, shown) = (crate::cap::left().unwrap(), crate::cap::remaining());
         pass(Duration::from_millis(100));

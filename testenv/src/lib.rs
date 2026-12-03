@@ -32,6 +32,7 @@ pub mod runslot;
 pub mod runtime;
 pub mod sandbox;
 pub mod schedule;
+pub mod scope;
 pub mod selection;
 pub mod settings;
 pub mod shots;

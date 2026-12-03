@@ -57,6 +57,8 @@ pub struct Settings {
     pub max_runs: Option<u64>,
     /// The most admission-slot waiting the cap excuses.
     pub slot_wait: u64,
+    /// `SPIRA_TESTENV_RUN_SCOPE`: a run re-execs into its own scope whose `RuntimeMaxSec` is its cap.
+    pub run_scope: bool,
     pub maxpar_requested: Option<i64>,
     /// Set when SPIRA_BATCH_MAXPAR (declared in spira.toml) was given but is not usable:
     /// zero, negative, or not a whole number. Absent is never folded in here — only a given,
@@ -210,6 +212,7 @@ impl Settings {
             load_wait: cfg_parse("SPIRA_TESTENV_LOAD_WAIT")?,
             max_runs: optional_num("SPIRA_TESTENV_MAX_RUNS", &cfg("SPIRA_TESTENV_MAX_RUNS")?)?.filter(|n| *n > 0),
             slot_wait: cfg_parse("SPIRA_TESTENV_SLOT_WAIT")?,
+            run_scope: matches!(cfg("SPIRA_TESTENV_RUN_SCOPE")?.as_str(), "1" | "true"),
             maxpar_requested,
             maxpar_refusal,
             maxpar_ceiling: optional_num("SPIRA_BATCH_MAXPAR_CEILING", &cfg("SPIRA_BATCH_MAXPAR_CEILING")?)?,
