@@ -22,6 +22,14 @@ pub fn quiet_secs(status: &str, task: &str, now_ms: u64) -> Option<u64> {
     Some(at.max(now_ms).saturating_sub(observed) / 1000)
 }
 
+/// Seconds past due of the task's earliest owed wake (`next_due_at`) at `now_ms`: `Some(0)` for a
+/// task owed none, which is idle and not late; `None` when the reply does not parse or lacks the task.
+pub fn overdue_secs(status: &str, task: &str, now_ms: u64) -> Option<u64> {
+    let doc: serde_json::Value = serde_json::from_str(status).ok()?;
+    let row = doc["tasks"].as_array()?.iter().find(|t| t["name"] == task)?;
+    Some(row["next_due_at"].as_u64().map_or(0, |due| now_ms.saturating_sub(due) / 1000))
+}
+
 /// The task an effect name is the observe probe of: `batcher.local.observe` is `batcher.local`'s.
 pub fn task_of_probe(effect: &str) -> Option<&str> {
     effect.strip_suffix(".observe").filter(|t| !t.is_empty())
@@ -55,5 +63,15 @@ mod tests {
         let reply = r#"{"at":100000,"tasks":[{"name":"landing","observed_at":100000}]}"#;
         assert_eq!(quiet_secs(reply, "landing", 700_000), Some(600));
         assert_eq!(quiet_secs(reply, "landing", 99_000), Some(0));
+    }
+
+    #[test]
+    fn a_task_is_overdue_only_by_a_wake_it_is_owed() {
+        let reply = r#"{"at":100000,"tasks":[{"name":"idle","next_due_at":null,"last_fired_at":1},{"name":"owed","next_due_at":40000}]}"#;
+        assert_eq!(overdue_secs(reply, "idle", 100_000), Some(0));
+        assert_eq!(overdue_secs(reply, "owed", 100_000), Some(60));
+        assert_eq!(overdue_secs(reply, "owed", 30_000), Some(0), "a wake not yet due is not late");
+        assert_eq!(overdue_secs(reply, "absent", 100_000), None);
+        assert_eq!(overdue_secs("not json", "idle", 100_000), None);
     }
 }
