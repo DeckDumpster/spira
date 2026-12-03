@@ -107,9 +107,11 @@ impl Sampler {
             leaf_units(&self.cgroup_root.join(slice), &mut out);
         }
         if let Ok(rd) = std::fs::read_dir(self.cgroup_root.join("user.slice")) {
-            for e in rd.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("user-")) {
-                let uid = e.file_name().to_string_lossy().trim_start_matches("user-").trim_end_matches(".slice").to_string();
-                leaf_units(&e.path().join(format!("user@{uid}.service")).join("app.slice"), &mut out);
+            for user in rd.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("user-")) {
+                let Ok(inner) = std::fs::read_dir(user.path()) else { continue };
+                for manager in inner.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("user@")) {
+                    leaf_units(&manager.path().join("app.slice"), &mut out);
+                }
             }
         }
         out
