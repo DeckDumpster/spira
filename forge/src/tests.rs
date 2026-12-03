@@ -9,7 +9,7 @@ use crate::time::epoch;
 use std::cell::RefCell;
 use std::path::Path;
 
-type Canned = (Vec<String>, i32, Vec<u8>);
+type Canned = (Vec<String>, i32, Vec<u8>, Vec<u8>);
 
 /// Matches on the full argv (joined by `\x1f` for exact comparison) → canned (code, stdout).
 #[derive(Default)]
@@ -35,7 +35,13 @@ impl FakeGh {
             args.iter().map(|s| s.to_string()).collect(),
             code,
             stdout.as_bytes().to_vec(),
+            Vec::new(),
         ));
+    }
+
+    fn on_err(&self, args: &[&str], code: i32, stdout: &str, stderr: &str) {
+        self.on(args, code, stdout);
+        self.answers.borrow_mut().last_mut().unwrap().3 = stderr.as_bytes().to_vec();
     }
 }
 
@@ -47,21 +53,22 @@ impl Gh for FakeGh {
         for (pat, queue) in self.sequence.borrow_mut().iter_mut() {
             if pat.iter().map(String::as_str).eq(args.iter().copied()) {
                 if let Some(out) = queue.pop_front() {
-                    return GhOut { code: 0, stdout: out.into_bytes() };
+                    return GhOut { code: 0, stdout: out.into_bytes(), stderr: Vec::new() };
                 }
             }
         }
-        for (pat, code, out) in self.answers.borrow().iter() {
+        for (pat, code, out, err) in self.answers.borrow().iter() {
             if pat.iter().map(String::as_str).eq(args.iter().copied()) {
                 return GhOut {
                     code: *code,
                     stdout: out.clone(),
+                    stderr: err.clone(),
                 };
             }
         }
         GhOut {
             code: 1,
-            stdout: Vec::new(),
+            ..Default::default()
         }
     }
     fn call_merged(&self, repo: Option<&Path>, args: &[&str], input: Option<&[u8]>) -> GhOut {
@@ -617,6 +624,25 @@ fn check_status_red_evidence_carries_each_repos_failure_shape() {
             && ev.iter().any(|l| l.contains("assertion `left == right`")),
         "{ev:?}"
     );
+}
+
+#[test_id(tcoiibl)]
+#[test]
+fn check_status_red_evidence_keeps_a_pytest_failed_line_behind_the_match_cap() {
+    let failed = "FAILED tests/test_tenant_zone_governance.py::test_prefixes_and_retention_have_not_drifted_across_their_homes - ValueError: too many values to unpack (expected 1)";
+    let mut log = String::new();
+    for i in 0..70 {
+        log.push_str(&format!("2026-12-02T23:00:{:02}Z    assert x{i} == y{i}\n", i % 60));
+    }
+    log.push_str("2026-12-02T23:01:00Z =========== short test summary info ===========\n");
+    log.push_str(&format!("2026-12-02T23:01:01Z {failed}\n"));
+    log.push_str("2026-12-02T23:01:02Z 1 failed, 300 passed in 12.3s\n");
+    for i in 0..30 {
+        log.push_str(&format!("2026-12-02T23:02:00Z later tier line {i}\n"));
+    }
+    log.push_str("2026-12-02T23:03:00Z ##[error]Process completed with exit code 1.\n");
+    let ev = red_gate_evidence(&log);
+    assert!(ev.contains(&failed.to_string()), "{ev:?}");
 }
 
 #[test_id(tbntg07)]
@@ -1774,7 +1800,7 @@ fn stranded_fixture(age: u64, labels: &str, runners: &str) -> FakeGh {
 }
 
 fn stranded_jobs(gh: &FakeGh, jobs: &str) {
-    gh.answers.borrow_mut().retain(|(p, _, _)| p.iter().map(String::as_str).ne(JOBS.iter().copied()) && p.iter().map(String::as_str).ne(JOBS_UNPAGED.iter().copied()));
+    gh.answers.borrow_mut().retain(|(p, ..)| p.iter().map(String::as_str).ne(JOBS.iter().copied()) && p.iter().map(String::as_str).ne(JOBS_UNPAGED.iter().copied()));
     gh.on(JOBS, 0, jobs);
     gh.on(JOBS_UNPAGED, 0, jobs);
 }
@@ -1852,7 +1878,7 @@ fn stranded_run_with_a_job_in_progress_is_not_stranded() {
 fn stranded_failed_repo_or_org_runner_listing_is_an_error() {
     for failing in [RUNNERS, ORG_RUNNERS] {
         let gh = stranded_fixture(360, r#"["self-hosted","spira-run-9001"]"#, r#"{"runners":[]}"#);
-        gh.answers.borrow_mut().retain(|(p, _, _)| p.iter().map(String::as_str).ne(failing.iter().copied()));
+        gh.answers.borrow_mut().retain(|(p, ..)| p.iter().map(String::as_str).ne(failing.iter().copied()));
         let out = stranded_runners(&gh, repo(), NOW, 300);
         assert!(out.code != 0 && out.lines.is_empty(), "{failing:?}");
     }
@@ -1862,7 +1888,7 @@ fn stranded_failed_repo_or_org_runner_listing_is_an_error() {
 #[test]
 fn stranded_online_runner_only_in_the_org_listing_is_not_stranded() {
     let gh = stranded_fixture(360, r#"["self-hosted","spira-run-9001"]"#, r#"{"runners":[]}"#);
-    gh.answers.borrow_mut().retain(|(p, _, _)| p.iter().map(String::as_str).ne(ORG_RUNNERS.iter().copied()));
+    gh.answers.borrow_mut().retain(|(p, ..)| p.iter().map(String::as_str).ne(ORG_RUNNERS.iter().copied()));
     gh.on(ORG_RUNNERS, 0, r#"{"total_count":1,"runners":[{"name":"eph-1","status":"online","labels":[{"name":"spira-run-9001"}]}]}"#);
     let out = stranded_runners(&gh, repo(), NOW, 300);
     assert!(out.code == 0 && out.lines.is_empty(), "{:?}", out.lines);
@@ -2322,11 +2348,17 @@ fn observed(verb: Verb, gh: &FakeGh, finished: &Finished) -> (Vec<String>, Vec<V
 #[test]
 fn check_status_red_whose_failed_job_log_cannot_be_read_says_so() {
     const LOGS: &[&str] = &["api", "repos/{owner}/{repo}/actions/jobs/11/logs"];
-    for (code, why) in [(124, "(gh exit 124)"), (0, "(empty log)")] {
+    const NOT_FOUND: &str = "HTTP 404: Not Found (https://api.github.com/repos/o/r/actions/jobs/11/logs)";
+    let named = format!("(gh exit 1: {NOT_FOUND})");
+    for (code, why, err) in [
+        (124, "(gh exit 124)", ""),
+        (0, "(empty log)", ""),
+        (1, named.as_str(), "\nHTTP 404: Not Found (https://api.github.com/repos/o/r/actions/jobs/11/logs)\n"),
+    ] {
         let gh = two_job_gh(STATUS_LIST, &run_row("completed", "failure", 1));
         gh.answers.borrow_mut().retain(|(argv, ..)| argv.as_slice() != RUN_JOBS);
         gh.on(RUN_JOBS, 0, r#"{"jobs":[{"id":11,"name":"gate","conclusion":"failure","steps":[{"name":"Run CI","conclusion":"failure"}]}]}"#);
-        gh.on(LOGS, code, "");
+        gh.on_err(LOGS, code, "", err);
         let finished = Finished::new();
         let (lines, ..) = observed(check_status, &gh, &finished);
         assert_eq!(lines[0], "red");

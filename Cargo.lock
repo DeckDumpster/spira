@@ -1527,6 +1527,7 @@ dependencies = [
  "landing-pass",
  "libc",
  "lifecycle",
+ "mail",
  "ports",
  "release",
  "runtime",

@@ -36,6 +36,7 @@ fn run(repo: Option<&Path>, args: &[&str], input: Option<&[u8]>, merge_stderr: b
             GhOut {
                 code: -1,
                 stdout: Vec::new(),
+                stderr: Vec::new(),
             }
         }
     }
@@ -60,11 +61,7 @@ fn run_as(
         Stdio::null()
     });
     c.stdout(Stdio::piped());
-    c.stderr(if merge_stderr {
-        Stdio::piped()
-    } else {
-        Stdio::null()
-    });
+    c.stderr(Stdio::piped());
     spira_config::bounded::count_start(c.get_program());
     spira_config::bounded::count_start(gh.as_ref());
     #[allow(clippy::disallowed_methods, reason = "the gh runner counts both timeout and gh itself, above")]
@@ -74,6 +71,7 @@ fn run_as(
             return GhOut {
                 code: -1,
                 stdout: Vec::new(),
+                stderr: Vec::new(),
             }
         }
     };
@@ -88,6 +86,7 @@ fn run_as(
             return GhOut {
                 code: -1,
                 stdout: Vec::new(),
+                stderr: Vec::new(),
             }
         }
     };
@@ -98,6 +97,7 @@ fn run_as(
     GhOut {
         code: out.status.code().unwrap_or(-1),
         stdout,
+        stderr: if merge_stderr { Vec::new() } else { out.stderr },
     }
 }
 

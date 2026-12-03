@@ -8,11 +8,20 @@ use std::path::Path;
 pub struct GhOut {
     pub code: i32,
     pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
 }
 
 impl GhOut {
     pub fn text(&self) -> std::borrow::Cow<'_, str> {
         String::from_utf8_lossy(&self.stdout)
+    }
+    /// gh's own first non-empty stderr line, when it said one.
+    pub fn err_line(&self) -> Option<String> {
+        String::from_utf8_lossy(&self.stderr)
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .map(str::to_string)
     }
     pub fn ok(&self) -> bool {
         self.code == 0
@@ -20,7 +29,7 @@ impl GhOut {
 }
 
 pub trait Gh {
-    /// `cd repo && timeout $GH_TIMEOUT $SPIRA_GH <args...>` (stderr discarded), or without a
+    /// `cd repo && timeout $GH_TIMEOUT $SPIRA_GH <args...>` (stderr captured in `GhOut.stderr`), or without a
     /// cwd when `repo` is `None`. Mirrors bash `ghq()` called under `2>/dev/null`.
     fn call(&self, repo: Option<&Path>, args: &[&str]) -> GhOut;
 
