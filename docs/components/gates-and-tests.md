@@ -121,8 +121,7 @@ What this group offers:
 - To [Dwarves and work](dwarves-and-work.md): `testenv` for running tests before a branch is certified.
 - To [Runtime tasks](runtime-tasks.md): the
   `gate-worker` library, run as `gate.worker`.
-- To [Detection and repair](detection-and-repair.md): the topics `gate/<repo>/<bead>` and `test/<id>/red`,
-  and the over-cap kill reports.
+- To [Detection and repair](detection-and-repair.md): the topics `gate/<repo>/<bead>` and `test/<id>/red`.
 - To [Scripts, units and workflows](scripts-units-and-workflows.md): the programs the gate and image
   workflows call, and the `gate.steps` format.
 - To every crate: the rules in `spira-lint`, which apply to all source in the repository, and the requirement
