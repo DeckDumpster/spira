@@ -87,6 +87,7 @@ pub mod git_refs;
 pub mod locate;
 pub mod nonwork;
 pub mod overrides;
+pub mod pin;
 pub mod process;
 pub mod red_at;
 pub mod red_set_record;

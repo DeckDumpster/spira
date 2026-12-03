@@ -40,6 +40,7 @@ pub fn config_with(env: &BTreeMap<String, String>) -> Result<&'static Resolved, 
         return Ok(kept);
     }
     let resolved = resolve_now(env)?;
+    crate::pin::hold_process_release();
     Ok(CONFIG.get_or_init(|| resolved))
 }
 

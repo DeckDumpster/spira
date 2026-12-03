@@ -226,6 +226,8 @@ pub fn build(cfg: &Config, git: &dyn Git, cargo: &dyn Cargo, o: &BuildOpts) -> R
         return Err(format!("{sha} would shadow system commands: {}", clashes.join("; ")));
     }
 
+    spira_config::pin::create(&stage).map_err(|e| format!("{sha}: cannot create the release's pin file: {e}"))?;
+
     let m = Manifest { commit: sha.clone(), built: Some(fsutil::now_rfc3339()), repo: cfg.home_repo(), entries: Manifest::scan(&stage)? };
     fs::write(stage.join(manifest::FILE), m.render()).map_err(|e| format!("cannot write MANIFEST: {e}"))?;
     fsutil::set_readonly(&stage)?;

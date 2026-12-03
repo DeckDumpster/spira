@@ -1474,6 +1474,8 @@ impl<'a> Run<'a> {
 
     /// `dwarf_claude_argv <flag> <file>`.
     pub fn claude_argv(&self, sys_file: &Path) -> Result<Vec<String>, String> {
+        let release = self.home().parent().unwrap_or(self.home());
+        spira_config::pin::hold_or_warn(release);
         let flag = match self.rune.system_prompt {
             SystemPrompt::Replace => "--system-prompt-file",
             SystemPrompt::Append => "--append-system-prompt-file",
