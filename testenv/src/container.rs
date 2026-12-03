@@ -105,8 +105,6 @@ pub trait Host {
     fn parent_pid(&self) -> u32;
     fn pid_live(&self, pid: u32) -> bool;
     fn ppid_of(&self, pid: u32) -> Option<u32>;
-    /// Open inotify instances across /proc (the per-uid budget every rootless container charges).
-    fn inotify_used(&self) -> u64;
     fn sysctl(&self, path: &str) -> Option<String>;
     fn free_disk(&self, p: &Path) -> String;
     fn free_mem(&self) -> String;
@@ -801,25 +799,6 @@ impl Driver<'_> {
         })
     }
 
-    fn inotify_pressure(&self) -> (String, String) {
-        let used = self.host.inotify_used();
-        let a = self
-            .host
-            .sysctl(&format!("{}/fs/inotify/max_user_instances", system_paths::PROC_SYS))
-            .and_then(|v| v.trim().parse::<u64>().ok());
-        let b = self
-            .host
-            .sysctl(&format!("{}/user/max_inotify_instances", system_paths::PROC_SYS))
-            .and_then(|v| v.trim().parse::<u64>().ok());
-        let max = match (a, b) {
-            (Some(a), Some(b)) => a.min(b),
-            (Some(a), None) => a,
-            (None, Some(b)) => b,
-            (None, None) => 0,
-        };
-        (used.to_string(), max.to_string())
-    }
-
     fn pair(cur: Option<String>, max: Option<String>, unbounded: &str) -> (String, String) {
         match (cur, max) {
             (Some(c), Some(m)) if !c.is_empty() && !m.is_empty() && m != unbounded => (c, m),
@@ -881,18 +860,16 @@ impl Driver<'_> {
         Self::pair(cur, max, "\u{0}")
     }
 
-    /// Measure all four candidates and name the one closest to its cap (sp-cvle7).
+    /// Measure the three candidates and name the one closest to its cap (sp-cvle7).
     pub fn diagnose_boot_failure(&self, name: &str) {
-        let (iu, im) = self.inotify_pressure();
         let (pu, pm) = self.pids_pressure(name);
         let (tu, tm) = self.slice_pressure(name);
         let (ku, km) = self.keyring_pressure(name);
         self.err(&format!(
-            "testenv: resource check for {name} — inotify instances {iu}/{im}, pids {pu}/{pm}, user-{SPIRA_UID}.slice tasks {tu}/{tm}, keyring {ku}/{km}"
+            "testenv: resource check for {name} — pids {pu}/{pm}, user-{SPIRA_UID}.slice tasks {tu}/{tm}, keyring {ku}/{km}"
         ));
         let mut best: Option<(u64, String)> = None;
         for (n, u, m) in [
-            ("inotify", &iu, &im),
             ("pids", &pu, &pm),
             ("user-slice-tasks", &tu, &tm),
             ("keyring", &ku, &km),
@@ -1619,33 +1596,6 @@ impl Host for RealHost {
         t.lines()
             .find_map(|l| l.strip_prefix("PPid:"))
             .and_then(|v| v.trim().parse().ok())
-    }
-    fn inotify_used(&self) -> u64 {
-        let mut n = 0;
-        let Ok(procs) = std::fs::read_dir(system_paths::PROC) else {
-            return 0;
-        };
-        for p in procs.flatten() {
-            if !p
-                .file_name()
-                .to_string_lossy()
-                .bytes()
-                .all(|b| b.is_ascii_digit())
-            {
-                continue;
-            }
-            let Ok(fds) = std::fs::read_dir(p.path().join("fd")) else {
-                continue;
-            };
-            for fd in fds.flatten() {
-                if let Ok(l) = std::fs::read_link(fd.path()) {
-                    if l.to_string_lossy().starts_with("anon_inode:inotify") {
-                        n += 1;
-                    }
-                }
-            }
-        }
-        n
     }
     fn sysctl(&self, path: &str) -> Option<String> {
         std::fs::read_to_string(path).ok()

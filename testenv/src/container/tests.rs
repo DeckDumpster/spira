@@ -25,7 +25,6 @@ struct Fake {
     build_waits: Cell<u32>,
     build_rc: Cell<i32>,
     build_log: RefCell<String>,
-    inotify: Cell<u64>,
     sysctls: RefCell<BTreeMap<String, String>>,
     replaced: RefCell<Option<Vec<String>>>,
     /// What `symlinked_targets` answers, by the `dir` it is asked about; absent = none (an
@@ -212,9 +211,6 @@ impl Host for Fake {
     }
     fn ppid_of(&self, pid: u32) -> Option<u32> {
         self.procs.borrow().get(&pid).copied()
-    }
-    fn inotify_used(&self) -> u64 {
-        self.inotify.get()
     }
     fn sysctl(&self, path: &str) -> Option<String> {
         self.sysctls.borrow().get(path).cloned()
@@ -1309,27 +1305,15 @@ fn the_bare_failure_message_is_not_mistaken_for_an_attribution() {
 
 #[test_id(txkle2x)]
 #[test]
-fn an_unreachable_container_reads_question_marks_and_inotify_still_runs() {
+fn an_unreachable_container_reads_question_marks_for_every_candidate() {
     let f = Fake::new();
     f.when(&["exec"], 125, "");
-    f.inotify.set(10);
-    f.sysctls.borrow_mut().insert(
-        format!("{}/fs/inotify/max_user_instances", system_paths::PROC_SYS),
-        "128".into(),
-    );
     let c = conf("h");
     Driver { host: &f, conf: &c }.diagnose_boot_failure("gone");
     let e = f.errs();
-    assert!(
-        e.contains("inotify instances 10/128, pids ?/?, user-1001.slice tasks ?/?, keyring ?/?")
-    );
-    assert!(e.contains("no candidate resource for gone is near its cap (closest: inotify (10/128, 7%)) — inconclusive"));
-    let f = Fake::new();
-    f.when(&["exec"], 125, "");
-    Driver { host: &f, conf: &c }.diagnose_boot_failure("gone");
-    assert!(f
-        .errs()
-        .contains("could not measure any candidate resource for gone — container unreachable"));
+    assert!(e.contains("pids ?/?, user-1001.slice tasks ?/?, keyring ?/?"));
+    assert!(!e.contains("inotify"));
+    assert!(e.contains("could not measure any candidate resource for gone — container unreachable"));
 }
 
 #[test_id(tivrdeq)]
