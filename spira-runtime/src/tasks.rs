@@ -699,13 +699,16 @@ mod tests {
         let (_, stream, kind) = (t.boot)();
         let rig = an_hour_of_a_period_less_row(crate::waking(t, s, (t.build)(s)), t.effects, stream, kind);
         let mut problems = vec![];
-        match timer_runs(&rig) {
+        match timer_runs(&rig).saturating_sub(u64::from(BOOT_DUE_ROWS.contains(&t.name))) {
             0 => {}
             n => problems.push(format!("{}: a row with no period ticked {n} times because time passed", t.name)),
         }
         problems.extend(rig.requested().iter().filter(|q| !t.effects.contains(&q.name.as_str())).map(|q| format!("{} asked for {} which its row does not declare", t.name, q.name)));
         problems
     }
+
+    /// Rows whose boot arms one `Due` for their first look, which the engine counts with the timers.
+    const BOOT_DUE_ROWS: [&str; 1] = [e::watch_store_unit::NAME];
 
     const HOUR_MS: u64 = 3_600_000;
 

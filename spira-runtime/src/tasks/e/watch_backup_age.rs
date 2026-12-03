@@ -178,6 +178,25 @@ pub fn measure_drill(stamp: Option<&str>, now_s: u64) -> Db {
     measure_db(stamp, now_s, DRILL_STALE_S)
 }
 
+/// The stamps the observe reads: the run dir for `lc-backup.<db>.ok`, and each store's drill directory.
+pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
+    let Ok(cfg) = Config::pinned() else { return vec![] };
+    let run = &s.world.run_dir;
+    let stores = cfg.db.split_whitespace().map(|db| run.join("lc-backup").join(db)).chain((!cfg.lc_store_path.is_empty()).then(|| run.join("lc-backup/control")));
+    std::iter::once(run.clone()).chain(stores).collect()
+}
+
+/// The first moment a fresh stamp turns stale: a second past its limit, the bound `measure_db` judges strictly past.
+pub fn due(snap: &Snapshot, now_ms: u64, cfg: &Config) -> Option<u64> {
+    let Snapshot::Dbs(dbs) = snap else { return None };
+    dbs.iter()
+        .filter_map(|(name, d)| match d {
+            Db::Ok { age } => Some(now_ms + (if name.starts_with("drill:") { DRILL_STALE_S } else { cfg.max_age_s }).saturating_sub(*age) * 1000 + 1000),
+            _ => None,
+        })
+        .min()
+}
+
 /// The observe runner: each configured store's `lc-backup.<db>.ok` stamp under the run dir.
 pub fn observe() -> Result<String, String> {
     let now_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -234,7 +253,7 @@ impl Handler for WatchBackupAge {
         if ev.kind.tag == TICK {
             return pattern::tick(ev, OBSERVE, String::new(), OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
         }
-        pattern::on_answer(ctx, view, ev, OBSERVE, STATE, &self.config, decide)
+        pattern::on_answer_due(ctx, view, ev, OBSERVE, STATE, &self.config, decide, |_, snap, now, cfg| due(snap, now, cfg))
     }
 }
 
@@ -293,5 +312,44 @@ mod tests {
         let cfg = Config { url: "u".into(), db: "spira".into(), max_age_s: 1, lc_store_path: "store".into(), run: "r".into() };
         let (carry, _) = decide(&Carry::Ok, &Snapshot::Dbs(stale), 0, &cfg);
         assert_eq!(carry, Carry::Red);
+    }
+
+    fn answers_for(stamps: &[(&str, u64)], cfg_of: impl Fn(&str) -> Config, reads_at: &[u64]) -> Vec<String> {
+        let dir = testkit::TempDir::new("backup-age-due");
+        for (rel, at) in stamps {
+            let p = dir.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, format!("{at}\n")).unwrap();
+        }
+        let cfg = cfg_of(&dir.path().display().to_string());
+        reads_at.iter().map(|now_s| serde_json::to_string(&observe_at(&cfg, *now_s)).unwrap()).collect()
+    }
+
+    #[test_id(tqo9ll1)]
+    #[test]
+    fn a_stamp_written_at_t_arms_a_due_a_second_past_its_max_age_which_pages_and_nothing_runs_before() {
+        use crate::tasks::e::duerig::*;
+        let (stamped_at, max_age) = (5_000_000u64, 3_600u64);
+        let cfg_of = |run: &str| Config { url: "s3://b/lc".into(), db: "spira".into(), max_age_s: max_age, lc_store_path: String::new(), run: run.into() };
+        let drill = ("lc-backup/spira/drill.ok", stamped_at);
+        let answers = answers_for(&[("lc-backup.spira.ok", stamped_at), drill], cfg_of, &[stamped_at + 100, stamped_at + max_age + 1]);
+        let (t, mut rig) = booted(NAME, WatchBackupAge::new(cfg_of("r")).registration(), (stamped_at + 100) * 1000, answers);
+        assert_eq!(asked(&rig, MAIL), 0);
+        assert_runs_at(t, &mut rig, (max_age - 100 + 1) * 1000);
+        assert_eq!(asked(&rig, MAIL), 1, "the stale stamp pages at its due");
+        assert_quiet_for(t, &mut rig, 3_600_000);
+    }
+
+    #[test_id(t9icwp5)]
+    #[test]
+    fn a_drill_stamp_arms_a_due_a_second_past_the_drill_limit() {
+        use crate::tasks::e::duerig::*;
+        let drilled_at = 5_000_000u64;
+        let cfg_of = |run: &str| Config { url: "s3://b/lc".into(), db: "spira".into(), max_age_s: 20 * 24 * 3_600, lc_store_path: String::new(), run: run.into() };
+        let stamps = [("lc-backup.spira.ok", drilled_at + DRILL_STALE_S), ("lc-backup/spira/drill.ok", drilled_at)];
+        let answers = answers_for(&stamps, cfg_of, &[drilled_at + 10, drilled_at + DRILL_STALE_S + 1]);
+        let (t, mut rig) = booted(NAME, WatchBackupAge::new(cfg_of("r")).registration(), (drilled_at + 10) * 1000, answers);
+        assert_runs_at(t, &mut rig, (DRILL_STALE_S - 10 + 1) * 1000);
+        assert_eq!(asked(&rig, MAIL), 1, "the stale drill pages at its due");
     }
 }

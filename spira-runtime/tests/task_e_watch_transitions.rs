@@ -72,6 +72,7 @@ fn healthy(now: u64) -> Snapshot {
         landing_quiet_s: None,
         blocked: BTreeMap::new(),
         working_from: BTreeMap::new(),
+        owed: BTreeMap::new(),
     }
 }
 

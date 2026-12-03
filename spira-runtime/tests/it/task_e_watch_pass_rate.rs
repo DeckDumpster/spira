@@ -14,7 +14,7 @@ fn config() -> Config {
 
 fn rate(passes: u64, landed: u64) -> Snapshot {
     let pct = (passes * 100).checked_div(landed).unwrap_or(if passes == 0 { 0 } else { 999_999 });
-    Snapshot { readable: true, passes, landed, pct, state: if pct > 150 { Rate::Over } else { Rate::Ok } }
+    Snapshot { readable: true, passes, landed, pct, state: if pct > 150 { Rate::Over } else { Rate::Ok }, oldest: None }
 }
 
 fn rig(seed: u64, world: Arc<Mutex<Snapshot>>) -> TaskRig {

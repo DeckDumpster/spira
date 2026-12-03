@@ -140,6 +140,11 @@ pub fn observe_with(config: &Config, units: Option<&dyn Units>) -> Snapshot {
     }
 }
 
+/// The store unit, whose run is what the observe reads the state of.
+pub fn units(_: &crate::settings::Settings) -> Vec<String> {
+    Config::pinned().map(|c| vec![c.unit]).unwrap_or_default()
+}
+
 pub fn observe(units: Option<&dyn Units>) -> Result<String, String> {
     serde_json::to_string(&observe_with(&Config::pinned()?, units)).map_err(|e| e.to_string())
 }
@@ -170,7 +175,8 @@ impl Handler for WatchStoreUnit {
             return vec![];
         }
         if ev.kind.tag == TICK && ev.kind.body == BOOT_BODY {
-            return vec![Command::Timer { at: ev.at + BOOT_DELAY_MS, kind: EventKind::new(TICK, "") }];
+            let at = ev.at + BOOT_DELAY_MS;
+            return vec![Command::Timer { at, kind: EventKind::new(TICK, "") }, Command::Due { at }];
         }
         if ev.kind.tag == TICK {
             return pattern::tick(ev, OBSERVE, carried::<Stored>(view, &ev.stream, STATE).watch.input(ROW), OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
@@ -276,5 +282,18 @@ mod tests {
         let (_, acts) = pass(&old, &unit("failed", false), 1);
         assert_eq!(names(&acts), vec![WATCH_PUBLISH]);
         assert!(acts[0].input.contains("the bead store is down"), "{}", acts[0].input);
+    }
+
+    #[test_id(te7tr32)]
+    #[test]
+    fn the_boot_arms_the_first_look_a_boot_delay_on_and_the_unit_it_names_is_the_declared_one() {
+        use crate::tasks::e::duerig::*;
+        let (t, mut rig) = booted(NAME, WatchStoreUnit.registration(), 10_000, vec![serde_json::to_string(&unit("active", true)).unwrap()]);
+        assert_eq!(observes(t, &rig), 0, "the boot looks at nothing");
+        assert_runs_at(t, &mut rig, BOOT_DELAY_MS);
+        assert_quiet_for(t, &mut rig, 3_600_000);
+        crate::fixture::fixture_config_door();
+        let s = crate::settings::fixture();
+        assert_eq!((t.units)(&s), vec![Config::pinned().unwrap().unit]);
     }
 }
