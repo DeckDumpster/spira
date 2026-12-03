@@ -291,7 +291,7 @@ pub fn classify_argv(exe: &str, script: &str, mail_exe: Option<&str>) -> Option<
 }
 
 /// The role a pane at `pid` is running, read from its own process and its immediate
-/// children (matching `pane_role`'s `pgrep -P`, via `procfs::children_of`).
+/// children (its own children lists, via `procfs::children_of`).
 pub fn pane_role(pid: i32, mail_exe: Option<&str>) -> Option<Role> {
     let mut candidates = vec![pid];
     candidates.extend(procfs::children_of(pid));
