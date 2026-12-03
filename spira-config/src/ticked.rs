@@ -37,6 +37,13 @@ pub fn owed_at_secs(status: &str, task: &str) -> Option<u64> {
     row["next_due_at"].as_u64().map(|at| at / 1000)
 }
 
+/// Epoch seconds the task last observed; `None` for a task that has not, absent from the reply, or a reply that does not parse.
+pub fn observed_at_secs(status: &str, task: &str) -> Option<u64> {
+    let doc: serde_json::Value = serde_json::from_str(status).ok()?;
+    let row = doc["tasks"].as_array()?.iter().find(|t| t["name"] == task)?;
+    row["observed_at"].as_u64().map(|at| at / 1000)
+}
+
 /// The task an effect name is the observe probe of: `batcher.local.observe` is `batcher.local`'s.
 pub fn task_of_probe(effect: &str) -> Option<&str> {
     effect.strip_suffix(".observe").filter(|t| !t.is_empty())
@@ -81,5 +88,16 @@ mod tests {
         assert_eq!(overdue_secs(reply, "owed", 30_000), Some(0), "a wake not yet due is not late");
         assert_eq!(overdue_secs(reply, "absent", 100_000), None);
         assert_eq!(overdue_secs("not json", "idle", 100_000), None);
+    }
+
+    #[test_id(tfrk0m0)]
+    #[test]
+    fn the_last_observe_is_the_rows_observed_at_in_seconds_and_a_task_without_one_has_none() {
+        let reply = r#"{"tasks":[{"name":"a","observed_at":70999},{"name":"b","observed_at":null},{"name":"c"}]}"#;
+        assert_eq!(observed_at_secs(reply, "a"), Some(70));
+        assert_eq!(observed_at_secs(reply, "b"), None);
+        assert_eq!(observed_at_secs(reply, "c"), None);
+        assert_eq!(observed_at_secs(reply, "absent"), None);
+        assert_eq!(observed_at_secs("not json", "a"), None);
     }
 }

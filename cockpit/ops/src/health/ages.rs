@@ -26,9 +26,12 @@ pub fn with_loop_pulse(content: &str, reply: Option<&str>) -> String {
 pub const GOODPUT_TASK: &str = "reconcile.goodput";
 
 /// `content` with `SP_GP_OVERDUE` set to how many seconds the goodput task's earliest owed wake is
-/// overdue at `now` (0 when it is owed none), or `?` with no reply or no such task.
+/// overdue at `now` (0 when it is owed none), and `SP_GP_PASS_AT` to when the task last observed;
+/// each is `?` with no reply, no such task, or no such time.
 pub fn with_goodput_wake(content: &str, reply: Option<&str>, now: i64) -> String {
-    let mut out: String = content.lines().filter(|l| !l.starts_with("SP_GP_OVERDUE=")).map(|l| format!("{l}\n")).collect();
+    let mut out: String = content.lines().filter(|l| !l.starts_with("SP_GP_OVERDUE=") && !l.starts_with("SP_GP_PASS_AT=")).map(|l| format!("{l}\n")).collect();
+    let observed = reply.and_then(|r| spira_config::ticked::observed_at_secs(r, GOODPUT_TASK)).map_or("?".to_string(), |s| s.to_string());
+    out.push_str(&format!("SP_GP_PASS_AT='{observed}'\n"));
     let overdue = reply
         .and_then(|r| spira_config::ticked::overdue_secs(r, GOODPUT_TASK, now.max(0) as u64 * 1000))
         .map_or("?".to_string(), |s| s.to_string());
@@ -247,10 +250,21 @@ mod tests {
     #[test]
     fn the_goodput_wake_is_the_overdue_seconds_of_the_tasks_earliest_owed_wake() {
         let at = |row: &str| with_goodput_wake("SP_GP_OVERDUE='9'\nSP_X='1'\n", Some(&format!(r#"{{"tasks":[{row}]}}"#)), NOW);
-        assert_eq!(at(r#"{"name":"reconcile.goodput","next_due_at":null}"#), "SP_X='1'\nSP_GP_OVERDUE='0'\n");
+        assert_eq!(at(r#"{"name":"reconcile.goodput","next_due_at":null}"#), "SP_X='1'\nSP_GP_PASS_AT='?'\nSP_GP_OVERDUE='0'\n");
         assert!(at(&format!(r#"{{"name":"reconcile.goodput","next_due_at":{}}}"#, (NOW - 200) * 1000)).contains("SP_GP_OVERDUE='200'"));
         assert!(at(r#"{"name":"other"}"#).contains("SP_GP_OVERDUE='?'"));
         assert!(with_goodput_wake("", None, NOW).contains("SP_GP_OVERDUE='?'"));
+    }
+
+    #[test_id(tw3p8ka)]
+    #[test]
+    fn the_pass_age_counts_from_the_tasks_last_observe_whatever_the_content_holds() {
+        let at = |row: &str| with_goodput_wake("SP_GP_PASS_AT='1000000000'\nSP_X='1'\n", Some(&format!(r#"{{"tasks":[{row}]}}"#)), NOW);
+        let seen = at(&format!(r#"{{"name":"reconcile.goodput","observed_at":{}}}"#, (NOW - 30) * 1000));
+        assert_eq!(seen.matches("SP_GP_PASS_AT=").count(), 1, "{seen}");
+        assert!(seen.contains(&format!("SP_GP_PASS_AT='{}'", NOW - 30)), "{seen}");
+        assert!(at(r#"{"name":"reconcile.goodput"}"#).contains("SP_GP_PASS_AT='?'"));
+        assert!(with_goodput_wake("SP_GP_PASS_AT='1000000000'\n", None, NOW).contains("SP_GP_PASS_AT='?'"));
     }
 
     #[test_id(t8dqjn2)]

@@ -1,48 +1,56 @@
-//! `goodput_keys` — the reconciler's pass record and each section's distance and age, from one
+//! `goodput_keys` — the goodput head and each section's distance, age and freshness, from one live
 //! `spira-lc section snapshot`. A reading the snapshot does not carry is an absent key, never 0.
 
 use super::{push, Kv};
 use crate::quoting::parse_iso8601;
+use ports::Clock;
+use reconciler_engine::goodput_pass::legs;
 use serde_json::Value;
 use spira_store::lc_call::LcClient;
 
 pub fn goodput_keys() -> Kv {
     let Some(client) = crate::store::client() else { return Kv::new() };
-    keys_on(&store_view::through_views(client))
+    keys_at(&store_view::through_views(client), ports::WallClock.now_ms())
 }
 
-pub fn keys_on(client: &LcClient) -> Kv {
+/// The live snapshot's goodput keys at `now_ms`: the binding and distances are the engine's own
+/// assemble and rank over it, the rate, ages and freshness are read off its sections.
+pub fn keys_at(client: &LcClient, now_ms: u64) -> Kv {
     let Some(snap) = crate::store::answer_on(client, &["section", "snapshot"]).and_then(|raw| serde_json::from_str::<Value>(&raw).ok()) else { return Kv::new() };
     let mut out = Kv::new();
-    let sections: Vec<&Value> = snap["sections"].as_array().map(|a| a.iter().filter_map(|e| e.get("section")).collect()).unwrap_or_default();
+    let entries: Vec<&Value> = snap["sections"].as_array().map(|a| a.iter().collect()).unwrap_or_default();
+    let sections: Vec<&Value> = entries.iter().filter_map(|e| e.get("section")).collect();
     let by_ref = |r: &str| sections.iter().find(|s| section_ref(s) == r).copied();
 
     let lifecycle = by_ref("Lifecycle/all");
     if let Some(n) = lifecycle.and_then(|s| number(&s["status"]["landed_24h"]["value"])) {
         push(&mut out, "SP_LC_LANDED_24H", n);
     }
+    if let Some(n) = lifecycle.and_then(|s| number(&s["status"]["goodput_rate_24h"]["value"])) {
+        push(&mut out, "SP_GP_RATE", n);
+    }
     if let Some(n) = lifecycle.and_then(|s| number(&s["spec"]["goodput_rate_floor"]["value"])) {
         push(&mut out, "SP_GP_TARGET", n);
     }
 
-    let pass = &snap["pass"];
-    if pass.is_object() {
-        pass_keys(&mut out, &snap, pass, &by_ref);
+    let view = legs::view(&snap, now_ms).ok();
+    if let Some(v) = &view {
+        binding_keys(&mut out, &snap, v.binding.as_deref(), &by_ref);
     }
 
     push(&mut out, "SP_GP_SEC_N", sections.len().to_string());
-    for (i, s) in sections.iter().enumerate() {
+    for (i, entry) in entries.iter().enumerate() {
+        let Some(s) = entry.get("section") else { continue };
         let r = section_ref(s);
-        let age = &pass["ages"][r.as_str()];
-        let fresh = age["freshness"]["state"].as_str().map(str::to_lowercase);
-        let gap = pass["gaps"].as_array().and_then(|g| g.iter().find(|g| g["section"] == r.as_str())).and_then(|g| number(&g["distance"]));
-        let fresh_and_closed = fresh.as_deref() == Some("fresh") && s.get("distance").is_some_and(|d| !d.is_null());
+        let fresh = entry["freshness"]["state"].as_str().map(str::to_lowercase);
+        let gap = view.as_ref().and_then(|v| v.gaps.iter().find(|g| g.open && g.section == r)).and_then(|g| number(&serde_json::json!(g.distance)));
+        let fresh_and_closed = view.is_some() && fresh.as_deref() == Some("fresh") && s.get("distance").is_some_and(|d| !d.is_null());
         push(&mut out, &format!("SP_GP_SEC{i}_REF"), plain(&r));
         if let Some(d) = gap.or_else(|| fresh_and_closed.then(|| "0".to_string())) {
             push(&mut out, &format!("SP_GP_SEC{i}_DIST"), d);
         }
-        if let Some(a) = age["age_secs"].as_u64() {
-            push(&mut out, &format!("SP_GP_SEC{i}_AGE"), a.to_string());
+        if let Some(t) = s["metadata"]["observedAt"].as_str().and_then(parse_iso8601) {
+            push(&mut out, &format!("SP_GP_SEC{i}_AGE"), (now_ms as i64 / 1000 - t).max(0).to_string());
         }
         if let Some(f) = fresh {
             push(&mut out, &format!("SP_GP_SEC{i}_FRESH"), f);
@@ -51,25 +59,12 @@ pub fn keys_on(client: &LcClient) -> Kv {
     out
 }
 
-fn pass_keys<'a>(out: &mut Kv, snap: &Value, pass: &Value, by_ref: &impl Fn(&str) -> Option<&'a Value>) {
-    if let Some(at) = pass["at"].as_str() {
-        if let Some(t) = parse_iso8601(at) {
-            push(out, "SP_GP_PASS_AT", t.to_string());
-        }
-    }
-    if let Some(n) = number(&pass["goodput"]["rate_per_day"]) {
-        push(out, "SP_GP_RATE", n);
-    }
-    let Some(binding) = (match &pass["binding"] {
-        Value::Null => Some("-"),
-        b => b.as_str(),
-    }) else {
+fn binding_keys<'a>(out: &mut Kv, snap: &Value, binding: Option<&str>, by_ref: &impl Fn(&str) -> Option<&'a Value>) {
+    let Some(binding) = binding else {
+        push(out, "SP_GP_BINDING", "-");
         return;
     };
     push(out, "SP_GP_BINDING", plain(binding));
-    if binding == "-" {
-        return;
-    }
     let step = in_flight(snap, binding);
     if let Some(i) = step {
         push(out, "SP_GP_STEP", plain(&format!("{} {}", i["action"].as_str().unwrap_or("?"), i["target"].as_str().unwrap_or("?"))));
@@ -124,15 +119,19 @@ mod tests {
     use crate::store::scripted::client;
     use serde_json::json;
 
+    /// 2026-11-12T14:10:00Z.
+    const NOW_MS: u64 = 1_794_492_600_000;
+
     fn section(kind: &str, name: &str, status: serde_json::Value, observed: Option<&str>, actions: serde_json::Value, distance: bool) -> serde_json::Value {
-        let mut s = json!({ "apiVersion": "spira/v1", "kind": kind, "metadata": { "name": name }, "status": status, "actions": actions });
+        let mut s = json!({ "apiVersion": "spira/v1", "kind": kind, "metadata": { "name": name, "owner": "o", "target_latency": "5m", "max_age": "15m" }, "status": status, "actions": actions });
         if let Some(at) = observed {
             s["metadata"]["observedAt"] = json!(at);
         }
         if distance {
             s["distance"] = json!({ "fn": "x", "open": 1.0, "close": 0.0 });
         }
-        json!({ "key": format!("telemetry/sections/{kind}/{name}"), "section": s })
+        let state = if observed.is_some() { "Fresh" } else { "Stale" };
+        json!({ "key": format!("telemetry/sections/{kind}/{name}"), "section": s, "freshness": { "state": state } })
     }
 
     fn snapshot() -> String {
@@ -143,7 +142,7 @@ mod tests {
             "knobs": {},
             "sections": [
                 section("DwarfFleet", "pokebot", json!({ "repeat_identity_open": { "value": 1.0, "window": "1h" } }), Some("2026-11-12T14:09:48Z"), hold, true),
-                section("Lifecycle", "all", json!({ "landed_24h": { "value": 80.0, "window": "24h" } }), Some("2026-11-12T14:09:20Z"), json!([]), false),
+                section("Lifecycle", "all", json!({ "landed_24h": { "value": 80.0, "window": "24h" }, "goodput_rate_24h": { "value": 74.0, "window": "24h" } }), Some("2026-11-12T14:09:20Z"), json!([]), false),
                 section("Alarms", "all", json!({}), None, json!([]), true),
             ],
             "intents": [
@@ -151,13 +150,13 @@ mod tests {
                 { "key": "intents/DwarfFleet/pokebot/i2", "mod_rev": 8, "intent": { "action": "hold-member", "target": "b-17@3f2a", "taken_at": "2026-11-12T14:01:00Z", "horizon": "10m", "moves": "repeat_identity_open", "ack": { "at": "2026-11-12T14:02:11Z", "result": "applied" } } }
             ],
             "pass": {
-                "n": 41, "at": "2026-11-12T14:09:45Z", "binding": "DwarfFleet/pokebot",
-                "goodput": { "ratio": 0.6, "rate_per_day": 3.2 },
-                "gaps": [{ "section": "DwarfFleet/pokebot", "distance": 1.0, "score": 2.0 }],
+                "n": 41, "at": "2026-11-12T12:09:45Z", "holder": "h", "mode": "acting", "list_rev": 8, "binding": "Alarms/all",
+                "goodput": { "ratio": null, "rate_per_day": null },
+                "gaps": [{ "section": "Alarms/all", "distance": 11.0, "score": 11.0 }],
                 "ages": {
-                    "DwarfFleet/pokebot": { "age_secs": 12, "freshness": { "state": "Fresh" } },
-                    "Lifecycle/all": { "age_secs": 40, "freshness": { "state": "Fresh" } },
-                    "Alarms/all": { "age_secs": null, "freshness": { "state": "Stale", "reason": "no status has been published" } }
+                    "DwarfFleet/pokebot": { "age_secs": 59, "freshness": { "state": "Fresh" }, "caught_up": true, "publish_latency": { "state": "undeclared" } },
+                    "Lifecycle/all": { "age_secs": 59, "freshness": { "state": "Fresh" }, "caught_up": true, "publish_latency": { "state": "undeclared" } },
+                    "Alarms/all": { "age_secs": 59, "freshness": { "state": "Fresh" }, "caught_up": true, "publish_latency": { "state": "undeclared" } }
                 }
             }
         })
@@ -166,16 +165,15 @@ mod tests {
 
     fn keys(answer: &str) -> std::collections::HashMap<String, String> {
         let (c, _) = client(&[("section snapshot", 0, answer)]);
-        keys_on(&c).into_iter().collect()
+        keys_at(&c, NOW_MS).into_iter().collect()
     }
 
     #[test_id(tczwl22)]
     #[test]
-    fn the_pass_record_becomes_goodput_age_binding_and_the_step_in_flight() {
+    fn the_live_snapshot_becomes_goodput_rate_binding_and_the_step_in_flight() {
         let k = keys(&snapshot());
         let want = [
-            ("SP_GP_RATE", "3.2"),
-            ("SP_GP_PASS_AT", "1794492585"),
+            ("SP_GP_RATE", "74"),
             ("SP_GP_BINDING", "DwarfFleet/pokebot"),
             ("SP_GP_DISTANCE", "1 repeat identity open"),
             ("SP_GP_STEP", "hold-member b-17@3f2a"),
@@ -195,7 +193,7 @@ mod tests {
         let row = |i: usize| ["REF", "DIST", "AGE", "FRESH"].map(|f| k.get(&format!("SP_GP_SEC{i}_{f}")).cloned());
         assert_eq!(row(0), [Some("DwarfFleet/pokebot".into()), Some("1".into()), Some("12".into()), Some("fresh".into())]);
         assert_eq!(row(1), [Some("Lifecycle/all".into()), None, Some("40".into()), Some("fresh".into())], "a section with no distance function has none to show");
-        assert_eq!(row(2), [Some("Alarms/all".into()), None, None, Some("stale".into())], "an unpublished section has no age and no distance");
+        assert_eq!(row(2), [Some("Alarms/all".into()), Some("1".into()), None, Some("stale".into())], "an unpublished section has no age, and is an open gap at the engine's distance for it");
     }
 
     #[test_id(tg0s58a)]
@@ -219,30 +217,63 @@ mod tests {
 
     #[test_id(t0moi92)]
     #[test]
-    fn without_a_pass_record_no_pass_key_is_written_and_no_zero_stands_in() {
+    fn without_a_pass_record_the_live_rate_binding_and_section_rows_are_still_written() {
         let mut snap: serde_json::Value = serde_json::from_str(&snapshot()).unwrap();
         snap["pass"] = serde_json::Value::Null;
         let k = keys(&snap.to_string());
-        for key in ["SP_GP_PASS_AT", "SP_GP_RATE", "SP_GP_BINDING", "SP_GP_DISTANCE", "SP_GP_STEP"] {
-            assert!(!k.contains_key(key), "{key}: {k:?}");
+        assert_eq!(k["SP_GP_RATE"], "74");
+        assert_eq!(k["SP_GP_BINDING"], "DwarfFleet/pokebot");
+        assert_eq!(k["SP_GP_SEC0_DIST"], "1");
+        assert_eq!(k["SP_GP_SEC0_AGE"], "12");
+        assert!(!k.contains_key("SP_GP_PASS_AT"), "the pass age is the task's last observe, never the record's: {k:?}");
+    }
+
+    #[test_id(tx5n1qe)]
+    #[test]
+    fn a_stale_pass_record_decides_neither_the_rate_nor_the_ages_nor_the_binding() {
+        let mut snap: serde_json::Value = serde_json::from_str(&snapshot()).unwrap();
+        assert!(snap["pass"]["goodput"]["rate_per_day"].is_null() && snap["pass"]["ages"]["Lifecycle/all"]["age_secs"] == 59);
+        snap["pass"]["binding"] = json!("Alarms/all");
+        snap["pass"]["gaps"] = json!([{ "section": "Alarms/all", "distance": 11.0, "score": 11.0 }]);
+        let k = keys(&snap.to_string());
+        assert_eq!(k["SP_GP_RATE"], "74");
+        assert_eq!(k["SP_GP_BINDING"], "DwarfFleet/pokebot");
+        let observed = [("SP_GP_SEC0_AGE", "2026-11-12T14:09:48Z"), ("SP_GP_SEC1_AGE", "2026-11-12T14:09:20Z")];
+        for (key, at) in observed {
+            assert_eq!(k[key].parse::<i64>().unwrap(), NOW_MS as i64 / 1000 - parse_iso8601(at).unwrap(), "{key}");
         }
-        assert_eq!(k["SP_GP_SEC_N"], "3", "the sections are still read");
-        assert!(k.keys().all(|key| !key.ends_with("_DIST") && !key.ends_with("_AGE")), "no distance or age without a pass record to measure them: {k:?}");
+        assert!(!k.contains_key("SP_GP_PASS_AT"), "{k:?}");
+    }
+
+    #[test_id(tj8c4wm)]
+    #[test]
+    fn a_snapshot_the_engine_refuses_keeps_the_rate_and_ages_and_drops_the_binding_and_distances() {
+        let mut snap: serde_json::Value = serde_json::from_str(&snapshot()).unwrap();
+        snap.as_object_mut().unwrap().remove("knobs");
+        let k = keys(&snap.to_string());
+        assert_eq!(k["SP_GP_RATE"], "74");
+        assert_eq!(k["SP_GP_SEC0_AGE"], "12");
+        assert_eq!(k["SP_GP_SEC0_FRESH"], "fresh");
+        assert!(!k.contains_key("SP_GP_BINDING") && !k.keys().any(|key| key.ends_with("_DIST")), "{k:?}");
     }
 
     #[test_id(ttnac8d)]
     #[test]
     fn a_snapshot_that_cannot_be_read_writes_nothing() {
         let (c, _) = client(&[("section snapshot", 1, "")]);
-        assert!(keys_on(&c).is_empty());
+        assert!(keys_at(&c, NOW_MS).is_empty());
         assert!(keys("not json").is_empty());
     }
 
     #[test_id(ts8j5ym)]
     #[test]
     fn a_pass_with_no_open_gap_has_no_binding_section() {
-        let idle = snapshot().replace(r#""binding":"DwarfFleet/pokebot""#, r#""binding":null"#);
-        let k = keys(&idle);
+        let mut idle: serde_json::Value = serde_json::from_str(&snapshot()).unwrap();
+        idle["sections"][0]["section"]["distance"] = serde_json::Value::Null;
+        idle["sections"][2]["section"]["distance"] = serde_json::Value::Null;
+        idle["sections"][2]["section"]["metadata"]["observedAt"] = json!("2026-11-12T14:09:50Z");
+        idle["sections"][2]["freshness"]["state"] = json!("Fresh");
+        let k = keys(&idle.to_string());
         assert_eq!(k["SP_GP_BINDING"], "-");
         assert!(!k.contains_key("SP_GP_STEP") && !k.contains_key("SP_GP_DISTANCE"), "{k:?}");
     }
@@ -259,16 +290,12 @@ mod tests {
 
     #[test_id(t3m5kdz)]
     #[test]
-    fn a_binding_the_snapshot_does_not_list_has_no_distance_and_an_unparseable_time_has_no_age() {
+    fn an_unparseable_observed_time_has_no_age_and_a_step_not_yet_acked_names_no_ack_time() {
         let mut snap: serde_json::Value = serde_json::from_str(&snapshot()).unwrap();
-        snap["pass"]["binding"] = json!("Ghost/none");
-        snap["pass"]["at"] = json!("yesterday");
+        snap["sections"][0]["section"]["metadata"]["observedAt"] = json!("yesterday");
         snap["intents"][1]["intent"]["ack"] = serde_json::Value::Null;
         let k = keys(&snap.to_string());
-        assert_eq!(k["SP_GP_BINDING"], "Ghost/none");
-        assert!(!k.contains_key("SP_GP_DISTANCE") && !k.contains_key("SP_GP_PASS_AT"), "an unparseable time is no time: {k:?}");
-        snap["pass"]["binding"] = json!("DwarfFleet/pokebot");
-        let k = keys(&snap.to_string());
+        assert!(!k.contains_key("SP_GP_SEC0_AGE"), "an unparseable time is no time: {k:?}");
         assert!(k.contains_key("SP_GP_STEP") && !k.contains_key("SP_GP_STEP_ACK"), "a step not yet acked names no ack time: {k:?}");
     }
 
