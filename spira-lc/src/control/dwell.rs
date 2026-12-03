@@ -401,6 +401,20 @@ impl<B: Backend> Store<B> {
         Ok((complete, scanned))
     }
 
+    /// Calls [`Store::warm_dwell`] back to back until the index covers the window. Each call
+    /// takes and releases the index, so a request waits behind at most one call's
+    /// `max_scanned`. Stops when a call reads nothing and is still short. Total keys read.
+    pub fn prime_dwell(&self, now: impl Fn() -> i64, window_s: u64, max_scanned: usize) -> Result<usize> {
+        let mut total = 0;
+        loop {
+            let (complete, read) = self.warm_dwell(now(), window_s, max_scanned)?;
+            total += read;
+            if complete || read == 0 {
+                return Ok(total);
+            }
+        }
+    }
+
     /// The loop's LANDED arrivals and ended CERTIFIED stays at or after `now - window_s`, from
     /// the same index and the same advance [`Store::dwell`] uses.
     pub fn loop_transitions(&self, now: i64, window_s: u64) -> Result<Transitions> {
@@ -477,3 +491,12 @@ impl<B: Backend> Store<B> {
 
 #[cfg(test)]
 mod tests;
+
+/// The widest window any caller of the audit index asks: the transitions task's, from the same
+/// bounds it reads, and the lifecycle section's two-day lookback.
+pub fn warm_window_s() -> std::result::Result<u64, String> {
+    let keys = ["SPIRA_TRANSITIONS_SUBMIT_BOUND", "SPIRA_TRANSITIONS_CUT_BOUND", "SPIRA_TRANSITIONS_PR_BOUND", "SPIRA_TRANSITIONS_DELIVER_BOUND", "SPIRA_TRANSITIONS_ACTIVATE_BOUND"];
+    let bounds = keys.iter().map(|k| spira_config::process::cfg_parse::<u64>(k)).collect::<std::result::Result<Vec<_>, _>>()?;
+    let transitions = bounds.into_iter().max().unwrap_or(0) + 600;
+    Ok(transitions.max(2 * crate::goodput::DAY_SECS))
+}
