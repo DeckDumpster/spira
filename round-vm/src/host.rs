@@ -432,10 +432,21 @@ mod tests {
         assert_eq!(groups_by_descent(10, 99, kids, stat), [10, 12].into());
     }
 
+    #[test_id(tga6f59)]
+    #[test]
+    fn a_group_is_live_until_its_last_member_is_reaped() {
+        let mut leader = std::process::Command::new("sleep").arg("60").process_group(0).spawn().expect("sleep");
+        let pgid = leader.id() as i32;
+        assert!(group_live(pgid));
+        leader.kill().expect("kill");
+        leader.wait().expect("reap");
+        assert!(!group_live(pgid));
+    }
+
     #[test_id(tm2u53p)]
     #[test]
     fn finding_a_childless_leaders_groups_reads_no_proc_table() {
-        let mut leader = std::process::Command::new("sleep").arg("60").spawn().expect("sleep");
+        let mut leader = std::process::Command::new("sleep").arg("60").process_group(0).spawn().expect("sleep");
         let me = leader.id() as i32;
         let before = runtime::ports::thread_read_calls().expect("syscr is readable");
         let groups = groups_under(me);
@@ -443,8 +454,8 @@ mod tests {
         let _ = leader.kill();
         let _ = leader.wait();
         assert!(groups.contains(&me));
-        // its one `children` file, and no `stat` of anything: not a table walk
-        assert!(reads <= 4, "{reads} read calls");
+        // its one `children` file and its end-of-file read, and no `stat` of anything: not a table walk
+        assert!(reads <= 2, "{reads} read calls");
     }
 
     use super::*;
