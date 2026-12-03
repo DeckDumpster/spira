@@ -369,41 +369,39 @@ fn parent_and_group(stat: &str) -> Option<(i32, i32)> {
 
 /// `pgid` and the group of every descendant of the process leading it.
 fn groups_under(pgid: i32) -> std::collections::BTreeSet<i32> {
-    let rows: Vec<(i32, i32, i32)> = fs::read_dir(system_paths::PROC)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            let pid = e.file_name().to_str()?.parse().ok()?;
-            let (parent, group) = parent_and_group(&fs::read_to_string(e.path().join("stat")).ok()?)?;
-            Some((pid, parent, group))
-        })
-        .collect();
+    // SAFETY: getpgrp has no preconditions.
+    let own = unsafe { libc::getpgrp() };
+    groups_by_descent(pgid, own, spira_config::bounded::children, |pid| {
+        fs::read_to_string(Path::new(system_paths::PROC).join(pid.to_string()).join("stat")).ok()
+    })
+}
+
+fn groups_by_descent(
+    pgid: i32,
+    own: i32,
+    children: impl Fn(u32) -> Vec<u32>,
+    stat: impl Fn(u32) -> Option<String>,
+) -> std::collections::BTreeSet<i32> {
     let mut groups = std::collections::BTreeSet::from([pgid]);
-    let mut tree = vec![pgid];
+    let mut tree = vec![pgid as u32];
     while let Some(at) = tree.pop() {
-        for (pid, _, group) in rows.iter().filter(|r| r.1 == at) {
-            if *group > 1 {
-                groups.insert(*group);
+        for pid in children(at) {
+            if let Some((_, group)) = stat(pid).as_deref().and_then(parent_and_group) {
+                if group > 1 {
+                    groups.insert(group);
+                }
             }
-            tree.push(*pid);
+            tree.push(pid);
         }
     }
-    // SAFETY: getpgrp has no preconditions.
-    groups.remove(&unsafe { libc::getpgrp() });
+    groups.remove(&own);
     groups
 }
 
-/// Whether any process still running (a zombie is not) belongs to process group `pgid`.
+/// Whether any process belongs to process group `pgid`.
 fn group_live(pgid: i32) -> bool {
-    let Ok(rd) = fs::read_dir(system_paths::PROC) else { return false };
-    rd.flatten().any(|e| {
-        let Ok(stat) = fs::read_to_string(e.path().join("stat")) else { return false };
-        let mut f = stat.rsplit_once(')').map(|x| x.1).unwrap_or("").split_whitespace();
-        let state = f.next();
-        let group = f.nth(1).and_then(|g| g.parse::<i32>().ok());
-        state.is_some_and(|s| s != "Z") && group == Some(pgid)
-    })
+    // SAFETY: signal 0 sends nothing.
+    unsafe { libc::kill(-pgid, 0) == 0 }
 }
 
 /// When the process started, which tells a pid's reuse.
@@ -414,6 +412,41 @@ fn proc_start(pid: i32) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test_id(t1poxqo)]
+    #[test]
+    fn a_pass_stop_finds_the_groups_below_its_leader_by_descent_and_leaves_out_its_own() {
+        let kids = |p: u32| match p {
+            10 => vec![11],
+            11 => vec![12, 13],
+            _ => vec![],
+        };
+        let stat = |p: u32| {
+            let g = match p {
+                11 => 10,
+                12 => 12,
+                _ => 99,
+            };
+            Some(format!("{p} (x y) S 1 {g} {g} 0"))
+        };
+        assert_eq!(groups_by_descent(10, 1234, kids, stat), [10, 12, 99].into());
+        assert_eq!(groups_by_descent(10, 99, kids, stat), [10, 12].into());
+    }
+
+    #[test_id(tm2u53p)]
+    #[test]
+    fn finding_a_childless_leaders_groups_reads_no_proc_table() {
+        let mut leader = std::process::Command::new("sleep").arg("60").spawn().expect("sleep");
+        let me = leader.id() as i32;
+        let before = runtime::ports::thread_read_calls().expect("syscr is readable");
+        let groups = groups_under(me);
+        let reads = runtime::ports::read_calls_since(before).expect("syscr is readable");
+        let _ = leader.kill();
+        let _ = leader.wait();
+        assert!(groups.contains(&me));
+        // its one `children` file, and no `stat` of anything: not a table walk
+        assert!(reads <= 4, "{reads} read calls");
+    }
+
     use super::*;
 
     fn free(d: &Path) -> bool {
