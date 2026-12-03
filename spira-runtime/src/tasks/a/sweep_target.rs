@@ -15,7 +15,7 @@
 //!
 //! **Hand-built targets.** Every tick it also removes a cargo target that hand-driven work left
 //! under a root in `SPIRA_HAND_TARGET_ROOTS` (`testenv::hand`): written last at least
-//! `SPIRA_HAND_TARGET_IDLE_SECS` ago, and held by no process. A hand build points
+//! `SPIRA_HAND_TARGET_IDLE_SECS` ago. A hand build points
 //! `CARGO_TARGET_DIR` at `<root>/<purpose>/target`; only that `target` is removed, never the logs
 //! or checkout beside it. Watchtower watches each root's filesystem for free space.
 //!
@@ -45,9 +45,11 @@
 //!   `df`.
 //! - **Candidates.** `candidates(worktrees)` (`reap.rs:42-54`) under `$SPIRA_RUN/worktree`
 //!   (`target_reap_main.rs:34-35`), plus `idle_age_secs` (`reap.rs:126`) and `size_of`.
-//! - **Busy.** `busy::worktree_busy` scans `/proc/*/cwd` and fds (`testenv/src/busy.rs:19-24`).
-//!   This is a procfs read and stays in-process. It is heavy, so the probe runs on the `host`
-//!   class.
+//! - **Busy.** Judged from a record made where the work started, never from `/proc`:
+//!   a worktree's target is busy while `hel::reap::holder_alive` finds its dwarf lease or hold
+//!   pidfile; a foreign-cache run is busy while its repository's cache lock is held (every run
+//!   holds it shared for its life, so a failed exclusive try means busy); a hand-built target
+//!   has no busy check, only its last write against `SPIRA_HAND_TARGET_IDLE_SECS`.
 //! - **Foreign stale runs.** Run dirs under `$SPIRA_RUN/foreign-cache/<repo>/runs` older than
 //!   `STALE_RUN_AGE` = 3600 s (`foreign.rs:236,262-285`).
 //! - **Config**, pinned once (S10):
@@ -161,7 +163,6 @@ pub struct HandTarget {
     pub path: String,
     pub guard: String,
     pub written_at: u64,
-    pub busy: bool,
     pub bytes: u64,
 }
 
@@ -194,7 +195,7 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
         .filter(|r| testenv::foreign::is_stale(Some(std::time::Duration::from_secs(r.age_secs)), stale_age, r.busy))
         .map(|r| Act::new(REMOVE_FOREIGN_RUN, r.path.clone()).with_input(serde_json::to_string(r).unwrap_or_default()))
         .collect();
-    acts.extend(snap.hand_stale.iter().filter(|h| !h.busy).map(|h| Act::new(REMOVE_HAND_TARGET, format!("{}@{}", h.path, h.written_at)).with_input(serde_json::to_string(h).unwrap_or_default())));
+    acts.extend(snap.hand_stale.iter().map(|h| Act::new(REMOVE_HAND_TARGET, format!("{}@{}", h.path, h.written_at)).with_input(serde_json::to_string(h).unwrap_or_default())));
     let Some(free) = snap.free_bytes else { return (carry.clone(), acts) };
     if free >= snap.floor_bytes {
         return (carry.clone(), acts);
@@ -228,15 +229,17 @@ fn pinned_u64(key: &str) -> Result<u64, String> {
 /// below the floor, the candidates with their idle age, busy-ness and size; the stale foreign
 /// runs every tick. An idle tick above the floor walks no target at all.
 pub fn observe(run: &std::path::Path) -> Result<String, String> {
+    observe_in(run, pinned_u64("SPIRA_REAP_DISK_FLOOR_GIB")? * GIB, pinned_u64("SPIRA_REAP_IDLE_SECS")?, &hand_roots()?, pinned_u64("SPIRA_HAND_TARGET_IDLE_SECS")?)
+}
+
+pub fn observe_in(run: &std::path::Path, floor_bytes: u64, idle_secs_min: u64, hand_roots: &[std::path::PathBuf], hand_idle_secs: u64) -> Result<String, String> {
     let worktrees = run.join("worktree");
-    let floor_bytes = pinned_u64("SPIRA_REAP_DISK_FLOOR_GIB")? * GIB;
-    let idle_secs_min = pinned_u64("SPIRA_REAP_IDLE_SECS")?;
     let free_bytes = testenv::reap::free_bytes(&worktrees);
     let mut candidates = vec![];
     if free_bytes.is_some_and(|f| f < floor_bytes) {
         for (id, dir, t) in testenv::reap::candidates(&worktrees) {
             let Some(idle_secs) = testenv::reap::idle_age_secs(&dir) else { continue };
-            let busy = idle_secs >= idle_secs_min && testenv::busy::worktree_busy(&dir);
+            let busy = idle_secs >= idle_secs_min && hel::reap::holder_alive(run, &id);
             candidates.push(Candidate { id, target: t.display().to_string(), idle_secs, busy, bytes: testenv::reap::size_of(&t) });
         }
     }
@@ -244,15 +247,19 @@ pub fn observe(run: &std::path::Path) -> Result<String, String> {
     let foreign_stale = testenv::foreign::run_dirs(&run.join("foreign-cache"))
         .into_iter()
         .filter(|(_, age)| testenv::foreign::is_stale(*age, stale_age, false))
-        .map(|(path, age)| ForeignRun { busy: testenv::busy::worktree_busy(&path), bytes: testenv::reap::size_of(&path), age_secs: age.map_or(0, |a| a.as_secs()), path: path.display().to_string() })
+        .map(|(path, age)| ForeignRun { busy: cache_locked(&path), bytes: testenv::reap::size_of(&path), age_secs: age.map_or(0, |a| a.as_secs()), path: path.display().to_string() })
         .collect();
-    let hand_stale = observe_hand(&hand_roots()?, std::time::SystemTime::now(), pinned_u64("SPIRA_HAND_TARGET_IDLE_SECS")?);
+    let hand_stale = observe_hand(hand_roots, std::time::SystemTime::now(), hand_idle_secs);
     serde_json::to_string(&Snapshot { free_bytes, floor_bytes, idle_secs_min, candidates, foreign_stale, hand_stale }).map_err(|e| e.to_string())
 }
 
 /// Remove one idle target, re-checking at run time that it is neither busy nor younger than
 /// the threshold. Answers the bytes freed.
 pub fn remove_target(input: &str) -> Result<String, String> {
+    remove_target_in(std::path::Path::new(&spira_config::process::cfg("SPIRA_RUN")?), input)
+}
+
+pub fn remove_target_in(run: &std::path::Path, input: &str) -> Result<String, String> {
     let r: Removal = serde_json::from_str(input).map_err(|e| format!("{REMOVE_TARGET}: bad input: {e}"))?;
     let t = std::path::Path::new(&r.candidate.target);
     let dir = t.parent().ok_or_else(|| format!("{REMOVE_TARGET}: {} has no worktree", t.display()))?;
@@ -260,7 +267,8 @@ pub fn remove_target(input: &str) -> Result<String, String> {
         Some(a) if a >= r.idle_secs_min => {}
         _ => return Err(format!("{REMOVE_TARGET}: {} is no longer idle — refused", dir.display())),
     }
-    if testenv::busy::worktree_busy(dir) {
+    let id = dir.file_name().and_then(|n| n.to_str()).and_then(testenv::reap::worktree_id).ok_or_else(|| format!("{REMOVE_TARGET}: {} is no bead worktree — refused", dir.display()))?;
+    if hel::reap::holder_alive(run, id) {
         return Err(format!("{REMOVE_TARGET}: {} is busy — refused", dir.display()));
     }
     testenv::reap::remove_target(t).map(|n| n.to_string())
@@ -275,7 +283,8 @@ pub fn remove_foreign_run(input: &str) -> Result<String, String> {
         return Ok("0".into());
     }
     let age = std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
-    if !testenv::foreign::is_stale(age, std::time::Duration::from_secs(STALE_RUN_AGE_SECS), testenv::busy::worktree_busy(path)) {
+    let lock = cache_dir(path).and_then(|d| spira_config::foreign_cache::try_flock(d, libc::LOCK_EX));
+    if lock.is_none() || !testenv::foreign::is_stale(age, std::time::Duration::from_secs(STALE_RUN_AGE_SECS), false) {
         return Err(format!("{REMOVE_FOREIGN_RUN}: {} is busy or young — refused", path.display()));
     }
     let bytes = testenv::reap::size_of(path);
@@ -286,26 +295,33 @@ pub fn remove_foreign_run(input: &str) -> Result<String, String> {
     }
 }
 
+/// A run directory is `<cache dir>/runs/<name>`.
+fn cache_dir(run: &std::path::Path) -> Option<&std::path::Path> {
+    run.parent()?.parent()
+}
+
+/// Busy while any run of the repository holds the cache lock shared; an unreadable lock is busy.
+fn cache_locked(run: &std::path::Path) -> bool {
+    cache_dir(run).is_none_or(|d| spira_config::foreign_cache::try_flock(d, libc::LOCK_EX).is_none())
+}
+
 fn hand_roots() -> Result<Vec<std::path::PathBuf>, String> {
     Ok(spira_config::process::cfg("SPIRA_HAND_TARGET_ROOTS")?.split_whitespace().map(std::path::PathBuf::from).collect())
 }
 
-/// Every target under `roots` unwritten for `idle_secs`. A held one is reported without its size:
-/// it is not removed, and sizing it again every tick is the cost this snapshot must not pay.
+/// Every target under `roots` unwritten for `idle_secs`, sized.
 pub fn observe_hand(roots: &[std::path::PathBuf], now: std::time::SystemTime, idle_secs: u64) -> Vec<HandTarget> {
     testenv::hand::candidates(roots)
         .into_iter()
         .filter_map(|t| {
             let written_at = testenv::hand::stale_written_at(&t.path, now, idle_secs)?;
-            let busy = testenv::hand::held(&t);
-            let bytes = if busy { 0 } else { testenv::reap::size_of(&t.path) };
-            Some(HandTarget { busy, bytes, path: t.path.display().to_string(), guard: t.guard.display().to_string(), written_at })
+            Some(HandTarget { bytes: testenv::reap::size_of(&t.path), path: t.path.display().to_string(), guard: t.guard.display().to_string(), written_at })
         })
         .collect()
 }
 
 /// Remove one hand-built target, re-checking at run time that it is still unwritten past the
-/// threshold, under a configured root, and held by no process. Answers the bytes freed.
+/// threshold and under a configured root. Answers the bytes freed.
 pub fn remove_hand_target(input: &str) -> Result<String, String> {
     remove_hand(input, &hand_roots()?, std::time::SystemTime::now(), pinned_u64("SPIRA_HAND_TARGET_IDLE_SECS")?)
 }
@@ -315,9 +331,6 @@ pub fn remove_hand(input: &str, roots: &[std::path::PathBuf], now: std::time::Sy
     let t = testenv::hand::candidates(roots).into_iter().find(|t| t.path.as_os_str() == h.path.as_str()).ok_or_else(|| format!("{REMOVE_HAND_TARGET}: {} is under no configured root — refused", h.path))?;
     if testenv::hand::stale_written_at(&t.path, now, idle_secs).is_none() {
         return Err(format!("{REMOVE_HAND_TARGET}: {} was written within the threshold — refused", h.path));
-    }
-    if testenv::hand::held(&t) {
-        return Err(format!("{REMOVE_HAND_TARGET}: {} is held by a process — refused", h.path));
     }
     testenv::reap::remove_target(&t.path).map(|n| n.to_string())
 }
@@ -395,16 +408,6 @@ mod tests {
         vec![scratch, direct]
     }
 
-    fn removed(t: &Path, snap: &[HandTarget], held: &[&str]) -> Vec<String> {
-        let roots = roots_of(t);
-        let _held: Vec<_> = held.iter().map(|p| std::fs::File::open(t.join(p)).unwrap()).collect();
-        snap.iter().filter_map(|h| remove_hand(&serde_json::to_string(h).unwrap(), &roots, later(10), 2 * DAY).ok().map(|_| h.path.clone())).collect()
-    }
-
-    fn roots_of(t: &Path) -> Vec<PathBuf> {
-        vec![t.join("scratch"), t.join("direct")]
-    }
-
     #[test_id(terl6ti)]
     #[test]
     fn a_stale_target_under_each_root_goes_through_observe_and_remove_and_its_siblings_stay() {
@@ -412,7 +415,7 @@ mod tests {
         let roots = roots(t.path());
         let snap = observe_hand(&roots, later(10), 2 * DAY);
         assert_eq!(snap.len(), 2, "{snap:?}");
-        assert!(snap.iter().all(|h| !h.busy && h.bytes > 0));
+        assert!(snap.iter().all(|h| h.bytes > 0));
         let acts = decide(&Carry::default(), &Snapshot { hand_stale: snap.clone(), ..Default::default() }).1;
         assert_eq!(acts.iter().filter(|a| a.effect == REMOVE_HAND_TARGET).count(), 2);
         for a in acts.iter().filter(|a| a.effect == REMOVE_HAND_TARGET) {
@@ -423,23 +426,6 @@ mod tests {
         for kept in ["scratch/proj/logs/build.log", "scratch/proj/src/main.rs", "direct/notes.txt", "direct/sp-abc123/target/debug/live.o"] {
             assert!(t.path().join(kept).exists(), "{kept} was removed");
         }
-    }
-
-    #[test_id(ts3m3lx)]
-    #[test]
-    fn a_target_a_live_process_holds_is_reported_busy_and_refused_at_removal() {
-        let t = testkit::TempDir::new("sweep-hand-held");
-        let roots = roots(t.path());
-        let held_file = std::fs::File::open(t.path().join("direct/old-target/debug/b.o")).unwrap();
-        let snap = observe_hand(&roots, later(10), 2 * DAY);
-        let h = snap.iter().find(|h| h.path.ends_with("old-target")).unwrap();
-        assert!(h.busy);
-        assert_eq!(decide(&Carry::default(), &Snapshot { hand_stale: vec![h.clone()], floor_bytes: 0, ..Default::default() }).1, vec![]);
-        let e = remove_hand(&serde_json::to_string(h).unwrap(), &roots, later(10), 2 * DAY).unwrap_err();
-        assert!(e.contains("held by a process"), "{e}");
-        assert!(t.path().join("direct/old-target/debug/b.o").exists());
-        drop(held_file);
-        assert_eq!(removed(t.path(), &snap, &[]).len(), 2);
     }
 
     #[test_id(tf06pat)]

@@ -122,18 +122,84 @@ fn a_boot_repeats_no_side_effect_and_misses_none() {
     kit::assert_boot_matches_an_unstopped_run(at_work, registration, STREAM, EventKind::new(TICK, ""));
 }
 
-fn hand(path: &str, written_at: u64, busy: bool) -> HandTarget {
-    HandTarget { path: path.into(), guard: path.trim_end_matches("target").trim_end_matches('/').into(), written_at, busy, bytes: GIB }
+fn hand(path: &str, written_at: u64) -> HandTarget {
+    HandTarget { path: path.into(), guard: path.trim_end_matches("target").trim_end_matches('/').into(), written_at, bytes: GIB }
 }
 
-/// A hand-built target is removed above the floor too, once, and keyed by when it was last
-/// written so a rebuild at the same path is a new removal; a held one stays.
+/// A hand-built target is removed above the floor too, once, whatever stands in it, and keyed by
+/// when it was last written so a rebuild at the same path is a new removal.
 #[test_id(ty7gtas)]
 #[test]
-fn a_stale_hand_built_target_goes_at_any_free_space_and_a_held_one_stays() {
-    let snap = Snapshot { hand_stale: vec![hand("h/a/target", 100, false), hand("h/b/target", 100, true)], ..idle() };
+fn a_stale_hand_built_target_goes_at_any_free_space() {
+    let snap = Snapshot { hand_stale: vec![hand("h/a/target", 100), hand("h/b/target", 100)], ..idle() };
     let acts = decide(&Carry::default(), &snap).1;
-    assert_eq!(acts.iter().filter(|a| a.effect == REMOVE_HAND_TARGET).map(|a| a.key.as_str()).collect::<Vec<_>>(), ["h/a/target@100"]);
-    let rebuilt = Snapshot { hand_stale: vec![hand("h/a/target", 900, false)], ..idle() };
+    assert_eq!(acts.iter().filter(|a| a.effect == REMOVE_HAND_TARGET).map(|a| a.key.as_str()).collect::<Vec<_>>(), ["h/a/target@100", "h/b/target@100"]);
+    let rebuilt = Snapshot { hand_stale: vec![hand("h/a/target", 900)], ..idle() };
     assert_eq!(decide(&Carry::default(), &rebuilt).1[0].key, "h/a/target@900");
+}
+
+fn sleeper_in(dir: &std::path::Path) -> std::process::Child {
+    std::process::Command::new("sleep").arg("600").current_dir(dir).spawn().unwrap()
+}
+
+fn age(p: &std::path::Path, secs: u64) {
+    std::fs::File::open(p).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(secs)).unwrap();
+}
+
+fn observed(run: &std::path::Path, floor_bytes: u64) -> Snapshot {
+    serde_json::from_str(&observe_in(run, floor_bytes, 0, &[], 3_600).unwrap()).unwrap()
+}
+
+#[test_id(t0gk9y2)]
+#[test]
+fn a_tick_reads_no_proc_and_judges_runs_by_their_cache_lock() {
+    let t = testkit::TempDir::new("sweep-foreign-lock");
+    let cache = t.path().join("foreign-cache");
+    let (held, free) = (cache.join("repo-a/runs/c"), cache.join("repo-b/runs/c"));
+    for d in [&held, &free] {
+        std::fs::create_dir_all(d.join("upper")).unwrap();
+        std::fs::write(d.join("upper/f"), b"x").unwrap();
+        age(d, 7_200);
+    }
+    let _run_holds_it = spira_config::foreign_cache::try_flock(&cache.join("repo-a"), libc::LOCK_SH).unwrap();
+    let mut child = sleeper_in(&free);
+    let snap = observed(t.path(), 0);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let by = |p: &std::path::Path| snap.foreign_stale.iter().find(|r| r.path == p.display().to_string()).unwrap().clone();
+    assert!(by(&held).busy, "the shared lock is held");
+    assert!(!by(&free).busy, "a process standing in the run is not a reason: the lock is free");
+    let refused = remove_foreign_run(&serde_json::to_string(&by(&held)).unwrap()).unwrap_err();
+    assert!(refused.contains("busy"), "{refused}");
+    assert!(held.exists());
+    remove_foreign_run(&serde_json::to_string(&by(&free)).unwrap()).unwrap();
+    assert!(!free.exists());
+}
+
+#[test_id(tm4w1c8)]
+#[test]
+fn below_the_floor_a_worktree_is_busy_by_its_dwarf_lease_not_by_a_process_in_it() {
+    let t = testkit::TempDir::new("sweep-worktree-lease");
+    let run = t.path();
+    let (leased, quiet) = (run.join("worktree/sp-aaa111"), run.join("worktree/sp-bbb222"));
+    for d in [&leased, &quiet] {
+        std::fs::create_dir_all(d.join("target")).unwrap();
+        std::fs::write(d.join("target/o"), b"x").unwrap();
+    }
+    let pidfile = run.join("dwarf-1-sp-aaa111.pid");
+    std::fs::write(&pidfile, "1").unwrap();
+    let deadline = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 600;
+    std::fs::write(hel::reap::lease_file(&pidfile), deadline.to_string()).unwrap();
+    let mut child = sleeper_in(&quiet);
+    let snap = observed(run, u64::MAX);
+    let busy_of = |id: &str| snap.candidates.iter().find(|c| c.id == id).unwrap().busy;
+    assert!(busy_of("sp-aaa111"), "a live lease");
+    assert!(!busy_of("sp-bbb222"), "a sleeping child in it");
+    let input = |c: &Candidate| serde_json::to_string(&Removal { candidate: c.clone(), idle_secs_min: 0 }).unwrap();
+    let c = |id: &str| snap.candidates.iter().find(|c| c.id == id).unwrap();
+    assert!(remove_target_in(run, &input(c("sp-aaa111"))).unwrap_err().contains("busy"));
+    remove_target_in(run, &input(c("sp-bbb222"))).unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(leased.join("target").exists() && !quiet.join("target").exists());
 }

@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use crate::{busy, reap};
+use crate::reap;
 
 /// One reapable build output: the directory removed, and the directory whose liveness also
 /// protects it (the checkout a build is run from, which can be busy while its target is quiet).
@@ -84,10 +84,6 @@ fn newest_write(p: &Path) -> Option<SystemTime> {
     Some(acc)
 }
 
-pub fn held(t: &HandTarget) -> bool {
-    busy::worktree_busy(&t.path) || busy::worktree_busy(&t.guard)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,20 +128,6 @@ mod tests {
         put(&target.join("debug/deep/fresh.o"));
         assert!(stale_written_at(&target, SystemTime::now(), 2 * DAY).is_none(), "one fresh file keeps the whole target");
         assert_eq!(candidates(&roots).len(), 3);
-    }
-
-    #[test_id(tx2v38u)]
-    #[test]
-    fn a_target_or_its_checkout_a_process_holds_is_held() {
-        let t = testkit::TempDir::new("hand-held");
-        let roots = parents(t.path());
-        let find = |name: &str| candidates(&roots).into_iter().find(|c| c.path.ends_with(name)).unwrap();
-        let (quiet, scratch) = (find("proj/target"), find("var-tmp/old-target"));
-        assert!(!held(&quiet) && !held(&scratch));
-        let _in_target = File::open(scratch.path.join("debug/b.o")).unwrap();
-        let _in_checkout = File::open(t.path().join("scratch/proj/src/main.rs")).unwrap();
-        assert!(held(&scratch), "a file open under the target");
-        assert!(held(&quiet), "a file open in the checkout that builds into it");
     }
 
     #[test_id(tmo7oi1)]
