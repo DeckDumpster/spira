@@ -946,9 +946,19 @@ mod tests {
     #[test]
     fn a_lifecycle_readiness_planning_or_delivery_change_wakes_the_sentinel_pass_which_keeps_no_period() {
         let row = all().find(|t| t.name == a::sentinel_pass::NAME).unwrap();
-        assert_eq!(row.reads.prefixes(), ["lifecycle/", "readiness/", "planning/", "deliveries/"]);
+        assert_eq!(row.reads.prefixes(), ["lifecycle/", "readiness/", "planning/", "deliveries/", "asks/", "intents/", "knobs/", "telemetry/sections/"]);
+        assert_eq!(row.reads.looks(), ["events/", "locks/lifecycle/", "telemetry/reconciler/"]);
         let wake = crate::registrations(&crate::settings::fixture()).into_iter().find(|r| r.name == a::sentinel_pass::NAME).unwrap().wake.expect("woken by its reads");
         assert_eq!(wake.period_ms, None, "it runs on what it declared and on a due it arms, never on a period");
+    }
+
+    #[test_id(tnac1pr)]
+    #[test]
+    fn an_intent_change_reaches_the_sentinel_pass_wake_and_an_events_change_does_not() {
+        let wake = crate::registrations(&crate::settings::fixture()).into_iter().find(|r| r.name == a::sentinel_pass::NAME).unwrap().wake.expect("woken by its reads");
+        let reaches = |key: &str| wake.reads.iter().any(|p| key.starts_with(*p));
+        assert!(reaches("intents/Round/a/1"));
+        assert!(!reaches("events/00000000000000000001"));
     }
 
     #[test_id(tn4audp)]
@@ -956,6 +966,7 @@ mod tests {
     fn a_lifecycle_readiness_or_planning_change_wakes_the_sentinel_call_which_keeps_no_period() {
         let row = all().find(|t| t.name == a::sentinel_call::NAME).unwrap();
         assert_eq!(row.reads.prefixes(), ["lifecycle/", "readiness/", "planning/"]);
+        assert_eq!(row.reads.looks(), ["locks/lifecycle/"]);
         let wake = crate::registrations(&crate::settings::fixture()).into_iter().find(|r| r.name == a::sentinel_call::NAME).unwrap().wake.expect("woken by its reads");
         assert_eq!(wake.period_ms, None, "it runs on what it declared and on a due it arms, never on a period");
     }
