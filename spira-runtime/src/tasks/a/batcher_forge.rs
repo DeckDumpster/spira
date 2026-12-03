@@ -589,7 +589,7 @@ impl Handler for BatcherForge {
         // `handle_p2` takes both: the forge batcher starts no leg, so none ends and none is read.
         let ran = |_: &Carry, _: &UnitRan| None;
         let legs = |_: &Carry| Vec::new();
-        handle_p2(&P2 { shape: &SHAPE, acts: ACTS, emits: EMITS, effects: EFFECTS, wakes: WAKES }, view, ev, On { observed, outcome, ran, legs })
+        handle_p2(&P2 { shape: &SHAPE, acts: ACTS, emits: EMITS, effects: EFFECTS, wakes: WAKES }, view, ev, On { observed, outcome, ran, legs, due: |_: &Carry, _| None })
     }
 }
 

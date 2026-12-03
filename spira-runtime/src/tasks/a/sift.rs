@@ -568,8 +568,16 @@ impl Handler for Sift {
         for a in sends {
             next.pending.insert(note_key(&a.key), a);
         }
-        kit::commands(&SHAPE, ACTS, EMITS, &carry, &next, now)
+        let mut out = kit::commands(&SHAPE, ACTS, EMITS, &carry, &next, now);
+        out.extend(wait_due(&snap, ev.at));
+        out
     }
+}
+
+/// The `Due` for the first timed `wait` hold to lapse among the repositories read: its end, on the engine's clock.
+fn wait_due(snap: &Snapshot, now: u64) -> Option<Command> {
+    let at = snap.repos.values().filter_map(|r| Some(now + (r.wait_ends_s? * 1000).saturating_sub(r.read_at_ms))).min()?;
+    Some(Command::Due { at })
 }
 
 // ---------------------------------------------------------------------------------------------

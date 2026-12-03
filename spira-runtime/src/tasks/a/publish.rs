@@ -380,6 +380,9 @@ pub struct RepoCarry {
     /// The PR whose unresolved no-run bound was already paged: one note per PR.
     #[serde(default)]
     pub no_run_key_noted: Option<u64>,
+    /// The engine time (ms) of the next look a running clock asks for: the spacing between deferrals, or the no-run bound.
+    #[serde(default)]
+    pub look_at_ms: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -736,6 +739,24 @@ impl Machine<'_> {
     }
 }
 
+/// Seconds from `r.observed_at` until a clock this repo is under next changes what `observe` does: the next
+/// deferral that counts against `defer_max`, or a CI run that is still missing passing its bound.
+pub fn look_in_s(policy: &Policy, rc: &RepoCarry, r: &Repo) -> Option<u64> {
+    let spacing = CADENCE_MS / 2000;
+    if rc.state == State::Deferred && rc.deferred_ticks > 0 && rc.deferred_ticks < policy.defer_max {
+        return Some((rc.deferred_at + spacing).saturating_sub(r.observed_at).max(1));
+    }
+    let (rec, bound) = (r.publish_rec.as_ref()?, policy.no_run_secs?);
+    let waiting_on_no_run = matches!(&r.pr, Pr::Open { ci, .. } if ci == "no_run");
+    let since = if rec.ci_started > 0 { rec.ci_started } else { rec.opened };
+    (waiting_on_no_run && since > 0).then(|| (since + bound).saturating_sub(r.observed_at)).filter(|left| *left > 0)
+}
+
+/// The first look a carry asks for after `now_ms`.
+pub fn next_due(carry: &Carry, now_ms: u64) -> Option<u64> {
+    carry.repos.values().map(|rc| rc.look_at_ms).filter(|at| *at > now_ms).min()
+}
+
 fn store(carry: &mut Carry, repo: &str, rc: RepoCarry) {
     if rc == RepoCarry::default() {
         carry.repos.remove(repo);
@@ -816,7 +837,13 @@ impl Handler for Publish {
                 for (name, repo) in &mut snap.repos {
                     repo.in_flight = Some(flying.remove(name).unwrap_or_default());
                 }
-                decide_with(&self.policy, carry, &snap)
+                let (mut next, acts) = decide_with(&self.policy, carry, &snap);
+                for (name, repo) in &snap.repos {
+                    if let Some(rc) = next.repos.get_mut(name) {
+                        rc.look_at_ms = look_in_s(&self.policy, rc, repo).map_or(0, |s| ev.at + s * 1000);
+                    }
+                }
+                (next, acts)
             })
         };
         let outcome = |carry: &Carry, effect: &str, ok: bool, body: &str, input: &str| match serde_json::from_str::<Pub>(input) {
@@ -825,7 +852,7 @@ impl Handler for Publish {
         };
         // Publish starts no unit leg, so no `unit.ran` is its own.
         let ran = |_: &Carry, _: &runtime::units::UnitRan| None;
-        handle_p2(&P2 { shape: &SHAPE, acts: ACTS, emits: EMITS, effects: EFFECTS, wakes: WAKES }, view, ev, On { observed, outcome, ran, legs: |_: &Carry| vec![] })
+        handle_p2(&P2 { shape: &SHAPE, acts: ACTS, emits: EMITS, effects: EFFECTS, wakes: WAKES }, view, ev, On { observed, outcome, ran, legs: |_: &Carry| vec![], due: next_due })
     }
 }
 
@@ -1232,4 +1259,47 @@ pub mod edge {
 /// again; an unreadable answer or no row is not live either.
 pub fn fix_forward_live(show_json: &str) -> bool {
     spira_store::lc_state::parse_show(show_json).ok().flatten().is_some_and(|r| !r.terminal())
+}
+
+#[cfg(test)]
+mod due_tests {
+    use super::*;
+
+    fn repo(observed_at: u64, ci: &str, rec: PublishRec) -> Repo {
+        Repo { observed_at, publish_rec: Some(rec), pr: Pr::Open { ci: ci.into(), behind: false, tries: 0 }, ..Repo::default() }
+    }
+
+    #[test_id(t38qlev)]
+    #[test]
+    fn a_deferral_is_looked_at_when_the_spacing_that_counts_the_next_one_has_passed() {
+        let rc = RepoCarry { state: State::Deferred, deferred_ticks: 1, deferred_at: 1_000, ..RepoCarry::default() };
+        let policy = Policy { defer_max: 3, no_run_secs: None };
+        assert_eq!(look_in_s(&policy, &rc, &repo(1_100, "pending", PublishRec::default())), Some(CADENCE_MS / 2000 - 100));
+    }
+
+    #[test_id(trauixi)]
+    #[test]
+    fn a_spent_deferral_budget_asks_for_no_look() {
+        let rc = RepoCarry { state: State::Deferred, deferred_ticks: 3, deferred_at: 1_000, ..RepoCarry::default() };
+        let policy = Policy { defer_max: 3, no_run_secs: None };
+        assert_eq!(look_in_s(&policy, &rc, &repo(1_100, "pending", PublishRec::default())), None);
+    }
+
+    #[test_id(tsv3pqp)]
+    #[test]
+    fn a_ci_with_no_run_is_looked_at_when_it_passes_its_bound() {
+        let rec = PublishRec { ci_started: 1_000, ..PublishRec::default() };
+        let policy = Policy { defer_max: 3, no_run_secs: Some(600) };
+        assert_eq!(look_in_s(&policy, &RepoCarry::default(), &repo(1_100, "no_run", rec.clone())), Some(500));
+        assert_eq!(look_in_s(&policy, &RepoCarry::default(), &repo(1_700, "no_run", rec.clone())), None, "past its bound it is acted on, not waited for");
+        assert_eq!(look_in_s(&policy, &RepoCarry::default(), &repo(1_100, "pending", rec)), None, "a CI that has a run has no no-run clock");
+    }
+
+    #[test_id(t5qer0o)]
+    #[test]
+    fn the_carried_look_is_the_first_one_still_ahead() {
+        let at = |name: &str, ms| (name.to_string(), RepoCarry { look_at_ms: ms, ..RepoCarry::default() });
+        let carry = Carry { repos: [at("a", 10), at("b", 500), at("c", 900)].into() };
+        assert_eq!(next_due(&carry, 100), Some(500));
+    }
 }

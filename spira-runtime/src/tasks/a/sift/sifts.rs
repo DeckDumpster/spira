@@ -483,6 +483,8 @@ pub struct RepoFacts {
     pub fetched: bool,
     /// When the probe read this repository (epoch ms): it stamps the screen's lines.
     pub read_at_ms: u64,
+    /// The first end, in epoch seconds, of a timed `wait` hold still running when the rows were read.
+    pub wait_ends_s: Option<u64>,
 }
 
 impl RepoFacts {
@@ -541,6 +543,21 @@ fn without_expired_wait(mut row: Value, now: i64) -> Value {
     row
 }
 
+/// The earliest end after `now` of a timed `wait` hold among `rows`.
+pub fn first_wait_end(rows: &[Value], now: i64) -> Option<u64> {
+    let holds_wait = |row: &Value| match row.get("holds") {
+        Some(Value::Array(a)) => a.iter().any(|h| h.as_str() == Some("wait")),
+        Some(Value::String(t)) => serde_json::from_str::<Vec<Value>>(t).is_ok_and(|a| a.iter().any(|h| h.as_str() == Some("wait"))),
+        _ => false,
+    };
+    rows.iter()
+        .filter(|row| holds_wait(row))
+        .filter_map(|row| spira_store::lc_state::snooze_until(str_of(row, "reason")?))
+        .filter(|t| *t > now)
+        .min()
+        .map(|t| t as u64)
+}
+
 /// One repository's facts, read in-process: the store over `lc`, the open round from the
 /// views, and git for the branch tips, the base fetch and each candidate. An empty pool reads
 /// no git past the branch list and fetches nothing.
@@ -551,8 +568,9 @@ pub fn observe_repo(r: &Reads, name: &str, local: bool) -> Result<RepoFacts, Str
         None => serde_json::from_str(&lcq_with(r.lc, &["list", "--state", "SUBMITTED,CERTIFIED"])?).map_err(|e| format!("spira-lc list: unparsed reply: {e}"))?, // BDQ_READ_CONSIDERED="LcClient is the spira-lc door; no bdq"
     };
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let wait_ends_s = first_wait_end(&rows, now);
     let rows: Vec<Value> = rows.into_iter().map(|row| without_expired_wait(row, now)).collect();
-    let mut f = RepoFacts { rows: rows.iter().filter_map(PoolRow::of).collect(), branch_tips: branch_tips(&repo)?, ..RepoFacts::default() };
+    let mut f = RepoFacts { rows: rows.iter().filter_map(PoolRow::of).collect(), branch_tips: branch_tips(&repo)?, wait_ends_s, ..RepoFacts::default() };
     let ids = at_live_tips(&rows, &f.branch_tips);
     if !ids.is_empty() {
         let items = plan_items(&lcq_held_with(r.lc, &["plan", "items", "--full", "--ids", &ids.join(",")])?)?;

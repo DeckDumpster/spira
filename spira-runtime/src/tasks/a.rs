@@ -474,4 +474,24 @@ mod tests {
     fn sentinel_call_observes_when_a_snooze_a_pause_or_a_marker_ends() {
         assert_due(sentinel_call::NAME, serde_json::to_string(&sentinel_call::Snapshot { next_due_in_ms: Some(90_000), ..Default::default() }).unwrap(), 90_000);
     }
+
+    #[test_id(trsbo1x)]
+    #[test]
+    fn sentinel_pass_observes_when_a_land_that_is_not_yet_stale_goes_stale() {
+        let snap = sentinel_pass::Snapshot {
+            rows: Some(vec![sentinel_pass::Row { state: "SUBMITTED".into(), ..Default::default() }]),
+            land_age_secs: Some(40),
+            land_stale_secs: 100,
+            ..Default::default()
+        };
+        assert_due(sentinel_pass::NAME, serde_json::to_string(&snap).unwrap(), 61_000);
+    }
+
+    #[test_id(t8lwoj1)]
+    #[test]
+    fn sift_observes_when_a_timed_wait_hold_runs_out() {
+        let repo = sift::Repo { wait_ends_s: Some(90), ..Default::default() };
+        let snap = sift::Snapshot { repos: [("spira".to_string(), repo)].into() };
+        assert_due(sift::NAME, serde_json::to_string(&snap).unwrap(), 90_000);
+    }
 }
