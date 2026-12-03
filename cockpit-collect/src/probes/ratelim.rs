@@ -145,7 +145,7 @@ static ACCOUNTS: Mutex<Option<Accounts>> = Mutex::new(None);
 /// The builder's accounts in list order; a config that cannot be read names none, so every
 /// key is `?` rather than a guess at a default account.
 fn builder_dirs() -> Vec<PathBuf> {
-    let Ok(spec) = spira_config::process::cfg("SPIRA_TOML") else { return Vec::new() };
+    let Ok(spec) = spira_config::process::spec() else { return Vec::new() };
     spira_config::load(Path::new(&spec)).ok().and_then(|doc| doc.persona.get("builder").map(|p| p.claude_config_dirs())).unwrap_or_default()
 }
 
@@ -233,7 +233,7 @@ mod tests {
     #[test]
     fn an_earlier_reset_on_account_b_replaces_nothing_of_account_a_and_is_b_s_current_reading() {
         let run = testkit::TempDir::new("ratelim-two");
-        let (a, b) = (Path::new("/acc/builder"), Path::new("/acc/builder2"));
+        let (a, b) = (Path::new("acc/builder"), Path::new("acc/builder2"));
         let (r, x) = (NOW + 2 * DAY, 3 * DAY);
         let (t0, t1) = (NOW - 600, NOW - 60);
         put(run.path(), a, None, Some((0.17, r + x)), t0);
@@ -254,7 +254,7 @@ mod tests {
     #[test]
     fn an_account_with_no_reading_file_is_unknown_and_the_other_account_is_unaffected() {
         let run = testkit::TempDir::new("ratelim-missing");
-        let (a, b) = (Path::new("/acc/builder"), Path::new("/acc/builder2"));
+        let (a, b) = (Path::new("acc/builder"), Path::new("acc/builder2"));
         put(run.path(), b, Some((0.40, NOW + 3600)), Some((0.11, NOW + DAY)), NOW - 30);
         let k = pass(&Mutex::new(None), run.path(), &[a, b], NOW);
         for key in ["SP_RATELIM0_5H_PCT", "SP_RATELIM0_7D_PCT", "SP_RATELIM0_AGE"] {
@@ -268,7 +268,7 @@ mod tests {
     #[test]
     fn a_window_past_its_reset_is_a_dash_not_a_question_mark() {
         let run = testkit::TempDir::new("ratelim-reset");
-        let a = Path::new("/acc/builder");
+        let a = Path::new("acc/builder");
         put(run.path(), a, Some((0.40, NOW + 60)), Some((0.11, NOW + DAY)), NOW - 30);
         let k = pass(&Mutex::new(None), run.path(), &[a], NOW + 60);
         assert_eq!((get(&k, "SP_RATELIM0_5H_PCT"), get(&k, "SP_RATELIM0_7D_PCT")), ("-", "11"));
@@ -279,7 +279,7 @@ mod tests {
     #[test]
     fn the_eta_of_account_b_uses_only_b_s_rows() {
         let run = testkit::TempDir::new("ratelim-eta-own");
-        let (a, b) = (Path::new("/acc/builder"), Path::new("/acc/builder2"));
+        let (a, b) = (Path::new("acc/builder"), Path::new("acc/builder2"));
         let held = Mutex::new(None);
         let reset = NOW + 30 * DAY;
         let mut k = Kv::new();
@@ -298,7 +298,7 @@ mod tests {
     #[test]
     fn a_held_eta_stands_until_a_reading_moves_and_is_unknown_after_a_restart() {
         let run = testkit::TempDir::new("ratelim-eta-held");
-        let a = Path::new("/acc/builder");
+        let a = Path::new("acc/builder");
         let reset = NOW + 30 * DAY;
         let held = Mutex::new(None);
         put(run.path(), a, None, Some((0.10, reset)), NOW - 7200);
