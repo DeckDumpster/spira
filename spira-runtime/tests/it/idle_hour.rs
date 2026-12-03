@@ -11,7 +11,7 @@ use runtime::journal::{Boot, Journal, Poison, Turn};
 use runtime::ports::{Clock, VirtualClock};
 use runtime::{EffectSpec, Event, EventId, MemJournal, NullMarker, NullSink, StoreChanged, StreamKey};
 use spira_runtime::settings::fixture;
-use spira_runtime::tasks::{self, d::broker_exec, Reads};
+use spira_runtime::tasks::{self, d::broker_exec};
 use spira_runtime::{open_engine, start_tasks};
 
 const HOUR_MS: u64 = 3_600_000;
@@ -108,7 +108,7 @@ impl World {
 }
 
 fn store_only() -> BTreeSet<&'static str> {
-    tasks::all().filter(|t| matches!(t.reads, Reads::Only(_)) && t.period.is_none()).map(|t| t.name).collect()
+    tasks::all().filter(|t| !t.reads.prefixes().is_empty() && t.period.is_none()).map(|t| t.name).collect()
 }
 
 /// How many of `turns` carry rows of each task.

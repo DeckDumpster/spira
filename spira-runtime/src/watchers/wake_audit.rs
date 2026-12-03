@@ -36,7 +36,7 @@ impl Undeclared {
 
 /// What each task read (`task`: prefixes) less what its row declares. `declared` answers `None` for a name that
 /// is no row and for a row whose reads no prefix states: neither is held to a list.
-pub fn undeclared(read: &BTreeMap<String, Vec<String>>, declared: impl Fn(&str) -> Option<&'static [&'static str]>) -> Vec<Undeclared> {
+pub fn undeclared(read: &BTreeMap<String, Vec<String>>, declared: impl Fn(&str) -> Option<Vec<&'static str>>) -> Vec<Undeclared> {
     read.iter()
         .filter_map(|(task, prefixes)| declared(task).map(|d| (task, prefixes, d)))
         .flat_map(|(task, prefixes, d)| prefixes.iter().filter(move |p| !d.iter().any(|d| p.starts_with(d))).map(move |p| Undeclared { task: task.clone(), prefix: p.clone() }))
@@ -325,10 +325,10 @@ mod tests {
         sets.iter().map(|(t, p)| (t.to_string(), p.iter().map(|p| p.to_string()).collect())).collect()
     }
 
-    fn rows(task: &str) -> Option<&'static [&'static str]> {
+    fn rows(task: &str) -> Option<Vec<&'static str>> {
         match task {
-            "t" => Some(&["planning/"]),
-            "w" => Some(&["lifecycle/", "planning/"]),
+            "t" => Some(vec!["planning/"]),
+            "w" => Some(vec!["lifecycle/", "planning/"]),
             _ => None,
         }
     }
