@@ -25,6 +25,7 @@ const CHILDREN: [&str; 12] = ["c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c
 #[derive(Default)]
 struct Store {
     written: AtomicBool,
+    claimable: AtomicBool,
     asked: Mutex<Vec<String>>,
 }
 
@@ -36,7 +37,10 @@ impl Transport for Store {
         self.asked.lock().unwrap().push(argv.join(" "));
         match argv[0].as_str() {
             "rc" => ok(json!({ "ok": { "items": [], "list_rev": 5 } }).to_string()),
-            "watch" if self.written.swap(false, Ordering::SeqCst) => ok(json!({ "events": [{ "key": "planning/sp-new" }], "through": 9 }).to_string()),
+            "watch" if self.written.swap(false, Ordering::SeqCst) => {
+                self.claimable.store(true, Ordering::SeqCst);
+                ok(json!({ "events": [{ "key": "planning/sp-new" }], "through": 9 }).to_string())
+            }
             "watch" => {
                 // clock-safe: the double's long-poll, ending after a pause
                 std::thread::sleep(Duration::from_millis(5));
@@ -50,7 +54,7 @@ impl Transport for Store {
             "content" => ok(json!([{ "id": "e1", "title": "epic", "status": "open", "issue_type": "epic", "labels": ["spira"] }, { "id": "sp-cert", "status": "open", "issue_type": "task" }, { "id": "sp-w", "status": "open", "issue_type": "task" }]).to_string()),
             "plan" if argv.get(1).map(String::as_str) == Some("edges") => ok(json!({ "edges": [] }).to_string()),
             "plan" => ok(json!({ "watermark": 1, "items": [] }).to_string()),
-            "claimable" => ok(json!({ "rev": 5, "cannot_tell": 0, "content_error": null, "beads": [] }).to_string()),
+            "claimable" => ok(json!({ "rev": 5, "cannot_tell": 0, "content_error": null, "beads": if self.claimable.load(Ordering::SeqCst) { vec![ready_bead("sp-new")] } else { vec![] } }).to_string()),
             other => Err(format!("unscripted {other}")),
         }
     }
@@ -77,6 +81,14 @@ fn serve(path: &Path, store: Arc<Store>) {
             });
         }
     });
+}
+
+/// A ready bead as `claimable` answers it.
+fn ready_bead(id: &str) -> Value {
+    let row = json!({ "bead_id": id, "state": "READY", "version": "1", "holds": "[]", "stack": "{}", "express": "0", "repo": "alpha" });
+    let labels = json!(["spira", spira_config::process::cfg("SPIRA_PLAN_LABEL").unwrap()]);
+    let content = json!({ "id": id, "title": id, "status": "open", "issue_type": "task", "priority": 0, "labels": labels });
+    json!({ "bead_id": id, "verdict": "claimable", "runes": ["builder"], "row": row, "content": content })
 }
 
 struct Shared(Arc<Store>);
@@ -219,8 +231,7 @@ fn an_observe_whose_inputs_have_not_moved_reads_only_what_the_detectors_read_and
     assert_eq!(observe()["conflict_markers"]["sp-cert"][0], json!("t1"));
 
     // A store write that moves the claim revision.
-    let asked_before = store.asked.lock().unwrap().iter().filter(|a| a.starts_with("plan")).count();
-    let rev = installed.claim_rev();
+    let (rev, ready) = (installed.claim_rev(), observe()["plan_ready"].clone());
     store.written.store(true, Ordering::SeqCst);
     // clock-safe: a cap on the wait for the watch thread to apply the write
     for _ in 0..6000 {
@@ -231,7 +242,16 @@ fn an_observe_whose_inputs_have_not_moved_reads_only_what_the_detectors_read_and
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_ne!(installed.claim_rev(), rev, "the double's write moved the claim revision");
-    observe();
-    let asked_after = store.asked.lock().unwrap().iter().filter(|a| a.starts_with("plan")).count();
-    assert!(asked_after > asked_before, "a moved claim revision reads the plan pool again");
+    let after = observe()["plan_ready"].as_u64().unwrap();
+    assert_eq!(after, ready.as_u64().unwrap() + 1, "a moved claim revision reads the plan pool again");
+
+    // A second repository in the map.
+    let beta = dir.join("beta");
+    std::fs::create_dir(&beta).unwrap();
+    git(&beta, &["init", "-q", "-b", "main"]);
+    git(&beta, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "base"]);
+    git(&beta, &["branch", "spira/c3"]);
+    settle(&beta);
+    std::fs::write(&map, format!("alpha|{}|push|main\nbeta|{}|push|main\n", alpha.display(), beta.display())).unwrap();
+    assert_eq!(observe()["unlanded"]["e1"], json!(["spira/c1 in alpha", "spira/c2 in alpha", "spira/c3 in beta"]), "the map's second repository is asked");
 }

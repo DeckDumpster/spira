@@ -968,14 +968,14 @@ fn push_branch_present(root: &std::path::Path, child: &str) -> bool {
 
 type Held<T> = std::sync::Mutex<Option<(String, i64, T)>>;
 
-/// `read`'s answer, kept while `key` is unmoved and for at most `max_age` seconds of `now_s`.
-fn held_for<T: Clone>(slot: &Held<T>, key: String, now_s: i64, max_age: i64, read: impl FnOnce() -> T) -> T {
+/// `read`'s answer and when it stops standing (epoch seconds), kept while `key` is unmoved and `now_s` is before that.
+fn held_for<T: Clone>(slot: &Held<T>, key: String, now_s: i64, read: impl FnOnce() -> (T, i64)) -> T {
     let mut held = slot.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, _, v)) = held.as_ref().filter(|(k, at, _)| *k == key && now_s - *at < max_age) {
+    if let Some((_, _, v)) = held.as_ref().filter(|(k, until, _)| *k == key && now_s < *until) {
         return v.clone();
     }
-    let v = read();
-    *held = Some((key, now_s, v.clone()));
+    let (v, until) = read();
+    *held = Some((key, until, v.clone()));
     v
 }
 
@@ -997,19 +997,22 @@ fn plan_ready(e: &Effects, pinned: &BTreeMap<String, String>, plan: &str, now_s:
     n
 }
 
-/// What strand would act on, read again when the store or a registered repository's refs move, or after `STRAND_HOLD_SECS`.
+/// What strand would act on, read again when the store or a registered repository's refs move, when a snooze or deferral ends, or after `STRAND_HOLD_SECS`.
 fn strand_observe(run: &std::path::Path, repos: &[std::path::PathBuf], now_s: i64) -> Vec<String> {
     const STRAND_HOLD_SECS: i64 = 600;
     static HELD: Held<Vec<String>> = std::sync::Mutex::new(None);
-    let read = || sentinel::edge::strand_observe().unwrap_or_default();
-    let Some(mut inputs) = Inputs::watched() else { return read() };
+    let read = || {
+        let seen = sentinel::edge::strand_observe().unwrap_or_default();
+        (seen, sentinel::claim::TickView::next_due(now_s).map_or(now_s + STRAND_HOLD_SECS, |t| t.min(now_s + STRAND_HOLD_SECS)))
+    };
+    let Some(mut inputs) = Inputs::watched() else { return read().0 };
     inputs.store();
     inputs.file(&run.join("strands.json"));
     inputs.file(&run.join("strand-alarms"));
     for repo in repos {
         inputs.refs(repo);
     }
-    held_for(&HELD, inputs.key(STRAND_HOLD_SECS).digest.to_string(), now_s, STRAND_HOLD_SECS, read)
+    held_for(&HELD, inputs.key(STRAND_HOLD_SECS).digest.to_string(), now_s, read)
 }
 
 /// `sentinel-pass.observe`: the content and lifecycle rows over `LcClient`, the plan pool's
@@ -1522,6 +1525,18 @@ mod tests {
     use crate::tasks::a::kit::Act;
 
     const NOW: u64 = 1_793_000_000_000;
+
+    #[test_id(ttlq1t5)]
+    #[test]
+    fn a_held_answer_is_read_again_when_its_key_moves_or_its_end_time_comes() {
+        let slot: super::super::Held<u32> = Default::default();
+        let read = |n: u32, until: i64| move || (n, until);
+        let key = |k: &str| k.to_string();
+        assert_eq!(super::super::held_for(&slot, key("a"), 100, read(1, 200)), 1);
+        assert_eq!(super::super::held_for(&slot, key("a"), 199, read(2, 300)), 1, "unmoved key before the end: held");
+        assert_eq!(super::super::held_for(&slot, key("b"), 150, read(3, 300)), 3, "a moved key reads again");
+        assert_eq!(super::super::held_for(&slot, key("b"), 300, read(4, 400)), 4, "the end time reads again with the key unmoved");
+    }
 
     fn bead(id: &str, deps: &[&str]) -> Bead {
         Bead { id: id.into(), labels: vec!["plan".into()], deps: deps.iter().map(|d| d.to_string()).collect(), status: "open".into(), ..Bead::default() }
