@@ -1491,6 +1491,15 @@ impl<'w, W: World> Trial<'w, W> {
                 if base_ran && base_rc != 0 {
                     let base_reds = parse::red_units(&base_out, &base_tiers);
                     let (own, inherited): (Vec<String>, Vec<String>) = parse::red_units(&out, &tiers).into_iter().partition(|x| !base_reds.contains(x));
+                    let own: Vec<String> = if matches!(comp, Composition::Unit { .. }) && own.iter().any(|u| u == "phase:test") {
+                        let failed = parse::failed_tests(&out);
+                        own.into_iter()
+                            .flat_map(|u| if u == "phase:test" { failed.clone() } else { vec![u] })
+                            .map(|u| if parse::red_kind(&out, &u) == "timeout" { format!("{u} (timed out)") } else { u })
+                            .collect()
+                    } else {
+                        own
+                    };
                     let own = if rerun.held {
                         format!("charged to this branch without a base comparison: {}", spaced(&own))
                     } else {
