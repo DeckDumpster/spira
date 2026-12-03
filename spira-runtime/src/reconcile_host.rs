@@ -17,7 +17,6 @@ use spira_config::runes;
 use unit_run::dbus::{bus_path, Conn, Val};
 
 use crate::forge::{slug, Forge};
-use crate::tasks::g::cockpit_ensure::{scan_proc, Proc};
 use crate::world::World;
 
 const SYSTEMD: &str = "org.freedesktop.systemd1";
@@ -142,29 +141,7 @@ fn live_dwarves(active: &BTreeMap<String, String>, rune: &str) -> i64 {
 /// What a healthy cockpit answer is held under; `None` leaves the question to tmux itself, as a
 /// down server is tmux's to name.
 fn tmux_server_identity() -> Option<String> {
-    let dir = std::env::var_os("TMUX_TMPDIR").filter(|d| !d.is_empty()).map_or_else(|| PathBuf::from(system_paths::TMP), PathBuf::from);
-    tmux_identity(&dir.join(format!("tmux-{}", unsafe { libc::getuid() })), Path::new(system_paths::PROC))
-}
-
-/// The socket's identity, and each tmux server and direct child of one by pid and start time, so
-/// that a session or pane going away moves it. With no server in sight a death could not be seen,
-/// so there is no identity.
-fn tmux_identity(socket_dir: &Path, proc_root: &Path) -> Option<String> {
-    let socket = tmux_socket_identity(socket_dir)?;
-    let (servers, children, _clients) = scan_proc(proc_root).ok()?;
-    if servers.is_empty() {
-        return None;
-    }
-    let named = |procs: &[Proc]| procs.iter().map(|p| format!("{}@{}", p.pid, p.started)).collect::<Vec<_>>().join(",");
-    Some(format!("{socket}|{}|{}", named(&servers), named(&children)))
-}
-
-/// The inode and change time of the default tmux socket, when it is one.
-fn tmux_socket_identity(socket_dir: &Path) -> Option<String> {
-    use std::os::unix::fs::{FileTypeExt, MetadataExt};
-    let socket = socket_dir.join("default");
-    let meta = fs::metadata(&socket).ok().filter(|m| m.file_type().is_socket())?;
-    Some(format!("{}:{}.{}", meta.ino(), meta.ctime(), meta.ctime_nsec()))
+    spira_config::cockpit_hooks::server_identity()
 }
 
 static SAID: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
@@ -364,7 +341,6 @@ mod tests {
     }
 
     use super::*;
-    use crate::tasks::g::cockpit_ensure::tests::put;
 
     #[test_id(tn4efjk)]
     #[test]
@@ -404,39 +380,25 @@ mod tests {
         assert_eq!(live_dwarves(&active, "nobody"), 0);
     }
 
-    #[test_id(timw746)]
+    #[test_id(t2v1nrn)]
     #[test]
-    fn a_tmux_socket_has_an_identity_and_a_missing_or_plain_file_has_none() {
+    fn the_server_identity_holds_while_nothing_moves_changes_on_a_rebind_and_is_none_when_a_connect_is_refused() {
+        use spira_config::cockpit_hooks::socket_identity;
         let d = testkit::TempDir::new("host-tmux");
-        assert_eq!(tmux_socket_identity(&d.join("tmux-1")), None, "no directory, no server");
+        assert_eq!(socket_identity(&d.join("tmux-1")), None, "no directory, no server");
         fs::create_dir_all(d.join("tmux-1")).unwrap();
         fs::write(d.join("tmux-1/default"), "").unwrap();
-        assert_eq!(tmux_socket_identity(&d.join("tmux-1")), None, "a plain file is not a server");
+        assert_eq!(socket_identity(&d.join("tmux-1")), None, "a plain file is not a server");
         fs::remove_file(d.join("tmux-1/default")).unwrap();
-        let _listener = std::os::unix::net::UnixListener::bind(d.join("tmux-1/default")).unwrap();
-        assert!(tmux_socket_identity(&d.join("tmux-1")).is_some());
-    }
-
-    #[test_id(tv56sei)]
-    #[test]
-    fn the_tmux_identity_moves_when_a_pane_of_the_server_goes_and_holds_when_nothing_does() {
-        let d = testkit::TempDir::new("host-tmux-children");
-        let (sockets, procs) = (d.join("tmux-1"), d.join("proc"));
-        fs::create_dir_all(&sockets).unwrap();
-        let _listener = std::os::unix::net::UnixListener::bind(sockets.join("default")).unwrap();
-        fs::create_dir_all(&procs).unwrap();
-        assert_eq!(tmux_identity(&sockets, &procs), None, "a socket with no server process in sight is tmux's to judge");
-        put(&procs, 100, "tmux: server", 1, 5000);
-        put(&procs, 101, "bash", 100, 5001);
-        put(&procs, 102, "health", 100, 5002);
-        let before = tmux_identity(&sockets, &procs).expect("an identity");
-        put(&procs, 300, "vim", 1, 7000);
-        assert_eq!(tmux_identity(&sockets, &procs), Some(before.clone()), "a process outside the server moves nothing");
-        fs::remove_dir_all(procs.join("102")).unwrap();
-        let after = tmux_identity(&sockets, &procs).expect("an identity");
-        assert_ne!(after, before);
-        put(&procs, 102, "health", 100, 9000);
-        assert_ne!(tmux_identity(&sockets, &procs), Some(before), "a reused pid is another process");
+        let listener = std::os::unix::net::UnixListener::bind(d.join("tmux-1/default")).unwrap();
+        let before = socket_identity(&d.join("tmux-1")).expect("an identity with a live listener");
+        assert_eq!(socket_identity(&d.join("tmux-1")), Some(before.clone()), "nothing moved");
+        drop(listener);
+        assert_eq!(socket_identity(&d.join("tmux-1")), None, "a socket file left by a dead server");
+        fs::remove_file(d.join("tmux-1/default")).unwrap();
+        let _rebound = std::os::unix::net::UnixListener::bind(d.join("tmux-1/default")).unwrap();
+        let after = socket_identity(&d.join("tmux-1")).expect("an identity");
+        assert_ne!(after, before, "a new server binds a new socket");
     }
 
     #[test_id(tnjbnyc)]

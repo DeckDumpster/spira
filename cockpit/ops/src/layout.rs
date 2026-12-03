@@ -488,17 +488,28 @@ fn without_quotes(s: &str) -> String {
     s.chars().filter(|c| *c != '"').collect()
 }
 
+/// The command a session's `hook` runs: the resize of its health pane, and for `client-attached`
+/// also the change stamp, since a session hook shadows the global one of the same name.
+fn resize_command(hook: &str, pane: &str, right_pct: u32, run: &Path) -> String {
+    let resize = format!("resize-pane -t {pane} -x {right_pct}%");
+    if hook == "client-attached" {
+        format!("{resize} ; {}", cockpit_hooks::command(run))
+    } else {
+        resize
+    }
+}
+
 /// The `set-hook` writes for one window whose hooks differ from the resize command for its
 /// health pane. tmux echoes a hook back with its arguments quoted, so the compare ignores quotes.
-pub fn hook_writes(window_rows: &[&PaneRow], right_pct: u32) -> Vec<Vec<String>> {
+pub fn hook_writes(window_rows: &[&PaneRow], right_pct: u32, run: &Path) -> Vec<Vec<String>> {
     let Some(health) = window_rows.iter().find(|r| r.tag == "health") else { return Vec::new() };
-    let cmd = format!("resize-pane -t {} -x {right_pct}%", health.pane_id);
     let session = session_of(&health.target);
     RESIZE_HOOKS
         .iter()
         .enumerate()
-        .filter(|(i, _)| without_quotes(&health.hooks[*i]) != cmd)
-        .map(|(_, hook)| args(&["set-hook", "-t", session, hook, &cmd]))
+        .map(|(i, hook)| (i, hook, resize_command(hook, &health.pane_id, right_pct, run)))
+        .filter(|(i, _, cmd)| without_quotes(&health.hooks[*i]) != without_quotes(cmd))
+        .map(|(_, hook, cmd)| args(&["set-hook", "-t", session, hook, &cmd]))
         .collect()
 }
 
@@ -738,8 +749,8 @@ impl Layout {
 
     fn install_resize_hooks(&self, window: &str) {
         let Some(h) = self.tagged(window, Role::Health) else { return };
-        let cmd = format!("resize-pane -t {h} -x {}%", self.conf.right_pct);
-        for hook in ["window-resized", "client-resized", "client-attached"] {
+        for hook in RESIZE_HOOKS {
+            let cmd = resize_command(hook, &h, self.conf.right_pct, &self.conf.run);
             self.tmux.run_ok(&["set-hook", "-t", session_of(window), hook, &cmd]);
         }
     }
@@ -1037,7 +1048,7 @@ impl Layout {
         for w in &windows {
             let window_rows: Vec<&PaneRow> = rows.iter().filter(|r| r.target == *w).collect();
             if window_is_healthy(&window_rows, &facts) {
-                for write in hook_writes(&window_rows, self.conf.right_pct) {
+                for write in hook_writes(&window_rows, self.conf.right_pct, &self.conf.run) {
                     let a: Vec<&str> = write.iter().map(String::as_str).collect();
                     self.tmux.run_ok(&a);
                 }
@@ -1417,9 +1428,12 @@ mod tests {
         assert!(p.contains("PATH='rel/bin:rel/spira:/usr/local/bin:/usr/bin:/bin'"));
     }
 
+    const TEST_RUN: &str = "/run";
+
     fn snapshot_row(window: &str, target: &str, tag: &str, pane: &str, pid: u32, active: &str, height: u32) -> String {
         let hook = "resize-pane -t \"%2\" -x \"33%\"";
-        format!("{window}|{target}|{tag}||{pane}|{pid}|0|{active}|{height}|24|1|on|latest|{hook}|{hook}|{hook}")
+        let attached = format!("{hook} ; {}", cockpit_hooks::command(Path::new(TEST_RUN)));
+        format!("{window}|{target}|{tag}||{pane}|{pid}|0|{active}|{height}|24|1|on|latest|{hook}|{hook}|{attached}")
     }
 
     /// Runs `ensure` once over `rows` with a fake tmux, a live health pane and a live
@@ -1443,11 +1457,11 @@ mod tests {
         let mut health = std::process::Command::new("sh").arg(&script_path).spawn().unwrap();
         let mut sess = std::process::Command::new("sleep").arg("30").spawn().unwrap();
         // A server that already has every change hook.
-        let hooks: String = cockpit_hooks::HOOKS.iter().map(|(h, _)| format!("{h}[0] {}\n", cockpit_hooks::command(dir.path()))).collect();
+        let hooks: String = cockpit_hooks::HOOKS.iter().map(|(h, _)| format!("{h}[0] {}\n", cockpit_hooks::command(Path::new(TEST_RUN)))).collect();
         let fixture = format!("{}\n{HOOKS_MARK}\n{hooks}", rows(sess.id(), health.id()).join("\n"));
         let fake = script(FakeTmux::new(&dir).answer("list-panes -a", &fixture));
         let mut conf = conf_with("", "");
-        conf.run = dir.path().to_path_buf();
+        conf.run = PathBuf::from(TEST_RUN);
         conf.clipboard_on = true;
         conf.idle_secs = idle_secs;
         conf.mail_cmd = mail.map(str::to_string);
@@ -1680,7 +1694,7 @@ mod tests {
         assert!(option_writes(&rows, true, true).is_empty());
         assert!(window_size_writes(&rows, &["cockpit:0".to_string()]).is_empty());
         let refs: Vec<&PaneRow> = rows.iter().collect();
-        assert!(hook_writes(&refs, 33).is_empty());
+        assert!(hook_writes(&refs, 33, Path::new(TEST_RUN)).is_empty());
         assert!(window_is_healthy(&refs, &facts(&role_by_pid, &|_| false, true)));
     }
 
@@ -1725,8 +1739,12 @@ mod tests {
         let mut rows = healthy_rows();
         rows[1].hooks[1] = String::new();
         let refs: Vec<&PaneRow> = rows.iter().collect();
-        let w = hook_writes(&refs, 33);
+        let w = hook_writes(&refs, 33, Path::new(TEST_RUN));
         assert_eq!(w, vec![vec!["set-hook", "-t", "cockpit", "client-resized", "resize-pane -t %2 -x 33%"]]);
+        rows[1].hooks[2] = "resize-pane -t \"%2\" -x \"33%\"".into();
+        let refs: Vec<&PaneRow> = rows.iter().collect();
+        let attached = hook_writes(&refs, 33, Path::new(TEST_RUN));
+        assert_eq!(attached[1], vec!["set-hook", "-t", "cockpit", "client-attached", &format!("resize-pane -t %2 -x 33% ; {}", cockpit_hooks::command(Path::new(TEST_RUN)))], "a client-attached hook that only resizes is rewritten to stamp the change too");
     }
 
     #[test_id(tz9b1ye)]

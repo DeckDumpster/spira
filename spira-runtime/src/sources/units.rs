@@ -42,7 +42,6 @@ impl UnitCompletions for Counted {
         if !ended.is_empty() {
             cockpit_collect::probes::inputs::units_moved();
         }
-        ended.iter().for_each(|(ran, _)| cockpit_ensure::unit_ended(&ran.handle.name));
         Ok(ended)
     }
 }
@@ -81,11 +80,6 @@ mod tests {
         drop(rx);
         h.await.unwrap();
         assert!(cockpit_collect::probes::inputs::units_count() > before);
-        let asked = || cockpit_ensure::with_ended(cockpit_ensure::Ask::default()).scan;
-        cockpit_ensure::unit_ended("planted.other.service");
-        assert!(!asked());
-        cockpit_ensure::unit_ended(cockpit_ensure::UNIT);
-        assert!(asked() && !asked());
     }
 
     #[test_id(tnnols7)]

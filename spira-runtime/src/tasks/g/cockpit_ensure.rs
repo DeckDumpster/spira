@@ -2,24 +2,23 @@
 //! an input of the cockpit moved. It never judges cockpit health; that stays in `Layout::ensure`,
 //! which it asks by starting the unit.
 //!
-//! Observe stats a few files and starts no program. It reads `/proc` only when the tick asks: on
-//! the first, after a start of the unit (or a `unit.ran` of it), past the idle limit, or when
-//! one of those files moved; else the processes are the ones last seen. Decide starts the unit on the
+//! Observe stats a few files, the tmux socket and the change stamp `<run>/cockpit.moved` that
+//! tmux hooks touch, and starts no program and reads no `/proc`. Decide starts the unit on the
 //! first tick, when the observation differs from the one the last start ran against, or when the
 //! last start is older than `COCKPIT_CLIENT_IDLE_SECS` (idle-client detach). The carry is that
 //! observation and the time of the start, recorded when the start is asked, so a failed run is
 //! not retried until an input moves; the red stays on the unit and in `run/cockpit-heal.log`.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::UNIX_EPOCH;
 
 use runtime::event::*;
 use runtime::units::{UnitHandle, UNIT_START_INSTALLED};
 use serde::{Deserialize, Serialize};
+use spira_config::cockpit_hooks;
 
 use crate::tasks::d::pattern;
-use crate::watchers::{answered_effect, carried};
+use crate::watchers::carried;
 
 pub const NAME: &str = "cockpit.ensure";
 pub const STREAM: &str = "cockpit.ensure";
@@ -36,14 +35,6 @@ pub const BOOT_DELAY_MS: u64 = 120_000;
 pub const OBSERVE_DEADLINE_MS: u64 = 5_000;
 pub const START_DEADLINE_MS: u64 = 10_000;
 const BOOT: &str = "boot";
-const SERVER: &str = "tmux: server";
-const CLIENT: &str = "tmux: client";
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Proc {
-    pub pid: u32,
-    pub started: u64,
-}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Conf {
@@ -57,9 +48,8 @@ pub struct Conf {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Observation {
-    pub servers: Vec<Proc>,
-    pub children: Vec<Proc>,
-    pub clients: Vec<Proc>,
+    pub socket: Option<String>,
+    pub moved_ns: Option<u64>,
     pub down: bool,
     pub health_mtime_ns: Option<u64>,
     pub layout_mtime_ns: Option<u64>,
@@ -70,44 +60,10 @@ pub struct Observation {
 pub struct Carry {
     pub held: Option<Observation>,
     pub started_ms: u64,
-    /// The unit started or ended since the processes were last scanned.
-    #[serde(default)]
-    pub unit_moved: bool,
-}
-
-/// Set by the `unit.ran` source when [`UNIT`] ends. An installed unit names no task, so its
-/// `unit.ran` reaches no task's stream.
-static UNIT_ENDED: AtomicBool = AtomicBool::new(false);
-
-/// `name` ended.
-pub fn unit_ended(name: &str) {
-    if name == UNIT {
-        UNIT_ENDED.store(true, Ordering::SeqCst);
-    }
-}
-
-/// `asked`, with a scan due too if [`UNIT`] has ended since the last call.
-pub fn with_ended(mut asked: Ask) -> Ask {
-    asked.scan |= UNIT_ENDED.swap(false, Ordering::SeqCst);
-    asked
-}
-
-/// What a tick hands the observe: whether `/proc` is due, and what was last seen.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Ask {
-    pub scan: bool,
-    pub held: Option<Observation>,
 }
 
 fn idle_ms(idle_secs: i64) -> u64 {
     u64::try_from(idle_secs).unwrap_or(0).saturating_mul(1000)
-}
-
-/// What the tick at `now_ms` asks of the observe.
-pub fn ask(carry: &Carry, now_ms: u64) -> Ask {
-    let idle = carry.held.as_ref().map_or(0, |h| idle_ms(h.conf.idle_secs));
-    let scan = carry.held.is_none() || carry.unit_moved || (idle > 0 && now_ms.saturating_sub(carry.started_ms) >= idle);
-    Ask { scan, held: carry.held.clone() }
 }
 
 /// The pure decision: the unit starts on the first tick, on a moved observation, or when the
@@ -119,25 +75,10 @@ pub fn decide(carry: &Carry, obs: &Observation, now_ms: u64) -> (Carry, Vec<Effe
         Some(held) => held != obs || (idle_ms > 0 && now_ms.saturating_sub(carry.started_ms) >= idle_ms),
     };
     if !due {
-        return (Carry { unit_moved: false, ..carry.clone() }, vec![]);
+        return (carry.clone(), vec![]);
     }
     let input = serde_json::to_string(&UnitHandle::named(UNIT)).unwrap_or_default();
-    (Carry { held: Some(obs.clone()), started_ms: now_ms, unit_moved: false }, vec![EffectSpec::keyed(UNIT_START_INSTALLED, format!("{NAME}:{now_ms}"), input, START_DEADLINE_MS)])
-}
-
-struct Stat {
-    pid: u32,
-    comm: String,
-    ppid: u32,
-    started: u64,
-}
-
-/// One `stat` text; `comm` may hold spaces and parens.
-fn parse_stat(pid: u32, text: &str) -> Option<Stat> {
-    let (open, close) = (text.find('(')?, text.rfind(')')?);
-    let comm = text.get(open + 1..close)?.to_string();
-    let rest: Vec<&str> = text.get(close + 1..)?.split_whitespace().collect();
-    Some(Stat { pid, comm, ppid: rest.get(1)?.parse().ok()?, started: rest.get(19)?.parse().ok()? })
+    (Carry { held: Some(obs.clone()), started_ms: now_ms }, vec![EffectSpec::keyed(UNIT_START_INSTALLED, format!("{NAME}:{now_ms}"), input, START_DEADLINE_MS)])
 }
 
 fn mtime_ns(path: &Path) -> Option<u64> {
@@ -145,53 +86,21 @@ fn mtime_ns(path: &Path) -> Option<u64> {
     u64::try_from(d.as_nanos()).ok()
 }
 
-/// The tmux servers, the direct children of those, and the tmux clients, each by pid.
-pub type Procs = (Vec<Proc>, Vec<Proc>, Vec<Proc>);
-
-/// The tmux processes under `proc_root` by their `comm` and parent, never by argv.
-pub fn scan_proc(proc_root: &Path) -> Result<Procs, String> {
-    let entries = std::fs::read_dir(proc_root).map_err(|e| format!("{}: {e}", proc_root.display()))?;
-    let all: Vec<Stat> = entries
-        .flatten()
-        .filter_map(|e| {
-            let pid: u32 = e.file_name().to_str()?.parse().ok()?;
-            parse_stat(pid, &std::fs::read_to_string(e.path().join("stat")).ok()?)
-        })
-        .collect();
-    let of = |keep: &dyn Fn(&Stat) -> bool| -> Vec<Proc> {
-        let mut v: Vec<Proc> = all.iter().filter(|p| keep(p)).map(|p| Proc { pid: p.pid, started: p.started }).collect();
-        v.sort_by_key(|p| p.pid);
-        v
-    };
-    let servers: Vec<u32> = all.iter().filter(|p| p.comm == SERVER).map(|p| p.pid).collect();
-    Ok((of(&|p| p.comm == SERVER), of(&|p| servers.contains(&p.ppid)), of(&|p| p.comm == CLIENT)))
-}
-
-pub fn observe_at(proc_root: &Path, conf: &cockpit_ops::layout::Conf, asked: &Ask) -> Result<Observation, String> {
+pub fn observe_at(conf: &cockpit_ops::layout::Conf) -> Result<Observation, String> {
     let bin = Path::new(&conf.spira_release).join("bin");
-    let files = Observation {
-        servers: vec![],
-        children: vec![],
-        clients: vec![],
+    Ok(Observation {
+        socket: cockpit_hooks::server_identity(),
+        moved_ns: mtime_ns(&cockpit_hooks::stamp(&conf.run)),
         down: conf.down_marker().exists(),
         health_mtime_ns: mtime_ns(&bin.join(cockpit_ops::layout::HEALTH_BIN)),
         layout_mtime_ns: mtime_ns(&bin.join("layout")),
         conf: Conf { right_pct: conf.right_pct, bottom_pct: conf.bottom_pct, mail: conf.mail_cmd.clone(), mouse: conf.mouse_on, clipboard: conf.clipboard_on, idle_secs: conf.idle_secs },
-    };
-    if let Some(held) = asked.held.as_ref().filter(|_| !asked.scan) {
-        let seen = Observation { servers: held.servers.clone(), children: held.children.clone(), clients: held.clients.clone(), ..files.clone() };
-        if seen == *held {
-            return Ok(seen);
-        }
-    }
-    let (servers, children, clients) = scan_proc(proc_root)?;
-    Ok(Observation { servers, children, clients, ..files })
+    })
 }
 
-/// The observe runner: `proc_root` (the settings' `/proc`) and the cockpit's own conf, as `layout` resolves it.
-pub fn observe(proc_root: &Path, input: &str) -> Result<String, String> {
-    let asked: Ask = serde_json::from_str(input).map_err(|e| format!("{OBSERVE}: input: {e}"))?;
-    let obs = observe_at(proc_root, &cockpit_ops::layout::Conf::from_env()?, &with_ended(asked))?;
+/// The observe runner: the cockpit's own conf, as `layout` resolves it.
+pub fn observe() -> Result<String, String> {
+    let obs = observe_at(&cockpit_ops::layout::Conf::from_env()?)?;
     serde_json::to_string(&obs).map_err(|e| e.to_string())
 }
 
@@ -221,11 +130,7 @@ impl Handler for CockpitEnsure {
         }
         let carry = carried::<Carry>(view, &ev.stream, STATE);
         if ev.kind.tag == TICK {
-            let input = serde_json::to_string(&ask(&carry, ev.at)).unwrap_or_default();
-            return pattern::tick(ev, OBSERVE, input, OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
-        }
-        if ev.kind.tag == EFFECT_SUCCEEDED && answered_effect(view, ev).as_deref() == Some(UNIT_START_INSTALLED) {
-            return pattern::commands(STATE, &carry, &Carry { unit_moved: true, ..carry.clone() }, vec![]);
+            return pattern::tick(ev, OBSERVE, String::new(), OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
         }
         let Some(obs) = pattern::answer::<Observation>(view, ev, OBSERVE) else { return vec![] };
         let (next, acts) = decide(&carry, &obs, ev.at);
@@ -241,9 +146,8 @@ pub(crate) mod tests {
 
     fn obs() -> Observation {
         Observation {
-            servers: vec![Proc { pid: 10, started: 100 }],
-            children: vec![Proc { pid: 11, started: 101 }, Proc { pid: 12, started: 102 }],
-            clients: vec![Proc { pid: 20, started: 200 }],
+            socket: Some("7:8.9".into()),
+            moved_ns: Some(4),
             down: false,
             health_mtime_ns: Some(5),
             layout_mtime_ns: Some(6),
@@ -252,7 +156,7 @@ pub(crate) mod tests {
     }
 
     fn held(o: &Observation) -> Carry {
-        Carry { held: Some(o.clone()), started_ms: NOW, unit_moved: false }
+        Carry { held: Some(o.clone()), started_ms: NOW }
     }
 
     fn starts(carry: &Carry, o: &Observation, now: u64) -> usize {
@@ -282,13 +186,10 @@ pub(crate) mod tests {
     fn each_moved_input_starts_the_unit_once_and_is_then_held() {
         let base = obs();
         type Move = (&'static str, fn(&mut Observation));
-        let moved: [Move; 11] = [
-            ("a server child gone", |o| {
-                o.children.pop();
-            }),
-            ("a new child", |o| o.children.push(Proc { pid: 13, started: 103 })),
-            ("a new client", |o| o.clients.push(Proc { pid: 21, started: 210 })),
-            ("the server restarted", |o| o.servers[0].started += 1),
+        let moved: [Move; 10] = [
+            ("the socket rebound", |o| o.socket = Some("7:8.10".into())),
+            ("the server gone", |o| o.socket = None),
+            ("a hook stamped a change", |o| o.moved_ns = Some(5)),
             ("down marker added", |o| o.down = true),
             ("health mtime", |o| o.health_mtime_ns = Some(7)),
             ("layout mtime", |o| o.layout_mtime_ns = Some(8)),
@@ -345,36 +246,12 @@ pub(crate) mod tests {
         std::fs::write(root.join(pid.to_string()).join("cmdline"), format!("{comm}\0tmux\0")).unwrap();
     }
 
-    #[test_id(tggvnqv)]
-    #[test]
-    fn a_tmux_server_its_children_and_a_client_read_back_and_an_argv_that_says_tmux_is_not_a_server() {
-        let dir = testkit::TempDir::new("cockpit-ensure-proc");
-        put(dir.path(), 100, "tmux: server", 1, 5000);
-        put(dir.path(), 101, "bash", 100, 5001);
-        put(dir.path(), 102, "health", 100, 5002);
-        put(dir.path(), 200, "tmux: client", 50, 6000);
-        put(dir.path(), 300, "vim", 1, 7000);
-        put(dir.path(), 301, "sh", 300, 7001);
-        std::fs::create_dir_all(dir.join("self")).unwrap();
-        let (servers, children, clients) = scan_proc(dir.path()).unwrap();
-        assert_eq!(servers, vec![Proc { pid: 100, started: 5000 }]);
-        assert_eq!(children, vec![Proc { pid: 101, started: 5001 }, Proc { pid: 102, started: 5002 }]);
-        assert_eq!(clients, vec![Proc { pid: 200, started: 6000 }]);
-    }
-
-    #[test_id(t3l9jug)]
-    #[test]
-    fn a_comm_holding_spaces_and_parens_does_not_shift_the_fields() {
-        let got = parse_stat(7, &stat("a) (b c", 4, 99)).unwrap();
-        assert_eq!((got.pid, got.comm.as_str(), got.ppid, got.started), (7, "a) (b c", 4, 99));
-    }
-
     #[test_id(trz0d8o)]
     #[test]
     fn observe_reads_the_down_marker_the_release_binaries_and_the_conf_it_is_given() {
         let dir = testkit::TempDir::new("cockpit-ensure-observe");
-        let (run, release, proc_root) = (dir.join("run"), dir.join("release"), dir.join("proc"));
-        for d in [&run, &release.join("bin"), &proc_root] {
+        let (run, release) = (dir.join("run"), dir.join("release"));
+        for d in [&run, &release.join("bin")] {
             std::fs::create_dir_all(d).unwrap();
         }
         let conf = cockpit_ops::layout::Conf {
@@ -392,40 +269,47 @@ pub(crate) mod tests {
             spira_conf: None,
             runtime_dir: None,
         };
-        let before = observe_at(&proc_root, &conf, &Ask { scan: true, held: None }).unwrap();
+        let before = observe_at(&conf).unwrap();
         assert_eq!((before.down, before.health_mtime_ns, before.layout_mtime_ns), (false, None, None));
         assert_eq!(before.conf, Conf { right_pct: 41, bottom_pct: 17, mail: Some("neomutt".into()), mouse: false, clipboard: false, idle_secs: 99 });
         std::fs::write(conf.down_marker(), "").unwrap();
         std::fs::write(release.join("bin/lc-view"), "").unwrap();
-        let after = observe_at(&proc_root, &conf, &Ask { scan: true, held: None }).unwrap();
+        let after = observe_at(&conf).unwrap();
         assert!(after.down && after.health_mtime_ns.is_some() && after.layout_mtime_ns.is_none(), "{after:?}");
         assert_ne!(before, after);
     }
 
-    #[test_id(tj50xke)]
+    #[test_id(ty7csqz)]
     #[test]
-    fn proc_is_scanned_only_when_the_unit_moved_the_idle_limit_passed_or_a_watched_file_did() {
-        let dir = testkit::TempDir::new("cockpit-ensure-scan");
-        let (run, release, proc_root) = (dir.join("run"), dir.join("release"), dir.join("proc"));
-        for d in [&run, &release.join("bin"), &proc_root] {
+    fn an_idle_observe_reads_no_proc_and_sees_the_stamp_and_the_socket() {
+        use std::os::unix::net::UnixListener;
+        let dir = testkit::TempDir::new("cockpit-ensure-idle");
+        let (run, release, proc_root, socks) = (dir.join("run"), dir.join("release"), dir.join("proc"), dir.join("socks"));
+        for d in [&run, &release.join("bin"), &proc_root, &socks] {
             std::fs::create_dir_all(d).unwrap();
         }
-        let conf = cockpit_ops::layout::Conf { spira_release: release.display().to_string(), cock: dir.join("cockpit"), run, cwd: String::new(), right_pct: 41, bottom_pct: 17, mail_cmd: None, idle_secs: 99, mouse_on: false, clipboard_on: false, spira_repo: String::new(), spira_conf: None, runtime_dir: None };
         put(&proc_root, 100, "tmux: server", 1, 5000);
-        let first = observe_at(&proc_root, &conf, &ask(&Carry::default(), NOW)).unwrap();
-        assert_eq!(first.servers.len(), 1, "the first tick scans");
-        let carry = held(&first);
+        let _env = testkit::env(&[("TMUX_TMPDIR", Some(socks.to_str().unwrap()))]);
+        let tmux_dir = cockpit_hooks::socket_dir();
+        std::fs::create_dir_all(&tmux_dir).unwrap();
+        let conf = cockpit_ops::layout::Conf { spira_release: release.display().to_string(), cock: dir.join("cockpit"), run: run.clone(), cwd: String::new(), right_pct: 41, bottom_pct: 17, mail_cmd: None, idle_secs: 99, mouse_on: false, clipboard_on: false, spira_repo: String::new(), spira_conf: None, runtime_dir: None };
+        let listener = UnixListener::bind(tmux_dir.join("default")).unwrap();
+        let first = observe_at(&conf).unwrap();
+        assert!(first.socket.is_some() && first.moved_ns.is_none(), "{first:?}");
+        assert!(!serde_json::to_string(&first).unwrap().contains("pid"), "no process field");
+        assert_eq!(observe_at(&conf).unwrap(), first, "nothing moved");
 
-        put(&proc_root, 200, "tmux: client", 50, 6000);
-        let idle = ask(&carry, NOW + 60_000);
-        assert!(!idle.scan);
-        assert_eq!(observe_at(&proc_root, &conf, &idle).unwrap(), first, "an idle tick keeps the processes last seen");
+        std::fs::write(cockpit_hooks::stamp(&run), "").unwrap();
+        let stamped = observe_at(&conf).unwrap();
+        assert_ne!(stamped, first);
+        assert!(stamped.moved_ns.is_some());
 
-        for (what, asked) in [("the unit moved", ask(&Carry { unit_moved: true, ..carry.clone() }, NOW + 60_000)), ("the idle limit", ask(&carry, NOW + 99_000))] {
-            assert_eq!(observe_at(&proc_root, &conf, &asked).unwrap().clients.len(), 1, "{what}");
-        }
-        std::fs::write(conf.down_marker(), "").unwrap();
-        assert_eq!(observe_at(&proc_root, &conf, &idle).unwrap().clients.len(), 1, "a moved file scans");
+        drop(listener);
+        assert_eq!(observe_at(&conf).unwrap().socket, None, "a refused connect is no server");
+        std::fs::remove_file(tmux_dir.join("default")).unwrap();
+        let _rebound = UnixListener::bind(tmux_dir.join("default")).unwrap();
+        let rebound = observe_at(&conf).unwrap();
+        assert!(rebound.socket.is_some() && rebound.socket != first.socket, "a new inode is another server");
     }
 
     #[test_id(t092cnj)]
@@ -433,20 +317,5 @@ pub(crate) mod tests {
     fn the_unit_it_starts_is_one_the_installer_ships() {
         let m = install::manifest::build(&install::manifest::Inputs::default());
         assert!(m.units.iter().any(|u| u.name == UNIT), "{UNIT} is not in the manifest");
-    }
-
-    #[test_id(txahike)]
-    #[test]
-    fn a_start_of_the_unit_that_answered_makes_the_next_tick_ask_for_a_scan() {
-        let mut view = Projection::default();
-        let event = |id: &str, kind: EventKind, cause: Option<&str>| Event { id: EventId(id.into()), stream: StreamKey(STREAM.into()), kind, at: NOW, cause: cause.map(|c| EventId(c.into())), correlation: CorrelationId("c".into()) };
-        let (carry, starts) = decide(&Carry::default(), &obs(), NOW);
-        view.push(&event("s1", EventKind::new(STATE, &serde_json::to_string(&carry).unwrap()), None));
-        view.push(&event("r1", EventKind::new(EFFECT_REQUESTED, &serde_json::json!({ "spec": starts[0], "deadline_at": NOW }).to_string()), None));
-        let done = event("d1", EventKind::new(EFFECT_SUCCEEDED, ""), Some("r1"));
-        view.push(&done);
-        let cmds = CockpitEnsure.handle(&Ctx::new(NOW, 0), &view, &done);
-        let [Command::Emit(state)] = &cmds[..] else { panic!("the carry is emitted") };
-        assert!(ask(&serde_json::from_str(&state.body).unwrap(), NOW + CADENCE_MS).scan);
     }
 }

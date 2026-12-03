@@ -53,9 +53,11 @@ each cause one pass, and a failed pass is not repeated until something observed 
 
 A pass over a healthy layout is one tmux read and no writes. `layout down` leaves the marker so a
 deliberately removed dashboard is not rebuilt. `layout ensure` also installs tmux hooks that touch
-`<run>/cockpit.moved` whenever a session closes or is renamed, a window is unlinked, an option is set or a
-window's layout changes; that stamp is read by the `reconciler` crate's cockpit check, not by
-`cockpit.ensure`.
+`<run>/cockpit.moved` whenever a session closes or is renamed, a window is unlinked, an option is set, a
+window's layout changes, a pane's process ends or a client attaches or detaches (`client-attached` is the
+session hook that also resizes, so it carries the touch too). That stamp and the tmux socket's identity
+(inode and change time, none when a connect is refused) are what `cockpit.ensure` and the `reconciler`
+crate's cockpit check read; neither reads `/proc`.
 
 ## The Concierge session
 

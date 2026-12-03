@@ -1,14 +1,20 @@
-//! The tmux hooks that stamp a cockpit change ending no process: `layout ensure` installs them,
+//! How the cockpit's tmux server and its changes are known without the process table: the
+//! socket's identity, and the tmux hooks that stamp a change. `layout ensure` installs the hooks,
 //! and the reconciler holds no answer about a server that lacks one.
 
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
 /// Each hook with the `set-hook` flag naming its scope.
-pub const HOOKS: [(&str, &str); 5] = [
+pub const HOOKS: [(&str, &str); 8] = [
     ("session-closed", "-g"),
     ("session-renamed", "-g"),
     ("window-unlinked", "-g"),
     ("after-set-option", "-g"),
+    ("pane-exited", "-g"),
+    ("pane-died", "-g"),
+    ("client-detached", "-g"),
     ("window-layout-changed", "-gw"),
 ];
 
@@ -39,4 +45,43 @@ pub fn missing(listing: &str, run: &Path) -> Vec<(&'static str, &'static str)> {
             })
         })
         .collect()
+}
+
+/// The directory of the default tmux socket for this user.
+pub fn socket_dir() -> PathBuf {
+    let tmp = std::env::var_os("TMUX_TMPDIR").filter(|d| !d.is_empty()).map_or_else(|| PathBuf::from(system_paths::TMP), PathBuf::from);
+    tmp.join(format!("tmux-{}", unsafe { libc::getuid() }))
+}
+
+/// The inode and change time of the default tmux socket in `dir`; `None` when it is absent, is
+/// not a socket, or refuses a connect, which is how a dead server's leftover file is told from a
+/// live one. A new server binds a new inode, and tmux changes the socket's mode as sessions go
+/// from attached to unattached and back.
+pub fn socket_identity(dir: &Path) -> Option<String> {
+    let socket = dir.join("default");
+    let meta = std::fs::metadata(&socket).ok().filter(|m| m.file_type().is_socket())?;
+    UnixStream::connect(&socket).ok()?;
+    Some(format!("{}:{}.{}", meta.ino(), meta.ctime(), meta.ctime_nsec()))
+}
+
+/// [`socket_identity`] of this user's default tmux socket.
+pub fn server_identity() -> Option<String> {
+    socket_identity(&socket_dir())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test_id(tm7wrrl)]
+    #[test]
+    fn the_hooks_that_catch_a_pane_ending_and_a_client_leaving_are_listed_until_set() {
+        let run = Path::new("/r");
+        let names: Vec<&str> = missing("", run).into_iter().map(|(n, _)| n).collect();
+        for hook in ["pane-exited", "pane-died", "client-detached"] {
+            assert!(names.contains(&hook), "{hook}");
+        }
+        let all: String = HOOKS.iter().map(|(h, _)| format!("{h}[0] {}\n", command(run))).collect();
+        assert!(missing(&all, run).is_empty());
+    }
 }
