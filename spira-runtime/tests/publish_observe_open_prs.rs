@@ -1,0 +1,77 @@
+//! `publish.observe` asks the forge for a repository's open publish PRs only when the decision can
+//! use the answer: its own target, so the process environment it edits is its own.
+
+#[macro_use]
+extern crate spira_test_id;
+
+fn sh(dir: &std::path::Path, args: &[&str]) {
+    let out = std::process::Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+fn store_socket(path: &std::path::Path) {
+    use std::io::{BufRead, Write};
+    let listener = std::os::unix::net::UnixListener::bind(path).unwrap();
+    std::thread::spawn(move || {
+        for conn in listener.incoming().flatten() {
+            let mut line = String::new();
+            if std::io::BufReader::new(&conn).read_line(&mut line).unwrap_or(0) == 0 {
+                continue;
+            }
+            let out = serde_json::json!({ "ok": { "items": [], "list_rev": 5 } }).to_string();
+            let _ = (&conn).write_all(format!("{}\n{out}", serde_json::json!({ "exit_code": 0, "len": out.len() })).as_bytes());
+        }
+    });
+}
+
+#[test_id(t9lgwmo)]
+#[test]
+fn an_observe_asks_the_forge_for_open_prs_only_of_the_repo_whose_head_is_ahead_of_it() {
+    let dir = testkit::TempDir::new("publish-observe-asks");
+    let run = dir.join("run");
+    std::fs::create_dir_all(&run).unwrap();
+    let text = |p: &std::path::Path| p.display().to_string();
+    let mut map = String::new();
+    for name in ["nowhere", "settled", "ahead"] {
+        let repo = dir.join(name);
+        let forge = dir.join(format!("{name}-forge.git"));
+        std::fs::create_dir(&repo).unwrap();
+        sh(&repo, &["init", "-q", "-b", "main"]);
+        sh(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        sh(&repo, &["branch", "local/main"]);
+        sh(&repo, &["init", "-q", "--bare", &text(&forge)]);
+        sh(&repo, &["remote", "add", "origin", &text(&forge)]);
+        sh(&repo, &["push", "-q", "origin", "main"]);
+        sh(&repo, &["fetch", "-q", "origin", "main"]);
+        if name == "ahead" {
+            sh(&repo, &["checkout", "-q", "local/main"]);
+            sh(&repo, &["commit", "-q", "--allow-empty", "-m", "landed"]);
+        }
+        map.push_str(&format!("{name}|{}|queue.local|local/main|||\n", repo.display()));
+    }
+    let map_path = dir.join("fixture.repos");
+    std::fs::write(&map_path, map).unwrap();
+
+    let calls = dir.join("gh-calls");
+    let bin = dir.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    testkit::write_exe(bin.join("gh"), &format!("#!/bin/sh\necho \"$@\" >> {}\n", calls.display()));
+    let gh = text(&bin.join("gh"));
+
+    let sock = dir.join("lc.sock");
+    store_socket(&sock);
+    let (run_s, map_s, sock_s) = (text(&run), text(&map_path), text(&sock));
+    let toml = spira_config::process::fixture_toml(dir.path(), &[("SPIRA_RUN", &run_s), ("SPIRA_REPO_MAP", &map_s), ("SPIRA_HOME_REPO", "nowhere"), ("SPIRA_LC_SOCKET", &sock_s), ("SPIRA_LC_LIFECYCLE_ON_STORE", "1"), ("SPIRA_FORGE", ""), ("SPIRA_GH", &gh)]);
+    let mut doc = std::fs::read_to_string(&toml).unwrap();
+    doc.push_str("\n[publish.nowhere]\nremote = \"none\"\n");
+    std::fs::write(&toml, doc).unwrap();
+    let home = spira_config::process::fixture_home();
+    let _env = testkit::env(&[("SPIRA_TOML", Some(&text(&toml))), ("SPIRA_HOME", Some(&text(&home))), ("SPIRA_RUN", Some(&run_s)), ("SPIRA_REPO_MAP", None), ("SPIRA_HOME_REPO", None)]);
+
+    let e = spira_runtime::Effects { world: spira_runtime::world::World { run_dir: run.clone(), repo_map: map_path.clone(), home_repo: "nowhere".into(), lc_socket: sock.clone(), ..Default::default() }, ..Default::default() };
+    let spec = runtime::EffectSpec::probe("publish.observe", "", 1000);
+    spira_config::process::with_fresh(|| spira_runtime::tasks::a::publish::edge::observe(&e, "", &spec)).unwrap().expect("the observe answers");
+    let asked = std::fs::read_to_string(&calls).unwrap_or_default();
+    let lists: Vec<&str> = asked.lines().filter(|l| l.starts_with("pr list")).collect();
+    assert_eq!(lists.len(), 1, "one repo has anything to settle: {asked}");
+}

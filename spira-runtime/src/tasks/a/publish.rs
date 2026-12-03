@@ -29,7 +29,7 @@
 //! - `stopped`: `scoped_stop::stop_for(run, repo, "publish")` (`ops/publish.rs:54`).
 //! - `publish_rec`: `queue/<repo>/publish` (`:491-492`); `red_marker`: `queue/<repo>/publish-red` (`:150`).
 //! - `pr`: forge `pr-state` + `check-status` → `Pr{Open{ci,behind,tries}|Gone|Unknown}` (`:746-785`;
-//!   `real.rs:1367`, `:1376`). `open_publish_prs`: forge `pr-list-open` (`:570`, `real.rs:1343`).
+//!   `real.rs:1367`, `:1376`). `open_publish_prs`: forge `pr-list-open` (`:570`, `real.rs:1343`), asked only when the repo publishes, is not stopped, and has a record or a head ahead of the forge; else empty.
 //! - `forge_sha`, `head_sha`: `git fetch` + `rev-parse` (`:97-115`); `divergence`: in-process
 //!   `helpers::check_divergence` (`:116`, `ops/helpers.rs:346`).
 //! - `fix_forward_live`: today the `Op::BeadLive` bash seam (`:155`, `real.rs:821`) → LcClient `show`.
@@ -870,6 +870,12 @@ pub mod edge {
         }
     }
 
+    /// Whether the decision can use the forge's open publish PRs: only a publishing,
+    /// unstopped repo with a record, or with a head the forge lacks, reads them.
+    pub fn asks_open_prs(has_target: bool, stopped: bool, has_record: bool, at_forge: bool) -> bool {
+        has_target && !stopped && (has_record || !at_forge)
+    }
+
     /// The probe: per `queue.local` repo, its record, its PR on the forge, the two heads and
     /// whether a round holds the hypervisor.
     pub fn observe(e: &Effects, _: &str, _: &EffectSpec) -> Result<String, String> {
@@ -921,12 +927,16 @@ pub mod edge {
                     }
                 }
             };
-            let open_publish_prs = forge_call(&dir, "pr-list-open", &[], None)?.stdout().unwrap_or_default().lines().filter_map(|l| l.split_once(' ')).filter(|(_, b)| b.starts_with("spira/publish/")).filter_map(|(n, _)| n.trim_start_matches('#').parse().ok()).collect();
+            let stopped = spira_config::scoped_stop::stop_for(&e.world.run_dir, &name, "publish").is_some();
+            let open_publish_prs = if !asks_open_prs(target.is_some(), stopped, publish_rec.is_some(), at_forge) {
+                Vec::new()
+            } else {
+                forge_call(&dir, "pr-list-open", &[], None)?.stdout().unwrap_or_default().lines().filter_map(|l| l.split_once(' ')).filter(|(_, b)| b.starts_with("spira/publish/")).filter_map(|(n, _)| n.trim_start_matches('#').parse().ok()).collect()
+            };
             let red_marker = queue_kv(e, &name, "publish-red").and_then(|kv| kv.get("head").cloned());
             let fix_forward_live = queue_kv(e, &name, "publish-red").and_then(|kv| kv.get("bead").cloned()).is_some_and(|bead| {
                 super::super::queue_step::edge::lc(e).answer(&["show", &bead]).ok().is_some_and(|o| super::fix_forward_live(&o))
             });
-            let stopped = spira_config::scoped_stop::stop_for(&e.world.run_dir, &name, "publish").is_some();
             snap.repos.insert(name.clone(), Repo { mode: "queue.local".into(), publish_mode: publish_mode.into(), unpublished: target.is_none(), stopped, publish_rec, pr, pr_word, open_publish_prs, forge_sha, head_sha, diverged, red_marker, fix_forward_live, round_holds_hypervisor: holds, observed_at: spira_config::vtime::now_epoch(), in_flight: None });
         }
         json(&snap)

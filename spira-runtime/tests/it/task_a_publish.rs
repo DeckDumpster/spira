@@ -692,3 +692,13 @@ fn a_push_lost_at_a_restart_is_not_reported_as_a_failed_publish() {
     r.run_until_idle().unwrap();
     assert_eq!(asked(&r, NOTIFY), 0, "{:?}", r.requested());
 }
+
+#[test_id(tkfzc9w)]
+#[test]
+fn asks_open_prs_is_true_exactly_for_a_publishing_unstopped_repo_with_a_record_or_a_head_ahead() {
+    for bits in 0..16u8 {
+        let [target, stopped, record, at_forge] = [3, 2, 1, 0].map(|i| bits >> i & 1 == 1);
+        let want = target && !stopped && (record || !at_forge);
+        assert_eq!(edge::asks_open_prs(target, stopped, record, at_forge), want, "target={target} stopped={stopped} record={record} at_forge={at_forge}");
+    }
+}
