@@ -27,7 +27,7 @@ fn the_probe_runner_observes_the_configured_wiki_checkout_and_its_backlog() {
     let _env = testkit::env(&[("SPIRA_TOML", toml.to_str()), ("HOME", Some(&home))]);
     let map = dir.path().join("repos");
     std::fs::write(&map, "").unwrap();
-    let effects = Effects { world: spira_runtime::world::World { repo_map: map, proc_dir: sub("proc").into(), ..Default::default() }, ..Default::default() };
+    let effects = Effects { world: spira_runtime::world::World { repo_map: map, ..Default::default() }, ..Default::default() };
 
     spira_config::process::with_fresh(|| {
         let probe = runtime::EffectSpec::probe(task::OBSERVE, "", 10_000);

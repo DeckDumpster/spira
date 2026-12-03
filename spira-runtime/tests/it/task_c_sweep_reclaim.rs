@@ -75,11 +75,11 @@ fn a_cache_over_its_cap_is_trimmed_oldest_first() {
 
 #[test_id(tblkglc)]
 #[test]
-fn t5b_an_idle_tmp_directory_is_removed_at_any_free_space_and_a_held_one_is_not() {
+fn t5b_an_idle_tmp_directory_is_removed_at_any_free_space() {
     let h = t::handler::<H>(SET);
     let observing = Carry { phase: Phase::Observing, ..Carry::default() };
     let cand = |p: &str, v| Candidate { path: p.into(), bytes: GIB, age: 9, verdict: v };
-    let snap = Snapshot { tmp: vec![cand("tmp/tmp.a", Verdict::Reclaim), cand("tmp/tmp.b", Verdict::Held), cand("tmp/tmp-1000", Verdict::Special)], ..idle() };
+    let snap = Snapshot { tmp: vec![cand("tmp/tmp.a", Verdict::Reclaim), cand("tmp/tmp-1000", Verdict::Special)], ..idle() };
     let (c, acts) = task::decide(&h.cfg, &observing, &Input::Observed(snap), HOUR).unwrap();
     assert_eq!(names(&acts), [task::REMOVE_TMP]);
     assert_eq!((acts[0].input.as_str(), c.pending), ("tmp/tmp.a", 1));
@@ -225,12 +225,10 @@ fn a_fresh_maintenance_lock_is_an_error_naming_the_repo_and_is_left_alone() {
 
 /// What the real runner reports for one mapped repo, with an empty tmp root and no cache.
 fn observed(scratch: &std::path::Path, name: &str, repo: &std::path::Path) -> String {
-    let (tmp, proc_root) = (scratch.join("tmp"), scratch.join("proc"));
-    for d in [&tmp, &proc_root] {
-        std::fs::create_dir_all(d).unwrap();
-    }
+    let tmp = scratch.join("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
     let pinned = task::Pinned { cache_dir: None, tmp_root: Some(tmp), tmp_idle_secs: 6 * 3_600, ..Default::default() };
-    task::observe(&pinned, &proc_root, vec![serde_json::from_str(&input(name, repo)).unwrap()]).unwrap()
+    task::observe(&pinned, vec![serde_json::from_str(&input(name, repo)).unwrap()]).unwrap()
 }
 
 fn decided(world: &str) -> (Carry, Vec<spira_runtime::tasks::b::kit::Act>) {
@@ -351,7 +349,7 @@ fn an_unreadable_repo_map_still_reaches_maintain_through_a_whole_observation() {
     let d = testkit::TempDir::new("reclaim-lost-map");
     let rows = spira_runtime::world::World { repo_map: d.path().join("missing"), ..Default::default() }.repos();
     let pinned = task::Pinned::default();
-    assert_eq!(maintain_keys(&task::observe(&pinned, d.path(), rows).unwrap()), ["maintain:repo map"]);
+    assert_eq!(maintain_keys(&task::observe(&pinned, rows).unwrap()), ["maintain:repo map"]);
 }
 
 #[test_id(tesn0bx)]
@@ -396,7 +394,7 @@ fn host_with_logs(root: &std::path::Path) -> task::Pinned {
 fn observe_sizes_the_units_logs_and_reconciler_log_and_nothing_else() {
     let d = testkit::TempDir::new("reclaim-logs-observe");
     let p = host_with_logs(d.path());
-    let snap: Snapshot = serde_json::from_str(&task::observe(&p, d.path(), vec![]).unwrap()).unwrap();
+    let snap: Snapshot = serde_json::from_str(&task::observe(&p, vec![]).unwrap()).unwrap();
     let run = d.path().join("run");
     let want = |name: &str| LogFile { path: run.join(name).display().to_string(), bytes: 3000 };
     assert_eq!(snap.logs, [want("a.log"), want("reconciler.log")]);
