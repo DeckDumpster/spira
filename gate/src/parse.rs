@@ -54,7 +54,7 @@ pub fn cargo_reruns(out: &str) -> Vec<String> {
 
 /// `failed_tests`: the `<name>` of each failing test, in order, unique: a cargo `test <name> ...
 /// FAILED` line, or a nextest `FAIL|TIMEOUT|SIG*|LEAK-FAIL|EXEC-FAIL [ <secs>] (<k>/<n>) <binary>
-/// <name>` line.
+/// <name>` line, the status optionally followed by `+ LEAK`.
 pub fn failed_tests(out: &str) -> Vec<String> {
     let mut seen = Vec::new();
     for l in out.lines() {
@@ -550,6 +550,14 @@ mod tests {
     fn failed_tests_reads_a_fail_and_a_timeout_from_a_tests_binary() {
         let log = "        PASS [   0.1s] ( 1/3) spira::it t::quick\n        FAIL [   0.4s] ( 2/3) spira::it t::bad\n     TIMEOUT [ 120.0s] ( 3/3) spira::it t::hung\n";
         assert_eq!(failed_tests(log), vec!["t::bad".to_string(), "t::hung".to_string()]);
+    }
+
+    #[test_id(tv8ldse)]
+    #[test]
+    fn a_red_that_also_leaked_is_a_failed_test_with_its_package() {
+        let log = "        PASS [   0.1s] ( 1/2) spira::it t::quick\n  FAIL + LEAK [   0.293s] ( 2/2) cockpit-ops t::leaky\n";
+        assert_eq!(failed_tests(log), vec!["t::leaky".to_string()]);
+        assert_eq!(failed_test_packages(log), vec![("t::leaky".to_string(), Some("cockpit-ops".to_string()))]);
     }
 
     #[test_id(tcccka8)]
