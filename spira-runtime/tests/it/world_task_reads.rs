@@ -38,3 +38,18 @@ fn an_unparsable_answer_is_an_error_and_not_nothing_undeclared() {
     let (_dir, world, _) = world_told("not json");
     assert!(world.task_reads_undeclared().is_err());
 }
+
+#[test_id(tlkw4ud)]
+#[test]
+fn a_prefix_a_row_declares_as_a_look_is_not_reported() {
+    use spira_runtime::tasks::{self, Reads, Task};
+    let (_dir, world, _) = world_told("{}");
+    let base = *tasks::all().next().unwrap();
+    let row = Task { reads: Reads::Looks { wakes: &["lifecycle/"], looks: &["events/"] }, ..base };
+    let read = [(row.name.to_string(), vec!["events/".to_string(), "lifecycle/".to_string()])].into_iter().collect();
+    let found: Vec<Undeclared> = serde_json::from_str(&world.undeclared_in(&read, [row].iter()).unwrap()).unwrap();
+    assert!(found.is_empty(), "{found:?}");
+    let plain = Task { reads: Reads::Only(&["lifecycle/"]), ..base };
+    let found: Vec<Undeclared> = serde_json::from_str(&world.undeclared_in(&read, [plain].iter()).unwrap()).unwrap();
+    assert_eq!(found.len(), 1, "without the look, events/ is reported");
+}

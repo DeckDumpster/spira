@@ -898,8 +898,13 @@ impl World {
     pub fn task_reads_undeclared(&self) -> Result<String, String> {
         let said = crate::reconcile_host::lc_read(&self.lc_socket, &["task-reads"])?; // BDQ_READ_CONSIDERED="the spira-lc store door, not a bd read"
         let read: std::collections::BTreeMap<String, Vec<String>> = serde_json::from_str(&said).map_err(|e| format!("task-reads unparsed: {e}"))?;
-        let declared = |task: &str| crate::tasks::all().find(|t| t.name == task).filter(|t| !matches!(t.reads, crate::tasks::Reads::Undeclarable(_))).map(|t| t.reads.prefixes());
-        serde_json::to_string(&wake_audit::undeclared(&read, declared)).map_err(|e| e.to_string())
+        self.undeclared_in(&read, crate::tasks::all())
+    }
+
+    pub fn undeclared_in<'a>(&self, read: &std::collections::BTreeMap<String, Vec<String>>, rows: impl Iterator<Item = &'a crate::tasks::Task>) -> Result<String, String> {
+        let rows: Vec<&crate::tasks::Task> = rows.collect();
+        let declared = |task: &str| rows.iter().find(|t| t.name == task).filter(|t| !matches!(t.reads, crate::tasks::Reads::Undeclarable(_))).map(|t| t.reads.declared());
+        serde_json::to_string(&wake_audit::undeclared(read, declared)).map_err(|e| e.to_string())
     }
 
     /// One adjudication write through the lifecycle, then the evidence note on the bead.

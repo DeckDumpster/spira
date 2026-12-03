@@ -36,14 +36,28 @@ pub enum Reads {
     Only(&'static [&'static str]),
     /// It reads the store in a way no key prefix states; the reason is in the words.
     Undeclarable(&'static str),
+    /// `wakes` as in `Only`; `looks` are side lookups that wake nothing but count as declared.
+    Looks { wakes: &'static [&'static str], looks: &'static [&'static str] },
 }
 
 impl Reads {
     pub fn prefixes(&self) -> &'static [&'static str] {
         match self {
             Reads::Only(p) => p,
+            Reads::Looks { wakes, .. } => wakes,
             Reads::None | Reads::Undeclarable(_) => &[],
         }
+    }
+
+    pub fn looks(&self) -> &'static [&'static str] {
+        match self {
+            Reads::Looks { looks, .. } => looks,
+            _ => &[],
+        }
+    }
+
+    pub fn declared(&self) -> Vec<&'static str> {
+        self.prefixes().iter().chain(self.looks()).copied().collect()
     }
 }
 
@@ -829,6 +843,13 @@ mod tests {
             if let Reads::Only(p) = t.reads {
                 assert!(!p.is_empty(), "{} declares reads and names none", t.name);
             }
+            if let Reads::Looks { looks, .. } = t.reads {
+                assert!(!looks.is_empty(), "{} is a Looks row and names no look", t.name);
+            }
+            for l in t.reads.looks() {
+                assert!(l.ends_with('/') && l.len() > 1, "{}: look {l:?} is not a directory prefix", t.name);
+                assert!(!t.reads.prefixes().contains(l), "{}: {l:?} is both a look and a wake", t.name);
+            }
         }
         assert!(declared > 0);
     }
@@ -843,6 +864,41 @@ mod tests {
         assert_eq!(watched, want);
         assert!(watched.contains(&"work-requests/") && watched.contains(&"lifecycle/"));
         assert!(all().any(|t| matches!(t.reads, Reads::Undeclarable(_))), "the table has no row that cannot declare");
+    }
+
+    #[test_id(tlk0wak)]
+    #[test]
+    fn a_look_is_declared_but_wakes_nothing() {
+        use runtime::Executor;
+        let base = *all().find(|t| t.name == a::sentinel_call::NAME).unwrap();
+        let row = Task { reads: Reads::Looks { wakes: &["lifecycle/"], looks: &["events/"] }, files: |_| vec![], units: |_| vec![], period: None, ..base };
+        assert_eq!(row.reads.declared(), ["lifecycle/", "events/"]);
+        let s = crate::settings::fixture();
+        let reg = crate::waking(&row, &s, (row.build)(&s));
+        assert_eq!(reg.wake.as_ref().expect("woken by its wakes").reads, ["lifecycle/"]);
+        let watched: Vec<&str> = [row].iter().flat_map(|t| t.reads.prefixes().iter().copied()).collect();
+        assert!(!watched.contains(&"events/"));
+        let gap = (row.cadence_ms)(&s);
+        let clock = runtime::ports::VirtualClock::new(0);
+        let changes = std::sync::Arc::new(runtime::changes::ScriptedChanges::default());
+        let mut e = runtime::Engine::open(runtime::MemJournal::new(), std::sync::Arc::new(clock.clone()), vec![reg], 1).unwrap().with_sweep(60_000, changes.clone());
+        changes.set(1);
+        let (_, stream, kind) = (row.boot)();
+        e.start(stream, kind);
+        let mut asked = 0;
+        e.run_until_idle().unwrap();
+        answer_idle(&mut e, &mut asked);
+        clock.advance(gap);
+        e.run_until_idle().unwrap();
+        answer_idle(&mut e, &mut asked);
+        let before = asked;
+        let change = runtime::StoreChanged { rev: 10, keys: vec!["events/x".into()], reload: false };
+        e.submit("cause/look", runtime::event::STORE_STREAM, change.kind()).unwrap();
+        e.run_until_idle().unwrap();
+        clock.advance(gap);
+        e.run_until_idle().unwrap();
+        answer_idle(&mut e, &mut asked);
+        assert_eq!(asked, before, "a change under a look ran an observe");
     }
 
     #[test_id(ttk52oy)]
