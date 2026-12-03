@@ -982,7 +982,7 @@ pub fn decide_with(policy: &Policy, carry: &Carry, snap: &Snapshot, now_ms: u64)
     let mut held: Vec<Standing> = next.watch.held.iter().filter(|h| snap.repos.get(&h.subject).is_some_and(|r| !r.lc_ok)).cloned().collect();
     for (name, repo) in snap.repos.iter().filter(|(_, r)| r.lc_ok) {
         if let Some((b, check)) = held_batch(repo) {
-            let id = format!("{}:{}", b.id, b.version);
+            let id = format!("{}:{}:{}", b.id, b.version, b.owner);
             held.push(next.watch.kept(&id, name, || held_line(name, b, check)));
         }
     }

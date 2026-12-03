@@ -517,7 +517,7 @@ fn t5_an_open_pr_of_an_operator_batch_is_neither_pushed_nor_judged() {
         let mut snap = operator_batch("operator", PrState::Open, check);
         snap.repos.get_mut("spira").unwrap().base_sha = base.into();
         let (carry, acts) = decide(&Carry::default(), &snap);
-        assert!(acts.iter().all(|a| a.effect == spira_runtime::watchers::WATCH_PUBLISH), "{check:?} on {base}: {acts:?}");
+        assert!(acts.iter().all(|a| ![PUSH, JUDGEMENT, SWEEP, RERUN].contains(&a.effect.as_str())), "{check:?} on {base}: {acts:?}");
         assert_eq!(carry.repos.get("spira").and_then(|r| r.batch.as_deref()), None, "{check:?} on {base}");
     }
 }
@@ -604,6 +604,33 @@ fn a_held_batch_whose_check_answered_is_read_for_its_pr_state_only() {
     seen.borrow_mut().clear();
     read_forge(&forge, &mut held, &FlipRecord::default(), "queue", Some(&rc)).unwrap();
     assert_eq!(*seen.borrow(), ["pr-state", "check-status"], "another version of the batch is read afresh");
+}
+
+#[test_id(t1d4az2)]
+#[test]
+fn the_carry_a_held_batch_leaves_makes_its_next_probe_skip_check_status() {
+    let (carry, _) = decide_with(&Policy::default(), &Carry::default(), &operator_batch("concierge", PrState::Open, Check::Red), 1_000);
+    let rc = &carry.repos["spira"];
+    assert_eq!(rc.held_check, Some(("batch-7:3".to_string(), Check::Red)));
+    let pending = decide_with(&Policy::default(), &Carry::default(), &operator_batch("concierge", PrState::Open, Check::Pending), 1_000).0;
+    assert!(pending.repos.get("spira").is_none_or(|rc| rc.held_check.is_none()), "a pending check is read again");
+}
+
+#[test_id(txo9m9u)]
+#[test]
+fn a_held_batch_whose_pr_merged_is_still_read_as_an_ended_one() {
+    let rc = RepoCarry { held_check: Some(("batch-7:3".into(), Check::Red)), ..RepoCarry::default() };
+    let (seen, state, _) = forge_reads("MERGED", "green\n", FlipRecord { owed: true, ..FlipRecord::default() }, Some(&rc));
+    assert_eq!((seen, state), (vec!["pr-state".to_string(), "check-status".to_string()], PrState::Merged));
+}
+
+#[test_id(tg1u94e)]
+#[test]
+fn a_held_line_is_said_again_when_the_owner_changes_under_the_same_batch() {
+    let (carry, _) = decide_with(&Policy::default(), &Carry::default(), &operator_batch("concierge", PrState::Open, Check::Red), 1_000);
+    let (next, acts) = decide_with(&Policy::default(), &carry, &operator_batch("operator", PrState::Open, Check::Red), 2_000);
+    assert_eq!(acts.iter().filter(|a| a.effect == spira_runtime::watchers::WATCH_PUBLISH).count(), 1, "{acts:?}");
+    assert!(!next.watch.published["spira"].text.contains("queue release"));
 }
 
 /// The contract's States table sends `Observing × no batch, no publish rec` to `Cutting` with a
