@@ -2850,7 +2850,7 @@ mod tests {
         clock.advance(25_000);
         e.run_until_idle().unwrap();
         assert_eq!(runs(&e, "a"), 2);
-        assert_ne!(due(&e), Some(30_000), "a wake that ran is no longer owed");
+        assert_eq!(due(&e), Some(60_000), "a wake that ran is no longer owed; the sweep is next");
     }
 
     #[test_id(t4jaf3v)]

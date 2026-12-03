@@ -1393,15 +1393,20 @@ fn overdue_owner_pages(overdue: Option<u64>) -> usize {
 #[test_id(t1intni)]
 #[test]
 fn a_cut_dwelling_with_a_stale_state_file_pages_nothing_while_the_batcher_owes_no_overdue_wake() {
-    let now = T0;
-    let run = testkit::TempDir::new("wt-pace-stale");
-    pace_file(&run, "spira", "state", "infra=0\n", now - 3 * HOUR);
-    let reply = serde_json::json!({ "at": 0, "tasks": [{ "name": "batcher.local", "next_due_at": null }] }).to_string();
-    let owners: BTreeMap<String, Owner> = pace_owners(run.path(), spira_runtime::tasks::e::watch_transitions::task_overdue_s(Some(&reply), "batcher.local", now).map(|q| now - q)).into_iter().collect();
-    let mut s = stuck_cut(now);
-    s.owners.extend(owners);
-    assert_eq!(cut_pages(&s, now), 0);
-    assert_eq!(cut_pages(&owned_by_task(stuck_cut(now), CUT_EDGE, Some(601), now), now), 1, "an overdue batcher still pages");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let lc = |_: &[&str]| Ok(serde_json::json!({ "beads": [], "horizon": 0, "last": {}, "landed_after": {} }));
+    let ancestor = |_: &str, _: &str| Ok(true);
+    let (rec, rel) = stale_record_other_release_in_effect();
+    pace_file(&rec, "spira", "state", "infra=0\n", now - 3 * HOUR);
+    let owned_after = |due: serde_json::Value| {
+        let reply = serde_json::json!({ "at": 0, "tasks": [{ "name": "batcher.local", "next_due_at": due }] }).to_string();
+        let mut snap = observe(rec.path(), rel.path(), "spira", &lc, &ancestor, 3_600, Some(&reply));
+        let stuck = stuck_cut(now);
+        (snap.beads, snap.last) = (stuck.beads, stuck.last);
+        cut_pages(&snap, now)
+    };
+    assert_eq!(owned_after(serde_json::Value::Null), 0);
+    assert_eq!(owned_after(serde_json::json!((now - 601) * 1000)), 1, "an overdue batcher still pages");
 }
 
 #[test_id(tqzzpw9)]

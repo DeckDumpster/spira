@@ -773,9 +773,8 @@ fn overrides_summary(dir: &Path) -> (usize, usize, String) {
 }
 
 /// Whether each loop task is armed, which the loop's readers consume. A task idle because
-/// nothing it reads moved owes no wake and is armed; only an overdue owed wake is not. A reader
+/// nothing it reads moved owes no wake and is armed; only an owed wake past due is not. A reader
 /// asks the scheduler (`cockpit_ops::health::ages::LOOP_PULSE`) and the snapshot does not store it.
-const OWED_WAKE_OVERDUE_S: u64 = 120;
 
 const LOOP_TIMERS: [(&str, &str); 3] = [
     ("SP_SENTINEL_TIMER", "sentinel-pass"),
@@ -784,18 +783,16 @@ const LOOP_TIMERS: [(&str, &str); 3] = [
 ];
 
 /// [`LOOP_TIMERS`] from one `scheduler status` reply: `1` while the task acts and owes no wake
-/// overdue past [`OWED_WAKE_OVERDUE_S`], `0` not, `?` when the reply failed, did not parse or
+/// already past the scheduler's last turn, `0` not, `?` when the reply failed, did not parse or
 /// lacks the task.
 fn loop_pulse(reply: Result<String, String>) -> Vec<(&'static str, String)> {
-    let reply = reply.ok();
-    let doc = reply.as_deref().and_then(|r| serde_json::from_str::<Value>(r).ok());
+    let doc = reply.ok().and_then(|r| serde_json::from_str::<Value>(&r).ok());
     let at_ms = doc.as_ref().and_then(|d| d["at"].as_u64()).unwrap_or(0);
     LOOP_TIMERS
         .iter()
         .map(|(key, task)| {
             let row = doc.as_ref().and_then(|d| d["tasks"].as_array()?.iter().find(|t| t["name"] == *task));
-            let on_time = || reply.as_deref().and_then(|r| spira_config::ticked::overdue_secs(r, task, at_ms)).is_some_and(|late| late <= OWED_WAKE_OVERDUE_S);
-            (*key, row.map_or("?", |t| if t["mode"] == "act" && on_time() { "1" } else { "0" }).to_string())
+            (*key, row.map_or("?", |t| if t["mode"] == "act" && t["next_due_at"].as_u64().is_none_or(|due| due >= at_ms) { "1" } else { "0" }).to_string())
         })
         .collect()
 }
@@ -2591,9 +2588,9 @@ mod tests {
         let late = r#"{"at":1000000,"tasks":[
             {"name":"sentinel-pass","mode":"act","next_due_at":870000},
             {"name":"persona.ops","mode":"observe","next_due_at":null},
-            {"name":"reconcile.heimdall","mode":"act","next_due_at":999000}]}"#;
+            {"name":"reconcile.heimdall","mode":"act","next_due_at":1001000}]}"#;
         let armed: Vec<String> = loop_pulse(Ok(late.to_string())).into_iter().map(|(k, v)| format!("{k}={v}")).collect();
-        assert_eq!(armed, ["SP_SENTINEL_TIMER=0", "SP_OPS_TIMER=0", "SP_HEIMDALL_TIMER=1"], "an owed wake over 120 s late is off; a task not acting is off");
+        assert_eq!(armed, ["SP_SENTINEL_TIMER=0", "SP_OPS_TIMER=0", "SP_HEIMDALL_TIMER=1"], "an owed wake already past due is off; a task not acting is off");
         let lacking = || Ok(r#"{"at":1,"tasks":[]}"#.to_string());
         for reply in [lacking as fn() -> Result<String, String>, || Err("down".into()), || Ok("not json".into())] {
             assert!(loop_pulse(reply()).iter().all(|(_, v)| v == "?"));
