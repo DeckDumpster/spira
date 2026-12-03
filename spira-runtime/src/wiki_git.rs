@@ -70,7 +70,7 @@ pub fn gh_auth_token(gh: &str, config_dir: &str, deadline: Duration) -> Result<(
 /// The last successful `overrides.sh apply` pass: what it depended on, and when (virtual ms).
 pub type Held = std::sync::Mutex<Option<(String, u64)>>;
 
-const HOLD_MS: u64 = 3_600_000;
+pub const HOLD_MS: u64 = 3_600_000;
 
 /// One `overrides.sh apply` pass under `timeout`; a failed override fails the pass, and its
 /// stdout and stderr together say which. With none declared in `dir` nothing runs. While nothing

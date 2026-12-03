@@ -101,6 +101,14 @@ fn stale<'a>(cfg: &'a CrCadence, snap: &'a Snapshot, now: u64) -> impl Iterator<
 
 const OPEN_FAILED: &str = "open-failed/";
 
+/// The first moment after `now_ms` at which the snapshot changes what the row does: the next review
+/// falling due, or a live review going stale.
+fn due_at(cfg: &CrCadence, snap: &Snapshot, now_ms: u64) -> Option<u64> {
+    let open = snap.blocker.is_none().then_some(snap.due_at.saturating_mul(1000));
+    let stale = snap.reviews.iter().filter(|r| live(r)).map(|r| r.staged_at.saturating_add((cfg.stale_days * DAY + 1) * 1000));
+    open.into_iter().chain(stale).filter(|at| *at > now_ms).min()
+}
+
 /// What the topics hold after a look: the stale reviews, and a failed open while the next review
 /// is still owed.
 fn standing(cfg: &CrCadence, watch: &Watched, snap: &Snapshot, now: u64) -> Vec<Standing> {
@@ -167,6 +175,7 @@ impl Handler for CrCadence {
                 cmds.push(Command::Effect(EffectSpec::keyed(OPEN, format!("{NAME}:open:{}", snap.due_at), String::new(), OPEN_DEADLINE_MS)));
             }
             cmds.extend(change.map(Command::Effect));
+            cmds.extend(due_at(self, &snap, ev.at).map(|at| Command::Due { at }));
             return cmds;
         }
         if answered_effect(view, ev).as_deref() != Some(OPEN) {
@@ -187,6 +196,7 @@ impl Handler for CrCadence {
         let change = retry.watch.pass(NAME, after_open(&carry.watch, Some((why, &line))), ev.at);
         let mut cmds = vec![state(&retry)];
         cmds.extend(change.map(Command::Effect));
+        cmds.push(Command::Due { at: ev.at + self.interval_ms });
         cmds
     }
 }

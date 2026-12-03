@@ -75,6 +75,11 @@ fn found(cfg: &BrainDirty, snap: &Snapshot, now: u64) -> Vec<(String, String)> {
     out
 }
 
+/// When the first dirty path not yet over the limit crosses it, epoch milliseconds.
+fn crossing(cfg: &BrainDirty, snap: &Snapshot, now: u64) -> Option<u64> {
+    snap.dirty.iter().filter(|(_, mtime)| now.saturating_sub(*mtime) <= cfg.age_secs).map(|(_, mtime)| (mtime + cfg.age_secs + 1) * 1000).min()
+}
+
 /// What the topic holds: every finding of the snapshot, each keeping the line it was first held
 /// with, so its age does not republish it.
 fn standing(cfg: &BrainDirty, watch: &Watched, snap: &Snapshot, now: u64) -> Vec<Standing> {
@@ -126,6 +131,7 @@ impl Handler for BrainDirty {
             cmds.push(Command::Emit(EventKind::new(STATE, &serde_json::to_string(&next).unwrap_or_default())));
         }
         cmds.extend(change.map(Command::Effect));
+        cmds.extend(crossing(self, &snap, now).map(|at| Command::Due { at }));
         cmds
     }
 }

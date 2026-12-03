@@ -22,6 +22,15 @@ const ROW_PARTS: &[Part] = &[Part::Field("watch")];
 
 const DEADLINE_MS: u64 = 120_000;
 
+/// The last line of an apply answer while a pass is held, followed by the virtual ms it was taken at.
+pub const HELD_SINCE: &str = "held-since ";
+
+/// When the hold in `answer` runs out and the pass must look again, `None` while nothing is held.
+fn hold_ends(answer: &str) -> Option<u64> {
+    let since: u64 = answer.lines().last()?.strip_prefix(HELD_SINCE)?.parse().ok()?;
+    Some(since + crate::wiki_git::HOLD_MS)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Overrides {
     pub interval_ms: u64,
@@ -108,6 +117,9 @@ impl Handler for Overrides {
             cmds.push(Command::Emit(EventKind::new(STATE, &serde_json::to_string(&next).unwrap_or_default())));
         }
         cmds.extend(change.map(Command::Effect));
+        if ev.kind.tag == EFFECT_SUCCEEDED {
+            cmds.extend(hold_ends(&ev.kind.body).map(|at| Command::Due { at }));
+        }
         cmds
     }
 }

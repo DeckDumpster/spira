@@ -368,6 +368,9 @@ impl Handler for SupersedeDuty {
                     cmds.push(Self::state(&next));
                 }
                 cmds.extend(said.iter().map(|line| Command::Effect(watch_topics::report(NAME, line, ev.at))));
+                if outcome.is_err() {
+                    cmds.push(Command::Due { at: ev.at + self.interval_ms });
+                }
                 cmds
             }
             _ => vec![],

@@ -417,10 +417,10 @@ impl Ticking {
         self.signal_at = Some(now.saturating_add(delay_ms).max(self.last_tick_at.saturating_add(self.wake.min_gap_ms)));
     }
 
-    /// Whether the sweep may run this task for a store move: not when everything it heard under its reads was heard on demand.
+    /// Whether the sweep may run this task for a store move: not when it reads no store key, and not when everything it heard under its reads was heard on demand.
     fn sweepable(&self) -> bool {
         if self.wake.reads.is_empty() {
-            return true;
+            return false;
         }
         let on_demand = |p: &str| self.wake.delivery_of_read(p) == Delivery::OnDemand;
         if self.wake.reads.iter().all(|p| on_demand(p)) {
@@ -1250,7 +1250,7 @@ impl Engine {
                 }
                 Command::Due { at } => {
                     if self.sweep.is_some() {
-                        if let Some(t) = self.ticking.get_mut(handler).filter(|t| t.stream.as_ref() == Some(&ev.stream)) {
+                        if let Some(t) = self.ticking.get_mut(handler).filter(|t| t.stream.is_some()) {
                             let at = at.max(self.clock.now_ms().saturating_add(1));
                             t.due_at = Some(t.due_at.map_or(at, |d| d.min(at)));
                         }

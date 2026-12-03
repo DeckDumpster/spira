@@ -412,6 +412,29 @@ pub fn suspects(p: &BeadSweep, snap: &Snapshot, room: Option<&Room>, claimed: &[
     out.into_iter().map(|(k, l)| Suspect { key: format!("SUSPECT {k}"), line: format!("SUSPECT {l}") }).collect()
 }
 
+/// The earliest epoch millisecond after `now_ms` at which a time threshold of the snapshot is crossed, so the row looks again then and not before.
+/// A threshold a row's state does not use adds a look that finds the same thing.
+pub fn crossing(p: &BeadSweep, snap: &Snapshot, now_ms: u64) -> Option<u64> {
+    let min = |m: u64| (m + 1) as f64 * 60.0;
+    let mut at: Vec<f64> = vec![];
+    for r in &snap.rows {
+        for since in r.since {
+            at.extend([since + min(p.rework_min), since + min(p.cert_min), since + min(p.wait_min), since + p.batch_min as f64 * 60.0]);
+        }
+        if r.holds.iter().any(|h| h == "manual") {
+            at.extend(r.held_at.map(|held| held + min(p.hold_min)));
+            let reason = if review(&r.reason).is_some() { Some(r.reason.as_str()) } else { r.hold_review.as_deref() };
+            at.extend(reason.and_then(review).map(|(due, _)| due as f64));
+        }
+        if r.state == "WORKING" && r.lease_until != 0.0 {
+            at.push(r.lease_until);
+        }
+    }
+    at.extend(snap.stops.iter().map(|s| s.since + p.stop_review_secs as f64));
+    at.extend(snap.reserved.iter().map(|s| s.since + p.stop_review_secs as f64));
+    at.into_iter().map(|t| (t * 1000.0).ceil() as u64 + 1).filter(|t| *t > now_ms).min()
+}
+
 /// The key tail and line for a claimable P0, express or REWORK bead that has waited past the threshold while the scheduler's fresh judgement shows no open slot, giving the limit the scheduler judged full and the beads holding it (the WORKING beads when it names none).
 fn pool_wait(p: &BeadSweep, snap: &Snapshot, content: &BTreeMap<&str, &Bead>, r: &Row, age: i64, room: Option<&Room>, now: f64) -> Option<(String, String)> {
     let priority = |id: &str| content.get(id).map_or("P?".to_string(), |b| format!("P{}", b.priority));
@@ -541,6 +564,7 @@ impl BeadSweep {
         if let Some(change) = change {
             cmds.extend(watch_topics::effects(change, ev.at).into_iter().map(Command::Effect));
         }
+        cmds.extend(crossing(self, snap, ev.at).map(|at| Command::Due { at }));
         cmds
     }
 }

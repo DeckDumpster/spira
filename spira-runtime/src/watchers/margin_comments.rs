@@ -200,6 +200,9 @@ impl Handler for MarginComments {
         let (mut next, mut cmds, said) = decide(&carry, ev, answered.as_ref());
         let published = topics(&mut next, ev, &said);
         cmds.extend(published);
+        if next.failed.len() > carry.failed.len() || next.failed.iter().any(|(k, f)| carry.failed.get(k).is_some_and(|c| c.attempts < f.attempts)) {
+            cmds.push(Command::Due { at: ev.at + self.sweep_ms });
+        }
         if next != carry {
             next.rev = carry.rev + 1;
             cmds.push(Command::Emit(EventKind::new(STATE_TAG, &json(&next))));

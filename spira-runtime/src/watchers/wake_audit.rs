@@ -87,7 +87,8 @@ impl Handler for WakeAudit {
         if ev.kind.tag == WAKE_SWEEP_FOUND {
             let Ok(found) = serde_json::from_str::<SweepFound>(&ev.kind.body) else { return vec![] };
             carry.found.insert(found.task.clone(), found);
-            return vec![Self::note(&carry)];
+            let unsaid = carry.found.values().any(|f| if f.lost { !carry.source_paged } else { !carry.named.contains(&f.task) });
+            return std::iter::once(Self::note(&carry)).chain(unsaid.then_some(Command::Due { at: ev.at + self.interval_ms })).collect();
         }
         let mut out = vec![Command::Timer { at: ev.at + self.interval_ms, kind: EventKind::new(TICK, "") }];
         let lost: Vec<&SweepFound> = carry.found.values().filter(|f| f.lost).collect();

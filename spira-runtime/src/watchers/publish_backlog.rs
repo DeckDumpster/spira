@@ -127,6 +127,21 @@ impl PublishBacklog {
         (c, say)
     }
 
+    /// When the first repo not yet over a threshold crosses one, epoch milliseconds.
+    fn crossing(&self, next: &Carry, snap: &Snapshot, now: u64) -> Option<u64> {
+        snap.repos
+            .iter()
+            .filter(|(name, _)| next.standing.get(name) != Some(&Standing::Over))
+            .filter_map(|(_, read)| match read {
+                Read::Measured { count, arrival: Some(at), .. } => Some((*at, *count)),
+                _ => None,
+            })
+            .flat_map(|(at, count)| [Some(at + self.max_age_secs + 1), (count > self.max_count).then_some(at + PUBLISH_CYCLE_SECS + 1)].into_iter().flatten())
+            .filter(|t| *t > now)
+            .min()
+            .map(|t| t * 1000)
+    }
+
     pub fn registration(self) -> Registration {
         Registration::new(NAME, self).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
     }
@@ -176,6 +191,7 @@ impl Handler for PublishBacklog {
             cmds.push(Command::Timer { at: ev.at + self.recheck_ms, kind: EventKind::new(RECHECK, "") });
         }
         cmds.extend(change.map(Command::Effect));
+        cmds.extend(self.crossing(&next, &snap, now).map(|at| Command::Due { at }));
         cmds
     }
 }
