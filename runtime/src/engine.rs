@@ -422,13 +422,13 @@ impl Ticking {
         if self.wake.reads.is_empty() {
             return true;
         }
-        let on_demand = |p: &&'static str| self.wake.delivery_of_read(p) == Delivery::OnDemand;
-        if self.wake.reads.iter().all(|p| on_demand(&p)) {
+        let on_demand = |p: &str| self.wake.delivery_of_read(p) == Delivery::OnDemand;
+        if self.wake.reads.iter().all(|p| on_demand(p)) {
             return false;
         }
         let under = |h: &str, p: &str| h.starts_with(p) || p.starts_with(h);
         let mut related = self.heard.iter().filter(|h| self.wake.reads.iter().any(|p| under(h, p))).peekable();
-        related.peek().is_none() || !related.all(|h| self.wake.reads.iter().filter(|p| under(h, p)).all(|p| on_demand(&p)))
+        related.peek().is_none() || !related.all(|h| self.wake.reads.iter().filter(|p| under(h, p)).all(|p| on_demand(p)))
     }
 
     fn pending_at(&self) -> Option<u64> {
