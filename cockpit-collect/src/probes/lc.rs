@@ -238,7 +238,9 @@ fn digest(s: &str) -> String {
 }
 
 fn forget_old_reads(prefix: &str) {
-    forget_old_reads_in(&cache_dir(), prefix);
+    if let Ok(run) = io::try_run_dir() {
+        forget_old_reads_in(&cache_dir_in(&run), prefix);
+    }
 }
 
 fn forget_old_reads_in(cache: &std::path::Path, prefix: &str) {
