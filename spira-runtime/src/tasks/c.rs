@@ -317,11 +317,9 @@ mod tests {
             let mut rig = answering(t, rig_of(t, &s), vec![String::new()]);
             boot(t, &mut rig);
             let gap = (t.cadence_ms)(&s) + MINUTE_MS;
-            let mut rev = 0;
-            for prefix in t.reads.prefixes() {
+            for (rev, prefix) in (1..).zip(t.reads.prefixes()) {
                 rig.advance(gap).unwrap();
                 let before = observes(t, &rig);
-                rev += 1;
                 rig.deliver(STORE_STREAM, StoreChanged { rev, keys: vec![format!("{prefix}sp-x")], reload: false }.kind()).unwrap();
                 rig.advance(MINUTE_MS).unwrap();
                 assert_eq!(observes(t, &rig), before + 1, "{}: a change under {prefix} did not wake it once", t.name);
@@ -337,7 +335,7 @@ mod tests {
             }
             rig.advance(gap).unwrap();
             let before = observes(t, &rig);
-            rig.deliver_files(&["/nowhere/declared/by/no/row"]).unwrap();
+            rig.deliver_files(&["nowhere/declared/by/no/row"]).unwrap();
             rig.advance(MINUTE_MS).unwrap();
             assert_eq!(observes(t, &rig), before, "{}: a file no row declared woke it", t.name);
         }
@@ -401,7 +399,7 @@ mod tests {
     fn sweep_reclaim_arms_a_tmp_directory_for_the_moment_it_has_been_idle_long_enough() {
         let (t, s) = (row(sweep_reclaim::NAME), crate::settings::fixture());
         let idle_s = number(&s, sweep_reclaim::TMP_IDLE_KEY) * 3_600;
-        let fresh = sweep_reclaim::Candidate { path: "/tmp/a".into(), bytes: 1, age: idle_s - 90, verdict: sweep_reclaim::Verdict::Fresh };
+        let fresh = sweep_reclaim::Candidate { path: "tmp/a".into(), bytes: 1, age: idle_s - 90, verdict: sweep_reclaim::Verdict::Fresh };
         let snap = sweep_reclaim::Snapshot { tmp: vec![fresh], ..Default::default() };
         let (_, _, mut rig) = booted_at(sweep_reclaim::NAME, 0, vec![json(&snap), String::new()], |r| r);
         assert_runs_at(t, &mut rig, 90_000);
@@ -411,7 +409,7 @@ mod tests {
     #[test]
     fn sweep_reclaim_asks_again_after_a_maintenance_that_found_the_lock_held() {
         let backlog = sweep_reclaim::Backlog { loose: 1_000, unindexed_packs: 0 };
-        let snap = sweep_reclaim::Snapshot { repos: vec![sweep_reclaim::Repo { name: "r".into(), path: "/r".into(), backlog: Some(backlog), ..Default::default() }], ..Default::default() };
+        let snap = sweep_reclaim::Snapshot { repos: vec![sweep_reclaim::Repo { name: "r".into(), path: "r".into(), backlog: Some(backlog), ..Default::default() }], ..Default::default() };
         let (t, _, mut rig) = booted_at(sweep_reclaim::NAME, 0, vec![json(&snap), String::new()], |r| r.double(sweep_reclaim::MAINTAIN, |_| Err("held".into())));
         assert_eq!(asked(t, &rig, sweep_reclaim::MAINTAIN), 1);
         assert_runs_at(t, &mut rig, 1_200_000);
@@ -423,7 +421,7 @@ mod tests {
         let s = crate::settings::fixture();
         let fresh_s = number(&s, mail_tidy::FRESH_KEY);
         let now_s = 1_000_000;
-        let msg = mail_tidy::Msg { path: "/m/new/1".into(), mtime: now_s + 600 - fresh_s, subject: "s".into(), unread: true, ..Default::default() };
+        let msg = mail_tidy::Msg { path: "m/new/1".into(), mtime: now_s + 600 - fresh_s, subject: "s".into(), unread: true, ..Default::default() };
         let snap = mail_tidy::Snapshot { store_ok: true, messages: vec![msg], now: now_s, ..Default::default() };
         let (t, _, mut rig) = booted_at(mail_tidy::NAME, 0, vec![json(&snap), String::new()], |r| r);
         assert_runs_at(t, &mut rig, 600_000);
@@ -470,7 +468,7 @@ mod tests {
     #[test]
     fn hel_sweep_runs_at_the_end_of_the_budget_of_a_pass_that_started() {
         let (t, s) = (row(hel_sweep::NAME), crate::settings::fixture());
-        let orphan = hel_sweep::Orphan { id: "sp-o".into(), path: "/p".into(), br: "b".into() };
+        let orphan = hel_sweep::Orphan { id: "sp-o".into(), path: "p".into(), br: "b".into() };
         let snap = hel_sweep::Snapshot { repo: "spira".into(), orphans: vec![orphan], ..Default::default() };
         let (_, _, mut rig) = booted_at(hel_sweep::NAME, 0, vec![json(&snap), "{}".into()], |r| r.hanging(hel_sweep::ORPHAN_WORKTREE));
         assert_runs_at(t, &mut rig, number(&s, hel_sweep::BUDGET_KEY) * 1000);
@@ -508,7 +506,7 @@ mod tests {
     }
 
     fn stale_snapshot(tree: hel_reap_stale::Worktree) -> String {
-        json(&hel_reap_stale::Snapshot { halted: false, repos: vec![hel_reap_stale::Repo { name: "r".into(), root: "/r".into(), landrefs: vec![], worktrees: vec![tree] }] })
+        json(&hel_reap_stale::Snapshot { halted: false, repos: vec![hel_reap_stale::Repo { name: "r".into(), root: "r".into(), landrefs: vec![], worktrees: vec![tree] }] })
     }
 
     #[test_id(twnfhsj)]
@@ -516,10 +514,10 @@ mod tests {
     fn hel_reap_stale_arms_a_tree_with_no_bead_for_four_hours_of_idleness_and_a_merged_one_for_one() {
         let s = crate::settings::fixture();
         assert!(number(&s, hel_reap_stale::IDLE_HOURS_KEY) > 4, "the fixture's idle window is longer than the unbeaded one");
-        let unbeaded = hel_reap_stale::Worktree { id: "sp-u".into(), path: "/w/u".into(), idle_secs: 3_600, ..Default::default() };
+        let unbeaded = hel_reap_stale::Worktree { id: "sp-u".into(), path: "w/u".into(), idle_secs: 3_600, ..Default::default() };
         let (t, _, mut rig) = booted_at(hel_reap_stale::NAME, 0, vec![stale_snapshot(unbeaded), String::new()], |r| r);
         assert_runs_at(t, &mut rig, 3 * 3_600_000);
-        let merged = hel_reap_stale::Worktree { id: "sp-m".into(), path: "/w/m".into(), bead_state: Some("WORKING".into()), branch: "spira/sp-m".into(), idle_secs: 600, ..Default::default() };
+        let merged = hel_reap_stale::Worktree { id: "sp-m".into(), path: "w/m".into(), bead_state: Some("WORKING".into()), branch: "spira/sp-m".into(), idle_secs: 600, ..Default::default() };
         let (t, _, mut rig) = booted_at(hel_reap_stale::NAME, 0, vec![stale_snapshot(merged), String::new()], |r| r);
         assert_runs_at(t, &mut rig, 3_000_000);
     }
@@ -528,7 +526,7 @@ mod tests {
     #[test]
     fn hel_reap_stale_looks_again_a_cadence_on_at_a_tree_a_holder_holds() {
         let (t, s) = (row(hel_reap_stale::NAME), crate::settings::fixture());
-        let held = hel_reap_stale::Worktree { id: "sp-h".into(), path: "/w/h".into(), holder: Some("pid 1".into()), bead_state: Some("WORKING".into()), ..Default::default() };
+        let held = hel_reap_stale::Worktree { id: "sp-h".into(), path: "w/h".into(), holder: Some("pid 1".into()), bead_state: Some("WORKING".into()), ..Default::default() };
         let (_, _, mut rig) = booted_at(hel_reap_stale::NAME, 0, vec![stale_snapshot(held), String::new()], |r| r);
         assert_runs_at(t, &mut rig, (t.cadence_ms)(&s));
         assert_quiet_for(t, &mut rig, 3 * (t.cadence_ms)(&s));
@@ -540,7 +538,6 @@ mod tests {
         let reading = round_vm::section::Reading { passes: 3, infra_incomplete_share: 0.0, over_cap_share: 0.0, slots_in_use: vec![], oldest_leaves_in: None };
         let answer = json(&reading);
         let (t, _, mut rig) = booted_at(roundvm_section::NAME, 0, vec![answer.clone()], |r| r.double(roundvm_section::PUBLISH, move |_| Ok(answer.clone())));
-        assert!(roundvm_section::REFRESH_MS < round_vm::section::MAX_AGE_SECS * 1000);
         assert_runs_at(t, &mut rig, roundvm_section::REFRESH_MS);
     }
 

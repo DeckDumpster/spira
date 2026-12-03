@@ -182,7 +182,7 @@ mod tests {
         let cfg = crate::config::fixture(dir.path());
         let lc = FakeLc(Mutex::new(vec![]));
         let reading = publish(&cfg, &lc, NOW).unwrap();
-        assert_eq!(reading, Reading { passes: 2, infra_incomplete_share: 0.5, over_cap_share: 0.0, slots_in_use: vec![("proxmox".into(), 0)] });
+        assert_eq!(reading, Reading { passes: 2, infra_incomplete_share: 0.5, over_cap_share: 0.0, slots_in_use: vec![("proxmox".into(), 0)], oldest_leaves_in: Some(3_000) });
         let calls = lc.0.lock().unwrap();
         assert_eq!(calls.len(), 2, "{calls:?}");
         assert_eq!(&calls[0][..2], ["section", "get"]);
