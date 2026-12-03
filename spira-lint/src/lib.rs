@@ -664,6 +664,7 @@ pub fn all_rules_with_source() -> Vec<(&'static str, Box<dyn Rule>)> {
     all.extend(rules::config_registry_runtime::rules().into_iter().map(|r| ("spira-lint/src/rules/config_registry_runtime.rs", r)));
     all.extend(rules::core_full_list::rules().into_iter().map(|r| ("spira-lint/src/rules/core_full_list.rs", r)));
     all.extend(rules::counter_label_ban::rules().into_iter().map(|r| ("spira-lint/src/rules/counter_label_ban.rs", r)));
+    all.extend(rules::dep_features_aligned::rules().into_iter().map(|r| ("spira-lint/src/rules/dep_features_aligned.rs", r)));
     all.extend(rules::deps_lint::rules().into_iter().map(|r| ("spira-lint/src/rules/deps_lint.rs", r)));
     all.extend(rules::dev_feature_split::rules().into_iter().map(|r| ("spira-lint/src/rules/dev_feature_split.rs", r)));
     all.extend(rules::doors_coverage::rules().into_iter().map(|r| ("spira-lint/src/rules/doors_coverage.rs", r)));

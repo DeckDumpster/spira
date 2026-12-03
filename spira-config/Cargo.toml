@@ -109,9 +109,9 @@ ports = { path = "../ports" }
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 toml_edit = "0.22"
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 serde_path_to_error = "0.1"
-sha2 = "0.10"
+sha2 = { version = "0.10", features = ["compress"] }
 schemars = "0.8"
 libc = "0.2"
 tsd = { path = "../tsd" }

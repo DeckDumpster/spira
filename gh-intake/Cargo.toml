@@ -25,8 +25,8 @@ integration = ["bead/integration", "lifecycle/integration", "mail/integration", 
 bead = { path = "../bead" }
 lifecycle = { path = "../lifecycle" }
 mail = { path = "../mail" }
-serde_json = "1"
-sha2 = "0.10"
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = { version = "0.10", features = ["compress"] }
 spira-config = { path = "../spira-config" }
 spira-store = { path = "../spira-store" }
 spira-otel = { path = "../spira-otel" }

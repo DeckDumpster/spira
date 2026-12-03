@@ -14,7 +14,7 @@ test = false
 
 [dev-dependencies]
 proptest = { version = "=1.5.0", default-features = false, features = ["std"] }
-tokio = { version = "1", features = ["macros", "rt"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "test-util", "time"] }
 
 [[test]]
 name = "expand"

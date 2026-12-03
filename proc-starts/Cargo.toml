@@ -25,4 +25,4 @@ libc = "0.2"
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }
-sha2 = "0.10"
+sha2 = { version = "0.10", features = ["compress"] }

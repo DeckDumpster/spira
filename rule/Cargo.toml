@@ -38,7 +38,7 @@ integration = ["bead/integration", "spira-config/integration", "spira-store/inte
 
 [dependencies]
 spira-otel = { path = "../spira-otel" }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 toml = "0.8"
 spira-config = { path = "../spira-config" }
 spira-store = { path = "../spira-store" }

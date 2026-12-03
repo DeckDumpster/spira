@@ -32,8 +32,8 @@ spira-runtime = { path = "../spira-runtime" }
 # what makes dropping the timed-out future actually end the `bd` process.
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 tsd = { path = "../tsd" }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "time", "net", "sync"] }
-serde_json = "1"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "test-util", "time"] }
+serde_json = { version = "1", features = ["preserve_order"] }
 
 [dev-dependencies]
 toml = "0.8"

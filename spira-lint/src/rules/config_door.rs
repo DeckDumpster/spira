@@ -22,6 +22,7 @@ const EXEMPT_TOML_FROM_STR: &[&str] = &[
     "reconciler-flow/src/io.rs",
     "spira-lint/src/rules/lockfile_lint.rs",
     "spira-lint/src/rules/integration_opt_in.rs",
+    "spira-lint/src/rules/dep_features_aligned.rs",
     "statute-check/src/doors.rs",
 ];
 
