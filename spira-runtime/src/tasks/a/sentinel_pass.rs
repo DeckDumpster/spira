@@ -795,7 +795,7 @@ impl SentinelPass {
         Registration::new(NAME, self).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
     }
 
-    /// The boot tick only arms the first pass, one cadence later (the row's `cadence_ms`).
+    /// The boot tick is the first pass.
     pub fn boot() -> (&'static str, &'static str, EventKind) {
         ("sentinel-pass/boot", STREAM, EventKind::new(TICK, "boot"))
     }
@@ -818,9 +818,6 @@ impl Handler for SentinelPass {
         // wakes the pass; elsewhere the next tick reads the leg's state from the unit manager.
         if ev.stream.0 != STREAM {
             return vec![];
-        }
-        if ev.kind.tag == TICK && ev.kind.body == "boot" {
-            return vec![Command::Timer { at: self.cadence.next_after(ev.at), kind: EventKind::new(TICK, "") }];
         }
         let carry: Carry = kit::carry(&SHAPE, view);
         if ev.kind.tag == TICK {

@@ -272,3 +272,114 @@ pub static TASKS: &[Task] = &[
         build: |s| submission_provision::SubmissionProvision::from_settings(s).registration(),
     },
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runtime::event::{FileChanged, StoreChanged, FILE_STREAM, STORE_STREAM};
+    use runtime::ports::{Clock, VirtualClock};
+    use runtime::{Engine, Executor, Outcome};
+    use std::sync::Arc;
+
+    fn idle<S: Default + serde::Serialize>() -> String {
+        serde_json::to_string(&S::default()).unwrap()
+    }
+
+    /// The observe effect of each row with the answer its own tests call idle.
+    fn observes() -> Vec<(&'static str, &'static str, String)> {
+        vec![
+            (sentinel_call::NAME, sentinel_call::OBSERVE, idle::<sentinel_call::Snapshot>()),
+            (sentinel_pass::NAME, sentinel_pass::OBSERVE, idle::<sentinel_pass::Snapshot>()),
+            (sift::NAME, sift::OBSERVE, idle::<sift::Snapshot>()),
+            (batcher_local::NAME, batcher_local::OBSERVE, idle::<batcher_local::Snapshot>()),
+            (batcher_forge::NAME, batcher_forge::OBSERVE, idle::<batcher_forge::Snapshot>()),
+            (queue_step::NAME, queue_step::OBSERVE, idle::<queue_step::Snapshot>()),
+            (publish::NAME, publish::OBSERVE, idle::<publish::Snapshot>()),
+            (sweep_target::NAME, sweep_target::OBSERVE, idle::<sweep_target::Snapshot>()),
+            (gate_worker::NAME, gate_worker::OBSERVE, idle::<gate_worker::Snapshot>()),
+            (landing::NAME, landing::OBSERVE, idle::<landing::Snapshot>()),
+            (submission_provision::NAME, submission_provision::OBSERVE, idle::<submission_provision::Snapshot>()),
+        ]
+    }
+
+    struct Rig {
+        engine: Engine,
+        clock: VirtualClock,
+        changes: Arc<runtime::changes::ScriptedChanges>,
+        idle: Vec<(&'static str, String)>,
+        /// Observes answered per row, by observe effect name.
+        observed: std::collections::BTreeMap<&'static str, u64>,
+    }
+
+    impl Rig {
+        fn new(names: &[&str]) -> Rig {
+            let s = crate::settings::fixture();
+            let regs: Vec<_> = crate::registrations(&s).into_iter().filter(|r| names.contains(&r.name.as_str())).collect();
+            assert_eq!(regs.len(), names.len());
+            let clock = VirtualClock::new(0);
+            let changes = Arc::new(runtime::changes::ScriptedChanges::default());
+            let mut engine = Engine::open(runtime::MemJournal::new(), Arc::new(clock.clone()), regs, 1).unwrap().with_sweep(60_000, changes.clone());
+            changes.set(1);
+            let idle = observes().into_iter().filter(|(n, _, _)| names.contains(n)).map(|(_, o, a)| (o, a)).collect();
+            for name in names {
+                let (_, stream, kind) = (TASKS.iter().find(|t| t.name == *name).unwrap().boot)();
+                engine.start(stream, kind);
+            }
+            let mut rig = Rig { engine, clock, changes, idle, observed: Default::default() };
+            rig.settle();
+            rig
+        }
+
+        /// Answers every pending effect: an observe idle, any other failed.
+        fn settle(&mut self) {
+            self.engine.run_until_idle().unwrap();
+            loop {
+                let pending = self.engine.pending_effects();
+                if pending.is_empty() {
+                    return;
+                }
+                for p in pending {
+                    let out = match self.idle.iter().find(|(o, _)| *o == p.spec.name) {
+                        Some((o, answer)) => {
+                            *self.observed.entry(o).or_default() += 1;
+                            Outcome::Succeeded(answer.clone())
+                        }
+                        None => Outcome::Failed("scripted".into()),
+                    };
+                    self.engine.complete(&p.key, out).unwrap();
+                }
+                self.engine.run_until_idle().unwrap();
+            }
+        }
+
+        fn advance(&mut self, ms: u64) {
+            let target = self.clock.now_ms() + ms;
+            while let Some(at) = self.engine.next_timer_at().filter(|t| *t <= target) {
+                self.clock.advance_to(at);
+                self.settle();
+            }
+            self.clock.advance_to(target);
+            self.settle();
+        }
+
+        fn total(&self) -> u64 {
+            self.observed.values().sum()
+        }
+    }
+
+    #[test_id(t7d1h3q)]
+    #[test]
+    fn an_idle_hour_of_family_a_runs_none_of_its_observes() {
+        let names: Vec<&str> = TASKS.iter().map(|t| t.name).collect();
+        let mut rig = Rig::new(&names);
+        rig.advance(submission_provision::BOOT_DELAY_MS);
+        let silent: Vec<_> = observes().into_iter().filter(|(_, o, _)| !rig.observed.contains_key(o)).map(|(n, _, _)| n).collect();
+        assert!(silent.is_empty(), "the boot ticks of {silent:?} asked for nothing, so the quiet below proves nothing for them");
+        let booted = rig.observed.clone();
+        for _ in 0..61 {
+            rig.advance(60_000);
+        }
+        let ran: Vec<_> = rig.observed.iter().filter(|(o, n)| booted.get(*o) != Some(*n)).collect();
+        assert!(ran.is_empty(), "an observe ran in an idle hour: {ran:?}");
+    }
+}

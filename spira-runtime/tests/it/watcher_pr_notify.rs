@@ -24,7 +24,7 @@ fn forge(obs: RepoObs) -> Snapshot {
 }
 
 fn pr_seven_open() -> Snapshot {
-    forge(RepoObs { open: Some(vec![OpenPr { number: 7, status: "pending".into(), title: "t7".into(), fail: String::new() }]), ..RepoObs::default() })
+    forge(RepoObs { open: Some(vec![OpenPr { number: 7, status: "pending".into(), title: "t7".into(), fail: String::new(), branch: String::new() }]), ..RepoObs::default() })
 }
 
 fn pr_seven_merged() -> Snapshot {
@@ -112,7 +112,7 @@ fn a_restarted_notifier_republishes_every_tracked_pr_to_a_broker_that_kept_nothi
 #[test_id(tqjvoha)]
 #[test]
 fn a_restarted_notifier_republishes_the_failing_checks_of_a_red_pr() {
-    let red = forge(RepoObs { open: Some(vec![OpenPr { number: 7, status: "red".into(), title: "t7".into(), fail: "build".into() }]), ..RepoObs::default() });
+    let red = forge(RepoObs { open: Some(vec![OpenPr { number: 7, status: "red".into(), title: "t7".into(), fail: "build".into(), branch: String::new() }]), ..RepoObs::default() });
     let carry = serde_json::to_string(&decide(&PrNotify { interval_ms: 1, deploy_giveup_secs: 100 }, &Carry::default(), &red, 50).0).unwrap();
     let broker = Broker::up();
     let restarted = topics(broker.socket());

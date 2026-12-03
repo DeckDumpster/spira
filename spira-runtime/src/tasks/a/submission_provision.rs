@@ -588,7 +588,7 @@ impl SubmissionProvision {
         Registration::new(NAME, self).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
     }
 
-    /// The boot tick only arms the one tick `BOOT_DELAY_MS` later.
+    /// The boot tick only arms the first observe, `BOOT_DELAY_MS` later.
     pub fn boot() -> (&'static str, &'static str, EventKind) {
         ("submission-provision/boot", STREAM, EventKind::new(TICK, "boot"))
     }
@@ -606,7 +606,9 @@ impl Handler for SubmissionProvision {
             return vec![];
         }
         if ev.kind.tag == TICK && ev.kind.body == "boot" {
-            return vec![Command::Timer { at: ev.at + self.boot_delay_ms, kind: EventKind::new(TICK, "") }];
+            // The timer is the engine's to drop and, dropped, leaves the tick a woken run replays as a plain one.
+            let at = ev.at + self.boot_delay_ms;
+            return vec![Command::Timer { at, kind: EventKind::new(TICK, "") }, Command::Due { at }];
         }
         let carry: Carry = kit::carry(&SHAPE, view);
         if ev.kind.tag == TICK {

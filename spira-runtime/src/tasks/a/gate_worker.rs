@@ -621,14 +621,17 @@ impl Handler for GateWorker {
         if spec.name == OBSERVE {
             let Some(snap) = kit::observed::<Snapshot>(&SHAPE, view, ev) else { return vec![] };
             let (next, acts) = decide(&carry, &snap);
-            return kit::commands(&SHAPE, ACTS, EMITS, &carry, &next, acts);
+            let stuck = next.slots.iter().filter_map(|s| s.stall.map(|st| st.since_ms + STUCK_MS + 1)).min();
+            let mut out = kit::commands(&SHAPE, ACTS, EMITS, &carry, &next, acts);
+            out.extend(stuck.map(|at| Command::Due { at }));
+            return out;
         }
         let ok = ev.kind.tag == EFFECT_SUCCEEDED;
         let (next, acts) = on_outcome(&carry, &spec.name, &spec.input, ok, &ev.kind.body, &pins(&self.pinned));
         let mut out = kit::commands(&SHAPE, ACTS, EMITS, &carry, &next, acts);
         // A filed verdict frees its slot: the drain goes on at once rather than a tick later.
         if spec.name == COMPLETE && ok {
-            out.push(Command::Timer { at: ev.at, kind: EventKind::new(TICK, "") });
+            out.push(Command::Due { at: ev.at });
         }
         out
     }
