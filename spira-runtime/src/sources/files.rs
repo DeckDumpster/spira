@@ -136,7 +136,7 @@ mod tests {
         let watched = dir.path().join("watched");
         std::fs::create_dir_all(&watched).unwrap();
         let (tx, mut rx) = mpsc::channel(8);
-        let mut watch = super::super::watch::platform().unwrap();
+        let mut watch = crate::sources::watch::platform().unwrap();
         watch.add(&watched).unwrap();
         let target = watched.join("x.json");
         std::fs::write(&target, "x").unwrap();
