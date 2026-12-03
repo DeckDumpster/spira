@@ -398,10 +398,16 @@ fn groups_by_descent(
     groups
 }
 
-/// Whether any process belongs to process group `pgid`.
+/// Whether process group `pgid` has a member that is not its killed, unreaped leader.
 fn group_live(pgid: i32) -> bool {
     // SAFETY: signal 0 sends nothing.
-    unsafe { libc::kill(-pgid, 0) == 0 }
+    let any = unsafe { libc::kill(-pgid, 0) == 0 };
+    any && !leader_is_zombie(pgid)
+}
+
+fn leader_is_zombie(pid: i32) -> bool {
+    let stat = fs::read_to_string(Path::new(system_paths::PROC).join(pid.to_string()).join("stat")).unwrap_or_default();
+    stat.rsplit_once(')').and_then(|(_, rest)| rest.trim_start().chars().next()) == Some('Z')
 }
 
 /// When the process started, which tells a pid's reuse.
@@ -439,6 +445,8 @@ mod tests {
         let pgid = leader.id() as i32;
         assert!(group_live(pgid));
         leader.kill().expect("kill");
+        let zombie = (0..500).any(|_| !group_live(pgid) || { std::thread::sleep(Duration::from_millis(10)); false }); // clock-safe: a cap on the wait for the kill to land
+        assert!(zombie, "a killed leader its parent has not reaped still holds the group live");
         leader.wait().expect("reap");
         assert!(!group_live(pgid));
     }
