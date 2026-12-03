@@ -351,7 +351,7 @@ struct Sources<'a> {
     roster: &'a dyn Fn() -> Vec<String>,
     release: &'a dyn Fn() -> Option<release::config::Config>,
     hotfix: &'a dyn Fn(&release::config::Config) -> Result<Hotfix, String>,
-    lc_markers: &'a dyn Fn(&Path) -> lc::Markers,
+    lc_markers: &'a dyn Fn(&Path, i64) -> lc::Markers,
     overrides_dir: &'a dyn Fn() -> PathBuf,
 }
 
@@ -500,7 +500,11 @@ fn now_keys_with(cfg: &Cfg, run: &Path, src: &Sources, held: &mut Held, fuse: &F
     push(&mut out, "SP_HOTFIX_ALERT", hotfix.alert);
 
     let markers = held_markers(held, src, &lc::cache_dir_in(&run));
-    push(&mut out, "SP_LC_STALE_S", markers.stale_since.unwrap_or(0).to_string());
+    push(&mut out, "SP_LC_STALE_S", match (markers.stale_since, markers.stale_unknown) {
+        (Some(t), _) => t.to_string(),
+        (None, true) => "?".to_string(),
+        (None, false) => "0".to_string(),
+    });
     if markers.not_running {
         push(&mut out, "SP_LC_NOT_RUNNING", "1");
     }
@@ -718,11 +722,12 @@ fn hotfix_lines_of(cfg: &release::config::Config) -> Result<(String, String), St
 
 /// The lc snapshot markers, listed again only when an entry of their directory came or went.
 fn held_markers(held: &mut Held, src: &Sources, dir: &Path) -> lc::Markers {
+    let now = (src.now)();
     let seen = std::fs::metadata(dir).and_then(|m| m.modified()).ok();
     match &held.lc {
-        Some((at, markers)) if *at == seen => markers.clone(),
+        Some((at, markers)) if *at == seen && markers.recheck_at.is_none_or(|r| now < r) => markers.clone(),
         _ => {
-            let markers = (src.lc_markers)(dir);
+            let markers = (src.lc_markers)(dir, now);
             held.lc = (!markers.unsettled).then(|| (seen, markers.clone()));
             markers
         }
@@ -1204,9 +1209,9 @@ mod now_pass_tests {
                     }
                     hotfix_of(cfg)
                 },
-                lc_markers: &|d| {
+                lc_markers: &|d, now| {
                     bump(&self.marker_reads);
-                    lc::markers(d)
+                    lc::markers(d, now)
                 },
                 overrides_dir: &|| self.overrides(),
             };
@@ -1363,6 +1368,54 @@ mod now_pass_tests {
         std::fs::write(snapshots.join("k.stale"), "40").unwrap();
         assert_eq!(w.pass()["SP_LC_STALE_S"], secs_of(taken).to_string());
         assert_eq!(w.marker_reads.get(), 2);
+    }
+
+    fn set_mtime(path: &Path, at: i64) {
+        let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(at as u64);
+        std::fs::File::options().write(true).open(path).unwrap().set_modified(t).unwrap();
+    }
+
+    #[test_id(tikfngp)]
+    #[test]
+    fn a_stale_marker_no_read_has_rewritten_for_the_forgotten_span_is_not_counted() {
+        let w = World::new("cockpit-now-marker-forgotten");
+        let snapshots = w.run.join("lc-snapshot");
+        std::fs::create_dir_all(&snapshots).unwrap();
+        std::fs::write(snapshots.join("list-funnel.json"), "[]").unwrap();
+        let taken = w.clock.get() - 1000;
+        set_mtime(&snapshots.join("list-funnel.json"), taken);
+        std::fs::write(snapshots.join("list-funnel.stale"), "40").unwrap();
+        set_mtime(&snapshots.join("list-funnel.stale"), w.clock.get() - lc::READ_FORGOTTEN_SECS - 1);
+        assert_eq!(w.pass()["SP_LC_STALE_S"], "0");
+        set_mtime(&snapshots.join("list-funnel.stale"), w.clock.get() - 10);
+        std::fs::write(snapshots.join("other"), "").unwrap();
+        assert_eq!(w.pass()["SP_LC_STALE_S"], taken.to_string());
+    }
+
+    #[test_id(tg723zo)]
+    #[test]
+    fn a_counted_marker_is_dropped_once_it_passes_the_forgotten_span_without_the_directory_changing() {
+        let w = World::new("cockpit-now-marker-ages-out");
+        let snapshots = w.run.join("lc-snapshot");
+        std::fs::create_dir_all(&snapshots).unwrap();
+        std::fs::write(snapshots.join("k.json"), "[]").unwrap();
+        set_mtime(&snapshots.join("k.json"), w.clock.get() - 100);
+        std::fs::write(snapshots.join("k.stale"), "40").unwrap();
+        set_mtime(&snapshots.join("k.stale"), w.clock.get());
+        assert_ne!(w.pass()["SP_LC_STALE_S"], "0");
+        w.clock.set(w.clock.get() + lc::READ_FORGOTTEN_SECS);
+        assert_eq!(w.pass()["SP_LC_STALE_S"], "0");
+    }
+
+    #[test_id(ts1ofu3)]
+    #[test]
+    fn a_marker_with_no_time_of_its_last_good_read_is_pushed_as_unknown() {
+        let w = World::new("cockpit-now-marker-unknown");
+        let snapshots = w.run.join("lc-snapshot");
+        std::fs::create_dir_all(&snapshots).unwrap();
+        std::fs::write(snapshots.join("k.stale"), "99999999999").unwrap();
+        set_mtime(&snapshots.join("k.stale"), w.clock.get());
+        assert_eq!(w.pass()["SP_LC_STALE_S"], "?");
     }
 
     #[test_id(t1rbljv)]
