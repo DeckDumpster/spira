@@ -907,10 +907,6 @@ mod tests {
         r
     }
 
-    fn rig_of(row: &Task, s: &crate::Settings) -> TaskRig {
-        rig_with(row, s, |_| Ok(String::new()))
-    }
-
     fn asked(r: &TaskRig, effect: &str) -> usize {
         r.requested().iter().filter(|q| q.name == effect).count()
     }
