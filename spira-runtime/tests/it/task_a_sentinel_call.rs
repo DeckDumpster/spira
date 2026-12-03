@@ -727,12 +727,11 @@ mod observe_store_calls {
 
                 let tree = run.join("worktree/sp-a");
                 std::fs::create_dir_all(&tree).unwrap();
-                // Alive until its stdin closes; spawn returns once it runs in `tree`.
-                let mut shell = std::process::Command::new(system_paths::BIN_SH).args(["-c", "read x"]).current_dir(&tree).stdin(std::process::Stdio::piped()).spawn().unwrap();
+                let hold = run.join("hold-sp-a.pid");
+                std::fs::write(&hold, std::process::id().to_string()).unwrap();
                 reads_again(rig);
                 assert!(rig.pass().1.is_empty());
-                drop(shell.stdin.take());
-                shell.wait().unwrap();
+                std::fs::remove_file(&hold).unwrap();
                 reads_again(rig);
             })
         });

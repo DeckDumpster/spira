@@ -475,7 +475,7 @@ fn machine_filter(a: &Args, env: &mut Env, st: &Store, rows: &mut Vec<rank::Read
     };
     rows.retain(|r| matches!(rank::claimable(r, &lc, &bd, rank::stack_cap(r, &env.config.incident_label, &env.config.pilgrim_label, &env.config.skuld_label, stack_max)), Verdict::Claimable { .. }));
     retain_unstopped(rows, std::path::Path::new(&env.config.run));
-    retain_unoccupied(rows, std::path::Path::new(system_paths::PROC), std::path::Path::new(&env.config.run));
+    retain_unoccupied(rows, std::path::Path::new(&env.config.run));
     let fixture = a.get("--lifecycle").is_some();
     if let Err(e) = retain_uncarried(rows, &mut lc, (!fixture).then_some(st), &env.config.queue_dir) {
         return Err(Outcome::cannot_tell(format!("{rune}: integrations: {e}")));
@@ -877,7 +877,7 @@ fn viewed(a: &Args, env: &Env, st: &Store) -> Result<Viewed, String> {
     dropped.extend(dropped_by(out_of_scope.into_iter().filter(is_rework), "out-of-scope"));
     let stopped = retain_unstopped(&mut rows, std::path::Path::new(&env.config.run));
     dropped.extend(dropped_by(stopped.into_iter().filter(is_rework), "stopped"));
-    let occupied = retain_unoccupied(&mut rows, std::path::Path::new(system_paths::PROC), std::path::Path::new(&env.config.run));
+    let occupied = retain_unoccupied(&mut rows, std::path::Path::new(&env.config.run));
     dropped.extend(dropped_by(occupied.into_iter().filter(is_rework), "occupied"));
     rows.sort_by(|x, y| x.id.cmp(&y.id));
     let express = view.iter().filter(|v| v.express).map(|v| v.id.clone()).collect();
@@ -966,7 +966,7 @@ fn judge_rows(a: &Args, env: &Env, st: &Store, only: Option<&BTreeSet<String>>, 
         entries.push(entry(&r.id, kind, blocker));
     }
     entries.extend(retain_unstopped(&mut claimable, std::path::Path::new(&env.config.run)).iter().map(|id| entry(id, Kind::Stopped, None)));
-    entries.extend(retain_unoccupied(&mut claimable, std::path::Path::new(system_paths::PROC), std::path::Path::new(&env.config.run)).iter().map(|id| entry(id, Kind::Occupied, None)));
+    entries.extend(retain_unoccupied(&mut claimable, std::path::Path::new(&env.config.run)).iter().map(|id| entry(id, Kind::Occupied, None)));
     let carried = retain_uncarried(&mut claimable, &mut lc, Some(st), &env.config.queue_dir)?;
     entries.extend(carried.into_iter().map(|(id, carrier)| entry(&id, Kind::Carried, Some(carrier))));
     entries.extend(claimable.iter().map(|r| entry(&r.id, Kind::Claimable, None)));
@@ -1053,39 +1053,33 @@ fn retain_unstopped(rows: &mut Vec<rank::ReadyRow>, run: &std::path::Path) -> Ve
     dropped
 }
 
-fn process_cwds(proc_root: &std::path::Path) -> Vec<std::path::PathBuf> {
-    std::fs::read_dir(proc_root)
+fn occupied(run: &std::path::Path, id: &str) -> bool {
+    let tree = run.join("worktree").join(id);
+    tree.is_dir() && (hel::reap::holder_alive(run, id) || std::fs::symlink_metadata(tree.join(hel::terminal::KEEP_MARKER)).is_ok())
+}
+
+/// The ids whose worktree under `run` is occupied (see [`retain_unoccupied`]), for a caller
+/// that must notice it changing.
+pub fn occupied_worktrees(run: &std::path::Path) -> BTreeSet<String> {
+    std::fs::read_dir(run.join("worktree"))
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| e.file_name().to_string_lossy().parse::<u32>().is_ok())
-        .filter_map(|e| std::fs::read_link(e.path().join("cwd")).ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|id| !id.starts_with('.') && occupied(run, id))
         .collect()
 }
 
-/// The ids whose worktree under `run` is some live process's working directory: what
-/// [`retain_unoccupied`] withholds, for a caller that must notice it changing.
-pub fn occupied_worktrees(run: &std::path::Path) -> BTreeSet<String> {
-    let trees = run.join("worktree");
-    process_cwds(std::path::Path::new(system_paths::PROC))
-        .iter()
-        .filter_map(|c| c.strip_prefix(&trees).ok()?.components().next())
-        .map(|id| id.as_os_str().to_string_lossy().into_owned())
-        .collect()
-}
-
-/// Drops the beads whose worktree is some live process's working directory: a claim would
-/// put two sessions in one checkout. `/proc` is read once. Returns the ids dropped.
-fn retain_unoccupied(rows: &mut Vec<rank::ReadyRow>, proc_root: &std::path::Path, run: &std::path::Path) -> Vec<String> {
-    let cwds = process_cwds(proc_root);
+/// Drops the beads whose worktree is occupied: a live holder record or a keep marker. A claim
+/// would put two sessions in one checkout. Returns the ids dropped.
+fn retain_unoccupied(rows: &mut Vec<rank::ReadyRow>, run: &std::path::Path) -> Vec<String> {
     let mut dropped = Vec::new();
     rows.retain(|r| {
-        let tree = run.join("worktree").join(&r.id);
-        let occupied = cwds.iter().any(|c| c.starts_with(&tree));
-        if occupied {
+        let occ = occupied(run, &r.id);
+        if occ {
             dropped.push(r.id.clone());
         }
-        !occupied
+        !occ
     });
     dropped
 }
