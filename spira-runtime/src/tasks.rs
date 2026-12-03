@@ -876,22 +876,22 @@ mod tests {
         assert_eq!(files_of([a, b].iter(), &s), ["d/one", "d/two", "e"].map(std::path::PathBuf::from));
     }
 
-    #[test_id(tyy9r6g)]
+    #[test_id(ta3snng)]
     #[test]
-    fn a_lifecycle_readiness_or_planning_change_wakes_the_sentinel_pass_which_keeps_its_cadence() {
+    fn a_lifecycle_readiness_planning_or_delivery_change_wakes_the_sentinel_pass_which_keeps_no_period() {
         let row = all().find(|t| t.name == a::sentinel_pass::NAME).unwrap();
         assert_eq!(row.reads.prefixes(), ["lifecycle/", "readiness/", "planning/", "deliveries/"]);
         let wake = crate::registrations(&crate::settings::fixture()).into_iter().find(|r| r.name == a::sentinel_pass::NAME).unwrap().wake.expect("woken by its reads");
-        assert!(wake.period_ms.is_some(), "it reads units, files and git too, so the cadence stays");
+        assert_eq!(wake.period_ms, None, "it runs on what it declared and on a due it arms, never on a period");
     }
 
-    #[test_id(tusxd19)]
+    #[test_id(tn4audp)]
     #[test]
-    fn a_lifecycle_readiness_or_planning_change_wakes_the_sentinel_call_which_keeps_its_cadence() {
+    fn a_lifecycle_readiness_or_planning_change_wakes_the_sentinel_call_which_keeps_no_period() {
         let row = all().find(|t| t.name == a::sentinel_call::NAME).unwrap();
         assert_eq!(row.reads.prefixes(), ["lifecycle/", "readiness/", "planning/"]);
         let wake = crate::registrations(&crate::settings::fixture()).into_iter().find(|r| r.name == a::sentinel_call::NAME).unwrap().wake.expect("woken by its reads");
-        assert!(wake.period_ms.is_some(), "it reads units, files and the clock too, so the cadence stays");
+        assert_eq!(wake.period_ms, None, "it runs on what it declared and on a due it arms, never on a period");
     }
 
     #[test_id(tgw04ey)]

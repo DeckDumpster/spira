@@ -131,7 +131,7 @@ use batcher_cut::attribute::Attribution;
 use runtime::units::{Exit, RanOutput, UnitFacts, UnitHandle, UnitRan, UnitState, UNIT_FACTS, UNIT_RAN};
 use serde::{Deserialize, Serialize};
 
-use super::kit::{self, Act, Cadence, Shape};
+use super::kit::{self, Act, Shape};
 
 pub const NAME: &str = "batcher.local";
 pub const STREAM: &str = "task.batcher.local";
@@ -3187,7 +3187,6 @@ fn image_ran(carry: &Carry, repo: &str, tag: &str, exit: Exit, out: &RanOutput, 
 /// The fixed names a family-A P2 task's handler is driven by.
 pub struct P2<'a> {
     pub shape: &'a Shape,
-    pub cadence: &'a Cadence,
     pub acts: &'a [(&'a str, u64)],
     pub emits: &'a [EventKindTag],
     pub effects: &'a [&'a str],
@@ -3235,14 +3234,14 @@ where
     R: FnOnce(&C, &UnitRan) -> Option<(C, Vec<Act>)>,
     L: FnOnce(&C) -> Vec<String>,
 {
-    let (shape, cadence, acts, emits, effects) = (p.shape, p.cadence, p.acts, p.emits, p.effects);
+    let (shape, acts, emits, effects) = (p.shape, p.acts, p.emits, p.effects);
     let On { observed, outcome, ran, legs } = on;
     if ev.stream.0 != shape.stream {
         return vec![];
     }
     let carry: C = kit::carry(shape, view);
     if ev.kind.tag == shape.tick {
-        let mut out = kit::on_tick(shape, serde_json::to_string(&carry).unwrap_or_default(), cadence.next_after(ev.at));
+        let mut out = kit::on_tick(shape, serde_json::to_string(&carry).unwrap_or_default());
         out.extend(legs(&carry).iter().filter_map(|key| facts_probe(shape.name, key)));
         return out;
     }
@@ -3289,7 +3288,6 @@ pub fn interests(tick: EventKindTag, wakes: &[EventKindTag]) -> Vec<EventKindTag
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BatcherLocal {
-    pub cadence: Cadence,
     pub pinned: BTreeMap<String, String>,
     pub policy: Policy,
     interests: Vec<EventKindTag>,
@@ -3297,7 +3295,7 @@ pub struct BatcherLocal {
 
 impl BatcherLocal {
     pub fn new(pinned: BTreeMap<String, String>) -> Self {
-        BatcherLocal { cadence: Cadence::Every(CADENCE_MS), policy: Policy::pinned(&pinned), pinned, interests: interests(TICK, WAKES) }
+        BatcherLocal { policy: Policy::pinned(&pinned), pinned, interests: interests(TICK, WAKES) }
     }
 
     pub fn from_settings(settings: &crate::Settings) -> Self {
@@ -3343,7 +3341,7 @@ impl Handler for BatcherLocal {
             let rounds = carry.repos.values().flat_map(|rc| rc.rounds()).filter(|r| matches!(r.state, State::Corpus | State::Attributing | State::Certifying)).filter_map(|r| r.leg);
             rounds.chain(carry.repos.values().flat_map(|rc| rc.images.values().filter_map(|w| w.unit.clone()))).collect()
         };
-        handle_p2(&P2 { shape: &SHAPE, cadence: &self.cadence, acts: ACTS, emits: EMITS, effects: EFFECTS, wakes: WAKES }, view, ev, On { observed, outcome, ran, legs })
+        handle_p2(&P2 { shape: &SHAPE, acts: ACTS, emits: EMITS, effects: EFFECTS, wakes: WAKES }, view, ev, On { observed, outcome, ran, legs })
     }
 }
 

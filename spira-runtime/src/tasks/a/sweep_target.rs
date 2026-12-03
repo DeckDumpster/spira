@@ -111,7 +111,7 @@ use std::collections::BTreeMap;
 use runtime::event::*;
 use serde::{Deserialize, Serialize};
 
-use super::kit::{self, Act, Cadence, Shape};
+use super::kit::{self, Act, Shape};
 
 pub const NAME: &str = "sweep.target";
 pub const STREAM: &str = "task.sweep.target";
@@ -123,6 +123,7 @@ pub const REMOVE_TARGET: &str = "sweep.target.remove_target";
 pub const REMOVE_FOREIGN_RUN: &str = "sweep.target.remove_foreign_run";
 pub const REMOVE_HAND_TARGET: &str = "sweep.target.remove_hand_target";
 
+/// The shortest time between two passes. Free disk (statvfs) has no event source: it is read when a run or worktree directory is made or removed and at each stale-age due, and the row keeps no period.
 pub const CADENCE_MS: u64 = 120_000;
 /// The probe walks worktrees and reads lease, pidfile and lock records on the `host` class; the contract gives it no deadline.
 pub const OBSERVE_DEADLINE_MS: u64 = 60_000;
@@ -178,6 +179,9 @@ pub struct Snapshot {
     pub foreign_stale: Vec<ForeignRun>,
     #[serde(default)]
     pub hand_stale: Vec<HandTarget>,
+    /// Seconds until the first thing not yet stale becomes so: a foreign run, a hand-built target, or below the floor a candidate's idle bound.
+    #[serde(default)]
+    pub next_stale_in_secs: Option<u64>,
 }
 
 /// No carried state: every tick re-observes.
@@ -250,7 +254,17 @@ pub fn observe_in(run: &std::path::Path, floor_bytes: u64, idle_secs_min: u64, h
         .map(|(path, age)| ForeignRun { busy: cache_locked(&path), bytes: testenv::reap::size_of(&path), age_secs: age.map_or(0, |a| a.as_secs()), path: path.display().to_string() })
         .collect();
     let hand_stale = observe_hand(hand_roots, std::time::SystemTime::now(), hand_idle_secs);
-    serde_json::to_string(&Snapshot { free_bytes, floor_bytes, idle_secs_min, candidates, foreign_stale, hand_stale }).map_err(|e| e.to_string())
+    let next_stale_in_secs = next_stale_in_secs(run, &candidates, idle_secs_min, hand_roots, hand_idle_secs);
+    serde_json::to_string(&Snapshot { free_bytes, floor_bytes, idle_secs_min, candidates, foreign_stale, hand_stale, next_stale_in_secs }).map_err(|e| e.to_string())
+}
+
+/// Seconds, rounded up, until the soonest thing that is not stale yet is.
+fn next_stale_in_secs(run: &std::path::Path, candidates: &[Candidate], idle_secs_min: u64, hand_roots: &[std::path::PathBuf], hand_idle_secs: u64) -> Option<u64> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let foreign = testenv::foreign::run_dirs(&run.join("foreign-cache")).into_iter().filter_map(|(_, age)| age).filter_map(|a| STALE_RUN_AGE_SECS.checked_sub(a.as_secs()));
+    let hand = testenv::hand::candidates(hand_roots).into_iter().filter_map(|t| testenv::hand::written_at(&t.path)).filter_map(|w| (w + hand_idle_secs).checked_sub(now));
+    let idle = candidates.iter().filter_map(|c| idle_secs_min.checked_sub(c.idle_secs));
+    foreign.chain(hand).chain(idle).filter(|s| *s > 0).min().map(|s| s + 1)
 }
 
 /// Remove one idle target, re-checking at run time that it is neither busy nor younger than
@@ -337,13 +351,12 @@ pub fn remove_hand(input: &str, roots: &[std::path::PathBuf], now: std::time::Sy
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SweepTarget {
-    pub cadence: Cadence,
     pub pinned: BTreeMap<String, String>,
 }
 
 impl SweepTarget {
     pub fn new(pinned: BTreeMap<String, String>) -> Self {
-        SweepTarget { cadence: Cadence::Every(CADENCE_MS), pinned }
+        SweepTarget { pinned }
     }
 
     pub fn from_settings(settings: &crate::Settings) -> Self {
@@ -370,11 +383,13 @@ impl Handler for SweepTarget {
         }
         let carry: Carry = kit::carry(&SHAPE, view);
         if ev.kind.tag == TICK {
-            return kit::on_tick(&SHAPE, String::new(), self.cadence.next_after(ev.at));
+            return kit::on_tick(&SHAPE, String::new());
         }
         let Some(snap) = kit::observed::<Snapshot>(&SHAPE, view, ev) else { return vec![] };
         let (next, acts) = decide(&carry, &snap);
-        kit::commands(&SHAPE, ACTS, EMITS, &carry, &next, acts)
+        let mut out = kit::commands(&SHAPE, ACTS, EMITS, &carry, &next, acts);
+        out.extend(snap.next_stale_in_secs.map(|s| Command::Due { at: ev.at + s * 1000 }));
+        out
     }
 }
 

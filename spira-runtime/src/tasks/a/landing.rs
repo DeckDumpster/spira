@@ -139,7 +139,7 @@ use std::collections::BTreeMap;
 use runtime::event::*;
 use serde::{Deserialize, Serialize};
 
-use super::kit::{self, Act, Cadence, Shape};
+use super::kit::{self, Act, Shape};
 
 pub const NAME: &str = "landing";
 pub const STREAM: &str = "task.landing";
@@ -880,13 +880,12 @@ pub fn pr_automerge(input: &str) -> Result<String, String> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Landing {
-    pub cadence: Cadence,
     pub pinned: BTreeMap<String, String>,
 }
 
 impl Landing {
     pub fn new(pinned: BTreeMap<String, String>) -> Self {
-        Landing { cadence: Cadence::Every(CADENCE_MS), pinned }
+        Landing { pinned }
     }
 
     pub fn from_settings(settings: &crate::Settings) -> Self {
@@ -926,7 +925,7 @@ impl Handler for Landing {
         }
         let carry: Carry = kit::carry(&SHAPE, view);
         if ev.kind.tag == TICK || ev.kind.tag == LAND_WANTED {
-            return kit::on_tick(&SHAPE, serde_json::to_string(&carry).unwrap_or_default(), self.cadence.next_after(ev.at));
+            return kit::on_tick(&SHAPE, serde_json::to_string(&carry).unwrap_or_default());
         }
         let Some(spec) = crate::watchers::answered_spec(view, ev) else { return vec![] };
         let (next, acts) = if spec.name == OBSERVE {

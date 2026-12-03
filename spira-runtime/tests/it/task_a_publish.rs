@@ -10,8 +10,7 @@ spira_runtime::family_a_acceptance! {
     module: publish,
     registration: Publish::new(BTreeMap::new()).registration(),
     tick: EventKind::new(TICK, ""),
-    first_timer_ms: CADENCE_MS,
-    test_ids: [ #[test_id(t116j9f)] #[test_id(t95x84v)] #[test_id(tnyrdg7)] #[test_id(tuvqza5)] #[test_id(tvme2zj)] ],
+    test_ids: [ #[test_id(teblnkq)] #[test_id(trmqshr)] #[test_id(tnyrdg7)] #[test_id(tuvqza5)] #[test_id(tvme2zj)] ],
 }
 
 fn repo(pr: Pr) -> Repo {

@@ -12,8 +12,7 @@ spira_runtime::family_a_acceptance! {
     module: gate_worker,
     registration: GateWorker::new(2, BTreeMap::new()).registration(),
     tick: EventKind::new(TICK, ""),
-    first_timer_ms: CADENCE_MS,
-    test_ids: [ #[test_id(tixi5z6)] #[test_id(tujeim9)] #[test_id(tf5cwf1)] #[test_id(thsmneo)] #[test_id(t9n11ti)] ],
+    test_ids: [ #[test_id(t1kdm3b)] #[test_id(t6z7dp5)] #[test_id(tf5cwf1)] #[test_id(thsmneo)] #[test_id(t9n11ti)] ],
 }
 
 fn job(repo: &str, branch: &str, fix: bool, priority: u8, enqueued_ms: u64) -> Job {

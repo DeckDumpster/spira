@@ -257,7 +257,7 @@ pub static TASKS: &[Task] = &[
         boot: submission_provision::SubmissionProvision::boot,
         // The daily calendar's first tick, as every calendar row gives it: the boot tick's, two
         // minutes after start (`OnBootSec=2min`); the calendar arms each day after that.
-        cadence_ms: |_| submission_provision::BOOT_DELAY_MS,
+        cadence_ms: |_| submission_provision::MIN_GAP_MS,
         files: |s| submission_files(s), units: |_| vec![],
         period: None,
         effects: submission_provision::EFFECTS,
@@ -278,7 +278,7 @@ mod tests {
     use super::*;
     use runtime::event::{FileChanged, StoreChanged, FILE_STREAM, STORE_STREAM};
     use runtime::ports::{Clock, VirtualClock};
-    use runtime::{Engine, Executor, Outcome};
+    use runtime::{Engine, EventKind, Executor, Outcome};
     use std::sync::Arc;
 
     fn idle<S: Default + serde::Serialize>() -> String {
@@ -309,10 +309,16 @@ mod tests {
         idle: Vec<(&'static str, String)>,
         /// Observes answered per row, by observe effect name.
         observed: std::collections::BTreeMap<&'static str, u64>,
+        /// The answer to the next observe of one row, in place of the idle one.
+        first: Option<(&'static str, String)>,
     }
 
     impl Rig {
         fn new(names: &[&str]) -> Rig {
+            Rig::first_answer(names, None)
+        }
+
+        fn first_answer(names: &[&str], first: Option<(&'static str, String)>) -> Rig {
             let s = crate::settings::fixture();
             let regs: Vec<_> = crate::registrations(&s).into_iter().filter(|r| names.contains(&r.name.as_str())).collect();
             assert_eq!(regs.len(), names.len());
@@ -325,7 +331,7 @@ mod tests {
                 let (_, stream, kind) = (TASKS.iter().find(|t| t.name == *name).unwrap().boot)();
                 engine.start(stream, kind);
             }
-            let mut rig = Rig { engine, clock, changes, idle, observed: Default::default() };
+            let mut rig = Rig { engine, clock, changes, idle, observed: Default::default(), first };
             rig.settle();
             rig
         }
@@ -342,7 +348,8 @@ mod tests {
                     let out = match self.idle.iter().find(|(o, _)| *o == p.spec.name) {
                         Some((o, answer)) => {
                             *self.observed.entry(o).or_default() += 1;
-                            Outcome::Succeeded(answer.clone())
+                            let custom = self.first.take_if(|(f, _)| f == o);
+                            Outcome::Succeeded(custom.map_or_else(|| answer.clone(), |(_, a)| a))
                         }
                         None => Outcome::Failed("scripted".into()),
                     };
@@ -362,9 +369,6 @@ mod tests {
             self.settle();
         }
 
-        fn total(&self) -> u64 {
-            self.observed.values().sum()
-        }
     }
 
     #[test_id(t7d1h3q)]
@@ -372,7 +376,7 @@ mod tests {
     fn an_idle_hour_of_family_a_runs_none_of_its_observes() {
         let names: Vec<&str> = TASKS.iter().map(|t| t.name).collect();
         let mut rig = Rig::new(&names);
-        rig.advance(submission_provision::BOOT_DELAY_MS);
+        rig.advance(submission_provision::MIN_GAP_MS);
         let silent: Vec<_> = observes().into_iter().filter(|(_, o, _)| !rig.observed.contains_key(o)).map(|(n, _, _)| n).collect();
         assert!(silent.is_empty(), "the boot ticks of {silent:?} asked for nothing, so the quiet below proves nothing for them");
         let booted = rig.observed.clone();
@@ -381,5 +385,93 @@ mod tests {
         }
         let ran: Vec<_> = rig.observed.iter().filter(|(o, n)| booted.get(*o) != Some(*n)).collect();
         assert!(ran.is_empty(), "an observe ran in an idle hour: {ran:?}");
+    }
+
+    impl Rig {
+        fn cause(&mut self, id: &str, stream: &str, kind: EventKind) {
+            self.engine.submit(id, stream, kind).unwrap();
+            self.settle();
+        }
+
+        fn observes_of(&self, observe: &str) -> u64 {
+            self.observed.get(observe).copied().unwrap_or(0)
+        }
+    }
+
+    /// Each cause a row declares, delivered alone after an idle stretch: the row observes once, and
+    /// the same cause is no observe for the other rows.
+    #[test_id(t5k2m8e)]
+    #[test]
+    fn every_declared_cause_of_a_family_a_row_wakes_it_once() {
+        let s = crate::settings::fixture();
+        let names: Vec<&str> = TASKS.iter().map(|t| t.name).collect();
+        let mut rig = Rig::new(&names);
+        rig.advance(submission_provision::MIN_GAP_MS);
+        let handoffs = |name: &str| -> Vec<(&'static str, &'static str)> {
+            use crate::watchers::pr_notify::wake_of;
+            match name {
+                queue_step::NAME => vec![wake_of("spira/queue/b").unwrap()],
+                publish::NAME => vec![wake_of("spira/publish/b").unwrap()],
+                landing::NAME => vec![wake_of("spira/sp-x").unwrap()],
+                _ => vec![],
+            }
+        };
+        let mut causes = 0;
+        for row in TASKS {
+            let observe = observes().into_iter().find(|(n, _, _)| *n == row.name).unwrap().1;
+            let (_, stream, _) = (row.boot)();
+            let gap = (row.cadence_ms)(&s).max(60_000);
+            let mut expect_one = |rig: &mut Rig, what: String, cause: &dyn Fn(&mut Rig)| {
+                rig.advance(gap);
+                let before = rig.observes_of(observe);
+                cause(rig);
+                rig.advance(gap);
+                assert_eq!(rig.observes_of(observe) - before, 1, "{}: {what} wakes it once", row.name);
+                causes += 1;
+            };
+            for (n, prefix) in row.reads.prefixes().iter().enumerate() {
+                let key = format!("{prefix}probe");
+                expect_one(&mut rig, format!("a change under {prefix}"), &|rig| {
+                    let c = StoreChanged { rev: 10 + n as u64, keys: vec![key.clone()], reload: false };
+                    rig.changes.set(c.rev);
+                    rig.cause(&format!("c/{}/{n}", row.name), STORE_STREAM, c.kind());
+                });
+            }
+            for (n, file) in (row.files)(&s).iter().enumerate() {
+                let path = file.to_string_lossy().into_owned();
+                expect_one(&mut rig, format!("a change to {path}"), &|rig| {
+                    let c = FileChanged { seq: 1000 + n as u64, paths: vec![path.clone()], overflow: false };
+                    rig.cause(&format!("f/{}/{n}", row.name), FILE_STREAM, c.kind());
+                });
+            }
+            for (n, (to, tag)) in handoffs(row.name).into_iter().enumerate() {
+                assert_eq!(to, stream);
+                expect_one(&mut rig, format!("{tag} from pr-notify"), &|rig| rig.cause(&format!("h/{}/{n}", row.name), stream, EventKind::new(tag, "")));
+            }
+        }
+        assert!(causes > 20, "the rows declared too little for this to prove anything: {causes}");
+    }
+
+    /// A row's first observe answers `answer`; the observe it arms a `Due` for runs at `due_ms` from the boot and not a millisecond before.
+    fn assert_due(row: &str, answer: String, due_ms: u64) {
+        let observe = observes().into_iter().find(|(n, _, _)| *n == row).unwrap().1;
+        let mut rig = Rig::first_answer(&[row], Some((observe, answer)));
+        assert_eq!(rig.observes_of(observe), 1, "{row}: the boot asks for its first observe");
+        rig.advance(due_ms - 1);
+        assert_eq!(rig.observes_of(observe), 1, "{row}: it observes before its due time {due_ms}");
+        rig.advance(1);
+        assert_eq!(rig.observes_of(observe), 2, "{row}: it does not observe at its due time {due_ms}");
+    }
+
+    #[test_id(tn3x6dc)]
+    #[test]
+    fn sweep_target_observes_when_the_first_not_yet_stale_thing_becomes_stale() {
+        assert_due(sweep_target::NAME, serde_json::to_string(&sweep_target::Snapshot { next_stale_in_secs: Some(90), ..Default::default() }).unwrap(), 90_000);
+    }
+
+    #[test_id(ty4g7hk)]
+    #[test]
+    fn sentinel_call_observes_when_a_snooze_a_pause_or_a_marker_ends() {
+        assert_due(sentinel_call::NAME, serde_json::to_string(&sentinel_call::Snapshot { next_due_in_ms: Some(90_000), ..Default::default() }).unwrap(), 90_000);
     }
 }

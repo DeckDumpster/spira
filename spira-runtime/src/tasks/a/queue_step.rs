@@ -140,7 +140,7 @@ use runtime::units::{Exit, UnitRan};
 use serde::{Deserialize, Serialize};
 
 use super::batcher_local::{green, handle_p2, interests, table_step, unit_key, On, P2};
-use super::kit::{self, Act, Cadence, Shape};
+use super::kit::{self, Act, Shape};
 
 pub const NAME: &str = "queue.step";
 pub const STREAM: &str = "task.queue.step";
@@ -872,7 +872,6 @@ pub fn on_outcome(carry: &Carry, effect: &str, ok: bool, body: &str, s: &Step, n
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QueueStep {
-    pub cadence: Cadence,
     pub pinned: BTreeMap<String, String>,
     pub policy: Policy,
     interests: Vec<EventKindTag>,
@@ -880,7 +879,7 @@ pub struct QueueStep {
 
 impl QueueStep {
     pub fn new(pinned: BTreeMap<String, String>) -> Self {
-        QueueStep { cadence: Cadence::Every(CADENCE_MS), policy: Policy::pinned(&pinned), pinned, interests: interests(TICK, WAKES) }
+        QueueStep { policy: Policy::pinned(&pinned), pinned, interests: interests(TICK, WAKES) }
     }
 
     pub fn from_settings(settings: &crate::Settings) -> Self {
@@ -911,7 +910,7 @@ impl Handler for QueueStep {
         };
         let ran = |carry: &Carry, r: &UnitRan| on_ran(carry, r, ev.at);
         let legs = |carry: &Carry| carry.repos.values().filter(|rc| rc.state == State::Judging).filter_map(|rc| rc.leg.clone()).collect();
-        handle_p2(&P2 { shape: &SHAPE, cadence: &self.cadence, acts: ACTS, emits: EMITS, effects: EFFECTS, wakes: WAKES }, view, ev, On { observed, outcome, ran, legs })
+        handle_p2(&P2 { shape: &SHAPE, acts: ACTS, emits: EMITS, effects: EFFECTS, wakes: WAKES }, view, ev, On { observed, outcome, ran, legs })
     }
 }
 

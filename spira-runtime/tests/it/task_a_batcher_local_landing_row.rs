@@ -67,9 +67,16 @@ fn tick_on_row_landed(row: &str, settled: &str, landed: bool) -> (Vec<String>, V
     journal.commit(&Turn { state: vec![StateRow { task: "batcher.local".into(), skey: "repos/spira".into(), value: format!(r#"{{"key":"spira","value":{row}}}"#), at: NOW }], ..Turn::default() }).unwrap();
     let clock = VirtualClock::new(NOW);
     let runner = Arc::new(Runner { clock: clock.clone(), settled: settled.into(), landed, ran: Mutex::new(vec![]), supersede: Mutex::new(vec![]) });
-    let mut engine = open_engine(&fixture(), journal.clone(), Arc::new(clock.clone()), Arc::new(NullMarker), Arc::new(NullSink), vec![], std::time::Duration::from_secs(10)).unwrap();
+    let changes = Arc::new(runtime::changes::ScriptedChanges::default());
+    changes.set(1);
+    let mut engine = open_engine(&fixture(), journal.clone(), Arc::new(clock.clone()), Arc::new(NullMarker), Arc::new(NullSink), vec![], std::time::Duration::from_secs(10)).unwrap().with_sweep(60_000, changes);
     start_tasks(&mut engine);
     let mut d = VirtualDriver::new(engine, clock, runner.clone());
+    for pass in 0..3u64 {
+        d.run_until(NOW + 60_000 * (pass + 1)).unwrap();
+        let moved = runtime::event::StoreChanged { rev: 10 + pass, keys: vec!["lifecycle/sp-ypesca".into()], reload: false };
+        d.submit(runtime::host::Submit::new(&format!("moved/{pass}"), runtime::event::STORE_STREAM, moved.kind())).unwrap();
+    }
     d.run_until(NOW + 180_000).unwrap();
     let ran = runner.ran.lock().unwrap().iter().filter(|n| n.starts_with("batcher.local")).cloned().collect();
     let supersede = runner.supersede.lock().unwrap().clone();

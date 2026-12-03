@@ -12,8 +12,7 @@ spira_runtime::family_a_acceptance! {
     tick: EventKind::new(TICK, ""),
     // The row's 2-min cadence: the row has no first-boot delay, so the boot tick arms the pass
     // one cadence later (the old timer's OnBootSec=180 s is not modelled).
-    first_timer_ms: CADENCE_MS,
-    test_ids: [ #[test_id(tmjol7w)] #[test_id(t74m7gn)] #[test_id(tzqbw3l)] #[test_id(tcws2mk)] #[test_id(t0jyubx)] ],
+    test_ids: [ #[test_id(tbbzsyy)] #[test_id(te9zg45)] #[test_id(tzqbw3l)] #[test_id(tcws2mk)] #[test_id(t0jyubx)] ],
 }
 
 const NOW: u64 = 1_793_000_000_000;
@@ -64,7 +63,7 @@ fn t3_another_unit_while_awaiting_landing_is_ignored_and_acting_x_tick_is_refuse
 #[test]
 fn t3_the_recorded_carry_is_the_carry_read() {
     let mut r = rig(1, Snapshot { plan_ready: Some(2), ..busy() });
-    r.advance(CADENCE_MS).unwrap();
+    again(&mut r, 1);
     kit::assert_unpoisoned(&r, STREAM);
     kit::assert_read_equals_record::<Carry>(&r, STATE, OBSERVE);
 }
@@ -379,7 +378,7 @@ fn t3_a_failed_pilgrimage_close_is_retried() {
         r = r.double(e, |_| Ok("{}".into()));
     }
     r.tick(STREAM, EventKind::new(TICK, "")).unwrap();
-    r.advance(CADENCE_MS).unwrap();
+    again(&mut r, 1);
     kit::assert_unpoisoned(&r, STREAM);
     assert_eq!(r.requested().iter().filter(|q| q.name == PILGRIMAGE_CLOSE).count(), 2, "retried on the next pass");
 }
@@ -395,7 +394,7 @@ fn t3_a_failed_incident_event_is_asked_again() {
         r = r.double(e, |_| Ok("{}".into()));
     }
     r.tick(STREAM, EventKind::new(TICK, "")).unwrap();
-    r.advance(CADENCE_MS).unwrap();
+    again(&mut r, 1);
     kit::assert_unpoisoned(&r, STREAM);
     assert_eq!(r.requested().iter().filter(|q| q.name == INCIDENT_EVENT).count(), 2, "asked again on the next pass");
 }

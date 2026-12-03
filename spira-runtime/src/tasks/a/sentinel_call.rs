@@ -111,14 +111,13 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use runtime::calendar::Calendar;
 use runtime::event::*;
 use runtime::units::{self, UnitRan, UnitSpec, UNIT_RAN};
 use sentinel::plan;
 use serde::{Deserialize, Serialize};
 use spira_store::lc_call::ThreadReads;
 
-use super::kit::{self, Act, Cadence, Shape};
+use super::kit::{self, Act, Shape};
 use super::view_reads;
 use crate::Effects;
 
@@ -137,7 +136,6 @@ pub const PREEMPT_LOG: &str = "sentinel-call.preempt_log";
 pub const METRIC: &str = "sentinel-call.metric";
 /// The prefix every dwarf unit the binary started carries; still counted while any is live.
 pub const DWARF_PREFIX: &str = units::DWARF_PREFIX;
-pub const CALENDAR: &str = "*-*-* *:*:00";
 pub const OBSERVE_DEADLINE_MS: u64 = 5_000;
 
 /// The Act table: each effect and its deadline.
@@ -243,6 +241,10 @@ pub struct Snapshot {
     pub now_ms: u64,
     /// What the claim answers above were read at; `None` when they may not be reused.
     pub read_at: Option<ReadAt>,
+    /// When the first capacity pause among the default and each rune's own ends, in epoch seconds.
+    pub capacity_ends_s: Option<i64>,
+    /// Milliseconds until the first of: a snooze or deferral ending, a capacity pause ending, a stack-conflict marker aging out of its block.
+    pub next_due_in_ms: Option<u64>,
 }
 
 /// What the claim answers depend on: while all of it holds, they are what a new read would say.
@@ -504,13 +506,12 @@ pub struct ObserveIn {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SentinelCall {
-    pub cadence: Cadence,
     pub pinned: BTreeMap<String, String>,
 }
 
 impl SentinelCall {
     pub fn new(pinned: BTreeMap<String, String>) -> Self {
-        SentinelCall { cadence: Cadence::Calendar(Calendar::parse(CALENDAR).expect("the minute calendar parses")), pinned }
+        SentinelCall { pinned }
     }
 
     pub fn from_settings(settings: &crate::Settings) -> Self {
@@ -525,9 +526,9 @@ impl SentinelCall {
         ("sentinel-call/boot", STREAM, EventKind::new(TICK, ""))
     }
 
-    fn observe(&self, carry: &Carry, next_at: u64) -> Vec<Command> {
+    fn observe(&self, carry: &Carry) -> Vec<Command> {
         let input = ObserveIn { carry: carry.clone(), pinned: self.pinned.clone() };
-        kit::on_tick(&SHAPE, serde_json::to_string(&input).unwrap_or_default(), next_at)
+        kit::on_tick(&SHAPE, serde_json::to_string(&input).unwrap_or_default())
     }
 }
 
@@ -546,7 +547,7 @@ impl Handler for SentinelCall {
         }
         let carry: Carry = kit::carry(&SHAPE, view);
         if ev.kind.tag == TICK || ev.kind.tag == CALL_WANTED {
-            return self.observe(&carry, self.cadence.next_after(ev.at));
+            return self.observe(&carry);
         }
         if let Some(ran) = UnitRan::from_event_kind(&ev.kind) {
             if ran.key_for(NAME).is_none() {
@@ -555,7 +556,7 @@ impl Handler for SentinelCall {
             let mut next = carry.clone();
             next.in_flight.remove(&ran.handle.name);
             let mut out = kit::commands(&SHAPE, ACTS, EMITS, &carry, &next, vec![]);
-            out.extend(self.observe(&next, self.cadence.next_after(ev.at)));
+            out.extend(self.observe(&next));
             return out;
         }
         // A start lost at a restart may have started: the next observe says what runs.
@@ -580,6 +581,7 @@ impl Handler for SentinelCall {
         let Some(snap) = kit::observed::<Snapshot>(&SHAPE, view, ev) else { return vec![] };
         let (next, acts) = decide(&carry, &snap);
         let mut out = kit::commands(&SHAPE, ACTS, EMITS, &carry, &next, acts);
+        out.extend(snap.next_due_in_ms.map(|ms| Command::Due { at: ev.at + ms }));
         if next.refusal != carry.refusal {
             if let Some(why) = &next.refusal {
                 out.push(Command::Note(EventKind::new(REFUSED, why)));
@@ -662,6 +664,14 @@ fn capacity_of(run: &Path, now_s: i64) -> Capacity {
 fn own_dirs<'a>(runes: impl IntoIterator<Item = &'a String>) -> BTreeMap<String, Vec<PathBuf>> {
     let Some(doc) = spira_config::process::spec().ok().and_then(|spec| spira_config::load(Path::new(&spec)).ok()) else { return BTreeMap::new() };
     runes.into_iter().filter_map(|r| Some((r.clone(), doc.persona.get(r)?.claude_config_dirs())).filter(|(_, d)| !d.is_empty())).collect()
+}
+
+/// When the pause of `rune` (the default pause for an empty name) ends, in epoch seconds, while one is in force.
+fn capacity_ends(run: &Path, rune: &str, dirs: &[PathBuf], now_s: i64) -> Option<i64> {
+    match sentinel::capacity::rune_pause_state(&run.join("capacity-pause"), rune, dirs, now_s) {
+        sentinel::capacity::PauseState::Paused { until, .. } => Some(until).filter(|u| *u > now_s),
+        _ => None,
+    }
 }
 
 fn capacity_of_dirs(run: &Path, rune: &str, dirs: &[PathBuf], now_s: i64) -> Capacity {
@@ -787,8 +797,11 @@ fn gather(e: &Effects, pinned: &BTreeMap<String, String>) -> Result<Gathered, St
         })
         .collect();
     let snap_ms = now_ms();
-    let capacity_by_rune = own_dirs(&roster).into_iter().map(|(r, d)| (r.clone(), capacity_of_dirs(&run, &r, &d, (snap_ms / 1000) as i64))).collect();
-    let mut snap = Snapshot { world: world_of(&run), skew: skew(), capacity: capacity_of(&run, (snap_ms / 1000) as i64), capacity_by_rune, roster: roster.clone(), runes, now_ms: snap_ms, ..Snapshot::default() };
+    let dirs = own_dirs(&roster);
+    let now_s = (snap_ms / 1000) as i64;
+    let capacity_ends_s = std::iter::once(capacity_ends(&run, "", &[], now_s)).chain(dirs.iter().map(|(r, d)| capacity_ends(&run, r, d, now_s))).flatten().min();
+    let capacity_by_rune = dirs.into_iter().map(|(r, d)| (r.clone(), capacity_of_dirs(&run, &r, &d, now_s))).collect();
+    let mut snap = Snapshot { world: world_of(&run), skew: skew(), capacity: capacity_of(&run, now_s), capacity_by_rune, capacity_ends_s, roster: roster.clone(), runes, now_ms: snap_ms, ..Snapshot::default() };
     snap.max_dwarves = pinned_num(pinned, "SPIRA_MAX_DWARVES");
     snap.max_live = pinned_num(pinned, "SPIRA_MAX_LIVE_DWARVES");
     for (class, key) in [("cpu", "SPIRA_LIMIT_CPU"), ("memory", "SPIRA_LIMIT_MEMORY"), ("network", "SPIRA_LIMIT_NETWORK")] {
@@ -843,7 +856,14 @@ pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
         }
     }
     snap.throttle = plan::ck7_throttled(run.join("queue-throttled").is_file(), pinned.get("SPIRA_QUEUE_THROTTLE_OVERRIDE").map_or("", String::as_str));
+    snap.next_due_in_ms = next_due_in_ms(&run, &snap);
     serde_json::to_string(&snap).map_err(|e| e.to_string())
+}
+
+fn next_due_in_ms(run: &Path, snap: &Snapshot) -> Option<u64> {
+    let until = |s: i64| u64::try_from(s.saturating_mul(1000).saturating_sub(snap.now_ms as i64)).ok();
+    let markers = spira_config::stack_conflict::marked(run).into_iter().filter_map(|id| spira_config::stack_conflict::age(run, &id)).filter_map(|age| spira_config::stack_conflict::MAX_AGE.checked_sub(age)).map(|left| left.as_millis() as u64);
+    snap.read_at.iter().filter_map(|r| r.until_s).chain(snap.capacity_ends_s).filter_map(until).chain(markers).filter(|ms| *ms > 0).min()
 }
 
 /// Whether every claim read answered; only such a reading is carried to the next tick.
@@ -1006,6 +1026,26 @@ mod tests {
 
     fn said(code: i32, out: &str, err: &str) -> sentinel::claim::Outcome {
         sentinel::claim::Outcome { code, out: out.into(), err: err.into() }
+    }
+
+    #[test_id(tkd5b2w)]
+    #[test]
+    fn the_next_due_is_the_first_of_a_snooze_end_a_capacity_pause_end_and_a_marker_aging_out() {
+        let run = testkit::TempDir::new("call-due");
+        let now_ms: u64 = 10_000_000_000;
+        let now_s = (now_ms / 1000) as i64;
+        let at = |read: Option<i64>, pause: Option<i64>| Snapshot { now_ms, read_at: Some(ReadAt { until_s: read, ..ReadAt::default() }), capacity_ends_s: pause, ..Snapshot::default() };
+        assert_eq!(next_due_in_ms(run.path(), &at(None, None)), None, "nothing ends: no due");
+        assert_eq!(next_due_in_ms(run.path(), &at(Some(now_s + 300), None)), Some(300_000));
+        assert_eq!(next_due_in_ms(run.path(), &at(Some(now_s + 300), Some(now_s + 200))), Some(200_000));
+        assert_eq!(next_due_in_ms(run.path(), &at(Some(now_s - 5), Some(now_s - 5))), None, "an end already past is no due");
+        std::fs::write(run.path().join("capacity-pause"), format!("{} 2026-12-02T00:00:00Z the window is spent\n", now_s + 700)).unwrap();
+        assert_eq!(capacity_ends(run.path(), "", &[], now_s), Some(now_s + 700));
+        assert_eq!(capacity_ends(run.path(), "", &[], now_s + 700), None, "a pause that has ended ends nothing");
+        spira_config::stack_conflict::record(run.path(), "sp-a", "tip");
+        let marker = next_due_in_ms(run.path(), &at(Some(now_s + 99_999), None)).unwrap();
+        let max = spira_config::stack_conflict::MAX_AGE.as_millis() as u64;
+        assert!((max - 5_000..=max).contains(&marker), "a fresh marker blocks for MAX_AGE: {marker}");
     }
 
     #[test_id(txhrbka)]

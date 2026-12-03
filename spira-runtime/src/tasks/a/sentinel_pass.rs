@@ -149,7 +149,7 @@ use spira_config::fact_kind::{self, FactKind};
 use spira_config::git_refs;
 use spira_store::lc_call::{LcClient, ThreadReads};
 
-use super::kit::{self, Act, Cadence, Shape};
+use super::kit::{self, Act, Shape};
 use crate::held_inputs::{held_registry, stamp};
 use super::sentinel_call::{self, ReadAt};
 use super::view_reads;
@@ -778,13 +778,12 @@ pub struct ObserveIn {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SentinelPass {
-    pub cadence: Cadence,
     pub pinned: BTreeMap<String, String>,
 }
 
 impl SentinelPass {
     pub fn new(pinned: BTreeMap<String, String>) -> Self {
-        SentinelPass { cadence: Cadence::Every(CADENCE_MS), pinned }
+        SentinelPass { pinned }
     }
 
     pub fn from_settings(settings: &crate::Settings) -> Self {
@@ -800,9 +799,9 @@ impl SentinelPass {
         ("sentinel-pass/boot", STREAM, EventKind::new(TICK, "boot"))
     }
 
-    fn observe(&self, carry: &Carry, next_at: u64) -> Vec<Command> {
+    fn observe(&self, carry: &Carry) -> Vec<Command> {
         let input = ObserveIn { carry: carry.clone(), pinned: self.pinned.clone() };
-        kit::on_tick(&SHAPE, serde_json::to_string(&input).unwrap_or_default(), next_at)
+        kit::on_tick(&SHAPE, serde_json::to_string(&input).unwrap_or_default())
     }
 }
 
@@ -821,13 +820,13 @@ impl Handler for SentinelPass {
         }
         let carry: Carry = kit::carry(&SHAPE, view);
         if ev.kind.tag == TICK {
-            return self.observe(&carry, self.cadence.next_after(ev.at));
+            return self.observe(&carry);
         }
         if let Some(ran) = UnitRan::from_event_kind(&ev.kind) {
             if ran.key_for(NAME).as_deref() != Some(LANDING_KEY) {
                 return vec![];
             }
-            return self.observe(&carry, self.cadence.next_after(ev.at));
+            return self.observe(&carry);
         }
         // A failed CHECK 1 close or CHECK 2d incident is forgotten so a later pass retries it. A
         // failed recompute is not: retrying every pass is the repeat its record stops.

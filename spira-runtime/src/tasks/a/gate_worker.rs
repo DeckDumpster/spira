@@ -109,7 +109,7 @@ use std::collections::BTreeMap;
 use runtime::event::*;
 use serde::{Deserialize, Serialize};
 
-use super::kit::{self, Act, Cadence, Shape};
+use super::kit::{self, Act, Shape};
 
 pub const NAME: &str = "gate.worker";
 pub const STREAM: &str = "task.gate.worker";
@@ -564,7 +564,6 @@ pub fn pins(pinned: &BTreeMap<String, String>) -> Snapshot {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GateWorker {
-    pub cadence: Cadence,
     /// `SPIRA_CERTIFY_PAR`: how many slots drain at once.
     pub slots: usize,
     pub pinned: BTreeMap<String, String>,
@@ -572,7 +571,7 @@ pub struct GateWorker {
 
 impl GateWorker {
     pub fn new(slots: usize, pinned: BTreeMap<String, String>) -> Self {
-        GateWorker { cadence: Cadence::Every(CADENCE_MS), slots, pinned }
+        GateWorker { slots, pinned }
     }
 
     pub fn from_settings(settings: &crate::Settings) -> Self {
@@ -611,11 +610,7 @@ impl Handler for GateWorker {
             return vec![];
         }
         if ev.kind.tag == TICK || own_leg_ran {
-            let mut out = vec![Command::Probe(EffectSpec::probe(OBSERVE, serde_json::to_string(&carry).unwrap_or_default(), OBSERVE_DEADLINE_MS))];
-            if ev.kind.tag == TICK {
-                out.push(Command::Timer { at: self.cadence.next_after(ev.at), kind: EventKind::new(TICK, "") });
-            }
-            return out;
+            return vec![Command::Probe(EffectSpec::probe(OBSERVE, serde_json::to_string(&carry).unwrap_or_default(), OBSERVE_DEADLINE_MS))];
         }
         let Some(spec) = crate::watchers::answered_spec(view, ev) else { return vec![] };
         if spec.name == OBSERVE {

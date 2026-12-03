@@ -90,11 +90,10 @@
 
 use std::collections::BTreeMap;
 
-use runtime::calendar::Calendar;
 use runtime::event::*;
 use serde::{Deserialize, Serialize};
 
-use super::kit::{self, Act, Cadence, Shape};
+use super::kit::{self, Act, Shape};
 use crate::watch_topics::{self, Standing, Watched};
 
 pub const NAME: &str = "submission-provision";
@@ -111,9 +110,8 @@ pub const FIREWALL_OPEN: &str = "submission-provision.firewall_open";
 pub const UNIT_RESTART: &str = "submission-provision.unit_restart";
 pub const WATCH_PUBLISH: &str = crate::watchers::WATCH_PUBLISH;
 
-pub const CALENDAR: &str = "daily";
-/// `OnBootSec=2min`: the one boot tick.
-pub const BOOT_DELAY_MS: u64 = 120_000;
+/// The shortest time between two passes. The tailnet and firewall state have no event source: the pass reads them at boot and when a declared file changes, and the row keeps no period.
+pub const MIN_GAP_MS: u64 = 120_000;
 pub const OBSERVE_DEADLINE_MS: u64 = 30_000;
 /// `RENEW_DAYS` (`provision.rs:10`).
 pub const RENEW_DAYS: u32 = 30;
@@ -570,14 +568,12 @@ pub fn unit_restart(_: &crate::Effects, input: &str) -> Result<String, String> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SubmissionProvision {
-    pub cadence: Cadence,
-    pub boot_delay_ms: u64,
     pub pinned: BTreeMap<String, String>,
 }
 
 impl SubmissionProvision {
     pub fn new(pinned: BTreeMap<String, String>) -> Self {
-        SubmissionProvision { cadence: Cadence::Calendar(Calendar::parse(CALENDAR).expect("daily parses")), boot_delay_ms: BOOT_DELAY_MS, pinned }
+        SubmissionProvision { pinned }
     }
 
     pub fn from_settings(settings: &crate::Settings) -> Self {
@@ -588,7 +584,7 @@ impl SubmissionProvision {
         Registration::new(NAME, self).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
     }
 
-    /// The boot tick only arms the first observe, `BOOT_DELAY_MS` later.
+    /// The boot tick is the first pass.
     pub fn boot() -> (&'static str, &'static str, EventKind) {
         ("submission-provision/boot", STREAM, EventKind::new(TICK, "boot"))
     }
@@ -605,15 +601,10 @@ impl Handler for SubmissionProvision {
         if ev.stream.0 != STREAM {
             return vec![];
         }
-        if ev.kind.tag == TICK && ev.kind.body == "boot" {
-            // The timer is the engine's to drop and, dropped, leaves the tick a woken run replays as a plain one.
-            let at = ev.at + self.boot_delay_ms;
-            return vec![Command::Timer { at, kind: EventKind::new(TICK, "") }, Command::Due { at }];
-        }
         let carry: Carry = kit::carry(&SHAPE, view);
         if ev.kind.tag == TICK {
             let input = watch_topics::asked_with(serde_json::to_value(&carry).unwrap_or_default(), NAME, &carry.watch.published);
-            return kit::on_tick(&SHAPE, input, self.cadence.next_after(ev.at));
+            return kit::on_tick(&SHAPE, input);
         }
         if let Some(again) = watch_topics::again(view, ev, &carry.watch.published) {
             return vec![Command::Effect(again)];
@@ -663,7 +654,7 @@ mod tests {
     #[test_id(tvsc0w6)]
     #[test]
     fn a_tailnet_that_is_down_publishes_the_condition_on_its_topic() {
-        let task = SubmissionProvision { boot_delay_ms: 1, ..SubmissionProvision::new(BTreeMap::new()) };
+        let task = SubmissionProvision::new(BTreeMap::new());
         let world = serde_json::to_string(&Snapshot::default()).unwrap();
         let mut rig = watch_topics::fired(task.registration(), SubmissionProvision::boot(), OBSERVE, world);
         rig.advance(86_400_000).unwrap();
@@ -680,7 +671,7 @@ mod tests {
         let due = Snapshot { tailnet_ip: Some("100.0.0.1".into()), dns_name: Some("box".into()), ..Snapshot::default() };
         let world = Arc::new(Mutex::new(serde_json::to_string(&due).unwrap()));
         let seen = world.clone();
-        let task = SubmissionProvision { boot_delay_ms: 1, ..SubmissionProvision::new(BTreeMap::new()) };
+        let task = SubmissionProvision::new(BTreeMap::new());
         let mut rig = runtime::taskrig::TaskRig::new(1, task.registration()).unwrap()
             .double(OBSERVE, move |_| Ok(seen.lock().unwrap().clone()))
             .double(CERT_RENEW, |_| Ok(serde_json::to_string(&Renewal { renewed: false, note: Some("enable HTTPS certificates".into()) }).unwrap()))

@@ -70,6 +70,11 @@ pub fn stale_written_at(t: &Path, now: SystemTime, min_idle_secs: u64) -> Option
     newest_write(t)?.duration_since(SystemTime::UNIX_EPOCH).ok().map(|d| d.as_secs())
 }
 
+/// When anything under `t` was last written (Unix seconds); `None` when that cannot be read.
+pub fn written_at(t: &Path) -> Option<u64> {
+    newest_write(t)?.duration_since(SystemTime::UNIX_EPOCH).ok().map(|d| d.as_secs())
+}
+
 fn newest_write(p: &Path) -> Option<SystemTime> {
     let md = fs::symlink_metadata(p).ok()?;
     let mut acc = md.modified().ok()?;

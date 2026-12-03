@@ -131,7 +131,7 @@ use runtime::event::*;
 use serde::{Deserialize, Serialize};
 
 use super::batcher_local::{flying_by_repo, handle_p2, interests, table_step, On, P2};
-use super::kit::{self, Act, Cadence, Shape};
+use super::kit::{self, Act, Shape};
 use super::queue_step::admits;
 
 pub const NAME: &str = "publish";
@@ -779,7 +779,6 @@ pub fn on_outcome(carry: &Carry, effect: &str, ok: bool, body: &str, p: &Pub) ->
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Publish {
-    pub cadence: Cadence,
     pub pinned: BTreeMap<String, String>,
     pub policy: Policy,
     interests: Vec<EventKindTag>,
@@ -787,7 +786,7 @@ pub struct Publish {
 
 impl Publish {
     pub fn new(pinned: BTreeMap<String, String>) -> Self {
-        Publish { cadence: Cadence::Every(CADENCE_MS), policy: Policy::pinned(&pinned), pinned, interests: interests(TICK, WAKES) }
+        Publish { policy: Policy::pinned(&pinned), pinned, interests: interests(TICK, WAKES) }
     }
 
     pub fn from_settings(settings: &crate::Settings) -> Self {
@@ -826,7 +825,7 @@ impl Handler for Publish {
         };
         // Publish starts no unit leg, so no `unit.ran` is its own.
         let ran = |_: &Carry, _: &runtime::units::UnitRan| None;
-        handle_p2(&P2 { shape: &SHAPE, cadence: &self.cadence, acts: ACTS, emits: EMITS, effects: EFFECTS, wakes: WAKES }, view, ev, On { observed, outcome, ran, legs: |_: &Carry| vec![] })
+        handle_p2(&P2 { shape: &SHAPE, acts: ACTS, emits: EMITS, effects: EFFECTS, wakes: WAKES }, view, ev, On { observed, outcome, ran, legs: |_: &Carry| vec![] })
     }
 }
 

@@ -10,8 +10,7 @@ spira_runtime::family_a_acceptance! {
     module: batcher_forge,
     registration: BatcherForge::new(BTreeMap::new()).registration(),
     tick: EventKind::new(TICK, ""),
-    first_timer_ms: CADENCE_MS,
-    test_ids: [ #[test_id(tbv77vy)] #[test_id(tpi9jdd)] #[test_id(t4tirwv)] #[test_id(tkuivja)] #[test_id(tyha3rb)] ],
+    test_ids: [ #[test_id(ts7ftfn)] #[test_id(tji6apb)] #[test_id(t4tirwv)] #[test_id(tkuivja)] #[test_id(tyha3rb)] ],
 }
 
 const NOW: u64 = 1_793_000_000_000;
@@ -55,7 +54,7 @@ fn t3_batch_open_in_open_is_refused_naming_open() {
 fn t3_the_recorded_carry_is_the_carry_read() {
     let mut r = rig(1, busy());
     // The first held tick notes its round, changing the carry after that probe was asked.
-    r.advance(2 * CADENCE_MS).unwrap();
+    again(&mut r, 2);
     kit::assert_unpoisoned(&r, STREAM);
     kit::assert_read_equals_record::<Carry>(&r, STATE, OBSERVE);
 }

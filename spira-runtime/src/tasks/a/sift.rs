@@ -114,7 +114,7 @@ use runtime::event::*;
 use serde::{Deserialize, Serialize};
 use spira_store::lc_call::LcClient;
 
-use super::kit::{self, Act, Cadence, Shape};
+use super::kit::{self, Act, Shape};
 use crate::Effects;
 
 pub const NAME: &str = "sift";
@@ -486,13 +486,12 @@ pub struct ObserveIn {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sift {
-    pub cadence: Cadence,
     pub pinned: BTreeMap<String, String>,
 }
 
 impl Sift {
     pub fn new(pinned: BTreeMap<String, String>) -> Self {
-        Sift { cadence: Cadence::Every(CADENCE_MS), pinned }
+        Sift { pinned }
     }
 
     pub fn from_settings(settings: &crate::Settings) -> Self {
@@ -527,7 +526,7 @@ impl Handler for Sift {
         let carry: Carry = kit::carry(&SHAPE, view);
         if ev.kind.tag == TICK {
             let input = ObserveIn { carry: carry.clone(), pinned: self.pinned.clone() };
-            return kit::on_tick(&SHAPE, serde_json::to_string(&input).unwrap_or_default(), self.cadence.next_after(ev.at));
+            return kit::on_tick(&SHAPE, serde_json::to_string(&input).unwrap_or_default());
         }
         // A recorded pass made a submission cuttable: the batchers are woken now, not at their tick.
         if let Some(spec) = crate::watchers::answered_spec(view, ev).filter(|s| s.name == RECORD_PASS && ev.kind.tag == EFFECT_SUCCEEDED) {

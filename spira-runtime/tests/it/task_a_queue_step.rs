@@ -12,8 +12,7 @@ spira_runtime::family_a_acceptance! {
     module: queue_step,
     registration: QueueStep::new(BTreeMap::new()).registration(),
     tick: EventKind::new(TICK, ""),
-    first_timer_ms: CADENCE_MS,
-    test_ids: [ #[test_id(t9yc0vd)] #[test_id(t4o5nj9)] #[test_id(t0teobg)] #[test_id(t1fqr6r)] #[test_id(tepm8q0)] ],
+    test_ids: [ #[test_id(tw894ky)] #[test_id(tsmocu4)] #[test_id(t0teobg)] #[test_id(t1fqr6r)] #[test_id(tepm8q0)] ],
 }
 
 fn local() -> Repo {
@@ -67,7 +66,7 @@ fn t3_landing_x_unit_ran_is_refused_naming_landing() {
 #[test]
 fn t3_the_recorded_carry_is_the_carry_read() {
     let mut r = rig(1, busy());
-    r.advance(CADENCE_MS).unwrap();
+    again(&mut r, 1);
     kit::assert_unpoisoned(&r, STREAM);
     kit::assert_read_equals_record::<Carry>(&r, STATE, OBSERVE);
 }
@@ -369,7 +368,7 @@ fn a_batcher_record_with_no_pr_is_swept_on_every_tick_and_never_settled() {
 fn the_task_asks_to_sweep_a_record_with_no_pr_two_ticks_running() {
     let mut r = rig(1, opening("batcher", true));
     assert_eq!(inputs(&r, SWEEP).len(), 1, "{:?}", r.requested());
-    r.advance(CADENCE_MS).unwrap();
+    again(&mut r, 1);
     assert_eq!(inputs(&r, SWEEP).len(), 2, "{:?}", r.requested());
 }
 

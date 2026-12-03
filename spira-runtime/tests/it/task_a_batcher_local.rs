@@ -10,8 +10,7 @@ spira_runtime::family_a_acceptance! {
     module: batcher_local,
     registration: BatcherLocal::new(BTreeMap::new()).registration(),
     tick: EventKind::new(TICK, ""),
-    first_timer_ms: CADENCE_MS,
-    test_ids: [ #[test_id(tygoqbm)] #[test_id(tyuwv6o)] #[test_id(twntq0u)] #[test_id(tf28eym)] #[test_id(tr5s3ph)] ],
+    test_ids: [ #[test_id(tq9nkgm)] #[test_id(t5p2d32)] #[test_id(twntq0u)] #[test_id(tf28eym)] #[test_id(tr5s3ph)] ],
 }
 
 const NOW: u64 = 1_793_000_000_000;

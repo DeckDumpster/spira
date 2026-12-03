@@ -7,7 +7,6 @@
 
 use std::collections::BTreeMap;
 
-use runtime::calendar::Calendar;
 use runtime::event::*;
 use runtime::journal::Journal;
 use runtime::taskrig::TaskRig;
@@ -54,28 +53,9 @@ pub struct Shape {
     pub observe_deadline_ms: u64,
 }
 
-/// When the next tick falls: a fixed interval, or the next instant a calendar spec elapses (S8).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Cadence {
-    Every(u64),
-    Calendar(Calendar),
-}
-
-impl Cadence {
-    pub fn next_after(&self, at: u64) -> u64 {
-        match self {
-            Cadence::Every(ms) => at + ms,
-            Cadence::Calendar(c) => c.next_after(at),
-        }
-    }
-}
-
-/// The P1 tick: one memory-only observe probe carrying `input`, and the next tick armed.
-pub fn on_tick(shape: &Shape, input: String, next_at: u64) -> Vec<Command> {
-    vec![
-        Command::Probe(EffectSpec::probe(shape.observe, input, shape.observe_deadline_ms)),
-        Command::Timer { at: next_at, kind: EventKind::new(shape.tick, "") },
-    ]
+/// The P1 tick: one memory-only observe probe carrying `input`. The next one comes from what the row declares, never from a timer.
+pub fn on_tick(shape: &Shape, input: String) -> Vec<Command> {
+    vec![Command::Probe(EffectSpec::probe(shape.observe, input, shape.observe_deadline_ms))]
 }
 
 /// The snapshot `ev` carries when it is the success of this task's observe probe.
@@ -263,11 +243,11 @@ pub fn real_names() -> Vec<&'static str> {
 /// and T5 from its contract, over the `rig`, `idle()` and `busy()` this leaves in scope.
 ///
 /// - `module`: the task's module under `tasks::a`; `registration`: its handler, built without
-///   config; `tick`: the kind of an ordinary tick; `first_timer_ms`: when the boot tick arms the
-///   next one; `idle`/`busy`: the contract's idle fixture and a world with work in it.
+///   config; `tick`: the kind of an ordinary tick; `idle`/`busy`: the contract's idle fixture and
+///   a world with work in it.
 #[macro_export]
 macro_rules! family_a_acceptance {
-    (module: $m:ident, registration: $reg:expr, tick: $tick:expr, first_timer_ms: $first:expr,
+    (module: $m:ident, registration: $reg:expr, tick: $tick:expr,
         test_ids: [ #[test_id($id1:ident)] #[test_id($id2:ident)] #[test_id($id3:ident)] #[test_id($id4:ident)] #[test_id($id5:ident)] ] $(,)?) => {
         #[allow(unused_imports)]
         use $crate::tasks::a::$m::*;
@@ -292,6 +272,14 @@ macro_rules! family_a_acceptance {
             r
         }
 
+        /// `passes` more ticks, each handed to the row as a producer would: the row keeps no timer to wait for.
+        #[allow(dead_code)]
+        fn again(r: &mut TaskRig, passes: usize) {
+            for _ in 0..passes {
+                r.deliver(STREAM, $tick).unwrap();
+            }
+        }
+
         #[allow(dead_code)]
         fn rig(seed: u64, world: Snapshot) -> TaskRig {
             let world = ::std::sync::Arc::new(::std::sync::Mutex::new(world));
@@ -300,25 +288,26 @@ macro_rules! family_a_acceptance {
 
         #[test_id($id1)]
         #[test]
-        fn t1_registered_boots_and_arms_its_tick() {
+        fn t1_registered_and_boots_into_its_first_observe_arming_no_timer() {
             let row = kit::registered(NAME).unwrap_or_else(|| panic!("{} is not in tasks::all()", NAME));
             let (_, stream, kind) = (row.boot)();
             assert_eq!(stream, STREAM);
+            assert!(row.period.is_none(), "{NAME} keeps a period");
             let mut r = TaskRig::new(1, registration()).unwrap();
             r.tick(stream, kind).unwrap();
-            assert_eq!(r.engine().next_timer_at(), Some($first), "the boot tick arms the next");
+            assert_eq!(r.requested().iter().filter(|q| q.name == OBSERVE).count(), 1, "the boot asks for its first observe");
+            assert_eq!(r.engine().next_timer_at(), None, "the boot arms no tick of its own");
         }
 
         #[test_id($id2)]
         #[test]
-        fn t1_the_row_is_this_contract() {
+        fn t1_the_row_is_this_contract_and_declares_what_wakes_it() {
             let row = kit::registered(NAME).unwrap_or_else(|| panic!("{} is not in tasks::all()", NAME));
             assert_eq!(row.effects, EFFECTS);
             assert_eq!(row.stream(), STREAM);
-            let mut r = TaskRig::new(1, registration()).unwrap();
-            let (_, stream, kind) = (row.boot)();
-            r.tick(stream, kind).unwrap();
-            assert_eq!(r.engine().next_timer_at(), Some($first), "the pending boot arms the next tick");
+            assert!(row.period.is_none(), "{NAME} keeps a period");
+            let s = $crate::fixture::fixture();
+            assert!(!row.reads.prefixes().is_empty() || !(row.files)(&s).is_empty(), "{NAME} declares nothing that wakes it");
             assert_eq!(kit::unregistered(KEYS), Vec::<String>::new(), "every pinned key is registered");
             assert_eq!(kit::unregistered(UNREGISTERED).len(), UNREGISTERED.len(), "a key listed as unregistered has since been registered: move it to KEYS");
             assert!(ACTS.iter().all(|(n, _)| EFFECTS.contains(n) || $crate::tasks::SHARED.iter().any(|(s, _)| s == n)), "every act is a declared effect");
