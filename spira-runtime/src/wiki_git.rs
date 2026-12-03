@@ -70,7 +70,7 @@ pub fn gh_auth_token(gh: &str, config_dir: &str, deadline: Duration) -> Result<(
 /// The last successful `overrides.sh apply` pass: what it depended on, and when (virtual ms).
 pub type Held = std::sync::Mutex<Option<(String, u64)>>;
 
-const HOLD_MS: u64 = 3_600_000;
+pub const HOLD_MS: u64 = 3_600_000;
 
 /// One `overrides.sh apply` pass under `timeout`; a failed override fails the pass, and its
 /// stdout and stderr together say which. With none declared in `dir` nothing runs. While nothing
@@ -78,6 +78,15 @@ const HOLD_MS: u64 = 3_600_000;
 /// no child starts: `needed()` is arbitrary shell, so only the hour bounds what no key can list.
 pub fn overrides_apply(dir: &Path, now: Option<u64>, held: &Held) -> Result<String, String> {
     apply_with(Path::new("overrides.sh"), dir, now, held)
+}
+
+/// `said`, then while a pass is held the line the overrides watcher reads the hold's end from.
+fn held_line(said: &str, held_at: Option<u64>) -> String {
+    match held_at {
+        Some(at) if said.is_empty() => format!("{}{at}", crate::watchers::overrides::HELD_SINCE),
+        Some(at) => format!("{said}\n{}{at}", crate::watchers::overrides::HELD_SINCE),
+        None => said.to_string(),
+    }
 }
 
 fn apply_with(program: &Path, dir: &Path, now: Option<u64>, held: &Held) -> Result<String, String> {
@@ -88,7 +97,7 @@ fn apply_with(program: &Path, dir: &Path, now: Option<u64>, held: &Held) -> Resu
     let last = held.lock().unwrap_or_else(|e| e.into_inner()).clone();
     if let (Some(key), Some(now), Some((kept, at))) = (&before, now, &last) {
         if kept == key && now >= *at && now - *at < HOLD_MS {
-            return Ok(String::new());
+            return Ok(held_line("", Some(*at)));
         }
     }
     // FORK-EDGE: overrides.sh is 223 lines of shell (over the ~100-line port bound).
@@ -105,8 +114,9 @@ fn apply_with(program: &Path, dir: &Path, now: Option<u64>, held: &Held) -> Resu
         (true, Some(now), Some(key)) => Some((key, now)),
         _ => None,
     };
+    let held_at = kept.as_ref().map(|(_, at)| *at);
     *held.lock().unwrap_or_else(|e| e.into_inner()) = kept;
-    if out.status.success() { Ok(said.trim().to_string()) } else { Err(apply_failure(out.status.code(), said.trim())) }
+    if out.status.success() { Ok(held_line(said.trim(), held_at)) } else { Err(apply_failure(out.status.code(), said.trim())) }
 }
 
 /// Never empty: a killed or unstartable call prints nothing, so the exit code carries the cause.
@@ -316,6 +326,21 @@ mod overrides_tests {
         testkit::write_exe(&bin, "#!/bin/sh\nexit 3\n");
         let e = super::super::apply_with(&bin, d.path(), None, &Default::default()).unwrap_err();
         assert!(e.starts_with("overrides.sh apply exited 3"), "{e:?}");
+    }
+
+    #[test_id(t8w9pk3)]
+    #[test]
+    fn a_held_pass_ends_its_answer_with_when_it_was_taken_and_an_unheld_one_does_not() {
+        use super::super::held_line;
+        assert_eq!(held_line("applied", Some(7_000)), "applied\nheld-since 7000");
+        assert_eq!(held_line("", Some(7_000)), "held-since 7000");
+        assert_eq!(held_line("applied", None), "applied");
+        let d = testkit::TempDir::new("overrides-unheld");
+        std::fs::write(d.join("a.override"), "").unwrap();
+        let bin = d.join("overrides-stub");
+        testkit::write_exe(&bin, "#!/bin/sh\necho applied\n");
+        let held = Default::default();
+        assert_eq!(super::super::apply_with(&bin, d.path(), Some(7_000), &held).unwrap(), "applied", "a pass whose inputs cannot be read is not held");
     }
 
     #[test_id(tqg0eom)]

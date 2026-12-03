@@ -412,6 +412,29 @@ pub fn suspects(p: &BeadSweep, snap: &Snapshot, room: Option<&Room>, claimed: &[
     out.into_iter().map(|(k, l)| Suspect { key: format!("SUSPECT {k}"), line: format!("SUSPECT {l}") }).collect()
 }
 
+/// The earliest epoch millisecond after `now_ms` at which a time threshold of the snapshot is crossed, so the row looks again then and not before.
+/// A threshold a row's state does not use adds a look that finds the same thing.
+pub fn crossing(p: &BeadSweep, snap: &Snapshot, now_ms: u64) -> Option<u64> {
+    let min = |m: u64| (m + 1) as f64 * 60.0;
+    let mut at: Vec<f64> = vec![];
+    for r in &snap.rows {
+        if let Some(since) = r.since {
+            at.extend([since + min(p.rework_min), since + min(p.cert_min), since + min(p.wait_min), since + p.batch_min as f64 * 60.0]);
+        }
+        if r.holds.iter().any(|h| h == "manual") {
+            at.extend(r.held_at.map(|held| held + min(p.hold_min)));
+            let reason = if review(&r.reason).is_some() { Some(r.reason.as_str()) } else { r.hold_review.as_deref() };
+            at.extend(reason.and_then(review).map(|(due, _)| due as f64));
+        }
+        if r.state == "WORKING" && r.lease_until != 0.0 {
+            at.push(r.lease_until);
+        }
+    }
+    at.extend(snap.stops.iter().map(|s| s.since + p.stop_review_secs as f64));
+    at.extend(snap.reserved.iter().map(|s| s.since + p.stop_review_secs as f64));
+    at.into_iter().map(|t| (t * 1000.0).ceil() as u64 + 1).filter(|t| *t > now_ms).min()
+}
+
 /// The key tail and line for a claimable P0, express or REWORK bead that has waited past the threshold while the scheduler's fresh judgement shows no open slot, giving the limit the scheduler judged full and the beads holding it (the WORKING beads when it names none).
 fn pool_wait(p: &BeadSweep, snap: &Snapshot, content: &BTreeMap<&str, &Bead>, r: &Row, age: i64, room: Option<&Room>, now: f64) -> Option<(String, String)> {
     let priority = |id: &str| content.get(id).map_or("P?".to_string(), |b| format!("P{}", b.priority));
@@ -541,6 +564,7 @@ impl BeadSweep {
         if let Some(change) = change {
             cmds.extend(watch_topics::effects(change, ev.at).into_iter().map(Command::Effect));
         }
+        cmds.extend(crossing(self, snap, ev.at).map(|at| Command::Due { at }));
         cmds
     }
 }
@@ -1048,5 +1072,65 @@ mod tests {
         let snap = claim_row("READY", Some("cannot-tell"), false);
         let (next, _) = pass(&sweep(), &Carry::default(), &snap, None, &Repaired { claimed: vec!["sp-r".into()], ..Repaired::default() }, NOW);
         assert!(next.seen.iter().all(|l| !l.contains("UNJUDGED")), "{next:?}");
+    }
+
+    #[test_id(thr8dz7)]
+    #[test]
+    fn a_rework_item_is_looked_at_again_when_it_crosses_the_threshold_and_not_before() {
+        let row = Row { id: "sp-a".into(), state: "REWORK".into(), since: Some(0.0), ..Row::default() };
+        let world = serde_json::to_string(&Snapshot { rows: vec![row], ..Snapshot::default() }).unwrap();
+        let mut rig = crate::watchers::due_rig(sweep().registration(), 1).double(OBSERVE, move |_| Ok(world.clone()));
+        let (_, stream, kind) = BeadSweep::boot();
+        rig.tick(stream, kind).unwrap();
+        rig.advance(360_000).unwrap();
+        assert_eq!(crate::watchers::asked_for(&rig, OBSERVE), 1, "five minutes is not over five minutes");
+        rig.advance(1).unwrap();
+        assert_eq!(crate::watchers::asked_for(&rig, OBSERVE), 2);
+    }
+
+    /// A sweep whose every threshold is a day but the one `set` shortens, so `crossing` can only name that one.
+    fn only(set: impl Fn(&mut BeadSweep)) -> BeadSweep {
+        let mut p = BeadSweep { hold_min: 1440, rework_min: 1440, cert_min: 1440, wait_min: 1440, batch_min: 1440, stop_review_secs: 86_400, ..sweep() };
+        set(&mut p);
+        p
+    }
+
+    fn row_at(state: &str) -> Row {
+        Row { id: "sp-a".into(), state: state.into(), since: Some(100.0), ..Row::default() }
+    }
+
+    fn crossing_of(p: &BeadSweep, rows: Vec<Row>) -> Option<u64> {
+        crossing(p, &Snapshot { rows, ..Snapshot::default() }, 0)
+    }
+
+    #[test_id(tsme8er)]
+    #[test]
+    fn each_threshold_names_the_moment_it_is_crossed() {
+        assert_eq!(crossing_of(&only(|p| p.rework_min = 5), vec![row_at("REWORK")]), Some(100_000 + 360_001));
+        assert_eq!(crossing_of(&only(|p| p.cert_min = 5), vec![row_at("CERTIFIED")]), Some(100_000 + 360_001));
+        assert_eq!(crossing_of(&only(|p| p.wait_min = 45), vec![row_at("SUBMITTED")]), Some(100_000 + 2_760_001));
+        assert_eq!(crossing_of(&only(|p| p.batch_min = 60), vec![row_at("IN_DELIVERY")]), Some(100_000 + 3_600_001));
+        let held = Row { holds: vec!["manual".into()], held_at: Some(200.0), ..row_at("READY") };
+        assert_eq!(crossing_of(&only(|p| p.hold_min = 30), vec![held]), Some(200_000 + 1_860_001));
+        let reviewed = Row { holds: vec!["manual".into()], reason: "review-by:1970-01-02T00:00:00Z later".into(), ..row_at("READY") };
+        assert_eq!(crossing_of(&only(|_| ()), vec![reviewed]), Some(86_400_001));
+        let leased = Row { lease_until: 900.0, ..row_at("WORKING") };
+        assert_eq!(crossing_of(&only(|_| ()), vec![leased]), Some(900_001));
+    }
+
+    #[test_id(tzeasme)]
+    #[test]
+    fn a_scoped_stop_or_reservation_names_its_review_moment() {
+        let stop = Stop { since: 50.0, ..Stop::default() };
+        let snap = Snapshot { stops: vec![stop], ..Snapshot::default() };
+        assert_eq!(crossing(&only(|p| p.stop_review_secs = 3600), &snap, 0), Some(3_650_001));
+        let reserved = Snapshot { reserved: vec![Reservation { since: 70.0, ..Reservation::default() }], ..Snapshot::default() };
+        assert_eq!(crossing(&only(|p| p.stop_review_secs = 3600), &reserved, 0), Some(3_670_001));
+    }
+
+    #[test_id(tfinuoo)]
+    #[test]
+    fn a_crossing_already_past_names_nothing() {
+        assert_eq!(crossing(&only(|p| p.rework_min = 5), &Snapshot { rows: vec![row_at("REWORK")], ..Snapshot::default() }, 100_000_000), None);
     }
 }

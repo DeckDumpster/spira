@@ -417,10 +417,10 @@ impl Ticking {
         self.signal_at = Some(now.saturating_add(delay_ms).max(self.last_tick_at.saturating_add(self.wake.min_gap_ms)));
     }
 
-    /// Whether the sweep may run this task for a store move: not when everything it heard under its reads was heard on demand.
+    /// Whether the sweep may run this task for a store move: not when it reads no store key, and not when everything it heard under its reads was heard on demand.
     fn sweepable(&self) -> bool {
         if self.wake.reads.is_empty() {
-            return true;
+            return false;
         }
         let on_demand = |p: &str| self.wake.delivery_of_read(p) == Delivery::OnDemand;
         if self.wake.reads.iter().all(|p| on_demand(p)) {
@@ -1250,7 +1250,7 @@ impl Engine {
                 }
                 Command::Due { at } => {
                     if self.sweep.is_some() {
-                        if let Some(t) = self.ticking.get_mut(handler).filter(|t| t.stream.as_ref() == Some(&ev.stream)) {
+                        if let Some(t) = self.ticking.get_mut(handler).filter(|t| t.stream.is_some()) {
                             let at = at.max(self.clock.now_ms().saturating_add(1));
                             t.due_at = Some(t.due_at.map_or(at, |d| d.min(at)));
                         }
@@ -2811,6 +2811,42 @@ mod tests {
         clock.advance(1);
         e.run_until_idle().unwrap();
         assert_eq!((runs(&e, "a"), wake_runs(&e, "a", "timer")), (2, 1));
+    }
+
+    #[test_id(t1gyz7z)]
+    #[test]
+    fn a_due_armed_while_handling_another_stream_runs_the_task_then() {
+        struct Dues;
+        impl Handler for Dues {
+            fn interests(&self) -> &[EventKindTag] {
+                &["a", "elsewhere"]
+            }
+            fn handle(&self, _: &Ctx, _: &Projection, ev: &Event) -> Vec<Command> {
+                if ev.kind.tag == "elsewhere" { vec![Command::Due { at: 45_000 }] } else { vec![] }
+            }
+        }
+        let (clock, changes) = quiet();
+        let mut e = started(vec![Registration::new("a", Dues).with_wake(crate::event::Wake::default())], &clock, &changes);
+        e.submit("x/1", "other-stream", EventKind::new("elsewhere", "")).unwrap();
+        e.run_until_idle().unwrap();
+        clock.advance(44_999);
+        e.run_until_idle().unwrap();
+        assert_eq!(wake_runs(&e, "a", "timer"), 0);
+        clock.advance(1);
+        e.run_until_idle().unwrap();
+        assert_eq!(wake_runs(&e, "a", "timer"), 1);
+    }
+
+    #[test_id(ta93so1)]
+    #[test]
+    fn a_task_that_reads_no_store_key_is_not_run_by_the_sweep_when_the_store_moves() {
+        let (clock, changes) = quiet();
+        let (reg, _) = watching("a", &["d"], None, 0, Delivery::AtOnce);
+        let mut e = started(vec![reg], &clock, &changes);
+        changes.set(2);
+        clock.advance(120_000);
+        e.run_until_idle().unwrap();
+        assert_eq!(runs(&e, "a"), 1);
     }
 
     /// Task "a" with `d` on demand and `w` at once, no period.

@@ -101,6 +101,14 @@ fn stale<'a>(cfg: &'a CrCadence, snap: &'a Snapshot, now: u64) -> impl Iterator<
 
 const OPEN_FAILED: &str = "open-failed/";
 
+/// The first moment after `now_ms` at which the snapshot changes what the row does: the next review
+/// falling due, or a live review going stale.
+fn due_at(cfg: &CrCadence, snap: &Snapshot, now_ms: u64) -> Option<u64> {
+    let open = snap.blocker.is_none().then_some(snap.due_at.saturating_mul(1000));
+    let stale = snap.reviews.iter().filter(|r| live(r)).map(|r| r.staged_at.saturating_add((cfg.stale_days * DAY + 1) * 1000));
+    open.into_iter().chain(stale).filter(|at| *at > now_ms).min()
+}
+
 /// What the topics hold after a look: the stale reviews, and a failed open while the next review
 /// is still owed.
 fn standing(cfg: &CrCadence, watch: &Watched, snap: &Snapshot, now: u64) -> Vec<Standing> {
@@ -167,6 +175,7 @@ impl Handler for CrCadence {
                 cmds.push(Command::Effect(EffectSpec::keyed(OPEN, format!("{NAME}:open:{}", snap.due_at), String::new(), OPEN_DEADLINE_MS)));
             }
             cmds.extend(change.map(Command::Effect));
+            cmds.extend(due_at(self, &snap, ev.at).map(|at| Command::Due { at }));
             return cmds;
         }
         if answered_effect(view, ev).as_deref() != Some(OPEN) {
@@ -187,6 +196,7 @@ impl Handler for CrCadence {
         let change = retry.watch.pass(NAME, after_open(&carry.watch, Some((why, &line))), ev.at);
         let mut cmds = vec![state(&retry)];
         cmds.extend(change.map(Command::Effect));
+        cmds.push(Command::Due { at: ev.at + self.interval_ms });
         cmds
     }
 }
@@ -357,5 +367,51 @@ mod tests {
         assert_eq!(watch.published["all"].text, "cr open failed");
         let owed = snap(vec![rev(1, Kind::Scheduled, State::Closed)]);
         assert_eq!(standing(&cfg(), &watch, &owed, DUE), watch.held, "the next look still finds it");
+    }
+
+    fn due_rig_over(world: String, open: Result<&'static str, &'static str>) -> runtime::taskrig::TaskRig {
+        let rig = crate::watchers::due_rig(cfg().registration(), 1000).double(OBSERVE, move |_| Ok(world.clone())).double(OPEN, move |_| open.map(str::to_string).map_err(str::to_string));
+        let (_, stream, kind) = CrCadence::boot();
+        let mut rig = rig;
+        rig.tick(stream, kind).unwrap();
+        rig
+    }
+
+    #[test_id(t6pwvlp)]
+    #[test]
+    fn a_snapshot_due_at_t_runs_the_open_at_t_and_not_before() {
+        let world = serde_json::to_string(&snap(vec![rev(1, Kind::Scheduled, State::Closed)])).unwrap();
+        let mut rig = due_rig_over(world, Ok("007 mod:cr"));
+        rig.advance(DUE * 1000 - 1).unwrap();
+        assert_eq!((crate::watchers::asked_for(&rig, OBSERVE), crate::watchers::asked_for(&rig, OPEN)), (1, 0), "nothing before the due epoch");
+        rig.advance(1).unwrap();
+        assert_eq!((crate::watchers::asked_for(&rig, OBSERVE), crate::watchers::asked_for(&rig, OPEN)), (2, 1));
+    }
+
+    #[test_id(t8jav17)]
+    #[test]
+    fn a_live_review_is_looked_at_again_when_it_goes_stale_and_not_before() {
+        let mut r = rev(4, Kind::OnDemand, State::Open);
+        r.staged_at = 0;
+        let world = serde_json::to_string(&Snapshot::new(vec![r], u64::MAX / 2000)).unwrap();
+        let mut rig = due_rig_over(world, Ok(""));
+        let stale_at = (7 * DAY + 1) * 1000;
+        rig.advance(stale_at - 1).unwrap();
+        assert_eq!(crate::watchers::asked_for(&rig, OBSERVE), 1);
+        rig.advance(1).unwrap();
+        assert_eq!(crate::watchers::asked_for(&rig, OBSERVE), 2);
+    }
+
+    #[test_id(tj0x15n)]
+    #[test]
+    fn a_failed_open_is_tried_again_at_the_failure_plus_the_cadence_and_not_before() {
+        let world = serde_json::to_string(&snap(vec![rev(1, Kind::Scheduled, State::Closed)])).unwrap();
+        let mut rig = due_rig_over(world, Err("no unit left"));
+        rig.advance(DUE * 1000).unwrap();
+        assert_eq!(crate::watchers::asked_for(&rig, OPEN), 1);
+        rig.advance(cfg().interval_ms - 1).unwrap();
+        assert_eq!(crate::watchers::asked_for(&rig, OPEN), 1, "not before the cadence");
+        rig.advance(1).unwrap();
+        assert_eq!(crate::watchers::asked_for(&rig, OPEN), 2);
     }
 }

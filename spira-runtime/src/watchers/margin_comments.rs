@@ -200,6 +200,9 @@ impl Handler for MarginComments {
         let (mut next, mut cmds, said) = decide(&carry, ev, answered.as_ref());
         let published = topics(&mut next, ev, &said);
         cmds.extend(published);
+        if next.failed.len() > carry.failed.len() || next.failed.iter().any(|(k, f)| carry.failed.get(k).is_some_and(|c| c.attempts < f.attempts)) {
+            cmds.push(Command::Due { at: ev.at + self.sweep_ms });
+        }
         if next != carry {
             next.rev = carry.rev + 1;
             cmds.push(Command::Emit(EventKind::new(STATE_TAG, &json(&next))));
@@ -333,5 +336,20 @@ mod tests {
         rig.tick(stream, kind).unwrap();
         let again: Vec<String> = rig.requested().iter().filter(|q| q.name == crate::watchers::WATCH_PUBLISH && watch_topics::carries(&q.input)).map(|q| q.input.clone()).collect();
         assert_eq!(again, [watch_topics::carried(NAME, &page)]);
+    }
+
+    #[test_id(thge800)]
+    #[test]
+    fn a_failed_act_is_tried_again_at_the_failure_plus_the_sweep_and_not_before() {
+        let mut rig = crate::watchers::due_rig(MarginComments { sweep_ms: 60_000 }.registration(), 60_000).double(DELIVER, |_| Err("smtp down".into()));
+        let (_, stream, kind) = MarginComments::boot();
+        rig.tick(stream, kind).unwrap();
+        let comment = json!({"seq": 3, "kind": "comment_created", "collection_id": "col1", "thread_id": "t1", "comment_id": "c-1", "author": "reader", "visibility": "now", "body": "x"});
+        rig.deliver(MARGIN_STREAM, EventKind::new(MARGIN_CHANGED, &serde_json::to_string(&Changes { through: 9, changes: vec![comment] }).unwrap())).unwrap();
+        assert_eq!(crate::watchers::asked_for(&rig, DELIVER), 1);
+        rig.advance(59_999).unwrap();
+        assert_eq!(crate::watchers::asked_for(&rig, DELIVER), 1, "not before the sweep");
+        rig.advance(1).unwrap();
+        assert_eq!(crate::watchers::asked_for(&rig, DELIVER), 2);
     }
 }

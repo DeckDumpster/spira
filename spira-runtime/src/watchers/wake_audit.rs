@@ -87,7 +87,8 @@ impl Handler for WakeAudit {
         if ev.kind.tag == WAKE_SWEEP_FOUND {
             let Ok(found) = serde_json::from_str::<SweepFound>(&ev.kind.body) else { return vec![] };
             carry.found.insert(found.task.clone(), found);
-            return vec![Self::note(&carry)];
+            let unsaid = carry.found.values().any(|f| if f.lost { !carry.source_paged } else { !carry.named.contains(&f.task) });
+            return std::iter::once(Self::note(&carry)).chain(unsaid.then_some(Command::Due { at: ev.at + self.interval_ms })).collect();
         }
         let mut out = vec![Command::Timer { at: ev.at + self.interval_ms, kind: EventKind::new(TICK, "") }];
         let lost: Vec<&SweepFound> = carry.found.values().filter(|f| f.lost).collect();
@@ -238,5 +239,19 @@ mod tests {
         let event = change.event.as_ref().expect("an event");
         assert_eq!((change.prefix.as_str(), change.set.len()), (&*format!("watch/{NAME}"), 0));
         assert!(event.text.starts_with("WAKE-MISSED store.changed:"), "{event:?}");
+    }
+
+    #[test_id(t4nqqgi)]
+    #[test]
+    fn a_first_finding_is_said_at_the_finding_plus_the_interval_and_not_before() {
+        let mut rig = crate::watchers::due_rig(WakeAudit { interval_ms: 60_000 }.registration(), 60_000);
+        let (_, stream, boot) = WakeAudit::boot();
+        rig.tick(stream, boot).unwrap();
+        rig.advance(3_600_000).unwrap();
+        rig.deliver(stream, found("a", 1, 5, true)).unwrap();
+        rig.advance(59_999).unwrap();
+        assert!(lines(&rig).is_empty(), "not before the interval");
+        rig.advance(1).unwrap();
+        assert_eq!(causes(&rig), ["WAKE-MISSED store.changed"]);
     }
 }

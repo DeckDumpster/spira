@@ -96,8 +96,12 @@ impl Task {
 /// land ref moves. The registry is read when the row is built, so a repository added later is
 /// watched from the next restart.
 pub fn land_ref_files(s: &Settings) -> Vec<std::path::PathBuf> {
+    ref_files(s, spira_config::repos::landref)
+}
+
+fn ref_files(s: &Settings, refname: fn(&spira_config::repos::Registry, &str) -> Option<String>) -> Vec<std::path::PathBuf> {
     let Ok(home) = spira_config::resolve::locate_home_for_process() else { return vec![s.world.repo_map.clone()] };
-    land_ref_files_in(&s.world.repo_map, &spira_config::repos::Registry::from_env(std::env::vars().collect(), &home))
+    ref_files_in(&s.world.repo_map, &spira_config::repos::Registry::from_env(std::env::vars().collect(), &home), refname)
 }
 
 /// Each registered repository's `<common>/worktrees`: an entry made or removed there is a tree made or gone.
@@ -118,11 +122,11 @@ fn worktree_dirs_in(reg: &spira_config::repos::Registry) -> Vec<std::path::PathB
     dirs
 }
 
-fn land_ref_files_in(map: &std::path::Path, reg: &spira_config::repos::Registry) -> Vec<std::path::PathBuf> {
+fn ref_files_in(map: &std::path::Path, reg: &spira_config::repos::Registry, refname: fn(&spira_config::repos::Registry, &str) -> Option<String>) -> Vec<std::path::PathBuf> {
     let mut files = vec![map.to_path_buf()];
     for name in reg.all() {
-        let (Some(root), Some(landref)) = (reg.root(&name), spira_config::repos::landref(reg, &name)) else { continue };
-        for path in spira_config::git_refs::ref_watch_paths(std::path::Path::new(&root), &landref) {
+        let (Some(root), Some(refname)) = (reg.root(&name), refname(reg, &name)) else { continue };
+        for path in spira_config::git_refs::ref_watch_paths(std::path::Path::new(&root), &refname) {
             if !files.contains(&path) {
                 files.push(path);
             }
@@ -131,32 +135,108 @@ fn land_ref_files_in(map: &std::path::Path, reg: &spira_config::repos::Registry)
     files
 }
 
+/// The remote-tracking ref a repository's landings are published to, as `remote/branch`.
+fn publish_ref(reg: &spira_config::repos::Registry, name: &str) -> Option<String> {
+    spira_config::repos::publish_forge(reg, name, &std::collections::BTreeMap::new()).map(|(remote, branch)| format!("{remote}/{branch}"))
+}
+
+/// Every directory under `root`, `root` first, outside any `.git`; empty when `root` is not a directory.
+fn dirs_under(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = vec![];
+    let mut todo = vec![root.to_path_buf()];
+    while let Some(dir) = todo.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        todo.extend(entries.flatten().filter(|e| e.file_name() != ".git" && e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()));
+        out.push(dir);
+    }
+    out.sort();
+    out
+}
+
+fn subdirs(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(root).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect()
+}
+
+/// The design pages' directories: the projects directory and each project's `designs`.
+fn design_dirs(s: &Settings) -> Vec<std::path::PathBuf> {
+    let projects = s.world.wiki.join("wiki/projects");
+    std::iter::once(projects.clone()).chain(subdirs(&projects).into_iter().map(|p| p.join("designs"))).collect()
+}
+
+/// Each mailbox's `new` and `cur`, and the mail root, so a mailbox made later is heard.
+fn mail_dirs(s: &Settings) -> Vec<std::path::PathBuf> {
+    std::iter::once(s.world.mail.clone()).chain(subdirs(&s.world.mail).into_iter().flat_map(|b| [b.join("new"), b.join("cur")])).collect()
+}
+
+/// The brain checkout: every directory outside `.git`, and the two files a commit or an add moves.
+fn brain_files(s: &Settings) -> Vec<std::path::PathBuf> {
+    if s.world.wiki.as_os_str().is_empty() {
+        return vec![];
+    }
+    let mut files = dirs_under(&s.world.wiki);
+    files.extend(["HEAD", "index"].map(|f| s.world.wiki.join(".git").join(f)));
+    files
+}
+
+/// The files the bead sweep decides from besides the store: scoped stops, each repo's integrations record, the repo map.
+fn bead_sweep_files(s: &Settings) -> Vec<std::path::PathBuf> {
+    let mut files = vec![s.world.run_dir.join("scoped-stops"), s.world.repo_map.clone()];
+    files.extend(subdirs(&s.world.queue_dir).into_iter().map(|d| d.join("integrations")));
+    files
+}
+
+/// The land refs, and for each repository the remote-tracking ref its landings are published to.
+fn publish_backlog_files(s: &Settings) -> Vec<std::path::PathBuf> {
+    let mut files = land_ref_files(s);
+    for path in ref_files(s, publish_ref) {
+        if !files.contains(&path) {
+            files.push(path);
+        }
+    }
+    files
+}
+
+/// The files an override pass depends on: the declared specs and each config layer.
+fn overrides_files(s: &Settings) -> Vec<std::path::PathBuf> {
+    let layers = spira_config::process::spec().unwrap_or_default();
+    std::iter::once(s.world.overrides_dir.clone()).chain(layers.split(':').filter(|l| !l.is_empty()).map(std::path::PathBuf::from)).collect()
+}
+
+/// The hunk daemon's descriptors and the caller record, and the cockpit's dismissal files.
+fn view_files(s: &Settings) -> Vec<std::path::PathBuf> {
+    let hunk = &s.world.hunk_dir;
+    let hunk_dirs = [hunk.clone(), hunk.join("security-v1")];
+    std::iter::once(s.world.cockpit_state.clone()).chain(hunk_dirs.into_iter().filter(|_| !hunk.as_os_str().is_empty())).filter(|p| !p.as_os_str().is_empty()).collect()
+}
+
 /// The service's own tasks: the heartbeat and the watchers under `watchers/`.
 pub static CORE: &[Task] = &[
+    // Period: an off-box liveness ping, which only the clock can say is due.
     Task { name: heartbeat::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: Heartbeat::boot, cadence_ms: |s| s.heartbeat_secs * 1000, files: |_| vec![], units: |_| vec![], period: Some(|s| s.heartbeat_secs * 1000), effects: &[heartbeat::PING], runners: &[(heartbeat::PING, |e, _, s| e.ping(s))], keys: &[&["SPIRA_RUNTIME_HEARTBEAT_URL", "SPIRA_RUNTIME_HEARTBEAT_SECS"]], build: |s| Heartbeat { interval_ms: s.heartbeat_secs * 1000, ping_deadline_ms: s.ping_deadline_ms() }.registration() },
-    Task { name: pr_notify::NAME, reads: Reads::Only(&["batches/"]), plane: runtime::Plane::Work, signal: &[pr_notify::OPERATOR_NOTE], boot: pr_notify::PrNotify::boot, cadence_ms: |s| s.pr_notify.interval_ms, files: |_| vec![], units: |_| vec![], period: Some(|s| s.pr_notify.interval_ms), effects: &[pr_notify::OBSERVE, pr_notify::OPERATOR_NOTE, pr_notify::PUBLISH, WATCH_PUBLISH], runners: &[(pr_notify::OBSERVE, |e, _, s| e.pr_observe(&s.input)), (pr_notify::PUBLISH, |e, _, s| e.pr_publish(&s.input)), (pr_notify::OPERATOR_NOTE, |e, _, s| e.operator_note(&s.input))], keys: &[&["SPIRA_RUNTIME_PR_NOTIFY_SECS", "SPIRA_PR_DEPLOY_GIVEUP"]], build: |s| s.pr_notify.clone().registration() },
-    Task { name: cr_cadence::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: cr_cadence::CrCadence::boot, cadence_ms: |s| s.cr_cadence.interval_ms, files: |_| vec![], units: |_| vec![], period: Some(|s| s.cr_cadence.interval_ms), effects: &[cr_cadence::OBSERVE, cr_cadence::OPEN, WATCH_PUBLISH], runners: &[(cr_cadence::OBSERVE, |e, _, s| {
+    // Period: a forge poll, which no event on this host announces.
+    Task { name: pr_notify::NAME, reads: Reads::Only(&["batches/"]), plane: runtime::Plane::Work, signal: &[pr_notify::OPERATOR_NOTE], boot: pr_notify::PrNotify::boot, cadence_ms: |s| s.pr_notify.interval_ms, files: land_ref_files, units: |_| vec![], period: Some(|s| s.pr_notify.interval_ms), effects: &[pr_notify::OBSERVE, pr_notify::OPERATOR_NOTE, pr_notify::PUBLISH, WATCH_PUBLISH], runners: &[(pr_notify::OBSERVE, |e, _, s| e.pr_observe(&s.input)), (pr_notify::PUBLISH, |e, _, s| e.pr_publish(&s.input)), (pr_notify::OPERATOR_NOTE, |e, _, s| e.operator_note(&s.input))], keys: &[&["SPIRA_RUNTIME_PR_NOTIFY_SECS", "SPIRA_PR_DEPLOY_GIVEUP"]], build: |s| s.pr_notify.clone().registration() },
+    Task { name: cr_cadence::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: cr_cadence::CrCadence::boot, cadence_ms: |s| s.cr_cadence.interval_ms, files: |s| vec![s.world.run_dir.join("cr")], units: |_| vec![], period: None, effects: &[cr_cadence::OBSERVE, cr_cadence::OPEN, WATCH_PUBLISH], runners: &[(cr_cadence::OBSERVE, |e, _, s| {
         e.watch_track(&s.input);
         e.world.cr_cadence_snapshot(&s.input)
     }), (cr_cadence::OPEN, |e, _, _| e.world.cr_open())], keys: &[&["SPIRA_RUNTIME_CR_CADENCE_SECS", "SPIRA_CR_TZ", "SPIRA_CR_OPEN_HOUR", "SPIRA_CR_STALE_DAYS"]], build: |s| s.cr_cadence.clone().registration() },
-    Task { name: margin_comments::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: margin_comments::MarginComments::boot, cadence_ms: |s| s.sweep_secs * 1000, files: |_| vec![], units: |_| vec![], period: Some(|s| s.sweep_secs * 1000), effects: &[margin_comments::DELIVER, margin_comments::PUBLISH, WATCH_PUBLISH], runners: &[(margin_comments::DELIVER, |e, _, s| e.world.margin_deliver(&s.input)), (margin_comments::PUBLISH, |e, _, s| e.world.margin_publish(&s.input))], keys: &[&["SPIRA_RUNTIME_SWEEP_SECS"]], build: |s| margin_comments::MarginComments { sweep_ms: s.sweep_secs * 1000 }.registration() },
-    Task { name: asks::NAME, reads: Reads::Only(&["planning/", "lifecycle/"]), plane: runtime::Plane::Work, signal: &[], boot: asks::Asks::boot, cadence_ms: |s| s.sweep_secs * 1000, files: |_| vec![], units: |_| vec![], period: Some(|s| s.sweep_secs * 1000), effects: &[asks::OBSERVE, WATCH_PUBLISH], runners: &[(asks::OBSERVE, |e, _, s| {
+    Task { name: margin_comments::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: margin_comments::MarginComments::boot, cadence_ms: |s| s.sweep_secs * 1000, files: |_| vec![], units: |_| vec![], period: None, effects: &[margin_comments::DELIVER, margin_comments::PUBLISH, WATCH_PUBLISH], runners: &[(margin_comments::DELIVER, |e, _, s| e.world.margin_deliver(&s.input)), (margin_comments::PUBLISH, |e, _, s| e.world.margin_publish(&s.input))], keys: &[&["SPIRA_RUNTIME_SWEEP_SECS"]], build: |s| margin_comments::MarginComments { sweep_ms: s.sweep_secs * 1000 }.registration() },
+    Task { name: asks::NAME, reads: Reads::Only(&["planning/", "lifecycle/"]), plane: runtime::Plane::Work, signal: &[], boot: asks::Asks::boot, cadence_ms: |s| s.sweep_secs * 1000, files: design_dirs, units: |_| vec![], period: None, effects: &[asks::OBSERVE, WATCH_PUBLISH], runners: &[(asks::OBSERVE, |e, _, s| {
         e.watch_track(&s.input);
         e.world.asks_snapshot()
     })], keys: &[&["SPIRA_RUNTIME_SWEEP_SECS"]], build: |s| asks::Asks { interval_ms: s.sweep_secs * 1000 }.registration() },
-    Task { name: design_asks::NAME, reads: Reads::Only(&["planning/", "lifecycle/"]), plane: runtime::Plane::Work, signal: &[], boot: design_asks::DesignAsks::boot, cadence_ms: |s| s.design_asks.interval_ms, files: |_| vec![], units: |_| vec![], period: Some(|s| s.design_asks.interval_ms), effects: &[design_asks::OBSERVE, WATCH_PUBLISH], runners: &[(design_asks::OBSERVE, |e, _, s| {
+    Task { name: design_asks::NAME, reads: Reads::Only(&["planning/", "lifecycle/"]), plane: runtime::Plane::Work, signal: &[], boot: design_asks::DesignAsks::boot, cadence_ms: |s| s.design_asks.interval_ms, files: |s| design_dirs(s).into_iter().chain(mail_dirs(s)).collect(), units: |_| vec![], period: None, effects: &[design_asks::OBSERVE, WATCH_PUBLISH], runners: &[(design_asks::OBSERVE, |e, _, s| {
         e.watch_track(&s.input);
         e.world.design_asks_snapshot()
     })], keys: &[&["SPIRA_RUNTIME_DESIGN_ASKS_SECS"]], build: |s| s.design_asks.clone().registration() },
-    Task { name: brain_dirty::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: brain_dirty::BrainDirty::boot, cadence_ms: |s| s.brain_dirty.interval_ms, files: |_| vec![], units: |_| vec![], period: Some(|s| s.brain_dirty.interval_ms), effects: &[brain_dirty::OBSERVE, WATCH_PUBLISH], runners: &[(brain_dirty::OBSERVE, |e, _, s| {
+    Task { name: brain_dirty::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: brain_dirty::BrainDirty::boot, cadence_ms: |s| s.brain_dirty.interval_ms, files: brain_files, units: |_| vec![], period: None, effects: &[brain_dirty::OBSERVE, WATCH_PUBLISH], runners: &[(brain_dirty::OBSERVE, |e, _, s| {
         e.watch_track(&s.input);
         e.world.brain_dirty_snapshot()
     })], keys: &[&["SPIRA_RUNTIME_BRAIN_DIRTY_SECS", "SPIRA_BRAIN_DIRTY_AGE"]], build: |s| s.brain_dirty.clone().registration() },
-    Task { name: writer_grants::NAME, reads: Reads::Undeclarable("the verdict is lc-serve's in-memory writer grants, read with no store call"), plane: runtime::Plane::Work, signal: &[], boot: writer_grants::WriterGrants::boot, cadence_ms: |s| s.writer_grants.interval_ms, files: |_| vec![], units: |_| vec![], period: Some(|s| s.writer_grants.interval_ms), effects: &[writer_grants::OBSERVE, WATCH_PUBLISH], runners: &[(writer_grants::OBSERVE, |e, _, s| {
+    Task { name: writer_grants::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: writer_grants::WriterGrants::boot, cadence_ms: |s| s.writer_grants.interval_ms, files: |s| vec![s.lc_socket.clone()], units: |_| vec![], period: None, effects: &[writer_grants::OBSERVE, WATCH_PUBLISH], runners: &[(writer_grants::OBSERVE, |e, _, s| {
         e.watch_track(&s.input);
         e.world.writer_grants_snapshot()
     })], keys: &[&["SPIRA_RUNTIME_WRITER_GRANTS_SECS"]], build: |s| s.writer_grants.clone().registration() },
-    Task { name: wake_audit::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: wake_audit::WakeAudit::boot, cadence_ms: |s| s.sweep_secs * 1000, files: |_| vec![], units: |_| vec![], period: Some(|s| s.sweep_secs * 1000), effects: &[WATCH_PUBLISH], runners: &[], keys: &[&["SPIRA_RUNTIME_SWEEP_SECS"]], build: |s| wake_audit::WakeAudit { interval_ms: s.sweep_secs * 1000 }.registration() },
+    Task { name: wake_audit::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: wake_audit::WakeAudit::boot, cadence_ms: |s| s.sweep_secs * 1000, files: |_| vec![], units: |_| vec![], period: None, effects: &[WATCH_PUBLISH], runners: &[], keys: &[&["SPIRA_RUNTIME_SWEEP_SECS"]], build: |s| wake_audit::WakeAudit { interval_ms: s.sweep_secs * 1000 }.registration() },
     Task { name: supersede_duty::NAME, reads: Reads::Only(&["lifecycle/", "readiness/"]), plane: runtime::Plane::Work, signal: &[], boot: supersede_duty::SupersedeDuty::boot, cadence_ms: |s| s.supersede_duty.interval_ms, files: |_| vec![], units: |_| vec![], period: None, effects: &[supersede_duty::OBSERVE, supersede_duty::ACT, WATCH_PUBLISH], runners: &[(supersede_duty::OBSERVE, |e, _, s| {
         let asked: supersede_duty::Asked = serde_json::from_str(&s.input).unwrap_or_default();
         e.watch_track(&asked.watch);
@@ -166,19 +246,22 @@ pub static CORE: &[Task] = &[
         e.watch_track(&s.input);
         e.world.claim_count_snapshot()
     })], keys: &[&["SPIRA_RUNTIME_CLAIM_COUNT_SECS", "SPIRA_CLAIM_PAGE_EVERY"]], build: |s| s.claim_count.clone().registration() },
-    Task { name: bead_sweep::NAME, reads: Reads::Only(&["lifecycle/", "readiness/", "planning/"]), plane: runtime::Plane::Work, signal: &[], boot: bead_sweep::BeadSweep::boot, cadence_ms: |s| s.bead_sweep.interval_ms, files: |_| vec![], units: |_| vec![], period: Some(|s| s.bead_sweep.interval_ms), effects: &[bead_sweep::OBSERVE, bead_sweep::REPAIR, WATCH_PUBLISH], runners: &[(bead_sweep::OBSERVE, |e, _, s| {
+    Task { name: bead_sweep::NAME, reads: Reads::Only(&["lifecycle/", "readiness/", "planning/"]), plane: runtime::Plane::Work, signal: &[], boot: bead_sweep::BeadSweep::boot, cadence_ms: |s| s.bead_sweep.interval_ms, files: bead_sweep_files, units: |_| vec![], period: None, effects: &[bead_sweep::OBSERVE, bead_sweep::REPAIR, WATCH_PUBLISH], runners: &[(bead_sweep::OBSERVE, |e, _, s| {
         e.watch_track(&s.input);
         e.world.sweep_snapshot()
     }), (bead_sweep::REPAIR, |e, _, s| e.world.sweep_repair(&s.input))], keys: &[&["SPIRA_RUNTIME_BEAD_SWEEP_SECS", "SPIRA_BEAD_SWEEP_HOLD_MIN", "SPIRA_BEAD_SWEEP_REWORK_MIN", "SPIRA_BEAD_SWEEP_CERT_MIN", "SPIRA_BEAD_SWEEP_WAIT_MIN", "SPIRA_BEAD_SWEEP_BATCH_MIN", "SPIRA_SCOPED_STOP_REVIEW_SECS"]], build: |s| s.bead_sweep.clone().registration() },
-    Task { name: publish_backlog::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: publish_backlog::PublishBacklog::boot, cadence_ms: |s| s.publish_backlog.interval_ms, files: |_| vec![], units: |_| vec![], period: Some(|s| s.publish_backlog.interval_ms), effects: &[publish_backlog::OBSERVE, WATCH_PUBLISH], runners: &[(publish_backlog::OBSERVE, |e, _, s| {
+    Task { name: publish_backlog::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: publish_backlog::PublishBacklog::boot, cadence_ms: |s| s.publish_backlog.interval_ms, files: publish_backlog_files, units: |_| vec![], period: None, effects: &[publish_backlog::OBSERVE, WATCH_PUBLISH], runners: &[(publish_backlog::OBSERVE, |e, _, s| {
         e.watch_track(&s.input);
         e.world.publish_backlog_snapshot()
     })], keys: &[&["SPIRA_RUNTIME_PUBLISH_BACKLOG_SECS", "SPIRA_RUNTIME_PUBLISH_BACKLOG_RECHECK_SECS", "SPIRA_LOCAL_BACKLOG_COUNT", "SPIRA_LOCAL_BACKLOG_AGE"]], build: |s| s.publish_backlog.clone().registration() },
-    Task { name: overrides::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: overrides::Overrides::boot, cadence_ms: |s| s.overrides.interval_ms, files: |_| vec![], units: |_| vec![], period: Some(|s| s.overrides.interval_ms), effects: &[overrides::APPLY, WATCH_PUBLISH], runners: &[(overrides::APPLY, |e, _, s| e.world.overrides_apply(&s.input, &e.overrides_held))], keys: &[&["SPIRA_RUNTIME_OVERRIDES_SECS", "SPIRA_OVERRIDES"]], build: |s| s.overrides.clone().registration() },
+    Task { name: overrides::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: overrides::Overrides::boot, cadence_ms: |s| s.overrides.interval_ms, files: overrides_files, units: |_| vec![a::sentinel_pass::LANDING_UNIT.to_string()], period: None, effects: &[overrides::APPLY, WATCH_PUBLISH], runners: &[(overrides::APPLY, |e, _, s| e.world.overrides_apply(&s.input, &e.overrides_held))], keys: &[&["SPIRA_RUNTIME_OVERRIDES_SECS", "SPIRA_OVERRIDES"]], build: |s| s.overrides.clone().registration() },
     Task { name: readiness_dependents::NAME, reads: Reads::Only(&["lifecycle/"]), plane: runtime::Plane::Work, signal: &[], boot: readiness_dependents::ReadinessDependents::boot, cadence_ms: |s| s.readiness_dependents.interval_ms, files: |_| vec![], units: |_| vec![], period: None, effects: &[readiness_dependents::LOOK, readiness_dependents::RUN], runners: &[(readiness_dependents::LOOK, |e, _, s| e.world.readiness_look(&s.input)), (readiness_dependents::RUN, |e, _, s| e.world.readiness_dependents(&s.input))], keys: &[&["SPIRA_RUNTIME_READINESS_DEPENDENTS_SECS"]], build: |s| s.readiness_dependents.clone().registration() },
-    Task { name: view::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: view::View::boot, cadence_ms: |s| s.view.interval_ms, files: |_| vec![], units: |_| vec![], period: Some(|s| s.view.interval_ms), effects: &[view::OBSERVE, view::FLIP, view::FORGET], runners: &[(view::OBSERVE, |e, _, s| e.world.view_snapshot(&s.input)), (view::FLIP, |e, _, s| e.world.view_flip(&s.input)), (view::FORGET, |e, _, s| e.world.view_forget(&s.input))], keys: &[&["SPIRA_RUNTIME_VIEW_SECS", "SPIRA_VIEW"]], build: |s| s.view.clone().registration() },
+    // Period: the hunk session list is an HTTP answer from the daemon, with no event of its own.
+    Task { name: view::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: view::View::boot, cadence_ms: |s| s.view.interval_ms, files: view_files, units: |_| vec![], period: Some(|s| s.view.interval_ms), effects: &[view::OBSERVE, view::FLIP, view::FORGET], runners: &[(view::OBSERVE, |e, _, s| e.world.view_snapshot(&s.input)), (view::FLIP, |e, _, s| e.world.view_flip(&s.input)), (view::FORGET, |e, _, s| e.world.view_forget(&s.input))], keys: &[&["SPIRA_RUNTIME_VIEW_SECS", "SPIRA_VIEW"]], build: |s| s.view.clone().registration() },
+    // Period: its invariants read systemd unit state, disk and images, which no event announces.
     Task { name: reconciler::NAME, reads: Reads::Only(&["lifecycle/", "readiness/", "batches/", "planning/", "gates/"]), plane: runtime::Plane::Work, signal: &[], boot: reconciler::Reconciler::boot, cadence_ms: |s| s.reconciler.interval_ms, files: |_| vec![], units: |_| vec![], period: Some(|s| s.reconciler.interval_ms), effects: &[reconciler::OBSERVE, reconciler::RECORD, reconciler::REMEDY, reconciler::MAIL], runners: &[(reconciler::OBSERVE, |e, _, s| e.reconcile_observe(&s.input)), (reconciler::RECORD, |e, _, s| e.reconcile_record(&s.input)), (reconciler::REMEDY, |e, k, s| e.reconcile_remedy(k, &s.input)), (reconciler::MAIL, |e, k, s| e.reconcile_mail(k, &s.input))], keys: &[&["SPIRA_RUNTIME_RECONCILER_SECS", "SPIRA_RUNES", "SPIRA_STRANDED_RUNNER_MIN_AGE", "SPIRA_LC_PASSWORD_FILE"], ::reconciler::Config::KEYS], build: |s| s.reconciler.clone().registration() },
-    Task { name: reconciler_flow::NAME, reads: Reads::Only(&["lifecycle/", "planning/"]), plane: runtime::Plane::Work, signal: &[], boot: reconciler_flow::ReconcilerFlow::boot, cadence_ms: |s| s.reconciler_flow.interval_ms, files: |_| vec![], units: |_| vec![], period: Some(|s| s.reconciler_flow.interval_ms), effects: &[reconciler_flow::OBSERVE, reconciler_flow::STATUS, reconciler_flow::MAIL], runners: &[(reconciler_flow::OBSERVE, |e, _, s| e.world.flow_snapshot(&s.input)), (reconciler_flow::STATUS, |e, _, s| e.world.flow_status(&s.input)), (reconciler_flow::MAIL, |e, _, s| e.concierge_note(&s.input))], keys: &[&["SPIRA_RUNTIME_RECONCILER_FLOW_SECS", "SPIRA_FLOW_WINDOW_HOURS", "SPIRA_FLOW_BASELINE_HOURS", "SPIRA_FLOW_GRACE_SECS", "SPIRA_FLOW_UNOBSERVABLE_GRACE_SECS", "SPIRA_FLOW_REWORK_WINDOW_HOURS", "SPIRA_FLOW_SENTINEL_PERIOD_SECS", "SPIRA_RECONCILER_SHADOW_KINDS"]], build: |s| s.reconciler_flow.clone().registration() },
+    // Period: each pass appends the backlog sample its baseline is built from.
+    Task { name: reconciler_flow::NAME, reads: Reads::Only(&["lifecycle/", "planning/"]), plane: runtime::Plane::Work, signal: &[], boot: reconciler_flow::ReconcilerFlow::boot, cadence_ms: |s| s.reconciler_flow.interval_ms, files: |s| vec![s.world.run_dir.join("tsd/.bead-stage-checkpoint-lifecycle.json")], units: |_| vec![], period: Some(|s| s.reconciler_flow.interval_ms), effects: &[reconciler_flow::OBSERVE, reconciler_flow::STATUS, reconciler_flow::MAIL], runners: &[(reconciler_flow::OBSERVE, |e, _, s| e.world.flow_snapshot(&s.input)), (reconciler_flow::STATUS, |e, _, s| e.world.flow_status(&s.input)), (reconciler_flow::MAIL, |e, _, s| e.concierge_note(&s.input))], keys: &[&["SPIRA_RUNTIME_RECONCILER_FLOW_SECS", "SPIRA_FLOW_WINDOW_HOURS", "SPIRA_FLOW_BASELINE_HOURS", "SPIRA_FLOW_GRACE_SECS", "SPIRA_FLOW_UNOBSERVABLE_GRACE_SECS", "SPIRA_FLOW_REWORK_WINDOW_HOURS", "SPIRA_FLOW_SENTINEL_PERIOD_SECS", "SPIRA_RECONCILER_SHADOW_KINDS"]], build: |s| s.reconciler_flow.clone().registration() },
 ];
 
 /// Every family's slice, in boot order. A new family file under `tasks/` joins here.
@@ -354,10 +437,12 @@ mod tests {
         std::fs::write(&map, &text).unwrap();
         let env = [("SPIRA_REPO".to_string(), String::new())].into_iter().collect();
         let reg = spira_config::repos::Registry::new(Some(&text), &env, dir.path());
-        let got = land_ref_files_in(&map, &reg);
+        let got = ref_files_in(&map, &reg, spira_config::repos::landref);
         assert_eq!(got[0], map);
         assert!(got.contains(&repo.join(".git/refs/heads")) && got.contains(&repo.join(".git")), "{got:?}");
-        assert!(land_ref_files_in(&map, &spira_config::repos::Registry::new(None, &env, dir.path())).len() == 1, "no registry, no repositories: only the map");
+        assert!(ref_files_in(&map, &spira_config::repos::Registry::new(None, &env, dir.path()), spira_config::repos::landref).len() == 1, "no registry, no repositories: only the map");
+        let tracking = ref_files_in(&map, &reg, |_, _| Some("origin/main".into()));
+        assert!(tracking.contains(&repo.join(".git/refs/remotes/origin")), "{tracking:?}");
     }
 
     #[test_id(txbybk9)]
@@ -794,8 +879,9 @@ mod tests {
         let only = wake(claim_count::NAME).expect("claim-count declares its reads");
         assert_eq!((only.period_ms, only.min_gap_ms), (None, cadence(claim_count::NAME)));
         let polled = wake(design_asks::NAME).expect("design-asks declares its reads");
-        assert_eq!((polled.period_ms, polled.min_gap_ms), (Some(cadence(design_asks::NAME)), cadence(design_asks::NAME)));
-        assert_eq!(wake(writer_grants::NAME).expect("every row has a wake").period_ms, Some(cadence(writer_grants::NAME)));
+        assert_eq!((polled.period_ms, polled.min_gap_ms), (None, cadence(design_asks::NAME)));
+        assert_eq!(wake(writer_grants::NAME).expect("every row has a wake").period_ms, None);
+        assert_eq!(wake(view::NAME).expect("every row has a wake").period_ms, Some(cadence(view::NAME)));
         assert_eq!(wake(heartbeat::NAME).expect("every row has a wake").period_ms, Some(cadence(heartbeat::NAME)));
         assert!(regs.iter().all(|r| r.wake.is_some()), "a row without a wake keeps its own timer unseen by the engine");
     }
@@ -891,6 +977,158 @@ mod tests {
         for t in e.status().tasks {
             assert_eq!(t.next_due_at, next, "{}", t.name);
         }
+    }
+
+    /// The answer each CORE row's observe gets when nothing in the world has moved.
+    fn idle_answer(effect: &str) -> runtime::Outcome {
+        let far = 4_000_000_000u64;
+        let body = match effect {
+            e if e == cr_cadence::OBSERVE => format!(r#"{{"reviews":[],"due_at":{far},"blocker":null}}"#),
+            e if e == asks::OBSERVE => r#"{"open":[],"moot":[]}"#.into(),
+            e if e == design_asks::OBSERVE => r#"{"failure":null,"asks":"","pages":[]}"#.into(),
+            e if e == brain_dirty::OBSERVE => r#"{"wiki":"","not_repo":false,"dirty":[]}"#.into(),
+            e if e == writer_grants::OBSERVE => r#"{"checked_at":1,"writer":true,"missing":[],"error":null}"#.into(),
+            e if e == supersede_duty::OBSERVE => r#"{"held":[]}"#.into(),
+            e if e == claim_count::OBSERVE => r#"{"rows":[]}"#.into(),
+            e if e == bead_sweep::OBSERVE => r#"{"rows":[],"content":[],"terminal":[],"stops":[],"reserved":[],"carried":[],"pr_repos":[]}"#.into(),
+            e if e == publish_backlog::OBSERVE => r#"{"repos":[]}"#.into(),
+            e if e == pr_notify::OBSERVE => r#"{"repos":[]}"#.into(),
+            e if e == overrides::APPLY => String::new(),
+            e if e == readiness_dependents::LOOK => r#"{"through":1,"keys":[]}"#.into(),
+            e if e == view::OBSERVE => r#"{"seed":false,"live":[],"error":null,"dismissed":{"ids":[],"absent":{}}}"#.into(),
+            e if e == reconciler::OBSERVE => serde_json::to_string(&::reconciler::Observation::default()).unwrap(),
+            e if e == heartbeat::PING => String::new(),
+            _ => return runtime::Outcome::Failed("scripted".into()),
+        };
+        runtime::Outcome::Succeeded(body)
+    }
+
+    fn answer_idle(e: &mut runtime::Engine, asked: &mut u64) {
+        use runtime::Executor;
+        for p in e.pending_effects() {
+            *asked += 1;
+            e.complete(&p.key, idle_answer(&p.spec.name)).unwrap();
+        }
+        e.run_until_idle().unwrap();
+    }
+
+    #[test_id(tro3ej7)]
+    #[test]
+    fn an_idle_hour_of_the_core_rows_runs_none_of_their_observes() {
+        use runtime::ports::Clock;
+        use runtime::Executor;
+        let s = crate::settings::fixture();
+        let periodless: Vec<&str> = CORE.iter().filter(|t| t.period.is_none()).map(|t| t.name).collect();
+        let regs: Vec<Registration> = crate::registrations(&s).into_iter().filter(|r| periodless.contains(&r.name.as_str())).collect();
+        assert_eq!(regs.len(), periodless.len());
+        assert!(periodless.len() > 10, "{periodless:?}");
+        let clock = runtime::ports::VirtualClock::new(0);
+        let changes = std::sync::Arc::new(runtime::changes::ScriptedChanges::default());
+        let mut e = runtime::Engine::open(runtime::MemJournal::new(), std::sync::Arc::new(clock.clone()), regs, 1).unwrap().with_sweep(60_000, changes.clone());
+        changes.set(1);
+        for name in &periodless {
+            let (_, stream, kind) = (CORE.iter().find(|t| t.name == *name).unwrap().boot)();
+            e.start(stream, kind);
+        }
+        let mut asked = 0;
+        e.run_until_idle().unwrap();
+        answer_idle(&mut e, &mut asked);
+        assert!(asked > 0, "the boot ticks asked for nothing, so the quiet below proves nothing");
+        asked = 0;
+        for _ in 0..61 {
+            clock.advance(60_000);
+            e.run_until_idle().unwrap();
+            answer_idle(&mut e, &mut asked);
+        }
+        assert_eq!(asked, 0, "an effect ran in an idle hour");
+        assert!(e.next_timer_at().is_some_and(|at| at >= clock.now_ms()));
+    }
+
+    /// What is wrong with a row that one change to each declared cause does not run once within its `min_gap_ms`.
+    fn run_row_once_per_cause(t: &Task, s: &Settings) -> Vec<String> {
+        use runtime::Executor;
+        let reg = crate::registrations(s).into_iter().find(|r| r.name == t.name).unwrap();
+        let gap = (t.cadence_ms)(s);
+        let clock = runtime::ports::VirtualClock::new(0);
+        let changes = std::sync::Arc::new(runtime::changes::ScriptedChanges::default());
+        let mut e = runtime::Engine::open(runtime::MemJournal::new(), std::sync::Arc::new(clock.clone()), vec![reg], 1).unwrap().with_sweep(60_000, changes.clone());
+        changes.set(1);
+        let (_, stream, kind) = (t.boot)();
+        e.start(stream, kind);
+        let mut asked = 0;
+        e.run_until_idle().unwrap();
+        answer_idle(&mut e, &mut asked);
+        clock.advance(gap);
+        e.run_until_idle().unwrap();
+        answer_idle(&mut e, &mut asked);
+        let mut causes: Vec<(String, runtime::EventKind, &str)> = vec![];
+        for (i, prefix) in t.reads.prefixes().iter().enumerate() {
+            let change = runtime::StoreChanged { rev: 10 + i as u64, keys: vec![format!("{prefix}x")], reload: false };
+            causes.push((format!("store {prefix}"), change.kind(), runtime::event::STORE_STREAM));
+        }
+        for (i, file) in (t.files)(s).iter().enumerate() {
+            let change = runtime::FileChanged { seq: i as u64, paths: vec![file.to_string_lossy().into_owned()], overflow: false };
+            causes.push((format!("file {}", file.display()), change.kind(), runtime::event::FILE_STREAM));
+        }
+        for unit in (t.units)(s) {
+            let ran = runtime::units::UnitRan { handle: runtime::units::UnitHandle::named(&unit), exit: runtime::units::Exit::Code(0), duration_ms: 1 };
+            causes.push((format!("unit {unit}"), ran.event_kind(), runtime::sources::UNITS_STREAM));
+        }
+        let mut problems = vec![];
+        for (n, (what, kind, stream)) in causes.into_iter().enumerate() {
+            let mut observes = 0;
+            e.submit(&format!("cause/{n}"), stream, kind).unwrap();
+            e.run_until_idle().unwrap();
+            clock.advance(gap);
+            e.run_until_idle().unwrap();
+            answer_idle(&mut e, &mut observes);
+            if observes != 1 {
+                problems.push(format!("{}: {what} ran {observes} observes within {gap} ms, not one", t.name));
+            }
+            clock.advance(gap);
+            e.run_until_idle().unwrap();
+            answer_idle(&mut e, &mut observes);
+        }
+        problems
+    }
+
+    /// Settings whose wiki, mail, queue and hunk directories exist, so the declarations that walk or list them have something to find.
+    fn settings_over_a_tree() -> (Settings, testkit::TempDir) {
+        let tree = testkit::TempDir::new("core-causes");
+        for dir in ["wiki/sub/deep", "wiki/.git", "wiki/wiki/projects/p/designs", "mail/box/new", "mail/box/cur", "queue/repo", "run", "hunk/security-v1", "cockpit", "overrides"] {
+            std::fs::create_dir_all(tree.path().join(dir)).unwrap();
+        }
+        let mut s = crate::settings::fixture();
+        let at = |p: &str| tree.path().join(p);
+        (s.world.wiki, s.world.mail, s.world.run_dir, s.world.queue_dir) = (at("wiki"), at("mail"), at("run"), at("queue"));
+        (s.world.hunk_dir, s.world.cockpit_state, s.world.overrides_dir, s.lc_socket) = (at("hunk"), at("cockpit"), at("overrides"), at("lc.sock"));
+        (s, tree)
+    }
+
+    #[test_id(t5avidf)]
+    #[test]
+    fn no_core_row_without_a_period_waits_on_the_store_sweep_alone() {
+        let (s, _tree) = settings_over_a_tree();
+        let event_fed = [margin_comments::NAME, wake_audit::NAME];
+        let bare: Vec<&str> = CORE.iter().filter(|t| t.period.is_none() && t.reads.prefixes().is_empty() && (t.files)(&s).is_empty() && (t.units)(&s).is_empty()).map(|t| t.name).collect();
+        assert_eq!(bare, event_fed, "a row with no period, reads, files or units is woken by nothing but its own events");
+    }
+
+    #[test_id(t6ofsj8)]
+    #[test]
+    fn every_declared_cause_of_a_core_row_wakes_it_once() {
+        let (mut s, _tree) = settings_over_a_tree();
+        for (what, want) in [("the brain's subdirectory", "wiki/sub/deep"), ("a project's designs", "wiki/wiki/projects/p/designs"), ("a mailbox's new", "mail/box/new"), ("a mailbox's cur", "mail/box/cur"), ("a repo's integrations", "queue/repo/integrations"), ("the hunk caller record", "hunk/security-v1")] {
+            assert!(all().any(|t| (t.files)(&s).iter().any(|f| f.ends_with(want))), "no row declares {what}");
+        }
+        s.view.enabled = true;
+        let mut causes = 0;
+        for t in CORE {
+            causes += t.reads.prefixes().len() + (t.files)(&s).len() + (t.units)(&s).len();
+            let problems = run_row_once_per_cause(t, &s);
+            assert!(problems.is_empty(), "{problems:?}");
+        }
+        assert!(causes > 20, "{causes} declared causes");
     }
 
     fn readiness_rig() -> (runtime::Engine, runtime::ports::VirtualClock, std::sync::Arc<runtime::changes::ScriptedChanges>) {
