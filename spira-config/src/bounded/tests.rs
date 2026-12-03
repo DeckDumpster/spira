@@ -277,9 +277,9 @@ fn children_in_joins_every_threads_children_list_and_a_missing_pid_has_none() {
 #[test_id(tlz82we)]
 #[test]
 fn children_reads_only_its_own_task_files_not_the_process_table() {
-    let tasks = std::fs::read_dir("/proc/self/task").unwrap().count() as u64;
+    let tasks = std::fs::read_dir(format!("{}/self/task", system_paths::PROC)).unwrap().count() as u64;
     let before = ports::thread_read_calls().expect("syscr is readable");
     let _ = children(std::process::id());
     let reads = ports::read_calls_since(before).unwrap();
-    assert!(reads <= 2 * tasks + 2, "{reads} reads for {tasks} tasks: a walk of the process table reads every pid");
+    assert!(reads <= 2 * tasks, "{reads} reads for {tasks} tasks: a walk of the process table reads every pid");
 }
