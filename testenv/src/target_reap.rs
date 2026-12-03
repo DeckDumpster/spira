@@ -254,6 +254,6 @@ mod tests {
         let before = ports::thread_read_calls().unwrap();
         assert!(!holder_busy(t.path(), &wt));
         let reads = ports::read_calls_since(before).unwrap();
-        assert!(reads <= 2, "a hold file probe and one directory listing, never the process table: {reads}");
+        assert!(reads <= 2, "a missing hold file and one run-directory listing: {reads}");
     }
 }
