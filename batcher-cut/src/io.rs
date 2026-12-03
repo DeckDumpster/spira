@@ -1556,7 +1556,7 @@ pub fn worktree_reset(repo: &Repo, wt: &Path, at_sha: &str) -> Result<Option<Str
     worktree_reset_with(repo, wt, at_sha, &|| live_round_units(repo))
 }
 
-fn worktree_reset_with(repo: &Repo, wt: &Path, at_sha: &str, live_units: &dyn Fn() -> Result<Vec<String>, String>) -> Result<Option<String>, String> {
+pub fn worktree_reset_with(repo: &Repo, wt: &Path, at_sha: &str, live_units: &dyn Fn() -> Result<Vec<String>, String>) -> Result<Option<String>, String> {
     let _ = run(
         Command::new("git")
             .arg("-C")
@@ -1647,6 +1647,10 @@ fn clear_unregistered(repo: &Repo, wt: &Path, live_units: &dyn Fn() -> Result<Ve
 
 /// Removes the worktree at `wt` with whatever stands in it; nothing there is not an error.
 pub fn worktree_remove(repo: &Repo, wt: &Path) -> Result<(), String> {
+    worktree_remove_with(repo, wt, &|| live_round_units(repo))
+}
+
+pub fn worktree_remove_with(repo: &Repo, wt: &Path, live_units: &dyn Fn() -> Result<Vec<String>, String>) -> Result<(), String> {
     if wt.join(".git").exists() {
         run(
             Command::new("git")
@@ -1664,7 +1668,7 @@ pub fn worktree_remove(repo: &Repo, wt: &Path) -> Result<(), String> {
             .args(["worktree", "prune"]),
         "git worktree prune",
     );
-    clear_unregistered(repo, wt, &|| live_round_units(repo)).map(|_| ())
+    clear_unregistered(repo, wt, live_units).map(|_| ())
 }
 
 /// Is `tip` already an ancestor of the worktree's current HEAD? True for a member reset to

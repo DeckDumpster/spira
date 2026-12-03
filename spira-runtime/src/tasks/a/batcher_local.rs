@@ -3642,8 +3642,10 @@ pub mod edge {
             return Ok("{}".into());
         }
         let tree = image_tree(run, &leg.repo, &leg.image);
-        io::worktree_remove(repo, &tree)?;
-        io::worktree_reset(repo, &tree, &leg.head)?;
+        let units = e.units.as_deref().ok_or("no unit manager configured")?;
+        let live = || runtime::units::live_repo_round_units(units, &repo.name);
+        io::worktree_remove_with(repo, &tree, &live)?;
+        io::worktree_reset_with(repo, &tree, &leg.head, &live)?;
         let log = run.join("worktree").join(super::image_log_name(&leg.repo, &leg.image));
         let argv = vec![testenv, "container".into(), "image".into(), "--tree".into(), tree.display().to_string(), "--keep-log".into(), log.display().to_string()];
         start_scope(e, super::NAME, &leg.unit, argv, vars, None)
@@ -3656,7 +3658,8 @@ pub mod edge {
 
     pub fn remove_image_tree(e: &Effects, repo: &batcher_cut::io::Repo, run: &Path, leg: &Leg) -> Result<String, String> {
         if !unit_running(e, super::NAME, &leg.unit)? {
-            io::worktree_remove(repo, &image_tree(run, &leg.repo, &leg.image))?;
+            let units = e.units.as_deref().ok_or("no unit manager configured")?;
+            io::worktree_remove_with(repo, &image_tree(run, &leg.repo, &leg.image), &|| runtime::units::live_repo_round_units(units, &repo.name))?;
             if !leg.log.is_empty() {
                 remove_log(&run.join("worktree").join(&leg.log))?;
             }
