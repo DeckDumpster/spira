@@ -424,9 +424,90 @@ fn t5_a_closed_pr_of_an_operator_batch_is_reconciled() {
 
 #[test_id(tzn3uv5)]
 #[test]
-fn t5_a_merged_pr_of_a_concierge_batch_is_left_alone() {
+fn t5_a_merged_pr_of_a_concierge_batch_is_reconciled() {
     let (_, acts) = decide(&Carry::default(), &operator_batch("concierge", PrState::Merged, Check::None));
-    assert_eq!(acts, Vec::<Act>::new());
+    assert_eq!(reconcile_keys(&acts), ["batch-7"], "{acts:?}");
+}
+
+#[test_id(tnrxdm3)]
+#[test]
+fn t5_a_closed_pr_of_a_concierge_batch_is_reconciled() {
+    let (_, acts) = decide(&Carry::default(), &operator_batch("concierge", PrState::Closed, Check::None));
+    assert_eq!(reconcile_keys(&acts), ["batch-7"], "{acts:?}");
+}
+
+#[test_id(thck4pn)]
+#[test]
+fn a_merged_concierge_batch_owed_a_flip_gets_the_reconcile_leg() {
+    let mut snap = operator_batch("concierge", PrState::Merged, Check::None);
+    snap.repos.get_mut("spira").unwrap().open_batch.as_mut().unwrap().flip = Flip::VerdictPass;
+    let (_, acts) = decide(&Carry::default(), &snap);
+    assert_eq!(effects(&acts), [RECONCILE], "{acts:?}");
+}
+
+/// Runs `read_forge` with a recording forge: pr-state answers `pr`, check-status answers `status`.
+fn forge_reads(pr: &str, status: &str, flip: FlipRecord, rc: Option<&RepoCarry>) -> (Vec<String>, PrState, Check) {
+    let seen = std::cell::RefCell::new(vec![]);
+    let forge = |verb: &str, _: &[&str]| -> Result<String, String> {
+        seen.borrow_mut().push(verb.to_string());
+        Ok(if verb == "pr-state" { pr } else { status }.to_string())
+    };
+    let (state, check) = read_forge(&forge, &mut batch(), &flip, "queue", rc).unwrap();
+    (seen.into_inner(), state, check)
+}
+
+#[test_id(tyipy77)]
+#[test]
+fn a_merged_pr_with_no_flip_owed_reads_pr_state_only() {
+    let (seen, state, _) = forge_reads("MERGED", "green\n", FlipRecord::default(), None);
+    assert_eq!(seen, ["pr-state"]);
+    assert_eq!(state, PrState::Merged);
+}
+
+#[test_id(tm8sr02)]
+#[test]
+fn a_batch_the_task_saw_end_or_settled_reads_no_forge() {
+    for rc in [RepoCarry { ended: Some("batch-7:3".into()), ended_state: PrState::Closed, ..RepoCarry::default() }, RepoCarry { settled: Some("batch-7:3".into()), ..RepoCarry::default() }] {
+        let (seen, ..) = forge_reads("OPEN", "green\n", FlipRecord::default(), Some(&rc));
+        assert_eq!(seen, Vec::<String>::new(), "{rc:?}");
+    }
+    let (_, state, _) = forge_reads("OPEN", "", FlipRecord::default(), Some(&RepoCarry { ended: Some("batch-7:3".into()), ended_state: PrState::Closed, ..RepoCarry::default() }));
+    assert_eq!(state, PrState::Closed);
+}
+
+#[test_id(tfkier3)]
+#[test]
+fn a_batch_the_task_ended_on_another_version_is_read_again() {
+    let rc = RepoCarry { ended: Some("batch-7:2".into()), ended_state: PrState::Closed, ..RepoCarry::default() };
+    assert_eq!(forge_reads("OPEN", "pending\n", FlipRecord::default(), Some(&rc)).0, ["pr-state", "check-status"]);
+}
+
+#[test_id(tmgwm18)]
+#[test]
+fn a_merged_pr_with_a_flip_owed_reads_both() {
+    let owed = FlipRecord { owed: true, ..FlipRecord::default() };
+    assert_eq!(forge_reads("MERGED", "green\n", owed, None).0, ["pr-state", "check-status"]);
+    let rerun = FlipRecord { rerun: true, ..FlipRecord::default() };
+    assert_eq!(forge_reads("CLOSED", "red\n", rerun, None).0, ["pr-state", "check-status"]);
+}
+
+#[test_id(t7sc5tw)]
+#[test]
+fn an_open_pr_reads_both() {
+    assert_eq!(forge_reads("OPEN", "pending\n", FlipRecord::default(), None).0, ["pr-state", "check-status"]);
+}
+
+#[test_id(tn8an9k)]
+#[test]
+fn an_ended_concierge_batch_is_reconciled_once_and_its_next_probe_reads_no_forge() {
+    let mut r = rig(1, operator_batch("concierge", PrState::Merged, Check::None));
+    assert_eq!(inputs(&r, RECONCILE).len(), 1, "{:?}", r.requested());
+    again(&mut r, 1);
+    let probe_input = r.requested().iter().rev().find(|q| q.name == OBSERVE).map(|q| q.input.clone()).expect("the probe was asked again");
+    let carry: Carry = serde_json::from_str(&probe_input).unwrap();
+    let rc = &carry.repos["spira"];
+    assert_eq!(rc.ended.as_deref(), Some("batch-7:3"));
+    assert_eq!(forge_reads("MERGED", "green\n", FlipRecord::default(), Some(rc)).0, Vec::<String>::new());
 }
 
 #[test_id(tfqk7xu)]
