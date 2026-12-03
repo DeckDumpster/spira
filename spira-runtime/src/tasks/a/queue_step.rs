@@ -1479,7 +1479,7 @@ mod waits_tests {
     #[test]
     fn a_judging_leg_is_a_wait_on_its_unit_since_the_leg_started() {
         let rc = RepoCarry { state: State::Judging, leg: Some("unit-1".into()), leg_at_ms: T0 - 5_000, batch: Some("b1:2".into()), ..RepoCarry::default() };
-        let carry = Carry { repos: [("pokedumpster".to_string(), rc)].into() };
+        let carry = Carry { repos: [("pokedumpster".to_string(), rc)].into(), ..Carry::default() };
         let s = snap(Repo { open_batch: Some(batch("batcher", true)), pr_state: PrState::Open, check: Check::Red, ..Repo::default() });
         let w = waits_of(&decide_at(&carry, &s, T0).0);
         assert_eq!((w[0].on.as_str(), w[0].id.as_str(), w[0].since_ms, w[0].ends_by.as_str()), ("unit", "unit-1", Some(T0 - 5_000), "verdict leg unit.ran"));
@@ -1520,13 +1520,13 @@ mod waits_tests {
             snap(Repo { publish_rec: Some(PublishRec { pr: 7, head: "h".into(), branch: "p".into() }), publish_check: Check::Pending, ..Repo::default() }),
             snap(Repo::default()),
         ];
-        let judging = Carry { repos: [("pokedumpster".to_string(), RepoCarry { state: State::Judging, leg: Some("u".into()), leg_at_ms: T0 - 1, ..RepoCarry::default() })].into() };
-        let (a, b) = (decide_at(&judging, &cases[3], T0), decide_at(&Carry { repos: [("pokedumpster".to_string(), RepoCarry { waiting: Some(stale.clone()), ..judging.repos["pokedumpster"].clone() })].into() }, &cases[3], T0));
+        let judging = Carry { repos: [("pokedumpster".to_string(), RepoCarry { state: State::Judging, leg: Some("u".into()), leg_at_ms: T0 - 1, ..RepoCarry::default() })].into(), ..Carry::default() };
+        let (a, b) = (decide_at(&judging, &cases[3], T0), decide_at(&Carry { repos: [("pokedumpster".to_string(), RepoCarry { waiting: Some(stale.clone()), ..judging.repos["pokedumpster"].clone() })].into(), ..Carry::default() }, &cases[3], T0));
         assert_eq!((a.1, a.0.repos["pokedumpster"].state), (b.1, b.0.repos["pokedumpster"].state));
         for s in &cases {
-            let held = Carry { repos: [("pokedumpster".to_string(), RepoCarry { waiting: Some(stale.clone()), ..RepoCarry::default() })].into() };
+            let held = Carry { repos: [("pokedumpster".to_string(), RepoCarry { waiting: Some(stale.clone()), ..RepoCarry::default() })].into(), ..Carry::default() };
             let (with, acts_with) = decide_at(&held, s, T0);
-            let (without, acts_without) = decide_at(&Carry { repos: [("pokedumpster".to_string(), RepoCarry::default())].into() }, s, T0);
+            let (without, acts_without) = decide_at(&Carry { repos: [("pokedumpster".to_string(), RepoCarry::default())].into(), ..Carry::default() }, s, T0);
             assert_eq!(acts_with, acts_without);
             let (a, b) = (with.repos.get("pokedumpster").cloned().unwrap_or_default(), without.repos.get("pokedumpster").cloned().unwrap_or_default());
             assert_eq!((a.state, a.batch, a.waiting), (b.state, b.batch, b.waiting));
