@@ -401,6 +401,7 @@ drain_ttl = 1800
 loom_tick = 5
 strand_grace = 900
 testenv_run_scope = false
+build_cpu_weight = 20
 
 [renamed]
 "persona.maechen" = "persona.mimir" # ffx-ok
