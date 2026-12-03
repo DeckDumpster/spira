@@ -2956,6 +2956,9 @@ mod abandon_tests {
     #[test_id(tt3bl4e)]
     #[test]
     fn an_integration_probes_output_is_kept_under_the_round_and_survives_the_spool() {
+        let conf_dir = testkit::TempDir::new("vm-conf");
+        let conf = spira_config::process::fixture_toml(conf_dir.path(), &[]);
+        let _conf = testkit::env(&[("SPIRA_TOML", conf.to_str())]);
         let d = testkit::TempDir::new("vm-probe-kept");
         let env = lifecycle_tests_env(d.path());
         let repo = repo(d.path());
@@ -3027,6 +3030,9 @@ mod abandon_tests {
     #[test_id(twz0ph4)]
     #[test]
     fn a_job_launch_starts_the_serving_round_vm_once_and_never_a_second() {
+        let conf_dir = testkit::TempDir::new("vm-conf");
+        let conf = spira_config::process::fixture_toml(conf_dir.path(), &[]);
+        let _conf = testkit::env(&[("SPIRA_TOML", conf.to_str())]);
         let d = testkit::TempDir::new("vm-launch-serves");
         let env = lifecycle_tests_env(d.path());
         let repo = repo(d.path());
@@ -3098,6 +3104,9 @@ mod abandon_tests {
     #[test_id(t7995qo)]
     #[test]
     fn an_attribution_corpus_rerun_that_ends_records_an_incomplete_verdict_before_any_probe() {
+        let conf_dir = testkit::TempDir::new("vm-conf");
+        let conf = spira_config::process::fixture_toml(conf_dir.path(), &[]);
+        let _conf = testkit::env(&[("SPIRA_TOML", conf.to_str())]);
         let d = testkit::TempDir::new("vm-rerun-verdict");
         let env = lifecycle_tests_env(d.path());
         let repo = repo(d.path());
