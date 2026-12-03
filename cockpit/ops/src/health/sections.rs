@@ -53,11 +53,15 @@ pub fn sentinel_armed(snap: &Snapshot) -> Option<bool> {
 }
 
 fn lifecycle_line(snap: &Snapshot) -> Option<String> {
-    let age = snap.get("SP_LC_STALE_S").and_then(|v| v.parse::<i64>().ok()).filter(|n| *n > 0)?;
+    let age = match snap.get("SP_LC_STALE_S")? {
+        "?" => "?".to_string(),
+        v => v.parse::<i64>().ok().filter(|n| *n > 0)?.to_string(),
+    };
+    let secs = if age == "?" { "" } else { "s" };
     Some(if snap.get("SP_LC_NOT_RUNNING") == Some("1") {
-        format!(" {DIM}lifecycle{RST}  {BAD}store not running{RST}, data from {age}s ago")
+        format!(" {DIM}lifecycle{RST}  {BAD}store not running{RST}, data from {age}{secs} ago")
     } else {
-        format!(" {DIM}lifecycle{RST}  {BAD}STALE {age}s{RST} — last good read, the store did not answer")
+        format!(" {DIM}lifecycle{RST}  {BAD}STALE {age}{secs}{RST} — last good read, the store did not answer")
     })
 }
 
@@ -1275,6 +1279,9 @@ mod tests {
         assert!(line("SP_LC_STALE_S=14\nSP_LC_NOT_RUNNING=1\n").contains("store not running") && line("SP_LC_STALE_S=14\nSP_LC_NOT_RUNNING=1\n").contains("data from 14s ago"));
         assert!(line("SP_LC_STALE_S=14\n").contains("STALE 14s"), "a fault keeps its text");
         assert_eq!(line("SP_LC_STALE_S=0\nSP_LC_NOT_RUNNING=1\n"), "", "no stale read, nothing to say");
+        let unknown = line("SP_LC_STALE_S=?\n");
+        assert!(unknown.contains("STALE ?") && !unknown.contains("?s"), "an unknown time says so: {unknown}");
+        assert!(line("SP_LC_STALE_S=?\nSP_LC_NOT_RUNNING=1\n").contains("store not running"));
     }
 
     // covers: UC-cockpit-observability-25

@@ -106,29 +106,50 @@ pub(super) struct Markers {
     pub not_running: bool,
     /// A marker was caught between its creation and its content, so this listing is not to be kept.
     pub unsettled: bool,
+    /// A counted marker has no usable time of its last good read.
+    pub stale_unknown: bool,
+    /// The earliest moment a counted marker passes `READ_FORGOTTEN_SECS`: the listing is stale from then.
+    pub recheck_at: Option<i64>,
 }
+
+/// How long a cached read no read has rewritten is kept, and counted.
+pub(super) const READ_FORGOTTEN_SECS: i64 = 600;
+const EPOCH_FLOOR: i64 = 1_000_000_000;
 
 fn mtime_secs(path: &std::path::Path) -> Option<i64> {
     let t = std::fs::metadata(path).ok()?.modified().ok()?;
     Some(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64)
 }
 
-/// One listing of `dir`. A stale snapshot's age runs from the last good read's own file, since the
-/// marker is rewritten in place; with that file gone, from the age the marker recorded.
-pub(super) fn markers(dir: &std::path::Path) -> Markers {
+/// One listing of `dir` at `now`. A stale snapshot's age runs from the last good read's own file, since the
+/// marker is rewritten in place; with that file gone, from the age the marker recorded. A marker no
+/// read has rewritten for `READ_FORGOTTEN_SECS` is not counted.
+pub(super) fn markers(dir: &std::path::Path, now: i64) -> Markers {
     let mut found = Markers::default();
     for path in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()) {
-        match path.extension().and_then(|x| x.to_str()) {
-            Some("not-running") => found.not_running = true,
-            Some("stale") => {
-                let Some(age) = std::fs::read_to_string(&path).ok().and_then(|t| t.trim().parse::<i64>().ok()) else {
-                    found.unsettled = true;
-                    continue;
-                };
-                let Some(since) = mtime_secs(&path.with_extension("json")).or_else(|| Some(mtime_secs(&path)? - age)) else { continue };
-                found.stale_since = Some(found.stale_since.map_or(since, |s| s.min(since)));
+        let kind = path.extension().and_then(|x| x.to_str());
+        if !matches!(kind, Some("not-running" | "stale")) {
+            continue;
+        }
+        let touched = mtime_secs(&path);
+        if touched.is_some_and(|t| t < now - READ_FORGOTTEN_SECS) {
+            continue;
+        }
+        if kind == Some("not-running") {
+            found.not_running = true;
+        } else {
+            let Some(age) = std::fs::read_to_string(&path).ok().and_then(|t| t.trim().parse::<i64>().ok()) else {
+                found.unsettled = true;
+                continue;
+            };
+            match mtime_secs(&path.with_extension("json")).or_else(|| Some(touched? - age)).filter(|s| *s >= EPOCH_FLOOR) {
+                Some(since) => found.stale_since = Some(found.stale_since.map_or(since, |s| s.min(since))),
+                None => found.stale_unknown = true,
             }
-            _ => {}
+        }
+        if let Some(t) = touched {
+            let at = t + READ_FORGOTTEN_SECS;
+            found.recheck_at = Some(found.recheck_at.map_or(at, |r| r.min(at)));
         }
     }
     found
@@ -217,9 +238,13 @@ fn digest(s: &str) -> String {
 }
 
 fn forget_old_reads(prefix: &str) {
-    for dir in [cache_dir(), cache_dir().join("live")] {
+    forget_old_reads_in(&cache_dir(), prefix);
+}
+
+fn forget_old_reads_in(cache: &std::path::Path, prefix: &str) {
+    for dir in [cache.to_path_buf(), cache.join("live")] {
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-            let old = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|a| a.as_secs() > 600);
+            let old = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|a| a.as_secs() as i64 > READ_FORGOTTEN_SECS);
             if old && e.file_name().to_string_lossy().starts_with(prefix) {
                 let _ = std::fs::remove_file(e.path());
             }
@@ -254,9 +279,7 @@ pub fn state_index_of(ids: &[String]) -> Option<HashMap<String, Row>> {
     for csv in id_chunks(ids) {
         all.extend(read_rows(&format!("ids-{}", digest(&csv)), &["list", "--ids", &csv])?);
     }
-    if store_view::shared().is_none() {
-        forget_old_reads("ids-");
-    }
+    forget_old_reads("ids-");
     Some(all)
 }
 
@@ -306,6 +329,45 @@ mod tests {
         fn drop(&mut self) {
             self.0.store(true, std::sync::atomic::Ordering::Relaxed);
         }
+    }
+
+    fn aged(path: &std::path::Path, secs_ago: i64) {
+        let at = std::time::SystemTime::now() - Duration::from_secs(secs_ago as u64);
+        std::fs::File::options().write(true).open(path).unwrap().set_modified(at).unwrap();
+    }
+
+    #[test_id(t3ly9f1)]
+    #[test]
+    fn forgotten_reads_of_a_prefix_are_swept_and_fresh_ones_and_other_prefixes_kept() {
+        let dir = testkit::TempDir::new("lc-markers");
+        std::fs::create_dir(dir.path().join("live")).unwrap();
+        let old = ["ids-a.json", "ids-a.stale", "ids-a.fails", "live/ids-a.json"];
+        for f in old.iter().chain(&["ids-new.json", "hold-x.json"]) {
+            std::fs::write(dir.path().join(f), "1").unwrap();
+        }
+        for f in old.iter().chain(&["hold-x.json"]) {
+            aged(&dir.path().join(f), READ_FORGOTTEN_SECS + 1);
+        }
+        forget_old_reads_in(dir.path(), "ids-");
+        for f in old {
+            assert!(!dir.path().join(f).exists(), "{f} should be swept");
+        }
+        assert!(dir.path().join("ids-new.json").exists() && dir.path().join("hold-x.json").exists());
+    }
+
+    #[test_id(tihlbw1)]
+    #[test]
+    fn a_counted_marker_without_a_usable_time_is_unknown_and_a_forgotten_one_is_not_counted() {
+        let dir = testkit::TempDir::new("lc-markers");
+        let now = 1_800_000_000;
+        std::fs::write(dir.path().join("k.stale"), "9999999999").unwrap();
+        aged(&dir.path().join("k.stale"), 0);
+        let real_now = mtime_secs(&dir.path().join("k.stale")).unwrap();
+        let m = markers(dir.path(), real_now);
+        assert!(m.stale_unknown && m.stale_since.is_none(), "age exceeds the marker's own mtime: {m:?}");
+        assert_eq!(m.recheck_at, Some(real_now + READ_FORGOTTEN_SECS));
+        let m = markers(dir.path(), real_now + READ_FORGOTTEN_SECS + 1);
+        assert_eq!(m, Markers::default(), "forgotten: {m:?} (now {now})");
     }
 
     #[test_id(t0qp6d0)]
