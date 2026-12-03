@@ -285,6 +285,8 @@ struct Ticking {
     /// Prefixes of the keys heard since the row's previous tick, and those heard before the sweep's own tick.
     heard: BTreeSet<String>,
     sweep_heard: BTreeSet<String>,
+    /// Declared files heard since the task's previous tick: the delivery its next run carries.
+    pending_files: BTreeSet<String>,
 }
 
 struct Held {
@@ -407,6 +409,18 @@ pub struct Engine {
 }
 
 impl Ticking {
+    /// Arms the tick for what the subscription heard: the first thing heard sets when the one delivery runs, and what arrives before then joins it.
+    fn arm(&mut self, now: u64) {
+        if self.stream.is_none() || self.signal_at.is_some() {
+            return;
+        }
+        let ready = match self.wake.delivery {
+            Delivery::AtOnce => now,
+            Delivery::Batch { window_ms } => now.saturating_add(window_ms),
+        };
+        self.signal_at = Some(ready.max(self.last_tick_at.saturating_add(self.wake.min_gap_ms)));
+    }
+
     fn pending_at(&self) -> Option<u64> {
         self.signal_at.into_iter().chain(self.due_at).min()
     }
@@ -489,7 +503,7 @@ impl Engine {
     /// for an outcome and the schedule rows not yet fired. No event is replayed.
     pub fn open_with(journal: Arc<dyn Journal>, clock: Arc<dyn Clock>, regs: Vec<Registration>, seed: u64, retry: BootRetry) -> Result<Self> {
         let codecs = regs.iter().filter_map(|r| r.rows.map(|c| (r.name.clone(), c))).collect();
-        let ticking = regs.iter().filter_map(|r| r.wake.clone().map(|wake| (r.name.clone(), Ticking { wake, stream: None, tag: String::new(), body: String::new(), last_tick_at: 0, last_rev: None, signal_at: None, due_at: None, sweep_run: None, sweep_from: None, sweep_at_rev: None, held: None, heard: BTreeSet::new(), sweep_heard: BTreeSet::new() }))).collect();
+        let ticking = regs.iter().filter_map(|r| r.wake.clone().map(|wake| (r.name.clone(), Ticking { wake, stream: None, tag: String::new(), body: String::new(), last_tick_at: 0, last_rev: None, signal_at: None, due_at: None, sweep_run: None, sweep_from: None, sweep_at_rev: None, held: None, heard: BTreeSet::new(), sweep_heard: BTreeSet::new(), pending_files: BTreeSet::new() }))).collect();
         let mut e = Engine {
             journal,
             clock,
@@ -708,7 +722,7 @@ impl Engine {
                     last_fired_at: t.and_then(|t| t.fired_at),
                     last_due_at: t.and_then(|t| t.due_at),
                     lag_ms: t.and_then(|t| Some(t.fired_at?.saturating_sub(t.due_at?))),
-                    next_due_at: rows.iter().filter(|row| interests.contains(&row.kind.tag.as_str())).map(|row| row.at).chain(self.ticking.get(&r.name).filter(|t| t.stream.is_some()).and_then(|t| t.pending_at())).chain(self.ticking.get(&r.name).filter(|t| !t.wake.polls).and_then(|_| self.sweep.as_ref().map(|w| w.at))).min(),
+                    next_due_at: rows.iter().filter(|row| interests.contains(&row.kind.tag.as_str())).map(|row| row.at).chain(self.ticking.get(&r.name).filter(|t| t.stream.is_some()).and_then(|t| t.pending_at())).chain(self.ticking.get(&r.name).filter(|t| t.wake.period_ms.is_none()).and_then(|_| self.sweep.as_ref().map(|w| w.at))).min(),
                     observed_at: t.and_then(|t| t.observed_at),
                     last_outcome: t.and_then(|t| t.outcome),
                     last_failure: t.and_then(|t| t.failure.clone()),
@@ -1012,8 +1026,8 @@ impl Engine {
             return;
         }
         let now = self.clock.now_ms();
-        if let Some(t) = self.ticking.get_mut(name).filter(|t| t.stream.is_some() && !t.wake.polls && t.signal_at.is_none()) {
-            t.signal_at = Some(now.max(t.last_tick_at.saturating_add(t.wake.min_gap_ms)));
+        if let Some(t) = self.ticking.get_mut(name).filter(|t| t.wake.period_ms.is_none()) {
+            t.arm(now);
         }
     }
 
@@ -1212,7 +1226,7 @@ impl Engine {
                     if self.sweep.is_some() {
                         if let Some(t) = self.ticking.get_mut(handler).filter(|t| t.stream.as_ref() == Some(&ev.stream) && t.tag == kind.tag) {
                             t.body = kind.body.clone();
-                            if !t.wake.polls {
+                            if t.wake.period_ms.is_none() {
                                 continue;
                             }
                         }
@@ -1273,9 +1287,9 @@ impl Engine {
     }
 
     /// The tick of a task that declared its reads, when `ev` is it: what the engine remembers of the run.
-    fn note_tick(&mut self, name: &str, ev: &Event) {
+    fn note_tick(&mut self, name: &str, ev: &Event) -> Vec<String> {
         if self.sweep.is_none() || self.boot_tags.get(&ev.stream.0) != Some(&ev.kind.tag) {
-            return;
+            return Vec::new();
         }
         let (now, rev) = (self.clock.now_ms(), self.sweep.as_ref().and_then(|w| w.changes.rev()));
         if let Some(t) = self.ticking.get_mut(name) {
@@ -1286,7 +1300,9 @@ impl Engine {
             t.tag = ev.kind.tag.clone();
             (t.last_tick_at, t.last_rev, t.signal_at, t.due_at) = (now, rev, None, None);
             t.heard.clear();
+            return std::mem::take(&mut t.pending_files).into_iter().collect();
         }
+        Vec::new()
     }
 
     /// A `store.changed` arms the tick of each task that reads a key it names.
@@ -1311,12 +1327,34 @@ impl Engine {
                     settled.push(name.clone());
                 }
             }
-            if t.stream.is_some() && hit && t.signal_at.is_none() {
-                t.signal_at = Some(now.max(t.last_tick_at.saturating_add(t.wake.min_gap_ms)));
+            if hit {
+                t.arm(now);
             }
         }
         for name in settled {
             self.report_sweep_found(&name);
+        }
+    }
+
+    /// A `file.changed` arms the tick of each task that declared a path it names, or the directory holding it.
+    /// An overflow arms every task that declared files, and delivers each its declared files.
+    fn wake_on_file(&mut self, ev: &Event) {
+        if self.sweep.is_none() {
+            return;
+        }
+        let Some(change) = FileChanged::parse(&ev.kind.body) else { return };
+        let now = self.clock.now_ms();
+        for t in self.ticking.values_mut() {
+            let hits: Vec<String> = if change.overflow {
+                t.wake.files.iter().map(|f| f.to_string_lossy().into_owned()).collect()
+            } else {
+                change.paths.iter().filter(|p| t.wake.files.iter().any(|f| declares(f, p))).cloned().collect()
+            };
+            if hits.is_empty() {
+                continue;
+            }
+            t.pending_files.extend(hits);
+            t.arm(now);
         }
     }
 
@@ -1371,7 +1409,7 @@ impl Engine {
             let t = &self.ticking[&name];
             let moved = rev.is_some() && rev != t.last_rev;
             let carried = self.pending.values().any(|p| p.task == name);
-            if !woken.contains(&name) && !t.wake.polls && t.stream.is_some() && t.signal_at.is_none() && t.due_at.is_none() && moved && !carried && now >= t.last_tick_at.saturating_add(t.wake.min_gap_ms) {
+            if !woken.contains(&name) && t.wake.period_ms.is_none() && t.stream.is_some() && t.signal_at.is_none() && t.due_at.is_none() && moved && !carried && now >= t.last_tick_at.saturating_add(t.wake.min_gap_ms) {
                 self.wake_tick(&name, Wake::Sweep, now);
                 fired += 1;
             }
@@ -1425,6 +1463,9 @@ impl Engine {
         }
         if ev.kind.tag == STORE_CHANGED {
             self.wake_on_change(ev);
+        }
+        if ev.kind.tag == FILE_CHANGED {
+            self.wake_on_file(ev);
         }
         let offered = if self.poison_seen.contains(&ev.stream) {
             self.park(ev);
@@ -1513,7 +1554,7 @@ impl Engine {
             self.marker.set(&Mark { event: ev.id.clone(), handler: name.to_string(), stream: ev.stream.clone(), stalls })?;
             drop(step);
             let now = self.clock.now_ms();
-            self.note_tick(name, ev);
+            let delivered = self.note_tick(name, ev);
             let (wake, began_run) = self.wake_of(&ev.id);
             let t = self.tracks.entry(name.to_string()).or_default();
             (t.fired_at, t.due_at) = (Some(now), Some(ev.at));
@@ -1521,7 +1562,7 @@ impl Engine {
                 *t.runs_by_wake.entry(wake.as_str().into()).or_default() += 1;
             }
             self.busy.enter();
-            let ctx = Ctx::with(ev.at, mix(self.seed, &[&ev.id.0, name]), self.seq, Wide::default());
+            let ctx = Ctx::with(ev.at, mix(self.seed, &[&ev.id.0, name]), self.seq, Wide::default()).with_delivered(delivered);
             let began = Instant::now();
             let view = &self.projection;
             let step = self.steps.enter("handler", name);
@@ -2376,7 +2417,7 @@ mod tests {
     }
 
     fn woken(name: &'static str, reads: &[&'static str], polls: bool, min_gap_ms: u64, dues: &[u64], act: bool) -> Registration {
-        Registration::new(name, Poller { tag: name, act, dues: dues.to_vec() }).with_wake(crate::event::Wake { reads: reads.to_vec(), min_gap_ms, polls })
+        Registration::new(name, Poller { tag: name, act, dues: dues.to_vec() }).with_wake(crate::event::Wake { reads: reads.to_vec(), min_gap_ms, period_ms: polls.then_some(30_000), ..Default::default() })
     }
 
     fn started(regs: Vec<Registration>, clock: &VirtualClock, changes: &Arc<crate::changes::ScriptedChanges>) -> Engine {
@@ -2606,6 +2647,163 @@ mod tests {
         assert_eq!(e.status().tasks[0].next_due_at, e.next_timer_at());
     }
 
+    /// A tick that re-arms itself every 30 s and records what its run was delivered.
+    struct Looker {
+        tag: &'static str,
+        seen: Arc<std::sync::Mutex<Vec<Vec<String>>>>,
+    }
+
+    impl Handler for Looker {
+        fn interests(&self) -> &[EventKindTag] {
+            std::slice::from_ref(&self.tag)
+        }
+        fn handle(&self, ctx: &Ctx, _: &Projection, ev: &Event) -> Vec<Command> {
+            self.seen.lock().unwrap().push(ctx.delivered().to_vec());
+            vec![Command::Timer { at: ev.at + 30_000, kind: EventKind::new(self.tag, "again") }]
+        }
+    }
+
+    type Seen = Arc<std::sync::Mutex<Vec<Vec<String>>>>;
+
+    fn watching(name: &'static str, files: &[&str], period_ms: Option<u64>, min_gap_ms: u64, delivery: Delivery) -> (Registration, Seen) {
+        let seen = Seen::default();
+        let wake = crate::event::Wake { files: files.iter().map(Into::into).collect(), min_gap_ms, period_ms, delivery, ..Default::default() };
+        (Registration::new(name, Looker { tag: name, seen: seen.clone() }).with_wake(wake), seen)
+    }
+
+    fn file_changed(e: &mut Engine, seq: u64, paths: &[&str], overflow: bool) {
+        let c = FileChanged { seq, paths: paths.iter().map(|p| p.to_string()).collect(), overflow };
+        e.submit(&format!("file/{seq}"), FILE_STREAM, c.kind()).unwrap();
+    }
+
+    #[test_id(t6g2ygf)]
+    #[test]
+    fn a_task_with_files_and_no_period_runs_no_tick_because_time_passed() {
+        for (period, want_idle) in [(None, true), (Some(30_000), false)] {
+            let (clock, changes) = quiet();
+            let (reg, seen) = watching("a", &["d"], period, 0, Delivery::AtOnce);
+            let mut e = started(vec![reg], &clock, &changes);
+            for _ in 0..60 {
+                clock.advance(60_000);
+                e.run_until_idle().unwrap();
+            }
+            let ticks = seen.lock().unwrap().len();
+            assert_eq!(ticks == 1, want_idle, "period {period:?} ran {ticks} ticks in an hour");
+        }
+    }
+
+    #[test_id(t9o2n9x)]
+    #[test]
+    fn a_file_change_wakes_exactly_the_tasks_declaring_the_path_or_its_directory_once_per_turn() {
+        let (clock, changes) = quiet();
+        let ((a, _), (b, _), (c, _)) = (watching("a", &["d"], None, 0, Delivery::AtOnce), watching("b", &["d/x"], None, 0, Delivery::AtOnce), watching("c", &["e"], None, 0, Delivery::AtOnce));
+        let mut e = started(vec![a, b, c], &clock, &changes);
+        file_changed(&mut e, 1, &["d/x"], false);
+        file_changed(&mut e, 2, &["d/y"], false);
+        e.run_until_idle().unwrap();
+        assert_eq!((wake_runs(&e, "a", "signal"), wake_runs(&e, "b", "signal"), wake_runs(&e, "c", "signal")), (1, 1, 0), "a heard two changes in one run; b only the one it declared");
+        file_changed(&mut e, 3, &["z/q", "d/sub/deep"], false);
+        e.run_until_idle().unwrap();
+        assert_eq!((runs(&e, "a"), runs(&e, "b"), runs(&e, "c")), (2, 2, 1), "an undeclared path, or one deeper than a declared directory, wakes none");
+    }
+
+    #[test_id(tcrzy87)]
+    #[test]
+    fn a_file_change_waits_out_the_min_gap_like_a_store_change() {
+        let (clock, changes) = quiet();
+        let (reg, _) = watching("a", &["d"], None, 30_000, Delivery::AtOnce);
+        let mut e = started(vec![reg], &clock, &changes);
+        clock.advance(5_000);
+        file_changed(&mut e, 1, &["d/x"], false);
+        e.run_until_idle().unwrap();
+        assert_eq!(runs(&e, "a"), 1);
+        clock.advance(25_000);
+        e.run_until_idle().unwrap();
+        assert_eq!(runs(&e, "a"), 2);
+    }
+
+    #[test_id(twvr3w2)]
+    #[test]
+    fn an_overflowed_file_change_wakes_every_task_with_files_once_and_delivers_what_each_declared() {
+        let (clock, changes) = quiet();
+        let ((a, seen), (b, _), none) = (watching("a", &["d", "e"], None, 0, Delivery::AtOnce), watching("b", &["f"], None, 0, Delivery::AtOnce), watching("none", &[], None, 0, Delivery::AtOnce));
+        let mut e = started(vec![a, b, none.0], &clock, &changes);
+        file_changed(&mut e, 1, &[], true);
+        file_changed(&mut e, 2, &[], true);
+        e.run_until_idle().unwrap();
+        assert_eq!((runs(&e, "a"), runs(&e, "b"), runs(&e, "none")), (2, 2, 1));
+        assert_eq!(seen.lock().unwrap().last().unwrap(), &["d", "e"]);
+    }
+
+    #[test_id(tkfd2jj)]
+    #[test]
+    fn a_due_from_a_task_with_no_prefixes_and_no_period_runs_it_then_and_not_before() {
+        struct Dues;
+        impl Handler for Dues {
+            fn interests(&self) -> &[EventKindTag] {
+                &["a"]
+            }
+            fn handle(&self, _: &Ctx, _: &Projection, ev: &Event) -> Vec<Command> {
+                if ev.at == 0 { vec![Command::Due { at: 45_000 }] } else { vec![] }
+            }
+        }
+        let (clock, changes) = quiet();
+        let reg = Registration::new("a", Dues).with_wake(crate::event::Wake::default());
+        let mut e = started(vec![reg], &clock, &changes);
+        clock.advance(44_999);
+        e.run_until_idle().unwrap();
+        assert_eq!(runs(&e, "a"), 1);
+        clock.advance(1);
+        e.run_until_idle().unwrap();
+        assert_eq!((runs(&e, "a"), wake_runs(&e, "a", "timer")), (2, 1));
+    }
+
+    /// 100 file changes, `gap_ms` apart, to one task whose subscription delivers as `delivery`.
+    fn burst(delivery: Delivery, gap_ms: u64) -> (u64, Vec<Vec<String>>) {
+        let (clock, changes) = quiet();
+        let (reg, seen) = watching("a", &["d"], None, 0, delivery);
+        let mut e = started(vec![reg], &clock, &changes);
+        let paths: Vec<String> = (0..100).map(|i| format!("d/f{i}")).collect();
+        for (i, p) in paths.iter().enumerate() {
+            file_changed(&mut e, i as u64, &[p], false);
+            if gap_ms > 0 {
+                e.run_until_idle().unwrap();
+                clock.advance(gap_ms);
+            }
+        }
+        e.run_until_idle().unwrap();
+        clock.advance(10_000);
+        e.run_until_idle().unwrap();
+        let seen = seen.lock().unwrap().iter().filter(|d| !d.is_empty()).cloned().collect();
+        (wake_runs(&e, "a", "signal"), seen)
+    }
+
+    #[test_id(t7v5oec)]
+    #[test]
+    fn a_hundred_events_in_one_delivery_window_are_one_run_that_sees_all_of_them() {
+        let want: Vec<String> = { let mut w: Vec<String> = (0..100).map(|i| format!("d/f{i}")).collect(); w.sort(); w };
+        let (at_once_runs, at_once) = burst(Delivery::AtOnce, 0);
+        let (batch_runs, batch) = burst(Delivery::Batch { window_ms: 5_000 }, 20);
+        assert_eq!((at_once_runs, batch_runs), (1, 1));
+        assert_eq!((at_once, batch), (vec![want.clone()], vec![want]), "the same source and task: only the subscription's delivery differs");
+    }
+
+    #[test_id(t8as44i)]
+    #[test]
+    fn a_batch_subscription_runs_its_task_after_the_window_and_not_at_the_first_event() {
+        let (clock, changes) = quiet();
+        let (reg, _) = watching("a", &["d"], None, 0, Delivery::Batch { window_ms: 5_000 });
+        let mut e = started(vec![reg], &clock, &changes);
+        file_changed(&mut e, 1, &["d/x"], false);
+        e.run_until_idle().unwrap();
+        clock.advance(4_999);
+        e.run_until_idle().unwrap();
+        assert_eq!(runs(&e, "a"), 1);
+        clock.advance(1);
+        e.run_until_idle().unwrap();
+        assert_eq!(runs(&e, "a"), 2);
+    }
+
     #[test_id(tkutig1)]
     #[test]
     fn a_due_time_arms_the_tick_with_a_timer_wake_and_is_the_next_timer() {
@@ -2706,7 +2904,7 @@ mod tests {
     }
 
     fn acting(name: &'static str, reads: &[&'static str], polls: bool, probe: bool) -> Registration {
-        Registration::new(name, Actor { tags: [name, EFFECT_SUCCEEDED], tag: name, probe }).with_wake(crate::event::Wake { reads: reads.to_vec(), min_gap_ms: 0, polls })
+        Registration::new(name, Actor { tags: [name, EFFECT_SUCCEEDED], tag: name, probe }).with_wake(crate::event::Wake { reads: reads.to_vec(), period_ms: polls.then_some(30_000), ..Default::default() })
     }
 
     fn found(e: &Engine, sink: &Arc<crate::wide::MemSink>) -> (u64, usize) {

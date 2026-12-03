@@ -345,7 +345,7 @@ mod document {
 fn a_change_under_a_prefix_the_tiers_reads_depend_on_wakes_it_before_its_cadence() {
     let s = spira_runtime::fixture::fixture();
     let wake = spira_runtime::registrations(&s).into_iter().find(|r| r.name == NAME).and_then(|r| r.wake).expect("the tier declares its reads");
-    assert!(wake.polls, "its cadence stands for the clock-driven fields");
+    assert!(wake.period_ms.is_some(), "its cadence stands for the clock-driven fields");
     for key in ["lifecycle/sp-a", "readiness/sp-a", "batches/spira/b-1", "planning/watermark", "conditions/heimdall/disk", "asks/sp-q", "mendings/b-1", "landed/at/0000000001/sp-a"] {
         assert!(wake.reads.iter().any(|p| key.starts_with(p)), "{key} does not wake {NAME}: {:?}", wake.reads);
     }

@@ -13,7 +13,8 @@ use std::time::Duration;
 
 use runtime::sources::on_pool;
 
-/// Each watched directory that gained files, with their names, in directory order.
+/// Each watched directory that gained files, with their names, in directory order. A directory
+/// with no names is one whose events were lost: anything in it may have changed.
 pub type Changes = Vec<(PathBuf, Vec<String>)>;
 
 pub type Changed<'a> = Pin<Box<dyn Future<Output = Result<Changes, String>> + Send + 'a>>;
@@ -96,6 +97,7 @@ pub struct InotifyWatch {
 #[cfg(target_os = "linux")]
 fn drain(fd: &mut inotify::Inotify, buf: &mut [u8], dirs: &BTreeMap<i32, PathBuf>) -> Result<Changes, String> {
     let mut by_dir: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
+    let mut overflow = false;
     loop {
         let events = match fd.read_events(buf) {
             Ok(ev) => ev,
@@ -105,12 +107,18 @@ fn drain(fd: &mut inotify::Inotify, buf: &mut [u8], dirs: &BTreeMap<i32, PathBuf
         let mut any = false;
         for ev in events {
             any = true;
+            overflow |= ev.mask.contains(inotify::EventMask::Q_OVERFLOW);
             let Some(dir) = dirs.get(&ev.wd.get_watch_descriptor_id()) else { continue };
             let name = ev.name.map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             by_dir.entry(dir.clone()).or_default().push(name);
         }
         if !any {
             break;
+        }
+    }
+    if overflow {
+        for dir in dirs.values() {
+            by_dir.entry(dir.clone()).or_default();
         }
     }
     Ok(by_dir.into_iter().collect())

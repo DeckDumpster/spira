@@ -329,7 +329,7 @@ mod tests {
         use runtime::ports::VirtualClock;
         use runtime::{Engine, Executor, MemJournal, Outcome};
         let clock = VirtualClock::new(0);
-        let reg = BrokerExec.registration().with_wake(Wake { reads: vec!["work-requests/"], min_gap_ms: CADENCE_MS, polls: false });
+        let reg = BrokerExec.registration().with_wake(Wake { reads: vec!["work-requests/"], min_gap_ms: CADENCE_MS, ..Default::default() });
         let mut e = Engine::open(MemJournal::new(), std::sync::Arc::new(clock.clone()), vec![reg], 1).unwrap().with_sweep(60_000, std::sync::Arc::new(runtime::changes::ScriptedChanges::default()));
         let (_, stream, kind) = BrokerExec::boot();
         e.start(stream, kind);

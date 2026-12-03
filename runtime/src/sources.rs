@@ -15,7 +15,7 @@ use tokio::io::Interest;
 use tokio::sync::mpsc;
 
 use crate::changes::ScriptedChanges;
-use crate::event::StoreChanged;
+use crate::event::{FileChanged, StoreChanged, FILE_STREAM};
 use crate::host::Submit;
 use crate::offload::{self, OffloadError};
 use crate::ports::Clock;
@@ -392,9 +392,26 @@ impl Scripted for ScriptedStoreChanges {
     }
 }
 
+/// The `file.changed` source's virtual-time stand-in: each entry is submitted at its time, so `sim`
+/// and the task rig deliver the files a real watch would name.
+pub fn scripted_file_changes(clock: Arc<dyn Clock>, script: Vec<(u64, FileChanged)>) -> ScriptedSource {
+    ScriptedSource::new(FILE_STREAM, clock, script.into_iter().map(|(at, c)| (at, c.submit())).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_id(tmtca9q)]
+    #[test]
+    fn the_scripted_file_source_submits_each_change_at_its_time_under_the_reserved_stream() {
+        let mut s = scripted_file_changes(Arc::new(crate::ports::VirtualClock::new(0)), vec![(5, FileChanged { seq: 1, paths: vec!["d/x".into()], overflow: false })]);
+        assert_eq!(s.name(), "file.changed");
+        let scripted = s.scripted().unwrap();
+        assert!(scripted.take_due(4).is_empty());
+        let due = scripted.take_due(5);
+        assert_eq!((due.len(), due[0].stream.as_str()), (1, "file.changed"));
+    }
 
     #[test_id(tv6hrjv)]
     #[tokio::test]

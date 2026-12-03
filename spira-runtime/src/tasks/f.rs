@@ -24,11 +24,13 @@ pub mod trigger_warden;
 pub static TASKS: &[Task] = &[
     Task {
         name: intake_gh::NAME,
-        reads: Reads::Polled(&["planning/"]),
+        reads: Reads::Only(&["planning/"]),
         plane: runtime::Plane::Work,
         signal: &[],
         boot: intake_gh::IntakeGh::boot,
         cadence_ms: |s| cadence(s, intake_gh::CADENCE_KEY),
+        files: |_| vec![],
+        period: Some(|s| cadence(s, intake_gh::CADENCE_KEY)),
         effects: intake_gh::EFFECTS,
         runners: &[
             (intake_gh::OBSERVE, intake_gh::run_observe),
@@ -45,11 +47,13 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: intake_gh_closeout::NAME,
-        reads: Reads::Polled(&["gh-closeout/"]),
+        reads: Reads::Only(&["gh-closeout/"]),
         plane: runtime::Plane::Work,
         signal: &[],
         boot: intake_gh_closeout::IntakeGhCloseout::boot,
         cadence_ms: |s| cadence(s, intake_gh_closeout::CADENCE_KEY),
+        files: |_| vec![],
+        period: Some(|s| cadence(s, intake_gh_closeout::CADENCE_KEY)),
         effects: intake_gh_closeout::EFFECTS,
         runners: &[(intake_gh_closeout::OBSERVE, intake_gh_closeout::run_observe), (intake_gh_closeout::DRAIN, intake_gh_closeout::run_drain)],
         keys: &[intake_gh_closeout::KEYS],
@@ -62,6 +66,8 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: incident_file::IncidentFile::boot,
         cadence_ms: |_| incident_file::CADENCE_MS,
+        files: |_| vec![],
+        period: None,
         effects: incident_file::EFFECTS,
         runners: &[(incident_file::OBSERVE, incident_file::run_observe), (incident_file::RUN, incident_file::run_file)],
         keys: &[incident_file::KEYS],
@@ -74,6 +80,8 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: persona_ops::PersonaOps::boot,
         cadence_ms: |s| cadence(s, persona_ops::CADENCE_KEY),
+        files: |_| vec![],
+        period: Some(|s| cadence(s, persona_ops::CADENCE_KEY)),
         effects: persona_ops::EFFECTS,
         runners: &[
             (persona_ops::OBSERVE, persona_ops::run_observe),
@@ -92,6 +100,8 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: trigger_groom::TriggerGroom::boot,
         cadence_ms: |s| cadence(s, trigger_groom::CADENCE_KEY),
+        files: |_| vec![],
+        period: Some(|s| cadence(s, trigger_groom::CADENCE_KEY)),
         effects: trigger_groom::EFFECTS,
         runners: &[
             (trigger_groom::OBSERVE, trigger_groom::run_observe),
@@ -107,6 +117,8 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: trigger_warden::TriggerWarden::boot,
         cadence_ms: |s| cadence(s, trigger_warden::CADENCE_KEY),
+        files: |_| vec![],
+        period: Some(|s| cadence(s, trigger_warden::CADENCE_KEY)),
         effects: trigger_warden::EFFECTS,
         runners: &[
             (trigger_warden::OBSERVE, trigger_warden::run_observe),
@@ -117,11 +129,13 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: trigger_mimir::NAME,
-        reads: Reads::Polled(&["planning/"]),
+        reads: Reads::Only(&["planning/"]),
         plane: runtime::Plane::Work,
         signal: &[],
         boot: trigger_mimir::TriggerMimir::boot,
         cadence_ms: |s| cadence(s, trigger_mimir::CADENCE_KEY),
+        files: |_| vec![],
+        period: Some(|s| cadence(s, trigger_mimir::CADENCE_KEY)),
         effects: trigger_mimir::EFFECTS,
         runners: &[
             (trigger_mimir::OBSERVE, trigger_mimir::run_observe),
@@ -132,11 +146,13 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: intake_filings::NAME,
-        reads: Reads::Polled(&["lifecycle/"]),
+        reads: Reads::Only(&["lifecycle/"]),
         plane: runtime::Plane::Work,
         signal: &[],
         boot: intake_filings::IntakeFilings::boot,
         cadence_ms: |s| cadence(s, intake_filings::CADENCE_KEY),
+        files: |_| vec![],
+        period: Some(|s| cadence(s, intake_filings::CADENCE_KEY)),
         effects: intake_filings::EFFECTS,
         runners: &[
             (intake_filings::OBSERVE, intake_filings::run_observe),
@@ -149,11 +165,13 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: intake_kit_bump::NAME,
-        reads: Reads::Polled(&["lifecycle/"]),
+        reads: Reads::Only(&["lifecycle/"]),
         plane: runtime::Plane::Work,
         signal: &[],
         boot: intake_kit_bump::IntakeKitBump::boot,
         cadence_ms: |s| cadence(s, intake_kit_bump::CADENCE_KEY),
+        files: |_| vec![],
+        period: Some(|s| cadence(s, intake_kit_bump::CADENCE_KEY)),
         effects: intake_kit_bump::EFFECTS,
         runners: &[
             (intake_kit_bump::OBSERVE, intake_kit_bump::run_observe),
@@ -170,6 +188,8 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: persona_archivist::PersonaArchivist::boot,
         cadence_ms: |s| cadence(s, persona_archivist::CADENCE_KEY),
+        files: |_| vec![],
+        period: Some(|s| cadence(s, persona_archivist::CADENCE_KEY)),
         effects: persona_archivist::EFFECTS,
         runners: &[
             (persona_archivist::OBSERVE, persona_archivist::run_observe),
