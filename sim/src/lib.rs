@@ -114,6 +114,7 @@ struct Workflows {
     /// The files and directories the registrations declare, with what each looked like when last polled: the watch the service runs on them, one poll for each pass of the loop.
     watched: BTreeMap<std::path::PathBuf, String>,
     file_seq: u64,
+    sweep: bool,
 }
 
 /// What a watch would notice change about `path`: its own stamp, and for a directory each entry's.
@@ -168,6 +169,7 @@ impl Sim {
                 ticks: BTreeSet::new(),
                 watched: BTreeMap::new(),
                 file_seq: 0,
+                sweep: false,
             },
         }
     }
@@ -191,6 +193,11 @@ impl Sim {
 
     /// The runner in-process effects are answered by: doubles, so nothing is spawned. Without
     /// one, every such effect is refused as the production runner refuses an unknown name.
+    /// Runs the workflow engine as the service does: a sweep over the store revision, and a poll of every declared file, so a row that keeps no period of its own wakes on what it reads.
+    pub fn with_wakes(&mut self) {
+        self.wf.sweep = true;
+    }
+
     pub fn set_effects(&mut self, runner: Arc<dyn EffectRunner>) {
         assert!(self.wf.driver.is_none(), "effects set after the first workflow event");
         self.wf.effects = runner;
@@ -331,9 +338,9 @@ impl Sim {
             let regs = std::mem::take(&mut self.wf.regs);
             let clock: Arc<dyn Clock> = Arc::new(self.wf.clock.clone());
             let declared = regs.iter().any(|r| r.wake.is_some());
-            self.wf.watched = regs.iter().filter_map(|r| r.wake.as_ref()).flat_map(|w| w.files.iter()).map(|f| (f.clone(), stamp(f))).collect();
+            self.wf.watched = regs.iter().filter_map(|r| r.wake.as_ref()).flat_map(|w| w.files.iter()).map(|f| (f.clone(), stamp(f))).filter(|_| self.wf.sweep).collect();
             let mut engine = Engine::open(self.wf.journal.clone(), clock, regs, self.seed).expect("workflow journal");
-            if declared {
+            if declared && self.wf.sweep {
                 let changes = Arc::new(runtime::changes::ScriptedChanges::default());
                 changes.set(1);
                 engine = engine.with_sweep(60_000, changes);
