@@ -23,9 +23,9 @@ mod tests {
     use super::*;
     use cockpit_ops::health::goodput::{sections_section, top_lines};
 
-    const NOW: i64 = 1_000_000;
+    const NOW: i64 = 1_800_000_000;
 
-    const FIXTURE: &str = "SP_GP_RATE='3.2'\nSP_GP_TARGET='5'\nSP_GP_PASS_AT='999986'\nSP_GP_BINDING='dwarf-fleet/pokebot'\n\
+    const FIXTURE: &str = "SP_GP_RATE='3.2'\nSP_GP_TARGET='5'\nSP_GP_PASS_AT='1799999986'\nSP_GP_OVERDUE='0'\nSP_GP_BINDING='dwarf-fleet/pokebot'\n\
         SP_GP_DISTANCE='1 repeat identity open'\nSP_GP_STEP='hold-member b-17@3f2a'\nSP_GP_STEP_ACK='14:02'\nSP_GP_STEP_HORIZON='10m'\n\
         SP_GP_SEC_N='3'\nSP_GP_SEC0_REF='dwarf-fleet/pokebot'\nSP_GP_SEC0_DIST='1'\nSP_GP_SEC0_AGE='12'\nSP_GP_SEC0_FRESH='fresh'\n\
         SP_GP_SEC1_REF='lifecycle/all'\nSP_GP_SEC1_DIST='0'\nSP_GP_SEC1_AGE='40'\nSP_GP_SEC1_FRESH='fresh'\n\
@@ -61,12 +61,20 @@ mod tests {
 
     #[test_id(tdaqal4)]
     #[test]
-    fn a_stale_pass_is_marked_dim_with_its_age_on_the_page() {
-        let stale = Snapshot::parse(&FIXTURE.replace("PASS_AT='999986'", "PASS_AT='999100'"));
+    fn a_stale_pass_is_marked_dim_with_its_overdue_wake_on_the_page() {
+        let stale = Snapshot::parse(&FIXTURE.replace("OVERDUE='0'", "OVERDUE='900'"));
         assert_eq!(render_json(&stale, 300, NOW)["stale"], true);
-        assert!(lines(&render_json(&stale, 300, NOW), "top").join(" ").contains("stale pass, 900s old"));
+        assert!(lines(&render_json(&stale, 300, NOW), "top").join(" ").contains("stale pass, 900s overdue"));
         assert!(render_page(&stale, 300, NOW).contains("<pre class=\"dim\">"));
         assert!(render_page(&Snapshot::parse(FIXTURE), 300, NOW).contains("<pre class=\"\">"));
+    }
+
+    #[test_id(tp68dlo)]
+    #[test]
+    fn the_json_stale_flag_follows_the_overdue_wake_and_not_the_records_age() {
+        let old_but_idle = Snapshot::parse(&FIXTURE.replace("PASS_AT='1799999986'", "PASS_AT='1799999100'"));
+        assert_eq!(render_json(&old_but_idle, 300, NOW)["stale"], false);
+        assert!(lines(&render_json(&old_but_idle, 300, NOW), "top").join(" ").contains("pass 900s"));
     }
 
     #[test_id(t6guy3t)]
@@ -80,7 +88,7 @@ mod tests {
     #[test_id(t84d41b)]
     #[test]
     fn no_line_on_the_page_is_wider_than_a_phone() {
-        let v = render_json(&Snapshot::parse(&FIXTURE.replace("PASS_AT='999986'", "PASS_AT='999100'")), 300, NOW);
+        let v = render_json(&Snapshot::parse(&FIXTURE.replace("OVERDUE='0'", "OVERDUE='900'")), 300, NOW);
         let all: Vec<String> = lines(&v, "top").into_iter().chain(lines(&v, "sections")).collect();
         assert!(all.len() > 6, "{all:?}");
         assert!(all.iter().all(|l| l.chars().count() as i64 <= PHONE_COLS), "{all:?}");

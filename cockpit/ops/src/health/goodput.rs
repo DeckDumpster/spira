@@ -17,15 +17,20 @@ pub struct View {
     pub row_stale: Vec<bool>,
 }
 
-/// `SPIRA_RECONCILER_DEADMAN_SECS`. Unreadable reads as zero: every pass is then shown stale, never current.
+/// `SPIRA_RECONCILER_DEADMAN_SECS`. Unreadable reads as zero: any overdue wake is then shown stale.
 pub fn deadman_secs() -> i64 {
     spira_config::process::cfg_parse::<i64>("SPIRA_RECONCILER_DEADMAN_SECS").unwrap_or(0)
 }
 
 /// Seconds since the pass was written, from its epoch `SP_GP_PASS_AT` and the clock at render, so a
-/// collector that stopped cannot leave a small age behind.
+/// collector that stopped cannot leave a small age behind. A value below the epoch floor is not a time.
 fn pass_age(snap: &Snapshot, now: i64) -> Option<i64> {
-    snap.get("SP_GP_PASS_AT")?.parse::<i64>().ok().map(|at| (now - at).max(0))
+    snap.get("SP_GP_PASS_AT")?.parse::<i64>().ok().filter(|at| *at >= super::ages::EPOCH_FLOOR).map(|at| (now - at).max(0))
+}
+
+/// Seconds the goodput task's earliest owed wake is overdue (`SP_GP_OVERDUE`); `None` is unknown.
+fn overdue(snap: &Snapshot) -> Option<i64> {
+    snap.get("SP_GP_OVERDUE")?.parse::<i64>().ok()
 }
 
 fn or_q(v: Option<&str>) -> &str {
@@ -53,11 +58,13 @@ fn wrap(text: &str, width: i64, indent: &str) -> Vec<String> {
     lines
 }
 
-fn top_text(snap: &Snapshot, stale: bool, age: Option<i64>) -> Vec<String> {
-    let pass = match (stale, age) {
-        (true, Some(a)) => format!("stale pass, {a}s old"),
-        (_, Some(a)) => format!("pass {a}s"),
-        (_, None) => "pass ?".to_string(),
+fn top_text(snap: &Snapshot, stale: bool, age: Option<i64>, overdue: Option<i64>) -> Vec<String> {
+    let pass = match (stale, overdue, age) {
+        (true, Some(o), _) => format!("stale pass, {o}s overdue"),
+        (_, Some(_), Some(a)) => format!("pass {a}s"),
+        (_, Some(_), None) => "pass ?".to_string(),
+        (_, None, Some(a)) => format!("pass {a}s, wake ?"),
+        (_, None, None) => "pass ?, wake ?".to_string(),
     };
     let goodput = format!("GOODPUT {}/day of {}", or_q(snap.get("SP_GP_RATE")), or_q(snap.get("SP_GP_TARGET")));
     let binding = match snap.get("SP_GP_BINDING") {
@@ -84,9 +91,9 @@ fn row_text(snap: &Snapshot, i: usize) -> String {
 
 /// The plain lines, shared by the pane (which styles them) and loom (which prints them).
 pub fn view(snap: &Snapshot, cols: i64, deadman_secs: i64, now: i64) -> View {
-    let age = pass_age(snap, now);
-    let stale = age.is_some_and(|a| a > deadman_secs);
-    let top = top_text(snap, stale, age).iter().flat_map(|l| wrap(l, cols, "")).collect();
+    let overdue = overdue(snap);
+    let stale = overdue.is_some_and(|o| o > deadman_secs);
+    let top = top_text(snap, stale, pass_age(snap, now), overdue).iter().flat_map(|l| wrap(l, cols, "")).collect();
     let mut rows = vec!["SECTIONS".to_string()];
     let mut row_stale = vec![false];
     match snap.get("SP_GP_SEC_N").and_then(|n| n.parse::<usize>().ok()) {
@@ -118,7 +125,7 @@ mod tests {
     use super::*;
 
     const DEADMAN: i64 = 300;
-const NOW: i64 = 1_000_000;
+    const NOW: i64 = 1_800_000_000;
 
     fn strip(s: &str) -> String {
         let mut out = String::new();
@@ -139,7 +146,7 @@ const NOW: i64 = 1_000_000;
 
     fn snap(age: i64) -> Snapshot {
         Snapshot::parse(&format!(
-            "SP_GP_RATE='3.2'\nSP_GP_TARGET='5'\nSP_GP_PASS_AT='{}'\n\
+            "SP_GP_RATE='3.2'\nSP_GP_TARGET='5'\nSP_GP_OVERDUE='{age}'\nSP_GP_PASS_AT='{}'\n\
              SP_GP_BINDING='dwarf-fleet/pokebot'\nSP_GP_DISTANCE='1 repeat identity open'\n\
              SP_GP_STEP='hold-member b-17@3f2a'\nSP_GP_STEP_ACK='14:02'\nSP_GP_STEP_HORIZON='10m'\n\
              SP_GP_SEC_N='3'\n\
@@ -176,13 +183,48 @@ const NOW: i64 = 1_000_000;
 
     #[test_id(tthnrsm)]
     #[test]
-    fn a_pass_older_than_the_dead_man_threshold_renders_dim_with_its_age() {
+    fn a_wake_overdue_past_the_dead_man_threshold_renders_dim_with_how_late_it_is() {
         let fresh = top_lines(&snap(300), 120, DEADMAN, NOW).join("\n");
         assert!(!fresh.contains(DIM) && !strip(&fresh).contains("stale pass"), "{fresh}");
         let old = top_lines(&snap(901), 120, DEADMAN, NOW);
         assert!(old.iter().all(|l| l.starts_with(DIM)), "{old:?}");
-        assert!(strip(&old.join("\n")).contains("stale pass, 901s old"), "{old:?}");
+        assert!(strip(&old.join("\n")).contains("stale pass, 901s overdue"), "{old:?}");
         assert!(view(&snap(901), 120, DEADMAN, NOW).stale && !view(&snap(300), 120, DEADMAN, NOW).stale);
+    }
+
+    fn with_keys(pass_at: &str, overdue: &str) -> Snapshot {
+        Snapshot::parse(&format!("SP_GP_PASS_AT='{pass_at}'\nSP_GP_OVERDUE='{overdue}'\nSP_GP_BINDING='-'\n"))
+    }
+
+    #[test_id(t5eo7q9)]
+    #[test]
+    fn an_old_record_with_no_wake_owed_is_not_stale() {
+        let v = view(&with_keys(&(NOW - 3600).to_string(), "0"), 120, DEADMAN, NOW);
+        let head = v.top.join(" ");
+        assert!(!v.stale && head.contains("pass 3600s") && !head.contains("stale"), "{head}");
+    }
+
+    #[test_id(tt1b120)]
+    #[test]
+    fn only_an_overdue_wake_past_the_bound_is_stale_and_an_unknown_wake_is_neither() {
+        let at = (NOW - 5).to_string();
+        let v = view(&with_keys(&at, "181"), 120, 180, NOW);
+        assert!(v.stale && v.top.join(" ").contains("stale pass, 181s overdue"), "{:?}", v.top);
+        assert!(!view(&with_keys(&at, "180"), 120, 180, NOW).stale);
+        let v = view(&with_keys(&at, "?"), 120, 180, NOW);
+        assert!(!v.stale && v.top.join(" ").contains("wake ?"), "{:?}", v.top);
+        let v = view(&Snapshot::parse(&format!("SP_GP_PASS_AT='{at}'\n")), 120, 180, NOW);
+        assert!(!v.stale && v.top.join(" ").contains("wake ?"), "{:?}", v.top);
+    }
+
+    #[test_id(t3862lj)]
+    #[test]
+    fn a_pass_time_that_is_not_a_time_renders_a_question_mark_never_an_age() {
+        for at in ["0", "999999999", ""] {
+            let head = view(&with_keys(at, "0"), 120, DEADMAN, NOW).top.join(" ");
+            assert!(head.contains("pass ?") && !head.contains("pass 0"), "{at}: {head}");
+            assert!(!head.split(|c: char| !c.is_ascii_digit()).any(|d| d.len() >= 10), "{at}: {head}");
+        }
     }
 
     #[test_id(tlk1a5t)]
@@ -214,19 +256,19 @@ const NOW: i64 = 1_000_000;
     #[test_id(ts8uefh)]
     #[test]
     fn a_step_not_yet_acked_says_so_and_a_pass_with_no_open_gap_names_none() {
-        let unacked = Snapshot::parse("SP_GP_PASS_AT='999999'\nSP_GP_BINDING='a/b'\nSP_GP_DISTANCE='2 x'\nSP_GP_STEP='hold t'\nSP_GP_STEP_HORIZON='5m'\n");
+        let unacked = Snapshot::parse("SP_GP_PASS_AT='1799999999'\nSP_GP_BINDING='a/b'\nSP_GP_DISTANCE='2 x'\nSP_GP_STEP='hold t'\nSP_GP_STEP_HORIZON='5m'\n");
         let top = strip(&top_lines(&unacked, 200, DEADMAN, NOW).join("\n"));
         assert!(top.contains("a/b: 2 x; step `hold t` unacked, horizon 5m"), "{top}");
-        let idle = strip(&top_lines(&Snapshot::parse("SP_GP_PASS_AT='999999'\nSP_GP_BINDING='-'\n"), 200, DEADMAN, NOW).join("\n"));
+        let idle = strip(&top_lines(&Snapshot::parse("SP_GP_PASS_AT='1799999999'\nSP_GP_BINDING='-'\n"), 200, DEADMAN, NOW).join("\n"));
         assert!(idle.contains("no gap open") && !idle.contains("binding ?"), "{idle}");
-        let unread = strip(&top_lines(&Snapshot::parse("SP_GP_PASS_AT='999999'\nSP_GP_BINDING='a/b'\n"), 200, DEADMAN, NOW).join("\n"));
+        let unread = strip(&top_lines(&Snapshot::parse("SP_GP_PASS_AT='1799999999'\nSP_GP_BINDING='a/b'\n"), 200, DEADMAN, NOW).join("\n"));
         assert!(unread.contains("a/b: ?") && !unread.contains("step"), "{unread}");
     }
 
     #[test_id(tw6wk66)]
     #[test]
     fn a_word_longer_than_the_page_is_cut_rather_than_overflowing() {
-        let long = format!("SP_GP_PASS_AT='999999'\nSP_GP_BINDING='{}/x'\n", "k".repeat(80));
+        let long = format!("SP_GP_PASS_AT='1799999999'\nSP_GP_BINDING='{}/x'\n", "k".repeat(80));
         for l in view(&Snapshot::parse(&long), 30, DEADMAN, NOW).top {
             assert!(l.chars().count() <= 30, "{l:?}");
         }
@@ -234,11 +276,11 @@ const NOW: i64 = 1_000_000;
 
     #[test_id(tvi263k)]
     #[test]
-    fn a_collector_that_stopped_cannot_leave_the_pass_looking_current() {
+    fn a_collector_that_stopped_cannot_leave_the_pass_age_small() {
         let written_at_14s_old = snap(14);
-        assert!(!view(&written_at_14s_old, 120, DEADMAN, NOW).stale);
+        assert!(view(&written_at_14s_old, 120, DEADMAN, NOW).top.join(" ").contains("pass 14s"));
         let later = view(&written_at_14s_old, 120, DEADMAN, NOW + 10_000);
-        assert!(later.stale && later.top.join(" ").contains("stale pass, 10014s old"), "{:?}", later.top);
+        assert!(later.top.join(" ").contains("pass 10014s"), "{:?}", later.top);
     }
 
     #[test_id(t8c6dcw)]
