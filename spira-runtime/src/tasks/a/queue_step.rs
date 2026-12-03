@@ -770,7 +770,7 @@ impl Machine<'_> {
             self.rc.last_check = Check::None;
             return;
         };
-        let id = format!("{}:{}", b.id, b.version);
+        let id = id_of(b);
         let ended = matches!(repo.pr_state, PrState::Closed | PrState::Merged);
         // A settled batch is done with; a Concierge-claimed one with a live PR is its owner's.
         let settled = self.rc.settled.as_deref() == Some(id.as_str());
@@ -1402,6 +1402,20 @@ mod waits_tests {
 
     #[test_id(tax1g7l)]
     #[test]
+    fn a_wait_that_changes_starts_again_at_the_pass_that_saw_it_change() {
+        let pending = snap(Repo { open_batch: Some(batch("batcher", true)), pr_state: PrState::Open, check: Check::Pending, ..Repo::default() });
+        let (first, _) = decide_at(&Carry::default(), &pending, T0);
+        let claimed = snap(Repo { open_batch: Some(batch("concierge", true)), pr_state: PrState::Open, check: Check::Pending, ..Repo::default() });
+        let (second, _) = decide_at(&first, &claimed, T0 + 8_000);
+        assert_eq!((waits_of(&second)[0].on.as_str(), waits_of(&second)[0].since_ms), ("batch", Some(T0 + 8_000)));
+        let mut newer = batch("concierge", true);
+        newer.version = 3;
+        let moved = snap(Repo { open_batch: Some(newer), pr_state: PrState::Open, ..Repo::default() });
+        assert_eq!(waits_of(&decide_at(&second, &moved, T0 + 16_000).0)[0].since_ms, Some(T0 + 16_000));
+    }
+
+    #[test_id(t3juf8o)]
+    #[test]
     fn a_hand_opened_batch_is_a_wait_on_its_owner() {
         let s = snap(Repo { open_batch: Some(batch("ryan", false)), pr_state: PrState::Open, check: Check::Pending, ..Repo::default() });
         let w = waits_of(&decide_at(&Carry::default(), &s, T0).0);
@@ -1461,6 +1475,9 @@ mod waits_tests {
             snap(Repo { publish_rec: Some(PublishRec { pr: 7, head: "h".into(), branch: "p".into() }), publish_check: Check::Pending, ..Repo::default() }),
             snap(Repo::default()),
         ];
+        let judging = Carry { repos: [("pokedumpster".to_string(), RepoCarry { state: State::Judging, leg: Some("u".into()), leg_at_ms: T0 - 1, ..RepoCarry::default() })].into() };
+        let (a, b) = (decide_at(&judging, &cases[3], T0), decide_at(&Carry { repos: [("pokedumpster".to_string(), RepoCarry { waiting: Some(stale.clone()), ..judging.repos["pokedumpster"].clone() })].into() }, &cases[3], T0));
+        assert_eq!((a.1, a.0.repos["pokedumpster"].state), (b.1, b.0.repos["pokedumpster"].state));
         for s in &cases {
             let held = Carry { repos: [("pokedumpster".to_string(), RepoCarry { waiting: Some(stale.clone()), ..RepoCarry::default() })].into() };
             let (with, acts_with) = decide_at(&held, s, T0);
