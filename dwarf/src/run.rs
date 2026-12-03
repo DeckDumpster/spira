@@ -309,10 +309,6 @@ impl<'a> Run<'a> {
         &self.conf.home
     }
 
-    pub fn bead_has_live_holder(&self, id: &str) -> bool {
-        strand::probe::holder_alive(self.run_dir(), id)
-    }
-
     pub fn run_dir(&self) -> &Path {
         &self.conf.run
     }
@@ -899,7 +895,7 @@ impl<'a> Run<'a> {
             return Err(rc);
         }
 
-        if self.bead_has_live_holder(&c.id) {
+        if strand::probe::holder_alive(self.run_dir(), &c.id) {
             self.release_unjudged("worktree-held");
             self.log(&format!("{who}: {} has a live holder (its hold or dwarf pidfile) — released, one dwarf per worktree", c.id));
             self.note(&format!("Released by dwarf: a live holder of {} (its hold or dwarf pidfile) is running. Claiming it would put two sessions in one checkout; it is claimable again once the holder is gone.", c.id));

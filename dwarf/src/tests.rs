@@ -306,15 +306,15 @@ pub(crate) mod verdict_run {
         std::fs::create_dir_all(&work).unwrap();
         let mut occupant = std::process::Command::new("sleep").arg("60").current_dir(&work).spawn().unwrap();
         let store = Claimable { proposal: UNSTACKED, ..Default::default() };
-        let (_, ledger) = claim_in(&store, &CountingBd(Default::default()), dir.path(), Mode::Claim, |r| {
-            let before = ports::thread_read_calls().expect("thread io is readable");
-            assert!(!r.bead_has_live_holder("sp-x"));
-            let reads = ports::read_calls_since(before).unwrap();
-            assert!(reads <= 4, "the check reads the run directory's own entries, not /proc: {reads} reads");
+        let before = std::cell::Cell::new(None);
+        let mut reads = 0;
+        let (_, ledger) = claim_prepared(&store, &CountingBd(Default::default()), dir.path(), Mode::Claim, |_| before.set(ports::thread_read_calls()), |_| {
+            reads = ports::read_calls_since(before.get().expect("thread io is readable")).unwrap();
         });
         occupant.kill().unwrap();
         occupant.wait().unwrap();
         assert!(!ledger.contains("worktree-held"), "{ledger}");
+        assert!(reads <= 50, "the whole claim measured 10 read calls over the run directory's own files; a per-pid walk would add one per process: {reads} reads");
     }
 
     #[test_id(twq9om3)]
