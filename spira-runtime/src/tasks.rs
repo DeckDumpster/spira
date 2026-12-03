@@ -92,6 +92,27 @@ impl Task {
     }
 }
 
+/// The repository map file and, for every registered repository, the paths that move when its
+/// land ref moves. The registry is read when the row is built, so a repository added later is
+/// watched from the next restart.
+pub fn land_ref_files(s: &Settings) -> Vec<std::path::PathBuf> {
+    let Ok(home) = spira_config::resolve::locate_home_for_process() else { return vec![s.world.repo_map.clone()] };
+    land_ref_files_in(&s.world.repo_map, &spira_config::repos::Registry::from_env(std::env::vars().collect(), &home))
+}
+
+fn land_ref_files_in(map: &std::path::Path, reg: &spira_config::repos::Registry) -> Vec<std::path::PathBuf> {
+    let mut files = vec![map.to_path_buf()];
+    for name in reg.all() {
+        let (Some(root), Some(landref)) = (reg.root(&name), spira_config::repos::landref(reg, &name)) else { continue };
+        for path in spira_config::git_refs::ref_watch_paths(std::path::Path::new(&root), &landref) {
+            if !files.contains(&path) {
+                files.push(path);
+            }
+        }
+    }
+    files
+}
+
 /// The service's own tasks: the heartbeat and the watchers under `watchers/`.
 pub static CORE: &[Task] = &[
     Task { name: heartbeat::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: Heartbeat::boot, cadence_ms: |s| s.heartbeat_secs * 1000, files: |_| vec![], units: |_| vec![], period: Some(|s| s.heartbeat_secs * 1000), effects: &[heartbeat::PING], runners: &[(heartbeat::PING, |e, _, s| e.ping(s))], keys: &[&["SPIRA_RUNTIME_HEARTBEAT_URL", "SPIRA_RUNTIME_HEARTBEAT_SECS"]], build: |s| Heartbeat { interval_ms: s.heartbeat_secs * 1000, ping_deadline_ms: s.ping_deadline_ms() }.registration() },
@@ -299,6 +320,26 @@ mod tests {
         }
         out.sort();
         out
+    }
+
+    #[test_id(ttj4h25)]
+    #[test]
+    fn the_land_ref_files_are_the_map_and_each_registered_repos_ref_directories() {
+        let dir = testkit::TempDir::new("land-ref-files");
+        let repo = dir.path().join("r");
+        std::fs::create_dir_all(&repo).unwrap();
+        for args in [vec!["init", "-q", "-b", "main"], vec!["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "x"]] {
+            assert!(std::process::Command::new("git").arg("-C").arg(&repo).args(&args).status().unwrap().success());
+        }
+        let map = dir.path().join("repos.map");
+        let text = format!("planted|{}\n", repo.display());
+        std::fs::write(&map, &text).unwrap();
+        let env = [("SPIRA_REPO".to_string(), String::new())].into_iter().collect();
+        let reg = spira_config::repos::Registry::new(Some(&text), &env, dir.path());
+        let got = land_ref_files_in(&map, &reg);
+        assert_eq!(got[0], map);
+        assert!(got.contains(&repo.join(".git/refs/heads")) && got.contains(&repo.join(".git")), "{got:?}");
+        assert!(land_ref_files_in(&map, &spira_config::repos::Registry::new(None, &env, dir.path())).len() == 1, "no registry, no repositories: only the map");
     }
 
     #[test_id(txbybk9)]
