@@ -207,10 +207,8 @@ pub fn key_of(name: &str) -> Option<Key> {
         // anything else waits for the shorter hold below.
         "tsd" => i.file(&tsd::query::stage_checkpoint(&run)),
         "ratelim" => {
-            for log in super::ratelim::followed_logs(&run) {
-                i.file(&log);
-            }
-            i.file(&run.join("cockpit-history.csv"));
+            i.config();
+            i.tree(&run.join("account-reading.d"), 1);
         }
         "strands" => i.file(&run.join("strands.json")),
         "repo_labels" => i.file(&map),
@@ -294,7 +292,7 @@ pub fn stands_until(name: &str, kv: &Kv, at: i64) -> i64 {
     // A rate-limit window empties at its reset and a disabled test returns at its time, which
     // nothing else announces.
     let clocked = |k: &str| match name {
-        "ratelim" => k == "SP_RATELIM_5H_MIN" || k == "SP_RATELIM_7D_MIN",
+        "ratelim" => k.starts_with("SP_RATELIM") && k.ends_with("_MIN"),
         "queue" => k.starts_with("SP_TESTREG") && k.ends_with("_UNTIL"),
         _ => false,
     };

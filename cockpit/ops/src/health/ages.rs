@@ -84,6 +84,8 @@ fn shape(key: &str) -> Option<Shape> {
         _ if indexed(key, "SP_AWAITING") => Word(1),
         _ if indexed(key, "SP_MAIL") => Mail,
         _ if key.starts_with("SP_ADM_") && key.ends_with("_OLDEST") => Since,
+        _ if field(key, "SP_RATELIM") == Some("AGE") => Since,
+        _ if matches!(field(key, "SP_RATELIM"), Some("5H_MIN" | "7D_MIN")) => CountdownMinutes,
         _ => match field(key, "SP_DWARF")? {
             "MIN" | "WALL" | "FUSE" => SinceIn(60),
             "LEASE" => LeaseMinutes,
@@ -199,6 +201,15 @@ mod tests {
         assert_eq!(age_form("SP_MAIL0", &format!("{}|NEW|hi|there", ago(60)), NOW), "60|NEW|hi|there");
         assert_eq!(age_form("SP_MAIL4", &format!("{}|READ|hi", ago(60)), NOW), "60|READ|hi");
         assert_eq!(age_form("SP_BATCHED_STRANDED_AGES", &format!("sp-a={} sp-b={}", ago(360), ago(5)), NOW), "sp-a=360 sp-b=5");
+    }
+
+    #[test_id(t0ie1dh)]
+    #[test]
+    fn each_accounts_indexed_rate_limit_keys_read_as_the_unindexed_ones_do() {
+        assert_eq!(age_form("SP_RATELIM1_AGE", &(NOW - 5).to_string(), NOW), "5");
+        assert_eq!(age_form("SP_RATELIM0_7D_MIN", &(NOW + 3_600).to_string(), NOW), "60");
+        assert_eq!(age_form("SP_RATELIM1_5H_MIN", "-", NOW), "-");
+        assert_eq!(age_form("SP_RATELIM1_ACCT", "builder2", NOW), "builder2");
     }
 
     #[test_id(t0y1tol)]

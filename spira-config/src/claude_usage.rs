@@ -35,19 +35,6 @@ impl Held {
     }
 }
 
-/// Merge for many traces read in no order (the cockpit probe): events carry no time, and
-/// utilization only rises inside a window, so the current reading is the highest one of the
-/// latest window. Answers whether `raw` was a reading at all.
-pub fn offer(held: &mut Option<Held>, raw: &Value, observed_at: i64, now: i64) -> bool {
-    let Window { util: Some(util), reset: Some(reset) } = win_vals(raw, now) else { return false };
-    match held {
-        Some(h) if (reset, util) < (h.reset, h.util) => {}
-        Some(h) if (reset, util) == (h.reset, h.util) => h.observed_at = h.observed_at.max(observed_at),
-        _ => *held = Some(Held { util, reset, observed_at }),
-    }
-    true
-}
-
 /// The `(five_hour, seven_day)` windows of one trace line that is a `rate_limit_event`.
 pub fn event_windows(line: &[u8]) -> Option<(Option<Value>, Option<Value>)> {
     const MARK: &[u8] = b"\"rate_limit_event\"";

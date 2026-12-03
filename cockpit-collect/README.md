@@ -57,7 +57,7 @@ test seam `SPIRA_BDJSON_FIXTURE` (read bead content from a simulation instead of
 |---|---|
 | `<run>/cockpit.tiers/<tier>.env` | One tier's raw `KEY=value` lines, replaced only when changed |
 | `<run>/cockpit.env` | The merged snapshot: every tier's keys, single-quoted, plus `SP_WRITER` and `SP_COLLECTOR_REV` |
-| `<run>/cockpit-history.csv` | One row per change of the token and rate-limit figures: `ts,tok_win,tok_dwarf_win,tok_sess_win,tok_dwarf_turns,tok_sess_turns,ratelim_5h,ratelim_7d` |
+| `<run>/cockpit-history.csv` | One row per change of the token figures: `ts,tok_win,tok_dwarf_win,tok_sess_win,tok_dwarf_turns,tok_sess_turns` |
 | `<run>/cockpit-history.csv.<epoch>` | A history file rotated aside when its column set changed |
 | `<run>/.cockpit-history.lock` | The lock every history writer holds |
 | The `slots` time-series rows under `<run>` | `live`, `ceiling`, `ready`, `capacity_paused`, appended only when a field changed |

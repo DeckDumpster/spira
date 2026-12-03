@@ -331,12 +331,12 @@ pub fn slots_sample(run_dir: &Path, fields_text: &str) -> Result<String, String>
 /// The history row's values, every column but `ts`, as the snapshot at `snap_path` holds them.
 fn history_values(snap_path: &Path) -> String {
     let snap: HashMap<String, String> = std::fs::read_to_string(snap_path).unwrap_or_default().lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.to_string(), v.trim_matches('\'').to_string())).collect();
-    ["SP_TOK_WIN", "SP_TOK_DWARF_WIN", "SP_TOK_SESS_WIN", "SP_TOK_DWARF_TURNS", "SP_TOK_SESS_TURNS", "SP_RATELIM_5H", "SP_RATELIM_7D"]
+    ["SP_TOK_WIN", "SP_TOK_DWARF_WIN", "SP_TOK_SESS_WIN", "SP_TOK_DWARF_TURNS", "SP_TOK_SESS_TURNS"]
         .map(|k| snap.get(k).map_or("?", String::as_str))
         .join(",")
 }
 
-const HIST_COLS: &str = "ts,tok_win,tok_dwarf_win,tok_sess_win,tok_dwarf_turns,tok_sess_turns,ratelim_5h,ratelim_7d";
+const HIST_COLS: &str = "ts,tok_win,tok_dwarf_win,tok_sess_win,tok_dwarf_turns,tok_sess_turns";
 const HIST_LOCK: &str = ".cockpit-history.lock";
 
 /// `append_history`: read the snapshot back (never the probe's own in-memory output — the
@@ -755,7 +755,7 @@ mod tests {
         let _env = testkit::env(&[("SPIRA_COCKPIT_HISTORY_MAX", Some("100"))]);
         let run = testkit::TempDir::new("hist-trim-overlap");
         at_once(|t, barrier| {
-            let append = |i: usize| append_row(run.path(), || format!("{t}-{i},1,1,1,1,1,?,?"));
+            let append = |i: usize| append_row(run.path(), || format!("{t}-{i},1,1,1,1,1"));
             for i in 0..APPENDS - 1 {
                 append(i);
             }
@@ -777,7 +777,7 @@ mod tests {
         let _env = testkit::env(&[("SPIRA_COCKPIT_HISTORY_MAX", Some("100"))]);
         let run = testkit::TempDir::new("hist-trim-rename");
         let p = run.path().join("cockpit-history.csv");
-        std::fs::write(&p, format!("{HIST_COLS}\n{}", "1,1,1,1,1,1,?,?\n".repeat(200))).unwrap();
+        std::fs::write(&p, format!("{HIST_COLS}\n{}", "1,1,1,1,1,1\n".repeat(200))).unwrap();
         // Held open, as a reader would: its inode cannot be reused by the replacement.
         let reader = std::fs::File::open(&p).unwrap();
         append_history(run.path());
