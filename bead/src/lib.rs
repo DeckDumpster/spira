@@ -1781,6 +1781,7 @@ mod tests {
         assert!(text.contains("not walkable"), "{text}");
         assert!(text.contains("`work done`") && text.contains("file nothing"), "{text}");
         assert!(body.contains("2. Thaen signs in to his tenant."));
+        assert!(section(&body, "## Acceptance").unwrap().contains("per Walk as"));
     }
 
     #[test_id(t3lt7id)]
