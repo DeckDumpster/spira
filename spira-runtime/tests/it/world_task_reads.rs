@@ -61,7 +61,7 @@ fn the_live_reads_of_sift_watch_transitions_and_readiness_dependents_are_all_dec
     let strs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let read = [
         ("hel.reap_terminal".to_string(), strs(&["deliveries/"])),
-        ("readiness-dependents".to_string(), strs(&["planning/"])),
+        ("readiness-dependents".to_string(), strs(&["planning/", "readiness/"])),
         ("sift".to_string(), strs(&["deliveries/", "lifecycle/", "locks/lifecycle/", "planning/", "readiness/"])),
         ("watch.transitions".to_string(), strs(&["batches/", "batches/deckdumpster/", "batches/spira/", "deliveries/", "planning/"])),
     ]
