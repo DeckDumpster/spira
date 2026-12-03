@@ -572,7 +572,8 @@ SP_UNSENT_OLDEST_H='{}'
         let socket = d.path().join("c.sock");
         let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
         let fired = |task: &str, ago: i64| format!(r#"{{"name":"{task}","last_fired_at":{}}}"#, (NOW - ago) * 1000);
-        let reply = format!(r#"{{"tasks":[{},{}]}}"#, fired("cockpit-tier-5s", 4), fired("sentinel-pass", 33));
+        let due = |task: &str, ago: i64| format!(r#"{{"name":"{task}","next_due_at":{}}}"#, (NOW - ago) * 1000);
+        let reply = format!(r#"{{"tasks":[{},{}]}}"#, due("cockpit-tier-5s", 4), fired("sentinel-pass", 33));
         std::thread::spawn(move || runtime::socket::answer(&listener, &|_| Ok(reply.clone())));
 
         let mut env = Env::new();

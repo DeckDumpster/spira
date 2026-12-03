@@ -65,6 +65,7 @@ mod tests {
         assert_eq!(quiet_secs(reply, "landing", 99_000), Some(0));
     }
 
+    #[test_id(tqizg4z)]
     #[test]
     fn a_task_is_overdue_only_by_a_wake_it_is_owed() {
         let reply = r#"{"at":100000,"tasks":[{"name":"idle","next_due_at":null,"last_fired_at":1},{"name":"owed","next_due_at":40000}]}"#;
