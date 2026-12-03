@@ -694,6 +694,8 @@ pub fn review_filed_from(description: &str) -> Option<(String, String)> {
 
 pub const INTENT_HEADING: &str = "## Intent";
 pub const USER_PATH_HEADING: &str = "## User path";
+pub const WALK_AS_HEADING: &str = "## Walk as";
+const WALK_AS_TEXT: &str = "1. Walk every step as your own account, signed in through the real sign-in, on your own tenant.\n2. A person a step names (the operator, a customer) is the customer you stand in for. Their data is your tenant's seeded copy of it.\n3. A step that only another tenant's data or account can satisfy is not walkable. Name it in `work done` and file nothing for it.";
 
 /// The non-blank text under `heading` up to the next heading of any level, or `None` when the
 /// heading is absent or has nothing under it.
@@ -768,7 +770,7 @@ pub fn pilgrimage_spec(design: &str) -> Result<(String, String), String> {
         format!("the design has no `{USER_PATH_HEADING}` section: the steps a customer takes, which the pilgrimage walks")
     })?;
     let body = format!(
-        "{INTENT_HEADING}\n\n{intent}\n\n{USER_PATH_HEADING}\n\n{path}\n\n## Acceptance\n\nA clean walk: every step of the user path done as written, with no defect filed.\n"
+        "{INTENT_HEADING}\n\n{intent}\n\n{WALK_AS_HEADING}\n\n{WALK_AS_TEXT}\n\n{USER_PATH_HEADING}\n\n{path}\n\n## Acceptance\n\nA clean walk: every step of the user path done as written, as yourself per Walk as, with no defect filed.\n"
     );
     Ok((format!("Pilgrimage: {name}"), body))
 }
@@ -1764,6 +1766,22 @@ mod tests {
         assert!(body.contains("2. Save a card."));
         assert!(body.contains("A clean walk"));
         assert!(!body.contains("foo"));
+    }
+
+    #[test_id(t7w0vs3)]
+    #[test]
+    fn pilgrimage_spec_tells_the_pilgrim_to_walk_a_named_persons_path_as_itself() {
+        let design = DESIGN.replace("1. Sign in.\n2. Save a card.\n", "1. Ryan signs in and opens a batch.\n2. Thaen signs in to his tenant.\n");
+        let (_, body) = pilgrimage_spec(&design).unwrap();
+        let walk = body.find(WALK_AS_HEADING).expect("a Walk as section");
+        assert!(walk < body.find(USER_PATH_HEADING).unwrap());
+        let text = section(&body, WALK_AS_HEADING).unwrap();
+        assert!(text.contains("your own account"), "{text}");
+        assert!(text.contains("your own tenant"), "{text}");
+        assert!(text.contains("not walkable"), "{text}");
+        assert!(text.contains("`work done`") && text.contains("file nothing"), "{text}");
+        assert!(body.contains("2. Thaen signs in to his tenant."));
+        assert!(section(&body, "## Acceptance").unwrap().contains("per Walk as"));
     }
 
     #[test_id(t3lt7id)]
