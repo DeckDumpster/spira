@@ -715,4 +715,64 @@ mod tests {
         let old = Carry { red: RED_ASK_AT + 4, red_why: Some("no rune".into()), ..Carry::default() };
         assert!(standing(&old.watch, &old, 0, 1000)[0].line.contains("no rune"));
     }
+
+    fn world(pause: Pause) -> String {
+        serde_json::to_string(&Snapshot { halted: false, rune_present: true, prompt_head: "SWEEP:x".into(), prompt: String::new(), live: 0, max: 1, draining: false, pause }).unwrap()
+    }
+
+    fn rig_over(s: &crate::Settings, observe: String, brief: Result<String, String>) -> runtime::taskrig::TaskRig {
+        let row = crate::tasks::f::TASKS.iter().find(|t| t.name == NAME).unwrap();
+        let rig = crate::tasks::f::swept(NAME, s)
+            .double(OBSERVE, move |_| Ok(observe.clone()))
+            .double(INTAKE_INSTALL, |_| Ok(String::new()))
+            .double(BRIEF, move |_| brief.clone())
+            .double(LEDGER, |_| Ok(String::new()))
+            .double(CLEANUP, |_| Ok(String::new()));
+        crate::tasks::f::boot(row, rig)
+    }
+
+    #[test_id(ticrt16)]
+    #[test]
+    fn a_paused_account_arms_a_due_at_the_pauses_end_and_no_sooner() {
+        let s = crate::settings::fixture();
+        let mut rig = rig_over(&s, world(Pause::Paused { left_s: 90 }), Err("unused".into()));
+        assert_eq!(crate::tasks::f::asked(&rig, OBSERVE), 1);
+        rig.advance(89_999).unwrap();
+        assert_eq!(crate::tasks::f::asked(&rig, OBSERVE), 1);
+        rig.advance(1).unwrap();
+        assert_eq!(crate::tasks::f::asked(&rig, OBSERVE), 2, "the sweep looks again when the pause ends");
+    }
+
+    #[test_id(tlensiv)]
+    #[test]
+    fn a_harness_red_is_tried_again_a_cadence_after_it_and_no_sooner() {
+        let s = crate::settings::fixture();
+        let cadence = (crate::tasks::f::TASKS.iter().find(|t| t.name == NAME).unwrap().cadence_ms)(&s);
+        let mut rig = rig_over(&s, world(Pause::Open), Err("no rune".into()));
+        assert_eq!(crate::tasks::f::asked(&rig, BRIEF), 1);
+        rig.advance(cadence - 1).unwrap();
+        assert_eq!(crate::tasks::f::asked(&rig, BRIEF), 1);
+        rig.advance(1).unwrap();
+        assert_eq!(crate::tasks::f::asked(&rig, BRIEF), 2, "a red start is retried at the red plus the cadence");
+    }
+
+    #[test_id(tphumck)]
+    #[test]
+    fn a_session_that_ended_is_looked_past_at_once_and_a_red_one_a_cadence_on() {
+        let carry = |state, red| Carry { state, red, ..Carry::default() };
+        let input = Input::Deadline;
+        assert_eq!(due(&carry(State::Recording, 0), &carry(State::Idle, 0), &input, 1_000, 300), Some(1_000));
+        assert_eq!(due(&carry(State::Recording, 2), &carry(State::Idle, 2), &input, 1_000, 300), Some(1_300));
+        assert_eq!(due(&carry(State::Running, 0), &carry(State::Recording, 0), &input, 1_000, 300), None);
+    }
+
+    #[test_id(tbq4zop)]
+    #[test]
+    fn the_red_is_held_once_the_first_came_two_cadences_ago_whatever_the_number_of_attempts() {
+        let red = |n, since| Carry { red: n, red_why: Some("no rune".into()), red_since: Some(since), ..Carry::default() };
+        let held = |c: &Carry, now| standing(&c.watch, c, now, 1000).len();
+        assert_eq!(held(&red(9, 0), 1_999), 0, "many attempts inside two cadences are not yet a condition");
+        assert_eq!(held(&red(3, 0), 2_000), 1);
+        assert_eq!(held(&Carry { red_since: Some(0), red: 0, red_why: None, ..Carry::default() }, 9_000), 0, "no red, no line");
+    }
 }

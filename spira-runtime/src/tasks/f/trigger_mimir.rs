@@ -274,3 +274,64 @@ impl Handler for TriggerMimir {
         }, |body| serde_json::from_str::<Snapshot>(body).ok().and_then(|snap| due(&snap, &self.config, filed_at, ev.at)))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tasks::f::{asked, boot, swept, TASKS};
+
+    const NOW: i64 = 1_800_000_000;
+
+    fn number(s: &crate::Settings, key: &str) -> i64 {
+        s.task_config[key].trim().parse().unwrap()
+    }
+
+    fn snapshot(lastpass: i64, landings: u64) -> Snapshot {
+        Snapshot { halted: false, open_triggers: Ok(1), lane_admitted: true, now: NOW, lastpass, watermark: lastpass, landings_since_watermark: landings, invalid_closed_raw: String::new() }
+    }
+
+    fn observing(s: &crate::Settings, snap: &Snapshot) -> runtime::taskrig::TaskRig {
+        let body = serde_json::to_string(snap).unwrap();
+        let rig = swept(NAME, s).double(OBSERVE, move |_| Ok(body.clone())).double(FILE, |_| Ok(String::new()));
+        boot(TASKS.iter().find(|t| t.name == NAME).unwrap(), rig)
+    }
+
+    #[test_id(tszc5c9)]
+    #[test]
+    fn no_commit_past_the_watermark_arms_no_due_and_one_arms_it_at_lastpass_plus_the_max_gap() {
+        let s = crate::settings::fixture();
+        let gap = number(&s, "SPIRA_MIMIR_MAX_GAP_SECONDS");
+        let left_ms = 3_000u64;
+        let lastpass = NOW - gap + 3;
+        let mut rig = observing(&s, &snapshot(lastpass, 0));
+        rig.advance(left_ms + 120_000).unwrap();
+        assert_eq!(asked(&rig, OBSERVE), 1, "no commit waits, so nothing is due");
+        let mut rig = observing(&s, &snapshot(lastpass, 1));
+        rig.advance(left_ms - 1).unwrap();
+        assert_eq!(asked(&rig, OBSERVE), 1, "not before the gap since the last pass has run");
+        rig.advance(1).unwrap();
+        assert_eq!(asked(&rig, OBSERVE), 2, "the observe runs at lastpass + the max gap");
+    }
+
+    #[test_id(tguwv9a)]
+    #[test]
+    fn a_filing_inside_the_gap_arms_a_due_at_filed_at_plus_the_gap() {
+        let config: BTreeMap<String, String> = [("SPIRA_MIMIR_MAX_GAP_SECONDS", "100"), ("SPIRA_MIMIR_LANDING_INTERVAL", "1"), ("SPIRA_MIMIR_MAX_BEADS", "3"), ("SPIRA_SCOPE_LABEL", "s"), ("SPIRA_MIMIR_LABEL", "m"), ("SPIRA_RUN", "r")].into_iter().map(|(k, v)| (k.into(), v.into())).collect();
+        let snap = Snapshot { open_triggers: Ok(0), ..snapshot(NOW - 500, 5) };
+        assert!(matches!(decide(&snap, &config), Decision::File(_)), "the snapshot asks for a filing");
+        assert_eq!(due(&snap, &config, Some(40_000), 60_000), Some(140_000), "the window a filing at 40 s covers ends 100 s after it");
+        assert_eq!(due(&snap, &config, None, 60_000), None, "no filing, no window");
+        assert_eq!(due(&snap, &config, Some(40_000), 200_000), None, "a window that ended arms nothing");
+    }
+
+    #[test_id(tfsg74h)]
+    #[test]
+    fn the_filing_key_is_the_last_pass_it_was_made_from() {
+        assert_eq!(filing_key(NOW - 5), filing_key(NOW - 5), "two passes over one input share a key");
+        assert_ne!(filing_key(NOW - 5), filing_key(NOW), "a pass that ended since is a new key");
+        let s = crate::settings::fixture();
+        let rig = observing(&s, &Snapshot { open_triggers: Ok(0), ..snapshot(NOW - 5, 50) });
+        let keys: Vec<String> = rig.requested().iter().filter(|q| q.name == FILE).map(|q| q.key.clone()).collect();
+        assert_eq!(keys, [filing_key(NOW - 5)], "the handler asks under the key of the lastpass it read");
+    }
+}

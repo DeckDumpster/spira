@@ -508,4 +508,49 @@ mod tests {
         let (next, _, raised) = decide(&old, &unparsable());
         assert_eq!(standing(&old.watch, &next, &raised).iter().map(|h| h.line.as_str()).collect::<Vec<_>>(), ["filings-collect: ALARM h/a.json"]);
     }
+    fn one_filing() -> Snapshot {
+        let host = Host { name: "h".into(), ssh: "h".into(), home: "h".into() };
+        let filing = Filing { class: "c".into(), action: "file".into(), repo: "r".into(), title: "t".into(), body: "b\n\n## Build\nx".into() };
+        Snapshot { hosts: vec![host], outbox: BTreeMap::from([("h".to_string(), Ok(vec![Outboxed { name: "a.json".into(), filing: Ok(filing) }]))]), open: BTreeMap::new() }
+    }
+
+    /// The row with its period taken away, so that only a cause or a `Due` runs its observe again.
+    fn periodless(file: Result<String, String>, ack: Result<String, String>) -> runtime::taskrig::TaskRig {
+        let world = serde_json::to_string(&one_filing()).unwrap();
+        let wake = runtime::Wake { min_gap_ms: 1000, reads: vec!["lifecycle/"], ..Default::default() };
+        let task = IntakeFilings { interval_ms: 1000, config: BTreeMap::new(), observing: false };
+        let mut rig = runtime::taskrig::TaskRig::new(1, task.registration().with_wake(wake)).unwrap().with_sweep()
+            .double(OBSERVE, move |_| Ok(world.clone()))
+            .double(FILE, move |_| file.clone())
+            .double(ACK, move |_| ack.clone())
+            .double(crate::watchers::WATCH_PUBLISH, |_| Ok(String::new()));
+        let (_, stream, kind) = IntakeFilings::boot();
+        rig.tick(stream, kind).unwrap();
+        rig
+    }
+
+    #[test_id(tlan63d)]
+    #[test]
+    fn a_failed_apply_is_asked_for_again_a_cadence_after_it_failed_and_no_sooner() {
+        let mut rig = periodless(Err("down".into()), Ok(String::new()));
+        assert_eq!(crate::tasks::f::asked(&rig, FILE), 1);
+        rig.advance(999).unwrap();
+        assert_eq!(crate::tasks::f::asked(&rig, FILE), 1);
+        rig.advance(1).unwrap();
+        assert_eq!(crate::tasks::f::asked(&rig, FILE), 2, "the apply that failed is asked for at its failure plus the cadence");
+    }
+
+    #[test_id(t6nl2do)]
+    #[test]
+    fn a_failed_ack_is_asked_for_again_a_cadence_after_it_failed_and_no_sooner() {
+        let mut rig = periodless(Ok(r#"{"key":"h/c","id":"sp-new"}"#.into()), Err("ssh down".into()));
+        assert_eq!(crate::tasks::f::asked(&rig, ACK), 0, "the apply answered, the ack waits for the next look");
+        rig.deliver(runtime::event::STORE_STREAM, runtime::event::StoreChanged { rev: 1, keys: vec!["lifecycle/sp-x".into()], reload: false }.kind()).unwrap();
+        rig.advance(1000).unwrap();
+        assert_eq!(crate::tasks::f::asked(&rig, ACK), 1);
+        rig.advance(999).unwrap();
+        assert_eq!(crate::tasks::f::asked(&rig, ACK), 1);
+        rig.advance(1).unwrap();
+        assert_eq!(crate::tasks::f::asked(&rig, ACK), 2, "the ack that failed is asked for at its failure plus the cadence");
+    }
 }

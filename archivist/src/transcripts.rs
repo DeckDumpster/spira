@@ -204,4 +204,22 @@ mod tests {
         let (sid, _) = newest_transcript(&projects).unwrap();
         assert_eq!(sid, "real");
     }
+
+    #[test_id(t13pwv0)]
+    #[test]
+    fn the_first_live_transcript_stops_being_live_at_its_write_plus_the_idle_window() {
+        let root = testkit::TempDir::new("archivist-idle");
+        let projects = root.path().join("projects");
+        let (older, newer) = (projects.join("p").join("a.jsonl"), projects.join("p").join("b.jsonl"));
+        touch(&older, "{}");
+        touch(&newer, "{}");
+        let at = |f: &Path, secs: u64| std::fs::File::options().write(true).open(f).unwrap().set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs)).unwrap();
+        at(&older, 1_000);
+        at(&newer, 1_500);
+        let run = root.path().join("run");
+        std::fs::create_dir_all(&run).unwrap();
+        assert_eq!(idle_ends_at(&projects, &run, 600, 1_200), Some(1_600), "both are live and the older goes first");
+        assert_eq!(idle_ends_at(&projects, &run, 600, 1_700), Some(2_100), "the older has gone idle already");
+        assert_eq!(idle_ends_at(&projects, &run, 600, 3_000), None, "none is live, so none is ending");
+    }
 }

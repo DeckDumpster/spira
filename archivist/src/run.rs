@@ -1051,6 +1051,22 @@ mod tests {
         assert_eq!(seam.digests_sent.borrow().len(), 1, "same-day digest must not be sent twice");
     }
 
+    #[test_id(tgf7bcf)]
+    #[test]
+    fn a_digest_held_for_today_waits_for_the_next_midnight_and_nothing_else_waits() {
+        let dir = testkit::TempDir::new("archivist-run");
+        let seam = FakeSeam::new();
+        *seam.today_value.borrow_mut() = "2026-09-30".to_string();
+        assert_eq!(digest_held_until(&seam, &dir, "UTC"), None, "nothing is pending");
+        digest_record(&dir, "sp-1: found something").unwrap();
+        assert_eq!(digest_held_until(&seam, &dir, "UTC"), None, "nothing was sent today, so it goes at once");
+        digest_send(&seam, &dir, "UTC").unwrap();
+        digest_record(&dir, "sp-2: found another thing").unwrap();
+        let now = now_epoch();
+        let midnight = digest_held_until(&seam, &dir, "UTC").expect("held for today");
+        assert!(midnight > now && midnight <= now + 86_400 && midnight % 86_400 == 0, "{midnight} is not the next UTC midnight after {now}");
+    }
+
     #[test_id(teo4gye)]
     #[test]
     fn digest_send_on_a_new_day_sends_again() {

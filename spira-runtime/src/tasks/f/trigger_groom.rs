@@ -303,3 +303,55 @@ impl Handler for TriggerGroom {
         }, |body| serde_json::from_str::<Snapshot>(body).ok().and_then(|snap| due(&snap, &self.config, ev.at)))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tasks::f::{asked, boot, swept, TASKS};
+
+    const NOW: i64 = 1_800_000_000;
+
+    fn number(s: &crate::Settings, key: &str) -> i64 {
+        s.task_config[key].trim().parse().unwrap()
+    }
+
+    fn snapshot(lastpass: i64, owing: u64) -> Snapshot {
+        Snapshot { halted: false, open_triggers: Ok(0), lane_admitted: true, lastpass, now: NOW, live_owing: Ok(owing), landings_since_lastpass: 0, home_repo: String::new() }
+    }
+
+    fn observing(s: &crate::Settings, snap: &Snapshot) -> runtime::taskrig::TaskRig {
+        let body = serde_json::to_string(snap).unwrap();
+        let rig = swept(NAME, s).double(OBSERVE, move |_| Ok(body.clone())).double(FILE, |_| Ok(String::new()));
+        boot(TASKS.iter().find(|t| t.name == NAME).unwrap(), rig)
+    }
+
+    #[test_id(tmvocjc)]
+    #[test]
+    fn an_owing_graph_inside_the_last_passes_cooldown_arms_a_due_at_lastpass_plus_the_cadence() {
+        let s = crate::settings::fixture();
+        let (cadence, threshold) = (number(&s, CADENCE_KEY), number(&s, THRESHOLD_KEY) as u64);
+        let lastpass = NOW - cadence + 3;
+        let mut rig = observing(&s, &snapshot(lastpass, threshold));
+        assert_eq!(asked(&rig, FILE), 0, "the cooldown holds the filing");
+        rig.advance(2_999).unwrap();
+        assert_eq!(asked(&rig, OBSERVE), 1);
+        rig.advance(1).unwrap();
+        assert_eq!(asked(&rig, OBSERVE), 2, "the observe runs when the cooldown ends");
+        let mut rig = observing(&s, &snapshot(lastpass, threshold - 1));
+        rig.advance(120_000).unwrap();
+        assert_eq!(asked(&rig, OBSERVE), 1, "a graph under its bound arms nothing");
+    }
+
+    #[test_id(tu3zl46)]
+    #[test]
+    fn the_filing_key_is_the_last_pass_it_was_made_from() {
+        let s = crate::settings::fixture();
+        let (cadence, threshold) = (number(&s, CADENCE_KEY), number(&s, THRESHOLD_KEY) as u64);
+        let lastpass = NOW - cadence - 1;
+        let keys = |rig: &runtime::taskrig::TaskRig| -> Vec<String> { rig.requested().iter().filter(|q| q.name == FILE).map(|q| q.key.clone()).collect() };
+        assert_eq!(keys(&observing(&s, &snapshot(lastpass, threshold))), [filing_key(lastpass)]);
+        assert_eq!(keys(&observing(&s, &snapshot(lastpass, threshold))), keys(&observing(&s, &snapshot(lastpass, threshold))), "two passes over one input share a key");
+        assert_eq!(keys(&observing(&s, &snapshot(lastpass + 1, threshold))), [filing_key(lastpass + 1)], "a moved input is a new key");
+        assert_ne!(filing_key(lastpass), filing_key(lastpass + 1));
+    }
+}

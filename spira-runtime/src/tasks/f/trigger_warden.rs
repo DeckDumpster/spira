@@ -209,3 +209,58 @@ impl Handler for TriggerWarden {
         }, |body| serde_json::from_str::<Snapshot>(body).ok().and_then(|snap| due(&snap, &self.config, ev.at)))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tasks::f::{asked, boot, swept, TASKS};
+
+    const NOW: u64 = 1_800_000_000;
+
+    fn snapshot(last_close: u64) -> Snapshot {
+        Snapshot { halted: false, open_sweeps: Ok(0), last_close, now: NOW }
+    }
+
+    fn observing(s: &crate::Settings, snap: &Snapshot) -> runtime::taskrig::TaskRig {
+        let body = serde_json::to_string(snap).unwrap();
+        let rig = swept(NAME, s).double(OBSERVE, move |_| Ok(body.clone())).double(FILE, |_| Ok(String::new()));
+        boot(TASKS.iter().find(|t| t.name == NAME).unwrap(), rig)
+    }
+
+    fn cadence_s(s: &crate::Settings) -> u64 {
+        s.task_config[CADENCE_KEY].trim().parse().unwrap()
+    }
+
+    #[test_id(teyo71l)]
+    #[test]
+    fn a_sweep_closed_inside_the_cadence_arms_a_due_at_its_close_plus_the_cadence_and_files_nothing_before() {
+        let s = crate::settings::fixture();
+        let mut rig = observing(&s, &snapshot(NOW - cadence_s(&s) + 4));
+        assert_eq!(asked(&rig, FILE), 0, "the cooldown holds the filing");
+        rig.advance(3_999).unwrap();
+        assert_eq!(asked(&rig, OBSERVE), 1);
+        rig.advance(1).unwrap();
+        assert_eq!(asked(&rig, OBSERVE), 2, "the observe runs at the close plus the cadence");
+    }
+
+    #[test_id(tntluyg)]
+    #[test]
+    fn no_sweep_ever_closed_files_at_once_and_arms_no_due() {
+        let s = crate::settings::fixture();
+        let mut rig = observing(&s, &snapshot(0));
+        assert_eq!(asked(&rig, FILE), 1);
+        rig.advance(3_600_000).unwrap();
+        assert_eq!(asked(&rig, OBSERVE), 1);
+    }
+
+    #[test_id(tlhe8cj)]
+    #[test]
+    fn the_filing_key_is_the_close_of_the_sweep_before_it() {
+        let s = crate::settings::fixture();
+        let past = NOW - cadence_s(&s) - 1;
+        let keys = |rig: &runtime::taskrig::TaskRig| -> Vec<String> { rig.requested().iter().filter(|q| q.name == FILE).map(|q| q.key.clone()).collect() };
+        assert_eq!(keys(&observing(&s, &snapshot(past))), [filing_key(past)]);
+        assert_eq!(keys(&observing(&s, &snapshot(past))), keys(&observing(&s, &snapshot(past))), "two passes over one input share a key");
+        assert_eq!(keys(&observing(&s, &snapshot(past - 1))), [filing_key(past - 1)], "a moved input is a new key");
+    }
+}

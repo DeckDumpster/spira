@@ -175,7 +175,8 @@ pub fn due(snap: &Snapshot, now_ms: u64) -> Option<u64> {
 /// archivist's state directory and the capacity pause.
 pub fn files(s: &crate::Settings) -> Vec<PathBuf> {
     let projects = PathBuf::from(s.task_config.get("SPIRA_TOKEN_PROJECTS").cloned().unwrap_or_default());
-    let mut files = vec![projects.clone(), s.world.run_dir.join("archivist"), s.world.run_dir.join("capacity-pause")];
+    let mut files = vec![s.world.run_dir.join("archivist"), s.world.run_dir.join("capacity-pause")];
+    files.extend(Some(projects.clone()).filter(|p| !p.as_os_str().is_empty()));
     files.extend(std::fs::read_dir(&projects).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()));
     files
 }
@@ -747,4 +748,83 @@ pub fn run_forget(_: &Effects, _key: &str, s: &EffectSpec) -> Result<String, Str
     archivist::run::mark_ran(&arc);
     archivist::run::forget_stale_sessions(&env, &arc, &mut lines);
     Ok(format!("forgot {}", lines.len()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tasks::f::{asked, boot, swept, TASKS};
+
+    const NOW: u64 = 1_800_000_000;
+
+    fn observing(s: &crate::Settings, snap: &Snapshot) -> runtime::taskrig::TaskRig {
+        let body = serde_json::to_string(snap).unwrap();
+        let rig = swept(NAME, s).double(OBSERVE, move |_| Ok(body.clone())).double(MARK, |_| Ok(String::new()));
+        boot(TASKS.iter().find(|t| t.name == NAME).unwrap(), rig)
+    }
+
+    /// Looks again exactly `in_s` seconds on, and not a millisecond before.
+    fn assert_looks_again_in(snap: Snapshot, in_s: u64) {
+        let s = crate::settings::fixture();
+        let mut rig = observing(&s, &snap);
+        assert_eq!(asked(&rig, OBSERVE), 1);
+        rig.advance(in_s * 1000 - 1).unwrap();
+        assert_eq!(asked(&rig, OBSERVE), 1, "ran before its due");
+        rig.advance(1).unwrap();
+        assert_eq!(asked(&rig, OBSERVE), 2, "did not run at its due");
+    }
+
+    fn quiet() -> Snapshot {
+        Snapshot { now: NOW, ..Default::default() }
+    }
+
+    #[test_id(ts5m336)]
+    #[test]
+    fn a_transcript_closed_at_t_arms_its_idle_due_at_t_plus_the_idle_window() {
+        let s = crate::settings::fixture();
+        let idle: u64 = s.task_config["SPIRA_ARCHIVIST_IDLE"].trim().parse().unwrap();
+        let closed = NOW - 4;
+        assert_looks_again_in(Snapshot { idle_at: Some(closed + idle), ..quiet() }, idle - 4);
+    }
+
+    #[test_id(tx48bnb)]
+    #[test]
+    fn a_failed_sessions_retry_time_arms_a_due_there() {
+        assert_looks_again_in(Snapshot { retry_at: Some(NOW + 45), ..quiet() }, 45);
+    }
+
+    #[test_id(t7pmokr)]
+    #[test]
+    fn the_end_of_the_capacity_pause_arms_a_due_there() {
+        assert_looks_again_in(Snapshot { paused: true, pause_until: Some(NOW + 120), ..quiet() }, 120);
+    }
+
+    #[test_id(tmo2d6u)]
+    #[test]
+    fn a_digest_held_for_today_arms_a_due_at_the_next_midnight() {
+        assert_looks_again_in(Snapshot { digest_at: Some(NOW + 3_000), ..quiet() }, 3_000);
+    }
+
+    #[test_id(tx568m7)]
+    #[test]
+    fn the_earliest_of_the_time_conditions_wins_and_a_past_one_arms_nothing() {
+        let snap = Snapshot { idle_at: Some(NOW + 50), retry_at: Some(NOW + 20), pause_until: Some(NOW + 90), digest_at: Some(NOW - 1), ..quiet() };
+        assert_eq!(due(&snap, 7_000), Some(27_000));
+        assert_eq!(due(&quiet(), 7_000), None, "a snapshot with no time condition arms nothing");
+    }
+
+    #[test_id(tj3evi9)]
+    #[test]
+    fn a_pass_cut_by_the_per_pass_budget_looks_again_at_once_and_a_whole_one_does_not() {
+        let task = PersonaArchivist { interval_ms: 1_000, config: BTreeMap::from([("SPIRA_ARCHIVIST_PER_PASS".to_string(), "1".to_string())]) };
+        let settling = |queue: &[&str]| Carry { state: State::Settling, run_id: Some("r".into()), queue: queue.iter().map(|q| q.to_string()).collect(), current: Some(Current { sid: "a".into(), at: 1, tc: 0 }), archived: 0, cut: false };
+        let safe = Input::Succeeded { effect: SETTLE.into(), body: "safe".into() };
+        let (cut, _) = decide(&settling(&["b"]), &safe, &task.config).unwrap();
+        let (whole, _) = decide(&settling(&[]), &safe, &task.config).unwrap();
+        assert_eq!((cut.cut, whole.cut), (true, false));
+        let forgotten = Input::Succeeded { effect: FORGET.into(), body: String::new() };
+        let (idle, _) = decide(&cut, &forgotten, &task.config).unwrap();
+        assert_eq!(task.due(&cut, &idle, &forgotten, 5_000), Some(5_000));
+        assert_eq!(task.due(&whole, &idle, &forgotten, 5_000), None);
+    }
 }

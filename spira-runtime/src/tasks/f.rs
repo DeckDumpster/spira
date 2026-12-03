@@ -316,6 +316,27 @@ pub fn commands<C: Serialize + PartialEq>(before: &C, after: &C, tag: EventKindT
     out
 }
 
+/// The row `name` as the service registers it, sweeping and waking, not yet booted.
+#[cfg(test)]
+pub(crate) fn swept(name: &str, s: &crate::Settings) -> runtime::taskrig::TaskRig {
+    let t = TASKS.iter().find(|t| t.name == name).unwrap_or_else(|| panic!("{name} is not a family f row"));
+    runtime::taskrig::TaskRig::new(1, crate::waking(t, s, (t.build)(s))).unwrap().with_sweep()
+}
+
+/// `rig` after its row's boot tick.
+#[cfg(test)]
+pub(crate) fn boot(t: &Task, mut rig: runtime::taskrig::TaskRig) -> runtime::taskrig::TaskRig {
+    let (_, stream, kind) = (t.boot)();
+    rig.tick(stream, kind).unwrap();
+    rig
+}
+
+/// How many times `rig` asked for `effect`.
+#[cfg(test)]
+pub(crate) fn asked(rig: &runtime::taskrig::TaskRig, effect: &str) -> usize {
+    rig.requested().iter().filter(|q| q.name == effect).count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -346,6 +367,74 @@ mod tests {
         assert_eq!(r.requested().len(), 1, "the due is not early");
         r.advance(1).unwrap();
         assert_eq!(r.requested().len(), 2, "the answer's due ran the tick at its time");
+    }
+
+    const MINUTE_MS: u64 = 60_000;
+
+    fn answering(t: &Task, s: &crate::Settings) -> runtime::taskrig::TaskRig {
+        let mut rig = swept(t.name, s);
+        for effect in t.effects {
+            rig = rig.double(effect, |_| Ok(String::new()));
+        }
+        boot(t, rig)
+    }
+
+    fn observes(t: &Task, rig: &runtime::taskrig::TaskRig) -> usize {
+        rig.requested().iter().filter(|q| q.name == t.effects[0]).count()
+    }
+
+    #[test_id(tk5vi9a)]
+    #[test]
+    fn an_idle_hour_of_family_f_runs_none_of_its_observes() {
+        let s = crate::settings::fixture();
+        let (quiet, polled): (Vec<&Task>, Vec<&Task>) = TASKS.iter().partition(|t| t.period.is_none());
+        assert_eq!(polled.iter().map(|t| t.name).collect::<Vec<_>>(), [intake_gh::NAME, intake_filings::NAME, intake_kit_bump::NAME], "only the forge and remote polls keep a period");
+        for (rows, ticks) in [(polled, true), (quiet, false)] {
+            for t in rows {
+                let mut rig = answering(t, &s);
+                assert!(observes(t, &rig) > 0, "{}: the boot asked for nothing, so the quiet below proves nothing", t.name);
+                for _ in 0..61 {
+                    rig.advance(MINUTE_MS).unwrap();
+                }
+                assert_eq!(observes(t, &rig) > 1, ticks, "{}: {} observes in an idle hour", t.name, observes(t, &rig));
+            }
+        }
+    }
+
+    #[test_id(ttj4aq8)]
+    #[test]
+    fn every_declared_cause_of_a_family_f_row_wakes_it_once() {
+        use runtime::event::{StoreChanged, STORE_STREAM};
+        let s = crate::settings::fixture();
+        let ops_prompt = s.world.run_dir.join("ops-sweep-prompt.txt");
+        assert!((TASKS.iter().find(|t| t.name == persona_ops::NAME).unwrap().files)(&s).contains(&ops_prompt), "watch.tower's prompt wakes persona.ops");
+        let mut causes = 0;
+        for t in TASKS.iter().filter(|t| t.period.is_none()) {
+            let mut rig = answering(t, &s);
+            let gap = (t.cadence_ms)(&s) + MINUTE_MS;
+            for (rev, prefix) in (1..).zip(t.reads.prefixes()) {
+                rig.advance(gap).unwrap();
+                let before = observes(t, &rig);
+                rig.deliver(STORE_STREAM, StoreChanged { rev, keys: vec![format!("{prefix}sp-x")], reload: false }.kind()).unwrap();
+                rig.advance(MINUTE_MS).unwrap();
+                assert_eq!(observes(t, &rig), before + 1, "{}: a change under {prefix} did not wake it once", t.name);
+                causes += 1;
+            }
+            for file in (t.files)(&s) {
+                rig.advance(gap).unwrap();
+                let before = observes(t, &rig);
+                rig.deliver_files(&[&file.to_string_lossy()]).unwrap();
+                rig.advance(MINUTE_MS).unwrap();
+                assert_eq!(observes(t, &rig), before + 1, "{}: a change to {} did not wake it once", t.name, file.display());
+                causes += 1;
+            }
+            rig.advance(gap).unwrap();
+            let before = observes(t, &rig);
+            rig.deliver_files(&["nowhere/declared/by/no/row"]).unwrap();
+            rig.advance(MINUTE_MS).unwrap();
+            assert_eq!(observes(t, &rig), before, "{}: a file no row declared woke it", t.name);
+        }
+        assert!(causes >= TASKS.len(), "the rows declare too few causes ({causes}) for the check above to prove anything");
     }
 
     /// Every family-F and family-G row builds from the `Settings` it is handed, with no config

@@ -153,3 +153,45 @@ impl Handler for IntakeGhCloseout {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tasks::f::{asked, boot, swept, TASKS};
+
+    fn snapshot(rev: &str) -> Snapshot {
+        Snapshot { halted: false, pending: Ok(1), rev: rev.into() }
+    }
+
+    fn draining(s: &crate::Settings, snap: &Snapshot) -> runtime::taskrig::TaskRig {
+        let body = serde_json::to_string(snap).unwrap();
+        let rig = swept(NAME, s).double(OBSERVE, move |_| Ok(body.clone())).double(DRAIN, |_| Ok("closed".into()));
+        boot(TASKS.iter().find(|t| t.name == NAME).unwrap(), rig)
+    }
+
+    #[test_id(tsl7bk1)]
+    #[test]
+    fn a_drain_that_answers_arms_the_next_look_a_cadence_after_the_answer_and_no_sooner() {
+        let s = crate::settings::fixture();
+        let cadence = (TASKS.iter().find(|t| t.name == NAME).unwrap().cadence_ms)(&s);
+        let mut rig = draining(&s, &snapshot("sp-a:0"));
+        assert_eq!((asked(&rig, OBSERVE), asked(&rig, DRAIN)), (1, 1));
+        rig.advance(cadence - 1).unwrap();
+        assert_eq!(asked(&rig, OBSERVE), 1);
+        rig.advance(1).unwrap();
+        assert_eq!(asked(&rig, OBSERVE), 2, "the rows a drain left are looked at again a cadence on");
+    }
+
+    #[test_id(thik33v)]
+    #[test]
+    fn the_drain_key_is_the_pending_rows_revision() {
+        let s = crate::settings::fixture();
+        let keys = |rig: &runtime::taskrig::TaskRig| -> Vec<String> { rig.requested().iter().filter(|q| q.name == DRAIN).map(|q| q.key.clone()).collect() };
+        assert_eq!(keys(&draining(&s, &snapshot("sp-a:0"))), [drain_key("sp-a:0")]);
+        assert_eq!(keys(&draining(&s, &snapshot("sp-a:0"))), keys(&draining(&s, &snapshot("sp-a:0"))), "two passes over one input share a key");
+        assert_ne!(drain_key("sp-a:0"), drain_key("sp-a:1"), "a row tried once more is a new key");
+        let row = |id: &str, attempts| gh_intake::ports::Pending { bead_id: id.into(), external_ref: String::new(), outcome_state: "LANDED".into(), sha: String::new(), ask_id: None, attempts };
+        assert_eq!(revision(&[row("sp-b", 1), row("sp-a", 0)]), revision(&[row("sp-a", 0), row("sp-b", 1)]), "the order the store lists them in is no input");
+        assert_ne!(revision(&[row("sp-a", 0)]), revision(&[row("sp-a", 1)]));
+    }
+}
