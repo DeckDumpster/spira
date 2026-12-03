@@ -704,15 +704,20 @@ mod tests {
         assert_eq!(base.plane_of(units::UNIT_START), runtime::Plane::Work, "inbox.notify's unit starts stay on Work");
     }
 
-    /// `reg` booted under the engine's sweep as production wakes it, its effects answered empty, and an hour of virtual time gone by.
-    fn an_hour_of_a_period_less_row(reg: Registration, effects: &[&str], stream: &str, boot: EventKind) -> TaskRig {
+    /// How long after boot a row may take its first look from a `Due` it armed at boot.
+    const BOOT_WINDOW_MS: u64 = 300_000;
+
+    /// `reg` booted under the engine's sweep as production wakes it, its effects answered empty, and an hour of virtual time gone by; and the times it ticked because time passed by the end of the boot window.
+    fn an_hour_of_a_period_less_row(reg: Registration, effects: &[&str], stream: &str, boot: EventKind) -> (TaskRig, u64) {
         let mut rig = TaskRig::new(1, reg).unwrap().with_sweep();
         for effect in effects {
             rig = rig.double(effect, |_| Ok(String::new()));
         }
         rig.tick(stream, boot).unwrap();
+        rig.advance(BOOT_WINDOW_MS).unwrap();
+        let at_boot = timer_runs(&rig);
         rig.advance(HOUR_MS).unwrap();
-        rig
+        (rig, at_boot)
     }
 
     fn timer_runs(rig: &TaskRig) -> u64 {
@@ -722,18 +727,15 @@ mod tests {
     /// What is wrong with a row that declares no period: it ticked because time passed, or asked for an effect it does not declare.
     fn period_less_boot_problems(t: &Task, s: &Settings) -> Vec<String> {
         let (_, stream, kind) = (t.boot)();
-        let rig = an_hour_of_a_period_less_row(crate::waking(t, s, (t.build)(s)), t.effects, stream, kind);
+        let (rig, at_boot) = an_hour_of_a_period_less_row(crate::waking(t, s, (t.build)(s)), t.effects, stream, kind);
         let mut problems = vec![];
-        match timer_runs(&rig).saturating_sub(u64::from(BOOT_DUE_ROWS.contains(&t.name))) {
+        match timer_runs(&rig) - at_boot {
             0 => {}
             n => problems.push(format!("{}: a row with no period ticked {n} times because time passed", t.name)),
         }
         problems.extend(rig.requested().iter().filter(|q| !t.effects.contains(&q.name.as_str())).map(|q| format!("{} asked for {} which its row does not declare", t.name, q.name)));
         problems
     }
-
-    /// Rows whose boot arms one `Due` for their first look, which the engine counts with the timers.
-    const BOOT_DUE_ROWS: [&str; 1] = [e::watch_store_unit::NAME];
 
     const HOUR_MS: u64 = 3_600_000;
 

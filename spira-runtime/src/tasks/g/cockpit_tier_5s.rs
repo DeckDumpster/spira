@@ -5,8 +5,9 @@
 //!
 //! # Tick
 //!
-//! Every 5 s (`SPIRA_RUNTIME_COCKPIT_TIER_5S_SECS`. Also woken by `unit.ran` for a gate, round or dwarf unit, so
-//! WORK IN FLIGHT moves on the event. The three probes ride one observe ([`OBSERVE`], its input
+//! Runs when a store prefix it reads moves, a file or directory its probes key on changes, any
+//! unit ends (`unit.ran`), or an answer it holds stops standing (the `Due` the observe's answer
+//! carries, [`super::cockpit::due_after`]); never because time passed. The three probes ride one observe ([`OBSERVE`], its input
 //! naming [`PROBES`]), so an idle tick asks for one probe; each sub-probe keeps its own timeout
 //! (`now` 30 s, `round` 60 s, `inflight` 60 s) and its skip-if-running inside the runner.
 //!
@@ -119,6 +120,6 @@ impl Handler for CockpitTier5s {
         if let Some(retry) = super::cockpit::forget_failed_publish(view, ev, STATE, PUBLISH) {
             return retry;
         }
-        CYCLE.handle(self.interval_ms, view, ev, || super::cockpit::probe_input(PROBES, &self.config), |body| super::cockpit::answer(ctx, view, ev, STATE, body, decide))
+        CYCLE.handle_due(self.interval_ms, view, ev, || super::cockpit::probe_input(PROBES, &self.config), |body| super::cockpit::answer(ctx, view, ev, STATE, body, decide), |body| super::cockpit::due_after(ev.at, body))
     }
 }

@@ -3,9 +3,12 @@
 //! which it asks by starting the unit.
 //!
 //! Observe stats a few files, the tmux socket and the change stamp `<run>/cockpit.moved` that
-//! tmux hooks touch, and starts no program and reads no `/proc`. Decide starts the unit on the
+//! tmux hooks touch, and starts no program and reads no `/proc`. It runs when one of those files,
+//! the tmux socket directory, the config layers or its unit changes, at boot plus
+//! [`BOOT_DELAY_MS`], and when the last start turns `COCKPIT_CLIENT_IDLE_SECS` old (idle-client
+//! detach), never because time passed. Decide starts the unit on the
 //! first tick, when the observation differs from the one the last start ran against, or when the
-//! last start is older than `COCKPIT_CLIENT_IDLE_SECS` (idle-client detach). The carry is that
+//! last start is older than that limit. The carry is that
 //! observation and the time of the start, recorded when the start is asked, so a failed run is
 //! not retried until an input moves; the red stays on the unit and in `run/cockpit-heal.log`.
 
@@ -30,6 +33,7 @@ pub const KEYS: &[&str] = &[];
 
 /// The unit `layout ensure` runs in; `install::manifest::build` ships it.
 pub const UNIT: &str = "cockpit-ensure.service";
+/// The shortest time between two looks.
 pub const CADENCE_MS: u64 = 60_000;
 pub const BOOT_DELAY_MS: u64 = 120_000;
 pub const OBSERVE_DEADLINE_MS: u64 = 5_000;
@@ -98,6 +102,24 @@ pub fn observe_at(conf: &cockpit_ops::layout::Conf) -> Result<Observation, Strin
     })
 }
 
+/// What [`observe_at`] stats under `conf`, and the config layers its values come from.
+pub fn watched(conf: &cockpit_ops::layout::Conf) -> Vec<std::path::PathBuf> {
+    let layers = spira_config::process::spec().unwrap_or_default();
+    let fixed = [conf.down_marker(), Path::new(&conf.spira_release).join("bin"), cockpit_hooks::stamp(&conf.run), cockpit_hooks::socket_dir()];
+    fixed.into_iter().chain(layers.split(':').filter(|l| !l.is_empty()).map(std::path::PathBuf::from)).collect()
+}
+
+/// [`watched`] for the cockpit's own conf; none when it does not resolve.
+pub fn files(_: &crate::Settings) -> Vec<std::path::PathBuf> {
+    cockpit_ops::layout::Conf::from_env().map(|c| watched(&c)).unwrap_or_default()
+}
+
+/// The idle-client detach: when the start `carry` holds turns `idle_secs` old, if it ever does.
+pub fn detach_at(carry: &Carry) -> Option<u64> {
+    let idle = idle_ms(carry.held.as_ref()?.conf.idle_secs);
+    (idle > 0).then(|| carry.started_ms + idle)
+}
+
 /// The observe runner: the cockpit's own conf, as `layout` resolves it.
 pub fn observe() -> Result<String, String> {
     let obs = observe_at(&cockpit_ops::layout::Conf::from_env()?)?;
@@ -126,15 +148,18 @@ impl Handler for CockpitEnsure {
             return vec![];
         }
         if ev.kind.tag == TICK && ev.kind.body == BOOT {
-            return vec![Command::Timer { at: ev.at + BOOT_DELAY_MS, kind: EventKind::new(TICK, "") }];
+            let first = ev.at + BOOT_DELAY_MS;
+            return vec![Command::Timer { at: first, kind: EventKind::new(TICK, "") }, Command::Due { at: first }];
         }
         let carry = carried::<Carry>(view, &ev.stream, STATE);
         if ev.kind.tag == TICK {
-            return pattern::tick(ev, OBSERVE, String::new(), OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
+            return vec![Command::Probe(EffectSpec::probe(OBSERVE, String::new(), OBSERVE_DEADLINE_MS))];
         }
         let Some(obs) = pattern::answer::<Observation>(view, ev, OBSERVE) else { return vec![] };
         let (next, acts) = decide(&carry, &obs, ev.at);
-        pattern::commands(STATE, &carry, &next, acts)
+        let mut out = pattern::commands(STATE, &carry, &next, acts);
+        out.extend(detach_at(&next).map(|at| Command::Due { at }));
+        out
     }
 }
 

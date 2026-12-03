@@ -541,7 +541,7 @@ pub fn gather_slow(env: &Env, now: i64, held: &mut Held) {
         .and_then(|logs| Ok((crate::lcview::closed_24h(&logs)?, crate::lcview::applied_edges_1h(&logs)?)));
     match closed {
         Ok((c, applied)) => {
-            s.closed = Some(c);
+            s.closed = Some(crate::lcview::Closed24h { at: now, ..c });
             s.edges.retain(|e| e.kind != "applied");
             s.edges.extend(applied);
         }

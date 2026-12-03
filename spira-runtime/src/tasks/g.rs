@@ -31,9 +31,9 @@ pub static TASKS: &[Task] = &[
         plane: runtime::Plane::Work,
         signal: &[],
         boot: cockpit_ensure::CockpitEnsure::boot,
-        cadence_ms: |_| cockpit_ensure::BOOT_DELAY_MS,
-        files: |_| vec![], units: |_| vec![],
-        period: Some(|_| cockpit_ensure::BOOT_DELAY_MS),
+        cadence_ms: |_| cockpit_ensure::CADENCE_MS,
+        files: cockpit_ensure::files, units: |_| vec![cockpit_ensure::UNIT.to_string()],
+        period: None,
         effects: cockpit_ensure::EFFECTS,
         runners: &[(cockpit_ensure::OBSERVE, |_, _, _| cockpit_ensure::observe())],
         keys: &[],
@@ -46,8 +46,8 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: cockpit_tier_5s::CockpitTier5s::boot,
         cadence_ms: |s| super::f::cadence(s, cockpit_tier_5s::CADENCE_KEY),
-        files: |_| vec![], units: |_| vec![],
-        period: Some(|s| super::f::cadence(s, cockpit_tier_5s::CADENCE_KEY)),
+        files: |s| cockpit::tier_files(cockpit_tier_5s::PROBES, s), units: |_| vec![cockpit::ANY_UNIT.to_string()],
+        period: None,
         effects: cockpit_tier_5s::EFFECTS,
         runners: &[(cockpit_tier_5s::OBSERVE, cockpit::run_observe), (cockpit_tier_5s::PUBLISH, cockpit::run_publish)],
         keys: &[cockpit_tier_5s::KEYS],
@@ -60,8 +60,8 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: cockpit_tier_60s::CockpitTier60s::boot,
         cadence_ms: |s| super::f::cadence(s, cockpit_tier_60s::CADENCE_KEY),
-        files: |_| vec![], units: |_| vec![],
-        period: Some(|s| super::f::cadence(s, cockpit_tier_60s::CADENCE_KEY)),
+        files: |s| cockpit::tier_files(cockpit_tier_60s::PROBES, s), units: |_| vec![cockpit::ANY_UNIT.to_string()],
+        period: None,
         effects: cockpit_tier_60s::EFFECTS,
         runners: &[(cockpit_tier_60s::OBSERVE, cockpit::run_observe), (cockpit_tier_60s::PUBLISH, cockpit::run_publish)],
         keys: &[cockpit_tier_60s::KEYS],
@@ -74,8 +74,8 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: cockpit_tier_600s::CockpitTier600s::boot,
         cadence_ms: |s| super::f::cadence(s, cockpit_tier_600s::CADENCE_KEY),
-        files: |_| vec![], units: |_| vec![],
-        period: Some(|s| super::f::cadence(s, cockpit_tier_600s::CADENCE_KEY)),
+        files: |s| cockpit::tier_files(cockpit_tier_600s::PROBES, s), units: |_| vec![cockpit::ANY_UNIT.to_string()],
+        period: None,
         effects: cockpit_tier_600s::EFFECTS,
         runners: &[(cockpit_tier_600s::OBSERVE, cockpit::run_observe), (cockpit_tier_600s::PUBLISH, cockpit::run_publish)],
         keys: &[cockpit_tier_600s::KEYS],
@@ -168,6 +168,9 @@ pub mod cockpit {
         #[serde(default)]
         pub unpublished: bool,
         pub fragments: BTreeMap<String, Fragment>,
+        /// Ms from this pass until an answer it holds stops standing; none off the supervised instance.
+        #[serde(default)]
+        pub read_again_in_ms: Option<u64>,
     }
 
     #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,6 +197,47 @@ pub mod cockpit {
     /// The pinned key that names which scheduler instance is the cockpit snapshot's one
     /// writer.
     pub const WRITE_KEY: &str = "SPIRA_RUNTIME_COCKPIT_TIER_WRITE";
+
+    /// A unit pattern that matches every unit the manager reports ended.
+    pub const ANY_UNIT: &str = "*";
+
+    /// The files and directories whose change can change an answer of `probes`: what their keys stat.
+    pub fn tier_files(probes: &[(&str, u64)], s: &crate::Settings) -> Vec<std::path::PathBuf> {
+        let names: Vec<&str> = probes.iter().map(|(n, _)| registry_name(n)).collect();
+        let library: Vec<&str> = names.iter().copied().filter(|n| !view::is_view_probe(n)).collect();
+        let mut all = cockpit_collect::probes::inputs::watched_paths(&library);
+        if names.contains(&view::FAST) {
+            all.extend(view::fast_paths(s));
+        }
+        all.sort();
+        all.dedup();
+        all
+    }
+
+    /// Ms from `now` until the earliest answer in `fragments` is read again: one with no values at
+    /// once, one with them when it stops standing, and each answer about units when the settle
+    /// after a started dwarf ends. `None` when there is no answer.
+    pub fn read_again_in_ms(fragments: &BTreeMap<String, Fragment>, now: i64, settle_until: i64) -> Option<u64> {
+        use cockpit_collect::probes::inputs;
+        let again = |(name, f): (&String, &Fragment)| {
+            let n = registry_name(name);
+            if !f.status.has_values() {
+                now
+            } else if view::is_view_probe(n) {
+                view::read_again_at(n, f.at as i64)
+            } else {
+                inputs::read_again_at(n, &f.kv.iter().map(|(k, v)| (k.clone(), v.clone())).collect(), f.at as i64)
+            }
+        };
+        let at = fragments.iter().map(again).min()?;
+        let at = if settle_until > now { at.min(settle_until) } else { at };
+        Some(u64::try_from(at.max(now) - now).unwrap_or(0) * 1000)
+    }
+
+    /// The time a tier's next run is due, from its observe's answer `body`.
+    pub fn due_after(at_ms: u64, body: &str) -> Option<u64> {
+        serde_json::from_str::<Snapshot>(body).ok()?.read_again_in_ms.map(|ms| at_ms + ms)
+    }
 
     /// The probe's name as the registry and the pane's meta keys spell it: `cockpit.now` is `now`.
     pub fn registry_name(probe: &str) -> &str {
@@ -350,7 +394,8 @@ pub mod cockpit {
         let tier = s.name.strip_suffix(".observe");
         let run_dir = &e.world.run_dir;
         let unpublished = supervised && !run_dir.as_os_str().is_empty() && tier.is_some_and(|t| !cockpit_collect::tiers::published(run_dir, t));
-        let mut snap = Snapshot { supervised, unpublished, fragments };
+        let read_again_in_ms = if supervised { read_again_in_ms(&fragments, cockpit_collect::io::now(), cockpit_collect::probes::inputs::settle_until()) } else { None };
+        let mut snap = Snapshot { supervised, unpublished, fragments, read_again_in_ms };
         if supervised {
             every_pass(e, tier, &mut snap);
         }
@@ -358,7 +403,7 @@ pub mod cockpit {
     }
 
     /// What every pass does whether or not it publishes: the ops document, written only when it
-    /// shows something new, and the status line files, whose touch says their writer runs.
+    /// shows something new, and the in-flight segment on the status line files.
     fn every_pass(e: &crate::Effects, tier: Option<&str>, snap: &mut Snapshot) {
         if snap.fragments.contains_key(view::FAST_PROBE) && !e.world.cockpit_view_dir.as_os_str().is_empty() {
             if let Err(why) = view::publish(&e.world.cockpit_view_dir) {
@@ -369,7 +414,7 @@ pub mod cockpit {
             return;
         }
         if tier == Some(super::cockpit_tier_5s::NAME) {
-            cockpit_collect::tiers::keep_status_alive(&e.world.run_dir, &e.world.ctx_status_dir);
+            cockpit_collect::tiers::apply_inflight(&e.world.run_dir, &e.world.ctx_status_dir);
         }
         if let Some(slots) = snap.fragments.get("cockpit.slots").filter(|f| f.status == FragmentState::Ok) {
             if let Err(why) = sample_slots(e, &slots.kv) {
@@ -514,32 +559,70 @@ pub mod cockpit {
             i.value((name, supervised, &run));
             i.store();
             let group = held(if fast { &FAST_HELD } else { &SLOW_HELD }).clone();
-            let unsure = group.as_ref().is_some_and(Held::unsure);
-            // The slow group counts over trailing windows of its sources' own.
-            let max_age = if unsure || !fast { inputs::UNSURE_HOLD_SECS } else { inputs::MAX_HOLD_SECS };
             if fast {
-                // A live dwarf's trace and a leased VM move with nothing here to say so.
-                let doc = group.as_ref().and_then(Held::fast);
-                // Nor does the scheduler taking a pending ceiling.
-                if doc.is_some_and(|d| d.live.as_ref().is_some_and(|l| !l.is_empty()) || !d.vm_runs.is_empty() || !d.ceiling_pending.is_empty()) {
+                // A live dwarf's trace and a leased VM move with nothing here to say so; nor does the
+                // scheduler taking a pending ceiling.
+                if group.as_ref().and_then(Held::fast).is_some_and(shows_live) {
                     return None;
                 }
-                if !i.units() {
+                if !fast_inputs(&mut i, &run, pool.as_deref()) {
                     return None;
                 }
-                i.config();
-                for file in ["cockpit.env", "concierge-session"] {
-                    i.file(&run.join(file));
-                }
-                i.file(&spira_world::halt_stamp_in(&run));
-                i.tree(&run.join("archivist"), 1);
-                i.file(&tsd::family_path(&run, "gate-run"));
-                if let Some(state) = pool {
-                    i.tree(&state, 1);
-                }
-                i.home_refs();
             }
-            Some(i.key(max_age))
+            Some(i.key(hold_secs(fast, group.as_ref())))
+        }
+
+        fn shows_live(doc: &cockpit_ops::lcview::Snapshot) -> bool {
+            doc.live.as_ref().is_some_and(|l| !l.is_empty()) || !doc.vm_runs.is_empty() || !doc.ceiling_pending.is_empty()
+        }
+
+        /// The slow group counts over trailing windows of its sources' own.
+        fn hold_secs(fast: bool, group: Option<&Held>) -> i64 {
+            if !fast || group.is_some_and(Held::unsure) {
+                inputs::UNSURE_HOLD_SECS
+            } else {
+                inputs::MAX_HOLD_SECS
+            }
+        }
+
+        /// What the fast group reads besides the store; `false` while a started dwarf settles.
+        fn fast_inputs(i: &mut Inputs, run: &Path, pool: Option<&Path>) -> bool {
+            if !i.units() {
+                return false;
+            }
+            i.config();
+            for file in ["cockpit.env", "concierge-session"] {
+                i.file(&run.join(file));
+            }
+            i.file(&spira_world::halt_stamp_in(run));
+            i.tree(&run.join("archivist"), 1);
+            i.file(&tsd::family_path(run, "gate-run"));
+            if let Some(state) = pool {
+                i.tree(state, 1);
+            }
+            i.home_refs();
+            true
+        }
+
+        /// The files and directories the fast group's key stats, and the status line files it keeps the in-flight segment on.
+        pub fn fast_paths(s: &crate::Settings) -> Vec<PathBuf> {
+            let mut i = Inputs::recording();
+            let pool = round_vm::config::Config::load().ok().map(|c| round_vm::cli::pool_for(&c).state_dir);
+            fast_inputs(&mut i, &s.world.run_dir, pool.as_deref());
+            if !s.world.ctx_status_dir.as_os_str().is_empty() {
+                i.file(&ctx_meter::status::status_dir(&s.world.ctx_status_dir));
+            }
+            i.into_paths()
+        }
+
+        /// When the answer of view group `name`, read at `at`, is read again whatever its inputs say.
+        pub fn read_again_at(name: &str, at: i64) -> i64 {
+            let fast = name == FAST;
+            let group = held(if fast { &FAST_HELD } else { &SLOW_HELD }).clone();
+            if fast && group.as_ref().and_then(Held::fast).is_some_and(shows_live) {
+                return at;
+            }
+            at + hold_secs(fast, group.as_ref())
         }
 
         /// Tells the probes that read unit states that the effect `name` moved a unit.
@@ -615,7 +698,7 @@ pub mod cockpit {
         }
 
         fn snap(at: u64, round: &str) -> Snapshot {
-            Snapshot { supervised: true, unpublished: false, fragments: [("cockpit.now".to_string(), frag(FragmentState::Ok, at, &[("SP_AT", &at.to_string())])), ("cockpit.round".to_string(), frag(FragmentState::Ok, at, &[("SP_ROUND", round)]))].into() }
+            Snapshot { supervised: true, unpublished: false, read_again_in_ms: None, fragments: [("cockpit.now".to_string(), frag(FragmentState::Ok, at, &[("SP_AT", &at.to_string())])), ("cockpit.round".to_string(), frag(FragmentState::Ok, at, &[("SP_ROUND", round)]))].into() }
         }
 
         #[test_id(teop35r)]
@@ -643,7 +726,7 @@ pub mod cockpit {
         }
 
         fn drift(status: FragmentState, at: u64, killed: bool, kv: &[(&str, &str)]) -> Snapshot {
-            Snapshot { supervised: true, unpublished: false, fragments: [("cockpit.drift".to_string(), Fragment { killed, ..frag(status, at, kv) })].into() }
+            Snapshot { supervised: true, unpublished: false, read_again_in_ms: None, fragments: [("cockpit.drift".to_string(), Fragment { killed, ..frag(status, at, kv) })].into() }
         }
 
         const DIRTY: &[(&str, &str)] = &[("SP_CHECKOUT_DRIFT", "DIRTY:1")];
@@ -725,16 +808,16 @@ pub mod cockpit {
         #[test]
         fn a_status_moves_only_along_the_table_and_its_at_is_the_move() {
             let c = Carry { fragments: [("p".to_string(), FragmentCarry { at: 5, status: FragmentState::Error, killed: true })].into(), digest: None };
-            let s = Snapshot { supervised: true, unpublished: false, fragments: [("p".to_string(), frag(FragmentState::Timeout, 9, &[]))].into() };
+            let s = Snapshot { supervised: true, unpublished: false, read_again_in_ms: None, fragments: [("p".to_string(), frag(FragmentState::Timeout, 9, &[]))].into() };
             assert_eq!(carry_fragments(&c, &s)["p"].status, FragmentState::Error, "error to timeout is not a move the table has");
-            let s = Snapshot { supervised: true, unpublished: false, fragments: [("p".to_string(), frag(FragmentState::Ok, 9, &[]))].into() };
+            let s = Snapshot { supervised: true, unpublished: false, read_again_in_ms: None, fragments: [("p".to_string(), frag(FragmentState::Ok, 9, &[]))].into() };
             assert_eq!(carry_fragments(&c, &s)["p"], FragmentCarry { at: 9, status: FragmentState::Ok, killed: false });
-            assert_eq!(merged(&Snapshot { supervised: true, unpublished: false, fragments: [("cockpit.x".to_string(), frag(FragmentState::Error, 0, &[("SP_X", "0")]))].into() }, &BTreeMap::new()).last(), Some(&("SP_X".to_string(), "?".to_string())));
+            assert_eq!(merged(&Snapshot { supervised: true, unpublished: false, read_again_in_ms: None, fragments: [("cockpit.x".to_string(), frag(FragmentState::Error, 0, &[("SP_X", "0")]))].into() }, &BTreeMap::new()).last(), Some(&("SP_X".to_string(), "?".to_string())));
         }
 
         #[test_id(tm3q3f1)]
         #[test]
-        fn an_idle_five_second_tier_starts_no_child_process() {
+        fn an_idle_minute_of_the_five_second_tier_starts_no_child_process_and_asks_for_no_observe() {
             use crate::tasks::g::cockpit_tier_5s;
             let dir = testkit::TempDir::new("idle-tier");
             let run = testkit::TempDir::new("idle-tier-run");
@@ -746,14 +829,15 @@ pub mod cockpit {
                 let (fx, run) = (fx.clone(), runner(name));
                 move |input: &str| run(&fx, "k", &EffectSpec::keyed(name, name, input, 1))
             };
-            let mut rig = runtime::taskrig::TaskRig::new(1, (task.build)(&crate::fixture::fixture())).unwrap().double(cockpit_tier_5s::OBSERVE, double(cockpit_tier_5s::OBSERVE)).double(cockpit_tier_5s::PUBLISH, double(cockpit_tier_5s::PUBLISH));
+            let settings = crate::fixture::fixture();
+            let mut rig = runtime::taskrig::TaskRig::new(1, crate::waking(task, &settings, (task.build)(&settings))).unwrap().with_sweep().double(cockpit_tier_5s::OBSERVE, double(cockpit_tier_5s::OBSERVE)).double(cockpit_tier_5s::PUBLISH, double(cockpit_tier_5s::PUBLISH));
             let (_, stream, kind) = (task.boot)();
             let before = spira_config::bounded::started();
             rig.tick(stream, kind).unwrap();
             let count = |rig: &runtime::taskrig::TaskRig, name: &str| rig.requested().iter().filter(|r| r.name == name).count();
             assert!(count(&rig, cockpit_tier_5s::PUBLISH) > 0, "the first pass publishes");
             rig.advance(60_000).unwrap();
-            assert_eq!(count(&rig, cockpit_tier_5s::OBSERVE), 13, "twelve idle ticks follow the first pass");
+            assert_eq!(count(&rig, cockpit_tier_5s::OBSERVE), 1, "an idle minute asks for no observe after the first pass");
             assert_eq!(spira_config::bounded::started(), before, "an idle tick starts no child");
         }
 
@@ -765,5 +849,352 @@ pub mod cockpit {
             assert_eq!((input.probes[0].name.as_str(), input.probes[0].timeout_ms, input.config[WRITE_KEY].as_str()), ("cockpit.now", 30_000, "1"));
             assert_eq!(tier_of("cockpit-tier-60s.publish"), "cockpit-tier-60s");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use runtime::taskrig::TaskRig;
+    use runtime::units::{Exit, UnitHandle, UnitRan};
+    use runtime::{EventKind, Executor};
+
+    use super::*;
+
+    struct Planted {
+        _dir: testkit::TempDir,
+        _env: testkit::EnvGuard,
+        s: crate::Settings,
+        run: PathBuf,
+    }
+
+    /// The fixture settings, its world on the run directory the test process's config door names (where the probes look), a release directory, and two registered mailboxes.
+    fn planted() -> Planted {
+        let dir = testkit::TempDir::new("g-rows");
+        let release = dir.join("release");
+        std::fs::create_dir_all(release.join("bin")).unwrap();
+        let env = testkit::env(&[("SPIRA_RELEASE", Some(release.to_str().unwrap()))]);
+        let mut s = crate::fixture::fixture();
+        let run = cockpit_collect::io::try_run_dir().unwrap();
+        s.world.run_dir = run.clone();
+        s.world.mail = dir.join("mail");
+        s.world.ctx_status_dir = dir.join("ctx");
+        s.task_config.insert("SPIRA_MAIL".into(), s.world.mail.display().to_string());
+        s.task_config.insert("SPIRA_MAIL_READERS".into(), "concierge=wake-concierge\nops=wake-ops\n".into());
+        Planted { _dir: dir, _env: env, s, run }
+    }
+
+    fn row(name: &str) -> &'static Task {
+        TASKS.iter().find(|t| t.name == name).unwrap()
+    }
+
+    fn runs(e: &runtime::Engine) -> u64 {
+        e.status().tasks.iter().flat_map(|t| t.runs_by_wake.values()).sum()
+    }
+
+    /// `row` alone as production wakes it, each of its effects answered by `answer`; booted.
+    fn rig_with(row: &Task, s: &crate::Settings, answer: impl Fn(&str) -> Result<String, String> + Clone + Send + Sync + 'static) -> TaskRig {
+        let mut r = row.effects.iter().fold(TaskRig::new(1, crate::waking(row, s, (row.build)(s))).unwrap().with_sweep(), |r, e| r.double(e, answer.clone()));
+        let (_, stream, kind) = (row.boot)();
+        r.tick(stream, kind).unwrap();
+        r
+    }
+
+    fn rig_of(row: &Task, s: &crate::Settings) -> TaskRig {
+        rig_with(row, s, |_| Ok(String::new()))
+    }
+
+    fn asked(r: &TaskRig, effect: &str) -> usize {
+        r.requested().iter().filter(|q| q.name == effect).count()
+    }
+
+    #[test_id(tbnu4ye)]
+    #[test]
+    fn an_idle_hour_of_family_g_runs_none_of_its_observes() {
+        let w = planted();
+        assert_eq!(TASKS.len(), 6);
+        let regs: Vec<runtime::Registration> = TASKS.iter().map(|row| crate::waking(row, &w.s, (row.build)(&w.s))).collect();
+        let clock = runtime::ports::VirtualClock::new(0);
+        let changes = Arc::new(runtime::changes::ScriptedChanges::default());
+        let mut e = runtime::Engine::open(runtime::MemJournal::new(), Arc::new(clock.clone()), regs, 1).unwrap().with_sweep(60_000, changes.clone());
+        changes.set(1);
+        for row in TASKS {
+            assert!(row.period.is_none(), "{} still has a period", row.name);
+            let (_, stream, kind) = (row.boot)();
+            e.start(stream, kind);
+        }
+        let answer = |e: &mut runtime::Engine, asked: &mut u64| {
+            for p in e.pending_effects() {
+                *asked += 1;
+                e.complete(&p.key, runtime::Outcome::Succeeded(String::new())).unwrap();
+            }
+            e.run_until_idle().unwrap();
+        };
+        let mut asked = 0;
+        e.run_until_idle().unwrap();
+        answer(&mut e, &mut asked);
+        assert!(asked > 0, "the boot ticks asked for nothing, so the quiet below proves nothing");
+        for _ in 0..3 {
+            clock.advance(60_000);
+            e.run_until_idle().unwrap();
+            answer(&mut e, &mut asked);
+        }
+        let before = runs(&e);
+        asked = 0;
+        for _ in 0..61 {
+            clock.advance(60_000);
+            e.run_until_idle().unwrap();
+            answer(&mut e, &mut asked);
+        }
+        assert_eq!((asked, runs(&e)), (0, before), "a family g row ran in an idle hour");
+    }
+
+    /// The `unit.ran` of `unit`, as the manager reports an end.
+    fn ended(unit: &str) -> EventKind {
+        let handle = if unit == cockpit::ANY_UNIT { UnitHandle::of("planted.unit", "k").unwrap() } else { UnitHandle::named(unit) };
+        UnitRan { handle, exit: Exit::Code(0), duration_ms: 1 }.event_kind()
+    }
+
+    #[test_id(t5qgm0d)]
+    #[test]
+    fn every_declared_cause_of_a_family_g_row_wakes_it_once() {
+        let w = planted();
+        for row in TASKS {
+            let causes: Vec<(String, u8)> = row
+                .reads
+                .prefixes()
+                .iter()
+                .map(|p| (format!("{p}x"), 0))
+                .chain((row.files)(&w.s).iter().map(|f| (f.display().to_string(), 1)))
+                .chain((row.units)(&w.s).iter().map(|u| (u.clone(), 2)))
+                .collect();
+            assert!(!causes.is_empty(), "{} declares no cause at all", row.name);
+            for (cause, kind) in causes {
+                let mut r = rig_of(row, &w.s);
+                r.advance(600_000).unwrap();
+                let before = asked(&r, row.effects[0]);
+                match kind {
+                    0 => r.deliver(runtime::event::STORE_STREAM, runtime::event::StoreChanged { rev: 5, keys: vec![cause.clone()], reload: false }.kind()).unwrap(),
+                    1 => r.deliver_files(&[&cause]).unwrap(),
+                    _ => r.deliver(runtime::sources::UNITS_STREAM, ended(&cause)).unwrap(),
+                }
+                r.advance((row.cadence_ms)(&w.s) * 2).unwrap();
+                let looks = if row.name == mail_wake::NAME { 2 } else { 1 };
+                assert_eq!(asked(&r, row.effects[0]) - before, looks, "{}: {cause} must wake the row exactly once", row.name);
+            }
+        }
+    }
+
+    #[test_id(tcgr49e)]
+    #[test]
+    fn each_tiers_files_are_what_its_probes_key_on() {
+        use cockpit_collect::probes::inputs::watched_paths;
+        let w = planted();
+        let tiers: [(&str, &[(&str, u64)]); 3] = [(cockpit_tier_5s::NAME, cockpit_tier_5s::PROBES), (cockpit_tier_60s::NAME, cockpit_tier_60s::PROBES), (cockpit_tier_600s::NAME, cockpit_tier_600s::PROBES)];
+        for (name, probes) in tiers {
+            let library: Vec<&str> = probes.iter().map(|(n, _)| cockpit::registry_name(n)).filter(|n| !cockpit::view::is_view_probe(n)).collect();
+            let mut want = watched_paths(&library);
+            if probes.iter().any(|(n, _)| cockpit::registry_name(n) == cockpit::view::FAST) {
+                want.extend(cockpit::view::fast_paths(&w.s));
+            }
+            want.sort();
+            want.dedup();
+            let got = (row(name).files)(&w.s);
+            assert_eq!(got, want, "{name}");
+            assert!(!got.is_empty(), "{name}: positive control, a tier keys on files");
+        }
+        let run = &w.run;
+        let declared = |name: &str, file: PathBuf| assert!((row(name).files)(&w.s).contains(&file), "{name} does not declare {} in {:?}", file.display(), (row(name).files)(&w.s));
+        declared(cockpit_tier_5s::NAME, run.join("world.halted"));
+        declared(cockpit_tier_5s::NAME, run.join("cockpit.env"));
+        declared(cockpit_tier_60s::NAME, run.join("strands.json"));
+        declared(cockpit_tier_600s::NAME, run.join("reap.log"));
+        declared(cockpit_tier_600s::NAME, run.join("landing.status"));
+    }
+
+    fn fragment(name: &str, at: u64, kv: &[(&str, &str)]) -> (String, cockpit::Fragment) {
+        (name.to_string(), cockpit::Fragment { status: cockpit::FragmentState::Ok, at, killed: false, kv: kv.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() })
+    }
+
+    #[test_id(tsr7zc3)]
+    #[test]
+    fn a_tier_reads_again_when_its_earliest_answer_stops_standing_and_at_once_for_a_live_or_missing_one() {
+        use cockpit_collect::probes::inputs::{MAX_HOLD_SECS, UNSURE_HOLD_SECS};
+        let ms = |secs: i64| Some(secs as u64 * 1000);
+        let frags = |items: Vec<(String, cockpit::Fragment)>| items.into_iter().collect::<BTreeMap<_, _>>();
+        let quiet = frags(vec![fragment("cockpit.now", 1_000, &[("SP_DWARF_N", "0")]), fragment("cockpit.round", 1_000, &[("SP_ROUND", "x")])]);
+        assert_eq!(cockpit::read_again_in_ms(&quiet, 1_100, 0), ms(UNSURE_HOLD_SECS - 100), "`now` is held for its unsure window, the earliest of the two");
+        let rate = frags(vec![fragment("cockpit.ratelim", 1_000, &[("SP_RATELIM_7D_MIN", "1500")]), fragment("cockpit.mail", 1_000, &[])]);
+        assert_eq!(cockpit::read_again_in_ms(&rate, 1_000, 0), ms(500), "a rate-limit window empties at its reset");
+        let held = frags(vec![fragment("cockpit.well", 1_000, &[])]);
+        assert_eq!(cockpit::read_again_in_ms(&held, 1_000, 0), ms(MAX_HOLD_SECS));
+        let live = frags(vec![fragment("cockpit.now", 1_000, &[("SP_DWARF_N", "2")])]);
+        assert_eq!(cockpit::read_again_in_ms(&live, 1_050, 0), Some(0), "a live answer stands no longer than its pass");
+        let mut failed = quiet.clone();
+        failed.get_mut("cockpit.round").unwrap().status = cockpit::FragmentState::Error;
+        assert_eq!(cockpit::read_again_in_ms(&failed, 1_100, 0), Some(0), "an answer that failed is asked for again");
+        assert_eq!(cockpit::read_again_in_ms(&quiet, 1_100, 1_130), ms(30), "the settle after a started dwarf ends before any hold");
+        assert_eq!(cockpit::read_again_in_ms(&quiet, 1_200, 1_130), ms(UNSURE_HOLD_SECS - 200), "a settle that has ended counts for nothing");
+        assert_eq!(cockpit::read_again_in_ms(&BTreeMap::new(), 1_000, 0), None);
+    }
+
+    /// An answer for each tier's observe that holds one answer to be read again `after_ms` on.
+    fn standing_for(after_ms: u64) -> impl Fn(&str) -> Result<String, String> + Clone + Send + Sync + 'static {
+        move |_| {
+            let snap = cockpit::Snapshot { supervised: true, unpublished: false, fragments: BTreeMap::new(), read_again_in_ms: Some(after_ms) };
+            Ok(serde_json::to_string(&snap).unwrap())
+        }
+    }
+
+    #[test_id(tm74pvu)]
+    #[test]
+    fn each_cockpit_tier_runs_again_when_its_answer_stops_standing_and_not_before() {
+        let w = planted();
+        let after_ms = 1_234_000;
+        for name in [cockpit_tier_5s::NAME, cockpit_tier_60s::NAME, cockpit_tier_600s::NAME] {
+            let row = row(name);
+            let observe = format!("{name}.observe");
+            let mut r = rig_with(row, &w.s, standing_for(after_ms));
+            assert_eq!(asked(&r, &observe), 1, "{name}: the boot look");
+            r.advance(after_ms - 1).unwrap();
+            assert_eq!(asked(&r, &observe), 1, "{name}: not before its answer stops standing");
+            r.advance(1).unwrap();
+            assert_eq!(asked(&r, &observe), 2, "{name}: when it does");
+            r.advance(after_ms - 1).unwrap();
+            assert_eq!(asked(&r, &observe), 2, "{name}: and again one answer later, not earlier");
+            r.advance(1).unwrap();
+            assert_eq!(asked(&r, &observe), 3, "{name}: one answer later");
+        }
+    }
+
+    fn observation_with_idle(idle_secs: i64) -> String {
+        let obs = cockpit_ensure::Observation { conf: cockpit_ensure::Conf { idle_secs, ..Default::default() }, ..Default::default() };
+        serde_json::to_string(&obs).unwrap()
+    }
+
+    #[test_id(tj4hv83)]
+    #[test]
+    fn cockpit_ensure_looks_first_at_boot_plus_its_delay_and_not_before() {
+        let w = planted();
+        let r = row(cockpit_ensure::NAME);
+        let mut rig = rig_with(r, &w.s, |_| Ok(observation_with_idle(0)));
+        assert_eq!(asked(&rig, cockpit_ensure::OBSERVE), 0, "nothing at boot");
+        rig.advance(cockpit_ensure::BOOT_DELAY_MS - 1).unwrap();
+        assert_eq!(asked(&rig, cockpit_ensure::OBSERVE), 0);
+        rig.advance(1).unwrap();
+        assert_eq!(asked(&rig, cockpit_ensure::OBSERVE), 1);
+        rig.advance(3_600_000).unwrap();
+        assert_eq!((asked(&rig, cockpit_ensure::OBSERVE), asked(&rig, runtime::units::UNIT_START_INSTALLED)), (1, 1), "an hour with nothing moved asks for nothing more");
+    }
+
+    #[test_id(t8dw2fj)]
+    #[test]
+    fn cockpit_ensure_detaches_an_idle_client_when_its_last_start_turns_the_limit_old_and_not_before() {
+        let w = planted();
+        let r = row(cockpit_ensure::NAME);
+        let idle_secs = 7_200;
+        let mut rig = rig_with(r, &w.s, move |_| Ok(observation_with_idle(idle_secs)));
+        rig.advance(cockpit_ensure::BOOT_DELAY_MS).unwrap();
+        assert_eq!(asked(&rig, runtime::units::UNIT_START_INSTALLED), 1, "the first look starts the unit");
+        let started = rig.now();
+        rig.advance(idle_secs as u64 * 1000 - 1).unwrap();
+        assert_eq!((asked(&rig, cockpit_ensure::OBSERVE), asked(&rig, runtime::units::UNIT_START_INSTALLED)), (1, 1), "nothing before the limit");
+        rig.advance(1).unwrap();
+        assert_eq!(rig.now(), started + idle_secs as u64 * 1000);
+        assert_eq!((asked(&rig, cockpit_ensure::OBSERVE), asked(&rig, runtime::units::UNIT_START_INSTALLED)), (2, 2), "the limit starts it again");
+    }
+
+    #[test_id(tku3p2s)]
+    #[test]
+    fn cockpit_ensure_declares_its_unit_the_down_marker_the_hook_stamp_and_the_release_bin() {
+        let w = planted();
+        let conf = cockpit_ops::layout::Conf::from_env().unwrap();
+        let files = (row(cockpit_ensure::NAME).files)(&w.s);
+        for want in [conf.down_marker(), std::path::Path::new(&conf.spira_release).join("bin"), spira_config::cockpit_hooks::stamp(&conf.run), spira_config::cockpit_hooks::socket_dir()] {
+            assert!(files.contains(&want), "{} is not declared in {files:?}", want.display());
+        }
+        assert_eq!((row(cockpit_ensure::NAME).units)(&w.s), [cockpit_ensure::UNIT]);
+    }
+
+    fn concierge_answer(reading: spira_sub::protocol::ReadingState) -> impl Fn(&str) -> Result<String, String> + Clone + Send + Sync + 'static {
+        move |input| {
+            let look: concierge_ensure::Look = serde_json::from_str(input).map_err(|e| e.to_string())?;
+            let holder = Some(concierge_ensure::Holder { invocation: "aaa".into() });
+            let obs = concierge_ensure::Observation { holder, ..concierge_ensure::observe_at(&look) };
+            let reading = spira_sub::protocol::Reading { state: reading, since_ms: 1, last_ack_ms: Some(5), unacked: 1 };
+            Ok(serde_json::to_string(&concierge_ensure::Snapshot { obs, unit_result: Some("success".into()), reading: Some(reading), run_down: false }).unwrap())
+        }
+    }
+
+    #[test_id(tzp6h1q)]
+    #[test]
+    fn concierge_ensure_looks_first_at_boot_plus_its_first_tick_and_not_before() {
+        let w = planted();
+        let mut rig = rig_with(row(concierge_ensure::NAME), &w.s, concierge_answer(spira_sub::protocol::ReadingState::Reading));
+        rig.advance(concierge_ensure::FIRST_TICK_MS - 1).unwrap();
+        assert_eq!(asked(&rig, concierge_ensure::OBSERVE), 0);
+        rig.advance(1).unwrap();
+        assert_eq!(asked(&rig, concierge_ensure::OBSERVE), 1);
+        rig.advance(3_600_000).unwrap();
+        assert_eq!(asked(&rig, concierge_ensure::OBSERVE), 1, "a session that reads is not asked about again");
+    }
+
+    #[test_id(tv5n8ax)]
+    #[test]
+    fn concierge_ensure_looks_again_a_cadence_after_a_look_that_finds_the_session_unconfirmed_and_stops_when_it_reads() {
+        use spira_sub::protocol::ReadingState;
+        let w = planted();
+        let state = Arc::new(std::sync::Mutex::new(ReadingState::Unconfirmed));
+        let seen = state.clone();
+        let mut rig = rig_with(row(concierge_ensure::NAME), &w.s, move |input| concierge_answer(*seen.lock().unwrap())(input));
+        rig.advance(concierge_ensure::FIRST_TICK_MS).unwrap();
+        assert_eq!(asked(&rig, concierge_ensure::OBSERVE), 1);
+        rig.advance(concierge_ensure::CADENCE_MS - 1).unwrap();
+        assert_eq!(asked(&rig, concierge_ensure::OBSERVE), 1, "not before the cadence");
+        rig.advance(1).unwrap();
+        assert_eq!(asked(&rig, concierge_ensure::OBSERVE), 2);
+        *state.lock().unwrap() = ReadingState::Reading;
+        rig.advance(concierge_ensure::CADENCE_MS).unwrap();
+        assert_eq!(asked(&rig, concierge_ensure::OBSERVE), 3, "the look that finds it reading is the last");
+        rig.advance(3_600_000).unwrap();
+        assert_eq!(asked(&rig, concierge_ensure::OBSERVE), 3);
+    }
+
+    #[test_id(tfx0d5r)]
+    #[test]
+    fn concierge_ensure_declares_the_session_record_the_client_settings_the_releases_and_its_unit() {
+        let w = planted();
+        let config = concierge_ensure::Config::pinned().unwrap();
+        let files = (row(concierge_ensure::NAME).files)(&w.s);
+        assert_eq!(files, [config.run.join("concierge-session"), config.settings.clone(), config.releases.clone()]);
+        assert!((row(concierge_ensure::NAME).units)(&w.s).contains(&concierge_ensure::SERVICE.to_string()));
+    }
+
+    #[test_id(tr2k4hn)]
+    #[test]
+    fn mail_wake_sweeps_once_at_boot_and_never_again_because_time_passed() {
+        let w = planted();
+        let mut rig = rig_with(row(mail_wake::NAME), &w.s, |_| Ok(serde_json::to_string(&mail_wake::Unread::default()).unwrap()));
+        assert_eq!(asked(&rig, mail_wake::OBSERVE), 2, "one look at each registered mailbox at boot");
+        rig.advance(3_600_000).unwrap();
+        assert_eq!(asked(&rig, mail_wake::OBSERVE), 2);
+    }
+
+    #[test_id(tpd9b6w)]
+    #[test]
+    fn a_change_in_a_registered_mailbox_looks_at_the_mailboxes_and_one_in_another_is_not_heard() {
+        let w = planted();
+        let mut rig = rig_with(row(mail_wake::NAME), &w.s, |_| Ok(serde_json::to_string(&mail_wake::Unread::default()).unwrap()));
+        rig.advance(600_000).unwrap();
+        let before = asked(&rig, mail_wake::OBSERVE);
+        rig.deliver_files(&[w.s.world.mail.join("stranger/new").to_str().unwrap()]).unwrap();
+        rig.advance(600_000).unwrap();
+        assert_eq!(asked(&rig, mail_wake::OBSERVE), before, "a mailbox with no reader is not a cause");
+        rig.deliver_files(&[w.s.world.mail.join("ops/new").to_str().unwrap()]).unwrap();
+        rig.advance(600_000).unwrap();
+        assert_eq!(asked(&rig, mail_wake::OBSERVE), before + 2);
     }
 }

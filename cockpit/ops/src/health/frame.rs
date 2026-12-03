@@ -17,7 +17,7 @@ pub struct FrameInputs<'a> {
     pub snapshot_exists: bool,
     pub cols: i64,
     pub hhmm: String,
-    /// Seconds since the cockpit's writer task last fired, from the scheduler; `None` with no
+    /// Seconds the cockpit's writer task is overdue for a wake it is owed, from the scheduler; `None` with no
     /// answer from it, which reads as stale.
     pub writer_age: Option<i64>,
     pub snap_stale_s: i64,
@@ -366,10 +366,10 @@ mod tests {
             i.snapshot_exists = true;
             i.now = NOW;
             i.snap_stale_s = 60;
-            i.writer_age = spira_config::scheduler_link::cockpit_writer_age(reply.as_deref(), NOW);
+            i.writer_age = spira_config::scheduler_link::cockpit_writer_overdue(reply.as_deref(), NOW);
             strip(&frame(0, 120, &i)[0])
         };
-        let fired = |secs_ago: i64| Some(format!(r#"{{"tasks":[{{"name":"cockpit-tier-5s","last_fired_at":{}}}]}}"#, (NOW - secs_ago) * 1000));
+        let fired = |secs_ago: i64| Some(format!(r#"{{"tasks":[{{"name":"cockpit-tier-5s","next_due_at":{}}}]}}"#, (NOW - secs_ago) * 1000));
         assert!(head(fired(61)).contains("FAULT (61s)"), "{}", head(fired(61)));
         assert!(!head(fired(4)).contains("FAULT") && !head(fired(4)).contains("STALE"), "{}", head(fired(4)));
         assert!(head(None).contains("FAULT (scheduler unanswered)"), "{}", head(None));

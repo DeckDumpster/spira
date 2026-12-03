@@ -7,7 +7,7 @@
 //!
 //! # Tick
 //!
-//! Every 60 s (`SPIRA_RUNTIME_COCKPIT_TIER_60S_SECS`). The twelve probes ride one observe
+//! Woken as [`super::cockpit_tier_5s`] is, by what its probes read; the cadence key is the least gap between two runs. The twelve probes ride one observe
 //! ([`OBSERVE`], input naming [`PROBES`]); each keeps its own timeout (`slots` and `admission` 20 s,
 //! `tsd` 30 s, `well`, `repo_labels`, `strands`, `ratelim`, `queue` and `mail` 90 s, `reachable` and
 //! `core` 120 s, the tier deadline) and skip-if-running when it overruns the cadence.
@@ -135,6 +135,6 @@ impl Handler for CockpitTier60s {
         if let Some(retry) = super::cockpit::forget_failed_publish(view, ev, STATE, PUBLISH) {
             return retry;
         }
-        CYCLE.handle(self.interval_ms, view, ev, || super::cockpit::probe_input(PROBES, &self.config), |body| super::cockpit::answer(ctx, view, ev, STATE, body, decide))
+        CYCLE.handle_due(self.interval_ms, view, ev, || super::cockpit::probe_input(PROBES, &self.config), |body| super::cockpit::answer(ctx, view, ev, STATE, body, decide), |body| super::cockpit::due_after(ev.at, body))
     }
 }

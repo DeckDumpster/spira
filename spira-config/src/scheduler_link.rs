@@ -48,7 +48,7 @@ fn call_within(sock: &Path, argv: &[&str], deadline: Duration) -> Result<String,
     if code == 0 { Ok(body) } else { Err(Fault::Refused(body)) }
 }
 
-/// The task whose last fire says the cockpit tiers are running.
+/// The task whose owed wake says whether the cockpit tiers are running: it runs when an input moves, so an idle one owes none and is not late.
 pub const COCKPIT_WRITER_TASK: &str = "cockpit-tier-5s";
 
 /// `task`'s `last_fired_at` (ms) in a `scheduler status` reply: `None` when it has not fired,
@@ -61,13 +61,6 @@ pub fn last_fired_ms(reply: &str, task: &str) -> Option<u64> {
 /// [`last_fired_ms`] in epoch seconds.
 pub fn last_fired_secs(reply: &str, task: &str) -> Option<i64> {
     i64::try_from(last_fired_ms(reply, task)? / 1000).ok()
-}
-
-/// Seconds at `now` since [`COCKPIT_WRITER_TASK`] last fired. `None` (no reply, or no such
-/// fire in it) is a stale cockpit, never a fresh one. Measured against the caller's clock, not
-/// the document's `at`, which stands still when the engine does.
-pub fn cockpit_writer_age(reply: Option<&str>, now: i64) -> Option<i64> {
-    Some((now - last_fired_secs(reply?, COCKPIT_WRITER_TASK)?).max(0))
 }
 
 /// Seconds at `now` that [`COCKPIT_WRITER_TASK`]'s earliest owed wake is overdue: 0 while it owes

@@ -147,4 +147,50 @@ mod tests {
         engine.run_until_idle().unwrap();
         assert_eq!((hit.load(Ordering::SeqCst), other.load(Ordering::SeqCst)), (2, 1));
     }
+
+    #[test_id(tkw3s7z)]
+    #[tokio::test]
+    async fn a_unit_ran_the_source_drains_wakes_the_three_cockpit_tiers() {
+        use runtime::Executor;
+        let settings = crate::fixture::fixture();
+        let tiers: Vec<&crate::tasks::Task> = crate::tasks::g::TASKS.iter().filter(|t| t.name.starts_with("cockpit-tier-")).collect();
+        assert_eq!(tiers.len(), 3);
+        let clock = Arc::new(VirtualClock::new(0));
+        let units = Arc::new(ScriptedUnits::new(clock.clone()));
+        units.script("planted.ends", 1_000, Exit::Code(0));
+        units.start(&UnitSpec { task: "planted.ends".into(), key: "r1".into(), argv: vec!["true".into()], env: vec![], cwd: None }).unwrap();
+        let regs = tiers.iter().map(|t| crate::waking(t, &settings, (t.build)(&settings))).collect();
+        let changes = Arc::new(runtime::changes::ScriptedChanges::default());
+        changes.set(1);
+        let mut engine = runtime::Engine::open(runtime::MemJournal::new(), clock.clone(), regs, 1).unwrap().with_sweep(60_000, changes);
+        for t in &tiers {
+            let (_, stream, kind) = (t.boot)();
+            engine.start(stream, kind);
+        }
+        let answer = |engine: &mut runtime::Engine| {
+            for p in engine.pending_effects() {
+                engine.complete(&p.key, runtime::Outcome::Succeeded(String::new())).unwrap();
+            }
+            engine.run_until_idle().unwrap();
+        };
+        engine.run_until_idle().unwrap();
+        answer(&mut engine);
+        clock.advance(600_000);
+        engine.run_until_idle().unwrap();
+        answer(&mut engine);
+        let observes = |engine: &runtime::Engine| engine.status().tasks.iter().map(|t| (t.name.clone(), t.runs_by_wake.values().sum::<u64>())).collect::<std::collections::BTreeMap<_, _>>();
+        let before = observes(&engine);
+        let (tx, mut rx) = mpsc::channel(4);
+        let h = tokio::spawn(Box::new(over(units, clock.clone())).run(tx));
+        let sub = rx.recv().await.expect("the run's end");
+        drop(rx);
+        h.await.unwrap();
+        engine.submit(&sub.id, &sub.stream, sub.kind).unwrap();
+        clock.advance(600_000);
+        engine.run_until_idle().unwrap();
+        let after = observes(&engine);
+        for t in &tiers {
+            assert_eq!(after[t.name] - before[t.name], 1, "{}: one run for the end", t.name);
+        }
+    }
 }

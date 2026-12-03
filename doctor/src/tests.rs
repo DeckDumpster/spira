@@ -133,7 +133,7 @@ impl Default for Fake {
 impl Fake {
     fn cockpit_tier_fired(&self, secs_ago: u64) {
         let ms = (spira_config::vtime::now_epoch() as u64 - secs_ago) * 1000;
-        *self.scheduler_status.borrow_mut() = Some(format!(r#"{{"tasks":[{{"name":"cockpit-tier-5s","last_fired_at":{ms}}}]}}"#));
+        *self.scheduler_status.borrow_mut() = Some(format!(r#"{{"tasks":[{{"name":"cockpit-tier-5s","next_due_at":{ms}}}]}}"#));
     }
 
     fn set(&self, k: &str, v: &str) {

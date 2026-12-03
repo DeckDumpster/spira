@@ -176,7 +176,7 @@ impl OpsSnapshot {
         for (key, value) in data.iter_mut() {
             *value = cockpit_ops::health::ages::age_form(key, value, now);
         }
-        let cockpit_age_s = spira_config::scheduler_link::cockpit_writer_age(scheduler, now);
+        let cockpit_age_s = spira_config::scheduler_link::cockpit_writer_overdue(scheduler, now);
         let world = read_world_state(run, instance, units).await;
 
         let mut obj = Map::new();
@@ -374,7 +374,7 @@ mod tests {
         let d = testkit::TempDir::new("loom-ops-ages");
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs();
         std::fs::write(d.join("cockpit.env"), format!("SP_DWARF0_MIN='{}'\n", now - 600)).unwrap();
-        let reply = format!(r#"{{"tasks":[{{"name":"cockpit-tier-5s","last_fired_at":{}}},{{"name":"sentinel-pass","last_fired_at":{}}}]}}"#, (now - 30) * 1000, (now - 90) * 1000);
+        let reply = format!(r#"{{"tasks":[{{"name":"cockpit-tier-5s","next_due_at":{}}},{{"name":"sentinel-pass","last_fired_at":{}}}]}}"#, (now - 30) * 1000, (now - 90) * 1000);
         let run = d.path().to_str().unwrap();
         let live = json_of(&OpsSnapshot::take(run, "t", None, Some(&reply)).await.body(None));
         let near = |v: &Value, want: u64| v.as_u64().or_else(|| v.as_str()?.parse().ok()).is_some_and(|got| (want..want + 5).contains(&got));

@@ -10,7 +10,11 @@
 //! went red is not repeated under an unchanged observation (`law-a-retry-must-change-an-input`).
 //!
 //! Whether the session reads its deliveries is `spira-sub run`'s verdict, asked on each observe
-//! and mailed once per episode, which ends when it is `reading` again.
+//! and mailed once per episode, which ends when it is `reading` again. Nothing announces that
+//! verdict, so a look that finds it unconfirmed asks for the next one [`CADENCE_MS`] on.
+//!
+//! The row runs when the session record, the client settings, the release directory or its unit
+//! changes, and [`FIRST_TICK_MS`] after boot; never because time passed.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -31,7 +35,6 @@ use crate::watchers::{answered_effect, carried};
 
 pub const NAME: &str = "concierge.ensure";
 pub const STREAM: &str = "concierge.ensure";
-pub const BOOT: EventKindTag = "concierge.ensure.boot";
 pub const TICK: EventKindTag = "concierge.ensure.tick";
 pub const STATE: EventKindTag = "concierge.ensure.state";
 pub const OBSERVE: &str = "concierge.ensure.observe";
@@ -43,6 +46,8 @@ pub const SERVICE: &str = "concierge.service";
 pub const SCOPE: &str = "spira-concierge-session.scope";
 pub const CADENCE_MS: u64 = 600_000;
 pub const FIRST_TICK_MS: u64 = 60_000;
+/// The body of the boot tick; the ticks a wake delivers carry none.
+const BOOT: &str = "boot";
 const OBSERVE_DEADLINE_MS: u64 = 5_000;
 const START_DEADLINE_MS: u64 = 30_000;
 const ALERT_DEADLINE_MS: u64 = 10_000;
@@ -55,9 +60,9 @@ pub const ROW: Task = Task {
     plane: runtime::Plane::Work,
     signal: &[ALERT],
     boot: ConciergeEnsure::boot,
-    cadence_ms: |_| CADENCE_MS,
-    files: |_| vec![], units: |_| vec![],
-    period: Some(|_| CADENCE_MS),
+    cadence_ms: |_| FIRST_TICK_MS,
+    files: |_| Config::pinned().map(|c| watched(&c)).unwrap_or_default(), units: |_| vec![SERVICE.to_string(), SCOPE.to_string()],
+    period: None,
     effects: EFFECTS,
     runners: &[(OBSERVE, |e, _, s| observe(e, &s.input)), (ALERT, |e, _, s| crate::tasks::e::alert::send(e, &s.input))],
     keys: &[KEYS],
@@ -80,6 +85,17 @@ impl Config {
         let sub_socket = spira_sub::run::socket_path(Path::new(&control), spira_sub::cli::DEFAULT_NAME);
         Ok(Config { run: path("SPIRA_RUN")?, settings: path("SPIRA_CLIENT_SETTINGS")?, releases: path("SPIRA_RELEASES")?, sub_socket })
     }
+}
+
+/// What [`observe_at`] reads: the session record, the settings file and the release directory `current` is renamed over in.
+pub fn watched(config: &Config) -> Vec<PathBuf> {
+    vec![config.run.join(spira_sub::transcript::RECORD), config.settings.clone(), config.releases.clone()]
+}
+
+/// Whether the look leaves the session's reading unconfirmed and a fault if it stays so: no
+/// acking reader before one ever acked is a channel not armed.
+fn unconfirmed(next: &Carry, snap: &Snapshot) -> bool {
+    snap.reading.as_ref().is_some_and(|r| r.state != ReadingState::Reading && !(r.state == ReadingState::Gone && next.reading_acked_ms.is_none()))
 }
 
 /// The session is the same holder only in the same invocation of its scope.
@@ -200,7 +216,7 @@ impl ConciergeEnsure {
     }
 
     pub fn boot() -> (&'static str, &'static str, EventKind) {
-        ("concierge.ensure/boot", STREAM, EventKind::new(BOOT, ""))
+        ("concierge.ensure/boot", STREAM, EventKind::new(TICK, BOOT))
     }
 
     pub fn registration(self) -> Registration {
@@ -228,7 +244,7 @@ fn carry_commands(before: &Carry, after: &Carry, acts: Vec<EffectSpec>) -> Vec<C
 
 impl Handler for ConciergeEnsure {
     fn interests(&self) -> &[EventKindTag] {
-        &[BOOT, TICK, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT]
+        &[TICK, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT]
     }
 
     fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
@@ -244,10 +260,13 @@ impl Handler for ConciergeEnsure {
         };
         let carry: Carry = carried(view, &ev.stream, STATE);
         match ev.kind.tag.as_str() {
-            BOOT => vec![Command::Timer { at: ev.at + FIRST_TICK_MS, kind: EventKind::new(TICK, "") }],
+            TICK if ev.kind.body == BOOT => {
+                let first = ev.at + FIRST_TICK_MS;
+                vec![Command::Timer { at: first, kind: EventKind::new(TICK, "") }, Command::Due { at: first }]
+            }
             TICK => {
                 let look = Look { run: config.run.clone(), settings: config.settings.clone(), releases: config.releases.clone(), sub_socket: config.sub_socket.clone() };
-                pattern::tick(ev, OBSERVE, serde_json::to_string(&look).unwrap_or_default(), OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS)
+                vec![Command::Probe(EffectSpec::probe(OBSERVE, serde_json::to_string(&look).unwrap_or_default(), OBSERVE_DEADLINE_MS))]
             }
             _ => match answered_effect(view, ev).as_deref() {
                 Some(OBSERVE) => {
@@ -264,7 +283,9 @@ impl Handler for ConciergeEnsure {
                     if let Some(line) = d.reading_alert {
                         acts.push(Alert::of(MAILBOX, FROM, "concierge", "alert", &line).effect(ALERT, format!("{NAME}:reading:{}", ev.at), ALERT_DEADLINE_MS));
                     }
-                    carry_commands(&carry, &next, acts)
+                    let mut out = carry_commands(&carry, &next, acts);
+                    out.extend(unconfirmed(&next, &snap).then_some(Command::Due { at: ev.at + CADENCE_MS }));
+                    out
                 }
                 // A start lost at a restart was not refused: the next observe decides.
                 Some(START) if !crate::watchers::lost_at_restart(ev) => {
@@ -329,6 +350,22 @@ mod tests {
         Observation { record: Some(Record { id: "a".into(), cwd: "brain".into() }), holder: Some(holder("aaa")), settings_mtime_ms: Some(7), release_target: Some("r1".into()) }
     }
 
+    /// The task as its row runs it: no period, a look a minute at the soonest, the engine's sweep on.
+    fn rig_of(config: Config) -> runtime::taskrig::TaskRig {
+        let wake = runtime::Wake { files: watched(&config), units: vec![SERVICE.into(), SCOPE.into()], min_gap_ms: FIRST_TICK_MS, period_ms: None, ..Default::default() };
+        runtime::taskrig::TaskRig::new(1, ConciergeEnsure::new(config).registration().with_wake(wake)).unwrap().with_sweep()
+    }
+
+    /// A change to the session record, and the minute the row waits before looking at it.
+    fn look_again(rig: &mut runtime::taskrig::TaskRig) {
+        rig.deliver_files(&["run/concierge-session"]).unwrap();
+        rig.advance(FIRST_TICK_MS).unwrap();
+    }
+
+    fn asked(rig: &runtime::taskrig::TaskRig, name: &str) -> usize {
+        rig.requested().iter().filter(|r| r.name == name).count()
+    }
+
     fn snap(obs: Observation) -> Snapshot {
         Snapshot { obs, unit_result: Some("success".into()), reading: None, run_down: false }
     }
@@ -375,24 +412,24 @@ mod tests {
     #[test_id(t1ea80x)]
     #[test]
     fn a_start_the_manager_refuses_alerts_once_through_the_task_and_is_not_asked_again() {
-        use runtime::taskrig::TaskRig;
         use std::sync::{Arc, Mutex};
         let seen = Arc::new(Mutex::new(Snapshot { obs: Observation { holder: None, ..observed() }, unit_result: Some("success".into()), reading: None, run_down: false }));
         let (looked, refusing) = (seen.clone(), true);
         let config = Config { run: "run".into(), settings: "settings".into(), releases: "releases".into(), sub_socket: "sub.sock".into() };
-        let mut rig = TaskRig::new(1, ConciergeEnsure::new(config).registration())
-            .unwrap()
+        let mut rig = rig_of(config)
             .double(OBSERVE, move |_| Ok(serde_json::to_string(&*looked.lock().unwrap()).unwrap()))
             .double(START, move |_| if refusing { Err("refused".into()) } else { Ok(String::new()) })
             .double(ALERT, |_| Ok(String::new()));
         let (_, stream, kind) = (ConciergeEnsure::boot)();
         rig.tick(stream, kind).unwrap();
-        rig.advance(FIRST_TICK_MS + 3 * CADENCE_MS).unwrap();
-        let asked = |name: &str| rig.requested().iter().filter(|r| r.name == name).count();
-        assert_eq!((asked(START), asked(ALERT)), (1, 1), "{:?}", rig.requested());
+        rig.advance(FIRST_TICK_MS).unwrap();
+        for _ in 0..3 {
+            look_again(&mut rig);
+        }
+        assert_eq!((asked(&rig, OBSERVE), asked(&rig, START), asked(&rig, ALERT)), (4, 1, 1), "{:?}", rig.requested());
         seen.lock().unwrap().obs.settings_mtime_ms = Some(99);
-        rig.advance(CADENCE_MS).unwrap();
-        assert_eq!(rig.requested().iter().filter(|r| r.name == START).count(), 2, "a changed observation is asked again");
+        look_again(&mut rig);
+        assert_eq!(asked(&rig, START), 2, "a changed observation is asked again");
     }
 
     #[test_id(t43leeu)]
@@ -493,19 +530,20 @@ mod tests {
 
     #[test_id(tlhw2t5)]
     #[test]
-    fn two_ticks_with_the_concierge_running_ask_for_one_start() {
+    fn two_looks_with_the_concierge_running_ask_for_one_start() {
         let t = tree();
         let l = t.look.clone();
+        let record = l.run.join("concierge-session");
         let config = Config { run: l.run, settings: l.settings, releases: l.releases, sub_socket: l.sub_socket };
-        let mut rig = runtime::taskrig::TaskRig::new(1, ConciergeEnsure::new(config).registration())
-            .unwrap()
+        let mut rig = rig_of(config)
             .double(OBSERVE, |input| Ok(serde_json::to_string(&snap(Observation { holder: Some(holder("aaa")), ..observe_at(&serde_json::from_str(input).unwrap()) })).unwrap()))
             .double(START, |_| Ok(String::new()));
         let (_, stream, kind) = (ConciergeEnsure::boot)();
         rig.tick(stream, kind).unwrap();
-        rig.advance(FIRST_TICK_MS + CADENCE_MS).unwrap();
-        let asked = |name: &str| rig.requested().iter().filter(|r| r.name == name).count();
-        assert_eq!((asked(OBSERVE), asked(START)), (2, 1), "{:?}", rig.requested());
+        rig.advance(FIRST_TICK_MS).unwrap();
+        rig.deliver_files(&[record.to_str().unwrap()]).unwrap();
+        rig.advance(FIRST_TICK_MS).unwrap();
+        assert_eq!((asked(&rig, OBSERVE), asked(&rig, START)), (2, 1), "{:?}", rig.requested());
     }
 
     #[test_id(tg78z6y)]
@@ -549,8 +587,7 @@ mod tests {
     /// [`watching`], where `down` says that `run` does not answer.
     fn watching_run(now: std::sync::Arc<std::sync::Mutex<Reading>>, down: std::sync::Arc<std::sync::atomic::AtomicBool>) -> runtime::taskrig::TaskRig {
         let config = Config { run: "run".into(), settings: "settings".into(), releases: "releases".into(), sub_socket: "sub.sock".into() };
-        let mut rig = runtime::taskrig::TaskRig::new(1, ConciergeEnsure::new(config).registration())
-            .unwrap()
+        let mut rig = rig_of(config)
             .double(OBSERVE, move |_| Ok(serde_json::to_string(&Snapshot { reading: Some(now.lock().unwrap().clone()), run_down: down.load(std::sync::atomic::Ordering::SeqCst), ..snap(observed()) }).unwrap()))
             .double(START, |_| Ok(String::new()))
             .double(ALERT, |_| Ok(String::new()));
@@ -586,7 +623,7 @@ mod tests {
         // The return to unconfirmed with no `reading` between is the same episode.
         for state in [ReadingState::Gone, ReadingState::Unconfirmed, ReadingState::Reading, ReadingState::Gone] {
             now.lock().unwrap().state = state;
-            rig.advance(CADENCE_MS).unwrap();
+            look_again(&mut rig);
         }
         let sent = mailed(&rig);
         assert_eq!(sent.len(), 3, "{sent:?}");
@@ -600,11 +637,11 @@ mod tests {
     fn an_ack_time_that_only_moves_commits_nothing() {
         let now = std::sync::Arc::new(std::sync::Mutex::new(said(ReadingState::Reading, Some(77))));
         let mut rig = watching(now.clone());
-        rig.advance(CADENCE_MS).unwrap();
+        look_again(&mut rig);
         let warm = rig.journal.commits().len();
         for ack in 78..82 {
             now.lock().unwrap().last_ack_ms = Some(ack);
-            rig.advance(CADENCE_MS).unwrap();
+            look_again(&mut rig);
         }
         assert!(rig.requested().iter().filter(|r| r.name == OBSERVE).count() >= 5, "positive control: it did look");
         assert_eq!(rig.journal.commits().split_off(warm), vec![]);
@@ -616,8 +653,10 @@ mod tests {
         for quiet in [said(ReadingState::Reading, Some(77)), said(ReadingState::Gone, None)] {
             let now = std::sync::Arc::new(std::sync::Mutex::new(quiet));
             let mut rig = watching(now.clone());
-            rig.advance(3 * CADENCE_MS).unwrap();
-            assert!(rig.requested().iter().filter(|r| r.name == OBSERVE).count() >= 3, "positive control: it did look");
+            for _ in 0..3 {
+                look_again(&mut rig);
+            }
+            assert!(asked(&rig, OBSERVE) >= 3, "positive control: it did look");
             assert_eq!(mailed(&rig), vec![], "{:?}", now.lock().unwrap());
         }
     }
@@ -661,6 +700,7 @@ mod tests {
             let mut rig = watching_run(now.clone(), down.clone());
             *now.lock().unwrap() = Reading { state: ReadingState::Gone, since_ms: 0, last_ack_ms: None, unacked: 0 };
             down.store(true, Ordering::SeqCst);
+            look_again(&mut rig);
             rig.advance(3 * CADENCE_MS).unwrap();
             let sent = mailed(&rig);
             assert_eq!(sent.len(), mails, "{acked:?}: {sent:?}");

@@ -6,7 +6,7 @@
 //!
 //! # Tick
 //!
-//! Every 600 s (`SPIRA_RUNTIME_COCKPIT_TIER_600S_SECS`). The nine probes ride one observe
+//! Woken as [`super::cockpit_tier_5s`] is, by what its probes read; the cadence key is the least gap between two runs. The `unsent` probe asks no remote: it reads the remote-tracking refs as the last push or fetch left them. The nine probes ride one observe
 //! ([`OBSERVE`], input naming [`PROBES`]), timeout 300 s each except `core_detail`, which gets the
 //! tier deadline. They start together, as `tiers::observe` starts every probe of a tier.
 //!
@@ -126,6 +126,6 @@ impl Handler for CockpitTier600s {
         if let Some(retry) = super::cockpit::forget_failed_publish(view, ev, STATE, PUBLISH) {
             return retry;
         }
-        CYCLE.handle(self.interval_ms, view, ev, || super::cockpit::probe_input(PROBES, &self.config), |body| super::cockpit::answer(ctx, view, ev, STATE, body, decide))
+        CYCLE.handle_due(self.interval_ms, view, ev, || super::cockpit::probe_input(PROBES, &self.config), |body| super::cockpit::answer(ctx, view, ev, STATE, body, decide), |body| super::cockpit::due_after(ev.at, body))
     }
 }
