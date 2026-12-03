@@ -273,7 +273,7 @@ fn sentinel_unit_start(w: &World, input: &str) -> Result<String, String> {
     drop(lc);
     w.units.script(sc::NAME, DWARF_MS, Exit::Code(0));
     let spec = UnitSpec { task: sc::NAME.into(), key: start.key, argv: vec!["dwarf".into(), "--home".into(), "sim/home".into(), start.rune], env: vec![], cwd: None };
-    let started = units::effect(&*w.units, UNIT_START, &json(&StartSpec { unit: spec, props: units::dwarf_props("3600")? })?)?;
+    let started = units::effect(&*w.units, UNIT_START, &json(&StartSpec { unit: spec, props: units::dwarf_props("3600", 20)? })?)?;
     w.gate("sentinel_unit_start")?;
     Ok(started)
 }
@@ -366,7 +366,7 @@ fn batcher_corpus(w: &World, input: &str) -> Result<String, String> {
         let line = format!("attribution\t{}\n", serde_json::json!({ "end": "land", "members": survivors, "attribution_secs": ATTRIBUTE_MS / 1000, "mended": false }));
         w.units.script(bl::NAME, ATTRIBUTE_MS, Exit::Code(0));
         w.units.script_output(bl::NAME, line.as_bytes(), b"");
-        return units::effect(&*w.units, UNIT_RUN_SCOPE, &json(&ScopeSpec { unit: spec, cpu_quota_pct: None, memory_max_bytes: None })?);
+        return units::effect(&*w.units, UNIT_RUN_SCOPE, &json(&ScopeSpec { unit: spec, cpu_quota_pct: None, cpu_weight: None, memory_max_bytes: None })?);
     }
     w.units.script(bl::NAME, CORPUS_MS, if guilty.is_some() { Exit::Code(1) } else { Exit::Code(0) });
     units::effect(&*w.units, UNIT_START, &json(&StartSpec { unit: spec, props: Default::default() })?)
@@ -378,7 +378,7 @@ fn batcher_certify(w: &World, input: &str) -> Result<String, String> {
     let red = w.script.guilty.is_some_and(|g| leg.members.iter().any(|(id, _)| id == g));
     w.units.script(bl::NAME, CERTIFY_MS, Exit::Code(if red { 1 } else { 0 }));
     w.units.script_output(bl::NAME, if red { b"red=test-a.sh\n" } else { b"certified\n" }, b"");
-    units::effect(&*w.units, UNIT_RUN_SCOPE, &json(&ScopeSpec { unit: spec, cpu_quota_pct: None, memory_max_bytes: None })?)
+    units::effect(&*w.units, UNIT_RUN_SCOPE, &json(&ScopeSpec { unit: spec, cpu_quota_pct: None, cpu_weight: None, memory_max_bytes: None })?)
 }
 
 /// `round certify`'s store half: every member SUBMITTED → CERTIFIED at its tip.

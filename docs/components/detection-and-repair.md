@@ -66,7 +66,7 @@ disk on a fixed cadence regardless of any finding.
 | `heimdall` | Judges whether the loop is running; conditions and alarm topics | [README](../../heimdall/README.md) |
 | `czar-pass` | Refuses a Czar default that disables or relaxes a check (`--lint-default`); detects nothing | [README](../../czar-pass/README.md) |
 | `strand` | Why work is not moving, per partition; dwarf liveness probes | [README](../../strand/README.md) |
-| `watchtower` | The Ops sweep, twelve host detectors raising alarms, the `Host` section | [README](../../watchtower/README.md) |
+| `watchtower` | The Ops sweep, eleven host detectors raising alarms, the `Host` section | [README](../../watchtower/README.md) |
 | `perf-watch` | Times read commands end to end against a budget | [README](../../perf-watch/README.md) |
 | `refusal-watch` | Repeated refused lifecycle events become incidents | [README](../../refusal-watch/README.md) |
 | `watchd` | Read cursors over watched logs; unread backlog becomes an operator ask | [README](../../watchd/README.md) |

@@ -330,8 +330,6 @@ SPIRA_LC_HOST spira/uninstall.sh
 SPIRA_LC_PORT spira/uninstall.sh
 SPIRA_LIFECYCLE_ENFORCE spira-config/src/lib.rs
 SPIRA_LINT_BIN gate/src/compose.rs
-SPIRA_LOAD_FENCE_COMMS sentinel/src/tower.rs
-SPIRA_LOAD_FENCE_OWNER_MARK sentinel/src/tower.rs
 SPIRA_LOCAL_PASS_OVERRIDE spira-config/src/local_pass.rs
 SPIRA_LOGINCTL spira/owned.sh
 SPIRA_LOGINCTL spira/uninstall.sh

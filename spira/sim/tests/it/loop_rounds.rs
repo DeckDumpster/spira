@@ -245,7 +245,7 @@ fn attributing_redrive_a_red_early_round_is_redriven_on_its_own_batch_and_lands_
             let spec = UnitSpec { task: bl::NAME.into(), key: l.unit.clone(), argv: vec!["round-vm".into(), "run".into(), l.wt.clone()], env: vec![], cwd: None };
             wa.units.script(bl::NAME, MIN, Exit::Code(0));
             wa.units.script_output(bl::NAME, attribution_land(&l.members).as_bytes(), b"");
-            let scope = ScopeSpec { unit: spec, cpu_quota_pct: None, memory_max_bytes: None };
+            let scope = ScopeSpec { unit: spec, cpu_quota_pct: None, cpu_weight: None, memory_max_bytes: None };
             units::effect(&*wa.units, UNIT_RUN_SCOPE, &serde_json::to_string(&scope).map_err(|e| e.to_string())?)
         })
         .double(bl::CERTIFY, move |input| {
@@ -255,7 +255,7 @@ fn attributing_redrive_a_red_early_round_is_redriven_on_its_own_batch_and_lands_
             let red = std::mem::take(&mut *first.lock().unwrap_or_else(|e| e.into_inner()));
             wc.units.script(bl::NAME, MIN, Exit::Code(i32::from(red)));
             wc.units.script_output(bl::NAME, if red { b"red=spira-lint\n" } else { b"certified\n" }, b"");
-            units::effect(&*wc.units, UNIT_RUN_SCOPE, &serde_json::to_string(&ScopeSpec { unit: spec, cpu_quota_pct: None, memory_max_bytes: None }).map_err(|e| e.to_string())?)
+            units::effect(&*wc.units, UNIT_RUN_SCOPE, &serde_json::to_string(&ScopeSpec { unit: spec, cpu_quota_pct: None, cpu_weight: None, memory_max_bytes: None }).map_err(|e| e.to_string())?)
         })
     });
     show("rc-attributing-redrive", &r);
@@ -292,7 +292,7 @@ fn an_attribution_leg_that_ends_while_its_pass_scope_is_finishing_still_lands_th
             wa.units.script_output(bl::NAME, attribution_land(&l.members).as_bytes(), b"");
             let ends = wa.now() + MIN + 90_000;
             wa.pass_scopes.lock().unwrap_or_else(|e| e.into_inner()).push((l.batch.clone(), ends));
-            let scope = ScopeSpec { unit: spec, cpu_quota_pct: None, memory_max_bytes: None };
+            let scope = ScopeSpec { unit: spec, cpu_quota_pct: None, cpu_weight: None, memory_max_bytes: None };
             units::effect(&*wa.units, UNIT_RUN_SCOPE, &serde_json::to_string(&scope).map_err(|e| e.to_string())?)
         })
         .double(bl::CERTIFY, move |input| {
@@ -304,7 +304,7 @@ fn an_attribution_leg_that_ends_while_its_pass_scope_is_finishing_still_lands_th
             wc.units.script(bl::NAME, if refused { 784 } else { MIN }, Exit::Code(i32::from(refused || red)));
             let said: &[u8] = if refused { b"queue round certify: round round-1 is already being certified (pid=7) \xe2\x80\x94 refused\n" } else if red { b"red=test-a.sh\n" } else { b"certified\n" };
             wc.units.script_output(bl::NAME, said, b"");
-            units::effect(&*wc.units, UNIT_RUN_SCOPE, &serde_json::to_string(&ScopeSpec { unit: spec, cpu_quota_pct: None, memory_max_bytes: None }).map_err(|e| e.to_string())?)
+            units::effect(&*wc.units, UNIT_RUN_SCOPE, &serde_json::to_string(&ScopeSpec { unit: spec, cpu_quota_pct: None, cpu_weight: None, memory_max_bytes: None }).map_err(|e| e.to_string())?)
         })
     });
     show("pass-scope-still-finishing", &r);
@@ -414,7 +414,7 @@ fn a_red_pass_ejects_the_provisional_member_whose_gate_went_red_first_and_the_ot
             let red = std::mem::take(&mut *first.lock().unwrap_or_else(|e| e.into_inner()));
             wc.units.script(bl::NAME, 2 * MIN, Exit::Code(i32::from(red)));
             wc.units.script_output(bl::NAME, if red { b"red=test-x.sh\n" } else { b"certified\n" }, b"");
-            units::effect(&*wc.units, UNIT_RUN_SCOPE, &serde_json::to_string(&ScopeSpec { unit: spec, cpu_quota_pct: None, memory_max_bytes: None }).map_err(|e| e.to_string())?)
+            units::effect(&*wc.units, UNIT_RUN_SCOPE, &serde_json::to_string(&ScopeSpec { unit: spec, cpu_quota_pct: None, cpu_weight: None, memory_max_bytes: None }).map_err(|e| e.to_string())?)
         })
     });
     show("provisional-gate-red-red-pass", &r);
@@ -458,7 +458,7 @@ fn red_unattributed_round_on(seed: u64, red_at: impl Fn(u32) -> bool + Send + Sy
             *left -= i32::from(red);
             wc.units.script(bl::NAME, MIN, Exit::Code(i32::from(red)));
             wc.units.script_output(bl::NAME, if red { b"red=test-x.sh\n" } else { b"certified\n" }, b"");
-            units::effect(&*wc.units, UNIT_RUN_SCOPE, &serde_json::to_string(&ScopeSpec { unit: spec, cpu_quota_pct: None, memory_max_bytes: None }).map_err(|e| e.to_string())?)
+            units::effect(&*wc.units, UNIT_RUN_SCOPE, &serde_json::to_string(&ScopeSpec { unit: spec, cpu_quota_pct: None, cpu_weight: None, memory_max_bytes: None }).map_err(|e| e.to_string())?)
         })
         .double(bl::CORPUS, move |input| {
             let l = leg(input)?;
@@ -466,7 +466,7 @@ fn red_unattributed_round_on(seed: u64, red_at: impl Fn(u32) -> bool + Send + Sy
             wf.units.script(bl::NAME, MIN, Exit::Code(0));
             let said = if l.why == bl::ATTRIBUTE { "attribution\t{\"end\":\"fault\",\"why\":\"names no member that can be ejected\"}\n" } else { "" };
             wf.units.script_output(bl::NAME, said.as_bytes(), b"");
-            units::effect(&*wf.units, UNIT_RUN_SCOPE, &serde_json::to_string(&ScopeSpec { unit: spec, cpu_quota_pct: None, memory_max_bytes: None }).map_err(|e| e.to_string())?)
+            units::effect(&*wf.units, UNIT_RUN_SCOPE, &serde_json::to_string(&ScopeSpec { unit: spec, cpu_quota_pct: None, cpu_weight: None, memory_max_bytes: None }).map_err(|e| e.to_string())?)
         })
         .double(bl::ABANDON, move |_| {
             let red = {

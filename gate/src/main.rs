@@ -19,7 +19,11 @@ fn confine(self_exe: &std::path::Path, args: &[String]) -> Option<Result<std::co
     if std::env::var_os(IN_UNIT_ENV).is_some() {
         return None;
     }
-    let argv = match gate::cgroup::scope_argv(&quota, self_exe, args) {
+    let weight = match spira_config::process::build_cpu_weight() {
+        Ok(w) => w,
+        Err(e) => return Some(Err(e)),
+    };
+    let argv = match gate::cgroup::scope_argv(&quota, weight, self_exe, args) {
         Ok(a) => a,
         Err(e) => return Some(Err(e)),
     };

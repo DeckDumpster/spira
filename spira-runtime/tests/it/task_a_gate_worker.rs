@@ -152,6 +152,27 @@ fn a_gate_leg_carries_the_release_on_path() {
     assert!(get("SPIRA_GATE_BEAD").is_some(), "the gate's own variables stay");
 }
 
+#[test_id(t3t03cg)]
+#[test]
+fn a_gate_leg_starts_under_the_build_cpu_weight() {
+    let snap = Snapshot { cpu_weight: Some(37), ..idle() };
+    let j = job("spira", "a", false, 2, 10);
+    let slot = Slot { state: State::Claimed, job: Some(j.clone()), ..Slot::default() };
+    let input = serde_json::to_string(&SlotJob { slot: 0, job: j.clone() }).unwrap();
+    let (_, acts) = on_outcome(&Carry { slots: vec![slot] }, TIP, &input, true, &j.tip, &snap);
+    let leg = acts.iter().find(|a| a.effect == UNIT_START).expect("the gate leg starts");
+    let start: runtime::units::StartSpec = serde_json::from_str(&leg.input).unwrap();
+    assert_eq!(start.props.cpu_weight, Some(37));
+}
+
+#[test_id(tvxyg0r)]
+#[test]
+fn the_pinned_build_cpu_weight_reaches_every_gate_leg() {
+    assert!(KEYS.contains(&"SPIRA_BUILD_CPU_WEIGHT"), "the weight is pinned with the rest, so an unresolved key refuses the task");
+    let snap = pins(&BTreeMap::from([("SPIRA_BUILD_CPU_WEIGHT".to_string(), "37".to_string())]));
+    assert_eq!(snap.cpu_weight, Some(37));
+}
+
 #[test_id(tydamuc)]
 #[test]
 fn a_leg_carries_the_release_on_path_and_a_leg_variable_wins() {

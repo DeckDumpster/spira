@@ -352,7 +352,7 @@ fn a_bad_member_is_ejected_on_the_rounds_attribution_and_returns_to_rework() {
             wc.units.script(bl::NAME, MIN, Exit::Code(i32::from(red)));
             let said: &[u8] = if red { b"red=test-bad.sh\nred-output=sim/run/test-bad.sh.out\n" } else { b"certified\n" };
             wc.units.script_output(bl::NAME, said, b"");
-            units::effect(&*wc.units, UNIT_RUN_SCOPE, &serde_json::to_string(&ScopeSpec { unit: spec, cpu_quota_pct: None, memory_max_bytes: None }).map_err(|e| e.to_string())?)
+            units::effect(&*wc.units, UNIT_RUN_SCOPE, &serde_json::to_string(&ScopeSpec { unit: spec, cpu_quota_pct: None, cpu_weight: None, memory_max_bytes: None }).map_err(|e| e.to_string())?)
         })
         .double(bl::EJECT, move |input| {
             let l: bl::Leg = parse(bl::EJECT, input)?;

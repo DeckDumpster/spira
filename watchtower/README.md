@@ -2,7 +2,7 @@
 
 `watchtower` is the host's general-purpose watch: the collection of checks that do not belong to one
 component. It has three jobs. It gathers a sweep, a one-screen reading of the whole system that the Ops
-persona works from. It runs twelve narrow detectors, each of which either applies a small deterministic
+persona works from. It runs eleven narrow detectors, each of which either applies a small deterministic
 remedy or raises an alarm through the `incident` library. And it publishes the `Host` section, the
 host's contribution to the goodput
 loop, and applies the steps that loop chooses. Two hosts call the library: the sentinel's pass runs the
@@ -22,7 +22,6 @@ The detectors, by the name the sentinel runs them under (`<name>-check`):
 | `release-skew` | Running programs from a release other than the active one | Raises it. |
 | `deploy-fault` | A recorded activation fault | Retries the activation at most once per interval; raises it. |
 | `sccache-wedge` | A build cache server that accepts connections and answers nothing | Stops the server and raises it. |
-| `load-fence` | Build processes with no owning dwarf or gate | Renices them and sets idle IO priority. |
 | `conditions` | Nine standing host conditions (below) | Raises one alarm per standing condition that no open bead holds; when the condition ends, clears the alarm and closes any open bead on its reference. |
 | `dolt-drop` | A burst of dropped store client connections | Raises it. |
 | `slow-query` | New rows in the store's slow-query log | Raises it. |
@@ -39,8 +38,7 @@ Library modules beyond the detectors: `sweep` (`collect`, `render`, `escalate`, 
 Other detector keys: `SPIRA_PR_STALL_MINS` (`pr-stall`); `SPIRA_CZAR_LABEL` and
 `SPIRA_CZAR_OUTCOME_LOOKBACK_HOURS` (`czar-outcome`); `SPIRA_RELEASE_SKEW_MAX_SECS` and
 `SPIRA_RELEASE_SKEW_DWARF_MAX_SECS` (`release-skew`); `SPIRA_DEPLOY_FAULT_RETRY_SECS` (`deploy-fault`);
-`SPIRA_SCCACHE_WEDGE_MINS` (`sccache-wedge`); `SPIRA_LOAD_FENCE_COMMS` and `SPIRA_LOAD_FENCE_OWNER_MARK`
-(`load-fence`); `SPIRA_DOLT_DROP_PER_MIN` and `SPIRA_DOLT_DROP_WINDOW_MINS` (`dolt-drop`);
+`SPIRA_SCCACHE_WEDGE_MINS` (`sccache-wedge`); `SPIRA_DOLT_DROP_PER_MIN` and `SPIRA_DOLT_DROP_WINDOW_MINS` (`dolt-drop`);
 `SPIRA_SLOW_QUERY_MS` and `SPIRA_SLOW_QUERY_LOG` (`slow-query`); `SPIRA_CONDITIONS_MAX_FILE` (the number
 of conditions raised per pass). The sweep's own limits include `SPIRA_DRAIN_WARN_MINS`,
 `SPIRA_UNSENT_WARN_H`, `SPIRA_CLOSED_STRANDED_WARN_H`, `SPIRA_FAILED_UNITS_WARN_MINS`,
@@ -151,7 +149,7 @@ A probe's state file is written only when its bytes would change. What moves on 
 memory by the process that runs the passes, and the files only seed it after a start; the disk samples
 are saved at most hourly.
 
-While the world is halted, the sentinel runs only `load-fence`. A subject suspended in the control file is
+While the world is halted, the sentinel runs no check. A subject suspended in the control file is
 declined by `ctrl_gate` before its detector acts.
 
 ### The Host section

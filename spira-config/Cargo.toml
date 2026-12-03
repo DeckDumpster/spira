@@ -131,7 +131,6 @@ test = false
 [[bin]]
 name = "spira-build-dir"
 path = "src/build_dir_main.rs"
-test = false
 
 [dev-dependencies]
 install = { path = "../install" }

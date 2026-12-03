@@ -18,7 +18,8 @@ fn sp_4pne6q_the_build_unit_runs_testenv_on_a_checkout_of_the_tip_which_goes_whe
     use runtime::units::{ScriptedUnits, UnitHandle};
     use spira_runtime::tasks::a::batcher_local::edge;
     let dir = testkit::TempDir::new("image-build");
-    let _env = testkit::env(&[("SPIRA_TOML", Some("unread-config-spec"))]);
+    let conf = spira_config::process::fixture_toml(dir.path(), &[]);
+    let _env = testkit::env(&[("SPIRA_TOML", conf.to_str())]);
     let (src, run) = (dir.path().join("src"), dir.path().join("run"));
     std::fs::create_dir_all(&src).unwrap();
     git_in(&src, &["init", "-q", "-b", "main"]);
