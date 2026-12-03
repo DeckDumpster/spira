@@ -33,7 +33,7 @@
 //!     (`terminal.rs:60-69`, landrefs via `spira_config::repos`, `real.rs:182-194`);
 //!   - `age` as the newest mtime, with a walk capped at 200 000 entries; a tree too big counts as
 //!     fresh (`terminal.rs:78`, `terminal.rs:80-100`);
-//!   - `held` as a `.spira-keep` marker or a live `/proc/*/cwd` inside (`terminal.rs:103-119`).
+//!   - `held` as a `.spira-keep` marker or a live dwarf lease or `run/hold-<id>.pid` for the name (`terminal::held_by`).
 //!
 //! ## Decide
 //!

@@ -86,7 +86,7 @@ pub static TASKS: &[Task] = &[
         period: Some(cadence_ms::<HelReapStale>),
         effects: hel_reap_stale::EFFECTS,
         runners: &[
-            (hel_reap_stale::OBSERVE, |e, _, _| hel_reap_stale::observe(&hel_world(e)?, &crate::tasks::b::lc(e), &e.world.proc_dir)),
+            (hel_reap_stale::OBSERVE, |e, _, _| hel_reap_stale::observe(&hel_world(e)?, &crate::tasks::b::lc(e))),
             (hel_reap_stale::DESTROY_WORKTREE, |e, _, s| hel_reap_stale::destroy(&hel_world(e)?, &s.input)),
             (hel_reap_stale::PRUNE, |e, _, _| hel_reap_stale::prune(&hel_world(e)?)),
         ],

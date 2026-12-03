@@ -269,6 +269,23 @@ mod terminal_reaper {
         drop(t);
     }
 
+    #[test_id(tftt699)]
+    #[test]
+    fn scan_holds_an_entry_by_its_hold_pidfile_and_not_by_a_process_standing_in_it() {
+        let (_t, f) = hold_world();
+        for n in ["sp-sleeper", "sp-held"] {
+            std::fs::create_dir_all(f.wts.join(n)).unwrap();
+        }
+        std::fs::write(f.wts.join("../hold-sp-held.pid"), std::process::id().to_string()).unwrap();
+        let mut child = std::process::Command::new("sleep").arg("30").current_dir(f.wts.join("sp-sleeper")).spawn().unwrap();
+        let scanned = crate::terminal::scan(&f, &HashMap::new()).unwrap();
+        child.kill().unwrap();
+        let _ = child.wait();
+        let held = |n: &str| scanned.iter().find(|e| e.name == n).unwrap().held;
+        assert_eq!(held("sp-sleeper"), None);
+        assert!(held("sp-held").is_some());
+    }
+
     fn hold_world() -> (testkit::TempDir, Fake) {
         let t = testkit::TempDir::new("hel-hold");
         let wts = t.path().join("run/worktree");

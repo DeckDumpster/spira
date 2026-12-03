@@ -1,7 +1,7 @@
 //! The worktree reaper: a worktree under `$SPIRA_RUN/worktree` is removed when its bead is
 //! finished, its branch is already in the land ref, or nothing has touched it for the idle
 //! window. Removal is always `World::destroy_worktree` — the holder witnesses, the salvage and
-//! the path fence apply — and a worktree some process has its cwd in is never a candidate.
+//! the path fence apply — and a worktree with a holder record is never a candidate.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -65,17 +65,16 @@ pub fn last_activity(w: &Path) -> Option<SystemTime> {
     Some(newest)
 }
 
-/// The first live process whose cwd is `w` or below it.
-pub fn live_cwd(proc_root: &Path, w: &Path) -> Option<u32> {
-    for e in std::fs::read_dir(proc_root).ok()?.flatten() {
-        let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
-        if let Ok(cwd) = std::fs::read_link(e.path().join("cwd")) {
-            if cwd.starts_with(w) {
-                return Some(pid);
-            }
-        }
+/// Who keeps `w` in use, from the records written where its work started: a live dwarf lease
+/// or hold pidfile under `run`, or a keep marker in the tree. Never the process table.
+pub fn holder(run: &Path, id: &str, w: &Path) -> Option<String> {
+    if std::fs::symlink_metadata(w.join(crate::terminal::KEEP_MARKER)).is_ok() {
+        Some("keep marker".to_string())
+    } else if crate::reap::holder_alive(run, id) {
+        Some("a live holder record".to_string())
+    } else {
+        None
     }
-    None
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -91,8 +90,8 @@ pub struct TreeScan {
     pub id: String,
     pub path: PathBuf,
     pub branch: Option<String>,
-    /// A live process with its cwd in the tree: it is never a candidate.
-    pub live_pid: Option<u32>,
+    /// What keeps the tree in use (see [`holder`]): it is never a candidate.
+    pub holder: Option<String>,
     pub state: Option<String>,
     pub merged_into: Option<String>,
     pub idle_secs: u64,
@@ -108,13 +107,14 @@ pub struct RepoScan {
 }
 
 /// The reads of a pass, in-process: each configured repository's worktrees under
-/// `w.worktrees()` (dot-names skipped), with the live cwd under `proc_root`, the state
+/// `w.worktrees()` (dot-names skipped), with its [`holder`], the state
 /// `state_of` gives and the idle age. `merged_into`, the land ref the branch is merged into,
 /// is asked of git only where [`decide`] can read it: an unfinished tree on a branch, idle for
 /// at least [`MERGED_GRACE_SECS`]. A repository with no such tree has no merge read, and one with no
 /// tree at all has no land refs either.
-pub fn scan(w: &dyn World, repos: &[Repo], proc_root: &Path, state_of: &dyn Fn(&str) -> Option<String>) -> Vec<RepoScan> {
+pub fn scan(w: &dyn World, repos: &[Repo], state_of: &dyn Fn(&str) -> Option<String>) -> Vec<RepoScan> {
     let root_dir = w.worktrees();
+    let run = root_dir.parent().map(Path::to_path_buf).unwrap_or_default();
     let mut out = vec![];
     for r in repos {
         let Some(root) = r.root.as_deref() else { continue };
@@ -130,15 +130,15 @@ pub fn scan(w: &dyn World, repos: &[Repo], proc_root: &Path, state_of: &dyn Fn(&
         let mut trees: Vec<TreeScan> = mine
             .into_iter()
             .map(|(id, path, branch)| {
-                let live_pid = live_cwd(proc_root, &path);
-                let (state, idle_secs) = if live_pid.is_some() {
+                let holder = holder(&run, &id, &path);
+                let (state, idle_secs) = if holder.is_some() {
                     (None, 0)
                 } else {
                     let state = state_of(&id);
                     let idle = last_activity(&path).and_then(|m| SystemTime::now().duration_since(m).ok()).unwrap_or_default();
                     (state, idle.as_secs())
                 };
-                TreeScan { id, path, branch, live_pid, state, merged_into: None, idle_secs }
+                TreeScan { id, path, branch, holder, state, merged_into: None, idle_secs }
             })
             .collect();
         let landrefs = if trees.is_empty() { vec![] } else { merged_reads(w, &g, root, &mut trees) };
@@ -149,7 +149,7 @@ pub fn scan(w: &dyn World, repos: &[Repo], proc_root: &Path, state_of: &dyn Fn(&
 
 fn undecided(t: &TreeScan) -> bool {
     let finished = t.state.as_deref().is_some_and(|s| s == "closed" || spira_store::lc_state::is_terminal(s));
-    t.branch.is_some() && t.live_pid.is_none() && !finished && t.idle_secs >= MERGED_GRACE_SECS
+    t.branch.is_some() && t.holder.is_none() && !finished && t.idle_secs >= MERGED_GRACE_SECS
 }
 
 /// Fills `merged_into` of the undecided trees from one merged read per land ref, and answers
@@ -166,7 +166,7 @@ fn merged_reads(w: &dyn World, g: &Git, root: &Path, trees: &mut [TreeScan]) -> 
     landrefs
 }
 
-/// A scanned tree's verdict: a live cwd keeps it; a tree with no bead has the shorter
+/// A scanned tree's verdict: a holder keeps it; a tree with no bead has the shorter
 /// window; otherwise [`decide`].
 pub fn verdict(state: Option<&str>, merged_into: Option<&str>, idle_secs: u64, live: bool, window_secs: u64) -> Verdict {
     if live {
@@ -207,11 +207,11 @@ pub fn run(w: &dyn World, repos: &[Repo], opts: Opts) -> Tally {
             crate::reap::lc_state(id).filter(|l| matches!(l.as_str(), "LANDED" | "DROPPED")).unwrap_or(s)
         })
     };
-    for rs in scan(w, repos, Path::new(system_paths::PROC), &state_of) {
+    for rs in scan(w, repos, &state_of) {
         for tr in &rs.trees {
             let id = &tr.id;
-            if let Some(pid) = tr.live_pid {
-                w.emit(&format!("KEEP   {id}  process {pid} has its cwd in {}", tr.path.display()));
+            if let Some(h) = &tr.holder {
+                w.emit(&format!("KEEP   {id}  {h} for {}", tr.path.display()));
                 t.kept += 1;
                 continue;
             }

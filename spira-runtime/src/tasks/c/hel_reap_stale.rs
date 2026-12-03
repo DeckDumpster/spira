@@ -14,7 +14,7 @@
 //!
 //! `hel.reap_stale.observe` (class `git`, deadline 120 s). The snapshot covers every registered
 //! repository:
-//! `{halted, repos:[{name, root, landrefs, worktrees:[{id, path, branch, live_pid, bead_state, merged_into, idle_secs}]}]}`.
+//! `{halted, repos:[{name, root, landrefs, worktrees:[{id, path, branch, holder, bead_state, merged_into, idle_secs}]}]}`.
 //! - `halted` comes from `run/world.halted` and replaces `ExecStartPre=world guard`
 //!   (`spira_world::halt_stamp_in`; in-process precedent `spira-runtime/src/world.rs:524`).
 //! - `repos` is the repository registry `spira_config::repos::Registry`, read in-process
@@ -23,7 +23,8 @@
 //!   never uses. **The task drops it.**
 //! - `worktrees` is `git worktree list` per root (`hel/src/git.rs:137`), filtered to
 //!   `run/worktree/<id>`. Dot-names are skipped (`stale.rs:97-102`).
-//! - `live_pid` is the first `/proc/*/cwd` inside the worktree (`stale.rs:69-79`).
+//! - `holder` is a live dwarf lease or `run/hold-<id>.pid` for the id, or `.spira-keep` in the tree
+//!   (`hel::stale::holder`); `/proc` is never read.
 //! - `bead_state` today is **bd's** `status` from `bdjson list` through the seam (`stale.rs:109-110`,
 //!   `real.rs:199`), overridden by `spira-lc state` when that reads LANDED or DROPPED
 //!   (`stale.rs:111`, `hel/src/reap.rs:163-171`). This re-derives state from raw bd.
@@ -32,7 +33,7 @@
 //!   consulted. That is a behaviour change, and T5 must show it (a bd-closed bead with a live row
 //!   is no longer reaped on that ground).
 //! - `merged_into` is the first landref, in order, whose merged branches hold the tree's branch.
-//!   Git is asked only for an **undecided** tree (on a branch, no live cwd, a state that is not finished, idle
+//!   Git is asked only for an **undecided** tree (on a branch, no holder, a state that is not finished, idle
 //!   for at least `MERGED_GRACE_SECS`), because decide reads it for no other: one
 //!   `for-each-ref --merged` per landref (`Git::branches_merged_into`) per repository that has an
 //!   undecided tree. Every other tree carries null. The landrefs are
@@ -52,7 +53,7 @@
 //! 4. Otherwise keep.
 //!
 //! The window is 48 h (`DEFAULT_IDLE_SECS`, `stale.rs:12`). For a tree with no bead it is the
-//! smaller of that and 4 h (`UNBEADED_IDLE_SECS`, `stale.rs:14`, `stale.rs:115`). A live cwd always
+//! smaller of that and 4 h (`UNBEADED_IDLE_SECS`, `stale.rs:14`, `stale.rs:115`). A holder always
 //! keeps the tree (`stale.rs:104-107`).
 //! - **Carry:** none. The task is stateless, and no `state` event is ever emitted.
 //! - **Fixtures:** the tests in `stale.rs:143-172`, plus one fixture per verdict that carries a
@@ -129,7 +130,7 @@ pub struct Worktree {
     pub id: String,
     pub path: String,
     pub branch: String,
-    pub live_pid: Option<u32>,
+    pub holder: Option<String>,
     /// The lifecycle row's state (`LcClient list`), not bd's status.
     pub bead_state: Option<String>,
     pub merged_into: Option<String>,
@@ -224,7 +225,7 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
             for r in &s.repos {
                 for t in &r.worktrees {
                     let state = t.bead_state.as_deref().map(finished_as);
-                    let Some(why) = hel::stale::reason(&hel::stale::verdict(state, t.merged_into.as_deref(), t.idle_secs, t.live_pid.is_some(), window)) else { continue };
+                    let Some(why) = hel::stale::reason(&hel::stale::verdict(state, t.merged_into.as_deref(), t.idle_secs, t.holder.is_some(), window)) else { continue };
                     let d = Destroy { id: t.id.clone(), path: t.path.clone(), root: r.root.clone(), why: format!("reaper: {why}") };
                     acts.push(Act { name: DESTROY_WORKTREE.into(), key: format!("{}:{}", t.id, t.path), input: serde_json::to_string(&d).map_err(|e| e.to_string())?, deadline_ms: 120_000, probe: false });
                 }
@@ -250,7 +251,7 @@ pub fn world(run: &std::path::Path, release: &str, lc: &spira_store::lc_call::Lc
 /// The runner of [`OBSERVE`]: `hel::stale::scan` in-process, with each tree's lifecycle row
 /// (the held projection's rows) as its state, and the world's halt stamp. Git is asked whether
 /// a branch is merged only for an undecided tree, with one merged read per land ref.
-pub fn observe(real: &hel::real::Real, lc: &spira_store::lc_call::LcClient, proc_root: &std::path::Path) -> Result<String, String> {
+pub fn observe(real: &hel::real::Real, lc: &spira_store::lc_call::LcClient) -> Result<String, String> {
     let run = real.run();
     if run.join("world.halted").exists() {
         return serde_json::to_string(&Snapshot { halted: true, repos: vec![] }).map_err(|e| e.to_string());
@@ -272,7 +273,7 @@ pub fn observe(real: &hel::real::Real, lc: &spira_store::lc_call::LcClient, proc
         }
         memo.borrow().get(id).map(|r| r.state.clone())
     };
-    let scanned = hel::stale::scan(real, &real.repos(), proc_root, &state_of);
+    let scanned = hel::stale::scan(real, &real.repos(), &state_of);
     if let Some(e) = unread.take() {
         return Err(format!("lifecycle state unreadable: {e}"));
     }
@@ -282,7 +283,7 @@ pub fn observe(real: &hel::real::Real, lc: &spira_store::lc_call::LcClient, proc
             name: r.name,
             root: r.root.display().to_string(),
             landrefs: r.landrefs,
-            worktrees: r.trees.into_iter().map(|t| Worktree { id: t.id, path: t.path.display().to_string(), branch: t.branch.unwrap_or_default(), live_pid: t.live_pid, bead_state: t.state, merged_into: t.merged_into, idle_secs: t.idle_secs }).collect(),
+            worktrees: r.trees.into_iter().map(|t| Worktree { id: t.id, path: t.path.display().to_string(), branch: t.branch.unwrap_or_default(), holder: t.holder, bead_state: t.state, merged_into: t.merged_into, idle_secs: t.idle_secs }).collect(),
         })
         .collect();
     serde_json::to_string(&Snapshot { halted: false, repos }).map_err(|e| e.to_string())

@@ -7,8 +7,8 @@ use spira_runtime::tasks::c::hel_reap_stale::{self as task, Carry, HelReapStale 
 const SET: &[(&str, &str)] = &[(task::CADENCE_KEY, "3600"), (task::IDLE_HOURS_KEY, "48")];
 const HOUR: u64 = 3_600_000;
 
-fn tree(id: &str, state: Option<&str>, merged: bool, idle_secs: u64, live_pid: Option<u32>) -> Worktree {
-    Worktree { id: id.into(), path: format!("r/worktree/{id}"), branch: format!("spira/{id}"), live_pid, bead_state: state.map(str::to_string), merged_into: merged.then(|| "local/main".to_string()), idle_secs }
+fn tree(id: &str, state: Option<&str>, merged: bool, idle_secs: u64, holder: Option<&str>) -> Worktree {
+    Worktree { id: id.into(), path: format!("r/worktree/{id}"), branch: format!("spira/{id}"), holder: holder.map(str::to_string), bead_state: state.map(str::to_string), merged_into: merged.then(|| "local/main".to_string()), idle_secs }
 }
 
 fn repo(trees: Vec<Worktree>) -> Snapshot {
@@ -62,11 +62,11 @@ fn t5_finished_merged_and_idle_trees_go_and_the_two_listed_divergences_hold() {
         tree("sp-landed", Some("LANDED"), false, 60, None),
         tree("sp-merged", Some("SUBMITTED"), true, 2 * 3_600, None),
         tree("sp-idle", Some("WORKING"), false, 49 * 3_600, None),
-        tree("sp-live", Some("LANDED"), false, 60, Some(4242)),
+        tree("sp-live", Some("LANDED"), false, 60, Some("a live holder record")),
         tree("sp-bdclosed", Some("WORKING"), false, 60, None),
     ]);
     let (_, acts) = task::decide(&h.cfg, &observing, &Input::Observed(snap), HOUR).unwrap();
-    assert_eq!(names(&acts), [task::DESTROY_WORKTREE; 3], "landed, merged-and-idle-1h, idle-48h go; a live cwd and a live lifecycle row stay");
+    assert_eq!(names(&acts), [task::DESTROY_WORKTREE; 3], "landed, merged-and-idle-1h, idle-48h go; a holder and a live lifecycle row stay");
     let (_, acts) = task::decide(&h.cfg, &observing, &Input::Observed(repo(vec![tree("sp-a", Some("WORKING"), false, 60, None)])), HOUR).unwrap();
     assert!(acts.is_empty(), "no prune on an idle pass (divergence from today): {acts:?}");
 }
@@ -95,4 +95,47 @@ fn the_carry_is_kept_as_rows_and_not_as_one_whole_row() {
 #[test]
 fn a_boot_repeats_no_side_effect_and_misses_none() {
     kit::assert_boot_matches_an_unstopped_run(reaping_a_refused_removal, || t::handler::<H>(SET).registration(), task::STREAM, runtime::event::EventKind::new(task::TICK, FIRE));
+}
+
+#[test_id(tal3ubj)]
+#[test]
+fn an_idle_pass_reads_no_proc_and_a_lease_keeps_its_tree() {
+    let dir = testkit::TempDir::new("reap-stale-holder");
+    let run = dir.path().join("run");
+    let wts = run.join("worktree");
+    let repo = dir.path().join("repo");
+    let git = |d: &std::path::Path, a: &[&str]| assert!(std::process::Command::new("git").args(a).current_dir(d).output().unwrap().status.success(), "{a:?}");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "i"]);
+    for id in ["sp-leased", "sp-slept", "sp-kept"] {
+        git(&repo, &["worktree", "add", "-q", "-b", &format!("b-{id}"), wts.join(id).to_str().unwrap()]);
+    }
+    std::fs::write(wts.join("sp-kept/.spira-keep"), "").unwrap();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(10 * 3_600);
+    for id in ["sp-leased", "sp-slept", "sp-kept"] {
+        let admin = repo.join(".git/worktrees").join(id);
+        for f in [wts.join(id), admin.join("HEAD"), admin.join("index")] {
+            std::fs::File::open(f).unwrap().set_modified(old).unwrap();
+        }
+    }
+    let deadline = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 3_600;
+    std::fs::write(run.join("dwarf-a-sp-leased.pid"), "1").unwrap();
+    std::fs::write(run.join("dwarf-a-sp-leased.lease"), deadline.to_string()).unwrap();
+    let mut child = std::process::Command::new("sleep").arg("30").current_dir(wts.join("sp-slept")).spawn().unwrap();
+    let real = hel::real::Real::minimal(dir.path().to_path_buf(), run.clone(), None);
+    let repos = vec![hel::ports::Repo { name: "r".into(), root: Some(repo.clone()), forge_queued: false }];
+    let scanned = hel::stale::scan(&real, &repos, &|_| None);
+    child.kill().unwrap();
+    let _ = child.wait();
+    let holder = |id: &str| scanned[0].trees.iter().find(|t| t.id == id).unwrap().holder.clone();
+    assert_eq!(holder("sp-kept").as_deref(), Some("keep marker"));
+    assert!(holder("sp-leased").is_some());
+    assert_eq!(holder("sp-slept"), None);
+    let idle = |id: &str| scanned[0].trees.iter().find(|t| t.id == id).unwrap().idle_secs;
+    let window = 4 * 3_600;
+    assert!(idle("sp-slept") >= window, "the sleep-held tree is past the idle window");
+    let verdict = |id: &str| hel::stale::verdict(None, None, idle(id), holder(id).is_some(), window);
+    assert_eq!(verdict("sp-leased"), hel::stale::Verdict::Keep);
+    assert!(matches!(verdict("sp-slept"), hel::stale::Verdict::Idle(_)));
 }
