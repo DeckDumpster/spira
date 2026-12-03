@@ -2836,6 +2836,23 @@ mod tests {
         assert_eq!(runs(&e, "a"), 3, "its own cadence goes on");
     }
 
+    #[test_id(tsmpoft)]
+    #[test]
+    fn a_task_woken_by_a_store_change_and_not_yet_run_shows_that_wake_as_next_due() {
+        let (clock, changes) = quiet();
+        let mut e = started(vec![woken("a", &["a/"], false, 30_000, &[], false)], &clock, &changes);
+        let due = |e: &Engine| e.status().tasks[0].next_due_at;
+        clock.advance(5_000);
+        changed(&mut e, "c1", &["a/x"], false);
+        e.run_until_idle().unwrap();
+        assert_eq!(runs(&e, "a"), 1, "the wake has not run");
+        assert_eq!(due(&e), Some(30_000));
+        clock.advance(25_000);
+        e.run_until_idle().unwrap();
+        assert_eq!(runs(&e, "a"), 2);
+        assert_ne!(due(&e), Some(30_000), "a wake that ran is no longer owed");
+    }
+
     #[test_id(t4jaf3v)]
     #[test]
     fn without_a_sweep_the_wake_is_ignored_and_the_task_polls_as_before() {
