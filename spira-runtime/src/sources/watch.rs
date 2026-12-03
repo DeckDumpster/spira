@@ -24,6 +24,12 @@ pub trait Watch: Send {
     /// Starts watching `dir`. A directory that does not exist is refused, naming it.
     fn add(&mut self, dir: &Path) -> Result<(), String>;
 
+    /// Like [`Watch::add`], and also reports a name created, deleted or renamed away. A backend
+    /// that cannot see those reports only what `add` does.
+    fn add_all(&mut self, dir: &Path) -> Result<(), String> {
+        self.add(dir)
+    }
+
     /// Resolves with each watched directory that gained a file since the last answer, with the
     /// names of the files that arrived, in directory order. Never resolves with an empty answer.
     /// A call dropped before it resolves loses nothing.
@@ -126,6 +132,15 @@ fn drain(fd: &mut inotify::Inotify, buf: &mut [u8], dirs: &BTreeMap<i32, PathBuf
 
 #[cfg(target_os = "linux")]
 impl InotifyWatch {
+    fn add_masked(&mut self, dir: &Path, mask: inotify::WatchMask) -> Result<(), String> {
+        if !dir.is_dir() {
+            return Err(format!("{}: not a directory", dir.display()));
+        }
+        let wd = self.fd.get_ref().watches().add(dir, mask).map_err(|e| format!("inotify watch {}: {e}", dir.display()))?;
+        self.dirs.insert(wd.get_watch_descriptor_id(), dir.to_path_buf());
+        Ok(())
+    }
+
     /// Must be called on the runtime that will await [`Watch::changed`].
     pub fn new() -> Result<Self, String> {
         let fd = inotify::Inotify::init().map_err(|e| format!("inotify: {e}"))?;
@@ -137,12 +152,11 @@ impl InotifyWatch {
 #[cfg(target_os = "linux")]
 impl Watch for InotifyWatch {
     fn add(&mut self, dir: &Path) -> Result<(), String> {
-        if !dir.is_dir() {
-            return Err(format!("{}: not a directory", dir.display()));
-        }
-        let wd = self.fd.get_ref().watches().add(dir, inotify::WatchMask::CLOSE_WRITE | inotify::WatchMask::MOVED_TO).map_err(|e| format!("inotify watch {}: {e}", dir.display()))?;
-        self.dirs.insert(wd.get_watch_descriptor_id(), dir.to_path_buf());
-        Ok(())
+        self.add_masked(dir, inotify::WatchMask::CLOSE_WRITE | inotify::WatchMask::MOVED_TO)
+    }
+
+    fn add_all(&mut self, dir: &Path) -> Result<(), String> {
+        self.add_masked(dir, inotify::WatchMask::CLOSE_WRITE | inotify::WatchMask::MOVED_TO | inotify::WatchMask::CREATE | inotify::WatchMask::DELETE | inotify::WatchMask::MOVED_FROM)
     }
 
     fn changed(&mut self) -> Changed<'_> {

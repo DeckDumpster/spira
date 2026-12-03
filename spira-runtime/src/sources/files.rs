@@ -2,7 +2,7 @@
 //! task row declares, one `file.changed` per drained batch. The source knows nothing of who
 //! consumes it; the engine's subscriptions match the paths to the tasks that declared them.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -44,12 +44,10 @@ async fn say(what: String) {
     let _ = on_pool(FILE_STREAM, Arc::new(move || eprintln!("spira-runtime: source {FILE_STREAM}: {what}"))).await;
 }
 
-/// The directory to watch for `declared`: itself when it is one, else the directory holding it.
+/// The directory to watch for `declared`: itself when it is one, else its nearest existing ancestor,
+/// so a path not made yet is heard when it is.
 fn watched_dir(declared: &Path) -> Option<PathBuf> {
-    if declared.is_dir() {
-        return Some(declared.to_path_buf());
-    }
-    declared.parent().filter(|p| p.is_dir()).map(Path::to_path_buf)
+    declared.ancestors().find(|p| p.is_dir()).map(Path::to_path_buf)
 }
 
 /// The change one drained batch is, or `None` when nothing in it was declared. A directory
@@ -68,24 +66,38 @@ fn batch(changes: Changes, declared: &[PathBuf], seq: u64) -> Option<FileChanged
     (overflow || !paths.is_empty()).then(|| FileChanged { seq, paths: paths.into_iter().collect(), overflow })
 }
 
-/// Runs the source over `declared` on `watch` until `tx` closes. A path whose directory cannot be
-/// watched is said once on stderr and left out; the rest are still watched.
-pub async fn run(declared: &[PathBuf], watch: Box<dyn Watch>, tx: mpsc::Sender<Submit>) {
-    let watch = Arc::new(tokio::sync::Mutex::new(watch));
-    let dirs: BTreeSet<PathBuf> = declared.iter().filter_map(|d| watched_dir(d)).collect();
-    for dir in dirs {
-        let (w, d) = (watch.clone(), dir.clone());
-        let added = on_pool(FILE_STREAM, Arc::new(move || w.blocking_lock().add(&d))).await.map_err(|e| e.to_string()).and_then(|r| r);
-        if let Err(e) = added {
-            say(format!("{}: not watched: {e}", dir.display())).await;
-        }
+type Shared = Arc<tokio::sync::Mutex<Box<dyn Watch>>>;
+
+/// Watches `dir` for creations and deletions too; a directory that cannot be watched is said once on stderr.
+async fn add(watch: &Shared, dir: PathBuf) {
+    let (w, d) = (watch.clone(), dir.clone());
+    let added = on_pool(FILE_STREAM, Arc::new(move || w.blocking_lock().add_all(&d))).await.map_err(|e| e.to_string()).and_then(|r| r);
+    if let Err(e) = added {
+        say(format!("{}: not watched: {e}", dir.display())).await;
     }
-    let mut watch = watch.lock().await;
+}
+
+fn watching(declared: &[PathBuf]) -> BTreeMap<PathBuf, PathBuf> {
+    declared.iter().filter_map(|d| watched_dir(d).map(|w| (d.clone(), w))).collect()
+}
+
+/// Runs the source over `declared` on `watch` until `tx` closes. A path whose directory cannot be
+/// watched is said once on stderr and left out; the rest are still watched. A declared path not
+/// made yet is watched through its nearest existing ancestor and moves down as the path is made.
+pub async fn run(declared: &[PathBuf], watch: Box<dyn Watch>, tx: mpsc::Sender<Submit>) {
+    let watch: Shared = Arc::new(tokio::sync::Mutex::new(watch));
+    let mut placed = watching(declared);
+    for dir in placed.values().collect::<BTreeSet<_>>() {
+        add(&watch, dir.clone()).await;
+    }
     let mut seq = 0;
     loop {
-        let changed = tokio::select! {
-            _ = tx.closed() => return,
-            c = watch.changed() => c,
+        let changed = {
+            let mut guard = watch.lock().await;
+            tokio::select! {
+                _ = tx.closed() => return,
+                c = guard.changed() => c,
+            }
         };
         let changed = match changed {
             Ok(c) => c,
@@ -95,7 +107,23 @@ pub async fn run(declared: &[PathBuf], watch: Box<dyn Watch>, tx: mpsc::Sender<S
                 continue;
             }
         };
-        if let Some(change) = batch(changed, declared, seq) {
+        let now = watching(declared);
+        let deeper: Vec<&PathBuf> = now.iter().filter(|(d, w)| placed.get(*d) != Some(*w)).map(|(d, _)| d).collect();
+        for dir in deeper.iter().map(|d| &now[*d]).collect::<BTreeSet<_>>() {
+            add(&watch, dir.clone()).await;
+        }
+        let arrived: Vec<String> = deeper.iter().filter(|d| d.exists()).map(|d| d.to_string_lossy().into_owned()).collect();
+        let change = match batch(changed, declared, seq) {
+            Some(mut c) => {
+                c.paths.extend(arrived);
+                c.paths.sort();
+                c.paths.dedup();
+                Some(c)
+            }
+            None => (!arrived.is_empty()).then(|| FileChanged { seq, paths: arrived, overflow: false }),
+        };
+        placed = now;
+        if let Some(change) = change {
             seq += 1;
             if tx.send(change.submit()).await.is_err() {
                 return;
@@ -149,6 +177,40 @@ mod tests {
         std::fs::write(&second, "y").unwrap();
         let next = FileChanged::parse(&rx.recv().await.expect("the second write's change").kind.body).unwrap();
         assert_eq!(next.paths, [second.to_string_lossy().into_owned()], "the first write was one change, not two");
+        running.abort();
+    }
+
+    #[test_id(tr3dho9)]
+    #[tokio::test]
+    async fn removing_a_declared_file_yields_one_file_changed_naming_it() {
+        let dir = testkit::TempDir::new("files-source-rm");
+        let target = dir.path().join("world.halted");
+        std::fs::write(&target, "x").unwrap();
+        let (tx, mut rx) = mpsc::channel(8);
+        let mut watch = crate::sources::watch::platform().unwrap();
+        watch.add_all(dir.path()).unwrap();
+        std::fs::remove_file(&target).unwrap();
+        let declared = vec![target.clone()];
+        let running = tokio::spawn(async move { run(&declared, watch, tx).await });
+        let change = FileChanged::parse(&rx.recv().await.expect("one file.changed").kind.body).unwrap();
+        assert_eq!((change.paths, change.overflow), (vec![target.to_string_lossy().into_owned()], false));
+        running.abort();
+    }
+
+    #[test_id(ta88ps8)]
+    #[tokio::test]
+    async fn making_a_declared_directory_that_did_not_exist_yields_one_file_changed_naming_it() {
+        let dir = testkit::TempDir::new("files-source-mkdir");
+        let made = dir.path().join("cr").join("001");
+        std::fs::create_dir(dir.path().join("cr")).unwrap();
+        let (tx, mut rx) = mpsc::channel(8);
+        let declared = vec![made.clone()];
+        let mut watch = crate::sources::watch::platform().unwrap();
+        watch.add_all(&watched_dir(&made).unwrap()).unwrap();
+        std::fs::create_dir(&made).unwrap();
+        let running = tokio::spawn(async move { run(&declared, watch, tx).await });
+        let change = FileChanged::parse(&rx.recv().await.expect("one file.changed").kind.body).unwrap();
+        assert_eq!(change.paths, vec![made.to_string_lossy().into_owned()]);
         running.abort();
     }
 }
