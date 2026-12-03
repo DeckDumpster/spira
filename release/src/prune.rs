@@ -61,15 +61,29 @@ fn shas_after(text: &str, prefix: &str, out: &mut BTreeSet<String>) {
     }
 }
 
-/// Releases some live process pinned when it started (`spira_config::pin`). A pin that cannot
-/// be read counts as held: a pruned release switches a running session's guards off silently.
-fn pinned_releases(cfg: &Config) -> BTreeSet<String> {
-    let Ok(rd) = fs::read_dir(&cfg.releases) else { return BTreeSet::new() };
-    rd.flatten()
-        .filter(|e| crate::is_sha(&e.file_name().to_string_lossy()) && e.path().is_dir())
-        .filter(|e| spira_config::pin::pinned(&e.path()).unwrap_or(true))
-        .map(|e| e.file_name().to_string_lossy().to_string())
-        .collect()
+/// Releases some live process pinned when it started (`spira_config::pin`), and the pins that
+/// could not be read: a pruned release switches a running session's guards off silently, so an
+/// unreadable pin keeps its release and is reported.
+fn pinned_releases(cfg: &Config) -> (BTreeSet<String>, Vec<String>) {
+    let (mut kept, mut unreadable) = (BTreeSet::new(), Vec::new());
+    let Ok(rd) = fs::read_dir(&cfg.releases) else { return (kept, unreadable) };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if !crate::is_sha(&name) || !e.path().is_dir() {
+            continue;
+        }
+        match spira_config::pin::pinned(&e.path()) {
+            Ok(false) => {}
+            Ok(true) => {
+                kept.insert(name);
+            }
+            Err(err) => {
+                unreadable.push(format!("{name}: cannot read its pin, so it is kept: {err}"));
+                kept.insert(name);
+            }
+        }
+    }
+    (kept, unreadable)
 }
 
 /// Keep the newest `cfg.keep` releases by MANIFEST `built` time, plus whatever `current`
@@ -91,14 +105,15 @@ pub fn prune(cfg: &Config) -> Result<Pruned, String> {
         }
     }
     protected.extend(hook_referenced(cfg));
-    protected.extend(pinned_releases(cfg));
+    let (pinned, unreadable) = pinned_releases(cfg);
+    protected.extend(pinned);
     let rd = match fs::read_dir(&cfg.releases) {
         Ok(rd) => rd,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Pruned::default()),
         Err(e) => return Err(format!("cannot read {}: {e}", cfg.releases.display())),
     };
     let mut releases = Vec::new();
-    let mut out = Pruned::default();
+    let mut out = Pruned { failed: unreadable, ..Pruned::default() };
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
         let path = e.path();
@@ -180,5 +195,34 @@ mod tests {
         prune(&cfg).unwrap();
         let reads = runtime::ports::read_calls_since(before).unwrap();
         assert!(reads <= 6, "three MANIFESTs at two read calls each, and nothing from /proc: {reads}");
+    }
+
+    #[test_id(tmdsuzl)]
+    #[test]
+    fn a_pin_taken_on_an_installed_read_only_release_holds_it_and_one_without_a_pin_file_is_prunable() {
+        let (_t, cfg, shas) = fixture("release-prune-readonly", 1, 3);
+        let (pinned_dir, bare_dir) = (cfg.releases.join(&shas[0]), cfg.releases.join(&shas[1]));
+        spira_config::pin::create(&pinned_dir).unwrap();
+        crate::fsutil::set_readonly(&pinned_dir).unwrap();
+        crate::fsutil::set_readonly(&bare_dir).unwrap();
+        assert!(spira_config::pin::pin(&bare_dir).is_err(), "a read-only release without a pin file cannot be pinned");
+        let guard = spira_config::pin::pin(&pinned_dir).unwrap();
+        let out = prune(&cfg).unwrap();
+        assert!(out.kept.contains(&shas[0]) && out.removed.contains(&shas[1]), "{out:?}");
+        drop(guard);
+        crate::fsutil::make_writable(&pinned_dir);
+    }
+
+    #[test_id(tz1fcls)]
+    #[test]
+    fn a_release_whose_pin_cannot_be_read_is_kept_and_named() {
+        let (_t, cfg, shas) = fixture("release-prune-unreadable", 1, 3);
+        let pin = cfg.releases.join(&shas[0]).join(spira_config::pin::PIN_FILE);
+        std::os::unix::fs::symlink("loop", &pin).unwrap();
+        std::fs::remove_file(&pin).unwrap();
+        std::os::unix::fs::symlink(pin.file_name().unwrap(), &pin).unwrap();
+        let out = prune(&cfg).unwrap();
+        assert!(out.kept.contains(&shas[0]), "{out:?}");
+        assert!(out.failed.iter().any(|f| f.contains(&shas[0]) && f.contains("cannot read its pin")), "{out:?}");
     }
 }

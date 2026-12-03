@@ -16,17 +16,28 @@ pub struct Pin {
     file: File,
 }
 
+/// Opens the pin file read-only, which `flock` accepts: an installed release is a read-only tree.
+/// A release built before the pin existed has none and cannot get one; that is `NotFound`.
 fn open(release_dir: &Path) -> io::Result<File> {
-    OpenOptions::new().read(true).write(true).create(true).truncate(false).open(release_dir.join(PIN_FILE))
+    File::open(release_dir.join(PIN_FILE))
+}
+
+/// Makes the pin file a release carries; the build calls it before the tree is made read-only.
+pub fn create(release_dir: &Path) -> io::Result<()> {
+    OpenOptions::new().write(true).create(true).truncate(false).open(release_dir.join(PIN_FILE)).map(drop)
 }
 
 fn lock(file: &File, op: i32) -> io::Result<()> {
     if unsafe { libc::flock(file.as_raw_fd(), op) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
-/// Takes a shared lock on `<release_dir>/.pinned`, close-on-exec.
+/// Takes a shared lock on `<release_dir>/.pinned`, creating the file when the directory is
+/// writable; close-on-exec.
 pub fn pin(release_dir: &Path) -> io::Result<Pin> {
-    let file = open(release_dir)?;
+    let file = match open(release_dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => create(release_dir).and_then(|()| open(release_dir))?,
+        other => other?,
+    };
     lock(&file, libc::LOCK_SH)?;
     Ok(Pin { file })
 }
@@ -84,11 +95,18 @@ pub fn hold(release_dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// [`hold`] on `$SPIRA_RELEASE` when it is set; a pin that cannot be taken is reported, not fatal.
+/// [`hold`], reporting a pin that cannot be taken (a release built before pins existed has no
+/// pin file) instead of refusing: the process runs, and `release prune` may remove its release.
+pub fn hold_or_warn(release_dir: &Path) {
+    if let Err(e) = hold(release_dir) {
+        eprintln!("spira: cannot pin release {}: {e}; `release prune` may remove it while this process runs", release_dir.display());
+    }
+}
+
+/// [`hold_or_warn`] on `$SPIRA_RELEASE` when it is set.
 pub fn hold_process_release() {
-    let Some(r) = std::env::var(crate::RELEASE_ENV).ok().filter(|v| !v.trim().is_empty()) else { return };
-    if let Err(e) = hold(Path::new(r.trim_end_matches('/'))) {
-        eprintln!("spira: cannot pin release {r}: {e}; `release prune` may remove it while this process runs");
+    if let Some(r) = std::env::var(crate::RELEASE_ENV).ok().filter(|v| !v.trim().is_empty()) {
+        hold_or_warn(Path::new(r.trim_end_matches('/')));
     }
 }
 
@@ -141,5 +159,17 @@ mod tests {
         drop(child.stdin.take());
         child.wait().unwrap();
         assert!(!pinned(&dir).unwrap());
+    }
+
+    #[test_id(tp859xk)]
+    #[test]
+    fn a_process_started_with_a_release_in_its_environment_pins_it_for_its_life() {
+        let t = testkit::TempDir::new("pin-process");
+        create(t.path()).unwrap();
+        let _env = testkit::env(&[(crate::RELEASE_ENV, t.path().to_str())]);
+        assert!(!pinned(t.path()).unwrap());
+        hold_process_release();
+        hold_process_release();
+        assert!(pinned(t.path()).unwrap());
     }
 }

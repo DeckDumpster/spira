@@ -265,6 +265,7 @@ pub(crate) mod verdict_run {
         let dir = testkit::TempDir::new("dwarf-session-pin");
         let rel = dir.path().join("rel");
         std::fs::create_dir_all(rel.join("spira")).unwrap();
+        spira_config::pin::create(&rel).unwrap();
         assert!(!spira_config::pin::pinned(&rel).unwrap());
         let argv = with_run(&NoBd, &Seams(Default::default()), Dirty(vec![]), "", |r| {
             r.conf.home = rel.join("spira");
