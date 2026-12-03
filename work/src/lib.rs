@@ -1385,6 +1385,10 @@ mod row_dirs_tests {
     fn a_unit_run_compiles_with_the_integration_feature_and_runs_the_unit_tier() {
         assert_eq!(planned("-p plain", &[]), ["cargo test -p plain --features integration --lib --bins"]);
         assert_eq!(planned("-p spira-lc", &[])[0], tool_build());
+        for flag in ["--test=topic_tap", "--all-targets", "--doc", "--bin=x", "--lib"] {
+            assert_eq!(planned(&format!("-p plain {flag}"), &[]), [format!("cargo test -p plain {flag} --features integration")], "{flag}");
+        }
+        assert_eq!(planned("-p plain -F integration --lib", &[]), ["cargo test -p plain -F integration --lib"]);
         assert_eq!(planned("-p plain --test topic_tap -- t1", &[]), ["cargo test -p plain --test topic_tap --features integration -- t1"]);
     }
 
