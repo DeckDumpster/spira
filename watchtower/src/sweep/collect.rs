@@ -906,4 +906,29 @@ SP_UNSENT_OLDEST_H='{}'
         let (_, silence, _) = read_gate_queue(tmp.path(), "", now - 7000, 3600);
         assert!(silence.is_none(), "inside the window it is only waiting");
     }
+
+    #[test_id(t79ch4e)]
+    #[test]
+    fn the_gate_queue_names_when_each_inbox_job_was_queued_in_seconds() {
+        use landing_pass::gateq::{GateQueue, Job};
+        let tmp = testkit::TempDir::new("gateq-queued");
+        let q = GateQueue::new(tmp.path());
+        let mut job = Job::new("spira", "spira/sp-a", "sp-a", "aaa", false);
+        job.queued = 1_700_000_000_u128 * 1_000_000_000;
+        assert!(q.enqueue(&job).unwrap());
+        let (_, _, queued) = read_gate_queue(tmp.path(), "", 1_700_100_000, 3600);
+        assert_eq!(queued, vec![1_700_000_000]);
+    }
+
+    #[test_id(t0dtvnb)]
+    #[test]
+    fn only_the_counters_the_noverdict_reading_counts_have_their_times_read() {
+        let tmp = testkit::TempDir::new("nv-times");
+        std::fs::write(tmp.path().join("spira-sp-a"), "2\n").unwrap();
+        std::fs::write(tmp.path().join("spira-sp-a.asked"), "").unwrap();
+        std::fs::create_dir(tmp.path().join("nested")).unwrap();
+        let times = noverdict_mtimes(tmp.path());
+        assert_eq!(times.len(), 1, "the counter alone: {times:?}");
+        assert!(noverdict_mtimes(&tmp.path().join("absent")).is_empty());
+    }
 }

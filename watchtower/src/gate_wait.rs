@@ -305,4 +305,11 @@ mod tests {
         assert_eq!(last_gate("2026-12-01T01:00:00Z a\n2026-12-02T01:00:00Z b\nnoise\n").as_deref(), Some("2026-12-02T01:00:00Z"));
         assert_eq!(last_gate(""), None);
     }
+
+    #[test_id(tpnizjn)]
+    #[test]
+    fn the_gate_log_rows_are_read_as_epoch_seconds_and_a_line_with_no_timestamp_is_not_one() {
+        let text = "2023-11-14T22:13:20Z spira sp-a waited=0s\nnot a row\n";
+        assert_eq!(row_times(text), vec![1_700_000_000]);
+    }
 }

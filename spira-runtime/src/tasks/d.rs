@@ -192,6 +192,34 @@ mod tests {
         assert_runs_at(booted(watch_runtime::NAME, watch_runtime::WatchRuntime::new(config).registration(), Ok(serde_json::to_string(&snap).unwrap())), 2 * 86_400_000);
     }
 
+    fn runtime_snapshot(files: &[(&str, &str)], node: Result<String, String>, python: Result<String, String>) -> watch_runtime::Snapshot {
+        let repo = watch_runtime::Repo { name: "r".into(), path: "p".into(), ref_: "main".into(), files: files.iter().map(|(f, t)| (f.to_string(), Some(t.to_string()))).collect(), naming: Default::default() };
+        watch_runtime::Snapshot { today: "1970-01-01".into(), repos: vec![repo], rust: Err("none".into()), node, python, open_bumps: Default::default() }
+    }
+
+    #[test_id(tgupmo2)]
+    #[test]
+    fn watch_runtime_runs_when_a_pinned_node_line_reaches_its_end_of_life_and_not_for_a_line_the_schedule_does_not_list() {
+        let texts = watch_runtime::NodeTexts { schedule: r#"{"v20":{"end":"1970-01-03"},"v22":{"end":"1970-02-01"}}"#.into(), index: r#"[{"version":"v22.1.0","lts":"Jod"}]"#.into() };
+        let node = Ok(serde_json::to_string(&texts).unwrap());
+        assert_eq!(watch_runtime::next_eol(&runtime_snapshot(&[(".nvmrc", "20.1.0\n")], node.clone(), Err("none".into()))), Some(2 * 86_400_000));
+        assert_eq!(watch_runtime::next_eol(&runtime_snapshot(&[(".nvmrc", "18.0.0\n")], node, Err("none".into()))), None, "a line the schedule lacks has no end of life to wait for");
+        assert_eq!(watch_runtime::next_eol(&runtime_snapshot(&[(".nvmrc", "20.1.0\n")], Err("down".into()), Err("down".into()))), None, "an unreadable schedule names no date");
+    }
+
+    #[test_id(ti3tixa)]
+    #[test]
+    fn the_releases_directory_and_the_files_the_sweep_reads_are_among_the_declared_files() {
+        let s = crate::settings::fixture();
+        let files = |name: &str| (TASKS.iter().find(|t| t.name == name).unwrap().files)(&s);
+        let releases = PathBuf::from(&s.task_config["SPIRA_RELEASES"]);
+        assert!(files(watch_skew::NAME).contains(&releases) && files(watch_skew::NAME).contains(&releases.join(".tags")));
+        for f in ["world.halted", "world.draining", "gate.log", "noverdict", "dwarf-ledger.log"] {
+            assert!(files(watch_tower::NAME).contains(&s.world.run_dir.join(f)), "{f}");
+        }
+        assert_eq!(files(watch_sop_lint::NAME), [s.world.run_dir.join("world.halted")]);
+    }
+
     fn skew_config() -> watch_skew::Config {
         let s = |v: &str| v.to_string();
         watch_skew::Config { releases: s("rel"), release_repo: s("rr"), gh_intake_repo: s("gi"), gh: s("gh"), run: s("run"), queue_dir: s("q") }
