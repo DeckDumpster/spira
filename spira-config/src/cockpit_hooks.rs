@@ -3,7 +3,8 @@
 //! and the reconciler holds no answer about a server that lacks one.
 
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
-use std::os::unix::net::UnixStream;
+use std::os::fd::{FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 /// Each hook with the `set-hook` flag naming its scope.
@@ -60,8 +61,27 @@ pub fn socket_dir() -> PathBuf {
 pub fn socket_identity(dir: &Path) -> Option<String> {
     let socket = dir.join("default");
     let meta = std::fs::metadata(&socket).ok().filter(|m| m.file_type().is_socket())?;
-    UnixStream::connect(&socket).ok()?;
+    accepts(&socket).then_some(())?;
     Some(format!("{}:{}.{}", meta.ino(), meta.ctime(), meta.ctime_nsec()))
+}
+
+/// Whether a server answers a connect at `socket`: refused means none. The connect never waits,
+/// and a full accept queue (a busy server) counts as answering.
+fn accepts(socket: &Path) -> bool {
+    let bytes = socket.as_os_str().as_bytes();
+    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    if bytes.len() >= addr.sun_path.len() {
+        return false;
+    }
+    addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    addr.sun_path.iter_mut().zip(bytes).for_each(|(d, s)| *d = *s as libc::c_char);
+    let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC, 0) };
+    if fd < 0 {
+        return false;
+    }
+    let _close = unsafe { OwnedFd::from_raw_fd(fd) };
+    let rc = unsafe { libc::connect(fd, std::ptr::addr_of!(addr).cast(), std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t) };
+    rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EAGAIN)
 }
 
 /// [`socket_identity`] of this user's default tmux socket.
@@ -76,7 +96,7 @@ mod tests {
     #[test_id(tm7wrrl)]
     #[test]
     fn the_hooks_that_catch_a_pane_ending_and_a_client_leaving_are_listed_until_set() {
-        let run = Path::new("/r");
+        let run = Path::new("run");
         let names: Vec<&str> = missing("", run).into_iter().map(|(n, _)| n).collect();
         for hook in ["pane-exited", "pane-died", "client-detached"] {
             assert!(names.contains(&hook), "{hook}");

@@ -1428,7 +1428,7 @@ mod tests {
         assert!(p.contains("PATH='rel/bin:rel/spira:/usr/local/bin:/usr/bin:/bin'"));
     }
 
-    const TEST_RUN: &str = "/run";
+    const TEST_RUN: &str = "run";
 
     fn snapshot_row(window: &str, target: &str, tag: &str, pane: &str, pid: u32, active: &str, height: u32) -> String {
         let hook = "resize-pane -t \"%2\" -x \"33%\"";

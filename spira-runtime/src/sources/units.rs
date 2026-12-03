@@ -12,7 +12,6 @@ use runtime::ports::Clock;
 use runtime::sources::UnitRanSource;
 use runtime::units::{RanOutput, UnitCompletions, UnitRan, Wake};
 
-use crate::tasks::g::cockpit_ensure;
 use crate::tasks::g::unit_ran::NAME;
 
 /// How often the source drains a backend that has no wake to wait on, and retries a failed drain.
