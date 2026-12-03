@@ -103,4 +103,48 @@ mod tests {
         assert_eq!(ran.handle, UnitHandle::of("planted.no_such_task", "r1").unwrap());
         assert_eq!(ran.key_for("planted.no_such_task").as_deref(), Some("r1"));
     }
+
+    struct Counting(&'static str, Arc<std::sync::atomic::AtomicU64>);
+
+    impl runtime::Handler for Counting {
+        fn interests(&self) -> &[&'static str] {
+            std::slice::from_ref(&self.0)
+        }
+        fn handle(&self, _: &runtime::event::Ctx, _: &runtime::event::Projection, _: &runtime::Event) -> Vec<runtime::Command> {
+            self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            vec![]
+        }
+    }
+
+    #[test_id(tipks56)]
+    #[tokio::test]
+    async fn a_unit_ran_for_a_declared_unit_wakes_the_row_declaring_it_and_no_other() {
+        use runtime::Executor;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let clock = Arc::new(VirtualClock::new(0));
+        let units = Arc::new(ScriptedUnits::new(clock.clone()));
+        units.script("x.service", 1_000, Exit::Code(0));
+        units.start(&UnitSpec { task: "x.service".into(), key: "r1".into(), argv: vec!["true".into()], env: vec![], cwd: None }).unwrap();
+        let (hit, other) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+        let ran = UnitHandle::of("x.service", "r1").unwrap().name;
+        let wake = |u: &str| runtime::Wake { units: vec![u.into()], ..Default::default() };
+        let regs = vec![runtime::Registration::new("hit", Counting("hit", hit.clone())).with_wake(wake(&ran)), runtime::Registration::new("other", Counting("other", other.clone())).with_wake(wake("y.service"))];
+        let changes = Arc::new(runtime::changes::ScriptedChanges::default());
+        changes.set(1);
+        let mut engine = runtime::Engine::open(runtime::MemJournal::new(), clock.clone(), regs, 1).unwrap().with_sweep(60_000, changes);
+        for name in ["hit", "other"] {
+            engine.start(name, runtime::EventKind::new(name, ""));
+        }
+        engine.run_until_idle().unwrap();
+        assert_eq!((hit.load(Ordering::SeqCst), other.load(Ordering::SeqCst)), (1, 1));
+        clock.advance(2_000);
+        let (tx, mut rx) = mpsc::channel(4);
+        let h = tokio::spawn(Box::new(scripted(units, clock)).run(tx));
+        let sub = rx.recv().await.expect("the run's end");
+        drop(rx);
+        h.await.unwrap();
+        engine.submit(&sub.id, &sub.stream, sub.kind).unwrap();
+        engine.run_until_idle().unwrap();
+        assert_eq!((hit.load(Ordering::SeqCst), other.load(Ordering::SeqCst)), (2, 1));
+    }
 }

@@ -116,7 +116,7 @@ use reconcile_heimdall::ReconcileHeimdall;
 use reconcile_section::ReconcileSection;
 
 pub static TASKS: &[Task] = &[
-    Task { name: reconcile_section::NAME, reads: Reads::Only(&["lifecycle/"]), plane: runtime::Plane::Work, signal: &[], boot: ReconcileSection::boot, cadence_ms: cadence_ms::<ReconcileSection>, files: |_| vec![], period: Some(cadence_ms::<ReconcileSection>), effects: reconcile_section::EFFECTS, runners: &[(reconcile_section::PUBLISH, |e, _, _| reconcile_section::publish(&lc(e)))], keys: &[reconcile_section::KEYS], build: build::<ReconcileSection> },
+    Task { name: reconcile_section::NAME, reads: Reads::Only(&["lifecycle/"]), plane: runtime::Plane::Work, signal: &[], boot: ReconcileSection::boot, cadence_ms: cadence_ms::<ReconcileSection>, files: |_| vec![], units: |_| vec![], period: Some(cadence_ms::<ReconcileSection>), effects: reconcile_section::EFFECTS, runners: &[(reconcile_section::PUBLISH, |e, _, _| reconcile_section::publish(&lc(e)))], keys: &[reconcile_section::KEYS], build: build::<ReconcileSection> },
     Task {
         name: reconcile_content::NAME,
         reads: Reads::Only(&["lifecycle/", "planning/"]),
@@ -124,7 +124,7 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: ReconcileContent::boot,
         cadence_ms: cadence_ms::<ReconcileContent>,
-        files: |_| vec![],
+        files: |_| vec![], units: |_| vec![],
         period: Some(cadence_ms::<ReconcileContent>),
         effects: reconcile_content::EFFECTS,
         runners: &[(reconcile_content::OBSERVE, |e, _, s| reconcile_content::observe(&lc(e), &e.world.run_dir, &s.input)), (reconcile_content::SKEW_CHECK, |e, _, _| reconcile_content::skew_check(&lc(e))), (reconcile_content::CLOSE, |e, _, s| reconcile_content::close(&lc(e), &s.input))],
@@ -138,7 +138,7 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: ReconcileGoodput::boot,
         cadence_ms: cadence_ms::<ReconcileGoodput>,
-        files: |_| vec![],
+        files: |_| vec![], units: |_| vec![],
         period: Some(cadence_ms::<ReconcileGoodput>),
         effects: reconcile_goodput::EFFECTS,
         runners: &[
@@ -160,7 +160,7 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: ReconcileHeimdall::boot,
         cadence_ms: cadence_ms::<ReconcileHeimdall>,
-        files: |_| vec![],
+        files: |_| vec![], units: |_| vec![],
         period: Some(cadence_ms::<ReconcileHeimdall>),
         effects: reconcile_heimdall::EFFECTS,
         runners: &[
@@ -182,7 +182,7 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: MailReconcile::boot,
         cadence_ms: cadence_ms::<MailReconcile>,
-        files: |_| vec![],
+        files: |_| vec![], units: |_| vec![],
         period: Some(cadence_ms::<MailReconcile>),
         effects: mail_reconcile::EFFECTS,
         runners: &[
@@ -205,7 +205,7 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: AsksVerify::boot,
         cadence_ms: cadence_ms::<AsksVerify>,
-        files: |_| vec![],
+        files: |_| vec![], units: |_| vec![],
         period: Some(cadence_ms::<AsksVerify>),
         effects: asks_verify::EFFECTS,
         runners: &[
@@ -227,7 +227,7 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: IncidentSettle::boot,
         cadence_ms: cadence_ms::<IncidentSettle>,
-        files: |_| vec![],
+        files: |_| vec![], units: |_| vec![],
         period: Some(cadence_ms::<IncidentSettle>),
         effects: incident_settle::EFFECTS,
         runners: &[
@@ -247,7 +247,7 @@ pub static TASKS: &[Task] = &[
         signal: &[incident_alarms::PAGE, incident_alarms::NOTE, incident_alarms::FLOOR_ASK, incident_alarms::RETRY],
         boot: IncidentAlarms::boot,
         cadence_ms: cadence_ms::<IncidentAlarms>,
-        files: |_| vec![],
+        files: |_| vec![], units: |_| vec![],
         period: Some(cadence_ms::<IncidentAlarms>),
         effects: incident_alarms::EFFECTS,
         runners: &[

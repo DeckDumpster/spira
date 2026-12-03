@@ -276,7 +276,7 @@ pub const ROW: Task = Task {
     signal: &[],
     boot: MailWake::boot,
     cadence_ms: |s| super::refuse(NAME, MailWake::from_settings(s)).cadence_ms(),
-    files: |_| vec![],
+    files: |_| vec![], units: |_| vec![],
     period: Some(|s| super::refuse(NAME, MailWake::from_settings(s)).cadence_ms()),
     effects: EFFECTS,
     runners: &[(OBSERVE, |_, _, s| observe(&s.input)), (WAKE, |_, _, s| wake(&runtime::ports::SysProc, &s.input))],
