@@ -309,6 +309,10 @@ impl<'a> Run<'a> {
         &self.conf.home
     }
 
+    pub fn bead_has_live_holder(&self, id: &str) -> bool {
+        strand::probe::holder_alive(self.run_dir(), id)
+    }
+
     pub fn run_dir(&self) -> &Path {
         &self.conf.run
     }
@@ -895,12 +899,10 @@ impl<'a> Run<'a> {
             return Err(rc);
         }
 
-        let occupants = worktree::live_occupants(std::path::Path::new(system_paths::PROC), &self.run_dir().join("worktree").join(&c.id), self.pid);
-        if !occupants.is_empty() {
+        if self.bead_has_live_holder(&c.id) {
             self.release_unjudged("worktree-held");
-            let pids = occupants.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
-            self.log(&format!("{who}: {} worktree is held by live process(es) {pids} — released, one dwarf per worktree", c.id));
-            self.note(&format!("Released by dwarf: live process(es) {pids} have their working directory in this bead's worktree. Claiming it would put two sessions in one checkout; it is claimable again once they exit."));
+            self.log(&format!("{who}: {} has a live holder (its hold or dwarf pidfile) — released, one dwarf per worktree", c.id));
+            self.note(&format!("Released by dwarf: a live holder of {} (its hold or dwarf pidfile) is running. Claiming it would put two sessions in one checkout; it is claimable again once the holder is gone.", c.id));
             self.ledger_done(0, "worktree-held");
             return Err(0);
         }

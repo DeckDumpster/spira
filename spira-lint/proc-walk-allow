@@ -5,7 +5,6 @@
 # transition instead; nothing is ever added for a NEW walk (law-nothing-scans-the-process-table).
 cockpit/ops/src/procfs.rs
 doctor/src/real.rs
-dwarf/src/worktree.rs
 gate/src/real.rs
 hel/src/git.rs
 hel/src/reap.rs

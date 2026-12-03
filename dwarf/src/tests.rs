@@ -269,19 +269,52 @@ pub(crate) mod verdict_run {
         assert_released_unjudged(&store, "hold-raced");
     }
 
-    #[test_id(tgap7wh)]
-    #[test]
-    fn a_claim_whose_worktree_is_occupied_is_released_as_unjudged() {
+    fn claim_with_planted(plant: impl FnOnce(&Path)) -> (Claimable, String) {
         let store = Claimable { proposal: UNSTACKED, ..Default::default() };
         let dir = testkit::TempDir::new("dwarf-worktree-held");
+        plant(dir.path());
+        let (_, ledger) = claim_in(&store, &CountingBd(Default::default()), dir.path(), Mode::Claim, |_| {});
+        (store, ledger)
+    }
+
+    #[test_id(tgap7wh)]
+    #[test]
+    fn a_claim_whose_bead_has_a_live_dwarf_lease_is_released_as_unjudged() {
+        let (store, ledger) = claim_with_planted(|run| {
+            let pf = run.join("dwarf-other-sp-x.pid");
+            std::fs::write(&pf, "1").unwrap();
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+            strand::probe::write_lease(&pf, now + 600);
+        });
+        assert!(ledger.contains("status=worktree-held"), "{ledger}");
+        assert_released_unjudged(&store, "worktree-held");
+    }
+
+    #[test_id(tbjlg8t)]
+    #[test]
+    fn a_claim_whose_bead_has_a_live_hold_is_released_as_unjudged() {
+        let (store, ledger) = claim_with_planted(|run| std::fs::write(run.join("hold-sp-x.pid"), std::process::id().to_string()).unwrap());
+        assert!(ledger.contains("status=worktree-held"), "{ledger}");
+        assert_released_unjudged(&store, "worktree-held");
+    }
+
+    #[test_id(t5ly3yx)]
+    #[test]
+    fn a_process_in_the_worktree_without_a_holder_pidfile_does_not_hold_the_claim() {
+        let dir = testkit::TempDir::new("dwarf-occupant-unread");
         let work = dir.path().join("worktree").join("sp-x");
         std::fs::create_dir_all(&work).unwrap();
         let mut occupant = std::process::Command::new("sleep").arg("60").current_dir(&work).spawn().unwrap();
-        let (_, ledger) = claim_in(&store, &CountingBd(Default::default()), dir.path(), Mode::Claim, |_| {});
+        let store = Claimable { proposal: UNSTACKED, ..Default::default() };
+        let (_, ledger) = claim_in(&store, &CountingBd(Default::default()), dir.path(), Mode::Claim, |r| {
+            let before = ports::thread_read_calls().expect("thread io is readable");
+            assert!(!r.bead_has_live_holder("sp-x"));
+            let reads = ports::read_calls_since(before).unwrap();
+            assert!(reads <= 4, "the check reads the run directory's own entries, not /proc: {reads} reads");
+        });
         occupant.kill().unwrap();
         occupant.wait().unwrap();
-        assert!(ledger.contains("status=worktree-held"), "{ledger}");
-        assert_released_unjudged(&store, "worktree-held");
+        assert!(!ledger.contains("worktree-held"), "{ledger}");
     }
 
     #[test_id(twq9om3)]
