@@ -526,7 +526,7 @@ pub fn fallback(run_dir: &std::path::Path, input: &str) -> Result<String, String
 const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("broker"), runtime::rows::Part::Map { name: "keys", drop: &[] }, runtime::rows::Part::Map { name: "alarms", drop: &[] }];
 
 /// What an observe showed that is owed at a time, the earliest of: a debounce still counting
-/// passes, a broker outage unsettled or the store unreachable, each time threshold the readings
+/// passes, a broker outage unsettled, each time threshold the readings
 /// would cross (sentinel overdue, mirror unwritten, builder still), and a raised key's refresh.
 fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> {
     let Input::Observed(snap) = input else { return None };
@@ -537,7 +537,7 @@ fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Opt
     let mut due = vec![];
     let counting = carry.keys.values().any(|k| matches!(k.phase, Phase::Seen | Phase::Unseen));
     let broker_owed = snap.broker != heimdall::broker::Reading::Unchecked && (carry.broker.down_since.is_some() || carry.broker.raised);
-    if counting || broker_owed || !snap.db_reachable {
+    if counting || broker_owed {
         due.push(now_ms + cadence_ms);
     }
     if !snap.world_halted && !snap.world_draining {
@@ -614,10 +614,12 @@ mod tests {
         assert_eq!(due(halted, 1_000), None, "a halted world judges no sentinel");
     }
 
-    #[test_id(t3cq9gm)]
+    #[test_id(tvuci46)]
     #[test]
-    fn an_unreachable_store_and_an_unsettled_broker_outage_are_asked_again_a_cadence_later() {
-        assert_eq!(due(snap(r#"{"db_reachable":false}"#), 5_000), Some(65_000));
+    fn a_debounce_still_counting_and_an_unsettled_broker_outage_are_asked_again_a_cadence_later() {
+        assert_eq!(due(snap(r#"{"db_reachable":false}"#), 5_000), None, "an unreachable store with nothing owed arms nothing");
+        let counting = Carry { keys: BTreeMap::from([("k".to_string(), KeyState { phase: Phase::Seen, ..KeyState::default() })]), ..Carry::default() };
+        assert_eq!(due_on(&cfg(), &counting, &Input::Observed(snap(r#"{"db_reachable":false}"#)), 5_000), Some(65_000));
         let down = Carry { broker: heimdall::broker::Outage { down_since: Some(1), ..Default::default() }, ..Carry::default() };
         let seen = Input::Observed(snap(r#"{"db_reachable":true,"broker":{"Down":"x"}}"#));
         assert_eq!(due_on(&cfg(), &down, &seen, 5_000), Some(65_000));
