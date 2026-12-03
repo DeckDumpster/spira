@@ -495,7 +495,7 @@ mod tests {
         let rig = crate::tasks::b::kit::testing::by_wake::<ReconcileGoodput>(1, SET)
             .double(OBSERVE, move |_| if first.swap(false, Ordering::SeqCst) { Err("deadline".to_string()) } else { Ok(halted.clone()) })
             .double(LOCK, |_| Ok(r#"{"token":"t"}"#.to_string()))
-            .double(JUDGE, |_| Ok(String::new()))
+            .double(JUDGE, |_| Ok(r#"{"record":{"n":1,"list_rev":1,"at":"t","holder":"h","mode":"halted"},"steps":[]}"#.to_string()))
             .double(RECORD, |_| Ok(String::new()))
             .double(RELEASE, |_| Ok(String::new()));
         let mut rig = crate::tasks::b::kit::testing::booted::<ReconcileGoodput>(rig);
@@ -503,7 +503,10 @@ mod tests {
         assert_eq!(fired_at::<ReconcileGoodput>(&rig), [0]);
         rig.advance(1).unwrap();
         assert_eq!(fired_at::<ReconcileGoodput>(&rig), [0, 60_000]);
-        rig.advance(1).unwrap();
-        assert!(rig.requested().iter().any(|q| q.name == LOCK), "the second observe took the lock");
+        rig.advance(1_000).unwrap();
+        let asked: Vec<String> = rig.requested().iter().map(|q| q.name.to_string()).collect();
+        assert!(asked.iter().any(|n| n == LOCK) && asked.iter().any(|n| n == RECORD), "the second observe took the lock and recorded: {asked:?}");
+        let carry = crate::tasks::b::kit::testing::recorded::<ReconcileGoodput>(&rig).unwrap();
+        assert_eq!((carry.phase, carry.recorded_at), (Phase::Idle, Some(60_000)));
     }
 }
