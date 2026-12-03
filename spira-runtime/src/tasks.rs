@@ -122,10 +122,6 @@ fn worktree_dirs_in(reg: &spira_config::repos::Registry) -> Vec<std::path::PathB
     dirs
 }
 
-fn land_ref_files_in(map: &std::path::Path, reg: &spira_config::repos::Registry) -> Vec<std::path::PathBuf> {
-    ref_files_in(map, reg, spira_config::repos::landref)
-}
-
 fn ref_files_in(map: &std::path::Path, reg: &spira_config::repos::Registry, refname: fn(&spira_config::repos::Registry, &str) -> Option<String>) -> Vec<std::path::PathBuf> {
     let mut files = vec![map.to_path_buf()];
     for name in reg.all() {
@@ -441,10 +437,10 @@ mod tests {
         std::fs::write(&map, &text).unwrap();
         let env = [("SPIRA_REPO".to_string(), String::new())].into_iter().collect();
         let reg = spira_config::repos::Registry::new(Some(&text), &env, dir.path());
-        let got = land_ref_files_in(&map, &reg);
+        let got = ref_files_in(&map, &reg, spira_config::repos::landref);
         assert_eq!(got[0], map);
         assert!(got.contains(&repo.join(".git/refs/heads")) && got.contains(&repo.join(".git")), "{got:?}");
-        assert!(land_ref_files_in(&map, &spira_config::repos::Registry::new(None, &env, dir.path())).len() == 1, "no registry, no repositories: only the map");
+        assert!(ref_files_in(&map, &spira_config::repos::Registry::new(None, &env, dir.path()), spira_config::repos::landref).len() == 1, "no registry, no repositories: only the map");
         let tracking = ref_files_in(&map, &reg, |_, _| Some("origin/main".into()));
         assert!(tracking.contains(&repo.join(".git/refs/remotes/origin")), "{tracking:?}");
     }

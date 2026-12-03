@@ -1131,6 +1131,6 @@ mod tests {
     #[test_id(tfinuoo)]
     #[test]
     fn a_crossing_already_past_names_nothing() {
-        assert_eq!(crossing(&only(|p| p.rework_min = 5), &Snapshot { rows: vec![row_at("REWORK")], ..Snapshot::default() }, 10_000_000), None);
+        assert_eq!(crossing(&only(|p| p.rework_min = 5), &Snapshot { rows: vec![row_at("REWORK")], ..Snapshot::default() }, 100_000_000), None);
     }
 }
