@@ -436,4 +436,39 @@ mod tests {
         rig.advance(15_000).unwrap();
         assert_eq!(looks(&rig), [0, CADENCE_MS]);
     }
+
+    #[test_id(tko8fow)]
+    #[test]
+    fn a_staged_snapshot_is_looked_at_when_it_crosses_its_bound_then_every_cadence() {
+        let task = WatchOffBox::new(Config { max_age_s: 60, snapshot_s: 30, cycle_s: 319 });
+        let snap = Snapshot::Seen { head: 5, oldest_unshipped: None, shipped: 5, shipped_at_ms: 0, last_error: None, oldest_snapshot_ms: Some(0) };
+        let world = serde_json::to_string(&snap).unwrap();
+        let mut rig = runtime::taskrig::TaskRig::new(1, task.registration()).unwrap().double(OBSERVE, move |_| Ok(world.clone()));
+        let (_, stream, kind) = WatchOffBox::boot();
+        rig.tick(stream, kind).unwrap();
+        rig.advance(60_000).unwrap();
+        assert_eq!(looks(&rig), [0, 30_000, 45_000, 60_000]);
+    }
+
+    #[test_id(tncybkc)]
+    #[test]
+    fn a_config_refusal_looks_again_at_the_cadence() {
+        let task = WatchOffBox { config: Err("refused".to_string()) };
+        let mut rig = runtime::taskrig::TaskRig::new(1, task.registration()).unwrap().double(OBSERVE, |_| Ok(serde_json::to_string(&idle()).unwrap()));
+        let (_, stream, kind) = WatchOffBox::boot();
+        rig.tick(stream, kind).unwrap();
+        rig.advance(30_000).unwrap();
+        assert_eq!(looks(&rig), [0, CADENCE_MS, 2 * CADENCE_MS]);
+    }
+
+    #[test_id(thcfuky)]
+    #[test]
+    fn a_standing_red_or_blindness_keeps_the_cadence_whatever_the_snapshot_says() {
+        let cfg = Config { max_age_s: 60, snapshot_s: 3600, cycle_s: 319 };
+        let idle = Ok(idle());
+        for carry in [Carry { red: true, ..Carry::default() }, Carry { snapshot_red: true, ..Carry::default() }, Carry { blind_red: true, ..Carry::default() }] {
+            assert_eq!(next_look_ms(&idle, &carry, &cfg, 1_000), Some(16_000), "{carry:?}");
+        }
+        assert_eq!(next_look_ms(&idle, &Carry::default(), &cfg, 1_000), Some(61_000));
+    }
 }
