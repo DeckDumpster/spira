@@ -492,6 +492,26 @@ fn an_index_short_of_the_window_is_unobservable_not_zero() {
     assert_eq!(value(&r.status()["landed_24h"]), 2.0);
 }
 
+#[test_id(tu0k7w6)]
+#[test]
+fn two_consecutive_publishes_after_a_restart_both_carry_the_rate() {
+    let mut r = rig();
+    r.store.dwell_chunk_revs = 6;
+    let now = r.now();
+    for i in 0..12u64 {
+        r.land(&format!("b-{i}"), "harness", now - 30 * H + i * 2 * H - 20 * MIN, now - 30 * H + i * 2 * H);
+    }
+    r.cold.set(true);
+    r.store.prime_dwell(|| r.now() as i64, 3 * DAY, 30).unwrap();
+    r.publish();
+    let st = r.status();
+    assert!(st["goodput_rate_24h"]["value"].is_number() && st["landed_24h"]["value"].is_number(), "{st}");
+    r.advance(2 * MIN);
+    r.publish();
+    let st = r.status();
+    assert!(st["goodput_rate_24h"]["value"].is_number() && st["landed_24h"]["value"].is_number(), "{st}");
+}
+
 #[test_id(t9d9c8i)]
 #[test]
 fn a_bead_named_only_by_a_red_takes_its_repo_from_a_read_by_id() {

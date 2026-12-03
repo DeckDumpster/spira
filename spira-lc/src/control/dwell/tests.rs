@@ -775,3 +775,28 @@ fn a_request_folds_a_bounded_tail_and_answers_short_until_the_sweep_catches_up()
     warm(&s, 4_000, 100);
     assert!(s.dwell(4_000, 100, None).unwrap().complete);
 }
+
+#[test_id(tyqd1t4)]
+#[test]
+fn prime_dwell_covers_the_window_in_bounded_calls_and_returns() {
+    let z = sized(CHUNKED);
+    let (s, now) = (&z.store, z.now);
+    let bound = s.dwell_chunk_revs as usize * 10;
+    s.contract().backend().events_read();
+    let (calls, widest) = (std::cell::Cell::new(0usize), std::cell::Cell::new(0usize));
+    let clock = || {
+        widest.set(widest.get().max(s.contract().backend().events_read()));
+        calls.set(calls.get() + 1);
+        now
+    };
+    let total = s.prime_dwell(clock, 86_400, bound).unwrap();
+    widest.set(widest.get().max(s.contract().backend().events_read()));
+    assert!(calls.get() > 1, "the bound should have split the read");
+    assert!(widest.get() <= 2 * bound + s.dwell_chunk_revs as usize, "a call read {} keys, bound {bound}", widest.get());
+    assert!(total > 0);
+    let d = s.dwell(now, 86_400, None).unwrap();
+    assert!(d.complete, "{d:?}");
+
+    assert!(s.prime_dwell(|| now, 10 * 86_400 * 365, bound).unwrap() > 0, "a window past the log reads it to its start");
+    assert_eq!(s.prime_dwell(|| now, 10 * 86_400 * 365, bound).unwrap(), 0, "an exhausted log returns at once");
+}

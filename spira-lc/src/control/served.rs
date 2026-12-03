@@ -12,7 +12,7 @@ use state_store::{Config, Contract, MonotonicClock, Ports};
 use state_store_sqlite::{Options, SqliteBackend, WriterHoldReport};
 
 use super::store::Store;
-use super::{claimable, readiness, sections, state, verbs};
+use super::{claimable, dwell, readiness, sections, state, verbs};
 use crate::{CANNOT_TELL, REFUSED};
 
 /// A failed open is not kept, so the next call tries again.
@@ -142,23 +142,24 @@ fn opened(path: &str) -> Result<Arc<Store<Served>>, String> {
     Ok(s)
 }
 
-/// Fills the dwell index for the day an observer asks about, off the caller's thread, so the
-/// first observer's read finds it built rather than building it inside its deadline.
+/// Reads the audit index back to the widest window its callers ask, off the caller's thread.
 fn prime_dwell(s: Arc<Store<Served>>) {
     std::thread::spawn(move || {
         let _holder = state_store::phases::holder_scoped("dwell-prime", crate::slow::SERVER_CALLER);
-        for _ in 0..PRIME_CALLS {
-            match s.dwell(spira_config::vtime::now_epoch() as i64, PRIME_WINDOW_S, None) {
-                Ok(d) if !d.complete => {}
-                _ => break,
+        let now = || spira_config::vtime::now_epoch() as i64;
+        let window = match dwell::warm_window_s() {
+            Ok(w) => w,
+            Err(e) => return eprintln!("spira-lc serve: dwell prime: {e}"),
+        };
+        match s.prime_dwell(now, window, dwell::WARM_SCANNED) {
+            Ok(read) => {
+                let complete = s.warm_dwell(now(), window, 0).map(|(c, _)| c).unwrap_or(false);
+                eprintln!("spira-lc serve: dwell prime: read {read} keys, complete={complete}")
             }
+            Err(e) => eprintln!("spira-lc serve: dwell prime: {e}"),
         }
     });
 }
-
-/// The window the index is primed to, and the most calls spent on it (each reads a bounded part).
-const PRIME_WINDOW_S: u64 = 86_400;
-const PRIME_CALLS: usize = 16;
 
 /// The store the config declares, opened: `None` while the key is unset.
 pub fn configured() -> Option<Result<Arc<Store<Served>>, String>> {
