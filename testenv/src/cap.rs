@@ -445,7 +445,9 @@ pub fn hold() -> Held {
             k.move_limit()
         });
         drop(k);
-        moved.flatten().map(Pending::apply);
+        if let Some(p) = moved.flatten() {
+            p.apply();
+        }
     }
     Held(clock)
 }
@@ -460,7 +462,9 @@ impl Drop for Held {
                 k.move_limit()
             });
             drop(k);
-            moved.flatten().map(Pending::apply);
+            if let Some(p) = moved.flatten() {
+            p.apply();
+        }
         }
     }
 }
@@ -603,7 +607,9 @@ pub fn arm(cap: Cap) -> Armed {
     let last_words = LastWords::default();
     let said = last_words.clone();
     let moved = clock.lock().unwrap().move_limit();
-    moved.map(Pending::apply);
+    if let Some(p) = moved {
+        p.apply();
+    }
     CURRENT.with(|c| *c.borrow_mut() = Some(clock.clone()));
     #[cfg(test)]
     let pin_under = PIN_UNDER.with(|p| p.borrow().clone());
