@@ -20,6 +20,11 @@ path = "tests/git_idle_sub_hour.rs"
 required-features = ["integration"]
 
 [[test]]
+name = "git_idle_concierge"
+path = "tests/git_idle_concierge.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "git_idle_hel_skip"
 path = "tests/git_idle_hel_skip.rs"
 required-features = ["integration"]

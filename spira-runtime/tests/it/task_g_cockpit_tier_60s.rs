@@ -39,6 +39,7 @@ fn snap(live: u32) -> Snapshot {
     Snapshot {
         supervised: true,
         unpublished: false,
+        read_again_in_ms: None,
         fragments: [
             ("cockpit.slots".to_string(), frag(vec![("SP_SLOTS_LIVE".into(), live.to_string()), ("SP_SLOTS_CEILING".into(), "4".into())])),
             ("cockpit.reachable".to_string(), frag(vec![("SP_REACHABLE".into(), "0".into())])),
@@ -244,7 +245,7 @@ fn a_changed_title_a_new_row_a_read_flip_or_a_repo_change_publishes_journalled()
 fn a_change_under_a_prefix_the_tiers_reads_depend_on_wakes_it_before_its_cadence() {
     let s = spira_runtime::fixture::fixture();
     let wake = spira_runtime::registrations(&s).into_iter().find(|r| r.name == NAME).and_then(|r| r.wake).expect("the tier declares its reads");
-    assert!(wake.period_ms.is_some(), "its cadence stands for the clock-driven fields");
+    assert!(wake.period_ms.is_none(), "it runs on what it reads and the Dues it arms, never on a period");
     for key in ["lifecycle/sp-a", "readiness/sp-a", "batches/spira/b-1", "planning/watermark", "asks/sp-q", "edges/0000000001", "stays/READY/0000000001", "telemetry/sections/Lifecycle/all", "telemetry/reconciler/pass", "intents/Host/h", "knobs/k"] {
         assert!(wake.reads.iter().any(|p| key.starts_with(p)), "{key} does not wake {NAME}: {:?}", wake.reads);
     }

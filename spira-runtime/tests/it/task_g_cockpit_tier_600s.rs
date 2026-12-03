@@ -38,6 +38,7 @@ fn snap(drift: &str) -> Snapshot {
     Snapshot {
         supervised: true,
         unpublished: false,
+        read_again_in_ms: None,
         fragments: [
             ("cockpit.livelock".to_string(), frag(&[("SP_LIVELOCK", "0"), ("SP_INVALID_CLOSED", "0"), ("SP_UNFILED_FOLLOW", "0")])),
             ("cockpit.drift".to_string(), frag(&[("SP_CHECKOUT_DRIFT", drift), ("SP_UNIT_DRIFT", "clean")])),
@@ -187,7 +188,7 @@ fn the_tier_pins_the_keys_the_in_process_token_reader_reads() {
 fn a_change_under_a_prefix_the_tiers_reads_depend_on_wakes_it_before_its_cadence() {
     let s = spira_runtime::fixture::fixture();
     let wake = spira_runtime::registrations(&s).into_iter().find(|r| r.name == NAME).and_then(|r| r.wake).expect("the tier declares its reads");
-    assert!(wake.period_ms.is_some(), "its cadence stands for the clock-driven fields");
+    assert!(wake.period_ms.is_none(), "it runs on what it reads and the Dues it arms, never on a period");
     for key in ["lifecycle/sp-a", "readiness/sp-a", "batches/spira/b-1", "planning/watermark"] {
         assert!(wake.reads.iter().any(|p| key.starts_with(p)), "{key} does not wake {NAME}: {:?}", wake.reads);
     }

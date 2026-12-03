@@ -28,6 +28,11 @@ static UNITS_SETTLE_UNTIL: AtomicI64 = AtomicI64::new(0);
 /// How long a started dwarf has to write the lease it is matched by, which no key watches.
 const SETTLE_SECS: i64 = 120;
 
+/// When the settle after the last started dwarf ends, in the clock's seconds; 0 when none began.
+pub fn settle_until() -> i64 {
+    UNITS_SETTLE_UNTIL.load(Ordering::SeqCst)
+}
+
 /// A unit started, stopped or ended.
 pub fn units_moved() {
     UNITS_MOVED.fetch_add(1, Ordering::SeqCst);
@@ -49,20 +54,39 @@ pub fn units_settling(now: i64) -> bool {
     now < UNITS_SETTLE_UNTIL.load(Ordering::SeqCst)
 }
 
-/// The inputs of one probe, folded into its [`Key`].
-pub struct Inputs(DefaultHasher);
+/// The inputs of one probe, folded into its [`Key`]; or, when recording, the paths they are.
+pub struct Inputs(DefaultHasher, Option<Vec<PathBuf>>);
 
 impl Inputs {
+    /// Inputs that keep the path of each file, directory and ref they are given, for what wakes a reader.
+    pub fn recording() -> Inputs {
+        Inputs(DefaultHasher::new(), Some(vec![]))
+    }
+
+    /// The paths a recording kept, each once.
+    pub fn into_paths(self) -> Vec<PathBuf> {
+        let mut all = self.1.unwrap_or_default();
+        all.sort();
+        all.dedup();
+        all
+    }
+
+    fn note(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
+        if let Some(seen) = self.1.as_mut() {
+            seen.extend(paths);
+        }
+    }
+
     /// Empty inputs; `None` while no watch keeps the store views current, when nothing says
     /// the store is unmoved and nothing is held.
     pub fn watched() -> Option<Inputs> {
         store_view::shared().filter(|v| v.watching())?;
-        Some(Inputs(DefaultHasher::new()))
+        Some(Inputs(DefaultHasher::new(), None))
     }
 
     /// Empty inputs for a reader that holds its own answer under the key, watched or not.
     pub fn bare() -> Inputs {
-        Inputs(DefaultHasher::new())
+        Inputs(DefaultHasher::new(), None)
     }
 
     /// For a probe that reads the store: its change count.
@@ -76,7 +100,7 @@ impl Inputs {
     #[must_use]
     pub fn units(&mut self) -> bool {
         UNITS_MOVED.load(Ordering::SeqCst).hash(&mut self.0);
-        !units_settling(crate::io::now())
+        self.1.is_some() || !units_settling(crate::io::now())
     }
 
     /// For a probe that shows a configured value or the scheduler's reading of one: the config
@@ -93,6 +117,7 @@ impl Inputs {
 
     /// A file or directory by its inode, length and mtime; absent is a value of its own.
     pub fn file(&mut self, path: &Path) {
+        self.note([path.to_path_buf()]);
         path.hash(&mut self.0);
         std::fs::metadata(path).ok().map(|m| (m.ino(), m.len(), m.mtime(), m.mtime_nsec())).hash(&mut self.0);
     }
@@ -108,13 +133,14 @@ impl Inputs {
         for e in entries {
             if e.is_dir() {
                 self.tree(&e, depth - 1);
-            } else {
+            } else if self.1.is_none() {
                 self.file(&e);
             }
         }
     }
 
     pub fn refs(&mut self, repo: &Path) {
+        self.note(spira_config::git_refs::all_ref_watch_paths(repo));
         spira_config::git_refs::refs_digest(repo).hash(&mut self.0);
     }
 
@@ -153,6 +179,41 @@ fn repos(map: &Path) -> Vec<(String, PathBuf, String)> {
 /// The inputs of the library probe `name`, or `None` for one that is never held.
 pub fn key_of(name: &str) -> Option<Key> {
     let mut i = Inputs::watched()?;
+    gather(name, &mut i)?;
+    Some(i.key(max_age(name)))
+}
+
+/// Every file, directory and ref directory the library probes `names` key on: what changes
+/// them is what can change an answer. A probe that is never held names none.
+pub fn watched_paths(names: &[&str]) -> Vec<PathBuf> {
+    let mut all: Vec<PathBuf> = names
+        .iter()
+        .flat_map(|name| {
+            let mut i = Inputs::recording();
+            gather(name, &mut i).map(|()| i.into_paths()).unwrap_or_default()
+        })
+        .collect();
+    all.sort();
+    all.dedup();
+    all
+}
+
+/// How long the answer of `name` stands with its inputs unmoved.
+pub fn max_age(name: &str) -> i64 {
+    if matches!(name, "tsd" | "now" | "slots") {
+        UNSURE_HOLD_SECS
+    } else {
+        MAX_HOLD_SECS
+    }
+}
+
+/// When an answer `kv` of `name`, read at `at`, is read again whatever its inputs say: the
+/// least of [`stands_until`] and [`max_age`] on from `at`.
+pub fn read_again_at(name: &str, kv: &Kv, at: i64) -> i64 {
+    stands_until(name, kv, at).min(at + max_age(name))
+}
+
+fn gather(name: &str, i: &mut Inputs) -> Option<()> {
     let cfg = super::Cfg::pinned().ok()?;
     let run = crate::io::try_run_dir().ok()?;
     let map = PathBuf::from(&cfg.repo_map);
@@ -207,13 +268,13 @@ pub fn key_of(name: &str) -> Option<Key> {
         // anything else waits for the shorter hold below.
         "tsd" => i.file(&tsd::query::stage_checkpoint(&run)),
         "ratelim" => {
-            ratelim_inputs(&mut i, &run);
+            ratelim_inputs(i, &run);
         }
         "strands" => i.file(&run.join("strands.json")),
         "repo_labels" => i.file(&map),
         "mail" => i.tree(&Path::new(&cfg.mail).join("concierge"), 2),
         "queue" => {
-            all_refs(&mut i, true);
+            all_refs(i, true);
             let configured = spira_config::process::cfg("SPIRA_TEST_REGISTRY_PATH").ok().filter(|p| !p.trim().is_empty());
             let registry = configured.map_or_else(|| run.join(spira_config::git_refs::REGISTRY_FILE), PathBuf::from);
             let mut wal = registry.clone().into_os_string();
@@ -223,7 +284,7 @@ pub fn key_of(name: &str) -> Option<Key> {
         }
         "goodput" | "well" | "core" | "dup_refs" | "czar_triggers" => {}
         "livelock" => {
-            all_refs(&mut i, false);
+            all_refs(i, false);
             i.file(&run.join("invalid-closed.allow"));
         }
         "drift" => {
@@ -239,7 +300,7 @@ pub fn key_of(name: &str) -> Option<Key> {
         "sops" => i.file(&super::sop_ledger(&run)),
         "statute" => i.refs(Path::new(&cfg.wiki)),
         "unsent" => {
-            all_refs(&mut i, false);
+            all_refs(i, false);
             // ACCEPTANCE reads the tags and notes of the checkout `prod` is in.
             i.refs(Path::new(cfg.prod.trim_end_matches("/spira"))); // not a path: suffix of a repo path
             let from = strand::yield_report::Sources::resolve(&run, |k| std::env::var(k).ok());
@@ -257,7 +318,7 @@ pub fn key_of(name: &str) -> Option<Key> {
     }
     // `now` and `slots` also show what the scheduler says of itself (armed timers, bounds), which
     // no key watches: asking it is the read an idle pass must not make.
-    Some(i.key(if matches!(name, "tsd" | "now" | "slots") { UNSURE_HOLD_SECS } else { MAX_HOLD_SECS }))
+    Some(())
 }
 
 fn value<'a>(kv: &'a Kv, key: &str) -> &'a str {
@@ -339,7 +400,7 @@ mod tests {
         std::fs::create_dir(dir.path().join("sub")).unwrap();
         std::fs::write(dir.path().join("sub/a"), "1").unwrap();
         let key = || {
-            let mut i = Inputs(DefaultHasher::new());
+            let mut i = Inputs(DefaultHasher::new(), None);
             i.tree(dir.path(), 2);
             i.key(1)
         };
@@ -361,7 +422,7 @@ mod tests {
     fn the_ratelim_key_moves_with_an_account_reading_file_and_not_with_one_beside_the_directory() {
         let run = testkit::TempDir::new("inputs-ratelim");
         let key = || {
-            let mut i = Inputs(DefaultHasher::new());
+            let mut i = Inputs(DefaultHasher::new(), None);
             ratelim_inputs(&mut i, run.path());
             i.key(1)
         };

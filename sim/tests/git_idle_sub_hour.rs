@@ -126,7 +126,8 @@ fn the_sub_hour_observes_run_no_git_over_an_idle_hour_and_a_moved_ref_wakes_only
         assert!(all[..at_warm].iter().any(|l| l.contains(read)), "warm-up never ran {read:?}, so the idle hour proves nothing about it");
     }
     assert_eq!(at_idle, at_warm, "an idle virtual hour logged git: {}\n{}", argv_counts(&all[at_warm..at_idle]), all[at_warm..at_idle].join("\n"));
-    assert!(passes_at_idle - passes_at_warm >= 5, "the unsent probe ran {} times in the idle hour, so it proves little", passes_at_idle - passes_at_warm);
+    assert_eq!(passes_at_idle, passes_at_warm, "the 600 s tier ran in an idle hour: nothing it reads moved");
+    assert!(passes_at_warm >= 1, "the 600 s tier never ran in warm-up, so the idle hour proves nothing about it");
     assert_eq!(yields_at_idle - yields_at_warm, 0, "an idle virtual hour started yield.sh");
     assert!(unsent_before.contains("SP_YIELD_REDS") && unsent_before.contains("test-planted.sh x1"), "the unsent section carries the reading of the record under the run directory: {unsent_before}");
     assert_eq!((ensures_at_warm, ensures_at_idle), (1, 1), "the cockpit is ensured once on the first tick and not over an idle hour");
@@ -139,55 +140,6 @@ fn the_sub_hour_observes_run_no_git_over_an_idle_hour_and_a_moved_ref_wakes_only
     assert_eq!(started(&f, "round-vm"), 0, "the VmPool section is published in process, not by starting round-vm");
     assert_ne!(probe_kv(&f, "cockpit.unsent"), unsent_before, "a new spira/* branch changes the unsent section");
     assert!(!unsent_before.is_empty());
-    })
-    .unwrap();
-}
-
-fn scope(f: &Fixture, active: bool, invocation: &str) {
-    let name = spira_runtime::tasks::g::concierge_ensure::SCOPE;
-    f.units.install_detail(runtime::units::UnitDetail { name: name.into(), active_state: Some(if active { "active" } else { "inactive" }.into()), invocation_id: Some(invocation.into()), ..Default::default() });
-}
-
-fn concierge_starts(f: &Fixture) -> usize {
-    f.units.calls().iter().filter(|c| *c == "start concierge.service").count()
-}
-
-#[test_id(tx2g5qt)]
-#[test]
-fn an_idle_hour_starts_neither_the_concierge_service_nor_a_program_and_a_dead_holder_starts_it_once() {
-    let f = fixture(testkit::env);
-    spira_config::process::with_fresh(|| {
-    let run = std::path::PathBuf::from(spira_config::process::cfg("SPIRA_RUN").unwrap());
-    let brain = f.dir_path().join("brain");
-    std::fs::create_dir_all(&brain).unwrap();
-    std::fs::write(run.join("concierge-session"), format!("sess-1\n{}\n", brain.display())).unwrap();
-    scope(&f, true, "aaa");
-    for stub in ["concierge.sh", "release"] {
-        Command::new(stub).output().unwrap();
-        assert_eq!(started(&f, stub), 1, "the {stub} stub is what PATH resolves, so a started program is seen");
-    }
-    std::fs::remove_file(&f.started).unwrap();
-    let (first, idle, killed, restored) = (START + 5 * MINUTE, START + 65 * MINUTE, START + 75 * MINUTE, START + 95 * MINUTE);
-    let (mut at_first, mut at_idle, mut at_killed) = (0, 0, 0);
-    run_hours(&f, &["concierge.ensure.observe", "unit.start_installed"], (&[], 0), &[first, idle, killed, restored], &mut |t| match t {
-        t if t == first => at_first = concierge_starts(&f),
-        t if t == idle => {
-            at_idle = concierge_starts(&f);
-            scope(&f, false, "aaa");
-        }
-        t if t == killed => {
-            at_killed = concierge_starts(&f);
-            scope(&f, true, "bbb");
-        }
-        _ => {}
-    });
-    assert_eq!(at_first, 1, "the first tick starts the service once");
-    assert_eq!(at_idle, 1, "an idle hour started concierge.service again: {:?} {}", f.units.calls(), last_output(&f, "concierge.ensure.observe"));
-    assert_eq!(at_killed, 2, "the dead holder is one start on the next tick: {:?}", f.units.calls());
-    assert_eq!(concierge_starts(&f), 2, "the holder the start brought back is no change: {:?}", f.units.calls());
-    for program in ["concierge.sh", "release"] {
-        assert_eq!(started(&f, program), 0, "the task started {program}");
-    }
     })
     .unwrap();
 }

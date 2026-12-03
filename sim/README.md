@@ -167,7 +167,7 @@ The integration tests need the `integration` feature. `tests/it/` is one test bi
 | `replay` | The whole-slice check, marked ignored because it costs seconds. |
 | `profile_tasks` | An ignored diagnostic that counts journal events and handler time per stream. |
 
-`tests/git_idle.rs`, `git_idle_sub_hour.rs` and `git_idle_reaper.rs` are separate binaries because each rewrites
+`tests/git_idle.rs`, `git_idle_sub_hour.rs`, `git_idle_concierge.rs` and `git_idle_reaper.rs` are separate binaries because each rewrites
 `PATH`. They run the service's registrations on a `Sim` with the real effect implementations behind chosen
 doubles and a logging `git` wrapper first on `PATH`, and assert that an idle virtual hour starts no `git` and
 that a moved ref wakes only the reads that depend on it. `tests/goodput_fixture.rs` computes goodput directly

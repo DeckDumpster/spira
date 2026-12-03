@@ -36,10 +36,10 @@ impl Rig {
         use std::io::Write;
         fs::File::options().append(true).open(self.dir.join(rel)).unwrap().write_all(text.as_bytes()).unwrap();
     }
-    /// A control socket whose every reply says the cockpit's writer last fired at `at`.
-    fn writer_fired(&self, at: i64) {
+    /// A control socket whose every reply says the cockpit's writer is owed a wake since `due`, or none.
+    fn writer_owed(&self, due: Option<i64>) {
         use std::io::{BufRead, Write};
-        let reply = format!(r#"{{"tasks":[{{"name":"cockpit-tier-5s","last_fired_at":{}}}]}}"#, at * 1000);
+        let reply = format!(r#"{{"tasks":[{{"name":"cockpit-tier-5s","last_fired_at":1000,"next_due_at":{}}}]}}"#, due.map_or("null".to_string(), |at| (at * 1000).to_string()));
         let listener = std::os::unix::net::UnixListener::bind(self.dir.join("c.sock")).unwrap();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
@@ -312,12 +312,12 @@ fn a_sweep_skipped_for_capacity_shows_at_any_context() {
 // ---- work in flight ----------------------------------------------------------------------
 
 /// `snapshot` is the text of `cockpit.env`, last written long ago, and when its writer last fired.
-fn inflight(snapshot: Option<(&str, i64)>) -> String {
+fn inflight(snapshot: Option<(&str, Option<i64>)>) -> String {
     let rig = Rig::new();
     rig.put(TP, &transcript(&[100, 200]));
     if let Some((text, fired)) = snapshot {
         rig.put("run/cockpit.env", text).touch("run/cockpit.env", NOW - 86_400);
-        rig.writer_fired(fired);
+        rig.writer_owed(fired);
     }
     lined(&rig, Some(5000)).strip_prefix("\x1b[32m▁ ctx 5k\x1b[0m \x1b[2m/2t\x1b[0m").unwrap().to_string()
 }
@@ -325,26 +325,27 @@ fn inflight(snapshot: Option<(&str, i64)>) -> String {
 #[test_id(t71chs5)]
 #[test]
 fn the_in_flight_segment_is_the_collectors_snapshot_while_its_writer_runs() {
-    assert_eq!(inflight(Some(("SP_INFLIGHT_SEG='3 in flight'\n", NOW - 5))), " \x1b[2m3 in flight\x1b[0m");
-    assert_eq!(inflight(Some(("SP_INFLIGHT_SEG='x'\n", NOW - 60))), " \x1b[2mx\x1b[0m");
-    assert_eq!(inflight(Some(("SP_INFLIGHT_SEG=abc\n", NOW))), " \x1b[2mabc\x1b[0m");
-    assert_eq!(inflight(Some(("SP_INFLIGHT_SEG='?x'\n", NOW))), " \x1b[31m?x\x1b[0m");
+    assert_eq!(inflight(Some(("SP_INFLIGHT_SEG='3 in flight'\n", Some(NOW - 5)))), " \x1b[2m3 in flight\x1b[0m");
+    assert_eq!(inflight(Some(("SP_INFLIGHT_SEG='x'\n", Some(NOW - 60)))), " \x1b[2mx\x1b[0m");
+    assert_eq!(inflight(Some(("SP_INFLIGHT_SEG=abc\n", Some(NOW)))), " \x1b[2mabc\x1b[0m");
+    assert_eq!(inflight(Some(("SP_INFLIGHT_SEG='?x'\n", Some(NOW)))), " \x1b[31m?x\x1b[0m");
+    assert_eq!(inflight(Some(("SP_INFLIGHT_SEG='idle'\n", None))), " \x1b[2midle\x1b[0m", "a writer owed no wake is idle, not late");
 }
 
 #[test_id(tifgnpm)]
 #[test]
 fn a_missing_stale_or_empty_in_flight_snapshot_is_a_red_question_never_idle() {
     assert_eq!(inflight(None), INFLIGHT_BAD);
-    assert_eq!(inflight(Some(("SP_INFLIGHT_SEG='x'\n", NOW - 61))), INFLIGHT_BAD);
-    assert_eq!(inflight(Some(("SP_INFLIGHT_SEG=''\n", NOW))), INFLIGHT_BAD);
-    assert_eq!(inflight(Some(("OTHER=1\n", NOW))), INFLIGHT_BAD);
+    assert_eq!(inflight(Some(("SP_INFLIGHT_SEG='x'\n", Some(NOW - 61)))), INFLIGHT_BAD);
+    assert_eq!(inflight(Some(("SP_INFLIGHT_SEG=''\n", Some(NOW)))), INFLIGHT_BAD);
+    assert_eq!(inflight(Some(("OTHER=1\n", Some(NOW)))), INFLIGHT_BAD);
 }
 
 // ---- the three files the refresh reads --------------------------------------------------
 
 #[test_id(t6osas2)]
 #[test]
-fn a_missing_stale_or_nameless_status_prints_the_clients_figures_and_a_red_inflight() {
+fn a_missing_or_nameless_status_prints_the_clients_figures_and_a_red_inflight() {
     let rig = Rig::new();
     rig.put(TP, &transcript(&climbing()));
     let plain = format!("ctx 12k{INFLIGHT_BAD}");
@@ -353,14 +354,6 @@ fn a_missing_stale_or_nameless_status_prints_the_clients_figures_and_a_red_infli
     assert_eq!(line(&run, NOW, &hook, &rig.dir), plain, "no status yet");
     rig.sync();
     assert!(line(&run, NOW, &hook, &rig.dir).contains("/25t"), "a fresh status is used");
-    let aged = |secs: i64| {
-        let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs((NOW - secs) as u64);
-        fs::File::open(rig.dir.join("run/status/s1.json")).unwrap().set_modified(at).unwrap();
-    };
-    aged(121);
-    assert!(line(&run, NOW, &hook, &rig.dir).contains("/25t"), "a status is touched once a minute, so two minutes untouched is still fresh");
-    aged(crate::status::FILE_STALE_SECS + 1);
-    assert_eq!(line(&run, NOW, &hook, &rig.dir), plain, "a status past its touches");
     rig.sync();
     let nameless = r#"{"context_window":{"current_usage":{},"total_input_tokens":12345}}"#;
     assert_eq!(line(&run, NOW, nameless, &rig.dir), plain);

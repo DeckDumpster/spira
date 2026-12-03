@@ -59,6 +59,22 @@ pub fn ref_watch_paths(root: &Path, refname: &str) -> Vec<PathBuf> {
     paths
 }
 
+/// Every directory a ref of `repo` can be written under: the git dir (`HEAD`), the common dir
+/// (`packed-refs`) and each directory under `refs/`. What [`refs_digest`] reads, as paths to watch.
+pub fn all_ref_watch_paths(repo: &Path) -> Vec<PathBuf> {
+    let Some((gitdir, common)) = git_dirs(repo) else { return vec![] };
+    let mut out = vec![gitdir, common.clone()];
+    let mut todo = vec![common.join("refs")];
+    while let Some(dir) = todo.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else { continue };
+        todo.extend(entries.flatten().filter(|e| e.path().is_dir()).map(|e| e.path()));
+        out.push(dir);
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 pub fn is_sha(s: &str) -> bool {
     s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }

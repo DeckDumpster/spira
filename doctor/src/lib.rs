@@ -1026,8 +1026,8 @@ pub fn check_snapshot_fresh(w: &dyn World) -> Vec<Line> {
     let limit = w.env("SPIRA_SNAP_STALE_S").and_then(|v| v.parse::<i64>().ok()).unwrap_or(60);
     let now = spira_config::vtime::now_epoch() as i64;
     let stale = |why: String| vec![fail(format!("cockpit snapshot stale — {why} (limit {limit}s)"), format!("The collector is not writing. Check: systemctl --user status {hint}"))];
-    match spira_config::scheduler_link::cockpit_writer_age(w.scheduler_status().as_deref(), now) {
-        None => stale(format!("the scheduler gave no last fire of {}", spira_config::scheduler_link::COCKPIT_WRITER_TASK)),
+    match spira_config::scheduler_link::cockpit_writer_overdue(w.scheduler_status().as_deref(), now) {
+        None => stale(format!("the scheduler gave no state for {}", spira_config::scheduler_link::COCKPIT_WRITER_TASK)),
         Some(age) if age > limit => stale(format!("last written {age}s ago")),
         Some(age) => vec![ok(format!("cockpit snapshot fresh — {} ({age}s old)", snap.display()))],
     }

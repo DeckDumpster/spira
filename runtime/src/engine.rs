@@ -1380,14 +1380,14 @@ impl Engine {
         }
     }
 
-    /// A `unit.ran` arms the tick of each task that declared the unit it names.
+    /// A `unit.ran` arms the tick of each task that declared a unit pattern its unit matches (`*` is any unit).
     fn wake_on_unit(&mut self, ev: &Event) {
         if self.sweep.is_none() {
             return;
         }
         let Some(ran) = crate::units::UnitRan::from_event_kind(&ev.kind) else { return };
         let now = self.clock.now_ms();
-        for t in self.ticking.values_mut().filter(|t| t.wake.units.contains(&ran.handle.name)) {
+        for t in self.ticking.values_mut().filter(|t| t.wake.units.iter().any(|u| crate::units::glob_match(u, &ran.handle.name))) {
             if let Some(delay) = t.wake.delivery.delay_ms() {
                 t.arm(now, delay);
             }

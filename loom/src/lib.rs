@@ -367,14 +367,14 @@ async fn ops_route(State(loom): State<Arc<Loom>>) -> Response {
 /// The lifecycle-lens ops view (sp-lpw5ol): the snapshot the cockpit's `lc-view` pane wrote on
 /// its last pass, rendered from the same `View` the pane drew — so the phone page and the pane
 /// cannot disagree. Read from the scheduler's document under the runtime directory, drawn at the
-/// time of the read; its age is that of its last write, or of its writer's last fire. Never runs `bd`.
+/// time of the read; its age is that of its last write, or how late its writer is for a wake it is owed. Never runs `bd`.
 fn lifecycle_snapshot(loom: &Loom) -> Result<(cockpit_ops::lcview::Snapshot, i64), String> {
     let dir = spira_config::cockpit_view_dir(std::path::Path::new(&loom.config().runtime_dir));
     let now = now_s();
     let socket = loom.config().scheduler_socket.trim().to_string();
     let writer_age = |now| {
         let reply = (!socket.is_empty()).then(|| spira_config::scheduler_link::call(std::path::Path::new(&socket), &["scheduler", "status"]).ok()).flatten();
-        spira_config::scheduler_link::cockpit_writer_age(reply.as_deref(), now)
+        spira_config::scheduler_link::cockpit_writer_overdue(reply.as_deref(), now)
     };
     let (mut snap, age) = cockpit_ops::lcview::read_document_of(&dir, now, writer_age).map_err(|e| format!("{e} — is the scheduler running?"))?;
     snap.now = now;
@@ -397,7 +397,7 @@ async fn inflight(loom: &Loom) -> cockpit_ops::health::inflight::Flight {
     use cockpit_ops::health::{inflight::Flight, model::Snapshot};
     let text = std::fs::read_to_string(std::path::Path::new(&loom.config().run).join("cockpit.env")).unwrap_or_default();
     let reply = scheduler_reply(loom.config()).await;
-    let writer_age = spira_config::scheduler_link::cockpit_writer_age(reply.as_deref(), now_s());
+    let writer_age = spira_config::scheduler_link::cockpit_writer_overdue(reply.as_deref(), now_s());
     Flight::from_snapshot(&Snapshot::parse(&text), writer_age, LIFECYCLE_STALE_S)
 }
 
@@ -1863,7 +1863,7 @@ pub(crate) mod in_process_tests {
         let now = now_s();
         std::fs::write(run.join("cockpit.env"), format!("SP_AT='1000000000'\nSP_INFLIGHT_WORLD='running'\nSP_INFLIGHT_SEG='1 dwarf'\nSP_DWARF_N='1'\nSP_DWARF0_BEAD='sp-a'\nSP_DWARF0_MIN='{}'\n", now - 600)).unwrap();
         let socket = run.join("c.sock");
-        scheduler_saying(&socket, format!(r#"{{"tasks":[{{"name":"cockpit-tier-5s","last_fired_at":{}}}]}}"#, (now - 3) * 1000));
+        scheduler_saying(&socket, format!(r#"{{"tasks":[{{"name":"cockpit-tier-5s","next_due_at":{}}}]}}"#, (now - 3) * 1000));
         let with = |scheduler_socket: String| Loom::new(Config { run: run.path().to_string_lossy().into_owned(), scheduler_socket, ..test_config() });
 
         let live = with(socket.display().to_string());
@@ -1883,7 +1883,7 @@ pub(crate) mod in_process_tests {
         std::fs::write(&path, serde_json::to_string(&cockpit_ops::lcview::Snapshot::default()).unwrap()).unwrap();
         std::fs::File::open(&path).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000)).unwrap();
         let socket = runtime.join("c.sock");
-        scheduler_saying(&socket, format!(r#"{{"tasks":[{{"name":"cockpit-tier-5s","last_fired_at":{}}}]}}"#, (now_s() - 3) * 1000));
+        scheduler_saying(&socket, format!(r#"{{"tasks":[{{"name":"cockpit-tier-5s","next_due_at":{}}}]}}"#, (now_s() - 3) * 1000));
         let age = |scheduler_socket: String| lifecycle_snapshot(&Loom::new(Config { runtime_dir: runtime.path().to_string_lossy().into_owned(), scheduler_socket, ..test_config() })).unwrap().1;
         assert!(age(socket.display().to_string()) <= LIFECYCLE_STALE_S);
         assert!(age(runtime.join("absent.sock").display().to_string()) > LIFECYCLE_STALE_S);

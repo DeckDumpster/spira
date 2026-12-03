@@ -221,9 +221,9 @@ pub fn read_document_of(view_dir: &std::path::Path, now: i64, writer_age: impl F
     Ok((snap, writer))
 }
 
-/// Seconds at `now` since the document's writer last fired, by the configured scheduler.
+/// Seconds at `now` that the document's writer is overdue for a wake it is owed, by the configured scheduler.
 pub fn scheduler_writer_age(now: i64) -> Option<i64> {
-    spira_config::scheduler_link::cockpit_writer_age(spira_config::ticked::status().ok().as_deref(), now)
+    spira_config::scheduler_link::cockpit_writer_overdue(spira_config::ticked::status().ok().as_deref(), now)
 }
 
 /// The claim view the scheduler last published in `view_dir`, when [`read_document_of`] says it
@@ -1154,9 +1154,20 @@ pub struct Closed24h {
     pub dropped: usize,
     pub superseded: usize,
     pub batches_landed: usize,
+    /// When the counts were read, in epoch seconds; 0 when not known. They change only on a pass that reads them.
+    #[serde(default)]
+    pub at: i64,
 }
 
 const DAY_SECS: u64 = 86_400;
+
+/// The label of the closed counts' window: the 24 h before the pass that read them, and how long ago that pass was.
+fn closed_window(s: &Snapshot) -> String {
+    match s.closed.as_ref().map(|c| c.at).filter(|at| *at > 0) {
+        Some(at) => format!("last 24h as of {} ago", age((s.now - at).max(0))),
+        None => "last 24h".into(),
+    }
+}
 
 /// A count as the pane prints it: `?` when it could not be read.
 pub fn shown(count: usize, unknown: bool) -> String {
@@ -1173,7 +1184,7 @@ pub fn shown_opt(count: Option<usize>) -> String {
 pub fn closed_24h(logs: &spira_otel::vlogs::Logs) -> Result<Closed24h, String> {
     use spira_otel::vlogs::transitions_filter;
     let into = |machine: &str, to: &str| logs.count(&transitions_filter(machine, Some(to), DAY_SECS)).map(|n| n as usize).map_err(|e| e.to_string());
-    Ok(Closed24h { landed: into("bead", "LANDED")?, dropped: into("bead", "DROPPED")?, superseded: into("bead", "SUPERSEDED")?, batches_landed: into("batch", "LANDED")? })
+    Ok(Closed24h { landed: into("bead", "LANDED")?, dropped: into("bead", "DROPPED")?, superseded: into("bead", "SUPERSEDED")?, batches_landed: into("batch", "LANDED")?, at: 0 })
 }
 /// The applied bead moves of the last hour, per (from, to), counted by VictoriaLogs, as `ops_edges` rows.
 pub fn applied_edges_1h(logs: &spira_otel::vlogs::Logs) -> Result<Vec<EdgeRow>, String> {
@@ -1377,7 +1388,7 @@ fn state_machine(s: &Snapshot, on_base: &dyn Fn(&str) -> bool) -> Vec<SmState> {
             red |= rows.iter().any(|r| !in_batch.contains(r.id.as_str()));
         }
         if name == "LANDED" {
-            parts.push("last 24h".into());
+            parts.push(closed_window(s));
         }
         let stuck = s.dwell.iter().filter(|d| d.state == name && d.p95_s.is_some_and(|p| s.now - d.entered_at > p)).count();
         if stuck > 0 {
@@ -1440,7 +1451,7 @@ fn batch_block(s: &Snapshot) -> Vec<SmBatch> {
         let detail = if red { format!("stuck {}", age(s.now - oldest.unwrap_or(s.now))) } else { String::new() };
         out.push(SmBatch { name: name.into(), count: bs.len(), unknown: false, detail, red });
     }
-    out.push(SmBatch { name: "LANDED".into(), count: s.closed.as_ref().map_or(0, |c| c.batches_landed), unknown: s.closed.is_none(), detail: "last 24h".into(), red: false });
+    out.push(SmBatch { name: "LANDED".into(), count: s.closed.as_ref().map_or(0, |c| c.batches_landed), unknown: s.closed.is_none(), detail: closed_window(s), red: false });
     out
 }
 
@@ -3388,6 +3399,16 @@ BATCH
         s.rows.extend([blocked, held, poison]);
         let f = squash(&machine_lines(&s).join("\n"));
         assert!(f.contains("READY 4 claimable 1 · blocked 1 ← sp-blk1 · held 1 · poison 1"), "{f}");
+    }
+
+    #[test_id(tq8w5mc)]
+    #[test]
+    fn the_closed_window_names_the_pass_that_counted_it_and_says_nothing_of_one_that_is_not_known() {
+        let mut s = healthy();
+        s.closed = Some(Closed24h { batches_landed: 1, at: s.now - 600, ..Default::default() });
+        assert_eq!(closed_window(&s), format!("last 24h as of {} ago", age(600)));
+        s.closed = Some(Closed24h { batches_landed: 1, ..Default::default() });
+        assert_eq!(closed_window(&s), "last 24h", "counts with no time of their own keep the plain window");
     }
 
     #[test_id(trtsc9g)]

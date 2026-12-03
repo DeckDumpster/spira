@@ -183,11 +183,11 @@ pub fn mismatch(stamp_present: bool, s: &Status) -> Option<String> {
     }
 }
 
-/// `world cockpit-age`: seconds at `now` since the cockpit's writer task last fired, by the
+/// `world cockpit-age`: seconds at `now` that the cockpit's writer task's earliest owed wake is overdue (0 when it owes none), by the
 /// same rule every other reader of the cockpit applies; an error says why there is none.
 pub fn cockpit_age(c: &dyn Control, now: i64) -> Result<i64, String> {
     let reply = c.call(&["scheduler", "status"])?;
-    spira_config::scheduler_link::cockpit_writer_age(Some(&reply), now).ok_or_else(|| format!("the scheduler gave no last fire of {}", spira_config::scheduler_link::COCKPIT_WRITER_TASK))
+    spira_config::scheduler_link::cockpit_writer_overdue(Some(&reply), now).ok_or_else(|| format!("the scheduler gave no state for {}", spira_config::scheduler_link::COCKPIT_WRITER_TASK))
 }
 
 /// Exit codes of `world scheduler-status`, for a shell caller that must not parse prose.
@@ -254,9 +254,10 @@ mod tests {
                 self.0.clone()
             }
         }
-        let fired = |at: &str| Says(Ok(format!(r#"{{"tasks":[{{"name":"cockpit-tier-5s","last_fired_at":{at}}}]}}"#)));
+        let fired = |at: &str| Says(Ok(format!(r#"{{"tasks":[{{"name":"cockpit-tier-5s","next_due_at":{at}}}]}}"#)));
         assert_eq!(cockpit_age(&fired("93000"), 100), Ok(7));
-        assert!(cockpit_age(&fired("null"), 100).unwrap_err().contains("cockpit-tier-5s"));
+        assert_eq!(cockpit_age(&fired("null"), 100), Ok(0));
+        assert!(cockpit_age(&Says(Ok(r#"{"tasks":[]}"#.into())), 100).unwrap_err().contains("cockpit-tier-5s"));
         assert_eq!(cockpit_age(&Says(Err("down".into())), 100), Err("down".into()));
     }
 
