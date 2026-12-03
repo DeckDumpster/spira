@@ -104,7 +104,7 @@ pub fn backlog_trend_raw(o: &BacklogObserved) -> RawStatus {
 }
 
 /// One repository's landings in the window (events/hour) against its own trailing baseline, plus how much
-/// work is actually waiting on it. `waiting == 0` means nothing needs the stage to run right
+/// unheld work is waiting in it. `waiting == 0` means nothing needs the repo to land right
 /// now — a rate of zero with nothing waiting is a quiet system, not a stall (this is the
 /// literal "a land rate of zero for 30 minutes with certified work waiting" test case: it is
 /// `waiting` that turns a zero rate into a gap, not the rate alone).

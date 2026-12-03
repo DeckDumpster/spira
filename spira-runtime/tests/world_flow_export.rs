@@ -181,8 +181,8 @@ const HELD_AND_ONE_UNHELD: &str = r#"[{"bead_id":"sp-h1","state":"CERTIFIED","ho
 
 /// The velocity verdict and its mails over a stalled land rate, for a pass whose lifecycle lists `live`.
 fn stalled_velocity_over(live: &'static str, waiting: u64) -> (String, Vec<Mail>) {
-    let waiting_ids: Vec<String> = ["sp-h1", "sp-h2", "sp-u1"].iter().filter(|id| live.contains(&format!("\"{id}\"")) && *id == &"sp-u1").map(|s| s.to_string()).collect();
-    let beads: Vec<_> = waiting_ids.iter().map(|id| serde_json::json!({"id": id, "repo": "spira", "state": "CERTIFIED", "held": false, "ask_held": false})).collect();
+    let rows: Vec<serde_json::Value> = serde_json::from_str(live).unwrap();
+    let beads: Vec<_> = rows.iter().map(|r| serde_json::json!({"id": r["bead_id"], "repo": "spira", "state": r["state"], "held": !r["holds"].as_array().unwrap().is_empty(), "ask_held": false})).collect();
     let dwell = serde_json::json!({"beads": beads, "horizon": 0, "complete": true, "last": {}, "landed_after": {"spira": [{"at": 1_700_000_000u64 - 86_400 - 100, "commit": "c"}]}});
     let (snap, _) = pass_over(Some(live), dwell.to_string(), 0, 7, 60);
     let repos = snap["velocity"]["Ok"].as_array().unwrap_or_else(|| panic!("{snap}"));
@@ -299,5 +299,18 @@ fn a_landing_index_that_does_not_reach_the_window_reads_unobservable_and_mails_n
     let cfg = ReconcilerFlow { unobservable_grace_secs: 0, ..incident_cfg() };
     let pass = judge(&cfg, NOW, &carried, &snap, None);
     assert_eq!(pass.carry.words["flow:velocity:queue"], "unobservable");
-    assert!(!pass.mails.iter().any(|m| m.body.contains("waiting")), "{:?}", pass.mails);
+    assert_eq!(velocity_mails(&pass.mails).len(), 1, "{:?}", pass.mails);
+    assert!(velocity_mails(&pass.mails)[0].body.contains("lifecycle landing index reaches only"), "{:?}", pass.mails);
+    assert!(!pass.mails.iter().any(|m| m.body.contains("landed since")), "{:?}", pass.mails);
+}
+
+#[test_id(tzlh8vs)]
+#[test]
+fn waiting_work_the_dwell_answer_does_not_list_counts_under_the_dash_repo() {
+    let dir = testkit::TempDir::new("world-flow-unlisted");
+    let mut answer = dwell_answer(&[NOW - 100], true);
+    answer["beads"] = serde_json::json!([]);
+    let snap = snapshot_at(&world_answering_dwell(&dir, "w", answer), INCIDENT_PARAMS);
+    let repos = snap.velocity.unwrap();
+    assert_eq!(repos.iter().map(|r| (r.repo.as_str(), r.landed, r.waiting)).collect::<Vec<_>>(), [("-", 0, 1), ("spira", 1, 0)]);
 }

@@ -141,10 +141,6 @@ fn cutoff(now: u64, hours: f64) -> f64 {
 
 /// How many beads still need to land and are not held on purpose. A `wait` hold lifts itself and
 /// a poisoned bead that does not move is a fault, so both still count.
-pub fn waiting_unheld(rows: &[spira_store::lc_state::Row]) -> u64 {
-    rows.iter().filter(|r| is_waiting_unheld(r)).count() as u64
-}
-
 pub fn is_waiting_unheld(r: &spira_store::lc_state::Row) -> bool {
     ["SUBMITTED", "CERTIFIED", "IN_DELIVERY"].contains(&r.state.as_str()) && !r.held("manual") && !r.held("ask")
 }
@@ -525,7 +521,7 @@ mod waiting_tests {
             .iter()
             .map(|(state, hold)| Row { state: state.to_string(), holds: hold.iter().map(|h| h.to_string()).collect(), ..Default::default() })
             .collect();
-        assert_eq!(waiting_unheld(&rows), 2);
+        assert_eq!(rows.iter().filter(|r| is_waiting_unheld(r)).count(), 2);
     }
 }
 

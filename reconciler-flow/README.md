@@ -25,7 +25,7 @@ hysteresis from `reconciler-engine`, and mails the Concierge on a confirmed gap.
 | `dwell_regression_raw` | `flow:dwell-regression:<state>` | a state's p90 dwell exceeds three times its trailing baseline |
 
 `io` functions used by the scheduler: `stage_rows`, `dwell_metrics`,
-`round_health_metrics`, `rework_metrics`, `dwell_regression_metrics`, `backlog_of`, `waiting_unheld`,
+`round_health_metrics`, `rework_metrics`, `dwell_regression_metrics`, `backlog_of`, `is_waiting_unheld`,
 `backlog_baseline_in_process`, `append_backlog_sample_in_process`, `slots_samples_in_process`,
 `sentinel_pass_wall_seconds`, `flow_floors`.
 
