@@ -12,18 +12,13 @@ use crate::records::{one_line, Kv};
 
 const ALERT_KEY: &str = "reconcile_alert";
 
-enum Verdict {
-    Land,
-    Abandon(String),
-}
-
 /// `Some(rc)` when this pass was spent converging the batch; `None` when the batch is live
 /// and the ordinary verdict pass should read its CI.
 pub fn step(w: &World, c: &Ctx, path: &Path, file: &Open, kv: &Kv) -> Option<i32> {
     let pr = kv.get("pr").unwrap_or("").to_string();
     let members = kv.members();
-    let verdict = if members.is_empty() && kv.get_first("members").is_some() {
-        Verdict::Abandon("the batch has no members".into())
+    let why = if members.is_empty() && kv.get_first("members").is_some() {
+        "the batch has no members".to_string()
     } else if pr.is_empty() {
         let opened: u64 = kv
             .get("opened")
@@ -32,14 +27,11 @@ pub fn step(w: &World, c: &Ctx, path: &Path, file: &Open, kv: &Kv) -> Option<i32
         if opened == 0 || w.clock.now().saturating_sub(opened) < c.s.verdict.ci_maxsec {
             return None;
         }
-        Verdict::Abandon(format!("no PR opened within {}s", c.s.verdict.ci_maxsec))
+        format!("no PR opened within {}s", c.s.verdict.ci_maxsec)
     } else {
         return ended(w, c, path, file, kv);
     };
-    Some(match verdict {
-        Verdict::Land => land(w, c, path, file, kv, &pr, &members),
-        Verdict::Abandon(why) => abandon(w, c, path, file, kv, &pr, &members, &why),
-    })
+    Some(abandon(w, c, path, file, kv, &pr, &members, &why))
 }
 
 /// Settles the batch only when its PR has ended: merged lands it, closed abandons it.
