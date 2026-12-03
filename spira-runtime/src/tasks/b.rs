@@ -492,7 +492,7 @@ pub mod kit {
         fn persisted(carry: &Self::Carry) -> Self::Carry {
             carry.clone()
         }
-        /// A probe that failed or timed out is asked again a cadence later: for a row whose probe is a write the store may refuse.
+        /// A probe that failed or timed out is asked again a cadence later: for a row whose probe is a write the store may refuse, or a period-less row whose failed read nothing else would wake.
         const RETRY_PROBE: bool = false;
         /// An observe `decide` refuses is asked again a cadence later.
         const RETRY_REFUSED: bool = false;
