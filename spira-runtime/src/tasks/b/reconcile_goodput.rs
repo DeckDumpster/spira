@@ -426,12 +426,53 @@ const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("phase"),
 
 /// A pass in flight is due at its deadline, which releases the lock; an idle observe is due when
 /// the snapshot's first freshness or horizon lapses.
-fn due_on(_: &Cfg, carry: &Carry, input: &Input<Snapshot>, _: u64) -> Option<u64> {
+fn due_on(_: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> {
     match (carry.phase, input) {
-        (Phase::Idle, Input::Observed(s)) => s.next_expiry_ms,
+        (Phase::Idle, Input::Observed(s)) => s.next_expiry_ms.filter(|at| *at > now_ms),
         (Phase::Idle, _) => None,
         _ => carry.deadline_at,
     }
 }
 
 super::hosted!(ReconcileGoodput, extra = { const RETRY_PROBE: bool = true; fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> { due_on(cfg, carry, input, now_ms) } }, failure = super::kit::plain_failure);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tasks::b::kit::testing::{fired_at, rig_by_wake};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const SET: &[(&str, &str)] = &[(CADENCE_KEY, "60"), (PASS_TIMEOUT_KEY, "300"), (SHADOW_KINDS_KEY, ""), (DEADMAN_KEY, "600")];
+
+    fn cfg() -> Cfg {
+        SET.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    fn quiet(next_expiry_ms: Option<u64>) -> Snapshot {
+        Snapshot { section_snapshot: serde_json::json!({"sections": [], "intents": []}), next_expiry_ms, ..Snapshot::default() }
+    }
+
+    #[test_id(twinicj)]
+    #[test]
+    fn the_first_freshness_or_horizon_to_lapse_in_the_snapshot_runs_the_observe_then_and_not_before() {
+        let first = AtomicBool::new(true);
+        let mut rig = rig_by_wake::<ReconcileGoodput>(SET, move |_| serde_json::to_string(&quiet(first.swap(false, Ordering::SeqCst).then_some(500_000))).map_err(|e| e.to_string()));
+        rig.advance(499_999).unwrap();
+        assert_eq!(fired_at::<ReconcileGoodput>(&rig), [0]);
+        rig.advance(1).unwrap();
+        assert_eq!(fired_at::<ReconcileGoodput>(&rig), [0, 500_000]);
+        rig.advance(3_600_000).unwrap();
+        assert_eq!(fired_at::<ReconcileGoodput>(&rig).len(), 2, "an answer with nothing left to lapse arms nothing");
+    }
+
+    #[test_id(trjkieh)]
+    #[test]
+    fn a_pass_entering_locking_is_due_at_its_deadline() {
+        let halted = Snapshot { halted: true, ..quiet(None) };
+        let input = Input::Observed(halted);
+        let (next, _) = decide(&cfg(), &Carry::default(), &input, 10_000).unwrap();
+        assert_eq!((next.phase, next.deadline_at), (Phase::Locking, Some(310_000)));
+        assert_eq!(due_on(&cfg(), &next, &input, 10_000), Some(310_000));
+        assert_eq!(due_on(&cfg(), &Carry::default(), &Input::Observed(quiet(Some(5_000))), 10_000), None, "an expiry already past is not armed");
+    }
+}

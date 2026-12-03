@@ -558,3 +558,69 @@ fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Opt
 }
 
 super::hosted!(ReconcileHeimdall, extra = { const RETRY_PROBE: bool = true; fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> { due_on(cfg, carry, input, now_ms) } }, failure = super::kit::plain_failure);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tasks::b::kit::testing::{fired_at, rig_by_wake};
+
+    const SET: &[(&str, &str)] = &[
+        (CADENCE_KEY, "60"),
+        ("SPIRA_HEIMDALL_CONFIRM", "2"),
+        ("SPIRA_HEIMDALL_CLEAR", "2"),
+        ("SPIRA_HEIMDALL_REFRESH", "3600"),
+        ("SPIRA_HEIMDALL_PASS_STALE", "600"),
+        ("SPIRA_HEIMDALL_MIRROR_STALE", "3600"),
+        ("SPIRA_HEIMDALL_STILL_SECS", "300"),
+    ];
+
+    fn cfg() -> Cfg {
+        SET.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    fn snap(json: &str) -> Snapshot {
+        serde_json::from_str(json).unwrap()
+    }
+
+    fn due(snap: Snapshot, now_ms: u64) -> Option<u64> {
+        due_on(&cfg(), &Carry::default(), &Input::Observed(snap), now_ms)
+    }
+
+    #[test_id(ta48q80)]
+    #[test]
+    fn a_condition_seen_once_is_confirmed_at_first_sight_plus_a_cadence_with_no_tick_between() {
+        let answer = r#"{"db_reachable":true,"mirror_missing":true,"sentinel":{"armed":true}}"#;
+        let mut rig = rig_by_wake::<ReconcileHeimdall>(SET, move |_| Ok(answer.into()));
+        rig.advance(59_999).unwrap();
+        assert_eq!(fired_at::<ReconcileHeimdall>(&rig), [0]);
+        rig.advance(1).unwrap();
+        assert_eq!(fired_at::<ReconcileHeimdall>(&rig), [0, 60_000], "the second sighting confirmed it");
+        rig.advance(3_000_000).unwrap();
+        assert_eq!(fired_at::<ReconcileHeimdall>(&rig), [0, 60_000], "a raised condition owes nothing before its refresh");
+        rig.advance(660_000 + 1_000).unwrap();
+        assert_eq!(fired_at::<ReconcileHeimdall>(&rig).len(), 3, "the refresh came an interval after the raise");
+    }
+
+    #[test_id(tp5wjlc)]
+    #[test]
+    fn the_sentinel_a_mirror_and_a_still_builder_each_arm_the_second_they_would_cross_their_bound() {
+        let overdue = snap(r#"{"db_reachable":true,"sentinel":{"armed":true,"next_due_ms":1000000}}"#);
+        assert_eq!(due(overdue, 1_000), Some((1_000 + 600 + 1) * 1_000));
+        let mirror = snap(r#"{"db_reachable":true,"mirror_age_secs":100}"#);
+        assert_eq!(due(mirror, 1_000_000), Some((1_000 - 100 + 3_600 + 1) * 1_000));
+        let still = snap(r#"{"db_reachable":true,"stills":[{"bead":"sp-x","command":"c","since":500,"command_secs":9}]}"#);
+        assert_eq!(due(still, 1_000), Some((500 + 300 + 1) * 1_000));
+        let halted = snap(r#"{"db_reachable":true,"world_halted":true,"sentinel":{"armed":true,"next_due_ms":1000000}}"#);
+        assert_eq!(due(halted, 1_000), None, "a halted world judges no sentinel");
+    }
+
+    #[test_id(t3cq9gm)]
+    #[test]
+    fn an_unreachable_store_and_an_unsettled_broker_outage_are_asked_again_a_cadence_later() {
+        assert_eq!(due(snap(r#"{"db_reachable":false}"#), 5_000), Some(65_000));
+        let down = Carry { broker: heimdall::broker::Outage { down_since: Some(1), ..Default::default() }, ..Carry::default() };
+        let seen = Input::Observed(snap(r#"{"db_reachable":true,"broker":{"Down":"x"}}"#));
+        assert_eq!(due_on(&cfg(), &down, &seen, 5_000), Some(65_000));
+        assert_eq!(due(snap(r#"{"db_reachable":true}"#), 5_000), None);
+    }
+}

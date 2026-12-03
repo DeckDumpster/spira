@@ -557,3 +557,26 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod due_tests {
+    use super::*;
+    use crate::tasks::b::kit::testing::{booted, by_wake, fired_at};
+
+    const SET: &[(&str, &str)] = &[(CADENCE_KEY, "60")];
+
+    #[test_id(tyvxp24)]
+    #[test]
+    fn an_ask_still_open_after_its_check_is_checked_again_a_cadence_later_and_none_open_arms_nothing() {
+        let open = r#"{"asks":[{"id":"sp-a","works":[],"cmd":"false"}]}"#;
+        let check = r#"{"id":"sp-a","rc":1,"output":""}"#;
+        let mut rig = booted::<AsksVerify>(by_wake::<AsksVerify>(1, SET).double(OBSERVE, move |_| Ok(open.into())).double(CHECK, move |_| Ok(check.into())));
+        rig.advance(59_999).unwrap();
+        assert_eq!(fired_at::<AsksVerify>(&rig), [0]);
+        rig.advance(1).unwrap();
+        assert_eq!(fired_at::<AsksVerify>(&rig), [0, 60_000]);
+        let mut idle = booted::<AsksVerify>(by_wake::<AsksVerify>(1, SET).double(OBSERVE, |_| Ok(r#"{"asks":[]}"#.into())));
+        idle.advance(3_600_000).unwrap();
+        assert_eq!(fired_at::<AsksVerify>(&idle), [0]);
+    }
+}

@@ -254,7 +254,7 @@ pub static TASKS: &[Task] = &[
         boot: IncidentAlarms::boot,
         cadence_ms: cadence_ms::<IncidentAlarms>,
         files: alarms_files, units: |_| vec![],
-        period: None,
+        period: Some(cadence_ms::<IncidentAlarms>), // the off-box heartbeat GET has no event source
         effects: incident_alarms::EFFECTS,
         runners: &[
             (incident_alarms::OBSERVE, |e, _, s| incident_alarms::observe_with(&lc(e), &e.world.run_dir, &s.input, now_ms())),
@@ -825,15 +825,25 @@ pub mod kit {
             crate::tasks::a::kit::assert_boot_matches_an_unstopped_run(make, || handler::<T>(set).registration(), T::SPEC.stream, EventKind::new(T::SPEC.tick, FIRE));
         }
 
-        /// A rig on `T` as its row runs it: no period, the registration's `min_gap_ms` the cadence, the
-        /// engine's sweep on, and the observe probe answered by `answer`; booted.
-        pub fn rig_by_wake<T: Stub>(seed: u64, set: &[(&str, &str)], answer: impl Fn(&str) -> Result<String, String> + Send + Sync + 'static) -> TaskRig {
+        /// A rig on `T` as its row runs it, not yet booted: its row's prefixes, no period, the
+        /// registration's `min_gap_ms` the cadence, the engine's sweep on.
+        pub fn by_wake<T: Stub>(seed: u64, set: &[(&str, &str)]) -> TaskRig {
             let h = handler::<T>(set);
-            let wake = runtime::Wake { period_ms: None, min_gap_ms: h.cadence().first_ms(), ..Default::default() };
-            let mut r = TaskRig::new(seed, h.registration().with_wake(wake)).unwrap().with_sweep().double(T::SPEC.probe, answer);
+            let reads = crate::tasks::all().find(|t| t.name == T::SPEC.name).map(|t| t.reads.prefixes().to_vec()).unwrap_or_default();
+            let wake = runtime::Wake { reads, period_ms: None, min_gap_ms: h.cadence().first_ms(), ..Default::default() };
+            TaskRig::new(seed, h.registration().with_wake(wake)).unwrap().with_sweep()
+        }
+
+        /// `r` after `T`'s boot tick.
+        pub fn booted<T: Stub>(mut r: TaskRig) -> TaskRig {
             let (_, stream, kind) = boot::<T>();
             r.tick(stream, kind).unwrap();
             r
+        }
+
+        /// [`by_wake`], booted, its observe probe answered by `answer`.
+        pub fn rig_by_wake<T: Stub>(set: &[(&str, &str)], answer: impl Fn(&str) -> Result<String, String> + Send + Sync + 'static) -> TaskRig {
+            booted::<T>(by_wake::<T>(1, set).double(T::SPEC.probe, answer))
         }
 
         /// Tells the rig the store moved under `key`.
@@ -920,8 +930,9 @@ pub mod kit {
             super::super::TASKS.iter().collect()
         }
 
+        /// Runs by any wake but the clock's.
         fn runs(e: &runtime::Engine) -> u64 {
-            e.status().tasks.iter().flat_map(|t| t.runs_by_wake.values()).sum()
+            e.status().tasks.iter().flat_map(|t| t.runs_by_wake.iter().filter(|(wake, _)| *wake != "timer").map(|(_, n)| n)).sum()
         }
 
         /// A rig of `row` alone, as production wakes it, whose effects all answer with an empty success.
@@ -937,8 +948,10 @@ pub mod kit {
         fn an_idle_hour_of_family_b_runs_none_of_its_observes() {
             use runtime::Executor;
             let s = crate::settings::fixture();
-            let rows = b_rows();
-            assert_eq!(rows.len(), 8);
+            let rows: Vec<&Task> = b_rows().into_iter().filter(|row| row.period.is_none()).collect();
+            let kept: Vec<&str> = b_rows().iter().filter(|row| row.period.is_some()).map(|row| row.name).collect();
+            assert_eq!(kept, [crate::tasks::b::incident_alarms::NAME], "only the row with an event-less duty keeps a period");
+            assert_eq!(rows.len(), 7);
             let regs: Vec<runtime::Registration> = rows.iter().map(|row| crate::waking(row, &s, (row.build)(&s))).collect();
             let clock = runtime::ports::VirtualClock::new(0);
             let changes = std::sync::Arc::new(runtime::changes::ScriptedChanges::default());
@@ -976,6 +989,11 @@ pub mod kit {
             let s = crate::settings::fixture();
             for row in b_rows() {
                 let causes: Vec<(String, bool)> = row.reads.prefixes().iter().map(|p| (format!("{p}x"), false)).chain((row.files)(&s).iter().map(|f| (f.display().to_string(), true))).collect();
+                if row.period.is_some() {
+                    let wake = crate::waking(row, &s, (row.build)(&s)).wake.expect("every row has a wake");
+                    assert_eq!((wake.reads.len(), wake.files.len()), (row.reads.prefixes().len(), (row.files)(&s).len()), "{}: its period runs it anyway, so its causes are judged by what its wake declares", row.name);
+                    continue;
+                }
                 for (cause, is_file) in causes {
                     let mut r = row_rig(row, &s);
                     let before = runs(r.engine());

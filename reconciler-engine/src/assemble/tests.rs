@@ -62,3 +62,25 @@ mod verb {
         assert!(v.snapshot().unwrap_err().contains("cannot tell: down"));
     }
 }
+
+#[test_id(tm5dn4p)]
+#[test]
+fn the_next_expiry_is_the_first_freshness_or_unacknowledged_horizon_still_to_lapse() {
+    let section = json!({ "section": {
+        "apiVersion": "spira/v1", "kind": "Probe",
+        "metadata": { "name": "p", "owner": "probe", "observedAt": NOW, "target_latency": "5m", "max_age": "15m" },
+        "status": { "observedGeneration": 0 },
+    }});
+    let intent = |ack: Value| json!({ "key": "intents/Probe/p/1", "mod_rev": 2, "intent": {
+        "id": "1", "action": "a", "target": "knobs/Probe/p/a", "from": 0, "to": 1, "moves": "depth",
+        "baseline": 3.0, "expected_effect": -1.0, "horizon": "10m", "addresses": ["Deep"],
+        "taken_at": NOW, "by": { "pass": "1", "lock_token": "1.0" }, "ack": ack,
+    }});
+    let acked = json!({ "at": NOW, "result": "applied", "observed_rev": 3 });
+    let both = snap(vec![section.clone()], vec![intent(Value::Null)], Value::Null);
+    assert_eq!(next_expiry_ms(&both, T0), Some(T0 + 601_000), "the horizon lapses before the freshness");
+    let fresh_only = snap(vec![section.clone()], vec![intent(acked)], Value::Null);
+    assert_eq!(next_expiry_ms(&fresh_only, T0), Some(T0 + 901_000), "an acknowledged intent has no horizon to lapse");
+    assert_eq!(next_expiry_ms(&fresh_only, T0 + 901_000), None, "a lapse already past is no wake");
+    assert_eq!(next_expiry_ms(&snap(vec![], vec![], Value::Null), T0), None);
+}

@@ -610,3 +610,60 @@ mod tests {
         assert_eq!(reports_of(&reply), vec![]);
     }
 }
+
+#[cfg(test)]
+mod due_tests {
+    use super::*;
+    use crate::tasks::b::kit::testing::{booted, by_wake, fired_at};
+
+    const SET: &[(&str, &str)] = &[(CADENCE_KEY, "60")];
+
+    #[test_id(tc00hmm)]
+    #[test]
+    fn a_step_that_failed_is_planned_again_a_cadence_later() {
+        let reply = r#"{"replies":[{"key":"m1","actor":"a","para":"p","orig":{"bead":"sp-q","kind":"note","subject":"s"}}],"unread":{}}"#;
+        let mut rig = booted::<MailReconcile>(by_wake::<MailReconcile>(1, SET).double(OBSERVE, move |_| Ok(reply.into())));
+        rig.advance(59_999).unwrap();
+        assert_eq!(fired_at::<MailReconcile>(&rig), [0]);
+        rig.advance(1).unwrap();
+        assert_eq!(fired_at::<MailReconcile>(&rig), [0, 60_000], "the note failed at 0 and was planned again at 0 + a cadence");
+    }
+
+    #[test_id(tl46ims)]
+    #[test]
+    fn only_a_failed_or_lost_step_arms_a_time() {
+        let cfg: Cfg = SET.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let outcome = |effect: &str, ok| Input::Outcome { effect: effect.into(), ok, body: String::new() };
+        assert_eq!(due_on(&cfg, &Carry::default(), &outcome(NOTE, false), 1_000), Some(61_000));
+        assert_eq!(due_on(&cfg, &Carry::default(), &outcome(NOTE, true), 1_000), None);
+        assert_eq!(due_on(&cfg, &Carry::default(), &outcome(MARK, false), 1_000), None, "a ledger mark that failed is not a step");
+        assert_eq!(due_on(&cfg, &Carry::default(), &outcome(PUBLISH, false), 1_000), None);
+    }
+
+    #[test_id(tpzm6qf)]
+    #[test]
+    fn a_reply_landing_in_a_mailbox_that_is_not_a_reader_wakes_the_row() {
+        let scratch = testkit::TempDir::new("mail-reconcile-wake");
+        let root = scratch.path().to_path_buf();
+        std::fs::create_dir_all(root.join("other/new")).unwrap();
+        std::fs::create_dir_all(root.join("concierge/new")).unwrap();
+        let mut s = crate::settings::fixture();
+        s.world.mail = root.clone();
+        s.task_config.insert(READERS_KEY.into(), "concierge".into());
+        let row = crate::tasks::all().find(|t| t.name == NAME).unwrap();
+        let watched = (row.files)(&s);
+        for want in [root.clone(), root.join("other/new"), root.join("other/cur"), root.join("concierge/new")] {
+            assert!(watched.contains(&want), "{want:?} is not watched: {watched:?}");
+        }
+        let mut rig = row.effects.iter().fold(runtime::taskrig::TaskRig::new(1, crate::waking(row, &s, (row.build)(&s))).unwrap().with_sweep(), |r, e| r.double(e, |_| Ok(String::new())));
+        let (_, stream, kind) = (row.boot)();
+        rig.tick(stream, kind).unwrap();
+        let before = rig.engine().status().tasks[0].runs_by_wake.values().sum::<u64>();
+        let reply = root.join("other/new/m1");
+        std::fs::write(&reply, "x").unwrap();
+        rig.deliver_files(&[reply.to_str().unwrap()]).unwrap();
+        rig.advance(120_000).unwrap();
+        let after = rig.engine().status().tasks[0].runs_by_wake.values().sum::<u64>();
+        assert_eq!(after - before, 1, "a reply in a mailbox outside SPIRA_MAIL_READERS must wake the row once");
+    }
+}

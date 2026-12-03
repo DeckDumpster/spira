@@ -561,3 +561,42 @@ fn due_on(cfg: &Cfg, _: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<
 }
 
 super::hosted!(IncidentSettle, extra = { const RETRY_PROBE: bool = true; fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> { due_on(cfg, carry, input, now_ms) } }, failure = super::kit::plain_failure);
+
+#[cfg(test)]
+mod due_tests {
+    use super::*;
+    use crate::tasks::b::kit::testing::{fired_at, rig_by_wake};
+
+    const SET: &[(&str, &str)] = &[(CADENCE_KEY, "60")];
+
+    fn cfg() -> Cfg {
+        SET.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    fn incident(landing: Landing, detector: Detector) -> Snapshot {
+        Snapshot { incidents: vec![Inc { id: "sp-i".into(), fixes: vec![Fix { id: "sp-f".into(), state: "LANDED".into(), landing, by: None }], detector, ..Inc::default() }] }
+    }
+
+    #[test_id(tngs29e)]
+    #[test]
+    fn an_incident_waiting_on_a_fix_not_yet_in_the_release_is_looked_at_a_cadence_later() {
+        let waiting = serde_json::to_string(&incident(Landing::OnBase("abc".into()), Detector::NoProbe)).unwrap();
+        let mut rig = rig_by_wake::<IncidentSettle>(SET, move |_| Ok(waiting.clone()));
+        rig.advance(59_999).unwrap();
+        assert_eq!(fired_at::<IncidentSettle>(&rig), [0]);
+        rig.advance(1).unwrap();
+        assert_eq!(fired_at::<IncidentSettle>(&rig), [0, 60_000]);
+    }
+
+    #[test_id(t48vbig)]
+    #[test]
+    fn only_a_waiting_incident_or_a_failed_write_arms_a_time() {
+        let observed = |s| due_on(&cfg(), &Carry::default(), &Input::Observed(s), 1_000);
+        assert_eq!(observed(incident(Landing::InForce("a".into()), Detector::Firing("d".into()))), Some(61_000));
+        assert_eq!(observed(incident(Landing::InForce("a".into()), Detector::Quiet)), None);
+        assert_eq!(observed(Snapshot::default()), None, "an idle world has no time armed");
+        let failed = Input::Outcome { effect: NOTE.into(), ok: false, body: "sp-i: x".into() };
+        assert_eq!(due_on(&cfg(), &Carry::default(), &failed, 2_000), Some(62_000));
+        assert_eq!(due_on(&cfg(), &Carry::default(), &Input::Outcome { effect: NOTE.into(), ok: true, body: String::new() }, 2_000), None);
+    }
+}
