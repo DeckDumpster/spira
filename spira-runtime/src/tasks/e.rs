@@ -42,7 +42,7 @@ pub static TASKS: &[Task] = &[
         e.watch_track(&s.input);
         watch_store_unit::observe(e.units.as_deref())
     }), (watch_store_unit::MAIL, |e, _, s| alert::send(e, &s.input))], keys: &[watch_store_unit::KEYS], build: |_| watch_store_unit::WatchStoreUnit::pinned().registration() },
-    Task { name: watch_throughput::NAME, reads: Reads::Only(&["lifecycle/", "batches/"]), plane: runtime::Plane::Work, signal: &[], boot: watch_throughput::WatchThroughput::boot, cadence_ms: |_| watch_throughput::CADENCE_MS, files: watch_throughput::files, units: |_| vec![], period: None, effects: watch_throughput::EFFECTS, runners: &[(watch_throughput::OBSERVE, |e, _, s| {
+    Task { name: watch_throughput::NAME, reads: Reads::Only(&["lifecycle/", "batches/", "deliveries/", "planning/"]), plane: runtime::Plane::Work, signal: &[], boot: watch_throughput::WatchThroughput::boot, cadence_ms: |_| watch_throughput::CADENCE_MS, files: watch_throughput::files, units: |_| vec![], period: None, effects: watch_throughput::EFFECTS, runners: &[(watch_throughput::OBSERVE, |e, _, s| {
         e.watch_track(&s.input);
         e.world.throughput_snapshot(&s.input)
     }), (watch_throughput::FILE, |_, _, s| watch_throughput::file(&s.input)), (watch_throughput::CLEAR, |e, _, s| e.world.clear_round_records(&s.input))], keys: &[watch_throughput::KEYS], build: |_| watch_throughput::WatchThroughput::pinned().registration() },

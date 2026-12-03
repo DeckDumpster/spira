@@ -41,7 +41,7 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: cockpit_tier_5s::NAME,
-        reads: Reads::Only(&["lifecycle/", "readiness/", "batches/", "planning/", "conditions/", "asks/", "mendings/", "landed/"]),
+        reads: Reads::Looks { wakes: &["lifecycle/", "readiness/", "batches/", "planning/", "conditions/", "asks/", "mendings/", "landed/", "deliveries/"], looks: &["locks/lifecycle/"] },
         plane: runtime::Plane::Work,
         signal: &[],
         boot: cockpit_tier_5s::CockpitTier5s::boot,
@@ -55,7 +55,7 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: cockpit_tier_60s::NAME,
-        reads: Reads::Only(&["lifecycle/", "readiness/", "batches/", "planning/", "asks/", "edges/", "stays/", "telemetry/sections/", "telemetry/reconciler/", "intents/", "knobs/"]),
+        reads: Reads::Looks { wakes: &["lifecycle/", "readiness/", "batches/", "planning/", "asks/", "edges/", "stays/", "telemetry/sections/", "telemetry/reconciler/", "intents/", "knobs/"], looks: &["locks/lifecycle/"] },
         plane: runtime::Plane::Work,
         signal: &[],
         boot: cockpit_tier_60s::CockpitTier60s::boot,

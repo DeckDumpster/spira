@@ -945,6 +945,18 @@ mod tests {
         assert_eq!(observes_after(1, "events/x"), 0, "a change under a look ran an observe");
     }
 
+    #[test_id(tmecds5)]
+    #[test]
+    fn the_throughput_and_cockpit_tier_rows_declare_what_they_read() {
+        let row = |name: &str| all().find(|t| t.name == name).unwrap().reads;
+        let throughput = row(e::watch_throughput::NAME);
+        assert_eq!((throughput.prefixes(), throughput.looks()), (&["lifecycle/", "batches/", "deliveries/", "planning/"][..], &[][..]));
+        let tier5 = row(g::cockpit_tier_5s::NAME);
+        assert_eq!((tier5.prefixes(), tier5.looks()), (&["lifecycle/", "readiness/", "batches/", "planning/", "conditions/", "asks/", "mendings/", "landed/", "deliveries/"][..], &["locks/lifecycle/"][..]));
+        let tier60 = row(g::cockpit_tier_60s::NAME);
+        assert_eq!((tier60.prefixes(), tier60.looks()), (&["lifecycle/", "readiness/", "batches/", "planning/", "asks/", "edges/", "stays/", "telemetry/sections/", "telemetry/reconciler/", "intents/", "knobs/"][..], &["locks/lifecycle/"][..]));
+    }
+
     #[test_id(ttk52oy)]
     #[test]
     fn the_watched_files_are_the_union_of_every_rows_declared_files_each_once() {
