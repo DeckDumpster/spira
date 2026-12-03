@@ -210,7 +210,7 @@ fn a_quiet_tick_of_each_task_that_read_the_store_every_tick_never_reaches_its_so
         assert!(claim.dependents_of(&["sp-a".to_string()]).unwrap().is_empty(), "readiness-dependents reads the edges into the changed beads");
         assert_eq!(claim.items_by_ids(&["sp-a".to_string()]).unwrap().len(), 1, "readiness-dependents reads the plan rows of the beads it judges");
         let real = hel::real::Real::minimal(dir.path().to_path_buf(), dir.path().join("run"), None);
-        spira_runtime::tasks::c::hel_reap_stale::observe(&real, &lc, dir.path()).expect("hel.reap_stale observes from the held rows");
+        spira_runtime::tasks::c::hel_reap_stale::observe(&real, &lc).expect("hel.reap_stale observes from the held rows");
     };
     tick();
     let first = store.asked.lock().unwrap().clone();

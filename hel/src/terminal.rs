@@ -31,7 +31,7 @@ pub enum Decision {
 
 /// `state`: the lifecycle state of the entry's name, None when no row exists. `is_git`: the
 /// entry is a git checkout. `age`: since the newest mtime beneath it. `held`: why a person or
-/// process is using it (keep marker, live cwd), which outranks every other reason to reap.
+/// process is using it (keep marker, live holder record), which outranks every other reason to reap.
 pub fn decide(name: &str, state: Option<&str>, is_git: bool, unsaved: Unsaved, age: Duration, max_age: Duration, held: Option<&'static str>) -> Decision {
     if name.starts_with('.') {
         return Decision::Keep("harness tree");
@@ -99,20 +99,11 @@ fn age_of(p: &Path) -> Duration {
         .unwrap_or_default()
 }
 
-/// A process whose working directory is `p` or inside it.
-fn has_live_cwd(p: &Path) -> bool {
-    let Ok(real) = std::fs::canonicalize(p) else { return false };
-    let Ok(rd) = std::fs::read_dir(system_paths::PROC) else { return false };
-    rd.filter_map(|e| e.ok())
-        .filter(|e| e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()))
-        .any(|e| std::fs::read_link(e.path().join("cwd")).is_ok_and(|c| c.starts_with(&real)))
-}
-
-fn held_by(p: &Path) -> Option<&'static str> {
+fn held_by(run: &Path, name: &str, p: &Path) -> Option<&'static str> {
     if std::fs::symlink_metadata(p.join(KEEP_MARKER)).is_ok() {
         Some("keep marker")
-    } else if has_live_cwd(p) {
-        Some("a process has its cwd inside")
+    } else if crate::reap::holder_alive(run, name) {
+        Some("a live holder record")
     } else {
         None
     }
@@ -147,6 +138,7 @@ pub fn names(w: &dyn World) -> Result<Vec<String>, String> {
 /// holder or a live row is not asked about git: `repo` is None, `unsaved` Unknown, `age` zero.
 pub fn scan(w: &dyn World, states: &HashMap<String, String>) -> Result<Vec<EntryScan>, String> {
     let root = w.worktrees();
+    let run = root.parent().map(Path::to_path_buf).unwrap_or_default();
     Ok(names(w)?
         .into_iter()
         .map(|name| {
@@ -157,7 +149,7 @@ pub fn scan(w: &dyn World, states: &HashMap<String, String>) -> Result<Vec<Entry
             if name.starts_with('.') {
                 return kept(None, Duration::ZERO);
             }
-            let held = held_by(&path);
+            let held = held_by(&run, &name, &path);
             if held.is_some() {
                 return kept(held, Duration::ZERO);
             }

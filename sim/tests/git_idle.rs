@@ -384,7 +384,7 @@ fn the_stale_reaper_asks_git_only_about_a_tree_its_cheap_rules_leave_undecided()
         if t == marks[1] {
             let lc = spira_store::lc_call::LcClient::configured().unwrap();
             let real = task::world(&f.effects.world.run_dir, f.release.to_str().unwrap(), &lc).unwrap();
-            snapshot = task::observe(&real, &lc, &f.proc_root).unwrap();
+            snapshot = task::observe(&real, &lc).unwrap();
             let after_first = logged(&f).len();
             for id in ["sp-open01", "sp-merged01"] {
                 git(&f.local, &["worktree", "remove", "--force", root.join(id).to_str().unwrap()], 1);
@@ -393,7 +393,7 @@ fn the_stale_reaper_asks_git_only_about_a_tree_its_cheap_rules_leave_undecided()
             git(&f.local, &["worktree", "add", "-q", "--detach", detached.to_str().unwrap(), "local/main"], 1);
             age(&detached, std::time::Duration::from_secs(3 * 3600));
             f.checkout_rows.lock().unwrap().push(("sp-detach01".into(), "READY".into()));
-            decided_snapshot = task::observe(&real, &lc, &f.proc_root).unwrap();
+            decided_snapshot = task::observe(&real, &lc).unwrap();
             at.push((after_first, logged(&f).len()));
         }
     });
