@@ -1803,7 +1803,7 @@ pub(crate) mod in_process_tests {
         cfg.deadman_secs = deadman_secs;
         if let Some(late) = overdue {
             let socket = run.join("g.sock");
-            scheduler_saying(&socket, format!(r#"{{"tasks":[{{"name":"reconcile.goodput","next_due_at":{}}}]}}"#, (now_s() - late) * 1000));
+            scheduler_saying(&socket, format!(r#"{{"tasks":[{{"name":"reconcile.goodput","next_due_at":{}}}]}}"#, if late < 0 { "null".to_string() } else { ((now_s() - late) * 1000).to_string() }));
             cfg.scheduler_socket = socket.display().to_string();
         }
         let loom = Arc::new(Loom::new(cfg));
@@ -1827,6 +1827,20 @@ pub(crate) mod in_process_tests {
         let ((_, api), (_, page)) = goodput_routes(Some(&snap), 900, Some(500)).await;
         assert_eq!(serde_json::from_str::<Value>(&api).unwrap()["stale"], json!(false), "the same wake is current against a 900s deadman");
         assert!(page.contains("GOODPUT 3.2/day of 5"), "{page}");
+    }
+
+    #[test_id(trfvqxb)]
+    #[tokio::test]
+    async fn an_old_pass_record_is_current_when_the_task_is_owed_no_wake_and_unjudged_when_the_scheduler_is_silent() {
+        let at = now_s() - 500;
+        let snap = format!("SP_GP_RATE='3.2'\nSP_GP_PASS_AT='{at}'\nSP_GP_BINDING='-'\nSP_GP_SEC_N='0'\n");
+        let ((_, api), _) = goodput_routes(Some(&snap), 300, Some(-1)).await;
+        let v: Value = serde_json::from_str(&api).unwrap();
+        assert_eq!(v["stale"], json!(false), "{api}");
+        assert!(v["top"].to_string().contains("pass 500s") || v["top"].to_string().contains("pass 501s"), "{api}");
+        let ((_, api), _) = goodput_routes(Some(&snap), 300, None).await;
+        let v: Value = serde_json::from_str(&api).unwrap();
+        assert!(v["stale"] == json!(false) && v["top"].to_string().contains("wake ?"), "{api}");
     }
 
     /// A control socket answering every request with `reply`, as the scheduler frames it.

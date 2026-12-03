@@ -259,6 +259,7 @@ mod tests {
         let reply = format!(r#"{{"tasks":[{{"name":"cockpit-tier-5s","next_due_at":{}}},{{"name":"sentinel-pass","last_fired_at":{}}}]}}"#, (NOW - 3) * 1000, (NOW - 40) * 1000);
         let (content, age) = with_scheduler("SP_AT='1000000000'\n", Some(&reply), NOW);
         assert_eq!(age, Some(3));
+        assert!(content.contains("SP_GP_OVERDUE='?'"), "no goodput row in the reply: {content}");
         let idle = r#"{"tasks":[{"name":"cockpit-tier-5s","next_due_at":null,"last_fired_at":1}]}"#;
         assert_eq!(with_scheduler("", Some(idle), NOW).1, Some(0), "a writer owed no wake is idle, not late");
         assert_eq!(crate::health::model::Snapshot::parse_at(&content, NOW).get("SP_SENTINEL_AGE"), Some("40"));
