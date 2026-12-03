@@ -50,9 +50,9 @@ pub struct Rebuild {
     pub watchd_bin: String,
 }
 
-/// Does the pane's process tree carry `--append-system-prompt`, or is it a client of the
-/// concierge's own socket (`tmux -L <socket> attach`)? Read directly from `/proc`, never via
-/// `pgrep -f`.
+/// Does the pane process or its immediate children (its own children lists) carry
+/// `--append-system-prompt`, or is it a client of the concierge's own socket
+/// (`tmux -L <socket> attach`)? Read directly from `/proc`, never via `pgrep -f`.
 pub fn pane_has_brief(pid: i32, concierge_socket: &str) -> bool {
     let mut candidates = vec![pid];
     candidates.extend(procfs::children_of(pid));

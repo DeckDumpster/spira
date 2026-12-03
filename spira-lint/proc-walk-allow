@@ -3,6 +3,7 @@
 #
 # SHRINK-ONLY. A line leaves when its file asks a unit, a lease, the lock record or a state
 # transition instead; nothing is ever added for a NEW walk (law-nothing-scans-the-process-table).
+# The wedged-server look (a stall event): only listening_socket_holder and descendant_count walk.
 cockpit/ops/src/procfs.rs
 doctor/src/real.rs
 gate/src/real.rs

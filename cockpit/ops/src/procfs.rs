@@ -48,9 +48,10 @@ pub fn all_pids() -> Vec<i32> {
     out
 }
 
-/// The immediate children of `pid` (what `pgrep -P <pid>` prints), from a fresh `/proc` scan.
+/// The immediate children of `pid` (what `pgrep -P <pid>` prints), from the pid's own
+/// `task/<tid>/children` lists, not a scan of the process table.
 pub fn children_of(pid: i32) -> Vec<i32> {
-    all_pids().into_iter().filter(|&p| ppid(p) == Some(pid)).collect()
+    spira_config::bounded::children(pid as u32).into_iter().map(|c| c as i32).collect()
 }
 
 /// How many currently-running processes have `root` anywhere in their ancestor chain. The
@@ -105,6 +106,18 @@ mod tests {
         // pid 1 always exists on a real kernel; this just proves the function does not
         // panic either way (permission may or may not be granted in a test sandbox).
         let _ = cmdline(1);
+    }
+
+    #[test_id(ts3bz9q)]
+    #[test]
+    fn children_of_reads_only_the_pids_own_task_files() {
+        let tasks = || fs::read_dir(format!("{}/self/task", system_paths::PROC)).unwrap().count() as u64;
+        let ceiling = tasks();
+        let before = runtime::ports::thread_read_calls().expect("thread io is readable");
+        let _ = children_of(std::process::id() as i32);
+        let reads = runtime::ports::read_calls_since(before).unwrap();
+        let ceiling = ceiling.max(tasks());
+        assert!(reads <= ceiling, "{reads} reads for {ceiling} tasks: more than the pid's own task files");
     }
 
     #[test_id(t642fw2)]
