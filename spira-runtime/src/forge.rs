@@ -28,13 +28,13 @@ pub struct Forge {
     pub gh_config_dir: String,
     pub gh: String,
     pub metrics_endpoint: Option<String>,
-    pub(crate) fetched: FetchedToken,
+    pub fetched: FetchedToken,
 }
 
 /// The token `gh auth token` last answered, shared by every clone of a `Forge`. Always equal
 /// to another, and prints nothing, so it changes neither `Forge`'s equality nor its `Debug`.
 #[derive(Clone, Default)]
-pub(crate) struct FetchedToken(Arc<Mutex<Option<String>>>);
+pub struct FetchedToken(Arc<Mutex<Option<String>>>);
 
 impl PartialEq for FetchedToken {
     fn eq(&self, _: &Self) -> bool {
@@ -385,6 +385,7 @@ impl Forge {
         if !self.token.is_empty() {
             return Ok(self.token.clone());
         }
+        // Held across the fetch so threads that miss together run `gh` once.
         let mut kept = self.fetched.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(token) = kept.as_ref() {
             return Ok(token.clone());
@@ -428,7 +429,7 @@ impl Forge {
                 Err(ureq::Error::Status(status, r)) => {
                     let rate = rate_of(&r);
                     let mut body = String::new();
-                    r.into_reader().take(16 << 20).read_to_string(&mut body).map_err(|e| e.to_string())?;
+                    let _ = r.into_reader().take(16 << 20).read_to_string(&mut body);
                     Ok(Reply { status, etag: None, rate, body })
                 }
                 Err(e) => Err(e.to_string()),
@@ -877,12 +878,41 @@ pub(crate) mod tests {
     fn a_second_401_is_returned_as_the_failure() {
         let (status, fetches, sent) = run_authorized(&["old", "new"], vec![reply(401, None, None, ""), reply(401, None, None, "")]);
         assert_eq!((status, fetches, sent.len()), (401, 2, 2));
-        let got = conditional_get("refuse-api", "http://refuse-api/p", "/p", "c", 1_000, None, |_| reply(401, None, None, ""));
+        let forge = Forge::default();
+        let got = conditional_get("refuse-api", "http://refuse-api/p", "/p", "c", 1_000, None, |_| { // not a path: API route
+            authorized(|| forge.credential_or_fetch(|| Ok("old".into())), |t| forge.forget_credential(t), |_| reply(401, None, None, ""))
+        });
         let (why, outcome) = got.err().expect("failed");
         assert!(why.contains("status code 401") && outcome == api_budget::FAILED, "{why}");
     }
 
-    #[test_id(t2wntpx)]
+    #[test_id(tdvusr7)]
+    #[test]
+    fn a_refused_cached_token_is_forgotten_and_the_retry_carries_the_fresh_one() {
+        let forge = Forge::default();
+        forge.credential_or_fetch(|| Ok("old".into())).unwrap();
+        let (fetches, sent) = (std::cell::Cell::new(0), std::cell::RefCell::new(vec![]));
+        let mut replies = vec![reply(200, None, None, "[]"), reply(401, None, None, "")];
+        let got = authorized(
+            || forge.credential_or_fetch(|| { fetches.set(fetches.get() + 1); Ok("new".into()) }),
+            |t| forge.forget_credential(t),
+            |t| { sent.borrow_mut().push(t.to_string()); replies.pop().unwrap() },
+        );
+        assert_eq!((got.unwrap().status, fetches.get(), sent.into_inner()), (200, 1, vec!["old".to_string(), "new".to_string()]));
+        forge.forget_credential("stale");
+        assert_eq!(forge.credential_or_fetch(|| Err("must not fetch".into())).unwrap(), "new");
+    }
+
+    #[test_id(tpwytm8)]
+    #[test]
+    fn a_static_token_is_never_replaced_by_a_refusal() {
+        let forge = Forge { token: "static".into(), ..Forge::default() };
+        let sent = std::cell::Cell::new(0);
+        let got = authorized(|| forge.credential_or_fetch(|| Err("must not fetch".into())), |t| forge.forget_credential(t), |_| { sent.set(sent.get() + 1); reply(401, None, None, "") });
+        assert_eq!((got.unwrap().status, sent.get()), (401, 1));
+    }
+
+    #[test_id(toinbj3)]
     #[test]
     fn a_403_naming_bad_credentials_refetches_and_a_rate_limit_403_does_not() {
         let (status, fetches, sent) = run_authorized(&["old", "new"], vec![reply(403, None, None, r#"{"message":"Bad credentials"}"#), reply(200, None, None, "[]")]);
