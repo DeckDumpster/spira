@@ -12,7 +12,6 @@ use runtime::ports::Clock;
 use runtime::sources::UnitRanSource;
 use runtime::units::{RanOutput, UnitCompletions, UnitRan, Wake};
 
-use crate::tasks::g::cockpit_ensure;
 use crate::tasks::g::unit_ran::NAME;
 
 /// How often the source drains a backend that has no wake to wait on, and retries a failed drain.
@@ -42,7 +41,6 @@ impl UnitCompletions for Counted {
         if !ended.is_empty() {
             cockpit_collect::probes::inputs::units_moved();
         }
-        ended.iter().for_each(|(ran, _)| cockpit_ensure::unit_ended(&ran.handle.name));
         Ok(ended)
     }
 }
@@ -81,11 +79,6 @@ mod tests {
         drop(rx);
         h.await.unwrap();
         assert!(cockpit_collect::probes::inputs::units_count() > before);
-        let asked = || cockpit_ensure::with_ended(cockpit_ensure::Ask::default()).scan;
-        cockpit_ensure::unit_ended("planted.other.service");
-        assert!(!asked());
-        cockpit_ensure::unit_ended(cockpit_ensure::UNIT);
-        assert!(asked() && !asked());
     }
 
     #[test_id(tnnols7)]

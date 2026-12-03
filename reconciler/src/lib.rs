@@ -3771,9 +3771,9 @@ mod tests {
 
     /// What real tmux prints for the change hooks under `run`, all but `without` set.
     fn hook_listing(run: &Path, without: &str) -> String {
-        ["session-closed", "session-renamed", "window-unlinked", "after-set-option", "window-layout-changed"]
+        cockpit_hooks::HOOKS
             .iter()
-            .map(|h| if *h == without { format!("{h}\n") } else { format!("{h}[0] run-shell -b \"touch {}/cockpit.moved\"\n", run.display()) })
+            .map(|(h, _)| if *h == without { format!("{h}\n") } else { format!("{h}[0] run-shell -b \"touch {}/cockpit.moved\"\n", run.display()) })
             .collect()
     }
 

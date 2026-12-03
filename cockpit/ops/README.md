@@ -94,15 +94,17 @@ Units and callers: `cockpit.sh` runs `rebuild` and `layout ensure`. `systemd/coc
 
 | Observed | Source |
 |---|---|
-| The tmux server processes, their direct children, and the tmux client processes, each by pid and start time | `/proc/<pid>/stat`, matched on process name |
+| The tmux server socket: inode and change time, none when a connect is refused | `<TMUX_TMPDIR or /tmp>/tmux-<uid>/default` |
+| The change stamp's modification time | `<run>/cockpit.moved` |
 | Whether the down marker exists | `<run>/cockpit.down` |
 | The modification times of two binaries | `<release>/bin/lc-view` and `<release>/bin/layout` |
 | Six configuration values | `COCKPIT_RIGHT_PCT`, `COCKPIT_BOTTOM_PCT`, `COCKPIT_MAIL`, `COCKPIT_MOUSE`, `COCKPIT_CLIPBOARD`, `COCKPIT_CLIENT_IDLE_SECS` |
 
 It starts the unit on its first tick, when that observation differs from the one the last start ran
 against, or when the last start is older than `COCKPIT_CLIENT_IDLE_SECS` (never when that is 0). A failed
-run is not retried until an observed input moves. The task does not read `<run>/cockpit.moved`; the
-`reconciler` crate's cockpit check reads that stamp and the installed hooks.
+run is not retried until an observed input moves. The task reads no `/proc`; a change that ends
+no process reaches it through the stamp. The `reconciler` crate's cockpit check reads the same two
+records and the installed hooks.
 
 ## State it owns
 
@@ -113,7 +115,7 @@ run is not retried until an observed input moves. The task does not read `<run>/
 | `<run>/cockpit.down` | `layout down` | A timestamp line; its presence says the dashboards were removed on purpose |
 | `<run>/cockpit-heal.log` | `layout ensure` | One timestamped line per repair |
 | `<run>/.cockpit-heal-stamp` | `layout ensure` | Empty; its modification time rate-limits rebuild attempts |
-| `<run>/cockpit.moved` | tmux hooks installed by `layout ensure` | Empty; touched whenever the tmux layout changes. Read by the `reconciler` crate |
+| `<run>/cockpit.moved` | tmux hooks installed by `layout ensure` | Empty; touched whenever the tmux layout changes. Read by `cockpit.ensure` and the `reconciler` crate |
 | `<run>/lcview/ui.json` | `lc-view tui` | The operator's folds, selection and scroll, written by rename |
 | `$XDG_RUNTIME_DIR/spira-cockpit/snapshot.json` | `lcgather::write_document`, called inside the scheduler | The ops document: one JSON `Snapshot` |
 
@@ -149,7 +151,7 @@ and the global hooks. From that single read it:
 
 1. removes the client-session identity variables from the server's environment and pins the configuration
    path there if missing (`tmux_env`), so a new pane does not believe it is a child of another session;
-2. installs the five change hooks (`spira_config::cockpit_hooks`) that touch `cockpit.moved`;
+2. installs the change hooks (`spira_config::cockpit_hooks`) that touch `cockpit.moved`;
 3. detaches clients idle longer than `COCKPIT_CLIENT_IDLE_SECS`;
 4. writes only the options that differ from the configured mouse, clipboard and window-size settings;
 5. judges each cockpit window with `window_is_healthy`: tags match what runs, one ops pane at full height, a

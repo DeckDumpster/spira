@@ -33,7 +33,7 @@ pub static TASKS: &[Task] = &[
         boot: cockpit_ensure::CockpitEnsure::boot,
         cadence_ms: |_| cockpit_ensure::BOOT_DELAY_MS,
         effects: cockpit_ensure::EFFECTS,
-        runners: &[(cockpit_ensure::OBSERVE, |e, _, s| cockpit_ensure::observe(&e.world.proc_dir, &s.input))],
+        runners: &[(cockpit_ensure::OBSERVE, |_, _, _| cockpit_ensure::observe())],
         keys: &[],
         build: |_| cockpit_ensure::CockpitEnsure.registration(),
     },
