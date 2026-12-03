@@ -298,7 +298,7 @@ pub static CORE: &[Task] = &[
     // Period: the hunk session list is an HTTP answer from the daemon, with no event of its own.
     Task { name: view::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: view::View::boot, cadence_ms: |s| s.view.interval_ms, files: view_files, units: |_| vec![], period: Some(|s| s.view.interval_ms), effects: &[view::OBSERVE, view::FLIP, view::FORGET], runners: &[(view::OBSERVE, |e, _, s| e.world.view_snapshot(&s.input)), (view::FLIP, |e, _, s| e.world.view_flip(&s.input)), (view::FORGET, |e, _, s| e.world.view_forget(&s.input))], keys: &[&["SPIRA_RUNTIME_VIEW_SECS", "SPIRA_VIEW"]], build: |s| s.view.clone().registration() },
     // Period: its invariants read systemd unit state, disk and images, which no event announces.
-    Task { name: reconciler::NAME, reads: Reads::Only(&["lifecycle/", "readiness/", "batches/", "planning/", "gates/"]), plane: runtime::Plane::Work, signal: &[], boot: reconciler::Reconciler::boot, cadence_ms: |s| s.reconciler.interval_ms, files: |_| vec![], units: |_| vec![], period: Some(|s| s.reconciler.interval_ms), effects: &[reconciler::OBSERVE, reconciler::RECORD, reconciler::REMEDY, reconciler::MAIL], runners: &[(reconciler::OBSERVE, |e, _, s| e.reconcile_observe(&s.input)), (reconciler::RECORD, |e, _, s| e.reconcile_record(&s.input)), (reconciler::REMEDY, |e, k, s| e.reconcile_remedy(k, &s.input)), (reconciler::MAIL, |e, k, s| e.reconcile_mail(k, &s.input))], keys: &[&["SPIRA_RUNTIME_RECONCILER_SECS", "SPIRA_RUNES", "SPIRA_STRANDED_RUNNER_MIN_AGE", "SPIRA_LC_PASSWORD_FILE"], ::reconciler::Config::KEYS], build: |s| s.reconciler.clone().registration() },
+    Task { name: reconciler::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "readiness/", "batches/", "planning/", "gates/", "deliveries/"], looks: &["locks/lifecycle/"] }, plane: runtime::Plane::Work, signal: &[], boot: reconciler::Reconciler::boot, cadence_ms: |s| s.reconciler.interval_ms, files: |_| vec![], units: |_| vec![], period: Some(|s| s.reconciler.interval_ms), effects: &[reconciler::OBSERVE, reconciler::RECORD, reconciler::REMEDY, reconciler::MAIL], runners: &[(reconciler::OBSERVE, |e, _, s| e.reconcile_observe(&s.input)), (reconciler::RECORD, |e, _, s| e.reconcile_record(&s.input)), (reconciler::REMEDY, |e, k, s| e.reconcile_remedy(k, &s.input)), (reconciler::MAIL, |e, k, s| e.reconcile_mail(k, &s.input))], keys: &[&["SPIRA_RUNTIME_RECONCILER_SECS", "SPIRA_RUNES", "SPIRA_STRANDED_RUNNER_MIN_AGE", "SPIRA_LC_PASSWORD_FILE"], ::reconciler::Config::KEYS], build: |s| s.reconciler.clone().registration() },
     // Period: each pass appends the backlog sample its baseline is built from.
     Task { name: reconciler_flow::NAME, reads: Reads::Only(&["lifecycle/", "planning/"]), plane: runtime::Plane::Work, signal: &[], boot: reconciler_flow::ReconcilerFlow::boot, cadence_ms: |s| s.reconciler_flow.interval_ms, files: |s| vec![s.world.run_dir.join("tsd/.bead-stage-checkpoint-lifecycle.json")], units: |_| vec![], period: Some(|s| s.reconciler_flow.interval_ms), effects: &[reconciler_flow::OBSERVE, reconciler_flow::STATUS, reconciler_flow::MAIL], runners: &[(reconciler_flow::OBSERVE, |e, _, s| e.world.flow_snapshot(&s.input)), (reconciler_flow::STATUS, |e, _, s| e.world.flow_status(&s.input)), (reconciler_flow::MAIL, |e, _, s| e.concierge_note(&s.input))], keys: &[&["SPIRA_RUNTIME_RECONCILER_FLOW_SECS", "SPIRA_FLOW_WINDOW_HOURS", "SPIRA_FLOW_BASELINE_HOURS", "SPIRA_FLOW_GRACE_SECS", "SPIRA_FLOW_UNOBSERVABLE_GRACE_SECS", "SPIRA_FLOW_REWORK_WINDOW_HOURS", "SPIRA_FLOW_SENTINEL_PERIOD_SECS", "SPIRA_RECONCILER_SHADOW_KINDS"]], build: |s| s.reconciler_flow.clone().registration() },
 ];
@@ -905,6 +905,29 @@ mod tests {
         assert_eq!((batcher.prefixes(), batcher.looks()), (&["lifecycle/", "planning/", "batches/", "readiness/", "deliveries/"][..], &["batch-ids/", "locks/lifecycle/"][..]));
         let publish = row(a::publish::NAME).reads;
         assert_eq!((publish.prefixes(), publish.looks()), (&["batches/", "lifecycle/", "planning/", "readiness/"][..], &[][..]));
+    }
+
+    #[test_id(tw8sn7k)]
+    #[test]
+    fn the_core_and_family_b_c_d_rows_wake_audit_reported_declare_what_they_read() {
+        let row = |name: &str| all().find(|t| t.name == name).unwrap_or_else(|| panic!("no row {name}")).reads;
+        let pin = |name: &str, wakes: &[&str], looks: &[&str]| {
+            let r = row(name);
+            assert_eq!((r.prefixes(), r.looks()), (wakes, looks), "{name}");
+        };
+        pin("readiness-dependents", &["lifecycle/"], &[]);
+        pin("reconciler", &["lifecycle/", "readiness/", "batches/", "planning/", "gates/", "deliveries/"], &["locks/lifecycle/"]);
+        pin("incident.alarms", &["telemetry/sections/", "intents/", "telemetry/reconciler/"], &[]);
+        pin("incident.settle", &["lifecycle/", "planning/", "incidents/", "readiness/", "deliveries/"], &["locks/lifecycle/"]);
+        pin("reconcile.content", &["lifecycle/", "planning/", "asks/"], &[]);
+        pin("reconcile.goodput", &["telemetry/sections/", "intents/", "knobs/", "telemetry/reconciler/"], &[]);
+        pin("reconcile.section", &["lifecycle/"], &["telemetry/sections/"]);
+        pin("hel.sweep", &["lifecycle/", "planning/", "readiness/", "deliveries/"], &["locks/lifecycle/"]);
+        pin("hel.reap_terminal", &["lifecycle/", "planning/", "readiness/"], &["locks/lifecycle/"]);
+        pin("hel.reap_stale", &["lifecycle/", "planning/", "readiness/", "deliveries/"], &["locks/lifecycle/"]);
+        pin("roundvm.section", &[], &["telemetry/sections/"]);
+        pin("sweep.export_beads", &["planning/", "lifecycle/"], &["events/", "locks/lifecycle/"]);
+        pin("watch.tower", &["lifecycle/", "planning/", "readiness/"], &["events/", "locks/lifecycle/"]);
     }
 
     #[test_id(tlk0wak)]
