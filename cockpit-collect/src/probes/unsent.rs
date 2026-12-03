@@ -542,8 +542,6 @@ struct Member {
     class: Class,
 }
 
-/// A bead that is new or classified anew, or one gone while still inside the window. One that
-/// is gone from before `cut` only aged out.
 /// What the landing funnel reads of one registered checkout.
 struct RepoView {
     /// The checkout and the ref its cherry comparison runs against.
@@ -568,6 +566,8 @@ fn repo_view(rp_path: &Path, base: &str, local: Option<String>) -> Option<RepoVi
     Some(RepoView { cherry, subjects, branches })
 }
 
+/// A bead that is new or classified anew, or one gone while still inside the window. One that
+/// is gone from before `cut` only aged out.
 fn funnel_moved(was: &BTreeMap<String, Member>, is: &BTreeMap<String, Member>, cut: i64) -> bool {
     is.iter().any(|(id, m)| was.get(id) != Some(m)) || was.iter().any(|(id, m)| m.finished >= cut && !is.contains_key(id))
 }
@@ -1118,6 +1118,13 @@ mod tests {
         sh(&local, &["push", "-q", "origin", "main", "main:refs/heads/spira/sp-theirs"]);
         sh(&local, &["fetch", "-q", "origin"]);
         sh(&local, &["branch", "-q", "--set-upstream-to=origin/main"]);
+        let asked = d.join("asked-the-remote");
+        let upload = d.join("upload-pack");
+        testkit::write_exe(&upload, &format!("#!/bin/sh\ntouch '{}'\nexec git-upload-pack \"$@\"\n", asked.display()));
+        sh(&local, &["config", "remote.origin.uploadpack", upload.to_str().unwrap()]);
+        sh(&local, &["fetch", "-q", "origin"]);
+        assert!(asked.exists(), "a fetch reaches the remote's upload-pack, so the marker can tell");
+        std::fs::remove_file(&asked).unwrap();
         let views = |local: &Path| {
             let mut v = repo_view(local, "origin/main", None).unwrap();
             v.branches = v.branches.map(|b| b.trim().to_string());
@@ -1134,6 +1141,7 @@ mod tests {
         let tip = sh(&local, &["rev-parse", "HEAD"]);
         sh(&local, &["update-ref", "refs/remotes/origin/spira/sp-moved", &tip]);
         assert_eq!(views(&local).branches.as_deref(), Some("origin/spira/sp-moved\norigin/spira/sp-theirs"));
+        assert!(!asked.exists(), "reading the views never asked the remote");
     }
 
     // covers: UC-gate-verdict-24
