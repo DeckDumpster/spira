@@ -606,7 +606,7 @@ mod due_tests {
         let mut s = crate::settings::fixture();
         let row = crate::tasks::all().find(|t| t.name == NAME).unwrap();
         assert!(!(row.files)(&s).is_empty(), "the fixture's SPIRA_RELEASES reaches the row");
-        s.task_config.insert("SPIRA_RELEASES".into(), "/planted/releases".into());
-        assert_eq!((row.files)(&s), [std::path::PathBuf::from("/planted/releases")]);
+        s.task_config.insert("SPIRA_RELEASES".into(), "planted-releases".into());
+        assert_eq!((row.files)(&s), [std::path::PathBuf::from("planted-releases")]);
     }
 }
