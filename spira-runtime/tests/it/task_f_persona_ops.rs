@@ -173,9 +173,7 @@ fn t9_the_prepare_acts_are_keyed_by_the_run_the_handler_assigned() {
 }
 
 fn mid_run() -> TaskRig {
-    let mut r = rig(1, |_| snap("a changed prompt head", 0, false, Pause::Open));
-    r.advance(CADENCE_MS).unwrap();
-    r
+    rig(1, |_| snap("a changed prompt head", 0, false, Pause::Open))
 }
 
 #[test_id(tz2clb4)]

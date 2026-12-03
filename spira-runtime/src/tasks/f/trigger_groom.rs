@@ -4,8 +4,7 @@
 //!
 //! # Tick
 //!
-//! On a change under `planning/` or `lifecycle/`, to `groom.lastpass`, a land ref or `world.halted`, and
-//! `SPIRA_RUNTIME_TRIGGER_GROOM_SECS` after the last pass while the owing count is over its bound. Single-flight replaces the `flock` on
+//! Runs on what its reads and [`files`] name, and when the last pass's cooldown (`SPIRA_RUNTIME_TRIGGER_GROOM_SECS`) ends while the score is over its bound. Single-flight replaces the `flock` on
 //! `groom-trigger.lock`. While the world is halted the snapshot carries `halted` and nothing acts.
 //!
 //! # Observe

@@ -14,10 +14,8 @@
 //!
 //! # Tick
 //!
-//! On a change under `SPIRA_TOKEN_PROJECTS`, the archivist's state directory or the capacity pause;
-//! at the moment a live transcript goes idle, a failed session's `retry_at` or the pause ends; at
-//! once when a pass was cut by `SPIRA_ARCHIVIST_PER_PASS`; and at the next local midnight while a
-//! digest is held for today. Single-flight: a tick in any state but [`State::Idle`] is refused. `archivist.lock` stays only as an
+//! Runs on what [`files`] names and at each time [`due`] reads from the snapshot; a pass cut by
+//! `SPIRA_ARCHIVIST_PER_PASS` looks again at once. Single-flight: a tick in any state but [`State::Idle`] is refused. `archivist.lock` stays only as an
 //! effect-level lock inside `persona.archivist.brief`, because `archivist now` takes it from the
 //! CLI.
 //!
@@ -171,7 +169,7 @@ pub fn due(snap: &Snapshot, now_ms: u64) -> Option<u64> {
     [snap.idle_at, snap.retry_at, snap.pause_until, snap.digest_at].into_iter().flatten().filter(|at| *at > snap.now).min().map(|at| now_ms + (at - snap.now) * 1000)
 }
 
-/// What the observe reads: the transcripts' directory and each project directory under it, the
+/// What the observe reads: the transcripts' directory and the project directories under it when the row is built, the
 /// archivist's state directory and the capacity pause.
 pub fn files(s: &crate::Settings) -> Vec<PathBuf> {
     let projects = PathBuf::from(s.task_config.get("SPIRA_TOKEN_PROJECTS").cloned().unwrap_or_default());
@@ -826,5 +824,33 @@ mod tests {
         let (idle, _) = decide(&cut, &forgotten, &task.config).unwrap();
         assert_eq!(task.due(&cut, &idle, &forgotten, 5_000), Some(5_000));
         assert_eq!(task.due(&whole, &idle, &forgotten, 5_000), None);
+    }
+
+    #[test_id(tw85tby)]
+    #[test]
+    fn a_pass_cut_by_the_budget_looks_again_at_once_through_the_handler() {
+        use runtime::units::{Exit, UnitHandle, UnitRan};
+        let mut s = crate::settings::fixture();
+        s.task_config.insert("SPIRA_ARCHIVIST_PER_PASS".into(), "1".into());
+        let candidate = |sid: &str| Candidate { sid: sid.into(), tp: format!("t/{sid}.jsonl"), ctx: 1, turns: 50, drift: 9_999, band: "mid".into(), prev_state: String::new(), retry_at: None };
+        let snap = serde_json::to_string(&Snapshot { candidates: vec![candidate("s1"), candidate("s2")], now: NOW, ..Default::default() }).unwrap();
+        let t = TASKS.iter().find(|t| t.name == NAME).unwrap();
+        let mut rig = swept(NAME, &s).double(OBSERVE, move |_| Ok(snap.clone())).double(BRIEF, |_| Ok(r#"{"sysfile":"s.md","taskfile":"t.md","wiki_before":"abc"}"#.into()));
+        for effect in [UNIT_START, COMMIT, DIGEST_SEND, MARK, FORGET] {
+            rig = rig.double(effect, |_| Ok("done".into()));
+        }
+        rig = rig.double(SETTLE, |_| Ok("safe".into()));
+        let mut rig = boot(t, rig);
+        let run_id = carry_of(rig.engine().projection()).run_id.expect("a session in flight");
+        assert_eq!(asked(&rig, OBSERVE), 1);
+        let ended = UnitRan { handle: UnitHandle::of(NAME, &format!("{run_id}-s1")).unwrap(), exit: Exit::Code(0), duration_ms: 1 }.event_kind();
+        rig.advance(1).unwrap();
+        rig.deliver(UNITS_STREAM, ended).unwrap();
+        let before = rig.now();
+        while asked(&rig, OBSERVE) < 2 && rig.now() < before + 50 {
+            rig.advance(1).unwrap();
+        }
+        assert_eq!(asked(&rig, OBSERVE), 2, "the pass was cut with s2 queued, so the next look comes with no cadence waited");
+        assert!(rig.now() < before + 10, "the look came {} ms on", rig.now() - before);
     }
 }

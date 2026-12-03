@@ -4,8 +4,8 @@
 //!
 //! # Tick
 //!
-//! On a change under `gh-closeout/` or to `world.halted`, and `SPIRA_RUNTIME_GH_CLOSEOUT_SECS`
-//! after a drain that answered (rows may be left). `intake.gh_closeout.observe` counts the pending
+//! Runs on a change under `gh-closeout/` or to `world.halted`, and `SPIRA_RUNTIME_GH_CLOSEOUT_SECS`
+//! after a drain answers. `intake.gh_closeout.observe` counts the pending
 //! closeouts (`spira-lc gh-closeout pending`); none, or a halted world, ends the tick. Otherwise
 //! `intake.gh_closeout.drain` runs `gh_intake::closeout::drain`, which reads the pending rows
 //! and points by id, comments on the issue (closing it once no other item on it is in flight),

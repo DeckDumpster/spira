@@ -4,8 +4,7 @@
 //!
 //! # Tick
 //!
-//! On a change under `planning/` or `lifecycle/`, to either epoch file, a land ref or `world.halted`;
-//! and `SPIRA_MIMIR_MAX_GAP_SECONDS` after the last pass while commits wait past the watermark. Single-flight replaces the `flock` on
+//! Runs on what its reads and [`files`] name, and at `lastpass + SPIRA_MIMIR_MAX_GAP_SECONDS` while commits wait past the watermark. Single-flight replaces the `flock` on
 //! `mimir-trigger.lock`. While the world is halted nothing acts.
 //!
 //! # Observe
@@ -190,12 +189,16 @@ pub struct Carry {
     pub filed_at: Option<u64>,
 }
 
+fn gap_ms(config: &BTreeMap<String, String>) -> Option<u64> {
+    config.get("SPIRA_MIMIR_MAX_GAP_SECONDS").and_then(|g| g.trim().parse::<u64>().ok()).map(|s| s * 1000)
+}
+
 /// Whether a trigger filed at `filed_at` still covers `now` (both ms): at most one Mimir pass is
 /// filed per `SPIRA_MIMIR_MAX_GAP_SECONDS`. The open-trigger count is the dedupe once the store
 /// shows the bead; this covers the bead the store does not show yet, or one closed before its
 /// pass ran, which the script would have filed again on the next quarter hour.
 pub fn recently_filed(filed_at: Option<u64>, now: u64, config: &BTreeMap<String, String>) -> bool {
-    let gap_ms = config.get("SPIRA_MIMIR_MAX_GAP_SECONDS").and_then(|g| g.trim().parse::<u64>().ok()).unwrap_or(0) * 1000;
+    let gap_ms = gap_ms(config).unwrap_or(0);
     filed_at.is_some_and(|at| now.saturating_sub(at) < gap_ms)
 }
 
@@ -255,7 +258,9 @@ impl Handler for TriggerMimir {
 
     fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
         if ev.stream.0 == STREAM && ev.kind.tag == EFFECT_SUCCEEDED && crate::watchers::answered_effect(view, ev).as_deref() == Some(FILE) {
-            return super::commands(&carried::<Carry>(view, &ev.stream, STATE), &Carry { filed_at: Some(ev.at) }, STATE, vec![]);
+            let mut out = super::commands(&carried::<Carry>(view, &ev.stream, STATE), &Carry { filed_at: Some(ev.at) }, STATE, vec![]);
+            out.extend(gap_ms(&self.config).map(|gap| Command::Due { at: ev.at + gap }));
+            return out;
         }
         let filed_at = carried::<Carry>(view, &ev.stream, STATE).filed_at;
         CYCLE.handle_due(self.interval_ms, view, ev, || config_input(&self.config), |body| {
@@ -333,5 +338,19 @@ mod tests {
         let rig = observing(&s, &Snapshot { open_triggers: Ok(0), ..snapshot(NOW - 5, 50) });
         let keys: Vec<String> = rig.requested().iter().filter(|q| q.name == FILE).map(|q| q.key.clone()).collect();
         assert_eq!(keys, [filing_key(NOW - 5)], "the handler asks under the key of the lastpass it read");
+    }
+
+    #[test_id(to4g1hx)]
+    #[test]
+    fn a_recorded_filing_arms_the_next_look_at_filed_at_plus_the_gap_through_the_handler() {
+        let s = crate::settings::fixture();
+        let gap = number(&s, "SPIRA_MIMIR_MAX_GAP_SECONDS") as u64;
+        let snap = Snapshot { open_triggers: Ok(0), ..snapshot(NOW - 100 * gap as i64, 1_000) };
+        let mut rig = observing(&s, &snap);
+        assert_eq!(asked(&rig, FILE), 1, "the snapshot asks for a filing");
+        rig.advance(gap * 1000 - 1).unwrap();
+        assert_eq!(asked(&rig, OBSERVE), 1);
+        rig.advance(1).unwrap();
+        assert_eq!(asked(&rig, OBSERVE), 2, "the window the filing covers ends a gap after it");
     }
 }

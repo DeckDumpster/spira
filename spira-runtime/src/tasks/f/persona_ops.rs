@@ -14,9 +14,8 @@
 //!
 //! # Tick
 //!
-//! On a change to `ops-sweep-prompt.txt`, the ops rune, `world.halted`, `world.draining` or the
-//! capacity pause; at the pause's end; at once when a pass ends; and `SPIRA_RUNTIME_PERSONA_OPS_SECS`
-//! after a pass that failed to start a session. Single-flight: a tick in any state but
+//! Runs on what [`files`] names, at a pause's end, when a session ends, and a cadence after a red
+//! start (`SPIRA_RUNTIME_PERSONA_OPS_SECS`). Single-flight: a tick in any state but
 //! [`State::Idle`] is refused naming the state. Incident claims come through `sentinel.call`.
 //!
 //! # Observe
@@ -700,9 +699,9 @@ mod tests {
         let (_, stream, kind) = PersonaOps::boot();
         rig.tick(stream, kind).unwrap();
         assert_eq!(watch_topics::asked(&rig), vec![], "one red is not yet said");
-        for _ in 1..RED_ASK_AT {
-            rig.advance(1000).unwrap();
-        }
+        rig.advance(1000).unwrap();
+        assert_eq!(watch_topics::asked(&rig), vec![], "two reds a cadence apart are not yet said");
+        rig.advance(1000).unwrap();
         let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish: {:?}", watch_topics::asked(&rig)) };
         assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["all"]));
         assert!(change.set["all"].text.contains("failed to start 3 times running: no rune"), "{change:?}");
@@ -727,7 +726,8 @@ mod tests {
             .double(INTAKE_INSTALL, |_| Ok(String::new()))
             .double(BRIEF, move |_| brief.clone())
             .double(LEDGER, |_| Ok(String::new()))
-            .double(CLEANUP, |_| Ok(String::new()));
+            .double(CLEANUP, |_| Ok(String::new()))
+            .double(UNIT_START, |_| Ok(String::new()));
         crate::tasks::f::boot(row, rig)
     }
 
@@ -774,5 +774,19 @@ mod tests {
         assert_eq!(held(&red(9, 0), 1_999), 0, "many attempts inside two cadences are not yet a condition");
         assert_eq!(held(&red(3, 0), 2_000), 1);
         assert_eq!(held(&Carry { red_since: Some(0), red: 0, red_why: None, ..Carry::default() }, 9_000), 0, "no red, no line");
+    }
+
+    #[test_id(to1u2xe)]
+    #[test]
+    fn a_session_that_ends_is_looked_past_at_once_through_the_handler() {
+        let s = crate::settings::fixture();
+        let mut rig = rig_over(&s, world(Pause::Open), Ok(r#"{"name":"ops-1","sys_file":"s.md","task_file":"t.md","argv":["claude"]}"#.into()));
+        rig.advance(1).unwrap();
+        assert_eq!(crate::tasks::f::asked(&rig, OBSERVE), 1);
+        let run_id = carry_of(rig.engine().projection()).run_id.expect("a session in flight");
+        let ended = UnitRan { handle: UnitHandle::of(NAME, &run_id).unwrap(), exit: Exit::Code(0), duration_ms: 1 }.event_kind();
+        rig.deliver(UNITS_STREAM, ended).unwrap();
+        rig.advance(1).unwrap();
+        assert_eq!(crate::tasks::f::asked(&rig, OBSERVE), 2, "the end of the session arms the next look, with no cadence waited");
     }
 }

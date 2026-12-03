@@ -176,9 +176,7 @@ fn two_candidates() -> Snapshot {
 }
 
 fn mid_run() -> TaskRig {
-    let mut r = rig(1, |_| two_candidates());
-    r.advance(CADENCE_MS).unwrap();
-    r
+    rig(1, |_| two_candidates())
 }
 
 fn carry_after(r: &TaskRig) -> Carry {

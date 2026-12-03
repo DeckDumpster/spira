@@ -4,8 +4,7 @@
 //!
 //! # Tick
 //!
-//! On a change under `planning/` or `lifecycle/` or to `world.halted`, and `SPIRA_RUNTIME_TRIGGER_WARDEN_SECS`
-//! (2 h) after the last sweep's close: a sweep closed sooner is a cooldown, not a reason to file.
+//! Runs on what its reads and [`files`] name, and `SPIRA_RUNTIME_TRIGGER_WARDEN_SECS` after the last sweep's close.
 //! Single-flight replaces the `flock`. While the world is halted nothing acts. The script's retry
 //! loop goes: a failed count is a skip and the next tick retries; a failed write is retried by the
 //! effect runner with S3 backoff. No effect sleeps.
