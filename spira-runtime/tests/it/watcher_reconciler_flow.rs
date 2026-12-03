@@ -19,7 +19,8 @@ fn backlog_grown_at(now: u64) -> FlowSnapshot {
         dwell_limit: None,
         backlog: Ok(500),
         baseline: Ok(10.0),
-        stage: Ok(Stage { waiting: Ok(0), velocity: (1.0, 1.0), dwell: vec![], round_health: (0, 4, 0, 40), rework: (0, 5, 30.0), regression: vec![] }),
+        velocity: Ok(vec![]),
+        stage: Ok(Stage { dwell: vec![], round_health: (0, 4, 0, 40), rework: (0, 5, 30.0), regression: vec![] }),
         slots: Ok((slots, slots)),
         sentinel: Ok(10),
     }

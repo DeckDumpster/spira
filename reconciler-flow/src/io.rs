@@ -142,14 +142,11 @@ fn cutoff(now: u64, hours: f64) -> f64 {
 /// How many beads still need to land and are not held on purpose. A `wait` hold lifts itself and
 /// a poisoned bead that does not move is a fault, so both still count.
 pub fn waiting_unheld(rows: &[spira_store::lc_state::Row]) -> u64 {
-    rows.iter().filter(|r| ["SUBMITTED", "CERTIFIED", "IN_DELIVERY"].contains(&r.state.as_str()) && !r.held("manual") && !r.held("ask")).count() as u64
+    rows.iter().filter(|r| is_waiting_unheld(r)).count() as u64
 }
 
-/// Current-window and trailing-baseline land rate (events/hour) — a bead reaching LANDED, the
-/// lifecycle machine's own terminal state (design §2a: states are the machine's).
-pub fn velocity_metrics(rows: &[Value], now: u64, window_hours: f64, baseline_hours: f64) -> (f64, f64) {
-    let merged_in = |hours: f64| rows.iter().filter(|r| machine(r) == "bead" && applied(r) && to_state(r) == "LANDED" && ts_secs(r).is_some_and(|t| t >= cutoff(now, hours))).count() as f64;
-    (merged_in(window_hours) / window_hours.max(1e-9), merged_in(baseline_hours) / baseline_hours.max(1e-9))
+pub fn is_waiting_unheld(r: &spira_store::lc_state::Row) -> bool {
+    ["SUBMITTED", "CERTIFIED", "IN_DELIVERY"].contains(&r.state.as_str()) && !r.held("manual") && !r.held("ask")
 }
 
 /// Each applied row's previous state and the seconds since it, per `part` of the rows ordered by seq.
