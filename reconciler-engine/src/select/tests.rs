@@ -294,3 +294,28 @@ fn a_closed_fleet_still_raises_for_a_saturated_condition_still_open_on_it() {
     let p = plan(vec![fleet(&["Saturated"], 0.5, fleet_actions())], fleet_knobs());
     assert_eq!(p.steps.iter().map(|s| s.action.as_str()).collect::<Vec<_>>(), ["max-live-dwarves-raise"], "{p:?}");
 }
+
+struct SnapshotLc(serde_json::Value);
+
+impl crate::goodput_pass::Lc for SnapshotLc {
+    fn call(&self, args: &[String]) -> (i32, serde_json::Value) {
+        assert_eq!(args, ["section", "snapshot"], "an idle pass reads only the snapshot");
+        (0, self.0.clone())
+    }
+}
+
+#[test_id(t4gk2vd)]
+#[test]
+fn the_live_view_names_the_open_gap_and_its_distance_as_the_pass_records_them() {
+    use crate::goodput_pass::legs;
+    let snapshot = json!({ "list_rev": 4, "sections": [probe("a", json!([]))], "intents": [], "pass": null, "knobs": {}, "undecodable": [] });
+    let view = legs::view(&snapshot, T0).unwrap();
+    let cfg = legs::LegConfig { token: "1.0".into(), holder: "h".into(), shadow: vec![], halted: false, deadline_at_ms: T0 + 60_000 };
+    let judged = legs::judge(&SnapshotLc(snapshot), &runtime::ports::VirtualClock::new(T0), &cfg).unwrap();
+    assert_eq!(view.binding.as_deref(), Some("Probe/a"));
+    assert_eq!(judged.record.binding, view.binding);
+    let open: Vec<_> = view.gaps.iter().filter(|g| g.open).map(|g| (g.section.as_str(), g.distance)).collect();
+    let recorded: Vec<_> = judged.record.gaps.iter().map(|g| (g.section.as_str(), g.distance)).collect();
+    assert_eq!(open, recorded);
+    assert_eq!(open.len(), 1);
+}

@@ -22,7 +22,7 @@ pub fn deadman_secs() -> i64 {
     spira_config::process::cfg_parse::<i64>("SPIRA_RECONCILER_DEADMAN_SECS").unwrap_or(0)
 }
 
-/// Seconds since the pass was written, from its epoch `SP_GP_PASS_AT` and the clock at render, so a
+/// Seconds since the goodput task last observed, from its epoch `SP_GP_PASS_AT` and the clock at render, so a
 /// collector that stopped cannot leave a small age behind. A value below the epoch floor is not a time.
 fn pass_age(snap: &Snapshot, now: i64) -> Option<i64> {
     snap.get("SP_GP_PASS_AT")?.parse::<i64>().ok().filter(|at| *at >= super::ages::EPOCH_FLOOR).map(|at| (now - at).max(0))
