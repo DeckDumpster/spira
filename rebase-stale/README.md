@@ -50,7 +50,7 @@ already contains the landing ref the outcome is `current` and nothing else happe
 lock, waiting up to 60 seconds.
 
 Before touching anything it classifies who holds the branch's worktree. The witnesses are pidfiles, leases,
-the bead's lifecycle state and the working directory of running processes.
+the bead's lifecycle state. A hand session that must keep its worktree writes `<run>/hold-<id>.pid`.
 
 | Holder | Meaning | Action |
 |---|---|---|
@@ -69,7 +69,6 @@ somewhere" is not read as "live". Any one of these witnesses makes the holder li
 | `<run>/dwarf-*-<id>.pid` | names a dwarf whose identity lease is still running |
 | the bead's lifecycle state | is a working state: the lease has not been released |
 | the lifecycle store | did not answer, so absence of a claim proves nothing |
-| `/proc/<pid>/cwd` | some process's working directory is inside the worktree |
 
 The witnesses are also asked about the worktree directory's own name when it differs from the bead id,
 because a child bead's directory can hold its parent's branch. A registration that points at a directory
