@@ -67,7 +67,7 @@ pub fn stale_written_at(t: &Path, now: SystemTime, min_idle_secs: u64) -> Option
     if written_since(t, cutoff) {
         return None;
     }
-    newest_write(t)?.duration_since(SystemTime::UNIX_EPOCH).ok().map(|d| d.as_secs())
+    written_at(t)
 }
 
 /// When anything under `t` was last written (Unix seconds); `None` when that cannot be read.

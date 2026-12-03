@@ -664,6 +664,14 @@ fn days_until_renewal(snap: &Snapshot) -> Option<u64> {
 mod tests {
     use super::*;
 
+    #[test_id(txjpst2)]
+    #[test]
+    fn the_certificate_is_looked_at_on_the_day_it_falls_due_for_renewal_and_not_again_once_it_has() {
+        let days = |n| days_until_renewal(&Snapshot { cert_days: Some(n), ..Snapshot::default() });
+        assert_eq!((days(RENEW_DAYS + 2), days(RENEW_DAYS + 1), days(RENEW_DAYS), days(RENEW_DAYS - 1)), (Some(3), Some(2), Some(1), None));
+        assert_eq!(days_until_renewal(&Snapshot::default()), None);
+    }
+
     #[test_id(tvsc0w6)]
     #[test]
     fn a_tailnet_that_is_down_publishes_the_condition_on_its_topic() {

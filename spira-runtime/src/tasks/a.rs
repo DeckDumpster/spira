@@ -494,4 +494,30 @@ mod tests {
         let snap = sift::Snapshot { repos: [("spira".to_string(), repo)].into() };
         assert_due(sift::NAME, serde_json::to_string(&snap).unwrap(), 90_000);
     }
+
+    fn pass_due(snap: sentinel_pass::Snapshot, due_ms: u64) {
+        assert_due(sentinel_pass::NAME, serde_json::to_string(&snap).unwrap(), due_ms);
+    }
+
+    #[test_id(t1r4wi2)]
+    #[test]
+    fn sentinel_pass_observes_when_a_working_beads_lease_lapses() {
+        let row = sentinel_pass::Row { state: "WORKING".into(), lease_until_ms: Some(100_000), ..Default::default() };
+        pass_due(sentinel_pass::Snapshot { rows: Some(vec![row]), reclaim_grace_secs: 10_800, ..Default::default() }, 101_000);
+    }
+
+    #[test_id(tdkky9b)]
+    #[test]
+    fn sentinel_pass_observes_when_an_ask_hold_has_stood_the_reclaim_grace() {
+        let row = sentinel_pass::Row { state: "READY".into(), holds: vec!["ask".into()], updated_at_ms: Some(50_000), ..Default::default() };
+        pass_due(sentinel_pass::Snapshot { rows: Some(vec![row]), reclaim_grace_secs: 100, ..Default::default() }, 150_000);
+    }
+
+    #[test_id(tgyohpx)]
+    #[test]
+    fn sentinel_pass_observes_when_a_stack_conflict_marker_comes_to_report_age() {
+        let age = spira_config::stack_conflict::REPORT_AGE.as_secs();
+        let markers = [("sp-b".to_string(), ("tip".to_string(), age - 100))].into();
+        pass_due(sentinel_pass::Snapshot { conflict_markers: markers, ..Default::default() }, 100_000);
+    }
 }
