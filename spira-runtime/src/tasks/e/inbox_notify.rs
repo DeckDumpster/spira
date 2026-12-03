@@ -715,8 +715,8 @@ mod tests {
     #[test_id(tt01rno)]
     #[test]
     fn a_backlog_with_a_stamp_is_looked_at_again_when_its_oldest_line_reaches_the_notify_age() {
-        let stamp = watchd::iso8601::parse_utc("2026-11-03T00:00:00Z").unwrap() as u64;
-        let (t, mut rig) = booted_over((stamp + 100) * 1000, vec![backlog("[2026-11-03T00:00:00Z] gate FAIL x"), quiet()]);
+        let stamp = watchd::iso8601::parse_utc("1970-01-01T00:16:40Z").unwrap() as u64;
+        let (t, mut rig) = booted_over((stamp + 100) * 1000, vec![backlog("[1970-01-01T00:16:40Z] gate FAIL x"), quiet()]);
         assert_eq!(asked(&rig, SOP_MATCH), 0, "younger than the notify age");
         assert_runs_at(t, &mut rig, (NOTIFY_AGE_S - 100) * 1000);
         assert_quiet_for(t, &mut rig, 3_600_000);
