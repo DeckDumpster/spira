@@ -30,6 +30,13 @@ pub fn overdue_secs(status: &str, task: &str, now_ms: u64) -> Option<u64> {
     Some(row["next_due_at"].as_u64().map_or(0, |due| now_ms.saturating_sub(due) / 1000))
 }
 
+/// The task's `refused` text, the runtime's report that it refuses the task's config; `None` when null or absent, the task is absent, or the reply does not parse.
+pub fn refused(status: &str, task: &str) -> Option<String> {
+    let doc: serde_json::Value = serde_json::from_str(status).ok()?;
+    let row = doc["tasks"].as_array()?.iter().find(|t| t["name"] == task)?;
+    row["refused"].as_str().map(str::to_string)
+}
+
 /// Epoch seconds the task's earliest owed wake (`next_due_at`) falls due; `None` for a task owed none, absent from the reply, or a reply that does not parse.
 pub fn owed_at_secs(status: &str, task: &str) -> Option<u64> {
     let doc: serde_json::Value = serde_json::from_str(status).ok()?;
@@ -99,5 +106,16 @@ mod tests {
         assert_eq!(observed_at_secs(reply, "c"), None);
         assert_eq!(observed_at_secs(reply, "absent"), None);
         assert_eq!(observed_at_secs("not json", "a"), None);
+    }
+
+    #[test_id(tsgtgr0)]
+    #[test]
+    fn a_tasks_refusal_is_its_refused_text_and_nothing_else_has_one() {
+        let reply = r#"{"tasks":[{"name":"a","refused":"bad bound"},{"name":"b","refused":null},{"name":"c"}]}"#;
+        assert_eq!(refused(reply, "a").as_deref(), Some("bad bound"));
+        assert_eq!(refused(reply, "b"), None);
+        assert_eq!(refused(reply, "c"), None);
+        assert_eq!(refused(reply, "absent"), None);
+        assert_eq!(refused("not json", "a"), None);
     }
 }
