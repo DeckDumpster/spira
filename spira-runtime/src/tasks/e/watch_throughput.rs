@@ -530,7 +530,8 @@ fn tune(env: &mut incident::intake::Env, reference: String) {
 
 #[cfg(test)]
 mod tests {
-    use super::tune;
+    use super::*;
+    use crate::tasks::e::duerig::*;
 
     #[test_id(tvt2d22)]
     #[test]
@@ -541,10 +542,123 @@ mod tests {
         env.repo = None;
         env.express = false;
         env.reference = None;
-        tune(&mut env, "incident:throughput-stall:alpha:7".into());
+        super::tune(&mut env, "incident:throughput-stall:alpha:7".into());
         assert_eq!(env.repo.as_deref(), Some("home-x"));
         assert_eq!(env.priority, "0");
         assert!(env.express);
         assert_eq!(env.reference.as_deref(), Some("incident:throughput-stall:alpha:7"));
+    }
+
+    const STALL_S: u64 = 900;
+    const GRACE_S: u64 = 400;
+    const ABANDON_S: u64 = 3_000;
+    const ACTIVATION_S: u64 = 200;
+
+    fn config() -> Config {
+        Config { stall_s: STALL_S, abandon_count: 3, abandon_window_s: ABANDON_S, ratio_min_pct: 50, ratio_min_runs: 5, passed_grace_s: GRACE_S, activation_bound_s: ACTIVATION_S }
+    }
+
+    fn readable() -> Snapshot {
+        Snapshot { readable: true, ..Snapshot::default() }
+    }
+
+    fn waiting_since(since: u64) -> Snapshot {
+        let oldest = Waiting { bead: "sp-a".into(), since: Some(since) };
+        Snapshot { landings: vec![RepoLanding { repo: "r".into(), waiting: 1, oldest: Some(oldest), beads: vec!["sp-a".into()], ..RepoLanding::default() }], ..readable() }
+    }
+
+    fn booted_over(now_s: u64, answers: Vec<Snapshot>) -> (&'static crate::tasks::Task, runtime::taskrig::TaskRig) {
+        booted(NAME, WatchThroughput::new(config()).registration(), now_s * 1000, answers.iter().map(json).collect())
+    }
+
+    #[test_id(tx8h7qq)]
+    #[test]
+    fn a_landing_waiting_arms_its_stall_for_the_moment_the_wait_reaches_the_bound_and_files_it_then() {
+        let since = 1_000_000;
+        let (t, mut rig) = booted_over(since + 60, vec![waiting_since(since), waiting_since(since)]);
+        assert_eq!(asked(&rig, FILE), 0);
+        assert_runs_at(t, &mut rig, (STALL_S - 60) * 1000);
+        assert_eq!(asked(&rig, FILE), 1);
+        assert_quiet_for(t, &mut rig, 3_600_000);
+    }
+
+    #[test_id(tw1ubii)]
+    #[test]
+    fn the_last_landing_moves_the_stall_to_a_bound_after_it() {
+        let (since, landed) = (1_000_000, 1_000_300);
+        let mut snap = waiting_since(since);
+        snap.landings[0].last_landing = landed;
+        let (t, mut rig) = booted_over(landed + 10, vec![snap.clone(), snap]);
+        assert_runs_at(t, &mut rig, (STALL_S - 10) * 1000);
+        assert_eq!(asked(&rig, FILE), 1);
+    }
+
+    #[test_id(twqa1tg)]
+    #[test]
+    fn a_landings_blindness_arms_its_page_for_just_past_the_stall_bound_after_it_began() {
+        let blind = Snapshot { why: "landings: gone".into(), ..Snapshot::default() };
+        let (t, mut rig) = booted_over(2_000, vec![blind.clone(), blind]);
+        assert_eq!(asked(&rig, WATCH_PUBLISH), 0);
+        assert_runs_at(t, &mut rig, STALL_S * 1000 + 1);
+        assert_eq!(asked(&rig, WATCH_PUBLISH), 1, "the blindness stands as a condition once it has outlasted the bound");
+    }
+
+    #[test_id(tb8ft5q)]
+    #[test]
+    fn a_stall_found_just_after_a_halt_is_filed_a_bound_after_the_halt_lifted_and_not_before() {
+        let (halted_at, since) = (2_000_000, 1_000_000);
+        let halt = Snapshot { halt: Some(crate::watchers::halt::Halt { since: halted_at, why: "test".into() }), ..readable() };
+        let (t, mut rig) = booted_over(halted_at, vec![halt, waiting_since(since), waiting_since(since)]);
+        crate::fixture::fixture_config_door();
+        let halted_file = (t.files)(&crate::settings::fixture()).into_iter().find(|f| f.ends_with("world.halted")).expect("the halt marker is declared");
+        rig.advance(10_000).unwrap();
+        rig.deliver_files(&[&halted_file.to_string_lossy()]).unwrap();
+        rig.advance(60_000).unwrap();
+        assert_eq!(asked(&rig, FILE), 0, "a halt only just ended: no stall counts from before it");
+        let elapsed = 70;
+        assert_runs_at(t, &mut rig, (STALL_S - elapsed) * 1000);
+        assert_eq!(asked(&rig, FILE), 1);
+    }
+
+    #[test_id(t962cza)]
+    #[test]
+    fn a_passed_round_not_landed_arms_its_page_for_the_end_of_its_grace() {
+        let round = Unlanded { repo: "r".into(), batch: "b1".into(), state: "GREEN".into(), age_s: 100 };
+        let aged = Unlanded { age_s: GRACE_S, ..round.clone() };
+        let (t, mut rig) = booted_over(5_000, vec![Snapshot { unlanded: vec![round], ..readable() }, Snapshot { unlanded: vec![aged], ..readable() }]);
+        assert_eq!(asked(&rig, WATCH_PUBLISH), 0);
+        assert_runs_at(t, &mut rig, (GRACE_S - 100) * 1000);
+        assert_eq!(asked(&rig, WATCH_PUBLISH), 1);
+    }
+
+    #[test_id(t4x1rvi)]
+    #[test]
+    fn the_oldest_round_in_the_abandon_window_arms_the_moment_it_leaves_it() {
+        let (now_s, cut_at) = (50_000, 49_000);
+        let busy = Snapshot { oldest_recent_round: Some(cut_at), oldest_round: Some(cut_at), ..readable() };
+        let (t, mut rig) = booted_over(now_s, vec![busy, readable()]);
+        assert_runs_at(t, &mut rig, (cut_at + ABANDON_S + 1 - now_s) * 1000);
+        assert_quiet_for(t, &mut rig, 3_600_000);
+    }
+
+    #[test_id(t8qkn8t)]
+    #[test]
+    fn the_oldest_round_of_the_day_arms_the_moment_it_leaves_the_day() {
+        let (now_s, cut_at) = (200_000, 150_000);
+        let busy = Snapshot { oldest_round: Some(cut_at), ..readable() };
+        let (t, mut rig) = booted_over(now_s, vec![busy, readable()]);
+        assert_runs_at(t, &mut rig, (cut_at + 24 * 3_600 + 1 - now_s) * 1000);
+    }
+
+    #[test_id(tabzv5f)]
+    #[test]
+    fn a_store_restart_for_an_activation_arms_its_page_for_just_past_the_activation_bound() {
+        let activation = crate::watchers::Activation { sha: "abc".into(), since: 10_000 };
+        let restarting = Snapshot { store_down: true, activation: Some(activation), why: "store down".into(), ..Snapshot::default() };
+        let down = Snapshot { store_down: true, why: "store down".into(), ..Snapshot::default() };
+        let (t, mut rig) = booted_over(10_050, vec![restarting, down]);
+        assert_eq!(asked(&rig, WATCH_PUBLISH), 0);
+        assert_runs_at(t, &mut rig, (ACTIVATION_S - 50 + 1) * 1000);
+        assert_eq!(asked(&rig, WATCH_PUBLISH), 1, "the restart outran its bound");
     }
 }

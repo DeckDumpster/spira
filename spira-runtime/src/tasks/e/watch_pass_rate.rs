@@ -205,6 +205,31 @@ impl Handler for WatchPassRate {
         if ev.kind.tag == TICK {
             return pattern::tick(ev, OBSERVE, String::new(), OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
         }
-        pattern::on_answer_due(ctx, view, ev, OBSERVE, STATE, &self.config, decide, |_, snap, _, cfg| due(snap, cfg))
+        pattern::on_answer_due(ctx, view, ev, OBSERVE, STATE, &self.config, decide, |_, snap, now, cfg| due(snap, cfg).filter(|at| *at > now))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tasks::e::duerig::*;
+
+    #[test_id(t7s1qf9)]
+    #[test]
+    fn the_oldest_row_in_the_window_arms_the_moment_it_leaves_it_and_nothing_runs_before() {
+        let cfg = Config { ledger: "l".into(), window_s: 7_200, max_pct: 150 };
+        let oldest = 1_000_000;
+        let full = Snapshot { readable: true, passes: 2, landed: 2, pct: 100, state: Rate::Ok, oldest: Some(oldest) };
+        let (t, mut rig) = booted(NAME, WatchPassRate::new(cfg).registration(), (oldest + 100) * 1000, vec![json(&full), json(&Snapshot { readable: true, ..Snapshot::default() })]);
+        assert_runs_at(t, &mut rig, (7_200 - 100 + 1) * 1000);
+        assert_quiet_for(t, &mut rig, 3_600_000);
+    }
+
+    #[test_id(tix6zr0)]
+    #[test]
+    fn measure_names_the_oldest_row_inside_the_window() {
+        let ledger = "a\t2026-01-01T00:00:00Z\tx\ty\tgreen\nb\t2026-01-01T02:00:00Z\tx\ty\tred\nc\t2025-12-31T00:00:00Z\tx\ty\tgreen\n";
+        let snap = measure(ledger, "2026-01-01T00:00:00Z", 150);
+        assert_eq!((snap.passes, snap.oldest), (2, Some(1_767_225_600)));
     }
 }

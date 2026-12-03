@@ -283,4 +283,17 @@ mod tests {
         assert_eq!(names(&acts), vec![WATCH_PUBLISH]);
         assert!(acts[0].input.contains("the bead store is down"), "{}", acts[0].input);
     }
+
+    #[test_id(te7tr32)]
+    #[test]
+    fn the_boot_arms_the_first_look_a_boot_delay_on_and_the_unit_it_names_is_the_declared_one() {
+        use crate::tasks::e::duerig::*;
+        let (t, mut rig) = booted(NAME, WatchStoreUnit.registration(), 10_000, vec![serde_json::to_string(&unit("active", true)).unwrap()]);
+        assert_eq!(observes(t, &rig), 0, "the boot looks at nothing");
+        assert_runs_at(t, &mut rig, BOOT_DELAY_MS);
+        assert_quiet_for(t, &mut rig, 3_600_000);
+        crate::fixture::fixture_config_door();
+        let s = crate::settings::fixture();
+        assert_eq!((t.units)(&s), vec![Config::pinned().unwrap().unit]);
+    }
 }

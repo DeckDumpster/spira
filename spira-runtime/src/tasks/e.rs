@@ -52,6 +52,61 @@ pub static TASKS: &[Task] = &[
     }), (watch_transitions::LOG_APPEND, |_, _, s| watch_transitions::log_append(&watch_transitions::Config::pinned()?, &s.input))], keys: &[watch_transitions::KEYS], build: |_| watch_transitions::WatchTransitions::pinned().registration() },
 ];
 
+/// The rig the per-`Due` tests of the modules share: a row's wake over a registration of the test's own config.
+#[cfg(test)]
+pub(crate) mod duerig {
+    use super::*;
+    use runtime::taskrig::TaskRig;
+
+    pub fn row(name: &str) -> &'static Task {
+        TASKS.iter().find(|t| t.name == name).unwrap_or_else(|| panic!("{name} is not a family e row"))
+    }
+
+    pub fn json(v: &impl serde::Serialize) -> String {
+        serde_json::to_string(v).unwrap()
+    }
+
+    /// `reg` woken as its row wakes, booted at `now_ms`, its observe answering `answers` in turn and then its last for good, every other effect answering empty.
+    pub fn booted(name: &str, reg: runtime::event::Registration, now_ms: u64, answers: Vec<String>) -> (&'static Task, TaskRig) {
+        crate::fixture::fixture_config_door();
+        let (t, s) = (row(name), crate::settings::fixture());
+        let mut rig = TaskRig::new(1, crate::waking(t, &s, reg)).unwrap().with_sweep();
+        for effect in t.effects {
+            rig = rig.double(effect, |_| Ok(String::new()));
+        }
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        rig = rig.double(t.effects[0], move |_| Ok(answers[asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst).min(answers.len() - 1)].clone()));
+        rig.advance(now_ms).unwrap();
+        let (_, stream, kind) = (t.boot)();
+        rig.tick(stream, kind).unwrap();
+        (t, rig)
+    }
+
+    pub fn observes(t: &Task, rig: &TaskRig) -> usize {
+        rig.requested().iter().filter(|q| q.name == t.effects[0]).count()
+    }
+
+    pub fn asked(rig: &TaskRig, effect: &str) -> usize {
+        rig.requested().iter().filter(|q| q.name == effect).count()
+    }
+
+    /// The observe runs once more `at` ms from now, and not a millisecond before.
+    pub fn assert_runs_at(t: &Task, rig: &mut TaskRig, at: u64) {
+        let before = observes(t, rig);
+        rig.advance(at - 1).unwrap();
+        assert_eq!(observes(t, rig), before, "{}: ran before its due", t.name);
+        rig.advance(1).unwrap();
+        assert_eq!(observes(t, rig), before + 1, "{}: did not run at its due", t.name);
+    }
+
+    /// Nothing runs in the next `ms`.
+    pub fn assert_quiet_for(t: &Task, rig: &mut TaskRig, ms: u64) {
+        let before = observes(t, rig);
+        rig.advance(ms).unwrap();
+        assert_eq!(observes(t, rig), before, "{}: ran with nothing to arm it", t.name);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
