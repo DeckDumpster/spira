@@ -62,7 +62,7 @@ pub static TASKS: &[Task] = &[
         plane: runtime::Plane::Work,
         signal: &[],
         boot: sentinel_call::SentinelCall::boot,
-        cadence_ms: |_| 60_000,
+        cadence_ms: |_| sentinel_call::CADENCE_MS,
         files: |s| run_files(s), units: |_| vec![],
         period: None,
         effects: sentinel_call::EFFECTS,

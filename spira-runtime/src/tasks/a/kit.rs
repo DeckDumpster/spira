@@ -58,6 +58,39 @@ pub fn on_tick(shape: &Shape, input: String) -> Vec<Command> {
     vec![Command::Probe(EffectSpec::probe(shape.observe, input, shape.observe_deadline_ms))]
 }
 
+/// A task's handler that, when one of the task's own effects fails or times out, asks to be woken `retry_ms` later:
+/// with no timer of its own, nothing else would look again at what the failure left undone.
+pub struct Retrying<H> {
+    inner: H,
+    shape: &'static Shape,
+    retry_ms: u64,
+}
+
+impl<H> Retrying<H> {
+    pub fn new(inner: H, shape: &'static Shape, retry_ms: u64) -> Self {
+        Retrying { inner, shape, retry_ms }
+    }
+}
+
+impl<H: Handler> Handler for Retrying<H> {
+    fn interests(&self) -> &[EventKindTag] {
+        self.inner.interests()
+    }
+
+    fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
+        let mut out = self.inner.handle(ctx, view, ev);
+        let failed = ev.kind.tag == EFFECT_FAILED || ev.kind.tag == EFFECT_TIMED_OUT;
+        if failed && ev.stream.0 == self.shape.stream && !crate::watchers::lost_at_restart(ev) && crate::watchers::answered_spec(view, ev).is_some() {
+            out.push(Command::Due { at: ev.at + self.retry_ms });
+        }
+        out
+    }
+
+    fn watches_foreign_outcomes(&self) -> bool {
+        self.inner.watches_foreign_outcomes()
+    }
+}
+
 /// The snapshot `ev` carries when it is the success of this task's observe probe.
 pub fn observed<S: DeserializeOwned>(shape: &Shape, view: &Projection, ev: &Event) -> Option<S> {
     if ev.stream.0 != shape.stream || ev.kind.tag != EFFECT_SUCCEEDED || !answers_observe(view, ev, shape.observe) {

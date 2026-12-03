@@ -111,6 +111,21 @@ struct Workflows {
     effects: Arc<dyn EffectRunner>,
     launched: BTreeMap<String, String>,
     ticks: BTreeSet<u64>,
+    /// The files and directories the registrations declare, with what each looked like when last polled: the watch the service runs on them, one poll for each pass of the loop.
+    watched: BTreeMap<std::path::PathBuf, String>,
+    file_seq: u64,
+}
+
+/// What a watch would notice change about `path`: its own stamp, and for a directory each entry's.
+fn stamp(path: &std::path::Path) -> String {
+    let one = |p: &std::path::Path| std::fs::symlink_metadata(p).map(|m| format!("{:?}/{}", m.modified().ok(), m.len())).unwrap_or_default();
+    let mut s = one(path);
+    if let Ok(entries) = std::fs::read_dir(path) {
+        let mut names: Vec<String> = entries.flatten().map(|e| format!("{}={}", e.file_name().to_string_lossy(), one(&e.path()))).collect();
+        names.sort();
+        s.push_str(&names.join(";"));
+    }
+    s
 }
 
 const SEP: char = '\u{1f}';
@@ -151,6 +166,8 @@ impl Sim {
                 effects: Arc::new(doubles::Doubles::default()),
                 launched: BTreeMap::new(),
                 ticks: BTreeSet::new(),
+                watched: BTreeMap::new(),
+                file_seq: 0,
             },
         }
     }
@@ -313,7 +330,14 @@ impl Sim {
         if self.wf.driver.is_none() {
             let regs = std::mem::take(&mut self.wf.regs);
             let clock: Arc<dyn Clock> = Arc::new(self.wf.clock.clone());
-            let engine = Engine::open(self.wf.journal.clone(), clock, regs, self.seed).expect("workflow journal");
+            let declared = regs.iter().any(|r| r.wake.is_some());
+            self.wf.watched = regs.iter().filter_map(|r| r.wake.as_ref()).flat_map(|w| w.files.iter()).map(|f| (f.clone(), stamp(f))).collect();
+            let mut engine = Engine::open(self.wf.journal.clone(), clock, regs, self.seed).expect("workflow journal");
+            if declared {
+                let changes = Arc::new(runtime::changes::ScriptedChanges::default());
+                changes.set(1);
+                engine = engine.with_sweep(60_000, changes);
+            }
             let held: Vec<String> = self.actors.keys().cloned().collect();
             self.wf.driver = Some(VirtualDriver::new(engine, self.wf.clock.clone(), self.wf.effects.clone()).with_held(held));
         }
@@ -331,7 +355,24 @@ impl Sim {
     }
 
     fn pump_workflows(&mut self) {
+        let moved: Vec<String> = self
+            .wf
+            .watched
+            .iter_mut()
+            .filter_map(|(path, last)| {
+                let now = stamp(path);
+                (now != *last).then(|| {
+                    *last = now;
+                    path.to_string_lossy().into_owned()
+                })
+            })
+            .collect();
         let Some(d) = self.wf.driver.as_mut() else { return };
+        if !moved.is_empty() {
+            let change = runtime::event::FileChanged { seq: self.wf.file_seq, paths: moved, overflow: false };
+            self.wf.file_seq += 1;
+            d.engine_mut().submit(&format!("sim/file/{}", change.seq), runtime::event::FILE_STREAM, change.kind()).expect("workflow journal");
+        }
         d.settle().expect("workflow journal");
         let e = d.engine();
         let fresh: Vec<_> = e

@@ -136,6 +136,8 @@ pub const PREEMPT_LOG: &str = "sentinel-call.preempt_log";
 pub const METRIC: &str = "sentinel-call.metric";
 /// The prefix every dwarf unit the binary started carries; still counted while any is live.
 pub const DWARF_PREFIX: &str = units::DWARF_PREFIX;
+/// The shortest time between two passes, and how long after a failure it looks again.
+pub const CADENCE_MS: u64 = 60_000;
 pub const OBSERVE_DEADLINE_MS: u64 = 5_000;
 
 /// The Act table: each effect and its deadline.
@@ -519,7 +521,7 @@ impl SentinelCall {
     }
 
     pub fn registration(self) -> Registration {
-        Registration::new(NAME, self).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
+        Registration::new(NAME, kit::Retrying::new(self, &SHAPE, CADENCE_MS)).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
     }
 
     pub fn boot() -> (&'static str, &'static str, EventKind) {

@@ -162,6 +162,15 @@ struct Crashing {
     down: bool,
 }
 
+/// The store's revision as the scheduler's in-process copy would hold it: one for each move of any row.
+struct StoreRev(Arc<World>);
+
+impl runtime::changes::Changes for StoreRev {
+    fn rev(&self) -> Option<u64> {
+        Some(self.0.lc().history.len() as u64)
+    }
+}
+
 struct World {
     clock: VirtualClock,
     crash: Option<Crash>,
@@ -580,7 +589,7 @@ impl Rig {
     /// The way `serve` boots over `over`: every task's tick started, and a new driver with a new unit source.
     fn boot(&self, over: Arc<dyn Journal>) -> VirtualDriver {
         let settings = common::settings_with(&[("SPIRA_BATCHER_WALL_SECS", "3600"), ("SPIRA_ROUND_MAX_OPEN", "1")]);
-        let mut engine = Engine::open(over, self.c.clone(), registrations(&settings), self.seed).expect("the service's registrations open");
+        let mut engine = Engine::open(over, self.c.clone(), registrations(&settings), self.seed).expect("the service's registrations open").with_sweep(MIN, Arc::new(StoreRev(self.world.clone())));
         for (_, stream, kind) in tasks::boots() {
             engine.start(stream, kind);
         }

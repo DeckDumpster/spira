@@ -581,7 +581,7 @@ impl GateWorker {
     }
 
     pub fn registration(self) -> Registration {
-        Registration::new(NAME, self).with_rows(runtime::event::RowCodec { stream: STREAM, also: &[], tag: STATE, split: split_slots, join: join_slots })
+        Registration::new(NAME, kit::Retrying::new(self, &SHAPE, CADENCE_MS)).with_rows(runtime::event::RowCodec { stream: STREAM, also: &[], tag: STATE, split: split_slots, join: join_slots })
     }
 
     pub fn boot() -> (&'static str, &'static str, EventKind) {

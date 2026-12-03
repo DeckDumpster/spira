@@ -581,7 +581,7 @@ impl SubmissionProvision {
     }
 
     pub fn registration(self) -> Registration {
-        Registration::new(NAME, self).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
+        Registration::new(NAME, kit::Retrying::new(self, &SHAPE, MIN_GAP_MS)).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
     }
 
     /// The boot tick is the first pass.

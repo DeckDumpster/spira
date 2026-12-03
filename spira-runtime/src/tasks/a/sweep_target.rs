@@ -364,7 +364,7 @@ impl SweepTarget {
     }
 
     pub fn registration(self) -> Registration {
-        Registration::new(NAME, self)
+        Registration::new(NAME, kit::Retrying::new(self, &SHAPE, CADENCE_MS))
     }
 
     pub fn boot() -> (&'static str, &'static str, EventKind) {
