@@ -897,7 +897,11 @@ mod tests {
 
     /// `row` alone as production wakes it, each of its effects answered by `answer`; booted.
     fn rig_with(row: &Task, s: &crate::Settings, answer: impl Fn(&str) -> Result<String, String> + Clone + Send + Sync + 'static) -> TaskRig {
-        let mut r = row.effects.iter().fold(TaskRig::new(1, crate::waking(row, s, (row.build)(s))).unwrap().with_sweep(), |r, e| r.double(e, answer.clone()));
+        booted(row, crate::waking(row, s, (row.build)(s)), answer)
+    }
+
+    fn booted(row: &Task, reg: runtime::Registration, answer: impl Fn(&str) -> Result<String, String> + Clone + Send + Sync + 'static) -> TaskRig {
+        let mut r = row.effects.iter().fold(TaskRig::new(1, reg).unwrap().with_sweep(), |r, e| r.double(e, answer.clone()));
         let (_, stream, kind) = (row.boot)();
         r.tick(stream, kind).unwrap();
         r
@@ -963,17 +967,18 @@ mod tests {
     fn every_declared_cause_of_a_family_g_row_wakes_it_once() {
         let w = planted();
         for row in TASKS {
-            let causes: Vec<(String, u8)> = row
+            // A tier's files cost a probe-input walk; resolved once per row, not once per cause.
+            let wake = crate::wake(row, &w.s);
+            let causes: Vec<(String, u8)> = wake
                 .reads
-                .prefixes()
                 .iter()
                 .map(|p| (format!("{p}x"), 0))
-                .chain((row.files)(&w.s).iter().map(|f| (f.display().to_string(), 1)))
-                .chain((row.units)(&w.s).iter().map(|u| (u.clone(), 2)))
+                .chain(wake.files.iter().map(|f| (f.display().to_string(), 1)))
+                .chain(wake.units.iter().map(|u| (u.clone(), 2)))
                 .collect();
             assert!(!causes.is_empty(), "{} declares no cause at all", row.name);
             for (cause, kind) in causes {
-                let mut r = rig_of(row, &w.s);
+                let mut r = booted(row, (row.build)(&w.s).with_wake(wake.clone()), |_| Ok(String::new()));
                 r.advance(600_000).unwrap();
                 let before = asked(&r, row.effects[0]);
                 match kind {

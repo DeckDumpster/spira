@@ -49,7 +49,12 @@ pub fn registrations(s: &Settings) -> Vec<Registration> {
 
 /// `reg` with the wake its row declares: the store prefixes and files it decides from, and its period if its duty is one.
 pub fn waking(t: &tasks::Task, s: &Settings, reg: Registration) -> Registration {
-    reg.with_wake(runtime::Wake { reads: t.reads.prefixes().to_vec(), files: (t.files)(s), units: (t.units)(s), min_gap_ms: (t.cadence_ms)(s), period_ms: t.period.map(|p| p(s)), ..Default::default() })
+    reg.with_wake(wake(t, s))
+}
+
+/// The wake row `t` declares under `s`.
+pub fn wake(t: &tasks::Task, s: &Settings) -> runtime::Wake {
+    runtime::Wake { reads: t.reads.prefixes().to_vec(), files: (t.files)(s), units: (t.units)(s), min_gap_ms: (t.cadence_ms)(s), period_ms: t.period.map(|p| p(s)), ..Default::default() }
 }
 
 /// The control socket's submit: one `Submit` on the host's channel, answered once the host has
