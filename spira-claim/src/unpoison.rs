@@ -658,7 +658,7 @@ pub fn stop_occupants_via(proc_root: &std::path::Path, run: &std::path::Path, id
             let _ = u.stop(&UnitHandle::named(unit));
         }
     };
-    let live = |unit: &str| port.as_ref().map_or(true, |u| u.facts(&UnitHandle::named(unit)).map_or(true, |f| runtime::units::is_live(f.state)));
+    let live = |unit: &str| port.as_ref().is_none_or(|u| u.facts(&UnitHandle::named(unit)).map_or(true, |f| runtime::units::is_live(f.state)));
     hel::reap::stop_occupants(proc_root, run, id, &mut stop, &live, 20, sleep)
 }
 
