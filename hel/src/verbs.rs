@@ -105,6 +105,134 @@ pub fn default_units() -> Result<Box<dyn Units>, String> {
     }
 }
 
+/// `hel hand-tree`: a worktree no bead names, cut by hand and held by a unit or a pid.
+pub mod hand_tree {
+    use std::path::{Path, PathBuf};
+
+    use crate::git::Git;
+    use crate::reap::{self, ClaimProbe};
+
+    pub const USAGE: &str = "hand-tree add <name> --repo <name|path> --at <ref> | hold <name> --unit <unit> | --pid <pid> | list | drop <name>";
+
+    /// The user manager's `ControlGroup` of a unit; `""` when it reports none.
+    pub trait ControlGroups {
+        fn control_group(&self, unit: &str) -> Result<String, String>;
+    }
+
+    pub struct Systemctl;
+    impl ControlGroups for Systemctl {
+        fn control_group(&self, unit: &str) -> Result<String, String> {
+            // FORK-EDGE: the Units port exposes no ControlGroup; one read at record time
+            let o = spira_config::bounded::bounded("systemctl")
+                .args(["--user", "show", "-p", "ControlGroup", "--value", unit])
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .output()
+                .map_err(|e| format!("systemctl: {e}"))?;
+            if !o.status.success() {
+                return Err(format!("systemctl --user show {unit} failed"));
+            }
+            Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
+        }
+    }
+
+    pub enum Holder<'a> {
+        Unit(&'a str),
+        Pid(&'a str),
+    }
+
+    fn tree_path(run: &Path, name: &str) -> Result<PathBuf, String> {
+        if name.is_empty() || name.starts_with('.') || name.contains('/') || name.starts_with("sp-") {
+            return Err(format!("{name:?} is not a hand-tree name: it must not be empty, start with '.', contain '/' or look like a bead id (sp-…)"));
+        }
+        Ok(run.join("worktree").join(name))
+    }
+
+    /// `add`: a detached worktree of `repo` at `at`, as `run/worktree/<name>`.
+    pub fn add(run: &Path, name: &str, repo: &Path, at: &str) -> Result<PathBuf, String> {
+        let path = tree_path(run, name)?;
+        if path.symlink_metadata().is_ok() {
+            return Err(format!("{} already exists", path.display()));
+        }
+        std::fs::create_dir_all(run.join("worktree")).map_err(|e| format!("{}: {e}", run.join("worktree").display()))?;
+        let g = Git(repo);
+        if !g.ok(&["worktree", "add", "-q", "--detach", &path.to_string_lossy(), at]) {
+            return Err(format!("git worktree add {} {at} failed in {}", path.display(), repo.display()));
+        }
+        Ok(path)
+    }
+
+    /// `hold`: write or replace the record that says who holds the tree.
+    pub fn hold(run: &Path, name: &str, holder: Holder, groups: &dyn ControlGroups) -> Result<PathBuf, String> {
+        let path = tree_path(run, name)?;
+        if !path.is_dir() {
+            return Err(format!("{} is not a tree; run 'hel hand-tree add {name} …' first", path.display()));
+        }
+        let [pid_rec, unit_rec] = [run.join(format!("hold-{name}.pid")), run.join(format!("hold-{name}.unit"))];
+        let (rec, other, body) = match holder {
+            Holder::Pid(pid) => {
+                if pid.is_empty() || !pid.chars().all(|c| c.is_ascii_digit()) {
+                    return Err(format!("--pid {pid:?} is not a process id"));
+                }
+                (pid_rec, unit_rec, format!("{pid}\n"))
+            }
+            Holder::Unit(unit) => {
+                let group = groups.control_group(unit)?;
+                if group.is_empty() {
+                    return Err(format!("the user manager reports no ControlGroup for {unit}: start the unit first, then hold the tree"));
+                }
+                let dir = Path::new(system_paths::SYS_FS_CGROUP).join(group.trim_start_matches('/'));
+                (unit_rec, pid_rec, format!("{unit}\n{}\n", dir.display()))
+            }
+        };
+        std::fs::write(&rec, body).map_err(|e| format!("{}: {e}", rec.display()))?;
+        let _ = std::fs::remove_file(other);
+        Ok(rec)
+    }
+
+    fn record_of(run: &Path, name: &str) -> Option<(PathBuf, bool)> {
+        let pid = run.join(format!("hold-{name}.pid"));
+        if pid.exists() {
+            return Some((pid.clone(), reap::hold_alive(&pid)));
+        }
+        let unit = run.join(format!("hold-{name}.unit"));
+        unit.exists().then(|| (unit.clone(), reap::unit_hold_alive(&unit)))
+    }
+
+    /// `list`: one line per non-dot tree under the root that has no bead row.
+    pub fn list(run: &Path, bd: &dyn ClaimProbe) -> Vec<String> {
+        let Ok(rd) = std::fs::read_dir(run.join("worktree")) else { return vec![] };
+        let mut names: Vec<String> = rd.flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| !n.starts_with('.')).collect();
+        names.sort();
+        names
+            .into_iter()
+            .filter(|n| matches!(bd.probe(n), Ok(None)))
+            .map(|n| match record_of(run, &n) {
+                Some((rec, alive)) => format!("{n}\t{}\t{}", rec.display(), if alive { "held" } else { "holder gone" }),
+                None => format!("{n}\tno holder record"),
+            })
+            .collect()
+    }
+
+    /// `drop`: remove the tree through the chokepoint, then its record.
+    pub fn drop_tree(run: &Path, reaplog_path: &Path, name: &str, bd: &dyn ClaimProbe) -> Result<bool, String> {
+        let path = tree_path(run, name)?;
+        let repo = if path.exists() {
+            let common = Git(&path).git_common_dir().ok_or_else(|| format!("{} is not a git worktree", path.display()))?;
+            if common.file_name().is_some_and(|n| n == ".git") { common.parent().map(Path::to_path_buf).unwrap_or(common) } else { common }
+        } else {
+            run.to_path_buf()
+        };
+        let ok = reap::destroy_worktree_as(run, reaplog_path, name, &path, &repo, "hel hand-tree drop", bd, true);
+        if ok {
+            for r in [format!("hold-{name}.pid"), format!("hold-{name}.unit")] {
+                let _ = std::fs::remove_file(run.join(r));
+            }
+        }
+        Ok(ok)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,5 +288,56 @@ mod tests {
         let (proc, run) = occupied(&t, &units);
         let e = stop_holder_in(&proc, &run, "sp-a", &StayingUnits(&units), 2, &|| {}).unwrap_err();
         assert!(e.contains(UNIT), "{e}");
+    }
+
+    #[test_id(tx5k1vc)]
+    #[test]
+    fn hand_tree_add_hold_list_drop_round_trip() {
+        use super::hand_tree as ht;
+        struct Cg(&'static str);
+        impl ht::ControlGroups for Cg {
+            fn control_group(&self, _: &str) -> Result<String, String> {
+                Ok(self.0.into())
+            }
+        }
+        struct NoRow;
+        impl reap::ClaimProbe for NoRow {
+            fn probe(&self, _: &str) -> Result<Option<spira_store::lc_state::Row>, String> {
+                Ok(None)
+            }
+        }
+        let t = testkit::TempDir::new("hel-verbs-hand-tree");
+        let run = t.join("run");
+        let repo = t.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        for a in [&["init", "-q", "-b", "main"][..], &["commit", "-q", "--allow-empty", "-m", "base"]] {
+            let o = std::process::Command::new("git").arg("-C").arg(&repo).args(a).env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@t").env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@t").output().unwrap();
+            assert!(o.status.success());
+        }
+        let log = run.join("reap.log");
+
+        let tree = ht::add(&run, "hand-a", &repo, "main").unwrap();
+        assert_eq!(tree, run.join("worktree/hand-a"));
+        assert!(tree.join(".git").exists());
+        for bad in ["sp-abc123", ".x", "a/b", "hand-a"] {
+            assert!(ht::add(&run, bad, &repo, "main").is_err(), "{bad}");
+        }
+
+        assert!(ht::hold(&run, "hand-a", ht::Holder::Unit("u.service"), &Cg("")).unwrap_err().contains("start the unit first"));
+        ht::hold(&run, "hand-a", ht::Holder::Pid(&std::process::id().to_string()), &Cg("")).unwrap();
+        assert!(run.join("hold-hand-a.pid").exists());
+        assert!(ht::list(&run, &NoRow).iter().any(|l| l.starts_with("hand-a\t") && l.ends_with("held")));
+        assert_eq!(ht::drop_tree(&run, &log, "hand-a", &NoRow), Ok(false));
+        assert!(tree.exists());
+
+        std::fs::write(run.join("hold-hand-a.pid"), "999999999").unwrap();
+        assert!(ht::list(&run, &NoRow).iter().any(|l| l.ends_with("holder gone")));
+        assert_eq!(ht::drop_tree(&run, &log, "hand-a", &NoRow), Ok(true));
+        assert!(!tree.exists() && !run.join("hold-hand-a.pid").exists());
+
+        let tree = ht::add(&run, "hand-b", &repo, "main").unwrap();
+        let rec = ht::hold(&run, "hand-b", ht::Holder::Unit("u.service"), &Cg("user.slice/u.service")).unwrap();
+        assert!(std::fs::read_to_string(rec).unwrap().starts_with("u.service\n"));
+        assert!(tree.exists());
     }
 }

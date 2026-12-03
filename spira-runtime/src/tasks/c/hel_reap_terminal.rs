@@ -27,7 +27,7 @@
 //!   and decide acts on nothing.
 //! - `entries`: a read of `run/worktree` (`terminal.rs`), with these fields. Git, the
 //!   age walk and the `/proc` scan are not asked for an entry the cheap rules keep (a dot-name, a
-//!   holder, a live row), and a refused pass asks none:
+//!   holder (a pid or unit record, a lease or `.spira-keep`), a live row), and a refused pass asks none:
 //!   - `repo_of` from git-common-dir (`terminal.rs:72-76`, `hel/src/git.rs:237`);
 //!   - `unsaved` from `rev-list HEAD --not <landrefs> --branches --glob=refs/archive/*`
 //!     (`terminal.rs:60-69`, landrefs via `spira_config::repos`, `real.rs:182-194`);

@@ -23,8 +23,9 @@
 //!   never uses. **The task drops it.**
 //! - `worktrees` is `git worktree list` per root (`hel/src/git.rs:137`), filtered to
 //!   `run/worktree/<id>`. Dot-names are skipped (`stale.rs:97-102`).
-//! - `holder` is a live dwarf lease or `run/hold-<id>.pid` for the id, or `.spira-keep` in the tree
-//!   (`hel::stale::holder`); `/proc` is never read.
+//! - `holder` is a live dwarf lease, `run/hold-<id>.pid`, or a `run/hold-<id>.unit` whose cgroup
+//!   directory exists, for the id, or `.spira-keep` in the tree (`hel::stale::holder`); `/proc` is
+//!   never walked. A rowless tree with none of these is refused at `destroy_worktree`, not removed.
 //! - `bead_state` today is **bd's** `status` from `bdjson list` through the seam (`stale.rs:109-110`,
 //!   `real.rs:199`), overridden by `spira-lc state` when that reads LANDED or DROPPED
 //!   (`stale.rs:111`, `hel/src/reap.rs:163-171`). This re-derives state from raw bd.

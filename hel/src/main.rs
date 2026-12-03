@@ -326,6 +326,56 @@ fn cmd_reap_landed_branch(mut args: Vec<String>) -> ExitCodeLike {
     }
 }
 
+/// `hand-tree add|hold|list|drop`: a worktree no bead names, and who holds it.
+fn cmd_hand_tree(mut args: Vec<String>) -> ExitCodeLike {
+    use hel::verbs::hand_tree as ht;
+    if args.is_empty() || args.iter().any(|a| a == "--help" || a == "-h") {
+        println!("usage: hel {}\n  add   cut a detached worktree at run/worktree/<name>\n  hold  record the unit or pid that holds it\n  list  trees with no bead row, and their holders\n  drop  remove a tree and its record (a live holder still refuses)", ht::USAGE);
+        return i32::from(args.is_empty()) * 2;
+    }
+    let verb = args.remove(0);
+    let repo = take_flag(&mut args, "--repo");
+    let at = take_flag(&mut args, "--at");
+    let unit = take_flag(&mut args, "--unit");
+    let pid = take_flag(&mut args, "--pid");
+    let name = (!args.is_empty()).then(|| args.remove(0));
+    if !args.is_empty() {
+        return die(ht::USAGE);
+    }
+    let w = match real_world(None) {
+        Ok(w) => w,
+        Err(e) => return die(&e),
+    };
+    let (run, log) = (w.run(), w.reaplog_path());
+    let result = match (verb.as_str(), name.as_deref()) {
+        ("add", Some(n)) => match (repo, at) {
+            (Some(r), Some(at)) => w.resolve_repo(&r).and_then(|r| ht::add(&run, n, &r, &at)).map(|p| println!("{}", p.display())),
+            _ => return die(ht::USAGE),
+        },
+        ("hold", Some(n)) => match (unit.as_deref(), pid.as_deref()) {
+            (Some(u), None) => ht::hold(&run, n, ht::Holder::Unit(u), &ht::Systemctl).map(|r| println!("{}", r.display())),
+            (None, Some(p)) => ht::hold(&run, n, ht::Holder::Pid(p), &ht::Systemctl).map(|r| println!("{}", r.display())),
+            _ => return die("hand-tree hold <name> --unit <unit> | --pid <pid> (exactly one)"),
+        },
+        ("list", None) => {
+            for l in ht::list(&run, &w) {
+                println!("{l}");
+            }
+            Ok(())
+        }
+        ("drop", Some(n)) => match ht::drop_tree(&run, &log, n, &w) {
+            Ok(true) => Ok(()),
+            Ok(false) => return fail(&format!("{n} was not removed; see the reap log")),
+            Err(e) => Err(e),
+        },
+        _ => return die(ht::USAGE),
+    };
+    match result {
+        Ok(()) => 0,
+        Err(e) => fail(&e),
+    }
+}
+
 fn dispatch() -> i32 {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(verb) = args.first().cloned() {
@@ -345,6 +395,7 @@ fn dispatch() -> i32 {
             "worktree-of" => Some(cmd_worktree_of(rest())),
             "caller" => Some(cmd_caller(rest())),
             "reaplog" => Some(cmd_reaplog(rest())),
+            "hand-tree" => Some(cmd_hand_tree(rest())),
             _ => None,
         };
         if let Some(rc) = rc {
