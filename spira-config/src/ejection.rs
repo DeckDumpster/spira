@@ -530,6 +530,15 @@ mod tests {
         assert_eq!((f[0].tail.as_slice(), f[1].tail.as_slice()), (&["segfault here".to_string()][..], &["leaked".to_string()][..]));
     }
 
+    #[test_id(t8jcs0z)]
+    #[test]
+    fn a_red_that_also_leaked_is_a_red_block_of_its_own() {
+        let out = "        FAIL + LEAK [   0.3s] ( 1/2) bin/x t::both\n    leaked and failed\n        PASS [   0.1s] ( 2/2) bin/x t::ok\n";
+        let f = failures(out);
+        assert_eq!(f.iter().map(|f| f.test.as_str()).collect::<Vec<_>>(), ["t::both"]);
+        assert_eq!(f[0].tail, ["leaked and failed".to_string()]);
+    }
+
     #[test_id(t2rnhms)]
     #[test]
     fn a_digest_round_trips_through_parse() {

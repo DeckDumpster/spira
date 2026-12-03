@@ -311,7 +311,7 @@ fn summary_rest(line: &str) -> Option<&str> {
 }
 
 /// The test name of a nextest red status line: `FAIL|TIMEOUT|SIG*|LEAK-FAIL|EXEC-FAIL [ <secs>]
-/// (<k>/<n>) <binary> <name>`.
+/// (<k>/<n>) <binary> <name>`, the status optionally followed by `+ LEAK`.
 pub fn nextest_red(l: &str) -> Option<&str> {
     nextest_red_in(l).map(|(_, name)| name)
 }

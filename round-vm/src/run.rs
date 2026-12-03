@@ -4417,11 +4417,20 @@ mod tests {
         assert!(out.contains("failures=1"), "{out}");
         assert!(out.lines().any(|l| l == "FAIL fx t::leaky"), "{out}");
         assert!(json.contains(r#""failed":["t::leaky"]"#), "{json}");
-        let d = TempDir::new();
-        std::fs::write(d.path().join("log"), "  FAIL + LEAK [   0.293s] ( 2/2) fx t::leaky\nboom\n  PASS [ 0.1s] ( 1/2) fx t::ok\n  LEAK [ 0.1s] ( 1/2) fx t::ok2\nnot kept\n").unwrap();
-        let script = format!("{}\nnextest_fail_blocks log", script_fn("nextest_fail_blocks"));
-        let o = std::process::Command::new("bash").args(["-c", &script]).current_dir(d.path()).env_clear().env("PATH", system_paths::SYSTEM_PATH_MIN).output().unwrap();
-        assert_eq!(String::from_utf8_lossy(&o.stdout), "  FAIL + LEAK [   0.293s] ( 2/2) fx t::leaky\nboom\n");
+        let kept = red_phase_failures("  PASS [ 0.1s] ( 1/3) fx t::ok\n  FAIL + LEAK [   0.293s] ( 2/3) fx t::leaky\nboom\n  LEAK [ 0.1s] ( 3/3) fx t::ok2\nnot kept\n").expect("a leaked red keeps its failure block");
+        assert_eq!(kept, "  FAIL + LEAK [   0.293s] ( 2/3) fx t::leaky\nboom\n");
+    }
+
+    #[test_id(twy151f)]
+    #[test]
+    fn the_red_context_greps_print_a_red_that_also_leaked_and_not_a_leaking_pass() {
+        for (log, var) in [("round-unit-tests.log", "unit"), ("round-integration-tests.log", "integration")] {
+            let line = REMOTE_SCRIPT.lines().find(|l| l.contains("grep -E -A3") && l.contains(log)).unwrap_or_else(|| panic!("no red-context grep over {log} ({var})"));
+            let d = TempDir::new();
+            std::fs::write(d.path().join(log), "  LEAK [ 0.1s] ( 1/2) fx t::ok\n  FAIL + LEAK [   0.293s] ( 2/2) fx t::leaky\n").unwrap();
+            let out = std::process::Command::new("bash").args(["-c", line.trim()]).env_clear().env("HOME", d.path()).env("PATH", system_paths::SYSTEM_PATH_MIN).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&out.stderr), "  FAIL + LEAK [   0.293s] ( 2/2) fx t::leaky\n", "{line}");
+        }
     }
 
     fn stream_with_clock(log: &str, tick_lines: u32) -> (String, String) {

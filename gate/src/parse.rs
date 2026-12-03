@@ -54,7 +54,7 @@ pub fn cargo_reruns(out: &str) -> Vec<String> {
 
 /// `failed_tests`: the `<name>` of each failing test, in order, unique: a cargo `test <name> ...
 /// FAILED` line, or a nextest `FAIL|TIMEOUT|SIG*|LEAK-FAIL|EXEC-FAIL [ <secs>] (<k>/<n>) <binary>
-/// <name>` line.
+/// <name>` line, the status optionally followed by `+ LEAK`.
 pub fn failed_tests(out: &str) -> Vec<String> {
     let mut seen = Vec::new();
     for l in out.lines() {
