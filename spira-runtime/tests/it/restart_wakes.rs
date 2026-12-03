@@ -13,8 +13,6 @@ use spira_runtime::tasks::a::batcher_local::{OBSERVE as BATCHER_OBSERVE, STREAM 
 use spira_runtime::tasks::a::gate_worker::OBSERVE as GATE_OBSERVE;
 use spira_runtime::{open_engine, start_tasks};
 
-const BATCHER: &str = "batcher.local";
-const GATE: &str = "gate.worker";
 
 #[derive(Default)]
 struct Seen(Mutex<Vec<String>>);
