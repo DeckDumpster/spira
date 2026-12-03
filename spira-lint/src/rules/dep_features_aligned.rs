@@ -168,4 +168,18 @@ mod tests {
         let tree = Tree::from_paths(t.path(), ["a/Cargo.toml"], std::iter::empty::<&str>());
         assert!(DepFeaturesAligned::default().check(&tree).is_err());
     }
+
+    #[test_id(ty4bzku)]
+    #[test]
+    fn target_tables_and_renames_count_while_workspace_and_build_dependencies_do_not() {
+        let t = TempDir::new("dfa-kinds");
+        t.write("a/Cargo.toml", "[package]\nname = \"a\"\n\n[target.'cfg(unix)'.dependencies]\nserde_json = \"1\"\n\n[build-dependencies]\nsha2 = \"0.10\"\n");
+        t.write("b/Cargo.toml", "[package]\nname = \"b\"\n\n[dependencies]\nsj = { package = \"serde_json\", version = \"1\", features = [\"preserve_order\"] }\nsha2 = { version = \"0.10\", features = [\"compress\"] }\nx = { workspace = true, features = [\"f\"] }\n\n[dev-dependencies]\nx = \"1\"\n");
+        let tree = Tree::from_paths(t.path(), ["a/Cargo.toml", "b/Cargo.toml"], std::iter::empty::<&str>());
+        let f = DepFeaturesAligned::default().check(&tree).unwrap();
+        let got: Vec<_> = f.iter().map(|f| (f.path.as_str(), f.message.as_str())).collect();
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].0, "a/Cargo.toml");
+        assert!(got[0].1.contains("serde_json") && got[0].1.contains("preserve_order"), "{got:?}");
+    }
 }
