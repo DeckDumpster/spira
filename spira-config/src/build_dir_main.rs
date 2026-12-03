@@ -66,7 +66,6 @@ fn lease(args: &[String]) -> Result<(), String> {
     let target = pid
         .parse::<i32>()
         .map_err(|_| format!("--pid {pid:?} is not a process id"))?;
-    lower_priority(target);
     let root = match flag(args, "--root") {
         Some(r) => PathBuf::from(r),
         None => std::env::current_dir()
@@ -90,6 +89,7 @@ fn lease(args: &[String]) -> Result<(), String> {
         } else if let Some(e) = l.strip_prefix("error\t") {
             return Err(e.to_string());
         } else if let Some((state, dir)) = l.split_once('\t') {
+            lower_priority(target);
             eprintln!("spira-build-dir: build directory {dir} — {state}");
             println!("{dir}");
             return Ok(());

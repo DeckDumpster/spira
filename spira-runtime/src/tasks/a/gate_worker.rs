@@ -138,7 +138,7 @@ pub const STUCK_MS: u64 = 120_000;
 pub const ACTS: &[(&str, u64)] = &[(TIP, 5_000), (CLAIM, 5_000), (DISCARD, 5_000), (UNIT_START, UNIT_START_DEADLINE_MS), (RETAIN_OUTPUT, 5_000), (COMPLETE, 5_000), (RECOVER, 5_000)];
 pub const EMITS: &[EventKindTag] = &[];
 pub const EFFECTS: &[&str] = &[OBSERVE, TIP, CLAIM, DISCARD, RETAIN_OUTPUT, COMPLETE, RECOVER, UNIT_START];
-pub const KEYS: &[&str] = &["SPIRA_CERTIFY_PAR", "SPIRA_GATE_TIMEOUT", "SPIRA_GATE_LOCK_WAIT", "SPIRA_RUN"];
+pub const KEYS: &[&str] = &["SPIRA_CERTIFY_PAR", "SPIRA_GATE_TIMEOUT", "SPIRA_GATE_LOCK_WAIT", "SPIRA_RUN", "SPIRA_BUILD_CPU_WEIGHT"];
 /// `SPIRA_HOME` is the process's own home, not a `conf.d` key.
 pub const UNREGISTERED: &[&str] = &["SPIRA_HOME"];
 
@@ -559,7 +559,7 @@ pub fn pins(pinned: &BTreeMap<String, String>) -> Snapshot {
     let gate_timeout = timeout.and_then(|t| t.trim().parse().ok()).filter(|t| *t > 0).unwrap_or(2_700);
     let lock_wait = gate_worker::lock_wait(timeout, pinned.get("SPIRA_GATE_LOCK_WAIT").map(String::as_str).filter(|v| !v.trim().is_empty()));
     let base_env = spira_config::process::spec().map(|toml| super::batcher_local::edge::base_env(vec![], &toml)).unwrap_or_default();
-    Snapshot { run_dir: pinned.get("SPIRA_RUN").cloned().unwrap_or_default(), gate_timeout, lock_wait, cpu_weight: spira_config::process::build_cpu_weight().ok(), base_env, ..Snapshot::default() }
+    Snapshot { run_dir: pinned.get("SPIRA_RUN").cloned().unwrap_or_default(), gate_timeout, lock_wait, cpu_weight: pinned.get("SPIRA_BUILD_CPU_WEIGHT").and_then(|w| w.trim().parse().ok()), base_env, ..Snapshot::default() }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

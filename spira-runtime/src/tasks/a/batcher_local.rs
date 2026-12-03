@@ -3509,6 +3509,25 @@ pub mod edge {
             assert_eq!((scope.cpu_weight, scope.cpu_quota_pct), (Some(37), Some(800)));
             assert_eq!(scope.limits(), ["CPUQuota", "CPUWeight"]);
         }
+
+        #[test_id(tup42is)]
+        #[test]
+        fn a_round_unit_starts_under_the_configured_build_cpu_weight_scoped_or_not() {
+            let dir = testkit::TempDir::new("round-unit-weight");
+            let toml = spira_config::process::fixture_toml(dir.path(), &[("SPIRA_BUILD_CPU_WEIGHT", "37")]);
+            let _env = testkit::env(&[("SPIRA_TOML", toml.to_str()), ("ROUND_CPU_QUOTA", None)]);
+            let units = std::sync::Arc::new(runtime::units::ScriptedUnits::new(std::sync::Arc::new(runtime::ports::VirtualClock::new(0))));
+            units.script("t", 1000, runtime::units::Exit::Code(0));
+            let e = Effects { units: Some(units.clone()), ..Default::default() };
+            spira_config::process::with_fresh(|| start_unit_quiet(&e, "t", "plain", vec!["x".into()], vec![], None).unwrap()).unwrap();
+            assert_eq!(units.props(&runtime::units::unit_name("t", "plain").unwrap()).cpu_weight, Some(37));
+            drop(_env);
+            let _env = testkit::env(&[("SPIRA_TOML", toml.to_str()), ("ROUND_CPU_QUOTA", Some("800"))]);
+            spira_config::process::with_fresh(|| start_unit_quiet(&e, "t", "scoped", vec!["x".into()], vec![], None).unwrap()).unwrap();
+            let scopes = units.scopes();
+            assert_eq!(scopes.len(), 1);
+            assert_eq!((scopes[0].cpu_weight, scopes[0].cpu_quota_pct), (Some(37), Some(800)));
+        }
     }
 
     /// A leg whose stdout comes back on its `unit.ran` (`UNIT_RUN_SCOPE`): the attribution and

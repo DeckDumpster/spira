@@ -165,6 +165,14 @@ fn a_gate_leg_starts_under_the_build_cpu_weight() {
     assert_eq!(start.props.cpu_weight, Some(37));
 }
 
+#[test_id(tvxyg0r)]
+#[test]
+fn the_pinned_build_cpu_weight_reaches_every_gate_leg() {
+    assert!(KEYS.contains(&"SPIRA_BUILD_CPU_WEIGHT"), "the weight is pinned with the rest, so an unresolved key refuses the task");
+    let snap = pins(&BTreeMap::from([("SPIRA_BUILD_CPU_WEIGHT".to_string(), "37".to_string())]));
+    assert_eq!(snap.cpu_weight, Some(37));
+}
+
 #[test_id(tydamuc)]
 #[test]
 fn a_leg_carries_the_release_on_path_and_a_leg_variable_wins() {
