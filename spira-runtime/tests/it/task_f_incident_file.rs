@@ -28,7 +28,7 @@ impl Rig {
     /// The task as the service hosts it, booted, its first look answered with `first`.
     fn booted(first: Snapshot) -> Rig {
         let row = tasks::all().find(|t| t.name == NAME).expect("the row is in tasks::all()");
-        let reg = IncidentFile { config: BTreeMap::new() }.registration().with_wake(Wake { reads: row.reads.prefixes().to_vec(), min_gap_ms: CADENCE_MS, polls: false });
+        let reg = IncidentFile { config: BTreeMap::new() }.registration().with_wake(Wake { reads: row.reads.prefixes().to_vec(), min_gap_ms: CADENCE_MS, ..Default::default() });
         let clock = VirtualClock::new(0);
         let changes = Arc::new(ScriptedChanges::default());
         changes.set(1);

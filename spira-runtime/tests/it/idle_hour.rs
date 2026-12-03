@@ -108,7 +108,7 @@ impl World {
 }
 
 fn store_only() -> BTreeSet<&'static str> {
-    tasks::all().filter(|t| matches!(t.reads, Reads::Only(_))).map(|t| t.name).collect()
+    tasks::all().filter(|t| matches!(t.reads, Reads::Only(_)) && t.period.is_none()).map(|t| t.name).collect()
 }
 
 /// How many of `turns` carry rows of each task.
