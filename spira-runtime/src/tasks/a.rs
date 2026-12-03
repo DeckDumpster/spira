@@ -106,7 +106,7 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: sift::NAME,
-        reads: Reads::Only(&["lifecycle/", "planning/", "batches/"]),
+        reads: Reads::Looks { wakes: &["lifecycle/", "planning/", "batches/", "readiness/", "deliveries/"], looks: &["locks/lifecycle/"] },
         plane: runtime::Plane::Work,
         signal: &[],
         boot: sift::Sift::boot,

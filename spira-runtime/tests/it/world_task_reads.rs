@@ -53,3 +53,19 @@ fn a_prefix_a_row_declares_as_a_look_is_not_reported() {
     let found: Vec<Undeclared> = serde_json::from_str(&world.undeclared_in(&read, [plain].iter()).unwrap()).unwrap();
     assert_eq!(found.len(), 1, "without the look, events/ is reported");
 }
+
+#[test_id(tfswn2p)]
+#[test]
+fn the_live_reads_of_sift_watch_transitions_and_readiness_dependents_are_all_declared() {
+    let (_dir, world, _) = world_told("{}");
+    let strs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let read = [
+        ("readiness-dependents".to_string(), strs(&["planning/"])),
+        ("sift".to_string(), strs(&["deliveries/", "lifecycle/", "locks/lifecycle/", "planning/", "readiness/"])),
+        ("watch.transitions".to_string(), strs(&["batches/", "batches/deckdumpster/", "batches/spira/", "deliveries/", "planning/"])),
+    ]
+    .into_iter()
+    .collect();
+    let found: Vec<Undeclared> = serde_json::from_str(&world.undeclared_in(&read, spira_runtime::tasks::all()).unwrap()).unwrap();
+    assert!(found.is_empty(), "{found:?}");
+}

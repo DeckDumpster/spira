@@ -294,7 +294,7 @@ pub static CORE: &[Task] = &[
         e.world.publish_backlog_snapshot()
     })], keys: &[&["SPIRA_RUNTIME_PUBLISH_BACKLOG_SECS", "SPIRA_RUNTIME_PUBLISH_BACKLOG_RECHECK_SECS", "SPIRA_LOCAL_BACKLOG_COUNT", "SPIRA_LOCAL_BACKLOG_AGE"]], build: |s| s.publish_backlog.clone().registration() },
     Task { name: overrides::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: overrides::Overrides::boot, cadence_ms: |s| s.overrides.interval_ms, files: overrides_files, units: |_| vec![a::sentinel_pass::LANDING_UNIT.to_string()], period: None, effects: &[overrides::APPLY, WATCH_PUBLISH], runners: &[(overrides::APPLY, |e, _, s| e.world.overrides_apply(&s.input, &e.overrides_held))], keys: &[&["SPIRA_RUNTIME_OVERRIDES_SECS", "SPIRA_OVERRIDES"]], build: |s| s.overrides.clone().registration() },
-    Task { name: readiness_dependents::NAME, reads: Reads::Only(&["lifecycle/"]), plane: runtime::Plane::Work, signal: &[], boot: readiness_dependents::ReadinessDependents::boot, cadence_ms: |s| s.readiness_dependents.interval_ms, files: |_| vec![], units: |_| vec![], period: None, effects: &[readiness_dependents::LOOK, readiness_dependents::RUN], runners: &[(readiness_dependents::LOOK, |e, _, s| e.world.readiness_look(&s.input)), (readiness_dependents::RUN, |e, _, s| e.world.readiness_dependents(&s.input))], keys: &[&["SPIRA_RUNTIME_READINESS_DEPENDENTS_SECS"]], build: |s| s.readiness_dependents.clone().registration() },
+    Task { name: readiness_dependents::NAME, reads: Reads::Looks { wakes: &["lifecycle/"], looks: &["planning/"] }, plane: runtime::Plane::Work, signal: &[], boot: readiness_dependents::ReadinessDependents::boot, cadence_ms: |s| s.readiness_dependents.interval_ms, files: |_| vec![], units: |_| vec![], period: None, effects: &[readiness_dependents::LOOK, readiness_dependents::RUN], runners: &[(readiness_dependents::LOOK, |e, _, s| e.world.readiness_look(&s.input)), (readiness_dependents::RUN, |e, _, s| e.world.readiness_dependents(&s.input))], keys: &[&["SPIRA_RUNTIME_READINESS_DEPENDENTS_SECS"]], build: |s| s.readiness_dependents.clone().registration() },
     // Period: the hunk session list is an HTTP answer from the daemon, with no event of its own.
     Task { name: view::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: view::View::boot, cadence_ms: |s| s.view.interval_ms, files: view_files, units: |_| vec![], period: Some(|s| s.view.interval_ms), effects: &[view::OBSERVE, view::FLIP, view::FORGET], runners: &[(view::OBSERVE, |e, _, s| e.world.view_snapshot(&s.input)), (view::FLIP, |e, _, s| e.world.view_flip(&s.input)), (view::FORGET, |e, _, s| e.world.view_forget(&s.input))], keys: &[&["SPIRA_RUNTIME_VIEW_SECS", "SPIRA_VIEW"]], build: |s| s.view.clone().registration() },
     // Period: its invariants read systemd unit state, disk and images, which no event announces.
@@ -915,7 +915,7 @@ mod tests {
             let r = row(name);
             assert_eq!((r.prefixes(), r.looks()), (wakes, looks), "{name}");
         };
-        pin("readiness-dependents", &["lifecycle/"], &[]);
+        pin("readiness-dependents", &["lifecycle/"], &["planning/"]);
         pin("reconciler", &["lifecycle/", "readiness/", "batches/", "planning/", "gates/", "deliveries/"], &["locks/lifecycle/"]);
         pin("incident.alarms", &["telemetry/sections/", "intents/", "telemetry/reconciler/"], &[]);
         pin("incident.settle", &["lifecycle/", "planning/", "incidents/", "readiness/", "deliveries/"], &["locks/lifecycle/"]);
@@ -923,11 +923,21 @@ mod tests {
         pin("reconcile.goodput", &["telemetry/sections/", "intents/", "knobs/", "telemetry/reconciler/"], &[]);
         pin("reconcile.section", &["lifecycle/"], &["telemetry/sections/"]);
         pin("hel.sweep", &["lifecycle/", "planning/", "readiness/", "deliveries/"], &["locks/lifecycle/"]);
-        pin("hel.reap_terminal", &["lifecycle/", "planning/", "readiness/"], &["locks/lifecycle/"]);
+        pin("hel.reap_terminal", &["lifecycle/", "planning/", "readiness/", "deliveries/"], &["locks/lifecycle/"]);
         pin("hel.reap_stale", &["lifecycle/", "planning/", "readiness/", "deliveries/"], &["locks/lifecycle/"]);
         pin("roundvm.section", &[], &["telemetry/sections/"]);
         pin("sweep.export_beads", &["planning/", "lifecycle/"], &["events/", "locks/lifecycle/"]);
         pin("watch.tower", &["lifecycle/", "planning/", "readiness/"], &["events/", "locks/lifecycle/"]);
+    }
+
+    #[test_id(ttfj5f0)]
+    #[test]
+    fn the_sift_and_watch_transitions_rows_declare_what_they_read() {
+        let row = |name: &str| all().find(|t| t.name == name).unwrap().reads;
+        let sift = row(a::sift::NAME);
+        assert_eq!((sift.prefixes(), sift.looks()), (&["lifecycle/", "planning/", "batches/", "readiness/", "deliveries/"][..], &["locks/lifecycle/"][..]));
+        let transitions = row(e::watch_transitions::NAME);
+        assert_eq!((transitions.prefixes(), transitions.looks()), (&["lifecycle/", "batches/", "deliveries/", "planning/"][..], &[][..]));
     }
 
     #[test_id(tlk0wak)]
