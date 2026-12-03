@@ -1232,7 +1232,7 @@ mod tests {
             psi_dir: dir.join("psi").to_string_lossy().into_owned(),
             psi_full_avg60: 10.0,
             psi_sustain_secs: 300,
-            cgroups: runtime::usage::Roots { cgroup: dir.join("cg"), proc_dir: dir.join("proc"), sys: dir.join("sys"), run_dir: dir.to_path_buf() },
+            cgroups: runtime::usage::Roots { cgroup: dir.join("cg"), proc_dir: dir.join("proc"), sys: dir.join("sys"), run_dir: dir.to_path_buf(), bases: vec![dir.join("bases")], tmp: dir.join("tmp") },
             io_state: dir.join("io-writers.state"),
         }
     }

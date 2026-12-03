@@ -170,7 +170,7 @@ mod full_repositories {
 
         /// spira's folders held to the ceiling by one builder and one gate.
         fn fill_spira(&self) -> [Lease; 2] {
-            ["sp-b", "gate sp-g.1"].map(|who| lease_for(&[self.base()], who, "spira", 2).unwrap())
+            ["sp-b", "gate sp-g.1"].map(|who| lease_for(&[self.base()], who, "spira", 2, spira_config::build_dir::HolderKind::Hand).unwrap())
         }
 
         fn with_env<R>(&self, base: &str, f: impl FnOnce(&mut Env) -> R) -> R {

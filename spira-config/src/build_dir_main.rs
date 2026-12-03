@@ -96,7 +96,7 @@ fn hold(args: &[String]) -> Result<(), String> {
     );
     let repo = args.get(3).map(String::as_str).ok_or(USAGE)?;
     let mut out = std::io::stdout();
-    let held = take(who, root, repo, &mut out);
+    let held = take(who, pid, root, repo, &mut out);
     let mut lease = match held {
         Ok(l) => l,
         Err(e) => {
@@ -156,7 +156,7 @@ fn script() -> Result<PathBuf, String> {
     Ok(spira_config::resolve::locate_home_for_process()?.join(bd::CLEAN_SCRIPT))
 }
 
-fn take(who: &str, root: &Path, repo: &str, out: &mut impl Write) -> Result<bd::Lease, String> {
+fn take(who: &str, pid: i32, root: &Path, repo: &str, out: &mut impl Write) -> Result<bd::Lease, String> {
     let bases = bd::parse_bases(&spira_config::process::cfg(bd::BASE_ENV)?);
     if bases.is_empty() {
         return Err(format!(
@@ -165,7 +165,9 @@ fn take(who: &str, root: &Path, repo: &str, out: &mut impl Write) -> Result<bd::
         ));
     }
     let ceiling = spira_config::process::cfg_parse(bd::CEILING_ENV)?;
-    let mut lease = bd::lease_for(&bases, who, repo, ceiling).map_err(|e| format!("cannot lease a build directory under {bases:?}: {e}"))?;
+    let mut lease = bd::lease_for(&bases, who, repo, ceiling, bd::HolderKind::Hand).map_err(|e| format!("cannot lease a build directory under {bases:?}: {e}"))?;
+    lease.note_holder_pid(pid);
+    lease.note_tree_path(root);
     for note in &lease.notes {
         let _ = writeln!(out, "# {note}");
     }

@@ -107,7 +107,7 @@ mod tests {
     }
 
     fn host(d: &Path) -> Roots {
-        let roots = Roots { cgroup: d.join("cg"), proc_dir: d.join("proc"), sys: d.join("sys"), run_dir: d.to_path_buf() };
+        let roots = Roots { cgroup: d.join("cg"), proc_dir: d.join("proc"), sys: d.join("sys"), run_dir: d.to_path_buf(), bases: vec![d.join("bases")], tmp: d.join("tmp") };
         std::fs::create_dir_all(roots.proc_dir.join("self")).unwrap();
         std::fs::write(roots.proc_dir.join("self/cgroup"), format!("0::/{MANAGER}/app.slice/spira-runtime-prod.service\n")).unwrap();
         roots
