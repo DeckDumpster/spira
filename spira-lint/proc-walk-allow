@@ -19,7 +19,6 @@ skew/src/real.rs
 spira-config/src/bounded.rs
 spira-config/src/scratch.rs
 spira-world/src/proc.rs
-testenv/src/busy.rs
 testenv/src/container.rs
 testenv/src/sandbox.rs
 watchd/src/ops.rs

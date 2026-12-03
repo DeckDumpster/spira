@@ -2773,6 +2773,7 @@ name = "testenv"
 version = "1.0.0"
 dependencies = [
  "gate",
+ "hel",
  "libc",
  "ports",
  "regex",

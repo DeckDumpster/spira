@@ -12,7 +12,7 @@
 //! equalling the base it was cut from no longer matters (the same bead's second defect —
 //! round 198 reaped two in-progress dwarves). Anything [`crate::landed`] cannot tell — the
 //! record unreachable — is kept (fail closed — never guess that
-//! work is finished), and so is anything a live process still has open ([`crate::busy`]), a
+//! work is finished), and so is anything a live process still has open (the bead's holder records), a
 //! second, structural guard independent of what landed-ness concluded.
 
 use std::fs;
@@ -76,7 +76,7 @@ pub struct Reaped {
     pub kept_unlanded: usize,
     /// Landed-ness could not be told at all (no git answer, no resolvable landing ref).
     pub kept_unknown: Vec<String>,
-    /// Landed, but a live process still has it open ([`crate::busy`]) — the second guard.
+    /// Landed, but a live process still has it open (the bead's holder records) — the second guard.
     pub kept_busy: usize,
     /// Idle pass: something outside `target/` changed inside the idle window.
     pub kept_active: usize,
