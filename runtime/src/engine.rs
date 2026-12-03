@@ -168,6 +168,19 @@ pub struct CarriedState {
     pub body: String,
 }
 
+/// What a task waits on outside the scheduler, decoded from its carry when the task table is read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Wait {
+    /// `pr`, `check`, `run`, `batch`, `unit`, `vm`, `bead`, `verdict` or `host`.
+    pub on: String,
+    pub id: String,
+    pub pr: Option<u64>,
+    pub repo: Option<String>,
+    pub since_ms: Option<u64>,
+    /// The party or event that ends the wait, in words.
+    pub ends_by: String,
+}
+
 /// The commands a handler returned for one event, and how many the engine admitted: a refused
 /// or held effect is returned and not admitted, an empty fire is neither.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
