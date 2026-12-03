@@ -18,7 +18,7 @@ The detectors, by the name the sentinel runs them under (`<name>-check`):
 | `throttle` | Landing queue depth over its limit | Writes the throttle stamp while the queue drains and lifts it after; a deep queue that is not draining is raised as a stall. |
 | `czar-outcome` | A Czar trigger bead nobody claimed within `SPIRA_CZAR_UNCLAIMED_MINS`, or one that was handed on while its condition still stands after `SPIRA_CZAR_OUTCOME_MINS` | Raises it, as `incident:czar-unclaimed-<id>` or `incident:czar-not-cleared-<id>`. The Czar closing a trigger shows the Czar ran, not that the condition cleared. |
 | `pr-stall` | A certified pr-mode bead with no pull request | A certified pr-mode bead older than the stall window: raise. |
-| `lock-holders` | A process holding a queue lock file open | Raises it, naming the process. |
+| `lock-holders` | A held landing, gate or queue lock whose recorded holder is dead or missing | Raises it, naming the lock and its record. |
 | `release-skew` | Running programs from a release other than the active one | Raises it. |
 | `deploy-fault` | A recorded activation fault | Retries the activation at most once per interval; raises it. |
 | `sccache-wedge` | A build cache server that accepts connections and answers nothing | Stops the server and raises it. |

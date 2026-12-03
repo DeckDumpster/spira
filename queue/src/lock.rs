@@ -243,7 +243,7 @@ pub fn certify_lock_batches(queue_dir: &Path, repo: &str) -> Vec<String> {
 /// The step lock (`<repo>/step.lock`): one stepper per repository. Deliberately NOT the
 /// queue lock — queue verdict and batch.sh take that one themselves inside a step.
 pub fn try_step_lock(queue_dir: &Path, repo: &str) -> Acquire {
-    try_lock_file(queue_dir, repo, "step.lock", None)
+    try_lock_file(queue_dir, repo, "step.lock", Some("step"))
 }
 
 /// Held by a `round stage` for its whole run, so a second stage is refused while the first one's
@@ -366,6 +366,16 @@ mod tests {
             [],
             "an unrecorded taker, the certify lock and the step lock are no verb's queue-lock hold"
         );
+    }
+
+    #[test_id(tuf0c4l)]
+    #[test]
+    fn the_step_lock_records_its_holder_with_verb_step() {
+        let d = tmpdir("steprec");
+        let g = try_step_lock(&d, "spira");
+        assert!(matches!(g, Acquire::Held(_)));
+        let rec = fs::read_to_string(d.join("spira").join("step.lock")).unwrap();
+        assert_eq!(rec.trim(), format!("pid={} verb=step", std::process::id()));
     }
 
     #[test_id(to1k34r)]

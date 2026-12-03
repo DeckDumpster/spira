@@ -116,8 +116,8 @@ fn lock_holders_check(n: i64, run: &Path) -> Result<String, String> {
     }
     let queue_dir = PathBuf::from(reg("SPIRA_QUEUE_DIR")?);
     let (db, home_repo) = (reg("SPIRA_DB")?, reg("SPIRA_HOME_REPO")?);
-    let ctx = lock_holders::Ctx { run, queue_dir: &queue_dir, proc_root: Path::new(system_paths::PROC), db: &db, home_repo: &home_repo };
-    lock_holders::run(n, &format!("depth {depth}, no landing for {}m", throttle::disp(since)), &ctx);
+    let ctx = lock_holders::Ctx { run, queue_dir: &queue_dir, db: &db, home_repo: &home_repo };
+    lock_holders::run(&format!("depth {depth}, no landing for {}m", throttle::disp(since)), &ctx);
     Ok("watchtower: lock-holders-check ran".into())
 }
 
