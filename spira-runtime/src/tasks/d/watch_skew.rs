@@ -596,3 +596,57 @@ impl Handler for WatchSkew {
         pattern::on_answer_due(ctx, view, ev, OBSERVE, STATE, &self.config, decide, |carry, snap: &Snapshot, _, _| next_alarm(carry, snap))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runtime::taskrig::TaskRig;
+
+    fn config() -> Config {
+        let s = |v: &str| v.to_string();
+        Config { releases: s("rel"), release_repo: s("rr"), gh_intake_repo: s("gi"), gh: s("gh"), run: s("run"), queue_dir: s("q") }
+    }
+
+    fn declined() -> Snapshot {
+        Snapshot { repo: "r".into(), mode: Mode::Release, activated: Some("rel-1".into()), manifest_commit: Some("a".into()), base: Some("local/main".into()), tip: Some("b".into()), queue_lock_held: true, ..Default::default() }
+    }
+
+    fn rig(snap: Snapshot) -> TaskRig {
+        let s = crate::settings::fixture();
+        let row = crate::tasks::d::TASKS.iter().find(|t| t.name == NAME).unwrap();
+        let body = serde_json::to_string(&snap).unwrap();
+        let mut rig = TaskRig::new(1, crate::waking(row, &s, WatchSkew::new(config()).registration())).unwrap().with_sweep();
+        for effect in EFFECTS {
+            let body = body.clone();
+            rig = rig.double(effect, move |_| Ok(if effect.ends_with(".observe") { body.clone() } else { String::new() }));
+        }
+        let (_, stream, kind) = WatchSkew::boot();
+        rig.tick(stream, kind).unwrap();
+        rig
+    }
+
+    fn pages(rig: &TaskRig) -> usize {
+        rig.requested().iter().filter(|q| q.name == LOG && q.input.contains("declined 3 consecutive passes")).count()
+    }
+
+    #[test_id(tfrmglq)]
+    #[test]
+    fn a_decline_standing_from_t_pages_at_t_plus_three_hours_with_no_tick_between_and_not_before() {
+        let mut rig = rig(declined());
+        rig.advance(3 * CADENCE_MS - 1).unwrap();
+        assert_eq!(pages(&rig), 0, "not before");
+        let observes = rig.requested().iter().filter(|q| q.name == OBSERVE).count();
+        assert_eq!(observes, 1, "no pass between the boot and the page");
+        rig.advance(1).unwrap();
+        assert_eq!(pages(&rig), 1, "at t + 3 h");
+    }
+
+    #[test_id(tlhfnt3)]
+    #[test]
+    fn the_streak_alarms_again_every_hundred_and_eighty_cadences_after_the_third() {
+        let carry = Carry { declined: [("r".to_string(), 3)].into(), declined_since: Some(1_000), ..Default::default() };
+        assert_eq!(next_alarm(&carry, &declined()), Some(1_000 + 183 * CADENCE_MS));
+        assert_eq!(next_alarm(&Carry { declined_since: Some(1_000), ..Default::default() }, &declined()), Some(1_000 + 3 * CADENCE_MS));
+        assert_eq!(next_alarm(&Carry::default(), &declined()), None, "no decline stands");
+    }
+}
