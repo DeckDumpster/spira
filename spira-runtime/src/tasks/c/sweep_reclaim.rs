@@ -381,11 +381,11 @@ pub fn with_wiki(mut repos: Vec<Repo>, wiki: &str) -> Vec<Repo> {
     repos
 }
 
-/// What the observe reads off the disk: the cache directory, the tmp root and the logs a cap applies to.
+/// What the observe reads off the disk: the cache directory and the tmp root.
 pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
     let get = |k: &str| s.task_config.get(k).cloned().ok_or_else(|| format!("{k} is not in the settings"));
     let Ok(p) = Pinned::read(&get) else { return vec![] };
-    p.cache_dir.iter().chain(p.tmp_root.iter()).cloned().chain(log_targets(&p)).collect()
+    p.cache_dir.into_iter().chain(p.tmp_root).collect()
 }
 
 /// When the first tmp directory the snapshot found too fresh to reclaim has been idle long enough.

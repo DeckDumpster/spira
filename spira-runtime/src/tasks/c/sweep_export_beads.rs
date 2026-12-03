@@ -867,10 +867,10 @@ crate::tasks::b::hosted!(
         fn probe_input(_cfg: &Cfg, carry: &Carry) -> String {
             cursor_input(carry)
         }
-        /// The touch is what keeps heimdall's `mirror-stale` quiet, so a pass runs again at half the threshold after one that found nothing to write.
+        /// The touch keeps heimdall's `mirror-stale` quiet, so a pass runs again a tenth of the threshold before it would lapse.
         fn due_after(cfg: &Cfg, _carry: &Carry, snapshot: &Snapshot, now_ms: u64) -> Option<u64> {
             let stale_s = cfg.get(MIRROR_STALE_KEY)?.trim().parse::<u64>().ok().filter(|s| *s > 0)?;
-            (!snapshot.disabled && snapshot.refused.is_none()).then_some(now_ms + stale_s * 500)
+            (!snapshot.disabled && snapshot.refused.is_none()).then_some(now_ms + stale_s * 900)
         }
     },
     failure = crate::tasks::b::kit::plain_failure

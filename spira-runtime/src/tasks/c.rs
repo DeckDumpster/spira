@@ -213,6 +213,7 @@ mod tests {
     use runtime::taskrig::TaskRig;
 
     const MINUTE_MS: u64 = 60_000;
+    const HOUR_MS: u64 = 3_600_000;
     const DAY_MS: u64 = 86_400_000;
 
     fn row(name: &str) -> &'static Task {
@@ -264,6 +265,13 @@ mod tests {
         assert_eq!(observes(t, rig), before + 1, "{}: did not run at its due", t.name);
     }
 
+    /// Nothing runs in the next `ms`: what armed the last run armed no other.
+    fn assert_quiet_for(t: &Task, rig: &mut TaskRig, ms: u64) {
+        let before = observes(t, rig);
+        rig.advance(ms).unwrap();
+        assert_eq!(observes(t, rig), before, "{}: ran again with nothing to arm it", t.name);
+    }
+
     fn json(v: &impl serde::Serialize) -> String {
         serde_json::to_string(v).unwrap()
     }
@@ -276,15 +284,27 @@ mod tests {
     #[test]
     fn an_idle_hour_of_family_c_runs_none_of_its_observes() {
         let s = crate::settings::fixture();
+        let reading = round_vm::section::Reading { passes: 3, infra_incomplete_share: 0.0, over_cap_share: 0.0, slots_in_use: vec![], oldest_leaves_in: None };
+        let mirror = sweep_export_beads::Snapshot { render_sha: "x".into(), mirror_bytes_sha: "x".into(), committed: true, manifest_agrees: true, ..Default::default() };
+        let mirror_due_ms = number(&s, sweep_export_beads::MIRROR_STALE_KEY) * 900;
+        let named_dues: Vec<(&str, String, Vec<u64>)> = vec![
+            (roundvm_section::NAME, json(&reading), (1..).map(|k| k * roundvm_section::REFRESH_MS).take_while(|at| *at <= HOUR_MS).collect()),
+            (sweep_export_beads::NAME, json(&mirror), (1..).map(|k| k * mirror_due_ms).take_while(|at| *at <= HOUR_MS).collect()),
+        ];
         for t in TASKS {
-            let mut rig = answering(t, rig_of(t, &s), vec![String::new()]);
+            let (answer, dues) = named_dues.iter().find(|(n, ..)| *n == t.name).map_or((String::new(), vec![]), |(_, a, d)| (a.clone(), d.clone()));
+            let mut rig = answering(t, rig_of(t, &s), vec![answer.clone()]);
+            if t.name == roundvm_section::NAME {
+                rig = rig.double(roundvm_section::PUBLISH, move |_| Ok(answer.clone()));
+            }
             boot(t, &mut rig);
-            let booted = observes(t, &rig);
-            assert!(booted > 0, "{}: the boot asked for nothing, so the quiet below proves nothing", t.name);
+            assert!(observes(t, &rig) > 0, "{}: the boot asked for nothing, so the quiet below proves nothing", t.name);
             for _ in 0..61 {
                 rig.advance(MINUTE_MS).unwrap();
             }
-            assert_eq!(observes(t, &rig), booted, "{}: an observe ran in an idle hour", t.name);
+            let ran: Vec<u64> = rig.requested().iter().filter(|q| q.name == t.effects[0]).map(|q| q.at).collect();
+            let stated: Vec<u64> = std::iter::once(0).chain(dues).collect();
+            assert_eq!(ran, stated, "{}: it ran in an idle hour at times its stated dues do not name", t.name);
         }
     }
 
@@ -373,6 +393,7 @@ mod tests {
     fn lc_ship_asks_again_a_cadence_after_a_failed_drain() {
         let (t, s, mut rig) = booted_at(lc_ship::NAME, 0, vec![queued(), String::new()], |r| r.double(lc_ship::DRAIN, |_| Err("no route".into())));
         assert_runs_at(t, &mut rig, (t.cadence_ms)(&s));
+        assert_quiet_for(t, &mut rig, 3 * (t.cadence_ms)(&s));
     }
 
     #[test_id(tsooo47)]
@@ -436,13 +457,13 @@ mod tests {
 
     #[test_id(t4b88h9)]
     #[test]
-    fn sweep_export_beads_arms_its_touch_for_half_the_mirror_stale_threshold() {
+    fn sweep_export_beads_arms_its_touch_for_a_tenth_before_the_mirror_stale_threshold_lapses() {
         let (t, s) = (row(sweep_export_beads::NAME), crate::settings::fixture());
         let stale_s = number(&s, sweep_export_beads::MIRROR_STALE_KEY);
         let snap = sweep_export_beads::Snapshot { render_sha: "x".into(), mirror_bytes_sha: "x".into(), committed: true, manifest_agrees: true, ..Default::default() };
         let (_, _, mut rig) = booted_at(sweep_export_beads::NAME, 0, vec![json(&snap)], |r| r);
         assert_eq!(asked(t, &rig, sweep_export_beads::TOUCH), 1);
-        assert_runs_at(t, &mut rig, stale_s * 500);
+        assert_runs_at(t, &mut rig, stale_s * 900);
     }
 
     #[test_id(tjbzb5z)]
@@ -510,6 +531,17 @@ mod tests {
         let held = hel_reap_stale::Worktree { id: "sp-h".into(), path: "/w/h".into(), holder: Some("pid 1".into()), bead_state: Some("WORKING".into()), ..Default::default() };
         let (_, _, mut rig) = booted_at(hel_reap_stale::NAME, 0, vec![stale_snapshot(held), String::new()], |r| r);
         assert_runs_at(t, &mut rig, (t.cadence_ms)(&s));
+        assert_quiet_for(t, &mut rig, 3 * (t.cadence_ms)(&s));
+    }
+
+    #[test_id(ts7wkhs)]
+    #[test]
+    fn roundvm_section_republishes_before_the_sections_max_age_lapses() {
+        let reading = round_vm::section::Reading { passes: 3, infra_incomplete_share: 0.0, over_cap_share: 0.0, slots_in_use: vec![], oldest_leaves_in: None };
+        let answer = json(&reading);
+        let (t, _, mut rig) = booted_at(roundvm_section::NAME, 0, vec![answer.clone()], |r| r.double(roundvm_section::PUBLISH, move |_| Ok(answer.clone())));
+        assert!(roundvm_section::REFRESH_MS < round_vm::section::MAX_AGE_SECS * 1000);
+        assert_runs_at(t, &mut rig, roundvm_section::REFRESH_MS);
     }
 
     #[test_id(t5skn1i)]

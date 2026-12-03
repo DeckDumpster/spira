@@ -28,6 +28,8 @@ pub const KEYS: &[&str] = &[];
 
 /// The shortest time between two of its ticks.
 pub const CADENCE_MS: u64 = 300_000;
+/// A publish is republished this long before the section's `max_age` lapses for its readers.
+pub const REFRESH_MS: u64 = round_vm::section::MAX_AGE_SECS * 1000 - CADENCE_MS;
 
 pub const SPEC: Spec = Spec { name: NAME, stream: STREAM, tick: TICK, state: STATE, probe: OBSERVE, probe_deadline_ms: 10_000, cadence_key: "", calendar: false, effects: EFFECTS, keys: KEYS, probe_input_key: None, jitter_key: None };
 
@@ -124,6 +126,10 @@ impl Stub for RoundvmSection {
 
     fn due_after(_: &Cfg, _: &Carry, reading: &Reading, now_ms: u64) -> Option<u64> {
         reading.oldest_leaves_in.map(|secs| now_ms + secs * 1000)
+    }
+
+    fn due_after_outcome(_: &Cfg, _: &Carry, effect: &str, ok: bool, now_ms: u64) -> Option<u64> {
+        (effect == PUBLISH && ok).then_some(now_ms + REFRESH_MS)
     }
 }
 
