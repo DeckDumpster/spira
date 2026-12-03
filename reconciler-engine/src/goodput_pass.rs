@@ -249,6 +249,19 @@ pub mod legs {
         Ok(Preview { gaps: gaps.iter().filter(|g| g.open).map(|g| g.section.clone()).collect(), refused: plan.refused.iter().map(refusal_key).collect(), judgements: plan.judged.len(), steps: plan.steps.len() })
     }
 
+    /// What the pass would rank over snapshot `v` at `now_ms`: the binding and every section's gap.
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct LiveView {
+        pub binding: Option<String>,
+        pub gaps: Vec<RankedGap>,
+    }
+
+    pub fn view(v: &Value, now_ms: u64) -> Result<LiveView, String> {
+        let a = assemble(&Snapshot::parse(v)?, now_ms);
+        let ranking = rank(&a, &CausalMap::seed()?);
+        Ok(LiveView { binding: ranking.binding, gaps: ranking.gaps })
+    }
+
     /// `lock acquire` for `holder` with `ttl_secs`.
     pub fn acquire(lc: &dyn Lc, holder: &str, ttl_secs: u64) -> Result<Lock, String> {
         let ttl = ttl_secs.to_string();
