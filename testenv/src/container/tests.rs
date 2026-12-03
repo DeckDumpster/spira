@@ -1311,9 +1311,38 @@ fn an_unreachable_container_reads_question_marks_for_every_candidate() {
     let c = conf("h");
     Driver { host: &f, conf: &c }.diagnose_boot_failure("gone");
     let e = f.errs();
-    assert!(e.contains("pids ?/?, user-1001.slice tasks ?/?, keyring ?/?"));
+    assert!(e.contains(
+        "testenv: resource check for gone — pids ?/?, user-1001.slice tasks ?/?, keyring ?/?"
+    ));
     assert!(!e.contains("inotify"));
     assert!(e.contains("could not measure any candidate resource for gone — container unreachable"));
+}
+
+#[test_id(ti9pucl)]
+#[test]
+fn a_pids_cap_at_95_percent_is_named_the_exhausted_resource() {
+    let f = Fake::new();
+    f.on(|a| {
+        let has = |s: &str| a.iter().any(|x| x == s || x.ends_with(s));
+        if has("pids.current") {
+            Some((0, "95\n100\n".into()))
+        } else if has("systemctl") {
+            Some((0, "TasksCurrent=10\nTasksMax=100\n".into()))
+        } else if a.iter().any(|x| x.contains("/keys") && !x.contains("maxkeys")) {
+            Some((0, "20\n".into()))
+        } else if has("maxkeys") {
+            Some((0, "200\n".into()))
+        } else {
+            None
+        }
+    });
+    let c = conf("h");
+    Driver { host: &f, conf: &c }.diagnose_boot_failure("busy");
+    let e = f.errs();
+    assert!(e.contains(
+        "testenv: resource check for busy — pids 95/100, user-1001.slice tasks 10/100, keyring 20/200"
+    ));
+    assert!(e.contains("testenv: exhausted resource for busy — pids (95/100, 95%)"));
 }
 
 #[test_id(tivrdeq)]
