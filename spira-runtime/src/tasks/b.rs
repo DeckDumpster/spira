@@ -116,7 +116,7 @@ use reconcile_heimdall::ReconcileHeimdall;
 use reconcile_section::ReconcileSection;
 
 pub static TASKS: &[Task] = &[
-    Task { name: reconcile_section::NAME, reads: Reads::Only(&["lifecycle/"]), plane: runtime::Plane::Work, signal: &[], boot: ReconcileSection::boot, cadence_ms: cadence_ms::<ReconcileSection>, files: |_| vec![], period: Some(cadence_ms::<ReconcileSection>), effects: reconcile_section::EFFECTS, runners: &[(reconcile_section::PUBLISH, |e, _, _| reconcile_section::publish(&lc(e)))], keys: &[reconcile_section::KEYS], build: build::<ReconcileSection> },
+    Task { name: reconcile_section::NAME, reads: Reads::Only(&["lifecycle/"]), plane: runtime::Plane::Work, signal: &[], boot: ReconcileSection::boot, cadence_ms: cadence_ms::<ReconcileSection>, files: |_| vec![], units: |_| vec![], period: Some(cadence_ms::<ReconcileSection>), effects: reconcile_section::EFFECTS, runners: &[(reconcile_section::PUBLISH, |e, _, _| reconcile_section::publish(&lc(e)))], keys: &[reconcile_section::KEYS], build: build::<ReconcileSection> },
     Task {
         name: reconcile_content::NAME,
         reads: Reads::Only(&["lifecycle/", "planning/"]),
@@ -124,7 +124,7 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: ReconcileContent::boot,
         cadence_ms: cadence_ms::<ReconcileContent>,
-        files: |_| vec![],
+        files: |_| vec![], units: |_| vec![],
         period: Some(cadence_ms::<ReconcileContent>),
         effects: reconcile_content::EFFECTS,
         runners: &[(reconcile_content::OBSERVE, |e, _, s| reconcile_content::observe(&lc(e), &e.world.run_dir, &s.input)), (reconcile_content::SKEW_CHECK, |e, _, _| reconcile_content::skew_check(&lc(e))), (reconcile_content::CLOSE, |e, _, s| reconcile_content::close(&lc(e), &s.input))],
@@ -138,7 +138,7 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: ReconcileGoodput::boot,
         cadence_ms: cadence_ms::<ReconcileGoodput>,
-        files: |_| vec![],
+        files: |_| vec![], units: |_| vec![],
         period: Some(cadence_ms::<ReconcileGoodput>),
         effects: reconcile_goodput::EFFECTS,
         runners: &[
@@ -160,7 +160,7 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: ReconcileHeimdall::boot,
         cadence_ms: cadence_ms::<ReconcileHeimdall>,
-        files: |_| vec![],
+        files: |_| vec![], units: |_| vec![],
         period: Some(cadence_ms::<ReconcileHeimdall>),
         effects: reconcile_heimdall::EFFECTS,
         runners: &[
@@ -182,7 +182,7 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: MailReconcile::boot,
         cadence_ms: cadence_ms::<MailReconcile>,
-        files: |_| vec![],
+        files: |_| vec![], units: |_| vec![],
         period: Some(cadence_ms::<MailReconcile>),
         effects: mail_reconcile::EFFECTS,
         runners: &[
@@ -205,7 +205,7 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: AsksVerify::boot,
         cadence_ms: cadence_ms::<AsksVerify>,
-        files: |_| vec![],
+        files: |_| vec![], units: |_| vec![],
         period: Some(cadence_ms::<AsksVerify>),
         effects: asks_verify::EFFECTS,
         runners: &[
@@ -227,7 +227,7 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: IncidentSettle::boot,
         cadence_ms: cadence_ms::<IncidentSettle>,
-        files: |_| vec![],
+        files: |_| vec![], units: |_| vec![],
         period: Some(cadence_ms::<IncidentSettle>),
         effects: incident_settle::EFFECTS,
         runners: &[
@@ -247,7 +247,7 @@ pub static TASKS: &[Task] = &[
         signal: &[incident_alarms::PAGE, incident_alarms::NOTE, incident_alarms::FLOOR_ASK, incident_alarms::RETRY],
         boot: IncidentAlarms::boot,
         cadence_ms: cadence_ms::<IncidentAlarms>,
-        files: |_| vec![],
+        files: |_| vec![], units: |_| vec![],
         period: Some(cadence_ms::<IncidentAlarms>),
         effects: incident_alarms::EFFECTS,
         runners: &[
@@ -461,6 +461,11 @@ pub mod kit {
         fn heard(&self, _view: &Projection, _ev: &Event) -> Vec<Command> {
             vec![]
         }
+        /// When the task's tick should run next because of what an observe answered, given the
+        /// carry `decide` returned: a `Command::Due` beside the answer's other commands, or `None`.
+        fn due_after(_cfg: &Cfg, _carry: &Self::Carry, _snapshot: &Self::Snapshot, _now_ms: u64) -> Option<u64> {
+            None
+        }
         /// The observe probe's input.
         fn probe_input(cfg: &Cfg, carry: &Self::Carry) -> String {
             let held = || watch_topics::carried(Self::SPEC.name, &published(carry));
@@ -598,6 +603,9 @@ pub mod kit {
                     let state = EventKind::new(T::SPEC.state, &serde_json::to_string(&next).unwrap_or_default());
                     cmds.push(if T::OFF_JOURNAL || T::persisted(&next) == T::persisted(&carry) { Command::Note(state) } else { Command::Emit(state) });
                 }
+                if let Input::Observed(snap) = &input {
+                    cmds.extend(T::due_after(t.cfg(), &next, snap, now).map(|at| Command::Due { at }));
+                }
                 for a in acts {
                     let quiet = T::QUIET.contains(&a.name.as_str());
                     let spec = EffectSpec::keyed(a.name, a.key, a.input, a.deadline_ms);
@@ -678,22 +686,39 @@ pub mod kit {
         /// T1: `T` builds from its declared keys alone, its boot tick arms the first tick at
         /// `first_ms`, and it is a row of `tasks::all()` with its declared keys and effects.
         pub fn t1_registered_and_boots<T: Stub>(set: &[(&str, &str)], first_ms: u64) {
-            let h = handler::<T>(set);
-            assert_eq!(h.cadence().first_ms(), first_ms, "{}: cadence", T::SPEC.name);
-            let h_jitter_ms = h.cadence().jitter_ms();
-            let mut rig = TaskRig::new(1, h.registration()).unwrap();
-            let (_, stream, kind) = boot::<T>();
-            assert_eq!(stream, T::SPEC.stream);
-            rig.tick(stream, kind).unwrap();
-            let armed = rig.engine().next_timer_at().unwrap_or_else(|| panic!("{}: the boot tick must arm the first tick", T::SPEC.name));
-            assert!((first_ms..=first_ms + h_jitter_ms.saturating_sub(1)).contains(&armed), "{}: the boot tick must arm the first tick in [{first_ms}, {first_ms} + {h_jitter_ms} ms), got {armed}", T::SPEC.name);
+            let row = crate::tasks::all().find(|t| t.name == T::SPEC.name).unwrap_or_else(|| panic!("{} is not a row of tasks::all()", T::SPEC.name));
+            let rig = boots_by_period::<T>(row.period.is_some(), set, first_ms);
             for q in rig.requested() {
                 assert!(T::SPEC.effects.contains(&q.name.as_str()), "{} asked for undeclared {}", T::SPEC.name, q.name);
             }
-            let row = crate::tasks::all().find(|t| t.name == T::SPEC.name).unwrap_or_else(|| panic!("{} is not a row of tasks::all()", T::SPEC.name));
             assert_eq!(row.effects, T::SPEC.effects);
             assert_eq!(row.keys.iter().flat_map(|k| k.iter().copied()).collect::<Vec<_>>(), T::SPEC.keys);
             assert_eq!(row.stream(), T::SPEC.stream);
+        }
+
+        /// `T` booted: with a period, its boot tick arms the first tick in `[first_ms, first_ms + jitter)`; without one, an hour on
+        /// the engine's sweep runs it no tick because time passed.
+        pub fn boots_by_period<T: Stub>(has_period: bool, set: &[(&str, &str)], first_ms: u64) -> TaskRig {
+            let h = handler::<T>(set);
+            assert_eq!(h.cadence().first_ms(), first_ms, "{}: cadence", T::SPEC.name);
+            let h_jitter_ms = h.cadence().jitter_ms();
+            let (_, stream, kind) = boot::<T>();
+            assert_eq!(stream, T::SPEC.stream);
+            if has_period {
+                let mut rig = TaskRig::new(1, h.registration()).unwrap();
+                rig.tick(stream, kind).unwrap();
+                let armed = rig.engine().next_timer_at().unwrap_or_else(|| panic!("{}: the boot tick must arm the first tick", T::SPEC.name));
+                assert!((first_ms..=first_ms + h_jitter_ms.saturating_sub(1)).contains(&armed), "{}: the boot tick must arm the first tick in [{first_ms}, {first_ms} + {h_jitter_ms} ms), got {armed}", T::SPEC.name);
+                rig
+            } else {
+                let wake = runtime::Wake { period_ms: None, ..Default::default() };
+                let mut rig = TaskRig::new(1, h.registration().with_wake(wake)).unwrap().with_sweep().double(T::SPEC.probe, |_| Ok(String::new()));
+                rig.tick(stream, kind).unwrap();
+                rig.advance(3_600_000).unwrap();
+                let by_time = rig.engine().status().tasks[0].runs_by_wake.get("timer").copied().unwrap_or(0);
+                assert_eq!(by_time, 0, "{}: a row with no period ticked {by_time} times because time passed", T::SPEC.name);
+                rig
+            }
         }
 
         /// T2: on `idle`, a tick journals nothing and asks for nothing beyond its probe.
@@ -742,6 +767,70 @@ pub mod kit {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use super::testing::{boots_by_period, fired_at, handler};
+        use runtime::taskrig::TaskRig;
+
+        /// `ReconcileSection` with a row's ask for a `Due` planted on it.
+        struct Planted(crate::tasks::b::reconcile_section::ReconcileSection);
+
+        impl Handler for Planted {
+            fn interests(&self) -> &[EventKindTag] {
+                self.0.interests()
+            }
+            fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
+                handle(self, ctx, view, ev)
+            }
+        }
+
+        impl Stub for Planted {
+            type Snapshot = <crate::tasks::b::reconcile_section::ReconcileSection as Stub>::Snapshot;
+            type Carry = <crate::tasks::b::reconcile_section::ReconcileSection as Stub>::Carry;
+            const SPEC: Spec = <crate::tasks::b::reconcile_section::ReconcileSection as Stub>::SPEC;
+            const ROWS: &'static [runtime::rows::Part] = <crate::tasks::b::reconcile_section::ReconcileSection as Stub>::ROWS;
+            fn from_cfg(get: &dyn Fn(&str) -> Result<String, String>) -> Result<Self, String> {
+                crate::tasks::b::reconcile_section::ReconcileSection::from_cfg(get).map(Planted)
+            }
+            fn cadence(&self) -> &Cadence {
+                self.0.cadence()
+            }
+            fn cfg(&self) -> &Cfg {
+                self.0.cfg()
+            }
+            fn decide(cfg: &Cfg, carry: &Self::Carry, input: &Input<Self::Snapshot>, now_ms: u64) -> Decision<Self::Carry> {
+                crate::tasks::b::reconcile_section::ReconcileSection::decide(cfg, carry, input, now_ms)
+            }
+            fn catch_up(_: &Self::Carry, _: u64, _: &Cadence) -> Option<String> {
+                None
+            }
+            fn due_after(_: &Cfg, _: &Self::Carry, _: &Self::Snapshot, now_ms: u64) -> Option<u64> {
+                Some(now_ms + 7_000)
+            }
+        }
+
+        #[test_id(t1n9w88)]
+        #[test]
+        fn a_row_with_no_period_boots_with_no_tick_because_time_passed() {
+            use crate::tasks::b::reconcile_section::{ReconcileSection, CADENCE_KEY};
+            let set = [(CADENCE_KEY, "60")];
+            let rig = boots_by_period::<ReconcileSection>(false, &set, 60_000);
+            assert_eq!(rig.requested().iter().filter(|q| q.name == ReconcileSection::SPEC.probe).count(), 1, "the boot observed once and an hour of the clock alone asked for no more");
+        }
+
+        #[test_id(t6o7sap)]
+        #[test]
+        fn a_row_asking_for_a_due_after_an_observe_runs_its_tick_at_that_time() {
+            use crate::tasks::b::reconcile_section::CADENCE_KEY;
+            let set = [(CADENCE_KEY, "60")];
+            let registration = handler::<Planted>(&set).registration().with_wake(runtime::Wake { period_ms: Some(60_000), ..Default::default() });
+            let mut r = TaskRig::new(1, registration).unwrap().with_sweep().double(Planted::SPEC.probe, |_| Ok(r#"{"published":false,"reason":"x"}"#.into()));
+            let (_, stream, kind) = boot::<Planted>();
+            r.tick(stream, kind).unwrap();
+            assert_eq!(fired_at::<Planted>(&r), [0]);
+            r.advance(6_999).unwrap();
+            assert_eq!(fired_at::<Planted>(&r), [0], "the due is not early");
+            r.advance(1).unwrap();
+            assert_eq!(fired_at::<Planted>(&r), [0, 7_000], "the answer's due ran the tick at its time, before the own-tick timer");
+        }
 
         /// Every family-B and family-C row (both build through this kit) builds from the
         /// `Settings` it is handed, with no config door resolved: a planted value there is the

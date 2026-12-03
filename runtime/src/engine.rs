@@ -1380,6 +1380,20 @@ impl Engine {
         }
     }
 
+    /// A `unit.ran` arms the tick of each task that declared the unit it names.
+    fn wake_on_unit(&mut self, ev: &Event) {
+        if self.sweep.is_none() {
+            return;
+        }
+        let Some(ran) = crate::units::UnitRan::from_event_kind(&ev.kind) else { return };
+        let now = self.clock.now_ms();
+        for t in self.ticking.values_mut().filter(|t| t.wake.units.contains(&ran.handle.name)) {
+            if let Some(delay) = t.wake.delivery.delay_ms() {
+                t.arm(now, delay);
+            }
+        }
+    }
+
     /// Queues the tick of `name` as a run begun by `wake`, at `at`.
     fn wake_tick(&mut self, name: &str, wake: Wake, at: u64) {
         let Some(t) = self.ticking.get_mut(name) else { return };
@@ -1488,6 +1502,9 @@ impl Engine {
         }
         if ev.kind.tag == FILE_CHANGED {
             self.wake_on_file(ev);
+        }
+        if ev.kind.tag == crate::units::UNIT_RAN {
+            self.wake_on_unit(ev);
         }
         let offered = if self.poison_seen.contains(&ev.stream) {
             self.park(ev);
@@ -2727,6 +2744,22 @@ mod tests {
         file_changed(&mut e, 3, &["z/q", "d/sub/deep"], false);
         e.run_until_idle().unwrap();
         assert_eq!((runs(&e, "a"), runs(&e, "b"), runs(&e, "c")), (2, 2, 1), "an undeclared path, or one deeper than a declared directory, wakes none");
+    }
+
+    #[test_id(tyjugv0)]
+    #[test]
+    fn a_unit_ran_wakes_exactly_the_tasks_declaring_that_unit_whichever_stream_it_landed_on() {
+        let (clock, changes) = quiet();
+        let wake = |units: &[&str]| crate::event::Wake { units: units.iter().map(|u| u.to_string()).collect(), ..Default::default() };
+        let (a, b) = (Registration::new("a", Looker { tag: "a", seen: Seen::default() }).with_wake(wake(&["x.service"])), Registration::new("b", Looker { tag: "b", seen: Seen::default() }).with_wake(wake(&["y.service"])));
+        let mut e = started(vec![a, b], &clock, &changes);
+        let ran = |name: &str| crate::units::UnitRan { handle: crate::units::UnitHandle::named(name), exit: crate::units::Exit::Code(0), duration_ms: 1 }.event_kind();
+        e.submit("u/1", "units", ran("x.service")).unwrap();
+        e.run_until_idle().unwrap();
+        assert_eq!((runs(&e, "a"), runs(&e, "b")), (2, 1));
+        e.submit("u/2", "units", ran("z.service")).unwrap();
+        e.run_until_idle().unwrap();
+        assert_eq!((runs(&e, "a"), runs(&e, "b")), (2, 1), "a unit no row declared wakes none");
     }
 
     #[test_id(tcrzy87)]

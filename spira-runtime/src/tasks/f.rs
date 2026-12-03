@@ -29,7 +29,7 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: intake_gh::IntakeGh::boot,
         cadence_ms: |s| cadence(s, intake_gh::CADENCE_KEY),
-        files: |_| vec![],
+        files: |_| vec![], units: |_| vec![],
         period: Some(|s| cadence(s, intake_gh::CADENCE_KEY)),
         effects: intake_gh::EFFECTS,
         runners: &[
@@ -52,7 +52,7 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: intake_gh_closeout::IntakeGhCloseout::boot,
         cadence_ms: |s| cadence(s, intake_gh_closeout::CADENCE_KEY),
-        files: |_| vec![],
+        files: |_| vec![], units: |_| vec![],
         period: Some(|s| cadence(s, intake_gh_closeout::CADENCE_KEY)),
         effects: intake_gh_closeout::EFFECTS,
         runners: &[(intake_gh_closeout::OBSERVE, intake_gh_closeout::run_observe), (intake_gh_closeout::DRAIN, intake_gh_closeout::run_drain)],
@@ -66,7 +66,7 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: incident_file::IncidentFile::boot,
         cadence_ms: |_| incident_file::CADENCE_MS,
-        files: |_| vec![],
+        files: |_| vec![], units: |_| vec![],
         period: None,
         effects: incident_file::EFFECTS,
         runners: &[(incident_file::OBSERVE, incident_file::run_observe), (incident_file::RUN, incident_file::run_file)],
@@ -80,7 +80,7 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: persona_ops::PersonaOps::boot,
         cadence_ms: |s| cadence(s, persona_ops::CADENCE_KEY),
-        files: |_| vec![],
+        files: |_| vec![], units: |_| vec![],
         period: Some(|s| cadence(s, persona_ops::CADENCE_KEY)),
         effects: persona_ops::EFFECTS,
         runners: &[
@@ -100,7 +100,7 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: trigger_groom::TriggerGroom::boot,
         cadence_ms: |s| cadence(s, trigger_groom::CADENCE_KEY),
-        files: |_| vec![],
+        files: |_| vec![], units: |_| vec![],
         period: Some(|s| cadence(s, trigger_groom::CADENCE_KEY)),
         effects: trigger_groom::EFFECTS,
         runners: &[
@@ -117,7 +117,7 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: trigger_warden::TriggerWarden::boot,
         cadence_ms: |s| cadence(s, trigger_warden::CADENCE_KEY),
-        files: |_| vec![],
+        files: |_| vec![], units: |_| vec![],
         period: Some(|s| cadence(s, trigger_warden::CADENCE_KEY)),
         effects: trigger_warden::EFFECTS,
         runners: &[
@@ -134,7 +134,7 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: trigger_mimir::TriggerMimir::boot,
         cadence_ms: |s| cadence(s, trigger_mimir::CADENCE_KEY),
-        files: |_| vec![],
+        files: |_| vec![], units: |_| vec![],
         period: Some(|s| cadence(s, trigger_mimir::CADENCE_KEY)),
         effects: trigger_mimir::EFFECTS,
         runners: &[
@@ -151,7 +151,7 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: intake_filings::IntakeFilings::boot,
         cadence_ms: |s| cadence(s, intake_filings::CADENCE_KEY),
-        files: |_| vec![],
+        files: |_| vec![], units: |_| vec![],
         period: Some(|s| cadence(s, intake_filings::CADENCE_KEY)),
         effects: intake_filings::EFFECTS,
         runners: &[
@@ -170,7 +170,7 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: intake_kit_bump::IntakeKitBump::boot,
         cadence_ms: |s| cadence(s, intake_kit_bump::CADENCE_KEY),
-        files: |_| vec![],
+        files: |_| vec![], units: |_| vec![],
         period: Some(|s| cadence(s, intake_kit_bump::CADENCE_KEY)),
         effects: intake_kit_bump::EFFECTS,
         runners: &[
@@ -188,7 +188,7 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: persona_archivist::PersonaArchivist::boot,
         cadence_ms: |s| cadence(s, persona_archivist::CADENCE_KEY),
-        files: |_| vec![],
+        files: |_| vec![], units: |_| vec![],
         period: Some(|s| cadence(s, persona_archivist::CADENCE_KEY)),
         effects: persona_archivist::EFFECTS,
         runners: &[
@@ -282,6 +282,11 @@ impl Cycle {
     /// on the probe's answer, `answer(body)`. Anything on another stream, and any other outcome,
     /// is ignored.
     pub fn handle(&self, every_ms: u64, view: &Projection, ev: &Event, input: impl FnOnce() -> String, answer: impl FnOnce(&str) -> Vec<Command>) -> Vec<Command> {
+        self.handle_due(every_ms, view, ev, input, answer, |_| None)
+    }
+
+    /// [`Cycle::handle`], and a `Command::Due` at the time `due` gives from the probe's answer.
+    pub fn handle_due(&self, every_ms: u64, view: &Projection, ev: &Event, input: impl FnOnce() -> String, answer: impl FnOnce(&str) -> Vec<Command>, due: impl FnOnce(&str) -> Option<u64>) -> Vec<Command> {
         if ev.stream.0 != self.stream {
             return vec![];
         }
@@ -291,7 +296,9 @@ impl Cycle {
         if ev.kind.tag != EFFECT_SUCCEEDED || !answers_observe(view, ev, self.observe) {
             return vec![];
         }
-        answer(&ev.kind.body)
+        let mut out = answer(&ev.kind.body);
+        out.extend(due(&ev.kind.body).map(|at| Command::Due { at }));
+        out
     }
 }
 
@@ -308,6 +315,36 @@ pub fn commands<C: Serialize + PartialEq>(before: &C, after: &C, tag: EventKindT
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use runtime::event::{Ctx, Handler};
+
+    /// A cycle row that asks for a due seven seconds after each answer.
+    struct Asker;
+
+    const CYCLE: Cycle = Cycle { stream: "casker", tick: "ctick", observe: "look", deadline_ms: 100 };
+
+    impl Handler for Asker {
+        fn interests(&self) -> &[EventKindTag] {
+            &["ctick", EFFECT_SUCCEEDED]
+        }
+        fn handle(&self, _: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
+            CYCLE.handle_due(60_000, view, ev, String::new, |_| vec![], |_| Some(ev.at + 7_000))
+        }
+    }
+
+    #[test_id(tkfm49s)]
+    #[test]
+    fn an_answer_that_asks_for_a_due_gets_it_and_the_tick_runs_at_its_time() {
+        let wake = runtime::Wake { period_ms: Some(60_000), ..Default::default() };
+        let mut r = runtime::taskrig::TaskRig::new(1, Registration::new("casker", Asker).with_wake(wake)).unwrap().with_sweep().double("look", |_| Ok("1".into()));
+        r.tick("casker", EventKind::new("ctick", "")).unwrap();
+        assert_eq!(r.requested().len(), 1);
+        r.advance(6_999).unwrap();
+        assert_eq!(r.requested().len(), 1, "the due is not early");
+        r.advance(1).unwrap();
+        assert_eq!(r.requested().len(), 2, "the answer's due ran the tick at its time");
+    }
+
     /// Every family-F and family-G row builds from the `Settings` it is handed, with no config
     /// door resolved: a planted value there is the cadence pinned, and a key the settings lack
     /// refuses.

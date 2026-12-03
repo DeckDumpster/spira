@@ -53,6 +53,17 @@ where
     S: DeserializeOwned,
     C: DeserializeOwned + Serialize + Default + PartialEq,
 {
+    on_answer_due(ctx, view, ev, observe, state, config, decide, |_, _, _, _| None)
+}
+
+/// [`on_answer`], and a `Command::Due` at the time `due` gives from the carry `decide` returned,
+/// the snapshot, now and the config.
+#[allow(clippy::too_many_arguments)]
+pub fn on_answer_due<S, C, K>(ctx: &Ctx, view: &Projection, ev: &Event, observe: &str, state: EventKindTag, config: &Result<K, String>, decide: impl FnOnce(&C, &S, u64, &K) -> (C, Vec<EffectSpec>), due: impl FnOnce(&C, &S, u64, &K) -> Option<u64>) -> Vec<Command>
+where
+    S: DeserializeOwned,
+    C: DeserializeOwned + Serialize + Default + PartialEq,
+{
     let Some(snap) = answer::<S>(view, ev, observe) else { return vec![] };
     let config = match config {
         Ok(c) => c,
@@ -63,7 +74,9 @@ where
     };
     let carry = carried::<C>(view, &ev.stream, state);
     let (next, acts) = decide(&carry, &snap, ev.at, config);
-    commands(state, &carry, &next, acts)
+    let mut out = commands(state, &carry, &next, acts);
+    out.extend(due(&next, &snap, ev.at, config).map(|at| Command::Due { at }));
+    out
 }
 
 /// A calendar spec the module names as a literal; a literal that does not parse is a build bug.
@@ -113,5 +126,33 @@ mod tests {
     #[test]
     fn the_stamped_line_is_the_house_format() {
         assert_eq!(stamped(1_793_166_343_000, "warm-full", "x"), "2026-10-28T05:45:43Z [watch:warm-full] x");
+    }
+
+    /// A P1 row that asks for a due seven seconds after each answer.
+    struct Asker;
+
+    impl Handler for Asker {
+        fn interests(&self) -> &[EventKindTag] {
+            &["ptick", EFFECT_SUCCEEDED]
+        }
+        fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
+            if ev.kind.tag == "ptick" {
+                return tick(ev, "look", String::new(), 100, ev.at + 60_000);
+            }
+            on_answer_due(ctx, view, ev, "look", "pstate", &Ok::<(), String>(()), |_: &u8, s: &u8, _, _: &()| (*s, vec![]), |_, _, now, _| Some(now + 7_000))
+        }
+    }
+
+    #[test_id(tdue0pt)]
+    #[test]
+    fn an_answer_that_asks_for_a_due_gets_it_and_the_tick_runs_at_its_time() {
+        let wake = runtime::Wake { period_ms: Some(60_000), ..Default::default() };
+        let mut r = runtime::taskrig::TaskRig::new(1, Registration::new("asker", Asker).with_wake(wake)).unwrap().with_sweep().double("look", |_| Ok("1".into()));
+        r.tick("asker", EventKind::new("ptick", "")).unwrap();
+        assert_eq!(r.requested().len(), 1);
+        r.advance(6_999).unwrap();
+        assert_eq!(r.requested().len(), 1, "the due is not early");
+        r.advance(1).unwrap();
+        assert_eq!(r.requested().len(), 2, "the answer's due ran the tick at its time");
     }
 }
