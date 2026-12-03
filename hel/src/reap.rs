@@ -134,7 +134,10 @@ pub fn dwarf_alive(pf: &Path) -> bool {
 /// A `hold-<name>.unit` record (unit name, then its cgroup directory) holds while that
 /// directory exists: systemd removes it when the unit stops. An unparseable record holds.
 pub fn unit_hold_alive(record: &Path) -> bool {
-    let Ok(text) = std::fs::read_to_string(record) else { return false };
+    if !record.exists() {
+        return false;
+    }
+    let Ok(text) = std::fs::read_to_string(record) else { return true };
     let mut lines = text.lines();
     let (Some(_unit), Some(dir)) = (lines.next(), lines.next()) else { return true };
     let dir = Path::new(dir.trim());

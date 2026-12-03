@@ -218,8 +218,7 @@ pub mod hand_tree {
     pub fn drop_tree(run: &Path, reaplog_path: &Path, name: &str, bd: &dyn ClaimProbe) -> Result<bool, String> {
         let path = tree_path(run, name)?;
         let repo = if path.exists() {
-            let common = Git(&path).git_common_dir().ok_or_else(|| format!("{} is not a git worktree", path.display()))?;
-            if common.file_name().is_some_and(|n| n == ".git") { common.parent().map(Path::to_path_buf).unwrap_or(common) } else { common }
+            crate::terminal::repo_of(&path).ok_or_else(|| format!("{} is not a linked git worktree", path.display()))?
         } else {
             run.to_path_buf()
         };
@@ -337,7 +336,16 @@ mod tests {
 
         let tree = ht::add(&run, "hand-b", &repo, "main").unwrap();
         let rec = ht::hold(&run, "hand-b", ht::Holder::Unit("u.service"), &Cg("user.slice/u.service")).unwrap();
-        assert!(std::fs::read_to_string(rec).unwrap().starts_with("u.service\n"));
+        let cg = Path::new(system_paths::SYS_FS_CGROUP).join("user.slice/u.service");
+        assert_eq!(std::fs::read_to_string(&rec).unwrap(), format!("u.service\n{}\n", cg.display()));
         assert!(tree.exists());
+        let fixture = t.join("cg");
+        std::fs::create_dir_all(&fixture).unwrap();
+        std::fs::write(&rec, format!("u.service\n{}\n", fixture.display())).unwrap();
+        assert_eq!(ht::drop_tree(&run, &log, "hand-b", &NoRow), Ok(false));
+        assert!(tree.exists());
+        std::fs::remove_dir_all(&fixture).unwrap();
+        assert_eq!(ht::drop_tree(&run, &log, "hand-b", &NoRow), Ok(true));
+        assert!(!tree.exists() && !rec.exists());
     }
 }
