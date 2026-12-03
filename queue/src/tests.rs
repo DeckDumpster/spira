@@ -589,6 +589,10 @@ struct FScripts {
     round_legs_stubborn: std::cell::Cell<bool>,
     /// `stop_round_legs` calls so far, and the call number (1-based) from which it fails; 0 never.
     stop_round_legs_calls: std::cell::Cell<u32>,
+    /// A path whose existence each `stop_round_legs` call records, and the legs that start running after the first call.
+    stop_probe: RefCell<Option<PathBuf>>,
+    stop_saw_probe: RefCell<Vec<bool>>,
+    late_legs: RefCell<Vec<(String, String, String)>>,
     stop_round_legs_fail_from: std::cell::Cell<u32>,
     /// `stop_round_legs` fails while `stop_pass_scopes` still works.
     step_stubborn: std::cell::Cell<bool>,
@@ -902,6 +906,9 @@ impl Scripts for FScripts {
     fn stop_round_legs(&self, repo: &str, batch: &str) -> Result<Vec<String>, String> {
         let call = self.stop_round_legs_calls.get() + 1;
         self.stop_round_legs_calls.set(call);
+        if let Some(p) = self.stop_probe.borrow().as_ref() {
+            self.stop_saw_probe.borrow_mut().push(p.exists());
+        }
         let from = self.stop_round_legs_fail_from.get();
         if self.round_legs_stubborn.get() || self.step_stubborn.get() || (from != 0 && call >= from) {
             return Err("1 still running after its stop".into());
@@ -913,6 +920,8 @@ impl Scripts for FScripts {
             .cloned()
             .partition(|(r, b, _)| r == repo && b == batch);
         *self.round_legs.borrow_mut() = rest;
+        let late: Vec<_> = self.late_legs.borrow_mut().drain(..).collect();
+        self.round_legs.borrow_mut().extend(late);
         Ok(mine.into_iter().map(|(_, _, u)| u).collect())
     }
     fn round_legs_live(&self, repo: &str, batch: &str) -> bool {

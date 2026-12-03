@@ -684,10 +684,14 @@ pub fn digest(s: &str) -> String {
     format!("{h:016x}")
 }
 
+fn repo_stem_prefix(repo: &str) -> String {
+    format!("{repo}.")
+}
+
 /// The leading part of a round leg's unit key: `<repo>.<digest of the round>`. Every unit and
 /// scope a round's legs run in carries it, so abandoning the round can find them by name.
 pub fn round_stem(repo: &str, round: &str) -> String {
-    format!("{repo}.{}", &digest(round)[..12])
+    format!("{}{}", repo_stem_prefix(repo), &digest(round)[..12])
 }
 
 /// Every unit started under the naming rule for the legs of `round` in `repo`, as a [`Units::list`] glob.
@@ -806,8 +810,8 @@ pub fn live_round_units(units: &dyn Units, repo: &str, round: &str, spare: &dyn 
 
 /// The live legs and pass scopes of any round of `repo`.
 pub fn live_repo_round_units(units: &dyn Units, repo: &str) -> std::result::Result<Vec<String>, String> {
-    let repo = escape(repo);
-    live_matching(units, &[format!("{PREFIX}*-{repo}.*{SUFFIX}"), format!("{ROUND_SCOPE_PREFIX}{repo}.*.scope")], &|_| false)
+    let stem = escape(&repo_stem_prefix(repo));
+    live_matching(units, &[format!("{PREFIX}*-{stem}*{SUFFIX}"), format!("{ROUND_SCOPE_PREFIX}{stem}*.scope")], &|_| false)
 }
 
 /// The live scopes `round`'s passes run `round-vm` in: a pass, apart from the legs that drive it.

@@ -1178,9 +1178,12 @@ fn an_abandon_ends_the_build_still_in_the_worktree_before_it_removes_the_tree() 
     open_hand_round(&t);
     let wt = PathBuf::from(&kv_of(&t, "round")["worktree"]);
     let leg = "spira-run-batcher.local-leg-build.service";
-    t.scripts.round_legs.borrow_mut().push(("spira".into(), "hand-1".into(), leg.into()));
+    t.scripts.late_legs.borrow_mut().push(("spira".into(), "hand-1".into(), leg.into()));
+    *t.scripts.stop_probe.borrow_mut() = Some(wt.clone());
     assert_eq!(t.run(&["round", "abandon", "hand-1", "--reason", "base moved"]), 0, "{}", t.err());
-    assert!(t.scripts.round_legs.borrow().is_empty(), "the round's unit was stopped");
+    assert!(t.scripts.round_legs.borrow().is_empty(), "the unit running when the tree was freed was stopped");
+    assert_eq!(*t.scripts.stop_saw_probe.borrow(), [true, true], "both stops ran while the tree still stood");
+    assert!(t.out().contains(leg), "{}", t.out());
     assert!(!wt.exists(), "nothing is left at the worktree path");
 }
 
@@ -1193,6 +1196,7 @@ fn an_abandon_that_cannot_end_the_build_keeps_the_tree() {
     let wt = PathBuf::from(&kv_of(&t, "round")["worktree"]);
     t.scripts.stop_round_legs_fail_from.set(2);
     assert_eq!(t.run(&["round", "abandon", "hand-1", "--reason", "base moved"]), 0, "{}", t.err());
+    assert_eq!(t.scripts.stop_round_legs_calls.get(), 2, "the abandon's stop succeeded and the tree's failed");
     assert!(wt.exists(), "a tree something still builds in is kept");
     assert!(t.err().contains("still running"), "{}", t.err());
 }

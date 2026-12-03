@@ -7042,6 +7042,18 @@ mod leftover_path_tests {
         assert!(reads <= 2, "the fixture reads at most its own files; a process-table walk reads every pid, this made {reads} reads");
     }
 
+    #[test_id(tn6k2pw)]
+    #[test]
+    fn a_leftover_directory_is_refused_when_the_live_round_units_cannot_be_listed() {
+        let root = testkit::TempDir::new("leftover-unlisted");
+        let wt = root.path().join("wt/.batcher-alpha");
+        std::fs::create_dir_all(wt.join("target")).unwrap();
+        let _git = worktrees(None);
+        let err = clear_unregistered(&repo(), &wt, &|| Err("boom".into())).unwrap_err();
+        assert!(err.contains("boom"), "{err}");
+        assert!(wt.join("target").exists(), "nothing was removed");
+    }
+
     #[test_id(tezxcbg)]
     #[test]
     fn a_registered_worktree_is_reset_not_cleared() {
