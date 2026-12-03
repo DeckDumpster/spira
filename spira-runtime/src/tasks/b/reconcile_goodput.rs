@@ -434,7 +434,7 @@ fn due_on(_: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Optio
     }
 }
 
-super::hosted!(ReconcileGoodput, extra = { fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> { due_on(cfg, carry, input, now_ms) } }, failure = super::kit::plain_failure);
+super::hosted!(ReconcileGoodput, extra = { const RETRY_PROBE: bool = true; fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> { due_on(cfg, carry, input, now_ms) } }, failure = super::kit::plain_failure);
 
 #[cfg(test)]
 mod tests {
@@ -485,5 +485,28 @@ mod tests {
         assert_eq!((next.phase, next.deadline_at), (Phase::Locking, Some(310_000)));
         assert_eq!(due_on(&cfg(), &next, &input, 10_000), Some(310_000));
         assert_eq!(due_on(&cfg(), &Carry::default(), &Input::Observed(quiet(Some(5_000))), 10_000), None, "an expiry already past is not armed");
+    }
+
+    #[test_id(td6ll2p)]
+    #[test]
+    fn an_observe_that_fails_at_its_deadline_is_asked_again_a_cadence_later_and_goes_on_to_record() {
+        let halted = serde_json::to_string(&Snapshot { halted: true, ..quiet(None) }).unwrap();
+        let first = AtomicBool::new(true);
+        let rig = crate::tasks::b::kit::testing::by_wake::<ReconcileGoodput>(1, SET)
+            .double(OBSERVE, move |_| if first.swap(false, Ordering::SeqCst) { Err("deadline".to_string()) } else { Ok(halted.clone()) })
+            .double(LOCK, |_| Ok(r#"{"token":"t"}"#.to_string()))
+            .double(JUDGE, |_| Ok(r#"{"record":{"n":1,"list_rev":1,"at":"t","holder":"h","mode":"halted"},"steps":[]}"#.to_string()))
+            .double(RECORD, |_| Ok(String::new()))
+            .double(RELEASE, |_| Ok(String::new()));
+        let mut rig = crate::tasks::b::kit::testing::booted::<ReconcileGoodput>(rig);
+        rig.advance(59_999).unwrap();
+        assert_eq!(fired_at::<ReconcileGoodput>(&rig), [0]);
+        rig.advance(1).unwrap();
+        assert_eq!(fired_at::<ReconcileGoodput>(&rig), [0, 60_000]);
+        rig.advance(1_000).unwrap();
+        let asked: Vec<String> = rig.requested().iter().map(|q| q.name.to_string()).collect();
+        assert!(asked.iter().any(|n| n == LOCK) && asked.iter().any(|n| n == RECORD), "the second observe took the lock and recorded: {asked:?}");
+        let carry = crate::tasks::b::kit::testing::recorded::<ReconcileGoodput>(&rig).unwrap();
+        assert_eq!((carry.phase, carry.recorded_at), (Phase::Idle, Some(60_000)));
     }
 }
