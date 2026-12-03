@@ -3304,6 +3304,7 @@ dependencies = [
  "spira-config",
  "spira-ctrl",
  "spira-desired-state",
+ "spira-otel",
  "spira-pub",
  "spira-store",
  "spira-test-id",
