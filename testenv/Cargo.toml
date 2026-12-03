@@ -46,7 +46,7 @@ path = "tests/unit_tests_script.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["ports/integration", "spira-pub/integration", "gate/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "system-paths/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration"]
+integration = ["ports/integration", "spira-pub/integration", "gate/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "system-paths/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration"]
 [dependencies]
 ports = { path = "../ports" }
 spira-pub = { path = "../spira-pub" }

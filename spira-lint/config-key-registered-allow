@@ -532,6 +532,7 @@ SPIRA_TESTENV_HARNESS round-vm/src/run.rs
 SPIRA_TESTENV_HARNESS testenv/src/main.rs
 SPIRA_TESTENV_HARNESS testenv/src/run.rs
 SPIRA_TESTENV_HARNESS testenv/src/runtime.rs
+SPIRA_TESTENV_IN_SCOPE testenv/src/scope.rs
 SPIRA_TESTENV_RESUME testenv/src/settings.rs
 SPIRA_TESTENV_SCRATCH_SLOTS testenv/src/settings.rs
 SPIRA_TESTENV_SETUP_SHARE gate/src/engine.rs

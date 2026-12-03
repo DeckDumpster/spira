@@ -112,10 +112,9 @@ static SET_FAILED: AtomicBool = AtomicBool::new(false);
 /// Sets the scope's `RuntimeMaxSec`; `None` is `infinity`. A failure is said once and the run goes on.
 pub fn set_limit(unit: &str, secs: Option<u64>) {
     let value = secs.map_or("infinity".to_string(), |s| format!("{s}s"));
-    let out = std::process::Command::new("systemctl")
+    let out = spira_config::bounded::bounded("systemctl")
         .args(["--user", "set-property", "--runtime", unit])
         .arg(format!("RuntimeMaxSec={value}"))
-        .stdin(std::process::Stdio::null())
         .output();
     let why = match out {
         Ok(o) if o.status.success() => return,
@@ -133,7 +132,7 @@ mod tests {
 
     fn argv(deadline: Option<u64>, quota: &Quota) -> Vec<String> {
         let bound = initial_bound(900, 300, 240, 600, deadline);
-        scope_argv(4242, Path::new("/bin/testenv"), &["--mode".into(), "serial".into(), "b".into()], bound, quota)
+        scope_argv(4242, Path::new("bin/testenv"), &["--mode".into(), "serial".into(), "b".into()], bound, quota)
     }
 
     #[test_id(tksu6j3)]
@@ -143,7 +142,7 @@ mod tests {
         assert!(got.contains(&"--scope".to_string()));
         assert!(got.contains(&"--unit=spira-testenv-4242".to_string()), "{got:?}");
         assert!(got.contains(&format!("--property=RuntimeMaxSec={}s", 900 + 240 + 600 + 60)), "{got:?}");
-        assert_eq!(&got[got.len() - 4..], ["/bin/testenv", "--mode", "serial", "b"]);
+        assert_eq!(&got[got.len() - 4..], ["bin/testenv", "--mode", "serial", "b"]);
         assert!(!got.iter().any(|a| a.contains("CPUQuota") || a.contains("MemoryMax")), "{got:?}");
     }
 
@@ -172,6 +171,6 @@ mod tests {
         std::fs::write(dir.path().join("cpu.max"), "max 100000\n").unwrap();
         std::fs::write(dir.path().join("memory.max"), "max\n").unwrap();
         assert_eq!(quota_in(dir.path()), Quota::default());
-        assert_eq!(cgroup_dir("0::/user.slice/x.scope\n", Path::new("/r")), Some(PathBuf::from("/r/user.slice/x.scope")));
+        assert_eq!(cgroup_dir("0::/user.slice/x.scope\n", Path::new("root")), Some(PathBuf::from("root/user.slice/x.scope")));
     }
 }
