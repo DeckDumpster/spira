@@ -38,7 +38,9 @@
 //!   folder goes while any repository holds two. (b) [`evict_unregistered`]: its repository is no
 //!   longer in the registry. (c) At a release: its repository is cut back to the most folders it
 //!   leased at once in the day ending at its newest lease (`<repo>/peaks.json`), never below one.
-//!   A lease is never refused or delayed for want of space.
+//!   A directory that is no folder goes by the age of its newest write, unless its lease lock is
+//!   held or it was written within `PROFILE_IDLE_AFTER`. A lease is never refused or delayed for
+//!   want of space.
 //! - **Deleting is a rename.** The folder moves into `<base>/.reap` under the repository's
 //!   allocation lock and its own; [`reap`] removes it later. Bytes still waiting count only once
 //!   a finished reap has left them: one that began after they arrived (`<base>/.reap.done`), or
@@ -1256,19 +1258,19 @@ pub fn trim(dir: &Path, lease_start: SystemTime, now: SystemTime) -> Trimmed {
 
 /// Delete idle directories until everything under the bases holds at most `budget_bytes`, in
 /// [`next_victim`]'s order. A live folder is measured but never touched; a directory that is not a
-/// folder goes by the age of its newest write unless a live process stands in it. Bytes are each
+/// folder goes by the age of its newest write unless its lease lock is held or it was written within [`PROFILE_IDLE_AFTER`]. Bytes are each
 /// directory's own blocks ([`crate::build::size_of`]); the filesystem's fullness is never read.
 pub fn evict_over_budget(bases: &[PathBuf], budget_bytes: u64) -> Vec<Deleted> {
     let why = Why::OverBudget { gib: budget_bytes >> 30 };
-    evict_budget(bases, budget_bytes, &crate::build::size_of, Path::new(system_paths::PROC))
+    evict_budget(bases, budget_bytes, &crate::build::size_of)
         .into_iter()
         .map(|c| Deleted { repo: c.repo().map(str::to_string), dir: c.path, why: why.clone() })
         .collect()
 }
 
-/// [`evict_over_budget`]'s paths, with the measurement and the process table's root injected.
-pub fn evict_idle_in(bases: &[PathBuf], budget_bytes: u64, size: &dyn Fn(&Path) -> u64, proc_root: &Path) -> Vec<PathBuf> {
-    evict_budget(bases, budget_bytes, size, proc_root).into_iter().map(|c| c.path).collect()
+/// [`evict_over_budget`]'s paths, with the measurement injected.
+pub fn evict_idle_in(bases: &[PathBuf], budget_bytes: u64, size: &dyn Fn(&Path) -> u64) -> Vec<PathBuf> {
+    evict_budget(bases, budget_bytes, size).into_iter().map(|c| c.path).collect()
 }
 
 fn is_idle(bases: &[PathBuf], repo: &str, dir: &Path) -> bool {
@@ -1278,7 +1280,7 @@ fn is_idle(bases: &[PathBuf], repo: &str, dir: &Path) -> bool {
     probe.is_some()
 }
 
-fn evict_budget(bases: &[PathBuf], budget_bytes: u64, size: &dyn Fn(&Path) -> u64, proc_root: &Path) -> Vec<Candidate> {
+fn evict_budget(bases: &[PathBuf], budget_bytes: u64, size: &dyn Fn(&Path) -> u64) -> Vec<Candidate> {
     let mut sized = Vec::new();
     let mut waiting = 0;
     for b in bases {
@@ -1337,11 +1339,10 @@ fn evict_budget(bases: &[PathBuf], budget_bytes: u64, size: &dyn Fn(&Path) -> u6
             }
             gone
         }
-        // Read at the removal, not before the age scan: a process may have started standing here since.
+        // Read at the removal, not before the age scan: a lease or a write may have begun since.
         None => {
-            // A flat folder not yet moved may still be leased.
-            let flat_lock = is_slot(&c.path).then(|| try_lock(&c.path));
-            if matches!(flat_lock, Some(None)) || stood_in(&c.path, &held_by_processes(proc_root)) {
+            let leased = side(&c.path, "lock").exists() && try_lock(&c.path).is_none();
+            if leased || newest_touch(&c.path, true) > SystemTime::now() - PROFILE_IDLE_AFTER {
                 return false;
             }
             remove_any(&c.path);
@@ -1471,11 +1472,6 @@ fn evict_walk(mut left: Vec<Candidate>, folders: &Folders, fixed: u64, budget_by
     gone
 }
 
-/// Whether any of the paths a process holds lies inside `dir`.
-fn stood_in(dir: &Path, held: &[PathBuf]) -> bool {
-    held.iter().any(|h| h.starts_with(dir))
-}
-
 /// One gauge the pool reports.
 #[derive(Debug, PartialEq)]
 pub struct Sample {
@@ -1559,20 +1555,6 @@ pub fn meter_report(report: &LeaseReport) {
 /// Push one event per directory deleted.
 pub fn meter_evictions(gone: &[Deleted]) {
     push(&crate::process::metrics_sink("build-dir"), &eviction_samples(gone));
-}
-
-/// Where every live process stands: its cwd and the `CARGO_TARGET_DIR` it was handed.
-fn held_by_processes(proc_root: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    for pid in children(proc_root).into_iter().filter(|p| p.file_name().is_some_and(|n| n.as_encoded_bytes().iter().all(u8::is_ascii_digit))) {
-        out.extend(std::fs::read_link(pid.join("cwd")));
-        for kv in std::fs::read(pid.join("environ")).unwrap_or_default().split(|b| *b == 0) {
-            if let Some(v) = kv.strip_prefix(b"CARGO_TARGET_DIR=") {
-                out.push(PathBuf::from(String::from_utf8_lossy(v).into_owned()));
-            }
-        }
-    }
-    out
 }
 
 /// The owned build directory a caller's `CARGO_TARGET_DIR` names, when it is one: an absolute
@@ -1925,8 +1907,7 @@ mod tests {
         let b = lease(std::slice::from_ref(&base), "sp-b").expect("second lease");
         assert_ne!(a.dir(), b.dir(), "a live directory is never handed out twice");
         assert!(a.dir().join("debug/deps/liba.rlib").exists());
-        let proc = empty_proc(d.path());
-        assert!(evict_idle_in(std::slice::from_ref(&base), 0, &held, &proc).is_empty(), "nothing idle: a budget of zero removes nothing live");
+        assert!(evict_idle_in(std::slice::from_ref(&base), 0, &held).is_empty(), "nothing idle: a budget of zero removes nothing live");
         assert!(a.dir().join("debug/deps/liba.rlib").exists(), "the live directory is untouched under budget pressure");
     }
 
@@ -2137,7 +2118,7 @@ mod tests {
         l.release_reserved("sp-a").1.unwrap();
         let gate = base.join("spira/1.gate");
         assert!(gate.exists());
-        evict_idle_in(std::slice::from_ref(&base), 0, &crate::build::size_of, &empty_proc(d.path()));
+        evict_idle_in(std::slice::from_ref(&base), 0, &crate::build::size_of);
         assert!(!gate.exists());
     }
 
@@ -2482,39 +2463,68 @@ mod tests {
         }
     }
 
-    fn empty_proc(d: &Path) -> PathBuf {
-        let proc = d.join("empty-proc");
-        std::fs::create_dir_all(&proc).unwrap();
-        proc
-    }
-
-    fn proc_naming(d: &Path, pid: u32, target: &Path) -> PathBuf {
-        let proc = d.join("proc");
-        std::fs::create_dir_all(proc.join(pid.to_string())).unwrap();
-        std::fs::write(proc.join(pid.to_string()).join("environ"), format!("A=b\0CARGO_TARGET_DIR={}\0", target.display())).unwrap();
-        proc
-    }
-
     #[test_id(t4fy3pn)]
     #[test]
-    fn eviction_reclaims_a_non_slot_directory_by_age_and_spares_a_live_slot_and_a_named_one() {
+    fn eviction_reclaims_a_non_slot_directory_by_age_and_spares_a_live_slot_and_a_recent_one() {
         let d = testkit::TempDir::new("bdir-nonslot");
         let base = d.path().join("base");
         let live = lease(std::slice::from_ref(&base), "sp-live").unwrap();
         fill(&live.dir().join("debug/x"), 1);
         let stale = base.join("hand.1");
-        let named = base.join("hand.2");
-        for p in [&stale, &named] {
-            fill(&p.join("debug/x"), 1);
-            touch(&p.join("debug/x"), 4 * 86400, 4 * 86400);
-        }
+        let recent = base.join("hand.2");
+        touch(&stale.join("debug/x"), 4 * 86400, 4 * 86400);
+        touch(&recent.join("debug/x"), 0, 0);
         let held = |p: &Path| if p.join("debug/x").exists() || holds_anything(p) { 100 } else { 0 };
-        let proc = proc_naming(d.path(), 4242, &named.join("debug"));
-        let gone = evict_idle_in(std::slice::from_ref(&base), 250, &held, &proc);
-        assert_eq!(gone, vec![stale.clone()], "the unreferenced non-slot directory goes, counted against the budget");
+        let gone = evict_idle_in(std::slice::from_ref(&base), 250, &held);
+        assert_eq!(gone, vec![stale.clone()], "the stale non-slot directory goes, counted against the budget");
         assert!(!stale.exists());
-        assert!(named.join("debug/x").exists(), "a directory a live process's CARGO_TARGET_DIR names stays");
+        assert!(recent.join("debug/x").exists(), "a directory written within the idle window stays");
         assert!(live.dir().join("debug/x").exists(), "a live slot is left alone");
+    }
+
+    #[test_id(tkv3w8e)]
+    #[test]
+    fn a_stray_written_within_the_idle_window_is_kept_and_removed_once_aged_past_it() {
+        let d = testkit::TempDir::new("bdir-stray-recent");
+        let base = d.path().join("base");
+        let recent = base.join("hand.1");
+        let old = base.join("hand.2");
+        touch(&recent.join("x"), 60, 60);
+        touch(&old.join("x"), 4 * 86400, 4 * 86400);
+        let held = |p: &Path| u64::from(holds_anything(p)) * 100;
+        assert_eq!(evict_idle_in(std::slice::from_ref(&base), 0, &held), vec![old.clone()]);
+        assert!(recent.exists());
+        touch(&recent.join("x"), 7 * H, 7 * H);
+        assert_eq!(evict_idle_in(std::slice::from_ref(&base), 0, &held), vec![recent], "positive control: aged past the window");
+    }
+
+    #[test_id(tn5r2cj)]
+    #[test]
+    fn a_stray_whose_lease_lock_is_held_is_kept_and_removed_once_the_lock_is_dropped() {
+        let d = testkit::TempDir::new("bdir-stray-locked");
+        let base = d.path().join("base");
+        let stray = base.join("hand.1");
+        touch(&stray.join("x"), 4 * 86400, 4 * 86400);
+        std::fs::write(side(&stray, "lock"), "").unwrap();
+        let held = |p: &Path| u64::from(holds_anything(p)) * 100;
+        let lock = try_lock(&stray).expect("the test takes the lock");
+        assert!(evict_idle_in(std::slice::from_ref(&base), 0, &held).is_empty());
+        drop(lock);
+        assert_eq!(evict_idle_in(std::slice::from_ref(&base), 0, &held), vec![stray]);
+    }
+
+    #[test_id(tx8m4pa)]
+    #[test]
+    fn budget_eviction_reads_only_the_files_it_measures() {
+        let d = testkit::TempDir::new("bdir-no-proc");
+        let base = d.path().join("base");
+        let stray = base.join("hand.1");
+        touch(&stray.join("x"), 4 * 86400, 4 * 86400);
+        let before = ports::thread_read_calls().expect("syscr is readable");
+        let gone = evict_over_budget(std::slice::from_ref(&base), 0);
+        let reads = ports::read_calls_since(before).unwrap();
+        assert_eq!(gone.len(), 1);
+        assert!(reads <= 2, "{reads} reads: eviction of one stray reads no more than the fixture's own files, never /proc");
     }
 
     #[test_id(txstu49)]
@@ -2525,7 +2535,7 @@ mod tests {
         let stray = base.join("hand.1");
         touch(&stray.join("x"), 3 * 86400, 3 * 86400);
         let held = |p: &Path| u64::from(holds_anything(p)) * 100;
-        assert_eq!(evict_idle_in(std::slice::from_ref(&base), 0, &held, &empty_proc(d.path())), vec![stray]);
+        assert_eq!(evict_idle_in(std::slice::from_ref(&base), 0, &held), vec![stray]);
     }
 
     #[test_id(t9owcz6)]
@@ -2539,7 +2549,7 @@ mod tests {
         fill(&stray.join("debug/x"), 64);
         touch(&stray.join("debug/x"), 3 * 86400, 3 * 86400);
         let budget = crate::build::size_of(live.dir()) + 1024;
-        assert_eq!(evict_idle_in(std::slice::from_ref(&base), budget, &crate::build::size_of, &empty_proc(d.path())), vec![stray.clone()]);
+        assert_eq!(evict_idle_in(std::slice::from_ref(&base), budget, &crate::build::size_of), vec![stray.clone()]);
         assert!(!stray.exists());
         assert!(live.dir().join("debug/x").exists());
     }
@@ -2566,7 +2576,7 @@ mod tests {
         let one = lease(&bases, "a").unwrap();
         fill(&one.dir().join("x"), 8);
         one.release();
-        let gone = evict_idle_in(&bases, 0, &|p| u64::from(p.is_dir()) << 20, &empty_proc(d.path()));
+        let gone = evict_idle_in(&bases, 0, &|p| u64::from(p.is_dir()) << 20);
         assert_eq!(gone.len(), 1);
         assert!(!bases[0].join("spira/1.json").exists());
     }
@@ -2611,39 +2621,6 @@ mod tests {
         assert_eq!(gone, ["b0/hand.1", "b0/hand.2", "b0/r/1", "b0/r/2"].map(PathBuf::from));
     }
 
-    #[test_id(t20fuzg)]
-    #[test]
-    fn a_stray_with_a_process_standing_in_it_is_spared_and_the_others_go() {
-        let held = [PathBuf::from("b0/hand.1/debug")];
-        let cs = vec![slot(0, 2, 10, 1), stray("hand.1", 10, 3), slot(0, 1, 10, 5)];
-        let gone = walk(cs, 0, &mut |c| !(c.kind == Kind::Stray && stood_in(&c.path, &held)));
-        assert_eq!(gone, [PathBuf::from("b0/r/1"), PathBuf::from("b0/r/2")]);
-    }
-
-    #[test_id(tgzg11a)]
-    #[test]
-    fn a_directory_is_stood_in_by_its_own_path_and_anything_beneath_it_not_a_sibling_prefix() {
-        let held = [PathBuf::from("b0/hand.1/debug"), PathBuf::from("b0/hand.20")];
-        assert!(stood_in(Path::new("b0/hand.1"), &held));
-        assert!(stood_in(Path::new("b0/hand.20"), &held));
-        assert!(!stood_in(Path::new("b0/hand.2"), &held));
-        assert!(!stood_in(Path::new("b0/hand.1"), &[]));
-    }
-
-    #[test_id(t7k5pd5)]
-    #[test]
-    fn a_process_cwd_read_from_a_proc_directory_marks_the_stray_it_stands_in() {
-        let d = testkit::TempDir::new("bdir-proc-cwd");
-        let proc = d.path().join("proc");
-        std::fs::create_dir_all(proc.join("77")).unwrap();
-        std::fs::create_dir_all(proc.join("self-ish")).unwrap();
-        std::os::unix::fs::symlink("b0/hand.1/debug", proc.join("77/cwd")).unwrap();
-        let held = held_by_processes(&proc);
-        assert_eq!(held, [PathBuf::from("b0/hand.1/debug")]);
-        assert!(stood_in(Path::new("b0/hand.1"), &held));
-        assert!(!stood_in(Path::new("b0/hand.2"), &held));
-    }
-
     #[test_id(tmg4e8j)]
     #[test]
     fn eviction_removes_least_recently_used_first_never_a_refused_live_one_and_stops_once_under_budget() {
@@ -2677,7 +2654,7 @@ mod tests {
         let slot = base.join("spira/1");
         fill(&slot.join("debug/x"), 64);
         std::fs::write(base.join("spira/1.lock"), "").unwrap();
-        let gone = evict_idle_in(std::slice::from_ref(&base), 0, &crate::build::size_of, &empty_proc(d.path()));
+        let gone = evict_idle_in(std::slice::from_ref(&base), 0, &crate::build::size_of);
         assert_eq!(gone, std::slice::from_ref(&slot));
         assert!(!slot.exists() && !base.join("spira/1.lock").exists());
     }
@@ -2908,11 +2885,11 @@ mod tests {
         let d = testkit::TempDir::new("bdir-evict-flat");
         let base = d.path().join("base");
         let one = flat(&base, 1, Some("spira"));
+        touch(&one.join("debug/kept"), 4 * 86400, 4 * 86400);
         let held = try_lock(&one).unwrap();
-        let proc = empty_proc(d.path());
-        assert!(evict_idle_in(std::slice::from_ref(&base), 0, &crate::build::size_of, &proc).is_empty());
+        assert!(evict_idle_in(std::slice::from_ref(&base), 0, &crate::build::size_of).is_empty());
         drop(held);
-        assert_eq!(evict_idle_in(std::slice::from_ref(&base), 0, &crate::build::size_of, &proc), [one], "positive control");
+        assert_eq!(evict_idle_in(std::slice::from_ref(&base), 0, &crate::build::size_of), [one], "positive control");
     }
 
     #[test_id(tj7ub79)]
@@ -2986,7 +2963,7 @@ mod tests {
             set_last_used(dir, secs);
         }
         set_last_used(&b[0], 1);
-        let gone = evict_idle_in(&bases, 60 - 25, &ten, &empty_proc(d.path()));
+        let gone = evict_idle_in(&bases, 60 - 25, &ten);
         assert_eq!(gone, [a[3].clone(), a[1].clone(), a[4].clone()]);
         assert!(b[0].join("x").exists(), "a quiet repository keeps its only folder, though it is the oldest in the pool");
     }
@@ -3000,7 +2977,7 @@ mod tests {
         let b = idle_folders(&bases, "B", 1);
         set_last_used(&a[0], 2);
         set_last_used(&b[0], 1);
-        assert_eq!(evict_idle_in(&bases, 5, &ten, &empty_proc(d.path())), [b[0].clone(), a[0].clone()]);
+        assert_eq!(evict_idle_in(&bases, 5, &ten), [b[0].clone(), a[0].clone()]);
 
         let d = testkit::TempDir::new("bdir-last-counted");
         let bases = vec![d.path().join("base")];
@@ -3011,7 +2988,7 @@ mod tests {
         set_last_used(&b[0], 1);
         let _live = lease_in(&bases, "a-live", "A");
         let idle_a = if _live.dir() == a[0] { a[1].clone() } else { a[0].clone() };
-        let gone = evict_idle_in(&bases, 0, &ten, &empty_proc(d.path()));
+        let gone = evict_idle_in(&bases, 0, &ten);
         assert_eq!(gone, [idle_a, b[0].clone()], "A's second folder goes before B's only one: leased folders count");
     }
 
@@ -3022,7 +2999,7 @@ mod tests {
         let bases = vec![d.path().join("base")];
         let _live = [lease_in(&bases, "a1", "A"), lease_in(&bases, "a2", "A")];
         let b = idle_folders(&bases, "B", 1);
-        assert!(evict_idle_in(&bases, 0, &ten, &empty_proc(d.path())).is_empty());
+        assert!(evict_idle_in(&bases, 0, &ten).is_empty());
         assert!(b[0].join("x").exists());
     }
 
@@ -3033,7 +3010,7 @@ mod tests {
         let bases = vec![d.path().join("base")];
         let a = lease_in(&bases, "a1", "A");
         fill(&a.dir().join("x"), 1);
-        assert!(evict_idle_in(&bases, 0, &ten, &empty_proc(d.path())).is_empty());
+        assert!(evict_idle_in(&bases, 0, &ten).is_empty());
         assert!(a.dir().join("x").exists());
         assert!(lease_for(&bases, "b1", "B", 64, HolderKind::Hand).is_ok());
     }
@@ -3119,7 +3096,7 @@ mod tests {
         let bases = vec![base.clone()];
         let a = idle_folders(&bases, "A", 1);
         let live = lease_in(&bases, "b1", "B");
-        assert_eq!(evict_idle_in(&bases, 0, &ten, &empty_proc(d.path())), [a[0].clone()]);
+        assert_eq!(evict_idle_in(&bases, 0, &ten), [a[0].clone()]);
         for left in ["A/1", "A/1.lock", "A/1.json", "A/1.gate"] {
             assert!(!base.join(left).exists(), "{left}");
         }
@@ -3139,9 +3116,8 @@ mod tests {
         let waiting = base.join(".reap/B.1.7");
         fill(&waiting.join("x"), 1);
         record_reap(&base, 8);
-        let proc = empty_proc(d.path());
-        assert!(evict_idle_in(&bases, 20, &ten, &proc).is_empty(), "positive control: within budget");
-        assert_eq!(evict_idle_in(&bases, 19, &ten, &proc), [a[0].clone()]);
+        assert!(evict_idle_in(&bases, 20, &ten).is_empty(), "positive control: within budget");
+        assert_eq!(evict_idle_in(&bases, 19, &ten), [a[0].clone()]);
         assert!(waiting.join("x").exists(), "eviction leaves it to the reaper");
     }
 
@@ -3154,14 +3130,13 @@ mod tests {
         let a = idle_folders(&bases, "A", 1);
         let waiting = base.join(".reap/B.v2.1.7");
         fill(&waiting.join("x"), 1);
-        let proc = empty_proc(d.path());
-        assert!(evict_idle_in(&bases, 19, &ten, &proc).is_empty(), "no reap has finished");
+        assert!(evict_idle_in(&bases, 19, &ten).is_empty(), "no reap has finished");
         for started in [6, 7] {
             record_reap(&base, started);
-            assert!(evict_idle_in(&bases, 19, &ten, &proc).is_empty(), "the reap that began at {started} did not begin after the arrival");
+            assert!(evict_idle_in(&bases, 19, &ten).is_empty(), "the reap that began at {started} did not begin after the arrival");
         }
         record_reap(&base, 8);
-        assert_eq!(evict_idle_in(&bases, 19, &ten, &proc), [a[0].clone()]);
+        assert_eq!(evict_idle_in(&bases, 19, &ten), [a[0].clone()]);
     }
 
     #[test_id(t7m30a6)]
@@ -3173,7 +3148,7 @@ mod tests {
             let bases = vec![base.clone()];
             let a = idle_folders(&bases, "A", 1);
             fill(&base.join(".reap").join(name).join("x"), 1);
-            assert_eq!(evict_idle_in(&bases, 19, &ten, &empty_proc(d.path())), [a[0].clone()], "{name}");
+            assert_eq!(evict_idle_in(&bases, 19, &ten), [a[0].clone()], "{name}");
         }
     }
 
@@ -3379,7 +3354,7 @@ mod tests {
         let b = idle_folders(&bases, "B", 1);
         set_last_used(&a[1], 2);
         set_last_used(&b[0], 1);
-        assert_eq!(evict_idle_in(&bases, 10, &ten, &empty_proc(d.path())), [b[0].clone()], "A's one warm folder is its last: B's older one goes first");
+        assert_eq!(evict_idle_in(&bases, 10, &ten), [b[0].clone()], "A's one warm folder is its last: B's older one goes first");
 
         let d = testkit::TempDir::new("bdir-all-empty");
         let bases = vec![d.path().join("base")];
@@ -3387,7 +3362,7 @@ mod tests {
             std::fs::remove_file(dir.join("x")).unwrap();
         }
         let b = idle_folders(&bases, "B", 1);
-        assert_eq!(evict_idle_in(&bases, 0, &ten, &empty_proc(d.path())), [b[0].clone()], "two empty folders protect nobody");
+        assert_eq!(evict_idle_in(&bases, 0, &ten), [b[0].clone()], "two empty folders protect nobody");
     }
 
     #[test_id(tu98tce)]
@@ -3409,7 +3384,7 @@ mod tests {
             }
             if p == a[0] { 10 } else { ten(p) }
         };
-        assert!(evict_idle_in(&bases, 0, &size, &empty_proc(d.path())).is_empty());
+        assert!(evict_idle_in(&bases, 0, &size).is_empty());
         assert!(a[1].join("x").exists() && b[0].join("x").exists());
     }
 
@@ -3441,8 +3416,8 @@ mod tests {
         let live = lease(std::slice::from_ref(&base), "sp-live").unwrap();
         fill(&live.dir().join("debug/x"), 1);
         let junk = base.join("spira/junk");
-        fill(&junk.join("x"), 1);
-        let gone = evict_idle_in(std::slice::from_ref(&base), 0, &crate::build::size_of, &empty_proc(d.path()));
+        touch(&junk.join("x"), 4 * 86400, 4 * 86400);
+        let gone = evict_idle_in(std::slice::from_ref(&base), 0, &crate::build::size_of);
         assert_eq!(gone, std::slice::from_ref(&junk));
         assert!(live.dir().join("debug/x").is_file());
     }
