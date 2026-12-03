@@ -203,3 +203,43 @@ fn below_the_floor_a_worktree_is_busy_by_its_dwarf_lease_not_by_a_process_in_it(
     child.wait().unwrap();
     assert!(leased.join("target").exists() && !quiet.join("target").exists());
 }
+
+#[test_id(tq8d2v5)]
+#[test]
+fn a_hold_pidfile_keeps_a_worktree_busy_through_observe_and_removal() {
+    let t = testkit::TempDir::new("sweep-worktree-hold");
+    let run = t.path();
+    let d = run.join("worktree/sp-ccc333");
+    std::fs::create_dir_all(d.join("target")).unwrap();
+    std::fs::write(run.join("hold-sp-ccc333.pid"), std::process::id().to_string()).unwrap();
+    let snap = observed(run, u64::MAX);
+    assert!(snap.candidates[0].busy);
+    let input = serde_json::to_string(&Removal { candidate: snap.candidates[0].clone(), idle_secs_min: 0 }).unwrap();
+    assert!(remove_target_in(run, &input).unwrap_err().contains("busy"));
+    assert!(d.join("target").exists());
+}
+
+#[test_id(tr5n7b1)]
+#[test]
+fn a_hand_target_is_removed_whatever_stands_in_it_and_spared_within_the_threshold() {
+    let t = testkit::TempDir::new("sweep-hand-real");
+    let root = t.path().join("scratch");
+    let target = root.join("proj/target");
+    std::fs::create_dir_all(target.join("debug")).unwrap();
+    std::fs::write(target.join("debug/a.o"), b"x").unwrap();
+    let roots = vec![root];
+    let mut child = sleeper_in(&target);
+    let _open = std::fs::File::open(target.join("debug/a.o")).unwrap();
+    let day = std::time::Duration::from_secs(86_400);
+    let now = std::time::SystemTime::now();
+    assert!(observe_hand(&roots, now, 2 * 86_400).is_empty(), "written within the threshold");
+    let snap = observe_hand(&roots, now + 10 * day, 2 * 86_400);
+    assert_eq!(snap.len(), 1);
+    let input = serde_json::to_string(&snap[0]).unwrap();
+    assert!(remove_hand(&input, &roots, now, 2 * 86_400).unwrap_err().contains("within the threshold"));
+    assert!(target.exists());
+    remove_hand(&input, &roots, now + 10 * day, 2 * 86_400).unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(!target.exists());
+}

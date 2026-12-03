@@ -124,7 +124,7 @@ pub const REMOVE_FOREIGN_RUN: &str = "sweep.target.remove_foreign_run";
 pub const REMOVE_HAND_TARGET: &str = "sweep.target.remove_hand_target";
 
 pub const CADENCE_MS: u64 = 120_000;
-/// The probe walks worktrees and `/proc` on the `host` class; the contract gives it no deadline.
+/// The probe walks worktrees and reads lease, pidfile and lock records on the `host` class; the contract gives it no deadline.
 pub const OBSERVE_DEADLINE_MS: u64 = 60_000;
 /// `STALE_RUN_AGE` (`foreign.rs:236`).
 pub const STALE_RUN_AGE_SECS: u64 = 3_600;

@@ -4,8 +4,7 @@
 //! Under each configured root a target is a direct child named `target` or `*-target`, or the
 //! `target` of a direct child directory that is not a bead worktree. Only that directory is ever
 //! removed: the sibling logs and source checkout the child holds are never touched, and a root
-//! is never a candidate itself. A target is spared while any process holds a path under it or
-//! under the directory that holds it.
+//! is never a candidate itself.
 
 use std::fs;
 use std::path::{Path, PathBuf};
