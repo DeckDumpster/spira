@@ -111,8 +111,7 @@ impl Account {
         let Some(reading) = claude_usage::read(run, dir) else { return unread() };
         let live = |h: Option<Held>| h.filter(|h| h.reset > now);
         let (five, seven) = (live(reading.five_hour), live(reading.seven_day));
-        let Some(seen) = [reading.five_hour, reading.seven_day].into_iter().flatten().map(|h| h.observed_at).max() else { return unread() };
-        let age = reading.held_at.filter(|h| *h > seen).unwrap_or(seen);
+        let (Some(seen), Some(age)) = (reading.seen(), reading.age_stamp()) else { return unread() };
 
         if self.rows.back().map(|r| r.0) != Some(seen) {
             self.rows.push_back((seen, five.map(|h| h.util), seven.map(|h| h.util)));
@@ -318,6 +317,19 @@ mod tests {
         let k = pass(&Mutex::new(None), testkit::TempDir::new("ratelim-none").path(), &[], NOW);
         assert_eq!(get(&k, "SP_RATELIM_N"), "0");
         assert_eq!(get(&k, "SP_RATELIM_7D_PCT"), "?");
+    }
+
+    #[test_id(tr8e2xk)]
+    #[test]
+    fn the_probe_entry_reads_the_config_it_is_given_and_a_config_naming_no_builder_account_publishes_only_question_marks() {
+        let dir = testkit::TempDir::new("ratelim-entry");
+        let toml = spira_config::process::fixture_toml(dir.path(), &[]);
+        let run = dir.path().join("run");
+        let home = spira_config::resolve::locate_home_for_process().unwrap();
+        let _env = testkit::env(&[("SPIRA_HOME", home.to_str()), ("SPIRA_TOML", toml.to_str()), ("SPIRA_RUN", run.to_str())]);
+        let k = ratelim_keys();
+        assert_eq!(get(&k, "SP_RATELIM_7D_PCT"), "?");
+        assert!(k.iter().all(|(key, _)| key != "SP_RATELIM_N"), "no account list, no account count");
     }
 
     #[test_id(t57noeq)]

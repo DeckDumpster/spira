@@ -69,6 +69,24 @@ pub struct Reading {
     pub held_at: Option<i64>,
 }
 
+impl Reading {
+    /// The newest `observed_at` of either window.
+    pub fn seen(&self) -> Option<i64> {
+        [self.five_hour, self.seven_day].into_iter().flatten().map(|h| h.observed_at).max()
+    }
+
+    /// `held_at` when a live session held the reading after its newest event.
+    pub fn held_after_seen(&self) -> Option<i64> {
+        let seen = self.seen()?;
+        self.held_at.filter(|&h| h > seen)
+    }
+
+    /// The stamp the reading's age counts from.
+    pub fn age_stamp(&self) -> Option<i64> {
+        self.held_after_seen().or_else(|| self.seen())
+    }
+}
+
 /// Where `dir`'s reading is kept under `run`.
 pub fn reading_path(run: &Path, dir: &Path) -> PathBuf {
     run.join("account-reading.d").join(account_key(dir))

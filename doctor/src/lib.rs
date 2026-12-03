@@ -1000,9 +1000,9 @@ fn last_reading(w: &dyn World, dir: &Path) -> String {
     let path = spira_config::claude_usage::reading_path(Path::new(&run), dir);
     let Some(r) = w.read_file(&path).and_then(|t| spira_config::claude_usage::parse(t.as_bytes())) else { return "no reading yet".into() };
     let pct = |h: Option<spira_config::claude_usage::Held>| h.map_or("?".to_string(), |h| format!("{}%", (h.util * 100.0).round()));
-    let Some(seen) = [r.five_hour, r.seven_day].into_iter().flatten().map(|h| h.observed_at).max() else { return "no reading yet".into() };
-    let held = r.held_at.filter(|&h| h > seen);
-    let age = (spira_config::vtime::now_epoch() as i64 - held.unwrap_or(seen)).max(0);
+    let Some(stamp) = r.age_stamp() else { return "no reading yet".into() };
+    let held = r.held_after_seen();
+    let age = (spira_config::vtime::now_epoch() as i64 - stamp).max(0);
     let age = match age {
         0..=59 => format!("{age}s"),
         60..=3599 => format!("{}m", age / 60),
