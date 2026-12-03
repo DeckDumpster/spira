@@ -10,7 +10,6 @@ cockpit/ops/src/procfs.rs
 doctor/src/real.rs
 hel/src/git.rs
 install/src/bin/install.rs
-round-vm/src/host.rs
 skew/src/real.rs
 spira-world/src/proc.rs
 testenv/src/sandbox.rs
