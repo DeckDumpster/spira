@@ -626,8 +626,8 @@ fn host_units() -> Option<Arc<dyn Units>> {
     Some(Arc::new(runtime::units::ProcessUnits::new(Arc::new(runtime::ports::WallClock))))
 }
 
-/// Stop whatever still works in `id`'s worktree: the claim's holder file first, then every
-/// unit an occupant runs under, through `units` — never by pid.
+/// Stop whatever still works on `id`: the claim's holder file first, then the unit of every
+/// holder its pidfiles name, through `units` — never by pid or a process walk.
 pub fn live_stop_holder(run: &std::path::Path, id: &str, why: &str, own_dwarf: bool, units: &UnitsPort) -> Result<(), String> {
     let epoch = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
     crate::reopen::stop_holder_in(
@@ -642,23 +642,24 @@ pub fn live_stop_holder(run: &std::path::Path, id: &str, why: &str, own_dwarf: b
     if own_dwarf {
         return Ok(());
     }
-    stop_occupants_via(std::path::Path::new(system_paths::PROC), &run.join("worktree").join(id), units, &|| {
+    stop_occupants_via(std::path::Path::new(system_paths::PROC), run, id, units, &|| {
         // waits-on: worktree occupants exiting; cap 20 polls
         std::thread::sleep(std::time::Duration::from_millis(500))
     })
-    .map_err(|pids| format!("process(es) {pids:?} still work in {id}'s worktree after their unit was stopped"))
+    .map_err(|left| format!("unit(s) {left:?} still live for {id} after the stop"))
 }
 
 /// hel's occupant stop with each unit stopped through the port (a unit stop lasts as long as
 /// the dwarf takes to exit).
-pub fn stop_occupants_via(proc_root: &std::path::Path, work: &std::path::Path, units: &UnitsPort, sleep: &dyn Fn()) -> Result<(), Vec<u32>> {
+pub fn stop_occupants_via(proc_root: &std::path::Path, run: &std::path::Path, id: &str, units: &UnitsPort, sleep: &dyn Fn()) -> Result<(), Vec<String>> {
     let port = units.get();
     let mut stop = |unit: &str| {
         if let Some(u) = &port {
             let _ = u.stop(&UnitHandle::named(unit));
         }
     };
-    hel::reap::stop_occupants(proc_root, work, &mut stop, 20, sleep)
+    let live = |unit: &str| port.as_ref().map_or(true, |u| u.facts(&UnitHandle::named(unit)).map_or(true, |f| runtime::units::is_live(f.state)));
+    hel::reap::stop_occupants(proc_root, run, id, &mut stop, &live, 20, sleep)
 }
 
 #[cfg(test)]

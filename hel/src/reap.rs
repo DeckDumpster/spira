@@ -608,18 +608,6 @@ pub fn reap_landed_branch(
     ReapOutcome::Done
 }
 
-/// Pids of live processes whose working directory is `work` or inside it.
-pub fn occupants(proc_root: &Path, work: &Path) -> Vec<u32> {
-    let Ok(rd) = std::fs::read_dir(proc_root) else { return Vec::new() };
-    let mut pids: Vec<u32> = rd
-        .flatten()
-        .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
-        .filter(|p| std::fs::read_link(proc_root.join(p.to_string()).join("cwd")).is_ok_and(|c| c.starts_with(work)))
-        .collect();
-    pids.sort_unstable();
-    pids
-}
-
 /// The dwarf units the given pids run under, from their cgroups, by either name
 /// (`runtime::units::is_dwarf_unit`).
 pub fn dwarf_units(proc_root: &Path, pids: &[u32]) -> Vec<String> {
@@ -633,30 +621,58 @@ pub fn dwarf_units(proc_root: &Path, pids: &[u32]) -> Vec<String> {
     units
 }
 
-/// A lease that lapsed does not mean the dwarf exited. Stop the unit of every process still
-/// working in `work`, then wait for them to leave; `Err` carries the pids that did not.
+/// The pids the bead's holders recorded at start: `hold-<id>.pid` while that process lives, and
+/// each `dwarf-*-<id>.pid` whose lease runs; the files and predicates [`holder_alive`] reads.
+pub fn holder_pids(run: &Path, id: &str) -> Vec<u32> {
+    let pid_in = |pf: &Path| std::fs::read_to_string(pf).ok()?.trim().parse::<u32>().ok();
+    let mut pids: Vec<u32> = Vec::new();
+    let hold = run.join(format!("hold-{id}.pid"));
+    if hold_alive(&hold) {
+        pids.extend(pid_in(&hold));
+    }
+    if let Ok(rd) = std::fs::read_dir(run) {
+        let suffix = format!("-{id}.pid");
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if n.starts_with("dwarf-") && n.ends_with(&suffix) && dwarf_alive(&e.path()) {
+                pids.extend(pid_in(&e.path()));
+            }
+        }
+    }
+    pids.sort_unstable();
+    pids.dedup();
+    pids
+}
+
+/// Stop the unit of each holder the bead's pidfiles name, then wait until none is `live`;
+/// `Err` carries the units still live.
 pub fn stop_occupants(
     proc_root: &Path,
-    work: &Path,
+    run: &Path,
+    id: &str,
     stop: &mut dyn FnMut(&str),
+    live: &dyn Fn(&str) -> bool,
     tries: u32,
     settle: &dyn Fn(),
-) -> Result<(), Vec<u32>> {
-    let mut pids = occupants(proc_root, work);
-    if pids.is_empty() {
-        return Ok(());
+) -> Result<(), Vec<String>> {
+    let units = dwarf_units(proc_root, &holder_pids(run, id));
+    for unit in &units {
+        stop(unit);
     }
-    for unit in dwarf_units(proc_root, &pids) {
-        stop(&unit);
-    }
+    let mut remaining = units;
     for _ in 0..tries {
-        pids = occupants(proc_root, work);
-        if pids.is_empty() {
+        remaining.retain(|u| live(u));
+        if remaining.is_empty() {
             return Ok(());
         }
         settle();
     }
-    Err(pids)
+    remaining.retain(|u| live(u));
+    if remaining.is_empty() {
+        Ok(())
+    } else {
+        Err(remaining)
+    }
 }
 
 #[cfg(test)]
@@ -1025,52 +1041,73 @@ mod tests {
         assert!(!std::fs::read_to_string(&log).unwrap().lines().last().unwrap().contains("manual hold"));
     }
 
+    const DWARF_UNIT: &str = "spira-dwarf-andvari-sp-a-1.service";
+
+    fn holder_fixture(t: &TempDir, unit: &str) -> (PathBuf, PathBuf) {
+        let (proc, run) = (t.join("proc"), t.join("run"));
+        let work = run.join("worktree/sp-a");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(run.join("dwarf-builder-sp-a.pid"), "100").unwrap();
+        std::fs::write(run.join("dwarf-builder-sp-a.lease"), (i64::MAX / 2).to_string()).unwrap();
+        std::fs::create_dir_all(proc.join("100")).unwrap();
+        std::fs::write(proc.join("100/cgroup"), format!("0::/user.slice/user-1000.slice/user@1000.service/app.slice/{unit}\n")).unwrap();
+        std::fs::create_dir_all(proc.join("200")).unwrap();
+        std::os::unix::fs::symlink(&work, proc.join("200/cwd")).unwrap();
+        std::fs::write(proc.join("200/cgroup"), "0::/user.slice/app.slice/spira-dwarf-other-sp-z-1.service\n").unwrap();
+        (proc, run)
+    }
+
     #[test_id(tuzgmb6)]
     #[test]
-    fn stop_occupants_stops_the_unit_of_a_process_in_the_worktree_and_waits_for_it_to_leave() {
+    fn stop_occupants_stops_the_unit_a_holder_pidfile_names_and_waits_for_it_to_leave() {
         let t = tempdir();
-        let proc = t.join("proc");
-        let work = t.join("worktree/sp-a");
-        std::fs::create_dir_all(&work).unwrap();
-        std::fs::create_dir_all(proc.join("100")).unwrap();
-        std::os::unix::fs::symlink(&work, proc.join("100/cwd")).unwrap();
-        std::fs::write(proc.join("100/cgroup"), "0::/user.slice/user-1000.slice/user@1000.service/app.slice/spira-dwarf-andvari-sp-a-1.service\n").unwrap();
-        std::fs::create_dir_all(proc.join("200")).unwrap();
-        std::os::unix::fs::symlink(t.join("elsewhere"), proc.join("200/cwd")).unwrap();
+        let (proc, run) = holder_fixture(&t, DWARF_UNIT);
+        let up = std::cell::Cell::new(true);
         let mut stopped = Vec::new();
-        let p = proc.clone();
-        let r = stop_occupants(&proc, &work, &mut |u| { stopped.push(u.to_string()); std::fs::remove_dir_all(p.join("100")).unwrap(); }, 3, &|| {});
+        let r = stop_occupants(&proc, &run, "sp-a", &mut |u| { stopped.push(u.to_string()); up.set(false) }, &|_| up.get(), 3, &|| {});
         assert_eq!(r, Ok(()));
-        assert_eq!(stopped, vec!["spira-dwarf-andvari-sp-a-1.service"]);
-        assert!(stop_occupants(&proc, &work, &mut |_| panic!("nothing to stop"), 3, &|| {}).is_ok());
+        assert_eq!(stopped, vec![DWARF_UNIT], "the cwd-in-worktree process (pid 200) is not read");
     }
 
     #[test_id(tvj0s1s)]
     #[test]
     fn sp_li4zys_the_unit_of_a_scheduler_started_dwarf_is_found_and_stopped() {
         let t = tempdir();
-        let proc = t.join("proc");
-        let work = t.join("worktree/sp-a");
-        std::fs::create_dir_all(&work).unwrap();
         let own = "spira-run-sentinel_2dcall-builder_2d1794009721297_2d1.service";
-        for (pid, unit) in [("100", own), ("101", "spira-run-sentinel_2dpass-landing.service")] {
-            std::fs::create_dir_all(proc.join(pid)).unwrap();
-            std::os::unix::fs::symlink(&work, proc.join(pid).join("cwd")).unwrap();
-            std::fs::write(proc.join(pid).join("cgroup"), format!("0::/user.slice/user-1000.slice/user@1000.service/app.slice/{unit}\n")).unwrap();
-        }
-        assert_eq!(dwarf_units(&proc, &[100, 101]), vec![own.to_string()], "the scheduler-named dwarf is a dwarf; the landing pass is not");
+        let (proc, run) = holder_fixture(&t, own);
+        let mut stopped = Vec::new();
+        let r = stop_occupants(&proc, &run, "sp-a", &mut |u| stopped.push(u.to_string()), &|_| false, 3, &|| {});
+        assert_eq!(r, Ok(()));
+        assert_eq!(stopped, vec![own]);
+        let (proc, _) = holder_fixture(&tempdir(), "spira-run-sentinel_2dpass-landing.service");
+        assert!(dwarf_units(&proc, &[100]).is_empty(), "the landing pass is not a dwarf unit");
     }
 
     #[test_id(tjdnal6)]
     #[test]
-    fn stop_occupants_reports_a_process_that_will_not_leave() {
+    fn stop_occupants_reports_a_unit_that_will_not_leave() {
         let t = tempdir();
-        let proc = t.join("proc");
-        let work = t.join("worktree/sp-a");
-        std::fs::create_dir_all(&work).unwrap();
-        std::fs::create_dir_all(proc.join("100")).unwrap();
-        std::os::unix::fs::symlink(&work, proc.join("100/cwd")).unwrap();
-        assert_eq!(stop_occupants(&proc, &work, &mut |_| {}, 2, &|| {}), Err(vec![100]));
+        let (proc, run) = holder_fixture(&t, DWARF_UNIT);
+        assert_eq!(stop_occupants(&proc, &run, "sp-a", &mut |_| {}, &|_| true, 2, &|| {}), Err(vec![DWARF_UNIT.to_string()]));
+    }
+
+    #[test_id(tqk3d8m)]
+    #[test]
+    fn stop_occupants_with_no_holder_pidfile_stops_nothing_and_reads_no_process_directory() {
+        let t = tempdir();
+        let (proc, run) = holder_fixture(&t, DWARF_UNIT);
+        std::fs::remove_file(run.join("dwarf-builder-sp-a.pid")).unwrap();
+        for i in 300..340 {
+            std::fs::create_dir_all(proc.join(i.to_string())).unwrap();
+            std::os::unix::fs::symlink(run.join("worktree/sp-a"), proc.join(format!("{i}/cwd"))).unwrap();
+        }
+        let before = runtime::ports::thread_read_calls();
+        let r = stop_occupants(&proc, &run, "sp-a", &mut |_| panic!("nothing to stop"), &|_| true, 3, &|| {});
+        let reads = before.and_then(runtime::ports::read_calls_since);
+        assert_eq!(r, Ok(()));
+        if let Some(n) = reads {
+            assert!(n <= 4, "only the run directory's listing is read, not each pid dir: {n} reads");
+        }
     }
 
     // ---- worktrees outside the sanctioned root ---------------------------------------------

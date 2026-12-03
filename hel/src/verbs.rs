@@ -17,8 +17,8 @@ pub fn holder_alive(id: &str) -> Result<bool, String> {
     Ok(reap::holder_alive(&real::run_dir()?, id))
 }
 
-/// `hel stop-holder <id>`: stop the unit of every process still working in the bead's
-/// worktree, through `units`, then wait for them to leave (20 polls, 500 ms apart).
+/// `hel stop-holder <id>`: stop the unit of every holder the bead's pidfiles name, through
+/// `units`, then wait for those units to leave (20 polls, 500 ms apart).
 pub fn stop_holder(id: &str, units: &dyn Units) -> Result<(), String> {
     let run = real::run_dir()?;
     stop_holder_in(Path::new(system_paths::PROC), &run, id, units, 20, &|| std::thread::sleep(std::time::Duration::from_millis(500)) /* waits-on: worktree occupants exiting; cap 20 polls */)
@@ -26,18 +26,17 @@ pub fn stop_holder(id: &str, units: &dyn Units) -> Result<(), String> {
 
 /// [`stop_holder`] over a given `/proc` and run directory, for tests.
 pub fn stop_holder_in(proc_root: &Path, run: &Path, id: &str, units: &dyn Units, tries: u32, settle: &dyn Fn()) -> Result<(), String> {
-    let work = run.join("worktree").join(id);
     let mut failed: Vec<String> = Vec::new();
     let mut stop = |unit: &str| {
         if let Err(e) = units.stop(&UnitHandle::named(unit)) {
             failed.push(format!("{unit}: {}", e.0));
         }
     };
-    let r = reap::stop_occupants(proc_root, &work, &mut stop, tries, settle);
-    match r {
+    let live = |unit: &str| units.facts(&UnitHandle::named(unit)).map_or(true, |f| runtime::units::is_live(f.state));
+    match reap::stop_occupants(proc_root, run, id, &mut stop, &live, tries, settle) {
         Ok(()) => Ok(()),
-        Err(pids) if failed.is_empty() => Err(format!("{id} still has live process(es) {pids:?} in its worktree after the unit stop")),
-        Err(pids) => Err(format!("{id} still has live process(es) {pids:?} in its worktree; unit stop failed: {}", failed.join("; "))),
+        Err(left) if failed.is_empty() => Err(format!("{id} still has live unit(s) {left:?} after the unit stop")),
+        Err(left) => Err(format!("{id} still has live unit(s) {left:?}; unit stop failed: {}", failed.join("; "))),
     }
 }
 
@@ -114,13 +113,31 @@ mod tests {
 
     const UNIT: &str = "spira-dwarf-andvari-sp-a-1.service";
 
-    fn occupied(t: &testkit::TempDir) -> (std::path::PathBuf, std::path::PathBuf) {
+    /// Every call goes to the script except `stop`, which does nothing: a unit that will not go.
+    struct StayingUnits<'a>(&'a ScriptedUnits);
+    impl Units for StayingUnits<'_> {
+        fn start(&self, s: &runtime::units::UnitSpec) -> runtime::Result<UnitHandle> {
+            self.0.start(s)
+        }
+        fn stop(&self, _: &UnitHandle) -> runtime::Result<()> {
+            Ok(())
+        }
+        fn restart(&self, h: &UnitHandle) -> runtime::Result<()> {
+            self.0.restart(h)
+        }
+        fn facts(&self, h: &UnitHandle) -> runtime::Result<runtime::units::UnitFacts> {
+            self.0.facts(h)
+        }
+    }
+
+    fn occupied(t: &testkit::TempDir, units: &ScriptedUnits) -> (std::path::PathBuf, std::path::PathBuf) {
         let (proc, run) = (t.join("proc"), t.join("run"));
-        let work = run.join("worktree/sp-a");
-        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::write(run.join("dwarf-builder-sp-a.pid"), "100").unwrap();
+        std::fs::write(run.join("dwarf-builder-sp-a.lease"), (i64::MAX / 2).to_string()).unwrap();
         std::fs::create_dir_all(proc.join("100")).unwrap();
-        std::os::unix::fs::symlink(&work, proc.join("100/cwd")).unwrap();
         std::fs::write(proc.join("100/cgroup"), format!("0::/user.slice/user@1000.service/app.slice/{UNIT}\n")).unwrap();
+        units.install(UNIT, runtime::units::UnitFacts { state: runtime::units::UnitState::Active, main_pid: Some(100), exit: None, since_ms: None });
         (proc, run)
     }
 
@@ -128,24 +145,20 @@ mod tests {
     #[test]
     fn stop_holder_stops_the_dwarf_unit_through_the_units_port() {
         let t = testkit::TempDir::new("hel-verbs-stop-holder");
-        let (proc, run) = occupied(&t);
         let units = ScriptedUnits::new(Arc::new(VirtualClock::new(0)));
-        let p = proc.clone();
-        let r = stop_holder_in(&proc, &run, "sp-a", &units, 3, &|| {
-            let _ = std::fs::remove_dir_all(p.join("100"));
-        });
+        let (proc, run) = occupied(&t, &units);
+        let r = stop_holder_in(&proc, &run, "sp-a", &units, 3, &|| {});
         assert_eq!(r, Ok(()));
         assert_eq!(units.calls(), vec![format!("stop {UNIT}")]);
     }
 
     #[test_id(tcn7mxr)]
     #[test]
-    fn stop_holder_names_the_process_that_will_not_leave() {
+    fn stop_holder_names_the_unit_that_will_not_leave() {
         let t = testkit::TempDir::new("hel-verbs-stop-holder-stays");
-        let (proc, run) = occupied(&t);
         let units = ScriptedUnits::new(Arc::new(VirtualClock::new(0)));
-        let e = stop_holder_in(&proc, &run, "sp-a", &units, 2, &|| {}).unwrap_err();
-        assert!(e.contains("[100]"), "{e}");
-        assert_eq!(units.calls(), vec![format!("stop {UNIT}")]);
+        let (proc, run) = occupied(&t, &units);
+        let e = stop_holder_in(&proc, &run, "sp-a", &StayingUnits(&units), 2, &|| {}).unwrap_err();
+        assert!(e.contains(UNIT), "{e}");
     }
 }
