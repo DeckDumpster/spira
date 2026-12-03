@@ -1073,7 +1073,7 @@ mod tests {
                 let cap = std::thread::scope(|t| {
                     t.spawn(|| {
                         crate::cap::PIN_UNDER.with(|p| *p.borrow_mut() = Some(under.clone()));
-                        let cap = crate::cap::arm(crate::cap::Cap { secs: 0, source: "test" }, None);
+                        let cap = crate::cap::arm(crate::cap::Cap { secs: 0, source: "test" });
                         cap.await_trip();
                         cap
                     })

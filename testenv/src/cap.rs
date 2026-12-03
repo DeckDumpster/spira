@@ -1,14 +1,13 @@
-//! The wall-clock cap every testenv run carries, and the scan that backstops it.
+//! The wall-clock cap every testenv run carries, and the scope limit that backstops it.
 //!
 //! A run with `--deadline` is a gate tier and carries the larger of the gate cap and its own
 //! deadline; any other run carries the suite cap. At the cap the run cancels itself (killing its containers through the same path a
-//! signal takes) and finishes `FAULT reason=over-cap`, naming what was running. The `watch.testenv_cap` task
-//! scans live runs and kills any that outlive their cap plus [`GRACE`], plus the load-wait
-//! bound for a suite-tier run, whose cap starts only once load admission lets it in. The run's
-//! own clock stands still for the whole of every admission-slot or warm-cache wait ([`hold`]) and it
-//! publishes the waits in a ledger the scan subtracts ([`uncounted`]); a run with no ledger
-//! gets the flat slot-wait bound instead. The unit tier's compile is held the same way, and its
-//! hang guard trips the cap through [`Handle::cut`] under its own reason.
+//! signal takes) and finishes `FAULT reason=over-cap`, naming what was running. A run inside its
+//! own scope ([`crate::scope`]) also keeps the scope's `RuntimeMaxSec` at its cap plus [`GRACE`]:
+//! the run's clock stands still for the whole of every admission-slot or warm-cache wait
+//! ([`hold`]), and the limit is `infinity` while one is in progress and moves at arming and at the
+//! last release. The unit tier's compile is held the same way, and its hang guard trips the cap
+//! through [`Handle::cut`] under its own reason.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -17,16 +16,12 @@ use std::time::{Duration, Instant};
 
 /// A gate run's own `--deadline` cuts its suites first; teardown gets this long past the cap.
 pub const SETTLE: u64 = 30;
-/// How long a run past its cap may take to exit before the scan kills it.
+/// How long a run past its cap may take to exit before its scope stops it.
 pub const GRACE: u64 = 60;
 /// After tripping, how long the run gets to unwind before it is cut off from inside.
 const UNWIND: Duration = Duration::from_secs(30);
 /// How many cut units the report quotes; every parallel suite may be running at the cap.
 const TAIL_UNITS: usize = 4;
-
-pub const SUBCOMMANDS: &[&str] = &[
-    "lint", "preflight", "status", "testdb", "wait", "container", "plan", "warm", "test-bins", "sandbox-supervise",
-];
 
 /// Tripped caps not yet finished: a count, so one cap finishing cannot clear another's trip.
 static TRIPPED: AtomicUsize = AtomicUsize::new(0);
@@ -318,75 +313,29 @@ struct Clock {
     excused: Duration,
     /// The part of `excused` that was compiling, not queueing.
     compiled: Duration,
-    ledger: Option<PathBuf>,
+    set_limit: Option<SetLimit>,
     /// A cut asked for before the limit: its reason and the report's first line.
     cut: Option<(&'static str, String)>,
     #[cfg(test)]
     tripped: bool,
 }
 
-fn epoch() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+type SetLimit = Arc<dyn Fn(Option<u64>) + Send + Sync>;
+
+#[cfg(test)]
+thread_local! {
+    /// The next cap armed here sets its scope's limit through this instead of `systemctl`.
+    pub static SET_LIMIT_STAND_IN: std::cell::RefCell<Option<SetLimit>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Where a run publishes its slot waits, for the scan, which cannot see them from outside.
-pub fn ledger_path(run: &Path, pid: u32) -> PathBuf {
-    run.join("testenv-slot-wait").join(pid.to_string())
-}
-
-/// `<start ticks> <seconds excused> <epoch a wait began, or 0>`; a failed write only means the
-/// scan falls back to its flat bound.
-fn publish(k: &Clock) {
-    let Some(path) = &k.ledger else { return };
-    let ticks = start_ticks(std::process::id()).unwrap_or(0);
-    let since = k.held_since.map_or(0, |t| epoch().saturating_sub(t.elapsed().as_secs()));
-    let _ = path.parent().map(std::fs::create_dir_all);
-    let _ = std::fs::write(path, format!("{ticks} {} {since}", k.excused.as_secs()));
-}
-
-/// `<start ticks> <seconds excused> <epoch a wait began>` as parsed from a ledger.
-fn ledger_fields(text: &str) -> Option<(u64, u64, u64)> {
-    let f: Vec<u64> = text.split_whitespace().filter_map(|v| v.parse().ok()).collect();
-    match f.as_slice() {
-        [ticks, done, since] => Some((*ticks, *done, *since)),
-        _ => None,
+/// How the cap armed on this thread moves its scope's limit; `None` outside a scope.
+fn limit_setter() -> Option<SetLimit> {
+    #[cfg(test)]
+    if let Some(set) = SET_LIMIT_STAND_IN.with(|s| s.borrow_mut().take()) {
+        return Some(set);
     }
-}
-
-/// Excused seconds from `p`'s own ledger; `None` when it has none.
-fn ledgered_secs(run: &Path, p: &Proc) -> Option<u64> {
-    let text = std::fs::read_to_string(ledger_path(run, p.pid)).ok()?;
-    let (ticks, done, since) = ledger_fields(&text)?;
-    (ticks == p.start_ticks).then(|| done + if since > 0 { epoch().saturating_sub(since) } else { 0 })
-}
-
-/// Each run's age less its published slot waits. A run with no ledger keeps its age and is
-/// marked unledgered, so [`breaches`] gives it the flat slot-wait bound instead.
-pub fn uncounted(run: &Path, procs: Vec<Proc>) -> Vec<Proc> {
-    procs
-        .into_iter()
-        .map(|p| match ledgered_secs(run, &p) {
-            Some(x) => Proc { age_secs: p.age_secs.saturating_sub(x), ledgered: true, ..p },
-            None => p,
-        })
-        .collect()
-}
-
-/// Removes ledgers whose pid is gone or now belongs to another process; one that does not parse
-/// may be mid-write by a run arming now, so it stays.
-fn sweep_ledgers(dir: &Path) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    for e in rd.flatten() {
-        let dead = e
-            .file_name()
-            .to_str()
-            .and_then(|n| n.parse::<u32>().ok())
-            .zip(std::fs::read_to_string(e.path()).ok().and_then(|t| ledger_fields(&t)))
-            .is_some_and(|(pid, (ticks, ..))| start_ticks(pid) != Some(ticks));
-        if dead {
-            let _ = std::fs::remove_file(e.path());
-        }
-    }
+    let unit = crate::scope::this_scope()?;
+    Some(Arc::new(move |secs| crate::scope::set_limit(&unit, secs)))
 }
 
 impl Clock {
@@ -396,6 +345,12 @@ impl Clock {
 
     fn left(&self) -> Duration {
         self.limit.saturating_sub(self.counted())
+    }
+
+    /// Puts the scope's limit where the clock now says: `infinity` while held, else the time left.
+    fn move_limit(&self) {
+        let Some(set) = &self.set_limit else { return };
+        set(self.held_since.is_none().then(|| (crate::scope::elapsed() + self.left()).as_secs() + GRACE));
     }
 
     fn waited(&self) -> Duration {
@@ -463,7 +418,7 @@ pub fn hold() -> Held {
         k.holds += 1;
         if k.holds == 1 {
             k.held_since = Some(Instant::now());
-            publish(&k);
+            k.move_limit();
         }
     }
     Held(clock)
@@ -476,7 +431,7 @@ impl Drop for Held {
             k.holds -= 1;
             if let Some(t) = (k.holds == 0).then(|| k.held_since.take()).flatten() {
                 k.excused += t.elapsed();
-                publish(&k);
+                k.move_limit();
             }
         }
     }
@@ -500,27 +455,49 @@ thread_local! {
     pub static CUT_OFF_STAND_IN: std::cell::RefCell<Option<std::sync::mpsc::Sender<()>>> = const { std::cell::RefCell::new(None) };
 }
 
-fn cut_off_for_this_thread() -> CutOff {
+fn cut_off_for_this_thread(set_limit: Option<SetLimit>) -> CutOff {
     #[cfg(test)]
     if let Some(cut) = CUT_OFF_STAND_IN.with(|c| c.borrow_mut().take()) {
         return CutOff { unwind: Duration::ZERO, halt: Box::new(|_| {}), exit: Box::new(move || {
             let _ = cut.send(());
         }) };
     }
+    cut_off(
+        UNWIND,
+        set_limit,
+        |n| {
+            use crate::runtime::ContainerRuntime;
+            crate::runtime::Podman { exe: Default::default(), harness: Default::default() }.purge(n)
+        },
+        || crate::telemetry::push_over_cap(&crate::telemetry::sink(), "self"),
+        // SAFETY: a watchdog thread has no caller to return to; _exit skips atexit handlers, stdout is line-buffered and already flushed.
+        || unsafe { libc::_exit(2) },
+    )
+}
+
+/// Halting removes the containers the run holds; the exit leaves the scope one second to stop
+/// whatever the run leaves behind.
+fn cut_off(
+    unwind: Duration,
+    set_limit: Option<SetLimit>,
+    remove: impl Fn(&str) + Send + 'static,
+    over_cap: impl FnOnce() + Send + 'static,
+    terminal: impl FnOnce() + Send + 'static,
+) -> CutOff {
     CutOff {
-        unwind: UNWIND,
-        halt: Box::new(|reason| {
-            kill_descendants(std::process::id());
-            remove_held(&|n| {
-                use crate::runtime::ContainerRuntime;
-                crate::runtime::Podman { exe: Default::default(), harness: Default::default() }.purge(n)
-            });
+        unwind,
+        halt: Box::new(move |reason| {
+            remove_held(&remove);
             if reason == OVER_CAP {
-                crate::telemetry::push_over_cap(&crate::telemetry::sink(), "self");
+                over_cap();
             }
         }),
-        // SAFETY: a watchdog thread has no caller to return to; _exit skips atexit handlers, stdout is line-buffered and already flushed.
-        exit: Box::new(|| unsafe { libc::_exit(2) }),
+        exit: Box::new(move || {
+            if let Some(set) = set_limit {
+                set(Some((crate::scope::elapsed() + Duration::from_secs(1)).as_secs().max(1)));
+            }
+            terminal()
+        }),
     }
 }
 
@@ -542,9 +519,6 @@ impl Armed {
     pub fn finish(self) -> Option<Tripped> {
         self.0.store(true, Ordering::SeqCst);
         CURRENT.with(|c| c.borrow_mut().take());
-        if let Some(path) = &self.2.lock().unwrap().ledger {
-            let _ = std::fs::remove_file(path);
-        }
         let trip = self.1.lock().unwrap().take();
         if trip.is_some() {
             TRIPPED.fetch_sub(1, Ordering::SeqCst);
@@ -563,7 +537,7 @@ impl Armed {
 }
 
 /// Arms the cap on this thread; [`hold`] stops its clock.
-pub fn arm(cap: Cap, ledger: Option<PathBuf>) -> Armed {
+pub fn arm(cap: Cap) -> Armed {
     let limit = Duration::from_secs(cap.secs);
     let source = cap.source;
     let done = Arc::new(AtomicBool::new(false));
@@ -577,7 +551,7 @@ pub fn arm(cap: Cap, ledger: Option<PathBuf>) -> Armed {
         holds: 0,
         excused: Duration::ZERO,
         compiled: Duration::ZERO,
-        ledger,
+        set_limit: limit_setter(),
         cut: None,
         #[cfg(test)]
         tripped: false,
@@ -585,16 +559,13 @@ pub fn arm(cap: Cap, ledger: Option<PathBuf>) -> Armed {
     let shared = clock.clone();
     let last_words = LastWords::default();
     let said = last_words.clone();
-    if let Some(dir) = clock.lock().unwrap().ledger.as_ref().and_then(|l| l.parent()) {
-        sweep_ledgers(dir);
-    }
-    publish(&clock.lock().unwrap());
+    clock.lock().unwrap().move_limit();
     CURRENT.with(|c| *c.borrow_mut() = Some(clock.clone()));
     #[cfg(test)]
     let pin_under = PIN_UNDER.with(|p| p.borrow().clone());
     #[cfg(not(test))]
     let pin_under: Option<PathBuf> = None;
-    let cut_off = cut_off_for_this_thread();
+    let cut_off = cut_off_for_this_thread(clock.lock().unwrap().set_limit.clone());
     std::thread::spawn(move || {
         let wait = |more: &dyn Fn() -> bool| {
             while more() {
@@ -650,108 +621,6 @@ pub fn arm(cap: Cap, ledger: Option<PathBuf>) -> Armed {
     Armed(done, trip, shared, last_words)
 }
 
-fn children(pid: u32) -> Vec<u32> {
-    let mut out = Vec::new();
-    let Ok(rd) = std::fs::read_dir(system_paths::PROC) else { return out };
-    for e in rd.flatten() {
-        let Some(p) = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
-        let Ok(stat) = std::fs::read_to_string(format!("{}/{p}/stat", system_paths::PROC)) else { continue };
-        let ppid = stat.rsplit_once(')').and_then(|(_, r)| r.split_whitespace().nth(1)).and_then(|v| v.parse::<u32>().ok());
-        if ppid == Some(pid) {
-            out.push(p);
-        }
-    }
-    out
-}
-
-fn kill_descendants(pid: u32) {
-    for c in children(pid) {
-        kill_descendants(c);
-        // SAFETY: SIGKILL to a descendant pid we just listed.
-        unsafe { libc::kill(c as i32, libc::SIGKILL) };
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Proc {
-    pub pid: u32,
-    pub start_ticks: u64,
-    pub argv: Vec<String>,
-    pub age_secs: u64,
-    /// `age_secs` already excludes the run's published slot waits.
-    pub ledgered: bool,
-}
-
-/// A live `testenv` invocation that is a run (not one of its subcommands).
-pub fn is_run(argv: &[String]) -> bool {
-    let Some(exe) = argv.first() else { return false };
-    if exe.rsplit('/').next() != Some("testenv") {
-        return false;
-    }
-    !argv.get(1).is_some_and(|a| SUBCOMMANDS.contains(&a.as_str()))
-}
-
-pub fn has_deadline(argv: &[String]) -> bool {
-    argv.iter().skip(1).take_while(|a| *a != "--").any(|a| a == "--deadline" || a.starts_with("--deadline="))
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Breach {
-    pub proc: Proc,
-    pub tier: &'static str,
-    pub cap: u64,
-}
-
-/// Says a kill once: on stdout and on `watch/testenv-cap/event`.
-pub fn report(reporter: &spira_pub::report::Reporter, b: &Breach) {
-    let line = format!(
-        "testenv over-cap killed: pid {} tier={} wall={}s cap={}s cmd={}",
-        b.proc.pid,
-        b.tier,
-        b.proc.age_secs,
-        b.cap,
-        b.proc.argv.join(" ")
-    );
-    println!("{line}");
-    // A report the broker did not take is already logged, and the kill stands.
-    let _ = reporter.report(&line, crate::batch::now_epoch());
-}
-
-/// A suite-tier run may first wait up to `load_wait` on host load before its cap starts; a
-/// gate-tier run never waits on load. A run with no ledger may have waited up to `slot_wait`
-/// for admission slots; a ledgered run's age already excludes its waits.
-pub fn breaches(
-    procs: &[Proc],
-    suite_cap: u64,
-    gate_cap: u64,
-    load_wait: u64,
-    slot_wait: u64,
-    grace: u64,
-    exe: Option<&str>,
-) -> Vec<Breach> {
-    procs
-        .iter()
-        .filter(|p| is_run(&p.argv) && exe.is_none_or(|e| p.argv[0] == e))
-        .filter_map(|p| {
-            let (gate, cap, bound) = run_bound(p, suite_cap, gate_cap, load_wait, slot_wait);
-            (p.age_secs > bound + grace).then(|| Breach { proc: p.clone(), tier: if gate { "gate" } else { "suite" }, cap })
-        })
-        .collect()
-}
-
-/// A run's `(is_gate, cap, cap + waits)`: its age is over its limit once it passes the last, plus grace.
-pub fn run_bound(p: &Proc, suite_cap: u64, gate_cap: u64, load_wait: u64, slot_wait: u64) -> (bool, u64, u64) {
-    let gate = has_deadline(&p.argv);
-    let cap = limit(suite_cap, gate_cap, gate.then(|| deadline_of(&p.argv).unwrap_or(0))).secs;
-    let waited = if gate { 0 } else { load_wait } + if p.ledgered { 0 } else { slot_wait };
-    (gate, cap, cap + waited)
-}
-
-fn start_ticks(pid: u32) -> Option<u64> {
-    let stat = std::fs::read_to_string(format!("{}/{pid}/stat", system_paths::PROC)).ok()?;
-    stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()
-}
-
 pub(crate) fn argv_of(pid: u32) -> Option<Vec<String>> {
     let raw = std::fs::read(format!("{}/{pid}/cmdline", system_paths::PROC)).ok()?;
     Some(argv_from(&raw))
@@ -761,47 +630,9 @@ fn argv_from(raw: &[u8]) -> Vec<String> {
     raw.split(|b| *b == 0).filter(|s| !s.is_empty()).map(|s| String::from_utf8_lossy(s).into_owned()).collect()
 }
 
-/// Every process the shared table holds; `kill_verified` re-reads the pid live.
-pub fn live() -> Vec<Proc> {
-    let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as u64;
-    let table = spira_config::procs::table(spira_config::procs::WINDOW);
-    let up = table.uptime_secs();
-    table
-        .rows()
-        .filter_map(|r| {
-            let argv = argv_from(&table.cmdline(r.pid)?);
-            let age = (up - r.start_ticks as f64 / hz as f64).max(0.0) as u64;
-            Some(Proc { pid: r.pid, start_ticks: r.start_ticks, argv, age_secs: age, ledgered: false })
-        })
-        .collect()
-}
-
-/// Kills `p` only if the pid still carries the exact cmdline and start time that was judged.
-pub fn kill_verified(p: &Proc) -> bool {
-    if argv_of(p.pid).as_ref() != Some(&p.argv) || start_ticks(p.pid) != Some(p.start_ticks) {
-        return false;
-    }
-    kill_descendants(p.pid);
-    // SAFETY: SIGKILL to a pid whose identity was just re-verified.
-    unsafe { libc::kill(p.pid as i32, libc::SIGKILL) == 0 }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn p(pid: u32, age: u64, argv: &[&str]) -> Proc {
-        Proc { pid, start_ticks: 1, argv: argv.iter().map(|s| s.to_string()).collect(), age_secs: age, ledgered: false }
-    }
-
-    #[test_id(t3k5yzn)]
-    #[test]
-    fn live_shows_this_process_as_a_live_read_of_it_does() {
-        let me = std::process::id();
-        let held = live().into_iter().find(|p| p.pid == me).expect("this process is in the table");
-        assert_eq!(Some(held.argv), argv_of(me));
-        assert_eq!(Some(held.start_ticks), start_ticks(me));
-    }
 
     #[test_id(twzph60)]
     #[test]
@@ -899,7 +730,7 @@ mod tests {
         let log = Path::new("cap-unwound.log");
         let unit = running("cap-unwound");
         unit.log(log);
-        let armed = arm(Cap { secs: 0, source: "test" }, None);
+        let armed = arm(Cap { secs: 0, source: "test" });
         armed.await_trip();
         drop(unit);
         let trip = armed.finish().expect("tripped");
@@ -910,7 +741,7 @@ mod tests {
     #[test]
     fn finishing_one_tripped_cap_leaves_another_tripped() {
         let trip = || {
-            let armed = arm(Cap { secs: 0, source: "test" }, None);
+            let armed = arm(Cap { secs: 0, source: "test" });
             armed.await_trip();
             armed
         };
@@ -933,70 +764,25 @@ mod tests {
         assert_eq!(limit(900, 300, Some(600)), Cap { secs: 600 + SETTLE, source: "--deadline plus settle" });
         assert_eq!(deadline_of(&["testenv".into(), "--deadline=600".into()]), Some(600));
         assert_eq!(deadline_of(&["testenv".into(), "--deadline".into(), "600".into(), "b".into()]), Some(600));
-        let long = p(1, 640, &["testenv", "--deadline", "600", "b"]);
-        assert!(breaches(std::slice::from_ref(&long), 900, 300, 0, 0, GRACE, None).is_empty());
-        let over = p(2, 600 + SETTLE + GRACE + 1, &["testenv", "--deadline", "600", "b"]);
-        assert_eq!(breaches(&[over], 900, 300, 0, 0, GRACE, None)[0].cap, 630);
-    }
-
-    #[test_id(t8n0dep)]
-    #[test]
-    fn only_runs_past_cap_plus_grace_are_breaches() {
-        let procs = [
-            p(1, 900 + GRACE, &["bin/testenv", "b", "r"]),
-            p(2, 900 + GRACE + 1, &["bin/testenv", "b", "r"]),
-            p(3, 350, &["testenv", "--deadline", "300", "--suites", "x", "b"]),
-            p(4, 300 + SETTLE + GRACE + 1, &["testenv", "--deadline=300", "b"]),
-            p(5, 99_999, &["testenv", "wait", "out"]),
-            p(6, 99_999, &["sleep", "9999"]),
-            p(7, 99_999, &["bin/target-reap", "watch"]),
-        ];
-        let got: Vec<(u32, &str)> = breaches(&procs, 900, 300, 0, 0, GRACE, None).iter().map(|b| (b.proc.pid, b.tier)).collect();
-        assert_eq!(got, vec![(2, "suite"), (4, "gate")]);
-    }
-
-    #[test_id(tc8ijtx)]
-    #[test]
-    fn a_suite_run_is_allowed_its_load_wait_on_top_of_cap_and_grace() {
-        let waited = p(1, 600 + 240 + GRACE, &["testenv", "b"]);
-        assert!(breaches(&[waited], 600, 300, 240, 0, GRACE, None).is_empty());
-        let over = p(2, 600 + 240 + GRACE + 1, &["testenv", "b"]);
-        assert_eq!(breaches(&[over], 600, 300, 240, 0, GRACE, None)[0].cap, 600);
-        let gate = [p(3, 300 + SETTLE + GRACE + 1, &["testenv", "--deadline", "120", "b"])];
-        assert_eq!(breaches(&gate, 600, 300, 240, 0, GRACE, None), breaches(&gate, 600, 300, 0, 0, GRACE, None));
-        assert_eq!(breaches(&gate, 600, 300, 240, 0, GRACE, None).len(), 1);
-    }
-
-    #[test_id(tm52xst)]
-    #[test]
-    fn any_run_is_allowed_its_slot_wait_on_top_of_cap_load_wait_and_grace() {
-        let waited = p(1, 600 + 240 + 300 + GRACE, &["testenv", "b"]);
-        assert!(breaches(&[waited], 600, 300, 240, 300, GRACE, None).is_empty());
-        let over = p(2, 600 + 240 + 300 + GRACE + 1, &["testenv", "b"]);
-        assert_eq!(breaches(&[over], 600, 300, 240, 300, GRACE, None)[0].cap, 600);
-        let gate = p(3, 300 + SETTLE + 300 + GRACE, &["testenv", "--deadline", "120", "b"]);
-        assert!(breaches(std::slice::from_ref(&gate), 600, 300, 240, 300, GRACE, None).is_empty());
-        let gate_over = p(4, 300 + SETTLE + 300 + GRACE + 1, &["testenv", "--deadline", "120", "b"]);
-        assert_eq!(breaches(&[gate_over], 600, 300, 240, 300, GRACE, None).len(), 1);
     }
 
     #[test_id(t5omk6h)]
     #[test]
     fn remaining_is_the_armed_cap_less_counted_time_and_a_hold_does_not_spend_it() {
         assert_eq!(remaining(), None);
-        let armed = arm(Cap { secs: 600, source: "test" }, None);
+        let armed = arm(Cap { secs: 600, source: "test" });
         assert!(matches!(remaining(), Some(s) if (599..=600).contains(&s)), "{:?}", remaining());
         armed.finish();
         assert_eq!(remaining(), None);
         let ago = |s| Instant::now() - Duration::from_secs(s);
-        let queued = Clock { start: ago(1_000), limit: Duration::from_secs(1_600), held_since: Some(ago(1_000)), holds: 1, excused: Duration::ZERO, compiled: Duration::ZERO, ledger: None, cut: None, tripped: false };
+        let queued = Clock { start: ago(1_000), limit: Duration::from_secs(1_600), held_since: Some(ago(1_000)), holds: 1, excused: Duration::ZERO, compiled: Duration::ZERO, set_limit: None, cut: None, tripped: false };
         assert!((1_599..=1_600).contains(&queued.left().as_secs()), "{:?}", queued.left());
     }
 
     #[test_id(trxaj4s)]
     #[test]
     fn a_hold_stops_the_clock_until_it_is_released() {
-        let armed = arm(Cap { secs: 9_999, source: "test" }, None);
+        let armed = arm(Cap { secs: 9_999, source: "test" });
         assert!(armed_here());
         let h = hold();
         assert!(!armed_here());
@@ -1010,16 +796,16 @@ mod tests {
     #[test]
     fn a_run_admitted_after_a_slot_wait_longer_than_the_cap_gets_its_whole_cap() {
         let ago = |s| Instant::now() - Duration::from_secs(s);
-        let admitted = Clock { start: ago(1_212 + 5), limit: Duration::ZERO, held_since: None, holds: 0, excused: Duration::from_secs(1_212), compiled: Duration::ZERO, ledger: None, cut: None, tripped: false };
+        let admitted = Clock { start: ago(1_212 + 5), limit: Duration::ZERO, held_since: None, holds: 0, excused: Duration::from_secs(1_212), compiled: Duration::ZERO, set_limit: None, cut: None, tripped: false };
         assert!(admitted.counted() < Duration::from_secs(10), "the wait is not the run's time");
-        let queued = Clock { start: ago(1_212), limit: Duration::ZERO, held_since: Some(ago(1_212)), holds: 1, excused: Duration::ZERO, compiled: Duration::ZERO, ledger: None, cut: None, tripped: false };
+        let queued = Clock { start: ago(1_212), limit: Duration::ZERO, held_since: Some(ago(1_212)), holds: 1, excused: Duration::ZERO, compiled: Duration::ZERO, set_limit: None, cut: None, tripped: false };
         assert!(queued.counted() < Duration::from_secs(10));
     }
 
     #[test_id(tp496tk)]
     #[test]
     fn the_clock_stays_stopped_until_the_last_of_overlapping_holds_ends() {
-        let armed = arm(Cap { secs: 9_999, source: "test" }, None);
+        let armed = arm(Cap { secs: 9_999, source: "test" });
         let (first, second) = (hold(), hold());
         drop(first);
         assert!(!armed_here(), "the second waiter still waits");
@@ -1028,91 +814,72 @@ mod tests {
         armed.finish();
     }
 
-    #[test_id(t48dljh)]
+
+    fn recorded() -> (Arc<Mutex<Vec<Option<u64>>>>, SetLimit) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let into = seen.clone();
+        (seen, Arc::new(move |v| into.lock().unwrap().push(v)))
+    }
+
+    fn near(got: Option<u64>, want: u64) {
+        assert!(got.is_some_and(|g| (want..=want + 5).contains(&g)), "{got:?} is not within 5s of {want}");
+    }
+
+    #[test_id(t738sud)]
     #[test]
-    fn the_scan_does_not_count_the_slot_waits_a_run_published() {
-        let dir = testkit::TempDir::new("over-cap-ledger");
-        let run = dir.path().to_path_buf();
-        let me = std::process::id();
-        let mine = live().into_iter().find(|q| q.pid == me).unwrap();
-        assert_eq!(ledgered_secs(&run, &mine), None, "nothing published");
-        let armed = arm(Cap { secs: 9_999, source: "test" }, Some(ledger_path(&run, me)));
+    fn the_scope_limit_follows_the_clock_through_arming_a_hold_and_its_release() {
+        let (seen, set) = recorded();
+        SET_LIMIT_STAND_IN.with(|s| *s.borrow_mut() = Some(set));
+        let armed = arm(Cap { secs: 9_999, source: "test" });
         drop(hold());
-        assert!(ledger_path(&run, me).exists());
-        std::fs::write(ledger_path(&run, me), format!("{} 1212 0", mine.start_ticks)).unwrap();
-        assert_eq!(ledgered_secs(&run, &mine), Some(1212));
-        std::fs::write(ledger_path(&run, me), format!("{} 1212 0", mine.start_ticks + 1)).unwrap();
-        assert_eq!(ledgered_secs(&run, &mine), None, "another process's ledger under a reused pid");
         armed.finish();
-        assert!(!ledger_path(&run, me).exists(), "a finished run leaves none");
+        let got = seen.lock().unwrap().clone();
+        assert_eq!(got.len(), 3, "{got:?}");
+        near(got[0], 9_999 + GRACE);
+        assert_eq!(got[1], None, "a wait in progress is never counted");
+        near(got[2], 9_999 + GRACE);
     }
 
-    #[test_id(tyn5w28)]
+    #[test_id(t7lc7zd)]
     #[test]
-    fn arm_leaves_a_ledger_before_any_hold() {
-        let dir = testkit::TempDir::new("over-cap-arm-ledger");
-        let run = dir.path().to_path_buf();
-        let me = std::process::id();
-        let mine = live().into_iter().find(|q| q.pid == me).unwrap();
-        assert!(!ledger_path(&run, me).exists());
-        let armed = arm(Cap { secs: 9_999, source: "test" }, Some(ledger_path(&run, me)));
-        assert_eq!(std::fs::read_to_string(ledger_path(&run, me)).unwrap(), format!("{} 0 0", mine.start_ticks));
-        let got = uncounted(&run, vec![mine.clone()]);
-        assert!(got[0].ledgered);
+    fn overlapping_holds_move_the_limit_once_each_way() {
+        let (seen, set) = recorded();
+        SET_LIMIT_STAND_IN.with(|s| *s.borrow_mut() = Some(set));
+        let armed = arm(Cap { secs: 9_999, source: "test" });
+        let (a, b) = (hold(), hold());
+        drop(a);
+        drop(b);
         armed.finish();
-        assert!(!uncounted(&run, vec![mine])[0].ledgered);
+        assert_eq!(seen.lock().unwrap().len(), 3);
     }
 
-    #[test_id(tjzjn40)]
+    #[test_id(tmf4ixe)]
     #[test]
-    fn arm_removes_the_ledgers_of_runs_that_died() {
-        let dir = testkit::TempDir::new("over-cap-sweep");
-        let run = dir.path().to_path_buf();
-        let me = std::process::id();
-        let mine = live().into_iter().find(|q| q.pid == me).unwrap();
-        let dead = ledger_path(&run, 4_000_000);
-        let reused = ledger_path(&run, me + 1_000_000);
-        let other = ledger_path(&run, 1);
-        std::fs::create_dir_all(dead.parent().unwrap()).unwrap();
-        std::fs::write(&dead, "5 0 0").unwrap();
-        std::fs::write(&reused, "5 0 0").unwrap();
-        std::fs::write(&other, format!("{} 0 0", mine.start_ticks + 12345)).unwrap();
-        let armed = arm(Cap { secs: 9_999, source: "test" }, Some(ledger_path(&run, me)));
-        assert!(!dead.exists() && !reused.exists() && !other.exists());
-        assert!(ledger_path(&run, me).exists());
+    fn a_run_outside_a_scope_sets_no_limit() {
+        let _env = testkit::env(&[(crate::scope::IN_SCOPE_ENV, None)]);
+        assert!(limit_setter().is_none());
+        let armed = arm(Cap { secs: 9_999, source: "test" });
+        drop(hold());
         armed.finish();
     }
 
-    #[test_id(tp5tzuv)]
+    #[test_id(tk4ouyu)]
     #[test]
-    fn a_ledgered_run_is_not_given_the_flat_slot_wait() {
-        let mut never = p(1, 660, &["testenv", "b"]);
-        never.ledgered = true;
-        assert!(breaches(std::slice::from_ref(&never), 600, 300, 0, 600, GRACE, None).is_empty());
-        never.age_secs = 661;
-        assert_eq!(breaches(&[never], 600, 300, 0, 600, GRACE, None).len(), 1);
-    }
-
-    #[test_id(t0lklm8)]
-    #[test]
-    fn a_dash_dash_branch_named_like_a_subcommand_is_still_a_run() {
-        assert!(is_run(&["testenv".into(), "--".into(), "lint".into()]));
-        assert!(!is_run(&["testenv".into(), "lint".into()]));
-        assert!(!is_run(&["testenv".into(), "sandbox-supervise".into(), "rec".into(), "bwrap".into()]));
-    }
-
-    #[test_id(tmpkug3)]
-    #[test]
-    fn suites_is_no_longer_a_subcommand_so_it_is_a_branch_name() {
-        assert!(is_run(&["testenv".into(), "suites".into()]));
-    }
-
-    #[test_id(tmx0m0i)]
-    #[test]
-    fn a_pid_whose_cmdline_changed_is_not_killed() {
-        let me = std::process::id();
-        let mut proc = live().into_iter().find(|q| q.pid == me).unwrap();
-        proc.argv.push("not-what-was-judged".into());
-        assert!(!kill_verified(&proc));
+    fn a_run_cut_off_at_its_cap_sets_one_second_more_and_reads_no_proc_before_it_exits() {
+        let (seen, set) = recorded();
+        let exited = Arc::new(AtomicBool::new(false));
+        let done = exited.clone();
+        let cut = cut_off(Duration::ZERO, Some(set), |_| {}, || {}, move || done.store(true, Ordering::SeqCst));
+        let before = ports::thread_read_calls().expect("thread io is readable");
+        (cut.halt)(OVER_CAP);
+        let after_halt = ports::thread_read_calls().expect("thread io is readable");
+        (cut.exit)();
+        let after_exit = ports::thread_read_calls().expect("thread io is readable");
+        assert_eq!(after_halt, before + 1, "the halt read nothing but this sample");
+        assert_eq!(after_exit, after_halt + 1, "the exit read nothing but this sample");
+        let got = seen.lock().unwrap().clone();
+        assert_eq!(got.len(), 1, "{got:?}");
+        near(got[0], 1);
+        assert!(exited.load(Ordering::SeqCst));
     }
 }

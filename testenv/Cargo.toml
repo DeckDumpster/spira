@@ -64,6 +64,7 @@ libc = "0.2"
 spira-config = { path = "../spira-config" }
 spira-store = { path = "../spira-store" }
 gate = { path = "../gate" }
+runtime = { path = "../runtime" }
 tsd = { path = "../tsd" }
 system-paths = { path = "../system-paths" }
 

@@ -1280,7 +1280,7 @@ mod tests {
         let lock = std::sync::Mutex::new(foreign_cache::Exclusive::try_take(&w.cache.dir, "round-vm x"));
         let lines = std::sync::Mutex::new(Vec::new());
         let log = frees_after_a_wait(&lock, &lines);
-        let armed = crate::cap::arm(crate::cap::Cap { secs: 600, source: "test" }, None);
+        let armed = crate::cap::arm(crate::cap::Cap { secs: 600, source: "test" });
         let out = w.run(Instant::now() + Duration::from_secs(60), &log).run_all(&["a".to_string()]);
         let excused = armed.waited();
         armed.finish();
