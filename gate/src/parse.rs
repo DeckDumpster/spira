@@ -547,6 +547,14 @@ mod tests {
         assert_eq!(failed_tests(log), vec!["t::bad".to_string(), "t::hung".to_string()]);
     }
 
+    #[test_id(tv8ldse)]
+    #[test]
+    fn a_red_that_also_leaked_is_a_failed_test_with_its_package() {
+        let log = "        PASS [   0.1s] ( 1/2) spira::it t::quick\n  FAIL + LEAK [   0.293s] ( 2/2) cockpit-ops t::leaky\n";
+        assert_eq!(failed_tests(log), vec!["t::leaky".to_string()]);
+        assert_eq!(failed_test_packages(log), vec![("t::leaky".to_string(), Some("cockpit-ops".to_string()))]);
+    }
+
     #[test_id(tcccka8)]
     #[test]
     fn fence_refusal_names_the_fence() {

@@ -231,7 +231,7 @@ pub const SLOWEST: usize = 10;
 #[macro_export]
 macro_rules! unit_tier_timing_lines {
     () => {
-        r"^ *([A-Z][A-Z-]+ +\[[ >]*[0-9.]+s\] +\( *[0-9]+/[0-9]+\) |Summary \[)"
+        r"^ *([A-Z][A-Z-]+ +(\+ LEAK +)?\[[ >]*[0-9.]+s\] +\( *[0-9]+/[0-9]+\) |Summary \[)"
     };
 }
 
@@ -278,13 +278,18 @@ fn outcome_of_status(status: &str) -> Option<Outcome> {
     }
 }
 
+/// `rest` of a status line without the `+ LEAK` nextest adds to a status whose test also leaked.
+fn after_leak(rest: &str) -> &str {
+    let rest = rest.trim_start();
+    rest.strip_prefix("+ LEAK").map_or(rest, str::trim_start)
+}
+
 /// `<STATUS> [ <secs>s] (<k>/<n>) <binary> <name>`; a skip has a blank time and a ruled counter.
 /// The counter is required: a failing test's captured output sits among these lines.
 fn test_line(line: &str) -> Option<TestLine> {
     let (status, rest) = line.trim_start().split_once(' ')?;
     let outcome = outcome_of_status(status)?;
-    let rest = rest.trim_start();
-    let rest = rest.strip_prefix("+ LEAK").map_or(rest, str::trim_start);
+    let rest = after_leak(rest);
     let (time, rest) = rest.strip_prefix('[')?.split_once(']')?;
     let secs = match time.trim() {
         "" if outcome == Outcome::Skipped => 0.0,
@@ -317,7 +322,7 @@ pub fn nextest_red_in(l: &str) -> Option<(&str, &str)> {
     if !matches!(status, "FAIL" | "TIMEOUT" | "LEAK-FAIL" | "EXEC-FAIL") && !status.starts_with("SIG") {
         return None;
     }
-    let after = rest.trim_start().strip_prefix('[')?.split_once(']')?.1.trim_start();
+    let after = after_leak(rest).strip_prefix('[')?.split_once(']')?.1.trim_start();
     let after = match after.strip_prefix('(') {
         Some(counter) => counter.split_once(')')?.1,
         None => after,
@@ -330,7 +335,7 @@ pub fn nextest_red_in(l: &str) -> Option<(&str, &str)> {
 /// Whether `l` is one of nextest's per-test status lines, of any status.
 pub fn nextest_status(l: &str) -> bool {
     let Some((status, rest)) = l.trim_start().split_once(' ') else { return false };
-    !status.is_empty() && status.chars().all(|c| c.is_ascii_uppercase() || c == '-') && rest.trim_start().starts_with('[') && rest.contains(']')
+    !status.is_empty() && status.chars().all(|c| c.is_ascii_uppercase() || c == '-') && after_leak(rest).starts_with('[') && rest.contains(']')
 }
 
 /// The timings of one run: its [`results`] and its first `Summary [` line.
@@ -390,6 +395,27 @@ pub fn parse(text: &str) -> Option<UnitFile> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const LEAKED_RED: &str = " FAIL + LEAK [   0.293s] ( 1842/13909) cockpit-ops layout::tests::x::tb5r7nd";
+
+    #[test_id(tqzdwx8)]
+    #[test]
+    fn a_red_that_also_leaked_is_a_red_status_line() {
+        assert_eq!(nextest_red_in(LEAKED_RED.trim_start()), Some(("cockpit-ops", "layout::tests::x::tb5r7nd")));
+        assert!(nextest_status(LEAKED_RED));
+        assert_eq!(nextest_red_in("LEAK [   0.1s] ( 1/2) a b"), None);
+    }
+
+    #[test_id(t600v50)]
+    #[test]
+    fn the_timing_grep_matches_a_red_that_also_leaked() {
+        let log: String = [LEAKED_RED, "noise", "     Summary [  28.690s] 13909 tests run: 1 failed"].join("\n");
+        let mut grep = std::process::Command::new("grep").args(["-E", unit_tier_timing_lines!()]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        std::io::Write::write_all(&mut grep.stdin.take().unwrap(), log.as_bytes()).unwrap();
+        let kept = String::from_utf8(grep.wait_with_output().unwrap().stdout).unwrap();
+        assert_eq!(kept.lines().count(), 2, "{kept}");
+        assert!(timings(&kept).slowest.iter().any(|(n, _)| n == "cockpit-ops layout::tests::x::tb5r7nd"));
+    }
 
     const TEST_ROW: &str = "disabled\ttest:t0aaaaa\tsp-x\t-\n";
 

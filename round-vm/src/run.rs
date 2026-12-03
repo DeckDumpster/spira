@@ -807,7 +807,7 @@ unit_stream() {
         nx_done { next }
         { lines++ }
         /^ *Starting [0-9]+ tests? / { total = $2 + 0; dirty = 1; publish(1); next }
-        match($0, /^ *[A-Z][A-Z-]+ +\[[ >]*[0-9.]+s\] +\( *[0-9]+\/[0-9]+\) +[^ ]+ +/) {
+        match($0, /^ *[A-Z][A-Z-]+ +(\+ LEAK +)?\[[ >]*[0-9.]+s\] +\( *[0-9]+\/[0-9]+\) +[^ ]+ +/) {
             n = substr($0, RLENGTH + 1); st = $1; split(substr($0, 1, RLENGTH), c, /[()\/]/); k = c[2] + 0; total = c[3] + 0
             if (st != "PASS" && st != "LEAK" && st != "FLAKY" && st != "SKIP") { reds = reds " " n; printf "round-vm: UNIT-TEST %s %s (%d/%d)\n", n, st, k, total > "/dev/stderr"; fflush("/dev/stderr") }
             dirty = 1; publish(0); next }
@@ -839,12 +839,12 @@ test_phase_bound() {
 }
 # "<STATUS> <test>" per red test of a nextest log, once each: the summary repeats them, so it is not read.
 nextest_reds() {
-    awk '/^ *Summary \[/ { exit } match($0, /^ *(FAIL|TIMEOUT|SIG[A-Z]+|LEAK-FAIL|EXEC-FAIL) +\[[ >]*[0-9.]+s\] +\( *[0-9]+\/[0-9]+\) +[^ ]+ +/) { n = split(substr($0, 1, RLENGTH), head, " "); print $1, substr($0, RLENGTH + 1), head[n] }' "$1"
+    awk '/^ *Summary \[/ { exit } match($0, /^ *(FAIL|TIMEOUT|SIG[A-Z]+|LEAK-FAIL|EXEC-FAIL) +(\+ LEAK +)?\[[ >]*[0-9.]+s\] +\( *[0-9]+\/[0-9]+\) +[^ ]+ +/) { n = split(substr($0, 1, RLENGTH), head, " "); print $1, substr($0, RLENGTH + 1), head[n] }' "$1"
 }
 # Each red test's block of a nextest log: its status line and the output nextest printed under it.
 nextest_fail_blocks() {
     awk '/^ *Summary \[/ || /^-+$/ { exit }
-         /^ *(TRY [0-9]+ )?[A-Z][A-Z-]+ +\[[ >]*[0-9.]+s\]/ { keep = ($0 ~ /^ *(TRY [0-9]+ )?(FAIL|TIMEOUT|SIG[A-Z]+|LEAK-FAIL|EXEC-FAIL) +\[/) }
+         /^ *(TRY [0-9]+ )?[A-Z][A-Z-]+ +(\+ LEAK +)?\[[ >]*[0-9.]+s\]/ { keep = ($0 ~ /^ *(TRY [0-9]+ )?(FAIL|TIMEOUT|SIG[A-Z]+|LEAK-FAIL|EXEC-FAIL) +(\+ LEAK +)?\[/) }
          keep' "$1"
 }
 # One line per failed test of a plain `cargo test` log: `FAIL dir:<directory> <test>` when cargo printed a
@@ -1230,7 +1230,7 @@ if [ "$unit_rc" -eq 0 ]; then
 else
     phase_failed unit-tests "$unit_rc"
     echo "round-vm: UNIT-TESTS: FAIL (unit run rc=$unit_rc):" >&2
-    grep -E -A3 '^(test .* FAILED|---- |error(\[|:))|panicked at|^ *(FAIL|TIMEOUT|SIG[A-Z]+|LEAK-FAIL|EXEC-FAIL) +\[' ~/round-unit-tests.log | head -120 >&2
+    grep -E -A3 '^(test .* FAILED|---- |error(\[|:))|panicked at|^ *(FAIL|TIMEOUT|SIG[A-Z]+|LEAK-FAIL|EXEC-FAIL) +(\+ LEAK +)?\[' ~/round-unit-tests.log | head -120 >&2
     test_phase_red unit-tests ~/round-unit-tests.log "$unit_rc" "$unit_secs" "$unit_hung" "$rdir/unit-tests.out" "$rdir/unit.json" true
     echo "round-vm: UNIT-TESTS RED before the suites: no suite was run" >&2
     disk_report_last unit-red
@@ -1334,7 +1334,7 @@ if [ "$integ_rc" -eq 0 ]; then
 else
     phase_failed integration-tests "$integ_rc"
     echo "round-vm: INTEGRATION-TESTS: FAIL (integration run rc=$integ_rc):" >&2
-    grep -E -A3 '^(test .* FAILED|---- |error(\[|:))|panicked at|^ *(FAIL|TIMEOUT|SIG[A-Z]+|LEAK-FAIL|EXEC-FAIL) +\[' ~/round-integration-tests.log | head -120 >&2
+    grep -E -A3 '^(test .* FAILED|---- |error(\[|:))|panicked at|^ *(FAIL|TIMEOUT|SIG[A-Z]+|LEAK-FAIL|EXEC-FAIL) +(\+ LEAK +)?\[' ~/round-integration-tests.log | head -120 >&2
     test_phase_red integration-tests ~/round-integration-tests.log "$integ_rc" "$integ_secs" "$integ_hung" "$rdir/integration-tests.out" "$rdir/integration.json" false
     [ "$rc" -eq 0 ] && rc=1
 fi
@@ -4396,6 +4396,34 @@ mod tests {
         assert_eq!(std::fs::read_to_string(d.path().join("prog")).unwrap().trim(), "3 3 t::sleeper t::bad");
     }
 
+    const LEAKED_LOG: &str = "    Starting 2 tests across 1 binary\n        PASS [   0.007s] (1/2) fx t::quick\n  FAIL + LEAK [   0.293s] ( 2/2) fx t::leaky\n------------\n     Summary [   0.5s] 2 tests run: 1 passed (1 leaky), 1 failed\n  FAIL + LEAK [   0.293s] ( 2/2) fx t::leaky\n";
+
+    #[test_id(tvbf2fp)]
+    #[test]
+    fn a_red_that_also_leaked_is_streamed_by_name_as_a_fail() {
+        let d = TempDir::new();
+        std::fs::write(d.path().join("nextest.log"), LEAKED_LOG).unwrap();
+        let script = format!("{}\nunit_stream 9 ~/prog < nextest.log", script_fn("unit_stream"));
+        let out = std::process::Command::new("bash").arg("-c").arg(&script).current_dir(d.path()).env_clear().env("HOME", d.path()).env("PATH", system_paths::SYSTEM_PATH_MIN).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.lines().any(|l| l == "round-vm: UNIT-TEST t::leaky FAIL (2/2)"), "{err}");
+        assert_eq!(err.lines().filter(|l| l.contains("t::leaky")).count(), 1, "{err}");
+    }
+
+    #[test_id(tfde9xm)]
+    #[test]
+    fn a_red_that_also_leaked_is_counted_named_and_kept_as_a_failure_block() {
+        let (out, json) = red_phase_files(LEAKED_LOG, "");
+        assert!(out.contains("failures=1"), "{out}");
+        assert!(out.lines().any(|l| l == "FAIL fx t::leaky"), "{out}");
+        assert!(json.contains(r#""failed":["t::leaky"]"#), "{json}");
+        let d = TempDir::new();
+        std::fs::write(d.path().join("log"), "  FAIL + LEAK [   0.293s] ( 2/2) fx t::leaky\nboom\n  PASS [ 0.1s] ( 1/2) fx t::ok\n  LEAK [ 0.1s] ( 1/2) fx t::ok2\nnot kept\n").unwrap();
+        let script = format!("{}\nnextest_fail_blocks log", script_fn("nextest_fail_blocks"));
+        let o = std::process::Command::new("bash").args(["-c", &script]).current_dir(d.path()).env_clear().env("PATH", system_paths::SYSTEM_PATH_MIN).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout), "  FAIL + LEAK [   0.293s] ( 2/2) fx t::leaky\nboom\n");
+    }
+
     fn stream_with_clock(log: &str, tick_lines: u32) -> (String, String) {
         let d = TempDir::new();
         std::fs::write(d.path().join("nextest.log"), log).unwrap();
@@ -5305,6 +5333,8 @@ mod tests {
         let body = script_fn("write_unit_timings");
         assert!(body.contains("unit_build_secs") && body.contains("unit_secs") && body.contains("$rdir/unit-timings") && body.contains("round-unit-tests.log"), "{body}");
         assert!(body.contains(&format!("grep -E '{}'", spira_config::unit_tier_timing_lines!())), "{body}");
+        let grep = std::process::Command::new("sh").arg("-c").arg(format!("printf '  FAIL + LEAK [   0.293s] ( 2/2) fx t::leaky\\n' | grep -E '{}'", spira_config::unit_tier_timing_lines!())).output().unwrap();
+        assert!(grep.status.success(), "the timing grep keeps a red that also leaked");
         assert!(body.contains(r#"echo "load1 $(cut -d' ' -f1 /proc/loadavg)""#), "{body}");
         let integ = script_fn("write_integration_timings");
         assert!(integ.contains("$rdir/integration-timings") && integ.contains("round-integration-tests.log") && integ.contains(r#"echo "load1 $2""#), "{integ}");
