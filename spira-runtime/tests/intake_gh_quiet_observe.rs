@@ -97,4 +97,12 @@ fn an_observe_whose_inputs_have_not_moved_starts_no_git_and_a_moved_repository_c
     eprintln!("third observe's git argv: {new:#?}");
     assert!(!new.is_empty(), "the moved config was read again");
     assert!(new.iter().all(|l| l.contains(&text(&alpha)) && !l.contains(&text(&beta))), "only alpha was read again: {new:?}");
+
+    let mut config = std::fs::read_to_string(beta.join(".git/config")).unwrap();
+    config.push_str("[include]\n\tpath = included\n");
+    std::fs::write(beta.join(".git/config"), config).unwrap();
+    let before = spawned_lines().len();
+    observe();
+    observe();
+    assert_eq!(spawned_lines().len(), before + 4, "a config that includes another file is read on every pass, as the included file's moves are not watched");
 }

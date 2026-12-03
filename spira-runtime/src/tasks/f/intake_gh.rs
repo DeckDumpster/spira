@@ -854,6 +854,15 @@ fn file_first_reads(targets: &[Target], seen: &mut BTreeMap<String, Vec<u64>>) {
     }
 }
 
+/// Whether a git config of `root` pulls in another file, whose moves the held key does not see.
+fn includes_other_config(root: &std::path::Path) -> bool {
+    let Some((gitdir, common)) = spira_config::git_refs::git_dirs(root) else { return true };
+    [common.join("config"), gitdir.join("config.worktree")]
+        .iter()
+        .filter_map(|f| std::fs::read_to_string(f).ok())
+        .any(|text| text.lines().map(str::trim).any(|l| l.to_ascii_lowercase().starts_with("[include")))
+}
+
 /// A repository's forge slug, read again only when its git config files move.
 struct HeldSlugs<'a> {
     run: &'a std::path::Path,
@@ -875,6 +884,9 @@ impl gh_intake::ports::Repo for HeldSlugs<'_> {
             }
             None => i.file(&root.join(".git")),
         });
+        if includes_other_config(root) {
+            return self.inner.forge_slug(name);
+        }
         spira_config::git_refs::held(self.run, &format!("{NAME} forge slug of {}", root.display()), &key, || Ok(self.inner.forge_slug(name))).unwrap_or(None)
     }
 
