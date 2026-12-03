@@ -7,6 +7,38 @@
 //! `state × event → state` table as data.
 
 use super::{Reads, Task};
+use crate::Settings;
+use std::path::PathBuf;
+
+/// What a task under `$SPIRA_RUN` reads that no store key reports: the run directory (each marker and pid file directly in it) and the two subdirectories that hold more.
+fn run_files(s: &Settings) -> Vec<PathBuf> {
+    let run = &s.world.run_dir;
+    vec![run.clone(), spira_config::scoped_stop::dir(run), run.join(spira_config::stack_conflict::DIR)]
+}
+
+fn sweep_target_files(s: &Settings) -> Vec<PathBuf> {
+    let roots = s.task_config.get("SPIRA_HAND_TARGET_ROOTS").map(|v| v.split_whitespace().map(PathBuf::from).collect::<Vec<_>>()).unwrap_or_default();
+    [roots, vec![s.world.run_dir.join("worktree")]].concat()
+}
+
+fn gate_worker_files(s: &Settings) -> Vec<PathBuf> {
+    let gate = s.world.run_dir.join("gate-worker");
+    let slots: usize = s.task_config.get("SPIRA_CERTIFY_PAR").and_then(|v| v.trim().parse().ok()).unwrap_or(1);
+    let mut files = vec![gate.join("inbox"), gate.join("claimed"), gate.join("legs")];
+    for n in 0..slots {
+        files.push(gate.join("claimed").join(n.to_string()));
+        files.push(gate.join("legs").join(n.to_string()));
+    }
+    files
+}
+
+fn submission_files(_: &Settings) -> Vec<PathBuf> {
+    let ufw = PathBuf::from(format!("{}/ufw/ufw.conf", system_paths::ETC));
+    match submission_provision::submission_dir() {
+        Some(dir) => vec![dir, ufw],
+        None => vec![ufw],
+    }
+}
 
 pub mod kit;
 
@@ -31,8 +63,8 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: sentinel_call::SentinelCall::boot,
         cadence_ms: |_| 60_000,
-        files: |_| vec![], units: |_| vec![],
-        period: Some(|_| 60_000),
+        files: |s| run_files(s), units: |_| vec![],
+        period: None,
         effects: sentinel_call::EFFECTS,
         runners: &[(sentinel_call::OBSERVE, |e, _, s| sentinel_call::observe(e, &s.input)), (sentinel_call::UNIT_START, |e, _, s| sentinel_call::unit_start(e, s)), (sentinel_call::PREEMPT, |e, _, s| sentinel_call::preempt(e, &s.input)), (sentinel_call::PREEMPT_LOG, |e, _, s| sentinel_call::preempt_log(e, &s.input)), (sentinel_call::METRIC, |e, _, s| sentinel_call::metric(e, &s.input))],
         keys: &[sentinel_call::KEYS],
@@ -45,8 +77,8 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: sentinel_pass::SentinelPass::boot,
         cadence_ms: |_| sentinel_pass::CADENCE_MS,
-        files: |_| vec![], units: |_| vec![],
-        period: Some(|_| sentinel_pass::CADENCE_MS),
+        files: |s| [run_files(s), super::spira_branch_files(s)].concat(), units: |_| vec![],
+        period: None,
         effects: sentinel_pass::EFFECTS,
         runners: &[
             (sentinel_pass::OBSERVE, |e, _, s| sentinel_pass::observe(e, &s.input)),
@@ -79,8 +111,8 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: sift::Sift::boot,
         cadence_ms: |_| sift::CADENCE_MS,
-        files: |_| vec![], units: |_| vec![],
-        period: Some(|_| sift::CADENCE_MS),
+        files: |s| [super::land_ref_files(s), super::spira_branch_files(s), vec![s.world.wiki.clone()]].concat(), units: |_| vec![],
+        period: None,
         effects: sift::EFFECTS,
         runners: &[(sift::OBSERVE, |e, _, s| sift::observe(e, &s.input)), (sift::FETCH_BASE, |_, _, s| sift::fetch_base(&s.input)), (sift::NOTE, |e, _, s| sift::note(e, s)), (sift::SEND_BACK, |e, _, s| sift::send_back(e, s)), (sift::RECORD_PASS, |e, _, s| sift::record_pass(e, s)), (sift::SUPERSEDE, |e, _, s| sift::supersede(e, s))],
         keys: &[sift::KEYS],
@@ -93,8 +125,8 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: batcher_local::BatcherLocal::boot,
         cadence_ms: |_| batcher_local::CADENCE_MS,
-        files: |_| vec![], units: |_| vec![],
-        period: Some(|_| batcher_local::CADENCE_MS),
+        files: |s| [super::land_ref_files(s), run_files(s), super::repo_dirs(|r| s.world.run_dir.join("rounds-pace").join(r)), super::repo_dirs(|r| s.world.queue_dir.join(r)), vec![s.world.run_dir.join("gate-worker/done"), s.world.run_dir.join("rounds"), s.world.run_dir.join("worktree")]].concat(), units: |_| vec![],
+        period: None,
         effects: batcher_local::EFFECTS,
         runners: {
             use batcher_local::{edge as x, *};
@@ -111,7 +143,7 @@ pub static TASKS: &[Task] = &[
         boot: batcher_forge::BatcherForge::boot,
         cadence_ms: |_| batcher_forge::CADENCE_MS,
         files: |_| vec![], units: |_| vec![],
-        period: Some(|_| batcher_forge::CADENCE_MS),
+        period: None,
         effects: batcher_forge::EFFECTS,
         runners: {
             use batcher_forge::{edge as x, *};
@@ -127,8 +159,8 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: queue_step::QueueStep::boot,
         cadence_ms: |_| queue_step::CADENCE_MS,
-        files: |_| vec![], units: |_| vec![],
-        period: Some(|_| queue_step::CADENCE_MS),
+        files: |s| [run_files(s), super::repo_dirs(|r| s.world.queue_dir.join(r))].concat(), units: |_| vec![],
+        period: None,
         effects: queue_step::EFFECTS,
         runners: {
             use queue_step::{edge as x, *};
@@ -144,8 +176,8 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: publish::Publish::boot,
         cadence_ms: |_| publish::CADENCE_MS,
-        files: |_| vec![], units: |_| vec![],
-        period: Some(|_| publish::CADENCE_MS),
+        files: |s| [run_files(s), super::land_ref_files(s), super::repo_dirs(|r| s.world.queue_dir.join(r))].concat(), units: |_| vec![],
+        period: None,
         effects: publish::EFFECTS,
         runners: {
             use publish::{edge as x, *};
@@ -161,8 +193,8 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: sweep_target::SweepTarget::boot,
         cadence_ms: |_| sweep_target::CADENCE_MS,
-        files: |_| vec![], units: |_| vec![],
-        period: Some(|_| sweep_target::CADENCE_MS),
+        files: |s| sweep_target_files(s), units: |_| vec![],
+        period: None,
         effects: sweep_target::EFFECTS,
         runners: &[(sweep_target::OBSERVE, |e, _, _| sweep_target::observe(&e.world.run_dir)), (sweep_target::REMOVE_TARGET, |_, _, s| sweep_target::remove_target(&s.input)), (sweep_target::REMOVE_FOREIGN_RUN, |_, _, s| sweep_target::remove_foreign_run(&s.input)), (sweep_target::REMOVE_HAND_TARGET, |_, _, s| sweep_target::remove_hand_target(&s.input))],
         keys: &[sweep_target::KEYS],
@@ -175,8 +207,8 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: gate_worker::GateWorker::boot,
         cadence_ms: |_| gate_worker::CADENCE_MS,
-        files: |_| vec![], units: |_| vec![],
-        period: Some(|_| gate_worker::CADENCE_MS),
+        files: |s| gate_worker_files(s), units: |_| vec![],
+        period: None,
         effects: gate_worker::EFFECTS,
         runners: {
             use gate_worker::*;
@@ -192,8 +224,8 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: landing::Landing::boot,
         cadence_ms: |_| landing::CADENCE_MS,
-        files: |_| vec![], units: |_| vec![],
-        period: Some(|_| landing::CADENCE_MS),
+        files: |s| [super::spira_branch_files(s)].concat(), units: |_| vec![],
+        period: None,
         effects: landing::EFFECTS,
         runners: {
             use landing::*;
@@ -226,8 +258,8 @@ pub static TASKS: &[Task] = &[
         // The daily calendar's first tick, as every calendar row gives it: the boot tick's, two
         // minutes after start (`OnBootSec=2min`); the calendar arms each day after that.
         cadence_ms: |_| submission_provision::BOOT_DELAY_MS,
-        files: |_| vec![], units: |_| vec![],
-        period: Some(|_| submission_provision::BOOT_DELAY_MS),
+        files: |s| submission_files(s), units: |_| vec![],
+        period: None,
         effects: submission_provision::EFFECTS,
         runners: {
             use submission_provision::*;

@@ -442,6 +442,11 @@ fn home() -> Result<std::path::PathBuf, String> {
     std::env::var_os("HOME").filter(|h| !h.is_empty()).map(Into::into).ok_or_else(|| "HOME is unset: the submission directory has no root".to_string())
 }
 
+/// The submission directory the certificate, key and password files live in; `None` without a `$HOME`.
+pub fn submission_dir() -> Option<std::path::PathBuf> {
+    expand(DIR).ok().map(Into::into)
+}
+
 fn expand(p: &str) -> Result<String, String> {
     Ok(match p.strip_prefix("~/") {
         Some(rest) => home()?.join(rest).display().to_string(),

@@ -122,6 +122,31 @@ fn worktree_dirs_in(reg: &spira_config::repos::Registry) -> Vec<std::path::PathB
     dirs
 }
 
+fn registry() -> Option<spira_config::repos::Registry> {
+    let home = spira_config::resolve::locate_home_for_process().ok()?;
+    Some(spira_config::repos::Registry::from_env(std::env::vars().collect(), &home))
+}
+
+/// One path per registered repository, `dir` of its name. Read when the row is built, like [`land_ref_files`].
+pub fn repo_dirs(dir: impl Fn(&str) -> std::path::PathBuf) -> Vec<std::path::PathBuf> {
+    registry().map(|reg| reg.all().iter().map(|n| dir(n)).collect()).unwrap_or_default()
+}
+
+/// The directories that move when a `spira/` branch of any registered repository does.
+pub fn spira_branch_files(_: &Settings) -> Vec<std::path::PathBuf> {
+    let Some(reg) = registry() else { return vec![] };
+    let mut files: Vec<std::path::PathBuf> = vec![];
+    for name in reg.all() {
+        let Some(root) = reg.root(&name) else { continue };
+        for path in spira_config::git_refs::ref_watch_paths(std::path::Path::new(&root), "refs/heads/spira/x") {
+            if !files.contains(&path) {
+                files.push(path);
+            }
+        }
+    }
+    files
+}
+
 fn ref_files_in(map: &std::path::Path, reg: &spira_config::repos::Registry, refname: fn(&spira_config::repos::Registry, &str) -> Option<String>) -> Vec<std::path::PathBuf> {
     let mut files = vec![map.to_path_buf()];
     for name in reg.all() {
