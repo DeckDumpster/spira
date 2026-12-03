@@ -1091,6 +1091,27 @@ mod tests {
         assert_eq!(stop_occupants(&proc, &run, "sp-a", &mut |_| {}, &|_| true, 2, &|| {}), Err(vec![DWARF_UNIT.to_string()]));
     }
 
+    #[test_id(t1pih6x)]
+    #[test]
+    fn stop_occupants_reads_the_hold_pidfile_and_only_the_live_holders_of_this_bead() {
+        let t = tempdir();
+        let (proc, run) = holder_fixture(&t, DWARF_UNIT);
+        std::fs::remove_file(run.join("dwarf-builder-sp-a.pid")).unwrap();
+        std::fs::write(run.join("hold-sp-a.pid"), std::process::id().to_string()).unwrap();
+        let held = std::process::id();
+        std::fs::create_dir_all(proc.join(held.to_string())).unwrap();
+        std::fs::write(proc.join(format!("{held}/cgroup")), "0::/app.slice/spira-dwarf-held-sp-a-2.service\n").unwrap();
+        std::fs::write(run.join("dwarf-builder-sp-a2.pid"), "100").unwrap();
+        std::fs::write(run.join("dwarf-builder-sp-a2.lease"), "1").unwrap();
+        std::fs::write(run.join("dwarf-builder-sp-b.pid"), "100").unwrap();
+        std::fs::write(run.join("dwarf-builder-sp-b.lease"), (i64::MAX / 2).to_string()).unwrap();
+        assert_eq!(holder_pids(&run, "sp-a"), vec![held]);
+        let mut stopped = Vec::new();
+        let r = stop_occupants(&proc, &run, "sp-a", &mut |u| stopped.push(u.to_string()), &|_| false, 1, &|| {});
+        assert_eq!(r, Ok(()));
+        assert_eq!(stopped, vec!["spira-dwarf-held-sp-a-2.service"]);
+    }
+
     #[test_id(tqk3d8m)]
     #[test]
     fn stop_occupants_with_no_holder_pidfile_stops_nothing_and_reads_no_process_directory() {
@@ -1101,13 +1122,11 @@ mod tests {
             std::fs::create_dir_all(proc.join(i.to_string())).unwrap();
             std::os::unix::fs::symlink(run.join("worktree/sp-a"), proc.join(format!("{i}/cwd"))).unwrap();
         }
-        let before = runtime::ports::thread_read_calls();
+        let before = runtime::ports::thread_read_calls().expect("syscr is readable");
         let r = stop_occupants(&proc, &run, "sp-a", &mut |_| panic!("nothing to stop"), &|_| true, 3, &|| {});
-        let reads = before.and_then(runtime::ports::read_calls_since);
+        let n = runtime::ports::read_calls_since(before).expect("syscr is readable");
         assert_eq!(r, Ok(()));
-        if let Some(n) = reads {
-            assert!(n <= 4, "only the run directory's listing is read, not each pid dir: {n} reads");
-        }
+        assert!(n <= 4, "only the run directory's listing is read, not each pid dir: {n} reads");
     }
 
     // ---- worktrees outside the sanctioned root ---------------------------------------------
