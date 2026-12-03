@@ -2858,6 +2858,48 @@ mod tests {
         assert_eq!(runs(&e, "a"), 3);
     }
 
+    fn reading(name: &'static str, reads: Vec<&'static str>, by_cause: Vec<(Cause, Delivery)>) -> Registration {
+        Registration::new(name, Looker { tag: name, seen: Seen::default() }).with_wake(crate::event::Wake { reads, by_cause, ..Default::default() })
+    }
+
+    #[test_id(tl6ujr6)]
+    #[test]
+    fn one_change_hitting_a_batch_and_an_at_once_cause_runs_at_the_earlier_and_never_for_on_demand_alone() {
+        let (clock, changes) = quiet();
+        let causes = vec![(Cause::Read("slow/"), Delivery::Batch { window_ms: 5_000 }), (Cause::Read("held/"), Delivery::OnDemand)];
+        let mut e = started(vec![reading("a", vec!["slow/", "fast/", "held/"], causes)], &clock, &changes);
+        changed_at(&mut e, "c1", 2, &["slow/x", "fast/y", "held/z"], false);
+        e.run_until_idle().unwrap();
+        assert_eq!(runs(&e, "a"), 2, "the at-once cause is ready now, before the batch window");
+        changed_at(&mut e, "c2", 3, &["slow/x", "held/z"], false);
+        e.run_until_idle().unwrap();
+        clock.advance(4_999);
+        e.run_until_idle().unwrap();
+        assert_eq!(runs(&e, "a"), 2, "the batch cause waits out its window");
+        clock.advance(1);
+        e.run_until_idle().unwrap();
+        assert_eq!(runs(&e, "a"), 3);
+    }
+
+    #[test_id(tvghfr7)]
+    #[test]
+    fn the_sweep_still_runs_a_mixed_task_when_an_at_once_read_may_have_lost_its_notification() {
+        for (heard, ran) in [(vec![], true), (vec!["other/k"], true), (vec!["held/k"], false), (vec!["held/k", "other/k"], false)] {
+            let (clock, changes) = quiet();
+            let held = vec![(Cause::Read("held/"), Delivery::OnDemand)];
+            let mut e = started(vec![reading("a", vec!["held/", "live/"], held)], &clock, &changes);
+            changes.set(2);
+            if !heard.is_empty() {
+                changed_at(&mut e, "c", 2, &heard, false);
+                e.run_until_idle().unwrap();
+            }
+            let before = runs(&e, "a");
+            clock.advance(60_000);
+            e.run_until_idle().unwrap();
+            assert_eq!(runs(&e, "a") > before, ran, "heard {heard:?}");
+        }
+    }
+
     #[test_id(thoxpxz)]
     #[test]
     fn a_held_list_past_window_paths_collapses_to_the_declared_on_demand_files() {
