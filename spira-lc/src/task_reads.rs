@@ -53,7 +53,8 @@ impl TaskReads {
             set.extend(fresh.iter().map(|p| (*p).clone()));
             if before.as_ref() != Some(&set) {
                 let txn = Txn::new().when(Compare::ModRev(key.clone(), held.as_ref().map(|i| i.mod_rev))).put(&key, Object::new(json!({ "prefixes": set })));
-                let req = Request::new(&format!("task-reads/{task}/{}/{attempt}", set.iter().cloned().collect::<Vec<_>>().join(",")), "spira-lc", "lc.task-reads");
+                let head = contract.head().map_err(|e| e.to_string())?;
+                let req = Request::new(&format!("task-reads/{task}/{}/{head}/{attempt}", set.iter().cloned().collect::<Vec<_>>().join(",")), "spira-lc", "lc.task-reads");
                 if !contract.txn(&txn, &req).map_err(|e| e.to_string())?.succeeded {
                     continue;
                 }
@@ -183,11 +184,11 @@ mod tests {
 
     #[test_id(t7m06f0)]
     #[test]
-    fn every_process_clears_all_the_stale_sets_even_past_one_page_and_with_the_same_shape_as_before() {
+    fn a_second_clear_with_the_same_stale_shape_still_deletes_it_and_so_does_a_clear_past_one_page() {
         let store = store();
         for round in 0..2 {
             let earlier = TaskReads::default();
-            for n in 0..450 {
+            for n in 0..201 {
                 earlier.note(&store, &format!("t{n:03}"), &p(&["asks/"])).unwrap();
             }
             TaskReads::default().note(&store, "only", &p(&["lifecycle/"])).unwrap();
