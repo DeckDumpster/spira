@@ -991,6 +991,7 @@ fn a_concierge_claimed_batch_whose_pr_closed_is_abandoned_without_override() {
     assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
     assert!(t.lc.has("abandon-batch spira-1"), "{:?}", t.lc.calls.borrow());
     assert!(!t.qfile("open").exists());
+    assert!(!has_call(&t.forge.calls, "check-status"));
     assert!(!t.err().contains("claimed by concierge"), "{}", t.err());
 }
 
