@@ -46,7 +46,7 @@ pub static TASKS: &[Task] = &[
         e.watch_track(&s.input);
         e.world.throughput_snapshot(&s.input)
     }), (watch_throughput::FILE, |_, _, s| watch_throughput::file(&s.input)), (watch_throughput::CLEAR, |e, _, s| e.world.clear_round_records(&s.input))], keys: &[watch_throughput::KEYS], build: |_| watch_throughput::WatchThroughput::pinned().registration() },
-    Task { name: watch_transitions::NAME, reads: Reads::Only(&["lifecycle/", "events/"]), plane: runtime::Plane::Work, signal: &[], boot: watch_transitions::WatchTransitions::boot, cadence_ms: |_| watch_transitions::cadence_ms(), files: watch_transitions::files, units: |_| vec![], period: None, effects: watch_transitions::EFFECTS, runners: &[(watch_transitions::OBSERVE, |e, _, s| {
+    Task { name: watch_transitions::NAME, reads: Reads::Only(&["lifecycle/"]), plane: runtime::Plane::Work, signal: &[], boot: watch_transitions::WatchTransitions::boot, cadence_ms: |_| watch_transitions::cadence_ms(), files: watch_transitions::files, units: |_| vec![], period: None, effects: watch_transitions::EFFECTS, runners: &[(watch_transitions::OBSERVE, |e, _, s| {
         e.watch_track(&s.input);
         e.world.transitions_snapshot(&s.input)
     }), (watch_transitions::LOG_APPEND, |_, _, s| watch_transitions::log_append(&watch_transitions::Config::pinned()?, &s.input))], keys: &[watch_transitions::KEYS], build: |_| watch_transitions::WatchTransitions::pinned().registration() },
