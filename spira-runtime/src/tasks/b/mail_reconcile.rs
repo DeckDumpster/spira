@@ -562,8 +562,6 @@ fn due_on(cfg: &Cfg, _: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<
 }
 
 super::hosted!(MailReconcile, extra = {
-    const RETRY_PROBE: bool = true;
-
     fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> {
         due_on(cfg, carry, input, now_ms)
     }
@@ -614,7 +612,7 @@ mod tests {
 #[cfg(test)]
 mod due_tests {
     use super::*;
-    use crate::tasks::b::kit::testing::{booted, by_wake, fired_at};
+    use crate::tasks::b::kit::testing::{booted, by_wake, fired_at, row_rig};
 
     const SET: &[(&str, &str)] = &[(CADENCE_KEY, "60")];
 
@@ -655,9 +653,7 @@ mod due_tests {
         for want in [root.clone(), root.join("other/new"), root.join("other/cur"), root.join("concierge/new")] {
             assert!(watched.contains(&want), "{want:?} is not watched: {watched:?}");
         }
-        let mut rig = row.effects.iter().fold(runtime::taskrig::TaskRig::new(1, crate::waking(row, &s, (row.build)(&s))).unwrap().with_sweep(), |r, e| r.double(e, |_| Ok(String::new())));
-        let (_, stream, kind) = (row.boot)();
-        rig.tick(stream, kind).unwrap();
+        let mut rig = row_rig(row, &s);
         let before = rig.engine().status().tasks[0].runs_by_wake.values().sum::<u64>();
         let reply = root.join("other/new/m1");
         std::fs::write(&reply, "x").unwrap();

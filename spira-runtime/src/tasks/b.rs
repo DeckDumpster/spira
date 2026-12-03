@@ -492,8 +492,10 @@ pub mod kit {
         fn persisted(carry: &Self::Carry) -> Self::Carry {
             carry.clone()
         }
-        /// A probe that failed or timed out is asked again a cadence later, for a row with no period of its own.
+        /// A probe that failed or timed out is asked again a cadence later: for a row whose probe is a write the store may refuse.
         const RETRY_PROBE: bool = false;
+        /// An observe `decide` refuses is asked again a cadence later.
+        const RETRY_REFUSED: bool = false;
         /// The effects that write, among those this task asks for as a `probe`.
         const QUIET: &'static [&'static str] = &[];
         /// The events beyond the kit's own that wake this task, on whatever stream they come.
@@ -683,7 +685,7 @@ pub mod kit {
             }
             Err(why) => {
                 ctx.event().set(&format!("{}.refused", T::SPEC.name), why.as_str());
-                if T::RETRY_PROBE && matches!(input, Input::Observed(_)) {
+                if T::RETRY_REFUSED && matches!(input, Input::Observed(_)) {
                     return vec![Command::Due { at: t.cadence().next(now) }];
                 }
                 vec![]
@@ -846,6 +848,23 @@ pub mod kit {
             booted::<T>(by_wake::<T>(1, set).double(T::SPEC.probe, answer))
         }
 
+        /// A rig of `row` alone, as production wakes it, its effects all answered with an empty success; booted.
+        pub fn row_rig(row: &crate::tasks::Task, s: &Settings) -> TaskRig {
+            row_rig_answering(row, s, |_| String::new())
+        }
+
+        /// [`row_rig`] with each effect answered by `answer(name)`.
+        pub fn row_rig_answering(row: &crate::tasks::Task, s: &Settings, answer: impl Fn(&str) -> String + Clone + Send + Sync + 'static) -> TaskRig {
+            let reg = crate::waking(row, s, (row.build)(s));
+            let mut r = row.effects.iter().fold(TaskRig::new(1, reg).unwrap().with_sweep(), |r, e| {
+                let (name, answer) = (e.to_string(), answer.clone());
+                r.double(e, move |_| Ok(answer(&name)))
+            });
+            let (_, stream, kind) = (row.boot)();
+            r.tick(stream, kind).unwrap();
+            r
+        }
+
         /// Tells the rig the store moved under `key`.
         pub fn store_moved(rig: &mut TaskRig, rev: u64, key: &str) {
             rig.deliver(runtime::event::STORE_STREAM, StoreChanged { rev, keys: vec![key.into()], reload: false }.kind()).unwrap();
@@ -860,7 +879,7 @@ pub mod kit {
     #[cfg(test)]
     mod tests {
         use super::*;
-        use super::testing::{self, boots_by_period, fired_at, handler};
+        use super::testing::{self, boots_by_period, fired_at, handler, row_rig_answering};
         use crate::tasks::Task;
         use runtime::taskrig::TaskRig;
 
@@ -935,12 +954,35 @@ pub mod kit {
             e.status().tasks.iter().flat_map(|t| t.runs_by_wake.iter().filter(|(wake, _)| *wake != "timer").map(|(_, n)| n)).sum()
         }
 
-        /// A rig of `row` alone, as production wakes it, whose effects all answer with an empty success.
-        fn row_rig(row: &Task, s: &crate::Settings) -> TaskRig {
-            let mut r = row.effects.iter().fold(TaskRig::new(1, crate::waking(row, s, (row.build)(s))).unwrap().with_sweep(), |r, e| r.double(e, |_| Ok(String::new())));
-            let (_, stream, kind) = (row.boot)();
-            r.tick(stream, kind).unwrap();
-            r
+        /// What each row's observe answers on a quiet host: a snapshot its `decide` reads and acts on nothing.
+        fn quiet(effect: &str) -> &'static str {
+            use crate::tasks::b::*;
+            match effect {
+                reconcile_section::PUBLISH => r#"{"published":false,"reason":"unchanged within 5m"}"#,
+                reconcile_content::OBSERVE => r#"{"pass":"head","through_seq":null}"#,
+                reconcile_goodput::OBSERVE => r#"{"halted":false,"section_snapshot":{"sections":[],"intents":[]},"lock":{}}"#,
+                reconcile_heimdall::OBSERVE => r#"{"db_reachable":true,"sentinel":{"armed":true}}"#,
+                mail_reconcile::OBSERVE => r#"{"replies":[],"unread":{}}"#,
+                asks_verify::OBSERVE => r#"{"asks":[]}"#,
+                incident_settle::OBSERVE => r#"{"incidents":[]}"#,
+                _ => "",
+            }
+        }
+
+        #[test_id(ts3cflr)]
+        #[test]
+        fn every_quiet_answer_is_a_snapshot_its_row_reads() {
+            use crate::tasks::b::*;
+            fn reads<S: serde::de::DeserializeOwned>(effect: &str) {
+                serde_json::from_str::<S>(quiet(effect)).unwrap_or_else(|e| panic!("{effect}: {e}"));
+            }
+            reads::<reconcile_section::Snapshot>(reconcile_section::PUBLISH);
+            reads::<reconcile_content::Snapshot>(reconcile_content::OBSERVE);
+            reads::<reconcile_goodput::Snapshot>(reconcile_goodput::OBSERVE);
+            reads::<reconcile_heimdall::Snapshot>(reconcile_heimdall::OBSERVE);
+            reads::<mail_reconcile::Snapshot>(mail_reconcile::OBSERVE);
+            reads::<asks_verify::Snapshot>(asks_verify::OBSERVE);
+            reads::<incident_settle::Snapshot>(incident_settle::OBSERVE);
         }
 
         #[test_id(twncrnt)]
@@ -966,7 +1008,7 @@ pub mod kit {
             let answer = |e: &mut runtime::Engine, asked: &mut u64| {
                 for p in e.pending_effects() {
                     *asked += 1;
-                    e.complete(&p.key, runtime::Outcome::Succeeded(String::new())).unwrap();
+                    e.complete(&p.key, runtime::Outcome::Succeeded(quiet(&p.spec.name).into())).unwrap();
                 }
                 e.run_until_idle().unwrap();
             };
@@ -988,14 +1030,10 @@ pub mod kit {
         fn every_declared_cause_of_a_family_b_row_wakes_it_once() {
             let s = crate::settings::fixture();
             for row in b_rows() {
+                let row = &Task { period: None, ..*row };
                 let causes: Vec<(String, bool)> = row.reads.prefixes().iter().map(|p| (format!("{p}x"), false)).chain((row.files)(&s).iter().map(|f| (f.display().to_string(), true))).collect();
-                if row.period.is_some() {
-                    let wake = crate::waking(row, &s, (row.build)(&s)).wake.expect("every row has a wake");
-                    assert_eq!((wake.reads.len(), wake.files.len()), (row.reads.prefixes().len(), (row.files)(&s).len()), "{}: its period runs it anyway, so its causes are judged by what its wake declares", row.name);
-                    continue;
-                }
                 for (cause, is_file) in causes {
-                    let mut r = row_rig(row, &s);
+                    let mut r = row_rig_answering(row, &s, |effect| quiet(effect).into());
                     let before = runs(r.engine());
                     if is_file {
                         r.deliver_files(&[&cause]).unwrap();

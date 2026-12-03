@@ -560,7 +560,7 @@ fn due_on(cfg: &Cfg, _: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<
     owed.then_some(now_ms + cadence_ms)
 }
 
-super::hosted!(IncidentSettle, extra = { const RETRY_PROBE: bool = true; fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> { due_on(cfg, carry, input, now_ms) } }, failure = super::kit::plain_failure);
+super::hosted!(IncidentSettle, extra = { fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> { due_on(cfg, carry, input, now_ms) } }, failure = super::kit::plain_failure);
 
 #[cfg(test)]
 mod due_tests {
@@ -598,5 +598,15 @@ mod due_tests {
         let failed = Input::Outcome { effect: NOTE.into(), ok: false, body: "sp-i: x".into() };
         assert_eq!(due_on(&cfg(), &Carry::default(), &failed, 2_000), Some(62_000));
         assert_eq!(due_on(&cfg(), &Carry::default(), &Input::Outcome { effect: NOTE.into(), ok: true, body: String::new() }, 2_000), None);
+    }
+
+    #[test_id(taqqs9f)]
+    #[test]
+    fn the_release_directory_is_a_declared_file_under_its_configured_value() {
+        let mut s = crate::settings::fixture();
+        let row = crate::tasks::all().find(|t| t.name == NAME).unwrap();
+        assert!(!(row.files)(&s).is_empty(), "the fixture's SPIRA_RELEASES reaches the row");
+        s.task_config.insert("SPIRA_RELEASES".into(), "/planted/releases".into());
+        assert_eq!((row.files)(&s), [std::path::PathBuf::from("/planted/releases")]);
     }
 }

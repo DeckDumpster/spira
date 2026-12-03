@@ -557,7 +557,7 @@ fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Opt
     due.into_iter().filter(|at| *at > now_ms).min()
 }
 
-super::hosted!(ReconcileHeimdall, extra = { const RETRY_PROBE: bool = true; fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> { due_on(cfg, carry, input, now_ms) } }, failure = super::kit::plain_failure);
+super::hosted!(ReconcileHeimdall, extra = { const RETRY_REFUSED: bool = true; fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> { due_on(cfg, carry, input, now_ms) } }, failure = super::kit::plain_failure);
 
 #[cfg(test)]
 mod tests {
@@ -595,13 +595,42 @@ mod tests {
         assert_eq!(fired_at::<ReconcileHeimdall>(&rig), [0]);
         rig.advance(1).unwrap();
         assert_eq!(fired_at::<ReconcileHeimdall>(&rig), [0, 60_000], "the second sighting confirmed it");
-        rig.advance(3_000_000).unwrap();
+        rig.advance(3_660_999 - 60_000).unwrap();
         assert_eq!(fired_at::<ReconcileHeimdall>(&rig), [0, 60_000], "a raised condition owes nothing before its refresh");
-        rig.advance(660_000 + 1_000).unwrap();
-        assert_eq!(fired_at::<ReconcileHeimdall>(&rig).len(), 3, "the refresh came an interval after the raise");
+        rig.advance(2).unwrap();
+        assert_eq!(fired_at::<ReconcileHeimdall>(&rig), [0, 60_000, 3_661_000], "the refresh came an interval after the raise");
     }
 
-    #[test_id(tp5wjlc)]
+    #[test_id(tx4bvca)]
+    #[test]
+    fn an_extra_wake_inside_the_cadence_adds_no_pass_to_the_debounce() {
+        let answer = r#"{"db_reachable":true,"mirror_missing":true,"sentinel":{"armed":true}}"#;
+        let mut rig = rig_by_wake::<ReconcileHeimdall>(SET, move |_| Ok(answer.into()));
+        rig.advance(10_000).unwrap();
+        crate::tasks::b::kit::testing::store_moved(&mut rig, 5, "conditions/x");
+        rig.advance(49_999).unwrap();
+        assert_eq!(fired_at::<ReconcileHeimdall>(&rig), [0], "the wake waits out the cadence, so two sightings are a cadence apart at least");
+        rig.advance(1).unwrap();
+        assert_eq!(fired_at::<ReconcileHeimdall>(&rig), [0, 60_000]);
+    }
+
+    #[test_id(t26h5ai)]
+    #[test]
+    fn each_time_threshold_runs_the_observe_at_its_second_through_the_rig() {
+        for (snapshot, at_ms) in [
+            (r#"{"db_reachable":true,"sentinel":{"armed":true,"next_due_ms":100000}}"#, 701_000),
+            (r#"{"db_reachable":true,"sentinel":{"armed":true},"mirror_age_secs":0}"#, 3_601_000),
+            (r#"{"db_reachable":true,"sentinel":{"armed":true},"stills":[{"bead":"sp-x","command":"c","since":100,"command_secs":9}]}"#, 401_000),
+        ] {
+            let mut rig = rig_by_wake::<ReconcileHeimdall>(SET, move |_| Ok(snapshot.into()));
+            rig.advance(at_ms - 1).unwrap();
+            assert_eq!(fired_at::<ReconcileHeimdall>(&rig), [0], "{snapshot}");
+            rig.advance(1).unwrap();
+            assert_eq!(fired_at::<ReconcileHeimdall>(&rig).get(1), Some(&at_ms), "{snapshot}");
+        }
+    }
+
+    #[test_id(tjwz46y)]
     #[test]
     fn the_sentinel_a_mirror_and_a_still_builder_each_arm_the_second_they_would_cross_their_bound() {
         let overdue = snap(r#"{"db_reachable":true,"sentinel":{"armed":true,"next_due_ms":1000000}}"#);

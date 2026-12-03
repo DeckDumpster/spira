@@ -434,7 +434,7 @@ fn due_on(_: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Optio
     }
 }
 
-super::hosted!(ReconcileGoodput, extra = { const RETRY_PROBE: bool = true; fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> { due_on(cfg, carry, input, now_ms) } }, failure = super::kit::plain_failure);
+super::hosted!(ReconcileGoodput, extra = { fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> { due_on(cfg, carry, input, now_ms) } }, failure = super::kit::plain_failure);
 
 #[cfg(test)]
 mod tests {
@@ -466,6 +466,17 @@ mod tests {
     }
 
     #[test_id(trjkieh)]
+    #[test]
+    fn a_pass_stuck_in_locking_is_observed_again_at_its_deadline_and_not_before() {
+        let halted = serde_json::to_string(&Snapshot { halted: true, ..quiet(None) }).unwrap();
+        let mut rig = crate::tasks::b::kit::testing::booted::<ReconcileGoodput>(crate::tasks::b::kit::testing::by_wake::<ReconcileGoodput>(1, SET).double(OBSERVE, move |_| Ok(halted.clone())).hanging(LOCK));
+        rig.advance(299_999).unwrap();
+        assert_eq!(fired_at::<ReconcileGoodput>(&rig), [0]);
+        rig.advance(1).unwrap();
+        assert_eq!(fired_at::<ReconcileGoodput>(&rig), [0, 300_000], "the pass deadline woke the observe that releases the lock");
+    }
+
+    #[test_id(thvwy3u)]
     #[test]
     fn a_pass_entering_locking_is_due_at_its_deadline() {
         let halted = Snapshot { halted: true, ..quiet(None) };
