@@ -393,4 +393,17 @@ fn persisted(carry: &Carry) -> Carry {
     Carry { full_at: 0, ..carry.clone() }
 }
 
-super::hosted!(ReconcileContent, extra = { fn persisted(carry: &Carry) -> Carry { persisted(carry) } }, failure = super::kit::plain_failure);
+/// What the input showed that is owed at a time: the skew backoff's end, the full pass after an
+/// incremental one, and a failed or lost close at once.
+fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> {
+    let full_ms = cfg.get(FULL_PASS_KEY).and_then(|v| v.trim().parse::<u64>().ok()).filter(|v| *v > 0)? * 1000;
+    match input {
+        Input::Observed(s) if s.pass == Pass::Since => Some(carry.full_at + full_ms),
+        Input::Outcome { effect, ok: false, .. } if effect == CLOSE => Some(now_ms),
+        Input::Outcome { effect, .. } if effect == SKEW_CHECK => carry.skew_red_at.map(|at| at + full_ms),
+        Input::Lost(a) if a.name == CLOSE => Some(now_ms),
+        _ => None,
+    }
+}
+
+super::hosted!(ReconcileContent, extra = { const RETRY_PROBE: bool = true; fn persisted(carry: &Carry) -> Carry { persisted(carry) } fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> { due_on(cfg, carry, input, now_ms) } }, failure = super::kit::plain_failure);

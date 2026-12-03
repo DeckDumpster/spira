@@ -537,7 +537,37 @@ pub fn run(e: &crate::Effects, spec: &runtime::EffectSpec) -> Result<String, Str
 
 const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "published", drop: &[] }, runtime::rows::Part::Field("seq")];
 
+/// Every mailbox `new/` and `cur/` under `mail_root` that exists now, and the root itself, so a
+/// mailbox made later wakes the row; the readers' directories are named too.
+pub fn watched(mail_root: &std::path::Path, readers: &str) -> Vec<std::path::PathBuf> {
+    let mut dirs: Vec<std::path::PathBuf> = std::fs::read_dir(mail_root).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    dirs.extend(crate::sources::mail::mailboxes(readers, mail_root).into_iter().map(|(_, dir)| dir));
+    dirs.sort();
+    dirs.dedup();
+    let mut out: Vec<std::path::PathBuf> = dirs.iter().flat_map(|d| ["new", "cur"].map(|sub| d.join(sub))).collect();
+    out.insert(0, mail_root.to_path_buf());
+    out
+}
+
+/// A step that failed or was lost is asked again a cadence later; the ledger counts the failures,
+/// so [`MAX_ATTEMPTS`] of them are that many cadences.
+fn due_on(cfg: &Cfg, _: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> {
+    let cadence_ms = cfg.get(CADENCE_KEY)?.trim().parse::<u64>().ok()? * 1000;
+    let step = |effect: &str| EFFECTS.contains(&effect) && ![OBSERVE, MARK, PUBLISH, WATCH_PUBLISH].contains(&effect);
+    match input {
+        Input::Outcome { effect, ok: false, .. } if step(effect) => Some(now_ms + cadence_ms),
+        Input::Lost(a) if step(&a.name) => Some(now_ms + cadence_ms),
+        _ => None,
+    }
+}
+
 super::hosted!(MailReconcile, extra = {
+    const RETRY_PROBE: bool = true;
+
+    fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> {
+        due_on(cfg, carry, input, now_ms)
+    }
+
     const HEARS: &'static [EventKindTag] = &[ARRIVED, WOKE];
 
     fn heard(&self, view: &Projection, ev: &Event) -> Vec<Command> {

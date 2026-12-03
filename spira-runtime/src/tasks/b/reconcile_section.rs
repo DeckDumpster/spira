@@ -155,4 +155,18 @@ pub fn publish(lc: &spira_store::lc_call::LcClient) -> Result<String, String> {
 
 const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("phase")];
 
-super::hosted!(ReconcileSection);
+/// The store skips an unchanged section for this long; past it a republish keeps the record inside its `max_age`.
+pub const REPUBLISH_MS: u64 = 300_000;
+
+/// A published or skipped answer that names its age is next due when the section is `REPUBLISH_MS` old.
+fn due_on(cfg: &Cfg, _: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> {
+    let Input::Observed(s) = input else { return None };
+    let cadence_ms = cfg.get(CADENCE_KEY).and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(60).max(1) * 1000;
+    if s.published {
+        return Some(now_ms + REPUBLISH_MS);
+    }
+    let age_ms = s.reason.split_whitespace().find_map(|w| w.strip_suffix('s').and_then(|n| n.parse::<u64>().ok()))? * 1000;
+    Some(now_ms + REPUBLISH_MS.saturating_sub(age_ms).max(cadence_ms))
+}
+
+super::hosted!(ReconcileSection, extra = { const RETRY_PROBE: bool = true; fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> { due_on(cfg, carry, input, now_ms) } }, failure = super::kit::plain_failure);

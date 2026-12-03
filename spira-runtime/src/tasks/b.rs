@@ -122,16 +122,16 @@ use reconcile_heimdall::ReconcileHeimdall;
 use reconcile_section::ReconcileSection;
 
 pub static TASKS: &[Task] = &[
-    Task { name: reconcile_section::NAME, reads: Reads::Only(&["lifecycle/"]), plane: runtime::Plane::Work, signal: &[], boot: ReconcileSection::boot, cadence_ms: cadence_ms::<ReconcileSection>, files: |_| vec![], units: |_| vec![], period: Some(cadence_ms::<ReconcileSection>), effects: reconcile_section::EFFECTS, runners: &[(reconcile_section::PUBLISH, |e, _, _| reconcile_section::publish(&lc(e)))], keys: &[reconcile_section::KEYS], build: build::<ReconcileSection> },
+    Task { name: reconcile_section::NAME, reads: Reads::Only(&["lifecycle/"]), plane: runtime::Plane::Work, signal: &[], boot: ReconcileSection::boot, cadence_ms: cadence_ms::<ReconcileSection>, files: run_files::<{ RUN_SECTION }>, units: |_| vec![], period: None, effects: reconcile_section::EFFECTS, runners: &[(reconcile_section::PUBLISH, |e, _, _| reconcile_section::publish(&lc(e)))], keys: &[reconcile_section::KEYS], build: build::<ReconcileSection> },
     Task {
         name: reconcile_content::NAME,
-        reads: Reads::Only(&["lifecycle/", "planning/"]),
+        reads: Reads::Only(&["lifecycle/", "planning/", "asks/"]),
         plane: runtime::Plane::Work,
         signal: &[],
         boot: ReconcileContent::boot,
         cadence_ms: cadence_ms::<ReconcileContent>,
-        files: |_| vec![], units: |_| vec![],
-        period: Some(cadence_ms::<ReconcileContent>),
+        files: run_files::<{ RUN_HALT }>, units: |_| vec![],
+        period: None,
         effects: reconcile_content::EFFECTS,
         runners: &[(reconcile_content::OBSERVE, |e, _, s| reconcile_content::observe(&lc(e), &e.world.run_dir, &s.input)), (reconcile_content::SKEW_CHECK, |e, _, _| reconcile_content::skew_check(&lc(e))), (reconcile_content::CLOSE, |e, _, s| reconcile_content::close(&lc(e), &s.input))],
         keys: &[reconcile_content::KEYS],
@@ -144,8 +144,8 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: ReconcileGoodput::boot,
         cadence_ms: cadence_ms::<ReconcileGoodput>,
-        files: |_| vec![], units: |_| vec![],
-        period: Some(cadence_ms::<ReconcileGoodput>),
+        files: run_files::<{ RUN_HALT }>, units: |_| vec![],
+        period: None,
         effects: reconcile_goodput::EFFECTS,
         runners: &[
             (reconcile_goodput::OBSERVE, |e, _, _| reconcile_goodput::observe(&lc(e), &e.world.run_dir)),
@@ -161,13 +161,13 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: reconcile_heimdall::NAME,
-        reads: Reads::Undeclarable("it reads the control socket's scheduler status and the conditions it writes itself every pass"),
+        reads: Reads::Only(&["conditions/", "telemetry/sections/"]),
         plane: runtime::Plane::Work,
         signal: &[],
         boot: ReconcileHeimdall::boot,
         cadence_ms: cadence_ms::<ReconcileHeimdall>,
-        files: |_| vec![], units: |_| vec![],
-        period: Some(cadence_ms::<ReconcileHeimdall>),
+        files: heimdall_files, units: |_| vec![],
+        period: None,
         effects: reconcile_heimdall::EFFECTS,
         runners: &[
             (reconcile_heimdall::OBSERVE, |e, _, s| reconcile_heimdall::observe(&lc(e), &e.world.run_dir, &spira_config::process::cfg("SPIRA_WIKI")?, &s.input, &e.broker, now_ms())),
@@ -188,8 +188,8 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: MailReconcile::boot,
         cadence_ms: cadence_ms::<MailReconcile>,
-        files: |_| vec![], units: |_| vec![],
-        period: Some(cadence_ms::<MailReconcile>),
+        files: mail_files, units: |_| vec![],
+        period: None,
         effects: mail_reconcile::EFFECTS,
         runners: &[
             (mail_reconcile::OBSERVE, |e, _, s| mail_reconcile::run(e, s)),
@@ -212,7 +212,7 @@ pub static TASKS: &[Task] = &[
         boot: AsksVerify::boot,
         cadence_ms: cadence_ms::<AsksVerify>,
         files: |_| vec![], units: |_| vec![],
-        period: Some(cadence_ms::<AsksVerify>),
+        period: None,
         effects: asks_verify::EFFECTS,
         runners: &[
             (asks_verify::OBSERVE, |e, _, s| {
@@ -228,13 +228,13 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: incident_settle::NAME,
-        reads: Reads::Only(&["lifecycle/", "planning/"]),
+        reads: Reads::Only(&["lifecycle/", "planning/", "incidents/"]),
         plane: runtime::Plane::Work,
         signal: &[],
         boot: IncidentSettle::boot,
         cadence_ms: cadence_ms::<IncidentSettle>,
-        files: |_| vec![], units: |_| vec![],
-        period: Some(cadence_ms::<IncidentSettle>),
+        files: release_files, units: |_| vec![],
+        period: None,
         effects: incident_settle::EFFECTS,
         runners: &[
             (incident_settle::OBSERVE, |e, _, _| incident_settle::observe(e)),
@@ -248,13 +248,13 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: incident_alarms::NAME,
-        reads: Reads::Undeclarable("it reads the control socket and the tsd alarm records, which no store prefix covers"),
+        reads: Reads::Only(&["telemetry/sections/", "intents/"]),
         plane: runtime::Plane::Work,
         signal: &[incident_alarms::PAGE, incident_alarms::NOTE, incident_alarms::FLOOR_ASK, incident_alarms::RETRY],
         boot: IncidentAlarms::boot,
         cadence_ms: cadence_ms::<IncidentAlarms>,
-        files: |_| vec![], units: |_| vec![],
-        period: Some(cadence_ms::<IncidentAlarms>),
+        files: alarms_files, units: |_| vec![],
+        period: None,
         effects: incident_alarms::EFFECTS,
         runners: &[
             (incident_alarms::OBSERVE, |e, _, s| incident_alarms::observe_with(&lc(e), &e.world.run_dir, &s.input, now_ms())),
@@ -271,6 +271,39 @@ pub static TASKS: &[Task] = &[
         build: build::<IncidentAlarms>,
     },
 ];
+
+const RUN_HALT: u8 = 0;
+const RUN_SECTION: u8 = 1;
+
+/// The run dir's files a row reads: `world.halted`, and for the section row the tsd families its publish reads in the store.
+fn run_files<const WHICH: u8>(s: &crate::Settings) -> Vec<std::path::PathBuf> {
+    let run = &s.world.run_dir;
+    let mut out = vec![run.join("world.halted")];
+    if WHICH == RUN_SECTION {
+        out.extend([tsd::pass::FAMILY, "round-attribution"].map(|family| tsd::family_path(run, family)));
+    }
+    out
+}
+
+fn heimdall_files(s: &crate::Settings) -> Vec<std::path::PathBuf> {
+    let run = &s.world.run_dir;
+    let mirror = s.world.wiki.join(super::c::sweep_export_beads::REL);
+    vec![mirror, run.join("world.halted"), run.join("world.draining"), run.join("dwarf")]
+}
+
+fn mail_files(s: &crate::Settings) -> Vec<std::path::PathBuf> {
+    mail_reconcile::watched(&s.world.mail, s.task_config.get(mail_reconcile::READERS_KEY).map_or("", String::as_str))
+}
+
+fn release_files(s: &crate::Settings) -> Vec<std::path::PathBuf> {
+    s.task_config.get("SPIRA_RELEASES").map(std::path::PathBuf::from).into_iter().collect()
+}
+
+fn alarms_files(s: &crate::Settings) -> Vec<std::path::PathBuf> {
+    let run = &s.world.run_dir;
+    let causal_map = incident::intake::spira_home_dir().ok().and_then(|h| h.parent().map(|r| r.join("reconciler/causal-map.toml")));
+    [Some(tsd::family_path(run, "alarm-attempt")), Some(run.join(incident::alarms_pass::OBSERVABILITY_HALT)), causal_map].into_iter().flatten().collect()
+}
 
 /// Wall time in ms, for a runner whose reading is an age (the effect itself runs on the host).
 pub fn now_ms() -> u64 {
@@ -459,6 +492,8 @@ pub mod kit {
         fn persisted(carry: &Self::Carry) -> Self::Carry {
             carry.clone()
         }
+        /// A probe that failed or timed out is asked again a cadence later, for a row with no period of its own.
+        const RETRY_PROBE: bool = false;
         /// The effects that write, among those this task asks for as a `probe`.
         const QUIET: &'static [&'static str] = &[];
         /// The events beyond the kit's own that wake this task, on whatever stream they come.
@@ -474,6 +509,11 @@ pub mod kit {
         }
         /// When the task's tick should run next because an effect it asked for ended with `ok`, given the carry `decide` returned.
         fn due_after_outcome(_cfg: &Cfg, _carry: &Self::Carry, _effect: &str, _ok: bool, _now_ms: u64) -> Option<u64> {
+            None
+        }
+        /// When the task's tick should run next because of what any input showed, given the carry
+        /// `decide` returned: a `Command::Due` beside the input's other commands, or `None`.
+        fn due_on(_cfg: &Cfg, _carry: &Self::Carry, _input: &Input<Self::Snapshot>, _now_ms: u64) -> Option<u64> {
             None
         }
         /// The observe probe's input.
@@ -594,7 +634,7 @@ pub mod kit {
         let Some(asked) = answered_effect(view, ev) else { return vec![] };
         if asked == spec.probe {
             if ev.kind.tag != EFFECT_SUCCEEDED {
-                return vec![];
+                return if T::RETRY_PROBE { vec![Command::Due { at: t.cadence().next(ev.at) }] } else { vec![] };
             }
             let Ok(snap) = serde_json::from_str::<T::Snapshot>(&ev.kind.body) else { return vec![] };
             return run(t, ctx, view, &stream, Input::Observed(snap), ev.at);
@@ -629,6 +669,7 @@ pub mod kit {
                     _ => None,
                 };
                 cmds.extend(due.map(|at| Command::Due { at }));
+                cmds.extend(T::due_on(t.cfg(), &next, &input, now).map(|at| Command::Due { at }));
                 for a in acts {
                     let quiet = T::QUIET.contains(&a.name.as_str());
                     let spec = EffectSpec::keyed(a.name, a.key, a.input, a.deadline_ms);
@@ -642,6 +683,9 @@ pub mod kit {
             }
             Err(why) => {
                 ctx.event().set(&format!("{}.refused", T::SPEC.name), why.as_str());
+                if T::RETRY_PROBE && matches!(input, Input::Observed(_)) {
+                    return vec![Command::Due { at: t.cadence().next(now) }];
+                }
                 vec![]
             }
         }
@@ -781,6 +825,22 @@ pub mod kit {
             crate::tasks::a::kit::assert_boot_matches_an_unstopped_run(make, || handler::<T>(set).registration(), T::SPEC.stream, EventKind::new(T::SPEC.tick, FIRE));
         }
 
+        /// A rig on `T` as its row runs it: no period, the registration's `min_gap_ms` the cadence, the
+        /// engine's sweep on, and the observe probe answered by `answer`; booted.
+        pub fn rig_by_wake<T: Stub>(seed: u64, set: &[(&str, &str)], answer: impl Fn(&str) -> Result<String, String> + Send + Sync + 'static) -> TaskRig {
+            let h = handler::<T>(set);
+            let wake = runtime::Wake { period_ms: None, min_gap_ms: h.cadence().first_ms(), ..Default::default() };
+            let mut r = TaskRig::new(seed, h.registration().with_wake(wake)).unwrap().with_sweep().double(T::SPEC.probe, answer);
+            let (_, stream, kind) = boot::<T>();
+            r.tick(stream, kind).unwrap();
+            r
+        }
+
+        /// Tells the rig the store moved under `key`.
+        pub fn store_moved(rig: &mut TaskRig, rev: u64, key: &str) {
+            rig.deliver(runtime::event::STORE_STREAM, StoreChanged { rev, keys: vec![key.into()], reload: false }.kind()).unwrap();
+        }
+
         /// The times `T`'s probe was asked, in order.
         pub fn fired_at<T: Stub>(rig: &TaskRig) -> Vec<u64> {
             rig.requested().iter().filter(|q| q.name == T::SPEC.probe).map(|q| q.at).collect()
@@ -790,7 +850,8 @@ pub mod kit {
     #[cfg(test)]
     mod tests {
         use super::*;
-        use super::testing::{boots_by_period, fired_at, handler};
+        use super::testing::{self, boots_by_period, fired_at, handler};
+        use crate::tasks::Task;
         use runtime::taskrig::TaskRig;
 
         /// `ReconcileSection` with a row's ask for a `Due` planted on it.
@@ -853,6 +914,80 @@ pub mod kit {
             assert_eq!(fired_at::<Planted>(&r), [0], "the due is not early");
             r.advance(1).unwrap();
             assert_eq!(fired_at::<Planted>(&r), [0, 7_000], "the answer's due ran the tick at its time, before the own-tick timer");
+        }
+
+        fn b_rows() -> Vec<&'static Task> {
+            super::super::TASKS.iter().collect()
+        }
+
+        fn runs(e: &runtime::Engine) -> u64 {
+            e.status().tasks.iter().flat_map(|t| t.runs_by_wake.values()).sum()
+        }
+
+        /// A rig of `row` alone, as production wakes it, whose effects all answer with an empty success.
+        fn row_rig(row: &Task, s: &crate::Settings) -> TaskRig {
+            let mut r = row.effects.iter().fold(TaskRig::new(1, crate::waking(row, s, (row.build)(s))).unwrap().with_sweep(), |r, e| r.double(e, |_| Ok(String::new())));
+            let (_, stream, kind) = (row.boot)();
+            r.tick(stream, kind).unwrap();
+            r
+        }
+
+        #[test_id(twncrnt)]
+        #[test]
+        fn an_idle_hour_of_family_b_runs_none_of_its_observes() {
+            use runtime::Executor;
+            let s = crate::settings::fixture();
+            let rows = b_rows();
+            assert_eq!(rows.len(), 8);
+            let regs: Vec<runtime::Registration> = rows.iter().map(|row| crate::waking(row, &s, (row.build)(&s))).collect();
+            let clock = runtime::ports::VirtualClock::new(0);
+            let changes = std::sync::Arc::new(runtime::changes::ScriptedChanges::default());
+            let mut e = runtime::Engine::open(runtime::MemJournal::new(), std::sync::Arc::new(clock.clone()), regs, 1).unwrap().with_sweep(60_000, changes.clone());
+            changes.set(1);
+            for row in &rows {
+                assert!(row.period.is_none(), "{} still has a period", row.name);
+                let (_, stream, kind) = (row.boot)();
+                e.start(stream, kind);
+            }
+            let mut asked = 0;
+            let answer = |e: &mut runtime::Engine, asked: &mut u64| {
+                for p in e.pending_effects() {
+                    *asked += 1;
+                    e.complete(&p.key, runtime::Outcome::Succeeded(String::new())).unwrap();
+                }
+                e.run_until_idle().unwrap();
+            };
+            e.run_until_idle().unwrap();
+            answer(&mut e, &mut asked);
+            assert!(asked > 0, "the boot ticks asked for nothing, so the quiet below proves nothing");
+            let before = runs(&e);
+            asked = 0;
+            for _ in 0..61 {
+                clock.advance(60_000);
+                e.run_until_idle().unwrap();
+                answer(&mut e, &mut asked);
+            }
+            assert_eq!((asked, runs(&e)), (0, before), "a family b row ran in an idle hour");
+        }
+
+        #[test_id(txeq55t)]
+        #[test]
+        fn every_declared_cause_of_a_family_b_row_wakes_it_once() {
+            let s = crate::settings::fixture();
+            for row in b_rows() {
+                let causes: Vec<(String, bool)> = row.reads.prefixes().iter().map(|p| (format!("{p}x"), false)).chain((row.files)(&s).iter().map(|f| (f.display().to_string(), true))).collect();
+                for (cause, is_file) in causes {
+                    let mut r = row_rig(row, &s);
+                    let before = runs(r.engine());
+                    if is_file {
+                        r.deliver_files(&[&cause]).unwrap();
+                    } else {
+                        testing::store_moved(&mut r, 5, &cause);
+                    }
+                    r.advance((row.cadence_ms)(&s) * 2).unwrap();
+                    assert_eq!(runs(r.engine()) - before, 1, "{}: {cause} must wake the row exactly once", row.name);
+                }
+            }
         }
 
         /// Every family-B and family-C row (both build through this kit) builds from the

@@ -541,4 +541,23 @@ pub fn run(e: &crate::Effects, spec: &runtime::EffectSpec) -> Result<String, Str
 
 const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "incidents", drop: &[] }, runtime::rows::Part::Map { name: "waiting", drop: &[] }];
 
-super::hosted!(IncidentSettle);
+/// What only time settles: an incident whose fixes have all landed but whose detector still
+/// fires (or cannot be read), or whose fix the active release does not yet carry, is looked at
+/// again a cadence later; a write that failed or was lost is asked again then too.
+fn due_on(cfg: &Cfg, _: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> {
+    let cadence_ms = cfg.get(CADENCE_KEY)?.trim().parse::<u64>().ok()? * 1000;
+    let waits = |inc: &Inc| {
+        let landed = !inc.fixes.is_empty() && inc.fixes.iter().all(|f| matches!(f.state.as_str(), "LANDED" | "DROPPED"));
+        let uncarried = inc.fixes.iter().any(|f| f.state == "LANDED" && !matches!(f.landing, Landing::InForce(_)));
+        landed && (uncarried || matches!(inc.detector, Detector::Firing(_) | Detector::Err(_)))
+    };
+    let owed = match input {
+        Input::Observed(s) => s.incidents.iter().any(waits),
+        Input::Outcome { effect, ok: false, .. } => [CLOSE, NOTE, LABEL].contains(&effect.as_str()),
+        Input::Lost(a) => [CLOSE, NOTE, LABEL].contains(&a.name.as_str()),
+        _ => false,
+    };
+    owed.then_some(now_ms + cadence_ms)
+}
+
+super::hosted!(IncidentSettle, extra = { const RETRY_PROBE: bool = true; fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> { due_on(cfg, carry, input, now_ms) } }, failure = super::kit::plain_failure);

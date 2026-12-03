@@ -138,6 +138,8 @@ pub struct Snapshot {
     /// The `spira-lc section snapshot`, parsed by `assemble::Snapshot::parse`.
     pub section_snapshot: serde_json::Value,
     pub lock: LockAnswer,
+    /// The first moment a section's freshness lapses or an intent passes its horizon, which only time brings.
+    pub next_expiry_ms: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -372,7 +374,8 @@ use reconciler_engine::goodput_pass::Socket;
 /// takes the lock.
 pub fn observe(lc: &spira_store::lc_call::LcClient, run_dir: &std::path::Path) -> Result<String, String> {
     let section_snapshot: serde_json::Value = serde_json::from_str(lc.answer(&["section", "snapshot"]).map_err(String::from)?.trim()).map_err(|e| format!("section snapshot answered non-JSON: {e}"))?;
-    serde_json::to_string(&Snapshot { halted: run_dir.join("world.halted").exists(), section_snapshot, lock: LockAnswer::default() }).map_err(|e| e.to_string())
+    let next_expiry_ms = reconciler_engine::assemble::Snapshot::parse(&section_snapshot).ok().and_then(|s| reconciler_engine::assemble::next_expiry_ms(&s, super::now_ms()));
+    serde_json::to_string(&Snapshot { halted: run_dir.join("world.halted").exists(), section_snapshot, lock: LockAnswer::default(), next_expiry_ms }).map_err(|e| e.to_string())
 }
 
 /// The runner of [`LOCK`]: the grant's `{"token"}`, or a failure reading `locked`.
@@ -421,4 +424,14 @@ pub fn release(lc: &spira_store::lc_call::LcClient, input: &str) -> Result<Strin
 
 const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("phase"), runtime::rows::Part::Field("last"), runtime::rows::Part::Field("recorded_at"), runtime::rows::Part::Field("token"), runtime::rows::Part::Field("deadline_at"), runtime::rows::Part::Field("holder"), runtime::rows::Part::Field("halted")];
 
-super::hosted!(ReconcileGoodput);
+/// A pass in flight is due at its deadline, which releases the lock; an idle observe is due when
+/// the snapshot's first freshness or horizon lapses.
+fn due_on(_: &Cfg, carry: &Carry, input: &Input<Snapshot>, _: u64) -> Option<u64> {
+    match (carry.phase, input) {
+        (Phase::Idle, Input::Observed(s)) => s.next_expiry_ms,
+        (Phase::Idle, _) => None,
+        _ => carry.deadline_at,
+    }
+}
+
+super::hosted!(ReconcileGoodput, extra = { const RETRY_PROBE: bool = true; fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> { due_on(cfg, carry, input, now_ms) } }, failure = super::kit::plain_failure);

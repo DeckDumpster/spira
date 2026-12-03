@@ -580,4 +580,25 @@ pub fn attempt(run_dir: &std::path::Path, input: &str) -> Result<String, String>
 
 const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("pages"), runtime::rows::Part::Map { name: "floors", drop: &[] }, runtime::rows::Part::Map { name: "floor_asks", drop: &[] }, runtime::rows::Part::Field("retries"), runtime::rows::Part::Field("knob_inited"), runtime::rows::Part::Field("status")];
 
-super::hosted!(IncidentAlarms, extra = { const QUIET: &'static [&'static str] = &[PUBLISH]; }, failure = super::kit::plain_failure);
+/// What an observe showed that is owed at a time, the earliest of: a page's reminder window
+/// ending, the goodput dead-man's bound passing its owed wake, the Alarms section reaching its
+/// target latency, and, while the dead-man is fresh and a heartbeat url is set, the next ping.
+fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> {
+    use incident::alarms_pass as ap;
+    let Input::Observed(snap) = input else { return None };
+    let secs = |key: &str| cfg.get(key).and_then(|v| v.trim().parse::<u64>().ok());
+    let at_s = |s: u64| s.saturating_add(1) * 1000;
+    let mut due = vec![];
+    due.extend(carry.pages.iter().map(|r| at_s((r.sent.max(0) as u64) + incident::page::REMINDER_S as u64)));
+    if let (false, true, Some(next), Some(bound)) = (snap.observability_halted, snap.goodput.armed, snap.goodput.next_due_ms, secs(DEADMAN_KEY)) {
+        due.push(at_s(next / 1000 + bound));
+        if cfg.get(HEARTBEAT_URL_KEY).is_some_and(|u| !u.trim().is_empty()) && now_ms / 1000 <= next / 1000 + bound {
+            due.extend(secs(CADENCE_KEY).map(|c| now_ms + c * 1000));
+        }
+    }
+    let seen = ap::seen(&snap.section_snapshot);
+    due.push(at_s(ap::republish_at(&seen, now_ms / 1000)));
+    due.into_iter().filter(|at| *at > now_ms).min()
+}
+
+super::hosted!(IncidentAlarms, extra = { const QUIET: &'static [&'static str] = &[PUBLISH]; const RETRY_PROBE: bool = true; fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> { due_on(cfg, carry, input, now_ms) } }, failure = super::kit::plain_failure);

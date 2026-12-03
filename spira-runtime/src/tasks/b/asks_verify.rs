@@ -397,7 +397,16 @@ pub fn run(e: &crate::Effects, spec: &runtime::EffectSpec) -> Result<String, Str
 
 const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "asks", drop: &[] }, runtime::rows::Part::Map { name: "checks", drop: &[] }, runtime::rows::Part::Field("watch")];
 
-super::hosted!(AsksVerify);
+/// An ask that is still open after its check is checked again a cadence later; with none open
+/// nothing is owed.
+fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> {
+    let checked = matches!(input, Input::Outcome { effect, .. } if effect == CHECK);
+    let open = carry.asks.values().any(|p| matches!(p, Phase::Checking | Phase::StillOpen));
+    let cadence_ms = cfg.get(CADENCE_KEY)?.trim().parse::<u64>().ok()? * 1000;
+    (checked && open).then_some(now_ms + cadence_ms)
+}
+
+super::hosted!(AsksVerify, extra = { const RETRY_PROBE: bool = true; fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> { due_on(cfg, carry, input, now_ms) } }, failure = super::kit::plain_failure);
 
 #[cfg(test)]
 mod tests {

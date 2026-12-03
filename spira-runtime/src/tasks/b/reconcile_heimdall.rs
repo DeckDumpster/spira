@@ -525,4 +525,36 @@ pub fn fallback(run_dir: &std::path::Path, input: &str) -> Result<String, String
 
 const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("broker"), runtime::rows::Part::Map { name: "keys", drop: &[] }, runtime::rows::Part::Map { name: "alarms", drop: &[] }];
 
-super::hosted!(ReconcileHeimdall);
+/// What an observe showed that is owed at a time, the earliest of: a debounce still counting
+/// passes, a broker outage unsettled or the store unreachable, each time threshold the readings
+/// would cross (sentinel overdue, mirror unwritten, builder still), and a raised key's refresh.
+fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> {
+    let Input::Observed(snap) = input else { return None };
+    let cadence_ms = cfg.get(CADENCE_KEY).and_then(|v| v.trim().parse::<u64>().ok())? * 1000;
+    let secs = |key: &str| optional(cfg, key).map(|v| v.max(0) as u64);
+    let at_s = |s: u64| s.saturating_add(1) * 1000;
+    let now_s = now_ms / 1000;
+    let mut due = vec![];
+    let counting = carry.keys.values().any(|k| matches!(k.phase, Phase::Seen | Phase::Unseen));
+    let broker_owed = snap.broker != heimdall::broker::Reading::Unchecked && (carry.broker.down_since.is_some() || carry.broker.raised);
+    if counting || broker_owed || !snap.db_reachable {
+        due.push(now_ms + cadence_ms);
+    }
+    if !snap.world_halted && !snap.world_draining {
+        if let (true, Some(next), Some(stale)) = (snap.sentinel.armed, snap.sentinel.next_due_ms, secs("SPIRA_HEIMDALL_PASS_STALE")) {
+            due.push(at_s(next / 1000 + stale));
+        }
+        for still in &snap.stills {
+            due.extend(secs("SPIRA_HEIMDALL_STILL_SECS").map(|limit| at_s((still.since.max(0) as u64) + limit)));
+        }
+    }
+    if let (Some(age), Some(limit)) = (snap.mirror_age_secs, secs("SPIRA_HEIMDALL_MIRROR_STALE")) {
+        due.push(at_s(now_s.saturating_sub(age) + limit));
+    }
+    if let Some(refresh) = secs("SPIRA_HEIMDALL_REFRESH") {
+        due.extend(carry.keys.values().filter(|k| raised(k.phase)).filter_map(|k| k.refreshed.or(k.first)).map(|at| at / 1000 + refresh).map(at_s));
+    }
+    due.into_iter().filter(|at| *at > now_ms).min()
+}
+
+super::hosted!(ReconcileHeimdall, extra = { const RETRY_PROBE: bool = true; fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> { due_on(cfg, carry, input, now_ms) } }, failure = super::kit::plain_failure);
