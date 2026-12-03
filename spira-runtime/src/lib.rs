@@ -44,7 +44,12 @@ pub use settings::Settings;
 /// on its row's plane, with its row's signal effects and the shared ones let through a halt.
 /// `Settings::from_lookup` refuses a table that does not name every task exactly.
 pub fn registrations(s: &Settings) -> Vec<Registration> {
-    modes::apply(tasks::all().map(|t| waking(t, s, (t.build)(s).with_plane(t.plane).with_signal_effects(t.signal).with_signal_effects(tasks::SIGNAL_EFFECTS).with_effects(t.effects))).collect(), &s.task_modes).expect("Settings::from_lookup checked the task modes")
+    modes::apply(tasks::all().map(|t| registration(t, s)).collect(), &s.task_modes).expect("Settings::from_lookup checked the task modes")
+}
+
+/// Row `t`'s registration as `registrations` builds it, before its mode is applied.
+pub fn registration(t: &tasks::Task, s: &Settings) -> Registration {
+    waking(t, s, (t.build)(s).with_plane(t.plane).with_signal_effects(t.signal).with_signal_effects(tasks::SIGNAL_EFFECTS).with_effects(t.effects))
 }
 
 /// `reg` with the wake its row declares: the store prefixes and files it decides from, and its period if its duty is one.
