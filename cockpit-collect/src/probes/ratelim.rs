@@ -144,13 +144,13 @@ static ACCOUNTS: Mutex<Option<Accounts>> = Mutex::new(None);
 
 /// The builder's accounts in list order; a config that cannot be read names none, so every
 /// key is `?` rather than a guess at a default account.
-fn builder_dirs() -> Vec<PathBuf> {
-    let Ok(spec) = spira_config::process::spec() else { return Vec::new() };
+fn builder_dirs(spec: Result<String, String>) -> Vec<PathBuf> {
+    let Ok(spec) = spec else { return Vec::new() };
     spira_config::load(Path::new(&spec)).ok().and_then(|doc| doc.persona.get("builder").map(|p| p.claude_config_dirs())).unwrap_or_default()
 }
 
 pub fn ratelim_keys() -> Kv {
-    let dirs = builder_dirs();
+    let dirs = builder_dirs(spira_config::process::spec());
     if dirs.is_empty() {
         return all_question_marks();
     }
@@ -318,6 +318,36 @@ mod tests {
         let k = pass(&Mutex::new(None), testkit::TempDir::new("ratelim-none").path(), &[], NOW);
         assert_eq!(get(&k, "SP_RATELIM_N"), "0");
         assert_eq!(get(&k, "SP_RATELIM_7D_PCT"), "?");
+    }
+
+    #[test_id(t57noeq)]
+    #[test]
+    fn the_age_counts_from_the_hold_when_a_live_session_held_the_reading_after_its_last_event() {
+        let run = testkit::TempDir::new("ratelim-held-at");
+        let a = Path::new("acc/builder");
+        put(run.path(), a, None, Some((0.17, NOW + DAY)), NOW - 3000);
+        let age = || get(&pass(&Mutex::new(None), run.path(), &[a], NOW), "SP_RATELIM_AGE").to_string();
+        assert_eq!(age(), (NOW - 3000).to_string());
+        claude_usage::hold(run.path(), a, NOW - 100).unwrap();
+        assert_eq!(age(), (NOW - 100).to_string());
+        claude_usage::hold(run.path(), a, NOW - 4000).unwrap();
+        assert_eq!(age(), (NOW - 3000).to_string(), "a hold older than the last event dates nothing");
+    }
+
+    #[test_id(tqhvlju)]
+    #[test]
+    fn the_accounts_are_the_builders_listed_claude_config_dirs_and_an_unreadable_config_lists_none() {
+        let dir = testkit::TempDir::new("ratelim-config");
+        let base = spira_config::process::fixture_toml(dir.path(), &[]);
+        let over = dir.path().join("override.toml");
+        let (one, two, other) = (dir.path().join("acc/one"), dir.path().join("acc/two"), dir.path().join("acc/other"));
+        std::fs::write(&over, format!("[persona.builder]\nclaude_config_dir = [{one:?}, {two:?}]\n[persona.reviewer]\nclaude_config_dir = {other:?}\n")).unwrap();
+        let home = spira_config::resolve::locate_home_for_process().unwrap();
+        let _env = testkit::env(&[("SPIRA_HOME", home.to_str())]);
+        let spec = |files: &[&Path]| files.iter().map(|f| f.to_string_lossy().into_owned()).collect::<Vec<_>>().join(":");
+        assert_eq!(builder_dirs(Ok(spec(&[&base, &over]))), [one, two]);
+        assert!(builder_dirs(Ok(dir.path().join("absent.toml").to_string_lossy().into_owned())).is_empty());
+        assert!(builder_dirs(Err("SPIRA_TOML is not set".into())).is_empty());
     }
 
     /// The history gains a row only on change, so a quiet hour holds at most one: no ETA is

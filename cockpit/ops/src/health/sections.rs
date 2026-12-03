@@ -8,6 +8,7 @@
 use super::colors::*;
 use super::fmt::*;
 use super::model::Snapshot;
+use crate::lctui::visible_len;
 
 pub const MAX_SECTION_ROWS: i64 = 20;
 pub const MAX_NEXT_ROWS: i64 = 5;
@@ -322,20 +323,6 @@ pub fn tokens_section(snap: &Snapshot, cols: i64, extra: &TokensExtra) -> Vec<St
 
     out.extend(win_lines(snap, cols));
     out
-}
-
-fn visible_len(s: &str) -> usize {
-    let mut n = 0;
-    let mut in_escape = false;
-    for c in s.chars() {
-        match (in_escape, c) {
-            (_, '\x1b') => in_escape = true,
-            (true, 'm') => in_escape = false,
-            (false, _) => n += 1,
-            _ => {}
-        }
-    }
-    n
 }
 
 /// One account's windows as the pane shows them.

@@ -811,8 +811,8 @@ mod tests {
         assert!(publish(dir.path(), Path::new(""), "../x", "").is_err());
     }
 
-    /// The weekly ETA is computed from the history: a row appended because it moved would
-    /// move it again, and an idle box would write for as long as the estimate had a value.
+    /// A row is appended only for a change of its own columns: a derived value that moved is
+    /// not one, or an idle box would write for as long as the value kept moving.
     #[test_id(tc9tk80)]
     #[test]
     fn a_publish_appends_a_history_row_only_when_one_of_the_rows_own_values_changed() {
@@ -820,10 +820,10 @@ mod tests {
         let run = testkit::TempDir::new("hist-own-values");
         let rows = || std::fs::read_to_string(run.path().join("cockpit-history.csv")).unwrap().lines().count() - 1;
         let publish = |kv: &str| publish(run.path(), Path::new(""), "60s", kv).unwrap();
-        publish("SP_RATELIM_7D=0.150\nSP_RATELIM_7D_ETA=?\n");
-        publish("SP_RATELIM_7D=0.150\nSP_RATELIM_7D_ETA=1800\n");
-        assert_eq!(rows(), 1, "an estimate moved and no column of the row did");
-        publish("SP_RATELIM_7D=0.160\nSP_RATELIM_7D_ETA=1800\n");
+        publish("SP_TOK_WIN=150\nSP_TOK_WINDOW_H=?\n");
+        publish("SP_TOK_WIN=150\nSP_TOK_WINDOW_H=1800\n");
+        assert_eq!(rows(), 1, "a key moved and no column of the row did");
+        publish("SP_TOK_WIN=160\nSP_TOK_WINDOW_H=1800\n");
         assert_eq!(rows(), 2);
     }
 
