@@ -118,6 +118,8 @@ pub async fn run(declared: &[PathBuf], watch: Box<dyn Watch>, tx: mpsc::Sender<S
     run_on(declared, watch, tx, &Real).await
 }
 
+/// [`run`] on `disk`. Rebuilds the placement table for an overflow, a nameless event, or a
+/// directory entry created, deleted or renamed at a declared path or one of its ancestors.
 async fn run_on(declared: &[PathBuf], watch: Box<dyn Watch>, tx: mpsc::Sender<Submit>, disk: &dyn Disk) {
     let watch: Shared = Arc::new(tokio::sync::Mutex::new(watch));
     let mut placed = watching(declared, disk);
@@ -311,7 +313,7 @@ mod tests {
         let dir = testkit::TempDir::new("files-source-cost");
         let d = dir.path().join("d");
         std::fs::create_dir_all(&d).unwrap();
-        let f = d.join("../f.json");
+        let f = dir.path().join("f.json");
         std::fs::write(&f, "x").unwrap();
         let counting = Arc::new(Counting(Default::default()));
         let (mut rx, running) = start(vec![d.clone(), f.clone()], &[&d, dir.path()], counting.clone());
@@ -321,7 +323,7 @@ mod tests {
         let want = |p: &Path| vec![p.to_string_lossy().into_owned()];
         std::fs::write(&f, "y").unwrap();
         assert_eq!(next_paths(&mut rx, "the in-place write").await, want(&f));
-        let tmp = d.join("../f.json.tmp");
+        let tmp = dir.path().join("f.json.tmp");
         std::fs::write(&tmp, "z").unwrap();
         std::fs::rename(&tmp, &f).unwrap();
         assert_eq!(next_paths(&mut rx, "the rename").await, want(&f));
