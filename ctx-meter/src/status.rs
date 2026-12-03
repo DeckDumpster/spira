@@ -10,12 +10,8 @@ use serde::{Deserialize, Serialize};
 use crate::files::write_by_rename;
 use crate::{archivist, archivist_segment, growth, transcript, Config};
 
-/// Seconds the cockpit writer may go without firing before its in-flight segment is unknown.
+/// Seconds the cockpit writer's earliest owed wake may be overdue before its in-flight segment is unknown.
 pub const STALE_SECS: i64 = 60;
-
-/// Seconds a status file may go untouched before the refresh prints plain client figures. An
-/// unchanged one is touched once a minute, so this spans two touches and a pass.
-pub const FILE_STALE_SECS: i64 = 150;
 
 static LOCK: Mutex<()> = Mutex::new(());
 
@@ -111,7 +107,7 @@ pub fn put_status(path: &Path, s: &Status) -> Wrote {
 /// `?inflight`). The snapshot is written only on a change, so its own age says nothing.
 pub fn inflight_now(cfg: &Config, now: i64) -> String {
     let reply = (!cfg.scheduler_socket.as_os_str().is_empty()).then(|| spira_config::scheduler_link::call(&cfg.scheduler_socket, &["scheduler", "status"]).ok()).flatten();
-    if spira_config::scheduler_link::cockpit_writer_age(reply.as_deref(), now).is_none_or(|a| a > STALE_SECS) {
+    if spira_config::scheduler_link::cockpit_writer_overdue(reply.as_deref(), now).is_none_or(|a| a > STALE_SECS) {
         return String::new();
     }
     let Ok(bytes) = std::fs::read(cfg.run.join("cockpit.env")) else { return String::new() };

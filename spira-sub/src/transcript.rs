@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 pub const SERVER: &str = "plugin:spira-sub:spira-sub";
 
 /// The record `session-hook` keeps in the run directory.
-const RECORD: &str = "concierge-session";
+pub const RECORD: &str = "concierge-session";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {

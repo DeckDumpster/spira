@@ -225,7 +225,7 @@ fn merged_tiers(dir: &Path) -> Vec<(String, String)> {
 /// Writes tier `tier`'s merged `Kv` (raw `KEY=value` lines) and merges every tier's into
 /// `run/cockpit.env`, quoted as the supervisor's merge quoted it, plus `SP_WRITER` and
 /// `SP_COLLECTOR_REV`; then appends the history row if one of its values changed, and
-/// [`keep_status_alive`]. Answers the snapshot's path.
+/// [`apply_inflight`]. Answers the snapshot's path.
 pub fn publish(run_dir: &Path, status_root: &Path, tier: &str, kv_text: &str) -> Result<String, String> {
     if tier.is_empty() || tier.contains('/') {
         return Err(format!("not a tier name: {tier:?}"));
@@ -244,7 +244,7 @@ pub fn publish(run_dir: &Path, status_root: &Path, tier: &str, kv_text: &str) ->
     let snap = run_dir.join("cockpit.env");
     let before = snap.is_file().then(|| history_values(&snap));
     write_atomic(&snap, &out)?;
-    keep_status_alive(run_dir, status_root);
+    apply_inflight(run_dir, status_root);
     if before != Some(history_values(&snap)) {
         append_history(run_dir);
     }
@@ -276,17 +276,10 @@ fn status_files(status_root: &Path) -> StatusFiles {
     files
 }
 
-/// How often an unchanged status file is touched, which is what the status line reads as its
-/// writer being alive.
-fn touch_every() -> Duration {
-    Duration::from_secs(spira_config::process::cfg_parse("SPIRA_RUNTIME_COCKPIT_TIER_60S_SECS").unwrap_or(60))
-}
-
 /// Sets the published in-flight segment on every status line file under `status_root` (none
-/// when empty). It runs on every pass and reads or writes a file only when the segment or a
-/// status file moved, or one has gone untouched for [`touch_every`]. The segment is the last
-/// publish's, held in memory; the tier files are read only before this process's first one.
-pub fn keep_status_alive(run_dir: &Path, status_root: &Path) {
+/// when empty), when the segment or a status file moved since it last did. The segment is the
+/// last publish's, held in memory; the tier files are read only before this process's first one.
+pub fn apply_inflight(run_dir: &Path, status_root: &Path) {
     static APPLIED: Mutex<BTreeMap<PathBuf, (String, StatusFiles)>> = Mutex::new(BTreeMap::new());
     if status_root.as_os_str().is_empty() {
         return;
@@ -303,10 +296,8 @@ pub fn keep_status_alive(run_dir: &Path, status_root: &Path) {
         }
     };
     let mut applied = APPLIED.lock().unwrap_or_else(|p| p.into_inner());
-    let every = touch_every();
     let files = status_files(status_root);
-    let fresh = |at: &std::time::SystemTime| at.elapsed().map_or(true, |age| age < every);
-    if applied.get(status_root).is_some_and(|(was, then)| *was == seg && *then == files) && files.iter().all(|f| fresh(&f.3)) {
+    if applied.get(status_root).is_some_and(|(was, then)| *was == seg && *then == files) {
         return;
     }
     ctx_meter::status::set_inflight(status_root, &seg);
@@ -850,7 +841,7 @@ mod tests {
 
     #[test_id(tbrg734)]
     #[test]
-    fn a_changed_inflight_segment_rewrites_each_status_once_and_an_unchanged_one_only_touches() {
+    fn a_changed_inflight_segment_rewrites_each_status_once_and_an_unchanged_one_leaves_the_file_alone() {
         let dir = testkit::TempDir::new("tiers-status");
         let status = dir.path().join("rt");
         std::fs::create_dir_all(status_dir(&status)).unwrap();
@@ -863,10 +854,9 @@ mod tests {
         assert_ne!(second, first, "a new segment replaces the file");
         assert_eq!(read_status(&file).unwrap().inflight, "2 in flight");
 
-        let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
-        std::fs::File::open(&file).unwrap().set_modified(old).unwrap();
+        let applied = std::fs::metadata(&file).unwrap().modified().unwrap();
         publish(dir.path(), &status, "cockpit-tier-5s", "SP_INFLIGHT_SEG=2 in flight\nSP_AT=9\n").unwrap();
         assert_eq!(ino(&file), second, "the same segment keeps the file");
-        assert_ne!(std::fs::metadata(&file).unwrap().modified().unwrap(), old, "and says the writer is alive");
+        assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), applied, "and no age is kept up for the status line to read");
     }
 }

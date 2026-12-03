@@ -59,8 +59,16 @@ pub struct Inputs(DefaultHasher, Option<Vec<PathBuf>>);
 
 impl Inputs {
     /// Inputs that keep the path of each file, directory and ref they are given, for what wakes a reader.
-    fn recording() -> Inputs {
+    pub fn recording() -> Inputs {
         Inputs(DefaultHasher::new(), Some(vec![]))
+    }
+
+    /// The paths a recording kept, each once.
+    pub fn into_paths(self) -> Vec<PathBuf> {
+        let mut all = self.1.unwrap_or_default();
+        all.sort();
+        all.dedup();
+        all
     }
 
     fn note(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
@@ -182,7 +190,7 @@ pub fn watched_paths(names: &[&str]) -> Vec<PathBuf> {
         .iter()
         .flat_map(|name| {
             let mut i = Inputs::recording();
-            gather(name, &mut i).map(|()| i.1.unwrap_or_default()).unwrap_or_default()
+            gather(name, &mut i).map(|()| i.into_paths()).unwrap_or_default()
         })
         .collect();
     all.sort();
