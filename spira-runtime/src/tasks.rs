@@ -576,17 +576,43 @@ mod tests {
         assert_eq!(base.plane_of(units::UNIT_START), runtime::Plane::Work, "inbox.notify's unit starts stay on Work");
     }
 
+    /// `reg` booted under the engine's sweep as production wakes it, its effects answered empty, and an hour of virtual time gone by.
+    fn an_hour_of_a_period_less_row(reg: Registration, effects: &[&str], stream: &str, boot: EventKind) -> TaskRig {
+        let mut rig = TaskRig::new(1, reg).unwrap().with_sweep();
+        for effect in effects {
+            rig = rig.double(effect, |_| Ok(String::new()));
+        }
+        rig.tick(stream, boot).unwrap();
+        rig.advance(HOUR_MS).unwrap();
+        rig
+    }
+
+    fn timer_runs(rig: &TaskRig) -> u64 {
+        rig.engine().status().tasks[0].runs_by_wake.get("timer").copied().unwrap_or(0)
+    }
+
+    const HOUR_MS: u64 = 3_600_000;
+
     #[test_id(tvi4d89)]
     #[test]
-    fn every_row_boots_arms_its_cadence_and_asks_only_for_declared_effects() {
+    fn every_row_boots_arms_its_period_and_asks_only_for_declared_effects() {
         let s = crate::settings::fixture();
         let mut jittered = Vec::new();
         for t in all() {
-            let mut rig = TaskRig::new(1, (t.build)(&s)).unwrap();
             let (_, stream, kind) = (t.boot)();
+            let Some(period) = t.period.map(|p| p(&s)) else {
+                let rig = an_hour_of_a_period_less_row(crate::waking(t, &s, (t.build)(&s)), t.effects, stream, kind);
+                let by_time = timer_runs(&rig);
+                assert_eq!(by_time, 0, "{}: a row with no period ticked {by_time} times because time passed", t.name);
+                for q in rig.requested() {
+                    assert!(t.effects.contains(&q.name.as_str()), "{} asked for {} which its row does not declare", t.name, q.name);
+                }
+                continue;
+            };
+            let mut rig = TaskRig::new(1, (t.build)(&s)).unwrap();
             rig.tick(stream, kind).unwrap();
             let next = rig.engine().next_timer_at();
-            let first = if t.name == g::concierge_ensure::NAME { g::concierge_ensure::FIRST_TICK_MS } else { (t.cadence_ms)(&s) };
+            let first = if t.name == g::concierge_ensure::NAME { g::concierge_ensure::FIRST_TICK_MS } else { period };
             let jitter_ms = t.keys.iter().flat_map(|ks| ks.iter()).filter(|k| k.ends_with("_JITTER_SECS")).filter_map(|k| s.task_config.get(*k)).filter_map(|v| v.trim().parse::<u64>().ok()).max().unwrap_or(0) * 1000;
             let armed = next.unwrap_or_else(|| panic!("{}: the boot tick armed no next tick", t.name));
             assert!((first..first + jitter_ms.max(1)).contains(&armed), "{}: the boot tick must arm the next one in [{first}, {first} + {jitter_ms} ms), got {armed}", t.name);
@@ -597,9 +623,32 @@ mod tests {
                 assert!(t.effects.contains(&q.name.as_str()), "{} asked for {} which its row does not declare", t.name, q.name);
             }
         }
-        for name in ["hel.sweep", "hel.reap_terminal"] {
+        for name in ["hel.sweep", "hel.reap_terminal"].into_iter().filter(|n| all().any(|t| t.name == *n && t.period.is_some())) {
             assert!(jittered.contains(&name), "{name}: a task declaring a jitter key must fire off its slot at a non-zero jitter; jittered: {jittered:?}");
         }
+    }
+
+    /// Plants an offender so the check above can be believed when it is silent: a row with no
+    /// period whose boot tick arms a timer under another tag, which the engine does not drop.
+    #[test_id(taebiku)]
+    #[test]
+    fn a_row_with_no_period_that_arms_a_timer_of_its_own_is_caught_and_one_that_does_not_is_not() {
+        use runtime::{Command, Ctx, Event, EventKind, EventKindTag, Handler, Projection, Registration};
+        struct Planted(bool);
+        impl Handler for Planted {
+            fn interests(&self) -> &[EventKindTag] {
+                &["planted", "planted.later"]
+            }
+            fn handle(&self, _: &Ctx, _: &Projection, ev: &Event) -> Vec<Command> {
+                let own = Command::Timer { at: ev.at + 60_000, kind: EventKind::new("planted", "") };
+                let side = Command::Timer { at: ev.at + 60_000, kind: EventKind::new("planted.later", "") };
+                vec![if self.0 { side } else { own }]
+            }
+        }
+        let wake = runtime::Wake { period_ms: None, ..Default::default() };
+        let by_time = |side_door| timer_runs(&an_hour_of_a_period_less_row(Registration::new("planted", Planted(side_door)).with_wake(wake.clone()), &[], "planted", EventKind::new("planted", "")));
+        assert!(by_time(true) > 0, "a timer under another tag still ticks a row with no period");
+        assert_eq!(by_time(false), 0, "the engine drops a row's own-tick timer when it has no period");
     }
 
     /// A task whose effect times out asks the world before it asks again: a retry on timeout
@@ -633,7 +682,7 @@ mod tests {
             let mut rig = TaskRig::new(1, (t.build)(&s)).unwrap().timing_out();
             let (_, stream, kind) = (t.boot)();
             rig.tick(stream, kind).unwrap();
-            rig.advance(3 * (t.cadence_ms)(&s)).unwrap();
+            rig.advance(HOUR_MS).unwrap();
             assert_eq!(retries_without_observing(rig.requested()), Vec::<String>::new(), "{} retried an act after it timed out, without observing first", t.name);
             acts += rig.requested().iter().filter(|r| r.journaled).count();
         }
