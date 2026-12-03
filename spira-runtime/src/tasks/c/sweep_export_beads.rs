@@ -136,7 +136,8 @@ pub const TOUCH: &str = "sweep.export_beads.touch";
 pub const EFFECTS: &[&str] = &[OBSERVE, WRITE, COMMIT, PUBLISH, TOUCH];
 
 pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_SWEEP_EXPORT_BEADS_SECS";
-pub const KEYS: &[&str] = &[CADENCE_KEY, "SPIRA_WIKI", "SPIRA_EXPORT_GIT_RETRY_WAIT"];
+pub use crate::tasks::b::reconcile_heimdall::MIRROR_STALE_KEY;
+pub const KEYS: &[&str] = &[CADENCE_KEY, "SPIRA_WIKI", "SPIRA_EXPORT_GIT_RETRY_WAIT", MIRROR_STALE_KEY];
 
 pub const SPEC: Spec = Spec { name: NAME, stream: STREAM, tick: TICK, state: STATE, probe: OBSERVE, probe_deadline_ms: 300_000, cadence_key: CADENCE_KEY, calendar: false, effects: EFFECTS, keys: KEYS, probe_input_key: None, jitter_key: None };
 
@@ -866,10 +867,10 @@ crate::tasks::b::hosted!(
         fn probe_input(_cfg: &Cfg, carry: &Carry) -> String {
             cursor_input(carry)
         }
-        fn resume_at(carry: &Carry, cadence: &Cadence, now_ms: u64) -> Option<u64> {
-            let published = carry.published_at.filter(|_| carry.phase == Phase::Published)?;
-            // The cap holds when the wall clock stepped back past the recorded pass.
-            Some(cadence.next(published).min(cadence.next(now_ms)))
+        /// The touch keeps heimdall's `mirror-stale` quiet, so a pass runs again a tenth of the threshold before it would lapse.
+        fn due_after(cfg: &Cfg, _carry: &Carry, snapshot: &Snapshot, now_ms: u64) -> Option<u64> {
+            let stale_s = cfg.get(MIRROR_STALE_KEY)?.trim().parse::<u64>().ok().filter(|s| *s > 0)?;
+            (!snapshot.disabled && snapshot.refused.is_none()).then_some(now_ms + stale_s * 900)
         }
     },
     failure = crate::tasks::b::kit::plain_failure

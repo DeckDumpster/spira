@@ -329,18 +329,14 @@ fn restarted(r: &mut TaskRig) {
     r.tick(stream, kind).unwrap();
 }
 
-#[test_id(txei7w1)]
+#[test_id(tlixl68)]
 #[test]
-fn a_restart_after_a_published_pass_waits_for_the_cadence() {
-    const P: u64 = 5_000;
-    let mut r = published_at(P);
+fn a_restart_after_a_published_pass_observes_at_once_because_the_due_it_armed_is_lost() {
+    let mut r = published_at(5_000);
     r.advance(3_600_000).unwrap();
-    let mark = r.requested().len();
+    let (mark, now) = (r.requested().len(), r.now());
     restarted(&mut r);
-    assert_eq!(r.requested()[mark..], [], "a restart inside the cadence asks for nothing");
-    assert_eq!(r.engine().next_timer_at(), Some(P + TICK));
-    r.advance(P + TICK - r.now()).unwrap();
-    assert_eq!(r.requested()[mark..].iter().filter(|q| q.name == task::OBSERVE).count(), 1);
+    assert!(r.requested()[mark..].iter().any(|q| q.name == task::OBSERVE && q.at == now), "{:?}", &r.requested()[mark..]);
 }
 
 #[test_id(tgzd7i8)]
@@ -378,16 +374,14 @@ fn a_pass_left_unfinished_after_an_earlier_publish_probes_at_once() {
     assert!(r.requested()[mark..].iter().any(|q| q.name == task::OBSERVE && q.at == now), "{:?}", &r.requested()[mark..]);
 }
 
-#[test_id(to9lba0)]
+#[test_id(twfc9aw)]
 #[test]
-fn a_restart_with_a_recorded_pass_in_the_future_waits_at_most_one_cadence() {
+fn a_restart_after_the_wall_clock_stepped_back_past_the_recorded_pass_observes_at_once() {
     let mut r = published_at(3 * TICK);
-    // The wall clock stepped back across the restart.
     r.clock = runtime::ports::VirtualClock::new(1_000);
     let mark = r.requested().len();
     restarted(&mut r);
-    assert_eq!(r.requested()[mark..], []);
-    assert_eq!(r.engine().next_timer_at(), Some(1_000 + TICK));
+    assert!(r.requested()[mark..].iter().any(|q| q.name == task::OBSERVE && q.at == 1_000), "{:?}", &r.requested()[mark..]);
 }
 
 fn lc_double() -> spira_store::lc_call::LcClient {

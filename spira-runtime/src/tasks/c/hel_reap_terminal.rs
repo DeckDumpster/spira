@@ -264,6 +264,23 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
     }
 }
 
+/// What the observe reads off the disk: the halt stamp and the worktree root.
+pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
+    vec![s.world.run_dir.join("world.halted"), s.world.run_dir.join("worktree")]
+}
+
+/// The earliest moment an entry the pass kept stops being kept: a row-less one when it passes the scratch
+/// age, and an entry a keep marker or holder record holds, looked at again a cadence on.
+pub fn due(cfg: &Cfg, snap: &Snapshot, now_ms: u64) -> Option<u64> {
+    let max_age = max_age(cfg).ok()?.as_secs();
+    if snap.halted || !snap.rows_ok {
+        return None;
+    }
+    let ageing = snap.entries.iter().filter(|e| e.held.is_none() && !e.name.starts_with('.') && !snap.rows.contains_key(&e.name) && e.age_secs < max_age).map(|e| now_ms + (max_age - e.age_secs) * 1000);
+    let held = snap.entries.iter().any(|e| e.held.is_some()).then(|| crate::tasks::b::kit::first_cadence_ms(cfg, &SPEC).map(|gap| now_ms + gap)).flatten();
+    ageing.chain(held).min()
+}
+
 /// The runner of [`OBSERVE`]: one lifecycle `list` over the socket (an empty or failed list
 /// refuses the pass), `hel::terminal::scan` in-process, and the world's halt stamp.
 pub fn observe(real: &hel::real::Real, lc: &spira_store::lc_call::LcClient) -> Result<String, String> {
@@ -335,4 +352,12 @@ pub fn prune(real: &hel::real::Real, root: &str) -> Result<String, String> {
 
 const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("phase"), runtime::rows::Part::Field("last_fired"), runtime::rows::Part::Field("open"), runtime::rows::Part::Map { name: "roots", drop: &[] }, runtime::rows::Part::Field("prune")];
 
-crate::tasks::b::hosted!(HelReapTerminal);
+crate::tasks::b::hosted!(
+    HelReapTerminal,
+    catch_up = crate::tasks::b::kit::catch_up_always,
+    extra = {
+        fn due_after(cfg: &Cfg, _carry: &Carry, snapshot: &Snapshot, now_ms: u64) -> Option<u64> {
+            due(cfg, snapshot, now_ms)
+        }
+    }
+);

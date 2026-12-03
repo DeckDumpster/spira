@@ -100,6 +100,24 @@ pub fn land_ref_files(s: &Settings) -> Vec<std::path::PathBuf> {
     land_ref_files_in(&s.world.repo_map, &spira_config::repos::Registry::from_env(std::env::vars().collect(), &home))
 }
 
+/// Each registered repository's `<common>/worktrees`: an entry made or removed there is a tree made or gone.
+pub fn worktree_dirs(_: &Settings) -> Vec<std::path::PathBuf> {
+    let Ok(home) = spira_config::resolve::locate_home_for_process() else { return vec![] };
+    worktree_dirs_in(&spira_config::repos::Registry::from_env(std::env::vars().collect(), &home))
+}
+
+fn worktree_dirs_in(reg: &spira_config::repos::Registry) -> Vec<std::path::PathBuf> {
+    let mut dirs: Vec<std::path::PathBuf> = vec![];
+    for root in reg.all().into_iter().filter_map(|name| reg.root(&name)) {
+        let Some((_, common)) = spira_config::git_refs::git_dirs(std::path::Path::new(&root)) else { continue };
+        let dir = common.join("worktrees");
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    dirs
+}
+
 fn land_ref_files_in(map: &std::path::Path, reg: &spira_config::repos::Registry) -> Vec<std::path::PathBuf> {
     let mut files = vec![map.to_path_buf()];
     for name in reg.all() {

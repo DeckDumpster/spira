@@ -105,6 +105,17 @@ fn ask(kind: &str, effect: &str, dir: &str, q: &Queue, asked: Option<u64>, now_m
     (Some(now_ms), Some(Act { name: effect.into(), key: format!("lc.ship/{kind}/{}/{now_ms}", q.oldest), input: dir.into(), deadline_ms: DRAIN_DEADLINE_MS, probe: true }))
 }
 
+/// The staging queues the observe reads: a drain is staged by renaming a file into one.
+pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
+    let dir = ship::dir_at(s.task_config.get(DIR_KEY).cloned(), &s.world.run_dir).join("queue");
+    [REVLOG, SNAPSHOT, SUM].iter().map(|k| dir.join(k)).collect()
+}
+
+/// Whether the tick must run again on its own: when an in-flight drain's deadline passes.
+pub fn due(carry: &Carry) -> Option<u64> {
+    [carry.revlog, carry.snapshot].into_iter().flatten().map(|at| at + DRAIN_DEADLINE_MS).min()
+}
+
 pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Decision<Carry> {
     match input {
         Input::Fire => Ok((carry.clone(), vec![])),
@@ -191,4 +202,16 @@ pub fn check_credentials(mode: runtime::Mode, url: &str, lookup: impl Fn(&str) -
 
 const ROW_PARTS: &[runtime::rows::Part] = &[];
 
-crate::tasks::b::hosted!(LcShip, off_journal);
+crate::tasks::b::hosted!(
+    LcShip,
+    off_journal,
+    extra = {
+        fn due_after(_cfg: &Cfg, carry: &Carry, _snapshot: &Snapshot, _now_ms: u64) -> Option<u64> {
+            due(carry)
+        }
+        fn due_after_outcome(cfg: &Cfg, _carry: &Carry, effect: &str, ok: bool, now_ms: u64) -> Option<u64> {
+            let retry = cfg.get(CADENCE_KEY)?.trim().parse::<u64>().ok()? * 1000;
+            (!ok && effect != OBSERVE).then_some(now_ms + retry)
+        }
+    }
+);

@@ -248,6 +248,45 @@ pub fn world(run: &std::path::Path, release: &str, lc: &spira_store::lc_call::Lc
     Ok(hel::real::Real::minimal(home, run.to_path_buf(), None).with_lc(lc.clone()))
 }
 
+/// What the observe reads off the disk: the halt stamp, each repository's worktree directory and its land refs, which a merge moves.
+pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
+    let mut files = vec![s.world.run_dir.join("world.halted")];
+    files.extend(crate::tasks::worktree_dirs(s));
+    files.extend(crate::tasks::land_ref_files(s));
+    files
+}
+
+/// The earliest moment a tree the pass kept becomes removable: the end of its idle window, or the merged grace
+/// at which its merge can first be judged; a tree a holder holds is looked at again a cadence on.
+pub fn due(cfg: &Cfg, snap: &Snapshot, now_ms: u64) -> Option<u64> {
+    let window = idle_secs(cfg).ok()?;
+    if snap.halted {
+        return None;
+    }
+    let mut due = None::<u64>;
+    let mut at = |secs: u64| due = Some(due.map_or(now_ms + secs * 1000, |d| d.min(now_ms + secs * 1000)));
+    for t in snap.repos.iter().flat_map(|r| r.worktrees.iter()) {
+        if t.holder.is_some() {
+            if let Some(gap) = crate::tasks::b::kit::first_cadence_ms(cfg, &SPEC) {
+                at(gap / 1000);
+            }
+            continue;
+        }
+        if t.bead_state.as_deref().map(finished_as).is_some_and(|s| matches!(s, "closed" | "LANDED" | "DROPPED")) {
+            continue;
+        }
+        let window = if t.bead_state.is_none() { window.min(UNBEADED_IDLE_SECS) } else { window };
+        if t.idle_secs < window {
+            at(window - t.idle_secs);
+        }
+        // A merge is first judged once the tree has idled the grace.
+        if !t.branch.is_empty() && t.idle_secs < MERGED_GRACE_SECS {
+            at(MERGED_GRACE_SECS - t.idle_secs);
+        }
+    }
+    due
+}
+
 /// The runner of [`OBSERVE`]: `hel::stale::scan` in-process, with each tree's lifecycle row
 /// (the held projection's rows) as its state, and the world's halt stamp. Git is asked whether
 /// a branch is merged only for an undecided tree, with one merged read per land ref.
@@ -313,4 +352,12 @@ pub fn prune(real: &hel::real::Real) -> Result<String, String> {
 
 const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("phase")];
 
-crate::tasks::b::hosted!(HelReapStale);
+crate::tasks::b::hosted!(
+    HelReapStale,
+    catch_up = crate::tasks::b::kit::no_catch_up,
+    extra = {
+        fn due_after(cfg: &Cfg, _carry: &Carry, snapshot: &Snapshot, now_ms: u64) -> Option<u64> {
+            due(cfg, snapshot, now_ms)
+        }
+    }
+);

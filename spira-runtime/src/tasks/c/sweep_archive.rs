@@ -165,6 +165,8 @@ pub struct Carry {
     /// Stores of the pass not yet requested: one is issued per completed store, so the host pool never holds the pass.
     pub queue: Vec<Store>,
     pub index: Index,
+    /// The pass named fewer transcripts than were unstored: the rest wait for this one to end.
+    pub more: bool,
 }
 
 pub struct SweepArchive {
@@ -213,6 +215,7 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
                 }
                 next.queue.push(Store { rel: src.rel.clone(), size: src.size, mtime: src.mtime });
             }
+            next.more = s.sources.iter().filter(|src| !s.index.get(&src.rel).is_some_and(|r| r.bytes == src.size && r.mtime == src.mtime && r.body_exists)).count() > next.queue.len();
             next.queue.reverse();
             let acts = next_store(&mut next)?.into_iter().collect();
             Ok((next, acts))
@@ -961,9 +964,34 @@ pub fn store(p: &archive::Paths, proc: &dyn runtime::ports::Proc, input: &str) -
     archive::store(p, proc, &job, now)
 }
 
+/// The transcript directories and each one's subdirectories at build: a session closing writes its file there.
+pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
+    let get = |k: &str| s.task_config.get(k).cloned().ok_or_else(|| format!("{k} is not in the settings"));
+    let Ok(spec) = spira_config::process::spec() else { return vec![] };
+    let Ok(p) = paths(&get, &std::env::home_dir().unwrap_or_default(), &spec) else { return vec![] };
+    let mut files = vec![];
+    for root in std::iter::once(p.projects).chain(p.extra.into_iter().map(|(_, root)| root)) {
+        let subdirs = std::fs::read_dir(&root).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect::<Vec<_>>();
+        files.push(root);
+        files.extend(subdirs);
+    }
+    files
+}
+
 const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "rels", drop: &[] }, runtime::rows::Part::Field("queue"), runtime::rows::Part::Field("index")];
 
-crate::tasks::b::hosted!(SweepArchive);
+crate::tasks::b::hosted!(
+    SweepArchive,
+    catch_up = crate::tasks::b::kit::no_catch_up,
+    extra = {
+        fn persisted(carry: &Carry) -> Carry {
+            Carry { more: false, ..carry.clone() }
+        }
+        fn due_after_outcome(_cfg: &Cfg, carry: &Carry, effect: &str, ok: bool, now_ms: u64) -> Option<u64> {
+            (effect == INDEX && ok && carry.more).then_some(now_ms)
+        }
+    }
+);
 
 #[cfg(test)]
 mod tests {

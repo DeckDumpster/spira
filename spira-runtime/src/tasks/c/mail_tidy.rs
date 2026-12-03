@@ -235,6 +235,26 @@ pub fn observe(lc: &spira_store::lc_call::LcClient, mailbox: &str, now: u64) -> 
     read().unwrap_or_else(|e| Snapshot { error: Some(e), now, ..Snapshot::default() })
 }
 
+/// The mailbox's directories and the mail root, so a message arriving, moving or leaving wakes the pass.
+pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
+    let root = std::path::PathBuf::from(s.task_config.get("SPIRA_MAIL").cloned().unwrap_or_default());
+    let boxdir = root.join(s.task_config.get(MAILBOX_KEY).cloned().unwrap_or_default());
+    vec![root, boxdir.join("new"), boxdir.join("cur")]
+}
+
+/// When the first message the snapshot keeps for its age stops being kept for it: the earliest
+/// `mtime + fresh window` of an unread message, or `mtime + URGENT_MAX_S` of an urgent one.
+pub fn due(cfg: &Cfg, snap: &Snapshot, now_ms: u64) -> Option<u64> {
+    let fresh_s: u64 = cfg.get(FRESH_KEY)?.trim().parse().ok()?;
+    snap.messages
+        .iter()
+        .flat_map(|m| [m.unread.then_some(m.mtime + fresh_s), m.urgent.then_some(m.mtime + URGENT_MAX_S)])
+        .flatten()
+        .filter(|at| *at > snap.now)
+        .min()
+        .map(|at| now_ms + (at - snap.now) * 1000)
+}
+
 /// The wall clock in seconds, the age every message is measured against.
 pub fn wall_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
@@ -249,4 +269,12 @@ pub fn archive(input: &str) -> Result<String, String> {
 
 const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("phase")];
 
-crate::tasks::b::hosted!(MailTidy);
+crate::tasks::b::hosted!(
+    MailTidy,
+    catch_up = crate::tasks::b::kit::no_catch_up,
+    extra = {
+        fn due_after(cfg: &Cfg, _carry: &Carry, snapshot: &Snapshot, now_ms: u64) -> Option<u64> {
+            due(cfg, snapshot, now_ms)
+        }
+    }
+);

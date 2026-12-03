@@ -381,6 +381,22 @@ pub fn with_wiki(mut repos: Vec<Repo>, wiki: &str) -> Vec<Repo> {
     repos
 }
 
+/// What the observe reads off the disk: the cache directory and the tmp root.
+pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
+    let get = |k: &str| s.task_config.get(k).cloned().ok_or_else(|| format!("{k} is not in the settings"));
+    let Ok(p) = Pinned::read(&get) else { return vec![] };
+    p.cache_dir.into_iter().chain(p.tmp_root).collect()
+}
+
+/// When the first tmp directory the snapshot found too fresh to reclaim has been idle long enough.
+pub fn tmp_due(cfg: &Cfg, snap: &Snapshot, now_ms: u64) -> Option<u64> {
+    let idle_s = number(cfg, TMP_IDLE_KEY).ok()? * 3_600;
+    snap.tmp.iter().filter(|c| c.verdict == Verdict::Fresh && c.age < idle_s).map(|c| now_ms + (idle_s - c.age) * 1000).min()
+}
+
+/// How long a maintenance that found `objects/maintenance.lock` held waits before it asks again: the age a lock must pass to be cleared.
+const LOCK_RETRY_MS: u64 = 2 * MAINTAIN_DEADLINE_MS;
+
 /// The runner of [`OBSERVE`]: the host's facts, read in this process.
 pub fn observe(p: &Pinned, mut repos: Vec<Repo>) -> Result<String, String> {
     for r in repos.iter_mut().filter(|r| r.error.is_empty()) {
@@ -487,7 +503,18 @@ pub fn maintain(proc: &dyn runtime::ports::Proc, input: &str) -> Result<String, 
 
 const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("phase"), runtime::rows::Part::Field("pending")];
 
-crate::tasks::b::hosted!(SweepReclaim);
+crate::tasks::b::hosted!(
+    SweepReclaim,
+    catch_up = crate::tasks::b::kit::no_catch_up,
+    extra = {
+        fn due_after(cfg: &Cfg, _carry: &Carry, snapshot: &Snapshot, now_ms: u64) -> Option<u64> {
+            tmp_due(cfg, snapshot, now_ms)
+        }
+        fn due_after_outcome(_cfg: &Cfg, _carry: &Carry, effect: &str, ok: bool, now_ms: u64) -> Option<u64> {
+            (!ok && effect == MAINTAIN).then_some(now_ms + LOCK_RETRY_MS)
+        }
+    }
+);
 
 #[cfg(test)]
 mod tests {

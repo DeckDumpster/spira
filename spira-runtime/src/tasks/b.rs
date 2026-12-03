@@ -32,6 +32,12 @@ macro_rules! hosted {
     ($ty:ident, catch_up = $catch_up:path, failure = $failure:path, extra = { $($extra:item)* }) => {
         $crate::tasks::b::hosted!($ty, catch_up = $catch_up, off_journal = false, failure = $failure, extra = { $($extra)* });
     };
+    ($ty:ident, catch_up = $catch_up:path, extra = { $($extra:item)* }) => {
+        $crate::tasks::b::hosted!($ty, catch_up = $catch_up, off_journal = false, failure = $crate::tasks::b::kit::plain_failure, extra = { $($extra)* });
+    };
+    ($ty:ident, off_journal, extra = { $($extra:item)* }) => {
+        $crate::tasks::b::hosted!($ty, catch_up = $crate::tasks::b::kit::no_catch_up, off_journal = true, failure = $crate::tasks::b::kit::plain_failure, extra = { $($extra)* });
+    };
     ($ty:ident, extra = { $($extra:item)* }, failure = $failure:path) => {
         $crate::tasks::b::hosted!($ty, catch_up = $crate::tasks::b::kit::no_catch_up, off_journal = false, failure = $failure, extra = { $($extra)* });
     };
@@ -466,6 +472,10 @@ pub mod kit {
         fn due_after(_cfg: &Cfg, _carry: &Self::Carry, _snapshot: &Self::Snapshot, _now_ms: u64) -> Option<u64> {
             None
         }
+        /// When the task's tick should run next because an effect it asked for ended with `ok`, given the carry `decide` returned.
+        fn due_after_outcome(_cfg: &Cfg, _carry: &Self::Carry, _effect: &str, _ok: bool, _now_ms: u64) -> Option<u64> {
+            None
+        }
         /// The observe probe's input.
         fn probe_input(cfg: &Cfg, carry: &Self::Carry) -> String {
             let held = || watch_topics::carried(Self::SPEC.name, &published(carry));
@@ -525,6 +535,16 @@ pub mod kit {
     /// [`Stub::catch_up`] for a task whose boot tick only arms the next slot.
     pub fn no_catch_up<C>(_: &C, _: u64, _: &Cadence) -> Option<String> {
         None
+    }
+
+    /// [`Stub::catch_up`] for a calendar row that wakes on what it reads: a restart loses the `Due` its last observe armed, so the boot tick observes.
+    pub fn catch_up_always<C>(_: &C, _: u64, _: &Cadence) -> Option<String> {
+        Some(String::new())
+    }
+
+    /// The first interval of the row's cadence, from its config: how long a check that found something held waits to look again.
+    pub fn first_cadence_ms(cfg: &Cfg, spec: &Spec) -> Option<u64> {
+        cadence(cfg, spec.cadence_key, spec.calendar, spec.jitter_key).ok().map(|c| c.first_ms())
     }
 
     /// [`Stub::failure_body`] for a task that needs only the outcome's own text.
@@ -603,9 +623,12 @@ pub mod kit {
                     let state = EventKind::new(T::SPEC.state, &serde_json::to_string(&next).unwrap_or_default());
                     cmds.push(if T::OFF_JOURNAL || T::persisted(&next) == T::persisted(&carry) { Command::Note(state) } else { Command::Emit(state) });
                 }
-                if let Input::Observed(snap) = &input {
-                    cmds.extend(T::due_after(t.cfg(), &next, snap, now).map(|at| Command::Due { at }));
-                }
+                let due = match &input {
+                    Input::Observed(snap) => T::due_after(t.cfg(), &next, snap, now),
+                    Input::Outcome { effect, ok, .. } => T::due_after_outcome(t.cfg(), &next, effect, *ok, now),
+                    _ => None,
+                };
+                cmds.extend(due.map(|at| Command::Due { at }));
                 for a in acts {
                     let quiet = T::QUIET.contains(&a.name.as_str());
                     let spec = EffectSpec::keyed(a.name, a.key, a.input, a.deadline_ms);

@@ -275,15 +275,15 @@ fn a_slot_missed_across_a_restart_runs_when_the_scheduler_comes_back() {
     assert!(r.requested().iter().any(|q| q.name == task::SEND && q.input.contains("sp-b")), "the sweep due while the scheduler was down runs at its boot: {:?}", r.requested().iter().map(|q| (&q.name, &q.input)).collect::<Vec<_>>());
 }
 
-#[test_id(tc44xa5)]
+#[test_id(td8tnx5)]
 #[test]
-fn a_restart_that_lost_the_walk_of_a_pass_between_repositories_walks_again_from_the_first() {
+fn a_restart_observes_the_first_repository_at_once_whatever_the_carry_held() {
     let cadence = runtime::calendar::Calendar::parse(SPEC).map(|c| spira_runtime::tasks::b::kit::Cadence::Calendar(c, 0)).unwrap();
     let between = Carry { phase: Phase::Acting, pass: Some(Pass { started: AT_35 }), ..Carry::default() };
     assert_eq!(task::catch_up(&between, AT_35 + 60_000, &cadence), Some(String::new()));
     let idle_and_current = Carry { last_fired: Some(AT_35), ..Carry::default() };
-    assert_eq!(task::catch_up(&idle_and_current, AT_35 + 60_000, &cadence), None, "the next slot has not passed");
-    assert_eq!(task::catch_up(&Carry::default(), AT_35 + 7_200_000, &cadence), None, "a fresh journal only arms");
+    assert_eq!(task::catch_up(&idle_and_current, AT_35 + 60_000, &cadence), Some(String::new()), "a restart loses the due the last observe armed");
+    assert_eq!(task::catch_up(&Carry::default(), AT_35 + 7_200_000, &cadence), Some(String::new()), "a fresh journal observes too");
 }
 
 #[test_id(t5aqvhz)]
@@ -343,7 +343,6 @@ fn a_pass_over_three_repositories_writes_its_pass_row_when_it_opens_and_when_it_
     let mut r = TaskRig::new(1, t::handler::<H>(SET).registration()).unwrap().double(task::OBSERVE, observe).double(task::SEND, |_| Ok("started".into())).double(task::CLOSE_ON_LAND, |_| Ok(String::new())).double(task::PRUNE, |_| Ok(String::new()));
     let (_, stream, boot) = H::boot();
     r.tick(stream, boot).unwrap();
-    r.tick(stream, runtime::event::EventKind::new(task::TICK, FIRE)).unwrap();
     let ran = UnitRan { handle: UnitHandle::of(task::NAME, "one:spira/sp-a:abc123").unwrap(), exit: Exit::Code(0), duration_ms: 1 };
     r.deliver(task::STREAM, ran.event_kind()).unwrap();
     let observed: Vec<&str> = r.requested().iter().filter(|q| q.name == task::OBSERVE).map(|q| q.input.as_str()).collect();

@@ -737,14 +737,33 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
     }
 }
 
-/// A restart loses the timer holding the slot and the walk of a pass between repositories: the
-/// boot observes the first repository at once when the slot after the last pass has gone by, or a
-/// pass stood with no act in flight.
+/// A restart loses the `Due` its last observe armed and the walk of a pass between repositories: the boot observes the first repository.
 pub fn catch_up(carry: &Carry, now_ms: u64, cadence: &Cadence) -> Option<String> {
-    if carry.pass.is_some() && carry.jobs.is_empty() {
-        return Some(String::new());
-    }
-    carry.last_fired.filter(|last| cadence.next(*last) <= now_ms).map(|_| String::new())
+    crate::tasks::b::kit::catch_up_always(carry, now_ms, cadence)
+}
+
+/// What the observe reads off the disk: the halt stamp, each repository's land refs and its worktree directory.
+pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
+    let mut files = vec![s.world.run_dir.join("world.halted")];
+    files.extend(crate::tasks::land_ref_files(s));
+    files.extend(crate::tasks::worktree_dirs(s));
+    files
+}
+
+/// When the tick must run again: the open pass's budget end, and a cadence on while a submitted
+/// branch waits on its merge, which only the forge says.
+pub fn due(cfg: &Cfg, carry: &Carry, snap: &Snapshot, now_ms: u64) -> Option<u64> {
+    let budget_end = carry.pass.as_ref().zip(budget_ms(cfg).ok()).map(|(p, budget)| p.started + budget);
+    let label = cfg.get("SPIRA_SUBMITTED_LABEL").map_or("", String::as_str);
+    let waiting = !snap.halted
+        && snap.branches.iter().any(|b| {
+            let held = b.id.starts_with("round-") || snap.holders.contains_key(&b.id);
+            let terminal = snap.rows.get(&b.id).is_some_and(|r| spira_store::lc_state::is_terminal(r));
+            let fact = Snap { s: snap, b, submitted_label: label };
+            !held && !terminal && hel::sweep::Facts::submitted(&fact) && matches!(hel::sweep::judge(&fact), hel::sweep::Disp::KeepUnlanded)
+        });
+    let recheck = waiting.then(|| crate::tasks::b::kit::first_cadence_ms(cfg, &SPEC).map(|gap| now_ms + gap)).flatten();
+    budget_end.into_iter().chain(recheck).min()
 }
 
 /// What of a carry a restart keeps: a change outside it is noted in memory and writes nothing.
@@ -1066,7 +1085,7 @@ pub fn prune(real: &hel::real::Real, input: &str) -> Result<String, String> {
 
 const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("phase"), runtime::rows::Part::Field("last_fired"), runtime::rows::Part::Field("pass"), runtime::rows::Part::Field("tally"), runtime::rows::Part::Map { name: "jobs", drop: &[] }, runtime::rows::Part::Map { name: "refused", drop: &[] }];
 
-crate::tasks::b::hosted!(HelSweep, catch_up = catch_up, failure = name_job, extra = { fn persisted(carry: &Carry) -> Carry { persisted(carry) } });
+crate::tasks::b::hosted!(HelSweep, catch_up = catch_up, failure = name_job, extra = { fn persisted(carry: &Carry) -> Carry { persisted(carry) } fn due_after(cfg: &Cfg, carry: &Carry, snapshot: &Snapshot, now_ms: u64) -> Option<u64> { due(cfg, carry, snapshot, now_ms) } });
 
 #[cfg(test)]
 mod tests {

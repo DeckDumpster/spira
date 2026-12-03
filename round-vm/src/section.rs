@@ -23,6 +23,9 @@ pub struct Reading {
     pub infra_incomplete_share: f64,
     pub over_cap_share: f64,
     pub slots_in_use: Vec<(String, u64)>,
+    /// Seconds until the oldest row in the window leaves it, when the reading next changes of itself.
+    #[serde(default)]
+    pub oldest_leaves_in: Option<u64>,
 }
 
 /// The hour's shares over the `cert-pass` rows stamped in `(now - 1h, now]`. A row whose cause
@@ -30,11 +33,11 @@ pub struct Reading {
 /// was wasted.
 pub fn measure(rows: &[Value], now: u64, slots_in_use: Vec<(String, u64)>) -> Reading {
     let from = now.saturating_sub(HOUR);
-    let causes: Vec<Cause> = rows
-        .iter()
-        .filter(|r| ts_of(r).is_some_and(|t| t > from && t <= now))
-        .filter_map(|r| Cause::parse(text(r, "cause")?).ok())
-        .collect();
+    let (mut oldest, mut causes) = (None::<u64>, Vec::<Cause>::new());
+    for (t, cause) in rows.iter().filter_map(|r| Some((ts_of(r).filter(|t| *t > from && *t <= now)?, Cause::parse(text(r, "cause")?).ok()?))) {
+        oldest = Some(oldest.map_or(t, |o| o.min(t)));
+        causes.push(cause);
+    }
     let share = |wanted: &[Cause]| match causes.len() {
         0 => 0.0,
         n => causes.iter().filter(|c| wanted.contains(c)).count() as f64 / n as f64,
@@ -44,6 +47,7 @@ pub fn measure(rows: &[Value], now: u64, slots_in_use: Vec<(String, u64)>) -> Re
         infra_incomplete_share: share(&[Cause::Infra, Cause::VmLost]),
         over_cap_share: share(&[Cause::OverCap]),
         slots_in_use,
+        oldest_leaves_in: oldest.map(|t| t + HOUR - now),
     }
 }
 
@@ -178,7 +182,7 @@ mod tests {
         let cfg = crate::config::fixture(dir.path());
         let lc = FakeLc(Mutex::new(vec![]));
         let reading = publish(&cfg, &lc, NOW).unwrap();
-        assert_eq!(reading, Reading { passes: 2, infra_incomplete_share: 0.5, over_cap_share: 0.0, slots_in_use: vec![("proxmox".into(), 0)] });
+        assert_eq!(reading, Reading { passes: 2, infra_incomplete_share: 0.5, over_cap_share: 0.0, slots_in_use: vec![("proxmox".into(), 0)], oldest_leaves_in: Some(3_000) });
         let calls = lc.0.lock().unwrap();
         assert_eq!(calls.len(), 2, "{calls:?}");
         assert_eq!(&calls[0][..2], ["section", "get"]);
