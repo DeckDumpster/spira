@@ -441,7 +441,7 @@ mod tests {
     }
 
     struct Tree {
-        dir: testkit::TempDir,
+        _dir: testkit::TempDir,
         look: Look,
         proc: PathBuf,
         brain: PathBuf,
@@ -455,7 +455,7 @@ mod tests {
         }
         std::fs::write(run.join("concierge-session"), format!("sess-1\n{}\n", brain.display())).unwrap();
         let look = Look { run, settings: dir.join("settings.json"), releases: dir.join("releases"), sub_socket: dir.join("sub.sock") };
-        Tree { dir, look, proc, brain }
+        Tree { _dir: dir, look, proc, brain }
     }
 
     fn process(t: &Tree, pid: u32, argv0: &str, start: u64, cwd: &Path) {
