@@ -8,7 +8,6 @@ extern crate spira_test_id;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use batcher::core::Member;
 use batcher::drive::RoundRunner;
