@@ -96,8 +96,12 @@ impl Task {
 /// land ref moves. The registry is read when the row is built, so a repository added later is
 /// watched from the next restart.
 pub fn land_ref_files(s: &Settings) -> Vec<std::path::PathBuf> {
+    ref_files(s, spira_config::repos::landref)
+}
+
+fn ref_files(s: &Settings, refname: fn(&spira_config::repos::Registry, &str) -> Option<String>) -> Vec<std::path::PathBuf> {
     let Ok(home) = spira_config::resolve::locate_home_for_process() else { return vec![s.world.repo_map.clone()] };
-    land_ref_files_in(&s.world.repo_map, &spira_config::repos::Registry::from_env(std::env::vars().collect(), &home))
+    ref_files_in(&s.world.repo_map, &spira_config::repos::Registry::from_env(std::env::vars().collect(), &home), refname)
 }
 
 /// Each registered repository's `<common>/worktrees`: an entry made or removed there is a tree made or gone.
@@ -119,16 +123,25 @@ fn worktree_dirs_in(reg: &spira_config::repos::Registry) -> Vec<std::path::PathB
 }
 
 fn land_ref_files_in(map: &std::path::Path, reg: &spira_config::repos::Registry) -> Vec<std::path::PathBuf> {
+    ref_files_in(map, reg, spira_config::repos::landref)
+}
+
+fn ref_files_in(map: &std::path::Path, reg: &spira_config::repos::Registry, refname: fn(&spira_config::repos::Registry, &str) -> Option<String>) -> Vec<std::path::PathBuf> {
     let mut files = vec![map.to_path_buf()];
     for name in reg.all() {
-        let (Some(root), Some(landref)) = (reg.root(&name), spira_config::repos::landref(reg, &name)) else { continue };
-        for path in spira_config::git_refs::ref_watch_paths(std::path::Path::new(&root), &landref) {
+        let (Some(root), Some(refname)) = (reg.root(&name), refname(reg, &name)) else { continue };
+        for path in spira_config::git_refs::ref_watch_paths(std::path::Path::new(&root), &refname) {
             if !files.contains(&path) {
                 files.push(path);
             }
         }
     }
     files
+}
+
+/// The remote-tracking ref a repository's landings are published to, as `remote/branch`.
+fn publish_ref(reg: &spira_config::repos::Registry, name: &str) -> Option<String> {
+    spira_config::repos::publish_forge(reg, name, &std::collections::BTreeMap::new()).map(|(remote, branch)| format!("{remote}/{branch}"))
 }
 
 /// Every directory under `root`, `root` first, outside any `.git`; empty when `root` is not a directory.
@@ -179,14 +192,9 @@ fn bead_sweep_files(s: &Settings) -> Vec<std::path::PathBuf> {
 /// The land refs, and for each repository the remote-tracking ref its landings are published to.
 fn publish_backlog_files(s: &Settings) -> Vec<std::path::PathBuf> {
     let mut files = land_ref_files(s);
-    let Ok(home) = spira_config::resolve::locate_home_for_process() else { return files };
-    let reg = spira_config::repos::Registry::from_env(std::env::vars().collect(), &home);
-    for name in reg.all() {
-        let (Some(root), Some((remote, branch))) = (reg.root(&name), spira_config::repos::publish_forge(&reg, &name, &std::collections::BTreeMap::new())) else { continue };
-        for path in spira_config::git_refs::ref_watch_paths(std::path::Path::new(&root), &format!("{remote}/{branch}")) {
-            if !files.contains(&path) {
-                files.push(path);
-            }
+    for path in ref_files(s, publish_ref) {
+        if !files.contains(&path) {
+            files.push(path);
         }
     }
     files
@@ -437,6 +445,8 @@ mod tests {
         assert_eq!(got[0], map);
         assert!(got.contains(&repo.join(".git/refs/heads")) && got.contains(&repo.join(".git")), "{got:?}");
         assert!(land_ref_files_in(&map, &spira_config::repos::Registry::new(None, &env, dir.path())).len() == 1, "no registry, no repositories: only the map");
+        let tracking = ref_files_in(&map, &reg, |_, _| Some("origin/main".into()));
+        assert!(tracking.contains(&repo.join(".git/refs/remotes/origin")), "{tracking:?}");
     }
 
     #[test_id(txbybk9)]
@@ -1086,14 +1096,36 @@ mod tests {
         problems
     }
 
-    #[test_id(teamj83)]
+    /// Settings whose wiki, mail, queue and hunk directories exist, so the declarations that walk or list them have something to find.
+    fn settings_over_a_tree() -> (Settings, testkit::TempDir) {
+        let tree = testkit::TempDir::new("core-causes");
+        for dir in ["wiki/sub/deep", "wiki/.git", "wiki/wiki/projects/p/designs", "mail/box/new", "mail/box/cur", "queue/repo", "run", "hunk/security-v1", "cockpit", "overrides"] {
+            std::fs::create_dir_all(tree.path().join(dir)).unwrap();
+        }
+        let mut s = crate::settings::fixture();
+        let at = |p: &str| tree.path().join(p);
+        (s.world.wiki, s.world.mail, s.world.run_dir, s.world.queue_dir) = (at("wiki"), at("mail"), at("run"), at("queue"));
+        (s.world.hunk_dir, s.world.cockpit_state, s.world.overrides_dir, s.lc_socket) = (at("hunk"), at("cockpit"), at("overrides"), at("lc.sock"));
+        (s, tree)
+    }
+
+    #[test_id(t5avidf)]
+    #[test]
+    fn no_row_without_a_period_waits_on_the_store_sweep_alone() {
+        let (s, _tree) = settings_over_a_tree();
+        let event_fed = [margin_comments::NAME, wake_audit::NAME];
+        let bare: Vec<&str> = all().filter(|t| t.period.is_none() && t.reads.prefixes().is_empty() && (t.files)(&s).is_empty() && (t.units)(&s).is_empty()).map(|t| t.name).collect();
+        assert_eq!(bare, event_fed, "a row with no period, reads, files or units is woken by nothing but its own events");
+    }
+
+    #[test_id(t6ofsj8)]
     #[test]
     fn every_declared_cause_of_a_core_row_wakes_it_once() {
-        let mut s = crate::settings::fixture();
-        let at = |p: &str| std::path::PathBuf::from("causes").join(p);
-        (s.world.wiki, s.world.mail, s.world.run_dir, s.world.queue_dir) = (at("wiki"), at("mail"), at("run"), at("queue"));
+        let (mut s, _tree) = settings_over_a_tree();
+        for (what, want) in [("the brain's subdirectory", "wiki/sub/deep"), ("a project's designs", "wiki/wiki/projects/p/designs"), ("a mailbox's new", "mail/box/new"), ("a mailbox's cur", "mail/box/cur"), ("a repo's integrations", "queue/repo/integrations"), ("the hunk caller record", "hunk/security-v1")] {
+            assert!(all().any(|t| (t.files)(&s).iter().any(|f| f.ends_with(want))), "no row declares {what}");
+        }
         s.view.enabled = true;
-        (s.world.hunk_dir, s.world.cockpit_state, s.world.overrides_dir, s.lc_socket) = (at("hunk"), at("cockpit"), at("overrides"), at("lc.sock"));
         let mut causes = 0;
         for t in CORE {
             causes += t.reads.prefixes().len() + (t.files)(&s).len() + (t.units)(&s).len();

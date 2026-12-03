@@ -1087,4 +1087,50 @@ mod tests {
         rig.advance(1).unwrap();
         assert_eq!(crate::watchers::asked_for(&rig, OBSERVE), 2);
     }
+
+    /// A sweep whose every threshold is a day but the one `set` shortens, so `crossing` can only name that one.
+    fn only(set: impl Fn(&mut BeadSweep)) -> BeadSweep {
+        let mut p = BeadSweep { hold_min: 1440, rework_min: 1440, cert_min: 1440, wait_min: 1440, batch_min: 1440, stop_review_secs: 86_400, ..sweep() };
+        set(&mut p);
+        p
+    }
+
+    fn row_at(state: &str) -> Row {
+        Row { id: "sp-a".into(), state: state.into(), since: Some(100.0), ..Row::default() }
+    }
+
+    fn crossing_of(p: &BeadSweep, rows: Vec<Row>) -> Option<u64> {
+        crossing(p, &Snapshot { rows, ..Snapshot::default() }, 0)
+    }
+
+    #[test_id(tsme8er)]
+    #[test]
+    fn each_threshold_names_the_moment_it_is_crossed() {
+        assert_eq!(crossing_of(&only(|p| p.rework_min = 5), vec![row_at("REWORK")]), Some(100_000 + 360_001));
+        assert_eq!(crossing_of(&only(|p| p.cert_min = 5), vec![row_at("CERTIFIED")]), Some(100_000 + 360_001));
+        assert_eq!(crossing_of(&only(|p| p.wait_min = 45), vec![row_at("SUBMITTED")]), Some(100_000 + 2_760_001));
+        assert_eq!(crossing_of(&only(|p| p.batch_min = 60), vec![row_at("IN_DELIVERY")]), Some(100_000 + 3_600_001));
+        let held = Row { holds: vec!["manual".into()], held_at: Some(200.0), ..row_at("READY") };
+        assert_eq!(crossing_of(&only(|p| p.hold_min = 30), vec![held]), Some(200_000 + 1_860_001));
+        let reviewed = Row { holds: vec!["manual".into()], reason: "review-by:1970-01-02T00:00:00Z later".into(), ..row_at("READY") };
+        assert_eq!(crossing_of(&only(|_| ()), vec![reviewed]), Some(86_400_001));
+        let leased = Row { lease_until: 900.0, ..row_at("WORKING") };
+        assert_eq!(crossing_of(&only(|_| ()), vec![leased]), Some(900_001));
+    }
+
+    #[test_id(tzeasme)]
+    #[test]
+    fn a_scoped_stop_or_reservation_names_its_review_moment() {
+        let stop = Stop { since: 50.0, ..Stop::default() };
+        let snap = Snapshot { stops: vec![stop], ..Snapshot::default() };
+        assert_eq!(crossing(&only(|p| p.stop_review_secs = 3600), &snap, 0), Some(3_650_001));
+        let reserved = Snapshot { reserved: vec![Reservation { since: 70.0, ..Reservation::default() }], ..Snapshot::default() };
+        assert_eq!(crossing(&only(|p| p.stop_review_secs = 3600), &reserved, 0), Some(3_670_001));
+    }
+
+    #[test_id(tfinuoo)]
+    #[test]
+    fn a_crossing_already_past_names_nothing() {
+        assert_eq!(crossing(&only(|p| p.rework_min = 5), &Snapshot { rows: vec![row_at("REWORK")], ..Snapshot::default() }, 10_000_000), None);
+    }
 }

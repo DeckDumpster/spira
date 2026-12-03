@@ -777,12 +777,7 @@ impl World {
 
     /// One `overrides.sh apply` pass; a failed override fails the pass, and its stdout and stderr say which.
     pub fn overrides_apply(&self, input: &str, held: &crate::wiki_git::Held) -> Result<String, String> {
-        let said = overrides_apply(&self.overrides_dir, input.trim().parse().ok(), held)?;
-        let kept = held.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(_, at)| *at);
-        Ok(match kept {
-            Some(at) => format!("{said}\n{}{at}", crate::watchers::overrides::HELD_SINCE),
-            None => said,
-        })
+        overrides_apply(&self.overrides_dir, input.trim().parse().ok(), held)
     }
 
     /// lc-serve's kept verdict on the content writer's grants, as the `writer-grants` verb answers it.
