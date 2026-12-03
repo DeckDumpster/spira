@@ -1130,9 +1130,7 @@ pub fn task_overdue_s(scheduler: Option<&str>, task: &str, now: u64) -> Option<u
 
 /// Epoch seconds `task`'s earliest owed wake falls due, by a `scheduler status` reply; none when it owes none.
 pub fn task_owed_at_s(scheduler: Option<&str>, task: &str) -> Option<u64> {
-    let doc: serde_json::Value = serde_json::from_str(scheduler?).ok()?;
-    let row = doc["tasks"].as_array()?.iter().find(|t| t["name"] == task)?;
-    row["next_due_at"].as_u64().map(|at| at / 1000)
+    spira_config::ticked::owed_at_secs(scheduler?, task)
 }
 
 fn log_line(now_ms: u64, line: &str) -> EffectSpec {
@@ -1547,5 +1545,33 @@ mod tests {
         assert_eq!(blind(&rig), 0);
         assert_runs_at(t, &mut rig, (150 - 50 + 1) * 1000);
         assert_eq!(blind(&rig), 1, "the blind page stands once the window is over");
+    }
+
+    #[test_id(tp1ewxb)]
+    #[test]
+    fn a_gate_running_past_its_cap_arms_the_cut_stall_for_the_end_of_the_cap() {
+        let (since, gate_since) = (100_000, 100_800);
+        let mut snap = readable(vec![Bead { gate: Some(Gating::Running { since: gate_since }), ..bead("SUBMITTED", since) }]);
+        snap.horizon = since - 5_000;
+        snap.gate_slots_free = 0;
+        let (t, mut rig) = booted_over(since + 50, vec![snap.clone(), snap]);
+        assert_eq!(stalls_found(&rig), 0, "the gate is live inside its cap");
+        assert_runs_at(t, &mut rig, (gate_since + 500 - since - 50) * 1000);
+        assert_eq!(stalls_found(&rig), 0, "the wait counts from the pass that found it uncovered");
+        assert_runs_at(t, &mut rig, (BOUND_S + 1) * 1000);
+        assert_eq!(stalls_found(&rig), 1, "a cut bound after the cap's end the wait stalls");
+    }
+
+    #[test_id(tj1zfiz)]
+    #[test]
+    fn a_progress_file_owner_arms_the_stall_for_the_end_of_its_heartbeat_window() {
+        let since = 100_000;
+        let mut snap = readable(vec![bead("IN_DELIVERY", since - 5_000)]);
+        snap.horizon = since - 5_000;
+        snap.owners.insert(DELIVERY_EDGE.into(), Owner { beat: Some(since + 5), failed: None });
+        let (t, mut rig) = booted_over(since + 10, vec![snap.clone(), snap]);
+        assert_eq!(stalls_found(&rig), 0, "the round is beating");
+        assert_runs_at(t, &mut rig, (since + 5 + 200 - since - 10) * 1000);
+        assert_eq!(stalls_found(&rig), 1, "its silence lets the stall stand");
     }
 }

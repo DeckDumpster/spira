@@ -30,6 +30,13 @@ pub fn overdue_secs(status: &str, task: &str, now_ms: u64) -> Option<u64> {
     Some(row["next_due_at"].as_u64().map_or(0, |due| now_ms.saturating_sub(due) / 1000))
 }
 
+/// Epoch seconds the task's earliest owed wake (`next_due_at`) falls due; `None` for a task owed none, absent from the reply, or a reply that does not parse.
+pub fn owed_at_secs(status: &str, task: &str) -> Option<u64> {
+    let doc: serde_json::Value = serde_json::from_str(status).ok()?;
+    let row = doc["tasks"].as_array()?.iter().find(|t| t["name"] == task)?;
+    row["next_due_at"].as_u64().map(|at| at / 1000)
+}
+
 /// The task an effect name is the observe probe of: `batcher.local.observe` is `batcher.local`'s.
 pub fn task_of_probe(effect: &str) -> Option<&str> {
     effect.strip_suffix(".observe").filter(|t| !t.is_empty())
