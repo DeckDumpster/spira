@@ -166,6 +166,7 @@ last column, "none" means the rule has no allow list and no marker: the code is 
 | `lib-sh-shims` | A function in `spira/lib.sh` or `spira/conf.sh` that is more than a one-line shim onto a binary. | `spira-lint/lib-sh-shims-allow` |
 | `literal-lint` | A configured name written as a literal outside the files that declare it. The names are read from `spira/schema.sh` at check time, both the configured value and the shipped default of each, and only hyphenated names are guarded. | marker `literal-ok` on the line or the line above |
 | `liveness-readers` | Operator-facing tooling deciding whether a dwarf or watcher is alive by scanning processes or pidfiles. | `spira-lint/liveness-readers-allow` |
+| `proc-walk` | A `read_dir` of the proc root, or any use of the shared process table (`spira_config::procs`), in Rust code. | `spira-lint/proc-walk-allow` |
 | `lockfile-lint` | A version rising in `Cargo.lock` with no `Cargo.toml` change since the base that names the package. | none |
 | `loop-blocking` | A blocking call on the runtime's event loop or in its handlers, and a bare `spawn_blocking` outside `runtime/src/offload.rs`. | `spira-lint/loop-blocking-allow` (`<count> <path> <bead>`); a call inside the arguments of `offload(...)` or `on_pool(...)`; comment marker `loop-safe: <why>`. Handler modules take neither exemption. |
 | `no-download-install` | A script installing software by piping a download into a shell or archive tool, or by running a file it just downloaded. | none |

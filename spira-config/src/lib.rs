@@ -46,7 +46,6 @@ mod retired_keys;
 pub use retired_keys::RETIRED_SPIRA_KEYS;
 pub mod scheduler_link;
 pub mod admission;
-pub mod procs;
 pub mod bounded;
 pub mod reach;
 pub mod readers;
