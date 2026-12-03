@@ -153,30 +153,71 @@ impl spira_store::lc_call::Transport for NoRows {
 }
 
 
-#[test_id(tj3096h)]
-#[test]
-fn a_removal_by_the_runner_names_the_effect_in_both_reap_log_lines() {
-    let dir = testkit::TempDir::new("reap-stale-actor");
-    let run = dir.join("run");
-    let root = dir.join("repo");
-    std::fs::create_dir_all(&root).unwrap();
-    let git = |cwd: &std::path::Path, args: &[&str]| {
-        let o = std::process::Command::new("git").arg("-C").arg(cwd).args(args).env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@t").env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@t").output().unwrap();
-        assert!(o.status.success(), "{args:?}");
-    };
-    git(&root, &["init", "-q", "-b", "main"]);
-    git(&root, &["commit", "-q", "--allow-empty", "-m", "x"]);
-    let tree = run.join("worktree").join("sp-gone");
-    std::fs::create_dir_all(tree.parent().unwrap()).unwrap();
-    git(&root, &["worktree", "add", "-q", "-b", "spira/sp-gone", tree.to_str().unwrap()]);
-    let lc = spira_store::lc_call::LcClient::over(std::sync::Arc::new(NoRows), true);
-    let real = hel::real::Real::minimal(dir.path().to_path_buf(), run.clone(), None).with_lc(lc);
-    let input = serde_json::json!({"id": "sp-gone", "path": tree, "root": root, "why": "test"}).to_string();
-    task::destroy(&real, &input).unwrap();
-    let log = std::fs::read_to_string(real.reaplog_path()).unwrap();
-    let by = "[by spira-runtime hel.reap_stale.destroy_worktree]";
-    for verb in ["REMOVING", "REMOVED"] {
-        let line = log.lines().find(|l| l.contains(verb)).unwrap_or_else(|| panic!("no {verb} line in {log}"));
-        assert!(line.ends_with(by), "{line}");
+struct Fixture {
+    _dir: testkit::TempDir,
+    real: hel::real::Real,
+    root: std::path::PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Fixture {
+        let dir = testkit::TempDir::new("reap-actor");
+        let root = dir.join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "-q", "-b", "main"]);
+        git(&root, &["commit", "-q", "--allow-empty", "-m", "x"]);
+        let lc = spira_store::lc_call::LcClient::over(std::sync::Arc::new(NoRows), true);
+        let real = hel::real::Real::minimal(root.clone(), dir.join("run"), None).with_lc(lc);
+        Fixture { _dir: dir, real, root }
     }
+
+    fn tree(&self, id: &str) -> std::path::PathBuf {
+        use hel::ports::World;
+        let tree = self.real.worktrees().join(id);
+        std::fs::create_dir_all(tree.parent().unwrap()).unwrap();
+        git(&self.root, &["worktree", "add", "-q", "--detach", tree.to_str().unwrap()]);
+        tree
+    }
+
+    fn make_prunable(&self, id: &str) {
+        std::fs::remove_dir_all(self.tree(id)).unwrap();
+    }
+
+    fn assert_lines_by(&self, verbs: &[&str], effect: &str) {
+        let log = std::fs::read_to_string(self.real.reaplog_path()).unwrap_or_default();
+        let by = format!("[by spira-runtime {effect}]");
+        for verb in verbs {
+            let line = log.lines().find(|l| l.contains(verb)).unwrap_or_else(|| panic!("no {verb} line in {log}"));
+            assert!(line.ends_with(&by), "{line}");
+        }
+    }
+}
+
+fn git(cwd: &std::path::Path, args: &[&str]) {
+    let o = std::process::Command::new("git").arg("-C").arg(cwd).args(args).env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@t").env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@t").output().unwrap();
+    assert!(o.status.success(), "{args:?}");
+}
+
+#[test_id(t5rdd1d)]
+#[test]
+fn a_stale_removal_names_the_effect_in_both_reap_log_lines() {
+    let f = Fixture::new();
+    let tree = f.tree("sp-gone");
+    let input = serde_json::json!({"id": "sp-gone", "path": tree, "root": f.root, "why": "test"}).to_string();
+    task::destroy(&f.real, &input).unwrap();
+    f.assert_lines_by(&["REMOVING", "REMOVED"], task::DESTROY_WORKTREE);
+}
+
+#[test_id(tv3n60t)]
+#[test]
+fn a_terminal_removal_and_prune_name_their_own_effects() {
+    use spira_runtime::tasks::c::hel_reap_terminal as terminal;
+    let f = Fixture::new();
+    f.tree("sp-done");
+    let input = serde_json::json!({"id": "sp-done", "root": f.root, "why": "test"}).to_string();
+    terminal::destroy(&f.real, &input).unwrap();
+    f.assert_lines_by(&["REMOVING", "REMOVED"], terminal::DESTROY_WORKTREE);
+    f.make_prunable("sp-dangling");
+    terminal::prune(&f.real, f.root.to_str().unwrap()).unwrap();
+    f.assert_lines_by(&["PRUNED"], terminal::PRUNE);
 }
