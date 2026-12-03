@@ -34,7 +34,7 @@ use sweep_tsd::SweepTsd;
 pub static TASKS: &[Task] = &[
     Task {
         name: hel_sweep::NAME,
-        reads: Reads::Only(&["lifecycle/", "planning/"]),
+        reads: Reads::Looks { wakes: &["lifecycle/", "planning/", "readiness/", "deliveries/"], looks: &["locks/lifecycle/"] },
         plane: runtime::Plane::Work,
         signal: &[],
         boot: HelSweep::boot,
@@ -58,7 +58,7 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: hel_reap_terminal::NAME,
-        reads: Reads::Only(&["lifecycle/"]),
+        reads: Reads::Looks { wakes: &["lifecycle/", "planning/", "readiness/"], looks: &["locks/lifecycle/"] },
         plane: runtime::Plane::Work,
         signal: &[],
         boot: HelReapTerminal::boot,
@@ -77,7 +77,7 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: hel_reap_stale::NAME,
-        reads: Reads::Only(&["lifecycle/"]),
+        reads: Reads::Looks { wakes: &["lifecycle/", "planning/", "readiness/", "deliveries/"], looks: &["locks/lifecycle/"] },
         plane: runtime::Plane::Work,
         signal: &[],
         boot: HelReapStale::boot,
@@ -95,7 +95,7 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: roundvm_section::NAME,
-        reads: Reads::None,
+        reads: Reads::Looks { wakes: &[], looks: &["telemetry/sections/"] },
         plane: runtime::Plane::Work,
         signal: &[],
         boot: RoundvmSection::boot,
@@ -164,7 +164,7 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: sweep_export_beads::NAME,
-        reads: Reads::Only(&["planning/", "lifecycle/"]),
+        reads: Reads::Looks { wakes: &["planning/", "lifecycle/"], looks: &["events/", "locks/lifecycle/"] },
         plane: runtime::Plane::Work,
         signal: &[],
         boot: SweepExportBeads::boot,

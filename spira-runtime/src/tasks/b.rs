@@ -122,7 +122,7 @@ use reconcile_heimdall::ReconcileHeimdall;
 use reconcile_section::ReconcileSection;
 
 pub static TASKS: &[Task] = &[
-    Task { name: reconcile_section::NAME, reads: Reads::Only(&["lifecycle/"]), plane: runtime::Plane::Work, signal: &[], boot: ReconcileSection::boot, cadence_ms: cadence_ms::<ReconcileSection>, files: run_files::<{ RUN_SECTION }>, units: |_| vec![], period: None, effects: reconcile_section::EFFECTS, runners: &[(reconcile_section::PUBLISH, |e, _, _| reconcile_section::publish(&lc(e)))], keys: &[reconcile_section::KEYS], build: build::<ReconcileSection> },
+    Task { name: reconcile_section::NAME, reads: Reads::Looks { wakes: &["lifecycle/"], looks: &["telemetry/sections/"] }, plane: runtime::Plane::Work, signal: &[], boot: ReconcileSection::boot, cadence_ms: cadence_ms::<ReconcileSection>, files: run_files::<{ RUN_SECTION }>, units: |_| vec![], period: None, effects: reconcile_section::EFFECTS, runners: &[(reconcile_section::PUBLISH, |e, _, _| reconcile_section::publish(&lc(e)))], keys: &[reconcile_section::KEYS], build: build::<ReconcileSection> },
     Task {
         name: reconcile_content::NAME,
         reads: Reads::Only(&["lifecycle/", "planning/", "asks/"]),
@@ -139,7 +139,7 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: reconcile_goodput::NAME,
-        reads: Reads::Only(&["telemetry/sections/", "intents/", "knobs/"]),
+        reads: Reads::Only(&["telemetry/sections/", "intents/", "knobs/", "telemetry/reconciler/"]),
         plane: runtime::Plane::Work,
         signal: &[],
         boot: ReconcileGoodput::boot,
@@ -228,7 +228,7 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: incident_settle::NAME,
-        reads: Reads::Only(&["lifecycle/", "planning/", "incidents/"]),
+        reads: Reads::Looks { wakes: &["lifecycle/", "planning/", "incidents/", "readiness/", "deliveries/"], looks: &["locks/lifecycle/"] },
         plane: runtime::Plane::Work,
         signal: &[],
         boot: IncidentSettle::boot,
@@ -248,7 +248,7 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: incident_alarms::NAME,
-        reads: Reads::Only(&["telemetry/sections/", "intents/"]),
+        reads: Reads::Only(&["telemetry/sections/", "intents/", "telemetry/reconciler/"]),
         plane: runtime::Plane::Work,
         signal: &[incident_alarms::PAGE, incident_alarms::NOTE, incident_alarms::FLOOR_ASK, incident_alarms::RETRY],
         boot: IncidentAlarms::boot,
