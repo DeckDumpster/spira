@@ -28,11 +28,11 @@ pub fn read(run: &Path, repo: &str) -> Option<Set> {
     let mut lines = text.lines();
     let pr = lines.next()?.strip_prefix("pr ")?.trim().to_string();
     let members = lines
-        .filter_map(|l| {
+        .map(|l| {
             let mut f = l.split_whitespace();
             Some((f.next()?.to_string(), f.next()?.to_string()))
         })
-        .collect();
+        .collect::<Option<Vec<_>>>()?;
     Some((pr, members))
 }
 
@@ -58,5 +58,8 @@ mod tests {
         remove(run.path(), "r");
         assert_eq!(read(run.path(), "r"), None);
         remove(run.path(), "r");
+        fs::create_dir_all(path(run.path(), "r").parent().unwrap()).unwrap();
+        fs::write(path(run.path(), "r"), "pr 7\nsp-a t1\nsp-b\n").unwrap();
+        assert_eq!(read(run.path(), "r"), None, "a malformed member line makes the record unreadable");
     }
 }
