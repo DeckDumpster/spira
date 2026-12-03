@@ -260,3 +260,26 @@ fn counting_names_each_program_started_on_this_thread_and_on_carried_threads() {
         let (_, got) = counting(|| crate::repos::git_remotes(&d.path().to_string_lossy()));
         assert_eq!(got, BTreeMap::from([("git".to_string(), 1)]));
     }
+
+#[test_id(tulexdl)]
+#[test]
+fn children_in_joins_every_threads_children_list_and_a_missing_pid_has_none() {
+    let d = testkit::TempDir::new("bounded-children");
+    for (tid, body) in [(10, "11 12 "), (13, "14")] {
+        let t = d.path().join("10/task").join(tid.to_string());
+        std::fs::create_dir_all(&t).unwrap();
+        std::fs::write(t.join("children"), body).unwrap();
+    }
+    assert_eq!(children_in(d.path(), 10), vec![11, 12, 14]);
+    assert_eq!(children_in(d.path(), 99), Vec::<u32>::new());
+}
+
+#[test_id(tlz82we)]
+#[test]
+fn children_reads_only_its_own_task_files_not_the_process_table() {
+    let tasks = std::fs::read_dir("/proc/self/task").unwrap().count() as u64;
+    let before = ports::thread_read_calls().expect("syscr is readable");
+    let _ = children(std::process::id());
+    let reads = ports::read_calls_since(before).unwrap();
+    assert!(reads <= 2 * tasks + 2, "{reads} reads for {tasks} tasks: a walk of the process table reads every pid");
+}
