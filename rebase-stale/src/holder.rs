@@ -2,7 +2,10 @@
 //!
 //! The defect this module exists for (sp-x1c6k): "checked out in some worktree" was read as
 //! "live", and a finished dwarf never removes its own worktree, so every submitted bead read as
-//! busy forever. Liveness is decided by witnesses, never by the registration alone.
+//! busy forever. Liveness is decided by recorded witnesses, never by the registration alone: a
+//! `hold-<id>.pid` naming a live pid, a `dwarf-*-<id>.pid` with a running identity lease, a WORKING
+//! lifecycle row, or an unreachable lifecycle, for the bead or the bead the path is named after.
+//! A hand session that must keep its worktree writes `hold-<id>.pid`; nothing walks the process table.
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -59,26 +62,6 @@ pub fn witness(run: &Path, id: &str, seam: &dyn Seam) -> Option<String> {
     }
 }
 
-/// A process whose cwd is inside `dir` (a hand session, an editor, a running tool).
-pub fn cwd_witness(dir: &Path) -> Option<String> {
-    let dir = std::fs::canonicalize(dir).ok()?;
-    let me = std::process::id();
-    for e in std::fs::read_dir(system_paths::PROC).ok()?.flatten() {
-        let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else {
-            continue;
-        };
-        if pid == me {
-            continue;
-        }
-        if let Ok(cwd) = std::fs::read_link(e.path().join("cwd")) {
-            if cwd.starts_with(&dir) {
-                return Some(format!("pid {pid} is working in {}", dir.display()));
-            }
-        }
-    }
-    None
-}
-
 /// Classifies the holder of `refs/heads/<branch>` for bead `id`.
 pub fn classify(repo: &Git, branch: &str, id: &str, run: &Path, seam: &dyn Seam) -> Holder {
     let Some(path) = worktree_of(repo, branch) else {
@@ -108,9 +91,6 @@ pub fn classify(repo: &Git, branch: &str, id: &str, run: &Path, seam: &dyn Seam)
             }
         }
     }
-    if let Some(w) = cwd_witness(&path) {
-        return Holder::Live { path, witness: w };
-    }
     let wt = Git::new(&path, &repo.name, &repo.email);
     if wt.mid_rebase() || wt.mid_merge() {
         return Holder::Dirty {
@@ -128,5 +108,42 @@ pub fn classify(repo: &Git, branch: &str, id: &str, run: &Path, seam: &dyn Seam)
             why: "it has uncommitted changes".into(),
         },
         Some(_) => Holder::Leftover { path },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::seam::{Gate, RepoInfo};
+
+    struct Fixed(BeadStatus);
+
+    impl Seam for Fixed {
+        fn home_repo(&self) -> Result<String, String> {
+            Err("unused".into())
+        }
+        fn repo(&self, _: &str) -> Result<RepoInfo, String> {
+            Err("unused".into())
+        }
+        fn bead_status(&self, _: &str) -> BeadStatus {
+            self.0.clone()
+        }
+        fn reopen(&self, _: &str, _: &str, _: &str) {}
+        fn bump_requeue(&self, _: &str, _: &str) {}
+        fn note(&self, _: &str, _: &str) {}
+        fn submit(&self, _: &str, _: &str) -> (Gate, String) {
+            (Gate::NoVerdict, String::new())
+        }
+    }
+
+    #[test_id(t12zotr)]
+    #[test]
+    fn a_hold_pidfile_naming_a_live_pid_is_a_witness_and_no_record_is_none() {
+        let tmp = testkit::TempDir::new("rebase-stale-holder");
+        let seam = Fixed(BeadStatus::Known("DONE".into()));
+        assert_eq!(witness(tmp.path(), "sp-x", &seam), None);
+        std::fs::write(tmp.path().join("hold-sp-x.pid"), std::process::id().to_string()).unwrap();
+        let w = witness(tmp.path(), "sp-x", &seam).expect("a hold pidfile is a witness");
+        assert!(w.contains("hold-sp-x.pid"), "{w}");
     }
 }
