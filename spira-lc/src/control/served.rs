@@ -126,7 +126,7 @@ fn open(path: &str) -> Result<Store<Served>, String> {
         .with_refs(Arc::new(crate::bd::external_ref_of)))
 }
 
-pub(crate) fn run_dir(run: std::path::PathBuf) -> &'static sections::lifecycle::RunDir {
+fn run_dir(run: std::path::PathBuf) -> &'static sections::lifecycle::RunDir {
     static RUN_DIR: std::sync::OnceLock<sections::lifecycle::RunDir> = std::sync::OnceLock::new();
     RUN_DIR.get_or_init(|| sections::lifecycle::RunDir::new(run))
 }
@@ -142,12 +142,17 @@ fn opened(path: &str) -> Result<Arc<Store<Served>>, String> {
     Ok(s)
 }
 
+/// The window the audit index is warmed to, widened by the run directory's lifecycle lookback.
+pub fn warm_window(now: u64) -> Result<u64, String> {
+    dwell::warm_window_s(crate::lifecycle_run_dir().map(|p| run_dir(p) as &dyn sections::lifecycle::Outside), now)
+}
+
 /// Reads the audit index back to the widest window its callers ask, off the caller's thread.
 fn prime_dwell(s: Arc<Store<Served>>) {
     std::thread::spawn(move || {
         let _holder = state_store::phases::holder_scoped("dwell-prime", crate::slow::SERVER_CALLER);
         let now = || spira_config::vtime::now_epoch() as i64;
-        let window = match dwell::warm_window_s(crate::lifecycle_run_dir().map(|p| run_dir(p) as &dyn sections::lifecycle::Outside), now() as u64) {
+        let window = match warm_window(now() as u64) {
             Ok(w) => w,
             Err(e) => return eprintln!("spira-lc serve: dwell prime: {e}"),
         };

@@ -541,6 +541,7 @@ fn the_lookback_is_two_days_plus_the_time_halted_inside_them() {
     r.outside.stops.borrow_mut().push(LoopEvent::Stop { kind: StopKind::Release, repo: None, bead: None, at: now - 2 * H, reason: String::new() });
     assert_eq!(crate::control::sections::lifecycle::lookback_s(&r.outside, now).unwrap(), 2 * DAY + 3 * H);
     r.outside.broken.set(true);
+    assert_eq!(crate::control::dwell::widened(600, Ok(&r.outside), now), 2 * DAY, "an unreadable run directory leaves the two-day window");
     assert!(crate::control::sections::lifecycle::lookback_s(&r.outside, now).is_err());
 }
 
