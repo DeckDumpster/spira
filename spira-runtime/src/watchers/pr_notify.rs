@@ -53,6 +53,9 @@ pub struct Tracked {
     pub at: u64,
     #[serde(default)]
     pub fail: String,
+    /// The PR's head branch, which says which task acts on it.
+    #[serde(default)]
+    pub branch: String,
 }
 
 /// A landed commit awaiting its deploy verdict; `n` is 0 when no PR carried it.
@@ -147,6 +150,8 @@ pub struct OpenPr {
     pub status: String,
     pub title: String,
     pub fail: String,
+    #[serde(default)]
+    pub branch: String,
 }
 
 /// What the forge said of a tracked PR that left the open list. `beads` are the `- ` bullets of
@@ -239,11 +244,19 @@ pub struct Said {
     pub changes: Vec<Change>,
     /// The publish that takes `watch/pr-notify/<repo>` to what now holds.
     pub watch: Option<EffectSpec>,
+    /// The head branch of each PR whose state changed in this pass, once each.
+    pub changed_branches: Vec<String>,
 }
 
 impl Said {
     fn change(&mut self, repo: &str, pr: u64, state: &'static str, sha: &str, fail: &str) {
         self.changes.push(Change { repo: repo.into(), pr, state, sha: sha.into(), fail: fail.into(), since: None });
+    }
+
+    fn woke(&mut self, branch: &str) {
+        if !branch.is_empty() && !self.changed_branches.iter().any(|b| b == branch) {
+            self.changed_branches.push(branch.into());
+        }
     }
 
     fn renamed(&mut self, repo: &str, pr: u64, fail: &str, since: u64) {
@@ -368,15 +381,17 @@ fn transitions(repo: &str, open: &[OpenPr], obs: &RepoObs, now: u64, rc: &mut Re
         if same.is_none() {
             let fail = if p.status == "red" { p.fail.as_str() } else { "" };
             say.change(repo, p.number, open_state(&p.status), "", fail);
+            say.woke(&p.branch);
             heard.red = 0;
             heard.fail.clear();
         } else if p.status == "red" && same.is_some_and(|o| names(&o.fail) != names(&p.fail)) {
             say.renamed(repo, p.number, &p.fail, at);
+            say.woke(&p.branch);
         }
         if *heard == Heard::default() {
             rc.said.remove(&p.number);
         }
-        cur.insert(p.number, Tracked { status: p.status.clone(), title: p.title.clone(), at, fail: p.fail.clone() });
+        cur.insert(p.number, Tracked { status: p.status.clone(), title: p.title.clone(), at, fail: p.fail.clone(), branch: p.branch.clone() });
     }
     for (m, t) in &prev {
         if open.iter().any(|p| p.number == *m) {
@@ -385,8 +400,14 @@ fn transitions(repo: &str, open: &[OpenPr], obs: &RepoObs, now: u64, rc: &mut Re
         let heard = rc.said.entry(*m).or_default();
         let told = std::mem::replace(&mut heard.terminal, true);
         match obs.finals.get(m) {
-            Some(f) if f.state == "MERGED" => merged(repo, *m, &t.title, f, now, rc, say),
-            Some(f) if f.state == "CLOSED" => say.change(repo, *m, "CLOSED", "", ""),
+            Some(f) if f.state == "MERGED" => {
+                merged(repo, *m, &t.title, f, now, rc, say);
+                say.woke(&t.branch);
+            }
+            Some(f) if f.state == "CLOSED" => {
+                say.change(repo, *m, "CLOSED", "", "");
+                say.woke(&t.branch);
+            }
             _ => {
                 heard.terminal = told;
                 if *heard == Heard::default() {
@@ -555,6 +576,31 @@ pub fn decide(cfg: &PrNotify, carry: &Carry, snap: &Snapshot, now: u64) -> (Carr
     (c, say)
 }
 
+/// The task a PR's head branch belongs to, and the hand-off that wakes it.
+pub fn wake_of(branch: &str) -> Option<(&'static str, EventKindTag)> {
+    use crate::tasks::a::{batcher_forge, landing, publish, queue_step};
+    if branch.starts_with("spira/queue/") {
+        Some((queue_step::STREAM, batcher_forge::SETTLE_WANTED))
+    } else if branch.starts_with("spira/publish/") {
+        Some((publish::STREAM, queue_step::PUBLISH_WANTED))
+    } else if branch.starts_with("spira/") {
+        Some((landing::STREAM, landing::LAND_WANTED))
+    } else {
+        None
+    }
+}
+
+/// One hand-off to each task that owns a branch whose PR changed state, once each.
+fn wakes(branches: &[String]) -> Vec<Command> {
+    let mut sent: Vec<(&str, EventKindTag)> = vec![];
+    for target in branches.iter().filter_map(|b| wake_of(b)) {
+        if !sent.contains(&target) {
+            sent.push(target);
+        }
+    }
+    sent.into_iter().map(|(stream, tag)| Command::EmitTo { stream: StreamKey(stream.to_string()), kind: EventKind::new(tag, "") }).collect()
+}
+
 fn publication(said: &Said, now: u64) -> Option<Command> {
     let topics = said.topics(now);
     let input = serde_json::to_string(&topics).unwrap_or_default();
@@ -620,6 +666,7 @@ impl Handler for PrNotify {
         }
         cmds.extend(publication(&say, now));
         cmds.extend(say.watch.map(Command::Effect));
+        cmds.extend(wakes(&say.changed_branches));
         for n in say.notes {
             let input = serde_json::to_string(&n).unwrap_or_default();
             cmds.push(Command::Effect(EffectSpec::keyed(OPERATOR_NOTE, format!("{NAME}:note:{now}:{:016x}", runtime::event::fnv1a(&input)), input, DEADLINE_MS)));
@@ -638,7 +685,7 @@ mod tests {
     }
 
     fn pr(n: u64, status: &str, fail: &str) -> OpenPr {
-        OpenPr { number: n, status: status.into(), title: format!("t{n}"), fail: fail.into() }
+        OpenPr { number: n, status: status.into(), title: format!("t{n}"), fail: fail.into(), branch: String::new() }
     }
 
     fn one(obs: RepoObs) -> Snapshot {
@@ -1164,5 +1211,40 @@ mod tests {
         let mut c = c;
         assert_eq!(heard(&mut c, &result(7, "red")), None, "the poll holds it red");
         assert_eq!(heard(&mut c, &result(7, "merged")), Some("MERGED"));
+    }
+
+    fn wakes_sent(branch: &str, statuses: &[&str]) -> Vec<(String, String)> {
+        use runtime::taskrig::TaskRig;
+        let answers = std::sync::Arc::new(std::sync::Mutex::new(statuses.iter().map(|s| s.to_string()).collect::<Vec<_>>()));
+        let branch = branch.to_string();
+        let observe = move |_: &str| {
+            let status = answers.lock().unwrap().remove(0);
+            let obs = open(vec![OpenPr { branch: branch.clone(), ..pr(7, &status, "") }]);
+            serde_json::to_string(&one(obs)).map_err(|e| e.to_string())
+        };
+        let mut rig = TaskRig::new(1, cfg().registration()).unwrap().double(OBSERVE, observe).double(PUBLISH, |_| Ok(String::new()));
+        let (_, stream, kind) = PrNotify::boot();
+        rig.tick(stream, kind).unwrap();
+        for _ in 1..statuses.len() {
+            rig.advance(cfg().interval_ms).unwrap();
+        }
+        rig.journaled().into_iter().filter(|e| e.stream.0 != STREAM && e.kind.tag.ends_with("_wanted") || e.kind.tag == "landing.wanted").map(|e| (e.stream.0, e.kind.tag)).collect()
+    }
+
+    #[test_id(tpv0cgq)]
+    #[test]
+    fn a_pr_whose_state_changed_wakes_the_task_that_owns_its_branch_and_an_unchanged_one_wakes_nobody() {
+        use crate::tasks::a::{batcher_forge, landing, publish, queue_step};
+        for (branch, stream, tag) in [
+            ("spira/queue/b1", queue_step::STREAM, batcher_forge::SETTLE_WANTED),
+            ("spira/publish/b1", publish::STREAM, queue_step::PUBLISH_WANTED),
+            ("spira/sp-x", landing::STREAM, landing::LAND_WANTED),
+        ] {
+            let sent = wakes_sent(branch, &["pending", "pending", "pending"]);
+            assert_eq!(sent, [(stream.to_string(), tag.to_string())], "{branch}: opened once, unchanged after");
+            let sent = wakes_sent(branch, &["pending", "green"]);
+            assert_eq!(sent.len(), 2, "{branch}: a new state wakes it again: {sent:?}");
+        }
+        assert_eq!(wakes_sent("feature/other", &["pending", "green"]), vec![], "a branch no task owns wakes nobody");
     }
 }

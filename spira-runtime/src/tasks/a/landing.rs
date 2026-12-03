@@ -144,6 +144,8 @@ use super::kit::{self, Act, Cadence, Shape};
 pub const NAME: &str = "landing";
 pub const STREAM: &str = "task.landing";
 pub const TICK: EventKindTag = "landing.tick";
+/// A PR on one of its branches changed state: the forge is read now rather than at a cadence.
+pub const LAND_WANTED: EventKindTag = "landing.wanted";
 pub const STATE: EventKindTag = "landing.state";
 pub const OBSERVE: &str = "landing.observe";
 /// `git fetch <base_remote>` each tick. An idle tick must stay probes only (T2), so the port
@@ -915,7 +917,7 @@ fn in_flight(view: &Projection, stream: &runtime::event::StreamKey) -> std::coll
 
 impl Handler for Landing {
     fn interests(&self) -> &[EventKindTag] {
-        &[TICK, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT]
+        &[TICK, LAND_WANTED, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT]
     }
 
     fn handle(&self, _ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
@@ -923,7 +925,7 @@ impl Handler for Landing {
             return vec![];
         }
         let carry: Carry = kit::carry(&SHAPE, view);
-        if ev.kind.tag == TICK {
+        if ev.kind.tag == TICK || ev.kind.tag == LAND_WANTED {
             return kit::on_tick(&SHAPE, serde_json::to_string(&carry).unwrap_or_default(), self.cadence.next_after(ev.at));
         }
         let Some(spec) = crate::watchers::answered_spec(view, ev) else { return vec![] };
