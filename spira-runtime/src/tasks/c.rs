@@ -58,7 +58,7 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: hel_reap_terminal::NAME,
-        reads: Reads::Looks { wakes: &["lifecycle/", "planning/", "readiness/"], looks: &["locks/lifecycle/"] },
+        reads: Reads::Looks { wakes: &["lifecycle/", "planning/", "readiness/", "deliveries/"], looks: &["locks/lifecycle/"] },
         plane: runtime::Plane::Work,
         signal: &[],
         boot: HelReapTerminal::boot,
