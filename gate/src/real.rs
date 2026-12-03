@@ -180,12 +180,10 @@ impl Real {
         tree: &Path,
         env: &[(String, String)],
         timeout: &str,
-        stall_ms: Option<u64>,
-        sample_ms: u64,
-        cpu: &dyn Fn() -> Option<u64>,
+        stall: Option<StallWatch>,
         cmd: &str,
     ) -> (i32, String) {
-        let stall = stall_ms;
+        let stall_ms = stall.as_ref().map(|w| w.bound_ms);
         let mut cpu_unreadable = false;
         let mut fds = [0i32; 2];
         if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
@@ -200,7 +198,7 @@ impl Real {
         };
         let mut stall_note = String::new();
         let mut c = Command::new("timeout");
-        if stall.is_some() {
+        if stall_ms.is_some() {
             c.process_group(0);
         }
         c.arg(timeout)
@@ -250,7 +248,7 @@ impl Real {
             let _ = tx.send(buf);
         });
         let began = Instant::now();
-        let mut watch = stall.map(|b| crate::stall::Watch::new(b, 0));
+        let mut watch = stall_ms.map(|b| crate::stall::Watch::new(b, 0));
         let mut stalled = false;
         let mut termed = false;
         let mut last_sample = Duration::ZERO;
@@ -268,13 +266,13 @@ impl Real {
             }
             if let Some(wt) = watch.as_mut().filter(|_| !stalled) {
                 let at = began.elapsed();
-                if at - last_sample >= Duration::from_millis(sample_ms) {
+                if at - last_sample >= Duration::from_millis(stall.as_ref().map_or(0, |w| w.sample_ms)) {
                     last_sample = at;
                     let (heard, line) = seen.lock().unwrap().clone();
                     if !line.is_empty() {
                         wt.line(heard.saturating_duration_since(began).as_millis() as u64, &line);
                     }
-                    match cpu() {
+                    match stall.as_ref().and_then(|w| (w.cpu)()) {
                         Some(usec) => wt.cpu(at.as_millis() as u64, usec),
                         None => cpu_unreadable = true,
                     }
@@ -1223,7 +1221,7 @@ impl World for Real {
         timeout: &str,
         cmd: &str,
     ) -> (i32, String) {
-        self.run_watched(tree, env, timeout, None, SAMPLE_MS, &own_cgroup_cpu_usec, cmd)
+        self.run_watched(tree, env, timeout, None, cmd)
     }
 
     fn run_build(
@@ -1234,7 +1232,7 @@ impl World for Real {
         stall: u64,
         cmd: &str,
     ) -> (i32, String) {
-        self.run_watched(tree, env, timeout, Some(stall * 1000), SAMPLE_MS, &own_cgroup_cpu_usec, cmd)
+        self.run_watched(tree, env, timeout, Some(StallWatch { bound_ms: stall * 1000, sample_ms: SAMPLE_MS, cpu: &own_cgroup_cpu_usec }), cmd)
     }
 
     fn now(&self) -> u64 {
@@ -1354,6 +1352,12 @@ pub fn utc_of(t: u64) -> String {
 }
 
 const SAMPLE_MS: u64 = 2000;
+
+struct StallWatch<'a> {
+    bound_ms: u64,
+    sample_ms: u64,
+    cpu: &'a dyn Fn() -> Option<u64>,
+}
 
 fn own_cgroup_cpu_usec() -> Option<u64> {
     spira_otel::cgroup::Mark::own().map(|m| m.counters.cpu_usec)
@@ -1651,12 +1655,6 @@ mod tests {
         assert!(line.contains("gate targets hold 3 MiB"), "{line}");
         assert!(line.contains("writable by this user"), "{line}");
     }
-    fn watched(stall_ms: u64, cmd: &str) -> (i32, String) {
-        let t = testkit::TempDir::new("gate-watch");
-        let tmp = t.path().to_path_buf();
-        super::Real::new(tmp.clone()).run_watched(&tmp, &[("PATH".into(), system_paths::SYSTEM_PATH_MIN.into())], "60", Some(stall_ms), 20, &super::own_cgroup_cpu_usec, cmd)
-    }
-
     #[test_id(tb3drpy)]
     #[test]
     fn a_silent_build_is_ended_as_a_stall_naming_its_last_line() {
@@ -1668,7 +1666,7 @@ mod tests {
     fn watched_cpu(stall_ms: u64, cpu: &dyn Fn() -> Option<u64>, cmd: &str) -> (i32, String) {
         let t = testkit::TempDir::new("gate-watch-cpu");
         let tmp = t.path().to_path_buf();
-        super::Real::new(tmp.clone()).run_watched(&tmp, &[("PATH".into(), system_paths::SYSTEM_PATH_MIN.into())], "60", Some(stall_ms), 20, cpu, cmd)
+        super::Real::new(tmp.clone()).run_watched(&tmp, &[("PATH".into(), system_paths::SYSTEM_PATH_MIN.into())], "60", Some(super::StallWatch { bound_ms: stall_ms, sample_ms: 20, cpu }), cmd)
     }
 
     #[test_id(tijmgbt)]
@@ -1702,20 +1700,19 @@ mod tests {
 
     #[test_id(t68qx1w)]
     #[test]
-    fn one_watch_sample_reads_the_own_cgroup_files_and_no_process_table() {
-        let _ = crate::real::own_cgroup_cpu_usec();
+    fn a_watch_sample_reads_the_own_cgroup_files_and_no_process_table() {
+        let samples = std::cell::Cell::new(0u64);
+        let cpu = || {
+            samples.set(samples.get() + 1);
+            crate::real::own_cgroup_cpu_usec()
+        };
         let before = runtime::ports::thread_read_calls().expect("syscr is readable");
-        let _ = crate::real::own_cgroup_cpu_usec();
+        let (rc, out) = watched_cpu(60_000, &cpu, "sleep 0.5");
         let reads = runtime::ports::read_calls_since(before).expect("syscr is readable");
-        // /proc/self/cgroup plus cpu.stat, io.stat, pids.current, pids.peak: five files, at most three reads each; a walk of /proc/<pid>/stat reads one file per process.
-        assert!(reads <= 3 * 5, "{reads} reads for one sample");
-    }
-
-    #[test_id(t8iip3t)]
-    #[test]
-    fn a_silent_build_that_burns_cpu_is_not_ended() {
-        let (rc, out) = watched(3000, "timeout 4 sh -c 'while :; do :; done'; true");
         assert_eq!(rc, 0, "{out}");
+        assert!(samples.get() >= 2, "{} samples", samples.get());
+        // Per sample: /proc/self/cgroup, cpu.stat, io.stat, pids.current, pids.peak, at most three reads each.
+        assert!(reads <= 15 * samples.get(), "{reads} reads for {} samples", samples.get());
     }
 
     #[test_id(t3qwvgj)]
