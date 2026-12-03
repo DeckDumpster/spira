@@ -1679,6 +1679,7 @@ impl<'a> Run<'a> {
                     bd::LeaseError::BadRepository(_) | bd::LeaseError::Io(_) => Abort::Harness(why),
                 }
             })?;
+            lease.note_tree_path(work);
             for note in &lease.notes {
                 self.log(&format!("{f}: {note}"));
             }

@@ -50,12 +50,10 @@ struct Fixture {
 impl Fixture {
     /// A lease of `kind` held by the test on its own descriptor, its holder file naming `cgroup`.
     fn hold(&mut self, kind: HolderKind, who: &str, cgroup: &str, tree: &Path) -> PathBuf {
-        let lease = bd::lease_for(&self.roots.bases, who, "spira", 64, kind).unwrap();
+        let mut lease = bd::lease_for(&self.roots.bases, who, "spira", 64, kind).unwrap();
+        lease.note_holder_cgroup(cgroup);
+        lease.note_tree_path(tree);
         let dir = lease.dir().to_path_buf();
-        let holder = serde_json::json!({ "kind": kind, "cgroup": cgroup, "tree": tree.display().to_string() });
-        let mut file = dir.file_name().unwrap().to_os_string();
-        file.push(".holder");
-        std::fs::write(dir.with_file_name(file), holder.to_string()).unwrap();
         self.leases.push(lease);
         dir
     }

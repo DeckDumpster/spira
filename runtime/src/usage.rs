@@ -1,6 +1,7 @@
 //! What each dwarf uses, read from its unit's cgroup: cumulative CPU, read and write bytes per
-//! disk, memory now and at peak, and the size of its worktree and build directory. Read-only apart from the lease probes:
-//! it reads `/sys/fs/cgroup`, `/proc` and `/sys/dev/block`, and writes nothing.
+//! disk, memory now and at peak, and the size of its worktree and build directory. It reads
+//! `/sys/fs/cgroup`, `/proc`, `/sys/dev/block` and the lease bases, and writes no content: a lease is
+//! probed with a lock it takes and drops.
 //!
 //! A dwarf is a transient unit (`spira-run-sentinel_2dcall-<rune>_2d<at>_2d<n>.service`, or a
 //! `spira-dwarf-*` unit started by name) in a slice of the user manager spira-runtime runs
@@ -448,11 +449,7 @@ pub fn sample(roots: &Roots) -> Vec<Sample> {
         let cgroup = rel(&dir);
         let lease = leases.iter().find(|l| l.kind == bd::HolderKind::Dwarf && under(&l.cgroup, &cgroup));
         let bead = lease.map(|l| l.who.clone()).unwrap_or_default();
-        let worktree = match lease {
-            Some(l) if !l.tree.is_empty() => l.tree.clone(),
-            Some(l) => roots.run_dir.join("worktree").join(&l.who).display().to_string(),
-            None => String::new(),
-        };
+        let worktree = lease.map(|l| l.tree.clone()).unwrap_or_default();
         let build_dir = lease.map(|l| l.dir.display().to_string()).unwrap_or_default();
         let started_ms = units::parse_unit_name(&unit).filter(|(t, _)| t == units::DWARF_TASK).and_then(|(_, key)| key.rsplit('-').nth(1).and_then(|at| at.parse().ok()));
         let mut s = Sample {

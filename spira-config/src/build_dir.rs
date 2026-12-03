@@ -191,7 +191,13 @@ impl Lease {
 
     /// Say the holder is process `pid`: its cgroup is the one the sidecar names.
     pub fn note_holder_pid(&mut self, pid: i32) {
-        self.holder.cgroup = cgroup_of_pid(&pid.to_string());
+        let cgroup = cgroup_of_pid(&pid.to_string());
+        self.note_holder_cgroup(&cgroup);
+    }
+
+    /// Say the holder runs in `cgroup` (a path under the cgroup2 mount, without its leading `/`).
+    pub fn note_holder_cgroup(&mut self, cgroup: &str) {
+        self.holder.cgroup = cgroup.trim_start_matches('/').to_string();
         write_holder(&self.dir, &self.holder);
     }
 
