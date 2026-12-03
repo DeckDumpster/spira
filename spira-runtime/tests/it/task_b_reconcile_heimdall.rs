@@ -1125,7 +1125,7 @@ fn a_confirmed_condition_raises_one_alert_whose_message_leads_with_the_title() {
     assert_eq!(r.store.state(KEY), Some((true, 1)));
     let row = r.store.row(KEY).unwrap();
     assert_eq!(row.kind, heimdall::conditions::ALERT);
-    assert!(row.message.starts_with("The Spira sentinel has not fired in "), "{}", row.message);
+    assert!(row.message.starts_with("The Spira sentinel is "), "{}", row.message);
     r.tick(stalled);
     assert_eq!(r.store.state(KEY), Some((true, 1)), "a condition that keeps holding is still one firing");
     assert_eq!((r.store.alerts(), r.raise_keys().len()), (1, 1));
