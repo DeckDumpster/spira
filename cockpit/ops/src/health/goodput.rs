@@ -1,7 +1,8 @@
 //! The goodput view: the pane's top line and its section rows, and loom's page, from one
 //! function over the snapshot keys the collector's goodput probe writes.
 //!
-//! An absent key renders `?`, never 0 (law-absence-needs-a-positive-control).
+//! An absent key renders `?`, never 0 (law-absence-needs-a-positive-control). `-` on the floor or a
+//! section's distance is a declared none, rendered `no floor` / `no distance`, not a fault.
 
 use super::colors::*;
 use super::model::Snapshot;
@@ -66,7 +67,11 @@ fn top_text(snap: &Snapshot, stale: bool, age: Option<i64>, overdue: Option<i64>
         (_, None, Some(a)) => format!("pass {a}s, wake ?"),
         (_, None, None) => "pass ?, wake ?".to_string(),
     };
-    let goodput = format!("GOODPUT {}/day of {}", or_q(snap.get("SP_GP_RATE")), or_q(snap.get("SP_GP_TARGET")));
+    let rate = or_q(snap.get("SP_GP_RATE"));
+    let goodput = match snap.get("SP_GP_TARGET") {
+        Some("-") => format!("GOODPUT {rate}/day, no floor"),
+        target => format!("GOODPUT {rate}/day of {}", or_q(target)),
+    };
     let binding = match snap.get("SP_GP_BINDING") {
         Some("-") => "no gap open".to_string(),
         Some(b) if !b.is_empty() => {
@@ -86,7 +91,11 @@ fn top_text(snap: &Snapshot, stale: bool, age: Option<i64>, overdue: Option<i64>
 fn row_text(snap: &Snapshot, i: usize) -> String {
     let k = |f: &str| snap.get(&format!("SP_GP_SEC{i}_{f}")).filter(|s| !s.is_empty());
     let age = k("AGE").map_or("age ?".to_string(), |a| format!("age {a}s"));
-    format!("{} distance {} {age} {}", or_q(k("REF")), or_q(k("DIST")), or_q(k("FRESH")))
+    let distance = match k("DIST") {
+        Some("-") => "no distance".to_string(),
+        d => format!("distance {}", or_q(d)),
+    };
+    format!("{} {distance} {age} {}", or_q(k("REF")), or_q(k("FRESH")))
 }
 
 /// The plain lines, shared by the pane (which styles them) and loom (which prints them).
@@ -179,6 +188,16 @@ mod tests {
         }
         let stale = rows.iter().find(|l| l.contains("alarms/all")).expect("a row for alarms/all");
         assert!(stale.contains("stale") && stale.contains("age ?") && stale.contains("distance ?"), "{stale}");
+    }
+
+    #[test_id(tldhsky)]
+    #[test]
+    fn a_declared_none_floor_and_distance_read_no_floor_and_no_distance_not_a_question_mark() {
+        let head = view(&Snapshot::parse("SP_GP_RATE='74'\nSP_GP_TARGET='-'\n"), 200, DEADMAN, NOW).top[0].clone();
+        let goodput = head.split(" \u{b7} ").find(|p| p.starts_with("GOODPUT")).unwrap();
+        assert_eq!(goodput, "GOODPUT 74/day, no floor");
+        let row = view(&Snapshot::parse("SP_GP_SEC_N='1'\nSP_GP_SEC0_REF='Lifecycle/all'\nSP_GP_SEC0_DIST='-'\nSP_GP_SEC0_AGE='3'\nSP_GP_SEC0_FRESH='fresh'\n"), 200, DEADMAN, NOW).rows;
+        assert!(row.iter().any(|l| l.contains("Lifecycle/all no distance age 3s fresh")), "{row:?}");
     }
 
     #[test_id(tthnrsm)]
