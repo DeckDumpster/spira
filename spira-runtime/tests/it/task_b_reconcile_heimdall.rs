@@ -12,7 +12,7 @@ const TICK: u64 = 120_000;
 const KEY: &str = "sentinel-stale";
 
 /// Nothing firing, a reachable store, the sentinel armed and owed no wake.
-fn quiet(now: u64) -> Snapshot {
+fn quiet(_now: u64) -> Snapshot {
     Snapshot { sentinel: TaskStatus { armed: true, next_due_ms: None, effect_failures: 0 }, db_reachable: true, ..Snapshot::default() }
 }
 
