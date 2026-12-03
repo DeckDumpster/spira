@@ -59,6 +59,13 @@ mod tests {
         assert!(joined.contains("step `hold-member b-17@3f2a` acked 14:02, horizon 10m"), "{v}");
     }
 
+    #[test_id(toall3e)]
+    #[test]
+    fn a_declared_none_floor_reads_no_floor_on_the_page() {
+        let v = render_json(&Snapshot::parse(&FIXTURE.replace("TARGET='5'", "TARGET='-'")), 300, NOW);
+        assert!(lines(&v, "top")[0].contains("no floor"), "{v}");
+    }
+
     #[test_id(tdaqal4)]
     #[test]
     fn a_stale_pass_is_marked_dim_with_its_overdue_wake_on_the_page() {

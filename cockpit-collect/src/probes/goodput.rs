@@ -1,5 +1,6 @@
 //! `goodput_keys` — the goodput head and each section's distance, age and freshness, from one live
 //! `spira-lc section snapshot`. A reading the snapshot does not carry is an absent key, never 0.
+//! `-` is a declared none (no floor, no distance function), distinct from an absent key's `?`.
 
 use super::{push, Kv};
 use crate::quoting::parse_iso8601;
@@ -29,8 +30,8 @@ pub fn keys_at(client: &LcClient, now_ms: u64) -> Kv {
     if let Some(n) = lifecycle.and_then(|s| number(&s["status"]["goodput_rate_24h"]["value"])) {
         push(&mut out, "SP_GP_RATE", n);
     }
-    if let Some(n) = lifecycle.and_then(|s| number(&s["spec"]["goodput_rate_floor"]["value"])) {
-        push(&mut out, "SP_GP_TARGET", n);
+    if let Some(s) = lifecycle {
+        push(&mut out, "SP_GP_TARGET", number(&s["spec"]["goodput_rate_floor"]["value"]).unwrap_or_else(|| "-".to_string()));
     }
 
     let view = legs::view(&snap, now_ms).ok();
@@ -44,9 +45,11 @@ pub fn keys_at(client: &LcClient, now_ms: u64) -> Kv {
         let r = section_ref(s);
         let fresh = entry["freshness"]["state"].as_str().map(str::to_lowercase);
         let gap = view.as_ref().and_then(|v| v.gaps.iter().find(|g| g.open && g.section == r)).and_then(|g| number(&serde_json::json!(g.distance)));
-        let fresh_and_closed = view.is_some() && fresh.as_deref() == Some("fresh") && s.get("distance").is_some_and(|d| !d.is_null());
+        let fresh_with_view = view.is_some() && fresh.as_deref() == Some("fresh");
+        let fresh_and_closed = fresh_with_view && s.get("distance").is_some_and(|d| !d.is_null());
+        let no_distance = fresh_with_view && !fresh_and_closed;
         push(&mut out, &format!("SP_GP_SEC{i}_REF"), plain(&r));
-        if let Some(d) = gap.or_else(|| fresh_and_closed.then(|| "0".to_string())) {
+        if let Some(d) = gap.or_else(|| fresh_and_closed.then(|| "0".to_string())).or_else(|| no_distance.then(|| "-".to_string())) {
             push(&mut out, &format!("SP_GP_SEC{i}_DIST"), d);
         }
         if let Some(t) = s["metadata"]["observedAt"].as_str().and_then(parse_iso8601) {
@@ -192,7 +195,7 @@ mod tests {
         assert_eq!(k["SP_GP_SEC_N"], "3");
         let row = |i: usize| ["REF", "DIST", "AGE", "FRESH"].map(|f| k.get(&format!("SP_GP_SEC{i}_{f}")).cloned());
         assert_eq!(row(0), [Some("DwarfFleet/pokebot".into()), Some("1".into()), Some("12".into()), Some("fresh".into())]);
-        assert_eq!(row(1), [Some("Lifecycle/all".into()), None, Some("40".into()), Some("fresh".into())], "a section with no distance function has none to show");
+        assert_eq!(row(1), [Some("Lifecycle/all".into()), Some("-".into()), Some("40".into()), Some("fresh".into())], "a fresh section with no distance function declares none");
         assert_eq!(row(2), [Some("Alarms/all".into()), Some("1".into()), None, Some("stale".into())], "an unpublished section has no age, and is an open gap at the engine's distance for it");
     }
 
@@ -212,7 +215,10 @@ mod tests {
             r#""spec":{"goodput_rate_floor":{"value":5.0,"statute":"s"}},"status":{"landed_24h""#,
         );
         assert_eq!(keys(&with_floor)["SP_GP_TARGET"], "5");
-        assert!(!keys(&snapshot()).contains_key("SP_GP_TARGET"));
+        assert_eq!(keys(&snapshot())["SP_GP_TARGET"], "-");
+        let mut no_lifecycle: serde_json::Value = serde_json::from_str(&snapshot()).unwrap();
+        no_lifecycle["sections"].as_array_mut().unwrap().remove(1);
+        assert!(!keys(&no_lifecycle.to_string()).contains_key("SP_GP_TARGET"));
     }
 
     #[test_id(t0moi92)]
