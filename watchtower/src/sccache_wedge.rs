@@ -130,7 +130,7 @@ mod tests {
     }
 
     fn gate_worker() -> String {
-        units::task_glob("gate.worker").replace('*', "1")
+        units::unit_name("gate.worker", "1").unwrap()
     }
 
     #[test_id(tbsf1vu)]
@@ -176,5 +176,55 @@ mod tests {
         rig.unit("spira-run-sentinel-pass-1.service", 5_000_000, 3);
         rig.pass(1000, &mut seen);
         assert_eq!(rig.pass(1000 + STALE, &mut seen), Vec::<String>::new(), "not a build unit");
+    }
+
+    #[test_id(tbk1pp7)]
+    #[test]
+    fn every_class_of_build_unit_is_watched() {
+        let rig = Rig::new();
+        let mut seen = Seen::new();
+        let names = [
+            units::unit_name("gate.worker", "1").unwrap(),
+            units::unit_name("batcher", "1").unwrap(),
+            units::unit_name("batcher.local", "1").unwrap(),
+            format!("{}.scope", units::round_scope_unit("r", "round", "t")),
+            format!("{}.scope", units::gate_quota_scope_unit(7)),
+            format!("{}x.service", units::DWARF_PREFIX),
+            units::unit_name(units::DWARF_TASK, "1").unwrap(),
+        ];
+        for n in &names {
+            rig.unit(n, 1, 1);
+        }
+        rig.pass(0, &mut seen);
+        let said = rig.pass(STALE, &mut seen);
+        assert_eq!(said.len(), 1, "{said:?}");
+        for n in &names {
+            assert!(said[0].contains(n.as_str()), "{n} missing from {said:?}");
+        }
+    }
+
+    #[test_id(t53b1ej)]
+    #[test]
+    fn a_wedge_stats_then_stops_the_server_and_raises_the_alarm_and_a_quiet_pass_clears_it() {
+        let rig = Rig::new();
+        let log = rig.dir.join("calls");
+        let bin = rig.dir.join("sccache");
+        testkit::write_exe(&bin, &format!("#!/bin/sh\necho \"$1\" >> {}\n", log.display()));
+        let cfg = Cfg { sccache: bin.to_string_lossy().into_owned(), ..rig.cfg() };
+        let name = gate_worker();
+        rig.unit(&name, 1, 2);
+        let mut seen = Seen::new();
+        incident::recorder::start();
+        crate::log::capture::start();
+        run(0, &rig.dir, "db", "spira", &cfg, &mut seen);
+        run(STALE, &rig.dir, "db", "spira", &cfg, &mut seen);
+        crate::log::capture::take();
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "--show-stats\n--stop-server\n");
+        let raised = incident::recorder::raised_text();
+        assert!(raised.starts_with("incident:sccache-wedge|2|SCCACHE WEDGED: server restarted\n"), "{raised}");
+        std::fs::write(rig.dir.join("incident-alarms.tsv"), "incident:sccache-wedge\t1000\n").unwrap();
+        rig.unit(&name, 2, 2);
+        run(STALE + 1, &rig.dir, "db", "spira", &cfg, &mut seen);
+        assert!(incident::recorder::calls().iter().any(|c| matches!(c, incident::recorder::Call::Cleared(r) if r == "incident:sccache-wedge")));
     }
 }
