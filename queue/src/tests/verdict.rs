@@ -2158,6 +2158,36 @@ fn a_multi_member_setup_red_whose_rerun_the_forge_refuses_is_abandoned_in_that_p
     assert!(!t.qfile("open").exists());
 }
 
+#[test_id(toz28k6)]
+#[test]
+fn an_abandoned_multi_member_setup_red_records_its_members_and_tips_as_the_red_set() {
+    let t = T::new(LandMode::Queue);
+    lc_batch(&t);
+    refused_setup_red(&t);
+    assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
+    let (pr, members) = spira_config::red_set_record::read(&t.s().run, "spira").expect("a red set");
+    assert_eq!(pr, "12");
+    assert_eq!(
+        members,
+        vec![("sp-a".to_string(), "ta".to_string()), ("sp-b".to_string(), "tb".to_string())]
+    );
+}
+
+#[test_id(t5lri66)]
+#[test]
+fn an_infrastructure_setup_red_records_no_red_set() {
+    let t = T::new(LandMode::Queue);
+    lc_batch(&t);
+    refused_setup_red(&t);
+    t.forge.status.borrow_mut().clear();
+    t.forge.status.borrow_mut().push(Some(
+        "red\nfailed-step: gate / Set up job\nstep-log: boom\n".into(),
+    ));
+    assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
+    assert!(t.lc.calls.borrow().iter().any(|c| c.starts_with("abandon-batch spira-1")));
+    assert_eq!(spira_config::red_set_record::read(&t.s().run, "spira"), None);
+}
+
 #[test_id(t7d7wdq)]
 #[test]
 fn a_setup_red_whose_rerun_the_forge_fails_to_start_settles_nothing_and_records_no_rerun() {

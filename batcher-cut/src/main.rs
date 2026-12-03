@@ -162,6 +162,27 @@ fn cut(o: &Opts) -> Result<(), pace::CutError> {
             }
         }
     }
+    let screened = match spira_config::red_set_record::read(&env_.run, &repo.name) {
+        Some((pr, members)) => {
+            let red = batcher::core::BisectState {
+                members: members.iter().map(|(id, _)| id.clone()).collect(),
+                tips: members.iter().cloned().collect(),
+            };
+            let (kept, held, stale) = batcher::core::red_set_withhold(screened, &red);
+            for id in &held {
+                println!(
+                    "batcher {}: {id} left out: bisecting the unattributed red of batch PR {pr} ({} of its members unchanged)",
+                    repo.name,
+                    held.len() + kept.iter().filter(|m| red.tips.get(&m.id) == Some(&m.tip)).count()
+                );
+            }
+            if stale {
+                spira_config::red_set_record::remove(&env_.run, &repo.name);
+            }
+            kept
+        }
+        None => screened,
+    };
     let (pool, kind) = batcher::core::select_round(batcher::core::base_fix_lane(screened));
     let (pool, first_blocked) = batcher::core::refuse_blocked(pool);
     let mut refused: Vec<String> = first_blocked.iter().map(|r| r.to_string()).collect();
