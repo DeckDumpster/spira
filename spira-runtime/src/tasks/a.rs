@@ -58,7 +58,7 @@ pub mod view_reads;
 pub static TASKS: &[Task] = &[
     Task {
         name: sentinel_call::NAME,
-        reads: Reads::Only(&["lifecycle/", "readiness/", "planning/"]),
+        reads: Reads::Looks { wakes: &["lifecycle/", "readiness/", "planning/"], looks: &["locks/lifecycle/"] },
         plane: runtime::Plane::Work,
         signal: &[],
         boot: sentinel_call::SentinelCall::boot,
@@ -72,7 +72,7 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: sentinel_pass::NAME,
-        reads: Reads::Only(&["lifecycle/", "readiness/", "planning/", "deliveries/"]),
+        reads: Reads::Looks { wakes: &["lifecycle/", "readiness/", "planning/", "deliveries/", "asks/", "intents/", "knobs/", "telemetry/sections/"], looks: &["events/", "locks/lifecycle/", "telemetry/reconciler/"] },
         plane: runtime::Plane::Work,
         signal: &[],
         boot: sentinel_pass::SentinelPass::boot,
