@@ -18,7 +18,6 @@ pub mod watch_unit_usage;
 pub mod watch_off_box;
 pub mod watch_pass_rate;
 pub mod watch_store_unit;
-pub mod watch_testenv_cap;
 pub mod watch_throughput;
 pub mod watch_transitions;
 
@@ -41,7 +40,6 @@ pub static TASKS: &[Task] = &[
         e.watch_track(&s.input);
         watch_store_unit::observe(e.units.as_deref())
     }), (watch_store_unit::MAIL, |e, _, s| alert::send(e, &s.input))], keys: &[watch_store_unit::KEYS], build: |_| watch_store_unit::WatchStoreUnit::pinned().registration() },
-    Task { name: watch_testenv_cap::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: watch_testenv_cap::WatchTestenvCap::boot, cadence_ms: |_| watch_testenv_cap::CADENCE_MS, files: |_| vec![], period: Some(|_| watch_testenv_cap::CADENCE_MS), effects: watch_testenv_cap::EFFECTS, runners: &[(watch_testenv_cap::OBSERVE, |_, _, s| watch_testenv_cap::observe(&s.input)), (watch_testenv_cap::KILL, |_, _, s| watch_testenv_cap::kill(&s.input)), (watch_testenv_cap::METRIC, |_, _, s| watch_testenv_cap::metric(&s.input))], keys: &[watch_testenv_cap::KEYS], build: |_| watch_testenv_cap::WatchTestenvCap::pinned().registration() },
     Task { name: watch_throughput::NAME, reads: Reads::Only(&["lifecycle/", "batches/"]), plane: runtime::Plane::Work, signal: &[], boot: watch_throughput::WatchThroughput::boot, cadence_ms: |_| watch_throughput::CADENCE_MS, files: |_| vec![], period: Some(|_| watch_throughput::CADENCE_MS), effects: watch_throughput::EFFECTS, runners: &[(watch_throughput::OBSERVE, |e, _, s| {
         e.watch_track(&s.input);
         e.world.throughput_snapshot(&s.input)
