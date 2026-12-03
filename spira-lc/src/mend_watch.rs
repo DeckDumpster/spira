@@ -1,7 +1,8 @@
-//! `mend-watch [--seen FILE]`: one alarm line per breach of the mender bounds. A MENDING row
+//! `mend-watch [--seen FILE | --times]`: one alarm line per breach of the mender bounds. A MENDING row
 //! past its deadline should never exist (the sweep returns it), and a bead mended more than
 //! `MAX_MENDS_PER_DAY` times in a day is a loop. Silence on stdout means no breach; with
-//! `--seen`, a breach already announced is not repeated until it clears and returns.
+//! `--seen`, a breach already announced is not repeated until it clears and returns. With `--times`
+//! the breach lines are followed by `MEND-WATCH NEXT-DEADLINE <epoch>` and `MEND-WATCH NEXT-AGE-OUT <epoch>`.
 
 use std::collections::BTreeSet;
 
@@ -55,6 +56,28 @@ fn overdue_rows<B: state_store::Backend>(store: &crate::control::store::Store<B>
     Ok(rows.into_iter().map(|(d, m)| serde_json::json!({ "batch_id": m.row.batch_id, "pass": m.row.pass.to_string(), "suite": m.row.suite, "deadline": d.to_string() })).collect())
 }
 
+/// When the answer next changes with no write: the earliest future deadline of a MENDING row no
+/// ask holds, and the earliest time a bead over the daily cap sheds its oldest counted mend.
+fn next_times<B: state_store::Backend>(store: &crate::control::store::Store<B>, now: i64) -> Result<(Option<i64>, Option<i64>), state_store::Error> {
+    let deadline = store
+        .live_mendings()?
+        .into_iter()
+        .filter(|m| m.row.state == lifecycle::mending::MendingState::Mending && m.row.awaiting_ask.is_none())
+        .filter_map(|m| m.row.deadline.filter(|d| *d > now))
+        .min();
+    let mut by_bead: std::collections::BTreeMap<String, Vec<i64>> = Default::default();
+    for m in store.mends_since(now - DAY_S)? {
+        by_bead.entry(m.bead_id).or_default().push(m.at);
+    }
+    let age_out = by_bead.values().filter(|ats| ats.len() as i64 > MAX_MENDS_PER_DAY).filter_map(|ats| ats.iter().min()).map(|oldest| oldest + DAY_S).min();
+    Ok((deadline, age_out))
+}
+
+/// The two lines `--times` appends, each only when there is a time.
+fn times_lines(deadline: Option<i64>, age_out: Option<i64>) -> Vec<String> {
+    deadline.map(|t| format!("MEND-WATCH NEXT-DEADLINE {t}")).into_iter().chain(age_out.map(|t| format!("MEND-WATCH NEXT-AGE-OUT {t}"))).collect()
+}
+
 /// Per bead, the mends recorded in the last day.
 fn mend_counts<B: state_store::Backend>(store: &crate::control::store::Store<B>, now: i64) -> Result<Vec<serde_json::Value>, state_store::Error> {
     let mut counts: std::collections::BTreeMap<String, u64> = Default::default();
@@ -93,6 +116,12 @@ fn answer<B: state_store::Backend>(store: &crate::control::store::Store<B>, args
         Err(e) => return (CANNOT_TELL, format!("cannot tell: {e}")),
     };
     let breaches = collect(&overdue, &mends, now);
+    if args.iter().any(|a| a == "--times") {
+        return match next_times(store, now) {
+            Ok((deadline, age_out)) => (0, breaches.iter().map(|b| b.line.clone()).chain(times_lines(deadline, age_out)).collect::<Vec<_>>().join("\n")),
+            Err(e) => (CANNOT_TELL, format!("cannot tell: {e}")),
+        };
+    }
     let Some(path) = flag(args, "--seen") else {
         return (0, breaches.iter().map(|b| b.line.as_str()).collect::<Vec<_>>().join("\n"));
     };
@@ -229,6 +258,31 @@ mod tests {
             let attempts = s.contract().backend().take().iter().filter(|(k, _, _)| *k == failing).count();
             assert_eq!(attempts, 1, "{failing}");
         }
+    }
+
+    #[test_id(tvt5ner)]
+    #[test]
+    fn the_times_flag_adds_the_next_deadline_and_when_a_bead_over_the_cap_sheds_its_oldest_mend() {
+        let clock = runtime::ports::VirtualClock::new(0);
+        let c = Contract::open(MemBackend::new(), Ports::virtual_clock(&clock), Config { min_lock_ttl_ms: 1_000 }).unwrap();
+        let s = Store::new(c, 1_000);
+        let now = 400_000;
+        let mut row = MendingRecord::failed("b", 1, "s", now - 10);
+        row.row.state = lifecycle::mending::MendingState::Mending;
+        row.row.deadline = Some(now + 500);
+        for (n, at) in [now - 9_000, now - 5_000, now - 100].into_iter().enumerate() {
+            let mut each = MendingRecord::failed("b", n as u32 + 10, "s", at);
+            each.row.state = lifecycle::mending::MendingState::Mending;
+            s.contract().txn(&Txn::new().put(&keys::mending(&each.row.key()), Object::new(encode(&each).unwrap())), &Request::new(&format!("row-{n}"), "t", "t")).unwrap();
+            s.record_mend(&each.row, &[("sp-loop".into(), "f".into(), "t".into())], None, &[], None, "a", at, &Request::new(&format!("mend-{n}"), "t", "t")).unwrap();
+        }
+        s.contract().txn(&Txn::new().put(&keys::mending(&row.row.key()), Object::new(encode(&row).unwrap())), &Request::new("row", "t", "t")).unwrap();
+        let (rc, out) = answer(&s, &["--times".to_string()], now);
+        assert_eq!(rc, 0, "{out}");
+        let lines: Vec<&str> = out.lines().collect();
+        assert!(lines.contains(&format!("MEND-WATCH NEXT-DEADLINE {}", now + 500).as_str()), "{out}");
+        assert!(lines.contains(&format!("MEND-WATCH NEXT-AGE-OUT {}", now - 9_000 + DAY_S).as_str()), "{out}");
+        assert!(!answer(&s, &[], now).1.contains("NEXT-"), "the bare verb prints no times");
     }
 
     #[test_id(t212mol)]
