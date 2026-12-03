@@ -7,6 +7,7 @@ use std::fmt;
 use std::fs;
 use std::io::Read;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -27,7 +28,21 @@ pub struct Forge {
     pub gh_config_dir: String,
     pub gh: String,
     pub metrics_endpoint: Option<String>,
+    pub(crate) fetched: FetchedToken,
 }
+
+/// The token `gh auth token` last answered, shared by every clone of a `Forge`. Always equal
+/// to another, and prints nothing, so it changes neither `Forge`'s equality nor its `Debug`.
+#[derive(Clone, Default)]
+pub(crate) struct FetchedToken(Arc<Mutex<Option<String>>>);
+
+impl PartialEq for FetchedToken {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for FetchedToken {}
 
 pub const NO_CREDENTIAL: &str = "no forge credential";
 
@@ -301,6 +316,26 @@ struct Got {
     etag: Option<String>,
 }
 
+fn refused_credential(r: &Reply) -> bool {
+    r.status == 401 || (r.status == 403 && r.body.to_lowercase().contains("bad credentials"))
+}
+
+/// Sends with the credential; a refusal for the credential forgets it and, when a fresh one
+/// differs, sends once more and returns that reply.
+fn authorized(mut credential: impl FnMut() -> Result<String, String>, mut forget: impl FnMut(&str), mut send: impl FnMut(&str) -> Result<Reply, String>) -> Result<Reply, String> {
+    let token = credential()?;
+    let first = send(&token)?;
+    if !refused_credential(&first) {
+        return Ok(first);
+    }
+    forget(&token);
+    let fresh = credential()?;
+    if fresh == token {
+        return Ok(first);
+    }
+    send(&fresh)
+}
+
 fn rate_of(r: &ureq::Response) -> Option<api_budget::Rate> {
     let num = |h: &str| r.header(h).and_then(|v| v.trim().parse::<u64>().ok());
     Some(api_budget::Rate { limit: num("x-ratelimit-limit")?, remaining: num("x-ratelimit-remaining")?, reset: num("x-ratelimit-reset")? })
@@ -332,18 +367,38 @@ fn conditional_get(api: &str, url: &str, path: &str, caller: &str, now: u64, kep
 }
 
 impl Forge {
-    /// A static token when one is set, else whatever `gh auth token` answers now under the
-    /// configured gh config dir. Read per call, so a rotated login is picked up; never logged.
+    /// A static token when one is set, else the one `gh auth token` answered, fetched once and
+    /// kept until a request is refused for it (`forget_credential`). Never logged.
     pub fn credential(&self) -> Result<String, String> {
+        self.credential_or_fetch(|| {
+            let (code, out) = gh_auth_token(if self.gh.is_empty() { "gh" } else { &self.gh }, &self.gh_config_dir, CALL_TIMEOUT).map_err(|e| format!("{NO_CREDENTIAL}: gh: {e}"))?;
+            let token = String::from_utf8_lossy(&out).trim().to_string();
+            if code == Some(0) && !token.is_empty() {
+                Ok(token)
+            } else {
+                Err(format!("{NO_CREDENTIAL}: SPIRA_BROKER_GH_TOKEN is empty and gh has no login"))
+            }
+        })
+    }
+
+    fn credential_or_fetch(&self, fetch: impl FnOnce() -> Result<String, String>) -> Result<String, String> {
         if !self.token.is_empty() {
             return Ok(self.token.clone());
         }
-        let (code, out) = gh_auth_token(if self.gh.is_empty() { "gh" } else { &self.gh }, &self.gh_config_dir, CALL_TIMEOUT).map_err(|e| format!("{NO_CREDENTIAL}: gh: {e}"))?;
-        let token = String::from_utf8_lossy(&out).trim().to_string();
-        if code == Some(0) && !token.is_empty() {
-            Ok(token)
-        } else {
-            Err(format!("{NO_CREDENTIAL}: SPIRA_BROKER_GH_TOKEN is empty and gh has no login"))
+        let mut kept = self.fetched.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(token) = kept.as_ref() {
+            return Ok(token.clone());
+        }
+        let token = fetch()?;
+        *kept = Some(token.clone());
+        Ok(token)
+    }
+
+    /// Drops the fetched token if it is still `refused`, so threads refused together fetch once.
+    pub fn forget_credential(&self, refused: &str) {
+        let mut kept = self.fetched.0.lock().unwrap_or_else(|e| e.into_inner());
+        if kept.as_deref() == Some(refused) {
+            *kept = None;
         }
     }
 
@@ -358,8 +413,7 @@ impl Forge {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let url = format!("{}{path}", self.api.trim_end_matches('/'));
         let kept = api_budget::etag(&url).zip(api_budget::body_for(&url));
-        let send = |tag: Option<&str>| {
-            let token = self.credential()?;
+        let send_with = |tag: Option<&str>, token: &str| {
             let mut req = ureq::AgentBuilder::new().timeout(CALL_TIMEOUT).build().get(&url).set("Accept", "application/vnd.github+json").set("User-Agent", "spira-runtime").set("Authorization", &format!("Bearer {token}"));
             if let Some(tag) = tag {
                 req = req.set("If-None-Match", tag);
@@ -371,10 +425,16 @@ impl Forge {
                     r.into_reader().take(16 << 20).read_to_string(&mut body).map_err(|e| e.to_string())?;
                     Ok(Reply { status, etag, rate, body })
                 }
-                Err(ureq::Error::Status(status, r)) => Ok(Reply { status, etag: None, rate: rate_of(&r), body: String::new() }),
+                Err(ureq::Error::Status(status, r)) => {
+                    let rate = rate_of(&r);
+                    let mut body = String::new();
+                    r.into_reader().take(16 << 20).read_to_string(&mut body).map_err(|e| e.to_string())?;
+                    Ok(Reply { status, etag: None, rate, body })
+                }
                 Err(e) => Err(e.to_string()),
             }
         };
+        let send = |tag: Option<&str>| authorized(|| self.credential(), |refused| self.forget_credential(refused), |token| send_with(tag, token));
         match conditional_get(&self.api, &url, path, caller, now, kept, send) {
             Ok(got) => {
                 api_budget::count(caller, got.outcome);
@@ -775,6 +835,78 @@ pub(crate) mod tests {
         assert_eq!(outcome, api_budget::REFUSED);
         assert!(why.contains(&api_budget::clock_of(reset)) && why.contains("spend-caller"), "{why}");
         assert_eq!(calls.get(), 1, "no second request while the budget is spent");
+    }
+
+    #[test_id(tyfz1at)]
+    #[test]
+    fn n_answered_requests_fetch_the_credential_once() {
+        let forge = Forge::default();
+        let fetches = std::cell::Cell::new(0);
+        for _ in 0..3 {
+            let got = authorized(
+                || forge.credential_or_fetch(|| { fetches.set(fetches.get() + 1); Ok("tok".into()) }),
+                |t| forge.forget_credential(t),
+                |_| reply(200, None, None, "[]"),
+            );
+            assert_eq!(got.unwrap().status, 200);
+        }
+        assert_eq!(fetches.get(), 1, "credential fetches for three answered requests");
+    }
+
+    /// Drives `authorized` with a token list and reply list; returns (reply status, fetches, tokens sent).
+    fn run_authorized(tokens: &[&str], replies: Vec<Result<Reply, String>>) -> (u16, usize, Vec<String>) {
+        let (fetches, sent) = (std::cell::Cell::new(0), std::cell::RefCell::new(vec![]));
+        let mut replies = replies.into_iter();
+        let got = authorized(
+            || { let t = tokens[fetches.get().min(tokens.len() - 1)]; fetches.set(fetches.get() + 1); Ok(t.to_string()) },
+            |_| {},
+            |t| { sent.borrow_mut().push(t.to_string()); replies.next().expect("a send with no reply left") },
+        );
+        (got.unwrap().status, fetches.get(), sent.into_inner())
+    }
+
+    #[test_id(t3fellv)]
+    #[test]
+    fn a_401_refetches_once_and_retries_once_with_the_fresh_token() {
+        let (status, fetches, sent) = run_authorized(&["old", "new"], vec![reply(401, None, None, ""), reply(200, None, None, "[]")]);
+        assert_eq!((status, fetches, sent), (200, 2, vec!["old".to_string(), "new".to_string()]));
+    }
+
+    #[test_id(t7s9kze)]
+    #[test]
+    fn a_second_401_is_returned_as_the_failure() {
+        let (status, fetches, sent) = run_authorized(&["old", "new"], vec![reply(401, None, None, ""), reply(401, None, None, "")]);
+        assert_eq!((status, fetches, sent.len()), (401, 2, 2));
+        let got = conditional_get("refuse-api", "http://refuse-api/p", "/p", "c", 1_000, None, |_| reply(401, None, None, ""));
+        let (why, outcome) = got.err().expect("failed");
+        assert!(why.contains("status code 401") && outcome == api_budget::FAILED, "{why}");
+    }
+
+    #[test_id(t2wntpx)]
+    #[test]
+    fn a_403_naming_bad_credentials_refetches_and_a_rate_limit_403_does_not() {
+        let (status, fetches, sent) = run_authorized(&["old", "new"], vec![reply(403, None, None, r#"{"message":"Bad credentials"}"#), reply(200, None, None, "[]")]);
+        assert_eq!((status, fetches, sent.len()), (200, 2, 2));
+        let limited = api_budget::Rate { limit: 5000, remaining: 0, reset: 9 };
+        let (status, fetches, sent) = run_authorized(&["old", "new"], vec![reply(403, None, Some(limited), r#"{"message":"API rate limit exceeded"}"#)]);
+        assert_eq!((status, fetches, sent.len()), (403, 1, 1));
+    }
+
+    #[test_id(tquewse)]
+    #[test]
+    fn an_unchanged_token_after_a_refusal_is_not_retried() {
+        let (status, fetches, sent) = run_authorized(&["same"], vec![reply(401, None, None, "")]);
+        assert_eq!((status, fetches, sent.len()), (401, 2, 1));
+    }
+
+    #[test_id(tmofx6u)]
+    #[test]
+    fn forge_debug_never_shows_a_cached_token() {
+        let forge = Forge::default();
+        let clone = forge.clone();
+        forge.credential_or_fetch(|| Ok("secret-x".into())).unwrap();
+        assert!(!format!("{forge:?}").contains("secret-x"));
+        assert_eq!(clone.credential_or_fetch(|| Err("must not fetch".into())).unwrap(), "secret-x");
     }
 
     #[test_id(tzf4mf3)]
