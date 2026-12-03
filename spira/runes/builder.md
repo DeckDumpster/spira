@@ -42,7 +42,8 @@ holds at your tip, the work is done.
    that system, such as a completion counter, a condvar or a marker file, never on a sleep
    or an elapsed duration. Run Rust tests with `work test [-p <crate>]`, which runs them under
    the test sandbox and builds the declared test-bins first; bare `cargo test` is refused.
-   Without a feature it runs unit tests only; a test under a
+   It compiles with `integration` on and, with no target flag, runs the gate's unit tier
+   (`--lib --bins`); a test under a
    crate's `tests/` is an integration test, declared `[[test]]` with
    `required-features = ["integration"]` and run with `--features integration`.
 
