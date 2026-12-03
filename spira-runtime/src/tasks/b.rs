@@ -686,22 +686,39 @@ pub mod kit {
         /// T1: `T` builds from its declared keys alone, its boot tick arms the first tick at
         /// `first_ms`, and it is a row of `tasks::all()` with its declared keys and effects.
         pub fn t1_registered_and_boots<T: Stub>(set: &[(&str, &str)], first_ms: u64) {
-            let h = handler::<T>(set);
-            assert_eq!(h.cadence().first_ms(), first_ms, "{}: cadence", T::SPEC.name);
-            let h_jitter_ms = h.cadence().jitter_ms();
-            let mut rig = TaskRig::new(1, h.registration()).unwrap();
-            let (_, stream, kind) = boot::<T>();
-            assert_eq!(stream, T::SPEC.stream);
-            rig.tick(stream, kind).unwrap();
-            let armed = rig.engine().next_timer_at().unwrap_or_else(|| panic!("{}: the boot tick must arm the first tick", T::SPEC.name));
-            assert!((first_ms..=first_ms + h_jitter_ms.saturating_sub(1)).contains(&armed), "{}: the boot tick must arm the first tick in [{first_ms}, {first_ms} + {h_jitter_ms} ms), got {armed}", T::SPEC.name);
+            let row = crate::tasks::all().find(|t| t.name == T::SPEC.name).unwrap_or_else(|| panic!("{} is not a row of tasks::all()", T::SPEC.name));
+            let rig = boots_by_period::<T>(row.period.is_some(), set, first_ms);
             for q in rig.requested() {
                 assert!(T::SPEC.effects.contains(&q.name.as_str()), "{} asked for undeclared {}", T::SPEC.name, q.name);
             }
-            let row = crate::tasks::all().find(|t| t.name == T::SPEC.name).unwrap_or_else(|| panic!("{} is not a row of tasks::all()", T::SPEC.name));
             assert_eq!(row.effects, T::SPEC.effects);
             assert_eq!(row.keys.iter().flat_map(|k| k.iter().copied()).collect::<Vec<_>>(), T::SPEC.keys);
             assert_eq!(row.stream(), T::SPEC.stream);
+        }
+
+        /// `T` booted: with a period, its boot tick arms the first tick in `[first_ms, first_ms + jitter)`; without one, an hour on
+        /// the engine's sweep runs it no tick because time passed.
+        pub fn boots_by_period<T: Stub>(has_period: bool, set: &[(&str, &str)], first_ms: u64) -> TaskRig {
+            let h = handler::<T>(set);
+            assert_eq!(h.cadence().first_ms(), first_ms, "{}: cadence", T::SPEC.name);
+            let h_jitter_ms = h.cadence().jitter_ms();
+            let (_, stream, kind) = boot::<T>();
+            assert_eq!(stream, T::SPEC.stream);
+            if has_period {
+                let mut rig = TaskRig::new(1, h.registration()).unwrap();
+                rig.tick(stream, kind).unwrap();
+                let armed = rig.engine().next_timer_at().unwrap_or_else(|| panic!("{}: the boot tick must arm the first tick", T::SPEC.name));
+                assert!((first_ms..=first_ms + h_jitter_ms.saturating_sub(1)).contains(&armed), "{}: the boot tick must arm the first tick in [{first_ms}, {first_ms} + {h_jitter_ms} ms), got {armed}", T::SPEC.name);
+                rig
+            } else {
+                let wake = runtime::Wake { period_ms: None, ..Default::default() };
+                let mut rig = TaskRig::new(1, h.registration().with_wake(wake)).unwrap().with_sweep().double(T::SPEC.probe, |_| Ok(String::new()));
+                rig.tick(stream, kind).unwrap();
+                rig.advance(3_600_000).unwrap();
+                let by_time = rig.engine().status().tasks[0].runs_by_wake.get("timer").copied().unwrap_or(0);
+                assert_eq!(by_time, 0, "{}: a row with no period ticked {by_time} times because time passed", T::SPEC.name);
+                rig
+            }
         }
 
         /// T2: on `idle`, a tick journals nothing and asks for nothing beyond its probe.
@@ -750,7 +767,7 @@ pub mod kit {
     #[cfg(test)]
     mod tests {
         use super::*;
-        use super::testing::{fired_at, handler};
+        use super::testing::{boots_by_period, fired_at, handler};
         use runtime::taskrig::TaskRig;
 
         /// `ReconcileSection` with a row's ask for a `Due` planted on it.
@@ -788,6 +805,15 @@ pub mod kit {
             fn due_after(_: &Cfg, _: &Self::Carry, _: &Self::Snapshot, now_ms: u64) -> Option<u64> {
                 Some(now_ms + 7_000)
             }
+        }
+
+        #[test_id(t1n9w88)]
+        #[test]
+        fn a_row_with_no_period_boots_with_no_tick_because_time_passed() {
+            use crate::tasks::b::reconcile_section::{ReconcileSection, CADENCE_KEY};
+            let set = [(CADENCE_KEY, "60")];
+            let rig = boots_by_period::<ReconcileSection>(false, &set, 60_000);
+            assert_eq!(rig.requested().iter().filter(|q| q.name == ReconcileSection::SPEC.probe).count(), 1, "the boot observed once and an hour of the clock alone asked for no more");
         }
 
         #[test_id(t6o7sap)]

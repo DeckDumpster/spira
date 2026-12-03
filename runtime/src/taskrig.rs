@@ -139,6 +139,14 @@ impl TaskRig {
         self.run_until_idle()
     }
 
+    /// Delivers each boot tick given to [`TaskRig::tick`] again, as a restart does, then runs until idle.
+    pub fn boot_again(&mut self) -> Result<()> {
+        for (stream, kind) in self.ticks.clone() {
+            self.engine.start(&stream, kind);
+        }
+        self.run_until_idle()
+    }
+
     /// Hands `kind` to the handlers of `stream` as an event a producer submitted, not as a boot tick.
     pub fn deliver(&mut self, stream: &str, kind: EventKind) -> Result<()> {
         let id = format!("rig/{stream}/{}", self.delivered);

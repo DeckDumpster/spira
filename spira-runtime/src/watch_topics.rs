@@ -506,14 +506,19 @@ pub(crate) fn fired(registration: runtime::event::Registration, boot: (&str, &st
 #[cfg(test)]
 pub(crate) fn assert_next_observe_carries(rig: &mut runtime::taskrig::TaskRig, observe: &str, change: &Change) {
     let seen = rig.requested().len();
-    // One timer at a time: a fixture may tick every millisecond.
+    // One timer at a time: a fixture may tick every millisecond. A row with no own-tick timer is reached by its boot tick, again.
     for _ in 0..2000 {
-        let Some(at) = rig.engine().next_timer_at() else { break };
-        rig.advance(at.saturating_sub(rig.now())).unwrap();
+        match rig.engine().next_timer_at() {
+            Some(at) => rig.advance(at.saturating_sub(rig.now())).unwrap(),
+            None => rig.boot_again().unwrap(),
+        }
         if let Some(next) = rig.requested()[seen..].iter().find(|q| q.name == observe) {
             let input: Value = serde_json::from_str(&next.input).unwrap_or_default();
             assert_eq!((&input["prefix"], &input["published"]), (&json!(change.prefix), &json!(change.set)), "{observe}: {}", next.input);
             return;
+        }
+        if rig.engine().next_timer_at().is_none() && rig.requested().len() == seen {
+            break;
         }
     }
     panic!("{observe}: not asked again");
@@ -522,6 +527,27 @@ pub(crate) fn assert_next_observe_carries(rig: &mut runtime::taskrig::TaskRig, o
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Asks its observe on every boot tick and arms no timer of its own.
+    struct NoTimer;
+
+    impl runtime::event::Handler for NoTimer {
+        fn interests(&self) -> &[runtime::event::EventKindTag] {
+            &["notimer.tick"]
+        }
+        fn handle(&self, _: &runtime::event::Ctx, _: &runtime::event::Projection, _: &runtime::event::Event) -> Vec<runtime::event::Command> {
+            vec![runtime::event::Command::Probe(runtime::event::EffectSpec::probe("notimer.look", json!({"prefix": "p", "published": {}}).to_string(), 100))]
+        }
+    }
+
+    #[test_id(twnhuuk)]
+    #[test]
+    fn the_next_observe_of_a_row_with_no_own_tick_timer_is_reached_by_its_boot_tick_again() {
+        let reg = runtime::event::Registration::new("notimer", NoTimer);
+        let mut rig = fired(reg, ("notimer/boot", "notimer", runtime::event::EventKind::new("notimer.tick", "")), "notimer.look", String::new());
+        assert_eq!(rig.engine().next_timer_at(), None);
+        assert_next_observe_carries(&mut rig, "notimer.look", &Change { prefix: "p".into(), set: Published::new(), clear: vec![], seq: 0, event: None });
+    }
 
     #[test_id(trtmpm8)]
     #[test]
