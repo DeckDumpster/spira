@@ -120,7 +120,7 @@ pub async fn run(declared: &[PathBuf], watch: Box<dyn Watch>, tx: mpsc::Sender<S
                 c.paths.dedup();
                 Some(c)
             }
-            None => (!arrived.is_empty()).then(|| FileChanged { seq, paths: arrived, overflow: false }),
+            None => (!arrived.is_empty()).then_some(FileChanged { seq, paths: arrived, overflow: false }),
         };
         placed = now;
         if let Some(change) = change {
