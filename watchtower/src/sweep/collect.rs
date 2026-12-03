@@ -76,6 +76,8 @@ pub struct SweepData {
     pub idle_while_ready: Vec<(String, u32, String)>, // (rune, ready, last_idle_reason)
     pub release_status: Option<String>,
     pub slow_probes: Vec<String>,
+    /// Epoch seconds at which a reading above next crosses its threshold with no write: see `dues`.
+    pub due_at: Vec<i64>,
 }
 
 #[cfg(test)]
@@ -143,6 +145,7 @@ impl SweepData {
             idle_while_ready: Vec::new(),
             release_status: None,
             slow_probes: Vec::new(),
+            due_at: Vec::new(),
         }
     }
 }
@@ -287,7 +290,7 @@ pub fn collect(now: i64, cfg: &Cfg) -> SweepData {
     let gate_slow = gate_wait::slow(&gate_log_text, now, 86400, cfg.gate_deadline_s, GATE_SLOW_MIN_ROWS);
     let gate_slow_judged = gate_wait::judged(&gate_log_text, now, 86400, GATE_SLOW_MIN_ROWS);
     let gate_build_p90 = gate_wait::build_p90(&gate_log_text, now, 86400);
-    let (gate_read, gate_silence) = read_gate_queue(run, &gate_log_text, now, cfg.gate_silence_window_s);
+    let (gate_read, gate_silence, gate_queued) = read_gate_queue(run, &gate_log_text, now, cfg.gate_silence_window_s);
 
     // YIELD ------------------------------------------------------------------------------
     for (key, value) in strand::yield_report::report(&cfg.yield_dir, &cfg.gate_log(), cfg.yield_window_s.max(0) as u64, now.max(0) as u64) {
@@ -378,6 +381,27 @@ pub fn collect(now: i64, cfg: &Cfg) -> SweepData {
     // ask `release` a second time).
     let release_status = release_status();
 
+    let due_at = super::dues::of(&super::dues::Readings {
+        now,
+        snap_age,
+        snap_stale_s: cfg.snap_stale_s,
+        drain_mins: match &drain {
+            Drain::Draining { mins, .. } => *mins,
+            Drain::NotDraining => None,
+        },
+        drain_warn_mins: cfg.drain_warn_mins,
+        unsent_oldest_h: env.raw("SP_UNSENT_OLDEST_H").and_then(|v| v.parse().ok()),
+        unsent_warn_h: cfg.unsent_warn_h,
+        closed_oldest_h: env.raw("SP_CLOSED_STRANDED_OLDEST_H").and_then(|v| v.parse().ok()),
+        closed_warn_h: cfg.closed_stranded_warn_h,
+        gate_queued,
+        gate_silence_window_s: cfg.gate_silence_window_s,
+        gate_rows: gate_wait::row_times(&gate_log_text),
+        gate_day_s: 86400,
+        noverdict_mtimes: if cfg.noverdict_window_s > 0 { noverdict_mtimes(&run.join("noverdict")) } else { vec![] },
+        noverdict_window_s: cfg.noverdict_window_s,
+    });
+
     SweepData {
         now,
         env,
@@ -421,17 +445,25 @@ pub fn collect(now: i64, cfg: &Cfg) -> SweepData {
         idle_while_ready,
         release_status,
         slow_probes: crate::deadline::slow_probes(),
+        due_at,
     }
 }
 
 /// `pending()` answers empty for a missing directory, so the queue counts as read only when
 /// its inbox exists.
-fn read_gate_queue(run: &std::path::Path, gate_log_text: &str, now: i64, window_s: i64) -> (bool, Option<gate_wait::Silence>) {
+fn read_gate_queue(run: &std::path::Path, gate_log_text: &str, now: i64, window_s: i64) -> (bool, Option<gate_wait::Silence>, Vec<i64>) {
     if !run.join("gate-worker").join("inbox").is_dir() {
-        return (false, None);
+        return (false, None, vec![]);
     }
     let pending = landing_pass::gateq::GateQueue::new(run).pending();
-    (true, gate_wait::silence(&pending, gate_wait::last_gate(gate_log_text), now, window_s))
+    let queued = pending.iter().filter(|(w, _)| matches!(w, landing_pass::gateq::Where::Inbox)).map(|(_, j)| (j.queued / 1_000_000_000) as i64).collect();
+    (true, gate_wait::silence(&pending, gate_wait::last_gate(gate_log_text), now, window_s), queued)
+}
+
+/// The modification times of the counters `worst_noverdict` reads.
+fn noverdict_mtimes(dir: &std::path::Path) -> Vec<i64> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return vec![] };
+    rd.flatten().map(|e| e.path()).filter(|p| p.is_file() && p.extension().map(|x| x != "asked").unwrap_or(true)).filter_map(|p| mtime_secs(&p)).collect()
 }
 
 /// Minutes since the newest `LANDED` record and the bead it names; `?` and no bead when the
@@ -850,10 +882,10 @@ SP_UNSENT_OLDEST_H='{}'
     fn the_gate_queue_is_read_only_when_its_inbox_exists() {
         let tmp = testkit::TempDir::new("gateq");
         let run = tmp.path().to_path_buf();
-        let (read, silence) = read_gate_queue(&run, "", 1_700_100_000, 3600);
+        let (read, silence, _) = read_gate_queue(&run, "", 1_700_100_000, 3600);
         assert!(!read && silence.is_none(), "no inbox is an unread queue");
         std::fs::create_dir_all(run.join("gate-worker/inbox")).unwrap();
-        let (read, silence) = read_gate_queue(&run, "", 1_700_100_000, 3600);
+        let (read, silence, _) = read_gate_queue(&run, "", 1_700_100_000, 3600);
         assert!(read && silence.is_none(), "an empty inbox is a healthy read");
     }
 
@@ -867,11 +899,36 @@ SP_UNSENT_OLDEST_H='{}'
         let mut old = Job::new("spira", "spira/sp-old", "sp-old", "aaa", false);
         old.queued = (now - 7200) as u128 * 1_000_000_000;
         assert!(q.enqueue(&old).unwrap());
-        let (read, silence) = read_gate_queue(tmp.path(), "", now, 3600);
+        let (read, silence, _) = read_gate_queue(tmp.path(), "", now, 3600);
         let waiting = silence.expect("the unclaimed job is silence").waiting;
         assert!(read);
         assert_eq!(waiting, vec![("sp-old".to_string(), "spira".to_string(), 7200)]);
-        let (_, silence) = read_gate_queue(tmp.path(), "", now - 7000, 3600);
+        let (_, silence, _) = read_gate_queue(tmp.path(), "", now - 7000, 3600);
         assert!(silence.is_none(), "inside the window it is only waiting");
+    }
+
+    #[test_id(t79ch4e)]
+    #[test]
+    fn the_gate_queue_names_when_each_inbox_job_was_queued_in_seconds() {
+        use landing_pass::gateq::{GateQueue, Job};
+        let tmp = testkit::TempDir::new("gateq-queued");
+        let q = GateQueue::new(tmp.path());
+        let mut job = Job::new("spira", "spira/sp-a", "sp-a", "aaa", false);
+        job.queued = 1_700_000_000_u128 * 1_000_000_000;
+        assert!(q.enqueue(&job).unwrap());
+        let (_, _, queued) = read_gate_queue(tmp.path(), "", 1_700_100_000, 3600);
+        assert_eq!(queued, vec![1_700_000_000]);
+    }
+
+    #[test_id(t0dtvnb)]
+    #[test]
+    fn only_the_counters_the_noverdict_reading_counts_have_their_times_read() {
+        let tmp = testkit::TempDir::new("nv-times");
+        std::fs::write(tmp.path().join("spira-sp-a"), "2\n").unwrap();
+        std::fs::write(tmp.path().join("spira-sp-a.asked"), "").unwrap();
+        std::fs::create_dir(tmp.path().join("nested")).unwrap();
+        let times = noverdict_mtimes(tmp.path());
+        assert_eq!(times.len(), 1, "the counter alone: {times:?}");
+        assert!(noverdict_mtimes(&tmp.path().join("absent")).is_empty());
     }
 }

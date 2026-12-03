@@ -4,7 +4,7 @@
 //!
 //! ## Tick
 //!
-//! - Hourly (`OnUnitActiveSec=1h`, `OnBootSec=10min`); single-flight.
+//! - No period; single-flight, at most one tick an hour. A change in `SPIRA_RELEASES` or to a land ref wakes it, and so does the time the decline streak next alarms.
 //! - Order is kept: the refresh judgement first, then the check (unit `ExecStartPre`).
 //!
 //! ## Observe
@@ -176,6 +176,8 @@ pub struct Snapshot {
 pub struct Carry {
     pub escalated: BTreeMap<String, String>,
     pub declined: BTreeMap<String, u32>,
+    /// When the standing decline began, ms: the streak counts the cadences since.
+    pub declined_since: Option<u64>,
 }
 
 /// The name the snapshot world gives the home repo; the snapshot is of that repo alone.
@@ -424,7 +426,7 @@ pub const FROM: &str = "Skew check <skew@spira>";
 /// `refresh`. Elsewhere a running commit behind its base is refreshed by `watch.skew.refresh`
 /// (skew's `refresh` on the host) unless the queue lock is held: a land is in flight, so the pass
 /// declines and the decline streak (skew's own, alarming at 3 and every 180 after) counts it.
-pub fn decide(carry: &Carry, snap: &Snapshot, _now_ms: u64, cfg: &Config) -> (Carry, Vec<EffectSpec>) {
+pub fn decide(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Carry, Vec<EffectSpec>) {
     let w = SnapWorld { snap, cfg, carry: std::cell::RefCell::new(carry.clone()), acts: std::cell::RefCell::new(vec![]) };
     let repo = PathBuf::from(&snap.repo);
     match snap.mode {
@@ -434,7 +436,7 @@ pub fn decide(carry: &Carry, snap: &Snapshot, _now_ms: u64, cfg: &Config) -> (Ca
         Mode::Release | Mode::Checkout => match (w.running(), snap.tip.as_ref()) {
             (Some(running), Some(tip)) if running != tip => {
                 if snap.queue_lock_held {
-                    skew::decline_streak_bump(&w, &repo, "the queue lock is held; a land is in flight");
+                    bump_by_time(&w, &repo, now_ms, "the queue lock is held; a land is in flight");
                 } else {
                     w.act(REFRESH, format!("watch.skew:refresh:{}:{tip}", snap.repo), snap.repo.clone(), REFRESH_DEADLINE_MS);
                 }
@@ -443,7 +445,34 @@ pub fn decide(carry: &Carry, snap: &Snapshot, _now_ms: u64, cfg: &Config) -> (Ca
         },
     }
     skew::check(&w, true);
-    (w.carry.into_inner(), w.acts.into_inner())
+    let mut next = w.carry.into_inner();
+    if !(matches!(snap.mode, Mode::Release | Mode::Checkout) && snap.queue_lock_held) {
+        next.declined_since = None;
+        if snap.mode != Mode::Local {
+            next.declined.remove(&snap.repo);
+        }
+    }
+    (next, w.acts.into_inner())
+}
+
+/// The streak is the cadences since the decline began, not the passes that saw it: each one it
+/// has not yet counted is a bump of skew's own, which alarms at its thresholds.
+fn bump_by_time(w: &SnapWorld, repo: &Path, now_ms: u64, what: &str) {
+    let since = *w.carry.borrow_mut().declined_since.get_or_insert(now_ms);
+    let due = u32::try_from(now_ms.saturating_sub(since) / CADENCE_MS).unwrap_or(u32::MAX);
+    let counted = w.carry.borrow().declined.get(&w.snap.repo).copied().unwrap_or(0);
+    for _ in counted..due {
+        skew::decline_streak_bump(w, repo, what);
+    }
+}
+
+/// When the standing decline next alarms, in ms: the streak counts a cadence each.
+pub fn next_alarm(carry: &Carry, snap: &Snapshot) -> Option<u64> {
+    let since = carry.declined_since?;
+    let counted = u64::from(carry.declined.get(&snap.repo).copied().unwrap_or(0));
+    let (first, every) = (u64::from(DECLINE_ALARM), u64::from(DECLINE_EVERY));
+    let n = if counted < first { first } else { first + ((counted - first) / every + 1) * every };
+    Some(since + n * CADENCE_MS)
 }
 
 /// The host's skew world, under the declared harness home.
@@ -550,7 +579,7 @@ impl WatchSkew {
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "escalated", drop: &[] }, runtime::rows::Part::Map { name: "declined", drop: &[] }];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "escalated", drop: &[] }, runtime::rows::Part::Map { name: "declined", drop: &[] }, runtime::rows::Part::Field("declined_since")];
 
 impl Handler for WatchSkew {
     fn interests(&self) -> &[EventKindTag] {
@@ -564,6 +593,60 @@ impl Handler for WatchSkew {
         if ev.kind.tag == TICK {
             return pattern::tick(ev, OBSERVE, String::new(), OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
         }
-        pattern::on_answer(ctx, view, ev, OBSERVE, STATE, &self.config, decide)
+        pattern::on_answer_due(ctx, view, ev, OBSERVE, STATE, &self.config, decide, |carry, snap: &Snapshot, _, _| next_alarm(carry, snap))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runtime::taskrig::TaskRig;
+
+    fn config() -> Config {
+        let s = |v: &str| v.to_string();
+        Config { releases: s("rel"), release_repo: s("rr"), gh_intake_repo: s("gi"), gh: s("gh"), run: s("run"), queue_dir: s("q") }
+    }
+
+    fn declined() -> Snapshot {
+        Snapshot { repo: "r".into(), mode: Mode::Release, activated: Some("rel-1".into()), manifest_commit: Some("a".into()), base: Some("local/main".into()), tip: Some("b".into()), queue_lock_held: true, ..Default::default() }
+    }
+
+    fn rig(snap: Snapshot) -> TaskRig {
+        let s = crate::settings::fixture();
+        let row = crate::tasks::d::TASKS.iter().find(|t| t.name == NAME).unwrap();
+        let body = serde_json::to_string(&snap).unwrap();
+        let mut rig = TaskRig::new(1, crate::waking(row, &s, WatchSkew::new(config()).registration())).unwrap().with_sweep();
+        for effect in EFFECTS {
+            let body = body.clone();
+            rig = rig.double(effect, move |_| Ok(if effect.ends_with(".observe") { body.clone() } else { String::new() }));
+        }
+        let (_, stream, kind) = WatchSkew::boot();
+        rig.tick(stream, kind).unwrap();
+        rig
+    }
+
+    fn pages(rig: &TaskRig) -> usize {
+        rig.requested().iter().filter(|q| q.name == LOG && q.input.contains("declined 3 consecutive passes")).count()
+    }
+
+    #[test_id(tfrmglq)]
+    #[test]
+    fn a_decline_standing_from_t_pages_at_t_plus_three_hours_with_no_tick_between_and_not_before() {
+        let mut rig = rig(declined());
+        rig.advance(3 * CADENCE_MS - 1).unwrap();
+        assert_eq!(pages(&rig), 0, "not before");
+        let observes = rig.requested().iter().filter(|q| q.name == OBSERVE).count();
+        assert_eq!(observes, 1, "no pass between the boot and the page");
+        rig.advance(1).unwrap();
+        assert_eq!(pages(&rig), 1, "at t + 3 h");
+    }
+
+    #[test_id(tlhfnt3)]
+    #[test]
+    fn the_streak_alarms_again_every_hundred_and_eighty_cadences_after_the_third() {
+        let carry = Carry { declined: [("r".to_string(), 3)].into(), declined_since: Some(1_000), ..Default::default() };
+        assert_eq!(next_alarm(&carry, &declined()), Some(1_000 + 183 * CADENCE_MS));
+        assert_eq!(next_alarm(&Carry { declined_since: Some(1_000), ..Default::default() }, &declined()), Some(1_000 + 3 * CADENCE_MS));
+        assert_eq!(next_alarm(&Carry::default(), &declined()), None, "no decline stands");
     }
 }

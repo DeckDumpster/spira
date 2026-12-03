@@ -13,7 +13,7 @@ fn config() -> Config {
 }
 
 fn quiet() -> Snapshot {
-    Snapshot { now: 1000, overdue: vec![], mends: vec![("sp-a".into(), 2)], stops: vec![] }
+    Snapshot { now: 1000, next_deadline: None, next_age_out: None, overdue: vec![], mends: vec![("sp-a".into(), 2)], stops: vec![] }
 }
 
 fn overdue() -> Snapshot {

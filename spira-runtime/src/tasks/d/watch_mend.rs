@@ -6,9 +6,8 @@
 //!
 //! ## Tick
 //!
-//! - `Timer` every 120 s, first at boot + 120 s (the timer has `OnBootSec=2min` and `OnUnitActiveSec=2min`).
+//! - No period. A tick runs when a store key under `mendings/`, `mends/` or `history/` changes, when `scoped-stops/` changes, and at the time the answer names: the earliest future MENDING deadline, or the time a bead over the daily cap sheds its oldest counted mend.
 //! - Single-flight: a tick while the observe is in flight re-arms only.
-//! - No other event wakes it. A later option is a wake on `mending` lifecycle events.
 //!
 //! ## Observe
 //!
@@ -125,6 +124,12 @@ pub struct Stop {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub now: u64,
+    /// The earliest future deadline of a MENDING row no ask holds, epoch seconds.
+    #[serde(default)]
+    pub next_deadline: Option<u64>,
+    /// When a bead over the daily cap sheds its oldest counted mend, epoch seconds.
+    #[serde(default)]
+    pub next_age_out: Option<u64>,
     pub overdue: Vec<Overdue>,
     /// (bead, mends in the last 24 h).
     pub mends: Vec<(String, u64)>,
@@ -202,6 +207,9 @@ const ACT_DEADLINE_MS: u64 = 5_000;
 pub fn parse_breaches(out: &str, now: u64) -> (Vec<Overdue>, Vec<(String, u64)>) {
     let (mut overdue, mut mends) = (vec![], vec![]);
     for line in out.lines() {
+        if line.starts_with(NEXT_DEADLINE) || line.starts_with(NEXT_AGE_OUT) {
+            continue;
+        }
         if let Some(rest) = line.strip_prefix("MEND-WATCH OVERDUE ") {
             let Some((id, tail)) = rest.split_once(" is MENDING ") else { continue };
             let late: u64 = tail.split('s').next().and_then(|n| n.parse().ok()).unwrap_or(0);
@@ -217,6 +225,14 @@ pub fn parse_breaches(out: &str, now: u64) -> (Vec<Overdue>, Vec<(String, u64)>)
     (overdue, mends)
 }
 
+/// The `--times` lines of the store's `mend-watch` answer, as epoch seconds.
+pub const NEXT_DEADLINE: &str = "MEND-WATCH NEXT-DEADLINE ";
+pub const NEXT_AGE_OUT: &str = "MEND-WATCH NEXT-AGE-OUT ";
+
+fn time_of(out: &str, prefix: &str) -> Option<u64> {
+    out.lines().find_map(|l| l.strip_prefix(prefix)).and_then(|t| t.trim().parse().ok())
+}
+
 fn epoch_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
@@ -226,7 +242,7 @@ fn epoch_now() -> u64 {
 pub fn observe(cfg: &Config) -> Result<Snapshot, String> {
     let lc = LcClient::configured()?;
     let now = epoch_now();
-    let out = lc.answer(&["mend-watch"]).map_err(|e| format!("cannot tell: {e}"))?;
+    let out = lc.answer(&["mend-watch", "--times"]).map_err(|e| format!("cannot tell: {e}"))?;
     let (overdue, mends) = parse_breaches(&out, now);
     let run = std::path::Path::new(&cfg.run);
     let mut stops = vec![];
@@ -245,7 +261,7 @@ pub fn observe(cfg: &Config) -> Result<Snapshot, String> {
         };
         stops.push(Stop { repo: s.repo, bead, state, since: s.since, reached });
     }
-    Ok(Snapshot { now, overdue, mends, stops })
+    Ok(Snapshot { now, next_deadline: time_of(&out, NEXT_DEADLINE), next_age_out: time_of(&out, NEXT_AGE_OUT), overdue, mends, stops })
 }
 
 /// `run/mend-watch.log`, the `mend-watch|log` read contract: the line as is, no prefix.
@@ -312,6 +328,11 @@ impl Handler for WatchMend {
         if ev.kind.tag == TICK {
             return pattern::tick(ev, OBSERVE, String::new(), OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
         }
-        pattern::on_answer(ctx, view, ev, OBSERVE, STATE, &self.config, decide)
+        pattern::on_answer_due(ctx, view, ev, OBSERVE, STATE, &self.config, decide, |_, snap, _, _| next_time(snap))
     }
+}
+
+/// When the answer next changes with no write, in ms: the earlier of the two times it names.
+pub fn next_time(snap: &Snapshot) -> Option<u64> {
+    [snap.next_deadline, snap.next_age_out].into_iter().flatten().min().map(|s| s * 1000)
 }

@@ -74,6 +74,11 @@ pub struct Silence {
 }
 
 /// The newest timestamp in `gate.log`, for the alarm body only; it decides nothing.
+/// The epoch second of every timestamped row of the log.
+pub fn row_times(gate_log_text: &str) -> Vec<i64> {
+    gate_log_text.lines().filter_map(|l| l.split_whitespace().next()).filter(|ts| is_iso_timestamp(ts)).filter_map(crate::log::parse_iso_utc).collect()
+}
+
 pub fn last_gate(gate_log_text: &str) -> Option<String> {
     gate_log_text
         .lines()
@@ -299,5 +304,12 @@ mod tests {
     fn last_gate_is_the_newest_timestamp_and_absent_for_an_empty_log() {
         assert_eq!(last_gate("2026-12-01T01:00:00Z a\n2026-12-02T01:00:00Z b\nnoise\n").as_deref(), Some("2026-12-02T01:00:00Z"));
         assert_eq!(last_gate(""), None);
+    }
+
+    #[test_id(tpnizjn)]
+    #[test]
+    fn the_gate_log_rows_are_read_as_epoch_seconds_and_a_line_with_no_timestamp_is_not_one() {
+        let text = "2023-11-14T22:13:20Z spira sp-a waited=0s\nnot a row\n";
+        assert_eq!(row_times(text), vec![1_700_000_000]);
     }
 }
