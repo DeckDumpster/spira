@@ -83,6 +83,18 @@ fn batch(changes: Changes, declared: &[PathBuf], seq: u64) -> Option<FileChanged
     (overflow || !paths.is_empty()).then(|| FileChanged { seq, paths: paths.into_iter().collect(), overflow })
 }
 
+/// Every declared path and each of its ancestors: the paths whose creation, removal or rename
+/// can move a placement.
+fn reaches_of(declared: &[PathBuf]) -> BTreeSet<PathBuf> {
+    declared.iter().flat_map(|d| d.ancestors()).map(Path::to_path_buf).collect()
+}
+
+/// Whether a batch can have moved a placement: an overflow, a nameless event (a watched
+/// directory went away), or a directory entry made, removed or renamed at a path in `reaches`.
+fn moves(changes: &Changes, reaches: &BTreeSet<PathBuf>) -> bool {
+    changes.iter().any(|(dir, heard)| heard.is_empty() || heard.iter().any(|h| h.name.is_empty() || (h.dir && reaches.contains(&dir.join(&h.name)))))
+}
+
 type Shared = Arc<tokio::sync::Mutex<Box<dyn Watch>>>;
 
 /// Watches `dir` for creations and deletions too; a directory that cannot be watched is said once on stderr.
@@ -98,7 +110,8 @@ fn watching(declared: &[PathBuf], disk: &dyn Disk) -> BTreeMap<PathBuf, PathBuf>
     declared.iter().filter_map(|d| watched_dir(d, disk).map(|w| (d.clone(), w))).collect()
 }
 
-/// Runs the source over `declared` on `watch` until `tx` closes. A path whose directory cannot be
+/// Runs the source over `declared` on `watch` until `tx` closes. The placement table is rebuilt
+/// only for a batch that [`moves`] it; any other batch costs the match in [`batch`]. A path whose directory cannot be
 /// watched is said once on stderr and left out; the rest are still watched. A declared path not
 /// made yet is watched through its nearest existing ancestor and moves down as the path is made.
 pub async fn run(declared: &[PathBuf], watch: Box<dyn Watch>, tx: mpsc::Sender<Submit>) {
@@ -111,6 +124,7 @@ async fn run_on(declared: &[PathBuf], watch: Box<dyn Watch>, tx: mpsc::Sender<Su
     for dir in placed.values().collect::<BTreeSet<_>>() {
         add(&watch, dir.clone()).await;
     }
+    let reaches = reaches_of(declared);
     let mut seq = 0;
     loop {
         let changed = {
@@ -128,12 +142,17 @@ async fn run_on(declared: &[PathBuf], watch: Box<dyn Watch>, tx: mpsc::Sender<Su
                 continue;
             }
         };
-        let now = watching(declared, disk);
-        let deeper: Vec<&PathBuf> = now.iter().filter(|(d, w)| placed.get(*d) != Some(*w)).map(|(d, _)| d).collect();
-        for dir in deeper.iter().map(|d| &now[*d]).collect::<BTreeSet<_>>() {
-            add(&watch, dir.clone()).await;
-        }
-        let arrived: Vec<String> = deeper.iter().filter(|d| disk.exists(d)).map(|d| d.to_string_lossy().into_owned()).collect();
+        let (now, arrived) = if moves(&changed, &reaches) {
+            let now = watching(declared, disk);
+            let deeper: Vec<&PathBuf> = now.iter().filter(|(d, w)| placed.get(*d) != Some(*w)).map(|(d, _)| d).collect();
+            for dir in deeper.iter().map(|d| &now[*d]).collect::<BTreeSet<_>>() {
+                add(&watch, dir.clone()).await;
+            }
+            let arrived: Vec<String> = deeper.iter().filter(|d| disk.exists(d)).map(|d| d.to_string_lossy().into_owned()).collect();
+            (now, arrived)
+        } else {
+            (placed, vec![])
+        };
         let change = match batch(changed, declared, seq) {
             Some(mut c) => {
                 c.paths.extend(arrived);
@@ -156,6 +175,7 @@ async fn run_on(declared: &[PathBuf], watch: Box<dyn Watch>, tx: mpsc::Sender<Su
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sources::watch::Heard;
 
     fn p(s: &str) -> PathBuf {
         PathBuf::from(s)
@@ -176,6 +196,20 @@ mod tests {
     fn a_directory_whose_events_were_lost_is_an_overflow() {
         let got = batch(vec![(p("w/dir"), vec![])], &[p("w/dir")], 0).unwrap();
         assert!(got.overflow && got.paths.is_empty());
+    }
+
+    #[test_id(t97o9g3)]
+    #[test]
+    fn a_batch_moves_the_table_only_for_a_directory_entry_on_a_declared_path_or_its_ancestor() {
+        let declared = [p("w/a/b.json")];
+        let reaches = reaches_of(&declared);
+        let heard = |dir: &str, name: &str, is_dir: bool| vec![(p(dir), vec![Heard { name: name.into(), dir: is_dir }])];
+        assert!(!moves(&heard("w/a", "b.json", false), &reaches), "a declared file written is not a placement change");
+        assert!(!moves(&heard("w", "elsewhere", true), &reaches));
+        assert!(moves(&heard("w/a", "b.json", true), &reaches));
+        assert!(moves(&heard("w", "a", true), &reaches));
+        assert!(moves(&heard("w/a", "", false), &reaches));
+        assert!(moves(&vec![(p("w/a"), vec![])], &reaches));
     }
 
     #[test_id(tic9gvw)]
