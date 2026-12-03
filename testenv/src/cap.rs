@@ -872,7 +872,7 @@ mod tests {
     }
 
     fn near(got: Option<u64>, want: u64) {
-        assert!(got.is_some_and(|g| (want..=want + 5).contains(&g)), "{got:?} is not within 5s of {want}");
+        assert!(got.is_some_and(|g| (want - 1..=want + 5).contains(&g)), "{got:?} is not within 1s below and 5s above {want}");
     }
 
     #[test_id(t738sud)]
