@@ -1467,6 +1467,18 @@ mod tests {
         mail: Option<&str>,
         script: impl FnOnce(FakeTmux) -> FakeTmux,
     ) -> Vec<String> {
+        let facts = PaneFacts { roles: [(HEALTH_PID as i32, Role::Health)].into(), health_stale: false };
+        ensure_with_facts(name, rows, idle_secs, mail, script, facts)
+    }
+
+    fn ensure_with_facts(
+        name: &str,
+        rows: impl Fn(u32, u32) -> Vec<String>,
+        idle_secs: i64,
+        mail: Option<&str>,
+        script: impl FnOnce(FakeTmux) -> FakeTmux,
+        pane_facts: PaneFacts,
+    ) -> Vec<String> {
         let dir = testkit::TempDir::new(name);
         // A server that already has every change hook.
         let hooks: String = cockpit_hooks::HOOKS.iter().map(|(h, _)| format!("{h}[0] {}\n", cockpit_hooks::command(Path::new(TEST_RUN)))).collect();
@@ -1477,7 +1489,6 @@ mod tests {
         conf.clipboard_on = true;
         conf.idle_secs = idle_secs;
         conf.mail_cmd = mail.map(str::to_string);
-        let pane_facts = PaneFacts { roles: [(HEALTH_PID as i32, Role::Health)].into(), health_stale: false };
         let layout = Layout { tmux: fake.tmux(), conf, pane_facts: Some(pane_facts) };
         let me = std::env::current_exe().unwrap();
         let out = layout.ensure(&me, &me);
@@ -1490,6 +1501,17 @@ mod tests {
             snapshot_row("@1", "cockpit:0", "", "%1", sess, "1", 24),
             snapshot_row("@1", "cockpit:0", "health", "%2", health, "0", 24),
         ]
+    }
+
+    #[test_id(t3l0jpk)]
+    #[test]
+    fn ensure_takes_the_health_verdict_from_the_injected_pane_facts() {
+        let gone = PaneFacts { roles: Default::default(), health_stale: false };
+        let stale = PaneFacts { roles: [(HEALTH_PID as i32, Role::Health)].into(), health_stale: true };
+        for (name, facts) in [("layout-facts-no-role", gone), ("layout-facts-stale", stale)] {
+            let calls = ensure_with_facts(name, healthy_fixture, 0, None, |f| f, facts);
+            assert!(calls.len() > 1, "{name}: the repair path reads tmux again: {calls:?}");
+        }
     }
 
     #[test_id(tpt7ba1)]
