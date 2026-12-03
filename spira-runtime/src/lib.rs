@@ -835,3 +835,17 @@ mod unit_effect_tests {
         assert!(inputs::units_settling(now + 1));
     }
 }
+
+#[cfg(test)]
+mod waking_tests {
+    use super::*;
+
+    #[test_id(t0soomt)]
+    #[test]
+    fn a_rows_declared_files_period_and_prefixes_reach_its_registration_wake() {
+        let s = settings::fixture();
+        let row = tasks::Task { files: |_| vec!["d/x".into()], period: None, reads: tasks::Reads::Only(&["lifecycle/"]), ..*tasks::all().next().unwrap() };
+        let wake = waking(&row, &s, (row.build)(&s)).wake.expect("every row has a wake");
+        assert_eq!((wake.files, wake.period_ms, wake.reads), (vec![std::path::PathBuf::from("d/x")], None, vec!["lifecycle/"]));
+    }
+}

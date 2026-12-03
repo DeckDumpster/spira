@@ -1353,7 +1353,6 @@ impl Engine {
             if hits.is_empty() {
                 continue;
             }
-            t.sweep_run = None;
             t.pending_files.extend(hits);
             t.arm(now);
         }

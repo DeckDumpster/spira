@@ -145,7 +145,10 @@ mod tests {
         let got = rx.recv().await.expect("one file.changed");
         let change = FileChanged::parse(&got.kind.body).unwrap();
         assert_eq!((got.stream.as_str(), change.paths.as_slice(), change.overflow), (FILE_STREAM, [target.to_string_lossy().into_owned()].as_slice(), false));
+        let second = watched.join("y.json");
+        std::fs::write(&second, "y").unwrap();
+        let next = FileChanged::parse(&rx.recv().await.expect("the second write's change").kind.body).unwrap();
+        assert_eq!(next.paths, [second.to_string_lossy().into_owned()], "the first write was one change, not two");
         running.abort();
-        assert!(rx.try_recv().is_err(), "one write is one change");
     }
 }

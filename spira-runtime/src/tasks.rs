@@ -153,7 +153,11 @@ pub fn watched_prefixes() -> Vec<&'static str> {
 
 /// Every file and directory any row declares under `s`, each once: what the files source must watch.
 pub fn watched_files(s: &Settings) -> Vec<std::path::PathBuf> {
-    let mut all: Vec<std::path::PathBuf> = self::all().flat_map(|t| (t.files)(s)).collect();
+    files_of(self::all(), s)
+}
+
+fn files_of<'a>(rows: impl Iterator<Item = &'a Task>, s: &Settings) -> Vec<std::path::PathBuf> {
+    let mut all: Vec<std::path::PathBuf> = rows.flat_map(|t| (t.files)(s)).collect();
     all.sort_unstable();
     all.dedup();
     all
@@ -625,6 +629,15 @@ mod tests {
         assert_eq!(watched, want);
         assert!(watched.contains(&"work-requests/") && watched.contains(&"lifecycle/"));
         assert!(all().any(|t| matches!(t.reads, Reads::Undeclarable(_))), "the table has no row that cannot declare");
+    }
+
+    #[test_id(ttk52oy)]
+    #[test]
+    fn the_watched_files_are_the_union_of_every_rows_declared_files_each_once() {
+        let s = crate::settings::fixture();
+        let base = *all().next().unwrap();
+        let (a, b) = (Task { files: |_| vec!["d/one".into(), "d/two".into()], ..base }, Task { files: |_| vec!["d/two".into(), "e".into()], ..base });
+        assert_eq!(files_of([a, b].iter(), &s), ["d/one", "d/two", "e"].map(std::path::PathBuf::from));
     }
 
     #[test_id(tyy9r6g)]
