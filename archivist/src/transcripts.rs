@@ -64,6 +64,11 @@ pub fn live_transcripts(projects: &Path, run: &Path, idle_secs: i64, now: i64) -
     out
 }
 
+/// When the first live transcript stops being live: the least `mtime + idle_secs` among them.
+pub fn idle_ends_at(projects: &Path, run: &Path, idle_secs: i64, now: i64) -> Option<i64> {
+    live_transcripts(projects, run, idle_secs, now).iter().filter_map(|(_, tp)| mtime_secs(tp)).map(|mt| mt + idle_secs).min()
+}
+
 /// The transcript of session `sid`, live or not — the forced `now` path sweeps a session
 /// the idle window has already passed over.
 pub fn find_transcript(projects: &Path, sid: &str) -> Option<PathBuf> {
@@ -198,5 +203,23 @@ mod tests {
         touch(&projects.join("p").join("real.jsonl"), "x");
         let (sid, _) = newest_transcript(&projects).unwrap();
         assert_eq!(sid, "real");
+    }
+
+    #[test_id(t13pwv0)]
+    #[test]
+    fn the_first_live_transcript_stops_being_live_at_its_write_plus_the_idle_window() {
+        let root = testkit::TempDir::new("archivist-idle");
+        let projects = root.path().join("projects");
+        let (older, newer) = (projects.join("p").join("a.jsonl"), projects.join("p").join("b.jsonl"));
+        touch(&older, "{}");
+        touch(&newer, "{}");
+        let at = |f: &Path, secs: u64| std::fs::File::options().write(true).open(f).unwrap().set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs)).unwrap();
+        at(&older, 1_000);
+        at(&newer, 1_500);
+        let run = root.path().join("run");
+        std::fs::create_dir_all(&run).unwrap();
+        assert_eq!(idle_ends_at(&projects, &run, 600, 1_200), Some(1_600), "both are live and the older goes first");
+        assert_eq!(idle_ends_at(&projects, &run, 600, 1_700), Some(2_100), "the older has gone idle already");
+        assert_eq!(idle_ends_at(&projects, &run, 600, 3_000), None, "none is live, so none is ending");
     }
 }

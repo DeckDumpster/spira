@@ -4,7 +4,8 @@
 //!
 //! # Tick
 //!
-//! Every `SPIRA_RUNTIME_GH_CLOSEOUT_SECS`. `intake.gh_closeout.observe` counts the pending
+//! Runs on a change under `gh-closeout/` or to `world.halted`, and `SPIRA_RUNTIME_GH_CLOSEOUT_SECS`
+//! after a drain answers. `intake.gh_closeout.observe` counts the pending
 //! closeouts (`spira-lc gh-closeout pending`); none, or a halted world, ends the tick. Otherwise
 //! `intake.gh_closeout.drain` runs `gh_intake::closeout::drain`, which reads the pending rows
 //! and points by id, comments on the issue (closing it once no other item on it is in flight),
@@ -15,7 +16,7 @@
 //! | Effect | Class | Deadline | Idempotency key |
 //! |---|---|---|---|
 //! | `intake.gh_closeout.observe` (probe) | store | 30 s | tick id |
-//! | `intake.gh_closeout.drain` | forge | 600 s | `gh-closeout/<period index>` |
+//! | `intake.gh_closeout.drain` | forge | 600 s | `gh-closeout/<revision of the pending rows>` |
 
 use std::collections::BTreeMap;
 
@@ -49,6 +50,26 @@ const CYCLE: Cycle = Cycle { stream: STREAM, tick: TICK, observe: OBSERVE, deadl
 pub struct Snapshot {
     pub halted: bool,
     pub pending: Result<u64, String>,
+    /// The pending rows with their attempt counts: it moves when a row is added, settled or tried.
+    #[serde(default)]
+    pub rev: String,
+}
+
+/// The idempotency key of a drain over the rows `rev` names.
+pub fn drain_key(rev: &str) -> String {
+    format!("gh-closeout/{rev}")
+}
+
+/// The pending rows as `bead:attempts`, sorted and joined.
+pub fn revision(rows: &[gh_intake::ports::Pending]) -> String {
+    let mut parts: Vec<String> = rows.iter().map(|r| format!("{}:{}", r.bead_id, r.attempts)).collect();
+    parts.sort();
+    parts.join(",")
+}
+
+/// The file `world.halted`: a halt ending is the cause that lets a held drain run.
+pub fn files(s: &crate::Settings) -> Vec<std::path::PathBuf> {
+    vec![s.world.run_dir.join("world.halted")]
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,7 +93,8 @@ pub fn decide(snap: &Snapshot) -> Decision {
 /// `intake.gh_closeout.observe`: whether the world is halted and how many closeouts are pending.
 pub fn run_observe(e: &crate::Effects, _key: &str, _s: &EffectSpec) -> Result<String, String> {
     let lc = LcClient::socket(&e.world.lc_socket).within(std::time::Duration::from_millis(OBSERVE_DEADLINE_MS));
-    let snap = Snapshot { halted: halted(e), pending: RealCloseouts::over(lc).pending().map(|rows| rows.len() as u64) };
+    let rows = RealCloseouts::over(lc).pending();
+    let snap = Snapshot { halted: halted(e), pending: rows.as_ref().map(|r| r.len() as u64).map_err(Clone::clone), rev: rows.as_deref().map(revision).unwrap_or_default() };
     serde_json::to_string(&snap).map_err(|e| e.to_string())
 }
 
@@ -116,6 +138,9 @@ impl Handler for IntakeGhCloseout {
     }
 
     fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
+        if ev.stream.0 == STREAM && ev.kind.tag == EFFECT_SUCCEEDED && crate::watchers::answered_effect(view, ev).as_deref() == Some(DRAIN) {
+            return vec![Command::Due { at: ev.at + self.interval_ms }];
+        }
         CYCLE.handle(self.interval_ms, view, ev, String::new, |body| {
             let Ok(snap) = serde_json::from_str::<Snapshot>(body) else { return vec![] };
             match decide(&snap) {
@@ -123,8 +148,50 @@ impl Handler for IntakeGhCloseout {
                     ctx.event().set("gh_closeout.skip", why.as_str());
                     vec![]
                 }
-                Decision::Drain => vec![Command::Effect(EffectSpec::keyed(DRAIN, format!("gh-closeout/{}", ev.at / self.interval_ms.max(1)), config_input(&self.config), DRAIN_DEADLINE_MS))],
+                Decision::Drain => vec![Command::Effect(EffectSpec::keyed(DRAIN, drain_key(&snap.rev), config_input(&self.config), DRAIN_DEADLINE_MS))],
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tasks::f::{asked, boot, swept, TASKS};
+
+    fn snapshot(rev: &str) -> Snapshot {
+        Snapshot { halted: false, pending: Ok(1), rev: rev.into() }
+    }
+
+    fn draining(s: &crate::Settings, snap: &Snapshot) -> runtime::taskrig::TaskRig {
+        let body = serde_json::to_string(snap).unwrap();
+        let rig = swept(NAME, s).double(OBSERVE, move |_| Ok(body.clone())).double(DRAIN, |_| Ok("closed".into()));
+        boot(TASKS.iter().find(|t| t.name == NAME).unwrap(), rig)
+    }
+
+    #[test_id(tsl7bk1)]
+    #[test]
+    fn a_drain_that_answers_arms_the_next_look_a_cadence_after_the_answer_and_no_sooner() {
+        let s = crate::settings::fixture();
+        let cadence = (TASKS.iter().find(|t| t.name == NAME).unwrap().cadence_ms)(&s);
+        let mut rig = draining(&s, &snapshot("sp-a:0"));
+        assert_eq!((asked(&rig, OBSERVE), asked(&rig, DRAIN)), (1, 1));
+        rig.advance(cadence - 1).unwrap();
+        assert_eq!(asked(&rig, OBSERVE), 1);
+        rig.advance(1).unwrap();
+        assert_eq!(asked(&rig, OBSERVE), 2, "the rows a drain left are looked at again a cadence on");
+    }
+
+    #[test_id(thik33v)]
+    #[test]
+    fn the_drain_key_is_the_pending_rows_revision() {
+        let s = crate::settings::fixture();
+        let keys = |rig: &runtime::taskrig::TaskRig| -> Vec<String> { rig.requested().iter().filter(|q| q.name == DRAIN).map(|q| q.key.clone()).collect() };
+        assert_eq!(keys(&draining(&s, &snapshot("sp-a:0"))), [drain_key("sp-a:0")]);
+        assert_eq!(keys(&draining(&s, &snapshot("sp-a:0"))), keys(&draining(&s, &snapshot("sp-a:0"))), "two passes over one input share a key");
+        assert_ne!(drain_key("sp-a:0"), drain_key("sp-a:1"), "a row tried once more is a new key");
+        let row = |id: &str, attempts| gh_intake::ports::Pending { bead_id: id.into(), external_ref: String::new(), outcome_state: "LANDED".into(), sha: String::new(), ask_id: None, attempts };
+        assert_eq!(revision(&[row("sp-b", 1), row("sp-a", 0)]), revision(&[row("sp-a", 0), row("sp-b", 1)]), "the order the store lists them in is no input");
+        assert_ne!(revision(&[row("sp-a", 0)]), revision(&[row("sp-a", 1)]));
     }
 }

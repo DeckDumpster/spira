@@ -42,11 +42,11 @@ fn candidate(sid: &str, drift: u64) -> Candidate {
 }
 
 fn snap(drift: u64, stale: &[&str]) -> Snapshot {
-    Snapshot { paused: false, candidates: vec![candidate("s1", drift)], stale: stale.iter().map(|s| s.to_string()).collect() }
+    Snapshot { paused: false, candidates: vec![candidate("s1", drift)], stale: stale.iter().map(|s| s.to_string()).collect(), ..Default::default() }
 }
 
 fn in_state(state: State) -> Carry {
-    Carry { state, run_id: Some("r1".into()), queue: vec![], current: Some(Current { sid: "s1".into(), at: 50, tc: 0 }), archived: 0 }
+    Carry { state, run_id: Some("r1".into()), queue: vec![], current: Some(Current { sid: "s1".into(), at: 50, tc: 0 }), archived: 0, cut: false }
 }
 
 fn ran(exit: Exit) -> UnitRan {
@@ -74,9 +74,9 @@ fn rig(seed: u64, world: impl Fn(u64) -> Snapshot + Send + Sync + 'static) -> Ta
     r
 }
 
-#[test_id(tx0pprj)]
+#[test_id(t2p6wbk)]
 #[test]
-fn t1_the_task_is_registered_boots_and_arms_its_cadence() {
+fn t1_the_task_is_registered_boots_and_declares_no_period() {
     let row = tasks::all().find(|t| t.name == NAME).unwrap_or_else(|| panic!("{NAME} is not in tasks::all()"));
     assert_eq!(row.stream(), STREAM);
     assert!(row.keys.iter().flat_map(|k| k.iter()).any(|k| *k == CADENCE_KEY), "the cadence is pinned config");
@@ -84,7 +84,7 @@ fn t1_the_task_is_registered_boots_and_arms_its_cadence() {
     let (_, stream, kind) = (row.boot)();
     r.tick(stream, kind).unwrap();
     running(&r);
-    assert_eq!(r.engine().next_timer_at(), Some(CADENCE_MS));
+    assert!(row.period.is_none(), "only a forge or remote poll keeps a period");
 }
 
 #[test_id(tp2rv28)]
@@ -176,9 +176,7 @@ fn two_candidates() -> Snapshot {
 }
 
 fn mid_run() -> TaskRig {
-    let mut r = rig(1, |_| two_candidates());
-    r.advance(CADENCE_MS).unwrap();
-    r
+    rig(1, |_| two_candidates())
 }
 
 fn carry_after(r: &TaskRig) -> Carry {

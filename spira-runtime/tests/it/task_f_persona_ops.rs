@@ -64,9 +64,9 @@ fn rig(seed: u64, world: impl Fn(u64) -> Snapshot + Send + Sync + 'static) -> Ta
     r
 }
 
-#[test_id(teyz12h)]
+#[test_id(t2jzpt1)]
 #[test]
-fn t1_the_task_is_registered_boots_and_arms_its_cadence() {
+fn t1_the_task_is_registered_boots_and_declares_no_period() {
     let row = tasks::all().find(|t| t.name == NAME).unwrap_or_else(|| panic!("{NAME} is not in tasks::all()"));
     assert_eq!(row.stream(), STREAM);
     assert!(row.keys.iter().flat_map(|k| k.iter()).any(|k| *k == CADENCE_KEY), "the cadence is pinned config");
@@ -74,7 +74,7 @@ fn t1_the_task_is_registered_boots_and_arms_its_cadence() {
     let (_, stream, kind) = (row.boot)();
     r.tick(stream, kind).unwrap();
     running(&r);
-    assert_eq!(r.engine().next_timer_at(), Some(CADENCE_MS));
+    assert!(row.period.is_none(), "only a forge or remote poll keeps a period");
 }
 
 #[test_id(tgialav)]
@@ -173,9 +173,7 @@ fn t9_the_prepare_acts_are_keyed_by_the_run_the_handler_assigned() {
 }
 
 fn mid_run() -> TaskRig {
-    let mut r = rig(1, |_| snap("a changed prompt head", 0, false, Pause::Open));
-    r.advance(CADENCE_MS).unwrap();
-    r
+    rig(1, |_| snap("a changed prompt head", 0, false, Pause::Open))
 }
 
 #[test_id(tz2clb4)]
@@ -317,7 +315,8 @@ fn the_same_failing_line_counts_up_and_another_line_or_a_start_resets_it() {
 #[test_id(tltgunn)]
 #[test]
 fn three_failed_starts_through_the_handler_publish_the_red_once_and_keep_the_count_as_rows() {
-    let mut r = TaskRig::new(1, handler().registration()).unwrap().double(OBSERVE, |_| Ok(serde_json::to_string(&snap("SWEEP: go", 0, false, Pause::Open)).unwrap()));
+    let row = f::TASKS.iter().find(|t| t.name == NAME).unwrap();
+    let mut r = TaskRig::new(1, spira_runtime::waking(row, &spira_runtime::settings::fixture(), handler().registration())).unwrap().with_sweep().double(OBSERVE, |_| Ok(serde_json::to_string(&snap("SWEEP: go", 0, false, Pause::Open)).unwrap()));
     r = r.double(BRIEF, |_| Ok(r#"{"name":"ops-1","sys_file":"s.md","task_file":"t.md","argv":["claude"]}"#.into()));
     r = r.double(UNIT_START, |_| Err("boom\nmore".into()));
     for e in [INTAKE_INSTALL, LEDGER, CLEANUP, UNIT_STOP, spira_runtime::watchers::WATCH_PUBLISH] {

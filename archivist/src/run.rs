@@ -699,6 +699,26 @@ pub fn state_cmd(arc: &Path, sid: Option<&str>) -> String {
     out
 }
 
+/// The next local midnight in `tz` (the host's own when empty), epoch seconds.
+pub fn next_midnight(tz: &str) -> Option<i64> {
+    let mut c = spira_config::bounded::bounded("date");
+    c.args(["-d", "tomorrow 00:00", "+%s"]);
+    if tz.is_empty() {
+        c.env_remove("TZ");
+    } else {
+        c.env("TZ", tz);
+    }
+    let out = c.stdin(std::process::Stdio::null()).output().ok().filter(|o| o.status.success())?;
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+}
+
+/// When a digest held for today may go: the next local midnight, `None` when none is held or the one held is not for today's sending.
+pub fn digest_held_until(seam: &dyn Seam, arc: &Path, tz: &str) -> Option<i64> {
+    let pending = std::fs::read_to_string(arc.join("digest.pending")).unwrap_or_default();
+    let sent_on = std::fs::read_to_string(arc.join("digest.sent")).unwrap_or_default();
+    (!pending.trim().is_empty() && sent_on.trim() == seam.today(tz)).then(|| next_midnight(tz)).flatten()
+}
+
 /// `archivist record <line>` — queue one finding's location for the next digest.
 pub fn digest_record(arc: &Path, line: &str) -> std::io::Result<()> {
     std::fs::create_dir_all(arc)?;
@@ -1029,6 +1049,22 @@ mod tests {
         digest_record(&dir, "sp-2: found another thing").unwrap();
         digest_send(&seam, &dir, "UTC").unwrap();
         assert_eq!(seam.digests_sent.borrow().len(), 1, "same-day digest must not be sent twice");
+    }
+
+    #[test_id(tgf7bcf)]
+    #[test]
+    fn a_digest_held_for_today_waits_for_the_next_midnight_and_nothing_else_waits() {
+        let dir = testkit::TempDir::new("archivist-run");
+        let seam = FakeSeam::new();
+        *seam.today_value.borrow_mut() = "2026-09-30".to_string();
+        assert_eq!(digest_held_until(&seam, &dir, "UTC"), None, "nothing is pending");
+        digest_record(&dir, "sp-1: found something").unwrap();
+        assert_eq!(digest_held_until(&seam, &dir, "UTC"), None, "nothing was sent today, so it goes at once");
+        digest_send(&seam, &dir, "UTC").unwrap();
+        digest_record(&dir, "sp-2: found another thing").unwrap();
+        let now = now_epoch();
+        let midnight = digest_held_until(&seam, &dir, "UTC").expect("held for today");
+        assert!(midnight > now && midnight <= now + 86_400 && midnight % 86_400 == 0, "{midnight} is not the next UTC midnight after {now}");
     }
 
     #[test_id(teo4gye)]

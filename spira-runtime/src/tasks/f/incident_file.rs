@@ -31,7 +31,6 @@ use incident::intake::{self, Env};
 use incident::ports::Bd as _;
 
 use super::trigger_groom::{config_input, config_of};
-use crate::tasks::d::pattern;
 use crate::watchers::answered_effect;
 
 pub const NAME: &str = "incident.file";
@@ -176,7 +175,7 @@ impl Handler for IncidentFile {
             return vec![];
         }
         if ev.kind.tag == TICK {
-            return pattern::tick(ev, OBSERVE, config_input(&self.config), OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
+            return vec![Command::Probe(EffectSpec::probe(OBSERVE, config_input(&self.config), OBSERVE_DEADLINE_MS))];
         }
         let Some(effect) = answered_effect(view, ev).filter(|n| n == OBSERVE || n == RUN) else { return vec![] };
         let again = |at: Option<u64>| at.map(|at| Command::Due { at }).into_iter().collect();
