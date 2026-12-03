@@ -353,7 +353,7 @@ pub fn eject(
         body.push_str(&format!(" Reason: {reason}"));
     }
     let heading = if abandoned || requeued.is_empty() {
-        "Survivors requeued"
+        "Survivors requeued to the merge queue"
     } else {
         "Survivors not requeued (abandon-batch did not complete)"
     };

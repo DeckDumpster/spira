@@ -670,7 +670,14 @@ pub fn check_status(
                         let why = if logs.ok() {
                             "empty log".to_string()
                         } else {
-                            format!("gh exit {}", logs.code)
+                            match logs.err_line() {
+                                Some(e) => format!(
+                                    "gh exit {}: {}",
+                                    logs.code,
+                                    redact_line(&e).chars().take(200).collect::<String>()
+                                ),
+                                None => format!("gh exit {}", logs.code),
+                            }
                         };
                         step_lines.push(format!("step-log-unread: {job} / {step} ({why})"));
                         continue;
@@ -867,6 +874,12 @@ fn is_failing_line(l: &str) -> bool {
         || l.to_ascii_lowercase().contains("assert")
 }
 
+fn is_pytest_failed_line(l: &str) -> bool {
+    l.strip_prefix("FAILED ").is_some_and(|rest| {
+        rest.split_once(" - ").map_or(rest, |(id, _)| id).trim().contains("::")
+    })
+}
+
 fn is_summary_line(l: &str) -> bool {
     let low = l.to_ascii_lowercase();
     l.chars().any(|c| c.is_ascii_digit())
@@ -975,6 +988,9 @@ fn failure_excerpt(log: &str) -> Vec<String> {
     let skip = counts.len().saturating_sub(5);
     counts.drain(..skip);
     for i in counts {
+        keep[i] = true;
+    }
+    for i in (0..lines.len()).filter(|&i| is_pytest_failed_line(lines[i])) {
         keep[i] = true;
     }
     let mut out = Vec::new();

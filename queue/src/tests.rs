@@ -3143,6 +3143,25 @@ fn a_forge_harness_fault_eject_leaves_the_member_certified() {
     assert!(!calls.contains("event bead sp-a"), "{calls}");
 }
 
+#[test_id(tyfnrup)]
+#[test]
+fn the_eject_notice_passes_mails_own_lint_with_real_shaped_bead_ids() {
+    let t = T::new(LandMode::Queue);
+    t.open_record("pr=12\nmembers=sp-3n6ee7:ta sp-4m7ff8:tb\nbatch_id=spira-1\nversion=3\n");
+    t.lc_requeues_to("sp-4m7ff8", "tb", Some("delivered-from-submitted"), "SUBMITTED");
+    assert_eq!(t.run(&["eject", "sp-3n6ee7", "--reason", "bad"]), 0, "{}", t.err());
+    let mails = t.lib.mails.borrow();
+    let (subject, body) = mails.iter().find(|(s, _)| s.contains("ejected")).expect("no eject notice");
+    assert!(body.contains("sp-4m7ff8"), "the notice must carry a real-shaped id: {body}");
+    let kinds = testkit::TempDir::new("eject-lint-kinds");
+    let lint = mail::lint::lint_check(
+        &mail::lint::LintInput { from: "queue <queue@spira>", subject: &format!("Merge queue: spira {subject}"), kind: "", default: "", urgent: false, body, digest: false },
+        kinds.path(),
+        "sp",
+    );
+    assert!(lint.is_ok(), "{lint:?}\n{body}");
+}
+
 #[test_id(tc71epr)]
 #[test]
 fn eject_leaving_a_member_abandons_the_batch_row_so_the_survivor_is_not_stranded() {
@@ -3159,7 +3178,7 @@ fn eject_leaving_a_member_abandons_the_batch_row_so_the_survivor_is_not_stranded
     assert!(out.contains("queue eject: sp-b returned to SUBMITTED"), "{out}");
     assert!(!out.contains("CERTIFIED"), "{out}");
     let mails = format!("{:?}", t.lib.mails.borrow());
-    assert!(mails.contains("Survivors requeued: sp-b:SUBMITTED"), "{mails}");
+    assert!(mails.contains("Survivors requeued to the merge queue: sp-b:SUBMITTED"), "{mails}");
     assert!(!mails.contains("CERTIFIED"), "{mails}");
     let calls = t.lc.calls.borrow().clone();
     let e = calls
