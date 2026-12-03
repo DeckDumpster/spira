@@ -1,10 +1,7 @@
 use super::*;
 
 fn now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
 }
 
 fn age(p: &Path, secs: u64) {
@@ -46,10 +43,7 @@ fn tmp_dir(root: &Path, name: &str, secs: u64) -> PathBuf {
 }
 
 fn verdict_of(plan: &[Candidate], d: &Path) -> String {
-    let c = plan
-        .iter()
-        .find(|c| c.path == d)
-        .unwrap_or_else(|| panic!("{d:?} is not a candidate"));
+    let c = plan.iter().find(|c| c.path == d).unwrap_or_else(|| panic!("{d:?} is not a candidate"));
     format!("{:?}", c.verdict)
 }
 
@@ -71,10 +65,7 @@ fn tmp_plan_reclaims_an_idle_dir_and_skips_young_socket_and_symlink() {
     let plan = tmp_plan(&root, own_uid(), now(), 6 * HOUR);
     assert_eq!(verdict_of(&plan, &idle), "Reclaim");
     assert!(verdict_of(&plan, &young).starts_with("Skip(\"touched"));
-    assert_eq!(
-        verdict_of(&plan, &sock),
-        r#"Skip("holds a socket or fifo")"#
-    );
+    assert_eq!(verdict_of(&plan, &sock), r#"Skip("holds a socket or fifo")"#);
     assert_eq!(verdict_of(&plan, &link), r#"Skip("symlink")"#);
     assert!(plan.iter().all(|c| c.path != root.join("plain-file")));
 }
@@ -86,11 +77,7 @@ fn an_idle_dir_a_process_stands_in_is_reclaimed_by_its_write_age() {
     let root = t.path().join("tmp");
     fs::create_dir_all(&root).unwrap();
     let d = tmp_dir(&root, "tmp.stood", 9 * HOUR);
-    let mut child = std::process::Command::new("sleep")
-        .arg("60")
-        .current_dir(&d)
-        .spawn()
-        .unwrap();
+    let mut child = std::process::Command::new("sleep").arg("60").current_dir(&d).spawn().unwrap();
     let plan = tmp_plan(&root, own_uid(), now(), 6 * HOUR);
     child.kill().unwrap();
     child.wait().unwrap();
@@ -149,24 +136,10 @@ fn git_backlog_counts_loose_objects_and_packs_newer_than_the_index_of_a_plain_or
     object_dir(&plain.join(".git/objects"));
     object_dir(&bare.join("objects"));
     for checkout in [&plain, &bare] {
-        assert_eq!(
-            git_backlog(checkout),
-            Ok(Backlog {
-                loose: 3,
-                unindexed_packs: 1
-            }),
-            "{checkout:?}"
-        );
+        assert_eq!(git_backlog(checkout), Ok(Backlog { loose: 3, unindexed_packs: 1 }), "{checkout:?}");
     }
     fs::remove_file(plain.join(".git/objects/pack/multi-pack-index")).unwrap();
-    assert_eq!(
-        git_backlog(&plain),
-        Ok(Backlog {
-            loose: 3,
-            unindexed_packs: 2
-        }),
-        "with no index every pack counts"
-    );
+    assert_eq!(git_backlog(&plain), Ok(Backlog { loose: 3, unindexed_packs: 2 }), "with no index every pack counts");
 }
 
 #[test_id(tjuzn1v)]
@@ -179,19 +152,9 @@ fn git_backlog_follows_a_linked_worktrees_git_file_to_the_common_object_dir() {
     fs::write(admin.join("commondir"), "../..\n").unwrap();
     let linked = t.path().join("w");
     fs::create_dir_all(&linked).unwrap();
-    for target in [
-        admin.display().to_string(),
-        "../main/.git/worktrees/w".into(),
-    ] {
+    for target in [admin.display().to_string(), "../main/.git/worktrees/w".into()] {
         fs::write(linked.join(".git"), format!("gitdir: {target}\n")).unwrap();
-        assert_eq!(
-            git_backlog(&linked),
-            Ok(Backlog {
-                loose: 3,
-                unindexed_packs: 1
-            }),
-            "{target}"
-        );
+        assert_eq!(git_backlog(&linked), Ok(Backlog { loose: 3, unindexed_packs: 1 }), "{target}");
     }
 }
 
@@ -204,10 +167,7 @@ fn git_backlog_names_the_path_it_cannot_read() {
         let err = git_backlog(checkout).unwrap_err();
         assert!(err.contains(&checkout.display().to_string()), "{err}");
     }
-    assert!(
-        git_backlog(Path::new("")).is_err(),
-        "an empty path is not the working directory"
-    );
+    assert!(git_backlog(Path::new("")).is_err(), "an empty path is not the working directory");
     object_dir(&t.path().join("broken/.git/objects"));
     put(&t.path().join("broken/.git/objects/01"), 0);
     let err = git_backlog(&t.path().join("broken")).unwrap_err();
@@ -216,9 +176,7 @@ fn git_backlog_names_the_path_it_cannot_read() {
 
 /// 3 KiB of numbered 64-byte lines.
 fn log_of_3_kib(path: &Path) -> String {
-    let text: String = (0..48)
-        .map(|i| format!("line {i:02} {}\n", "x".repeat(55)))
-        .collect();
+    let text: String = (0..48).map(|i| format!("line {i:02} {}\n", "x".repeat(55))).collect();
     assert_eq!(text.len(), 3072);
     fs::write(path, &text).unwrap();
     text
@@ -239,17 +197,8 @@ fn a_log_over_its_cap_keeps_the_newest_whole_lines_and_empties_the_live_file() {
     assert_eq!(fs::metadata(&log).unwrap().len(), 0);
     let kept = fs::read_to_string(copy_of(&log, 1)).unwrap();
     assert!(kept.len() <= 1000 && !kept.is_empty(), "{}", kept.len());
-    assert!(
-        kept.starts_with("line ") && text.ends_with(&kept),
-        "{kept:?}"
-    );
-    assert_eq!(
-        out,
-        CapOutcome::Capped {
-            kept: kept.len() as u64,
-            dropped: 3072 - kept.len() as u64
-        }
-    );
+    assert!(kept.starts_with("line ") && text.ends_with(&kept), "{kept:?}");
+    assert_eq!(out, CapOutcome::Capped { kept: kept.len() as u64, dropped: 3072 - kept.len() as u64 });
 }
 
 #[test_id(tqp4aut)]
@@ -277,15 +226,9 @@ fn older_copies_shift_up_and_none_is_kept_past_the_keep_count() {
     let copy = |n| fs::read_to_string(copy_of(&log, n)).ok();
     round("first");
     round("second");
-    assert_eq!(
-        (copy(1).as_deref(), copy(2).as_deref()),
-        (Some("second\n"), Some("first\n"))
-    );
+    assert_eq!((copy(1).as_deref(), copy(2).as_deref()), (Some("second\n"), Some("first\n")));
     round("third");
-    assert_eq!(
-        (copy(1).as_deref(), copy(2).as_deref(), copy(3)),
-        (Some("third\n"), Some("second\n"), None)
-    );
+    assert_eq!((copy(1).as_deref(), copy(2).as_deref(), copy(3)), (Some("third\n"), Some("second\n"), None));
 }
 
 #[test_id(tdkrymc)]
@@ -294,10 +237,7 @@ fn a_log_within_its_cap_is_left_alone() {
     let t = testkit::TempDir::new("reclaim-cap-under");
     let log = t.path().join("a.log");
     let text = log_of_3_kib(&log);
-    assert_eq!(
-        cap_log(&log, 3072, 2).unwrap(),
-        CapOutcome::Within { bytes: 3072 }
-    );
+    assert_eq!(cap_log(&log, 3072, 2).unwrap(), CapOutcome::Within { bytes: 3072 });
     assert_eq!(fs::read_to_string(&log).unwrap(), text);
     assert!(!copy_of(&log, 1).exists());
 }
@@ -321,29 +261,12 @@ fn the_log_targets_are_the_units_appends_directly_under_the_run_dir() {
     let (units, run) = (t.path().join("units"), t.path().join("run"));
     fs::create_dir_all(&units).unwrap();
     let run_s = run.display();
-    let unit = format!(
-        "[Service]\nStandardOutput=append:{run_s}/a.log\nStandardError=append:{run_s}/a.log\n"
-    );
+    let unit = format!("[Service]\nStandardOutput=append:{run_s}/a.log\nStandardError=append:{run_s}/a.log\n");
     fs::write(units.join("a.service"), unit).unwrap();
     let others = format!("[Service]\nStandardOutput=append:{run_s}/watchd/x.log\nStandardError=append:{}/outside.log\n", t.path().display());
     fs::write(units.join("b.service"), others).unwrap();
-    fs::write(
-        units.join("c.service"),
-        format!("[Service]\nStandardOutput=journal\nStandardError=file:{run_s}/f.log\n"),
-    )
-    .unwrap();
-    fs::write(
-        units.join("d.timer"),
-        format!("StandardOutput=append:{run_s}/timer.log\n"),
-    )
-    .unwrap();
-    fs::write(
-        units.join("e.service"),
-        format!("[Service]\nStandardError=append:{run_s}/e.err\n"),
-    )
-    .unwrap();
-    assert_eq!(
-        unit_log_targets(&units, &run),
-        [run.join("a.log"), run.join("e.err")]
-    );
+    fs::write(units.join("c.service"), format!("[Service]\nStandardOutput=journal\nStandardError=file:{run_s}/f.log\n")).unwrap();
+    fs::write(units.join("d.timer"), format!("StandardOutput=append:{run_s}/timer.log\n")).unwrap();
+    fs::write(units.join("e.service"), format!("[Service]\nStandardError=append:{run_s}/e.err\n")).unwrap();
+    assert_eq!(unit_log_targets(&units, &run), [run.join("a.log"), run.join("e.err")]);
 }

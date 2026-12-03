@@ -110,7 +110,7 @@ pub static TASKS: &[Task] = &[
         effects: sweep_reclaim::EFFECTS,
         runners: &[
             (sweep_reclaim::OBSERVE, |e, _, _| sweep_reclaim::observe(&sweep_reclaim::Pinned::read(&pinned)?, sweep_reclaim::with_wiki(e.world.repos(), &pinned("SPIRA_WIKI")?))),
-            (sweep_reclaim::REMOVE_TMP, |e, _, s| sweep_reclaim::remove_tmp(&sweep_reclaim::Pinned::read(&pinned)?, &s.input)),
+            (sweep_reclaim::REMOVE_TMP, |_, _, s| sweep_reclaim::remove_tmp(&sweep_reclaim::Pinned::read(&pinned)?, &s.input)),
             (sweep_reclaim::TRIM_CACHE, |_, _, s| sweep_reclaim::trim_cache(&sweep_reclaim::Pinned::read(&pinned)?, &s.input)),
             (sweep_reclaim::CAP_LOG, |_, _, s| sweep_reclaim::cap_log(&sweep_reclaim::Pinned::read(&pinned)?, &s.input)),
             (sweep_reclaim::MAINTAIN, |_, _, s| sweep_reclaim::maintain(&runtime::ports::SysProc, &s.input)),
