@@ -632,7 +632,7 @@ pub fn lines(content: &[u8]) -> Vec<&[u8]> {
     body.split(|b| *b == b'\n').collect()
 }
 
-/// Every rule, in rule-file name order: each `rules/*.rs` exports `rules()` and build.rs collects them.
+/// Every rule, in rule-file name order: each `rules/*.rs` exports `rules()`, listed in `all_rules_with_source`.
 pub fn all_rules() -> Vec<Box<dyn Rule>> {
     all_rules_with_source()
         .into_iter()
@@ -640,9 +640,85 @@ pub fn all_rules() -> Vec<Box<dyn Rule>> {
         .collect()
 }
 
-/// Every rule with the repo-relative path of the module that defines it, a fact of the build.
+/// Every rule with the repo-relative path of the module that defines it, listed in source and held to the directory by a test.
 pub fn all_rules_with_source() -> Vec<(&'static str, Box<dyn Rule>)> {
-    include!(concat!(env!("OUT_DIR"), "/all_rules.rs"))
+    let mut all: Vec<(&'static str, Box<dyn Rule>)> = Vec::new();
+    all.extend(rules::bare_unit_name::rules().into_iter().map(|r| ("spira-lint/src/rules/bare_unit_name.rs", r)));
+    all.extend(rules::bd_stdin_lint::rules().into_iter().map(|r| ("spira-lint/src/rules/bd_stdin_lint.rs", r)));
+    all.extend(rules::bdq_read::rules().into_iter().map(|r| ("spira-lint/src/rules/bdq_read.rs", r)));
+    all.extend(rules::bin_tests_skipped::rules().into_iter().map(|r| ("spira-lint/src/rules/bin_tests_skipped.rs", r)));
+    all.extend(rules::call_deadline::rules().into_iter().map(|r| ("spira-lint/src/rules/call_deadline.rs", r)));
+    all.extend(rules::chmod_exec_leak::rules().into_iter().map(|r| ("spira-lint/src/rules/chmod_exec_leak.rs", r)));
+    all.extend(rules::cockpit_no_bd::rules().into_iter().map(|r| ("spira-lint/src/rules/cockpit_no_bd.rs", r)));
+    all.extend(rules::cockpit_no_round_files::rules().into_iter().map(|r| ("spira-lint/src/rules/cockpit_no_round_files.rs", r)));
+    all.extend(rules::compile_time_path::rules().into_iter().map(|r| ("spira-lint/src/rules/compile_time_path.rs", r)));
+    all.extend(rules::concierge_send_keys_fence::rules().into_iter().map(|r| ("spira-lint/src/rules/concierge_send_keys_fence.rs", r)));
+    all.extend(rules::conf_key_registry::rules().into_iter().map(|r| ("spira-lint/src/rules/conf_key_registry.rs", r)));
+    all.extend(rules::config_delta::rules().into_iter().map(|r| ("spira-lint/src/rules/config_delta.rs", r)));
+    all.extend(rules::config_door::rules().into_iter().map(|r| ("spira-lint/src/rules/config_door.rs", r)));
+    all.extend(rules::config_env_read::rules().into_iter().map(|r| ("spira-lint/src/rules/config_env_read.rs", r)));
+    all.extend(rules::config_fence::rules().into_iter().map(|r| ("spira-lint/src/rules/config_fence.rs", r)));
+    all.extend(rules::config_fixture::rules().into_iter().map(|r| ("spira-lint/src/rules/config_fixture.rs", r)));
+    all.extend(rules::config_key_registered::rules().into_iter().map(|r| ("spira-lint/src/rules/config_key_registered.rs", r)));
+    all.extend(rules::config_literal_fallback::rules().into_iter().map(|r| ("spira-lint/src/rules/config_literal_fallback.rs", r)));
+    all.extend(rules::config_registry_runtime::rules().into_iter().map(|r| ("spira-lint/src/rules/config_registry_runtime.rs", r)));
+    all.extend(rules::core_full_list::rules().into_iter().map(|r| ("spira-lint/src/rules/core_full_list.rs", r)));
+    all.extend(rules::counter_label_ban::rules().into_iter().map(|r| ("spira-lint/src/rules/counter_label_ban.rs", r)));
+    all.extend(rules::deps_lint::rules().into_iter().map(|r| ("spira-lint/src/rules/deps_lint.rs", r)));
+    all.extend(rules::dev_feature_split::rules().into_iter().map(|r| ("spira-lint/src/rules/dev_feature_split.rs", r)));
+    all.extend(rules::doors_coverage::rules().into_iter().map(|r| ("spira-lint/src/rules/doors_coverage.rs", r)));
+    all.extend(rules::dwarf_state_readers::rules().into_iter().map(|r| ("spira-lint/src/rules/dwarf_state_readers.rs", r)));
+    all.extend(rules::env_edit_shared_binary::rules().into_iter().map(|r| ("spira-lint/src/rules/env_edit_shared_binary.rs", r)));
+    all.extend(rules::env_set_var_leak::rules().into_iter().map(|r| ("spira-lint/src/rules/env_set_var_leak.rs", r)));
+    all.extend(rules::event_taxonomy::rules().into_iter().map(|r| ("spira-lint/src/rules/event_taxonomy.rs", r)));
+    all.extend(rules::fence_scripts::rules().into_iter().map(|r| ("spira-lint/src/rules/fence_scripts.rs", r)));
+    all.extend(rules::ffx_vocabulary::rules().into_iter().map(|r| ("spira-lint/src/rules/ffx_vocabulary.rs", r)));
+    all.extend(rules::forge_batch_readers::rules().into_iter().map(|r| ("spira-lint/src/rules/forge_batch_readers.rs", r)));
+    all.extend(rules::fresh_host_entry::rules().into_iter().map(|r| ("spira-lint/src/rules/fresh_host_entry.rs", r)));
+    all.extend(rules::gate_state_readers::rules().into_iter().map(|r| ("spira-lint/src/rules/gate_state_readers.rs", r)));
+    all.extend(rules::gate_workflow::rules().into_iter().map(|r| ("spira-lint/src/rules/gate_workflow.rs", r)));
+    all.extend(rules::hash_iter_output::rules().into_iter().map(|r| ("spira-lint/src/rules/hash_iter_output.rs", r)));
+    all.extend(rules::incident_cause_lint::rules().into_iter().map(|r| ("spira-lint/src/rules/incident_cause_lint.rs", r)));
+    all.extend(rules::integration_opt_in::rules().into_iter().map(|r| ("spira-lint/src/rules/integration_opt_in.rs", r)));
+    all.extend(rules::inventory::rules().into_iter().map(|r| ("spira-lint/src/rules/inventory.rs", r)));
+    all.extend(rules::journal_reads::rules().into_iter().map(|r| ("spira-lint/src/rules/journal_reads.rs", r)));
+    all.extend(rules::lc_serve_no_spawn::rules().into_iter().map(|r| ("spira-lint/src/rules/lc_serve_no_spawn.rs", r)));
+    all.extend(rules::lib_sh_shims::rules().into_iter().map(|r| ("spira-lint/src/rules/lib_sh_shims.rs", r)));
+    all.extend(rules::literal_lint::rules().into_iter().map(|r| ("spira-lint/src/rules/literal_lint.rs", r)));
+    all.extend(rules::liveness_readers::rules().into_iter().map(|r| ("spira-lint/src/rules/liveness_readers.rs", r)));
+    all.extend(rules::lockfile_lint::rules().into_iter().map(|r| ("spira-lint/src/rules/lockfile_lint.rs", r)));
+    all.extend(rules::loop_blocking::rules().into_iter().map(|r| ("spira-lint/src/rules/loop_blocking.rs", r)));
+    all.extend(rules::no_download_install::rules().into_iter().map(|r| ("spira-lint/src/rules/no_download_install.rs", r)));
+    all.extend(rules::one_runtime::rules().into_iter().map(|r| ("spira-lint/src/rules/one_runtime.rs", r)));
+    all.extend(rules::otel_binaries::rules().into_iter().map(|r| ("spira-lint/src/rules/otel_binaries.rs", r)));
+    all.extend(rules::payload_argv::rules().into_iter().map(|r| ("spira-lint/src/rules/payload_argv.rs", r)));
+    all.extend(rules::plan_matrix::rules().into_iter().map(|r| ("spira-lint/src/rules/plan_matrix.rs", r)));
+    all.extend(rules::pool_state_readers::rules().into_iter().map(|r| ("spira-lint/src/rules/pool_state_readers.rs", r)));
+    all.extend(rules::proc_walk::rules().into_iter().map(|r| ("spira-lint/src/rules/proc_walk.rs", r)));
+    all.extend(rules::process_exit_in_library::rules().into_iter().map(|r| ("spira-lint/src/rules/process_exit_in_library.rs", r)));
+    all.extend(rules::registry_readers::rules().into_iter().map(|r| ("spira-lint/src/rules/registry_readers.rs", r)));
+    all.extend(rules::release_spawn_env::rules().into_iter().map(|r| ("spira-lint/src/rules/release_spawn_env.rs", r)));
+    all.extend(rules::release_state_readers::rules().into_iter().map(|r| ("spira-lint/src/rules/release_state_readers.rs", r)));
+    all.extend(rules::release_tool_exec::rules().into_iter().map(|r| ("spira-lint/src/rules/release_tool_exec.rs", r)));
+    all.extend(rules::round_record_readers::rules().into_iter().map(|r| ("spira-lint/src/rules/round_record_readers.rs", r)));
+    all.extend(rules::scratch_fence::rules().into_iter().map(|r| ("spira-lint/src/rules/scratch_fence.rs", r)));
+    all.extend(rules::script_callers::rules().into_iter().map(|r| ("spira-lint/src/rules/script_callers.rs", r)));
+    all.extend(rules::script_exec::rules().into_iter().map(|r| ("spira-lint/src/rules/script_exec.rs", r)));
+    all.extend(rules::sift_state_readers::rules().into_iter().map(|r| ("spira-lint/src/rules/sift_state_readers.rs", r)));
+    all.extend(rules::state_from_text::rules().into_iter().map(|r| ("spira-lint/src/rules/state_from_text.rs", r)));
+    all.extend(rules::store_door::rules().into_iter().map(|r| ("spira-lint/src/rules/store_door.rs", r)));
+    all.extend(rules::test_id_duplicate::rules().into_iter().map(|r| ("spira-lint/src/rules/test_id_duplicate.rs", r)));
+    all.extend(rules::test_id_row_orphan::rules().into_iter().map(|r| ("spira-lint/src/rules/test_id_row_orphan.rs", r)));
+    all.extend(rules::test_id_unstamped::rules().into_iter().map(|r| ("spira-lint/src/rules/test_id_unstamped.rs", r)));
+    all.extend(rules::test_real_clock::rules().into_iter().map(|r| ("spira-lint/src/rules/test_real_clock.rs", r)));
+    all.extend(rules::testenv_result_readers::rules().into_iter().map(|r| ("spira-lint/src/rules/testenv_result_readers.rs", r)));
+    all.extend(rules::time_only_wait::rules().into_iter().map(|r| ("spira-lint/src/rules/time_only_wait.rs", r)));
+    all.extend(rules::tmp_leak::rules().into_iter().map(|r| ("spira-lint/src/rules/tmp_leak.rs", r)));
+    all.extend(rules::two_plane::rules().into_iter().map(|r| ("spira-lint/src/rules/two_plane.rs", r)));
+    all.extend(rules::wall_clock_budget::rules().into_iter().map(|r| ("spira-lint/src/rules/wall_clock_budget.rs", r)));
+    all.extend(rules::wiki_add_fence::rules().into_iter().map(|r| ("spira-lint/src/rules/wiki_add_fence.rs", r)));
+    all.extend(rules::workflow_config::rules().into_iter().map(|r| ("spira-lint/src/rules/workflow_config.rs", r)));
+    all
 }
 
 /// The outcome of one rule over the walk.
@@ -833,6 +909,44 @@ pub(crate) mod testutil {
 mod tests {
 
     use super::*;
+
+    fn rule_list_gaps(files: &[String]) -> Vec<String> {
+        let mut listed: Vec<&str> = all_rules_with_source().iter().map(|(p, _)| *p).collect();
+        listed.dedup();
+        let mut gaps: Vec<String> = files
+            .iter()
+            .map(|f| format!("spira-lint/src/rules/{f}"))
+            .filter(|p| !listed.contains(&p.as_str()))
+            .collect();
+        if listed.len() != files.len() {
+            gaps.push(format!("{} listed, {} files", listed.len(), files.len()));
+        }
+        gaps
+    }
+
+    fn rule_files() -> Vec<String> {
+        let dir = Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("src/rules");
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.ends_with(".rs") && n != "mod.rs")
+            .collect()
+    }
+
+    #[test_id(t8bko4c)]
+    #[test]
+    fn every_rule_file_is_listed_in_all_rules_with_source() {
+        assert_eq!(rule_list_gaps(&rule_files()), Vec::<String>::new());
+    }
+
+    #[test_id(tz4aoje)]
+    #[test]
+    fn a_rule_file_missing_from_the_list_is_named() {
+        let mut files = rule_files();
+        files.push("planted_rule.rs".into());
+        let gaps = rule_list_gaps(&files);
+        assert!(gaps.iter().any(|g| g.contains("planted_rule.rs")), "{gaps:?}");
+    }
 
     #[test_id(tb07su8)]
     #[test]
