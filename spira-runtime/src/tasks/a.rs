@@ -120,7 +120,7 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: batcher_local::NAME,
-        reads: Reads::Only(&["lifecycle/", "planning/", "batches/"]),
+        reads: Reads::Looks { wakes: &["lifecycle/", "planning/", "batches/", "readiness/", "deliveries/"], looks: &["batch-ids/", "locks/lifecycle/"] },
         plane: runtime::Plane::Work,
         signal: &[],
         boot: batcher_local::BatcherLocal::boot,
@@ -171,7 +171,7 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: publish::NAME,
-        reads: Reads::Only(&["batches/", "lifecycle/"]),
+        reads: Reads::Only(&["batches/", "lifecycle/", "planning/", "readiness/"]),
         plane: runtime::Plane::Work,
         signal: &[],
         boot: publish::Publish::boot,
