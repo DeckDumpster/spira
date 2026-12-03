@@ -461,6 +461,11 @@ pub mod kit {
         fn heard(&self, _view: &Projection, _ev: &Event) -> Vec<Command> {
             vec![]
         }
+        /// When the task's tick should run next because of what an observe answered, given the
+        /// carry `decide` returned: a `Command::Due` beside the answer's other commands, or `None`.
+        fn due_after(_cfg: &Cfg, _carry: &Self::Carry, _snapshot: &Self::Snapshot, _now_ms: u64) -> Option<u64> {
+            None
+        }
         /// The observe probe's input.
         fn probe_input(cfg: &Cfg, carry: &Self::Carry) -> String {
             let held = || watch_topics::carried(Self::SPEC.name, &published(carry));
@@ -597,6 +602,9 @@ pub mod kit {
                 if next != carry {
                     let state = EventKind::new(T::SPEC.state, &serde_json::to_string(&next).unwrap_or_default());
                     cmds.push(if T::OFF_JOURNAL || T::persisted(&next) == T::persisted(&carry) { Command::Note(state) } else { Command::Emit(state) });
+                }
+                if let Input::Observed(snap) = &input {
+                    cmds.extend(T::due_after(t.cfg(), &next, snap, now).map(|at| Command::Due { at }));
                 }
                 for a in acts {
                     let quiet = T::QUIET.contains(&a.name.as_str());
@@ -742,6 +750,61 @@ pub mod kit {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use super::testing::{fired_at, handler};
+        use runtime::taskrig::TaskRig;
+
+        /// `ReconcileSection` with a row's ask for a `Due` planted on it.
+        struct Planted(crate::tasks::b::reconcile_section::ReconcileSection);
+
+        impl Handler for Planted {
+            fn interests(&self) -> &[EventKindTag] {
+                self.0.interests()
+            }
+            fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
+                handle(self, ctx, view, ev)
+            }
+        }
+
+        impl Stub for Planted {
+            type Snapshot = <crate::tasks::b::reconcile_section::ReconcileSection as Stub>::Snapshot;
+            type Carry = <crate::tasks::b::reconcile_section::ReconcileSection as Stub>::Carry;
+            const SPEC: Spec = <crate::tasks::b::reconcile_section::ReconcileSection as Stub>::SPEC;
+            const ROWS: &'static [runtime::rows::Part] = <crate::tasks::b::reconcile_section::ReconcileSection as Stub>::ROWS;
+            fn from_cfg(get: &dyn Fn(&str) -> Result<String, String>) -> Result<Self, String> {
+                crate::tasks::b::reconcile_section::ReconcileSection::from_cfg(get).map(Planted)
+            }
+            fn cadence(&self) -> &Cadence {
+                self.0.cadence()
+            }
+            fn cfg(&self) -> &Cfg {
+                self.0.cfg()
+            }
+            fn decide(cfg: &Cfg, carry: &Self::Carry, input: &Input<Self::Snapshot>, now_ms: u64) -> Decision<Self::Carry> {
+                crate::tasks::b::reconcile_section::ReconcileSection::decide(cfg, carry, input, now_ms)
+            }
+            fn catch_up(_: &Self::Carry, _: u64, _: &Cadence) -> Option<String> {
+                None
+            }
+            fn due_after(_: &Cfg, _: &Self::Carry, _: &Self::Snapshot, now_ms: u64) -> Option<u64> {
+                Some(now_ms + 7_000)
+            }
+        }
+
+        #[test_id(t6o7sap)]
+        #[test]
+        fn a_row_asking_for_a_due_after_an_observe_runs_its_tick_at_that_time() {
+            use crate::tasks::b::reconcile_section::CADENCE_KEY;
+            let set = [(CADENCE_KEY, "60")];
+            let registration = handler::<Planted>(&set).registration().with_wake(runtime::Wake { period_ms: Some(60_000), ..Default::default() });
+            let mut r = TaskRig::new(1, registration).unwrap().with_sweep().double(Planted::SPEC.probe, |_| Ok(r#"{"published":false,"reason":"x"}"#.into()));
+            let (_, stream, kind) = boot::<Planted>();
+            r.tick(stream, kind).unwrap();
+            assert_eq!(fired_at::<Planted>(&r), [0]);
+            r.advance(6_999).unwrap();
+            assert_eq!(fired_at::<Planted>(&r), [0], "the due is not early");
+            r.advance(1).unwrap();
+            assert_eq!(fired_at::<Planted>(&r), [0, 7_000], "the answer's due ran the tick at its time, before the own-tick timer");
+        }
 
         /// Every family-B and family-C row (both build through this kit) builds from the
         /// `Settings` it is handed, with no config door resolved: a planted value there is the
