@@ -235,17 +235,6 @@ pub(crate) mod tests {
         assert_eq!(starts(&next, &o, NOW + 120_000), 0, "the unit's failure is not an input");
     }
 
-    fn stat(comm: &str, ppid: u32, started: u64) -> String {
-        let tail = ["0"; 2].join(" ");
-        format!("1 ({comm}) S {ppid} 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 {tail} {started} 0\n")
-    }
-
-    pub(crate) fn put(root: &Path, pid: u32, comm: &str, ppid: u32, started: u64) {
-        std::fs::create_dir_all(root.join(pid.to_string())).unwrap();
-        std::fs::write(root.join(pid.to_string()).join("stat"), stat(comm, ppid, started)).unwrap();
-        std::fs::write(root.join(pid.to_string()).join("cmdline"), format!("{comm}\0tmux\0")).unwrap();
-    }
-
     #[test_id(trz0d8o)]
     #[test]
     fn observe_reads_the_down_marker_the_release_binaries_and_the_conf_it_is_given() {
@@ -284,11 +273,10 @@ pub(crate) mod tests {
     fn an_idle_observe_reads_no_proc_and_sees_the_stamp_and_the_socket() {
         use std::os::unix::net::UnixListener;
         let dir = testkit::TempDir::new("cockpit-ensure-idle");
-        let (run, release, proc_root, socks) = (dir.join("run"), dir.join("release"), dir.join("proc"), dir.join("socks"));
-        for d in [&run, &release.join("bin"), &proc_root, &socks] {
+        let (run, release, socks) = (dir.join("run"), dir.join("release"), dir.join("socks"));
+        for d in [&run, &release.join("bin"), &socks] {
             std::fs::create_dir_all(d).unwrap();
         }
-        put(&proc_root, 100, "tmux: server", 1, 5000);
         let _env = testkit::env(&[("TMUX_TMPDIR", Some(socks.to_str().unwrap()))]);
         let tmux_dir = cockpit_hooks::socket_dir();
         std::fs::create_dir_all(&tmux_dir).unwrap();
@@ -296,7 +284,6 @@ pub(crate) mod tests {
         let listener = UnixListener::bind(tmux_dir.join("default")).unwrap();
         let first = observe_at(&conf).unwrap();
         assert!(first.socket.is_some() && first.moved_ns.is_none(), "{first:?}");
-        assert!(!serde_json::to_string(&first).unwrap().contains("pid"), "no process field");
         assert_eq!(observe_at(&conf).unwrap(), first, "nothing moved");
 
         std::fs::write(cockpit_hooks::stamp(&run), "").unwrap();

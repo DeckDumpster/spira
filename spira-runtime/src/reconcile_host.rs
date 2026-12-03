@@ -138,12 +138,6 @@ fn live_dwarves(active: &BTreeMap<String, String>, rune: &str) -> i64 {
         .count() as i64
 }
 
-/// What a healthy cockpit answer is held under; `None` leaves the question to tmux itself, as a
-/// down server is tmux's to name.
-fn tmux_server_identity() -> Option<String> {
-    spira_config::cockpit_hooks::server_identity()
-}
-
 static SAID: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 /// Each distinct line once in the life of the process, since a pass a minute would repeat it
@@ -315,7 +309,7 @@ impl Host for RuntimeHost {
     }
 
     fn tmux_server(&self) -> Option<Option<String>> {
-        tmux_server_identity().map(Some)
+        spira_config::cockpit_hooks::server_identity().map(Some)
     }
 
     fn round_legs_live(&self, repo: &str, batch: &str) -> bool {

@@ -66,7 +66,7 @@ fn a_second_ensure_over_a_real_tmux_makes_one_read_and_no_writes() {
     let moved = dir.join("cockpit.moved");
     let touch = format!("run-shell -b touch {}", moved.display());
     let hooks = tmux.run(&["show-hooks", "-g", ";", "show-hooks", "-gw"]).expect("show-hooks").replace('"', "");
-    for name in ["session-closed", "session-renamed", "window-unlinked", "after-set-option", "window-layout-changed"] {
+    for (name, _) in spira_config::cockpit_hooks::HOOKS {
         assert!(hooks.lines().any(|l| l == format!("{name}[0] {touch}")), "{name}: {hooks}");
     }
     fs::write(&log, "").unwrap();
