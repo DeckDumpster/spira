@@ -418,7 +418,7 @@ pub fn crossing(p: &BeadSweep, snap: &Snapshot, now_ms: u64) -> Option<u64> {
     let min = |m: u64| (m + 1) as f64 * 60.0;
     let mut at: Vec<f64> = vec![];
     for r in &snap.rows {
-        for since in r.since {
+        if let Some(since) = r.since {
             at.extend([since + min(p.rework_min), since + min(p.cert_min), since + min(p.wait_min), since + p.batch_min as f64 * 60.0]);
         }
         if r.holds.iter().any(|h| h == "manual") {
