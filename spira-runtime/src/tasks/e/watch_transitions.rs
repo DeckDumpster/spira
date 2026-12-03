@@ -1408,6 +1408,7 @@ impl Handler for WatchTransitions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tasks::e::duerig::*;
 
     #[test_id(tqaijo7)]
     #[test]
@@ -1424,5 +1425,127 @@ mod tests {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "no temp file is left behind");
         cfg.run = dir.path().join("missing");
         assert!(log_append(&cfg, "x").is_err());
+    }
+
+    const BOUND_S: u64 = 1_000;
+    const TASK_BOUND_S: u64 = 300;
+
+    fn config() -> Config {
+        Config { period_s: 300, working_min: 1, submit_bound_s: BOUND_S, cut_bound_s: BOUND_S + 1, pr_bound_s: BOUND_S + 2, gate_timeout_s: 500, certify_par: 1, deliver_bound_s: BOUND_S + 3, activate_bound_s: BOUND_S + 4, ask_bound_s: BOUND_S + 5, release_repo: "r".into(), heartbeat_bound_s: 200, task_bound_s: TASK_BOUND_S, round_max_open: 3, releases: "rel".into(), repo_map: "map".into(), activation_bound_s: 150, run: "run".into() }
+    }
+
+    fn bead(state: &str, since: u64) -> Bead {
+        Bead { id: "sp-a".into(), repo: "r".into(), state: state.into(), since, ..Bead::default() }
+    }
+
+    fn readable(beads: Vec<Bead>) -> Snapshot {
+        Snapshot { readable: true, beads, horizon: 1, ..Snapshot::default() }
+    }
+
+    fn stalls_found(rig: &runtime::taskrig::TaskRig) -> usize {
+        rig.requested().iter().filter(|q| q.name == WATCH_PUBLISH && q.input.contains("STALL")).count()
+    }
+
+    fn booted_over(now_s: u64, answers: Vec<Snapshot>) -> (&'static crate::tasks::Task, runtime::taskrig::TaskRig) {
+        booted(NAME, WatchTransitions::new(config()).registration(), now_s * 1000, answers.iter().map(json).collect())
+    }
+
+    fn edge_due(state: &str, since: u64, bound: u64, tweak: impl Fn(&mut Snapshot)) {
+        let mut snap = readable(vec![bead(state, since)]);
+        tweak(&mut snap);
+        let (t, mut rig) = booted_over(since + 10, vec![snap.clone(), snap]);
+        assert_eq!(stalls_found(&rig), 0, "{state}: not yet over its bound");
+        assert_runs_at(t, &mut rig, (bound - 10) * 1000);
+        assert_eq!(stalls_found(&rig), 1, "{state}: stalls at its bound");
+    }
+
+    #[test_id(ttxplxp)]
+    #[test]
+    fn a_working_bead_arms_its_stall_for_the_moment_the_wait_reaches_the_submit_bound() {
+        edge_due("WORKING", 100_000, BOUND_S, |_| {});
+    }
+
+    #[test_id(tm3z1t0)]
+    #[test]
+    fn a_waiting_bead_arms_the_cut_stall_for_a_bound_after_it_began_waiting() {
+        edge_due("SUBMITTED", 100_000, BOUND_S + 1, |snap| snap.horizon = 100_000 - 50);
+    }
+
+    #[test_id(tw74mdj)]
+    #[test]
+    fn an_in_delivery_bead_arms_the_delivery_stall_for_a_bound_after_it_entered() {
+        edge_due("IN_DELIVERY", 100_000, BOUND_S + 3, |snap| snap.horizon = 100_000 - 50);
+    }
+
+    #[test_id(t3oyr5e)]
+    #[test]
+    fn a_held_ask_arms_the_ask_stall_for_a_bound_after_it_was_raised() {
+        edge_due("WORKING", 100_000, BOUND_S + 5, |snap| {
+            snap.beads[0] = Bead { ask_held: true, ask_since: Some(100_000), ..bead("REWORK", 100_000) };
+        });
+    }
+
+    #[test_id(t7nftl7)]
+    #[test]
+    fn a_landing_not_yet_active_arms_the_activation_stall_for_a_bound_after_it_landed() {
+        edge_due("WORKING", 100_000, BOUND_S + 4, |snap| {
+            snap.beads.clear();
+            snap.last.insert("r".into(), BTreeMap::new());
+            snap.landed_after.insert("r".into(), 100_000);
+        });
+    }
+
+    #[test_id(t1drfax)]
+    #[test]
+    fn a_pull_request_arms_its_stall_for_a_bound_after_it_was_last_read() {
+        let pr = PrWait { read: Some(PrRead { number: 7, status: PrStatus::Green, since: 100_000 }), behind: None };
+        edge_due("SUBMITTED", 100_000, BOUND_S + 2, |snap| {
+            snap.beads[0].pr = Some(pr.clone());
+            snap.horizon = 100_000;
+        });
+    }
+
+    #[test_id(tsek0t7)]
+    #[test]
+    fn an_owner_that_beats_arms_the_stall_for_the_end_of_its_silence_window() {
+        let since = 100_000;
+        let mut snap = readable(vec![bead("WORKING", since - 5_000)]);
+        let owed = since + 50;
+        snap.owners.insert("WORKING→SUBMITTED".into(), Owner { beat: Some(since + 10), failed: None });
+        snap.owed.insert("WORKING→SUBMITTED".into(), owed);
+        let (t, mut rig) = booted_over(since + 10, vec![snap.clone(), Snapshot { owners: BTreeMap::new(), ..snap }]);
+        assert_eq!(stalls_found(&rig), 0, "the owner is acting");
+        assert_runs_at(t, &mut rig, (owed + TASK_BOUND_S - since - 10) * 1000);
+        assert_eq!(stalls_found(&rig), 1, "its silence lets the stall stand");
+    }
+
+    #[test_id(te14ig3)]
+    #[test]
+    fn a_stall_found_just_after_a_halt_is_paged_a_bound_after_the_halt_lifted() {
+        let (halted_at, since) = (200_000, 100_000);
+        let halt = Snapshot { halt: Some(crate::watchers::halt::Halt { since: halted_at, why: "test".into() }), ..readable(vec![]) };
+        let long = readable(vec![bead("WORKING", since)]);
+        let (t, mut rig) = booted_over(halted_at, vec![halt, long.clone(), long]);
+        crate::fixture::fixture_config_door();
+        let marker = (t.files)(&crate::settings::fixture()).into_iter().find(|f| f.ends_with("world.halted")).expect("the halt marker is declared");
+        rig.advance(10_000).unwrap();
+        rig.deliver_files(&[&marker.to_string_lossy()]).unwrap();
+        rig.advance(310_000).unwrap();
+        assert_eq!(stalls_found(&rig), 0, "a halt only just ended");
+        let remaining = (halted_at + BOUND_S) * 1000 - rig.now();
+        assert_runs_at(t, &mut rig, remaining);
+        assert_eq!(stalls_found(&rig), 1);
+    }
+
+    #[test_id(trh0nd5)]
+    #[test]
+    fn a_store_restart_for_an_activation_arms_its_page_for_just_past_the_activation_bound() {
+        let activation = crate::watchers::Activation { sha: "abc".into(), since: 10_000 };
+        let restarting = Snapshot { activation: Some(activation), why: "down".into(), ..Snapshot::default() };
+        let (t, mut rig) = booted_over(10_050, vec![restarting, Snapshot { why: "down".into(), ..Snapshot::default() }]);
+        let blind = |rig: &runtime::taskrig::TaskRig| rig.requested().iter().filter(|q| q.name == WATCH_PUBLISH && q.input.contains("P0 BLIND")).count();
+        assert_eq!(blind(&rig), 0);
+        assert_runs_at(t, &mut rig, (150 - 50 + 1) * 1000);
+        assert_eq!(blind(&rig), 1, "the blind page stands once the window is over");
     }
 }
