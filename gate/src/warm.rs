@@ -92,14 +92,38 @@ pub fn donate(root: &Path, repo: &str, dest: &Path, commit: &str, tree: &Path) -
     true
 }
 
-/// Fill the empty directory `dest` from the newest pooled one; the commit it was built from.
+/// Order pooled entries `(path, built-from commit)`, given oldest first, by files changed from
+/// that commit to HEAD ascending, ties newest first; an entry with no count comes last.
+pub fn nearest_first(entries: Vec<(PathBuf, String)>, changed: impl Fn(&str) -> Option<usize>) -> Vec<PathBuf> {
+    let mut v: Vec<(Option<usize>, usize, PathBuf)> =
+        entries.into_iter().enumerate().map(|(i, (p, c))| (changed(&c), i, p)).collect();
+    v.sort_by_key(|(n, i, _)| (n.is_none(), *n, std::cmp::Reverse(*i)));
+    v.into_iter().map(|(_, _, p)| p).collect()
+}
+
+fn files_changed(tree: &Path, commit: &str) -> Option<usize> {
+    if commit.is_empty() {
+        return None;
+    }
+    let o = Command::new("git").arg("-C").arg(tree).args(["diff", "--name-only", "-z", "--no-renames", commit, "HEAD"]).counted().output().ok()?; // batch-job: git over the gate tree, under the gate's own cap
+    o.status.success().then(|| o.stdout.split(|b| *b == 0).filter(|r| !r.is_empty()).count())
+}
+
+/// Fill the empty directory `dest` from the pooled entry built nearest `tree`'s HEAD; the commit it was built from.
 /// None when `dest` holds anything already or the pool has nothing to give. Claiming renames the
 /// entry first, so two gates never take the same one. The commit and the tree path it was built in.
-pub fn adopt(root: &Path, repo: &str, dest: &Path) -> Option<(String, PathBuf)> {
+pub fn adopt(root: &Path, repo: &str, dest: &Path, tree: &Path) -> Option<(String, PathBuf)> {
     if fs::read_dir(dest).ok()?.next().is_some() {
         return None;
     }
-    for entry in entries(root, repo).into_iter().rev() {
+    let pooled = entries(root, repo)
+        .into_iter()
+        .map(|p| {
+            let commit = fs::read_to_string(p.join(BUILT_FROM)).unwrap_or_default().trim().to_string();
+            (p, commit)
+        })
+        .collect();
+    for entry in nearest_first(pooled, |c| files_changed(tree, c)) {
         let claimed = PathBuf::from(format!("{}.claimed-{}", entry.display(), std::process::id()));
         if fs::rename(&entry, &claimed).is_err() {
             continue;
@@ -211,7 +235,7 @@ pub enum Adopted {
 /// The gate's side of adoption: fill `dest`, then age `tree`'s files. A failure empties `dest`.
 /// `None` when nothing was there to adopt; otherwise what happened, with the line for the trial's log.
 pub fn warm_start(root: &Path, repo: &str, dest: &Path, tree: &Path) -> Option<(Adopted, String)> {
-    let (commit, built_in) = adopt(root, repo, dest)?;
+    let (commit, built_in) = adopt(root, repo, dest, tree)?;
     match normalize_mtimes(tree, &commit) {
         Ok(n) => {
             let bound = if built_in == tree { 0 } else { purge_path_bound_units(dest, &built_in) };
@@ -322,10 +346,23 @@ mod tests {
         assert!(donate(root, "r", &a, "abc123", Path::new("t")));
         assert!(!a.exists());
         fs::create_dir_all(&b).unwrap();
-        assert_eq!(adopt(root, "r", &b), Some(("abc123".to_string(), PathBuf::from("t"))));
+        assert_eq!(adopt(root, "r", &b, Path::new("t")), Some(("abc123".to_string(), PathBuf::from("t"))));
         assert!(b.join("deps/libx.rlib").is_file());
         fs::create_dir_all(&c).unwrap();
-        assert_eq!(adopt(root, "r", &c), None, "the entry was taken");
+        assert_eq!(adopt(root, "r", &c, Path::new("t")), None, "the entry was taken");
+    }
+
+    #[test_id(tr6ov39)]
+    #[test]
+    fn nearest_first_orders_by_files_changed_then_newest_and_unknown_last() {
+        let e = |n: &str, c: &str| (PathBuf::from(n), c.to_string());
+        let count = |c: &str| match c {
+            "far" => Some(40),
+            "near" | "near2" => Some(3),
+            _ => None,
+        };
+        let got = nearest_first(vec![e("unknown", "?"), e("near", "near"), e("near2", "near2"), e("far", "far")], count);
+        assert_eq!(got, ["near2", "near", "far", "unknown"].map(PathBuf::from));
     }
 
     #[test_id(t2xgggo)]
@@ -337,9 +374,9 @@ mod tests {
         built(&d);
         assert!(donate(root, "a", &d, "c1", Path::new("t")));
         fs::create_dir_all(&b).unwrap();
-        assert_eq!(adopt(root, "b", &b), None);
+        assert_eq!(adopt(root, "b", &b, Path::new("t")), None);
         fs::create_dir_all(&a).unwrap();
-        assert_eq!(adopt(root, "a", &a), Some(("c1".to_string(), PathBuf::from("t"))));
+        assert_eq!(adopt(root, "a", &a, Path::new("t")), Some(("c1".to_string(), PathBuf::from("t"))));
     }
 
     #[test_id(teom45d)]
@@ -400,7 +437,7 @@ mod tests {
         let entry = entries(root, "r").pop().unwrap();
         fs::remove_file(entry.join(BUILT_AT)).unwrap();
         fs::create_dir_all(&b).unwrap();
-        assert_eq!(adopt(root, "r", &b), None);
+        assert_eq!(adopt(root, "r", &b, Path::new("t")), None);
         assert!(!b.join("deps/libx.rlib").exists());
     }
 
@@ -413,7 +450,7 @@ mod tests {
         built(&a);
         donate(root, "r", &a, "c1", Path::new("t"));
         built(&b);
-        assert_eq!(adopt(root, "r", &b), None);
+        assert_eq!(adopt(root, "r", &b, Path::new("t")), None);
         assert_eq!(entries(root, "r").len(), 1);
     }
 

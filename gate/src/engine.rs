@@ -40,10 +40,10 @@ pub struct Verdict {
     pub msg: String,
 }
 
-/// A build directory is sound to reuse when the gate judged the tree or was cut at a cap; a
-/// refusal means the target itself is suspect.
+/// A build directory is sound to reuse when the gate judged the tree, was cut at a cap, or built
+/// and ran the branch before the base's fences failed; a refusal means the target itself is suspect.
 pub(crate) fn hands_on_build(vd: &Verdict) -> bool {
-    vd.status != NOVERDICT || crate::publish::is_cap_reason(&vd.reason)
+    vd.status != NOVERDICT || crate::publish::is_cap_reason(&vd.reason) || vd.reason == "base-untestable"
 }
 
 fn v(status: i32, reason: &str, msg: impl Into<String>) -> Verdict {
@@ -2148,7 +2148,7 @@ impl<'w, W: World> Trial<'w, W> {
                     if slowest_step.is_empty() { String::new() } else { format!(" slowest_step={slowest_step}") },
                     self.s.replay_note,
                     if self.s.waited_ms > 0 { format!(" waited_ms={}", self.s.waited_ms) } else { String::new() },
-                    if self.s.build_dir.is_empty() { String::new() } else { format!(" build_dir={}", crate::telemetry::build_dir_kind(&self.s.build_dir)) },
+                    if self.s.build_dir.is_empty() { String::new() } else { crate::telemetry::build_dir_meter(&self.s.build_dir) },
                     self.s.test_secs,
                     kept.as_ref().map_or(String::new(), |p| format!(" out={}", p.display())),
                     if self.s.reruns.is_empty() { String::new() } else { format!(" reruns={}", self.s.reruns.join(",")) },

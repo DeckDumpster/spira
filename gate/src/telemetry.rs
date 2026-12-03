@@ -163,6 +163,17 @@ pub fn build_dir_kind(field: &str) -> &str {
     field.split([' ', ':']).next().unwrap_or("")
 }
 
+/// The gate.log fields for a build-directory field: ` build_dir=<kind>`, and for a warm one
+/// ` warm_from=<first 12 chars of the adopted commit>`.
+pub fn build_dir_meter(field: &str) -> String {
+    let mut out = format!(" build_dir={}", build_dir_kind(field));
+    if let Some(from) = field.strip_prefix("warm from ") {
+        let from: String = from.split(' ').next().unwrap_or("").chars().take(12).collect();
+        out.push_str(&format!(" warm_from={from}"));
+    }
+    out
+}
+
 /// Why the builder's directory was not used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuilderMiss {

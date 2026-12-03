@@ -4630,7 +4630,7 @@ fn a_build_directory_is_handed_on_when_judged_or_cut_and_not_when_refused() {
 #[test]
 fn only_the_cap_reasons_and_judged_statuses_hand_a_build_directory_on() {
     let vd = |status, reason: &str| Verdict { status, reason: reason.into(), msg: String::new() };
-    for r in ["phase-cap", "budget", "deadline", "timeout"] {
+    for r in ["phase-cap", "budget", "deadline", "timeout", "base-untestable"] {
         assert!(hands_on_build(&vd(NOVERDICT, r)), "{r}");
     }
     let src: String = include_str!("engine.rs").chars().filter(|c| !c.is_whitespace()).collect();
@@ -4638,7 +4638,7 @@ fn only_the_cap_reasons_and_judged_statuses_hand_a_build_directory_on() {
     for part in src.split("v(NOVERDICT,\"").skip(1) {
         let r = &part[..part.find('"').unwrap()];
         seen += 1;
-        let cap = matches!(r, "phase-cap" | "budget" | "deadline" | "timeout");
+        let cap = matches!(r, "phase-cap" | "budget" | "deadline" | "timeout" | "base-untestable");
         assert_eq!(hands_on_build(&vd(NOVERDICT, r)), cap, "{r}");
     }
     assert!(seen >= 45, "the scan must find the reasons: {seen}");
@@ -5781,7 +5781,8 @@ fn a_unit_gate_whose_bead_has_no_build_dir_fact_takes_the_warm_or_cold_path() {
     *w.build_dir_fact.borrow_mut() = None;
     *w.warm_line.borrow_mut() = Some("c0ffee (3 unchanged files aged)".into());
     assert_eq!(w.run(), PASS);
-    assert!(meter(&w).contains(" build_dir=warm "), "{}", meter(&w));
+    assert!(meter(&w).contains(" build_dir=warm warm_from=c0ffee "), "{}", meter(&w));
+    assert!(!meter(&f).contains("warm_from"), "{}", meter(&f));
     assert_eq!(tsd_row(&w)["cold_reason"], "");
 }
 
