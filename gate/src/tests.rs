@@ -3030,6 +3030,23 @@ fn unit_mode_no_metadata_falls_back_to_suites() {
     assert!(meter(&f).contains("compose=suites(no-metadata)"));
 }
 
+#[test_id(tk3aa1f)]
+#[test]
+fn a_red_unit_test_on_a_base_red_only_on_fence_steps_is_the_branchs() {
+    let f = unit_fake(&["gate/src/x.rs"]);
+    f.runs.borrow_mut().insert(MERGE_SHA.into(), (1, "gate-step RED rc=1 :: fence-f".into()));
+    f.runs.borrow_mut().insert(BASE.into(), (1, "gate-step RED rc=1 :: fence-f".into()));
+    f.unit_runs.borrow_mut().insert(
+        (MERGE_SHA.into(), "test"),
+        (100, "     TIMEOUT [  10.005s] (1/1) gate tests::x\n     Summary [  10.005s] 1 test run: 0 passed, 1 timed out, 0 skipped".into()),
+    );
+    assert_eq!(f.run(), FAIL, "{}", f.stderr());
+    assert!(f.verdict_line().contains("reason=branch-red"));
+    let verdict = verdict_message(&f);
+    assert!(verdict.contains("red on this branch and not on local/main: tests::x (timed out)"), "{verdict}");
+    assert!(verdict.contains("inherited, not judged (red on local/main too): fence-f"), "{verdict}");
+}
+
 #[test_id(tycexfx)]
 #[test]
 fn a_red_unit_test_on_a_green_base_is_the_branchs() {

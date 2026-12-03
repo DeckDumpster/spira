@@ -329,7 +329,8 @@ declared tiers instead. Each red unit is then judged against the base on that un
 - Every red unit of the branch is also red on the landing ref: `PASS`, with those units listed as inherited
   and not judged. A red that names no unit and is red on the landing ref too is `BASE_FAIL reason=base-red`.
 - A fence the landing ref passes: `FAIL reason=branch-red`.
-- A unit test red while the landing ref's fences pass is charged to the branch, with one exception: when the
+- A unit test red while the landing ref's fences pass, or are red only on named fence steps (listed as
+  inherited), is charged to the branch, with one exception: when the
   test phase is the only red and every failing test also failed on other beads with disjoint diffs in the
   last seven days, the red is not judged, the gate passes, and an incident is filed for at most three of
   those tests.

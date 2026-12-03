@@ -378,6 +378,9 @@ pub enum Attribution {
 /// branch red is red on the base too does the base's own rule apply (all timeouts →
 /// base-timeout, else base-red: the caller subtracts those units rather than holding the branch).
 /// The caller does not ask when the rerun held a flip back.
+/// A `phase:` red is the branch's when the base exited 0, or exited non-zero wholly on named red
+/// fence steps (the base trial runs fences only, so it says nothing of the branch's tests); a base
+/// that died with no named red step is untestable.
 pub fn attribute(
     (branch_out, branch_tiers): (&str, &[Tier]),
     base_ran: bool,
@@ -398,6 +401,8 @@ pub fn attribute(
     } else {
         let base_ran_set = ran_suites(base_out, base_tiers);
         let base_steps = step_units(base_out);
+        let fences_only_red = !base_steps.is_empty()
+            && base_reds.iter().all(|r| !r.starts_with("phase:") && base_steps.iter().any(|(s, red)| s == r && *red));
         let own = |u: &String| {
             if absent_on_base.contains(u) {
                 return Some(true);
@@ -409,7 +414,7 @@ pub fn attribute(
                 return base_ran_set.contains(u).then_some(true);
             }
             if u.starts_with("phase:") {
-                return (base_rc == 0).then_some(true);
+                return (base_rc == 0 || fences_only_red).then_some(true);
             }
             if base_steps.is_empty() {
                 return (base_rc == 0).then_some(true);
@@ -682,6 +687,17 @@ mod tests {
             attribute("test-a.sh RED", false, 1, "", NONE),
             Attribution::BaseUntestable
         );
+    }
+
+    #[test_id(tjrwnjw)]
+    #[test]
+    fn a_unit_phase_red_is_the_branchs_when_the_base_is_red_only_on_named_fence_steps() {
+        let branch = "gate-step RED rc=1 :: spira-lint\ngate: phase 'test' failed (exit 100): x";
+        assert_eq!(
+            attribute(branch, true, 1, "gate-step RED rc=1 :: spira-lint", NONE),
+            Attribution::BranchRed("phase:test".into())
+        );
+        assert_eq!(attribute(branch, true, 1, "", NONE), Attribution::BaseUntestable);
     }
 
     #[test_id(t3fp839)]
