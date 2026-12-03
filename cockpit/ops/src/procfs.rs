@@ -117,7 +117,8 @@ mod tests {
         let _ = children_of(std::process::id() as i32);
         let reads = runtime::ports::read_calls_since(before).unwrap();
         let ceiling = ceiling.max(tasks());
-        assert!(reads <= ceiling, "{reads} reads for {ceiling} tasks: more than the pid's own task files");
+        let bound = 2 * ceiling;
+        assert!(reads <= bound, "{reads} reads, bound {bound} (two per task file: data and EOF)");
     }
 
     #[test_id(t642fw2)]
