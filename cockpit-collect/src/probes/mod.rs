@@ -775,7 +775,6 @@ fn overrides_summary(dir: &Path) -> (usize, usize, String) {
 /// Whether each loop task is armed, which the loop's readers consume. A task idle because
 /// nothing it reads moved owes no wake and is armed; only an owed wake past due is not. A reader
 /// asks the scheduler (`cockpit_ops::health::ages::LOOP_PULSE`) and the snapshot does not store it.
-
 const LOOP_TIMERS: [(&str, &str); 3] = [
     ("SP_SENTINEL_TIMER", "sentinel-pass"),
     ("SP_OPS_TIMER", "persona.ops"),
