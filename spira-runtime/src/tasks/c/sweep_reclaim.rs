@@ -26,12 +26,10 @@
 //!   (`reclaim::git_backlog`), or null when the row has an `error` or the directory cannot be read.
 //! - `cache` is the file list under the cache dir, leaving out `.tmp` files younger than 1 h
 //!   (`reclaim::cache_files`).
-//! - `tmp` is `reclaim::tmp_plan(tmp_root, uid, now, tmp_idle, held)`: the top-level directories of
-//!   `SPIRA_TMP_PROBE_PATH` owned by the sweep's uid, oldest first. `held` is every live
-//!   `/proc/*/{cwd,fd/*}` and each `CARGO_TARGET_DIR=` in `environ`. A symlink, a held path or a path
-//!   touched within the idle window is skipped, and a directory containing a socket or fifo is `special`,
-//!   because `/proc/<pid>/fd` names a unix socket by inode and its holder would look absent. Plain files
-//!   are not candidates.
+//! - `tmp` is `reclaim::tmp_plan(tmp_root, uid, now, tmp_idle)`: the top-level directories of
+//!   `SPIRA_TMP_PROBE_PATH` owned by the sweep's uid, oldest first. The verdict is the write age: a symlink or a path
+//!   touched within the idle window is skipped, and a directory containing a socket or fifo is `special`.
+//!   No process is consulted. Plain files are not candidates.
 //! - `logs` is a stat, and nothing more, of each log target that is a regular file. The targets are the files
 //!   directly in `SPIRA_RUN` that a `*.service` file of the installer's unit dir (`install::bootstrap::unit_dir`)
 //!   appends to (`reclaim::unit_log_targets`), and `SPIRA_RUN/reconciler.log`. No other file is ever a target.
@@ -53,7 +51,7 @@
 //!
 //! | Effect | Class | Deadline | Idempotency key | Refuses |
 //! |---|---|---|---|---|
-//! | `sweep.reclaim.remove_tmp` | host | 300 s | `path:age` | A path that is not a top-level directory of the tmp root this uid owns, or that is held, a symlink, holds a socket or fifo, or was touched within the idle window at act time. |
+//! | `sweep.reclaim.remove_tmp` | host | 300 s | `path:age` | A path that is not a top-level directory of the tmp root this uid owns, or that is a symlink, holds a socket or fifo, or was touched within the idle window at act time. |
 //! | `sweep.reclaim.trim_cache` | host | 120 s | `cache` | A `.tmp` file younger than 1 h; stops at the cap. |
 //! | `sweep.reclaim.cap_log` | host | 120 s | `log:<path>:<bytes>` | A path that is not a log target at act time, or is not a regular file. |
 //! | `sweep.reclaim.maintain` | git | 600 s | `maintain:<name>` | A repo whose row could not be read, or whose `objects/maintenance.lock` is younger than 1200 s. |
@@ -134,7 +132,6 @@ pub const SPEC: Spec = Spec { name: NAME, stream: STREAM, tick: TICK, state: STA
 pub enum Verdict {
     Reclaim,
     Symlink,
-    Held,
     Special,
     #[default]
     Fresh,
@@ -349,7 +346,6 @@ fn to_candidates(planned: Vec<reclaim::Candidate>) -> Vec<Candidate> {
             verdict: match c.verdict {
                 reclaim::Verdict::Reclaim => Verdict::Reclaim,
                 reclaim::Verdict::Skip(why) if why == "symlink" => Verdict::Symlink,
-                reclaim::Verdict::Skip(why) if why.starts_with("held") => Verdict::Held,
                 reclaim::Verdict::Skip(why) if why.starts_with("holds a socket") => Verdict::Special,
                 reclaim::Verdict::Skip(_) => Verdict::Fresh,
             },
@@ -386,23 +382,22 @@ pub fn with_wiki(mut repos: Vec<Repo>, wiki: &str) -> Vec<Repo> {
 }
 
 /// The runner of [`OBSERVE`]: the host's facts, read in this process.
-pub fn observe(p: &Pinned, proc_root: &std::path::Path, mut repos: Vec<Repo>) -> Result<String, String> {
+pub fn observe(p: &Pinned, mut repos: Vec<Repo>) -> Result<String, String> {
     for r in repos.iter_mut().filter(|r| r.error.is_empty()) {
         r.backlog = reclaim::git_backlog(std::path::Path::new(&r.path)).ok().map(|b| Backlog { loose: b.loose, unindexed_packs: b.unindexed_packs });
     }
     let now = epoch_now();
-    let held = reclaim::held_paths(proc_root);
-    let tmp = p.tmp_root.as_deref().map(|r| to_candidates(reclaim::tmp_plan(r, reclaim::own_uid(), now, p.tmp_idle_secs, &held))).unwrap_or_default();
+    let tmp = p.tmp_root.as_deref().map(|r| to_candidates(reclaim::tmp_plan(r, reclaim::own_uid(), now, p.tmp_idle_secs))).unwrap_or_default();
     let cache = p.cache_dir.as_deref().map(|d| reclaim::cache_files(d, now)).unwrap_or_default().into_iter().map(|(mtime, bytes, path)| CacheFile { mtime, bytes, path: path.display().to_string() }).collect();
     serde_json::to_string(&Snapshot { repos, cache, tmp, logs: log_sizes(p) }).map_err(|e| e.to_string())
 }
 
 /// The runner of [`REMOVE_TMP`]: re-plans the tmp root at act time and removes `path` only when
 /// it is still a top-level directory there and still reclaimable.
-pub fn remove_tmp(p: &Pinned, proc_root: &std::path::Path, path: &str) -> Result<String, String> {
+pub fn remove_tmp(p: &Pinned, path: &str) -> Result<String, String> {
     let root = p.tmp_root.as_deref().ok_or("no tmp root is configured — refusing")?;
     let path = std::path::Path::new(path);
-    let c = reclaim::tmp_plan(root, reclaim::own_uid(), epoch_now(), p.tmp_idle_secs, &reclaim::held_paths(proc_root)).into_iter().find(|c| c.path == path).ok_or_else(|| format!("{} is not a directory of {} this process owns — refusing", path.display(), root.display()))?;
+    let c = reclaim::tmp_plan(root, reclaim::own_uid(), epoch_now(), p.tmp_idle_secs).into_iter().find(|c| c.path == path).ok_or_else(|| format!("{} is not a directory of {} this process owns — refusing", path.display(), root.display()))?;
     if let reclaim::Verdict::Skip(why) = c.verdict {
         return Err(format!("{} is not reclaimable at act time ({why}) — refusing", path.display()));
     }
@@ -589,16 +584,14 @@ mod tests {
         let outside = t.path().join("outside");
         std::fs::create_dir(&outside).unwrap();
         let p = tmp_pinned(t.path());
-        let proc_root = t.path().join("proc");
-        std::fs::create_dir(&proc_root).unwrap();
-        let snap: Snapshot = serde_json::from_str(&observe(&p, &proc_root, vec![]).unwrap()).unwrap();
+        let snap: Snapshot = serde_json::from_str(&observe(&p, vec![]).unwrap()).unwrap();
         let verdict = |d: &std::path::Path| snap.tmp.iter().find(|c| c.path == d.display().to_string()).map(|c| c.verdict);
         assert_eq!((verdict(&idle), verdict(&sock), verdict(&young)), (Some(Verdict::Reclaim), Some(Verdict::Special), Some(Verdict::Fresh)));
         for refused in [&sock, &young, &outside] {
-            assert!(remove_tmp(&p, &proc_root, &refused.display().to_string()).is_err(), "{refused:?}");
+            assert!(remove_tmp(&p, &refused.display().to_string()).is_err(), "{refused:?}");
             assert!(refused.exists());
         }
-        assert!(remove_tmp(&p, &proc_root, &idle.display().to_string()).unwrap().starts_with("reclaimed"));
+        assert!(remove_tmp(&p, &idle.display().to_string()).unwrap().starts_with("reclaimed"));
         assert!(!idle.exists());
     }
 }

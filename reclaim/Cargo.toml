@@ -13,6 +13,7 @@ integration = ["spira-config/integration", "testkit/integration", "system-paths/
 [dependencies]
 spira-config = { path = "../spira-config" }
 system-paths = { path = "../system-paths" }
+libc = "0.2"
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }

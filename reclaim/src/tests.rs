@@ -49,12 +49,11 @@ fn verdict_of(plan: &[Candidate], d: &Path) -> String {
 
 #[test_id(tpq6qfj)]
 #[test]
-fn tmp_plan_reclaims_an_idle_unheld_dir_and_skips_held_young_socket_and_symlink() {
+fn tmp_plan_reclaims_an_idle_dir_and_skips_young_socket_and_symlink() {
     let t = testkit::TempDir::new("reclaim-tmp-a");
     let root = t.path().join("tmp");
     fs::create_dir_all(&root).unwrap();
     let idle = tmp_dir(&root, "tmp.idle", 9 * HOUR);
-    let held = tmp_dir(&root, "tmp.held", 9 * HOUR);
     let young = tmp_dir(&root, "tmp.young", 60);
     let sock = tmp_dir(&root, "tmp-1000", 9 * HOUR);
     let _l = std::os::unix::net::UnixListener::bind(sock.join("default")).unwrap();
@@ -63,13 +62,29 @@ fn tmp_plan_reclaims_an_idle_unheld_dir_and_skips_held_young_socket_and_symlink(
     fs::write(root.join("plain-file"), vec![1u8; 8192]).unwrap();
     age(&root.join("plain-file"), 9 * HOUR);
 
-    let plan = tmp_plan(&root, own_uid(), now(), 6 * HOUR, &[held.join("artifact")]);
+    let plan = tmp_plan(&root, own_uid(), now(), 6 * HOUR);
     assert_eq!(verdict_of(&plan, &idle), "Reclaim");
-    assert_eq!(verdict_of(&plan, &held), r#"Skip("held by a live process")"#);
     assert!(verdict_of(&plan, &young).starts_with("Skip(\"touched"));
     assert_eq!(verdict_of(&plan, &sock), r#"Skip("holds a socket or fifo")"#);
     assert_eq!(verdict_of(&plan, &link), r#"Skip("symlink")"#);
     assert!(plan.iter().all(|c| c.path != root.join("plain-file")));
+}
+
+#[test_id(tzpak8w)]
+#[test]
+fn an_idle_dir_a_process_stands_in_is_reclaimed_by_its_write_age() {
+    let t = testkit::TempDir::new("reclaim-tmp-stood-in");
+    let root = t.path().join("tmp");
+    fs::create_dir_all(&root).unwrap();
+    let d = tmp_dir(&root, "tmp.stood", 9 * HOUR);
+    let mut child = std::process::Command::new("sleep").arg("60").current_dir(&d).spawn().unwrap();
+    let plan = tmp_plan(&root, own_uid(), now(), 6 * HOUR);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(verdict_of(&plan, &d), "Reclaim");
+    let mine = root.join("mine");
+    fs::write(&mine, b"x").unwrap();
+    assert_eq!(fs::metadata(&mine).unwrap().uid(), own_uid());
 }
 
 #[test_id(twe791v)]
@@ -77,7 +92,7 @@ fn tmp_plan_reclaims_an_idle_unheld_dir_and_skips_held_young_socket_and_symlink(
 fn tmp_plan_leaves_a_dir_another_uid_owns() {
     let t = testkit::TempDir::new("reclaim-tmp-uid");
     tmp_dir(t.path(), "tmp.mine", 9 * HOUR);
-    assert!(tmp_plan(t.path(), own_uid().wrapping_add(1), now(), 6 * HOUR, &[]).is_empty());
+    assert!(tmp_plan(t.path(), own_uid().wrapping_add(1), now(), 6 * HOUR).is_empty());
 }
 
 #[test_id(t35r0na)]
@@ -91,7 +106,7 @@ fn an_unreadable_subdirectory_keeps_its_tmp_dir() {
     let orig = fs::metadata(&sub).unwrap().permissions();
     fs::set_permissions(&sub, fs::Permissions::from_mode(0o000)).unwrap();
     age(&d, 9 * HOUR);
-    let plan = tmp_plan(t.path(), own_uid(), now(), 6 * HOUR, &[]);
+    let plan = tmp_plan(t.path(), own_uid(), now(), 6 * HOUR);
     fs::set_permissions(&sub, orig).unwrap();
     assert_eq!(verdict_of(&plan, &d), r#"Skip("holds a socket or fifo")"#);
 }

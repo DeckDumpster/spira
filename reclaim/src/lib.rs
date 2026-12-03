@@ -32,30 +32,6 @@ pub fn usage(p: &Path) -> Usage {
     u
 }
 
-/// Paths a live process stands in: cwd, open files, and the CARGO_TARGET_DIR it was handed.
-pub fn held_paths(proc_root: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let Ok(rd) = fs::read_dir(proc_root) else { return out };
-    for e in rd.flatten() {
-        if !e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()) {
-            continue;
-        }
-        let d = e.path();
-        out.extend(fs::read_link(d.join("cwd")));
-        if let Ok(fds) = fs::read_dir(d.join("fd")) {
-            out.extend(fds.flatten().filter_map(|f| fs::read_link(f.path()).ok()));
-        }
-        if let Ok(env) = fs::read(d.join("environ")) {
-            for kv in env.split(|b| *b == 0) {
-                if let Some(v) = kv.strip_prefix(b"CARGO_TARGET_DIR=") {
-                    out.push(PathBuf::from(String::from_utf8_lossy(v).into_owned()));
-                }
-            }
-        }
-    }
-    out
-}
-
 #[derive(Debug, PartialEq)]
 pub enum Verdict {
     Reclaim,
@@ -69,13 +45,11 @@ pub struct Candidate {
     pub verdict: Verdict,
 }
 
-pub fn judge(c: &Path, now: u64, idle_secs: u64, held: &[PathBuf]) -> Candidate {
+pub fn judge(c: &Path, now: u64, idle_secs: u64) -> Candidate {
     let u = usage(c);
     let age = now.saturating_sub(u.newest);
     let verdict = if fs::symlink_metadata(c).map(|m| m.file_type().is_symlink()).unwrap_or(true) {
         Verdict::Skip("symlink".into())
-    } else if held.iter().any(|h| h.starts_with(c)) {
-        Verdict::Skip("held by a live process".into())
     } else if age < idle_secs {
         Verdict::Skip(format!("touched {age}s ago"))
     } else {
@@ -84,9 +58,8 @@ pub fn judge(c: &Path, now: u64, idle_secs: u64, held: &[PathBuf]) -> Candidate 
     Candidate { path: c.to_path_buf(), bytes: u.bytes, age, verdict }
 }
 
-/// The uid this process runs as: the owner of its own `/proc` entry.
 pub fn own_uid() -> u32 {
-    fs::metadata(Path::new(system_paths::PROC).join("self")).map_or(u32::MAX, |m| m.uid())
+    unsafe { libc::getuid() }
 }
 
 fn holds_socket_or_fifo(p: &Path) -> bool {
@@ -109,8 +82,8 @@ fn holds_socket_or_fifo(p: &Path) -> bool {
 }
 
 /// The top-level directories of `root` owned by `uid`, oldest first. A socket or fifo inside keeps
-/// a directory: `/proc/<pid>/fd` names a unix socket by inode, so its holder cannot be seen.
-pub fn tmp_plan(root: &Path, uid: u32, now: u64, idle_secs: u64, held: &[PathBuf]) -> Vec<Candidate> {
+/// a directory: its holder cannot be seen without scanning the process table.
+pub fn tmp_plan(root: &Path, uid: u32, now: u64, idle_secs: u64) -> Vec<Candidate> {
     let Ok(rd) = fs::read_dir(root) else { return vec![] };
     let mut v: Vec<Candidate> = rd
         .flatten()
@@ -119,7 +92,7 @@ pub fn tmp_plan(root: &Path, uid: u32, now: u64, idle_secs: u64, held: &[PathBuf
             (md.uid() == uid && (md.is_dir() || md.file_type().is_symlink())).then(|| e.path())
         })
         .map(|p| {
-            let mut c = judge(&p, now, idle_secs, held);
+            let mut c = judge(&p, now, idle_secs);
             let unjudged_by_age = matches!(&c.verdict, Verdict::Reclaim) || matches!(&c.verdict, Verdict::Skip(w) if w.starts_with("touched"));
             if unjudged_by_age && holds_socket_or_fifo(&p) {
                 c.verdict = Verdict::Skip("holds a socket or fifo".into());

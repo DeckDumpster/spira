@@ -13,10 +13,9 @@ freeing disk needs no work loop.
 | Function | Purpose |
 |---|---|
 | `usage(path) -> Usage` | Allocated bytes under a path (blocks times 512) and the newest modification time found. |
-| `held_paths(proc_root) -> Vec<PathBuf>` | Every path a live process holds: its working directory, its open files, and any `CARGO_TARGET_DIR=` in its environment. |
-| `judge(path, now, idle_secs, held) -> Candidate` | Path, bytes, age and a `Verdict` of `Reclaim` or `Skip(reason)` for one directory. |
-| `own_uid() -> u32` | The uid the caller runs as, read from the owner of its own `/proc` entry. |
-| `tmp_plan(root, uid, now, idle_secs, held) -> Vec<Candidate>` | The top-level directories and symlinks under a temp root owned by `uid`, most idle first, each judged. |
+| `judge(path, now, idle_secs) -> Candidate` | Path, bytes, age and a `Verdict` of `Reclaim` or `Skip(reason)` for one directory. |
+| `own_uid() -> u32` | The uid the caller runs as (`getuid`). |
+| `tmp_plan(root, uid, now, idle_secs) -> Vec<Candidate>` | The top-level directories and symlinks under a temp root owned by `uid`, most idle first, each judged. |
 | `cache_files(root, now)` | Every regular file under a cache root as `(mtime, bytes, path)`, oldest first. |
 | `trim_selection(files, cap_bytes)` | The oldest files to remove so the total is at or under the cap. Pure. |
 | `unit_log_targets(unit_dir, run_dir)` | Files directly in the run directory that `*.service` units append to. |
@@ -35,12 +34,11 @@ None of its own. `cap_log` rewrites other components' log files and produces `<l
 
 ## How it works
 
-`judge` gives a directory the verdict `Reclaim` only when three things hold, checked in this order: it is
-not a symlink (`Skip("symlink")`); no path in `held_paths` lies inside it
-(`Skip("held by a live process")`); and nothing in it was modified within `idle_secs`
+`judge` gives a directory the verdict `Reclaim` only when two things hold, checked in this order: it is
+not a symlink (`Skip("symlink")`); and nothing in it was modified within `idle_secs`
 (`Skip("touched <n>s ago")`). `tmp_plan` then overrides a `Reclaim` or a `touched` verdict with
 `Skip("holds a socket or fifo")` when the tree contains one, because a process listening on a unix socket
-cannot be found through `/proc/<pid>/fd`. A subdirectory that cannot be listed gets the same verdict: what
+cannot be found without scanning the process table. A subdirectory that cannot be listed gets the same verdict: what
 cannot be inspected is kept.
 
 `cache_files` lists regular files and leaves out a `.tmp` file younger than an hour, which is a write in
@@ -68,12 +66,8 @@ since the `multi-pack-index` (all of them when there is no index).
 The selecting functions do not return errors; an unreadable input shrinks the answer instead:
 
 - `usage`, `cache_files`: an entry whose metadata or listing cannot be read is skipped.
-- `held_paths`: an unreadable `/proc` root yields no held paths; a process whose `cwd`, `fd` or `environ`
-  cannot be read contributes nothing for that part.
 - `tmp_plan`, `unit_log_targets`: an unreadable root or unit directory yields an empty list.
 - `judge`: a path whose metadata cannot be read is treated as a symlink and skipped.
-- `own_uid`: when `/proc/self` cannot be read it returns `u32::MAX`, which owns nothing, so `tmp_plan`
-  lists nothing.
 
 Two functions return `Err(String)`, always beginning with the path:
 
@@ -90,11 +84,10 @@ with `not reclaimable at act time (<why>)` if the verdict changed.
 
 `src/tests.rs` builds real trees in `testkit` temp directories and sets modification times by hand. It
 covers: cache selection oldest first to the cap with a fresh `.tmp` never a candidate; `tmp_plan`
-reclaiming an idle unheld directory and skipping a held one, a young one, one holding a socket and a
+reclaiming an idle directory (even one a process stands in) and skipping a young one, one holding a socket and a
 symlink; a directory owned by another uid left out; an unreadable subdirectory keeping its directory;
 `git_backlog` on a plain checkout, a bare one and a linked worktree, and the path named in each error;
 `cap_log` keeping the newest whole lines and emptying the live file, a writer that held the log open
 appending afterwards with no hole, older copies shifting with none kept past `keep`, a log within its cap
-left alone, and a symlink refused with its target whole; and `unit_log_targets`. `held_paths` has no test
-of its own here; the tests pass held paths in directly. The task is tested in
+left alone, and a symlink refused with its target whole; and `unit_log_targets`. The task is tested in
 `spira-runtime/tests/it/task_c_sweep_reclaim.rs`.
