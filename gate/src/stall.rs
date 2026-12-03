@@ -1,5 +1,5 @@
 //! A build phase is ended for making no progress, never for taking long: progress is a
-//! compiler output line or CPU time in the phase's process group.
+//! compiler output line or CPU time in the gate's cgroup.
 
 /// The status a watched phase returns when it was ended for a stall.
 pub const RC: i32 = 122;
@@ -30,7 +30,7 @@ impl Watch {
         }
     }
 
-    /// `ticks` is the group's cumulative CPU time; only growth is progress.
+    /// `ticks` is the cgroup's cumulative CPU time; only growth is progress.
     pub fn cpu(&mut self, now: u64, ticks: u64) {
         if ticks > self.cpu {
             self.cpu = ticks;
@@ -48,7 +48,7 @@ impl Watch {
 
     pub fn message(&self, secs: u64) -> String {
         format!(
-            "{MARK} no compiler output and no CPU time in the phase's process group for {secs}s; last compiler output: {}",
+            "{MARK} no compiler output and no CPU time in the gate's cgroup for {secs}s; last compiler output: {}",
             if self.last.is_empty() { "(none)" } else { &self.last }
         )
     }
