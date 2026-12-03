@@ -66,6 +66,7 @@ pub fn exec_pinned(release_dir: &Path, argv: &[String]) -> io::Error {
         Ok(p) => p,
         Err(e) => return e,
     };
+    // batch-job: exec replaces this process; nothing waits on it
     let err = std::process::Command::new(prog).args(args).exec();
     drop(pin);
     err
