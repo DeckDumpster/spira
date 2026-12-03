@@ -698,7 +698,7 @@ mod tests {
             let mut rig = TaskRig::new(1, (t.build)(&s)).unwrap().timing_out();
             let (_, stream, kind) = (t.boot)();
             rig.tick(stream, kind).unwrap();
-            rig.advance(HOUR_MS).unwrap();
+            rig.advance(3 * (t.cadence_ms)(&s)).unwrap();
             assert_eq!(retries_without_observing(rig.requested()), Vec::<String>::new(), "{} retried an act after it timed out, without observing first", t.name);
             acts += rig.requested().iter().filter(|r| r.journaled).count();
         }
