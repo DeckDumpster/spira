@@ -652,7 +652,7 @@ pub(crate) mod verdict_run {
         with_run(&NoBd, &Seams(Default::default()), Dirty(vec![]), "", |r| {
             r.s.bead = "sp-res".into();
             r.s.submitted_at = submitted;
-            r.s.build_dir = Some(spira_config::build_dir::lease_for(std::slice::from_ref(&base), "sp-res", "spira", 1).unwrap());
+            r.s.build_dir = Some(spira_config::build_dir::lease_for(std::slice::from_ref(&base), "sp-res", "spira", 1, spira_config::build_dir::HolderKind::Hand).unwrap());
             r.release_build_dir();
         });
         std::fs::read_to_string(base.join("spira/1.gate")).ok()
@@ -675,7 +675,7 @@ pub(crate) mod verdict_run {
         with_run_sink(crate::tests::complete_vars(), &NoBd, Dirty(vec![]), &Lc, &|| 0, &Seams(Default::default()), &sink, "", |r| {
             r.s.bead = "sp-res".into();
             r.s.submitted_at = Some(T0);
-            r.s.build_dir = Some(spira_config::build_dir::lease_for(std::slice::from_ref(&base), "sp-res", "spira", 1).unwrap());
+            r.s.build_dir = Some(spira_config::build_dir::lease_for(std::slice::from_ref(&base), "sp-res", "spira", 1, spira_config::build_dir::HolderKind::Hand).unwrap());
             r.release_build_dir();
         });
         let lines = sink.0.lock().unwrap();
@@ -691,7 +691,7 @@ pub(crate) mod verdict_run {
         let sink = Mute::default();
         with_run_sink(crate::tests::complete_vars(), &NoBd, Dirty(vec![]), &Lc, &|| 0, &Seams(Default::default()), &sink, "", |r| {
             r.s.bead = "sp-res".into();
-            r.s.build_dir = Some(spira_config::build_dir::lease_for(std::slice::from_ref(&base), "sp-res", "spira", 1).unwrap());
+            r.s.build_dir = Some(spira_config::build_dir::lease_for(std::slice::from_ref(&base), "sp-res", "spira", 1, spira_config::build_dir::HolderKind::Hand).unwrap());
             r.release_build_dir();
             r.release_build_dir();
         });
@@ -710,13 +710,13 @@ pub(crate) mod verdict_run {
         let work = testkit::TempDir::new("dwarf-surplus");
         let base = work.path().join("builds");
         let bases = std::slice::from_ref(&base);
-        let two = ["a", "b"].map(|w| spira_config::build_dir::lease_for(bases, w, "spira", 2).unwrap());
+        let two = ["a", "b"].map(|w| spira_config::build_dir::lease_for(bases, w, "spira", 2, spira_config::build_dir::HolderKind::Hand).unwrap());
         two.into_iter().for_each(|l| {
             l.release();
         });
         let sink = Mute::default();
         with_run_sink(crate::tests::complete_vars(), &NoBd, Dirty(vec![]), &Lc, &|| 0, &Seams(Default::default()), &sink, "", |r| {
-            r.s.build_dir = Some(spira_config::build_dir::lease_for(bases, "sp-s", "spira", 2).unwrap());
+            r.s.build_dir = Some(spira_config::build_dir::lease_for(bases, "sp-s", "spira", 2, spira_config::build_dir::HolderKind::Hand).unwrap());
             std::fs::write(base.join("spira/peaks.json"), ONE_FOLDER_IS_NORMAL).unwrap();
             r.release_build_dir();
         });
@@ -784,7 +784,7 @@ pub(crate) mod verdict_run {
             r.s.logf = Some(w.join("log"));
             r.rune.builds = builds;
             if builds {
-                r.s.build_dir = Some(spira_config::build_dir::lease_for(&[w.join("builds")], "sp-x", "spira", 1).unwrap());
+                r.s.build_dir = Some(spira_config::build_dir::lease_for(&[w.join("builds")], "sp-x", "spira", 1, spira_config::build_dir::HolderKind::Hand).unwrap());
             }
             let bin = w.join("model-bin");
             std::fs::create_dir_all(&bin).unwrap();
@@ -1511,7 +1511,7 @@ pub(crate) mod verdict_run {
     fn lease_refused_runs(prior: &str, runs: usize) -> Refused {
         let dir = testkit::TempDir::new("dwarf-lease-refused");
         let base = dir.path().join("builds");
-        let _gate = spira_config::build_dir::lease_for(std::slice::from_ref(&base), "gate sp-g.1", "spira", 1).unwrap();
+        let _gate = spira_config::build_dir::lease_for(std::slice::from_ref(&base), "gate sp-g.1", "spira", 1, spira_config::build_dir::HolderKind::Hand).unwrap();
         let toml = spira_config::process::fixture_toml(dir.path(), &[("SPIRA_DWARF_BUILD_FOLDERS_PER_REPO", "1")]);
         let mut vars = crate::tests::complete_vars();
         vars.insert("SPIRA_TOML".into(), toml.display().to_string());

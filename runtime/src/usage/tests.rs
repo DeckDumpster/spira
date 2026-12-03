@@ -1,4 +1,5 @@
 use super::*;
+use spira_config::build_dir::{self as bd, HolderKind};
 use std::os::unix::fs::{symlink, MetadataExt};
 
 const MANAGER: &str = "user.slice/user-1000.slice/user@1000.service";
@@ -17,10 +18,6 @@ const MOUNTINFO: &str = "\
 fn write(p: &Path, text: &str) {
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
     std::fs::write(p, text).unwrap();
-}
-
-fn environ(pairs: &[(&str, &str)]) -> String {
-    pairs.iter().map(|(k, v)| format!("{k}={v}\0")).collect()
 }
 
 /// A fake `/sys`: sdb (8:16) with sdb1 (8:17), sdc (8:32) with sdc1 (8:33), and dm-0 (252:0).
@@ -45,12 +42,27 @@ struct Fixture {
     worktree: PathBuf,
     build: PathBuf,
     hand: PathBuf,
+    hand_build: PathBuf,
+    /// The leases held; dropping one releases its lock.
+    leases: Vec<bd::Lease>,
+}
+
+impl Fixture {
+    /// A lease of `kind` held by the test on its own descriptor, its holder file naming `cgroup`.
+    fn hold(&mut self, kind: HolderKind, who: &str, cgroup: &str, tree: &Path) -> PathBuf {
+        let mut lease = bd::lease_for(&self.roots.bases, who, "spira", 64, kind).unwrap();
+        lease.note_holder_cgroup(cgroup);
+        lease.note_tree_path(tree);
+        let dir = lease.dir().to_path_buf();
+        self.leases.push(lease);
+        dir
+    }
 }
 
 fn fixture() -> Fixture {
     let dir = testkit::TempDir::new("runtime-usage");
     let root = dir.path().to_path_buf();
-    let roots = Roots { cgroup: root.join("cg"), proc_dir: root.join("proc"), sys: root.join("sys"), run_dir: root.join("run") };
+    let roots = Roots { cgroup: root.join("cg"), proc_dir: root.join("proc"), sys: root.join("sys"), run_dir: root.join("run"), bases: vec![root.join("builds")], tmp: root.join("tmp") };
     plant_sys(&roots.sys);
     let app = roots.cgroup.join(MANAGER).join("app.slice");
 
@@ -76,42 +88,24 @@ fn fixture() -> Fixture {
     write(&scope.join("cgroup.procs"), "201\n202\n");
 
     let worktree = roots.run_dir.join("worktree/sp-abc");
-    let build = root.join("warm/slot.1");
     let hand = roots.run_dir.join("worktree/sp-xyz-hand");
     write(&worktree.join("src/lib.rs"), &"x".repeat(10_000));
     // What the dwarf leaves on disk: its worktree's link into the checkout, and its name.
     write(&worktree.join(".git"), "gitdir: h/x/spira/.git/worktrees/sp-abc\n");
     write(&roots.run_dir.join("dwarf-builder-sp-abc.name"), "fjalar");
     write(&roots.run_dir.join("dwarf-builder-sp-abd.name"), "other");
-    write(&build.join("debug/libfoo.rlib"), &"y".repeat(20_000));
     write(&hand.join("Cargo.toml"), &"z".repeat(3_000));
-    write(&hand.join("target/debug/bar"), &"w".repeat(40_000));
 
     let p = &roots.proc_dir;
     write(&p.join("self/cgroup"), &format!("0::/{MANAGER}/app.slice/spira-runtime-prod.service\n"));
     write(&p.join("self/mountinfo"), MOUNTINFO);
-    // The dwarf process itself carries no identity; its child does, beside a secret.
-    write(&p.join("101/environ"), &environ(&[("HOME", "h/x"), ("LC_PASSWORD", "hunter2")]));
-    write(&p.join("101/cgroup"), &format!("0::/{MANAGER}/app.slice/{DWARF_UNIT}\n"));
-    write(
-        &p.join("102/environ"),
-        &environ(&[("LC_PASSWORD", "hunter2"), ("BEAD_ID", "sp-abc"), ("CARGO_TARGET_DIR", &build.display().to_string())]),
-    );
-    write(&p.join("102/cgroup"), &format!("0::/{MANAGER}/app.slice/{DWARF_UNIT}/leaf\n"));
-    symlink(&worktree, p.join("102/cwd")).unwrap();
-    symlink("/", p.join("101/cwd")).unwrap();
-    // The hand build's cargo, in the session scope; its sibling there is the Concierge.
-    write(&p.join("201/environ"), &environ(&[("CARGO_TARGET_DIR", &hand.join("target").display().to_string())]));
-    write(&p.join("201/cgroup"), &format!("0::/{MANAGER}/app.slice/{SCOPE}\n"));
-    symlink(&hand, p.join("201/cwd")).unwrap();
-    write(&p.join("202/environ"), "");
-    write(&p.join("202/cgroup"), &format!("0::/{MANAGER}/app.slice/{SCOPE}\n"));
-    symlink("h/x", p.join("202/cwd")).unwrap();
-    // A process outside every cgroup the sampler reads.
-    write(&p.join("50/cgroup"), &format!("0::/{MANAGER}/app.slice/lc-serve.service\n"));
-    symlink("/", p.join("50/cwd")).unwrap();
 
-    Fixture { _dir: dir, roots, worktree, build, hand }
+    let mut f = Fixture { _dir: dir, roots, worktree: worktree.clone(), build: PathBuf::new(), hand: hand.clone(), hand_build: PathBuf::new(), leases: vec![] };
+    f.build = f.hold(HolderKind::Dwarf, "sp-abc", &format!("{MANAGER}/app.slice/{DWARF_UNIT}/leaf"), &worktree);
+    f.hand_build = f.hold(HolderKind::Hand, "sp-xyz", &format!("{MANAGER}/app.slice/{SCOPE}"), &hand);
+    write(&f.build.join("debug/libfoo.rlib"), &"y".repeat(20_000));
+    write(&f.hand_build.join("debug/bar"), &"w".repeat(40_000));
+    f
 }
 
 fn allocated(paths: &[&Path]) -> u64 {
@@ -305,14 +299,6 @@ fn a_filesystem_whose_disk_the_mount_table_hides_cannot_be_counted() {
     }
 }
 
-#[test_id(tr2unbj)]
-#[test]
-fn only_the_identity_keys_leave_an_environ() {
-    let e = env_of(environ(&[("LC_PASSWORD", "hunter2"), ("BEAD_ID", "sp-1"), ("CARGO_TARGET_DIR", "t"), ("GH_TOKEN", "x"), ("NOEQUALS", "")]).as_bytes());
-    assert_eq!(e, BTreeMap::from([("BEAD_ID".to_string(), "sp-1".to_string()), ("CARGO_TARGET_DIR".to_string(), "t".to_string())]));
-    assert!(env_of(b"").is_empty());
-}
-
 #[test_id(t89wz8y)]
 #[test]
 fn a_directory_is_the_bytes_allocated_under_it() {
@@ -353,37 +339,72 @@ fn each_live_dwarf_and_each_hand_scope_is_one_sample() {
     assert_eq!((h.cpu_usec, h.memory_current, h.memory_peak), (7_000_000, 1000, 2000));
     assert_eq!(h.io, vec![DeviceIo { device: "sdb".into(), mount: "srv/ssd-a".into(), role: "ssd-a".into(), read_bytes: 0, write_bytes: 6_700_000_000 }]);
     assert_eq!((h.worktree.as_str(), h.worktree_bytes), (f.hand.to_str().unwrap(), Some(allocated(&[&f.hand]))));
-    assert_eq!(h.build_dir, f.hand.join("target").display().to_string());
+    assert_eq!((h.build_dir.as_str(), h.build_dir_bytes), (f.hand_build.to_str().unwrap(), Some(allocated(&[&f.hand_build]))));
     assert_eq!(h.started_ms, None);
 }
 
 #[test_id(tzrxr4x)]
 #[test]
 fn no_dwarf_and_no_hand_build_is_no_sample() {
-    let f = fixture();
+    let mut f = fixture();
     std::fs::remove_dir_all(f.roots.cgroup.join(MANAGER).join("app.slice").join(DWARF_UNIT)).unwrap();
-    std::fs::remove_file(f.roots.proc_dir.join("201/cwd")).unwrap();
-    symlink("/", f.roots.proc_dir.join("201/cwd")).unwrap();
+    f.leases.clear();
+    assert_eq!(sample(&f.roots), vec![], "a released lease is no hand build");
+}
+
+#[test_id(tzuvl30)]
+#[test]
+fn an_idle_sample_makes_no_read_call() {
+    let mut f = fixture();
+    std::fs::remove_dir_all(f.roots.cgroup.join(MANAGER).join("app.slice").join(DWARF_UNIT)).unwrap();
+    std::fs::remove_dir_all(f.roots.cgroup.join(MANAGER).join("app.slice").join(SCOPE)).unwrap();
+    f.leases.clear();
+    write(&f.roots.proc_dir.join("50/stat"), "50 (lc-serve) S 1\n");
+    write(&f.roots.proc_dir.join("60/stat"), "60 (spira-runtime) S 1\n");
     assert_eq!(sample(&f.roots), vec![]);
+    let before = crate::ports::thread_read_calls().expect("syscr is readable");
+    assert_eq!(sample(&f.roots), vec![]);
+    let reads = crate::ports::read_calls_since(before).unwrap();
+    assert_eq!(reads, 0, "an idle sample reads nothing");
+}
+
+#[test_id(tqk3pwr)]
+#[test]
+fn a_hand_lease_inside_a_dwarfs_unit_is_not_a_second_row() {
+    let mut f = fixture();
+    let tree = f.hand.clone();
+    f.hold(HolderKind::Hand, "sp-nested", &format!("{MANAGER}/app.slice/{DWARF_UNIT}/leaf"), &tree);
+    let got = sample(&f.roots);
+    assert_eq!(got.iter().filter(|s| s.kind == Kind::Hand).count(), 1, "{got:#?}");
+}
+
+#[test_id(t273sfw)]
+#[test]
+fn two_hand_leases_in_one_scope_are_one_row_naming_both() {
+    let mut f = fixture();
+    let tree = f.hand.clone();
+    f.hold(HolderKind::Hand, "sp-two", &format!("{MANAGER}/app.slice/{SCOPE}"), &tree);
+    let got = sample(&f.roots);
+    let hands: Vec<&Sample> = got.iter().filter(|s| s.kind == Kind::Hand).collect();
+    assert_eq!(hands.iter().map(|h| h.bead.as_str()).collect::<Vec<_>>(), ["sp-two,sp-xyz"], "{got:#?}");
 }
 
 const CONTAINER_ID: &str = "fa3f63aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
-fn plant_container(f: &Fixture, parent: &str, conmon: Option<&str>) -> String {
+fn plant_container(f: &Fixture, parent: &str, cid_name: Option<&str>) -> String {
     let scope = format!("libpod-{CONTAINER_ID}.scope");
     let dir = f.roots.cgroup.join(MANAGER).join(parent).join(&scope);
     write(&dir.join("io.stat"), "8:32 rbytes=11 wbytes=339600000 rios=1 wios=9 dbytes=0 dios=0\n");
     write(&dir.join("container/cgroup.procs"), "301\n");
-    if let Some(name) = conmon {
-        let args = ["conmon", "--api-version", "1", "-c", CONTAINER_ID, "-u", CONTAINER_ID, "-n", name, "-r", "crun"];
-        write(&f.roots.proc_dir.join("301/cmdline"), &args.iter().map(|a| format!("{a}\0")).collect::<String>());
+    if let Some(name) = cid_name {
+        write(&f.roots.tmp.join(format!("{name}.cid")), CONTAINER_ID);
     }
     format!("{MANAGER}/{parent}/{scope}")
 }
 
 #[test_id(ty9f5lw)]
 #[test]
-fn a_libpod_scope_is_one_container_sample_named_by_its_conmon() {
+fn a_libpod_scope_is_one_container_sample_named_by_its_cid_file() {
     let f = fixture();
     let cg = plant_container(&f, "user.slice", Some("testenv-x-unit"));
     let got = sample(&f.roots);
@@ -396,7 +417,7 @@ fn a_libpod_scope_is_one_container_sample_named_by_its_conmon() {
 
 #[test_id(tx5iryz)]
 #[test]
-fn a_libpod_scope_with_no_conmon_is_named_by_its_id_prefix() {
+fn a_libpod_scope_with_no_cid_file_is_named_by_its_id_prefix() {
     let f = fixture();
     plant_container(&f, "user.slice", None);
     let got = sample(&f.roots);
@@ -414,15 +435,15 @@ fn a_libpod_scope_under_a_dwarf_is_not_sampled_twice() {
 
 #[test_id(twe7zdu)]
 #[test]
-fn nested_scopes_each_take_their_own_conmons_name_and_hand_scopes_own_theirs() {
+fn nested_scopes_each_take_their_own_cid_files_name() {
     let f = fixture();
     plant_container(&f, "user.slice/nested.slice", Some("testenv-x-unit"));
     let other = "bb".repeat(32);
     let dir = f.roots.cgroup.join(MANAGER).join("user.slice").join(format!("libpod-{other}.scope"));
     write(&dir.join("io.stat"), "8:16 rbytes=1 wbytes=2 rios=0 wios=0 dbytes=0 dios=0\n");
-    let args = ["conmon", "-c", other.as_str(), "-n", "testenv-y-unit"];
-    write(&f.roots.proc_dir.join("302/cmdline"), &args.iter().map(|a| format!("{a}\0")).collect::<String>());
-    write(&f.roots.proc_dir.join("303/cmdline"), "conmon\0-c\0cc\0");
+    write(&f.roots.tmp.join("testenv-y-unit.cid"), &format!("{other}\n"));
+    write(&f.roots.tmp.join("short.cid"), "cc");
+    write(&f.roots.tmp.join("unrelated.txt"), &other);
     plant_container(&f, &format!("app.slice/{SCOPE}"), None);
     let mut names: Vec<String> = sample(&f.roots).into_iter().filter(|s| s.kind == Kind::Container).map(|s| s.name).collect();
     names.sort();

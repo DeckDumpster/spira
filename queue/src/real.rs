@@ -1359,7 +1359,7 @@ impl Scripts for RealScripts {
             return Err(format!("{} is not set — set dwarf_build_base in the config document", bd::BASE_ENV));
         }
         let ceiling = spira_config::process::cfg_parse(bd::CEILING_ENV)?;
-        let mut lease = bd::lease_for(&bases, who, repo, ceiling).map_err(|e| format!("cannot lease a build directory under {base}: {e}"))?;
+        let mut lease = bd::lease_for(&bases, who, repo, ceiling, bd::HolderKind::Queue).map_err(|e| format!("cannot lease a build directory under {base}: {e}"))?;
         lease.notes.iter().for_each(|n| eprintln!("{n}"));
         eprintln!("build directory {} — {}", lease.dir().display(), lease.start());
         lease.note_root(wt);
@@ -2979,7 +2979,7 @@ mod tests {
         let (old, tip) = (d.path().join("old"), d.path().join("tip"));
         crate_tree(&old, "pub fn f() {}\n");
         crate_tree(&tip, "pub fn f() { let _ = 1; }\n");
-        let first = spira_config::build_dir::lease_for(std::slice::from_ref(&base), "hand-0", "spira", 1).unwrap();
+        let first = spira_config::build_dir::lease_for(std::slice::from_ref(&base), "hand-0", "spira", 1, spira_config::build_dir::HolderKind::Hand).unwrap();
         let slot = first.dir().to_path_buf();
         first.release();
         let path = std::env::var("PATH").unwrap();
@@ -3014,7 +3014,7 @@ mod tests {
     fn dropping_a_held_release_build_deletes_the_repositorys_surplus_folder_and_reaps_it() {
         let d = testkit::TempDir::new("queue-held-surplus");
         let bases = vec![d.path().join("base")];
-        let [held, other] = ["a", "b"].map(|w| spira_config::build_dir::lease_for(&bases, w, "spira", 2).unwrap());
+        let [held, other] = ["a", "b"].map(|w| spira_config::build_dir::lease_for(&bases, w, "spira", 2, spira_config::build_dir::HolderKind::Hand).unwrap());
         other.release();
         // A day whose newest lease is in the far future and held one folder.
         fs::write(bases[0].join("spira/peaks.json"), r#"{"version":1,"peaks":[{"at":"2999-01-01T00:00:00.000000000Z","live":1}]}"#).unwrap();
@@ -3065,7 +3065,7 @@ mod tests {
         let toml = spira_config::process::fixture_toml(&own, &[("SPIRA_DWARF_BUILD_BASE", base.to_str().unwrap()), ("SPIRA_DWARF_BUILD_FOLDERS_PER_REPO", "1")]);
         env[0] = ("SPIRA_TOML", Some(toml.display().to_string()));
         let _env = with_env(&env);
-        let _held = spira_config::build_dir::lease_for(std::slice::from_ref(&base), "hand-0", "spira", 1).unwrap();
+        let _held = spira_config::build_dir::lease_for(std::slice::from_ref(&base), "hand-0", "spira", 1, spira_config::build_dir::HolderKind::Hand).unwrap();
         // Read fresh: the process pins its first config, which is another test's.
         let err = spira_config::process::with_fresh(|| RealScripts { home }.build_release(d.path(), "hand-1", "spira").map(drop)).unwrap().expect_err("at the ceiling");
         assert!(err.contains("repo:spira already has 1 build folders leased") && err.contains("SPIRA_DWARF_BUILD_FOLDERS_PER_REPO"), "{err}");

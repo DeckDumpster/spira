@@ -337,6 +337,24 @@ fn cargo_log(b: &Box_) -> String {
     std::fs::read_to_string(&b.log).unwrap_or_default().trim().to_string()
 }
 
+#[test_id(tbhoa5h)]
+#[test]
+fn a_hand_lease_is_held_with_its_pids_cgroup_and_its_root_and_released_without_them() {
+    let b = setup("bdcli-holder");
+    let mut p = sleeper();
+    let (dir, _) = b.lease("hand-1", &p);
+    let bases = [b.base.clone()];
+    let cgroup = std::fs::read_to_string(format!("{}/{}/cgroup", system_paths::PROC, p.id())).unwrap();
+    let want = cgroup.lines().find_map(|l| l.strip_prefix("0::")).unwrap().trim_start_matches('/').to_string();
+    let held = spira_config::build_dir::held(&bases);
+    assert_eq!(
+        held,
+        [spira_config::build_dir::HeldLease { kind: spira_config::build_dir::HolderKind::Hand, who: "hand-1".into(), repo: "spira".into(), tree: b.tree.display().to_string(), dir, cgroup: want }]
+    );
+    release(&b, &mut p);
+    assert_eq!(spira_config::build_dir::held(&bases), []);
+}
+
 #[test_id(tvhsbzd)]
 #[test]
 fn a_release_cleans_a_crate_changed_during_the_lease_and_the_next_lease_trusts_the_record() {
@@ -945,7 +963,7 @@ fn a_release_drops_a_superseded_builds_outputs_and_leaves_cargo_every_reusable_u
     write("w/src/main.rs", "fn main() {\n    w::f()\n}\n");
     write("w/tests/it.rs", "#[test]\nfn t() {\n    w::f()\n}\n");
     let base = d.path().join("pool");
-    let lease = spira_config::build_dir::lease_for(std::slice::from_ref(&base), "sp-test", "spira", 1).unwrap();
+    let lease = spira_config::build_dir::lease_for(std::slice::from_ref(&base), "sp-test", "spira", 1, spira_config::build_dir::HolderKind::Hand).unwrap();
     let target = lease.dir().to_path_buf();
     let build = |extra: &[&str]| {
         let out = Command::new("cargo") // real cargo is the subject: only it names a unit's outputs and judges it fresh
@@ -1200,7 +1218,7 @@ fn the_reason_is_on_disk_before_a_workspace_clean_removes_anything() {
 #[test]
 fn a_folder_emptied_after_a_failed_lease_clean_still_names_the_failed_clean() {
     let b = setup("bdcli-gone-emptied");
-    let mut lease = spira_config::build_dir::lease_for(std::slice::from_ref(&b.base), "sp-test", "spira", 5).unwrap();
+    let mut lease = spira_config::build_dir::lease_for(std::slice::from_ref(&b.base), "sp-test", "spira", 5, spira_config::build_dir::HolderKind::Hand).unwrap();
     let d = lease.dir().to_path_buf();
     clean_tree(&b, &d);
     lease.empty_after_failed_clean();

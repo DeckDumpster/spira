@@ -1,19 +1,21 @@
 //! What each dwarf uses, read from its unit's cgroup: cumulative CPU, read and write bytes per
-//! disk, memory now and at peak, and the size of its worktree and build directory. Read-only:
-//! it reads `/sys/fs/cgroup`, `/proc` and `/sys/dev/block`, and writes nothing.
+//! disk, memory now and at peak, and the size of its worktree and build directory. It reads
+//! `/sys/fs/cgroup`, `/proc`, `/sys/dev/block` and the lease bases, and writes no content: a lease is
+//! probed with a lock it takes and drops.
 //!
 //! A dwarf is a transient unit (`spira-run-sentinel_2dcall-<rune>_2d<at>_2d<n>.service`, or a
 //! `spira-dwarf-*` unit started by name) in a slice of the user manager spira-runtime runs
-//! under. Its bead and build directory are read from the environment the dwarf exports to its
-//! children, and only the keys in [`ENV_KEYS`] are kept: the rest of an environ is never copied
-//! out of the read buffer. The rest of its identity is on disk where the dwarf put it: the rune
-//! in its unit name, its name in `<run>/dwarf-<rune name>-<bead>.name`, its worktree at
-//! `<run>/worktree/<bead>`, and the repo that worktree belongs to (the checkout its `.git`
-//! file points into, by directory name).
+//! under. Its bead, worktree and build directory are those of the build-directory lease its
+//! dwarf holds ([`spira_config::build_dir::held`]), found by the lease's cgroup being the unit's.
+//! The rest of its identity is on disk where the dwarf put it: the rune in its unit name, its
+//! name in `<run>/dwarf-<rune name>-<bead>.name`, and the repo its worktree belongs to (the
+//! checkout its `.git` file points into, by directory name).
 //!
-//! A hand build (a Concierge subagent's cargo in `<run>/worktree/<bead>-hand`) is not a unit.
-//! Its row is the cgroup of the processes whose working directory is a hand worktree: the
-//! session scope they run in, so the row is that whole scope's load.
+//! A hand build is a held lease taken by `spira-build-dir lease`. Its row is the cgroup the
+//! lease records for its holder, so the row is that whole scope's load. A container is named
+//! from the id file `testenv` has podman write when it creates it.
+//!
+//! No row is found through `/proc/<pid>`: where work started, it left a record.
 //!
 //! Disks are mapped at read time: an `io.stat` line names a whole disk by `MAJ:MIN`; the mount
 //! of that disk's filesystem root (from mountinfo, the partition walked up to its disk through
@@ -25,9 +27,6 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::units;
-
-/// The environment keys a dwarf exports to its children that say who it is and where it builds.
-pub const ENV_KEYS: [&str; 2] = ["BEAD_ID", "CARGO_TARGET_DIR"];
 
 /// The series `watch.dwarf_usage` pushes and `dwarves.sh usage bead` reads back, one name each.
 pub mod metric {
@@ -43,9 +42,6 @@ pub mod metric {
     pub const PREFIX: &str = "spira_dwarf_";
 }
 
-/// The suffix a hand-build worktree carries under `<run>/worktree/`.
-pub const HAND_SUFFIX: &str = "-hand";
-
 /// Where the sampler reads. [`Roots::live`] is the host; a test points each at a fixture tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Roots {
@@ -55,13 +51,24 @@ pub struct Roots {
     pub proc_dir: PathBuf,
     /// `/sys`.
     pub sys: PathBuf,
-    /// The harness run directory; hand worktrees are `<run_dir>/worktree/*-hand`.
+    /// The harness run directory, where a dwarf leaves its name file and its worktree.
     pub run_dir: PathBuf,
+    /// The build-directory lease bases.
+    pub bases: Vec<PathBuf>,
+    /// Where `testenv` writes a container's `<name>.cid`.
+    pub tmp: PathBuf,
 }
 
 impl Roots {
     pub fn live(run_dir: &Path) -> Roots {
-        Roots { cgroup: system_paths::SYS_FS_CGROUP.into(), proc_dir: system_paths::PROC.into(), sys: system_paths::SYS.into(), run_dir: run_dir.to_path_buf() }
+        Roots {
+            cgroup: system_paths::SYS_FS_CGROUP.into(),
+            proc_dir: system_paths::PROC.into(),
+            sys: system_paths::SYS.into(),
+            run_dir: run_dir.to_path_buf(),
+            bases: spira_config::build_dir::configured_bases(),
+            tmp: system_paths::TMP.into(),
+        }
     }
 }
 
@@ -230,21 +237,6 @@ pub fn mounted_disks(mountinfo: &Path, sys: &Path) -> Result<Vec<String>, String
     Ok(out.into_iter().collect())
 }
 
-/// The [`ENV_KEYS`] an environ (NUL-separated `K=V`) carries; every other key is dropped unread.
-pub fn env_of(environ: &[u8]) -> BTreeMap<String, String> {
-    environ
-        .split(|b| *b == 0)
-        .filter_map(|kv| {
-            let at = kv.iter().position(|b| *b == b'=')?;
-            let key = std::str::from_utf8(&kv[..at]).ok()?;
-            if !ENV_KEYS.contains(&key) || at + 1 == kv.len() {
-                return None;
-            }
-            Some((key.to_string(), String::from_utf8_lossy(&kv[at + 1..]).into_owned()))
-        })
-        .collect()
-}
-
 /// Bytes allocated on disk under `path` (what `du` counts), symlinks not followed; 0 for a
 /// path that does not exist.
 pub fn dir_bytes(path: &Path) -> u64 {
@@ -269,15 +261,23 @@ fn cgroup_of(text: &str) -> Option<String> {
 }
 
 /// The user manager's cgroup spira-runtime (or the CLI) runs under: its own cgroup up to the
-/// `user@<uid>.service` component, else that cgroup's parent.
+/// `user@<uid>.service` component, else that cgroup's parent. A process stays in one cgroup, so
+/// each `proc_dir`'s answer is read once.
 fn manager(roots: &Roots) -> Option<PathBuf> {
+    static KNOWN: std::sync::Mutex<BTreeMap<PathBuf, String>> = std::sync::Mutex::new(BTreeMap::new());
+    let mut known = KNOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(rel) = known.get(&roots.proc_dir) {
+        return Some(roots.cgroup.join(rel));
+    }
     let own = cgroup_of(&read(&roots.proc_dir.join("self/cgroup")))?;
     let parts: Vec<&str> = own.split('/').collect();
     let rel = match parts.iter().position(|c| c.starts_with("user@") && c.ends_with(".service")) {
         Some(i) => parts[..=i].join("/"),
         None => parts[..parts.len().saturating_sub(1)].join("/"),
     };
-    Some(roots.cgroup.join(rel))
+    let path = roots.cgroup.join(&rel);
+    known.insert(roots.proc_dir.clone(), rel);
+    Some(path)
 }
 
 /// Every pid in `dir` and the cgroups below it.
@@ -378,30 +378,60 @@ fn libpod_scopes(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Container id to name, from the `-c <id> -n <name>` of each conmon command line.
-fn conmon_names(proc_dir: &Path) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
-    let table = spira_config::procs::table_at(proc_dir, spira_config::procs::WINDOW);
-    for &pid in table.pids() {
-        let raw = table.cmdline(pid).unwrap_or_default();
-        let args: Vec<String> = raw.split(|b| *b == 0).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
-        if !args.first().is_some_and(|a| a.rsplit('/').next() == Some("conmon")) {
-            continue;
-        }
-        let after = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
-        if let (Some(id), Some(name)) = (after("-c"), after("-n")) {
-            out.insert(id, name);
-        }
-    }
-    out
+const CID_SUFFIX: &str = ".cid";
+
+/// Container id to name, from each `<name>.cid` in `dir`.
+fn cid_names(dir: &Path) -> BTreeMap<String, String> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return BTreeMap::new() };
+    rd.flatten()
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?.strip_suffix(CID_SUFFIX)?.to_string();
+            let id = read(&e.path()).trim().to_string();
+            (!name.is_empty() && !id.is_empty()).then_some((id, name))
+        })
+        .collect()
 }
 
-/// A hand scope's beads, worktrees and build directories, as its processes name them.
+/// A hand scope's beads, worktrees and build directories, from the leases held in it.
 type HandRow = (BTreeSet<String>, BTreeSet<String>, BTreeSet<String>);
 
-/// Every live dwarf, hand scope and podman container scope, sampled now.
+fn under(cgroup: &str, parent: &str) -> bool {
+    cgroup == parent || cgroup.strip_prefix(parent).is_some_and(|r| r.starts_with('/'))
+}
+
+/// Every live dwarf, hand scope and podman container scope, sampled now. At idle (no dwarf
+/// unit, no held lease, no libpod scope) it reads no file.
 pub fn sample(roots: &Roots) -> Vec<Sample> {
+    use spira_config::build_dir as bd;
     let Some(manager) = manager(roots) else { return vec![] };
+    let rel = |p: &Path| p.strip_prefix(&roots.cgroup).map_or_else(|_| p.display().to_string(), |r| r.display().to_string());
+
+    let mut slices: Vec<PathBuf> = std::fs::read_dir(&manager).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_dir() && basename(p).ends_with(".slice")).collect()).unwrap_or_default();
+    slices.sort();
+    let mut dwarf_dirs = vec![];
+    let mut scopes = vec![];
+    for slice in &slices {
+        if let Ok(rd) = std::fs::read_dir(slice) {
+            dwarf_dirs.extend(rd.flatten().map(|e| e.path()).filter(|p| p.is_dir() && units::is_dwarf_unit(&basename(p))));
+        }
+        libpod_scopes(slice, &mut scopes);
+    }
+    dwarf_dirs.sort();
+    let leases: Vec<bd::HeldLease> = bd::held(&roots.bases);
+    let dwarf_cgroups: Vec<String> = dwarf_dirs.iter().map(|d| rel(d)).collect();
+    let mut hands: BTreeMap<String, HandRow> = BTreeMap::new();
+    for l in leases.iter().filter(|l| l.kind == bd::HolderKind::Hand && !l.cgroup.is_empty() && !dwarf_cgroups.iter().any(|d| under(&l.cgroup, d))) {
+        if roots.cgroup.join(&l.cgroup).is_dir() {
+            let row = hands.entry(l.cgroup.clone()).or_default();
+            row.0.insert(l.who.clone());
+            row.1.extend(Some(l.tree.clone()).filter(|t| !t.is_empty()));
+            row.2.insert(l.dir.display().to_string());
+        }
+    }
+    if dwarf_dirs.is_empty() && hands.is_empty() && scopes.is_empty() {
+        return vec![];
+    }
+
     let mounted = disks(&read(&roots.proc_dir.join("self/mountinfo")), |mm| whole_disk(&roots.sys, mm));
     let named = |mm: &str| -> (String, String, String) {
         match mounted.get(mm) {
@@ -412,83 +442,38 @@ pub fn sample(roots: &Roots) -> Vec<Sample> {
             }
         }
     };
-    let rel = |p: &Path| p.strip_prefix(&roots.cgroup).map_or_else(|_| p.display().to_string(), |r| r.display().to_string());
 
-    let procs = spira_config::procs::table_at(&roots.proc_dir, spira_config::procs::WINDOW);
-    let mut dwarves = vec![];
-    let mut slices: Vec<PathBuf> = std::fs::read_dir(&manager).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_dir() && basename(p).ends_with(".slice")).collect()).unwrap_or_default();
-    slices.sort();
-    for slice in &slices {
-        let Ok(rd) = std::fs::read_dir(slice) else { continue };
-        let mut found: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir() && units::is_dwarf_unit(&basename(p))).collect();
-        found.sort();
-        for dir in found {
-            let unit = basename(&dir);
-            let mut env = BTreeMap::new();
-            for pid in pids(&dir) {
-                let raw = pid.parse().ok().and_then(|n| procs.environ(n)).unwrap_or_default();
-                for (k, v) in env_of(&raw) {
-                    env.entry(k).or_insert(v);
-                }
-            }
-            let get = |k: &str| env.get(k).cloned().unwrap_or_default();
-            let bead = get("BEAD_ID");
-            let worktree = if bead.is_empty() { String::new() } else { roots.run_dir.join("worktree").join(&bead).display().to_string() };
-            let mut build_dir = get("CARGO_TARGET_DIR");
-            if build_dir.is_empty() && !worktree.is_empty() && Path::new(&worktree).join("target").is_dir() {
-                build_dir = Path::new(&worktree).join("target").display().to_string();
-            }
-            let started_ms = units::parse_unit_name(&unit).filter(|(t, _)| t == units::DWARF_TASK).and_then(|(_, key)| key.rsplit('-').nth(1).and_then(|at| at.parse().ok()));
-            let mut s = Sample {
-                kind: Kind::Dwarf,
-                cgroup: rel(&dir),
-                rune: units::dwarf_rune(&unit).unwrap_or_default(),
-                name: dwarf_name(&roots.run_dir, &bead),
-                repo: repo_of(Path::new(&worktree)),
-                bead,
-                started_ms,
-                worktree_bytes: sized(&worktree),
-                build_dir_bytes: sized(&build_dir),
-                worktree,
-                build_dir,
-                unit,
-                ..Sample::default()
-            };
-            counters(&dir, &named, &mut s);
-            dwarves.push(s);
-        }
+    let mut out = vec![];
+    for dir in dwarf_dirs {
+        let unit = basename(&dir);
+        let cgroup = rel(&dir);
+        let lease = leases.iter().find(|l| l.kind == bd::HolderKind::Dwarf && under(&l.cgroup, &cgroup));
+        let bead = lease.map(|l| l.who.clone()).unwrap_or_default();
+        let worktree = lease.map(|l| l.tree.clone()).unwrap_or_default();
+        let build_dir = lease.map(|l| l.dir.display().to_string()).unwrap_or_default();
+        let started_ms = units::parse_unit_name(&unit).filter(|(t, _)| t == units::DWARF_TASK).and_then(|(_, key)| key.rsplit('-').nth(1).and_then(|at| at.parse().ok()));
+        let mut s = Sample {
+            kind: Kind::Dwarf,
+            cgroup,
+            rune: units::dwarf_rune(&unit).unwrap_or_default(),
+            name: dwarf_name(&roots.run_dir, &bead),
+            repo: repo_of(Path::new(&worktree)),
+            bead,
+            started_ms,
+            worktree_bytes: sized(&worktree),
+            build_dir_bytes: sized(&build_dir),
+            worktree,
+            build_dir,
+            unit,
+            ..Sample::default()
+        };
+        counters(&dir, &named, &mut s);
+        out.push(s);
     }
-
-    // Hand builds: processes whose working directory is a `<run>/worktree/*-hand` tree, by the
-    // cgroup they run in.
-    let hand_root = roots.run_dir.join("worktree");
-    let mut hands: BTreeMap<String, HandRow> = BTreeMap::new();
-    {
-        for &pid in procs.pids() {
-            let dir = roots.proc_dir.join(pid.to_string());
-            let Ok(cwd) = std::fs::read_link(dir.join("cwd")) else { continue };
-            let Ok(under) = cwd.strip_prefix(&hand_root) else { continue };
-            let Some(top) = under.components().next().map(|c| c.as_os_str().to_string_lossy().into_owned()) else { continue };
-            let Some(bead) = top.strip_suffix(HAND_SUFFIX) else { continue };
-            let Some(cg) = cgroup_of(&procs.cgroup(pid).unwrap_or_default()) else { continue };
-            if dwarves.iter().any(|d| cg == d.cgroup || cg.starts_with(&format!("{}/", d.cgroup))) {
-                continue;
-            }
-            let row = hands.entry(cg).or_default();
-            row.0.insert(bead.to_string());
-            row.1.insert(hand_root.join(&top).display().to_string());
-            let target = env_of(&procs.environ(pid).unwrap_or_default()).remove("CARGO_TARGET_DIR");
-            row.2.extend(target);
-        }
-    }
-    let mut out = dwarves;
-    for (cg, (beads, trees, mut targets)) in hands {
-        if targets.is_empty() {
-            targets.extend(trees.iter().map(|t| Path::new(t).join("target")).filter(|t| t.is_dir()).map(|t| t.display().to_string()));
-        }
+    for (cg, (beads, trees, dirs)) in hands {
         let dir = roots.cgroup.join(&cg);
         let join = |set: &BTreeSet<String>| set.iter().cloned().collect::<Vec<_>>().join(",");
-        let (worktree, build_dir) = (join(&trees), join(&targets));
+        let (worktree, build_dir) = (join(&trees), join(&dirs));
         let mut s = Sample {
             kind: Kind::Hand,
             unit: basename(&dir),
@@ -506,15 +491,11 @@ pub fn sample(roots: &Roots) -> Vec<Sample> {
         out.push(s);
     }
     let owned: Vec<String> = out.iter().map(|s| s.cgroup.clone()).collect();
-    let mut scopes = vec![];
-    for slice in &slices {
-        libpod_scopes(slice, &mut scopes);
-    }
     if !scopes.is_empty() {
-        let names = conmon_names(&roots.proc_dir);
+        let names = cid_names(&roots.tmp);
         for dir in scopes {
             let cg = rel(&dir);
-            if owned.iter().any(|o| cg == *o || cg.starts_with(&format!("{o}/"))) {
+            if owned.iter().any(|o| under(&cg, o)) {
                 continue;
             }
             let unit = basename(&dir);

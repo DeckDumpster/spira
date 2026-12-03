@@ -709,6 +709,11 @@ impl Driver<'_> {
         self.host.owner_dir().join(format!("{name}.owner"))
     }
 
+    /// The file podman writes the container's id into, where the usage sampler names its scope from.
+    fn cid_file(&self, name: &str) -> PathBuf {
+        self.host.owner_dir().join(format!("{name}.cid"))
+    }
+
     /// True when `target` is this process or an ancestor of it.
     fn caller_or_ancestor(&self, target: u32) -> bool {
         let mut pid = self.host.pid();
@@ -1014,11 +1019,16 @@ impl Driver<'_> {
             ));
             return 1;
         }
+        // podman refuses a cidfile that exists.
+        let cid = self.cid_file(&name);
+        self.host.remove(&cid);
         let run: Vec<String> = [
             s("run"),
             s("-d"),
             s("--name"),
             name.clone(),
+            s("--cidfile"),
+            cid.display().to_string(),
             s("--systemd=true"),
             // THE CALLER'S LOGINUID IS NOT THE CONTAINER'S BUSINESS. podman 4.x (the EC2 round
             // image's) hands the container the loginuid of whoever ran it — 0 under an ssh
@@ -1195,6 +1205,7 @@ impl Driver<'_> {
         // A failed teardown keeps the owner file, so an orphan sweep can still find both.
         if !self.pq(&["container", "exists", &name]) {
             self.host.remove(&owner);
+            self.host.remove(&self.cid_file(&name));
         }
         if let Some(base) = volumes_of.as_deref().or(volumes.then_some(name.as_str())) {
             self.pq(&["volume", "rm", &format!("{base}-cargo-reg")]);

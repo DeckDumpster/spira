@@ -108,6 +108,7 @@ pub struct Lease {
     unreadable: Option<String>,
     tree: Option<String>,
     toolchain: Option<String>,
+    holder: HolderRecord,
     started: SystemTime,
     /// What the lease-time clean did; None until the caller says.
     cleaned: Option<LeaseState>,
@@ -179,6 +180,25 @@ impl Lease {
     pub fn note_root(&mut self, root: &Path) {
         self.tree = head_tree(root);
         self.toolchain = toolchain_of(root);
+        self.note_tree_path(root);
+    }
+
+    /// Say which tree the holder builds, in the holder sidecar, without reading the tree.
+    pub fn note_tree_path(&mut self, root: &Path) {
+        self.holder.tree = root.display().to_string();
+        write_holder(&self.dir, &self.holder);
+    }
+
+    /// Say the holder is process `pid`: its cgroup is the one the sidecar names.
+    pub fn note_holder_pid(&mut self, pid: i32) {
+        let cgroup = cgroup_of_pid(&pid.to_string());
+        self.note_holder_cgroup(&cgroup);
+    }
+
+    /// Say the holder runs in `cgroup` (a path under the cgroup2 mount, without its leading `/`).
+    pub fn note_holder_cgroup(&mut self, cgroup: &str) {
+        self.holder.cgroup = cgroup.trim_start_matches('/').to_string();
+        write_holder(&self.dir, &self.holder);
     }
 
     /// Trim the directory ([`trim`]), release it to idle, recording now as its last use so
@@ -198,7 +218,8 @@ impl Lease {
     fn release_stamped(self) -> Released {
         let trimmed = trim(&self.dir, self.started, SystemTime::now());
         write_record(&self.dir, &FolderRecord::new(&self.repo, self.tree.clone(), self.toolchain.clone(), SystemTime::now()));
-        let Lease { lock, bases, repo, .. } = self;
+        let Lease { lock, bases, repo, dir, .. } = self;
+        let _ = std::fs::remove_file(side(&dir, "holder"));
         let _ = lock.0.set_len(0);
         // Unlocked first: the folder just released is one of those the cut counts as idle.
         drop(lock);
@@ -561,6 +582,81 @@ impl std::fmt::Display for LeaseReport {
     }
 }
 
+/// What kind of holder a lease is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HolderKind {
+    Dwarf,
+    Gate,
+    Queue,
+    Hand,
+}
+
+/// What `<n>.holder` says about the live lease on folder `<n>`: removed at release.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+struct HolderRecord {
+    kind: HolderKind,
+    /// The holder's cgroup path under the cgroup2 mount, without its leading `/`.
+    cgroup: String,
+    /// The tree the holder builds; empty until it says.
+    tree: String,
+}
+
+/// The cgroup `/proc/<pid>/cgroup` names (the v2 `0::` line), without its leading `/`; empty when unreadable.
+fn cgroup_of_pid(pid: &str) -> String {
+    let text = std::fs::read_to_string(Path::new(system_paths::PROC).join(pid).join("cgroup")).unwrap_or_default();
+    text.lines().find_map(|l| l.strip_prefix("0::")).map(|p| p.trim().trim_start_matches('/').to_string()).unwrap_or_default()
+}
+
+fn write_holder(dir: &Path, holder: &HolderRecord) {
+    let (path, tmp) = (side(dir, "holder"), side(dir, "holder.tmp"));
+    let written = serde_json::to_vec(holder).map_err(std::io::Error::other).and_then(|b| std::fs::write(&tmp, b)).and_then(|()| std::fs::rename(&tmp, &path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
+/// A lease some process holds now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldLease {
+    pub kind: HolderKind,
+    pub who: String,
+    pub repo: String,
+    /// The tree the holder builds; empty until it says.
+    pub tree: String,
+    pub dir: PathBuf,
+    pub cgroup: String,
+}
+
+/// Every lease held now under `bases`, found by the non-blocking probe a lease uses on each
+/// folder's lock; a folder's lock and holder files are read only when it is held. A held folder
+/// with no readable holder file is not listed.
+pub fn held(bases: &[PathBuf]) -> Vec<HeldLease> {
+    let mut out = Vec::new();
+    for base in bases {
+        for repo_dir in repo_dirs(base) {
+            let Some(repo) = repo_dir.file_name().and_then(|n| n.to_str()).map(str::to_string) else { continue };
+            let numbers = slots(&repo_dir);
+            if numbers.is_empty() {
+                continue;
+            }
+            // The allocation lock keeps this probe's own lock from reading as a deletion to a lease.
+            let Ok(_alloc) = alloc_lock(std::slice::from_ref(base), &repo) else { continue };
+            let leased: Vec<PathBuf> = numbers.iter().map(|n| repo_dir.join(n.to_string())).filter(|d| try_lock(d).is_none()).collect();
+            for dir in leased {
+                let Ok(bytes) = std::fs::read(side(&dir, "holder")) else { continue };
+                let Ok(rec) = serde_json::from_slice::<HolderRecord>(&bytes) else { continue };
+                let who = holder_of(&dir);
+                if who.is_empty() {
+                    continue;
+                }
+                out.push(HeldLease { kind: rec.kind, who, repo: repo.clone(), tree: rec.tree, dir, cgroup: rec.cgroup });
+            }
+        }
+    }
+    out
+}
+
 /// The one [`FolderRecord`] version this build reads and writes.
 pub const RECORD_VERSION: u32 = 1;
 
@@ -769,7 +865,7 @@ impl From<std::io::Error> for LeaseError {
 /// on the base holding the fewest folders (the first listed on a tie). Refused when `ceiling` of
 /// the repository's folders are leased. Never waits for a live folder and never touches another
 /// repository's.
-pub fn lease_for(bases: &[PathBuf], who: &str, repo: &str, ceiling: usize) -> Result<Lease, LeaseError> {
+pub fn lease_for(bases: &[PathBuf], who: &str, repo: &str, ceiling: usize, kind: HolderKind) -> Result<Lease, LeaseError> {
     if !valid_repo(repo) {
         return Err(LeaseError::BadRepository(repo.to_string()));
     }
@@ -803,7 +899,7 @@ pub fn lease_for(bases: &[PathBuf], who: &str, repo: &str, ceiling: usize) -> Re
     claim(&mut lock, who);
     notes.extend(record_peak(bases, repo, leased + 1, SystemTime::now()));
     drop(alloc);
-    Ok(Lease { notes, ..take(bases, dir, repo, lock)? })
+    Ok(Lease { notes, ..take(bases, dir, repo, lock, kind)? })
 }
 
 /// The repositories under `bases` holding at least `ceiling` leased folders: those
@@ -854,7 +950,7 @@ pub enum Refused {
 /// Lease the one named folder `dir` (`<base>/<repo>/<n>` under a configured base): waits at
 /// most `wait` for a live holder that is `owner`, naming it on stderr; any other holder is refused at once.
 /// The lease is a warm one unless the folder's record could not be trusted.
-pub fn lease_dir(bases: &[PathBuf], dir: &Path, who: &str, owner: &str, wait: std::time::Duration) -> std::io::Result<Result<Lease, Refused>> {
+pub fn lease_dir(bases: &[PathBuf], dir: &Path, who: &str, kind: HolderKind, owner: &str, wait: std::time::Duration) -> std::io::Result<Result<Lease, Refused>> {
     let repository = || {
         slot_number(dir.file_name()?.to_str()?)?;
         let repo_dir = dir.parent()?;
@@ -893,7 +989,7 @@ pub fn lease_dir(bases: &[PathBuf], dir: &Path, who: &str, owner: &str, wait: st
         }
         std::thread::sleep(std::time::Duration::from_millis(100).min(wait));
     };
-    let mut lease = take(bases, dir.to_path_buf(), repo, lock)?;
+    let mut lease = take(bases, dir.to_path_buf(), repo, lock, kind)?;
     notes.iter().for_each(|n| eprintln!("{n}"));
     // The caller named the folder for what it holds: warm unless that had to be emptied.
     lease.reused = lease.unreadable.is_none();
@@ -941,7 +1037,7 @@ fn claim(lock: &mut SlotLock, who: &str) {
     let _ = lock.0.write_all(who.as_bytes());
 }
 
-fn take(bases: &[PathBuf], dir: PathBuf, repo: &str, lock: SlotLock) -> std::io::Result<Lease> {
+fn take(bases: &[PathBuf], dir: PathBuf, repo: &str, lock: SlotLock, kind: HolderKind) -> std::io::Result<Lease> {
     reap_in_background(bases);
     std::fs::create_dir_all(&dir)?;
     let _ = std::fs::remove_file(side(&dir, "gate"));
@@ -960,7 +1056,9 @@ fn take(bases: &[PathBuf], dir: PathBuf, repo: &str, lock: SlotLock) -> std::io:
     }
     // Written at once, so a holder that never releases still leaves a true repository.
     write_record(&dir, &FolderRecord::new(repo, None, None, SystemTime::now()));
-    Ok(Lease { dir, repo: repo.to_string(), lock, reused, unreadable, tree: None, toolchain: None, started: SystemTime::now(), cleaned: None, bases: bases.to_vec(), notes: Vec::new() })
+    let holder = HolderRecord { kind, cgroup: cgroup_of_pid("self"), tree: String::new() };
+    write_holder(&dir, &holder);
+    Ok(Lease { dir, repo: repo.to_string(), lock, reused, unreadable, tree: None, toolchain: None, holder, started: SystemTime::now(), cleaned: None, bases: bases.to_vec(), notes: Vec::new() })
 }
 
 /// The `n` of every flat `dir.<n>.lock` directly under `base`.
@@ -1641,11 +1739,11 @@ mod tests {
 
     /// A lease of the one repository most tests build, under a ceiling none of them reaches.
     fn lease(bases: &[PathBuf], who: &str) -> Result<Lease, LeaseError> {
-        lease_for(bases, who, "spira", 64)
+        lease_for(bases, who, "spira", 64, HolderKind::Hand)
     }
 
     fn lease_in(bases: &[PathBuf], who: &str, repo: &str) -> Lease {
-        lease_for(bases, who, repo, 64).unwrap()
+        lease_for(bases, who, repo, 64, HolderKind::Hand).unwrap()
     }
 
     fn set_last_used(dir: &Path, secs: u64) {
@@ -1832,6 +1930,35 @@ mod tests {
         assert!(a.dir().join("debug/deps/liba.rlib").exists(), "the live directory is untouched under budget pressure");
     }
 
+    #[test_id(tdcauzu)]
+    #[test]
+    fn a_lease_writes_its_holder_and_a_release_removes_it() {
+        let d = testkit::TempDir::new("bdir-holder");
+        let bases = vec![d.path().join("base")];
+        let mut l = lease_for(&bases, "sp-abc", "spira", 64, HolderKind::Dwarf).unwrap();
+        let tree = d.path().join("tree");
+        l.note_tree_path(&tree);
+        let dir = l.dir().to_path_buf();
+        let own = cgroup_of_pid("self");
+        let want = HolderRecord { kind: HolderKind::Dwarf, cgroup: own.clone(), tree: tree.display().to_string() };
+        assert_eq!(serde_json::from_slice::<HolderRecord>(&std::fs::read(side(&dir, "holder")).unwrap()).unwrap(), want);
+        assert_eq!(held(&bases), [HeldLease { kind: HolderKind::Dwarf, who: "sp-abc".into(), repo: "spira".into(), tree: want.tree.clone(), dir: dir.clone(), cgroup: own }]);
+        l.release();
+        assert!(!side(&dir, "holder").exists());
+        assert_eq!(held(&bases), []);
+    }
+
+    #[test_id(t8mixdo)]
+    #[test]
+    fn a_lease_names_the_cgroup_of_the_pid_it_is_held_for() {
+        let d = testkit::TempDir::new("bdir-holder-pid");
+        let bases = vec![d.path().join("base")];
+        let mut l = lease_for(&bases, "hand-1", "spira", 64, HolderKind::Hand).unwrap();
+        l.note_holder_pid(std::process::id() as i32);
+        let rec: HolderRecord = serde_json::from_slice(&std::fs::read(side(l.dir(), "holder")).unwrap()).unwrap();
+        assert_eq!((rec.kind, rec.cgroup), (HolderKind::Hand, cgroup_of_pid("self")));
+    }
+
     #[test_id(t53fx6v)]
     #[test]
     fn lease_dir_takes_an_idle_named_slot_and_a_released_one_is_lockable_again() {
@@ -1840,11 +1967,11 @@ mod tests {
         let first = lease(&bases, "builder").unwrap();
         let dir = first.dir().to_path_buf();
         first.release();
-        let got = lease_dir(&bases, &dir, "gate", "builder", std::time::Duration::ZERO).unwrap().expect("idle slot is leased");
+        let got = lease_dir(&bases, &dir, "gate", HolderKind::Gate, "builder", std::time::Duration::ZERO).unwrap().expect("idle slot is leased");
         assert_eq!(got.dir(), dir);
         assert!(got.reused);
         got.release();
-        assert!(lease_dir(&bases, &dir, "gate", "builder", std::time::Duration::ZERO).unwrap().is_ok());
+        assert!(lease_dir(&bases, &dir, "gate", HolderKind::Gate, "builder", std::time::Duration::ZERO).unwrap().is_ok());
     }
 
     /// Run `f` while a forked child, not yet exec'd, shares every open file description.
@@ -1877,7 +2004,7 @@ mod tests {
         let dir = l.dir().to_path_buf();
         beside_a_forked_child(|| {
             give_up(l);
-            lease_dir(&bases, &dir, "probe", "", std::time::Duration::ZERO).unwrap().map(drop)
+            lease_dir(&bases, &dir, "probe", HolderKind::Gate, "", std::time::Duration::ZERO).unwrap().map(drop)
         })
     }
 
@@ -1919,11 +2046,11 @@ mod tests {
         let bases = vec![d.path().join("base")];
         let held = lease(&bases, "builder").unwrap();
         let dir = held.dir().to_path_buf();
-        assert!(lease_dir(&bases, &dir, "gate", "builder", std::time::Duration::ZERO).unwrap().is_err());
-        assert!(lease_dir(&bases, &dir, "gate", "builder", std::time::Duration::from_millis(150)).unwrap().is_err(), "held for the whole wait");
+        assert!(lease_dir(&bases, &dir, "gate", HolderKind::Gate, "builder", std::time::Duration::ZERO).unwrap().is_err());
+        assert!(lease_dir(&bases, &dir, "gate", HolderKind::Gate, "builder", std::time::Duration::from_millis(150)).unwrap().is_err(), "held for the whole wait");
         let waiter = {
             let (b, d) = (bases.clone(), dir.clone());
-            std::thread::spawn(move || lease_dir(&b, &d, "gate", "builder", std::time::Duration::from_secs(10)).unwrap().is_ok())
+            std::thread::spawn(move || lease_dir(&b, &d, "gate", HolderKind::Gate, "builder", std::time::Duration::from_secs(10)).unwrap().is_ok())
         };
         held.release();
         assert!(waiter.join().unwrap(), "the waiter took the slot once its holder released");
@@ -1982,7 +2109,7 @@ mod tests {
             if !blocked {
                 assert_eq!(std::fs::read_to_string(side(&dir, "gate")).unwrap(), "sp-a");
             }
-            assert!(lease_dir(&bases, &dir, "gate", "", std::time::Duration::ZERO).unwrap().is_ok(), "the slot is released");
+            assert!(lease_dir(&bases, &dir, "gate", HolderKind::Gate, "", std::time::Duration::ZERO).unwrap().is_ok(), "the slot is released");
         }
     }
 
@@ -1994,7 +2121,7 @@ mod tests {
         let held = lease(&bases, "sp-b").unwrap();
         let (b, dir) = (bases.clone(), held.dir().to_path_buf());
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || tx.send(lease_dir(&b, &dir, "gate", "sp-a", std::time::Duration::from_secs(3600)).unwrap().err()));
+        std::thread::spawn(move || tx.send(lease_dir(&b, &dir, "gate", HolderKind::Gate, "sp-a", std::time::Duration::from_secs(3600)).unwrap().err()));
         // clock-safe: the cap only bounds a wait for the refusal, which arrives at once
         let refused = rx.recv_timeout(std::time::Duration::from_secs(30)).expect("a slot another session holds is refused without waiting");
         assert_eq!(refused, Some(Refused::Held { holder: "sp-b".into() }));
@@ -2021,7 +2148,7 @@ mod tests {
         let bases = vec![d.path().join("base")];
         let held = lease(&bases, "sp-other").unwrap();
         let dir = held.dir().to_path_buf();
-        let why = |p: &Path| lease_dir(&bases, p, "gate", "", std::time::Duration::ZERO).unwrap().err();
+        let why = |p: &Path| lease_dir(&bases, p, "gate", HolderKind::Gate, "", std::time::Duration::ZERO).unwrap().err();
         assert_eq!(why(&dir), Some(Refused::Held { holder: "sp-other".into() }));
         assert_eq!(why(&bases[0].join("spira/99")), Some(Refused::Gone));
         assert_eq!(why(&d.path().join("elsewhere/spira/1")), Some(Refused::NotASlot));
@@ -2036,7 +2163,7 @@ mod tests {
         let l = lease(&bases, "builder").unwrap();
         let dir = l.dir().to_path_buf();
         l.release();
-        let none = |p: &Path| lease_dir(&bases, p, "gate", "", std::time::Duration::ZERO).unwrap().is_err();
+        let none = |p: &Path| lease_dir(&bases, p, "gate", HolderKind::Gate, "", std::time::Duration::ZERO).unwrap().is_err();
         let outside = d.path().join("elsewhere/spira/1");
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(d.path().join("elsewhere/spira/1.lock"), "").unwrap();
@@ -2599,13 +2726,13 @@ mod tests {
     fn a_lease_past_the_ceiling_is_refused_naming_the_repository_and_the_key_while_another_repository_leases() {
         let d = testkit::TempDir::new("bdir-ceiling");
         let bases = vec![d.path().join("base")];
-        let _held = [lease_for(&bases, "a1", "A", 2).unwrap(), lease_for(&bases, "a2", "A", 2).unwrap()];
-        let refused = lease_for(&bases, "a3", "A", 2).unwrap_err();
+        let _held = [lease_for(&bases, "a1", "A", 2, HolderKind::Hand).unwrap(), lease_for(&bases, "a2", "A", 2, HolderKind::Hand).unwrap()];
+        let refused = lease_for(&bases, "a3", "A", 2, HolderKind::Hand).unwrap_err();
         assert!(matches!(refused, LeaseError::Ceiling { ceiling: 2, .. }), "{refused:?}");
         let text = refused.to_string();
         assert_eq!(text, "repo:A already has 2 build folders leased, the most builds that can run at once (SPIRA_DWARF_BUILD_FOLDERS_PER_REPO)");
         assert!(!bases[0].join("A/3.lock").exists(), "a refusal makes no folder");
-        assert!(lease_for(&bases, "b1", "B", 2).is_ok());
+        assert!(lease_for(&bases, "b1", "B", 2, HolderKind::Hand).is_ok());
     }
 
     #[test_id(ttf8e5h)]
@@ -2613,9 +2740,9 @@ mod tests {
     fn a_repository_whose_folders_builders_and_gates_hold_to_the_ceiling_is_full_until_one_is_released() {
         let d = testkit::TempDir::new("bdir-full");
         let bases = vec![d.path().join("base"), d.path().join("absent")];
-        let _builder = lease_for(&bases, "sp-b", "spira", 2).unwrap();
-        let gate = lease_for(&bases, "gate sp-g.1", "spira", 2).unwrap();
-        let _other = lease_for(&bases, "sp-o", "other", 2).unwrap();
+        let _builder = lease_for(&bases, "sp-b", "spira", 2, HolderKind::Hand).unwrap();
+        let gate = lease_for(&bases, "gate sp-g.1", "spira", 2, HolderKind::Hand).unwrap();
+        let _other = lease_for(&bases, "sp-o", "other", 2, HolderKind::Hand).unwrap();
         assert_eq!(full_repositories(&bases, 2).unwrap(), ["spira"]);
         gate.release();
         assert!(full_repositories(&bases, 2).unwrap().is_empty());
@@ -2642,9 +2769,9 @@ mod tests {
     fn a_folder_released_or_left_by_a_dead_holder_does_not_count_against_the_ceiling() {
         let d = testkit::TempDir::new("bdir-ceiling-idle");
         let bases = vec![d.path().join("base")];
-        lease_for(&bases, "a1", "A", 1).unwrap().release();
-        drop(lease_for(&bases, "a2", "A", 1).unwrap());
-        assert_eq!(lease_for(&bases, "a3", "A", 1).unwrap().dir(), bases[0].join("A/1"));
+        lease_for(&bases, "a1", "A", 1, HolderKind::Hand).unwrap().release();
+        drop(lease_for(&bases, "a2", "A", 1, HolderKind::Hand).unwrap());
+        assert_eq!(lease_for(&bases, "a3", "A", 1, HolderKind::Hand).unwrap().dir(), bases[0].join("A/1"));
     }
 
     #[test_id(tpus68s)]
@@ -2712,7 +2839,7 @@ mod tests {
         let d = testkit::TempDir::new("bdir-bad-name");
         let bases = vec![d.path().join("base")];
         for name in ["", "a/b", ".hidden", ".."] {
-            let refused = lease_for(&bases, "a", name, 64).unwrap_err();
+            let refused = lease_for(&bases, "a", name, 64, HolderKind::Hand).unwrap_err();
             assert!(matches!(&refused, LeaseError::BadRepository(r) if r == name), "{name:?}: {refused:?}");
             assert!(refused.to_string().contains(&format!("{name:?}")), "{refused}");
         }
@@ -2798,7 +2925,7 @@ mod tests {
         let old = base.join("dir.1");
         std::fs::create_dir_all(&old).unwrap();
         std::fs::write(side(&old, "lock"), "").unwrap();
-        let take = |p: &Path| lease_dir(&bases, p, "gate", "", std::time::Duration::ZERO).unwrap().map(drop);
+        let take = |p: &Path| lease_dir(&bases, p, "gate", HolderKind::Gate, "", std::time::Duration::ZERO).unwrap().map(drop);
         assert_eq!(take(&base.join("spira/1")), Ok(()));
         assert_eq!(take(&old), Err(Refused::NotASlot));
     }
@@ -2816,7 +2943,7 @@ mod tests {
                     let (bases, start) = (&bases, &start);
                     s.spawn(move || {
                         start.wait();
-                        lease_for(bases, &format!("sp-{i}"), "spira", CEILING)
+                        lease_for(bases, &format!("sp-{i}"), "spira", CEILING, HolderKind::Hand)
                     })
                 }).collect();
                 asked.into_iter().map(|t| t.join().unwrap()).collect()
@@ -2908,7 +3035,7 @@ mod tests {
         fill(&a.dir().join("x"), 1);
         assert!(evict_idle_in(&bases, 0, &ten, &empty_proc(d.path())).is_empty());
         assert!(a.dir().join("x").exists());
-        assert!(lease_for(&bases, "b1", "B", 64).is_ok());
+        assert!(lease_for(&bases, "b1", "B", 64, HolderKind::Hand).is_ok());
     }
 
     fn folders_of(base: &Path, repo: &str) -> Vec<u64> {
@@ -2954,7 +3081,7 @@ mod tests {
             set_last_used(dir, secs);
         }
         write_peaks(&base, "A", &[("2999-01-01T00:00:00.000000000Z", 2)]);
-        lease_dir(&bases, &a[2], "gate", "", std::time::Duration::ZERO).unwrap().unwrap().release();
+        lease_dir(&bases, &a[2], "gate", HolderKind::Gate, "", std::time::Duration::ZERO).unwrap().unwrap().release();
         assert_eq!(folders_of(&base, "A"), [1, 3]);
     }
 
@@ -2978,7 +3105,7 @@ mod tests {
                 Some(t) => std::fs::write(base.join("A/peaks.json"), t).unwrap(),
                 None => std::fs::remove_file(base.join("A/peaks.json")).unwrap(),
             }
-            lease_dir(&bases, &a[0], "gate", "", std::time::Duration::ZERO).unwrap().unwrap().release();
+            lease_dir(&bases, &a[0], "gate", HolderKind::Gate, "", std::time::Duration::ZERO).unwrap().unwrap().release();
             let want: &[u64] = if name == "sound" { &[1] } else { &[1, 2] };
             assert_eq!(folders_of(&base, "A"), want, "{name}");
         }
@@ -3136,7 +3263,7 @@ mod tests {
         let a = idle_folders(&bases, "A", 1);
         let b = idle_folders(&bases, "B", 2);
         let c = idle_folders(&bases, "C", 2);
-        let live = lease_dir(&bases, &b[0], "b-live", "", std::time::Duration::ZERO).unwrap().unwrap();
+        let live = lease_dir(&bases, &b[0], "b-live", HolderKind::Gate, "", std::time::Duration::ZERO).unwrap().unwrap();
         let registered = ["home", "A"].map(String::from);
         let mut gone = evict_unregistered(&bases, "home", &registered).unwrap();
         gone.sort_by(|x, y| x.dir.cmp(&y.dir));
@@ -3186,7 +3313,7 @@ mod tests {
         held.0.set_len(0).unwrap();
         let waiter = {
             let (b, dir) = (bases.clone(), a[0].clone());
-            std::thread::spawn(move || lease_dir(&b, &dir, "gate", "builder", std::time::Duration::from_secs(10)).unwrap().map(drop))
+            std::thread::spawn(move || lease_dir(&b, &dir, "gate", HolderKind::Gate, "builder", std::time::Duration::from_secs(10)).unwrap().map(drop))
         };
         assert!(discard(&a[0], held));
         drop(alloc);
@@ -3222,7 +3349,7 @@ mod tests {
         write_peaks(&base, "A", &[("2000-01-01T00:00:00.000000000Z", 1)]);
         let builder = lease_in(&bases, "sp-a", "A");
         assert_eq!(builder.dir(), a[1]);
-        let _gate = lease_dir(&bases, &a[0], "gate", "", std::time::Duration::ZERO).unwrap().unwrap();
+        let _gate = lease_dir(&bases, &a[0], "gate", HolderKind::Gate, "", std::time::Duration::ZERO).unwrap().unwrap();
         builder.release_reserved("sp-a").1.unwrap();
         assert_eq!(folders_of(&base, "A"), [1, 2], "two were leased at once");
     }

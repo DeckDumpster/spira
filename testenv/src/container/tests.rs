@@ -1060,6 +1060,8 @@ fn up_boots_with_the_label_limit_and_volumes_and_records_its_caller() {
             "-d",
             "--name",
             "n1",
+            "--cidfile",
+            "tmp/n1.cid",
             "--systemd=true",
             "--cap-add",
             "AUDIT_CONTROL",
@@ -1441,6 +1443,21 @@ fn the_owner_or_its_descendant_tears_down_and_releases_the_owner_file() {
         assert!(f.called(&["stop", "c"]) && f.called(&["rm", "c"]));
         assert!(!f.is_file(Path::new("tmp/c.owner")));
     }
+}
+
+#[test_id(tnve7sg)]
+#[test]
+fn up_clears_a_stale_cid_file_and_down_removes_the_cid_file_with_the_owner() {
+    let f = Fake::new();
+    booting(&f);
+    f.file("tmp/n1.cid", "stale\n");
+    let c = conf("h");
+    assert_eq!(Driver { host: &f, conf: &c }.cmd_up(&args(&["--name", "n1", "--checkout", "wt"])), 0);
+    assert!(!f.is_file(Path::new("tmp/n1.cid")), "podman refuses a cidfile that exists");
+    f.file("tmp/n1.cid", "id\n");
+    f.when(&["container", "exists"], 1, "");
+    assert_eq!(down(&f, &["--name", "n1"]), 0);
+    assert!(!f.is_file(Path::new("tmp/n1.cid")));
 }
 
 #[test_id(thuwxto)]

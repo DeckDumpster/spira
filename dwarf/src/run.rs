@@ -1672,13 +1672,14 @@ impl<'a> Run<'a> {
                 return Err(Abort::Harness(format!("{} is not set — a building dwarf has no build directory; set dwarf_build_base in the config document", bd::BASE_ENV)));
             }
             let ceiling = spira_config::process::cfg_parse(bd::CEILING_ENV).map_err(Abort::Harness)?;
-            let mut lease = bd::lease_for(&bases, &self.s.bead, &self.s.repo_name, ceiling).map_err(|e| {
+            let mut lease = bd::lease_for(&bases, &self.s.bead, &self.s.repo_name, ceiling, bd::HolderKind::Dwarf).map_err(|e| {
                 let why = format!("cannot lease a build directory under {}: {e}", self.conf.s(bd::BASE_ENV));
                 match e {
                     bd::LeaseError::Ceiling { .. } => Abort::LeaseRefused(why),
                     bd::LeaseError::BadRepository(_) | bd::LeaseError::Io(_) => Abort::Harness(why),
                 }
             })?;
+            lease.note_tree_path(work);
             for note in &lease.notes {
                 self.log(&format!("{f}: {note}"));
             }

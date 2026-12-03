@@ -12,7 +12,7 @@ use spira_runtime::tasks::e::watch_testenv_cap;
 /// `sample`, the one process's own `self/cgroup` and `self/mountinfo`. Not a walk of `/proc`.
 const OWN_FILE_READS: u64 = 16;
 
-/// A fixture cgroup tree holding the one podman scope that makes `sample` look up conmon names.
+/// A fixture cgroup tree holding the one podman scope that makes `sample` look up container names.
 fn cgroup_with_a_scope(root: &std::path::Path) {
     let own = std::fs::read_to_string(format!("{}/self/cgroup", system_paths::PROC)).unwrap();
     let own = own.lines().last().unwrap().rsplit(':').next().unwrap().trim_start_matches('/').to_string();
@@ -40,7 +40,7 @@ fn every_walker_after_the_first_reads_the_shared_process_table_not_proc() {
     let _env = testkit::env(&[("SPIRA_TOML", toml.to_str()), ("SPIRA_HOME", Some(&home)), ("SPIRA_RELEASE", None), ("SPIRA_LOAD_FENCE_COMMS", Some("no-such-comm"))]);
     let cgroup = t.path().join("cgroup");
     cgroup_with_a_scope(&cgroup);
-    let roots = Roots { cgroup, sys: t.path().join("sys"), ..Roots::live(t.path()) };
+    let roots = Roots { cgroup, sys: t.path().join("sys"), bases: vec![t.path().join("builds")], tmp: t.path().join("tmp"), ..Roots::live(t.path()) };
     let carry = tower::Carry::default();
     spira_config::process::with_fresh(|| {
         let first = reads(|| {
