@@ -210,6 +210,8 @@ pub struct TaskStatus {
     pub runs_by_wake: BTreeMap<String, u64>,
     /// Runs the engine's sweep began, with no `store.changed` having named the row's reads, that went on to admit an act: the work a swallowed wake-up left behind.
     pub sweep_found: u64,
+    /// The task's own refusal of its resolved config, which leaves it inert.
+    pub refused: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -743,6 +745,7 @@ impl Engine {
                     in_flight: self.pending.keys().filter(|k| self.owners.get(*k) == Some(&r.name)).cloned().collect(),
                     runs_by_wake: t.map(|t| t.runs_by_wake.clone()).unwrap_or_default(),
                     sweep_found: t.map_or(0, |t| t.sweep_found),
+                    refused: r.refused.clone(),
                 }
             })
             .collect();
@@ -2148,6 +2151,14 @@ mod tests {
         }
         e.run_until_idle().unwrap();
         std::mem::take(&mut heard.lock().unwrap())
+    }
+
+    #[test_id(trsd6ki)]
+    #[test]
+    fn a_registration_built_with_a_refusal_shows_it_in_status_and_one_without_shows_none() {
+        let status = |reg: Registration| Engine::open(MemJournal::new(), Arc::new(VirtualClock::new(0)), vec![reg], 1).unwrap().status().tasks[0].refused.clone();
+        assert_eq!(status(Registration::new("a", Heard(Default::default())).with_refused(Some("x".into()))), Some("x".into()));
+        assert_eq!(status(Registration::new("a", Heard(Default::default()))), None);
     }
 
     #[test_id(tkplgbw)]

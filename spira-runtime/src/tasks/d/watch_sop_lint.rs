@@ -202,7 +202,8 @@ impl WatchSopLint {
     }
 
     pub fn registration(self) -> Registration {
-        Registration::new(NAME, self)
+        let refused = self.config.as_ref().err().cloned();
+        Registration::new(NAME, self).with_refused(refused)
     }
 }
 

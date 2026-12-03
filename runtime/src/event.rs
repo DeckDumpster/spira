@@ -496,6 +496,8 @@ pub struct Registration {
     /// under one key. `None` keeps the whole carry.
     pub rows: Option<RowCodec>,
     pub wake: Option<Wake>,
+    /// Why the task's own config check refused the resolved values; the task then runs inert.
+    pub refused: Option<String>,
 }
 
 /// A task's carry as keyed rows. `split` names the irreducible facts of a carry body, one row
@@ -515,7 +517,7 @@ impl Registration {
     /// In `Act` on the `Work` plane; a service takes the mode of every task from its configured
     /// table and the plane from its task row.
     pub fn new(name: &str, handler: impl Handler + 'static) -> Self {
-        Registration { name: name.into(), handler: Box::new(handler), mode: Mode::Act, plane: Plane::Work, signal_effects: vec![], effects: vec![], rows: None, wake: None }
+        Registration { name: name.into(), handler: Box::new(handler), mode: Mode::Act, plane: Plane::Work, signal_effects: vec![], effects: vec![], rows: None, wake: None, refused: None }
     }
 
     pub fn with_mode(mut self, mode: Mode) -> Self {
@@ -546,6 +548,11 @@ impl Registration {
 
     pub fn with_wake(mut self, wake: Wake) -> Self {
         self.wake = Some(wake);
+        self
+    }
+
+    pub fn with_refused(mut self, refused: Option<String>) -> Self {
+        self.refused = refused;
         self
     }
 
