@@ -876,7 +876,7 @@ fn is_failing_line(l: &str) -> bool {
 
 fn is_pytest_failed_line(l: &str) -> bool {
     l.strip_prefix("FAILED ").is_some_and(|rest| {
-        rest.split_once(" - ").map_or(rest, |(id, _)| id).contains("::")
+        rest.split_once(" - ").map_or(rest, |(id, _)| id).trim().contains("::")
     })
 }
 
@@ -1002,7 +1002,7 @@ fn failure_excerpt(log: &str) -> Vec<String> {
         out.push(redact_line(lines[i]));
         last = Some(i);
     }
-    if matches.is_empty() && !lines.iter().any(|l| is_pytest_failed_line(l)) {
+    if matches.is_empty() {
         out.clear();
     }
     out

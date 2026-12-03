@@ -645,6 +645,39 @@ fn check_status_red_evidence_keeps_a_pytest_failed_line_behind_the_match_cap() {
     assert!(ev.contains(&failed.to_string()), "{ev:?}");
 }
 
+#[test_id(tex2c4s)]
+#[test]
+fn check_status_unread_line_redacts_and_cuts_gh_stderr() {
+    const LOGS: &[&str] = &["api", "repos/{owner}/{repo}/actions/jobs/11/logs"];
+    let gh = two_job_gh(STATUS_LIST, &run_row("completed", "failure", 1));
+    gh.answers.borrow_mut().retain(|(argv, ..)| argv.as_slice() != RUN_JOBS);
+    gh.on(RUN_JOBS, 0, r#"{"jobs":[{"id":11,"name":"gate","conclusion":"failure","steps":[{"name":"Run CI","conclusion":"failure"}]}]}"#);
+    let err = format!("\n\nauth failed token=hunter2hunter2 {}\nsecond line\n", "x".repeat(300));
+    gh.on_err(LOGS, 1, "", &err);
+    let (lines, ..) = observed(check_status, &gh, &Finished::new());
+    let unread = lines.iter().find(|l| l.starts_with("step-log-unread:")).expect("no unread line");
+    assert!(unread.contains("(gh exit 1: auth failed token=***"), "{unread}");
+    assert!(!unread.contains("hunter2") && !unread.contains("second line"), "{unread}");
+    assert!(unread.len() < "step-log-unread: gate / Run CI (gh exit 1: )".len() + 201, "{unread}");
+}
+
+#[test_id(t2f8yyi)]
+#[test]
+fn check_status_red_evidence_keeps_every_pytest_failed_line_in_order() {
+    let a = "FAILED tests/test_a.py::test_one - ValueError: x";
+    let b = "FAILED tests/test_b.py::test_two";
+    let mut log = String::new();
+    for i in 0..70 {
+        log.push_str(&format!("    assert x{i} == y{i}\n"));
+    }
+    log.push_str(&format!("{a}\n{b}\nFAILED: not a pytest id\n"));
+    let ev = red_gate_evidence(&log);
+    let at = |l: &str| ev.iter().position(|e| e == l);
+    assert!(at(a).is_some() && at(b) > at(a), "{ev:?}");
+    let only = red_gate_evidence(&format!("collected 2 items\n{a}\n"));
+    assert!(only.contains(&a.to_string()), "{only:?}");
+}
+
 #[test_id(tbntg07)]
 #[test]
 fn check_status_red_with_no_failing_lines_says_so_and_carries_the_log_tail() {
