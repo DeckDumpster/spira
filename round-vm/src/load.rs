@@ -1,6 +1,6 @@
 //! What else the host was running while a round ran. A round capped on wall clock can be
-//! slow because the box was busy with work it does not own; this samples the host's cgroups for the
-//! length of a run and says so, so the red is read as the box's and not the beads'.
+//! slow because the box was busy with work it does not own; this samples the host's cgroups for
+//! the length of a run and says so, so the red is read as the box's and not the beads'.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -93,7 +93,7 @@ pub struct Sampler {
     first_total: Option<u64>,
     last_total: u64,
     vm: Option<(u64, u64)>,
-    units: BTreeMap<String, (u64, u64)>,
+    units: BTreeMap<PathBuf, (String, u64, u64)>,
 }
 
 impl Sampler {
@@ -130,7 +130,8 @@ impl Sampler {
         let vm_dir = self.cgroup_root.join(&self.vm_scope);
         for (name, dir) in self.unit_dirs().into_iter().filter(|(_, d)| *d != vm_dir) {
             let Some(now) = usage_usec(&dir) else { continue };
-            self.units.entry(name).or_insert((if first { now } else { 0 }, now)).1 = now;
+            let seen = self.units.entry(dir).or_insert((name, if first { now } else { 0 }, now));
+            seen.2 = now;
         }
     }
 
@@ -140,7 +141,11 @@ impl Sampler {
             r.vm_found = true;
             r.round = now.saturating_sub(base);
         }
-        r.others = self.units.iter().map(|(n, (b, l))| (n.clone(), l.saturating_sub(*b))).filter(|(_, u)| *u > 0).collect();
+        let mut by_name: BTreeMap<&str, u64> = BTreeMap::new();
+        for (name, base, last) in self.units.values() {
+            *by_name.entry(name).or_default() += last.saturating_sub(*base);
+        }
+        r.others = by_name.into_iter().filter(|(_, u)| *u > 0).map(|(n, u)| (n.to_string(), u)).collect();
         r.others.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         r
     }
@@ -303,6 +308,24 @@ mod tests {
         assert_eq!(r.others, vec![("app-build.scope".to_string(), 30 * SECOND)]);
     }
 
+    #[test_id(tm3d9zr)]
+    #[test]
+    fn same_named_units_under_two_users_are_added_not_overwritten() {
+        let d = TempDir::new("load-twins");
+        let h = Host::new(&d);
+        let app = |uid: u32| format!("user.slice/user-{uid}.slice/user@{uid}.service/app.slice/dbus.service");
+        h.total_usec(0);
+        h.unit(&app(1000), 10 * SECOND);
+        h.unit(&app(1001), 500 * SECOND);
+        let mut s = h.sampler(VM);
+        s.sample();
+        h.total_usec(100 * SECOND);
+        h.unit(&app(1000), 20 * SECOND);
+        h.unit(&app(1001), 505 * SECOND);
+        s.sample();
+        assert_eq!(s.report().others, vec![("dbus.service".to_string(), 15 * SECOND)]);
+    }
+
     #[test_id(tr6w1ph)]
     #[test]
     fn a_sample_reads_only_the_fixtures_files() {
@@ -317,7 +340,7 @@ mod tests {
         let before = runtime::ports::thread_read_calls().expect("syscr is readable");
         s.sample();
         let reads = runtime::ports::read_calls_since(before).unwrap();
-        let files = 4;
-        assert!(reads <= files * 2, "{reads} reads for {files} files");
+        let (files, reads_per_file) = (4, 2);
+        assert_eq!(reads, files * reads_per_file, "proc_stat, the VM scope and two units, each read and then read to EOF");
     }
 }
