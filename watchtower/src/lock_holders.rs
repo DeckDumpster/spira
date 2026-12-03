@@ -90,16 +90,9 @@ fn record_of(lock: &Path) -> Option<(u32, String)> {
         return Some((pid, "gate".into()));
     }
     let text = fs::read_to_string(lock).ok()?;
-    let mut pid = None;
-    let mut verb = String::new();
-    for f in text.split_whitespace() {
-        match f.split_once('=') {
-            Some(("pid", v)) => pid = v.parse().ok(),
-            Some(("verb", v)) => verb = v.to_string(),
-            _ => {}
-        }
-    }
-    Some((pid?, verb))
+    let rest = text.trim().strip_prefix("pid=")?;
+    let (pid, verb) = rest.split_once(" verb=").unwrap_or((rest, ""));
+    Some((pid.parse().ok()?, verb.to_string()))
 }
 
 /// Each of `locks` that is held now, with the record its locker wrote. A lock nobody holds
@@ -246,5 +239,19 @@ mod tests {
         assert_eq!(hs.len(), 1);
         assert_eq!((hs[0].pid, hs[0].who.as_str()), (Some(std::process::id()), "gate-x"));
         assert!(!hs[0].suspect());
+    }
+
+    #[test_id(tui30ff)]
+    #[test]
+    fn a_tree_lock_is_named_from_its_dot_holder_file_and_a_dead_pid_is_a_suspect() {
+        let (_d, run) = run_dir("wt-lock-holders-tree");
+        fs::create_dir_all(run.join("worktree")).unwrap();
+        let lock = run.join("worktree/.gate.r.k.lock");
+        let _a = hold(&lock, "");
+        fs::write(run.join("worktree/.gate.r.k.lock.holder"), format!("{} 1\n", i32::MAX)).unwrap();
+        let hs = holders(&lock_files(&run, &run.join("queue")));
+        assert_eq!(hs.len(), 1);
+        assert_eq!(hs[0].pid, Some(i32::MAX as u32));
+        assert!(hs[0].suspect());
     }
 }
