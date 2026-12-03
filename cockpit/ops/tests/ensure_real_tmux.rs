@@ -60,7 +60,7 @@ fn a_second_ensure_over_a_real_tmux_makes_one_read_and_no_writes() {
         spira_conf: None,
         runtime_dir: None,
     };
-    let layout = Layout { tmux: Tmux::with_bin(wrapper.to_str().unwrap()), conf };
+    let layout = Layout { tmux: Tmux::with_bin(wrapper.to_str().unwrap()), conf, pane_facts: None };
     let me = std::env::current_exe().unwrap();
     layout.ensure(&me, &me).expect("first ensure");
     let moved = dir.join("cockpit.moved");

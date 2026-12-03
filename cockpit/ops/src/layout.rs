@@ -577,6 +577,13 @@ pub fn now_epoch() -> i64 {
 pub struct Layout {
     pub tmux: Tmux,
     pub conf: Conf,
+    /// Fixed pane facts that stand in for the /proc readers; `None` reads the host.
+    pub pane_facts: Option<PaneFacts>,
+}
+
+pub struct PaneFacts {
+    pub roles: std::collections::HashMap<i32, Role>,
+    pub health_stale: bool,
 }
 
 impl Layout {
@@ -1038,8 +1045,14 @@ impl Layout {
         }
 
         let mail_exe = self.mail_exe();
-        let role_of = |pid: i32| pane_role(pid, mail_exe.as_deref());
-        let health_stale = |pid: i32| self.health_needs_restart(pid);
+        let role_of = |pid: i32| match &self.pane_facts {
+            Some(f) => f.roles.get(&pid).copied(),
+            None => pane_role(pid, mail_exe.as_deref()),
+        };
+        let health_stale = |pid: i32| match &self.pane_facts {
+            Some(f) => f.health_stale,
+            None => self.health_needs_restart(pid),
+        };
         let facts = HealthFacts {
             mail_wanted: self.conf.mail_cmd.is_some(),
             role_of: &role_of,
@@ -1442,6 +1455,9 @@ mod tests {
         ensure_over(name, rows, idle_secs, None, |f| f)
     }
 
+    const SESS_PID: u32 = 4001;
+    const HEALTH_PID: u32 = 4002;
+
     /// `ensure_calls` with the mail client set to `mail`, and `script` adding what the fake
     /// tmux answers beyond the snapshot.
     fn ensure_over(
@@ -1451,27 +1467,31 @@ mod tests {
         mail: Option<&str>,
         script: impl FnOnce(FakeTmux) -> FakeTmux,
     ) -> Vec<String> {
+        let facts = PaneFacts { roles: [(HEALTH_PID as i32, Role::Health)].into(), health_stale: false };
+        ensure_with_facts(name, rows, idle_secs, mail, script, facts)
+    }
+
+    fn ensure_with_facts(
+        name: &str,
+        rows: impl Fn(u32, u32) -> Vec<String>,
+        idle_secs: i64,
+        mail: Option<&str>,
+        script: impl FnOnce(FakeTmux) -> FakeTmux,
+        pane_facts: PaneFacts,
+    ) -> Vec<String> {
         let dir = testkit::TempDir::new(name);
-        let script_path = dir.join("health.sh");
-        fs::write(&script_path, "sleep 30\n").unwrap();
-        let mut health = std::process::Command::new("sh").arg(&script_path).spawn().unwrap();
-        let mut sess = std::process::Command::new("sleep").arg("30").spawn().unwrap();
         // A server that already has every change hook.
         let hooks: String = cockpit_hooks::HOOKS.iter().map(|(h, _)| format!("{h}[0] {}\n", cockpit_hooks::command(Path::new(TEST_RUN)))).collect();
-        let fixture = format!("{}\n{HOOKS_MARK}\n{hooks}", rows(sess.id(), health.id()).join("\n"));
+        let fixture = format!("{}\n{HOOKS_MARK}\n{hooks}", rows(SESS_PID, HEALTH_PID).join("\n"));
         let fake = script(FakeTmux::new(&dir).answer("list-panes -a", &fixture));
         let mut conf = conf_with("", "");
         conf.run = PathBuf::from(TEST_RUN);
         conf.clipboard_on = true;
         conf.idle_secs = idle_secs;
         conf.mail_cmd = mail.map(str::to_string);
-        let layout = Layout { tmux: fake.tmux(), conf };
+        let layout = Layout { tmux: fake.tmux(), conf, pane_facts: Some(pane_facts) };
         let me = std::env::current_exe().unwrap();
         let out = layout.ensure(&me, &me);
-        for c in [&mut health, &mut sess] {
-            let _ = c.kill();
-            let _ = c.wait();
-        }
         assert_eq!(out, Ok(String::new()));
         fake.calls()
     }
@@ -1481,6 +1501,17 @@ mod tests {
             snapshot_row("@1", "cockpit:0", "", "%1", sess, "1", 24),
             snapshot_row("@1", "cockpit:0", "health", "%2", health, "0", 24),
         ]
+    }
+
+    #[test_id(t3l0jpk)]
+    #[test]
+    fn ensure_takes_the_health_verdict_from_the_injected_pane_facts() {
+        let gone = PaneFacts { roles: Default::default(), health_stale: false };
+        let stale = PaneFacts { roles: [(HEALTH_PID as i32, Role::Health)].into(), health_stale: true };
+        for (name, facts) in [("layout-facts-no-role", gone), ("layout-facts-stale", stale)] {
+            let calls = ensure_with_facts(name, healthy_fixture, 0, None, |f| f, facts);
+            assert!(calls.len() > 1, "{name}: the repair path reads tmux again: {calls:?}");
+        }
     }
 
     #[test_id(tpt7ba1)]
@@ -1574,7 +1605,7 @@ mod tests {
         conf.run = dir.path().to_path_buf();
         conf.cwd = "work".into();
         conf.mail_cmd = Some("fakemail".into());
-        Layout { tmux: fake.tmux(), conf }.up("cockpit:0").unwrap();
+        Layout { tmux: fake.tmux(), conf, pane_facts: None }.up("cockpit:0").unwrap();
         assert_eq!(
             pane_writes(&fake.calls()),
             [
@@ -1590,7 +1621,7 @@ mod tests {
         let fake = FakeTmux::new(&bare).answer("#{@cockpit} #{pane_id}", "%1\n").answer("-d -h -f", "%2\n");
         let mut conf = conf_with("", "");
         conf.run = bare.path().to_path_buf();
-        Layout { tmux: fake.tmux(), conf }.up("cockpit:0").unwrap();
+        Layout { tmux: fake.tmux(), conf, pane_facts: None }.up("cockpit:0").unwrap();
         let writes = pane_writes(&fake.calls());
         assert_eq!(writes.len(), 2, "no mail client, no mail pane: {writes:?}");
         assert!(writes.iter().all(|w| !w.contains(" -v ") && !w.contains("mail")), "{writes:?}");
@@ -1656,7 +1687,7 @@ mod tests {
         conf.run = dir.path().to_path_buf();
         fs::write(conf.down_marker(), "").unwrap();
         let me = std::env::current_exe().unwrap();
-        Layout { tmux: fake.tmux(), conf }.ensure(&me, &me).unwrap();
+        Layout { tmux: fake.tmux(), conf, pane_facts: None }.ensure(&me, &me).unwrap();
         assert_eq!(fake.calls()[1..], [format!("set-hook -g session-renamed {want}"), format!("set-hook -gw window-layout-changed {want}")]);
         assert!(cockpit_hooks::stamp(dir.path()).is_file(), "the fake runs no hook, so only ensure can have touched it");
     }
@@ -1776,7 +1807,7 @@ mod tests {
         let bin = dir.join("bin");
         fs::create_dir_all(&bin).unwrap();
         let mut pane = std::process::Command::new("sleep").arg("30").spawn().unwrap();
-        let layout = Layout { tmux: FakeTmux::new(&dir).tmux(), conf: conf_with(dir.path().to_str().unwrap(), "") };
+        let layout = Layout { tmux: FakeTmux::new(&dir).tmux(), conf: conf_with(dir.path().to_str().unwrap(), ""), pane_facts: None };
         let hour = std::time::Duration::from_secs(3600);
         let write = |name: &str, mtime: SystemTime| fs::File::create(bin.join(name)).unwrap().set_modified(mtime).unwrap();
 
@@ -1805,7 +1836,7 @@ mod tests {
             .answer("#{pane_pid}", &format!("health {}\n", pane.id()));
         let mut conf = conf_with(dir.path().to_str().unwrap(), "");
         conf.run = dir.path().to_path_buf();
-        let layout = Layout { tmux: fake.tmux(), conf };
+        let layout = Layout { tmux: fake.tmux(), conf, pane_facts: None };
         let hour = std::time::Duration::from_secs(3600);
         let write = |name: &str, mtime: SystemTime| fs::File::create(bin.join(name)).unwrap().set_modified(mtime).unwrap();
         write("health", SystemTime::now() - hour);
