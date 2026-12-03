@@ -476,20 +476,21 @@ pub fn run_hours_seeing(f: &Fixture, names: &[&'static str], late: (&[&'static s
     run_hours_waking(f, names, late, until, false, between);
 }
 
-/// `wakes`: family a runs as the service runs it, on what it reads and no period (the engine sweeps and the declared files are polled); every other row keeps the timer its own tick arms.
+/// `wakes`: families a and g run as the service runs them, on what it reads and no period (the engine sweeps and the declared files are polled); every other row keeps the timer its own tick arms.
 pub fn run_hours_waking(f: &Fixture, names: &[&'static str], late: (&[&'static str], u64), until: &[u64], wakes: bool, between: &mut dyn FnMut(u64, Vec<runtime::journal::Turn>)) {
     let mut sim = Sim::new(1);
     if wakes {
         sim.with_wakes();
     }
-    let family_a: Vec<&str> = spira_runtime::tasks::a::TASKS.iter().map(|t| t.name).collect();
+    let waking: Vec<&str> = spira_runtime::tasks::a::TASKS.iter().chain(spira_runtime::tasks::g::TASKS).map(|t| t.name).collect();
+    let every: Vec<&'static str> = names.iter().chain(late.0).copied().collect();
     for mut r in registrations(&spira_runtime::Settings::load().expect("settings")) {
-        if wakes && !family_a.contains(&r.name.as_str()) {
+        let g_row_not_under_test = spira_runtime::tasks::g::TASKS.iter().any(|t| t.name == r.name) && !r.effects.iter().any(|e| every.contains(e));
+        if wakes && (!waking.contains(&r.name.as_str()) || g_row_not_under_test) {
             r.wake = None;
         }
         sim.add_workflow(r);
     }
-    let every: Vec<&'static str> = names.iter().chain(late.0).copied().collect();
     sim.set_effects(doubles(f, &every));
     for t in tasks::all().filter(|t| t.effects.iter().any(|e| every.contains(e))) {
         let (_, stream, kind) = (t.boot)();
