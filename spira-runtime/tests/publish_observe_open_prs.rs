@@ -1,8 +1,9 @@
 //! `publish.observe` asks the forge for a repository's open publish PRs only when the decision can
-//! use the answer: its own target, so the process environment it edits is its own.
+//! use the answer. A target of its own: the test edits the process environment.
 
 #[macro_use]
 extern crate spira_test_id;
+use spira_runtime::tasks::a::publish::edge;
 
 fn sh(dir: &std::path::Path, args: &[&str]) {
     let out = std::process::Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap();
@@ -55,7 +56,7 @@ fn an_observe_asks_the_forge_for_open_prs_only_of_the_repo_whose_head_is_ahead_o
     let calls = dir.join("gh-calls");
     let bin = dir.join("bin");
     std::fs::create_dir(&bin).unwrap();
-    testkit::write_exe(bin.join("gh"), &format!("#!/bin/sh\necho \"$@\" >> {}\n", calls.display()));
+    testkit::write_exe(bin.join("gh"), &format!("#!/bin/sh\necho \"$PWD: $@\" >> {}\n", calls.display()));
     let gh = text(&bin.join("gh"));
 
     let sock = dir.join("lc.sock");
@@ -68,10 +69,20 @@ fn an_observe_asks_the_forge_for_open_prs_only_of_the_repo_whose_head_is_ahead_o
     let home = spira_config::process::fixture_home();
     let _env = testkit::env(&[("SPIRA_TOML", Some(&text(&toml))), ("SPIRA_HOME", Some(&text(&home))), ("SPIRA_RUN", Some(&run_s)), ("SPIRA_REPO_MAP", None), ("SPIRA_HOME_REPO", None)]);
 
-    let e = spira_runtime::Effects { world: spira_runtime::world::World { run_dir: run.clone(), repo_map: map_path.clone(), home_repo: "nowhere".into(), lc_socket: sock.clone(), ..Default::default() }, ..Default::default() };
+    let e = spira_runtime::Effects { world: spira_runtime::world::World { run_dir: run.clone(), queue_dir: dir.join("queue"), repo_map: map_path.clone(), home_repo: "nowhere".into(), lc_socket: sock.clone(), ..Default::default() }, ..Default::default() };
     let spec = runtime::EffectSpec::probe("publish.observe", "", 1000);
-    spira_config::process::with_fresh(|| spira_runtime::tasks::a::publish::edge::observe(&e, "", &spec)).unwrap().expect("the observe answers");
-    let asked = std::fs::read_to_string(&calls).unwrap_or_default();
-    let lists: Vec<&str> = asked.lines().filter(|l| l.starts_with("pr list")).collect();
-    assert_eq!(lists.len(), 1, "one repo has anything to settle: {asked}");
+    spira_config::process::with_fresh(|| edge::observe(&e, "", &spec)).unwrap().expect("the observe answers");
+    let lists = || -> Vec<String> {
+        let asked = std::fs::read_to_string(&calls).unwrap_or_default();
+        asked.lines().filter(|l| l.contains(": pr list")).map(|l| l.split(": ").next().unwrap().to_string()).collect()
+    };
+    let at = |name: &str| text(&dir.join(name));
+    assert_eq!(lists(), [at("ahead")], "only the repo whose head the forge lacks is asked");
+
+    let queue = e.world.queue_dir.join("settled");
+    std::fs::create_dir_all(&queue).unwrap();
+    std::fs::write(queue.join("publish"), "pr=7\nhead=h\nbranch=spira/publish/1\n").unwrap();
+    spira_config::scoped_stop::pause_repo(&run, "ahead", &["publish".to_string()], "test", "held", "released", 1).unwrap();
+    spira_config::process::with_fresh(|| edge::observe(&e, "", &spec)).unwrap().expect("the second observe answers");
+    assert_eq!(lists(), [at("ahead"), at("settled")], "a record is asked about at the forge; a stopped lane is not");
 }
