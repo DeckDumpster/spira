@@ -1388,7 +1388,9 @@ impl Engine {
         let Some(ran) = crate::units::UnitRan::from_event_kind(&ev.kind) else { return };
         let now = self.clock.now_ms();
         for t in self.ticking.values_mut().filter(|t| t.wake.units.contains(&ran.handle.name)) {
-            t.arm(now);
+            if let Some(delay) = t.wake.delivery.delay_ms() {
+                t.arm(now, delay);
+            }
         }
     }
 
