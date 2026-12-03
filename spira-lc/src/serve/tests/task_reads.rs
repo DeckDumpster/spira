@@ -30,7 +30,11 @@ impl Rig {
     }
 
     fn call(&self, task: Option<&str>) {
-        let req = super::Request { argv: vec!["list".into()], stdin: None, caller: Default::default(), task: task.map(str::to_string), request_id: None };
+        self.call_verb(task, "list");
+    }
+
+    fn call_verb(&self, task: Option<&str>, verb: &str) {
+        let req = super::Request { argv: vec![verb.into()], stdin: None, caller: Default::default(), task: task.map(str::to_string), request_id: None };
         let now = std::time::Instant::now();
         super::call_request(req, super::Peer { pid: None, uid: None }, &self.door, now, now);
     }
@@ -55,9 +59,10 @@ fn a_tasks_first_read_of_a_prefix_is_written_to_its_set_and_a_repeat_writes_noth
 
 #[test_id(t8cwq2e)]
 #[test]
-fn a_request_with_no_task_or_from_the_stores_own_watch_writes_nothing() {
+fn a_request_with_no_task_or_from_the_stores_own_watch_or_the_journal_writes_nothing() {
     let rig = Rig::new(&["lifecycle/sp-1"]);
     rig.call(None);
     rig.call(Some("store-watch"));
+    rig.call_verb(Some("t"), "journal");
     assert_eq!(rig.store.contract().list(&["task-reads/"], &state_store::Selector::Everything).unwrap().0.len(), 0);
 }

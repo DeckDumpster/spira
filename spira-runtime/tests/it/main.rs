@@ -125,6 +125,7 @@ mod unit_ran_routing;
 mod untallied_starts;
 mod view_parity;
 mod world_claim_count;
+mod world_task_reads;
 mod world_supersede;
 mod watcher_bead_sweep;
 mod watcher_asks;

@@ -90,3 +90,44 @@ pub(crate) fn run() -> (i32, String) {
         Err(e) => (2, format!("task-reads: cannot tell: {e}")),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use state_store::{Config, Contract, MemBackend, Ports};
+
+    fn store() -> Store<MemBackend> {
+        let clock = runtime::ports::VirtualClock::new(1_000);
+        Store::new(Contract::open(MemBackend::new(), Ports::virtual_clock(&clock), Config { min_lock_ttl_ms: 1_000 }).unwrap(), 1_000)
+    }
+
+    fn p(s: &[&str]) -> Vec<String> {
+        s.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test_id(tp5ye1u)]
+    #[test]
+    fn a_later_prefix_joins_the_tasks_set_and_the_whole_answer_pages_with_names_that_need_escaping() {
+        let (store, reads) = (store(), TaskReads::default());
+        reads.note(&store, "a/b%c", &p(&["lifecycle/"])).unwrap();
+        reads.note(&store, "a/b%c", &p(&["planning/"])).unwrap();
+        for n in 0..230 {
+            reads.note(&store, &format!("t{n:03}"), &p(&["asks/"])).unwrap();
+        }
+        let (code, out) = answer(&store);
+        assert_eq!(code, 0, "{out}");
+        let all: BTreeMap<String, Vec<String>> = serde_json::from_str(&out).unwrap();
+        assert_eq!(all.len(), 231);
+        assert_eq!(all["a/b%c"], ["lifecycle/", "planning/"], "the second prefix joined the first");
+    }
+
+    #[test_id(t2nfa9j)]
+    #[test]
+    fn a_name_the_runtime_sends_that_is_no_row_and_the_journal_are_not_recorded() {
+        assert!(recorded("claim-count", "list"));
+        assert!(!recorded("claim-count", "journal"));
+        assert!(!recorded("store-watch", "list"));
+        assert!(!recorded("", "list"));
+    }
+}
+
