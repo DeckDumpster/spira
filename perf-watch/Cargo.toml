@@ -17,7 +17,7 @@ required-features = ["integration"]
 [features]
 integration = ["spira-otel/integration", "testkit/integration", "spira-test-id/integration"]
 [dependencies]
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 spira-otel = { path = "../spira-otel" }
 
 [dev-dependencies]

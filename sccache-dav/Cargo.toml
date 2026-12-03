@@ -22,7 +22,7 @@ integration = ["spira-config/integration", "spira-otel/integration", "testkit/in
 # single-purpose server on this box. No tower-http, no templating: the whole surface this
 # program needs is PROPFIND/MKCOL/GET/PUT/DELETE over one directory tree.
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "io-util", "signal", "time"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "test-util", "time"] }
 spira-config = { path = "../spira-config" }
 spira-otel = { path = "../spira-otel" }
 # RFC 7231 (IMF-fixdate) formatting for D:getlastmodified — the exact shape opendal's webdav
@@ -32,4 +32,4 @@ httpdate = "1"
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }
 testkit = { path = "../testkit" }
-tokio = { version = "1", features = ["io-util", "time"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "test-util", "time"] }

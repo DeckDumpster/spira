@@ -50,7 +50,7 @@ test-bins = ["spira-config"]
 integration = ["runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "state-store/integration", "system-paths/integration", "testkit/integration", "spira-test-id/integration", "bead/integration", "spira-pub/integration", "spira-lint/integration"]
 [dependencies]
 system-paths = { path = "../system-paths" }
-sha2 = "0.10"
+sha2 = { version = "0.10", features = ["compress"] }
 toml = "0.8"
 rustc-demangle = "0.1"
 serde = { version = "1", features = ["derive"] }

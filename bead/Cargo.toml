@@ -35,7 +35,7 @@ system-paths = { path = "../system-paths" }
 spira-otel = { path = "../spira-otel" }
 regex = "1"
 serde_json = { version = "1", features = ["preserve_order"] }
-sha2 = "0.10"
+sha2 = { version = "0.10", features = ["compress"] }
 spira-config = { path = "../spira-config" }
 spira-store = { path = "../spira-store" }
 strand = { path = "../strand" }

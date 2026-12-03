@@ -59,16 +59,16 @@ spira-config = { path = "../spira-config" }
 spira-store = { path = "../spira-store" }
 gate = { path = "../gate" }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 tsd = { path = "../tsd" }
 spira-desired-state = { path = "../desired-state" }
 reconciler-engine = { path = "../reconciler-engine" }
 spira-otel = { path = "../spira-otel" }
 libc = "0.2"
 ureq = { version = "2", default-features = false, features = ["tls"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls = { version = "0.23", default-features = false, features = ["logging", "ring", "std", "tls12"] }
 rustls-pemfile = "2"
-sha2 = "0.10"
+sha2 = { version = "0.10", features = ["compress"] }
 system-paths = { path = "../system-paths" }
 
 

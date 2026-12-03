@@ -13,7 +13,7 @@ integration = ["spira-config/integration", "spira-otel/integration", "testenv/in
 [dependencies]
 spira-otel = { path = "../spira-otel" }
 spira-config = { path = "../spira-config" }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 testenv = { path = "../testenv" }
 gate = { path = "../gate" }
 tsd = { path = "../tsd" }

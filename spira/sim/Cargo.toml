@@ -24,7 +24,7 @@ required-features = ["integration"]
 integration = ["lifecycle/integration", "queue/integration", "runtime/integration", "sim/integration", "spira-config/integration", "spira-otel/integration", "spira-runtime/integration", "testkit/integration", "batcher-cut/integration", "cockpit-collect/integration", "cockpit-ops/integration", "test-registry/integration", "spira-test-id/integration"]
 [dependencies]
 spira-otel = { path = "../../spira-otel" }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 sim = { path = "../../sim" }

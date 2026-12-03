@@ -19,9 +19,9 @@ spira-otel = { path = "../spira-otel" }
 spira-config = { path = "../spira-config" }
 ports = { path = "../ports" }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 socket2 = "0.6"
-tokio = { version = "1", features = ["rt", "sync", "time", "macros", "net", "io-util"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "test-util", "time"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 unit-run = { path = "../unit-run" }

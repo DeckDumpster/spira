@@ -40,7 +40,7 @@ ports = { path = "../ports" }
 system-paths = { path = "../system-paths" }
 install = { path = "../install" }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 libc = "0.2"
 spira-config = { path = "../spira-config" }
 spira-store = { path = "../spira-store" }
