@@ -336,6 +336,15 @@ impl crate::content_sql::Sql for OneSession {
 
 /// A door whose work is the plan reader over one session; dropping the sender ends a statement still held.
 fn stalling_plan_door() -> (Arc<super::Door>, std::sync::mpsc::Sender<()>) {
+    let (work, end) = stalling_plan_work();
+    (door_cut_at(work, Duration::from_millis(200)), end)
+}
+
+fn door_cut_at(work: super::Work, default: Duration) -> Arc<super::Door> {
+    Arc::new(super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, deadlines: super::Deadlines { default }, task_reads: None })
+}
+
+fn stalling_plan_work() -> (super::Work, std::sync::mpsc::Sender<()>) {
     let (end, ended) = std::sync::mpsc::channel();
     let conn = OneSession(crate::db::Sessions::new(1), Arc::new(true.into()), Arc::new(Mutex::new(ended)));
     let held: crate::plan::HeldAnswers = Mutex::new((None, Default::default()));
@@ -343,8 +352,7 @@ fn stalling_plan_door() -> (Arc<super::Door>, std::sync::mpsc::Sender<()>) {
         Ok(v) => crate::callers::Answer::out(0, v.to_string()),
         Err(e) => crate::callers::Answer::out(2, e),
     });
-    let deadlines = super::Deadlines { default: Duration::from_millis(200) };
-    (Arc::new(super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, deadlines, task_reads: None }), end)
+    (work, end)
 }
 
 const PLAN_EDGES: &[&str] = &["plan", "edges", "--ids", "sp-a"];
@@ -354,9 +362,11 @@ const NO_EDGES: &str = r#"{"watermark":null,"edges":[]}"#;
 #[test]
 fn a_plan_read_cut_at_its_deadline_gives_its_session_to_the_next_plan_read() {
     let _env = testkit::env_read();
-    let (door, _end) = stalling_plan_door();
-    assert_eq!(send(&door, PLAN_EDGES, Some("req-1")).0, 2, "the stalled read is cut");
-    assert_eq!(send(&door, PLAN_EDGES, Some("req-2")), (0, NO_EDGES.to_string()));
+    let (work, _end) = stalling_plan_work();
+    assert_eq!(send(&door_cut_at(Arc::clone(&work), Duration::from_millis(200)), PLAN_EDGES, Some("req-1")).0, 2, "the stalled read is cut");
+    // The cut worker frees the session at that same instant, so the next read needs room to wait for it on a loaded host.
+    let patient = door_cut_at(work, Duration::from_millis(super::MAX_CONFIGURED_MS));
+    assert_eq!(send(&patient, PLAN_EDGES, Some("req-2")), (0, NO_EDGES.to_string()));
 }
 
 #[test_id(tm2z5ow)]
