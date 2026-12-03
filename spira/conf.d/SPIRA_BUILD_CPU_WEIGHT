@@ -1,0 +1,9 @@
+TYPE=u64
+GROUP=call
+DOC=CPU WEIGHT OF EVERY UNIT OR SCOPE THE HARNESS STARTS A BUILD IN
+SCHEMA=CPUWeight (1 to 10000) of a dwarf unit, the gate's leg unit and quota scope, and the round's corpus scope. Systemd's default is 100, so 20 yields 5:1 to the runtime and interactive work.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    # BUILDS YIELD THE CPU. Every build the harness starts runs under this CPUWeight, set where
+    # it starts, so a build never outbids the runtime or interactive work.
+    : "${SPIRA_BUILD_CPU_WEIGHT:=20}"
+SPIRA_CONF_DEFAULT_EOF

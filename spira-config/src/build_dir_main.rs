@@ -39,6 +39,19 @@ fn main() -> ExitCode {
     }
 }
 
+const NICE_FLOOR: libc::c_int = 19;
+const IOPRIO_CLASS_IDLE: i64 = 3;
+const IOPRIO_WHO_PROCESS: i64 = 1;
+
+/// Sets `id` to nice 19 and the idle IO class, so the build the shell goes on to run (its children
+/// inherit both) yields to everything else. A failure (gone, not ours) leaves the build as it was.
+fn lower_priority(id: i32) {
+    // SAFETY: setpriority takes integers and touches no memory of ours.
+    unsafe { libc::setpriority(libc::PRIO_PROCESS, id as libc::id_t, NICE_FLOOR) };
+    // SAFETY: ioprio_set takes three integers and touches no memory of ours.
+    unsafe { libc::syscall(libc::SYS_ioprio_set, IOPRIO_WHO_PROCESS, i64::from(id), IOPRIO_CLASS_IDLE << 13) };
+}
+
 fn flag(args: &[String], name: &str) -> Option<String> {
     args.iter()
         .position(|a| a == name)
@@ -50,8 +63,10 @@ fn lease(args: &[String]) -> Result<(), String> {
     let who = flag(args, "--who").filter(|w| !w.is_empty()).ok_or(USAGE)?;
     let pid = flag(args, "--pid").ok_or(USAGE)?;
     let repo = flag(args, "--repo").filter(|r| !r.is_empty()).ok_or(USAGE)?;
-    pid.parse::<i32>()
+    let target = pid
+        .parse::<i32>()
         .map_err(|_| format!("--pid {pid:?} is not a process id"))?;
+    lower_priority(target);
     let root = match flag(args, "--root") {
         Some(r) => PathBuf::from(r),
         None => std::env::current_dir()
@@ -202,4 +217,32 @@ fn take(who: &str, pid: i32, root: &Path, repo: &str, out: &mut impl Write) -> R
     let _ = writeln!(out, "{}\t{}", lease.start(), lease.dir().display());
     let _ = out.flush();
     Ok(lease)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spira_test_id::test_id;
+
+    #[test_id(toyp9tf)]
+    #[test]
+    fn a_lease_lowers_its_pid_to_nice_19_and_the_idle_io_class() {
+        let (tell, told) = std::sync::mpsc::channel();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let victim = std::thread::spawn(move || {
+            // SAFETY: gettid takes nothing and returns this thread's id.
+            tell.send(unsafe { libc::syscall(libc::SYS_gettid) } as i32).unwrap();
+            let _ = held.recv();
+        });
+        let tid = told.recv().unwrap();
+        lower_priority(tid);
+        // SAFETY: getpriority takes two integers; -1 is also a valid nice, so errno is cleared first.
+        let nice = unsafe { *libc::__errno_location() = 0; libc::getpriority(libc::PRIO_PROCESS, tid as libc::id_t) };
+        // SAFETY: ioprio_get takes two integers and touches no memory of ours.
+        let io = unsafe { libc::syscall(libc::SYS_ioprio_get, IOPRIO_WHO_PROCESS, i64::from(tid)) };
+        drop(release);
+        victim.join().unwrap();
+        assert_eq!(nice, 19);
+        assert_eq!(io >> 13, IOPRIO_CLASS_IDLE);
+    }
 }

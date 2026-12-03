@@ -74,6 +74,9 @@ pub struct UnitProps {
     /// `CPUQuota=` as a percentage of one CPU: 200 is two CPUs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cpu_quota_pct: Option<u32>,
+    /// `CPUWeight=`, 1 to 10000: the share against siblings (systemd's default is 100).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_weight: Option<u64>,
     /// `MemoryMax=` in bytes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub memory_max_bytes: Option<u64>,
@@ -102,6 +105,7 @@ impl UnitProps {
             (self.io_weight.is_some(), "IOWeight"),
             (self.nice.is_some(), "Nice"),
             (self.cpu_quota_pct.is_some(), "CPUQuota"),
+            (self.cpu_weight.is_some(), "CPUWeight"),
             (self.memory_max_bytes.is_some(), "MemoryMax"),
             (!self.exec_stop_post.is_empty(), "ExecStopPost"),
             (self.output_append.is_some(), "StandardOutput"),
@@ -137,6 +141,9 @@ impl UnitProps {
         if let Some(q) = self.cpu_quota_pct {
             set("CPUQuota", format!("{q}%"));
         }
+        if let Some(w) = self.cpu_weight {
+            set("CPUWeight", w.to_string());
+        }
         if let Some(b) = self.memory_max_bytes {
             set("MemoryMax", b.to_string());
         }
@@ -160,10 +167,11 @@ impl UnitProps {
 }
 
 /// The properties every dwarf call starts under: the rune's `RUNE_TIMEOUT_SECONDS` as
-/// `TimeoutStartSec`, no IO class or weight (a builder competes for the disk as its gate does), no `ExecStopPost`.
-pub fn dwarf_props(timeout_secs: &str) -> std::result::Result<UnitProps, String> {
+/// `TimeoutStartSec`, `cpu_weight` (`SPIRA_BUILD_CPU_WEIGHT`) as `CPUWeight`, no IO class or weight
+/// (a builder competes for the disk as its gate does), no `ExecStopPost`.
+pub fn dwarf_props(timeout_secs: &str, cpu_weight: u64) -> std::result::Result<UnitProps, String> {
     let secs: u64 = timeout_secs.trim().parse().map_err(|_| format!("RUNE_TIMEOUT_SECONDS must be whole seconds, got {timeout_secs:?}"))?;
-    Ok(UnitProps { start_timeout_ms: Some(secs * 1000), ..UnitProps::default() })
+    Ok(UnitProps { start_timeout_ms: Some(secs * 1000), cpu_weight: Some(cpu_weight), ..UnitProps::default() })
 }
 
 /// The `unit.start` input: the unit and the properties it starts under.
@@ -324,6 +332,9 @@ pub struct ScopeSpec {
     /// `CPUQuota=` as a percentage of one CPU: 200 is two CPUs.
     #[serde(default)]
     pub cpu_quota_pct: Option<u32>,
+    /// `CPUWeight=`, 1 to 10000.
+    #[serde(default)]
+    pub cpu_weight: Option<u64>,
     /// `MemoryMax=` in bytes.
     #[serde(default)]
     pub memory_max_bytes: Option<u64>,
@@ -331,12 +342,12 @@ pub struct ScopeSpec {
 
 impl ScopeSpec {
     pub fn new(unit: UnitSpec) -> Self {
-        ScopeSpec { unit, cpu_quota_pct: None, memory_max_bytes: None }
+        ScopeSpec { unit, cpu_quota_pct: None, cpu_weight: None, memory_max_bytes: None }
     }
 
     /// The limits this spec sets, by their systemd names.
     pub fn limits(&self) -> Vec<&'static str> {
-        [(self.cpu_quota_pct.is_some(), "CPUQuota"), (self.memory_max_bytes.is_some(), "MemoryMax")].into_iter().filter(|(on, _)| *on).map(|(_, n)| n).collect()
+        [(self.cpu_quota_pct.is_some(), "CPUQuota"), (self.cpu_weight.is_some(), "CPUWeight"), (self.memory_max_bytes.is_some(), "MemoryMax")].into_iter().filter(|(on, _)| *on).map(|(_, n)| n).collect()
     }
 }
 
@@ -996,7 +1007,7 @@ struct Running {
 
 /// What a plain child cannot honour: its scheduling and its cgroup.
 fn process_refuses(p: &UnitProps) -> Vec<&'static str> {
-    [(p.io_class.is_some(), "IOSchedulingClass"), (p.io_weight.is_some(), "IOWeight"), (p.nice.is_some(), "Nice"), (p.cpu_quota_pct.is_some(), "CPUQuota"), (p.memory_max_bytes.is_some(), "MemoryMax")].into_iter().filter(|(on, _)| *on).map(|(_, n)| n).collect()
+    [(p.io_class.is_some(), "IOSchedulingClass"), (p.io_weight.is_some(), "IOWeight"), (p.nice.is_some(), "Nice"), (p.cpu_quota_pct.is_some(), "CPUQuota"), (p.cpu_weight.is_some(), "CPUWeight"), (p.memory_max_bytes.is_some(), "MemoryMax")].into_iter().filter(|(on, _)| *on).map(|(_, n)| n).collect()
 }
 
 pub struct ProcessUnits {
@@ -1683,6 +1694,9 @@ mod systemd {
             if let Some(pct) = props.cpu_quota_pct {
                 p.push(prop("CPUQuotaPerSecUSec", Arg::T(u64::from(pct) * 10_000)));
             }
+            if let Some(w) = props.cpu_weight {
+                p.push(prop("CPUWeight", Arg::T(w)));
+            }
             if let Some(max) = props.memory_max_bytes {
                 p.push(prop("MemoryMax", Arg::T(max)));
             }
@@ -1731,6 +1745,9 @@ mod systemd {
             props.push(prop("StandardErrorFile", Arg::S(stderr.display().to_string())));
             if let Some(pct) = spec.cpu_quota_pct {
                 props.push(prop("CPUQuotaPerSecUSec", Arg::T(u64::from(pct) * 10_000)));
+            }
+            if let Some(w) = spec.cpu_weight {
+                props.push(prop("CPUWeight", Arg::T(w)));
             }
             if let Some(max) = spec.memory_max_bytes {
                 props.push(prop("MemoryMax", Arg::T(max)));
@@ -2430,6 +2447,7 @@ mod tests {
             io_weight: Some(10),
             nice: Some(-5),
             cpu_quota_pct: Some(200),
+            cpu_weight: Some(20),
             memory_max_bytes: Some(1024),
             exec_stop_post: vec![vec!["true".into(), "x".into()]],
             output_append: Some(PathBuf::from("o/log")),
@@ -2444,6 +2462,7 @@ mod tests {
                 "--property=IOWeight=10",
                 "--property=Nice=-5",
                 "--property=CPUQuota=200%",
+                "--property=CPUWeight=20",
                 "--property=MemoryMax=1024",
                 "--property=ExecStopPost=true x",
                 "--property=StandardOutput=append:o/log",
@@ -2461,9 +2480,22 @@ mod tests {
     #[test_id(tt9dl3f)]
     #[test]
     fn dwarf_props_carry_the_calls_properties_and_refuse_a_timeout_that_is_not_seconds() {
-        let p = dwarf_props("3600").unwrap();
-        assert_eq!(p, UnitProps { start_timeout_ms: Some(3_600_000), ..UnitProps::default() });
-        assert!(dwarf_props("soon").is_err());
+        let p = dwarf_props("3600", 20).unwrap();
+        assert_eq!(p, UnitProps { start_timeout_ms: Some(3_600_000), cpu_weight: Some(20), ..UnitProps::default() });
+        assert!(dwarf_props("soon", 20).is_err());
+    }
+
+    #[test_id(tlavcge)]
+    #[test]
+    fn a_dwarf_unit_starts_under_the_build_cpu_weight() {
+        let p = dwarf_props("3600", 37).unwrap();
+        assert_eq!(p.cpu_weight, Some(37));
+        assert!(p.run_flags().unwrap().contains(&"--property=CPUWeight=37".to_string()));
+        let u = ScriptedUnits::new(Arc::new(VirtualClock::new(0)));
+        let unit = UnitSpec { task: "t".into(), key: "k".into(), argv: vec!["x".into()], env: vec![], cwd: None };
+        u.script("t", 1000, Exit::Code(0));
+        let h = u.start_with(&unit, &p).unwrap();
+        assert_eq!(u.props(&h.name).cpu_weight, Some(37));
     }
 
     fn spec(task: &str, key: &str, argv: &[&str]) -> UnitSpec {
@@ -2810,7 +2842,7 @@ mod tests {
         assert_eq!(got.iter().map(|r| (r.handle.clone(), r.exit)).collect::<Vec<_>>(), [(h, Exit::Signal(9))], "past RuntimeMaxSec the run is killed");
         assert!(post.exists(), "ExecStopPost ran after the end");
         assert!(std::fs::read_to_string(&log).unwrap().contains("hello"), "stdout appended to the output file");
-        for refused in [UnitProps { nice: Some(5), ..UnitProps::default() }, UnitProps { io_class: Some("idle".into()), ..UnitProps::default() }, UnitProps { cpu_quota_pct: Some(100), ..UnitProps::default() }, UnitProps { memory_max_bytes: Some(1), ..UnitProps::default() }] {
+        for refused in [UnitProps { nice: Some(5), ..UnitProps::default() }, UnitProps { io_class: Some("idle".into()), ..UnitProps::default() }, UnitProps { cpu_quota_pct: Some(100), ..UnitProps::default() }, UnitProps { cpu_weight: Some(20), ..UnitProps::default() }, UnitProps { memory_max_bytes: Some(1), ..UnitProps::default() }] {
             let names = refused.names();
             let err = u.start_with(&spec("t", "r", &["true"]), &refused).unwrap_err();
             assert!(err.is_refused() && err.0.contains(names[0]), "{err:?}");
@@ -3114,6 +3146,7 @@ mod tests {
                 io_weight: Some(10),
                 nice: Some(5),
                 cpu_quota_pct: Some(200),
+                cpu_weight: Some(20),
                 memory_max_bytes: Some(1 << 30),
                 exec_stop_post: vec![vec!["bin/true".into(), "x".into()]],
                 output_append: Some("run/landing.log".into()),
@@ -3129,6 +3162,7 @@ mod tests {
             assert_eq!(get("IOWeight"), var(Val::U(10)));
             assert_eq!(get("Nice"), var(Val::I(5)));
             assert_eq!(get("CPUQuotaPerSecUSec"), var(Val::U(2_000_000)));
+            assert_eq!(get("CPUWeight"), var(Val::U(20)));
             assert_eq!(get("MemoryMax"), var(Val::U(1 << 30)));
             assert_eq!(get("StandardOutputFileToAppend"), var(Val::S("run/landing.log".into())));
             assert_eq!(get("StandardErrorFileToAppend"), var(Val::S("run/landing.log".into())));

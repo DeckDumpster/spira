@@ -93,10 +93,10 @@ fn t5_a_full_fleet_calls_nobody_and_an_open_one_calls_the_ready_rune() {
 #[test_id(tqbn2oy)]
 #[test]
 fn t5_a_dwarf_call_carries_call_argvs_properties() {
-    let p = runtime::units::dwarf_props("3600").unwrap();
-    assert_eq!(p, runtime::units::UnitProps { start_timeout_ms: Some(3_600_000), ..Default::default() });
+    let p = runtime::units::dwarf_props("3600", 20).unwrap();
+    assert_eq!(p, runtime::units::UnitProps { start_timeout_ms: Some(3_600_000), cpu_weight: Some(20), ..Default::default() });
     assert!(p.exec_stop_post.is_empty(), "the --call-only re-exec is retired");
-    assert!(runtime::units::dwarf_props("soon").is_err(), "a timeout that is not seconds refuses");
+    assert!(runtime::units::dwarf_props("soon", 20).is_err(), "a timeout that is not seconds refuses");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -122,7 +122,7 @@ fn start_all(u: &ScriptedUnits, acts: &[Act]) -> usize {
     for a in acts.iter().filter(|a| a.effect == UNIT_START) {
         let start: Start = serde_json::from_str(&a.input).unwrap();
         let unit = UnitSpec { task: NAME.into(), key: start.key, argv: vec!["rel/bin/dwarf".into(), start.rune], env: vec![], cwd: None };
-        let spec = StartSpec { unit, props: runtime::units::dwarf_props("3600").unwrap() };
+        let spec = StartSpec { unit, props: runtime::units::dwarf_props("3600", 20).unwrap() };
         units::effect(u, units::UNIT_START, &serde_json::to_string(&spec).unwrap()).unwrap();
         n += 1;
     }

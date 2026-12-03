@@ -3482,13 +3482,33 @@ pub mod edge {
         let vars = with_base_env(vars)?;
         let unit = UnitSpec { task: task.into(), key: key.into(), argv, env: vars, cwd };
         let quota = std::env::var("ROUND_CPU_QUOTA").ok().and_then(|q| q.trim().trim_end_matches('%').parse::<u32>().ok());
+        let cpu_weight = spira_config::process::build_cpu_weight()?;
         if quota.is_some() {
-            let scope = ScopeSpec { unit: unit.clone(), cpu_quota_pct: quota, memory_max_bytes: None };
+            let scope = round_scope_spec(unit.clone(), quota, cpu_weight);
             if let Ok(h) = runtime::units::effect(units, UNIT_RUN_SCOPE, &json(&scope)?) {
                 return Ok(h);
             }
         }
-        runtime::units::effect(units, UNIT_START, &json(&unit)?)
+        let start = runtime::units::StartSpec { unit, props: runtime::units::UnitProps { cpu_weight: Some(cpu_weight), ..Default::default() } };
+        runtime::units::effect(units, UNIT_START, &json(&start)?)
+    }
+
+    pub(super) fn round_scope_spec(unit: UnitSpec, quota: Option<u32>, cpu_weight: u64) -> ScopeSpec {
+        ScopeSpec { unit, cpu_quota_pct: quota, cpu_weight: Some(cpu_weight), memory_max_bytes: None }
+    }
+
+    #[cfg(test)]
+    mod round_scope_tests {
+        use super::*;
+
+        #[test_id(tqh0f8g)]
+        #[test]
+        fn a_round_unit_scope_carries_the_build_cpu_weight_and_the_quota() {
+            let unit = UnitSpec { task: "t".into(), key: "k".into(), argv: vec!["x".into()], env: vec![], cwd: None };
+            let scope = round_scope_spec(unit, Some(800), 37);
+            assert_eq!((scope.cpu_weight, scope.cpu_quota_pct), (Some(37), Some(800)));
+            assert_eq!(scope.limits(), ["CPUQuota", "CPUWeight"]);
+        }
     }
 
     /// A leg whose stdout comes back on its `unit.ran` (`UNIT_RUN_SCOPE`): the attribution and
@@ -3501,7 +3521,7 @@ pub mod edge {
         let units = e.units.as_deref().ok_or("no unit manager configured")?;
         let vars = with_base_env(vars)?;
         let quota = std::env::var("ROUND_CPU_QUOTA").ok().and_then(|q| q.trim().trim_end_matches('%').parse::<u32>().ok());
-        let scope = ScopeSpec { unit: UnitSpec { task: task.into(), key: key.into(), argv, env: vars, cwd }, cpu_quota_pct: quota, memory_max_bytes: None };
+        let scope = round_scope_spec(UnitSpec { task: task.into(), key: key.into(), argv, env: vars, cwd }, quota, spira_config::process::build_cpu_weight()?);
         runtime::units::effect(units, UNIT_RUN_SCOPE, &json(&scope)?)
     }
 

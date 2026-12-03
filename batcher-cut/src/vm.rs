@@ -1511,6 +1511,7 @@ impl VmRunner<'_> {
         cmd.args(scope_args(
             std::env::var("ROUND_CPU_QUOTA").ok().as_deref(),
             self.scope_unit().as_deref(),
+            spira_config::process::build_cpu_weight()?,
         ));
         cmd.arg("timeout");
         cmd.arg("-k").arg("10").arg(self.env.wall_secs.to_string());
@@ -2657,14 +2658,14 @@ mod tests {
 }
 
 /// sp-kzhg6: `systemd-run` args fencing the corpus run in a user scope with a CPUQuota.
-pub fn scope_args(quota: Option<&str>, unit: Option<&str>) -> Vec<String> {
+pub fn scope_args(quota: Option<&str>, unit: Option<&str>, cpu_weight: u64) -> Vec<String> {
     let q = quota.filter(|q| !q.is_empty()).unwrap_or("1600%");
     let named = unit.map(|u| format!("--unit={u}"));
     ["--user", "--scope", "--quiet"]
         .iter()
         .map(|s| s.to_string())
         .chain(named)
-        .chain(["-p".to_string(), format!("CPUQuota={q}")])
+        .chain(["-p".to_string(), format!("CPUQuota={q}"), "-p".to_string(), format!("CPUWeight={cpu_weight}")])
         .collect()
 }
 
@@ -2674,22 +2675,29 @@ mod scope_tests {
     #[test_id(tv2qq0u)]
     #[test]
     fn default_and_override_quota() {
-        assert!(scope_args(None, None).contains(&"CPUQuota=1600%".to_string()));
-        assert!(scope_args(Some("800%"), None).contains(&"CPUQuota=800%".to_string()));
-        assert!(scope_args(None, None).contains(&"--scope".to_string()));
+        assert!(scope_args(None, None, 20).contains(&"CPUQuota=1600%".to_string()));
+        assert!(scope_args(Some("800%"), None, 20).contains(&"CPUQuota=800%".to_string()));
+        assert!(scope_args(None, None, 20).contains(&"--scope".to_string()));
+    }
+
+    #[test_id(twbadsy)]
+    #[test]
+    fn the_corpus_scope_carries_the_build_cpu_weight() {
+        let args = scope_args(None, None, 37);
+        assert!(args.windows(2).any(|w| w[0] == "-p" && w[1] == "CPUWeight=37"), "{args:?}");
     }
 
     #[test_id(tosfo9e)]
     #[test]
     fn a_round_scope_is_named_so_its_abandon_can_find_it() {
         let unit = runtime::units::round_scope_unit("spira", "spira-20261108T183608Z", "9-1");
-        let args = scope_args(None, Some(&unit));
+        let args = scope_args(None, Some(&unit), 20);
         assert!(args.contains(&format!("--unit={unit}")));
         assert!(runtime::units::glob_match(
             &runtime::units::round_scope_glob("spira", "spira-20261108T183608Z"),
             &format!("{unit}.scope")
         ));
-        assert!(!scope_args(None, None)
+        assert!(!scope_args(None, None, 20)
             .iter()
             .any(|a| a.starts_with("--unit")));
     }

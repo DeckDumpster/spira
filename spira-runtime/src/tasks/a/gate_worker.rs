@@ -181,6 +181,9 @@ pub struct Snapshot {
     pub gate_timeout: u64,
     #[serde(default)]
     pub lock_wait: u64,
+    /// `SPIRA_BUILD_CPU_WEIGHT`, the `CPUWeight` each leg unit starts under.
+    #[serde(default)]
+    pub cpu_weight: Option<u64>,
     /// `$SPIRA_RUN`, where each leg writes its output and status.
     #[serde(default)]
     pub run_dir: String,
@@ -423,8 +426,10 @@ fn leg_act(snap: &Snapshot, slot: usize, leg: &str, job: &Job) -> Act {
     argv.extend(["gate.sh", &job.branch, &job.repo].map(String::from));
     let env = vec![("SPIRA_GATE_LOCK_WAIT".to_string(), snap.lock_wait.to_string()), ("SPIRA_GATE_BEAD".to_string(), job.bead.clone())];
     let env = super::batcher_local::edge::with_defaults(env, &snap.base_env);
-    let spec = runtime::units::UnitSpec { task: NAME.into(), key: leg_key(slot, leg, job), argv, env, cwd: None };
-    Act::new(UNIT_START, spec.key.clone()).with_input(serde_json::to_string(&spec).unwrap_or_default())
+    let unit = runtime::units::UnitSpec { task: NAME.into(), key: leg_key(slot, leg, job), argv, env, cwd: None };
+    let key = unit.key.clone();
+    let props = runtime::units::UnitProps { cpu_weight: snap.cpu_weight, ..Default::default() };
+    Act::new(UNIT_START, key).with_input(serde_json::to_string(&runtime::units::StartSpec { unit, props }).unwrap_or_default())
 }
 
 fn slot_input(slot: usize, job: &Job) -> String {
@@ -554,7 +559,7 @@ pub fn pins(pinned: &BTreeMap<String, String>) -> Snapshot {
     let gate_timeout = timeout.and_then(|t| t.trim().parse().ok()).filter(|t| *t > 0).unwrap_or(2_700);
     let lock_wait = gate_worker::lock_wait(timeout, pinned.get("SPIRA_GATE_LOCK_WAIT").map(String::as_str).filter(|v| !v.trim().is_empty()));
     let base_env = spira_config::process::spec().map(|toml| super::batcher_local::edge::base_env(vec![], &toml)).unwrap_or_default();
-    Snapshot { run_dir: pinned.get("SPIRA_RUN").cloned().unwrap_or_default(), gate_timeout, lock_wait, base_env, ..Snapshot::default() }
+    Snapshot { run_dir: pinned.get("SPIRA_RUN").cloned().unwrap_or_default(), gate_timeout, lock_wait, cpu_weight: spira_config::process::build_cpu_weight().ok(), base_env, ..Snapshot::default() }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
