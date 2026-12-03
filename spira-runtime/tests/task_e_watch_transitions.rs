@@ -2683,3 +2683,11 @@ fn a_restart_after_events_left_the_dwell_window_logs_nothing() {
     r.advance(300_000).unwrap();
     assert_eq!(log_lines(&r).len(), seen, "{:?}", log_lines(&r));
 }
+
+#[test_id(tgc85lm)]
+#[test]
+fn a_config_the_task_refuses_is_carried_on_its_registration() {
+    let refused = WatchTransitions { config: Err("the bounds do not fit".into()) }.registration();
+    assert_eq!(refused.refused.as_deref(), Some("the bounds do not fit"));
+    assert_eq!(WatchTransitions::new(config()).registration().refused, None);
+}

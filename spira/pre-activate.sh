@@ -72,7 +72,7 @@ check_registry() {
         ok "registry (no spira.toml in force — nothing to resolve)"
         return
     fi
-    for bin in queue; do
+    for bin in queue spira-runtime; do
         [ -x "$REL/bin/$bin" ] || continue
         out="$(SPIRA_RELEASE="$REL" SPIRA_TOML="$toml" "$REL/bin/$bin" check-config 2>&1)"
         rc=$?

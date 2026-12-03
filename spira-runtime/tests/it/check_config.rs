@@ -44,3 +44,10 @@ fn an_s3_backup_destination_without_the_key_in_the_environment_fails_check_confi
     let (ok, out) = check_config_without(&[("SPIRA_LC_BACKUP_URL", "s3://b/p/")], &aws);
     assert!(!ok && out.contains("AWS_ACCESS_KEY_ID") && !out.starts_with("ok "), "{out}");
 }
+
+#[test_id(twnae3k)]
+#[test]
+fn a_task_config_the_task_refuses_fails_check_config_naming_the_task() {
+    let (ok, out) = check_config(&[("SPIRA_TRANSITIONS_CUT_BOUND", "300"), ("SPIRA_TRANSITIONS_TASK_BOUND", "600")]);
+    assert!(!ok && out.contains("watch.transitions") && out.contains("must exceed SPIRA_TRANSITIONS_TASK_BOUND"), "{out}");
+}
