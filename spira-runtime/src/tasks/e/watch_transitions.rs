@@ -32,7 +32,7 @@
 //! (`Snapshot::owners`) is older than `SPIRA_TRANSITIONS_HEARTBEAT_BOUND`, was never seen, or
 //! carries a failed action. An owner beating with nothing failed is handling the expiry itself
 //! (the round driver abandoning a stalled pass, a requeue sweep), and the table line says so
-//! without waking anyone. Two edges have an owner heartbeat: IN_DELIVERY→LANDED (round-progress, whose `stalled:` detail is `round-vm`'s own expiry report) and, per repo, SUBMITTED→IN_DELIVERY (the batcher's `rounds-pace/<repo>/state` rewritten each pass; a standing `pause` is its failed action). ASK→ANSWERED, WORKING→SUBMITTED and LANDED→ACTIVATED are owned by a runtime task's pulse (`TASK_OWNERS`), judged against `SPIRA_TRANSITIONS_TASK_BOUND`; an edge bound is at most two hours and longer than that window (`bounds_fit_owners`).
+//! without waking anyone. IN_DELIVERY→LANDED has an owner heartbeat (round-progress, whose `stalled:` detail is `round-vm`'s own expiry report). ASK→ANSWERED, WORKING→SUBMITTED, SUBMITTED→IN_DELIVERY and LANDED→ACTIVATED are owned by a runtime task's pulse (`TASK_OWNERS`): quiet only when its earliest owed wake is overdue past `SPIRA_TRANSITIONS_TASK_BOUND`, a task owed none being idle; a standing `rounds-pace/<repo>/pause` is the cut's failed action; an edge bound is at most two hours and longer than that window (`bounds_fit_owners`).
 //!
 //! Each edge is judged per repo, and over all repos together (scope `*`) where no one repo is
 //! stalled on it. A store or release
@@ -378,14 +378,14 @@ pub const MAX_BOUND_S: u64 = 7_200;
 /// The runtime task whose pulse (`spira_config::ticked`) is the heartbeat of an edge's owner, and
 /// the action it takes when the bound expires: the reconciler's hold sweep raises or resurfaces the
 /// ask, the sentinel pass reclaims a silent dwarf's bead, the batcher activates what it lands.
-pub const TASK_OWNERS: [(&str, &str); 3] = [("ASK→ANSWERED", reconciler::NAME), ("WORKING→SUBMITTED", sentinel_pass::NAME), ("LANDED→ACTIVATED", batcher_local::NAME)];
+pub const TASK_OWNERS: [(&str, &str); 4] = [("ASK→ANSWERED", reconciler::NAME), ("WORKING→SUBMITTED", sentinel_pass::NAME), ("SUBMITTED→IN_DELIVERY", batcher_local::NAME), ("LANDED→ACTIVATED", batcher_local::NAME)];
 
 pub fn task_owner_of(edge: &str) -> Option<&'static str> {
     TASK_OWNERS.iter().find(|(e, _)| *e == edge).map(|(_, t)| *t)
 }
 
-/// The owner a task's pulse makes: it beat `quiet_s` seconds before `now`; a task with no
-/// known observe has not beaten.
+/// The owner a task's pulse makes: it beat `quiet_s` seconds before `now`, `quiet_s` being how far
+/// past due its owed wake is (0 when it owes none); a task not in the status has not beaten.
 pub fn task_owner(quiet_s: Option<u64>, now: u64) -> Owner {
     Owner { beat: quiet_s.map(|q| now.saturating_sub(q)), failed: None }
 }
@@ -397,10 +397,10 @@ pub fn cut_owner_key(repo: &str) -> String {
     format!("{CUT_EDGE} {repo}")
 }
 
-/// The owner a repo's rounds-pace files make: the batcher beats at the mtime of `state`, which
-/// every cut pass rewrites, and a standing `pause` is its action failing. No `state` is no beat.
-pub fn pace_owner(state_mtime: Option<u64>, pause: Option<&str>) -> Owner {
-    Owner { beat: state_mtime, failed: pause.map(|p| format!("paused: {}", p.trim())) }
+/// The owner a repo's cut has: the batcher task's `beat`, and a standing `pause` in its
+/// rounds-pace directory is its action failing.
+pub fn pace_owner(beat: Option<u64>, pause: Option<&str>) -> Owner {
+    Owner { beat, failed: pause.map(|p| format!("paused: {}", p.trim())) }
 }
 
 /// Whether the owner of `edge` in `scope` (its own record first, else the edge's) beat inside
@@ -410,7 +410,7 @@ fn owner_acting(snap: &Snapshot, edge: &str, scope: &str, now: u64, cfg: &Config
     let beating = |o: &Owner| o.failed.is_none() && o.beat.is_some_and(|b| now.saturating_sub(b) < window);
     if scope == ALL && edge == CUT_EDGE {
         let waiting: BTreeSet<&str> = snap.beads.iter().filter(|b| b.pr.is_none() && matches!(b.state.as_str(), "SUBMITTED" | "CERTIFIED")).map(|b| b.repo.as_str()).collect();
-        return !waiting.is_empty() && waiting.iter().all(|r| snap.owners.get(&cut_owner_key(r)).is_some_and(beating));
+        return !waiting.is_empty() && waiting.iter().all(|r| snap.owners.get(&cut_owner_key(r)).or_else(|| snap.owners.get(edge)).is_some_and(beating));
     }
     snap.owners.get(&format!("{edge} {scope}")).or_else(|| snap.owners.get(edge)).is_some_and(beating)
 }
@@ -1028,9 +1028,10 @@ pub fn observe(
         .and_then(|t| round_owner(&t));
     snap.owners
         .extend(progress.map(|o| (DELIVERY_EDGE.to_string(), o)));
-    snap.owners.extend(pace_owners(run_dir));
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    snap.owners.extend(TASK_OWNERS.iter().map(|(edge, task)| (edge.to_string(), task_owner(task_quiet_s(scheduler, task, now), now))));
+    snap.owners.extend(TASK_OWNERS.iter().map(|(edge, task)| (edge.to_string(), task_owner(task_overdue_s(scheduler, task, now), now))));
+    let batcher_beat = snap.owners.get(CUT_EDGE).and_then(|o| o.beat);
+    snap.owners.extend(pace_owners(run_dir, batcher_beat));
     snap
 }
 
@@ -1038,6 +1039,12 @@ pub fn observe(
 /// is a task that has not.
 pub fn task_quiet_s(scheduler: Option<&str>, task: &str, now: u64) -> Option<u64> {
     spira_config::ticked::quiet_secs(scheduler?, task, now.saturating_mul(1000))
+}
+
+/// Seconds past due of `task`'s owed wake, by a `scheduler status` reply read at `now` (seconds);
+/// no reply, or a task absent from it, is a task that has not beaten.
+pub fn task_overdue_s(scheduler: Option<&str>, task: &str, now: u64) -> Option<u64> {
+    spira_config::ticked::overdue_secs(scheduler?, task, now.saturating_mul(1000))
 }
 
 fn log_line(now_ms: u64, line: &str) -> EffectSpec {
@@ -1079,17 +1086,15 @@ pub fn log_append(cfg: &Config, line: &str) -> Result<String, String> {
     Ok(path.display().to_string())
 }
 
-/// Each repo's cut owner under `<run_dir>/rounds-pace/<repo>/`; a repo with no `state` has none.
-pub fn pace_owners(run_dir: &std::path::Path) -> Vec<(String, Owner)> {
-    let mtime = |p: std::path::PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs());
+/// Each repo's cut owner under `<run_dir>/rounds-pace/`: the batcher's `beat`, failed by a `pause`.
+pub fn pace_owners(run_dir: &std::path::Path, beat: Option<u64>) -> Vec<(String, Owner)> {
     let Ok(repos) = std::fs::read_dir(run_dir.join("rounds-pace")) else { return vec![] };
     repos
         .flatten()
-        .filter_map(|e| {
-            let dir = e.path();
-            let state = mtime(dir.join("state"))?;
-            let pause = std::fs::read_to_string(dir.join("pause")).ok();
-            Some((cut_owner_key(&e.file_name().to_string_lossy()), pace_owner(Some(state), pause.as_deref())))
+        .filter(|e| e.path().is_dir())
+        .map(|e| {
+            let pause = std::fs::read_to_string(e.path().join("pause")).ok();
+            (cut_owner_key(&e.file_name().to_string_lossy()), pace_owner(beat, pause.as_deref()))
         })
         .collect()
 }

@@ -15,8 +15,8 @@ pub struct Readings {
     pub now: i64,
     /// The sentinel task is armed in the scheduler.
     pub sentinel_armed: bool,
-    /// When the sentinel task last fired, if it ever has.
-    pub sentinel_last_fired: Option<i64>,
+    /// When the sentinel task's earliest owed wake falls due; none when it owes none.
+    pub sentinel_next_due: Option<i64>,
     pub mirror_age_secs: Option<u64>,
     /// A wiki is configured and holds no mirror file.
     pub mirror_missing: bool,
@@ -67,11 +67,11 @@ pub fn classify(r: &Readings, th: &Thresholds) -> Vec<Firing> {
     if !r.world_halted && !r.world_draining {
         if !r.sentinel_armed {
             alert("sentinel-stale".into(), "The sentinel task is not armed in the scheduler — the loop is not being run".into(), "ARMED     no\n\nNothing is being claimed, landed, reaped or reclaimed while this holds.".into());
-        } else if let Some(at) = r.sentinel_last_fired.filter(|at| r.now - at > th.pass_stale) {
+        } else if let Some(at) = r.sentinel_next_due.filter(|at| r.now - at > th.pass_stale) {
             alert(
                 "sentinel-stale".into(),
-                format!("The Spira sentinel has not fired in {}", age(r.now - at)),
-                format!("LAST FIRED {} ago\nTHRESHOLD {}s\nARMED     yes\n\nNothing is being claimed, landed, reaped or reclaimed while this holds.\nDwarves already running are unaffected and will finish.", age(r.now - at), th.pass_stale),
+                format!("The Spira sentinel is {} late for a wake it is owed", age(r.now - at)),
+                format!("OVERDUE   {}\nTHRESHOLD {}s\nARMED     yes\n\nNothing is being claimed, landed, reaped or reclaimed while this holds.\nDwarves already running are unaffected and will finish.", age(r.now - at), th.pass_stale),
             );
         }
     }
@@ -178,10 +178,20 @@ mod tests {
     #[test_id(tg86ckg)]
     #[test]
     fn a_stale_sentinel_fires_unless_the_world_is_halted() {
-        let r = Readings { now: 10_000, sentinel_armed: true, sentinel_last_fired: Some(1_000), ..Readings::default() };
+        let r = Readings { now: 10_000, sentinel_armed: true, sentinel_next_due: Some(1_000), ..Readings::default() };
         assert_eq!(classify(&r, &TH).iter().map(|f| f.key.as_str()).collect::<Vec<_>>(), ["sentinel-stale"]);
         assert!(classify(&Readings { world_halted: true, ..r.clone() }, &TH).is_empty());
-        assert!(classify(&Readings { sentinel_last_fired: Some(9_500), ..r }, &TH).is_empty());
+        assert!(classify(&Readings { sentinel_next_due: Some(9_500), ..r }, &TH).is_empty());
+    }
+
+    #[test_id(txdjjs1)]
+    #[test]
+    fn a_sentinel_owed_no_wake_raises_nothing_and_one_overdue_past_pass_stale_raises() {
+        let idle = Readings { now: 10_000, sentinel_armed: true, sentinel_next_due: None, ..Readings::default() };
+        assert_eq!(classify(&idle, &TH), []);
+        let late = |by: i64| classify(&Readings { sentinel_next_due: Some(10_000 - by), ..idle.clone() }, &TH).iter().map(|f| f.key.clone()).collect::<Vec<_>>();
+        assert_eq!(late(TH.pass_stale + 1), ["sentinel-stale"]);
+        assert!(late(TH.pass_stale).is_empty());
     }
 
     // covers: UC-ops-detection-remediation-18

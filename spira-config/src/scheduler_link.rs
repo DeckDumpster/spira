@@ -70,6 +70,13 @@ pub fn cockpit_writer_age(reply: Option<&str>, now: i64) -> Option<i64> {
     Some((now - last_fired_secs(reply?, COCKPIT_WRITER_TASK)?).max(0))
 }
 
+/// Seconds at `now` that [`COCKPIT_WRITER_TASK`]'s earliest owed wake is overdue: 0 while it owes
+/// none or is on time. `None` (no reply, or the task absent) is a stale cockpit, never a fresh one.
+pub fn cockpit_writer_overdue(reply: Option<&str>, now: i64) -> Option<i64> {
+    let secs = crate::ticked::overdue_secs(reply?, COCKPIT_WRITER_TASK, u64::try_from(now).ok()?.saturating_mul(1000))?;
+    i64::try_from(secs).ok()
+}
+
 /// The registry key a dotted `spira.<field>` path names; `None` for a path outside `[spira]`.
 pub fn key_of_path(path: &str) -> Option<String> {
     let field = path.strip_prefix("spira.")?;

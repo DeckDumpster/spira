@@ -48,7 +48,7 @@ fn lifecycle_below_floor(now_ms: u64) -> serde_json::Value {
 fn idle(now: u64) -> Snapshot {
     Snapshot {
         section_snapshot: serde_json::json!({ "sections": [alarms_section(now)], "intents": [], "pass": pass(now.saturating_sub(30_000), &[], None) }),
-        goodput: GoodputStatus { armed: true, last_fired_ms: Some(now.saturating_sub(30_000)) },
+        goodput: GoodputStatus { armed: true, next_due_ms: None },
         ..Snapshot::default()
     }
 }
@@ -80,7 +80,7 @@ fn t2_a_fresh_quiet_world_is_the_probe_alone() {
 #[test]
 fn t3_the_deadman_pages_and_floors_move_and_a_second_floor_ask_is_refused() {
     let h = t::handler::<H>(SET);
-    let stale = Snapshot { goodput: GoodputStatus { armed: true, last_fired_ms: Some(NOW - 10 * MIN) }, ..idle(NOW) };
+    let stale = Snapshot { goodput: GoodputStatus { armed: true, next_due_ms: Some(NOW - 10 * MIN) }, ..idle(NOW) };
     let (c, acts) = task::decide(&h.cfg, &idle_carry(), &Input::Observed(stale), NOW).unwrap();
     assert_eq!(c.deadman, Deadman::Stale);
     assert!(names(&acts).contains(&task::PAGE), "a stale dead-man pages: {acts:?}");
@@ -88,7 +88,7 @@ fn t3_the_deadman_pages_and_floors_move_and_a_second_floor_ask_is_refused() {
     assert_eq!(c.deadman, Deadman::Fresh);
     let (c, _) = task::decide(&h.cfg, &c, &Input::Observed(Snapshot { observability_halted: true, ..idle(NOW + 2 * MIN) }), NOW + 2 * MIN).unwrap();
     assert_eq!(c.deadman, Deadman::Waiting);
-    let unarmed = Snapshot { goodput: GoodputStatus { armed: false, last_fired_ms: None }, ..idle(NOW) };
+    let unarmed = Snapshot { goodput: GoodputStatus { armed: false, next_due_ms: None }, ..idle(NOW) };
     assert_eq!(task::decide(&h.cfg, &idle_carry(), &Input::Observed(unarmed), NOW).unwrap().0.deadman, Deadman::Waiting, "an unarmed goodput task is the switch off");
     let asked = Carry { floors: BTreeMap::from([("Lifecycle/all".to_string(), Floor::Asked)]), ..idle_carry() };
     let below = Snapshot { section_snapshot: serde_json::json!({ "sections": [alarms_section(NOW), lifecycle_below_floor(NOW)], "intents": [], "pass": pass(NOW - 30_000, &[], Some("Lifecycle/all")) }), ..idle(NOW) };
@@ -224,7 +224,7 @@ fn an_unchanged_alarms_reading_over_an_hour_commits_nothing() {
     let observe = move |_: &str| {
         let now = now.load(std::sync::atomic::Ordering::SeqCst);
         let sections: Vec<serde_json::Value> = held.lock().unwrap().0.iter().map(|s| serde_json::json!({ "section": s, "freshness": { "state": "Fresh" } })).collect();
-        let snap = Snapshot { section_snapshot: serde_json::json!({ "sections": sections, "intents": [], "pass": pass(now.saturating_sub(30_000), &[], None) }), goodput: GoodputStatus { armed: true, last_fired_ms: Some(now.saturating_sub(30_000)) }, ..Snapshot::default() };
+        let snap = Snapshot { section_snapshot: serde_json::json!({ "sections": sections, "intents": [], "pass": pass(now.saturating_sub(30_000), &[], None) }), goodput: GoodputStatus { armed: true, next_due_ms: None }, ..Snapshot::default() };
         serde_json::to_string(&snap).map_err(|e| e.to_string())
     };
     let mut rig = runtime::taskrig::TaskRig::new(1, t::handler::<H>(SET).registration()).unwrap().double(task::OBSERVE, observe).double(task::PUBLISH, store_that_hears(published.clone())).double(task::KNOB_INIT, |_| Ok(String::new()));

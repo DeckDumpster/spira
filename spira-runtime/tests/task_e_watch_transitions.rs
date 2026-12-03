@@ -1208,7 +1208,7 @@ fn a_cut_stall_with_the_repos_batcher_passing_and_no_pause_is_not_paged() {
 #[test]
 fn a_cut_stall_pages_when_the_repos_batcher_is_silent_paused_or_only_another_repos_beats() {
     let now = T0;
-    assert_eq!(cut_pages(&paced(stuck_cut(now), "spira", pace_owner(Some(now - 121), None)), now), 1);
+    assert_eq!(cut_pages(&paced(stuck_cut(now), "spira", pace_owner(Some(now - 601), None)), now), 1);
     assert_eq!(cut_pages(&paced(stuck_cut(now), "spira", pace_owner(Some(now - 5), Some("red:1"))), now), 1);
     assert_eq!(cut_pages(&paced(stuck_cut(now), "other", pace_owner(Some(now - 5), None)), now), 1);
     assert_eq!(pace_owner(None, None), Owner::default());
@@ -1304,7 +1304,7 @@ fn edge_pages(s: &Snapshot, edge: &str, now: u64) -> usize {
 fn each_task_owned_edge_pages_unowned_is_quiet_while_its_task_pulses_and_pages_when_it_is_silent() {
     let now = T0;
     type Make = fn(u64) -> Snapshot;
-    let edges: [(&str, Make); 3] = [("ASK→ANSWERED", ask_stall), ("LANDED→ACTIVATED", activation_stall), ("WORKING→SUBMITTED", submit_stall)];
+    let edges: [(&str, Make); 4] = [("ASK→ANSWERED", ask_stall), ("LANDED→ACTIVATED", activation_stall), ("WORKING→SUBMITTED", submit_stall), (CUT_EDGE, stuck_cut)];
     for (edge, make) in edges {
         assert_eq!(edge_pages(&make(now), edge, now), 1, "{edge}: no owner record pages on the bound");
         assert_eq!(edge_pages(&owned_by_task(make(now), edge, Some(300), now), edge, now), 0, "{edge}: a task that observed 5m ago is acting");
@@ -1333,14 +1333,13 @@ fn an_observe_reads_each_owner_task_pulse_from_the_scheduler_status() {
         assert!(snap.readable, "{}", snap.why);
         snap.owners
     };
-    let reply = |observed_at: Option<u64>| {
-        let tasks: Vec<_> = TASK_OWNERS.iter().map(|(_, task)| serde_json::json!({ "name": task, "observed_at": observed_at })).collect();
-        serde_json::json!({ "at": 1_000, "tasks": tasks }).to_string()
-    };
+    let reply = |tasks: Vec<serde_json::Value>| serde_json::json!({ "at": 1_000, "tasks": tasks }).to_string();
+    let rows = |next_due_at: Option<u64>| reply(TASK_OWNERS.iter().map(|(_, task)| serde_json::json!({ "name": task, "next_due_at": next_due_at })).collect());
     for (edge, _) in TASK_OWNERS {
         assert_eq!(owners(None)[edge].beat, None, "{edge}: no scheduler to ask");
-        assert_eq!(owners(Some(&reply(None)))[edge].beat, None, "{edge}: never observed");
-        assert!(owners(Some(&reply(Some(1_000))))[edge].beat.is_some(), "{edge}: observed");
+        assert_eq!(owners(Some(&reply(vec![])))[edge].beat, None, "{edge}: not in the status");
+        assert!(owners(Some(&rows(None)))[edge].beat.is_some_and(|b| b > 1_000_000_000), "{edge}: owed no wake is beating now");
+        assert!(owners(Some(&rows(Some(1_000))))[edge].beat.is_some_and(|b| b < 1_000_000), "{edge}: overdue since 1s after the epoch");
     }
 }
 
@@ -1363,17 +1362,51 @@ fn pace_file(run: &testkit::TempDir, repo: &str, name: &str, body: &str, mtime: 
 
 #[test_id(tpb4jm9)]
 #[test]
-fn each_repos_rounds_pace_state_is_its_cut_owner_and_a_standing_pause_is_its_failure() {
+fn each_repos_rounds_pace_pause_is_its_cut_failure_and_the_beat_is_the_batchers() {
     let run = testkit::TempDir::new("wt-pace");
     pace_file(&run, "spira", "state", "infra=0\n", 1_700);
-    pace_file(&run, "held", "state", "infra=0\n", 1_800);
     pace_file(&run, "held", "pause", "red: round 7\n", 1_800);
-    std::fs::create_dir_all(run.path().join("rounds-pace/never-cut")).unwrap();
-    let owners: BTreeMap<String, Owner> = pace_owners(run.path()).into_iter().collect();
-    assert_eq!(owners.len(), 2, "a repo with no state file has no owner: {owners:?}");
-    assert_eq!(owners[&cut_owner_key("spira")], Owner { beat: Some(1_700), failed: None });
-    assert_eq!(owners[&cut_owner_key("held")], Owner { beat: Some(1_800), failed: Some("paused: red: round 7".into()) });
-    assert!(pace_owners(&run.path().join("absent")).is_empty(), "no rounds-pace directory is no owner");
+    let owners: BTreeMap<String, Owner> = pace_owners(run.path(), Some(5_000)).into_iter().collect();
+    assert_eq!(owners.len(), 2, "{owners:?}");
+    assert_eq!(owners[&cut_owner_key("spira")], Owner { beat: Some(5_000), failed: None }, "the state file's mtime is no beat");
+    assert_eq!(owners[&cut_owner_key("held")], Owner { beat: Some(5_000), failed: Some("paused: red: round 7".into()) });
+    assert!(pace_owners(&run.path().join("absent"), Some(5_000)).is_empty(), "no rounds-pace directory is no owner");
+}
+
+#[test_id(totqfin)]
+#[test]
+fn an_owner_owed_no_wake_is_not_quiet_and_one_overdue_is() {
+    let reply = serde_json::json!({ "at": 0, "tasks": [{ "name": "reconciler", "next_due_at": null }, { "name": "batcher.local", "next_due_at": 100_000u64 }] }).to_string();
+    let overdue = |task: &str| spira_runtime::tasks::e::watch_transitions::task_overdue_s(Some(&reply), task, 700);
+    assert_eq!(overdue("reconciler"), Some(0));
+    assert_eq!(overdue("batcher.local"), Some(600));
+    assert_eq!(overdue("sentinel-pass"), None);
+    assert_eq!(overdue_owner_pages(Some(0)), 0);
+    assert_eq!(overdue_owner_pages(Some(601)), 1);
+}
+
+fn overdue_owner_pages(overdue: Option<u64>) -> usize {
+    let now = T0;
+    edge_pages(&owned_by_task(ask_stall(now), "ASK→ANSWERED", overdue, now), "ASK→ANSWERED", now)
+}
+
+#[test_id(t1intni)]
+#[test]
+fn a_cut_dwelling_with_a_stale_state_file_pages_nothing_while_the_batcher_owes_no_overdue_wake() {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let lc = |_: &[&str]| Ok(serde_json::json!({ "beads": [], "horizon": 0, "last": {}, "landed_after": {} }));
+    let ancestor = |_: &str, _: &str| Ok(true);
+    let (rec, rel) = stale_record_other_release_in_effect();
+    pace_file(&rec, "spira", "state", "infra=0\n", now - 3 * HOUR);
+    let owned_after = |due: serde_json::Value| {
+        let reply = serde_json::json!({ "at": 0, "tasks": [{ "name": "batcher.local", "next_due_at": due }] }).to_string();
+        let mut snap = observe(rec.path(), rel.path(), "spira", &lc, &ancestor, 3_600, Some(&reply));
+        let stuck = stuck_cut(now);
+        (snap.beads, snap.last) = (stuck.beads, stuck.last);
+        cut_pages(&snap, now)
+    };
+    assert_eq!(owned_after(serde_json::Value::Null), 0);
+    assert_eq!(owned_after(serde_json::json!((now - 601) * 1000)), 1, "an overdue batcher still pages");
 }
 
 #[test_id(tqzzpw9)]

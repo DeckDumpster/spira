@@ -399,19 +399,19 @@ pub fn deadman(switch: &dyn Switch, pass: Option<&PassRecord>, now: u64, deadman
     }
 }
 
-/// The dead-man as a scheduler hosts it: the goodput task's last fired time from `scheduler
-/// status`, not a timer unit, and `armed` false (the task absent or not acting) as the switch
-/// turned off.
-pub fn deadman_of(observability_halted: bool, armed: bool, last_fired_secs: Option<u64>, now: u64, deadman_secs: u64) -> DeadMan {
+/// The dead-man as a scheduler hosts it: stale only when the goodput task's earliest owed wake
+/// (`next_due_secs`, from `scheduler status`) is overdue past the bound; a task owed none is
+/// idle and fresh. `armed` false (absent or not acting) is the switch turned off.
+pub fn deadman_of(observability_halted: bool, armed: bool, next_due_secs: Option<u64>, now: u64, deadman_secs: u64) -> DeadMan {
     if observability_halted {
         return DeadMan::Waiting(format!("{OBSERVABILITY_HALT}: the observability plane is stopped"));
     }
     if !armed {
         return DeadMan::Waiting("the reconcile.goodput task is not armed in the scheduler".into());
     }
-    match last_fired_secs.map(|at| now.saturating_sub(at)) {
-        Some(age_secs) if age_secs <= deadman_secs => DeadMan::Fresh { age_secs },
-        age_secs => DeadMan::Stale { age_secs },
+    match next_due_secs.map(|at| now.saturating_sub(at)) {
+        Some(overdue) if overdue > deadman_secs => DeadMan::Stale { age_secs: Some(overdue) },
+        overdue => DeadMan::Fresh { age_secs: overdue.unwrap_or(0) },
     }
 }
 
@@ -863,6 +863,16 @@ pub fn floor_proposal(causal_map: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test_id(tal9gby)]
+    #[test]
+    fn the_deadman_is_stale_only_for_a_wake_owed_and_overdue_past_the_bound() {
+        let state = |due: Option<u64>| deadman_of(false, true, due, 10_000, 180);
+        assert!(matches!(state(None), DeadMan::Fresh { .. }), "a task owed no wake is idle, not dead");
+        assert!(matches!(state(Some(10_000 - 180)), DeadMan::Fresh { .. }));
+        assert!(matches!(state(Some(10_000 - 181)), DeadMan::Stale { age_secs: Some(181) }));
+        assert!(matches!(state(Some(20_000)), DeadMan::Fresh { age_secs: 0 }), "a wake not yet due is not late");
+    }
 
     struct Scripted(Result<spira_store::lc_call::Reply, String>, std::sync::Mutex<Vec<Vec<String>>>);
 

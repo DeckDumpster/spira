@@ -11,14 +11,14 @@ const SET: &[(&str, &str)] = &[(task::CADENCE_KEY, "120"), ("SPIRA_HEIMDALL_CONF
 const TICK: u64 = 120_000;
 const KEY: &str = "sentinel-stale";
 
-/// Nothing firing, a reachable store, the sentinel armed and fired a minute ago.
-fn quiet(now: u64) -> Snapshot {
-    Snapshot { sentinel: TaskStatus { armed: true, last_fired_ms: Some(now.saturating_sub(60_000)), effect_failures: 0 }, db_reachable: true, ..Snapshot::default() }
+/// Nothing firing, a reachable store, the sentinel armed and owed no wake.
+fn quiet(_now: u64) -> Snapshot {
+    Snapshot { sentinel: TaskStatus { armed: true, next_due_ms: None, effect_failures: 0 }, db_reachable: true, ..Snapshot::default() }
 }
 
-/// The sentinel has not fired for an hour.
+/// The sentinel is an hour late for a wake.
 fn stalled(now: u64) -> Snapshot {
-    Snapshot { sentinel: TaskStatus { armed: true, last_fired_ms: Some(now.saturating_sub(3_600_000)), effect_failures: 0 }, ..quiet(now) }
+    Snapshot { sentinel: TaskStatus { armed: true, next_due_ms: Some(now.saturating_sub(3_600_000)), effect_failures: 0 }, ..quiet(now) }
 }
 
 /// A key sighted before, whose alarm has therefore been standing since.
@@ -143,9 +143,11 @@ fn a_boot_neither_forgets_a_sighting_nor_raises_without_its_second() {
 #[test_id(tq6rbfp)]
 #[test]
 fn the_sentinel_is_found_by_its_real_task_name_in_the_scheduler_status() {
-    let doc = serde_json::json!({"tasks": [{"name": "sentinel-pass", "next_due_at": null, "last_fired_at": 1_000_000u64, "last_outcome": "succeeded"}]});
-    assert_eq!(task::sentinel_status(Some(&doc)), TaskStatus { armed: false, last_fired_ms: Some(1_000_000), effect_failures: 0 });
-    assert_eq!(task::sentinel_status(None), TaskStatus { armed: true, last_fired_ms: None, effect_failures: 0 });
+    let doc = serde_json::json!({"tasks": [{"name": "sentinel-pass", "mode": "observe", "next_due_at": 1_000_000u64, "last_fired_at": 5u64, "last_outcome": "succeeded"}]});
+    assert_eq!(task::sentinel_status(Some(&doc)), TaskStatus { armed: false, next_due_ms: Some(1_000_000), effect_failures: 0 });
+    let idle = serde_json::json!({"tasks": [{"name": "sentinel-pass", "mode": "act", "next_due_at": null, "last_fired_at": 5u64}]});
+    assert_eq!(task::sentinel_status(Some(&idle)), TaskStatus { armed: true, next_due_ms: None, effect_failures: 0 });
+    assert_eq!(task::sentinel_status(None), TaskStatus { armed: true, next_due_ms: None, effect_failures: 0 });
 }
 
 struct Conditions;
@@ -1123,7 +1125,7 @@ fn a_confirmed_condition_raises_one_alert_whose_message_leads_with_the_title() {
     assert_eq!(r.store.state(KEY), Some((true, 1)));
     let row = r.store.row(KEY).unwrap();
     assert_eq!(row.kind, heimdall::conditions::ALERT);
-    assert!(row.message.starts_with("The Spira sentinel has not fired in "), "{}", row.message);
+    assert!(row.message.starts_with("The Spira sentinel is "), "{}", row.message);
     r.tick(stalled);
     assert_eq!(r.store.state(KEY), Some((true, 1)), "a condition that keeps holding is still one firing");
     assert_eq!((r.store.alerts(), r.raise_keys().len()), (1, 1));
