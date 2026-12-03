@@ -2469,6 +2469,12 @@ fn setup_red(w: &World, c: &Ctx, b: &Batch, out: &str, bo: &str) -> i32 {
             log.lines().last().unwrap_or("")
         ),
     );
+    if b.members.len() > 1 && !infra_red(out) {
+        let set: Vec<(String, String)> = b.members.iter().map(|m| (m.id.clone(), m.tip.clone())).collect();
+        if let Err(e) = spira_config::red_set_record::write(&c.s.run, name, pr, &set) {
+            w.err(format!("verdict {name}: PR {pr} red set not recorded: {e}"));
+        }
+    }
     drop_record(w, c, b);
     w.out(format!("verdict {name}: PR {pr} red — {bo}no suite annotations, {same}; batch abandoned, members requeued"));
     OK
