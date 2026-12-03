@@ -141,9 +141,9 @@ mod tests {
     fn a_hold_pidfile_naming_a_live_pid_is_a_witness_and_no_record_is_none() {
         let tmp = testkit::TempDir::new("rebase-stale-holder");
         let seam = Fixed(BeadStatus::Known("DONE".into()));
-        assert_eq!(witness(&tmp.path(), "sp-x", &seam), None);
+        assert_eq!(witness(tmp.path(), "sp-x", &seam), None);
         std::fs::write(tmp.path().join("hold-sp-x.pid"), std::process::id().to_string()).unwrap();
-        let w = witness(&tmp.path(), "sp-x", &seam).expect("a hold pidfile is a witness");
+        let w = witness(tmp.path(), "sp-x", &seam).expect("a hold pidfile is a witness");
         assert!(w.contains("hold-sp-x.pid"), "{w}");
     }
 }
