@@ -968,19 +968,17 @@ mod claim_view_read {
 
     #[test_id(tzmgbyp)]
     #[test]
-    fn rune_ready_names_a_rework_bead_a_live_process_occupies_and_the_rule_that_dropped_it() {
+    fn rune_ready_names_a_rework_bead_a_live_holder_record_occupies_and_the_rule_that_dropped_it() {
         let t = testkit::TempDir::new("claim-dropped-occupied");
         let run = t.join("run");
         let tree = run.join("worktree/sp-rw");
         std::fs::create_dir_all(&tree).unwrap();
-        let mut holder = std::process::Command::new("sleep").arg("60").current_dir(&tree).spawn().unwrap();
+        std::fs::write(run.join("hold-sp-rw.pid"), std::process::id().to_string()).unwrap();
         let st = Store { lc: LcClient::over(Arc::new(ReworkAndFresh), true), lc_bin: "nonexistent/spira-lc".into(), timeout: Duration::from_secs(1), views: None, readiness_alert: Default::default() };
         let mut stdin = std::io::empty();
         let none = |_: &str| None;
         let config = Config { control_store: true, run: run.display().to_string(), queue_dir: "nonexistent/queue".into(), ..Config::default() };
         let view = viewed(&Args::parse(&[]).unwrap(), &Env { stdin: &mut stdin, config, lookup: &none }, &st).unwrap();
-        let _ = holder.kill();
-        let _ = holder.wait();
         let (mine, dropped) = taken_split(&view, "builder");
         let json = dropped_json(&mine, &dropped);
         assert_eq!(json["rows"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap()).collect::<Vec<_>>(), ["sp-fresh"]);
@@ -1137,36 +1135,59 @@ fn the_verbs_a_caller_waits_on_push_no_run_metric_when_they_succeed() {
     assert!(!hot("bulk-ready-by-rune", 0) && !hot("unpoison", 0) && !discards_run_metric(&[], 0));
 }
 
-fn fake_proc(t: &testkit::TempDir, pids: &[(&str, std::path::PathBuf)]) -> std::path::PathBuf {
-    let proc = t.join("proc");
-    for (pid, cwd) in pids {
-        std::fs::create_dir_all(proc.join(pid)).unwrap();
-        std::os::unix::fs::symlink(cwd, proc.join(pid).join("cwd")).unwrap();
-    }
-    std::fs::create_dir_all(proc.join("self")).unwrap();
-    proc
-}
-
 fn ready(id: &str) -> rank::ReadyRow {
     rank::ReadyRow { id: id.into(), ..Default::default() }
 }
 
 #[test_id(t2g7hkw)]
 #[test]
-fn a_bead_whose_worktree_a_live_process_holds_is_dropped_and_returns_once_it_exits() {
+fn a_bead_whose_worktree_holds_a_live_holder_record_is_dropped_and_returns_once_it_lapses() {
     let t = testkit::TempDir::new("claim-occupied");
     let run = t.join("run");
     for d in ["sp-a/sub", "sp-b"] {
         std::fs::create_dir_all(run.join("worktree").join(d)).unwrap();
     }
-    let proc = fake_proc(&t, &[("100", run.join("worktree/sp-a/sub"))]);
+    let mut sleeper = std::process::Command::new("sleep").arg("60").current_dir(run.join("worktree/sp-b")).spawn().unwrap();
+    let pidfile = run.join("hold-sp-a.pid");
+    std::fs::write(&pidfile, std::process::id().to_string()).unwrap();
     let mut rows = vec![ready("sp-a"), ready("sp-b")];
-    assert_eq!(retain_unoccupied(&mut rows, &proc, &run), vec!["sp-a".to_string()]);
+    let dropped = retain_unoccupied(&mut rows, &run);
+    let _ = sleeper.kill();
+    let _ = sleeper.wait();
+    assert_eq!(dropped, vec!["sp-a".to_string()]);
     assert_eq!(rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["sp-b"]);
-    std::fs::remove_dir_all(proc.join("100")).unwrap();
+    std::fs::remove_file(&pidfile).unwrap();
     let mut rows = vec![ready("sp-a"), ready("sp-b")];
-    assert!(retain_unoccupied(&mut rows, &proc, &run).is_empty());
+    assert!(retain_unoccupied(&mut rows, &run).is_empty());
     assert_eq!(rows.len(), 2);
+}
+
+#[test_id(tkm0a1x)]
+#[test]
+fn a_keep_marker_occupies_its_worktree() {
+    let t = testkit::TempDir::new("claim-occupied-keep");
+    let run = t.join("run");
+    std::fs::create_dir_all(run.join("worktree/sp-a")).unwrap();
+    std::fs::write(run.join("worktree/sp-a").join(hel::terminal::KEEP_MARKER), "").unwrap();
+    let mut rows = vec![ready("sp-a")];
+    assert_eq!(retain_unoccupied(&mut rows, &run), vec!["sp-a".to_string()]);
+    assert!(rows.is_empty());
+}
+
+#[test_id(to9w2qz)]
+#[test]
+fn occupied_worktrees_names_the_recorded_trees_and_reads_no_proc() {
+    let t = testkit::TempDir::new("claim-occupied-set");
+    let run = t.join("run");
+    for d in ["sp-a", "sp-b", ".scratch"] {
+        std::fs::create_dir_all(run.join("worktree").join(d)).unwrap();
+    }
+    std::fs::write(run.join("hold-sp-a.pid"), std::process::id().to_string()).unwrap();
+    let mut sleeper = std::process::Command::new("sleep").arg("60").current_dir(run.join("worktree/sp-b")).spawn().unwrap();
+    let set = occupied_worktrees(&run);
+    let _ = sleeper.kill();
+    let _ = sleeper.wait();
+    assert_eq!(set.into_iter().collect::<Vec<_>>(), ["sp-a"]);
 }
 
 #[test_id(tn05sje)]
@@ -1175,9 +1196,9 @@ fn a_worktree_sharing_only_a_name_prefix_does_not_occupy_the_bead() {
     let t = testkit::TempDir::new("claim-occupied-prefix");
     let run = t.join("run");
     std::fs::create_dir_all(run.join("worktree/sp-a2")).unwrap();
-    let proc = fake_proc(&t, &[("100", run.join("worktree/sp-a2"))]);
+    std::fs::write(run.join("hold-sp-a2.pid"), std::process::id().to_string()).unwrap();
     let mut rows = vec![ready("sp-a")];
-    assert!(retain_unoccupied(&mut rows, &proc, &run).is_empty());
+    assert!(retain_unoccupied(&mut rows, &run).is_empty());
     assert_eq!(rows.len(), 1);
 }
 
