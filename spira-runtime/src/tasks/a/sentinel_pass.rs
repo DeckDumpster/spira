@@ -150,7 +150,7 @@ use spira_config::git_refs;
 use spira_store::lc_call::{LcClient, ThreadReads};
 
 use super::kit::{self, Act, Cadence, Shape};
-use crate::tasks::held::{held_registry, stamp};
+use crate::held_inputs::{held_registry, stamp};
 use super::sentinel_call::{self, ReadAt};
 use super::view_reads;
 use crate::Effects;

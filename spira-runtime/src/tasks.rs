@@ -24,7 +24,6 @@ pub mod d;
 pub mod e;
 pub mod f;
 pub mod g;
-pub mod held;
 
 /// What a task reads from the store, so the engine can wake it on a change rather than poll.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -110,7 +110,7 @@ use super::{commands, Cycle, Transition};
 use crate::resident_topics::Topics;
 use crate::watch_topics::{self, Standing, Watched};
 use crate::watchers::{answered_spec, carried, lost_at_restart, WATCH_PUBLISH};
-use crate::tasks::held::{held_registry, stamp};
+use crate::held_inputs::{held_registry, stamp};
 use crate::Effects;
 
 pub const NAME: &str = "intake.gh";
