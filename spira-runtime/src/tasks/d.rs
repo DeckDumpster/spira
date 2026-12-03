@@ -206,7 +206,7 @@ mod tests {
     }
 
     fn tower_config() -> watch_tower::Config {
-        watch_tower::Config { start_timeout_s: 360, probe_timeout_s: 30, db: "db".into(), home_repo: "spira".into(), ask_label: "needs-operator".into(), snap_stale_s: 300, noverdict_max: 3, queue_throttle_override: String::new() }
+        watch_tower::Config { start_timeout_s: 360, probe_timeout_s: 30, db: "db".into(), home_repo: "spira".into(), ask_label: "op-ask".into(), snap_stale_s: 300, noverdict_max: 3, queue_throttle_override: String::new() }
     }
 
     fn tower(snap: watch_tower::Snapshot) -> TaskRig {

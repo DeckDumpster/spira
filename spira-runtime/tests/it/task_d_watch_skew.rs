@@ -93,8 +93,10 @@ fn t3_a_condition_escalates_once_and_a_decline_streak_alarms_at_three() {
     r.advance(2 * CADENCE_MS).unwrap();
     assert!(asked(&r, LOG).is_empty(), "streaks 1 and 2 say nothing");
     r.advance(CADENCE_MS).unwrap();
+    assert!(asked(&r, LOG).is_empty(), "the third pass of the decline counts nothing: the streak is the time since the decline began");
+    r.advance(CADENCE_MS).unwrap();
     acc::assert_healthy(&r, STREAM);
-    assert_eq!(asked(&r, LOG).len(), 1, "the third declined pass alarms");
+    assert_eq!(asked(&r, LOG).len(), 1, "three cadences after the decline began, it alarms");
     assert_eq!(carry(&r).declined.get("h/spira"), Some(&3));
 }
 
@@ -117,7 +119,7 @@ fn t5_the_question_and_the_log_line_are_the_ones_skew_wrote() {
     let q = asked(&r, ESCALATE);
     assert!(q.len() == 1 && q[0].contains("The Spira copy in force is not the code that landed") && q[0].contains("Skew check <skew@spira>"), "{q:?}");
     let mut r = rig(1, Arc::new(Mutex::new(declined())));
-    r.advance(2 * CADENCE_MS).unwrap();
+    r.advance(3 * CADENCE_MS).unwrap();
     acc::assert_healthy(&r, STREAM);
     let logged = asked(&r, LOG);
     assert!(logged.len() == 1 && logged[0].starts_with("skew: refresh of h/spira has declined 3 consecutive passes"), "{logged:?}");
