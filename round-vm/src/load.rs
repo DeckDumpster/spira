@@ -1,5 +1,5 @@
 //! What else the host was running while a round ran. A round capped on wall clock can be
-//! slow because the box was busy with work it does not own; this samples `/proc` for the
+//! slow because the box was busy with work it does not own; this samples the host's cgroups for the
 //! length of a run and says so, so the red is read as the box's and not the beads'.
 
 use std::collections::BTreeMap;
@@ -21,27 +21,6 @@ pub fn parse_total(stat: &str) -> Option<u64> {
     let mut it = line.split_whitespace();
     (it.next()? == "cpu").then_some(())?;
     Some(it.take(8).filter_map(|v| v.parse::<u64>().ok()).sum())
-}
-
-/// (utime + stime, start time) from a `/proc/<pid>/stat` body.
-pub fn parse_pid_ticks(stat: &str) -> Option<(u64, u64)> {
-    let rest = &stat[stat.rfind(')')? + 1..];
-    let f: Vec<&str> = rest.split_whitespace().collect();
-    let ticks = f.get(11)?.parse::<u64>().ok()? + f.get(12)?.parse::<u64>().ok()?;
-    Some((ticks, f.get(19)?.parse().ok()?))
-}
-
-/// The round's own VM: a process whose argv carries `-id <handle>` (how the hypervisor
-/// starts a guest).
-pub fn is_round_vm(argv: &[String], handle: &str) -> bool {
-    argv.windows(2).any(|w| w[0] == "-id" && w[1] == handle)
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Seen {
-    ticks: u64,
-    comm: String,
-    round: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -67,7 +46,7 @@ impl Report {
 
     pub fn render(&self) -> String {
         let top: Vec<String> = self.others.iter().take(TOP).map(|(c, t)| format!("{c}={}%", self.pct(*t))).collect();
-        let share = if self.vm_found { format!("{}%", self.pct(self.round)) } else { "unknown (round VM process not seen)".into() };
+        let share = if self.vm_found { format!("{}%", self.pct(self.round)) } else { "unknown (round VM scope not seen)".into() };
         format!(
             "{}round held {share} of the host CPU; other work on the host {}%{}",
             if self.contended() { "CONTENDED: " } else { "" },
@@ -77,61 +56,89 @@ impl Report {
     }
 }
 
-/// Accumulates CPU use per process across samples, so a build that started and finished
+const UNIT_SLICES: [&str; 2] = ["system.slice", "qemu.slice"];
+
+fn clk_tck() -> u64 {
+    u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok().filter(|h| *h > 0).unwrap_or(100)
+}
+
+fn usage_usec(dir: &Path) -> Option<u64> {
+    spira_otel::cgroup::cpu_usage_usec(&std::fs::read_to_string(dir.join("cpu.stat")).ok()?)
+}
+
+fn leaf_units(slice: &Path, out: &mut Vec<(String, PathBuf)>) {
+    let Ok(rd) = std::fs::read_dir(slice) else { return };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".slice") {
+            leaf_units(&e.path(), out);
+        } else if name.ends_with(".service") || name.ends_with(".scope") {
+            out.push((name, e.path()));
+        }
+    }
+}
+
+/// The cgroup scope of the round's VM under `qemu.slice`.
+pub fn vm_scope(handle: &str) -> String {
+    format!("qemu.slice/{handle}.scope")
+}
+
+/// Accumulates CPU use per cgroup unit across samples, so a build that started and finished
 /// between two looks is still counted.
 pub struct Sampler {
-    proc_root: PathBuf,
-    handle: String,
+    cgroup_root: PathBuf,
+    proc_stat: PathBuf,
+    vm_scope: String,
+    hz: u64,
     first_total: Option<u64>,
     last_total: u64,
-    seen: BTreeMap<(u32, u64), Seen>,
-    base: BTreeMap<(u32, u64), u64>,
+    vm: Option<(u64, u64)>,
+    units: BTreeMap<String, (u64, u64)>,
 }
 
 impl Sampler {
-    pub fn new(proc_root: &Path, handle: &str) -> Sampler {
-        Sampler { proc_root: proc_root.to_path_buf(), handle: handle.to_string(), first_total: None, last_total: 0, seen: BTreeMap::new(), base: BTreeMap::new() }
+    pub fn new(cgroup_root: &Path, proc_stat: &Path, vm_scope: &str) -> Sampler {
+        Sampler { cgroup_root: cgroup_root.to_path_buf(), proc_stat: proc_stat.to_path_buf(), vm_scope: vm_scope.to_string(), hz: clk_tck(), first_total: None, last_total: 0, vm: None, units: BTreeMap::new() }
+    }
+
+    fn unit_dirs(&self) -> Vec<(String, PathBuf)> {
+        let mut out = Vec::new();
+        for slice in UNIT_SLICES {
+            leaf_units(&self.cgroup_root.join(slice), &mut out);
+        }
+        if let Ok(rd) = std::fs::read_dir(self.cgroup_root.join("user.slice")) {
+            for e in rd.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("user-")) {
+                let uid = e.file_name().to_string_lossy().trim_start_matches("user-").trim_end_matches(".slice").to_string();
+                leaf_units(&e.path().join(format!("user@{uid}.service")).join("app.slice"), &mut out);
+            }
+        }
+        out
     }
 
     pub fn sample(&mut self) {
-        let Some(total) = std::fs::read_to_string(self.proc_root.join("stat")).ok().and_then(|s| parse_total(&s)) else { return };
+        let Some(jiffies) = std::fs::read_to_string(&self.proc_stat).ok().and_then(|s| parse_total(&s)) else { return };
+        let total = jiffies.saturating_mul(1_000_000) / self.hz;
         let first = self.first_total.is_none();
         self.first_total.get_or_insert(total);
         self.last_total = total;
-        let Ok(rd) = std::fs::read_dir(&self.proc_root) else { return };
-        for e in rd.flatten() {
-            let Some(pid) = e.file_name().to_string_lossy().parse::<u32>().ok() else { continue };
-            let Some((ticks, start)) = std::fs::read_to_string(e.path().join("stat")).ok().and_then(|s| parse_pid_ticks(&s)) else { continue };
-            let key = (pid, start);
-            if first {
-                self.base.insert(key, ticks);
-            }
-            let comm = std::fs::read_to_string(e.path().join("comm")).map(|c| c.trim().to_string()).unwrap_or_default();
-            let round = if comm.starts_with("kvm") || comm.starts_with("qemu") {
-                let argv: Vec<String> = std::fs::read(e.path().join("cmdline"))
-                    .map(|raw| raw.split(|b| *b == 0).map(|a| String::from_utf8_lossy(a).into_owned()).collect())
-                    .unwrap_or_default();
-                is_round_vm(&argv, &self.handle)
-            } else {
-                false
-            };
-            self.seen.insert(key, Seen { ticks, comm, round });
+        if let Some(now) = usage_usec(&self.cgroup_root.join(&self.vm_scope)) {
+            let base = self.vm.map_or(if first { now } else { 0 }, |(b, _)| b);
+            self.vm = Some((base, now));
+        }
+        let vm_dir = self.cgroup_root.join(&self.vm_scope);
+        for (name, dir) in self.unit_dirs().into_iter().filter(|(_, d)| *d != vm_dir) {
+            let Some(now) = usage_usec(&dir) else { continue };
+            self.units.entry(name).or_insert((if first { now } else { 0 }, now)).1 = now;
         }
     }
 
     pub fn report(&self) -> Report {
         let mut r = Report { total: self.last_total.saturating_sub(self.first_total.unwrap_or(0)), ..Report::default() };
-        let mut by_comm: BTreeMap<String, u64> = BTreeMap::new();
-        for (k, s) in &self.seen {
-            let used = s.ticks.saturating_sub(self.base.get(k).copied().unwrap_or(0));
-            if s.round {
-                r.vm_found = true;
-                r.round += used;
-            } else if used > 0 {
-                *by_comm.entry(s.comm.clone()).or_default() += used;
-            }
+        if let Some((base, now)) = self.vm {
+            r.vm_found = true;
+            r.round = now.saturating_sub(base);
         }
-        r.others = by_comm.into_iter().collect();
+        r.others = self.units.iter().map(|(n, (b, l))| (n.clone(), l.saturating_sub(*b))).filter(|(_, u)| *u > 0).collect();
         r.others.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         r
     }
@@ -149,7 +156,7 @@ impl Watch {
     pub fn start(handle: &str) -> Watch {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
-        let mut s = Sampler::new(Path::new(system_paths::PROC), handle);
+        let mut s = Sampler::new(Path::new(system_paths::SYS_FS_CGROUP), &Path::new(system_paths::PROC).join("stat"), &vm_scope(handle));
         let thread = std::thread::spawn(move || {
             let (mut next_sample, mut next_report) = (Instant::now(), Instant::now() + REPORT_EVERY);
             while !flag.load(Ordering::Relaxed) {
@@ -189,54 +196,126 @@ impl Drop for Watch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use testkit::TempDir;
     use std::fs;
+    use testkit::TempDir;
 
-    fn plant(root: &Path, pid: u32, comm: &str, start: u64, ticks: u64, cmdline: &str) {
-        let d = root.join(pid.to_string());
-        fs::create_dir_all(&d).unwrap();
-        fs::write(d.join("comm"), format!("{comm}\n")).unwrap();
-        fs::write(d.join("stat"), format!("{pid} ({comm}) S 1 0 0 0 0 0 0 0 0 0 {ticks} 0 0 0 20 0 1 0 {start}\n")).unwrap();
-        fs::write(d.join("cmdline"), cmdline.replace(' ', "\0")).unwrap();
+    struct Host {
+        cgroup: PathBuf,
+        stat: PathBuf,
     }
 
-    fn host_total(root: &Path, total: u64) {
-        fs::write(root.join("stat"), format!("cpu  {total} 0 0 0 0 0 0 0 0 0\n")).unwrap();
+    impl Host {
+        fn new(d: &TempDir) -> Host {
+            let cgroup = d.join("cgroup");
+            fs::create_dir_all(&cgroup).unwrap();
+            Host { stat: d.join("stat"), cgroup }
+        }
+
+        fn total_usec(&self, usec: u64) {
+            let jiffies = usec * clk_tck() / 1_000_000;
+            fs::write(&self.stat, format!("cpu  {jiffies} 0 0 0 0 0 0 0 0 0\n")).unwrap();
+        }
+
+        fn unit(&self, rel: &str, usec: u64) {
+            let d = self.cgroup.join(rel);
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join("cpu.stat"), format!("usage_usec {usec}\nuser_usec 1\n")).unwrap();
+        }
+
+        fn sampler(&self, scope: &str) -> Sampler {
+            Sampler::new(&self.cgroup, &self.stat, scope)
+        }
     }
+
+    const VM: &str = "qemu.slice/120.scope";
+    const SECOND: u64 = 1_000_000;
 
     #[test_id(t9yhy4p)]
     #[test]
     fn parsers_read_the_proc_formats() {
         assert_eq!(parse_total("cpu  1 2 3 4 5 6 7 8 9 10\ncpu0 1\n"), Some(36));
         assert_eq!(parse_total("intr 1\n"), None);
-        assert_eq!(parse_pid_ticks("5 (a (b) c) S 1 0 0 0 0 0 0 0 0 0 7 3 0 0 20 0 1 0 99\n"), Some((10, 99)));
-        assert!(is_round_vm(&["kvm".into(), "-id".into(), "120".into()], "120"));
-        assert!(!is_round_vm(&["kvm".into(), "-id".into(), "1200".into()], "120"));
+        assert_eq!(vm_scope("120"), VM);
     }
 
     #[test_id(tnsdzyc)]
     #[test]
     fn a_quiet_host_is_not_contended_and_a_missing_vm_is_not_judged() {
         let d = TempDir::new("load-quiet");
-        let root = d.join("proc");
-        fs::create_dir_all(&root).unwrap();
-        host_total(&root, 0);
-        plant(&root, 10, "kvm", 1, 0, "kvm -id 120");
-        plant(&root, 11, "hunk", 2, 0, "hunk");
-        let mut s = Sampler::new(&root, "120");
+        let h = Host::new(&d);
+        h.total_usec(0);
+        h.unit(VM, 0);
+        h.unit("system.slice/hunk.service", 0);
+        let mut s = h.sampler(VM);
         s.sample();
-        host_total(&root, 1000);
-        plant(&root, 10, "kvm", 1, 700, "kvm -id 120");
-        plant(&root, 11, "hunk", 2, 50, "hunk");
+        h.total_usec(1000 * SECOND);
+        h.unit(VM, 700 * SECOND);
+        h.unit("system.slice/hunk.service", 50 * SECOND);
         s.sample();
         assert!(!s.report().contended());
-        let mut other = Sampler::new(&root, "999");
+        let mut other = h.sampler("qemu.slice/999.scope");
         other.sample();
-        host_total(&root, 2000);
-        plant(&root, 11, "hunk", 2, 900, "hunk");
+        h.total_usec(2000 * SECOND);
+        h.unit("system.slice/hunk.service", 900 * SECOND);
         other.sample();
         let r = other.report();
-        assert!(!r.vm_found && !r.contended(), "no VM process, no verdict: {}", r.render());
+        assert!(!r.vm_found && !r.contended(), "no VM scope, no verdict: {}", r.render());
         assert!(r.render().contains("unknown"));
+    }
+
+    #[test_id(t7q2mlc)]
+    #[test]
+    fn a_unit_taking_forty_percent_of_the_host_is_named_as_contention() {
+        let d = TempDir::new("load-contended");
+        let h = Host::new(&d);
+        h.total_usec(100 * SECOND);
+        h.unit(VM, 5 * SECOND);
+        h.unit("system.slice/x.service", 10 * SECOND);
+        h.unit("qemu.slice/other.scope", 10 * SECOND);
+        let mut s = h.sampler(VM);
+        s.sample();
+        h.total_usec(200 * SECOND);
+        h.unit(VM, 35 * SECOND);
+        h.unit("system.slice/x.service", 50 * SECOND);
+        s.sample();
+        let r = s.report();
+        assert_eq!(r.round, 30 * SECOND);
+        assert!(r.contended(), "{}", r.render());
+        assert!(r.render().starts_with("CONTENDED: "), "{}", r.render());
+        assert!(r.render().contains("x.service=40%"), "{}", r.render());
+    }
+
+    #[test_id(t4k8vde)]
+    #[test]
+    fn a_user_manager_app_unit_and_a_unit_born_between_samples_are_counted() {
+        let d = TempDir::new("load-app");
+        let h = Host::new(&d);
+        h.total_usec(0);
+        h.unit(VM, 0);
+        let mut s = h.sampler(VM);
+        s.sample();
+        h.total_usec(100 * SECOND);
+        h.unit("user.slice/user-1000.slice/user@1000.service/app.slice/app-build.scope", 30 * SECOND);
+        s.sample();
+        let r = s.report();
+        assert_eq!(r.others, vec![("app-build.scope".to_string(), 30 * SECOND)]);
+    }
+
+    #[test_id(tr6w1ph)]
+    #[test]
+    fn a_sample_reads_only_the_fixtures_files() {
+        let d = TempDir::new("load-reads");
+        let h = Host::new(&d);
+        h.total_usec(0);
+        h.unit(VM, 0);
+        h.unit("system.slice/a.service", 0);
+        h.unit("system.slice/b.service", 0);
+        let mut s = h.sampler(VM);
+        s.sample();
+        let before = runtime::ports::thread_read_calls().expect("syscr is readable");
+        s.sample();
+        let reads = runtime::ports::read_calls_since(before).unwrap();
+        let files = 4;
+        assert!(reads <= files * 2, "{reads} reads for {files} files");
     }
 }
