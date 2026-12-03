@@ -260,7 +260,7 @@ pub struct ReadAt {
 }
 
 /// One value for this run of the service, taken at its first use.
-fn reader_stamp() -> u64 {
+pub(crate) fn reader_stamp() -> u64 {
     static STAMP: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *STAMP.get_or_init(now_ms)
 }
@@ -275,9 +275,15 @@ pub struct Reading {
     pub express_ready: Option<u32>,
 }
 
+impl ReadAt {
+    pub(crate) fn holds(&self, rev: u64, local: &str, now_s: i64) -> bool {
+        self.rev == rev && self.local == local && self.reader == reader_stamp() && self.until_s.is_none_or(|t| now_s < t)
+    }
+}
+
 impl Reading {
     fn holds(&self, rev: u64, local: &str, now_s: i64) -> bool {
-        self.at.rev == rev && self.at.local == local && self.at.reader == reader_stamp() && self.at.until_s.is_none_or(|t| now_s < t)
+        self.at.holds(rev, local, now_s)
     }
 }
 
@@ -735,10 +741,18 @@ pub fn fleet(unitp: &dyn units::Units, roster: &[String], rune_name: &dyn Fn(&st
     Ok(fleet)
 }
 
-/// `sentinel-call.observe`: the world, the fleet, the runes and the machine's ready counts.
-pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
-    let req: ObserveIn = serde_json::from_str(input).unwrap_or_default();
-    let pinned = &req.pinned;
+/// Everything an observe reads before the claim answers, and the key of the inputs they turn on.
+pub(crate) struct Gathered {
+    pub run: PathBuf,
+    pub roster: Vec<String>,
+    pub task: Vec<String>,
+    pub express_parts: Vec<(String, sentinel::claim::Outcome)>,
+    pub snap: Snapshot,
+    pub snap_ms: u64,
+    pub local: String,
+}
+
+fn gather(e: &Effects, pinned: &BTreeMap<String, String>) -> Result<Gathered, String> {
     let run = run_dir(e, pinned);
     let home = spira_config::resolve::locate_home_for_process()?;
     let unitp = e.units.as_deref().ok_or("no unit manager configured")?;
@@ -796,6 +810,19 @@ pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
         .collect();
     scan_pidfiles(&run, &mut snap, &rune_name);
     let local = local_inputs(&run, &snap, &express_parts);
+    Ok(Gathered { run, roster, task, express_parts, snap, snap_ms, local })
+}
+
+/// The key of the inputs the claim reads turn on that no store change reports.
+pub(crate) fn local_key(e: &Effects, pinned: &BTreeMap<String, String>) -> Result<String, String> {
+    gather(e, pinned).map(|g| g.local)
+}
+
+/// `sentinel-call.observe`: the world, the fleet, the runes and the machine's ready counts.
+pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
+    let req: ObserveIn = serde_json::from_str(input).unwrap_or_default();
+    let pinned = &req.pinned;
+    let Gathered { run, roster, task, express_parts, mut snap, snap_ms, local } = gather(e, pinned)?;
     // Taken before the reads, so a change that lands during them is read again.
     let rev = store_view::shared().and_then(|v| v.claim_rev());
     let now_s = (snap_ms / 1000) as i64;
