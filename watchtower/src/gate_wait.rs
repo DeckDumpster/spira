@@ -74,6 +74,11 @@ pub struct Silence {
 }
 
 /// The newest timestamp in `gate.log`, for the alarm body only; it decides nothing.
+/// The epoch second of every timestamped row of the log.
+pub fn row_times(gate_log_text: &str) -> Vec<i64> {
+    gate_log_text.lines().filter_map(|l| l.split_whitespace().next()).filter(|ts| is_iso_timestamp(ts)).filter_map(crate::log::parse_iso_utc).collect()
+}
+
 pub fn last_gate(gate_log_text: &str) -> Option<String> {
     gate_log_text
         .lines()

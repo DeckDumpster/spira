@@ -4,7 +4,7 @@
 //!
 //! ## Tick
 //!
-//! Hourly (`OnUnitActiveSec=1h`, `OnBootSec=15min`); single-flight. Nothing else wakes it.
+//! No period; single-flight. A change under `refusals/` wakes it, and so does the time each filed class may be filed again (`filed_at + repeat_secs`) and, after a tally still filling, one cadence later.
 //!
 //! ## Observe
 //!
@@ -238,16 +238,25 @@ impl Handler for WatchRefusals {
             return vec![];
         }
         if ev.kind.tag == EFFECT_FAILED {
-            // An unreadable answer is "could not check", journaled, never a green pass.
-            return if crate::watchers::answers_observe(view, ev, OBSERVE) { vec![Command::Emit(EventKind::new(BLIND, &ev.kind.body))] } else { vec![] };
+            // An unreadable answer is "could not check", journaled, never a green pass; the store's
+            // tally still filling is one, asked again a cadence later.
+            return if crate::watchers::answers_observe(view, ev, OBSERVE) { vec![Command::Emit(EventKind::new(BLIND, &ev.kind.body)), Command::Due { at: ev.at + CADENCE_MS }] } else { vec![] };
         }
         if ev.kind.tag == TICK {
             return pattern::tick(ev, OBSERVE, String::new(), OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
         }
         if let Some(spec) = answered_spec(view, ev).filter(|s| s.name == FILE && ev.kind.tag == EFFECT_SUCCEEDED) {
             let carry = carried::<Carry>(view, &ev.stream, STATE);
-            return pattern::commands(STATE, &carry, &filed(&carry, &spec, ev.at), vec![]);
+            let next = filed(&carry, &spec, ev.at);
+            let mut out = pattern::commands(STATE, &carry, &next, vec![]);
+            out.extend(self.config.as_ref().ok().and_then(|c| next_repeat(&next, ev.at, c)).map(|at| Command::Due { at }));
+            return out;
         }
-        pattern::on_answer(ctx, view, ev, OBSERVE, STATE, &self.config, decide)
+        pattern::on_answer_due(ctx, view, ev, OBSERVE, STATE, &self.config, decide, |carry, _: &Snapshot, now, cfg| next_repeat(carry, now, cfg))
     }
+}
+
+/// When the earliest class filed and still inside its repeat window may be filed again, in ms.
+pub fn next_repeat(carry: &Carry, now_ms: u64, cfg: &Config) -> Option<u64> {
+    carry.filed.values().map(|t| t.saturating_add(cfg.repeat_secs).saturating_mul(1000)).filter(|at| *at > now_ms).min()
 }

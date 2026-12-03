@@ -4,7 +4,7 @@
 //!
 //! ## Tick
 //!
-//! - Every 6 h (`OnUnitActiveSec=6h`, `OnBootSec=15min`); single-flight.
+//! - No period; single-flight, at most one tick per 6 h. A change under `lifecycle/` or to a registered repository's land ref wakes it, and so does the start of the UTC day a pinned release line reaches its end of life.
 //!
 //! ## Observe
 //!
@@ -458,6 +458,25 @@ impl Handler for WatchRuntime {
             let carry = carried::<Carry>(view, &ev.stream, STATE);
             return pattern::commands(STATE, &carry, &filed(&carry, &spec, &ev.kind.body), vec![]);
         }
-        pattern::on_answer(ctx, view, ev, OBSERVE, STATE, &self.config, decide)
+        pattern::on_answer_due(ctx, view, ev, OBSERVE, STATE, &self.config, decide, |_, snap: &Snapshot, _, _| next_eol(snap))
     }
+}
+
+/// When the earliest pinned release line not yet past its end of life reaches it, in ms: the
+/// start of that UTC day, which is when the pass reads the pin as stale.
+pub fn next_eol(snap: &Snapshot) -> Option<u64> {
+    use runtime_watch::World;
+    let w = SnapWorld { snap, persona: "", bumps: Default::default() };
+    let (node, python) = (w.node().ok(), w.python().ok());
+    let mut ends = vec![];
+    for repo in w.repos() {
+        for p in runtime_watch::node_pins(&w, &repo).unwrap_or_default() {
+            ends.extend(node.as_ref().and_then(|s| s.eol.get(p.value.split('.').next().unwrap_or("")).cloned()));
+        }
+        for p in runtime_watch::python_pins(&w, &repo).unwrap_or_default() {
+            ends.extend(python.as_ref().and_then(|s| s.eol.get(&p.value.split('.').take(2).collect::<Vec<_>>().join(".")).cloned()));
+        }
+    }
+    let day = ends.into_iter().filter(|end| end.as_str() > snap.today.as_str()).min()?;
+    state_store_sqlite::dated::parse_date(&day).and_then(|d| u64::try_from(d).ok()).map(|d| d * 86_400_000)
 }

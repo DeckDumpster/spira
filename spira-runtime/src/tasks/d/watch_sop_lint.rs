@@ -4,7 +4,7 @@
 //!
 //! ## Tick
 //!
-//! - `Timer` every 3600 s, first at boot + 600 s (`OnBootSec=10min`, `OnUnitActiveSec=1h`).
+//! - No period. It lints at boot and when `world.halted` appears or goes. The shelf has no event source, so a shelf that changes with the world not halted is read at the next of those.
 //! - Single-flight.
 //! - **World halt.** Today `world guard` exits 1 when the halt stamp is present (`spira-world/src/bin/world.rs:1098-1107`), so the pass is skipped. The task instead reads the halt as a snapshot field and decides nothing while the world is halted.
 //!
