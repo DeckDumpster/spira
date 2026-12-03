@@ -504,6 +504,31 @@ mod tests {
         assert!(mtime(&tree.join("crate/src/lib.rs")) > SystemTime::now() - Duration::from_secs(3600));
     }
 
+    #[test_id(t40f067)]
+    #[test]
+    fn adoption_takes_the_entry_built_nearest_head_even_when_it_is_the_older() {
+        let t = testkit::TempDir::new("gate-warm-nearest");
+        let root = t.path();
+        let tree = root.join("tree");
+        fs::create_dir_all(&tree).unwrap();
+        git(&tree, &["init", "-q"]);
+        let mut commits = vec![];
+        for i in 0..3 {
+            fs::write(tree.join(format!("f{i}")), "1").unwrap();
+            git(&tree, &["add", "."]);
+            git(&tree, &["commit", "-qm", "c"]);
+            commits.push(git(&tree, &["rev-parse", "HEAD"]));
+        }
+        let (near, far) = (root.join("near/debug"), root.join("far/debug"));
+        built(&near);
+        built(&far);
+        assert!(donate(root, "r", &near, &commits[1], &tree));
+        assert!(donate(root, "r", &far, &commits[0], &tree));
+        let dest = root.join("dest/debug");
+        fs::create_dir_all(&dest).unwrap();
+        assert_eq!(adopt(root, "r", &dest, &tree).map(|a| a.0), Some(commits[1].clone()));
+    }
+
     #[test_id(thog2k3)]
     #[test]
     fn a_directory_holding_only_unchanged_files_is_aged_with_them() {

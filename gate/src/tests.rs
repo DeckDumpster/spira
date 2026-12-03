@@ -5763,6 +5763,7 @@ fn a_unit_gate_builds_in_the_directory_its_beads_builder_submitted_from() {
     assert!(b.path.contains("box/.cargo/bin"), "{}", b.path);
     assert!(f.stderr().contains("gate: build in pool/dir.4 (leased from sp-a's builder at abc123)"), "{}", f.stderr());
     assert!(meter(&f).contains(" build_dir=builder "), "{}", meter(&f));
+    assert!(!meter(&f).contains("warm_from"), "{}", meter(&f));
     assert_eq!(tsd_row(&f)["build_dir"], "builder");
     assert_eq!(tsd_row(&f)["cold_reason"], "");
 }
