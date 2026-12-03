@@ -404,6 +404,12 @@ pub fn named_packages(args: &[String]) -> Vec<String> {
     option_values(cargo_words(args), "--package", "-p").into_iter().map(|v| v.split('@').next().unwrap_or(v).to_string()).collect()
 }
 
+fn names_a_target(args: &[String]) -> bool {
+    const FLAGS: &[&str] =
+        &["--lib", "--bins", "--bin", "--test", "--tests", "--doc", "--example", "--examples", "--bench", "--benches", "--all-targets"];
+    cargo_words(args).iter().any(|a| FLAGS.iter().any(|f| a == f || a.strip_prefix(f).is_some_and(|r| r.starts_with('='))))
+}
+
 fn enables_integration(args: &[String]) -> bool {
     let words = cargo_words(args);
     words.iter().any(|a| a == "--all-features")
@@ -414,9 +420,9 @@ fn enables_integration(args: &[String]) -> bool {
 }
 
 /// The cargo commands `work test <args>` runs, in order; empty when there is nothing to test.
-/// `selection` stands in for `-p` words when `args` name no package. An integration run first
-/// builds the selected crates' declared test-bins, with no profile words, so they land in the
-/// `debug` directory the test run reads. `Err` is the flag that asks for the whole workspace.
+/// `selection` stands in for `-p` words when `args` name no package. Tests always compile with
+/// `integration`, as the gate does; without it or a target flag the run is `--lib --bins`, the
+/// gate's unit tier. The selected crates' declared test-bins are built first, in the gate's words. `Err` is the flag that asks for the whole workspace.
 pub fn test_plan(args: &[String], members: &[gate::compose::Member], selection: &[String]) -> Result<Vec<Vec<String>>, String> {
     if let Some(flag) = cargo_words(args).iter().find(|a| *a == "--workspace" || *a == "--all") {
         return Err(flag.clone());
@@ -432,12 +438,21 @@ pub fn test_plan(args: &[String], members: &[gate::compose::Member], selection: 
         crates = selection.to_vec();
     }
     let cargo = |verb: &str, rest: Vec<String>| ["cargo".to_string(), verb.to_string()].into_iter().chain(rest).collect::<Vec<_>>();
+    let at = cargo_words(&test).len();
+    let mut extra: Vec<String> = Vec::new();
+    if !enables_integration(&test) {
+        extra.extend(["--features", "integration"].map(String::from));
+        if !names_a_target(&test) {
+            extra.extend(["--lib", "--bins"].map(String::from));
+        }
+    }
+    test.splice(at..at, extra);
     let mut plan = Vec::new();
-    let bins = if enables_integration(args) { gate::compose::test_bins_of(&crates, members) } else { Vec::new() };
+    let bins = gate::compose::test_bins_of(&crates, members);
     if !bins.is_empty() {
-        let mut words: Vec<String> = bins.into_iter().flat_map(|b| ["-p".to_string(), b]).collect();
-        words.push("--bins".to_string());
-        plan.push(cargo("build", words));
+        let selection = bins.iter().map(|b| format!("-p {b}")).collect::<Vec<_>>().join(" ");
+        let words = spira_config::unit_tier::bin_build_words(&selection);
+        plan.push(["cargo".to_string()].into_iter().chain(words.split_whitespace().map(String::from)).collect());
     }
     plan.push(cargo("test", test));
     Ok(plan)
@@ -1333,19 +1348,21 @@ mod row_dirs_tests {
         test_plan(&words(args), &tool_members(), &words(&selection.join(" "))).unwrap().iter().map(|argv| argv.join(" ")).collect()
     }
 
-    const TOOL_BUILD: &str = "cargo build -p bead -p mail -p testenv --bins";
+    fn tool_build() -> String {
+        format!("cargo {}", spira_config::unit_tier::bin_build_words("-p bead -p mail -p testenv"))
+    }
 
     #[test_id(tpqcyzj)]
     #[test]
     fn an_integration_run_builds_the_declared_test_bins_before_the_tests() {
-        assert_eq!(planned("-p spira-lc --features integration", &[]), [TOOL_BUILD, "cargo test -p spira-lc --features integration"]);
+        assert_eq!(planned("-p spira-lc --features integration", &[]), [tool_build(), "cargo test -p spira-lc --features integration".to_string()]);
     }
 
     #[test_id(tswhql9)]
     #[test]
     fn a_package_qualified_integration_feature_builds_too_and_the_test_args_pass_through() {
         let args = "-p spira-lc --features spira-lc/integration --test topic_tap -- t1";
-        assert_eq!(planned(args, &[]), [TOOL_BUILD.to_string(), format!("cargo test {args}")]);
+        assert_eq!(planned(args, &[]), [tool_build(), format!("cargo test {args}")]);
     }
 
     #[test_id(tfri9sx)]
@@ -1359,16 +1376,16 @@ mod row_dirs_tests {
             "-p spira-lc@1.0.0 --features other,spira-lc/integration",
             "-p spira-lc --all-features",
         ] {
-            assert_eq!(planned(args, &[]), [TOOL_BUILD.to_string(), format!("cargo test {args}")], "{args}");
+            assert_eq!(planned(args, &[]), [tool_build(), format!("cargo test {args}")], "{args}");
         }
     }
 
-    #[test_id(tfxzr2m)]
+    #[test_id(tbvogse)]
     #[test]
-    fn a_unit_run_builds_nothing() {
-        for args in ["-p spira-lc", "-p spira-lc --features other", "-p spira-lc -- --features integration --all-features"] {
-            assert_eq!(planned(args, &[]), [format!("cargo test {args}")], "{args}");
-        }
+    fn a_unit_run_compiles_with_the_integration_feature_and_runs_the_unit_tier() {
+        assert_eq!(planned("-p plain", &[]), ["cargo test -p plain --features integration --lib --bins"]);
+        assert_eq!(planned("-p spira-lc", &[])[0], tool_build());
+        assert_eq!(planned("-p plain --test topic_tap -- t1", &[]), ["cargo test -p plain --test topic_tap --features integration -- t1"]);
     }
 
     #[test_id(tw780zz)]
@@ -1376,14 +1393,14 @@ mod row_dirs_tests {
     fn with_no_package_named_the_diffs_crates_are_tested_and_their_test_bins_built() {
         assert_eq!(
             planned("--features integration -- t1 -p plain", &["plain", "spira-lc"]),
-            [TOOL_BUILD, "cargo test --features integration -p plain -p spira-lc -- t1 -p plain"]
+            [tool_build(), "cargo test --features integration -p plain -p spira-lc -- t1 -p plain".to_string()]
         );
     }
 
     #[test_id(tpzwd8p)]
     #[test]
     fn a_named_package_replaces_the_diffs_selection() {
-        assert_eq!(planned("-p plain", &["spira-lc"]), ["cargo test -p plain"]);
+        assert_eq!(planned("-p plain", &["spira-lc"]), ["cargo test -p plain --features integration --lib --bins"]);
     }
 
     #[test_id(t4ii5cn)]

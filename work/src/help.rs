@@ -288,12 +288,12 @@ pub static ENTRIES: &[Entry] = &[
     Entry {
         verb: "test",
         group: Group::Verify,
-        does: "Runs Rust tests under the test sandbox (`tools/test-sandbox/runner --around cargo test`), printing each command before it runs. When the run enables the integration targets, it first builds every binary the selected crates declare in `[package.metadata.spira] test-bins`, into the same `debug` directory the tests read. With no `-p`, it tests the crates `work crates` prints.",
-        when: "To run Rust tests; bare `cargo test` is refused. It runs unit tests only; add `--features integration` to run the integration targets under `tests/`.",
+        does: "Runs Rust tests under the test sandbox (`tools/test-sandbox/runner --around cargo test`), printing each command before it runs. It compiles as the gate does, with `--features integration`, and first builds every binary the selected crates declare in `[package.metadata.spira] test-bins`, into the same `debug` directory the tests read. With no `-p`, it tests the crates `work crates` prints.",
+        when: "To run Rust tests; bare `cargo test` is refused. With no target flag it runs `--lib --bins`, the gate's unit tier; to run the `tests/` targets pass `--features integration` or a target flag such as `--test <name>`.",
         args: &["[-p <crate>]… [cargo test args] [-- <libtest args>]   (every argument reaches `cargo test` unchanged, except `-h`/`--help`, which anywhere prints this entry; for libtest's own help run the test binary cargo names)"],
         checks: &[
             "run it inside your worktree",
-            "a build step runs only when `--features`/`-F` names `integration` or `<crate>/integration`, or with `--all-features`",
+            "the build step runs whenever a selected crate declares test-bins, in the gate's words; a caller's own `--features integration` spelling is kept",
             "a failed build exits with its code and runs no tests; otherwise the exit code is cargo test's",
             "with no `-p` and a diff that touches no crate, it says so and exits 0",
         ],
