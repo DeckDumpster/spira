@@ -104,8 +104,9 @@
 //! A `queue.local` repo whose standing publish record's check is green also emits `publish_wanted` each tick,
 //! in any batch state, until `publish` settles and deletes the record.
 //!
-//! A Concierge-claimed batch is left alone (`queue::ops::concierge_claimed`). Any other batch's closed or
-//! merged PR is reconciled; the rest of the pass runs only on a batcher-owned batch.
+//! A closed or merged PR is reconciled whoever owns the batch, and the probe reads the forge no more for
+//! it. A Concierge-claimed batch with a live PR is left alone (`queue::ops::concierge_claimed`); the rest
+//! of the pass runs only on a batcher-owned batch.
 //!
 //! ## Silence
 //!
@@ -269,6 +270,39 @@ pub fn flip_hold(rec: &FlipRecord, merged: bool, check: &str) -> Flip {
         Check::Red if rec.judged => Flip::Judged,
         _ => Flip::No,
     }
+}
+
+fn pr_state_of(out: &str) -> PrState {
+    match out.trim() {
+        "OPEN" | "open" => PrState::Open,
+        "MERGED" | "merged" => PrState::Merged,
+        "CLOSED" | "closed" => PrState::Closed,
+        _ => PrState::None,
+    }
+}
+
+/// The forge reads for one open batch; `forge` is a verb and its args to the verb's stdout.
+/// A batch the task settled or saw end is not read again; an ended PR's check is read only for a flip owed.
+pub fn read_forge(forge: &dyn Fn(&str, &[&str]) -> Result<String, String>, b: &mut OpenBatch, flip: &FlipRecord, mode: &str, rc: Option<&RepoCarry>) -> Result<(PrState, Check), String> {
+    let Some(pr) = b.pr.map(|p| p.to_string()) else {
+        return Ok((PrState::None, Check::None));
+    };
+    let id = Some(format!("{}:{}", b.id, b.version));
+    if let Some(rc) = rc {
+        if rc.ended == id {
+            return Ok((rc.ended_state, Check::None));
+        }
+        if rc.settled == id {
+            return Ok((PrState::None, Check::None));
+        }
+    }
+    let pr_state = pr_state_of(&forge("pr-state", &[&pr])?);
+    let ended = matches!(pr_state, PrState::Merged | PrState::Closed);
+    let status = if ended && !(flip.owed || flip.rerun) { String::new() } else { forge("check-status", &[&pr, &b.branch])? };
+    if mode == "queue" {
+        b.flip = flip_hold(flip, pr_state == PrState::Merged, &status);
+    }
+    Ok((pr_state, Check::of(&status)))
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -437,6 +471,12 @@ pub struct RepoCarry {
     pub batch: Option<String>,
     #[serde(default)]
     pub settled: Option<String>,
+    /// The batch whose PR last read merged or closed, as `id:version`, and what it read: the probe
+    /// reads the forge no more for it.
+    #[serde(default)]
+    pub ended: Option<String>,
+    #[serde(default)]
+    pub ended_state: PrState,
     /// The judgement leg's unit key and when it started.
     #[serde(default)]
     pub leg: Option<String>,
@@ -662,14 +702,14 @@ impl Machine<'_> {
             return;
         };
         let id = format!("{}:{}", b.id, b.version);
-        // A settled batch is done with; a Concierge-claimed one refuses the verdict leg.
-        if self.rc.settled.as_deref() == Some(id.as_str()) || queue::ops::concierge_claimed(&b.owner, VERDICT_LEG_ACTOR) {
+        let ended = matches!(repo.pr_state, PrState::Closed | PrState::Merged);
+        // A settled batch is done with; a Concierge-claimed one with a live PR is its owner's.
+        if self.rc.settled.as_deref() == Some(id.as_str()) || (!ended && queue::ops::concierge_claimed(&b.owner, VERDICT_LEG_ACTOR)) {
             self.go(Trigger::Nothing);
             return;
         }
-        self.rc.batch = Some(id);
+        self.rc.batch = Some(id.clone());
         let at = Step { pr: b.pr, branch: b.branch.clone(), head: b.sealed_head.clone(), members: b.members.clone(), ..self.step_of() };
-        let ended = matches!(repo.pr_state, PrState::Closed | PrState::Merged);
         if b.flip == Flip::VerdictPass && (b.batcher_owned || repo.pr_state == PrState::Merged) {
             if self.too_soon(&self.rc.leg_batch, self.rc.leg_at_ms) {
                 self.rc.batch = None;
@@ -691,6 +731,8 @@ impl Machine<'_> {
             return;
         }
         if ended {
+            self.rc.ended = Some(id);
+            self.rc.ended_state = repo.pr_state;
             self.go(Trigger::PrClosedOrMerged);
             self.acts.push(Step { key: b.id.clone(), ..at }.act(RECONCILE));
             return;
@@ -1029,7 +1071,8 @@ pub mod edge {
 
     /// The probe: per `queue`/`queue.local` repo, the open batch from the store's batch view, its
     /// PR state and check from the forge, the publish record and the base.
-    pub fn observe(e: &Effects, _: &str, _: &EffectSpec) -> Result<String, String> {
+    pub fn observe(e: &Effects, input: &str, _: &EffectSpec) -> Result<String, String> {
+        let carry: super::Carry = serde_json::from_str(input).unwrap_or_default();
         let reg = registry()?;
         let lc = lc(e);
         let view = store_view::Projection::hot(lc.clone())?;
@@ -1048,19 +1091,8 @@ pub mod edge {
             let mut open_batch = record.map(open_batch_of);
             let (mut pr_state, mut check) = (PrState::None, Check::None);
             if let Some(b) = &mut open_batch {
-                if let Some(pr) = b.pr.map(|p| p.to_string()) {
-                    pr_state = match forge_call(&dir, "pr-state", &[&pr], None)?.stdout().unwrap_or_default().trim() {
-                        "OPEN" | "open" => PrState::Open,
-                        "MERGED" | "merged" => PrState::Merged,
-                        "CLOSED" | "closed" => PrState::Closed,
-                        _ => PrState::None,
-                    };
-                    let status = forge_call(&dir, "check-status", &[&pr, &b.branch], None)?.stdout().unwrap_or_default();
-                    check = Check::of(&status);
-                    if mode == "queue" {
-                        b.flip = super::flip_hold(&flip_record, pr_state == PrState::Merged, &status);
-                    }
-                }
+                let forge = |verb: &str, args: &[&str]| forge_call(&dir, verb, args, None).map(|r| r.stdout().unwrap_or_default());
+                (pr_state, check) = super::read_forge(&forge, b, &flip_record, &mode, carry.repos.get(&name))?;
             }
             let publish_rec = queue_kv(e, &name, "publish").and_then(|kv| Some(PublishRec { pr: kv.get("pr")?.trim_start_matches('#').parse().ok()?, head: kv.get("head").cloned().unwrap_or_default(), branch: kv.get("branch").cloned().unwrap_or_default() }));
             let (mut publish_check, mut publish_fail) = (Check::None, String::new());
