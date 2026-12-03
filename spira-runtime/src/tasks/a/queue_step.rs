@@ -142,6 +142,8 @@ use serde::{Deserialize, Serialize};
 
 use super::batcher_local::{green, handle_p2, interests, table_step, unit_key, On, P2};
 use super::kit::{self, Act, Shape};
+use crate::watch_topics::{self, Standing, Watched};
+use crate::watchers::WATCH_PUBLISH;
 
 pub const NAME: &str = "queue.step";
 pub const STREAM: &str = "task.queue.step";
@@ -166,6 +168,9 @@ pub const FILE_BUG: &str = "queue.step.file_bug";
 pub const NOTIFY: &str = "queue.step.notify";
 pub const RECORD: &str = "queue.step.record";
 
+/// The watch row a forge batch held for its owner stands on, by repo.
+pub const HELD_ROW: &str = "queue-held";
+
 pub const CADENCE_MS: u64 = 120_000;
 pub const OBSERVE_DEADLINE_MS: u64 = 30_000;
 /// The actor `queue verdict` takes when the leg names none.
@@ -187,11 +192,12 @@ pub const ACTS: &[(&str, u64)] = &[
     (FILE_BUG, 10_000),
     (NOTIFY, 5_000),
     (RECORD, 2_000),
+    (WATCH_PUBLISH, 10_000),
 ];
 pub const EMITS: &[EventKindTag] = &[CUT_WANTED, PUBLISH_WANTED, crate::watchers::pr_notify::PR_RESULT];
 /// Hand-offs that wake it at once, besides its tick: batcher.forge left a batch to settle.
 pub const WAKES: &[EventKindTag] = &[super::batcher_forge::SETTLE_WANTED];
-pub const EFFECTS: &[&str] = &[runtime::units::UNIT_FACTS, OBSERVE, PUSH, LAND, CLOSE_BEAD, PR_CLOSE, CANCEL_RUNS, RERUN, JUDGEMENT, EJECT, RECONCILE, SWEEP, FILE_BUG, NOTIFY, RECORD];
+pub const EFFECTS: &[&str] = &[runtime::units::UNIT_FACTS, OBSERVE, PUSH, LAND, CLOSE_BEAD, PR_CLOSE, CANCEL_RUNS, RERUN, JUDGEMENT, EJECT, RECONCILE, SWEEP, FILE_BUG, NOTIFY, RECORD, WATCH_PUBLISH];
 pub const KEYS: &[&str] = &[
     "SPIRA_QUEUE_CI_MAXSEC",
     "SPIRA_QUEUE_CI_IDLE_SEC",
@@ -300,6 +306,10 @@ pub fn read_forge(forge: ForgeRead, b: &mut OpenBatch, flip: &FlipRecord, mode: 
     }
     let pr_state = pr_state_of(&forge("pr-state", &[&pr])?);
     let ended = matches!(pr_state, PrState::Merged | PrState::Closed);
+    let held = rc.and_then(|rc| rc.held_check.as_ref()).filter(|(held, _)| Some(held) == id.as_ref());
+    if let (false, false, Some((_, check))) = (ended, b.batcher_owned, held) {
+        return Ok((pr_state, *check));
+    }
     let status = if ended && !(flip.owed || flip.rerun) { String::new() } else { forge("check-status", &[&pr, &b.branch])? };
     if mode == "queue" {
         b.flip = flip_hold(flip, pr_state == PrState::Merged, &status);
@@ -507,6 +517,9 @@ pub struct RepoCarry {
     /// What this repo's pass is waiting on outside the scheduler, for the task table.
     #[serde(default)]
     pub waiting: Option<Waiting>,
+    /// A batch held for its owner, as `id:version`, and the check it answered: read once, then only its PR's state.
+    #[serde(default)]
+    pub held_check: Option<(String, Check)>,
 }
 
 /// An outside wait as the carry holds it; `since_ms` stays while the rest of it holds.
@@ -549,6 +562,8 @@ pub fn waits(body: &str) -> Vec<runtime::engine::Wait> {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Carry {
     pub repos: BTreeMap<String, RepoCarry>,
+    #[serde(default)]
+    pub watch: Watched,
 }
 
 /// Everything one act carries as its input.
@@ -950,6 +965,7 @@ pub fn decide_with(policy: &Policy, carry: &Carry, snap: &Snapshot, now_ms: u64)
         let mut m = Machine { repo: name, mode: repo.mode.clone(), rc: carry.repos.get(name).cloned().unwrap_or_default(), acts: vec![], now_ms, wait: None };
         m.observe(policy, repo, snap.batches_on_store);
         let red = m.publish_red(repo);
+        m.rc.held_check = held_batch(repo).map(|(b, check)| (format!("{}:{}", b.id, b.version), check));
         let before = next.clone();
         store(&mut next, name, m.rc);
         if !carry.repos.contains_key(name) && !admits(&next) {
@@ -963,7 +979,31 @@ pub fn decide_with(policy: &Policy, carry: &Carry, snap: &Snapshot, now_ms: u64)
             acts.push(Act::new(PUBLISH_WANTED, format!("{name}/publish/{}/{now_ms}", rec.pr)).with_input(input));
         }
     }
+    let mut held: Vec<Standing> = next.watch.held.iter().filter(|h| snap.repos.get(&h.subject).is_some_and(|r| !r.lc_ok)).cloned().collect();
+    for (name, repo) in snap.repos.iter().filter(|(_, r)| r.lc_ok) {
+        if let Some((b, check)) = held_batch(repo) {
+            let id = format!("{}:{}", b.id, b.version);
+            held.push(next.watch.kept(&id, name, || held_line(name, b, check)));
+        }
+    }
+    acts.extend(next.watch.pass(HELD_ROW, held, now_ms).map(Act::from));
     (next, acts)
+}
+
+/// The open batch of `repo` that waits on an owner other than the batcher, once its CI has answered.
+fn held_batch(repo: &Repo) -> Option<(&OpenBatch, Check)> {
+    let b = repo.open_batch.as_ref().filter(|b| !b.batcher_owned && b.pr.is_some() && repo.pr_state == PrState::Open)?;
+    matches!(repo.check, Check::Green | Check::Red | Check::HarnessFault).then_some((b, repo.check))
+}
+
+fn held_line(repo: &str, b: &OpenBatch, check: Check) -> String {
+    let answer = match check {
+        Check::Green => "green",
+        Check::Red => "red",
+        _ => "harness_fault",
+    };
+    let release = if queue::ops::concierge_claimed(&b.owner, VERDICT_LEG_ACTOR) { format!(", or queue release {repo}") } else { String::new() };
+    format!("batch {} PR #{} CI {answer}: held for {} — settle with queue verdict {repo} as {}{release}", b.id, b.pr.unwrap_or_default(), b.owner, b.owner)
 }
 
 /// When a clock the carry holds next runs out: the judgement cap past its leg's start, and the spacing after the
@@ -1028,7 +1068,7 @@ impl QueueStep {
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "repos", drop: &[] }];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "repos", drop: &[] }, runtime::rows::Part::Field("watch")];
 
 impl Handler for QueueStep {
     fn interests(&self) -> &[EventKindTag] {
@@ -1036,6 +1076,11 @@ impl Handler for QueueStep {
     }
 
     fn handle(&self, _ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
+        if ev.stream.0 == STREAM {
+            if let Some(again) = watch_topics::again(view, ev, &kit::carry::<Carry>(&SHAPE, view).watch.published) {
+                return vec![Command::Effect(again)];
+            }
+        }
         let observed = |carry: &Carry, body: &str| serde_json::from_str::<Snapshot>(body).ok().map(|snap| decide_with(&self.policy, carry, &snap, ev.at));
         let outcome = |carry: &Carry, effect: &str, ok: bool, body: &str, input: &str| match serde_json::from_str::<Step>(input) {
             Ok(s) => on_outcome(carry, effect, ok, body, &s, ev.at),
@@ -1329,7 +1374,7 @@ mod due_tests {
 
     fn judging(leg_at_ms: u64) -> Carry {
         let rc = RepoCarry { state: State::Judging, leg: Some("u".into()), leg_at_ms, batch: Some("b:1".into()), ..RepoCarry::default() };
-        Carry { repos: [("spira".to_string(), rc)].into() }
+        Carry { repos: [("spira".to_string(), rc)].into(), ..Carry::default() }
     }
 
     #[test_id(tviews4)]
@@ -1342,7 +1387,7 @@ mod due_tests {
     #[test]
     fn the_same_batch_is_looked_at_when_the_spacing_after_its_last_leg_ends() {
         let rc = RepoCarry { batch: Some("b:1".into()), leg_batch: Some("b:1".into()), leg_at_ms: NOW - 1_000, ..RepoCarry::default() };
-        let carry = Carry { repos: [("spira".to_string(), rc)].into() };
+        let carry = Carry { repos: [("spira".to_string(), rc)].into(), ..Carry::default() };
         assert_eq!(next_due(&carry, NOW), Some(NOW - 1_000 + CADENCE_MS));
     }
 
@@ -1350,7 +1395,7 @@ mod due_tests {
     #[test]
     fn the_same_batch_is_looked_at_when_the_spacing_after_its_harness_fault_ends() {
         let rc = RepoCarry { batch: Some("b:1".into()), fault_batch: Some("b:1".into()), fault_at_ms: NOW - 2_000, ..RepoCarry::default() };
-        let carry = Carry { repos: [("spira".to_string(), rc)].into() };
+        let carry = Carry { repos: [("spira".to_string(), rc)].into(), ..Carry::default() };
         assert_eq!(next_due(&carry, NOW), Some(NOW - 2_000 + CADENCE_MS));
     }
 

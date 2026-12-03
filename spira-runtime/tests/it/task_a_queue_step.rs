@@ -517,9 +517,93 @@ fn t5_an_open_pr_of_an_operator_batch_is_neither_pushed_nor_judged() {
         let mut snap = operator_batch("operator", PrState::Open, check);
         snap.repos.get_mut("spira").unwrap().base_sha = base.into();
         let (carry, acts) = decide(&Carry::default(), &snap);
-        assert_eq!(acts, Vec::<Act>::new(), "{check:?} on {base}");
+        assert!(acts.iter().all(|a| a.effect == spira_runtime::watchers::WATCH_PUBLISH), "{check:?} on {base}: {acts:?}");
         assert_eq!(carry.repos.get("spira").and_then(|r| r.batch.as_deref()), None, "{check:?} on {base}");
     }
+}
+
+fn held_changes(r: &TaskRig) -> Vec<spira_runtime::watch_topics::Change> {
+    r.requested().iter().filter(|q| q.name == spira_runtime::watchers::WATCH_PUBLISH).map(|q| serde_json::from_str(&q.input).unwrap()).collect()
+}
+
+const OWNER_ACTS: [&str; 6] = [PUSH, JUDGEMENT, SWEEP, RERUN, EJECT, RECONCILE];
+
+fn held_rig(owner: &str, check: Check) -> TaskRig {
+    let mut r = rig(1, operator_batch(owner, PrState::Open, check));
+    again(&mut r, 1);
+    kit::assert_unpoisoned(&r, STREAM);
+    for effect in OWNER_ACTS {
+        assert_eq!(inputs(&r, effect), Vec::<&str>::new(), "{effect}");
+    }
+    r
+}
+
+#[test_id(tiduuic)]
+#[test]
+fn a_concierge_held_batch_with_an_answered_check_publishes_one_condition_naming_its_way_out() {
+    let r = held_rig("concierge", Check::Red);
+    let [change] = &held_changes(&r)[..] else { panic!("one publish: {:?}", held_changes(&r)) };
+    assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), ("watch/queue-held", vec!["spira"]));
+    let line = &change.set["spira"].text;
+    assert!(["batch-7", "#88", "concierge", "CI red", "queue verdict spira as concierge", "queue release spira"].iter().all(|w| line.contains(w)), "{line}");
+}
+
+#[test_id(tb5sfvp)]
+#[test]
+fn an_operator_held_batch_publishes_the_condition_without_a_release_clause() {
+    let r = held_rig("operator", Check::Green);
+    let [change] = &held_changes(&r)[..] else { panic!("one publish") };
+    let line = &change.set["spira"].text;
+    assert!(line.contains("held for operator") && line.contains("queue verdict spira as operator"), "{line}");
+    assert!(!line.contains("queue release"), "{line}");
+}
+
+#[test_id(tkpe0cy)]
+#[test]
+fn a_held_batch_whose_check_is_pending_raises_no_condition() {
+    let r = held_rig("concierge", Check::Pending);
+    assert_eq!(held_changes(&r), vec![]);
+}
+
+#[test_id(t8hnx3q)]
+#[test]
+fn a_held_condition_is_cleared_when_its_batch_is_gone_or_its_pr_ended() {
+    for after in [with(Repo { open_batch: None, ..busy().repos["spira"].clone() }), operator_batch("concierge", PrState::Merged, Check::None)] {
+        let (carry, _) = decide_with(&Policy::default(), &Carry::default(), &operator_batch("concierge", PrState::Open, Check::Red), 1_000);
+        let (next, acts) = decide_with(&Policy::default(), &carry, &after, 2_000);
+        let published: Vec<spira_runtime::watch_topics::Change> = acts.iter().filter(|a| a.effect == spira_runtime::watchers::WATCH_PUBLISH).map(|a| serde_json::from_str(&a.input).unwrap()).collect();
+        let [change] = &published[..] else { panic!("one clearing change: {acts:?}") };
+        assert_eq!((change.set.len(), change.clear.as_slice()), (0, &["spira".to_string()][..]));
+        assert!(next.watch.published.is_empty());
+    }
+}
+
+#[test_id(tcjd3r2)]
+#[test]
+fn a_held_batch_is_published_once_while_it_stays_held() {
+    let snap = operator_batch("concierge", PrState::Open, Check::Red);
+    let (carry, first) = decide_with(&Policy::default(), &Carry::default(), &snap, 1_000);
+    let (_, second) = decide_with(&Policy::default(), &carry, &snap, 2_000);
+    let count = |acts: &[Act]| acts.iter().filter(|a| a.effect == spira_runtime::watchers::WATCH_PUBLISH).count();
+    assert_eq!((count(&first), count(&second)), (1, 0));
+}
+
+#[test_id(tpqx6wd)]
+#[test]
+fn a_held_batch_whose_check_answered_is_read_for_its_pr_state_only() {
+    let mut rc = RepoCarry { held_check: Some(("batch-7:3".into(), Check::Red)), ..RepoCarry::default() };
+    let seen = std::cell::RefCell::new(vec![]);
+    let forge = |verb: &str, _: &[&str]| -> Result<String, String> {
+        seen.borrow_mut().push(verb.to_string());
+        Ok(if verb == "pr-state" { "OPEN" } else { "green\n" }.to_string())
+    };
+    let mut held = OpenBatch { owner: "concierge".into(), batcher_owned: false, ..batch() };
+    let read = read_forge(&forge, &mut held, &FlipRecord::default(), "queue", Some(&rc)).unwrap();
+    assert_eq!((seen.borrow().clone(), read), (vec!["pr-state".to_string()], (PrState::Open, Check::Red)));
+    rc.held_check = Some(("batch-7:2".into(), Check::Red));
+    seen.borrow_mut().clear();
+    read_forge(&forge, &mut held, &FlipRecord::default(), "queue", Some(&rc)).unwrap();
+    assert_eq!(*seen.borrow(), ["pr-state", "check-status"], "another version of the batch is read afresh");
 }
 
 /// The contract's States table sends `Observing × no batch, no publish rec` to `Cutting` with a
@@ -552,7 +636,7 @@ fn t5_a_pending_check_records_no_forge_state_file() {
 fn t3_the_judgement_unit_ran_moves_the_machine_at_once() {
     use runtime::units::{Exit, UnitHandle, UnitRan};
     let rc = RepoCarry { state: State::Judging, leg: Some("spira.j1".into()), base: "b2".into(), mode: "queue.local".into(), batch: Some("b-1:3".into()), ..RepoCarry::default() };
-    let carry = Carry { repos: [("spira".to_string(), rc)].into() };
+    let carry = Carry { repos: [("spira".to_string(), rc)].into(), ..Carry::default() };
     let ran = |task: &str, key: &str, exit| UnitRan { handle: UnitHandle::of(task, key).unwrap(), exit, duration_ms: 5 };
     let (next, acts) = on_ran(&carry, &ran(NAME, "spira.j1", Exit::Code(0)), 1).expect("its own leg");
     let names: Vec<&str> = acts.iter().map(|a| a.effect.as_str()).collect();
@@ -604,7 +688,7 @@ fn a_boot_repeats_no_side_effect_and_misses_none() {
 fn t3_a_judgement_whose_unit_ran_was_lost_is_read_through_unit_facts() {
     use runtime::units::{Exit, UnitFacts, UnitState, UNIT_FACTS};
     let rc = RepoCarry { state: State::Judging, leg: Some("spira.j1".into()), base: "b2".into(), mode: "queue.local".into(), batch: Some("b-1:3".into()), ..RepoCarry::default() };
-    let carry = Carry { repos: [("spira".to_string(), rc)].into() };
+    let carry = Carry { repos: [("spira".to_string(), rc)].into(), ..Carry::default() };
     let facts = serde_json::to_string(&UnitFacts { state: UnitState::Inactive, main_pid: None, exit: Some(Exit::Code(0)), since_ms: Some(1) }).unwrap();
     let mut r = TaskRig::new(1, QueueStep::new(BTreeMap::new()).registration()).unwrap().double(UNIT_FACTS, move |_| Ok(facts.clone()));
     r.tick(STREAM, EventKind::new(STATE, &serde_json::to_string(&carry).unwrap())).unwrap();
@@ -649,7 +733,7 @@ fn no_publish_record_a_queue_mode_repo_or_a_dead_lc_wakes_nothing() {
 #[test]
 fn a_repo_judging_a_batch_still_wakes_publish_on_a_green_record() {
     let rc = RepoCarry { state: State::Judging, leg: Some("spira.j1".into()), base: "b2".into(), mode: "queue.local".into(), batch: Some("b-1:3".into()), leg_at_ms: 5, ..RepoCarry::default() };
-    let carry = Carry { repos: [("spira".to_string(), rc)].into() };
+    let carry = Carry { repos: [("spira".to_string(), rc)].into(), ..Carry::default() };
     let (_, acts) = decide_with(&Policy::default(), &carry, &with(green_publish()), 5);
     assert_eq!(acts.iter().filter(|a| a.effect == PUBLISH_WANTED).count(), 1);
 }
@@ -706,7 +790,7 @@ fn a_judgement_lost_at_a_restart_stays_judging_and_tells_no_refusal() {
 fn waiting_in(state: State) -> (Carry, Step) {
     let rc = RepoCarry { state, batch: Some("batch-7:3".into()), leg: Some("spira.j1".into()), ..RepoCarry::default() };
     let step = Step { repo: "spira".into(), mode: "queue.local".into(), batch: "batch-7".into(), version: 3, head: "h7".into(), ..Step::default() };
-    (Carry { repos: [("spira".to_string(), rc)].into() }, step)
+    (Carry { repos: [("spira".to_string(), rc)].into(), ..Carry::default() }, step)
 }
 
 fn notified(acts: &[Act]) -> Vec<Step> {
