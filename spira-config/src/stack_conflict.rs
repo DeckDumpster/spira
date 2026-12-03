@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-const DIR: &str = "stack-conflict";
+pub const DIR: &str = "stack-conflict";
 
 fn marker(run: &Path, prereq: &str) -> PathBuf {
     run.join(DIR).join(prereq)

@@ -468,13 +468,25 @@ pub fn doubles(f: &Fixture, names: &[&'static str]) -> Arc<sim::doubles::Doubles
 }
 
 pub fn run_hours(f: &Fixture, names: &[&'static str], late: (&[&'static str], u64), until: &[u64], between: &mut dyn FnMut(u64)) {
-    run_hours_seeing(f, names, late, until, &mut |t, _| between(t));
+    run_hours_waking(f, names, late, until, false, &mut |t, _| between(t));
 }
 
 /// [`run_hours`], handing `between` the turns the journal has committed so far.
 pub fn run_hours_seeing(f: &Fixture, names: &[&'static str], late: (&[&'static str], u64), until: &[u64], between: &mut dyn FnMut(u64, Vec<runtime::journal::Turn>)) {
+    run_hours_waking(f, names, late, until, false, between);
+}
+
+/// `wakes`: family a runs as the service runs it, on what it reads and no period (the engine sweeps and the declared files are polled); every other row keeps the timer its own tick arms.
+pub fn run_hours_waking(f: &Fixture, names: &[&'static str], late: (&[&'static str], u64), until: &[u64], wakes: bool, between: &mut dyn FnMut(u64, Vec<runtime::journal::Turn>)) {
     let mut sim = Sim::new(1);
-    for r in registrations(&spira_runtime::Settings::load().expect("settings")) {
+    if wakes {
+        sim.with_wakes();
+    }
+    let family_a: Vec<&str> = spira_runtime::tasks::a::TASKS.iter().map(|t| t.name).collect();
+    for mut r in registrations(&spira_runtime::Settings::load().expect("settings")) {
+        if wakes && !family_a.contains(&r.name.as_str()) {
+            r.wake = None;
+        }
         sim.add_workflow(r);
     }
     let every: Vec<&'static str> = names.iter().chain(late.0).copied().collect();

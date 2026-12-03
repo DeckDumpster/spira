@@ -109,7 +109,7 @@ use std::collections::BTreeMap;
 use runtime::event::*;
 use serde::{Deserialize, Serialize};
 
-use super::kit::{self, Act, Cadence, Shape};
+use super::kit::{self, Act, Shape};
 
 pub const NAME: &str = "gate.worker";
 pub const STREAM: &str = "task.gate.worker";
@@ -564,7 +564,6 @@ pub fn pins(pinned: &BTreeMap<String, String>) -> Snapshot {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GateWorker {
-    pub cadence: Cadence,
     /// `SPIRA_CERTIFY_PAR`: how many slots drain at once.
     pub slots: usize,
     pub pinned: BTreeMap<String, String>,
@@ -572,7 +571,7 @@ pub struct GateWorker {
 
 impl GateWorker {
     pub fn new(slots: usize, pinned: BTreeMap<String, String>) -> Self {
-        GateWorker { cadence: Cadence::Every(CADENCE_MS), slots, pinned }
+        GateWorker { slots, pinned }
     }
 
     pub fn from_settings(settings: &crate::Settings) -> Self {
@@ -582,7 +581,7 @@ impl GateWorker {
     }
 
     pub fn registration(self) -> Registration {
-        Registration::new(NAME, self).with_rows(runtime::event::RowCodec { stream: STREAM, also: &[], tag: STATE, split: split_slots, join: join_slots })
+        Registration::new(NAME, kit::Retrying::new(self, &SHAPE, CADENCE_MS)).with_rows(runtime::event::RowCodec { stream: STREAM, also: &[], tag: STATE, split: split_slots, join: join_slots })
     }
 
     pub fn boot() -> (&'static str, &'static str, EventKind) {
@@ -611,24 +610,23 @@ impl Handler for GateWorker {
             return vec![];
         }
         if ev.kind.tag == TICK || own_leg_ran {
-            let mut out = vec![Command::Probe(EffectSpec::probe(OBSERVE, serde_json::to_string(&carry).unwrap_or_default(), OBSERVE_DEADLINE_MS))];
-            if ev.kind.tag == TICK {
-                out.push(Command::Timer { at: self.cadence.next_after(ev.at), kind: EventKind::new(TICK, "") });
-            }
-            return out;
+            return vec![Command::Probe(EffectSpec::probe(OBSERVE, serde_json::to_string(&carry).unwrap_or_default(), OBSERVE_DEADLINE_MS))];
         }
         let Some(spec) = crate::watchers::answered_spec(view, ev) else { return vec![] };
         if spec.name == OBSERVE {
             let Some(snap) = kit::observed::<Snapshot>(&SHAPE, view, ev) else { return vec![] };
             let (next, acts) = decide(&carry, &snap);
-            return kit::commands(&SHAPE, ACTS, EMITS, &carry, &next, acts);
+            let stuck = next.slots.iter().filter_map(|s| s.stall.map(|st| st.since_ms + STUCK_MS + 1)).min();
+            let mut out = kit::commands(&SHAPE, ACTS, EMITS, &carry, &next, acts);
+            out.extend(stuck.map(|at| Command::Due { at }));
+            return out;
         }
         let ok = ev.kind.tag == EFFECT_SUCCEEDED;
         let (next, acts) = on_outcome(&carry, &spec.name, &spec.input, ok, &ev.kind.body, &pins(&self.pinned));
         let mut out = kit::commands(&SHAPE, ACTS, EMITS, &carry, &next, acts);
         // A filed verdict frees its slot: the drain goes on at once rather than a tick later.
         if spec.name == COMPLETE && ok {
-            out.push(Command::Timer { at: ev.at, kind: EventKind::new(TICK, "") });
+            out.push(Command::Due { at: ev.at });
         }
         out
     }

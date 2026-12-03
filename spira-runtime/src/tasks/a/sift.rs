@@ -114,7 +114,7 @@ use runtime::event::*;
 use serde::{Deserialize, Serialize};
 use spira_store::lc_call::LcClient;
 
-use super::kit::{self, Act, Cadence, Shape};
+use super::kit::{self, Act, Shape};
 use crate::Effects;
 
 pub const NAME: &str = "sift";
@@ -486,13 +486,12 @@ pub struct ObserveIn {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sift {
-    pub cadence: Cadence,
     pub pinned: BTreeMap<String, String>,
 }
 
 impl Sift {
     pub fn new(pinned: BTreeMap<String, String>) -> Self {
-        Sift { cadence: Cadence::Every(CADENCE_MS), pinned }
+        Sift { pinned }
     }
 
     pub fn from_settings(settings: &crate::Settings) -> Self {
@@ -500,7 +499,7 @@ impl Sift {
     }
 
     pub fn registration(self) -> Registration {
-        Registration::new(NAME, self).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
+        Registration::new(NAME, kit::Retrying::new(self, &SHAPE, CADENCE_MS)).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
     }
 
     pub fn boot() -> (&'static str, &'static str, EventKind) {
@@ -527,7 +526,7 @@ impl Handler for Sift {
         let carry: Carry = kit::carry(&SHAPE, view);
         if ev.kind.tag == TICK {
             let input = ObserveIn { carry: carry.clone(), pinned: self.pinned.clone() };
-            return kit::on_tick(&SHAPE, serde_json::to_string(&input).unwrap_or_default(), self.cadence.next_after(ev.at));
+            return kit::on_tick(&SHAPE, serde_json::to_string(&input).unwrap_or_default());
         }
         // A recorded pass made a submission cuttable: the batchers are woken now, not at their tick.
         if let Some(spec) = crate::watchers::answered_spec(view, ev).filter(|s| s.name == RECORD_PASS && ev.kind.tag == EFFECT_SUCCEEDED) {
@@ -569,8 +568,16 @@ impl Handler for Sift {
         for a in sends {
             next.pending.insert(note_key(&a.key), a);
         }
-        kit::commands(&SHAPE, ACTS, EMITS, &carry, &next, now)
+        let mut out = kit::commands(&SHAPE, ACTS, EMITS, &carry, &next, now);
+        out.extend(wait_due(&snap, ev.at));
+        out
     }
+}
+
+/// The `Due` for the first timed `wait` hold to lapse among the repositories read: its end, on the engine's clock.
+fn wait_due(snap: &Snapshot, now: u64) -> Option<Command> {
+    let at = snap.repos.values().filter_map(|r| Some(now + (r.wait_ends_s? * 1000).saturating_sub(r.read_at_ms))).min()?;
+    Some(Command::Due { at })
 }
 
 // ---------------------------------------------------------------------------------------------

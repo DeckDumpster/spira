@@ -12,8 +12,7 @@ spira_runtime::family_a_acceptance! {
     module: sweep_target,
     registration: SweepTarget::new(BTreeMap::new()).registration(),
     tick: EventKind::new(TICK, ""),
-    first_timer_ms: CADENCE_MS,
-    test_ids: [ #[test_id(tgep3q0)] #[test_id(t80jx44)] #[test_id(tf5yxwl)] #[test_id(tnrbg4t)] #[test_id(tabijmd)] ],
+    test_ids: [ #[test_id(t5pp9ik)] #[test_id(to2ldgs)] #[test_id(tf5yxwl)] #[test_id(tnrbg4t)] #[test_id(tabijmd)] ],
 }
 
 const GIB: u64 = 1 << 30;
@@ -24,7 +23,7 @@ fn target(id: &str, idle_secs: u64, busy: bool, gib: u64) -> Candidate {
 
 /// The contract's idle fixture: free space at the floor and an empty foreign-cache.
 fn idle() -> Snapshot {
-    Snapshot { free_bytes: Some(50 * GIB), floor_bytes: 50 * GIB, idle_secs_min: 21_600, candidates: vec![target("old", 90_000, false, 8)], foreign_stale: vec![], hand_stale: vec![] }
+    Snapshot { free_bytes: Some(50 * GIB), floor_bytes: 50 * GIB, idle_secs_min: 21_600, candidates: vec![target("old", 90_000, false, 8)], foreign_stale: vec![], hand_stale: vec![], next_stale_in_secs: None }
 }
 
 /// 20 GiB short of the floor, with idle, young and busy targets.

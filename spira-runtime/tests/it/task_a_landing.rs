@@ -10,8 +10,7 @@ spira_runtime::family_a_acceptance! {
     module: landing,
     registration: Landing::new(BTreeMap::new()).registration(),
     tick: EventKind::new(TICK, ""),
-    first_timer_ms: CADENCE_MS,
-    test_ids: [ #[test_id(tmwgzzj)] #[test_id(tw01ecd)] #[test_id(tk9b3tu)] #[test_id(tvd18zt)] #[test_id(tumnbn7)] ],
+    test_ids: [ #[test_id(td0qpdv)] #[test_id(t53rpo1)] #[test_id(tk9b3tu)] #[test_id(tvd18zt)] #[test_id(tumnbn7)] ],
 }
 
 fn bead(id: &str, handed_on: bool) -> BeadRow {
@@ -62,7 +61,7 @@ fn t3_pushing_x_pr_merged_is_refused_naming_pushing() {
 #[test]
 fn t3_the_recorded_carry_is_the_carry_read() {
     let mut r = rig(1, busy());
-    r.advance(CADENCE_MS).unwrap();
+    again(&mut r, 1);
     kit::assert_unpoisoned(&r, STREAM);
     kit::assert_read_equals_record::<Carry>(&r, STATE, OBSERVE);
 }
@@ -345,7 +344,7 @@ fn since_is_kept_while_number_and_status_hold_and_reset_when_either_changes() {
 #[test]
 fn prs_round_trip_as_rows_keyed_by_bead() {
     let mut r = rig(1, with(vec![with_pr("pd-a", 5, PrStatus::Green)]));
-    r.advance(CADENCE_MS).unwrap();
+    again(&mut r, 1);
     let rows = kit::assert_kept_as_rows(&r, NAME);
     assert!(rows.iter().any(|k| k == "prs/pd-a"), "{rows:?}");
     kit::assert_read_equals_record::<Carry>(&r, STATE, OBSERVE);
@@ -426,7 +425,7 @@ fn waits_are_kept_as_rows_keyed_by_bead() {
     let mut snap = with(vec![branch("pd-b", true)]);
     blocked_by(&mut snap, 232, "spira/pd-a");
     let mut r = rig(1, snap);
-    r.advance(CADENCE_MS).unwrap();
+    again(&mut r, 1);
     let rows = kit::assert_kept_as_rows(&r, NAME);
     assert!(rows.iter().any(|k| k == "waits/pd-b"), "{rows:?}");
     kit::assert_read_equals_record::<Carry>(&r, STATE, OBSERVE);
@@ -468,10 +467,10 @@ mod restart {
         blocked_by(&mut first, 5, "spira/pd-a");
         let world = Arc::new(Mutex::new(first));
         let mut r = world_rig(world.clone(), None);
-        r.advance(CADENCE_MS * 2).unwrap();
+        again(&mut r, 2);
         assert_eq!((asked(&r, REBASE), asked(&r, PR_CREATE)), (0, 0), "behind an open pull request nothing starts");
         *world.lock().unwrap() = with(vec![Branch { pr_state: PrState::Merged, ..branch("pd-a", false) }, branch("pd-b", true)]);
-        r.advance(CADENCE_MS).unwrap();
+        again(&mut r, 1);
         assert_eq!(asked(&r, PR_CREATE), 1, "{:?}", r.requested().iter().map(|q| q.name.as_str()).collect::<Vec<_>>());
     }
 
@@ -481,11 +480,11 @@ mod restart {
         for step in STEPS {
             let world = Arc::new(Mutex::new(with(vec![branch("pd-b", true)])));
             let mut r = world_rig(world, Some(step));
-            r.advance(30_000).unwrap();
+            again(&mut r, 1);
             assert_eq!(asked(&r, step), 1);
             r.reopen(registration()).unwrap();
             r.tick(STREAM, EventKind::new(TICK, "")).unwrap();
-            r.advance(CADENCE_MS * 2).unwrap();
+            again(&mut r, 2);
             kit::assert_unpoisoned(&r, STREAM);
             assert!(asked(&r, PR_CREATE) >= 1, "{step}: lost at a restart, the item never opened its pull request: {:?}", r.requested().iter().map(|q| q.name.as_str()).collect::<Vec<_>>());
         }
@@ -496,7 +495,7 @@ mod restart {
     fn a_step_still_open_at_the_next_pass_is_not_asked_again() {
         let world = Arc::new(Mutex::new(with(vec![branch("pd-b", true)])));
         let mut r = world_rig(world, Some(REBASE));
-        r.advance(CADENCE_MS).unwrap();
+        again(&mut r, 1);
         assert_eq!(asked(&r, REBASE), 1);
     }
 
@@ -508,7 +507,7 @@ mod restart {
         let mut r = armed(world, None);
         r.deliver(runtime::event::HALT_STREAM, EventKind::new(runtime::event::SCHEDULER_HALTED, "test")).unwrap();
         r.tick(STREAM, EventKind::new(TICK, "")).unwrap();
-        r.advance(CADENCE_MS * 3).unwrap();
+        again(&mut r, 3);
         let carry: Carry = r.journaled().iter().rev().find(|e| e.kind.tag == STATE).map(|e| serde_json::from_str(&e.kind.body).unwrap()).unwrap();
         assert_eq!(carry.branches["spira/pd-b"].refreshes, 1, "{carry:?}");
         assert_eq!(asked(&r, REBASE), 0);

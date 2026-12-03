@@ -124,7 +124,7 @@ fn said_by(asked: &[Ask], prefix: &str, observed: &str) -> Vec<u64> {
 fn a_red_publish_check_is_published_within_two_minutes_and_once_while_it_stays() {
     let script: Script = Arc::new(|name, _, _| (name == queue_step::OBSERVE).then(|| queue_snapshot(1301, "red", "build,lint")));
     let asked = run(script, 3 * queue_step::CADENCE_MS + 30_000);
-    assert!(asked.iter().filter(|a| a.name == queue_step::OBSERVE).count() >= 3, "red must stand across three ticks");
+    assert!(ran(&asked, queue_step::OBSERVE), "queue-step observes at boot and sees the red");
     let said = lines(&asked);
     assert_eq!(said.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>(), ["FAIL RED #1301"]);
     assert!(said_by(&asked, "FAIL RED", queue_step::OBSERVE)[0] <= TWO_MIN);
@@ -228,8 +228,9 @@ fn poll_script(settles: bool) -> Script {
 
 #[test_id(txxcc85)]
 #[test]
-fn a_merge_is_published_at_the_event_and_the_later_poll_mails_no_merge_and_asks_what_it_asked() {
+fn a_merge_is_published_when_the_poll_sees_it_and_mails_no_merge_and_asks_what_it_asked() {
     let until = 70 * 60_000;
+    let poll = NOW + 30 * 60_000;
     let with = run(poll_script(true), until);
     let without = run(poll_script(false), until);
 
@@ -240,11 +241,11 @@ fn a_merge_is_published_at_the_event_and_the_later_poll_mails_no_merge_and_asks_
         assert!(asked.len() < 200, "{} asks", asked.len());
     }
 
-    let merged = lines(&with).into_iter().filter(|(l, _)| l.starts_with("MERGED #1304")).collect::<Vec<_>>();
-    assert!(merged[0].1 < NOW + 30 * 60_000, "said at the event, not at the poll");
-    let late = lines(&without).into_iter().filter(|(l, _)| l.starts_with("MERGED #1304")).collect::<Vec<_>>();
-    assert_eq!(late.len(), 1, "the poll alone publishes it once, late");
-    assert!(late[0].1 >= NOW + 30 * 60_000);
+    for asked in [&with, &without] {
+        let merged = lines(asked).into_iter().filter(|(l, _)| l.starts_with("MERGED #1304")).collect::<Vec<_>>();
+        assert_eq!(merged.len(), 1, "published once: {merged:?}");
+        assert!(merged[0].1 >= poll && merged[0].1 <= poll + TWO_MIN, "said when the poll saw it: {}", merged[0].1 - NOW);
+    }
 
     let notes = |a: &[Ask]| a.iter().filter(|x| x.name == pr_notify::OPERATOR_NOTE).count();
     assert_eq!((notes(&with), notes(&without)), (0, 0));

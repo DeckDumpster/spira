@@ -194,7 +194,7 @@ fn supersede_only_a_landed_successor_supersedes_with_its_note_close_and_topic() 
     let lines = duty_lines(&g, "sp-su02");
     assert_eq!(lines, ["SUPERSEDE REQUEST sp-su02: successor sp-su01", "SUPERSEDE REQUEST sp-su02: confirmed, superseded by LANDED sp-su01", "clear sp-su02"], "held once, its outcome reported, then cleared: {:?}", g.said);
     assert_eq!(g.acts.len(), 1, "one adjudication: {:?}", g.acts);
-    assert!(g.observed_at.iter().any(|t| *t > asked + 300_000), "a later tick read the world again (check-landed-again): {:?}", g.observed_at);
+    assert!(g.observed_at.iter().any(|t| *t > asked), "a later pass read the world again once the adjudication moved it (check-landed-again): {:?}", g.observed_at);
     assert!(r.refused.is_empty(), "{:?}", r.refused);
     assert_no_process(&r);
 }
@@ -205,7 +205,7 @@ fn supersede_only_a_landed_successor_supersedes_with_its_note_close_and_topic() 
 /// bead with no row (sp-su06) each lift the hold with the refusal as the note, and the bead
 /// stays READY; an operator's own manual hold (sp-su07) is not a request and is left alone, with
 /// nothing said of it. Nothing is superseded, each request is adjudicated once however many
-/// ticks follow, and the duty polls on its cadence (the scenario's liveness check).
+/// passes follow, and the duty reads the world when it moved (the scenario's liveness check).
 #[test_id(tg27da9)]
 #[test]
 fn supersede_holds_an_unlanded_self_or_absent_successor_lifts_the_hold_and_an_operator_hold_stays() {
@@ -242,9 +242,8 @@ fn supersede_holds_an_unlanded_self_or_absent_successor_lifts_the_hold_and_an_op
     by_bead.sort();
     assert_eq!(by_bead, ["sp-su03", "sp-su05", "sp-su06"], "each request is adjudicated once (check-holds-again)");
     assert!(g.acts.iter().all(|a| a.verb == Verb::Unhold), "{:?}", g.acts);
-    let interval = 300_000;
-    let polls = (16 * MIN).div_ceil(interval) as usize;
-    assert!(g.observed_at.len() >= polls && g.observed_at.windows(2).all(|p| p[1] - p[0] == interval), "the duty polls every {interval} ms through the span (check-liveness): {:?}", g.observed_at);
+    let polls = (16 * MIN).div_ceil(300_000) as usize;
+    assert!(g.observed_at.len() >= 2 && g.observed_at.len() < polls, "the duty reads the world when it moved, not on a period (check-liveness): {:?}", g.observed_at);
     assert!(r.refused.is_empty(), "{:?}", r.refused);
     assert_no_process(&r);
 }

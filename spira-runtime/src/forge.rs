@@ -409,7 +409,7 @@ impl Forge {
         let checks = current_checks(checks["check_runs"].as_array()?, runs, &text(&p["head"], "ref"));
         let (status, fail) = classify(&checks);
         let title = text(&p, "title").replace(['\n', '\t'], " ");
-        Some(Some((OpenPr { number: n, status: status.into(), title, fail }, text(&p["head"], "ref"))))
+        Some(Some((OpenPr { number: n, status: status.into(), title, fail, branch: text(&p["head"], "ref") }, text(&p["head"], "ref"))))
     }
 
     /// How a PR that left the open list ended; `None` when the forge could not say.

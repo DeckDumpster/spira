@@ -10,8 +10,7 @@ spira_runtime::family_a_acceptance! {
     module: sentinel_call,
     registration: SentinelCall::new(BTreeMap::new()).registration(),
     tick: EventKind::new(TICK, ""),
-    first_timer_ms: 60_000,
-    test_ids: [ #[test_id(thwpsj2)] #[test_id(t0ym2d8)] #[test_id(t90bmai)] #[test_id(taxxc64)] #[test_id(tafwsk4)] ],
+    test_ids: [ #[test_id(tz5bey6)] #[test_id(tfbp8ns)] #[test_id(t90bmai)] #[test_id(taxxc64)] #[test_id(tafwsk4)] ],
 }
 
 /// The contract's idle fixture: world running, every rune `ready=0`.
@@ -51,7 +50,7 @@ fn t3_a_foreign_unit_ran_in_idle_is_ignored_and_starting_x_tick_is_refused_namin
 #[test]
 fn t3_the_recorded_carry_is_the_carry_read() {
     let mut r = rig(1, busy());
-    r.advance(60_000).unwrap();
+    again(&mut r, 1);
     kit::assert_unpoisoned(&r, STREAM);
     let recorded: Carry = serde_json::from_str(&carried_body(&r)).unwrap();
     let read: ObserveIn = serde_json::from_str(&r.requested().iter().rev().find(|q| q.name == OBSERVE).expect("observe was never asked").input).unwrap();
@@ -363,7 +362,7 @@ fn sp_lhumql_a_p0_behind_a_full_pool_does_not_hold_skuld() {
         ..Snapshot::default()
     };
     let mut r = rig(1, snap);
-    r.advance(60_000).unwrap();
+    again(&mut r, 1);
     let started: Vec<String> = r.requested().iter().filter(|q| q.name == UNIT_START).map(|q| q.input.clone()).collect();
     assert_eq!(started.len(), 2, "{started:?}");
     assert!(started.iter().all(|s| s.contains("\"rune\":\"skuld\"")), "{started:?}");

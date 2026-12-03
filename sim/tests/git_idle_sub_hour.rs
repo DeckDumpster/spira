@@ -63,7 +63,7 @@ fn the_sub_hour_observes_run_no_git_over_an_idle_hour_and_a_moved_ref_wakes_only
     let (mut pool_at_warm, mut pool_at_idle) = (0, 0);
     let mut unsent_before = String::new();
     let second = f.dir_path().join("second");
-    run_hours(&f, &SUB_HOUR, (&[], 0), &marks, &mut |t| match t {
+    run_hours_waking(&f, &SUB_HOUR, (&[], 0), &marks, true, &mut |t, _| match t {
         t if t == warm => {
             (at_warm, ensures_at_warm) = (logged(&f).len(), ensures(&f));
             (yields_at_warm, passes_at_warm) = (started(&f, "yield.sh"), unsent_passes(&f));

@@ -10,8 +10,7 @@ spira_runtime::family_a_acceptance! {
     module: sift,
     registration: Sift::new(BTreeMap::new()).registration(),
     tick: EventKind::new(TICK, ""),
-    first_timer_ms: CADENCE_MS,
-    test_ids: [ #[test_id(txinj2e)] #[test_id(tbx3n40)] #[test_id(t5amf7d)] #[test_id(txnwxcn)] #[test_id(tk5kn95)] ],
+    test_ids: [ #[test_id(tkcai0t)] #[test_id(tufzb2h)] #[test_id(t5amf7d)] #[test_id(txnwxcn)] #[test_id(tk5kn95)] ],
 }
 
 /// The contract's idle fixture: no SUBMITTED or CERTIFIED rows in any repo.
@@ -60,7 +59,7 @@ fn t3_capped_to_sent_back_and_a_skipped_count_are_refused_naming_the_state() {
 #[test]
 fn t3_the_recorded_carry_is_the_carry_read() {
     let mut r = rig(1, busy());
-    r.advance(CADENCE_MS).unwrap();
+    again(&mut r, 1);
     kit::assert_unpoisoned(&r, STREAM);
     kit::assert_read_equals_record::<Carry>(&r, STATE, OBSERVE);
 }
@@ -229,10 +228,10 @@ fn a_moved_base_is_attempted_again_after_a_failed_send_back() {
         r = r.double(e, |_| Ok("{}".into()));
     }
     r.tick(STREAM, EventKind::new(TICK, "")).unwrap();
-    r.advance(CADENCE_MS).unwrap();
+    again(&mut r, 1);
     assert_eq!((asked(&r, NOTE).len(), asked(&r, SEND_BACK).len()), (1, 1));
     world.lock().unwrap().repos.get_mut("spira").unwrap().candidates.get_mut("sp-a").unwrap().base = "b2".into();
-    r.advance(CADENCE_MS).unwrap();
+    again(&mut r, 1);
     assert_eq!((asked(&r, NOTE).len(), asked(&r, SEND_BACK).len()), (2, 2));
 }
 

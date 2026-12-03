@@ -140,7 +140,7 @@ use runtime::units::{Exit, UnitRan};
 use serde::{Deserialize, Serialize};
 
 use super::batcher_local::{green, handle_p2, interests, table_step, unit_key, On, P2};
-use super::kit::{self, Act, Cadence, Shape};
+use super::kit::{self, Act, Shape};
 
 pub const NAME: &str = "queue.step";
 pub const STREAM: &str = "task.queue.step";
@@ -849,6 +849,22 @@ pub fn decide_with(policy: &Policy, carry: &Carry, snap: &Snapshot, now_ms: u64)
     (next, acts)
 }
 
+/// When a clock the carry holds next runs out: the judgement cap past its leg's start, and the spacing after the
+/// last leg or harness fault of the batch still waiting.
+pub fn next_due(carry: &Carry, now_ms: u64) -> Option<u64> {
+    carry
+        .repos
+        .values()
+        .flat_map(|rc| {
+            let judging = (rc.state == State::Judging).then_some(rc.leg_at_ms + JUDGEMENT_CAP_MS + 1);
+            let spaced = |last: &Option<String>, at: u64| (*last == rc.batch && rc.batch.is_some()).then_some(at + CADENCE_MS);
+            [judging, spaced(&rc.leg_batch, rc.leg_at_ms), spaced(&rc.fault_batch, rc.fault_at_ms)]
+        })
+        .flatten()
+        .filter(|at| *at > now_ms)
+        .min()
+}
+
 /// The judgement leg's end, delivered on this task's stream: the repo judging it moves at once.
 pub fn on_ran(carry: &Carry, ran: &UnitRan, now_ms: u64) -> Option<(Carry, Vec<Act>)> {
     let key = ran.key_for(NAME)?;
@@ -872,7 +888,6 @@ pub fn on_outcome(carry: &Carry, effect: &str, ok: bool, body: &str, s: &Step, n
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QueueStep {
-    pub cadence: Cadence,
     pub pinned: BTreeMap<String, String>,
     pub policy: Policy,
     interests: Vec<EventKindTag>,
@@ -880,7 +895,7 @@ pub struct QueueStep {
 
 impl QueueStep {
     pub fn new(pinned: BTreeMap<String, String>) -> Self {
-        QueueStep { cadence: Cadence::Every(CADENCE_MS), policy: Policy::pinned(&pinned), pinned, interests: interests(TICK, WAKES) }
+        QueueStep { policy: Policy::pinned(&pinned), pinned, interests: interests(TICK, WAKES) }
     }
 
     pub fn from_settings(settings: &crate::Settings) -> Self {
@@ -888,7 +903,7 @@ impl QueueStep {
     }
 
     pub fn registration(self) -> Registration {
-        Registration::new(NAME, self).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
+        Registration::new(NAME, kit::Retrying::new(self, &SHAPE, CADENCE_MS)).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
     }
 
     pub fn boot() -> (&'static str, &'static str, EventKind) {
@@ -911,7 +926,7 @@ impl Handler for QueueStep {
         };
         let ran = |carry: &Carry, r: &UnitRan| on_ran(carry, r, ev.at);
         let legs = |carry: &Carry| carry.repos.values().filter(|rc| rc.state == State::Judging).filter_map(|rc| rc.leg.clone()).collect();
-        handle_p2(&P2 { shape: &SHAPE, cadence: &self.cadence, acts: ACTS, emits: EMITS, effects: EFFECTS, wakes: WAKES }, view, ev, On { observed, outcome, ran, legs })
+        handle_p2(&P2 { shape: &SHAPE, acts: ACTS, emits: EMITS, effects: EFFECTS, wakes: WAKES }, view, ev, On { observed, outcome, ran, legs, due: next_due })
     }
 }
 
@@ -1196,5 +1211,46 @@ pub mod edge {
         let (tmp, path) = (dir.join(format!(".{}.tmp", s.subject)), dir.join(&s.subject));
         std::fs::write(&tmp, format!("{}\n", s.body)).and_then(|_| std::fs::rename(&tmp, &path)).map_err(|e| format!("{}: {e}", path.display()))?;
         Ok("{}".into())
+    }
+}
+
+#[cfg(test)]
+mod due_tests {
+    use super::*;
+
+    const NOW: u64 = 5_000_000;
+
+    fn judging(leg_at_ms: u64) -> Carry {
+        let rc = RepoCarry { state: State::Judging, leg: Some("u".into()), leg_at_ms, batch: Some("b:1".into()), ..RepoCarry::default() };
+        Carry { repos: [("spira".to_string(), rc)].into() }
+    }
+
+    #[test_id(tviews4)]
+    #[test]
+    fn a_judgement_leg_is_looked_at_when_its_cap_runs_out() {
+        assert_eq!(next_due(&judging(NOW - 1_000), NOW), Some(NOW - 1_000 + JUDGEMENT_CAP_MS + 1));
+    }
+
+    #[test_id(tkuche7)]
+    #[test]
+    fn the_same_batch_is_looked_at_when_the_spacing_after_its_last_leg_ends() {
+        let rc = RepoCarry { batch: Some("b:1".into()), leg_batch: Some("b:1".into()), leg_at_ms: NOW - 1_000, ..RepoCarry::default() };
+        let carry = Carry { repos: [("spira".to_string(), rc)].into() };
+        assert_eq!(next_due(&carry, NOW), Some(NOW - 1_000 + CADENCE_MS));
+    }
+
+    #[test_id(tx9au56)]
+    #[test]
+    fn the_same_batch_is_looked_at_when_the_spacing_after_its_harness_fault_ends() {
+        let rc = RepoCarry { batch: Some("b:1".into()), fault_batch: Some("b:1".into()), fault_at_ms: NOW - 2_000, ..RepoCarry::default() };
+        let carry = Carry { repos: [("spira".to_string(), rc)].into() };
+        assert_eq!(next_due(&carry, NOW), Some(NOW - 2_000 + CADENCE_MS));
+    }
+
+    #[test_id(tfe09hg)]
+    #[test]
+    fn a_clock_that_has_run_out_asks_for_no_look() {
+        assert_eq!(next_due(&judging(NOW - JUDGEMENT_CAP_MS - 10), NOW), None);
+        assert_eq!(next_due(&Carry::default(), NOW), None);
     }
 }

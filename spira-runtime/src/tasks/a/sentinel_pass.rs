@@ -149,7 +149,7 @@ use spira_config::fact_kind::{self, FactKind};
 use spira_config::git_refs;
 use spira_store::lc_call::{LcClient, ThreadReads};
 
-use super::kit::{self, Act, Cadence, Shape};
+use super::kit::{self, Act, Shape};
 use crate::held_inputs::{held_registry, stamp};
 use super::sentinel_call::{self, ReadAt};
 use super::view_reads;
@@ -778,13 +778,12 @@ pub struct ObserveIn {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SentinelPass {
-    pub cadence: Cadence,
     pub pinned: BTreeMap<String, String>,
 }
 
 impl SentinelPass {
     pub fn new(pinned: BTreeMap<String, String>) -> Self {
-        SentinelPass { cadence: Cadence::Every(CADENCE_MS), pinned }
+        SentinelPass { pinned }
     }
 
     pub fn from_settings(settings: &crate::Settings) -> Self {
@@ -792,17 +791,17 @@ impl SentinelPass {
     }
 
     pub fn registration(self) -> Registration {
-        Registration::new(NAME, self).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
+        Registration::new(NAME, kit::Retrying::new(self, &SHAPE, CADENCE_MS)).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
     }
 
-    /// The boot tick only arms the first pass, one cadence later (the row's `cadence_ms`).
+    /// The boot tick is the first pass.
     pub fn boot() -> (&'static str, &'static str, EventKind) {
         ("sentinel-pass/boot", STREAM, EventKind::new(TICK, "boot"))
     }
 
-    fn observe(&self, carry: &Carry, next_at: u64) -> Vec<Command> {
+    fn observe(&self, carry: &Carry) -> Vec<Command> {
         let input = ObserveIn { carry: carry.clone(), pinned: self.pinned.clone() };
-        kit::on_tick(&SHAPE, serde_json::to_string(&input).unwrap_or_default(), next_at)
+        kit::on_tick(&SHAPE, serde_json::to_string(&input).unwrap_or_default())
     }
 }
 
@@ -819,18 +818,15 @@ impl Handler for SentinelPass {
         if ev.stream.0 != STREAM {
             return vec![];
         }
-        if ev.kind.tag == TICK && ev.kind.body == "boot" {
-            return vec![Command::Timer { at: self.cadence.next_after(ev.at), kind: EventKind::new(TICK, "") }];
-        }
         let carry: Carry = kit::carry(&SHAPE, view);
         if ev.kind.tag == TICK {
-            return self.observe(&carry, self.cadence.next_after(ev.at));
+            return self.observe(&carry);
         }
         if let Some(ran) = UnitRan::from_event_kind(&ev.kind) {
             if ran.key_for(NAME).as_deref() != Some(LANDING_KEY) {
                 return vec![];
             }
-            return self.observe(&carry, self.cadence.next_after(ev.at));
+            return self.observe(&carry);
         }
         // A failed CHECK 1 close or CHECK 2d incident is forgotten so a later pass retries it. A
         // failed recompute is not: retrying every pass is the repeat its record stops.
@@ -847,8 +843,43 @@ impl Handler for SentinelPass {
         }
         let Some(snap) = kit::observed::<Snapshot>(&SHAPE, view, ev) else { return vec![] };
         let (next, acts) = decide(&carry, &snap);
-        kit::commands(&SHAPE, ACTS, EMITS, &carry, &next, acts)
+        let due = next_due(&snap, &next).map(|at| Command::Due { at: ev.at + (at - snap.now_ms) });
+        let mut out = kit::commands(&SHAPE, ACTS, EMITS, &carry, &next, acts);
+        out.extend(due);
+        out
     }
+}
+
+/// How long the strand read is held before it is taken again, while it has something standing.
+pub const STRAND_HOLD_MS: u64 = 600_000;
+
+/// The first time after the snapshot's `now_ms` that a clock the pass is under changes what it does: a working
+/// bead's lease and its reclaim grace, a stale ask hold, a land that has gone stale or may be escalated again, the
+/// inference cooldown, a stack-conflict marker coming to report age, and a standing strand finding's re-read.
+pub fn next_due(snap: &Snapshot, next: &Carry) -> Option<u64> {
+    let (now, grace_ms) = (snap.now_ms, snap.reclaim_grace_secs * 1000);
+    let mut at = vec![];
+    for row in snap.rows.iter().flatten() {
+        if row.state == "WORKING" && !snap.skip_reclaim && !row.holds.iter().any(|h| h == "wait") {
+            at.extend(row.lease_until_ms.into_iter().flat_map(|lease| [lease + 1000, lease + grace_ms + 1000]));
+        }
+        if row.holds.iter().any(|h| h == "ask") {
+            at.extend(row.updated_at_ms.map(|t| t + grace_ms));
+        }
+    }
+    if let Some(age) = snap.land_age_secs.filter(|_| !snap.landing_active && landable_work(snap)) {
+        at.push(match next.land_escalated_at_ms {
+            Some(last) if age > snap.land_stale_secs => last + snap.land_escalate_every_secs * 1000,
+            _ => now + (snap.land_stale_secs + 1).saturating_sub(age) * 1000,
+        });
+    }
+    at.extend(next.inference_last_ms.map(|last| last + snap.inference_every_secs * 1000));
+    let report = spira_config::stack_conflict::REPORT_AGE.as_secs();
+    at.extend(snap.conflict_markers.values().filter(|(_, age)| *age < report).map(|(_, age)| now + (report - age) * 1000));
+    if !snap.strand.is_empty() {
+        at.push(now + STRAND_HOLD_MS);
+    }
+    at.into_iter().filter(|t| *t > now).min()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1628,5 +1659,78 @@ mod tests {
         let back: Carry = serde_json::from_str(&runtime::rows::join(&rows, ROW_PARTS)).unwrap();
         let (_, acts) = decide(&back, &later(starved(4)));
         assert!(of(&acts, INCIDENT_EVENT).is_empty() && of(&acts, RECOMPUTE_BLOCKED).is_empty(), "{acts:?}");
+    }
+
+    mod due {
+        use super::super::{next_due, Carry, Row, Snapshot, STRAND_HOLD_MS};
+
+        const NOW: u64 = 1_000_000;
+
+        fn snap() -> Snapshot {
+            Snapshot { now_ms: NOW, reclaim_grace_secs: 600, land_stale_secs: 100, land_escalate_every_secs: 3_600, inference_every_secs: 900, rows: Some(vec![]), ..Snapshot::default() }
+        }
+
+        fn row(state: &str, holds: &[&str]) -> Row {
+            Row { id: "sp-a".into(), state: state.into(), holds: holds.iter().map(|h| h.to_string()).collect(), ..Row::default() }
+        }
+
+        #[test_id(ts6owf5)]
+        #[test]
+        fn nothing_standing_arms_no_due() {
+            assert_eq!(next_due(&snap(), &Carry::default()), None);
+        }
+
+        #[test_id(t4lm1id)]
+        #[test]
+        fn a_working_beads_lease_is_looked_at_when_it_lapses_and_again_when_the_reclaim_grace_ends() {
+            let lease = NOW + 50_000;
+            let s = Snapshot { rows: Some(vec![Row { lease_until_ms: Some(lease), ..row("WORKING", &[]) }]), ..snap() };
+            assert_eq!(next_due(&s, &Carry::default()), Some(lease + 1_000));
+            let past = Snapshot { now_ms: lease + 1_000, ..s };
+            assert_eq!(next_due(&past, &Carry::default()), Some(lease + 601_000));
+        }
+
+        #[test_id(tphyb1r)]
+        #[test]
+        fn an_ask_hold_is_looked_at_when_it_has_stood_the_reclaim_grace() {
+            let s = Snapshot { rows: Some(vec![Row { updated_at_ms: Some(NOW - 100_000), ..row("READY", &["ask"]) }]), ..snap() };
+            assert_eq!(next_due(&s, &Carry::default()), Some(NOW + 500_000));
+        }
+
+        #[test_id(th1p9bo)]
+        #[test]
+        fn a_land_that_is_not_yet_stale_is_looked_at_when_it_goes_stale() {
+            let s = Snapshot { rows: Some(vec![row("SUBMITTED", &[])]), land_age_secs: Some(40), ..snap() };
+            assert_eq!(next_due(&s, &Carry::default()), Some(NOW + 61_000));
+        }
+
+        #[test_id(tszhckj)]
+        #[test]
+        fn a_stale_land_already_escalated_is_looked_at_when_it_may_escalate_again() {
+            let s = Snapshot { rows: Some(vec![row("SUBMITTED", &[])]), land_age_secs: Some(500), ..snap() };
+            let carry = Carry { land_escalated_at_ms: Some(NOW - 1_000), ..Carry::default() };
+            assert_eq!(next_due(&s, &carry), Some(NOW - 1_000 + 3_600_000));
+        }
+
+        #[test_id(tgi0g1o)]
+        #[test]
+        fn the_inference_cooldown_is_looked_at_when_it_ends() {
+            let carry = Carry { inference_last_ms: Some(NOW - 100_000), ..Carry::default() };
+            assert_eq!(next_due(&snap(), &carry), Some(NOW + 800_000));
+        }
+
+        #[test_id(tqkg123)]
+        #[test]
+        fn a_stack_conflict_marker_is_looked_at_when_it_comes_to_report_age() {
+            let s = Snapshot { conflict_markers: [("sp-b".to_string(), ("tip".to_string(), 3_000))].into(), ..snap() };
+            assert_eq!(next_due(&s, &Carry::default()), Some(NOW + 600_000));
+        }
+
+        #[test_id(thgstvu)]
+        #[test]
+        fn a_standing_strand_finding_is_read_again_when_its_hold_ends() {
+            let s = Snapshot { strand: vec!["spira/sp-a".into()], ..snap() };
+            assert_eq!(next_due(&s, &Carry::default()), Some(NOW + STRAND_HOLD_MS));
+        }
     }
 }

@@ -108,7 +108,7 @@ use runtime::units::UnitRan;
 use serde::{Deserialize, Serialize};
 
 use super::batcher_local::{P2, digest, handle_p2, interests, left_out_note, select_split, table_step, Assembled, On, Leg, Policy, flying_by_repo};
-use super::kit::{self, Act, Cadence, Shape};
+use super::kit::{self, Act, Shape};
 
 pub use super::batcher_local::Member;
 
@@ -545,7 +545,6 @@ pub fn on_outcome(carry: &Carry, effect: &str, ok: bool, body: &str, leg: &Leg, 
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BatcherForge {
-    pub cadence: Cadence,
     pub pinned: BTreeMap<String, String>,
     pub policy: Policy,
     interests: Vec<EventKindTag>,
@@ -553,7 +552,7 @@ pub struct BatcherForge {
 
 impl BatcherForge {
     pub fn new(pinned: BTreeMap<String, String>) -> Self {
-        BatcherForge { cadence: Cadence::Every(CADENCE_MS), policy: Policy::pinned(&pinned), pinned, interests: interests(TICK, WAKES) }
+        BatcherForge { policy: Policy::pinned(&pinned), pinned, interests: interests(TICK, WAKES) }
     }
 
     pub fn from_settings(settings: &crate::Settings) -> Self {
@@ -561,7 +560,7 @@ impl BatcherForge {
     }
 
     pub fn registration(self) -> Registration {
-        Registration::new(NAME, self).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
+        Registration::new(NAME, kit::Retrying::new(self, &SHAPE, CADENCE_MS)).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
     }
 
     pub fn boot() -> (&'static str, &'static str, EventKind) {
@@ -590,7 +589,7 @@ impl Handler for BatcherForge {
         // `handle_p2` takes both: the forge batcher starts no leg, so none ends and none is read.
         let ran = |_: &Carry, _: &UnitRan| None;
         let legs = |_: &Carry| Vec::new();
-        handle_p2(&P2 { shape: &SHAPE, cadence: &self.cadence, acts: ACTS, emits: EMITS, effects: EFFECTS, wakes: WAKES }, view, ev, On { observed, outcome, ran, legs })
+        handle_p2(&P2 { shape: &SHAPE, acts: ACTS, emits: EMITS, effects: EFFECTS, wakes: WAKES }, view, ev, On { observed, outcome, ran, legs, due: |_: &Carry, _| None })
     }
 }
 

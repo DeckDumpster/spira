@@ -7,6 +7,38 @@
 //! `state × event → state` table as data.
 
 use super::{Reads, Task};
+use crate::Settings;
+use std::path::PathBuf;
+
+/// What a task under `$SPIRA_RUN` reads that no store key reports: the run directory (each marker and pid file directly in it) and the two subdirectories that hold more.
+fn run_files(s: &Settings) -> Vec<PathBuf> {
+    let run = &s.world.run_dir;
+    vec![run.clone(), spira_config::scoped_stop::dir(run), run.join(spira_config::stack_conflict::DIR)]
+}
+
+fn sweep_target_files(s: &Settings) -> Vec<PathBuf> {
+    let roots = s.task_config.get("SPIRA_HAND_TARGET_ROOTS").map(|v| v.split_whitespace().map(PathBuf::from).collect::<Vec<_>>()).unwrap_or_default();
+    [roots, vec![s.world.run_dir.join("worktree")]].concat()
+}
+
+fn gate_worker_files(s: &Settings) -> Vec<PathBuf> {
+    let gate = s.world.run_dir.join("gate-worker");
+    let slots: usize = s.task_config.get("SPIRA_CERTIFY_PAR").and_then(|v| v.trim().parse().ok()).unwrap_or(1);
+    let mut files = vec![gate.join("inbox"), gate.join("claimed"), gate.join("legs")];
+    for n in 0..slots {
+        files.push(gate.join("claimed").join(n.to_string()));
+        files.push(gate.join("legs").join(n.to_string()));
+    }
+    files
+}
+
+fn submission_files(_: &Settings) -> Vec<PathBuf> {
+    let ufw = PathBuf::from(format!("{}/ufw/ufw.conf", system_paths::ETC));
+    match submission_provision::submission_dir() {
+        Some(dir) => vec![dir, ufw],
+        None => vec![ufw],
+    }
+}
 
 pub mod kit;
 
@@ -30,9 +62,9 @@ pub static TASKS: &[Task] = &[
         plane: runtime::Plane::Work,
         signal: &[],
         boot: sentinel_call::SentinelCall::boot,
-        cadence_ms: |_| 60_000,
-        files: |_| vec![], units: |_| vec![],
-        period: Some(|_| 60_000),
+        cadence_ms: |_| sentinel_call::CADENCE_MS,
+        files: |s| run_files(s), units: |_| vec![],
+        period: None,
         effects: sentinel_call::EFFECTS,
         runners: &[(sentinel_call::OBSERVE, |e, _, s| sentinel_call::observe(e, &s.input)), (sentinel_call::UNIT_START, |e, _, s| sentinel_call::unit_start(e, s)), (sentinel_call::PREEMPT, |e, _, s| sentinel_call::preempt(e, &s.input)), (sentinel_call::PREEMPT_LOG, |e, _, s| sentinel_call::preempt_log(e, &s.input)), (sentinel_call::METRIC, |e, _, s| sentinel_call::metric(e, &s.input))],
         keys: &[sentinel_call::KEYS],
@@ -45,8 +77,8 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: sentinel_pass::SentinelPass::boot,
         cadence_ms: |_| sentinel_pass::CADENCE_MS,
-        files: |_| vec![], units: |_| vec![],
-        period: Some(|_| sentinel_pass::CADENCE_MS),
+        files: |s| [run_files(s), super::spira_branch_files(s)].concat(), units: |_| vec![],
+        period: None,
         effects: sentinel_pass::EFFECTS,
         runners: &[
             (sentinel_pass::OBSERVE, |e, _, s| sentinel_pass::observe(e, &s.input)),
@@ -79,8 +111,8 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: sift::Sift::boot,
         cadence_ms: |_| sift::CADENCE_MS,
-        files: |_| vec![], units: |_| vec![],
-        period: Some(|_| sift::CADENCE_MS),
+        files: |s| [super::land_ref_files(s), super::spira_branch_files(s), vec![s.world.wiki.clone()]].concat(), units: |_| vec![],
+        period: None,
         effects: sift::EFFECTS,
         runners: &[(sift::OBSERVE, |e, _, s| sift::observe(e, &s.input)), (sift::FETCH_BASE, |_, _, s| sift::fetch_base(&s.input)), (sift::NOTE, |e, _, s| sift::note(e, s)), (sift::SEND_BACK, |e, _, s| sift::send_back(e, s)), (sift::RECORD_PASS, |e, _, s| sift::record_pass(e, s)), (sift::SUPERSEDE, |e, _, s| sift::supersede(e, s))],
         keys: &[sift::KEYS],
@@ -93,8 +125,8 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: batcher_local::BatcherLocal::boot,
         cadence_ms: |_| batcher_local::CADENCE_MS,
-        files: |_| vec![], units: |_| vec![],
-        period: Some(|_| batcher_local::CADENCE_MS),
+        files: |s| [super::land_ref_files(s), run_files(s), super::repo_dirs(|r| s.world.run_dir.join("rounds-pace").join(r)), super::repo_dirs(|r| s.world.queue_dir.join(r)), vec![s.world.run_dir.join("gate-worker/done"), s.world.run_dir.join("rounds"), s.world.run_dir.join("worktree")]].concat(), units: |_| vec![],
+        period: None,
         effects: batcher_local::EFFECTS,
         runners: {
             use batcher_local::{edge as x, *};
@@ -111,7 +143,7 @@ pub static TASKS: &[Task] = &[
         boot: batcher_forge::BatcherForge::boot,
         cadence_ms: |_| batcher_forge::CADENCE_MS,
         files: |_| vec![], units: |_| vec![],
-        period: Some(|_| batcher_forge::CADENCE_MS),
+        period: None,
         effects: batcher_forge::EFFECTS,
         runners: {
             use batcher_forge::{edge as x, *};
@@ -127,8 +159,8 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: queue_step::QueueStep::boot,
         cadence_ms: |_| queue_step::CADENCE_MS,
-        files: |_| vec![], units: |_| vec![],
-        period: Some(|_| queue_step::CADENCE_MS),
+        files: |s| [run_files(s), super::repo_dirs(|r| s.world.queue_dir.join(r))].concat(), units: |_| vec![],
+        period: None,
         effects: queue_step::EFFECTS,
         runners: {
             use queue_step::{edge as x, *};
@@ -144,8 +176,8 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: publish::Publish::boot,
         cadence_ms: |_| publish::CADENCE_MS,
-        files: |_| vec![], units: |_| vec![],
-        period: Some(|_| publish::CADENCE_MS),
+        files: |s| [run_files(s), super::land_ref_files(s), super::repo_dirs(|r| s.world.queue_dir.join(r))].concat(), units: |_| vec![],
+        period: None,
         effects: publish::EFFECTS,
         runners: {
             use publish::{edge as x, *};
@@ -161,8 +193,8 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: sweep_target::SweepTarget::boot,
         cadence_ms: |_| sweep_target::CADENCE_MS,
-        files: |_| vec![], units: |_| vec![],
-        period: Some(|_| sweep_target::CADENCE_MS),
+        files: |s| sweep_target_files(s), units: |_| vec![],
+        period: None,
         effects: sweep_target::EFFECTS,
         runners: &[(sweep_target::OBSERVE, |e, _, _| sweep_target::observe(&e.world.run_dir)), (sweep_target::REMOVE_TARGET, |_, _, s| sweep_target::remove_target(&s.input)), (sweep_target::REMOVE_FOREIGN_RUN, |_, _, s| sweep_target::remove_foreign_run(&s.input)), (sweep_target::REMOVE_HAND_TARGET, |_, _, s| sweep_target::remove_hand_target(&s.input))],
         keys: &[sweep_target::KEYS],
@@ -175,8 +207,8 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: gate_worker::GateWorker::boot,
         cadence_ms: |_| gate_worker::CADENCE_MS,
-        files: |_| vec![], units: |_| vec![],
-        period: Some(|_| gate_worker::CADENCE_MS),
+        files: |s| gate_worker_files(s), units: |_| vec![],
+        period: None,
         effects: gate_worker::EFFECTS,
         runners: {
             use gate_worker::*;
@@ -192,8 +224,8 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: landing::Landing::boot,
         cadence_ms: |_| landing::CADENCE_MS,
-        files: |_| vec![], units: |_| vec![],
-        period: Some(|_| landing::CADENCE_MS),
+        files: |s| [super::spira_branch_files(s)].concat(), units: |_| vec![],
+        period: None,
         effects: landing::EFFECTS,
         runners: {
             use landing::*;
@@ -223,11 +255,9 @@ pub static TASKS: &[Task] = &[
         plane: runtime::Plane::Work,
         signal: &[],
         boot: submission_provision::SubmissionProvision::boot,
-        // The daily calendar's first tick, as every calendar row gives it: the boot tick's, two
-        // minutes after start (`OnBootSec=2min`); the calendar arms each day after that.
-        cadence_ms: |_| submission_provision::BOOT_DELAY_MS,
-        files: |_| vec![], units: |_| vec![],
-        period: Some(|_| submission_provision::BOOT_DELAY_MS),
+        cadence_ms: |_| submission_provision::MIN_GAP_MS,
+        files: |s| submission_files(s), units: |_| vec![],
+        period: None,
         effects: submission_provision::EFFECTS,
         runners: {
             use submission_provision::*;
@@ -240,3 +270,252 @@ pub static TASKS: &[Task] = &[
         build: |s| submission_provision::SubmissionProvision::from_settings(s).registration(),
     },
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runtime::event::{FileChanged, StoreChanged, FILE_STREAM, STORE_STREAM};
+    use runtime::ports::{Clock, VirtualClock};
+    use runtime::{Engine, EventKind, Executor, Outcome};
+    use std::sync::Arc;
+
+    fn idle<S: Default + serde::Serialize>() -> String {
+        serde_json::to_string(&S::default()).unwrap()
+    }
+
+    /// The observe effect of each row with the answer its own tests call idle.
+    fn observes() -> Vec<(&'static str, &'static str, String)> {
+        vec![
+            (sentinel_call::NAME, sentinel_call::OBSERVE, idle::<sentinel_call::Snapshot>()),
+            (sentinel_pass::NAME, sentinel_pass::OBSERVE, idle::<sentinel_pass::Snapshot>()),
+            (sift::NAME, sift::OBSERVE, idle::<sift::Snapshot>()),
+            (batcher_local::NAME, batcher_local::OBSERVE, idle::<batcher_local::Snapshot>()),
+            (batcher_forge::NAME, batcher_forge::OBSERVE, idle::<batcher_forge::Snapshot>()),
+            (queue_step::NAME, queue_step::OBSERVE, idle::<queue_step::Snapshot>()),
+            (publish::NAME, publish::OBSERVE, idle::<publish::Snapshot>()),
+            (sweep_target::NAME, sweep_target::OBSERVE, idle::<sweep_target::Snapshot>()),
+            (gate_worker::NAME, gate_worker::OBSERVE, idle::<gate_worker::Snapshot>()),
+            (landing::NAME, landing::OBSERVE, idle::<landing::Snapshot>()),
+            (submission_provision::NAME, submission_provision::OBSERVE, idle::<submission_provision::Snapshot>()),
+        ]
+    }
+
+    struct Rig {
+        engine: Engine,
+        clock: VirtualClock,
+        changes: Arc<runtime::changes::ScriptedChanges>,
+        idle: Vec<(&'static str, String)>,
+        /// Observes answered per row, by observe effect name.
+        observed: std::collections::BTreeMap<&'static str, u64>,
+        /// The answer to the next observe of one row, in place of the idle one.
+        first: Option<(&'static str, String)>,
+    }
+
+    impl Rig {
+        fn new(names: &[&str]) -> Rig {
+            Rig::first_answer(names, None)
+        }
+
+        fn first_answer(names: &[&str], first: Option<(&'static str, String)>) -> Rig {
+            let s = crate::settings::fixture();
+            let regs: Vec<_> = crate::registrations(&s).into_iter().filter(|r| names.contains(&r.name.as_str())).collect();
+            assert_eq!(regs.len(), names.len());
+            let clock = VirtualClock::new(0);
+            let changes = Arc::new(runtime::changes::ScriptedChanges::default());
+            let mut engine = Engine::open(runtime::MemJournal::new(), Arc::new(clock.clone()), regs, 1).unwrap().with_sweep(60_000, changes.clone());
+            changes.set(1);
+            let idle = observes().into_iter().filter(|(n, _, _)| names.contains(n)).map(|(_, o, a)| (o, a)).collect();
+            for name in names {
+                let (_, stream, kind) = (TASKS.iter().find(|t| t.name == *name).unwrap().boot)();
+                engine.start(stream, kind);
+            }
+            let mut rig = Rig { engine, clock, changes, idle, observed: Default::default(), first };
+            rig.settle();
+            rig
+        }
+
+        /// Answers every pending effect: an observe idle, any other failed.
+        fn settle(&mut self) {
+            self.engine.run_until_idle().unwrap();
+            loop {
+                let pending = self.engine.pending_effects();
+                if pending.is_empty() {
+                    return;
+                }
+                for p in pending {
+                    let out = match self.idle.iter().find(|(o, _)| *o == p.spec.name) {
+                        Some((o, answer)) => {
+                            *self.observed.entry(o).or_default() += 1;
+                            let custom = self.first.take_if(|(f, _)| f == o);
+                            Outcome::Succeeded(custom.map_or_else(|| answer.clone(), |(_, a)| a))
+                        }
+                        None => Outcome::Failed("scripted".into()),
+                    };
+                    self.engine.complete(&p.key, out).unwrap();
+                }
+                self.engine.run_until_idle().unwrap();
+            }
+        }
+
+        fn advance(&mut self, ms: u64) {
+            let target = self.clock.now_ms() + ms;
+            while let Some(at) = self.engine.next_timer_at().filter(|t| *t <= target) {
+                self.clock.advance_to(at);
+                self.settle();
+            }
+            self.clock.advance_to(target);
+            self.settle();
+        }
+
+    }
+
+    #[test_id(t7d1h3q)]
+    #[test]
+    fn an_idle_hour_of_family_a_runs_none_of_its_observes() {
+        let names: Vec<&str> = TASKS.iter().map(|t| t.name).collect();
+        let mut rig = Rig::new(&names);
+        rig.advance(submission_provision::MIN_GAP_MS);
+        let silent: Vec<_> = observes().into_iter().filter(|(_, o, _)| !rig.observed.contains_key(o)).map(|(n, _, _)| n).collect();
+        assert!(silent.is_empty(), "the boot ticks of {silent:?} asked for nothing, so the quiet below proves nothing for them");
+        let booted = rig.observed.clone();
+        for _ in 0..61 {
+            rig.advance(60_000);
+        }
+        let ran: Vec<_> = rig.observed.iter().filter(|(o, n)| booted.get(*o) != Some(*n)).collect();
+        assert!(ran.is_empty(), "an observe ran in an idle hour: {ran:?}");
+    }
+
+    impl Rig {
+        fn cause(&mut self, id: &str, stream: &str, kind: EventKind) {
+            self.engine.submit(id, stream, kind).unwrap();
+            self.settle();
+        }
+
+        fn observes_of(&self, observe: &str) -> u64 {
+            self.observed.get(observe).copied().unwrap_or(0)
+        }
+    }
+
+    /// Each cause a row declares, delivered alone after an idle stretch: the row observes once, and
+    /// the same cause is no observe for the other rows.
+    #[test_id(t5k2m8e)]
+    #[test]
+    fn every_declared_cause_of_a_family_a_row_wakes_it_once() {
+        let s = crate::settings::fixture();
+        let names: Vec<&str> = TASKS.iter().map(|t| t.name).collect();
+        let mut rig = Rig::new(&names);
+        rig.advance(submission_provision::MIN_GAP_MS);
+        let handoffs = |name: &str| -> Vec<(&'static str, &'static str)> {
+            use crate::watchers::pr_notify::wake_of;
+            match name {
+                queue_step::NAME => vec![wake_of("spira/queue/b").unwrap()],
+                publish::NAME => vec![wake_of("spira/publish/b").unwrap()],
+                landing::NAME => vec![wake_of("spira/sp-x").unwrap()],
+                _ => vec![],
+            }
+        };
+        let mut causes = 0;
+        for row in TASKS {
+            let observe = observes().into_iter().find(|(n, _, _)| *n == row.name).unwrap().1;
+            let (_, stream, _) = (row.boot)();
+            let gap = (row.cadence_ms)(&s).max(60_000);
+            let mut expect_one = |rig: &mut Rig, what: String, cause: &dyn Fn(&mut Rig)| {
+                rig.advance(gap);
+                let before = rig.observes_of(observe);
+                cause(rig);
+                rig.advance(gap);
+                assert_eq!(rig.observes_of(observe) - before, 1, "{}: {what} wakes it once", row.name);
+                causes += 1;
+            };
+            for (n, prefix) in row.reads.prefixes().iter().enumerate() {
+                let key = format!("{prefix}probe");
+                expect_one(&mut rig, format!("a change under {prefix}"), &|rig| {
+                    let c = StoreChanged { rev: 10 + n as u64, keys: vec![key.clone()], reload: false };
+                    rig.changes.set(c.rev);
+                    rig.cause(&format!("c/{}/{n}", row.name), STORE_STREAM, c.kind());
+                });
+            }
+            for (n, file) in (row.files)(&s).iter().enumerate() {
+                let path = file.to_string_lossy().into_owned();
+                expect_one(&mut rig, format!("a change to {path}"), &|rig| {
+                    let c = FileChanged { seq: 1000 + n as u64, paths: vec![path.clone()], overflow: false };
+                    rig.cause(&format!("f/{}/{n}", row.name), FILE_STREAM, c.kind());
+                });
+            }
+            for (n, (to, tag)) in handoffs(row.name).into_iter().enumerate() {
+                assert_eq!(to, stream);
+                expect_one(&mut rig, format!("{tag} from pr-notify"), &|rig| rig.cause(&format!("h/{}/{n}", row.name), stream, EventKind::new(tag, "")));
+            }
+        }
+        assert!(causes > 20, "the rows declared too little for this to prove anything: {causes}");
+    }
+
+    /// A row's first observe answers `answer`; the observe it arms a `Due` for runs at `due_ms` from the boot and not a millisecond before.
+    fn assert_due(row: &str, answer: String, due_ms: u64) {
+        let observe = observes().into_iter().find(|(n, _, _)| *n == row).unwrap().1;
+        let mut rig = Rig::first_answer(&[row], Some((observe, answer)));
+        assert_eq!(rig.observes_of(observe), 1, "{row}: the boot asks for its first observe");
+        rig.advance(due_ms - 1);
+        assert_eq!(rig.observes_of(observe), 1, "{row}: it observes before its due time {due_ms}");
+        rig.advance(1);
+        assert_eq!(rig.observes_of(observe), 2, "{row}: it does not observe at its due time {due_ms}");
+    }
+
+    #[test_id(tn3x6dc)]
+    #[test]
+    fn sweep_target_observes_when_the_first_not_yet_stale_thing_becomes_stale() {
+        assert_due(sweep_target::NAME, serde_json::to_string(&sweep_target::Snapshot { next_stale_in_secs: Some(90), ..Default::default() }).unwrap(), 90_000);
+    }
+
+    #[test_id(ty4g7hk)]
+    #[test]
+    fn sentinel_call_observes_when_a_snooze_a_pause_or_a_marker_ends() {
+        assert_due(sentinel_call::NAME, serde_json::to_string(&sentinel_call::Snapshot { next_due_in_ms: Some(90_000), ..Default::default() }).unwrap(), 90_000);
+    }
+
+    #[test_id(trsbo1x)]
+    #[test]
+    fn sentinel_pass_observes_when_a_land_that_is_not_yet_stale_goes_stale() {
+        let snap = sentinel_pass::Snapshot {
+            rows: Some(vec![sentinel_pass::Row { state: "SUBMITTED".into(), ..Default::default() }]),
+            land_age_secs: Some(40),
+            land_stale_secs: 100,
+            ..Default::default()
+        };
+        assert_due(sentinel_pass::NAME, serde_json::to_string(&snap).unwrap(), 61_000);
+    }
+
+    #[test_id(t8lwoj1)]
+    #[test]
+    fn sift_observes_when_a_timed_wait_hold_runs_out() {
+        let repo = sift::Repo { wait_ends_s: Some(90), ..Default::default() };
+        let snap = sift::Snapshot { repos: [("spira".to_string(), repo)].into() };
+        assert_due(sift::NAME, serde_json::to_string(&snap).unwrap(), 90_000);
+    }
+
+    fn pass_due(snap: sentinel_pass::Snapshot, due_ms: u64) {
+        assert_due(sentinel_pass::NAME, serde_json::to_string(&snap).unwrap(), due_ms);
+    }
+
+    #[test_id(t1r4wi2)]
+    #[test]
+    fn sentinel_pass_observes_when_a_working_beads_lease_lapses() {
+        let row = sentinel_pass::Row { state: "WORKING".into(), lease_until_ms: Some(100_000), ..Default::default() };
+        pass_due(sentinel_pass::Snapshot { rows: Some(vec![row]), reclaim_grace_secs: 10_800, ..Default::default() }, 101_000);
+    }
+
+    #[test_id(tdkky9b)]
+    #[test]
+    fn sentinel_pass_observes_when_an_ask_hold_has_stood_the_reclaim_grace() {
+        let row = sentinel_pass::Row { state: "READY".into(), holds: vec!["ask".into()], updated_at_ms: Some(50_000), ..Default::default() };
+        pass_due(sentinel_pass::Snapshot { rows: Some(vec![row]), reclaim_grace_secs: 100, ..Default::default() }, 150_000);
+    }
+
+    #[test_id(tgyohpx)]
+    #[test]
+    fn sentinel_pass_observes_when_a_stack_conflict_marker_comes_to_report_age() {
+        let age = spira_config::stack_conflict::REPORT_AGE.as_secs();
+        let markers = [("sp-b".to_string(), ("tip".to_string(), age - 100))].into();
+        pass_due(sentinel_pass::Snapshot { conflict_markers: markers, ..Default::default() }, 100_000);
+    }
+}

@@ -12,8 +12,7 @@ spira_runtime::family_a_acceptance! {
     module: submission_provision,
     registration: SubmissionProvision::new(BTreeMap::new()).registration(),
     tick: EventKind::new(TICK, ""),
-    first_timer_ms: BOOT_DELAY_MS,
-    test_ids: [ #[test_id(tzjv8or)] #[test_id(tic3l73)] #[test_id(tt5kx4y)] #[test_id(tjp8g22)] #[test_id(tamxnrj)] ],
+    test_ids: [ #[test_id(ttb17s1)] #[test_id(tfpl2jo)] #[test_id(tt5kx4y)] #[test_id(tjp8g22)] #[test_id(tamxnrj)] ],
 }
 
 fn plan() -> Plan {
@@ -137,7 +136,7 @@ fn t6_thirty_days_renew_once_and_restart_once() {
     }
     let (_, stream, kind) = SubmissionProvision::boot();
     r.tick(stream, kind).unwrap();
-    r.advance(30 * DAY_MS).unwrap();
+    again(&mut r, 30);
     kit::assert_unpoisoned(&r, STREAM);
     let count = |n: &str| r.requested().iter().filter(|q| q.name == n).count();
     assert_eq!((count(CERT_RENEW), count(UNIT_RESTART)), (1, 1));
@@ -171,7 +170,6 @@ fn a_config_write_lost_at_a_restart_does_not_restart_the_unit() {
     }
     let (_, stream, kind) = SubmissionProvision::boot();
     r.tick(stream, kind).unwrap();
-    r.advance(BOOT_DELAY_MS).unwrap();
     let asked = |r: &TaskRig, n: &str| r.requested().iter().filter(|q| q.name == n).count();
     assert!(asked(&r, CONFIG_SET) > 0, "{:?}", r.requested());
     r.reopen(registration()).unwrap();

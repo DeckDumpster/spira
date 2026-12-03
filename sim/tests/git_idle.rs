@@ -47,7 +47,7 @@ fn an_idle_hour_after_warm_up_logs_zero_git_and_a_moved_ref_wakes_only_its_own_r
     let mut marks: Vec<u64> = (0..=60).map(|k| warm + k * MINUTE).chain([before_hour, quiet_a, quiet_b, m(3), m(6), m(8), m(9), m(10), m(12), m(15), m(16), m(18), m(21)]).collect();
     marks.sort();
     marks.dedup();
-    run_hours(&f, &names, (&sentinel, warm + HOUR - 10 * MINUTE), &marks, &mut |t| {
+    run_hours_waking(&f, &names, (&sentinel, warm + HOUR - 10 * MINUTE), &marks, true, &mut |t, _| {
         let _ = reconciler::observe_untagged_images(&reconciled);
         for days_after in [0, 1] {
             spira_runtime::world::cr_open_epoch("UTC", 9, t / 1000, days_after).unwrap();
@@ -158,7 +158,7 @@ fn an_idle_hour_after_warm_up_logs_zero_git_and_a_moved_ref_wakes_only_its_own_r
     let validated = validated_at_quiet_b - validated_at_quiet_a;
     assert_eq!(validated, QUIET_STRETCH_CONFIG_VALIDATIONS, "3 quiet virtual minutes validated the unchanged config {validated} times, over the ceiling of {QUIET_STRETCH_CONFIG_VALIDATIONS}");
     assert!(!f.worktrees.parent().unwrap().join("conditions/drift-unreadable-units.count").exists(), "the units half was blind in the fixture");
-    assert!(idle_passes >= 5, "the sentinel pass observed {idle_passes} times by the end of the idle hour");
+    assert!((1..=2).contains(&idle_passes), "the sentinel pass has no period: it observed {idle_passes} times by the end of the idle hour, its boot and what the test moved");
     assert_eq!(programs_at_idle.len(), programs_at_warm, "an idle hour started programs:\n{}", programs_at_idle[programs_at_warm..].join("\n"));
     let ran = |name: &str| f.seen.lock().unwrap().iter().filter(|(n, _)| n == name).count();
     assert!(ran("inbox.notify.observe") >= 12, "the task ran over the hour: {}", ran("inbox.notify.observe"));

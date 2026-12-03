@@ -90,11 +90,10 @@
 
 use std::collections::BTreeMap;
 
-use runtime::calendar::Calendar;
 use runtime::event::*;
 use serde::{Deserialize, Serialize};
 
-use super::kit::{self, Act, Cadence, Shape};
+use super::kit::{self, Act, Shape};
 use crate::watch_topics::{self, Standing, Watched};
 
 pub const NAME: &str = "submission-provision";
@@ -111,9 +110,8 @@ pub const FIREWALL_OPEN: &str = "submission-provision.firewall_open";
 pub const UNIT_RESTART: &str = "submission-provision.unit_restart";
 pub const WATCH_PUBLISH: &str = crate::watchers::WATCH_PUBLISH;
 
-pub const CALENDAR: &str = "daily";
-/// `OnBootSec=2min`: the one boot tick.
-pub const BOOT_DELAY_MS: u64 = 120_000;
+/// The shortest time between two passes. The tailnet and firewall state have no event source: the pass reads them at boot and when a declared file changes, and the row keeps no period.
+pub const MIN_GAP_MS: u64 = 120_000;
 pub const OBSERVE_DEADLINE_MS: u64 = 30_000;
 /// `RENEW_DAYS` (`provision.rs:10`).
 pub const RENEW_DAYS: u32 = 30;
@@ -442,6 +440,11 @@ fn home() -> Result<std::path::PathBuf, String> {
     std::env::var_os("HOME").filter(|h| !h.is_empty()).map(Into::into).ok_or_else(|| "HOME is unset: the submission directory has no root".to_string())
 }
 
+/// The submission directory the certificate, key and password files live in; `None` without a `$HOME`.
+pub fn submission_dir() -> Option<std::path::PathBuf> {
+    expand(DIR).ok().map(Into::into)
+}
+
 fn expand(p: &str) -> Result<String, String> {
     Ok(match p.strip_prefix("~/") {
         Some(rest) => home()?.join(rest).display().to_string(),
@@ -565,14 +568,12 @@ pub fn unit_restart(_: &crate::Effects, input: &str) -> Result<String, String> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SubmissionProvision {
-    pub cadence: Cadence,
-    pub boot_delay_ms: u64,
     pub pinned: BTreeMap<String, String>,
 }
 
 impl SubmissionProvision {
     pub fn new(pinned: BTreeMap<String, String>) -> Self {
-        SubmissionProvision { cadence: Cadence::Calendar(Calendar::parse(CALENDAR).expect("daily parses")), boot_delay_ms: BOOT_DELAY_MS, pinned }
+        SubmissionProvision { pinned }
     }
 
     pub fn from_settings(settings: &crate::Settings) -> Self {
@@ -580,10 +581,10 @@ impl SubmissionProvision {
     }
 
     pub fn registration(self) -> Registration {
-        Registration::new(NAME, self).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
+        Registration::new(NAME, kit::Retrying::new(self, &SHAPE, MIN_GAP_MS)).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
     }
 
-    /// The boot tick only arms the one tick `BOOT_DELAY_MS` later.
+    /// The boot tick is the first pass.
     pub fn boot() -> (&'static str, &'static str, EventKind) {
         ("submission-provision/boot", STREAM, EventKind::new(TICK, "boot"))
     }
@@ -600,13 +601,10 @@ impl Handler for SubmissionProvision {
         if ev.stream.0 != STREAM {
             return vec![];
         }
-        if ev.kind.tag == TICK && ev.kind.body == "boot" {
-            return vec![Command::Timer { at: ev.at + self.boot_delay_ms, kind: EventKind::new(TICK, "") }];
-        }
         let carry: Carry = kit::carry(&SHAPE, view);
         if ev.kind.tag == TICK {
             let input = watch_topics::asked_with(serde_json::to_value(&carry).unwrap_or_default(), NAME, &carry.watch.published);
-            return kit::on_tick(&SHAPE, input, self.cadence.next_after(ev.at));
+            return kit::on_tick(&SHAPE, input);
         }
         if let Some(again) = watch_topics::again(view, ev, &carry.watch.published) {
             return vec![Command::Effect(again)];
@@ -614,10 +612,12 @@ impl Handler for SubmissionProvision {
         let Some(spec) = crate::watchers::answered_spec(view, ev) else { return vec![] };
         let ok = ev.kind.tag == EFFECT_SUCCEEDED;
         let mut standing = None;
+        let mut renew_in_days = None;
         let (mut next, mut acts) = match (carry.state, spec.name.as_str()) {
             (_, OBSERVE) if ok => match serde_json::from_str::<Snapshot>(&ev.kind.body) {
                 Ok(snap) => {
                     standing = Some(observed_standing(&carry.watch, &snap));
+                    renew_in_days = days_until_renewal(&snap);
                     decide(&carry, &snap)
                 }
                 Err(_) => return vec![],
@@ -645,21 +645,40 @@ impl Handler for SubmissionProvision {
         if let Some(held) = standing {
             acts.extend(next.watch.pass(NAME, held, ev.at).map(Act::from));
         }
-        kit::commands(&SHAPE, ACTS, EMITS, &carry, &next, acts)
+        let mut out = kit::commands(&SHAPE, ACTS, EMITS, &carry, &next, acts);
+        out.extend(renew_in_days.map(|days| Command::Due { at: ev.at + days * DAY_MS }));
+        out
     }
+}
+
+pub const DAY_MS: u64 = 86_400_000;
+
+/// Whole days until the certificate falls due for renewal; `None` when there is none or it is due already.
+fn days_until_renewal(snap: &Snapshot) -> Option<u64> {
+    let days = i64::from(snap.cert_days?);
+    let due = |left: i64| spira_submission::provision::renew_due(true, Some(left));
+    (!due(days)).then(|| (1..=days).find(|n| due(days - n)).unwrap_or(days) as u64)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test_id(txjpst2)]
+    #[test]
+    fn the_certificate_is_looked_at_on_the_day_it_falls_due_for_renewal_and_not_again_once_it_has() {
+        let days = |n| days_until_renewal(&Snapshot { cert_days: Some(n), ..Snapshot::default() });
+        assert_eq!((days(RENEW_DAYS + 2), days(RENEW_DAYS + 1), days(RENEW_DAYS), days(RENEW_DAYS - 1)), (Some(3), Some(2), Some(1), None));
+        assert_eq!(days_until_renewal(&Snapshot::default()), None);
+    }
+
     #[test_id(tvsc0w6)]
     #[test]
     fn a_tailnet_that_is_down_publishes_the_condition_on_its_topic() {
-        let task = SubmissionProvision { boot_delay_ms: 1, ..SubmissionProvision::new(BTreeMap::new()) };
+        let task = SubmissionProvision::new(BTreeMap::new());
         let world = serde_json::to_string(&Snapshot::default()).unwrap();
         let mut rig = watch_topics::fired(task.registration(), SubmissionProvision::boot(), OBSERVE, world);
-        rig.advance(86_400_000).unwrap();
+        rig.deliver(STREAM, EventKind::new(TICK, "")).unwrap();
         let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish: {:?}", watch_topics::asked(&rig)) };
         assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["all"]));
         assert_eq!(change.set["all"].text, TAILSCALE_DOWN);
@@ -673,18 +692,18 @@ mod tests {
         let due = Snapshot { tailnet_ip: Some("100.0.0.1".into()), dns_name: Some("box".into()), ..Snapshot::default() };
         let world = Arc::new(Mutex::new(serde_json::to_string(&due).unwrap()));
         let seen = world.clone();
-        let task = SubmissionProvision { boot_delay_ms: 1, ..SubmissionProvision::new(BTreeMap::new()) };
+        let task = SubmissionProvision::new(BTreeMap::new());
         let mut rig = runtime::taskrig::TaskRig::new(1, task.registration()).unwrap()
             .double(OBSERVE, move |_| Ok(seen.lock().unwrap().clone()))
             .double(CERT_RENEW, |_| Ok(serde_json::to_string(&Renewal { renewed: false, note: Some("enable HTTPS certificates".into()) }).unwrap()))
             .double(PASSWORD_WRITE, |_| Ok(String::new()));
         let (_, stream, kind) = SubmissionProvision::boot();
         rig.tick(stream, kind).unwrap();
-        rig.advance(3 * 86_400_000).unwrap();
+        rig.deliver(STREAM, EventKind::new(TICK, "")).unwrap();
         let [set] = &watch_topics::asked(&rig)[..] else { panic!("one set: {:?}", watch_topics::asked(&rig)) };
         assert_eq!(set.set["all"].text, "enable HTTPS certificates");
         *world.lock().unwrap() = serde_json::to_string(&Snapshot { cert_days: Some(80), ..due }).unwrap();
-        rig.advance(86_400_000).unwrap();
+        rig.deliver(STREAM, EventKind::new(TICK, "")).unwrap();
         assert_eq!(watch_topics::asked(&rig).last().unwrap().clear, vec!["all".to_string()]);
     }
 }

@@ -12,8 +12,7 @@ spira_runtime::family_a_acceptance! {
     module: gate_worker,
     registration: GateWorker::new(2, BTreeMap::new()).registration(),
     tick: EventKind::new(TICK, ""),
-    first_timer_ms: CADENCE_MS,
-    test_ids: [ #[test_id(tixi5z6)] #[test_id(tujeim9)] #[test_id(tf5cwf1)] #[test_id(thsmneo)] #[test_id(t9n11ti)] ],
+    test_ids: [ #[test_id(t1kdm3b)] #[test_id(t6z7dp5)] #[test_id(tf5cwf1)] #[test_id(thsmneo)] #[test_id(t9n11ti)] ],
 }
 
 fn job(repo: &str, branch: &str, fix: bool, priority: u8, enqueued_ms: u64) -> Job {
@@ -303,4 +302,60 @@ fn a_leg_start_lost_at_a_restart_is_not_filed_as_a_gate_that_did_not_start() {
     r.reopen(registration()).unwrap();
     r.run_until_idle().unwrap();
     assert!(!r.requested().iter().any(|q| q.name == RETAIN_OUTPUT || q.name == COMPLETE), "{:?}", r.requested());
+}
+
+/// A rig that sweeps as the service does, whose observe answers `world(n)` on its n-th call (from 0) and whose every other effect succeeds with the job's tip or `{}`.
+fn sweeping(world: impl Fn(usize) -> Snapshot + Send + Sync + 'static, hang: Option<&str>) -> (TaskRig, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = calls.clone();
+    let mut r = TaskRig::new(1, GateWorker::new(1, BTreeMap::new()).registration().with_wake(runtime::Wake { min_gap_ms: CADENCE_MS, ..Default::default() })).unwrap().with_sweep()
+        .double(OBSERVE, move |_| Ok(serde_json::to_string(&world(seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst))).unwrap()))
+        .double(TIP, |_| Ok("a-tip".into()));
+    for e in EFFECTS.iter().filter(|e| ![OBSERVE, TIP].contains(e)) {
+        r = r.double(e, |_| Ok("{}".into()));
+    }
+    if let Some(name) = hang {
+        r = r.hanging(name);
+    }
+    (r, calls)
+}
+
+fn observes(r: &TaskRig) -> usize {
+    r.requested().iter().filter(|q| q.name == OBSERVE).count()
+}
+
+/// A filed verdict frees its slot, and the next claim follows through the `Due` the filing asks for.
+#[test_id(tdxlnle)]
+#[test]
+fn a_completed_gate_asks_for_the_next_claim_at_once_through_a_due() {
+    let ended = Leg { running: false, rc: Some(0), verdict: Some("PASS".into()), reason: None };
+    let (mut r, _) = sweeping(
+        move |n| match n {
+            0 => Snapshot { free_slots: 1, ..busy() },
+            1 => Snapshot { free_slots: 1, legs: [(0, ended.clone())].into(), ..idle() },
+            _ => Snapshot { free_slots: 1, inbox: vec![job("spira", "b", false, 2, 20)], ..idle() },
+        },
+        None,
+    );
+    r.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+    r.deliver(STREAM, EventKind::new(TICK, "")).unwrap();
+    assert!(r.requested().iter().any(|q| q.name == COMPLETE), "the verdict was filed: {:?}", r.requested());
+    assert_eq!(observes(&r), 2);
+    r.advance(1).unwrap();
+    assert_eq!(observes(&r), 3, "the filing asked to be looked at again at once");
+    assert_eq!(r.requested().iter().filter(|q| q.name == CLAIM).count(), 2, "the freed slot claims the next job");
+}
+
+/// A slot that never leaves its state is looked at again when `STUCK_MS` has passed since it was first seen standing.
+#[test_id(towndg7)]
+#[test]
+fn a_slot_standing_still_is_looked_at_again_when_the_stuck_bound_passes() {
+    let (mut r, _) = sweeping(|_| Snapshot { now_ms: 0, ..idle() }, None);
+    r.deliver(STREAM, EventKind::new(STATE, &serde_json::to_string(&Carry { slots: vec![held(State::Filing, false, None)] }).unwrap())).unwrap();
+    r.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+    let before = observes(&r);
+    r.advance(STUCK_MS).unwrap();
+    assert_eq!(observes(&r), before, "inside the bound the worker is not woken");
+    r.advance(1).unwrap();
+    assert_eq!(observes(&r), before + 1, "past it the worker looks again and recovers the slot");
 }

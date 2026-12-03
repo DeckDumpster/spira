@@ -131,7 +131,7 @@ use batcher_cut::attribute::Attribution;
 use runtime::units::{Exit, RanOutput, UnitFacts, UnitHandle, UnitRan, UnitState, UNIT_FACTS, UNIT_RAN};
 use serde::{Deserialize, Serialize};
 
-use super::kit::{self, Act, Cadence, Shape};
+use super::kit::{self, Act, Shape};
 
 pub const NAME: &str = "batcher.local";
 pub const STREAM: &str = "task.batcher.local";
@@ -374,6 +374,9 @@ pub struct Repo {
     /// A hand-landing's cut hold, `owner (reason) until <until>`: no new round is cut while it stands.
     #[serde(default)]
     pub cut_hold: Option<String>,
+    /// When that hold lapses, in epoch seconds.
+    #[serde(default)]
+    pub cut_hold_until: Option<u64>,
     /// The pace's pause file (`run/rounds-pace/<repo>/pause`), its text, when it stands: a red
     /// round wrote it. A text that starts with `hold:` is an operator's deliberate hold.
     #[serde(default)]
@@ -760,6 +763,9 @@ pub struct RepoCarry {
     /// Consecutive observes that did not list the carried leg's unit.
     #[serde(default)]
     pub leg_missing: u32,
+    /// The engine time (ms) of the next look the snapshot's clocks ask for: the undriven grace, a pause's bound, a cut hold's end.
+    #[serde(default)]
+    pub look_at_ms: u64,
     /// The base the red round was cut on, recorded when its pause is written: a landing past it lifts the pause.
     #[serde(default)]
     pub paused_on: Option<String>,
@@ -3187,7 +3193,6 @@ fn image_ran(carry: &Carry, repo: &str, tag: &str, exit: Exit, out: &RanOutput, 
 /// The fixed names a family-A P2 task's handler is driven by.
 pub struct P2<'a> {
     pub shape: &'a Shape,
-    pub cadence: &'a Cadence,
     pub acts: &'a [(&'a str, u64)],
     pub emits: &'a [EventKindTag],
     pub effects: &'a [&'a str],
@@ -3196,7 +3201,7 @@ pub struct P2<'a> {
 }
 
 /// What a family-A P2 task's handler does with each kind of event it hears.
-pub struct On<O, U, R, L> {
+pub struct On<O, U, R, L, D> {
     /// The observe answer.
     pub observed: O,
     /// The outcome of one of its effects.
@@ -3207,6 +3212,8 @@ pub struct On<O, U, R, L> {
     /// The unit keys of the legs the carry has in flight: each is read through `unit.facts` on a
     /// tick, so a leg whose `unit.ran` was lost still ends.
     pub legs: L,
+    /// The first time (ms) after `now` the carry after a step needs a look at, if any clock in it is still running.
+    pub due: D,
 }
 
 /// How long a `unit.facts` read may take.
@@ -3227,22 +3234,33 @@ fn ran_from_facts(input: &str, body: &str) -> Option<UnitRan> {
 
 /// The shared handler body of the family-A P2 tasks: the tick's probe, the observe answer, each
 /// outcome of one of `effects`, and the end of each of its own unit legs.
-pub fn handle_p2<C, O, U, R, L>(p: &P2, view: &Projection, ev: &Event, on: On<O, U, R, L>) -> Vec<Command>
+pub fn handle_p2<C, O, U, R, L, D>(p: &P2, view: &Projection, ev: &Event, on: On<O, U, R, L, D>) -> Vec<Command>
 where
     C: Serialize + serde::de::DeserializeOwned + Default + PartialEq,
     O: FnOnce(&C, &str) -> Option<(C, Vec<Act>)>,
     U: FnOnce(&C, &str, bool, &str, &str) -> (C, Vec<Act>),
     R: FnOnce(&C, &UnitRan) -> Option<(C, Vec<Act>)>,
     L: FnOnce(&C) -> Vec<String>,
+    D: Fn(&C, u64) -> Option<u64>,
 {
-    let (shape, cadence, acts, emits, effects) = (p.shape, p.cadence, p.acts, p.emits, p.effects);
-    let On { observed, outcome, ran, legs } = on;
+    let (shape, acts, emits, effects) = (p.shape, p.acts, p.emits, p.effects);
+    let On { observed, outcome, ran, legs, due } = on;
+    let stepped = |carry: &C, next: &C, out: Vec<Act>| {
+        let mut cmds = kit::commands(shape, acts, emits, carry, next, out);
+        cmds.extend(due(next, ev.at).map(|at| Command::Due { at }));
+        cmds
+    };
+    let stepped_and_looked_again = |carry: &C, next: &C, out: Vec<Act>| {
+        let mut cmds = stepped(carry, next, out);
+        cmds.push(Command::Due { at: ev.at });
+        cmds
+    };
     if ev.stream.0 != shape.stream {
         return vec![];
     }
     let carry: C = kit::carry(shape, view);
     if ev.kind.tag == shape.tick {
-        let mut out = kit::on_tick(shape, serde_json::to_string(&carry).unwrap_or_default(), cadence.next_after(ev.at));
+        let mut out = kit::on_tick(shape, serde_json::to_string(&carry).unwrap_or_default());
         out.extend(legs(&carry).iter().filter_map(|key| facts_probe(shape.name, key)));
         return out;
     }
@@ -3251,7 +3269,7 @@ where
     }
     if let Some(r) = UnitRan::from_event_kind(&ev.kind) {
         let Some((next, out)) = ran(&carry, &r) else { return vec![] };
-        return kit::commands(shape, acts, emits, &carry, &next, out);
+        return stepped_and_looked_again(&carry, &next, out);
     }
     let Some(spec) = crate::watchers::answered_spec(view, ev) else { return vec![] };
     if spec.name == UNIT_FACTS {
@@ -3259,7 +3277,7 @@ where
             return vec![];
         }
         let Some((next, out)) = ran_from_facts(&spec.input, &ev.kind.body).and_then(|r| ran(&carry, &r)) else { return vec![] };
-        return kit::commands(shape, acts, emits, &carry, &next, out);
+        return stepped_and_looked_again(&carry, &next, out);
     }
     let (next, out) = if spec.name == shape.observe {
         if ev.kind.tag != EFFECT_SUCCEEDED {
@@ -3278,7 +3296,7 @@ where
     } else {
         return vec![];
     };
-    kit::commands(shape, acts, emits, &carry, &next, out)
+    stepped(&carry, &next, out)
 }
 
 /// The tags every family-A P2 task listens for: its tick, its effects' outcomes, its own
@@ -3289,7 +3307,6 @@ pub fn interests(tick: EventKindTag, wakes: &[EventKindTag]) -> Vec<EventKindTag
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BatcherLocal {
-    pub cadence: Cadence,
     pub pinned: BTreeMap<String, String>,
     pub policy: Policy,
     interests: Vec<EventKindTag>,
@@ -3297,7 +3314,7 @@ pub struct BatcherLocal {
 
 impl BatcherLocal {
     pub fn new(pinned: BTreeMap<String, String>) -> Self {
-        BatcherLocal { cadence: Cadence::Every(CADENCE_MS), policy: Policy::pinned(&pinned), pinned, interests: interests(TICK, WAKES) }
+        BatcherLocal { policy: Policy::pinned(&pinned), pinned, interests: interests(TICK, WAKES) }
     }
 
     pub fn from_settings(settings: &crate::Settings) -> Self {
@@ -3305,7 +3322,7 @@ impl BatcherLocal {
     }
 
     pub fn registration(self) -> Registration {
-        Registration::new(NAME, self).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
+        Registration::new(NAME, kit::Retrying::new(self, &SHAPE, CADENCE_MS)).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
     }
 
     pub fn boot() -> (&'static str, &'static str, EventKind) {
@@ -3324,7 +3341,12 @@ impl Handler for BatcherLocal {
         let observed = |carry: &Carry, body: &str| {
             serde_json::from_str::<Snapshot>(body).ok().map(|mut snap| {
                 in_flight(view, &ev.stream, &mut snap);
-                let (next, acts) = decide_with(&self.policy, carry, &snap);
+                let (mut next, acts) = decide_with(&self.policy, carry, &snap);
+                for (name, repo) in &snap.repos {
+                    if let Some(rc) = next.repos.get_mut(name) {
+                        rc.look_at_ms = snapshot_look(&self.policy, rc, repo, snap.now_ms).map_or(0, |at| ev.at + (at - snap.now_ms));
+                    }
+                }
                 // law-a-failure-carries-its-own-explanation: a pass that cuts nothing while
                 // members wait says why, once each time the reason changes.
                 for line in notes(carry, &next) {
@@ -3343,8 +3365,46 @@ impl Handler for BatcherLocal {
             let rounds = carry.repos.values().flat_map(|rc| rc.rounds()).filter(|r| matches!(r.state, State::Corpus | State::Attributing | State::Certifying)).filter_map(|r| r.leg);
             rounds.chain(carry.repos.values().flat_map(|rc| rc.images.values().filter_map(|w| w.unit.clone()))).collect()
         };
-        handle_p2(&P2 { shape: &SHAPE, cadence: &self.cadence, acts: ACTS, emits: EMITS, effects: EFFECTS, wakes: WAKES }, view, ev, On { observed, outcome, ran, legs })
+        handle_p2(&P2 { shape: &SHAPE, acts: ACTS, emits: EMITS, effects: EFFECTS, wakes: WAKES }, view, ev, On { observed, outcome, ran, legs, due: |carry: &Carry, now| next_due(&self.policy, carry, now) })
     }
+}
+
+/// The first time after `now_ms` (the snapshot's clock) that a clock only the snapshot shows changes what `decide` does:
+/// an open round's undriven grace, a pause's own-lift bound, a cut hold's end.
+pub fn snapshot_look(policy: &Policy, rc: &RepoCarry, repo: &Repo, now_ms: u64) -> Option<u64> {
+    let undriven = repo.open_round.as_ref().filter(|o| !o.driven && o.phase == "opened" && o.age_secs < UNDRIVEN_GRACE_S).map(|o| now_ms + (UNDRIVEN_GRACE_S - o.age_secs) * 1000);
+    let own_lift = repo.paused.as_deref().filter(|text| !text.starts_with("hold:") && rc.pace.pause_lifts < pace::PAUSE_LIFTS_MAX).zip(repo.paused_since).map(|(_, since)| (since + policy.pause_lift_s) * 1000);
+    let cut_hold = repo.cut_hold_until.map(|until| until * 1000);
+    [undriven, own_lift, cut_hold].into_iter().flatten().filter(|at| *at > now_ms).min()
+}
+
+/// The first time after `now_ms` that a clock the carry holds runs out: each leg's start grace, its observe-miss spacing and
+/// deadline, a waiting round's outcome bound, a stacked round's void grace, an orphan's wait, and the snapshot's look.
+pub fn next_due(policy: &Policy, carry: &Carry, now_ms: u64) -> Option<u64> {
+    let mut at = vec![];
+    for rc in carry.repos.values() {
+        at.push(rc.look_at_ms);
+        if let Some(since) = rc.pace.orphan.first().map(|_| rc.pace.orphan_since_ms) {
+            at.push(since + policy.orphan_wait_s * 1000);
+        }
+        for r in rc.rounds() {
+            if r.leg.is_some() && matches!(r.state, State::Corpus | State::Attributing | State::Certifying) {
+                at.push(r.leg_at_ms + LEG_START_GRACE_MS);
+                at.push(r.leg_at_ms + leg_deadline_ms(policy, r.state == State::Attributing, r.members.len()) + 1);
+                if r.leg_missing > 0 && r.leg_missing < LEG_MISSING_OBSERVES {
+                    at.push(now_ms + CADENCE_MS);
+                }
+            }
+            if r.stacked {
+                at.push(r.leg_at_ms + VOID_GRACE_MS + 1);
+            }
+            if let Some(w) = r.waiting.filter(|w| w.state == r.state) {
+                at.push(w.since_ms + OUTCOME_WAIT_MS + 1);
+                at.push(w.since_ms + VOID_GRACE_MS + 1);
+            }
+        }
+    }
+    at.into_iter().filter(|at| *at > now_ms).min()
 }
 
 /// The round the store's projection holds for `batch` right now; `None` when this process keeps
@@ -3848,9 +3908,10 @@ pub mod edge {
         let Holds { stopped, stop_why, paused, paused_since, unread: holds_unread, persons_stop } = holds(&env.run, &repo.name);
         let pause_evidence = paused.as_deref().filter(|p| !p.starts_with("hold:")).and_then(|_| io::red_test_line(&env.run));
         let cut_hold = cut_hold_in_force(&env.queue_dir, &repo.name);
+        let cut_hold_until = cut_hold_until(&env.queue_dir, &repo.name);
         let unfit = open_round.as_ref().and_then(|r| r.unfit.clone());
         let base_sha = if open_round.is_some() { io::resolve_base_sha(repo).unwrap_or_default() } else { io::resolve_base_sha(repo)? };
-        Ok(Repo { pool, blockers, branch_tips, open_round, open_above, base_sha, stopped, stop_why, cut_hold, paused, paused_since, pause_evidence, holds_unread, persons_stop, unfit, left_out, ..Repo::default() })
+        Ok(Repo { pool, blockers, branch_tips, open_round, open_above, base_sha, stopped, stop_why, cut_hold, cut_hold_until, paused, paused_since, pause_evidence, holds_unread, persons_stop, unfit, left_out, ..Repo::default() })
     }
 
     pub fn refuse_if_cut_held(queue_dir: &std::path::Path, repo: &str) -> Result<(), String> {
@@ -3858,6 +3919,11 @@ pub mod edge {
             Some(h) => Err(format!("{repo}: cut held by {h} — no cut until it lifts or its holder ends")),
             None => Ok(()),
         }
+    }
+
+    pub fn cut_hold_until(queue_dir: &std::path::Path, repo: &str) -> Option<u64> {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        spira_config::cut_hold::held(queue_dir, repo, now).map(|h| h.until)
     }
 
     pub fn cut_hold_in_force(queue_dir: &std::path::Path, repo: &str) -> Option<String> {
@@ -4976,5 +5042,112 @@ mod saved_state_tests {
     #[test]
     fn a_saved_pool_member_with_the_retired_gate_red_flag_still_loads() {
         let _: Member = with_old_field("gate_red", serde_json::json!(true));
+    }
+}
+
+#[cfg(test)]
+mod due_tests {
+    use super::*;
+
+    const NOW: u64 = 9_000_000;
+
+    fn carry(rc: RepoCarry) -> Carry {
+        Carry { repos: [("spira".to_string(), rc)].into() }
+    }
+
+    fn leg(state: State, leg_at_ms: u64) -> RepoCarry {
+        RepoCarry { state, leg: Some("u".into()), leg_at_ms, members: vec![("sp-a".into(), "t".into())], ..RepoCarry::default() }
+    }
+
+    fn first(carry: &Carry) -> Option<u64> {
+        next_due(&Policy::default(), carry, NOW)
+    }
+
+    #[test_id(toghdvr)]
+    #[test]
+    fn a_leg_is_looked_at_when_its_start_grace_ends() {
+        assert_eq!(first(&carry(leg(State::Certifying, NOW - 1_000))), Some(NOW - 1_000 + LEG_START_GRACE_MS));
+    }
+
+    #[test_id(th2vgb4)]
+    #[test]
+    fn a_leg_is_looked_at_when_its_deadline_passes() {
+        let at = NOW - LEG_START_GRACE_MS - 5_000;
+        let deadline = at + leg_deadline_ms(&Policy::default(), false, 1) + 1;
+        assert_eq!(first(&carry(leg(State::Certifying, at))), Some(deadline));
+    }
+
+    #[test_id(tqq5bgj)]
+    #[test]
+    fn a_leg_not_listed_once_is_looked_at_again_a_cadence_later() {
+        let rc = RepoCarry { leg_missing: 1, ..leg(State::Certifying, NOW - 2 * LEG_START_GRACE_MS) };
+        assert_eq!(first(&carry(rc)), Some(NOW + CADENCE_MS));
+    }
+
+    #[test_id(tz443xs)]
+    #[test]
+    fn a_round_waiting_on_an_outcome_is_looked_at_when_the_wait_bound_passes() {
+        let rc = RepoCarry { state: State::Landing, waiting: Some(Waiting { state: State::Landing, since_ms: NOW - 1_000 }), ..RepoCarry::default() };
+        assert_eq!(first(&carry(rc)), Some(NOW - 1_000 + VOID_GRACE_MS + 1).min(Some(NOW - 1_000 + OUTCOME_WAIT_MS + 1)));
+    }
+
+    #[test_id(tmksj88)]
+    #[test]
+    fn a_stacked_round_is_looked_at_when_its_void_grace_ends() {
+        let rc = RepoCarry { state: State::Certified, stacked: true, leg_at_ms: NOW - 1_000, ..RepoCarry::default() };
+        assert_eq!(first(&carry(rc)), Some(NOW - 1_000 + VOID_GRACE_MS + 1));
+    }
+
+    #[test_id(tywtreh)]
+    #[test]
+    fn an_orphan_is_looked_at_when_its_wait_ends() {
+        let pace = Pace { orphan: vec!["b".into()], orphan_since_ms: NOW - 1_000, ..Pace::default() };
+        let policy = Policy::default();
+        assert_eq!(first(&carry(RepoCarry { pace, ..RepoCarry::default() })), Some(NOW - 1_000 + policy.orphan_wait_s * 1000));
+    }
+
+    #[test_id(tma4gad)]
+    #[test]
+    fn an_orphan_first_seen_at_clock_zero_is_looked_at_when_its_wait_ends() {
+        let pace = Pace { orphan: vec!["b".into()], orphan_since_ms: 0, ..Pace::default() };
+        let policy = Policy::default();
+        assert_eq!(next_due(&policy, &carry(RepoCarry { pace, ..RepoCarry::default() }), 0), Some(policy.orphan_wait_s * 1000));
+    }
+
+    fn open_round(age_secs: u64) -> Round {
+        Round { id: "b".into(), phase: "opened".into(), age_secs, ..Round::default() }
+    }
+
+    #[test_id(tzxgo3e)]
+    #[test]
+    fn an_open_rounds_undriven_grace_is_looked_at_when_it_ends() {
+        let repo = Repo { open_round: Some(open_round(5)), ..Repo::default() };
+        let at = snapshot_look(&Policy::default(), &RepoCarry::default(), &repo, NOW);
+        assert_eq!(at, Some(NOW + (UNDRIVEN_GRACE_S - 5) * 1000));
+        let driven = Repo { open_round: Some(Round { driven: true, ..open_round(5) }), ..Repo::default() };
+        assert_eq!(snapshot_look(&Policy::default(), &RepoCarry::default(), &driven, NOW), None);
+    }
+
+    #[test_id(t5os0ag)]
+    #[test]
+    fn a_pause_is_looked_at_when_its_own_lift_bound_ends_and_an_operators_hold_never_is() {
+        let policy = Policy { pause_lift_s: 900, ..Policy::default() };
+        let since = NOW / 1000 - 100;
+        let paused = |text: &str| Repo { paused: Some(text.into()), paused_since: Some(since), ..Repo::default() };
+        assert_eq!(snapshot_look(&policy, &RepoCarry::default(), &paused("red round"), NOW), Some((since + 900) * 1000));
+        assert_eq!(snapshot_look(&policy, &RepoCarry::default(), &paused("hold: by hand"), NOW), None);
+    }
+
+    #[test_id(tzr1wwx)]
+    #[test]
+    fn a_cut_hold_is_looked_at_when_it_lapses() {
+        let repo = Repo { cut_hold: Some("concierge (x) until 9100".into()), cut_hold_until: Some(NOW / 1000 + 100), ..Repo::default() };
+        assert_eq!(snapshot_look(&Policy::default(), &RepoCarry::default(), &repo, NOW), Some(NOW + 100_000));
+    }
+
+    #[test_id(t07yfs2)]
+    #[test]
+    fn nothing_running_asks_for_no_look() {
+        assert_eq!(first(&Carry::default()), None);
     }
 }
