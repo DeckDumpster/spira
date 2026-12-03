@@ -37,6 +37,7 @@ fn snap(supervised: bool, round: &str) -> Snapshot {
     Snapshot {
         supervised,
         unpublished: false,
+        read_again_in_ms: None,
         fragments: [("cockpit.now".to_string(), frag(&[("SP_DWARVES", "0")])), ("cockpit.round".to_string(), frag(&[("SP_ROUND", round)])), ("cockpit.inflight".to_string(), frag(&[("SP_INFLIGHT", "")]))].into(),
     }
 }
@@ -345,7 +346,7 @@ mod document {
 fn a_change_under_a_prefix_the_tiers_reads_depend_on_wakes_it_before_its_cadence() {
     let s = spira_runtime::fixture::fixture();
     let wake = spira_runtime::registrations(&s).into_iter().find(|r| r.name == NAME).and_then(|r| r.wake).expect("the tier declares its reads");
-    assert!(wake.period_ms.is_some(), "its cadence stands for the clock-driven fields");
+    assert!(wake.period_ms.is_none(), "it runs on what it reads and the Dues it arms, never on a period");
     for key in ["lifecycle/sp-a", "readiness/sp-a", "batches/spira/b-1", "planning/watermark", "conditions/heimdall/disk", "asks/sp-q", "mendings/b-1", "landed/at/0000000001/sp-a"] {
         assert!(wake.reads.iter().any(|p| key.starts_with(p)), "{key} does not wake {NAME}: {:?}", wake.reads);
     }
