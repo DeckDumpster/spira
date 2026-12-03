@@ -187,9 +187,11 @@ sweep finds the store moved under a prefix with no wake having named it. A row w
 because time passed. `Undeclarable` differs from `None` only in carrying the reason the row's store reads
 cannot be stated as prefixes; a test refuses an empty reason.
 
-A subscription's delivery (`Delivery::AtOnce` or `Batch { window_ms }`) says how what it heard reaches the
+A subscription's delivery (`Delivery::AtOnce`, `Batch { window_ms }` or `OnDemand`, set per declared cause with `Wake::by_cause`) says how what it heard reaches the
 task: a burst is one run carrying every file heard (`Ctx::delivered`), never one run each. It belongs to
-the subscription the scheduler holds; neither the source nor the task changes when it does.
+the subscription the scheduler holds; neither the source nor the task changes when it does. An `OnDemand`
+cause arms no run, is never swept and is not armed by a reload: what it heard is held, up to `WINDOW` paths
+(past that, the task's on-demand files), and the task's next run for any other cause carries it.
 
 ### Sources
 
