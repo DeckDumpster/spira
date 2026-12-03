@@ -173,6 +173,11 @@ where
     parse_declared(key, &cfg(key)?)
 }
 
+/// `SPIRA_BUILD_CPU_WEIGHT`: the `CPUWeight` every build the harness starts runs under.
+pub fn build_cpu_weight() -> Result<u64, String> {
+    cfg_parse("SPIRA_BUILD_CPU_WEIGHT")
+}
+
 /// `value` as `key`'s declared type; the parse [`cfg_parse`] applies, for a caller that reads
 /// the value from another source.
 pub fn parse_declared<T: FromStr>(key: &str, value: &str) -> Result<T, String>

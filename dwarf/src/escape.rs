@@ -126,7 +126,7 @@ pub fn world_gate<S: AsRef<str>>(run: &Path, repos: &[S], rune: &str, prefix: &s
 /// `units::dwarf_props` from the rune's `RUNE_TIMEOUT_SECONDS`.
 pub fn call_argv(home: &Path, rune: &str, output_append: Option<PathBuf>) -> Result<Vec<String>, String> {
     let timeout = spira_config::runes::rune_get(home, rune, "RUNE_TIMEOUT_SECONDS", "3600");
-    let props = runtime::units::UnitProps { output_append, ..runtime::units::dwarf_props(&timeout)? };
+    let props = runtime::units::UnitProps { output_append, ..runtime::units::dwarf_props(&timeout, spira_config::process::build_cpu_weight()?)? };
     crate::direct::call_flags(&spira_config::release_env::dwarf_unit_env()?, &props)
 }
 
@@ -387,10 +387,14 @@ mod tests {
         let dir = testkit::TempDir::new("escape-argv");
         let rel = dir.join("rel");
         std::fs::create_dir_all(&rel).unwrap();
-        let _g = testkit::env(&[(spira_config::RELEASE_ENV, Some(rel.to_str().unwrap())), ("HOME", Some("h")), (spira_config::process::TOML_ENV, Some("x"))]);
-        let a = call_argv(&dir, "stretchy", None);
+        let toml = spira_config::process::fixture_toml(&dir, &[("SPIRA_BUILD_CPU_WEIGHT", "37")]);
+        let _g = testkit::env(&[(spira_config::RELEASE_ENV, Some(rel.to_str().unwrap())), ("HOME", Some("h")), (spira_config::process::TOML_ENV, toml.to_str())]);
+        let a = spira_config::process::with_fresh(|| call_argv(&dir, "stretchy", None)).unwrap();
         let a = a.expect("argv");
         assert!(a.iter().any(|f| f == "--property=TimeoutStartSec=3600"), "{a:?}");
+        assert!(a.iter().any(|f| f == "--property=CPUWeight=37"), "{a:?}");
+        let argv = unit_call_argv("stem", &dir, "dwarf", &a, "stretchy", &[]);
+        assert!(argv.iter().any(|f| f == "--property=CPUWeight=37"), "{argv:?}");
         assert!(a.iter().any(|f| f.starts_with("--setenv=SPIRA_RELEASE=")), "{a:?}");
     }
 

@@ -24,7 +24,6 @@ pub mod incident;
 pub mod io_writers;
 pub mod lc;
 pub mod lapsed;
-pub mod load_fence;
 pub mod lock_holders;
 pub mod log;
 pub mod pr_stall;

@@ -549,7 +549,7 @@ fn sentinel_unit_start(w: &World, input: &str) -> Result<String, String> {
     drop(lc);
     w.units.script(sc::NAME, DWARF_MS, Exit::Code(0));
     let spec = UnitSpec { task: sc::NAME.into(), key: start.key, argv: vec!["dwarf".into(), "--home".into(), "sim/home".into(), start.rune], env: vec![], cwd: None };
-    units::effect(&*w.units, UNIT_START, &json(&StartSpec { unit: spec, props: units::dwarf_props("3600")? })?)
+    units::effect(&*w.units, UNIT_START, &json(&StartSpec { unit: spec, props: units::dwarf_props("3600", 20)? })?)
 }
 
 // --- sift ---------------------------------------------------------------------------------------
@@ -675,7 +675,7 @@ fn run_leg(w: &World, leg: &bl::Leg, argv: Vec<String>, code: i32, ms: u64, said
         w.units.script_output(bl::NAME, said.as_bytes(), b"");
     }
     if scoped {
-        units::effect(&*w.units, UNIT_RUN_SCOPE, &json(&ScopeSpec { unit: spec, cpu_quota_pct: None, memory_max_bytes: None })?)
+        units::effect(&*w.units, UNIT_RUN_SCOPE, &json(&ScopeSpec { unit: spec, cpu_quota_pct: None, cpu_weight: None, memory_max_bytes: None })?)
     } else {
         units::effect(&*w.units, UNIT_START, &json(&StartSpec { unit: spec, props: Default::default() })?)
     }

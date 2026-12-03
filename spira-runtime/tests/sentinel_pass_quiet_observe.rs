@@ -187,7 +187,7 @@ fn an_observe_whose_inputs_have_not_moved_reads_only_what_the_detectors_read_and
     assert!(first["plan_ready"].is_number(), "the fixture's ready count answers, or it could never be held: {first}");
     assert!(first["land_log_tail"].as_str().unwrap().lines().count() == 30);
 
-    let nine: Vec<&str> = sentinel::tower::CHECKS.into_iter().filter(|c| !["load-fence-check", "lock-holders-check", "sccache-wedge-check"].contains(c)).collect();
+    let nine: Vec<&str> = sentinel::tower::CHECKS.into_iter().filter(|c| !["lock-holders-check", "sccache-wedge-check"].contains(c)).collect();
     assert_eq!(nine.len(), 9);
     let detectors = || {
         let before = runtime::ports::thread_read_calls().unwrap();

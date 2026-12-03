@@ -1,15 +1,14 @@
-//! CHECK 6's twelve watchtower detectors: each one's `watchtower` library entry, its
+//! CHECK 6's eleven watchtower detectors: each one's `watchtower` library entry, its
 //! configuration read through the one config door. A key that does not resolve refuses that
-//! one check naming the key, never the process. A halted world skips every check but
-//! `load-fence`.
+//! one check naming the key, never the process. A halted world skips every check.
 
 use std::path::{Path, PathBuf};
 
 use watchtower::process::{getenv, getenv_i64};
-use watchtower::{conditions, czar_outcome, deploy_fault, dolt_drop, drift, git, load_fence, lock_holders, pr_stall, probes, release_skew, sccache_wedge, slow_query, throttle};
+use watchtower::{conditions, czar_outcome, deploy_fault, dolt_drop, drift, git, lock_holders, pr_stall, probes, release_skew, sccache_wedge, slow_query, throttle};
 
 /// The checks, in the order CHECK 6 ran them (`dispatch.rs`).
-pub const CHECKS: [&str; 12] = ["throttle-check", "czar-outcome-check", "pr-stall-check", "lock-holders-check", "release-skew-check", "deploy-fault-check", "sccache-wedge-check", "load-fence-check", "conditions-check", "slow-query-check", "dolt-drop-check", "drift-check"];
+pub const CHECKS: [&str; 11] = ["throttle-check", "czar-outcome-check", "pr-stall-check", "lock-holders-check", "release-skew-check", "deploy-fault-check", "sccache-wedge-check", "conditions-check", "slow-query-check", "dolt-drop-check", "drift-check"];
 
 fn reg(k: &str) -> Result<String, String> {
     spira_config::process::cfg(k)
@@ -33,7 +32,7 @@ pub type Carry = std::sync::Mutex<probes::Carry>;
 /// One check, by its CHECKS name; `Ok` names what ran.
 pub fn run(check: &str, carry: &Carry) -> Result<String, String> {
     let run = PathBuf::from(reg("SPIRA_RUN")?);
-    if check != "load-fence-check" && run.join("world.halted").is_file() {
+    if run.join("world.halted").is_file() {
         return Ok(format!("watchtower: {check} skipped — world is halted"));
     }
     let n = now();
@@ -63,13 +62,6 @@ pub fn run(check: &str, carry: &Carry) -> Result<String, String> {
         "sccache-wedge-check" => {
             let cfg = sccache_wedge::Cfg { sccache: getenv("SPIRA_SCCACHE_BIN").unwrap_or_else(|| "sccache".into()), stale_secs: getenv_i64("SPIRA_SCCACHE_WEDGE_MINS", 10) * 60, cmd_timeout_secs: getenv_i64("SPIRA_SCCACHE_CMD_TIMEOUT", 30).max(1) as u64, units: runtime::units::host(getenv("SPIRA_SYSTEMCTL").as_deref()), cgroup_root: getenv("SPIRA_CGROUP_ROOT").unwrap_or_else(|| system_paths::SYS_FS_CGROUP.to_string()) };
             sccache_wedge::run(n, &run, &reg("SPIRA_DB")?, &reg("SPIRA_HOME_REPO")?, &cfg, &mut carry.lock().unwrap_or_else(|e| e.into_inner()).sccache);
-        }
-        "load-fence-check" => {
-            let cfg = load_fence::Cfg {
-                comms: getenv("SPIRA_LOAD_FENCE_COMMS").unwrap_or_else(|| load_fence::DEFAULT_COMMS.to_string()).split_whitespace().map(String::from).collect(),
-                owner_mark: getenv("SPIRA_LOAD_FENCE_OWNER_MARK").unwrap_or_else(|| load_fence::DEFAULT_OWNER_MARK.to_string()),
-            };
-            load_fence::run(Path::new(system_paths::PROC), &cfg);
         }
         "conditions-check" => return Ok(format!("watchtower: conditions-check ran; {}", conditions_check(n, &run, &mut carry.lock().unwrap_or_else(|e| e.into_inner()))?)),
         "slow-query-check" => {
@@ -183,22 +175,20 @@ mod tests {
     use super::*;
 
     // covers: UC-landing-merge-queue-12, UC-ops-detection-remediation-25
-    #[test_id(tlmjmc7)]
+    #[test_id(t6qc5v9)]
     #[test]
-    fn a_halted_world_skips_every_check_but_the_load_fence() {
+    fn a_halted_world_skips_every_check() {
         let t = testkit::TempDir::new("tower-halted");
         let run_dir = t.path().display().to_string();
         let toml = spira_config::process::fixture_toml(t.path(), &[("SPIRA_RUN", &run_dir)]);
         let home = spira_config::process::fixture_home().display().to_string();
-        // No process carries this name, so the load fence touches nothing.
-        let _env = testkit::env(&[("SPIRA_TOML", toml.to_str()), ("SPIRA_HOME", Some(&home)), ("SPIRA_RELEASE", None), ("SPIRA_LOAD_FENCE_COMMS", Some("no-such-comm"))]);
+        let _env = testkit::env(&[("SPIRA_TOML", toml.to_str()), ("SPIRA_HOME", Some(&home)), ("SPIRA_RELEASE", None)]);
         std::fs::write(t.path().join("world.halted"), "").unwrap();
         let carry = Carry::default();
         spira_config::process::with_fresh(|| {
-            for check in CHECKS.iter().filter(|c| **c != "load-fence-check") {
+            for check in CHECKS {
                 assert_eq!(run(check, &carry), Ok(format!("watchtower: {check} skipped — world is halted")));
             }
-            assert_eq!(run("load-fence-check", &carry), Ok("watchtower: load-fence-check ran".to_string()));
         })
         .unwrap();
     }
