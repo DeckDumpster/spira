@@ -897,6 +897,20 @@ fn a_base_untestable_hold_does_not_bind_a_new_tip_at_the_same_base() {
     assert!(q.queued().iter().any(|j| j.tip == "t2"), "{:?}", h.out.lines());
 }
 
+#[test_id(tbase04)]
+#[test]
+fn a_base_untestable_verdict_with_an_unreadable_base_keeps_the_plain_backoff() {
+    let h = h_worker(LandMode::Queue);
+    h.closed("sp-a", "t1");
+    let q = crate::gateq::GateQueue::new(&h.s.run);
+    file_verdict(&h, "sp-a", "t1", 75, "gate: VERDICT=NO_VERDICT reason=base-untestable branch=b repo=spira suite=-\n");
+    h.run();
+    assert!(!h.logged("not gated again until the tip or"), "{:?}", h.out.lines());
+    h.clock.t.set(h.clock.t.get() + h.s.gate_backoff as u64 + 1);
+    h.run();
+    assert_eq!(q.queued().len(), 1, "{:?}", h.out.lines());
+}
+
 #[test_id(thk3tsr)]
 #[test]
 fn no_verdict_is_counted_by_the_seam_and_never_reopens() {

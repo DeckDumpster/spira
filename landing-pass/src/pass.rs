@@ -898,8 +898,8 @@ impl<'a> Pass<'a> {
                     self.lib.noverdict(id, br, name, &reason, g.outcome.word(), &g.out);
                     let mut held = false;
                     if !moved {
-                        if reason == "base-untestable" {
-                            let base_sha = self.base_sha(w);
+                        let base_sha = self.base_sha(w);
+                        if reason == "base-untestable" && !base_sha.is_empty() {
                             self.files.hold_for_base(br, &tip, &base_sha, self.clock.now() + self.s.noverdict_class_window.max(0) as u64);
                             self.log(&format!("CHECK6 {id}: {br} at {tip} not gated again until the tip or {} moves — base-untestable at {base_sha}", w.base));
                         } else {

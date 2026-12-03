@@ -668,6 +668,8 @@ mod tests {
         assert!(!f.backing_off("spira/sp-a", "t1", "b1", 400));
         f.back_off("spira/sp-a", "t1", 400);
         assert!(f.backing_off("spira/sp-a", "t1", "b2", 100));
+        Files::with_release(&d, "r/a").hold_for_base("spira/sp-a", "t1", "b1", 400);
+        assert!(!Files::with_release(&d, "r/b").backing_off("spira/sp-a", "t1", "b1", 100));
     }
 
     #[test_id(t8o0wpt)]
@@ -702,10 +704,11 @@ mod tests {
         assert_eq!(gate_backoffs(&d), vec![]);
         f.back_off("spira/sp-a", "t1", 400);
         f.back_off("spira/sp-b", "t2", 500);
+        f.hold_for_base("spira/sp-c", "t3", "b1", 600);
         fs::write(d.join("gate-backoff").join("junk"), "no-until\n").unwrap();
         let mut got = gate_backoffs(&d);
         got.sort();
-        assert_eq!(got, vec![("t1".to_string(), 400), ("t2".to_string(), 500)]);
+        assert_eq!(got, vec![("t1".to_string(), 400), ("t2".to_string(), 500), ("t3".to_string(), 600)]);
     }
 
     #[test_id(t7v3pmh)]
