@@ -81,7 +81,7 @@ pub fn run_drain(e: &crate::Effects, _key: &str, s: &EffectSpec) -> Result<Strin
     let config = config_of(s)?;
     let home = spira_config::resolve::locate_home_for_process()?;
     let (bd, gh) = (RealBd { lc: Some(LcClient::socket(&e.world.lc_socket)) }, RealGh);
-    let repo = RealRepo { spira_home: home.to_string_lossy().into_owned() };
+    let repo = RealRepo::new(home.to_string_lossy().into_owned());
     let mail = RealMail::new(config.get("SPIRA_MAIL_BIN").cloned().filter(|m| !m.is_empty()));
     let lc = RealLifecycle::over(LcClient::socket(&e.world.lc_socket));
     let co = RealCloseouts::over(LcClient::socket(&e.world.lc_socket));

@@ -82,7 +82,7 @@ fn mail_stand_in() -> Option<String> {
 fn ports(home: String) -> Result<(RealBd, RealGh, RealGit, RealRepo, RealMail), String> {
     // SPIRA_MAIL_BIN is registered config, read where the intake pass reads it: one source.
     let mail = RealMail::new(mail_stand_in());
-    Ok((RealBd::default(), RealGh, RealGit, RealRepo { spira_home: home }, mail))
+    Ok((RealBd::default(), RealGh, RealGit, RealRepo::new(home), mail))
 }
 
 fn main() -> ExitCode {
@@ -137,7 +137,7 @@ fn dispatch() -> ExitCode {
 
     let http = RealHttp::from_broker();
     let bd = RealBd::default();
-    let repo_port = RealRepo { spira_home };
+    let repo_port = RealRepo::new(spira_home);
     let mail = RealMail::new(stand_in);
 
     let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
