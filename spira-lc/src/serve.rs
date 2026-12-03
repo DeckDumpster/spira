@@ -242,7 +242,7 @@ pub(crate) struct Door {
 
 pub(crate) type TaskReadsSink = Arc<dyn Fn(&str, &[String]) + Send + Sync>;
 
-/// The sink of the served store: a task's first read of a prefix since this process started is written, and the stored sets hold only what this process recorded (the first note clears the rest).
+/// The sink of the served store: the stored sets hold only what this process recorded.
 fn live_task_reads() -> TaskReadsSink {
     static SEEN: std::sync::OnceLock<Arc<crate::task_reads::TaskReads>> = std::sync::OnceLock::new();
     let seen = SEEN.get_or_init(Default::default).clone();

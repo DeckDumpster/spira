@@ -79,9 +79,10 @@ impl TaskReads {
             }
             after = page.last().map(|i| i.key.clone());
         }
-        for chunk in stale.chunks(200) {
+        let head = contract.head().map_err(|e| e.to_string())?;
+        for (n, chunk) in stale.chunks(100).enumerate() {
             let txn = chunk.iter().fold(Txn::new(), |t, k| t.delete(k));
-            let req = Request::new(&format!("task-reads/clear/{}/{}", chunk.len(), chunk[0]), "spira-lc", "lc.task-reads");
+            let req = Request::new(&format!("task-reads/clear/{head}/{n}"), "spira-lc", "lc.task-reads");
             contract.txn(&txn, &req).map_err(|e| e.to_string())?;
         }
         Ok(())
@@ -178,6 +179,21 @@ mod tests {
         assert_eq!(code, 0, "{out}");
         let all: BTreeMap<String, Vec<String>> = serde_json::from_str(&out).unwrap();
         assert_eq!(all, BTreeMap::from([("b".to_string(), vec!["planning/".to_string()])]));
+    }
+
+    #[test_id(t7m06f0)]
+    #[test]
+    fn every_process_clears_all_the_stale_sets_even_past_one_page_and_with_the_same_shape_as_before() {
+        let store = store();
+        for round in 0..2 {
+            let earlier = TaskReads::default();
+            for n in 0..450 {
+                earlier.note(&store, &format!("t{n:03}"), &p(&["asks/"])).unwrap();
+            }
+            TaskReads::default().note(&store, "only", &p(&["lifecycle/"])).unwrap();
+            let all: BTreeMap<String, Vec<String>> = serde_json::from_str(&answer(&store).1).unwrap();
+            assert_eq!(all.keys().collect::<Vec<_>>(), ["only"], "round {round}");
+        }
     }
 
     #[test_id(t2nfa9j)]
