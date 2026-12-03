@@ -259,6 +259,22 @@ pub(crate) mod verdict_run {
         assert_requeued_unjudged(store, status);
     }
 
+    #[test_id(tc0ar5p)]
+    #[test]
+    fn the_dwarf_session_argv_pins_the_release_whose_hooks_it_names() {
+        let dir = testkit::TempDir::new("dwarf-session-pin");
+        let rel = dir.path().join("rel");
+        std::fs::create_dir_all(rel.join("spira")).unwrap();
+        assert!(!spira_config::pin::pinned(&rel).unwrap());
+        let argv = with_run(&NoBd, &Seams(Default::default()), Dirty(vec![]), "", |r| {
+            r.conf.home = rel.join("spira");
+            r.s.model_override = Some("m".into());
+            r.claude_argv(Path::new("sys.md")).unwrap()
+        });
+        assert!(argv.iter().any(|a| a.contains(&rel.display().to_string())), "{argv:?}");
+        assert!(spira_config::pin::pinned(&rel).unwrap(), "the session's start holds a shared lock on the release it names");
+    }
+
     #[test_id(t67v9b4)]
     #[test]
     fn a_claim_that_raced_a_hold_is_released_as_unjudged() {

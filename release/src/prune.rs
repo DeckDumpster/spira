@@ -61,30 +61,20 @@ fn shas_after(text: &str, prefix: &str, out: &mut BTreeSet<String>) {
     }
 }
 
-/// Releases named on any live process's command line or in its environment. A session launched
-/// with `--settings` hooks inside a release runs them from that path, and a pruned path fails
-/// every hook as non-blocking, switching its guards off silently; a server activation left
-/// running reads its registry from the release its environment names.
-fn process_referenced_in(proc: &Path, releases: &Path) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    let prefix = format!("{}/", releases.display());
-    let Ok(rd) = fs::read_dir(proc) else { return out };
-    for e in rd.flatten() {
-        if !e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()) {
-            continue;
-        }
-        for part in ["cmdline", "environ"] {
-            // Another user's `environ` is unreadable.
-            let Ok(raw) = fs::read(e.path().join(part)) else { continue };
-            shas_after(&String::from_utf8_lossy(&raw).replace('\0', " "), &prefix, &mut out);
-        }
-    }
-    out
+/// Releases some live process pinned when it started (`spira_config::pin`). A pin that cannot
+/// be read counts as held: a pruned release switches a running session's guards off silently.
+fn pinned_releases(cfg: &Config) -> BTreeSet<String> {
+    let Ok(rd) = fs::read_dir(&cfg.releases) else { return BTreeSet::new() };
+    rd.flatten()
+        .filter(|e| crate::is_sha(&e.file_name().to_string_lossy()) && e.path().is_dir())
+        .filter(|e| spira_config::pin::pinned(&e.path()).unwrap_or(true))
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect()
 }
 
 /// Keep the newest `cfg.keep` releases by MANIFEST `built` time, plus whatever `current`
-/// names, the rollback target, a standing hotfix and any release a worktree git hook, or a live
-/// process's command line or environment, names; remove the rest, and any stage or throw-away
+/// names, the rollback target, a standing hotfix and any release a worktree git hook names or a live
+/// process pinned; remove the rest, and any stage or throw-away
 /// target directory whose builder is gone.
 pub fn prune(cfg: &Config) -> Result<Pruned, String> {
     let mut protected = BTreeSet::new();
@@ -101,7 +91,7 @@ pub fn prune(cfg: &Config) -> Result<Pruned, String> {
         }
     }
     protected.extend(hook_referenced(cfg));
-    protected.extend(process_referenced_in(Path::new(system_paths::PROC), &cfg.releases));
+    protected.extend(pinned_releases(cfg));
     let rd = match fs::read_dir(&cfg.releases) {
         Ok(rd) => rd,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Pruned::default()),
@@ -149,20 +139,46 @@ pub fn activate_and_prune(ctx: &activate::Ctx, sha: &str, hotfix_reason: Option<
 
 #[cfg(test)]
 mod tests {
-    use super::process_referenced_in;
-    use std::fs;
+    use super::*;
+    use crate::config::{Flags, Registered};
+    use std::collections::BTreeMap;
 
-    #[test_id(tnk7z3d)]
+    fn fixture(tag: &str, keep: usize, n: usize) -> (testkit::TempDir, Config, Vec<String>) {
+        let t = testkit::TempDir::new(tag);
+        let releases = t.path().join("releases");
+        let shas: Vec<String> = (0..n).map(|i| format!("{i:x}").repeat(40)).collect();
+        for (i, sha) in shas.iter().enumerate() {
+            fs::create_dir_all(releases.join(sha)).unwrap();
+            fs::write(releases.join(sha).join("MANIFEST"), format!("commit {sha}\nbuilt 2026-01-0{}T00:00:00Z\n", i + 1)).unwrap();
+        }
+        let mut env = BTreeMap::new();
+        env.insert("HOME".to_string(), t.path().display().to_string());
+        let reg = Registered { releases: releases.display().to_string(), releases_keep: keep.to_string(), ..Default::default() };
+        let cfg = Config::resolve_with(&Flags::default(), &env, None, &reg).unwrap();
+        (t, cfg, shas)
+    }
+
+    #[test_id(tk27lkq)]
     #[test]
-    fn a_release_named_only_in_a_live_processs_environment_is_referenced() {
-        let t = testkit::TempDir::new("release-prune-environ");
-        let (proc, releases) = (t.path().join("proc"), t.path().join("releases"));
-        let sha = "e".repeat(40);
-        let pid = proc.join("4242");
-        fs::create_dir_all(&pid).unwrap();
-        fs::write(pid.join("cmdline"), format!("{r}/current/bin/spira-lc\0serve\0", r = releases.display())).unwrap();
-        fs::write(pid.join("environ"), format!("A=1\0SPIRA_HOME={r}/{sha}/spira\0", r = releases.display())).unwrap();
-        fs::create_dir_all(proc.join("77")).unwrap();
-        assert_eq!(process_referenced_in(&proc, &releases), [sha].into(), "a pid with nothing readable is skipped");
+    fn a_release_a_live_process_pinned_survives_prune_past_keep_and_goes_when_the_pin_drops() {
+        let (_t, cfg, shas) = fixture("release-prune-pin", 1, 3);
+        let oldest = cfg.releases.join(&shas[0]);
+        let guard = spira_config::pin::pin(&oldest).unwrap();
+        let out = prune(&cfg).unwrap();
+        assert!(oldest.is_dir() && out.kept.contains(&shas[0]), "{out:?}");
+        assert!(out.removed.contains(&shas[1]), "an unpinned release past keep is removed: {out:?}");
+        drop(guard);
+        let out = prune(&cfg).unwrap();
+        assert!(!oldest.exists() && out.removed.contains(&shas[0]), "{out:?}");
+    }
+
+    #[test_id(tquits2)]
+    #[test]
+    fn prune_reads_no_more_than_the_fixtures_own_files() {
+        let (_t, cfg, _) = fixture("release-prune-reads", 1, 3);
+        let before = runtime::ports::thread_read_calls().expect("syscr is readable");
+        prune(&cfg).unwrap();
+        let reads = runtime::ports::read_calls_since(before).unwrap();
+        assert!(reads <= 6, "three MANIFESTs at two read calls each, and nothing from /proc: {reads}");
     }
 }

@@ -96,6 +96,12 @@ pub fn claude_args(home: &Path, run: &Path, prod: &str, rune: &Rune, sys_file: &
     Ok(a)
 }
 
+/// The program words that take the release's pin and exec what follows, so the session itself
+/// holds it: the unit that runs the argv outlives the process that built it.
+pub fn pin_exec_prefix(release: &Path) -> [String; 3] {
+    [release.join("bin").join("dwarf").display().to_string(), "pin-exec".to_string(), release.display().to_string()]
+}
+
 /// The sweep's brief, written under `run`: the name taken, the statutes and prompt split into
 /// `sweep-<rune>-<id>.system.md` and `.task.md`, and the argv the unit runs. The session reads
 /// its task on stdin and writes its trace to `sweep-<rune>-<id>.log`, as `Run::sweep`'s child
@@ -136,6 +142,7 @@ pub fn brief(home: &Path, run: &Path, rune: &Rune, prompt: &str, id: &str, cfg: 
     model_env.extend(sign_in.as_deref().map(crate::restrict::sign_in_pair));
     let mut argv = vec![system_paths::USR_BIN_ENV.to_string(), "-i".to_string()];
     argv.extend(model_env.into_iter().map(|(k, v)| format!("{k}={v}")));
+    argv.extend(pin_exec_prefix(&release));
     argv.extend([system_paths::BIN_SH.to_string(), "-c".to_string(), "t=$1; l=$2; shift 2; exec \"$@\" <\"$t\" >>\"$l\" 2>&1".to_string(), "sh".to_string(), task_file.display().to_string(), log.display().to_string(), cfg.agent.clone()]);
     argv.extend(claude_args(home, run, &cfg.prod, rune, &sys_file, &cfg.toml)?);
     Ok(SweepBrief { name, sys_file, task_file, log, argv, env: Vec::new(), pick })
@@ -258,6 +265,17 @@ mod tests {
         }
         let b = brief(&home, &run, &rune_for_test(), "task", "r1", &c, 0, &base(&home, &rel), &exe(&rel), &|| Ok("[]".into()));
         (b, dir)
+    }
+
+    #[test_id(tba364b)]
+    #[test]
+    fn the_sweep_argv_runs_the_session_under_the_pin_of_the_release_it_names() {
+        let (_root, home, run, rel) = setup("pin", true);
+        let b = brief(&home, &run, &rune_for_test(), "task", "r1", &cfg(&home), 0, &base(&home, &rel), &exe(&rel), &|| Ok("[]".into())).unwrap();
+        let prefix = pin_exec_prefix(&rel);
+        let at = b.argv.iter().position(|a| *a == prefix[0]).expect("the pin wrapper is in the argv");
+        assert_eq!(b.argv[at..at + 3], prefix);
+        assert_eq!(b.argv[at + 3], system_paths::BIN_SH, "the session's shell follows the pin");
     }
 
     #[test_id(t99dqgv)]

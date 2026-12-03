@@ -8,7 +8,6 @@ doctor/src/real.rs
 gate/src/real.rs
 hel/src/git.rs
 install/src/bin/install.rs
-release/src/prune.rs
 round-vm/src/host.rs
 round-vm/src/load.rs
 runtime/src/holders.rs

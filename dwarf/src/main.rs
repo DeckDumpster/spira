@@ -175,6 +175,11 @@ fn run_bash_stdin() -> i32 {
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("pin-exec") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        let Some((release, cmd)) = args.split_first() else { fatal("usage: dwarf pin-exec <release> <command> [args…]") };
+        fatal(&format!("dwarf pin-exec: {}", spira_config::pin::exec_pinned(Path::new(release), cmd)));
+    }
     spira_otel::metrics::process::begin_with("dwarf", || spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok());
     let t0 = util::now_epoch();
     spira_otel::metrics::process::operation(&operation_of(&std::env::args().skip(1).collect::<Vec<_>>()));
@@ -310,7 +315,7 @@ fn main() {
 /// The bounded operation label of an argv: a subcommand, `escape`, or the run mode.
 fn operation_of(args: &[String]) -> String {
     match args.first().map(String::as_str) {
-        Some(c @ ("dwarf-named" | "fast-tier" | "search-fence" | "bash-stdin" | "stop" | "capacity")) => c.to_string(),
+        Some(c @ ("dwarf-named" | "fast-tier" | "search-fence" | "bash-stdin" | "stop" | "capacity" | "pin-exec")) => c.to_string(),
         Some("direct") => "direct".into(),
         _ if args.iter().any(|a| a == "--directed") => "directed".into(),
         _ if args.iter().any(|a| a == "--escape") => "escape".into(),
