@@ -228,6 +228,18 @@ fn unacknowledged(intents: &[ListedIntent], now: u64) -> BTreeMap<String, usize>
     out
 }
 
+/// The first moment after `now_ms` at which a section's freshness lapses or an unacknowledged
+/// intent passes its horizon, in ms; `None` when nothing is yet to lapse.
+pub fn next_expiry_ms(snap: &Snapshot, now_ms: u64) -> Option<u64> {
+    let sections = snap.sections.iter().filter_map(|s| {
+        let observed = s.metadata.observed_at.as_deref().and_then(parse_rfc3339)?;
+        let max_age = s.metadata.max_age.as_deref().and_then(parse_duration)?;
+        Some((observed + max_age + 1) * 1000)
+    });
+    let intents = snap.intents.iter().filter(|li| li.intent.ack.is_none()).filter_map(|li| Some((parse_rfc3339(&li.intent.taken_at)? + parse_duration(&li.intent.horizon)? + 1) * 1000));
+    sections.chain(intents).filter(|at| *at > now_ms).min()
+}
+
 fn age(s: &Section, fresh: &Freshness, now: u64) -> SectionAge {
     let age_secs = s.metadata.observed_at.as_deref().and_then(parse_rfc3339).map(|at| now.saturating_sub(at));
     let target = s.metadata.target_latency.as_deref().and_then(parse_duration);

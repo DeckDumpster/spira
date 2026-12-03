@@ -138,6 +138,8 @@ pub struct Snapshot {
     /// The `spira-lc section snapshot`, parsed by `assemble::Snapshot::parse`.
     pub section_snapshot: serde_json::Value,
     pub lock: LockAnswer,
+    /// The first moment a section's freshness lapses or an intent passes its horizon, which only time brings.
+    pub next_expiry_ms: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -372,7 +374,8 @@ use reconciler_engine::goodput_pass::Socket;
 /// takes the lock.
 pub fn observe(lc: &spira_store::lc_call::LcClient, run_dir: &std::path::Path) -> Result<String, String> {
     let section_snapshot: serde_json::Value = serde_json::from_str(lc.answer(&["section", "snapshot"]).map_err(String::from)?.trim()).map_err(|e| format!("section snapshot answered non-JSON: {e}"))?;
-    serde_json::to_string(&Snapshot { halted: run_dir.join("world.halted").exists(), section_snapshot, lock: LockAnswer::default() }).map_err(|e| e.to_string())
+    let next_expiry_ms = reconciler_engine::assemble::Snapshot::parse(&section_snapshot).ok().and_then(|s| reconciler_engine::assemble::next_expiry_ms(&s, super::now_ms()));
+    serde_json::to_string(&Snapshot { halted: run_dir.join("world.halted").exists(), section_snapshot, lock: LockAnswer::default(), next_expiry_ms }).map_err(|e| e.to_string())
 }
 
 /// The runner of [`LOCK`]: the grant's `{"token"}`, or a failure reading `locked`.
@@ -421,4 +424,66 @@ pub fn release(lc: &spira_store::lc_call::LcClient, input: &str) -> Result<Strin
 
 const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("phase"), runtime::rows::Part::Field("last"), runtime::rows::Part::Field("recorded_at"), runtime::rows::Part::Field("token"), runtime::rows::Part::Field("deadline_at"), runtime::rows::Part::Field("holder"), runtime::rows::Part::Field("halted")];
 
-super::hosted!(ReconcileGoodput);
+/// A pass in flight is due at its deadline, which releases the lock; an idle observe is due when
+/// the snapshot's first freshness or horizon lapses.
+fn due_on(_: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> {
+    match (carry.phase, input) {
+        (Phase::Idle, Input::Observed(s)) => s.next_expiry_ms.filter(|at| *at > now_ms),
+        (Phase::Idle, _) => None,
+        _ => carry.deadline_at,
+    }
+}
+
+super::hosted!(ReconcileGoodput, extra = { fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> { due_on(cfg, carry, input, now_ms) } }, failure = super::kit::plain_failure);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tasks::b::kit::testing::{fired_at, rig_by_wake};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const SET: &[(&str, &str)] = &[(CADENCE_KEY, "60"), (PASS_TIMEOUT_KEY, "300"), (SHADOW_KINDS_KEY, ""), (DEADMAN_KEY, "600")];
+
+    fn cfg() -> Cfg {
+        SET.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    fn quiet(next_expiry_ms: Option<u64>) -> Snapshot {
+        Snapshot { section_snapshot: serde_json::json!({"sections": [], "intents": []}), next_expiry_ms, ..Snapshot::default() }
+    }
+
+    #[test_id(twinicj)]
+    #[test]
+    fn the_first_freshness_or_horizon_to_lapse_in_the_snapshot_runs_the_observe_then_and_not_before() {
+        let first = AtomicBool::new(true);
+        let mut rig = rig_by_wake::<ReconcileGoodput>(SET, move |_| serde_json::to_string(&quiet(first.swap(false, Ordering::SeqCst).then_some(500_000))).map_err(|e| e.to_string()));
+        rig.advance(499_999).unwrap();
+        assert_eq!(fired_at::<ReconcileGoodput>(&rig), [0]);
+        rig.advance(1).unwrap();
+        assert_eq!(fired_at::<ReconcileGoodput>(&rig), [0, 500_000]);
+        rig.advance(3_600_000).unwrap();
+        assert_eq!(fired_at::<ReconcileGoodput>(&rig).len(), 2, "an answer with nothing left to lapse arms nothing");
+    }
+
+    #[test_id(trjkieh)]
+    #[test]
+    fn a_pass_stuck_in_locking_is_observed_again_at_its_deadline_and_not_before() {
+        let halted = serde_json::to_string(&Snapshot { halted: true, ..quiet(None) }).unwrap();
+        let mut rig = crate::tasks::b::kit::testing::booted::<ReconcileGoodput>(crate::tasks::b::kit::testing::by_wake::<ReconcileGoodput>(1, SET).double(OBSERVE, move |_| Ok(halted.clone())).hanging(LOCK));
+        rig.advance(299_999).unwrap();
+        assert_eq!(fired_at::<ReconcileGoodput>(&rig), [0]);
+        rig.advance(1).unwrap();
+        assert_eq!(fired_at::<ReconcileGoodput>(&rig), [0, 300_000], "the pass deadline woke the observe that releases the lock");
+    }
+
+    #[test_id(thvwy3u)]
+    #[test]
+    fn a_pass_entering_locking_is_due_at_its_deadline() {
+        let halted = Snapshot { halted: true, ..quiet(None) };
+        let input = Input::Observed(halted);
+        let (next, _) = decide(&cfg(), &Carry::default(), &input, 10_000).unwrap();
+        assert_eq!((next.phase, next.deadline_at), (Phase::Locking, Some(310_000)));
+        assert_eq!(due_on(&cfg(), &next, &input, 10_000), Some(310_000));
+        assert_eq!(due_on(&cfg(), &Carry::default(), &Input::Observed(quiet(Some(5_000))), 10_000), None, "an expiry already past is not armed");
+    }
+}

@@ -43,7 +43,7 @@ pub const NO_HEARTBEAT_URL: &str = "no heartbeat url configured";
 pub const HEARTBEAT_DEADLINE: Duration = Duration::from_secs(5);
 /// The predicate that moots the floor's standing ask.
 pub const FLOOR_MOOT: &str = "incident floor-cleared";
-const TARGET_LATENCY_S: u64 = 300;
+pub const TARGET_LATENCY_S: u64 = 300;
 
 /// The primary path: `mail send`, which files a tracking bead for an operator ask.
 pub trait Primary {
@@ -650,6 +650,13 @@ pub fn knob_init(lc: &dyn Lc) -> Result<(), String> {
 /// The Alarms section as the snapshot shows it.
 pub fn previous(seen: &[Seen]) -> Option<&Section> {
     seen.iter().find(|s| s.section.kind == alarms::NAME && s.section.metadata.name == alarms::SECTION).map(|s| &s.section)
+}
+
+/// The second at which the Alarms section next reaches its target latency: its recorded
+/// observation plus the latency while that is inside it, otherwise a publish this pass starts it from `now`.
+pub fn republish_at(seen: &[Seen], now: u64) -> u64 {
+    let observed = previous(seen).and_then(|s| s.metadata.observed_at.as_deref().and_then(parse_rfc3339));
+    observed.filter(|at| now.saturating_sub(*at) < TARGET_LATENCY_S).unwrap_or(now) + TARGET_LATENCY_S
 }
 
 /// The Alarms section's status for this pass, and whether it is unchanged from `prev` and

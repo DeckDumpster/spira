@@ -541,4 +541,72 @@ pub fn run(e: &crate::Effects, spec: &runtime::EffectSpec) -> Result<String, Str
 
 const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "incidents", drop: &[] }, runtime::rows::Part::Map { name: "waiting", drop: &[] }];
 
-super::hosted!(IncidentSettle);
+/// What only time settles: an incident whose fixes have all landed but whose detector still
+/// fires (or cannot be read), or whose fix the active release does not yet carry, is looked at
+/// again a cadence later; a write that failed or was lost is asked again then too.
+fn due_on(cfg: &Cfg, _: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> {
+    let cadence_ms = cfg.get(CADENCE_KEY)?.trim().parse::<u64>().ok()? * 1000;
+    let waits = |inc: &Inc| {
+        let landed = !inc.fixes.is_empty() && inc.fixes.iter().all(|f| matches!(f.state.as_str(), "LANDED" | "DROPPED"));
+        let uncarried = inc.fixes.iter().any(|f| f.state == "LANDED" && !matches!(f.landing, Landing::InForce(_)));
+        landed && (uncarried || matches!(inc.detector, Detector::Firing(_) | Detector::Err(_)))
+    };
+    let owed = match input {
+        Input::Observed(s) => s.incidents.iter().any(waits),
+        Input::Outcome { effect, ok: false, .. } => [CLOSE, NOTE, LABEL].contains(&effect.as_str()),
+        Input::Lost(a) => [CLOSE, NOTE, LABEL].contains(&a.name.as_str()),
+        _ => false,
+    };
+    owed.then_some(now_ms + cadence_ms)
+}
+
+super::hosted!(IncidentSettle, extra = { fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> { due_on(cfg, carry, input, now_ms) } }, failure = super::kit::plain_failure);
+
+#[cfg(test)]
+mod due_tests {
+    use super::*;
+    use crate::tasks::b::kit::testing::{fired_at, rig_by_wake};
+
+    const SET: &[(&str, &str)] = &[(CADENCE_KEY, "60")];
+
+    fn cfg() -> Cfg {
+        SET.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    fn incident(landing: Landing, detector: Detector) -> Snapshot {
+        Snapshot { incidents: vec![Inc { id: "sp-i".into(), fixes: vec![Fix { id: "sp-f".into(), state: "LANDED".into(), landing, by: None }], detector, ..Inc::default() }] }
+    }
+
+    #[test_id(tngs29e)]
+    #[test]
+    fn an_incident_waiting_on_a_fix_not_yet_in_the_release_is_looked_at_a_cadence_later() {
+        let waiting = serde_json::to_string(&incident(Landing::OnBase("abc".into()), Detector::NoProbe)).unwrap();
+        let mut rig = rig_by_wake::<IncidentSettle>(SET, move |_| Ok(waiting.clone()));
+        rig.advance(59_999).unwrap();
+        assert_eq!(fired_at::<IncidentSettle>(&rig), [0]);
+        rig.advance(1).unwrap();
+        assert_eq!(fired_at::<IncidentSettle>(&rig), [0, 60_000]);
+    }
+
+    #[test_id(t48vbig)]
+    #[test]
+    fn only_a_waiting_incident_or_a_failed_write_arms_a_time() {
+        let observed = |s| due_on(&cfg(), &Carry::default(), &Input::Observed(s), 1_000);
+        assert_eq!(observed(incident(Landing::InForce("a".into()), Detector::Firing("d".into()))), Some(61_000));
+        assert_eq!(observed(incident(Landing::InForce("a".into()), Detector::Quiet)), None);
+        assert_eq!(observed(Snapshot::default()), None, "an idle world has no time armed");
+        let failed = Input::Outcome { effect: NOTE.into(), ok: false, body: "sp-i: x".into() };
+        assert_eq!(due_on(&cfg(), &Carry::default(), &failed, 2_000), Some(62_000));
+        assert_eq!(due_on(&cfg(), &Carry::default(), &Input::Outcome { effect: NOTE.into(), ok: true, body: String::new() }, 2_000), None);
+    }
+
+    #[test_id(taqqs9f)]
+    #[test]
+    fn the_release_directory_is_a_declared_file_under_its_configured_value() {
+        let mut s = crate::settings::fixture();
+        let row = crate::tasks::all().find(|t| t.name == NAME).unwrap();
+        assert!(!(row.files)(&s).is_empty(), "the fixture's SPIRA_RELEASES reaches the row");
+        s.task_config.insert("SPIRA_RELEASES".into(), "planted-releases".into());
+        assert_eq!((row.files)(&s), [std::path::PathBuf::from("planted-releases")]);
+    }
+}

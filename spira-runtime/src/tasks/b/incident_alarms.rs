@@ -580,4 +580,65 @@ pub fn attempt(run_dir: &std::path::Path, input: &str) -> Result<String, String>
 
 const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("pages"), runtime::rows::Part::Map { name: "floors", drop: &[] }, runtime::rows::Part::Map { name: "floor_asks", drop: &[] }, runtime::rows::Part::Field("retries"), runtime::rows::Part::Field("knob_inited"), runtime::rows::Part::Field("status")];
 
-super::hosted!(IncidentAlarms, extra = { const QUIET: &'static [&'static str] = &[PUBLISH]; }, failure = super::kit::plain_failure);
+/// What an observe showed that is owed at a time, the earliest of: a page's reminder window
+/// ending, the goodput dead-man's bound passing its owed wake, the Alarms section reaching its
+/// target latency. The heartbeat ping has no event, so the row keeps its period.
+fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> {
+    let Input::Observed(snap) = input else { return None };
+    dues(cfg, carry, snap, now_ms).into_iter().map(|(_, at)| at).filter(|at| *at > now_ms).min()
+}
+
+/// Each owed time and what it is for.
+fn dues(cfg: &Cfg, carry: &Carry, snap: &Snapshot, now_ms: u64) -> Vec<(&'static str, u64)> {
+    use incident::alarms_pass as ap;
+    let secs = |key: &str| cfg.get(key).and_then(|v| v.trim().parse::<u64>().ok());
+    let at_s = |s: u64| s.saturating_add(1) * 1000;
+    let mut due: Vec<(&'static str, u64)> = carry.pages.iter().map(|r| ("reminder", at_s((r.sent.max(0) as u64) + incident::page::REMINDER_S as u64))).collect();
+    if let (false, true, Some(next), Some(bound)) = (snap.observability_halted, snap.goodput.armed, snap.goodput.next_due_ms, secs(DEADMAN_KEY)) {
+        due.push(("deadman", at_s(next / 1000 + bound)));
+    }
+    due.push(("republish", at_s(ap::republish_at(&ap::seen(&snap.section_snapshot), now_ms / 1000))));
+    due
+}
+
+super::hosted!(IncidentAlarms, extra = { const QUIET: &'static [&'static str] = &[PUBLISH]; fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> { due_on(cfg, carry, input, now_ms) } }, failure = super::kit::plain_failure);
+
+#[cfg(test)]
+mod due_tests {
+    use super::*;
+    use crate::tasks::b::kit::testing::{fired_at, rig_by_wake};
+
+    const SET: &[(&str, &str)] = &[(CADENCE_KEY, "60"), (DEADMAN_KEY, "60"), (HEARTBEAT_URL_KEY, "")];
+
+    fn cfg() -> Cfg {
+        SET.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    fn goodput(next_due_ms: u64) -> Snapshot {
+        Snapshot { goodput: GoodputStatus { armed: true, next_due_ms: Some(next_due_ms) }, ..Snapshot::default() }
+    }
+
+    #[test_id(tb0k5fx)]
+    #[test]
+    fn the_goodput_dead_man_is_asked_the_second_after_its_owed_wake_plus_the_bound() {
+        let answer = serde_json::to_string(&goodput(100_000)).unwrap();
+        let mut rig = rig_by_wake::<IncidentAlarms>(SET, move |_| Ok(answer.clone()));
+        rig.advance(160_999).unwrap();
+        assert_eq!(fired_at::<IncidentAlarms>(&rig), [0]);
+        rig.advance(1).unwrap();
+        assert_eq!(fired_at::<IncidentAlarms>(&rig), [0, 161_000]);
+    }
+
+    #[test_id(thvqqt5)]
+    #[test]
+    fn each_cause_names_its_own_time() {
+        let page = Carry { pages: vec![PageRow { sent: 50, ..PageRow::default() }], ..Carry::default() };
+        let dues = |carry: &Carry, snap: &Snapshot| dues(&cfg(), carry, snap, 0).into_iter().collect::<std::collections::BTreeMap<_, _>>();
+        let all = dues(&page, &goodput(100_000));
+        assert_eq!(all["reminder"], (50 + 86_400 + 1) * 1_000, "a page reminds at its sent time plus the window");
+        assert_eq!(all["deadman"], 161_000);
+        assert_eq!(all["republish"], 301_000, "the section reaches its target latency");
+        let halted = Snapshot { observability_halted: true, ..goodput(100_000) };
+        assert!(!dues(&Carry::default(), &halted).contains_key("deadman"), "a halted plane owes no dead-man");
+    }
+}

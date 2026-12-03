@@ -53,18 +53,19 @@ fn t4_its_one_effect_is_runnable_and_the_module_spawns_nothing() {
     t::t4_runnable::<H>(include_str!("../../src/tasks/b/reconcile_section.rs"), &sim.iter().map(String::as_str).collect::<Vec<_>>());
 }
 
-#[test_id(t65iuqu)]
+#[test_id(tu2i2p8)]
 #[test]
-fn t5_one_publish_per_tick_as_the_old_unit_made() {
+fn t5_one_publish_per_wake_and_none_for_time_passing() {
     let h = t::handler::<H>(SET);
     for s in [snap(false), snap(true)] {
         let (_, acts) = task::decide(&h.cfg, &Carry::default(), &Input::Observed(s.clone()), MIN).unwrap();
         assert!(acts.is_empty(), "{s:?}: the publish is the tick's probe, the decision asks for nothing: {acts:?}");
     }
-    let mut rig = t::rig::<H>(1, SET, &json(&snap(false)));
+    let answer = json(&snap(false));
+    let mut rig = t::rig_by_wake::<H>(SET, move |_| Ok(answer.clone()));
     rig.advance(10 * MIN).unwrap();
     t::assert_ported(&rig, task::STREAM);
-    assert_eq!(t::fired_at::<H>(&rig), (0..=10).map(|i| i * MIN).collect::<Vec<_>>());
+    assert_eq!(t::fired_at::<H>(&rig), [0], "the row has no period: ten idle minutes ask for no second publish");
 }
 
 #[test_id(t0zesci)]

@@ -397,7 +397,16 @@ pub fn run(e: &crate::Effects, spec: &runtime::EffectSpec) -> Result<String, Str
 
 const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Map { name: "asks", drop: &[] }, runtime::rows::Part::Map { name: "checks", drop: &[] }, runtime::rows::Part::Field("watch")];
 
-super::hosted!(AsksVerify);
+/// An ask that is still open after its check is checked again a cadence later; with none open
+/// nothing is owed.
+fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> {
+    let checked = matches!(input, Input::Outcome { effect, .. } if effect == CHECK);
+    let open = carry.asks.values().any(|p| matches!(p, Phase::Checking | Phase::StillOpen));
+    let cadence_ms = cfg.get(CADENCE_KEY)?.trim().parse::<u64>().ok()? * 1000;
+    (checked && open).then_some(now_ms + cadence_ms)
+}
+
+super::hosted!(AsksVerify, extra = { fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> { due_on(cfg, carry, input, now_ms) } }, failure = super::kit::plain_failure);
 
 #[cfg(test)]
 mod tests {
@@ -546,5 +555,28 @@ mod tests {
                 assert_eq!(got, Err("sp-a: close exited 3: refused".into()));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod due_tests {
+    use super::*;
+    use crate::tasks::b::kit::testing::{booted, by_wake, fired_at};
+
+    const SET: &[(&str, &str)] = &[(CADENCE_KEY, "60")];
+
+    #[test_id(tyvxp24)]
+    #[test]
+    fn an_ask_still_open_after_its_check_is_checked_again_a_cadence_later_and_none_open_arms_nothing() {
+        let open = r#"{"asks":[{"id":"sp-a","works":[],"cmd":"false"}]}"#;
+        let check = r#"{"id":"sp-a","rc":1,"output":""}"#;
+        let mut rig = booted::<AsksVerify>(by_wake::<AsksVerify>(1, SET).double(OBSERVE, move |_| Ok(open.into())).double(CHECK, move |_| Ok(check.into())));
+        rig.advance(59_999).unwrap();
+        assert_eq!(fired_at::<AsksVerify>(&rig), [0]);
+        rig.advance(1).unwrap();
+        assert_eq!(fired_at::<AsksVerify>(&rig), [0, 60_000]);
+        let mut idle = booted::<AsksVerify>(by_wake::<AsksVerify>(1, SET).double(OBSERVE, |_| Ok(r#"{"asks":[]}"#.into())));
+        idle.advance(3_600_000).unwrap();
+        assert_eq!(fired_at::<AsksVerify>(&idle), [0]);
     }
 }

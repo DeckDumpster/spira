@@ -393,4 +393,87 @@ fn persisted(carry: &Carry) -> Carry {
     Carry { full_at: 0, ..carry.clone() }
 }
 
-super::hosted!(ReconcileContent, extra = { fn persisted(carry: &Carry) -> Carry { persisted(carry) } }, failure = super::kit::plain_failure);
+/// What the input showed that is owed at a time: the skew backoff's end, the full pass after an
+/// incremental one, and a failed or lost close at once.
+fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> {
+    let full_ms = cfg.get(FULL_PASS_KEY).and_then(|v| v.trim().parse::<u64>().ok()).filter(|v| *v > 0)? * 1000;
+    match input {
+        Input::Observed(s) if s.pass == Pass::Since => Some(carry.full_at + full_ms),
+        Input::Outcome { effect, ok: false, .. } if effect == CLOSE => Some(now_ms),
+        Input::Outcome { effect, .. } if effect == SKEW_CHECK => carry.skew_red_at.map(|at| at + full_ms),
+        Input::Lost(a) if a.name == CLOSE => Some(now_ms),
+        _ => None,
+    }
+}
+
+super::hosted!(ReconcileContent, extra = { fn persisted(carry: &Carry) -> Carry { persisted(carry) } fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> { due_on(cfg, carry, input, now_ms) } }, failure = super::kit::plain_failure);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tasks::b::kit::testing::{rig_by_wake, store_moved};
+    use crate::tasks::b::kit::Cfg;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    const SET: &[(&str, &str)] = &[(CADENCE_KEY, "60"), (FULL_PASS_KEY, "600")];
+
+    fn cfg() -> Cfg {
+        SET.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    fn scan(pass: Pass) -> Input<Snapshot> {
+        Input::Observed(Snapshot { pass, through_seq: Some(9), ..Snapshot::default() })
+    }
+
+    fn answers() -> impl Fn(&str) -> Result<String, String> + Send + Sync + 'static {
+        let head = AtomicU64::new(5);
+        move |input| match input {
+            "" => Ok(format!(r#"{{"pass":"head","through_seq":{}}}"#, head.fetch_add(1, Ordering::SeqCst))),
+            i if i.starts_with("since:") => Ok(r#"{"pass":"since","through_seq":6}"#.into()),
+            _ => Ok(r#"{"pass":"full","through_seq":5}"#.into()),
+        }
+    }
+
+    fn heads(rig: &runtime::taskrig::TaskRig) -> Vec<u64> {
+        rig.requested().iter().filter(|q| q.name == OBSERVE && q.input.is_empty()).map(|q| q.at).collect()
+    }
+
+    #[test_id(t9a4i43)]
+    #[test]
+    fn a_full_pass_is_armed_only_after_an_incremental_pass_since_the_last_full_one() {
+        let carry = Carry { full_at: 1_000, through_seq: Some(9), ..Carry::default() };
+        assert_eq!(due_on(&cfg(), &carry, &scan(Pass::Since), 50_000), Some(1_000 + 600_000));
+        assert_eq!(due_on(&cfg(), &carry, &scan(Pass::Full), 50_000), None, "a full pass with no incremental pass since arms none");
+        assert_eq!(due_on(&cfg(), &carry, &scan(Pass::Head), 50_000), None);
+        let mut rig = rig_by_wake::<ReconcileContent>(SET, answers());
+        rig.advance(3_600_000).unwrap();
+        assert_eq!(heads(&rig), [0], "the boot's full pass armed no tick");
+    }
+
+    #[test_id(t4hbpsc)]
+    #[test]
+    fn the_full_pass_after_an_incremental_one_runs_at_the_full_interval_and_not_before() {
+        let mut rig = rig_by_wake::<ReconcileContent>(SET, answers());
+        rig.advance(100_000).unwrap();
+        store_moved(&mut rig, 5, "lifecycle/sp-x");
+        rig.advance(60_000).unwrap();
+        assert_eq!(heads(&rig), [0, 100_000], "the store move ran one incremental pass");
+        rig.advance(439_999).unwrap();
+        assert_eq!(heads(&rig), [0, 100_000]);
+        rig.advance(1).unwrap();
+        assert_eq!(heads(&rig), [0, 100_000, 600_000]);
+    }
+
+    #[test_id(tqqqy5m)]
+    #[test]
+    fn a_failed_or_lost_close_and_a_red_skew_check_arm_their_own_times() {
+        let failed = Input::Outcome { effect: CLOSE.into(), ok: false, body: "sp-a: x".into() };
+        assert_eq!(due_on(&cfg(), &Carry::default(), &failed, 7_000), Some(7_000));
+        let lost = Input::Lost(Act { name: CLOSE.into(), key: "k".into(), input: String::new(), deadline_ms: 1, probe: false });
+        assert_eq!(due_on(&cfg(), &Carry::default(), &lost, 8_000), Some(8_000));
+        let red = Carry { skew_red_at: Some(9_000), ..Carry::default() };
+        let skew = Input::Outcome { effect: SKEW_CHECK.into(), ok: false, body: String::new() };
+        assert_eq!(due_on(&cfg(), &red, &skew, 9_000), Some(9_000 + 600_000));
+        assert_eq!(due_on(&cfg(), &Carry::default(), &Input::Outcome { effect: CLOSE.into(), ok: true, body: "sp-a".into() }, 1), None);
+    }
+}

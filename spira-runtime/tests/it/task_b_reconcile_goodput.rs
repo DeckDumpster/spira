@@ -9,7 +9,7 @@ const MIN: u64 = 60_000;
 
 /// All sections fresh, distances below `close`, no intents due, the lock free.
 fn quiet() -> Snapshot {
-    Snapshot { halted: false, section_snapshot: serde_json::json!({"sections": [{"name": "lifecycle", "fresh": true, "distance": 0.0}], "intents": [], "pass": {"n": 7, "list_rev": 3}}), lock: LockAnswer::default() }
+    Snapshot { halted: false, section_snapshot: serde_json::json!({"sections": [{"name": "lifecycle", "fresh": true, "distance": 0.0}], "intents": [], "pass": {"n": 7, "list_rev": 3}}), lock: LockAnswer::default(), next_expiry_ms: None }
 }
 
 fn carried_equal() -> Carry {
