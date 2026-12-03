@@ -256,7 +256,8 @@ mod tests {
         }
         let fired = |at: &str| Says(Ok(format!(r#"{{"tasks":[{{"name":"cockpit-tier-5s","next_due_at":{at}}}]}}"#)));
         assert_eq!(cockpit_age(&fired("93000"), 100), Ok(7));
-        assert!(cockpit_age(&fired("null"), 100).unwrap_err().contains("cockpit-tier-5s"));
+        assert_eq!(cockpit_age(&fired("null"), 100), Ok(0));
+        assert!(cockpit_age(&Says(Ok(r#"{"tasks":[]}"#.into())), 100).unwrap_err().contains("cockpit-tier-5s"));
         assert_eq!(cockpit_age(&Says(Err("down".into())), 100), Err("down".into()));
     }
 
