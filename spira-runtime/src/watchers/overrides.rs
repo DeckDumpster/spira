@@ -355,4 +355,27 @@ mod tests {
         e.run_until_idle().unwrap();
         assert_eq!(applies(&e), 1);
     }
+
+    #[test_id(t41954b)]
+    #[test]
+    fn a_held_pass_looks_again_at_the_hold_plus_an_hour_and_not_before() {
+        let held = format!("applied\n{HELD_SINCE}0");
+        let mut rig = crate::watchers::due_rig(Overrides { interval_ms: 1000 }.registration(), 1000).double(APPLY, move |_| Ok(held.clone()));
+        let (_, stream, kind) = Overrides::boot();
+        rig.tick(stream, kind).unwrap();
+        rig.advance(crate::wiki_git::HOLD_MS - 1).unwrap();
+        assert_eq!(crate::watchers::asked_for(&rig, APPLY), 1);
+        rig.advance(1).unwrap();
+        assert_eq!(crate::watchers::asked_for(&rig, APPLY), 2);
+    }
+
+    #[test_id(t9lswqg)]
+    #[test]
+    fn a_pass_with_nothing_held_arms_no_look() {
+        let mut rig = crate::watchers::due_rig(Overrides { interval_ms: 1000 }.registration(), 1000).double(APPLY, |_| Ok(String::new()));
+        let (_, stream, kind) = Overrides::boot();
+        rig.tick(stream, kind).unwrap();
+        rig.advance(crate::wiki_git::HOLD_MS * 2).unwrap();
+        assert_eq!(crate::watchers::asked_for(&rig, APPLY), 1);
+    }
 }

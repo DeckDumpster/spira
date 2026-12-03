@@ -240,4 +240,18 @@ mod tests {
         assert_eq!((change.prefix.as_str(), change.set.len()), (&*format!("watch/{NAME}"), 0));
         assert!(event.text.starts_with("WAKE-MISSED store.changed:"), "{event:?}");
     }
+
+    #[test_id(t4nqqgi)]
+    #[test]
+    fn a_first_finding_is_said_at_the_finding_plus_the_interval_and_not_before() {
+        let mut rig = crate::watchers::due_rig(WakeAudit { interval_ms: 60_000 }.registration(), 60_000);
+        let (_, stream, boot) = WakeAudit::boot();
+        rig.tick(stream, boot).unwrap();
+        rig.advance(3_600_000).unwrap();
+        rig.deliver(stream, found("a", 1, 5, true)).unwrap();
+        rig.advance(59_999).unwrap();
+        assert!(lines(&rig).is_empty(), "not before the interval");
+        rig.advance(1).unwrap();
+        assert_eq!(causes(&rig), ["WAKE-MISSED store.changed"]);
+    }
 }

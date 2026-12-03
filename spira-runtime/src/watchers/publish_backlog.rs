@@ -331,4 +331,17 @@ mod tests {
         assert_eq!(standing(&next, &watch, &unmapped, &[]), watch.held);
         assert_eq!(standing(&next, &watch, &Snapshot::default(), &[]), vec![], "a repo that left the map is gone");
     }
+
+    #[test_id(tkjqsg3)]
+    #[test]
+    fn a_backlog_under_the_age_is_looked_at_again_when_it_crosses_and_not_before() {
+        let world = serde_json::to_string(&snap(Read::Measured { count: 1, arrival: Some(0), forge_tip_age_secs: None })).unwrap();
+        let mut rig = crate::watchers::due_rig(watcher().registration(), 1).double(OBSERVE, move |_| Ok(world.clone()));
+        let (_, stream, kind) = PublishBacklog::boot();
+        rig.tick(stream, kind).unwrap();
+        rig.advance(10_800_000).unwrap();
+        assert_eq!(crate::watchers::asked_for(&rig, OBSERVE), 1);
+        rig.advance(1000).unwrap();
+        assert_eq!(crate::watchers::asked_for(&rig, OBSERVE), 2);
+    }
 }

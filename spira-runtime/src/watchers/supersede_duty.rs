@@ -569,4 +569,18 @@ mod tests {
         assert!(said[0].ends_with("bd supersede failed (not retried)") && said[1].starts_with("NOTE FAILED sp-a: "), "{said:?}");
         assert_eq!(said.len(), 3, "and then how it was adjudicated: {said:?}");
     }
+
+    #[test_id(tumegsx)]
+    #[test]
+    fn a_failed_act_is_tried_again_at_the_failure_plus_the_interval_and_not_before() {
+        let world = serde_json::to_string(&Snapshot { held: vec![request("sp-a", "sp-b", "WORKING", "LANDED")] }).unwrap();
+        let mut rig = crate::watchers::due_rig(SupersedeDuty { interval_ms: 60_000 }.registration(), 60_000).double(OBSERVE, move |_| Ok(world.clone())).double(ACT, |_| Err("store down".into()));
+        let (_, stream, kind) = SupersedeDuty::boot();
+        rig.tick(stream, kind).unwrap();
+        assert_eq!(crate::watchers::asked_for(&rig, ACT), 1);
+        rig.advance(59_999).unwrap();
+        assert_eq!(crate::watchers::asked_for(&rig, OBSERVE), 1, "not before the interval");
+        rig.advance(1).unwrap();
+        assert_eq!(crate::watchers::asked_for(&rig, OBSERVE), 2);
+    }
 }

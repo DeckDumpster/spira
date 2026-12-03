@@ -149,6 +149,18 @@ pub fn iso8601(secs: u64) -> String {
     reconciler_engine::clock::iso_of(secs)
 }
 
+/// A rig for a row that keeps no period: it runs only for a `Due` it arms, a change nobody sends here, or the first tick.
+#[cfg(test)]
+pub fn due_rig(reg: Registration, min_gap_ms: u64) -> runtime::taskrig::TaskRig {
+    runtime::taskrig::TaskRig::new(1, reg.with_wake(Wake { min_gap_ms, ..Default::default() })).unwrap().with_sweep()
+}
+
+/// How many times the rig has been asked for `effect`.
+#[cfg(test)]
+pub fn asked_for(rig: &runtime::taskrig::TaskRig, effect: &str) -> usize {
+    rig.requested().iter().filter(|q| q.name == effect).count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{activation_window, iso8601, last_activation};

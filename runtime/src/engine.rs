@@ -2813,6 +2813,42 @@ mod tests {
         assert_eq!((runs(&e, "a"), wake_runs(&e, "a", "timer")), (2, 1));
     }
 
+    #[test_id(t1gyz7z)]
+    #[test]
+    fn a_due_armed_while_handling_another_stream_runs_the_task_then() {
+        struct Dues;
+        impl Handler for Dues {
+            fn interests(&self) -> &[EventKindTag] {
+                &["a", "elsewhere"]
+            }
+            fn handle(&self, _: &Ctx, _: &Projection, ev: &Event) -> Vec<Command> {
+                if ev.kind.tag == "elsewhere" { vec![Command::Due { at: 45_000 }] } else { vec![] }
+            }
+        }
+        let (clock, changes) = quiet();
+        let mut e = started(vec![Registration::new("a", Dues).with_wake(crate::event::Wake::default())], &clock, &changes);
+        e.submit("x/1", "other-stream", EventKind::new("elsewhere", "")).unwrap();
+        e.run_until_idle().unwrap();
+        clock.advance(44_999);
+        e.run_until_idle().unwrap();
+        assert_eq!(wake_runs(&e, "a", "timer"), 0);
+        clock.advance(1);
+        e.run_until_idle().unwrap();
+        assert_eq!(wake_runs(&e, "a", "timer"), 1);
+    }
+
+    #[test_id(ta93so1)]
+    #[test]
+    fn a_task_that_reads_no_store_key_is_not_run_by_the_sweep_when_the_store_moves() {
+        let (clock, changes) = quiet();
+        let (reg, _) = watching("a", &["d"], None, 0, Delivery::AtOnce);
+        let mut e = started(vec![reg], &clock, &changes);
+        changes.set(2);
+        clock.advance(120_000);
+        e.run_until_idle().unwrap();
+        assert_eq!(runs(&e, "a"), 1);
+    }
+
     /// Task "a" with `d` on demand and `w` at once, no period.
     fn on_demand_d() -> (Registration, Seen) {
         let (reg, seen) = watching("a", &["d", "w"], None, 0, Delivery::AtOnce);

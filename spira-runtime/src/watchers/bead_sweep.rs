@@ -1073,4 +1073,18 @@ mod tests {
         let (next, _) = pass(&sweep(), &Carry::default(), &snap, None, &Repaired { claimed: vec!["sp-r".into()], ..Repaired::default() }, NOW);
         assert!(next.seen.iter().all(|l| !l.contains("UNJUDGED")), "{next:?}");
     }
+
+    #[test_id(thr8dz7)]
+    #[test]
+    fn a_rework_item_is_looked_at_again_when_it_crosses_the_threshold_and_not_before() {
+        let row = Row { id: "sp-a".into(), state: "REWORK".into(), since: Some(0.0), ..Row::default() };
+        let world = serde_json::to_string(&Snapshot { rows: vec![row], ..Snapshot::default() }).unwrap();
+        let mut rig = crate::watchers::due_rig(sweep().registration(), 1).double(OBSERVE, move |_| Ok(world.clone()));
+        let (_, stream, kind) = BeadSweep::boot();
+        rig.tick(stream, kind).unwrap();
+        rig.advance(360_000).unwrap();
+        assert_eq!(crate::watchers::asked_for(&rig, OBSERVE), 1, "five minutes is not over five minutes");
+        rig.advance(1).unwrap();
+        assert_eq!(crate::watchers::asked_for(&rig, OBSERVE), 2);
+    }
 }

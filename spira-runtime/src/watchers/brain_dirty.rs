@@ -215,4 +215,19 @@ mod tests {
         assert!(change.set["all"].text.starts_with("BRAIN DIRTY: SPIRA_WIKI (w) is not a git repository"), "{change:?}");
         watch_topics::assert_next_observe_carries(&mut rig, OBSERVE, change);
     }
+
+    #[test_id(t6as7av)]
+    #[test]
+    fn a_path_dirty_under_the_age_is_looked_at_again_when_it_crosses_and_not_before() {
+        let world = serde_json::to_string(&Snapshot { wiki: "w".into(), not_repo: false, dirty: vec![("p.md".into(), 0)] }).unwrap();
+        let mut rig = crate::watchers::due_rig(cfg().registration(), 1000).double(OBSERVE, move |_| Ok(world.clone()));
+        let (_, stream, kind) = BrainDirty::boot();
+        rig.tick(stream, kind).unwrap();
+        rig.advance(1_800_000).unwrap();
+        assert_eq!(crate::watchers::asked_for(&rig, OBSERVE), 1);
+        assert!(watch_topics::asked(&rig).is_empty());
+        rig.advance(1000).unwrap();
+        assert_eq!(crate::watchers::asked_for(&rig, OBSERVE), 2);
+        assert_eq!(watch_topics::asked(&rig).len(), 1, "the path is over the age and said");
+    }
 }
