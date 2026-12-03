@@ -34,30 +34,50 @@ pub fn step(w: &World, c: &Ctx, path: &Path, file: &Open, kv: &Kv) -> Option<i32
         }
         Verdict::Abandon(format!("no PR opened within {}s", c.s.verdict.ci_maxsec))
     } else {
-        if ["head", "base"]
+        return ended(w, c, path, file, kv);
+    };
+    Some(match verdict {
+        Verdict::Land => land(w, c, path, file, kv, &pr, &members),
+        Verdict::Abandon(why) => abandon(w, c, path, file, kv, &pr, &members, &why),
+    })
+}
+
+/// Settles the batch only when its PR has ended: merged lands it, closed abandons it.
+/// `None` for any other PR state, so a live batch is left to the caller.
+pub fn ended(w: &World, c: &Ctx, path: &Path, file: &Open, kv: &Kv) -> Option<i32> {
+    let pr = kv.get("pr").unwrap_or("").to_string();
+    let members = kv.members();
+    if pr.is_empty()
+        || ["head", "base"]
             .iter()
             .any(|k| kv.get(k).unwrap_or("").is_empty())
-        {
-            return None;
-        }
-        if idents(w, "verdict", &[("pr", &pr)]).is_err() {
-            return Some(FAIL);
-        }
+    {
+        return None;
+    }
+    if idents(w, "verdict", &[("pr", &pr)]).is_err() {
+        return Some(FAIL);
+    }
+    Some(
         match w
             .forge
             .pr_state(&c.s.forge, path, &pr)
             .as_deref()
             .map(str::trim)
         {
-            Some("merged") => Verdict::Land,
-            Some("closed") => Verdict::Abandon(format!("PR {pr} was closed without merging")),
+            Some("merged") => land(w, c, path, file, kv, &pr, &members),
+            Some("closed") => abandon(
+                w,
+                c,
+                path,
+                file,
+                kv,
+                &pr,
+                &members,
+                &format!("PR {pr} was closed without merging"),
+            ),
             _ => return None,
-        }
-    };
-    Some(match verdict {
-        Verdict::Land => land(w, c, path, file, kv, &pr, &members),
-        Verdict::Abandon(why) => abandon(w, c, path, file, kv, &pr, &members, &why),
-    })
+        },
+    )
 }
 
 /// Alert once per condition: the first failure mails and is recorded on the batch record, a

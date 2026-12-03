@@ -7,7 +7,7 @@ use spira_config::unit_tier::nextest_red_in;
 
 use super::forge_batch::{self, Open};
 use super::helpers::report_refused_filing;
-use super::{idents, landing_log, owner_refused, require_lc, resolve, Ctx, World, FAIL, OK, USAGE};
+use super::{concierge_claimed, idents, landing_log, owner_refused, require_lc, resolve, Ctx, World, FAIL, OK, USAGE};
 use crate::lock::{self, Acquire, Guard};
 use crate::model::{LandMode, Member};
 use crate::ports::{ref_branch, NotFiled, Rerun};
@@ -1359,12 +1359,14 @@ fn process(w: &World, c: &Ctx, path: &Path, rec: &Open) -> i32 {
     let actor = w
         .var("SPIRA_QUEUE_ACTOR")
         .unwrap_or_else(|| "verdict".into());
-    if owner_refused(
-        w,
-        kv.get("owner").unwrap_or(""),
-        &actor,
-        &format!("verdict {name}"),
-    ) {
+    let owner = kv.get("owner").unwrap_or("");
+    if concierge_claimed(owner, &actor)
+        && w.var("SPIRA_QUEUE_OWNER_OVERRIDE").as_deref() != Some("1")
+    {
+        if let Some(rc) = super::reconcile::ended(w, c, path, rec, &kv) {
+            return rc;
+        }
+        owner_refused(w, owner, &actor, &format!("verdict {name}"));
         return OK;
     }
     if let Some(rc) = super::reconcile::step(w, c, path, rec, &kv) {
