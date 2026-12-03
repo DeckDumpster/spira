@@ -58,7 +58,7 @@ fn main() -> ExitCode {
     }
 
     let window = if matches!(action.as_str(), "up" | "down" | "status") { window.unwrap_or_else(|| default_window(&tmux)) } else { String::new() };
-    let layout = Layout { tmux, conf };
+    let layout = Layout { tmux, conf, pane_facts: None };
 
     match action.as_str() {
         "up" => match layout.up(&window) {
