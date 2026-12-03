@@ -349,6 +349,9 @@ pub struct Snapshot {
     /// Per scope, when its current WORKING spell started; the row fills it from its carry.
     #[serde(default)]
     pub working_from: BTreeMap<String, u64>,
+    /// Per owner key, epoch seconds the owning task's earliest owed wake falls due; absent for a task owed none.
+    #[serde(default)]
+    pub owed: BTreeMap<String, u64>,
 }
 
 /// An edge owner's last sign of life, epoch seconds, and the action of its that failed, if one did.
@@ -775,6 +778,79 @@ pub fn stalls(snap: &Snapshot, now: u64, cfg: &Config) -> Vec<Stall> {
     out
 }
 
+/// What the observe reads besides the stores: the halt and maintenance markers, the release records and the releases directory, the round's progress and pace files, the gate's queue and backoffs, and the landing refs.
+pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
+    let run = &s.world.run_dir;
+    let pace = run.join("rounds-pace");
+    let repos = std::fs::read_dir(&pace).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir());
+    let mut out = vec![run.join("world.halted"), run.join("release/machine"), spira_world::freeze::maintenance_path(run), run.join("round-progress.json"), pace, run.join("gate-worker"), run.join("gate-worker/inbox"), run.join("gate-backoff")];
+    out.extend(repos);
+    out.extend(Config::pinned().map(|c| c.releases));
+    out.extend(crate::tasks::land_ref_files(s));
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The latest of `times`, or none while any of them is unknown: a condition that needs every one holds only after all.
+fn all_by(times: &[Option<u64>]) -> Option<u64> {
+    times.iter().copied().collect::<Option<Vec<u64>>>()?.into_iter().max()
+}
+
+/// `snap` as `judge` judged it: each bead's unexplained wait, each scope's WORKING spell and the delivered times, as `next` carries them.
+fn amended(snap: &Snapshot, next: &Carry) -> Snapshot {
+    let mut out = with_delivered(snap, &next.delivered);
+    for b in out.beads.iter_mut().filter(|b| matches!(b.state.as_str(), "SUBMITTED" | "CERTIFIED")) {
+        b.wait_from = next.unexplained.get(&b.id).copied().flatten().filter(|from| *from > 0);
+    }
+    out.working_from = next.working_from.clone();
+    out
+}
+
+/// The first moment after `now_ms` at which a bound the snapshot is waiting on lapses: an edge's wait, an owner's silence, the halt grace, a gate's cap, an activation window.
+pub fn due(next: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Option<u64> {
+    let now = now_ms / 1000;
+    if snap.halt.is_some() {
+        return None;
+    }
+    if !snap.readable {
+        return snap.activation.as_ref().filter(|_| snap.maintenance.is_none()).map(|a| (a.since + cfg.activation_bound_s + 1) * 1000).filter(|at| *at > now_ms);
+    }
+    let snap = &amended(snap, next);
+    let mut at: Vec<u64> = vec![];
+    let delivered = |scope: &str| newest(snap, scope, "Delivered").unwrap_or(snap.horizon);
+    for scope in scopes(snap) {
+        let scope = scope.as_str();
+        let oldest = |name: &str| members(snap, scope, name).map(|(_, t)| t).min();
+        let working = (table(snap, scope, now)["WORKING"].count as u64 >= cfg.working_min.max(1)).then(|| snap.working_from.get(scope).copied().or_else(|| oldest_working_since(snap, scope))).flatten();
+        at.extend(working.map(|spell| spell.max(newest(snap, scope, "Submit").unwrap_or(0)) + cfg.submit_bound_s));
+        let uncovered_from = snap.beads.iter().filter(|b| uncovered(snap, b, scope, now, cfg)).map(Bead::wait_start).min();
+        at.extend(all_by(&[uncovered_from, Some(delivered(scope))]).map(|t| t + cfg.cut_bound_s));
+        at.extend(oldest("IN_DELIVERY").and_then(|since| all_by(&[Some(since), Some(delivered(scope))])).map(|t| t + cfg.deliver_bound_s));
+        at.extend(snap.beads.iter().filter(|b| (scope == ALL || b.repo == scope) && b.awaits_cut()).filter_map(|b| Some(b.pr.as_ref()?.read.map_or(b.since, |r| r.since) + cfg.pr_bound_s)));
+        at.extend(snap.landed_after.get(scope).map(|landed| landed + cfg.activate_bound_s));
+        at.extend(oldest("ASK").map(|since| since + cfg.ask_bound_s));
+    }
+    for b in snap.beads.iter().filter(|b| b.state == "SUBMITTED") {
+        at.extend(match b.gate {
+            Some(Gating::Running { since }) => Some(since + cfg.gate_timeout_s),
+            Some(Gating::BackingOff { until }) => Some(until),
+            _ => None,
+        });
+    }
+    for (key, owner) in snap.owners.iter().filter(|(_, o)| o.failed.is_none()) {
+        let edge = key.split(' ').next().unwrap_or_default();
+        at.extend(match (task_owner_of(edge), snap.owed.get(key).or_else(|| snap.owed.get(edge))) {
+            (Some(_), owed) => owed.map(|owed| owed + cfg.task_bound_s),
+            (None, _) => owner.beat.map(|beat| beat + cfg.heartbeat_bound_s),
+        });
+    }
+    if next.resumed_at > 0 {
+        at.extend(stalls(snap, now, cfg).iter().filter_map(|s| cfg.bound(s.edge)).map(|bound| next.resumed_at + bound));
+    }
+    at.into_iter().map(|t| t * 1000).filter(|t| *t > now_ms).min()
+}
+
 /// The snapshot a `spira-lc dwell` answer and the newest activation make. The store's
 /// `Deliver` is a round cut taking the bead, so it is tabled as `Cut`.
 pub fn snapshot_of(
@@ -813,6 +889,7 @@ pub fn snapshot_of(
         landing_quiet_s: None,
         blocked: BTreeMap::new(),
         working_from: BTreeMap::new(),
+        owed: BTreeMap::new(),
     })
 }
 
@@ -1030,8 +1107,12 @@ pub fn observe(
         .extend(progress.map(|o| (DELIVERY_EDGE.to_string(), o)));
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     snap.owners.extend(TASK_OWNERS.iter().map(|(edge, task)| (edge.to_string(), task_owner(task_overdue_s(scheduler, task, now), now))));
+    snap.owed = TASK_OWNERS.iter().filter_map(|(edge, task)| Some((edge.to_string(), task_owed_at_s(scheduler, task)?))).collect();
     let batcher_beat = snap.owners.get(CUT_EDGE).and_then(|o| o.beat);
-    snap.owners.extend(pace_owners(run_dir, batcher_beat));
+    let pace = pace_owners(run_dir, batcher_beat);
+    let batcher_owed = snap.owed.get(CUT_EDGE).copied();
+    snap.owed.extend(pace.iter().filter_map(|(key, _)| Some((key.clone(), batcher_owed?))));
+    snap.owners.extend(pace);
     snap
 }
 
@@ -1045,6 +1126,13 @@ pub fn task_quiet_s(scheduler: Option<&str>, task: &str, now: u64) -> Option<u64
 /// no reply, or a task absent from it, is a task that has not beaten.
 pub fn task_overdue_s(scheduler: Option<&str>, task: &str, now: u64) -> Option<u64> {
     spira_config::ticked::overdue_secs(scheduler?, task, now.saturating_mul(1000))
+}
+
+/// Epoch seconds `task`'s earliest owed wake falls due, by a `scheduler status` reply; none when it owes none.
+pub fn task_owed_at_s(scheduler: Option<&str>, task: &str) -> Option<u64> {
+    let doc: serde_json::Value = serde_json::from_str(scheduler?).ok()?;
+    let row = doc["tasks"].as_array()?.iter().find(|t| t["name"] == task)?;
+    row["next_due_at"].as_u64().map(|at| at / 1000)
 }
 
 fn log_line(now_ms: u64, line: &str) -> EffectSpec {
@@ -1311,7 +1399,9 @@ impl Handler for WatchTransitions {
         fill_prs(&mut snap, &landing.prs, &landing.waits);
         let carry = carried::<Carry>(view, &ev.stream, STATE);
         let (next, acts) = decide(&carry, &snap, ev.at, cfg);
-        pattern::commands(STATE, &carry, &next, acts)
+        let mut out = pattern::commands(STATE, &carry, &next, acts);
+        out.extend(due(&next, &snap, ev.at, cfg).map(|at| Command::Due { at }));
+        out
     }
 }
 

@@ -178,6 +178,25 @@ pub fn measure_drill(stamp: Option<&str>, now_s: u64) -> Db {
     measure_db(stamp, now_s, DRILL_STALE_S)
 }
 
+/// The stamps the observe reads: the run dir for `lc-backup.<db>.ok`, and each store's drill directory.
+pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
+    let Ok(cfg) = Config::pinned() else { return vec![] };
+    let run = &s.world.run_dir;
+    let stores = cfg.db.split_whitespace().map(|db| run.join("lc-backup").join(db)).chain((!cfg.lc_store_path.is_empty()).then(|| run.join("lc-backup/control")));
+    std::iter::once(run.clone()).chain(stores).collect()
+}
+
+/// The first moment a fresh stamp turns stale: a second past its limit, the bound `measure_db` judges strictly past.
+pub fn due(snap: &Snapshot, now_ms: u64, cfg: &Config) -> Option<u64> {
+    let Snapshot::Dbs(dbs) = snap else { return None };
+    dbs.iter()
+        .filter_map(|(name, d)| match d {
+            Db::Ok { age } => Some(now_ms + (if name.starts_with("drill:") { DRILL_STALE_S } else { cfg.max_age_s }).saturating_sub(*age) * 1000 + 1000),
+            _ => None,
+        })
+        .min()
+}
+
 /// The observe runner: each configured store's `lc-backup.<db>.ok` stamp under the run dir.
 pub fn observe() -> Result<String, String> {
     let now_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -234,7 +253,7 @@ impl Handler for WatchBackupAge {
         if ev.kind.tag == TICK {
             return pattern::tick(ev, OBSERVE, String::new(), OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
         }
-        pattern::on_answer(ctx, view, ev, OBSERVE, STATE, &self.config, decide)
+        pattern::on_answer_due(ctx, view, ev, OBSERVE, STATE, &self.config, decide, |_, snap, now, cfg| due(snap, now, cfg))
     }
 }
 

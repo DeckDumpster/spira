@@ -177,6 +177,11 @@ pub struct Snapshot {
     /// A store maintenance whose hold is on.
     #[serde(default)]
     pub maintenance: Option<spira_world::freeze::Maintenance>,
+    /// Epoch seconds of the oldest round of the day, and of the oldest abandoned or landed one inside the abandon window: when either leaves its window a count moves.
+    #[serde(default)]
+    pub oldest_round: Option<u64>,
+    #[serde(default)]
+    pub oldest_recent_round: Option<u64>,
     /// The refusal the failing read returned; empty when the snapshot is readable.
     #[serde(default)]
     pub why: String,
@@ -230,6 +235,42 @@ pub struct Carry {
     /// The conditions standing, in line order, and what is held on the broker for them.
     pub conditions: Vec<Standing>,
     pub published: Published,
+}
+
+/// What the observe reads besides the stores: the halt and maintenance markers, the release records, the queue's round record files, and the landing refs.
+pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
+    let run = &s.world.run_dir;
+    let queue = &s.world.queue_dir;
+    let repos = std::fs::read_dir(queue).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir());
+    let mut out = vec![run.join("world.halted"), run.join("release/machine"), spira_world::freeze::maintenance_path(run), queue.clone()];
+    out.extend(repos);
+    out.extend(crate::tasks::land_ref_files(s));
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The first moment after `now_ms` at which something this snapshot is waiting on lapses: a landing's stall, the blind bound, a passed round's grace, the halt grace, a round leaving the abandon or day window, an activation window.
+pub fn due(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Option<u64> {
+    let now = now_ms / 1000;
+    let mut at: Vec<u64> = vec![];
+    if snap.halt.is_some() {
+        return None;
+    }
+    if !snap.readable {
+        at.extend(snap.activation.as_ref().filter(|_| snap.store_down && snap.maintenance.is_none()).map(|a| a.since + cfg.activation_bound_s + 1));
+        return at.into_iter().map(|t| t * 1000).chain(carry.blind_since_ms.filter(|_| !carry.blind && snap.maintenance.is_none()).map(|since| since + cfg.stall_s * 1000 + 1)).filter(|t| *t > now_ms).min();
+    }
+    at.extend(snap.landings.iter().filter_map(|l| Some(l.oldest.as_ref()?.since?.max(l.last_landing) + cfg.stall_s)));
+    if carry.resumed_at > 0 {
+        let stalled = snap.landings.iter().any(|l| is_stalled(l, now_ms, cfg));
+        at.extend(stalled.then_some(carry.resumed_at + cfg.stall_s));
+        at.extend(snap.unlanded.iter().any(|u| u.age_s >= cfg.passed_grace_s).then_some(carry.resumed_at + cfg.passed_grace_s));
+    }
+    at.extend(snap.unlanded.iter().map(|u| now.saturating_sub(u.age_s) + cfg.passed_grace_s));
+    at.extend(snap.oldest_recent_round.map(|t| t + cfg.abandon_window_s + 1));
+    at.extend(snap.oldest_round.map(|t| t + 24 * 3600 + 1));
+    at.into_iter().map(|t| t * 1000).filter(|t| *t > now_ms).min()
 }
 
 pub struct Verdict {
@@ -465,7 +506,9 @@ impl Handler for WatchThroughput {
         };
         let carry = carried::<Carry>(view, &ev.stream, STATE);
         let v = decide(&carry, &snap, ev.at, cfg);
-        pattern::commands(STATE, &carry, &v.carry, v.acts)
+        let mut out = pattern::commands(STATE, &carry, &v.carry, v.acts);
+        out.extend(due(&v.carry, &snap, ev.at, cfg).map(|at| Command::Due { at }));
+        out
     }
 }
 

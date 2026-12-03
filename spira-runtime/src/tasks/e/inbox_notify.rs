@@ -281,7 +281,11 @@ pub struct Ask {
 /// The oldest `[ts]` prefix among `lines`, when it is not in the future: a stamp ahead of the
 /// clock is no evidence of age, so the row falls back to its pending clock.
 fn stamp_age(lines: &[&String], now: i64) -> Option<i64> {
-    lines.iter().filter_map(|l| l.strip_prefix('[').and_then(|r| r.split_once(']')).map(|(ts, _)| ts)).filter_map(watchd::iso8601::parse_utc).min().map(|oldest| now - oldest).filter(|a| *a >= 0)
+    oldest_stamp(lines, now).map(|oldest| now - oldest)
+}
+
+fn oldest_stamp(lines: &[&String], now: i64) -> Option<i64> {
+    lines.iter().filter_map(|l| l.strip_prefix('[').and_then(|r| r.split_once(']')).map(|(ts, _)| ts)).filter_map(watchd::iso8601::parse_utc).min().filter(|oldest| *oldest <= now)
 }
 
 /// The unit a row's health is read from, as the snapshot names it: the `spira-<target>` unit of
@@ -431,6 +435,57 @@ pub fn stamped(carry: &Carry, ask: &Ask) -> Carry {
     next
 }
 
+/// The first moment after `now_ms` a clock this pass started runs out: a row's backlog reaching `SPIRA_NOTIFY_AGE`, a degraded row's, or a mailbox's unread age.
+pub fn due(next: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> Option<u64> {
+    let now = (now_ms / 1000) as i64;
+    let filter = watchd::filter::Filter::compile(&cfg.actionable).ok();
+    let mut at: Vec<u64> = vec![];
+    for r in snap.rows.iter().filter(|r| r.kind != "off" && r.lines > r.cursor) {
+        let shown: Vec<&String> = r.unread.iter().filter(|l| filter.as_ref().is_some_and(|f| f.matches(l))).collect();
+        if shown.is_empty() {
+            continue;
+        }
+        let start = oldest_stamp(&shown, now).or_else(|| next.pending.get(&r.name).map(|(_, at)| *at as i64));
+        at.extend(start.map(|s| s.max(0) as u64 + cfg.notify_age_s));
+    }
+    if !snap.halted {
+        at.extend(snap.health.iter().filter(|(_, h)| matches!(h, Health::Degraded(_))).filter_map(|(row, _)| next.unhealthy.get(row)).map(|from| from + cfg.notify_age_s));
+    }
+    at.extend(snap.mail.iter().flat_map(|m| m.due.iter().copied()));
+    at.into_iter().map(|t| t.saturating_mul(1000)).filter(|t| *t > now_ms).min()
+}
+
+/// The manifest rows, or none when the manifest cannot be read.
+fn manifest_rows(ctx: &watchd::context::Context) -> Vec<watchd::manifest::Row> {
+    watchd::rows::load(std::path::Path::new(&ctx.watchers), std::path::Path::new(&ctx.watchers_overlay), &ctx.resolver()).unwrap_or_default()
+}
+
+/// The unit an extern row's health is read from.
+fn extern_unit(ctx: &watchd::context::Context, target: &str) -> String {
+    if ctx.instance.is_empty() { format!("spira-{target}.service") } else { format!("spira-{target}-{}.service", ctx.instance) }
+}
+
+/// What the observe reads: the manifest, the watchd state directory and each row's log, the halt marker, the mail inputs.
+pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
+    use watchd::manifest::Kind;
+    let (Ok(ctx), Ok(mail)) = (context(), watchd::mail_health::Config::load()) else { return vec![] };
+    let mut out: Vec<std::path::PathBuf> = vec![ctx.watchers.clone().into(), ctx.watchers_overlay.clone().into(), watchd::paths::watchd_dir(&ctx.run), s.world.run_dir.join("world.halted"), mail.run_dir.join("mail-health"), mail.accounts_conf.clone()];
+    out.extend(manifest_rows(&ctx).iter().filter(|r| r.kind == Kind::Log).map(|r| std::path::PathBuf::from(&r.target)));
+    for reader in &mail.readers {
+        out.extend(["new", "cur"].map(|d| mail.mail_root.join(reader).join(d)));
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The extern rows' units, whose runs wake the health read.
+pub fn units(_: &crate::settings::Settings) -> Vec<String> {
+    use watchd::manifest::Kind;
+    let Ok(ctx) = context() else { return vec![] };
+    manifest_rows(&ctx).iter().filter(|r| r.kind == Kind::Extern).map(|r| extern_unit(&ctx, &r.target)).collect()
+}
+
 fn context() -> Result<watchd::context::Context, String> {
     watchd::context::home_dir().and_then(|h| watchd::context::load(&h))
 }
@@ -459,8 +514,7 @@ pub fn observe(units: Option<&dyn runtime::units::Units>) -> Result<String, Stri
         }
         snap.rows.push(view);
         let unit = match r.kind {
-            Kind::Extern if ctx.instance.is_empty() => format!("spira-{}.service", r.target),
-            Kind::Extern => format!("spira-{}-{}.service", r.target, ctx.instance),
+            Kind::Extern => extern_unit(&ctx, &r.target),
             _ => continue,
         };
         let Some(units) = units else { continue };
@@ -609,14 +663,12 @@ impl Handler for InboxNotify {
             }
         }
         // watchd's own state deduplicates the check's mail, so journaling the request buys nothing.
-        let next_due = pattern::answer::<Snapshot>(view, ev, OBSERVE).and_then(|s| s.mail?.due.into_iter().map(|d| d.saturating_mul(1000)).find(|&at| at > ev.at));
-        pattern::on_answer(ctx, view, ev, OBSERVE, STATE, &self.config, decide)
+        pattern::on_answer_due(ctx, view, ev, OBSERVE, STATE, &self.config, decide, due)
             .into_iter()
             .map(|c| match c {
                 Command::Effect(s) if s.name == MAIL_HEALTH => Command::Probe(s),
                 c => c,
             })
-            .chain(next_due.map(|at| Command::Due { at }))
             .collect()
     }
 }

@@ -140,6 +140,11 @@ pub fn observe_with(config: &Config, units: Option<&dyn Units>) -> Snapshot {
     }
 }
 
+/// The store unit, whose run is what the observe reads the state of.
+pub fn units(_: &crate::settings::Settings) -> Vec<String> {
+    Config::pinned().map(|c| vec![c.unit]).unwrap_or_default()
+}
+
 pub fn observe(units: Option<&dyn Units>) -> Result<String, String> {
     serde_json::to_string(&observe_with(&Config::pinned()?, units)).map_err(|e| e.to_string())
 }
@@ -170,7 +175,8 @@ impl Handler for WatchStoreUnit {
             return vec![];
         }
         if ev.kind.tag == TICK && ev.kind.body == BOOT_BODY {
-            return vec![Command::Timer { at: ev.at + BOOT_DELAY_MS, kind: EventKind::new(TICK, "") }];
+            let at = ev.at + BOOT_DELAY_MS;
+            return vec![Command::Timer { at, kind: EventKind::new(TICK, "") }, Command::Due { at }];
         }
         if ev.kind.tag == TICK {
             return pattern::tick(ev, OBSERVE, carried::<Stored>(view, &ev.stream, STATE).watch.input(ROW), OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);

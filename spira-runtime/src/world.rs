@@ -1357,7 +1357,11 @@ impl World {
         let unlanded = unlanded_rounds(batches, p.now);
         let parts = self.round_record_partition();
         let records = Records { clear: parts.clear.iter().map(|f| f.display().to_string()).collect(), held: parts.held };
-        to_json(&ThroughputSnapshot { readable: true, landings, repos, unlanded, records, halt, activated_at, states, blocked, ..Default::default() })
+        let at_of = |b: &Value| b["last_at"].as_i64().map(|t| t.max(0) as u64);
+        let oldest_round = batches.iter().filter_map(at_of).min();
+        let in_window = |b: &&Value| matches!(b["state"].as_str(), Some("ABANDONED" | "LANDED" | "SETTLED")) && at_of(b).is_some_and(|t| p.now.saturating_sub(t) <= p.abandon_window_s);
+        let oldest_recent_round = batches.iter().filter(in_window).filter_map(at_of).min();
+        to_json(&ThroughputSnapshot { readable: true, landings, repos, unlanded, records, halt, activated_at, states, blocked, oldest_round, oldest_recent_round, ..Default::default() })
     }
 
     /// [`stamp_waiting`], with a wait counted from the bead's last hold release when that is later

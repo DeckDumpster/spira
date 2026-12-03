@@ -107,6 +107,9 @@ pub struct Snapshot {
     pub landed: u64,
     pub pct: u64,
     pub state: Rate,
+    /// Epoch seconds of the oldest row in the window: the one whose leaving changes the count.
+    #[serde(default)]
+    pub oldest: Option<u64>,
 }
 
 /// Today's `run/watchd/pass-rate.state`.
@@ -130,16 +133,28 @@ pub fn decide(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Car
 /// `_pr_measure`'s awk over the ledger's rows: a pass is a row stamped (column 2, ISO, compared
 /// as text) at or after `since`, a landing a pass whose column 5 is `green`.
 pub fn measure(ledger: &str, since: &str, max_pct: u64) -> Snapshot {
-    let (mut passes, mut landed) = (0u64, 0u64);
+    let (mut passes, mut landed, mut oldest) = (0u64, 0u64, None::<u64>);
     for row in ledger.lines() {
         let cols: Vec<&str> = row.split('\t').collect();
-        if cols.get(1).is_some_and(|t| *t >= since) {
+        if let Some(t) = cols.get(1).filter(|t| **t >= since) {
             passes += 1;
+            let at = watchd::iso8601::parse_utc(t).and_then(|s| u64::try_from(s).ok());
+            oldest = [oldest, at].into_iter().flatten().min();
             landed += u64::from(cols.get(4) == Some(&"green"));
         }
     }
     let pct = (passes * 100).checked_div(landed).unwrap_or(if passes == 0 { 0 } else { 999_999 });
-    Snapshot { readable: true, passes, landed, pct, state: if passes > 0 && pct > max_pct { Rate::Over } else { Rate::Ok } }
+    Snapshot { readable: true, passes, landed, pct, state: if passes > 0 && pct > max_pct { Rate::Over } else { Rate::Ok }, oldest }
+}
+
+/// The ledger the observe reads.
+pub fn files(_: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
+    Config::pinned().map(|c| vec![c.ledger.into()]).unwrap_or_default()
+}
+
+/// The first moment the oldest row in the window is outside it, a second past `oldest + window`.
+pub fn due(snap: &Snapshot, cfg: &Config) -> Option<u64> {
+    snap.oldest.map(|t| (t + cfg.window_s + 1) * 1000)
 }
 
 /// The observe runner: the ledger's window ending now; a missing ledger reads as no passes.
@@ -190,6 +205,6 @@ impl Handler for WatchPassRate {
         if ev.kind.tag == TICK {
             return pattern::tick(ev, OBSERVE, String::new(), OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
         }
-        pattern::on_answer(ctx, view, ev, OBSERVE, STATE, &self.config, decide)
+        pattern::on_answer_due(ctx, view, ev, OBSERVE, STATE, &self.config, decide, |_, snap, _, cfg| due(snap, cfg))
     }
 }
