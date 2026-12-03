@@ -1104,6 +1104,18 @@ pub fn settings_for(script: &Script) -> Result<Settings, String> {
     settings_with(&set)
 }
 
+/// The store's revision as the scheduler's in-process copy would hold it: one for each move of any row.
+/// Family a keeps no period, so the loop wakes its rows each step, standing in for the files they watch.
+struct StoreRev(Arc<World>);
+
+impl runtime::changes::Changes for StoreRev {
+    fn rev(&self) -> Option<u64> {
+        let lc = self.0.lc();
+        let moved = lc.rows.values().map(|r| r.version as usize + 1).sum::<usize>() + lc.history.len();
+        Some(moved as u64)
+    }
+}
+
 /// One run of `script` under `seed` on the loop's doubles.
 pub fn run(seed: u64, script: Script) -> Result<Run, String> {
     run_with(seed, script, |d, _| d)
@@ -1139,14 +1151,22 @@ pub fn run_with(seed: u64, script: Script, extra: impl FnOnce(Doubles, &Arc<Worl
     let inner = Arc::new(extra(doubles(&world), &world));
     let runner = Arc::new(Timed { inner: inner.clone(), clock: clock.clone(), log: Mutex::new(vec![]) });
     let journal: Arc<dyn Journal> = MemJournal::new();
-    let mut engine = Engine::open(journal.clone(), c.clone(), registrations(&settings), seed).map_err(|e| format!("the service's registrations: {e:?}"))?;
+    let mut engine = Engine::open(journal.clone(), c.clone(), registrations(&settings), seed).map_err(|e| format!("the service's registrations: {e:?}"))?.with_sweep(MIN, Arc::new(StoreRev(world.clone())));
     for (_, stream, kind) in tasks::boots() {
         engine.start(stream, kind);
     }
     let mut sources = Sources::default();
     sources.register(Box::new(spira_runtime::sources::units::scripted(units.clone(), c.clone()))).map_err(|e| format!("the unit.ran source: {e:?}"))?;
     let mut driver = VirtualDriver::new(engine, clock, runner.clone() as Arc<dyn EffectRunner>).with_sources(sources).map_err(|e| format!("the driver: {e:?}"))?;
-    driver.run_until(until).map_err(|e| format!("the loop: {e:?}"))?;
+    loop {
+        let more = driver.step(until).map_err(|e| format!("the loop: {e:?}"))?;
+        for t in spira_runtime::tasks::a::TASKS {
+            driver.engine_mut().wake(t.name);
+        }
+        if !more {
+            break;
+        }
+    }
     let lc = world.lc();
     let exec_log = runner.log.lock().unwrap_or_else(|e| e.into_inner()).clone();
     Ok(Run {

@@ -191,13 +191,13 @@ impl Sim {
         self.wf.regs.push(reg);
     }
 
-    /// The runner in-process effects are answered by: doubles, so nothing is spawned. Without
-    /// one, every such effect is refused as the production runner refuses an unknown name.
     /// Runs the workflow engine as the service does: a sweep over the store revision, and a poll of every declared file, so a row that keeps no period of its own wakes on what it reads.
     pub fn with_wakes(&mut self) {
         self.wf.sweep = true;
     }
 
+    /// The runner in-process effects are answered by: doubles, so nothing is spawned. Without
+    /// one, every such effect is refused as the production runner refuses an unknown name.
     pub fn set_effects(&mut self, runner: Arc<dyn EffectRunner>) {
         assert!(self.wf.driver.is_none(), "effects set after the first workflow event");
         self.wf.effects = runner;

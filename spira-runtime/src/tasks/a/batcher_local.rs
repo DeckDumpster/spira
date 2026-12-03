@@ -3384,7 +3384,7 @@ pub fn next_due(policy: &Policy, carry: &Carry, now_ms: u64) -> Option<u64> {
     let mut at = vec![];
     for rc in carry.repos.values() {
         at.push(rc.look_at_ms);
-        if let Some(since) = rc.pace.orphan.first().map(|_| rc.pace.orphan_since_ms).filter(|s| *s > 0) {
+        if let Some(since) = rc.pace.orphan.first().map(|_| rc.pace.orphan_since_ms) {
             at.push(since + policy.orphan_wait_s * 1000);
         }
         for r in rc.rounds() {
@@ -5104,6 +5104,14 @@ mod due_tests {
         let pace = Pace { orphan: vec!["b".into()], orphan_since_ms: NOW - 1_000, ..Pace::default() };
         let policy = Policy::default();
         assert_eq!(first(&carry(RepoCarry { pace, ..RepoCarry::default() })), Some(NOW - 1_000 + policy.orphan_wait_s * 1000));
+    }
+
+    #[test_id(tma4gad)]
+    #[test]
+    fn an_orphan_first_seen_at_clock_zero_is_looked_at_when_its_wait_ends() {
+        let pace = Pace { orphan: vec!["b".into()], orphan_since_ms: 0, ..Pace::default() };
+        let policy = Policy::default();
+        assert_eq!(next_due(&policy, &carry(RepoCarry { pace, ..RepoCarry::default() }), 0), Some(policy.orphan_wait_s * 1000));
     }
 
     fn open_round(age_secs: u64) -> Round {
