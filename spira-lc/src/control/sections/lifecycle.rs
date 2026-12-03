@@ -221,6 +221,17 @@ fn hold_metrics(held: &mut Vec<Series>, repo: &str, hour: &goodput::Goodput, day
     }
 }
 
+fn lookback_of(day: &Window, now: u64) -> u64 {
+    now.saturating_sub(day.start.saturating_sub(DAY_SECS))
+}
+
+/// How far back the audit index must reach for the section's rates: two days of running time,
+/// plus the time the world was halted inside them.
+pub fn lookback_s(outside: &dyn Outside, now: u64) -> Result<u64, String> {
+    let events = outside.stops()?;
+    Ok(lookback_of(&Window::new(&events, now, DAY_SECS), now))
+}
+
 fn publish_lifecycle<B: Backend>(store: &Store<B>, call: &Call, outside: &dyn Outside) -> Answer {
     let now = call.now_ms / 1000;
     let key = section_key(NAME, SECTION);
@@ -241,6 +252,7 @@ fn publish_lifecycle<B: Backend>(store: &Store<B>, call: &Call, outside: &dyn Ou
         Err(e) => return cannot(format!("the loop's stops: {e}")),
     };
     let day = Window::new(&events, now, DAY_SECS);
+    let lookback = lookback_of(&day, now);
     let hour = Window::new(&events, now, HOUR_SECS);
     match outside.rounds(day.start.saturating_sub(DAY_SECS)) {
         Ok(r) => events.extend(r),
@@ -250,7 +262,6 @@ fn publish_lifecycle<B: Backend>(store: &Store<B>, call: &Call, outside: &dyn Ou
         Ok(r) => r,
         Err(e) => return cannot(format!("the loop's landings: {e}")),
     };
-    let lookback = now.saturating_sub(day.start.saturating_sub(DAY_SECS));
     let seen = match phases::time(Phase::LoopTransitions, || store.loop_transitions(now as i64, lookback)) {
         Ok(t) => t,
         Err(e) => return cannot(e),

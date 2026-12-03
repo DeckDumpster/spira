@@ -512,6 +512,38 @@ fn two_consecutive_publishes_after_a_restart_both_carry_the_rate() {
     assert!(st["goodput_rate_24h"]["value"].is_number() && st["landed_24h"]["value"].is_number(), "{st}");
 }
 
+#[test_id(t8f2rvb)]
+#[test]
+fn a_halt_inside_the_day_still_publishes_the_rate_once_warm() {
+    let mut r = rig();
+    r.store.dwell_chunk_revs = 6;
+    let now = r.now();
+    for i in 0..140u64 {
+        r.land(&format!("b-{i}"), "harness", now - 70 * H + i * 30 * MIN - 10 * MIN, now - 70 * H + i * 30 * MIN);
+    }
+    r.outside.stops.borrow_mut().push(LoopEvent::Stop { kind: StopKind::Halt, repo: None, bead: None, at: now - 5 * H, reason: String::new() });
+    r.outside.stops.borrow_mut().push(LoopEvent::Stop { kind: StopKind::Release, repo: None, bead: None, at: now - 2 * H, reason: String::new() });
+    r.cold.set(true);
+    let window = crate::control::dwell::widened(600, Ok(&r.outside), now);
+    r.store.prime_dwell(|| r.now() as i64, window, 30).unwrap();
+    r.publish();
+    let st = r.status();
+    assert!(st["goodput_rate_24h"]["value"].is_number() && st["landed_24h"]["value"].is_number(), "{st}");
+}
+
+#[test_id(twitoqz)]
+#[test]
+fn the_lookback_is_two_days_plus_the_time_halted_inside_them() {
+    let r = rig();
+    let now = r.now();
+    assert_eq!(crate::control::sections::lifecycle::lookback_s(&r.outside, now).unwrap(), 2 * DAY);
+    r.outside.stops.borrow_mut().push(LoopEvent::Stop { kind: StopKind::Halt, repo: None, bead: None, at: now - 5 * H, reason: String::new() });
+    r.outside.stops.borrow_mut().push(LoopEvent::Stop { kind: StopKind::Release, repo: None, bead: None, at: now - 2 * H, reason: String::new() });
+    assert_eq!(crate::control::sections::lifecycle::lookback_s(&r.outside, now).unwrap(), 2 * DAY + 3 * H);
+    r.outside.broken.set(true);
+    assert!(crate::control::sections::lifecycle::lookback_s(&r.outside, now).is_err());
+}
+
 #[test_id(t9d9c8i)]
 #[test]
 fn a_bead_named_only_by_a_red_takes_its_repo_from_a_read_by_id() {

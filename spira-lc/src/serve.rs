@@ -508,7 +508,10 @@ pub fn run(args: &[String]) -> i32 {
             std::thread::sleep(SWEEP_EVERY);
             alarm_tick();
             match crate::control::served::configured() {
-                Some(Ok(store)) => sweep_tick(&store, crate::db::now_epoch(), crate::control::dwell::warm_window_s()),
+                Some(Ok(store)) => sweep_tick(&store, crate::db::now_epoch(), {
+                    let now = crate::db::now_epoch();
+                    crate::control::dwell::warm_window_s(crate::lifecycle_run_dir().map(|p| crate::control::served::run_dir(p) as &dyn crate::control::sections::lifecycle::Outside), now as u64)
+                }),
                 Some(Err(e)) => eprintln!("spira-lc serve: mending sweep: the control store: {e}"),
                 None => {}
             }

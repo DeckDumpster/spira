@@ -493,10 +493,23 @@ impl<B: Backend> Store<B> {
 mod tests;
 
 /// The widest window any caller of the audit index asks: the transitions task's, from the same
-/// bounds it reads, and the lifecycle section's two-day lookback.
-pub fn warm_window_s() -> std::result::Result<u64, String> {
+/// bounds it reads, and the lifecycle section's lookback, which reaches further back by the
+/// time the world was halted. An unreadable run directory leaves the two-day window.
+pub fn warm_window_s(run: std::result::Result<&dyn super::sections::lifecycle::Outside, String>, now: u64) -> std::result::Result<u64, String> {
     let keys = ["SPIRA_TRANSITIONS_SUBMIT_BOUND", "SPIRA_TRANSITIONS_CUT_BOUND", "SPIRA_TRANSITIONS_PR_BOUND", "SPIRA_TRANSITIONS_DELIVER_BOUND", "SPIRA_TRANSITIONS_ACTIVATE_BOUND"];
     let bounds = keys.iter().map(|k| spira_config::process::cfg_parse::<u64>(k)).collect::<std::result::Result<Vec<_>, _>>()?;
     let transitions = bounds.into_iter().max().unwrap_or(0) + 600;
-    Ok(transitions.max(2 * crate::goodput::DAY_SECS))
+    Ok(widened(transitions, run, now))
+}
+
+/// `transitions` or the two-day window, whichever is wider, widened to the lifecycle lookback.
+pub fn widened(transitions: u64, run: std::result::Result<&dyn super::sections::lifecycle::Outside, String>, now: u64) -> u64 {
+    let lookback = match run.and_then(|o| super::sections::lifecycle::lookback_s(o, now)) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("spira-lc serve: dwell warm: the lifecycle lookback: {e}");
+            0
+        }
+    };
+    transitions.max(2 * crate::goodput::DAY_SECS).max(lookback)
 }

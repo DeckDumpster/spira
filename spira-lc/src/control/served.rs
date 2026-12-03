@@ -126,7 +126,7 @@ fn open(path: &str) -> Result<Store<Served>, String> {
         .with_refs(Arc::new(crate::bd::external_ref_of)))
 }
 
-fn run_dir(run: std::path::PathBuf) -> &'static sections::lifecycle::RunDir {
+pub(crate) fn run_dir(run: std::path::PathBuf) -> &'static sections::lifecycle::RunDir {
     static RUN_DIR: std::sync::OnceLock<sections::lifecycle::RunDir> = std::sync::OnceLock::new();
     RUN_DIR.get_or_init(|| sections::lifecycle::RunDir::new(run))
 }
@@ -147,7 +147,7 @@ fn prime_dwell(s: Arc<Store<Served>>) {
     std::thread::spawn(move || {
         let _holder = state_store::phases::holder_scoped("dwell-prime", crate::slow::SERVER_CALLER);
         let now = || spira_config::vtime::now_epoch() as i64;
-        let window = match dwell::warm_window_s() {
+        let window = match dwell::warm_window_s(crate::lifecycle_run_dir().map(|p| run_dir(p) as &dyn sections::lifecycle::Outside), now() as u64) {
             Ok(w) => w,
             Err(e) => return eprintln!("spira-lc serve: dwell prime: {e}"),
         };
