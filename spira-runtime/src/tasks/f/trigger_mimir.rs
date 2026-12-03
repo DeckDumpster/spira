@@ -4,7 +4,8 @@
 //!
 //! # Tick
 //!
-//! Every 15 min (`SPIRA_RUNTIME_TRIGGER_MIMIR_SECS`). Single-flight replaces the `flock` on
+//! On a change under `planning/` or `lifecycle/`, to either epoch file, a land ref or `world.halted`;
+//! and `SPIRA_MIMIR_MAX_GAP_SECONDS` after the last pass while commits wait past the watermark. Single-flight replaces the `flock` on
 //! `mimir-trigger.lock`. While the world is halted nothing acts.
 //!
 //! # Observe
@@ -29,7 +30,7 @@
 //! | Effect | Class | Deadline | Idempotency key | Refuses |
 //! |---|---|---|---|---|
 //! | `trigger.mimir.observe` (probe) | store | 120 s | tick id | — |
-//! | `trigger.mimir.file` | store | 120 s | `mimir-sweep/<15m period index>` | an open-trigger re-count above 0 ([`may_file`]) |
+//! | `trigger.mimir.file` | store | 120 s | `mimir-sweep/<lastpass>` | an open-trigger re-count above 0 ([`may_file`]) |
 //!
 //! The bead: title `Mimir pass — <reason>` (`<n>s elapsed`, `<n> landings` and
 //! `<n> invalid-closed row(s)` joined with `, `), type `task`, priority 3, labels
@@ -160,6 +161,28 @@ pub fn decide(snap: &Snapshot, config: &BTreeMap<String, String>) -> Decision {
     Decision::File(Bead { title: format!("Mimir pass — {text}"), kind: "task".into(), priority: 3, labels, body, persona: None, repo: None })
 }
 
+/// The files a pass is decided from: the halt, both epoch files and every land ref.
+pub fn files(s: &crate::Settings) -> Vec<std::path::PathBuf> {
+    let mut files = vec![s.world.run_dir.join("world.halted"), s.world.run_dir.join("mimir.lastpass"), s.world.run_dir.join("mimir.watermark")];
+    files.extend(crate::tasks::land_ref_files(s));
+    files
+}
+
+/// The idempotency key of a filing made from the pass that ended at `lastpass`.
+pub fn filing_key(lastpass: i64) -> String {
+    format!("{KEY_PREFIX}/{lastpass}")
+}
+
+/// When the time condition next holds, on the clock `now_ms` reads: the last pass plus the gap
+/// while commits wait past the watermark, and the end of the window a recent filing covers while a filing is what the snapshot asks for.
+pub fn due(snap: &Snapshot, config: &BTreeMap<String, String>, filed_at: Option<u64>, now_ms: u64) -> Option<u64> {
+    let gap_s = config.get("SPIRA_MIMIR_MAX_GAP_SECONDS").and_then(|g| g.trim().parse::<i64>().ok())?;
+    let left_s = snap.lastpass + gap_s - snap.now;
+    let by_time = (snap.landings_since_watermark > 0 && left_s > 0).then(|| now_ms + left_s as u64 * 1000);
+    let by_filing = filed_at.filter(|_| recently_filed(filed_at, now_ms, config) && matches!(decide(snap, config), Decision::File(_))).map(|at| at + gap_s.max(0) as u64 * 1000);
+    by_time.into_iter().chain(by_filing).min()
+}
+
 /// `trigger.mimir.state`: when the newest `trigger.mimir.file` succeeded.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -234,7 +257,8 @@ impl Handler for TriggerMimir {
         if ev.stream.0 == STREAM && ev.kind.tag == EFFECT_SUCCEEDED && crate::watchers::answered_effect(view, ev).as_deref() == Some(FILE) {
             return super::commands(&carried::<Carry>(view, &ev.stream, STATE), &Carry { filed_at: Some(ev.at) }, STATE, vec![]);
         }
-        CYCLE.handle(self.interval_ms, view, ev, || config_input(&self.config), |body| {
+        let filed_at = carried::<Carry>(view, &ev.stream, STATE).filed_at;
+        CYCLE.handle_due(self.interval_ms, view, ev, || config_input(&self.config), |body| {
             let Ok(snap) = serde_json::from_str::<Snapshot>(body) else { return vec![] };
             match decide(&snap, &self.config) {
                 Decision::Skip(why) => {
@@ -245,8 +269,8 @@ impl Handler for TriggerMimir {
                     ctx.event().set("mimir.skip", "recent");
                     vec![]
                 }
-                Decision::File(bead) => vec![file_effect(FILE, format!("{KEY_PREFIX}/{}", ev.at / self.interval_ms.max(1)), bead, dedup_labels(&self.config, "SPIRA_MIMIR_LABEL"), DEADLINE_MS)],
+                Decision::File(bead) => vec![file_effect(FILE, filing_key(snap.lastpass), bead, dedup_labels(&self.config, "SPIRA_MIMIR_LABEL"), DEADLINE_MS)],
             }
-        })
+        }, |body| serde_json::from_str::<Snapshot>(body).ok().and_then(|snap| due(&snap, &self.config, filed_at, ev.at)))
     }
 }

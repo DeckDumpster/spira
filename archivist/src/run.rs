@@ -699,6 +699,26 @@ pub fn state_cmd(arc: &Path, sid: Option<&str>) -> String {
     out
 }
 
+/// The next local midnight in `tz` (the host's own when empty), epoch seconds.
+pub fn next_midnight(tz: &str) -> Option<i64> {
+    let mut c = spira_config::bounded::bounded("date");
+    c.args(["-d", "tomorrow 00:00", "+%s"]);
+    if tz.is_empty() {
+        c.env_remove("TZ");
+    } else {
+        c.env("TZ", tz);
+    }
+    let out = c.stdin(std::process::Stdio::null()).output().ok().filter(|o| o.status.success())?;
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+}
+
+/// When a digest held for today may go: the next local midnight, `None` when none is held or the one held is not for today's sending.
+pub fn digest_held_until(seam: &dyn Seam, arc: &Path, tz: &str) -> Option<i64> {
+    let pending = std::fs::read_to_string(arc.join("digest.pending")).unwrap_or_default();
+    let sent_on = std::fs::read_to_string(arc.join("digest.sent")).unwrap_or_default();
+    (!pending.trim().is_empty() && sent_on.trim() == seam.today(tz)).then(|| next_midnight(tz)).flatten()
+}
+
 /// `archivist record <line>` — queue one finding's location for the next digest.
 pub fn digest_record(arc: &Path, line: &str) -> std::io::Result<()> {
     std::fs::create_dir_all(arc)?;

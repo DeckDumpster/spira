@@ -4,7 +4,8 @@
 //!
 //! # Tick
 //!
-//! Every 6 h (`SPIRA_RUNTIME_TRIGGER_GROOM_SECS`). Single-flight replaces the `flock` on
+//! On a change under `planning/` or `lifecycle/`, to `groom.lastpass`, a land ref or `world.halted`, and
+//! `SPIRA_RUNTIME_TRIGGER_GROOM_SECS` after the last pass while the owing count is over its bound. Single-flight replaces the `flock` on
 //! `groom-trigger.lock`. While the world is halted the snapshot carries `halted` and nothing acts.
 //!
 //! # Observe
@@ -29,7 +30,7 @@
 //! | Effect | Class | Deadline | Idempotency key | Refuses |
 //! |---|---|---|---|---|
 //! | `trigger.groom.observe` (probe) | store | 60 s | tick id | — |
-//! | `trigger.groom.file` | store | 60 s | `groom-trigger/<6h period index>` | an open-trigger re-count above 0 ([`may_file`]) |
+//! | `trigger.groom.file` | store | 60 s | `groom-trigger/<lastpass>` | an open-trigger re-count above 0 ([`may_file`]) |
 //!
 //! The bead: title `Groomer pass — scheduled graph hygiene`, for `groomer`, repo the home repo,
 //! priority 3, labels `delivers:note:<SPIRA_RUN>/groom.log` and `groom-trigger`, the body
@@ -86,6 +87,9 @@ pub struct Snapshot {
     pub open_triggers: Result<u64, String>,
     pub lane_admitted: bool,
     pub lastpass: i64,
+    /// Epoch seconds when the snapshot was read; the cooldown is measured against it.
+    #[serde(default)]
+    pub now: i64,
     pub live_owing: Result<u64, String>,
     pub landings_since_lastpass: u64,
     pub home_repo: String,
@@ -152,14 +156,44 @@ pub fn decide(snap: &Snapshot, config: &BTreeMap<String, String>) -> Decision {
         return Decision::Skip("lane".into());
     }
     let Some(threshold) = config.get(THRESHOLD_KEY).and_then(|t| t.trim().parse::<u64>().ok()) else { return Decision::Skip("unreadable".into()) };
-    let score = snap.live_owing.as_ref().copied().unwrap_or(0) + snap.landings_since_lastpass;
-    if score < threshold {
+    if score(snap) < threshold {
         return Decision::Skip("score".into());
+    }
+    if snap.lastpass > 0 && snap.now - snap.lastpass < cooldown_s(config) {
+        return Decision::Skip("cooldown".into());
     }
     let run = config.get("SPIRA_RUN").cloned().unwrap_or_default();
     let mut labels: Vec<String> = dedup_labels(config, "SPIRA_GROOMER_LABEL").split(',').filter(|l| !l.is_empty()).map(str::to_string).collect();
     labels.extend([format!("delivers:note:{run}/groom.log"), "groom-trigger".into()]);
     Decision::File(Bead { title: TITLE.into(), kind: "task".into(), priority: 3, labels, body: BODY.into(), persona: Some("groomer".into()), repo: Some(snap.home_repo.clone()).filter(|r| !r.is_empty()) })
+}
+
+/// The files a trigger decides from: the halt, the persona's own epoch file, and every land ref.
+pub fn files(s: &crate::Settings) -> Vec<std::path::PathBuf> {
+    let mut files = vec![s.world.run_dir.join("world.halted"), s.world.run_dir.join("groom.lastpass")];
+    files.extend(crate::tasks::land_ref_files(s));
+    files
+}
+
+/// The idempotency key of a filing made from the pass that ended at `lastpass`.
+pub fn filing_key(lastpass: i64) -> String {
+    format!("groom-trigger/{lastpass}")
+}
+
+/// Seconds of cooldown the cadence gives a pass: no new one is filed sooner after `lastpass`.
+fn cooldown_s(config: &BTreeMap<String, String>) -> i64 {
+    config.get(CADENCE_KEY).and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(0)
+}
+
+fn score(snap: &Snapshot) -> u64 {
+    snap.live_owing.as_ref().copied().unwrap_or(0) + snap.landings_since_lastpass
+}
+
+/// While the score is at or over its bound, the moment the last pass's cooldown ends, as a time on the clock `now_ms` reads.
+pub fn due(snap: &Snapshot, config: &BTreeMap<String, String>, now_ms: u64) -> Option<u64> {
+    let threshold = config.get(THRESHOLD_KEY).and_then(|t| t.trim().parse::<u64>().ok())?;
+    let left_s = snap.lastpass + cooldown_s(config) - snap.now;
+    (snap.lastpass > 0 && score(snap) >= threshold && left_s > 0).then(|| now_ms + left_s as u64 * 1000)
 }
 
 /// What a trigger's file effect is handed: the bead, and the labels its guard re-counts.
@@ -217,6 +251,7 @@ pub fn run_observe(e: &crate::Effects, _key: &str, s: &EffectSpec) -> Result<Str
         open_triggers: obs::open_trigger_count_on(&lc, &dedup_labels(&config, "SPIRA_GROOMER_LABEL")),
         lane_admitted: obs::lane_admitted(&reg, lane, &labels),
         lastpass,
+        now: spira_config::vtime::now_epoch() as i64,
         live_owing,
         landings_since_lastpass: obs::landings_since(&reg, &home_repo, lastpass),
         home_repo,
@@ -255,16 +290,16 @@ impl Handler for TriggerGroom {
     }
 
     fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
-        CYCLE.handle(self.interval_ms, view, ev, || config_input(&self.config), |body| {
+        CYCLE.handle_due(self.interval_ms, view, ev, || config_input(&self.config), |body| {
             let Ok(snap) = serde_json::from_str::<Snapshot>(body) else { return vec![] };
-            ctx.event().set("groom.score", (snap.live_owing.as_ref().copied().unwrap_or(0) + snap.landings_since_lastpass) as i64);
+            ctx.event().set("groom.score", score(&snap) as i64);
             match decide(&snap, &self.config) {
                 Decision::Skip(why) => {
                     ctx.event().set("groom.skip", why.as_str());
                     vec![]
                 }
-                Decision::File(bead) => vec![file_effect(FILE, format!("groom-trigger/{}", ev.at / self.interval_ms.max(1)), bead, dedup_labels(&self.config, "SPIRA_GROOMER_LABEL"), DEADLINE_MS)],
+                Decision::File(bead) => vec![file_effect(FILE, filing_key(snap.lastpass), bead, dedup_labels(&self.config, "SPIRA_GROOMER_LABEL"), DEADLINE_MS)],
             }
-        })
+        }, |body| serde_json::from_str::<Snapshot>(body).ok().and_then(|snap| due(&snap, &self.config, ev.at)))
     }
 }

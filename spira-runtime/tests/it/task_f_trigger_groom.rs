@@ -37,7 +37,7 @@ fn running(r: &TaskRig) {
 }
 
 fn snap(open: u64, lane: bool, live: u64, landings: u64) -> Snapshot {
-    Snapshot { halted: false, open_triggers: Ok(open), lane_admitted: lane, lastpass: 0, live_owing: Ok(live), landings_since_lastpass: landings, home_repo: "spira".into() }
+    Snapshot { halted: false, open_triggers: Ok(open), lane_admitted: lane, lastpass: 0, now: 0, live_owing: Ok(live), landings_since_lastpass: landings, home_repo: "spira".into() }
 }
 
 fn rig(seed: u64, world: impl Fn(u64) -> Snapshot + Send + Sync + 'static) -> TaskRig {
@@ -55,16 +55,16 @@ fn skipped(d: &Decision) -> Option<&str> {
     }
 }
 
-#[test_id(tu72okd)]
+#[test_id(ti3t83k)]
 #[test]
-fn t1_the_task_is_registered_boots_and_arms_its_cadence() {
+fn t1_the_task_is_registered_boots_and_declares_no_period() {
     let row = tasks::all().find(|t| t.name == NAME).unwrap_or_else(|| panic!("{NAME} is not in tasks::all()"));
     assert_eq!(row.stream(), STREAM);
     assert!(row.keys.iter().flat_map(|k| k.iter()).any(|k| *k == CADENCE_KEY), "the cadence is pinned config");
     let mut r = TaskRig::new(1, handler().registration()).unwrap();
     let (_, stream, kind) = (row.boot)();
     r.tick(stream, kind).unwrap();
-    assert_eq!(r.engine().next_timer_at(), Some(CADENCE_MS));
+    assert!(row.period.is_none(), "only a forge or remote poll keeps a period");
 }
 
 #[test_id(t7c24e6)]

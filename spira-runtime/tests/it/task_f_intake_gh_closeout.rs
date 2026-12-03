@@ -16,23 +16,23 @@ fn handler() -> IntakeGhCloseout {
 }
 
 fn rig(pending: Result<u64, String>) -> TaskRig {
-    let snap = Snapshot { halted: false, pending };
+    let snap = Snapshot { halted: false, pending, rev: "sp-a:0".into() };
     let mut r = TaskRig::new(1, handler().registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&snap).unwrap())).double(DRAIN, |_| Ok(String::new()));
     let (_, stream, kind) = IntakeGhCloseout::boot();
     r.tick(stream, kind).unwrap();
     r
 }
 
-#[test_id(tf28too)]
+#[test_id(t3rc98d)]
 #[test]
-fn the_task_is_registered_and_arms_its_cadence() {
+fn the_task_is_registered_and_declares_no_period() {
     let row = tasks::all().find(|t| t.name == NAME).expect("the row is in tasks::all()");
     assert_eq!(row.stream(), STREAM);
     assert!(row.keys.iter().flat_map(|k| k.iter()).any(|k| *k == CADENCE_KEY), "the cadence is pinned config");
     let mut r = TaskRig::new(1, handler().registration()).unwrap();
     let (_, stream, kind) = (row.boot)();
     r.tick(stream, kind).unwrap();
-    assert_eq!(r.engine().next_timer_at(), Some(CADENCE_MS));
+    assert!(row.period.is_none(), "only a forge or remote poll keeps a period");
 }
 
 #[test_id(tfapwjf)]
@@ -60,8 +60,8 @@ fn a_tick_with_a_pending_closeout_asks_for_one_drain() {
 #[test_id(t2pzbek)]
 #[test]
 fn an_unreadable_or_halted_world_drains_nothing() {
-    assert_eq!(decide(&Snapshot { halted: false, pending: Err("down".into()) }), Decision::Skip("unreadable".into()));
-    assert_eq!(decide(&Snapshot { halted: true, pending: Ok(3) }), Decision::Skip("halted".into()));
+    assert_eq!(decide(&Snapshot { halted: false, pending: Err("down".into()), rev: String::new() }), Decision::Skip("unreadable".into()));
+    assert_eq!(decide(&Snapshot { halted: true, pending: Ok(3), rev: String::new() }), Decision::Skip("halted".into()));
     assert!(rig(Err("down".into())).requested().iter().all(|q| q.name != DRAIN));
 }
 

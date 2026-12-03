@@ -56,16 +56,16 @@ fn skipped(d: &Decision) -> Option<&str> {
     }
 }
 
-#[test_id(thos2dd)]
+#[test_id(tjrfu2j)]
 #[test]
-fn t1_the_task_is_registered_boots_and_arms_its_cadence() {
+fn t1_the_task_is_registered_boots_and_declares_no_period() {
     let row = tasks::all().find(|t| t.name == NAME).unwrap_or_else(|| panic!("{NAME} is not in tasks::all()"));
     assert_eq!(row.stream(), STREAM);
     assert!(row.keys.iter().flat_map(|k| k.iter()).any(|k| *k == CADENCE_KEY), "the cadence is pinned config");
     let mut r = TaskRig::new(1, handler().registration()).unwrap();
     let (_, stream, kind) = (row.boot)();
     r.tick(stream, kind).unwrap();
-    assert_eq!(r.engine().next_timer_at(), Some(CADENCE_MS));
+    assert!(row.period.is_none(), "only a forge or remote poll keeps a period");
 }
 
 #[test_id(tjium39)]

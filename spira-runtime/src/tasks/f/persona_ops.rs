@@ -14,15 +14,15 @@
 //!
 //! # Tick
 //!
-//! Every 5 min (`SPIRA_RUNTIME_PERSONA_OPS_SECS`), re-armed on the last pass's completion. Also
-//! woken by `watch.tower` emitting its snapshot. Single-flight: a tick in any state but
+//! On a change to `ops-sweep-prompt.txt`, the ops rune, `world.halted`, `world.draining` or the
+//! capacity pause; at the pause's end; at once when a pass ends; and `SPIRA_RUNTIME_PERSONA_OPS_SECS`
+//! after a pass that failed to start a session. Single-flight: a tick in any state but
 //! [`State::Idle`] is refused naming the state. Incident claims come through `sentinel.call`.
 //!
 //! # Observe
 //!
 //! `persona.ops.observe` returns a [`Snapshot`]: `halted` (the world's halt), `rune_present`
-//! (`runes/ops.rune`), `prompt_head` and `prompt` (read from `watch.tower`'s last emitted
-//! snapshot, not the file), `live` and `max` (`live` from the scheduler's own unit table, S6
+//! (`runes/ops.rune`), `prompt_head` and `prompt` (the file `watch.tower` writes), `live` and `max` (`live` from the scheduler's own unit table, S6
 //! `unit.facts`; `RUNE_SINGLE_FLIGHT`), `draining` (`world.draining`) and `pause` (the capacity
 //! pause: open, paused, or unknown, which fails closed).
 //!
@@ -101,7 +101,7 @@ pub const LEDGER: &str = "persona.ops.ledger";
 pub const CLEANUP: &str = "persona.ops.cleanup";
 pub const EFFECTS: &[&str] = &[OBSERVE, INTAKE_INSTALL, BRIEF, UNIT_START, UNIT_STOP, LEDGER, CLEANUP, WATCH_PUBLISH];
 
-/// Consecutive harness-reds with one failing line before it is held on the topic.
+/// Cadences of harness-reds with one failing line before it is held on the topic.
 pub const RED_ASK_AT: u32 = 3;
 
 pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_PERSONA_OPS_SECS";
@@ -165,6 +165,9 @@ pub struct Carry {
     /// Consecutive harness-reds whose failing line is `red_why`.
     pub red: u32,
     pub red_why: Option<String>,
+    /// When the first red of the run with this line came.
+    #[serde(default)]
+    pub red_since: Option<u64>,
     /// The head of the snapshot this run is for.
     #[serde(default)]
     pub head: Option<String>,
@@ -247,7 +250,7 @@ fn ledger(carry: &Carry, what: &str, detail: &str, rc: Option<i32>) -> EffectSpe
 
 /// The carry of an attempt that ended without a session: the red count outlives it.
 fn fresh(carry: &Carry, state: State) -> Carry {
-    Carry { state, red: carry.red, red_why: carry.red_why.clone(), swept_head: carry.swept_head.clone(), ..Carry::default() }
+    Carry { state, red: carry.red, red_why: carry.red_why.clone(), red_since: carry.red_since, swept_head: carry.swept_head.clone(), ..Carry::default() }
 }
 
 /// A sweep that failed before its session started: the ledger line carrying why, the brief
@@ -261,9 +264,10 @@ fn harness_red(carry: &Carry, state: State, error: &str) -> (Carry, Vec<EffectSp
     (Carry { state, red, red_why: Some(why), ..carry.clone() }, acts)
 }
 
-/// What the topic holds: the reds, once enough have come running.
-fn standing(watch: &Watched, next: &Carry) -> Vec<Standing> {
-    let why = next.red_why.as_deref().filter(|_| next.red >= RED_ASK_AT);
+/// What the topic holds: the reds, once the first came `RED_ASK_AT - 1` cadences ago. A carry from before `red_since` counts its reds.
+fn standing(watch: &Watched, next: &Carry, now: u64, interval_ms: u64) -> Vec<Standing> {
+    let long_enough = next.red_since.map_or(next.red >= RED_ASK_AT, |since| now.saturating_sub(since) >= u64::from(RED_ASK_AT - 1) * interval_ms);
+    let why = next.red_why.as_deref().filter(|_| next.red > 0 && long_enough);
     why.map(|why| watch.kept(why, "all", || red_line(why))).into_iter().collect()
 }
 
@@ -374,6 +378,30 @@ pub fn carry_of(view: &Projection) -> Carry {
     body.and_then(|b| serde_json::from_str(&b).ok()).unwrap_or_default()
 }
 
+/// What a sweep decides from: the prompt `watch.tower` writes, the rune, the halt and drain
+/// markers, and the capacity pause.
+pub fn files(s: &crate::Settings) -> Vec<PathBuf> {
+    let run = &s.world.run_dir;
+    let mut files = vec![run.join("ops-sweep-prompt.txt"), run.join("world.halted"), run.join("world.draining"), run.join("capacity-pause")];
+    files.extend(spira_config::resolve::locate_home_for_process().ok().map(|home| home.join("runes").join(format!("{RUNE}.rune"))));
+    files
+}
+
+/// When the pass that just ended wants another: the pause's end after a refusal for it, a cadence
+/// after a failed attempt, and at once after a session ended, whose count of live sessions moved.
+pub fn due(carry: &Carry, next: &Carry, input: &Input, now_ms: u64, interval_ms: u64) -> Option<u64> {
+    match (carry.state, next.state, input) {
+        (State::Observing, State::Idle, Input::Observed(snap)) if snap.live < snap.max && !snap.draining && !snap.halted && snap.rune_present && snap.prompt_head.trim() != NOMINAL && carry.swept_head.as_deref() != Some(snap.prompt_head.trim()) => match snap.pause {
+            Pause::Paused { left_s } => Some(now_ms + left_s * 1000),
+            Pause::Unknown => Some(now_ms + interval_ms),
+            Pause::Open => None,
+        },
+        (State::Briefing, State::Idle, _) => Some(now_ms + interval_ms),
+        (State::Recording, State::Idle, _) => Some(now_ms + if next.red > 0 { interval_ms } else { 0 }),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PersonaOps {
     pub interval_ms: u64,
@@ -422,7 +450,7 @@ impl PersonaOps {
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("state"), runtime::rows::Part::Field("run_id"), runtime::rows::Part::Field("name"), runtime::rows::Part::Field("started_at"), runtime::rows::Part::Field("red"), runtime::rows::Part::Field("red_why"), runtime::rows::Part::Field("head"), runtime::rows::Part::Field("swept_head"), runtime::rows::Part::Field("watch")];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("state"), runtime::rows::Part::Field("run_id"), runtime::rows::Part::Field("name"), runtime::rows::Part::Field("started_at"), runtime::rows::Part::Field("red"), runtime::rows::Part::Field("red_why"), runtime::rows::Part::Field("red_since"), runtime::rows::Part::Field("head"), runtime::rows::Part::Field("swept_head"), runtime::rows::Part::Field("watch")];
 
 impl Handler for PersonaOps {
     fn interests(&self) -> &[EventKindTag] {
@@ -442,11 +470,12 @@ impl Handler for PersonaOps {
             (Input::Observed(_), State::Idle) => with(&persisted, State::Observing),
             _ => persisted.clone(),
         };
-        let mut out = match decide(&carry, &input) {
+        let out = match decide(&carry, &input) {
             Ok((mut next, mut acts)) => {
                 // `decide` builds some carries from nothing; the topics outlive them.
                 next.watch = carry.watch.clone();
-                let held = standing(&carry.watch, &next);
+                next.red_since = if next.red == 0 { None } else if next.red_why != carry.red_why { Some(ev.at) } else { next.red_since.or(Some(ev.at)) };
+                let held = if (next.red, &next.red_why) == (carry.red, &carry.red_why) { carry.watch.held.clone() } else { standing(&carry.watch, &next, ev.at, self.interval_ms) };
                 acts.extend(next.watch.pass(NAME, held, ev.at));
                 if next.state == State::Preparing && next.run_id.is_none() {
                     next.run_id = Some(format!("r{}", ev.at));
@@ -463,6 +492,7 @@ impl Handler for PersonaOps {
                 if next.state == State::Running && carry.state == State::Starting {
                     out.push(Command::Timer { at: ev.at + RUN_DEADLINE_MS, kind: EventKind::new(DEADLINE, "") });
                 }
+                out.extend(due(&carry, &next, &input, ev.at, self.interval_ms).map(|at| Command::Due { at }));
                 out
             }
             Err(refusal) => {
@@ -470,9 +500,6 @@ impl Handler for PersonaOps {
                 vec![]
             }
         };
-        if input == Input::Tick {
-            out.push(Command::Timer { at: ev.at + self.interval_ms, kind: EventKind::new(TICK, "") });
-        }
         out
     }
 }
@@ -663,7 +690,8 @@ mod tests {
         let world = Snapshot { halted: false, rune_present: true, prompt_head: "SWEEP:x".into(), prompt: String::new(), live: 0, max: 1, draining: false, pause: Pause::Open };
         let world = serde_json::to_string(&world).unwrap();
         let task = PersonaOps { interval_ms: 1000, config: BTreeMap::new() };
-        let mut rig = runtime::taskrig::TaskRig::new(1, task.registration()).unwrap()
+        let row = crate::tasks::f::TASKS.iter().find(|t| t.name == NAME).unwrap();
+        let mut rig = runtime::taskrig::TaskRig::new(1, crate::waking(row, &crate::settings::fixture(), task.registration())).unwrap().with_sweep()
             .double(OBSERVE, move |_| Ok(world.clone()))
             .double(INTAKE_INSTALL, |_| Ok(String::new()))
             .double(BRIEF, |_| Err("no rune".into()))
@@ -685,6 +713,6 @@ mod tests {
     #[test]
     fn reds_counted_before_the_topics_are_still_published() {
         let old = Carry { red: RED_ASK_AT + 4, red_why: Some("no rune".into()), ..Carry::default() };
-        assert!(standing(&old.watch, &old)[0].line.contains("no rune"));
+        assert!(standing(&old.watch, &old, 0, 1000)[0].line.contains("no rune"));
     }
 }

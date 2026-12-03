@@ -24,12 +24,13 @@ pub mod trigger_warden;
 pub static TASKS: &[Task] = &[
     Task {
         name: intake_gh::NAME,
-        reads: Reads::Only(&["planning/"]),
+        reads: Reads::Only(&["planning/", "lifecycle/"]),
         plane: runtime::Plane::Work,
         signal: &[],
         boot: intake_gh::IntakeGh::boot,
         cadence_ms: |s| cadence(s, intake_gh::CADENCE_KEY),
         files: |_| vec![], units: |_| vec![],
+        // forge poll: GitHub pushes nothing this task can wait on
         period: Some(|s| cadence(s, intake_gh::CADENCE_KEY)),
         effects: intake_gh::EFFECTS,
         runners: &[
@@ -52,8 +53,8 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: intake_gh_closeout::IntakeGhCloseout::boot,
         cadence_ms: |s| cadence(s, intake_gh_closeout::CADENCE_KEY),
-        files: |_| vec![], units: |_| vec![],
-        period: Some(|s| cadence(s, intake_gh_closeout::CADENCE_KEY)),
+        files: intake_gh_closeout::files, units: |_| vec![],
+        period: None,
         effects: intake_gh_closeout::EFFECTS,
         runners: &[(intake_gh_closeout::OBSERVE, intake_gh_closeout::run_observe), (intake_gh_closeout::DRAIN, intake_gh_closeout::run_drain)],
         keys: &[intake_gh_closeout::KEYS],
@@ -80,8 +81,8 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: persona_ops::PersonaOps::boot,
         cadence_ms: |s| cadence(s, persona_ops::CADENCE_KEY),
-        files: |_| vec![], units: |_| vec![],
-        period: Some(|s| cadence(s, persona_ops::CADENCE_KEY)),
+        files: persona_ops::files, units: |_| vec![],
+        period: None,
         effects: persona_ops::EFFECTS,
         runners: &[
             (persona_ops::OBSERVE, persona_ops::run_observe),
@@ -95,13 +96,13 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: trigger_groom::NAME,
-        reads: Reads::None,
+        reads: Reads::Only(&["planning/", "lifecycle/"]),
         plane: runtime::Plane::Work,
         signal: &[],
         boot: trigger_groom::TriggerGroom::boot,
         cadence_ms: |s| cadence(s, trigger_groom::CADENCE_KEY),
-        files: |_| vec![], units: |_| vec![],
-        period: Some(|s| cadence(s, trigger_groom::CADENCE_KEY)),
+        files: trigger_groom::files, units: |_| vec![],
+        period: None,
         effects: trigger_groom::EFFECTS,
         runners: &[
             (trigger_groom::OBSERVE, trigger_groom::run_observe),
@@ -112,13 +113,13 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: trigger_warden::NAME,
-        reads: Reads::None,
+        reads: Reads::Only(&["planning/", "lifecycle/"]),
         plane: runtime::Plane::Work,
         signal: &[],
         boot: trigger_warden::TriggerWarden::boot,
         cadence_ms: |s| cadence(s, trigger_warden::CADENCE_KEY),
-        files: |_| vec![], units: |_| vec![],
-        period: Some(|s| cadence(s, trigger_warden::CADENCE_KEY)),
+        files: trigger_warden::files, units: |_| vec![],
+        period: None,
         effects: trigger_warden::EFFECTS,
         runners: &[
             (trigger_warden::OBSERVE, trigger_warden::run_observe),
@@ -129,13 +130,13 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: trigger_mimir::NAME,
-        reads: Reads::Only(&["planning/"]),
+        reads: Reads::Only(&["planning/", "lifecycle/"]),
         plane: runtime::Plane::Work,
         signal: &[],
         boot: trigger_mimir::TriggerMimir::boot,
         cadence_ms: |s| cadence(s, trigger_mimir::CADENCE_KEY),
-        files: |_| vec![], units: |_| vec![],
-        period: Some(|s| cadence(s, trigger_mimir::CADENCE_KEY)),
+        files: trigger_mimir::files, units: |_| vec![],
+        period: None,
         effects: trigger_mimir::EFFECTS,
         runners: &[
             (trigger_mimir::OBSERVE, trigger_mimir::run_observe),
@@ -152,6 +153,7 @@ pub static TASKS: &[Task] = &[
         boot: intake_filings::IntakeFilings::boot,
         cadence_ms: |s| cadence(s, intake_filings::CADENCE_KEY),
         files: |_| vec![], units: |_| vec![],
+        // remote poll: the outboxes are on other hosts, read over ssh
         period: Some(|s| cadence(s, intake_filings::CADENCE_KEY)),
         effects: intake_filings::EFFECTS,
         runners: &[
@@ -170,7 +172,8 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: intake_kit_bump::IntakeKitBump::boot,
         cadence_ms: |s| cadence(s, intake_kit_bump::CADENCE_KEY),
-        files: |_| vec![], units: |_| vec![],
+        files: super::land_ref_files, units: |_| vec![],
+        // remote poll: the crates index is read over HTTP
         period: Some(|s| cadence(s, intake_kit_bump::CADENCE_KEY)),
         effects: intake_kit_bump::EFFECTS,
         runners: &[
@@ -188,8 +191,8 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: persona_archivist::PersonaArchivist::boot,
         cadence_ms: |s| cadence(s, persona_archivist::CADENCE_KEY),
-        files: |_| vec![], units: |_| vec![],
-        period: Some(|s| cadence(s, persona_archivist::CADENCE_KEY)),
+        files: persona_archivist::files, units: |_| vec![],
+        period: None,
         effects: persona_archivist::EFFECTS,
         runners: &[
             (persona_archivist::OBSERVE, persona_archivist::run_observe),

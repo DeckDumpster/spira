@@ -302,7 +302,7 @@ pub fn already_acked(view: &Projection, stream: &StreamKey, spec: &EffectSpec) -
 
 /// The carry once the apply `spec` answered `ev`: applied on success, and otherwise alarmed with
 /// the failure and left to be asked for again.
-fn apply_answered(carry: &Carry, spec: &EffectSpec, ev: &Event) -> Vec<Command> {
+fn apply_answered(carry: &Carry, spec: &EffectSpec, ev: &Event, retry_ms: u64) -> Vec<Command> {
     let at = &spec.key;
     let mut next = carry.clone();
     next.inflight.remove(at);
@@ -324,7 +324,9 @@ fn apply_answered(carry: &Carry, spec: &EffectSpec, ev: &Event) -> Vec<Command> 
     alarm(&mut next, &mut raised, at, &format!("the {what} failed: {why}"));
     let held = standing(&carry.watch, &next, &raised);
     let publish = next.watch.pass(NAME, held, ev.at);
-    commands(carry, &next, STATE, publish.into_iter().collect())
+    let mut out = commands(carry, &next, STATE, publish.into_iter().collect());
+    out.push(Command::Due { at: ev.at + retry_ms });
+    out
 }
 
 /// What the observe is handed: the pinned config, the filings it need not read (applied), and the carried beads whose openness it reads.
@@ -432,8 +434,11 @@ impl Handler for IntakeFilings {
         let outcome = [EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT].contains(&ev.kind.tag.as_str());
         if ev.stream.0 == STREAM && outcome {
             if let Some(spec) = answered_spec(view, ev).filter(|s| s.name == FILE || s.name == APPEND) {
-                return apply_answered(&carried::<Carry>(view, &ev.stream, STATE), &spec, ev);
+                return apply_answered(&carried::<Carry>(view, &ev.stream, STATE), &spec, ev, self.interval_ms);
             }
+        }
+        if ev.stream.0 == STREAM && matches!(ev.kind.tag.as_str(), EFFECT_FAILED | EFFECT_TIMED_OUT) && answered_spec(view, ev).is_some_and(|s| s.name == ACK) {
+            return vec![Command::Due { at: ev.at + self.interval_ms }];
         }
         if ev.stream.0 == STREAM {
             if let Some(again) = watch_topics::again(view, ev, &carried::<Carry>(view, &ev.stream, STATE).watch.published) {

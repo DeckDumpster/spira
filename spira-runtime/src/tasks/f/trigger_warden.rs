@@ -4,8 +4,8 @@
 //!
 //! # Tick
 //!
-//! Every 2 h (`SPIRA_RUNTIME_TRIGGER_WARDEN_SECS`); the unit's first run is at boot+20 min, which
-//! a `Task` row cannot express (the boot tick probes at once and arms one cadence on).
+//! On a change under `planning/` or `lifecycle/` or to `world.halted`, and `SPIRA_RUNTIME_TRIGGER_WARDEN_SECS`
+//! (2 h) after the last sweep's close: a sweep closed sooner is a cooldown, not a reason to file.
 //! Single-flight replaces the `flock`. While the world is halted nothing acts. The script's retry
 //! loop goes: a failed count is a skip and the next tick retries; a failed write is retried by the
 //! effect runner with S3 backoff. No effect sleeps.
@@ -27,7 +27,7 @@
 //! | Effect | Class | Deadline | Idempotency key | Refuses |
 //! |---|---|---|---|---|
 //! | `trigger.warden.observe` (probe) | store | 30 s | tick id | — |
-//! | `trigger.warden.file` | store | 600 s | `warden-sweep/<2h period index>` | a re-count showing an open sweep ([`may_file`]) |
+//! | `trigger.warden.file` | store | 600 s | `warden-sweep/<last sweep's close>` | a re-count showing an open sweep ([`may_file`]) |
 //!
 //! The bead and its lifecycle row are written in one call: title [`TITLE`], type `task`,
 //! priority 3, labels `<scope>,<warden label>,delivers:note:<SPIRA_RUN>/warden.log`, description
@@ -80,6 +80,45 @@ const CYCLE: Cycle = Cycle { stream: STREAM, tick: TICK, observe: OBSERVE, deadl
 pub struct Snapshot {
     pub halted: bool,
     pub open_sweeps: Result<u64, String>,
+    /// Epoch seconds the newest closed sweep closed at; 0 when none is known.
+    #[serde(default)]
+    pub last_close: u64,
+    /// Epoch seconds when the snapshot was read.
+    #[serde(default)]
+    pub now: u64,
+}
+
+/// The seconds `SPIRA_RUNTIME_TRIGGER_WARDEN_SECS` gives between a sweep's close and the next filing.
+fn cooldown_s(config: &BTreeMap<String, String>) -> u64 {
+    config.get(CADENCE_KEY).and_then(|v| v.trim().parse().ok()).unwrap_or(0)
+}
+
+/// The seconds left of the last sweep's cooldown, or `None` when it has ended or no sweep closed.
+fn cooldown_left_s(snap: &Snapshot, config: &BTreeMap<String, String>) -> Option<u64> {
+    (snap.last_close > 0).then(|| (snap.last_close + cooldown_s(config)).saturating_sub(snap.now)).filter(|left| *left > 0)
+}
+
+/// The moment the cooldown ends, on the clock `now_ms` reads.
+pub fn due(snap: &Snapshot, config: &BTreeMap<String, String>, now_ms: u64) -> Option<u64> {
+    cooldown_left_s(snap, config).map(|left| now_ms + left * 1000)
+}
+
+/// The idempotency key of a filing made after the sweep that closed at `last_close`.
+pub fn filing_key(last_close: u64) -> String {
+    format!("warden-sweep/{last_close}")
+}
+
+/// The files the decision reads: the halt.
+pub fn files(s: &crate::Settings) -> Vec<std::path::PathBuf> {
+    vec![s.world.run_dir.join("world.halted")]
+}
+
+/// When the newest bead under `labels` closed, from the store's own `closed_at`.
+fn last_close(lc: &LcClient, labels: &str) -> u64 {
+    let Ok(listed) = lc.call(&["content", "list", "--all", "--limit", "0", "--label", labels, "--json"]) else { return 0 };
+    let text = listed.out.find('[').map_or("", |i| &listed.out[i..]);
+    let Ok(serde_json::Value::Array(rows)) = serde_json::from_str::<serde_json::Value>(text) else { return 0 };
+    rows.iter().filter(|_| listed.code == 0).filter_map(|r| r.get("closed_at")?.as_str()).filter_map(reconciler_engine::clock::epoch_of_iso).max().unwrap_or(0)
 }
 
 pub use super::trigger_groom::Step;
@@ -108,6 +147,7 @@ pub fn decide(snap: &Snapshot, config: &BTreeMap<String, String>) -> Decision {
     match snap.open_sweeps {
         Err(_) => Decision::Skip("unreadable".into()),
         Ok(n) if n > 0 => Decision::Skip("open".into()),
+        Ok(_) if cooldown_left_s(snap, config).is_some() => Decision::Skip("cooldown".into()),
         Ok(_) => {
             let run = config.get("SPIRA_RUN").cloned().unwrap_or_default();
             let mut labels: Vec<String> = dedup_labels(config, "SPIRA_WARDEN_LABEL").split(',').filter(|l| !l.is_empty()).map(str::to_string).collect();
@@ -121,7 +161,8 @@ pub fn decide(snap: &Snapshot, config: &BTreeMap<String, String>) -> Decision {
 pub fn run_observe(e: &crate::Effects, _key: &str, s: &EffectSpec) -> Result<String, String> {
     let config = config_of(s)?;
     let lc = LcClient::socket(&e.world.lc_socket).within(std::time::Duration::from_millis(OBSERVE_DEADLINE_MS));
-    let snap = Snapshot { halted: halted(e), open_sweeps: mimir_trigger::observe::open_trigger_count_on(&lc, &dedup_labels(&config, "SPIRA_WARDEN_LABEL")) };
+    let labels = dedup_labels(&config, "SPIRA_WARDEN_LABEL");
+    let snap = Snapshot { halted: halted(e), open_sweeps: mimir_trigger::observe::open_trigger_count_on(&lc, &labels), last_close: last_close(&lc, &labels), now: spira_config::vtime::now_epoch() };
     serde_json::to_string(&snap).map_err(|e| e.to_string())
 }
 
@@ -156,15 +197,15 @@ impl Handler for TriggerWarden {
     }
 
     fn handle(&self, ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
-        CYCLE.handle(self.interval_ms, view, ev, || config_input(&self.config), |body| {
+        CYCLE.handle_due(self.interval_ms, view, ev, || config_input(&self.config), |body| {
             let Ok(snap) = serde_json::from_str::<Snapshot>(body) else { return vec![] };
             match decide(&snap, &self.config) {
                 Decision::Skip(why) => {
                     ctx.event().set("warden.skip", why.as_str());
                     vec![]
                 }
-                Decision::File(bead) => vec![file_effect(FILE, format!("warden-sweep/{}", ev.at / self.interval_ms.max(1)), bead, dedup_labels(&self.config, "SPIRA_WARDEN_LABEL"), FILE_DEADLINE_MS)],
+                Decision::File(bead) => vec![file_effect(FILE, filing_key(snap.last_close), bead, dedup_labels(&self.config, "SPIRA_WARDEN_LABEL"), FILE_DEADLINE_MS)],
             }
-        })
+        }, |body| serde_json::from_str::<Snapshot>(body).ok().and_then(|snap| due(&snap, &self.config, ev.at)))
     }
 }

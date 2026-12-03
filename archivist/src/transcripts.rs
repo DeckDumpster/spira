@@ -64,6 +64,11 @@ pub fn live_transcripts(projects: &Path, run: &Path, idle_secs: i64, now: i64) -
     out
 }
 
+/// When the first live transcript stops being live: the least `mtime + idle_secs` among them.
+pub fn idle_ends_at(projects: &Path, run: &Path, idle_secs: i64, now: i64) -> Option<i64> {
+    live_transcripts(projects, run, idle_secs, now).iter().filter_map(|(_, tp)| mtime_secs(tp)).map(|mt| mt + idle_secs).min()
+}
+
 /// The transcript of session `sid`, live or not — the forced `now` path sweeps a session
 /// the idle window has already passed over.
 pub fn find_transcript(projects: &Path, sid: &str) -> Option<PathBuf> {
