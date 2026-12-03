@@ -612,10 +612,12 @@ impl Handler for SubmissionProvision {
         let Some(spec) = crate::watchers::answered_spec(view, ev) else { return vec![] };
         let ok = ev.kind.tag == EFFECT_SUCCEEDED;
         let mut standing = None;
+        let mut renew_in_days = None;
         let (mut next, mut acts) = match (carry.state, spec.name.as_str()) {
             (_, OBSERVE) if ok => match serde_json::from_str::<Snapshot>(&ev.kind.body) {
                 Ok(snap) => {
                     standing = Some(observed_standing(&carry.watch, &snap));
+                    renew_in_days = days_until_renewal(&snap);
                     decide(&carry, &snap)
                 }
                 Err(_) => return vec![],
@@ -643,8 +645,19 @@ impl Handler for SubmissionProvision {
         if let Some(held) = standing {
             acts.extend(next.watch.pass(NAME, held, ev.at).map(Act::from));
         }
-        kit::commands(&SHAPE, ACTS, EMITS, &carry, &next, acts)
+        let mut out = kit::commands(&SHAPE, ACTS, EMITS, &carry, &next, acts);
+        out.extend(renew_in_days.map(|days| Command::Due { at: ev.at + days * DAY_MS }));
+        out
     }
+}
+
+pub const DAY_MS: u64 = 86_400_000;
+
+/// Whole days until the certificate falls due for renewal; `None` when there is none or it is due already.
+fn days_until_renewal(snap: &Snapshot) -> Option<u64> {
+    let days = i64::from(snap.cert_days?);
+    let due = |left: i64| spira_submission::provision::renew_due(true, Some(left));
+    (!due(days)).then(|| (1..=days).find(|n| due(days - n)).unwrap_or(days) as u64)
 }
 
 #[cfg(test)]
@@ -657,7 +670,7 @@ mod tests {
         let task = SubmissionProvision::new(BTreeMap::new());
         let world = serde_json::to_string(&Snapshot::default()).unwrap();
         let mut rig = watch_topics::fired(task.registration(), SubmissionProvision::boot(), OBSERVE, world);
-        rig.advance(86_400_000).unwrap();
+        rig.deliver(STREAM, EventKind::new(TICK, "")).unwrap();
         let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish: {:?}", watch_topics::asked(&rig)) };
         assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["all"]));
         assert_eq!(change.set["all"].text, TAILSCALE_DOWN);
@@ -678,11 +691,11 @@ mod tests {
             .double(PASSWORD_WRITE, |_| Ok(String::new()));
         let (_, stream, kind) = SubmissionProvision::boot();
         rig.tick(stream, kind).unwrap();
-        rig.advance(3 * 86_400_000).unwrap();
+        rig.deliver(STREAM, EventKind::new(TICK, "")).unwrap();
         let [set] = &watch_topics::asked(&rig)[..] else { panic!("one set: {:?}", watch_topics::asked(&rig)) };
         assert_eq!(set.set["all"].text, "enable HTTPS certificates");
         *world.lock().unwrap() = serde_json::to_string(&Snapshot { cert_days: Some(80), ..due }).unwrap();
-        rig.advance(86_400_000).unwrap();
+        rig.deliver(STREAM, EventKind::new(TICK, "")).unwrap();
         assert_eq!(watch_topics::asked(&rig).last().unwrap().clear, vec!["all".to_string()]);
     }
 }

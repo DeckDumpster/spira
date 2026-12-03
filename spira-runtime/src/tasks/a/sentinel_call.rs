@@ -1176,11 +1176,11 @@ mod tests {
         let (journal, clock) = (MemJournal::new(), VirtualClock::new(0));
         let mut e = Engine::open(journal.clone(), std::sync::Arc::new(clock.clone()), vec![SentinelCall::new(BTreeMap::new()).registration()], 1).unwrap();
         let (_, stream, tick) = SentinelCall::boot();
-        e.start(stream, tick);
         let mut judged = vec![];
         let mut pass = |e: &mut Engine| {
             let before = journal.commits().len();
             clock.advance(60_000);
+            e.start(stream, tick.clone());
             e.run_until_idle().unwrap();
             let observe = e.pending_effects().into_iter().find(|p| p.spec.name == OBSERVE).expect("the pass observes");
             let snap = Snapshot { now_ms: clock.now_ms(), ready_by_rune: [("builder".to_string(), Some(0))].into(), max_live: Some(4), ..Snapshot::default() };
