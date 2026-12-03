@@ -972,6 +972,10 @@ pub fn pr_tip(real: &hel::real::Real, input: &str) -> Result<String, String> {
 /// first when asked, then the leg (`hel reap-landed-branch`, the verified deletion) started
 /// as a transient unit named for `repo:br:tip`; it ends on that unit's `unit.ran`.
 pub fn send(real: &hel::real::Real, lc: &spira_store::lc_call::LcClient, units: Option<&dyn runtime::units::Units>, p: &Pinned, release: &str, input: &str) -> Result<String, String> {
+    hel::reap::with_actor(&format!("spira-runtime {SEND}"), || send_unnamed(real, lc, units, p, release, input))
+}
+
+fn send_unnamed(real: &hel::real::Real, lc: &spira_store::lc_call::LcClient, units: Option<&dyn runtime::units::Units>, p: &Pinned, release: &str, input: &str) -> Result<String, String> {
     use hel::ports::World;
     let units = units.ok_or("no unit manager configured")?;
     let s: Send = serde_json::from_str(input).map_err(|e| e.to_string())?;
@@ -1056,6 +1060,10 @@ pub fn archive(real: &hel::real::Real, input: &str) -> Result<String, String> {
 /// The runner of [`FREE_WORKTREE`] and [`ORPHAN_WORKTREE`]: `reap::destroy_worktree` through
 /// the hel world (fence, witnesses, salvage); answers with the job key.
 pub fn destroy_worktree(real: &hel::real::Real, kind: &str, input: &str) -> Result<String, String> {
+    hel::reap::with_actor(&format!("spira-runtime {kind}"), || destroy_worktree_unnamed(real, kind, input))
+}
+
+fn destroy_worktree_unnamed(real: &hel::real::Real, kind: &str, input: &str) -> Result<String, String> {
     use hel::ports::World;
     let t: Target = serde_json::from_str(input).map_err(|e| e.to_string())?;
     let root = root_of(real, &t.repo)?;
@@ -1075,6 +1083,10 @@ pub fn destroy_worktree(real: &hel::real::Real, kind: &str, input: &str) -> Resu
 
 /// The runner of [`PRUNE`]: `git worktree prune` on one repository.
 pub fn prune(real: &hel::real::Real, input: &str) -> Result<String, String> {
+    hel::reap::with_actor(&format!("spira-runtime {PRUNE}"), || prune_unnamed(real, input))
+}
+
+fn prune_unnamed(real: &hel::real::Real, input: &str) -> Result<String, String> {
     use hel::ports::World;
     let t: Target = serde_json::from_str(input).map_err(|e| e.to_string())?;
     let root = root_of(real, &t.repo)?;

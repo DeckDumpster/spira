@@ -143,3 +143,40 @@ fn an_idle_pass_reads_no_proc_and_a_lease_keeps_its_tree() {
     assert_eq!(verdict("sp-leased"), hel::stale::Verdict::Keep);
     assert!(matches!(verdict("sp-slept"), hel::stale::Verdict::Idle(_)));
 }
+
+struct NoRows;
+
+impl spira_store::lc_call::Transport for NoRows {
+    fn exchange(&self, _argv: &[String], _stdin: Option<&str>, _d: std::time::Duration) -> Result<spira_store::lc_call::Reply, String> {
+        Ok(spira_store::lc_call::Reply { code: 1, out: String::new(), err: String::new(), read_ended: false })
+    }
+}
+
+
+#[test_id(tj3096h)]
+#[test]
+fn a_removal_by_the_runner_names_the_effect_in_both_reap_log_lines() {
+    let dir = testkit::TempDir::new("reap-stale-actor");
+    let run = dir.join("run");
+    let root = dir.join("repo");
+    std::fs::create_dir_all(&root).unwrap();
+    let git = |cwd: &std::path::Path, args: &[&str]| {
+        let o = std::process::Command::new("git").arg("-C").arg(cwd).args(args).env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@t").env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@t").output().unwrap();
+        assert!(o.status.success(), "{args:?}");
+    };
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["commit", "-q", "--allow-empty", "-m", "x"]);
+    let tree = run.join("worktree").join("sp-gone");
+    std::fs::create_dir_all(tree.parent().unwrap()).unwrap();
+    git(&root, &["worktree", "add", "-q", "-b", "spira/sp-gone", tree.to_str().unwrap()]);
+    let lc = spira_store::lc_call::LcClient::over(std::sync::Arc::new(NoRows), true);
+    let real = hel::real::Real::minimal(dir.path().to_path_buf(), run.clone(), None).with_lc(lc);
+    let input = serde_json::json!({"id": "sp-gone", "path": tree, "root": root, "why": "test"}).to_string();
+    task::destroy(&real, &input).unwrap();
+    let log = std::fs::read_to_string(real.reaplog_path()).unwrap();
+    let by = "[by spira-runtime hel.reap_stale.destroy_worktree]";
+    for verb in ["REMOVING", "REMOVED"] {
+        let line = log.lines().find(|l| l.contains(verb)).unwrap_or_else(|| panic!("no {verb} line in {log}"));
+        assert!(line.ends_with(by), "{line}");
+    }
+}

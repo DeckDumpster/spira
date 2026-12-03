@@ -315,13 +315,17 @@ pub fn observe(real: &hel::real::Real, lc: &spira_store::lc_call::LcClient) -> R
 
 /// The runner of [`DESTROY_WORKTREE`]: `reap::destroy_worktree` on `<run>/worktree/<name>`.
 pub fn destroy(real: &hel::real::Real, input: &str) -> Result<String, String> {
+    hel::reap::with_actor(&format!("spira-runtime {DESTROY_WORKTREE}"), || destroy_unnamed(real, input))
+}
+
+fn destroy_unnamed(real: &hel::real::Real, input: &str) -> Result<String, String> {
     use hel::ports::World;
     let mut d: super::hel_reap_stale::Destroy = serde_json::from_str(input).map_err(|e| e.to_string())?;
     if d.id.is_empty() || d.id.contains('/') || d.id.starts_with('.') {
         return Err(format!("{:?} is not an entry name — refusing", d.id));
     }
     d.path = real.worktrees().join(&d.id).display().to_string();
-    super::hel_reap_stale::destroy(real, &serde_json::to_string(&d).map_err(|e| e.to_string())?)
+    super::hel_reap_stale::destroy_unnamed(real, &serde_json::to_string(&d).map_err(|e| e.to_string())?)
 }
 
 /// The runner of [`REMOVE_SCRATCH`]: a non-git entry directly under the worktree root.
@@ -345,6 +349,10 @@ pub fn remove_scratch(real: &hel::real::Real, name: &str) -> Result<String, Stri
 
 /// The runner of [`PRUNE`]: `git worktree prune` on one repository.
 pub fn prune(real: &hel::real::Real, root: &str) -> Result<String, String> {
+    hel::reap::with_actor(&format!("spira-runtime {PRUNE}"), || prune_unnamed(real, root))
+}
+
+fn prune_unnamed(real: &hel::real::Real, root: &str) -> Result<String, String> {
     use hel::ports::World;
     real.prune(std::path::Path::new(root.trim()));
     Ok(format!("pruned {root}"))

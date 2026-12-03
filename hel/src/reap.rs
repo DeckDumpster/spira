@@ -52,7 +52,7 @@ pub fn utc_now() -> String {
 /// it). Walks the ancestor chain up to 6 levels; the interesting name is rarely the
 /// immediate one (`hel.sh` tells you nothing, `test-repo.sh -> hel.sh` tells you
 /// everything).
-pub fn spira_caller() -> String {
+pub fn spira_caller() -> Option<String> {
     let mut out: Vec<String> = Vec::new();
     let mut pid = std::process::id();
     for _ in 0..6 {
@@ -75,13 +75,38 @@ pub fn spira_caller() -> String {
         pid = ppid;
     }
     if out.is_empty() {
-        "unknown".to_string()
+        None
     } else {
         // Names were collected innermost-first; the shell built the chain outermost-first
         // ("a -> b -> hel.seam.sh"), so reverse.
         out.reverse();
-        out.join(" -> ")
+        Some(out.join(" -> "))
     }
+}
+
+thread_local! {
+    static ACTOR: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` with `name` as the actor every `reaplog` on this thread writes; the previous actor returns afterwards.
+pub fn with_actor<T>(name: &str, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<String>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ACTOR.with(|a| *a.borrow_mut() = self.0.take());
+        }
+    }
+    let _restore = Restore(ACTOR.with(|a| a.borrow_mut().replace(name.to_string())));
+    f()
+}
+
+/// The writer of a reap-log line: a caller-set actor, else the script chain, else the executable's file name.
+pub fn actor() -> String {
+    ACTOR
+        .with(|a| a.borrow().clone())
+        .or_else(spira_caller)
+        .or_else(|| std::env::current_exe().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())))
+        .unwrap_or_else(|| "hel".to_string())
 }
 
 /// lib.sh `spira_reaplog <verb> <id> <detail>`: one line, appended, never fatal.
@@ -89,7 +114,7 @@ pub fn reaplog(path: &Path, verb: &str, id: &str, detail: &str) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let line = format!("{} {:<9} {:<22} {} [by {}]\n", utc_now(), verb, id, detail, spira_caller());
+    let line = format!("{} {:<9} {:<22} {} [by {}]\n", utc_now(), verb, id, detail, actor());
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         let _ = f.write_all(line.as_bytes());
     }
@@ -860,7 +885,21 @@ mod tests {
         assert!(content.contains("REFUSED"), "{content}");
         assert!(content.contains("sp-x"), "{content}");
         assert!(content.contains("some detail"), "{content}");
-        assert!(content.contains("[by "), "{content}");
+        assert!(!content.contains("[by unknown]"), "{content}");
+        let exe = std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().into_owned();
+        assert!(content.trim_end().ends_with(&format!("[by {exe}]")), "{content}");
+    }
+
+    #[test_id(tlwlvjp)]
+    #[test]
+    fn a_set_actor_names_the_line() {
+        let path = tempdir().join("reap.log");
+        with_actor("spira-runtime hel.reap_stale.destroy_worktree", || reaplog(&path, "REMOVING", "sp-x", "d"));
+        reaplog(&path, "REMOVED", "sp-x", "d");
+        let content = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = content.lines().collect();
+        assert!(lines[0].ends_with("[by spira-runtime hel.reap_stale.destroy_worktree]"), "{content}");
+        assert!(!lines[1].contains("spira-runtime"), "{content}");
     }
 
     // ---- destroy_worktree ----------------------------------------------------------------

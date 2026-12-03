@@ -259,7 +259,7 @@ fn cmd_caller(args: Vec<String>) -> ExitCodeLike {
     if !args.is_empty() {
         return die("caller");
     }
-    println!("{}", reap::spira_caller());
+    println!("{}", reap::spira_caller().unwrap_or_else(|| "unknown".to_string()));
     0
 }
 
