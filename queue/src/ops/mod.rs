@@ -288,14 +288,17 @@ pub fn concierge_claimed(owner: &str, actor: &str) -> bool {
 /// queue_owner_refused: refused (message printed) when the batch is concierge-owned and
 /// the actor is not the concierge, unless SPIRA_QUEUE_OWNER_OVERRIDE=1.
 pub fn owner_refused(w: &World, owner: &str, actor: &str, label: &str) -> bool {
-    if w.env.var("SPIRA_QUEUE_OWNER_OVERRIDE").as_deref() == Some("1") {
-        return false;
-    }
-    if !concierge_claimed(owner, actor) {
+    if !claim_binds(w, owner, actor) {
         return false;
     }
     w.err(format!("{label}: refused — this batch is claimed by concierge; override with SPIRA_QUEUE_OWNER_OVERRIDE=1"));
     true
+}
+
+/// A Concierge claim that binds this actor, the override aside; prints nothing.
+pub fn claim_binds(w: &World, owner: &str, actor: &str) -> bool {
+    w.env.var("SPIRA_QUEUE_OWNER_OVERRIDE").as_deref() != Some("1")
+        && concierge_claimed(owner, actor)
 }
 
 /// The text a `--reason`/`--members` option named: argv, a file, or stdin.

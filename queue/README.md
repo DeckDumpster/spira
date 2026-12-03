@@ -481,7 +481,8 @@ repository has and then runs the transition that owns the target mode.
   bytes, no leading `-`, a fixed character set. One that fails is refused. Free text travels on stdin, or
   is flattened to one line of at most 200 bytes.
 - A batch that `concierge` has claimed is refused to every other actor: `eject`, `abandon` and the verdict
-  pass leave it alone unless `SPIRA_QUEUE_OWNER_OVERRIDE=1`.
+  pass leave it alone unless `SPIRA_QUEUE_OWNER_OVERRIDE=1`; the one exception is a batch whose PR has merged
+  or closed, which the verdict pass settles (lands or abandons) whoever claimed it.
 - The mode switches refuse while any bead is in delivery.
 - `hand-land` requires evidence for the exact tip and says whether it waits for the open round or voids it.
 
@@ -504,7 +505,7 @@ Messages are prefixed `queue <verb>:`; the prefix is the program's message style
 | `publish: refusing to open a publish PR for <head>` | no full-suite pass is recorded for the head | a green round on that tree, or `hand-land --evidence-full-suite` |
 | `<repo> has work in delivery` from `to-forge` or `to-local` | an open batch, or a bead in delivery | let it land or abandon it first |
 | `already disagree about <repo>` | the config document and the legacy repository map differ | reconcile them by hand |
-| `this batch is claimed by concierge` | another actor touched a claimed batch | `release`, or `SPIRA_QUEUE_OWNER_OVERRIDE=1` |
+| `this batch is claimed by concierge` | another actor touched a claimed batch whose PR is still open (a merged or closed PR is settled by the verdict pass regardless) | `release`, or `SPIRA_QUEUE_OWNER_OVERRIDE=1` |
 | `verdict <repo>: malformed batch record`, `unknown check status`, an `attributing-<pr>` file named | the pass cannot act on what it read | exit 1; settle by hand (`abandon`) |
 | exit 79 | a pass is already running on the batch | wait for it; `round status` shows it |
 | exit 4 | the pass had a build or infrastructure fault | read `<run>/rounds/<batch>.results/`; certify again |
