@@ -8,7 +8,6 @@ doctor/src/real.rs
 dwarf/src/worktree.rs
 gate/src/real.rs
 hel/src/git.rs
-hel/src/reap.rs
 install/src/bin/install.rs
 release/src/prune.rs
 round-vm/src/host.rs

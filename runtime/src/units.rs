@@ -771,7 +771,7 @@ pub fn stop_ended_pass_scopes(units: &dyn Units, repo: &str, round: &str) -> std
 const STOP_POLL_MS: u64 = 100;
 const STOP_POLLS: u32 = 300;
 
-fn is_live(state: UnitState) -> bool {
+pub fn is_live(state: UnitState) -> bool {
     matches!(state, UnitState::Active | UnitState::Activating | UnitState::Deactivating)
 }
 
