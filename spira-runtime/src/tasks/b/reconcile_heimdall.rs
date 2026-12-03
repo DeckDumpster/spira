@@ -106,6 +106,7 @@ pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_RECONCILE_HEIMDALL_SECS";
 /// (S15), not by this task.
 /// The scheduler's own control socket, where the observe reads `scheduler status` (S13).
 pub const CONTROL_SOCKET_KEY: &str = "SPIRA_RUNTIME_SOCKET";
+pub const MIRROR_STALE_KEY: &str = "SPIRA_HEIMDALL_MIRROR_STALE";
 pub const KEYS: &[&str] = &[
     CADENCE_KEY,
     CONTROL_SOCKET_KEY,
@@ -119,7 +120,7 @@ pub const KEYS: &[&str] = &[
     "SPIRA_HEIMDALL_CLEAR",
     "SPIRA_HEIMDALL_REFRESH",
     "SPIRA_HEIMDALL_PASS_STALE",
-    "SPIRA_HEIMDALL_MIRROR_STALE",
+    MIRROR_STALE_KEY,
     "SPIRA_HEIMDALL_RED_STREAK",
     "SPIRA_HEIMDALL_NOVERDICT_STREAK",
     "SPIRA_HEIMDALL_STILL_SECS",
@@ -332,7 +333,7 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
         Input::Ran(r) => return Err(format!("{NAME}: no unit is expected, got {r:?}")),
     };
     let (confirm, clear_n, refresh) = (num(cfg, "SPIRA_HEIMDALL_CONFIRM")?, num(cfg, "SPIRA_HEIMDALL_CLEAR")?, num(cfg, "SPIRA_HEIMDALL_REFRESH")?);
-    let th = heimdall::hosted::Thresholds { pass_stale: num(cfg, "SPIRA_HEIMDALL_PASS_STALE")?, mirror_stale: optional(cfg, "SPIRA_HEIMDALL_MIRROR_STALE").unwrap_or(i64::MAX), red_streak: optional(cfg, "SPIRA_HEIMDALL_RED_STREAK").unwrap_or(4), noverdict_streak: optional(cfg, "SPIRA_HEIMDALL_NOVERDICT_STREAK").unwrap_or(4), still_secs: optional(cfg, "SPIRA_HEIMDALL_STILL_SECS").unwrap_or(i64::MAX) };
+    let th = heimdall::hosted::Thresholds { pass_stale: num(cfg, "SPIRA_HEIMDALL_PASS_STALE")?, mirror_stale: optional(cfg, MIRROR_STALE_KEY).unwrap_or(i64::MAX), red_streak: optional(cfg, "SPIRA_HEIMDALL_RED_STREAK").unwrap_or(4), noverdict_streak: optional(cfg, "SPIRA_HEIMDALL_NOVERDICT_STREAK").unwrap_or(4), still_secs: optional(cfg, "SPIRA_HEIMDALL_STILL_SECS").unwrap_or(i64::MAX) };
     let now = (now_ms / 1000) as i64;
     let mut firing = heimdall::hosted::classify(&readings(snap, now), &th);
     if snap.gate_runs_unread {

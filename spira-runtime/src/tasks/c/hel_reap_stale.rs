@@ -279,6 +279,7 @@ pub fn due(cfg: &Cfg, snap: &Snapshot, now_ms: u64) -> Option<u64> {
         if t.idle_secs < window {
             at(window - t.idle_secs);
         }
+        // A merge is first judged once the tree has idled the grace.
         if !t.branch.is_empty() && t.idle_secs < MERGED_GRACE_SECS {
             at(MERGED_GRACE_SECS - t.idle_secs);
         }

@@ -238,13 +238,12 @@ mod tests {
         rig.tick(stream, kind).unwrap();
     }
 
-    fn asked(t: &Task, rig: &TaskRig, effect: &str) -> usize {
-        let _ = t;
+    fn asked(rig: &TaskRig, effect: &str) -> usize {
         rig.requested().iter().filter(|q| q.name == effect).count()
     }
 
     fn observes(t: &Task, rig: &TaskRig) -> usize {
-        asked(t, rig, t.effects[0])
+        asked(rig, t.effects[0])
     }
 
     /// `name` booted at `now_ms` over the observe answers, with the effects `tweak` changes.
@@ -344,18 +343,18 @@ mod tests {
 
     #[test_id(togzegr)]
     #[test]
-    fn sweep_tsd_arms_its_run_at_the_oldest_family_row_plus_its_keep_days_and_prunes_nothing_before() {
+    fn sweep_tsd_arms_its_run_a_second_past_the_oldest_family_rows_keep_days_and_prunes_nothing_before() {
         let now = 10 * DAY_MS;
         let family = |name: &str, age_days: u64| sweep_tsd::Family { family: name.into(), bytes: 1, oldest_ts: Some(now - age_days * DAY_MS) };
         let snap = sweep_tsd::Snapshot { families: vec![family("fa", 3), family("fb", 5)], default_days: 7, overrides: Default::default() };
         let (t, _, mut rig) = booted_at(sweep_tsd::NAME, now, vec![json(&snap)], |r| r);
-        assert_eq!(asked(t, &rig, sweep_tsd::PRUNE), 0, "nothing is past its keep days at boot");
+        assert_eq!(asked(&rig, sweep_tsd::PRUNE), 0, "nothing is past its keep days at boot");
         let due = 2 * DAY_MS + 1_000;
         rig.advance(due - 1).unwrap();
-        assert_eq!((observes(t, &rig), asked(t, &rig, sweep_tsd::PRUNE)), (1, 0), "nothing runs before the older family's rows expire");
+        assert_eq!((observes(t, &rig), asked(&rig, sweep_tsd::PRUNE)), (1, 0), "nothing runs before the older family's rows expire");
         rig.advance(1).unwrap();
         assert_eq!(observes(t, &rig), 2);
-        assert_eq!(asked(t, &rig, sweep_tsd::PRUNE), 1, "only the five-day family is pruned, at its due");
+        assert_eq!(asked(&rig, sweep_tsd::PRUNE), 1, "only the five-day family is pruned, at its due");
     }
 
     #[test_id(t8rae6h)]
@@ -382,7 +381,7 @@ mod tests {
     #[test]
     fn lc_ship_checks_an_in_flight_drain_when_its_deadline_passes() {
         let (t, _, mut rig) = booted_at(lc_ship::NAME, 0, vec![queued(), String::new()], |r| r.hanging(lc_ship::DRAIN));
-        assert_eq!(asked(t, &rig, lc_ship::DRAIN), 1);
+        assert_eq!(asked(&rig, lc_ship::DRAIN), 1);
         assert_runs_at(t, &mut rig, 3_600_000);
     }
 
@@ -405,13 +404,34 @@ mod tests {
         assert_runs_at(t, &mut rig, 90_000);
     }
 
+    #[test_id(tdab2no)]
+    #[test]
+    fn sweep_reclaim_runs_its_size_checks_when_the_cache_dir_or_the_tmp_root_changes_at_its_top_level() {
+        let dir = testkit::TempDir::new("reclaim-files");
+        let (cache, tmp) = (dir.path().join("cache"), dir.path().join("tmp"));
+        let mut s = crate::settings::fixture();
+        s.task_config.insert(sweep_reclaim::CACHE_DIR_KEY.into(), cache.to_string_lossy().into());
+        s.task_config.insert(sweep_reclaim::TMP_ROOT_KEY.into(), tmp.to_string_lossy().into());
+        let t = row(sweep_reclaim::NAME);
+        assert_eq!((t.files)(&s), [cache.clone(), tmp.clone()]);
+        let mut rig = answering(t, rig_of(t, &s), vec![String::new()]);
+        boot(t, &mut rig);
+        for changed in [cache.join("ab"), tmp.join("scratch")] {
+            rig.advance((t.cadence_ms)(&s) + MINUTE_MS).unwrap();
+            let before = observes(t, &rig);
+            rig.deliver_files(&[&changed.to_string_lossy()]).unwrap();
+            rig.advance(MINUTE_MS).unwrap();
+            assert_eq!(observes(t, &rig), before + 1, "a change at {} did not run the size checks", changed.display());
+        }
+    }
+
     #[test_id(t6t86i9)]
     #[test]
     fn sweep_reclaim_asks_again_after_a_maintenance_that_found_the_lock_held() {
         let backlog = sweep_reclaim::Backlog { loose: 1_000, unindexed_packs: 0 };
         let snap = sweep_reclaim::Snapshot { repos: vec![sweep_reclaim::Repo { name: "r".into(), path: "r".into(), backlog: Some(backlog), ..Default::default() }], ..Default::default() };
         let (t, _, mut rig) = booted_at(sweep_reclaim::NAME, 0, vec![json(&snap), String::new()], |r| r.double(sweep_reclaim::MAINTAIN, |_| Err("held".into())));
-        assert_eq!(asked(t, &rig, sweep_reclaim::MAINTAIN), 1);
+        assert_eq!(asked(&rig, sweep_reclaim::MAINTAIN), 1);
         assert_runs_at(t, &mut rig, 1_200_000);
     }
 
@@ -446,11 +466,11 @@ mod tests {
         let cut = Snapshot { sources: sources.clone(), projects_dir_exists: true, ..Default::default() };
         let done = Snapshot { index: sources.iter().map(|s| (s.rel.clone(), Row { bytes: 1, mtime: 1, body_exists: true })).collect(), sources, projects_dir_exists: true, ..Default::default() };
         let (t, _, mut rig) = booted_at(sweep_archive::NAME, 0, vec![json(&cut), json(&done)], |r| r.double(sweep_archive::STORE, |input| Ok(serde_json::from_str::<sweep_archive::Store>(input).unwrap().rel)));
-        assert_eq!(asked(t, &rig, sweep_archive::STORE), sweep_archive::PASS_MAX, "the pass named its cap");
+        assert_eq!(asked(&rig, sweep_archive::STORE), sweep_archive::PASS_MAX, "the pass named its cap");
         assert_eq!(observes(t, &rig), 1, "the rest of the pass waits for the index");
         rig.advance(1).unwrap();
         assert_eq!(observes(t, &rig), 2, "the observe that follows the cut pass's index ran at once");
-        assert_eq!(asked(t, &rig, sweep_archive::STORE), sweep_archive::PASS_MAX, "and found nothing left");
+        assert_eq!(asked(&rig, sweep_archive::STORE), sweep_archive::PASS_MAX, "and found nothing left");
     }
 
     #[test_id(t4b88h9)]
@@ -460,7 +480,7 @@ mod tests {
         let stale_s = number(&s, sweep_export_beads::MIRROR_STALE_KEY);
         let snap = sweep_export_beads::Snapshot { render_sha: "x".into(), mirror_bytes_sha: "x".into(), committed: true, manifest_agrees: true, ..Default::default() };
         let (_, _, mut rig) = booted_at(sweep_export_beads::NAME, 0, vec![json(&snap)], |r| r);
-        assert_eq!(asked(t, &rig, sweep_export_beads::TOUCH), 1);
+        assert_eq!(asked(&rig, sweep_export_beads::TOUCH), 1);
         assert_runs_at(t, &mut rig, stale_s * 900);
     }
 

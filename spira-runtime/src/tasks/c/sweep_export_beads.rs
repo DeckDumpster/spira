@@ -136,7 +136,7 @@ pub const TOUCH: &str = "sweep.export_beads.touch";
 pub const EFFECTS: &[&str] = &[OBSERVE, WRITE, COMMIT, PUBLISH, TOUCH];
 
 pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_SWEEP_EXPORT_BEADS_SECS";
-pub const MIRROR_STALE_KEY: &str = "SPIRA_HEIMDALL_MIRROR_STALE";
+pub use crate::tasks::b::reconcile_heimdall::MIRROR_STALE_KEY;
 pub const KEYS: &[&str] = &[CADENCE_KEY, "SPIRA_WIKI", "SPIRA_EXPORT_GIT_RETRY_WAIT", MIRROR_STALE_KEY];
 
 pub const SPEC: Spec = Spec { name: NAME, stream: STREAM, tick: TICK, state: STATE, probe: OBSERVE, probe_deadline_ms: 300_000, cadence_key: CADENCE_KEY, calendar: false, effects: EFFECTS, keys: KEYS, probe_input_key: None, jitter_key: None };
