@@ -708,12 +708,16 @@ impl<'a> Pass<'a> {
             return self.certify_queued(w, br, id, bead, &tip);
         }
         self.drop_foreign_backoff(br, id, &tip);
-        if self.files.backing_off(br, &tip, self.clock.now()) {
+        if self.files.backing_off(br, &tip, &self.base_sha(w), self.clock.now()) {
             self.log(&format!("CHECK6 {id}: {br} at {tip} found no room for a gate lately — not gated again yet"));
             return Flow::Next;
         }
         let g = self.run_gate(&w.repo.name, br, id);
         self.certify_judge(w, br, id, bead, &tip, g, &Cell::new(false))
+    }
+
+    fn base_sha(&self, w: &Walk) -> String {
+        self.git.rev_parse(&w.repo.path, &w.base).unwrap_or_default()
     }
 
     fn drop_foreign_backoff(&self, br: &str, id: &str, tip: &str) {
@@ -800,7 +804,7 @@ impl<'a> Pass<'a> {
             }
         }
         self.drop_foreign_backoff(br, id, tip);
-        if self.files.backing_off(br, tip, self.clock.now()) {
+        if self.files.backing_off(br, tip, &self.base_sha(w), self.clock.now()) {
             self.log(&format!("CHECK6 {id}: {br} at {tip} found no room for a gate lately — not queued again yet"));
             return Flow::Next;
         }
@@ -894,7 +898,13 @@ impl<'a> Pass<'a> {
                     self.lib.noverdict(id, br, name, &reason, g.outcome.word(), &g.out);
                     let mut held = false;
                     if !moved {
-                        self.files.back_off(br, &tip, self.clock.now() + self.s.gate_backoff.max(0) as u64);
+                        let base_sha = self.base_sha(w);
+                        if reason == "base-untestable" && !base_sha.is_empty() {
+                            self.files.hold_for_base(br, &tip, &base_sha, self.clock.now() + self.s.noverdict_class_window.max(0) as u64);
+                            self.log(&format!("CHECK6 {id}: {br} at {tip} not gated again until the tip or {} moves — base-untestable at {base_sha}", w.base));
+                        } else {
+                            self.files.back_off(br, &tip, self.clock.now() + self.s.gate_backoff.max(0) as u64);
+                        }
                         let seen = self.files.note_exhaust(br, &tip, &reason);
                         if seen.len() >= self.s.noverdict_max.max(1) as usize {
                             held = self.stop_regating_unjudged(w, br, id, &tip, &seen, &g.out);

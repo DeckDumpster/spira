@@ -296,6 +296,12 @@ impl Files {
         let _ = atomic_write(&self.backoff_file(branch), &format!("{tip}\n{until}\nrelease={}\n", self.release));
     }
 
+    /// A back-off that holds `tip` only while the landing ref stays at `base_sha`.
+    pub fn hold_for_base(&self, branch: &str, tip: &str, base_sha: &str, until: u64) {
+        let _ = fs::create_dir_all(self.run.join("gate-backoff"));
+        let _ = atomic_write(&self.backoff_file(branch), &format!("{tip}\n{until}\nrelease={}\nbase={base_sha}\n", self.release));
+    }
+
     fn marked_file(&self, branch: &str) -> PathBuf {
         self.run.join("certifies-nothing").join(branch_key(branch))
     }
@@ -486,8 +492,8 @@ impl Files {
 
     /// True while `now` is before the `until` that [`Files::back_off`] recorded for this very tip,
     /// and this release wrote it: another release's verdict does not bind this one.
-    pub fn backing_off(&self, branch: &str, tip: &str, now: u64) -> bool {
-        self.unexpired_backoff(branch, tip, now).is_some_and(|t| self.wrote(&t))
+    pub fn backing_off(&self, branch: &str, tip: &str, base_sha: &str, now: u64) -> bool {
+        self.unexpired_backoff(branch, tip, now).is_some_and(|t| self.wrote(&t) && held_base(&t).is_none_or(|b| b == base_sha))
     }
 
     /// Removes a back-off that only its release keeps [`Files::backing_off`] from honouring; true if one was there.
@@ -618,6 +624,10 @@ mod deferred_tests {
     }
 }
 
+fn held_base(backoff: &str) -> Option<&str> {
+    backoff.lines().nth(3)?.strip_prefix("base=")
+}
+
 fn parse_backoff(text: &str) -> Option<(String, u64)> {
     let mut l = text.lines();
     Some((l.next()?.to_string(), l.next()?.parse().ok()?))
@@ -638,13 +648,28 @@ mod tests {
     fn a_backed_off_tip_waits_out_its_window_and_a_moved_tip_does_not() {
         let d = crate::testutil::tmpdir("backoff");
         let f = Files::new(&d);
-        assert!(!f.backing_off("spira/sp-a", "t1", 100));
+        assert!(!f.backing_off("spira/sp-a", "t1", "b0", 100));
         f.back_off("spira/sp-a", "t1", 400);
-        assert!(f.backing_off("spira/sp-a", "t1", 399));
-        assert!(!f.backing_off("spira/sp-a", "t1", 400));
-        assert!(!f.backing_off("spira/sp-a", "t2", 150));
+        assert!(f.backing_off("spira/sp-a", "t1", "b0", 399));
+        assert!(!f.backing_off("spira/sp-a", "t1", "b0", 400));
+        assert!(!f.backing_off("spira/sp-a", "t2", "b0", 150));
         f.clear_noverdict("spira/sp-a");
-        assert!(!f.backing_off("spira/sp-a", "t1", 150));
+        assert!(!f.backing_off("spira/sp-a", "t1", "b0", 150));
+    }
+
+    #[test_id(tbase01)]
+    #[test]
+    fn a_base_hold_lifts_when_the_base_moves_and_a_record_without_one_ignores_it() {
+        let d = crate::testutil::tmpdir("basehold");
+        let f = Files::new(&d);
+        f.hold_for_base("spira/sp-a", "t1", "b1", 400);
+        assert!(f.backing_off("spira/sp-a", "t1", "b1", 100));
+        assert!(!f.backing_off("spira/sp-a", "t1", "b2", 100));
+        assert!(!f.backing_off("spira/sp-a", "t1", "b1", 400));
+        f.back_off("spira/sp-a", "t1", 400);
+        assert!(f.backing_off("spira/sp-a", "t1", "b2", 100));
+        Files::with_release(&d, "r/a").hold_for_base("spira/sp-a", "t1", "b1", 400);
+        assert!(!Files::with_release(&d, "r/b").backing_off("spira/sp-a", "t1", "b1", 100));
     }
 
     #[test_id(t8o0wpt)]
@@ -654,10 +679,10 @@ mod tests {
         let a = Files::with_release(&d, "r/a");
         let b = Files::with_release(&d, "r/b");
         a.back_off("spira/sp-a", "t1", 400);
-        assert!(a.backing_off("spira/sp-a", "t1", 100));
-        assert!(!b.backing_off("spira/sp-a", "t1", 100));
+        assert!(a.backing_off("spira/sp-a", "t1", "b0", 100));
+        assert!(!b.backing_off("spira/sp-a", "t1", "b0", 100));
         fs::write(d.join("gate-backoff").join(branch_key("spira/sp-a")), "t1\n400\n").unwrap();
-        assert!(!a.backing_off("spira/sp-a", "t1", 100), "a back-off naming no release is nobody's");
+        assert!(!a.backing_off("spira/sp-a", "t1", "b0", 100), "a back-off naming no release is nobody's");
     }
 
     #[test_id(t253qz3)]
@@ -679,10 +704,11 @@ mod tests {
         assert_eq!(gate_backoffs(&d), vec![]);
         f.back_off("spira/sp-a", "t1", 400);
         f.back_off("spira/sp-b", "t2", 500);
+        f.hold_for_base("spira/sp-c", "t3", "b1", 600);
         fs::write(d.join("gate-backoff").join("junk"), "no-until\n").unwrap();
         let mut got = gate_backoffs(&d);
         got.sort();
-        assert_eq!(got, vec![("t1".to_string(), 400), ("t2".to_string(), 500)]);
+        assert_eq!(got, vec![("t1".to_string(), 400), ("t2".to_string(), 500), ("t3".to_string(), 600)]);
     }
 
     #[test_id(t7v3pmh)]
