@@ -322,7 +322,7 @@ impl crate::db::Session for Stalling {
     }
 }
 
-struct OneSession(crate::db::Sessions<Stalling>, Arc<std::sync::atomic::AtomicBool>, Arc<Mutex<std::sync::mpsc::Receiver<()>>>);
+struct OneSession(Arc<crate::db::Sessions<Stalling>>, Arc<std::sync::atomic::AtomicBool>, Arc<Mutex<std::sync::mpsc::Receiver<()>>>);
 
 impl crate::content_sql::Sql for OneSession {
     fn rows(&self, sql: &str) -> Result<Vec<serde_json::Value>, crate::content_sql::Failure> {
@@ -335,24 +335,25 @@ impl crate::content_sql::Sql for OneSession {
 }
 
 /// A door whose work is the plan reader over one session; dropping the sender ends a statement still held.
-fn stalling_plan_door() -> (Arc<super::Door>, std::sync::mpsc::Sender<()>) {
-    let (work, end) = stalling_plan_work();
-    (door_cut_at(work, Duration::from_millis(200)), end)
+fn stalling_plan_door() -> (Arc<super::Door>, std::sync::mpsc::Sender<()>, Arc<crate::db::Sessions<Stalling>>) {
+    let (work, end, sessions) = stalling_plan_work();
+    (door_cut_at(work, Duration::from_millis(200)), end, sessions)
 }
 
 fn door_cut_at(work: super::Work, default: Duration) -> Arc<super::Door> {
     Arc::new(super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, deadlines: super::Deadlines { default }, task_reads: None })
 }
 
-fn stalling_plan_work() -> (super::Work, std::sync::mpsc::Sender<()>) {
+fn stalling_plan_work() -> (super::Work, std::sync::mpsc::Sender<()>, Arc<crate::db::Sessions<Stalling>>) {
     let (end, ended) = std::sync::mpsc::channel();
-    let conn = OneSession(crate::db::Sessions::new(1), Arc::new(true.into()), Arc::new(Mutex::new(ended)));
+    let sessions = Arc::new(crate::db::Sessions::new(1));
+    let conn = OneSession(Arc::clone(&sessions), Arc::new(true.into()), Arc::new(Mutex::new(ended)));
     let held: crate::plan::HeldAnswers = Mutex::new((None, Default::default()));
     let work: super::Work = Arc::new(move |req| match crate::plan::answer_with(&req.argv[1..], &conn, "`db`", None, std::time::Instant::now(), &held) {
         Ok(v) => crate::callers::Answer::out(0, v.to_string()),
         Err(e) => crate::callers::Answer::out(2, e),
     });
-    (work, end)
+    (work, end, sessions)
 }
 
 const PLAN_EDGES: &[&str] = &["plan", "edges", "--ids", "sp-a"];
@@ -362,7 +363,7 @@ const NO_EDGES: &str = r#"{"watermark":null,"edges":[]}"#;
 #[test]
 fn a_plan_read_cut_at_its_deadline_gives_its_session_to_the_next_plan_read() {
     let _env = testkit::env_read();
-    let (work, _end) = stalling_plan_work();
+    let (work, _end, _) = stalling_plan_work();
     assert_eq!(send(&door_cut_at(Arc::clone(&work), Duration::from_millis(200)), PLAN_EDGES, Some("req-1")).0, 2, "the stalled read is cut");
     // The cut worker frees the session at that same instant, so the next read needs room to wait for it on a loaded host.
     let patient = door_cut_at(work, Duration::from_millis(super::MAX_CONFIGURED_MS));
@@ -373,8 +374,9 @@ fn a_plan_read_cut_at_its_deadline_gives_its_session_to_the_next_plan_read() {
 #[test]
 fn a_cut_plan_read_sent_again_under_its_request_id_runs_again() {
     let _env = testkit::env_read();
-    let (door, _end) = stalling_plan_door();
+    let (door, _end, sessions) = stalling_plan_door();
     assert_eq!(send(&door, PLAN_EDGES, Some("req-1")).0, 2, "the stalled read is cut");
+    assert!(sessions.place_free_by(std::time::Instant::now() + Duration::from_secs(5)), "the cut read releases its session"); // clock-safe: a monotonic bound on the wait
     assert_eq!(send(&door, PLAN_EDGES, Some("req-1")), (0, NO_EDGES.to_string()), "neither queued behind the first send nor given its answer");
 }
 
