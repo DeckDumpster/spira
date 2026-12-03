@@ -51,3 +51,114 @@ pub static TASKS: &[Task] = &[
         e.world.transitions_snapshot(&s.input)
     }), (watch_transitions::LOG_APPEND, |_, _, s| watch_transitions::log_append(&watch_transitions::Config::pinned()?, &s.input))], keys: &[watch_transitions::KEYS], build: |_| watch_transitions::WatchTransitions::pinned().registration() },
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::Settings;
+    use runtime::event::{StoreChanged, STORE_STREAM};
+    use runtime::taskrig::TaskRig;
+
+    const MINUTE_MS: u64 = 60_000;
+
+    /// The rows another item owns, which keep today's row until it lands.
+    const NOT_THIS_ITEMS: [&str; 2] = [watch_off_box::NAME, watch_dwarf_usage::NAME];
+
+    fn fixture() -> Settings {
+        crate::fixture::fixture_config_door();
+        crate::settings::fixture()
+    }
+
+    fn owned_without_period() -> impl Iterator<Item = &'static Task> {
+        TASKS.iter().filter(|t| t.period.is_none() && !NOT_THIS_ITEMS.contains(&t.name))
+    }
+
+    fn rig_of(t: &Task, s: &Settings) -> TaskRig {
+        let mut rig = TaskRig::new(1, crate::waking(t, s, (t.build)(s))).unwrap().with_sweep();
+        for effect in t.effects {
+            rig = rig.double(effect, |_| Ok(String::new()));
+        }
+        rig
+    }
+
+    fn boot(t: &Task, rig: &mut TaskRig) {
+        let (_, stream, kind) = (t.boot)();
+        rig.tick(stream, kind).unwrap();
+    }
+
+    fn observes(t: &Task, rig: &TaskRig) -> usize {
+        rig.requested().iter().filter(|q| q.name == t.effects[0]).count()
+    }
+
+    #[test_id(tdf0ah2)]
+    #[test]
+    fn an_idle_hour_of_family_e_runs_none_of_its_observes() {
+        let s = fixture();
+        let rows: Vec<&Task> = owned_without_period().collect();
+        assert!(rows.len() >= 7, "the owned rows are the ones with no period");
+        for t in rows {
+            let mut rig = rig_of(t, &s);
+            boot(t, &mut rig);
+            rig.advance(watch_store_unit::BOOT_DELAY_MS + MINUTE_MS).unwrap();
+            let asked = observes(t, &rig);
+            assert!(asked > 0, "{}: the boot asked for nothing, so the quiet below proves nothing", t.name);
+            for _ in 0..61 {
+                rig.advance(MINUTE_MS).unwrap();
+            }
+            assert_eq!(observes(t, &rig), asked, "{}: it ran in an idle hour", t.name);
+        }
+    }
+
+    #[test_id(tn1hklv)]
+    #[test]
+    fn the_rows_that_keep_a_period_say_which_and_the_rest_of_the_family_declares_none() {
+        let periods: Vec<&str> = TASKS.iter().filter(|t| t.period.is_some()).map(|t| t.name).collect();
+        assert_eq!(periods, [incident_probe::NAME, watch_dwarf_usage::NAME, watch_unit_usage::NAME, watch_off_box::NAME]);
+        let s = fixture();
+        let period = |name: &str| TASKS.iter().find(|t| t.name == name).and_then(|t| t.period).map(|p| p(&s));
+        assert_eq!((period(watch_unit_usage::NAME), period(incident_probe::NAME)), (Some(60_000), Some(3_600_000)));
+    }
+
+    #[test_id(t4mbcxx)]
+    #[test]
+    fn every_declared_cause_of_a_family_e_row_wakes_it_once() {
+        let s = fixture();
+        let mut causes = 0;
+        for t in owned_without_period() {
+            let before_row = causes;
+            let mut rig = rig_of(t, &s);
+            boot(t, &mut rig);
+            let gap = (t.cadence_ms)(&s) + MINUTE_MS;
+            let mut wake = |rig: &mut TaskRig, what: String, cause: &mut dyn FnMut(&mut TaskRig)| {
+                rig.advance(gap).unwrap();
+                let before = observes(t, rig);
+                cause(rig);
+                rig.advance(MINUTE_MS).unwrap();
+                assert_eq!(observes(t, rig), before + 1, "{}: {what} did not wake it once", t.name);
+                causes += 1;
+            };
+            for (rev, prefix) in (1..).zip(t.reads.prefixes()) {
+                wake(&mut rig, format!("a change under {prefix}"), &mut |r| r.deliver(STORE_STREAM, StoreChanged { rev, keys: vec![format!("{prefix}sp-x")], reload: false }.kind()).unwrap());
+            }
+            for file in (t.files)(&s) {
+                wake(&mut rig, format!("a change to {}", file.display()), &mut |r| r.deliver_files(&[&file.to_string_lossy()]).unwrap());
+            }
+            for unit in (t.units)(&s) {
+                let ran = runtime::units::UnitRan { handle: runtime::units::UnitHandle::named(&unit), exit: runtime::units::Exit::Code(0), duration_ms: 1 };
+                wake(&mut rig, format!("a run of {unit}"), &mut |r| r.deliver(runtime::sources::UNITS_STREAM, ran.event_kind()).unwrap());
+            }
+            wake_nothing(t, &mut rig, gap);
+            drop(wake);
+            assert!(causes > before_row, "{}: the row declares no cause at all", t.name);
+        }
+        assert!(causes >= 7, "the rows declare too few causes ({causes}) for the check above to prove anything");
+    }
+
+    fn wake_nothing(t: &Task, rig: &mut TaskRig, gap: u64) {
+        rig.advance(gap).unwrap();
+        let before = observes(t, rig);
+        rig.deliver_files(&["nowhere/declared/by/no/row"]).unwrap();
+        rig.advance(MINUTE_MS).unwrap();
+        assert_eq!(observes(t, rig), before, "{}: a file no row declared woke it", t.name);
+    }
+}

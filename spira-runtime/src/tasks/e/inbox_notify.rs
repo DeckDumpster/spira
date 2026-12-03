@@ -466,13 +466,19 @@ fn extern_unit(ctx: &watchd::context::Context, target: &str) -> String {
 }
 
 /// What the observe reads: the manifest, the watchd state directory and each row's log, the halt marker, the mail inputs.
-pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
+pub fn files(_: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
     use watchd::manifest::Kind;
-    let (Ok(ctx), Ok(mail)) = (context(), watchd::mail_health::Config::load()) else { return vec![] };
-    let mut out: Vec<std::path::PathBuf> = vec![ctx.watchers.clone().into(), ctx.watchers_overlay.clone().into(), watchd::paths::watchd_dir(&ctx.run), s.world.run_dir.join("world.halted"), mail.run_dir.join("mail-health"), mail.accounts_conf.clone()];
-    out.extend(manifest_rows(&ctx).iter().filter(|r| r.kind == Kind::Log).map(|r| std::path::PathBuf::from(&r.target)));
-    for reader in &mail.readers {
-        out.extend(["new", "cur"].map(|d| mail.mail_root.join(reader).join(d)));
+    let Ok(cfg) = Config::pinned() else { return vec![] };
+    let run = std::path::PathBuf::from(&cfg.run);
+    let mut out: Vec<std::path::PathBuf> = vec![cfg.watchers.clone().into(), cfg.watchers_overlay.clone().into(), watchd::paths::watchd_dir(&cfg.run), run.join("world.halted"), run.join("mail-health")];
+    if let Ok(mail) = watchd::mail_health::Config::load() {
+        out.push(mail.accounts_conf.clone());
+        for reader in &mail.readers {
+            out.extend(["new", "cur"].map(|d| mail.mail_root.join(reader).join(d)));
+        }
+    }
+    if let Ok(ctx) = context() {
+        out.extend(manifest_rows(&ctx).iter().filter(|r| r.kind == Kind::Log).map(|r| std::path::PathBuf::from(&r.target)));
     }
     out.sort();
     out.dedup();
