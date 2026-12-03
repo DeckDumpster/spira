@@ -24,7 +24,7 @@ use landing_pass::{signals, util};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -65,8 +65,9 @@ fn home() -> Option<PathBuf> {
     std::env::var_os("SPIRA_HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
-/// Non-blocking exclusive flock; None when another holder has it.
-fn try_lock(path: &Path) -> Result<Option<fs::File>, String> {
+/// Non-blocking exclusive flock; None when another holder has it. The holder is recorded
+/// as `pid=<pid> verb=<verb>` so a stalled queue can name it.
+fn try_lock(path: &Path, verb: &str) -> Result<Option<fs::File>, String> {
     if let Some(d) = path.parent() {
         let _ = fs::create_dir_all(d);
     }
@@ -74,6 +75,8 @@ fn try_lock(path: &Path) -> Result<Option<fs::File>, String> {
     if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return Ok(None);
     }
+    let _ = f.set_len(0);
+    let _ = (&f).write_all(format!("pid={} verb={verb}\n", std::process::id()).as_bytes());
     Ok(Some(f))
 }
 
@@ -98,7 +101,7 @@ fn pr() -> i32 {
         out.log("landing-pass: skipped — world is halted");
         return 0;
     }
-    let _lock = match try_lock(&run.join("landing-pass.lock")) {
+    let _lock = match try_lock(&run.join("landing-pass.lock"), "landing-pass") {
         Ok(Some(l)) => l,
         Ok(None) => {
             out.log("landing-pass: already running — skip");
@@ -179,7 +182,7 @@ fn land() -> i32 {
         }
     };
     let files = Files::new(&s.run);
-    let _lock = match try_lock(&files.lock()) {
+    let _lock = match try_lock(&files.lock(), "landing") {
         Ok(Some(l)) => l,
         Ok(None) => {
             boot.log("landing: already running — skip");
@@ -488,5 +491,22 @@ fn is_work_type_cmd(ty: &str) -> i32 {
         0
     } else {
         1
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spira_test_id::test_id;
+
+    #[test_id(tqs9c1x)]
+    #[test]
+    fn a_taken_lock_records_its_holder_and_is_close_on_exec() {
+        let dir = testkit::TempDir::new("lp-try-lock");
+        let path = dir.join("landing.lock");
+        let f = try_lock(&path, "landing").unwrap().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap().trim(), format!("pid={} verb=landing", std::process::id()));
+        let flags = unsafe { libc::fcntl(f.as_raw_fd(), libc::F_GETFD) };
+        assert!(flags & libc::FD_CLOEXEC != 0);
     }
 }
