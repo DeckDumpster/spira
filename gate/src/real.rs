@@ -180,11 +180,11 @@ impl Real {
         tree: &Path,
         env: &[(String, String)],
         timeout: &str,
-        stall_ms: Option<u64>,
-        sample_ms: u64,
+        stall: Option<StallWatch>,
         cmd: &str,
     ) -> (i32, String) {
-        let stall = stall_ms;
+        let stall_ms = stall.as_ref().map(|w| w.bound_ms);
+        let mut cpu_unreadable = false;
         let mut fds = [0i32; 2];
         if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
             return (
@@ -198,7 +198,7 @@ impl Real {
         };
         let mut stall_note = String::new();
         let mut c = Command::new("timeout");
-        if stall.is_some() {
+        if stall_ms.is_some() {
             c.process_group(0);
         }
         c.arg(timeout)
@@ -248,7 +248,7 @@ impl Real {
             let _ = tx.send(buf);
         });
         let began = Instant::now();
-        let mut watch = stall.map(|b| crate::stall::Watch::new(b, 0));
+        let mut watch = stall_ms.map(|b| crate::stall::Watch::new(b, 0));
         let mut stalled = false;
         let mut termed = false;
         let mut last_sample = Duration::ZERO;
@@ -266,13 +266,16 @@ impl Real {
             }
             if let Some(wt) = watch.as_mut().filter(|_| !stalled) {
                 let at = began.elapsed();
-                if at - last_sample >= Duration::from_millis(sample_ms) {
+                if at - last_sample >= Duration::from_millis(stall.as_ref().map_or(0, |w| w.sample_ms)) {
                     last_sample = at;
                     let (heard, line) = seen.lock().unwrap().clone();
                     if !line.is_empty() {
                         wt.line(heard.saturating_duration_since(began).as_millis() as u64, &line);
                     }
-                    wt.cpu(at.as_millis() as u64, group_cpu_ticks(child.id() as i32));
+                    match stall.as_ref().and_then(|w| (w.cpu)()) {
+                        Some(usec) => wt.cpu(at.as_millis() as u64, usec),
+                        None => cpu_unreadable = true,
+                    }
                     if wt.stalled(at.as_millis() as u64) {
                         stalled = true;
                         stall_note = wt.message(stall_ms.unwrap_or(0) / 1000);
@@ -285,7 +288,10 @@ impl Real {
         // A leaked grandchild holding the pipe must not hold the verdict hostage forever.
         // batch-job: waits for a gate step's output pipe to close
         let buf = rx.recv_timeout(Duration::from_secs(30)).unwrap_or_default();
-        let out = trim_nl(String::from_utf8_lossy(&buf).into_owned());
+        let mut out = trim_nl(String::from_utf8_lossy(&buf).into_owned());
+        if cpu_unreadable {
+            out = format!("gate: CPU progress cannot be read (no cgroup v2); only compiler output counts as progress\n{out}");
+        }
         if stalled {
             return (crate::stall::RC, format!("{out}\n{stall_note}"));
         }
@@ -1215,7 +1221,7 @@ impl World for Real {
         timeout: &str,
         cmd: &str,
     ) -> (i32, String) {
-        self.run_watched(tree, env, timeout, None, SAMPLE_MS, cmd)
+        self.run_watched(tree, env, timeout, None, cmd)
     }
 
     fn run_build(
@@ -1226,7 +1232,7 @@ impl World for Real {
         stall: u64,
         cmd: &str,
     ) -> (i32, String) {
-        self.run_watched(tree, env, timeout, Some(stall * 1000), SAMPLE_MS, cmd)
+        self.run_watched(tree, env, timeout, Some(StallWatch { bound_ms: stall * 1000, sample_ms: SAMPLE_MS, cpu: &own_cgroup_cpu_usec }), cmd)
     }
 
     fn now(&self) -> u64 {
@@ -1347,31 +1353,14 @@ pub fn utc_of(t: u64) -> String {
 
 const SAMPLE_MS: u64 = 2000;
 
-/// Cumulative user+system CPU ticks of every process in group `root` or descended from it
-/// (a nested `timeout` or `setsid` leaves the group), reaped children included.
-fn group_cpu_ticks(root: i32) -> u64 {
-    let Ok(dir) = std::fs::read_dir(system_paths::PROC) else { return 0 };
-    let mut procs: Vec<(i32, i32, i32, u64)> = Vec::new();
-    for e in dir.flatten() {
-        let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) else { continue };
-        let Ok(stat) = std::fs::read_to_string(e.path().join("stat")) else { continue };
-        let Some((_, rest)) = stat.rsplit_once(')') else { continue };
-        let f: Vec<&str> = rest.split_whitespace().collect();
-        let num = |i: usize| f.get(i).and_then(|v| v.parse::<i64>().ok());
-        let (Some(ppid), Some(pgrp)) = (num(1), num(2)) else { continue };
-        let cpu = (11..=14).filter_map(|i| f.get(i)?.parse::<u64>().ok()).sum();
-        procs.push((pid, ppid as i32, pgrp as i32, cpu));
-    }
-    let mut ours: std::collections::HashSet<i32> = procs.iter().filter(|p| p.2 == root || p.0 == root).map(|p| p.0).collect();
-    loop {
-        let before = ours.len();
-        let more: Vec<i32> = procs.iter().filter(|p| ours.contains(&p.1)).map(|p| p.0).collect();
-        ours.extend(more);
-        if ours.len() == before {
-            break;
-        }
-    }
-    procs.iter().filter(|p| ours.contains(&p.0)).map(|p| p.3).sum()
+struct StallWatch<'a> {
+    bound_ms: u64,
+    sample_ms: u64,
+    cpu: &'a dyn Fn() -> Option<u64>,
+}
+
+fn own_cgroup_cpu_usec() -> Option<u64> {
+    spira_otel::cgroup::Mark::own().map(|m| m.counters.cpu_usec)
 }
 
 fn end_group(pgid: i32) {
@@ -1666,25 +1655,64 @@ mod tests {
         assert!(line.contains("gate targets hold 3 MiB"), "{line}");
         assert!(line.contains("writable by this user"), "{line}");
     }
-    fn watched(stall_ms: u64, cmd: &str) -> (i32, String) {
-        let t = testkit::TempDir::new("gate-watch");
-        let tmp = t.path().to_path_buf();
-        super::Real::new(tmp.clone()).run_watched(&tmp, &[("PATH".into(), system_paths::SYSTEM_PATH_MIN.into())], "60", Some(stall_ms), 20, cmd)
-    }
-
     #[test_id(tb3drpy)]
     #[test]
     fn a_silent_build_is_ended_as_a_stall_naming_its_last_line() {
-        let (rc, out) = watched(3000, "echo Compiling last-crate; exec sleep 30");
+        let (rc, out) = watched_cpu(3000, &|| Some(0), "echo Compiling last-crate; exec sleep 30");
         assert!(crate::stall::is_stall(rc, &out), "{rc} {out}");
         assert!(out.contains("last compiler output: Compiling last-crate"), "{out}");
     }
 
-    #[test_id(t8iip3t)]
+    fn watched_cpu(stall_ms: u64, cpu: &dyn Fn() -> Option<u64>, cmd: &str) -> (i32, String) {
+        let t = testkit::TempDir::new("gate-watch-cpu");
+        let tmp = t.path().to_path_buf();
+        super::Real::new(tmp.clone()).run_watched(&tmp, &[("PATH".into(), system_paths::SYSTEM_PATH_MIN.into())], "60", Some(super::StallWatch { bound_ms: stall_ms, sample_ms: 20, cpu }), cmd)
+    }
+
+    #[test_id(tijmgbt)]
     #[test]
-    fn a_silent_build_that_burns_cpu_is_not_ended() {
-        let (rc, out) = watched(3000, "timeout 4 sh -c 'while :; do :; done'; true");
+    fn a_silent_step_is_not_ended_while_the_cgroup_cpu_grows() {
+        let n = std::cell::Cell::new(0u64);
+        let grow = || {
+            n.set(n.get() + 1);
+            Some(n.get())
+        };
+        let (rc, out) = watched_cpu(500, &grow, "sleep 2");
         assert_eq!(rc, 0, "{out}");
+    }
+
+    #[test_id(tjuxhvd)]
+    #[test]
+    fn a_silent_step_with_flat_cgroup_cpu_is_ended_naming_the_cgroup() {
+        let (rc, out) = watched_cpu(500, &|| Some(7), "exec sleep 30");
+        assert_eq!(rc, crate::stall::RC, "{out}");
+        assert!(out.contains("no CPU time in the gate's cgroup"), "{out}");
+    }
+
+    #[test_id(tp7y5ho)]
+    #[test]
+    fn an_unreadable_cgroup_is_said_once_on_the_first_line_and_feeds_no_cpu() {
+        let (rc, out) = watched_cpu(500, &|| None, "exec sleep 30");
+        assert_eq!(rc, crate::stall::RC, "{out}");
+        assert_eq!(out.matches("CPU progress cannot be read").count(), 1, "{out}");
+        assert!(out.starts_with("gate: CPU progress cannot be read"), "{out}");
+    }
+
+    #[test_id(t68qx1w)]
+    #[test]
+    fn a_watch_sample_reads_the_own_cgroup_files_and_no_process_table() {
+        let samples = std::cell::Cell::new(0u64);
+        let cpu = || {
+            samples.set(samples.get() + 1);
+            crate::real::own_cgroup_cpu_usec()
+        };
+        let before = runtime::ports::thread_read_calls().expect("syscr is readable");
+        let (rc, out) = watched_cpu(60_000, &cpu, "sleep 0.5");
+        let reads = runtime::ports::read_calls_since(before).expect("syscr is readable");
+        assert_eq!(rc, 0, "{out}");
+        assert!(samples.get() >= 2, "{} samples", samples.get());
+        // Per sample: /proc/self/cgroup, cpu.stat, io.stat, pids.current, pids.peak, at most three reads each.
+        assert!(reads <= 15 * samples.get(), "{reads} reads for {} samples", samples.get());
     }
 
     #[test_id(t3qwvgj)]
