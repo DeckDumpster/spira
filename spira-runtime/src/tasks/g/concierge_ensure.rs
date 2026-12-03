@@ -2,9 +2,10 @@
 //! when the Concierge session is gone or changed. Replaces `concierge.timer`, whose every run
 //! started 27 processes to find nothing to do.
 //!
-//! Observe, with no program started: the session record, the unit manager's answer for the scope the
-//! launcher starts `claude` in (active, and its invocation), the settings file `release session-hook install` writes, and the target
-//! of the release `current` link. Decide: any difference from the last look, or no holder, asks
+//! Observe, with no program started and nothing read under `/proc`: the session record, the
+//! unit manager's answer for the scope the launcher starts `claude` in (active, and its
+//! invocation), the settings file `release session-hook install` writes, and the target of the
+//! release `current` link. Decide: any difference from the last look, or no holder, asks
 //! for a start; whether to start, resume or refuse stays `concierge.sh start`'s. A start that
 //! went red is not repeated under an unchanged observation (`law-a-retry-must-change-an-input`).
 //!
@@ -478,10 +479,14 @@ mod tests {
     fn an_idle_tick_reads_the_holder_from_the_scope_and_not_proc() {
         let t = tree();
         process(&t, 13, "opt/bin/claude", 300, &t.brain);
-        assert_eq!(observe_at(&t.look).holder, None, "observe_at reads no process table");
-        assert_eq!(holder_in(&scope("aaa", "active")), Some(holder("aaa")));
-        assert_eq!(holder_in(&scope("aaa", "inactive")), None, "the fixture proc still holds the claude");
-        assert_eq!(holder_in(&runtime::units::ScriptedUnits::new(std::sync::Arc::new(runtime::ports::VirtualClock::new(1_000)))), None, "no such scope");
+        let input = serde_json::to_string(&t.look).unwrap();
+        let holder_observed = |units: Option<runtime::units::ScriptedUnits>| {
+            let e = crate::Effects { units: units.map(|u| std::sync::Arc::new(u) as std::sync::Arc<dyn runtime::units::Units>), ..Default::default() };
+            serde_json::from_str::<Snapshot>(&observe(&e, &input).unwrap()).unwrap().obs.holder
+        };
+        assert_eq!(holder_observed(Some(scope("aaa", "active"))), Some(holder("aaa")));
+        assert_eq!(holder_observed(Some(scope("aaa", "inactive"))), None, "the fixture proc still holds the claude");
+        assert_eq!(holder_observed(None), None, "no unit manager, no holder");
     }
 
     #[test_id(tlhw2t5)]
