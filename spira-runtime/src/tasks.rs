@@ -895,6 +895,16 @@ mod tests {
         assert!(all().any(|t| matches!(t.reads, Reads::Undeclarable(_))), "the table has no row that cannot declare");
     }
 
+    #[test_id(tmxkat9)]
+    #[test]
+    fn the_family_a_batch_rows_declare_what_they_read() {
+        let row = |name: &str| *all().find(|t| t.name == name).unwrap();
+        let batcher = row(a::batcher_local::NAME).reads;
+        assert_eq!((batcher.prefixes(), batcher.looks()), (&["lifecycle/", "planning/", "batches/", "readiness/", "deliveries/"][..], &["batch-ids/", "locks/lifecycle/"][..]));
+        let publish = row(a::publish::NAME).reads;
+        assert_eq!((publish.prefixes(), publish.looks()), (&["batches/", "lifecycle/", "planning/", "readiness/"][..], &[][..]));
+    }
+
     #[test_id(tlk0wak)]
     #[test]
     fn a_look_is_declared_but_wakes_nothing() {
