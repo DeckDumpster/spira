@@ -308,6 +308,17 @@ impl<S: Session> Sessions<S> {
         })?
     }
 
+    /// Whether a place is free, idle or under the cap, by `until`.
+    #[cfg(test)]
+    pub(crate) fn place_free_by(&self, until: Instant) -> bool {
+        let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
+        while pool.idle.is_empty() && pool.open >= self.cap {
+            let Some(left) = until.checked_duration_since(Instant::now()) else { return false }; // clock-safe: a monotonic bound on a condvar wait
+            pool = self.released.wait_timeout(pool, left).unwrap_or_else(|e| e.into_inner()).0;
+        }
+        true
+    }
+
     /// Hands `f` an idle session, a fresh one while under the cap, or the next one released; `f`
     /// says whether the session may be reused. The pool lock is never held across `f` or a connect.
     pub(crate) fn with_session<T>(&self, open: impl Fn() -> Result<S, ScriptFailure>, f: impl FnOnce(&mut S) -> (T, bool)) -> Result<T, ScriptFailure> {
