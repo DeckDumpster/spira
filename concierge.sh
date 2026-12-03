@@ -541,7 +541,7 @@ start)
             printf 'export PATH=%q:$PATH\n' "$SHIM_DIR"
             printf 'export SPIRA_RUN=%q\n' "$SPIRA_RUN"
             printf 'export SPIRA_TOML=%q\n' "$SPIRA_TOML"
-            printf 'exec claude --remote-control %q --dangerously-skip-permissions --settings %q ' "$SESSION" "$(session_settings)"
+            printf 'exec systemd-run --user --scope --quiet --unit=spira-concierge-session -- claude --remote-control %q --dangerously-skip-permissions --settings %q ' "$SESSION" "$(session_settings)"
             [ -n "$MODEL" ] && printf -- '--model %q ' "$MODEL"
             [ -n "${1:-}" ] && printf -- '--resume %q ' "$1"
             # --channels takes a list: another flag must follow it, or it takes the prompt too.
