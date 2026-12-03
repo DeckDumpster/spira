@@ -8,8 +8,6 @@ extern crate spira_test_id;
 mod fixture;
 
 use fixture::*;
-use std::os::unix::process::CommandExt;
-use std::path::Path;
 use std::process::Command;
 
 const SUB_HOUR: [&str; 12] = [
@@ -145,22 +143,9 @@ fn the_sub_hour_observes_run_no_git_over_an_idle_hour_and_a_moved_ref_wakes_only
     .unwrap();
 }
 
-struct Holder(std::process::Child);
-
-impl Drop for Holder {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-fn spawn_holder(cwd: &Path) -> Holder {
-    use std::io::BufRead;
-    let mut child = Command::new("sh").arg0("claude").args(["-c", "echo up; read held"]).current_dir(cwd).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
-    let mut said = String::new();
-    std::io::BufReader::new(child.stdout.take().unwrap()).read_line(&mut said).unwrap();
-    assert_eq!(said.trim(), "up", "the holder runs as `claude` in its directory before the sim looks");
-    Holder(child)
+fn scope(f: &Fixture, active: bool, invocation: &str) {
+    let name = spira_runtime::tasks::g::concierge_ensure::SCOPE;
+    f.units.install_detail(runtime::units::UnitDetail { name: name.into(), active_state: Some(if active { "active" } else { "inactive" }.into()), invocation_id: Some(invocation.into()), ..Default::default() });
 }
 
 fn concierge_starts(f: &Fixture) -> usize {
@@ -176,7 +161,7 @@ fn an_idle_hour_starts_neither_the_concierge_service_nor_a_program_and_a_dead_ho
     let brain = f.dir_path().join("brain");
     std::fs::create_dir_all(&brain).unwrap();
     std::fs::write(run.join("concierge-session"), format!("sess-1\n{}\n", brain.display())).unwrap();
-    let mut holder = Some(spawn_holder(&brain));
+    scope(&f, true, "aaa");
     for stub in ["concierge.sh", "release"] {
         Command::new(stub).output().unwrap();
         assert_eq!(started(&f, stub), 1, "the {stub} stub is what PATH resolves, so a started program is seen");
@@ -188,11 +173,11 @@ fn an_idle_hour_starts_neither_the_concierge_service_nor_a_program_and_a_dead_ho
         t if t == first => at_first = concierge_starts(&f),
         t if t == idle => {
             at_idle = concierge_starts(&f);
-            drop(holder.take());
+            scope(&f, false, "aaa");
         }
         t if t == killed => {
             at_killed = concierge_starts(&f);
-            holder = Some(spawn_holder(&brain));
+            scope(&f, true, "bbb");
         }
         _ => {}
     });

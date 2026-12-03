@@ -424,6 +424,7 @@ impl Fx {
         let launcher = d.join("run/concierge-launch.sh");
         let text = std::fs::read_to_string(&launcher).unwrap_or_else(|e| panic!("no launcher: {e}; {}", started.err));
         testkit::write_exe(d.join("bin/claude"), "#!/bin/sh\nprintf '%s\\0' \"$@\" > \"$SPIRA_RUN/claude-argv\"\n");
+        testkit::write_exe(d.join("bin/systemd-run"), "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n");
         let ran = self.run_script(&launcher, &[], &[]);
         assert_eq!(ran.code, Some(0), "{}", ran.err);
         let argv = std::fs::read_to_string(d.join("run/claude-argv")).unwrap();
@@ -449,6 +450,18 @@ fn the_launcher_registers_the_channel_without_swallowing_the_opening_prompt() {
             }
         }
     }
+}
+
+#[test_id(t70s77w)]
+#[test]
+fn the_launcher_starts_claude_in_the_concierge_session_scope() {
+    let fx = Fx::new();
+    let launched = fx.launched(None, &[], &[]);
+    let line = launched.text.lines().find(|l| l.starts_with("exec ")).unwrap();
+    let scope = line.find("systemd-run --user --scope").unwrap_or_else(|| panic!("{line}"));
+    let unit = line.find("--unit=spira-concierge-session ").unwrap_or_else(|| panic!("{line}"));
+    let claude = line.find(" claude ").unwrap();
+    assert!(scope < unit && unit < claude, "{line}");
 }
 
 const PERSONA: &[(&str, &str)] = &[("STUB_PERSONA_MODEL", "claude-opus-5-5")];
