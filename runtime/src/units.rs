@@ -684,10 +684,14 @@ pub fn digest(s: &str) -> String {
     format!("{h:016x}")
 }
 
+fn repo_stem_prefix(repo: &str) -> String {
+    format!("{repo}.")
+}
+
 /// The leading part of a round leg's unit key: `<repo>.<digest of the round>`. Every unit and
 /// scope a round's legs run in carries it, so abandoning the round can find them by name.
 pub fn round_stem(repo: &str, round: &str) -> String {
-    format!("{repo}.{}", &digest(round)[..12])
+    format!("{}{}", repo_stem_prefix(repo), &digest(round)[..12])
 }
 
 /// Every unit started under the naming rule for the legs of `round` in `repo`, as a [`Units::list`] glob.
@@ -802,6 +806,12 @@ fn stop_and_wait(units: &dyn Units, live: Vec<String>) -> std::result::Result<Ve
 /// The live units and scopes of `round`'s legs in `repo`, less those `spare` accepts.
 pub fn live_round_units(units: &dyn Units, repo: &str, round: &str, spare: &dyn Fn(&str) -> bool) -> std::result::Result<Vec<String>, String> {
     live_matching(units, &[round_leg_glob(repo, round), round_scope_glob(repo, round)], spare)
+}
+
+/// The live legs and pass scopes of any round of `repo`.
+pub fn live_repo_round_units(units: &dyn Units, repo: &str) -> std::result::Result<Vec<String>, String> {
+    let stem = escape(&repo_stem_prefix(repo));
+    live_matching(units, &[format!("{PREFIX}*-{stem}*{SUFFIX}"), format!("{ROUND_SCOPE_PREFIX}{stem}*.scope")], &|_| false)
 }
 
 /// The live scopes `round`'s passes run `round-vm` in: a pass, apart from the legs that drive it.
@@ -2670,6 +2680,26 @@ mod tests {
         u.script("batcher.local", 3_600_000, Exit::Code(0));
         let leg = u.start(&spec("batcher.local", &format!("{}.attribute2", round_stem("spira", "spira-C")), &["x"])).unwrap();
         assert_eq!(live_round_units(&u, "spira", "spira-C", &|_| false).unwrap(), vec![leg.name]);
+    }
+
+    #[test_id(tlkadm7)]
+    #[test]
+    fn the_live_round_units_of_a_repo_are_listed_whatever_the_round() {
+        let u = ScriptedUnits::new(Arc::new(VirtualClock::new(0)));
+        let live = UnitFacts { state: UnitState::Active, main_pid: Some(7), exit: None, since_ms: Some(0) };
+        let scope = format!("{}.scope", round_scope_unit("r", "round-A", "7-1"));
+        u.install(&scope, live.clone());
+        u.install(&format!("{}.scope", round_scope_unit("r2", "round-A", "7-1")), live.clone());
+        let ended = format!("{}.scope", round_scope_unit("r", "round-C", "7-1"));
+        u.install(&ended, UnitFacts { state: UnitState::Inactive, ..live });
+        u.script("batcher.local", 3_600_000, Exit::Code(0));
+        let leg = u.start(&spec("batcher.local", &format!("{}.attribute2", round_stem("r", "round-B")), &["x"])).unwrap();
+        u.start(&spec("batcher.local", &format!("{}.attribute2", round_stem("r2", "round-B")), &["x"])).unwrap();
+        let mut got = live_repo_round_units(&u, "r").unwrap();
+        got.sort();
+        let mut want = vec![scope, leg.name];
+        want.sort();
+        assert_eq!(got, want);
     }
 
     #[test_id(ti6daj0)]

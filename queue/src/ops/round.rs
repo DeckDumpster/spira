@@ -1641,7 +1641,7 @@ fn remove_unheld_tree(w: &World, c: &Ctx, path: &Path, wt: &Path, ending: &str) 
             .collect::<Vec<_>>()
     });
     match held {
-        Ok(held) if !held.iter().any(|h| h == wt) => match w.scripts.stop_tree_holders(wt) {
+        Ok(held) if !held.iter().any(|h| h == wt) => match w.scripts.stop_round_legs(&c.r.name, ending) {
             Ok(stopped) => {
                 if !stopped.is_empty() {
                     w.out(format!("queue: round {ending} ended; stopped {} still working in {}", stopped.join(", "), wt.display()));

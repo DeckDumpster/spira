@@ -11,7 +11,6 @@ doctor/src/real.rs
 hel/src/git.rs
 install/src/bin/install.rs
 round-vm/src/host.rs
-runtime/src/holders.rs
 skew/src/real.rs
 spira-config/src/scratch.rs
 spira-world/src/proc.rs

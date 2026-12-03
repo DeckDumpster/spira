@@ -1550,9 +1550,13 @@ pub fn confirm_base(repo: &Repo, head: &str) -> Result<String, String> {
 }
 
 /// Resets `wt` to `at_sha`, adding the worktree when none stands there. A directory at the path
-/// that is no worktree of the repository is cleared first, unless a process works in it; the
+/// that is no worktree of the repository is cleared first, unless a round unit of the repository is live; the
 /// `Ok` text says what was cleared.
 pub fn worktree_reset(repo: &Repo, wt: &Path, at_sha: &str) -> Result<Option<String>, String> {
+    worktree_reset_with(repo, wt, at_sha, &|| live_round_units(repo))
+}
+
+pub fn worktree_reset_with(repo: &Repo, wt: &Path, at_sha: &str, live_units: &dyn Fn() -> Result<Vec<String>, String>) -> Result<Option<String>, String> {
     let _ = run(
         Command::new("git")
             .arg("-C")
@@ -1560,7 +1564,7 @@ pub fn worktree_reset(repo: &Repo, wt: &Path, at_sha: &str) -> Result<Option<Str
             .args(["worktree", "prune"]),
         "git worktree prune",
     );
-    let cleared = clear_unregistered(repo, wt)?;
+    let cleared = clear_unregistered(repo, wt, live_units)?;
     if let Some(c) = &cleared {
         eprintln!("batcher {}: {c}", repo.name);
     }
@@ -1596,7 +1600,12 @@ pub fn worktree_reset(repo: &Repo, wt: &Path, at_sha: &str) -> Result<Option<Str
     Ok(cleared)
 }
 
-fn clear_unregistered(repo: &Repo, wt: &Path) -> Result<Option<String>, String> {
+fn live_round_units(repo: &Repo) -> Result<Vec<String>, String> {
+    let units = runtime::units::SystemdUnits::connect(std::sync::Arc::new(runtime::ports::WallClock)).map_err(|e| e.0)?;
+    runtime::units::live_repo_round_units(&units, &repo.name)
+}
+
+fn clear_unregistered(repo: &Repo, wt: &Path, live_units: &dyn Fn() -> Result<Vec<String>, String>) -> Result<Option<String>, String> {
     if fs::symlink_metadata(wt).is_err() {
         return Ok(None);
     }
@@ -1615,13 +1624,13 @@ fn clear_unregistered(repo: &Repo, wt: &Path) -> Result<Option<String>, String> 
     if registered {
         return Ok(None);
     }
-    let holders = runtime::holders::holders(Path::new(system_paths::PROC), &here, &[std::process::id()]);
-    if !holders.is_empty() {
+    let live = live_units().map_err(|e| format!("{} is not a worktree of {} and the round units cannot be listed: {e}; not clearing it", wt.display(), repo.name))?;
+    if !live.is_empty() {
         return Err(format!(
-            "{} is not a worktree of {} and is in use by {}; not clearing it",
+            "{} is not a worktree of {} and round unit(s) {} are live; not clearing it",
             wt.display(),
             repo.name,
-            holders.iter().map(|h| h.to_string()).collect::<Vec<_>>().join(", ")
+            live.join(", ")
         ));
     }
     let removed = match fs::symlink_metadata(wt) {
@@ -1630,7 +1639,7 @@ fn clear_unregistered(repo: &Repo, wt: &Path) -> Result<Option<String>, String> 
     };
     removed.map_err(|e| format!("clearing {}: {e}", wt.display()))?;
     Ok(Some(format!(
-        "cleared {}: not a worktree of {}, no process using it",
+        "cleared {}: not a worktree of {}, no round unit live",
         wt.display(),
         repo.name
     )))
@@ -1638,6 +1647,10 @@ fn clear_unregistered(repo: &Repo, wt: &Path) -> Result<Option<String>, String> 
 
 /// Removes the worktree at `wt` with whatever stands in it; nothing there is not an error.
 pub fn worktree_remove(repo: &Repo, wt: &Path) -> Result<(), String> {
+    worktree_remove_with(repo, wt, &|| live_round_units(repo))
+}
+
+pub fn worktree_remove_with(repo: &Repo, wt: &Path, live_units: &dyn Fn() -> Result<Vec<String>, String>) -> Result<(), String> {
     if wt.join(".git").exists() {
         run(
             Command::new("git")
@@ -1655,7 +1668,7 @@ pub fn worktree_remove(repo: &Repo, wt: &Path) -> Result<(), String> {
             .args(["worktree", "prune"]),
         "git worktree prune",
     );
-    clear_unregistered(repo, wt).map(|_| ())
+    clear_unregistered(repo, wt, live_units).map(|_| ())
 }
 
 /// Is `tip` already an ancestor of the worktree's current HEAD? True for a member reset to
@@ -7011,10 +7024,38 @@ mod leftover_path_tests {
         std::fs::create_dir_all(wt.join("target/release")).unwrap();
         std::fs::write(wt.join("target/release/leftover"), "x").unwrap();
         let _git = worktrees(None);
-        let cleared = worktree_reset(&repo(), &wt, "sha").unwrap();
+        let cleared = worktree_reset_with(&repo(), &wt, "sha", &|| Ok(vec![])).unwrap();
         assert!(cleared.is_some_and(|c| c.contains("not a worktree")), "the outcome names the clearing");
         assert!(wt.join(".git").exists(), "a worktree stands at the path now");
         assert!(!wt.join("target").exists(), "the leftover files are gone");
+    }
+
+    #[test_id(tdq3x8m)]
+    #[test]
+    fn a_leftover_directory_is_refused_naming_the_live_round_unit_and_without_scanning_processes() {
+        let root = testkit::TempDir::new("leftover-live-unit");
+        let wt = root.path().join("wt/.batcher-alpha");
+        std::fs::create_dir_all(wt.join("target")).unwrap();
+        std::fs::write(wt.join("target/leftover"), "x").unwrap();
+        let _git = worktrees(None);
+        let before = runtime::ports::thread_read_calls().expect("syscr is readable");
+        let err = clear_unregistered(&repo(), &wt, &|| Ok(vec!["spira-run-batcher.local-alpha.abc.leg.service".into()])).unwrap_err();
+        let reads = runtime::ports::read_calls_since(before).unwrap();
+        assert!(err.contains("spira-run-batcher.local-alpha.abc.leg.service"), "{err}");
+        assert!(wt.join("target/leftover").exists(), "nothing was removed");
+        assert!(reads <= 2, "the fixture reads at most its own files; a process-table walk reads every pid, this made {reads} reads");
+    }
+
+    #[test_id(tn6k2pw)]
+    #[test]
+    fn a_leftover_directory_is_refused_when_the_live_round_units_cannot_be_listed() {
+        let root = testkit::TempDir::new("leftover-unlisted");
+        let wt = root.path().join("wt/.batcher-alpha");
+        std::fs::create_dir_all(wt.join("target")).unwrap();
+        let _git = worktrees(None);
+        let err = clear_unregistered(&repo(), &wt, &|| Err("boom".into())).unwrap_err();
+        assert!(err.contains("boom"), "{err}");
+        assert!(wt.join("target").exists(), "nothing was removed");
     }
 
     #[test_id(tezxcbg)]
@@ -7025,7 +7066,7 @@ mod leftover_path_tests {
         std::fs::create_dir_all(wt.join(".git")).unwrap();
         std::fs::write(wt.join("kept-untracked"), "x").unwrap();
         let git = worktrees(Some(wt.clone()));
-        assert_eq!(worktree_reset(&repo(), &wt, "sha"), Ok(None));
+        assert_eq!(worktree_reset_with(&repo(), &wt, "sha", &|| Ok(vec![])), Ok(None));
         assert!(wt.join("kept-untracked").exists(), "nothing was removed by hand");
         assert_eq!(git.lines(), ["worktree prune", "worktree list --porcelain", "reset -q --hard sha", "clean -qfd"]);
     }

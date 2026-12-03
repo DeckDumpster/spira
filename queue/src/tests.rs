@@ -587,13 +587,15 @@ struct FScripts {
     /// Live round legs as (repo, batch, unit); `stop_round_legs` ends the ones it is asked for.
     round_legs: RefCell<Vec<(String, String, String)>>,
     round_legs_stubborn: std::cell::Cell<bool>,
+    /// `stop_round_legs` calls so far, and the call number (1-based) from which it fails; 0 never.
+    stop_round_legs_calls: std::cell::Cell<u32>,
+    /// A path whose existence each `stop_round_legs` call records, and the legs that start running after the first call.
+    stop_probe: RefCell<Option<PathBuf>>,
+    stop_saw_probe: RefCell<Vec<bool>>,
+    late_legs: RefCell<Vec<(String, String, String)>>,
+    stop_round_legs_fail_from: std::cell::Cell<u32>,
     /// `stop_round_legs` fails while `stop_pass_scopes` still works.
     step_stubborn: std::cell::Cell<bool>,
-    /// Working directories of processes that outlive their legs; `stop_tree_holders` ends those under the tree.
-    tree_holders: RefCell<Vec<PathBuf>>,
-    /// The holders ended, each with whether the tree they held still stood when they were.
-    tree_holders_stubborn: std::cell::Cell<bool>,
-    stopped_holders: RefCell<Vec<(PathBuf, bool)>>,
     /// Every `release` call: the bin it was run as, its argv joined, and the SPIRA_DB it
     /// was handed.
     release_calls: RefCell<Vec<(String, String, String)>>,
@@ -902,7 +904,13 @@ impl Scripts for FScripts {
         out
     }
     fn stop_round_legs(&self, repo: &str, batch: &str) -> Result<Vec<String>, String> {
-        if self.round_legs_stubborn.get() || self.step_stubborn.get() {
+        let call = self.stop_round_legs_calls.get() + 1;
+        self.stop_round_legs_calls.set(call);
+        if let Some(p) = self.stop_probe.borrow().as_ref() {
+            self.stop_saw_probe.borrow_mut().push(p.exists());
+        }
+        let from = self.stop_round_legs_fail_from.get();
+        if self.round_legs_stubborn.get() || self.step_stubborn.get() || (from != 0 && call >= from) {
             return Err("1 still running after its stop".into());
         }
         let (mine, rest): (Vec<_>, Vec<_>) = self
@@ -912,16 +920,9 @@ impl Scripts for FScripts {
             .cloned()
             .partition(|(r, b, _)| r == repo && b == batch);
         *self.round_legs.borrow_mut() = rest;
+        let late: Vec<_> = self.late_legs.borrow_mut().drain(..).collect();
+        self.round_legs.borrow_mut().extend(late);
         Ok(mine.into_iter().map(|(_, _, u)| u).collect())
-    }
-    fn stop_tree_holders(&self, tree: &Path) -> Result<Vec<String>, String> {
-        if self.tree_holders_stubborn.get() {
-            return Err("1 still running after its stop".into());
-        }
-        let (mine, rest): (Vec<_>, Vec<_>) = self.tree_holders.borrow().iter().cloned().partition(|d| d.starts_with(tree));
-        *self.tree_holders.borrow_mut() = rest;
-        self.stopped_holders.borrow_mut().extend(mine.iter().map(|d| (d.clone(), tree.exists())));
-        Ok(mine.iter().map(|d| d.display().to_string()).collect())
     }
     fn round_legs_live(&self, repo: &str, batch: &str) -> bool {
         self.round_legs
