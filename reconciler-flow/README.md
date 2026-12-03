@@ -16,7 +16,7 @@ hysteresis from `reconciler-engine`, and mails the Concierge on a confirmed gap.
 | Function | Invariant key in the task | Gap when |
 |---|---|---|
 | `backlog_trend_raw` | `flow:backlog` | the backlog exceeds 1.25 times its trailing average |
-| `velocity_raw` | `flow:velocity:queue` | work is waiting and the stage's rate is below a configured floor or below a fraction of its baseline |
+| `velocity_raw`, `velocity_of_repos` | `flow:velocity:queue` | a repo has unheld work waiting and its lifecycle landings (from `spira-lc dwell`) are below a configured floor or below a fraction of its own baseline |
 | `dwell_raw` | `flow:dwell:bead:<state>`, `flow:dwell:batch:<state>` | the p95 of stays that ended in the window exceeds the limit, or twice the baseline when no limit is set |
 | `round_health_raw` | `flow:round-health` | transitions back to red after CERTIFIED or LANDED are too frequent |
 | `idle_capacity_raw` | `flow:idle-capacity` | two samples a pass apart both show room under the binding limit while ready work exists |
@@ -24,8 +24,8 @@ hysteresis from `reconciler-engine`, and mails the Concierge on a confirmed gap.
 | `rework_raw` | `flow:rework` | reopens per landed bead exceed one, or there were reopens and nothing landed |
 | `dwell_regression_raw` | `flow:dwell-regression:<state>` | a state's p90 dwell exceeds three times its trailing baseline |
 
-`io` functions used by the scheduler: `stage_rows`, `velocity_metrics`, `dwell_metrics`,
-`round_health_metrics`, `rework_metrics`, `dwell_regression_metrics`, `backlog_of`, `waiting_unheld`,
+`io` functions used by the scheduler: `stage_rows`, `dwell_metrics`,
+`round_health_metrics`, `rework_metrics`, `dwell_regression_metrics`, `backlog_of`, `is_waiting_unheld`,
 `backlog_baseline_in_process`, `append_backlog_sample_in_process`, `slots_samples_in_process`,
 `sentinel_pass_wall_seconds`, `flow_floors`.
 

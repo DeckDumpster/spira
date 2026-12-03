@@ -26,7 +26,7 @@ use crate::watchers::claim_count;
 use crate::watchers::supersede_duty::{self, Act, Held, Reading, Verb};
 use crate::watchers::bead_sweep::{self, Bead, Repair, Repaired, Reservation, Row, Stop};
 use crate::watchers::publish_backlog::{self, Read};
-use crate::watchers::reconciler_flow::{FlowSnapshot, Params, Slots, Stage, Statuses};
+use crate::watchers::reconciler_flow::{FlowSnapshot, Params, RepoVelocity, Slots, Stage, Statuses};
 use crate::watchers::halt::Halt;
 
 const STORE_ATTEMPTS: u32 = 3;
@@ -985,6 +985,38 @@ impl World {
         spira_store::lc_state::parse_rows(&self.lc_listed(&["list", "--live"])?).map_err(|e| format!("lifecycle state unreadable: {e}"))
     }
 
+    /// Each repository's landings from the lifecycle's own landing record, with the unheld work waiting on it.
+    fn flow_velocity(&self, live: &[spira_store::lc_state::Row], p: &Params) -> Result<Vec<RepoVelocity>, String> {
+        use ::reconciler_flow::io as flow;
+        let baseline_s = (p.baseline_hours * 3600.0) as u64;
+        let window_s = (p.window_hours * 3600.0) as u64;
+        let baseline_start = p.now.saturating_sub(baseline_s);
+        let window_start = p.now.saturating_sub(window_s);
+        let answer = self.lc_json(&["dwell", "--window", &baseline_s.to_string(), "--landed-after", &baseline_start.to_string()])?;
+        if answer["complete"].as_bool() != Some(true) {
+            return Err(format!("lifecycle landing index reaches only {}, not {baseline_start}", answer["horizon"]));
+        }
+        let mut repos: BTreeMap<String, RepoVelocity> = BTreeMap::new();
+        fn entry<'a>(repos: &'a mut BTreeMap<String, RepoVelocity>, repo: &str) -> &'a mut RepoVelocity {
+            repos.entry(repo.to_string()).or_insert_with(|| RepoVelocity { repo: repo.to_string(), landed: 0, landed_baseline: 0, waiting: 0 })
+        }
+        for (repo, landings) in answer["landed_after"].as_object().into_iter().flatten() {
+            for at in landings.as_array().into_iter().flatten().filter_map(|l| l["at"].as_u64()) {
+                if at >= baseline_start && at <= p.now {
+                    entry(&mut repos, repo).landed_baseline += 1;
+                    if at >= window_start {
+                        entry(&mut repos, repo).landed += 1;
+                    }
+                }
+            }
+        }
+        let repo_of: BTreeMap<&str, &str> = answer["beads"].as_array().into_iter().flatten().filter_map(|b| Some((b["id"].as_str()?, b["repo"].as_str()?))).collect();
+        for row in live.iter().filter(|r| flow::is_waiting_unheld(r)) {
+            entry(&mut repos, repo_of.get(row.bead_id.as_str()).copied().unwrap_or("-")).waiting += 1;
+        }
+        Ok(repos.into_values().collect())
+    }
+
     pub fn flow_snapshot(&self, input: &str) -> Result<String, String> {
         use ::reconciler_flow::io as flow;
         let p: Params = serde_json::from_str(input).map_err(|e| format!("reconciler-flow params unparsed: {e}"))?;
@@ -995,15 +1027,13 @@ impl World {
         let (velocity_floor, dwell_limit) = flow::flow_floors(&self.desired_dir);
         let baseline = flow::backlog_baseline_in_process(&self.run_dir, p.now, p.baseline_hours);
         let live = self.flow_live();
-        let waiting = live.as_ref().map(|rows| flow::waiting_unheld(rows)).map_err(String::clone);
+        let velocity = live.as_ref().map_err(String::clone).and_then(|rows| self.flow_velocity(rows, &p));
         let backlog = live.and_then(|rows| self.flow_backlog(rows));
         if let Ok(count) = &backlog {
             let _ = flow::append_backlog_sample_in_process(&self.run_dir, p.now, *count);
         }
         let endpoint = self.metrics_endpoint.as_deref();
         let stage = flow::stage_rows(endpoint).map(|rows| Stage {
-            waiting,
-            velocity: flow::velocity_metrics(&rows, p.now, p.window_hours, p.baseline_hours),
             dwell: flow::dwell_metrics(&rows, p.now, p.window_hours, p.baseline_hours),
             round_health: flow::round_health_metrics(&rows, p.now, p.window_hours, p.baseline_hours),
             rework: flow::rework_metrics(&rows, p.now, p.rework_window_hours),
@@ -1013,7 +1043,7 @@ impl World {
             .and_then(|v| v.parse::<u64>().map_err(|e| format!("the slots sampling cadence: {e}")));
         let slots = cadence.and_then(|c| flow::slots_samples_in_process(&self.run_dir, p.now, c)).map(|(prev, cur)| (Slots::from(prev), Slots::from(cur)));
         let sentinel = flow::sentinel_pass_wall_seconds(endpoint, p.now, (p.sentinel_timer_secs * 3).max(3600));
-        serde_json::to_string(&FlowSnapshot { now: p.now, halted: false, export, velocity_floor, dwell_limit, backlog, baseline, stage, slots, sentinel }).map_err(|e| e.to_string())
+        serde_json::to_string(&FlowSnapshot { now: p.now, halted: false, export, velocity_floor, dwell_limit, backlog, baseline, velocity, stage, slots, sentinel }).map_err(|e| e.to_string())
     }
 
     /// Records each verdict as a `reconciler-status` row; a row the store refuses is dropped, as the pass always did.

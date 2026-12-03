@@ -103,12 +103,15 @@ pub fn backlog_trend_raw(o: &BacklogObserved) -> RawStatus {
     }
 }
 
-/// A stage's current rate (events/hour) against its own trailing baseline, plus how much
-/// work is actually waiting on it. `waiting == 0` means nothing needs the stage to run right
+/// One repository's landings in the window (events/hour) against its own trailing baseline, plus how much
+/// unheld work is waiting in it. `waiting == 0` means nothing needs the repo to land right
 /// now — a rate of zero with nothing waiting is a quiet system, not a stall (this is the
 /// literal "a land rate of zero for 30 minutes with certified work waiting" test case: it is
 /// `waiting` that turns a zero rate into a gap, not the rate alone).
 pub struct VelocityObserved {
+    pub repo: String,
+    pub landed: u64,
+    pub window_start: u64,
     pub current_per_hour: f64,
     pub baseline_per_hour: f64,
     pub waiting: u64,
@@ -132,11 +135,26 @@ pub fn velocity_raw(o: &VelocityObserved, floor_per_hour: Option<f64>) -> RawSta
                 BASELINE_RATIO * 100.0,
                 o.baseline_per_hour
             ),
-            observed: format!("{:.2}/h with {} waiting", o.current_per_hour, o.waiting),
+            observed: format!("{}: {} landed since {} ({:.2}/h) with {} waiting", o.repo, o.landed, reconciler_engine::clock::iso_of(o.window_start), o.current_per_hour, o.waiting),
             since_hint: None,
         }
     } else {
         RawStatus::Satisfied
+    }
+}
+
+/// A gap if any repository gaps; its `observed` joins every gapped repository's, its `desired` is the first's.
+pub fn velocity_of_repos(repos: &[VelocityObserved], floor_per_hour: Option<f64>) -> RawStatus {
+    let gaps: Vec<(String, String)> = repos
+        .iter()
+        .filter_map(|o| match velocity_raw(o, floor_per_hour) {
+            RawStatus::Gap { desired, observed, .. } => Some((desired, observed)),
+            _ => None,
+        })
+        .collect();
+    match gaps.first() {
+        None => RawStatus::Satisfied,
+        Some((desired, _)) => RawStatus::Gap { desired: desired.clone(), observed: gaps.iter().map(|(_, o)| o.as_str()).collect::<Vec<_>>().join("; "), since_hint: None },
     }
 }
 
@@ -354,7 +372,7 @@ mod tests {
     fn velocity_satisfied_with_nothing_waiting() {
         // The literal non-goal: a zero rate is fine when there is nothing to do.
         let s = velocity_raw(
-            &VelocityObserved { current_per_hour: 0.0, baseline_per_hour: 4.0, waiting: 0 },
+            &VelocityObserved { repo: "spira".into(), landed: 0, window_start: 0, current_per_hour: 0.0, baseline_per_hour: 4.0, waiting: 0 },
             None,
         );
         assert_eq!(s, RawStatus::Satisfied);
@@ -366,7 +384,7 @@ mod tests {
         // The design's own test case, verbatim: "a land rate of zero for 30 minutes with
         // certified work waiting".
         let s = velocity_raw(
-            &VelocityObserved { current_per_hour: 0.0, baseline_per_hour: 4.0, waiting: 3 },
+            &VelocityObserved { repo: "spira".into(), landed: 0, window_start: 0, current_per_hour: 0.0, baseline_per_hour: 4.0, waiting: 3 },
             None,
         );
         assert!(matches!(s, RawStatus::Gap { .. }), "expected a gap, got {s:?}");
@@ -376,7 +394,7 @@ mod tests {
     #[test]
     fn velocity_satisfied_at_healthy_rate_with_work_waiting() {
         let s = velocity_raw(
-            &VelocityObserved { current_per_hour: 3.5, baseline_per_hour: 4.0, waiting: 3 },
+            &VelocityObserved { repo: "spira".into(), landed: 0, window_start: 0, current_per_hour: 3.5, baseline_per_hour: 4.0, waiting: 3 },
             None,
         );
         assert_eq!(s, RawStatus::Satisfied);
@@ -388,7 +406,7 @@ mod tests {
         // Baseline is tiny (so BASELINE_RATIO alone would not fire) but an explicit floor
         // from the desired document still applies.
         let s = velocity_raw(
-            &VelocityObserved { current_per_hour: 0.5, baseline_per_hour: 0.6, waiting: 1 },
+            &VelocityObserved { repo: "spira".into(), landed: 0, window_start: 0, current_per_hour: 0.5, baseline_per_hour: 0.6, waiting: 1 },
             Some(1.0),
         );
         assert!(matches!(s, RawStatus::Gap { .. }), "expected a gap, got {s:?}");
@@ -398,10 +416,27 @@ mod tests {
     #[test]
     fn velocity_satisfied_with_no_floor_and_no_baseline_yet() {
         let s = velocity_raw(
-            &VelocityObserved { current_per_hour: 0.0, baseline_per_hour: 0.0, waiting: 5 },
+            &VelocityObserved { repo: "spira".into(), landed: 0, window_start: 0, current_per_hour: 0.0, baseline_per_hour: 0.0, waiting: 5 },
             None,
         );
         assert_eq!(s, RawStatus::Satisfied);
+    }
+
+    #[test_id(tds3qs6)]
+    #[test]
+    fn velocity_gap_names_the_repo_that_is_not_landing_and_not_the_one_that_is() {
+        let repos = [
+            VelocityObserved { repo: "spira".into(), landed: 3, window_start: 1_764_708_915, current_per_hour: 6.0, baseline_per_hour: 4.0, waiting: 1 },
+            VelocityObserved { repo: "other".into(), landed: 0, window_start: 1_764_708_915, current_per_hour: 0.0, baseline_per_hour: 4.0, waiting: 2 },
+        ];
+        match velocity_of_repos(&repos, None) {
+            RawStatus::Gap { observed, .. } => {
+                assert!(observed.contains("other: 0 landed since 2025-12-02T20:55:15Z (0.00/h) with 2 waiting"), "{observed}");
+                assert!(!observed.contains("spira"), "{observed}");
+            }
+            other => panic!("expected a gap, got {other:?}"),
+        }
+        assert_eq!(velocity_of_repos(&repos[..1], None), RawStatus::Satisfied);
     }
 
     // ── dwell ───────────────────────────────────────────────────────────────────────────

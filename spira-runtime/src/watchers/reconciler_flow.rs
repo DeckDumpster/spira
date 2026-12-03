@@ -11,7 +11,7 @@ use reconciler_engine::effect::is_shadowed;
 use reconciler_engine::core::{step, HysteresisState, RawStatus, Verdict};
 use reconciler_engine::io::{status_record, AlertedSinceMap, StateMap};
 use reconciler_flow::core::{
-    backlog_trend_raw, dwell_key, dwell_raw, dwell_regression_raw, idle_capacity_raw, BindingLimit, round_health_raw, rework_raw, sentinel_overrun_raw, velocity_raw, BacklogObserved, DwellObserved, DwellRegressionObserved,
+    backlog_trend_raw, dwell_key, dwell_raw, dwell_regression_raw, idle_capacity_raw, BindingLimit, round_health_raw, rework_raw, sentinel_overrun_raw, velocity_of_repos, BacklogObserved, DwellObserved, DwellRegressionObserved,
     ReworkObserved, RoundHealthObserved, SlotsSample, VelocityObserved, BATCH_DWELL_STATES, BEAD_DWELL_STATES, DWELL_REGRESSION_STATES,
 };
 use reconciler_flow::io::{DwellReading, StateDwell};
@@ -78,12 +78,18 @@ impl From<Slots> for SlotsSample {
     }
 }
 
-/// What the `bead-stage` family read as, each metric already cut to its window. `waiting` is the
-/// lifecycle's own count, since a stage row carries no holds.
+/// One repository's lifecycle landings in the window and in the baseline, and its unheld waiting work.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RepoVelocity {
+    pub repo: String,
+    pub landed: u64,
+    pub landed_baseline: u64,
+    pub waiting: u64,
+}
+
+/// What the `bead-stage` family read as, each metric already cut to its window.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Stage {
-    pub waiting: Result<u64, String>,
-    pub velocity: (f64, f64),
     pub dwell: Vec<DwellReading>,
     pub round_health: (u64, u64, u64, u64),
     pub rework: (u64, u64, f64),
@@ -102,6 +108,7 @@ pub struct FlowSnapshot {
     pub dwell_limit: Option<u64>,
     pub backlog: Result<u64, String>,
     pub baseline: Result<f64, String>,
+    pub velocity: Result<Vec<RepoVelocity>, String>,
     pub stage: Result<Stage, String>,
     pub slots: Result<(Slots, Slots), String>,
     pub sentinel: Result<u64, String>,
@@ -110,7 +117,7 @@ pub struct FlowSnapshot {
 impl FlowSnapshot {
     pub fn halted(now: u64) -> FlowSnapshot {
         let halted = || "world is halted".to_string();
-        FlowSnapshot { now, halted: true, export: Err(halted()), velocity_floor: None, dwell_limit: None, backlog: Err(halted()), baseline: Err(halted()), stage: Err(halted()), slots: Err(halted()), sentinel: Err(halted()) }
+        FlowSnapshot { now, halted: true, export: Err(halted()), velocity_floor: None, dwell_limit: None, backlog: Err(halted()), baseline: Err(halted()), velocity: Err(halted()), stage: Err(halted()), slots: Err(halted()), sentinel: Err(halted()) }
     }
 }
 
@@ -232,14 +239,25 @@ pub fn judge(cfg: &ReconcilerFlow, now: u64, carry: &Carry, snap: &FlowSnapshot,
     let family_readable = family_raw == RawStatus::Satisfied;
     j.evaluate("flow:bead-stage", family_raw, true);
 
-    let velocity_raw_status = match &snap.stage {
-        Ok(s) => match &s.waiting {
-            Ok(waiting) => velocity_raw(&VelocityObserved { current_per_hour: s.velocity.0, baseline_per_hour: s.velocity.1, waiting: *waiting }, snap.velocity_floor),
-            Err(e) => unobservable(e.clone()),
-        },
+    let velocity_raw_status = match &snap.velocity {
+        Ok(repos) => {
+            let window_start = now.saturating_sub((cfg.window_hours * 3600.0) as u64);
+            let observed: Vec<VelocityObserved> = repos
+                .iter()
+                .map(|r| VelocityObserved {
+                    repo: r.repo.clone(),
+                    landed: r.landed,
+                    window_start,
+                    current_per_hour: r.landed as f64 / cfg.window_hours.max(1e-9),
+                    baseline_per_hour: r.landed_baseline as f64 / cfg.baseline_hours.max(1e-9),
+                    waiting: r.waiting,
+                })
+                .collect();
+            velocity_of_repos(&observed, snap.velocity_floor)
+        }
         Err(e) => unobservable(e.clone()),
     };
-    j.evaluate("flow:velocity:queue", fresh(&snap.export, velocity_raw_status), family_readable);
+    j.evaluate("flow:velocity:queue", velocity_raw_status, true);
 
     let dwell_states = BEAD_DWELL_STATES.map(|s| ("bead", s)).into_iter().chain(BATCH_DWELL_STATES.map(|s| ("batch", s)));
     for (machine, state) in dwell_states {
@@ -381,7 +399,8 @@ mod tests {
             dwell_limit: None,
             backlog: Ok(10),
             baseline: Ok(10.0),
-            stage: Ok(Stage { waiting: Ok(0), velocity: (1.0, 1.0), dwell: vec![], round_health: (0, 4, 0, 40), rework: (0, 5, 30.0), regression: vec![] }),
+            velocity: Ok(vec![RepoVelocity { repo: "spira".into(), landed: 1, landed_baseline: 24, waiting: 0 }]),
+            stage: Ok(Stage { dwell: vec![], round_health: (0, 4, 0, 40), rework: (0, 5, 30.0), regression: vec![] }),
             slots: Ok((Slots { live: 3, ceiling: 3, ready: 0, capacity_paused: false }, Slots { live: 3, ceiling: 3, ready: 0, capacity_paused: false })),
             sentinel: Ok(10),
         }
@@ -400,7 +419,8 @@ mod tests {
     fn stalled() -> FlowSnapshot {
         let mut snap = quiet();
         snap.velocity_floor = Some(5.0);
-        snap.stage = Ok(Stage { waiting: Ok(3), velocity: (1.0, 1.0), round_health: (10, 20, 0, 40), ..match quiet().stage { Ok(s) => s, Err(_) => unreachable!() } });
+        snap.velocity = Ok(vec![RepoVelocity { repo: "spira".into(), landed: 1, landed_baseline: 24, waiting: 3 }]);
+        snap.stage = Ok(Stage { round_health: (10, 20, 0, 40), ..match quiet().stage { Ok(s) => s, Err(_) => unreachable!() } });
         snap
     }
 
@@ -440,13 +460,13 @@ mod tests {
     fn a_reading_that_could_not_be_taken_is_unobservable_not_satisfied() {
         let mut snap = quiet();
         snap.stage = Err("metrics-store-unreachable".into());
+        snap.velocity = Err("lifecycle unreadable".into());
         let p = judge(&cfg(), 1_000, &Carry::default(), &snap, None);
         assert_eq!(p.carry.words["flow:velocity:queue"], "unobservable");
         assert_eq!(p.carry.words["flow:dwell-regression:ready"], "unobservable");
     }
 
-    const STAGE_DERIVED: [&str; 18] = [
-        "flow:velocity:queue",
+    const STAGE_DERIVED: [&str; 17] = [
         "flow:dwell:bead:ready",
         "flow:dwell:bead:working",
         "flow:dwell:bead:submitted",
@@ -502,7 +522,8 @@ mod tests {
         let blind = FlowSnapshot { export: Err("x".into()), ..stalled() };
         let first = judge(&cfg, 1_000, &Carry::default(), &blind, Some(&pool(3)));
         let second = judge(&cfg, 2_000, &first.carry, &stalled(), Some(&pool(3)));
-        assert_eq!(subjects(&second.mails), ["RECONCILER: flow gap — flow:velocity:queue", "RECONCILER: flow gap — flow:round-health"]);
+        assert_eq!(subjects(&first.mails), ["RECONCILER: flow gap — flow:bead-stage", "RECONCILER: flow gap — flow:velocity:queue"]);
+        assert_eq!(subjects(&second.mails), ["RECONCILER: flow gap — flow:round-health"]);
         assert_eq!(second.carry.words["flow:bead-stage"], "satisfied");
     }
 
@@ -512,7 +533,7 @@ mod tests {
         let mut snap = quiet();
         snap.export = Err("exit 1".into());
         let p = judge(&cfg(), 1_000, &Carry::default(), &snap, None);
-        for key in ["flow:velocity:queue", "flow:dwell:bead:submitted", "flow:round-health", "flow:rework", "flow:dwell-regression:working"] {
+        for key in ["flow:dwell:bead:submitted", "flow:round-health", "flow:rework", "flow:dwell-regression:working"] {
             assert_eq!(p.carry.words[key], "unobservable", "{key}");
         }
         assert_eq!(p.carry.words["flow:backlog"], "satisfied");

@@ -71,6 +71,12 @@ fn pass_with_exporter_exiting(code: u8, exported: u64, trail_secs: i64) -> (serd
 }
 
 fn pass_over_live_rows(live: Option<&'static str>, code: u8, exported: u64, trail_secs: i64) -> (serde_json::Value, String) {
+    pass_over(live, EMPTY_DWELL.to_string(), code, exported, trail_secs)
+}
+
+const EMPTY_DWELL: &str = r#"{"beads":[],"horizon":0,"complete":true,"last":{},"landed_after":{}}"#;
+
+fn pass_over(live: Option<&'static str>, dwell: String, code: u8, exported: u64, trail_secs: i64) -> (serde_json::Value, String) {
     let dir = testkit::TempDir::new("world-flow-check");
     let sock = dir.path().join("lc.sock");
     let listener = UnixListener::bind(&sock).unwrap();
@@ -78,6 +84,7 @@ fn pass_over_live_rows(live: Option<&'static str>, code: u8, exported: u64, trai
         runtime::socket::answer(&listener, &|argv| match argv.iter().map(String::as_str).collect::<Vec<_>>()[..] {
             ["event-seq", "--head"] => Ok(r#"{"seq":7}"#.into()),
             ["audits", "--newest"] => Ok(r#"{"newest_at":1700000000}"#.into()),
+            ["dwell", ..] => Ok(dwell.clone()),
             ["list", "--live"] => live.map(String::from).ok_or_else(|| RuntimeError::new("the lifecycle is unreadable")),
             _ => Err(RuntimeError::new("the double has no such verb")),
         })
@@ -174,10 +181,13 @@ const HELD_AND_ONE_UNHELD: &str = r#"[{"bead_id":"sp-h1","state":"CERTIFIED","ho
 
 /// The velocity verdict and its mails over a stalled land rate, for a pass whose lifecycle lists `live`.
 fn stalled_velocity_over(live: &'static str, waiting: u64) -> (String, Vec<Mail>) {
-    let (snap, _) = pass_over_live_rows(Some(live), 0, 7, 60);
-    assert_eq!(snap["stage"]["Ok"]["waiting"], serde_json::json!({"Ok": waiting}), "{snap}");
-    let mut snap: FlowSnapshot = serde_json::from_value(snap).unwrap();
-    snap.stage.as_mut().unwrap().velocity = (0.0, 4.0);
+    let rows: Vec<serde_json::Value> = serde_json::from_str(live).unwrap();
+    let beads: Vec<_> = rows.iter().map(|r| serde_json::json!({"id": r["bead_id"], "repo": "spira", "state": r["state"], "held": !r["holds"].as_array().unwrap().is_empty(), "ask_held": false})).collect();
+    let dwell = serde_json::json!({"beads": beads, "horizon": 0, "complete": true, "last": {}, "landed_after": {"spira": [{"at": 1_700_000_000u64 - 86_400 - 100, "commit": "c"}]}});
+    let (snap, _) = pass_over(Some(live), dwell.to_string(), 0, 7, 60);
+    let repos = snap["velocity"]["Ok"].as_array().unwrap_or_else(|| panic!("{snap}"));
+    assert_eq!(repos.iter().map(|r| r["waiting"].as_u64().unwrap()).sum::<u64>(), waiting, "{snap}");
+    let snap: FlowSnapshot = serde_json::from_value(snap).unwrap();
     let cfg = ReconcilerFlow { interval_ms: 1_800_000, window_hours: 24.0, baseline_hours: 168.0, grace_secs: 0, unobservable_grace_secs: 0, rework_window_hours: 24.0, sentinel_timer_secs: 300, shadow_kinds: vec![] };
     let pass = judge(&cfg, snap.now, &Carry::default(), &snap, None);
     let mails = pass.mails.into_iter().filter(|m| m.subject.ends_with("flow:velocity:queue")).collect();
@@ -198,7 +208,7 @@ fn work_held_on_purpose_is_not_waiting_and_unheld_work_that_is_not_landing_is_a_
 #[test]
 fn a_lifecycle_read_that_fails_blinds_velocity_alone() {
     let (snap, _) = pass_over_live_rows(None, 0, 7, 60);
-    assert!(snap["stage"]["Ok"]["waiting"]["Err"].as_str().is_some_and(|e| e.contains("the lifecycle is unreadable")), "{snap}");
+    assert!(snap["velocity"]["Err"].as_str().is_some_and(|e| e.contains("the lifecycle is unreadable")), "{snap}");
     let snap: FlowSnapshot = serde_json::from_value(snap).unwrap();
     let cfg = ReconcilerFlow { interval_ms: 1_800_000, window_hours: 24.0, baseline_hours: 168.0, grace_secs: 0, unobservable_grace_secs: 0, rework_window_hours: 24.0, sentinel_timer_secs: 300, shadow_kinds: vec![] };
     let words = judge(&cfg, snap.now, &Carry::default(), &snap, None).carry.words;
@@ -206,4 +216,101 @@ fn a_lifecycle_read_that_fails_blinds_velocity_alone() {
     for key in ["flow:dwell:bead:submitted", "flow:round-health", "flow:rework"] {
         assert_ne!(words[key], "unobservable", "{key}");
     }
+}
+
+const NOW: u64 = 1_700_000_000;
+const INCIDENT_PARAMS: &str = r#"{"now":1700000000,"window_hours":0.5,"baseline_hours":24.0,"rework_window_hours":24.0,"sentinel_timer_secs":300}"#;
+
+fn incident_cfg() -> ReconcilerFlow {
+    ReconcilerFlow { interval_ms: 1_800_000, window_hours: 0.5, baseline_hours: 24.0, grace_secs: 1800, unobservable_grace_secs: 3600, rework_window_hours: 24.0, sentinel_timer_secs: 300, shadow_kinds: vec![] }
+}
+
+/// A freshly built world whose lifecycle holds one unheld CERTIFIED spira bead and answers `dwell` with `answer`.
+fn world_answering_dwell(dir: &testkit::TempDir, name: &str, answer: serde_json::Value) -> World {
+    let sock = dir.path().join(format!("{name}.sock"));
+    let listener = UnixListener::bind(&sock).unwrap();
+    let answer = answer.to_string();
+    std::thread::spawn(move || {
+        runtime::socket::answer(&listener, &|argv| match argv.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+            ["event-seq", "--head"] => Ok(r#"{"seq":7}"#.into()),
+            ["dwell", ..] => Ok(answer.clone()),
+            ["list", "--live"] => Ok(r#"[{"bead_id":"sp-u1","state":"CERTIFIED","holds":[]}]"#.into()),
+            _ => Err(RuntimeError::new("the double has no such verb")),
+        })
+    });
+    let run = dir.path().join(format!("{name}-run"));
+    std::fs::create_dir_all(run.join("tsd")).unwrap();
+    std::fs::write(run.join("tsd/.bead-stage-checkpoint-lifecycle.json"), r#"{"last_seq":7}"#).unwrap();
+    World { lc_socket: sock, run_dir: run, ..World::default() }
+}
+
+fn dwell_answer(landed: &[u64], complete: bool) -> serde_json::Value {
+    let landings: Vec<_> = landed.iter().map(|at| serde_json::json!({"at": at, "commit": "c"})).collect();
+    serde_json::json!({
+        "beads": [{"id": "sp-u1", "repo": "spira", "state": "CERTIFIED", "since": NOW - 5000, "held": false, "ask_held": false}],
+        "horizon": if complete { NOW - 86_400 } else { NOW - 600 },
+        "complete": complete,
+        "last": {},
+        "landed_after": {"spira": landings}
+    })
+}
+
+fn snapshot_at(w: &World, params: &str) -> FlowSnapshot {
+    serde_json::from_str(&w.flow_snapshot(params).unwrap_or_else(|e| panic!("{e}"))).unwrap()
+}
+
+fn velocity_mails(mails: &[Mail]) -> Vec<&Mail> {
+    mails.iter().filter(|m| m.subject.ends_with("flow:velocity:queue")).collect()
+}
+
+#[test_id(t938v9q)]
+#[test]
+fn a_window_holding_landings_across_a_runtime_restart_counts_them_and_raises_nothing() {
+    let dir = testkit::TempDir::new("world-flow-restart");
+    let landed = [NOW - 80_000, NOW - 70_000, NOW - 1500, NOW - 1500, NOW - 1500, NOW - 780];
+    let carried: Carry = serde_json::from_value(serde_json::json!({"state": {"flow:velocity:queue": {"since": NOW - 2200, "remedy_attempted_at": null, "remedy_desc": null}}})).unwrap();
+    let cfg = incident_cfg();
+
+    let first = snapshot_at(&world_answering_dwell(&dir, "before", dwell_answer(&landed, true)), INCIDENT_PARAMS);
+    let spira = first.velocity.as_ref().unwrap_or_else(|e| panic!("{e}")).iter().find(|r| r.repo == "spira").expect("spira is counted");
+    assert_eq!((spira.landed, spira.waiting), (4, 1), "{first:?}");
+    let pass = judge(&cfg, NOW, &carried, &first, None);
+    assert_eq!(pass.carry.words["flow:velocity:queue"], "satisfied");
+    assert_eq!(velocity_mails(&pass.mails), Vec::<&Mail>::new());
+
+    let wire = serde_json::to_string(&pass.carry).unwrap();
+    let restored: Carry = serde_json::from_str(&wire).unwrap();
+    assert!(!restored.state.contains_key("flow:velocity:queue"), "the streak from before the restart is cleared");
+    let params = INCIDENT_PARAMS.replace("1700000000", &(NOW + 16).to_string());
+    let second = snapshot_at(&world_answering_dwell(&dir, "after", dwell_answer(&landed, true)), &params);
+    assert_eq!(second.velocity.as_ref().unwrap().iter().find(|r| r.repo == "spira").map(|r| r.landed), Some(4));
+    let pass = judge(&cfg, NOW + 16, &restored, &second, None);
+    assert_eq!(pass.carry.words["flow:velocity:queue"], "satisfied");
+    assert_eq!(velocity_mails(&pass.mails), Vec::<&Mail>::new());
+}
+
+#[test_id(tw3h5r4)]
+#[test]
+fn a_landing_index_that_does_not_reach_the_window_reads_unobservable_and_mails_no_gap() {
+    let dir = testkit::TempDir::new("world-flow-incomplete");
+    let snap = snapshot_at(&world_answering_dwell(&dir, "w", dwell_answer(&[], false)), INCIDENT_PARAMS);
+    assert!(snap.velocity.as_ref().is_err_and(|e| e.contains("lifecycle landing index reaches only")), "{:?}", snap.velocity);
+    let carried: Carry = serde_json::from_value(serde_json::json!({"state": {"flow:velocity:queue": {"since": NOW - 2200, "remedy_attempted_at": null, "remedy_desc": null}}})).unwrap();
+    let cfg = ReconcilerFlow { unobservable_grace_secs: 0, ..incident_cfg() };
+    let pass = judge(&cfg, NOW, &carried, &snap, None);
+    assert_eq!(pass.carry.words["flow:velocity:queue"], "unobservable");
+    assert_eq!(velocity_mails(&pass.mails).len(), 1, "{:?}", pass.mails);
+    assert!(velocity_mails(&pass.mails)[0].body.contains("lifecycle landing index reaches only"), "{:?}", pass.mails);
+    assert!(!pass.mails.iter().any(|m| m.body.contains("landed since")), "{:?}", pass.mails);
+}
+
+#[test_id(tzlh8vs)]
+#[test]
+fn waiting_work_the_dwell_answer_does_not_list_counts_under_the_dash_repo() {
+    let dir = testkit::TempDir::new("world-flow-unlisted");
+    let mut answer = dwell_answer(&[NOW - 100], true);
+    answer["beads"] = serde_json::json!([]);
+    let snap = snapshot_at(&world_answering_dwell(&dir, "w", answer), INCIDENT_PARAMS);
+    let repos = snap.velocity.unwrap();
+    assert_eq!(repos.iter().map(|r| (r.repo.as_str(), r.landed, r.waiting)).collect::<Vec<_>>(), [("-", 0, 1), ("spira", 1, 0)]);
 }
