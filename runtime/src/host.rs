@@ -203,6 +203,37 @@ fn spill_record(s: &Spill) -> Fields {
     f
 }
 
+const SPENT_EVERY_MS: u64 = 60_000;
+
+/// What the pool has spent outside effects, raised as the increase since the last record for
+/// each name, at most once a minute per name.
+#[derive(Default)]
+struct SpentLedger {
+    raised: BTreeMap<&'static str, (u64, u64, u64)>,
+}
+
+impl SpentLedger {
+    fn due(&mut self, now_ms: u64) -> Vec<Fields> {
+        let mut out = Vec::new();
+        for what in offload::pool_spent_names() {
+            let (reads, cpu) = offload::pool_spent(what);
+            let (r0, c0, at) = self.raised.get(what).copied().unwrap_or((0, 0, 0));
+            let waited = self.raised.contains_key(what) && now_ms.saturating_sub(at) < SPENT_EVERY_MS;
+            if waited || (reads, cpu) == (r0, c0) {
+                continue;
+            }
+            self.raised.insert(what, (reads, cpu, now_ms));
+            let mut f = Fields::new();
+            f.insert("unit".into(), "offload.spent".into());
+            f.insert("what".into(), what.into());
+            f.insert("offload.read_calls".into(), reads.saturating_sub(r0).into());
+            f.insert("offload.cpu_us".into(), cpu.saturating_sub(c0).into());
+            out.push(f);
+        }
+        out
+    }
+}
+
 struct Running {
     handle: Offloaded<TurnOut>,
     began: Instant,
@@ -237,6 +268,7 @@ pub async fn serve_with(
     let mut next_timer: Option<u64> = None;
     let (mut backoff, mut retry_at) = (BACKOFF_FIRST, Instant::now());
     let mut journal_backoff = BACKOFF_FIRST;
+    let mut spent = SpentLedger::default();
     let emit = |f: Fields| {
         if let Some(s) = &opts.sink {
             s.emit(&f); // loop-safe: try_send, drops when full
@@ -312,6 +344,9 @@ pub async fn serve_with(
             res = async { (&mut running.as_mut().expect("guarded").handle).await }, if running.is_some() => {
                 let r = running.take().expect("guarded");
                 let out = res.map_err(|e| RuntimeError::new(format!("engine turn: {e}")))?;
+                for f in spent.due(clock.now_ms()) {
+                    emit(f);
+                }
                 let mut f = Fields::new();
                 if r.overrun {
                     f.insert("unit".into(), "loop.turn".into());
@@ -556,18 +591,26 @@ pub struct VirtualDriver {
     sources: Vec<Box<dyn Source>>,
     held: BTreeSet<String>,
     effects_run: u64,
+    sink: Option<Arc<dyn WideSink>>,
+    spent: SpentLedger,
 }
 
 impl VirtualDriver {
     pub fn new(engine: Engine, clock: VirtualClock, runner: Arc<dyn EffectRunner>) -> Self {
         let engine = classified(engine, &runner);
-        VirtualDriver { engine, clock, runner, sources: Vec::new(), held: BTreeSet::new(), effects_run: 0 }
+        VirtualDriver { engine, clock, runner, sources: Vec::new(), held: BTreeSet::new(), effects_run: 0, sink: None, spent: SpentLedger::default() }
     }
 
     /// Refuses a set holding any source that reads the real world.
     pub fn with_sources(mut self, sources: Sources) -> Result<Self> {
         self.sources.extend(sources.into_scripted()?);
         Ok(self)
+    }
+
+    /// Receives the records the wall-clock loop would: here, the pool's spend outside effects.
+    pub fn with_sink(mut self, sink: Arc<dyn WideSink>) -> Self {
+        self.sink = Some(sink);
+        self
     }
 
     /// Effects with these names are left pending for the caller to complete; the runner never sees them.
@@ -603,6 +646,16 @@ impl VirtualDriver {
 
     /// Runs the engine and answers every pending effect until none is left at this instant.
     pub fn settle(&mut self) -> Result<()> {
+        let settled = self.settle_effects();
+        if let Some(sink) = &self.sink {
+            for f in self.spent.due(self.clock.now_ms()) {
+                sink.emit(&f);
+            }
+        }
+        settled
+    }
+
+    fn settle_effects(&mut self) -> Result<()> {
         for _ in 0..SETTLE_LIMIT {
             // loop-safe: VirtualDriver runs under virtual time (sim and tests); it has no event loop
             self.engine.run_until_idle()?;
@@ -716,5 +769,64 @@ mod store_changed_tests {
         assert_eq!(seen.lock().unwrap().iter().map(|c| c.rev).collect::<Vec<_>>(), [5]);
         assert_eq!(changes.rev(), Some(7));
         assert!(journal.log().iter().all(|e| e.stream.0 != STORE_STREAM), "a store change is never journaled");
+    }
+}
+
+#[cfg(test)]
+mod spent_tests {
+    use super::*;
+    use crate::{MemJournal, Registration, Value};
+
+    struct NoEffects;
+    impl EffectRunner for NoEffects {
+        fn run(&self, _: &str, _: &crate::EffectSpec) -> std::result::Result<String, String> {
+            Ok(String::new())
+        }
+    }
+
+    #[derive(Default)]
+    struct Records(Mutex<Vec<Fields>>);
+    impl WideSink for Records {
+        fn emit(&self, f: &Fields) {
+            self.0.lock().unwrap().push(f.clone());
+        }
+    }
+
+    fn spent_for(r: &Records, what: &str) -> Vec<Fields> {
+        let all = r.0.lock().unwrap();
+        all.iter().filter(|f| f.get("unit") == Some(&"offload.spent".into()) && f.get("what") == Some(&what.into())).cloned().collect()
+    }
+
+    #[test_id(tsp3nt1)]
+    #[test]
+    fn a_turn_after_pool_work_raises_one_spent_event_with_the_increase_and_a_quiet_turn_none() {
+        let d = testkit::TempDir::new("host-spent");
+        let file = d.path().join("f");
+        std::fs::write(&file, "x").unwrap();
+        let clock = VirtualClock::new(0);
+        let engine = Engine::open(MemJournal::new(), Arc::new(clock.clone()), Vec::<Registration>::new(), 1).unwrap();
+        let records = Arc::new(Records::default());
+        let mut v = VirtualDriver::new(engine, clock.clone(), Arc::new(NoEffects)).with_sink(records.clone());
+        v.step(1_000).unwrap();
+        let before = offload::pool_spent("t.reader").0;
+        let pool = Pool::new(1, 4);
+        let job = move || {
+            for _ in 0..50 {
+                let _ = std::fs::read(&file);
+            }
+        };
+        let mut h = pool.offload("t.reader", None, job).unwrap();
+        while h.try_take().is_none() {
+            std::thread::yield_now();
+        }
+        let gained = offload::pool_spent("t.reader").0 - before;
+        v.step(2_000).unwrap();
+        let got = spent_for(&records, "t.reader");
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].get("offload.read_calls"), Some(&Value::Int(gained as i64)));
+        assert!(gained >= 50);
+        clock.advance_to(70_000);
+        v.step(80_000).unwrap();
+        assert_eq!(spent_for(&records, "t.reader").len(), 1, "no new pool work, no new event");
     }
 }

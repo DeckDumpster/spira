@@ -238,6 +238,33 @@ pub fn spilled_total(what: &str) -> u64 {
     SPILLED.lock().unwrap_or_else(|e| e.into_inner()).get(what).copied().unwrap_or(0)
 }
 
+static SPENT: Mutex<BTreeMap<&'static str, (u64, u64)>> = Mutex::new(BTreeMap::new());
+
+/// Read calls and thread CPU microseconds the pool's jobs submitted as `what` have used since
+/// this process started. Effect jobs meter themselves and are not counted here.
+pub fn pool_spent(what: &str) -> (u64, u64) {
+    SPENT.lock().unwrap_or_else(|e| e.into_inner()).get(what).copied().unwrap_or((0, 0))
+}
+
+/// Every `what` that has spent anything on the pool.
+pub fn pool_spent_names() -> Vec<&'static str> {
+    SPENT.lock().unwrap_or_else(|e| e.into_inner()).keys().copied().collect()
+}
+
+fn run_metered<T>(what: &'static str, f: impl FnOnce() -> T) -> T {
+    if what == "effect" {
+        return f();
+    }
+    let (reads, cpu) = (ports::thread_read_calls(), ports::thread_cpu_us());
+    let out = f();
+    let reads = reads.and_then(ports::read_calls_since).unwrap_or(0);
+    let cpu = cpu.zip(ports::thread_cpu_us()).map_or(0, |(b, a)| a.saturating_sub(b));
+    let mut spent = SPENT.lock().unwrap_or_else(|e| e.into_inner());
+    let e = spent.entry(what).or_insert((0, 0));
+    *e = (e.0 + reads, e.1 + cpu);
+    out
+}
+
 fn panic_message(p: Box<dyn Any + Send>) -> String {
     p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "panicked".into())
 }
@@ -261,7 +288,7 @@ impl Pool {
     pub fn offload<T: Send + 'static>(&self, what: &'static str, permit: Option<OwnedSemaphorePermit>, f: impl FnOnce() -> T + Send + 'static) -> std::result::Result<Offloaded<T>, Spill> {
         let (tx, rx) = oneshot::channel();
         let run: Run = Box::new(move || {
-            let result = catch_unwind(AssertUnwindSafe(f)).map_err(panic_message);
+            let result = run_metered(what, || catch_unwind(AssertUnwindSafe(f))).map_err(panic_message);
             Box::new(move || {
                 let _permit = permit;
                 let _ = tx.send(result);
@@ -499,6 +526,34 @@ mod tests {
         let spill = pool.offload("sim.depth", None, || ()).err().unwrap();
         assert_eq!((spill.depth, spill.cap), (1, 1));
         assert_eq!(spilled_total("sim.depth"), 1);
+    }
+
+    #[test_id(tp0o1ta)]
+    #[test]
+    fn a_pool_job_that_reads_is_charged_its_reads_by_name_and_an_effect_job_is_not() {
+        let d = testkit::TempDir::new("pool-spent");
+        let file = d.path().join("f");
+        std::fs::write(&file, "x").unwrap();
+        let pool = Pool::new(1, 4);
+        let reader = |what: &'static str| {
+            let file = file.clone();
+            let job = move || {
+                for _ in 0..50 {
+                    let _ = std::fs::read(&file);
+                }
+            };
+            block_on(pool.offload(what, None, job).unwrap()).unwrap();
+        };
+        reader("t.reader");
+        assert!(pool_spent("t.reader").0 >= 50, "{:?}", pool_spent("t.reader"));
+        assert!(pool_spent_names().contains(&"t.reader"));
+        reader("effect");
+        assert_eq!(pool_spent("effect"), (0, 0));
+        assert!(!pool_spent_names().contains(&"effect"));
+    }
+
+    fn block_on<T>(h: Offloaded<T>) -> std::result::Result<T, OffloadError> {
+        tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(h)
     }
 
     #[test_id(t7wd3ac)]

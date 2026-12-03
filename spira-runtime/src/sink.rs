@@ -19,6 +19,7 @@ pub const EFFECT_READ_CALLS: &str = "spira_runtime_effect_read_calls";
 const READ_CALLS: &str = "effect.read_calls";
 const CHILDREN_PREFIX: &str = "effect.children.";
 const EFFECT_UNIT: &str = "effect";
+const SPENT_UNIT: &str = "offload.spent";
 const SPILL_UNIT: &str = "offload.spill";
 const SWEEP_FOUND_UNIT: &str = "wake.sweep_found";
 /// Metrics only, never logged: starts no effect record carries.
@@ -110,6 +111,21 @@ fn push_metrics(metrics: &MetricsSink, body: &str, attrs: &[(String, Attr)]) {
                 metrics.push(&cost, &[("task", task), ("effect", effect)]);
             }
             push_children(task, effect);
+        }
+        return;
+    }
+    if body == SPENT_UNIT {
+        if let Some(Attr::Str(what)) = find("what") {
+            let mut cost = Vec::new();
+            if let Some(Attr::Int(us)) = find("offload.cpu_us") {
+                cost.push(Point::Seconds { name: EFFECT_CPU_SECONDS, value: *us as f64 / 1e6 });
+            }
+            if let Some(Attr::Int(n)) = find("offload.read_calls") {
+                cost.push(Point::Count { name: EFFECT_READ_CALLS, value: *n as u64 });
+            }
+            if !cost.is_empty() {
+                metrics.push(&cost, &[("task", what), ("effect", "")]);
+            }
         }
         return;
     }
@@ -255,6 +271,19 @@ mod tests {
         assert_eq!(got.len(), 1, "{got:?}");
         let g = &got[0];
         assert_eq!((g.name.as_str(), g.value, g.label("task"), g.label("effect")), ("spira_runtime_effect_read_calls", 7.0, Some("watch.perf"), Some("probe")));
+    }
+
+    #[test_id(tsk5pnt)]
+    #[test]
+    fn a_pool_spend_record_is_pushed_as_reads_and_cpu_under_its_name_with_no_effect() {
+        let attrs = vec![
+            ("what".to_string(), Attr::Str("t.reader".into())),
+            ("offload.read_calls".to_string(), Attr::Int(50)),
+            ("offload.cpu_us".to_string(), Attr::Int(2_500_000)),
+        ];
+        let (_, got) = spira_otel::metrics::fixture::capture(|m| push_metrics(m, "offload.spent", &attrs));
+        let got: Vec<_> = got.iter().map(|g| (g.name.as_str(), g.value, g.label("task"), g.label("effect"))).collect();
+        assert_eq!(got, [(EFFECT_CPU_SECONDS, 2.5, Some("t.reader"), Some("")), (EFFECT_READ_CALLS, 50.0, Some("t.reader"), Some(""))]);
     }
 
     #[test_id(tzcvou9)]
