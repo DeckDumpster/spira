@@ -144,10 +144,13 @@ use std::collections::{BTreeMap, HashSet};
 use runtime::event::*;
 use runtime::units::{self, UnitRan, UNIT_RAN};
 use serde::{Deserialize, Serialize};
+use cockpit_collect::probes::inputs::Inputs;
 use spira_config::fact_kind::{self, FactKind};
+use spira_config::git_refs;
 use spira_store::lc_call::{LcClient, ThreadReads};
 
 use super::kit::{self, Act, Cadence, Shape};
+use super::sentinel_call::{self, ReadAt};
 use super::view_reads;
 use crate::Effects;
 
@@ -902,7 +905,20 @@ fn landing_handle() -> Result<units::UnitHandle, String> {
     units::UnitHandle::of(NAME, LANDING_KEY).map_err(|e| e.to_string())
 }
 
+/// The input key of `build`'s stats and refs, as a string a held answer is compared by.
+fn stamp(build: impl FnOnce(&mut Inputs)) -> String {
+    let mut inputs = Inputs::bare();
+    build(&mut inputs);
+    inputs.key(0).digest.to_string()
+}
+
+/// The last 30 lines of `landing.log`, read again only when the file's inode, length or mtime moves.
 pub fn land_log_tail(run: &std::path::Path) -> String {
+    let key = stamp(|i| i.file(&run.join("landing.log")));
+    git_refs::held(run, "sentinel-pass landing.log tail", &key, || Ok(read_land_log_tail(run))).unwrap_or_default()
+}
+
+fn read_land_log_tail(run: &std::path::Path) -> String {
     use std::io::{Read, Seek, SeekFrom};
     const WINDOW: u64 = 64 * 1024;
     let read = || -> std::io::Result<Vec<u8>> {
@@ -925,6 +941,78 @@ pub fn land_log_tail(run: &std::path::Path) -> String {
         }
         Err(_) => "(no landing log — the worker has never written one)".into(),
     }
+}
+
+/// The registry for `env`, built again only when the map file, the config layers or `env` moved.
+fn held_registry(run: &std::path::Path, env: BTreeMap<String, String>, home: &std::path::Path) -> spira_config::repos::Registry {
+    let key = stamp(|i| {
+        i.value(&env);
+        i.value(home);
+        i.config();
+        if let Some(map) = env.get("SPIRA_REPO_MAP").cloned().or_else(|| spira_config::process::cfg("SPIRA_REPO_MAP").ok()) {
+            i.file(std::path::Path::new(&map));
+        }
+    });
+    git_refs::held(run, "sentinel-pass registry", &key, || Ok(spira_config::repos::Registry::from_env(env.clone(), home))).unwrap_or_default()
+}
+
+/// Whether `refs/heads/spira/<child>` is in `root`: the ref files when they say, else git; asked again only when a ref of `root` moves.
+fn push_branch_present(root: &std::path::Path, child: &str) -> bool {
+    let name = format!("refs/heads/spira/{child}");
+    let ask = || Ok(git_refs::sha_of(root, &name).is_some() || super::gate_worker::git_out(root, &["show-ref", "--verify", "--quiet", &name], 10).is_ok_and(|(code, _, _)| code == Some(0)));
+    match git_refs::refs_digest(root) {
+        Some(digest) => git_refs::held(root, &format!("spira-pass show-ref {child}"), &digest.to_string(), ask).unwrap_or(false),
+        None => ask().unwrap_or(false),
+    }
+}
+
+type Held<T> = std::sync::Mutex<Option<(String, i64, T)>>;
+
+/// `read`'s answer and when it stops standing (epoch seconds), kept while `key` is unmoved and `now_s` is before that.
+fn held_for<T: Clone>(slot: &Held<T>, key: String, now_s: i64, read: impl FnOnce() -> (T, i64)) -> T {
+    let mut held = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, _, v)) = held.as_ref().filter(|(k, until, _)| *k == key && now_s < *until) {
+        return v.clone();
+    }
+    let (v, until) = read();
+    *held = Some((key, until, v.clone()));
+    v
+}
+
+/// The ready count of the plan pool: the held one while the claim's inputs are as it was read under.
+fn plan_ready(e: &Effects, pinned: &BTreeMap<String, String>, plan: &str, now_s: i64, read: impl FnOnce() -> Option<u32>) -> Option<u32> {
+    static HELD: std::sync::Mutex<Option<(ReadAt, String, Option<u32>)>> = std::sync::Mutex::new(None);
+    let rev = store_view::shared().and_then(|v| v.claim_rev());
+    let local = rev.and_then(|_| sentinel_call::local_key(e, pinned).ok());
+    let (Some(rev), Some(local)) = (rev, local) else { return read() };
+    let hit = HELD.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|(at, held_plan, _)| held_plan == plan && at.holds(rev, &local, now_s)).map(|(_, _, n)| *n);
+    if let Some(n) = hit {
+        return n;
+    }
+    let n = read();
+    if n.is_some() {
+        let at = ReadAt { rev, local, until_s: sentinel::claim::TickView::next_due(now_s), reader: sentinel_call::reader_stamp() };
+        *HELD.lock().unwrap_or_else(|e| e.into_inner()) = Some((at, plan.to_string(), n));
+    }
+    n
+}
+
+/// What strand would act on, read again when the store or a registered repository's refs move, when a snooze or deferral ends, or after `STRAND_HOLD_SECS`.
+fn strand_observe(run: &std::path::Path, repos: &[std::path::PathBuf], now_s: i64) -> Vec<String> {
+    const STRAND_HOLD_SECS: i64 = 600;
+    static HELD: Held<Vec<String>> = std::sync::Mutex::new(None);
+    let read = || {
+        let seen = sentinel::edge::strand_observe().unwrap_or_default();
+        (seen, sentinel::claim::TickView::next_due(now_s).map_or(now_s + STRAND_HOLD_SECS, |t| t.min(now_s + STRAND_HOLD_SECS)))
+    };
+    let Some(mut inputs) = Inputs::watched() else { return read().0 };
+    inputs.store();
+    inputs.file(&run.join("strands.json"));
+    inputs.file(&run.join("strand-alarms"));
+    for repo in repos {
+        inputs.refs(repo);
+    }
+    held_for(&HELD, inputs.key(STRAND_HOLD_SECS).digest.to_string(), now_s, read)
 }
 
 /// `sentinel-pass.observe`: the content and lifecycle rows over `LcClient`, the plan pool's
@@ -963,6 +1051,8 @@ pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
         ..Snapshot::default()
     };
     snap.skew = std::env::var(spira_config::RELEASE_ENV).ok().filter(|r| !r.is_empty()).and_then(|r| spira_config::release_skew::skew(std::path::Path::new(&r))).map(|s| s.describe());
+    let home = spira_config::resolve::locate_home_for_process().ok();
+    let reg = home.as_ref().map(|h| held_registry(&run, std::env::vars().chain(req.pinned.clone()).collect(), h));
     let mut rows = rows_answer(&lc, &store_view::RowQuery { live: true, ..Default::default() }, &["list", "--live"]).ok().and_then(|t| sentinel::model::parse_lc_rows(&t).ok());
     let live_ids: Vec<String> = rows.iter().flatten().map(|r| r.bead_id.clone()).collect();
     let content = beads_on(&lc, &snap.labels.epics, &live_ids);
@@ -998,8 +1088,6 @@ pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
             }
         }
         // CHECK 2d's outside facts: whether each unmapped repo resolves now, and each prerequisite's marker.
-        let home = spira_config::resolve::locate_home_for_process().ok();
-        let reg = home.as_ref().map(|h| spira_config::repos::Registry::from_env(std::env::vars().chain(req.pinned.clone()).collect(), h));
         for name in sentinel::pass_checks::unmapped_repos(rows) {
             let ok = reg.as_ref().and_then(|r| r.root(&name)).is_some_and(|p| std::path::Path::new(&p).join(".git").exists());
             snap.repo_resolves.insert(name, ok);
@@ -1018,7 +1106,7 @@ pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
                 for child in &epic.children {
                     for name in reg.names().into_iter().filter(|n| reg.land(n) == "push") {
                         let Some(root) = reg.root(&name) else { continue };
-                        let present = super::gate_worker::git_out(std::path::Path::new(&root), &["show-ref", "--verify", "--quiet", &format!("refs/heads/spira/{child}")], 10).is_ok_and(|(code, _, _)| code == Some(0));
+                        let present = push_branch_present(std::path::Path::new(&root), child);
                         if present && state(child) != Some("LANDED") {
                             live.push(format!("spira/{child} in {name}"));
                         }
@@ -1037,10 +1125,14 @@ pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
     });
     let plan = plan_labels(&snap.labels).join(",");
     let lookup = |k: &str| req.pinned.get(k).cloned().or_else(|| spira_config::process::cfg(k).ok()).or_else(|| std::env::var(k).ok());
-    let o = sentinel::claim::dispatch_in(&["ready-count".to_string(), plan], &mut std::io::empty(), &lookup);
-    snap.plan_ready = (o.code == 0).then(|| o.out.trim().parse().ok()).flatten();
+    let now_s = (snap.now_ms / 1000) as i64;
+    snap.plan_ready = plan_ready(e, &req.pinned, &plan, now_s, || {
+        let o = sentinel::claim::dispatch_in(&["ready-count".to_string(), plan.clone()], &mut std::io::empty(), &lookup);
+        (o.code == 0).then(|| o.out.trim().parse().ok()).flatten()
+    });
     // CHECK 2b's read: what strand would act on or escalate; unreadable is nothing to act on.
-    snap.strand = sentinel::edge::strand_observe().unwrap_or_default();
+    let roots: Vec<std::path::PathBuf> = reg.iter().flat_map(|r| r.names().into_iter().filter_map(|n| r.root(&n))).map(std::path::PathBuf::from).collect();
+    snap.strand = strand_observe(&run, &roots, now_s);
     // CHECK 6's twelve watchtower detectors: each reads and files in one call, so they run here.
     snap.tower = sentinel::tower::CHECKS.iter().map(|c| match sentinel::tower::run(c, &e.tower) {
         Ok(m) => m,
@@ -1433,6 +1525,18 @@ mod tests {
     use crate::tasks::a::kit::Act;
 
     const NOW: u64 = 1_793_000_000_000;
+
+    #[test_id(ttlq1t5)]
+    #[test]
+    fn a_held_answer_is_read_again_when_its_key_moves_or_its_end_time_comes() {
+        let slot: super::super::Held<u32> = Default::default();
+        let read = |n: u32, until: i64| move || (n, until);
+        let key = |k: &str| k.to_string();
+        assert_eq!(super::super::held_for(&slot, key("a"), 100, read(1, 200)), 1);
+        assert_eq!(super::super::held_for(&slot, key("a"), 199, read(2, 300)), 1, "unmoved key before the end: held");
+        assert_eq!(super::super::held_for(&slot, key("b"), 150, read(3, 300)), 3, "a moved key reads again");
+        assert_eq!(super::super::held_for(&slot, key("b"), 300, read(4, 400)), 4, "the end time reads again with the key unmoved");
+    }
 
     fn bead(id: &str, deps: &[&str]) -> Bead {
         Bead { id: id.into(), labels: vec!["plan".into()], deps: deps.iter().map(|d| d.to_string()).collect(), status: "open".into(), ..Bead::default() }
