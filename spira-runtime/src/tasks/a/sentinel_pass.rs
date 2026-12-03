@@ -150,6 +150,7 @@ use spira_config::git_refs;
 use spira_store::lc_call::{LcClient, ThreadReads};
 
 use super::kit::{self, Act, Cadence, Shape};
+use crate::tasks::held::{held_registry, stamp};
 use super::sentinel_call::{self, ReadAt};
 use super::view_reads;
 use crate::Effects;
@@ -905,13 +906,6 @@ fn landing_handle() -> Result<units::UnitHandle, String> {
     units::UnitHandle::of(NAME, LANDING_KEY).map_err(|e| e.to_string())
 }
 
-/// The input key of `build`'s stats and refs, as a string a held answer is compared by.
-fn stamp(build: impl FnOnce(&mut Inputs)) -> String {
-    let mut inputs = Inputs::bare();
-    build(&mut inputs);
-    inputs.key(0).digest.to_string()
-}
-
 /// The last 30 lines of `landing.log`, read again only when the file's inode, length or mtime moves.
 pub fn land_log_tail(run: &std::path::Path) -> String {
     let key = stamp(|i| i.file(&run.join("landing.log")));
@@ -941,19 +935,6 @@ fn read_land_log_tail(run: &std::path::Path) -> String {
         }
         Err(_) => "(no landing log — the worker has never written one)".into(),
     }
-}
-
-/// The registry for `env`, built again only when the map file, the config layers or `env` moved.
-fn held_registry(run: &std::path::Path, env: BTreeMap<String, String>, home: &std::path::Path) -> spira_config::repos::Registry {
-    let key = stamp(|i| {
-        i.value(&env);
-        i.value(home);
-        i.config();
-        if let Some(map) = env.get("SPIRA_REPO_MAP").cloned().or_else(|| spira_config::process::cfg("SPIRA_REPO_MAP").ok()) {
-            i.file(std::path::Path::new(&map));
-        }
-    });
-    git_refs::held(run, "sentinel-pass registry", &key, || Ok(spira_config::repos::Registry::from_env(env.clone(), home))).unwrap_or_default()
 }
 
 /// Whether `refs/heads/spira/<child>` is in `root`: the ref files when they say, else git; asked again only when a ref of `root` moves.
@@ -1052,7 +1033,7 @@ pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
     };
     snap.skew = std::env::var(spira_config::RELEASE_ENV).ok().filter(|r| !r.is_empty()).and_then(|r| spira_config::release_skew::skew(std::path::Path::new(&r))).map(|s| s.describe());
     let home = spira_config::resolve::locate_home_for_process().ok();
-    let reg = home.as_ref().map(|h| held_registry(&run, std::env::vars().chain(req.pinned.clone()).collect(), h));
+    let reg = home.as_ref().map(|h| held_registry(&run, "sentinel-pass", std::env::vars().chain(req.pinned.clone()).collect(), h));
     let mut rows = rows_answer(&lc, &store_view::RowQuery { live: true, ..Default::default() }, &["list", "--live"]).ok().and_then(|t| sentinel::model::parse_lc_rows(&t).ok());
     let live_ids: Vec<String> = rows.iter().flatten().map(|r| r.bead_id.clone()).collect();
     let content = beads_on(&lc, &snap.labels.epics, &live_ids);

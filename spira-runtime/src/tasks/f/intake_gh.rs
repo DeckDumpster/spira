@@ -110,6 +110,7 @@ use super::{commands, Cycle, Transition};
 use crate::resident_topics::Topics;
 use crate::watch_topics::{self, Standing, Watched};
 use crate::watchers::{answered_spec, carried, lost_at_restart, WATCH_PUBLISH};
+use crate::tasks::held::{held_registry, stamp};
 use crate::Effects;
 
 pub const NAME: &str = "intake.gh";
@@ -853,6 +854,39 @@ fn file_first_reads(targets: &[Target], seen: &mut BTreeMap<String, Vec<u64>>) {
     }
 }
 
+/// A repository's forge slug, read again only when its git config files move.
+struct HeldSlugs<'a> {
+    run: &'a std::path::Path,
+    inner: gh_intake::real::RealRepo,
+}
+
+impl gh_intake::ports::Repo for HeldSlugs<'_> {
+    fn root_with_git(&self, name: &str) -> Option<String> {
+        self.inner.root_with_git(name)
+    }
+
+    fn forge_slug(&self, name: &str) -> Option<String> {
+        let root = self.inner.root_with_git(name)?;
+        let root = std::path::Path::new(&root);
+        let key = stamp(|i| match spira_config::git_refs::git_dirs(root) {
+            Some((gitdir, common)) => {
+                i.file(&common.join("config"));
+                i.file(&gitdir.join("config.worktree"));
+            }
+            None => i.file(&root.join(".git")),
+        });
+        spira_config::git_refs::held(self.run, &format!("{NAME} forge slug of {}", root.display()), &key, || Ok(self.inner.forge_slug(name))).unwrap_or(None)
+    }
+
+    fn all_names(&self) -> Vec<String> {
+        self.inner.all_names()
+    }
+
+    fn existing_issues(&self, name: &str) -> Result<Option<ExistingIssues>, String> {
+        self.inner.existing_issues(name)
+    }
+}
+
 /// `intake.gh.observe`: the targets, the store's refs, every open issue page and, for each
 /// issue not yet handled, GitHub's trust answer.
 pub fn run_observe(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, String> {
@@ -867,7 +901,8 @@ pub fn run_observe(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, St
         return serde_json::to_string(&empty).map_err(|e| e.to_string());
     }
     let home = spira_config::resolve::locate_home_for_process()?;
-    let repo = gh_intake::real::RealRepo { spira_home: home.to_string_lossy().into_owned() };
+    let registry = held_registry(&e.world.run_dir, NAME, std::env::vars().collect(), &home);
+    let repo = HeldSlugs { run: &e.world.run_dir, inner: gh_intake::real::RealRepo::over(home.to_string_lossy().into_owned(), registry) };
     let targets = probe_targets(&repo, cfg, &mut input.seen)?;
     if targets.is_empty() {
         return serde_json::to_string(&empty).map_err(|e| e.to_string());

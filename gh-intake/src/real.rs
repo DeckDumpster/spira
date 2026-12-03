@@ -345,29 +345,27 @@ impl Bd for RealBd {
     }
 }
 
-/// `repo_root` (family U), in-process via `spira_config::repos` (sp-k6lku, "wave 4.13") —
-/// no longer a `bash -c '. lib.sh; ...'` seam at all.
+/// `repo_root` (family U), in-process through one `Registry` built when the value is.
 pub struct RealRepo {
     pub spira_home: String,
+    registry: spira_config::repos::Registry,
+}
+
+impl RealRepo {
+    pub fn new(spira_home: String) -> RealRepo {
+        let registry = spira_config::repos::Registry::from_env(std::env::vars().collect(), std::path::Path::new(&spira_home));
+        RealRepo { spira_home, registry }
+    }
+
+    pub fn over(spira_home: String, registry: spira_config::repos::Registry) -> RealRepo {
+        RealRepo { spira_home, registry }
+    }
 }
 
 impl Repo for RealRepo {
-    /// `repo_root <name>` (family U) in-process now (sp-k6lku, "wave 4.13") through
-    /// `spira_config::repos::Registry::from_env` — the one production door onto a
-    /// registry (following the structural fix for sp-z3eyk): building one from a bare
-    /// `std::env::vars()` directly, with no resolution, found no map at all in production,
-    /// since conf.sh exports none of `SPIRA_REPO_MAP`/`SPIRA_HOME_REPO`/`SPIRA_REPO`/
-    /// `SPIRA_REPO_DERIVED`; `from_env` resolves them in-process instead. No
-    /// `bash -c '. lib.sh; repo_root ...'` subprocess at all (gh-intake is a one-shot
-    /// binary, so there is no loop to amortise a cached Registry over).
     fn root_with_git(&self, name: &str) -> Option<String> {
-        let reg = spira_config::repos::Registry::from_env(std::env::vars().collect(), std::path::Path::new(&self.spira_home));
-        let root = reg.root(name)?;
-        if std::path::Path::new(&root).join(".git").exists() {
-            Some(root)
-        } else {
-            None
-        }
+        let root = self.registry.root(name)?;
+        std::path::Path::new(&root).join(".git").exists().then_some(root)
     }
 
     fn forge_slug(&self, name: &str) -> Option<String> {
@@ -375,11 +373,8 @@ impl Repo for RealRepo {
         spira_config::git_refs::forge_slug_of_checkout(std::path::Path::new(&root))
     }
 
-    /// `spira_repos` (sp-j3fim) — in-process, same registry construction as every other
-    /// call here (one-shot binary, no loop to amortise it over).
     fn all_names(&self) -> Vec<String> {
-        let reg = spira_config::repos::Registry::from_env(std::env::vars().collect(), std::path::Path::new(&self.spira_home));
-        reg.all()
+        self.registry.all()
     }
 
     fn existing_issues(&self, name: &str) -> Result<Option<crate::ports::ExistingIssues>, String> {
