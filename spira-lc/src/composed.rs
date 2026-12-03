@@ -134,7 +134,8 @@ impl Content for LiveContent {
     }
     fn policy(&self) -> Result<bead::filing::Policy, String> {
         let contract = door_contract(spira_config::process::cfg("SPIRA_HOME_REPO")?, &crate::serve::pinned_deadlines()?);
-        bead::filing::Policy::load(&spira_config::process::spira_home(), &spira_config::process::cfg, contract)
+        static CACHE: std::sync::OnceLock<bead::filing::PolicyCache> = std::sync::OnceLock::new();
+        bead::filing::Policy::load_cached(CACHE.get_or_init(Default::default), &spira_config::process::spira_home(), &spira_config::process::cfg, contract)
     }
 }
 

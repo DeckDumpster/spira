@@ -302,6 +302,22 @@ impl Policy {
         Ok(Policy { personas: personas(home), repos, identity, statutes, contract })
     }
 
+    /// [`Policy::load`], read again only when a file it reads changed: the runes dir and each
+    /// rune, `SPIRA_REPO_MAP`, `SPIRA_REPO_IDENTITY` and `SPIRA_STATUTE_GUARDS`. The contract
+    /// is the caller's, so a hit carries the one passed in.
+    pub fn load_cached(cache: &PolicyCache, home: &Path, cfg: &dyn Fn(&str) -> Result<String, String>, contract: Contract) -> Result<Policy, String> {
+        let stamp = PolicyStamp::of(home, cfg)?;
+        let mut slot = cache.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((seen, policy)) = slot.as_ref() {
+            if *seen == stamp {
+                return Ok(Policy { contract, ..policy.clone() });
+            }
+        }
+        let policy = Policy::load(home, cfg, contract)?;
+        *slot = Some((stamp, policy.clone()));
+        Ok(policy)
+    }
+
     /// The persona a create is filed for: the most specific one whose whole predicate the
     /// labels carry. `None` when the labels name no persona's partition.
     pub fn persona_of(&self, labels: &[String]) -> Option<&Persona> {
@@ -315,6 +331,43 @@ impl Policy {
     pub fn partitions(&self) -> Vec<String> {
         let rows: Vec<(String, String)> = self.personas.iter().map(|p| (p.name.clone(), p.labels.join(","))).collect();
         crate::runes_partitions(&rows, "")
+    }
+}
+
+/// What [`Policy::load_cached`] last loaded, and the stamp of the files it read.
+#[derive(Default)]
+pub struct PolicyCache(std::sync::Mutex<Option<(PolicyStamp, Policy)>>);
+
+type FileStamp = (std::path::PathBuf, Option<std::time::SystemTime>, Option<u64>);
+
+#[derive(PartialEq)]
+struct PolicyStamp {
+    home: std::path::PathBuf,
+    files: Vec<FileStamp>,
+}
+
+impl PolicyStamp {
+    fn of(home: &Path, cfg: &dyn Fn(&str) -> Result<String, String>) -> Result<PolicyStamp, String> {
+        let stat = |p: std::path::PathBuf| {
+            let m = std::fs::metadata(&p).ok();
+            (p, m.as_ref().and_then(|m| m.modified().ok()), m.map(|m| m.len()))
+        };
+        let dir = spira_config::runes::runes_dir(home);
+        let mut files = vec![stat(dir.clone())];
+        let mut runes: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|x| x.to_str()) == Some("rune"))
+            .collect();
+        runes.sort();
+        files.extend(runes.into_iter().map(stat));
+        for key in ["SPIRA_REPO_MAP", "SPIRA_REPO_IDENTITY", "SPIRA_STATUTE_GUARDS"] {
+            let v = cfg(key)?;
+            files.push(stat(std::path::PathBuf::from(v)));
+        }
+        Ok(PolicyStamp { home: home.to_path_buf(), files })
     }
 }
 
@@ -694,6 +747,27 @@ mod tests {
             crate::LaneCheck::Admitted => {}
             crate::LaneCheck::Refused(why) => panic!("{why}"),
         }
+    }
+
+    #[test_id(tuhkcg9)]
+    #[test]
+    fn a_second_load_reads_nothing_until_a_policy_file_changes() {
+        let dir = testkit::TempDir::new("bead-policy-cache");
+        let map = dir.path().join("map.rows");
+        let write = |text: &str| std::fs::write(&map, text).unwrap();
+        write("aaaa | /srv/a | push | origin/main |  |  | plan\n");
+        let pinned = std::fs::metadata(&map).unwrap().modified().unwrap();
+        let cfg = |key: &str| Ok(if key == "SPIRA_REPO_MAP" { map.display().to_string() } else { String::new() });
+        let cache = PolicyCache::default();
+        let load = || Policy::load_cached(&cache, dir.path(), &cfg, Contract::none()).unwrap();
+        assert!(load().repos.contains_key("aaaa"));
+
+        write("bbbb | /srv/a | push | origin/main |  |  | plan\n");
+        std::fs::File::options().write(true).open(&map).unwrap().set_modified(pinned).unwrap();
+        assert!(load().repos.contains_key("aaaa"), "same stamp must be served from the cache, not re-read");
+
+        write("cccccc | /srv/a | push | origin/main |  |  | plan\n");
+        assert!(load().repos.contains_key("cccccc"), "a changed file is read again");
     }
 
     fn persona(name: &str, labels: &[&str], spec: bool) -> Persona {
