@@ -1,76 +1,61 @@
-//! `--sccache-wedge-check` — a wedged sccache server leaves every `RUSTC_WRAPPER` client
-//! alive at 0% CPU while no `rustc` runs anywhere, and nothing times out. Detection is the
-//! pair (clients older than the bound, zero rustc); the remedy is `sccache --stop-server`,
+//! `--sccache-wedge-check` — a wedged sccache server leaves every build blocked on its socket
+//! at zero CPU while nothing times out. A live build unit with processes whose cgroup CPU
+//! counter has not moved for the bound is the stall; the remedy is `sccache --stop-server`,
 //! after which the next client starts a fresh server.
 
-use spira_config::bounded::Counted as _;
 use crate::incident::{self, Finding};
 use crate::log::log;
-use spira_config::procs;
-use std::fs;
+use runtime::units::{self, UnitHandle, UnitState, Units};
+use spira_config::bounded::Counted as _;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
+use std::sync::Arc;
 
 pub struct Cfg {
     pub sccache: String,
     pub stale_secs: i64,
     pub cmd_timeout_secs: u64,
+    pub units: Arc<dyn Units>,
+    pub cgroup_root: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Client {
-    pub pid: u32,
-    pub age_s: i64,
+/// Unit name → (`usage_usec`, epoch second that value was first seen).
+pub type Seen = BTreeMap<String, (u64, i64)>;
+
+fn is_build_unit(name: &str) -> bool {
+    units::is_round_or_gate_scope(name)
+        || units::is_dwarf_unit(name)
+        || ["gate.worker", "batcher", "batcher.local"].iter().any(|t| units::glob_match(&units::task_glob(t), name))
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct Scan {
-    pub clients: Vec<Client>,
-    pub rustc: usize,
+fn live(state: UnitState) -> bool {
+    matches!(state, UnitState::Active | UnitState::Activating | UnitState::Deactivating)
 }
 
-fn argv(table: &procs::Table, pid: u32) -> Vec<String> {
-    let raw = table.cmdline(pid).unwrap_or_default();
-    raw.split(|b| *b == 0)
-        .filter(|a| !a.is_empty())
-        .map(|a| String::from_utf8_lossy(a).into_owned())
-        .collect()
-}
-
-fn base(s: &str) -> &str {
-    s.rsplit('/').next().unwrap_or(s)
-}
-
-/// A client is `sccache <compiler> …`; the server and `sccache --flag` calls are not.
-pub fn is_client(argv: &[String]) -> bool {
-    argv.len() > 1 && base(&argv[0]) == "sccache" && !argv[1].starts_with('-')
-}
-
-pub fn scan(proc_root: &Path, now: i64) -> Scan {
-    let mut out = Scan::default();
-    let table = procs::table_at(proc_root, procs::WINDOW);
-    for &pid in table.pids() {
-        let a = argv(&table, pid);
-        let Some(first) = a.first() else { continue };
-        if base(first) == "rustc" {
-            out.rustc += 1;
-        } else if is_client(&a) {
-            let age_s = fs::metadata(proc_root.join(pid.to_string()))
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| (now - d.as_secs() as i64).max(0))
-                .unwrap_or(0);
-            out.clients.push(Client { pid, age_s });
+/// Updates `seen` from the live build units and returns (unit, seconds flat) for each that
+/// has processes and no CPU use across the bound. `None` when units cannot be listed.
+fn flat_units(now: i64, cfg: &Cfg, seen: &mut Seen) -> Option<Vec<(String, i64)>> {
+    let listed = cfg.units.live_states("spira-*").ok()?;
+    let mut kept = Seen::new();
+    let mut flat = Vec::new();
+    for (name, state) in listed {
+        if !live(state) || !is_build_unit(&name) {
+            continue;
+        }
+        let Some(cg) = cfg.units.detail(&UnitHandle::named(&name)).ok().and_then(|d| d.control_group).filter(|c| !c.is_empty()) else { continue };
+        let c = spira_otel::cgroup::read(&Path::new(&cfg.cgroup_root).join(cg.trim_start_matches('/')));
+        let since = match seen.get(&name) {
+            Some(&(usec, at)) if usec == c.cpu_usec => at,
+            _ => now,
+        };
+        kept.insert(name.clone(), (c.cpu_usec, since));
+        if c.pids_current > 0 && now - since >= cfg.stale_secs {
+            flat.push((name, now - since));
         }
     }
-    out.clients.sort_by_key(|c| c.pid);
-    out
-}
-
-/// Wedged: at least one client past the bound and no rustc doing the work they wait on.
-pub fn wedged(s: &Scan, stale_secs: i64) -> bool {
-    s.rustc == 0 && s.clients.iter().any(|c| c.age_s >= stale_secs)
+    *seen = kept;
+    Some(flat)
 }
 
 fn sccache(cfg: &Cfg, arg: &str) -> String {
@@ -85,22 +70,21 @@ fn sccache(cfg: &Cfg, arg: &str) -> String {
     }
 }
 
-pub fn run(now: i64, proc_root: &Path, run_dir: &Path, db: &str, home_repo: &str, cfg: &Cfg) {
-    let s = scan(proc_root, now);
-    if !wedged(&s, cfg.stale_secs) {
-        // A process table that cannot be read scans as healthy, and ends nothing.
-        if fs::read_dir(proc_root).is_ok() {
-            incident::clear_ended(run_dir, |r| r == "incident:sccache-wedge");
-        }
+pub fn run(now: i64, run_dir: &Path, db: &str, home_repo: &str, cfg: &Cfg, seen: &mut Seen) {
+    let Some(flat) = flat_units(now, cfg, seen) else {
+        log("watchtower: sccache-wedge-check — skipped: units cannot be listed");
+        return;
+    };
+    if flat.is_empty() {
+        incident::clear_ended(run_dir, |r| r == "incident:sccache-wedge");
         return;
     }
-    let oldest = s.clients.iter().map(|c| c.age_s).max().unwrap_or(0);
-    log(&format!("watchtower: sccache-wedge-check — WEDGED ({} client(s), oldest {oldest}s, 0 rustc); stopping server", s.clients.len()));
+    let named = flat.iter().map(|(u, s)| format!("{u} ({}m flat)", s / 60)).collect::<Vec<_>>().join(", ");
+    log(&format!("watchtower: sccache-wedge-check — WEDGED ({named}); stopping server"));
     let stats = sccache(cfg, "--show-stats");
     let stop = sccache(cfg, "--stop-server");
     let body = format!(
-        "{} sccache client(s) (oldest {oldest}s) are alive with no rustc running: the cache server is wedged and every Rust build stalls behind it. The server was restarted with `sccache --stop-server`; the next client starts a fresh one.\n\n--show-stats before restart:\n{stats}\n\n--stop-server:\n{stop}\n",
-        s.clients.len()
+        "Build unit(s) with live processes have used no CPU for the bound: {named}. The cache server is wedged and every Rust build stalls behind it. The server was restarted with `sccache --stop-server`; the next client starts a fresh one.\n\n--show-stats before restart:\n{stats}\n\n--stop-server:\n{stop}\n"
     );
     let f = Finding::new(db, home_repo, "SCCACHE WEDGED: server restarted", &body)
         .priority(2)
@@ -112,53 +96,85 @@ pub fn run(now: i64, proc_root: &Path, run_dir: &Path, db: &str, home_repo: &str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use runtime::units::{ScriptedUnits, UnitDetail, UnitFacts};
 
-    fn fake(root: &Path, pid: u32, argv: &[&str]) {
-        let d = root.join(pid.to_string());
-        fs::create_dir_all(&d).unwrap();
-        fs::write(d.join("cmdline"), argv.iter().map(|a| format!("{a}\0")).collect::<String>()).unwrap();
+    const STALE: i64 = 600;
+
+    struct Rig {
+        dir: testkit::TempDir,
+        units: Arc<ScriptedUnits>,
     }
 
-    #[test_id(tzxs7qb)]
-    #[test]
-    fn clients_are_told_from_the_server_and_flag_calls() {
-        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert!(is_client(&v(&["usr/bin/sccache", "rustc", "--crate-name", "x"])));
-        assert!(!is_client(&v(&["sccache"])));
-        assert!(!is_client(&v(&["sccache", "--show-stats"])));
-        assert!(!is_client(&v(&["rustc", "x"])));
+    impl Rig {
+        fn new() -> Rig {
+            Rig { dir: testkit::TempDir::new("wt-sccache-units"), units: Arc::new(ScriptedUnits::new(Arc::new(ports::VirtualClock::new(0)))) }
+        }
+        fn cfg(&self) -> Cfg {
+            Cfg { sccache: "nonexistent/sccache".into(), stale_secs: STALE, cmd_timeout_secs: 1, units: self.units.clone(), cgroup_root: self.dir.join("cg").to_string_lossy().into_owned() }
+        }
+        fn unit(&self, name: &str, usec: u64, pids: u64) {
+            let cg = self.dir.join("cg").join(name);
+            std::fs::create_dir_all(&cg).unwrap();
+            std::fs::write(cg.join("cpu.stat"), format!("usage_usec {usec}\nuser_usec 1\n")).unwrap();
+            std::fs::write(cg.join("pids.current"), format!("{pids}\n")).unwrap();
+            let mut d = UnitDetail::from_facts(name, &UnitFacts { state: UnitState::Active, ..UnitFacts::absent() });
+            d.control_group = Some(format!("/{name}"));
+            self.units.install_detail(d);
+        }
+        fn pass(&self, now: i64, seen: &mut Seen) -> Vec<String> {
+            incident::recorder::start();
+            crate::log::capture::start();
+            run(now, &self.dir, "db", "spira", &self.cfg(), seen);
+            crate::log::capture::take()
+        }
     }
 
-    #[test_id(thb7vqs)]
-    #[test]
-    fn stuck_clients_with_no_rustc_are_wedged_and_a_running_rustc_clears_it() {
-        let dir = testkit::TempDir::new("wt-sccache-scan");
-        let procr = dir.join("proc");
-        fake(&procr, 10, &["sccache", "rustc", "--crate-name", "a"]);
-        fake(&procr, 11, &["sccache"]);
-        let s = scan(&procr, i64::MAX / 4);
-        assert_eq!(s.clients.len(), 1);
-        assert_eq!(s.rustc, 0);
-        assert!(wedged(&s, 600));
-        assert!(!wedged(&scan(&procr, 0), 600), "a fresh client is not stuck");
-        fake(&procr, 12, &["x/rustc", "--crate-name", "a"]);
-        assert!(!wedged(&scan(&procr, i64::MAX / 4), 600), "a running rustc means work is progressing");
+    fn gate_worker() -> String {
+        units::task_glob("gate.worker").replace('*', "1")
     }
 
-    #[test_id(t8fno8j)]
+    #[test_id(tbsf1vu)]
     #[test]
-    fn a_healthy_pass_logs_nothing_and_a_wedge_is_named() {
-        let dir = testkit::TempDir::new("wt-sccache-lines");
-        let procr = dir.join("proc");
-        fake(&procr, 11, &["sccache"]);
-        let cfg = Cfg { sccache: "nonexistent/sccache".into(), stale_secs: 600, cmd_timeout_secs: 1 };
-        incident::recorder::start();
-        crate::log::capture::start();
-        run(0, &procr, &dir, "db", "spira", &cfg);
-        assert_eq!(crate::log::capture::take(), Vec::<String>::new());
-        fake(&procr, 10, &["sccache", "rustc", "--crate-name", "a"]);
-        run(i64::MAX / 4, &procr, &dir, "db", "spira", &cfg);
-        let said = crate::log::capture::take();
-        assert!(matches!(&said[..], [one] if one.starts_with("watchtower: sccache-wedge-check — WEDGED (1 client(s), oldest ") && one.ends_with("s, 0 rustc); stopping server")), "{said:?}");
+    fn with_no_live_unit_the_check_reads_nothing() {
+        let rig = Rig::new();
+        let mut seen = Seen::new();
+        let before = ports::thread_read_calls().unwrap();
+        assert_eq!(rig.pass(0, &mut seen), Vec::<String>::new());
+        assert_eq!(ports::read_calls_since(before), Some(0), "an idle host is not read");
+    }
+
+    #[test_id(t6jmab0)]
+    #[test]
+    fn a_build_unit_with_flat_cpu_and_processes_is_a_wedge_named_by_unit() {
+        let rig = Rig::new();
+        let mut seen = Seen::new();
+        let name = gate_worker();
+        rig.unit(&name, 5_000_000, 3);
+        assert_eq!(rig.pass(1000, &mut seen), Vec::<String>::new());
+        let said = rig.pass(1000 + STALE, &mut seen);
+        assert!(matches!(&said[..], [one] if one.starts_with("watchtower: sccache-wedge-check — WEDGED (") && one.contains(&name) && one.contains("10m flat")), "{said:?}");
+    }
+
+    #[test_id(tev8m8z)]
+    #[test]
+    fn cpu_use_no_processes_or_a_non_build_unit_is_not_a_wedge() {
+        let rig = Rig::new();
+        let name = gate_worker();
+
+        let mut seen = Seen::new();
+        rig.unit(&name, 5_000_000, 3);
+        rig.pass(1000, &mut seen);
+        rig.unit(&name, 5_000_001, 3);
+        assert_eq!(rig.pass(1000 + STALE, &mut seen), Vec::<String>::new(), "CPU moved");
+
+        let mut seen = Seen::new();
+        rig.unit(&name, 5_000_000, 0);
+        rig.pass(1000, &mut seen);
+        assert_eq!(rig.pass(1000 + STALE, &mut seen), Vec::<String>::new(), "no processes");
+
+        let mut seen = Seen::new();
+        rig.unit("spira-run-sentinel-pass-1.service", 5_000_000, 3);
+        rig.pass(1000, &mut seen);
+        assert_eq!(rig.pass(1000 + STALE, &mut seen), Vec::<String>::new(), "not a build unit");
     }
 }

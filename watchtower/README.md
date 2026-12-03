@@ -174,7 +174,7 @@ reap the oldest tenth of stale build output. It acknowledges the intent as appli
 | The store does not answer whether a bead holds a condition | Logged once per distinct error; the condition is neither raised nor closed. |
 | The store is unreachable for `throttle`, `pr-stall` or `czar-outcome`; units cannot be listed for `release-skew` | The check logs `skipped` with the reason and changes nothing. |
 | An activation retry cannot proceed (release not accepted, lock held, the retry fails) | The reason is logged and carried in the alarm; the fault marker stays. |
-| The process table cannot be read | `sccache-wedge` reads it as healthy and clears nothing. |
+| Units cannot be listed | `sccache-wedge` logs skipped and clears nothing. |
 | No slow-query log | `slow-query-check — no slow-query log`; an offset beyond the file restarts from zero. |
 | The pressure band cannot be recorded, or a pressure file lacks its line | An error naming the file; with the broker down the pass returns and a later pass publishes the crossing. |
 

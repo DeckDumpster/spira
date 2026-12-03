@@ -49,6 +49,7 @@ strand = { path = "../strand" }
 release = { path = "../release" }
 spira-claim = { path = "../spira-claim" }
 runtime = { path = "../runtime" }
+spira-otel = { path = "../spira-otel" }
 spira-desired-state = { path = "../desired-state" }
 reconciler-engine = { path = "../reconciler-engine" }
 cockpit-ops = { path = "../cockpit/ops" }

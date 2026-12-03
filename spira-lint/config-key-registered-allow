@@ -86,6 +86,7 @@ SPIRA_CAPACITY_WITHDRAWN dwarf/src/conf.rs
 SPIRA_CAPACITY_WITHDRAWN spira/capacity.sh
 SPIRA_CAPACITY_WITHDRAWN spira/lib.sh
 SPIRA_CGROUP_ROOT watchtower/src/process.rs
+SPIRA_CGROUP_ROOT sentinel/src/tower.rs
 SPIRA_CLOSED_STRANDED_WARN_H watchtower/src/process.rs
 SPIRA_CLOSE_REASON_OVERRIDE dwarf/src/seam.rs
 SPIRA_CLOSE_REASON_OVERRIDE dwarf/src/verdict.rs

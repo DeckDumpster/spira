@@ -43,6 +43,7 @@ pub struct Carry {
     pub disk: DiskCarry,
     pub rowless: RowlessCarry,
     pub io: crate::io_writers::Carry,
+    pub sccache: crate::sccache_wedge::Seen,
 }
 
 /// Writes a state file only when its bytes would change; answers whether it now holds `text`.
