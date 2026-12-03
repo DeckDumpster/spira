@@ -410,15 +410,25 @@ pub struct Engine {
 
 impl Ticking {
     /// Arms the tick for what the subscription heard: the first thing heard sets when the one delivery runs, and what arrives before then joins it.
-    fn arm(&mut self, now: u64) {
+    fn arm(&mut self, now: u64, delay_ms: u64) {
         if self.stream.is_none() || self.signal_at.is_some() {
             return;
         }
-        let ready = match self.wake.delivery {
-            Delivery::AtOnce => now,
-            Delivery::Batch { window_ms } => now.saturating_add(window_ms),
-        };
-        self.signal_at = Some(ready.max(self.last_tick_at.saturating_add(self.wake.min_gap_ms)));
+        self.signal_at = Some(now.saturating_add(delay_ms).max(self.last_tick_at.saturating_add(self.wake.min_gap_ms)));
+    }
+
+    /// Whether the sweep may run this task for a store move: not when everything it heard under its reads was heard on demand.
+    fn sweepable(&self) -> bool {
+        if self.wake.reads.is_empty() {
+            return true;
+        }
+        let on_demand = |p: &&'static str| self.wake.delivery_of_read(p) == Delivery::OnDemand;
+        if self.wake.reads.iter().all(|p| on_demand(&p)) {
+            return false;
+        }
+        let under = |h: &str, p: &str| h.starts_with(p) || p.starts_with(h);
+        let mut related = self.heard.iter().filter(|h| self.wake.reads.iter().any(|p| under(h, p))).peekable();
+        related.peek().is_none() || !related.all(|h| self.wake.reads.iter().filter(|p| under(h, p)).all(|p| on_demand(&p)))
     }
 
     fn pending_at(&self) -> Option<u64> {
@@ -502,6 +512,9 @@ impl Engine {
     /// Rebuild from what the store kept: each task's carry, the halt, the effects still waiting
     /// for an outcome and the schedule rows not yet fired. No event is replayed.
     pub fn open_with(journal: Arc<dyn Journal>, clock: Arc<dyn Clock>, regs: Vec<Registration>, seed: u64, retry: BootRetry) -> Result<Self> {
+        if let Some((r, c)) = regs.iter().find_map(|r| r.wake.as_ref().and_then(|w| w.undeclared_cause()).map(|c| (r, c))) {
+            return Err(RuntimeError::refused(format!("task {} sets a delivery for {c:?}, which it does not declare in its reads or files", r.name)));
+        }
         let codecs = regs.iter().filter_map(|r| r.rows.map(|c| (r.name.clone(), c))).collect();
         let ticking = regs.iter().filter_map(|r| r.wake.clone().map(|wake| (r.name.clone(), Ticking { wake, stream: None, tag: String::new(), body: String::new(), last_tick_at: 0, last_rev: None, signal_at: None, due_at: None, sweep_run: None, sweep_from: None, sweep_at_rev: None, held: None, heard: BTreeSet::new(), sweep_heard: BTreeSet::new(), pending_files: BTreeSet::new() }))).collect();
         let mut e = Engine {
@@ -1027,7 +1040,8 @@ impl Engine {
         }
         let now = self.clock.now_ms();
         if let Some(t) = self.ticking.get_mut(name).filter(|t| t.wake.period_ms.is_none()) {
-            t.arm(now);
+            let delay = t.wake.delivery.delay_ms().unwrap_or(0);
+            t.arm(now, delay);
         }
     }
 
@@ -1315,7 +1329,8 @@ impl Engine {
         let now = self.clock.now_ms();
         let mut settled = vec![];
         for (name, t) in self.ticking.iter_mut() {
-            let hit = change.reload || change.keys.iter().any(|k| t.wake.reads.iter().any(|p| k.starts_with(p)));
+            let delay = if change.reload { t.wake.read_delay_ms() } else { change.keys.iter().flat_map(|k| t.wake.reads.iter().filter(move |p| k.starts_with(**p))).filter_map(|p| t.wake.delivery_of_read(p).delay_ms()).min() };
+            let hit = delay.is_some();
             t.heard.extend(change.keys.iter().map(|k| key_prefix(k)));
             if hit {
                 t.sweep_run = None;
@@ -1327,8 +1342,8 @@ impl Engine {
                     settled.push(name.clone());
                 }
             }
-            if hit {
-                t.arm(now);
+            if let Some(delay) = delay {
+                t.arm(now, delay);
             }
         }
         for name in settled {
@@ -1345,16 +1360,23 @@ impl Engine {
         let Some(change) = FileChanged::parse(&ev.kind.body) else { return };
         let now = self.clock.now_ms();
         for t in self.ticking.values_mut() {
-            let hits: Vec<String> = if change.overflow {
-                t.wake.files.iter().map(|f| f.to_string_lossy().into_owned()).collect()
+            let (hits, delay): (Vec<String>, Option<u64>) = if change.overflow {
+                (t.wake.files.iter().map(|f| f.to_string_lossy().into_owned()).collect(), t.wake.files.iter().filter_map(|f| t.wake.delivery_of_file(f).delay_ms()).min())
             } else {
-                change.paths.iter().filter(|p| t.wake.files.iter().any(|f| declares(f, p))).cloned().collect()
+                let hits = change.paths.iter().filter(|p| t.wake.files.iter().any(|f| declares(f, p))).cloned().collect();
+                let delay = change.paths.iter().flat_map(|p| t.wake.files.iter().filter(move |f| declares(f, p))).filter_map(|f| t.wake.delivery_of_file(f).delay_ms()).min();
+                (hits, delay)
             };
             if hits.is_empty() {
                 continue;
             }
             t.pending_files.extend(hits);
-            t.arm(now);
+            if t.pending_files.len() > WINDOW {
+                t.pending_files = t.wake.on_demand_files().into_iter().collect();
+            }
+            if let Some(delay) = delay {
+                t.arm(now, delay);
+            }
         }
     }
 
@@ -1409,7 +1431,7 @@ impl Engine {
             let t = &self.ticking[&name];
             let moved = rev.is_some() && rev != t.last_rev;
             let carried = self.pending.values().any(|p| p.task == name);
-            if !woken.contains(&name) && t.wake.period_ms.is_none() && t.stream.is_some() && t.signal_at.is_none() && t.due_at.is_none() && moved && !carried && now >= t.last_tick_at.saturating_add(t.wake.min_gap_ms) {
+            if !woken.contains(&name) && t.wake.period_ms.is_none() && t.stream.is_some() && t.signal_at.is_none() && t.due_at.is_none() && moved && t.sweepable() && !carried && now >= t.last_tick_at.saturating_add(t.wake.min_gap_ms) {
                 self.wake_tick(&name, Wake::Sweep, now);
                 fired += 1;
             }
@@ -2756,6 +2778,109 @@ mod tests {
         clock.advance(1);
         e.run_until_idle().unwrap();
         assert_eq!((runs(&e, "a"), wake_runs(&e, "a", "timer")), (2, 1));
+    }
+
+    /// Task "a" with `d` on demand and `w` at once, no period.
+    fn on_demand_d() -> (Registration, Seen) {
+        let (reg, seen) = watching("a", &["d", "w"], None, 0, Delivery::AtOnce);
+        let wake = crate::event::Wake { by_cause: vec![(Cause::File("d".into()), Delivery::OnDemand)], ..reg.wake.clone().unwrap() };
+        (reg.with_wake(wake), seen)
+    }
+
+    fn hundred_on_demand_over_an_hour(e: &mut Engine, clock: &VirtualClock) -> Vec<String> {
+        let paths: Vec<String> = (0..100).map(|i| format!("d/f{i}")).collect();
+        for (i, p) in paths.iter().enumerate() {
+            file_changed(e, i as u64, &[p], false);
+            e.run_until_idle().unwrap();
+            clock.advance(36_000);
+            e.run_until_idle().unwrap();
+        }
+        let mut want = paths;
+        want.sort();
+        want
+    }
+
+    #[test_id(t72xcm4)]
+    #[test]
+    fn n_events_on_an_on_demand_cause_over_an_hour_run_the_task_zero_times_and_its_next_run_sees_all_n() {
+        let (clock, changes) = quiet();
+        let (reg, seen) = on_demand_d();
+        let mut e = started(vec![reg], &clock, &changes);
+        let mut want = hundred_on_demand_over_an_hour(&mut e, &clock);
+        assert_eq!(runs(&e, "a"), 1, "only the boot run");
+        file_changed(&mut e, 1000, &["w/x"], false);
+        e.run_until_idle().unwrap();
+        assert_eq!(runs(&e, "a"), 2);
+        want.push("w/x".into());
+        want.sort();
+        assert_eq!(seen.lock().unwrap().last().unwrap(), &want);
+    }
+
+    #[test_id(t7dot3e)]
+    #[test]
+    fn an_explicit_wake_carries_the_held_on_demand_paths_once() {
+        let (clock, changes) = quiet();
+        let (reg, seen) = on_demand_d();
+        let mut e = started(vec![reg], &clock, &changes);
+        let want = hundred_on_demand_over_an_hour(&mut e, &clock);
+        e.wake("a");
+        e.run_until_idle().unwrap();
+        assert_eq!(seen.lock().unwrap().last().unwrap(), &want);
+        e.wake("a");
+        e.run_until_idle().unwrap();
+        assert_eq!((runs(&e, "a"), seen.lock().unwrap().last().unwrap().len()), (3, 0));
+    }
+
+    #[test_id(t574p7j)]
+    #[test]
+    fn an_on_demand_store_prefix_is_never_swept_and_a_reload_does_not_arm_it() {
+        let (clock, changes) = quiet();
+        let reading = |name: &'static str, reads: Vec<&'static str>, by_cause: Vec<(Cause, Delivery)>| {
+            Registration::new(name, Looker { tag: name, seen: Seen::default() }).with_wake(crate::event::Wake { reads, by_cause, ..Default::default() })
+        };
+        let held = vec![(Cause::Read("held/"), Delivery::OnDemand)];
+        let mut e = started(vec![reading("a", vec!["held/", "live/"], held.clone()), reading("b", vec!["held/"], held)], &clock, &changes);
+        for i in 0..60u64 {
+            changes.set(2 + i);
+            changed_at(&mut e, &format!("h{i}"), 2 + i, &["held/k"], false);
+            e.run_until_idle().unwrap();
+            if i == 30 {
+                changed_at(&mut e, "reload", 2 + i, &[], true);
+                e.run_until_idle().unwrap();
+            }
+            clock.advance(60_000);
+            e.run_until_idle().unwrap();
+        }
+        assert_eq!(runs(&e, "b"), 1, "an all-on-demand task is armed by neither a signal, a reload nor a sweep");
+        assert_eq!(runs(&e, "a"), 2, "only the reload, which may have moved live/, ran the mixed task; the sweep did not");
+        changed_at(&mut e, "live", 100, &["live/k"], false);
+        e.run_until_idle().unwrap();
+        assert_eq!(runs(&e, "a"), 3);
+    }
+
+    #[test_id(thoxpxz)]
+    #[test]
+    fn a_held_list_past_window_paths_collapses_to_the_declared_on_demand_files() {
+        let (clock, changes) = quiet();
+        let (reg, seen) = on_demand_d();
+        let mut e = started(vec![reg], &clock, &changes);
+        let paths: Vec<String> = (0..=WINDOW).map(|i| format!("d/f{i}")).collect();
+        let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+        file_changed(&mut e, 1, &refs, false);
+        e.run_until_idle().unwrap();
+        e.wake("a");
+        e.run_until_idle().unwrap();
+        assert_eq!(seen.lock().unwrap().last().unwrap(), &["d"]);
+    }
+
+    #[test_id(t4g30a7)]
+    #[test]
+    fn a_by_cause_entry_naming_an_undeclared_cause_is_refused_at_open() {
+        let (reg, _) = watching("a", &["d"], None, 0, Delivery::AtOnce);
+        let wake = crate::event::Wake { by_cause: vec![(Cause::File("nope".into()), Delivery::OnDemand)], ..reg.wake.clone().unwrap() };
+        let err = Engine::open(MemJournal::new(), Arc::new(VirtualClock::new(0)), vec![reg.with_wake(wake)], 1).err().expect("refused");
+        let text = err.to_string();
+        assert!(text.contains("task a") && text.contains("nope"), "{text}");
     }
 
     /// 100 file changes, `gap_ms` apart, to one task whose subscription delivers as `delivery`.

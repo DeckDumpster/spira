@@ -243,6 +243,26 @@ pub enum Delivery {
     AtOnce,
     /// The run is armed `window_ms` after the first thing heard; everything heard in the window is one delivery.
     Batch { window_ms: u64 },
+    /// What is heard is held and wakes nothing; the task's next run for another cause carries it.
+    OnDemand,
+}
+
+impl Delivery {
+    /// How long after the first thing heard the run is armed; `None` when nothing arms it.
+    pub fn delay_ms(self) -> Option<u64> {
+        match self {
+            Delivery::AtOnce => Some(0),
+            Delivery::Batch { window_ms } => Some(window_ms),
+            Delivery::OnDemand => None,
+        }
+    }
+}
+
+/// One thing a task declares it decides from: a store prefix as written in `Wake::reads`, or a path as written in `Wake::files`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Cause {
+    Read(&'static str),
+    File(std::path::PathBuf),
 }
 
 /// What a task declares it decides from, so the engine wakes it on a change rather than a poll.
@@ -257,6 +277,38 @@ pub struct Wake {
     /// The period of a task whose duty is a period: its own timer stands. `None` runs no tick because time passed.
     pub period_ms: Option<u64>,
     pub delivery: Delivery,
+    /// Deliveries that differ from `delivery`, one per declared cause.
+    pub by_cause: Vec<(Cause, Delivery)>,
+}
+
+impl Wake {
+    pub fn delivery_of_read(&self, prefix: &str) -> Delivery {
+        self.by_cause.iter().find(|(c, _)| matches!(c, Cause::Read(p) if *p == prefix)).map_or(self.delivery, |(_, d)| *d)
+    }
+
+    pub fn delivery_of_file(&self, file: &std::path::Path) -> Delivery {
+        self.by_cause.iter().find(|(c, _)| matches!(c, Cause::File(f) if f == file)).map_or(self.delivery, |(_, d)| *d)
+    }
+
+    /// The cause an entry of `by_cause` names that `reads` and `files` do not declare.
+    pub fn undeclared_cause(&self) -> Option<&Cause> {
+        self.by_cause.iter().map(|(c, _)| c).find(|c| match c {
+            Cause::Read(p) => !self.reads.contains(p),
+            Cause::File(f) => !self.files.contains(f),
+        })
+    }
+
+    pub fn on_demand_files(&self) -> Vec<String> {
+        self.files.iter().filter(|f| self.delivery_of_file(f) == Delivery::OnDemand).map(|f| f.to_string_lossy().into_owned()).collect()
+    }
+
+    /// The soonest a change to the declared reads arms a run, `None` when every read is on demand.
+    pub fn read_delay_ms(&self) -> Option<u64> {
+        if self.reads.is_empty() {
+            return self.delivery.delay_ms();
+        }
+        self.reads.iter().filter_map(|p| self.delivery_of_read(p).delay_ms()).min()
+    }
 }
 
 /// What a handler may read besides the event: time and randomness, both pinned to the
