@@ -5,7 +5,7 @@
 use crate::lcview::age;
 
 /// No age is this large, so anything below is not a time.
-const EPOCH_FLOOR: i64 = 1_000_000_000;
+pub(crate) const EPOCH_FLOOR: i64 = 1_000_000_000;
 
 /// The header's loop-task keys. These tasks fire for as long as the scheduler runs, so their
 /// times are read from its status and never stored: a stored one would rewrite an idle snapshot.
@@ -23,11 +23,24 @@ pub fn with_loop_pulse(content: &str, reply: Option<&str>) -> String {
     out
 }
 
+pub const GOODPUT_TASK: &str = "reconcile.goodput";
+
+/// `content` with `SP_GP_OVERDUE` set to how many seconds the goodput task's earliest owed wake is
+/// overdue at `now` (0 when it is owed none), or `?` with no reply or no such task.
+pub fn with_goodput_wake(content: &str, reply: Option<&str>, now: i64) -> String {
+    let mut out: String = content.lines().filter(|l| !l.starts_with("SP_GP_OVERDUE=")).map(|l| format!("{l}\n")).collect();
+    let overdue = reply
+        .and_then(|r| spira_config::ticked::overdue_secs(r, GOODPUT_TASK, now.max(0) as u64 * 1000))
+        .map_or("?".to_string(), |s| s.to_string());
+    out.push_str(&format!("SP_GP_OVERDUE='{overdue}'\n"));
+    out
+}
+
 /// What a live view takes from one `scheduler status` reply (`None`: no answer) over a
 /// `cockpit.env` body: the body with the loop times, and how far the cockpit writer's owed wake
 /// is overdue at `now`.
 pub fn with_scheduler(content: &str, reply: Option<&str>, now: i64) -> (String, Option<i64>) {
-    (with_loop_pulse(content, reply), spira_config::scheduler_link::cockpit_writer_overdue(reply, now))
+    (with_goodput_wake(&with_loop_pulse(content, reply), reply, now), spira_config::scheduler_link::cockpit_writer_overdue(reply, now))
 }
 
 #[derive(Clone, Copy)]
@@ -228,6 +241,16 @@ mod tests {
         let out = with_loop_pulse("SP_SENTINEL_AGE='7'\nSP_X='1'\n", Some(reply));
         assert_eq!(out, "SP_X='1'\nSP_SENTINEL_AGE='1799999995'\nSP_OPS_AGE='?'\nSP_HEIMDALL_AGE='?'\n");
         assert!(with_loop_pulse("", None).contains("SP_SENTINEL_AGE='?'"));
+    }
+
+    #[test_id(t3m9wp4)]
+    #[test]
+    fn the_goodput_wake_is_the_overdue_seconds_of_the_tasks_earliest_owed_wake() {
+        let at = |row: &str| with_goodput_wake("SP_GP_OVERDUE='9'\nSP_X='1'\n", Some(&format!(r#"{{"tasks":[{row}]}}"#)), NOW);
+        assert_eq!(at(r#"{"name":"reconcile.goodput","next_due_at":null}"#), "SP_X='1'\nSP_GP_OVERDUE='0'\n");
+        assert!(at(&format!(r#"{{"name":"reconcile.goodput","next_due_at":{}}}"#, (NOW - 200) * 1000)).contains("SP_GP_OVERDUE='200'"));
+        assert!(at(r#"{"name":"other"}"#).contains("SP_GP_OVERDUE='?'"));
+        assert!(with_goodput_wake("", None, NOW).contains("SP_GP_OVERDUE='?'"));
     }
 
     #[test_id(t8dqjn2)]
