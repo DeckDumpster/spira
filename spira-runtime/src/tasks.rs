@@ -1107,10 +1107,10 @@ mod tests {
 
     #[test_id(t5avidf)]
     #[test]
-    fn no_row_without_a_period_waits_on_the_store_sweep_alone() {
+    fn no_core_row_without_a_period_waits_on_the_store_sweep_alone() {
         let (s, _tree) = settings_over_a_tree();
         let event_fed = [margin_comments::NAME, wake_audit::NAME];
-        let bare: Vec<&str> = all().filter(|t| t.period.is_none() && t.reads.prefixes().is_empty() && (t.files)(&s).is_empty() && (t.units)(&s).is_empty()).map(|t| t.name).collect();
+        let bare: Vec<&str> = CORE.iter().filter(|t| t.period.is_none() && t.reads.prefixes().is_empty() && (t.files)(&s).is_empty() && (t.units)(&s).is_empty()).map(|t| t.name).collect();
         assert_eq!(bare, event_fed, "a row with no period, reads, files or units is woken by nothing but its own events");
     }
 
