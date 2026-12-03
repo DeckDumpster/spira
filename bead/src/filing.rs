@@ -770,6 +770,22 @@ mod tests {
         assert!(load().repos.contains_key("cccccc"), "a changed file is read again");
     }
 
+    #[test_id(t3h41vd)]
+    #[test]
+    fn a_rune_appearing_or_edited_is_seen_by_the_next_load() {
+        let dir = testkit::TempDir::new("bead-policy-cache-runes");
+        let runes = spira_config::runes::runes_dir(dir.path());
+        std::fs::create_dir_all(&runes).unwrap();
+        let cfg = |_: &str| Ok(String::new());
+        let cache = PolicyCache::default();
+        let load = || Policy::load_cached(&cache, dir.path(), &cfg, Contract::none()).unwrap();
+        assert!(load().personas.is_empty());
+        std::fs::write(runes.join("smith.rune"), "RUNE_LABELS=\"role:smith\"\n").unwrap();
+        assert_eq!(load().personas.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["smith"]);
+        std::fs::write(runes.join("smith.rune"), "RUNE_LABELS=\"role:smith,lane:x\"\n").unwrap();
+        assert_eq!(load().personas[0].labels, ["role:smith", "lane:x"]);
+    }
+
     fn persona(name: &str, labels: &[&str], spec: bool) -> Persona {
         Persona { name: name.into(), labels: labels.iter().map(|s| s.to_string()).collect(), requires_build_spec: spec, unresolved: None }
     }
