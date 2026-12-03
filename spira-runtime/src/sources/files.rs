@@ -14,6 +14,23 @@ use tokio::sync::mpsc;
 
 use super::watch::{Changes, Watch};
 
+/// The filesystem questions the placement table asks, so a test can count them.
+trait Disk: Send + Sync {
+    fn is_dir(&self, p: &Path) -> bool;
+    fn exists(&self, p: &Path) -> bool;
+}
+
+struct Real;
+
+impl Disk for Real {
+    fn is_dir(&self, p: &Path) -> bool {
+        p.is_dir()
+    }
+    fn exists(&self, p: &Path) -> bool {
+        p.exists()
+    }
+}
+
 /// How long the source backs off after its watch fails.
 const BACKOFF: Duration = Duration::from_millis(500);
 
@@ -46,8 +63,8 @@ async fn say(what: String) {
 
 /// The directory to watch for `declared`: itself when it is one, else its nearest existing ancestor,
 /// so a path not made yet is heard when it is.
-fn watched_dir(declared: &Path) -> Option<PathBuf> {
-    declared.ancestors().find(|p| p.is_dir()).map(Path::to_path_buf)
+fn watched_dir(declared: &Path, disk: &dyn Disk) -> Option<PathBuf> {
+    declared.ancestors().find(|p| disk.is_dir(p)).map(Path::to_path_buf)
 }
 
 /// The change one drained batch is, or `None` when nothing in it was declared. A directory
@@ -57,7 +74,7 @@ fn batch(changes: Changes, declared: &[PathBuf], seq: u64) -> Option<FileChanged
     let mut paths = BTreeSet::new();
     for (dir, names) in changes {
         for name in names {
-            let path = dir.join(name).to_string_lossy().into_owned();
+            let path = dir.join(name.name).to_string_lossy().into_owned();
             if declared.iter().any(|d| declares(d, &path)) {
                 paths.insert(path);
             }
@@ -77,16 +94,20 @@ async fn add(watch: &Shared, dir: PathBuf) {
     }
 }
 
-fn watching(declared: &[PathBuf]) -> BTreeMap<PathBuf, PathBuf> {
-    declared.iter().filter_map(|d| watched_dir(d).map(|w| (d.clone(), w))).collect()
+fn watching(declared: &[PathBuf], disk: &dyn Disk) -> BTreeMap<PathBuf, PathBuf> {
+    declared.iter().filter_map(|d| watched_dir(d, disk).map(|w| (d.clone(), w))).collect()
 }
 
 /// Runs the source over `declared` on `watch` until `tx` closes. A path whose directory cannot be
 /// watched is said once on stderr and left out; the rest are still watched. A declared path not
 /// made yet is watched through its nearest existing ancestor and moves down as the path is made.
 pub async fn run(declared: &[PathBuf], watch: Box<dyn Watch>, tx: mpsc::Sender<Submit>) {
+    run_on(declared, watch, tx, &Real).await
+}
+
+async fn run_on(declared: &[PathBuf], watch: Box<dyn Watch>, tx: mpsc::Sender<Submit>, disk: &dyn Disk) {
     let watch: Shared = Arc::new(tokio::sync::Mutex::new(watch));
-    let mut placed = watching(declared);
+    let mut placed = watching(declared, disk);
     for dir in placed.values().collect::<BTreeSet<_>>() {
         add(&watch, dir.clone()).await;
     }
@@ -107,12 +128,12 @@ pub async fn run(declared: &[PathBuf], watch: Box<dyn Watch>, tx: mpsc::Sender<S
                 continue;
             }
         };
-        let now = watching(declared);
+        let now = watching(declared, disk);
         let deeper: Vec<&PathBuf> = now.iter().filter(|(d, w)| placed.get(*d) != Some(*w)).map(|(d, _)| d).collect();
         for dir in deeper.iter().map(|d| &now[*d]).collect::<BTreeSet<_>>() {
             add(&watch, dir.clone()).await;
         }
-        let arrived: Vec<String> = deeper.iter().filter(|d| d.exists()).map(|d| d.to_string_lossy().into_owned()).collect();
+        let arrived: Vec<String> = deeper.iter().filter(|d| disk.exists(d)).map(|d| d.to_string_lossy().into_owned()).collect();
         let change = match batch(changed, declared, seq) {
             Some(mut c) => {
                 c.paths.extend(arrived);
@@ -206,11 +227,98 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(8);
         let declared = vec![made.clone()];
         let mut watch = crate::sources::watch::platform().unwrap();
-        watch.add_all(&watched_dir(&made).unwrap()).unwrap();
+        watch.add_all(&watched_dir(&made, &Real).unwrap()).unwrap();
         std::fs::create_dir(&made).unwrap();
         let running = tokio::spawn(async move { run(&declared, watch, tx).await });
         let change = FileChanged::parse(&rx.recv().await.expect("one file.changed").kind.body).unwrap();
         assert_eq!(change.paths, vec![made.to_string_lossy().into_owned()]);
+        running.abort();
+    }
+
+    struct Counting(std::sync::atomic::AtomicUsize);
+
+    impl Counting {
+        fn calls(&self) -> usize {
+            self.0.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl Disk for Counting {
+        fn is_dir(&self, p: &Path) -> bool {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            p.is_dir()
+        }
+        fn exists(&self, p: &Path) -> bool {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            p.exists()
+        }
+    }
+
+    /// Runs `run_on` over `declared` with `counting` as its disk, on a watch already placed on `dirs`.
+    fn start(declared: Vec<PathBuf>, dirs: &[&Path], counting: Arc<Counting>) -> (mpsc::Receiver<Submit>, tokio::task::JoinHandle<()>) {
+        let (tx, rx) = mpsc::channel(8);
+        let mut watch = crate::sources::watch::platform().unwrap();
+        for d in dirs {
+            watch.add_all(d).unwrap();
+        }
+        let running = tokio::spawn(async move { run_on(&declared, watch, tx, &*counting).await });
+        (rx, running)
+    }
+
+    async fn next_paths(rx: &mut mpsc::Receiver<Submit>, waiting_for: &str) -> Vec<String> {
+        let got = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await;
+        let got = got.unwrap_or_else(|_| panic!("no file.changed arrived for {waiting_for}")).expect("the source ended");
+        FileChanged::parse(&got.kind.body).unwrap().paths
+    }
+
+    #[test_id(tha2idm)]
+    #[tokio::test]
+    async fn a_file_write_costs_no_filesystem_call() {
+        let dir = testkit::TempDir::new("files-source-cost");
+        let d = dir.path().join("d");
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("../f.json");
+        std::fs::write(&f, "x").unwrap();
+        let counting = Arc::new(Counting(Default::default()));
+        let (mut rx, running) = start(vec![d.clone(), f.clone()], &[&d, dir.path()], counting.clone());
+        std::fs::create_dir(d.join("probe")).unwrap();
+        next_paths(&mut rx, "the probe").await;
+        let base = counting.calls();
+        let want = |p: &Path| vec![p.to_string_lossy().into_owned()];
+        std::fs::write(&f, "y").unwrap();
+        assert_eq!(next_paths(&mut rx, "the in-place write").await, want(&f));
+        let tmp = d.join("../f.json.tmp");
+        std::fs::write(&tmp, "z").unwrap();
+        std::fs::rename(&tmp, &f).unwrap();
+        assert_eq!(next_paths(&mut rx, "the rename").await, want(&f));
+        let fresh = d.join("new.txt");
+        std::fs::write(&fresh, "n").unwrap();
+        assert_eq!(next_paths(&mut rx, "the new file").await, want(&fresh));
+        assert_eq!(counting.calls(), base, "a file write must not touch the disk");
+        running.abort();
+    }
+
+    #[test_id(t4xzvao)]
+    #[tokio::test]
+    async fn a_directory_change_still_rebuilds_the_table() {
+        let dir = testkit::TempDir::new("files-source-rebuild");
+        let cr = dir.path().join("cr");
+        std::fs::create_dir(&cr).unwrap();
+        let made = cr.join("001");
+        let counting = Arc::new(Counting(Default::default()));
+        let ready = cr.join("ready");
+        let (mut rx, running) = start(vec![made.clone(), ready.clone()], &[&cr], counting.clone());
+        let want = made.to_string_lossy().into_owned();
+        std::fs::write(&ready, "x").unwrap();
+        next_paths(&mut rx, "the ready file").await;
+        let before = counting.calls();
+        std::fs::create_dir(&made).unwrap();
+        assert!(next_paths(&mut rx, "the made directory").await.contains(&want));
+        let after_make = counting.calls();
+        assert!(after_make > before);
+        std::fs::remove_dir(&made).unwrap();
+        assert!(next_paths(&mut rx, "the removed directory").await.contains(&want));
+        assert!(counting.calls() > after_make);
         running.abort();
     }
 }

@@ -15,7 +15,27 @@ use runtime::sources::on_pool;
 
 /// Each watched directory that gained files, with their names, in directory order. A directory
 /// with no names is one whose events were lost: anything in it may have changed.
-pub type Changes = Vec<(PathBuf, Vec<String>)>;
+pub type Changes = Vec<(PathBuf, Vec<Heard>)>;
+
+/// One name heard in a watched directory. `dir` is true for a directory entry created, deleted or
+/// renamed; an empty `name` is the watched directory itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Heard {
+    pub name: String,
+    pub dir: bool,
+}
+
+impl Heard {
+    pub fn file(name: impl Into<String>) -> Self {
+        Heard { name: name.into(), dir: false }
+    }
+}
+
+impl From<&str> for Heard {
+    fn from(name: &str) -> Self {
+        Heard::file(name)
+    }
+}
 
 pub type Changed<'a> = Pin<Box<dyn Future<Output = Result<Changes, String>> + Send + 'a>>;
 
@@ -58,7 +78,7 @@ fn look(seen: &Seen) -> (Changes, Seen) {
     let (mut fresh, mut listed) = (vec![], Seen::new());
     for (dir, seen) in seen {
         let Ok(now) = names(dir) else { continue };
-        let new: Vec<String> = now.difference(seen).cloned().collect();
+        let new: Vec<Heard> = now.difference(seen).map(Heard::file).collect();
         if !new.is_empty() {
             fresh.push((dir.clone(), new));
         }
@@ -102,7 +122,7 @@ pub struct InotifyWatch {
 /// Every event already queued on `fd`, by directory; ends at `WouldBlock`.
 #[cfg(target_os = "linux")]
 fn drain(fd: &mut inotify::Inotify, buf: &mut [u8], dirs: &BTreeMap<i32, PathBuf>) -> Result<Changes, String> {
-    let mut by_dir: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
+    let mut by_dir: BTreeMap<PathBuf, Vec<Heard>> = BTreeMap::new();
     let mut overflow = false;
     loop {
         let events = match fd.read_events(buf) {
@@ -116,7 +136,9 @@ fn drain(fd: &mut inotify::Inotify, buf: &mut [u8], dirs: &BTreeMap<i32, PathBuf
             overflow |= ev.mask.contains(inotify::EventMask::Q_OVERFLOW);
             let Some(dir) = dirs.get(&ev.wd.get_watch_descriptor_id()) else { continue };
             let name = ev.name.map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            by_dir.entry(dir.clone()).or_default().push(name);
+            let entry_event = inotify::EventMask::CREATE | inotify::EventMask::DELETE | inotify::EventMask::MOVED_FROM | inotify::EventMask::MOVED_TO;
+            let dir_entry = ev.mask.contains(inotify::EventMask::ISDIR) && ev.mask.intersects(entry_event);
+            by_dir.entry(dir.clone()).or_default().push(Heard { name, dir: dir_entry });
         }
         if !any {
             break;
@@ -206,7 +228,7 @@ mod tests {
         assert!(quiet(&mut *w).await, "a file there before the watch is not news");
         std::fs::write(b.join("m1"), "x").unwrap();
         let got = w.changed().await.unwrap();
-        assert_eq!(got, vec![(b.clone(), vec!["m1".to_string()])]);
+        assert_eq!(got, vec![(b.clone(), vec![Heard::file("m1")])]);
         assert!(quiet(&mut *w).await, "each arrival is reported once");
     }
 
@@ -230,7 +252,7 @@ mod tests {
         let dir = testkit::TempDir::new("watch-drop");
         let a = dir.path().join("a");
         std::fs::create_dir_all(&a).unwrap();
-        let m1 = vec![(a.clone(), vec!["m1".to_string()])];
+        let m1 = vec![(a.clone(), vec![Heard::file("m1")])];
         // A look that answers within the first poll was delivered, not dropped: try again.
         let mut dropped = None;
         for _ in 0..100 {
@@ -266,5 +288,20 @@ mod tests {
     #[tokio::test]
     async fn the_inotify_watch_reports_each_new_file_once_by_directory() {
         exercise(Box::new(InotifyWatch::new().unwrap())).await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test_id(tkhy3v8)]
+    #[tokio::test]
+    async fn the_inotify_watch_says_whether_a_heard_name_is_a_directory() {
+        let dir = testkit::TempDir::new("watch-kind");
+        let mut w = InotifyWatch::new().unwrap();
+        w.add_all(dir.path()).unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        let got = w.changed().await.unwrap();
+        assert_eq!(got, vec![(dir.path().to_path_buf(), vec![Heard { name: "sub".into(), dir: true }])]);
+        std::fs::write(dir.path().join("f"), "x").unwrap();
+        let got = w.changed().await.unwrap();
+        assert!(got.iter().all(|(_, hs)| !hs.is_empty() && hs.iter().all(|h| h.name == "f" && !h.dir)), "{got:?}");
     }
 }

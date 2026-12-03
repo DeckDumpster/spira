@@ -58,7 +58,8 @@ pub fn apply(cfg: &ctx_meter::Config, now: i64, changes: &Changes) -> Vec<(Strin
     let (records, arc) = (status::sessions_dir(&cfg.status), archivist_dir(cfg));
     let mut sids: Vec<String> = vec![];
     for (dir, names) in changes {
-        for name in names {
+        for heard in names {
+            let name = &heard.name;
             if dir == &records {
                 sids.extend(name.strip_suffix(".json").map(String::from));
             } else if dir == &arc && name == "sweep.state" {
@@ -162,7 +163,7 @@ mod tests {
             std::fs::metadata(status::status_dir(&self.cfg().status).join("s1.json")).unwrap().ino()
         }
         fn heard(&self, dir: PathBuf, name: &str) -> Changes {
-            vec![(dir, vec![name.to_string()])]
+            vec![(dir, vec![watch::Heard::file(name)])]
         }
         fn applied(&self, dir: PathBuf, name: &str) -> Vec<Wrote> {
             apply(&self.cfg(), now(), &self.heard(dir, name)).into_iter().map(|(_, w)| w).collect()
@@ -266,7 +267,7 @@ mod tests {
         let cfg = Arc::new(rig.cfg());
         let arc = archivist_dir(&cfg);
         std::fs::write(arc.join("s1.state"), "state=sweeping\n").unwrap();
-        serve(cfg.clone(), Box::new(Scripted(vec![vec![(arc, vec!["s1.state".to_string()])]]))).await;
+        serve(cfg.clone(), Box::new(Scripted(vec![vec![(arc, vec![watch::Heard::file("s1.state")])]]))).await;
         let written = read_status(&status::status_dir(&cfg.status).join("s1.json")).unwrap();
         assert!(written.archivist.contains("sweeping"), "{written:?}");
     }

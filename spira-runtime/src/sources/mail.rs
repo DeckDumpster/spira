@@ -107,7 +107,7 @@ pub async fn run(mailboxes: &[(String, PathBuf)], watch: Box<dyn Watch>, tx: mps
         };
         for (dir, files) in changed {
             let Some(mailbox) = by_dir.get(&dir) else { continue };
-            let unread: Vec<PathBuf> = files.iter().map(|f| dir.join(f)).filter(|p| mail::maildir::is_unread(p)).collect();
+            let unread: Vec<PathBuf> = files.iter().map(|f| dir.join(&f.name)).filter(|p| mail::maildir::is_unread(p)).collect();
             if unread.is_empty() {
                 continue;
             }
