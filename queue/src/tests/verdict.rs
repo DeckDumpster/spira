@@ -947,11 +947,71 @@ fn a_concierge_claim_refuses_the_whole_pass() {
         "{}",
         t.err()
     );
-    assert!(t.forge.calls.borrow().is_empty());
+    assert_eq!(*t.forge.calls.borrow(), vec!["pr-state 12".to_string()]);
+    assert!(!has_call(&t.forge.calls, "check-status"));
     // the concierge itself, or the override, may settle it
     t.var("SPIRA_QUEUE_ACTOR", "concierge");
     assert_eq!(t.run(&["verdict", "spira"]), 0);
     assert!(has_call(&t.forge.calls, "check-status 12"));
+}
+
+fn claimed_lc_batch(t: &T) {
+    lc_batch(t);
+    let rec = record(t);
+    t.open_record(&format!("{rec}owner=concierge\n"));
+}
+
+#[test_id(tk12bic)]
+#[test]
+fn a_concierge_claimed_batch_whose_pr_merged_is_landed_without_override() {
+    let t = T::new(LandMode::Queue);
+    t.submitted(&["sp-a", "sp-b"]);
+    claimed_lc_batch(&t);
+    *t.forge.pr_state.borrow_mut() = Some("merged".into());
+    *t.forge.merge_commit.borrow_mut() = Some("m1".into());
+    t.lc.batch_states
+        .borrow_mut()
+        .insert("spira-1".into(), ("GREEN".into(), "5".into()));
+    assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
+    assert!(t.lc.has("land spira-1 5 m1"), "{:?}", t.lc.calls.borrow());
+    for id in ["sp-a", "sp-b"] {
+        assert!(t.lib.has(&format!("bead_close {id} m1")));
+    }
+    assert!(!t.qfile("open").exists());
+    assert!(!has_call(&t.forge.calls, "check-status"));
+    assert!(!t.err().contains("claimed by concierge"), "{}", t.err());
+}
+
+#[test_id(t6v2ip6)]
+#[test]
+fn a_concierge_claimed_batch_whose_pr_closed_is_abandoned_without_override() {
+    let t = T::new(LandMode::Queue);
+    claimed_lc_batch(&t);
+    *t.forge.pr_state.borrow_mut() = Some("closed".into());
+    assert_eq!(t.run(&["verdict", "spira"]), 0, "{}", t.err());
+    assert!(t.lc.has("abandon-batch spira-1"), "{:?}", t.lc.calls.borrow());
+    assert!(!t.qfile("open").exists());
+    assert!(!has_call(&t.forge.calls, "check-status"));
+    assert!(!t.err().contains("claimed by concierge"), "{}", t.err());
+}
+
+#[test_id(txedu4c)]
+#[test]
+fn a_concierge_claim_still_refuses_an_empty_batch_and_a_batch_with_no_pr() {
+    let t = T::new(LandMode::Queue);
+    t.open_record("pr=12\nhead=h1\nbase=b0\nmembers=\nopened=500\nowner=concierge\nbatch_id=spira-1\nversion=3\n");
+    assert_eq!(t.run(&["verdict", "spira"]), 0);
+    assert!(t.err().contains("claimed by concierge"), "{}", t.err());
+    assert!(!t.lc.has("abandon-batch"));
+    assert!(t.qfile("open").exists());
+
+    let t = T::new(LandMode::Queue);
+    t.open_record("head=h1\nbase=b0\nmembers=sp-a:ta\nopened=500\nowner=concierge\nbatch_id=spira-1\nversion=3\n");
+    t.clock.now.set(500 + t.s().verdict.ci_maxsec + 1);
+    assert_eq!(t.run(&["verdict", "spira"]), 0);
+    assert!(t.err().contains("claimed by concierge"), "{}", t.err());
+    assert!(!t.lc.has("abandon-batch"));
+    assert!(t.qfile("open").exists());
 }
 
 #[test_id(trumibs)]
