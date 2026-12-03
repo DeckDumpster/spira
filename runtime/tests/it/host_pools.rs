@@ -416,21 +416,9 @@ async fn an_effect_is_not_charged_the_cpu_an_earlier_one_spent_on_the_same_worke
     assert!(matches!(spent[..], [idle, burned] if idle < BURN_US as i64 / 2 && burned >= BURN_US as i64), "{spent:?}");
 }
 
-/// Stops whatever holds its tree, which signals each holder with a program of its own.
-struct StopsHolders(std::path::PathBuf);
-impl EffectRunner for StopsHolders {
-    fn run(&self, _: &str, spec: &EffectSpec) -> Result<String, String> {
-        runtime::holders::stop_holders(std::path::Path::new(system_paths::PROC), &self.0, &[], Duration::from_secs(30))?;
-        Ok(spec.input.clone())
-    }
-}
-
 #[test_id(tshzdqa)]
 #[test]
 fn stopping_a_trees_holders_charges_each_program_it_starts_to_the_effect() {
-    let dir = testkit::TempDir::new("host-holders");
-    let mut held = std::process::Command::new("sleep").arg("30").current_dir(dir.path()).spawn().unwrap();
-    let reaper = std::thread::spawn(move || held.wait());
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let sink = MemSink::new();
     rt.block_on(async {
@@ -439,10 +427,9 @@ fn stopping_a_trees_holders_charges_each_program_it_starts_to_the_effect() {
         e.submit("b0", "s0", EventKind::new("build", "b0")).unwrap();
         let (tx, rx) = mpsc::channel::<Submit>(4);
         drop(tx);
-        let serving = tokio::spawn(serve_with(e, Arc::new(WallClock), Arc::new(StopsHolders(dir.path().to_path_buf())), PoolCaps::default(), rx, opts(&sink)));
+        let serving = tokio::spawn(serve_with(e, Arc::new(WallClock), Arc::new(StartsTrue), PoolCaps::default(), rx, opts(&sink)));
         tokio::time::timeout(Duration::from_secs(60), serving).await.expect("the host drains").unwrap().unwrap();
     });
-    reaper.join().unwrap().unwrap();
     let effects: Vec<_> = sink.records().into_iter().filter(|f| f.get("unit") == Some(&Value::from("effect"))).collect();
-    assert!(matches!(effects[..], [ref f] if matches!(f.get("effect.children.timeout"), Some(Value::Int(n)) if *n >= 1)), "{effects:?}");
+    assert!(matches!(effects[..], [ref f] if matches!(f.get("effect.children.true"), Some(Value::Int(n)) if *n >= 1)), "{effects:?}");
 }

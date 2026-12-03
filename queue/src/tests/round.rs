@@ -1177,15 +1177,10 @@ fn an_abandon_ends_the_build_still_in_the_worktree_before_it_removes_the_tree() 
     t.git.materialise.set(true);
     open_hand_round(&t);
     let wt = PathBuf::from(&kv_of(&t, "round")["worktree"]);
-    let building = wt.join("target/release");
-    fs::create_dir_all(&building).unwrap();
-    t.scripts.tree_holders.borrow_mut().push(building.clone());
+    let leg = "spira-run-batcher.local-leg-build.service";
+    t.scripts.round_legs.borrow_mut().push(("spira".into(), "hand-1".into(), leg.into()));
     assert_eq!(t.run(&["round", "abandon", "hand-1", "--reason", "base moved"]), 0, "{}", t.err());
-    assert_eq!(
-        *t.scripts.stopped_holders.borrow(),
-        [(building, true)],
-        "the build was ended while its tree still stood"
-    );
+    assert!(t.scripts.round_legs.borrow().is_empty(), "the round's unit was stopped");
     assert!(!wt.exists(), "nothing is left at the worktree path");
 }
 
@@ -1196,7 +1191,7 @@ fn an_abandon_that_cannot_end_the_build_keeps_the_tree() {
     t.git.materialise.set(true);
     open_hand_round(&t);
     let wt = PathBuf::from(&kv_of(&t, "round")["worktree"]);
-    t.scripts.tree_holders_stubborn.set(true);
+    t.scripts.stop_round_legs_fail_from.set(2);
     assert_eq!(t.run(&["round", "abandon", "hand-1", "--reason", "base moved"]), 0, "{}", t.err());
     assert!(wt.exists(), "a tree something still builds in is kept");
     assert!(t.err().contains("still running"), "{}", t.err());

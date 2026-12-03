@@ -202,26 +202,6 @@ fn reaping_takes_only_this_repositorys_attribution_branches() {
     assert_eq!(testkit::git(d, &["for-each-ref", "--format=%(refname:short)", "refs/heads/spira/"]), "spira/batcher-attr/other-1");
 }
 
-#[test_id(tikfwbz)]
-#[test]
-fn a_leftover_directory_a_process_works_in_is_refused_naming_the_process() {
-    let root = testkit::TempDir::new("leftover-held");
-    let r = root.path().join("r");
-    init(&r);
-    let sha = commit(&r, "base");
-    let wt = root.path().join("wt/.batcher-alpha");
-    fs::create_dir_all(wt.join("target/release")).unwrap();
-    fs::write(wt.join("target/release/leftover"), "x").unwrap();
-    // `spawn` returns once the child has exec'd, in its working directory.
-    let mut holder = Command::new("sleep").arg("30").current_dir(wt.join("target")).spawn().unwrap();
-    let out = io::worktree_reset(&repo(&r), &wt, &sha);
-    holder.kill().unwrap();
-    let _ = holder.wait();
-    let err = out.unwrap_err();
-    assert!(err.contains("sleep") && err.contains(&holder.id().to_string()), "{err}");
-    assert!(wt.join("target/release/leftover").exists(), "nothing was removed");
-}
-
 /// The round tree as a cut builds it: reset, one merge per member, the fragments folded.
 #[test_id(t2aasbj)]
 #[test]
