@@ -1048,10 +1048,11 @@ mod tests {
         assert!(e.next_timer_at().is_some_and(|at| at >= clock.now_ms()));
     }
 
-    /// What is wrong with a row that one change to each declared cause does not run once within its `min_gap_ms`.
-    fn run_row_once_per_cause(t: &Task, s: &Settings) -> Vec<String> {
+    /// How many causes row `t` declares, and what is wrong with it where one change to a cause does not run it once within its `min_gap_ms`.
+    fn run_row_once_per_cause(t: &Task, s: &Settings) -> (usize, Vec<String>) {
         use runtime::Executor;
-        let reg = crate::registrations(s).into_iter().find(|r| r.name == t.name).unwrap();
+        let reg = crate::registration(t, s).with_mode(s.task_modes[t.name]);
+        let wake = reg.wake.clone().unwrap();
         let gap = (t.cadence_ms)(s);
         let clock = runtime::ports::VirtualClock::new(0);
         let changes = std::sync::Arc::new(runtime::changes::ScriptedChanges::default());
@@ -1066,19 +1067,20 @@ mod tests {
         e.run_until_idle().unwrap();
         answer_idle(&mut e, &mut asked);
         let mut causes: Vec<(String, runtime::EventKind, &str)> = vec![];
-        for (i, prefix) in t.reads.prefixes().iter().enumerate() {
+        for (i, prefix) in wake.reads.iter().enumerate() {
             let change = runtime::StoreChanged { rev: 10 + i as u64, keys: vec![format!("{prefix}x")], reload: false };
             causes.push((format!("store {prefix}"), change.kind(), runtime::event::STORE_STREAM));
         }
-        for (i, file) in (t.files)(s).iter().enumerate() {
+        for (i, file) in wake.files.iter().enumerate() {
             let change = runtime::FileChanged { seq: i as u64, paths: vec![file.to_string_lossy().into_owned()], overflow: false };
             causes.push((format!("file {}", file.display()), change.kind(), runtime::event::FILE_STREAM));
         }
-        for unit in (t.units)(s) {
-            let ran = runtime::units::UnitRan { handle: runtime::units::UnitHandle::named(&unit), exit: runtime::units::Exit::Code(0), duration_ms: 1 };
+        for unit in &wake.units {
+            let ran = runtime::units::UnitRan { handle: runtime::units::UnitHandle::named(unit), exit: runtime::units::Exit::Code(0), duration_ms: 1 };
             causes.push((format!("unit {unit}"), ran.event_kind(), runtime::sources::UNITS_STREAM));
         }
         let mut problems = vec![];
+        let declared = causes.len();
         for (n, (what, kind, stream)) in causes.into_iter().enumerate() {
             let mut observes = 0;
             e.submit(&format!("cause/{n}"), stream, kind).unwrap();
@@ -1093,7 +1095,7 @@ mod tests {
             e.run_until_idle().unwrap();
             answer_idle(&mut e, &mut observes);
         }
-        problems
+        (declared, problems)
     }
 
     /// Settings whose wiki, mail, queue and hunk directories exist, so the declarations that walk or list them have something to find.
@@ -1122,14 +1124,15 @@ mod tests {
     #[test]
     fn every_declared_cause_of_a_core_row_wakes_it_once() {
         let (mut s, _tree) = settings_over_a_tree();
+        let files: Vec<std::path::PathBuf> = all().flat_map(|t| (t.files)(&s)).collect();
         for (what, want) in [("the brain's subdirectory", "wiki/sub/deep"), ("a project's designs", "wiki/wiki/projects/p/designs"), ("a mailbox's new", "mail/box/new"), ("a mailbox's cur", "mail/box/cur"), ("a repo's integrations", "queue/repo/integrations"), ("the hunk caller record", "hunk/security-v1")] {
-            assert!(all().any(|t| (t.files)(&s).iter().any(|f| f.ends_with(want))), "no row declares {what}");
+            assert!(files.iter().any(|f| f.ends_with(want)), "no row declares {what}");
         }
         s.view.enabled = true;
         let mut causes = 0;
         for t in CORE {
-            causes += t.reads.prefixes().len() + (t.files)(&s).len() + (t.units)(&s).len();
-            let problems = run_row_once_per_cause(t, &s);
+            let (declared, problems) = run_row_once_per_cause(t, &s);
+            causes += declared;
             assert!(problems.is_empty(), "{problems:?}");
         }
         assert!(causes > 20, "{causes} declared causes");
