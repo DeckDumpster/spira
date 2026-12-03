@@ -48,9 +48,7 @@ fn every_walker_after_the_first_reads_the_shared_process_table_not_proc() {
         });
         assert!(first > 0, "the first walk reads the table from /proc: {first}");
         let mut later = vec![];
-        for check in ["load-fence-check"] {
-            later.push((check, reads(|| drop(tower::run(check, &carry)))));
-        }
+        later.push(("load-fence-check", reads(|| drop(tower::run("load-fence-check", &carry)))));
         later.push(("usage::sample", reads(|| drop(sample(&roots)))));
         later.push(("testenv_cap.observe", reads(|| drop(watch_testenv_cap::observe(&run_dir)))));
         for (what, n) in later {
