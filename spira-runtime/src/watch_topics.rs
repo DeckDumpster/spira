@@ -19,7 +19,7 @@ use crate::watchers::{answered_spec, lost_at_restart, WATCH_PUBLISH};
 
 const PUBLISH_DEADLINE_MS: u64 = 10_000;
 /// One effect's input, well under the store's 65,535-byte column once journaled.
-const CHANGE_BYTES: usize = 16 * 1024;
+pub const CHANGE_BYTES: usize = 16 * 1024;
 /// How long the broker is given to take a clear before it is kept to be sent again.
 const CLEAR_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
 

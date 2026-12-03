@@ -450,9 +450,14 @@ pub fn writer_holder() -> Option<WriterHold> {
     writer_held().as_ref().map(WriterStamp::hold)
 }
 
-/// A key's first two `/`-terminated segments: `lifecycle/sp-1` is `lifecycle/`, `telemetry/sections/x` is
+/// A key's first two `/`-terminated segments (one for the per-id families `requests/`, `events/`, `history/`): `lifecycle/sp-1` is `lifecycle/`, `telemetry/sections/x` is
 /// `telemetry/sections/`; a key with no `/` is its own prefix.
 pub fn key_prefix(key: &str) -> &str {
+    for family in [crate::REQUESTS_PREFIX, crate::EVENTS_PREFIX, crate::HISTORY_PREFIX] {
+        if key.starts_with(family) {
+            return family;
+        }
+    }
     let mut end = 0;
     for _ in 0..2 {
         match key[end..].find('/') {
@@ -685,6 +690,9 @@ mod prefix_tests {
         assert_eq!(key_prefix("telemetry/sections/x"), "telemetry/sections/");
         assert_eq!(key_prefix("telemetry/sections/"), "telemetry/sections/");
         assert_eq!(key_prefix("runtime/state/t/k"), "runtime/state/");
+        assert_eq!(key_prefix("requests/call:1-2-3/x"), "requests/");
+        assert_eq!(key_prefix("events/00000000000000000001"), "events/");
+        assert_eq!(key_prefix("history/a/b"), "history/");
         assert_eq!(key_prefix("work-requests-seq"), "work-requests-seq");
         note_read("lifecycle/untracked");
         let rec = Arc::new(Recorder::default());
