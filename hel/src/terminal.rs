@@ -69,7 +69,7 @@ pub fn unsaved(wt: &Path, landrefs: &[String]) -> Unsaved {
 }
 
 /// The repository a linked worktree belongs to: the parent of its common `.git`.
-fn repo_of(wt: &Path) -> Option<PathBuf> {
+pub fn repo_of(wt: &Path) -> Option<PathBuf> {
     let common = Git(wt).git_common_dir()?;
     (common.file_name()? == ".git").then(|| common.parent().map(Path::to_path_buf))?
 }

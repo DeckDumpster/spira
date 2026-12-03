@@ -108,12 +108,12 @@ fn an_idle_pass_reads_no_proc_and_a_lease_keeps_its_tree() {
     std::fs::create_dir_all(&repo).unwrap();
     git(&repo, &["init", "-q", "-b", "main"]);
     git(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "i"]);
-    for id in ["sp-leased", "sp-slept", "sp-kept"] {
+    for id in ["sp-leased", "sp-slept", "sp-kept", "concierge-held"] {
         git(&repo, &["worktree", "add", "-q", "-b", &format!("b-{id}"), wts.join(id).to_str().unwrap()]);
     }
     std::fs::write(wts.join("sp-kept/.spira-keep"), "").unwrap();
     let old = std::time::SystemTime::now() - std::time::Duration::from_secs(10 * 3_600);
-    for id in ["sp-leased", "sp-slept", "sp-kept"] {
+    for id in ["sp-leased", "sp-slept", "sp-kept", "concierge-held"] {
         let admin = repo.join(".git/worktrees").join(id);
         for f in [wts.join(id), admin.join("HEAD"), admin.join("index")] {
             std::fs::File::open(f).unwrap().set_modified(old).unwrap();
@@ -122,6 +122,9 @@ fn an_idle_pass_reads_no_proc_and_a_lease_keeps_its_tree() {
     let deadline = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 3_600;
     std::fs::write(run.join("dwarf-a-sp-leased.pid"), "1").unwrap();
     std::fs::write(run.join("dwarf-a-sp-leased.lease"), deadline.to_string()).unwrap();
+    let cgroup = dir.path().join("cgroup/app.slice/held.service");
+    std::fs::create_dir_all(&cgroup).unwrap();
+    std::fs::write(run.join("hold-concierge-held.unit"), format!("held.service\n{}\n", cgroup.display())).unwrap();
     let mut child = std::process::Command::new("sleep").arg("30").current_dir(wts.join("sp-slept")).spawn().unwrap();
     let real = hel::real::Real::minimal(dir.path().to_path_buf(), run.clone(), None);
     let repos = vec![hel::ports::Repo { name: "r".into(), root: Some(repo.clone()), forge_queued: false }];
@@ -131,6 +134,7 @@ fn an_idle_pass_reads_no_proc_and_a_lease_keeps_its_tree() {
     let holder = |id: &str| scanned[0].trees.iter().find(|t| t.id == id).unwrap().holder.clone();
     assert_eq!(holder("sp-kept").as_deref(), Some("keep marker"));
     assert!(holder("sp-leased").is_some());
+    assert!(holder("concierge-held").is_some());
     assert_eq!(holder("sp-slept"), None);
     let idle = |id: &str| scanned[0].trees.iter().find(|t| t.id == id).unwrap().idle_secs;
     let window = 4 * 3_600;

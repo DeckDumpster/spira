@@ -131,10 +131,24 @@ pub fn dwarf_alive(pf: &Path) -> bool {
     lease_live(pf, now)
 }
 
+/// A `hold-<name>.unit` record (unit name, then its cgroup directory) holds while that
+/// directory exists: systemd removes it when the unit stops. An unparseable record holds.
+pub fn unit_hold_alive(record: &Path) -> bool {
+    if !record.exists() {
+        return false;
+    }
+    let Ok(text) = std::fs::read_to_string(record) else { return true };
+    let mut lines = text.lines();
+    let (Some(_unit), Some(dir)) = (lines.next(), lines.next()) else { return true };
+    let dir = Path::new(dir.trim());
+    !dir.is_absolute() || dir.is_dir()
+}
+
 /// lib.sh `holder_alive <id>`: a live process is working this bead — a hold pidfile (pid
-/// only, the holder can be anything) OR a dwarf whose lease is still running. Both satisfy the SAME predicate the reaper reads.
+/// only, the holder can be anything), a hold unit record whose unit lives, OR a dwarf whose
+/// lease is still running. All satisfy the SAME predicate the reaper reads.
 pub fn holder_alive(run: &Path, id: &str) -> bool {
-    if hold_alive(&run.join(format!("hold-{id}.pid"))) {
+    if hold_alive(&run.join(format!("hold-{id}.pid"))) || unit_hold_alive(&run.join(format!("hold-{id}.unit"))) {
         return true;
     }
     let Ok(rd) = std::fs::read_dir(run) else { return false };
@@ -153,10 +167,17 @@ pub fn holders_stamp(run: &Path) -> Option<String> {
         let e = e.ok()?;
         let name = e.file_name().to_string_lossy().into_owned();
         let hold = name.starts_with("hold-");
-        if !(name.ends_with(".pid") && (hold || name.starts_with("dwarf-"))) {
+        let unit = hold && name.ends_with(".unit");
+        if !(unit || (name.ends_with(".pid") && (hold || name.starts_with("dwarf-")))) {
             continue;
         }
-        let alive = if hold { hold_alive(&e.path()) } else { dwarf_alive(&e.path()) };
+        let alive = if unit {
+            unit_hold_alive(&e.path())
+        } else if hold {
+            hold_alive(&e.path())
+        } else {
+            dwarf_alive(&e.path())
+        };
         held.push(format!("{name}:{:?}:{alive}", e.metadata().and_then(|m| m.modified()).ok()));
     }
     held.sort();
@@ -350,6 +371,18 @@ pub fn prune_worktrees(reaplog_path: &Path, repo: &Path) -> bool {
 /// lib.sh `spira_destroy_worktree <id> <path> <repo> <why>`. `true`: removed, or nothing to
 /// remove. `false`: refused or failed (a reap-log line names which).
 pub fn destroy_worktree(run: &Path, reaplog_path: &Path, id: &str, w: &Path, repo: &Path, why: &str, bd: &dyn ClaimProbe) -> bool {
+    destroy_worktree_as(run, reaplog_path, id, w, repo, why, bd, false)
+}
+
+/// The two hold records of a hand tree.
+fn hold_records(run: &Path, id: &str) -> [PathBuf; 2] {
+    [run.join(format!("hold-{id}.pid")), run.join(format!("hold-{id}.unit"))]
+}
+
+/// [`destroy_worktree`]; `released` skips only the refusal of a rowless tree with no holder
+/// record (`hel hand-tree drop`): a live holder, the fence and salvage still apply.
+#[allow(clippy::too_many_arguments)]
+pub fn destroy_worktree_as(run: &Path, reaplog_path: &Path, id: &str, w: &Path, repo: &Path, why: &str, bd: &dyn ClaimProbe, released: bool) -> bool {
     if w.as_os_str().is_empty() {
         return true;
     }
@@ -380,6 +413,10 @@ pub fn destroy_worktree(run: &Path, reaplog_path: &Path, id: &str, w: &Path, rep
             return false;
         }
     }
+    if !released && unrecorded_rowless(run, id, &path_id, w, bd) {
+        reaplog(reaplog_path, "REFUSED", id, &format!("worktree {} — no bead row and no holder record, so who holds it cannot be read; record it with 'hel hand-tree hold {path_id} …' or remove it with 'hel hand-tree drop {path_id}'", w.display()));
+        return false;
+    }
     if salvage(run, reaplog_path, id, w).is_err() {
         reaplog(reaplog_path, "REFUSED", id, &format!("worktree {} — salvage failed, so the removal is abandoned", w.display()));
         return false;
@@ -396,8 +433,20 @@ pub fn destroy_worktree(run: &Path, reaplog_path: &Path, id: &str, w: &Path, rep
         reaplog(reaplog_path, "FAILED", id, &format!("worktree {} survived removal", w.display()));
         return false;
     }
+    for record in hold_records(run, id).into_iter().chain(hold_records(run, &path_id)) {
+        let _ = std::fs::remove_file(record);
+    }
     reaplog(reaplog_path, "REMOVED", id, &format!("worktree {}", w.display()));
     true
+}
+
+/// No lifecycle row under either name, no hold record and no keep marker: nothing says who
+/// the tree belongs to.
+fn unrecorded_rowless(run: &Path, id: &str, path_id: &str, w: &Path, bd: &dyn ClaimProbe) -> bool {
+    let recorded = |n: &str| hold_records(run, n).iter().any(|r| r.exists());
+    !(recorded(id) || recorded(path_id) || w.join(crate::terminal::KEEP_MARKER).exists())
+        && matches!(bd.probe(id), Ok(None))
+        && (path_id == id || matches!(bd.probe(path_id), Ok(None)))
 }
 
 /// Why `destroy_branch` refused or failed; `CertifiedQueued` is the one callers branch on
@@ -739,6 +788,64 @@ mod tests {
         // resurrect a dead dwarf's claim.
         std::fs::write(run.join("dwarf-builder-sp-a1.pid"), std::process::id().to_string()).unwrap();
         assert!(!holder_alive(&run, "sp-a1"));
+    }
+
+    fn unit_record(run: &Path, name: &str, cgroup: &Path) {
+        std::fs::write(run.join(format!("hold-{name}.unit")), format!("x.service\n{}\n", cgroup.display())).unwrap();
+    }
+
+    #[test_id(tj4q2ka)]
+    #[test]
+    fn destroy_worktree_refuses_a_rowless_tree_with_no_holder_record() {
+        let run = tempdir();
+        let w = run.join("worktree/concierge-x");
+        std::fs::create_dir_all(&w).unwrap();
+        let log = run.join("reap.log");
+        let rowless = FakeBd { state: Some(String::new()) };
+        assert!(!destroy_worktree(&run, &log, "concierge-x", &w, &run, "idle", &rowless));
+        assert!(w.exists());
+        let last = std::fs::read_to_string(&log).unwrap().lines().last().unwrap().to_string();
+        assert!(last.contains("REFUSED") && last.contains("hel hand-tree drop concierge-x"), "{last}");
+    }
+
+    #[test_id(tn8w5xe)]
+    #[test]
+    fn a_unit_record_holds_while_its_cgroup_directory_exists() {
+        let run = tempdir();
+        let cg = run.join("cgroup/app.slice/x.service");
+        std::fs::create_dir_all(&cg).unwrap();
+        unit_record(&run, "concierge-x", &cg);
+        assert!(holder_alive(&run, "concierge-x"));
+        let w = run.join("worktree/concierge-x");
+        std::fs::create_dir_all(&w).unwrap();
+        assert!(Command::new("git").arg("-C").arg(&w).args(["init", "-q"]).status().unwrap().success());
+        let log = run.join("reap.log");
+        let rowless = FakeBd { state: Some(String::new()) };
+        assert!(!destroy_worktree(&run, &log, "concierge-x", &w, &run, "idle", &rowless));
+        assert!(std::fs::read_to_string(&log).unwrap().contains("a live process holds it"));
+        assert!(w.exists());
+
+        std::fs::remove_dir_all(&cg).unwrap();
+        assert!(!holder_alive(&run, "concierge-x"));
+
+        std::fs::write(run.join("hold-concierge-y.unit"), "x.service\n").unwrap();
+        assert!(holder_alive(&run, "concierge-y"), "an unparseable record fails closed");
+
+        assert!(destroy_worktree(&run, &log, "concierge-x", &w, &run, "idle", &rowless));
+        assert!(!w.exists());
+        assert!(!run.join("hold-concierge-x.unit").exists() && !run.join("hold-concierge-x.pid").exists());
+    }
+
+    #[test_id(tr3d9mb)]
+    #[test]
+    fn holders_stamp_moves_when_a_unit_holder_ends() {
+        let run = tempdir();
+        let cg = run.join("cgroup/x.service");
+        std::fs::create_dir_all(&cg).unwrap();
+        unit_record(&run, "concierge-x", &cg);
+        let before = holders_stamp(&run);
+        std::fs::remove_dir_all(&cg).unwrap();
+        assert_ne!(holders_stamp(&run), before);
     }
 
     // ---- reaplog -------------------------------------------------------------------------
