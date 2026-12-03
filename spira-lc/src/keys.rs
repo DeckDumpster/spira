@@ -45,6 +45,8 @@ pub const PLANNING_CLOSED: &str = "planning-closed";
 pub const CONDITIONS: &str = "conditions/";
 /// What the scheduler and the round programs read from git, `git-facts/<kind>/…`; see `control::git_facts`.
 pub const GIT_FACTS: &str = "git-facts/";
+/// Each runtime task's read prefixes, `task-reads/<task>`: a set of the first two segments of every key it read.
+pub const TASK_READS: &str = "task-reads/";
 /// The import's baseline: every record's stored state at revision `rev`, one past the last
 /// dolt event seq. Records the report lists were imported as stored, not replayed.
 pub const IMPORT_BASELINE: &str = "import/baseline";
@@ -67,6 +69,10 @@ pub fn runtime(table: &str, natural: &[&str]) -> String {
 
 pub fn runtime_table(table: &str) -> String {
     format!("{RUNTIME}{table}/")
+}
+
+pub fn task_reads(task: &str) -> String {
+    format!("{TASK_READS}{}", component(task))
 }
 
 pub fn lifecycle(id: &str) -> String {

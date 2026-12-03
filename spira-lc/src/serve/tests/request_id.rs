@@ -24,7 +24,7 @@ fn a_store_txn_retried_under_the_clients_id_after_a_restart_applies_once() {
     let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
     let before = history_rows(&r, "sp-a");
     let first = send(&r.door, &argv, Some("req-1"));
-    let restarted = Arc::new(super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work: Arc::clone(&r.door.work), deadlines: three_seconds() });
+    let restarted = Arc::new(super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work: Arc::clone(&r.door.work), deadlines: three_seconds(), task_reads: None });
     let again = send(&restarted, &argv, Some("req-1"));
     assert_eq!(first.0, 0);
     assert_eq!(again.0, 0, "{again:?}");
@@ -173,7 +173,7 @@ fn a_refused_filing_sent_again_under_one_request_id_is_judged_again() {
         let (mut m, mut b) = (&*world, &*world);
         super::answer(req, &mut m, &mut b, &c, &|| Err("no run dir here".to_string()))
     });
-    let door = Arc::new(super::Door { ledger, work, deadlines: three_seconds() });
+    let door = Arc::new(super::Door { ledger, work, deadlines: three_seconds(), task_reads: None });
     let argv = ["content", "create", "T", "--labels", "builder-lane,repo:spira", "--body-file", "-", "--silent"];
     let first = send_body(&door, &argv, Some("no build spec"), Some("req-1"));
     assert_eq!(first.0, bead::guard::REFUSED, "{first:?}");

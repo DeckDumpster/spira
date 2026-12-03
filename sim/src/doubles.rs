@@ -56,7 +56,7 @@ pub const TASK_EFFECTS: &[(&str, &[&str])] = &[
     ("design-asks", &["design-asks.observe", "watch.publish"]),
     ("brain-dirty", &["brain-dirty.observe", "watch.publish"]),
     ("claim-count", &["claim-count.observe", "watch.publish"]),
-    ("wake-audit", &["watch.publish"]),
+    ("wake-audit", &["wake-audit.reads", "watch.publish"]),
     ("writer-grants", &["writer-grants.observe", "watch.publish"]),
     ("supersede-duty", &["supersede-duty.observe", "supersede-duty.act", "watch.publish"]),
     ("bead-sweep", &["bead-sweep.observe", "bead-sweep.repair", "watch.publish"]),

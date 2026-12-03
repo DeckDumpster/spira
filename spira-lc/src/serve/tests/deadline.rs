@@ -65,7 +65,7 @@ fn watch_door(held: Duration) -> Arc<super::Door> {
 
 fn door_of(work: super::Work) -> Arc<super::Door> {
     let deadlines = super::Deadlines { default: Duration::from_millis(1000) };
-    Arc::new(super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, deadlines })
+    Arc::new(super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, deadlines, task_reads: None })
 }
 
 #[test_id(tlv64af)]
@@ -219,7 +219,7 @@ fn a_content_call_cut_at_its_deadline_is_logged_with_its_subcommand_and_the_cut_
         let _ = held.lock().unwrap_or_else(|e| e.into_inner()).recv();
         crate::callers::Answer::out(0, String::new())
     });
-    let door = Arc::new(super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, deadlines: fifty_ms() });
+    let door = Arc::new(super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, deadlines: fifty_ms(), task_reads: None });
     let got = send(&door, &["content", "list", "--limit", "0"], None);
     assert_eq!(got, (2, "cannot tell: deadline".to_string()));
     assert_eq!(logged_fields(&log), [("content:list".to_string(), "REQUEST-CUT".to_string())], "a cut is logged even under the slow threshold");
@@ -239,7 +239,7 @@ fn a_journal_call_cut_at_its_deadline_is_logged_with_its_subcommand_and_the_phas
         let _ = held.lock().unwrap_or_else(|e| e.into_inner()).recv();
         crate::callers::Answer::out(0, String::new())
     });
-    let door = Arc::new(super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, deadlines: fifty_ms() });
+    let door = Arc::new(super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, deadlines: fifty_ms(), task_reads: None });
     let got = send(&door, &["journal", "turn", "{}"], None);
     assert_eq!(got, (2, "cannot tell: deadline".to_string()));
     assert_eq!(logged_fields(&log), [("journal:turn@writer_wait".to_string(), "REQUEST-CUT".to_string())]);
@@ -253,7 +253,7 @@ fn a_slow_content_call_that_answered_is_logged_as_a_request_naming_both_words_of
     let log = dir.join("slow.log");
     let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
     let work: super::Work = Arc::new(|_| crate::callers::Answer::out(0, String::new()));
-    let door = super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, deadlines: test_deadlines() };
+    let door = super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, deadlines: test_deadlines(), task_reads: None };
     for argv in [&["content", "dep", "list", "sp-a"][..], &["content", "show", "sp-a"], &["content", "comments", "sp-abc"], &["history", "sp-a"]] {
         let req = super::Request { argv: argv.iter().map(|s| s.to_string()).collect(), stdin: None, caller: Default::default(), task: None, request_id: None };
         let now = std::time::Instant::now();
@@ -271,7 +271,7 @@ fn work_that_panics_is_not_logged_as_cut_at_its_deadline() {
     let log = dir.join("slow.log");
     let _env = testkit::env(&[("SPIRA_SLOW_QUERY_LOG", Some(log.to_str().unwrap()))]);
     let work: super::Work = Arc::new(|_| panic!("work failed"));
-    let door = Arc::new(super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, deadlines: three_seconds() });
+    let door = Arc::new(super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, deadlines: three_seconds(), task_reads: None });
     for request_id in [None, Some("req-panic")] {
         send(&door, &["content", "label", "add", "sp-a", "x"], request_id);
     }
@@ -344,7 +344,7 @@ fn stalling_plan_door() -> (Arc<super::Door>, std::sync::mpsc::Sender<()>) {
         Err(e) => crate::callers::Answer::out(2, e),
     });
     let deadlines = super::Deadlines { default: Duration::from_millis(200) };
-    (Arc::new(super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, deadlines }), end)
+    (Arc::new(super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, deadlines, task_reads: None }), end)
 }
 
 const PLAN_EDGES: &[&str] = &["plan", "edges", "--ids", "sp-a"];

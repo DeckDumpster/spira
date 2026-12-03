@@ -236,6 +236,22 @@ pub(crate) struct Door {
     pub(crate) ledger: Ledger,
     pub(crate) work: Work,
     pub(crate) deadlines: Deadlines,
+    /// Where the prefixes a task's request read go: `(task, prefixes)`.
+    pub(crate) task_reads: Option<TaskReadsSink>,
+}
+
+pub(crate) type TaskReadsSink = Arc<dyn Fn(&str, &[String]) + Send + Sync>;
+
+/// The sink of the served store: a task's first read of a prefix since this process started is written.
+fn live_task_reads() -> TaskReadsSink {
+    static SEEN: std::sync::OnceLock<Arc<crate::task_reads::TaskReads>> = std::sync::OnceLock::new();
+    let seen = SEEN.get_or_init(Default::default).clone();
+    Arc::new(move |task, prefixes| {
+        let Some(Ok(store)) = crate::control::served::configured() else { return };
+        if let Err(e) = seen.note(&store, task, prefixes) {
+            eprintln!("spira-lc serve: task reads of {task} not recorded: {e}");
+        }
+    })
 }
 
 fn live_work() -> Work {
@@ -1057,7 +1073,7 @@ fn alarm_tick() {
 }
 
 fn handle(stream: UnixStream, accepted: Instant) {
-    let door = Door { ledger: LEDGER.get().expect("the ledger is set before the socket is bound").clone(), work: live_work(), deadlines: DEADLINES.get().expect("the deadlines are set before the socket is bound").clone() };
+    let door = Door { ledger: LEDGER.get().expect("the ledger is set before the socket is bound").clone(), work: live_work(), deadlines: DEADLINES.get().expect("the deadlines are set before the socket is bound").clone(), task_reads: Some(live_task_reads()) };
     serve_one(stream, SPANS.get(), accepted, &door);
 }
 
@@ -1254,6 +1270,12 @@ pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Inst
         }
         deadline_answer()
     });
+    if let (Some(task), Some(sink)) = (task.as_deref().filter(|t| crate::task_reads::recorded(t, &verb)), &door.task_reads) {
+        let prefixes = recorder.read_prefixes();
+        if !prefixes.is_empty() {
+            sink(task, &prefixes);
+        }
+    }
     let bookkept = if cut_at.is_some() { Instant::now() } else { worked.1 };
     let after = vec![("cut_bookkeeping", bookkept)];
     Called { ans, caller, verb, argv: argv_seen, task, cut_at, cut_open, cut_holder, accepted, worked, after, began: started_work, recorder, cut_steps }

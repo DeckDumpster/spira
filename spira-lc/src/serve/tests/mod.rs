@@ -15,6 +15,7 @@ mod served;
 mod spans;
 mod startup;
 mod sweep;
+mod task_reads;
 mod wire;
 mod workers;
 
@@ -30,7 +31,7 @@ fn ask(sink: Option<&spira_otel::Sink>, request: &str) -> (String, i32) {
     use std::io::{Read, Write};
     let (client, server) = std::os::unix::net::UnixStream::pair().unwrap();
     (&client).write_all(request.as_bytes()).unwrap();
-    let door = super::Door { ledger: super::Ledger::new(std::time::Duration::from_secs(60)), work: super::live_work(), deadlines: test_deadlines() };
+    let door = super::Door { ledger: super::Ledger::new(std::time::Duration::from_secs(60)), work: super::live_work(), deadlines: test_deadlines(), task_reads: None };
     super::serve_one(server, sink, std::time::Instant::now(), &door);
     let mut got = String::new();
     (&client).read_to_string(&mut got).unwrap();
@@ -182,7 +183,7 @@ fn rig(held: bool, deadlines: super::Deadlines) -> Rig {
         let (mut m, mut b) = (&*world, &*world);
         super::answer(req, &mut m, &mut b, &*n, &|| Err("no run dir here".to_string()))
     });
-    let door = Arc::new(super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, deadlines });
+    let door = Arc::new(super::Door { ledger: super::Ledger::new(Duration::from_secs(60)), work, deadlines, task_reads: None });
     Rig { world, notes, door }
 }
 

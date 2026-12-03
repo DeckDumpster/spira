@@ -511,7 +511,7 @@ mod tests {
             crate::callers::Answer::out(code, out)
         });
         let deadlines = crate::serve::Deadlines { default: std::time::Duration::from_millis(1000) };
-        let door = crate::serve::Door { ledger: crate::serve::Ledger::new(std::time::Duration::from_secs(60)), work, deadlines };
+        let door = crate::serve::Door { ledger: crate::serve::Ledger::new(std::time::Duration::from_secs(60)), work, deadlines, task_reads: None };
         let turn = r#"{"state":[{"task":"watch.tower","skey":"k","value":"v","at":1}]}"#;
         let req = crate::serve::Request { argv: ["journal", "turn", turn].map(String::from).to_vec(), stdin: None, caller: Default::default(), task: None, request_id: None };
         let now = std::time::Instant::now();
@@ -572,7 +572,7 @@ mod tests {
         });
         let limit = std::time::Duration::from_millis(50);
         let deadlines = crate::serve::Deadlines { default: limit };
-        let door = crate::serve::Door { ledger: crate::serve::Ledger::new(std::time::Duration::from_secs(60)), work, deadlines };
+        let door = crate::serve::Door { ledger: crate::serve::Ledger::new(std::time::Duration::from_secs(60)), work, deadlines, task_reads: None };
         let req = crate::serve::Request { argv: ["journal", "turn", TURN].map(String::from).to_vec(), stdin: None, caller: Default::default(), task: None, request_id: None };
         let waiting = Arc::clone(&store);
         crate::serve::DEADLINE_HOLD.with(|h| {

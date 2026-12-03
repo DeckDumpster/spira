@@ -236,7 +236,7 @@ pub static CORE: &[Task] = &[
         e.watch_track(&s.input);
         e.world.writer_grants_snapshot()
     })], keys: &[&["SPIRA_RUNTIME_WRITER_GRANTS_SECS"]], build: |s| s.writer_grants.clone().registration() },
-    Task { name: wake_audit::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: wake_audit::WakeAudit::boot, cadence_ms: |s| s.sweep_secs * 1000, files: |_| vec![], units: |_| vec![], period: None, effects: &[WATCH_PUBLISH], runners: &[], keys: &[&["SPIRA_RUNTIME_SWEEP_SECS"]], build: |s| wake_audit::WakeAudit { interval_ms: s.sweep_secs * 1000 }.registration() },
+    Task { name: wake_audit::NAME, reads: Reads::Only(&["task-reads/"]), plane: runtime::Plane::Work, signal: &[], boot: wake_audit::WakeAudit::boot, cadence_ms: |s| s.sweep_secs * 1000, files: |_| vec![], units: |_| vec![], period: None, effects: &[wake_audit::READS, WATCH_PUBLISH], runners: &[(wake_audit::READS, |e, _, _| e.world.task_reads_undeclared())], keys: &[&["SPIRA_RUNTIME_SWEEP_SECS"]], build: |s| wake_audit::WakeAudit { interval_ms: s.sweep_secs * 1000 }.registration() },
     Task { name: supersede_duty::NAME, reads: Reads::Only(&["lifecycle/", "readiness/"]), plane: runtime::Plane::Work, signal: &[], boot: supersede_duty::SupersedeDuty::boot, cadence_ms: |s| s.supersede_duty.interval_ms, files: |_| vec![], units: |_| vec![], period: None, effects: &[supersede_duty::OBSERVE, supersede_duty::ACT, WATCH_PUBLISH], runners: &[(supersede_duty::OBSERVE, |e, _, s| {
         let asked: supersede_duty::Asked = serde_json::from_str(&s.input).unwrap_or_default();
         e.watch_track(&asked.watch);
@@ -990,6 +990,7 @@ mod tests {
             e if e == writer_grants::OBSERVE => r#"{"checked_at":1,"writer":true,"missing":[],"error":null}"#.into(),
             e if e == supersede_duty::OBSERVE => r#"{"held":[]}"#.into(),
             e if e == claim_count::OBSERVE => r#"{"rows":[]}"#.into(),
+            e if e == wake_audit::READS => "[]".into(),
             e if e == bead_sweep::OBSERVE => r#"{"rows":[],"content":[],"terminal":[],"stops":[],"reserved":[],"carried":[],"pr_repos":[]}"#.into(),
             e if e == publish_backlog::OBSERVE => r#"{"repos":[]}"#.into(),
             e if e == pr_notify::OBSERVE => r#"{"repos":[]}"#.into(),
@@ -1109,7 +1110,7 @@ mod tests {
     #[test]
     fn no_core_row_without_a_period_waits_on_the_store_sweep_alone() {
         let (s, _tree) = settings_over_a_tree();
-        let event_fed = [margin_comments::NAME, wake_audit::NAME];
+        let event_fed = [margin_comments::NAME];
         let bare: Vec<&str> = CORE.iter().filter(|t| t.period.is_none() && t.reads.prefixes().is_empty() && (t.files)(&s).is_empty() && (t.units)(&s).is_empty()).map(|t| t.name).collect();
         assert_eq!(bare, event_fed, "a row with no period, reads, files or units is woken by nothing but its own events");
     }
