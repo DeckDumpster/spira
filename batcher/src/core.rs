@@ -593,8 +593,22 @@ pub fn bisect_split(members: &[Id], tips: &BTreeMap<Id, String>) -> (BisectState
 
 /// Holds back the back half of the red set's members still in `pool` at their recorded tips.
 /// The last value is true when fewer than two are unchanged: the record is stale.
-pub fn red_set_withhold(pool: Vec<Member>, _red: &BisectState) -> (Vec<Member>, Vec<Id>, bool) {
-    (pool, Vec::new(), false)
+pub fn red_set_withhold(pool: Vec<Member>, red: &BisectState) -> (Vec<Member>, Vec<Id>, bool) {
+    let unchanged: Vec<Id> = red
+        .members
+        .iter()
+        .filter(|id| {
+            let at = red.tips.get(*id);
+            at.is_some() && pool.iter().any(|m| &m.id == *id && Some(&m.tip) == at)
+        })
+        .cloned()
+        .collect();
+    if unchanged.len() < 2 {
+        return (pool, Vec::new(), true);
+    }
+    let (_, back) = bisect_split(&unchanged, &red.tips);
+    let kept = pool.into_iter().filter(|m| !back.members.contains(&m.id)).collect();
+    (kept, back.members, false)
 }
 
 // ---------------------------------------------------------------------------------------
