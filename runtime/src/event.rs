@@ -63,6 +63,42 @@ pub const SCHEDULER_RESUMED: EventKindTag = "scheduler.resumed";
 pub const STORE_CHANGED: EventKindTag = "store.changed";
 pub const STORE_STREAM: &str = "store.changed";
 
+/// Files a task declared changed under the files source's watch. Memory-only like [`STORE_CHANGED`]:
+/// a change lost is what the task's own sweep or period catches.
+pub const FILE_STREAM: &str = "file.changed";
+pub const FILE_CHANGED: EventKindTag = "file.changed";
+
+/// The body of a [`FILE_CHANGED`] event, as JSON: one per drained batch of the watch.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileChanged {
+    /// Counts the source's submissions, so each has its own id.
+    pub seq: u64,
+    /// The changed paths, in the order the watch reported them.
+    pub paths: Vec<String>,
+    /// The watch lost events, so any watched path may have changed.
+    pub overflow: bool,
+}
+
+/// Whether `path` is the declared `file` itself or a file directly in it, the rule a `file.changed` is matched by.
+pub fn declares(file: &std::path::Path, path: &str) -> bool {
+    let path = std::path::Path::new(path);
+    path == file || path.parent() == Some(file)
+}
+
+impl FileChanged {
+    pub fn kind(&self) -> EventKind {
+        EventKind::new(FILE_CHANGED, &serde_json::to_string(self).unwrap_or_default())
+    }
+
+    pub fn submit(&self) -> crate::host::Submit {
+        crate::host::Submit::new(&format!("{FILE_STREAM}/{}", self.seq), FILE_STREAM, self.kind())
+    }
+
+    pub fn parse(body: &str) -> Option<Self> {
+        serde_json::from_str(body).ok()
+    }
+}
+
 /// The Margin reader's change feed: what its answers and its silences submit. Memory-only like
 /// [`STORE_CHANGED`]: the resume point on disk, not the journal, is what a restart reads.
 pub const MARGIN_STREAM: &str = "margin.changed";
@@ -71,7 +107,7 @@ pub const MARGIN_UNREACHABLE: EventKindTag = "margin.unreachable";
 
 /// Whether an event of this tag is memory-only: never journaled, and lost with the process.
 pub fn memory_only_tag(tag: &str) -> bool {
-    [STORE_CHANGED, MARGIN_CHANGED, MARGIN_UNREACHABLE].contains(&tag)
+    [STORE_CHANGED, FILE_CHANGED, MARGIN_CHANGED, MARGIN_UNREACHABLE].contains(&tag)
 }
 
 /// Where a run that found work on the sweep alone is reported, memory-only.
@@ -198,15 +234,29 @@ pub enum Command {
     Due { at: u64 },
 }
 
-/// What a store-reading task declares so the engine wakes it on a change rather than a poll.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// How a subscription hands what it heard to its task: a property of the subscription the
+/// scheduler holds, never of the source that emitted or the task that decides.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Delivery {
+    /// The run is armed as soon as something is heard; what arrives before it runs is one delivery.
+    #[default]
+    AtOnce,
+    /// The run is armed `window_ms` after the first thing heard; everything heard in the window is one delivery.
+    Batch { window_ms: u64 },
+}
+
+/// What a task declares it decides from, so the engine wakes it on a change rather than a poll.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Wake {
     /// Key prefixes of the store the task reads; a `store.changed` naming one wakes it.
     pub reads: Vec<&'static str>,
+    /// Files or directories the task reads; a `file.changed` naming one, or a file directly under one, wakes it.
+    pub files: Vec<std::path::PathBuf>,
     /// The shortest time between two of its ticks, wake or not.
     pub min_gap_ms: u64,
-    /// `true` when the task also reads what no store change reports, so its own timer stands.
-    pub polls: bool,
+    /// The period of a task whose duty is a period: its own timer stands. `None` runs no tick because time passed.
+    pub period_ms: Option<u64>,
+    pub delivery: Delivery,
 }
 
 /// What a handler may read besides the event: time and randomness, both pinned to the
@@ -214,6 +264,7 @@ pub struct Wake {
 pub struct Ctx {
     now: u64,
     offset: u64,
+    delivered: Vec<String>,
     rng: std::cell::RefCell<SeededRng>,
     wide: Wide,
 }
@@ -224,7 +275,17 @@ impl Ctx {
     }
 
     pub fn with(now: u64, seed: u64, offset: u64, wide: Wide) -> Self {
-        Ctx { now, offset, rng: std::cell::RefCell::new(SeededRng::new(seed)), wide }
+        Ctx { now, offset, delivered: Vec::new(), rng: std::cell::RefCell::new(SeededRng::new(seed)), wide }
+    }
+
+    /// What the subscriptions heard since the task's previous tick: the files that changed, once each.
+    pub fn delivered(&self) -> &[String] {
+        &self.delivered
+    }
+
+    pub fn with_delivered(mut self, delivered: Vec<String>) -> Self {
+        self.delivered = delivered;
+        self
     }
 
     /// The place of the event being handled in this process's dispatch order.

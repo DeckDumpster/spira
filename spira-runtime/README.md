@@ -178,15 +178,18 @@ so it can publish it again.
 its runner, taking shared effects (`watch.publish` and the `unit.*` effects) from `SHARED`.
 `classes::CLASSES` gives every effect its class. `watch.publish` is a signal effect for every task.
 
-A row's reads decide when it runs. `registrations()` turns `Reads::Only` and `Reads::Polled` into a
-`runtime::Wake` whose minimum gap is the row's cadence. `Reads::Only` does not poll: it runs on a change to
-a listed prefix, at a due time it reports itself, or when the sweep finds the store moved under a prefix
-with no wake having named it. `Reads::Polled` is woken early by a change, at most once per cadence, and
-keeps its own timer. `Reads::None` and `Reads::Undeclarable` register no wake, so neither a store change nor
-the sweep reaches them: such a row runs on its boot tick, on the timer its handler arms each cadence, and on
-events addressed to its stream (an effect's outcome, a source event, another task's `EmitTo`).
-`Undeclarable` differs from `None` only in carrying the reason the row's store reads cannot be stated as
-prefixes; a test refuses an empty reason.
+A row declares what it decides from, and that decides when it runs. `registrations()` gives every row a
+`runtime::Wake`: its `Reads` prefixes, its `files` (files and directories, resolved from settings), its
+cadence as the minimum gap between ticks, and its `period` when its duty is a period. A row runs on a
+change to a listed prefix (`store.changed`), on a change to a declared file or to a file directly in a
+declared directory (`file.changed`), at a due time it reports itself, on its period if it has one, or when the
+sweep finds the store moved under a prefix with no wake having named it. A row with no period runs no tick
+because time passed. `Undeclarable` differs from `None` only in carrying the reason the row's store reads
+cannot be stated as prefixes; a test refuses an empty reason.
+
+A subscription's delivery (`Delivery::AtOnce` or `Batch { window_ms }`) says how what it heard reaches the
+task: a burst is one run carrying every file heard (`Ctx::delivered`), never one run each. It belongs to
+the subscription the scheduler holds; neither the source nor the task changes when it does.
 
 ### Sources
 
@@ -199,6 +202,7 @@ All are refused under virtual time, where scripted sources stand in.
 | `unit.ran` | the unit backend's completions, drained every 500 ms | `unit.ran` on the stream of the task whose name the unit carries, else on `units` |
 | `submission` | an implicit-TLS SMTP listener | `submission.accepted` after delivering the message, `submission.refused` for each refusal |
 | `store.changed` | the store's `watch` request, held open on the store socket | memory-only `store.changed` with the revision and the keys that changed, or a reload flag |
+| `file.changed` | inotify on every file and directory a row declares | `sources/files.rs` |
 | `margin.changed` | a 30 second long-poll of the reader's change feed | memory-only `margin.changed` per answer with changes; `margin.unreachable` once when it starts failing |
 | `ctx.status` | inotify on status-line session records and the archivist's state files | nothing; it rewrites the status files |
 

@@ -16,6 +16,8 @@
 //!   records `kind` as that stream's tick for `assert_silent_tick`: the latest one given.
 //! - `advance(ms)` moves the clock forward, stopping at every timer, schedule row and deadline
 //!   due on the way and running until idle at each, so a cadence fires as often as it would.
+//! - `with_sweep()` gives the engine the one-minute sweep, so the registration's `Wake` stands: a task
+//!   with no period then runs only on what it declared. `deliver_files(paths)` submits a `file.changed`.
 //! - `journaled()` is every event the journal holds; `requested()` is every effect and probe the
 //!   handler asked for, in the order the rig answered them, with whether it was journaled.
 //! - Same seed and same calls give the same `trace()` and the same `requested()`.
@@ -47,6 +49,8 @@ pub struct Requested {
 
 pub type Trace = Vec<(String, String, String, String, u64)>;
 
+/// The sweep period `with_sweep` gives the engine.
+pub const SWEEP_MS: u64 = 60_000;
 pub const DAY_MS: u64 = 86_400_000;
 const HOUR_MS: u64 = 3_600_000;
 
@@ -64,6 +68,7 @@ pub struct TaskRig {
     hung: BTreeSet<String>,
     parked: BTreeSet<String>,
     delivered: u64,
+    sweeping: bool,
     sink: Arc<MemSink>,
 }
 
@@ -73,15 +78,33 @@ impl TaskRig {
         let clock = VirtualClock::new(0);
         let sink = MemSink::new();
         let engine = Engine::open(journal.clone(), Arc::new(clock.clone()), vec![reg], seed)?.with_sink(sink.clone());
-        Ok(TaskRig { journal, clock, engine, doubles: BTreeMap::new(), requested: vec![], refused: vec![], ticks: BTreeMap::new(), read_to: 0, journaled_requests: BTreeSet::new(), timing_out: false, hung: BTreeSet::new(), parked: BTreeSet::new(), delivered: 0, sink })
+        Ok(TaskRig { journal, clock, engine, doubles: BTreeMap::new(), requested: vec![], refused: vec![], ticks: BTreeMap::new(), read_to: 0, journaled_requests: BTreeSet::new(), timing_out: false, hung: BTreeSet::new(), parked: BTreeSet::new(), delivered: 0, sweeping: false, sink })
     }
 
     /// Stop the engine and open a new one on the same journal and clock: a runtime restart.
     pub fn reopen(&mut self, reg: Registration) -> Result<()> {
-        self.engine = Engine::open(self.journal.clone(), Arc::new(self.clock.clone()), vec![reg], 0)?.with_sink(self.sink.clone());
+        let engine = Engine::open(self.journal.clone(), Arc::new(self.clock.clone()), vec![reg], 0)?.with_sink(self.sink.clone());
+        self.engine = if self.sweeping { engine.with_sweep(SWEEP_MS, Arc::new(crate::changes::ScriptedChanges::default())) } else { engine };
         self.parked.clear();
         self.hung.clear();
         Ok(())
+    }
+
+    /// The engine sweeps every [`SWEEP_MS`], as the service does: a registration's `Wake` is honoured.
+    pub fn with_sweep(mut self) -> Self {
+        let empty = Engine::open(MemJournal::new(), Arc::new(self.clock.clone()), vec![], 0).expect("an engine with no tasks opens");
+        self.engine = std::mem::replace(&mut self.engine, empty).with_sweep(SWEEP_MS, Arc::new(crate::changes::ScriptedChanges::default()));
+        self.sweeping = true;
+        self
+    }
+
+    /// Submits a `file.changed` naming `paths`, or an overflow when none are named, then runs until idle.
+    pub fn deliver_files(&mut self, paths: &[&str]) -> Result<()> {
+        let change = FileChanged { seq: self.delivered, paths: paths.iter().map(|p| p.to_string()).collect(), overflow: paths.is_empty() };
+        self.delivered += 1;
+        let id = format!("rig/file/{}", change.seq);
+        self.engine.submit(&id, FILE_STREAM, change.kind())?;
+        self.run_until_idle()
     }
 
     /// Every effect and probe times out instead of being answered.
@@ -409,6 +432,33 @@ mod tests {
         assert_eq!(effects_runnable(&["a"], &["a"], &["a"]), Ok(()));
         assert_eq!(effects_runnable(&["a", "b"], &["a", "b"], &["a"]), Err("b: sim".into()));
         assert_eq!(effects_runnable(&[PLANTED_UNKNOWN], &[], &[]), Err(format!("{PLANTED_UNKNOWN}: real, {PLANTED_UNKNOWN}: sim")));
+    }
+
+    /// Looks at what it declared and never at the clock: no period, one file directory.
+    struct Idler;
+
+    impl Handler for Idler {
+        fn interests(&self) -> &[EventKindTag] {
+            &[TICK]
+        }
+        fn handle(&self, ctx: &Ctx, _: &Projection, ev: &Event) -> Vec<Command> {
+            ctx.event().set("idler.delivered", ctx.delivered().join(","));
+            vec![Command::Timer { at: ev.at + 1_000, kind: EventKind::new(TICK, "") }, Command::Probe(EffectSpec::probe("look", "", 100))]
+        }
+    }
+
+    #[test_id(ti0vxkg)]
+    #[test]
+    fn a_task_without_a_period_looks_only_when_a_file_it_declared_moves() {
+        let wake = Wake { files: vec!["d".into()], ..Default::default() };
+        let mut r = TaskRig::new(1, Registration::new("idler", Idler).with_wake(wake)).unwrap().with_sweep().double("look", |_| Ok(String::new()));
+        r.tick(S, EventKind::new(TICK, "")).unwrap();
+        r.advance(HOUR_MS).unwrap();
+        assert_eq!(r.requested().len(), 1, "an hour of virtual time with nothing moved runs no observe");
+        r.deliver_files(&["d/x"]).unwrap();
+        assert_eq!(r.requested().len(), 2);
+        r.deliver_files(&["elsewhere/x"]).unwrap();
+        assert_eq!(r.requested().len(), 2);
     }
 
     /// Refuses, as a task does, when it hears an effect failed or timed out.

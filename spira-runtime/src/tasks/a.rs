@@ -26,11 +26,13 @@ pub mod view_reads;
 pub static TASKS: &[Task] = &[
     Task {
         name: sentinel_call::NAME,
-        reads: Reads::Polled(&["lifecycle/", "readiness/", "planning/"]),
+        reads: Reads::Only(&["lifecycle/", "readiness/", "planning/"]),
         plane: runtime::Plane::Work,
         signal: &[],
         boot: sentinel_call::SentinelCall::boot,
         cadence_ms: |_| 60_000,
+        files: |_| vec![],
+        period: Some(|_| 60_000),
         effects: sentinel_call::EFFECTS,
         runners: &[(sentinel_call::OBSERVE, |e, _, s| sentinel_call::observe(e, &s.input)), (sentinel_call::UNIT_START, |e, _, s| sentinel_call::unit_start(e, s)), (sentinel_call::PREEMPT, |e, _, s| sentinel_call::preempt(e, &s.input)), (sentinel_call::PREEMPT_LOG, |e, _, s| sentinel_call::preempt_log(e, &s.input)), (sentinel_call::METRIC, |e, _, s| sentinel_call::metric(e, &s.input))],
         keys: &[sentinel_call::KEYS],
@@ -38,11 +40,13 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: sentinel_pass::NAME,
-        reads: Reads::Polled(&["lifecycle/", "readiness/", "planning/", "deliveries/"]),
+        reads: Reads::Only(&["lifecycle/", "readiness/", "planning/", "deliveries/"]),
         plane: runtime::Plane::Work,
         signal: &[],
         boot: sentinel_pass::SentinelPass::boot,
         cadence_ms: |_| sentinel_pass::CADENCE_MS,
+        files: |_| vec![],
+        period: Some(|_| sentinel_pass::CADENCE_MS),
         effects: sentinel_pass::EFFECTS,
         runners: &[
             (sentinel_pass::OBSERVE, |e, _, s| sentinel_pass::observe(e, &s.input)),
@@ -70,11 +74,13 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: sift::NAME,
-        reads: Reads::Polled(&["lifecycle/", "planning/", "batches/"]),
+        reads: Reads::Only(&["lifecycle/", "planning/", "batches/"]),
         plane: runtime::Plane::Work,
         signal: &[],
         boot: sift::Sift::boot,
         cadence_ms: |_| sift::CADENCE_MS,
+        files: |_| vec![],
+        period: Some(|_| sift::CADENCE_MS),
         effects: sift::EFFECTS,
         runners: &[(sift::OBSERVE, |e, _, s| sift::observe(e, &s.input)), (sift::FETCH_BASE, |_, _, s| sift::fetch_base(&s.input)), (sift::NOTE, |e, _, s| sift::note(e, s)), (sift::SEND_BACK, |e, _, s| sift::send_back(e, s)), (sift::RECORD_PASS, |e, _, s| sift::record_pass(e, s)), (sift::SUPERSEDE, |e, _, s| sift::supersede(e, s))],
         keys: &[sift::KEYS],
@@ -82,11 +88,13 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: batcher_local::NAME,
-        reads: Reads::Polled(&["lifecycle/", "planning/", "batches/"]),
+        reads: Reads::Only(&["lifecycle/", "planning/", "batches/"]),
         plane: runtime::Plane::Work,
         signal: &[],
         boot: batcher_local::BatcherLocal::boot,
         cadence_ms: |_| batcher_local::CADENCE_MS,
+        files: |_| vec![],
+        period: Some(|_| batcher_local::CADENCE_MS),
         effects: batcher_local::EFFECTS,
         runners: {
             use batcher_local::{edge as x, *};
@@ -97,11 +105,13 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: batcher_forge::NAME,
-        reads: Reads::Polled(&["lifecycle/", "planning/", "batches/"]),
+        reads: Reads::Only(&["lifecycle/", "planning/", "batches/"]),
         plane: runtime::Plane::Work,
         signal: &[],
         boot: batcher_forge::BatcherForge::boot,
         cadence_ms: |_| batcher_forge::CADENCE_MS,
+        files: |_| vec![],
+        period: Some(|_| batcher_forge::CADENCE_MS),
         effects: batcher_forge::EFFECTS,
         runners: {
             use batcher_forge::{edge as x, *};
@@ -112,11 +122,13 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: queue_step::NAME,
-        reads: Reads::Polled(&["batches/", "lifecycle/"]),
+        reads: Reads::Only(&["batches/", "lifecycle/"]),
         plane: runtime::Plane::Work,
         signal: &[],
         boot: queue_step::QueueStep::boot,
         cadence_ms: |_| queue_step::CADENCE_MS,
+        files: |_| vec![],
+        period: Some(|_| queue_step::CADENCE_MS),
         effects: queue_step::EFFECTS,
         runners: {
             use queue_step::{edge as x, *};
@@ -127,11 +139,13 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: publish::NAME,
-        reads: Reads::Polled(&["batches/", "lifecycle/"]),
+        reads: Reads::Only(&["batches/", "lifecycle/"]),
         plane: runtime::Plane::Work,
         signal: &[],
         boot: publish::Publish::boot,
         cadence_ms: |_| publish::CADENCE_MS,
+        files: |_| vec![],
+        period: Some(|_| publish::CADENCE_MS),
         effects: publish::EFFECTS,
         runners: {
             use publish::{edge as x, *};
@@ -147,6 +161,8 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: sweep_target::SweepTarget::boot,
         cadence_ms: |_| sweep_target::CADENCE_MS,
+        files: |_| vec![],
+        period: Some(|_| sweep_target::CADENCE_MS),
         effects: sweep_target::EFFECTS,
         runners: &[(sweep_target::OBSERVE, |e, _, _| sweep_target::observe(&e.world.run_dir)), (sweep_target::REMOVE_TARGET, |_, _, s| sweep_target::remove_target(&s.input)), (sweep_target::REMOVE_FOREIGN_RUN, |_, _, s| sweep_target::remove_foreign_run(&s.input)), (sweep_target::REMOVE_HAND_TARGET, |_, _, s| sweep_target::remove_hand_target(&s.input))],
         keys: &[sweep_target::KEYS],
@@ -159,6 +175,8 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: gate_worker::GateWorker::boot,
         cadence_ms: |_| gate_worker::CADENCE_MS,
+        files: |_| vec![],
+        period: Some(|_| gate_worker::CADENCE_MS),
         effects: gate_worker::EFFECTS,
         runners: {
             use gate_worker::*;
@@ -169,11 +187,13 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: landing::NAME,
-        reads: Reads::Polled(&["lifecycle/", "planning/"]),
+        reads: Reads::Only(&["lifecycle/", "planning/"]),
         plane: runtime::Plane::Work,
         signal: &[],
         boot: landing::Landing::boot,
         cadence_ms: |_| landing::CADENCE_MS,
+        files: |_| vec![],
+        period: Some(|_| landing::CADENCE_MS),
         effects: landing::EFFECTS,
         runners: {
             use landing::*;
@@ -206,6 +226,8 @@ pub static TASKS: &[Task] = &[
         // The daily calendar's first tick, as every calendar row gives it: the boot tick's, two
         // minutes after start (`OnBootSec=2min`); the calendar arms each day after that.
         cadence_ms: |_| submission_provision::BOOT_DELAY_MS,
+        files: |_| vec![],
+        period: Some(|_| submission_provision::BOOT_DELAY_MS),
         effects: submission_provision::EFFECTS,
         runners: {
             use submission_provision::*;

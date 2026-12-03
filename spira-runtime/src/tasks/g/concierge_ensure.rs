@@ -54,6 +54,8 @@ pub const ROW: Task = Task {
     signal: &[ALERT],
     boot: ConciergeEnsure::boot,
     cadence_ms: |_| CADENCE_MS,
+    files: |_| vec![],
+    period: Some(|_| CADENCE_MS),
     effects: EFFECTS,
     runners: &[(OBSERVE, |e, _, s| observe(e, &s.input)), (ALERT, |e, _, s| crate::tasks::e::alert::send(e, &s.input))],
     keys: &[KEYS],
