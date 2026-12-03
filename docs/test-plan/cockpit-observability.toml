@@ -59,7 +59,7 @@ statement = "per-dwarf FUSE/WALL read 0 fresh and `?` with no worktree; `landing
 [[use_case]]
 id = "UC-cockpit-observability-16"
 tier = "T1"
-statement = "`SP_RATELIM_*`: each window is the last reading seen (the highest of its latest window), held with its age until a newer one or its reset, across restarts, and is `?` when none was ever seen or its window has reset; SELF metrics (repeated ACT across passes, stillborn dwarves) are computed over their window"
+statement = "`SP_RATELIM*`: each builder account's windows come from its own reading alone, never compared with another account's; a window the account's events do not report is `-`, an account with no reading is `?`, and the unindexed keys are the account read last; SELF metrics (repeated ACT across passes, stillborn dwarves) are computed over their window"
 
 [[use_case]]
 id = "UC-cockpit-observability-17"

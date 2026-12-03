@@ -674,7 +674,7 @@ fn pass_node(p: &crate::lcview::PassProgress, now: i64) -> Node {
 }
 
 /// Visible width of a line, ignoring ANSI escapes.
-fn visible_len(s: &str) -> usize {
+pub(crate) fn visible_len(s: &str) -> usize {
     let mut n = 0;
     let mut esc = false;
     for c in s.chars() {

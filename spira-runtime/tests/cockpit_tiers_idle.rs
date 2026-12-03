@@ -111,7 +111,11 @@ fn rig(name: &str) -> Rig {
     );
     let home = spira_config::process::fixture_home();
     let set = |v: &std::path::Path| Some(text(v));
-    let edits = vec![("SPIRA_TOML", set(&toml)), ("SPIRA_HOME", set(&home)), ("SPIRA_RUN", set(&run)), ("SPIRA_RELEASE", set(dir.path())), ("SPIRA_LC_BIN", None), ("SPIRA_REPO_MAP", None), ("SPIRA_HOME_REPO", None), ("SPIRA_BDJSON_FIXTURE", None), ("SPIRA_NOW", None), ("SPIRA_REPO", set(&checkout)), ("HOME", set(&home_dir))];
+    let account = dir.path().join("accounts/acct-a");
+    let personas = dir.path().join("personas.toml");
+    std::fs::write(&personas, format!("[persona.builder]\nclaude_config_dir = [{:?}]\n", account)).unwrap();
+    let spec = Some(format!("{}:{}", toml.display(), personas.display()));
+    let edits = vec![("SPIRA_TOML", spec), ("SPIRA_HOME", set(&home)), ("SPIRA_RUN", set(&run)), ("SPIRA_RELEASE", set(dir.path())), ("SPIRA_LC_BIN", None), ("SPIRA_REPO_MAP", None), ("SPIRA_HOME_REPO", None), ("SPIRA_BDJSON_FIXTURE", None), ("SPIRA_NOW", None), ("SPIRA_REPO", set(&checkout)), ("HOME", set(&home_dir))];
     let env = Some(hold(&edits));
 
     let frozen = Instant::now();
@@ -425,7 +429,7 @@ fn each_gated_probe_reads_again_when_its_input_moves(r: &Rig) {
         ("admission", r.run.join("test-admission/waiter")),
         ("reachable", PathBuf::from(&cfg.ctrl)),
         ("tsd", tsd::query::stage_checkpoint(&r.run)),
-        ("ratelim", r.run.join("sp-new.log")),
+        ("ratelim", spira_config::claude_usage::reading_path(&r.run, &r._dir.path().join("accounts/acct-a"))),
         ("strands", r.run.join("strands.json")),
         ("repo_labels", PathBuf::from(&cfg.repo_map)),
         ("queue", PathBuf::from(&cfg.repo_map)),
@@ -569,7 +573,8 @@ fn only_an_input_moves_a_windowed_value(r: &mut Rig) {
     let transcript = r._dir.path().join("projects/-p/s.jsonl");
     std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
     std::fs::write(&transcript, turn("m-leaving", leaves_5h) + &turn("m-later", leaves_5h + TEN_MIN) + &turn("m-staying", start - 60)).unwrap();
-    std::fs::write(r.run.join("sp-a.log"), format!("{}\n", json!({ "type": "rate_limit_event", "rate_limit_info": { "unifiedWindows": { "five_hour": { "utilization": 0.5, "resetsAt": start + 86_400 }, "seven_day": { "utilization": 0.2, "resetsAt": start + 7 * 86_400 } } } }))).unwrap();
+    let windows = spira_config::claude_usage::event_windows(json!({ "type": "rate_limit_event", "rate_limit_info": { "unifiedWindows": { "five_hour": { "utilization": 0.5, "resetsAt": start + 86_400 }, "seven_day": { "utilization": 0.2, "resetsAt": start + 7 * 86_400 } } } }).to_string().as_bytes()).unwrap();
+    spira_config::claude_usage::record(&r.run, &r._dir.path().join("accounts/acct-a"), &windows, start as i64).unwrap();
     std::fs::create_dir_all(r.run.join("sop")).unwrap();
     std::fs::write(r.run.join("sop/applied.jsonl"), format!("{}\n", json!({ "sop": "sop-x", "ts": tsd::iso_utc(leaves_day), "epoch": leaves_day, "check": "pass", "held": "no" }))).unwrap();
     std::fs::create_dir_all(r.run.join("gate-yield")).unwrap();

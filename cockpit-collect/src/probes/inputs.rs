@@ -207,10 +207,7 @@ pub fn key_of(name: &str) -> Option<Key> {
         // anything else waits for the shorter hold below.
         "tsd" => i.file(&tsd::query::stage_checkpoint(&run)),
         "ratelim" => {
-            for log in super::ratelim::followed_logs(&run) {
-                i.file(&log);
-            }
-            i.file(&run.join("cockpit-history.csv"));
+            ratelim_inputs(&mut i, &run);
         }
         "strands" => i.file(&run.join("strands.json")),
         "repo_labels" => i.file(&map),
@@ -294,12 +291,18 @@ pub fn stands_until(name: &str, kv: &Kv, at: i64) -> i64 {
     // A rate-limit window empties at its reset and a disabled test returns at its time, which
     // nothing else announces.
     let clocked = |k: &str| match name {
-        "ratelim" => k == "SP_RATELIM_5H_MIN" || k == "SP_RATELIM_7D_MIN",
+        "ratelim" => k.starts_with("SP_RATELIM") && k.ends_with("_MIN"),
         "queue" => k.starts_with("SP_TESTREG") && k.ends_with("_UNTIL"),
         _ => false,
     };
     let next = kv.iter().filter(|(k, _)| clocked(k)).filter_map(|(_, v)| v.parse::<i64>().ok()).filter(|t| *t > at).min();
     next.map_or(at + hold, |t| t.min(at + hold))
+}
+
+/// What the account readings depend on: the config naming the accounts and their reading files.
+fn ratelim_inputs(i: &mut Inputs, run: &Path) {
+    i.config();
+    i.tree(&run.join("account-reading.d"), 1);
 }
 
 #[cfg(test)]
@@ -324,6 +327,7 @@ mod tests {
     fn an_unsure_answer_stands_less_long_and_a_rate_limit_window_only_to_its_reset() {
         assert_eq!(stands_until("core", &kv(&[("SP_WAITING", "?")]), 100), 100 + UNSURE_HOLD_SECS);
         assert_eq!(stands_until("ratelim", &kv(&[("SP_RATELIM_7D_MIN", "150")]), 100), 150);
+        assert_eq!(stands_until("ratelim", &kv(&[("SP_RATELIM1_7D_MIN", "150"), ("SP_RATELIM0_5H_MIN", "130")]), 100), 130);
         assert_eq!(stands_until("queue", &kv(&[("SP_TESTREG0_UNTIL", "170")]), 100), 170);
         assert_eq!(stands_until("unsent", &kv(&[("SP_CERT_N", "1")]), 100), 100 + UNSURE_HOLD_SECS);
     }
@@ -350,5 +354,27 @@ mod tests {
         std::fs::remove_file(dir.path().join("sub/b")).unwrap();
         std::fs::remove_file(dir.path().join("sub/a")).unwrap();
         assert_ne!(key(), added);
+    }
+
+    #[test_id(tog63h8)]
+    #[test]
+    fn the_ratelim_key_moves_with_an_account_reading_file_and_not_with_one_beside_the_directory() {
+        let run = testkit::TempDir::new("inputs-ratelim");
+        let key = || {
+            let mut i = Inputs(DefaultHasher::new());
+            ratelim_inputs(&mut i, run.path());
+            i.key(1)
+        };
+        let none = key();
+        std::fs::create_dir(run.path().join("account-reading.d")).unwrap();
+        let empty = key();
+        assert_ne!(empty, none);
+        std::fs::write(run.path().join("account-reading.d/acc%b"), "{}").unwrap();
+        let one = key();
+        assert_ne!(one, empty);
+        std::fs::write(run.path().join("account-reading.d/acc%b"), "{\"seven_day\":null}").unwrap();
+        assert_ne!(key(), one);
+        std::fs::write(run.path().join("unrelated"), "x").unwrap();
+        assert_eq!(key(), key());
     }
 }

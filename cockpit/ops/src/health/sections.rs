@@ -8,6 +8,7 @@
 use super::colors::*;
 use super::fmt::*;
 use super::model::Snapshot;
+use crate::lctui::visible_len;
 
 pub const MAX_SECTION_ROWS: i64 = 20;
 pub const MAX_NEXT_ROWS: i64 = 5;
@@ -320,16 +321,27 @@ pub fn tokens_section(snap: &Snapshot, cols: i64, extra: &TokensExtra) -> Vec<St
         }
     }
 
-    let cage = snap.q("SP_RATELIM_AGE");
-    let stale = cage.parse::<i64>().map_or(true, |v| v >= RATELIM_STALE_SECS);
-    let live = |k: &str| if stale { "?" } else { snap.q(k) };
-    let p5 = live("SP_RATELIM_5H_PCT");
-    let p7 = live("SP_RATELIM_7D_PCT");
-    let m5 = live("SP_RATELIM_5H_MIN");
-    let m7 = live("SP_RATELIM_7D_MIN");
-    let e5 = live("SP_RATELIM_5H_ETA");
-    let e7 = live("SP_RATELIM_7D_ETA");
+    out.extend(win_lines(snap, cols));
+    out
+}
 
+/// One account's windows as the pane shows them.
+struct Win {
+    p5: String,
+    p7: String,
+    dur5: String,
+    dur7: String,
+    eta5: String,
+    eta7: String,
+    age: String,
+    c5: &'static str,
+    c7: &'static str,
+}
+
+fn win_of(snap: &Snapshot, key: &str) -> Win {
+    let cage = snap.q(&format!("{key}_AGE"));
+    let stale = cage.parse::<i64>().map_or(true, |v| v >= RATELIM_STALE_SECS);
+    let live = |k: &str| if stale { "?" } else { snap.q(&format!("{key}_{k}")) };
     let band = |p: &str| -> &'static str {
         match p.parse::<i64>() {
             Ok(v) if v >= 90 => "\x1b[31m\x1b[1m",
@@ -337,13 +349,6 @@ pub fn tokens_section(snap: &Snapshot, cols: i64, extra: &TokensExtra) -> Vec<St
             _ => OK,
         }
     };
-    let u5 = if p5 == "?" { "" } else { "%" };
-    let u7 = if p7 == "?" { "" } else { "%" };
-    let c5 = band(p5);
-    let c7 = band(p7);
-    let dur5 = dur_m(m5);
-    let dur7 = dur_m(m7);
-
     let eta_sfx = |e: &str| -> String {
         match e {
             "-" | "?" | "" => String::new(),
@@ -355,16 +360,62 @@ pub fn tokens_section(snap: &Snapshot, cols: i64, extra: &TokensExtra) -> Vec<St
             _ => String::new(),
         }
     };
-    let eta5 = eta_sfx(e5);
-    let eta7 = eta_sfx(e7);
-    let age_sfx = match cage.parse::<i64>() {
-        Ok(v) if v >= RATELIM_STALE_SECS => format!(" {DIM}({}m ago){RST}", v / 60),
-        _ => String::new(),
-    };
+    let (p5, p7) = (live("5H_PCT"), live("7D_PCT"));
+    Win {
+        p5: p5.to_string(),
+        p7: p7.to_string(),
+        dur5: dur_m(live("5H_MIN")),
+        dur7: dur_m(live("7D_MIN")),
+        eta5: eta_sfx(live("5H_ETA")),
+        eta7: eta_sfx(live("7D_ETA")),
+        age: match cage.parse::<i64>() {
+            Ok(v) if v >= RATELIM_STALE_SECS => format!(" {DIM}({}m ago){RST}", v / 60),
+            _ => String::new(),
+        },
+        c5: band(p5),
+        c7: band(p7),
+    }
+}
 
-    out.push(format!(" {DIM}WIN{RST}    5h {c5}{p5}{u5}{RST}  {DIM}reset {dur5}{RST}{eta5}{age_sfx}"));
-    out.push(format!("        7d {c7}{p7}{u7}{RST}  {DIM}reset {dur7}{RST}{eta7}"));
-    out
+/// A percentage, or the dim dash of a window the account's events do not report.
+fn win_pct(p: &str, color: &str) -> String {
+    if p == "-" {
+        return format!("{DIM}\u{2013}{RST}");
+    }
+    format!("{color}{p}{}{RST}", if p == "?" { "" } else { "%" })
+}
+
+fn win_reset(p: &str, dur: &str) -> String {
+    if p == "-" { String::new() } else { format!("  {DIM}reset {dur}{RST}") }
+}
+
+fn win_lines(snap: &Snapshot, cols: i64) -> Vec<String> {
+    let accounts = snap.q("SP_RATELIM_N").parse::<usize>().unwrap_or(1);
+    if accounts <= 1 {
+        let w = win_of(snap, "SP_RATELIM");
+        return vec![
+            format!(" {DIM}WIN{RST}    5h {}{}{}{}", win_pct(&w.p5, w.c5), win_reset(&w.p5, &w.dur5), w.eta5, w.age),
+            format!("        7d {}{}{}", win_pct(&w.p7, w.c7), win_reset(&w.p7, &w.dur7), w.eta7),
+        ];
+    }
+    let names: Vec<&str> = (0..accounts).map(|i| snap.q(&format!("SP_RATELIM{i}_ACCT"))).collect();
+    let width = names.iter().map(|n| n.chars().count()).max().unwrap_or(0);
+    names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let w = win_of(snap, &format!("SP_RATELIM{i}"));
+            let head = format!(" {DIM}WIN{RST}  {name:<width$}  5h {}  7d {}", win_pct(&w.p5, w.c5), win_pct(&w.p7, w.c7));
+            let (reset, eta, age) = (win_reset(&w.p7, &w.dur7), w.eta7, w.age);
+            let room = (cols.max(0) as usize).saturating_sub(visible_len(&head));
+            let age = if visible_len(&age) <= room { age } else { String::new() };
+            let room = room.saturating_sub(visible_len(&age));
+            let reset = if visible_len(&reset) <= room { reset } else { String::new() };
+            let room = room.saturating_sub(visible_len(&reset));
+            let eta = if visible_len(&eta) <= room { eta } else { String::new() };
+            format!("{head}{reset}{eta}{age}")
+        })
+        .collect()
 }
 
 fn unread_row(label: &str, what: &str) -> String {
@@ -1294,6 +1345,45 @@ mod tests {
         assert!(stale.contains("5h ") && stale.contains("(120m ago)"));
         let unknown = tokens_section(&vals("?"), 80, &extra).join("\n");
         assert!(!unknown.contains("23%") && !unknown.contains("96%"));
+    }
+
+    fn tokens_text(s: &Snapshot, cols: i64) -> String {
+        let extra = TokensExtra { renderer_rev: "", collector_rev: "", tok_win_spark: "" };
+        tokens_section(s, cols, &extra).join("\n")
+    }
+
+    #[test_id(twptbdu)]
+    #[test]
+    fn with_two_accounts_win_shows_one_line_each_labelled_and_aged_on_its_own() {
+        let s = snap(&[
+            ("SP_RATELIM_N", "2"),
+            ("SP_RATELIM0_ACCT", "builder"), ("SP_RATELIM0_5H_PCT", "-"), ("SP_RATELIM0_7D_PCT", "11"), ("SP_RATELIM0_7D_MIN", "900"), ("SP_RATELIM0_AGE", "60"),
+            ("SP_RATELIM1_ACCT", "builder2"), ("SP_RATELIM1_5H_PCT", "-"), ("SP_RATELIM1_7D_PCT", "100"), ("SP_RATELIM1_7D_MIN", "900"), ("SP_RATELIM1_AGE", "7200"),
+        ]);
+        let text = tokens_text(&s, 80);
+        let win: Vec<&str> = text.lines().filter(|l| l.contains("WIN")).collect();
+        assert_eq!(win.len(), 2, "{text}");
+        assert!(win[0].contains("builder ") && win[0].contains("11%") && win[0].contains(&format!("5h {DIM}\u{2013}")) && !win[0].contains("ago"), "{}", win[0]);
+        assert!(win[1].contains("builder2") && !win[1].contains("100") && win[1].contains("(120m ago)"), "{}", win[1]);
+        for line in &win {
+            assert!(visible_len(line) <= 80, "{line}");
+        }
+        let narrow = tokens_text(&s, 40);
+        assert!(narrow.lines().filter(|l| l.contains("WIN")).all(|l| visible_len(l) <= 40), "{narrow}");
+    }
+
+    #[test_id(ty9r416)]
+    #[test]
+    fn with_one_account_a_window_it_does_not_report_is_a_dim_dash_without_percent_or_reset() {
+        let s = snap(&[
+            ("SP_RATELIM_N", "1"), ("SP_RATELIM_5H_PCT", "-"), ("SP_RATELIM_5H_MIN", "-"), ("SP_RATELIM_7D_PCT", "17"),
+            ("SP_RATELIM_7D_MIN", "900"), ("SP_RATELIM_AGE", "60"),
+        ]);
+        let text = tokens_text(&s, 80);
+        let five = text.lines().find(|l| l.contains("5h")).unwrap();
+        assert!(five.contains(&format!("5h {DIM}\u{2013}{RST}")), "{five}");
+        assert!(!five.contains('%') && !five.contains("reset"), "{five}");
+        assert!(text.contains("17%"));
     }
 
     #[test_id(t8mzqi0)]
