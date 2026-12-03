@@ -1,0 +1,40 @@
+//! `World::task_reads_undeclared` against a spira-lc double on a socket and the real task table.
+
+use std::os::unix::net::UnixListener;
+use std::sync::{Arc, Mutex};
+
+use runtime::RuntimeError;
+use spira_runtime::watchers::wake_audit::Undeclared;
+use spira_runtime::world::World;
+
+fn world_told(answer: &'static str) -> (testkit::TempDir, World, Arc<Mutex<Vec<String>>>) {
+    let dir = testkit::TempDir::new("world-task-reads");
+    let path = dir.path().join("lc.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    let sent = Arc::new(Mutex::new(vec![]));
+    let log = sent.clone();
+    std::thread::spawn(move || {
+        runtime::socket::answer(&listener, &|argv| {
+            log.lock().unwrap().push(argv.join(" "));
+            Ok::<_, RuntimeError>(answer.to_string())
+        })
+    });
+    (dir, World { lc_socket: path, ..World::default() }, sent)
+}
+
+#[test_id(tk4vw8r)]
+#[test]
+fn a_prefix_read_outside_its_rows_declared_reads_is_named_and_a_declared_or_unrowed_one_is_not() {
+    let (_dir, world, sent) = world_told(r#"{"claim-count":["lifecycle/","asks/"],"overrides":["mends/"],"store-watch":["x/"],"wake-audit":["task-reads/"]}"#);
+    let found: Vec<Undeclared> = serde_json::from_str(&world.task_reads_undeclared().unwrap()).unwrap();
+    let said: Vec<(&str, &str)> = found.iter().map(|u| (u.task.as_str(), u.prefix.as_str())).collect();
+    assert_eq!(said, [("claim-count", "asks/"), ("overrides", "mends/")]);
+    assert_eq!(*sent.lock().unwrap(), ["task-reads"]);
+}
+
+#[test_id(t0zhm6s)]
+#[test]
+fn an_unparsable_answer_is_an_error_and_not_nothing_undeclared() {
+    let (_dir, world, _) = world_told("not json");
+    assert!(world.task_reads_undeclared().is_err());
+}

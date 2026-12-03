@@ -621,6 +621,7 @@ impl<B: Backend> Contract<B> {
 
     /// Each of `keys` as of `at`, in the order given, read together.
     pub fn get_many_at(&self, keys: &[&str], at: u64) -> Result<Vec<Option<Item>>> {
+        keys.iter().for_each(|k| crate::phases::note_read(k));
         self.backend
             .get_many(keys, at)?
             .into_iter()
@@ -633,6 +634,7 @@ impl<B: Backend> Contract<B> {
     }
 
     fn read(&self, key: &str, at: u64) -> Result<Option<Item>> {
+        crate::phases::note_read(key);
         self.backend
             .get(key, at)?
             .map(|v| item(key.to_string(), v).map(|i| self.with_expiry(i)))
@@ -685,6 +687,7 @@ impl<B: Backend> Contract<B> {
         let mut scanned = 0;
         while scanned < limit && pi < prefixes.len() {
             let want = limit - scanned;
+            crate::phases::note_read(prefixes[pi]);
             let batch = self
                 .backend
                 .range(prefixes[pi], after.as_deref(), want, list_rev)?;
@@ -723,6 +726,7 @@ impl<B: Backend> Contract<B> {
         limit: usize,
         at: u64,
     ) -> Result<Vec<Item>> {
+        crate::phases::note_read(prefix);
         self.backend
             .range(prefix, after, limit, at)?
             .into_iter()
@@ -740,6 +744,7 @@ impl<B: Backend> Contract<B> {
         limit: usize,
         at: u64,
     ) -> Result<Vec<Item>> {
+        crate::phases::note_read(prefix);
         self.backend
             .range_in_state(prefix, state, after, limit, at)?
             .into_iter()
@@ -756,6 +761,7 @@ impl<B: Backend> Contract<B> {
         limit: usize,
         at: u64,
     ) -> Result<Vec<Item>> {
+        crate::phases::note_read(prefix);
         self.backend
             .range_newest_opened(prefix, since, limit, at)?
             .into_iter()
@@ -766,6 +772,7 @@ impl<B: Backend> Contract<B> {
     /// The items under `prefix` whose `data.seq` is above `after_seq`, ascending by `(seq, key)`,
     /// at most `limit`, read through the backend's `seq` index.
     pub fn range_by_seq(&self, prefix: &str, after_seq: u64, limit: usize, at: u64) -> Result<Vec<Item>> {
+        crate::phases::note_read(prefix);
         self.backend
             .range_by_seq(prefix, after_seq, limit, at)?
             .into_iter()
@@ -785,6 +792,7 @@ impl<B: Backend> Contract<B> {
         limit: usize,
         at: u64,
     ) -> Result<Vec<Item>> {
+        crate::phases::note_read(prefix);
         self.backend
             .range_kind_since(prefix, kind, since, after, limit, at)?
             .into_iter()

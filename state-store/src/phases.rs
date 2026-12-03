@@ -102,6 +102,7 @@ struct Inner {
     reads_reset_ended: u64,
     content_max: Duration,
     content_max_shape: String,
+    read_prefixes: std::collections::BTreeSet<String>,
 }
 
 /// What a request recorded; shared between the worker thread and the one that answers.
@@ -154,6 +155,11 @@ impl Recorder {
         if phase == Phase::Commit {
             g.commits.push(took);
         }
+    }
+
+    /// The prefix of each key the request read, by [`key_prefix`], each once.
+    pub fn read_prefixes(&self) -> Vec<String> {
+        self.inner().read_prefixes.iter().cloned().collect()
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -444,6 +450,30 @@ pub fn writer_holder() -> Option<WriterHold> {
     writer_held().as_ref().map(WriterStamp::hold)
 }
 
+/// A key's first two `/`-terminated segments: `lifecycle/sp-1` is `lifecycle/`, `telemetry/sections/x` is
+/// `telemetry/sections/`; a key with no `/` is its own prefix.
+pub fn key_prefix(key: &str) -> &str {
+    let mut end = 0;
+    for _ in 0..2 {
+        match key[end..].find('/') {
+            Some(i) => end += i + 1,
+            None => break,
+        }
+    }
+    if end == 0 { key } else { &key[..end] }
+}
+
+/// Notes that the request on this thread read `key` (or a range under it); nothing when no recorder is installed.
+pub fn note_read(key: &str) {
+    if let Some(rec) = current() {
+        let prefix = key_prefix(key);
+        let mut g = rec.inner();
+        if !g.read_prefixes.contains(prefix) {
+            g.read_prefixes.insert(prefix.to_string());
+        }
+    }
+}
+
 /// Records one read transaction's own duration and how it ended; nothing when no recorder is installed.
 pub fn record_read(took: Duration, end: ReadEnd) {
     if let Some(rec) = current() {
@@ -643,3 +673,26 @@ mod tests {
         record_read(Duration::from_micros(1), ReadEnd::Overran);
     }
 }
+
+#[cfg(test)]
+mod prefix_tests {
+    use super::*;
+
+    #[test_id(tx7jd3c)]
+    #[test]
+    fn a_key_is_noted_by_its_first_two_segments_and_only_while_a_request_is_tracked() {
+        assert_eq!(key_prefix("lifecycle/sp-1"), "lifecycle/");
+        assert_eq!(key_prefix("telemetry/sections/x"), "telemetry/sections/");
+        assert_eq!(key_prefix("telemetry/sections/"), "telemetry/sections/");
+        assert_eq!(key_prefix("runtime/state/t/k"), "runtime/state/");
+        assert_eq!(key_prefix("work-requests-seq"), "work-requests-seq");
+        note_read("lifecycle/untracked");
+        let rec = Arc::new(Recorder::default());
+        let _t = track_scoped(rec.clone());
+        note_read("lifecycle/sp-1");
+        note_read("lifecycle/sp-2");
+        note_read("asks/x");
+        assert_eq!(rec.read_prefixes(), ["asks/", "lifecycle/"]);
+    }
+}
+

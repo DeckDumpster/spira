@@ -406,7 +406,7 @@ fn door_answering(code: i32, ended: Option<state_store::phases::ReadEnd>) -> Arc
         }
         crate::callers::Answer { code, stdout: "cannot tell: list".into(), ..Default::default() }
     });
-    Arc::new(super::Door { ledger: super::Ledger::new(std::time::Duration::from_secs(60)), work, deadlines: test_deadlines() })
+    Arc::new(super::Door { ledger: super::Ledger::new(std::time::Duration::from_secs(60)), work, deadlines: test_deadlines(), task_reads: None })
 }
 
 #[test_id(t8o880r)]
@@ -436,7 +436,7 @@ fn a_request_whose_read_a_forced_wal_restart_cut_pages_the_slow_query_log_with_i
         phases::record_reset_ended(since, phases::ReadEnd::Ended);
         crate::callers::Answer { code: 2, stdout: "cannot tell: list".into(), ..Default::default() }
     });
-    let door = Arc::new(super::Door { ledger: super::Ledger::new(std::time::Duration::from_secs(60)), work, deadlines: test_deadlines() });
+    let door = Arc::new(super::Door { ledger: super::Ledger::new(std::time::Duration::from_secs(60)), work, deadlines: test_deadlines(), task_reads: None });
     head_of(&door);
     let got = std::fs::read_to_string(&log).unwrap();
     let f: Vec<&str> = got.lines().find(|l| l.ends_with("WAL-RESET-ENDED")).unwrap_or_else(|| panic!("{got}")).split('\t').collect();
@@ -453,7 +453,7 @@ fn a_request_logs_its_own_verb_and_caller_for_a_query_made_before_any_dispatch()
         crate::slow::record(std::time::Duration::from_millis(5000), "SELECT 1");
         crate::callers::Answer::out(0, String::new())
     });
-    let door = super::Door { ledger: super::Ledger::new(std::time::Duration::from_secs(60)), work, deadlines: test_deadlines() };
+    let door = super::Door { ledger: super::Ledger::new(std::time::Duration::from_secs(60)), work, deadlines: test_deadlines(), task_reads: None };
     let me = std::process::id() as i32;
     for verb in ["list", "show"] {
         let req = super::Request { argv: vec![verb.to_string()], stdin: None, caller: Default::default(), task: None, request_id: None };
@@ -483,7 +483,7 @@ fn a_slow_work_request_names_its_lane_verb_in_the_log_and_on_the_span_and_counts
         state_store::phases::record_reset_ended(since, state_store::phases::ReadEnd::Ended);
         crate::callers::Answer::out(0, String::new())
     });
-    let door = super::Door { ledger: super::Ledger::new(std::time::Duration::from_secs(60)), work, deadlines: test_deadlines() };
+    let door = super::Door { ledger: super::Ledger::new(std::time::Duration::from_secs(60)), work, deadlines: test_deadlines(), task_reads: None };
     // An all-letter bead id passes for a plain word, so it must not be taken for the sub-verb.
     let argv = ["work", "sp-abc", "done"].map(String::from).to_vec();
     let req = super::Request { argv, stdin: None, caller: Default::default(), task: None, request_id: None };
@@ -570,7 +570,7 @@ fn a_cut_requests_span_times_every_phase_open_at_the_cut_not_where_the_abandoned
         crate::callers::Answer::out(0, String::new())
     });
     let deadlines = super::super::Deadlines { default: std::time::Duration::from_millis(500) };
-    let door = super::super::Door { ledger: super::super::Ledger::new(std::time::Duration::from_secs(60)), work, deadlines };
+    let door = super::super::Door { ledger: super::super::Ledger::new(std::time::Duration::from_secs(60)), work, deadlines, task_reads: None };
     let req = super::super::Request { argv: vec!["publish-section".into(), "lifecycle".into()], stdin: None, caller: Default::default(), task: None, request_id: None };
     let now = std::time::Instant::now();
     let called = super::super::call_request(req, super::super::Peer { pid: None, uid: None }, &door, now, now);

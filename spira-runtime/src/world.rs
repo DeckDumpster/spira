@@ -22,7 +22,7 @@ use crate::hunk;
 use crate::watchers::view;
 use crate::wiki_git::{git, git_ok_with, exporter_run, overrides_apply, tmux};
 use crate::watchers::brain_dirty;
-use crate::watchers::claim_count;
+use crate::watchers::{claim_count, wake_audit};
 use crate::watchers::supersede_duty::{self, Act, Held, Reading, Verb};
 use crate::watchers::bead_sweep::{self, Bead, Repair, Repaired, Reservation, Row, Stop};
 use crate::watchers::publish_backlog::{self, Read};
@@ -892,6 +892,14 @@ impl World {
             }
         }
         serde_json::to_string(&snap).map_err(|e| e.to_string())
+    }
+
+    /// The store prefixes each task read that its row in the task table does not declare.
+    pub fn task_reads_undeclared(&self) -> Result<String, String> {
+        let said = crate::reconcile_host::lc_read(&self.lc_socket, &["task-reads"])?; // BDQ_READ_CONSIDERED="the spira-lc store door, not a bd read"
+        let read: std::collections::BTreeMap<String, Vec<String>> = serde_json::from_str(&said).map_err(|e| format!("task-reads unparsed: {e}"))?;
+        let declared = |task: &str| crate::tasks::all().find(|t| t.name == task).filter(|t| !matches!(t.reads, crate::tasks::Reads::Undeclarable(_))).map(|t| t.reads.prefixes());
+        serde_json::to_string(&wake_audit::undeclared(&read, declared)).map_err(|e| e.to_string())
     }
 
     /// One adjudication write through the lifecycle, then the evidence note on the bead.

@@ -72,6 +72,7 @@ mod settle;
 mod skew;
 mod slow;
 mod store_write;
+mod task_reads;
 mod unpublished;
 #[cfg(test)]
 mod verbs_on_store;
@@ -384,6 +385,7 @@ pub fn dispatch(args: &[String]) -> (i32, String) {
         Some("ship-status") => ship_status(),
         Some("mend-watch") => mend_watch::run(&args[1..]),
         Some("unpublished") => unpublished::run(&args[1..]),
+        Some("task-reads") => task_reads::run(),
         // The attempt and poison history (facts.rs): appended facts, never a transition.
         Some("journal") => journal::dispatch(&args[1..]),
         Some("fact") => facts::cmd(&args[1..]),
