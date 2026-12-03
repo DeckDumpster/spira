@@ -436,6 +436,15 @@ fn t5_a_closed_pr_of_a_concierge_batch_is_reconciled() {
     assert_eq!(reconcile_keys(&acts), ["batch-7"], "{acts:?}");
 }
 
+#[test_id(thck4pn)]
+#[test]
+fn a_merged_concierge_batch_owed_a_flip_gets_the_reconcile_leg() {
+    let mut snap = operator_batch("concierge", PrState::Merged, Check::None);
+    snap.repos.get_mut("spira").unwrap().open_batch.as_mut().unwrap().flip = Flip::VerdictPass;
+    let (_, acts) = decide(&Carry::default(), &snap);
+    assert_eq!(effects(&acts), [RECONCILE], "{acts:?}");
+}
+
 /// Runs `read_forge` with a recording forge: pr-state answers `pr`, check-status answers `status`.
 fn forge_reads(pr: &str, status: &str, flip: FlipRecord, rc: Option<&RepoCarry>) -> (Vec<String>, PrState, Check) {
     let seen = std::cell::RefCell::new(vec![]);

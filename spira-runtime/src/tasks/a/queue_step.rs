@@ -283,7 +283,9 @@ fn pr_state_of(out: &str) -> PrState {
 
 /// The forge reads for one open batch; `forge` is a verb and its args to the verb's stdout.
 /// A batch the task settled or saw end is not read again; an ended PR's check is read only for a flip owed.
-pub fn read_forge(forge: &dyn Fn(&str, &[&str]) -> Result<String, String>, b: &mut OpenBatch, flip: &FlipRecord, mode: &str, rc: Option<&RepoCarry>) -> Result<(PrState, Check), String> {
+pub type ForgeRead<'a> = &'a dyn Fn(&str, &[&str]) -> Result<String, String>;
+
+pub fn read_forge(forge: ForgeRead, b: &mut OpenBatch, flip: &FlipRecord, mode: &str, rc: Option<&RepoCarry>) -> Result<(PrState, Check), String> {
     let Some(pr) = b.pr.map(|p| p.to_string()) else {
         return Ok((PrState::None, Check::None));
     };
