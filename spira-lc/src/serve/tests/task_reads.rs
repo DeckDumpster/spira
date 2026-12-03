@@ -34,7 +34,11 @@ impl Rig {
     }
 
     fn call_verb(&self, task: Option<&str>, verb: &str) {
-        let req = super::Request { argv: vec![verb.into()], stdin: None, caller: Default::default(), task: task.map(str::to_string), request_id: None };
+        self.call_argv(task, &[verb]);
+    }
+
+    fn call_argv(&self, task: Option<&str>, argv: &[&str]) {
+        let req = super::Request { argv: argv.iter().map(|a| a.to_string()).collect(), stdin: None, caller: Default::default(), task: task.map(str::to_string), request_id: None };
         let now = std::time::Instant::now();
         super::call_request(req, super::Peer { pid: None, uid: None }, &self.door, now, now);
     }
@@ -65,4 +69,15 @@ fn a_request_with_no_task_or_from_the_stores_own_watch_or_the_journal_writes_not
     rig.call(Some("store-watch"));
     rig.call_verb(Some("t"), "journal");
     assert_eq!(rig.store.contract().list(&["task-reads/"], &state_store::Selector::Everything).unwrap().0.len(), 0);
+}
+
+#[test_id(tb6nimc)]
+#[test]
+fn a_write_records_none_of_its_own_store_reads_and_a_read_still_does() {
+    let rig = Rig::new(&["requests/call:1-2-3/x", "locks/lifecycle/sp-1"]);
+    rig.call_argv(Some("t"), &["close", "sp-1"]);
+    assert_eq!(rig.set("t"), None, "a write's reads are the store's own");
+    let rig = Rig::new(&["lifecycle/sp-1"]);
+    rig.call_argv(Some("t"), &["list"]);
+    assert_eq!(rig.set("t").unwrap().0, ["lifecycle/"]);
 }

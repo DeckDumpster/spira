@@ -22,6 +22,7 @@ pub(crate) fn recorded(task: &str, verb: &str) -> bool {
 #[derive(Default)]
 pub(crate) struct TaskReads {
     seen: Mutex<BTreeSet<(String, String)>>,
+    started: Mutex<BTreeSet<String>>,
 }
 
 impl TaskReads {
@@ -38,10 +39,11 @@ impl TaskReads {
         let contract = store.contract();
         for attempt in 0..8 {
             let held = contract.get(&key).map_err(|e| e.to_string())?;
-            let mut set: BTreeSet<String> = held.as_ref().map(|i| prefixes_of(&i.value.data)).unwrap_or_default();
-            let before = set.len();
+            let first = !self.started.lock().unwrap_or_else(|e| e.into_inner()).contains(task);
+            let mut set: BTreeSet<String> = if first { BTreeSet::new() } else { held.as_ref().map(|i| prefixes_of(&i.value.data)).unwrap_or_default() };
+            let before = held.as_ref().map(|i| prefixes_of(&i.value.data));
             set.extend(fresh.iter().map(|p| (*p).clone()));
-            if set.len() != before || held.is_none() {
+            if before.as_ref() != Some(&set) {
                 let txn = Txn::new().when(Compare::ModRev(key.clone(), held.as_ref().map(|i| i.mod_rev))).put(&key, Object::new(json!({ "prefixes": set })));
                 let req = Request::new(&format!("task-reads/{task}/{}/{attempt}", set.iter().cloned().collect::<Vec<_>>().join(",")), "spira-lc", "lc.task-reads");
                 if !contract.txn(&txn, &req).map_err(|e| e.to_string())?.succeeded {
@@ -50,6 +52,7 @@ impl TaskReads {
             }
             let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
             seen.extend(fresh.iter().map(|p| (task.to_string(), (*p).clone())));
+            self.started.lock().unwrap_or_else(|e| e.into_inner()).insert(task.to_string());
             return Ok(());
         }
         Err(format!("{key} kept moving under 8 attempts"))
@@ -119,6 +122,19 @@ mod tests {
         let all: BTreeMap<String, Vec<String>> = serde_json::from_str(&out).unwrap();
         assert_eq!(all.len(), 231);
         assert_eq!(all["a/b%c"], ["lifecycle/", "planning/"], "the second prefix joined the first");
+    }
+
+    #[test_id(tlhednn)]
+    #[test]
+    fn a_new_process_replaces_the_stored_set_with_its_first_note_and_merges_after() {
+        let store = store();
+        TaskReads::default().note(&store, "t", &p(&["requests/call:1-2-3/", "lifecycle/"])).unwrap();
+        let reads = TaskReads::default();
+        let held = |s: &Store<MemBackend>| -> Vec<String> { serde_json::from_str::<BTreeMap<String, Vec<String>>>(&answer(s).1).unwrap().remove("t").unwrap() };
+        reads.note(&store, "t", &p(&["planning/"])).unwrap();
+        assert_eq!(held(&store), ["planning/"]);
+        reads.note(&store, "t", &p(&["asks/"])).unwrap();
+        assert_eq!(held(&store), ["asks/", "planning/"]);
     }
 
     #[test_id(t2nfa9j)]

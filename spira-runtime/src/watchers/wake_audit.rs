@@ -2,10 +2,9 @@
 //! each run that found work on the sweep alone; this folds the reports and, on each tick, says
 //! what is new. `source`: the store.changed source lost a change, once per process. `reads`: a
 //! row's declared reads did not name what it decides from, each row named once per process.
-//! `reads` also names each (task, store prefix) a task read and its row does not declare, the first
-//! time spira-lc served it; the probe `wake-audit.reads` returns those and each is named once.
-//! Topic: each line reports a change already missed, which nothing later ends: an event on
-//! `watch/wake-audit/event`.
+//! `reads` also holds each (task, store prefix) a task read and its row does not declare, as one
+//! retained condition `watch/wake-audit/reads` that the probe `wake-audit.reads` keeps current and
+//! that clears when nothing is undeclared. The other causes are events on `watch/wake-audit/event`.
 
 use std::collections::BTreeMap;
 
@@ -13,7 +12,7 @@ use runtime::event::*;
 use serde::{Deserialize, Serialize};
 
 use super::answers_observe;
-use crate::watch_topics;
+use crate::watch_topics::{self, Published};
 
 pub const STREAM: &str = WAKE_AUDIT_STREAM;
 pub const TICK: EventKindTag = "wake-audit.tick";
@@ -44,8 +43,24 @@ pub fn undeclared(read: &BTreeMap<String, Vec<String>>, declared: impl Fn(&str) 
         .collect()
 }
 
-fn undeclared_line(u: &Undeclared) -> String {
-    format!("WAKE-MISSED reads: {} read store prefix {} which its row does not declare. Declare it in the row's reads in spira-runtime/src/tasks*.rs.", u.task, u.prefix)
+const UNDECLARED_SUBJECT: &str = "reads";
+const UNDECLARED_LIST_BYTES: usize = watch_topics::CHANGE_BYTES / 2;
+
+fn undeclared_text(found: &[Undeclared]) -> String {
+    let mut pairs: Vec<String> = found.iter().map(Undeclared::said).collect();
+    pairs.sort();
+    pairs.dedup();
+    let head = format!("WAKE-MISSED reads: {} (task prefix) read and not declared by the row; declare in the row's reads in spira-runtime/src/tasks*.rs:", pairs.len());
+    let (mut text, total) = (head, pairs.len());
+    for (n, pair) in pairs.iter().enumerate() {
+        if text.len() + pair.len() > UNDECLARED_LIST_BYTES {
+            text.push_str(&format!(" … and {} more", total - n));
+            break;
+        }
+        text.push_str(if n == 0 { " " } else { ", " });
+        text.push_str(pair);
+    }
+    text
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,9 +75,8 @@ pub struct Carry {
     pub found: BTreeMap<String, SweepFound>,
     pub source_paged: bool,
     pub named: Vec<String>,
-    /// The `task prefix` pairs already reported as read and undeclared.
     #[serde(default)]
-    pub undeclared: Vec<String>,
+    pub published: Published,
 }
 
 fn counted(f: &SweepFound, with_reads: bool) -> String {
@@ -110,7 +124,7 @@ impl WakeAudit {
 
 impl Handler for WakeAudit {
     fn interests(&self) -> &[EventKindTag] {
-        &[TICK, WAKE_SWEEP_FOUND, EFFECT_SUCCEEDED]
+        &[TICK, WAKE_SWEEP_FOUND, EFFECT_SUCCEEDED, EFFECT_TIMED_OUT]
     }
 
     fn handle(&self, _: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
@@ -118,17 +132,19 @@ impl Handler for WakeAudit {
             return vec![];
         }
         let mut carry = Self::carry(view, &ev.stream);
+        if ev.kind.tag == EFFECT_TIMED_OUT {
+            return watch_topics::again(view, ev, &carry.published).map(Command::Effect).into_iter().collect();
+        }
         if ev.kind.tag == EFFECT_SUCCEEDED {
             if !answers_observe(view, ev, READS) {
                 return vec![];
             }
             let Ok(found) = serde_json::from_str::<Vec<Undeclared>>(&ev.kind.body) else { return vec![] };
-            let fresh: Vec<Undeclared> = found.into_iter().filter(|u| !carry.undeclared.contains(&u.said())).collect();
-            if fresh.is_empty() {
-                return vec![];
-            }
-            carry.undeclared.extend(fresh.iter().map(Undeclared::said));
-            return fresh.iter().map(|u| Command::Effect(watch_topics::report(NAME, &undeclared_line(u), ev.at))).chain(std::iter::once(Self::note(&carry))).collect();
+            let conditions = (!found.is_empty()).then(|| (UNDECLARED_SUBJECT.to_string(), undeclared_text(&found))).into_iter().collect();
+            let (published, change) = watch_topics::settle(NAME, &carry.published, conditions, ev.at);
+            let Some(change) = change else { return vec![] };
+            carry.published = published;
+            return vec![Command::Effect(watch_topics::effect(&change, ev.at)), Self::note(&carry)];
         }
         if ev.kind.tag == WAKE_SWEEP_FOUND {
             let Ok(found) = serde_json::from_str::<SweepFound>(&ev.kind.body) else { return vec![] };
@@ -318,8 +334,12 @@ mod tests {
     }
 
     fn rig_reading(body: &str) -> TaskRig {
-        let body = body.to_string();
-        let mut rig = TaskRig::new(1, WakeAudit { interval_ms: 60_000 }.registration()).unwrap().double(READS, move |_| Ok(body.clone()));
+        rig_answering(&std::sync::Arc::new(std::sync::Mutex::new(body.to_string())))
+    }
+
+    fn rig_answering(body: &std::sync::Arc<std::sync::Mutex<String>>) -> TaskRig {
+        let body = body.clone();
+        let mut rig = TaskRig::new(1, WakeAudit { interval_ms: 60_000 }.registration()).unwrap().double(READS, move |_| Ok(body.lock().unwrap().clone()));
         let (_, stream, boot) = WakeAudit::boot();
         rig.tick(stream, boot).unwrap();
         rig.run_until_idle().unwrap();
@@ -335,19 +355,54 @@ mod tests {
         assert!(undeclared(&read(&[("t", &["planning/"])]), |_| None).is_empty(), "a row whose reads no prefix states is not held to a list");
     }
 
+    fn pairs(n: usize) -> String {
+        serde_json::to_string(&(0..n).map(|i| Undeclared { task: format!("task{i:04}"), prefix: "lifecycle/".into() }).collect::<Vec<_>>()).unwrap()
+    }
+
+    fn changes(rig: &TaskRig) -> Vec<watch_topics::Change> {
+        watch_topics::asked(rig)
+    }
+
     #[test_id(tr2wb6h)]
     #[test]
-    fn an_undeclared_read_publishes_one_line_naming_the_task_and_prefix_and_never_again() {
-        let finding = serde_json::to_string(&[Undeclared { task: "t".into(), prefix: "lifecycle/".into() }]).unwrap();
-        let mut rig = rig_reading(&finding);
-        let all = lines(&rig);
-        assert_eq!(all.len(), 1, "{all:?}");
-        for part in ["WAKE-MISSED reads:", " t ", "lifecycle/", "tasks*.rs"] {
-            assert!(all[0].contains(part), "{part} missing from {:?}", all[0]);
-        }
-        rig.tick(WakeAudit::boot().1, WakeAudit::boot().2).unwrap();
+    fn undeclared_pairs_are_one_retained_condition_that_changes_with_the_count_and_clears_when_none_remain() {
+        let answer = std::sync::Arc::new(std::sync::Mutex::new(pairs(30)));
+        let mut rig = rig_answering(&answer);
+        let all = changes(&rig);
+        let [change] = &all[..] else { panic!("one publish: {all:?}") };
+        assert!(change.event.is_none() && change.clear.is_empty(), "{change:?}");
+        assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), ("watch/wake-audit", vec!["reads"]));
+        let text = &change.set["reads"].text;
+        assert!(text.starts_with("WAKE-MISSED reads: 30"), "{text}");
+        assert!(text.contains("task0000 lifecycle/") && text.contains("tasks*.rs"), "{text}");
+        let (_, stream, boot) = WakeAudit::boot();
+        rig.tick(stream, boot.clone()).unwrap();
         rig.run_until_idle().unwrap();
-        assert_eq!(lines(&rig).len(), 1, "the same finding a second time says nothing");
+        assert_eq!(changes(&rig).len(), 1, "the same answer says nothing");
+
+        *answer.lock().unwrap() = pairs(31);
+        rig.tick(stream, boot.clone()).unwrap();
+        rig.run_until_idle().unwrap();
+        let all = changes(&rig);
+        assert_eq!(all.len(), 2, "{all:?}");
+        assert!(all[1].set["reads"].text.starts_with("WAKE-MISSED reads: 31"));
+
+        *answer.lock().unwrap() = "[]".into();
+        rig.tick(stream, boot).unwrap();
+        rig.run_until_idle().unwrap();
+        let all = changes(&rig);
+        assert_eq!((all.len(), all[2].clear.as_slice()), (3, ["reads".to_string()].as_slice()));
+    }
+
+    #[test_id(tf2vhk8)]
+    #[test]
+    fn a_thousand_undeclared_pairs_are_one_condition_inside_the_change_bound_ending_in_a_count() {
+        let rig = rig_reading(&pairs(1000));
+        let all = changes(&rig);
+        let [change] = &all[..] else { panic!("one publish") };
+        assert!(serde_json::to_string(change).unwrap().len() < watch_topics::CHANGE_BYTES);
+        let text = &change.set["reads"].text;
+        assert!(text.starts_with("WAKE-MISSED reads: 1000") && text.contains(" … and ") && text.ends_with(" more"), "{text}");
     }
 
     #[test_id(tq5nv0x)]

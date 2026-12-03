@@ -1270,7 +1270,7 @@ pub(crate) fn call_request(req: Request, peer: Peer, door: &Door, received: Inst
         }
         deadline_answer()
     });
-    if let (Some(task), Some(sink)) = (task.as_deref().filter(|t| crate::task_reads::recorded(t, &verb)), &door.task_reads) {
+    if let (true, Some(task), Some(sink)) = (abandonable, task.as_deref().filter(|t| crate::task_reads::recorded(t, &verb)), &door.task_reads) {
         let prefixes = recorder.read_prefixes();
         if !prefixes.is_empty() {
             sink(task, &prefixes);
