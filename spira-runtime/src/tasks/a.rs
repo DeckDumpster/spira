@@ -255,8 +255,6 @@ pub static TASKS: &[Task] = &[
         plane: runtime::Plane::Work,
         signal: &[],
         boot: submission_provision::SubmissionProvision::boot,
-        // The daily calendar's first tick, as every calendar row gives it: the boot tick's, two
-        // minutes after start (`OnBootSec=2min`); the calendar arms each day after that.
         cadence_ms: |_| submission_provision::MIN_GAP_MS,
         files: |s| submission_files(s), units: |_| vec![],
         period: None,
