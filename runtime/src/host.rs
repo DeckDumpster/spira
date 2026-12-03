@@ -808,25 +808,54 @@ mod spent_tests {
         let records = Arc::new(Records::default());
         let mut v = VirtualDriver::new(engine, clock.clone(), Arc::new(NoEffects)).with_sink(records.clone());
         v.step(1_000).unwrap();
-        let before = offload::pool_spent("t.reader").0;
+        let before = offload::pool_spent("t.host_reader").0;
         let pool = Pool::new(1, 4);
         let job = move || {
             for _ in 0..50 {
                 let _ = std::fs::read(&file);
             }
         };
-        let mut h = pool.offload("t.reader", None, job).unwrap();
+        let mut h = pool.offload("t.host_reader", None, job).unwrap();
         while h.try_take().is_none() {
             std::thread::yield_now();
         }
-        let gained = offload::pool_spent("t.reader").0 - before;
+        let gained = offload::pool_spent("t.host_reader").0 - before;
         v.step(2_000).unwrap();
-        let got = spent_for(&records, "t.reader");
+        let got = spent_for(&records, "t.host_reader");
         assert_eq!(got.len(), 1, "{got:?}");
         assert_eq!(got[0].get("offload.read_calls"), Some(&Value::Int(gained as i64)));
         assert!(gained >= 50);
         clock.advance_to(70_000);
         v.step(80_000).unwrap();
-        assert_eq!(spent_for(&records, "t.reader").len(), 1, "no new pool work, no new event");
+        assert_eq!(spent_for(&records, "t.host_reader").len(), 1, "no new pool work, no new event");
+    }
+
+    #[test_id(tsp5erv)]
+    #[tokio::test]
+    async fn the_wall_clock_loop_raises_a_spent_event_after_a_turn_that_follows_pool_work() {
+        let d = testkit::TempDir::new("serve-spent");
+        let file = d.path().join("f");
+        std::fs::write(&file, "x").unwrap();
+        let job = move || {
+            for _ in 0..50 {
+                let _ = std::fs::read(&file);
+            }
+        };
+        block_pool_job("t.serve_reader", job);
+        let engine = Engine::open(MemJournal::new(), Arc::new(VirtualClock::new(0)), Vec::<Registration>::new(), 1).unwrap();
+        let records = Arc::new(Records::default());
+        let (tx, rx) = mpsc::channel(1);
+        drop(tx);
+        let opts = ServeOpts { sink: Some(records.clone()), ..ServeOpts::default() };
+        serve_with(engine, Arc::new(VirtualClock::new(0)), Arc::new(NoEffects), PoolCaps::default(), rx, opts).await.unwrap();
+        let got = spent_for(&records, "t.serve_reader");
+        assert_eq!(got.len(), 1, "{got:?}");
+    }
+
+    fn block_pool_job(what: &'static str, job: impl FnOnce() + Send + 'static) {
+        let mut h = Pool::new(1, 4).offload(what, None, job).unwrap();
+        while h.try_take().is_none() {
+            std::thread::yield_now();
+        }
     }
 }
