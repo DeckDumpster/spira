@@ -211,6 +211,34 @@ fn the_status_document_carries_the_last_failure_or_null() {
     assert!(task("calm")["last_failure"].is_null());
 }
 
+struct Carrying(&'static str);
+impl Handler for Carrying {
+    fn interests(&self) -> &[EventKindTag] {
+        &["tick"]
+    }
+    fn handle(&self, _: &Ctx, _: &Projection, _: &Event) -> Vec<Command> {
+        vec![Command::Emit(EventKind::new(spira_runtime::tasks::a::queue_step::STATE, self.0))]
+    }
+}
+
+#[test_id(t24rtx6)]
+#[test]
+fn the_status_document_carries_the_waits_of_a_task_that_reads_them_or_null() {
+    let clock = VirtualClock::new(0);
+    let board = Arc::new(StatusBoard::default());
+    let body = r#"{"repos":{"pokedumpster":{"state":"Idle","lock_skips":0,"fault_retries":0,"red_streak":0,"alarmed_head":null,"last_check":"none","waiting":{"on":"batch","id":"b1:2","pr":360,"owner":"concierge","since_ms":5,"ends_by":"owner concierge"}}}}"#;
+    let regs = vec![Registration::new("queue.step", Carrying(body)), Registration::new("calm", Silent)];
+    let mut e = Engine::open(MemJournal::new(), Arc::new(clock.clone()), regs, 1).unwrap().with_status_board(board.clone());
+    e.submit("t1", "t", EventKind::new("tick", "")).unwrap();
+    e.run_until_idle().unwrap();
+    let doc = status::document(&board.get().unwrap());
+    let task = |n: &str| doc["tasks"].as_array().unwrap().iter().find(|t| t["name"] == n).unwrap().clone();
+    let w = &task("queue.step")["waits"];
+    assert_eq!((w[0]["on"].as_str(), w[0]["id"].as_str(), w[0]["pr"].as_u64()), (Some("batch"), Some("b1:2"), Some(360)));
+    assert_eq!((w[0]["repo"].as_str(), w[0]["since_ms"].as_u64(), w[0]["ends_by"].as_str()), (Some("pokedumpster"), Some(5), Some("owner concierge")));
+    assert!(task("calm")["waits"].is_null());
+}
+
 #[test_id(t47mitc)]
 #[test]
 fn the_reconciler_host_reads_uncalled_from_the_carry_scheduler_uncalled_serves() {

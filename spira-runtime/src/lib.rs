@@ -27,6 +27,7 @@ pub mod store;
 pub mod tasks;
 pub mod unpublished;
 pub mod watch_topics;
+pub mod waits;
 pub mod watchers;
 pub mod wiki_git;
 pub mod world;

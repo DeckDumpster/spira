@@ -86,6 +86,19 @@ pub struct TaskRow {
     pub lag_ms: Option<u64>,
     pub last_outcome: Option<String>,
     pub in_flight: bool,
+    /// `None`: the task has no waits reader. `Some([])`: it reads waits and holds none.
+    pub waits: Option<Vec<WaitRow>>,
+}
+
+/// One outside wait of a task: the object, since when, and what ends it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitRow {
+    pub on: String,
+    pub id: String,
+    pub pr: Option<u64>,
+    pub repo: Option<String>,
+    pub since_ms: Option<u64>,
+    pub ends_by: String,
 }
 
 /// The parts of a `scheduler status` document the world reads.
@@ -122,6 +135,9 @@ pub fn parse_status(doc: &str) -> Result<Status, String> {
                     lag_ms: u(t, "lag_ms"),
                     last_outcome: s(t, "last_outcome"),
                     in_flight: t.get("in_flight").and_then(serde_json::Value::as_bool).unwrap_or(false),
+                    waits: t.get("waits").and_then(serde_json::Value::as_array).map(|ws| {
+                        ws.iter().map(|w| WaitRow { on: s(w, "on").unwrap_or_default(), id: s(w, "id").unwrap_or_default(), pr: u(w, "pr"), repo: s(w, "repo"), since_ms: u(w, "since_ms"), ends_by: s(w, "ends_by").unwrap_or_default() }).collect()
+                    }),
                 })
                 .collect()
         })
@@ -170,7 +186,19 @@ pub fn task_line(t: &TaskRow, at: u64) -> String {
     let lag = t.lag_ms.map(span).unwrap_or_else(|| "—".into());
     let outcome = t.last_outcome.as_deref().unwrap_or("—");
     let flight = if t.in_flight { " (in flight)" } else { "" };
-    format!("  {:<30} {:<8} fired {fired:<10} due {due:<14} lag {lag:<6} {outcome}{flight}", t.name, t.mode)
+    let waits = match &t.waits {
+        None => String::new(),
+        Some(ws) if ws.is_empty() => "  waits on nothing".to_string(),
+        Some(ws) => ws.iter().map(|w| wait_text(w, at)).collect(),
+    };
+    format!("  {:<30} {:<8} fired {fired:<10} due {due:<14} lag {lag:<6} {outcome}{flight}{waits}", t.name, t.mode)
+}
+
+fn wait_text(w: &WaitRow, at: u64) -> String {
+    let repo = w.repo.as_deref().map(|r| format!("{r} ")).unwrap_or_default();
+    let pr = w.pr.map(|n| format!(" PR {n}")).unwrap_or_default();
+    let since = w.since_ms.map(|s| format!(" since {}", span(at.saturating_sub(s)))).unwrap_or_default();
+    format!("  waits on {repo}{} {}{pr}{since} — ends: {}", w.on, w.id, w.ends_by)
 }
 
 /// What the world and the scheduler disagree about, if anything: a work halt stamp the
@@ -365,6 +393,21 @@ mod tests {
         assert!(a.contains("sentinel-call") && a.contains("fired 60s ago") && a.contains("due in 60s") && a.contains("lag 1s") && a.contains("succeeded"), "{a}");
         let b = task_line(&s.tasks[1], s.at);
         assert!(b.contains("fired never") && b.contains("100s overdue") && b.contains("(in flight)"), "{b}");
+    }
+
+    #[test_id(trfr5b6)]
+    #[test]
+    fn a_wait_is_printed_with_its_object_age_and_end_and_a_task_without_a_reader_prints_none() {
+        let task = |waits: &str| format!(r#"{{"at":50000000,"halted":false,"tasks":[{{"name":"queue.step","mode":"x","waits":{waits}}}]}}"#);
+        let line = |waits: &str| {
+            let s = parse_status(&task(waits)).unwrap();
+            task_line(&s.tasks[0], s.at)
+        };
+        let since = 50_000_000 - 13 * 3_600_000;
+        let w = line(&format!(r#"[{{"on":"batch","id":"b1:2","pr":360,"repo":"pokedumpster","since_ms":{since},"ends_by":"owner concierge"}}]"#));
+        assert!(w.ends_with("  waits on pokedumpster batch b1:2 PR 360 since 13h — ends: owner concierge"), "{w}");
+        assert!(line("[]").ends_with("  waits on nothing"));
+        assert!(!line("null").contains("waits"));
     }
 
     #[test_id(tl2nblx)]

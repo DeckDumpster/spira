@@ -41,6 +41,7 @@ pub fn document(s: &SchedulerStatus) -> serde_json::Value {
                 "last_failure": t.last_failure.as_ref().map(|f| serde_json::json!({ "effect": f.effect, "detail": f.detail, "at": f.at })),
                 "last_commands": t.last_commands,
                 "in_flight": t.in_flight,
+                "waits": crate::waits::of(&t.name, t.state.as_ref().map_or("", |c| c.body.as_str())),
             })
         })
         .collect();

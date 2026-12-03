@@ -504,6 +504,46 @@ pub struct RepoCarry {
     /// The batch whose failed judgement was told, so its re-driven legs mail no more.
     #[serde(default)]
     pub failed_said: Option<String>,
+    /// What this repo's pass is waiting on outside the scheduler, for the task table.
+    #[serde(default)]
+    pub waiting: Option<Waiting>,
+}
+
+/// An outside wait as the carry holds it; `since_ms` stays while the rest of it holds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Waiting {
+    pub on: String,
+    pub id: String,
+    pub pr: Option<u64>,
+    pub owner: String,
+    pub since_ms: u64,
+    pub ends_by: String,
+}
+
+impl Waiting {
+    fn same_wait(&self, o: &Waiting) -> bool {
+        (&self.on, &self.id, self.pr, &self.ends_by) == (&o.on, &o.id, o.pr, &o.ends_by)
+    }
+}
+
+/// The waits the carried body holds, one per waiting repo; a body that does not parse is named, never a panic.
+pub fn waits(body: &str) -> Vec<runtime::engine::Wait> {
+    let carry: Carry = if body.is_empty() {
+        Carry::default()
+    } else {
+        match serde_json::from_str(body) {
+            Ok(c) => c,
+            Err(e) => return vec![runtime::engine::Wait { on: "host".into(), id: "carry unreadable".into(), pr: None, repo: None, since_ms: None, ends_by: e.to_string() }],
+        }
+    };
+    carry
+        .repos
+        .iter()
+        .filter_map(|(repo, rc)| {
+            let w = rc.waiting.as_ref()?;
+            Some(runtime::engine::Wait { on: w.on.clone(), id: w.id.clone(), pr: w.pr, repo: Some(repo.clone()), since_ms: Some(w.since_ms), ends_by: w.ends_by.clone() })
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -580,12 +620,17 @@ pub fn step(state: State, event: Trigger) -> Result<State, String> {
     table_step(NAME, TABLE, state, event)
 }
 
+fn id_of(b: &OpenBatch) -> String {
+    format!("{}:{}", b.id, b.version)
+}
+
 struct Machine<'a> {
     repo: &'a str,
     mode: String,
     rc: RepoCarry,
     acts: Vec<Act>,
     now_ms: u64,
+    wait: Option<Waiting>,
 }
 
 impl Machine<'_> {
@@ -679,6 +724,28 @@ impl Machine<'_> {
     }
 
     fn observe(&mut self, policy: &Policy, repo: &Repo, batches_on_store: bool) {
+        self.observe_batch(policy, repo, batches_on_store);
+        let prior = self.rc.waiting.take();
+        let wait = if self.rc.state == State::Judging {
+            self.rc.leg.clone().map(|id| self.waiting("unit", id, None, "", "verdict leg unit.ran", self.rc.leg_at_ms))
+        } else {
+            self.wait.take()
+        };
+        let wait = wait.or_else(|| {
+            let rec = repo.publish_rec.as_ref().filter(|_| repo.publish_check == Check::Pending)?;
+            Some(self.waiting("pr", format!("#{}", rec.pr), Some(rec.pr), "", "publish PR check", self.now_ms))
+        });
+        self.rc.waiting = wait.map(|w| match prior {
+            Some(p) if p.same_wait(&w) => p,
+            _ => w,
+        });
+    }
+
+    fn waiting(&self, on: &str, id: String, pr: Option<u64>, owner: &str, ends_by: &str, since_ms: u64) -> Waiting {
+        Waiting { on: on.into(), id, pr, owner: owner.into(), since_ms, ends_by: ends_by.into() }
+    }
+
+    fn observe_batch(&mut self, policy: &Policy, repo: &Repo, batches_on_store: bool) {
         if self.rc.state == State::Judging {
             // The leg's end arrives as its own `unit.ran` (`on_ran`); none by the cap is a failure.
             if self.now_ms.saturating_sub(self.rc.leg_at_ms) > JUDGEMENT_CAP_MS {
@@ -703,10 +770,14 @@ impl Machine<'_> {
             self.rc.last_check = Check::None;
             return;
         };
-        let id = format!("{}:{}", b.id, b.version);
+        let id = id_of(b);
         let ended = matches!(repo.pr_state, PrState::Closed | PrState::Merged);
         // A settled batch is done with; a Concierge-claimed one with a live PR is its owner's.
-        if self.rc.settled.as_deref() == Some(id.as_str()) || (!ended && queue::ops::concierge_claimed(&b.owner, VERDICT_LEG_ACTOR)) {
+        let settled = self.rc.settled.as_deref() == Some(id.as_str());
+        if settled || (!ended && queue::ops::concierge_claimed(&b.owner, VERDICT_LEG_ACTOR)) {
+            if !settled {
+                self.wait = Some(self.waiting("batch", id, b.pr, &b.owner, &format!("owner {}", b.owner), self.now_ms));
+            }
             self.go(Trigger::Nothing);
             return;
         }
@@ -749,10 +820,12 @@ impl Machine<'_> {
         match repo.check {
             // A hand-opened batch's push, judgement, sweep and rerun stay with whoever opened it.
             _ if !b.batcher_owned => {
+                self.wait = Some(self.waiting("batch", id_of(b), b.pr, &b.owner, &format!("owner {}", b.owner), self.now_ms));
                 self.rc.batch = None;
                 self.go(Trigger::Nothing);
             }
             Check::Pending => {
+                self.wait = Some(self.waiting("check", id_of(b), b.pr, &b.owner, "CI check conclusion", self.now_ms));
                 self.go(Trigger::CheckPending);
             }
             Check::Green if repo.sealed_base.as_deref().is_none_or(|s| s == repo.base_sha) => {
@@ -874,7 +947,7 @@ pub fn decide_with(policy: &Policy, carry: &Carry, snap: &Snapshot, now_ms: u64)
         return (next, acts);
     }
     for (name, repo) in snap.repos.iter().filter(|(_, r)| r.lc_ok) {
-        let mut m = Machine { repo: name, mode: repo.mode.clone(), rc: carry.repos.get(name).cloned().unwrap_or_default(), acts: vec![], now_ms };
+        let mut m = Machine { repo: name, mode: repo.mode.clone(), rc: carry.repos.get(name).cloned().unwrap_or_default(), acts: vec![], now_ms, wait: None };
         m.observe(policy, repo, snap.batches_on_store);
         let red = m.publish_red(repo);
         let before = next.clone();
@@ -914,7 +987,7 @@ pub fn on_ran(carry: &Carry, ran: &UnitRan, now_ms: u64) -> Option<(Carry, Vec<A
     let key = ran.key_for(NAME)?;
     let (repo, rc) = carry.repos.iter().find(|(_, rc)| rc.state == State::Judging && rc.leg.as_deref() == Some(key.as_str()))?;
     let mut next = carry.clone();
-    let mut m = Machine { repo, mode: rc.mode.clone(), rc: rc.clone(), acts: vec![], now_ms };
+    let mut m = Machine { repo, mode: rc.mode.clone(), rc: rc.clone(), acts: vec![], now_ms, wait: None };
     m.judged(ran.exit);
     let acts = m.acts;
     store(&mut next, repo, m.rc);
@@ -923,7 +996,7 @@ pub fn on_ran(carry: &Carry, ran: &UnitRan, now_ms: u64) -> Option<(Carry, Vec<A
 
 pub fn on_outcome(carry: &Carry, effect: &str, ok: bool, body: &str, s: &Step, now_ms: u64) -> (Carry, Vec<Act>) {
     let mut next = carry.clone();
-    let mut m = Machine { repo: &s.repo, mode: s.mode.clone(), rc: carry.repos.get(&s.repo).cloned().unwrap_or_default(), acts: vec![], now_ms };
+    let mut m = Machine { repo: &s.repo, mode: s.mode.clone(), rc: carry.repos.get(&s.repo).cloned().unwrap_or_default(), acts: vec![], now_ms, wait: None };
     m.outcome(effect, ok, body, s);
     let acts = m.acts;
     store(&mut next, &s.repo, m.rc);
@@ -1286,5 +1359,132 @@ mod due_tests {
     fn a_clock_that_has_run_out_asks_for_no_look() {
         assert_eq!(next_due(&judging(NOW - JUDGEMENT_CAP_MS - 10), NOW), None);
         assert_eq!(next_due(&Carry::default(), NOW), None);
+    }
+}
+
+#[cfg(test)]
+mod waits_tests {
+    use super::*;
+
+    const T0: u64 = 1_000_000;
+
+    fn snap(repo: Repo) -> Snapshot {
+        Snapshot { repos: [("pokedumpster".to_string(), Repo { mode: "queue".into(), lc_ok: true, ..repo })].into(), world_running: true, batches_on_store: true }
+    }
+
+    fn batch(owner: &str, batcher_owned: bool) -> OpenBatch {
+        OpenBatch { id: "b1".into(), version: 2, pr: Some(360), branch: "queue/b1".into(), sealed_head: "h".into(), batcher_owned, owner: owner.into(), ..OpenBatch::default() }
+    }
+
+    fn waits_of(carry: &Carry) -> Vec<runtime::engine::Wait> {
+        waits(&serde_json::to_string(carry).unwrap())
+    }
+
+    fn decide_at(carry: &Carry, s: &Snapshot, at: u64) -> (Carry, Vec<Act>) {
+        decide_with(&Policy::default(), carry, s, at)
+    }
+
+    #[test_id(t31oura)]
+    #[test]
+    fn a_concierge_claimed_batch_is_a_wait_on_its_owner_that_keeps_its_start() {
+        let s = snap(Repo { open_batch: Some(batch("concierge", true)), pr_state: PrState::Open, ..Repo::default() });
+        let (first, _) = decide_at(&Carry::default(), &s, T0);
+        let w = waits_of(&first);
+        assert_eq!(w.len(), 1);
+        assert_eq!((w[0].on.as_str(), w[0].id.as_str(), w[0].pr, w[0].repo.as_deref()), ("batch", "b1:2", Some(360), Some("pokedumpster")));
+        assert_eq!((w[0].since_ms, w[0].ends_by.as_str()), (Some(T0), "owner concierge"));
+        assert_eq!(first.repos["pokedumpster"].waiting.as_ref().unwrap().owner, "concierge");
+        let (second, _) = decide_at(&first, &s, T0 + 8_000);
+        assert_eq!(waits_of(&second)[0].since_ms, Some(T0));
+        assert_eq!(first, second);
+        assert!(kit::commands(&SHAPE, ACTS, EMITS, &first, &second, vec![]).is_empty(), "an unchanged wait emits no state event");
+    }
+
+    #[test_id(tax1g7l)]
+    #[test]
+    fn a_wait_that_changes_starts_again_at_the_pass_that_saw_it_change() {
+        let pending = snap(Repo { open_batch: Some(batch("batcher", true)), pr_state: PrState::Open, check: Check::Pending, ..Repo::default() });
+        let (first, _) = decide_at(&Carry::default(), &pending, T0);
+        let claimed = snap(Repo { open_batch: Some(batch("concierge", true)), pr_state: PrState::Open, check: Check::Pending, ..Repo::default() });
+        let (second, _) = decide_at(&first, &claimed, T0 + 8_000);
+        assert_eq!((waits_of(&second)[0].on.as_str(), waits_of(&second)[0].since_ms), ("batch", Some(T0 + 8_000)));
+        let mut newer = batch("concierge", true);
+        newer.version = 3;
+        let moved = snap(Repo { open_batch: Some(newer), pr_state: PrState::Open, ..Repo::default() });
+        assert_eq!(waits_of(&decide_at(&second, &moved, T0 + 16_000).0)[0].since_ms, Some(T0 + 16_000));
+    }
+
+    #[test_id(t3juf8o)]
+    #[test]
+    fn a_hand_opened_batch_is_a_wait_on_its_owner() {
+        let s = snap(Repo { open_batch: Some(batch("ryan", false)), pr_state: PrState::Open, check: Check::Pending, ..Repo::default() });
+        let w = waits_of(&decide_at(&Carry::default(), &s, T0).0);
+        assert_eq!((w[0].on.as_str(), w[0].ends_by.as_str()), ("batch", "owner ryan"));
+    }
+
+    #[test_id(t6uhcyq)]
+    #[test]
+    fn a_pending_check_on_a_batcher_owned_batch_is_a_wait_on_ci() {
+        let s = snap(Repo { open_batch: Some(batch("batcher", true)), pr_state: PrState::Open, check: Check::Pending, ..Repo::default() });
+        let w = waits_of(&decide_at(&Carry::default(), &s, T0).0);
+        assert_eq!((w[0].on.as_str(), w[0].id.as_str(), w[0].ends_by.as_str()), ("check", "b1:2", "CI check conclusion"));
+    }
+
+    #[test_id(tou60td)]
+    #[test]
+    fn a_judging_leg_is_a_wait_on_its_unit_since_the_leg_started() {
+        let rc = RepoCarry { state: State::Judging, leg: Some("unit-1".into()), leg_at_ms: T0 - 5_000, batch: Some("b1:2".into()), ..RepoCarry::default() };
+        let carry = Carry { repos: [("pokedumpster".to_string(), rc)].into() };
+        let s = snap(Repo { open_batch: Some(batch("batcher", true)), pr_state: PrState::Open, check: Check::Red, ..Repo::default() });
+        let w = waits_of(&decide_at(&carry, &s, T0).0);
+        assert_eq!((w[0].on.as_str(), w[0].id.as_str(), w[0].since_ms, w[0].ends_by.as_str()), ("unit", "unit-1", Some(T0 - 5_000), "verdict leg unit.ran"));
+    }
+
+    #[test_id(t9nry21)]
+    #[test]
+    fn a_pending_publish_record_is_a_wait_on_its_pr() {
+        let s = snap(Repo { publish_rec: Some(PublishRec { pr: 77, head: "h".into(), branch: "p".into() }), publish_check: Check::Pending, ..Repo::default() });
+        let w = waits_of(&decide_at(&Carry::default(), &s, T0).0);
+        assert_eq!((w[0].on.as_str(), w[0].pr, w[0].ends_by.as_str()), ("pr", Some(77), "publish PR check"));
+    }
+
+    #[test_id(tu7sm0s)]
+    #[test]
+    fn no_open_batch_and_no_publish_record_is_no_wait() {
+        let s = snap(Repo::default());
+        assert!(waits_of(&decide_at(&Carry::default(), &s, T0).0).is_empty());
+    }
+
+    #[test_id(twnk3ln)]
+    #[test]
+    fn a_body_that_does_not_parse_is_named_and_never_a_panic() {
+        let w = waits("{not json");
+        assert_eq!((w[0].on.as_str(), w[0].id.as_str()), ("host", "carry unreadable"));
+        assert!(waits("").is_empty());
+    }
+
+    #[test_id(trt0wau)]
+    #[test]
+    fn the_acts_state_and_batch_do_not_depend_on_the_wait_the_carry_held() {
+        let stale = Waiting { on: "check".into(), id: "old".into(), pr: None, owner: String::new(), since_ms: 1, ends_by: "x".into() };
+        let cases = [
+            snap(Repo { open_batch: Some(batch("concierge", true)), pr_state: PrState::Open, ..Repo::default() }),
+            snap(Repo { open_batch: Some(batch("batcher", true)), pr_state: PrState::Open, check: Check::Pending, ..Repo::default() }),
+            snap(Repo { open_batch: Some(batch("batcher", true)), pr_state: PrState::Open, check: Check::Green, ..Repo::default() }),
+            snap(Repo { open_batch: Some(batch("batcher", true)), pr_state: PrState::Open, check: Check::Red, ..Repo::default() }),
+            snap(Repo { publish_rec: Some(PublishRec { pr: 7, head: "h".into(), branch: "p".into() }), publish_check: Check::Pending, ..Repo::default() }),
+            snap(Repo::default()),
+        ];
+        let judging = Carry { repos: [("pokedumpster".to_string(), RepoCarry { state: State::Judging, leg: Some("u".into()), leg_at_ms: T0 - 1, ..RepoCarry::default() })].into() };
+        let (a, b) = (decide_at(&judging, &cases[3], T0), decide_at(&Carry { repos: [("pokedumpster".to_string(), RepoCarry { waiting: Some(stale.clone()), ..judging.repos["pokedumpster"].clone() })].into() }, &cases[3], T0));
+        assert_eq!((a.1, a.0.repos["pokedumpster"].state), (b.1, b.0.repos["pokedumpster"].state));
+        for s in &cases {
+            let held = Carry { repos: [("pokedumpster".to_string(), RepoCarry { waiting: Some(stale.clone()), ..RepoCarry::default() })].into() };
+            let (with, acts_with) = decide_at(&held, s, T0);
+            let (without, acts_without) = decide_at(&Carry { repos: [("pokedumpster".to_string(), RepoCarry::default())].into() }, s, T0);
+            assert_eq!(acts_with, acts_without);
+            let (a, b) = (with.repos.get("pokedumpster").cloned().unwrap_or_default(), without.repos.get("pokedumpster").cloned().unwrap_or_default());
+            assert_eq!((a.state, a.batch, a.waiting), (b.state, b.batch, b.waiting));
+        }
     }
 }
