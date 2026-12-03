@@ -8,10 +8,10 @@
 //! could not carry what the crate's alarms pass reads, so the task could not reuse it. The
 //! snapshot now carries the store's whole `section snapshot` (parsed by
 //! `incident::alarms_pass::seen` and the full `reconciler_engine` PassRecord inside it), the
-//! goodput task's armed state and last fired time from `scheduler status`, and the attempt
+//! goodput task's armed state and owed wake from `scheduler status`, and the attempt
 //! record's reading (`AttemptReading`). The carry holds the page rows as `page::Row` with their
 //! ask ids, the floor's binding and ask, the retries in flight, and the last status asked for.
-//! The dead-man reads the goodput task's last fired time from `scheduler status` (`deadman_of`),
+//! The dead-man reads the goodput task's overdue wake from `scheduler status` (`deadman_of`),
 //! not the pass record's age behind a timer unit: an idle goodput task no longer writes a record
 //! every minute. Code wins where code and contract disagree (sp-ipwlic).
 //!
@@ -150,7 +150,7 @@ pub const SPEC: Spec = Spec { name: NAME, stream: STREAM, tick: TICK, state: STA
 pub struct GoodputStatus {
     /// Hosted and acting: `false` is the switch turned off, so the dead-man waits.
     pub armed: bool,
-    pub last_fired_ms: Option<u64>,
+    pub next_due_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -348,7 +348,7 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
     for (key, target) in intents.into_iter().filter(|(k, _)| !carry.retries.contains(k)) {
         acts.push(act(RETRY, format!("{NAME}:retry:{key}"), &Retry { key, target }, STORE_DEADLINE_MS, false)?);
     }
-    let dm = ap::deadman_of(snap.observability_halted, snap.goodput.armed, snap.goodput.last_fired_ms.map(|ms| ms / 1000), now, deadman_secs);
+    let dm = ap::deadman_of(snap.observability_halted, snap.goodput.armed, snap.goodput.next_due_ms.map(|ms| ms / 1000), now, deadman_secs);
     next.deadman = match dm {
         ap::DeadMan::Waiting(_) => Deadman::Waiting,
         ap::DeadMan::Fresh { .. } => Deadman::Fresh,
@@ -469,7 +469,7 @@ pub fn observe(o: &Observed) -> Result<String, String> {
     let status: Option<serde_json::Value> = runtime::socket::lc_call(o.control, &["scheduler", "status"]).ok().and_then(|t| serde_json::from_str(&t).ok());
     let task = status.as_ref().and_then(|s| s["tasks"].as_array()?.iter().find(|t| t["name"] == GOODPUT_TASK).cloned());
     let goodput = match task {
-        Some(t) => GoodputStatus { armed: t["mode"] == "act" && !t["next_due_at"].is_null(), last_fired_ms: t["last_fired_at"].as_u64() },
+        Some(t) => GoodputStatus { armed: t["mode"] == "act", next_due_ms: t["next_due_at"].as_u64() },
         None => GoodputStatus::default(),
     };
     let attempts = incident::alarms_pass::AttemptReading::of(&tsd::alarm::read(o.run_dir), o.now_ms / 1000);

@@ -132,7 +132,7 @@ pub const SPEC: Spec = Spec { name: NAME, stream: STREAM, tick: TICK, state: STA
 #[serde(default)]
 pub struct TaskStatus {
     pub armed: bool,
-    pub last_fired_ms: Option<u64>,
+    pub next_due_ms: Option<u64>,
     pub effect_failures: u64,
 }
 
@@ -261,7 +261,7 @@ fn from_heimdall(h: &heimdall::state::KeyState, phase: Phase, row_flaps: Option<
 
 /// The readings `heimdall::hosted::classify` takes, from the snapshot.
 fn readings(snap: &Snapshot, now: i64) -> heimdall::hosted::Readings {
-    heimdall::hosted::Readings { now, sentinel_armed: snap.sentinel.armed, sentinel_last_fired: snap.sentinel.last_fired_ms.map(|ms| (ms / 1000) as i64), mirror_age_secs: snap.mirror_age_secs, mirror_missing: snap.mirror_missing, world_halted: snap.world_halted, world_draining: snap.world_draining, gate_runs: snap.gate_runs.clone(), stills: snap.stills.clone() }
+    heimdall::hosted::Readings { now, sentinel_armed: snap.sentinel.armed, sentinel_next_due: snap.sentinel.next_due_ms.map(|ms| (ms / 1000) as i64), mirror_age_secs: snap.mirror_age_secs, mirror_missing: snap.mirror_missing, world_halted: snap.world_halted, world_draining: snap.world_draining, gate_runs: snap.gate_runs.clone(), stills: snap.stills.clone() }
 }
 
 /// What a raise or refresh writes.
@@ -426,8 +426,8 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
 pub fn sentinel_status(status: Option<&serde_json::Value>) -> TaskStatus {
     let row = status.and_then(|s| s["tasks"].as_array()?.iter().find(|t| t["name"] == SENTINEL_TASK));
     match row {
-        Some(t) => TaskStatus { armed: !t["next_due_at"].is_null(), last_fired_ms: t["last_fired_at"].as_u64(), effect_failures: u64::from(t["last_outcome"] == "failed") },
-        None => TaskStatus { armed: true, last_fired_ms: None, effect_failures: 0 },
+        Some(t) => TaskStatus { armed: t["mode"] == "act", next_due_ms: t["next_due_at"].as_u64(), effect_failures: u64::from(t["last_outcome"] == "failed") },
+        None => TaskStatus { armed: true, next_due_ms: None, effect_failures: 0 },
     }
 }
 
