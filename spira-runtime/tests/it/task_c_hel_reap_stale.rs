@@ -176,6 +176,7 @@ impl Fixture {
         let tree = self.real.worktrees().join(id);
         std::fs::create_dir_all(tree.parent().unwrap()).unwrap();
         git(&self.root, &["worktree", "add", "-q", "--detach", tree.to_str().unwrap()]);
+        std::fs::write(tree.join(hel::terminal::KEEP_MARKER), "").unwrap();
         tree
     }
 
