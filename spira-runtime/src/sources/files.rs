@@ -34,7 +34,7 @@ impl Source for FileChanges {
             }
             match super::watch::platform() {
                 Ok(watch) => run(&self.declared, watch, tx).await,
-                Err(e) => say(format!("{e}")).await,
+                Err(e) => say(e).await,
             }
         })
     }
@@ -115,17 +115,17 @@ mod tests {
     #[test_id(tfs0001)]
     #[test]
     fn a_batch_names_only_declared_paths_and_an_empty_one_is_nothing() {
-        let declared = [p("/w/dir"), p("/w/other/one.json")];
-        let changes = vec![(p("/w/dir"), vec!["a".into(), "b".into()]), (p("/w/other"), vec!["one.json".into(), "noise".into()])];
+        let declared = [p("w/dir"), p("w/other/one.json")];
+        let changes = vec![(p("w/dir"), vec!["a".into(), "b".into()]), (p("w/other"), vec!["one.json".into(), "noise".into()])];
         let got = batch(changes, &declared, 4).unwrap();
-        assert_eq!(got, FileChanged { seq: 4, paths: vec!["/w/dir/a".into(), "/w/dir/b".into(), "/w/other/one.json".into()], overflow: false });
-        assert_eq!(batch(vec![(p("/w/other"), vec!["noise".into()])], &declared, 5), None, "the matcher must be silent for an undeclared path");
+        assert_eq!(got, FileChanged { seq: 4, paths: vec!["w/dir/a".into(), "w/dir/b".into(), "w/other/one.json".into()], overflow: false });
+        assert_eq!(batch(vec![(p("w/other"), vec!["noise".into()])], &declared, 5), None, "the matcher must be silent for an undeclared path");
     }
 
     #[test_id(tfs0002)]
     #[test]
     fn a_directory_whose_events_were_lost_is_an_overflow() {
-        let got = batch(vec![(p("/w/dir"), vec![])], &[p("/w/dir")], 0).unwrap();
+        let got = batch(vec![(p("w/dir"), vec![])], &[p("w/dir")], 0).unwrap();
         assert!(got.overflow && got.paths.is_empty());
     }
 
