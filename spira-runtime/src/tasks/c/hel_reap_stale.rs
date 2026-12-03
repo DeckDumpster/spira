@@ -332,6 +332,10 @@ pub fn observe(real: &hel::real::Real, lc: &spira_store::lc_call::LcClient) -> R
 /// The runner of [`DESTROY_WORKTREE`]: `reap::destroy_worktree` through the hel world (the
 /// path fence, the holder witnesses and the salvage apply); answers with the id.
 pub fn destroy(real: &hel::real::Real, input: &str) -> Result<String, String> {
+    hel::reap::with_actor(&format!("spira-runtime {DESTROY_WORKTREE}"), || destroy_unnamed(real, input))
+}
+
+pub(super) fn destroy_unnamed(real: &hel::real::Real, input: &str) -> Result<String, String> {
     use hel::ports::World;
     let d: Destroy = serde_json::from_str(input).map_err(|e| e.to_string())?;
     if real.destroy_worktree(&d.id, std::path::Path::new(&d.path), std::path::Path::new(&d.root), &d.why) {
@@ -343,6 +347,10 @@ pub fn destroy(real: &hel::real::Real, input: &str) -> Result<String, String> {
 
 /// The runner of [`PRUNE`]: `git worktree prune` on every registered repository.
 pub fn prune(real: &hel::real::Real) -> Result<String, String> {
+    hel::reap::with_actor(&format!("spira-runtime {PRUNE}"), || prune_unnamed(real))
+}
+
+fn prune_unnamed(real: &hel::real::Real) -> Result<String, String> {
     use hel::ports::World;
     let roots: Vec<std::path::PathBuf> = real.repos().into_iter().filter_map(|r| r.root).collect();
     for root in &roots {
