@@ -1482,3 +1482,59 @@ fn a_sibling_loser_names_the_p0_it_lost_to_not_the_base() {
 fn round_ids(pool: &[Member]) -> Vec<&str> {
     pool.iter().map(|m| m.id.as_str()).collect()
 }
+
+fn pooled(pairs: &[(&str, &str)]) -> Vec<Member> {
+    pairs
+        .iter()
+        .map(|(id, tip)| Member { tip: tip.to_string(), ..m(id, 2, false, 0) })
+        .collect()
+}
+
+fn ids(pool: &[Member]) -> Vec<&str> {
+    pool.iter().map(|m| m.id.as_str()).collect()
+}
+
+fn red_set(pairs: &[(&str, &str)]) -> BisectState {
+    BisectState {
+        members: pairs.iter().map(|(i, _)| i.to_string()).collect(),
+        tips: tips(pairs),
+    }
+}
+
+
+#[test_id(tx25b1t)]
+#[test]
+fn a_red_set_cut_holds_back_the_back_half_of_its_unchanged_members() {
+    let set = [("sp-gy0o1o", "t1"), ("sp-h7q93c", "t2"), ("sp-hkegiy", "t3"), ("sp-uxn1gf", "t4"), ("sp-oddzuw", "t5")];
+    let mut pool = set.to_vec();
+    pool.push(("sp-ykougm", "t6"));
+    let (cut, withheld, stale) = red_set_withhold(pooled(&pool), &red_set(&set));
+    assert_eq!(ids(&cut), ["sp-gy0o1o", "sp-h7q93c", "sp-hkegiy", "sp-ykougm"]);
+    assert_eq!(withheld, ["sp-uxn1gf", "sp-oddzuw"]);
+    assert!(!stale);
+}
+
+
+#[test_id(thgw0vl)]
+#[test]
+fn a_red_set_member_whose_tip_moved_is_cut_and_the_unchanged_ones_still_split() {
+    let set = [("sp-gy0o1o", "t1"), ("sp-h7q93c", "t2"), ("sp-hkegiy", "t3"), ("sp-uxn1gf", "t4"), ("sp-oddzuw", "t5")];
+    let pool = [("sp-gy0o1o", "t1"), ("sp-h7q93c", "t9"), ("sp-hkegiy", "t3"), ("sp-uxn1gf", "t4")];
+    let (cut, withheld, stale) = red_set_withhold(pooled(&pool), &red_set(&set));
+    assert!(ids(&cut).contains(&"sp-h7q93c"));
+    assert_eq!(ids(&cut), ["sp-gy0o1o", "sp-h7q93c", "sp-hkegiy"]);
+    assert_eq!(withheld, ["sp-uxn1gf"]);
+    assert!(!stale);
+}
+
+
+#[test_id(t97cky7)]
+#[test]
+fn a_red_set_with_one_unchanged_member_withholds_nothing_and_is_stale() {
+    let set = [("sp-a", "t1"), ("sp-b", "t2"), ("sp-c", "t3")];
+    let pool = [("sp-a", "t1"), ("sp-b", "t9")];
+    let (cut, withheld, stale) = red_set_withhold(pooled(&pool), &red_set(&set));
+    assert_eq!(ids(&cut), ["sp-a", "sp-b"]);
+    assert!(withheld.is_empty());
+    assert!(stale);
+}

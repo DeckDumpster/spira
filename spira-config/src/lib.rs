@@ -89,6 +89,7 @@ pub mod nonwork;
 pub mod overrides;
 pub mod process;
 pub mod red_at;
+pub mod red_set_record;
 pub mod red_tip_record;
 pub mod proof;
 pub mod round_step;

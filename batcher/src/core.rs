@@ -591,6 +591,12 @@ pub fn bisect_split(members: &[Id], tips: &BTreeMap<Id, String>) -> (BisectState
     (group(a), group(b))
 }
 
+/// Holds back the back half of the red set's members still in `pool` at their recorded tips.
+/// The last value is true when fewer than two are unchanged: the record is stale.
+pub fn red_set_withhold(pool: Vec<Member>, _red: &BisectState) -> (Vec<Member>, Vec<Id>, bool) {
+    (pool, Vec::new(), false)
+}
+
 // ---------------------------------------------------------------------------------------
 // D. The PR / queue record
 // ---------------------------------------------------------------------------------------
