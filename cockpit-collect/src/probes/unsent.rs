@@ -504,30 +504,11 @@ fn landing_funnel_section(out: &mut Kv, run: &Path, cfg: &Cfg) {
     let reg = io::repo_registry();
     for r in repos {
         let Some(rp) = reg.root(r) else { continue };
-        let rp_path = Path::new(&rp);
-        if !rp_path.join(".git").exists() {
-            continue;
-        }
-        // spira_config::repos (sp-o88bx, "wave 4.12") in-process, instead of the
-        // spira_landrefs/ref_remote lib.sh seam.
         let Some((base, local)) = spira_config::repos::landrefs(&reg, &rp) else { continue };
-        cherry_refs.insert(r.to_string(), (rp_path.to_path_buf(), local.clone().unwrap_or_else(|| base.clone())));
-        let refs = match local {
-            Some(l) => format!("{base} {l}"),
-            None => base.clone(),
-        };
-        if let Some(remote) = spira_config::repos::ref_remote(&base, Some(&rp)).filter(|_| has_spira_branch(rp_path)) {
-            let _ = io::git(rp_path, &["fetch", "-q", &remote]);
-        }
-        let mut log_args = vec!["log", "--format=%s", "-n", "2000"];
-        let ref_list: Vec<&str> = refs.split_whitespace().collect();
-        log_args.extend(ref_list.iter().copied());
-        if let Some(log) = io::git_held(rp_path, &log_args) {
-            subjects.push(log);
-        }
-        if let Some(brs) = io::git_held(rp_path, &["for-each-ref", "--format=%(refname:short)", "refs/heads/spira/", "refs/remotes/*/spira/"]) {
-            branches.push(brs);
-        }
+        let Some(view) = repo_view(Path::new(&rp), &base, local) else { continue };
+        cherry_refs.insert(r.to_string(), view.cherry);
+        subjects.extend(view.subjects);
+        branches.extend(view.branches);
     }
     if subjects.is_empty() && branches.is_empty() {
         for k in ["SP_CLOSED", "SP_LANDED", "SP_UNLANDED_N", "SP_STRANDED_N", "SP_CERT_N", "SP_FUNNEL_DONE_AGE"] {
@@ -563,6 +544,30 @@ struct Member {
 
 /// A bead that is new or classified anew, or one gone while still inside the window. One that
 /// is gone from before `cut` only aged out.
+/// What the landing funnel reads of one registered checkout.
+struct RepoView {
+    /// The checkout and the ref its cherry comparison runs against.
+    cherry: (std::path::PathBuf, String),
+    subjects: Option<String>,
+    branches: Option<String>,
+}
+
+fn repo_view(rp_path: &Path, base: &str, local: Option<String>) -> Option<RepoView> {
+    if !rp_path.join(".git").exists() {
+        return None;
+    }
+    let cherry = (rp_path.to_path_buf(), local.clone().unwrap_or_else(|| base.to_string()));
+    let refs = match local {
+        Some(l) => format!("{base} {l}"),
+        None => base.to_string(),
+    };
+    let mut log_args = vec!["log", "--format=%s", "-n", "2000"];
+    log_args.extend(refs.split_whitespace());
+    let subjects = io::git_held(rp_path, &log_args);
+    let branches = io::git_held(rp_path, &["for-each-ref", "--format=%(refname:short)", "refs/heads/spira/", "refs/remotes/*/spira/*"]);
+    Some(RepoView { cherry, subjects, branches })
+}
+
 fn funnel_moved(was: &BTreeMap<String, Member>, is: &BTreeMap<String, Member>, cut: i64) -> bool {
     is.iter().any(|(id, m)| was.get(id) != Some(m)) || was.iter().any(|(id, m)| m.finished >= cut && !is.contains_key(id))
 }
@@ -754,15 +759,6 @@ fn acceptance_section(out: &mut Kv, cfg: &Cfg) {
     push(out, "SP_ACCEPT_SINCE", since);
 }
 
-/// Whether the checkout has a `spira/*` branch, local or remote-tracking; unknown reads as yes.
-fn has_spira_branch(repo: &Path) -> bool {
-    use spira_config::git_refs::{has_branch_under, remotes};
-    if has_branch_under(repo, "refs/heads/", "spira/") != Some(false) {
-        return true;
-    }
-    remotes(repo).is_none_or(|names| names.iter().any(|r| has_branch_under(repo, &format!("refs/remotes/{r}/"), "spira/") != Some(false)))
-}
-
 fn release_tags(repo: &Path) -> Vec<String> {
     let listed = io::git_held(repo, &["tag", "-l", "spira-*"]).unwrap_or_default();
     spira_config::release_tag::sort_release_tags(listed.lines().map(String::from))
@@ -839,28 +835,6 @@ mod tests {
         grown.extend([bead("c", 950, Class::Landed)]);
         assert!(funnel_moved(&was, &grown, cut), "a new one");
     }
-
-    #[test_id(thkftnm)]
-    #[test]
-    fn a_checkout_has_a_spira_branch_when_one_is_local_or_remote_tracking_and_unreadable_reads_as_yes() {
-        let d = testkit::TempDir::new("unsent-spira-branch");
-        let git = d.join(".git");
-        std::fs::create_dir_all(git.join("refs/heads")).unwrap();
-        std::fs::create_dir_all(git.join("refs/remotes/origin")).unwrap();
-        std::fs::write(git.join("config"), "[remote \"origin\"]\n\turl = u\n").unwrap();
-        let sha = format!("{}\n", "a".repeat(40));
-        std::fs::write(git.join("refs/heads/main"), &sha).unwrap();
-        assert!(!has_spira_branch(d.path()), "no spira/* ref anywhere");
-        std::fs::create_dir_all(git.join("refs/remotes/origin/spira")).unwrap();
-        std::fs::write(git.join("refs/remotes/origin/spira/sp-x"), &sha).unwrap();
-        assert!(has_spira_branch(d.path()), "a remote-tracking spira/* branch");
-        std::fs::remove_dir_all(git.join("refs/remotes/origin/spira")).unwrap();
-        std::fs::create_dir_all(git.join("refs/heads/spira")).unwrap();
-        std::fs::write(git.join("refs/heads/spira/sp-y"), &sha).unwrap();
-        assert!(has_spira_branch(d.path()), "a local spira/* branch");
-        assert!(has_spira_branch(&d.join("absent")), "a checkout this cannot read is asked of git");
-    }
-
 
     fn row(state: &str) -> super::super::lc::Row {
         super::super::lc::Row { bead_id: "sp-a".into(), state: state.into(), ..Default::default() }
@@ -1123,6 +1097,43 @@ mod tests {
         let mut out = Kv::new();
         yield_section(&mut out, &from);
         out
+    }
+
+    fn sh(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git").args(args).current_dir(dir).env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@t").env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@t").output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    #[test_id(tzr1v8k)]
+    #[test]
+    fn the_funnel_reads_the_remote_tracking_refs_as_they_are_and_asks_the_remote_for_nothing() {
+        let d = testkit::TempDir::new("unsent-no-fetch");
+        let (remote, local) = (d.join("remote.git"), d.join("local"));
+        std::fs::create_dir_all(&local).unwrap();
+        sh(d.path(), &["init", "-q", "--bare", "-b", "main", remote.to_str().unwrap()]);
+        sh(&local, &["init", "-q", "-b", "main"]);
+        sh(&local, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        sh(&local, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        sh(&local, &["push", "-q", "origin", "main", "main:refs/heads/spira/sp-theirs"]);
+        sh(&local, &["fetch", "-q", "origin"]);
+        sh(&local, &["branch", "-q", "--set-upstream-to=origin/main"]);
+        let views = |local: &Path| {
+            let mut v = repo_view(local, "origin/main", None).unwrap();
+            v.branches = v.branches.map(|b| b.trim().to_string());
+            v
+        };
+        let before = views(&local);
+        assert_eq!(before.branches.as_deref(), Some("origin/spira/sp-theirs"));
+
+        sh(&remote, &["branch", "spira/sp-new", "main"]);
+        let after = views(&local);
+        assert_eq!(after.branches, before.branches, "a branch only the remote has is not read until a push or fetch moves the tracking ref");
+        assert_eq!(sh(&local, &["for-each-ref", "refs/remotes/origin/spira/sp-new"]), "");
+
+        let tip = sh(&local, &["rev-parse", "HEAD"]);
+        sh(&local, &["update-ref", "refs/remotes/origin/spira/sp-moved", &tip]);
+        assert_eq!(views(&local).branches.as_deref(), Some("origin/spira/sp-moved\norigin/spira/sp-theirs"));
     }
 
     // covers: UC-gate-verdict-24
