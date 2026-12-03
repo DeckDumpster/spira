@@ -272,7 +272,7 @@ pub struct Wake {
     pub reads: Vec<&'static str>,
     /// Files or directories the task reads; a `file.changed` naming one, or a file directly under one, wakes it.
     pub files: Vec<std::path::PathBuf>,
-    /// Installed units whose `unit.ran` wakes it, whichever stream the run landed on.
+    /// Installed units whose `unit.ran` wakes it, whichever stream the run landed on; a name may be a glob pattern, and `*` is every unit.
     pub units: Vec<String>,
     /// The shortest time between two of its ticks, wake or not.
     pub min_gap_ms: u64,
