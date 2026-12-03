@@ -591,6 +591,19 @@ mod tests {
         rig.engine().status().tasks[0].runs_by_wake.get("timer").copied().unwrap_or(0)
     }
 
+    /// What is wrong with a row that declares no period: it ticked because time passed, or asked for an effect it does not declare.
+    fn period_less_boot_problems(t: &Task, s: &Settings) -> Vec<String> {
+        let (_, stream, kind) = (t.boot)();
+        let rig = an_hour_of_a_period_less_row(crate::waking(t, s, (t.build)(s)), t.effects, stream, kind);
+        let mut problems = vec![];
+        match timer_runs(&rig) {
+            0 => {}
+            n => problems.push(format!("{}: a row with no period ticked {n} times because time passed", t.name)),
+        }
+        problems.extend(rig.requested().iter().filter(|q| !t.effects.contains(&q.name.as_str())).map(|q| format!("{} asked for {} which its row does not declare", t.name, q.name)));
+        problems
+    }
+
     const HOUR_MS: u64 = 3_600_000;
 
     #[test_id(tvi4d89)]
@@ -601,12 +614,8 @@ mod tests {
         for t in all() {
             let (_, stream, kind) = (t.boot)();
             let Some(period) = t.period.map(|p| p(&s)) else {
-                let rig = an_hour_of_a_period_less_row(crate::waking(t, &s, (t.build)(&s)), t.effects, stream, kind);
-                let by_time = timer_runs(&rig);
-                assert_eq!(by_time, 0, "{}: a row with no period ticked {by_time} times because time passed", t.name);
-                for q in rig.requested() {
-                    assert!(t.effects.contains(&q.name.as_str()), "{} asked for {} which its row does not declare", t.name, q.name);
-                }
+                let problems = period_less_boot_problems(t, &s);
+                assert!(problems.is_empty(), "{problems:?}");
                 continue;
             };
             let mut rig = TaskRig::new(1, (t.build)(&s)).unwrap();
@@ -630,25 +639,32 @@ mod tests {
 
     /// Plants an offender so the check above can be believed when it is silent: a row with no
     /// period whose boot tick arms a timer under another tag, which the engine does not drop.
-    #[test_id(taebiku)]
+    #[test_id(tsqu7km)]
     #[test]
     fn a_row_with_no_period_that_arms_a_timer_of_its_own_is_caught_and_one_that_does_not_is_not() {
-        use runtime::{Command, Ctx, Event, EventKind, EventKindTag, Handler, Projection, Registration};
+        use runtime::{Command, Ctx, Event, EventKind, EventKindTag, Handler, Projection};
         struct Planted(bool);
         impl Handler for Planted {
             fn interests(&self) -> &[EventKindTag] {
                 &["planted", "planted.later"]
             }
             fn handle(&self, _: &Ctx, _: &Projection, ev: &Event) -> Vec<Command> {
-                let own = Command::Timer { at: ev.at + 60_000, kind: EventKind::new("planted", "") };
-                let side = Command::Timer { at: ev.at + 60_000, kind: EventKind::new("planted.later", "") };
-                vec![if self.0 { side } else { own }]
+                let tag = if self.0 { "planted.later" } else { "planted" };
+                vec![Command::Timer { at: ev.at + 60_000, kind: EventKind::new(tag, "") }]
             }
         }
-        let wake = runtime::Wake { period_ms: None, ..Default::default() };
-        let by_time = |side_door| timer_runs(&an_hour_of_a_period_less_row(Registration::new("planted", Planted(side_door)).with_wake(wake.clone()), &[], "planted", EventKind::new("planted", "")));
-        assert!(by_time(true) > 0, "a timer under another tag still ticks a row with no period");
-        assert_eq!(by_time(false), 0, "the engine drops a row's own-tick timer when it has no period");
+        let row = Task {
+            name: "planted",
+            boot: || ("planted/boot", "planted", EventKind::new("planted", "")),
+            period: None,
+            effects: &[],
+            build: |_| Registration::new("planted", Planted(false)),
+            ..*all().next().unwrap()
+        };
+        let side = Task { build: |_| Registration::new("planted", Planted(true)), ..row };
+        let s = crate::settings::fixture();
+        assert!(!period_less_boot_problems(&side, &s).is_empty(), "a timer under another tag still ticks a row with no period");
+        assert_eq!(period_less_boot_problems(&row, &s), Vec::<String>::new(), "the engine drops a row's own-tick timer when it has no period");
     }
 
     /// A task whose effect times out asks the world before it asks again: a retry on timeout
