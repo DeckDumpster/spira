@@ -111,8 +111,12 @@ static SET_FAILED: AtomicBool = AtomicBool::new(false);
 
 /// Sets the scope's `RuntimeMaxSec`; `None` is `infinity`. A failure is said once and the run goes on.
 pub fn set_limit(unit: &str, secs: Option<u64>) {
+    set_limit_via("systemctl", unit, secs, &SET_FAILED, &|m| eprintln!("{m}"));
+}
+
+fn set_limit_via(program: &str, unit: &str, secs: Option<u64>, said: &AtomicBool, say: &dyn Fn(&str)) {
     let value = secs.map_or("infinity".to_string(), |s| format!("{s}s"));
-    let out = spira_config::bounded::bounded("systemctl")
+    let out = spira_config::bounded::bounded(program)
         .args(["--user", "set-property", "--runtime", unit])
         .arg(format!("RuntimeMaxSec={value}"))
         .output();
@@ -121,9 +125,14 @@ pub fn set_limit(unit: &str, secs: Option<u64>) {
         Ok(o) => String::from_utf8_lossy(&o.stderr).trim().to_string(),
         Err(e) => e.to_string(),
     };
-    if !SET_FAILED.swap(true, Ordering::SeqCst) {
-        eprintln!("testenv: cannot set RuntimeMaxSec on {unit}: {why}; the in-run cap still holds");
+    if !said.swap(true, Ordering::SeqCst) {
+        say(&format!("testenv: cannot set RuntimeMaxSec on {unit}: {why}; the in-run cap still holds"));
     }
+}
+
+/// Whether a run is to re-exec into its scope: a run (not a subcommand) with the key on, outside one.
+pub fn wanted(is_run: bool, key_on: bool, guard_set: bool) -> bool {
+    is_run && key_on && !guard_set
 }
 
 #[cfg(test)]
@@ -172,5 +181,30 @@ mod tests {
         std::fs::write(dir.path().join("memory.max"), "max\n").unwrap();
         assert_eq!(quota_in(dir.path()), Quota::default());
         assert_eq!(cgroup_dir("0::/user.slice/x.scope\n", Path::new("root")), Some(PathBuf::from("root/user.slice/x.scope")));
+    }
+
+    #[test_id(tmo9lsq)]
+    #[test]
+    fn a_run_is_scoped_only_when_the_key_is_on_and_it_is_not_already_in_one() {
+        assert!(wanted(true, true, false));
+        assert!(!wanted(false, true, false), "a subcommand is never scoped");
+        assert!(!wanted(true, false, false), "the key is off");
+        assert!(!wanted(true, true, true), "the guard stops a second re-exec");
+    }
+
+    #[test_id(t1sotep)]
+    #[test]
+    fn a_failing_limit_set_is_said_once_and_a_working_one_never() {
+        let said = AtomicBool::new(false);
+        let lines = std::sync::Mutex::new(Vec::new());
+        let say = |m: &str| lines.lock().unwrap().push(m.to_string());
+        set_limit_via("true", "u", Some(5), &said, &say);
+        assert!(lines.lock().unwrap().is_empty());
+        for secs in [Some(5), None] {
+            set_limit_via("testenv-no-such-systemctl", "u", secs, &said, &say);
+        }
+        let got = lines.lock().unwrap().clone();
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(got[0].contains("cannot set RuntimeMaxSec on u"), "{got:?}");
     }
 }

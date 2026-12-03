@@ -314,6 +314,8 @@ struct Clock {
     /// The part of `excused` that was compiling, not queueing.
     compiled: Duration,
     set_limit: Option<SetLimit>,
+    moves: u64,
+    applied: Arc<Mutex<u64>>,
     /// A cut asked for before the limit: its reason and the report's first line.
     cut: Option<(&'static str, String)>,
     #[cfg(test)]
@@ -321,6 +323,25 @@ struct Clock {
 }
 
 type SetLimit = Arc<dyn Fn(Option<u64>) + Send + Sync>;
+
+/// A limit move decided under the clock's lock and made outside it: a move older than one
+/// already made is dropped, so the last decision stands.
+struct Pending {
+    set: SetLimit,
+    applied: Arc<Mutex<u64>>,
+    seq: u64,
+    secs: Option<u64>,
+}
+
+impl Pending {
+    fn apply(self) {
+        let mut last = self.applied.lock().unwrap_or_else(|e| e.into_inner());
+        if self.seq > *last {
+            *last = self.seq;
+            (self.set)(self.secs);
+        }
+    }
+}
 
 #[cfg(test)]
 thread_local! {
@@ -347,10 +368,13 @@ impl Clock {
         self.limit.saturating_sub(self.counted())
     }
 
-    /// Puts the scope's limit where the clock now says: `infinity` while held, else the time left.
-    fn move_limit(&self) {
-        let Some(set) = &self.set_limit else { return };
-        set(self.held_since.is_none().then(|| (crate::scope::elapsed() + self.left()).as_secs() + GRACE));
+    /// The scope's limit as the clock now says it: `infinity` while held, else the time left.
+    /// Applied with [`Pending::apply`] after the clock's lock is released.
+    fn move_limit(&mut self) -> Option<Pending> {
+        let set = self.set_limit.clone()?;
+        self.moves += 1;
+        let secs = self.held_since.is_none().then(|| (crate::scope::elapsed() + self.left()).as_secs() + GRACE);
+        Some(Pending { set, applied: self.applied.clone(), seq: self.moves, secs })
     }
 
     fn waited(&self) -> Duration {
@@ -416,10 +440,12 @@ pub fn hold() -> Held {
     if let Some(k) = &clock {
         let mut k = k.lock().unwrap();
         k.holds += 1;
-        if k.holds == 1 {
+        let moved = (k.holds == 1).then(|| {
             k.held_since = Some(Instant::now());
-            k.move_limit();
-        }
+            k.move_limit()
+        });
+        drop(k);
+        moved.flatten().map(Pending::apply);
     }
     Held(clock)
 }
@@ -429,10 +455,12 @@ impl Drop for Held {
         if let Some(k) = &self.0 {
             let mut k = k.lock().unwrap();
             k.holds -= 1;
-            if let Some(t) = (k.holds == 0).then(|| k.held_since.take()).flatten() {
+            let moved = (k.holds == 0).then(|| k.held_since.take()).flatten().map(|t| {
                 k.excused += t.elapsed();
-                k.move_limit();
-            }
+                k.move_limit()
+            });
+            drop(k);
+            moved.flatten().map(Pending::apply);
         }
     }
 }
@@ -455,7 +483,20 @@ thread_local! {
     pub static CUT_OFF_STAND_IN: std::cell::RefCell<Option<std::sync::mpsc::Sender<()>>> = const { std::cell::RefCell::new(None) };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The next cap armed here ends its cut-off through this instead of `_exit`, with the real
+    /// halt's containers and telemetry stubbed out.
+    pub static CUT_OFF_EXIT_STAND_IN: std::cell::RefCell<Option<std::sync::mpsc::Sender<()>>> = const { std::cell::RefCell::new(None) };
+}
+
 fn cut_off_for_this_thread(set_limit: Option<SetLimit>) -> CutOff {
+    #[cfg(test)]
+    if let Some(done) = CUT_OFF_EXIT_STAND_IN.with(|c| c.borrow_mut().take()) {
+        return cut_off(Duration::ZERO, set_limit, |_| {}, || {}, move || {
+            let _ = done.send(());
+        });
+    }
     #[cfg(test)]
     if let Some(cut) = CUT_OFF_STAND_IN.with(|c| c.borrow_mut().take()) {
         return CutOff { unwind: Duration::ZERO, halt: Box::new(|_| {}), exit: Box::new(move || {
@@ -552,6 +593,8 @@ pub fn arm(cap: Cap) -> Armed {
         excused: Duration::ZERO,
         compiled: Duration::ZERO,
         set_limit: limit_setter(),
+        moves: 0,
+        applied: Arc::default(),
         cut: None,
         #[cfg(test)]
         tripped: false,
@@ -559,7 +602,8 @@ pub fn arm(cap: Cap) -> Armed {
     let shared = clock.clone();
     let last_words = LastWords::default();
     let said = last_words.clone();
-    clock.lock().unwrap().move_limit();
+    let moved = clock.lock().unwrap().move_limit();
+    moved.map(Pending::apply);
     CURRENT.with(|c| *c.borrow_mut() = Some(clock.clone()));
     #[cfg(test)]
     let pin_under = PIN_UNDER.with(|p| p.borrow().clone());
@@ -775,7 +819,7 @@ mod tests {
         armed.finish();
         assert_eq!(remaining(), None);
         let ago = |s| Instant::now() - Duration::from_secs(s);
-        let queued = Clock { start: ago(1_000), limit: Duration::from_secs(1_600), held_since: Some(ago(1_000)), holds: 1, excused: Duration::ZERO, compiled: Duration::ZERO, set_limit: None, cut: None, tripped: false };
+        let queued = Clock { start: ago(1_000), limit: Duration::from_secs(1_600), held_since: Some(ago(1_000)), holds: 1, excused: Duration::ZERO, compiled: Duration::ZERO, set_limit: None, moves: 0, applied: Arc::default(), cut: None, tripped: false };
         assert!((1_599..=1_600).contains(&queued.left().as_secs()), "{:?}", queued.left());
     }
 
@@ -796,9 +840,9 @@ mod tests {
     #[test]
     fn a_run_admitted_after_a_slot_wait_longer_than_the_cap_gets_its_whole_cap() {
         let ago = |s| Instant::now() - Duration::from_secs(s);
-        let admitted = Clock { start: ago(1_212 + 5), limit: Duration::ZERO, held_since: None, holds: 0, excused: Duration::from_secs(1_212), compiled: Duration::ZERO, set_limit: None, cut: None, tripped: false };
+        let admitted = Clock { start: ago(1_212 + 5), limit: Duration::ZERO, held_since: None, holds: 0, excused: Duration::from_secs(1_212), compiled: Duration::ZERO, set_limit: None, moves: 0, applied: Arc::default(), cut: None, tripped: false };
         assert!(admitted.counted() < Duration::from_secs(10), "the wait is not the run's time");
-        let queued = Clock { start: ago(1_212), limit: Duration::ZERO, held_since: Some(ago(1_212)), holds: 1, excused: Duration::ZERO, compiled: Duration::ZERO, set_limit: None, cut: None, tripped: false };
+        let queued = Clock { start: ago(1_212), limit: Duration::ZERO, held_since: Some(ago(1_212)), holds: 1, excused: Duration::ZERO, compiled: Duration::ZERO, set_limit: None, moves: 0, applied: Arc::default(), cut: None, tripped: false };
         assert!(queued.counted() < Duration::from_secs(10));
     }
 
@@ -881,5 +925,33 @@ mod tests {
         assert_eq!(got.len(), 1, "{got:?}");
         near(got[0], 1);
         assert!(exited.load(Ordering::SeqCst));
+    }
+
+    fn cut_off_run(secs: u64) {
+        let (done, exited) = std::sync::mpsc::channel();
+        CUT_OFF_EXIT_STAND_IN.with(|c| *c.borrow_mut() = Some(done));
+        let armed = arm(Cap { secs, source: "test" });
+        exited.recv_timeout(Duration::from_secs(30)).expect("the watchdog cut the run off");
+        armed.finish();
+    }
+
+    #[test_id(txm5tzw)]
+    #[test]
+    fn a_run_past_its_cap_in_a_scope_sets_one_second_more_through_the_watchdogs_own_cut_off() {
+        let (seen, set) = recorded();
+        SET_LIMIT_STAND_IN.with(|s| *s.borrow_mut() = Some(set));
+        cut_off_run(0);
+        let got = seen.lock().unwrap().clone();
+        assert_eq!(got.len(), 2, "arming, then the cut-off: {got:?}");
+        near(got[0], GRACE);
+        near(got[1], 1);
+    }
+
+    #[test_id(tljmc12)]
+    #[test]
+    fn a_run_past_its_cap_outside_a_scope_is_cut_off_and_sets_nothing() {
+        let _env = testkit::env(&[(crate::scope::IN_SCOPE_ENV, None)]);
+        cut_off_run(0);
+        assert!(limit_setter().is_none());
     }
 }
