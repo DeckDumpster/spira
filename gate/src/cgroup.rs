@@ -42,7 +42,7 @@ mod tests {
     #[test_id(t00ma2a)]
     #[test]
     fn the_quota_scope_carries_the_build_cpu_weight() {
-        let argv = scope_argv("400", 37, Path::new("/bin/gate"), &[]).unwrap();
+        let argv = scope_argv("400", 37, Path::new("bin/gate"), &[]).unwrap();
         assert!(argv.contains(&"--property=CPUWeight=37".to_string()), "{argv:?}");
     }
 
