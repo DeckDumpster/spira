@@ -120,6 +120,13 @@ pub struct LiveDwarf {
     pub bead: String,
 }
 
+/// One standing overload hold: it takes a slot out of the task pool and the fleet ceiling.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SlotHold {
+    pub id: String,
+    pub bead: String,
+}
+
 /// Everything CHECK 7 reads, read once.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CallWorld {
@@ -146,6 +153,10 @@ pub struct CallWorld {
     pub urgent: Option<Vec<Urgent>>,
     pub reactive_dwarves: Vec<ReactiveDwarf>,
     pub live_dwarves: Vec<LiveDwarf>,
+    /// The overload holds still standing this pass; each removes one slot from the room of every non-reactive rune.
+    pub holds: Vec<SlotHold>,
+    /// Why `host/pressure` could not be read, while it could not: the holds stand.
+    pub band_unread: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -250,9 +261,29 @@ impl Planner<'_> {
         self.w.task.iter().chain(&self.w.reactive).filter(|r| r.uses.iter().any(|u| u == c)).map(|r| self.live_of(&r.name)).sum()
     }
 
+    fn hold_count(&self) -> i64 {
+        i64::try_from(self.w.holds.len()).unwrap_or(i64::MAX)
+    }
+
+    /// The limit of class `c` for a non-reactive rune: the pool less the slots overload holds keep empty.
+    fn limit_of(&self, c: &str) -> Option<i64> {
+        self.w.limits.get(c).map(|l| if c == BUILD_DISK { (l - self.hold_count()).max(0) } else { *l })
+    }
+
+    /// The reason a refusal gives when overload holds, not the limit alone, caused it.
+    fn hold_clause(&self) -> String {
+        let ids: Vec<&str> = self.w.holds.iter().map(|h| h.id.as_str()).collect();
+        let beads: Vec<&str> = self.w.holds.iter().map(|h| h.bead.as_str()).collect();
+        let lifts = match &self.w.band_unread {
+            None => "lifts when host/pressure clears".to_string(),
+            Some(why) => format!("host/pressure unreadable ({why}), holds stand"),
+        };
+        format!("overload hold {} (slay of {}) keeps {} slot(s) empty — {lifts}", ids.join(" "), beads.join(" "), self.w.holds.len())
+    }
+
     /// What is left under class `c`'s limit; `None` when the class is unbound.
     fn class_room(&self, c: &str) -> Option<i64> {
-        self.w.limits.get(c).map(|l| (l - self.held(c)).max(0))
+        self.limit_of(c).map(|l| (l - self.held(c)).max(0))
     }
 
     /// The room left in the tightest bound class `r` declares; a reactive rune is never held by one.
@@ -312,10 +343,12 @@ impl Planner<'_> {
     /// hold, readiness and the persona's own cap. A planned call counts as live at once.
     fn call(&mut self, f: &str, pool: Option<i64>, require_express: bool) -> bool {
         let Some(rune) = self.rune(f).cloned() else { return false };
-        if let Some(max_live) = self.w.max_live_dwarves {
+        if let Some(raw_max) = self.w.max_live_dwarves {
             let live_all = self.live_total();
+            let max_live = if rune.reactive { raw_max } else { (raw_max - self.hold_count()).max(0) };
             if live_all >= max_live {
-                self.refuse(f, format!("{live_all}/{max_live} dwarf(s) live across the whole fleet — not calling"));
+                let why = if live_all < raw_max { format!("{live_all}/{raw_max} dwarf(s) live across the whole fleet, {}", self.hold_clause()) } else { format!("{live_all}/{raw_max} dwarf(s) live across the whole fleet — not calling") };
+                self.refuse(f, why);
                 return false;
             }
             if rune.elastic && max_live - live_all == 1 {
@@ -339,11 +372,13 @@ impl Planner<'_> {
         for c in &rune.uses {
             let Some(limit) = self.w.limits.get(c).copied() else { continue };
             let held = self.held(c);
-            if held < limit {
+            let bound = if rune.reactive { limit } else { self.limit_of(c).unwrap_or(limit) };
+            if held < bound {
                 continue;
             }
             if !rune.reactive {
-                self.refuse(f, format!("{c} {held} of {limit} held — no backfill"));
+                let why = if held < limit { format!("{c} {held} of {limit} held, {}", self.hold_clause()) } else { format!("{c} {held} of {limit} held — no backfill") };
+                self.refuse(f, why);
                 return false;
             }
             self.log(format!("CHECK7 {f}: {c} {held} of {limit} held — reactive, starting over the limit"));
@@ -453,8 +488,8 @@ pub fn plan(w: &CallWorld) -> CallPlan {
     let limit = if w.throttled {
         Some(p.fleet_limit("throttle", 0))
     } else {
-        let pool = w.limits.get(BUILD_DISK).map(|l| TaskLimit { name: "pool".into(), limit: *l, held: p.held(BUILD_DISK), holders: p.holders(|r| r.uses.iter().any(|u| u == BUILD_DISK)) });
-        let ceiling = w.max_live_dwarves.map(|m| p.fleet_limit("ceiling", m));
+        let pool = p.limit_of(BUILD_DISK).map(|l| TaskLimit { name: "pool".into(), limit: l, held: p.held(BUILD_DISK), holders: p.holders(|r| r.uses.iter().any(|u| u == BUILD_DISK)) });
+        let ceiling = w.max_live_dwarves.map(|m| p.fleet_limit("ceiling", (m - p.hold_count()).max(0)));
         [pool, ceiling].into_iter().flatten().min_by_key(TaskLimit::room)
     };
     p.set_task_limit(limit);

@@ -749,3 +749,87 @@ fn a_reused_pid_with_another_start_time_is_not_signalled() {
     assert_eq!(r.code, 0, "{:?}", r.out);
     assert!(f.called("holder_dead sp-s1"));
 }
+
+// ---- overload holds ----------------------------------------------------------------------
+
+struct Placed(RefCell<Vec<String>>, Result<(), String>);
+
+impl Holds for Placed {
+    fn place(&self, bead: &str) -> Result<String, String> {
+        self.1.clone()?;
+        self.0.borrow_mut().push(bead.to_string());
+        Ok(format!("overload-{bead}-1"))
+    }
+}
+
+fn placed() -> Placed {
+    Placed(RefCell::new(vec![]), Ok(()))
+}
+
+fn run_with(f: &Fake, holds: &Placed, a: &[&str]) -> Report {
+    let ports = Ports { git: f, beads: f, lc: f, dwarf: f, procs: f };
+    let ctx = Ctx { run: Path::new("run"), submitted_label: "custom-submitted", store: "the-store" };
+    let mut v = vec!["--bead", "sp-s1"];
+    v.extend_from_slice(a);
+    match parse_args(&argv(&v)) {
+        Ok(Parsed::Run(args)) => slay_with(&ctx, &ports, holds, &args, false),
+        Ok(Parsed::Overload(args)) => slay_with(&ctx, &ports, holds, &args, true),
+        other => panic!("expected a run, got {other:?}"),
+    }
+}
+
+#[test_id(tnbng6k)]
+#[test]
+fn overload_places_exactly_one_hold_naming_the_bead_and_a_plain_slay_places_none() {
+    let (f, holds) = (Fake::new(), placed());
+    let r = run_with(&f, &holds, &["--overload"]);
+    assert_eq!(r.code, 0, "{r:?}");
+    assert_eq!(*holds.0.borrow(), ["sp-s1"]);
+    assert!(said(&r, "hold: overload-sp-s1-1 placed"), "{:?}", r.out);
+    assert!(f.called("disposition"), "an overload slay still does everything a slay does");
+
+    let (f, holds) = (Fake::new(), placed());
+    assert_eq!(run_with(&f, &holds, &[]).code, 0);
+    assert!(holds.0.borrow().is_empty());
+}
+
+#[test_id(tw2k4br)]
+#[test]
+fn the_hold_is_placed_before_the_dwarf_is_stopped() {
+    struct Order<'a>(&'a Fake);
+    impl Holds for Order<'_> {
+        fn place(&self, bead: &str) -> Result<String, String> {
+            assert!(!self.0.called("disposition"), "the slay had already begun: {:?}", self.0.calls());
+            Ok(format!("overload-{bead}-1"))
+        }
+    }
+    let f = Fake::new();
+    let ports = Ports { git: &f, beads: &f, lc: &f, dwarf: &f, procs: &f };
+    let ctx = Ctx { run: Path::new("run"), submitted_label: "x", store: "s" };
+    let Ok(Parsed::Overload(a)) = parse_args(&argv(&["--bead", "sp-s1", "--overload"])) else { panic!() };
+    assert_eq!(slay_with(&ctx, &ports, &Order(&f), &a, true).code, 0);
+}
+
+#[test_id(tyatmbu)]
+#[test]
+fn an_unknown_bead_places_no_hold_and_a_hold_that_cannot_be_placed_slays_nothing() {
+    let mut f = Fake::new();
+    f.answers_id = "sp-other".into();
+    let holds = placed();
+    assert_eq!(run_with(&f, &holds, &["--overload"]).code, 2);
+    assert!(holds.0.borrow().is_empty());
+
+    let (f, refusing) = (Fake::new(), Placed(RefCell::new(vec![]), Err("disk full".into())));
+    let r = run_with(&f, &refusing, &["--overload"]);
+    assert_eq!(r.code, 1);
+    assert!(r.err.iter().any(|l| l.contains("disk full") && l.contains("nothing was slain")), "{r:?}");
+    assert!(f.calls().iter().all(|c| c.starts_with("view")), "{:?}", f.calls());
+}
+
+#[test_id(tjrpg8m)]
+#[test]
+fn overload_is_a_documented_flag_that_parses_beside_the_others() {
+    assert!(usage_text().contains("--overload"));
+    let Ok(Parsed::Overload(a)) = parse_args(&argv(&["--bead", "sp-s2", "--overload", "--why", "io over", "--keep-work"])) else { panic!("not an overload run") };
+    assert_eq!(a, Args { id: "sp-s2".into(), mode: Mode::Reopen, keep: true, why: "io over".into() });
+}

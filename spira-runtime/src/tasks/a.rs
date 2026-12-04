@@ -75,7 +75,7 @@ pub static TASKS: &[Task] = &[
         files: |s| run_files(s), units: |_| vec![],
         period: None,
         effects: sentinel_call::EFFECTS,
-        runners: &[(sentinel_call::OBSERVE, |e, _, s| sentinel_call::observe(e, &s.input)), (sentinel_call::UNIT_START, |e, _, s| sentinel_call::unit_start(e, s)), (sentinel_call::PREEMPT, |e, _, s| sentinel_call::preempt(e, &s.input)), (sentinel_call::PREEMPT_LOG, |e, _, s| sentinel_call::preempt_log(e, &s.input)), (sentinel_call::METRIC, |e, _, s| sentinel_call::metric(e, &s.input))],
+        runners: &[(sentinel_call::OBSERVE, |e, _, s| sentinel_call::observe(e, &s.input)), (sentinel_call::UNIT_START, |e, _, s| sentinel_call::unit_start(e, s)), (sentinel_call::PREEMPT, |e, _, s| sentinel_call::preempt(e, &s.input)), (sentinel_call::PREEMPT_LOG, |e, _, s| sentinel_call::preempt_log(e, &s.input)), (sentinel_call::METRIC, |e, _, s| sentinel_call::metric(e, &s.input)), (sentinel_call::HOLD_LIFT, |e, _, s| sentinel_call::hold_lift(e, &s.input))],
         keys: &[sentinel_call::KEYS],
         build: |s| sentinel_call::SentinelCall::from_settings(s).registration(),
     },

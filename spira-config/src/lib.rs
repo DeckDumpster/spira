@@ -102,6 +102,7 @@ pub mod round_ended;
 pub mod round_reads;
 pub mod rename;
 pub mod registry;
+pub mod holds;
 pub mod release_env;
 pub mod release_skew;
 pub mod release_tag;
