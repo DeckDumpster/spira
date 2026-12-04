@@ -54,6 +54,7 @@ mod durability;
 mod facts;
 mod followups;
 mod git_evidence;
+mod gitobj;
 mod journal;
 mod mend_watch;
 mod mending;
