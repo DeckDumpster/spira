@@ -20,7 +20,7 @@ Six programs are built from one library (`cockpit_ops`).
 | `lc-view` | `tui [secs]`, `once` | The ops pane: draws the scheduler's lifecycle document |
 | `reply` | `<bead-id> "<text>" [--default "<new default>"]` | Records an answer in a bead's comment thread and lifts its ask hold |
 | `resolve` | `<bead-id> "<reason>"` | Closes an ask bead with its evidence and withdraws the hold it placed |
-| `health` | `once [rows [cols]]`, `render-many <dir> [rows [cols]]`, `loop` | Renders `<run>/cockpit.env` as text. Nothing in the harness starts it |
+| `health` | `once [rows [cols]]` | Prints the ops pane's tree once, from the scheduler's lifecycle document and the pane's saved fold state. Nothing in the harness starts it |
 
 `reply` and `resolve` read their text from standard input when it is given as `-`.
 
@@ -28,11 +28,9 @@ Six programs are built from one library (`cockpit_ops`).
 command runs in (`TMUX_PANE`), else the window of the first pane whose current command is `claude`, else
 `cockpit:2`. `ensure` takes no window: it visits every window that carries a cockpit.
 
-`health` modes: `loop` (the default) repaints every `SPIRA_HEALTH_TICK` seconds (default 2), sooner on a
-resize, and replaces its own process when the configuration file changes or stops resolving. `once` prints
-one frame for a pane of `rows` by `cols`; 0 or an omitted value means the real size, read from the terminal
-of standard output, input or error, then from `LINES` and `COLUMNS`, then 24 by 80. `render-many` prints one
-frame per `*.env` file in the directory, in file-name order, each under a line `=== <name> ===`.
+`health once` prints one frame for a pane of `rows` by `cols`; 0 or an omitted value means the real size, read from the terminal
+of standard output, input or error, then from `LINES` and `COLUMNS`, then 24 by 80. It draws what `lc-view once` draws, with the saved
+fold state under `<run>/lcview/ui.json` when it resolves.
 
 `lc-view` modes: `tui` is the interactive pane (default repaint every 15 seconds); `once` prints one frame.
 
@@ -85,7 +83,7 @@ path of `concierge.sh`), `CONCIERGE_SOCKET` (default `concierge`), and `SPIRA_DE
 
 What runs where. The layout starts exactly two dashboard programs: `lc-view tui 15` in the ops pane and
 the `COCKPIT_MAIL` command in the mail pane; the session pane runs `concierge.sh here`. No pane, unit or
-script starts the `health` program; it is a renderer of `<run>/cockpit.env` that can be run by hand, and
+script starts the `health` program; it prints the ops pane's tree and can be run by hand, and
 its library modules are what other crates use.
 
 Units and callers: `cockpit.sh` runs `rebuild` and `layout ensure`. `systemd/cockpit-ensure.service` runs

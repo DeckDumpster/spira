@@ -740,7 +740,6 @@ mod pane_read_tests {
             include_str!("io.rs"),
             include_str!("probes/core_detail.rs"),
             include_str!("probes/mod.rs"),
-            include_str!("probes/reachable.rs"),
             include_str!("probes/unsent.rs"),
         ];
         let bounding = ["--id", "--parent", "--updated-after", "--closed-after", "--created-after"].map(|f| format!("\"{f}\""));

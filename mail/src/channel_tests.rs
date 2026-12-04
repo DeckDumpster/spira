@@ -354,7 +354,6 @@ fn a_lint_refused_operator_send_writes_no_stamp_so_the_corrected_send_is_not_a_r
 }
 
 // covers: UC-operator-channel-07
-// covers: UC-cockpit-observability-26
 #[test_id(t4y4y2i)]
 #[test]
 fn done_sets_the_replied_and_seen_flags_once_and_a_second_done_changes_nothing() {
@@ -369,7 +368,6 @@ fn done_sets_the_replied_and_seen_flags_once_and_a_second_done_changes_nothing()
 }
 
 // covers: UC-operator-channel-07
-// covers: UC-cockpit-observability-26
 #[test_id(tmf3f9u)]
 #[test]
 fn done_on_an_unknown_id_fails_and_flags_nothing() {

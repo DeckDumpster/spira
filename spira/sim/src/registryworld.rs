@@ -1,6 +1,6 @@
 //! The loop world's test registry: the real registry file and verbs (`test_registry::cli`) under
 //! a directory of the run's own, read and written at the world's virtual time. The flip handling,
-//! the landing's clearing and the ops pane's rows go through the code those paths run in the
+//! the landing's clearing and the held rows go through the code those paths run in the
 //! service; nothing here models what the registry answers.
 
 use std::path::PathBuf;
@@ -11,7 +11,6 @@ use test_registry::{cli, store};
 /// The wall-clock second the loop's virtual time zero stands for in the registry.
 pub const EPOCH: i64 = 1_800_000_000;
 pub const DEFAULT_HOLD_SECS: i64 = 604_800;
-const COLUMNS: i64 = 120;
 
 static DIRS: AtomicU64 = AtomicU64::new(0);
 
@@ -21,13 +20,8 @@ pub struct Registry {
     hold_secs: String,
 }
 
-/// A row the pane shows: test, bead, expiry in epoch seconds.
+/// A row the registry holds: test, bead, expiry in epoch seconds.
 pub type Held = (String, String, i64);
-
-pub struct Pane {
-    pub text: String,
-    pub held: Vec<Held>,
-}
 
 pub fn epoch_at(at_ms: u64) -> i64 {
     EPOCH + (at_ms / 1000) as i64
@@ -101,22 +95,14 @@ impl Registry {
         Ok(dir)
     }
 
-    /// The ops pane's queue section as the cockpit's collector and the pane draw it at `at_ms`.
-    pub fn pane(&self, at_ms: u64, queue_depth: usize) -> Pane {
+    /// The tests the registry holds out of runs and has not expired at `at_ms`, soonest-expiring first.
+    pub fn held(&self, at_ms: u64) -> Vec<Held> {
         let now = epoch_at(at_ms);
-        let mut kv = cockpit_collect::probes::queue::testreg_keys(&|args: &[&str]| Some(self.call(at_ms, args).stdout), now);
-        kv.push(("SP_QUEUE_DEPTH".to_string(), queue_depth.to_string()));
-        let snap = cockpit_ops::health::model::Snapshot::parse(&cockpit_collect::probes::render(&kv));
-        let drawn = cockpit_ops::health::sections::queue_section(&snap, COLUMNS).join("\n");
-        let text = strip_colour(&drawn);
-        let n: usize = snap.get("SP_TESTREG_N").and_then(|v| v.parse().ok()).unwrap_or(0);
-        let held = (0..n)
-            .map(|i| {
-                let f = |k: &str| snap.get(&format!("SP_TESTREG{i}_{k}")).unwrap_or("").to_string();
-                (f("TEST"), f("BEAD"), f("UNTIL").parse().unwrap_or(0))
-            })
-            .collect();
-        Pane { text, held }
+        let rows = serde_json::from_str::<serde_json::Value>(self.call(at_ms, &["list", "--json"]).stdout.trim()).ok().and_then(|v| v.get("rows").and_then(|r| r.as_array()).cloned()).unwrap_or_default();
+        let text = |r: &serde_json::Value, k: &str| r.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let mut held: Vec<Held> = rows.iter().map(|r| (text(r, "test"), text(r, "bead"), r.get("until").and_then(|u| u.as_i64()).unwrap_or(0))).filter(|(.., until)| *until > now).collect();
+        held.sort_by_key(|h| h.2);
+        held
     }
 }
 
@@ -126,19 +112,3 @@ impl Drop for Registry {
     }
 }
 
-fn strip_colour(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            for e in chars.by_ref() {
-                if e == 'm' {
-                    break;
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}

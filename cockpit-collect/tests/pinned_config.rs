@@ -30,7 +30,7 @@ fn a_resolved_config_is_pinned_and_a_refused_one_is_not() {
 
     std::fs::remove_file(&toml).unwrap();
     let again = probes::Cfg::load().expect("the pinned config answers without the file");
-    assert_eq!(again.instance, cfg.instance);
+    assert_eq!(again.scope_label, cfg.scope_label);
     assert!(probes::run("now", &again).is_some());
     assert_eq!(io::run_dir(), run, "the second answer is from the same run directory");
 }

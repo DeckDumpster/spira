@@ -75,7 +75,6 @@ pub fn lookup(secs: &'static str) -> impl Fn(&str) -> Result<String, String> {
             "SPIRA_RUNTIME_BROKER_CAP" => "46",
             k if reconciler_fixture(k).is_some() => reconciler_fixture(k).unwrap_or_default(),
             "BD_TIMEOUT" => "30",
-            "SPIRA_COCKPIT_WINDOW_HOURS" => "24",
             "SPIRA_LC_BIN" => "spira-lc",
             k if row_declares(k) => return complete_fixture(k).ok_or_else(|| format!("{k} has no value in spira/testlib/complete.toml")),
             _ => return Err(format!("{k} unknown")),

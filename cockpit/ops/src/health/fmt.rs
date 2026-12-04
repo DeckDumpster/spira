@@ -1,6 +1,5 @@
-//! Field formatters shared by several sections: fitting text to a column budget, human token
-//! counts, percentages, model-id shortening, and the two duration spellings the pane uses
-//! (minutes-based for lease/rate-limit windows, seconds-based for mail age).
+//! Field formatters the in-flight and dwarf rows share: fitting text to a column budget,
+//! model-id shortening and a seconds-based age.
 
 /// `fit <text> <cols>` — cut to `cols` **characters** (the pane runs in `LC_ALL=C.UTF-8`
 /// specifically so this counts codepoints, not bytes), marked with `…` when cut. `cols < 2`
@@ -18,37 +17,6 @@ pub fn fit(text: &str, cols: i64) -> String {
     } else {
         text.to_string()
     }
-}
-
-/// `tok <n>` -> "494M" / "126k". Anything not a plain non-negative integer (including `?`
-/// and `-`) passes through unchanged.
-pub fn tok(v: &str) -> String {
-    if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
-        return if v.is_empty() { "?".to_string() } else { v.to_string() };
-    }
-    let n: i64 = v.parse().unwrap_or(0);
-    if n >= 1_000_000 {
-        format!("{}M", n / 1_000_000)
-    } else if n >= 1000 {
-        format!("{}k", n / 1000)
-    } else {
-        n.to_string()
-    }
-}
-
-/// `pct <part> <whole>` -> "74%", or "?" when either side is not a plain integer or the
-/// whole is not `> 0`.
-pub fn pct(part: &str, whole: &str) -> String {
-    let all_digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    if !all_digits(part) || !all_digits(whole) {
-        return "?".to_string();
-    }
-    let w: i64 = whole.parse().unwrap_or(0);
-    if w <= 0 {
-        return "?".to_string();
-    }
-    let p: i64 = part.parse().unwrap_or(0);
-    format!("{}%", p * 100 / w)
 }
 
 /// `model_short <id>` -> a name that fits a third-width pane: `claude-opus-4-6` -> `opus 4.6`.
@@ -111,24 +79,6 @@ fn split_trailing_one_number(s: &str) -> Option<String> {
     Some(format!("{head} {m}"))
 }
 
-/// `_dur_m <minutes>` -> "0m" / "37m" / "4h3m" / "2d1h". Anything not a plain non-negative
-/// integer (including `?`, `-`, empty) passes through unchanged.
-pub fn dur_m(m: &str) -> String {
-    if m.is_empty() || !m.bytes().all(|b| b.is_ascii_digit()) {
-        return if m.is_empty() { "?".to_string() } else { m.to_string() };
-    }
-    let v: i64 = m.parse().unwrap_or(0);
-    if v == 0 {
-        "0m".to_string()
-    } else if v < 60 {
-        format!("{v}m")
-    } else if v < 1440 {
-        format!("{}h{}m", v / 60, v % 60)
-    } else {
-        format!("{}d{}h", v / 1440, v % 1440 / 60)
-    }
-}
-
 /// `_mail_dur <seconds>` -> "90s"/"3600s"(<120)/"1m"(<7200)/"1h"(<86400)/"1d". Anything not a
 /// plain non-negative integer (`?`, `-`, empty) passes through unchanged.
 pub fn mail_dur(s: &str) -> String {
@@ -169,24 +119,6 @@ mod tests {
         assert_eq!(fit("abcd", 3), "ab\u{2026}");
     }
 
-    #[test_id(t1fwwk1)]
-    #[test]
-    fn tok_scales() {
-        assert_eq!(tok("999"), "999");
-        assert_eq!(tok("1500"), "1k");
-        assert_eq!(tok("2500000"), "2M");
-        assert_eq!(tok("?"), "?");
-        assert_eq!(tok("-"), "-");
-    }
-
-    #[test_id(thptx88)]
-    #[test]
-    fn pct_and_unreadable() {
-        assert_eq!(pct("74", "100"), "74%");
-        assert_eq!(pct("1", "0"), "?");
-        assert_eq!(pct("?", "100"), "?");
-    }
-
     #[test_id(tfyg47o)]
     #[test]
     fn model_short_examples() {
@@ -196,16 +128,6 @@ mod tests {
         assert_eq!(model_short("?"), "?");
         assert_eq!(model_short("-"), "-");
         assert_eq!(model_short("gpt-4"), "gpt-4");
-    }
-
-    #[test_id(tw3y30p)]
-    #[test]
-    fn dur_m_bands() {
-        assert_eq!(dur_m("0"), "0m");
-        assert_eq!(dur_m("5"), "5m");
-        assert_eq!(dur_m("65"), "1h5m");
-        assert_eq!(dur_m("1500"), "1d1h");
-        assert_eq!(dur_m("?"), "?");
     }
 
     #[test_id(tihmcdu)]

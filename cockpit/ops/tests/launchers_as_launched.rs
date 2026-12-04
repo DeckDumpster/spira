@@ -167,24 +167,29 @@ fn link_built(rig: &Rig, name: &str) {
 }
 
 // covers: UC-operator-launchers-04
-#[test_id(tcpd4mi)]
+#[test_id(tkynw66)]
 #[test]
-fn the_ops_pane_renders_once_from_a_login_environment_and_names_the_missing_config_without_it() {
+fn the_ops_pane_renders_once_from_a_login_environment_and_names_the_missing_runtime_directory_without_it() {
     let rig = Rig::new();
     link_built(&rig, "health");
-    let health = |profile: bool| {
+    let xdg = rig.dir.join("xdg");
+    let document = cockpit_ops::lcview::document_path(&spira_config::cockpit_view_dir(&xdg));
+    std::fs::create_dir_all(document.parent().unwrap()).unwrap();
+    std::fs::write(&document, serde_json::to_vec(&cockpit_ops::lcview::Snapshot { now: 1, world: "plane work: RUNNING".into(), ..Default::default() }).unwrap()).unwrap();
+    let health = |runtime: Option<&Path>| {
         let mut c = Command::new(rig.release.join("bin/health"));
-        c.env_clear().env("HOME", &*rig.dir).env("PATH", sys_path()).env("SPIRA_RELEASE", &rig.release).arg("once").stdin(Stdio::null());
-        if profile {
-            c.env("SPIRA_TOML", &rig.toml);
+        c.env_clear().env("HOME", &*rig.dir).env("PATH", sys_path()).arg("once").stdin(Stdio::null());
+        if let Some(d) = runtime {
+            c.env("XDG_RUNTIME_DIR", d);
         }
         c.output().unwrap()
     };
-    let run = health(true);
+    let run = health(Some(&xdg));
     assert_eq!(run.status.code(), Some(0), "{}", text(&run));
-    assert!(text(&run).contains("SPIRA"), "{}", text(&run));
-    assert!(!text(&run).contains("SPIRA_TOML"), "{}", text(&run));
-    assert!(text(&health(false)).contains("SPIRA_TOML is not set"), "the bare environment must be bare");
+    assert!(text(&run).contains("SPIRA") && text(&run).contains("world RUNNING"), "{}", text(&run));
+    let bare = health(None);
+    assert_eq!(bare.status.code(), Some(1));
+    assert!(text(&bare).contains("XDG_RUNTIME_DIR"), "no runtime directory refuses by name: {}", text(&bare));
 }
 
 /// Runs `command` under `sh -c` on a pseudo-terminal that is its controlling one, as a tmux

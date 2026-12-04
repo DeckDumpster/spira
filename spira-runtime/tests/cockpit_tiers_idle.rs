@@ -35,8 +35,6 @@ struct Store {
     items: Vec<Value>,
     /// Beads the lifecycle store holds LANDED beyond [`rows`]'s, each since the given time.
     landed: Vec<(String, u64)>,
-    /// The creation times of the filed items `plan inflow` answers over.
-    filed: Vec<(String, u64)>,
     watches: VecDeque<String>,
 }
 
@@ -53,7 +51,6 @@ impl Store {
             ("content", "list" | "show") => content(&self.items),
             ("content", "memories") => "{}".to_string(),
             ("content", "gate") => "[]".to_string(),
-            ("plan", "inflow") => inflow(&self.filed),
             ("list-asks", _) => Value::Array(self.asks.clone()).to_string(),
             ("claimable", _) => json!({ "rev": 5, "cannot_tell": 0, "beads": [] }).to_string(),
             ("section", "snapshot") => json!({ "sections": [], "intents": [], "knobs": {}, "pass": null, "list_rev": 5 }).to_string(),
@@ -78,21 +75,17 @@ struct Rig {
 
 fn rig(name: &str) -> Rig {
     let dir = testkit::TempDir::new(name);
-    let (run, mail) = (dir.join("run"), dir.join("mail"));
-    for d in [&run, &mail.join("concierge/new"), &dir.join("spira")] {
+    let run = dir.join("run");
+    for d in [&run, &dir.join("spira")] {
         std::fs::create_dir_all(d).unwrap();
     }
     // The configured client names the release's `spira-lc` even on the socket route; none is run.
     std::fs::create_dir_all(dir.join("bin")).unwrap();
     std::os::unix::fs::symlink(std::env::current_exe().unwrap(), dir.join("bin/spira-lc")).unwrap();
-    // Run, unlike `spira-lc`: the unit manifest has no seam for the watcher names but the
-    // release's `watchd`, and without them `SP_UNIT_DRIFT` is `?` whatever directory it reads.
-    testkit::write_exe(dir.join("bin/watchd"), "#!/bin/sh\n");
-    // What the probes read outside the run directory. The checkout, the wiki and prod hold no `.git`
-    // until a later phase runs git in them.
+    // What the probes read outside the run directory. The checkout holds no `.git` until a later
+    // phase runs git in it.
     let (checkout, home_dir) = (dir.join("checkout"), dir.join("home"));
-    let (wiki, projects, prod) = (dir.join("wiki"), dir.join("projects"), dir.join("prod/spira"));
-    for d in [&checkout, &home_dir.join(".config/systemd/user"), &wiki, &projects, &prod] {
+    for d in [&checkout, &home_dir] {
         std::fs::create_dir_all(d).unwrap();
     }
     let socket = dir.join("lc.sock");
@@ -107,7 +100,7 @@ fn rig(name: &str) -> Rig {
     // the idle passes however slow the box.
     let toml = spira_config::process::fixture_toml(
         dir.path(),
-        &[("SPIRA_RUN", &text(&run)), ("SPIRA_REPO_MAP", &text(&map)), ("SPIRA_HOME_REPO", "spira"), ("SPIRA_WORKSPACES", &text(dir.path())), ("SPIRA_LC_SOCKET", &text(&socket)), ("SPIRA_CTRL", &text(&dir.join("ctrl.json"))), ("SPIRA_MAIL", &text(&mail)), ("SPIRA_WIKI", &text(&wiki)), ("SPIRA_TOKEN_PROJECTS", &text(&projects)), ("SPIRA_PROD", &text(&prod)), ("SPIRA_LOCAL_UNITS", &text(&dir.join("local-units.toml"))), ("SPIRA_VICTORIALOGS_URL", ""), ("SPIRA_TOKEN_WINDOW_H", "5"), ("SPIRA_RUNTIME_COCKPIT_TIER_60S_SECS", "3600")],
+        &[("SPIRA_RUN", &text(&run)), ("SPIRA_REPO_MAP", &text(&map)), ("SPIRA_HOME_REPO", "spira"), ("SPIRA_WORKSPACES", &text(dir.path())), ("SPIRA_LC_SOCKET", &text(&socket)), ("SPIRA_VICTORIALOGS_URL", ""), ("SPIRA_RUNTIME_COCKPIT_TIER_60S_SECS", "3600")],
     );
     let home = spira_config::process::fixture_home();
     let set = |v: &std::path::Path| Some(text(v));
@@ -220,7 +213,7 @@ fn two_idle_passes_write_nothing(r: &Rig, tiers: [Tier; 2]) {
         r.publish(t.publish, &acts.iter().find(|a| a.name == t.publish).expect("a first snapshot is published").input);
         carried.push(next);
     }
-    let files = [r.run.join("cockpit.env"), r.run.join("cockpit.tiers").join("cockpit-tier-5s.env"), r.run.join("cockpit.tiers").join("cockpit-tier-60s.env"), r.run.join("cockpit-history.csv"), r.run.join("tsd").join("slots.jsonl")];
+    let files = [r.run.join("cockpit.env"), r.run.join("cockpit.tiers").join("cockpit-tier-5s.env"), r.run.join("cockpit.tiers").join("cockpit-tier-60s.env"), r.run.join("tsd").join("slots.jsonl")];
     let long_ago = std::time::UNIX_EPOCH + Duration::from_secs(1_000);
     let status = r.fx.world.ctx_status_dir.join("status").join("s1.json");
     std::fs::create_dir_all(status.parent().unwrap()).unwrap();
@@ -281,15 +274,6 @@ fn rows(argv: &[String], landed: &[(String, u64)]) -> String {
     serde_json::to_string(&kept).unwrap()
 }
 
-/// `plan inflow` as the store answers it: the newest rows, and counts over the last hour of its own clock.
-fn inflow(filed: &[(String, u64)]) -> String {
-    let now = spira_config::vtime::now_epoch();
-    let n = filed.iter().filter(|(_, at)| *at + 3_600 >= now).count();
-    let rows: Vec<Value> = filed.iter().map(|(id, at)| json!({ "id": id, "title": id, "priority": 1, "issue_type": "task", "labels": ["repo:spira"], "created_at": tsd::iso_utc(*at) })).collect();
-    let kinds = if n == 0 { json!([]) } else { json!([["task", n]]) };
-    json!({ "n": n, "defect": 0, "kinds": kinds, "rows": rows }).to_string()
-}
-
 fn content(extra: &[Value]) -> String {
     let item = |id: &str| json!({ "id": id, "title": format!("title of {id}"), "priority": 1, "issue_type": "task", "status": "open", "labels": ["plan", "spira", "repo:spira"], "dependencies": [], "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z" });
     let mut all = ["sp-a", "sp-b", "sp-c", "sp-d", "sp-epic"].map(item).to_vec();
@@ -341,19 +325,15 @@ fn a_second_observe_of_an_unchanged_store_sends_it_nothing_and_an_ask_change_rer
     let mut r = rig("cockpit-tiers-idle");
 
     quiet_after_one_read(&r, FIVE, &["list-asks", "mending list --live", "ops-view ops_recent"]);
-    quiet_after_one_read(&r, MINUTE, &["list", "claimable", "list-asks", "ops-graph", "ops-view ops_dwell", "ops-view ops_edges", "plan repo-labels", "section snapshot", "content list"]);
+    quiet_after_one_read(&r, MINUTE, &["list", "ops-graph", "ops-view ops_dwell", "ops-view ops_edges", "plan repo-labels", "section snapshot", "content list"]);
 
-    quiet_after_one_read(&r, TEN_MINUTES, &["list --live", "content list", "content memories", "content gate list", "plan inflow"]);
-    let env = std::fs::read_to_string(r.run.join("cockpit.env")).unwrap();
-    for line in ["SP_CHECKOUT_DRIFT='?'", "SP_UNIT_DRIFT='OK'"] {
-        assert!(env.lines().any(|l| l == line), "the drift probe reads the rig's checkout and unit directory, wanted {line}: {env}");
-    }
+    quiet_after_one_read(&r, TEN_MINUTES, &["content list", "content gate list"]);
     {
         let _watching = r.watch();
         r.changed("planning/watermark");
         r.observe(TEN_MINUTES.probes);
         let reads = r.asked();
-        for verb in ["content list", "content memories", "content gate list", "plan inflow"] {
+        for verb in ["content list", "content gate list"] {
             assert!(reads.iter().any(|a| a.starts_with(verb)), "a planning write ends {verb}: {reads:?}");
         }
     }
@@ -366,8 +346,7 @@ fn a_second_observe_of_an_unchanged_store_sends_it_nothing_and_an_ask_change_rer
     r.observe(MINUTE.probes);
     r.observe(FIVE.probes);
     r.asked();
-    let before = published(&r, &r.observe(MINUTE.probes), MINUTE);
-    assert!(before.lines().any(|l| l == "SP_WAITING='0'"), "{before}");
+    published(&r, &r.observe(MINUTE.probes), MINUTE);
 
     r.open_ask("sp-ask");
     r.changed("asks/sp-ask");
@@ -375,9 +354,8 @@ fn a_second_observe_of_an_unchanged_store_sends_it_nothing_and_an_ask_change_rer
     assert_eq!(r.asked(), ["list-asks"], "the 5 s tier re-reads the changed asks once, and nothing else");
     r.open_ask("sp-other");
     r.changed("asks/sp-other");
-    let after = published(&r, &r.observe(MINUTE.probes), MINUTE);
-    assert_eq!(r.asked(), ["list-asks"], "and so does the minute tier");
-    assert!(after.lines().any(|l| l == "SP_WAITING='2'"), "{after}");
+    published(&r, &r.observe(MINUTE.probes), MINUTE);
+    assert_eq!(r.asked(), Vec::<String>::new(), "the minute tier reads no asks");
 
     two_idle_passes_write_nothing(&r, [FIVE, MINUTE]);
 
@@ -419,26 +397,15 @@ fn each_gated_probe_reads_again_when_its_input_moves(r: &Rig) {
     assert_eq!(moved(&still), Vec::<&str>::new(), "a log no probe follows is no probe's input");
 
     let cfg = cockpit_collect::probes::Cfg::pinned().unwrap();
-    let dir = r._dir.path();
     let inputs: Vec<(&str, PathBuf)> = vec![
         ("now", r.run.join("world.halted")),
-        ("round", r.run.join("scoped-stops/repo-spira.json")),
         ("inflight", r.run.join("world.draining")),
         ("view", r.run.join("concierge-session")),
         ("slots", r.run.join("capacity-pause")),
-        ("admission", r.run.join("test-admission/waiter")),
-        ("reachable", PathBuf::from(&cfg.ctrl)),
-        ("tsd", tsd::query::stage_checkpoint(&r.run)),
         ("ratelim", spira_config::claude_usage::reading_path(&r.run, &r._dir.path().join("accounts/acct-a"))),
         ("strands", r.run.join("strands.json")),
         ("repo_labels", PathBuf::from(&cfg.repo_map)),
-        ("queue", PathBuf::from(&cfg.repo_map)),
-        ("mail", PathBuf::from(&cfg.mail).join("concierge/new/m1")),
-        ("livelock", r.run.join("invalid-closed.allow")),
-        ("drift", dir.join("home/.config/systemd/user/x.service")),
-        ("core_detail", r.run.join("dwarf-ledger.log")),
-        ("sops", r.run.join("sop/applied.jsonl")),
-        ("unsent", r.run.join("landing.status")),
+        ("unsent", r.run.join("gate-worker").join("w1")),
         ("hel", r.run.join("reap.log")),
     ];
     for (name, input) in &inputs {
@@ -455,13 +422,8 @@ fn each_gated_probe_reads_again_when_its_input_moves(r: &Rig) {
         assert!(moved(&was).contains(name), "{name} reads {} and its key stood", input.display());
     }
     let was = all();
-    testkit::git(std::path::Path::new(&cfg.wiki), &["init", "-q", "-b", "main"]);
-    testkit::settle_git_refs(std::path::Path::new(&cfg.wiki));
-    assert!(moved(&was).contains(&"statute"), "the wiki's refs");
-
-    let was = all();
     cockpit_collect::probes::inputs::units_moved();
-    assert_eq!(moved(&was), ["admission", "inflight", "now", "slots", "tsd", "view"], "a unit's end moves only the readers of unit states");
+    assert_eq!(moved(&was), ["inflight", "now", "slots", "view"], "a unit's end moves only the readers of unit states");
 
     let was = all();
     r.changed("planning/watermark");
@@ -469,15 +431,7 @@ fn each_gated_probe_reads_again_when_its_input_moves(r: &Rig) {
     let stored = moved(&was);
     unmoved.retain(|n| !stored.contains(n));
     unmoved.sort();
-    assert_eq!(unmoved, ["admission", "drift", "hel", "mail", "ratelim", "strands", "tsd"], "a store change moves only the keys of the store's readers");
-
-    // The checkouts `queue`, `unsent` and the rest read refs of.
-    let prod = PathBuf::from(cfg.prod.trim_end_matches("/spira")); // not a path: suffix of a repo path
-    std::fs::create_dir_all(&prod).unwrap();
-    let was = all();
-    testkit::git(&prod, &["init", "-q", "-b", "main"]);
-    testkit::settle_git_refs(&prod);
-    assert!(moved(&was).contains(&"unsent"), "the refs ACCEPTANCE reads");
+    assert_eq!(unmoved, ["hel", "ratelim", "strands"], "a store change moves only the keys of the store's readers");
 
     let mut carried: [Carry; 3] = Default::default();
     pass(r, &mut carried);
@@ -543,10 +497,6 @@ fn an_idle_collection_does_nothing(r: &Rig) {
 
 const TEN_MIN: u64 = 600;
 
-fn turn(id: &str, at: u64) -> String {
-    format!("{}\n", json!({ "type": "assistant", "timestamp": tsd::iso_utc(at), "message": { "id": id, "usage": { "input_tokens": 1, "cache_creation_input_tokens": 2, "cache_read_input_tokens": 3, "output_tokens": 4 } } }))
-}
-
 /// One pass of each tier as the scheduler runs it; answers the publishes the carries asked for.
 fn pass(r: &Rig, carried: &mut [Carry; 3]) -> Vec<&'static str> {
     let mut published = Vec::new();
@@ -562,25 +512,17 @@ fn pass(r: &Rig, carried: &mut [Carry; 3]) -> Vec<&'static str> {
 }
 
 /// All three tiers with an entry in each trailing window that ages out between one pass and the
-/// next: ten idle minutes at a time write nothing, and one new turn publishes once and appends
-/// one history row.
+/// next: ten idle minutes at a time write nothing, and one new reap-log line publishes once.
 fn only_an_input_moves_a_windowed_value(r: &mut Rig) {
     // Past every read cache the phases above filled.
     let start = spira_config::vtime::wall_epoch() + 3_600;
     r.set_clock(start);
     // Each leaves its window between the first publish and the first idle pass.
-    let (leaves_5h, leaves_day, leaves_hour) = (start - 5 * 3_600 + 300, start - 86_400 + 300, start - 3_600 + 300);
-    let transcript = r._dir.path().join("projects/-p/s.jsonl");
-    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
-    std::fs::write(&transcript, turn("m-leaving", leaves_5h) + &turn("m-later", leaves_5h + TEN_MIN) + &turn("m-staying", start - 60)).unwrap();
+    let leaves_day = start - 86_400 + 300;
     let windows = spira_config::claude_usage::event_windows(json!({ "type": "rate_limit_event", "rate_limit_info": { "unifiedWindows": { "five_hour": { "utilization": 0.5, "resetsAt": start + 86_400 }, "seven_day": { "utilization": 0.2, "resetsAt": start + 7 * 86_400 } } } }).to_string().as_bytes()).unwrap();
     spira_config::claude_usage::record(&r.run, &r._dir.path().join("accounts/acct-a"), &windows, start as i64).unwrap();
-    std::fs::create_dir_all(r.run.join("sop")).unwrap();
-    std::fs::write(r.run.join("sop/applied.jsonl"), format!("{}\n", json!({ "sop": "sop-x", "ts": tsd::iso_utc(leaves_day), "epoch": leaves_day, "check": "pass", "held": "no" }))).unwrap();
-    std::fs::create_dir_all(r.run.join("gate-yield")).unwrap();
-    std::fs::write(r.run.join("gate-yield/red"), format!("at={leaves_day}\nsuite=s\nverdict=DEFECT\n")).unwrap();
-    std::fs::write(r.run.join("reap.log"), format!("{} FAILED sp-gone branch b survived deletion\n", tsd::iso_utc(leaves_day))).unwrap();
-    std::fs::write(r.run.join("dwarf-ledger.log"), format!("{} born builder sp-gone\n", tsd::iso_utc(leaves_day))).unwrap();
+    let reap = r.run.join("reap.log");
+    std::fs::write(&reap, format!("{} FAILED sp-gone branch b survived deletion\n", tsd::iso_utc(leaves_day))).unwrap();
     // A bead finished and landed in the home repository: the funnel's one entry.
     let home = r._dir.path().join("checkout");
     testkit::git(&home, &["init", "-q", "-b", "local/main"]);
@@ -590,22 +532,20 @@ fn only_an_input_moves_a_windowed_value(r: &mut Rig) {
     {
         let mut store = r.store.lock().unwrap();
         store.landed = vec![("sp-funnel".into(), leaves_day)];
-        store.filed = vec![("sp-filed".into(), leaves_hour)];
-        let day_old = |id: &str, status: &str| json!({ "id": id, "title": "t", "priority": 1, "issue_type": "task", "status": status, "labels": ["plan", "spira", "repo:spira"], "dependencies": [], "created_at": tsd::iso_utc(leaves_day), "updated_at": tsd::iso_utc(leaves_day) });
-        let mut finished = day_old("sp-funnel", "closed");
+        let mut finished = json!({ "id": "sp-funnel", "title": "t", "priority": 1, "issue_type": "task", "status": "closed", "labels": ["plan", "spira", "repo:spira"], "dependencies": [], "created_at": tsd::iso_utc(leaves_day), "updated_at": tsd::iso_utc(leaves_day) });
         finished["closed_at"] = json!(tsd::iso_utc(leaves_day));
-        store.items = vec![day_old("sp-opened", "open"), finished];
+        store.items = vec![finished];
     }
 
     let mut carried: [Carry; 3] = Default::default();
     pass(r, &mut carried);
     let env = std::fs::read_to_string(r.run.join("cockpit.env")).unwrap();
-    for line in ["SP_TOK_SESS_TURNS='3'", "SP_INFLOW_N='1'", "SP_OPENED_24H='2'", "SP_CLOSED='1'", "SP_LANDED='1'", "SP_SOP_RECURRED='1'", "SP_YIELD_REDS='1'", "SP_DWARF_BORN='1'", "SP_RATELIM_5H='0.500'"] {
+    for line in ["SP_CLOSED='1'", "SP_LANDED='1'", "SP_SENT_FAILED='1'", "SP_RATELIM_7D_PCT='20'"] {
         assert!(env.lines().any(|l| l == line), "the rig puts an entry in each window, wanted {line}: {env}");
     }
 
     let tiers = [FIVE, MINUTE, TEN_MINUTES].map(|t| r.run.join("cockpit.tiers").join(format!("{}.env", t.publish.trim_end_matches(".publish"))));
-    let mut files = vec![r.run.join("cockpit.env"), r.run.join("cockpit-history.csv"), r.run.join("tsd").join("slots.jsonl")];
+    let mut files = vec![r.run.join("cockpit.env"), r.run.join("tsd").join("slots.jsonl")];
     files.extend(tiers);
     let long_ago = std::time::UNIX_EPOCH + Duration::from_secs(1_000);
     for f in &files {
@@ -623,16 +563,13 @@ fn only_an_input_moves_a_windowed_value(r: &mut Rig) {
         assert_eq!(published, Vec::<&str>::new(), "idle pass {idle}");
     }
 
-    let history = r.run.join("cockpit-history.csv");
-    let rows = || std::fs::read_to_string(&history).unwrap().lines().count();
-    let had = rows();
     let at = start + 3 * TEN_MIN;
     r.set_clock(at);
     use std::io::Write;
-    std::fs::File::options().append(true).open(&transcript).unwrap().write_all(turn("m-new", at - 5).as_bytes()).unwrap();
-    assert_eq!(pass(r, &mut carried), [t600::PUBLISH], "one new turn");
-    assert_eq!(rows(), had + 1, "one new turn is one history row");
+    std::fs::File::options().append(true).open(&reap).unwrap().write_all(format!("{0} FAILED sp-new branch b survived deletion\n{0} FAILED sp-newer branch c survived deletion\n", tsd::iso_utc(at - 5)).as_bytes()).unwrap();
+    assert_eq!(pass(r, &mut carried), [t600::PUBLISH], "new lines");
+    let env = std::fs::read_to_string(r.run.join("cockpit.env")).unwrap();
+    assert!(env.lines().any(|l| l == "SP_SENT_FAILED='2'"), "the first line left the window: {env}");
     r.set_clock(at + TEN_MIN);
     assert_eq!(pass(r, &mut carried), Vec::<&str>::new(), "the pass after the change is idle again");
-    assert_eq!(rows(), had + 1);
 }

@@ -21,7 +21,7 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["lifecycle/integration", "queue/integration", "runtime/integration", "sim/integration", "spira-config/integration", "spira-otel/integration", "spira-runtime/integration", "testkit/integration", "batcher-cut/integration", "cockpit-collect/integration", "cockpit-ops/integration", "test-registry/integration", "spira-test-id/integration"]
+integration = ["lifecycle/integration", "queue/integration", "runtime/integration", "sim/integration", "spira-config/integration", "spira-otel/integration", "spira-runtime/integration", "testkit/integration", "batcher-cut/integration", "test-registry/integration", "spira-test-id/integration"]
 [dependencies]
 spira-otel = { path = "../../spira-otel" }
 serde_json = { version = "1", features = ["preserve_order"] }
@@ -34,8 +34,6 @@ lifecycle = { path = "../../lifecycle" }
 spira-config = { path = "../../spira-config" }
 batcher-cut = { path = "../../batcher-cut" }
 test-registry = { path = "../../test-registry" }
-cockpit-collect = { path = "../../cockpit-collect" }
-cockpit-ops = { path = "../../cockpit/ops" }
 
 [dev-dependencies]
 spira-test-id = { path = "../../spira-test-id" }

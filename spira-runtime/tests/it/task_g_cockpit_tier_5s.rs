@@ -32,13 +32,13 @@ fn running(r: &TaskRig) {
     }
 }
 
-fn snap(supervised: bool, round: &str) -> Snapshot {
+fn snap(supervised: bool, inflight: &str) -> Snapshot {
     let frag = |kv: &[(&str, &str)]| Fragment { status: FragmentState::Ok, at: 0, killed: false, kv: kv.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() };
     Snapshot {
         supervised,
         unpublished: false,
         read_again_in_ms: None,
-        fragments: [("cockpit.now".to_string(), frag(&[("SP_DWARVES", "0")])), ("cockpit.round".to_string(), frag(&[("SP_ROUND", round)])), ("cockpit.inflight".to_string(), frag(&[("SP_INFLIGHT", "")]))].into(),
+        fragments: [("cockpit.now".to_string(), frag(&[("SP_DWARF_N", "0")])), ("cockpit.inflight".to_string(), frag(&[("SP_INFLIGHT", inflight)]))].into(),
     }
 }
 
@@ -56,7 +56,7 @@ fn t1_the_task_is_registered_boots_and_arms_its_cadence_with_its_three_probes() 
     let row = tasks::all().find(|t| t.name == NAME).unwrap_or_else(|| panic!("{NAME} is not in tasks::all()"));
     assert_eq!(row.stream(), STREAM);
     assert!(row.keys.iter().flat_map(|k| k.iter()).any(|k| *k == CADENCE_KEY), "the cadence is pinned config");
-    assert_eq!(PROBES.iter().map(|p| p.0).collect::<Vec<_>>(), ["cockpit.now", "cockpit.round", "cockpit.inflight", "cockpit.view"]);
+    assert_eq!(PROBES.iter().map(|p| p.0).collect::<Vec<_>>(), ["cockpit.now", "cockpit.inflight", "cockpit.view"]);
     let mut r = TaskRig::new(1, handler().registration()).unwrap();
     let (_, stream, kind) = (row.boot)();
     r.tick(stream, kind).unwrap();
@@ -147,7 +147,7 @@ fn t4_the_module_launches_no_process() {
 fn t5_parity_the_merged_kv_carries_every_fragments_keys() {
     let (_, acts) = decide(&Carry::default(), &snap(true, "r1")).unwrap();
     assert_eq!(acts.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), [PUBLISH]);
-    for kv in ["SP_DWARVES=0", "SP_ROUND=r1", "SP_INFLIGHT="] {
+    for kv in ["SP_DWARF_N=0", "SP_INFLIGHT=r1"] {
         assert!(acts[0].input.contains(kv), "{kv}: {}", acts[0].input);
     }
 }

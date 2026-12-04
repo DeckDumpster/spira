@@ -24,9 +24,6 @@ pub fn keys_at(client: &LcClient, now_ms: u64) -> Kv {
     let by_ref = |r: &str| sections.iter().find(|s| section_ref(s) == r).copied();
 
     let lifecycle = by_ref("Lifecycle/all");
-    if let Some(n) = lifecycle.and_then(|s| number(&s["status"]["landed_24h"]["value"])) {
-        push(&mut out, "SP_LC_LANDED_24H", n);
-    }
     if let Some(n) = lifecycle.and_then(|s| number(&s["status"]["goodput_rate_24h"]["value"])) {
         push(&mut out, "SP_GP_RATE", n);
     }
@@ -197,14 +194,6 @@ mod tests {
         assert_eq!(row(0), [Some("DwarfFleet/pokebot".into()), Some("1".into()), Some("12".into()), Some("fresh".into())]);
         assert_eq!(row(1), [Some("Lifecycle/all".into()), Some("-".into()), Some("40".into()), Some("fresh".into())], "a fresh section with no distance function declares none");
         assert_eq!(row(2), [Some("Alarms/all".into()), Some("1".into()), None, Some("stale".into())], "an unpublished section has no age, and is an open gap at the engine's distance for it");
-    }
-
-    #[test_id(tg0s58a)]
-    #[test]
-    fn landed_in_24h_is_the_lifecycle_sections_windowed_count() {
-        assert_eq!(keys(&snapshot())["SP_LC_LANDED_24H"], "80");
-        let warming = snapshot().replace(r#"{"value":80.0,"window":"24h"}"#, r#""WarmingUp""#);
-        assert!(!keys(&warming).contains_key("SP_LC_LANDED_24H"), "a window still warming up is not a count");
     }
 
     #[test_id(tuqoky1)]

@@ -42,8 +42,8 @@ fn snap(live: u32) -> Snapshot {
         read_again_in_ms: None,
         fragments: [
             ("cockpit.slots".to_string(), frag(vec![("SP_SLOTS_LIVE".into(), live.to_string()), ("SP_SLOTS_CEILING".into(), "4".into())])),
-            ("cockpit.reachable".to_string(), frag(vec![("SP_REACHABLE".into(), "0".into())])),
-            ("cockpit.tsd".to_string(), frag(vec![("SP_TSD_WHERE".into(), "-".into())])),
+            ("cockpit.well".to_string(), frag(vec![("SP_POISON".into(), "0".into())])),
+            ("cockpit.strands".to_string(), frag(vec![("SP_STRAND_GHOST".into(), "0".into())])),
         ]
         .into(),
     }
@@ -73,7 +73,7 @@ fn every_registry_probe_runs_in_exactly_one_tier() {
     use spira_runtime::tasks::g::cockpit::{self, registry_name};
     use spira_runtime::tasks::g::{cockpit_tier_5s as t5, cockpit_tier_600s as t600};
     let registry = dispatched_probes();
-    assert_eq!(registry.len(), 24, "the dispatch lists {registry:?}");
+    assert_eq!(registry.len(), 13, "the dispatch lists {registry:?}");
     let tiers: [Tier; 3] = [(t5::NAME, t5::PROBES, t5::OBSERVE_DEADLINE_MS), (NAME, PROBES, OBSERVE_DEADLINE_MS), (t600::NAME, t600::PROBES, t600::OBSERVE_DEADLINE_MS)];
     for name in &registry {
         let homes: Vec<&str> = tiers.iter().filter(|(_, probes, _)| probes.iter().any(|p| registry_name(p.0) == *name)).map(|t| t.0).collect();
@@ -93,7 +93,7 @@ fn t1_the_task_is_registered_boots_and_arms_its_cadence_with_its_registry_probes
     let row = tasks::all().find(|t| t.name == NAME).unwrap_or_else(|| panic!("{NAME} is not in tasks::all()"));
     assert_eq!(row.stream(), STREAM);
     assert!(row.keys.iter().flat_map(|k| k.iter()).any(|k| *k == CADENCE_KEY), "the cadence is pinned config");
-    assert_eq!(PROBES.iter().map(|p| p.0).collect::<Vec<_>>(), ["cockpit.slots", "cockpit.reachable", "cockpit.tsd", "cockpit.admission", "cockpit.well", "cockpit.repo_labels", "cockpit.strands", "cockpit.ratelim", "cockpit.core", "cockpit.queue", "cockpit.mail", "cockpit.goodput", "cockpit.view_slow"]);
+    assert_eq!(PROBES.iter().map(|p| p.0).collect::<Vec<_>>(), ["cockpit.slots", "cockpit.well", "cockpit.repo_labels", "cockpit.strands", "cockpit.ratelim", "cockpit.goodput", "cockpit.view_slow"]);
     let mut r = TaskRig::new(1, handler().registration()).unwrap();
     let (_, stream, kind) = (row.boot)();
     r.tick(stream, kind).unwrap();
@@ -121,11 +121,11 @@ fn t3_fragment_states_move_as_the_5s_tier_and_stale_before_ok_is_refused_naming_
 
 #[test_id(t16rjkt)]
 #[test]
-fn t3_an_overrunning_reachable_probe_is_recorded_as_skipped_not_stacked() {
+fn t3_an_overrunning_well_probe_is_recorded_as_skipped_not_stacked() {
     let mut s = snap(0);
-    s.fragments.get_mut("cockpit.reachable").unwrap().status = FragmentState::Timeout;
+    s.fragments.get_mut("cockpit.well").unwrap().status = FragmentState::Timeout;
     let (next, _) = decide(&Carry::default(), &s).unwrap();
-    assert_eq!(next.fragments["cockpit.reachable"].status, FragmentState::Timeout);
+    assert_eq!(next.fragments["cockpit.well"].status, FragmentState::Timeout);
     let back: Carry = serde_json::from_str(&serde_json::to_string(&next).unwrap()).unwrap();
     assert_eq!(back, next, "the carry read is the carry recorded");
 }
@@ -153,10 +153,10 @@ fn t4_the_module_launches_no_process() {
 
 #[test_id(tcevy1j)]
 #[test]
-fn t5_parity_the_slots_reachable_and_tsd_keys_reach_the_merged_kv() {
+fn t5_parity_the_slots_well_and_strands_keys_reach_the_merged_kv() {
     let (_, acts) = decide(&Carry::default(), &snap(2)).unwrap();
     let publish = acts.iter().find(|a| a.name == PUBLISH).expect("a first snapshot is published");
-    for kv in ["SP_SLOTS_LIVE=2", "SP_SLOTS_CEILING=4", "SP_REACHABLE=0", "SP_TSD_WHERE=-"] {
+    for kv in ["SP_SLOTS_LIVE=2", "SP_SLOTS_CEILING=4", "SP_POISON=0", "SP_STRAND_GHOST=0"] {
         assert!(publish.input.contains(kv), "{kv}: {}", publish.input);
     }
 }
@@ -195,14 +195,14 @@ fn a_boot_does_not_refresh_a_snapshot_no_newer_than_the_last_read() {
 
 fn aged(rows: &[(&str, &str)], at: u64) -> Snapshot {
     let mut s = snap(0);
-    let f = s.fragments.get_mut("cockpit.reachable").unwrap();
+    let f = s.fragments.get_mut("cockpit.well").unwrap();
     f.at = at;
     f.kv.extend(rows.iter().map(|(k, v)| (k.to_string(), v.to_string())));
     s
 }
 
-fn age_rows(minutes: &str, mail_age: &str) -> Vec<(&'static str, String)> {
-    vec![("SP_INFLOW0", format!("{minutes}   task a")), ("SP_EVENT0", format!("{minutes}   ev a")), ("SP_MAIL0", format!("{mail_age}|READ|hi")), ("SP_INFLOW0_REPO", "r".into())]
+fn age_rows(awaiting: &str, ratelim: &str) -> Vec<(&'static str, String)> {
+    vec![("SP_AWAITING_AGE", awaiting.into()), ("SP_RATELIM_AGE", ratelim.into()), ("SP_POISON", "1".into()), ("SP_STRAND_OTHER", "none".into())]
 }
 
 fn second_pass(first: Vec<(&'static str, String)>, second: Vec<(&'static str, String)>) -> (TaskRig, usize, usize) {
@@ -225,12 +225,12 @@ fn a_pass_over_the_same_rows_read_later_commits_no_turn_and_asks_for_no_publish(
 
 #[test_id(t9k2q4w)]
 #[test]
-fn a_changed_title_a_new_row_a_read_flip_or_a_repo_change_publishes_journalled() {
-    let base = || age_rows("4m", "20218");
+fn a_changed_age_count_or_note_or_a_new_key_publishes_journalled() {
+    let base = || age_rows("1800000000", "1800000100");
     let edit = |k: &str, v: &str| -> Vec<(&'static str, String)> { base().into_iter().map(|(rk, rv)| if rk == k { (rk, v.to_string()) } else { (rk, rv) }).collect() };
     let mut added = base();
-    added.push(("SP_INFLOW1", "4m   task b".into()));
-    let cases = [edit("SP_INFLOW0", "4m   task Z"), edit("SP_EVENT0", "4m   ev Z"), edit("SP_MAIL0", "20218|UNREAD|hi"), edit("SP_INFLOW0_REPO", "other"), added];
+    added.push(("SP_REPO_UNMAPPED", "1".into()));
+    let cases = [edit("SP_AWAITING_AGE", "1800000060"), edit("SP_RATELIM_AGE", "1800000200"), edit("SP_POISON", "2"), edit("SP_STRAND_OTHER", "a=1"), added];
     for second in cases {
         let (r, turns, asked) = second_pass(base(), second.clone());
         assert!(r.trace().len() > turns, "{second:?} committed no turn");

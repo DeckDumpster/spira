@@ -55,18 +55,14 @@ fn cmd_probe(name: Option<&str>) -> i32 {
             return 1;
         }
     };
-    let answered = match name {
-        "drift" => Some(probes::drift_keys_one_shot()),
-        _ => probes::run(name, &pcfg),
-    };
-    match answered {
+    match probes::run(name, &pcfg) {
         Some(kv) => {
             print!("{}", probes::render(&kv));
             0
         }
         None => {
             eprintln!(
-                "usage: cockpit-collect probe [now|core|core_detail|unsent|strands|sops|ratelim|reachable|well|repo_labels|livelock|dup_refs|statute|drift|mail|czar_triggers|hel|goodput|queue|slots|admission|tsd]"
+                "usage: cockpit-collect probe [now|slots|inflight|core_detail|unsent|well|repo_labels|strands|ratelim|goodput|dup_refs|czar_triggers|hel]"
             );
             1
         }

@@ -1,5 +1,5 @@
 # The registry's flip path as an operator meets it; `sim run test-registry-flip`. The world scripts
-# the attribution's verdict and the pane is drawn by the cockpit collector, not `lc-view`. The hold
+# the attribution's verdict. The hold
 # is two hours, not the registry's seven days, so the walk costs seconds.
 driver = "loop"
 goal = "sp-tr02:LANDED"
