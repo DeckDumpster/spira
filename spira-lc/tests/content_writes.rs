@@ -1452,6 +1452,9 @@ fn work_done_on_a_review_replaces_the_followups_body_and_notes_its_open_line_in_
     assert_eq!(description_of(&lc, &r.dependent).trim_end(), format!("Drafted by Skuld: {}\n\nthe drafted body", r.request));
     assert_eq!(lc.shows(&r.dependent).matches(OPEN_LINE).count(), 1);
     assert!(state_of(&lc, &r.request).contains("DONE"), "{}", state_of(&lc, &r.request));
+    let request_row: serde_json::Value = serde_json::from_str(&lc.shows(&r.request)).unwrap();
+    let request_row = request_row.as_array().map_or(&request_row, |a| &a[0]);
+    assert_eq!(request_row["metadata"][::bead::draft_key(::bead::DraftMark::Filed, DEP_TITLE)].as_str(), Some(r.dependent.as_str()), "{request_row}");
 
     let head = format!("### Draft: {DEP_TITLE}");
     let notes_of = |id: &str| {

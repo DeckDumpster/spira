@@ -41,6 +41,7 @@ fn main() {
         "amend" => cmd_amend(&home, &rest),
         "label" => cmd_label(&home, &rest),
         "drop" => cmd_drop(&rest),
+        "decline-draft" => cmd_decline_draft(&rest),
         "contract" => cmd_contract(&home),
         "lint" => cmd_lint(&home, &rest),
         "event" => cmd_event(&rest),
@@ -65,7 +66,7 @@ fn main() {
         },
         _ => {
             eprintln!(
-                "usage: bead.sh file \"<title>\" --for <persona> --repo <name> [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--contract-fix] [--depends-on <id>]... [--json]\n       bead.sh file \"<title>\" --kind <kind> [--repo <name>] [--part N (proposal)] [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--json]\n       --submitted --tip <sha> files the item SUBMITTED at <sha> and creates refs/heads/spira/<id> there in the repo checkout\n       bead.sh pilgrimage <design-file> --repo <name> --after <build-id>... [--priority N]\n       bead.sh amend <id> [--note \"<text>\"] [--priority N] [--body-file F --replace | --append-body F] [--express]\n       bead.sh amend <id> --live --note \"<text>\" | --append-body F [--ack-within <dur>]\n       bead.sh amend <id> --ack <amend-id> --accept | --decline \"<why>\"\n       bead.sh amend --enforce <amend-id>\n       bead.sh label add|remove <id> <label>\n       bead.sh drop <id> --reason <text>\n       bead.sh dep add <id> <depends-on-id> [--type <type>]\n       bead.sh dep remove <id> <depends-on-id>\n       bead.sh lint [--all|<id>...]\n       bead.sh contract\n       bead event <kind> <target|-> <title> [detail]"
+                "usage: bead.sh file \"<title>\" --for <persona> --repo <name> [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--contract-fix] [--depends-on <id>]... [--json]\n       bead.sh file \"<title>\" --kind <kind> [--repo <name>] [--part N (proposal)] [--priority N] [--body-file F] [--express] [--submitted --tip <sha>] [--json]\n       --submitted --tip <sha> files the item SUBMITTED at <sha> and creates refs/heads/spira/<id> there in the repo checkout\n       bead.sh pilgrimage <design-file> --repo <name> --after <build-id>... [--priority N]\n       bead.sh amend <id> [--note \"<text>\"] [--priority N] [--body-file F --replace | --append-body F] [--express]\n       bead.sh amend <id> --live --note \"<text>\" | --append-body F [--ack-within <dur>]\n       bead.sh amend <id> --ack <amend-id> --accept | --decline \"<why>\"\n       bead.sh amend --enforce <amend-id>\n       bead.sh label add|remove <id> <label>\n       bead.sh drop <id> --reason <text>\n       bead.sh decline-draft --request <id> --title \"<draft title>\" --reason \"<why>\"   (exit 0 recorded, 2 refused)\n       bead.sh dep add <id> <depends-on-id> [--type <type>]\n       bead.sh dep remove <id> <depends-on-id>\n       bead.sh lint [--all|<id>...]\n       bead.sh contract\n       bead event <kind> <target|-> <title> [detail]"
             );
             2
         }
@@ -318,6 +319,11 @@ fn door_create_writes(id_text: &mut Option<String>, args: &[String], body: Optio
         eprintln!("bead: file: created, but could not read its id to create its lifecycle row or mark it express; `spira-lc create-bead <id> --ready` creates the row, `bead.sh amend <id> --express` marks it");
         return 0;
     };
+    if let (Some(request), Some(title)) = (drafted_by, title) {
+        if let Err(why) = record_filed(request, title, &new_id) {
+            say_unrecorded(&new_id, title, request, &why);
+        }
+    }
     let mut rc = 0;
     if title.is_some() {
         match submitted {
@@ -368,6 +374,20 @@ fn door_create_writes(id_text: &mut Option<String>, args: &[String], body: Optio
         promote_row.then_some(&mut promote as &mut dyn FnMut()),
     );
     rc
+}
+
+/// Records on `request`'s row that the draft titled `title` became `item`.
+fn record_filed(request: &str, title: &str, item: &str) -> Result<(), String> {
+    set_request_metadata(request, &bead::draft_key(bead::DraftMark::Filed, title), item)
+}
+
+fn set_request_metadata(request: &str, key: &str, value: &str) -> Result<(), String> {
+    let (code, _) = put_capture(&["update", request, "--set-metadata", &format!("{key}={value}")], None);
+    if code == 0 { Ok(()) } else { Err(format!("the content door exited {code}")) }
+}
+
+fn say_unrecorded(item: &str, title: &str, request: &str, why: &str) {
+    complain(&format!("bead: {item} filed, but draft \"{title}\" was not recorded on {request}: {why}; record it with: bead.sh amend {item} --replace --drafted-by {request} --body-file <the same body>"));
 }
 
 use bead::filing::CANNOT_TELL;
@@ -1373,6 +1393,7 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
         return 2;
     }
 
+    let mut drafted: Option<(String, String)> = None;
     if replace && is_concierge() {
         let (_, shown) = door(&s(&["show", &id, "--json"]));
         let labels = parse_show_row(&shown).map(|r| r.labels).unwrap_or_default();
@@ -1383,8 +1404,9 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
         if skuld_bound {
             let body = body_file.as_deref().map(|f| std::fs::read_to_string(f).unwrap_or_default()).unwrap_or_default();
             let title = bead::parse_title(&shown).unwrap_or_default();
-            if let Err(rc) = skuld_gate("amend", &title, &body, drafted_by.as_deref()) {
-                return rc;
+            match skuld_gate("amend", &title, &body, drafted_by.as_deref()) {
+                Ok((request, _)) => drafted = Some((request, title)),
+                Err(rc) => return rc,
             }
         }
     } else if drafted_by.is_some() {
@@ -1513,7 +1535,13 @@ fn cmd_amend(home: &str, args: &[String]) -> i32 {
                 }
             }
         };
-        rc |= put(&["update", &id, "--body-file", "-", bead::claimdesc::FORCE_FLAG, "bead.sh amend"], Some(&new_body));
+        let replaced = put(&["update", &id, "--body-file", "-", bead::claimdesc::FORCE_FLAG, "bead.sh amend"], Some(&new_body));
+        rc |= replaced;
+        if let (0, Some((request, title))) = (replaced, &drafted) {
+            if let Err(why) = record_filed(request, title, &id) {
+                say_unrecorded(&id, title, request, &why);
+            }
+        }
         let (text, plain) = if append_file.is_some() { ("Description appended.", "description appended") } else { ("Description updated.", "description updated") };
         bead::claimdesc::append_change(&mut changed, text);
         applied.push(plain.into());
@@ -2120,6 +2148,64 @@ fn mirror_repo(verb: &str, id: &str, repo: &str) -> Result<(), i32> {
             Err(1)
         }
     }
+}
+
+/// Records that Skuld's draft `--title` on `--request` is declined, with the reason.
+fn cmd_decline_draft(args: &[String]) -> i32 {
+    let usage = "usage: bead.sh decline-draft --request <id> --title \"<draft title>\" --reason \"<why>\"   (exit 0 recorded, 2 refused)";
+    let (mut request, mut title, mut reason) = (None, None, None);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "-h" | "--help" => {
+                println!("{usage}");
+                return 0;
+            }
+            "--request" => request = it.next().cloned(),
+            "--title" => title = it.next().cloned(),
+            "--reason" => reason = it.next().cloned(),
+            x if !x.starts_with('-') => {
+                let flag = if request.is_none() { "--request" } else if title.is_none() { "--title" } else { "--reason" };
+                complain(&format!("bead: decline-draft: bare word {x:?}; name it with {flag}\n{usage}"));
+                return 2;
+            }
+            x => {
+                complain(&format!("bead: decline-draft: unknown flag {x}\n{usage}"));
+                return 2;
+            }
+        }
+    }
+    let (Some(request), Some(title)) = (request, title) else {
+        complain(&format!("bead: decline-draft: --request and --title are required\n{usage}"));
+        return 2;
+    };
+    let Some(reason) = reason.map(|r| r.trim().to_string()).filter(|r| !r.is_empty()) else {
+        complain(&format!("bead: decline-draft: --reason is required and may not be blank: say why the draft is not filed\n{usage}"));
+        return 2;
+    };
+    let Some(row) = shown_row(&request) else {
+        complain(&format!("bead: decline-draft: {request}: no such bead"));
+        return 2;
+    };
+    if bead::draft_body(&row.notes, &title).is_none() {
+        complain(&format!("bead: decline-draft: {request} holds no `### Draft: {}` ({})", title.trim(), bead::draft_titles_held(&row.notes)));
+        return 2;
+    }
+    let held = bead::draft_dispositions(&row.notes, &row.metadata);
+    if let Some((_, bead::Disposition::Filed(item))) = held.iter().find(|(t, _)| t == title.trim()) {
+        complain(&format!("bead: decline-draft: draft \"{}\" is already filed as {item}", title.trim()));
+        return 2;
+    }
+    let title = title.trim();
+    if let Err(why) = set_request_metadata(&request, &bead::draft_key(bead::DraftMark::Declined, title), &reason) {
+        complain(&format!("bead: decline-draft: not recorded on {request}: {why}"));
+        return 1;
+    }
+    let rc = put_note(&request, &format!("Draft declined: \"{title}\" — {reason}"));
+    if rc != 0 {
+        complain(&format!("bead: decline-draft: recorded on {request}, but its note was not written"));
+    }
+    rc
 }
 
 const DROPPED_LABEL: &str = "spira-dropped";
@@ -2762,6 +2848,77 @@ mod tests {
             let flag = create.iter().position(|a| a == "--external-ref").map(|i| create[i + 1].as_str());
             assert_eq!(flag, carried, "{held}: {create:?}");
         }
+    }
+
+    const DRAFT_REQUEST: &str = r####"[{"id":"sp-req","labels":["spira","draft"],"notes":"### Draft: T\n\n## Build\nthe thing"}]"####;
+
+    fn filed_key() -> String {
+        bead::draft_key(bead::DraftMark::Filed, "T")
+    }
+
+    #[test_id(tjliy7i)]
+    #[test]
+    fn a_drafted_filing_records_the_item_on_its_request() {
+        let dir = testkit::TempDir::new("bead-file-drafted-record");
+        let d = install(vec![("content show sp-req", 0, DRAFT_REQUEST), ("content create", 0, "sp-new\n")]);
+        assert_eq!(file_as(dir.path(), Some("1"), &["--drafted-by", "sp-req"]), 0);
+        assert!(sent(&d).contains(&argv(&["content", "update", "sp-req", "--set-metadata", &format!("{}=sp-new", filed_key())])), "{:?}", sent(&d));
+    }
+
+    #[test_id(td8j9zq)]
+    #[test]
+    fn a_drafted_filing_whose_record_fails_still_files_and_says_how_to_record_it() {
+        let dir = testkit::TempDir::new("bead-file-drafted-record-fails");
+        let d = install(vec![("content show sp-req", 0, DRAFT_REQUEST), ("content create", 0, "sp-new\n"), ("content update sp-req", 5, "busy\n")]);
+        assert_eq!(file_as(dir.path(), Some("1"), &["--drafted-by", "sp-req"]), 0);
+        assert!(sent(&d).iter().any(|a| a[1] == "create"));
+        let said = said();
+        assert!(said.contains("bead: sp-new filed, but draft \"T\" was not recorded on sp-req: ") && said.contains("record it with: bead.sh amend sp-new --replace --drafted-by sp-req --body-file"), "{said}");
+    }
+
+    #[test_id(touwxyu)]
+    #[test]
+    fn an_amend_replace_from_a_draft_records_the_item_on_its_request() {
+        let dir = testkit::TempDir::new("bead-amend-drafted-record");
+        let spira_home = testkit::manifest_dir().join("../spira").to_string_lossy().into_owned();
+        let toml = spira_config::process::fixture_toml(dir.path(), &[]);
+        let _env = testkit::env(&[("SPIRA_TOML", Some(&toml.to_string_lossy())), ("SPIRA_HOME", Some(&spira_home)), ("SPIRA_CONCIERGE", Some("1")), ("SPIRA_RUNES_DIR", Some(&format!("{spira_home}/runes")))]);
+        let body = dir.path().join("body.md");
+        std::fs::write(&body, "## Build\nthe thing").unwrap();
+        let item = r#"[{"id":"sp-f","title":"T","issue_type":"task","description":"old","labels":["spira","plan","repo:r"]}]"#;
+        let d = install(vec![("content show sp-req", 0, DRAFT_REQUEST), ("content show sp-f", 0, item)]);
+        let rc = spira_config::process::with_fresh(|| cmd_amend(&spira_home, &argv(&["sp-f", "--replace", "--drafted-by", "sp-req", "--body-file", &body.to_string_lossy()]))).expect("the fixture resolves");
+        assert_eq!(rc, 0, "{:?}", sent(&d));
+        assert!(sent(&d).contains(&argv(&["content", "update", "sp-req", "--set-metadata", &format!("{}=sp-f", filed_key())])), "{:?}", sent(&d));
+    }
+
+    #[test_id(tiovf8h)]
+    #[test]
+    fn a_declined_draft_is_recorded_with_its_reason_and_a_blank_reason_is_refused() {
+        let declined = format!("content update sp-req --set-metadata {}=dup of sp-x", bead::draft_key(bead::DraftMark::Declined, "T"));
+        let d = install(vec![("content show sp-req", 0, DRAFT_REQUEST)]);
+        assert_eq!(cmd_decline_draft(&argv(&["--request", "sp-req", "--title", "T", "--reason", "dup of sp-x"])), 0);
+        let all = sent(&d);
+        assert!(all.iter().any(|a| a.join(" ") == declined), "{all:?}");
+        let note = writes(&d).into_iter().find(|(a, _)| a[1] == "note").expect("the note");
+        assert_eq!(note.1.as_deref(), Some("Draft declined: \"T\" — dup of sp-x"));
+
+        let d = install(vec![("content show sp-req", 0, DRAFT_REQUEST)]);
+        assert_eq!(cmd_decline_draft(&argv(&["--request", "sp-req", "--title", "T", "--reason", ""])), 2);
+        assert_eq!(cmd_decline_draft(&argv(&["--request", "sp-req", "--title", "T", "--reason", "  "])), 2);
+        assert_eq!(cmd_decline_draft(&argv(&["--request", "sp-req", "--title", "T"])), 2);
+        assert_eq!(cmd_decline_draft(&argv(&["sp-req", "--title", "T", "--reason", "x"])), 2);
+        assert!(said().contains("name it with --request"), "{}", said());
+        assert_eq!(cmd_decline_draft(&argv(&["--request", "sp-req", "--title", "Nope", "--reason", "x"])), 2);
+        assert!(said().contains("the notes carry drafts titled \"T\""), "{}", said());
+        assert!(writes(&d).is_empty(), "{:?}", sent(&d));
+
+        let filed = format!(r####"[{{"id":"sp-req","labels":["spira"],"notes":"### Draft: T\n\nbody","metadata":{{"{}":"sp-new"}}}}]"####, filed_key());
+        let filed: &'static str = Box::leak(filed.into_boxed_str());
+        let d = install(vec![("content show sp-req", 0, filed)]);
+        assert_eq!(cmd_decline_draft(&argv(&["--request", "sp-req", "--title", "T", "--reason", "x"])), 2);
+        assert!(said().contains("sp-new"), "{}", said());
+        assert!(writes(&d).is_empty());
     }
 
     #[test_id(t8xk4h4)]
