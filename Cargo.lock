@@ -671,6 +671,7 @@ version = "0.1.0"
 dependencies = [
  "incident",
  "libc",
+ "rebase-stale",
  "runtime",
  "serde",
  "serde_json",

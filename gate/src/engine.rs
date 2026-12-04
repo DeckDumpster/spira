@@ -10,6 +10,7 @@ use spira_config::ejection;
 use crate::machine::{self, GateState, Run};
 use crate::parse::{self, Attribution};
 use crate::ports::{Ctx, Merge, World};
+use rebase_stale::merge_into;
 use crate::stall;
 use crate::stopped::Stopped;
 use crate::tier::{self, Tier};
@@ -474,31 +475,68 @@ impl<'w, W: World> Trial<'w, W> {
                 "gate: the ref '{base}' that {name} lands on does not resolve to a commit — refusing to guess a base\ngate: give it a `base` column in {map}"));
         };
         let range = format!("{base_rev}...{br}");
-        let files = match w.diff_names(&repo, &range) {
+        let mut files = match w.diff_names(&repo, &range) {
             Ok(f) => f,
             Err(out) => {
                 return v(NOVERDICT, "no-diff", format!(
                     "gate: cannot diff {base}...{br} in {name} — one of them does not resolve in this checkout\n{out}"))
             }
         };
-        let status_list = w.diff_name_status(&repo, &range);
+        let mut status_list = w.diff_name_status(&repo, &range);
         let ejected = self.ejected(&ctx);
 
-        // THE MERGE (DESIGN.md "The merge"): what would land is what is judged.
+        // THE MERGE (DESIGN.md "The merge"): what would land is what is judged. A conflict is
+        // settled by the round's own resolver and the resolution is judged; the branch is not moved.
+        let mut resolved_tip: Option<String> = None;
         let merged_tree = match w.merge_tree(&repo, &base_rev, &br) {
             Merge::Clean(t) => t,
             Merge::Conflict(paths) => {
                 let list: String = paths
                     .iter()
                     .fold(String::new(), |acc, p| acc + "gate:   " + p + "\n");
-                return v(FAIL, "no-rebase", format!(
-                    "gate: {br} does not merge onto {base} — the branch's own defect; nothing about the work is judged.\n{list}gate: rebase it onto {base}."));
+                let id = if self.s.bead.is_empty() { br.as_str() } else { self.s.bead.as_str() };
+                let tip = if self.s.branch_tip == "-" { br.as_str() } else { self.s.branch_tip.as_str() };
+                let run = PathBuf::from(&self.s.run);
+                let scratch = run.join("worktree").join(format!(".gate-resolve-{name}-{}", w.pid()));
+                let target = run.join("gate-resolve.target");
+                let job = crate::ports::Conflict { id, branch_tip: tip, base_rev: &base_rev, base_label: &base, scratch: &scratch, target: &target };
+                match w.resolve_conflict(&repo, &job) {
+                    Ok(merge_into::Outcome::Resolved(r)) => {
+                        for f in &r.files {
+                            w.eprint(&merge_into::proof_note(id, &base, f));
+                        }
+                        w.eprint(&format!("gate: {br} conflicted with {base}; resolved by the round's rules onto {base_rev} and judged as {}", r.tip));
+                        let range = format!("{base_rev}...{}", r.tip);
+                        match w.diff_names(&repo, &range) {
+                            Ok(f) => files = f,
+                            Err(out) => {
+                                return v(NOVERDICT, "no-diff", format!("gate: cannot diff {base}...{} in {name}\n{out}", r.tip));
+                            }
+                        }
+                        status_list = w.diff_name_status(&repo, &range);
+                        let Some(tree) = w.rev_parse(&repo, &format!("{}^{{tree}}", r.tip)).filter(|t| !t.is_empty()) else {
+                            return v(NOVERDICT, "merge-failed", format!("gate: cannot read the tree of the resolution of {br} onto {base} in {name} — refusing to judge the branch alone."));
+                        };
+                        resolved_tip = Some(r.tip);
+                        tree
+                    }
+                    Ok(merge_into::Outcome::Unresolved(unresolved)) => {
+                        let note = merge_into::unresolved_note(id, &base, &unresolved);
+                        return v(FAIL, "no-rebase", format!(
+                            "{note}\ngate: {br} does not merge onto {base}, and the round's rules cannot settle it — the branch's own defect; nothing about the work is judged.\n{list}gate: rebase it onto {base}."));
+                    }
+                    Err(e) => {
+                        return v(NOVERDICT, "merge-failed", format!("gate: cannot resolve the conflict of {br} with {base} in {name} — the resolver did not run, so this is the harness, not the branch.\n{e}"));
+                    }
+                }
             }
             Merge::Failed(e) => {
                 return v(NOVERDICT, "merge-failed", format!("gate: cannot merge {br} onto {base} in {name} to judge it — refusing to judge the branch alone.\n{e}"));
             }
         };
-        let (rev, label) = if w.is_ancestor(&repo, &base_rev, &br) {
+        let (rev, label) = if let Some(tip) = resolved_tip.clone() {
+            (tip.clone(), tip)
+        } else if w.is_ancestor(&repo, &base_rev, &br) {
             (br.clone(), br.clone())
         } else {
             match w.commit_merge(&repo, &merged_tree, &base_rev, &br) {
@@ -543,7 +581,7 @@ impl<'w, W: World> Trial<'w, W> {
                 "gate: skew is not on PATH — refusing to land unchecked".to_string(),
             );
         };
-        let (skew_rc, skew_out) = w.skew_foreign(&skew, &repo, &base_rev, &br);
+        let (skew_rc, skew_out) = w.skew_foreign(&skew, &repo, &base_rev, resolved_tip.as_deref().unwrap_or(&br));
         if skew_rc == 3 {
             return v(NOVERDICT, "skew-init-fault", format!(
                 "gate: skew could not initialize — conf.sh or the database may be unavailable.\ngate: the foreign-harness check did not run; this is a machinery fault, not a branch fault.\n{skew_out}"));

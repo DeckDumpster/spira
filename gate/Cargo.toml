@@ -16,7 +16,7 @@ test = false
 test-bins = ["testenv", "gate"]
 
 [features]
-integration = ["incident/integration", "runtime/integration", "spira-pub/integration", "spira-config/integration", "spira-desired-state/integration", "spira-otel/integration", "strand/integration", "system-paths/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration"]
+integration = ["incident/integration", "runtime/integration", "spira-pub/integration", "spira-config/integration", "spira-desired-state/integration", "spira-otel/integration", "strand/integration", "system-paths/integration", "testkit/integration", "tsd/integration", "spira-test-id/integration", "rebase-stale/integration"]
 [dependencies]
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
@@ -31,6 +31,7 @@ spira-desired-state = { path = "../desired-state" }
 incident = { path = "../incident" }
 system-paths = { path = "../system-paths" }
 runtime = { path = "../runtime" }
+rebase-stale = { path = "../rebase-stale" }
 
 [dev-dependencies]
 spira-test-id = { path = "../spira-test-id" }
@@ -55,4 +56,9 @@ required-features = ["integration"]
 [[test]]
 name = "check_crates"
 path = "tests/check_crates.rs"
+required-features = ["integration"]
+
+[[test]]
+name = "resolve_real"
+path = "tests/resolve_real.rs"
 required-features = ["integration"]

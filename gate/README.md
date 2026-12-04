@@ -151,7 +151,10 @@ state it died in with a growing `age_s`.
    base trial against a newer base would charge the branch with a red that the base it was merged onto
    shares.
 2. Merge. The branch is merged onto the pinned commit without touching a worktree. A conflict is
-   `FAIL reason=no-rebase` naming the conflicting paths. When the landing ref is an ancestor of the branch the
+   settled by the round's resolver (`rebase_stale::merge_into`, standard rules) in a scratch worktree and the
+   resolution commit is judged: its tip is the revision under test, no branch moves, and the output carries a
+   proof note per resolved file. Only a conflict the rules cannot settle is `FAIL reason=no-rebase`, quoting the
+   hunks and naming the paths; a resolver that cannot run is `NO_VERDICT merge-failed`. When the landing ref is an ancestor of the branch the
    revision under test is the branch itself; otherwise it is an unreferenced merge commit made with a fixed
    identity and date, so the same pair of commits always yields the same commit id.
 3. Cheap checks. Every changed shell file must parse as it would land, the merged tree must not hold bead
@@ -369,7 +372,7 @@ never sees an unexplained failure. The common reasons:
 
 | Reason | Verdict | Trigger and what clears it |
 |---|---|---|
-| `no-rebase` | FAIL | The branch conflicts with the landing ref. Rebase the branch. |
+| `no-rebase` | FAIL | The branch conflicts with the landing ref and the round's rules cannot settle it. Rebase the branch. |
 | `syntax`, `beads-data`, `foreign-harness`, `phantom-bead-id` | FAIL | A cheap diff check refused. Fix the named file or commit. |
 | `gate-definition` / `base-gate-definition` | FAIL / BASE_FAIL | The definition does not parse, has no step, was deleted by the branch, or names a `bash` file its tree does not carry. FAIL when the landing ref's own definition is sound: fix it on the branch. BASE_FAIL when the landing ref's is broken too. |
 | `branch-red` | FAIL | A fence or test is red on the merged tree and not on the landing ref, or a flip was held back by the cap. |

@@ -1,5 +1,6 @@
 //! gate — the certification gate (DESIGN.md). The branch is judged merged onto its landing
-//! ref; a branch that does not merge is red (FAIL reason=no-rebase), never NO_VERDICT.
+//! ref; a conflict is resolved by the round's rules and judged, and only an unresolvable one is
+//! red (FAIL reason=no-rebase), never NO_VERDICT.
 
 #[cfg(test)]
 #[macro_use]
