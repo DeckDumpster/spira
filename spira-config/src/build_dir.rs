@@ -194,6 +194,9 @@ impl Lease {
     fn drop_workspace_units(&self, report: Option<&CleanReport>) -> bool {
         let mut names: std::collections::BTreeSet<String> = report.into_iter().flat_map(|r| &r.acts).flat_map(|a| a.crates.iter().cloned()).collect();
         names.extend(member_names(Path::new(&self.holder.tree)));
+        if names.is_empty() {
+            return false;
+        }
         let mut all = fingerprint_dirs(&self.dir).into_iter().filter(|d| names.iter().any(|n| is_unit_of(d, n))).all(|d| std::fs::remove_dir_all(d).is_ok());
         for f in [BUILT_RECORD, BUILT_STAMP] {
             all &= std::fs::remove_file(self.dir.join(f)).is_ok() || !self.dir.join(f).exists();
@@ -1626,8 +1629,8 @@ pub const PANEL_CLEAN_GB_BY_MODE: &str = "sum by (mode) (sum_over_time(build_dir
 
 /// Leases per day, by repository and the state each started in.
 pub const PANEL_LEASES_BY_REPO_STATE: &str = "sum by (repo, state) (sum_over_time(build_dir_lease[1d]))";
-/// Leases per day that started on a wiped folder, by repository, cause and the clean's inputs.
-pub const PANEL_WIPES_BY_CAUSE: &str = "sum by (repo, cause, inputs) (sum_over_time(build_dir_lease{state=\"wiped\"}[1d]))";
+/// Leases per day that started on a wiped folder or after a failed clean, by repository, cause and the clean's inputs.
+pub const PANEL_WIPES_BY_CAUSE: &str = "sum by (repo, cause, inputs) (sum_over_time(build_dir_lease{state=~\"wiped|clean-failed\"}[1d]))";
 /// The median of cargo's time for the lease's first unit-test or release build, by repository.
 pub const PANEL_FIRST_BUILD_BY_REPO: &str = "max by (repo) (quantile_over_time(0.5, build_dir_first_build_seconds[1d]))";
 
@@ -2515,6 +2518,19 @@ mod tests {
         set_readonly(false);
         assert_eq!(l.report("sp-a").state, LeaseState::Wiped { cause: "workspace-units-unremovable".into(), inputs: Vec::new() });
         assert!(!l.dir().join("debug/deps/libdep.rlib").exists());
+    }
+
+    #[test_id(tv6wi0x)]
+    #[test]
+    fn a_clean_failed_lease_reports_one_line_and_samples_carrying_the_step_and_never_the_error() {
+        let state = LeaseState::CleanFailed { step: "per-crate-clean".into(), error: "rm: cannot remove\n  'x': \"busy\"\n".into() };
+        let report = LeaseReport { state, ..wiped_report(None) };
+        let said = report.to_string();
+        assert!(said.contains(" state:clean-failed cause:per-crate-clean error:rm: cannot remove 'x': \"busy\" first_build_secs:none"), "{said}");
+        assert_eq!(said.lines().count(), 1);
+        let labels = &report_samples(&report)[0].labels;
+        assert!(labels.contains(&("state", "clean-failed".to_string())) && labels.contains(&("cause", "per-crate-clean".to_string())), "{labels:?}");
+        assert!(labels.iter().all(|(_, v)| !v.contains("busy")), "{labels:?}");
     }
 
     fn stub_script(d: &Path, body: &str) -> PathBuf {

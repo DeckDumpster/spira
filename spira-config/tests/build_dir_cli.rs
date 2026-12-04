@@ -1620,3 +1620,29 @@ fn after_a_hand_leases_clean_succeeds_its_record_names_the_tree_and_toolchain_be
     assert_eq!(record.toolchain.as_deref(), Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
     let _ = (p.kill(), p.wait());
 }
+
+#[test_id(tbwdrn8)]
+#[test]
+fn a_clean_names_a_missing_root_and_escapes_free_text_in_its_error() {
+    let b = setup("bdcli-named-steps");
+    let d = b.base.join("dir.1");
+    clean_tree(&b, &d);
+    let home = spira_config::resolve::locate_home_for_process().unwrap();
+    let script = home.join(spira_config::build_dir::CLEAN_SCRIPT);
+    let run = |root: &Path, target: &Path| {
+        let out = Command::new("bash").arg(&script).arg(root).current_dir(&b.tree).env("CARGO_TARGET_DIR", target).env("PATH", &b.bin).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+    };
+    run(&b.tree.join("no-such-root"), &d);
+    let failed = report(&d).failed.expect("root-missing is named");
+    assert_eq!(failed.step, "root-missing");
+    assert!(failed.error.contains("no-such-root"), "{failed:?}");
+
+    std::fs::create_dir_all(b.tree.join(".cargo")).unwrap();
+    std::fs::write(b.tree.join(".cargo/config.toml"), "[env]\nX = \"1\"\n").unwrap();
+    testkit::write_exe(Path::new(b.bin.split(':').next().unwrap()).join("cargo"), "#!/bin/sh\nprintf 'error: \"quoted\" back\\\\slash\\nsecond line\\n' >&2\nexit 1\n");
+    run(&b.tree, &d);
+    let failed = report(&d).failed.expect("the report parses with the free text escaped");
+    assert_eq!(failed.step, "workspace-clean");
+    assert_eq!(failed.error, "error: \"quoted\" back\\slash\nsecond line");
+}
