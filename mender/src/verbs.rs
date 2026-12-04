@@ -259,21 +259,23 @@ fn suites_naming(w: &dyn World, repo: &str, rev: &str, file: &str) -> Vec<String
         .collect()
 }
 
-/// Why a merge resolution at `tip` is not taken: not a merge of the other side into the member's
-/// tip, or it drops a line one side added to a file both changed.
-fn resolution_refusal(w: &dyn World, repo: &str, member: &str, tip: &str) -> Result<(), String> {
-    let onto = w.git(repo, &["rev-parse", "--verify", &format!("{tip}^2")]).map_err(|_| format!("{tip} is not a merge commit: resolve as a merge on the member's tip with the other side as second parent"))?;
-    let onto = onto.trim();
-    let fork = w.git(repo, &["merge-base", member, onto])?.trim().to_string();
-    let names = |to: &str| -> Result<Vec<String>, String> { Ok(numstat(w, repo, &fork, to)?.into_iter().map(|(p, _, _)| p).collect()) };
-    let theirs = names(onto)?;
-    let shared: Vec<String> = names(member)?.into_iter().filter(|p| theirs.contains(p)).collect();
-    let text = |rev: &str, p: &str| w.git(repo, &["show", &format!("{rev}:{p}")]).unwrap_or_default();
-    let texts: Vec<[String; 4]> = shared.iter().map(|p| [text(&fork, p), text(member, p), text(onto, p), text(tip, p)]).collect();
-    let files: Vec<lifecycle::mending::Resolved> = shared.iter().zip(&texts).map(|(path, [base, member, onto, result])| lifecycle::mending::Resolved { path, base, member, onto, result }).collect();
-    match lifecycle::mending::resolution_drops(&files).first() {
-        Some(drop) => Err(drop.clone()),
-        None => Ok(()),
+struct MenderSides<'a> {
+    w: &'a dyn World,
+    repo: &'a str,
+}
+
+impl lifecycle::mending::Sides for MenderSides<'_> {
+    fn merge_parent(&self, tip: &str) -> Option<String> {
+        self.w.git(self.repo, &["rev-parse", "--verify", &format!("{tip}^2")]).ok().map(|s| s.trim().to_string())
+    }
+    fn fork(&self, a: &str, b: &str) -> Option<String> {
+        self.w.git(self.repo, &["merge-base", a, b]).ok().map(|s| s.trim().to_string())
+    }
+    fn changed(&self, from: &str, to: &str) -> Result<Vec<String>, String> {
+        Ok(numstat(self.w, self.repo, from, to)?.into_iter().map(|(p, _, _)| p).collect())
+    }
+    fn text(&self, rev: &str, path: &str) -> String {
+        self.w.git(self.repo, &["show", &format!("{rev}:{path}")]).unwrap_or_default()
     }
 }
 
@@ -297,7 +299,7 @@ fn mend(w: &dyn World, spec: &Spec, checks: &str, ask: Option<&str>) -> Reply {
             return Err(format!("mended: {branch} at {tip} is not built on {current}, the tip this round last saw; rebuild the fix on it"));
         }
         if let Some(merge) = &spec.merge {
-            if let Err(why) = resolution_refusal(w, &spec.repo, &current, &tip) {
+            if let Err(why) = lifecycle::mending::resolution_refusal(&MenderSides { w, repo: &spec.repo }, &current, &tip) {
                 let _ = event(w, spec, serde_json::json!({"Return": {"at": 0, "diagnosis": why, "members": [merge.bead]}}));
                 return Err(format!("mended: {why} — the row is returned"));
             }
@@ -338,7 +340,6 @@ fn mend(w: &dyn World, spec: &Spec, checks: &str, ask: Option<&str>) -> Reply {
         checked: checks.split(|c: char| c == ',' || c.is_whitespace()).filter(|c| c.starts_with("crate:") || c.starts_with("suite:")).map(String::from).collect(),
         ask: ask.map(String::from),
         hand: None,
-        dropped: vec![],
     };
     let (members, facts, fences) = (moves.join(","), serde_json::to_string(&facts).map_err(|e| e.to_string())?, serde_json::to_string(&fences).map_err(|e| e.to_string())?);
     let t = target(spec);

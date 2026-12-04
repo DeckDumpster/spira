@@ -314,7 +314,7 @@ fn mended(
             if id != bead {
                 return giveup(&format!("{suite} is {id}'s merge conflict; a mend of it moves {id} alone, not {bead}"));
             }
-            match resolution_refusal(w, path, &current, tip) {
+            match mending::resolution_refusal(&QueueSides { w, repo: path }, &current, tip) {
                 Ok(()) => {
                     moves.push(format!("{bead}:{current}:{tip}"));
                     continue;
@@ -382,7 +382,6 @@ fn mended(
             .collect(),
         ask: ask.map(String::from),
         hand,
-        dropped: vec![],
     };
     if !diagnosis.is_empty() {
         let _ = w.lc.mending_event(
@@ -430,31 +429,23 @@ fn mended(
     }
 }
 
-/// Why a merge resolution at `tip` is not taken: not a merge of the other side into the member's
-/// tip, or it drops a line one side added to a file both changed. The other side's own diff is
-/// not the mender's to vet, so no fence or check judges a merge row (the round's suite does).
-fn resolution_refusal(w: &World, repo: &Path, member: &str, tip: &str) -> Result<(), String> {
-    let Some(onto) = w.git.rev_parse(repo, &format!("{tip}^2")) else {
-        return Err(format!("{tip} is not a merge commit: resolve as a merge on the member's tip with the other side as second parent"));
-    };
-    let Some(fork) = w.git.merge_base(repo, member, &onto) else {
-        return Err(format!("{member} and {onto} share no history: nothing to resolve"));
-    };
-    let names = |to: &str| -> Result<Vec<String>, String> {
-        w.git.numstat(repo, &fork, to).map(|s| s.into_iter().map(|(p, _, _)| p).collect())
-    };
-    let theirs = names(&onto)?;
-    let shared: Vec<String> = names(member)?.into_iter().filter(|p| theirs.contains(p)).collect();
-    let text = |rev: &str, p: &str| w.git.file_at(repo, rev, p).unwrap_or_default();
-    let texts: Vec<[String; 4]> = shared.iter().map(|p| [text(&fork, p), text(member, p), text(&onto, p), text(tip, p)]).collect();
-    let files: Vec<mending::Resolved> = shared
-        .iter()
-        .zip(&texts)
-        .map(|(path, [base, member, onto, result])| mending::Resolved { path, base, member, onto, result })
-        .collect();
-    match mending::resolution_drops(&files).first() {
-        Some(drop) => Err(drop.clone()),
-        None => Ok(()),
+struct QueueSides<'a, 'w> {
+    w: &'a World<'w>,
+    repo: &'a Path,
+}
+
+impl mending::Sides for QueueSides<'_, '_> {
+    fn merge_parent(&self, tip: &str) -> Option<String> {
+        self.w.git.rev_parse(self.repo, &format!("{tip}^2"))
+    }
+    fn fork(&self, a: &str, b: &str) -> Option<String> {
+        self.w.git.merge_base(self.repo, a, b)
+    }
+    fn changed(&self, from: &str, to: &str) -> Result<Vec<String>, String> {
+        self.w.git.numstat(self.repo, from, to).map(|s| s.into_iter().map(|(p, _, _)| p).collect())
+    }
+    fn text(&self, rev: &str, path: &str) -> String {
+        self.w.git.file_at(self.repo, rev, path).unwrap_or_default()
     }
 }
 
