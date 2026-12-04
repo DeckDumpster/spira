@@ -139,7 +139,7 @@ async fn observe(polled: &Polled, judged: Judged, held: &Held, table: &ChangeTab
             return true;
         }
         Polled::Applied { through, keys } => {
-            let mut held = held.lock().unwrap_or_else(|e| e.into_inner());
+            let mut held = held.lock().unwrap_or_else(|e| e.into_inner()); // loop-safe: a map update, never held across an await
             for (key, decision) in judged.held {
                 match decision {
                     Some(d) => held.insert(key, d),
@@ -150,7 +150,7 @@ async fn observe(polled: &Polled, judged: Judged, held: &Held, table: &ChangeTab
             (*through, Body { rev: *through, keys: keys.clone(), reload: false, after: *announced, unmoved })
         }
         Polled::Reloaded { rev } => {
-            held.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            held.lock().unwrap_or_else(|e| e.into_inner()).clear(); // loop-safe: a map clear, never held across an await
             (*rev, Body { rev: *rev, keys: Vec::new(), reload: true, after: *announced, unmoved: vec![] })
         }
     };
