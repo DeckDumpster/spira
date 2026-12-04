@@ -76,6 +76,7 @@ fn removed_line_branches(d: &Path) -> (String, String, String) {
 #[test_id(tr6rj5n)]
 #[test]
 fn two_clean_merged_removed_lines_are_a_delta_that_does_not_parse_and_one_alone_is_not() {
+    let _env = testkit::env_read();
     let root = testkit::TempDir::new("config-delta-merge");
     let d = root.path();
     let (_, a, b) = removed_line_branches(d);
@@ -90,6 +91,7 @@ fn two_clean_merged_removed_lines_are_a_delta_that_does_not_parse_and_one_alone_
 #[test_id(twj1x9f)]
 #[test]
 fn two_merged_fragments_are_a_delta_that_parses_with_both_retirements() {
+    let _env = testkit::env_read();
     let root = testkit::TempDir::new("config-delta-fragments");
     let d = root.path();
     let (_, tips) = fragment_branches(d, &[("a", "spira.x"), ("b", "spira.y")]);
@@ -104,6 +106,7 @@ fn two_merged_fragments_are_a_delta_that_parses_with_both_retirements() {
 #[test_id(tp3axt3)]
 #[test]
 fn two_members_whose_clean_merge_duplicates_the_removed_key_fail_the_delta_together_and_pass_it_alone() {
+    let _env = testkit::env_read();
     let d = testkit::TempDir::new("vm-config-applies");
     let env = lifecycle_tests_env(d.path());
     let repo = repo(&d.path().join("repo"));
@@ -119,6 +122,7 @@ fn two_members_whose_clean_merge_duplicates_the_removed_key_fail_the_delta_toget
 #[test_id(tbxq0w1)]
 #[test]
 fn two_members_that_each_retire_a_key_in_their_own_fragment_pass_the_delta_together() {
+    let _env = testkit::env_read();
     let d = testkit::TempDir::new("vm-config-fragments");
     let env = lifecycle_tests_env(d.path());
     let repo = repo(&d.path().join("repo"));
@@ -136,6 +140,7 @@ fn two_members_that_each_retire_a_key_in_their_own_fragment_pass_the_delta_toget
 #[test_id(tg3tlix)]
 #[test]
 fn last_touching_names_the_newest_commit_on_the_paths_and_nothing_for_none() {
+    let _env = testkit::env_read();
     let t = testkit::TempDir::new("batcher-cut-last-touching");
     let d = t.path();
     init(d);
@@ -156,6 +161,7 @@ fn last_touching_names_the_newest_commit_on_the_paths_and_nothing_for_none() {
 #[test_id(t88iwrx)]
 #[test]
 fn a_tip_adds_only_the_file_it_creates_not_one_it_edits() {
+    let _env = testkit::env_read();
     let root = testkit::TempDir::new("adds-path");
     let d = root.path();
     init(d);
@@ -173,6 +179,7 @@ fn a_tip_adds_only_the_file_it_creates_not_one_it_edits() {
 #[test_id(tnjh7bv)]
 #[test]
 fn a_moved_file_lists_its_old_path_among_the_checked_changes() {
+    let _env = testkit::env_read();
     let root = testkit::TempDir::new("batcher-cut-moved-path");
     let d = root.path();
     init(d);
@@ -189,6 +196,7 @@ fn a_moved_file_lists_its_old_path_among_the_checked_changes() {
 #[test_id(t8fjfud)]
 #[test]
 fn reaping_takes_only_this_repositorys_attribution_branches() {
+    let _env = testkit::env_read();
     let t = testkit::TempDir::new("batcher-cut-reap-attr");
     let d = t.path();
     init(d);
@@ -205,6 +213,7 @@ fn reaping_takes_only_this_repositorys_attribution_branches() {
 #[test_id(t2aasbj)]
 #[test]
 fn a_rebuilt_round_tree_folds_the_members_fragments_once_into_a_clean_commit() {
+    let _env = testkit::env_read();
     let root = testkit::TempDir::new("batcher-cut-fold-real");
     let r = root.path().join("repo");
     let (base, tips) = fragment_branches(&r, &[("sp-a", "spira.x"), ("sp-b", "spira.y")]);
@@ -230,6 +239,7 @@ fn a_rebuilt_round_tree_folds_the_members_fragments_once_into_a_clean_commit() {
 #[test_id(td85qow)]
 #[test]
 fn a_member_whose_branch_only_rebased_has_not_moved_and_one_with_a_new_patch_has() {
+    let _env = testkit::env_read();
     let root = testkit::TempDir::new("moved-members");
     let d = root.path();
     init(d);
@@ -251,6 +261,7 @@ fn a_member_whose_branch_only_rebased_has_not_moved_and_one_with_a_new_patch_has
 #[test_id(thujrtx)]
 #[test]
 fn the_integration_fix_commit_takes_its_message_from_stdin() {
+    let _env = testkit::env_read();
     let root = testkit::TempDir::new("integration-fix-message");
     let d = root.path();
     init(d);
@@ -282,6 +293,7 @@ fn cut_tree(d: &Path) -> PathBuf {
 #[test_id(t4k1fzq)]
 #[test]
 fn a_member_whose_insertion_conflicts_with_the_base_is_merged_at_its_resolution_and_a_rebuild_merges_it_again() {
+    let _env = testkit::env_read();
     let root = testkit::TempDir::new("cut-resolves-base");
     let d = root.path().join("repo");
     init(&d);
@@ -309,6 +321,7 @@ fn a_member_whose_insertion_conflicts_with_the_base_is_merged_at_its_resolution_
 #[test_id(tw8c3nr)]
 #[test]
 fn a_member_whose_insertion_conflicts_with_an_earlier_member_is_resolved_against_that_member() {
+    let _env = testkit::env_read();
     let root = testkit::TempDir::new("cut-resolves-sibling");
     let d = root.path().join("repo");
     init(&d);
@@ -330,6 +343,7 @@ fn a_member_whose_insertion_conflicts_with_an_earlier_member_is_resolved_against
 #[test_id(tz2p6vd)]
 #[test]
 fn a_member_whose_body_edit_conflicts_with_the_base_is_pending_for_a_mender_and_never_remembered() {
+    let _env = testkit::env_read();
     let root = testkit::TempDir::new("cut-unresolved");
     let d = root.path().join("repo");
     init(&d);
