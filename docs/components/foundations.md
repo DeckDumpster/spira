@@ -103,8 +103,9 @@ a configured value it reads the environment or runs the configuration program.
   tracepoint programs, drops its capabilities, and every 20 s drains the kernel's counts, resolves cgroup ids
   to unit names and pushes cumulative series.
 
-Both long-running feeders notice when the release they were started from is no longer the current one, finish
-what they hold, and exit so that systemd restarts them on the new release.
+`unit-run watch` can be restarted at any moment: on start it reads the units the manager is running and
+those that failed while it was down, and records each execution once. `proc-starts` notices when the release
+it started from is no longer current and exits so that systemd restarts it on the new one.
 
 ### Someone reads it back
 
