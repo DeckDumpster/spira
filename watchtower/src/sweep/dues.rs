@@ -29,24 +29,41 @@ fn leaves(now: i64, times: &[i64], window_s: i64) -> Option<i64> {
     times.iter().map(|t| t + window_s + 1).filter(|at| *at > now).min()
 }
 
-pub fn of(r: &Readings) -> Vec<i64> {
+/// A due time and the reading whose crossing it is.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Due {
+    pub at: i64,
+    pub reading: String,
+}
+
+/// The cockpit writer's overdue age is 0 while it is on time or owes no wake, which is every
+/// pass at idle: only an age that has started growing can reach the stale bar with no write.
+fn snap_crossing(r: &Readings) -> Option<i64> {
+    crossing(r.now, r.snap_age.filter(|a| *a > 0), r.snap_stale_s, 1)
+}
+
+pub fn named(r: &Readings) -> Vec<Due> {
     [
-        crossing(r.now, r.snap_age, r.snap_stale_s, 1),
-        crossing(r.now, r.drain_mins, r.drain_warn_mins, 60),
-        crossing(r.now, r.unsent_oldest_h, r.unsent_warn_h, 3600),
-        crossing(r.now, r.closed_oldest_h, r.closed_warn_h, 3600),
-        leaves(r.now, &r.gate_queued, r.gate_silence_window_s),
-        r.gate_slow_flips_at.filter(|at| *at > r.now),
-        leaves(r.now, &r.noverdict_mtimes, r.noverdict_window_s),
+        ("snapshot age", snap_crossing(r)),
+        ("drain minutes", crossing(r.now, r.drain_mins, r.drain_warn_mins, 60)),
+        ("unsent hours", crossing(r.now, r.unsent_oldest_h, r.unsent_warn_h, 3600)),
+        ("closed-stranded hours", crossing(r.now, r.closed_oldest_h, r.closed_warn_h, 3600)),
+        ("gate queue silence window", leaves(r.now, &r.gate_queued, r.gate_silence_window_s)),
+        ("gate slow verdict", r.gate_slow_flips_at.filter(|at| *at > r.now)),
+        ("no-verdict streak window", leaves(r.now, &r.noverdict_mtimes, r.noverdict_window_s)),
     ]
     .into_iter()
-    .flatten()
+    .filter_map(|(reading, at)| Some(Due { at: at?, reading: reading.to_string() }))
     .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn of(r: &Readings) -> Vec<i64> {
+        named(r).into_iter().map(|d| d.at).collect()
+    }
 
     fn quiet() -> Readings {
         Readings { now: 10_000, snap_age: None, snap_stale_s: 300, drain_mins: None, drain_warn_mins: 15, unsent_oldest_h: None, unsent_warn_h: 24, closed_oldest_h: None, closed_warn_h: 48, gate_queued: vec![], gate_silence_window_s: 3600, gate_slow_flips_at: None, noverdict_mtimes: vec![], noverdict_window_s: 7200 }
@@ -75,5 +92,14 @@ mod tests {
         let mut got = of(&r);
         got.sort_unstable();
         assert_eq!(got, [11_201, 11_601, 91_401]);
+    }
+
+    #[test_id(tqm4v2t)]
+    #[test]
+    fn a_snapshot_on_time_at_idle_arms_nothing_and_one_already_late_still_yields_its_crossing() {
+        let idle = Readings { snap_age: Some(0), snap_stale_s: 60, ..quiet() };
+        assert_eq!(named(&idle), Vec::<Due>::new());
+        let late = Readings { snap_age: Some(20), snap_stale_s: 60, ..quiet() };
+        assert_eq!(named(&late), [Due { at: 10_040, reading: "snapshot age".into() }]);
     }
 }

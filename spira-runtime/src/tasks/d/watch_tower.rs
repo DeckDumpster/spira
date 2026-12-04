@@ -6,7 +6,7 @@
 //!
 //! ## Tick
 //!
-//! - No period; single-flight, at most one tick per 30 min. A change under `lifecycle/` or to a file the sweep reads wakes it, and so does each time in `next_time`. The failed-unit list, the CPU throttle counters and disk free have no event: they are read on any woken pass, and a disk filling with nothing else moving is seen late.
+//! - No period; single-flight, at most one tick per 30 min. A change under `lifecycle/` or to a file the sweep reads wakes it, and so does each time in `next_armed`. The failed-unit list, the CPU throttle counters and disk free have no event: they are read on any woken pass, and a disk filling with nothing else moving is seen late.
 //! - Today's `TimeoutStartSec` is 6 min (drop-in `50-timeout.conf`, an interim for load).
 //! - `persona.ops` reads what this writes; it does not wake on it today.
 //!
@@ -212,7 +212,7 @@ pub struct Snapshot {
     pub ended: Vec<String>,
     /// Epoch seconds at which a reading next crosses a threshold with no write.
     #[serde(default)]
-    pub due_at: Vec<i64>,
+    pub due_at: Vec<watchtower::sweep::dues::Due>,
 }
 
 /// A failed unit's first-seen second and failing invocation. A carry from before invocations
@@ -254,6 +254,12 @@ pub struct Carry {
     /// standing condition is raised once a window, not every tick.
     #[serde(default)]
     pub alarmed: BTreeMap<String, u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Armed {
+    pub at_ms: u64,
+    pub reading: String,
 }
 
 /// `SPIRA_FAILED_UNITS_WARN_MINS`'s default (`main.rs`): env-only, not yet registered.
@@ -504,18 +510,22 @@ impl Handler for WatchTower {
             let samples = carried::<Carry>(view, &ev.stream, STATE).cpu_throttle;
             return pattern::tick(ev, OBSERVE, serde_json::to_string(&samples).unwrap_or_default(), OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
         }
-        pattern::on_answer_due(ctx, view, ev, OBSERVE, STATE, &self.config, decide, |carry, snap: &Snapshot, now, _| next_time(carry, snap, now))
+        pattern::on_answer_due(ctx, view, ev, OBSERVE, STATE, &self.config, decide, |carry, snap: &Snapshot, now, _| {
+            let armed = next_armed(carry, snap, now)?;
+            ctx.event().set("due.reading", armed.reading.as_str());
+            Some(armed.at_ms)
+        })
     }
 }
 
-/// When the verdict next changes with no write, in ms: a failed unit reaching the warn age, an
-/// alarm's reminder window ending, or a reading the probe says crosses a threshold. A time
-/// already past is not one: the pass that read it has acted on it.
-pub fn next_time(carry: &Carry, snap: &Snapshot, now_ms: u64) -> Option<u64> {
-    let failed = carry.failed_units.iter().filter(|(u, _)| !carry.escalated.contains(*u)).map(|(_, r)| r.first_seen.saturating_add(FAILED_UNITS_WARN_MINS as u64 * 60));
-    let remind = carry.alarmed.values().min().map(|at| at.saturating_add(REMIND_S));
-    let read = snap.due_at.iter().filter_map(|t| u64::try_from(*t).ok());
-    failed.chain(remind).chain(read).map(|s| s.saturating_mul(1000)).filter(|at| *at > now_ms).min()
+/// When the verdict next changes with no write, in ms, and the reading that says so: a failed
+/// unit reaching the warn age, an alarm's reminder window ending, or a reading the probe says
+/// crosses a threshold. A time already past is not one: the pass that read it has acted on it.
+pub fn next_armed(carry: &Carry, snap: &Snapshot, now_ms: u64) -> Option<Armed> {
+    let failed = carry.failed_units.iter().filter(|(u, _)| !carry.escalated.contains(*u)).map(|(u, r)| (r.first_seen.saturating_add(FAILED_UNITS_WARN_MINS as u64 * 60), format!("failed unit {u}")));
+    let remind = carry.alarmed.iter().map(|(a, at)| (at.saturating_add(REMIND_S), format!("alarm reminder {a}")));
+    let read = snap.due_at.iter().filter_map(|d| Some((u64::try_from(d.at).ok()?, d.reading.clone())));
+    failed.chain(remind).chain(read).map(|(s, reading)| Armed { at_ms: s.saturating_mul(1000), reading }).filter(|a| a.at_ms > now_ms).min_by_key(|a| a.at_ms)
 }
 
 #[cfg(test)]
@@ -524,6 +534,16 @@ mod tests {
 
     fn nominal_with(streak: u64) -> Snapshot {
         Snapshot { snap_age_s: Some(1), failed_units: Some(vec![]), noverdict: [("spira-sp-x".to_string(), streak)].into(), ..Snapshot::default() }
+    }
+
+    #[test_id(t56fp6r)]
+    #[test]
+    fn the_earliest_due_names_the_reading_that_armed_it_and_a_past_time_arms_nothing() {
+        let due = |at, reading: &str| watchtower::sweep::dues::Due { at, reading: reading.into() };
+        let snap = Snapshot { due_at: vec![due(9_000, "drain minutes"), due(5_000, "unsent hours"), due(100, "snapshot age")], ..Snapshot::default() };
+        let armed = next_armed(&Carry::default(), &snap, 200_000).unwrap();
+        assert_eq!((armed.at_ms, armed.reading.as_str()), (5_000_000, "unsent hours"));
+        assert_eq!(next_armed(&Carry::default(), &snap, 9_000_000), None);
     }
 
     #[test_id(tiqmzrp)]

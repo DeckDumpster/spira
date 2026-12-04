@@ -78,7 +78,7 @@ pub struct SweepData {
     pub release_status: Option<String>,
     pub slow_probes: Vec<String>,
     /// Epoch seconds at which a reading above next crosses its threshold with no write: see `dues`.
-    pub due_at: Vec<i64>,
+    pub due_at: Vec<super::dues::Due>,
 }
 
 #[cfg(test)]
@@ -381,7 +381,7 @@ pub fn collect(now: i64, cfg: &Cfg) -> SweepData {
     // ask `release` a second time).
     let release_status = release_status();
 
-    let due_at = super::dues::of(&super::dues::Readings {
+    let due_at = super::dues::named(&super::dues::Readings {
         now,
         snap_age,
         snap_stale_s: cfg.snap_stale_s,
