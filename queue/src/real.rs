@@ -156,6 +156,38 @@ fn update_ref_cmd(repo: &Path, refname: &str, new: &str, old: Option<&str>) -> C
     c
 }
 
+/// `build()` run; on a failure naming a stale lock, the lock is removed, the removal logged, and
+/// the command run once more. A young lock, or a config that does not resolve, leaves the failure.
+fn run_clearing_stale_lock(repo: &Path, build: impl Fn() -> Command) -> bool {
+    let attempt = || {
+        let mut c = build();
+        close_inherited_fds(&mut c);
+        c.stdin(Stdio::null()).counted().output().ok()
+    };
+    let Some(first) = attempt() else { return false };
+    if first.status.success() {
+        return true;
+    }
+    let stderr = String::from_utf8_lossy(&first.stderr);
+    if spira_config::git_lock::lock_in(&stderr).is_none() {
+        return false;
+    }
+    let resolved = spira_config::process::cfg_parse::<u64>("SPIRA_GIT_LOCK_STALE_SECS")
+        .and_then(|secs| spira_config::process::cfg("SPIRA_RUN").map(|run| (secs, PathBuf::from(run))));
+    let (secs, run) = match resolved {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("queue: a git lock is left in place: {e}");
+            return false;
+        }
+    };
+    let Some(line) = spira_config::git_lock::recover(&stderr, repo, secs, std::time::SystemTime::now()) else {
+        return false;
+    };
+    crate::ops::landing_log(&run, &line);
+    attempt().is_some_and(|o| o.status.success())
+}
+
 impl Git for RealGit {
     fn rev_parse(&self, repo: &Path, rev: &str) -> Option<String> {
         stdout_of(git(repo).args(["rev-parse", "--verify", "-q", rev]))
@@ -262,7 +294,7 @@ impl Git for RealGit {
         }
     }
     fn update_ref(&self, repo: &Path, refname: &str, new: &str, old: Option<&str>) -> bool {
-        ok(update_ref_cmd(repo, refname, new, old).stderr(Stdio::null()))
+        run_clearing_stale_lock(repo, || update_ref_cmd(repo, refname, new, old))
     }
     fn ref_exists(&self, repo: &Path, refname: &str) -> bool {
         ok(git(repo)
@@ -275,12 +307,14 @@ impl Git for RealGit {
             .filter(|s| !s.is_empty())
     }
     fn fetch(&self, repo: &Path, remote: &str, branch: &str) -> bool {
-        let mut c = git(repo);
-        c.args(["fetch", "-q", remote]);
-        if !branch.is_empty() {
-            c.arg(branch);
-        }
-        ok(c.stdout(Stdio::null()).stderr(Stdio::null()))
+        run_clearing_stale_lock(repo, || {
+            let mut c = git(repo);
+            c.args(["fetch", "-q", remote]);
+            if !branch.is_empty() {
+                c.arg(branch);
+            }
+            c
+        })
     }
     fn log_range(&self, repo: &Path, range: &str) -> Result<Vec<RangeCommit>, String> {
         let o = git(repo)
@@ -3109,6 +3143,73 @@ mod tests {
         let err = spira_config::process::with_fresh(|| RealScripts { home }.build_release(d.path(), "hand-1", "spira").map(drop)).unwrap().expect_err("at the ceiling");
         assert!(err.contains("repo:spira already has 1 build folders leased") && err.contains("SPIRA_DWARF_BUILD_FOLDERS_PER_REPO"), "{err}");
         assert!(!log.exists(), "cargo never ran");
+    }
+
+    // Exception to law-a-unit-test-calls-no-binary: git's own lock behaviour is the subject.
+    fn lock_world(name: &str, age: std::time::Duration, lock_rel: &str) -> (testkit::TempDir, PathBuf, PathBuf, PathBuf, testkit::EnvGuard) {
+        let d = testkit::TempDir::new(name);
+        let run = d.path().join("run");
+        fs::create_dir_all(&run).unwrap();
+        let (repo, forge) = (d.path().join("repo"), d.path().join("forge.git"));
+        fs::create_dir(&repo).unwrap();
+        let sh = |dir: &Path, args: &[&str]| {
+            let o = Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap();
+            assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        };
+        sh(&repo, &["init", "-q", "-b", "main"]);
+        sh(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        sh(&repo, &["init", "-q", "--bare", forge.to_str().unwrap()]);
+        sh(&repo, &["remote", "add", "origin", forge.to_str().unwrap()]);
+        sh(&repo, &["push", "-q", "origin", "main"]);
+        sh(&repo, &["update-ref", "-d", "refs/remotes/origin/main"]);
+        let lock = repo.join(".git").join(lock_rel);
+        fs::create_dir_all(lock.parent().unwrap()).unwrap();
+        File::create(&lock).unwrap().set_modified(std::time::SystemTime::now() - age).unwrap();
+        let toml = spira_config::process::fixture_toml(d.path(), &[("SPIRA_RUN", run.to_str().unwrap()), ("SPIRA_GIT_LOCK_STALE_SECS", "300")]);
+        let home = spira_config::resolve::locate_home_for_process().unwrap();
+        let env = testkit::env(&[("SPIRA_TOML", Some(toml.to_str().unwrap())), ("SPIRA_HOME", Some(home.to_str().unwrap()))]);
+        (d, repo, run, lock, env)
+    }
+
+    fn cleared_lines(run: &Path) -> usize {
+        fs::read_to_string(run.join("landing.log")).unwrap_or_default().lines().filter(|l| l.starts_with("GIT_LOCK_CLEARED ")).count()
+    }
+
+    #[test_id(tim67no)]
+    #[test]
+    fn a_dead_writers_ref_lock_is_cleared_logged_and_the_fetch_retried() {
+        let (_d, repo, run, lock, _env) = lock_world("fetch-dead-lock", std::time::Duration::from_secs(900), "refs/remotes/origin/main.lock");
+        assert!(spira_config::process::with_fresh(|| RealGit.fetch(&repo, "origin", "main")).unwrap());
+        assert!(!lock.exists());
+        assert_eq!(cleared_lines(&run), 1);
+    }
+
+    #[test_id(tduekeq)]
+    #[test]
+    fn a_young_ref_lock_fails_the_fetch_and_stays() {
+        let (_d, repo, run, lock, _env) = lock_world("fetch-young-lock", std::time::Duration::ZERO, "refs/remotes/origin/main.lock");
+        assert!(!spira_config::process::with_fresh(|| RealGit.fetch(&repo, "origin", "main")).unwrap());
+        assert!(lock.exists());
+        assert_eq!(cleared_lines(&run), 0);
+    }
+
+    #[test_id(t24gudk)]
+    #[test]
+    fn a_dead_writers_lock_on_the_updated_ref_is_cleared_and_update_ref_retried() {
+        let (_d, repo, run, lock, _env) = lock_world("update-ref-dead-lock", std::time::Duration::from_secs(900), "refs/heads/x.lock");
+        assert!(spira_config::process::with_fresh(|| RealGit.update_ref(&repo, "refs/heads/x", "main", None)).unwrap());
+        assert!(!lock.exists());
+        assert!(RealGit.ref_exists(&repo, "refs/heads/x"));
+        assert_eq!(cleared_lines(&run), 1);
+    }
+
+    #[test_id(tgmbfsh)]
+    #[test]
+    fn a_young_lock_on_the_updated_ref_fails_update_ref_and_stays() {
+        let (_d, repo, run, lock, _env) = lock_world("update-ref-young-lock", std::time::Duration::ZERO, "refs/heads/x.lock");
+        assert!(!spira_config::process::with_fresh(|| RealGit.update_ref(&repo, "refs/heads/x", "main", None)).unwrap());
+        assert!(lock.exists());
+        assert_eq!(cleared_lines(&run), 0);
     }
 
     #[test_id(tq0vdkg)]
