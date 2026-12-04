@@ -326,12 +326,7 @@ impl Real {
             Err(bd::Refused::NotASlot) => return Err((BuilderMiss::Gone, "it is not a pool directory".into())),
         };
         let linked = (|| -> Result<(), String> {
-            let cleaned = bd::clean(&self.home.join(bd::CLEAN_SCRIPT), tree, lease.dir(), &b.path, false, &b.bead, None);
-            // A failed clean still reports what it removed, and the gate does not empty the folder.
-            if let Some(report) = bd::clean_report(lease.dir()) {
-                lease.note_clean(&report);
-            }
-            cleaned?;
+            self.clean_leased(&mut lease, tree, b)?;
             crate::warm::normalize_mtimes(tree, &b.tip)?;
             let (link, debug) = (tree.join("target").join("debug"), lease.dir().join("debug"));
             fs::create_dir_all(&debug).map_err(|e| format!("{}: {e}", debug.display()))?;
@@ -355,6 +350,17 @@ impl Real {
         let line = format!("{}{} (leased from {}'s builder at {})", crate::warm::BUILDER_IN, lease.dir().display(), b.bead, b.tip);
         self.leases.borrow_mut().insert(tree.to_path_buf(), (lease, b.path.clone(), b.bead.clone()));
         Ok(line)
+    }
+
+    /// The lease-time clean of `tree` in the leased folder. A failed clean still reports what it
+    /// removed, and the gate does not empty the folder.
+    fn clean_leased(&self, lease: &mut spira_config::build_dir::Lease, tree: &Path, b: &crate::ports::Builder) -> Result<(), String> {
+        use spira_config::build_dir as bd;
+        let cleaned = bd::clean(&self.home.join(bd::CLEAN_SCRIPT), tree, lease.dir(), &b.path, false, &b.bead, None);
+        if let Some(report) = bd::clean_report(lease.dir()) {
+            lease.note_cleaned(tree, &report);
+        }
+        cleaned.map(drop)
     }
 
     /// Release a pool lease, send its one report and say which surplus folders went.
@@ -1468,6 +1474,21 @@ mod tests {
 
     fn lockable(p: &Pool) -> bool {
         spira_config::build_dir::lease_dir(&p.bases, &p.slot, "probe", spira_config::build_dir::HolderKind::Gate, "", std::time::Duration::ZERO).unwrap().is_ok()
+    }
+
+    #[test_id(ttz0y7q)]
+    #[test]
+    fn a_failed_lease_clean_that_reports_its_step_leaves_the_gate_lease_clean_failed_and_the_builder_missed() {
+        use spira_config::build_dir as bd;
+        let failing = "printf '{\"at\":\"2026-01-01T00:00:00.000000000Z\",\"rc\":2,\"acts\":[],\"failed\":{\"step\":\"per-crate-clean\",\"error\":\"rm: stub\"}}' > \"$CARGO_TARGET_DIR/.target-clean-report.json\"\nexit 2\n";
+        let p = pool(failing);
+        let mut lease = bd::lease_dir(&p.bases, &p.slot, "gate sp-a", bd::HolderKind::Gate, "sp-a", std::time::Duration::ZERO).unwrap().ok().unwrap();
+        assert!(p.real.clean_leased(&mut lease, &p.tree, &builder(&p)).is_err());
+        assert_eq!(lease.report("sp-a").state, bd::LeaseState::CleanFailed { step: "per-crate-clean".into(), error: "rm: stub".into() });
+        drop(lease);
+        let (miss, why) = p.real.build_in_bases(&p.tree, &builder(&p), &p.bases).unwrap_err();
+        assert_eq!(miss, BuilderMiss::Unusable, "{why}");
+        assert!(lockable(&p), "the failed lease is released");
     }
 
     #[test_id(t1jwthh)]

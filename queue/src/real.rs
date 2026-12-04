@@ -1370,13 +1370,14 @@ impl Scripts for RealScripts {
         let cleaned = bd::clean(&script, wt, &dir, &path, false, who, Some(repo));
         if let Some((lease, _)) = held.0.as_mut() {
             match (&cleaned, bd::clean_report(&dir)) {
-                (Err(_), _) => lease.empty_after_failed_clean(),
-                (Ok(_), Some(report)) => lease.note_clean(&report),
+                (Err(e), _) => lease.after_failed_clean(e),
+                (Ok(_), Some(report)) => lease.note_cleaned(wt, &report),
                 (Ok(_), None) => {}
             }
         }
         if let Err(e) = cleaned {
-            return Err(format!("selective clean of {} failed ({e}) — emptied, nothing was built", dir.display()));
+            let outcome = held.0.as_ref().map_or_else(String::new, |(lease, who)| lease.report(who).to_string());
+            return Err(format!("selective clean of {} failed ({e}) — {outcome}; nothing was built", dir.display()));
         }
         let build_from = std::time::Instant::now();
         // FORK-EDGE: machine leg cargo (release build)

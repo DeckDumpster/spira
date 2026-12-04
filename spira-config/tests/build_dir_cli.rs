@@ -1216,12 +1216,13 @@ fn the_reason_is_on_disk_before_a_workspace_clean_removes_anything() {
 
 #[test_id(te45pjo)]
 #[test]
-fn a_folder_emptied_after_a_failed_lease_clean_still_names_the_failed_clean() {
+fn a_folder_cleaned_after_a_failed_lease_clean_still_names_the_failed_clean() {
     let b = setup("bdcli-gone-emptied");
     let mut lease = spira_config::build_dir::lease_for(std::slice::from_ref(&b.base), "sp-test", "spira", 5, spira_config::build_dir::HolderKind::Hand).unwrap();
     let d = lease.dir().to_path_buf();
     clean_tree(&b, &d);
-    lease.empty_after_failed_clean();
+    lease.note_tree_path(&b.tree);
+    lease.after_failed_clean("the clean failed");
     assert_eq!(missing_record_inputs(&b, &d), ["clean-failed"]);
 }
 
@@ -1503,4 +1504,119 @@ fn a_hand_lease_that_cannot_check_the_registry_says_why_and_deletes_nothing() {
     assert!(err.contains("does not name the home repository \"spira\""), "{err}");
     assert!(b.base.join("removed/1").is_dir(), "{err}");
     release(&b, &mut p);
+}
+
+fn with_report_log(b: Box_) -> (Box_, PathBuf) {
+    let run = b._d.path().join("run");
+    let toml = spira_config::process::fixture_toml(
+        b._d.path(),
+        &[("SPIRA_DWARF_BUILD_BASE", b.base.to_str().unwrap()), ("SPIRA_DWARF_BUILD_BUDGET_GIB", "60"), ("SPIRA_DWARF_BUILD_FOLDERS_PER_REPO", "5"), ("SPIRA_RUN", run.to_str().unwrap())],
+    );
+    let log = run.join("build-dir.log");
+    (Box_ { toml, ..b }, log)
+}
+
+fn keep_dependency(dir: &Path) -> PathBuf {
+    let dep = dir.join("debug/deps/libdep.rlib");
+    std::fs::create_dir_all(dep.parent().unwrap()).unwrap();
+    std::fs::write(&dep, "dep").unwrap();
+    dep
+}
+
+#[test_id(ttr1a56)]
+#[test]
+fn a_folder_whose_holder_died_mid_compile_leases_without_emptying() {
+    let (b, log) = with_report_log(setup("bdcli-mid-compile"));
+    let mut p1 = sleeper();
+    let (d, _) = b.lease("hand-1", &p1);
+    let later = std::time::SystemTime::now() + Duration::from_secs(30);
+    let u = unit(&d, "crate-a-0123456789abcdef", Some(later));
+    let half = d.join("debug/deps/libcrate_a-0123456789abcdef.rlib");
+    std::fs::create_dir_all(half.parent().unwrap()).unwrap();
+    std::fs::write(&half, "half").unwrap();
+    let dep = keep_dependency(&d);
+    std::fs::write(d.join("debug/.cargo-lock"), "").unwrap();
+    release(&b, &mut p1);
+    wait_reports(&log, 1);
+    std::fs::write(b.tree.join("b/src/lib.rs"), "pub fn f() { let _ = 9; }\n").unwrap();
+    let mut p2 = sleeper();
+    b.lease("hand-2", &p2);
+    release(&b, &mut p2);
+    let second = wait_reports(&log, 2).remove(1);
+    assert!(second.contains("item:hand-2 state:cleaned-crates") || second.contains("item:hand-2 state:warm"), "{second}");
+    assert!(dep.exists(), "the dependencies stay: {second}");
+    assert!(!u.exists(), "the unit built after the stamp is dropped");
+}
+
+/// A `rm` that fails once for an argument naming `unit`, as a dying rustc's half-written unit makes it.
+fn rm_fails_once_on(b: &Box_, unit: &str) {
+    let marker = b._d.path().join("rm-failed");
+    let _ = std::fs::remove_file(&marker);
+    let script = format!("#!/bin/sh\ncase \"$*\" in *{unit}*) [ -e {m} ] || {{ : > {m}; echo 'rm: cannot remove: stub failure' >&2; exit 1; }} ;; esac\nexec /bin/rm \"$@\"\n", m = marker.display());
+    testkit::write_exe(Path::new(b.bin.split(':').next().unwrap()).join("rm"), &script);
+}
+
+#[test_id(tirdar7)]
+#[test]
+fn each_failed_clean_step_maps_to_a_named_state_with_its_error() {
+    use spira_config::build_dir as bd;
+    for step in ["drop-units-after-stamp", "per-crate-clean", "workspace-clean"] {
+        let b = setup(&format!("bdcli-step-{step}"));
+        let mut lease = bd::lease_for(std::slice::from_ref(&b.base), "sp-test", "spira", 5, bd::HolderKind::Hand).unwrap();
+        let d = lease.dir().to_path_buf();
+        lease.note_tree_path(&b.tree);
+        clean_tree(&b, &d);
+        let dep = keep_dependency(&d);
+        let (a, bb) = (unit(&d, "crate-a-0123456789abcdef", None), unit(&d, "crate-b-0123456789abcdef", None));
+        let said = match step {
+            "drop-units-after-stamp" => {
+                let later = std::time::SystemTime::now() + Duration::from_secs(30);
+                unit(&d, "crate-a-0123456789abcdef", Some(later));
+                rm_fails_once_on(&b, "crate-a-0123456789abcdef");
+                "stub failure"
+            }
+            "per-crate-clean" => {
+                std::fs::write(b.tree.join("b/src/lib.rs"), "pub fn f() { let _ = 1; }\n").unwrap();
+                rm_fails_once_on(&b, "crate-b-0123456789abcdef");
+                "stub failure"
+            }
+            _ => {
+                std::fs::create_dir_all(b.tree.join(".cargo")).unwrap();
+                std::fs::write(b.tree.join(".cargo/config.toml"), "[env]\nX = \"1\"\n").unwrap();
+                testkit::write_exe(Path::new(b.bin.split(':').next().unwrap()).join("cargo"), "#!/bin/sh\necho 'error: stub cargo failure' >&2\nexit 1\n");
+                "stub cargo failure"
+            }
+        };
+        let e = try_clean_as(&b, &d, false).expect_err("the clean must fail");
+        let failed = report(&d).failed.expect("the report names the failed step");
+        assert_eq!(failed.step, step, "{e}");
+        assert!(failed.error.contains(said), "{failed:?}");
+        lease.after_failed_clean(&e);
+        let line = lease.report("sp-test").to_string();
+        assert!(matches!(&lease.report("sp-test").state, bd::LeaseState::CleanFailed { step: s, .. } if s == step), "{line}");
+        assert!(line.contains(&format!("state:clean-failed cause:{step} error:")), "{line}");
+        assert!(dep.exists(), "{step}: the dependencies stay");
+        assert!(!a.exists() && !bb.exists(), "{step}: the workspace units are gone");
+    }
+}
+
+#[test_id(tki4ir9)]
+#[test]
+fn after_a_hand_leases_clean_succeeds_its_record_names_the_tree_and_toolchain_before_any_release() {
+    let b = setup("bdcli-record-at-lease");
+    std::fs::write(b.tree.join("rust-toolchain"), "abc").unwrap();
+    let git = |args: &[&str]| {
+        let o = Command::new("git").arg("-C").arg(&b.tree).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap();
+        assert!(o.status.success(), "{args:?}");
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    };
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "tree"]);
+    let mut p = sleeper();
+    let (d, _) = b.lease("hand-1", &p);
+    let record = spira_config::build_dir::read_record(&d).unwrap();
+    assert_eq!(record.tree, Some(git(&["rev-parse", "HEAD^{tree}"])));
+    assert_eq!(record.toolchain.as_deref(), Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+    let _ = (p.kill(), p.wait());
 }
