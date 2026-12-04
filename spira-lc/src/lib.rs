@@ -217,28 +217,28 @@ fn run_deadline(verb: &str, args: &[String]) -> (i32, String) {
 }
 
 /// The `spira-lc` command line: every verb but `serve` runs once in this process, `serve` runs the same dispatch per request.
-pub fn run_cli() {
+pub fn run_cli() -> i32 {
     if let Err(e) = spira_config::release_env::ensure_release_path() {
         eprintln!("spira-lc: {e}");
-        std::process::exit(2);
+        return 2;
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(|s| s.as_str()) == Some("check-config") {
-        std::process::exit(spira_config::process::check_config_verb("spira-lc", &[]));
+        return spira_config::process::check_config_verb("spira-lc", &[]);
     }
     if args.first().map(|s| s.as_str()) == Some("serve") {
         if let Err(e) = spira_config::process::check_config(&[]) {
             eprintln!("spira-lc: {e}");
-            std::process::exit(1);
+            return 1;
         }
-        std::process::exit(serve::run(&args[1..]));
+        return serve::run(&args[1..]);
     }
 
     name_cli_call(&args);
     // Here and not in `dispatch`, which serves the content door's mirror.
     if let Some((code, why)) = spira_lc::cli_refusal(&args) {
         eprintln!("{why}");
-        std::process::exit(code);
+        return code;
     }
 
     // content-landed never touches the lifecycle machine; close-on-land reaches it only
@@ -265,45 +265,45 @@ pub fn run_cli() {
                 }
                 spira_store::lc_state::parse_show(&out).ok().flatten().map(|r| r.state)
             };
-            std::process::exit(close_on_land::run(&args[1..], &mut state, &mut record, &mut |id| close_on_land::show_row_via(id, &mut |a| Some(client::try_socket(a).unwrap_or_else(|| dispatch(a))))))
+            return close_on_land::run(&args[1..], &mut state, &mut record, &mut |id| close_on_land::show_row_via(id, &mut |a| Some(client::try_socket(a).unwrap_or_else(|| dispatch(a)))))
         }
         // The operator's restore and the drill read local files only, never the live store.
         Some("admin-restore") => {
             let (code, out) = durability::admin_restore(&args[1..]);
             println!("{out}");
-            std::process::exit(code)
+            return code
         }
         Some("admin-drill") => {
             let (code, out) = durability::admin_drill(&args[1..], lifecycle_run_dir);
             println!("{out}");
-            std::process::exit(code)
+            return code
         }
-        Some("admin-store") => std::process::exit(admin_store::run(&args[1..])),
+        Some("admin-store") => return admin_store::run(&args[1..]),
         // Run by install before any service exists, so never sent over the socket.
         Some("admin-create-beads") => {
             let (code, out) = admin_create_beads::run(&args[1..]);
             if code == 0 { println!("{out}") } else { eprintln!("{out}") }
-            std::process::exit(code)
+            return code
         }
         Some("admin-store-compact") => {
             let (code, out) = compact::admin_store_compact(&args[1..]);
             println!("{out}");
-            std::process::exit(code)
+            return code
         }
         Some("admin-store-gc") => {
             if let Err(e) = pin_answer_limits(spira_config::process::cfg) {
                 eprintln!("spira-lc: admin-store-gc: {e}");
-                std::process::exit(2)
+                return 2
             }
             let (code, out) = store_gc::admin_store_gc(&args[1..]);
             if code == 0 { println!("{out}") } else { eprintln!("{out}") }
-            std::process::exit(code)
+            return code
         }
         Some(verb @ ("admin-dolt-ship" | "admin-dolt-assemble")) => {
             let run = if verb == "admin-dolt-ship" { durability::admin_dolt_ship } else { durability::admin_dolt_assemble };
             let (code, out) = run(&args[1..]);
             if code == 0 { println!("{out}") } else { eprintln!("{out}") }
-            std::process::exit(code)
+            return code
         }
         Some("admin-archive-put") => {
             let (code, out) = match spira_config::process::cfg("SPIRA_LC_BACKUP_URL") {
@@ -311,31 +311,31 @@ pub fn run_cli() {
                 Err(e) => (CANNOT_TELL, format!("admin-archive-put: SPIRA_LC_BACKUP_URL: {e}")),
             };
             if code == 0 { println!("{out}") } else { eprintln!("{out}") }
-            std::process::exit(code)
+            return code
         }
         Some(verb @ ("deadline-check" | "deadline")) => {
             let (code, out) = run_deadline(verb, &args[1..]);
             if code == 0 { println!("{out}") } else { eprintln!("{out}") }
-            std::process::exit(code)
+            return code
         }
-        Some("work-run") if args.len() == 1 => std::process::exit(work::run_queue().0),
+        Some("work-run") if args.len() == 1 => return work::run_queue().0,
         Some("work-exec") if args.len() == 2 => {
             let (code, out) = work::exec(&args[1]);
             if !out.is_empty() {
                 eprintln!("{out}");
             }
-            std::process::exit(code)
+            return code
         }
         Some("work-exec") => {
             eprintln!("spira-lc work-exec: usage: work-exec <request-id>");
-            std::process::exit(2);
+            return 2;
         }
         Some("content-landed") if args.len() == 4 => {
-            std::process::exit(if git_evidence::content_on_base(std::path::Path::new(&args[1]), &args[2], &args[3]) { 0 } else { 1 })
+            return if git_evidence::content_on_base(std::path::Path::new(&args[1]), &args[2], &args[3]) { 0 } else { 1 }
         }
         Some("content-landed") => {
             eprintln!("spira-lc content-landed: usage: content-landed <repo> <branch> <base>");
-            std::process::exit(2);
+            return 2;
         }
         _ => {}
     }
@@ -351,7 +351,7 @@ pub fn run_cli() {
             Ok(client::Route::Service(socket)) => {
                 let (argv, body) = composed::client_request(&args, &mut stdin);
                 let (code, out, err) = client::served(&socket, &argv, body.as_deref());
-                std::process::exit(emit(&[], callers::Answer { code, stdout: out, stderr: err, ..Default::default() }));
+                return emit(&[], callers::Answer { code, stdout: out, stderr: err, ..Default::default() });
             }
             Ok(client::Route::Direct) => {
                 let ports = composed::Ports {
@@ -364,11 +364,11 @@ pub fn run_cli() {
                     caller: &spira_store::lc_call::guard_vars(std::env::vars()),
                 };
                 let ans = composed::run(&args, ports);
-                std::process::exit(emit(&args[1..], ans));
+                return emit(&args[1..], ans);
             }
             Err(e) => {
                 eprintln!("{e}");
-                std::process::exit(CANNOT_TELL);
+                return CANNOT_TELL;
             }
         }
     }
@@ -379,13 +379,13 @@ pub fn run_cli() {
         if !out.is_empty() {
             println!("{out}");
         }
-        std::process::exit(code);
+        return code;
     }
 
     // The caller verbs proved from the caller's own git checkout (callers.rs; DESIGN.md §2).
     if let Some(verb) = args.first().filter(|v| callers::is_verb(v)) {
         let ans = callers::run(verb, &args[1..], &mut Live);
-        std::process::exit(emit(&args[1..], ans));
+        return emit(&args[1..], ans);
     }
 
     // Every store call goes through the service that owns the store's connections; when it is
@@ -398,18 +398,18 @@ pub fn run_cli() {
             Err(refused) => refused,
         };
         spira_store::lc_call::print_answer(code, &out);
-        std::process::exit(code);
+        return code;
     }
     if let Some((code, out)) = client::try_socket(&args) {
         spira_store::lc_call::print_answer(code, &out);
-        std::process::exit(code);
+        return code;
     }
 
     let (code, out) = dispatch(&args);
     if !out.is_empty() {
         println!("{out}");
     }
-    std::process::exit(code);
+    code
 }
 
 /// The primitives as a caller verb reaches them: the service socket, or — only in declared

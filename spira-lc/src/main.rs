@@ -1,3 +1,3 @@
 fn main() {
-    spira_lc::run_cli()
+    std::process::exit(spira_lc::run_cli())
 }

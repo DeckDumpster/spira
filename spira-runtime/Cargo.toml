@@ -138,6 +138,11 @@ path = "tests/world_readiness_dependents_off.rs"
 required-features = ["integration"]
 
 [[test]]
+name = "task_reads_observed"
+path = "tests/task_reads_observed.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "world_round_records"
 path = "tests/world_round_records.rs"
 required-features = ["integration"]
