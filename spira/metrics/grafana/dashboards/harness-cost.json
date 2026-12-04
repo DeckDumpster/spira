@@ -232,6 +232,38 @@
           "refId": "A"
         }
       ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "bytes written to the root disk by unit class",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_VM}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "sum by (class) (rate(spira_unit_io_write_bytes{role=\"root\",class!=\"_total\"}[5m]))",
+          "legendFormat": "{{class}}",
+          "refId": "A"
+        }
+      ]
     }
   ]
 }

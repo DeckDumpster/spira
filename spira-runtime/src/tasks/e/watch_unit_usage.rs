@@ -73,6 +73,7 @@ pub const SAMPLE_CPU_SECONDS: &str = "spira_unit_usage_sample_cpu_seconds";
 pub const PANEL_CPU: &str = r#"sum by (class) (rate(spira_unit_cpu_seconds{class!="_total"}[5m]))"#;
 pub const PANEL_CPU_TOTAL: &str = r#"rate(spira_unit_cpu_seconds{class="_total"}[5m])"#;
 pub const PANEL_WRITE_BYTES: &str = r#"sum by (class) (rate(spira_unit_io_write_bytes{class!="_total"}[5m]))"#;
+pub const PANEL_ROOT_WRITE_BYTES: &str = r#"sum by (class) (rate(spira_unit_io_write_bytes{role="root",class!="_total"}[5m]))"#;
 pub const PANEL_WRITE_REQUESTS: &str = r#"sum by (role) (rate(spira_unit_io_write_requests{class!="_total"}[5m]))"#;
 pub const PANEL_PIDS: &str = "spira_unit_pids";
 pub const PANEL_COLLECTOR_SHARE: &str = r#"rate(spira_unit_usage_sample_cpu_seconds[1h]) / rate(spira_unit_cpu_seconds{class="_total"}[1h])"#;
