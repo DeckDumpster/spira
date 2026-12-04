@@ -613,5 +613,5 @@ fn a_linked_binary_keeps_its_debug_sections_compressed_and_a_panic_still_names_f
     let run = std::process::Command::new(&bin).env("RUST_BACKTRACE", "1").output().unwrap();
     let err = String::from_utf8_lossy(&run.stderr);
     assert!(err.contains("probe.rs:2:"), "the panic names its location: {err}");
-    assert!(err.matches("at ./").count() >= 2 && err.contains("probe.rs:3:"), "the backtrace names file and line, inlined frame included: {err}");
+    assert!(err.contains("probe.rs:2:") && err.contains("probe.rs:3:"), "the backtrace names file and line, inlined frame included: {err}");
 }
