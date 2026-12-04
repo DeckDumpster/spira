@@ -470,7 +470,7 @@ impl Machine<'_> {
         }
         for (id, _) in &a.conflicts {
             let n = self.rc.conflict_streaks.get(id).copied().unwrap_or(0) + 1;
-            if n >= core::CONFLICT_EJECT_ROUNDS {
+            if n >= super::batcher_local::CONFLICT_EJECT_ROUNDS {
                 self.rc.conflict_streaks.remove(id);
                 let version = leg.versions.get(id).copied().unwrap_or_default();
                 self.acts.push(Leg { bead: id.clone(), key: format!("{id}:{version}"), why: format!("conflicted with the round {n} cuts running"), versions: [(id.clone(), version)].into(), ..Leg::on(self.repo) }.act(WITHDRAW));

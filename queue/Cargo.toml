@@ -22,6 +22,7 @@ bead = { path = "../bead" }
 state-store = { path = "../state-store" }
 tsd = { path = "../tsd" }
 forge = { path = "../forge" }
+rebase-stale = { path = "../rebase-stale" }
 runtime = { path = "../runtime" }
 system-paths = { path = "../system-paths" }
 

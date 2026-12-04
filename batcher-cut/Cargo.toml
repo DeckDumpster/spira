@@ -14,6 +14,7 @@ integration = ["batcher/integration", "forge/integration", "gate/integration", "
 [dependencies]
 system-paths = { path = "../system-paths" }
 batcher = { path = "../batcher" }
+rebase-stale = { path = "../rebase-stale" }
 sift = { path = "../sift" }
 spira-config = { path = "../spira-config" }
 spira-lint = { path = "../spira-lint" }
