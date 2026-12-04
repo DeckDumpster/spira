@@ -71,6 +71,16 @@ fn the_live_reads_of_sift_watch_transitions_and_readiness_dependents_are_all_dec
     assert!(found.is_empty(), "{found:?}");
 }
 
+#[test_id(tj9wbrg)]
+#[test]
+fn the_live_reads_of_batcher_forge_are_all_declared() {
+    let (_dir, world, _) = world_told("{}");
+    let strs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let read = [("batcher.forge".to_string(), strs(&["batches/", "lifecycle/", "planning/", "readiness/"]))].into_iter().collect();
+    let found: Vec<Undeclared> = serde_json::from_str(&world.undeclared_in(&read, spira_runtime::tasks::all()).unwrap()).unwrap();
+    assert!(found.is_empty(), "{found:?}");
+}
+
 #[test_id(tyc7y03)]
 #[test]
 fn the_live_reads_of_cockpit_tier_60s_gh_closeout_and_skuld_drafts_are_all_declared() {

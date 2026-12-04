@@ -146,7 +146,7 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: batcher_forge::NAME,
-        reads: Reads::Only(&["lifecycle/", "planning/", "batches/"]),
+        reads: Reads::Only(&["lifecycle/", "planning/", "batches/", "readiness/"]),
         plane: runtime::Plane::Work,
         signal: &[],
         boot: batcher_forge::BatcherForge::boot,
