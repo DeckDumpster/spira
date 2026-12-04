@@ -253,8 +253,7 @@ struct Memory {
 pub fn door_state(repo: &str) -> Option<ContractState> {
     use spira_config::repos::Column;
     let env: BTreeMap<String, String> = std::env::vars().collect();
-    let home = std::path::PathBuf::from(env.get("SPIRA_HOME").cloned().unwrap_or_default());
-    let reg = spira_config::repos::Registry::from_env(env, &home);
+    let reg = spira_config::repos::Registry::from_env(env, &spira_config::process::spira_home());
     let (root, base) = (reg.root(repo)?, reg.base(repo).filter(|b| !b.is_empty())?);
     let commit = spira_config::git_refs::sha_of(Path::new(&root), &base)?;
     let columns = [Column::Path, Column::Land, Column::Base, Column::Format, Column::Gate, Column::Lanes];
