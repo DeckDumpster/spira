@@ -177,7 +177,7 @@ pub trait Git {
     fn ref_exists(&self, repo: &Path, refname: &str) -> bool;
     /// `symbolic-ref -q --short HEAD`.
     fn current_branch(&self, repo: &Path) -> Option<String>;
-    fn fetch(&self, repo: &Path, remote: &str, branch: &str) -> bool;
+    fn fetch(&self, repo: &Path, remote: &str, branch: &str) -> Result<(), String>;
     /// `log -z --format=%H%x1f%P%x1f%s <range>`, newest first.
     fn log_range(&self, repo: &Path, range: &str) -> Result<Vec<RangeCommit>, String>;
     /// `cat-file -e <sha>^{commit}`.

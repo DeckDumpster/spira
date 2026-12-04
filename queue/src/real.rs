@@ -158,19 +158,23 @@ fn update_ref_cmd(repo: &Path, refname: &str, new: &str, old: Option<&str>) -> C
 
 /// `build()` run; on a failure naming a stale lock, the lock is removed, the removal logged, and
 /// the command run once more. A young lock, or a config that does not resolve, leaves the failure.
-fn run_clearing_stale_lock(repo: &Path, build: impl Fn() -> Command) -> bool {
+fn run_clearing_stale_lock(repo: &Path, build: impl Fn() -> Command) -> Result<(), String> {
     let attempt = || {
         let mut c = build();
         close_inherited_fds(&mut c);
-        c.stdin(Stdio::null()).counted().output().ok()
+        c.stdin(Stdio::null()).counted().output()
     };
-    let Some(first) = attempt() else { return false };
+    let why = |o: &std::process::Output| match String::from_utf8_lossy(&o.stderr).trim() {
+        "" => o.status.to_string(),
+        stderr => stderr.to_string(),
+    };
+    let first = attempt().map_err(|e| e.to_string())?;
     if first.status.success() {
-        return true;
+        return Ok(());
     }
     let stderr = String::from_utf8_lossy(&first.stderr);
     if spira_config::git_lock::lock_in(&stderr).is_none() {
-        return false;
+        return Err(why(&first));
     }
     let resolved = spira_config::process::cfg_parse::<u64>("SPIRA_GIT_LOCK_STALE_SECS")
         .and_then(|secs| spira_config::process::cfg("SPIRA_RUN").map(|run| (secs, PathBuf::from(run))));
@@ -178,14 +182,15 @@ fn run_clearing_stale_lock(repo: &Path, build: impl Fn() -> Command) -> bool {
         Ok(r) => r,
         Err(e) => {
             eprintln!("queue: a git lock is left in place: {e}");
-            return false;
+            return Err(why(&first));
         }
     };
     let Some(line) = spira_config::git_lock::recover(&stderr, repo, secs, std::time::SystemTime::now()) else {
-        return false;
+        return Err(why(&first));
     };
     crate::ops::landing_log(&run, &line);
-    attempt().is_some_and(|o| o.status.success())
+    let second = attempt().map_err(|e| e.to_string())?;
+    if second.status.success() { Ok(()) } else { Err(why(&second)) }
 }
 
 impl Git for RealGit {
@@ -294,7 +299,7 @@ impl Git for RealGit {
         }
     }
     fn update_ref(&self, repo: &Path, refname: &str, new: &str, old: Option<&str>) -> bool {
-        run_clearing_stale_lock(repo, || update_ref_cmd(repo, refname, new, old))
+        run_clearing_stale_lock(repo, || update_ref_cmd(repo, refname, new, old)).is_ok()
     }
     fn ref_exists(&self, repo: &Path, refname: &str) -> bool {
         ok(git(repo)
@@ -306,7 +311,7 @@ impl Git for RealGit {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
     }
-    fn fetch(&self, repo: &Path, remote: &str, branch: &str) -> bool {
+    fn fetch(&self, repo: &Path, remote: &str, branch: &str) -> Result<(), String> {
         run_clearing_stale_lock(repo, || {
             let mut c = git(repo);
             c.args(["fetch", "-q", remote]);
@@ -3179,7 +3184,7 @@ mod tests {
     #[test]
     fn a_dead_writers_ref_lock_is_cleared_logged_and_the_fetch_retried() {
         let (_d, repo, run, lock, _env) = lock_world("fetch-dead-lock", std::time::Duration::from_secs(900), "refs/remotes/origin/main.lock");
-        assert!(spira_config::process::with_fresh(|| RealGit.fetch(&repo, "origin", "main")).unwrap());
+        assert!(spira_config::process::with_fresh(|| RealGit.fetch(&repo, "origin", "main")).unwrap().is_ok());
         assert!(!lock.exists());
         assert_eq!(cleared_lines(&run), 1);
     }
@@ -3188,7 +3193,7 @@ mod tests {
     #[test]
     fn a_young_ref_lock_fails_the_fetch_and_stays() {
         let (_d, repo, run, lock, _env) = lock_world("fetch-young-lock", std::time::Duration::ZERO, "refs/remotes/origin/main.lock");
-        assert!(!spira_config::process::with_fresh(|| RealGit.fetch(&repo, "origin", "main")).unwrap());
+        assert!(spira_config::process::with_fresh(|| RealGit.fetch(&repo, "origin", "main")).unwrap().is_err());
         assert!(lock.exists());
         assert_eq!(cleared_lines(&run), 0);
     }

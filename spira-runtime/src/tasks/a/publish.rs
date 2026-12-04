@@ -251,6 +251,9 @@ pub struct Repo {
     pub pr_word: String,
     pub open_publish_prs: Vec<u64>,
     pub forge_sha: Option<String>,
+    /// Git's own message when the fetch of the forge branch, or the read of it, failed.
+    #[serde(default)]
+    pub fetch_error: Option<String>,
     pub head_sha: String,
     /// `None` when divergence could not be checked; `Some(true)` when the forge is not an ancestor.
     pub diverged: Option<bool>,
@@ -299,6 +302,7 @@ pub enum Trigger {
     OpenPush,
     NothingToDo,
     DivergedOrUnchecked,
+    FetchFailed,
     RedFixForwardLive,
     RoundHoldsHypervisor,
     SettleWait,
@@ -327,6 +331,7 @@ pub static TABLE: &[(State, Trigger, State)] = &[
     (State::Observing, Trigger::OpenPush, State::Opening),
     (State::Observing, Trigger::NothingToDo, State::Idle),
     (State::Observing, Trigger::DivergedOrUnchecked, State::Refused),
+    (State::Observing, Trigger::FetchFailed, State::Refused),
     (State::Observing, Trigger::RedFixForwardLive, State::Idle),
     (State::Observing, Trigger::RoundHoldsHypervisor, State::Deferred),
     (State::Observing, Trigger::SettleWait, State::Open),
@@ -377,6 +382,9 @@ pub struct RepoCarry {
     /// The head a refusal was last told about: one note per head.
     #[serde(default)]
     pub refused_head: Option<String>,
+    /// The fetch failure last mailed: one note per distinct message, until a fetch succeeds.
+    #[serde(default)]
+    pub fetch_noted: Option<String>,
     /// The PR whose unresolved no-run bound was already paged: one note per PR.
     #[serde(default)]
     pub no_run_key_noted: Option<u64>,
@@ -530,7 +538,24 @@ impl Machine<'_> {
         r.in_flight.as_ref().is_some_and(|f| !f.iter().any(|e| own.contains(&e.as_str())))
     }
 
+    /// One mail per distinct fetch failure, whatever state the repo waits in; a fetch that succeeds ends the episode.
+    fn fetch_episode(&mut self, r: &Repo) {
+        if r.mode != "queue.local" || r.unpublished || r.stopped {
+            return;
+        }
+        match &r.fetch_error {
+            Some(why) if self.rc.fetch_noted.as_ref() != Some(why) => {
+                self.rc.fetch_noted = Some(why.clone());
+                let subject = format!("publish fetch failed for {}", self.repo);
+                self.acts.push(Pub { key: format!("{}/fetch/{}", self.repo, r.observed_at), subject, body: why.clone(), ..Pub::on(self.repo) }.act(NOTIFY));
+            }
+            Some(_) => {}
+            None => self.rc.fetch_noted = None,
+        }
+    }
+
     fn observe(&mut self, policy: &Policy, r: &Repo) {
+        self.fetch_episode(r);
         // Adopting and Merging too: both acts are idempotent, and one whose outcome was lost
         // (a restart, a deadline) must not hold the repo forever (sp-hw3qio).
         if self.act_gone(r) {
@@ -543,6 +568,10 @@ impl Machine<'_> {
         // `:39-50`, `:54`: a repo that does not publish, or whose publish lane is stopped.
         if r.mode != "queue.local" || r.unpublished || r.stopped {
             self.go(Trigger::NothingToDo);
+            return;
+        }
+        if r.fetch_error.is_some() {
+            self.go(Trigger::FetchFailed);
             return;
         }
         // `:563-643`: no record, but publish PRs open on the forge: adopt the newest, close the rest.
@@ -924,13 +953,18 @@ pub mod edge {
                 _ => "pr",
             };
             let at_forge = target.as_ref().is_some_and(|(remote, branch)| crate::unpublished::published(std::path::Path::new(&dir), &landref, remote, branch));
-            let forge_sha = target.as_ref().and_then(|(remote, branch)| {
+            let forged = target.as_ref().map(|(remote, branch)| {
                 if at_forge {
-                    return Some(head_sha.clone());
+                    return Ok(head_sha.clone());
                 }
-                git(&dir, &["fetch", "--quiet", remote, branch], Duration::from_secs(30)).ok()?;
-                git(&dir, &["rev-parse", &format!("{remote}/{branch}")], Duration::from_secs(10)).ok()
+                git(&dir, &["fetch", "--quiet", remote, branch], Duration::from_secs(30))?;
+                git(&dir, &["rev-parse", &format!("{remote}/{branch}")], Duration::from_secs(10))
             });
+            let (forge_sha, fetch_error) = match forged {
+                Some(Ok(sha)) => (Some(sha), None),
+                Some(Err(why)) => (None, Some(why)),
+                None => (None, None),
+            };
             let diverged = forge_sha.as_ref().map(|f| !at_forge && git(&dir, &["merge-base", "--is-ancestor", f, &head_sha], Duration::from_secs(10)).is_err());
             let kv = queue_kv(e, &name, "publish");
             let publish_rec = kv.as_ref().and_then(publish_rec);
@@ -963,7 +997,7 @@ pub mod edge {
             let fix_forward_live = queue_kv(e, &name, "publish-red").and_then(|kv| kv.get("bead").cloned()).is_some_and(|bead| {
                 super::super::queue_step::edge::lc(e).answer(&["show", &bead]).ok().is_some_and(|o| super::fix_forward_live(&o))
             });
-            snap.repos.insert(name.clone(), Repo { mode: "queue.local".into(), publish_mode: publish_mode.into(), unpublished: target.is_none(), stopped, publish_rec, pr, pr_word, open_publish_prs, forge_sha, head_sha, diverged, red_marker, fix_forward_live, round_holds_hypervisor: holds, observed_at: spira_config::vtime::now_epoch(), in_flight: None });
+            snap.repos.insert(name.clone(), Repo { mode: "queue.local".into(), publish_mode: publish_mode.into(), unpublished: target.is_none(), stopped, publish_rec, pr, pr_word, open_publish_prs, forge_sha, fetch_error, head_sha, diverged, red_marker, fix_forward_live, round_holds_hypervisor: holds, observed_at: spira_config::vtime::now_epoch(), in_flight: None });
         }
         json(&snap)
     }

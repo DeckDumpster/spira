@@ -94,9 +94,9 @@ pub fn publish_with(w: &World, repo: Option<&str>, lock_held: bool) -> i32 {
         ));
         return FAIL;
     }
-    if !w.git.fetch(&path, &remote, &forge_branch) {
+    if let Err(why) = w.git.fetch(&path, &remote, &forge_branch) {
         w.err(format!(
-            "queue publish: could not fetch {remote}/{forge_branch}"
+            "queue publish: could not fetch {remote}/{forge_branch}: {why}"
         ));
         return FAIL;
     }
@@ -395,7 +395,7 @@ fn open_publish_at(
         .into_iter()
         .find(|(_, branch)| {
             idents(w, "publish", &[("branch", branch)]).is_ok()
-                && w.git.fetch(path, remote, branch)
+                && w.git.fetch(path, remote, branch).is_ok()
                 && w.git
                     .rev_parse(path, &format!("refs/remotes/{remote}/{branch}"))
                     .as_deref()
@@ -752,8 +752,10 @@ fn adopt_forge_publish(
     {
         return Err(());
     }
-    if !w.git.fetch(path, &remote, &branch) || !w.git.fetch(path, &remote, &forge_branch) {
-        return fail(format!("could not fetch {remote}/{branch}"));
+    for name in [&branch, &forge_branch] {
+        if let Err(why) = w.git.fetch(path, &remote, name) {
+            return fail(format!("could not fetch {remote}/{name}: {why}"));
+        }
     }
     let (Some(head), Some(base)) = (
         w.git

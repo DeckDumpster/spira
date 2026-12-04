@@ -847,8 +847,10 @@ pub fn resubmit(
                 .as_deref()
                 .and_then(|b| c.r.ref_remote(b))
                 .unwrap_or_else(|| "origin".to_string());
-        if !w.git.fetch(&path, &remote, &branch) || !w.git.commit_exists(&path, tip) {
-            w.err(format!("queue resubmit: --tip {tip}: no such commit in {} (fetching {branch} from {remote} did not bring it) — refused", c.r.name));
+        let fetched = w.git.fetch(&path, &remote, &branch);
+        if fetched.is_err() || !w.git.commit_exists(&path, tip) {
+            let why = fetched.err().map(|why| format!(": {why}")).unwrap_or_default();
+            w.err(format!("queue resubmit: --tip {tip}: no such commit in {} (fetching {branch} from {remote} did not bring it{why}) — refused", c.r.name));
             return FAIL;
         }
     }

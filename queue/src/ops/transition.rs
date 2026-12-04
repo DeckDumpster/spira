@@ -242,9 +242,9 @@ pub fn to_forge(w: &World, repo: Option<&str>) -> i32 {
         }
     }
 
-    if !w.git.fetch(&path, &remote, &fbranch) {
+    if let Err(why) = w.git.fetch(&path, &remote, &fbranch) {
         w.err(format!(
-            "queue to-forge: could not fetch {remote}/{fbranch} to verify"
+            "queue to-forge: could not fetch {remote}/{fbranch} to verify: {why}"
         ));
         return FAIL;
     }
@@ -343,9 +343,9 @@ pub fn to_local(w: &World, repo: Option<&str>) -> i32 {
     if refuse_in_delivery(w, "to-local", &c, &path).is_err() {
         return FAIL;
     }
-    if !w.git.fetch(&path, &remote, &fbranch) {
+    if let Err(why) = w.git.fetch(&path, &remote, &fbranch) {
         w.err(format!(
-            "queue to-local: could not fetch {remote}/{fbranch}"
+            "queue to-local: could not fetch {remote}/{fbranch}: {why}"
         ));
         return FAIL;
     }

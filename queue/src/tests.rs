@@ -33,7 +33,10 @@ struct FGit {
     trees: RefCell<BTreeMap<String, String>>,
     log: RefCell<Vec<RangeCommit>>,
     current: RefCell<Option<String>>,
-    fetch_ok: Cell<bool>,
+    /// `Some(message)` makes every fetch fail with it.
+    fetch_err: RefCell<Option<String>>,
+    /// Fetches that succeed before `fetch_err` applies.
+    fetch_ok_first: Cell<usize>,
     /// `git branch -f` refuses a branch checked out in a worktree.
     branch_set_fails: Cell<bool>,
     merge_fail: RefCell<BTreeSet<String>>,
@@ -139,11 +142,15 @@ impl Git for FGit {
     fn current_branch(&self, _: &Path) -> Option<String> {
         self.current.borrow().clone()
     }
-    fn fetch(&self, _: &Path, remote: &str, branch: &str) -> bool {
+    fn fetch(&self, _: &Path, remote: &str, branch: &str) -> Result<(), String> {
         self.calls
             .borrow_mut()
             .push(format!("fetch {remote} {branch}"));
-        self.fetch_ok.get()
+        if self.fetch_ok_first.get() > 0 {
+            self.fetch_ok_first.set(self.fetch_ok_first.get() - 1);
+            return Ok(());
+        }
+        self.fetch_err.borrow().clone().map_or(Ok(()), Err)
     }
     fn log_range(&self, _: &Path, range: &str) -> Result<Vec<RangeCommit>, String> {
         self.calls.borrow_mut().push(format!("log {range}"));
@@ -2204,7 +2211,6 @@ impl T {
             remotes: vec!["origin".into()],
         };
         let git = FGit::default();
-        git.fetch_ok.set(true);
         let lib = FLib {
             mails: RefCell::default(),
             mail_down: Cell::new(false),
@@ -4969,6 +4975,23 @@ fn to_forge_waits_for_the_final_publish_then_refuses_if_the_forge_did_not_catch_
     assert_eq!(t.config.rows.borrow()["spira"].0, "queue.local");
 }
 
+#[test_id(tvzx7ha)]
+#[test]
+fn to_forge_whose_verifying_fetch_fails_reports_gits_message() {
+    let mut t = T::new(LandMode::QueueLocal);
+    forgeable(&mut t);
+    t.git.set("refs/remotes/origin/main", "m3");
+    t.git.fetch_ok_first.set(1);
+    *t.git.fetch_err.borrow_mut() = Some("fatal: unable to access 'https://forge.example/r.git': Could not resolve host".into());
+    assert_eq!(t.run(&["to-forge"]), 1, "{}", t.err());
+    assert!(
+        t.err().contains("queue to-forge: could not fetch origin/main to verify") && t.err().contains("Could not resolve host"),
+        "{}",
+        t.err()
+    );
+    assert!(t.config.legacy.borrow().is_empty());
+}
+
 #[test_id(t18jxwr)]
 #[test]
 fn to_forge_happy_path_flips_archives_and_deletes_the_local_branch() {
@@ -5299,7 +5322,7 @@ fn settle_supersedes_a_red_or_untested_publish_that_local_has_moved_past() {
 fn settle_skips_a_repository_declared_unpublished_and_still_fails_a_fetch_that_cannot_run() {
     let t = T::new(LandMode::QueueLocal);
     t.lib.r.borrow_mut().unpublished = true;
-    t.git.fetch_ok.set(false);
+    *t.git.fetch_err.borrow_mut() = Some("fatal: unreachable".into());
     assert_eq!(t.run(&["publish-settle"]), 0, "{}", t.err());
     assert!(
         t.out()
@@ -5311,14 +5334,14 @@ fn settle_skips_a_repository_declared_unpublished_and_still_fails_a_fetch_that_c
     assert!(t.forge.calls.borrow().is_empty());
 
     let t = T::new(LandMode::QueueLocal);
-    t.git.fetch_ok.set(false);
+    *t.git.fetch_err.borrow_mut() = Some("fatal: unable to access 'https://forge.example/r.git': Could not resolve host".into());
     assert_ne!(
         t.run(&["publish-settle"]),
         0,
         "positive control: a published repository whose fetch fails is red"
     );
     assert!(
-        t.err().contains("could not fetch origin/main"),
+        t.err().contains("could not fetch origin/main") && t.err().contains("Could not resolve host"),
         "{}",
         t.err()
     );
