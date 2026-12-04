@@ -1848,6 +1848,8 @@ impl<'a> Run<'a> {
             repos: self.conf.repos.clone(),
             feed: self.s.feed.clone(),
             usage: std::sync::Mutex::new(usage_tail_for(self.s.claude_config_dir.as_deref(), self.s.logf.clone().unwrap_or_default(), self.conf.run.clone())),
+            repo: self.s.repo.clone(),
+            overlap: (self.rune.builds && !self.conf.s("SPIRA_MAIL").is_empty()).then(|| std::sync::Mutex::new(crate::overlap::Notifier::new(&self.conf.s("SPIRA_MAIL"), &self.s.bead))),
         };
         let stop = Arc::clone(&self.stop);
         let shutdown = Arc::clone(&self.hb_shutdown);
@@ -1885,6 +1887,9 @@ pub struct RealBeat<'a> {
     pub repos: spira_config::repos::Registry,
     pub feed: Option<Arc<SessionFeed>>,
     pub usage: std::sync::Mutex<Option<crate::usage_tail::UsageTail>>,
+    pub repo: PathBuf,
+    /// Present for a persona that builds, which is the one that writes branch code.
+    pub overlap: Option<std::sync::Mutex<crate::overlap::Notifier>>,
 }
 
 /// The reader of a session's trace for its account's usage; `None` on the default sign-in.
@@ -1956,6 +1961,12 @@ impl Beat for RealBeat<'_> {
             1 => Renewal::Refused,
             _ => Renewal::Unjudged,
         }
+    }
+    fn overlaps(&self) {
+        let Some(n) = &self.overlap else { return };
+        let Some(base) = spira_config::repos::landref(&self.repos, &self.repo_name) else { return };
+        let reader = crate::overlap::GitSiblings { git: self.git, exec: self.exec, repo: &self.repo, bead: &self.bead, base: &base };
+        n.lock().unwrap_or_else(|e| e.into_inner()).step(&reader);
     }
     fn feed(&self) -> Option<&SessionFeed> {
         self.feed.as_deref()

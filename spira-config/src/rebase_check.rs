@@ -29,7 +29,7 @@ pub enum Pair {
     Unknown(String),
 }
 
-fn changed_paths(git: &dyn Fn(&[&str]) -> (i32, String), base_fq: &str, tip: &str) -> Result<Vec<String>, String> {
+pub fn changed_paths(git: &dyn Fn(&[&str]) -> (i32, String), base_fq: &str, tip: &str) -> Result<Vec<String>, String> {
     let (code, out) = git(&["merge-base", base_fq, tip]);
     if code != 0 {
         return Err(format!("merge-base {base_fq} {tip}: {}", out.trim()));

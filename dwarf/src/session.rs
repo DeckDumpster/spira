@@ -228,6 +228,9 @@ pub trait Beat: Send + Sync {
     fn renewal_outcome(&self) -> Renewal {
         Renewal::Unjudged
     }
+    /// Tells the session what changed among the unlanded items overlapping its branch; a
+    /// session that writes no branch code does nothing.
+    fn overlaps(&self) {}
     /// The session's published facts, evaluated on each beat.
     fn feed(&self) -> Option<&SessionFeed> {
         None
@@ -463,6 +466,7 @@ impl Heartbeat {
             if !b.renew(now + self.lease_s) {
                 return None;
             }
+            b.overlaps();
             if let Some(why) = b.sent_back() {
                 b.log(&format!("{}: {} was sent back ({why}) while this session ran — stopping it", self.rune, self.bead));
                 stop.mark_sent_back(&why);
