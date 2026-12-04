@@ -211,7 +211,8 @@ pub trait Proc: Send + Sync {
 
 /// Runs the program as the leader of a new process group, and owns that group:
 ///
-/// - a deadline that passes with the program still running kills the group, and is an `Err`;
+/// - a deadline that passes with the program still running sends the group SIGTERM, then SIGKILL
+///   after `TERM_GRACE`, and is an `Err`;
 /// - when the program exits, what is left of the group is killed, so nothing it started
 ///   outlives the call;
 /// - an exited program is never an `Err`.
@@ -224,6 +225,10 @@ pub struct SysProc;
 /// After the group is killed, how long the drains get to reach EOF even past the deadline, so a
 /// program that exits at the deadline does not lose output already in its pipes.
 const DRAIN_GRACE: Duration = Duration::from_millis(100);
+
+/// How long a group gets to exit on SIGTERM at its deadline before it is SIGKILLed, so `git`
+/// removes its own lock files.
+const TERM_GRACE: Duration = Duration::from_secs(2);
 
 /// Whether the child has exited, leaving it unreaped: until it is reaped its pid, which is its
 /// group's id, cannot be reused.
@@ -285,6 +290,12 @@ impl Proc for SysProc {
                 Ok(true) => break,
                 Ok(false) if started.elapsed() < spec.deadline => std::thread::sleep(Duration::from_millis(2)),
                 Ok(false) => {
+                    // SAFETY: no memory is involved.
+                    unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGTERM) };
+                    let termed = Instant::now();
+                    while termed.elapsed() < TERM_GRACE && matches!(exited(&child), Ok(false)) {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
                     let _ = kill_group_and_reap(&mut child);
                     return Err(format!("{} exceeded its {:?} deadline", spec.prog, spec.deadline));
                 }
@@ -347,6 +358,9 @@ impl Proc for CountingProc {
 mod tests {
     use super::*;
 
+    /// `started()` is process-wide: a test that reads its delta excludes every other spawner.
+    static SPAWNS: Mutex<()> = Mutex::new(());
+
     #[test_id(t97oo5u)]
     #[test]
     fn counting_proc_counts_what_it_refuses_and_what_it_passes_on() {
@@ -369,12 +383,52 @@ mod tests {
     #[test_id(tsxz9l1)]
     #[test]
     fn a_program_sysproc_starts_is_counted_by_name_in_the_threads_tally_and_the_process_total() {
+        let _spawns = SPAWNS.lock().unwrap_or_else(|e| e.into_inner());
         let spec = ProcSpec { prog: "true".into(), args: vec![], stdin: vec![], deadline: Duration::from_secs(30) };
         let before = started();
         let (out, got) = counting(|| SysProc.run(&spec));
         assert_eq!(out.unwrap().code, Some(0));
         assert_eq!(got, std::collections::BTreeMap::from([("true".to_string(), 1)]));
         assert_eq!(started() - before, 1);
+    }
+
+    // Exception to law-a-unit-test-calls-no-binary: the subject is signal delivery to a real child.
+    #[test_id(tq33mqq)]
+    #[test]
+    fn a_program_past_its_deadline_gets_sigterm_before_it_is_killed() {
+        let _spawns = SPAWNS.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = testkit::TempDir::new("sigterm");
+        let marker = dir.path().join("termed");
+        let script = format!(
+            "trap \"touch {}; exit 0\" TERM; while :; do sleep 0.05; done",
+            marker.display()
+        );
+        let spec = ProcSpec {
+            prog: "sh".into(),
+            args: vec!["-c".into(), script],
+            stdin: vec![],
+            deadline: Duration::from_millis(200),
+        };
+        let err = SysProc.run(&spec).unwrap_err();
+        assert!(err.contains("exceeded its"), "{err}");
+        assert!(marker.exists(), "the program was killed without a SIGTERM first");
+    }
+
+    // Exception to law-a-unit-test-calls-no-binary: the subject is signal delivery to a real child.
+    #[test_id(t4vc04b)]
+    #[test]
+    fn a_program_that_ignores_sigterm_is_killed_after_the_grace() {
+        let _spawns = SPAWNS.lock().unwrap_or_else(|e| e.into_inner());
+        let spec = ProcSpec {
+            prog: "sh".into(),
+            args: vec!["-c".into(), "trap \"\" TERM; while :; do sleep 0.05; done".into()],
+            stdin: vec![],
+            deadline: Duration::from_millis(200),
+        };
+        let started = Instant::now();
+        let err = SysProc.run(&spec).unwrap_err();
+        assert!(err.contains("exceeded its"), "{err}");
+        assert!(started.elapsed() < spec.deadline + TERM_GRACE + Duration::from_secs(1), "{:?}", started.elapsed()); // clock-safe: the bound on a real SIGKILL escalation is the behaviour under test
     }
 
     #[test_id(t3roh3w)]
