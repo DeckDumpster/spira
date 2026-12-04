@@ -199,7 +199,7 @@ fn git(cwd: &std::path::Path, args: &[&str]) {
     assert!(o.status.success(), "{args:?}");
 }
 
-#[test_id(tzzzzzz)]
+#[test_id(tqwmxou)]
 #[test]
 fn a_removal_lands_in_the_fixtures_own_log_when_the_process_pins_another_reaplog() {
     let elsewhere = testkit::TempDir::new("reap-elsewhere").join("reap.log");
