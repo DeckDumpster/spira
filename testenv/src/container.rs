@@ -1716,11 +1716,12 @@ mod tmpdir_tests {
     #[test_id(tj16z4y)]
     #[test]
     fn a_pull_and_a_hosts_other_podman_calls_take_tmpdir_on_the_scratch_root() {
-        let host = RealHost { scratch_root: PathBuf::from("/ssd/scratch") };
+        let root = testkit::TempDir::new("podman-tmp-host");
+        let host = RealHost { scratch_root: root.path().to_path_buf() };
         for args in [&["pull", "-q", "r/i:t"][..], &["run", "img"], &["exec", "c", "true"], &["rm", "c"]] {
             let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
             let c = host.podman_command(&args);
-            assert_eq!(tmpdir(&c), Some(PathBuf::from("/ssd/scratch").join(crate::util::PODMAN_TMP)), "{args:?}");
+            assert_eq!(tmpdir(&c), Some(root.path().join(crate::util::PODMAN_TMP)), "{args:?}");
         }
     }
 

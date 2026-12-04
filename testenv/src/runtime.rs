@@ -601,12 +601,13 @@ mod tests {
     #[test_id(th30drm)]
     #[test]
     fn a_container_run_and_an_exec_take_tmpdir_on_the_scratch_root() {
+        let root = testkit::TempDir::new("podman-tmp-runtime");
         let rt = super::Podman {
             exe: Default::default(),
             harness: Default::default(),
-            scratch_root: "/ssd/scratch".into(),
+            scratch_root: root.path().to_path_buf(),
         };
-        let want = Some(std::path::PathBuf::from("/ssd/scratch").join(crate::util::PODMAN_TMP));
+        let want = Some(root.path().join(crate::util::PODMAN_TMP));
         let run = super::RunRequest { image: "ghcr.io/astral-sh/uv".into(), ..Default::default() };
         assert_eq!(tmpdir(&rt.run_command(&run)), want);
         assert_eq!(tmpdir(&rt.exec_command(&super::ExecRequest::new("c", &["x"]))), want);
