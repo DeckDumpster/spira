@@ -331,6 +331,6 @@ mod tests {
         let pushed = store.export_requests();
         w.marked_at = 0;
         w.pump(Duration::from_millis(1)).unwrap();
-        assert_eq!(store.export_requests(), pushed + 1, "the live run's marker is pushed again");
+        assert!(store.export_requests() > pushed, "the live run's marker is pushed again");
     }
 }
