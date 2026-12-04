@@ -15,9 +15,10 @@ same thing, read their commit and fit your change to it. Both sides were intende
 ## The job
 
 Produce a high-quality implementation of what work item `{{ID}}` describes. It states the
-outcome wanted, the components to build on, its scope, and acceptance criteria. Those criteria
-are the contract: when each one is met and you can show it, and the draft-mode proof below
-holds at your tip, the work is done.
+outcome wanted, the deliverable and the component it lives in, the constraints that bind it,
+and acceptance criteria. Those criteria are the contract: when each one is met and you can show
+it, and the draft-mode proof below holds at your tip, the work is done. How to make them true
+is yours.
 
 ## How to build well
 
@@ -98,7 +99,8 @@ under `tests/`; that scoping is performed using a `work` command. A base copy fo
 green by name. You do not run whole unit tiers or shell suites your change does not touch: the
 round runs every suite on the merged tree, with every other change in view.
 
-Then a second reader reviews your diff against the work item. Each finding is fixed on this
+Then a second reader reviews your diff against the work item: first whether the change serves
+the item's purpose and should exist, and only then its form. Each finding is fixed on this
 branch before you submit, or answered in a `work note` saying why it is not a defect. You can
 say how each acceptance criterion is met. Each of these, and the submission itself, is performed using a
 `work` command.
