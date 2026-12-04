@@ -1071,7 +1071,7 @@ fn handle(stream: UnixStream, accepted: Instant) {
     serve_one(stream, SPANS.get(), accepted, &door);
 }
 
-fn serve_one(stream: UnixStream, spans: Option<&spira_otel::Sink>, accepted: Instant, door: &Door) {
+pub(crate) fn serve_one(stream: UnixStream, spans: Option<&spira_otel::Sink>, accepted: Instant, door: &Door) {
     let started = SystemTime::now();
     let received = Instant::now();
     let mut reader = BufReader::new(stream.try_clone().expect("clone unix stream"));

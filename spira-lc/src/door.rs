@@ -1,0 +1,103 @@
+//! The request door over a store of the caller's own: the production door's request path
+//! (`serve::serve_one`, which records each task's reads) on a unix socket, answering from an
+//! in-memory control store. It serves the verbs the control store serves and `task-reads`; a
+//! composed verb, which needs the content store, answers cannot-tell.
+
+use std::collections::BTreeMap;
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+use state_store::{Config, Contract, MemBackend, Object, Ports, Request};
+
+use crate::callers::Answer;
+use crate::control::store::Store;
+use crate::serve::{Door, Ledger, TaskReadsSink, Work};
+
+pub struct MemoryDoor {
+    store: Arc<Store<MemBackend>>,
+    socket: PathBuf,
+    stopped: Arc<AtomicBool>,
+}
+
+impl MemoryDoor {
+    /// An empty store served on `socket`; the door stops when this value is dropped.
+    pub fn serve(socket: &Path) -> Result<MemoryDoor, String> {
+        let clock = runtime::ports::VirtualClock::new(1_000);
+        let contract = Contract::open(MemBackend::new(), Ports::virtual_clock(&clock), Config { min_lock_ttl_ms: 1_000 }).map_err(|e| e.to_string())?;
+        let store = Arc::new(Store::new(contract, 1_000));
+        let reads = Arc::new(crate::task_reads::TaskReads::default());
+        let sink: TaskReadsSink = {
+            let (store, reads) = (store.clone(), reads);
+            Arc::new(move |task, prefixes| {
+                if let Err(e) = reads.note(&store, task, prefixes) {
+                    eprintln!("memory door: task reads of {task} not recorded: {e}");
+                }
+            })
+        };
+        let served = store.clone();
+        let work: Work = Arc::new(move |req| work(&served, req));
+        let door = Arc::new(Door { ledger: Ledger::new(Duration::from_secs(60)), work, deadlines: crate::serve::Deadlines { default: Duration::from_secs(5) }, task_reads: Some(sink) });
+        let listener = UnixListener::bind(socket).map_err(|e| format!("{}: {e}", socket.display()))?;
+        let stopped = Arc::new(AtomicBool::new(false));
+        let stop = stopped.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                if stop.load(Ordering::SeqCst) {
+                    return;
+                }
+                let Ok(stream) = stream else { continue };
+                let door = door.clone();
+                std::thread::spawn(move || crate::serve::serve_one(stream, None, Instant::now(), &door));
+            }
+        });
+        Ok(MemoryDoor { store, socket: socket.to_path_buf(), stopped })
+    }
+
+    /// Writes `value` at `key`; a key already held is replaced.
+    pub fn put(&self, key: &str, value: Value) -> Result<(), String> {
+        let contract = self.store.contract();
+        let held = contract.get(key).map_err(|e| e.to_string())?;
+        let txn = state_store::Txn::new().when(state_store::Compare::ModRev(key.to_string(), held.map(|i| i.mod_rev))).put(key, Object::new(value));
+        let req = Request::new(&format!("door-put/{key}"), "memory-door", "door.put");
+        contract.txn(&txn, &req).map_err(|e| e.to_string()).and_then(|r| if r.succeeded { Ok(()) } else { Err(format!("{key} moved under the put")) })
+    }
+
+    /// Every task's recorded read prefixes, as the field's `task-reads` answers them.
+    pub fn task_reads(&self) -> Result<BTreeMap<String, Vec<String>>, String> {
+        let (code, out) = crate::task_reads::answer(&self.store);
+        if code != 0 {
+            return Err(out);
+        }
+        serde_json::from_str(&out).map_err(|e| format!("task-reads unparsed: {e}"))
+    }
+}
+
+impl Drop for MemoryDoor {
+    fn drop(&mut self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        let _ = std::os::unix::net::UnixStream::connect(&self.socket);
+    }
+}
+
+fn work(store: &Store<MemBackend>, req: crate::serve::Request) -> Answer {
+    let crate::serve::Request { argv, stdin, .. } = req;
+    let Some(verb) = argv.first() else { return Answer::out(crate::CANNOT_TELL, "cannot tell: no verb".into()) };
+    if crate::composed::is_served(verb) {
+        return Answer::out(crate::CANNOT_TELL, format!("cannot tell: {verb} is a composed verb, which the memory door does not serve"));
+    }
+    let argv = match stdin {
+        Some(body) => crate::cutover::inline_payload_from(argv, &mut body.as_bytes()),
+        None => argv,
+    };
+    let no_run_dir = || Err("the memory door has no run directory".to_string());
+    let (code, out) = match crate::control::served::dispatch_on(store, &argv, &no_run_dir) {
+        Some(answer) => answer,
+        None if argv[0] == "task-reads" => crate::task_reads::answer(store),
+        None => (crate::CANNOT_TELL, format!("cannot tell: {} is not served by the memory door", argv[0])),
+    };
+    Answer::out(code, out)
+}
