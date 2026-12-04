@@ -701,3 +701,47 @@ fn asks_open_prs_is_true_exactly_for_a_publishing_unstopped_repo_with_a_record_o
         assert_eq!(edge::asks_open_prs(target, stopped, record, at_forge), want, "target={target} stopped={stopped} record={record} at_forge={at_forge}");
     }
 }
+
+const LOCK_MESSAGE: &str = "git fetch --quiet origin main: error: cannot lock ref 'refs/remotes/origin/main': Unable to create '/r/.git/refs/remotes/origin/main.lock': File exists.";
+
+fn fetch_failed(rec: bool, why: Option<&str>) -> Snapshot {
+    let mut r = repo(Pr::Open { ci: "pending".into(), behind: false, tries: 0 });
+    if !rec {
+        r.publish_rec = None;
+        r.open_publish_prs = vec![];
+        r.pr = Pr::Unknown;
+    }
+    r.forge_sha = why.is_none().then(|| if rec { "f0" } else { "h1" }.to_string());
+    r.fetch_error = why.map(str::to_string);
+    with(r)
+}
+
+fn notifies(acts: &[Act]) -> Vec<&Act> {
+    acts.iter().filter(|a| a.effect == NOTIFY).collect()
+}
+
+#[test_id(t19u98v)]
+#[test]
+fn a_fetch_that_fails_is_mailed_once_with_gits_message() {
+    for rec in [true, false] {
+        let (carry, acts) = decide(&Carry::default(), &fetch_failed(rec, Some(LOCK_MESSAGE)));
+        let mails = notifies(&acts);
+        assert_eq!(mails.len(), 1, "record={rec}: {acts:?}");
+        assert!(mails[0].input.contains("Unable to create") && mails[0].input.contains("publish fetch failed for spira"), "{:?}", mails[0]);
+        assert_eq!(carry.repos["spira"].state, State::Refused);
+
+        let (carry, again) = decide(&carry, &fetch_failed(rec, Some(LOCK_MESSAGE)));
+        assert!(notifies(&again).is_empty(), "record={rec}: an unchanged message is not mailed again: {again:?}");
+
+        let (carry, changed) = decide(&carry, &fetch_failed(rec, Some("fatal: Could not resolve host")));
+        assert_eq!(notifies(&changed).len(), 1, "record={rec}: {changed:?}");
+        assert!(notifies(&changed)[0].input.contains("Could not resolve host"));
+
+        let (carry, ok) = decide(&carry, &fetch_failed(rec, None));
+        assert!(notifies(&ok).is_empty(), "a tick whose fetch succeeds mails no fetch failure: {ok:?}");
+        assert_eq!(carry.repos.get("spira").and_then(|r| r.fetch_noted.clone()), None, "the episode ended");
+
+        let (_, anew) = decide(&carry, &fetch_failed(rec, Some("fatal: Could not resolve host")));
+        assert_eq!(notifies(&anew).len(), 1, "record={rec}: a new episode mails again: {anew:?}");
+    }
+}
