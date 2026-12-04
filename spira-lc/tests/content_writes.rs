@@ -434,7 +434,7 @@ fn work_open_items_answers_titles_and_outcomes_from_the_content_store_and_logs_u
     let (rc, out) = lc.settled(&["work", "-", "open-items", "--repo", "spira", "--json", "--actor", "skuld"], None);
     assert_eq!(rc, 0, "{out}");
     let rows: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"));
-    assert_eq!(rows, serde_json::json!([{ "id": id, "state": "READY", "priority": 1, "title": "a waiting item", "outcome": "it answers", "files": null }]));
+    assert_eq!(rows, serde_json::json!([{ "id": id, "state": "READY", "priority": 1, "title": "a waiting item", "outcome": "it answers" }]));
     let log = lc.dir.join("run/slow-queries.log");
     let mut polls = 0;
     while !std::fs::read_to_string(&log).unwrap_or_default().lines().any(|l| l.split('\t').nth(1) == Some("work:open-items") && l.ends_with("\tREQUEST")) {
