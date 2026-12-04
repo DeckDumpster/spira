@@ -86,3 +86,13 @@ fn the_live_reads_of_cockpit_tier_60s_gh_closeout_and_skuld_drafts_are_all_decla
     let found: Vec<Undeclared> = serde_json::from_str(&world.undeclared_in(&read, spira_runtime::tasks::all()).unwrap()).unwrap();
     assert!(found.is_empty(), "{found:?}");
 }
+
+#[test_id(tm6fldu)]
+#[test]
+fn the_reconciler_hold_sweep_read_of_history_is_declared() {
+    let (_dir, world, _) = world_told("{}");
+    let strs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let read = [("reconciler".to_string(), strs(&["lifecycle/", "locks/lifecycle/", "history/"]))].into_iter().collect();
+    let found: Vec<Undeclared> = serde_json::from_str(&world.undeclared_in(&read, spira_runtime::tasks::all()).unwrap()).unwrap();
+    assert!(found.is_empty(), "{found:?}");
+}
