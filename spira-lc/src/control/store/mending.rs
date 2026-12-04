@@ -271,7 +271,7 @@ impl<B: Backend> Store<B> {
         let m = MendRecord {
             batch_id: batch.into(),
             pass: 0,
-            suite: format!("merge:{bead}"),
+            suite: mending::merge_suite(bead),
             bead_id: bead.into(),
             from_tip: from.into(),
             tip: to.into(),

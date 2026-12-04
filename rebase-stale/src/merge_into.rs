@@ -2,7 +2,6 @@
 //! branch gains one merge commit on its certified tip, so the tip the member was certified at
 //! stays an ancestor of the one the round merges.
 
-use std::collections::HashSet;
 use std::path::Path;
 
 use crate::git::Git;
@@ -41,17 +40,7 @@ pub enum Outcome {
 
 const DIFF_LINES: usize = 400;
 
-/// Non-blank lines `side` has that `base` lacks and `result` lacks too.
-pub fn dropped_lines(base: &str, side: &str, result: &str) -> Vec<String> {
-    let known: HashSet<&str> = base.lines().collect();
-    let kept: HashSet<&str> = result.lines().collect();
-    let mut seen = HashSet::new();
-    side.lines()
-        .filter(|l| !l.trim().is_empty() && !known.contains(l) && !kept.contains(l))
-        .filter(|l| seen.insert(*l))
-        .map(String::from)
-        .collect()
-}
+pub use lifecycle::mending::dropped_lines;
 
 struct Stages {
     path: String,

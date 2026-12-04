@@ -460,7 +460,7 @@ impl<B: Backend> Mender<'_, B> {
             return Err((CANNOT_TELL, USAGE.into()));
         };
         actor(args, "mending resolved")?;
-        crate::mending::check_widths(batch, 0, &format!("merge:{bead}"))?;
+        crate::mending::check_widths(batch, 0, &mending::merge_suite(&bead))?;
         let wrote = self.store.record_resolution(batch, &bead, &from, &to, self.now, &self.req).map_err(cannot)?;
         Ok(if wrote { "RESOLVED" } else { "UNCHANGED" }.into())
     }

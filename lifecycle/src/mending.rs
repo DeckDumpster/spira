@@ -349,6 +349,54 @@ pub struct MendFacts {
     /// Required when the failure no mender picked is settled by hand.
     #[serde(default)]
     pub hand: Option<HandFix>,
+    /// Lines a merge resolution dropped from a side that added them (`merge:` rows only).
+    #[serde(default)]
+    pub dropped: Vec<String>,
+}
+
+/// The suite of a member's merge conflict at the cut, `merge:<id>`: a pass-0 row that is the member's.
+pub const MERGE_SUITE: &str = "merge:";
+
+pub fn merge_suite(id: &str) -> String {
+    format!("{MERGE_SUITE}{id}")
+}
+
+pub fn merge_member(suite: &str) -> Option<&str> {
+    suite.strip_prefix(MERGE_SUITE)
+}
+
+/// Non-blank lines `side` has that `base` lacks and `result` lacks too.
+pub fn dropped_lines(base: &str, side: &str, result: &str) -> Vec<String> {
+    let known: std::collections::HashSet<&str> = base.lines().collect();
+    let kept: std::collections::HashSet<&str> = result.lines().collect();
+    let mut seen = std::collections::HashSet::new();
+    side.lines()
+        .filter(|l| !l.trim().is_empty() && !known.contains(l) && !kept.contains(l))
+        .filter(|l| seen.insert(*l))
+        .map(String::from)
+        .collect()
+}
+
+/// One file both sides of a merge changed, as it stood at the merge base, on each side and in
+/// the resolution.
+pub struct Resolved<'a> {
+    pub path: &'a str,
+    pub base: &'a str,
+    pub member: &'a str,
+    pub onto: &'a str,
+    pub result: &'a str,
+}
+
+/// Every line a resolution drops that one side added, each quoted with its file and side.
+pub fn resolution_drops(files: &[Resolved]) -> Vec<String> {
+    files
+        .iter()
+        .flat_map(|f| {
+            [("the member", f.member), ("the other side", f.onto)]
+                .into_iter()
+                .flat_map(move |(side, text)| dropped_lines(f.base, text, f.result).into_iter().map(move |l| format!("{}: the resolution drops a line {side} added: {l}", f.path)))
+        })
+        .collect()
 }
 
 /// A hand mend of an unpicked failure must say why, what was run, and on which of the mended tips.
@@ -407,6 +455,7 @@ pub fn missing_checks(facts: &MendFacts) -> Vec<String> {
 
 pub fn assess(facts: &MendFacts, fences: &[String]) -> Result<(), Refusal> {
     let mut reasons = missing_checks(facts);
+    reasons.extend(facts.dropped.iter().cloned());
     if facts.ask.as_deref().is_none_or(str::is_empty) {
         reasons.extend(escalations(facts, fences).into_iter().map(|r| format!("{r}: attach the ask that reports it")));
     }
@@ -688,4 +737,17 @@ mod tests {
         let k: MendingEventKind = serde_json::from_str(r#"{"Return":{"at":3,"diagnosis":"d"}}"#).unwrap();
         assert_eq!(k, MendingEventKind::Return { at: 3, diagnosis: "d".into(), members: vec![] });
     }
+    #[test_id(tgzfflh)]
+    #[test]
+    fn a_resolution_that_drops_a_line_a_side_added_is_named_and_refused_by_assess() {
+        let keep = [Resolved { path: "a.rs", base: "x\n", member: "x\nm\n", onto: "x\no\n", result: "x\nm\no\n" }];
+        assert!(resolution_drops(&keep).is_empty(), "positive control: a resolution keeping both sides drops nothing");
+        let drop = [Resolved { path: "a.rs", base: "x\n", member: "x\nm\n", onto: "x\no\n", result: "x\no\n" }];
+        let dropped = resolution_drops(&drop);
+        assert_eq!(dropped, ["a.rs: the resolution drops a line the member added: m"]);
+        let facts = MendFacts { dropped, ..Default::default() };
+        let Err(Refusal::MendRefused { reasons }) = assess(&facts, &[]) else { panic!("assess took a lossy resolution") };
+        assert!(reasons.iter().any(|r| r.contains("drops a line the member added: m")), "{reasons:?}");
+    }
+
 }

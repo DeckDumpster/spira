@@ -70,16 +70,7 @@ pub struct Decision {
     pub unattributed: Vec<String>,
 }
 
-/// The suite of a member's merge conflict at the cut, `merge:<id>`: the row is the member's.
-pub const MERGE_SUITE: &str = "merge:";
-
-pub fn merge_suite(id: &str) -> String {
-    format!("{MERGE_SUITE}{id}")
-}
-
-pub fn merge_member(suite: &str) -> Option<&str> {
-    suite.strip_prefix(MERGE_SUITE)
-}
+pub use lifecycle::mending::{merge_member, merge_suite};
 
 /// A merge row settles its member alone and means nothing as environment, flaky or unsure: any
 /// outcome but a mend sends the member back, naming it whatever the row listed.

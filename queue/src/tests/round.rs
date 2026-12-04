@@ -10487,6 +10487,90 @@ fn failed_round_with_mender(t: &T, suite: &str, mender: &str) -> String {
     batch
 }
 
+const T_ONTO: &str = "6666666666666666666666666666666666666666";
+const T_FORK: &str = "7777777777777777777777777777777777777777";
+
+fn merge_row_round(t: &T, resolution: &str) -> String {
+    *t.lc.batch_view.borrow_mut() = Some(("OPEN".into(), 0, 0, String::new()));
+    assert_eq!(t.run(&["round", "open", "--members", "sp-a:ta"]), 0, "{}", t.err());
+    let batch = batch_of(t);
+    let base = kv_of(t, "round")["base"].clone();
+    {
+        let mut commits = t.git.commits.borrow_mut();
+        commits.insert(T_HAND.into());
+        commits.insert(T_ONTO.into());
+    }
+    t.git.ancestor("ta", T_HAND);
+    t.git.set(&format!("{T_HAND}^2"), T_ONTO);
+    t.git.bases.borrow_mut().insert(("ta".into(), T_ONTO.into()), T_FORK.into());
+    t.git.stat(T_FORK, "ta", &[("x.rs", 1, 1)]);
+    t.git.stat(T_FORK, T_ONTO, &[("x.rs", 1, 1)]);
+    t.git.stat("ta", T_HAND, &[("x.rs", 1, 1)]);
+    t.git.stat(&base, "ta", &[("x.rs", 1, 1)]);
+    let mut files = t.git.files.borrow_mut();
+    files.insert(format!("{base}:spira/mend-fences"), String::new());
+    files.insert(format!("{T_FORK}:x.rs"), "keep\n".into());
+    files.insert("ta:x.rs".into(), "keep\nmember line\n".into());
+    files.insert(format!("{T_ONTO}:x.rs"), "keep\nother line\n".into());
+    files.insert(format!("{T_HAND}:x.rs"), resolution.into());
+    batch
+}
+
+#[test_id(t2v7vso)]
+#[test]
+fn a_merge_resolution_that_keeps_both_sides_goes_through_the_mend_with_no_check_or_fence_judging_it() {
+    let t = round_world();
+    let batch = merge_row_round(&t, "keep\nmember line\nother line\n");
+    let tip = format!("--tips=sp-a:{T_HAND}");
+    assert_eq!(t.run(&["round", "mended", &batch, "merge:sp-a", &tip]), 0, "{}", t.err());
+    let calls = t.lc.calls.borrow();
+    let mend = calls.iter().find(|c| c.starts_with("mend ")).expect("the machine was asked for the mend");
+    assert!(mend.contains(&format!("sp-a:ta:{T_HAND}")) && mend.contains("merge:sp-a"), "{mend}");
+}
+
+#[test_id(tf28o6f)]
+#[test]
+fn a_merge_resolution_that_drops_a_line_one_side_added_is_refused_and_the_row_returned_quoting_it() {
+    for (resolution, dropped) in [("keep\nother line\n", "member line"), ("keep\nmember line\n", "other line")] {
+        let t = round_world();
+        let batch = merge_row_round(&t, resolution);
+        let tip = format!("--tips=sp-a:{T_HAND}");
+        assert_ne!(t.run(&["round", "mended", &batch, "merge:sp-a", &tip]), 0);
+        let calls = t.lc.calls.borrow();
+        assert!(!calls.iter().any(|c| c.starts_with("mend ")), "a lossy resolution is not taken: {calls:?}");
+        let ret = calls.iter().find(|c| c.contains("Return")).expect("the row is returned");
+        assert!(ret.contains(&format!("x.rs: the resolution drops a line")) && ret.contains(dropped), "{ret}");
+    }
+}
+
+#[test_id(tb2n7nu)]
+#[test]
+fn a_merge_resolution_that_is_not_a_merge_of_the_other_side_is_returned() {
+    let t = round_world();
+    let batch = merge_row_round(&t, "keep\nmember line\nother line\n");
+    t.git.refs.borrow_mut().remove(&format!("{T_HAND}^2"));
+    let tip = format!("--tips=sp-a:{T_HAND}");
+    assert_ne!(t.run(&["round", "mended", &batch, "merge:sp-a", &tip]), 0);
+    let calls = t.lc.calls.borrow();
+    assert!(calls.iter().any(|c| c.contains("Return") && c.contains("is not a merge commit")), "{calls:?}");
+}
+
+#[test_id(tciqzhy)]
+#[test]
+fn environment_and_flaky_are_refused_for_a_merge_row_and_a_return_names_its_member() {
+    let t = round_world();
+    let batch = merge_row_round(&t, "keep\n");
+    for outcome in ["environment", "flaky"] {
+        assert_ne!(t.run(&["round", outcome, &batch, "merge:sp-a", "--reason=x"]), 0, "{outcome}");
+        assert!(t.err().contains("merge conflict"), "{}", t.err());
+    }
+    assert!(!t.lc.has("mending-event"), "nothing was recorded: {:?}", t.lc.calls.borrow());
+    assert_eq!(t.run(&["round", "return", &batch, "merge:sp-a", "--reason=turns on intent at x.rs:9"]), 0, "{}", t.err());
+    let calls = t.lc.calls.borrow();
+    let ev = calls.iter().find(|c| c.contains("Return")).unwrap();
+    assert!(ev.contains(r#""members":["sp-a"]"#), "{ev}");
+}
+
 #[test_id(tgwysrn)]
 #[test]
 fn a_return_names_the_member_it_sends_back_and_one_outside_the_round_or_none_is_refused() {

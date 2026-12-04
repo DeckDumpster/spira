@@ -84,6 +84,13 @@ pub fn run(
         ));
         return USAGE;
     }
+    let merge_of = mending::merge_member(suite);
+    if merge_of.is_some() && matches!(outcome, "environment" | "flaky") {
+        w.err(format!(
+            "queue {label}: {suite} is a member's merge conflict, which is neither environment nor flaky: mend it, return it, or say unsure"
+        ));
+        return USAGE;
+    }
     let by = if hand_by.is_empty() { actor(w) } else { hand_by.clone() };
     let send = |kind: serde_json::Value| {
         w.lc.mending_event(batch, pass, suite, &kind.to_string(), &by)
@@ -135,12 +142,15 @@ pub fn run(
                 ));
                 return USAGE;
             }
-            let named: Vec<String> = read_text(w, members)
-                .unwrap_or_default()
-                .split(',')
-                .map(|m| m.trim().to_string())
-                .filter(|m| !m.is_empty())
-                .collect();
+            let named: Vec<String> = match merge_of {
+                Some(id) => vec![id.to_string()],
+                None => read_text(w, members)
+                    .unwrap_or_default()
+                    .split(',')
+                    .map(|m| m.trim().to_string())
+                    .filter(|m| !m.is_empty())
+                    .collect(),
+            };
             let round: Vec<String> = kv.members().into_iter().map(|m| m.id).collect();
             let strangers: Vec<&String> = named.iter().filter(|m| !round.contains(m)).collect();
             if named.is_empty() || !strangers.is_empty() {
@@ -300,6 +310,18 @@ fn mended(
                 return FAIL;
             }
         };
+        if let Some(id) = mending::merge_member(suite) {
+            if id != bead {
+                return giveup(&format!("{suite} is {id}'s merge conflict; a mend of it moves {id} alone, not {bead}"));
+            }
+            match resolution_refusal(w, path, &current, tip) {
+                Ok(()) => {
+                    moves.push(format!("{bead}:{current}:{tip}"));
+                    continue;
+                }
+                Err(why) => return giveup(&why),
+            }
+        }
         let paths: Vec<String> = stat.iter().map(|(p, _, _)| p.clone()).collect();
         for (p, a, d) in stat {
             let e = changes.entry(p).or_default();
@@ -360,6 +382,7 @@ fn mended(
             .collect(),
         ask: ask.map(String::from),
         hand,
+        dropped: vec![],
     };
     if !diagnosis.is_empty() {
         let _ = w.lc.mending_event(
@@ -404,6 +427,34 @@ fn mended(
             ));
             FAIL
         }
+    }
+}
+
+/// Why a merge resolution at `tip` is not taken: not a merge of the other side into the member's
+/// tip, or it drops a line one side added to a file both changed. The other side's own diff is
+/// not the mender's to vet, so no fence or check judges a merge row (the round's suite does).
+fn resolution_refusal(w: &World, repo: &Path, member: &str, tip: &str) -> Result<(), String> {
+    let Some(onto) = w.git.rev_parse(repo, &format!("{tip}^2")) else {
+        return Err(format!("{tip} is not a merge commit: resolve as a merge on the member's tip with the other side as second parent"));
+    };
+    let Some(fork) = w.git.merge_base(repo, member, &onto) else {
+        return Err(format!("{member} and {onto} share no history: nothing to resolve"));
+    };
+    let names = |to: &str| -> Result<Vec<String>, String> {
+        w.git.numstat(repo, &fork, to).map(|s| s.into_iter().map(|(p, _, _)| p).collect())
+    };
+    let theirs = names(&onto)?;
+    let shared: Vec<String> = names(member)?.into_iter().filter(|p| theirs.contains(p)).collect();
+    let text = |rev: &str, p: &str| w.git.file_at(repo, rev, p).unwrap_or_default();
+    let texts: Vec<[String; 4]> = shared.iter().map(|p| [text(&fork, p), text(member, p), text(&onto, p), text(tip, p)]).collect();
+    let files: Vec<mending::Resolved> = shared
+        .iter()
+        .zip(&texts)
+        .map(|(path, [base, member, onto, result])| mending::Resolved { path, base, member, onto, result })
+        .collect();
+    match mending::resolution_drops(&files).first() {
+        Some(drop) => Err(drop.clone()),
+        None => Ok(()),
     }
 }
 
