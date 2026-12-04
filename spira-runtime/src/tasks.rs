@@ -184,6 +184,64 @@ pub fn spira_branch_files(_: &Settings) -> Vec<std::path::PathBuf> {
     files
 }
 
+/// The repository map and every directory a ref of any registered repository can be written under, tags and `HEAD` included, and the `spira/` branch directory even before a branch makes it.
+pub fn all_ref_files(s: &Settings) -> Vec<std::path::PathBuf> {
+    let mut files = vec![s.world.repo_map.clone()];
+    for root in repo_roots() {
+        let spira = spira_config::git_refs::ref_watch_paths(&root, "refs/heads/spira/x");
+        for path in spira_config::git_refs::all_ref_watch_paths(&root).into_iter().chain(spira) {
+            if !files.contains(&path) {
+                files.push(path);
+            }
+        }
+    }
+    files
+}
+
+fn repo_roots() -> Vec<std::path::PathBuf> {
+    let Some(reg) = registry() else { return vec![] };
+    reg.all().iter().filter_map(|n| reg.root(n)).map(std::path::PathBuf::from).collect()
+}
+
+/// The object directory and its `pack` directory of each registered repository and of the wiki checkout.
+pub fn object_dirs(s: &Settings) -> Vec<std::path::PathBuf> {
+    let wiki = Some(s.world.wiki.clone()).filter(|w| !w.as_os_str().is_empty());
+    let mut dirs: Vec<std::path::PathBuf> = vec![];
+    for root in repo_roots().into_iter().chain(wiki) {
+        let Some((_, common)) = spira_config::git_refs::git_dirs(&root) else { continue };
+        for dir in [common.join("objects"), common.join("objects/pack")] {
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
+    }
+    dirs
+}
+
+/// The directory holding the running release, where the `current` link is renamed over on a release.
+pub fn release_dirs(_: &Settings) -> Vec<std::path::PathBuf> {
+    let Some(own) = std::env::var(spira_config::RELEASE_ENV).ok().filter(|r| !r.is_empty()) else { return vec![] };
+    let own = std::path::PathBuf::from(own);
+    let mut dirs: Vec<std::path::PathBuf> = vec![];
+    for path in [Some(own.clone()), std::fs::canonicalize(&own).ok()].into_iter().flatten() {
+        if let Some(parent) = path.parent().map(std::path::Path::to_path_buf).filter(|p| !dirs.contains(p)) {
+            dirs.push(parent);
+        }
+    }
+    dirs
+}
+
+/// `root` and every directory below it down to `depth` levels.
+pub fn dirs_to_depth(root: &std::path::Path, depth: usize) -> Vec<std::path::PathBuf> {
+    let mut out = vec![root.to_path_buf()];
+    let mut level = vec![root.to_path_buf()];
+    for _ in 0..depth {
+        level = level.iter().flat_map(|d| subdirs(d)).collect();
+        out.extend(level.iter().cloned());
+    }
+    out
+}
+
 fn ref_files_in(map: &std::path::Path, reg: &spira_config::repos::Registry, refname: fn(&spira_config::repos::Registry, &str) -> Option<String>) -> Vec<std::path::PathBuf> {
     let mut files = vec![map.to_path_buf()];
     for name in reg.all() {
@@ -277,7 +335,7 @@ pub static CORE: &[Task] = &[
     Task { name: heartbeat::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: Heartbeat::boot, cadence_ms: |s| s.heartbeat_secs * 1000, files: |_| vec![], units: |_| vec![], period: Some(Period::new(Duty::Heartbeat, "an off-box liveness ping that only the clock says is due", |s| s.heartbeat_secs * 1000)), effects: &[heartbeat::PING], runners: &[(heartbeat::PING, |e, _, s| e.ping(s))], keys: &[&["SPIRA_RUNTIME_HEARTBEAT_URL", "SPIRA_RUNTIME_HEARTBEAT_SECS"]], build: |s| Heartbeat { interval_ms: s.heartbeat_secs * 1000, ping_deadline_ms: s.ping_deadline_ms() }.registration() },
     // Period: a forge poll, which no event on this host announces.
     Task { name: pr_notify::NAME, reads: Reads::Only(&["batches/"]), plane: runtime::Plane::Work, signal: &[pr_notify::OPERATOR_NOTE], boot: pr_notify::PrNotify::boot, cadence_ms: |s| s.pr_notify.interval_ms, files: land_ref_files, units: |_| vec![], period: Some(Period::new(Duty::Poll, "a forge poll no event on this host announces", |s| s.pr_notify.interval_ms)), effects: &[pr_notify::OBSERVE, pr_notify::OPERATOR_NOTE, pr_notify::PUBLISH, WATCH_PUBLISH], runners: &[(pr_notify::OBSERVE, |e, _, s| e.pr_observe(&s.input)), (pr_notify::PUBLISH, |e, _, s| e.pr_publish(&s.input)), (pr_notify::OPERATOR_NOTE, |e, _, s| e.operator_note(&s.input))], keys: &[&["SPIRA_RUNTIME_PR_NOTIFY_SECS", "SPIRA_PR_DEPLOY_GIVEUP"]], build: |s| s.pr_notify.clone().registration() },
-    Task { name: cr_cadence::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: cr_cadence::CrCadence::boot, cadence_ms: |s| s.cr_cadence.interval_ms, files: |s| vec![s.world.run_dir.join("cr")], units: |_| vec![], period: None, effects: &[cr_cadence::OBSERVE, cr_cadence::OPEN, WATCH_PUBLISH], runners: &[(cr_cadence::OBSERVE, |e, _, s| {
+    Task { name: cr_cadence::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: cr_cadence::CrCadence::boot, cadence_ms: |s| s.cr_cadence.interval_ms, files: |s| dirs_to_depth(&s.world.run_dir.join("cr"), 1), units: |_| vec![], period: None, effects: &[cr_cadence::OBSERVE, cr_cadence::OPEN, WATCH_PUBLISH], runners: &[(cr_cadence::OBSERVE, |e, _, s| {
         e.watch_track(&s.input);
         e.world.cr_cadence_snapshot(&s.input)
     }), (cr_cadence::OPEN, |e, _, _| e.world.cr_open())], keys: &[&["SPIRA_RUNTIME_CR_CADENCE_SECS", "SPIRA_CR_TZ", "SPIRA_CR_OPEN_HOUR", "SPIRA_CR_STALE_DAYS"]], build: |s| s.cr_cadence.clone().registration() },
@@ -1011,6 +1069,102 @@ mod tests {
         rig.deliver(runtime::event::STORE_STREAM, runtime::StoreChanged { rev: 10, keys: vec![key.into()], reload: false, ..Default::default() }.kind()).unwrap();
         rig.advance(MINUTE_MS).unwrap();
         count(&rig) > before
+    }
+
+    /// How many observes of `name` one `file.changed` naming `path` asks for, under `s`.
+    fn observes_after_a_file_change(name: &str, s: &Settings, path: &std::path::Path) -> usize {
+        const MINUTE_MS: u64 = 60_000;
+        let t = all().find(|t| t.name == name).unwrap();
+        let observe = t.runners.first().map_or(t.effects[0], |r| r.0);
+        let mut rig = runtime::taskrig::TaskRig::new(1, crate::waking(t, s, (t.build)(s))).unwrap().with_sweep();
+        for effect in t.effects {
+            rig = rig.double(effect, |_| Ok(String::new()));
+        }
+        let body = match name {
+            n if n == a::batcher_forge::NAME => serde_json::to_string(&a::batcher_forge::Snapshot::default()).unwrap(),
+            n if n == a::batcher_local::NAME => serde_json::to_string(&a::batcher_local::Snapshot::default()).unwrap(),
+            n if n == a::queue_step::NAME => serde_json::to_string(&a::queue_step::Snapshot::default()).unwrap(),
+            n if n == c::hel_sweep::NAME => serde_json::to_string(&c::hel_sweep::Snapshot::default()).unwrap(),
+            _ => match idle_answer(observe) {
+                runtime::Outcome::Succeeded(body) => body,
+                _ => String::new(),
+            },
+        };
+        rig = rig.double(observe, move |_| Ok(body.clone()));
+        let (_, stream, kind) = (t.boot)();
+        rig.tick(stream, kind).unwrap();
+        rig.advance((t.cadence_ms)(s) + MINUTE_MS).unwrap();
+        let count = |rig: &runtime::taskrig::TaskRig| rig.requested().iter().filter(|q| q.name == observe).count();
+        let before = count(&rig);
+        let change = runtime::FileChanged { seq: 1, paths: vec![path.to_string_lossy().into_owned()], overflow: false, ..Default::default() };
+        rig.deliver(runtime::event::FILE_STREAM, change.kind()).unwrap();
+        rig.advance((t.cadence_ms)(s) + MINUTE_MS).unwrap();
+        count(&rig) - before
+    }
+
+    #[test_id(tfd4r7q)]
+    #[test]
+    fn a_file_change_to_each_path_a_task_decides_from_wakes_it_once() {
+        let (mut s, tree) = settings_over_a_tree();
+        let run = s.world.run_dir.clone();
+        let repo = tree.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        for args in [vec!["init", "-q", "-b", "main"], vec!["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "x"]] {
+            assert!(std::process::Command::new("git").arg("-C").arg(&repo).args(&args).status().unwrap().success());
+        }
+        let releases = tree.path().join("releases");
+        std::fs::create_dir_all(releases.join("r1")).unwrap();
+        let map = tree.path().join("repos.map");
+        std::fs::write(&map, format!("planted|{}|push|main||\n", repo.display())).unwrap();
+        let toml = spira_config::process::fixture_toml(tree.path(), &[("SPIRA_REPO_MAP", map.to_str().unwrap()), ("SPIRA_HOME_REPO", "planted")]);
+        let _env = testkit::env(&[("SPIRA_REPO_MAP", map.to_str()), ("SPIRA_TOML", toml.to_str()), ("SPIRA_REPO", Some("")), ("SPIRA_HOME_REPO", Some("planted")), ("SPIRA_RELEASE", releases.join("r1").to_str())]);
+        for dir in ["holds/standing/h1", "capacity-pause.d", "worktree/wt1", "gate-admission", "foreign-cache/r/runs", "cr/1"] {
+            std::fs::create_dir_all(run.join(dir)).unwrap();
+        }
+        std::fs::create_dir_all(s.world.wiki.join("wiki/projects/p")).unwrap();
+        s.task_config.insert("SPIRA_IDENTITY_PROJECTS".into(), "wiki/projects".into());
+        let roots = repo_roots();
+        assert!(!roots.is_empty(), "no registered repository: the ref rows below would prove nothing");
+        let mut table: Vec<(&str, std::path::PathBuf)> = vec![
+            (a::sentinel_call::NAME, run.join("holds/standing/h1/record")),
+            (a::sentinel_call::NAME, run.join("capacity-pause.d/pause")),
+            (a::sentinel_call::NAME, run.join("worktree/wt1/marker")),
+            (a::sift::NAME, s.world.wiki.join("wiki/projects/p/identity.md")),
+            (a::gate_worker::NAME, run.join("gate-admission/lease")),
+            (a::sweep_target::NAME, run.join("foreign-cache/r/runs/run1")),
+            (c::hel_sweep::NAME, run.join("hold-x.pid")),
+            (e::watch_transitions::NAME, run.join("gate-admission/lease")),
+            (cr_cadence::NAME, run.join("cr/1/review.json")),
+            (a::sentinel_call::NAME, releases.join("current")),
+            (a::sentinel_pass::NAME, releases.join("current")),
+        ];
+        for root in &roots {
+            let (gitdir, common) = spira_config::git_refs::git_dirs(root).unwrap();
+            let branch = common.join("refs/heads/some-branch");
+            for name in [a::batcher_forge::NAME, a::sentinel_pass::NAME, a::gate_worker::NAME, d::watch_runtime::NAME, d::watch_tower::NAME, d::watch_skew::NAME] {
+                table.push((name, branch.clone()));
+            }
+            let reg = registry().unwrap();
+            let land = spira_config::git_refs::ref_watch_paths(root, &spira_config::repos::landref(&reg, "planted").unwrap())[0].join("tip");
+            for name in [a::queue_step::NAME, a::batcher_local::NAME, c::hel_sweep::NAME, d::watch_tower::NAME] {
+                table.push((name, land.clone()));
+            }
+            for name in [a::batcher_local::NAME, a::landing::NAME, c::hel_sweep::NAME] {
+                table.push((name, common.join("refs/heads/spira/sp-x")));
+            }
+            table.push((d::watch_skew::NAME, common.join("refs/tags/spira-release-x")));
+            table.push((d::watch_skew::NAME, gitdir.join("HEAD")));
+            table.push((c::sweep_reclaim::NAME, common.join("objects/pack/x.pack")));
+        }
+        let mut failures = vec![];
+        for (name, path) in &table {
+            let seen = observes_after_a_file_change(name, &s, path);
+            if seen != 1 {
+                failures.push(format!("{name}: a change to {} ran {seen} observes, not one", path.display()));
+            }
+        }
+        drop(tree);
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     #[test_id(tlk0wak)]

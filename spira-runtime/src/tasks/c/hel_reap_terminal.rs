@@ -266,7 +266,9 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
 
 /// What the observe reads off the disk: the halt stamp and the worktree root.
 pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
-    vec![s.world.run_dir.join("world.halted"), s.world.run_dir.join("worktree")]
+    let mut files = vec![s.world.run_dir.join("world.halted")];
+    files.extend(crate::tasks::dirs_to_depth(&s.world.run_dir.join("worktree"), 1));
+    files
 }
 
 /// The earliest moment an entry the pass kept stops being kept: a row-less one when it passes the scratch

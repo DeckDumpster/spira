@@ -385,7 +385,8 @@ pub fn with_wiki(mut repos: Vec<Repo>, wiki: &str) -> Vec<Repo> {
 pub fn files(s: &crate::settings::Settings) -> Vec<std::path::PathBuf> {
     let get = |k: &str| s.task_config.get(k).cloned().ok_or_else(|| format!("{k} is not in the settings"));
     let Ok(p) = Pinned::read(&get) else { return vec![] };
-    p.cache_dir.into_iter().chain(p.tmp_root).collect()
+    let logs = log_targets(&p);
+    p.cache_dir.into_iter().chain(p.tmp_root).chain(crate::tasks::object_dirs(s)).chain(logs).collect()
 }
 
 /// When the first tmp directory the snapshot found too fresh to reclaim has been idle long enough.

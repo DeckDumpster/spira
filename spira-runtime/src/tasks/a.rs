@@ -6,7 +6,7 @@
 //! `a/`: the handler, its snapshot and carry, its act table and, for a P2 machine, its
 //! `state × event → state` table as data.
 
-use super::{Reads, Task};
+use super::{Duty, Period, Reads, Task};
 use crate::Settings;
 use std::path::PathBuf;
 
@@ -27,18 +27,40 @@ pub const COCKPIT_ENV: &str = "cockpit.env";
 
 fn sweep_target_files(s: &Settings) -> Vec<PathBuf> {
     let roots = s.task_config.get("SPIRA_HAND_TARGET_ROOTS").map(|v| v.split_whitespace().map(PathBuf::from).collect::<Vec<_>>()).unwrap_or_default();
-    [roots, vec![s.world.run_dir.join("worktree")]].concat()
+    [roots, vec![s.world.run_dir.join("worktree")], super::dirs_to_depth(&s.world.run_dir.join("foreign-cache"), 2)].concat()
 }
 
 fn gate_worker_files(s: &Settings) -> Vec<PathBuf> {
     let gate = s.world.run_dir.join("gate-worker");
     let slots: usize = s.task_config.get("SPIRA_CERTIFY_PAR").and_then(|v| v.trim().parse().ok()).unwrap_or(1);
-    let mut files = vec![gate.join("inbox"), gate.join("claimed"), gate.join("legs")];
+    let mut files = vec![gate.join("inbox"), gate.join("claimed"), gate.join("legs"), spira_config::admission::Pool::Gate.dir(&s.world.run_dir)];
+    files.extend(super::all_ref_files(s));
     for n in 0..slots {
         files.push(gate.join("claimed").join(n.to_string()));
         files.push(gate.join("legs").join(n.to_string()));
     }
     files
+}
+
+fn sentinel_call_files(s: &Settings) -> Vec<PathBuf> {
+    let run = &s.world.run_dir;
+    let mut files = run_files(s);
+    files.extend(super::release_dirs(s));
+    files.extend(spira_config::resolve::locate_home_for_process().ok().map(|home| spira_config::runes::runes_dir(&home)));
+    files.extend(super::dirs_to_depth(&spira_config::holds::dir(run), 2));
+    files.extend(["capacity-pause.d", "worktree"].map(|d| run.join(d)));
+    files.extend(super::dirs_to_depth(&run.join("worktree"), 1));
+    for base in spira_config::build_dir::configured_bases() {
+        files.extend(super::dirs_to_depth(&base, 2));
+    }
+    files.sort();
+    files.dedup();
+    files
+}
+
+fn identity_files(s: &Settings) -> Vec<PathBuf> {
+    let Some(rel) = s.task_config.get("SPIRA_IDENTITY_PROJECTS").filter(|r| !r.is_empty()) else { return vec![] };
+    super::dirs_to_depth(&s.world.wiki.join(rel), 1)
 }
 
 fn submission_files(_: &Settings) -> Vec<PathBuf> {
@@ -72,7 +94,7 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: sentinel_call::SentinelCall::boot,
         cadence_ms: |_| sentinel_call::CADENCE_MS,
-        files: |s| run_files(s), units: |_| vec![],
+        files: sentinel_call_files, units: |_| vec![],
         period: None,
         effects: sentinel_call::EFFECTS,
         runners: &[(sentinel_call::OBSERVE, |e, _, s| sentinel_call::observe(e, &s.input)), (sentinel_call::UNIT_START, |e, _, s| sentinel_call::unit_start(e, s)), (sentinel_call::PREEMPT, |e, _, s| sentinel_call::preempt(e, &s.input)), (sentinel_call::PREEMPT_LOG, |e, _, s| sentinel_call::preempt_log(e, &s.input)), (sentinel_call::METRIC, |e, _, s| sentinel_call::metric(e, &s.input)), (sentinel_call::HOLD_LIFT, |e, _, s| sentinel_call::hold_lift(e, &s.input))],
@@ -86,7 +108,7 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: sentinel_pass::SentinelPass::boot,
         cadence_ms: |_| sentinel_pass::CADENCE_MS,
-        files: |s| [run_files(s), super::spira_branch_files(s)].concat(), units: |_| vec![],
+        files: |s| [run_files(s), super::all_ref_files(s), super::release_dirs(s)].concat(), units: |_| vec![],
         period: None,
         effects: sentinel_pass::EFFECTS,
         runners: &[
@@ -120,7 +142,7 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: sift::Sift::boot,
         cadence_ms: |_| sift::CADENCE_MS,
-        files: |s| [super::land_ref_files(s), super::spira_branch_files(s), vec![s.world.wiki.clone()]].concat(), units: |_| vec![],
+        files: |s| [super::land_ref_files(s), super::spira_branch_files(s), vec![s.world.wiki.clone()], identity_files(s)].concat(), units: |_| vec![],
         period: None,
         effects: sift::EFFECTS,
         runners: &[(sift::OBSERVE, |e, _, s| sift::observe(e, &s.input)), (sift::FETCH_BASE, |_, _, s| sift::fetch_base(&s.input)), (sift::NOTE, |e, _, s| sift::note(e, s)), (sift::SEND_BACK, |e, _, s| sift::send_back(e, s)), (sift::RECORD_PASS, |e, _, s| sift::record_pass(e, s)), (sift::SUPERSEDE, |e, _, s| sift::supersede(e, s))],
@@ -134,7 +156,7 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: batcher_local::BatcherLocal::boot,
         cadence_ms: |_| batcher_local::CADENCE_MS,
-        files: |s| [super::land_ref_files(s), run_files(s), super::repo_dirs(|r| s.world.run_dir.join("rounds-pace").join(r)), super::repo_dirs(|r| s.world.queue_dir.join(r)), vec![s.world.run_dir.join("gate-worker/done"), s.world.run_dir.join("rounds"), s.world.run_dir.join("worktree")]].concat(), units: |_| vec![],
+        files: |s| [super::land_ref_files(s), super::spira_branch_files(s), run_files(s), super::repo_dirs(|r| s.world.run_dir.join("rounds-pace").join(r)), super::repo_dirs(|r| s.world.queue_dir.join(r)), vec![s.world.run_dir.join("gate-worker/done"), s.world.run_dir.join("rounds"), s.world.run_dir.join("worktree")]].concat(), units: |_| vec![],
         period: None,
         effects: batcher_local::EFFECTS,
         runners: {
@@ -151,7 +173,7 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: batcher_forge::BatcherForge::boot,
         cadence_ms: |_| batcher_forge::CADENCE_MS,
-        files: |_| vec![], units: |_| vec![],
+        files: super::all_ref_files, units: |_| vec![],
         period: None,
         effects: batcher_forge::EFFECTS,
         runners: {
@@ -168,7 +190,7 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: queue_step::QueueStep::boot,
         cadence_ms: |_| queue_step::CADENCE_MS,
-        files: |s| [run_files(s), super::repo_dirs(|r| s.world.queue_dir.join(r))].concat(), units: |_| vec![],
+        files: |s| [run_files(s), super::land_ref_files(s), super::repo_dirs(|r| s.world.queue_dir.join(r))].concat(), units: |_| vec![],
         period: None,
         effects: queue_step::EFFECTS,
         runners: {
@@ -202,7 +224,7 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: sweep_target::SweepTarget::boot,
         cadence_ms: |_| sweep_target::CADENCE_MS,
-        files: |s| sweep_target_files(s), units: |_| vec![],
+        files: sweep_target_files, units: |_| vec![],
         period: None,
         effects: sweep_target::EFFECTS,
         runners: &[(sweep_target::OBSERVE, |e, _, _| sweep_target::observe(&e.world.run_dir)), (sweep_target::REMOVE_TARGET, |_, _, s| sweep_target::remove_target(&s.input)), (sweep_target::REMOVE_FOREIGN_RUN, |_, _, s| sweep_target::remove_foreign_run(&s.input)), (sweep_target::REMOVE_HAND_TARGET, |_, _, s| sweep_target::remove_hand_target(&s.input))],
@@ -216,7 +238,7 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: gate_worker::GateWorker::boot,
         cadence_ms: |_| gate_worker::CADENCE_MS,
-        files: |s| gate_worker_files(s), units: |_| vec![],
+        files: gate_worker_files, units: |_| vec![],
         period: None,
         effects: gate_worker::EFFECTS,
         runners: {
@@ -233,8 +255,8 @@ pub static TASKS: &[Task] = &[
         signal: &[],
         boot: landing::Landing::boot,
         cadence_ms: |_| landing::CADENCE_MS,
-        files: |s| [super::spira_branch_files(s)].concat(), units: |_| vec![],
-        period: None,
+        files: super::all_ref_files, units: |_| vec![],
+        period: Some(Period::new(Duty::Poll, "a forge's PR state, which it does not push to this host", |_| landing::CADENCE_MS)),
         effects: landing::EFFECTS,
         runners: {
             use landing::*;
