@@ -84,7 +84,7 @@ writes_only = false
 door = "spira-lc"
 door_commands = ["spira-lc", "work", "bead", "bead.sh", "mail"]
 usage = "spira-lc show <bead-id> | show-batch <batch-id>"
-usage_in = "spira-lc/src/main.rs"
+usage_in = "spira-lc/src/lib.rs"
 why = "A raw client skips the credentials, deadlines and lifecycle rules one program owns."
 [resource.touched_by]
 binaries = ["bd", "bdq", "dolt", "sqlite3:*.db", "sqlite3:*.sqlite*"]

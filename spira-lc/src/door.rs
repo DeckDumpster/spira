@@ -1,0 +1,111 @@
+//! The request door over a store of the caller's own: the production door's request path
+//! (`serve::serve_one`, which records each task's reads) on a unix socket, answering from an
+//! in-memory control store. It serves the verbs the control store serves, with no bd half where
+//! a composed verb has one, and `task-reads`; a composed verb the store does not serve, which
+//! needs the content store, answers cannot-tell.
+
+use std::collections::BTreeMap;
+use std::os::unix::net::UnixListener;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use state_store::{Config, Contract, MemBackend, Ports};
+
+use crate::callers::Answer;
+use crate::control::store::Store;
+use crate::serve::{Door, Ledger, TaskReadsSink, Work};
+
+pub struct MemoryDoor {
+    store: Arc<Store<MemBackend>>,
+}
+
+impl MemoryDoor {
+    /// An empty store served on `socket` by a thread that lives as long as the process.
+    pub fn serve(socket: &Path) -> Result<MemoryDoor, String> {
+        let clock = runtime::ports::VirtualClock::new(1_000);
+        let contract = Contract::open(MemBackend::new(), Ports::virtual_clock(&clock), Config { min_lock_ttl_ms: 1_000 }).map_err(|e| e.to_string())?;
+        let store = Arc::new(Store::new(contract, 1_000));
+        let reads = Arc::new(crate::task_reads::TaskReads::default());
+        let sink: TaskReadsSink = {
+            let (store, reads) = (store.clone(), reads);
+            Arc::new(move |task, prefixes| {
+                if let Err(e) = reads.note(&store, task, prefixes) {
+                    eprintln!("memory door: task reads of {task} not recorded: {e}");
+                }
+            })
+        };
+        let served = store.clone();
+        let work: Work = Arc::new(move |req| work(&served, req));
+        let door = Arc::new(Door { ledger: Ledger::new(Duration::from_secs(5)), work, deadlines: crate::serve::Deadlines { default: Duration::from_secs(5) }, task_reads: Some(sink) });
+        let listener = UnixListener::bind(socket).map_err(|e| format!("{}: {e}", socket.display()))?;
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { continue };
+                let door = door.clone();
+                std::thread::spawn(move || crate::serve::serve_one(stream, None, Instant::now(), &door));
+            }
+        });
+        Ok(MemoryDoor { store })
+    }
+
+    /// Every task's recorded read prefixes, as the field's `task-reads` answers them.
+    pub fn task_reads(&self) -> Result<BTreeMap<String, Vec<String>>, String> {
+        let (code, out) = crate::task_reads::answer(&self.store);
+        if code != 0 {
+            return Err(out);
+        }
+        serde_json::from_str(&out).map_err(|e| format!("task-reads unparsed: {e}"))
+    }
+}
+
+fn work(store: &Store<MemBackend>, req: crate::serve::Request) -> Answer {
+    let crate::serve::Request { argv, stdin, .. } = req;
+    if argv.is_empty() {
+        return Answer::out(crate::CANNOT_TELL, "cannot tell: no verb".into());
+    }
+    let argv = match stdin {
+        Some(body) => crate::cutover::inline_payload_from(argv, &mut body.as_bytes()),
+        None => argv,
+    };
+    let no_run_dir = || Err("the memory door has no run directory".to_string());
+    let (code, out) = match crate::control::served::dispatch_on(store, &argv, &no_run_dir) {
+        Some(answer) => answer,
+        None if argv[0] == "task-reads" => crate::task_reads::answer(store),
+        None if crate::composed::is_served(&argv[0]) => (crate::CANNOT_TELL, format!("cannot tell: {} is a composed verb, which the memory door does not serve", argv[0])),
+        None => (crate::CANNOT_TELL, format!("cannot tell: {} is not served by the memory door", argv[0])),
+    };
+    Answer::out(code, out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(sock: &Path, argv: &[&str], task: Option<&str>) -> Result<String, String> {
+        runtime::socket::lc_call_as(sock, argv, task, Duration::from_secs(5)).map_err(|e| e.to_string())
+    }
+
+    #[test_id(ti9ktuu)]
+    #[test]
+    fn a_read_made_for_a_task_is_recorded_under_it_and_one_made_for_none_is_not() {
+        let dir = testkit::TempDir::new("memory-door");
+        let sock = dir.path().join("lc.sock");
+        let door = MemoryDoor::serve(&sock).unwrap();
+        call(&sock, &["list", "--live"], None).unwrap();
+        assert_eq!(door.task_reads().unwrap(), BTreeMap::new(), "a call that names no task records nothing");
+        call(&sock, &["list", "--live"], Some("t")).unwrap();
+        let read = door.task_reads().unwrap();
+        assert!(read["t"].contains(&"lifecycle/".to_string()), "{read:?}");
+    }
+
+    #[test_id(tjjah7g)]
+    #[test]
+    fn a_composed_verb_the_store_does_not_serve_answers_cannot_tell_and_names_the_door() {
+        let dir = testkit::TempDir::new("memory-door-composed");
+        let sock = dir.path().join("lc.sock");
+        let _door = MemoryDoor::serve(&sock).unwrap();
+        let said = call(&sock, &["content", "list"], Some("t")).unwrap_err();
+        assert!(said.contains("composed verb"), "{said}");
+    }
+}

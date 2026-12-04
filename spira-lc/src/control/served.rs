@@ -299,22 +299,46 @@ fn dispatch_watermark(args: &[String]) -> Option<(i32, String)> {
     }
 }
 
+/// How the control store serves a verb it serves from a store.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Lifecycle,
+    Closeout,
+    GitFact,
+    WorkRequest,
+    Primitive,
+}
+
+fn kind_of(verb: &str) -> Option<Kind> {
+    if state::is_verb(verb) || readiness::VERBS.contains(&verb) || claimable::VERBS.contains(&verb) {
+        Some(Kind::Lifecycle)
+    } else if verb == super::gh_closeout::VERB {
+        Some(Kind::Closeout)
+    } else if verb == super::git_facts::VERB {
+        Some(Kind::GitFact)
+    } else if verb == super::work_requests::VERB {
+        Some(Kind::WorkRequest)
+    } else if verbs::VERBS.contains(&verb) {
+        Some(Kind::Primitive)
+    } else {
+        None
+    }
+}
+
+fn is_sections(verb: &str) -> bool {
+    sections::VERBS.contains(&verb) || verb == sections::lifecycle::VERB || verb == spira_lc::rc::VERB
+}
+
 /// The control store's answer to `args`, or `None` for a verb it does not serve.
 pub fn dispatch(args: &[String]) -> Option<(i32, String)> {
     let verb = args.first()?;
     if let Some(answer) = dispatch_watermark(args) {
         return Some(answer);
     }
-    if sections::VERBS.contains(&verb.as_str()) || verb == sections::lifecycle::VERB || verb == spira_lc::rc::VERB {
+    if is_sections(verb) {
         return Some(dispatch_sections(args));
     }
-    let closeout = verb == super::gh_closeout::VERB;
-    let git_fact = verb == super::git_facts::VERB;
-    let work_request = verb == super::work_requests::VERB;
-    let lifecycle = state::is_verb(verb) || readiness::VERBS.contains(&verb.as_str()) || claimable::VERBS.contains(&verb.as_str());
-    if !lifecycle && !closeout && !git_fact && !work_request && !verbs::VERBS.contains(&verb.as_str()) {
-        return None;
-    }
+    kind_of(verb)?;
     let path = match store_path() {
         Some(Ok(p)) => p,
         Some(Err(e)) => return Some((CANNOT_TELL, format!("cannot tell: {e}"))),
@@ -326,30 +350,50 @@ pub fn dispatch(args: &[String]) -> Option<(i32, String)> {
         }
     };
     Some(match opened(&path) {
-        Ok(store) if lifecycle => {
+        Ok(store) => serve_on(&store, args).unwrap_or_else(|| (CANNOT_TELL, format!("cannot tell: {verb} is not served from a store"))),
+        Err(e) => (CANNOT_TELL, format!("cannot tell: the control store: {e}")),
+    })
+}
+
+/// `args` answered from `store`: the lifecycle, closeout, git-fact, work-request and primitive verbs
+/// of the control store, and its `section`, `intent`, `lock`, `pass` and `rc` verbs with `run_dir`
+/// as the lifecycle publisher's directory. `None` for a verb the store does not serve.
+pub fn dispatch_on<B: state_store::Backend>(store: &Store<B>, args: &[String], run_dir: &dyn Fn() -> Result<std::path::PathBuf, String>) -> Option<(i32, String)> {
+    let verb = args.first()?;
+    if is_sections(verb) {
+        return Some(sections_on(store, args, run_dir));
+    }
+    serve_on(store, args)
+}
+
+fn lifecycle_call(request: &str) -> state::Call<'_> {
+    state::Call { now: crate::db::now_epoch(), request, inputs: &*crate::control::claimable::LIVE }
+}
+
+fn serve_on<B: state_store::Backend>(store: &Store<B>, args: &[String]) -> Option<(i32, String)> {
+    let verb = args.first()?;
+    let kind = kind_of(verb)?;
+    Some(match kind {
+        Kind::Lifecycle => {
             let request = call_request_id();
-            let call = state::Call {
-                now: crate::db::now_epoch(),
-                request: &request, inputs: &*crate::control::claimable::LIVE,
-            };
+            let call = lifecycle_call(&request);
             if claimable::VERBS.contains(&verb.as_str()) {
-                claimable::run(&store, args, &*claimable::LIVE, &call)
+                claimable::run(store, args, &*claimable::LIVE, &call)
             } else if readiness::VERBS.contains(&verb.as_str()) {
-                readiness::run(&store, args, &call)
+                readiness::run(store, args, &call)
             } else {
-                state::run(&store, args, &call)
+                state::run(store, args, &call)
             }
         }
-        Ok(store) if closeout => super::gh_closeout::run(&store, args, &call_request_id()),
-        Ok(store) if git_fact => super::git_facts::run(&store, args, &call_request_id(), &crate::slow::current_caller()),
-        Ok(store) if work_request => super::work_requests::run(&store, args, &call_request_id(), crate::db::now_epoch()),
-        Ok(store) if args.iter().any(|a| a == "--rows") => {
+        Kind::Closeout => super::gh_closeout::run(store, args, &call_request_id()),
+        Kind::GitFact => super::git_facts::run(store, args, &call_request_id(), &crate::slow::current_caller()),
+        Kind::WorkRequest => super::work_requests::run(store, args, &call_request_id(), crate::db::now_epoch()),
+        Kind::Primitive if args.iter().any(|a| a == "--rows") => {
             let request = call_request_id();
-            let call = state::Call { now: crate::db::now_epoch(), request: &request, inputs: &*crate::control::claimable::LIVE };
-            verbs::run_with_rows(&store, args, &call)
+            let call = lifecycle_call(&request);
+            verbs::run_with_rows(store, args, &call)
         }
-        Ok(store) => verbs::run(&store, args),
-        Err(e) => (CANNOT_TELL, format!("cannot tell: the control store: {e}")),
+        Kind::Primitive => verbs::run(store, args),
     })
 }
 
@@ -376,31 +420,26 @@ fn dispatch_sections(args: &[String]) -> (i32, String) {
         }
     };
     match opened(&path) {
-        Ok(store) if args[0] == spira_lc::rc::VERB => spira_lc::rc::run(store.contract(), args),
-        Ok(store) => {
-            let request = call_request_id();
-            let endpoint = spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok();
-            let metrics = spira_otel::metrics::MetricsSink::new(
-                endpoint.as_deref(),
-                "spira-lc",
-                std::time::Duration::from_millis(250),
-            );
-            static HEARD: std::sync::LazyLock<sections::Heard> = std::sync::LazyLock::new(Default::default);
-            let call = sections::Call {
-                heard: &HEARD,
-                now_ms: Wall.now_ms(),
-                request: &request,
-                metrics: &metrics,
-            };
-            if args[0] != sections::lifecycle::VERB {
-                return sections::run(store.contract(), args, &call);
-            }
-            match crate::lifecycle_run_dir() {
-                Ok(run) => sections::lifecycle::run(&store, args, &call, run_dir(run)),
-                Err(e) => sections::cannot_tell(&format!("the run directory: {e}")),
-            }
-        }
+        Ok(store) => sections_on(&store, args, &crate::lifecycle_run_dir),
         Err(e) => sections::cannot_tell(&format!("the control store: {e}")),
+    }
+}
+
+fn sections_on<B: state_store::Backend>(store: &Store<B>, args: &[String], run_dir_of: &dyn Fn() -> Result<std::path::PathBuf, String>) -> (i32, String) {
+    if args[0] == spira_lc::rc::VERB {
+        return spira_lc::rc::run(store.contract(), args);
+    }
+    let request = call_request_id();
+    let endpoint = spira_config::process::cfg("SPIRA_METRICS_ENDPOINT").ok();
+    let metrics = spira_otel::metrics::MetricsSink::new(endpoint.as_deref(), "spira-lc", std::time::Duration::from_millis(250));
+    static HEARD: std::sync::LazyLock<sections::Heard> = std::sync::LazyLock::new(Default::default);
+    let call = sections::Call { heard: &HEARD, now_ms: Wall.now_ms(), request: &request, metrics: &metrics };
+    if args[0] != sections::lifecycle::VERB {
+        return sections::run(store.contract(), args, &call);
+    }
+    match run_dir_of() {
+        Ok(run) => sections::lifecycle::run(store, args, &call, run_dir(run)),
+        Err(e) => sections::cannot_tell(&format!("the run directory: {e}")),
     }
 }
 
