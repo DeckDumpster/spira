@@ -1,7 +1,7 @@
 use super::*;
 
 use crate::plane::Plane;
-use crate::work::{open_items, plan, split_reserved, Step};
+use crate::work::{open_items, plan, split_reserved, ChangedPaths, Step};
 use serde_json::{json, Value};
 
 fn landed<B: Backend>(r: &Rig<B>, from: usize, to: usize) {
@@ -19,6 +19,9 @@ fn open_fixture<B: Backend>(r: &Rig<B>) {
             ("sp-a2".into(), "spira", BeadState::Rework),
             ("sp-a3".into(), "spira", BeadState::Ready),
             ("sp-a4".into(), "spira", BeadState::Working),
+            ("sp-a5".into(), "spira", BeadState::Submitted),
+            ("sp-a6".into(), "spira", BeadState::Certified),
+            ("sp-a7".into(), "spira", BeadState::Landed),
             ("sp-b1".into(), "other", BeadState::Ready),
             ("sp-b2".into(), "other", BeadState::Rework),
         ],
@@ -29,18 +32,26 @@ fn content(ids: &[&str]) -> Result<Vec<Value>, String> {
     Ok(ids
         .iter()
         .map(|id| {
-            let body = if *id == "sp-a3" { "## Build\nno outcome here".to_string() } else { format!("## Outcome\n{id} works\n\n## Build\nx") };
-            json!({ "id": id, "title": format!("title of {id}"), "priority": 1, "description": body })
+            let body = if *id == "sp-a3" { "## Build\nno outcome here".to_string() } else if *id == "sp-a5" { "## Outcome\nsp-a5 works\n\n## Build\nx".to_string() } else { format!("## Outcome\n{id} works\n\n## Build\nx") };
+            let labels = match *id {
+                "sp-a4" | "sp-a5" => vec![format!("branch:spira/{id}")],
+                _ => vec![],
+            };
+            json!({ "id": id, "title": format!("title of {id}"), "priority": 1, "description": body, "labels": labels })
         })
         .collect())
+}
+
+fn no_git(branch: &str) -> ChangedPaths {
+    panic!("no git read expected for {branch}")
 }
 
 /// `work open-items <args>` as the service runs it, over the rig's store.
 fn ask<B: Backend>(r: &Rig<B>, args: &[&str]) -> (i32, String) {
     let argv: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-    let Step::OpenItems { repo, exclude, json } = plan("sp", "open-items", "-", &split_reserved(&argv)).unwrap().remove(0) else { panic!("not open-items") };
+    let Step::OpenItems { repo, exclude, in_flight, json } = plan("sp", "open-items", "-", &split_reserved(&argv)).unwrap().remove(0) else { panic!("not open-items") };
     let store = Plane(&r.s);
-    open_items(&|a| store.read(a), &content, &repo, &exclude, json)
+    open_items(&|a| store.read(a), &content, &no_git, &repo, &exclude, in_flight, json)
 }
 
 fn ids(out: &str) -> Vec<String> {
@@ -79,10 +90,10 @@ fn open_items_reads_the_content_once_and_never_for_an_excluded_item() {
         asked.borrow_mut().push(ids.join(","));
         content(ids)
     };
-    let (rc, out) = open_items(&|a| store.read(a), &seen, "spira", &["sp-a2".to_string()], true);
+    let (rc, out) = open_items(&|a| store.read(a), &seen, &no_git, "spira", &["sp-a2".to_string()], false, true);
     assert_eq!(rc, 0, "{out}");
     assert_eq!(*asked.borrow(), vec!["sp-a1,sp-a3".to_string()]);
-    let (rc, out) = open_items(&|a| store.read(a), &|_| Err("cannot tell: the content store is gone".into()), "spira", &[], true);
+    let (rc, out) = open_items(&|a| store.read(a), &|_| Err("cannot tell: the content store is gone".into()), &no_git, "spira", &[], false, true);
     assert_eq!((rc, out.as_str()), (crate::CANNOT_TELL, "cannot tell: the content store is gone"));
 }
 
@@ -130,4 +141,60 @@ fn open_items_costs_the_same_over_a_longer_history_on_the_real_store() {
     landed(&r, 200, 2_000);
     let large = steps();
     assert!(large <= small + small / 4 + 50, "{small} VM steps over 200 LANDED, {large} over 2000");
+}
+
+#[test_id(t6b4702)]
+#[test]
+fn open_items_in_flight_adds_working_submitted_and_certified_items_with_what_their_branches_changed() {
+    let r = Rig::new();
+    open_fixture(&r);
+    let store = Plane(&r.s);
+    let asked = std::cell::RefCell::new(Vec::new());
+    let changed = |branch: &str| {
+        asked.borrow_mut().push(branch.to_string());
+        let shown = if branch == "spira/sp-a5" { vec!["a.rs".to_string(), "b/c.rs".to_string()] } else { vec![] };
+        ChangedPaths::Paths { total: shown.len(), shown }
+    };
+    let run = |json: bool| open_items(&|a| store.read(a), &content, &changed, "spira", &[], true, json);
+    let (rc, out) = run(true);
+    assert_eq!(rc, 0, "{out}");
+    let rows: Value = serde_json::from_str(&out).unwrap();
+    let ready = |id: &str, state: &str| json!({ "id": id, "state": state, "priority": 1, "title": format!("title of {id}"), "outcome": format!("{id} works") });
+    assert_eq!(
+        rows,
+        json!([
+            ready("sp-a1", "READY"),
+            ready("sp-a2", "REWORK"),
+            { "id": "sp-a3", "state": "READY", "priority": 1, "title": "title of sp-a3", "outcome": null },
+            { "id": "sp-a4", "state": "WORKING", "priority": 1, "title": "title of sp-a4", "outcome": "sp-a4 works", "branch": "spira/sp-a4", "changed": [], "changed_total": 0 },
+            { "id": "sp-a5", "state": "SUBMITTED", "priority": 1, "title": "title of sp-a5", "outcome": "sp-a5 works", "branch": "spira/sp-a5", "changed": ["a.rs", "b/c.rs"], "changed_total": 2 },
+            { "id": "sp-a6", "state": "CERTIFIED", "priority": 1, "title": "title of sp-a6", "outcome": "sp-a6 works", "changed": null },
+        ])
+    );
+    assert_eq!(*asked.borrow(), ["spira/sp-a4", "spira/sp-a5"], "no git read for READY, REWORK or a branchless item");
+    let (rc, plain) = run(false);
+    assert_eq!(rc, 0);
+    for want in ["Changed on spira/sp-a5: a.rs, b/c.rs", "Changed on spira/sp-a4: nothing yet", "Changed: no branch"] {
+        assert!(plain.contains(want), "{want} in {plain}");
+    }
+    assert_eq!(plain.matches("Changed").count(), 3, "{plain}");
+}
+
+#[test_id(twya8ox)]
+#[test]
+fn open_items_in_flight_names_why_a_branch_read_failed_instead_of_listing_nothing() {
+    let r = Rig::new();
+    open_fixture(&r);
+    let store = Plane(&r.s);
+    let changed = |branch: &str| if branch == "spira/sp-a4" { ChangedPaths::NoRef } else { ChangedPaths::CannotTell("fatal: bad object".to_string()) };
+    let run = |json: bool| open_items(&|a| store.read(a), &content, &changed, "spira", &[], true, json);
+    let (rc, out) = run(true);
+    assert_eq!(rc, 0, "{out}");
+    let rows: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(rows[3]["changed_error"], "spira/sp-a4 does not resolve to a commit");
+    assert_eq!(rows[4]["changed_error"], "fatal: bad object");
+    assert!(rows[3].get("changed").is_none() && rows[4].get("changed").is_none(), "{out}");
+    let (_, plain) = run(false);
+    assert!(plain.contains("Changed: cannot tell: spira/sp-a4 does not resolve to a commit"), "{plain}");
+    assert!(plain.contains("Changed: cannot tell: fatal: bad object"), "{plain}");
 }

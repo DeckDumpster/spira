@@ -2153,8 +2153,8 @@ pub enum Step {
     Read { id: String, json: bool },
     /// `work search`: the SQL reader's `search`, ranked as the door ranks it.
     Search { query: String, limit: Option<String>, json: bool },
-    /// `work open-items`: one repository's READY and REWORK items with their `## Outcome` text.
-    OpenItems { repo: String, exclude: Vec<String>, json: bool },
+    /// `work open-items`: one repository's READY and REWORK items, or with `in_flight` also WORKING, SUBMITTED and CERTIFIED, each with its `## Outcome` text, and the in-flight ones with the paths their branch has changed against the landing ref.
+    OpenItems { repo: String, exclude: Vec<String>, in_flight: bool, json: bool },
     Tool { program: &'static str, args: Vec<String>, stdin: Option<String> },
     CreateRow { repo: String },
     /// `Hold { Ask, OperatorQuestion }` on `bead`: the bead waits on the question's answer
@@ -2280,9 +2280,9 @@ pub fn plan(prefix: &str, verb: &str, bound: &str, call: &Call) -> Result<Vec<St
             Ok(vec![Step::Search { query: q.clone(), limit: get(&f, "--limit").map(str::to_string), json: f.iter().any(|(k, _)| k == "--json") }])
         }
         "open-items" => {
-            const WANT: &str = "work open-items --repo <name> [--exclude <id,…>] [--json]";
+            const WANT: &str = "work open-items --repo <name> [--exclude <id,…>] [--in-flight] [--json]";
             let refuse = |why: String| usage(verb, &format!("{why}; usage: {WANT}"));
-            let f = parse_flags(verb, a, 0, &["--repo", "--exclude"], &["--json"]).map_err(|(_, why)| refuse(why))?;
+            let f = parse_flags(verb, a, 0, &["--repo", "--exclude"], &["--in-flight", "--json"]).map_err(|(_, why)| refuse(why))?;
             let Some(repo) = get(&f, "--repo").filter(|r| !r.is_empty() && !r.starts_with('-')) else {
                 return Err(refuse("--repo <name> is required".into()));
             };
@@ -2290,7 +2290,7 @@ pub fn plan(prefix: &str, verb: &str, bound: &str, call: &Call) -> Result<Vec<St
             if let Some(bad) = exclude.iter().find(|x| !is_bead_id(prefix, x)) {
                 return Err(refuse(format!("--exclude {bad:?} is not a bead id")));
             }
-            Ok(vec![Step::OpenItems { repo: repo.to_string(), exclude, json: f.iter().any(|(k, _)| k == "--json") }])
+            Ok(vec![Step::OpenItems { repo: repo.to_string(), exclude, in_flight: f.iter().any(|(k, _)| k == "--in-flight"), json: f.iter().any(|(k, _)| k == "--json") }])
         }
         "note-on" => {
             let id = bead_arg(prefix, verb, a, 0, "<bead-id>")?;
@@ -2630,8 +2630,9 @@ fn list_with_content(reader: &ReadFn, ask: ListAsk) -> (i32, String) {
 
 /// `work open-items`: the state index names the waiting items, one read by id says what they
 /// are. Neither read walks history, and bd's `status` is never consulted.
-pub(crate) fn open_items(list: &dyn Fn(&[String]) -> (i32, String), content: &ContentFn, repo: &str, exclude: &[String], json: bool) -> (i32, String) {
-    let (rc, rows) = list(&[s("list"), s("--state"), s("READY,REWORK"), s("--repo"), s(repo), s("--bare")]);
+pub(crate) fn open_items(list: &dyn Fn(&[String]) -> (i32, String), content: &ContentFn, changed_on: &ChangedFn, repo: &str, exclude: &[String], in_flight: bool, json: bool) -> (i32, String) {
+    let states = if in_flight { "READY,REWORK,WORKING,SUBMITTED,CERTIFIED" } else { "READY,REWORK" };
+    let (rc, rows) = list(&[s("list"), s("--state"), s(states), s("--repo"), s(repo), s("--bare")]);
     if rc != 0 {
         return (rc, rows);
     }
@@ -2653,7 +2654,22 @@ pub(crate) fn open_items(list: &dyn Fn(&[String]) -> (i32, String), content: &Co
             return (CANNOT_TELL, format!("cannot tell: {id} is {state} and the content store has no row for it"));
         };
         let outcome = c["description"].as_str().and_then(|d| ::bead::section(d, "## Outcome"));
-        items.push(OpenItem { id, state, priority: c["priority"].as_i64(), title: c["title"].as_str(), outcome });
+        let mut item = OpenItem { id, state, priority: c["priority"].as_i64(), title: c["title"].as_str(), outcome, branch: None, changed: None, changed_total: None, changed_error: None };
+        if matches!(state, "WORKING" | "SUBMITTED" | "CERTIFIED") {
+            let labels: Vec<String> = c["labels"].as_array().into_iter().flatten().filter_map(|l| l.as_str().map(str::to_string)).collect();
+            match labels.iter().find_map(|l| l.strip_prefix("branch:")) {
+                None => item.changed = Some(None),
+                Some(branch) => {
+                    item.branch = Some(branch.to_string());
+                    match changed_on(branch) {
+                        ChangedPaths::Paths { shown, total } => (item.changed, item.changed_total) = (Some(Some(shown)), Some(total)),
+                        ChangedPaths::NoRef => item.changed_error = Some(format!("{branch} does not resolve to a commit")),
+                        ChangedPaths::CannotTell(why) => item.changed_error = Some(why),
+                    }
+                }
+            }
+        }
+        items.push(item);
     }
     if json {
         return (0, serde_json::to_string(&items).unwrap_or_default());
@@ -2664,6 +2680,55 @@ pub(crate) fn open_items(list: &dyn Fn(&[String]) -> (i32, String), content: &Co
 
 pub(crate) type ContentFn<'a> = dyn Fn(&[&str]) -> Result<Vec<serde_json::Value>, String> + 'a;
 
+/// Most paths an in-flight row lists; the rest are counted.
+const CHANGED_PATHS_CAP: usize = 30;
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum ChangedPaths {
+    NoRef,
+    Paths { shown: Vec<String>, total: usize },
+    CannotTell(String),
+}
+
+pub(crate) type ChangedFn<'a> = dyn Fn(&str) -> ChangedPaths + 'a;
+
+/// The paths `branch` has changed against `landref`; an empty list means no commits yet.
+fn changed_paths(git: &dyn Fn(&[&str]) -> (i32, String), landref: &str, branch: &str) -> ChangedPaths {
+    let last = |code: i32, out: &str| out.lines().rev().find(|l| !l.trim().is_empty()).map_or(format!("git exited {code}"), |l| l.trim().to_string());
+    let verify = format!("{branch}^{{commit}}");
+    let (code, out) = git(&["rev-parse", "--verify", "--quiet", &verify]);
+    match code {
+        0 => {}
+        1 => return ChangedPaths::NoRef,
+        _ => return ChangedPaths::CannotTell(last(code, &out)),
+    }
+    let range = format!("{landref}...{branch}");
+    let (code, out) = git(&["diff", "--name-only", "--no-renames", &range]);
+    if code != 0 {
+        return ChangedPaths::CannotTell(last(code, &out));
+    }
+    let all: Vec<String> = out.lines().filter(|l| !l.is_empty()).map(str::to_string).collect();
+    let total = all.len();
+    ChangedPaths::Paths { shown: all.into_iter().take(CHANGED_PATHS_CAP).collect(), total }
+}
+
+/// The checkout and landing ref in-flight rows read their branches against, or why there are none.
+fn changed_checkout(repo: &str) -> Result<(std::path::PathBuf, String), String> {
+    let home = spira_config::resolve::locate_home_for_process().map_err(|_| "the harness home could not be resolved".to_string())?;
+    let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+    let reg = spira_config::repos::Registry::from_env(env, std::path::Path::new(&home));
+    let root = reg.root(repo).ok_or_else(|| format!("{repo} has no checkout"))?;
+    let landref = spira_config::repos::landref(&reg, &root).ok_or_else(|| format!("{repo} has no landing ref"))?;
+    Ok((std::path::PathBuf::from(root), landref))
+}
+
+fn changed_in(checkout: &Result<(std::path::PathBuf, String), String>, branch: &str) -> ChangedPaths {
+    match checkout {
+        Err(why) => ChangedPaths::CannotTell(why.clone()),
+        Ok((root, landref)) => changed_paths(&|a| crate::git_evidence::git_code_text(root, a), landref, branch),
+    }
+}
+
 #[derive(serde::Serialize)]
 struct OpenItem<'a> {
     id: &'a str,
@@ -2671,13 +2736,33 @@ struct OpenItem<'a> {
     priority: Option<i64>,
     title: Option<&'a str>,
     outcome: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    branch: Option<String>,
+    /// `Some(None)` is an in-flight item with no branch label; it serialises as null.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    changed: Option<Option<Vec<String>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    changed_total: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    changed_error: Option<String>,
 }
 
 impl OpenItem<'_> {
     fn plain(&self) -> String {
         let priority = self.priority.map_or("?".to_string(), |p| p.to_string());
         let head = format!("{} {} P{priority} {}", self.id, self.state, self.title.unwrap_or(""));
-        self.outcome.iter().flat_map(|o| o.lines()).fold(head, |out, line| out + "\n    " + line)
+        let head = self.outcome.iter().flat_map(|o| o.lines()).fold(head, |out, line| out + "\n    " + line);
+        let line = match (&self.branch, &self.changed, &self.changed_error) {
+            (_, _, Some(why)) => format!("Changed: cannot tell: {why}"),
+            (Some(branch), Some(Some(paths)), _) if paths.is_empty() => format!("Changed on {branch}: nothing yet"),
+            (Some(branch), Some(Some(paths)), _) => {
+                let more = self.changed_total.filter(|t| *t > paths.len()).map_or(String::new(), |t| format!(" … and {} more", t - paths.len()));
+                format!("Changed on {branch}: {}{more}", paths.join(", "))
+            }
+            (None, Some(_), _) => "Changed: no branch".to_string(),
+            _ => return head,
+        };
+        format!("{head}\n    {line}")
     }
 }
 
@@ -2726,7 +2811,10 @@ fn run_read(step: Step, reader: &ReadFn) -> (i32, String) {
                 .collect();
             (0, lines.join("\n"))
         }
-        Step::OpenItems { repo, exclude, json } => open_items(&crate::plane::read, &crate::plan::fetch_described, &repo, &exclude, json),
+        Step::OpenItems { repo, exclude, in_flight, json } => {
+            let checkout = if in_flight { changed_checkout(&repo) } else { Err(String::new()) };
+            open_items(&crate::plane::read, &crate::plan::fetch_described, &|branch| changed_in(&checkout, branch), &repo, &exclude, in_flight, json)
+        }
         Step::LcList { states, all, filters, json, full, limit } => list_with_content(reader, ListAsk { states: &states, all, filters: &filters, json, full, limit }),
         other => (CANNOT_TELL, format!("work: {other:?} is not a read")),
     }
@@ -3970,6 +4058,71 @@ mod tests {
         assert!(calls[0].contains(&"merge-tree".to_string()), "{calls:?}");
     }
 
+    fn git_for(diff: (i32, &'static str), verify: (i32, &'static str)) -> impl Fn(&[&str]) -> (i32, String) {
+        move |a: &[&str]| {
+            let (code, out) = if a[0] == "rev-parse" { verify } else { diff };
+            (code, out.to_string())
+        }
+    }
+
+
+    #[test_id(t1udboz)]
+    #[test]
+    fn changed_paths_lists_what_a_branch_with_commits_changed() {
+        let git = git_for((0, "a.rs\nb/c.rs\n"), (0, "sha\n"));
+        assert_eq!(changed_paths(&git, "local/main", "spira/sp-x"), ChangedPaths::Paths { shown: vec!["a.rs".into(), "b/c.rs".into()], total: 2 });
+    }
+
+
+    #[test_id(tqb6gso)]
+    #[test]
+    fn changed_paths_of_a_branch_with_an_empty_diff_is_an_empty_list() {
+        let git = git_for((0, ""), (0, "sha\n"));
+        assert_eq!(changed_paths(&git, "local/main", "spira/sp-x"), ChangedPaths::Paths { shown: vec![], total: 0 });
+    }
+
+
+    #[test_id(txbrtt6)]
+    #[test]
+    fn changed_paths_of_a_branch_that_does_not_resolve_is_no_ref() {
+        let git = git_for((0, "never asked"), (1, ""));
+        assert_eq!(changed_paths(&git, "local/main", "spira/sp-x"), ChangedPaths::NoRef);
+    }
+
+
+    #[test_id(t5c7dt0)]
+    #[test]
+    fn changed_paths_of_a_failing_diff_cannot_tell_and_names_gits_last_line() {
+        let git = git_for((128, "warning\nfatal: bad revision\n\n"), (0, "sha\n"));
+        assert_eq!(changed_paths(&git, "local/main", "spira/sp-x"), ChangedPaths::CannotTell("fatal: bad revision".into()));
+    }
+
+
+    #[test_id(tqop60i)]
+    #[test]
+    fn changed_paths_shows_thirty_of_thirty_one_and_keeps_the_total() {
+        let out: String = (0..31).map(|i| format!("f{i}.rs\n")).collect();
+        let git = git_for((0, Box::leak(out.into_boxed_str())), (0, "sha\n"));
+        let ChangedPaths::Paths { shown, total } = changed_paths(&git, "local/main", "spira/sp-x") else { panic!("not paths") };
+        assert_eq!((shown.len(), total), (30, 31));
+    }
+
+    #[test_id(tdx2yyy)]
+    #[test]
+    fn a_repository_with_no_checkout_cannot_tell_for_every_branch_rather_than_listing_nothing() {
+        let none: Result<(std::path::PathBuf, String), String> = Err("spira has no checkout".into());
+        for branch in ["spira/sp-a", "spira/sp-b"] {
+            assert_eq!(changed_in(&none, branch), ChangedPaths::CannotTell("spira has no checkout".into()));
+        }
+    }
+
+    #[test_id(t3m29r0)]
+    #[test]
+    fn a_failing_git_with_no_output_still_gives_a_reason() {
+        let git = git_for((0, ""), (2, ""));
+        assert_eq!(changed_paths(&git, "local/main", "spira/sp-x"), ChangedPaths::CannotTell("git exited 2".into()));
+    }
+
     #[test_id(tfqbk4n)]
     #[test]
     fn a_remote_landing_ref_is_fetched_before_the_trial_merge() {
@@ -4624,16 +4777,20 @@ mod tests {
     fn open_items_names_its_repo_and_refuses_without_one_with_the_usage_line() {
         assert_eq!(
             plan("sp", "open-items", "-", &call(&["--repo", "spira", "--exclude", "sp-a"], "skuld")).unwrap(),
-            vec![Step::OpenItems { repo: s("spira"), exclude: v(&["sp-a"]), json: false }]
+            vec![Step::OpenItems { repo: s("spira"), exclude: v(&["sp-a"]), in_flight: false, json: false }]
         );
         assert_eq!(
             plan("sp", "open-items", "-", &call(&["--json", "--exclude", "sp-a1,sp-b2", "--repo", "spira"], "skuld")).unwrap(),
-            vec![Step::OpenItems { repo: s("spira"), exclude: v(&["sp-a1", "sp-b2"]), json: true }]
+            vec![Step::OpenItems { repo: s("spira"), exclude: v(&["sp-a1", "sp-b2"]), in_flight: false, json: true }]
+        );
+        assert_eq!(
+            plan("sp", "open-items", "-", &call(&["--repo", "spira", "--in-flight"], "skuld")).unwrap(),
+            vec![Step::OpenItems { repo: s("spira"), exclude: vec![], in_flight: true, json: false }]
         );
         for args in [&[][..], &["--exclude", "sp-a"], &["--repo", ""], &["--repo", "--json"]] {
             let (code, out) = plan("sp", "open-items", "-", &call(args, "skuld")).unwrap_err();
             assert_eq!(code, CANNOT_TELL, "{args:?}");
-            assert!(out.contains("work open-items --repo <name> [--exclude <id,…>] [--json]"), "{args:?}: {out}");
+            assert!(out.contains("work open-items --repo <name> [--exclude <id,…>] [--in-flight] [--json]"), "{args:?}: {out}");
         }
         assert!(plan("sp", "open-items", "-", &call(&["--repo", "spira", "--exclude", "nope"], "skuld")).is_err());
     }

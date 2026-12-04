@@ -27,6 +27,14 @@ pub(crate) fn git_code_output(repo: &Path, args: &[&str]) -> (i32, String) {
     }
 }
 
+/// Like [`git_code_output`], with stderr appended: the text a failed git explains itself in.
+pub(crate) fn git_code_text(repo: &Path, args: &[&str]) -> (i32, String) {
+    match state_store::phases::child("git", || git_in(repo)?.args(args).output()) {
+        Ok(out) => (out.status.code().unwrap_or(-1), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))),
+        Err(e) => (-1, e.to_string()),
+    }
+}
+
 /// Whether a commit message names `bead_id` as a whole id, not as the prefix of a longer one
 /// (`sp-x` inside `sp-x2` or the child `sp-x.1`).
 pub fn message_names_bead(message: &str, bead_id: &str) -> bool {
