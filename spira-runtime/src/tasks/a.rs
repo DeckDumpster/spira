@@ -16,6 +16,12 @@ fn run_files(s: &Settings) -> Vec<PathBuf> {
     vec![run.clone(), spira_config::scoped_stop::dir(run), run.join(spira_config::stack_conflict::DIR)]
 }
 
+/// The run directory files the watchdog and the reconciler rewrite on their own cadence, none of which a row declaring the run directory decides from.
+pub fn idle_writes(s: &Settings) -> Vec<PathBuf> {
+    let run = &s.world.run_dir;
+    vec![reconciler_engine::paths::pass_stamp(run), reconciler_engine::paths::stranded_seen(run), run.join(watchdog::RESTARTS_FILE)]
+}
+
 fn sweep_target_files(s: &Settings) -> Vec<PathBuf> {
     let roots = s.task_config.get("SPIRA_HAND_TARGET_ROOTS").map(|v| v.split_whitespace().map(PathBuf::from).collect::<Vec<_>>()).unwrap_or_default();
     [roots, vec![s.world.run_dir.join("worktree")]].concat()

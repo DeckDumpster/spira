@@ -61,7 +61,9 @@ pub fn waking(t: &tasks::Task, s: &Settings, reg: Registration) -> Registration 
 /// The wake row `t` declares under `s`.
 pub fn wake(t: &tasks::Task, s: &Settings) -> runtime::Wake {
     let arrivals = if t.name == tasks::c::lc_ship::NAME { (t.files)(s) } else { vec![] };
-    runtime::Wake { reads: t.reads.prefixes().to_vec(), files: (t.files)(s), arrivals, units: (t.units)(s), min_gap_ms: (t.cadence_ms)(s), period_ms: t.period.map(|p| (p.every)(s)), ..Default::default() }
+    let files = (t.files)(s);
+    let ignored = if files.contains(&s.world.run_dir) { tasks::a::idle_writes(s) } else { vec![] };
+    runtime::Wake { reads: t.reads.prefixes().to_vec(), files, arrivals, ignored, units: (t.units)(s), min_gap_ms: (t.cadence_ms)(s), period_ms: t.period.map(|p| (p.every)(s)), ..Default::default() }
 }
 
 /// The control socket's submit: one `Submit` on the host's channel, answered once the host has

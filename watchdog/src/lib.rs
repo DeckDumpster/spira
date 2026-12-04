@@ -225,8 +225,10 @@ pub struct Incident {
     pub n_restarts: Option<u32>,
 }
 
+pub const RESTARTS_FILE: &str = "watchdog-restarts.json";
+
 fn restarts_file(cfg: &Config) -> PathBuf {
-    cfg.incident.with_file_name("watchdog-restarts.json")
+    cfg.incident.with_file_name(RESTARTS_FILE)
 }
 
 fn load_restarts(p: &Path) -> Option<u32> {

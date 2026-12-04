@@ -1449,6 +1449,9 @@ impl Engine {
                     if staged && declared != std::path::Path::new(path) || unchanged || gone && *arrivals {
                         continue;
                     }
+                    if declared != std::path::Path::new(path) && self.ticking.get(name.as_str()).is_some_and(|t| t.wake.ignored.iter().any(|i| i == std::path::Path::new(path))) {
+                        continue;
+                    }
                     let (hits, soonest) = heard.entry(name).or_default();
                     if hits.last() != Some(path) {
                         hits.push(path.clone());
@@ -2921,6 +2924,20 @@ mod tests {
         file_changed(&mut e, 3, &["z/q", "d/sub/deep"], false);
         e.run_until_idle().unwrap();
         assert_eq!((runs(&e, "a"), runs(&e, "b"), runs(&e, "c")), (2, 2, 1), "an undeclared path, or one deeper than a declared directory, wakes none");
+    }
+
+    #[test_id(tlbszmc)]
+    #[test]
+    fn a_file_a_task_ignores_under_a_declared_directory_wakes_it_no_more_but_a_file_it_declares_itself_still_does() {
+        let (clock, changes) = quiet();
+        let with_ignored = |reg: Registration| { let wake = crate::event::Wake { ignored: vec!["d/x".into()], ..reg.wake.clone().unwrap() }; reg.with_wake(wake) };
+        let (a, _) = watching("a", &["d"], None, 0, Delivery::AtOnce);
+        let (b, _) = watching("b", &["d"], None, 0, Delivery::AtOnce);
+        let (c, _) = watching("c", &["d/x"], None, 0, Delivery::AtOnce);
+        let mut e = started(vec![with_ignored(a), b, with_ignored(c)], &clock, &changes);
+        file_changed(&mut e, 1, &["d/x"], false);
+        e.run_until_idle().unwrap();
+        assert_eq!((wake_runs(&e, "a", "signal"), wake_runs(&e, "b", "signal"), wake_runs(&e, "c", "signal")), (0, 1, 1), "a directory's child it ignores wakes the others, and a file it declares itself still wakes it");
     }
 
     #[test_id(tw8k3pz)]
