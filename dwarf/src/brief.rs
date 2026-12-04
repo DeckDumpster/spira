@@ -234,42 +234,6 @@ Prior transcript (do not inline; read only if needed): `{logf}`"
     )
 }
 
-/// `render_holds_brief`: a visible marker when holds.sh could not check; else the other
-/// beads' lines (this bead's own filtered out), or empty. Trailing newline stripped, as the
-/// `$(...)` that captured it did.
-pub fn holds_brief(bead_id: &str, rc: i32, out: &str) -> String {
-    if rc != 0 {
-        return "## Files already in flight — COULD NOT CHECK
-
-holds.sh could not complete the check (see its stderr). Treat this as unknown, not as clear —
-grep for other branches touching the same files yourself before you edit."
-            .to_string();
-    }
-    let lines: Vec<(&str, &str)> = out
-        .lines()
-        .filter(|l| !l.is_empty())
-        .filter(|l| l.split('\t').next() != Some(bead_id))
-        .map(|l| {
-            let mut p = l.splitn(2, '\t');
-            (p.next().unwrap_or(""), p.next().unwrap_or(""))
-        })
-        .collect();
-    if lines.is_empty() {
-        return String::new();
-    }
-    let mut s = "## Files already in flight
-
-Another open bead already has a branch touching one of the files this bead names. Read it
-before you edit — two branches converging on the same lines cannot both rebase to land.
-
-"
-    .to_string();
-    for (bid, path) in lines {
-        s.push_str(&format!("  {bid}  {path}\n"));
-    }
-    s.trim_end_matches('\n').to_string()
-}
-
 /// `bound_bead_notes <keep> <max>`: fold all but the newest `keep` recurrence notes into one
 /// line, then tail-truncate the NOTES section to `max` characters.
 pub fn bound_bead_notes(text: &str, keep: usize, max_chars: usize) -> String {
@@ -1148,15 +1112,6 @@ mod tests {
         assert_eq!(amendment_history_brief(&[]), "");
         let d = amendment_history_brief(&[amendment("am-d", 1, spira_config::amendment::State::Declined("no".into())), am[0].clone()]);
         assert!(d.contains("am-d") && d.contains("declined (no)") && !d.contains("am-p"), "{d}");
-    }
-
-    #[test_id(tn2omia)]
-    #[test]
-    fn holds_brief_rows() {
-        assert!(holds_brief("sp-a", 2, "").contains("COULD NOT CHECK"));
-        assert_eq!(holds_brief("sp-a", 0, "sp-a\tf.rs\n"), "", "a bead's own branch is not another holder");
-        let h = holds_brief("sp-a", 0, "sp-b\tsrc/x.rs\nsp-a\tsrc/x.rs\n");
-        assert!(h.ends_with("\n\n  sp-b  src/x.rs"), "{h}");
     }
 
     // test-brief-notes.sh T6: BEAD_BODY is passed through bound_bead_notes.

@@ -65,7 +65,7 @@ _spira_lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 # wiki/projects/spira/remaining-bash-inventory.md (operator surface, install/units, persona
 # passes), not on anything left to port here. About twenty of THEIR scripts still `.
 # "$HERE/lib.sh"` for a name this file shims — branch-guard.sh,
-# cadence.sh, citations.sh, groom-trigger.sh, holds.sh,
+# cadence.sh, citations.sh, groom-trigger.sh,
 # released-defects.sh, release.sh and the deploy script — plus roughly fifty of this directory's own
 # `test-*.sh` suites that exercise a shim (or one of the allow-listed functions) directly
 # as bash, rather than through the crate's own unit tests. Wave 4 does not own any of

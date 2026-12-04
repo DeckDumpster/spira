@@ -7,8 +7,8 @@
 //! `KEY=value` line means exactly what the bash version meant, because the other side of
 //! each of these (a cockpit pane, a heartbeat decision) was never touched.
 //!
-//! `dwarf_fuse_minutes` and `bead_named_paths` take their git-derived inputs already
-//! resolved by the caller (a commit timestamp, a `git ls-files` listing) rather than a
+//! `dwarf_fuse_minutes` takes its git-derived input already
+//! resolved by the caller (a commit timestamp) rather than a
 //! `Git` port, so this module has no process-spawning dependency and the same function
 //! serves dwarf, cockpit-collect and sentinel without each reimplementing a git adapter.
 
@@ -443,42 +443,6 @@ pub fn groom_claims_verified(log: &str, ask_json: &str, epoch: i64) -> String {
     ids.into_iter().filter(|id| !found.contains(id)).collect::<Vec<_>>().join(", ")
 }
 
-/// `bead_named_paths <text> <tracked>` -> path tokens in `text` that exist as tracked files
-/// in `tracked` (the raw `git ls-files` listing, one path per line — the caller is
-/// responsible for the empty-when-not-a-repo case), sorted and deduplicated. A bead usually
-/// names the files it is about in prose — matching a bare regex against the tracked tree,
-/// rather than trusting the regex alone, is what keeps a bead id or a stray URL from being
-/// read as a path.
-pub fn bead_named_paths(text: &str, tracked: &str) -> Vec<String> {
-    let tracked: BTreeSet<&str> = tracked.lines().collect();
-    if tracked.is_empty() {
-        return Vec::new();
-    }
-    let tok_re = regex::Regex::new(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+").unwrap();
-    let mut cleaned: BTreeSet<String> = BTreeSet::new();
-    for m in tok_re.find_iter(text) {
-        let mut tok = m.as_str();
-        while let Some(c) = tok.chars().next() {
-            if c == '(' || c == '`' {
-                tok = &tok[1..];
-            } else {
-                break;
-            }
-        }
-        while let Some(c) = tok.chars().last() {
-            if ".,;:)`".contains(c) {
-                tok = &tok[..tok.len() - 1];
-            } else {
-                break;
-            }
-        }
-        if !tok.is_empty() {
-            cleaned.insert(tok.to_string());
-        }
-    }
-    cleaned.into_iter().filter(|t| tracked.contains(t.as_str())).collect()
-}
-
 // ---- heartbeat / fuse (family P's other half) --------------------------------------------
 
 /// The newest mtime (lstat, matching `find`'s default of not following symlinks) of `root`
@@ -847,23 +811,6 @@ mod tests {
         assert_eq!(groom_claims_verified(multi, &ask_for("sp-gc1", new_ts, "title"), epoch), "sp-gc2", "two claims, only one backed");
         assert_eq!(groom_claims_verified(multi, "[]", epoch), "sp-gc1, sp-gc2", "'flagged' is recognised as a claim keyword");
         assert_eq!(groom_claims_verified("", "[]", epoch), "", "an empty log");
-    }
-
-    // ---- bead_named_paths ----
-
-    #[test_id(t575lh7)]
-    #[test]
-    fn bead_named_paths_matches_only_tracked_files_sorted() {
-        let tracked = "spira/lib.sh\ndwarf/src/run.rs\nREADME.md\n";
-        let text = "See (spira/lib.sh) and dwarf/src/run.rs`, also docs/missing.md and sp-abc123.";
-        let got = bead_named_paths(text, tracked);
-        assert_eq!(got, vec!["dwarf/src/run.rs".to_string(), "spira/lib.sh".to_string()]);
-    }
-
-    #[test_id(tju5n3x)]
-    #[test]
-    fn bead_named_paths_empty_tracked_is_empty_output() {
-        assert_eq!(bead_named_paths("spira/lib.sh", ""), Vec::<String>::new());
     }
 
     // ---- dwarf_fuse_minutes ----
