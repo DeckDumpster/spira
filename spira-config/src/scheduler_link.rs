@@ -292,13 +292,13 @@ mod tests {
     #[test_id(thbnubu)]
     #[test]
     fn the_cockpit_writers_overdue_age_is_the_same_from_a_tasks_reply_as_from_a_full_status() {
-        let row = json!({"name": super::COCKPIT_WRITER_TASK, "next_due_at": 1_900_000_000_000u64 - 42_000, "observed_at": 1});
+        let row = json!({"name": crate::scheduler_link::COCKPIT_WRITER_TASK, "next_due_at": 1_900_000_000_000u64 - 42_000, "observed_at": 1});
         let other = json!({"name": "sentinel-pass", "next_due_at": null});
         let full = json!({"at": 1_900_000_000_000u64, "tasks": [other, row.clone()], "classes": []}).to_string();
         let named = json!({"at": 1_900_000_000_000u64, "tasks": [row]}).to_string();
         let now = 1_900_000_000;
-        assert_eq!(super::cockpit_writer_overdue(Some(&named), now), Some(42));
-        assert_eq!(super::cockpit_writer_overdue(Some(&named), now), super::cockpit_writer_overdue(Some(&full), now));
+        assert_eq!(crate::scheduler_link::cockpit_writer_overdue(Some(&named), now), Some(42));
+        assert_eq!(crate::scheduler_link::cockpit_writer_overdue(Some(&named), now), crate::scheduler_link::cockpit_writer_overdue(Some(&full), now));
     }
 
     fn status(key: &str, wanted: &str) -> serde_json::Value {
