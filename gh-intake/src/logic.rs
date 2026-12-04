@@ -576,15 +576,7 @@ pub enum Fetch {
 /// Every open issue of `slug` (pull requests dropped), paged 100 at a time up to 20 pages with
 /// a 30 s timeout per page, sorted by number.
 pub fn fetch_open_issues(http: &dyn Http, api: &str, slug: &str) -> Result<Vec<GhIssue>, Fetch> {
-    struct Nothing;
-    impl PageHold for Nothing {
-        fn held(&self, _: &str) -> Option<(String, Vec<u8>)> {
-            None
-        }
-        fn keep(&self, _: &str, _: &str, _: &[u8]) {}
-        fn drop_page(&self, _: &str) {}
-    }
-    fetch_open_issues_held(http, api, slug, &Nothing)
+    fetch_open_issues_held(http, api, slug, &crate::ports::NoPages)
 }
 
 /// `fetch_open_issues`, each page asked for with the validator `held` has for its URL. A 304 is

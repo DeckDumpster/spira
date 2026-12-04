@@ -24,6 +24,17 @@ pub trait Http {
     }
 }
 
+/// No pages held: every list page is asked for plainly and nothing is kept.
+pub struct NoPages;
+
+impl PageHold for NoPages {
+    fn held(&self, _: &str) -> Option<(String, Vec<u8>)> {
+        None
+    }
+    fn keep(&self, _: &str, _: &str, _: &[u8]) {}
+    fn drop_page(&self, _: &str) {}
+}
+
 /// One GitHub answer: its status, body and the validator it named.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Answer {

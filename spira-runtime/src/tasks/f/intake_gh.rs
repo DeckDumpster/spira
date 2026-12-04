@@ -2178,25 +2178,25 @@ mod tests {
 
         let (third, acts, _) = run_tick(&second, &github, &held, caller);
         assert!(kinds(&acts).contains(&FILE_WORK), "{:?}", kinds(&acts));
-        run_tick(&third, &github, &held, caller);
+        let (_, acts, lookups) = run_tick(&third, &github, &held, caller);
         assert_eq!(github.sent.borrow()[3], Some("\"v2\"".to_string()));
+        assert!(lookups > 0 && kinds(&acts).contains(&FILE_WORK), "a 304 tick still owes the lookup for #8, still in filing");
     }
 
     #[test_id(tkd8s57)]
     #[test]
     fn a_restarted_task_sends_the_validator_it_held_and_decides_a_304_as_unchanged() {
         let dir = testkit::TempDir::new("intake-gh-restart");
-        let before_restart = Github::answering(vec![(200, list(&[7]), Some("\"v1\"")), (200, list(&[7, 9]), Some("\"v9\""))]);
+        let before_restart = Github::answering(vec![(200, list(&[7]), Some("\"v1\""))]);
         let (first, _, _) = run_tick(&Carry::default(), &before_restart, &pages_in(&dir), "intake.gh.restart-test");
-        let (carry, _, _) = run_tick(&first, &before_restart, &pages_in(&dir), "intake.gh.restart-test");
-        let carry = Carry { open: BTreeMap::from([("acme/widgets".to_string(), vec![7, 9])]), seen: BTreeMap::from([("acme/widgets".to_string(), vec![7, 9])]), ..carry };
+        let survived: Carry = serde_json::from_str(&serde_json::to_string(&first).unwrap()).unwrap();
 
         let after = Github::answering(vec![(304, String::new(), None)]);
-        let (next, acts, lookups) = run_tick(&carry, &after, &pages_in(&dir), "intake.gh.restart-test");
+        let (next, acts, lookups) = run_tick(&survived, &after, &pages_in(&dir), "intake.gh.restart-test");
 
-        assert_eq!(*after.sent.borrow(), [Some("\"v9\"".to_string())]);
+        assert_eq!(*after.sent.borrow(), [Some("\"v1\"".to_string())]);
         assert_eq!((kinds(&acts), lookups), (Vec::<&str>::new(), 0));
-        assert_eq!(next.open, carry.open, "no CLOSED transition");
+        assert_eq!(next, first, "no filing, no CLOSED transition, no state");
     }
 
     #[test_id(tgfm4ed)]
@@ -2537,6 +2537,4 @@ mod topic_tests {
         watch.pass(NAME, held, 1);
         let text = &watch.published["r"].text;
         assert!(text.contains("github:o/r#9") && text.contains("does not meet the landing contract") && text.ends_with(exit), "{text}");
-    }
-
-}
+    }}
