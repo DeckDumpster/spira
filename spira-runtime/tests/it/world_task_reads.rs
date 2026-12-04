@@ -81,6 +81,16 @@ fn the_live_reads_of_batcher_forge_are_all_declared() {
     assert!(found.is_empty(), "{found:?}");
 }
 
+#[test_id(t1kaue6)]
+#[test]
+fn the_live_reads_of_the_rows_that_file_incidents_are_all_declared() {
+    let (_dir, world, _) = world_told("{}");
+    let five: Vec<String> = ["incidents/", "lifecycle/", "locks/lifecycle/", "planning/", "readiness/"].iter().map(|s| s.to_string()).collect();
+    let read = ["incident.file", "watch.refusals", "watch.sop_lint", "watch.throughput"].iter().map(|t| (t.to_string(), five.clone())).collect();
+    let found: Vec<Undeclared> = serde_json::from_str(&world.undeclared_in(&read, spira_runtime::tasks::all()).unwrap()).unwrap();
+    assert!(found.is_empty(), "{found:?}");
+}
+
 #[test_id(tyc7y03)]
 #[test]
 fn the_live_reads_of_cockpit_tier_60s_gh_closeout_and_skuld_drafts_are_all_declared() {
