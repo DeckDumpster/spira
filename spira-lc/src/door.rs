@@ -10,8 +10,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
-use state_store::{Config, Contract, MemBackend, Object, Ports, Request};
+use state_store::{Config, Contract, MemBackend, Ports};
 
 use crate::callers::Answer;
 use crate::control::store::Store;
@@ -48,15 +47,6 @@ impl MemoryDoor {
             }
         });
         Ok(MemoryDoor { store })
-    }
-
-    /// Writes `value` at `key`; a key already held is replaced.
-    pub fn put(&self, key: &str, value: Value) -> Result<(), String> {
-        let contract = self.store.contract();
-        let held = contract.get(key).map_err(|e| e.to_string())?;
-        let txn = state_store::Txn::new().when(state_store::Compare::ModRev(key.to_string(), held.map(|i| i.mod_rev))).put(key, Object::new(value));
-        let req = Request::new(&format!("door-put/{key}"), "memory-door", "door.put");
-        contract.txn(&txn, &req).map_err(|e| e.to_string()).and_then(|r| if r.succeeded { Ok(()) } else { Err(format!("{key} moved under the put")) })
     }
 
     /// Every task's recorded read prefixes, as the field's `task-reads` answers them.

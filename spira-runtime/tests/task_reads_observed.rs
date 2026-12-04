@@ -51,6 +51,16 @@ const UNREACHED: &[(&str, &str, &str)] = &[
     ("sweep.export_beads.observe", "content list", "its content list is not served by the door"),
 ];
 
+/// Declaring rows whose runs record no read: their calls reach the door under no task, or by a verb the door does not record, so
+/// the field audit cannot see them either. A row here that records one fails the test, and one that records none and is not here does too.
+const SILENT: &[&str] = &[
+    "pr-notify", "asks", "design-asks", "wake-audit", "supersede-duty", "claim-count", "bead-sweep", "readiness-dependents", "reconciler", "reconciler-flow",
+    "sentinel-call", "sift", "batcher.local", "batcher.forge", "queue.step", "publish", "landing", "reconcile.section", "reconcile.content", "reconcile.goodput",
+    "reconcile.heimdall", "asks.verify", "incident.alarms", "hel.sweep", "hel.reap_terminal", "roundvm.section", "mail.tidy", "asks.moot", "broker.exec", "watch.mend",
+    "watch.refusals", "watch.runtime", "watch.tower", "watch.throughput", "intake.gh", "intake.gh_closeout", "incident.file", "trigger.warden", "trigger.mimir",
+    "intake.filings", "intake.kit_bump", "cockpit-tier-60s", "cockpit-tier-600s",
+];
+
 /// The rows as they were declared before the audit named their reads, and what each was missing.
 const BEFORE: &[(&str, &[&str])] = &[
     ("cockpit-tier-60s", &["deliveries/"]),
@@ -153,6 +163,10 @@ fn undeclared(settings: &Settings, read: &BTreeMap<String, Vec<String>>, rows: &
     serde_json::from_str::<Vec<Undeclared>>(&said).unwrap().into_iter().map(|u| (u.task, u.prefix)).collect()
 }
 
+fn plant(e: &Effects, _: &str, _: &runtime::EffectSpec) -> Result<String, String> {
+    spira_store::lc_call::LcClient::socket(&e.world.lc_socket).call(&["history", "sp-r0a"]).map(|r| r.out).map_err(|e| format!("{e:?}"))
+}
+
 fn before(row: &Task) -> Task {
     let missing = BEFORE.iter().find(|b| b.0 == row.name).map(|b| b.1).unwrap();
     let declared: Vec<&'static str> = row.reads.declared().into_iter().filter(|p| !missing.contains(p)).collect();
@@ -187,14 +201,19 @@ fn every_row_declares_the_store_prefixes_its_looks_record_and_a_narrower_row_is_
     let silent: Vec<&str> = declaring().map(|t| t.name).filter(|n| !read.contains_key(*n)).collect();
     let driven = declaring().filter(|t| t.effects.iter().any(|e| runnable(t, e))).count();
     eprintln!(
-        "task-reads: {} rows declare their reads; {driven} have a look run against the door ({} runs, {} of them stopped short and each is named below); {} effects of theirs were answered by a double and not run; {} rows recorded reads\n  stopped short: {:?}\n  not run: {:?}\n  rows whose runs recorded no read: {silent:?}",
-        out.rows, out.ran, out.unreached.len(), out.doubled.len(), read.len(), out.unreached.iter().collect::<BTreeSet<_>>(), out.not_run,
+        "task-reads: {} rows declare their reads; {driven} have a look run against the door ({} runs, {} of them stopped short and each is named below); {} effects of theirs were answered by a double and not run; {} rows recorded reads\n  stopped short: {:?}\n  not run: {:?}\n  rows whose runs recorded no read: {silent:?}\n  answered by a double: {:?}",
+        out.rows, out.ran, out.unreached.len(), out.doubled.len(), read.len(), out.unreached.iter().collect::<BTreeSet<_>>(), out.not_run, out.doubled,
     );
 
     assert!(out.unexplained.is_empty(), "a look stopped short with no reason named in UNREACHED: {:#?}", out.unexplained);
     let stale: Vec<_> = UNREACHED.iter().filter(|u| !out.matched.contains(&(u.0.to_string(), u.1.to_string()))).collect();
     assert!(stale.is_empty(), "UNREACHED names a stop that did not happen: {stale:?}");
-    assert!(out.rows >= 40 && out.ran >= 100 && read.len() >= 8, "the scan must see the table: {} rows, {} runs, {} rows recorded", out.rows, out.ran, read.len());
+    assert_eq!(out.rows, declaring().count(), "every declaring row was driven");
+    assert!(out.ran >= driven, "each row with a look ran it at least once: {} runs, {driven} rows", out.ran);
+    let unnamed: Vec<&&str> = silent.iter().filter(|n| !SILENT.contains(n)).collect();
+    assert!(unnamed.is_empty(), "rows whose runs record no read, and SILENT does not name them: {unnamed:?}");
+    let recorded_after_all: Vec<&&str> = SILENT.iter().filter(|n| read.contains_key(**n)).collect();
+    assert!(recorded_after_all.is_empty(), "SILENT names rows that record reads: {recorded_after_all:?}");
     let found = undeclared(&settings, &read, &all);
     assert!(found.is_empty(), "read and not declared by the row: {}", pairs(&found));
 
@@ -204,6 +223,15 @@ fn every_row_declares_the_store_prefixes_its_looks_record_and_a_narrower_row_is_
     assert!(named.contains(&("hel.reap_stale".to_string(), "readiness/".to_string())), "control: a row that reads past its declaration is named: {named:?}");
     let as_looks = Task { reads: Reads::Looks { wakes: &["lifecycle/", "planning/"], looks: &["readiness/", "locks/lifecycle/"] }, ..row };
     assert_eq!(undeclared(&settings, &read, &[as_looks]), [], "control: a prefix declared as a look is not named");
+
+    let groom = *tasks::all().find(|t| t.name == "trigger.groom").unwrap();
+    let planted: &'static Task = Box::leak(Box::new(Task { runners: &[("trigger.groom.observe", plant)], ..groom }));
+    drive(planted, declaring().count(), &settings, &effects, &sock, &mut Drove::default());
+    let after = door.task_reads().unwrap();
+    let named = undeclared(&settings, &after, &[*planted]);
+    assert!(named.contains(&("trigger.groom".to_string(), "history/".to_string())), "control: an effect added to a row that reads an undeclared prefix is run, recorded and named: {named:?}");
+    let declared = Task { reads: Reads::Looks { wakes: &["planning/", "lifecycle/"], looks: &["readiness/", "locks/lifecycle/", "history/"] }, ..*planted };
+    assert_eq!(undeclared(&settings, &after, &[declared]), [], "control: the same read declared as a look is not named");
 
     let mut reached = vec![];
     for (name, missing) in BEFORE {

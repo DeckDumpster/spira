@@ -5,6 +5,7 @@
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
+#[cfg(feature = "integration")]
 pub mod door;
 pub mod effect_ledger;
 pub mod goodput;
