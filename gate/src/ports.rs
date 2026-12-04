@@ -49,6 +49,16 @@ pub enum Merge {
     Failed(String),
 }
 
+/// A branch that conflicts with the pinned base, to be settled by the round's resolver.
+pub struct Conflict<'a> {
+    pub id: &'a str,
+    pub branch_tip: &'a str,
+    pub base_rev: &'a str,
+    pub base_label: &'a str,
+    pub scratch: &'a Path,
+    pub target: &'a Path,
+}
+
 /// What `target_on_tmpfs` did: the lines for the trial's stderr, and how the directory was filled.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TargetOutcome {
@@ -115,6 +125,9 @@ pub trait World {
     fn diff_names(&self, repo: &Path, range: &str) -> Result<String, String>;
     fn diff_name_status(&self, repo: &Path, range: &str) -> String;
     fn merge_tree(&self, repo: &Path, base: &str, branch: &str) -> Merge;
+    /// Resolves `branch_tip` against `base_rev` with the round's rules; no branch moves. Err when
+    /// the resolver could not run at all.
+    fn resolve_conflict(&self, repo: &Path, job: &Conflict) -> Result<rebase_stale::merge_into::Outcome, String>;
     fn is_ancestor(&self, repo: &Path, a: &str, b: &str) -> bool;
     /// A merge commit of `tree` with parents `base`, `branch`, fixed identity and date.
     fn commit_merge(&self, repo: &Path, tree: &str, base: &str, branch: &str) -> Option<String>;

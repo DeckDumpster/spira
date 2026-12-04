@@ -826,6 +826,20 @@ fn a_branch_that_no_longer_merges_is_red_no_rebase_and_returned() {
     assert!(!h.lib.has("noverdict"), "a conflict is never NO_VERDICT");
 }
 
+#[test_id(tu93bfm)]
+#[test]
+fn a_branch_whose_conflict_the_gate_resolved_is_certified_at_its_own_tip_with_no_return() {
+    let h = H::new(LandMode::Queue);
+    h.closed("sp-a", "t1");
+    let out = "resolved-conflict sp-a spira/lib.sh\n\ngate: spira/sp-a conflicted with local/main; resolved by the round's rules onto abc and judged as def\ngate: VERDICT=PASS reason=ok branch=spira/sp-a repo=spira suite=-\n";
+    h.tools.gates.borrow_mut().insert("spira/sp-a".into(), (0, out.into()));
+    h.run();
+    assert!(h.mailbox().contains("certified spira/sp-a"), "{}", h.mailbox());
+    assert!(!h.lib.has("reopen"));
+    assert!(!h.lib.has("cert-gate-red"));
+    assert!(!h.lib.has("rework"));
+}
+
 #[test_id(tahbpqx)]
 #[test]
 fn a_base_fix_for_a_fence_red_base_certifies_on_a_fully_green_branch() {

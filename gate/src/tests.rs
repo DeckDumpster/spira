@@ -4,7 +4,9 @@ use crate::compose::Changed;
 use crate::engine::{hands_on_build, Args, Trial, Verdict, BASEFAIL, FAIL, NOVERDICT, PASS};
 use crate::fencecache;
 use crate::key;
-use crate::ports::{Ctx, Merge, World};
+use crate::ports::{Conflict, Ctx, Merge, World};
+use rebase_stale::merge_into::{FileProof, Outcome, Resolved};
+use rebase_stale::resolve::ConflictFile;
 use spira_config::GateMode;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -27,6 +29,7 @@ struct Fake {
     files: RefCell<HashMap<PathBuf, String>>,
     diff: RefCell<Result<String, String>>,
     merge: RefCell<Merge>,
+    resolve: RefCell<Result<Outcome, String>>,
     ancestor: Cell<bool>,
     blobs: RefCell<HashMap<String, Vec<u8>>>,
     bash_n_bad: RefCell<HashSet<Vec<u8>>>,
@@ -277,6 +280,7 @@ impl Fake {
             files: RefCell::new(HashMap::new()),
             diff: RefCell::new(Ok("spira/x.sh\nsrc/a.rs".into())),
             merge: RefCell::new(Merge::Clean("mergedtree".into())),
+            resolve: RefCell::new(Ok(Outcome::Unresolved(vec![ConflictFile { path: "spira/lib.sh".into(), reason: "both sides edited a line".into(), quoted: "<<<<<<< ours\nx\n=======\ny\n>>>>>>> theirs".into() }]))),
             ancestor: Cell::new(false),
             blobs: RefCell::new(HashMap::new()),
             bash_n_bad: RefCell::new(HashSet::new()),
@@ -696,6 +700,9 @@ impl World for Fake {
     fn merge_tree(&self, _: &Path, _: &str, _: &str) -> Merge {
         self.merge.borrow().clone()
     }
+    fn resolve_conflict(&self, _: &Path, _: &Conflict) -> Result<Outcome, String> {
+        self.resolve.borrow().clone()
+    }
     fn is_ancestor(&self, _: &Path, _: &str, _: &str) -> bool {
         self.ancestor.get()
     }
@@ -992,6 +999,7 @@ impl World for Fake {
 fn a_branch_that_does_not_merge_is_red_no_rebase_never_no_verdict() {
     let f = Fake::new();
     *f.merge.borrow_mut() = Merge::Conflict(vec!["spira/lib.sh".into(), "Cargo.lock".into()]);
+    *f.resolve.borrow_mut() = Ok(Outcome::Unresolved(vec![ConflictFile { path: "x".into(), reason: "r".into(), quoted: "q".into() }]));
     assert_eq!(f.run(), FAIL);
     assert_eq!(
         f.verdict_line(),
@@ -1010,6 +1018,57 @@ fn a_branch_that_does_not_merge_is_red_no_rebase_never_no_verdict() {
         "the conflict is metered"
     );
     assert_eq!(f.yields.borrow()[0][1..5], ["record", "spira", BR, "1"]);
+}
+
+const RESOLVED_SHA: &str = "r3s0lv3d";
+
+fn resolved_outcome() -> Outcome {
+    Outcome::Resolved(Resolved {
+        tip: RESOLVED_SHA.into(),
+        files: vec![
+            FileProof { path: "spira/lib.sh".into(), against_onto: "onto-diff".into(), against_certified: "cert-diff".into() },
+            FileProof { path: "Cargo.lock".into(), against_onto: "o2".into(), against_certified: "c2".into() },
+        ],
+    })
+}
+
+#[test_id(t75mm25)]
+#[test]
+fn a_conflict_the_round_resolves_is_judged_on_the_resolution() {
+    let f = Fake::new();
+    *f.merge.borrow_mut() = Merge::Conflict(vec!["spira/lib.sh".into(), "Cargo.lock".into()]);
+    *f.resolve.borrow_mut() = Ok(resolved_outcome());
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    assert!(f.verdict_line().contains("VERDICT=PASS"), "{}", f.verdict_line());
+    assert!(!f.ran.borrow().is_empty(), "the trial ran");
+    assert_eq!(f.checkouts.borrow()[0], RESOLVED_SHA);
+    let e = f.stderr();
+    assert!(e.contains("resolved-conflict") && e.contains("spira/lib.sh") && e.contains("Cargo.lock"), "{e}");
+    assert!(e.contains("resolved by the round's rules onto"), "{e}");
+}
+
+#[test_id(txegl4j)]
+#[test]
+fn a_conflict_the_rules_cannot_settle_is_no_rebase_with_the_hunks_quoted_and_no_trial() {
+    let f = Fake::new();
+    *f.merge.borrow_mut() = Merge::Conflict(vec!["spira/lib.sh".into()]);
+    assert_eq!(f.run(), FAIL);
+    assert!(f.verdict_line().contains("reason=no-rebase"), "{}", f.verdict_line());
+    let e = f.stderr();
+    assert!(e.contains("rebase-conflict:") && e.contains("<<<<<<< ours") && e.contains("gate:   spira/lib.sh"), "{e}");
+    assert!(e.find("<<<<<<< ours").unwrap() < e.find("gate:   spira/lib.sh").unwrap(), "{e}");
+    assert!(f.ran.borrow().is_empty());
+}
+
+#[test_id(texxqe7)]
+#[test]
+fn a_resolver_that_cannot_run_is_no_verdict_never_a_fail() {
+    let f = Fake::new();
+    *f.merge.borrow_mut() = Merge::Conflict(vec!["spira/lib.sh".into()]);
+    *f.resolve.borrow_mut() = Err("cannot create the scratch worktree".into());
+    assert_eq!(f.run(), NOVERDICT);
+    assert!(f.verdict_line().contains("reason=merge-failed"), "{}", f.verdict_line());
+    assert!(f.ran.borrow().is_empty());
 }
 
 #[test_id(twoc9zp)]
@@ -5359,6 +5418,7 @@ mod machine_events {
     fn a_branch_that_does_not_merge_ends_at_its_verdict_from_queued() {
         let f = Fake::new();
         *f.merge.borrow_mut() = Merge::Conflict(vec!["a".into()]);
+        *f.resolve.borrow_mut() = Ok(Outcome::Unresolved(vec![ConflictFile { path: "x".into(), reason: "r".into(), quoted: "q".into() }]));
         assert_eq!(f.run(), 1);
         assert_eq!(states(&f), vec![Queued, Verdict]);
         assert!(last_reason(&f).starts_with("FAIL no-rebase"), "{}", last_reason(&f));

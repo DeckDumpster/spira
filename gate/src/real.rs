@@ -3,7 +3,7 @@
 use spira_config::bounded::Counted as _;
 use spira_config::fact_kind;
 use crate::compose::{self, Changed};
-use crate::ports::{Ctx, Merge, TargetOutcome, World};
+use crate::ports::{Conflict, Ctx, Merge, TargetOutcome, World};
 use crate::telemetry::{BuildDir, BuilderMiss, PoolMiss};
 use spira_config::GateMode;
 use std::cell::RefCell;
@@ -686,6 +686,25 @@ impl World for Real {
                 "git merge-tree exited {c:?}: {}",
                 String::from_utf8_lossy(&o.stderr).trim()
             )),
+        }
+    }
+    fn resolve_conflict(&self, repo: &Path, job: &Conflict) -> Result<rebase_stale::merge_into::Outcome, String> {
+        use rebase_stale::merge_into::{self, Outcome};
+        let git = rebase_stale::git::Git::new(repo, "spira-gate", "gate@spira.invalid");
+        let j = merge_into::Job {
+            id: job.id,
+            certified_tip: job.branch_tip,
+            onto: job.base_rev,
+            onto_label: job.base_label,
+            batch: "gate",
+            scratch: job.scratch,
+        };
+        let rules = rebase_stale::resolve::Rules::standard(Some(job.target.to_path_buf()));
+        match merge_into::resolve_into(&git, &j, &rules) {
+            Outcome::Unresolved(files) if files.iter().all(|f| f.path.is_empty() && f.quoted.is_empty()) => {
+                Err(files.into_iter().map(|f| f.reason).collect::<Vec<_>>().join("; "))
+            }
+            o => Ok(o),
         }
     }
     fn is_ancestor(&self, repo: &Path, a: &str, b: &str) -> bool {
