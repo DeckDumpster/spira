@@ -8,6 +8,9 @@ use crate::Record;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Duration;
 
+/// The result of a run whose end was not observed: only its start is known.
+pub const UNKNOWN: &str = "unknown";
+
 pub const MANAGER: &str = "org.freedesktop.systemd1";
 const UNIT_PATH: &str = "/org/freedesktop/systemd1/unit/";
 const UNIT_IFACE: &str = "org.freedesktop.systemd1.Unit";
@@ -162,6 +165,18 @@ impl Tracker {
         }
     }
 
+    /// Queues the marker of every live run again, so a run outlasting the resume window keeps
+    /// a marker inside it.
+    pub fn reannounce(&mut self) {
+        let live: Vec<String> = self.open.iter().filter(|(_, p)| p.live).map(|(path, _)| path.clone()).collect();
+        for path in live {
+            if let Some(id) = self.open.get(&path).and_then(|p| p.invocation.clone()) {
+                self.announced.remove(&id);
+            }
+            self.announce(&path);
+        }
+    }
+
     pub fn take_started(&mut self) -> Vec<Started> {
         std::mem::take(&mut self.started)
     }
@@ -288,7 +303,7 @@ pub(crate) fn orphans(marks: &[serde_json::Value], recorded: &BTreeSet<String>, 
                 unit: unit.into(),
                 started_us: Some(started_us),
                 ended_us: now_us.max(started_us),
-                result: "unknown".into(),
+                result: UNKNOWN.into(),
                 exit_code: None,
                 exit_status: None,
                 cpu_usec: None,

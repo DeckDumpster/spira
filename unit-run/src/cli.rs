@@ -20,7 +20,7 @@ fn push_metrics(sink: &spira_otel::metrics::MetricsSink, r: &Record) {
     use spira_otel::metrics::Point;
     let unit = watch::metric_unit(&r.unit);
     let mut points = vec![Point::Count { name: "spira_unit_runs", value: 1 }];
-    if let Some(s) = r.started_us {
+    if let Some(s) = r.started_us.filter(|_| r.result != watch::UNKNOWN) {
         points.push(Point::Seconds { name: "spira_unit_run_seconds", value: r.ended_us.saturating_sub(s) as f64 / 1e6 });
     }
     sink.push(&points, &[("unit", &unit), ("result", &r.result)]);
@@ -48,6 +48,7 @@ fn resume_rows(endpoint: Option<&str>, family: &str, now: u64) -> Vec<serde_json
 }
 
 const POLL: Duration = Duration::from_secs(15);
+const MARK_REFRESH_SECS: u64 = RESUME_SECS / 2;
 
 fn start_fields(m: &watch::Started, instance: &str) -> Vec<(String, serde_json::Value)> {
     vec![
@@ -70,6 +71,7 @@ struct Watcher {
     triggers: Triggers<'static>,
     metrics: spira_otel::metrics::MetricsSink,
     instance: String,
+    marked_at: u64,
 }
 
 impl Watcher {
@@ -92,6 +94,7 @@ impl Watcher {
             triggers: Triggers::new(proc),
             metrics: spira_otel::metrics::MetricsSink::new(endpoint, "spira-unit-run", Duration::from_secs(2)),
             instance: instance.into(),
+            marked_at: spira_config::vtime::now_epoch(),
         };
         let caught = watch::catch_up(&mut w.conn, &mut w.tracker, now_us)?;
         w.record_all(caught);
@@ -142,6 +145,11 @@ impl Watcher {
         let now_us = || spira_config::vtime::now_epoch().saturating_mul(1_000_000);
         let ended = watch::step(&mut self.conn, &mut self.tracker, now_us, timeout)?;
         self.record_all(ended);
+        let now = spira_config::vtime::now_epoch();
+        if now.saturating_sub(self.marked_at) >= MARK_REFRESH_SECS {
+            self.tracker.reannounce();
+            self.marked_at = now;
+        }
         self.mark_starts();
         self.flush();
         Ok(())
@@ -262,9 +270,11 @@ mod tests {
 
     #[test_id(t5qh2ra)]
     #[test]
-    fn a_unit_that_started_and_ended_while_the_watcher_was_down_is_recorded_once_with_an_empty_store() {
+    fn a_failed_unit_that_started_and_ended_while_the_watcher_was_down_is_recorded_once_with_an_empty_store() {
         let store = FakeStore::start();
-        let manager = bus(Some("failed"), true);
+        let manager = bus(None, false);
+        drop(life(&store, &manager));
+        *manager.lock().unwrap() = Bus { listed: Some("failed"), ..Arc::try_unwrap(bus(None, true)).ok().unwrap().into_inner().unwrap() };
         drop(life(&store, &manager));
         drop(life(&store, &manager));
         let stored = rows(&store, FAMILY);
@@ -285,5 +295,42 @@ mod tests {
         drop(life(&store, &manager));
         assert_eq!((rows(&store, FAMILY), rows(&store, &started_family(FAMILY))), before);
         assert_eq!(before.0.len(), 1);
+    }
+
+    #[test_id(tf8m1xk)]
+    #[test]
+    fn a_start_signal_seen_by_a_running_watcher_stores_the_marker_that_a_later_start_records_from() {
+        use crate::dbus::encode_signal;
+        use std::io::Write;
+        let store = FakeStore::start();
+        let manager = bus(None, false);
+        let (a, b) = UnixStream::pair().unwrap();
+        let mut signals = b.try_clone().unwrap();
+        serve(b, manager.clone());
+        let mut w = Watcher::begin(crate::dbus::Conn::over(a), Some(store.addr()), FAMILY, "test-instance", &[], &[], &NO_SYSTEMCTL).unwrap();
+        *manager.lock().unwrap() = Arc::try_unwrap(bus(Some("active"), false)).ok().unwrap().into_inner().unwrap();
+        let mut body = Vec::new();
+        crate::fakebus::str_(&mut body, crate::fakebus::UNIT_IFACE);
+        crate::fakebus::array(&mut body, 8, |b| crate::fakebus::entry(b, "ActiveState", "s", |b| crate::fakebus::str_(b, "active")));
+        crate::fakebus::array(&mut body, 4, |_| {});
+        signals.write_all(&encode_signal(5, crate::fakebus::P, "org.freedesktop.DBus.Properties", "PropertiesChanged", "sa{sv}as", &body)).unwrap();
+        w.pump(Duration::from_secs(5)).unwrap();
+        assert_eq!(rows(&store, &started_family(FAMILY)).len(), 1);
+        drop(w);
+        *manager.lock().unwrap() = Arc::try_unwrap(bus(None, false)).ok().unwrap().into_inner().unwrap();
+        drop(life(&store, &manager));
+        assert_eq!(rows(&store, FAMILY).len(), 1);
+    }
+
+    #[test_id(tr2n9cw)]
+    #[test]
+    fn a_run_that_outlasts_the_resume_window_has_its_marker_stored_again() {
+        let store = FakeStore::start();
+        let manager = bus(Some("active"), false);
+        let mut w = life(&store, &manager);
+        let pushed = store.export_requests();
+        w.marked_at = 0;
+        w.pump(Duration::from_millis(1)).unwrap();
+        assert_eq!(store.export_requests(), pushed + 1, "the live run's marker is pushed again");
     }
 }

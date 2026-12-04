@@ -88,7 +88,7 @@ pub fn record_fields(r: &Record, triggered_by: Option<&str>, instance: &str) -> 
         f.push(("started_at".into(), stamp(s).into()));
     }
     f.push(("ended_at".into(), stamp(r.ended_us).into()));
-    if let Some(s) = r.started_us {
+    if let Some(s) = r.started_us.filter(|_| r.result != watch::UNKNOWN) {
         f.push(("duration_ms".into(), (r.ended_us.saturating_sub(s) / 1000).into()));
     }
     f.push(("result".into(), r.result.clone().into()));
