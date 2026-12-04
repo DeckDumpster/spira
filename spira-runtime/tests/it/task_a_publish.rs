@@ -745,3 +745,14 @@ fn a_fetch_that_fails_is_mailed_once_with_gits_message() {
         assert_eq!(notifies(&anew).len(), 1, "record={rec}: a new episode mails again: {anew:?}");
     }
 }
+
+#[test_id(t8yod81)]
+#[test]
+fn a_fetch_that_fails_while_a_publish_waits_open_is_still_mailed_once() {
+    let waiting = Carry { repos: [("spira".to_string(), RepoCarry { state: State::Open, ..RepoCarry::default() })].into() };
+    let (carry, acts) = decide(&waiting, &fetch_failed(true, Some(LOCK_MESSAGE)));
+    assert_eq!(notifies(&acts).len(), 1, "{acts:?}");
+    assert_eq!(carry.repos["spira"].state, State::Open);
+    let (_, again) = decide(&carry, &fetch_failed(true, Some(LOCK_MESSAGE)));
+    assert!(notifies(&again).is_empty(), "{again:?}");
+}

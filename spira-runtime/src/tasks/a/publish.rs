@@ -538,7 +538,24 @@ impl Machine<'_> {
         r.in_flight.as_ref().is_some_and(|f| !f.iter().any(|e| own.contains(&e.as_str())))
     }
 
+    /// One mail per distinct fetch failure, whatever state the repo waits in; a fetch that succeeds ends the episode.
+    fn fetch_episode(&mut self, r: &Repo) {
+        if r.mode != "queue.local" || r.unpublished || r.stopped {
+            return;
+        }
+        match &r.fetch_error {
+            Some(why) if self.rc.fetch_noted.as_ref() != Some(why) => {
+                self.rc.fetch_noted = Some(why.clone());
+                let subject = format!("publish fetch failed for {}", self.repo);
+                self.acts.push(Pub { key: format!("{}/fetch/{}", self.repo, r.observed_at), subject, body: why.clone(), ..Pub::on(self.repo) }.act(NOTIFY));
+            }
+            Some(_) => {}
+            None => self.rc.fetch_noted = None,
+        }
+    }
+
     fn observe(&mut self, policy: &Policy, r: &Repo) {
+        self.fetch_episode(r);
         // Adopting and Merging too: both acts are idempotent, and one whose outcome was lost
         // (a restart, a deadline) must not hold the repo forever (sp-hw3qio).
         if self.act_gone(r) {
@@ -553,16 +570,10 @@ impl Machine<'_> {
             self.go(Trigger::NothingToDo);
             return;
         }
-        if let Some(why) = &r.fetch_error {
+        if r.fetch_error.is_some() {
             self.go(Trigger::FetchFailed);
-            if self.rc.fetch_noted.as_ref() != Some(why) {
-                self.rc.fetch_noted = Some(why.clone());
-                let subject = format!("publish fetch failed for {}", self.repo);
-                self.acts.push(Pub { key: format!("{}/fetch/{}", self.repo, r.observed_at), subject, body: why.clone(), ..Pub::on(self.repo) }.act(NOTIFY));
-            }
             return;
         }
-        self.rc.fetch_noted = None;
         // `:563-643`: no record, but publish PRs open on the forge: adopt the newest, close the rest.
         if rec.is_none() && !r.open_publish_prs.is_empty() {
             self.go(Trigger::AdoptOne);
