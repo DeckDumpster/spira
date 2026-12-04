@@ -579,3 +579,17 @@ fn around_binds_a_config_file_argument_read_only_so_a_config_in_the_hidden_home_
     let bound = lines.windows(3).position(|w| w[0] == "--ro-bind" && w[1] == path && w[2] == path).unwrap_or_else(|| panic!("the config is bound: {printed}"));
     assert!(hidden < bound, "the config is bound on top of the hidden home: {printed}");
 }
+
+#[test_id(tnlu21j)]
+#[test]
+fn every_build_keeps_frame_pointers_so_a_perf_profile_names_its_callers() {
+    let flags: Vec<String> = committed_cargo_config()
+        .get("build")
+        .and_then(|b| b.get("rustflags"))
+        .and_then(toml::Value::as_array)
+        .expect("[build] rustflags")
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect();
+    assert!(flags.windows(2).any(|w| w[0] == "-C" && w[1] == "force-frame-pointers=yes"), "{flags:?}");
+}

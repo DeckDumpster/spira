@@ -1,2 +1,6 @@
 [env]
 SPIRA_HOME = { value = "spira", relative = true }
+
+# perf -g follows frame pointers only; every build keeps them so a release profile names its callers.
+[build]
+rustflags = ["-C", "force-frame-pointers=yes"]
