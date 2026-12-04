@@ -149,7 +149,10 @@ pub fn lift(run: &Path, id: &str, by: LiftedBy, at_ms: u64) -> Result<Lift, Stri
     let hold: Hold = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     let lift = Lift { hold, lifted_at_ms: at_ms, by };
     let record = serde_json::to_string_pretty(&lift).map_err(|e| e.to_string())?;
-    write_new(&lifted_dir(run).join(format!("{id}.json")), &record)?;
+    let recorded = lifted_dir(run).join(format!("{id}.json"));
+    if !recorded.exists() {
+        write_new(&recorded, &record)?;
+    }
     std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(lift)
 }
@@ -184,7 +187,21 @@ mod tests {
         assert_eq!(standing(r.path()).unwrap(), [first]);
     }
 
-    #[test_id(tx7h70r)]
+    #[test_id(t5d2d0p)]
+    #[test]
+    fn a_lift_that_died_after_recording_it_is_finished_by_the_next_lift() {
+        let r = run();
+        let h = Hold::overload("a", "sp-x", 5);
+        place(r.path(), &h).unwrap();
+        let first = lift(r.path(), &h.id, LiftedBy::Explicit { by: "p".into() }, 10).unwrap();
+        place(r.path(), &h).unwrap();
+        let again = lift(r.path(), &h.id, LiftedBy::Explicit { by: "q".into() }, 20).unwrap();
+        assert!(standing(r.path()).unwrap().is_empty());
+        assert_eq!(lifted(r.path()).unwrap(), [first], "the first record stands");
+        assert_eq!(again.lifted_at_ms, 20);
+    }
+
+    #[test_id(tqbzhht)]
     #[test]
     fn a_record_that_cannot_be_read_is_an_error_never_an_absent_hold() {
         let r = run();
