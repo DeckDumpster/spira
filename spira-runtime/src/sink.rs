@@ -8,6 +8,8 @@ use spira_otel::metrics::{MetricsSink, Point};
 pub const SPILLED_TOTAL: &str = "spira_runtime_offload_spilled_total";
 /// A gauge of the runs of a task that found work on the sweep alone: each is a missed wake-up.
 pub const SWEEP_FOUND_TOTAL: &str = "spira_runtime_sweep_found_total";
+/// A count of the runs each task began, by task and the kind of event that began them.
+pub const TASK_RUNS_TOTAL: &str = "spira_runtime_task_runs_total";
 /// A count of the programs started, by task, effect and program; outside any effect run the task is
 /// the starting thread's name and the effect is empty.
 pub const CHILDREN_STARTED: &str = "spira_runtime_children_started";
@@ -23,6 +25,7 @@ const SPENT_UNIT: &str = "offload.spent";
 const SPILL_UNIT: &str = "offload.spill";
 const SWEEP_FOUND_UNIT: &str = "wake.sweep_found";
 /// Metrics only, never logged: starts no effect record carries.
+const TASK_RUN_UNIT: &str = runtime::engine::RUN_UNIT;
 const UNTALLIED_UNIT: &str = "children.untallied";
 
 pub struct OtlpSink {
@@ -129,6 +132,12 @@ fn push_metrics(metrics: &MetricsSink, body: &str, attrs: &[(String, Attr)]) {
         }
         return;
     }
+    if body == TASK_RUN_UNIT {
+        if let (Some(Attr::Str(task)), Some(Attr::Str(cause))) = (find("task"), find("cause")) {
+            metrics.push(&[Point::Count { name: TASK_RUNS_TOTAL, value: 1 }], &[("task", task), ("cause", cause)]);
+        }
+        return;
+    }
     if body == SWEEP_FOUND_UNIT {
         if let (Some(Attr::Str(task)), Some(Attr::Int(total))) = (find("task"), find("wake.sweep_found_total")) {
             metrics.push(&[Point::Gauge { name: SWEEP_FOUND_TOTAL, value: *total as f64 }], &[("task", task)]);
@@ -159,9 +168,10 @@ fn attr(v: &Value) -> Attr {
 impl WideSink for OtlpSink {
     fn emit(&self, fields: &Fields) {
         self.drain_untallied();
-        let unwritten = !self.debug && is_routine(fields);
+        let metric_only = matches!(fields.get("unit"), Some(Value::Str(u)) if u == TASK_RUN_UNIT);
+        let unwritten = metric_only || (!self.debug && is_routine(fields));
         // An idle task's cost is mostly in routine effects: they are measured, never logged.
-        if unwritten && !fields.contains_key(CPU_US) && !fields.contains_key(READ_CALLS) {
+        if unwritten && !metric_only && !fields.contains_key(CPU_US) && !fields.contains_key(READ_CALLS) {
             return;
         }
         let unit = match fields.get("unit") {
@@ -240,6 +250,16 @@ mod tests {
         assert_eq!(got.len(), 1, "{got:?}");
         let g = &got[0];
         assert_eq!((g.name.as_str(), g.value, g.label("task"), g.label("effect"), g.label("program")), (CHILDREN_STARTED, 2.0, Some("hel.reap_terminal"), Some("reap"), Some("git")));
+    }
+
+    #[test_id(tzr4m9c)]
+    #[test]
+    fn a_task_run_pushes_one_count_labelled_by_task_and_cause_kind_alone() {
+        let attrs = vec![("task".to_string(), Attr::Str("watch.perf".into())), ("cause".to_string(), Attr::Str("store".into()))];
+        let (_, got) = spira_otel::metrics::fixture::capture(|m| push_metrics(m, runtime::engine::RUN_UNIT, &attrs));
+        assert_eq!(got.len(), 1, "{got:?}");
+        let g = &got[0];
+        assert_eq!((g.name.as_str(), g.value, g.label("task"), g.label("cause")), (TASK_RUNS_TOTAL, 1.0, Some("watch.perf"), Some("store")));
     }
 
     #[test_id(tg8k7lf)]
@@ -364,6 +384,8 @@ mod tests {
         assert!(panels.iter().any(|p| p["type"] == "row" && p["title"].as_str().is_some_and(|t| t.contains("Scheduler idle cost"))));
         let exprs: Vec<String> = panels.iter().filter(|p| p["type"] != "row").flat_map(|p| p["targets"].as_array().into_iter().flatten().map(|t| t["expr"].as_str().unwrap_or_default().to_string())).collect();
         assert_eq!(exprs.iter().filter(|e| e.contains(SWEEP_FOUND_TOTAL)).count(), 1);
+        let runs = panels.iter().find(|p| p["title"] == "Scheduler runs by task and cause").expect("the runs-by-cause panel");
+        assert!(runs["targets"][0]["expr"].as_str().unwrap().contains(TASK_RUNS_TOTAL));
         assert_eq!(exprs.iter().filter(|e| e.contains("spira_lc_requests") && e.contains(r#"caller="spira-runtime""#) && e.contains(r#"verb!="watch""#)).count(), 2);
         let ids: Vec<u64> = panels.iter().map(|p| p["id"].as_u64().unwrap()).collect();
         assert_eq!(ids.iter().collect::<std::collections::BTreeSet<_>>().len(), ids.len(), "panel ids are unique");
@@ -412,5 +434,17 @@ mod tests {
         s.emit(&rec(&[("unit", SWEEP_FOUND_UNIT), ("task", "a")]));
         s.close();
         assert_eq!(spira_otel::logs::read_all(d.path(), "svc").len(), 1);
+    }
+
+    #[test_id(t5j8dpq)]
+    #[test]
+    fn a_task_run_record_is_never_written_to_the_log_even_in_debug() {
+        for debug in [false, true] {
+            let d = testkit::TempDir::new("sink-task-run");
+            let s = OtlpSink::new(LogSink::new(d.path(), "svc"), 8, debug);
+            s.emit(&rec(&[("unit", TASK_RUN_UNIT), ("task", "a"), ("cause", "period")]));
+            s.close();
+            assert_eq!(spira_otel::logs::read_all(d.path(), "svc").len(), 0, "debug {debug}");
+        }
     }
 }

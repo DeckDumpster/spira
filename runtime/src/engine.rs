@@ -11,6 +11,7 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 
 use crate::event::*;
+use crate::firings::{CauseKind, RunCause};
 use crate::journal::{is_outcome, EffectRow, Journal, Poison, ScheduleRow, StateRow, Turn, CARRY_KEY, HALTED_KEY, HELD_KEY, SCHEDULER_TASK};
 use crate::marker::{Mark, Marker, NullMarker};
 use crate::offload::{Busy, Steps};
@@ -121,6 +122,9 @@ struct HeldBody {
     task: String,
     spec: EffectSpec,
 }
+
+/// The wide unit of one run's start: counted by the metrics sink, never written to the log.
+pub const RUN_UNIT: &str = "task.run";
 
 /// The ids of submitted events remembered, so the same id submitted twice dispatches once.
 const SUBMITTED_KEEP: usize = 10_000;
@@ -290,6 +294,7 @@ struct Ticking {
     last_tick_at: u64,
     last_rev: Option<u64>,
     signal_at: Option<u64>,
+    signal_cause: Option<RunCause>,
     due_at: Option<u64>,
     sweep_run: Option<EventId>,
     /// The row's `last_rev` before the sweep's run, and the revision that run was begun at.
@@ -423,14 +428,17 @@ pub struct Engine {
     /// The highest `StoreChanged.rev` dispatched: what the source is known to have said.
     heard_rev: Option<u64>,
     sweep_counted: BTreeSet<EventId>,
+    /// What began each run, for the events whose wake is remembered.
+    causes: BTreeMap<EventId, RunCause>,
 }
 
 impl Ticking {
     /// Arms the tick for what the subscription heard: the first thing heard sets when the one delivery runs, and what arrives before then joins it.
-    fn arm(&mut self, now: u64, delay_ms: u64) {
+    fn arm(&mut self, now: u64, delay_ms: u64, cause: RunCause) {
         if self.stream.is_none() || self.signal_at.is_some() {
             return;
         }
+        self.signal_cause = Some(cause);
         self.signal_at = Some(now.saturating_add(delay_ms).max(self.last_tick_at.saturating_add(self.wake.min_gap_ms)));
     }
 
@@ -533,7 +541,7 @@ impl Engine {
             return Err(RuntimeError::refused(format!("task {} sets a delivery for {c:?}, which it does not declare in its reads or files", r.name)));
         }
         let codecs = regs.iter().filter_map(|r| r.rows.map(|c| (r.name.clone(), c))).collect();
-        let ticking: BTreeMap<String, Ticking> = regs.iter().filter_map(|r| r.wake.clone().map(|wake| (r.name.clone(), Ticking { wake, stream: None, tag: String::new(), body: String::new(), last_tick_at: 0, last_rev: None, signal_at: None, due_at: None, sweep_run: None, sweep_from: None, sweep_at_rev: None, held: None, heard: BTreeSet::new(), sweep_heard: BTreeSet::new(), pending_files: BTreeSet::new() }))).collect();
+        let ticking: BTreeMap<String, Ticking> = regs.iter().filter_map(|r| r.wake.clone().map(|wake| (r.name.clone(), Ticking { wake, stream: None, tag: String::new(), body: String::new(), last_tick_at: 0, last_rev: None, signal_at: None, signal_cause: None, due_at: None, sweep_run: None, sweep_from: None, sweep_at_rev: None, held: None, heard: BTreeSet::new(), sweep_heard: BTreeSet::new(), pending_files: BTreeSet::new() }))).collect();
         let file_index = crate::event::FileIndex::new(ticking.iter().flat_map(|(name, t): (&String, &Ticking)| t.wake.files.iter().map(move |f| (f.clone(), (name.clone(), t.wake.delivery_of_file(f).delay_ms())))));
         let mut e = Engine {
             journal,
@@ -595,6 +603,7 @@ impl Engine {
             wakes: BTreeMap::new(),
             wake_order: VecDeque::new(),
             boot_tags: BTreeMap::new(),
+            causes: BTreeMap::new(),
             ticking,
             file_index,
             sweep: None,
@@ -1061,7 +1070,7 @@ impl Engine {
         let now = self.clock.now_ms();
         if let Some(t) = self.ticking.get_mut(name).filter(|t| t.wake.period_ms.is_none()) {
             let delay = t.wake.delivery.delay_ms().unwrap_or(0);
-            t.arm(now, delay);
+            t.arm(now, delay, RunCause::new(CauseKind::Event, "wake"));
         }
     }
 
@@ -1106,9 +1115,24 @@ impl Engine {
                     self.wakes.remove(&old);
                     self.sweep_run.remove(&old);
                     self.sweep_counted.remove(&old);
+                    self.causes.remove(&old);
                 }
             }
         }
+    }
+
+    fn note_run(&self, task: &str, cause: &RunCause, now: u64) {
+        if let Some(b) = &self.board {
+            b.record_run(now, task, cause);
+        }
+        let wide = self.unit(RUN_UNIT, None);
+        wide.set("task", task);
+        wide.set("cause", cause.kind.as_str());
+        self.finish(&wide);
+    }
+
+    fn set_cause(&mut self, id: &EventId, kind: CauseKind, detail: impl Into<String>) {
+        self.causes.insert(id.clone(), RunCause::new(kind, detail));
     }
 
     fn inherit_wake(&mut self, id: &EventId, cause: &EventId) {
@@ -1130,6 +1154,7 @@ impl Engine {
         self.boot_tags.insert(stream.into(), kind.tag.clone());
         let ev = self.local_event(&StreamKey(stream.into()), kind, self.clock.now_ms(), None);
         self.set_wake(&ev.id, Wake::Sweep, true);
+        self.set_cause(&ev.id, CauseKind::Boot, stream);
         let id = format!("{stream}/{}", ev.kind.tag);
         self.tick_of.insert(ev.id.clone(), ScheduleRow { id, at: ev.at, stream: ev.stream.clone(), kind: ev.kind.clone(), cause: None, correlation: ev.correlation.clone() });
         self.queue.push_back((ev, true));
@@ -1196,6 +1221,7 @@ impl Engine {
                     let e = if mode == Mode::Act {
                         let e = self.append_derived(id, &stream, kind, ev, ev.at)?;
                         self.set_wake(&e.id, Wake::Signal, true);
+                        self.set_cause(&e.id, CauseKind::Event, ev.stream.0.as_str());
                         self.found_work(ev, handler);
                         e
                     } else {
@@ -1363,7 +1389,8 @@ impl Engine {
                 }
             }
             if let Some(delay) = delay {
-                t.arm(now, delay);
+                let key = if change.reload { "reload" } else { change.keys.iter().find(|k| t.wake.reads.iter().any(|p| k.starts_with(*p))).map_or("", String::as_str) };
+                t.arm(now, delay, RunCause::new(CauseKind::Store, key));
             }
         }
         for name in settled {
@@ -1400,12 +1427,13 @@ impl Engine {
         let heard: Vec<(String, Vec<String>, Option<u64>)> = heard.into_iter().map(|(n, (h, d))| (n.to_string(), h, d)).collect();
         for (name, hits, delay) in heard {
             let Some(t) = self.ticking.get_mut(&name) else { continue };
+            let path = if change.overflow { "overflow" } else { hits.first().map_or("", String::as_str) }.to_string();
             t.pending_files.extend(hits);
             if t.pending_files.len() > WINDOW {
                 t.pending_files = t.wake.on_demand_files().into_iter().collect();
             }
             if let Some(delay) = delay {
-                t.arm(now, delay);
+                t.arm(now, delay, RunCause::new(CauseKind::File, path));
             }
         }
     }
@@ -1419,13 +1447,13 @@ impl Engine {
         let now = self.clock.now_ms();
         for t in self.ticking.values_mut().filter(|t| t.wake.units.iter().any(|u| crate::units::glob_match(u, &ran.handle.name))) {
             if let Some(delay) = t.wake.delivery.delay_ms() {
-                t.arm(now, delay);
+                t.arm(now, delay, RunCause::new(CauseKind::Unit, ran.handle.name.as_str()));
             }
         }
     }
 
     /// Queues the tick of `name` as a run begun by `wake`, at `at`.
-    fn wake_tick(&mut self, name: &str, wake: Wake, at: u64) {
+    fn wake_tick(&mut self, name: &str, wake: Wake, at: u64, cause: RunCause) {
         let Some(t) = self.ticking.get_mut(name) else { return };
         let Some(stream) = t.stream.clone() else { return };
         let (tag, body) = (t.tag.clone(), t.body.clone());
@@ -1440,6 +1468,7 @@ impl Engine {
         let row = ScheduleRow { id, at, stream: stream.clone(), kind: EventKind::new(&tag, &body), cause: None, correlation: correlation.clone() };
         let ev = Event { correlation, ..self.local_event(&stream, row.kind.clone(), at, None) };
         self.set_wake(&ev.id, wake, true);
+        self.causes.insert(ev.id.clone(), cause);
         if wake == Wake::Sweep {
             self.sweep_run.insert(ev.id.clone(), ev.id.clone());
             if let Some(t) = self.ticking.get_mut(name) {
@@ -1461,7 +1490,9 @@ impl Engine {
                 let (signal, due) = (t.signal_at.filter(|a| *a <= now), t.due_at.filter(|a| *a <= now));
                 if t.stream.is_some() && (signal.is_some() || due.is_some()) {
                     let (wake, at) = if let Some(a) = signal { (Wake::Signal, a) } else { (Wake::Timer, due.unwrap_or(now)) };
-                    self.wake_tick(name, wake, at);
+                    let armed = self.ticking.get_mut(name).and_then(|t| t.signal_cause.take());
+                    let cause = if signal.is_some() { armed.unwrap_or_else(|| RunCause::new(CauseKind::Event, "")) } else { RunCause::new(CauseKind::Timer, self.ticking[name].tag.as_str()) };
+                    self.wake_tick(name, wake, at, cause);
                     woken.insert(name.clone());
                     fired += 1;
                 }
@@ -1476,7 +1507,8 @@ impl Engine {
             let moved = rev.is_some() && rev != t.last_rev;
             let carried = self.pending.values().any(|p| p.task == name);
             if !woken.contains(&name) && t.wake.period_ms.is_none() && t.stream.is_some() && t.signal_at.is_none() && t.due_at.is_none() && moved && t.sweepable() && !carried && now >= t.last_tick_at.saturating_add(t.wake.min_gap_ms) {
-                self.wake_tick(&name, Wake::Sweep, now);
+                let moved_prefix = t.heard.iter().find(|h| t.wake.reads.iter().any(|p| h.starts_with(*p) || p.starts_with(h.as_str()))).cloned().unwrap_or_default();
+                self.wake_tick(&name, Wake::Sweep, now, RunCause::new(CauseKind::Sweep, moved_prefix));
                 fired += 1;
             }
         }
@@ -1629,6 +1661,8 @@ impl Engine {
             (t.fired_at, t.due_at) = (Some(now), Some(ev.at));
             if began_run {
                 *t.runs_by_wake.entry(wake.as_str().into()).or_default() += 1;
+                let cause = self.causes.get(&ev.id).cloned().unwrap_or_else(|| RunCause::new(CauseKind::Event, ev.stream.0.as_str()));
+                self.note_run(name, &cause, now);
             }
             self.busy.enter();
             let ctx = Ctx::with(ev.at, mix(self.seed, &[&ev.id.0, name]), self.seq, Wide::default()).with_delivered(delivered);
@@ -1908,6 +1942,14 @@ impl Engine {
         self.quarantine(ev, "scheduler", message)
     }
 
+    fn set_timer_cause(&mut self, id: &EventId, stream: &StreamKey, tag: &str) {
+        if self.boot_tags.get(&stream.0).map(String::as_str) == Some(tag) {
+            self.set_cause(id, CauseKind::Period, stream.0.as_str());
+        } else {
+            self.set_cause(id, CauseKind::Timer, tag);
+        }
+    }
+
     fn fire(&mut self, row: &ScheduleRow) {
         let ev = Event {
             id: EventId(derive_id(format!("sched/{}", row.id))),
@@ -1919,6 +1961,7 @@ impl Engine {
         };
         self.fire_of.insert(ev.id.clone(), row.id.clone());
         self.set_wake(&ev.id, Wake::Timer, true);
+        self.set_timer_cause(&ev.id, &row.stream, &row.kind.tag);
         self.enqueue(ev);
     }
 
@@ -1941,6 +1984,11 @@ impl Engine {
                 let ev = Event { cause: row.cause.clone(), correlation: row.correlation.clone(), ..self.local_event(&row.stream, row.kind.clone(), row.at, None) };
                 let wake = if self.boot_tags.get(&row.stream.0) == Some(&row.kind.tag) { Wake::Sweep } else { Wake::Timer };
                 self.set_wake(&ev.id, wake, true);
+                if wake == Wake::Sweep && row.cause.is_none() {
+                    self.set_cause(&ev.id, CauseKind::Boot, row.stream.0.as_str());
+                } else {
+                    self.set_timer_cause(&ev.id, &row.stream, &row.kind.tag);
+                }
                 self.tick_of.insert(ev.id.clone(), row);
                 self.enqueue_local(ev);
                 n += 1;
@@ -1978,6 +2026,7 @@ impl Executor for Engine {
             correlation: CorrelationId(id.into()),
         };
         self.set_wake(&ev.id, Wake::Signal, true);
+        self.set_cause(&ev.id, CauseKind::Event, stream);
         if memory_only_tag(&ev.kind.tag) {
             self.enqueue_local(ev);
         } else {

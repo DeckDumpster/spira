@@ -3,9 +3,10 @@
 //! clone or a store, never across I/O, so a reader delays the engine's publish by one clone.
 
 use crate::engine::SchedulerStatus;
+use crate::firings::{FiringLog, Firings, RunCause};
 
 #[derive(Default)]
-pub struct StatusBoard(std::sync::Mutex<Option<SchedulerStatus>>);
+pub struct StatusBoard(std::sync::Mutex<Option<SchedulerStatus>>, std::sync::Mutex<FiringLog>);
 
 impl StatusBoard {
     pub fn get(&self) -> Option<SchedulerStatus> {
@@ -15,6 +16,15 @@ impl StatusBoard {
     /// Reads the held status in place, under the lock: `f` must not do I/O. `None` before the first `put`.
     pub fn with<R>(&self, f: impl FnOnce(&SchedulerStatus) -> R) -> Option<R> {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(f)
+    }
+
+    pub(crate) fn record_run(&self, at_ms: u64, task: &str, cause: &RunCause) {
+        self.1.lock().unwrap_or_else(|e| e.into_inner()).record(at_ms, task, cause);
+    }
+
+    /// The runs begun in the last `window_ms` before `now_ms`.
+    pub fn firings(&self, window_ms: u64, now_ms: u64) -> Firings {
+        self.1.lock().unwrap_or_else(|e| e.into_inner()).since(window_ms, now_ms)
     }
 
     pub(crate) fn put(&self, s: SchedulerStatus) {
