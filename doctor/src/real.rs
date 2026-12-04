@@ -458,7 +458,7 @@ impl World for Real {
     }
 
     fn placement_roots(&self) -> Vec<(String, Option<PathBuf>)> {
-        let mut roots = vec![("podman graphroot".to_string(), self.podman_graphroot())];
+        let mut roots = podman_placement_roots(|field| self.podman_store_path(field));
         roots.extend(placement_roots_from(|k| spira_config::process::cfg(k).ok(), spira_config::build_dir::configured_bases()));
         roots
     }
@@ -599,14 +599,19 @@ fn first_json_id(text: &str) -> Option<String> {
     json_string_field(text, "id")
 }
 impl Real {
-    fn podman_graphroot(&self) -> Option<PathBuf> {
+    fn podman_store_path(&self, field: &str) -> Option<PathBuf> {
         let bin = self.which("podman")?;
         let mut cmd = spira_config::bounded::bounded(bin);
-        cmd.args(["info", "--format", "{{.Store.GraphRoot}}"]).stdin(Stdio::null()).stderr(Stdio::null());
+        cmd.args(["info", "--format", &format!("{{{{.Store.{field}}}}}")]).stdin(Stdio::null()).stderr(Stdio::null());
         let o = cmd.output().ok().filter(|o| o.status.success())?;
         let v = String::from_utf8_lossy(&o.stdout).trim().to_string();
         (!v.is_empty()).then(|| PathBuf::from(v))
     }
+}
+
+/// Podman's graphroot and volume path; a field podman does not answer is a root with no path.
+pub fn podman_placement_roots(store_path: impl Fn(&str) -> Option<PathBuf>) -> Vec<(String, Option<PathBuf>)> {
+    vec![("podman graphroot".into(), store_path("GraphRoot")), ("podman volume path".into(), store_path("VolumePath"))]
 }
 
 /// The config-keyed heavy-write roots, one per key; an unset key is a root with no path.
