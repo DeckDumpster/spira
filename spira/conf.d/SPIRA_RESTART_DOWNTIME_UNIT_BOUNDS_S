@@ -1,0 +1,6 @@
+TYPE=string
+GROUP=release
+DOC=Per-unit restart downtime bounds in seconds, as comma-separated unit=seconds pairs (lc-serve.service=90,spira-runtime.service=20). A unit not named takes SPIRA_RESTART_DOWNTIME_BOUND_S.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_RESTART_DOWNTIME_UNIT_BOUNDS_S:=}"
+SPIRA_CONF_DEFAULT_EOF

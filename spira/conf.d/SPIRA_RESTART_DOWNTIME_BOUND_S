@@ -1,0 +1,6 @@
+TYPE=u32
+GROUP=release
+DOC=Seconds a restarted unit may take from its restart being issued to answering again (active; for lc-serve.service, its first read answered). Pushed with every activation and rollback beside each unit's downtime; a unit over it pages through spira-page. Unit-specific bounds are SPIRA_RESTART_DOWNTIME_UNIT_BOUNDS_S.
+DEFAULT<<'SPIRA_CONF_DEFAULT_EOF'
+    : "${SPIRA_RESTART_DOWNTIME_BOUND_S:=60}"
+SPIRA_CONF_DEFAULT_EOF

@@ -21,25 +21,49 @@ pub const MAX_UNIT_WAIT: std::time::Duration = std::time::Duration::from_secs(90
 /// and never more than [`MAX_UNIT_WAIT`]; a unit still `activating` at that bound is
 /// returned as it stood.
 pub fn await_settled(sc: &dyn Systemctl, units: &[String], cap: std::time::Duration) -> Vec<(String, Result<UnitState, String>)> {
+    await_settled_at(sc, units, cap).into_iter().map(|s| (s.unit, s.state)).collect()
+}
+
+/// One unit's end of [`await_settled_at`].
+pub struct Settled {
+    pub unit: String,
+    pub state: Result<UnitState, String>,
+    /// When it was seen settled, or given up on.
+    pub at: std::time::Instant,
+    /// Whether the first look found it `active`: a restart that blocked until the unit was up.
+    pub up_at_first_look: bool,
+}
+
+/// [`await_settled`], each unit with the instant it was seen settled. Units are polled in
+/// turns, so one slow unit never delays another's instant.
+pub fn await_settled_at(sc: &dyn Systemctl, units: &[String], cap: std::time::Duration) -> Vec<Settled> {
     let start = std::time::Instant::now();
-    let mut out: Vec<(String, Result<UnitState, String>)> = Vec::new();
-    for u in units {
-        let budget = sc.start_budget(u).unwrap_or(cap).max(cap).min(MAX_UNIT_WAIT);
-        let deadline = start + budget;
-        loop {
-            let st = sc.state(u);
-            let done = match &st {
+    let budgets: Vec<std::time::Duration> = units.iter().map(|u| sc.start_budget(u).unwrap_or(cap).max(cap).min(MAX_UNIT_WAIT)).collect();
+    let mut out: Vec<Option<Settled>> = units.iter().map(|_| None).collect();
+    let mut first_look = true;
+    while out.iter().any(Option::is_none) {
+        for (i, u) in units.iter().enumerate() {
+            if out[i].is_some() {
+                continue;
+            }
+            let state = sc.state(u);
+            let done = match &state {
                 Ok(s) => matches!(s.active.as_str(), "active" | "failed"),
                 Err(_) => true,
             };
-            if done || std::time::Instant::now() >= deadline {
-                out.push((u.clone(), st));
-                break;
+            let at = std::time::Instant::now();
+            if done || at >= start + budgets[i] {
+                let up_at_first_look = first_look && matches!(&state, Ok(s) if s.active == "active");
+                out[i] = Some(Settled { unit: u.clone(), state, at, up_at_first_look });
             }
-            std::thread::sleep((budget / 50).clamp(std::time::Duration::from_millis(10), std::time::Duration::from_millis(250)));
+        }
+        first_look = false;
+        if out.iter().any(Option::is_none) {
+            let pause = budgets.iter().zip(&out).filter(|(_, o)| o.is_none()).map(|(b, _)| *b).min().unwrap_or_default() / 50;
+            std::thread::sleep(pause.clamp(std::time::Duration::from_millis(10), std::time::Duration::from_millis(250)));
         }
     }
-    out
+    out.into_iter().flatten().collect()
 }
 
 /// The `SPIRA_RELEASE` value in a NUL-separated process environment.
