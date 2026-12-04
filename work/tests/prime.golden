@@ -251,13 +251,13 @@ Refusals:
 ## 7. Submitting
 ### work submit
 Moves your bead to SUBMITTED; the landing pass certifies and lands it.
-Use when: The work is committed on your branch, its commit subject names your bead. No rebase is needed: the round merges it onto local/main. Do not run the full gate first.
+Use when: The work is committed on your branch, its commit subject names your bead. A branch that conflicts with the landing ref is refused at submit: rebase or merge onto it, resolve, re-run your tests, and submit again. Do not run the full gate first.
 Arguments:
   --met "<measured value and where>" | --contradicted "<evidence>" | --short "<value>" with --follow-on <id> or --escalation <id>   (only when the description carries a `Target:` line)
   [--unit-red-on-base <bead-id>]   (a filed bead recording that the failing unit-tests row is red on the base too)
 Checks:
   - the tip is read from your branch, never taken from you
-  - a tip whose merge onto local/main has a content conflict is refused, naming the conflicting paths; a tip that is only behind is submitted
+  - a tip whose merge onto the landing ref has a content conflict is refused, naming the conflicting paths and the bead ids landed on them since your branch forked (a remote landing ref is fetched first; a failed fetch is refused as cannot-tell); a tip that is only behind is submitted
   - in a repository other than the home repo, a branch whose diff against its landing ref changes flake.nix, flake.lock, .spira/checks.toml, .spira/testenv.toml or .spira/deploy.toml, and leaves the environment, submit-checks, test-tiers or deploy clause of `repo-contract check` not met on its tip, is refused, naming the clause line
   - a branch whose diff against its landing ref adds a path under `.runtime/session-tmp-*` is refused, naming the paths
   - in the home repo, a branch that deletes a round-image recipe or tag input file, or a fixture key the active release's config registry still requires, is refused, naming it
