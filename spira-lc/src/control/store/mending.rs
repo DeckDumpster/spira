@@ -258,6 +258,20 @@ impl<B: Backend> Store<B> {
         self.refuse_audit(audit, refusal, req).map(|_| ())
     }
 
+    /// Opens pass 0's `merge:<bead>` row, WAITING, for a conflict the cut left to a mender. False
+    /// when the row already stands.
+    pub fn hold_merge(&self, batch: &str, bead: &str, at: i64, req: &Request) -> Result<bool> {
+        let suite = mending::merge_suite(bead);
+        if self.mending(batch, 0, &suite)?.is_some() {
+            return Ok(false);
+        }
+        let row = MendingRecord::failed(batch, 0, &suite, at);
+        let mut c = Cascade::new();
+        c.put(self, &keys::mending(&row.row.key()), &row, &[])?;
+        self.commit(c, req, &format!("mending/{batch}/hold/{bead}"))?;
+        Ok(true)
+    }
+
     /// A conflict resolution moved `bead`'s branch from `from` to `to` for `batch`: the move is
     /// a mend of pass 0 under suite `merge:<bead>`, and no failure row stands behind it. False
     /// when the same move is already recorded.
