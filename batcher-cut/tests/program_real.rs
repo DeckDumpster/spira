@@ -120,7 +120,7 @@ fn pairs_json_prints_one_row_per_overlapping_pair_with_its_verdict() {
     let o = p.run(&["alpha", "--json"]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let rows: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
-    let rows = rows.as_array().unwrap();
+    let rows = rows["rows"].as_array().unwrap();
     assert_eq!(rows.len(), 1);
     let r = &rows[0];
     assert_eq!((r["a"].as_str(), r["b"].as_str(), r["state_a"].as_str(), r["state_b"].as_str(), r["verdict"].as_str()), (Some("sp-a"), Some("sp-b"), Some("SUBMITTED"), Some("CERTIFIED"), Some("conflict")));
@@ -130,7 +130,37 @@ fn pairs_json_prints_one_row_per_overlapping_pair_with_its_verdict() {
     }
     let text = p.run(&["alpha"]);
     assert!(String::from_utf8_lossy(&text.stdout).contains("sp-a (SUBMITTED) sp-b (CERTIFIED): conflict f"), "{}", String::from_utf8_lossy(&text.stdout));
-    assert_eq!(serde_json::from_slice::<serde_json::Value>(&p.run(&["alpha", "--json", "sp-zzz"]).stdout).unwrap(), serde_json::json!([]));
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&p.run(&["alpha", "--json", "sp-zzz"]).stdout).unwrap()["rows"], serde_json::json!([]));
+}
+
+const SUMMARY: &str = "items (SUBMITTED, CERTIFIED, IN_DELIVERY at their branch tip)";
+
+#[test_id(t5qielj)]
+#[test]
+fn pairs_summary_counts_items_and_pairs_before_the_bead_filter() {
+    let p = Pairs::new();
+    let text = String::from_utf8_lossy(&p.run(&["alpha"]).stdout).to_string();
+    assert!(text.trim_end().ends_with(&format!("examined 2 {SUMMARY}, 1 pairs, 1 shown")), "{text}");
+    let text = String::from_utf8_lossy(&p.run(&["alpha", "sp-zzz"]).stdout).to_string();
+    assert!(text.trim_end().ends_with(&format!("examined 2 {SUMMARY}, 1 pairs, 0 shown")), "{text}");
+    let v: serde_json::Value = serde_json::from_slice(&p.run(&["alpha", "--json"]).stdout).unwrap();
+    assert_eq!((v["items"].as_u64(), v["pairs"].as_u64(), v["rows"].as_array().map(Vec::len)), (Some(2), Some(1), Some(1)));
+    let v: serde_json::Value = serde_json::from_slice(&p.run(&["alpha", "--json", "sp-zzz"]).stdout).unwrap();
+    assert_eq!((v["items"].as_u64(), v["pairs"].as_u64(), v["rows"].clone()), (Some(2), Some(1), serde_json::json!([])));
+}
+
+#[test_id(twctzan)]
+#[test]
+fn pairs_summary_does_not_count_a_working_item() {
+    let p = Pairs::new();
+    let mut rows: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(p.dir.path().join("rows.json")).unwrap()).unwrap();
+    rows.as_array_mut().unwrap().remove(1);
+    let tip = rows[0]["tip"].clone();
+    rows.as_array_mut().unwrap().push(serde_json::json!({"bead_id": "sp-w", "state": "WORKING", "tip": tip, "repo": "alpha"}));
+    std::fs::write(p.dir.path().join("rows.json"), rows.to_string()).unwrap();
+    let o = p.run(&["alpha"]);
+    assert!(o.status.success());
+    assert_eq!(String::from_utf8_lossy(&o.stdout).trim_end(), format!("examined 1 {SUMMARY}, 0 pairs, 0 shown"));
 }
 
 #[test_id(tiitjsh)]
@@ -147,7 +177,7 @@ fn a_bead_argument_limits_pairs_to_those_naming_it() {
     let rows = |bead: &str| -> Vec<(String, String)> {
         let o = p.run(&["alpha", "--json", bead]);
         let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
-        v.as_array().unwrap().iter().map(|r| (r["a"].as_str().unwrap().to_string(), r["b"].as_str().unwrap().to_string())).collect()
+        v["rows"].as_array().unwrap().iter().map(|r| (r["a"].as_str().unwrap().to_string(), r["b"].as_str().unwrap().to_string())).collect()
     };
     let mut lines = serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(p.dir.path().join("rows.json")).unwrap()).unwrap();
     lines.as_array_mut().unwrap().push(serde_json::json!({"bead_id": "sp-c", "state": "SUBMITTED", "tip": c, "repo": "alpha"}));
@@ -170,6 +200,7 @@ fn a_git_failure_reading_pairs_exits_one_with_the_error_and_not_an_empty_list() 
     let stderr = String::from_utf8_lossy(&o.stderr);
     assert!(stderr.contains("batcher: sp-a and sp-b"), "{stderr}");
     let rows: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let rows = &rows["rows"];
     assert_eq!(rows[0]["verdict"], "unknown");
     assert!(rows[0]["error"].as_str().is_some_and(|e| !e.is_empty()));
     assert_eq!(p.run(&["alpha", "--json", "sp-zzz"]).status.code(), Some(1), "a failed read outside the filter is still a failed read");

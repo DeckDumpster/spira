@@ -2642,17 +2642,18 @@ fn pairs_verb(o: &Opts, out: &mut dyn std::io::Write) -> Result<(), String> {
     }
     let env_ = env_for(o, home, run)?;
     let repo = find_repo(&env_, &o.repo)?;
-    let all = batcher_cut::pairs::pairs(&env_, &repo)?;
+    let (all, items, judged) = batcher_cut::pairs::examine(&env_, &repo)?;
     let failed = all.iter().find(|p| p.kind() == "unknown").cloned();
     let shown: Vec<_> = all.into_iter().filter(|p| o.bead.as_deref().is_none_or(|b| p.names(b))).collect();
     let w = |e: std::io::Error| e.to_string();
     if o.json {
         let rows: Vec<_> = shown.iter().map(|p| p.json()).collect();
-        writeln!(out, "{}", serde_json::Value::Array(rows)).map_err(w)?;
+        writeln!(out, "{}", serde_json::json!({"items": items, "pairs": judged, "rows": rows})).map_err(w)?;
     } else {
         for p in &shown {
             writeln!(out, "{}", p.line()).map_err(w)?;
         }
+        writeln!(out, "examined {items} items (SUBMITTED, CERTIFIED, IN_DELIVERY at their branch tip), {judged} pairs, {} shown", shown.len()).map_err(w)?;
     }
     match failed {
         Some(p) => Err(format!("{} and {}: {}", p.a, p.b, p.line())),

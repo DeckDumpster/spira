@@ -122,6 +122,11 @@ fn from_json(v: &Value) -> Option<Pair> {
 /// their ids. A verdict is read from `<run>/sift/pairs/<repo>/` when the landing ref and both
 /// tips are the ones it was made at; cache files of any other key are removed.
 pub fn pairs(env: &Env, repo: &Repo) -> Result<Vec<PairVerdict>, String> {
+    Ok(examine(env, repo)?.0)
+}
+
+/// The non-disjoint pairs, with how many items were examined and how many pairs judged.
+pub fn examine(env: &Env, repo: &Repo) -> Result<(Vec<PairVerdict>, usize, usize), String> {
     let rows: Vec<Value> = serde_json::from_str(&io::lcq(env, &["list", "--state", STATES])?).map_err(|e| format!("spira-lc list: unparsed reply: {e}"))?;
     let branches = io::repo_branch_tips(repo)?;
     let mut items: Vec<(String, String, String)> = rows
@@ -166,7 +171,7 @@ pub fn pairs(env: &Env, repo: &Repo) -> Result<Vec<PairVerdict>, String> {
             let _ = std::fs::remove_file(e.path());
         }
     }
-    Ok(found)
+    Ok((found, items.len(), items.len() * items.len().saturating_sub(1) / 2))
 }
 
 /// The causes that clear with no agent's work, so a conflicting partner is waited for.
