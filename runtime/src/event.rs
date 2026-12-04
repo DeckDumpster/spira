@@ -79,10 +79,56 @@ pub struct FileChanged {
     pub overflow: bool,
 }
 
+thread_local! {
+    static DECLARES_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times this thread has called [`declares`]: the observable a test reads to show a lookup replaced the comparison.
+pub fn declares_calls() -> usize {
+    DECLARES_CALLS.with(|c| c.get())
+}
+
 /// Whether `path` is the declared `file` itself or a file directly in it, the rule a `file.changed` is matched by.
+/// [`FileIndex`] answers the same question by lookup; this is the one-pair rule it is tested against.
 pub fn declares(file: &std::path::Path, path: &str) -> bool {
+    DECLARES_CALLS.with(|c| c.set(c.get() + 1));
     let path = std::path::Path::new(path);
     path == file || path.parent() == Some(file)
+}
+
+/// Declared paths, each with what its declarer attached, found by lookup: a path is covered by the
+/// entries declaring it or its parent, the same answer [`declares`] gives per pair.
+#[derive(Clone, Debug)]
+pub struct FileIndex<T = ()> {
+    by_path: std::collections::HashMap<std::path::PathBuf, Vec<(std::path::PathBuf, T)>>,
+}
+
+impl<T> FileIndex<T> {
+    pub fn new(entries: impl IntoIterator<Item = (std::path::PathBuf, T)>) -> Self {
+        let mut by_path: std::collections::HashMap<_, Vec<_>> = std::collections::HashMap::new();
+        for (file, t) in entries {
+            by_path.entry(file.clone()).or_default().push((file, t));
+        }
+        FileIndex { by_path }
+    }
+
+    /// The declared entries covering `path`: those declaring it, then those declaring its parent.
+    pub fn matches<'a>(&'a self, path: &str) -> impl Iterator<Item = (&'a std::path::Path, &'a T)> {
+        let path = std::path::Path::new(path);
+        let own = self.by_path.get(path);
+        let parent = path.parent().and_then(|p| self.by_path.get(p));
+        own.into_iter().chain(parent).flatten().map(|(f, t)| (f.as_path(), t))
+    }
+}
+
+impl FileIndex {
+    pub fn of(files: impl IntoIterator<Item = std::path::PathBuf>) -> Self {
+        Self::new(files.into_iter().map(|f| (f, ())))
+    }
+
+    pub fn covers(&self, path: &str) -> bool {
+        self.matches(path).next().is_some()
+    }
 }
 
 impl FileChanged {
@@ -577,4 +623,27 @@ macro_rules! row_codec {
     ($stream:expr, $tag:expr, $parts:expr) => {
         $crate::event::RowCodec { stream: $stream, also: &[], tag: $tag, split: |b| $crate::rows::split(b, $parts), join: |r| $crate::rows::join(r, $parts) }
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test_id(t8yl6bz)]
+    #[test]
+    fn the_index_yields_exactly_the_declared_entries_that_declares_accepts() {
+        let declared = ["run/world.halted", "run", "a/b/", "a", "", "rel/f"];
+        let paths = ["run/world.halted", "run/other", "run/world.halted/x", "run/sub/deep", "run/world.halted.tmp", "a/b", "a/b/", "a/b/c", "a/b/c/d", "x", "rel/f", "rel/f/g", "../run", ""];
+        let index = FileIndex::of(declared.iter().map(PathBuf::from));
+        for path in paths {
+            let mut want: Vec<&str> = declared.iter().copied().filter(|d| declares(std::path::Path::new(d), path)).collect();
+            let mut got: Vec<String> = index.matches(path).map(|(f, _)| f.to_string_lossy().into_owned()).collect();
+            want.sort();
+            got.sort();
+            assert_eq!(got, want, "path {path:?}");
+        }
+        assert!(index.matches("run/world.halted").next().is_some() && index.matches("run/world.halted/x").next().is_some(), "the matcher must be able to find something");
+        assert!(!index.covers("zzz/q/r"));
+    }
 }
