@@ -24,7 +24,7 @@ pub fn units_of(configured: &str) -> Vec<String> {
     configured.split_whitespace().map(String::from).collect()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Sample {
     pub periods: i64,
     pub throttled: i64,
@@ -117,21 +117,20 @@ pub struct Row {
     pub reading: Reading,
 }
 
-/// One pass: sample every unit, compare with the state file, persist the new samples.
-/// Units that could not be read keep their previous sample so one failed read does not
-/// forfeit the next interval.
-pub fn gather(cfg: &Cfg, state_path: &Path) -> Vec<Row> {
-    let mut prev = std::fs::read_to_string(state_path).map(|t| parse_state(&t)).unwrap_or_default();
+/// One pass: sample every unit and compare with `prev`, the samples the caller carried from the
+/// last pass. Returns the readings and the samples to carry next; a unit that could not be read
+/// keeps its previous sample so one failed read does not forfeit the next interval.
+pub fn gather(cfg: &Cfg, prev: &BTreeMap<String, Sample>) -> (Vec<Row>, BTreeMap<String, Sample>) {
+    let mut next = prev.clone();
     let mut rows = Vec::new();
     for unit in &cfg.units {
         let now = unit_sample(cfg, unit);
         rows.push(Row { unit: unit.clone(), reading: read(prev.get(unit).copied(), now, cfg.min_periods) });
         if let Some(s) = now {
-            prev.insert(unit.clone(), s);
+            next.insert(unit.clone(), s);
         }
     }
-    let _ = std::fs::write(state_path, render_state(&prev));
-    rows
+    (rows, next)
 }
 
 pub fn summarize(rows: &[Row], warn_pct: i64) -> (bool, String) {
@@ -236,10 +235,11 @@ mod tests {
         manager.install_detail(runtime::units::UnitDetail { name: "a.service".into(), control_group: Some("/user.slice/a.service".into()), ..Default::default() }); // not a path: a cgroup path under the hierarchy root
         manager.install_detail(runtime::units::UnitDetail { name: "stopped.service".into(), ..Default::default() });
         let cfg = Cfg { units: vec!["a.service".into(), "stopped.service".into()], warn_pct: 5, min_periods: 100, cgroup_root: d.path().to_string_lossy().into_owned(), manager };
-        let state = d.join("state");
-        let readings: Vec<Reading> = gather(&cfg, &state).into_iter().map(|r| r.reading).collect();
+        let (rows, carried) = gather(&cfg, &BTreeMap::new());
+        let readings: Vec<Reading> = rows.into_iter().map(|r| r.reading).collect();
         assert_eq!(readings, [Reading::Baseline, Reading::Unknown]);
-        assert_eq!(std::fs::read_to_string(&state).unwrap(), "a.service 1088059 657510\n");
+        assert_eq!(carried, BTreeMap::from([("a.service".to_string(), Sample { periods: 1088059, throttled: 657510 })]));
+        assert!(!d.join("state").exists() && std::fs::read_dir(d.path()).unwrap().flatten().all(|e| e.file_name() == "user.slice"), "a pass writes no file");
     }
 
     #[test_id(tzatiuq)]

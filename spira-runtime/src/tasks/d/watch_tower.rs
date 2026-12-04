@@ -30,7 +30,7 @@
 //! | branch guard | `watchtower::branch_guard`, git only for a moved ref | the same |
 //! | release status (hotfix) | `release::activate::status` | the same |
 //!
-//! Side effect hidden in observe: `cpu_throttle::gather` rewrites `run/cpu-throttle.state` (`cpu_throttle.rs:135`). The task moves that sample into carry, so the probe is read-only.
+//! The CPU throttle sample rides the carry: the tick hands the last pass's samples to the probe and `decide` keeps the new ones, so the probe writes no file.
 //!
 //! ## Decide
 //!
@@ -99,6 +99,7 @@ use serde::{Deserialize, Serialize};
 use spira_config::process::{cfg, cfg_parse};
 
 use super::pattern;
+use crate::watchers::carried;
 
 pub const NAME: &str = "watch.tower";
 pub const STREAM: &str = "watch.tower";
@@ -158,7 +159,7 @@ pub struct Snapshot {
     /// Failed unit → the `InvocationID` of the run that failed.
     #[serde(default)]
     pub failed_invocations: BTreeMap<String, String>,
-    pub cpu_throttle: BTreeMap<String, u64>,
+    pub cpu_throttle: BTreeMap<String, watchtower::cpu_throttle::Sample>,
     /// The cockpit's `SP_*` counters.
     pub counters: BTreeMap<String, String>,
     pub last_landing_at: Option<u64>,
@@ -244,7 +245,7 @@ impl<'de> Deserialize<'de> for FailedRow {
 pub struct Carry {
     pub lapsed_marker: Option<String>,
     pub failed_units: BTreeMap<String, FailedRow>,
-    pub cpu_throttle: BTreeMap<String, u64>,
+    pub cpu_throttle: BTreeMap<String, watchtower::cpu_throttle::Sample>,
     pub prompt: Option<String>,
     /// The failed units already escalated (`failed-units.state`'s third column).
     #[serde(default)]
@@ -298,6 +299,7 @@ pub fn decide(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Car
     }
     let now = now_ms / 1000;
     let mut next = carry.clone();
+    next.cpu_throttle = snap.cpu_throttle.clone();
     let mut acts = vec![];
     // Requested every sweep until the intake has forgotten it, so a clear that failed is sent
     // again. Forgotten here too, so a condition that returns is raised at once.
@@ -365,9 +367,10 @@ pub fn decide(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Car
 
 /// The probe: the sweep's own gather (`sweep::collect`) and its pure readings, in-process.
 /// The children the gather still forks (systemctl, bash seams, df) are the crate's fork edges.
-pub fn observe() -> Result<String, String> {
+pub fn observe(input: &str) -> Result<String, String> {
     use watchtower::sweep::collect::Drain;
-    let cfg = watchtower::process::sweep_cfg()?;
+    let mut cfg = watchtower::process::sweep_cfg()?;
+    cfg.cpu_throttle_prev = serde_json::from_str(input).unwrap_or_default();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     let d = watchtower::sweep::collect(now, &cfg);
     let mut escalations = vec![];
@@ -382,6 +385,7 @@ pub fn observe() -> Result<String, String> {
     let pct = |s: &str| s.trim_end_matches('%').parse::<u8>().ok();
     let snap = Snapshot {
         halted: d.halt.is_some(),
+        cpu_throttle: d.cpu_throttle_samples.clone(),
         draining: matches!(d.drain, Drain::Draining { .. }),
         failed_units: d.failed_units.clone(),
         failed_invocations: d.failed_invocations.clone(),
@@ -485,7 +489,7 @@ impl WatchTower {
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("prompt"), runtime::rows::Part::Map { name: "failed_units", drop: &[] }, runtime::rows::Part::Field("escalated"), runtime::rows::Part::Map { name: "alarmed", drop: &[] }];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("prompt"), runtime::rows::Part::Map { name: "failed_units", drop: &[] }, runtime::rows::Part::Field("escalated"), runtime::rows::Part::Map { name: "alarmed", drop: &[] }, runtime::rows::Part::Map { name: "cpu_throttle", drop: &[] }];
 
 impl Handler for WatchTower {
     fn interests(&self) -> &[EventKindTag] {
@@ -497,7 +501,8 @@ impl Handler for WatchTower {
             return vec![];
         }
         if ev.kind.tag == TICK {
-            return pattern::tick(ev, OBSERVE, String::new(), OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
+            let samples = carried::<Carry>(view, &ev.stream, STATE).cpu_throttle;
+            return pattern::tick(ev, OBSERVE, serde_json::to_string(&samples).unwrap_or_default(), OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
         }
         pattern::on_answer_due(ctx, view, ev, OBSERVE, STATE, &self.config, decide, |carry, snap: &Snapshot, now, _| next_time(carry, snap, now))
     }
@@ -551,5 +556,40 @@ mod tests {
         for (i, snap) in broken.iter().enumerate() {
             assert!(!is_nominal(snap, 60, 3), "case {i}");
         }
+    }
+
+    #[test_id(t3opu0c)]
+    #[test]
+    fn a_cpu_throttle_breach_across_two_passes_raises_its_alarm_from_the_sample_carried_and_writes_no_file() {
+        use watchtower::cpu_throttle::{gather, summarize, Cfg as Throttle};
+        let d = testkit::TempDir::new("wt-cpu-carried");
+        let unit_dir = d.join("user.slice/a.service");
+        std::fs::create_dir_all(&unit_dir).unwrap();
+        let stat = |periods: u64, throttled: u64| std::fs::write(unit_dir.join("cpu.stat"), format!("nr_periods {periods}\nnr_throttled {throttled}\n")).unwrap();
+        let manager = std::sync::Arc::new(runtime::units::ScriptedUnits::new(std::sync::Arc::new(runtime::ports::VirtualClock::new(0))));
+        manager.install_detail(runtime::units::UnitDetail { name: "a.service".into(), control_group: Some("/user.slice/a.service".into()), ..Default::default() });
+        let throttle = Throttle { units: vec!["a.service".into()], warn_pct: 5, min_periods: 100, cgroup_root: d.path().to_string_lossy().into_owned(), manager };
+        let cfg = Config { start_timeout_s: 360, probe_timeout_s: 30, db: "db".into(), home_repo: "spira".into(), ask_label: "op-ask".into(), snap_stale_s: 300, noverdict_max: 3, queue_throttle_override: String::new() };
+        let pass = |carry: &Carry| {
+            let (rows, samples) = gather(&throttle, &carry.cpu_throttle);
+            let (breach, line) = summarize(&rows, 5);
+            Snapshot { snap_age_s: Some(1), failed_units: Some(vec![]), cpu_throttle: samples, cpu_breach: breach, rendered: Some(line), ..Snapshot::default() }
+        };
+        let prompt_of = |acts: &[EffectSpec]| acts.iter().find(|a| a.name == PROMPT).map(|a| serde_json::from_str::<Prompt>(&a.input).unwrap().text);
+
+        stat(1000, 0);
+        let first = pass(&Carry::default());
+        let (carry, acts) = decide(&Carry::default(), &first, 1_000_000, &cfg);
+        assert!(!first.cpu_breach && prompt_of(&acts).unwrap().starts_with("SWEEP:NOMINAL"), "positive control: a first sight is nominal");
+        let carry: Carry = serde_json::from_str(&serde_json::to_string(&carry).unwrap()).unwrap();
+        assert_eq!(carry.cpu_throttle, first.cpu_throttle, "the pass keeps its samples in the carry");
+
+        stat(2000, 500);
+        let second = pass(&carry);
+        let (_, acts) = decide(&carry, &second, 1_060_000, &cfg);
+        assert!(second.cpu_breach, "the interval since the carried sample is over the warn share");
+        assert!(!prompt_of(&acts).unwrap().starts_with("SWEEP:NOMINAL"), "a breach is not a nominal sweep");
+        assert!(acts.iter().any(|a| a.name == LOG), "a breach is logged");
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().flatten().map(|e| e.file_name()).collect::<Vec<_>>(), ["user.slice"], "a pass writes no file");
     }
 }
