@@ -44,7 +44,7 @@
 //!
 //! ## Silence
 //!
-//! No live dwarf and no hand build: the probe pushes nothing. Every tick is a probe only.
+//! No live dwarf and no hand build: the probe pushes nothing. Idle, it reads no directory below a slice (`runtime::usage::sample`). Every tick is a probe only.
 
 use std::time::SystemTime;
 
