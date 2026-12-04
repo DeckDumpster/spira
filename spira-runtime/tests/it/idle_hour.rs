@@ -436,8 +436,6 @@ fn an_idle_hour_of_the_production_minute_cadence_starts_no_run_on_the_watchdogs_
     assert!(tower <= 2, "watch.tower ran {tower} times in an idle hour");
     let tower_causes: Vec<&str> = causes.iter().filter(|((t, _), _)| t == "watch.tower").map(|((_, c), _)| *c).collect();
     assert!(tower_causes.iter().all(|c| *c == "timer"), "watch.tower ran on {tower_causes:?}");
-    let armed = w.journal.inner.commits().iter().flat_map(|t| t.state.iter()).filter(|r| r.task == "watch.tower").filter_map(|r| serde_json::from_str::<serde_json::Value>(&r.value).ok()).filter_map(|v| v["armed"].as_object().map(|a| a["reading"].as_str().unwrap_or_default().to_string())).collect::<Vec<_>>();
-    assert!(armed.iter().all(|r| !r.is_empty()), "a due time armed with no reading");
 }
 
 #[test_id(t3jrpaj)]

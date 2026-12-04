@@ -6,7 +6,7 @@
 //!
 //! ## Tick
 //!
-//! - No period; single-flight, at most one tick per 30 min. A change under `lifecycle/` or to a file the sweep reads wakes it, and so does each time in `next_time`. The failed-unit list, the CPU throttle counters and disk free have no event: they are read on any woken pass, and a disk filling with nothing else moving is seen late.
+//! - No period; single-flight, at most one tick per 30 min. A change under `lifecycle/` or to a file the sweep reads wakes it, and so does each time in `next_armed`. The failed-unit list, the CPU throttle counters and disk free have no event: they are read on any woken pass, and a disk filling with nothing else moving is seen late.
 //! - Today's `TimeoutStartSec` is 6 min (drop-in `50-timeout.conf`, an interim for load).
 //! - `persona.ops` reads what this writes; it does not wake on it today.
 //!
@@ -254,12 +254,9 @@ pub struct Carry {
     /// standing condition is raised once a window, not every tick.
     #[serde(default)]
     pub alarmed: BTreeMap<String, u64>,
-    /// The pass armed for the next change with no write, and the reading that armed it.
-    #[serde(default)]
-    pub armed: Option<Armed>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Armed {
     pub at_ms: u64,
     pub reading: String,
@@ -371,7 +368,6 @@ pub fn decide(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Car
         acts.push(spec(DRAIN_CHECK, format!("watch.tower:drain-check:{now_ms}"), String::new(), STORE_DEADLINE_MS));
     }
     next.alarmed.retain(|_, at| now.saturating_sub(*at) < REMIND_S);
-    next.armed = next_armed(&next, snap, now_ms);
     (next, acts)
 }
 
@@ -514,7 +510,11 @@ impl Handler for WatchTower {
             let samples = carried::<Carry>(view, &ev.stream, STATE).cpu_throttle;
             return pattern::tick(ev, OBSERVE, serde_json::to_string(&samples).unwrap_or_default(), OBSERVE_DEADLINE_MS, ev.at + CADENCE_MS);
         }
-        pattern::on_answer_due(ctx, view, ev, OBSERVE, STATE, &self.config, decide, |carry, snap: &Snapshot, now, _| next_time(carry, snap, now))
+        pattern::on_answer_due(ctx, view, ev, OBSERVE, STATE, &self.config, decide, |carry, snap: &Snapshot, now, _| {
+            let armed = next_armed(carry, snap, now)?;
+            ctx.event().set("due.reading", armed.reading.as_str());
+            Some(armed.at_ms)
+        })
     }
 }
 
@@ -528,16 +528,22 @@ pub fn next_armed(carry: &Carry, snap: &Snapshot, now_ms: u64) -> Option<Armed> 
     failed.chain(remind).chain(read).map(|(s, reading)| Armed { at_ms: s.saturating_mul(1000), reading }).filter(|a| a.at_ms > now_ms).min_by_key(|a| a.at_ms)
 }
 
-pub fn next_time(carry: &Carry, snap: &Snapshot, now_ms: u64) -> Option<u64> {
-    next_armed(carry, snap, now_ms).map(|a| a.at_ms)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn nominal_with(streak: u64) -> Snapshot {
         Snapshot { snap_age_s: Some(1), failed_units: Some(vec![]), noverdict: [("spira-sp-x".to_string(), streak)].into(), ..Snapshot::default() }
+    }
+
+    #[test_id(t56fp6r)]
+    #[test]
+    fn the_earliest_due_names_the_reading_that_armed_it_and_a_past_time_arms_nothing() {
+        let due = |at, reading: &str| watchtower::sweep::dues::Due { at, reading: reading.into() };
+        let snap = Snapshot { due_at: vec![due(9_000, "drain minutes"), due(5_000, "unsent hours"), due(100, "snapshot age")], ..Snapshot::default() };
+        let armed = next_armed(&Carry::default(), &snap, 200_000).unwrap();
+        assert_eq!((armed.at_ms, armed.reading.as_str()), (5_000_000, "unsent hours"));
+        assert_eq!(next_armed(&Carry::default(), &snap, 9_000_000), None);
     }
 
     #[test_id(tiqmzrp)]

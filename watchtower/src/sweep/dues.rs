@@ -57,13 +57,13 @@ pub fn named(r: &Readings) -> Vec<Due> {
     .collect()
 }
 
-pub fn of(r: &Readings) -> Vec<i64> {
-    named(r).into_iter().map(|d| d.at).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn of(r: &Readings) -> Vec<i64> {
+        named(r).into_iter().map(|d| d.at).collect()
+    }
 
     fn quiet() -> Readings {
         Readings { now: 10_000, snap_age: None, snap_stale_s: 300, drain_mins: None, drain_warn_mins: 15, unsent_oldest_h: None, unsent_warn_h: 24, closed_oldest_h: None, closed_warn_h: 48, gate_queued: vec![], gate_silence_window_s: 3600, gate_slow_flips_at: None, noverdict_mtimes: vec![], noverdict_window_s: 7200 }
