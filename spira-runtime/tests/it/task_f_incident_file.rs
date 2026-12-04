@@ -87,7 +87,7 @@ fn waiting(state: State, retry_at: Option<i64>) -> Snapshot {
 #[test]
 fn the_task_reads_only_the_incident_rows_and_the_drain_is_gone() {
     let row = tasks::all().find(|t| t.name == NAME).expect("the row is in tasks::all()");
-    assert_eq!((row.stream(), row.reads), (STREAM, Reads::Only(&["incidents/"])));
+    assert_eq!((row.stream(), row.reads), (STREAM, Reads::Looks { wakes: &["incidents/"], looks: &["lifecycle/", "locks/lifecycle/", "planning/", "readiness/"] }));
     assert!(tasks::watched_prefixes().contains(&"incidents/"));
     assert!(!tasks::all().any(|t| t.name == "incident.drain"));
 }
