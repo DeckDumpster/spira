@@ -397,6 +397,9 @@ impl LiveOps<'_> {
             let tips: BTreeMap<String, Option<String>> = serde_json::from_str(&tips).map_err(|e| format!("mending tips: unparsed reply: {e}"))?;
             for m in members {
                 if let Some(Some(tip)) = tips.get(&m.id).filter(|_| owners.contains(&m.id)) {
+                    for note in resolution::mender_proof_notes(self.env, self.wt, &m.id, &m.tip, tip) {
+                        let _ = io::bead_note(self.env, &m.id, &note);
+                    }
                     mended.insert(m.id.clone(), tip.clone());
                 }
             }

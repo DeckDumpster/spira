@@ -84,12 +84,30 @@ fn clip(text: String) -> String {
     format!("{}\n[{} more lines]", head.join("\n"), n - DIFF_LINES)
 }
 
-fn proof(sg: &Git, job: &Job, tip: &str, path: &str) -> FileProof {
+fn proof_of(sg: &Git, onto: &str, certified: &str, tip: &str, path: &str) -> FileProof {
     let diff = |from: &str| {
         let r = sg.run(["diff", &format!("{from}:{path}"), &format!("{tip}:{path}")]);
         clip(if r.ok { r.stdout } else { format!("(no diff: {})", r.stderr.trim()) })
     };
-    FileProof { path: path.into(), against_onto: diff(job.onto), against_certified: diff(job.certified_tip) }
+    FileProof { path: path.into(), against_onto: diff(onto), against_certified: diff(certified) }
+}
+
+fn proof(sg: &Git, job: &Job, tip: &str, path: &str) -> FileProof {
+    proof_of(sg, job.onto, job.certified_tip, tip, path)
+}
+
+/// The proof notes of a merge `tip` a mender made on `member`: per file both sides changed, what the
+/// resolution changed against the other side and against the member's tip.
+pub fn resolution_notes(repo: &Git, id: &str, member: &str, tip: &str, onto_label: &str) -> Vec<String> {
+    let Some(onto) = repo.rev(&format!("{tip}^2")) else {
+        return vec![];
+    };
+    let Some(fork) = repo.out(["merge-base", member, &onto]) else {
+        return vec![];
+    };
+    let changed = |to: &str| -> Vec<String> { repo.run(["diff", "--name-only", &fork, to]).stdout.lines().map(String::from).collect() };
+    let theirs = changed(&onto);
+    changed(member).into_iter().filter(|p| theirs.contains(p)).map(|p| proof_note(id, onto_label, &proof_of(repo, &onto, member, tip, &p))).collect()
 }
 
 /// Merges `job.onto` into `job.certified_tip` in a scratch worktree. On Resolved the merge
