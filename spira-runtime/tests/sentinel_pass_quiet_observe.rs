@@ -10,7 +10,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -25,6 +25,8 @@ const CHILDREN: [&str; 12] = ["c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c
 #[derive(Default)]
 struct Store {
     written: AtomicBool,
+    runtime_written: AtomicBool,
+    watches: AtomicU64,
     claimable: AtomicBool,
     asked: Mutex<Vec<String>>,
 }
@@ -41,7 +43,12 @@ impl Transport for Store {
                 self.claimable.store(true, Ordering::SeqCst);
                 ok(json!({ "events": [{ "key": "planning/sp-new" }], "through": 9 }).to_string())
             }
+            "watch" if self.runtime_written.swap(false, Ordering::SeqCst) => {
+                self.watches.fetch_add(1, Ordering::SeqCst);
+                ok(json!({ "events": [{ "key": "runtime/state/sentinel-pass/k" }], "through": 10 }).to_string())
+            }
             "watch" => {
+                self.watches.fetch_add(1, Ordering::SeqCst);
                 // clock-safe: the double's long-poll, ending after a pause
                 std::thread::sleep(Duration::from_millis(5));
                 ok(json!({ "progress_rev": 5 }).to_string())
@@ -55,6 +62,8 @@ impl Transport for Store {
             "plan" if argv.get(1).map(String::as_str) == Some("edges") => ok(json!({ "edges": [] }).to_string()),
             "plan" => ok(json!({ "watermark": 1, "items": [] }).to_string()),
             "claimable" => ok(json!({ "rev": 5, "cannot_tell": 0, "content_error": null, "beads": if self.claimable.load(Ordering::SeqCst) { vec![ready_bead("sp-new")] } else { vec![] } }).to_string()),
+            "section" => ok(json!({ "sections": [], "intents": [], "ok": true }).to_string()),
+            "intent" => ok(json!({ "ok": true }).to_string()),
             other => Err(format!("unscripted {other}")),
         }
     }
@@ -158,7 +167,7 @@ fn an_observe_whose_inputs_have_not_moved_reads_only_what_the_detectors_read_and
     let declared = [("SPIRA_RUN", text(&run)), ("SPIRA_REPO_MAP", text(&map)), ("SPIRA_HOME_REPO", "alpha".into()), ("SPIRA_ID_PREFIX", "sp".into()), ("SPIRA_LC_SOCKET", text(&sock)), ("SPIRA_LC_LIFECYCLE_ON_STORE", "1".into()), ("SPIRA_LC_STORE_PATH", text(&dir.join("store"))), ("SPIRA_RUNES_DIR", text(&runes))];
     let toml = spira_config::process::fixture_toml(dir.path(), &declared.iter().map(|(k, v)| (*k, v.as_str())).collect::<Vec<_>>());
     let home = spira_config::process::fixture_home();
-    let _env = testkit::env(&[("SPIRA_TOML", Some(&text(&toml))), ("SPIRA_HOME", Some(&text(&home))), ("SPIRA_RUN", Some(&text(&run))), ("SPIRA_RELEASE", Some(&text(&release))), ("PATH", Some(&path))]);
+    let _env = testkit::env(&[("SPIRA_TOML", Some(&text(&toml))), ("SPIRA_HOME", Some(&text(&home))), ("SPIRA_RUN", Some(&text(&run))), ("SPIRA_RELEASE", Some(&text(&release))), ("PATH", Some(&path)), ("SPIRA_RELEASE_BIN", Some(&text(&release.join("bin/release"))))]);
 
     let store = Arc::new(Store::default());
     serve(&sock, store.clone());
@@ -254,4 +263,46 @@ fn an_observe_whose_inputs_have_not_moved_reads_only_what_the_detectors_read_and
     settle(&beta);
     std::fs::write(&map, format!("alpha|{}|push|main\nbeta|{}|push|main\n", alpha.display(), beta.display())).unwrap();
     assert_eq!(observe()["unlanded"]["e1"], json!(["spira/c1 in alpha", "spira/c2 in alpha", "spira/c3 in beta"]), "the map's second repository is asked");
+
+    // The scheduler's own commit, which names only `runtime/` keys: no detector and no strand read runs for it.
+    let runtime_write = || {
+        store.runtime_written.store(true, Ordering::SeqCst);
+        // clock-safe: a cap on the wait for the watch thread to take the write
+        for _ in 0..6000 {
+            if !store.runtime_written.load(Ordering::SeqCst) {
+                break;
+            }
+            // clock-safe: a poll interval under that cap
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let taken = store.watches.load(Ordering::SeqCst);
+        // clock-safe: a cap on the wait for the next watch, which is asked once the write is applied
+        for _ in 0..6000 {
+            if store.watches.load(Ordering::SeqCst) > taken {
+                break;
+            }
+            // clock-safe: a poll interval under that cap
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let counts = || (sentinel::tower::detector_runs(), sentinel::edge::strand_reads());
+    observe();
+    let settled = observe();
+    let (runs, strands) = counts();
+    runtime_write();
+    let held = observe();
+    assert_eq!(counts(), (runs, strands), "an observe after a store change naming only runtime/ keys ran a detector or a strand read");
+    assert_eq!(held["tower"], settled["tower"]);
+    assert_eq!(held["strand"], settled["strand"]);
+    assert_eq!(held["tower"].as_array().unwrap().len(), sentinel::tower::CHECKS.len());
+
+    // One detector's input: the dolt log moves, and that detector alone runs.
+    std::fs::write(run.join("dolt-beads.log"), "a line the drop detector reads\n").unwrap();
+    observe();
+    assert_eq!(counts(), (runs + 1, strands), "a moved dolt log runs the dolt-drop check alone");
+
+    // A registered repository's ref: the strand read runs again.
+    git(&alpha, &["branch", "spira/c4"]);
+    observe();
+    assert_eq!(counts().1, strands + 1, "a moved ref of a registered repository reads strand again");
 }

@@ -1009,7 +1009,7 @@ fn plan_ready(e: &Effects, pinned: &BTreeMap<String, String>, plan: &str, now_s:
     n
 }
 
-/// What strand would act on, read again when the store or a registered repository's refs move, when a snooze or deferral ends, or after `STRAND_HOLD_SECS`.
+/// What strand would act on, read again when a lifecycle, readiness or planning row or a registered repository's refs move, when a snooze or deferral ends, or after `STRAND_HOLD_SECS`.
 fn strand_observe(run: &std::path::Path, repos: &[std::path::PathBuf], now_s: i64) -> Vec<String> {
     const STRAND_HOLD_SECS: i64 = 600;
     static HELD: Held<Vec<String>> = std::sync::Mutex::new(None);
@@ -1018,7 +1018,7 @@ fn strand_observe(run: &std::path::Path, repos: &[std::path::PathBuf], now_s: i6
         (seen, sentinel::claim::TickView::next_due(now_s).map_or(now_s + STRAND_HOLD_SECS, |t| t.min(now_s + STRAND_HOLD_SECS)))
     };
     let Some(mut inputs) = Inputs::watched() else { return read().0 };
-    inputs.store();
+    inputs.value(store_view::shared().and_then(|v| v.claim_rev()));
     inputs.file(&run.join("strands.json"));
     inputs.file(&run.join("strand-alarms"));
     for repo in repos {
@@ -1145,8 +1145,9 @@ pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
     // CHECK 2b's read: what strand would act on or escalate; unreadable is nothing to act on.
     let roots: Vec<std::path::PathBuf> = reg.iter().flat_map(|r| r.names().into_iter().filter_map(|n| r.root(&n))).map(std::path::PathBuf::from).collect();
     snap.strand = strand_observe(&run, &roots, now_s);
-    // CHECK 6's twelve watchtower detectors: each reads and files in one call, so they run here.
-    snap.tower = sentinel::tower::CHECKS.iter().map(|c| match sentinel::tower::run(c, &e.tower) {
+    // CHECK 6's watchtower detectors: each reads and files in one call, so they run here, unless held.
+    let moves = sentinel::tower::Moves { rows: store_view::shared().filter(|v| v.watching()).and_then(|v| v.claim_rev()), units: cockpit_collect::probes::inputs::units_count() };
+    snap.tower = sentinel::tower::CHECKS.iter().map(|c| match sentinel::tower::observe(c, &e.tower, moves) {
         Ok(m) => m,
         Err(e) => format!("watchtower: {c} refused — {e}"),
     }).collect();
