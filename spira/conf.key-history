@@ -861,3 +861,4 @@ cockpit_heal_cooldown
 gate_poll
 gate_tick
 build_cpu_weight
+batcher_mend_deadline_secs

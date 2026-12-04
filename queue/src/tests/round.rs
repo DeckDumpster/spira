@@ -10469,7 +10469,7 @@ fn a_merge_resolution_that_drops_a_line_one_side_added_is_refused_and_the_row_re
         let calls = t.lc.calls.borrow();
         assert!(!calls.iter().any(|c| c.starts_with("mend ")), "a lossy resolution is not taken: {calls:?}");
         let ret = calls.iter().find(|c| c.contains("Return")).expect("the row is returned");
-        assert!(ret.contains(&format!("x.rs: the resolution drops a line")) && ret.contains(dropped), "{ret}");
+        assert!(ret.contains("x.rs: the resolution drops a line") && ret.contains(dropped), "{ret}");
     }
 }
 
