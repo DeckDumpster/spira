@@ -406,6 +406,7 @@ fn a_failed_watchdog_run_or_any_other_unit_ending_still_starts_each_cockpit_tier
         let unit_runs: Vec<u64> = tiers.iter().map(|t| w.causes(60_000).iter().filter(|((task, c), _)| task == t && *c == "unit").map(|(_, n)| *n).sum()).collect();
         assert_eq!(unit_runs, [1, 1, 1], "{unit} ending ({exit:?}) must start each tier (runs before: {before:?})");
     }
+}
 
 /// Settles the boot, then lets one idle hour pass with the box writing what no task has anything to do for.
 fn an_idle_hour_with_the_box_writing() -> World {
