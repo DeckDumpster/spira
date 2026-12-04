@@ -593,6 +593,7 @@ fn member_paths(members: &[Member], changed: &BTreeMap<Id, Vec<String>>) -> Vec<
         .map(|m| MemberPaths {
             id: m.id.clone(),
             paths: changed.get(&m.id).cloned().unwrap_or_default(),
+            resolution: None,
         })
         .collect()
 }

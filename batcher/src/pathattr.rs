@@ -23,6 +23,39 @@ pub struct Red {
 pub struct MemberPaths {
     pub id: Id,
     pub paths: Vec<String>,
+    /// The conflict resolution the member entered the round at: what the merge itself wrote.
+    pub resolution: Option<ResolutionPaths>,
+}
+
+/// A resolution commit and the paths where it differs from both its parents.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolutionPaths {
+    pub sha: String,
+    pub onto_label: String,
+    pub paths: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    Resolution,
+    Member,
+}
+
+/// Whose lines a red's evidence implicates: the resolution's alone, else the member's own
+/// commits. A red naming nothing the member or its resolution changed is the member's.
+pub fn fault(evidence: &str, resolution: &ResolutionPaths, member_paths: &[String]) -> Fault {
+    let tokens = named_paths(evidence);
+    let hit = |p: &&String| tokens.iter().any(|t| names(t, p));
+    let in_resolution = resolution.paths.iter().any(|p| hit(&p));
+    let in_member = member_paths
+        .iter()
+        .filter(|p| !resolution.paths.contains(p))
+        .any(|p| hit(&p));
+    if in_resolution && !in_member {
+        Fault::Resolution
+    } else {
+        Fault::Member
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -141,6 +174,7 @@ fn row(red: &Red, members: &[MemberPaths], named_only: bool) -> Row {
         let hit: BTreeSet<&String> = m
             .paths
             .iter()
+            .chain(m.resolution.iter().flat_map(|r| &r.paths))
             .filter(|p| tokens.iter().any(|t| names(t, p)))
             .collect();
         if !hit.is_empty() {

@@ -17,12 +17,12 @@ fn remembered_file(env: &Env, id: &str, tip: &str) -> PathBuf {
     env.run.join("resolutions").join(format!("{id}-{tip}"))
 }
 
-pub fn remember(env: &Env, id: &str, tip: &str, resolved: &str) {
+pub fn remember(env: &Env, id: &str, tip: &str, resolved: &str, onto_label: &str) {
     let path = remembered_file(env, id, tip);
     if let Some(dir) = path.parent() {
         let _ = fs::create_dir_all(dir);
     }
-    let _ = fs::write(path, format!("{resolved}\n"));
+    let _ = fs::write(path, format!("{resolved}\n{onto_label}\n"));
 }
 
 pub fn remembered(env: &Env, repo: &Repo, id: &str, tip: &str) -> Option<String> {
@@ -31,8 +31,24 @@ pub fn remembered(env: &Env, repo: &Repo, id: &str, tip: &str) -> Option<String>
 
 /// [`remembered`] for a caller that has the round worktree but not the repo.
 pub fn remembered_in(env: &Env, wt: &std::path::Path, id: &str, tip: &str) -> Option<String> {
-    let sha = fs::read_to_string(remembered_file(env, id, tip)).ok()?.trim().to_string();
+    let sha = fs::read_to_string(remembered_file(env, id, tip)).ok()?.lines().next()?.trim().to_string();
     Git::new(wt, &env.git_name, &env.git_email).rev(&sha)
+}
+
+/// The resolution `id` entered the round at (certified tip `tip`) and the paths where it differs from both parents.
+pub fn entered_at(env: &Env, wt: &std::path::Path, id: &str, tip: &str) -> Option<batcher::pathattr::ResolutionPaths> {
+    let sha = remembered_in(env, wt, id, tip)?;
+    let label = fs::read_to_string(remembered_file(env, id, tip)).ok()?.lines().nth(1).unwrap_or_default().trim().to_string();
+    let git = Git::new(wt, &env.git_name, &env.git_email);
+    let listed = git.out(["show", "--cc", "--name-only", "--format=", &sha])?;
+    Some(batcher::pathattr::ResolutionPaths { sha, onto_label: label, paths: listed.lines().map(str::to_string).collect() })
+}
+
+/// The lines the resolution itself wrote, as git's combined diff shows them, bounded for a note.
+pub fn hunks_of(env: &Env, wt: &std::path::Path, sha: &str) -> String {
+    let git = Git::new(wt, &env.git_name, &env.git_email);
+    let diff = git.out(["show", "--cc", "--format=", sha]).unwrap_or_default();
+    diff.chars().take(4000).collect()
 }
 
 pub enum Attempt {
@@ -65,7 +81,7 @@ pub fn attempt(env: &Env, repo: &Repo, m: &Member, onto: &str, onto_label: &str,
     let job = merge_into::Job { id: &m.id, certified_tip: &m.tip, onto, onto_label, batch: round, scratch: &scratch };
     match merge_into::resolve_into(&git, &job, &Rules::standard(Some(env.run.join("batcher-resolve.target")))) {
         Outcome::Resolved(r) => {
-            remember(env, &m.id, &m.tip, &r.tip);
+            remember(env, &m.id, &m.tip, &r.tip, onto_label);
             Attempt::Resolved(r)
         }
         Outcome::Unresolved(files) => Attempt::Unresolved(files),
