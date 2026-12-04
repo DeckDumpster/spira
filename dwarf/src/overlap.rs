@@ -163,11 +163,14 @@ impl Notifier {
             return;
         }
         let facts = sig.as_ref().map_err(String::clone).and_then(|_| r.overlaps());
-        self.signature = sig.ok();
+        let read = facts.is_ok();
         let now: Facts = facts.map(|v| v.into_iter().map(|s| (s.id.clone(), s)).collect()).map_err(|_| ());
         if let Some(body) = self.compose(&now, r) {
-            self.send(&body);
+            if !self.send(&body) {
+                return;
+            }
         }
+        self.signature = if read { sig.ok() } else { None };
         self.sent = Some(now);
     }
 
@@ -235,16 +238,14 @@ impl Notifier {
         Some(head)
     }
 
-    fn send(&mut self, body: &str) {
+    fn send(&mut self, body: &str) -> bool {
         static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let box_dir = crate::mailbox::dir(&self.mail, &self.bead);
         let name = format!("{:06}.overlap.{}", seq, std::process::id());
         let tmp = box_dir.join("tmp").join(&name);
         let text = format!("From: overlap notice\nSubject: overlap with other unlanded items\n\n{body}");
-        if std::fs::write(&tmp, text).is_ok() {
-            let _ = std::fs::rename(&tmp, box_dir.join("new").join(&name));
-        }
+        std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, box_dir.join("new").join(&name)).is_ok()
     }
 }
 
@@ -402,6 +403,39 @@ mod tests {
         for word in ["cleared", "no overlap", "clear"] {
             assert!(!m[0].contains(word), "{word} in {}", m[0]);
         }
+    }
+
+    struct Flaky(Mutex<u32>);
+
+    impl Siblings for Flaky {
+        fn signature(&self) -> Result<String, String> {
+            Ok("same".into())
+        }
+        fn overlaps(&self) -> Result<Vec<Sibling>, String> {
+            let mut n = self.0.lock().unwrap();
+            *n += 1;
+            if *n == 1 {
+                Err("transient".into())
+            } else {
+                Ok(vec![conflict("sp-sib", "WORKING")])
+            }
+        }
+        fn state_of(&self, _: &str) -> Option<String> {
+            None
+        }
+    }
+
+    #[test_id(tr7e1ry)]
+    #[test]
+    fn a_failed_read_is_retried_on_the_next_step_and_the_recovery_is_told() {
+        let (t, _, mut n) = rig("overlap-retry");
+        let f = Flaky(Mutex::new(0));
+        n.step(&f);
+        n.step(&f);
+        let m = inbox(&t);
+        assert_eq!(m.len(), 2, "{m:?}");
+        assert!(m[0].contains("could not run") || m[1].contains("could not run"));
+        assert!(m.iter().any(|x| x.contains("sp-sib") && x.contains("conflict")), "{m:?}");
     }
 
     #[test_id(t0x5vq8)]
