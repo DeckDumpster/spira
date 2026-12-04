@@ -3803,6 +3803,26 @@ pub fn round_eject_gate_red(
     round_eject_with(env, repo, batch, id, &reason, "")
 }
 
+/// The lifecycle state in a `show` reply.
+pub fn shown_state(reply: &str) -> Result<String, String> {
+    let v: serde_json::Value = serde_json::from_str(reply).map_err(|e| format!("show: unparsed reply: {e}"))?;
+    Ok(v.pointer("/bead/state").and_then(|s| s.as_str()).unwrap_or("").to_string())
+}
+
+/// Sends `id` back for a rebase and reads the state to see it is in rework before it leaves the round.
+pub fn send_back_unmerged(env: &Env, id: &str, tip: &str) -> Result<(), String> {
+    lc_gate_red(env, id, tip, "no-rebase")?;
+    match shown_state(&lcq(env, &["show", id])?)?.as_str() {
+        "REWORK" => Ok(()),
+        other => Err(format!("{id} is {other:?} after its send-back, not REWORK; it stays in the round")),
+    }
+}
+
+/// Takes out of the round, uncharged, a member whose conflict no mender resolved; its lifecycle row is already sent back.
+pub fn round_eject_unmerged(env: &Env, repo: &Repo, batch: &str, id: &str, reason: &str) -> Result<(), String> {
+    round_eject_with(env, repo, batch, id, reason, "")
+}
+
 /// The arguments after `queue round` for an eject; the reason comes on stdin. No csv names no
 /// suite.
 pub fn eject_args(batch: &str, repo: &str, id: &str, csv: &str) -> Vec<String> {
@@ -7322,5 +7342,18 @@ mod red_output_tests {
         assert_eq!(keep_red_test_output(&pass, &d.join("red-pass")), None);
         assert!(!d.join("red-pass").exists());
         assert!(flip_body("test:tx", "b", None).contains("Red test output: none"));
+    }
+}
+
+#[cfg(test)]
+mod shown_state_tests {
+    use super::*;
+
+    #[test_id(tfbxkv8)]
+    #[test]
+    fn the_state_is_read_from_a_show_reply_and_a_missing_one_is_empty() {
+        assert_eq!(shown_state(r#"{"bead":{"state":"REWORK","version":3}}"#).unwrap(), "REWORK");
+        assert_eq!(shown_state(r#"{"bead":{}}"#).unwrap(), "");
+        assert!(shown_state("not json").is_err());
     }
 }

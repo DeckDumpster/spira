@@ -323,6 +323,22 @@ fn a_resolved_conflict_is_merged_at_its_resolution_and_only_an_unresolved_one_is
     );
 }
 
+#[test_id(trzmz4s)]
+#[test]
+fn a_pending_conflict_stays_in_the_round_at_its_certified_tip_and_is_not_set_aside() {
+    let pool = vec![m("sp-a", 1, false, 0), m("sp-b", 1, false, 0)];
+    let merges = BTreeMap::from([("sp-a".to_string(), MergeResult::Ok), ("sp-b".to_string(), MergeResult::Pending)]);
+    let combined = combine(&CombineInput {
+        pool: &pool,
+        merges: &merges,
+        deleted_suites: &BTreeMap::new(),
+        sequenced: &BTreeMap::new(),
+        siblings: &BTreeMap::new(),
+    });
+    assert_eq!(combined.merged.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["sp-a", "sp-b"]);
+    assert!(combined.set_aside.is_empty(), "{:?}", combined.set_aside);
+}
+
 /// Synthetic: an all-conflict round — every member set aside, nothing merged, and the
 /// round still produces a defined (empty) membership rather than panicking or defaulting
 /// to "merge everyone".

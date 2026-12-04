@@ -1928,6 +1928,10 @@ impl Lc for FLc {
         self.calls.borrow_mut().push(format!("resolved {batch} {bead} {from} {to}"));
         Ok(())
     }
+    fn hold_merge(&self, batch: &str, bead: &str, _: &str) -> Result<(), (i32, String)> {
+        self.calls.borrow_mut().push(format!("hold {batch} {bead}"));
+        Ok(())
+    }
     fn mend_tips(&self, batch: &str, _: &[String]) -> Result<BTreeMap<String, String>, String> {
         Ok(self
             .mend_tips

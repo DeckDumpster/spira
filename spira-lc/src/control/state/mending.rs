@@ -19,7 +19,7 @@ pub const VERBS: &[&str] = &["mending"];
 
 type Reply = Result<String, (i32, String)>;
 
-const USAGE: &str = "usage: spira-lc mending pickup <batch> --pass N --suite S --deadline-secs D --actor A | event <batch> --pass N --suite S --kind <json> --actor A | mend <batch> --pass N --suite S --members bead:from:to,... --facts <json> --fences <json> --actor A | resolved <batch> --bead B --from F --to T --actor A | tips --batch B --beads a,b | sweep --actor A [--deadline-secs D] | close-ended --actor A [--batch B] | list [--batch B] [--live]";
+const USAGE: &str = "usage: spira-lc mending pickup <batch> --pass N --suite S --deadline-secs D --actor A | event <batch> --pass N --suite S --kind <json> --actor A | mend <batch> --pass N --suite S --members bead:from:to,... --facts <json> --fences <json> --actor A | resolved <batch> --bead B --from F --to T --actor A | hold <batch> --bead B --actor A | tips --batch B --beads a,b | sweep --actor A [--deadline-secs D] | close-ended --actor A [--batch B] | list [--batch B] [--live]";
 
 pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
     let m = Mender {
@@ -37,6 +37,7 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, 
         Some("mend") => m.mend(rest),
         Some("tips") => m.tips(rest),
         Some("resolved") => m.resolved(rest),
+        Some("hold") => m.hold(rest),
         _ => Err((CANNOT_TELL, USAGE.into())),
     };
     match out {
@@ -454,13 +455,26 @@ impl<B: Backend> Mender<'_, B> {
         }
     }
 
+    fn hold(&self, args: &[String]) -> Reply {
+        let (Some(batch), Some(bead)) = (args.first(), flag(args, "--bead")) else {
+            return Err((CANNOT_TELL, USAGE.into()));
+        };
+        actor(args, "mending hold")?;
+        crate::mending::check_widths(batch, 0, &mending::merge_suite(&bead))?;
+        if self.store.batch(batch).map_err(cannot)?.is_none() {
+            return Err((CANNOT_TELL, format!("mending hold: no batch row for {batch}")));
+        }
+        let wrote = self.store.hold_merge(batch, &bead, self.now, &self.req).map_err(cannot)?;
+        Ok(if wrote { "HELD" } else { "UNCHANGED" }.into())
+    }
+
     fn resolved(&self, args: &[String]) -> Reply {
         let need = |f: &str| flag(args, f).ok_or((CANNOT_TELL, format!("mending resolved: {f} is required")));
         let (Some(batch), bead, from, to) = (args.first(), need("--bead")?, need("--from")?, need("--to")?) else {
             return Err((CANNOT_TELL, USAGE.into()));
         };
         actor(args, "mending resolved")?;
-        crate::mending::check_widths(batch, 0, &format!("merge:{bead}"))?;
+        crate::mending::check_widths(batch, 0, &mending::merge_suite(&bead))?;
         let wrote = self.store.record_resolution(batch, &bead, &from, &to, self.now, &self.req).map_err(cannot)?;
         Ok(if wrote { "RESOLVED" } else { "UNCHANGED" }.into())
     }

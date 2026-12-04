@@ -2002,7 +2002,7 @@ fn abandon_accepts_a_member_another_writer_moved_out_of_delivery() {
 
 #[test_id(tcaunro)]
 #[test]
-fn open_skips_what_is_not_certified_or_does_not_merge() {
+fn open_skips_what_is_not_certified() {
     let t = round_world();
     t.lc_row("sp-d", "REWORK", "td", 100);
     t.git.merge_fail.borrow_mut().insert("tb".into());
@@ -2024,29 +2024,6 @@ fn open_skips_what_is_not_certified_or_does_not_merge() {
         "{o}"
     );
     assert!(!t.lc.has("cut") && !t.qfile("round").exists());
-
-    let t = round_world();
-    t.git.merge_fail.borrow_mut().insert("tb".into());
-    t.git
-        .rebase_fail
-        .borrow_mut()
-        .insert("tb".into(), vec!["list.txt".into()]);
-    assert_eq!(t.run(&["round", "open", "--members", "sp-a,sp-b"]), 1);
-    assert!(
-        t.err().contains("sp-b: conflicts with the round")
-            && !t.lc.has("cut")
-            && !t.qfile("round").exists(),
-        "{}",
-        t.err()
-    );
-
-    let t = round_world();
-    t.git.merge_fail.borrow_mut().insert("ta".into());
-    t.git.rebase_fail.borrow_mut().insert("ta".into(), vec![]);
-    assert_eq!(t.run(&["round", "open", "--members", "sp-a"]), 1);
-    assert!(
-        t.err().contains("1 of 1 named members") && !t.lc.has("cut") && !t.qfile("round").exists()
-    );
 }
 
 #[test_id(tyhq2yw)]
@@ -2097,6 +2074,8 @@ fn open_moves_no_branch_and_cuts_nothing_when_another_member_is_refused() {
     t.git.merge_fail.borrow_mut().insert("tb".into());
     t.git.mechanical.borrow_mut().insert("tb".into());
     t.git.merge_fail.borrow_mut().insert("tc".into());
+    t.git.mechanical.borrow_mut().insert("tc".into());
+    t.git.merge_fail.borrow_mut().insert("resolved-tc".into());
     assert_eq!(t.run(&["round", "open", "--members", "sp-a,sp-b,sp-c"]), 1, "{}", t.err());
     let calls = t.git.calls.borrow().clone();
     assert!(!calls.iter().any(|c| c.starts_with("move-branch")), "{calls:?}");
@@ -2464,88 +2443,35 @@ fn open_admits_a_member_that_conflicts_mechanically_with_a_base_that_moved_witho
     assert_eq!(t.lc.bead_state("sp-b").unwrap().0, "CERTIFIED");
 }
 
-#[test_id(t8r5vqp)]
+#[test_id(tjgx8wg)]
 #[test]
-fn open_returns_an_unresolved_base_conflict_to_rework_quoting_its_hunk_and_keeps_a_round_conflict_queued() {
+fn open_keeps_an_unresolved_conflict_as_a_pending_member_with_its_hunk_a_merge_row_and_a_mender_bead() {
     let t = round_world();
+    *t.lib.bug_id.borrow_mut() = Some("sp-mend".into());
     t.git.merge_fail.borrow_mut().insert("tb".into());
     t.git.conflict_with_base.borrow_mut().insert("tb".into(), vec!["a.rs".into(), "b.rs".into()]);
     t.git.merge_fail.borrow_mut().insert("tc".into());
-    t.git
-        .rebase_fail
-        .borrow_mut()
-        .insert("tc".into(), vec!["c.txt".into(), "d.txt".into()]);
-    assert_eq!(
-        t.run(&["round", "open", "--members", "sp-a,sp-b,sp-c"]),
-        1,
-        "{}",
-        t.err()
-    );
-    let o = t.err();
-    assert!(!t.qfile("round").exists() && !t.lc.has("cut"), "{o}");
-    assert!(o.contains("sp-b: conflicts with base — returned to rework — paths: a.rs b.rs\n") && o.contains("sp-c: conflicts with the round, and no mechanical rule resolves it — paths: c.txt d.txt\n"), "{o}");
-    assert!(
-        t.lc.has(
-            "event bead sp-b CERTIFIED 3 {\"GateRed\":{\"tip\":\"tb\",\"reason\":\"no-rebase\"}}"
-        ),
-        "{:?}",
-        t.lc.calls.borrow()
-    );
-    let events: Vec<String> = t.lc.calls.borrow().iter().filter(|c| c.starts_with("event bead")).cloned().collect();
-    assert_eq!(events.len(), 1, "no other lifecycle event: a claim or requeue would show here: {events:?}");
-    assert_eq!(t.lc.bead_state("sp-b").unwrap().0, "REWORK");
-    assert!(
-        t.lib.calls.borrow().iter().any(|c| c.starts_with("comment sp-b ") && c.contains("--- x.rs ---") && c.contains("<<<<<<< HEAD")),
-        "the hunk is quoted on the bead: {:?}",
-        t.lib.calls.borrow()
-    );
-    assert!(!t.git.calls.borrow().iter().any(|c| c.starts_with("move-branch")));
-}
-
-#[test_id(tk84dhi)]
-#[test]
-fn open_admits_a_stale_member_the_merge_takes_without_a_skip() {
-    let t = round_world();
-    assert_eq!(
-        t.run(&["round", "open", "--members", "sp-a,sp-b"]),
-        0,
-        "{}",
-        t.err()
-    );
-    assert!(!t.err().contains("conflicts with base"), "{}", t.err());
-    assert!(t.out().contains("members=sp-a:ta sp-b:tb"), "{}", t.out());
-}
-
-#[test_id(thxf9tg)]
-#[test]
-fn open_fails_and_does_not_claim_a_return_the_lifecycle_refused_or_ignored() {
-    for ignored in [false, true] {
-        let t = round_world();
-        t.git.merge_fail.borrow_mut().insert("tb".into());
-        t.git.conflict_with_base.borrow_mut().insert("tb".into(), vec![]);
-        if ignored {
-            t.lc.event_ignored.set(true);
-        } else {
-            t.lc.event_refused.set(Some("refused: IllegalTransition"));
-        }
-        assert_eq!(
-            t.run(&["round", "open", "--members", "sp-a,sp-b"]),
-            1,
-            "ignored={ignored}: {}",
-            t.err()
+    t.git.rebase_fail.borrow_mut().insert("tc".into(), vec!["c.txt".into(), "d.txt".into()]);
+    assert_eq!(t.run(&["round", "open", "--members", "sp-a,sp-b,sp-c"]), 0, "{}", t.err());
+    assert!(t.out().contains("members=sp-a:ta sp-b:tb sp-c:tc"), "the pending members stay at their certified tips: {}", t.out());
+    let batch = batch_of(&t);
+    for id in ["sp-b", "sp-c"] {
+        assert!(t.lc.has(&format!("hold {batch} {id}")), "{id}: {:?}", t.lc.calls.borrow());
+        assert!(
+            t.lib.calls.borrow().iter().any(|c| c.starts_with(&format!("comment {id} ")) && c.contains("<<<<<<< HEAD")),
+            "{id}: the hunk is quoted on the bead: {:?}",
+            t.lib.calls.borrow()
         );
         assert!(
-            !t.err().contains("— returned to rework")
-                && t.err().contains("sp-b: conflicts with base ("),
-            "{}",
-            t.err()
-        );
-        assert!(
-            !t.lc.has("cut") && !t.qfile("round").exists(),
-            "{}",
-            t.err()
+            t.lib.calls.borrow().iter().any(|c| c.contains(&format!("merge:{id}")) && c.contains("create_bug")),
+            "{id}: a mender bead names the row: {:?}",
+            t.lib.calls.borrow()
         );
     }
+    assert!(!t.lc.has("hold") || !t.lc.calls.borrow().iter().any(|c| c.starts_with(&format!("hold {batch} sp-a"))), "a merged member has no row");
+    let events: Vec<String> = t.lc.calls.borrow().iter().filter(|c| c.starts_with("event bead")).cloned().collect();
+    assert!(events.is_empty(), "nobody is sent back or claimed at the cut: {events:?}");
+    assert!(!t.git.calls.borrow().iter().any(|c| c.starts_with("move-branch")));
 }
 
 #[test_id(t35s4u8)]
@@ -8569,6 +8495,8 @@ fn open_files_one_integration_with_both_members_context_instead_of_skipping_one(
         ..Default::default()
     });
     t.git.merge_fail.borrow_mut().insert("tc".into());
+    t.git.mechanical.borrow_mut().insert("tc".into());
+    t.git.merge_fail.borrow_mut().insert("resolved-tc".into());
     t.git
         .rebase_fail
         .borrow_mut()
@@ -8596,7 +8524,7 @@ fn open_files_one_integration_with_both_members_context_instead_of_skipping_one(
             && b.contains("Tip: ta")
             && b.contains("Tip: tc")
             && b.contains("ACCEPTANCE-OF-C")
-            && b.contains("paths: child.rs")
+            && b.contains("its resolution does not merge into the round's head")
             && !b.contains("spira: land sp-b"),
         "{b}"
     );
@@ -8609,7 +8537,8 @@ fn open_files_one_integration_with_both_members_context_instead_of_skipping_one(
 
     let t2 = round_world();
     t2.git.merge_fail.borrow_mut().insert("tc".into());
-    t2.git.rebase_fail.borrow_mut().insert("tc".into(), vec![]);
+    t2.git.mechanical.borrow_mut().insert("tc".into());
+    t2.git.merge_fail.borrow_mut().insert("resolved-tc".into());
     assert_eq!(
         t2.run(&["round", "open", "--members", "sp-a,sp-b,sp-c"]),
         1,
@@ -8632,6 +8561,8 @@ fn a_refused_integration_filing_mails_the_doors_text_once() {
     touches(&t, "tb", "other.rs");
     touches(&t, "tc", "child.rs");
     t.git.merge_fail.borrow_mut().insert("tc".into());
+    t.git.mechanical.borrow_mut().insert("tc".into());
+    t.git.merge_fail.borrow_mut().insert("resolved-tc".into());
     t.git
         .rebase_fail
         .borrow_mut()
@@ -8704,6 +8635,8 @@ fn filing_an_integration_marks_each_member_record_carried_by_it() {
     touches(&t, "tb", "other.rs");
     touches(&t, "tc", "child.rs");
     t.git.merge_fail.borrow_mut().insert("tc".into());
+    t.git.mechanical.borrow_mut().insert("tc".into());
+    t.git.merge_fail.borrow_mut().insert("resolved-tc".into());
     t.git
         .rebase_fail
         .borrow_mut()
@@ -10222,10 +10155,8 @@ fn a_refused_open_prints_one_typed_record_per_member_it_did_not_admit() {
     touches(&t2, "ta", "child.rs");
     touches(&t2, "tc", "child.rs");
     t2.git.merge_fail.borrow_mut().insert("tc".into());
-    t2.git
-        .rebase_fail
-        .borrow_mut()
-        .insert("tc".into(), vec!["child.rs".into()]);
+    t2.git.mechanical.borrow_mut().insert("tc".into());
+    t2.git.merge_fail.borrow_mut().insert("resolved-tc".into());
     assert_eq!(
         t2.run(&["round", "open", "--members", "sp-a,sp-c"]),
         1,
@@ -10235,8 +10166,7 @@ fn a_refused_open_prints_one_typed_record_per_member_it_did_not_admit() {
     let o = t2.out();
     assert!(
         o.lines().any(|l| l
-            .starts_with("refused=sp-c kind=round-conflict why=sp-c: conflicts with the round")
-            && l.contains("paths: child.rs")),
+            .starts_with("refused=sp-c kind=round-conflict why=sp-c: conflicts with the round")),
         "{o}"
     );
     assert!(
@@ -10485,6 +10415,90 @@ fn failed_round_with_mender(t: &T, suite: &str, mender: &str) -> String {
     t.git.files.borrow_mut().insert(format!("{base}:spira/mend-fences"), String::new());
     t.git.files.borrow_mut().insert(format!("{T_HAND}:queue/Cargo.toml"), String::new());
     batch
+}
+
+const T_ONTO: &str = "6666666666666666666666666666666666666666";
+const T_FORK: &str = "7777777777777777777777777777777777777777";
+
+fn merge_row_round(t: &T, resolution: &str) -> String {
+    *t.lc.batch_view.borrow_mut() = Some(("OPEN".into(), 0, 0, String::new()));
+    assert_eq!(t.run(&["round", "open", "--members", "sp-a:ta"]), 0, "{}", t.err());
+    let batch = batch_of(t);
+    let base = kv_of(t, "round")["base"].clone();
+    {
+        let mut commits = t.git.commits.borrow_mut();
+        commits.insert(T_HAND.into());
+        commits.insert(T_ONTO.into());
+    }
+    t.git.ancestor("ta", T_HAND);
+    t.git.set(&format!("{T_HAND}^2"), T_ONTO);
+    t.git.bases.borrow_mut().insert(("ta".into(), T_ONTO.into()), T_FORK.into());
+    t.git.stat(T_FORK, "ta", &[("x.rs", 1, 1)]);
+    t.git.stat(T_FORK, T_ONTO, &[("x.rs", 1, 1)]);
+    t.git.stat("ta", T_HAND, &[("x.rs", 1, 1)]);
+    t.git.stat(&base, "ta", &[("x.rs", 1, 1)]);
+    let mut files = t.git.files.borrow_mut();
+    files.insert(format!("{base}:spira/mend-fences"), String::new());
+    files.insert(format!("{T_FORK}:x.rs"), "keep\n".into());
+    files.insert("ta:x.rs".into(), "keep\nmember line\n".into());
+    files.insert(format!("{T_ONTO}:x.rs"), "keep\nother line\n".into());
+    files.insert(format!("{T_HAND}:x.rs"), resolution.into());
+    batch
+}
+
+#[test_id(t2v7vso)]
+#[test]
+fn a_merge_resolution_that_keeps_both_sides_goes_through_the_mend_with_no_check_or_fence_judging_it() {
+    let t = round_world();
+    let batch = merge_row_round(&t, "keep\nmember line\nother line\n");
+    let tip = format!("--tips=sp-a:{T_HAND}");
+    assert_eq!(t.run(&["round", "mended", &batch, "merge:sp-a", &tip]), 0, "{}", t.err());
+    let calls = t.lc.calls.borrow();
+    let mend = calls.iter().find(|c| c.starts_with("mend ")).expect("the machine was asked for the mend");
+    assert!(mend.contains(&format!("sp-a:ta:{T_HAND}")) && mend.contains("merge:sp-a"), "{mend}");
+}
+
+#[test_id(tf28o6f)]
+#[test]
+fn a_merge_resolution_that_drops_a_line_one_side_added_is_refused_and_the_row_returned_quoting_it() {
+    for (resolution, dropped) in [("keep\nother line\n", "member line"), ("keep\nmember line\n", "other line")] {
+        let t = round_world();
+        let batch = merge_row_round(&t, resolution);
+        let tip = format!("--tips=sp-a:{T_HAND}");
+        assert_ne!(t.run(&["round", "mended", &batch, "merge:sp-a", &tip]), 0);
+        let calls = t.lc.calls.borrow();
+        assert!(!calls.iter().any(|c| c.starts_with("mend ")), "a lossy resolution is not taken: {calls:?}");
+        let ret = calls.iter().find(|c| c.contains("Return")).expect("the row is returned");
+        assert!(ret.contains("x.rs: the resolution drops a line") && ret.contains(dropped), "{ret}");
+    }
+}
+
+#[test_id(tb2n7nu)]
+#[test]
+fn a_merge_resolution_that_is_not_a_merge_of_the_other_side_is_returned() {
+    let t = round_world();
+    let batch = merge_row_round(&t, "keep\nmember line\nother line\n");
+    t.git.refs.borrow_mut().remove(&format!("{T_HAND}^2"));
+    let tip = format!("--tips=sp-a:{T_HAND}");
+    assert_ne!(t.run(&["round", "mended", &batch, "merge:sp-a", &tip]), 0);
+    let calls = t.lc.calls.borrow();
+    assert!(calls.iter().any(|c| c.contains("Return") && c.contains("is not a merge commit")), "{calls:?}");
+}
+
+#[test_id(tciqzhy)]
+#[test]
+fn environment_and_flaky_are_refused_for_a_merge_row_and_a_return_names_its_member() {
+    let t = round_world();
+    let batch = merge_row_round(&t, "keep\n");
+    for outcome in ["environment", "flaky"] {
+        assert_ne!(t.run(&["round", outcome, &batch, "merge:sp-a", "--reason=x"]), 0, "{outcome}");
+        assert!(t.err().contains("merge conflict"), "{}", t.err());
+    }
+    assert!(!t.lc.has("mending-event"), "nothing was recorded: {:?}", t.lc.calls.borrow());
+    assert_eq!(t.run(&["round", "return", &batch, "merge:sp-a", "--reason=turns on intent at x.rs:9"]), 0, "{}", t.err());
+    let calls = t.lc.calls.borrow();
+    let ev = calls.iter().find(|c| c.contains("Return")).unwrap();
+    assert!(ev.contains(r#""members":["sp-a"]"#), "{ev}");
 }
 
 #[test_id(tgwysrn)]

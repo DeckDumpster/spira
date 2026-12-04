@@ -157,6 +157,7 @@ name = "batcher"
 version = "0.1.0"
 dependencies = [
  "forge",
+ "lifecycle",
  "spira-config",
  "spira-test-id",
  "testkit",
@@ -1632,6 +1633,7 @@ version = "0.1.0"
 dependencies = [
  "hel",
  "libc",
+ "lifecycle",
  "serde",
  "serde_json",
  "spira-config",

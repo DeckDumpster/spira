@@ -4,7 +4,7 @@
 //! tree merges it where the certified tip would conflict; no branch moves here.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use batcher::core::Member;
 use rebase_stale::git::Git;
@@ -90,8 +90,8 @@ pub fn attempt(env: &Env, repo: &Repo, m: &Member, onto: &str, onto_label: &str,
 
 /// Merges every member into `wt` in order. One that conflicts is resolved against what it
 /// conflicts with (the base, else the earlier member it clashes with) and merged at its
-/// resolution; one the rules leave unresolved leaves the round uncharged, GateRed `no-rebase`
-/// with its hunks quoted. The second map holds the suites a base-conflicting member lost.
+/// resolution; one the rules leave unresolved is Pending: it stays in the round for a mender.
+/// The second map holds the suites a base-conflicting member lost.
 pub fn merge_members(
     env_: &Env,
     repo: &Repo,
@@ -119,14 +119,7 @@ pub fn merge_members(
                         }
                         merged = io::merge_member(env_, wt, &m.id, &m.tip);
                     }
-                    Attempt::Unresolved(files) => {
-                        let note = merge_into::unresolved_note(&m.id, &label, &files);
-                        if io::bead_note(env_, &m.id, &note).is_ok() {
-                            if let Err(e) = io::lc_gate_red(env_, &m.id, &m.tip, "no-rebase") {
-                                eprintln!("batcher {}: {} not sent back: {e}", repo.name, m.id);
-                            }
-                        }
-                    }
+                    Attempt::Unresolved(_) => merged = batcher::core::MergeResult::Pending,
                 }
             }
         }
@@ -138,3 +131,28 @@ pub fn merge_members(
     (merges, deleted)
 }
 
+
+/// The proof notes for a mender's merge `tip` on `member`: the other side's label is read from the
+/// merge subject the mender is held to.
+pub fn mender_proof_notes(env: &Env, wt: &Path, id: &str, member_tip: &str, tip: &str) -> Vec<String> {
+    let git = Git::new(wt, &env.git_name, &env.git_email);
+    let label = git.out(["log", "-1", "--format=%s", tip]).and_then(|s| onto_label_of(&s, id)).unwrap_or_else(|| "the other side".into());
+    merge_into::resolution_notes(&git, id, member_tip, tip, &label)
+}
+
+pub fn onto_label_of(subject: &str, id: &str) -> Option<String> {
+    let rest = subject.strip_prefix(&format!("spira: {id}: resolve conflict with "))?;
+    rest.rsplit_once(" for round ").map(|(label, _)| label.to_string())
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::*;
+
+    #[test_id(ti33tv5)]
+    #[test]
+    fn the_other_sides_label_is_read_from_the_mender_merge_subject() {
+        assert_eq!(onto_label_of("spira: sp-1: resolve conflict with sp-2 for round b-9", "sp-1").as_deref(), Some("sp-2"));
+        assert_eq!(onto_label_of("something else", "sp-1"), None);
+    }
+}

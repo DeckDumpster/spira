@@ -748,6 +748,8 @@ pub trait Lc {
     /// `mending resolved`: the tip a conflict resolution moved `bead` to in `batch`, recorded as a
     /// mend of pass 0 so the round reads one kind of record for a moved member tip.
     fn record_resolution(&self, batch: &str, bead: &str, from: &str, to: &str, actor: &str) -> Result<(), (i32, String)>;
+    /// `mending hold`: opens pass 0's `merge:<bead>` row for a conflict the cut leaves to a mender.
+    fn hold_merge(&self, batch: &str, bead: &str, actor: &str) -> Result<(), (i32, String)>;
     /// `mending tips`: each bead's latest mended tip, absent when it was never mended.
     fn mend_tips(&self, batch: &str, beads: &[String]) -> Result<BTreeMap<String, String>, String>;
     /// `requeue-orphans --apply`: return every bead IN_DELIVERY that no open batch names, and

@@ -369,6 +369,9 @@ pub fn same_file_latecomers(
 pub enum MergeResult {
     Ok,
     Conflict,
+    /// The rules left the conflict unresolved: the member stays in the round at its certified tip,
+    /// out of the tree, until a mender resolves it into the round or it leaves.
+    Pending,
     /// The member's tip was already an ancestor of the round head before any merge was
     /// attempted — reset to an old base, or no commits of its own. `git merge` here would
     /// succeed as a no-op ("Already up to date"), which is indistinguishable from `Ok` by
@@ -434,7 +437,7 @@ pub fn combine(input: &CombineInput) -> Combined {
             continue;
         }
         match input.merges.get(&m.id) {
-            Some(MergeResult::Ok) => merged.push(m.clone()),
+            Some(MergeResult::Ok | MergeResult::Pending) => merged.push(m.clone()),
             Some(MergeResult::Empty) if stacked_into(input.pool, &m.id) => merged.push(m.clone()),
             Some(MergeResult::Empty) => set_aside.push(SetAside {
                 id: m.id.clone(),

@@ -84,6 +84,13 @@ pub fn run(
         ));
         return USAGE;
     }
+    let merge_of = mending::merge_member(suite);
+    if merge_of.is_some() && matches!(outcome, "environment" | "flaky") {
+        w.err(format!(
+            "queue {label}: {suite} is a member's merge conflict, which is neither environment nor flaky: mend it, return it, or say unsure"
+        ));
+        return USAGE;
+    }
     let by = if hand_by.is_empty() { actor(w) } else { hand_by.clone() };
     let send = |kind: serde_json::Value| {
         w.lc.mending_event(batch, pass, suite, &kind.to_string(), &by)
@@ -135,12 +142,15 @@ pub fn run(
                 ));
                 return USAGE;
             }
-            let named: Vec<String> = read_text(w, members)
-                .unwrap_or_default()
-                .split(',')
-                .map(|m| m.trim().to_string())
-                .filter(|m| !m.is_empty())
-                .collect();
+            let named: Vec<String> = match merge_of {
+                Some(id) => vec![id.to_string()],
+                None => read_text(w, members)
+                    .unwrap_or_default()
+                    .split(',')
+                    .map(|m| m.trim().to_string())
+                    .filter(|m| !m.is_empty())
+                    .collect(),
+            };
             let round: Vec<String> = kv.members().into_iter().map(|m| m.id).collect();
             let strangers: Vec<&String> = named.iter().filter(|m| !round.contains(m)).collect();
             if named.is_empty() || !strangers.is_empty() {
@@ -300,6 +310,18 @@ fn mended(
                 return FAIL;
             }
         };
+        if let Some(id) = mending::merge_member(suite) {
+            if id != bead {
+                return giveup(&format!("{suite} is {id}'s merge conflict; a mend of it moves {id} alone, not {bead}"));
+            }
+            match mending::resolution_refusal(&QueueSides { w, repo: path }, &current, tip) {
+                Ok(()) => {
+                    moves.push(format!("{bead}:{current}:{tip}"));
+                    continue;
+                }
+                Err(why) => return giveup(&why),
+            }
+        }
         let paths: Vec<String> = stat.iter().map(|(p, _, _)| p.clone()).collect();
         for (p, a, d) in stat {
             let e = changes.entry(p).or_default();
@@ -404,6 +426,26 @@ fn mended(
             ));
             FAIL
         }
+    }
+}
+
+struct QueueSides<'a, 'w> {
+    w: &'a World<'w>,
+    repo: &'a Path,
+}
+
+impl mending::Sides for QueueSides<'_, '_> {
+    fn merge_parent(&self, tip: &str) -> Option<String> {
+        self.w.git.rev_parse(self.repo, &format!("{tip}^2"))
+    }
+    fn fork(&self, a: &str, b: &str) -> Option<String> {
+        self.w.git.merge_base(self.repo, a, b)
+    }
+    fn changed(&self, from: &str, to: &str) -> Result<Vec<String>, String> {
+        self.w.git.numstat(self.repo, from, to).map(|s| s.into_iter().map(|(p, _, _)| p).collect())
+    }
+    fn text(&self, rev: &str, path: &str) -> String {
+        self.w.git.file_at(self.repo, rev, path).unwrap_or_default()
     }
 }
 

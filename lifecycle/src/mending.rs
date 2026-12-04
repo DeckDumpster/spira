@@ -351,6 +351,76 @@ pub struct MendFacts {
     pub hand: Option<HandFix>,
 }
 
+/// The suite of a member's merge conflict at the cut, `merge:<id>`: a pass-0 row that is the member's.
+pub const MERGE_SUITE: &str = "merge:";
+
+pub fn merge_suite(id: &str) -> String {
+    format!("{MERGE_SUITE}{id}")
+}
+
+pub fn merge_member(suite: &str) -> Option<&str> {
+    suite.strip_prefix(MERGE_SUITE)
+}
+
+/// Non-blank lines `side` has that `base` lacks and `result` lacks too.
+pub fn dropped_lines(base: &str, side: &str, result: &str) -> Vec<String> {
+    let known: std::collections::HashSet<&str> = base.lines().collect();
+    let kept: std::collections::HashSet<&str> = result.lines().collect();
+    let mut seen = std::collections::HashSet::new();
+    side.lines()
+        .filter(|l| !l.trim().is_empty() && !known.contains(l) && !kept.contains(l))
+        .filter(|l| seen.insert(*l))
+        .map(String::from)
+        .collect()
+}
+
+/// One file both sides of a merge changed, as it stood at the merge base, on each side and in
+/// the resolution.
+pub struct Resolved<'a> {
+    pub path: &'a str,
+    pub base: &'a str,
+    pub member: &'a str,
+    pub onto: &'a str,
+    pub result: &'a str,
+}
+
+/// What a merge resolution is checked against: the repository, however the caller reaches it.
+pub trait Sides {
+    /// The second parent of `tip`; None when it is not a merge.
+    fn merge_parent(&self, tip: &str) -> Option<String>;
+    fn fork(&self, a: &str, b: &str) -> Option<String>;
+    /// The paths that differ between `from` and `to`.
+    fn changed(&self, from: &str, to: &str) -> Result<Vec<String>, String>;
+    fn text(&self, rev: &str, path: &str) -> String;
+}
+
+/// Why the commit `tip` is not taken as the resolution of `member`'s conflict: not a merge of the
+/// other side into it, or it drops a line one side added to a file both changed.
+pub fn resolution_refusal(repo: &dyn Sides, member: &str, tip: &str) -> Result<(), String> {
+    let onto = repo.merge_parent(tip).ok_or_else(|| format!("{tip} is not a merge commit: resolve as a merge on the member's tip with the other side as second parent"))?;
+    let fork = repo.fork(member, &onto).ok_or_else(|| format!("{member} and {onto} share no history: nothing to resolve"))?;
+    let theirs = repo.changed(&fork, &onto)?;
+    let shared: Vec<String> = repo.changed(&fork, member)?.into_iter().filter(|p| theirs.contains(p)).collect();
+    let texts: Vec<[String; 4]> = shared.iter().map(|p| [repo.text(&fork, p), repo.text(member, p), repo.text(&onto, p), repo.text(tip, p)]).collect();
+    let files: Vec<Resolved> = shared.iter().zip(&texts).map(|(path, [base, member, onto, result])| Resolved { path, base, member, onto, result }).collect();
+    match resolution_drops(&files).first() {
+        Some(drop) => Err(drop.clone()),
+        None => Ok(()),
+    }
+}
+
+/// Every line a resolution drops that one side added, each quoted with its file and side.
+pub fn resolution_drops(files: &[Resolved]) -> Vec<String> {
+    files
+        .iter()
+        .flat_map(|f| {
+            [("the member", f.member), ("the other side", f.onto)]
+                .into_iter()
+                .flat_map(move |(side, text)| dropped_lines(f.base, text, f.result).into_iter().map(move |l| format!("{}: the resolution drops a line {side} added: {l}", f.path)))
+        })
+        .collect()
+}
+
 /// A hand mend of an unpicked failure must say why, what was run, and on which of the mended tips.
 pub fn hand_fix_refusal(facts: &MendFacts, mended_tips: &[&str]) -> Option<Refusal> {
     let mut reasons = Vec::new();
@@ -688,4 +758,43 @@ mod tests {
         let k: MendingEventKind = serde_json::from_str(r#"{"Return":{"at":3,"diagnosis":"d"}}"#).unwrap();
         assert_eq!(k, MendingEventKind::Return { at: 3, diagnosis: "d".into(), members: vec![] });
     }
+    #[test_id(tgzfflh)]
+    #[test]
+    fn a_resolution_that_drops_a_line_a_side_added_is_named_with_its_file_and_side() {
+        let keep = [Resolved { path: "a.rs", base: "x\n", member: "x\nm\n", onto: "x\no\n", result: "x\nm\no\n" }];
+        assert!(resolution_drops(&keep).is_empty(), "positive control: a resolution keeping both sides drops nothing");
+        let drop = [Resolved { path: "a.rs", base: "x\n", member: "x\nm\n", onto: "x\no\n", result: "x\no\n" }];
+        assert_eq!(resolution_drops(&drop), ["a.rs: the resolution drops a line the member added: m"]);
+    }
+
+    struct Repo {
+        files: Vec<(&'static str, &'static str, &'static str)>,
+    }
+
+    impl Sides for Repo {
+        fn merge_parent(&self, tip: &str) -> Option<String> {
+            (tip == "merge").then(|| "onto".to_string())
+        }
+        fn fork(&self, _: &str, _: &str) -> Option<String> {
+            Some("fork".into())
+        }
+        fn changed(&self, _: &str, to: &str) -> Result<Vec<String>, String> {
+            Ok(self.files.iter().filter(|(rev, _, _)| *rev == to).map(|(_, p, _)| p.to_string()).collect())
+        }
+        fn text(&self, rev: &str, path: &str) -> String {
+            self.files.iter().find(|(r, p, _)| *r == rev && *p == path).map(|(_, _, t)| t.to_string()).unwrap_or_default()
+        }
+    }
+
+    #[test_id(tvehhan)]
+    #[test]
+    fn a_resolution_is_refused_unless_it_is_a_merge_of_the_other_side_that_keeps_every_added_line() {
+        let repo = |result| Repo { files: vec![("fork", "a.rs", "x\n"), ("member", "a.rs", "x\nm\n"), ("onto", "a.rs", "x\no\n"), ("merge", "a.rs", result)] };
+        assert_eq!(resolution_refusal(&repo("x\nm\no\n"), "member", "merge"), Ok(()));
+        let lossy = resolution_refusal(&repo("x\no\n"), "member", "merge").unwrap_err();
+        assert!(lossy.contains("drops a line the member added: m"), "{lossy}");
+        let plain = resolution_refusal(&repo("x\nm\no\n"), "member", "plain").unwrap_err();
+        assert!(plain.contains("not a merge commit"), "{plain}");
+    }
+
 }

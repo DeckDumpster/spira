@@ -329,7 +329,7 @@ fn a_member_whose_insertion_conflicts_with_an_earlier_member_is_resolved_against
 
 #[test_id(tz2p6vd)]
 #[test]
-fn a_member_whose_body_edit_conflicts_with_the_base_stays_a_conflict_and_is_never_remembered() {
+fn a_member_whose_body_edit_conflicts_with_the_base_is_pending_for_a_mender_and_never_remembered() {
     let root = testkit::TempDir::new("cut-unresolved");
     let d = root.path().join("repo");
     init(&d);
@@ -344,6 +344,34 @@ fn a_member_whose_body_edit_conflicts_with_the_base_stays_a_conflict_and_is_neve
     let sorted = [member("sp-mine", &tip)];
     let (merges, _) = batcher_cut::resolution::merge_members(&env, &repo(&d), &wt, &sorted, &base_sha, "cut-1");
 
-    assert_eq!(merges["sp-mine"], batcher::core::MergeResult::Conflict);
+    assert_eq!(merges["sp-mine"], batcher::core::MergeResult::Pending);
     assert!(batcher_cut::resolution::remembered(&env, &repo(&d), "sp-mine", &tip).is_none());
+}
+
+#[test_id(tk20vux)]
+#[test]
+fn a_menders_merge_is_proved_per_file_both_sides_changed_against_each_side() {
+    let root = testkit::TempDir::new("cut-proof");
+    let d = root.path().join("repo");
+    init(&d);
+    fs::write(d.join("body.rs"), "a\nb\nc\n").unwrap();
+    fs::write(d.join("other.rs"), "x\n").unwrap();
+    commit(&d, "base");
+    let mine = branch(&d, "mine", &[("body.rs", "a\nmine\nc\n"), ("only-mine.rs", "m\n")]);
+    fs::write(d.join("body.rs"), "a\nlanded\nc\n").unwrap();
+    fs::write(d.join("other.rs"), "y\n").unwrap();
+    let onto = commit(&d, "landed");
+    testkit::git(&d, &["checkout", "-q", "--detach", &mine]);
+    fs::write(d.join("body.rs"), "a\nmine\nlanded\nc\n").unwrap();
+    testkit::git(&d, &["add", "-A"]);
+    let tree = testkit::git(&d, &["write-tree"]);
+    let subject = "spira: sp-mine: resolve conflict with sp-landed for round b-1";
+    let tip = testkit::git(&d, &["commit-tree", &tree, "-p", &mine, "-p", &onto, "-m", subject]);
+    let env = lifecycle_tests_env(root.path());
+
+    let notes = batcher_cut::resolution::mender_proof_notes(&env, &d, "sp-mine", &mine, &tip);
+
+    assert_eq!(notes.len(), 1, "only the file both sides changed is proved: {notes:?}");
+    assert!(notes[0].contains("resolved-conflict sp-mine body.rs") && notes[0].contains("against sp-landed:"), "{}", notes[0]);
+    assert!(notes[0].contains("+landed"), "the diff against the member's tip shows the other side's line: {}", notes[0]);
 }

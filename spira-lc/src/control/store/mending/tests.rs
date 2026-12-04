@@ -58,6 +58,10 @@ impl<B: Backend> Rig<B> {
         )
     }
 
+    fn row_state_at(&self, pass: u32, suite: &str) -> MendingState {
+        self.s.mending("b-1", pass, suite).unwrap().unwrap().row.state
+    }
+
     fn ok(&self, argv: &[&str]) -> String {
         let (rc, out) = self.lc(argv);
         assert_eq!(rc, 0, "{argv:?}: {out}");
@@ -423,4 +427,19 @@ fn a_resolution_is_a_pass_0_mend_the_round_reads_as_the_beads_tip_and_a_repeat_c
     assert_eq!(moves.len(), 1);
     assert_eq!((moves[0].pass, moves[0].suite.as_str()), (0, "merge:sp-a"));
     assert!(r.s.mending("b-1", 0, "merge:sp-a").unwrap().is_none(), "no failure row stands behind it");
+}
+
+#[test_id(tlgg15u)]
+#[test]
+fn a_merge_hold_opens_a_waiting_pass_0_row_a_mender_can_take_and_a_repeat_changes_nothing() {
+    let r = Rig::new();
+    r.suites();
+    let hold = || r.lc(&["mending", "hold", "b-1", "--bead", "sp-a", "--actor", "queue"]);
+    assert_eq!(hold(), (0, "HELD".into()));
+    assert_eq!(hold(), (0, "UNCHANGED".into()));
+    assert_eq!(r.row_state_at(0, "merge:sp-a"), MendingState::Waiting);
+    r.ok(&["mending", "pickup", "b-1", "--pass", "0", "--suite", "merge:sp-a", "--deadline-secs", "300", "--actor", "mender"]);
+    assert_eq!(r.row_state_at(0, "merge:sp-a"), MendingState::Mending);
+    let (rc, out) = r.lc(&["mending", "hold", "no-such-batch", "--bead", "sp-a", "--actor", "queue"]);
+    assert_ne!(rc, 0, "{out}");
 }

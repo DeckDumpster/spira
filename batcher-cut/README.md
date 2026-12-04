@@ -90,8 +90,11 @@ The round's own record belongs to `queue` and the lifecycle store.
 8. `cut_new_round` fetches the base, resets the round worktree and merges the members in order. A member
    that conflicts with the base or with an earlier member is resolved against that side by the shared
    resolver (`rebase_stale::merge_into`) and merged at its resolution, which later rebuilds of the round
-   tree merge too. A member whose conflict no rule resolves is sent to REWORK uncharged (`no-rebase`, hunks
-   quoted on the bead). A round with the same members and tips as a round already known red is not cut
+   tree merge too. A member whose conflict no rule resolves stays in the round at its
+   certified tip, out of the tree: `queue round open` opens its `merge:<id>` mending row, a mender is called on it,
+   and the round's first pass is held until the last such row settles or `SPIRA_BATCHER_MEND_DEADLINE_SECS` passes. A
+   mended member runs at its resolution tip; one the mender returns, is unsure of, or leaves open at the deadline is
+   sent to REWORK uncharged (`no-rebase`, hunks and diagnosis on the bead) before pass 1. A round with the same members and tips as a round already known red is not cut
    again.
 9. `queue round open` opens the round on the merged tree.
 

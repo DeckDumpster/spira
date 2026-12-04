@@ -752,6 +752,86 @@ pub(super) fn call_mender(
     }
 }
 
+/// Opens the member's `merge:<id>` row and files its mender bead, once: the marker is the bead's.
+fn hold_merge(w: &World, c: &Ctx, kv: &Kv, batch: &str, p: &Pending) {
+    let id = &p.member.id;
+    let suite = lifecycle::mending::merge_suite(id);
+    if let Err((rc, out)) = w.lc.hold_merge(batch, id, LC_ACTOR) {
+        w.err(format!("queue round open: WARNING — no merge row for {id} in {batch} (rc={rc}): {out}; the round waits on no mender for it"));
+        return;
+    }
+    let (Some(repo_path), false) = (c.r.path.as_ref(), c.r.name.is_empty()) else {
+        w.err(format!("queue round open: WARNING — no mender bead filed for {suite} of {batch}: the repo has no path or no name"));
+        return;
+    };
+    let marker = mender_marker(&rounds_dir(c), batch, 0, &suite);
+    if marker.exists() {
+        return;
+    }
+    let landed = landed_beads(w, repo_path, &p.member.tip, &p.onto);
+    let hunks: Vec<_> = p.files.iter().map(|f| serde_json::json!({"path": f.path, "reason": f.reason, "quoted": f.quoted})).collect();
+    let note = rebase_stale::merge_into::unresolved_note(id, &p.label, &p.files);
+    let spec = serde_json::json!({
+        "batch": batch,
+        "pass": 0,
+        "suite": suite,
+        "repo": repo_path.display().to_string(),
+        "base": kv.get("base").unwrap_or(""),
+        "output": note,
+        "members": [{"bead": id, "tip": p.member.tip}],
+        "merge": {"bead": id, "onto": p.onto, "onto_label": p.label, "onto_beads": landed, "hunks": hunks},
+    });
+    let spec_path = spec_file(&rounds_dir(c), batch, 0, &suite);
+    if let Err(e) = write_atomic(&spec_path, &spec.to_string()) {
+        w.err(format!("queue round open: WARNING — no mender bead filed for {suite} of {batch}: the spec could not be written: {e}"));
+        return;
+    }
+    let body = format!(
+        "{id} conflicts with {label} in round {batch} ({repo}) and no mechanical rule resolves it: resolve it as a merge commit on spira/{id} with {onto} as second parent.\n\nspec: {spec}\nBatch: {batch}\nPass: 0\nSuite: {suite}\nThe round holds its first pass until you settle this row or its deadline passes. Record your outcome with `queue round mended|return|unsure {batch} {suite}`.\n\n{note}\n",
+        label = p.label,
+        repo = c.r.name,
+        onto = p.onto,
+        spec = spec_path.display(),
+    );
+    let mut labels = String::new();
+    if let Some(scope) = w.env.config("SPIRA_SCOPE_LABEL").ok().filter(|l| !l.is_empty()) {
+        labels.push_str(&scope);
+        labels.push(',');
+    }
+    labels.push_str(&c.s.verdict.mender_label);
+    labels.push_str(&format!(",repo:{}", c.r.name));
+    let title = format!("mend {id}'s merge conflict with {} in round {batch}", p.label);
+    match w.lib.create_bug(&actor(w), &title, "1", &labels, &body) {
+        Ok(bead) => {
+            w.lc.create_bead_in(&bead, &c.r.name);
+            let _ = write_atomic(&marker, &format!("{bead}\n"));
+            w.out(format!("queue round open: mender bead {bead} filed for {suite} of {batch}"));
+        }
+        Err(not_filed) => {
+            if let NotFiled::Refused(why) = &not_filed {
+                report_refused_filing(w, c, &title, &labels, why);
+            }
+            w.err(format!("queue round open: WARNING — the mender bead for {suite} of {batch} could not be filed; the row waits out its deadline"));
+        }
+    }
+}
+
+/// The beads whose commits `onto` carries beyond `tip`: each subject word the lifecycle knows as a bead.
+fn landed_beads(w: &World, repo: &Path, tip: &str, onto: &str) -> Vec<String> {
+    let Some(fork) = w.git.merge_base(repo, tip, onto) else {
+        return vec![];
+    };
+    let mut found: Vec<String> = Vec::new();
+    for commit in w.git.log_range(repo, &format!("{fork}..{onto}")).unwrap_or_default().iter().take(50) {
+        for word in commit.subject.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '-')) {
+            if word.contains('-') && word.len() <= 40 && !found.iter().any(|f| f == word) && w.lc.bead_state(word).is_some() {
+                found.push(word.to_string());
+            }
+        }
+    }
+    found
+}
+
 const REPO_CONFIG_REFUSALS: [&str; 2] = [
     "declares no ci_entry",
     "IMAGE-ABSENT",
@@ -1676,10 +1756,6 @@ pub(super) fn merge_member(w: &World, c: &Ctx, wt: &Path, id: &str, tip: &str) -
     )
 }
 
-fn unresolved_paths(files: &[rebase_stale::resolve::ConflictFile]) -> String {
-    rebase_stale::merge_into::unresolved_paths(files)
-}
-
 pub(super) enum Resolution {
     Resolved { tip: String, files: Vec<rebase_stale::merge_into::FileProof> },
     Unresolved(Vec<rebase_stale::resolve::ConflictFile>),
@@ -1718,6 +1794,15 @@ pub(super) struct Resolved {
     pub tip: String,
     pub label: String,
     pub files: Vec<rebase_stale::merge_into::FileProof>,
+}
+
+/// A member whose conflict the rules left: it stays in the round at its certified tip, out of the
+/// tree, until the `merge:<id>` row's mender settles.
+pub(super) struct Pending {
+    pub member: Member,
+    pub onto: String,
+    pub label: String,
+    pub files: Vec<rebase_stale::resolve::ConflictFile>,
 }
 
 pub(super) fn settle_resolution(w: &World, c: &Ctx, path: &Path, r: &Resolved) -> Result<(), String> {
@@ -1763,34 +1848,6 @@ pub(super) fn assemble(
     w.git
         .rev_parse(wt, "HEAD")
         .ok_or_else(|| "the round worktree has no HEAD".to_string())
-}
-
-/// A member that no longer merges onto the base goes back to REWORK on its own tip, so a
-/// builder claims it to rebase; left as it was, every later round would skip it again. The
-/// claim is made only after reading the row back in REWORK.
-pub(super) fn return_to_rework(w: &World, m: &Member) -> Result<(), String> {
-    let Some((state, version)) = w.lc.bead_state(&m.id) else {
-        return Err("no lifecycle row — not returned to rework".into());
-    };
-    let kind = format!(
-        "{{\"GateRed\":{{\"tip\":\"{}\",\"reason\":\"no-rebase\"}}}}",
-        m.tip
-    );
-    if let Err((rc, e)) =
-        w.lc.bead_event(&m.id, &state, version.trim(), LC_ACTOR, &kind)
-    {
-        return Err(format!(
-            "return to rework refused rc={rc}: {}",
-            one_line(&e)
-        ));
-    }
-    match w.lc.bead_state(&m.id) {
-        Some((now, _)) if now == "REWORK" => Ok(()),
-        Some((now, _)) => Err(format!(
-            "return to rework accepted but the bead is {now}, not REWORK"
-        )),
-        None => Err("return to rework accepted but the bead's row cannot be read back".into()),
-    }
 }
 
 const RED_TIPS: &str = "red-tips";
@@ -2248,6 +2305,7 @@ fn open_with_steps(
     let mut merged: Vec<Member> = Vec::new();
     let mut resolutions: Vec<Resolved> = Vec::new();
     let mut collided: Vec<(Member, String)> = Vec::new();
+    let mut pending: Vec<Pending> = Vec::new();
     for m in admitted {
         if !super::simple::lint_passed(w, label, &path, &m.tip, false) {
             skips.push(skip(
@@ -2291,24 +2349,10 @@ fn open_with_steps(
                     skips.push(skip(&m.id, "round-conflict", why.clone()));
                     collided.push((m, why));
                 }
-                Resolution::Unresolved(files) if base_paths.is_some() => {
-                    let paths = base_paths.as_ref().map_or_else(String::new, |p| if p.is_empty() { "unknown".to_string() } else { p.join(" ") });
-                    w.lib.comment(&m.id, &rebase_stale::merge_into::unresolved_note(&m.id, &onto_label, &files));
-                    skips.push(skip(
-                        &m.id,
-                        "base-conflict",
-                        match return_to_rework(w, &m) {
-                            Ok(()) => format!("{}: conflicts with base — returned to rework — paths: {paths}", m.id),
-                            Err(e) => format!("{}: conflicts with base ({e})", m.id),
-                        },
-                    ));
-                }
                 Resolution::Unresolved(files) => {
-                    let paths = unresolved_paths(&files);
                     w.lib.comment(&m.id, &rebase_stale::merge_into::unresolved_note(&m.id, &onto_label, &files));
-                    let why = format!("{}: conflicts with the round, and no mechanical rule resolves it — paths: {paths}", m.id);
-                    skips.push(skip(&m.id, "round-conflict", why.clone()));
-                    collided.push((m, why));
+                    pending.push(Pending { member: m.clone(), onto, label: onto_label, files });
+                    merged.push(m);
                 }
             }
         }
@@ -2434,6 +2478,9 @@ fn open_with_steps(
         if let Err((rc, out)) = w.lc.record_resolution(&batch, &r.id, &r.from, &r.tip, LC_ACTOR) {
             w.err(format!("queue {label}: spira-lc did not record {}'s resolution {} in {batch} (rc={rc}): {out}", r.id, r.tip));
         }
+    }
+    for p in &pending {
+        hold_merge(w, &c, &kv, &batch, p);
     }
     mark_running(&c, &batch);
     steps.lap("record");

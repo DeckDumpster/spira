@@ -44,6 +44,17 @@ builder can act on without starting blind. If you are not sure it is the member'
 `unsure`. An environment signature in the output is evidence, not a conclusion: a member's
 diff that touches what the suite exercises outranks it.
 
+## A `merge:` failure
+
+A suite named `merge:<id>` is a member's conflict with the base or an earlier member that the
+mechanical rules left: no suite ran. `pack` prints the hunks, both sides' diffs and both beads. Resolve it as a
+merge commit on the member's tip with `onto` as second parent, the subject
+`spira: <id>: resolve conflict with <onto-label> for round <batch>`, keeping every line either side
+added. `return` when the resolution turns on intent or a physical constraint
+(`law-conflicts-are-not-escalations`), citing the hunk as `<file>:<line>`. `environment` and `flaky`
+are refused for it, a resolution that drops a line a side added is returned, and the round holds its
+first pass until you settle or the deadline passes.
+
 ## Mending
 
 - Read the whole bead of the member before changing it: a mend that satisfies the failing line

@@ -262,6 +262,11 @@ pub trait RoundOps {
     ) -> Result<(), String> {
         self.eject(member, suites, true)
     }
+    /// Sends back a member whose merge conflict no mender resolved: it leaves before any pass,
+    /// uncharged, carrying the hunks and the diagnosis as the reason.
+    fn eject_unmerged(&mut self, member: &Member, why: &str) -> Result<(), String> {
+        self.eject_returned(member, &[], why)
+    }
     /// Ejects `member` on a filter's red, carrying the line that names it as the evidence.
     fn eject_on(
         &mut self,
@@ -363,6 +368,11 @@ pub trait RoundOps {
     /// Waits for every mender of this red pass and decides the next pass once. `None` when no
     /// mender owns the pass, which leaves the owners to be ejected as before.
     fn settle_mending(&mut self, _: &Decision, _: &[Member]) -> Option<Result<Mended, String>> {
+        None
+    }
+    /// Holds the round's first pass on its members' merge conflicts the mending rows own, and
+    /// decides who runs from how they settled. `None` when the cut left none to a mender.
+    fn settle_merges(&mut self, _: &[Member]) -> Option<Result<Mended, String>> {
         None
     }
     /// The settled RETURNED failures of the pass whose red is being attributed, which is not
@@ -2780,6 +2790,32 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
     if runner.abandoned() {
         return Ok(RoundEnd::Abandoned);
     }
+    if let Some(settled) = ops.settle_merges(&members) {
+        let m = settled?;
+        match m.next {
+            crate::mender::Next::Stop { page } => return Ok(RoundEnd::Blocked(page)),
+            crate::mender::Next::Pass { members: next, left, .. } => {
+                for l in &left {
+                    if let Some(member) = members.iter().find(|x| x.id == l.id) {
+                        if l.is_stacked_dependent(&members) {
+                            ops.eject(member, &[], false)
+                        } else {
+                            ops.eject_unmerged(member, &l.why)
+                        }
+                        .map_err(refused)?;
+                    }
+                }
+                if next.is_empty() {
+                    return Ok(RoundEnd::Emptied("round emptied by ejection".into()));
+                }
+                members = ops.rebuild(&next)?;
+                if members.is_empty() {
+                    return Ok(RoundEnd::Emptied("round emptied rebuilding the tree after the merge menders".into()));
+                }
+                runner.set_members(&members);
+            }
+        }
+    }
     let mut build_unnamed = false;
     if let Some(out) = runner.prior_build_output() {
         let image = buildattr::is_image_build_red(&out);
@@ -3995,6 +4031,10 @@ pub(crate) mod tests {
         pub adds: BTreeMap<String, Vec<String>>,
         /// The next pass the menders decide, once per red pass; empty means no mender owns it.
         pub menders: Vec<crate::mender::Next>,
+        /// The first pass the merge menders decide, once; empty means the cut left no conflict to a mender.
+        pub merge_menders: Vec<crate::mender::Next>,
+        pub unmerged: Vec<(String, String)>,
+        pub rebuilt_tips: Vec<Vec<(String, String)>>,
         pub diffs: Vec<MemberDiff>,
         pub config_changes: Vec<(Id, String)>,
         pub sequenced: Vec<(String, Vec<String>)>,
@@ -4099,6 +4139,8 @@ pub(crate) mod tests {
         fn rebuild(&mut self, survivors: &[Member]) -> Result<Vec<Member>, String> {
             self.rebuilt
                 .push(survivors.iter().map(|m| m.id.clone()).collect());
+            self.rebuilt_tips
+                .push(survivors.iter().map(|m| (m.id.clone(), m.tip.clone())).collect());
             Ok(if self.rebuilt_empty {
                 vec![]
             } else {
@@ -4197,6 +4239,16 @@ pub(crate) mod tests {
         }
         fn record(&mut self, iteration: u32, decision: &Decision) {
             self.recorded.push((iteration, decision.clone()));
+        }
+        fn eject_unmerged(&mut self, member: &Member, why: &str) -> Result<(), String> {
+            self.unmerged.push((member.id.clone(), why.to_string()));
+            self.eject(member, &[], true)
+        }
+        fn settle_merges(&mut self, _: &[Member]) -> Option<Result<Mended, String>> {
+            if self.merge_menders.is_empty() {
+                return None;
+            }
+            Some(Ok(Mended { next: self.merge_menders.remove(0), unattributed: vec![], suites: vec![] }))
         }
         fn settle_mending(&mut self, d: &Decision, _: &[Member]) -> Option<Result<Mended, String>> {
             if self.menders.is_empty() {
@@ -5987,6 +6039,48 @@ pub(crate) mod tests {
             (MainKind::Verify, vec!["test-03.sh".into()])
         );
         assert!(matches!(end, RoundEnd::Land { .. } | RoundEnd::Blocked(_)));
+    }
+
+    #[test_id(trr3rbb)]
+    #[test]
+    fn a_member_whose_conflict_a_mender_resolved_is_in_the_first_pass_at_its_resolution_tip() {
+        use crate::mender::Next;
+        let mut f = Fake::new(|_, _| false);
+        let resolved = Member { tip: "m1-resolved".into(), ..member("m1") };
+        let mut ops = Ops {
+            merge_menders: vec![Next::Pass { members: vec![resolved, member("m2"), member("m3")], left: vec![], retry: false }],
+            ..Ops::default()
+        };
+        let end = attribute_round(&mut f, &mut ops, &corpus(4), three(), Budget { slots: 8, maxpar: 2 }).unwrap();
+        assert_eq!(ops.rebuilt_tips[0], [("m1".to_string(), "m1-resolved".to_string()), ("m2".into(), "m2-tip".into()), ("m3".into(), "m3-tip".into())]);
+        assert!(ops.ejected.is_empty() && ops.unmerged.is_empty(), "nobody is sent back: {:?}", ops.ejected);
+        assert_eq!(f.main_kind[0].0, MainKind::Corpus, "the first pass is the corpus, run once the merge settled");
+        assert!(matches!(end, RoundEnd::Land { ref members, .. } if members.len() == 3), "{end:?}");
+    }
+
+    #[test_id(tz9uw3p)]
+    #[test]
+    fn a_member_whose_conflict_no_mender_resolved_leaves_before_the_first_pass_and_the_others_run() {
+        use crate::mender::{Left, Next};
+        let mut f = Fake::new(|_, _| false);
+        let mut ops = Ops {
+            merge_menders: vec![Next::Pass { members: vec![member("m2"), member("m3")], left: vec![Left { id: "m1".into(), why: "x.rs:4 turns on intent".into() }], retry: false }],
+            ..Ops::default()
+        };
+        let end = attribute_round(&mut f, &mut ops, &corpus(4), three(), Budget { slots: 8, maxpar: 2 }).unwrap();
+        assert_eq!(ops.unmerged, [("m1".to_string(), "x.rs:4 turns on intent".to_string())]);
+        assert!(ops.returned.is_empty(), "it is not a red pass's return");
+        assert!(matches!(end, RoundEnd::Land { ref members, .. } if members.len() == 2), "{end:?}");
+    }
+
+    #[test_id(tw1fho9)]
+    #[test]
+    fn a_round_with_no_merge_conflict_runs_its_first_pass_with_no_hold() {
+        let mut f = Fake::new(|_, _| false);
+        let mut ops = Ops::default();
+        let end = attribute_round(&mut f, &mut ops, &corpus(4), three(), Budget { slots: 8, maxpar: 2 }).unwrap();
+        assert!(ops.rebuilt.is_empty());
+        assert!(matches!(end, RoundEnd::Land { ref members, .. } if members.len() == 3), "{end:?}");
     }
 
     fn returned_failure(suite: &str, member: &str) -> crate::mender::Failure {

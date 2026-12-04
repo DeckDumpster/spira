@@ -282,6 +282,8 @@ struct LiveOps<'a> {
     first_red: Option<u64>,
     key: String,
     batch: Option<&'a str>,
+    /// Members whose conflict a mender settles before the first pass; out of the tree until then.
+    pending: std::collections::BTreeSet<String>,
     prior: batcher::mender::Prior,
     send_back: Option<String>,
     mend_pass: std::cell::Cell<u32>,
@@ -290,7 +292,10 @@ struct LiveOps<'a> {
     red_kept: Option<PathBuf>,
 }
 
-const MEND_DEADLINE_SECS: i64 = 900;
+/// How long the round waits on its menders; the declared key, never a fallback.
+fn mend_deadline() -> Result<i64, String> {
+    cfg_parse::<i64>("SPIRA_BATCHER_MEND_DEADLINE_SECS")
+}
 
 fn batch_pass(env: &io::Env, batch: &str) -> Result<u32, String> {
     let shown = io::lcq_held(env, &["show-batch", batch])?;
@@ -333,10 +338,7 @@ impl LiveOps<'_> {
         use batcher::mender::{self, Outcome};
         let pass = batch_pass(self.env, batch)?;
         self.mend_pass.set(pass);
-        let deadline = std::env::var("SPIRA_BATCHER_MEND_DEADLINE_SECS")
-            .ok()
-            .and_then(|v| v.trim().parse().ok())
-            .unwrap_or(MEND_DEADLINE_SECS);
+        let deadline = mend_deadline()?;
         let mut lc = endpass::LcMenders {
             env: self.env,
             batch,
@@ -377,6 +379,31 @@ impl LiveOps<'_> {
 }
 
 impl LiveOps<'_> {
+    /// The first pass's hold: waits on the pass-0 merge rows and decides who runs, mended tips in.
+    fn hold_on_merges(&mut self, batch: &str, members: &[Member]) -> Result<drive::Mended, String> {
+        let mut lc = endpass::LcMenders { env: self.env, batch, pass: 0 };
+        let failures = match endpass::settle_merges(&mut lc, mend_deadline()?)? {
+            Some(failures) => failures,
+            None => endpass::unopened_merge_failures(&self.pending),
+        };
+        let owners = endpass::mended_owners(&failures);
+        let mut mended = BTreeMap::new();
+        if !owners.is_empty() {
+            let reply = io::lcq(self.env, &["mending", "tips", "--batch", batch, "--beads", &owners.join(",")])?;
+            mended = endpass::mended_tips(&reply, &owners, members)?;
+            for m in members {
+                if let Some(tip) = mended.get(&m.id) {
+                    for note in resolution::mender_proof_notes(self.env, self.wt, &m.id, &m.tip, tip) {
+                        let _ = io::bead_note(self.env, &m.id, &note);
+                    }
+                }
+            }
+        }
+        let head = io::head_of(self.wt)?;
+        let decision = batcher::mender::decide(&head, members, &mended, &failures, &batcher::mender::Prior::default());
+        Ok(drive::Mended { next: decision.next, unattributed: decision.unattributed, suites: failures.into_iter().map(|f| f.suite).collect() })
+    }
+
     fn read_returns(&self, batch: &str) -> Result<Vec<batcher::mender::Failure>, String> {
         let (pass, returned) = returned_from_listing(&io::lcq(self.env, &["mending", "list", "--batch", batch])?)?;
         if let Some(pass) = pass {
@@ -616,6 +643,21 @@ impl drive::RoundOps for LiveOps<'_> {
             }
         }
         Ok(())
+    }
+
+    fn settle_merges(&mut self, members: &[Member]) -> Option<Result<drive::Mended, String>> {
+        let batch = self.batch.filter(|_| !self.pending.is_empty())?;
+        let held = self.hold_on_merges(batch, members);
+        self.pending.clear();
+        Some(held)
+    }
+
+    fn eject_unmerged(&mut self, member: &Member, why: &str) -> Result<(), String> {
+        let batch = self.batch.ok_or_else(|| format!("{} has no round to leave", member.id))?;
+        let note = format!("{} leaves round {batch} before its first pass: no mender resolved its conflict, so it needs a rebase.\n{why}", member.id);
+        io::bead_note(self.env, &member.id, &note)?;
+        io::send_back_unmerged(self.env, &member.id, &member.tip)?;
+        io::round_eject_unmerged(self.env, self.repo, batch, &member.id, &note)
     }
 
     fn rebuild(&mut self, survivors: &[Member]) -> Result<Vec<Member>, String> {
@@ -897,8 +939,22 @@ fn merge_round(
     repo: &Repo,
     wt: &Path,
     start_sha: &str,
+    members: Vec<Member>,
+    own: &vm::RoundCommits,
+) -> Result<Vec<Member>, String> {
+    merge_round_keeping(env_, repo, wt, start_sha, members, own, &Default::default())
+}
+
+/// [`merge_round`] keeping `pending` members that do not merge: their conflict is a mender's, so
+/// they stay in the round out of the tree.
+fn merge_round_keeping(
+    env_: &Env,
+    repo: &Repo,
+    wt: &Path,
+    start_sha: &str,
     mut members: Vec<Member>,
     own: &vm::RoundCommits,
+    pending: &std::collections::BTreeSet<String>,
 ) -> Result<Vec<Member>, String> {
     io::worktree_reset(repo, wt, start_sha)?;
     let merges: BTreeMap<String, MergeResult> = members
@@ -909,7 +965,7 @@ fn merge_round(
     members.retain(|m| match merges.get(&m.id) {
         Some(MergeResult::Ok) => true,
         Some(MergeResult::Empty) => stacked_into(&before, &m.id),
-        _ => false,
+        _ => pending.contains(&m.id),
     });
     match io::fold_config_delta(env_, wt, &members) {
         Ok(sha) => own.borrow_mut().extend(sha),
@@ -1000,7 +1056,11 @@ fn stabilize_round(
     deny: &vm::DenySnapshot,
 ) -> Result<Stabilized, pace::CutError> {
     let own_commits = vm::RoundCommits::default();
-    let mut members = merge_round(env_, repo, wt, start_sha, starting, &own_commits)?;
+    let pending: std::collections::BTreeSet<String> = match batch {
+        Some(b) => endpass::pending_merges(&endpass::all_rows(env_, b)?),
+        None => Default::default(),
+    };
+    let mut members = merge_round_keeping(env_, repo, wt, start_sha, starting, &own_commits, &pending)?;
     if let Some(batch) = batch {
         let held: Vec<(String, String)> = members
             .iter()
@@ -1015,7 +1075,7 @@ fn stabilize_round(
                 }
             }
             members.retain(|m| !marked.iter().any(|(id, _)| *id == m.id));
-            members = merge_round(env_, repo, wt, start_sha, members, &own_commits)?;
+            members = merge_round_keeping(env_, repo, wt, start_sha, members, &own_commits, &pending)?;
         }
     }
     if members.is_empty() {
@@ -1098,6 +1158,7 @@ fn stabilize_round(
                 .collect::<Vec<_>>(),
         ),
         batch,
+        pending,
         prior: batcher::mender::Prior::default(),
         send_back: None,
         mend_pass: Default::default(),
@@ -2307,6 +2368,7 @@ impl<'a> judge::Edge for LiveEdge<'a> {
             first_red: None,
             key: batcher::core::round_key(&self.given),
             batch: o.batch.as_deref(),
+            pending: Default::default(),
             prior: batcher::mender::Prior::default(),
             send_back: None,
             mend_pass: Default::default(),
@@ -2622,6 +2684,21 @@ mod tests {
         assert_eq!(failed_attribution(false, "x".into()), Attribution::Blocked("x".into()));
     }
 
+    #[test_id(t5n2o6b)]
+    #[test]
+    fn the_mend_deadline_is_the_declared_value_and_a_missing_key_is_refused_by_name() {
+        let dir = testkit::TempDir::new("mend-deadline");
+        let missing = spira_config::process::fixture_toml_without(dir.path(), &[], "SPIRA_BATCHER_MEND_DEADLINE_SECS");
+        {
+            let _env = testkit::env(&[("SPIRA_TOML", missing.to_str()), ("SPIRA_BATCHER_MEND_DEADLINE_SECS", None)]);
+            let err = mend_deadline().expect_err("a missing key must refuse, not default to 900");
+            assert!(err.contains("SPIRA_BATCHER_MEND_DEADLINE_SECS"), "{err}");
+        }
+        let set = spira_config::process::fixture_toml(dir.path(), &[("SPIRA_BATCHER_MEND_DEADLINE_SECS", "77")]);
+        let _env = testkit::env(&[("SPIRA_TOML", set.to_str()), ("SPIRA_BATCHER_MEND_DEADLINE_SECS", None)]);
+        assert_eq!(spira_config::process::with_fresh(mend_deadline).unwrap(), Ok(77));
+    }
+
     #[test_id(tbm4avy)]
     #[test]
     fn a_return_on_the_previous_pass_is_read_while_the_current_pass_holds_only_a_waiting_row() {
@@ -2825,6 +2902,40 @@ mod tests {
         let done = edge.done.borrow();
         assert_eq!(done.ejected, ["sp-a"], "{line}");
         assert!(done.evidence[0].1.starts_with("error[E0063] at lc/src/a.rs:1: missing field `subject` "), "{:?}", done.evidence);
+    }
+
+    #[test_id(tso04v3)]
+    #[test]
+    fn a_member_that_does_not_merge_is_dropped_from_the_tree_unless_a_mender_holds_its_conflict() {
+        let root = testkit::TempDir::new("batcher-cut-pending");
+        let wt = root.path().join("wt");
+        let listed = wt.clone();
+        let _git = Fake::install(move |c| {
+            if c.program == "bash" {
+                return Some(Err("no lib.sh".into()));
+            }
+            Some(match c.args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+                ["worktree", "list", "--porcelain"] => Ok(format!("worktree {}\n", listed.display())),
+                ["worktree", "add", "-q", "--detach", at, "base"] => {
+                    std::fs::create_dir_all(Path::new(at).join(".git")).unwrap();
+                    Ok(String::new())
+                }
+                ["merge-base", "--is-ancestor", _, "HEAD"] => Err(String::new()),
+                ["merge", "--no-edit", "--no-ff", "-m", _, "sp-c-tip"] => Err("CONFLICT".into()),
+                ["rev-parse", "HEAD"] => Ok("head\n".into()),
+                _ => Ok(String::new()),
+            })
+        });
+        let members: Vec<Member> = ["sp-a", "sp-c"].iter().map(|id| judge::bare_member(id, &format!("{id}-tip"))).collect();
+        let env = io::lifecycle_tests_env(root.path());
+        let repo = Repo { name: "alpha".into(), path: root.path().join("repo"), base: "main".into(), forge: PathBuf::new(), land: Land::Local };
+        let ids = |kept: &[Member]| kept.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
+        let none = Default::default();
+        let dropped = merge_round_keeping(&env, &repo, &wt, "base", members.clone(), &Default::default(), &none).unwrap();
+        assert_eq!(ids(&dropped), ["sp-a"], "a conflict no mender holds leaves the tree's member list");
+        let pending = std::collections::BTreeSet::from(["sp-c".to_string()]);
+        let kept = merge_round_keeping(&env, &repo, &wt, "base", members, &Default::default(), &pending).unwrap();
+        assert_eq!(ids(&kept), ["sp-a", "sp-c"], "a pending member stays in the round, out of the tree");
     }
 
     #[test_id(tt91g2o)]

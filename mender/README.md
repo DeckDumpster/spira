@@ -41,6 +41,12 @@ MENDING and the session has until the deadline.
 changed, and scans the output for three fixed signatures of an environment fault:
 resource exhaustion (`EAGAIN`), a fixture server that never started, and a full disk.
 
+For a `merge:<id>` spec (a member's conflict at the cut, which carries a `merge` object: the member, the
+commit it merges as second parent, the other side's beads and the conflicted hunks) `pack` prints the
+hunks, the member's diff against the merge base, the other side's diff and both beads. `environment` and
+`flaky` are refused, a bare `return` names the member, and `mended` is returned unless the branch head is a
+merge of the other side that drops no line either side added.
+
 `outcome` is the only write that ends the row. It validates the answer, stamps the end of triage if
 `triaged` has not, records the diagnosis, and then sends the verdict. `environment`, `flaky` and `unsure` are terminal events
 carrying the diagnosis. `return` names the members at fault and requires the diagnosis to cite at least

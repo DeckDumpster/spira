@@ -131,6 +131,52 @@ pub fn wait<M: Menders>(m: &mut M, deadline_s: i64) -> Result<Vec<Failure>, Stri
         .collect())
 }
 
+/// Holds the round's first pass on its pass-0 merge rows: `None` when the cut left no member to
+/// a mender, else the settled outcomes once the last row settles or its deadline passes.
+pub fn settle_merges<M: Menders>(m: &mut M, deadline_s: i64) -> Result<Option<Vec<Failure>>, String> {
+    if m.rows()?.is_empty() {
+        return Ok(None);
+    }
+    wait(m, deadline_s).map(Some)
+}
+
+/// The members the cut left to a mender: those with a pass-0 merge row, in any state.
+/// What the hold decides from when `settle_merges` found no rows: every pending member is unsure.
+pub fn unopened_merge_failures(pending: &std::collections::BTreeSet<String>) -> Vec<Failure> {
+    pending
+        .iter()
+        .map(|id| Failure {
+            suite: batcher::mender::merge_suite(id),
+            outcome: Outcome::Unsure,
+            diagnosis: "no merge row was opened for this conflict, so no mender was called".into(),
+            members: vec![],
+        })
+        .collect()
+}
+
+/// The members whose merge row settled mended.
+pub fn mended_owners(failures: &[Failure]) -> Vec<String> {
+    failures
+        .iter()
+        .filter(|f| f.outcome == Outcome::Mended)
+        .filter_map(|f| batcher::mender::merge_member(&f.suite).map(String::from))
+        .collect()
+}
+
+/// The resolution tip of each of `members` in `owners`, from a `mending tips` reply.
+pub fn mended_tips(reply: &str, owners: &[String], members: &[batcher::core::Member]) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let tips: std::collections::BTreeMap<String, Option<String>> = serde_json::from_str(reply).map_err(|e| format!("mending tips: unparsed reply: {e}"))?;
+    Ok(members
+        .iter()
+        .filter(|m| owners.contains(&m.id))
+        .filter_map(|m| tips.get(&m.id).cloned().flatten().map(|t| (m.id.clone(), t)))
+        .collect())
+}
+
+pub fn pending_merges(rows: &[Row]) -> std::collections::BTreeSet<String> {
+    rows.iter().filter(|r| r.pass == 0).filter_map(|r| batcher::mender::merge_member(&r.suite).map(String::from)).collect()
+}
+
 /// The RETURNED rows that name at least one member and decide their suite, each with the pass it
 /// was returned on: per suite the newest settled row, whatever its pass, decides; a row still
 /// WAITING or MENDING hides none.
@@ -306,6 +352,74 @@ mod tests {
         let out = wait(&mut f, 300).unwrap();
         assert!((40..=42).contains(&f.slept), "slept {}", f.slept);
         assert_eq!(out[0].outcome, Outcome::Environment);
+    }
+
+    fn merge_row(id: &str, state: &str, deadline: Option<i64>) -> Row {
+        Row { pass: 0, ..row(&batcher::mender::merge_suite(id), state, deadline) }
+    }
+
+    #[test_id(ty6muwp)]
+    #[test]
+    fn pass_one_does_not_start_while_a_merge_row_is_open_and_starts_as_soon_as_the_last_settles() {
+        let mut f = fake(vec![
+            (0, vec![merge_row("sp-a", "MENDING", Some(1900)), merge_row("sp-b", "WAITING", None)]),
+            (1030, vec![merge_row("sp-a", "MENDED", Some(1900)), merge_row("sp-b", "WAITING", None)]),
+            (1070, vec![merge_row("sp-a", "MENDED", Some(1900)), merge_row("sp-b", "RETURNED", Some(1900))]),
+        ]);
+        let out = settle_merges(&mut f, 900).unwrap().expect("a row is held on");
+        assert!((70..=72).contains(&f.slept), "held {}s: the last row settled at 70s, not at its deadline", f.slept);
+        assert_eq!(f.swept, 0);
+        assert_eq!(out.iter().map(|x| (x.suite.as_str(), x.outcome)).collect::<Vec<_>>(), [("merge:sp-a", Outcome::Mended), ("merge:sp-b", Outcome::Returned)]);
+    }
+
+    #[test_id(tczhdmc)]
+    #[test]
+    fn a_pending_member_with_no_merge_row_is_unsure_and_only_mended_rows_name_owners() {
+        let pending: std::collections::BTreeSet<String> = ["sp-a".to_string()].into();
+        let none = unopened_merge_failures(&pending);
+        assert_eq!((none[0].suite.as_str(), none[0].outcome), ("merge:sp-a", Outcome::Unsure));
+        let mixed = vec![
+            Failure { suite: "merge:sp-a".into(), outcome: Outcome::Mended, diagnosis: String::new(), members: vec![] },
+            Failure { suite: "merge:sp-b".into(), outcome: Outcome::Returned, diagnosis: String::new(), members: vec![] },
+            Failure { suite: "unit".into(), outcome: Outcome::Mended, diagnosis: String::new(), members: vec![] },
+        ];
+        assert_eq!(mended_owners(&mixed), ["sp-a"]);
+    }
+
+    #[test_id(t4gkotf)]
+    #[test]
+    fn mended_tips_keep_only_owners_that_are_members_and_have_a_tip() {
+        let member = |id: &str| batcher::core::Member { id: id.into(), tip: "t".into(), title: String::new(), priority: None, express: false, base_fix: false, certified_at: 0, stack: Default::default(), blocked_by: vec![], provisional: false };
+        let owners = vec!["sp-a".to_string(), "sp-b".to_string(), "sp-c".to_string()];
+        let reply = r#"{"sp-a":"aaa","sp-b":null,"sp-z":"zzz"}"#;
+        let got = mended_tips(reply, &owners, &[member("sp-a"), member("sp-b")]).unwrap();
+        assert_eq!(got.into_iter().collect::<Vec<_>>(), [("sp-a".to_string(), "aaa".to_string())]);
+        assert!(mended_tips("nope", &owners, &[]).is_err());
+    }
+
+    #[test_id(tjyxrbs)]
+    #[test]
+    fn the_members_the_cut_left_to_a_mender_are_those_with_a_pass_zero_merge_row() {
+        let rows = [merge_row("sp-a", "MENDED", None), Row { pass: 1, ..row("merge:sp-late", "WAITING", None) }, Row { pass: 0, ..row("test-x.sh", "WAITING", None) }];
+        assert_eq!(pending_merges(&rows).into_iter().collect::<Vec<_>>(), ["sp-a"]);
+    }
+
+    #[test_id(tyyqkjg)]
+    #[test]
+    fn a_round_with_no_merge_row_is_not_held() {
+        let mut f = fake(vec![(0, vec![])]);
+        assert_eq!(settle_merges(&mut f, 900).unwrap(), None);
+        assert_eq!((f.slept, f.swept), (0, 0));
+    }
+
+    #[test_id(tn5flke)]
+    #[test]
+    fn a_merge_row_still_open_at_the_deadline_is_settled_unsure_and_the_hold_ends() {
+        let mut f = fake(vec![(0, vec![merge_row("sp-a", "WAITING", None)])]);
+        f.stuck = true;
+        let out = settle_merges(&mut f, 300).unwrap().unwrap();
+        assert!(f.t <= 1300, "held until {}", f.t);
+        assert_eq!(out[0].outcome, Outcome::Unsure);
     }
 
     #[test_id(t9n2tjf)]

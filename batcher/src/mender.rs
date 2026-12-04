@@ -70,6 +70,20 @@ pub struct Decision {
     pub unattributed: Vec<String>,
 }
 
+pub use lifecycle::mending::{merge_member, merge_suite};
+
+/// A merge row settles its member alone and means nothing as environment, flaky or unsure: any
+/// outcome but a mend sends the member back, naming it whatever the row listed.
+fn as_merge(f: &Failure) -> Failure {
+    let Some(id) = merge_member(&f.suite) else {
+        return f.clone();
+    };
+    match f.outcome {
+        Outcome::Mended => Failure { members: vec![id.to_string()], ..f.clone() },
+        _ => Failure { outcome: Outcome::Returned, members: vec![id.to_string()], ..f.clone() },
+    }
+}
+
 fn is_environment(o: Outcome) -> bool {
     matches!(o, Outcome::Environment | Outcome::Flaky)
 }
@@ -81,6 +95,8 @@ pub fn decide(
     failures: &[Failure],
     prior: &Prior,
 ) -> Decision {
+    let failures: Vec<Failure> = failures.iter().map(as_merge).collect();
+    let failures = failures.as_slice();
     if !failures.is_empty() && failures.iter().all(|f| is_environment(f.outcome)) {
         let next_prior = Prior {
             environment_head: Some(head.to_string()),
@@ -289,6 +305,52 @@ mod tests {
                 why: "t2 diagnosis".into()
             }]
         );
+    }
+
+    fn merge_failure(id: &str, outcome: Outcome) -> Failure {
+        Failure { suite: merge_suite(id), outcome, diagnosis: format!("{id} diagnosis"), members: vec![] }
+    }
+
+    #[test_id(tsyjucm)]
+    #[test]
+    fn a_merge_row_that_is_mended_puts_the_resolution_tip_in_and_nobody_leaves() {
+        let d = decide("h", &round(), &mended(&[("b", "b1")]), &[merge_failure("b", Outcome::Mended)], &Prior::default());
+        assert_eq!(tips(&d.next), all(&[("a", "a0"), ("b", "b1"), ("c", "c0")]));
+        assert!(left(&d.next).is_empty());
+    }
+
+    #[test_id(t9yzanc)]
+    #[test]
+    fn a_merge_row_returned_unsure_expired_or_environment_sends_its_member_back_with_the_diagnosis() {
+        for outcome in [Outcome::Returned, Outcome::Unsure, Outcome::Environment, Outcome::Flaky] {
+            let d = decide("h", &round(), &mended(&[]), &[merge_failure("b", outcome)], &Prior::default());
+            assert_eq!(tips(&d.next), all(&[("a", "a0"), ("c", "c0")]), "{outcome:?}");
+            let Next::Pass { left, retry, .. } = &d.next else { panic!("{outcome:?}") };
+            assert_eq!(left, &[Left { id: "b".into(), why: "b diagnosis".into() }], "{outcome:?}");
+            assert!(!retry, "{outcome:?}: a merge conflict is not retried as an environment fault");
+            assert!(d.prior.unsure.is_empty(), "{outcome:?}: no second strike is kept for a merge row");
+            assert!(d.unattributed.is_empty(), "{outcome:?}");
+        }
+    }
+
+    #[test_id(txqteb7)]
+    #[test]
+    fn a_merge_row_the_deadline_expired_names_its_member_though_the_row_listed_none() {
+        let expired = Failure { suite: merge_suite("c"), outcome: Outcome::Unsure, diagnosis: "no mender outcome by the last deadline (MENDING)".into(), members: vec![] };
+        let d = decide("h", &round(), &mended(&[]), &[expired], &Prior::default());
+        assert_eq!(left(&d.next), ["c"]);
+        assert!(d.unattributed.is_empty());
+    }
+
+    #[test_id(t2pogtq)]
+    #[test]
+    fn a_member_stacked_on_one_whose_merge_row_returned_leaves_with_it_and_the_rest_run() {
+        let mut r = round();
+        r[2].stack.insert("b".into(), "b0".into());
+        let d = decide("h", &r, &mended(&[("a", "a1")]), &[merge_failure("a", Outcome::Mended), merge_failure("b", Outcome::Returned)], &Prior::default());
+        assert_eq!(tips(&d.next), all(&[("a", "a1")]));
+        let Next::Pass { left, .. } = &d.next else { panic!() };
+        assert_eq!(left.iter().map(|l| (l.id.as_str(), l.is_stacked_dependent(&r))).collect::<Vec<_>>(), [("b", false), ("c", true)]);
     }
 
     #[test_id(t3bs6g0)]
