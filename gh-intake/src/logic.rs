@@ -2,7 +2,7 @@
 //! the sequence gh-intake.sh's bottom half did: resolve the repo, page GitHub's issues, triage each one, and check the post-condition.
 
 use crate::model::{association_trusted, comments_after, has_accept_label, last_accept_actor, last_close_commit, last_reopen, page_len, parse_issues_page, permission_grants_access, Comment, GhIssue, ReopenEvent};
-use crate::ports::{Bd, ExistingIssues, Http, Lifecycle, Mail, Repo, Seen, Stamp};
+use crate::ports::{Bd, ExistingIssues, Http, Lifecycle, PageHold, Mail, Repo, Seen, Stamp};
 use crate::store::{shown_labels, KnownRef};
 use lifecycle::bead::BeadState;
 use std::collections::HashMap;
@@ -576,15 +576,44 @@ pub enum Fetch {
 /// Every open issue of `slug` (pull requests dropped), paged 100 at a time up to 20 pages with
 /// a 30 s timeout per page, sorted by number.
 pub fn fetch_open_issues(http: &dyn Http, api: &str, slug: &str) -> Result<Vec<GhIssue>, Fetch> {
+    struct Nothing;
+    impl PageHold for Nothing {
+        fn held(&self, _: &str) -> Option<(String, Vec<u8>)> {
+            None
+        }
+        fn keep(&self, _: &str, _: &str, _: &[u8]) {}
+        fn drop_page(&self, _: &str) {}
+    }
+    fetch_open_issues_held(http, api, slug, &Nothing)
+}
+
+/// `fetch_open_issues`, each page asked for with the validator `held` has for its URL. A 304 is
+/// read as the body held beside that validator; a 200 replaces it, or drops it when GitHub named no ETag.
+pub fn fetch_open_issues_held(http: &dyn Http, api: &str, slug: &str, held: &dyn PageHold) -> Result<Vec<GhIssue>, Fetch> {
     let mut pages: Vec<Vec<u8>> = Vec::new();
     let mut page = 1u32;
     loop {
         let url = format!("{api}/repos/{slug}/issues?state=open&per_page=100&page={page}");
-        let (status, body) = http.get(&url, 30).map_err(|e| Fetch::Error(format!("could not reach {api} — no issues were read: {e}")))?;
-        if rate_limited(status, &body) {
-            return Err(Fetch::RateLimited);
-        }
+        let kept = held.held(&url);
+        let answer = http.get_validated(&url, 30, kept.as_ref().map(|(etag, _)| etag.as_str())).map_err(|e| Fetch::Error(format!("could not reach {api} — no issues were read: {e}")))?;
+        let (body, named) = if answer.status == 304 {
+            match kept {
+                Some((_, body)) => (body, None),
+                None => return Err(Fetch::Error(format!("{url}: 304 for a page nothing was held for"))),
+            }
+        } else {
+            if rate_limited(answer.status, &answer.body) {
+                return Err(Fetch::RateLimited);
+            }
+            (answer.body, answer.etag.filter(|_| answer.status == 200))
+        };
         let n = page_len(&body).map_err(Fetch::Error)?;
+        if answer.status != 304 {
+            match &named {
+                Some(etag) => held.keep(&url, etag, &body),
+                None => held.drop_page(&url),
+            }
+        }
         pages.push(body);
         if n < 100 {
             break;

@@ -6,7 +6,7 @@
 //!
 //! # Tick
 //!
-//! Every 15 min (`SPIRA_RUNTIME_INTAKE_GH_SECS`), single-flight; nothing else wakes it. While the
+//! Every 60 s (`SPIRA_RUNTIME_INTAKE_GH_SECS`), single-flight; nothing else wakes it. While the
 //! world is halted the snapshot carries `halted` and `decide` returns no effects (a per-task read
 //! standing in for the S14 halt gate).
 //!
@@ -14,7 +14,9 @@
 //!
 //! `intake.gh.observe` returns a [`Snapshot`]: the targets (`SPIRA_GH_INTAKE_REPO` plus every
 //! registered repo with a forge remote, its slug from the `spira-config` registry), the store's
-//! ingested refs (the `content` verb under S7), every open-issue page (at most 20, 30 s timeout),
+//! ingested refs (the `content` verb under S7), every open-issue page (at most 20, 30 s timeout,
+//! asked with the ETag of that URL's last 200; a 304 is decided as the body kept beside it, on disk under the run
+//! dir so a restart sends it too, and every answer is counted on `spira_gh_api_calls` as `intake.gh`),
 //! and the trust answers GitHub gave inside the probe (`spira:accept` actor, org membership,
 //! collaborator permission, the hidden-membership 404), so `decide` makes no calls. For a reopened
 //! issue it also reads the lifecycle row (`show`) of each bead carrying the ref and, once all are
@@ -920,36 +922,128 @@ pub fn run_observe(e: &Effects, _key: &str, s: &EffectSpec) -> Result<String, St
         return serde_json::to_string(&empty).map_err(|e| e.to_string());
     }
     let lc = spira_store::lc_call::LcClient::socket(&e.world.lc_socket);
-    let mut store: Vec<KnownRef> = vec![];
     let api = Some(get(cfg, "SPIRA_GH_INTAKE_API")).filter(|a| !a.is_empty()).unwrap_or(gh::GITHUB_API).to_string();
-    let http = gh_intake::real::RealHttp::from_broker();
-    let (mut pages, mut accept, mut hidden, mut reopens) = (BTreeMap::new(), Vec::<Accept>::new(), Vec::new(), Vec::new());
-    let (mut closed, mut lookups) = (vec![], Lookups::new(&now_secs));
-    for t in &targets {
-        match gh::fetch_open_issues(&http, &api, &t.slug) {
+    let http = Counted { inner: &gh_intake::real::RealHttp::from_broker(), caller: NAME };
+    let held = DiskPages(e.world.run_dir.join(PAGES_DIR));
+    let by_ref = |r: &str| gh_intake::real::by_ref_on(&lc, r);
+    let probed = probe(&targets, &http, &held, &api, &input, now, &now_secs, &by_ref, &gh_intake::real::RealLifecycle::over(lc.clone()));
+    crate::api_budget::flush(Some(get(cfg, "SPIRA_METRICS_ENDPOINT")).filter(|u| !u.is_empty()));
+    let Probed { pages, store, accept, hidden, reopens, closed } = probed?;
+    serde_json::to_string(&Snapshot { halted, targets, store, now, pages, accept, contributor_hidden: hidden, reopens, closed }).map_err(|e| e.to_string())
+}
+
+/// Where the last 200 answer of each open-issue page is kept, beside the run state, so a restart
+/// sends the validators it held.
+const PAGES_DIR: &str = "intake-gh-pages";
+
+/// One page's last 200: a file named for its URL, holding the validator and the body together.
+struct DiskPages(std::path::PathBuf);
+
+#[derive(Serialize, Deserialize)]
+struct HeldPage {
+    url: String,
+    etag: String,
+    body: String,
+}
+
+impl DiskPages {
+    fn file(&self, url: &str) -> std::path::PathBuf {
+        self.0.join(format!("{:016x}.json", fnv1a(url)))
+    }
+}
+
+impl gh_intake::ports::PageHold for DiskPages {
+    fn held(&self, url: &str) -> Option<(String, Vec<u8>)> {
+        let page: HeldPage = serde_json::from_slice(&std::fs::read(self.file(url)).ok()?).ok()?;
+        (page.url == url && !page.etag.is_empty()).then(|| (page.etag, page.body.into_bytes()))
+    }
+
+    fn keep(&self, url: &str, etag: &str, body: &[u8]) {
+        let Ok(body) = String::from_utf8(body.to_vec()) else { return self.drop_page(url) };
+        let file = self.file(url);
+        let tmp = file.with_extension("tmp");
+        let page = HeldPage { url: url.into(), etag: etag.into(), body };
+        let written = std::fs::create_dir_all(&self.0).and_then(|()| std::fs::write(&tmp, serde_json::to_vec(&page).unwrap_or_default())).and_then(|()| std::fs::rename(&tmp, &file));
+        if let Err(e) = written {
+            eprintln!("{NAME}: page validator for {url} not kept: {e}");
+            self.drop_page(url);
+        }
+    }
+
+    fn drop_page(&self, url: &str) {
+        let _ = std::fs::remove_file(self.file(url));
+    }
+}
+
+/// Counts every answer `inner` gives on `spira_gh_api_calls` under `caller`.
+struct Counted<'a> {
+    inner: &'a dyn gh_intake::ports::Http,
+    caller: &'a str,
+}
+
+impl Counted<'_> {
+    fn tally(&self, status: Option<u16>) {
+        crate::api_budget::count(self.caller, match status {
+            Some(304) => crate::api_budget::CACHED,
+            Some(200..=299) => crate::api_budget::FRESH,
+            _ => crate::api_budget::FAILED,
+        });
+    }
+}
+
+impl gh_intake::ports::Http for Counted<'_> {
+    fn get(&self, url: &str, timeout_secs: u64) -> Result<(u16, Vec<u8>), String> {
+        let got = self.inner.get(url, timeout_secs);
+        self.tally(got.as_ref().ok().map(|(status, _)| *status));
+        got
+    }
+
+    fn get_validated(&self, url: &str, timeout_secs: u64, etag: Option<&str>) -> Result<gh_intake::ports::Answer, String> {
+        let got = self.inner.get_validated(url, timeout_secs, etag);
+        self.tally(got.as_ref().ok().map(|a| a.status));
+        got
+    }
+}
+
+/// What the probe adds to the snapshot beyond the targets.
+#[derive(Default)]
+struct Probed {
+    pages: BTreeMap<String, Pages>,
+    store: Vec<KnownRef>,
+    accept: Vec<Accept>,
+    hidden: Vec<(String, String, bool)>,
+    reopens: Vec<Reopened>,
+    closed: Vec<Closed>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn probe(targets: &[Target], http: &dyn gh_intake::ports::Http, held: &dyn gh_intake::ports::PageHold, api: &str, input: &ObserveInput, now: u64, clock: &dyn Fn() -> u64, by_ref: &dyn Fn(&str) -> Result<Vec<gh_intake::store::KnownRef>, String>, lc: &dyn gh_intake::ports::Lifecycle) -> Result<Probed, String> {
+    let mut out = Probed::default();
+    let mut lookups = Lookups::new(clock);
+    for t in targets {
+        match gh::fetch_open_issues_held(http, api, &t.slug, held) {
             Err(gh::Fetch::RateLimited) => {
-                let reset = gh::rate_limit_reset(&http, &api).unwrap_or(0).max(0) as u64;
-                pages.insert(t.slug.clone(), Pages::RateLimited { reset });
+                let reset = gh::rate_limit_reset(http, api).unwrap_or(0).max(0) as u64;
+                out.pages.insert(t.slug.clone(), Pages::RateLimited { reset });
                 break;
             }
             Err(gh::Fetch::Error(err)) => {
-                pages.insert(t.slug.clone(), Pages::Error(err));
+                out.pages.insert(t.slug.clone(), Pages::Error(err));
             }
             Ok(issues) => {
                 if let Some(carried) = input.open.get(&t.slug) {
-                    closed.extend(closed_answers(&http, &api, &t.slug, carried, &issues, now, &mut lookups));
+                    out.closed.extend(closed_answers(http, api, &t.slug, carried, &issues, now, &mut lookups));
                 }
-                let by_ref = |r: &str| gh_intake::real::by_ref_on(&lc, r);
-                let read = read_slug(&http, &api, &t.slug, issues, &input, &by_ref, &gh_intake::real::RealLifecycle::over(lc.clone()))?;
-                store.extend(read.store);
-                accept.extend(read.accept);
-                hidden.extend(read.contributor_hidden);
-                reopens.extend(read.reopens);
-                pages.insert(t.slug.clone(), Pages::Issues(read.issues));
+                let read = read_slug(http, api, &t.slug, issues, input, by_ref, lc)?;
+                out.store.extend(read.store);
+                out.accept.extend(read.accept);
+                out.hidden.extend(read.contributor_hidden);
+                out.reopens.extend(read.reopens);
+                out.pages.insert(t.slug.clone(), Pages::Issues(read.issues));
             }
         }
     }
-    serde_json::to_string(&Snapshot { halted, targets, store, now, pages, accept, contributor_hidden: hidden, reopens, closed }).map_err(|e| e.to_string())
+    Ok(out)
 }
 
 /// How many departed issues one probe may still ask about: a count, and a time from the first.
@@ -2005,6 +2099,119 @@ mod tests {
         assert_eq!(keys.len(), parts.len());
         assert_eq!(published(&acts).iter().map(|p| p.as_object().unwrap().len()).sum::<usize>(), many.len());
     }
+
+    /// A GitHub whose one list page answers from a script and which records the validator each request carried.
+    struct Github {
+        script: std::cell::RefCell<std::collections::VecDeque<(u16, String, Option<&'static str>)>>,
+        sent: std::cell::RefCell<Vec<Option<String>>>,
+    }
+
+    impl Github {
+        fn answering(script: Vec<(u16, String, Option<&'static str>)>) -> Github {
+            Github { script: std::cell::RefCell::new(script.into()), sent: Default::default() }
+        }
+    }
+
+    impl Http for Github {
+        fn get(&self, url: &str, t: u64) -> Result<(u16, Vec<u8>), String> {
+            self.get_validated(url, t, None).map(|a| (a.status, a.body))
+        }
+
+        fn get_validated(&self, url: &str, _t: u64, etag: Option<&str>) -> Result<gh_intake::ports::Answer, String> {
+            assert_eq!(url, format!("{API}/repos/acme/widgets/issues?state=open&per_page=100&page=1"));
+            self.sent.borrow_mut().push(etag.map(str::to_string));
+            let (status, body, etag) = self.script.borrow_mut().pop_front().ok_or("unscripted request")?;
+            Ok(gh_intake::ports::Answer { status, body: body.into_bytes(), etag: etag.map(str::to_string) })
+        }
+    }
+
+    fn list(numbers: &[u64]) -> String {
+        let one = |n: &u64| format!(r#"{{"number":{n},"title":"t","body":"b","user":{{"login":"a","type":"User"}},"labels":[],"author_association":"OWNER"}}"#);
+        format!("[{}]", numbers.iter().map(one).collect::<Vec<_>>().join(","))
+    }
+
+    struct NoRow;
+    impl gh_intake::ports::Lifecycle for NoRow {
+        fn bead(&self, _: &str) -> Result<Option<gh_intake::ports::LcBead>, String> {
+            Ok(None)
+        }
+    }
+
+    /// One tick as the task runs it: the probe over `carry`'s inputs, then `decide`. Returns the
+    /// store lookups the probe made.
+    fn run_tick(carry: &Carry, github: &Github, held: &DiskPages, caller: &str) -> (Carry, Vec<EffectSpec>, usize) {
+        let targets = vec![Target { slug: "acme/widgets".into(), bead_repo: "r".into(), root_ok: true, existing_issues: Some(ExistingIssues::FromNow) }];
+        let input = ObserveInput { cfg: BTreeMap::new(), seen: carry.seen.clone(), untrusted: carry.untrusted.clone(), open: carry.open.clone() };
+        let lookups = std::cell::Cell::new(0);
+        let by_ref = |_: &str| {
+            lookups.set(lookups.get() + 1);
+            Ok(vec![])
+        };
+        let counted = Counted { inner: github, caller };
+        let p = probe(&targets, &counted, held, API, &input, 1_000, &|| 0, &by_ref, &NoRow).unwrap();
+        let snap = Snapshot { halted: false, targets, store: p.store, now: 1_000, pages: p.pages, accept: p.accept, contributor_hidden: p.hidden, reopens: p.reopens, closed: p.closed };
+        let (next, acts, _) = decide(carry, &snap);
+        (next, acts, lookups.get())
+    }
+
+    fn pages_in(d: &testkit::TempDir) -> DiskPages {
+        DiskPages(d.path().join(PAGES_DIR))
+    }
+
+    #[test_id(t3qbijp)]
+    #[test]
+    fn an_unchanged_list_answers_304_to_its_etag_and_costs_the_task_nothing_more() {
+        let dir = testkit::TempDir::new("intake-gh-304");
+        let held = pages_in(&dir);
+        let caller = "intake.gh";
+        let counted = |outcome| crate::api_budget::calls(caller, outcome);
+        let before = (counted(crate::api_budget::FRESH), counted(crate::api_budget::CACHED));
+        let github = Github::answering(vec![(200, list(&[7]), Some("\"v1\"")), (304, String::new(), None), (200, list(&[7, 8]), Some("\"v2\"")), (304, String::new(), None)]);
+
+        let (first, _, _) = run_tick(&Carry::default(), &github, &held, caller);
+        let (second, acts, lookups) = run_tick(&first, &github, &held, caller);
+
+        assert_eq!(*github.sent.borrow(), [None, Some("\"v1\"".to_string())]);
+        assert_eq!((lookups, kinds(&acts)), (0, Vec::<&str>::new()));
+        assert_eq!(second, first, "no state recorded");
+        assert_eq!((counted(crate::api_budget::FRESH) - before.0, counted(crate::api_budget::CACHED) - before.1), (1, 1));
+
+        let (third, acts, _) = run_tick(&second, &github, &held, caller);
+        assert!(kinds(&acts).contains(&FILE_WORK), "{:?}", kinds(&acts));
+        run_tick(&third, &github, &held, caller);
+        assert_eq!(github.sent.borrow()[3], Some("\"v2\"".to_string()));
+    }
+
+    #[test_id(tkd8s57)]
+    #[test]
+    fn a_restarted_task_sends_the_validator_it_held_and_decides_a_304_as_unchanged() {
+        let dir = testkit::TempDir::new("intake-gh-restart");
+        let before_restart = Github::answering(vec![(200, list(&[7]), Some("\"v1\"")), (200, list(&[7, 9]), Some("\"v9\""))]);
+        let (first, _, _) = run_tick(&Carry::default(), &before_restart, &pages_in(&dir), "intake.gh.restart-test");
+        let (carry, _, _) = run_tick(&first, &before_restart, &pages_in(&dir), "intake.gh.restart-test");
+        let carry = Carry { open: BTreeMap::from([("acme/widgets".to_string(), vec![7, 9])]), seen: BTreeMap::from([("acme/widgets".to_string(), vec![7, 9])]), ..carry };
+
+        let after = Github::answering(vec![(304, String::new(), None)]);
+        let (next, acts, lookups) = run_tick(&carry, &after, &pages_in(&dir), "intake.gh.restart-test");
+
+        assert_eq!(*after.sent.borrow(), [Some("\"v9\"".to_string())]);
+        assert_eq!((kinds(&acts), lookups), (Vec::<&str>::new(), 0));
+        assert_eq!(next.open, carry.open, "no CLOSED transition");
+    }
+
+    #[test_id(tgfm4ed)]
+    #[test]
+    fn a_validator_is_sent_only_while_its_body_is_held() {
+        let dir = testkit::TempDir::new("intake-gh-held");
+        let held = pages_in(&dir);
+        let github = Github::answering(vec![(200, list(&[7]), Some("\"v1\"")), (200, list(&[7]), None), (200, list(&[7]), None)]);
+        run_tick(&Carry::default(), &github, &held, "intake.gh.held-test");
+        std::fs::write(held.file(&format!("{API}/repos/acme/widgets/issues?state=open&per_page=100&page=1")), "{").unwrap();
+        run_tick(&Carry::default(), &github, &held, "intake.gh.held-test");
+        run_tick(&Carry::default(), &github, &held, "intake.gh.held-test");
+
+        assert_eq!(*github.sent.borrow(), [None, None, None], "an unreadable hold and an answer without an ETag are asked for plainly");
+    }
 }
 
 #[cfg(test)]
@@ -2331,4 +2538,5 @@ mod topic_tests {
         let text = &watch.published["r"].text;
         assert!(text.contains("github:o/r#9") && text.contains("does not meet the landing contract") && text.ends_with(exit), "{text}");
     }
+
 }
