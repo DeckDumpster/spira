@@ -278,14 +278,27 @@ pub fn list_live() -> Result<Vec<Row>, String> {
 
 /// The rows of the named beads (`spira-lc list --ids`); an id with no row is absent.
 pub fn list_ids_on(c: &LcClient, ids: &[String]) -> Result<Vec<Row>, String> {
+    list_ids_chunked(c, &[], ids)
+}
+
+fn list_ids_chunked(c: &LcClient, flags: &[&str], ids: &[String]) -> Result<Vec<Row>, String> {
     let mut rows = Vec::new();
     for chunk in ids.chunks(IDS_PER_CALL) {
-        match run_on(c, &["list", "--ids", &chunk.join(",")])? {
+        let joined = chunk.join(",");
+        let mut args = vec!["list"];
+        args.extend_from_slice(flags);
+        args.extend(["--ids", &joined]);
+        match run_on(c, &args)? {
             (0, out) => rows.extend(parse_rows(&out)?),
-            (rc, _) => return Err(format!("spira-lc list --ids exited {rc}")),
+            (rc, _) => return Err(format!("spira-lc {} exited {rc}", args.join(" "))),
         }
     }
     Ok(rows)
+}
+
+/// [`list_ids_on`] over `list --bare`: lifecycle columns only, no readiness read.
+pub fn list_bare_ids_on(c: &LcClient, ids: &[String]) -> Result<Vec<Row>, String> {
+    list_ids_chunked(c, &["--bare"], ids)
 }
 
 const IDS_PER_CALL: usize = 100;
