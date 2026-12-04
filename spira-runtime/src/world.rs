@@ -2615,13 +2615,27 @@ mod bounded_store_tests {
         std::thread::spawn(move || runtime::socket::answer(&listener, &|argv| Ok(if argv.iter().any(|a| a == "dwell") { r#"{"beads":[],"horizon":1,"last":{}}"#.to_string() } else { "[]".to_string() })));
         let sink = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let world = super::super::World { run_dir: t.path().into(), repo_map: t.path().join("map"), lc_socket: sock, metrics_endpoint: Some(sink.local_addr().unwrap().to_string()), observe_bound: Some((std::time::Instant::now(), Duration::from_millis(1000))), ..Default::default() };
-        let input = serde_json::json!({ "window_s": 3600, "certify_par": 2, "releases": rel, "release_repo": "spira" }).to_string();
+        let input = serde_json::json!({ "window_s": 3600, "certify_par": 2, "releases": rel, "release_repo": "spira", "asked_at_ms": 1 }).to_string();
         let snap: crate::tasks::e::watch_transitions::Snapshot = serde_json::from_str(&world.transitions_phased(&input, Arc::new(|_| {})).unwrap()).unwrap();
         assert!(snap.readable, "{}", snap.why);
 
         let (mut push, _) = sink.accept().unwrap();
+        let mut request = Vec::new();
         let mut buf = [0u8; 4096];
-        let _ = push.read(&mut buf).unwrap();
+        let sent = |r: &[u8]| {
+            let text = String::from_utf8_lossy(r);
+            let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+            let want = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").and_then(|n| n.trim().parse::<usize>().ok()));
+            want.is_some_and(|n| body.len() >= n)
+        };
+        while !sent(&request) {
+            let n = push.read(&mut buf).unwrap();
+            request.extend_from_slice(&buf[..n]);
+        }
+        let body = String::from_utf8_lossy(&request);
+        for gauge in ["spira_observe_phase_seconds_scheduler", "spira_observe_phase_seconds_before_start", "spira_observe_phase_seconds_outside_bound"] {
+            assert!(body.contains(gauge), "the push after the answer carries {gauge}");
+        }
         push.set_nonblocking(true).unwrap();
         let still_waiting = loop {
             match push.read(&mut buf) {
