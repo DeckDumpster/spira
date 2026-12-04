@@ -97,16 +97,16 @@ fn t5_a_duplicate_patch_is_superseded_by_the_open_round_member() {
     assert!(acts.iter().any(|a| a.effect == SUPERSEDE && a.key == "sp-a:superseded-by:sp-b"), "{acts:?}");
 }
 
-/// `sl:229-249`: a conflict sends back after its note and is never counted toward the cap.
-#[test_id(t1isows)]
+/// A conflict is not a finding: the candidate passes with its verdict kept and nothing is sent back.
+#[test_id(tbkod8z)]
 #[test]
-fn t5_a_conflict_is_noted_then_sent_back_and_not_counted() {
+fn t5_a_conflict_is_neither_noted_nor_sent_back_and_passes() {
     let mut s = busy();
     s.repos.get_mut("spira").unwrap().candidates.get_mut("sp-a").unwrap().conflicts = vec!["src/lib.rs".into()];
     let (carry, acts) = decide(&Carry::default(), &s);
-    let order: Vec<&str> = acts.iter().filter(|a| a.effect == NOTE || a.effect == SEND_BACK).map(|a| a.effect.as_str()).collect();
-    assert_eq!(order, [NOTE, SEND_BACK], "the note precedes the send-back");
-    assert_ne!(carry.beads.get("sp-a").map(|b| b.0), Some(Sifted::SentBack(1)), "a conflict is never counted");
+    assert!(acts.iter().all(|a| a.effect != NOTE && a.effect != SEND_BACK), "{acts:?}");
+    assert!(acts.iter().any(|a| a.effect == RECORD_PASS), "{acts:?}");
+    assert!(carry.sent.is_empty(), "{:?}", carry.sent);
 }
 
 /// A submission whose target names no outcome: sent back, and again at each tick until the cap.
@@ -181,81 +181,11 @@ fn asked(r: &TaskRig, effect: &str) -> Vec<String> {
     r.requested().iter().filter(|q| q.name == effect).map(|q| q.input.clone()).collect()
 }
 
-#[test_id(t2jv87n)]
+#[test_id(t099wvs)]
 #[test]
-fn a_certified_conflict_is_sent_back_once() {
+fn a_certified_conflict_is_never_sent_back() {
     let mut r = sending(certified_conflict(), Ok("sent sp-a back".into()));
-    let sends: Vec<_> = r.requested().iter().filter(|q| q.name == SEND_BACK).collect();
-    assert_eq!(sends.len(), 1);
-    assert_eq!(sends[0].key, "sp-a:t1:GateRed");
-    assert!(sends[0].input.contains("no-rebase"), "{}", sends[0].input);
-    let before = r.requested().len();
-    r.advance(CADENCE_MS).unwrap();
-    let later: Vec<String> = r.requested()[before..].iter().map(|q| q.name.clone()).filter(|n| [NOTE, SEND_BACK].contains(&n.as_str())).collect();
-    assert!(later.is_empty(), "{later:?}");
-}
-
-#[test_id(tpzkqgp)]
-#[test]
-fn a_send_back_the_store_refused_is_not_asked_again_on_the_same_base() {
-    let mut r = sending(certified_conflict(), Err("sp-a moved since screening (state CERTIFIED)".into()));
     r.advance(3 * CADENCE_MS).unwrap();
-    assert_eq!(asked(&r, SEND_BACK).len(), 1);
-    assert_eq!(asked(&r, NOTE).len(), 1);
-}
-
-#[test_id(tl6jnfh)]
-#[test]
-fn a_failed_evidence_note_holds_the_send_back_and_is_not_asked_again() {
-    let world = std::sync::Arc::new(std::sync::Mutex::new(certified_conflict()));
-    let mut r = TaskRig::new(1, registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&*world.lock().unwrap()).unwrap())).double(NOTE, |_| Err("store down".into()));
-    for e in EFFECTS.iter().filter(|e| ![OBSERVE, NOTE].contains(e)) {
-        r = r.double(e, |_| Ok("{}".into()));
-    }
-    r.tick(STREAM, EventKind::new(TICK, "")).unwrap();
-    r.advance(2 * CADENCE_MS).unwrap();
-    assert!(asked(&r, SEND_BACK).is_empty());
-    assert_eq!(asked(&r, NOTE).len(), 1);
-}
-
-#[test_id(t2y5v3b)]
-#[test]
-fn a_moved_base_is_attempted_again_after_a_failed_send_back() {
-    let world = std::sync::Arc::new(std::sync::Mutex::new(certified_conflict()));
-    let w = world.clone();
-    let mut r = TaskRig::new(1, registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&*w.lock().unwrap()).unwrap())).double(SEND_BACK, |_| Err("refused".into()));
-    for e in EFFECTS.iter().filter(|e| ![OBSERVE, SEND_BACK].contains(e)) {
-        r = r.double(e, |_| Ok("{}".into()));
-    }
-    r.tick(STREAM, EventKind::new(TICK, "")).unwrap();
-    again(&mut r, 1);
-    assert_eq!((asked(&r, NOTE).len(), asked(&r, SEND_BACK).len()), (1, 1));
-    world.lock().unwrap().repos.get_mut("spira").unwrap().candidates.get_mut("sp-a").unwrap().base = "b2".into();
-    again(&mut r, 1);
-    assert_eq!((asked(&r, NOTE).len(), asked(&r, SEND_BACK).len()), (2, 2));
-}
-
-#[test_id(t6kkiiq)]
-#[test]
-fn an_attempt_is_forgotten_once_its_bead_leaves_the_pool() {
-    let (carry, _) = decide(&Carry::default(), &certified_conflict());
-    assert!(carry.sent.contains_key("sp-a"));
-    let (carry, acts) = decide(&carry, &idle());
-    assert!(carry.sent.is_empty(), "{:?}", carry.sent);
-    assert!(acts.is_empty());
-}
-
-#[test_id(tfxhmh0)]
-#[test]
-fn a_send_back_lost_at_a_restart_is_not_recorded_as_refused() {
-    let mut r = TaskRig::new(1, registration()).unwrap().hanging(SEND_BACK).double(OBSERVE, |_| Ok(serde_json::to_string(&certified_conflict()).unwrap()));
-    for e in EFFECTS.iter().filter(|e| ![OBSERVE].contains(e)) {
-        r = r.double(e, |_| Ok("{}".into()));
-    }
-    r.tick(STREAM, EventKind::new(TICK, "")).unwrap();
-    assert_eq!(asked(&r, SEND_BACK).len(), 1, "{:?}", r.requested());
-    r.reopen(registration()).unwrap();
-    r.run_until_idle().unwrap();
-    let last = r.journaled().iter().rev().find(|e| e.kind.tag == STATE).map(|e| serde_json::from_str::<Carry>(&e.kind.body).unwrap()).expect("a carry");
-    assert_eq!(last.sent["sp-a"].outcome, Outcome::Pending, "{last:?}");
+    assert!(asked(&r, SEND_BACK).is_empty(), "{:?}", r.requested());
+    assert!(asked(&r, NOTE).is_empty(), "{:?}", r.requested());
 }

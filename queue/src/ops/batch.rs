@@ -972,6 +972,7 @@ pub fn open_batch(w: &World, a: &OpenArgs) -> i32 {
             None,
             &base_sha,
             &actor,
+            &[],
         );
     }
     let wt =
@@ -987,6 +988,7 @@ pub fn open_batch(w: &World, a: &OpenArgs) -> i32 {
         return FAIL;
     }
     let mut members: Vec<Member> = Vec::new();
+    let mut resolutions: Vec<super::round::Resolved> = Vec::new();
     for (id, tip) in admitted {
         if crate::ident::check("member", &id).is_err() || crate::ident::check("tip", &tip).is_err()
         {
@@ -1003,12 +1005,34 @@ pub fn open_batch(w: &World, a: &OpenArgs) -> i32 {
             members.push(Member { id, tip });
         } else {
             w.git.merge_abort(&wt);
-            let why = match w.git.base_conflict_paths(&path, &base_sha, &tip) {
-                Some(paths) if paths.is_empty() => "conflicts with base — paths: unknown".to_string(),
-                Some(paths) => format!("conflicts with base — paths: {}", paths.join(" ")),
-                None => "conflicts with batch".to_string(),
+            let base_paths = w.git.base_conflict_paths(&path, &base_sha, &tip);
+            let (onto, onto_label) = match base_paths {
+                Some(_) => (base_sha.clone(), base.clone()),
+                None => (w.git.rev_parse(&wt, "HEAD").unwrap_or_else(|| base_sha.clone()), "the batch".to_string()),
             };
-            skips.push(format!("{id}: {why}"));
+            let m = Member { id: id.clone(), tip: tip.clone() };
+            let resolution = super::round::resolve_member(w, &c, &path, &m, &onto, &onto_label, &name);
+            match resolution {
+                super::round::Resolution::Resolved { tip: resolved, files }
+                    if super::round::merge_member(w, &c, &wt, &id, &resolved) =>
+                {
+                    resolutions.push(super::round::Resolved { id: id.clone(), from: tip.clone(), tip: resolved, label: onto_label, files });
+                    members.push(m);
+                }
+                super::round::Resolution::Resolved { .. } => {
+                    w.git.merge_abort(&wt);
+                    skips.push(format!("{id}: conflicts with batch — its resolution does not merge into the batch"));
+                }
+                super::round::Resolution::Unresolved(files) => {
+                    w.lib.comment(&id, &rebase_stale::merge_into::unresolved_note(&id, &onto_label, &files));
+                    let why = match base_paths {
+                        Some(paths) if paths.is_empty() => "conflicts with base — paths: unknown".to_string(),
+                        Some(paths) => format!("conflicts with base — paths: {}", paths.join(" ")),
+                        None => "conflicts with batch".to_string(),
+                    };
+                    skips.push(format!("{id}: {why}"));
+                }
+            }
         }
     }
     for s in &skips {
@@ -1035,6 +1059,7 @@ pub fn open_batch(w: &World, a: &OpenArgs) -> i32 {
         Some(&wt),
         &base_sha,
         &actor,
+        &resolutions,
     )
 }
 
@@ -1052,6 +1077,7 @@ fn publish(
     wt: Option<&std::path::Path>,
     base_sha: &str,
     actor: &str,
+    resolutions: &[super::round::Resolved],
 ) -> i32 {
     let name = c.r.name.as_str();
     let drop_wt = || {
@@ -1203,6 +1229,16 @@ fn publish(
     let Ok((pr, arm)) = opened_pr else {
         return FAIL;
     };
+    for r in resolutions {
+        match super::round::settle_resolution(w, c, path, r) {
+            Ok(()) => {
+                if let Err((rc, out)) = w.lc.record_resolution(&lc_id, &r.id, &r.from, &r.tip, super::round::LC_ACTOR) {
+                    w.err(format!("queue open-batch: spira-lc did not record {}'s resolution {} in {lc_id} (rc={rc}): {out}", r.id, r.tip));
+                }
+            }
+            Err(e) => w.err(format!("queue open-batch: {}'s branch stays at {} — its resolution {} is in the batch head only: {e}", r.id, r.from, r.tip)),
+        }
+    }
     let _ = fs::remove_file(c.s.run.join(format!("queue-stuck-{name}")));
     landing_log(&c.s.run, &format!("QUEUE BATCH {opened} repo={name} members={} gate_seconds=0 verdict=green source=open-batch", members.len()));
     w.out(format!(

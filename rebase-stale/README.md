@@ -43,6 +43,14 @@ From the environment: `SPIRA_HOME` and `SPIRA_FORMAT_TIMEOUT` (300 seconds by de
 | `<run>/rebase-stale.target` | the build target for files that are regenerated |
 | the log named by `SPIRA_REBASE_STALE_LOG` | one line per run with its outcome |
 
+## Resolving into a round
+
+The library also serves a cut that must keep a conflicting member in its round. `merge_into::resolve_into`
+merges the onto side into the member's certified tip in a scratch worktree, applies the same rules, refuses
+a result that drops a line either side added, and commits one merge commit naming the bead; the tip stays an
+ancestor of the result. `move_branch` then moves `spira/<id>` by compare-and-swap after the holder check.
+`batcher-cut` and `queue` call it for local and forge rounds alike.
+
 ## How it works
 
 The main form resolves the repository and its landing ref and takes the branch `spira/<id>`. If the branch

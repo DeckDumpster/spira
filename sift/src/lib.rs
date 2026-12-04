@@ -1,6 +1,6 @@
 //! The screen runs on the proto-round (SUBMITTED and CERTIFIED beads), never inside a cut. A
 //! passing candidate has its pass recorded for its tip; a failing one is sent back (evidence note
-//! first, then the GateRed), superseded, or — once the cap is spent — held out and reported. A conflict is never capped or counted: the landing ref moves, so a rebased branch conflicts again and goes back to a builder each time. A
+//! first, then the GateRed), superseded, or — once the cap is spent — held out and reported. A conflict is not a finding: the verdict keeps it and the cut resolves it into the round. A
 //! candidate the screen cannot judge records nothing and stays unscreened.
 
 #[cfg(test)]
@@ -59,10 +59,6 @@ pub trait Store {
     fn record_send_back(&self, id: &str, tip: &str, reason: &str) -> Result<u32, String>;
     /// True the first time `(id, tip)` is reported as capped; records the `capped` event.
     fn first_cap_report(&self, id: &str, tip: &str) -> bool;
-    /// True the first time `(id, tip, base)` asks for a mechanical rebase; records the attempt.
-    fn first_rebase_attempt(&self, _id: &str, _tip: &str, _base: &str) -> bool {
-        true
-    }
 }
 
 pub trait Acts {
@@ -75,11 +71,6 @@ pub trait Acts {
     fn pass(&mut self, id: &str, tip: &str) -> Result<(), String>;
     /// Says what the screen did, for a caller that has a place to say it.
     fn tell(&mut self, _msg: &str) {}
-    /// Runs rebase-stale on `id`'s branch and returns its exit code: 0 rebased and re-certified,
-    /// 1 or 2 sent back by rebase-stale itself with the hunks or gate output quoted, 3 not attempted.
-    fn rebase(&mut self, _id: &str, _tip: &str) -> i32 {
-        3
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,10 +92,6 @@ pub struct Finding {
 impl Verdict {
     pub fn findings(&self, state_of: &dyn Fn(&str) -> Option<String>) -> Vec<Finding> {
         let mut out = Vec::new();
-        if let Some(files) = &self.conflict {
-            let shown = files.iter().take(10).cloned().collect::<Vec<_>>().join(", ");
-            out.push(Finding { reason: "no-rebase", text: format!("does not merge onto the landing ref: {shown}") });
-        }
         for other in &self.stacked {
             if state_of(other).as_deref() == Some("REWORK") {
                 out.push(Finding {
@@ -144,7 +131,7 @@ fn verdict(probe: &dyn Probe, store: &dyn Store, c: &Candidate, base: &str) -> R
 }
 
 /// A candidate the screen cannot judge passes, with the error in `errors`. A branch that does not
-/// merge onto the landing ref goes straight to REWORK: its builder rebases it.
+/// merge onto the landing ref passes: the cut resolves the conflict into the round.
 pub fn screen(probe: &dyn Probe, store: &dyn Store, acts: &mut dyn Acts, pool: &[Candidate], open_round: &[Candidate]) -> Outcome {
     let mut out = Outcome::default();
     let base = match probe.base() {
@@ -242,23 +229,8 @@ pub fn screen(probe: &dyn Probe, store: &dyn Store, acts: &mut dyn Acts, pool: &
             }
             continue;
         }
-        let conflict = v.conflict.is_some();
-        if conflict && findings.len() == 1 && store.first_rebase_attempt(&c.id, &c.tip, &base) {
-            match acts.rebase(&c.id, &c.tip) {
-                0 => {
-                    out.held.push(c.id.clone());
-                    acts.tell(&format!("SIFT rebased {} mechanically onto {base}", c.id));
-                    continue;
-                }
-                1 | 2 => {
-                    out.sent_back.push(c.id.clone());
-                    continue;
-                }
-                _ => {}
-            }
-        }
         let prior = store.send_backs(&c.id);
-        if !conflict && prior >= SEND_BACK_CAP {
+        if prior >= SEND_BACK_CAP {
             if store.first_cap_report(&c.id, &c.tip) {
                 acts.tell(&format!("SIFT REPEAT {}: red after {prior} send-backs, left in place and excluded from cuts — {}", c.id, findings[0].text));
             }
@@ -280,10 +252,8 @@ pub fn screen(probe: &dyn Probe, store: &dyn Store, acts: &mut dyn Acts, pool: &
                 if let Err(e) = acts.send_back(&c.id, &c.tip, &note) {
                     out.errors.push(format!("sift: {} send-back fact not recorded ({e})", c.id));
                 }
-                if !conflict {
-                    if let Err(e) = store.record_send_back(&c.id, &c.tip, findings[0].reason) {
-                        out.errors.push(format!("sift: {} send-back count not recorded ({e})", c.id));
-                    }
+                if let Err(e) = store.record_send_back(&c.id, &c.tip, findings[0].reason) {
+                    out.errors.push(format!("sift: {} send-back count not recorded ({e})", c.id));
                 }
                 acts.tell(&format!("SIFT sent {} to REWORK: {}", c.id, findings[0].text));
             }

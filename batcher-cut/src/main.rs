@@ -38,7 +38,7 @@ use batcher_cut::judge::{self, failed_attribution};
 #[cfg(test)]
 use batcher_cut::judge::{blocks_attribution, named_suites};
 use batcher_cut::opts::{parse, Opts};
-use batcher_cut::{endpass, gitport, io, pace, redtip, screen, vm};
+use batcher_cut::{endpass, gitport, io, pace, redtip, resolution, screen, vm};
 mod telemetry;
 
 use spira_otel::exit::ExitCode;
@@ -48,7 +48,7 @@ use std::path::{Path, PathBuf};
 
 use batcher::core::{
     combine, cut_event, ejected_event, should_cut, skipped_event, stack_sequencing, stacked_into,
-    stale_retry_due, topo_order, CombineInput, Ejection, Member, MergeResult, TriggerInputs,
+    topo_order, CombineInput, Ejection, Member, MergeResult, TriggerInputs,
     TriggerReason,
 };
 use io::{Env, Land, Repo};
@@ -233,49 +233,6 @@ fn cut(o: &Opts) -> Result<(), pace::CutError> {
         }
         None => cut_new_round(&env_, &repo, &pool, &reason),
     }
-}
-
-/// A member whose merge conflicted with `base_sha` itself (not just with the round's own
-/// accumulation) is handed to the rebase path — gated on `stale_retry_due` so a conflict
-/// recorded before the base last moved is not retried for the same fact. The batcher never
-/// reopens the bead or marks it RED: what the rebase path cannot settle stays CERTIFIED.
-fn handle_base_conflicts(
-    env_: &Env,
-    repo: &Repo,
-    sorted: &[Member],
-    merges: &BTreeMap<String, MergeResult>,
-    base_sha: &str,
-    base_moved_at: u64,
-) -> BTreeMap<String, Vec<String>> {
-    let mut deleted = BTreeMap::new();
-    for m in sorted {
-        let base_files = if merges.get(&m.id) == Some(&MergeResult::Conflict) {
-            io::base_conflict(repo, base_sha, &m.tip)
-        } else {
-            None
-        };
-        let Some(base_files) = base_files else {
-            io::conflict_streak_clear(env_, &m.id);
-            continue; // conflicts only with this round's own accumulation — left CERTIFIED, retried next pass
-        };
-        deleted.insert(m.id.clone(), io::deleted_suites(repo, &m.tip, base_sha));
-        if stale_retry_due(m.certified_at, base_moved_at) {
-            // The rebase path decides: it certifies, or reopens the bead itself with the hunk
-            // quoted. The batcher never reopens or marks RED on its own (batcher-parity).
-            io::conflict_streak_clear(env_, &m.id);
-            // Exit 1 (a real conflict) or 2 (red at the new tip): rebase-stale reopened the
-            // bead and returned it to a dwarf, so its certification goes too (sp-mve9i).
-            if matches!(io::rebase_stale(env_, &repo.name, &m.id), 1 | 2) {
-                io::lc_withdraw(env_, &m.id);
-            }
-        } else {
-            let rounds = io::conflict_streak_bump(env_, &m.id, &m.tip);
-            if rounds >= batcher::core::CONFLICT_EJECT_ROUNDS {
-                io::withdraw_for_conflict(env_, repo, &m.id, rounds, &base_files);
-            }
-        }
-    }
-    deleted
 }
 
 /// What a round looks like once it has a decision to land: the surviving members (a subset
@@ -1503,7 +1460,6 @@ fn cut_new_round_inner(
     let round_start = now();
     io::fetch_base(repo)?;
     let base_sha = io::resolve_base_sha(repo)?;
-    let base_moved_at = io::base_moved_at(env_, &repo.name, &base_sha);
 
     // Prerequisite-first (design stacked-dependents-2026-09-28 §3, "Order"): sorting
     // topologically before order_key's own express/priority/arrival keys is what keeps a
@@ -1519,12 +1475,8 @@ fn cut_new_round_inner(
         .join(format!(".batcher-{}", repo.name));
     io::worktree_reset(repo, &wt, &base_sha)?;
 
-    let mut merges = BTreeMap::new();
-    for m in &sorted {
-        merges.insert(m.id.clone(), io::merge_member(env_, &wt, &m.id, &m.tip));
-    }
-    let deleted = handle_base_conflicts(env_, repo, &sorted, &merges, &base_sha, base_moved_at);
-
+    let round = format!("cut-{round_start}");
+    let (merges, deleted) = resolution::merge_members(env_, repo, &wt, &sorted, &base_sha, &round);
     let winners: Vec<(String, String)> = sorted
         .iter()
         .filter(|m| merges.get(&m.id) == Some(&MergeResult::Ok))
