@@ -1027,6 +1027,13 @@ fn strand_observe(run: &std::path::Path, repos: &[std::path::PathBuf], now_s: i6
     held_for(&HELD, inputs.key(STRAND_HOLD_SECS).digest.to_string(), now_s, read)
 }
 
+/// The unit moves, and while a started dwarf settles the clock in tens of seconds: what the detectors that read units decide from.
+fn units_key() -> u64 {
+    let mut i = Inputs::bare();
+    i.units(10);
+    i.key(0).digest
+}
+
 /// `sentinel-pass.observe`: the content and lifecycle rows over `LcClient`, the plan pool's
 /// ready count from spira-claim in-process, the holders from hel, the landing leg from the
 /// unit manager, and the world and release gates.
@@ -1146,7 +1153,7 @@ pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
     let roots: Vec<std::path::PathBuf> = reg.iter().flat_map(|r| r.names().into_iter().filter_map(|n| r.root(&n))).map(std::path::PathBuf::from).collect();
     snap.strand = strand_observe(&run, &roots, now_s);
     // CHECK 6's watchtower detectors: each reads and files in one call, so they run here, unless held.
-    let moves = sentinel::tower::Moves { rows: store_view::shared().filter(|v| v.watching()).and_then(|v| v.claim_rev()), units: cockpit_collect::probes::inputs::units_count() };
+    let moves = sentinel::tower::Moves { rows: store_view::shared().filter(|v| v.watching()).and_then(|v| v.claim_rev()), units: units_key() };
     snap.tower = sentinel::tower::CHECKS.iter().map(|c| match sentinel::tower::observe(c, &e.tower, moves) {
         Ok(m) => m,
         Err(e) => format!("watchtower: {c} refused — {e}"),

@@ -60,6 +60,7 @@ pub const HOLD_SECS: i64 = 600;
 #[derive(Clone, Copy, Default)]
 pub struct Moves {
     pub rows: Option<u64>,
+    /// A digest of the unit moves and of the settle window after a dwarf starts.
     pub units: u64,
 }
 
@@ -367,6 +368,27 @@ mod tests {
     use super::*;
 
     // covers: UC-landing-merge-queue-12, UC-ops-detection-remediation-25
+    #[test_id(tqzr3m8)]
+    #[test]
+    fn a_watch_key_moves_with_each_input_it_names_and_with_none_it_does_not() {
+        let t = testkit::TempDir::new("tower-watch");
+        let file = t.join("log");
+        let rows = Watch { rows: true, files: vec![file.clone()], ..Watch::default() };
+        let units = Watch { units: true, ..Watch::default() };
+        let moved = |a: Moves, b: Moves, w: &Watch| w.moves_key(a) != w.moves_key(b);
+        let base = Moves { rows: Some(1), units: 1 };
+        assert!(moved(base, Moves { rows: Some(2), ..base }, &rows), "a row change moves a watch of rows");
+        assert!(!moved(base, Moves { units: 2, ..base }, &rows), "a unit move is not one a watch of rows decides from");
+        assert!(moved(base, Moves { units: 2, ..base }, &units));
+        assert!(!moved(base, Moves { rows: Some(2), ..base }, &units));
+        let before = rows.files_key();
+        std::fs::write(&file, "a line").unwrap();
+        assert_ne!(rows.files_key(), before, "a file written moves the key");
+        assert_eq!(rows.files_key(), rows.files_key());
+        assert_eq!(Watch::default().due(0).due_secs, 1);
+        assert_eq!(Watch::default().due(1_000_000).due_secs, HOLD_SECS);
+    }
+
     #[test_id(t6qc5v9)]
     #[test]
     fn a_halted_world_skips_every_check() {
