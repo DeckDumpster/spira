@@ -2156,8 +2156,8 @@ fn git_in(dir: &Path, args: &[&str]) -> String {
         .current_dir(dir)
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("HOME", dir)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"])
         .args(args)
         .output()
@@ -2172,13 +2172,16 @@ fn checkout_with_branches(dir: &Path, branches: &[(&str, &[&str])]) -> PathBuf {
     std::fs::create_dir_all(&root).unwrap();
     git_in(&root, &["init", "-q", "-b", "local/main"]);
     std::fs::write(root.join("README"), "base\n").unwrap();
+    let big: String = (0..400).map(|i| format!("line {i} of a file big enough that git packs its edits as deltas\n")).collect();
+    std::fs::write(root.join("big.txt"), big).unwrap();
     git_in(&root, &["add", "."]);
     git_in(&root, &["commit", "-q", "-m", "base"]);
     for (name, files) in branches {
         git_in(&root, &["checkout", "-q", "-b", name, "local/main"]);
         for file in *files {
             std::fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
-            std::fs::write(root.join(file), format!("{file}\n")).unwrap();
+            let edited = std::fs::read_to_string(root.join(file)).unwrap_or_default();
+            std::fs::write(root.join(file), format!("{edited}{file}\n")).unwrap();
         }
         git_in(&root, &["add", "."]);
         git_in(&root, &["commit", "-q", "-m", "work"]);
@@ -2234,11 +2237,11 @@ fn a_served_open_items_in_flight_lists_the_paths_a_branch_committed_in_plain_and
 #[test]
 fn a_served_row_whose_branch_does_not_resolve_says_so_and_the_other_row_still_lists_its_paths() {
     let Some(store) = Store::up() else { return };
-    let checkout = checkout_with_branches(&store.dir, &[("spira/sp-real", &["x.rs"])]);
+    let checkout = checkout_with_branches(&store.dir, &[("spira/sp-real", &["x.rs", "big.txt"])]);
     let (lc, _) = serving_in_flight(&store, "if2", Some(&checkout), &["spira/sp-real", "spira/sp-missing"]);
     let (rc, plain) = lc.settled(&["work", "-", "open-items", "--repo", "spira", "--in-flight", "--actor", "skuld"], None);
     assert_eq!(rc, 0, "{plain}");
-    assert!(plain.contains("Changed on spira/sp-real: x.rs"), "{plain}");
+    assert!(plain.contains("Changed on spira/sp-real: big.txt, x.rs"), "{plain}");
     assert!(plain.contains("Changed: cannot tell: spira/sp-missing does not resolve to a commit"), "{plain}");
     assert!(!plain.contains("starts no process"), "{plain}");
 }
