@@ -1,0 +1,125 @@
+//! A scripted systemd peer on a socket pair, for tests that drive the listener through the wire.
+
+use crate::dbus::{decode, message_len, Val, METHOD_RETURN};
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::sync::{Arc, Mutex};
+
+pub(crate) const P: &str = "/org/freedesktop/systemd1/unit/job_2dx_2eservice";
+pub(crate) const UNIT_IFACE: &str = "org.freedesktop.systemd1.Unit";
+
+/// What the peer answers: the state `ListUnits` reports for the unit (`None`: the manager has
+/// dropped it) and whether its properties say it has ended.
+pub(crate) struct Bus {
+    pub listed: Option<&'static str>,
+    pub props_ended: bool,
+    pub started_us: u64,
+    pub ended_us: u64,
+}
+
+pub(crate) fn pad(b: &mut Vec<u8>, n: usize) {
+    while !b.len().is_multiple_of(n) {
+        b.push(0);
+    }
+}
+pub(crate) fn u32_(b: &mut Vec<u8>, v: u32) {
+    pad(b, 4);
+    b.extend_from_slice(&v.to_le_bytes());
+}
+pub(crate) fn str_(b: &mut Vec<u8>, s: &str) {
+    u32_(b, s.len() as u32);
+    b.extend_from_slice(s.as_bytes());
+    b.push(0);
+}
+pub(crate) fn array(b: &mut Vec<u8>, elem_align: usize, fill: impl FnOnce(&mut Vec<u8>)) {
+    pad(b, 4);
+    let at = b.len();
+    u32_(b, 0);
+    pad(b, elem_align);
+    let start = b.len();
+    fill(b);
+    let n = (b.len() - start) as u32;
+    b[at..at + 4].copy_from_slice(&n.to_le_bytes());
+}
+pub(crate) fn entry(b: &mut Vec<u8>, key: &str, sig: &str, put: impl FnOnce(&mut Vec<u8>)) {
+    pad(b, 8);
+    str_(b, key);
+    b.push(sig.len() as u8);
+    b.extend_from_slice(sig.as_bytes());
+    b.push(0);
+    match sig {
+        "t" => pad(b, 8),
+        "ay" => pad(b, 1),
+        _ => {}
+    }
+    put(b);
+}
+pub(crate) fn reply(serial: u32, reply_serial: u32, sig: &str, body: &[u8]) -> Vec<u8> {
+    let mut f = vec![5, 1, b'u', 0];
+    f.extend_from_slice(&reply_serial.to_le_bytes());
+    pad(&mut f, 8);
+    f.extend_from_slice(&[8, 1, b'g', 0, sig.len() as u8]);
+    f.extend_from_slice(sig.as_bytes());
+    f.push(0);
+    let mut m = vec![b'l', METHOD_RETURN, 0, 1];
+    m.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    m.extend_from_slice(&serial.to_le_bytes());
+    m.extend_from_slice(&(f.len() as u32).to_le_bytes());
+    m.extend_from_slice(&f);
+    pad(&mut m, 8);
+    m.extend_from_slice(body);
+    m
+}
+pub(crate) fn list_units(b_: &Bus) -> Vec<u8> {
+    let mut b = Vec::new();
+    array(&mut b, 8, |b| {
+        let Some(state) = b_.listed else { return };
+        pad(b, 8);
+        for s in ["job-x.service", "d", "loaded", state, "running", ""] {
+            str_(b, s);
+        }
+        str_(b, P);
+        u32_(b, 0);
+        str_(b, "");
+        str_(b, "/");
+    });
+    b
+}
+pub(crate) fn unit_props(bus: &Bus) -> Vec<u8> {
+    let mut b = Vec::new();
+    array(&mut b, 8, |b| {
+        entry(b, "ActiveState", "s", |b| str_(b, if bus.props_ended { "inactive" } else { "active" }));
+        entry(b, "InvocationID", "ay", |b| array(b, 1, |b| b.extend_from_slice(&[7; 16])));
+        entry(b, "InactiveExitTimestamp", "t", |b| b.extend_from_slice(&bus.started_us.to_le_bytes()));
+        if bus.props_ended {
+            entry(b, "InactiveEnterTimestamp", "t", |b| b.extend_from_slice(&bus.ended_us.to_le_bytes()));
+        }
+    });
+    b
+}
+
+
+pub(crate) fn serve(mut b: UnixStream, bus: Arc<Mutex<Bus>>) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || loop {
+        let mut head = [0u8; 16];
+        if b.read_exact(&mut head).is_err() {
+            return;
+        }
+        let total = message_len(&head).unwrap().unwrap();
+        let mut rest = vec![0u8; total - 16];
+        b.read_exact(&mut rest).unwrap();
+        let m = decode(&[head.to_vec(), rest].concat()).unwrap();
+        let state = bus.lock().unwrap();
+        let r = match (m.member.as_deref(), m.body.first().and_then(Val::as_str)) {
+            (Some("ListUnits"), _) => reply(1, m.serial, "a(ssssssouso)", &list_units(&state)),
+            (_, Some(UNIT_IFACE)) if state.listed.is_some() || state.props_ended => reply(1, m.serial, "a{sv}", &unit_props(&state)),
+            _ => reply(1, m.serial, "a{sv}", &{
+                let mut e = Vec::new();
+                array(&mut e, 8, |_| {});
+                e
+            }),
+        };
+        drop(state);
+        b.write_all(&r).unwrap();
+    })
+}

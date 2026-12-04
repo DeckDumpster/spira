@@ -9,6 +9,9 @@ mod cli;
 pub mod dbus;
 pub mod watch;
 
+#[cfg(test)]
+mod fakebus;
+
 pub use cli::run_cli;
 
 use serde_json::Value;

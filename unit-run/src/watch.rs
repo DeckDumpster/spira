@@ -120,6 +120,17 @@ pub struct Tracker {
     open: BTreeMap<String, Props>,
     done: BTreeSet<String>,
     done_order: VecDeque<String>,
+    announced: BTreeSet<String>,
+    started: Vec<Started>,
+}
+
+/// A run seen going: stored before it ends, so a watcher that is down when it ends can still
+/// record it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Started {
+    pub invocation_id: String,
+    pub unit: String,
+    pub started_us: u64,
 }
 
 fn is_run(unit: &str) -> bool {
@@ -129,7 +140,7 @@ fn is_run(unit: &str) -> bool {
 impl Tracker {
     /// `since_us`: executions that ended before this are history, not events.
     pub fn new(since_us: u64) -> Tracker {
-        Tracker { since_us, open: BTreeMap::new(), done: BTreeSet::new(), done_order: VecDeque::new() }
+        Tracker { since_us, open: BTreeMap::new(), done: BTreeSet::new(), done_order: VecDeque::new(), announced: BTreeSet::new(), started: Vec::new() }
     }
 
     fn invocation(&self, path: &str) -> Option<String> {
@@ -138,6 +149,26 @@ impl Tracker {
 
     pub fn open_count(&self) -> usize {
         self.open.len()
+    }
+
+    /// Queues the start marker of the live run at `path`, once per invocation, when its
+    /// invocation and start time are known.
+    pub fn announce(&mut self, path: &str) {
+        let Some(unit) = unit_name(path) else { return };
+        let Some(p) = self.open.get(path).filter(|p| p.live) else { return };
+        let (Some(invocation_id), Some(started_us)) = (p.invocation.clone(), p.started_us) else { return };
+        if self.announced.insert(invocation_id.clone()) {
+            self.started.push(Started { invocation_id, unit, started_us });
+        }
+    }
+
+    pub fn take_started(&mut self) -> Vec<Started> {
+        std::mem::take(&mut self.started)
+    }
+
+    /// Invocations of the runs this tracker is waiting on.
+    pub fn live_invocations(&self) -> BTreeSet<String> {
+        self.open.values().filter(|p| p.live).filter_map(|p| p.invocation.clone()).collect()
     }
 
     /// A run found already going when the listener started: its later terminal signal records it.
@@ -204,22 +235,6 @@ impl Tracker {
     }
 }
 
-/// Whether the release root a process runs from is not the one `current` now
-/// names. A process pinned to the `current` link follows it, and an unreadable link is no reason to stop.
-fn superseded(started_under: Option<&str>, current: Option<&str>) -> bool {
-    let base = |p: &str| p.trim_end_matches('/').rsplit('/').next().unwrap_or(p).to_string();
-    match (started_under.map(base), current) {
-        (Some(s), Some(c)) => s != "current" && s != base(c),
-        _ => false,
-    }
-}
-
-/// A listener exits to be restarted when the store holds every row it has and it is on a
-/// superseded release. Runs still going are adopted by the next listener's `catch_up`.
-pub(crate) fn restart_now(backlog_flushed: bool, started_under: Option<&str>, current: Option<&str>) -> bool {
-    backlog_flushed && superseded(started_under, current)
-}
-
 #[allow(clippy::type_complexity)]
 fn properties_changed(m: &Msg) -> Option<(&str, String, Vec<(String, Val)>)> {
     if m.kind != SIGNAL || m.member.as_deref() != Some("PropertiesChanged") {
@@ -257,6 +272,34 @@ pub(crate) fn last_ended_us(rows: &[serde_json::Value]) -> Option<u64> {
         .map(|s| s.saturating_mul(1_000_000))
 }
 
+/// Records for runs stored as started that have no record and are not going now: the manager
+/// dropped them while nobody listened, so only their start is known and the end is the moment
+/// they were found gone.
+pub(crate) fn orphans(marks: &[serde_json::Value], recorded: &BTreeSet<String>, live: &BTreeSet<String>, now_us: u64) -> Vec<Record> {
+    let mut found = BTreeSet::new();
+    marks
+        .iter()
+        .filter_map(|m| {
+            let id = m.get("invocation_id")?.as_str()?;
+            let unit = m.get("unit")?.as_str()?;
+            let started_us = tsd::parse_ts(m.get("started_at")?.as_str()?)?.saturating_mul(1_000_000);
+            (!recorded.contains(id) && !live.contains(id) && found.insert(id.to_string())).then(|| Record {
+                invocation_id: id.into(),
+                unit: unit.into(),
+                started_us: Some(started_us),
+                ended_us: now_us.max(started_us),
+                result: "unknown".into(),
+                exit_code: None,
+                exit_status: None,
+                cpu_usec: None,
+                memory_peak: None,
+                io_read_bytes: None,
+                io_write_bytes: None,
+            })
+        })
+        .collect()
+}
+
 /// Records for the runs that ended since the tracker's `since_us` while nobody was listening,
 /// read from the manager's loaded units; runs still going are marked live, so their end is
 /// recorded when it signals. Call after `arm`, so a run ending during the catch-up is
@@ -277,6 +320,7 @@ pub(crate) fn catch_up(conn: &mut Conn, t: &mut Tracker, now_us: impl Fn() -> u6
             out.extend(t.finish(path, now_us()));
         } else {
             t.adopt(path);
+            t.announce(path);
         }
     }
     Ok(out)
@@ -307,7 +351,10 @@ pub(crate) fn step(conn: &mut Conn, t: &mut Tracker, now_us: impl Fn() -> u64, t
     let mut out = Vec::new();
     match t.apply(path, &iface, &changed, true) {
         Next::Nothing => {}
-        Next::Snapshot(p) => read_back(conn, t, &p),
+        Next::Snapshot(p) => {
+            read_back(conn, t, &p);
+            t.announce(&p);
+        }
         Next::Close(p) => {
             read_back(conn, t, &p);
             out.extend(t.finish(&p, now_us()));
@@ -408,27 +455,8 @@ mod tests {
 }
 
 #[cfg(test)]
-mod idle_tests {
+mod adopt_tests {
     use super::*;
-
-    #[test_id(tox2jf7)]
-    #[test]
-    fn a_listener_is_superseded_only_when_current_names_a_different_release() {
-        assert!(superseded(Some("r/spira-releases/aaa"), Some("bbb")));
-        assert!(!superseded(Some("r/spira-releases/bbb/"), Some("bbb")));
-        assert!(!superseded(Some("r/spira-releases/current"), Some("bbb")), "a unit pinned to the link follows it");
-        assert!(!superseded(Some("r/spira-releases/aaa"), None), "an unreadable link is not a reason to stop");
-        assert!(!superseded(None, Some("bbb")));
-    }
-
-    #[test_id(tlyabkq)]
-    #[test]
-    fn a_superseded_listener_restarts_once_its_rows_are_stored_whatever_is_running() {
-        let (old, cur) = (Some("r/aaa"), Some("bbb"));
-        assert!(restart_now(true, old, cur));
-        assert!(!restart_now(false, old, cur), "rows the store has not taken would be lost");
-        assert!(!restart_now(true, Some("r/bbb"), cur));
-    }
 
     #[test_id(taehauf)]
     #[test]
@@ -445,125 +473,24 @@ mod idle_tests {
 #[cfg(test)]
 mod adoption_tests {
     use super::*;
-    use crate::dbus::{decode, encode_signal, message_len, METHOD_RETURN};
-    use std::io::{Read, Write};
+    use crate::dbus::encode_signal;
+    use crate::fakebus::*;
+    use crate::fakebus::UNIT_IFACE;
+    use std::io::Write;
     use std::os::unix::net::UnixStream;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
-
-    const P: &str = "/org/freedesktop/systemd1/unit/job_2dx_2eservice";
-
-    fn pad(b: &mut Vec<u8>, n: usize) {
-        while !b.len().is_multiple_of(n) {
-            b.push(0);
-        }
-    }
-    fn u32_(b: &mut Vec<u8>, v: u32) {
-        pad(b, 4);
-        b.extend_from_slice(&v.to_le_bytes());
-    }
-    fn str_(b: &mut Vec<u8>, s: &str) {
-        u32_(b, s.len() as u32);
-        b.extend_from_slice(s.as_bytes());
-        b.push(0);
-    }
-    fn array(b: &mut Vec<u8>, elem_align: usize, fill: impl FnOnce(&mut Vec<u8>)) {
-        pad(b, 4);
-        let at = b.len();
-        u32_(b, 0);
-        pad(b, elem_align);
-        let start = b.len();
-        fill(b);
-        let n = (b.len() - start) as u32;
-        b[at..at + 4].copy_from_slice(&n.to_le_bytes());
-    }
-    fn entry(b: &mut Vec<u8>, key: &str, sig: &str, put: impl FnOnce(&mut Vec<u8>)) {
-        pad(b, 8);
-        str_(b, key);
-        b.push(sig.len() as u8);
-        b.extend_from_slice(sig.as_bytes());
-        b.push(0);
-        match sig {
-            "t" => pad(b, 8),
-            "ay" => pad(b, 1),
-            _ => {}
-        }
-        put(b);
-    }
-    fn reply(serial: u32, reply_serial: u32, sig: &str, body: &[u8]) -> Vec<u8> {
-        let mut f = vec![5, 1, b'u', 0];
-        f.extend_from_slice(&reply_serial.to_le_bytes());
-        pad(&mut f, 8);
-        f.extend_from_slice(&[8, 1, b'g', 0, sig.len() as u8]);
-        f.extend_from_slice(sig.as_bytes());
-        f.push(0);
-        let mut m = vec![b'l', METHOD_RETURN, 0, 1];
-        m.extend_from_slice(&(body.len() as u32).to_le_bytes());
-        m.extend_from_slice(&serial.to_le_bytes());
-        m.extend_from_slice(&(f.len() as u32).to_le_bytes());
-        m.extend_from_slice(&f);
-        pad(&mut m, 8);
-        m.extend_from_slice(body);
-        m
-    }
-    fn list_units() -> Vec<u8> {
-        let mut b = Vec::new();
-        array(&mut b, 8, |b| {
-            pad(b, 8);
-            for s in ["job-x.service", "d", "loaded", "active", "running", ""] {
-                str_(b, s);
-            }
-            str_(b, P);
-            u32_(b, 0);
-            str_(b, "");
-            str_(b, "/");
-        });
-        b
-    }
-    fn unit_props(ended: bool) -> Vec<u8> {
-        let mut b = Vec::new();
-        array(&mut b, 8, |b| {
-            entry(b, "ActiveState", "s", |b| str_(b, if ended { "inactive" } else { "active" }));
-            entry(b, "InvocationID", "ay", |b| array(b, 1, |b| b.extend_from_slice(&[7; 16])));
-            entry(b, "InactiveExitTimestamp", "t", |b| b.extend_from_slice(&1_000_000u64.to_le_bytes()));
-            if ended {
-                entry(b, "InactiveEnterTimestamp", "t", |b| b.extend_from_slice(&4_000_000u64.to_le_bytes()));
-            }
-        });
-        b
-    }
+    use std::sync::{Arc, Mutex};
 
     #[test_id(twu25qy)]
     #[test]
     fn a_unit_listed_active_is_recorded_once_when_its_inactive_signal_follows() {
-        let (a, mut b) = UnixStream::pair().unwrap();
+        let (a, b) = UnixStream::pair().unwrap();
         let mut signals = b.try_clone().unwrap();
-        let ended = Arc::new(AtomicBool::new(false));
-        let seen_ended = ended.clone();
-        let peer = std::thread::spawn(move || loop {
-            let mut head = [0u8; 16];
-            if b.read_exact(&mut head).is_err() {
-                return;
-            }
-            let total = message_len(&head).unwrap().unwrap();
-            let mut rest = vec![0u8; total - 16];
-            b.read_exact(&mut rest).unwrap();
-            let m = decode(&[head.to_vec(), rest].concat()).unwrap();
-            let r = match (m.member.as_deref(), m.body.first().and_then(Val::as_str)) {
-                (Some("ListUnits"), _) => reply(1, m.serial, "a(ssssssouso)", &list_units()),
-                (_, Some(UNIT_IFACE)) => reply(1, m.serial, "a{sv}", &unit_props(seen_ended.load(Ordering::SeqCst))),
-                _ => reply(1, m.serial, "a{sv}", &{
-                    let mut e = Vec::new();
-                    array(&mut e, 8, |_| {});
-                    e
-                }),
-            };
-            b.write_all(&r).unwrap();
-        });
+        let bus = Arc::new(Mutex::new(Bus { listed: Some("active"), props_ended: false, started_us: 1_000_000, ended_us: 4_000_000 }));
+        let peer = serve(b, bus.clone());
         let mut conn = Conn::over(a);
         let mut t = Tracker::new(0);
         assert!(catch_up(&mut conn, &mut t, || 9).unwrap().is_empty(), "a run still going is not yet a record");
-        ended.store(true, Ordering::SeqCst);
+        bus.lock().unwrap().props_ended = true;
         let mut body = Vec::new();
         str_(&mut body, UNIT_IFACE);
         array(&mut body, 8, |b| entry(b, "ActiveState", "s", |b| str_(b, "inactive")));
