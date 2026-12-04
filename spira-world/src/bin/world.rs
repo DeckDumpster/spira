@@ -1176,15 +1176,7 @@ fn main() {
             }
         }
         "scheduler-firings" => {
-            let (mut since, mut json, mut args) = (Some(600u64), false, rest.iter());
-            while let Some(a) = args.next() {
-                match a.as_str() {
-                    "--json" => json = true,
-                    "--since" => since = args.next().and_then(|v| v.parse().ok()).filter(|s| *s > 0),
-                    _ => since = None,
-                }
-            }
-            let Some(since) = since else {
+            let Some((since, json)) = scheduler::firings_args(rest) else {
                 eprintln!("{USAGE}");
                 std::process::exit(64);
             };

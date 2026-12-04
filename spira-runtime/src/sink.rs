@@ -24,8 +24,8 @@ const EFFECT_UNIT: &str = "effect";
 const SPENT_UNIT: &str = "offload.spent";
 const SPILL_UNIT: &str = "offload.spill";
 const SWEEP_FOUND_UNIT: &str = "wake.sweep_found";
-/// Metrics only, never logged: starts no effect record carries.
 const TASK_RUN_UNIT: &str = runtime::engine::RUN_UNIT;
+/// Metrics only, never logged: starts no effect record carries.
 const UNTALLIED_UNIT: &str = "children.untallied";
 
 pub struct OtlpSink {

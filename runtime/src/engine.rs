@@ -730,6 +730,7 @@ impl Engine {
 
     /// Receives `status()` at the end of every `run_until_idle`.
     pub fn with_status_board(mut self, board: Arc<StatusBoard>) -> Self {
+        board.begin_record(self.clock.now_ms());
         self.board = Some(board);
         self
     }
@@ -1070,7 +1071,7 @@ impl Engine {
         let now = self.clock.now_ms();
         if let Some(t) = self.ticking.get_mut(name).filter(|t| t.wake.period_ms.is_none()) {
             let delay = t.wake.delivery.delay_ms().unwrap_or(0);
-            t.arm(now, delay, RunCause::new(CauseKind::Event, "wake"));
+            t.arm(now, delay, RunCause::new(CauseKind::Event, ""));
         }
     }
 
@@ -2394,6 +2395,24 @@ mod tests {
     fn wake_of_dispatch(sink: &crate::wide::MemSink, kind: &str) -> Vec<String> {
         let want: Value = kind.into();
         sink.records().iter().filter(|r| r.get("unit") == Some(&"dispatch".into()) && r.get("event.kind") == Some(&want)).filter_map(|r| match r.get("wake") { Some(Value::Str(w)) => Some(w.clone()), _ => None }).collect()
+    }
+
+    #[test_id(tn7w4cg)]
+    #[test]
+    fn each_run_writes_one_task_run_record_naming_its_task_and_cause_kind() {
+        let clock = VirtualClock::new(0);
+        let sink = crate::wide::MemSink::new();
+        let regs = vec![Registration::new("waker", Waker(Default::default()))];
+        let mut e = Engine::open(MemJournal::new(), Arc::new(clock.clone()), regs, 1).unwrap().with_sink(sink.clone());
+        e.start("s", EventKind::new("boot", ""));
+        e.run_until_idle().unwrap();
+        let probe = e.pending_effects().into_iter().find(|p| p.spec.name == "look").expect("the boot tick asked a probe").key;
+        assert!(e.complete(&probe, Outcome::Succeeded(String::new())).unwrap());
+        e.run_until_idle().unwrap();
+        e.submit("ask-1", "s", EventKind::new("ask", "")).unwrap();
+        e.run_until_idle().unwrap();
+        let runs: Vec<(Value, Value)> = sink.records().iter().filter(|r| r.get("unit") == Some(&RUN_UNIT.into())).map(|r| (r["task"].clone(), r["cause"].clone())).collect();
+        assert_eq!(runs, vec![("waker".into(), "boot".into()), ("waker".into(), "event".into())], "the answer to the probe began no run of its own");
     }
 
     #[test_id(tf3lykx)]

@@ -248,6 +248,19 @@ pub fn raw(c: &dyn Control) -> (i32, String) {
     }
 }
 
+/// The window in seconds and whether to print JSON, from `scheduler-firings`'s named arguments: `--since SECS` (default 600, at least 1) and `--json`.
+pub fn firings_args(args: &[String]) -> Option<(u64, bool)> {
+    let (mut since, mut json, mut it) = (Some(600u64), false, args.iter());
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--json" => json = true,
+            "--since" => since = it.next().and_then(|v| v.parse().ok()).filter(|s| *s > 0),
+            _ => return None,
+        }
+    }
+    since.map(|s| (s, json))
+}
+
 /// `world scheduler-firings --since <secs>`: one line per task that ran, largest total first, then a total line; with `json` the scheduler's document as it sent it. Exit codes as [`report`]'s: [`RC_RUNNING`] answered, [`RC_UNANSWERED`] not.
 pub fn firings(c: &dyn Control, since_secs: u64, json: bool) -> (i32, Vec<String>) {
     let unanswered = |e: String| (RC_UNANSWERED, vec![format!("spira: scheduler UNKNOWN — {e}")]);
@@ -384,6 +397,17 @@ mod tests {
         let (rc, lines) = firings(&Socket(&none), 600, false);
         assert_eq!(rc, RC_UNANSWERED);
         assert!(lines[0].starts_with("spira: scheduler UNKNOWN"), "{lines:?}");
+    }
+
+    #[test_id(tq3y7ns)]
+    #[test]
+    fn firings_arguments_default_to_ten_minutes_and_refuse_what_is_not_named() {
+        let args = |a: &[&str]| firings_args(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(args(&[]), Some((600, false)));
+        assert_eq!(args(&["--since", "90", "--json"]), Some((90, true)));
+        for bad in [&["90"][..], &["--since"], &["--since", "soon"], &["--since", "0"], &["--window", "5"]] {
+            assert_eq!(args(bad), None, "{bad:?}");
+        }
     }
 
     struct Fake {

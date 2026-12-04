@@ -18,6 +18,10 @@ impl StatusBoard {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(f)
     }
 
+    pub(crate) fn begin_record(&self, at_ms: u64) {
+        self.1.lock().unwrap_or_else(|e| e.into_inner()).begin(at_ms);
+    }
+
     pub(crate) fn record_run(&self, at_ms: u64, task: &str, cause: &RunCause) {
         self.1.lock().unwrap_or_else(|e| e.into_inner()).record(at_ms, task, cause);
     }

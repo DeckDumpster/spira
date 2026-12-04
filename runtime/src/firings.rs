@@ -71,6 +71,11 @@ impl FiringLog {
         FiringLog { started: None, runs: BTreeMap::new() }
     }
 
+    /// Starts the span the record holds from `at_ms`, the engine's start.
+    pub fn begin(&mut self, at_ms: u64) {
+        self.started.get_or_insert(at_ms);
+    }
+
     pub fn record(&mut self, at_ms: u64, task: &str, cause: &RunCause) {
         self.started.get_or_insert(at_ms);
         let second = at_ms / 1000;
