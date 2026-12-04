@@ -2016,7 +2016,7 @@ fn observe_queue_lock_age(cfg: &Config) -> Vec<Check> {
         if !lock_path.exists() {
             continue;
         }
-        let file = match fs::OpenOptions::new().read(true).write(true).open(&lock_path) {
+        let file = match fs::File::open(&lock_path) {
             Ok(f) => f,
             Err(_) => continue,
         };
@@ -4619,6 +4619,34 @@ mod tests {
         cfg.log = d.join("log");
         perform(&cfg, &mut AlertedSinceMap::new(), vec![Act::CallWanted { key: "fleet:a".into() }]);
         assert!(fs::read_to_string(&cfg.log).unwrap().contains("reconciler: fleet:a → call.wanted needs the scheduler; not sent"));
+    }
+
+    /// The scheduler hears a file by its inotify close-after-write, which an open for write
+    /// raises though nothing was written.
+    #[test_id(twuryts)]
+    #[test]
+    fn the_queue_lock_age_check_of_an_idle_repo_never_opens_its_lock_for_writing() {
+        let d = scratch_dir("lock-age-idle");
+        fs::create_dir_all(d.join("collecting-tools")).unwrap();
+        let lock = d.join("collecting-tools/lock");
+        fs::write(&lock, "").unwrap();
+        let mut cfg = test_config();
+        cfg.queue_dir = d.path().to_path_buf();
+        // SAFETY: inotify on a directory this test owns; the descriptor is closed below.
+        let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK) };
+        assert!(fd >= 0);
+        let dir = std::ffi::CString::new(d.join("collecting-tools").to_str().unwrap()).unwrap();
+        assert!(unsafe { libc::inotify_add_watch(fd, dir.as_ptr(), libc::IN_CLOSE_WRITE) } >= 0);
+        let heard = |fd: i32| {
+            let mut buf = [0u8; 512];
+            unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) > 0 }
+        };
+        drop(fs::OpenOptions::new().write(true).open(&lock).unwrap());
+        assert!(heard(fd), "positive control: an open for write is heard");
+
+        assert!(observe_queue_lock_age(&cfg).is_empty(), "an unheld lock is no gap");
+        assert!(!heard(fd), "the age check opened an idle lock for writing");
+        unsafe { libc::close(fd) };
     }
 
     pub(super) fn test_config() -> Config {
