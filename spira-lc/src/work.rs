@@ -523,11 +523,15 @@ fn branch_refusal(bead_id: &str, tip: &str, stack_tips: &[String]) -> Option<(i3
 
 fn fetch_landing_ref(root: &std::path::Path, remote: &str, branch: &str) -> (i32, String) {
     let secs = spira_config::repo_admin::FORGE_FETCH_SECS.to_string();
-    let mut cmd = match crate::proc::bounded_for("git", &secs) {
-        Ok(c) => c,
-        Err(e) => return (1, e),
-    };
-    match cmd.arg("-C").arg(root).args(["fetch", "-q", "--no-write-fetch-head", remote, branch]).output() {
+    let run = state_store::phases::child("git", || {
+        crate::proc::bounded_for("git", &secs)
+            .map_err(std::io::Error::other)?
+            .arg("-C")
+            .arg(root)
+            .args(["fetch", "-q", "--no-write-fetch-head", remote, branch])
+            .output()
+    });
+    match run {
         Ok(out) if out.status.success() => (0, String::new()),
         Ok(out) => (out.status.code().unwrap_or(1), String::from_utf8_lossy(&out.stderr).into_owned()),
         Err(e) => (1, e.to_string()),
