@@ -83,6 +83,7 @@ struct Slow<'w> {
     filing: Filing<'w>,
     stall: std::time::Duration,
     shows: std::cell::Cell<usize>,
+    registries: std::cell::Cell<usize>,
 }
 
 impl crate::composed::Content for Slow<'_> {
@@ -106,6 +107,7 @@ impl crate::composed::Content for Slow<'_> {
         self.filing.ask_label()
     }
     fn registry(&self) -> spira_config::repos::Registry {
+        self.registries.set(self.registries.get() + 1);
         self.filing.registry()
     }
     fn guard_step_deadline(&self) -> Option<std::time::Duration> {
@@ -117,7 +119,7 @@ impl crate::composed::Content for Slow<'_> {
 #[test]
 fn a_guard_step_over_its_deadline_answers_cannot_tell_naming_the_step() {
     let w = World::new();
-    let slow = Slow { filing: Filing(&w, "sp-new"), stall: std::time::Duration::from_millis(60), shows: Default::default() };
+    let slow = Slow { filing: Filing(&w, "sp-new"), stall: std::time::Duration::from_millis(60), shows: Default::default(), registries: Default::default() };
     let ans = served_with(&w, &slow, &["content", "dep", "add", "sp-a", "sp-b"], "");
     assert_eq!(ans.code, spira_store::lc_call::CANNOT_TELL, "{ans:?}");
     assert_eq!(ans.stderr, "spira-lc content: cannot tell: show\n", "{ans:?}");
@@ -128,7 +130,16 @@ fn a_guard_step_over_its_deadline_answers_cannot_tell_naming_the_step() {
 #[test]
 fn one_request_reads_a_beads_show_row_once_for_every_guard_that_wants_it() {
     let w = World::new();
-    let slow = Slow { filing: Filing(&w, "sp-new"), stall: Default::default(), shows: Default::default() };
+    let slow = Slow { filing: Filing(&w, "sp-new"), stall: Default::default(), shows: Default::default(), registries: Default::default() };
     served_with(&w, &slow, &["content", "dep", "add", "sp-a", "sp-a"], "");
     assert_eq!(slow.shows.get(), 1);
+}
+
+#[test_id(tlhdm1e)]
+#[test]
+fn one_request_reads_the_repo_map_once_however_many_guards_ask_for_it() {
+    let w = World::new();
+    let slow = Slow { filing: Filing(&w, "sp-new"), stall: Default::default(), shows: Default::default(), registries: Default::default() };
+    served_with(&w, &slow, &CREATE, "## Build\nthe artifact, and where\n");
+    assert_eq!(slow.registries.get(), 1);
 }

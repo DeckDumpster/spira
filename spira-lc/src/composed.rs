@@ -138,7 +138,7 @@ impl Content for LiveContent {
         spira_config::repos::Registry::from_env(env, &home)
     }
     fn guard_step_deadline(&self) -> Option<std::time::Duration> {
-        crate::serve::pinned_deadlines().ok().map(|d| d.default / GUARD_STEPS_PER_REQUEST)
+        crate::serve::pinned_deadlines().ok().map(|d| step_deadline(d.default))
     }
     fn policy(&self) -> Result<bead::filing::Policy, String> {
         let contract = door_contract(spira_config::process::cfg("SPIRA_HOME_REPO")?, &crate::serve::pinned_deadlines()?);
@@ -295,19 +295,25 @@ pub fn run(argv: &[String], p: Ports<'_>) -> Answer {
     }
 }
 
-/// A request's guard steps share the request deadline: each gets a quarter of it.
+/// A request's guard steps share the request deadline: each gets a quarter of it, and the guard
+/// as a whole three quarters, so a step is not begun once the answer could no longer return in time.
 const GUARD_STEPS_PER_REQUEST: u32 = 4;
+
+fn step_deadline(request: std::time::Duration) -> std::time::Duration {
+    request / GUARD_STEPS_PER_REQUEST
+}
 
 /// Times each guard step against its own deadline. A step that overran is remembered by name, and
 /// every step after it is skipped, so the request answers "cannot tell: <step>" before its deadline.
 struct GuardSteps {
     limit: Option<std::time::Duration>,
+    began: std::time::Instant,
     tripped: std::cell::Cell<Option<&'static str>>,
 }
 
 impl GuardSteps {
     fn new(limit: Option<std::time::Duration>) -> Self {
-        GuardSteps { limit, tripped: Default::default() }
+        GuardSteps { limit, began: std::time::Instant::now(), tripped: Default::default() }
     }
 
     fn tripped(&self) -> Option<&'static str> {
@@ -319,6 +325,10 @@ impl GuardSteps {
             return skipped;
         }
         let began = std::time::Instant::now();
+        if self.limit.is_some_and(|l| began.duration_since(self.began) > l * (GUARD_STEPS_PER_REQUEST - 1)) {
+            self.tripped.set(Some(name));
+            return skipped;
+        }
         let out = f();
         if self.limit.is_some_and(|l| began.elapsed() > l) {
             self.tripped.set(Some(name));
@@ -395,6 +405,8 @@ pub fn client_request(argv: &[String], stdin: &mut dyn FnMut() -> Result<String,
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     #[test_id(tu686sd)]
     #[test]
     fn the_doors_contract_check_realises_nothing_and_is_bounded_at_the_pinned_request_deadline() {
@@ -446,5 +458,21 @@ mod tests {
         for argv in [v(&["content", "note", "sp-a", "text"]), v(&["content", "label", "add", "sp-a", "x"]), v(&["content", "show", "sp-a"])] {
             assert_eq!(client_request(&argv, &mut never).1, None, "{argv:?}");
         }
+    }
+
+    #[test_id(tsbgecd)]
+    #[test]
+    fn the_guard_steps_of_one_request_share_three_quarters_of_its_deadline() {
+        assert_eq!(super::step_deadline(Duration::from_millis(2000)), Duration::from_millis(500));
+        let steps = super::GuardSteps::new(Some(Duration::from_millis(10)));
+        let mut ran = 0;
+        for _ in 0..8 {
+            steps.step("show", (), || {
+                ran += 1;
+                std::thread::sleep(Duration::from_millis(9)); // clock-safe: the budget under test is a real elapsed time
+            });
+        }
+        assert!(ran < 8, "steps kept starting past the guard's budget");
+        assert_eq!(steps.tripped(), Some("show"));
     }
 }
