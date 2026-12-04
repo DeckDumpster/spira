@@ -6,7 +6,7 @@ fn main() {
         Ok(text) => println!("{text}"),
         Err(e) => {
             eprintln!("{e}");
-            std::process::exit(2);
+            std::process::exit(1);
         }
     }
 }

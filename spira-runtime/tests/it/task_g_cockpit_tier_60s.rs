@@ -229,7 +229,7 @@ fn a_changed_age_count_or_note_or_a_new_key_publishes_journalled() {
     let base = || age_rows("1800000000", "1800000100");
     let edit = |k: &str, v: &str| -> Vec<(&'static str, String)> { base().into_iter().map(|(rk, rv)| if rk == k { (rk, v.to_string()) } else { (rk, rv) }).collect() };
     let mut added = base();
-    added.push(("SP_STRAND_GHOST", "1".into()));
+    added.push(("SP_REPO_UNMAPPED", "1".into()));
     let cases = [edit("SP_AWAITING_AGE", "1800000060"), edit("SP_RATELIM_AGE", "1800000200"), edit("SP_POISON", "2"), edit("SP_STRAND_OTHER", "a=1"), added];
     for second in cases {
         let (r, turns, asked) = second_pass(base(), second.clone());

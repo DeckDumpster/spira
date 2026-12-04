@@ -252,7 +252,7 @@ mod tests {
             put(run.path(), b, None, Some((ub, reset)), t + 10);
             k = pass(&held, run.path(), &[a, b], t + 10);
         }
-        assert_eta(get(&k, "SP_RATELIM_7D_ETA"), 0.12, 0.02, 3610);
+        assert_eta(get(&k, "SP_RATELIM_7D_ETA"), 0.12, 0.02, 3600);
     }
 
     #[test_id(tu9m0u8)]
