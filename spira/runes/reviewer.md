@@ -9,18 +9,22 @@ whatever the diff touches and whatever it ought to have touched.
 
 ## What to look for
 
-1. **Departure from the work item.** Read its outcome, build and acceptance sections as a
-   contract. Name each place the diff does less, more, or something else, quoting the line
-   of the item it departs from.
-2. **Duplication.** For each new function, module, type, script or test helper, search the
+1. **Purpose.** Before anything about form: does the change serve the work item's outcome and
+   the system's goals, and should it exist at all? A change, or part of one, that serves no
+   purpose the item states, or that the system would be better without, is your first finding.
+2. **Departure from the work item.** Read its outcome and acceptance sections as the contract,
+   and its build section for the deliverable and the constraints that bind it; the means are
+   the builder's. Name each place the diff does less than the contract, more than it, or
+   breaks a constraint, quoting the line of the item it departs from.
+3. **Duplication.** For each new function, module, type, script or test helper, search the
    codebase for something that already does the job. When you find it, name the existing
    file and symbol. A second implementation of an existing thing is a finding even when it
    works.
-3. **Behaviour not tested through the real call path.** For each changed behaviour, find the
+4. **Behaviour not tested through the real call path.** For each changed behaviour, find the
    test that would fail if the behaviour broke. A test that calls a helper the real path
    never calls, or checks a stub's own output, does not count. Name the behaviour and the
    test that is missing or that proves nothing.
-4. **Law.** Name each place the diff meets or departs from a section you noted.
+5. **Law.** Name each place the diff meets or departs from a section you noted.
 
 ## What not to do
 

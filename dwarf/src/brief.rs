@@ -900,12 +900,22 @@ mod tests {
         let runes = include_str!("../../spira/runes/skuld.md");
         let t = Tokens { single: vec![("REPO_NAME", "spira".into()), ("BEAD_ID", "sp-a".into()), ("WIKI_DIR", "wiki".into())], ..Default::default() };
         let p = render_prompt(runes, &t, None);
-        assert!(p.contains("\n    work open-items --repo spira --exclude sp-a\n"), "{p}");
+        assert!(p.contains("\n    work open-items --repo spira --in-flight --exclude sp-a\n"), "{p}");
         assert!(p.contains("\n    ### Amend <survivor-id>: <title>\n"), "{p}");
         assert!(!p.contains("{{"), "{p}");
         let rune = include_str!("../../spira/runes/skuld.rune");
         let tools = rune.lines().find(|l| l.starts_with("RUNE_TOOLS=")).unwrap_or_default();
         assert!(tools.contains("Bash(work open-items*)"), "{tools}");
+    }
+
+        #[test_id(t5ppwy8)]
+        #[test]
+    fn skuld_asks_whether_the_change_should_exist_before_it_reads_the_list() {
+        let t = Tokens { single: vec![("REPO_NAME", "spira".into()), ("BEAD_ID", "sp-a".into()), ("WIKI_DIR", "wiki".into())], ..Default::default() };
+        let p = render_prompt(include_str!("../../spira/runes/skuld.md"), &t, None);
+        let ask = p.find("**Ask whether the change should exist.**");
+        let list = p.find("work open-items --repo spira");
+        assert!(ask.is_some() && ask < list, "{p}");
     }
 
     #[test_id(tqgi639)]
@@ -914,16 +924,13 @@ mod tests {
         let t = Tokens { single: vec![("REPO_NAME", "spira".into()), ("BEAD_ID", "sp-a".into()), ("WIKI_DIR", "wiki".into())], ..Default::default() };
         let p = render_prompt(include_str!("../../spira/runes/skuld.md"), &t, None);
         assert!(p.contains("\n## An item that removes something\n"), "{p}");
-        assert!(p.contains("The submit checks and the round run the crates' suites"), "{p}");
+        assert!(p.contains("run the crates' suites"), "{p}");
     }
 
     // Only `work` looks for `--help` before parsing; any other `<tool> * --help` row admits a call that acts.
     #[test_id(tytwlku)]
     #[test]
     fn skuld_runs_help_only_where_help_stops_before_acting() {
-        let t = Tokens { single: vec![("REPO_NAME", "spira".into()), ("BEAD_ID", "sp-a".into()), ("WIKI_DIR", "wiki".into())], ..Default::default() };
-        let p = render_prompt(include_str!("../../spira/runes/skuld.md"), &t, None);
-        assert!(p.contains("run its `--help` once"), "{p}");
         let rune = include_str!("../../spira/runes/skuld.rune");
         let tools = rune.lines().find_map(|l| l.strip_prefix("RUNE_TOOLS=\"")?.strip_suffix('"')).unwrap_or_default();
         let rows: std::collections::BTreeSet<&str> = tools.split(',').filter(|r| r.ends_with("--help)")).collect();
@@ -931,9 +938,6 @@ mod tests {
         let mut want: Vec<String> = bare.iter().map(|t| format!("Bash({t} --help)")).collect();
         want.push("Bash(work * --help)".into());
         assert_eq!(rows, want.iter().map(String::as_str).collect());
-        for tool in bare {
-            assert!(p.contains(&format!("`{tool}`")), "{tool} missing from {p}");
-        }
     }
 
     #[test_id(thxeezy)]

@@ -3054,7 +3054,7 @@ mod tests {
         assert_eq!(out.lines().next(), Some("sp-f1"));
         assert!(out.lines().nth(1).unwrap().contains("sp-r1"));
         assert!(filed.borrow()[0].1.contains("### Draft: Fix x\n\n"));
-        assert!(filed.borrow()[0].1.contains("work open-items --repo spira --exclude sp-f1\n"));
+        assert!(filed.borrow()[0].1.contains("work open-items --repo spira --in-flight --exclude sp-f1\n"));
         assert_eq!(*edges.borrow(), vec![("sp-f1".to_string(), "sp-r1".to_string())]);
     }
 

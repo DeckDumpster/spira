@@ -715,7 +715,8 @@ pub fn review_request_body(verb: &str, followup: &str, title: &str, repo: &str, 
     let (of, waits) = if verb == "split" { SPLIT_WORDS } else { FOLLOWUP_WORDS };
     format!(
         "Review {followup} (\"{title}\"){of}{filer} filed from {bound}{waits}\n\n\
-         First read the items already waiting:\n\n    work open-items --repo {repo} --exclude {followup}\n\n\
+         First ask whether {followup} should exist: whether the change it asks for serves the purpose it states and the system's goals. Judge its form only after that. If it should not exist, or you cannot tell, draft it as it stands and end the note with an `Open:` line that says why, with the default you would take.\n\n\
+         Then read the items already waiting and in flight:\n\n    work open-items --repo {repo} --in-flight --exclude {followup}\n\n\
          Write exactly one note with `work note -`. Its first line is one of the headings below, then a blank line, then the text.\n\n\
          If a listed item has the same outcome, amend it instead of drafting: name its id, and write the new evidence to add. On `work done` the evidence is noted on that item and {followup} is retired SUPERSEDED by it:\n\n\
          ### Amend <survivor-id>: {title}\n\n\
@@ -1760,7 +1761,9 @@ mod tests {
         assert!(b.contains("### Draft: Fix the thing\n\n"));
         assert!(b.contains("## The filer's text\n## Build\nx"));
         assert!(b.contains("### Amend <survivor-id>: Fix the thing\n\n"), "{b}");
-        assert!(b.contains("work open-items --repo deck --exclude sp-f1\n"), "{b}");
+        assert!(b.contains("work open-items --repo deck --in-flight --exclude sp-f1\n"), "{b}");
+        let (ask, list) = (b.find("First ask whether sp-f1 should exist"), b.find("work open-items --repo deck --in-flight"));
+        assert!(ask.is_some() && ask < list, "the purpose question comes before the listing: {b}");
         assert_eq!(review_filed_from(&format!("Statute check: law-y\n\n{b}")), Some(("builder".to_string(), "sp-b0".to_string())));
         assert_eq!(review_filed_from("an intent for Skuld"), None);
         assert_eq!(amend_notes(&b), [], "the template names no survivor");
