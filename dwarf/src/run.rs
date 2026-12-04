@@ -287,11 +287,33 @@ impl<'a> Run<'a> {
             .collect()
     }
 
+    /// The stack the lifecycle row records now: `work stack-on` can change it after the claim. The
+    /// claim's own when the row cannot be read.
+    pub(crate) fn current_stack(&self) -> std::collections::BTreeMap<String, String> {
+        let o = self.d.exec.exec("spira-lc", &s(&["show", &self.s.bead]), None, None); // BDQ_READ_CONSIDERED="the spira-lc lifecycle door, not a bd read"
+        let row: Option<serde_json::Value> = o.success().then(|| serde_json::from_str(o.stdout.trim()).ok()).flatten();
+        let recorded = row.as_ref().and_then(|v| v["bead"]["stack"].as_str()).and_then(|t| serde_json::from_str::<std::collections::BTreeMap<String, String>>(t).ok());
+        recorded.unwrap_or_else(|| self.s.stack.clone())
+    }
+
+    /// The ref this session's "ahead of base" reads count from, for `stack`: the claim's own base
+    /// while the stack is the claim's, else the landing ref with `stack`'s tips merged onto it.
+    pub(crate) fn base_fq_for(&self, stack: &std::collections::BTreeMap<String, String>) -> String {
+        if *stack == self.s.stack {
+            return self.s.base_fq.clone();
+        }
+        let repo = self.s.repo.display().to_string();
+        let landing = Some(spira_config::repos::qualify_base_ref(&self.s.base, &repo)).filter(|b| !b.is_empty()).unwrap_or_else(|| self.s.base.clone());
+        stack::build_stacked_base(self.d.git, &self.s.repo, &landing, stack).unwrap_or_else(|_| self.s.base_fq.clone())
+    }
+
     /// The brief's leading sections: why the bead was sent back, then its last closeout failure.
     pub(crate) fn lead_briefs(&self, work: &Path, head: &str, amendments: &[spira_config::amendment::Record]) -> String {
         let heads = [self.s.claim_head.as_str(), head];
         let red = self.last_fast_tier_red();
-        format!("{}{}{}{}", brief::stacked_brief(&self.s.stack), brief::dependencies_brief(&self.dependencies()), brief::send_back_brief(&self.send_backs(), amendments, &heads), brief::fast_tier_red_brief(&crate::fast_tier::current_digest(self.d.git, &self.s.repo, work, &self.s.base_fq, &red)))
+        let stack = self.current_stack();
+        let base_fq = self.base_fq_for(&stack);
+        format!("{}{}{}{}", brief::stacked_brief(&stack), brief::dependencies_brief(&self.dependencies()), brief::send_back_brief(&self.send_backs(), amendments, &heads), brief::fast_tier_red_brief(&crate::fast_tier::current_digest(self.d.git, &self.s.repo, work, &base_fq, &red)))
     }
 
     pub fn record_fact(&self, kind: FactKind, cause: &str) {
