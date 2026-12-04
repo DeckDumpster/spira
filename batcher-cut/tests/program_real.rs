@@ -49,3 +49,103 @@ fn each_program_the_port_really_starts_is_counted_once_in_the_callers_tally() {
     });
     assert_eq!(got, std::collections::BTreeMap::from([("cat".to_string(), 1), ("true".to_string(), 3)]));
 }
+
+struct Pairs {
+    dir: testkit::TempDir,
+}
+
+impl Pairs {
+    fn new() -> Pairs {
+        let dir = testkit::TempDir::new("program-pairs");
+        let d = dir.path();
+        let repo = d.join("alpha");
+        std::fs::create_dir_all(&repo).unwrap();
+        testkit::git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("f"), (1..=30).map(|i| format!("line {i}\n")).collect::<String>()).unwrap();
+        let commit = |m: &str| {
+            testkit::git(&repo, &["add", "-A"]);
+            testkit::git(&repo, &["commit", "-q", "-m", m]);
+            testkit::git(&repo, &["rev-parse", "HEAD"])
+        };
+        commit("base");
+        testkit::git(&repo, &["branch", "local/main", "main"]);
+        let tips: Vec<String> = ["a", "b"]
+            .iter()
+            .map(|n| {
+                testkit::git(&repo, &["checkout", "-q", "-b", &format!("spira/sp-{n}"), "main"]);
+                std::fs::write(repo.join("f"), (1..=30).map(|i| if i == 5 { format!("from {n}\n") } else { format!("line {i}\n") }).collect::<String>()).unwrap();
+                let tip = commit(n);
+                testkit::git(&repo, &["checkout", "-q", "main"]);
+                tip
+            })
+            .collect();
+        let rows = serde_json::json!([
+            {"bead_id": "sp-a", "state": "SUBMITTED", "tip": tips[0], "repo": "alpha"},
+            {"bead_id": "sp-b", "state": "CERTIFIED", "tip": tips[1], "repo": "alpha"}
+        ]);
+        std::fs::write(d.join("rows.json"), rows.to_string()).unwrap();
+        testkit::write_exe(d.join("spira-lc"), &format!("exec /bin/cat '{}'\n", d.join("rows.json").display()));
+        std::fs::create_dir_all(d.join("release/bin")).unwrap();
+        for tool in ["tsd-write", "queue", "rebase-stale", "testenv", "gate", "round-vm"] {
+            testkit::write_exe(d.join("release/bin").join(tool), "exit 0\n");
+        }
+        std::fs::write(d.join("fixture.repos"), format!("alpha|{}|queue.local|local/main\n", repo.display())).unwrap();
+        Pairs { dir }
+    }
+
+    fn run(&self, args: &[&str]) -> std::process::Output {
+        let d = self.dir.path();
+        let (run, map) = (d.join("run").display().to_string(), d.join("fixture.repos").display().to_string());
+        let toml = spira_config::process::fixture_toml(d, &[("SPIRA_RUN", &run), ("SPIRA_REPO_MAP", &map), ("SPIRA_HOME_REPO", "alpha")]);
+        Command::new(testkit::bin_exe("batcher"))
+            .arg("pairs")
+            .args(args)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", d)
+            .env("SPIRA_TOML", toml)
+            .env("SPIRA_HOME", spira_config::process::fixture_home())
+            .env("SPIRA_RELEASE", d.join("release"))
+            .env("SPIRA_LC_BIN", d.join("spira-lc"))
+            .output()
+            .unwrap()
+    }
+}
+
+
+#[test_id(tko5jd3)]
+#[test]
+fn pairs_json_prints_one_row_per_overlapping_pair_with_its_verdict() {
+    let p = Pairs::new();
+    let o = p.run(&["alpha", "--json"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let rows: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let rows = rows.as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    let r = &rows[0];
+    assert_eq!((r["a"].as_str(), r["b"].as_str(), r["state_a"].as_str(), r["state_b"].as_str(), r["verdict"].as_str()), (Some("sp-a"), Some("sp-b"), Some("SUBMITTED"), Some("CERTIFIED"), Some("conflict")));
+    assert_eq!(r["paths"], serde_json::json!(["f"]));
+    for k in ["tip_a", "tip_b", "base", "outer", "inner"] {
+        assert!(r.get(k).is_some(), "{k} is a key of every row");
+    }
+    let text = p.run(&["alpha"]);
+    assert!(String::from_utf8_lossy(&text.stdout).contains("sp-a (SUBMITTED) sp-b (CERTIFIED): conflict f"), "{}", String::from_utf8_lossy(&text.stdout));
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&p.run(&["alpha", "--json", "sp-zzz"]).stdout).unwrap(), serde_json::json!([]));
+}
+
+
+#[test_id(tqkaxax)]
+#[test]
+fn a_git_failure_reading_pairs_exits_one_with_the_error_and_not_an_empty_list() {
+    let p = Pairs::new();
+    let repo = p.dir.path().join("alpha");
+    let tip = testkit::git(&repo, &["rev-parse", "spira/sp-a"]);
+    std::fs::remove_file(repo.join(".git/objects").join(&tip[..2]).join(&tip[2..])).unwrap();
+    let o = p.run(&["alpha", "--json"]);
+    assert_eq!(o.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(stderr.contains("batcher: sp-a and sp-b"), "{stderr}");
+    let rows: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(rows[0]["verdict"], "unknown");
+    assert!(rows[0]["error"].as_str().is_some_and(|e| !e.is_empty()));
+}

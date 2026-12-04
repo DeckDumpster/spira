@@ -62,6 +62,7 @@ fn usage() -> ExitCode {
     eprintln!("       batcher judgement-ci <repo> --suites CSV --members CSV --evidence TEXT [--run DIR] [--db DIR] [--home DIR]");
     eprintln!("       batcher path-attribute <repo> --members id:tip,... --reds FILE [--record FILE] [--run DIR] [--db DIR] [--home DIR]");
     eprintln!("       batcher attribute <repo> --members id:tip,... --wt DIR --base SHA [--batch ID] [--after-pass RESULTS] [--run DIR] [--db DIR] [--home DIR] [--round-vm PATH]");
+    eprintln!("       batcher pairs <repo> [--json] [<bead>] [--run DIR] [--db DIR] [--home DIR]");
     eprintln!("       batcher pause-set --repo R --by concierge|operator --reason TEXT [--run DIR]");
     eprintln!("       batcher pause-show (--repo R [--held-since EPOCH] | --all) [--run DIR]");
     eprintln!("       batcher pause-lift --repo R --by concierge|operator --reason TEXT [--run DIR]");
@@ -2107,7 +2108,7 @@ fn rounds(o: &Opts, pass: Pass) -> Result<(), String> {
                 by: None,
                 reason: None,
                 all: false,
-                held_since: None, out: None,
+                held_since: None, out: None, json: false, bead: None,
             };
             if paced && reg.land(name) == "queue.local" {
                 paced_cut(&env_, name, &one).map_err(|e| e.msg)
@@ -2175,7 +2176,7 @@ fn sifts(o: &Opts) -> Result<(), String> {
             by: None,
             reason: None,
             all: false,
-            held_since: None, out: None,
+            held_since: None, out: None, json: false, bead: None,
         };
         if let Err(e) = sift_one(&one) {
             eprintln!("batcher sifts: {name}: {e}");
@@ -2626,6 +2627,30 @@ fn save_round(o: &Opts) -> Result<(), String> {
     Ok(())
 }
 
+fn pairs_verb(o: &Opts, out: &mut dyn std::io::Write) -> Result<(), String> {
+    let home = o.home.clone().ok_or("SPIRA_HOME unset (pass --home)")?;
+    let run = o.run.clone().ok_or("SPIRA_RUN unset (pass --run)")?;
+    if o.repo.is_empty() {
+        return Err("repo name required".into());
+    }
+    let env_ = env_for(o, home, run)?;
+    let repo = find_repo(&env_, &o.repo)?;
+    let shown: Vec<_> = batcher_cut::pairs::pairs(&env_, &repo)?.into_iter().filter(|p| o.bead.as_deref().is_none_or(|b| p.names(b))).collect();
+    let w = |e: std::io::Error| e.to_string();
+    if o.json {
+        let rows: Vec<_> = shown.iter().map(|p| p.json()).collect();
+        writeln!(out, "{}", serde_json::Value::Array(rows)).map_err(w)?;
+    } else {
+        for p in &shown {
+            writeln!(out, "{}", p.line()).map_err(w)?;
+        }
+    }
+    match shown.iter().find(|p| p.kind() == "unknown") {
+        Some(p) => Err(format!("{} and {}: {}", p.a, p.b, p.line())),
+        None => Ok(()),
+    }
+}
+
 fn dispatch() -> ExitCode {
     if std::env::args().nth(1).as_deref() == Some("save-round") && std::env::args().nth(2).is_some_and(|a| a == "-h" || a == "--help") {
         println!("{}", batcher_cut::replay::USAGE);
@@ -2656,6 +2681,7 @@ fn dispatch() -> ExitCode {
         "attribute" => attribute(&o),
         "sift" => sift_one(&o),
         "sifts" => sifts(&o),
+        "pairs" => pairs_verb(&o, &mut std::io::stdout()),
         "pause-set" => pause_set(&o, &mut std::io::stdout()),
         "pause-show" => pause_show(&o, &mut std::io::stdout()),
         "pause-lift" => pause_lift(&o, &mut std::io::stdout()),
@@ -2730,7 +2756,7 @@ mod tests {
             by: by.map(String::from),
             reason: Some("eject done".into()),
             all: false,
-            held_since: None, out: None,
+            held_since: None, out: None, json: false, bead: None,
         }
     }
 
@@ -3675,7 +3701,7 @@ mod cut_tests {
             by: None,
             reason: None,
             all: false,
-            held_since: None, out: None,
+            held_since: None, out: None, json: false, bead: None,
             confirmed: false,
         };
         let given: Vec<(String, String)> = members.iter().zip(&tips).map(|((id, _), tip)| (id.to_string(), tip.clone())).collect();
