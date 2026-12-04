@@ -135,6 +135,30 @@ pub fn wanted(is_run: bool, key_on: bool, guard_set: bool) -> bool {
     is_run && key_on && !guard_set
 }
 
+pub const BUS_VARS: [&str; 2] = ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"];
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Start {
+    NoScope,
+    Reexec(u64),
+    Refuse(String),
+}
+
+/// The decision `main` makes before the re-exec; a missing user bus refuses rather than runs unscoped.
+pub fn start(is_run: bool, key_on: bool, guard_set: bool, bound: u64, env: &dyn Fn(&str) -> Option<String>) -> Start {
+    if !wanted(is_run, key_on, guard_set) {
+        return Start::NoScope;
+    }
+    let missing: Vec<&str> = BUS_VARS.into_iter().filter(|k| env(k).is_none_or(|v| v.is_empty())).collect();
+    if missing.is_empty() {
+        return Start::Reexec(bound);
+    }
+    Start::Refuse(format!(
+        "batch: cannot start its scope: the caller has no user bus ({} unset or empty); run from an environment that carries the user bus, such as a dwarf session or a login shell",
+        missing.join(" and ")
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,5 +230,33 @@ mod tests {
         let got = lines.lock().unwrap().clone();
         assert_eq!(got.len(), 1, "{got:?}");
         assert!(got[0].contains("cannot set RuntimeMaxSec on u"), "{got:?}");
+    }
+
+    fn env_of<'a>(set: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |k| set.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
+    }
+
+    #[test_id(t1y8oxc)]
+    #[test]
+    fn a_wanted_scope_without_the_user_bus_refuses_naming_the_missing_variables_and_the_way_through() {
+        let Start::Refuse(both) = start(true, true, false, 7, &env_of(&[])) else { panic!("no refusal") };
+        assert!(both.contains("XDG_RUNTIME_DIR") && both.contains("DBUS_SESSION_BUS_ADDRESS"), "{both}");
+        assert!(both.contains("no user bus") && both.contains("dwarf session or a login shell"), "{both}");
+        let Start::Refuse(empty) = start(true, true, false, 7, &env_of(&[("XDG_RUNTIME_DIR", ""), ("DBUS_SESSION_BUS_ADDRESS", "")])) else { panic!("no refusal") };
+        assert!(empty.contains("XDG_RUNTIME_DIR") && empty.contains("DBUS_SESSION_BUS_ADDRESS"), "{empty}");
+        for (have, lack) in [("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"), ("DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR")] {
+            let Start::Refuse(one) = start(true, true, false, 7, &env_of(&[(have, "x")])) else { panic!("no refusal") };
+            assert!(one.contains(lack) && !one.contains(have), "{one}");
+        }
+    }
+
+    #[test_id(t4libjl)]
+    #[test]
+    fn with_the_bus_present_or_no_scope_wanted_the_start_is_as_before() {
+        let bus = [("XDG_RUNTIME_DIR", "/run/user/1"), ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/x")];
+        assert_eq!(start(true, true, false, 7, &env_of(&bus)), Start::Reexec(7));
+        assert_eq!(start(true, false, false, 7, &env_of(&[])), Start::NoScope);
+        assert_eq!(start(true, true, true, 7, &env_of(&[])), Start::NoScope);
+        assert_eq!(start(false, true, false, 7, &env_of(&[])), Start::NoScope);
     }
 }
