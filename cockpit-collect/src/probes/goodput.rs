@@ -1,4 +1,4 @@
-//! `goodput_keys` — the goodput head and each section's distance, age and freshness, from one live
+//! `goodput_keys` — the goodput head and each section's distance, observed time and freshness, from one live
 //! `spira-lc section snapshot`. A reading the snapshot does not carry is an absent key, never 0.
 //! `-` is a declared none (no floor, no distance function), distinct from an absent key's `?`.
 
@@ -15,7 +15,7 @@ pub fn goodput_keys() -> Kv {
 }
 
 /// The live snapshot's goodput keys at `now_ms`: the binding and distances are the engine's own
-/// assemble and rank over it, the rate, ages and freshness are read off its sections.
+/// assemble and rank over it, the rate, observed times and freshness are read off its sections.
 pub fn keys_at(client: &LcClient, now_ms: u64) -> Kv {
     let Some(snap) = crate::store::answer_on(client, &["section", "snapshot"]).and_then(|raw| serde_json::from_str::<Value>(&raw).ok()) else { return Kv::new() };
     let mut out = Kv::new();
@@ -50,7 +50,7 @@ pub fn keys_at(client: &LcClient, now_ms: u64) -> Kv {
             push(&mut out, &format!("SP_GP_SEC{i}_DIST"), d);
         }
         if let Some(t) = s["metadata"]["observedAt"].as_str().and_then(parse_iso8601) {
-            push(&mut out, &format!("SP_GP_SEC{i}_AGE"), (now_ms as i64 / 1000 - t).max(0).to_string());
+            push(&mut out, &format!("SP_GP_SEC{i}_AT"), t.to_string());
         }
         if let Some(f) = fresh {
             push(&mut out, &format!("SP_GP_SEC{i}_FRESH"), f);
@@ -163,6 +163,10 @@ mod tests {
         .to_string()
     }
 
+    fn stamp(at: &str) -> String {
+        parse_iso8601(at).unwrap().to_string()
+    }
+
     fn keys(answer: &str) -> std::collections::HashMap<String, String> {
         let (c, _) = client(&[("section snapshot", 0, answer)]);
         keys_at(&c, NOW_MS).into_iter().collect()
@@ -187,13 +191,23 @@ mod tests {
 
     #[test_id(tsu6riq)]
     #[test]
-    fn each_section_carries_its_distance_age_and_freshness() {
+    fn each_section_carries_its_distance_observed_time_and_freshness() {
         let k = keys(&snapshot());
         assert_eq!(k["SP_GP_SEC_N"], "3");
-        let row = |i: usize| ["REF", "DIST", "AGE", "FRESH"].map(|f| k.get(&format!("SP_GP_SEC{i}_{f}")).cloned());
-        assert_eq!(row(0), [Some("DwarfFleet/pokebot".into()), Some("1".into()), Some("12".into()), Some("fresh".into())]);
-        assert_eq!(row(1), [Some("Lifecycle/all".into()), Some("-".into()), Some("40".into()), Some("fresh".into())], "a fresh section with no distance function declares none");
+        let row = |i: usize| ["REF", "DIST", "AT", "FRESH"].map(|f| k.get(&format!("SP_GP_SEC{i}_{f}")).cloned());
+        assert_eq!(row(0), [Some("DwarfFleet/pokebot".into()), Some("1".into()), Some(stamp("2026-11-12T14:09:48Z")), Some("fresh".into())]);
+        assert_eq!(row(1), [Some("Lifecycle/all".into()), Some("-".into()), Some(stamp("2026-11-12T14:09:20Z")), Some("fresh".into())], "a fresh section with no distance function declares none");
         assert_eq!(row(2), [Some("Alarms/all".into()), Some("1".into()), None, Some("stale".into())], "an unpublished section has no age, and is an open gap at the engine's distance for it");
+    }
+
+    #[test_id(tg6qb5r)]
+    #[test]
+    fn a_read_a_minute_later_of_an_unchanged_snapshot_is_the_same_keys() {
+        let (c, _) = client(&[("section snapshot", 0, &snapshot())]);
+        let first = keys_at(&c, NOW_MS);
+        let later = keys_at(&c, NOW_MS + 60_000);
+        assert!(!first.is_empty());
+        assert_eq!(first, later, "time passing alone must not make the snapshot new");
     }
 
     #[test_id(tuqoky1)]
@@ -219,7 +233,7 @@ mod tests {
         assert_eq!(k["SP_GP_RATE"], "74");
         assert_eq!(k["SP_GP_BINDING"], "DwarfFleet/pokebot");
         assert_eq!(k["SP_GP_SEC0_DIST"], "1");
-        assert_eq!(k["SP_GP_SEC0_AGE"], "12");
+        assert_eq!(k["SP_GP_SEC0_AT"], stamp("2026-11-12T14:09:48Z"));
         assert!(!k.contains_key("SP_GP_PASS_AT"), "the pass age is the task's last observe, never the record's: {k:?}");
     }
 
@@ -233,9 +247,9 @@ mod tests {
         let k = keys(&snap.to_string());
         assert_eq!(k["SP_GP_RATE"], "74");
         assert_eq!(k["SP_GP_BINDING"], "DwarfFleet/pokebot");
-        let observed = [("SP_GP_SEC0_AGE", "2026-11-12T14:09:48Z"), ("SP_GP_SEC1_AGE", "2026-11-12T14:09:20Z")];
+        let observed = [("SP_GP_SEC0_AT", "2026-11-12T14:09:48Z"), ("SP_GP_SEC1_AT", "2026-11-12T14:09:20Z")];
         for (key, at) in observed {
-            assert_eq!(k[key].parse::<i64>().unwrap(), NOW_MS as i64 / 1000 - parse_iso8601(at).unwrap(), "{key}");
+            assert_eq!(k[key], stamp(at), "{key}");
         }
         assert!(!k.contains_key("SP_GP_PASS_AT"), "{k:?}");
     }
@@ -247,7 +261,7 @@ mod tests {
         snap.as_object_mut().unwrap().remove("knobs");
         let k = keys(&snap.to_string());
         assert_eq!(k["SP_GP_RATE"], "74");
-        assert_eq!(k["SP_GP_SEC0_AGE"], "12");
+        assert_eq!(k["SP_GP_SEC0_AT"], stamp("2026-11-12T14:09:48Z"));
         assert_eq!(k["SP_GP_SEC0_FRESH"], "fresh");
         assert!(!k.contains_key("SP_GP_BINDING") && !k.keys().any(|key| key.ends_with("_DIST")), "{k:?}");
     }
@@ -290,7 +304,7 @@ mod tests {
         snap["sections"][0]["section"]["metadata"]["observedAt"] = json!("yesterday");
         snap["intents"][1]["intent"]["ack"] = serde_json::Value::Null;
         let k = keys(&snap.to_string());
-        assert!(!k.contains_key("SP_GP_SEC0_AGE"), "an unparseable time is no time: {k:?}");
+        assert!(!k.contains_key("SP_GP_SEC0_AT"), "an unparseable time is no time: {k:?}");
         assert!(k.contains_key("SP_GP_STEP") && !k.contains_key("SP_GP_STEP_ACK"), "a step not yet acked names no ack time: {k:?}");
     }
 

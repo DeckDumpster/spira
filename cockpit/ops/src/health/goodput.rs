@@ -88,9 +88,10 @@ fn top_text(snap: &Snapshot, stale: bool, age: Option<i64>, overdue: Option<i64>
     vec![head, binding]
 }
 
-fn row_text(snap: &Snapshot, i: usize) -> String {
+fn row_text(snap: &Snapshot, i: usize, now: i64) -> String {
     let k = |f: &str| snap.get(&format!("SP_GP_SEC{i}_{f}")).filter(|s| !s.is_empty());
-    let age = k("AGE").map_or("age ?".to_string(), |a| format!("age {a}s"));
+    let observed = k("AT").and_then(|a| a.parse::<i64>().ok()).filter(|at| *at >= super::ages::EPOCH_FLOOR);
+    let age = observed.map_or("age ?".to_string(), |at| format!("age {}s", (now - at).max(0)));
     let distance = match k("DIST") {
         Some("-") => "no distance".to_string(),
         d => format!("distance {}", or_q(d)),
@@ -108,7 +109,7 @@ pub fn view(snap: &Snapshot, cols: i64, deadman_secs: i64, now: i64) -> View {
     match snap.get("SP_GP_SEC_N").and_then(|n| n.parse::<usize>().ok()) {
         Some(n) => {
             for i in 0..n {
-                let lines = wrap(&row_text(snap, i), cols, "  ");
+                let lines = wrap(&row_text(snap, i, now), cols, "  ");
                 row_stale.extend(std::iter::repeat_n(snap.get(&format!("SP_GP_SEC{i}_FRESH")) == Some("stale"), lines.len()));
                 rows.extend(lines);
             }
@@ -159,10 +160,12 @@ mod tests {
              SP_GP_BINDING='dwarf-fleet/pokebot'\nSP_GP_DISTANCE='1 repeat identity open'\n\
              SP_GP_STEP='hold-member b-17@3f2a'\nSP_GP_STEP_ACK='14:02'\nSP_GP_STEP_HORIZON='10m'\n\
              SP_GP_SEC_N='3'\n\
-             SP_GP_SEC0_REF='dwarf-fleet/pokebot'\nSP_GP_SEC0_DIST='1'\nSP_GP_SEC0_AGE='12'\nSP_GP_SEC0_FRESH='fresh'\n\
-             SP_GP_SEC1_REF='lifecycle/all'\nSP_GP_SEC1_DIST='0'\nSP_GP_SEC1_AGE='40'\nSP_GP_SEC1_FRESH='fresh'\n\
+             SP_GP_SEC0_REF='dwarf-fleet/pokebot'\nSP_GP_SEC0_DIST='1'\nSP_GP_SEC0_AT='{}'\nSP_GP_SEC0_FRESH='fresh'\n\
+             SP_GP_SEC1_REF='lifecycle/all'\nSP_GP_SEC1_DIST='0'\nSP_GP_SEC1_AT='{}'\nSP_GP_SEC1_FRESH='fresh'\n\
              SP_GP_SEC2_REF='alarms/all'\nSP_GP_SEC2_FRESH='stale'\n",
-            NOW - age
+            NOW - age,
+            NOW - 12,
+            NOW - 40
         ))
     }
 
@@ -196,7 +199,7 @@ mod tests {
         let head = view(&Snapshot::parse("SP_GP_RATE='74'\nSP_GP_TARGET='-'\n"), 200, DEADMAN, NOW).top[0].clone();
         let goodput = head.split(" \u{b7} ").find(|p| p.starts_with("GOODPUT")).unwrap();
         assert_eq!(goodput, "GOODPUT 74/day, no floor");
-        let row = view(&Snapshot::parse("SP_GP_SEC_N='1'\nSP_GP_SEC0_REF='Lifecycle/all'\nSP_GP_SEC0_DIST='-'\nSP_GP_SEC0_AGE='3'\nSP_GP_SEC0_FRESH='fresh'\n"), 200, DEADMAN, NOW).rows;
+        let row = view(&Snapshot::parse("SP_GP_SEC_N='1'\nSP_GP_SEC0_REF='Lifecycle/all'\nSP_GP_SEC0_DIST='-'\nSP_GP_SEC0_AT='1799999997'\nSP_GP_SEC0_FRESH='fresh'\n"), 200, DEADMAN, NOW).rows;
         assert!(row.iter().any(|l| l.contains("Lifecycle/all no distance age 3s fresh")), "{row:?}");
     }
 

@@ -760,6 +760,30 @@ pub mod cockpit {
             assert_ne!(digest(&base), digest(&kv(&[("SP_AT", "10"), ("SP_SWEEP_AGE", "1800000060")])));
         }
 
+        struct Answers(String);
+
+        impl spira_store::lc_call::Transport for Answers {
+            fn exchange(&self, _: &[String], _: Option<&str>, _: std::time::Duration) -> Result<spira_store::lc_call::Reply, String> {
+                Ok(spira_store::lc_call::Reply { code: 0, out: self.0.clone(), err: String::new(), read_ended: false })
+            }
+        }
+
+        fn goodput_rows(observed_at: &str, now_ms: u64) -> Vec<(String, String)> {
+            let section = serde_json::json!({ "key": "telemetry/sections/Lifecycle/all", "freshness": { "state": "Fresh" }, "section": { "apiVersion": "spira/v1", "kind": "Lifecycle", "metadata": { "name": "all", "owner": "o", "observedAt": observed_at, "target_latency": "5m", "max_age": "15m" }, "status": {}, "actions": [] } });
+            let snapshot = serde_json::json!({ "list_rev": 9, "undecodable": [], "knobs": {}, "sections": [section], "intents": [], "pass": null });
+            let client = spira_store::lc_call::LcClient::over(std::sync::Arc::new(Answers(snapshot.to_string())), true);
+            cockpit_collect::probes::goodput::keys_at(&client, now_ms)
+        }
+
+        #[test_id(t8nq2qg)]
+        #[test]
+        fn the_goodput_rows_read_a_minute_apart_over_an_unchanged_section_are_one_digest_and_a_new_observation_is_another() {
+            let first = goodput_rows("2026-11-12T14:09:48Z", 1_794_492_600_000);
+            assert!(first.iter().any(|(k, _)| k.starts_with("SP_GP_SEC0_")), "{first:?}");
+            assert_eq!(digest(&first), digest(&goodput_rows("2026-11-12T14:09:48Z", 1_794_492_660_000)), "time passing made a new snapshot");
+            assert_ne!(digest(&first), digest(&goodput_rows("2026-11-12T14:09:50Z", 1_794_492_660_000)));
+        }
+
         fn hel(status: FragmentState, at: u64, killed: bool, kv: &[(&str, &str)]) -> Snapshot {
             Snapshot { supervised: true, unpublished: false, read_again_in_ms: None, fragments: [("cockpit.hel".to_string(), Fragment { killed, ..frag(status, at, kv) })].into() }
         }
