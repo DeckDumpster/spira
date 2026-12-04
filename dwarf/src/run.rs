@@ -1341,29 +1341,12 @@ impl<'a> Run<'a> {
             blocks.push(t);
         }
 
-        // The bead, bounded; then who else holds the files it names.
+        // The bead, bounded.
         let shown = self.d.bd.text(&bead);
         let body = util::strip_bd_hints(&shown.stdout).trim_end_matches('\n').to_string();
         let keep = self.conf.i("SPIRA_BRIEF_KEEP_RECURRENCES").max(0) as usize;
         let max = self.conf.i("SPIRA_BRIEF_NOTES_MAX_CHARS").max(0) as usize;
         let mut body = brief::bound_bead_notes(&format!("{body}\n"), keep, max).trim_end_matches('\n').to_string();
-        let tracked = if self.s.repo.join(".git").exists() {
-            let o = self.d.git.git(&self.s.repo, &["ls-files"]);
-            if o.success() { o.stdout } else { String::new() }
-        } else {
-            String::new()
-        };
-        let paths: Vec<String> = trace::bead_named_paths(&body, &tracked);
-        if !paths.is_empty() {
-            let mut a = s(&["--repo", &self.s.repo_name]);
-            a.extend(paths);
-            let h = self.d.exec.exec("holds.sh", &a, None, None);
-            let hb = brief::holds_brief(&bead, h.code, &h.stdout);
-            if !hb.is_empty() {
-                body = format!("{body}\n\n{hb}");
-            }
-        }
-
         let head = self.d.git.git(work, &["rev-parse", "HEAD"]).stdout.trim().to_string();
         let amendments = spira_config::amendment::all(&self.conf.s("SPIRA_MAIL"), &bead);
         body = format!("{}{body}", self.lead_briefs(work, &head, &amendments));

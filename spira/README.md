@@ -152,7 +152,6 @@ The smoke installs a release on a clean machine and drives one bead through the 
 |---|---|---|
 | `bead.sh` | Shim for `bead`: file, lint, amend and link beads through the filing contract. | `concierge.sh`, runes, many Rust programs name it in commands and messages |
 | `incident.sh` | Shim for `incident`. Resolves the binary with `command -v` because a same-named source directory sits at the checkout root. | `batcher-cut`, `testenv`, `watchtower`, `landing-pass`, runes |
-| `holds.sh` | Lists open beads whose branch touches any of the given paths. A non-zero exit means the check could not complete. | `dwarf` |
 | `capacity.sh` | Reports and sets the account capacity pause, and gives back attempts an outage charged (`status`, `scan`, `reclassify`, `pause`, `resume`). | operator |
 | `archive.sh` | Keeps every session transcript, indexed by time and lineage (`sweep`, `hook`, `query`, `lineage`, `restore`, `verify`, `where`). | `archivist` (`lineage`), operator |
 | `law-synth.sh` | Regenerates the statute page of a configured wiki from the statute book; does nothing when no wiki is configured. | `rule` (its synth hook) |
