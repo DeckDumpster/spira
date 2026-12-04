@@ -450,6 +450,41 @@ fn nested_scopes_each_take_their_own_cid_files_name() {
     assert_eq!(names, ["testenv-x-unit", "testenv-y-unit"]);
 }
 
+#[test_id(to53krx)]
+#[test]
+fn a_nested_scope_below_a_plain_unit_is_not_looked_for_at_idle() {
+    let mut f = fixture();
+    let app = f.roots.cgroup.join(MANAGER).join("app.slice");
+    std::fs::remove_dir_all(app.join(DWARF_UNIT)).unwrap();
+    std::fs::remove_dir_all(app.join(SCOPE)).unwrap();
+    f.leases.clear();
+    plant_container(&f, "app.slice/lc-serve.service", None);
+    assert_eq!(sample(&f.roots), vec![], "no dwarf, lease or cid file: no walk below the units");
+}
+
+#[test_id(t2n7q6k)]
+#[test]
+fn a_dwarf_a_hand_lease_and_a_nested_scope_are_each_sampled() {
+    let f = fixture();
+    plant_container(&f, "app.slice/lc-serve.service", None);
+    let got = sample(&f.roots);
+    let kinds: Vec<Kind> = got.iter().map(|s| s.kind).collect();
+    assert_eq!(kinds, [Kind::Dwarf, Kind::Hand, Kind::Container], "{got:#?}");
+}
+
+#[test_id(td4n1yg)]
+#[test]
+fn a_cid_file_alone_makes_the_nested_scope_found() {
+    let mut f = fixture();
+    let app = f.roots.cgroup.join(MANAGER).join("app.slice");
+    std::fs::remove_dir_all(app.join(DWARF_UNIT)).unwrap();
+    std::fs::remove_dir_all(app.join(SCOPE)).unwrap();
+    f.leases.clear();
+    plant_container(&f, "app.slice/lc-serve.service", Some("testenv-x-unit"));
+    let got = sample(&f.roots);
+    assert_eq!(got.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["testenv-x-unit"]);
+}
+
 const GATE_UNIT: &str = "spira-run-gate.worker-0_2fgate_2f1.service";
 const BATCHER_UNIT: &str = "spira-run-batcher.local-spira.49b8ff96a071.certify1.service";
 

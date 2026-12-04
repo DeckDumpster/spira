@@ -392,6 +392,11 @@ fn cid_names(dir: &Path) -> BTreeMap<String, String> {
         .collect()
 }
 
+/// Whether `dir` holds a container id file: the cue that a container may sit below a unit.
+fn has_cid_file(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|rd| rd.flatten().any(|e| e.file_name().to_string_lossy().ends_with(CID_SUFFIX)))
+}
+
 /// A hand scope's beads, worktrees and build directories, from the leases held in it.
 type HandRow = (BTreeSet<String>, BTreeSet<String>, BTreeSet<String>);
 
@@ -400,7 +405,9 @@ fn under(cgroup: &str, parent: &str) -> bool {
 }
 
 /// Every live dwarf, hand scope and podman container scope, sampled now. At idle (no dwarf
-/// unit, no held lease, no libpod scope) it reads no file.
+/// unit, no held lease, no libpod scope) it reads no file and no directory below a slice. A
+/// libpod scope below a unit is looked for only while a dwarf, a hand lease or a container id
+/// file exists; one directly in a slice is always found.
 pub fn sample(roots: &Roots) -> Vec<Sample> {
     use spira_config::build_dir as bd;
     let Some(manager) = manager(roots) else { return vec![] };
@@ -410,11 +417,19 @@ pub fn sample(roots: &Roots) -> Vec<Sample> {
     slices.sort();
     let mut dwarf_dirs = vec![];
     let mut scopes = vec![];
+    let mut unit_dirs = vec![];
     for slice in &slices {
-        if let Ok(rd) = std::fs::read_dir(slice) {
-            dwarf_dirs.extend(rd.flatten().map(|e| e.path()).filter(|p| p.is_dir() && units::is_dwarf_unit(&basename(p))));
+        let Ok(rd) = std::fs::read_dir(slice) else { continue };
+        for p in rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
+            let name = basename(&p);
+            if units::is_dwarf_unit(&name) {
+                dwarf_dirs.push(p);
+            } else if is_libpod_scope(&name) {
+                scopes.push(p);
+            } else {
+                unit_dirs.push(p);
+            }
         }
-        libpod_scopes(slice, &mut scopes);
     }
     dwarf_dirs.sort();
     let leases: Vec<bd::HeldLease> = bd::held(&roots.bases);
@@ -427,6 +442,13 @@ pub fn sample(roots: &Roots) -> Vec<Sample> {
             row.1.extend(Some(l.tree.clone()).filter(|t| !t.is_empty()));
             row.2.insert(l.dir.display().to_string());
         }
+    }
+    if !dwarf_dirs.is_empty() || !hands.is_empty() || has_cid_file(&roots.tmp) {
+        unit_dirs.sort();
+        for dir in &unit_dirs {
+            libpod_scopes(dir, &mut scopes);
+        }
+        scopes.sort();
     }
     if dwarf_dirs.is_empty() && hands.is_empty() && scopes.is_empty() {
         return vec![];
