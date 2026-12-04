@@ -481,8 +481,7 @@ impl drive::RoundOps for LiveOps<'_> {
         suites: &[String],
         failed: &[String],
         evidence: &str,
-        resolution: &batcher::pathattr::ResolutionPaths,
-        fault: batcher::pathattr::Fault,
+        (resolution, fault): (&batcher::pathattr::ResolutionPaths, batcher::pathattr::Fault),
         owner: bool,
     ) -> Result<(), String> {
         let fails: Vec<(String, String)> = if suites.len() == 1 && !evidence.is_empty() {

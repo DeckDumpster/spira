@@ -248,8 +248,7 @@ pub trait RoundOps {
         suites: &[String],
         _failed: &[String],
         _evidence: &str,
-        _resolution: &pathattr::ResolutionPaths,
-        _fault: pathattr::Fault,
+        _resolution: (&pathattr::ResolutionPaths, pathattr::Fault),
         owner: bool,
     ) -> Result<(), String> {
         self.eject(member, suites, owner)
@@ -2630,7 +2629,7 @@ fn eject_owner<O: RoundOps>(
     };
     let evidence = evidence.map_or_else(|| ops.red_evidence(suites), str::to_string);
     let fault = pathattr::fault(&evidence, &resolution, &ops.member_paths(&member.id));
-    ops.eject_resolved(member, suites, failed, &evidence, &resolution, fault, owner)
+    ops.eject_resolved(member, suites, failed, &evidence, (&resolution, fault), owner)
 }
 
 /// [`eject_owner`] for the owner of a filter's red, the line that names it being the evidence.
@@ -4052,8 +4051,7 @@ pub(crate) mod tests {
             suites: &[String],
             _failed: &[String],
             _evidence: &str,
-            _resolution: &pathattr::ResolutionPaths,
-            fault: pathattr::Fault,
+            (_, fault): (&pathattr::ResolutionPaths, pathattr::Fault),
             owner: bool,
         ) -> Result<(), String> {
             self.resolved.push((member.id.clone(), fault));
