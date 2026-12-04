@@ -38,7 +38,7 @@ fn a_transcript_stored_grown_and_stored_again_restores_verifies_and_queries_as_o
     let tmp = testkit::TempDir::new("sweep-archive-growth");
     let dir: PathBuf = tmp.path().to_path_buf();
     std::fs::create_dir_all(dir.join("projects/p")).unwrap();
-    let p = archive::Paths { archive: dir.join("archive"), projects: dir.join("projects"), default_projects: dir.join("home"), extra: vec![] };
+    let p = archive::Paths { archive: dir.join("archive"), projects: dir.join("projects"), default_projects: dir.join("home"), extra: vec![], worktree_root: dir.join("run/worktree") };
     let job = Store { rel: REL.into(), size: 0, mtime: 0 };
     let mut data: Vec<u8> = (0..9_000).flat_map(line).collect();
     assert!(data.len() > 8 << 20, "more than one frame");

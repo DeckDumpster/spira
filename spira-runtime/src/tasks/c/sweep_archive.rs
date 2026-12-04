@@ -18,7 +18,8 @@
 //! `sweep.archive.observe` (probe, host, deadline 60 s) returns:
 //!
 //! ```text
-//! Snapshot { sources: Vec<{rel, size, mtime}>, index: BTreeMap<rel, {bytes, mtime, body_exists}>, projects_dir_exists: bool }
+//! Snapshot { sources: Vec<{rel, size, mtime}>, index: BTreeMap<rel, {bytes, mtime, body_exists}>, projects_dir_exists: bool,
+//!            live: Vec<slug>, prefix, dirs: Vec<{key, name, newest}>, now }
 //! ```
 //!
 //! - `sources`: every `*.jsonl` under `$SPIRA_TOKEN_PROJECTS` (`:268-274`), stat only; and under
@@ -26,6 +27,9 @@
 //!   extra root adds nothing.
 //! - `index`: `$SPIRA_ARCHIVE/index.jsonl` (`:227-239`) — the archive is the component that owns
 //!   this; the probe reads its index, not re-derived from bodies.
+//! - `live`, `prefix`, `dirs`: the slugs of the entries of `$SPIRA_RUN/worktree`, `slug(that)-`, and each
+//!   top-level project directory of every root named with that prefix, with the newest mtime of any file in
+//!   it. An unreadable worktree root leaves `prefix` empty, so nothing is reclaimed.
 //! - No lifecycle-store reads. Today the unit forks no Spira binary.
 //!
 //! ## Decide
@@ -34,6 +38,10 @@
 //! or `bytes`/`mtime` differ, or the body is missing. Missing default projects dir → nothing
 //! (`:327-329`); a configured one that is missing → refuse (`:330`). Rows whose source vanished are
 //! **kept** (`:372-374`). No carry.
+//! A worktree-shaped directory is **named for reclaim** when no live slug equals its name or begins it
+//! (`<slug>-…`), every `Source` under it has an index row with the same `bytes`/`mtime` and a body, and its
+//! newest file is older than `SPIRA_TOKEN_WINDOW_H` (a missing or unparseable value is an error). At most
+//! `RECLAIM_PASS_MAX` are named, in one act, within `PASS_CARRY_BYTES`; a `RECLAIM` outcome re-passes nothing.
 //! **Fixtures:** `the archive-no-sessions suite` and the archive test scripts' trees, ported.
 //!
 //! ## Act
@@ -42,6 +50,7 @@
 //! |---|---|---|---|---|
 //! | `sweep.archive.store` (one per changed rel, one in flight at a time) | host | 300 s per transcript | `archive/<rel>/<size>/<mtime>` | a source outside `$SPIRA_TOKEN_PROJECTS` and every `claude-config/<rune>` root; an unreadable source (skipped); the lock held > 900 s by the hook |
 //! | `sweep.archive.index` | host | 60 s | `archive/index/<sha of row set>` | — ; appends the pending rows; rewrites the index only when its lines exceed twice its distinct sources |
+//! | `sweep.archive.reclaim` (at most one in flight) | host | 300 s | `archive/reclaim/<sha of the named set>` | under the archive lock, each directory is checked again on disk and kept, with its reason in the outcome, if it is not a top-level directory of a root, has a live slug, was touched in the window, or has a file with no matching row, a different size or mtime, or no body; the rest are removed whole (`remove_dir_all`), and no index row or body is removed |
 //!
 //! `store` reads the source once, from its cursor to the size at open, in 8 MiB frames: each frame is
 //! hashed, scanned and compressed (`zstd`, else `gzip`, as a child over stdin) as it is read, so no
@@ -92,6 +101,7 @@ pub const STATE: EventKindTag = "sweep.archive.state";
 pub const OBSERVE: &str = "sweep.archive.observe";
 pub const STORE: &str = "sweep.archive.store";
 pub const INDEX: &str = "sweep.archive.index";
+pub const RECLAIM: &str = "sweep.archive.reclaim";
 
 /// The most transcripts one pass stores. The carry names each in flight and is journaled as one
 /// record, so an unbounded pass overflowed the store's string limit and crashed the scheduler
@@ -100,10 +110,13 @@ pub const PASS_MAX: usize = 200;
 /// The most carry bytes one pass names, half the store's string limit: paths vary in length, so a
 /// count alone does not keep the record under it.
 pub const PASS_CARRY_BYTES: usize = 32 * 1024;
-pub const EFFECTS: &[&str] = &[OBSERVE, STORE, INDEX];
+/// The most directories one pass reclaims: 100 a pass at the 20-minute tick is about 300 an hour, so a backlog of thousands clears in hours with no burst on the disk.
+pub const RECLAIM_PASS_MAX: usize = 100;
+pub const EFFECTS: &[&str] = &[OBSERVE, STORE, INDEX, RECLAIM];
 
 pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_SWEEP_ARCHIVE_SECS";
-pub const KEYS: &[&str] = &[CADENCE_KEY, "SPIRA_ARCHIVE", "SPIRA_TOKEN_PROJECTS"];
+pub const WINDOW_KEY: &str = "SPIRA_TOKEN_WINDOW_H";
+pub const KEYS: &[&str] = &[CADENCE_KEY, "SPIRA_ARCHIVE", "SPIRA_TOKEN_PROJECTS", "SPIRA_RUN", WINDOW_KEY];
 
 pub const SPEC: Spec = Spec { name: NAME, stream: STREAM, tick: TICK, state: STATE, probe: OBSERVE, probe_deadline_ms: 60_000, cadence_key: CADENCE_KEY, calendar: false, effects: EFFECTS, keys: KEYS, probe_input_key: None, jitter_key: None };
 
@@ -131,6 +144,30 @@ pub struct Snapshot {
     pub projects_dir_exists: bool,
     /// A configured (not default) projects dir that is missing refuses.
     pub projects_dir_configured: bool,
+    /// Slugs of the live entries of the worktree root.
+    pub live: Vec<String>,
+    /// `slug(worktree root)-`; empty when the worktree root could not be read, which reclaims nothing.
+    pub prefix: String,
+    /// Top-level project directories whose name has `prefix`.
+    pub dirs: Vec<WorktreeDir>,
+    /// Wall-clock seconds at the observe.
+    pub now: u64,
+}
+
+/// A project directory shaped like a worktree's: its source key, its name, and the newest mtime of anything in it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorktreeDir {
+    pub key: String,
+    pub name: String,
+    pub newest: u64,
+}
+
+/// What [`RECLAIM`] carries: the directories named, and the window they must be older than.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reclaim {
+    pub keys: Vec<String>,
+    pub window_secs: u64,
 }
 
 /// Per rel and for the index (T3).
@@ -193,6 +230,47 @@ fn next_store(c: &mut Carry) -> Result<Option<Act>, String> {
     Ok(Some(Act { name: STORE.into(), key: format!("archive/{}/{}/{}", body.rel, body.size, body.mtime), input: serde_json::to_string(&body).map_err(|e| e.to_string())?, deadline_ms: 300_000, probe: false }))
 }
 
+fn current(s: &Snapshot, src: &Source) -> bool {
+    s.index.get(&src.rel).is_some_and(|r| r.bytes == src.size && r.mtime == src.mtime && r.body_exists)
+}
+
+/// The window in seconds from config; a missing or unparseable value is an error, never a default.
+fn window_secs(cfg: &Cfg) -> Result<u64, String> {
+    let raw = cfg.get(WINDOW_KEY).ok_or_else(|| format!("{NAME}: {WINDOW_KEY} is not in the settings"))?;
+    let hours: f64 = raw.trim().parse().map_err(|e| format!("{NAME}: {WINDOW_KEY} = {raw:?} does not parse: {e}"))?;
+    if !hours.is_finite() || hours <= 0.0 {
+        return Err(format!("{NAME}: {WINDOW_KEY} = {raw:?} is not a window"));
+    }
+    Ok((hours * 3600.0) as u64)
+}
+
+/// The retired worktrees' directories every transcript of which is archived and none touched in the window, at most one pass's worth.
+fn reclaimable(cfg: &Cfg, s: &Snapshot) -> Result<(Vec<String>, u64), String> {
+    if s.dirs.is_empty() {
+        return Ok((vec![], 0));
+    }
+    let window = window_secs(cfg)?;
+    let cutoff = s.now.saturating_sub(window);
+    let mut unarchived = std::collections::HashSet::new();
+    for src in s.sources.iter().filter(|src| !current(s, src)) {
+        for (i, _) in src.rel.match_indices('/') {
+            unarchived.insert(&src.rel[..i]);
+        }
+    }
+    let mut keys: Vec<&str> = s.dirs.iter().filter(|d| archive::retired(&d.name, &s.prefix, &s.live) && !unarchived.contains(d.key.as_str()) && d.newest < cutoff).map(|d| d.key.as_str()).collect();
+    keys.sort();
+    let mut named = 0;
+    let mut out = vec![];
+    for k in keys.into_iter().take(RECLAIM_PASS_MAX) {
+        named += k.len() + 4;
+        if named > PASS_CARRY_BYTES && !out.is_empty() {
+            break;
+        }
+        out.push(k.to_string());
+    }
+    Ok((out, window))
+}
+
 /// The fast path: store a source with no index row, a size or mtime change, or no body.
 pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Decision<Carry> {
     let mut next = carry.clone();
@@ -208,18 +286,24 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
             next.rels.clear();
             next.queue.clear();
             let mut named = 0;
-            for src in s.sources.iter().filter(|src| !s.index.get(&src.rel).is_some_and(|r| r.bytes == src.size && r.mtime == src.mtime && r.body_exists)).take(PASS_MAX) {
+            for src in s.sources.iter().filter(|src| !current(s, src)).take(PASS_MAX) {
                 named += src.rel.len() + 80;
                 if named > PASS_CARRY_BYTES && !next.queue.is_empty() {
                     break;
                 }
                 next.queue.push(Store { rel: src.rel.clone(), size: src.size, mtime: src.mtime });
             }
-            next.more = s.sources.iter().filter(|src| !s.index.get(&src.rel).is_some_and(|r| r.bytes == src.size && r.mtime == src.mtime && r.body_exists)).count() > next.queue.len();
+            next.more = s.sources.iter().filter(|src| !current(s, src)).count() > next.queue.len();
             next.queue.reverse();
-            let acts = next_store(&mut next)?.into_iter().collect();
+            let mut acts: Vec<Act> = next_store(&mut next)?.into_iter().collect();
+            let (keys, window_secs) = reclaimable(cfg, s)?;
+            if !keys.is_empty() {
+                let sha: String = ring::digest::digest(&ring::digest::SHA256, keys.join("\n").as_bytes()).as_ref().iter().map(|b| format!("{b:02x}")).collect();
+                acts.push(Act { name: RECLAIM.into(), key: format!("archive/reclaim/{sha}"), input: serde_json::to_string(&Reclaim { keys, window_secs }).map_err(|e| e.to_string())?, deadline_ms: 300_000, probe: false });
+            }
             Ok((next, acts))
         }
+        Input::Outcome { effect, .. } if effect == RECLAIM => Ok((next, vec![])),
         Input::Outcome { effect, ok, body } if effect == STORE => {
             // A failed store names its rel first (`<rel>: why`), so it goes back to changed.
             let rel = if *ok { body.trim() } else { body.split(": ").next().unwrap_or_default() };
@@ -276,7 +360,7 @@ pub mod archive {
     use sha2::digest::generic_array::typenum::U64;
     use sha2::digest::generic_array::GenericArray;
 
-    use super::{Row, Snapshot, Source, Store};
+    use super::{Reclaim, Row, Snapshot, Source, Store, WorktreeDir};
 
     /// The paths the sweep reads and writes, from `SPIRA_ARCHIVE` and `SPIRA_TOKEN_PROJECTS`.
     pub struct Paths {
@@ -286,6 +370,8 @@ pub mod archive {
         pub default_projects: PathBuf,
         /// `(label, <claude_config_dir>/projects)` per directory a rune signs in from; the label is the rune, or `<rune>/<account_key>` when it lists several.
         pub extra: Vec<(String, PathBuf)>,
+        /// `$SPIRA_RUN/worktree`: its entries are the live worktrees.
+        pub worktree_root: PathBuf,
     }
 
     pub const EXTRA_PREFIX: &str = "claude-config";
@@ -342,18 +428,65 @@ pub mod archive {
         m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs())
     }
 
-    /// Every `*.jsonl` under `dir`, deepest included, sorted (`os.walk`, which does not descend
-    /// a symlinked directory).
-    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+    /// Every `*.jsonl` under `dir`, deepest included (`os.walk`, which does not descend a symlinked
+    /// directory); `newest` takes the mtime of every file seen, jsonl or not.
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>, newest: &mut u64) {
         let Ok(rd) = std::fs::read_dir(dir) else { return };
         for e in rd.flatten() {
             let p = e.path();
             match e.file_type() {
-                Ok(t) if t.is_dir() => walk(&p, out),
-                Ok(_) if p.extension().is_some_and(|x| x == "jsonl") => out.push(p),
+                Ok(t) if t.is_dir() => walk(&p, out, newest),
+                Ok(_) => {
+                    if let Ok(m) = e.metadata() {
+                        *newest = (*newest).max(mtime_of(&m));
+                    }
+                    if p.extension().is_some_and(|x| x == "jsonl") {
+                        out.push(p);
+                    }
+                }
                 _ => {}
             }
         }
+    }
+
+    /// `slug(worktree root)-`: the name every directory of a worktree's sessions begins with.
+    pub fn prefix(root: &Path) -> String {
+        format!("{}-", ctx_meter::transcript::slug(&root.to_string_lossy()))
+    }
+
+    /// The slugs of the entries of the worktree root; `None` when it cannot be read, so a failed read never makes every worktree look retired.
+    pub fn live_slugs(root: &Path) -> Option<Vec<String>> {
+        let rd = std::fs::read_dir(root).ok()?;
+        Some(rd.flatten().map(|e| ctx_meter::transcript::slug(&root.join(e.file_name()).to_string_lossy())).collect())
+    }
+
+    /// A directory named like a worktree's that no live worktree's slug equals or begins.
+    pub fn retired(name: &str, prefix: &str, live: &[String]) -> bool {
+        !prefix.is_empty() && name.starts_with(prefix) && !live.iter().any(|l| name == l || name.strip_prefix(l.as_str()).is_some_and(|r| r.starts_with('-')))
+    }
+
+    /// The files of one root, sorted, and its top-level directories named like a worktree's with their newest mtime.
+    fn scan_root(root: &Path, prefix: &str) -> (Vec<PathBuf>, Vec<(String, u64)>) {
+        let mut files = vec![];
+        let mut dirs = vec![];
+        let Ok(rd) = std::fs::read_dir(root) else { return (files, dirs) };
+        for e in rd.flatten() {
+            let p = e.path();
+            let name = e.file_name().to_string_lossy().into_owned();
+            match e.file_type() {
+                Ok(t) if t.is_dir() => {
+                    let mut newest = 0;
+                    walk(&p, &mut files, &mut newest);
+                    if !prefix.is_empty() && name.starts_with(prefix) {
+                        dirs.push((name, newest));
+                    }
+                }
+                Ok(_) if p.extension().is_some_and(|x| x == "jsonl") => files.push(p),
+                _ => {}
+            }
+        }
+        files.sort();
+        (files, dirs)
     }
 
     /// The index as a reader sees it: the last row per `source` wins, the bridge id is inherited
@@ -384,42 +517,97 @@ pub mod archive {
         file
     }
 
-    /// The probe: the transcripts stat'd, the index as the fast path reads it.
-    pub fn observe(p: &Paths) -> Snapshot {
-        let exists = p.projects.is_dir() || p.extra.iter().any(|(_, root)| root.is_dir());
-        let configured = p.projects != p.default_projects;
-        let mut files = vec![];
-        if p.projects.is_dir() {
-            walk(&p.projects, &mut files);
-        }
-        files.sort();
-        let mut sources: Vec<Source> = files
-            .iter()
-            .filter_map(|f| {
-                let m = std::fs::metadata(f).ok().filter(|m| m.is_file())?;
-                let rel = f.strip_prefix(&p.projects).ok()?.to_string_lossy().into_owned();
-                Some(Source { rel, size: m.len(), mtime: mtime_of(&m) })
-            })
-            .collect();
-        for (rune, root) in &p.extra {
-            let mut found = vec![];
-            walk(root, &mut found);
-            found.sort();
-            sources.extend(found.iter().filter_map(|f| {
-                let m = std::fs::metadata(f).ok().filter(|m| m.is_file())?;
-                let under = f.strip_prefix(root).ok()?.to_string_lossy().into_owned();
-                Some(Source { rel: format!("{EXTRA_PREFIX}/{rune}/{under}"), size: m.len(), mtime: mtime_of(&m) })
-            }));
-        }
-        let index = load_index(&p.index())
+    /// The index as the fast path reads it: per source, the bytes and mtime stored and whether the body exists.
+    fn index_rows(p: &Paths) -> BTreeMap<String, Row> {
+        load_index(&p.index())
             .into_iter()
             .filter_map(|r| {
                 let rel = r.get("source")?.as_str()?.to_string();
                 let body = r.get("path").and_then(Value::as_str).map(|b| p.archive.join(b));
                 Some((rel, Row { bytes: r.get("bytes").and_then(Value::as_u64).unwrap_or(u64::MAX), mtime: r.get("mtime").and_then(Value::as_u64).unwrap_or(u64::MAX), body_exists: body.is_some_and(|b| b.exists()) }))
             })
-            .collect::<BTreeMap<_, _>>();
-        Snapshot { sources, index, projects_dir_exists: exists, projects_dir_configured: configured }
+            .collect()
+    }
+
+    /// The probe: the transcripts stat'd, the index as the fast path reads it.
+    pub fn observe(p: &Paths) -> Snapshot {
+        let exists = p.projects.is_dir() || p.extra.iter().any(|(_, root)| root.is_dir());
+        let configured = p.projects != p.default_projects;
+        let live = live_slugs(&p.worktree_root);
+        let prefix = if live.is_some() { prefix(&p.worktree_root) } else { String::new() };
+        let mut dirs = vec![];
+        let mut sources: Vec<Source> = vec![];
+        let roots = std::iter::once((None, &p.projects)).chain(p.extra.iter().map(|(label, root)| (Some(label), root)));
+        for (label, root) in roots {
+            let (found, named) = scan_root(root, &prefix);
+            let key = |under: &str| label.map_or_else(|| under.to_string(), |l| format!("{EXTRA_PREFIX}/{l}/{under}"));
+            sources.extend(found.iter().filter_map(|f| {
+                let m = std::fs::metadata(f).ok().filter(|m| m.is_file())?;
+                let under = f.strip_prefix(root).ok()?.to_string_lossy().into_owned();
+                Some(Source { rel: key(&under), size: m.len(), mtime: mtime_of(&m) })
+            }));
+            dirs.extend(named.into_iter().map(|(name, newest)| WorktreeDir { key: key(&name), name, newest }));
+        }
+        let index = index_rows(p);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        Snapshot { sources, index, projects_dir_exists: exists, projects_dir_configured: configured, live: live.unwrap_or_default(), prefix, dirs, now }
+    }
+
+    /// Why a retired worktree's directory must stay, or `None` when it may go: checked on disk under the archive lock.
+    fn keep_reason(p: &Paths, key: &str, live: &[String], index: &BTreeMap<String, Row>, cutoff: u64) -> Option<String> {
+        let dir = p.source(key)?;
+        let name = dir.file_name()?.to_string_lossy().into_owned();
+        let parent = dir.parent()?;
+        if parent != p.projects && !p.extra.iter().any(|(_, root)| parent == root) {
+            return Some("not a top-level directory of a transcript root".into());
+        }
+        if !retired(&name, &prefix(&p.worktree_root), live) {
+            return Some("a live worktree's slug, or not a worktree's name".into());
+        }
+        match std::fs::symlink_metadata(&dir) {
+            Ok(m) if m.is_dir() => {}
+            Ok(_) => return Some("not a directory".into()),
+            Err(e) => return Some(format!("cannot stat: {e}")),
+        }
+        let mut files = vec![];
+        let mut newest = 0;
+        walk(&dir, &mut files, &mut newest);
+        if newest >= cutoff {
+            return Some("touched inside the token window".into());
+        }
+        for f in files {
+            let rel = format!("{key}/{}", f.strip_prefix(&dir).ok()?.to_string_lossy());
+            let Ok(m) = std::fs::metadata(&f) else { return Some(format!("{rel}: cannot stat")) };
+            match index.get(&rel) {
+                None => return Some(format!("{rel}: no index row")),
+                Some(r) if r.bytes != m.len() || r.mtime != mtime_of(&m) => return Some(format!("{rel}: size or mtime differs from its index row")),
+                Some(r) if !r.body_exists => return Some(format!("{rel}: archive body missing")),
+                Some(_) => {}
+            }
+        }
+        None
+    }
+
+    /// The reclaim pass: under the archive lock, each named directory is checked again on disk and removed only if still retired, wholly archived and quiet. The outcome lists each as removed or kept with its reason.
+    pub fn reclaim(p: &Paths, job: &Reclaim) -> Result<String, String> {
+        let _lock = Lock::take(&p.archive, Duration::from_secs(50))?;
+        let live = live_slugs(&p.worktree_root).ok_or_else(|| format!("cannot read {}", p.worktree_root.display()))?;
+        let index = index_rows(p);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let cutoff = now.saturating_sub(job.window_secs);
+        let mut lines = vec![];
+        for key in &job.keys {
+            let verdict = match keep_reason(p, key, &live, &index, cutoff) {
+                Some(why) => format!("kept {key}: {why}"),
+                None => match p.source(key).map(std::fs::remove_dir_all) {
+                    Some(Ok(())) => format!("removed {key}"),
+                    Some(Err(e)) => format!("kept {key}: remove failed: {e}"),
+                    None => format!("kept {key}: outside every transcript root"),
+                },
+            };
+            lines.push(verdict);
+        }
+        Ok(lines.join("\n"))
     }
 
     fn is_space(b: u8) -> bool {
@@ -949,12 +1137,17 @@ pub fn paths(get: &dyn Fn(&str) -> Result<String, String>, home: &std::path::Pat
             })
         })
         .collect();
-    Ok(archive::Paths { archive: get("SPIRA_ARCHIVE")?.into(), projects: get("SPIRA_TOKEN_PROJECTS")?.into(), default_projects: home.join(".claude").join("projects"), extra })
+    Ok(archive::Paths { archive: get("SPIRA_ARCHIVE")?.into(), projects: get("SPIRA_TOKEN_PROJECTS")?.into(), default_projects: home.join(".claude").join("projects"), extra, worktree_root: std::path::Path::new(&get("SPIRA_RUN")?).join("worktree") })
 }
 
 /// The runner of [`OBSERVE`].
 pub fn observe(p: &archive::Paths) -> Result<String, String> {
     serde_json::to_string(&archive::observe(p)).map_err(|e| e.to_string())
+}
+
+/// The runner of [`RECLAIM`].
+pub fn reclaim(p: &archive::Paths, input: &str) -> Result<String, String> {
+    archive::reclaim(p, &serde_json::from_str(input).map_err(|e| e.to_string())?)
 }
 
 /// The runner of [`STORE`].
@@ -1003,6 +1196,7 @@ mod tests {
 
     use super::archive::{index, load_index, store, write_index, Paths, Sha};
     use super::Store;
+    use crate::tasks::c::sweep_archive as sa;
 
     /// A compressor that returns its input, from stdin or the path argument, and counts it; `zstd` can be made absent.
     struct Fake {
@@ -1036,7 +1230,7 @@ mod tests {
     fn world() -> (testkit::TempDir, Paths) {
         let dir = testkit::TempDir::new("sweep-archive");
         std::fs::create_dir_all(dir.path().join("projects/p")).unwrap();
-        let paths = Paths { archive: dir.path().join("archive"), projects: dir.path().join("projects"), default_projects: dir.path().join("home"), extra: vec![] };
+        let paths = Paths { archive: dir.path().join("archive"), projects: dir.path().join("projects"), default_projects: dir.path().join("home"), extra: vec![], worktree_root: dir.path().join("run/worktree") };
         (dir, paths)
     }
 
@@ -1358,5 +1552,104 @@ mod tests {
         .unwrap();
         let rows = load_index(&p.index());
         assert_eq!(rows.iter().map(|r| (r["source"].as_str().unwrap(), r["turns"].as_u64().unwrap(), r["bridge_session_id"].as_str().unwrap())).collect::<Vec<_>>(), [("c", 1, "B"), ("a", 2, "B")]);
+    }
+
+    /// A retired worktree's directory holding one archived transcript, and the live worktree `sp-live`.
+    fn retired_dir(p: &Paths) -> (String, std::path::PathBuf) {
+        let name = format!("{}sp-gone", super::archive::prefix(&p.worktree_root));
+        std::fs::create_dir_all(p.projects.join(&name)).unwrap();
+        std::fs::create_dir_all(p.worktree_root.join("sp-live")).unwrap();
+        let rel = format!("{name}/a.jsonl");
+        put_at(p, &rel, &lines(0, 3, 10), 1_000);
+        run_store(p, &Fake::new(false), &rel);
+        index(p).unwrap();
+        (name.clone(), p.projects.join(name))
+    }
+
+    fn reclaim(p: &Paths, key: &str) -> String {
+        super::archive::reclaim(p, &super::Reclaim { keys: vec![key.into()], window_secs: 3600 }).unwrap()
+    }
+
+    #[test_id(ty2xpoo)]
+    #[test]
+    fn reclaim_removes_an_archived_dir() {
+        let (_d, p) = world();
+        let (name, dir) = retired_dir(&p);
+        std::fs::create_dir_all(dir.join("tool-results")).unwrap();
+        let old = std::fs::File::create(dir.join("tool-results/x.txt")).unwrap();
+        old.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_000)).unwrap();
+        let out = reclaim(&p, &name);
+        assert_eq!(out, format!("removed {name}"));
+        assert!(!dir.exists());
+        assert_eq!(load_index(&p.index()).len(), 1, "the index row stays");
+    }
+
+    #[test_id(t3pszi6)]
+    #[test]
+    fn reclaim_keeps_a_dir_whose_file_grew_after_the_observe() {
+        let (_d, p) = world();
+        let (name, dir) = retired_dir(&p);
+        put_at(&p, &format!("{name}/a.jsonl"), &lines(0, 4, 10), 1_000);
+        let out = reclaim(&p, &name);
+        assert_eq!(out, format!("kept {name}: {name}/a.jsonl: size or mtime differs from its index row"));
+        assert!(dir.exists());
+    }
+
+    #[test_id(t2li9t9)]
+    #[test]
+    fn reclaim_keeps_a_dir_whose_worktree_was_recreated() {
+        let (_d, p) = world();
+        let (name, dir) = retired_dir(&p);
+        std::fs::create_dir_all(p.worktree_root.join("sp-gone")).unwrap();
+        let out = reclaim(&p, &name);
+        assert_eq!(out, format!("kept {name}: a live worktree's slug, or not a worktree's name"));
+        assert!(dir.exists());
+    }
+
+    #[test_id(t9pf6jd)]
+    #[test]
+    fn observe_keys_each_roots_worktree_dirs_and_decide_names_only_the_retired_archived_ones() {
+        let (_d, mut p) = world();
+        let (name, _) = retired_dir(&p);
+        let extra = p.projects.parent().unwrap().join("acct/projects");
+        let ename = format!("{}sp-gone2", sa::archive::prefix(&p.worktree_root));
+        std::fs::create_dir_all(extra.join(&ename).join("tool-results")).unwrap();
+        std::fs::write(extra.join(&ename).join("tool-results/x.txt"), "x").unwrap();
+        std::fs::create_dir_all(extra.join("-home-ryan")).unwrap();
+        p.extra = vec![("builder".into(), extra)];
+        let snap = sa::archive::observe(&p);
+        let ekey = format!("claude-config/builder/{ename}");
+        let mut keys: Vec<&str> = snap.dirs.iter().map(|d| d.key.as_str()).collect();
+        keys.sort();
+        assert_eq!(keys, [name.as_str(), ekey.as_str()], "{:?}", snap.dirs);
+        let newest = |k: &str| snap.dirs.iter().find(|d| d.key == k).unwrap().newest;
+        assert_eq!(newest(&name), 1_000);
+        assert!(newest(&ekey) > 1_000_000_000, "a non-jsonl file counts toward the newest mtime");
+        assert_eq!(snap.live, [format!("{}sp-live", sa::archive::prefix(&p.worktree_root))]);
+        let cfg: crate::tasks::b::kit::Cfg = [(sa::WINDOW_KEY.to_string(), "5".to_string())].into();
+        let snap = sa::Snapshot { now: snap.now + 6 * 3600, ..snap };
+        let (_, acts) = sa::decide(&cfg, &sa::Carry::default(), &crate::tasks::b::kit::Input::Observed(snap), 0).unwrap();
+        let reclaim: sa::Reclaim = serde_json::from_str(&acts.iter().find(|a| a.name == sa::RECLAIM).unwrap().input).unwrap();
+        assert_eq!(reclaim.keys, [name, ekey], "-home-ryan-shaped dirs are never named");
+    }
+
+    #[test_id(t7tg8jw)]
+    #[test]
+    fn reclaim_keeps_a_dir_touched_in_the_window_or_missing_a_row_and_reads_the_extra_root_key() {
+        let (_d, mut p) = world();
+        let (name, dir) = retired_dir(&p);
+        let out = sa::archive::reclaim(&p, &sa::Reclaim { keys: vec![name.clone()], window_secs: 4_000_000_000 }).unwrap();
+        assert_eq!(out, format!("kept {name}: touched inside the token window"));
+        std::fs::remove_file(p.index()).unwrap();
+        assert_eq!(reclaim(&p, &name), format!("kept {name}: {name}/a.jsonl: no index row"));
+        assert!(dir.exists());
+        let extra = p.projects.parent().unwrap().join("acct/projects");
+        let ename = format!("{}sp-gone2", sa::archive::prefix(&p.worktree_root));
+        std::fs::create_dir_all(extra.join(&ename)).unwrap();
+        p.extra = vec![("builder".into(), extra.clone())];
+        let ekey = format!("claude-config/builder/{ename}");
+        assert_eq!(reclaim(&p, &ekey), format!("removed {ekey}"));
+        assert!(!extra.join(&ename).exists());
+        assert!(reclaim(&p, "claude-config/builder/x/y").starts_with("kept"), "not a top-level directory");
     }
 }

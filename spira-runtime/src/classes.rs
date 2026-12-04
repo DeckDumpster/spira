@@ -289,6 +289,7 @@ pub const CLASSES: &[(&str, EffectClass)] = &[
     ("supersede-duty.observe", Store),
     ("sweep.archive.index", Host),
     ("sweep.archive.observe", Host),
+    ("sweep.archive.reclaim", Host),
     ("sweep.archive.store", Host),
     ("sweep.export_beads.commit", Git),
     ("sweep.export_beads.observe", Store),
