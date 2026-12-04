@@ -614,7 +614,7 @@ fn stack_adoption_refusal<B: Backend>(
 /// The tip `before` waited at that `after` no longer stands behind: sent back, dropped,
 /// superseded or re-cut.
 fn withdrawn_tip<'a>(before: &'a bead::LifecycleRow, after: &bead::LifecycleRow) -> Option<&'a str> {
-    let waited = matches!(before.state, BeadState::Submitted | BeadState::Certified);
+    let waited = matches!(before.state, BeadState::Submitted | BeadState::Certified | BeadState::InDelivery);
     let gone = matches!(after.state, BeadState::Rework | BeadState::Dropped | BeadState::Superseded) || after.tip != before.tip;
     before.tip.as_deref().filter(|_| waited && gone)
 }

@@ -365,6 +365,22 @@ fn a_withdrawn_tip_takes_the_rows_stacked_on_its_dependents_too() {
     assert_eq!(r.row("sp-c")["reason"].as_str(), Some(format!("base_withdrawn: sp-a {TIP2}").as_str()));
 }
 
+#[test_id(tmeeclc)]
+#[test]
+fn a_sibling_returned_from_a_round_sends_the_adopter_outside_it_to_rework() {
+    let r = Rig::new();
+    r.submitted("sp-b", "spira", TIP);
+    r.working("sp-a", "spira");
+    r.stack_on("sp-a", json!({ "sp-b": TIP }), 1, 4);
+    r.applied("sp-a", json!({ "Submit": { "tip": TIP2 } }));
+    r.applied("sp-b", "Deliver".into());
+    assert_eq!(r.state("sp-b"), "IN_DELIVERY");
+    r.applied("sp-b", json!({ "Returned": { "reason": "batch-ejected" } }));
+    assert_eq!(r.state("sp-b"), "REWORK");
+    let row = r.row("sp-a");
+    assert_eq!((row["state"].as_str(), row["reason"].as_str()), (Some("REWORK"), Some(format!("base_withdrawn: sp-b {TIP}").as_str())), "{row}");
+}
+
 #[test_id(tn88kf3)]
 #[test]
 fn the_gate_is_written_with_a_transition_that_moves_it_and_never_by_one_that_does_not() {

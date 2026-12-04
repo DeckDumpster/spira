@@ -293,7 +293,10 @@ impl<'a> Run<'a> {
         let o = self.d.exec.exec("spira-lc", &s(&["show", &self.s.bead]), None, None); // BDQ_READ_CONSIDERED="the spira-lc lifecycle door, not a bd read"
         let row: Option<serde_json::Value> = o.success().then(|| serde_json::from_str(o.stdout.trim()).ok()).flatten();
         let recorded = row.as_ref().and_then(|v| v["bead"]["stack"].as_str()).and_then(|t| serde_json::from_str::<std::collections::BTreeMap<String, String>>(t).ok());
-        recorded.unwrap_or_else(|| self.s.stack.clone())
+        recorded.unwrap_or_else(|| {
+            self.log(&format!("{}: {} — the row's stack could not be read; reading against the claim's stack", self.f(), self.s.bead));
+            self.s.stack.clone()
+        })
     }
 
     /// The ref this session's "ahead of base" reads count from, for `stack`: the claim's own base
@@ -304,7 +307,10 @@ impl<'a> Run<'a> {
         }
         let repo = self.s.repo.display().to_string();
         let landing = Some(spira_config::repos::qualify_base_ref(&self.s.base, &repo)).filter(|b| !b.is_empty()).unwrap_or_else(|| self.s.base.clone());
-        stack::build_stacked_base(self.d.git, &self.s.repo, &landing, stack).unwrap_or_else(|_| self.s.base_fq.clone())
+        stack::build_stacked_base(self.d.git, &self.s.repo, &landing, stack).unwrap_or_else(|conflict| {
+            self.log(&format!("{}: {} — {}; reading against the claim's base", self.f(), self.s.bead, conflict.note()));
+            self.s.base_fq.clone()
+        })
     }
 
     /// The brief's leading sections: why the bead was sent back, then its last closeout failure.

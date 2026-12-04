@@ -691,6 +691,21 @@ pub(crate) mod verdict_run {
         assert!(calls.iter().any(|c| c.contains(&"merge-tree".to_string()) && c.contains(&"tipB".to_string())), "{calls:?}");
     }
 
+    #[test_id(tgiaz4m)]
+    #[test]
+    fn an_adopted_stack_that_will_not_merge_is_said_aloud_and_reads_against_the_claims_base() {
+        let mut vars = super::super::complete_vars();
+        vars.insert("SPIRA_REPO".into(), "shared".into());
+        let sink = Mute::default();
+        let adopted: BTreeMap<String, String> = [("sp-b".to_string(), "tipB".to_string())].into();
+        let base = with_run_launching(vars, &NoBd, Dirty(vec![]), &Lc, &|| 0, &Seams(Default::default()), &sink, &NoLaunch, "", |r| {
+            r.s.base = "local/main".into();
+            r.s.base_fq = "claim-base".into();
+            r.base_fq_for(&adopted)
+        });
+        assert_eq!(base, "claim-base");
+    }
+
     #[test_id(tav6yvb)]
     #[test]
     fn the_env_the_session_port_receives_carries_the_worktree_tmpdir() {

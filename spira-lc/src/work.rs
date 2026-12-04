@@ -286,19 +286,10 @@ fn cmd_submit(bead_id: &str, args: &[String]) -> (i32, String) {
     if let Some(refusal) = unanswered_amendment_refusal(bead_id) {
         return refusal;
     }
-    let mut stack_tips: Vec<String> = Vec::new();
-    if !row.stack.is_empty() {
-        let ids: Vec<&String> = row.stack.keys().collect();
-        let prereqs = match ids.iter().map(|id| crate::plane::bead(id)).collect::<Result<Vec<_>, _>>() {
-            Ok(rs) => rs.into_iter().flatten().collect::<Vec<_>>(),
-            Err(e) => return (CANNOT_TELL, format!("cannot tell: {e:?}")),
-        };
-        stack_tips = prereqs.iter().filter_map(|p| p.tip.clone()).collect();
-        if let Some(refusal) = bead::submit_refusal_for_stale_stack(&row, &prereqs) {
-            let lifecycle::Refusal::StackStale { prereqs: stale } = &refusal else { unreachable!() };
-            return (REFUSED, base_withdrawn_refusal(bead_id, stale));
-        }
-    }
+    let stack_tips = match stack_evidence(bead_id, &row, &|id| crate::plane::bead(id).map_err(|e| format!("{e:?}"))) {
+        Ok(tips) => tips,
+        Err(refusal) => return refusal,
+    };
     if row.ejected_red_tip.as_deref() == Some(tip.as_str()) {
         let round = ejected_reasons(bead_id, &tip);
         let gate = if round.is_none() { gate_red_at(bead_id, &tip) } else { None };
@@ -688,7 +679,11 @@ pub(crate) fn phantom_refusal(
 /// A sibling's commits may ride under this bead's (law-a-rebase-loop-is-sequenced-not-split): the
 /// sibling is in flight — submitted, certified, in a round, or landed — in the same repository.
 fn sibling_in_flight(id: &str, repo: &str) -> bool {
-    crate::plane::repo(id).ok().flatten().as_deref() == Some(repo) && crate::plane::bead(id).ok().flatten().is_some_and(|r| state_in_flight(r.state))
+    row_in_flight(crate::plane::repo(id).ok().flatten().as_deref(), crate::plane::bead(id).ok().flatten().as_ref(), repo)
+}
+
+fn row_in_flight(row_repo: Option<&str>, row: Option<&bead::LifecycleRow>, repo: &str) -> bool {
+    row_repo == Some(repo) && row.is_some_and(|r| state_in_flight(r.state))
 }
 
 fn state_in_flight(state: bead::BeadState) -> bool {
@@ -1789,6 +1784,25 @@ fn filed_as(verb: &str, filer: &str) -> Result<String, String> {
     }
     let home = spira_config::resolve::locate_home_for_process()?;
     spira_config::runes::followup_persona_in(&spira_config::runes::runes_dir(&home), filer)
+}
+
+/// The tips a submit's branch rules subtract: the recorded stack's prerequisites' current tips. A
+/// stack naming a tip its prerequisite no longer stands behind is refused.
+fn stack_evidence(bead_id: &str, row: &bead::LifecycleRow, read: &dyn Fn(&str) -> Result<Option<bead::LifecycleRow>, String>) -> Result<Vec<String>, (i32, String)> {
+    if row.stack.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut prereqs = Vec::new();
+    for id in row.stack.keys() {
+        match read(id) {
+            Ok(found) => prereqs.extend(found),
+            Err(e) => return Err((CANNOT_TELL, format!("cannot tell: {e}"))),
+        }
+    }
+    if let Some(lifecycle::Refusal::StackStale { prereqs: stale }) = bead::submit_refusal_for_stale_stack(row, &prereqs) {
+        return Err((REFUSED, base_withdrawn_refusal(bead_id, &stale)));
+    }
+    Ok(prereqs.iter().filter_map(|p| p.tip.clone()).collect())
 }
 
 fn base_withdrawn_refusal(bead_id: &str, stale: &[String]) -> String {
@@ -3730,12 +3744,6 @@ mod tests {
         assert!(out.contains("5 deep") && out.contains("cap is 4"), "{out}");
     }
 
-    #[test_id(tec098z)]
-    #[test]
-    fn a_submit_on_a_withdrawn_base_is_refused_naming_base_withdrawn_and_the_verb_that_follows_it() {
-        let text = super::base_withdrawn_refusal("sp-own", &["sp-sib".to_string()]);
-        assert!(text.contains("base_withdrawn on sp-sib") && text.contains("work stack-on sp-sib"), "{text}");
-    }
 
     #[test_id(tklizzr)]
     #[test]
@@ -3744,13 +3752,36 @@ mod tests {
             ("a1".repeat(20), "sp-sib: the sibling's work".to_string(), "sp-sib: the sibling's work".to_string()),
             ("b2".repeat(20), "sp-own: mine".to_string(), "sp-own: mine".to_string()),
         ];
-        let sibling_state = |state| move |id: &str| id == "sp-sib" && super::state_in_flight(state);
-        let go = |state| finishing_refusal("local/main", "tip1", "sp-own", Some("fork1"), Some(&commits), &sibling_state(state));
+        let go = |state, repo: &str| {
+            let sibling = stacked_row("sp-sib", state, "s1", 0);
+            let in_flight = |id: &str| id == "sp-sib" && super::row_in_flight(Some(repo), Some(&sibling), "spira");
+            finishing_refusal("local/main", "tip1", "sp-own", Some("fork1"), Some(&commits), &in_flight)
+        };
         for state in [bead::BeadState::Submitted, bead::BeadState::Certified, bead::BeadState::InDelivery] {
-            assert_eq!(go(state), None, "{state:?}");
+            assert_eq!(go(state, "spira"), None, "{state:?}");
         }
-        let refused = go(bead::BeadState::Working).expect("a WORKING sibling's commits are not in flight");
+        let refused = go(bead::BeadState::Working, "spira").expect("a WORKING sibling's commits are not in flight");
         assert!(refused.contains("sp-sib: the sibling's work"), "{refused}");
+        assert!(go(bead::BeadState::Submitted, "elsewhere").is_some(), "nor is a sibling of another repository");
+    }
+
+    #[test_id(tt5xh2s)]
+    #[test]
+    fn a_submit_on_an_adopted_stack_is_refused_once_the_sibling_was_sent_back_and_passes_while_it_waits() {
+        let mut own = stacked_row("sp-own", bead::BeadState::Working, "t", 1);
+        own.stack = bead::Stack::from([("sp-sib".to_string(), "s1".to_string())]);
+        let at = |state, tip: &str| {
+            let sibling = stacked_row("sp-sib", state, tip, 0);
+            super::stack_evidence("sp-own", &own, &|_| Ok(Some(sibling.clone())))
+        };
+        assert_eq!(at(bead::BeadState::Submitted, "s1"), Ok(vec!["s1".to_string()]));
+        for sent_back in [at(bead::BeadState::Rework, "s1"), at(bead::BeadState::Submitted, "s2")] {
+            let (code, text) = sent_back.unwrap_err();
+            assert_eq!(code, REFUSED);
+            assert!(text.contains("base_withdrawn on sp-sib") && text.contains("work stack-on sp-sib"), "{text}");
+        }
+        assert_eq!(super::stack_evidence("sp-own", &own, &|_| Err("store down".into())).unwrap_err().0, CANNOT_TELL);
+        assert_eq!(super::stack_evidence("sp-own", &stacked_row("sp-own", bead::BeadState::Working, "t", 0), &|_| panic!("no stack, no reads")), Ok(vec![]));
     }
 
     #[test_id(tlfc4oz)]
