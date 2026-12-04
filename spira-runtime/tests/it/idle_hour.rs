@@ -273,6 +273,7 @@ fn an_idle_hour_runs_a_task_only_on_a_period_with_a_stated_duty_or_a_timer_it_ar
 #[test_id(trf60r6)]
 #[test]
 fn an_outside_lifecycle_change_after_an_idle_hour_runs_each_row_declaring_lifecycle_once_and_no_other() {
+    let settings = fixture();
     let totals = |w: &World| -> BTreeMap<String, u64> {
         let mut out = BTreeMap::new();
         for ((task, _), n) in w.causes(HOUR_MS) {
@@ -284,6 +285,7 @@ fn an_outside_lifecycle_change_after_an_idle_hour_runs_each_row_declaring_lifecy
     let mut control = an_idle_hour_of_every_row();
     for w in [&mut changed, &mut control] {
         w.units_every_ms = None;
+        w.run_feeding_the_store(SETTLE_MS);
     }
     changed.rev += 1;
     changed.changes.set(changed.rev);
@@ -294,11 +296,13 @@ fn an_outside_lifecycle_change_after_an_idle_hour_runs_each_row_declaring_lifecy
 
     let (with, without) = (totals(&changed), totals(&control));
     let extra: BTreeMap<String, u64> = with.iter().map(|(t, n)| (t.clone(), n - without.get(t).copied().unwrap_or(0))).filter(|(_, n)| *n > 0).collect();
+    let owns_a_timer = |t: &tasks::Task| t.period.is_some();
+    let waits_past_the_hour = |t: &tasks::Task| (t.cadence_ms)(&settings) > HOUR_MS;
+    let once: BTreeMap<String, u64> = tasks::all().filter(|t| t.reads.prefixes().contains(&"lifecycle/") && !owns_a_timer(t) && !waits_past_the_hour(t)).map(|t| (t.name.to_string(), 1)).collect();
+    assert!(once.len() > 10, "the rows declaring lifecycle/ are seen: {once:?}");
     let declaring: BTreeSet<&str> = tasks::all().filter(|t| t.reads.prefixes().contains(&"lifecycle/")).map(|t| t.name).collect();
     let strangers: Vec<&String> = extra.keys().filter(|t| !declaring.contains(t.as_str())).collect();
     assert_eq!(strangers, Vec::<&String>::new(), "a row that does not declare lifecycle/ ran for it");
-    let again: BTreeMap<&String, &u64> = extra.iter().filter(|(_, n)| **n > 1).collect();
-    assert_eq!(again, BTreeMap::new(), "a row ran more than once for one change");
-    println!("{} of {} rows declaring lifecycle/ ran for it: {:?}", extra.len(), declaring.len(), extra.keys().collect::<Vec<_>>());
-    assert!(extra.len() * 4 >= declaring.len() * 3, "most rows declaring lifecycle/ ran for it (one already due, or held by its gap, takes the change into that run): {extra:?}");
+    let counted: BTreeMap<String, u64> = extra.into_iter().filter(|(t, _)| once.contains_key(t) || !declaring.contains(t.as_str())).collect();
+    assert_eq!(counted, once, "each row declaring lifecycle/ ran once for the change (a row with a period keeps its own timer; one whose gap is past the hour waits it out)");
 }

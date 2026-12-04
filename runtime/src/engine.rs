@@ -318,7 +318,7 @@ struct Held {
 /// A name a writer stages a file under before the rename that lands it: a write to it is not the change.
 fn is_staged_name(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
-    name.contains(".tmp")
+    name.rsplit_once(".tmp").is_some_and(|(_, tail)| tail.is_empty() || tail.len() >= 3 && tail.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
 /// The part of `key` up to and including its first `/`.
@@ -460,6 +460,10 @@ impl Ticking {
         let under = |h: &str, p: &str| h.starts_with(p) || p.starts_with(h);
         let mut related = self.heard.iter().filter(|h| self.wake.reads.iter().any(|p| under(h, p))).peekable();
         related.peek().is_none() || !related.all(|h| self.wake.reads.iter().filter(|p| under(h, p)).all(|p| on_demand(p)))
+    }
+
+    fn declares_unit(&self, unit: &str) -> bool {
+        self.wake.units.iter().any(|u| crate::units::glob_match(u, unit))
     }
 
     fn pending_at(&self) -> Option<u64> {
@@ -1456,7 +1460,7 @@ impl Engine {
         }
         let Some(t) = self.ticking.get(name).filter(|_| self.sweep.is_some()) else { return true };
         let Some(ran) = crate::units::UnitRan::from_event_kind(&ev.kind) else { return true };
-        t.stream.as_ref().is_none_or(|own| *own == ev.stream) || ran.key_for(name).is_some() || t.wake.units.iter().any(|u| crate::units::glob_match(u, &ran.handle.name))
+        t.stream.as_ref().is_none_or(|own| *own == ev.stream) || ran.key_for(name).is_some() || t.declares_unit(&ran.handle.name)
     }
 
     /// A `unit.ran` arms the tick of each task that declared a unit pattern its unit matches (`*` is any unit).
@@ -1466,7 +1470,7 @@ impl Engine {
         }
         let Some(ran) = crate::units::UnitRan::from_event_kind(&ev.kind) else { return };
         let now = self.clock.now_ms();
-        for t in self.ticking.values_mut().filter(|t| t.wake.units.iter().any(|u| crate::units::glob_match(u, &ran.handle.name))) {
+        for t in self.ticking.values_mut().filter(|t| t.declares_unit(&ran.handle.name)) {
             if let Some(delay) = t.wake.delivery.delay_ms() {
                 t.arm(now, delay, RunCause::new(CauseKind::Unit, ran.handle.name.as_str()));
             }
@@ -2932,6 +2936,15 @@ mod tests {
         e.run_until_idle().unwrap();
         let last: Vec<u64> = ["declares", "silent", "other"].iter().map(|t| runs(&e, t)).collect();
         assert_eq!(last, after, "a unit no row declared starts no run");
+        let own = crate::units::UnitRan { handle: crate::units::UnitHandle::of("silent", "k").unwrap(), exit: crate::units::Exit::Code(0), duration_ms: 1 }.event_kind();
+        e.submit("u/3", "units", own).unwrap();
+        e.run_until_idle().unwrap();
+        let started: Vec<u64> = ["declares", "silent", "other"].iter().map(|t| runs(&e, t)).collect();
+        assert_eq!((started[0] - last[0], started[1] - last[1], started[2] - last[2]), (0, 1, 0), "the end of a unit a task started reaches that task alone");
+        e.submit("u/4", "silent", ran("z.service")).unwrap();
+        e.run_until_idle().unwrap();
+        let landed: Vec<u64> = ["declares", "silent", "other"].iter().map(|t| runs(&e, t)).collect();
+        assert_eq!((landed[0] - started[0], landed[1] - started[1], landed[2] - started[2]), (0, 1, 0), "an end landed on a task's own stream reaches that task alone");
     }
 
     #[test_id(ttb2c5q)]
@@ -2946,6 +2959,9 @@ mod tests {
         file_changed(&mut e, 2, &["d/state.json"], false);
         e.run_until_idle().unwrap();
         assert_eq!(wake_runs(&e, "a", "signal"), 1);
+        file_changed(&mut e, 3, &["d/page.tmpl"], false);
+        e.run_until_idle().unwrap();
+        assert_eq!(wake_runs(&e, "a", "signal"), 2, "a name that merely contains .tmp is a file");
     }
 
     #[test_id(tcrzy87)]
