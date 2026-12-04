@@ -1274,7 +1274,7 @@ impl<'a> VmRunner<'a> {
     }
 
     /// `branch` at the round's base plus every member not in `removal`, merged in round order in
-    /// a scratch worktree named by `key` and folded as the round tree is.
+    /// a scratch worktree named by `key`, folded and integration-fixed as the round tree is.
     fn tree_without(&self, branch: String, key: &str, removal: &[Id]) -> Result<String, String> {
         let wt = self
             .env
@@ -1297,6 +1297,9 @@ impl<'a> VmRunner<'a> {
         if result.is_ok() {
             if let Err(e) = io::fold_config_delta(self.env, &wt, &kept) {
                 eprintln!("batcher {}: probe {key}: config delta not folded: {e}", self.repo.name);
+            }
+            if let Err(e) = io::integration_fix(self.env, &wt, &self.base_sha, &kept) {
+                eprintln!("batcher {}: probe {key}: integration fix not applied: {e}", self.repo.name);
             }
         }
         let head = io::head_of(&wt);
