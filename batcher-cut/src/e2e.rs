@@ -221,6 +221,7 @@ fn e2e_three_members_one_breaks_a_fast_suite() {
             stack: BTreeMap::new(),
             blocked_by: Vec::new(),
         provisional: false,
+        entangled: vec![],
         });
     }
     git(&repo_dir, &["checkout", "-q", "main"]);

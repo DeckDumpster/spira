@@ -722,7 +722,7 @@ fn sp_3p7m5b_the_red_tip_is_recorded_before_the_eject_even_when_it_is_refused() 
     let dir = testkit::TempDir::new("red-tip");
     let got = spira_runtime::tasks::a::batcher_local::edge::record_then_eject(dir.path(), "spira", "sp-a", "t1", || Err("refused".into()));
     assert_eq!(got, Err("refused".into()));
-    let pool = vec![batcher::core::Member { id: "sp-a".into(), tip: "t1".into(), title: String::new(), priority: None, express: false, base_fix: false, certified_at: 0, stack: BTreeMap::new(), blocked_by: vec![], provisional: false }];
+    let pool = vec![batcher::core::Member { id: "sp-a".into(), tip: "t1".into(), title: String::new(), priority: None, express: false, base_fix: false, certified_at: 0, stack: BTreeMap::new(), blocked_by: vec![], provisional: false, entangled: vec![] }];
     let (kept, withheld) = batcher_cut::redtip::withhold(dir.path(), "spira", pool);
     assert!(kept.is_empty() && withheld.len() == 1, "{withheld:?}");
 }

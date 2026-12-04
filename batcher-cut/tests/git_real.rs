@@ -44,7 +44,7 @@ fn repo(d: &Path) -> Repo {
 }
 
 fn member(id: &str, tip: &str) -> Member {
-    Member { id: id.into(), tip: tip.into(), title: String::new(), priority: None, express: false, base_fix: false, certified_at: 0, stack: Default::default(), blocked_by: vec![], provisional: false }
+    Member { id: id.into(), tip: tip.into(), title: String::new(), priority: None, express: false, base_fix: false, certified_at: 0, stack: Default::default(), blocked_by: vec![], provisional: false, entangled: vec![] }
 }
 
 fn fragment(id: &str, key: &str) -> (String, String) {
@@ -522,4 +522,33 @@ fn a_moved_landing_ref_gives_every_pair_a_new_verdict_and_removes_the_old_files(
     let after = cache_files(d.path());
     assert_eq!((before.len(), after.len()), (1, 1));
     assert_ne!(before, after);
+}
+
+#[test_id(tr1e4wm)]
+#[test]
+fn two_waiting_branches_that_append_to_one_list_are_cut_together_or_neither_and_merge_in_one_round() {
+    let d = testkit::TempDir::new("cut-entangled");
+    let (env, _guard) = waiting_fixture(d.path());
+    fs::write(d.path().join("list.rs"), LIST).unwrap();
+    let base_sha = commit(d.path(), "list");
+    let first = branch(d.path(), "spira/sp-a", &[("list.rs", &list_with("first"))]);
+    let second = branch(d.path(), "spira/sp-b", &[("list.rs", &list_with("second"))]);
+    write_rows(d.path(), &[("sp-a", "CERTIFIED", &first), ("sp-b", "CERTIFIED", &second)], "");
+    let verdicts = batcher_cut::pairs::pairs(&env, &repo(d.path())).unwrap();
+    assert_eq!(verdicts.len(), 1, "{verdicts:?}");
+    assert_eq!(verdicts[0].kind(), "conflict");
+
+    let unsifted = io::LeftOut { id: "sp-b".into(), tip: second.clone(), cause: io::Cause::NoSift };
+    let (kept, held) = batcher_cut::pairs::entangle(vec![member("sp-a", &first)], &[unsifted], &verdicts);
+    assert!(kept.is_empty(), "the first cut takes neither");
+    assert_eq!(held[0].tag(), "conflict-partner");
+
+    let (pool, held) = batcher_cut::pairs::entangle(vec![member("sp-a", &first), member("sp-b", &second)], &[], &verdicts);
+    assert!(held.is_empty());
+    assert_eq!(pool[0].entangled, ["sp-b"]);
+    let wt = cut_tree(d.path());
+    let (merges, _) = batcher_cut::resolution::merge_members(&env, &repo(d.path()), &wt, &pool, &base_sha, "cut-1");
+    assert_eq!((&merges["sp-a"], &merges["sp-b"]), (&batcher::core::MergeResult::Ok, &batcher::core::MergeResult::Ok));
+    let text = fs::read_to_string(wt.join("list.rs")).unwrap();
+    assert!(text.contains("\"first\"") && text.contains("\"second\""), "{text}");
 }
