@@ -16,6 +16,7 @@ pub mod io;
 pub mod judge;
 pub mod opts;
 pub mod pace;
+pub mod pairs;
 pub mod redtip;
 pub mod resolution;
 pub mod replay;

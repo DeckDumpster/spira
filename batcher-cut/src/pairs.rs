@@ -1,0 +1,168 @@
+//! The merge verdict of every pair of waiting items whose changes overlap, read from their
+//! branches and the lifecycle rows alone: never from an item's text.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use serde_json::{json, Value};
+use spira_config::rebase_check::{self, Pair};
+
+use crate::io::{self, Env, Repo};
+
+const STATES: &str = "SUBMITTED,CERTIFIED,IN_DELIVERY";
+const WAITING: [&str; 3] = ["SUBMITTED", "CERTIFIED", "IN_DELIVERY"];
+
+#[derive(Debug, PartialEq, Clone)]
+pub struct PairVerdict {
+    pub a: String,
+    pub b: String,
+    pub state_a: String,
+    pub state_b: String,
+    pub tip_a: String,
+    pub tip_b: String,
+    pub base: String,
+    pub verdict: Pair,
+}
+
+impl PairVerdict {
+    pub fn kind(&self) -> &'static str {
+        match self.verdict {
+            Pair::Disjoint => "disjoint",
+            Pair::Merge => "merge",
+            Pair::Conflict { .. } => "conflict",
+            Pair::Contains { .. } => "contains",
+            Pair::Unknown(_) => "unknown",
+        }
+    }
+
+    pub fn names(&self, bead: &str) -> bool {
+        self.a == bead || self.b == bead
+    }
+
+    pub fn json(&self) -> Value {
+        let (paths, outer, inner, error) = match &self.verdict {
+            Pair::Conflict { paths } => (paths.clone(), Value::Null, Value::Null, Value::Null),
+            Pair::Contains { outer, inner } => (Vec::new(), json!(self.owner(outer)), json!(self.owner(inner)), Value::Null),
+            Pair::Unknown(e) => (Vec::new(), Value::Null, Value::Null, json!(e)),
+            _ => (Vec::new(), Value::Null, Value::Null, Value::Null),
+        };
+        json!({"a": self.a, "b": self.b, "state_a": self.state_a, "state_b": self.state_b, "tip_a": self.tip_a, "tip_b": self.tip_b,
+               "base": self.base, "verdict": self.kind(), "paths": paths, "outer": outer, "inner": inner, "error": error})
+    }
+
+    fn owner(&self, tip: &str) -> &str {
+        if tip == self.tip_a {
+            &self.a
+        } else {
+            &self.b
+        }
+    }
+
+    pub fn line(&self) -> String {
+        let head = format!("{} ({}) {} ({}): {}", self.a, self.state_a, self.b, self.state_b, self.kind());
+        match &self.verdict {
+            Pair::Conflict { paths } => format!("{head} {}", paths.join(" ")),
+            Pair::Contains { outer, inner } => format!("{head} {} carries {}", self.owner(outer), self.owner(inner)),
+            Pair::Unknown(e) => format!("{head} {}", e.lines().next().unwrap_or("")),
+            _ => head,
+        }
+    }
+}
+
+fn git_in(dir: &Path) -> impl Fn(&[&str]) -> (i32, String) + '_ {
+    move |args| match crate::gitport::output(spira_config::bounded::bounded("git").arg("-C").arg(dir).args(args)) {
+        Ok(o) => {
+            let mut out = String::from_utf8_lossy(&o.stdout).to_string();
+            let code = o.status.code().unwrap_or(-1);
+            if !(0..=1).contains(&code) {
+                out.push_str(&String::from_utf8_lossy(&o.stderr));
+            }
+            (code, out)
+        }
+        Err(e) => (-1, e.to_string()),
+    }
+}
+
+pub fn cache_dir(run: &Path, repo: &str) -> PathBuf {
+    run.join("sift").join("pairs").join(repo)
+}
+
+fn short(sha: &str) -> &str {
+    &sha[..sha.len().min(12)]
+}
+
+fn cache_name(base: &str, a: &str, b: &str) -> String {
+    format!("{}-{}-{}.json", short(base), short(a), short(b))
+}
+
+fn to_json(p: &Pair) -> Option<Value> {
+    Some(match p {
+        Pair::Disjoint => json!({"kind": "disjoint"}),
+        Pair::Merge => json!({"kind": "merge"}),
+        Pair::Conflict { paths } => json!({"kind": "conflict", "paths": paths}),
+        Pair::Contains { outer, inner } => json!({"kind": "contains", "outer": outer, "inner": inner}),
+        Pair::Unknown(_) => return None,
+    })
+}
+
+fn from_json(v: &Value) -> Option<Pair> {
+    let text = |k: &str| v.get(k).and_then(Value::as_str).map(String::from);
+    Some(match v.get("kind")?.as_str()? {
+        "disjoint" => Pair::Disjoint,
+        "merge" => Pair::Merge,
+        "conflict" => Pair::Conflict { paths: v.get("paths")?.as_array()?.iter().filter_map(|p| p.as_str().map(String::from)).collect() },
+        "contains" => Pair::Contains { outer: text("outer")?, inner: text("inner")? },
+        _ => return None,
+    })
+}
+
+/// Every non-disjoint verdict between two of `repo`'s unlanded queued items, in the order of
+/// their ids. A verdict is read from `<run>/sift/pairs/<repo>/` when the landing ref and both
+/// tips are the ones it was made at; cache files of any other key are removed.
+pub fn pairs(env: &Env, repo: &Repo) -> Result<Vec<PairVerdict>, String> {
+    let rows: Vec<Value> = serde_json::from_str(&io::lcq(env, &["list", "--state", STATES])?).map_err(|e| format!("spira-lc list: unparsed reply: {e}"))?;
+    let branches = io::repo_branch_tips(repo)?;
+    let mut items: Vec<(String, String, String)> = rows
+        .iter()
+        .filter(|r| r.get("repo").and_then(Value::as_str).is_none_or(|n| n == repo.name))
+        .filter_map(|r| {
+            let id = r.get("bead_id")?.as_str()?.to_string();
+            let tip = r.get("tip")?.as_str()?.to_string();
+            let state = r.get("state")?.as_str()?.to_string();
+            (WAITING.contains(&state.as_str()) && branches.get(&id) == Some(&tip)).then_some((id, state, tip))
+        })
+        .collect();
+    items.sort();
+    let git = git_in(&repo.path);
+    let (code, out) = git(&["rev-parse", "--verify", &format!("{}^{{commit}}", repo.base)]);
+    if code != 0 {
+        return Err(format!("{}: cannot resolve the landing ref: {}", repo.base, out.trim()));
+    }
+    let base = out.trim().to_string();
+    let dir = cache_dir(&env.run, &repo.name);
+    let mut keep = BTreeSet::new();
+    let mut found = Vec::new();
+    for (i, (a, state_a, tip_a)) in items.iter().enumerate() {
+        for (b, state_b, tip_b) in &items[i + 1..] {
+            let name = cache_name(&base, tip_a, tip_b);
+            let cached = std::fs::read_to_string(dir.join(&name)).ok().and_then(|t| serde_json::from_str(&t).ok()).and_then(|v: Value| from_json(&v));
+            let verdict = cached.unwrap_or_else(|| {
+                let v = rebase_check::pair(&git, &base, tip_a, tip_b);
+                if let Some(j) = to_json(&v) {
+                    let _ = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join(&name), j.to_string()));
+                }
+                v
+            });
+            keep.insert(name);
+            if verdict != Pair::Disjoint {
+                found.push(PairVerdict { a: a.clone(), b: b.clone(), state_a: state_a.clone(), state_b: state_b.clone(), tip_a: tip_a.clone(), tip_b: tip_b.clone(), base: base.clone(), verdict });
+            }
+        }
+    }
+    for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        if !keep.contains(e.file_name().to_string_lossy().as_ref()) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+    Ok(found)
+}
