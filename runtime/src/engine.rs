@@ -315,6 +315,12 @@ struct Held {
     from: Option<u64>,
 }
 
+/// A name a writer stages a file under before the rename that lands it: a write to it is not the change.
+fn is_staged_name(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.contains(".tmp")
+}
+
 /// The part of `key` up to and including its first `/`.
 fn key_prefix(key: &str) -> String {
     key.split_inclusive('/').next().unwrap_or(key).to_string()
@@ -1416,7 +1422,11 @@ impl Engine {
             }
         } else {
             for path in &change.paths {
-                for (_, (name, delay)) in self.file_index.matches(path) {
+                let staged = is_staged_name(path);
+                for (declared, (name, delay)) in self.file_index.matches(path) {
+                    if staged && declared != std::path::Path::new(path) {
+                        continue;
+                    }
                     let (hits, soonest) = heard.entry(name).or_default();
                     if hits.last() != Some(path) {
                         hits.push(path.clone());
@@ -2921,6 +2931,20 @@ mod tests {
         e.run_until_idle().unwrap();
         let last: Vec<u64> = ["declares", "silent", "other"].iter().map(|t| runs(&e, t)).collect();
         assert_eq!(last, after, "a unit no row declared starts no run");
+    }
+
+    #[test_id(ttb2c5q)]
+    #[test]
+    fn a_write_to_a_staging_name_in_a_declared_directory_starts_no_run_and_the_landing_rename_does() {
+        let (clock, changes) = quiet();
+        let (reg, _) = watching("a", &["d"], None, 0, Delivery::AtOnce);
+        let mut e = started(vec![reg], &clock, &changes);
+        file_changed(&mut e, 1, &["d/state.json.tmp", "d/cockpit.tmp9f3"], false);
+        e.run_until_idle().unwrap();
+        assert_eq!(wake_runs(&e, "a", "signal"), 0);
+        file_changed(&mut e, 2, &["d/state.json"], false);
+        e.run_until_idle().unwrap();
+        assert_eq!(wake_runs(&e, "a", "signal"), 1);
     }
 
     #[test_id(tcrzy87)]
