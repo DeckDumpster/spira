@@ -1,6 +1,10 @@
 [env]
 SPIRA_HOME = { value = "spira", relative = true }
 
+# perf -g follows frame pointers only; every build keeps them so a release profile names its callers.
+[build]
+rustflags = ["-C", "force-frame-pointers=yes"]
+
 # Outside the sandbox a test binary has no runner of its own: this one refuses and names
 # `tools/test-sandbox/runner --around`, which enters the sandbox once and binds
 # tools/test-sandbox/cargo-config.toml (this file without [target.*]) over this file. Keyed by
