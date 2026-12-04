@@ -794,38 +794,6 @@
       ]
     },
     {
-      "id": 18,
-      "type": "timeseries",
-      "title": "control store largest keyspaces",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_VM}"
-      },
-      "gridPos": {
-        "x": 0,
-        "y": 88,
-        "w": 12,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "bytes"
-        },
-        "overrides": []
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${DS_VM}"
-          },
-          "expr": "topk(3, max_over_time(spira_state_store_keyspace_bytes[$__interval]))",
-          "legendFormat": "{{prefix}}",
-          "refId": "A"
-        }
-      ]
-    },
-    {
       "id": 19,
       "type": "timeseries",
       "title": "control store day-file bytes by family",

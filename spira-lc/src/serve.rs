@@ -486,20 +486,6 @@ pub fn run(args: &[String]) -> i32 {
                 }
             });
         }
-        std::thread::spawn(|| {
-            let mut walk = crate::store_gauges::Walk::default();
-            loop {
-                std::thread::sleep(SWEEP_EVERY);
-                let Some(Ok(store)) = crate::control::served::configured() else { continue };
-                let _holder = state_store::phases::holder_scoped("keyspace-walk", "");
-                let limit = crate::control::verbs::USAGE_DEFAULT_LIMIT as usize;
-                match walk.step(store.contract().backend(), limit, Instant::now()) {
-                    Ok(Some(pass)) => crate::slow::replace_gauges(crate::store_gauges::PASS_GAUGES, pass.series(SystemTime::now())),
-                    Ok(None) => {}
-                    Err(e) => eprintln!("spira-lc serve: keyspace walk: {e}"),
-                }
-            }
-        });
         crate::slow::spawn_background(crate::slow::threads::PLAN_MIRROR, crate::plan::run_mirror);
         crate::slow::spawn_background(crate::slow::threads::CONTENT_COMMITTER, crate::content_write::run_committer);
         crate::slow::spawn_background(crate::slow::threads::SETTLE, crate::settle::run);
