@@ -1024,6 +1024,101 @@
           "refId": "A"
         }
       ]
+    },
+    {
+      "id": 31,
+      "type": "timeseries",
+      "title": "watch.transitions observe: seconds per part, with the part of the 30 s outside the bounded observe",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_VM}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 122,
+        "w": 24,
+        "h": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "spira_observe_phase_seconds_scheduler{operation=\"watch.transitions\"}",
+          "legendFormat": "scheduler",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "spira_observe_phase_seconds_dwell{operation=\"watch.transitions\"}",
+          "legendFormat": "dwell",
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "spira_observe_phase_seconds_blocked{operation=\"watch.transitions\"}",
+          "legendFormat": "blocked",
+          "refId": "C"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "spira_observe_phase_seconds_open_rounds{operation=\"watch.transitions\"}",
+          "legendFormat": "open_rounds",
+          "refId": "D"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "spira_observe_phase_seconds_mark_landed{operation=\"watch.transitions\"}",
+          "legendFormat": "mark_landed",
+          "refId": "E"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "spira_observe_phase_seconds_mark_gated{operation=\"watch.transitions\"}",
+          "legendFormat": "mark_gated",
+          "refId": "F"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "spira_observe_phase_seconds_before_start{operation=\"watch.transitions\"}",
+          "legendFormat": "before_start",
+          "refId": "G"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "spira_observe_phase_seconds_outside_bound{operation=\"watch.transitions\"}",
+          "legendFormat": "outside_bound",
+          "refId": "H"
+        }
+      ]
     }
   ]
 }

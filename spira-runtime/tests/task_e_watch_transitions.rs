@@ -57,6 +57,7 @@ fn last(repo: &str, kinds: &[(&str, u64)]) -> BTreeMap<String, BTreeMap<String, 
 fn healthy(now: u64) -> Snapshot {
     Snapshot {
         readable: true,
+        not_store: false,
         gate_slots_free: 0,
         activation: None,
         maintenance: None,
@@ -2690,4 +2691,55 @@ fn a_config_the_task_refuses_is_carried_on_its_registration() {
     let refused = WatchTransitions { config: Err("the bounds do not fit".into()) }.registration();
     assert_eq!(refused.refused.as_deref(), Some("the bounds do not fit"));
     assert_eq!(WatchTransitions::new(config()).registration().refused, None);
+}
+
+#[test_id(t5kh42b)]
+#[test]
+fn a_blind_observe_for_a_part_that_is_not_a_store_read_pages_naming_the_part() {
+    let why = "landed ancestry (git on repo spira) had not answered in its bound of 25 s (the mark_landed phase)";
+    let (next, acts) = decide(&Carry::default(), &Snapshot { not_store: true, ..blind(why) }, T0 * 1000, &config());
+    let page = acts.iter().find(|a| a.input.contains("P0 BLIND")).expect("a page").input.clone();
+    assert!(page.contains("landed ancestry (git on repo spira)") && page.contains("not an all-clear"), "{page}");
+    assert!(!page.contains("lifecycle control store cannot be read"), "{page}");
+    assert!(blind_held(&next));
+}
+
+fn timed_out_page(marker: Option<String>) -> String {
+    let dir = testkit::TempDir::new("transitions-timeout");
+    if let Some(m) = marker {
+        std::fs::write(dir.path().join(PHASE_MARKER), m).unwrap();
+    }
+    let r = start(timing_out_rig(Config { run: dir.path().to_path_buf(), ..config() }));
+    let p = blind_pages(&r);
+    assert_eq!(p.len(), 1, "{:?}", lines(&r));
+    p[0].clone()
+}
+
+#[test_id(takbeep)]
+#[test]
+fn a_timed_out_observe_pages_naming_the_part_that_was_open() {
+    let page = timed_out_page(Some(format!("{} mark_landed spira", (T0 + 5) * 1000)));
+    assert!(page.contains("landed ancestry (git on repo spira)") && !page.contains("lifecycle control store"), "{page}");
+    let page = timed_out_page(Some(format!("{} dwell ", (T0 + 5) * 1000)));
+    assert!(page.contains("store read: dwell") && page.contains("lifecycle control store cannot be read"), "{page}");
+    let page = timed_out_page(Some(format!("{} done ", (T0 + 5) * 1000)));
+    assert!(page.contains("answered but its answer was not delivered"), "{page}");
+}
+
+#[test_id(tw8ullv)]
+#[test]
+fn a_timed_out_observe_with_no_phase_of_its_own_pages_as_not_yet_started() {
+    let page = timed_out_page(None);
+    assert!(page.contains("had not yet started") && !page.contains("lifecycle control store"), "{page}");
+    let page = timed_out_page(Some(format!("{} mark_gated ", (T0 - 500) * 1000)));
+    assert!(page.contains("had not yet started"), "an earlier observe's marker is not this one's: {page}");
+}
+
+#[test_id(t6lgthf)]
+#[test]
+fn a_marker_began_exactly_at_the_request_is_this_observes_and_a_garbled_one_is_named_unreadable() {
+    let page = timed_out_page(Some(format!("{} mark_gated ", T0 * 1000)));
+    assert!(page.contains("the gate records"), "{page}");
+    let page = timed_out_page(Some("not a marker".into()));
+    assert!(page.contains("phase record could not be read"), "{page}");
 }
