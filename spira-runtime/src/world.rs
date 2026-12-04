@@ -1558,16 +1558,26 @@ impl World {
         let (world, text, track) = (self.clone(), input.to_string(), Arc::clone(&progress));
         let answered = run_within(total.saturating_sub(began.elapsed()) + PHASE_GRACE, move || world.transitions_phases(&text, &track, &*enter));
         let phases = progress.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        self.push_phase_durations(&phases);
+        self.push_phase_durations(&phases, began.elapsed());
         answered.unwrap_or_else(|| {
-            let why = format!("store unavailable: the {} phase of the observe had not answered in its bound of {} s", phases.current, total.as_secs());
-            let blind = crate::tasks::e::watch_transitions::Snapshot { activated_at: crate::watchers::last_activation(&self.run_dir), activation: crate::watchers::current_activation(&self.run_dir), maintenance: spira_world::freeze::read_maintenance(&self.run_dir), halt: read_halt(&self.run_dir), ..crate::tasks::e::watch_transitions::blind(&why) };
+            let (part, store) = crate::tasks::e::watch_transitions::part_of(phases.current, &phases.detail);
+            let why = if store {
+                format!("store unavailable: the {} phase of the observe ({part}) had not answered in its bound of {} s", phases.current, total.as_secs())
+            } else {
+                format!("{part} had not answered in its bound of {} s (the {} phase)", total.as_secs(), phases.current)
+            };
+            let blind = crate::tasks::e::watch_transitions::Snapshot { not_store: !store, activated_at: crate::watchers::last_activation(&self.run_dir), activation: crate::watchers::current_activation(&self.run_dir), maintenance: spira_world::freeze::read_maintenance(&self.run_dir), halt: read_halt(&self.run_dir), ..crate::tasks::e::watch_transitions::blind(&why) };
             serde_json::to_string(&blind).map_err(|e| e.to_string())
         })
     }
 
-    fn push_phase_durations(&self, phases: &Phases) {
+    fn push_phase_durations(&self, phases: &Phases, bounded: std::time::Duration) {
         let mut points: Vec<spira_otel::metrics::Point> = phases.done.iter().map(|(name, secs)| spira_otel::metrics::Point::Gauge { name, value: *secs }).collect();
+        if let Some(before) = phases.before_start {
+            points.push(spira_otel::metrics::Point::Gauge { name: "spira_observe_phase_seconds_before_start", value: before });
+            let deadline = crate::tasks::e::watch_transitions::DEADLINE_MS as f64 / 1000.0;
+            points.push(spira_otel::metrics::Point::Gauge { name: "spira_observe_phase_seconds_outside_bound", value: (deadline - before - bounded.as_secs_f64()).max(0.0) });
+        }
         points.push(spira_otel::metrics::Point::Gauge { name: "spira_observe_phase_seconds_open", value: phases.since.elapsed().as_secs_f64() });
         let sink = spira_otel::metrics::MetricsSink::for_component(self.metrics_endpoint.as_deref(), "spira-runtime");
         sink.push(&points, &[("component", "spira-runtime"), ("operation", "watch.transitions"), ("open_phase", phases.current)]);
@@ -1581,11 +1591,23 @@ impl World {
             certify_par: u64,
             releases: PathBuf,
             release_repo: String,
+            #[serde(default)]
+            asked_at_ms: u64,
         }
         let p: P =
             serde_json::from_str(input).map_err(|e| format!("transitions params unparsed: {e}"))?;
+        let wall_ms = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        let began_ms = wall_ms();
+        if p.asked_at_ms > 0 {
+            progress.lock().unwrap_or_else(|e| e.into_inner()).before_start = Some(began_ms.saturating_sub(p.asked_at_ms) as f64 / 1000.0);
+        }
+        let marker = self.run_dir.join(wt::PHASE_MARKER);
+        let mark = |name: &str, repo: &str| {
+            let _ = fs::write(&marker, format!("{began_ms} {name} {repo}"));
+        };
         let phase = |name: &'static str| {
             progress.lock().unwrap_or_else(|e| e.into_inner()).enter(name);
+            mark(name, "");
             enter(name);
         };
         let ancestor = wt::repo_ancestor(&self.repo_map, &p.release_repo);
@@ -1613,6 +1635,8 @@ impl World {
         snap.halt = read_halt(&self.run_dir);
         phase("mark_landed");
         wt::mark_landed(&mut snap, &|repo, tip| {
+            progress.lock().unwrap_or_else(|e| e.into_inner()).detail = repo.to_string();
+            mark("mark_landed", repo);
             let root = wt::repo_root(&self.repo_map, repo).or_else(|_| wt::repo_root(&self.repo_map, &p.release_repo))?;
             wt::ancestor_in(&root, tip, &crate::tasks::e::watch_transitions::landing_ref(&root))
         });
@@ -1632,6 +1656,7 @@ impl World {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         snap.landing_quiet_s = wt::task_quiet_s(scheduler.as_deref(), "landing", now);
         progress.lock().unwrap_or_else(|e| e.into_inner()).enter("done");
+        mark("done", "");
         serde_json::to_string(&snap).map_err(|e| e.to_string())
     }
 
@@ -1699,17 +1724,20 @@ struct Phases {
     current: &'static str,
     since: std::time::Instant,
     done: Vec<(&'static str, f64)>,
+    detail: String,
+    before_start: Option<f64>,
 }
 
 impl Default for Phases {
     fn default() -> Self {
-        Phases { current: "start", since: std::time::Instant::now(), done: vec![] }
+        Phases { current: "start", since: std::time::Instant::now(), done: vec![], detail: String::new(), before_start: None }
     }
 }
 
 impl Phases {
     fn enter(&mut self, next: &'static str) {
         let name = match self.current {
+            "scheduler" => "spira_observe_phase_seconds_scheduler",
             "dwell" => "spira_observe_phase_seconds_dwell",
             "blocked" => "spira_observe_phase_seconds_blocked",
             "open_rounds" => "spira_observe_phase_seconds_open_rounds",
@@ -2628,7 +2656,7 @@ mod bounded_store_tests {
         })
     }
 
-    fn slow_phase_is_blind(phase: &'static str) {
+    fn slow_phase_snapshot(phase: &'static str) -> crate::tasks::e::watch_transitions::Snapshot {
         let t = testkit::TempDir::new("observe-phase");
         let rel = t.path().join("releases");
         std::fs::create_dir_all(&rel).unwrap();
@@ -2641,9 +2669,19 @@ mod bounded_store_tests {
         let release = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
         let hook = blocked_in(phase, release.clone());
         let snap: crate::tasks::e::watch_transitions::Snapshot = serde_json::from_str(&world.transitions_phased(&input, hook).unwrap()).unwrap();
-        assert!(!snap.readable && snap.why.contains("store unavailable") && snap.why.contains(phase), "{}", snap.why);
         *release.0.lock().unwrap() = true;
         release.1.notify_all();
+        snap
+    }
+
+    fn slow_phase_is_blind(phase: &'static str) {
+        let snap = slow_phase_snapshot(phase);
+        assert!(!snap.readable && !snap.not_store && snap.why.contains("store unavailable") && snap.why.contains(phase), "{}", snap.why);
+    }
+
+    fn slow_part_is_blind_naming(phase: &'static str, part: &str) {
+        let snap = slow_phase_snapshot(phase);
+        assert!(!snap.readable && snap.not_store && snap.why.contains(part) && !snap.why.contains("store"), "{}", snap.why);
     }
 
     #[test_id(t75yddq)]
@@ -2667,7 +2705,19 @@ mod bounded_store_tests {
     #[test_id(t5su0ho)]
     #[test]
     fn a_slow_landed_ancestry_is_blind_naming_mark_landed() {
-        slow_phase_is_blind("mark_landed");
+        slow_part_is_blind_naming("mark_landed", "landed ancestry (git");
+    }
+
+    #[test_id(tzjwu1i)]
+    #[test]
+    fn a_slow_gate_record_read_is_blind_naming_the_gate_records() {
+        slow_part_is_blind_naming("mark_gated", "the gate records");
+    }
+
+    #[test_id(t8qih3v)]
+    #[test]
+    fn a_slow_scheduler_status_is_blind_naming_the_scheduler() {
+        slow_part_is_blind_naming("scheduler", "the scheduler's status");
     }
 
     #[test_id(t0c9uxm)]

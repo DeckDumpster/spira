@@ -49,6 +49,7 @@
 //! words it was first said with. A pass that cannot read keeps what it held and adds BLIND.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use runtime::event::*;
 use serde::{Deserialize, Serialize};
@@ -93,7 +94,7 @@ pub const KEYS: &[&str] = &[
 /// The period when the key does not resolve; the handler then refuses, so this only sizes the
 /// row's declared cadence.
 pub const DEFAULT_PERIOD_MS: u64 = 300_000;
-const DEADLINE_MS: u64 = 30_000;
+pub const DEADLINE_MS: u64 = 30_000;
 
 /// What an observe's store calls share: the deadline less a margin for the rest of the observe.
 pub const STORE_BOUND: std::time::Duration = std::time::Duration::from_millis(DEADLINE_MS - 5_000);
@@ -306,6 +307,9 @@ impl Bead {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub readable: bool,
+    /// The blind is not a store read that failed: the page names `why` without calling it the control store.
+    #[serde(default)]
+    pub not_store: bool,
     /// Why the snapshot could not be read; empty when it was.
     #[serde(default)]
     pub why: String,
@@ -874,6 +878,7 @@ pub fn snapshot_of(
     }
     Ok(Snapshot {
         readable: true,
+        not_store: false,
         why: String::new(),
         horizon,
         beads,
@@ -1190,6 +1195,40 @@ pub fn blind(why: &str) -> Snapshot {
     Snapshot { readable: false, why: why.into(), ..Default::default() }
 }
 
+/// The file the observe's worker keeps current with the phase it is in: `<began ms> <phase> [<repo>]`.
+pub const PHASE_MARKER: &str = "transitions.observe-phase";
+
+/// The part of the observe a phase is, and whether it is a read of the lifecycle control store.
+pub fn part_of(phase: &str, repo: &str) -> (String, bool) {
+    let git = if repo.is_empty() { String::new() } else { format!(" on repo {repo}") };
+    match phase {
+        "scheduler" => ("the scheduler's status".into(), false),
+        "dwell" => ("store read: dwell".into(), true),
+        "blocked" => ("store read: the prerequisite list".into(), true),
+        "open_rounds" => ("store read: the open-rounds list".into(), true),
+        "mark_landed" => (format!("landed ancestry (git{git})"), false),
+        "mark_gated" => ("the gate records (gate queue, admission leases, backoffs)".into(), false),
+        _ => ("the observe's own start".into(), false),
+    }
+}
+
+/// Where a timed-out observe stood, from the worker's marker: the part open, or that it had not begun, or that it had answered.
+pub fn open_at_timeout(run: &Path, requested_at_ms: u64) -> (String, bool) {
+    let text = std::fs::read_to_string(run.join(PHASE_MARKER)).unwrap_or_default();
+    let mut words = text.split_whitespace();
+    let began = words.next().and_then(|w| w.parse::<u64>().ok());
+    match (began, words.next()) {
+        (Some(began), Some(phase)) if began >= requested_at_ms => match phase {
+            "done" => ("the observe answered but its answer was not delivered".into(), false),
+            _ => {
+                let (part, store) = part_of(phase, words.next().unwrap_or(""));
+                (format!("{part} was open"), store)
+            }
+        },
+        _ => ("the observe had not yet started".into(), false),
+    }
+}
+
 /// `snap` with each repo's Delivered time no older than `seen`: a landing the audit read missed.
 fn with_delivered(snap: &Snapshot, seen: &BTreeMap<String, u64>) -> Snapshot {
     let mut out = snap.clone();
@@ -1261,7 +1300,11 @@ fn judge(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Carry, V
             log_on_change(&mut next, &mut acts, now_ms, &line, &line);
             return (next, acts);
         }
-        let page = format!("P0 BLIND: the lifecycle control store cannot be read ({}), so no state's wait is being watched — this is not an all-clear", snap.why);
+        let page = if snap.not_store {
+            format!("P0 BLIND: the observe could not finish ({}), so no state's wait is being watched — this is not an all-clear", snap.why)
+        } else {
+            format!("P0 BLIND: the lifecycle control store cannot be read ({}), so no state's wait is being watched — this is not an all-clear", snap.why)
+        };
         watch_topics::lead(&mut next.conditions, blind_condition(page));
         let line = format!("WAIT BLIND: {}", snap.why);
         log_on_change(&mut next, &mut acts, now_ms, &line, &line);
@@ -1363,7 +1406,7 @@ impl Handler for WatchTransitions {
             }
         };
         if ev.kind.tag == TICK {
-            let input = serde_json::json!({ "now": ev.at / 1000, "window_s": cfg.window_s(), "certify_par": cfg.certify_par, "releases": cfg.releases, "release_repo": cfg.release_repo });
+            let input = serde_json::json!({ "now": ev.at / 1000, "window_s": cfg.window_s(), "certify_par": cfg.certify_par, "releases": cfg.releases, "release_repo": cfg.release_repo, "asked_at_ms": ev.at });
             let input = watch_topics::asked_with(input, TAG, &carried::<Carry>(view, &ev.stream, STATE).published);
             return pattern::tick(ev, OBSERVE, input, DEADLINE_MS, ev.at + cfg.period_ms());
         }
@@ -1385,10 +1428,15 @@ impl Handler for WatchTransitions {
             Snapshot { maintenance: spira_world::freeze::read_maintenance(&cfg.run), activation: window(requested_at).or_else(|| window(ev.at)), ..Snapshot::default() }
         };
         let blind_with = |why: &str| Snapshot { maintenance: restarting().maintenance, activation: restarting().activation, ..blind(why) };
+        let blind_not_store = |why: &str| Snapshot { not_store: true, ..blind_with(why) };
         let mut snap = match ev.kind.tag.as_str() {
             EFFECT_SUCCEEDED => serde_json::from_str::<Snapshot>(&ev.kind.body).unwrap_or_else(|e| blind_with(&format!("the observe answer did not parse: {e}"))),
             EFFECT_FAILED => blind_with(&format!("the observe failed: {}", ev.kind.body.chars().take(200).collect::<String>())),
-            EFFECT_TIMED_OUT => blind_with("the observe timed out"),
+            EFFECT_TIMED_OUT => {
+                let (open, store) = open_at_timeout(&cfg.run, requested_at);
+                let why = format!("the observe timed out: {open}");
+                if store { blind_with(&why) } else { blind_not_store(&why) }
+            }
             _ => return vec![],
         };
         snap.blocked.extend(dependency::batcher_blocks(view));
