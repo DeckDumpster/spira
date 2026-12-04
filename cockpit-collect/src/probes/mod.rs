@@ -1099,7 +1099,6 @@ pub fn dup_refs_keys() -> Kv {
     let Some((rows, lc)) = rows.zip(lc_rows) else {
         push(&mut out, "SP_DUP_REFS", "?");
         push(&mut out, "SP_DUP_BEADS", "?");
-        push(&mut out, "SP_DUP_N", "0");
         return out;
     };
     let by_ref = incidents_by_ref(&rows, &lc);

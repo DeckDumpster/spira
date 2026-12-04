@@ -681,10 +681,10 @@ mod tests {
         let _env = testkit::env_read();
         let dir = testkit::TempDir::new("cc-tiers");
         publish(dir.path(), Path::new(""), "cockpit-tier-60s", "SP_SLOTS_LIVE=2\nSP_AT=9\n").unwrap();
-        let snap = publish(dir.path(), Path::new(""), "cockpit-tier-5s", "SP_AT=100\nSP_ROUND=it's\nSP_TOK_WIN=7\n").unwrap();
+        let snap = publish(dir.path(), Path::new(""), "cockpit-tier-5s", "SP_AT=100\nSP_POISON=it's\nSP_STRAND_GHOST=7\n").unwrap();
         let text = std::fs::read_to_string(&snap).unwrap();
         assert!(text.contains("SP_AT='100'\n") && !text.contains("SP_AT='9'"), "the first tier by name wins a shared key: {text}");
-        assert!(text.contains("SP_SLOTS_LIVE='2'\n") && text.contains("SP_ROUND='it'\\''s'\n") && text.contains("SP_WRITER="), "{text}");
+        assert!(text.contains("SP_SLOTS_LIVE='2'\n") && text.contains("SP_POISON='it'\\''s'\n") && text.contains("SP_WRITER="), "{text}");
         assert!(text.contains("SP_COLLECTOR_REV="), "the collector revision is always stamped: {text}");
         assert!(!dir.path().join("cockpit-history.csv").exists(), "no history is kept");
         assert!(publish(dir.path(), Path::new(""), "../x", "").is_err());

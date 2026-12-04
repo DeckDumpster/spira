@@ -801,7 +801,7 @@ mod tests {
         assert_eq!(t.batched_too_long, 1);
         let t = tally_of(line, &[("sp-bat", 100_000 - 5)], Some(&no_batch), 60);
         assert_eq!((t.batched_stranded, t.batched_too_long), (0, 0), "inside the grace and the wait");
-        let member = Some(ForgeBatch { members: ["sp-bat".to_string()].into(), ..ForgeBatch::default() });
+        let member = Some(ForgeBatch { members: ["sp-bat".to_string()].into() });
         assert_eq!(tally_of(line, &[("sp-bat", stale)], Some(&member), 60).batched_stranded, 0, "a batch member is not stranded");
         assert_eq!(tally_of(line, &[("sp-bat", stale)], Some(&None), 60).batched_stranded, 0, "an unreadable batch cannot be told stranded");
     }

@@ -178,9 +178,7 @@ fn a_boot_does_not_refresh_a_snapshot_no_newer_than_the_last_read() {
 #[test_id(tjgcnez)]
 #[test]
 fn the_tier_pins_the_keys_its_probes_read() {
-    for key in ["SPIRA_RUN"] {
-        assert!(KEYS.contains(&key), "{key} is read by the tier's probes");
-    }
+    assert!(KEYS.contains(&"SPIRA_RUN"), "SPIRA_RUN is read by the tier's probes");
 }
 
 #[test_id(tr07nf5)]

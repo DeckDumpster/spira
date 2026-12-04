@@ -39,7 +39,7 @@ fn plain(s: &str) -> String {
 
 fn health(runtime: &std::path::Path, run: &std::path::Path, args: &[&str]) -> (String, i64, i64) {
     let before = unix_now();
-    let out = Command::new(env!("CARGO_BIN_EXE_health")).args(args).env_clear().env("XDG_RUNTIME_DIR", runtime).env("SPIRA_RUN", run).output().unwrap();
+    let out = Command::new(testkit::bin_exe("health")).args(args).env_clear().env("XDG_RUNTIME_DIR", runtime).env("SPIRA_RUN", run).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     (String::from_utf8(out.stdout).unwrap(), before, unix_now())
 }
