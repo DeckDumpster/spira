@@ -2705,6 +2705,14 @@ impl Lc for RealLc {
             Err((rc, out.trim().to_string()))
         }
     }
+    fn hold_merge(&self, batch: &str, bead: &str, actor: &str) -> Result<(), (i32, String)> {
+        let (rc, out) = self.run(&["mending", "hold", batch, "--bead", bead, "--actor", actor]);
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err((rc, out.trim().to_string()))
+        }
+    }
     fn mend_tips(&self, batch: &str, beads: &[String]) -> Result<BTreeMap<String, String>, String> {
         let out = self.stdout(&["mending", "tips", "--batch", batch, "--beads", &beads.join(",")])?;
         let v: serde_json::Map<String, serde_json::Value> =
