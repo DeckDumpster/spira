@@ -2049,11 +2049,12 @@ fn open_skips_what_is_not_certified_or_does_not_merge() {
     );
 }
 
-#[test_id(tis9lja)]
+#[test_id(tyhq2yw)]
 #[test]
-fn open_rebases_a_member_that_conflicts_with_the_round_onto_its_head() {
+fn open_resolves_a_member_that_conflicts_with_the_round_into_the_round_and_records_the_move() {
     let t = round_world();
     t.git.merge_fail.borrow_mut().insert("tc".into());
+    t.git.mechanical.borrow_mut().insert("tc".into());
     assert_eq!(
         t.run(&["round", "open", "--members", "sp-a,sp-b,sp-c"]),
         0,
@@ -2062,31 +2063,55 @@ fn open_rebases_a_member_that_conflicts_with_the_round_onto_its_head() {
     );
     let o = t.out();
     assert!(
-        o.contains("members=sp-a:ta sp-b:tb sp-c:rebased-tc") && !o.contains("skip"),
+        o.contains("members=sp-a:ta sp-b:tb sp-c:resolved-tc") && !o.contains("skip"),
         "{o}"
     );
+    let calls = t.git.calls.borrow().clone();
+    assert!(calls.iter().any(|c| c == "resolve-into sp-c tc onto merged-tb"), "{calls:?}");
+    assert!(calls.iter().any(|c| c == "move-branch sp-c tc resolved-tc"), "{calls:?}");
     assert!(
-        t.git
-            .calls
-            .borrow()
-            .iter()
-            .any(|c| c == "rebase-onto tc merged-tb"),
-        "{:?}",
-        t.git.calls.borrow()
+        t.lc.calls.borrow().iter().any(|c| c.starts_with("resolved ") && c.ends_with(" sp-c tc resolved-tc")),
+        "the move is recorded under the round: {:?}",
+        t.lc.calls.borrow()
     );
-    assert!(t.lc.has("cut"), "{:?}", t.lc.calls.borrow());
     assert!(
         t.lc.calls
             .borrow()
             .iter()
-            .any(|c| c.starts_with("cut ") && c.ends_with("sp-c:tc") && !c.contains("rebased")),
-        "the cut names the certified tip, not the rebased sha: {:?}",
+            .any(|c| c.starts_with("cut ") && c.ends_with("sp-c:tc") && !c.contains("resolved-")),
+        "the cut names the certified tip, not the resolution: {:?}",
         t.lc.calls.borrow()
     );
     assert!(
-        !t.lc.has("event bead sp-c"),
-        "a rebased member is not returned to rework"
+        t.lib.calls.borrow().iter().any(|c| c.starts_with("comment sp-c resolved-conflict sp-c list.rs") && c.contains("+theirs")),
+        "the bead carries the proof: {:?}",
+        t.lib.calls.borrow()
     );
+    assert!(!t.lc.has("event bead sp-c"), "a resolved member is not returned to rework");
+}
+
+#[test_id(t58j5dw)]
+#[test]
+fn open_moves_no_branch_and_cuts_nothing_when_another_member_is_refused() {
+    let t = round_world();
+    t.git.merge_fail.borrow_mut().insert("tb".into());
+    t.git.mechanical.borrow_mut().insert("tb".into());
+    t.git.merge_fail.borrow_mut().insert("tc".into());
+    assert_eq!(t.run(&["round", "open", "--members", "sp-a,sp-b,sp-c"]), 1, "{}", t.err());
+    let calls = t.git.calls.borrow().clone();
+    assert!(!calls.iter().any(|c| c.starts_with("move-branch")), "{calls:?}");
+    assert!(!t.lc.has("cut") && !t.lc.calls.borrow().iter().any(|c| c.starts_with("resolved ")));
+}
+
+#[test_id(tamepri)]
+#[test]
+fn open_refuses_the_open_when_a_resolved_members_branch_is_held() {
+    let t = round_world();
+    t.git.merge_fail.borrow_mut().insert("tb".into());
+    t.git.mechanical.borrow_mut().insert("tb".into());
+    *t.git.move_fail.borrow_mut() = Some("held: spira/sp-b is Live".into());
+    assert_eq!(t.run(&["round", "open", "--members", "sp-a,sp-b"]), 1, "{}", t.err());
+    assert!(t.err().contains("cannot move sp-b's branch") && !t.lc.has("cut") && !t.qfile("round").exists(), "{}", t.err());
 }
 
 fn block(t: &T, id: &str, by: &[&str]) {
@@ -2424,9 +2449,24 @@ fn open_admits_a_member_whose_blocker_has_landed() {
     assert!(t.out().contains("members=sp-a:ta sp-b:tb"), "{}", t.out());
 }
 
-#[test_id(t7aihe8)]
+#[test_id(txin2pr)]
 #[test]
-fn open_returns_a_base_conflict_to_rework_and_keeps_a_round_conflict_queued() {
+fn open_admits_a_member_that_conflicts_mechanically_with_a_base_that_moved_without_rework() {
+    let t = round_world();
+    t.git.merge_fail.borrow_mut().insert("tb".into());
+    t.git.mechanical.borrow_mut().insert("tb".into());
+    t.git.conflict_with_base.borrow_mut().insert("tb".into(), vec!["a.rs".into(), "b.rs".into()]);
+    assert_eq!(t.run(&["round", "open", "--members", "sp-a,sp-b"]), 0, "{}", t.err());
+    assert!(t.out().contains("members=sp-a:ta sp-b:resolved-tb"), "{}", t.out());
+    let calls = t.git.calls.borrow().clone();
+    assert!(calls.iter().any(|c| c == "resolve-into sp-b tb onto b0"), "a base conflict resolves onto the landing ref: {calls:?}");
+    assert!(!t.lc.has("event bead sp-b"), "{:?}", t.lc.calls.borrow());
+    assert_eq!(t.lc.bead_state("sp-b").unwrap().0, "CERTIFIED");
+}
+
+#[test_id(t8r5vqp)]
+#[test]
+fn open_returns_an_unresolved_base_conflict_to_rework_quoting_its_hunk_and_keeps_a_round_conflict_queued() {
     let t = round_world();
     t.git.merge_fail.borrow_mut().insert("tb".into());
     t.git.conflict_with_base.borrow_mut().insert("tb".into(), vec!["a.rs".into(), "b.rs".into()]);
@@ -2443,7 +2483,7 @@ fn open_returns_a_base_conflict_to_rework_and_keeps_a_round_conflict_queued() {
     );
     let o = t.err();
     assert!(!t.qfile("round").exists() && !t.lc.has("cut"), "{o}");
-    assert!(o.contains("sp-b: conflicts with base — returned to rework — paths: a.rs b.rs\n") && o.contains("sp-c: conflicts with the round, and with a rebase onto its head — paths: c.txt d.txt\n"), "{o}");
+    assert!(o.contains("sp-b: conflicts with base — returned to rework — paths: a.rs b.rs\n") && o.contains("sp-c: conflicts with the round, and no mechanical rule resolves it — paths: c.txt d.txt\n"), "{o}");
     assert!(
         t.lc.has(
             "event bead sp-b CERTIFIED 3 {\"GateRed\":{\"tip\":\"tb\",\"reason\":\"no-rebase\"}}"
@@ -2451,13 +2491,15 @@ fn open_returns_a_base_conflict_to_rework_and_keeps_a_round_conflict_queued() {
         "{:?}",
         t.lc.calls.borrow()
     );
-    assert!(!t.lc.has("event bead sp-c"), "{:?}", t.lc.calls.borrow());
+    let events: Vec<String> = t.lc.calls.borrow().iter().filter(|c| c.starts_with("event bead")).cloned().collect();
+    assert_eq!(events.len(), 1, "no other lifecycle event: a claim or requeue would show here: {events:?}");
     assert_eq!(t.lc.bead_state("sp-b").unwrap().0, "REWORK");
     assert!(
-        t.lib.calls.borrow().iter().any(|c| c.starts_with("comment sp-b ") && c.contains("a.rs b.rs")),
-        "{:?}",
+        t.lib.calls.borrow().iter().any(|c| c.starts_with("comment sp-b ") && c.contains("--- x.rs ---") && c.contains("<<<<<<< HEAD")),
+        "the hunk is quoted on the bead: {:?}",
         t.lib.calls.borrow()
     );
+    assert!(!t.git.calls.borrow().iter().any(|c| c.starts_with("move-branch")));
 }
 
 #[test_id(tk84dhi)]

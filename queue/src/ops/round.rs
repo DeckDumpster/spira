@@ -1676,6 +1676,62 @@ pub(super) fn merge_member(w: &World, c: &Ctx, wt: &Path, id: &str, tip: &str) -
     )
 }
 
+fn unresolved_paths(files: &[rebase_stale::resolve::ConflictFile]) -> String {
+    rebase_stale::merge_into::unresolved_paths(files)
+}
+
+pub(super) enum Resolution {
+    Resolved { tip: String, files: Vec<rebase_stale::merge_into::FileProof> },
+    Unresolved(Vec<rebase_stale::resolve::ConflictFile>),
+}
+
+/// Merges `onto` into `m`'s certified tip by the mechanical rules, in a scratch worktree: no
+/// branch moves and nothing is said on the bead until [`settle_resolution`].
+pub(super) fn resolve_member(
+    w: &World,
+    c: &Ctx,
+    path: &Path,
+    m: &Member,
+    onto: &str,
+    onto_label: &str,
+    batch: &str,
+) -> Resolution {
+    let scratch = c.s.run.join("worktree").join(format!(".resolve-{}", c.r.name));
+    let job = crate::ports::ResolveJob {
+        id: m.id.clone(),
+        certified_tip: m.tip.clone(),
+        onto: onto.to_string(),
+        onto_label: onto_label.to_string(),
+        batch: batch.to_string(),
+    };
+    match w.git.resolve_into(path, &scratch, &job, &c.s.git_name, &c.s.git_email) {
+        rebase_stale::merge_into::Outcome::Unresolved(files) => Resolution::Unresolved(files),
+        rebase_stale::merge_into::Outcome::Resolved(r) => Resolution::Resolved { tip: r.tip, files: r.files },
+    }
+}
+
+/// A resolution the round is going to keep: the member's branch follows to it and the bead
+/// carries the proof, one note per file.
+pub(super) struct Resolved {
+    pub id: String,
+    pub from: String,
+    pub tip: String,
+    pub label: String,
+    pub files: Vec<rebase_stale::merge_into::FileProof>,
+}
+
+pub(super) fn settle_resolution(w: &World, c: &Ctx, path: &Path, r: &Resolved) -> Result<(), String> {
+    let status = |b: &str| match w.lc.bead_state(b) {
+        Some((s, _)) => rebase_stale::seam::BeadStatus::Known(s),
+        None => rebase_stale::seam::BeadStatus::Unreachable,
+    };
+    w.git.move_branch(path, &c.s.run, &r.id, &r.from, &r.tip, &status)?;
+    for f in &r.files {
+        w.lib.comment(&r.id, &rebase_stale::merge_into::proof_note(&r.id, &r.label, f));
+    }
+    Ok(())
+}
+
 pub(super) fn assemble(
     w: &World,
     c: &Ctx,
@@ -1692,8 +1748,16 @@ pub(super) fn assemble(
     for m in members {
         if !merge_member(w, c, wt, &m.id, &m.tip) {
             w.git.merge_abort(wt);
-            let _ = w.git.worktree_reset(path, wt, fallback);
-            return Err(format!("{} no longer merges onto the round", m.id));
+            let onto = w.git.rev_parse(wt, "HEAD").unwrap_or_else(|| base_sha.to_string());
+            let resolved = matches!(
+                resolve_member(w, c, path, m, &onto, "the round", "reassembly"),
+                Resolution::Resolved { tip, .. } if merge_member(w, c, wt, &m.id, &tip)
+            );
+            if !resolved {
+                w.git.merge_abort(wt);
+                let _ = w.git.worktree_reset(path, wt, fallback);
+                return Err(format!("{} no longer merges onto the round", m.id));
+            }
         }
     }
     w.git
@@ -2182,6 +2246,7 @@ fn open_with_steps(
         .map(|m| (m.id.clone(), m.tip.clone()))
         .collect();
     let mut merged: Vec<Member> = Vec::new();
+    let mut resolutions: Vec<Resolved> = Vec::new();
     let mut collided: Vec<(Member, String)> = Vec::new();
     for m in admitted {
         if !super::simple::lint_passed(w, label, &path, &m.tip, false) {
@@ -2206,65 +2271,44 @@ fn open_with_steps(
             merged.push(m);
         } else {
             w.git.merge_abort(&wt);
-            if let Some(paths) = w.git.base_conflict_paths(&path, &landed_sha, &m.tip) {
-                let paths = if paths.is_empty() { "unknown".to_string() } else { paths.join(" ") };
-                skips.push(skip(
-                    &m.id,
-                    "base-conflict",
-                    match return_to_rework(w, &m) {
-                        Ok(()) => {
-                            w.lib.comment(
-                                &m.id,
-                                &format!("rebase-conflict: does not merge onto {landed_sha}\npaths: {paths}"),
-                            );
-                            format!("{}: conflicts with base — returned to rework — paths: {paths}", m.id)
-                        }
-                        Err(e) => format!("{}: conflicts with base ({e})", m.id),
-                    },
-                ));
-            } else {
-                let onto = w
-                    .git
-                    .rev_parse(&wt, "HEAD")
-                    .unwrap_or_else(|| base_sha.clone());
-                let scratch = wt.with_file_name(format!(
-                    "{}.rebase",
-                    wt.file_name().and_then(|n| n.to_str()).unwrap_or("round")
-                ));
-                let upstream = w
-                    .git
-                    .merge_base(&path, &base_sha, &m.tip)
-                    .unwrap_or_else(|| base_sha.clone());
-                match w.git.rebase_onto(
-                    &path,
-                    &scratch,
-                    &m.tip,
-                    &upstream,
-                    &onto,
-                    &c.s.git_name,
-                    &c.s.git_email,
-                ) {
-                    Ok(rebased) if merge_member(w, &c, &wt, &m.id, &rebased) => {
-                        merged.push(Member {
-                            id: m.id,
-                            tip: rebased,
-                        })
-                    }
-                    Ok(_) => {
-                        w.git.merge_abort(&wt);
-                        let why = format!("{}: conflicts with the round, and its rebase onto the round's head does not merge", m.id);
-                        skips.push(skip(&m.id, "round-conflict", why.clone()));
-                        collided.push((m, why));
-                    }
-                    Err(paths) => {
-                        let why = format!(
-                            "{}: conflicts with the round, and with a rebase onto its head — paths: {}",
-                            m.id,
-                            if paths.is_empty() { "unknown".to_string() } else { paths.join(" ") }
-                        );
-                        skips.push(skip(&m.id, "round-conflict", why.clone()));
-                        collided.push((m, why))
-                    }
+            let base_paths = w.git.base_conflict_paths(&path, &landed_sha, &m.tip);
+            let (onto, onto_label) = match base_paths {
+                Some(_) => (landed_sha.clone(), base.clone()),
+                None => (
+                    w.git.rev_parse(&wt, "HEAD").unwrap_or_else(|| base_sha.clone()),
+                    format!("the round {batch}"),
+                ),
+            };
+            let resolution = resolve_member(w, &c, &path, &m, &onto, &onto_label, &batch);
+            match resolution {
+                Resolution::Resolved { tip, files } if merge_member(w, &c, &wt, &m.id, &tip) => {
+                    resolutions.push(Resolved { id: m.id.clone(), from: m.tip.clone(), tip: tip.clone(), label: onto_label, files });
+                    merged.push(Member { id: m.id, tip });
+                }
+                Resolution::Resolved { .. } => {
+                    w.git.merge_abort(&wt);
+                    let why = format!("{}: conflicts with the round, and its resolution does not merge into the round's head", m.id);
+                    skips.push(skip(&m.id, "round-conflict", why.clone()));
+                    collided.push((m, why));
+                }
+                Resolution::Unresolved(files) if base_paths.is_some() => {
+                    let paths = base_paths.as_ref().map_or_else(String::new, |p| if p.is_empty() { "unknown".to_string() } else { p.join(" ") });
+                    w.lib.comment(&m.id, &rebase_stale::merge_into::unresolved_note(&m.id, &onto_label, &files));
+                    skips.push(skip(
+                        &m.id,
+                        "base-conflict",
+                        match return_to_rework(w, &m) {
+                            Ok(()) => format!("{}: conflicts with base — returned to rework — paths: {paths}", m.id),
+                            Err(e) => format!("{}: conflicts with base ({e})", m.id),
+                        },
+                    ));
+                }
+                Resolution::Unresolved(files) => {
+                    let paths = unresolved_paths(&files);
+                    w.lib.comment(&m.id, &rebase_stale::merge_into::unresolved_note(&m.id, &onto_label, &files));
+                    let why = format!("{}: conflicts with the round, and no mechanical rule resolves it — paths: {paths}", m.id);
+                    skips.push(skip(&m.id, "round-conflict", why.clone()));
+                    collided.push((m, why));
                 }
             }
         }
@@ -2290,6 +2334,13 @@ fn open_with_steps(
     if !skips.is_empty() {
         w.git.worktree_remove(&path, &wt);
         return refuse_open(w, label, &repo_name, named_count, &skips);
+    }
+    for r in &resolutions {
+        if let Err(e) = settle_resolution(w, &c, &path, r) {
+            w.err(format!("queue {label}: cannot move {}'s branch to its conflict resolution {}: {e} — nothing cut", r.id, r.tip));
+            w.git.worktree_remove(&path, &wt);
+            return FAIL;
+        }
     }
     let head = w.git.rev_parse(&wt, "HEAD").unwrap_or_default();
     let now = w.clock.now().to_string();
@@ -2378,6 +2429,11 @@ fn open_with_steps(
         converge_orphans(w);
         w.git.worktree_remove(&path, &wt);
         return FAIL;
+    }
+    for r in &resolutions {
+        if let Err((rc, out)) = w.lc.record_resolution(&batch, &r.id, &r.from, &r.tip, LC_ACTOR) {
+            w.err(format!("queue {label}: spira-lc did not record {}'s resolution {} in {batch} (rc={rc}): {out}", r.id, r.tip));
+        }
     }
     mark_running(&c, &batch);
     steps.lap("record");

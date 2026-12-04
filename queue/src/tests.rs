@@ -39,6 +39,12 @@ struct FGit {
     merge_fail: RefCell<BTreeSet<String>>,
     /// Runs on every merge with its tip: the world moving while git works.
     on_merge: RefCell<Option<MergeHook>>,
+    /// Conflicting tips the mechanical rules resolve; any other conflicting tip is left to them unresolved.
+    mechanical: RefCell<BTreeSet<String>>,
+    /// The files and hunks an unresolved tip names, when it is not the default.
+    resolve_fail: RefCell<BTreeMap<String, Vec<rebase_stale::resolve::ConflictFile>>>,
+    /// Why a branch move is refused, when it is.
+    move_fail: RefCell<Option<String>>,
     /// Tips whose rebase onto the round's head conflicts, with the paths it names.
     rebase_fail: RefCell<BTreeMap<String, Vec<String>>>,
     /// Tips that conflict with the base, with the paths the merge names.
@@ -317,6 +323,59 @@ impl Git for FGit {
         match self.rebase_fail.borrow().get(tip) {
             Some(paths) => Err(paths.clone()),
             None => Ok(format!("rebased-{tip}")),
+        }
+    }
+    fn resolve_into(
+        &self,
+        _: &Path,
+        _: &Path,
+        job: &crate::ports::ResolveJob,
+        _: &str,
+        _: &str,
+    ) -> rebase_stale::merge_into::Outcome {
+        self.calls
+            .borrow_mut()
+            .push(format!("resolve-into {} {} onto {}", job.id, job.certified_tip, job.onto));
+        let unresolved = |files: Vec<rebase_stale::resolve::ConflictFile>| rebase_stale::merge_into::Outcome::Unresolved(files);
+        match self.resolve_fail.borrow().get(&job.certified_tip) {
+            Some(files) => unresolved(files.clone()),
+            None if !self.mechanical.borrow().contains(&job.certified_tip) => {
+                let named = self.rebase_fail.borrow().get(&job.certified_tip).cloned().unwrap_or_default();
+                let paths = if named.is_empty() { vec!["x.rs".to_string()] } else { named };
+                unresolved(
+                    paths
+                        .into_iter()
+                        .map(|path| rebase_stale::resolve::ConflictFile {
+                            path,
+                            reason: "not mechanical".into(),
+                            quoted: "<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> tip".into(),
+                        })
+                        .collect(),
+                )
+            }
+            None => rebase_stale::merge_into::Outcome::Resolved(rebase_stale::merge_into::Resolved {
+                tip: format!("resolved-{}", job.certified_tip),
+                files: vec![rebase_stale::merge_into::FileProof {
+                    path: "list.rs".into(),
+                    against_onto: "+mine".into(),
+                    against_certified: "+theirs".into(),
+                }],
+            }),
+        }
+    }
+    fn move_branch(
+        &self,
+        _: &Path,
+        _: &Path,
+        id: &str,
+        from: &str,
+        to: &str,
+        _: &dyn Fn(&str) -> rebase_stale::seam::BeadStatus,
+    ) -> Result<(), String> {
+        self.calls.borrow_mut().push(format!("move-branch {id} {from} {to}"));
+        match self.move_fail.borrow().clone() {
+            Some(why) => Err(why),
+            None => Ok(()),
         }
     }
     fn is_clean(&self, _: &Path) -> bool {
@@ -1864,6 +1923,10 @@ impl Lc for FLc {
             Some(why) => Err((3, why)),
             None => Ok(()),
         }
+    }
+    fn record_resolution(&self, batch: &str, bead: &str, from: &str, to: &str, _: &str) -> Result<(), (i32, String)> {
+        self.calls.borrow_mut().push(format!("resolved {batch} {bead} {from} {to}"));
+        Ok(())
     }
     fn mend_tips(&self, batch: &str, _: &[String]) -> Result<BTreeMap<String, String>, String> {
         Ok(self
@@ -3815,6 +3878,32 @@ fn open_batch_pr_body_lists_id_and_title_per_member() {
     assert_eq!(t.run(&["open-batch", "--skip-pregate"]), 0, "{}\n{}", t.out(), t.err());
     let pr = t.forge.calls.borrow().iter().find(|c| c.starts_with("pr-create")).cloned().unwrap_or_default();
     assert!(pr.contains("- sp-a — first fix\n") && pr.contains("- sp-b — second fix"), "{pr}");
+}
+
+#[test_id(tooufem)]
+#[test]
+fn open_batch_admits_a_member_that_conflicts_mechanically_with_base_at_its_resolution() {
+    let t = T::new(LandMode::Queue);
+    t.git.set("origin/main", "b0");
+    t.submitted(&["sp-a", "sp-x"]);
+    for (id, tip) in [("sp-a", "ta"), ("sp-x", "tx")] {
+        t.git.set(&format!("refs/heads/spira/{id}"), tip);
+        t.lc_row(id, "CERTIFIED", tip, 1);
+    }
+    *t.git.branches.borrow_mut() = vec![("spira/sp-a".into(), "ta".into()), ("spira/sp-x".into(), "tx".into())];
+    t.git.merge_fail.borrow_mut().insert("tx".into());
+    t.git.mechanical.borrow_mut().insert("tx".into());
+    t.git.conflict_with_base.borrow_mut().insert("tx".into(), vec!["a.rs".into()]);
+    assert_eq!(t.run(&["open-batch", "--skip-pregate"]), 0, "{}\n{}", t.out(), t.err());
+    assert!(!t.out().contains("skip —") && t.out().contains("2 branches"), "{}", t.out());
+    let calls = t.git.calls.borrow().clone();
+    assert!(calls.iter().any(|c| c == "resolve-into sp-x tx onto b0"), "{calls:?}");
+    assert!(calls.iter().any(|c| c == "move-branch sp-x tx resolved-tx"), "{calls:?}");
+    assert!(
+        t.lc.calls.borrow().iter().any(|c| c.starts_with("resolved ") && c.ends_with(" sp-x tx resolved-tx")),
+        "{:?}",
+        t.lc.calls.borrow()
+    );
 }
 
 #[test_id(tb14pm9)]

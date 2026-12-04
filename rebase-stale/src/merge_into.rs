@@ -1,0 +1,322 @@
+//! Resolves a member's mechanical conflict into a round by merging, not rebasing: the member's
+//! branch gains one merge commit on its certified tip, so the tip the member was certified at
+//! stays an ancestor of the one the round merges.
+
+use std::collections::HashSet;
+use std::path::Path;
+
+use crate::git::Git;
+use crate::holder::{classify_with, Holder};
+use crate::resolve::{resolve_stop, ConflictFile, Rules};
+use crate::seam::BeadStatus;
+
+pub struct Job<'a> {
+    pub id: &'a str,
+    pub certified_tip: &'a str,
+    pub onto: &'a str,
+    pub onto_label: &'a str,
+    pub batch: &'a str,
+    /// A scratch worktree path that is not named after a bead and not on `spira/<id>`.
+    pub scratch: &'a Path,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileProof {
+    pub path: String,
+    pub against_onto: String,
+    pub against_certified: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Resolved {
+    pub tip: String,
+    pub files: Vec<FileProof>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Resolved(Resolved),
+    Unresolved(Vec<ConflictFile>),
+}
+
+const DIFF_LINES: usize = 400;
+
+/// Non-blank lines `side` has that `base` lacks and `result` lacks too.
+pub fn dropped_lines(base: &str, side: &str, result: &str) -> Vec<String> {
+    let known: HashSet<&str> = base.lines().collect();
+    let kept: HashSet<&str> = result.lines().collect();
+    let mut seen = HashSet::new();
+    side.lines()
+        .filter(|l| !l.trim().is_empty() && !known.contains(l) && !kept.contains(l))
+        .filter(|l| seen.insert(*l))
+        .map(String::from)
+        .collect()
+}
+
+struct Stages {
+    path: String,
+    base: String,
+    ours: String,
+    theirs: String,
+}
+
+fn unresolved(path: &str, reason: impl Into<String>) -> Outcome {
+    Outcome::Unresolved(vec![ConflictFile { path: path.into(), reason: reason.into(), quoted: String::new() }])
+}
+
+fn scratch_at(repo: &Git, scratch: &Path, at: &str) -> Result<Git, String> {
+    let _ = repo.run(["worktree", "prune"]);
+    let _ = repo.run(["worktree".as_ref(), "remove".as_ref(), "--force".as_ref(), scratch.as_os_str()]);
+    let _ = std::fs::remove_dir_all(scratch);
+    if let Some(d) = scratch.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let added = repo.run([
+        "worktree".as_ref(),
+        "add".as_ref(),
+        "-q".as_ref(),
+        "-f".as_ref(),
+        "--detach".as_ref(),
+        scratch.as_os_str(),
+        at.as_ref(),
+    ]);
+    if !added.ok {
+        return Err(format!("cannot create the scratch worktree: {}", added.stderr.trim()));
+    }
+    Ok(Git::new(scratch, &repo.name, &repo.email))
+}
+
+fn clip(text: String) -> String {
+    let n = text.lines().count();
+    if n <= DIFF_LINES {
+        return text;
+    }
+    let head: Vec<&str> = text.lines().take(DIFF_LINES).collect();
+    format!("{}\n[{} more lines]", head.join("\n"), n - DIFF_LINES)
+}
+
+fn proof(sg: &Git, job: &Job, tip: &str, path: &str) -> FileProof {
+    let diff = |from: &str| {
+        let r = sg.run(["diff", &format!("{from}:{path}"), &format!("{tip}:{path}")]);
+        clip(if r.ok { r.stdout } else { format!("(no diff: {})", r.stderr.trim()) })
+    };
+    FileProof { path: path.into(), against_onto: diff(job.onto), against_certified: diff(job.certified_tip) }
+}
+
+/// Merges `job.onto` into `job.certified_tip` in a scratch worktree. On Resolved the merge
+/// commit exists and no branch has moved.
+pub fn resolve_into(repo: &Git, job: &Job, rules: &Rules) -> Outcome {
+    let sg = match scratch_at(repo, job.scratch, job.certified_tip) {
+        Ok(g) => g,
+        Err(e) => return unresolved("", e),
+    };
+    let out = merge_in(&sg, job, rules);
+    if sg.mid_merge() {
+        let _ = sg.run(["merge", "--abort"]);
+    }
+    let _ = repo.run(["worktree".as_ref(), "remove".as_ref(), "--force".as_ref(), job.scratch.as_os_str()]);
+    out
+}
+
+fn merge_in(sg: &Git, job: &Job, rules: &Rules) -> Outcome {
+    let _ = sg.run(["merge", "--no-ff", "--no-commit", job.onto]);
+    if !sg.mid_merge() {
+        return unresolved("", "git merge did not start");
+    }
+    let stages: Vec<Stages> = sg
+        .unmerged_paths()
+        .into_iter()
+        .map(|path| Stages {
+            base: sg.stage(1, &path).unwrap_or_default(),
+            ours: sg.stage(2, &path).unwrap_or_default(),
+            theirs: sg.stage(3, &path).unwrap_or_default(),
+            path,
+        })
+        .collect();
+    if let Err(files) = resolve_stop(sg, rules) {
+        return Outcome::Unresolved(files);
+    }
+    for s in stages.iter().filter(|s| !rules.is_derived(&s.path)) {
+        let result = std::fs::read_to_string(sg.dir.join(&s.path)).unwrap_or_default();
+        for (side, text) in [("the member", &s.ours), (job.onto_label, &s.theirs)] {
+            if let Some(line) = dropped_lines(&s.base, text, &result).first() {
+                return unresolved(&s.path, format!("the resolution drops a line {side} added: {line}"));
+            }
+        }
+    }
+    let paths: Vec<String> = stages.iter().map(|s| s.path.clone()).collect();
+    let message = format!(
+        "spira: {}: resolve conflict with {} for round {}\n\n{}\n",
+        job.id,
+        job.onto_label,
+        job.batch,
+        paths.iter().map(|p| format!("- {p}")).collect::<Vec<_>>().join("\n")
+    );
+    if !sg.run_stdin(["commit", "-q", "--no-verify", "-F", "-"], &message).ok {
+        return unresolved("", "the resolution commit was refused");
+    }
+    let Some(tip) = sg.rev("HEAD") else {
+        return unresolved("", "the resolution commit has no HEAD");
+    };
+    let files = paths.iter().map(|p| proof(sg, job, &tip, p)).collect();
+    Outcome::Resolved(Resolved { tip, files })
+}
+
+pub fn proof_note(id: &str, onto_label: &str, f: &FileProof) -> String {
+    format!(
+        "resolved-conflict {id} {path}\n\nagainst {onto_label}:\n{o}\n\nagainst the certified tip:\n{c}",
+        path = f.path,
+        o = f.against_onto,
+        c = f.against_certified,
+    )
+}
+
+pub fn unresolved_note(id: &str, onto_label: &str, files: &[ConflictFile]) -> String {
+    let body: String = files
+        .iter()
+        .map(|f| format!("\n--- {} --- ({})\n{}", f.path, f.reason, f.quoted))
+        .collect();
+    format!("rebase-conflict: {id} does not merge mechanically onto {onto_label}.\n{body}")
+}
+
+pub fn unresolved_paths(files: &[ConflictFile]) -> String {
+    let named: Vec<&str> = files.iter().map(|f| f.path.as_str()).filter(|p| !p.is_empty()).collect();
+    if named.is_empty() {
+        "unknown".into()
+    } else {
+        named.join(" ")
+    }
+}
+
+/// Moves `refs/heads/spira/<id>` from `from` to `to` by compare-and-swap, once nobody holds the
+/// branch. A leftover worktree on it is brought along; a live, dirty or foreign holder refuses.
+pub fn move_branch(
+    repo: &Git,
+    run: &Path,
+    id: &str,
+    from: &str,
+    to: &str,
+    status: &dyn Fn(&str) -> BeadStatus,
+) -> Result<(), String> {
+    let branch = format!("spira/{id}");
+    let holder = classify_with(repo, &branch, id, run, status);
+    match &holder {
+        Holder::None | Holder::Leftover { .. } => {}
+        other => return Err(format!("held: {branch} is {other:?}")),
+    }
+    if !repo.ok(["update-ref", &format!("refs/heads/{branch}"), to, from]) {
+        return Err(format!("{branch} moved from {from} while it was being resolved"));
+    }
+    if let Holder::Leftover { path } = holder {
+        let _ = Git::new(path, &repo.name, &repo.email).run(["reset", "-q", "--hard", "HEAD"]);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn repo_with(tmp: &testkit::TempDir, base: &str, member: &str, onto: &str, file: &str) -> (Git, String, String) {
+        let dir = tmp.path().to_path_buf();
+        let g = Git::new(&dir, "t", "t@example.invalid");
+        let commit = |text: &str, msg: &str| {
+            std::fs::write(dir.join(file), text).unwrap();
+            assert!(g.run(["add", file]).ok);
+            assert!(g.run(["commit", "-q", "-m", msg]).ok);
+        };
+        assert!(g.run(["init", "-q", "-b", "main"]).ok);
+        commit(base, "base");
+        assert!(g.run(["checkout", "-q", "-b", "member"]).ok);
+        commit(member, "member");
+        let certified = g.rev("HEAD").unwrap();
+        assert!(g.run(["checkout", "-q", "main"]).ok);
+        commit(onto, "onto");
+        let onto = g.rev("HEAD").unwrap();
+        (g, certified, onto)
+    }
+
+    fn job<'a>(tmp: &'a testkit::TempDir, certified: &'a str, onto: &'a str, scratch: &'a Path) -> Job<'a> {
+        let _ = tmp;
+        Job { id: "sp-x", certified_tip: certified, onto, onto_label: "the landing ref", batch: "b-1", scratch }
+    }
+
+    const LIST: &str = "fn a() {\n}\n\nconst ALL: &[&str] = &[\n    \"one\",\n    \"two\",\n];\n";
+
+    #[test_id(tl2c9d3)]
+    #[test]
+    fn dropped_lines_names_a_line_a_side_added_that_the_result_lacks() {
+        let base = "a\nb\n";
+        let side = "a\nnew\nb\n";
+        assert_eq!(dropped_lines(base, side, "a\nb\n"), ["new"]);
+        assert!(dropped_lines(base, side, "a\nnew\nb\nother\n").is_empty());
+        assert!(dropped_lines(base, "a\n\nb\n", "a\nb\n").is_empty(), "a blank line is no content");
+    }
+
+    #[test_id(tq8d1ke)]
+    #[test]
+    fn two_insertions_into_one_list_resolve_into_a_merge_commit_on_the_certified_tip() {
+        let tmp = testkit::TempDir::new("merge-into-list");
+        let member = LIST.replace("    \"two\",\n", "    \"two\",\n    \"mine\",\n");
+        let onto = LIST.replace("    \"two\",\n", "    \"two\",\n    \"theirs\",\n");
+        let (g, certified, onto) = repo_with(&tmp, LIST, &member, &onto, "list.rs");
+        let scratch = tmp.path().join("scratch");
+        let out = resolve_into(&g, &job(&tmp, &certified, &onto, &scratch), &Rules::standard(None));
+        let Outcome::Resolved(r) = out else { panic!("expected a resolution, got {out:?}") };
+        assert!(g.is_ancestor(&certified, &r.tip) && g.is_ancestor(&onto, &r.tip));
+        assert_eq!(g.out(["rev-parse", &format!("{}^1", r.tip)]).unwrap(), certified);
+        let subject = g.out(["log", "-1", "--format=%s", &r.tip]).unwrap();
+        assert_eq!(subject, "spira: sp-x: resolve conflict with the landing ref for round b-1");
+        let text = g.out(["show", &format!("{}:list.rs", r.tip)]).unwrap();
+        assert!(text.contains("\"mine\"") && text.contains("\"theirs\""), "{text}");
+        assert_eq!(r.files.len(), 1);
+        assert!(r.files[0].against_onto.contains("+    \"mine\","), "{}", r.files[0].against_onto);
+        assert!(r.files[0].against_certified.contains("+    \"theirs\","), "{}", r.files[0].against_certified);
+        assert!(!g.mid_merge() && !scratch.exists(), "the scratch tree is gone");
+        assert_eq!(g.rev("member").unwrap(), certified, "no branch moved");
+    }
+
+    #[test_id(tx5m0pa)]
+    #[test]
+    fn both_sides_changing_one_line_of_a_body_is_unresolved_with_its_hunk_quoted() {
+        let tmp = testkit::TempDir::new("merge-into-body");
+        let base = "fn a() {\n    one();\n}\n";
+        let (g, certified, onto) =
+            repo_with(&tmp, base, "fn a() {\n    mine();\n}\n", "fn a() {\n    theirs();\n}\n", "body.rs");
+        let scratch = tmp.path().join("scratch");
+        let out = resolve_into(&g, &job(&tmp, &certified, &onto, &scratch), &Rules::standard(None));
+        let Outcome::Unresolved(files) = out else { panic!("expected unresolved") };
+        assert_eq!(files[0].path, "body.rs");
+        assert!(files[0].quoted.contains("mine();") && files[0].quoted.contains("theirs();"), "{}", files[0].quoted);
+        assert!(!g.mid_merge() && !scratch.exists());
+    }
+
+    #[test_id(tg4w7ns)]
+    #[test]
+    fn the_branch_moves_by_compare_and_swap_and_a_stale_from_refuses() {
+        let tmp = testkit::TempDir::new("merge-into-move");
+        let (g, certified, onto) = repo_with(&tmp, "a\n", "a\nm\n", "a\no\n", "f.txt");
+        assert!(g.run(["branch", "spira/sp-x", &certified]).ok);
+        let run = tmp.path().join("run");
+        std::fs::create_dir_all(&run).unwrap();
+        let known = |_: &str| BeadStatus::Known("CERTIFIED".into());
+        assert!(move_branch(&g, &run, "sp-x", &onto, &certified, &known).is_err(), "a stale from refuses");
+        move_branch(&g, &run, "sp-x", &certified, &onto, &known).unwrap();
+        assert_eq!(g.rev("spira/sp-x").unwrap(), onto);
+    }
+
+    #[test_id(t7j3rfa)]
+    #[test]
+    fn a_branch_held_by_a_working_bead_is_not_moved() {
+        let tmp = testkit::TempDir::new("merge-into-held");
+        let (g, certified, onto) = repo_with(&tmp, "a\n", "a\nm\n", "a\no\n", "f.txt");
+        let run = tmp.path().join("run");
+        let wt = run.join("worktree").join("sp-x");
+        std::fs::create_dir_all(&run).unwrap();
+        assert!(g.run(["worktree".as_ref(), "add".as_ref(), "-q".as_ref(), "-b".as_ref(), "spira/sp-x".as_ref(), wt.as_os_str(), certified.as_ref()]).ok);
+        let working = |_: &str| BeadStatus::Known("WORKING".into());
+        let err = move_branch(&g, &run, "sp-x", &certified, &onto, &working).unwrap_err();
+        assert!(err.starts_with("held:"), "{err}");
+        assert_eq!(g.rev("spira/sp-x").unwrap(), certified);
+    }
+}

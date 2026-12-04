@@ -2,7 +2,9 @@
 //! nothing here relies on the process's own cwd.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
+
+use spira_config::bounded::{bounded, Bounded};
 
 /// The result of one git invocation: exit success plus both streams.
 #[derive(Debug)]
@@ -45,8 +47,8 @@ impl Git {
         }
     }
 
-    fn cmd(&self) -> Command {
-        let mut c = Command::new("git");
+    fn cmd(&self) -> Bounded {
+        let mut c = bounded("git");
         c.arg("-C")
             .arg(&self.dir)
             .arg("-c")

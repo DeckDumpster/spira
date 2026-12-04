@@ -618,27 +618,12 @@ fn batcher_observe(w: &World, input: &str) -> Result<String, String> {
     json(&bl::Snapshot { repos: [(REPO.to_string(), repo)].into(), now_ms: w.now(), ..Default::default() })
 }
 
-/// The merge of each member on the base in the order the batcher gave (`topo_order` of the
-/// leg's members, which carry no priority): a member whose tip is stale on the base (a bead
-/// touching its file landed after it was built) conflicts with the base itself; one whose file
-/// an earlier member of the round already touched conflicts with the round's accumulation.
-fn batcher_assemble(w: &World, input: &str) -> Result<String, String> {
+/// The merge of each member on the base in the order the batcher gave: a member whose file a
+/// landed bead or an earlier member touched conflicts, and the cut resolves that conflict into
+/// the round (every conflict in this world is mechanical), so every member is merged.
+fn batcher_assemble(_w: &World, input: &str) -> Result<String, String> {
     let leg: bl::Leg = parse_json(bl::ASSEMBLE, input)?;
-    let lc = w.lc();
-    let (mut merged, mut conflicts, mut base_conflicts, mut touched) = (vec![], vec![], vec![], vec![]);
-    for (id, tip) in &leg.members {
-        let file = w.bead(id).map_or(id.as_str(), |b| b.file());
-        if lc.built_on.get(tip).is_some_and(|n| lc.landings_of(file) > *n) {
-            conflicts.push((id.clone(), tip.clone()));
-            base_conflicts.push(id.clone());
-        } else if touched.contains(&file) {
-            conflicts.push((id.clone(), tip.clone()));
-        } else {
-            touched.push(file);
-            merged.push((id.clone(), tip.clone()));
-        }
-    }
-    json(&bl::Assembled { merged, conflicts, base_conflicts, wt: format!("sim/wt/{}", bl::digest(&leg.round_key)), base: leg.base, ..bl::Assembled::default() })
+    json(&bl::Assembled { merged: leg.members.clone(), wt: format!("sim/wt/{}", bl::digest(&leg.round_key)), base: leg.base, ..bl::Assembled::default() })
 }
 
 pub fn batcher_round_open(w: &World, input: &str) -> Result<String, String> {

@@ -266,3 +266,84 @@ fn the_integration_fix_commit_takes_its_message_from_stdin() {
     let want = batcher::core::integration_fix_message(&fixes, &["sp-a".to_string()]);
     assert_eq!(testkit::git(d, &["log", "-1", "--format=%B"]).trim(), want.trim());
 }
+
+const LIST: &str = "fn a() {\n}\n\nconst ALL: &[&str] = &[\n    \"one\",\n    \"two\",\n];\n";
+
+fn list_with(extra: &str) -> String {
+    LIST.replace("    \"two\",\n", &format!("    \"two\",\n    \"{extra}\",\n"))
+}
+
+fn cut_tree(d: &Path) -> PathBuf {
+    let wt = d.join("cut-tree");
+    testkit::git(d, &["worktree", "add", "-q", "--detach", wt.to_str().unwrap(), "main"]);
+    wt
+}
+
+#[test_id(t4k1fzq)]
+#[test]
+fn a_member_whose_insertion_conflicts_with_the_base_is_merged_at_its_resolution_and_a_rebuild_merges_it_again() {
+    let root = testkit::TempDir::new("cut-resolves-base");
+    let d = root.path().join("repo");
+    init(&d);
+    fs::write(d.join("list.rs"), LIST).unwrap();
+    commit(&d, "base");
+    let tip = branch(&d, "mine", &[("list.rs", &list_with("mine"))]);
+    fs::write(d.join("list.rs"), list_with("landed")).unwrap();
+    let base_sha = commit(&d, "landed");
+    let env = lifecycle_tests_env(root.path());
+    let wt = cut_tree(&d);
+
+    let sorted = [member("sp-mine", &tip)];
+    let (merges, _) = batcher_cut::resolution::merge_members(&env, &repo(&d), &wt, &sorted, &base_sha, "cut-1");
+
+    assert_eq!(merges["sp-mine"], batcher::core::MergeResult::Ok);
+    let text = fs::read_to_string(wt.join("list.rs")).unwrap();
+    assert!(text.contains("\"mine\"") && text.contains("\"landed\""), "{text}");
+    let resolved = batcher_cut::resolution::remembered(&env, &repo(&d), "sp-mine", &tip).expect("the resolution is remembered");
+    assert!(testkit::git(&d, &["log", "-1", "--format=%s", &resolved]).contains("spira: sp-mine: resolve conflict with main"));
+
+    io::worktree_reset(&repo(&d), &wt, &base_sha).unwrap();
+    assert_eq!(io::merge_member(&env, &wt, "sp-mine", &tip), batcher::core::MergeResult::Ok, "a rebuilt tree merges the remembered resolution");
+}
+
+#[test_id(tw8c3nr)]
+#[test]
+fn a_member_whose_insertion_conflicts_with_an_earlier_member_is_resolved_against_that_member() {
+    let root = testkit::TempDir::new("cut-resolves-sibling");
+    let d = root.path().join("repo");
+    init(&d);
+    fs::write(d.join("list.rs"), LIST).unwrap();
+    let base_sha = commit(&d, "base");
+    let first = branch(&d, "first", &[("list.rs", &list_with("first"))]);
+    let second = branch(&d, "second", &[("list.rs", &list_with("second"))]);
+    let env = lifecycle_tests_env(root.path());
+    let wt = cut_tree(&d);
+
+    let sorted = [member("sp-first", &first), member("sp-second", &second)];
+    let (merges, _) = batcher_cut::resolution::merge_members(&env, &repo(&d), &wt, &sorted, &base_sha, "cut-1");
+
+    assert_eq!((&merges["sp-first"], &merges["sp-second"]), (&batcher::core::MergeResult::Ok, &batcher::core::MergeResult::Ok));
+    let text = fs::read_to_string(wt.join("list.rs")).unwrap();
+    assert!(text.contains("\"first\"") && text.contains("\"second\""), "{text}");
+}
+
+#[test_id(tz2p6vd)]
+#[test]
+fn a_member_whose_body_edit_conflicts_with_the_base_stays_a_conflict_and_is_never_remembered() {
+    let root = testkit::TempDir::new("cut-unresolved");
+    let d = root.path().join("repo");
+    init(&d);
+    fs::write(d.join("body.rs"), "fn a() {\n    one();\n}\n").unwrap();
+    commit(&d, "base");
+    let tip = branch(&d, "mine", &[("body.rs", "fn a() {\n    mine();\n}\n")]);
+    fs::write(d.join("body.rs"), "fn a() {\n    landed();\n}\n").unwrap();
+    let base_sha = commit(&d, "landed");
+    let env = lifecycle_tests_env(root.path());
+    let wt = cut_tree(&d);
+
+    let sorted = [member("sp-mine", &tip)];
+    let (merges, _) = batcher_cut::resolution::merge_members(&env, &repo(&d), &wt, &sorted, &base_sha, "cut-1");
+
+    assert_eq!(merges["sp-mine"], batcher::core::MergeResult::Conflict);
+    assert!(batcher_cut::resolution::remembered(&env, &repo(&d), "sp-mine", &tip).is_none());
+}

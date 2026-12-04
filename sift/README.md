@@ -5,8 +5,7 @@ together, and it is expensive: one member that cannot merge, or that duplicates 
 a pass. The screen answers cheap questions first, per candidate, and sends back the ones that would fail for
 a reason already knowable. It is a library with a small status program. [`batcher-cut`](../batcher-cut/README.md)
 calls `screen` before every cut, and the `sift` task in [`spira-runtime`](../spira-runtime/README.md) runs
-it between cuts; it reaches git, the lifecycle store and [`rebase-stale`](../rebase-stale/README.md) only
-through traits. See [rounds and landing](../docs/components/rounds-and-landing.md).
+it between cuts; it reaches git and the lifecycle store only through traits. See [rounds and landing](../docs/components/rounds-and-landing.md).
 
 ## Interface
 
@@ -37,7 +36,6 @@ All under `<run>/sift/`.
 | `verdicts/<id>-<tip>.json` | the verdict for one tip at one base: conflict files, patch id, what it is stacked on |
 | `send-backs/<id>` | how many times the bead has been sent back |
 | `events/<id>.json` | the bead's screening events: screened, sent back (with count), capped, mending |
-| `rebase-attempts/<id>-<tip>-<base>` | a marker that the rebase was tried for this exact triple |
 
 ## How it works
 
@@ -46,20 +44,17 @@ nothing on later screens. The screen produces findings:
 
 | Finding | Meaning |
 |---|---|
-| `no-rebase` | the tip does not merge onto the landing ref |
 | `suites-failed` | the bead is stacked on a bead that is itself in rework |
 | `policy-violation` | the tip adds another repository's identity terms, or leaves a required target out |
 
 Two candidates with the same patch id are the same change. One is kept: the one already in the open round,
 otherwise the lowest id. The other is superseded.
 
-A conflict alone is not yet a reason to send a bead back. The screen first asks `rebase-stale` to bring the
-branch up to date, once per (bead, tip, base). If that succeeds the bead is held until its new tip is
-screened. If it reports a real conflict or a red gate, the bead is sent back.
+A tip that does not merge onto the landing ref is not a finding: the verdict keeps the conflict and the bead
+passes. The cut resolves a mechanical conflict into the round and sends back one the rules do not settle.
 
 Sending back is an ordered effect: an evidence note on the bead first, then the gate-red event on the
-lifecycle store, then the send-back fact, then the count. Conflicts are never counted. For the other
-findings, a bead that reaches `SEND_BACK_CAP` is reported as capped, once, and is no longer sent back
+lifecycle store, then the send-back fact, then the count. A bead that reaches `SEND_BACK_CAP` is reported as capped, once, and is no longer sent back
 automatically.
 
 The screen fails open. If the base cannot be read, the whole pool passes unfiltered and the outcome carries
@@ -73,7 +68,7 @@ tell a pass from a judgement.
 | `errors` with the `infra: ` prefix, everything in `pass` | the base or the repository was unreadable | the cut proceeds unscreened; the next screen retries |
 | an id in `pass` but not `sifted` | that candidate could not be judged | it may join a round on its certificate alone |
 | an id in `capped` | sent back three times for the same class of finding | a person or the bead's dwarf must act; reported once |
-| an id in `held` | a rebase moved the branch | the new tip is screened next time |
+| an id in `held` | the identity check could not run | it is retried next pass |
 | an unreadable identity file | the repository has no identity terms | the policy check finds nothing |
 
 `sift status` exits non-zero only when the run directory cannot be read.
