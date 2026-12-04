@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use runtime::event::{declares, FileChanged, FILE_STREAM};
+use runtime::event::{FileChanged, FileIndex, FILE_STREAM};
 use runtime::host::Submit;
 use runtime::sources::{on_pool, Running, Source};
 use tokio::sync::mpsc;
@@ -69,13 +69,13 @@ fn watched_dir(declared: &Path, disk: &dyn Disk) -> Option<PathBuf> {
 
 /// The change one drained batch is, or `None` when nothing in it was declared. A directory
 /// answered with no names lost its events, so the whole change is an overflow.
-fn batch(changes: Changes, declared: &[PathBuf], seq: u64) -> Option<FileChanged> {
+fn batch(changes: Changes, declared: &FileIndex, seq: u64) -> Option<FileChanged> {
     let overflow = changes.iter().any(|(_, names)| names.is_empty());
     let mut paths = BTreeSet::new();
     for (dir, names) in changes {
         for name in names {
             let path = dir.join(name.name).to_string_lossy().into_owned();
-            if declared.iter().any(|d| declares(d, &path)) {
+            if declared.covers(&path) {
                 paths.insert(path);
             }
         }
@@ -127,6 +127,7 @@ async fn run_on(declared: &[PathBuf], watch: Box<dyn Watch>, tx: mpsc::Sender<Su
         add(&watch, dir.clone()).await;
     }
     let reaches = reaches_of(declared);
+    let index = FileIndex::of(declared.iter().cloned());
     let mut seq = 0;
     loop {
         let changed = {
@@ -155,7 +156,7 @@ async fn run_on(declared: &[PathBuf], watch: Box<dyn Watch>, tx: mpsc::Sender<Su
         } else {
             (placed, vec![])
         };
-        let change = match batch(changed, declared, seq) {
+        let change = match batch(changed, &index, seq) {
             Some(mut c) => {
                 c.paths.extend(arrived);
                 c.paths.sort();
@@ -186,7 +187,7 @@ mod tests {
     #[test_id(tfs0001)]
     #[test]
     fn a_batch_names_only_declared_paths_and_an_empty_one_is_nothing() {
-        let declared = [p("w/dir"), p("w/other/one.json")];
+        let declared = FileIndex::of([p("w/dir"), p("w/other/one.json")]);
         let changes = vec![(p("w/dir"), vec!["a".into(), "b".into()]), (p("w/other"), vec!["one.json".into(), "noise".into()])];
         let got = batch(changes, &declared, 4).unwrap();
         assert_eq!(got, FileChanged { seq: 4, paths: vec!["w/dir/a".into(), "w/dir/b".into(), "w/other/one.json".into()], overflow: false });
@@ -196,8 +197,18 @@ mod tests {
     #[test_id(tfs0002)]
     #[test]
     fn a_directory_whose_events_were_lost_is_an_overflow() {
-        let got = batch(vec![(p("w/dir"), vec![])], &[p("w/dir")], 0).unwrap();
+        let got = batch(vec![(p("w/dir"), vec![])], &FileIndex::of([p("w/dir")]), 0).unwrap();
         assert!(got.overflow && got.paths.is_empty());
+    }
+
+    #[test_id(ta2xbzh)]
+    #[test]
+    fn a_batch_of_undeclared_names_among_many_declared_paths_costs_no_pairwise_comparison() {
+        let declared = FileIndex::of((0..5_000).map(|i| p(&format!("w/decl/{i}"))));
+        let names = (0..10_000).map(|i| format!("noise{i}").as_str().into()).collect();
+        let before = runtime::event::declares_calls();
+        assert_eq!(batch(vec![(p("w/run"), names)], &declared, 0), None);
+        assert_eq!(runtime::event::declares_calls(), before);
     }
 
     #[test_id(t97o9g3)]

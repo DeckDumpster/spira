@@ -415,6 +415,8 @@ pub struct Engine {
     /// The tick each stream was booted with: its later fires are sweeps.
     boot_tags: BTreeMap<String, String>,
     ticking: BTreeMap<String, Ticking>,
+    /// Every ticking task's declared files, each with the task's name and its delay for that file.
+    file_index: crate::event::FileIndex<(String, Option<u64>)>,
     sweep: Option<Sweep>,
     /// The sweep-woken run each event belongs to, and the runs already counted as having found work.
     sweep_run: BTreeMap<EventId, EventId>,
@@ -531,7 +533,8 @@ impl Engine {
             return Err(RuntimeError::refused(format!("task {} sets a delivery for {c:?}, which it does not declare in its reads or files", r.name)));
         }
         let codecs = regs.iter().filter_map(|r| r.rows.map(|c| (r.name.clone(), c))).collect();
-        let ticking = regs.iter().filter_map(|r| r.wake.clone().map(|wake| (r.name.clone(), Ticking { wake, stream: None, tag: String::new(), body: String::new(), last_tick_at: 0, last_rev: None, signal_at: None, due_at: None, sweep_run: None, sweep_from: None, sweep_at_rev: None, held: None, heard: BTreeSet::new(), sweep_heard: BTreeSet::new(), pending_files: BTreeSet::new() }))).collect();
+        let ticking: BTreeMap<String, Ticking> = regs.iter().filter_map(|r| r.wake.clone().map(|wake| (r.name.clone(), Ticking { wake, stream: None, tag: String::new(), body: String::new(), last_tick_at: 0, last_rev: None, signal_at: None, due_at: None, sweep_run: None, sweep_from: None, sweep_at_rev: None, held: None, heard: BTreeSet::new(), sweep_heard: BTreeSet::new(), pending_files: BTreeSet::new() }))).collect();
+        let file_index = crate::event::FileIndex::new(ticking.iter().flat_map(|(name, t): (&String, &Ticking)| t.wake.files.iter().map(move |f| (f.clone(), (name.clone(), t.wake.delivery_of_file(f).delay_ms())))));
         let mut e = Engine {
             journal,
             clock,
@@ -593,6 +596,7 @@ impl Engine {
             wake_order: VecDeque::new(),
             boot_tags: BTreeMap::new(),
             ticking,
+            file_index,
             sweep: None,
             sweep_run: BTreeMap::new(),
             heard_rev: None,
@@ -1375,17 +1379,27 @@ impl Engine {
         }
         let Some(change) = FileChanged::parse(&ev.kind.body) else { return };
         let now = self.clock.now_ms();
-        for t in self.ticking.values_mut() {
-            let (hits, delay): (Vec<String>, Option<u64>) = if change.overflow {
-                (t.wake.files.iter().map(|f| f.to_string_lossy().into_owned()).collect(), t.wake.files.iter().filter_map(|f| t.wake.delivery_of_file(f).delay_ms()).min())
-            } else {
-                let hits = change.paths.iter().filter(|p| t.wake.files.iter().any(|f| declares(f, p))).cloned().collect();
-                let delay = change.paths.iter().flat_map(|p| t.wake.files.iter().filter(move |f| declares(f, p))).filter_map(|f| t.wake.delivery_of_file(f).delay_ms()).min();
-                (hits, delay)
-            };
-            if hits.is_empty() {
-                continue;
+        let mut heard: BTreeMap<&str, (Vec<String>, Option<u64>)> = BTreeMap::new();
+        if change.overflow {
+            for (name, t) in &self.ticking {
+                if !t.wake.files.is_empty() {
+                    heard.insert(name, (t.wake.files.iter().map(|f| f.to_string_lossy().into_owned()).collect(), t.wake.files.iter().filter_map(|f| t.wake.delivery_of_file(f).delay_ms()).min()));
+                }
             }
+        } else {
+            for path in &change.paths {
+                for (_, (name, delay)) in self.file_index.matches(path) {
+                    let (hits, soonest) = heard.entry(name).or_default();
+                    if hits.last() != Some(path) {
+                        hits.push(path.clone());
+                    }
+                    *soonest = [*soonest, *delay].into_iter().flatten().min();
+                }
+            }
+        }
+        let heard: Vec<(String, Vec<String>, Option<u64>)> = heard.into_iter().map(|(n, (h, d))| (n.to_string(), h, d)).collect();
+        for (name, hits, delay) in heard {
+            let Some(t) = self.ticking.get_mut(&name) else { continue };
             t.pending_files.extend(hits);
             if t.pending_files.len() > WINDOW {
                 t.pending_files = t.wake.on_demand_files().into_iter().collect();
@@ -2768,6 +2782,20 @@ mod tests {
         file_changed(&mut e, 3, &["z/q", "d/sub/deep"], false);
         e.run_until_idle().unwrap();
         assert_eq!((runs(&e, "a"), runs(&e, "b"), runs(&e, "c")), (2, 2, 1), "an undeclared path, or one deeper than a declared directory, wakes none");
+    }
+
+    #[test_id(t1dof48)]
+    #[test]
+    fn a_file_change_among_a_thousand_ticking_tasks_wakes_the_one_declaring_it_without_a_pairwise_comparison() {
+        let (clock, changes) = quiet();
+        let names: Vec<&'static str> = (0..1_000).map(|i| &*Box::leak(format!("t{i}").into_boxed_str())).collect();
+        let regs = names.iter().map(|n| watching(n, &[&format!("dir/{n}")], None, 0, Delivery::AtOnce).0).collect();
+        let mut e = started(regs, &clock, &changes);
+        let before = crate::event::declares_calls();
+        file_changed(&mut e, 1, &["dir/t417/x"], false);
+        e.run_until_idle().unwrap();
+        assert_eq!(names.iter().filter(|n| wake_runs(&e, n, "signal") == 1).collect::<Vec<_>>(), [&"t417"]);
+        assert_eq!(crate::event::declares_calls(), before);
     }
 
     #[test_id(tyjugv0)]
