@@ -999,6 +999,7 @@ impl World for Fake {
 fn a_branch_that_does_not_merge_is_red_no_rebase_never_no_verdict() {
     let f = Fake::new();
     *f.merge.borrow_mut() = Merge::Conflict(vec!["spira/lib.sh".into(), "Cargo.lock".into()]);
+    *f.resolve.borrow_mut() = Ok(Outcome::Unresolved(vec![ConflictFile { path: "x".into(), reason: "r".into(), quoted: "q".into() }]));
     assert_eq!(f.run(), FAIL);
     assert_eq!(
         f.verdict_line(),
@@ -5417,6 +5418,7 @@ mod machine_events {
     fn a_branch_that_does_not_merge_ends_at_its_verdict_from_queued() {
         let f = Fake::new();
         *f.merge.borrow_mut() = Merge::Conflict(vec!["a".into()]);
+        *f.resolve.borrow_mut() = Ok(Outcome::Unresolved(vec![ConflictFile { path: "x".into(), reason: "r".into(), quoted: "q".into() }]));
         assert_eq!(f.run(), 1);
         assert_eq!(states(&f), vec![Queued, Verdict]);
         assert!(last_reason(&f).starts_with("FAIL no-rebase"), "{}", last_reason(&f));
