@@ -36,6 +36,11 @@ fn live_pid(pidfile: &Path) -> Option<u32> {
 
 /// Witnesses that somebody is working bead `id`; Some(why) when any says so.
 pub fn witness(run: &Path, id: &str, seam: &dyn Seam) -> Option<String> {
+    witness_with(run, id, &|b| seam.bead_status(b))
+}
+
+/// [`witness`] for a caller that has the lifecycle machine's answer but no [`Seam`].
+pub fn witness_with(run: &Path, id: &str, status: &dyn Fn(&str) -> BeadStatus) -> Option<String> {
     // 1. an operator/tool hold pidfile: any live pid.
     if let Some(pid) = live_pid(&run.join(format!("hold-{id}.pid"))) {
         return Some(format!("hold-{id}.pid names live pid {pid}"));
@@ -51,7 +56,7 @@ pub fn witness(run: &Path, id: &str, seam: &dyn Seam) -> Option<String> {
         }
     }
     // 3/4. the lease: a WORKING row, or a machine that cannot prove otherwise.
-    match seam.bead_status(id) {
+    match status(id) {
         BeadStatus::Unreachable => {
             Some("the lifecycle machine did not answer, so the claim witness proves nothing".into())
         }
@@ -64,6 +69,11 @@ pub fn witness(run: &Path, id: &str, seam: &dyn Seam) -> Option<String> {
 
 /// Classifies the holder of `refs/heads/<branch>` for bead `id`.
 pub fn classify(repo: &Git, branch: &str, id: &str, run: &Path, seam: &dyn Seam) -> Holder {
+    classify_with(repo, branch, id, run, &|b| seam.bead_status(b))
+}
+
+/// [`classify`] for a caller that has the lifecycle machine's answer but no [`Seam`].
+pub fn classify_with(repo: &Git, branch: &str, id: &str, run: &Path, status: &dyn Fn(&str) -> BeadStatus) -> Holder {
     let Some(path) = worktree_of(repo, branch) else {
         return Holder::None;
     };
@@ -76,14 +86,14 @@ pub fn classify(repo: &Git, branch: &str, id: &str, run: &Path, seam: &dyn Seam)
     if !path_is_under(&path, &sanctioned) {
         return Holder::Foreign { path };
     }
-    if let Some(w) = witness(run, id, seam) {
+    if let Some(w) = witness_with(run, id, status) {
         return Holder::Live { path, witness: w };
     }
     // sp-87csm: a child bead's directory can hold its parent's branch — the path's own bead
     // is asked too.
     if let Some(pid_name) = path.file_name().and_then(|n| n.to_str()).map(String::from) {
         if pid_name != id {
-            if let Some(w) = witness(run, &pid_name, seam) {
+            if let Some(w) = witness_with(run, &pid_name, status) {
                 return Holder::Live {
                     path,
                     witness: format!("{w} (as {pid_name})"),

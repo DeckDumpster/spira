@@ -101,6 +101,10 @@ impl Rules {
         }
     }
 
+    pub fn is_derived(&self, path: &str) -> bool {
+        matches!(self.kind_for(path), Some(ResolveKind::Regenerate(_)))
+    }
+
     fn kind_for(&self, path: &str) -> Option<&ResolveKind> {
         self.rules.iter().find(|r| r.path == path).map(|r| &r.kind)
     }
