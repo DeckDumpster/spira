@@ -261,7 +261,7 @@ mod tests {
     #[test_id(tdwv27k)]
     #[test]
     fn watch_tower_runs_at_each_time_its_probe_says_a_reading_crosses_a_threshold() {
-        let snap = |at: Vec<i64>| watch_tower::Snapshot { snap_age_s: Some(1), failed_units: Some(vec![]), due_at: at, ..Default::default() };
+        let snap = |at: Vec<i64>| watch_tower::Snapshot { snap_age_s: Some(1), failed_units: Some(vec![]), due_at: at.into_iter().map(|at| watchtower::sweep::dues::Due { at, reading: "gate slow verdict".into() }).collect(), ..Default::default() };
         assert_runs_at(tower(snap(vec![7_200, 4_000, 9_000])), 4_000_000);
     }
 }

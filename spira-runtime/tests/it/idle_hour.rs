@@ -14,7 +14,7 @@ use runtime::journal::{Boot, Journal, Poison, Turn};
 use runtime::ports::{Clock, VirtualClock};
 use runtime::{EffectSpec, Event, EventId, FileChanged, MemJournal, NullMarker, NullSink, StoreChanged, StreamKey};
 use spira_runtime::settings::fixture;
-use spira_runtime::tasks::{self, c::lc_ship, d::broker_exec};
+use spira_runtime::tasks::{self, c::lc_ship, d::broker_exec, d::watch_tower::{self, Snapshot}};
 use spira_runtime::{open_engine, start_tasks};
 
 const HOUR_MS: u64 = 3_600_000;
@@ -29,7 +29,16 @@ const POISON_READS_AN_HOUR: usize = 12;
 #[derive(Default)]
 struct Asked(Mutex<Vec<(String, String)>>);
 
-struct Recording(Arc<Asked>);
+struct Recording(Arc<Asked>, VirtualClock);
+
+/// The tower's observe at idle as production reads it: the cockpit writer on time (overdue 0), no failed unit, nothing queued, and the readings the sweep carries, each with the time its clock alone crosses it.
+fn nominal_sweep(now_ms: u64) -> String {
+    use watchtower::sweep::dues::{named, Readings};
+    let now = (now_ms / 1000) as i64;
+    let readings = Readings { now, snap_age: Some(0), snap_stale_s: 60, drain_mins: None, drain_warn_mins: 15, unsent_oldest_h: Some(0), unsent_warn_h: 24, closed_oldest_h: Some(0), closed_warn_h: 48, gate_queued: vec![], gate_silence_window_s: 3600, gate_slow_flips_at: None, noverdict_mtimes: vec![], noverdict_window_s: 7200 };
+    let snap = Snapshot { snap_age_s: Some(0), failed_units: Some(vec![]), due_at: named(&readings), ..Snapshot::default() };
+    serde_json::to_string(&snap).unwrap()
+}
 
 impl EffectRunner for Recording {
     fn run(&self, _: &str, _: &EffectSpec) -> Result<String, String> {
@@ -37,7 +46,7 @@ impl EffectRunner for Recording {
     }
     fn run_for_task(&self, task: &str, _: &str, spec: &EffectSpec) -> Result<String, String> {
         self.0 .0.lock().unwrap().push((task.into(), spec.name.clone()));
-        Ok("{}".into())
+        Ok(if spec.name == watch_tower::OBSERVE { nominal_sweep(self.1.now_ms()) } else { "{}".into() })
     }
 }
 
@@ -167,7 +176,7 @@ impl World {
         let board = Arc::new(StatusBoard::default());
         let engine = engine.with_sweep(s.sweep_secs * 1000, changes.clone()).with_status_board(board.clone());
         let asked = Arc::new(Asked::default());
-        let d = VirtualDriver::new(engine, clock.clone(), Arc::new(Recording(asked.clone())));
+        let d = VirtualDriver::new(engine, clock.clone(), Arc::new(Recording(asked.clone(), clock.clone())));
         World { d, clock, journal, asked, changes, board, rev: 1, fed_commits: 0, units_every_ms: None, next_unit_at: 0, watchdog_every_ms: None, next_watchdog_at: 0, outside: None, churn: None }
     }
 
@@ -425,6 +434,10 @@ fn an_idle_hour_of_the_production_minute_cadence_starts_no_run_on_the_watchdogs_
     assert_eq!(on_unit, Vec::<String>::new(), "the watchdog's routine end started a run");
     let tower = runs_of(&w, "watch.tower");
     assert!(tower <= 2, "watch.tower ran {tower} times in an idle hour");
+    let tower_causes: Vec<&str> = causes.iter().filter(|((t, _), _)| t == "watch.tower").map(|((_, c), _)| *c).collect();
+    assert!(tower_causes.iter().all(|c| *c == "timer"), "watch.tower ran on {tower_causes:?}");
+    let armed = w.journal.inner.commits().iter().flat_map(|t| t.state.iter()).filter(|r| r.task == "watch.tower").filter_map(|r| serde_json::from_str::<serde_json::Value>(&r.value).ok()).filter_map(|v| v["armed"].as_object().map(|a| a["reading"].as_str().unwrap_or_default().to_string())).collect::<Vec<_>>();
+    assert!(armed.iter().all(|r| !r.is_empty()), "a due time armed with no reading");
 }
 
 #[test_id(t3jrpaj)]

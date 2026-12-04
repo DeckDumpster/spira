@@ -212,7 +212,7 @@ pub struct Snapshot {
     pub ended: Vec<String>,
     /// Epoch seconds at which a reading next crosses a threshold with no write.
     #[serde(default)]
-    pub due_at: Vec<i64>,
+    pub due_at: Vec<watchtower::sweep::dues::Due>,
 }
 
 /// A failed unit's first-seen second and failing invocation. A carry from before invocations
@@ -254,6 +254,15 @@ pub struct Carry {
     /// standing condition is raised once a window, not every tick.
     #[serde(default)]
     pub alarmed: BTreeMap<String, u64>,
+    /// The pass armed for the next change with no write, and the reading that armed it.
+    #[serde(default)]
+    pub armed: Option<Armed>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Armed {
+    pub at_ms: u64,
+    pub reading: String,
 }
 
 /// `SPIRA_FAILED_UNITS_WARN_MINS`'s default (`main.rs`): env-only, not yet registered.
@@ -362,6 +371,7 @@ pub fn decide(carry: &Carry, snap: &Snapshot, now_ms: u64, cfg: &Config) -> (Car
         acts.push(spec(DRAIN_CHECK, format!("watch.tower:drain-check:{now_ms}"), String::new(), STORE_DEADLINE_MS));
     }
     next.alarmed.retain(|_, at| now.saturating_sub(*at) < REMIND_S);
+    next.armed = next_armed(&next, snap, now_ms);
     (next, acts)
 }
 
@@ -508,14 +518,18 @@ impl Handler for WatchTower {
     }
 }
 
-/// When the verdict next changes with no write, in ms: a failed unit reaching the warn age, an
-/// alarm's reminder window ending, or a reading the probe says crosses a threshold. A time
-/// already past is not one: the pass that read it has acted on it.
+/// When the verdict next changes with no write, in ms, and the reading that says so: a failed
+/// unit reaching the warn age, an alarm's reminder window ending, or a reading the probe says
+/// crosses a threshold. A time already past is not one: the pass that read it has acted on it.
+pub fn next_armed(carry: &Carry, snap: &Snapshot, now_ms: u64) -> Option<Armed> {
+    let failed = carry.failed_units.iter().filter(|(u, _)| !carry.escalated.contains(*u)).map(|(u, r)| (r.first_seen.saturating_add(FAILED_UNITS_WARN_MINS as u64 * 60), format!("failed unit {u}")));
+    let remind = carry.alarmed.iter().map(|(a, at)| (at.saturating_add(REMIND_S), format!("alarm reminder {a}")));
+    let read = snap.due_at.iter().filter_map(|d| Some((u64::try_from(d.at).ok()?, d.reading.clone())));
+    failed.chain(remind).chain(read).map(|(s, reading)| Armed { at_ms: s.saturating_mul(1000), reading }).filter(|a| a.at_ms > now_ms).min_by_key(|a| a.at_ms)
+}
+
 pub fn next_time(carry: &Carry, snap: &Snapshot, now_ms: u64) -> Option<u64> {
-    let failed = carry.failed_units.iter().filter(|(u, _)| !carry.escalated.contains(*u)).map(|(_, r)| r.first_seen.saturating_add(FAILED_UNITS_WARN_MINS as u64 * 60));
-    let remind = carry.alarmed.values().min().map(|at| at.saturating_add(REMIND_S));
-    let read = snap.due_at.iter().filter_map(|t| u64::try_from(*t).ok());
-    failed.chain(remind).chain(read).map(|s| s.saturating_mul(1000)).filter(|at| *at > now_ms).min()
+    next_armed(carry, snap, now_ms).map(|a| a.at_ms)
 }
 
 #[cfg(test)]
