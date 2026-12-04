@@ -16,10 +16,7 @@ fn run_files(s: &Settings) -> Vec<PathBuf> {
     vec![run.clone(), spira_config::scoped_stop::dir(run), run.join(spira_config::stack_conflict::DIR)]
 }
 
-/// The rows whose `files` declare the run directory as a whole.
-pub const RUN_DIR_ROWS: &[&str] = &[sentinel_call::NAME, sentinel_pass::NAME, batcher_local::NAME, queue_step::NAME, publish::NAME];
-
-/// The run directory files the watchdog and the reconciler rewrite on their own cadence, none of which a row in [`RUN_DIR_ROWS`] decides from.
+/// The run directory files the watchdog and the reconciler rewrite on their own cadence, none of which a row declaring the run directory decides from.
 pub fn idle_writes(s: &Settings) -> Vec<PathBuf> {
     let run = &s.world.run_dir;
     vec![reconciler_engine::paths::pass_stamp(run), reconciler_engine::paths::stranded_seen(run), run.join(watchdog::RESTARTS_FILE)]

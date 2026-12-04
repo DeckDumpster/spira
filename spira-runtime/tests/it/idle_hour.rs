@@ -492,7 +492,7 @@ fn an_idle_hour_of_watchdog_and_reconciler_rewrites_starts_no_file_run_and_world
     w.churn = Some(Churn::new());
     w.run_feeding_the_store(HOUR_MS);
 
-    let rows = ["sentinel-pass", "sentinel-call", "batcher.local"];
+    let rows = ["sentinel-pass", "sentinel-call", "batcher.local", "queue.step", "publish"];
     let file_runs = |w: &World, task: &str| w.causes(HOUR_MS).get(&(task.to_string(), "file")).copied().unwrap_or(0);
     let woken: Vec<String> = rows.iter().filter(|t| file_runs(&w, t) > 0).map(|t| format!("{t} file x{}", file_runs(&w, t))).collect();
     assert_eq!(woken, Vec::<String>::new(), "a rewrite of a file no row decides from started a run");
@@ -503,5 +503,5 @@ fn an_idle_hour_of_watchdog_and_reconciler_rewrites_starts_no_file_run_and_world
     w.submit_files(4_000_000, FileChanged { paths: vec![halted], ..Default::default() });
     w.run_feeding_the_store(60_000);
     let once: Vec<u64> = rows.iter().map(|t| w.causes(60_000).get(&(t.to_string(), "file")).copied().unwrap_or(0)).collect();
-    assert_eq!(once, [1, 1, 1], "world.halted starts each of {rows:?} once");
+    assert_eq!(once, [1; 5], "world.halted starts each of {rows:?} once");
 }
