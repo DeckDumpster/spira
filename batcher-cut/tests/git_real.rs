@@ -159,6 +159,29 @@ fn a_probe_tree_of_the_full_membership_folds_the_fragments_as_the_round_tree_doe
     assert!(folded.contains("spira.x") && folded.contains("spira.y"), "{folded}");
 }
 
+/// A probe tree carries the round's integration fix: a red that reads the fixed tree cannot
+/// rerun green on a tree without it.
+#[test_id(th1d6zg)]
+#[test]
+fn a_probe_tree_of_the_full_membership_carries_the_integration_fix_as_the_round_tree_does() {
+    let _env = testkit::env_read();
+    let d = testkit::TempDir::new("vm-probe-integration-fix");
+    let env = lifecycle_tests_env(d.path());
+    let repo = repo(&d.path().join("repo"));
+    init(&repo.path);
+    testkit::git(&repo.path, &["config", "core.filemode", "true"]);
+    let base = commit(&repo.path, "base");
+    let tip = branch(&repo.path, "sp-a", &[("spira/new.sh", "true\n")]);
+    let ma = member("sp-a", &tip);
+    let mut run = VmRunner::new(&env, &repo, &repo.path, &base, "r1", BTreeMap::new()).unwrap();
+    run.set_members(std::slice::from_ref(&ma));
+    assert_eq!(run.config_applies(&[ma]), Some(true));
+    let mode = |rev: &str| testkit::git(&repo.path, &["ls-tree", rev, "spira/new.sh"]);
+    assert!(mode(&tip).starts_with("100644"), "positive control: the member adds its script unexecutable: {}", mode(&tip));
+    let probe = mode("spira/batcher-attr/alpha-r1-b1");
+    assert!(probe.starts_with("100755"), "the probe tree's new script is made executable: {probe}");
+}
+
 #[test_id(tg3tlix)]
 #[test]
 fn last_touching_names_the_newest_commit_on_the_paths_and_nothing_for_none() {
