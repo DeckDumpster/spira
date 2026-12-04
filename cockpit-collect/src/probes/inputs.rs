@@ -218,8 +218,12 @@ pub fn watched_paths(names: &[&str]) -> Vec<PathBuf> {
 
 /// How long the answer of `name` stands with its inputs unmoved.
 pub fn max_age(name: &str) -> i64 {
+    max_age_in(super::Cfg::pinned().ok(), name)
+}
+
+fn max_age_in(cfg: Option<&super::Cfg>, name: &str) -> i64 {
     if name == "core_detail" {
-        core_detail_cadence().unwrap_or(0)
+        core_detail_cadence(cfg).unwrap_or(0)
     } else if matches!(name, "now" | "slots") {
         UNSURE_HOLD_SECS
     } else {
@@ -234,8 +238,8 @@ pub fn read_again_at(name: &str, kv: &Kv, at: i64, live_hold: i64) -> i64 {
 }
 
 /// A CI wait passes its deadline with the clock, which no key watches; the answer is read again once per cadence.
-fn core_detail_cadence() -> Option<i64> {
-    spira_config::process::cfg_parse::<i64>("SPIRA_RUNTIME_COCKPIT_TIER_600S_SECS").ok().filter(|c| *c > 0)
+fn core_detail_cadence(cfg: Option<&super::Cfg>) -> Option<i64> {
+    cfg.map(|c| c.tier_600s_secs).filter(|c| *c > 0)
 }
 
 fn core_detail_inputs(i: &mut Inputs, cadence: i64, now: i64) {
@@ -243,7 +247,10 @@ fn core_detail_inputs(i: &mut Inputs, cadence: i64, now: i64) {
 }
 
 fn gather(name: &str, i: &mut Inputs, live_hold: i64) -> Option<()> {
-    let cfg = super::Cfg::pinned().ok()?;
+    gather_in(super::Cfg::pinned().ok()?, name, i, live_hold)
+}
+
+fn gather_in(cfg: &super::Cfg, name: &str, i: &mut Inputs, live_hold: i64) -> Option<()> {
     let run = crate::io::try_run_dir().ok()?;
     let map = PathBuf::from(&cfg.repo_map);
     let all_refs = |i: &mut Inputs| {
@@ -280,7 +287,7 @@ fn gather(name: &str, i: &mut Inputs, live_hold: i64) -> Option<()> {
         "strands" => i.file(&run.join("strands.json")),
         "repo_labels" => i.file(&map),
         "goodput" | "well" | "dup_refs" | "czar_triggers" => {}
-        "core_detail" => core_detail_inputs(i, core_detail_cadence()?, crate::io::now()),
+        "core_detail" => core_detail_inputs(i, core_detail_cadence(Some(cfg))?, crate::io::now()),
         "unsent" => {
             all_refs(i);
             i.tree(&run.join("gate-worker"), 3);
@@ -402,8 +409,9 @@ mod tests {
         let read = |now: u64| {
             spira_config::vtime::with_now_for_test(now, || {
                 spira_config::process::with_fresh(|| {
+                    let cfg = crate::probes::Cfg::load().unwrap();
                     let mut i = Inputs::bare();
-                    gather("core_detail", &mut i, 0).map(|()| i.key(max_age("core_detail")))
+                    gather_in(&cfg, "core_detail", &mut i, 0).map(|()| i.key(max_age_in(Some(&cfg), "core_detail")))
                 })
                 .unwrap()
             })
@@ -421,8 +429,28 @@ mod tests {
         let toml = spira_config::process::fixture_toml(dir.path(), &[("SPIRA_RUNTIME_COCKPIT_TIER_600S_SECS", "90")]);
         let home = spira_config::resolve::locate_home_for_process().unwrap();
         let _env = testkit::env(&[("SPIRA_TOML", toml.to_str()), ("SPIRA_HOME", home.to_str())]);
-        let again = spira_config::process::with_fresh(|| read_again_at("core_detail", &kv(&[]), 100, 15)).unwrap();
+        let again = spira_config::process::with_fresh(|| {
+            let cfg = crate::probes::Cfg::load().unwrap();
+            stands_until("core_detail", &kv(&[]), 100, 15).min(100 + max_age_in(Some(&cfg), "core_detail"))
+        })
+        .unwrap();
         assert_eq!(again, 190);
+    }
+
+    #[test_id(tt42k8h)]
+    #[test]
+    fn a_unit_key_moves_once_per_hold_while_a_started_dwarf_settles_and_not_after() {
+        let key = |now: i64| {
+            spira_config::vtime::with_now_for_test(now as u64, || {
+                let mut i = Inputs::bare();
+                i.units(15);
+                i.key(1)
+            })
+        };
+        dwarf_started(1_000);
+        assert_eq!(key(1_005), key(1_019), "inside one hold the key is the same");
+        assert_ne!(key(1_005), key(1_020), "the next hold moves it");
+        assert_eq!(key(1_200), key(1_230), "a settled dwarf leaves only the unit count");
     }
 
     #[test_id(t7e1yla)]

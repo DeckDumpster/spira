@@ -36,6 +36,8 @@ pub struct Env<'a> {
 
 /// How long a read of the 24 h counts stands.
 pub const CLOSED_24H_HOLD_SECS: i64 = 300;
+/// A pass this much early still reads again, so a tier ticking at the hold is never one pass late.
+const CLOSED_24H_SLACK_SECS: i64 = 5;
 
 /// The logs read of [`Env::logs`] against the VictoriaLogs store `cfg` names.
 pub fn victorialogs(cfg: &dyn Fn(&str) -> Result<String, String>) -> Result<(Closed24h, Vec<EdgeRow>), String> {
@@ -611,7 +613,7 @@ pub fn gather_slow(env: &Env, now: i64, held: &mut Held) {
         Ok(rows) => s.dwell = rows.iter().map(|d| DwellRow { bead_id: text(&d["bead_id"]), state: text(&d["state"]), entered_at: num(&d["entered_at"]).unwrap_or(0), p95_s: num(&d["p95_s"]) }).collect(),
         Err(e) => store_failed(&mut s, e),
     }
-    let standing = last.as_ref().filter(|l| l.closed.as_ref().is_some_and(|c| now - c.at < CLOSED_24H_HOLD_SECS));
+    let standing = last.as_ref().filter(|l| l.closed.as_ref().is_some_and(|c| now - c.at + CLOSED_24H_SLACK_SECS < CLOSED_24H_HOLD_SECS));
     if let Some(l) = standing {
         s.closed = l.closed.clone();
         s.edges.retain(|e| e.kind != "applied");
@@ -746,8 +748,35 @@ mod tests {
         gather_slow(&e, 1_060, &mut held);
         assert_eq!(queries.get(), 1, "a pass inside the hold answers from the last read");
         assert_eq!(held.slow.as_ref().unwrap().closed.as_ref().map(|c| c.at), Some(1_000));
-        gather_slow(&e, 1_000 + CLOSED_24H_HOLD_SECS, &mut held);
-        assert_eq!(queries.get(), 2, "a pass after it reads again");
+        gather_slow(&e, 1_000 + CLOSED_24H_HOLD_SECS - 1, &mut held);
+        assert_eq!(queries.get(), 2, "a pass a hair before the hold ends reads again, as one on the hold does");
+    }
+
+    #[test_id(ti6bcsn)]
+    #[test]
+    fn the_base_commits_are_read_again_only_when_a_ref_or_the_config_moves() {
+        let dir = testkit::TempDir::new("lcgather-base-held");
+        let repo = dir.path().join("home");
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git").arg("-C").arg(&repo).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args).stdin(std::process::Stdio::null()).output().unwrap().status.success();
+            assert!(ok, "git {args:?}");
+        };
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "sp-aaaaaa: first"]);
+        let map = format!("sim|{}|queue.local|main|||plan\n", repo.display());
+        let reg = registry(dir.path(), "sim", &map);
+        let lc = answered;
+        let e = |digest| Env { repos: &reg, config_digest: Some(digest), ..env(dir.path(), &lc) };
+        let mut held = None;
+        assert!(base_commits(&e(1), &mut held).unwrap().1.contains_key("sp-aaaaaa"));
+        held.as_mut().unwrap().answer.1.insert("sp-marker".into(), "x".into());
+        assert!(base_commits(&e(1), &mut held).unwrap().1.contains_key("sp-marker"), "unmoved refs and config answer from memory");
+        assert!(!base_commits(&e(2), &mut held).unwrap().1.contains_key("sp-marker"), "a moved config reads again");
+        held.as_mut().unwrap().answer.1.insert("sp-marker".into(), "x".into());
+        git(&["commit", "-q", "--allow-empty", "-m", "sp-bbbbbb: second"]);
+        let moved = base_commits(&e(2), &mut held).unwrap().1;
+        assert!(moved.contains_key("sp-bbbbbb") && !moved.contains_key("sp-marker"), "a moved ref reads again");
     }
 
     #[test_id(tqen8ui)]
