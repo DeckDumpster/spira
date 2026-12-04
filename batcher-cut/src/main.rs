@@ -281,7 +281,10 @@ struct LiveOps<'a> {
     red_kept: Option<PathBuf>,
 }
 
-const MEND_DEADLINE_SECS: i64 = 900;
+/// How long the round waits on its menders; the declared key, never a fallback.
+fn mend_deadline() -> Result<i64, String> {
+    cfg_parse::<i64>("SPIRA_BATCHER_MEND_DEADLINE_SECS")
+}
 
 fn batch_pass(env: &io::Env, batch: &str) -> Result<u32, String> {
     let shown = io::lcq_held(env, &["show-batch", batch])?;
@@ -324,10 +327,7 @@ impl LiveOps<'_> {
         use batcher::mender::{self, Outcome};
         let pass = batch_pass(self.env, batch)?;
         self.mend_pass.set(pass);
-        let deadline = std::env::var("SPIRA_BATCHER_MEND_DEADLINE_SECS")
-            .ok()
-            .and_then(|v| v.trim().parse().ok())
-            .unwrap_or(MEND_DEADLINE_SECS);
+        let deadline = mend_deadline()?;
         let mut lc = endpass::LcMenders {
             env: self.env,
             batch,
@@ -2540,6 +2540,21 @@ mod tests {
         use batcher_cut::attribute::Attribution;
         assert_eq!(failed_attribution(true, "x".into()), Attribution::Abandoned);
         assert_eq!(failed_attribution(false, "x".into()), Attribution::Blocked("x".into()));
+    }
+
+    #[test_id(t5n2o6b)]
+    #[test]
+    fn the_mend_deadline_is_the_declared_value_and_a_missing_key_is_refused_by_name() {
+        let dir = testkit::TempDir::new("mend-deadline");
+        let missing = spira_config::process::fixture_toml_without(dir.path(), &[], "SPIRA_BATCHER_MEND_DEADLINE_SECS");
+        {
+            let _env = testkit::env(&[("SPIRA_TOML", missing.to_str()), ("SPIRA_BATCHER_MEND_DEADLINE_SECS", None)]);
+            let err = mend_deadline().expect_err("a missing key must refuse, not default to 900");
+            assert!(err.contains("SPIRA_BATCHER_MEND_DEADLINE_SECS"), "{err}");
+        }
+        let set = spira_config::process::fixture_toml(dir.path(), &[("SPIRA_BATCHER_MEND_DEADLINE_SECS", "77")]);
+        let _env = testkit::env(&[("SPIRA_TOML", set.to_str()), ("SPIRA_BATCHER_MEND_DEADLINE_SECS", None)]);
+        assert_eq!(spira_config::process::with_fresh(mend_deadline).unwrap(), Ok(77));
     }
 
     #[test_id(tbm4avy)]

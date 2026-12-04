@@ -30,9 +30,6 @@ SPIRA_BATCHER_LAND_LOCK_WAIT batcher-cut/src/lib.rs
 SPIRA_BATCHER_LAND_LOCK_WAIT spira-runtime/src/tasks/a/batcher_local.rs
 SPIRA_BATCHER_LAND_UNPAUSE batcher-cut/src/lib.rs
 SPIRA_BATCHER_LAND_UNPAUSE spira-runtime/src/tasks/a/batcher_local.rs
-SPIRA_BATCHER_MEND_DEADLINE_SECS batcher-cut/src/main.rs
-SPIRA_BATCHER_MEND_DEADLINE_SECS spira-runtime/src/tasks/a/batcher_forge.rs
-SPIRA_BATCHER_MEND_DEADLINE_SECS spira-runtime/src/tasks/a/batcher_local.rs
 SPIRA_BATCHER_POLL_SECS batcher-cut/src/lib.rs
 SPIRA_BATCHER_POLL_SECS spira-runtime/src/tasks/a/batcher_forge.rs
 SPIRA_BATCHER_POLL_SECS spira-runtime/src/tasks/a/batcher_local.rs
