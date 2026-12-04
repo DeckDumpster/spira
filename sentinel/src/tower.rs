@@ -2,7 +2,11 @@
 //! configuration read through the one config door. A key that does not resolve refuses that
 //! one check naming the key, never the process. A halted world skips every check.
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use watchtower::process::{getenv, getenv_i64};
 use watchtower::{conditions, czar_outcome, deploy_fault, dolt_drop, drift, git, lock_holders, pr_stall, probes, release_skew, sccache_wedge, slow_query, throttle};
@@ -26,8 +30,196 @@ fn client() -> Result<spira_store::lc_call::LcClient, String> {
     spira_store::lc_call::LcClient::configured()
 }
 
-/// What the checks keep from pass to pass, held by the process that runs them.
-pub type Carry = std::sync::Mutex<probes::Carry>;
+/// What the checks keep from pass to pass, held by the process that runs them: the probes' own memory and each
+/// check's last answer with what it was decided from.
+#[derive(Default)]
+pub struct Carry {
+    probes: std::sync::Mutex<probes::Carry>,
+    held: std::sync::Mutex<std::collections::HashMap<String, Held>>,
+}
+
+struct Held {
+    key: u64,
+    until: i64,
+    said: String,
+}
+
+static DETECTOR_RUNS: AtomicU64 = AtomicU64::new(0);
+
+/// The detector runs this process has made, by `run` and so by `observe` when its answer was not held.
+pub fn detector_runs() -> u64 {
+    DETECTOR_RUNS.load(Ordering::SeqCst)
+}
+
+/// The longest a detector's answer stands over inputs that do not move.
+pub const HOLD_SECS: i64 = 600;
+
+/// What moved in the world that no file shows: the store's lifecycle, readiness and planning rows
+/// (never the conditions, incidents or `runtime/` keys the scheduler and the detectors write), and the units.
+/// With no `rows` nothing says the store is unmoved, so nothing is held.
+#[derive(Clone, Copy, Default)]
+pub struct Moves {
+    pub rows: Option<u64>,
+    /// A digest of the unit moves and of the settle window after a dwarf starts.
+    pub units: u64,
+}
+
+/// What one detector decides from, and the latest it is read again.
+#[derive(Default)]
+struct Watch {
+    rows: bool,
+    units: bool,
+    files: Vec<PathBuf>,
+    refs: Vec<PathBuf>,
+    values: Vec<String>,
+    due_secs: i64,
+}
+
+impl Watch {
+    fn due(mut self, secs: i64) -> Self {
+        self.due_secs = secs.clamp(1, HOLD_SECS);
+        self
+    }
+
+    fn value(mut self, v: impl ToString) -> Self {
+        self.values.push(v.to_string());
+        self
+    }
+
+    fn files(mut self, f: impl IntoIterator<Item = PathBuf>) -> Self {
+        self.files.extend(f);
+        self
+    }
+
+    fn moves_key(&self, moves: Moves) -> u64 {
+        let mut h = DefaultHasher::new();
+        self.rows.then_some(moves.rows).hash(&mut h);
+        self.units.then_some(moves.units).hash(&mut h);
+        self.values.hash(&mut h);
+        h.finish()
+    }
+
+    fn files_key(&self) -> u64 {
+        let mut h = DefaultHasher::new();
+        for f in &self.files {
+            f.hash(&mut h);
+            std::fs::metadata(f).ok().map(|m| (m.ino(), m.len(), m.mtime(), m.mtime_nsec())).hash(&mut h);
+        }
+        for r in &self.refs {
+            spira_config::git_refs::refs_digest(r).hash(&mut h);
+        }
+        h.finish()
+    }
+}
+
+fn dir_entries(dir: &Path) -> Vec<PathBuf> {
+    let mut all: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    all.push(dir.to_path_buf());
+    all.sort();
+    all
+}
+
+fn repo_of_throttle() -> Option<String> {
+    getenv("SPIRA_TC_REPO").or_else(|| getenv("SPIRA_REPO"))
+}
+
+fn registered_roots() -> Vec<PathBuf> {
+    let Ok(reg) = watchtower::seams::registry() else { return vec![] };
+    reg.all().into_iter().filter_map(|n| reg.root(&n)).map(PathBuf::from).collect()
+}
+
+/// The inputs `check` decides from. An `Err` is a key that does not resolve: that check is run, and says so.
+fn watch(check: &str, run: &Path) -> Result<Watch, String> {
+    let stall_mins = || reg_i64("SPIRA_QUEUE_THROTTLE_STALL_MINS");
+    let w = Watch { rows: true, ..Watch::default() };
+    Ok(match check {
+        "throttle-check" => {
+            let stamp = getenv("SPIRA_THROTTLE_STAMP").map(PathBuf::from).unwrap_or_else(|| run.join("queue-throttled"));
+            let w = Watch { refs: repo_of_throttle().map(PathBuf::from).into_iter().collect(), ..w };
+            w.files([stamp]).value(reg_i64("SPIRA_QUEUE_THROTTLE_DEPTH_AT")?).value(reg_i64("SPIRA_QUEUE_THROTTLE_RELEASE_AT")?).value(stall_mins()?).value(reg("SPIRA_QUEUE_THROTTLE_OVERRIDE")?).value(getenv("SPIRA_TC_LAND_REF").unwrap_or_default()).due(stall_mins()? * 60)
+        }
+        "czar-outcome-check" => {
+            let (outcome, unclaimed) = (reg_i64("SPIRA_CZAR_OUTCOME_MINS")?, reg_i64("SPIRA_CZAR_UNCLAIMED_MINS")?);
+            w.value(outcome).value(unclaimed).value(reg("SPIRA_CZAR_LABEL")?).value(reg_i64("SPIRA_CZAR_OUTCOME_LOOKBACK_HOURS")?).due(outcome.min(unclaimed) * 60)
+        }
+        "pr-stall-check" => {
+            let mins = reg_i64("SPIRA_PR_STALL_MINS")?;
+            let w = Watch { refs: registered_roots(), ..w };
+            w.files([PathBuf::from(reg("SPIRA_REPO_MAP")?)]).value(mins).due(mins.min(30) * 60)
+        }
+        "lock-holders-check" => {
+            let queue = PathBuf::from(reg("SPIRA_QUEUE_DIR")?);
+            let locks = watchtower::lock_holders::lock_files(run, &queue);
+            let w = Watch { refs: repo_of_throttle().map(PathBuf::from).into_iter().collect(), ..w };
+            w.files(locks).files(dir_entries(&queue)).value(stall_mins()?).due(stall_mins()? * 60)
+        }
+        "release-skew-check" => {
+            let max = getenv_i64("SPIRA_RELEASE_SKEW_MAX_SECS", 3600);
+            Watch { units: true, ..Watch::default() }.files([run.join("release-skew.since")]).value(max).value(getenv_i64("SPIRA_RELEASE_SKEW_DWARF_MAX_SECS", 14400)).value(getenv("SPIRA_SYSTEMCTL").unwrap_or_default()).due(max)
+        }
+        "deploy-fault-check" => {
+            let queue = PathBuf::from(reg("SPIRA_QUEUE_DIR")?);
+            let mut files = dir_entries(&queue);
+            files.extend(std::fs::read_dir(&queue).into_iter().flatten().flatten().map(|e| e.path().join("deploy-fault")));
+            files.extend(reg("SPIRA_RELEASES").ok().filter(|r| !r.is_empty()).map(PathBuf::from).into_iter().flat_map(|r| dir_entries(&r)));
+            let retry = getenv_i64("SPIRA_DEPLOY_FAULT_RETRY_SECS", 1800);
+            Watch::default().files(files).value(retry).value(getenv("SPIRA_RELEASE_BIN").unwrap_or_default()).due(retry)
+        }
+        "sccache-wedge-check" => {
+            let stale = getenv_i64("SPIRA_SCCACHE_WEDGE_MINS", 10) * 60;
+            Watch { units: true, ..Watch::default() }.value(stale).value(getenv("SPIRA_CGROUP_ROOT").unwrap_or_default()).value(getenv("SPIRA_SCCACHE_BIN").unwrap_or_default()).due(stale)
+        }
+        "conditions-check" => {
+            let releases = reg("SPIRA_RELEASES")?;
+            let w = Watch { units: true, ..w };
+            w.files(dir_entries(Path::new(&releases))).value(&releases).value(reg_i64("SPIRA_RELEASES_KEEP")?).value(reg_i64("SPIRA_RELEASE_STALE_SECS")?).value(reg_i64("SPIRA_DISK_FLOOR_PCT")?).due(reg_i64("SPIRA_PSI_SUSTAIN_SECS")?.max(60))
+        }
+        "slow-query-check" => {
+            let log = getenv("SPIRA_SLOW_QUERY_LOG").map(PathBuf::from).unwrap_or_else(|| run.join("slow-queries.log"));
+            Watch::default().files([log, run.join("slow-queries.offset"), run.join("slow-queries.quiet-since")]).value(reg("SPIRA_SLOW_QUERY_MS")?).due(HOLD_SECS)
+        }
+        "dolt-drop-check" => {
+            let log = getenv("SPIRA_DOLT_LOG").map(PathBuf::from).unwrap_or_else(|| run.join("dolt-beads.log"));
+            Watch::default().files([log]).value(getenv_i64("SPIRA_DOLT_DROP_WINDOW_MINS", 5)).value(getenv_i64("SPIRA_DOLT_DROP_PER_MIN", 30)).due(HOLD_SECS)
+        }
+        "drift-check" => {
+            let target = watchtower::drift::checkout_target(getenv("SPIRA_REPO"), getenv("SPIRA_RELEASE")).unwrap_or_default();
+            let units = PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config/systemd/user");
+            let git = Path::new(&target).join(".git");
+            Watch::default().files(dir_entries(&units)).files([git.join("index"), git.join("HEAD")]).value(&target).due(HOLD_SECS)
+        }
+        other => return Err(format!("{other} is not one of CHECK 6's watchtower checks")),
+    })
+}
+
+/// One check as `run` does, unless its answer is held: what it last said stands while nothing it decides from has
+/// moved and the time it is due at has not come, and then it runs nothing and files nothing.
+pub fn observe(check: &str, carry: &Carry, moves: Moves) -> Result<String, String> {
+    let run_dir = PathBuf::from(reg("SPIRA_RUN")?);
+    if run_dir.join("world.halted").is_file() || moves.rows.is_none() {
+        return run(check, carry);
+    }
+    let Ok(w) = watch(check, &run_dir) else { return run(check, carry) };
+    let (key, n) = (w.moves_key(moves), now());
+    let before = w.files_key();
+    let held = carry.held.lock().unwrap_or_else(|e| e.into_inner()).get(check).filter(|h| h.key == hash2(key, before) && n < h.until).map(|h| h.said.clone());
+    if let Some(said) = held {
+        return Ok(said);
+    }
+    let said = run(check, carry)?;
+    if !said.contains(" skipped") {
+        // Files are keyed after the run: the detector's own stamps are not a move.
+        let held = Held { key: hash2(key, w.files_key()), until: n + w.due_secs, said: said.clone() };
+        carry.held.lock().unwrap_or_else(|e| e.into_inner()).insert(check.to_string(), held);
+    }
+    Ok(said)
+}
+
+fn hash2(a: u64, b: u64) -> u64 {
+    let mut h = DefaultHasher::new();
+    (a, b).hash(&mut h);
+    h.finish()
+}
 
 /// One check, by its CHECKS name; `Ok` names what ran.
 pub fn run(check: &str, carry: &Carry) -> Result<String, String> {
@@ -35,6 +227,7 @@ pub fn run(check: &str, carry: &Carry) -> Result<String, String> {
     if run.join("world.halted").is_file() {
         return Ok(format!("watchtower: {check} skipped — world is halted"));
     }
+    DETECTOR_RUNS.fetch_add(1, Ordering::SeqCst);
     let n = now();
     match check {
         "throttle-check" => throttle_check(n, &run)?,
@@ -61,9 +254,9 @@ pub fn run(check: &str, carry: &Carry) -> Result<String, String> {
         }
         "sccache-wedge-check" => {
             let cfg = sccache_wedge::Cfg { sccache: getenv("SPIRA_SCCACHE_BIN").unwrap_or_else(|| "sccache".into()), stale_secs: getenv_i64("SPIRA_SCCACHE_WEDGE_MINS", 10) * 60, cmd_timeout_secs: getenv_i64("SPIRA_SCCACHE_CMD_TIMEOUT", 30).max(1) as u64, units: runtime::units::host(getenv("SPIRA_SYSTEMCTL").as_deref()), cgroup_root: getenv("SPIRA_CGROUP_ROOT").unwrap_or_else(|| system_paths::SYS_FS_CGROUP.to_string()) };
-            sccache_wedge::run(n, &run, &reg("SPIRA_DB")?, &reg("SPIRA_HOME_REPO")?, &cfg, &mut carry.lock().unwrap_or_else(|e| e.into_inner()).sccache);
+            sccache_wedge::run(n, &run, &reg("SPIRA_DB")?, &reg("SPIRA_HOME_REPO")?, &cfg, &mut carry.probes.lock().unwrap_or_else(|e| e.into_inner()).sccache);
         }
-        "conditions-check" => return Ok(format!("watchtower: conditions-check ran; {}", conditions_check(n, &run, &mut carry.lock().unwrap_or_else(|e| e.into_inner()))?)),
+        "conditions-check" => return Ok(format!("watchtower: conditions-check ran; {}", conditions_check(n, &run, &mut carry.probes.lock().unwrap_or_else(|e| e.into_inner()))?)),
         "slow-query-check" => {
             let log = getenv("SPIRA_SLOW_QUERY_LOG").map(PathBuf::from).unwrap_or_else(|| run.join("slow-queries.log"));
             let threshold_ms = reg("SPIRA_SLOW_QUERY_MS")?.trim().parse::<u64>().map_err(|e| format!("SPIRA_SLOW_QUERY_MS: {e}"))?;
@@ -175,6 +368,27 @@ mod tests {
     use super::*;
 
     // covers: UC-landing-merge-queue-12, UC-ops-detection-remediation-25
+    #[test_id(tqzr3m8)]
+    #[test]
+    fn a_watch_key_moves_with_each_input_it_names_and_with_none_it_does_not() {
+        let t = testkit::TempDir::new("tower-watch");
+        let file = t.join("log");
+        let rows = Watch { rows: true, files: vec![file.clone()], ..Watch::default() };
+        let units = Watch { units: true, ..Watch::default() };
+        let moved = |a: Moves, b: Moves, w: &Watch| w.moves_key(a) != w.moves_key(b);
+        let base = Moves { rows: Some(1), units: 1 };
+        assert!(moved(base, Moves { rows: Some(2), ..base }, &rows), "a row change moves a watch of rows");
+        assert!(!moved(base, Moves { units: 2, ..base }, &rows), "a unit move is not one a watch of rows decides from");
+        assert!(moved(base, Moves { units: 2, ..base }, &units));
+        assert!(!moved(base, Moves { rows: Some(2), ..base }, &units));
+        let before = rows.files_key();
+        std::fs::write(&file, "a line").unwrap();
+        assert_ne!(rows.files_key(), before, "a file written moves the key");
+        assert_eq!(rows.files_key(), rows.files_key());
+        assert_eq!(Watch::default().due(0).due_secs, 1);
+        assert_eq!(Watch::default().due(1_000_000).due_secs, HOLD_SECS);
+    }
+
     #[test_id(t6qc5v9)]
     #[test]
     fn a_halted_world_skips_every_check() {

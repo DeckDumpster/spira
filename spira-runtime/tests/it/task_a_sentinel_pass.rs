@@ -924,13 +924,11 @@ pub(crate) mod observe_store_calls {
 
     #[test_id(ttamkwa)]
     #[test]
-    fn a_second_observe_over_unchanged_data_asks_the_store_for_no_lifecycle_or_content_read() {
+    fn a_second_observe_over_unchanged_data_asks_the_store_for_nothing() {
         in_own_process(module_path!(), |dir| {
             let [_, second] = two_passes(dir);
             assert!(counted(&second).values().all(|n| *n == 0), "{:?}: {second:?}", counted(&second));
-            let mut sent: Vec<String> = second.iter().map(|argv| argv.iter().take(2).take_while(|w| !w.starts_with('-')).cloned().collect::<Vec<_>>().join(" ")).collect();
-            sent.sort();
-            assert_eq!(sent, ["audits", "reconcile-content", "section snapshot"], "all the unchanged pass sends: two verbs the view never holds, and the section snapshot, aged out");
+            assert!(second.is_empty(), "the detectors' reads are held with their inputs unmoved, so the unchanged pass sends nothing: {second:?}");
         });
     }
 

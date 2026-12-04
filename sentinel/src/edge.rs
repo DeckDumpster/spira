@@ -17,10 +17,18 @@ fn ready_in_process(labels: &str, exclude: &[String]) -> Result<std::collections
     strand::probe::ready_ids(&o.out).map_err(|e| format!("spira-claim ready-count {labels}: {e}"))
 }
 
+static STRAND_READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The strand classifications this process has read.
+pub fn strand_reads() -> u64 {
+    STRAND_READS.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// CHECK 2b's read: every stranded item strand would act on or escalate, and every ended alarm it
 /// has yet to clear, `<part>\t<kind>\t<id>\t<detail>`.
 /// `Err` is an input strand could not read: no "nothing stranded" is concluded from it.
 pub fn strand_observe() -> Result<Vec<String>, String> {
+    STRAND_READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let cfg = strand_cfg()?;
     let c = strand::check::classify_live(&cfg, &ready_in_process)?;
     Ok(strand::check::observed(&cfg, &c))
