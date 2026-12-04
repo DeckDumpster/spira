@@ -55,32 +55,16 @@ pub fn with_scheduler(content: &str, reply: Option<&str>, now: i64) -> (String, 
 enum Shape {
     /// Seconds since the time.
     Since,
-    /// Seconds since, never negative.
-    SinceFloored,
     /// Whole units of this many seconds since.
     SinceIn(i64),
-    /// Seconds until the time, never negative.
-    Until,
     /// Whole minutes until, never negative.
     CountdownMinutes,
     /// Whole minutes until, negative once past.
     LeaseMinutes,
     /// `42s`, `3m`, `5h`, `2d`.
     Short,
-    /// [`Shape::Short`] with `now` for anything under 90 s.
-    ShortOrNow,
-    /// A row whose n-th word is the time, shown short in a column of four.
-    Word(usize),
-    /// A mail row, `time|state|subject`.
-    Mail,
     /// `id=time` pairs.
     Pairs,
-    /// Every `(@time)` in a line, as whole minutes since, or hours from one.
-    Dwells,
-}
-
-fn indexed(key: &str, prefix: &str) -> bool {
-    key.strip_prefix(prefix).is_some_and(|i| !i.is_empty() && i.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// The suffix of an `<prefix><i>_<suffix>` key.
@@ -92,24 +76,13 @@ fn field<'a>(key: &'a str, prefix: &str) -> Option<&'a str> {
 fn shape(key: &str) -> Option<Shape> {
     use Shape::*;
     Some(match key {
-        "SP_SENTINEL_AGE" | "SP_OPS_AGE" | "SP_HEIMDALL_AGE" | "SP_RATELIM_AGE" | "SP_MAIL_OLDEST_AGE" => Since,
-        "SP_SWEEP_AGE" | "SP_LC_STALE_S" => SinceFloored,
-        "SP_CAPACITY_LEFT" => Until,
-        "SP_RATELIM_5H_MIN" | "SP_RATELIM_7D_MIN" => CountdownMinutes,
-        "SP_SENT_FAILED_AGE_M" => SinceIn(60),
+        "SP_SENTINEL_AGE" | "SP_OPS_AGE" | "SP_HEIMDALL_AGE" | "SP_RATELIM_AGE" => Since,
+        "SP_RATELIM_7D_MIN" => CountdownMinutes,
         "SP_UNSENT_OLDEST_H" | "SP_CLOSED_STRANDED_OLDEST_H" => SinceIn(3600),
-        "SP_AWAITING_AGE" | "SP_FUNNEL_DONE_AGE" | "SP_QUEUE_BATCH_AGE" => Short,
-        "SP_FUNNEL_CERTIFY_AGE" | "SP_FUNNEL_RED_AGE" | "SP_FUNNEL_CERT_AGE" => ShortOrNow,
+        "SP_AWAITING_AGE" => Short,
         "SP_BATCHED_STRANDED_AGES" => Pairs,
-        "SP_TSD_WHERE" => Dwells,
-        _ if indexed(key, "SP_INFLOW") || indexed(key, "SP_EVENT") => Word(0),
-        _ if indexed(key, "SP_AWAITING") => Word(1),
-        _ if indexed(key, "SP_MAIL") => Mail,
-        _ if key.starts_with("SP_ADM_") && key.ends_with("_OLDEST") => Since,
-        _ if field(key, "SP_RATELIM") == Some("AGE") => Since,
-        _ if matches!(field(key, "SP_RATELIM"), Some("5H_MIN" | "7D_MIN")) => CountdownMinutes,
         _ => match field(key, "SP_DWARF")? {
-            "MIN" | "WALL" | "FUSE" => SinceIn(60),
+            "MIN" => SinceIn(60),
             "LEASE" => LeaseMinutes,
             "QUIET" => Since,
             _ => return None,
@@ -121,41 +94,9 @@ fn epoch(value: &str) -> Option<i64> {
     value.bytes().all(|b| b.is_ascii_digit()).then(|| value.parse::<i64>().ok()).flatten().filter(|t| *t >= EPOCH_FLOOR)
 }
 
-fn row_word(value: &str, n: usize, now: i64) -> Option<String> {
-    let mut start = 0;
-    for _ in 0..n {
-        start += value[start..].find(' ')?;
-        start += value[start..].find(|c| c != ' ')?;
-    }
-    let end = value[start..].find(' ').map_or(value.len(), |i| start + i);
-    let t = epoch(&value[start..end])?;
-    Some(format!("{}{:<4}{}", &value[..start], age((now - t).max(0)), &value[end..]))
-}
-
-fn dwells(value: &str, now: i64) -> String {
-    let mut parts = value.split("(@");
-    let mut out = parts.next().unwrap_or_default().to_string();
-    for part in parts {
-        match part.split_once(')').and_then(|(at, rest)| Some((epoch(at)?, rest))) {
-            Some((at, rest)) => {
-                let secs = now - at;
-                let dwell = if secs >= 3600 { format!("{}h", secs / 3600) } else { format!("{}m", secs / 60) };
-                out.push_str(&format!("({dwell}){rest}"));
-            }
-            None => out.push_str(&format!("(@{part}")),
-        }
-    }
-    out
-}
-
 /// `value` as today's age text for `key` at `now`.
 pub fn age_form(key: &str, value: &str, now: i64) -> String {
     let rendered = shape(key).and_then(|shape| match shape {
-        Shape::Word(n) => row_word(value, n, now),
-        Shape::Mail => {
-            let (at, rest) = value.split_once('|')?;
-            Some(format!("{}|{rest}", now - epoch(at)?))
-        }
         Shape::Pairs => Some(
             value
                 .split_whitespace()
@@ -166,20 +107,15 @@ pub fn age_form(key: &str, value: &str, now: i64) -> String {
                 .collect::<Vec<_>>()
                 .join(" "),
         ),
-        Shape::Dwells => Some(dwells(value, now)),
         _ => {
             let t = epoch(value)?;
             Some(match shape {
                 Shape::Since => (now - t).to_string(),
-                Shape::SinceFloored => (now - t).max(0).to_string(),
                 Shape::SinceIn(unit) => ((now - t) / unit).to_string(),
-                Shape::Until => (t - now).max(0).to_string(),
                 Shape::CountdownMinutes => ((t - now) / 60).max(0).to_string(),
                 Shape::LeaseMinutes => ((t - now) / 60).to_string(),
                 Shape::Short => age((now - t).max(0)),
-                Shape::ShortOrNow if now - t < 90 => "now".to_string(),
-                Shape::ShortOrNow => age(now - t),
-                Shape::Word(_) | Shape::Mail | Shape::Pairs | Shape::Dwells => return None,
+                Shape::Pairs => return None,
             })
         }
     });
@@ -199,45 +135,24 @@ mod tests {
         let ahead = |s: i64| (NOW + s).to_string();
         for (key, stored, shown) in [
             ("SP_SENTINEL_AGE", ago(5), "5"),
-            ("SP_LC_STALE_S", ago(14), "14"),
-            ("SP_CAPACITY_LEFT", ahead(595), "595"),
-            ("SP_RATELIM_5H_MIN", ahead(3_600), "60"),
+            ("SP_RATELIM_7D_MIN", ahead(3_600), "60"),
             ("SP_RATELIM_7D_MIN", ago(90), "0"),
-            ("SP_SENT_FAILED_AGE_M", ago(600), "10"),
             ("SP_UNSENT_OLDEST_H", ago(7_300), "2"),
             ("SP_CLOSED_STRANDED_OLDEST_H", ago(441 * 3600), "441"),
-            ("SP_FUNNEL_CERT_AGE", ago(30), "now"),
-            ("SP_FUNNEL_RED_AGE", ago(7_300), "2h"),
-            ("SP_QUEUE_BATCH_AGE", ago(180), "3m"),
+            ("SP_AWAITING_AGE", ago(180), "3m"),
             ("SP_DWARF0_MIN", ago(1_100), "18"),
             ("SP_DWARF12_LEASE", ago(130), "-2"),
             ("SP_DWARF3_QUIET", ago(8), "8"),
-            ("SP_ADM_GATE_OLDEST", ago(12), "12"),
         ] {
             assert_eq!(age_form(key, &stored, NOW), shown, "{key}");
         }
-        assert_eq!(age_form("SP_TSD_WHERE", &format!("WORKING 3 (@{}) \u{b7} REWORK 1 (@{})", ago(720), ago(7_300)), NOW), "WORKING 3 (12m) \u{b7} REWORK 1 (2h)");
-        assert_eq!(age_form("SP_EVENT0", &format!("{} builder  claimed sp-a", ago(25)), NOW), "25s  builder  claimed sp-a");
-        assert_eq!(age_form("SP_INFLOW12", &format!("{} task     P2 sp-b title", ago(2_220)), NOW), "37m  task     P2 sp-b title");
-        assert_eq!(age_form("SP_AWAITING0", &format!("sp-gate    {} gate overdue", ago(7_200)), NOW), "sp-gate    2h   gate overdue");
-        assert_eq!(age_form("SP_MAIL0", &format!("{}|NEW|hi|there", ago(60)), NOW), "60|NEW|hi|there");
-        assert_eq!(age_form("SP_MAIL4", &format!("{}|READ|hi", ago(60)), NOW), "60|READ|hi");
         assert_eq!(age_form("SP_BATCHED_STRANDED_AGES", &format!("sp-a={} sp-b={}", ago(360), ago(5)), NOW), "sp-a=360 sp-b=5");
-    }
-
-    #[test_id(t0ie1dh)]
-    #[test]
-    fn each_accounts_indexed_rate_limit_keys_read_as_the_unindexed_ones_do() {
-        assert_eq!(age_form("SP_RATELIM1_AGE", &(NOW - 5).to_string(), NOW), "5");
-        assert_eq!(age_form("SP_RATELIM0_7D_MIN", &(NOW + 3_600).to_string(), NOW), "60");
-        assert_eq!(age_form("SP_RATELIM1_5H_MIN", "-", NOW), "-");
-        assert_eq!(age_form("SP_RATELIM1_ACCT", "builder2", NOW), "builder2");
     }
 
     #[test_id(t0y1tol)]
     #[test]
     fn a_value_that_is_not_a_time_and_a_key_that_holds_no_age_pass_through() {
-        for (key, value) in [("SP_MAIL_OLDEST_AGE", "-"), ("SP_DWARF0_FUSE", "?"), ("SP_RATELIM_AGE", "?"), ("SP_FUNNEL_DONE_AGE", ""), ("SP_QUEUE_BATCH_AGE", "0"), ("SP_CAPACITY_LEFT", "0"), ("SP_EVENT0", "?    builder x"), ("SP_ACCEPT_AT", "1800000000"), ("SP_GP_PASS_AT", "1800000000"), ("SP_AWAITING_N", "1"), ("SP_MAIL_N", "5"), ("SP_DWARF0_BEAD", "sp-a")] {
+        for (key, value) in [("SP_RATELIM_AGE", "?"), ("SP_AWAITING_AGE", "-"), ("SP_GP_PASS_AT", "1800000000"), ("SP_AWAITING_N", "1"), ("SP_DWARF0_BEAD", "sp-a")] {
             assert_eq!(age_form(key, value, NOW), value, "{key}");
         }
     }

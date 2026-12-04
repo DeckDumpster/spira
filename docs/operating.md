@@ -24,7 +24,7 @@ OPEN and COLLAPSED, and `q` quits. A value that could not be read shows as `?`, 
 pane marks its data stale after five minutes without a refresh.
 
 **To print the same view without a terminal layout:** `lc-view once` prints one frame, and `health once`
-prints the collector's snapshot `<run>/cockpit.env` as text. If the frame is the single line
+prints the ops pane's tree, with the pane's saved fold state, at the size asked. If the frame is the single line
 `lc-view: cannot read <path>: ... — is the scheduler running?`, the scheduler has not written the ops
 document.
 
