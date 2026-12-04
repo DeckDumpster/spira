@@ -3772,6 +3772,11 @@ pub fn round_eject_gate_red(
     round_eject_with(env, repo, batch, id, &reason, "")
 }
 
+/// Takes out of the round, uncharged, a member whose conflict no mender resolved; its lifecycle row is already sent back.
+pub fn round_eject_unmerged(env: &Env, repo: &Repo, batch: &str, id: &str, reason: &str) -> Result<(), String> {
+    round_eject_with(env, repo, batch, id, reason, "")
+}
+
 /// The arguments after `queue round` for an eject; the reason comes on stdin. No csv names no
 /// suite.
 pub fn eject_args(batch: &str, repo: &str, id: &str, csv: &str) -> Vec<String> {

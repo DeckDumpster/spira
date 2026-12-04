@@ -74,8 +74,8 @@ pub fn attempt(env: &Env, repo: &Repo, m: &Member, onto: &str, onto_label: &str,
 
 /// Merges every member into `wt` in order. One that conflicts is resolved against what it
 /// conflicts with (the base, else the earlier member it clashes with) and merged at its
-/// resolution; one the rules leave unresolved leaves the round uncharged, GateRed `no-rebase`
-/// with its hunks quoted. The second map holds the suites a base-conflicting member lost.
+/// resolution; one the rules leave unresolved is Pending: it stays in the round for a mender.
+/// The second map holds the suites a base-conflicting member lost.
 pub fn merge_members(
     env_: &Env,
     repo: &Repo,
@@ -103,14 +103,7 @@ pub fn merge_members(
                         }
                         merged = io::merge_member(env_, wt, &m.id, &m.tip);
                     }
-                    Attempt::Unresolved(files) => {
-                        let note = merge_into::unresolved_note(&m.id, &label, &files);
-                        if io::bead_note(env_, &m.id, &note).is_ok() {
-                            if let Err(e) = io::lc_gate_red(env_, &m.id, &m.tip, "no-rebase") {
-                                eprintln!("batcher {}: {} not sent back: {e}", repo.name, m.id);
-                            }
-                        }
-                    }
+                    Attempt::Unresolved(_) => merged = batcher::core::MergeResult::Pending,
                 }
             }
         }

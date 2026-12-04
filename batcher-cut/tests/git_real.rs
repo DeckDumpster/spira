@@ -329,7 +329,7 @@ fn a_member_whose_insertion_conflicts_with_an_earlier_member_is_resolved_against
 
 #[test_id(tz2p6vd)]
 #[test]
-fn a_member_whose_body_edit_conflicts_with_the_base_stays_a_conflict_and_is_never_remembered() {
+fn a_member_whose_body_edit_conflicts_with_the_base_is_pending_for_a_mender_and_never_remembered() {
     let root = testkit::TempDir::new("cut-unresolved");
     let d = root.path().join("repo");
     init(&d);
@@ -344,6 +344,6 @@ fn a_member_whose_body_edit_conflicts_with_the_base_stays_a_conflict_and_is_neve
     let sorted = [member("sp-mine", &tip)];
     let (merges, _) = batcher_cut::resolution::merge_members(&env, &repo(&d), &wt, &sorted, &base_sha, "cut-1");
 
-    assert_eq!(merges["sp-mine"], batcher::core::MergeResult::Conflict);
+    assert_eq!(merges["sp-mine"], batcher::core::MergeResult::Pending);
     assert!(batcher_cut::resolution::remembered(&env, &repo(&d), "sp-mine", &tip).is_none());
 }

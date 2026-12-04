@@ -140,6 +140,11 @@ pub fn settle_merges<M: Menders>(m: &mut M, deadline_s: i64) -> Result<Option<Ve
     wait(m, deadline_s).map(Some)
 }
 
+/// The members the cut left to a mender: those with a pass-0 merge row, in any state.
+pub fn pending_merges(rows: &[Row]) -> std::collections::BTreeSet<String> {
+    rows.iter().filter(|r| r.pass == 0).filter_map(|r| batcher::mender::merge_member(&r.suite).map(String::from)).collect()
+}
+
 /// The RETURNED rows that name at least one member and decide their suite, each with the pass it
 /// was returned on: per suite the newest settled row, whatever its pass, decides; a row still
 /// WAITING or MENDING hides none.
@@ -336,6 +341,13 @@ mod tests {
     }
 
     #[test_id(tjyxrbs)]
+    #[test]
+    fn the_members_the_cut_left_to_a_mender_are_those_with_a_pass_zero_merge_row() {
+        let rows = [merge_row("sp-a", "MENDED", None), Row { pass: 1, ..row("merge:sp-late", "WAITING", None) }, Row { pass: 0, ..row("test-x.sh", "WAITING", None) }];
+        assert_eq!(pending_merges(&rows).into_iter().collect::<Vec<_>>(), ["sp-a"]);
+    }
+
+    #[test_id(tyyqkjg)]
     #[test]
     fn a_round_with_no_merge_row_is_not_held() {
         let mut f = fake(vec![(0, vec![])]);
