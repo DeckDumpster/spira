@@ -178,7 +178,7 @@ pub fn roster(cfg: &Config, want: Option<&str>) -> Result<Vec<PartitionSpec>, St
 // Liveness and the fleet
 // ------------------------------------------------------------------------------------------
 
-pub use hel::reap::{lease_file, lease_live};
+pub use hel::reap::{holder_names, lease_file, lease_live};
 
 /// Write an identity lease: the deadline, in epoch seconds, before which the dwarf is alive.
 pub fn write_lease(pidfile: &Path, deadline: i64) {
@@ -196,15 +196,8 @@ pub fn dwarf_alive(pf: &Path) -> bool {
 }
 
 fn pidfiles(run: &Path, prefix: &str, suffix: &str) -> Vec<PathBuf> {
-    let Ok(rd) = fs::read_dir(run) else { return Vec::new() };
-    rd.filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with(prefix) && n.ends_with(suffix) && n.len() > prefix.len() + suffix.len())
-        })
-        .collect()
+    let Some(names) = hel::reap::holder_names(run) else { return Vec::new() };
+    names.iter().filter(|n| n.starts_with(prefix) && n.ends_with(suffix) && n.len() > prefix.len() + suffix.len()).map(|n| run.join(n)).collect()
 }
 
 /// Is a live process working this bead: a hold pidfile (pid alive), or a dwarf pidfile

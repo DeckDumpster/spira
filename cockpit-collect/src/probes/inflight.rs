@@ -86,9 +86,8 @@ fn dwarf_row(record: &Path, started: Option<i64>) -> Row {
 
 fn listed_dwarf_rows(run: &Path) -> Option<Vec<Row>> {
     let mut rows = Vec::new();
-    for e in std::fs::read_dir(run).ok()?.flatten() {
-        let path = e.path();
-        let name = e.file_name().to_string_lossy().into_owned();
+    for name in strand::probe::holder_names(run)?.iter() {
+        let path = run.join(name);
         if !(name.starts_with("dwarf-") && name.ends_with(".pid")) || !strand::probe::dwarf_alive(&path) {
             continue;
         }
