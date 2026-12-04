@@ -37,7 +37,7 @@ statutes=$(timeout 5 spira-lc content memories --json 2>/dev/null) || {
   echo "law-synth: could not read the statute book at $DB" >&2; exit 1; }
 
 # REFUSE TO WRITE FROM A NEAR-EMPTY DATABASE. A store with .beads but zero law- memories is
-# almost certainly the wrong one; the same guard the beads exporter applies to sp- beads.
+# almost certainly the wrong one; the same guard any exporter of sp- beads needs.
 # Two checks, in order: zero law- entries refuses unconditionally, and a count under half the
 # committed page's heading count refuses unless LAW_SYNTH_OVERRIDE=1 (a floor that still
 # allows legitimate bulk retirements while catching a near-empty replacement store).

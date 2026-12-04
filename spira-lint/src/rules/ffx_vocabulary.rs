@@ -100,7 +100,6 @@ fn exempt(path: &str) -> bool {
     path == SELF_PATH
         || path == KEY_HISTORY_PATH
         || path.starts_with("docs/spikes/")
-        || path.starts_with("raw/spira-beads/")
         || path.ends_with(".tsv")
         || (path.starts_with("loom/tests/fixtures/") && path.ends_with(".log"))
         || path == "spira-lint/DESIGN.md"

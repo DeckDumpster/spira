@@ -48,7 +48,6 @@ const UNREACHED: &[(&str, &str, &str)] = &[
     ("watch.tower.observe", "cannot resolve spira-lc", "launches a release binary, which a unit test does not"),
     ("trigger.mimir.observe", "cannot resolve spira-lc", "launches a release binary, which a unit test does not"),
     ("incident.settle.observe", "content list", "its content list is not served by the door"),
-    ("sweep.export_beads.observe", "content list", "its content list is not served by the door"),
 ];
 
 /// Declaring rows whose runs record no read: their look is not run, stops short, or never reaches a verb the door records. A row here that records one fails the test, and one that records none and is not here does too.
@@ -208,7 +207,7 @@ fn every_row_declares_the_store_prefixes_its_looks_record_and_a_narrower_row_is_
     let stale: Vec<_> = UNREACHED.iter().filter(|u| !out.matched.contains(&(u.0.to_string(), u.1.to_string()))).collect();
     assert!(stale.is_empty(), "UNREACHED names a stop that did not happen: {stale:?}");
     assert_eq!(out.rows, declaring().count(), "every declaring row was driven");
-    assert!(read.len() >= 13, "rows that recorded reads fell to {}: a call is reaching the door under no task again", read.len());
+    assert!(read.len() >= 12, "rows that recorded reads fell to {}: a call is reaching the door under no task again", read.len());
     assert!(out.ran >= driven, "each row with a look ran it at least once: {} runs, {driven} rows", out.ran);
     let unnamed: Vec<&&str> = silent.iter().filter(|n| !SILENT.contains(n)).collect();
     assert!(unnamed.is_empty(), "rows whose runs record no read, and SILENT does not name them: {unnamed:?}");

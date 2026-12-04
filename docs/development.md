@@ -88,12 +88,11 @@ Everything whose write target is a page. It may read the harness freely; the har
 | path | what it is |
 |---|---|
 | `wiki/` | the operator's knowledge base: pages, journal, projects, notes |
-| `raw/` | source documents, and any JSONL mirror of the database kept in a PRIVATE repository |
+| `raw/` | source documents |
 | the wiki's own agent instructions | its catalog, its chronological log, and how an overseer works with the harness |
 | a tasks generator | regenerates a page listing the beads that need the operator |
 | a statute-book generator | regenerates the readable copy of the statutes in force |
 | its cron wrapper | runs that generator on a timer and commits only on substantive change |
-| a beads exporter | writes the JSONL mirror into a private repository |
 | a bead-table generator | regenerates a plan table on a wiki page from the bead graph |
 | that repository's own gate | one repository's landing gate, named by its row in repo-map. Every repository declares its own |
 | a checkbox ticker | ticks a checkbox on the wiki page that holds it — the one cockpit tool that writes a page |

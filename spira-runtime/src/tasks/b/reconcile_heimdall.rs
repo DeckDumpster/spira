@@ -21,7 +21,6 @@
 //! |---|---|
 //! | `sentinel`, `sentinel_unread` | the `sentinel.pass` task's row of `scheduler status` (S13) |
 //! | `db_reachable`, `conditions_unread`, `alert_rows`, `closed_rows` | the store's `condition list --owner heimdall` |
-//! | `mirror_age_secs`, `mirror_missing` | the mtime of the beads mirror under `SPIRA_WIKI` ([`sweep_export_beads::REL`](crate::tasks::c::sweep_export_beads::REL)) |
 //! | `world_halted`, `world_draining` | the run-dir stamps' presence |
 //! | `gate_runs`, `gate_runs_unread` | the `Gate/gate` section (`heimdall::gather::gate_runs`) |
 //! | `stills` | `$SPIRA_RUN/dwarf/<bead>.still` of each builder whose lease is live |
@@ -106,13 +105,11 @@ pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_RECONCILE_HEIMDALL_SECS";
 /// (S15), not by this task.
 /// The scheduler's own control socket, where the observe reads `scheduler status` (S13).
 pub const CONTROL_SOCKET_KEY: &str = "SPIRA_RUNTIME_SOCKET";
-pub const MIRROR_STALE_KEY: &str = "SPIRA_HEIMDALL_MIRROR_STALE";
 pub const KEYS: &[&str] = &[
     CADENCE_KEY,
     CONTROL_SOCKET_KEY,
     "SPIRA_RUN",
     "SPIRA_DB",
-    "SPIRA_WIKI",
     "SPIRA_EXPORTER",
     "SPIRA_INSTANCE",
     "SPIRA_TZ",
@@ -120,7 +117,6 @@ pub const KEYS: &[&str] = &[
     "SPIRA_HEIMDALL_CLEAR",
     "SPIRA_HEIMDALL_REFRESH",
     "SPIRA_HEIMDALL_PASS_STALE",
-    MIRROR_STALE_KEY,
     "SPIRA_HEIMDALL_RED_STREAK",
     "SPIRA_HEIMDALL_NOVERDICT_STREAK",
     "SPIRA_HEIMDALL_STILL_SECS",
@@ -152,11 +148,6 @@ pub struct Snapshot {
     /// Heimdall-owned conditions the store lists at a status other than True, with each
     /// row's flap count.
     pub closed_rows: BTreeMap<String, u64>,
-    /// Seconds since the beads mirror was last rewritten or touched. `None` when no wiki is
-    /// configured, or the file is missing or cannot be stat'ed.
-    pub mirror_age_secs: Option<u64>,
-    /// A wiki is configured and holds no mirror file.
-    pub mirror_missing: bool,
     pub world_halted: bool,
     pub world_draining: bool,
     /// Per repo, its newest gate-run rows from the `Gate/gate` section.
@@ -262,7 +253,7 @@ fn from_heimdall(h: &heimdall::state::KeyState, phase: Phase, row_flaps: Option<
 
 /// The readings `heimdall::hosted::classify` takes, from the snapshot.
 fn readings(snap: &Snapshot, now: i64) -> heimdall::hosted::Readings {
-    heimdall::hosted::Readings { now, sentinel_armed: snap.sentinel.armed, sentinel_next_due: snap.sentinel.next_due_ms.map(|ms| (ms / 1000) as i64), mirror_age_secs: snap.mirror_age_secs, mirror_missing: snap.mirror_missing, world_halted: snap.world_halted, world_draining: snap.world_draining, gate_runs: snap.gate_runs.clone(), stills: snap.stills.clone() }
+    heimdall::hosted::Readings { now, sentinel_armed: snap.sentinel.armed, sentinel_next_due: snap.sentinel.next_due_ms.map(|ms| (ms / 1000) as i64), world_halted: snap.world_halted, world_draining: snap.world_draining, gate_runs: snap.gate_runs.clone(), stills: snap.stills.clone() }
 }
 
 /// What a raise or refresh writes.
@@ -298,7 +289,6 @@ pub const BROKER_DEADLINE_MS: u64 = 30_000;
 fn unread(snap: &Snapshot, key: &str) -> bool {
     match key {
         "sentinel-stale" => snap.sentinel_unread,
-        "mirror-stale" => snap.mirror_age_secs.is_none() && !snap.mirror_missing,
         _ => snap.gate_runs_unread && heimdall::streak::is_streak(key),
     }
 }
@@ -333,7 +323,7 @@ pub fn decide(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) ->
         Input::Ran(r) => return Err(format!("{NAME}: no unit is expected, got {r:?}")),
     };
     let (confirm, clear_n, refresh) = (num(cfg, "SPIRA_HEIMDALL_CONFIRM")?, num(cfg, "SPIRA_HEIMDALL_CLEAR")?, num(cfg, "SPIRA_HEIMDALL_REFRESH")?);
-    let th = heimdall::hosted::Thresholds { pass_stale: num(cfg, "SPIRA_HEIMDALL_PASS_STALE")?, mirror_stale: optional(cfg, MIRROR_STALE_KEY).unwrap_or(i64::MAX), red_streak: optional(cfg, "SPIRA_HEIMDALL_RED_STREAK").unwrap_or(4), noverdict_streak: optional(cfg, "SPIRA_HEIMDALL_NOVERDICT_STREAK").unwrap_or(4), still_secs: optional(cfg, "SPIRA_HEIMDALL_STILL_SECS").unwrap_or(i64::MAX) };
+    let th = heimdall::hosted::Thresholds { pass_stale: num(cfg, "SPIRA_HEIMDALL_PASS_STALE")?, red_streak: optional(cfg, "SPIRA_HEIMDALL_RED_STREAK").unwrap_or(4), noverdict_streak: optional(cfg, "SPIRA_HEIMDALL_NOVERDICT_STREAK").unwrap_or(4), still_secs: optional(cfg, "SPIRA_HEIMDALL_STILL_SECS").unwrap_or(i64::MAX) };
     let now = (now_ms / 1000) as i64;
     let mut firing = heimdall::hosted::classify(&readings(snap, now), &th);
     if snap.gate_runs_unread {
@@ -449,29 +439,15 @@ pub fn stills(run_dir: &std::path::Path) -> Vec<Still> {
     out
 }
 
-/// The beads mirror's age in seconds, and whether a configured wiki holds none. An empty `wiki`
-/// is neither, as the export is then disabled; a stat that fails otherwise says nothing.
-fn mirror(wiki: &str, now_ms: u64) -> (Option<u64>, bool) {
-    if wiki.trim().is_empty() {
-        return (None, false);
-    }
-    match std::fs::metadata(std::path::Path::new(wiki).join(crate::tasks::c::sweep_export_beads::REL)).and_then(|m| m.modified()) {
-        Ok(at) => (at.duration_since(std::time::UNIX_EPOCH).ok().map(|at| (now_ms / 1000).saturating_sub(at.as_secs())), false),
-        Err(e) => (None, e.kind() == std::io::ErrorKind::NotFound),
-    }
-}
-
-/// The observe probe: the sentinel task from `scheduler status` on `control`, the beads
-/// mirror's mtime under `wiki`, the store's heimdall conditions, the run dir's halt and drain
+/// The observe probe: the sentinel task from `scheduler status` on `control`, the store's heimdall conditions, the run dir's halt and drain
 /// stamps. It writes nothing to the store. A store that answers removes a fallback file left by
 /// an outage.
-pub fn observe(lc: &spira_store::lc_call::LcClient, run_dir: &std::path::Path, wiki: &str, control: &str, broker: &heimdall::broker::Bus, now_ms: u64) -> Result<String, String> {
+pub fn observe(lc: &spira_store::lc_call::LcClient, run_dir: &std::path::Path, control: &str, broker: &heimdall::broker::Bus) -> Result<String, String> {
     use heimdall::conditions::{Conditions, Failure, LcConditions};
     let status: Option<serde_json::Value> = runtime::socket::lc_call(std::path::Path::new(control), &["scheduler", "status"]).ok().and_then(|t| serde_json::from_str(&t).ok());
     let task = |name: &str| status.as_ref().and_then(|s| s["tasks"].as_array()?.iter().find(|t| t["name"] == name).cloned());
     let sentinel = sentinel_status(status.as_ref());
     let sentinel_unread = task(SENTINEL_TASK).is_none();
-    let (mirror_age_secs, mirror_missing) = mirror(wiki, now_ms);
     let ops = LcConditions { client: lc.clone() };
     let (db_reachable, conditions_unread, alert_rows, closed_rows) = match ops.list() {
         Ok(rows) => {
@@ -485,7 +461,7 @@ pub fn observe(lc: &spira_store::lc_call::LcClient, run_dir: &std::path::Path, w
         heimdall::fallback::remove(&run_dir.join("heimdall.alerts.json"));
     }
     let gate_runs = heimdall::gather::gate_runs(lc);
-    let snap = Snapshot { sentinel, db_reachable, conditions_unread, alert_rows, closed_rows, mirror_age_secs, mirror_missing, world_halted: run_dir.join("world.halted").exists(), world_draining: run_dir.join("world.draining").exists(), gate_runs: gate_runs.clone().unwrap_or_default(), gate_runs_unread: gate_runs.is_none(), sentinel_unread, stills: stills(run_dir), broker: heimdall::broker::check(broker) };
+    let snap = Snapshot { sentinel, db_reachable, conditions_unread, alert_rows, closed_rows, world_halted: run_dir.join("world.halted").exists(), world_draining: run_dir.join("world.draining").exists(), gate_runs: gate_runs.clone().unwrap_or_default(), gate_runs_unread: gate_runs.is_none(), sentinel_unread, stills: stills(run_dir), broker: heimdall::broker::check(broker) };
     serde_json::to_string(&snap).map_err(|e| e.to_string())
 }
 
@@ -527,13 +503,12 @@ const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("broker")
 
 /// What an observe showed that is owed at a time, the earliest of: a debounce still counting
 /// passes, a broker outage unsettled, each time threshold the readings
-/// would cross (sentinel overdue, mirror unwritten, builder still), and a raised key's refresh.
+/// would cross (sentinel overdue, builder still), and a raised key's refresh.
 fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Option<u64> {
     let Input::Observed(snap) = input else { return None };
     let cadence_ms = cfg.get(CADENCE_KEY).and_then(|v| v.trim().parse::<u64>().ok())? * 1000;
     let secs = |key: &str| optional(cfg, key).map(|v| v.max(0) as u64);
     let at_s = |s: u64| s.saturating_add(1) * 1000;
-    let now_s = now_ms / 1000;
     let mut due = vec![];
     let counting = carry.keys.values().any(|k| matches!(k.phase, Phase::Seen | Phase::Unseen));
     let broker_owed = snap.broker != heimdall::broker::Reading::Unchecked && (carry.broker.down_since.is_some() || carry.broker.raised);
@@ -547,9 +522,6 @@ fn due_on(cfg: &Cfg, carry: &Carry, input: &Input<Snapshot>, now_ms: u64) -> Opt
         for still in &snap.stills {
             due.extend(secs("SPIRA_HEIMDALL_STILL_SECS").map(|limit| at_s((still.since.max(0) as u64) + limit)));
         }
-    }
-    if let (Some(age), Some(limit)) = (snap.mirror_age_secs, secs("SPIRA_HEIMDALL_MIRROR_STALE")) {
-        due.push(at_s(now_s.saturating_sub(age) + limit));
     }
     if let Some(refresh) = secs("SPIRA_HEIMDALL_REFRESH") {
         due.extend(carry.keys.values().filter(|k| raised(k.phase)).filter_map(|k| k.refreshed.or(k.first)).map(|at| at / 1000 + refresh).map(at_s));
@@ -570,7 +542,6 @@ mod tests {
         ("SPIRA_HEIMDALL_CLEAR", "2"),
         ("SPIRA_HEIMDALL_REFRESH", "3600"),
         ("SPIRA_HEIMDALL_PASS_STALE", "600"),
-        ("SPIRA_HEIMDALL_MIRROR_STALE", "3600"),
         ("SPIRA_HEIMDALL_STILL_SECS", "300"),
     ];
 
@@ -589,7 +560,7 @@ mod tests {
     #[test_id(ta48q80)]
     #[test]
     fn a_condition_seen_once_is_confirmed_at_first_sight_plus_a_cadence_with_no_tick_between() {
-        let answer = r#"{"db_reachable":true,"mirror_missing":true,"sentinel":{"armed":true}}"#;
+        let answer = r#"{"db_reachable":true}"#;
         let mut rig = rig_by_wake::<ReconcileHeimdall>(SET, move |_| Ok(answer.into()));
         rig.advance(59_999).unwrap();
         assert_eq!(fired_at::<ReconcileHeimdall>(&rig), [0]);
@@ -604,7 +575,7 @@ mod tests {
     #[test_id(tx4bvca)]
     #[test]
     fn an_extra_wake_inside_the_cadence_adds_no_pass_to_the_debounce() {
-        let answer = r#"{"db_reachable":true,"mirror_missing":true,"sentinel":{"armed":true}}"#;
+        let answer = r#"{"db_reachable":true}"#;
         let mut rig = rig_by_wake::<ReconcileHeimdall>(SET, move |_| Ok(answer.into()));
         rig.advance(10_000).unwrap();
         crate::tasks::b::kit::testing::store_moved(&mut rig, 5, "conditions/x");
@@ -619,7 +590,6 @@ mod tests {
     fn each_time_threshold_runs_the_observe_at_its_second_through_the_rig() {
         for (snapshot, at_ms) in [
             (r#"{"db_reachable":true,"sentinel":{"armed":true,"next_due_ms":100000}}"#, 701_000),
-            (r#"{"db_reachable":true,"sentinel":{"armed":true},"mirror_age_secs":0}"#, 3_601_000),
             (r#"{"db_reachable":true,"sentinel":{"armed":true},"stills":[{"bead":"sp-x","command":"c","since":100,"command_secs":9}]}"#, 401_000),
         ] {
             let mut rig = rig_by_wake::<ReconcileHeimdall>(SET, move |_| Ok(snapshot.into()));
@@ -632,11 +602,9 @@ mod tests {
 
     #[test_id(tjwz46y)]
     #[test]
-    fn the_sentinel_a_mirror_and_a_still_builder_each_arm_the_second_they_would_cross_their_bound() {
+    fn the_sentinel_and_a_still_builder_each_arm_the_second_they_would_cross_their_bound() {
         let overdue = snap(r#"{"db_reachable":true,"sentinel":{"armed":true,"next_due_ms":1000000}}"#);
         assert_eq!(due(overdue, 1_000), Some((1_000 + 600 + 1) * 1_000));
-        let mirror = snap(r#"{"db_reachable":true,"mirror_age_secs":100}"#);
-        assert_eq!(due(mirror, 1_000_000), Some((1_000 - 100 + 3_600 + 1) * 1_000));
         let still = snap(r#"{"db_reachable":true,"stills":[{"bead":"sp-x","command":"c","since":500,"command_secs":9}]}"#);
         assert_eq!(due(still, 1_000), Some((500 + 300 + 1) * 1_000));
         let halted = snap(r#"{"db_reachable":true,"world_halted":true,"sentinel":{"armed":true,"next_due_ms":1000000}}"#);

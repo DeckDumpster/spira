@@ -375,7 +375,7 @@ pub fn contract_page(name: &str) -> String {
 /// (`task-contracts`) and `retired`. Copied here because tests run in the test sandbox, which
 /// hides the home the brain lives in. A contract added there is added here in the commit that
 /// adds its task. The three `source-*` pages are the sources in `tasks::g`, not rows.
-pub const CONTRACT_PAGES: &[&str] = &["asks-moot", "asks-verify", "batcher-forge", "batcher-local", "cockpit-tier-5s", "cockpit-tier-600s", "cockpit-tier-60s", "gate-worker", "hel-reap-stale", "hel-reap-terminal", "hel-sweep", "inbox-notify", "incident-alarms", "incident-probe", "incident-settle", "intake-filings", "intake-gh", "intake-kit-bump", "landing", "lc-ship", "mail-reconcile", "mail-tidy", "persona-archivist", "persona-ops", "publish", "queue-step", "reconcile-content", "reconcile-goodput", "reconcile-heimdall", "reconcile-section", "sentinel-call", "sentinel-pass", "sift", "source-mail-arrived", "source-submission", "source-unit-ran", "submission-provision", "sweep-archive", "sweep-export-beads", "sweep-reclaim", "sweep-target", "sweep-tsd", "trigger-groom", "trigger-mimir", "trigger-warden", "watch-backup-age", "watch-ci-spill", "watch-mend", "watch-off-box", "watch-pass-rate", "watch-perf", "watch-refusals", "watch-runtime", "watch-skew", "watch-sop-lint", "watch-tower"];
+pub const CONTRACT_PAGES: &[&str] = &["asks-moot", "asks-verify", "batcher-forge", "batcher-local", "cockpit-tier-5s", "cockpit-tier-600s", "cockpit-tier-60s", "gate-worker", "hel-reap-stale", "hel-reap-terminal", "hel-sweep", "inbox-notify", "incident-alarms", "incident-probe", "incident-settle", "intake-filings", "intake-gh", "intake-kit-bump", "landing", "lc-ship", "mail-reconcile", "mail-tidy", "persona-archivist", "persona-ops", "publish", "queue-step", "reconcile-content", "reconcile-goodput", "reconcile-heimdall", "reconcile-section", "sentinel-call", "sentinel-pass", "sift", "source-mail-arrived", "source-submission", "source-unit-ran", "submission-provision", "sweep-archive", "sweep-reclaim", "sweep-target", "sweep-tsd", "trigger-groom", "trigger-mimir", "trigger-warden", "watch-backup-age", "watch-ci-spill", "watch-mend", "watch-off-box", "watch-pass-rate", "watch-perf", "watch-refusals", "watch-runtime", "watch-skew", "watch-sop-lint", "watch-tower"];
 
 /// Each task name and each stream claimed by more than one row across `families`.
 pub fn clashes(families: &[&[Task]]) -> Vec<String> {
@@ -969,7 +969,6 @@ mod tests {
         pin("hel.reap_terminal", &["lifecycle/", "planning/", "readiness/", "deliveries/"], &["locks/lifecycle/"]);
         pin("hel.reap_stale", &["lifecycle/", "planning/", "readiness/", "deliveries/"], &["locks/lifecycle/"]);
         pin("roundvm.section", &[], &["telemetry/sections/"]);
-        pin("sweep.export_beads", &["planning/", "lifecycle/"], &["events/", "locks/lifecycle/"]);
         pin("watch.tower", &["lifecycle/", "planning/", "readiness/"], &["events/", "locks/lifecycle/"]);
     }
 
@@ -1436,7 +1435,7 @@ mod tests {
     #[test_id(tvrskln)]
     #[test]
     fn a_readiness_cursor_behind_the_head_looks_again_at_its_interval_with_the_store_quiet() {
-        use crate::tasks::c::sweep_export_beads::EVENT_SEQ_SPAN;
+        use crate::world::EVENT_SEQ_SPAN;
         use runtime::event::{StoreChanged, STORE_STREAM};
         use runtime::Executor;
         let interval = crate::settings::fixture().readiness_dependents.interval_ms;

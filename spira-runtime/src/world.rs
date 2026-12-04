@@ -29,6 +29,8 @@ use crate::watchers::publish_backlog::{self, Read};
 use crate::watchers::reconciler_flow::{FlowSnapshot, Params, RepoVelocity, Slots, Stage, Statuses};
 use crate::watchers::halt::Halt;
 
+/// The revisions one `event-seq --since` reads, here and in the readiness look.
+pub const EVENT_SEQ_SPAN: u64 = 10_000;
 const STORE_ATTEMPTS: u32 = 3;
 /// Ids per `plan items` call when the flow pass reads the live beads' type and labels.
 const FLOW_CONTENT_CHUNK: usize = 200;
@@ -745,7 +747,6 @@ impl World {
     /// The readiness look: the records with an event in the one slice after `input`'s revision, and
     /// the revision read to. With no revision yet it only reads the head, and names no keys.
     pub fn readiness_look(&self, input: &str) -> Result<String, String> {
-        use crate::tasks::c::sweep_export_beads::EVENT_SEQ_SPAN;
         use crate::watchers::readiness_dependents::Pass;
         let asked: Pass = serde_json::from_str(input).map_err(|e| format!("readiness-dependents input: {e}"))?;
         if spira_config::process::cfg("SPIRA_LC_STORE_PATH")?.is_empty() {
@@ -763,7 +764,6 @@ impl World {
     /// The skuld-drafts look: with no revision only the head, and no request. Otherwise the requests among the
     /// records with an event in one slice after it, and those already held, each read as DONE or not, and its drafts counted.
     pub fn skuld_drafts_snapshot(&self, input: &str) -> Result<String, String> {
-        use crate::tasks::c::sweep_export_beads::EVENT_SEQ_SPAN;
         use crate::watchers::skuld_drafts::{Asked, Request, Snapshot};
         let asked: Asked = serde_json::from_str(input).map_err(|e| format!("skuld-drafts input: {e}"))?;
         let seen = match asked.through {

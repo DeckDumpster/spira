@@ -249,8 +249,6 @@ pub struct Effects {
     /// The VM pool the cockpit document's VM rows are read from; none reads as an error row.
     pub vm_pool: Option<Arc<round_vm::pool::Pool>>,
     pub overrides_held: wiki_git::Held,
-    /// sweep.export_beads' render, from its probe to its write.
-    pub export_render: tasks::c::sweep_export_beads::ExportRender,
     /// pr-notify's publisher, built at its first use; `None` when the configuration names no
     /// broker.
     pub pr_topics: OnceLock<Option<pr_topics::PrTopics>>,

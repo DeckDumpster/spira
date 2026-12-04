@@ -41,7 +41,7 @@
 # building towards; while the harness still sits inside the wiki at .claude/spira/ the
 # scope is that directory alone. So the same check is correct on both sides of the move
 # with no step to remember at the moment of moving — and it stays correct for brain, which
-# tracks raw/spira-beads/spira.jsonl and eleven other .jsonl corpora ON PURPOSE, into the
+# tracks .jsonl corpora ON PURPOSE, into the
 # only repository here that leaves the building and is private.
 #
 # A REPOSITORY WITH NO HARNESS IN IT IS SAID SO OUT LOUD, exit 3, never a silent pass: an
