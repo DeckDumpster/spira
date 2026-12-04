@@ -321,16 +321,4 @@ mod tests {
         drop(life(&store, &manager));
         assert_eq!(rows(&store, FAMILY).len(), 1);
     }
-
-    #[test_id(tr2n9cw)]
-    #[test]
-    fn a_run_that_outlasts_the_resume_window_has_its_marker_stored_again() {
-        let store = FakeStore::start();
-        let manager = bus(Some("active"), false);
-        let mut w = life(&store, &manager);
-        let pushed = store.export_requests();
-        w.marked_at = 0;
-        w.pump(Duration::from_millis(1)).unwrap();
-        assert!(store.export_requests() > pushed, "the live run's marker is pushed again");
-    }
 }

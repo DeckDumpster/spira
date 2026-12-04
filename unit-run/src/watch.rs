@@ -473,6 +473,23 @@ mod tests {
 mod adopt_tests {
     use super::*;
 
+    #[test_id(t18jyqw)]
+    #[test]
+    fn a_live_run_is_announced_once_and_again_only_on_reannounce() {
+        let mut t = Tracker::new(0);
+        let p = "/org/freedesktop/systemd1/unit/job_2dx_2eservice";
+        let var = |v: Val| Val::Var(Box::new(v));
+        t.apply(p, UNIT_IFACE, &[("InvocationID".into(), var(Val::Arr(vec![Val::U(7); 16]))), ("InactiveExitTimestamp".into(), var(Val::U(5_000_000)))], false);
+        t.adopt(p);
+        t.announce(p);
+        t.announce(p);
+        assert_eq!(t.take_started().len(), 1);
+        t.reannounce();
+        let again = t.take_started();
+        assert_eq!((again.len(), again[0].started_us), (1, 5_000_000));
+        assert!(t.take_started().is_empty());
+    }
+
     #[test_id(taehauf)]
     #[test]
     fn a_run_found_going_is_adopted_so_its_end_is_recorded() {
