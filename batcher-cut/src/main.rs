@@ -145,7 +145,16 @@ fn cut(o: &Opts) -> Result<(), pace::CutError> {
     let _parked = io::park_queue_lock(lock);
 
     let (certified, pool_left) = io::certified_pool_left_out(&env_, &repo)?;
-    let screened = screen::cut_pool(certified, &io::sifted_tips(&env_)?);
+    let base_sha = io::resolve_base_sha(&repo)?;
+    let changed: std::collections::BTreeMap<String, Vec<String>> = certified
+        .iter()
+        .map(|m| (m.id.clone(), io::changed_paths(&repo, &base_sha, &m.tip)))
+        .collect();
+    let screened = screen::cut_pool_screening_latecomers(certified, io::sifted_tips(&env_)?, &changed, |ids| {
+        let open = io::read_open_batch(&env_, &repo.name)?;
+        screen::sift_repo(&env_, &repo, open.as_ref(), Some(ids))?;
+        io::sifted_tips(&env_)
+    })?;
     let tips: std::collections::BTreeMap<String, String> =
         screened.iter().map(|m| (m.id.clone(), m.tip.clone())).collect();
     let (screened, withheld) = redtip::withhold(&env_.run, &repo.name, screened);
@@ -183,7 +192,7 @@ fn cut(o: &Opts) -> Result<(), pace::CutError> {
         }
         None => screened,
     };
-    let (pool, kind) = batcher::core::select_round(batcher::core::base_fix_lane(screened));
+    let (pool, kind, joined) = batcher::core::select_round_sharing(batcher::core::base_fix_lane(screened), &changed);
     let (pool, first_blocked) = batcher::core::refuse_blocked(pool);
     let mut refused: Vec<String> = first_blocked.iter().map(|r| r.to_string()).collect();
     let (pool, full) = batcher::core::cap_round(batcher::core::topo_order(&pool), state_store::limits::MAX_CUT_MEMBERS);
@@ -231,7 +240,7 @@ fn cut(o: &Opts) -> Result<(), pace::CutError> {
             );
             Ok(())
         }
-        None => cut_new_round(&env_, &repo, &pool, &reason),
+        None => cut_new_round(&env_, &repo, &pool, &reason, &joined),
     }
 }
 
@@ -1445,8 +1454,9 @@ fn cut_new_round(
     repo: &Repo,
     pool: &[Member],
     reason: &TriggerReason,
+    joined: &std::collections::BTreeMap<String, String>,
 ) -> Result<(), pace::CutError> {
-    let end = cut_new_round_inner(env_, repo, pool, reason);
+    let end = cut_new_round_inner(env_, repo, pool, reason, joined);
     io::reap_attribution_branches("batcher", repo);
     end
 }
@@ -1456,6 +1466,7 @@ fn cut_new_round_inner(
     repo: &Repo,
     pool: &[Member],
     reason: &TriggerReason,
+    joined: &std::collections::BTreeMap<String, String>,
 ) -> Result<(), pace::CutError> {
     let round_start = now();
     io::fetch_base(repo)?;
@@ -1525,7 +1536,7 @@ fn cut_new_round_inner(
         return Ok(());
     }
     let deny = resolve_deny(env_, round_start)?;
-    println!("{}", cut_event(reason, &combined).text);
+    println!("{}", cut_event(reason, &combined, joined).text);
 
     let batch = if repo.land == Land::Local {
         Some(io::round_open(env_, repo, &wt, &combined.merged)?)
@@ -1993,7 +2004,7 @@ fn sift_one(o: &Opts) -> Result<(), String> {
     let repo = find_repo(&env_, &o.repo)?;
     io::lc_forget(&env_);
     let open = io::read_open_batch(&env_, &repo.name)?;
-    let out = screen::sift_repo(&env_, &repo, open.as_ref())?;
+    let out = screen::sift_repo(&env_, &repo, open.as_ref(), None)?;
     println!(
         "batcher {}: sift: {} sifted, {} sent back, {} superseded, {} held",
         repo.name,
@@ -3570,7 +3581,7 @@ mod cut_tests {
             forge: PathBuf::new(),
             land: io::Land::Local,
         };
-        cut_new_round_inner(&env, &repo, &[], &TriggerReason::MainRed).unwrap();
+        cut_new_round_inner(&env, &repo, &[], &TriggerReason::MainRed, &Default::default()).unwrap();
         assert!(git.lines().iter().any(|l| l.starts_with("worktree add")), "the cut reached its round tree: {:?}", git.lines());
         assert!(git.calls().iter().all(|c| c.program == "git"), "the cut called round-vm: {:?}", git.calls());
     }

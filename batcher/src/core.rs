@@ -261,6 +261,17 @@ pub fn epic_root(id: &str) -> &str {
 /// transitively, and every express member. Anything else waits for the next round. With no
 /// such epic the round is the whole pool.
 pub fn select_round(pool: Vec<Member>) -> (Vec<Member>, RoundKind) {
+    let (round, kind, _) = select_round_sharing(pool, &BTreeMap::new());
+    (round, kind)
+}
+
+/// `select_round`, and a pool member that changes a file a kept member changes is kept too,
+/// transitively, so correlated items meet in one round. The third value names, for each member
+/// kept that way, the file that joined it.
+pub fn select_round_sharing(
+    pool: Vec<Member>,
+    changed: &BTreeMap<Id, Vec<String>>,
+) -> (Vec<Member>, RoundKind, BTreeMap<Id, String>) {
     let mut groups: BTreeMap<&str, usize> = BTreeMap::new();
     for m in &pool {
         *groups.entry(epic_root(&m.id)).or_default() += 1;
@@ -271,8 +282,9 @@ pub fn select_round(pool: Vec<Member>) -> (Vec<Member>, RoundKind) {
         .max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0)))
         .map(|(r, _)| r.to_string());
     let Some(root) = best else {
-        return (pool, RoundKind::CatchAll);
+        return (pool, RoundKind::CatchAll, BTreeMap::new());
     };
+    let mut joined: BTreeMap<Id, String> = BTreeMap::new();
     let mut keep: std::collections::BTreeSet<Id> = pool
         .iter()
         .filter(|m| m.express || epic_root(&m.id) == root)
@@ -292,6 +304,13 @@ pub fn select_round(pool: Vec<Member>) -> (Vec<Member>, RoundKind) {
             });
             if needs_kept || needed_by_kept {
                 keep.insert(m.id.clone());
+                continue;
+            }
+            if !keep.contains(&m.id) {
+                if let Some(file) = shared_file(&m.id, &keep, changed) {
+                    joined.insert(m.id.clone(), file);
+                    keep.insert(m.id.clone());
+                }
             }
         }
         if keep.len() == before {
@@ -301,7 +320,45 @@ pub fn select_round(pool: Vec<Member>) -> (Vec<Member>, RoundKind) {
     (
         pool.into_iter().filter(|m| keep.contains(&m.id)).collect(),
         RoundKind::Feature(root),
+        joined,
     )
+}
+
+fn shared_file(id: &str, keep: &std::collections::BTreeSet<Id>, changed: &BTreeMap<Id, Vec<String>>) -> Option<String> {
+    let own = changed.get(id)?;
+    own.iter()
+        .find(|f| keep.iter().any(|k| k != id && changed.get(k).is_some_and(|c| c.contains(f))))
+        .cloned()
+}
+
+/// Pool members without a sift pass at their tip that change a file a screened member changes,
+/// transitively through the unscreened: screened in this cut's pass, they join it on a pass.
+pub fn same_file_latecomers(
+    pool: &[Member],
+    sifted: &BTreeMap<String, String>,
+    changed: &BTreeMap<Id, Vec<String>>,
+) -> Vec<Id> {
+    let screened = |m: &Member| sifted.get(&m.id).map(String::as_str) == Some(m.tip.as_str());
+    let mut files: std::collections::BTreeSet<&String> = pool
+        .iter()
+        .filter(|m| screened(m))
+        .flat_map(|m| changed.get(&m.id).into_iter().flatten())
+        .collect();
+    let mut late: Vec<Id> = Vec::new();
+    loop {
+        let before = late.len();
+        let taken = late.clone();
+        for m in pool.iter().filter(|m| !screened(m) && !taken.contains(&m.id)) {
+            let own = changed.get(&m.id).map(Vec::as_slice).unwrap_or_default();
+            if own.iter().any(|f| files.contains(f)) {
+                files.extend(own);
+                late.push(m.id.clone());
+            }
+        }
+        if late.len() == before {
+            return late;
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -651,7 +708,7 @@ fn ev(kind: &'static str, ids: Vec<Id>, text: String) -> Event {
     Event { kind, ids, text }
 }
 
-pub fn cut_event(reason: &TriggerReason, combined: &Combined) -> Event {
+pub fn cut_event(reason: &TriggerReason, combined: &Combined, joined: &BTreeMap<Id, String>) -> Event {
     let ids: Vec<Id> = combined.merged.iter().map(|m| m.id.clone()).collect();
     let why = match reason {
         TriggerReason::PoolFull(n) => format!("{n} waiting, no round running"),
@@ -660,10 +717,15 @@ pub fn cut_event(reason: &TriggerReason, combined: &Combined) -> Event {
         TriggerReason::BaseFix(id) => format!("base-red fix {id}, landing alone"),
         TriggerReason::Prepare(n) => format!("{n} certified while a batch is open"),
     };
+    let shared: Vec<String> = ids
+        .iter()
+        .filter_map(|id| joined.get(id).map(|f| format!("{id} for shared file {f}")))
+        .collect();
+    let shared = if shared.is_empty() { String::new() } else { format!("; kept {}", shared.join(", ")) };
     ev(
         "cut",
         ids.clone(),
-        format!("round cut ({why}): {} member(s)", ids.len()),
+        format!("round cut ({why}): {} member(s){shared}", ids.len()),
     )
 }
 

@@ -50,11 +50,26 @@ pub fn cut_pool(pool: Vec<Member>, sifted: &BTreeMap<String, String>) -> Vec<Mem
         .collect()
 }
 
-/// Screens every SUBMITTED and CERTIFIED bead of `repo`, recording a pass or sending the bead back.
+/// `cut_pool`, after screening on the spot the unscreened members that change a file a screened
+/// member changes. `screen` takes their ids and returns the sifted tips as they stand after.
+pub fn cut_pool_screening_latecomers(
+    pool: Vec<Member>,
+    sifted: BTreeMap<String, String>,
+    changed: &BTreeMap<String, Vec<String>>,
+    screen: impl FnOnce(&[String]) -> Result<BTreeMap<String, String>, String>,
+) -> Result<Vec<Member>, String> {
+    let late = batcher::core::same_file_latecomers(&pool, &sifted, changed);
+    let sifted = if late.is_empty() { sifted } else { screen(&late)? };
+    Ok(cut_pool(pool, &sifted))
+}
+
+/// Screens every SUBMITTED and CERTIFIED bead of `repo` (only those in `only`, when given),
+/// recording a pass or sending the bead back.
 pub fn sift_repo(
     env: &Env,
     repo: &Repo,
     open: Option<&OpenBatch>,
+    only: Option<&[String]>,
 ) -> Result<sift::Outcome, String> {
     let pool = io::certified_pool(env, repo)?;
     if pool.is_empty() {
@@ -79,6 +94,7 @@ pub fn sift_repo(
     };
     let candidates: Vec<Candidate> = pool
         .iter()
+        .filter(|m| only.is_none_or(|ids| ids.contains(&m.id)))
         .map(|m| Candidate {
             id: m.id.clone(),
             tip: m.tip.clone(),
@@ -116,6 +132,10 @@ pub fn sift_repo(
 mod tests {
     use super::*;
 
+    fn provisional(id: &str, tip: &str) -> Member {
+        Member { provisional: true, ..member(id, tip) }
+    }
+
     fn member(id: &str, tip: &str) -> Member {
         Member {
             id: id.into(),
@@ -149,5 +169,42 @@ mod tests {
             ["sp-a"],
             "a moved tip and an unscreened bead both wait"
         );
+    }
+
+    #[test_id(tl4t3c0)]
+    #[test]
+    fn an_unscreened_member_sharing_a_file_with_a_screened_one_is_screened_and_cut() {
+        let sifted: BTreeMap<String, String> = [("sp-a".to_string(), "t1".to_string())].into();
+        let pool = vec![member("sp-a", "t1"), provisional("sp-b", "t2"), provisional("sp-c", "t3")];
+        let changed: BTreeMap<String, Vec<String>> = [
+            ("sp-a", vec!["f.rs".to_string()]),
+            ("sp-b", vec!["f.rs".to_string()]),
+            ("sp-c", vec!["g.rs".to_string()]),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        let mut asked = Vec::new();
+        let cut = cut_pool_screening_latecomers(pool, sifted.clone(), &changed, |ids| {
+            asked = ids.to_vec();
+            let mut after = sifted.clone();
+            after.insert("sp-b".into(), "t2".into());
+            Ok(after)
+        })
+        .unwrap();
+        assert_eq!(asked, ["sp-b"], "only the same-file latecomer is screened");
+        let ids: Vec<String> = cut.into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, ["sp-a", "sp-b"], "sp-c shares no file and keeps today's timing");
+    }
+
+    #[test_id(tl4t3c1)]
+    #[test]
+    fn an_unscreened_member_sharing_no_file_is_not_screened_early() {
+        let sifted: BTreeMap<String, String> = [("sp-a".to_string(), "t1".to_string())].into();
+        let pool = vec![member("sp-a", "t1"), provisional("sp-c", "t3")];
+        let changed: BTreeMap<String, Vec<String>> =
+            [("sp-a".to_string(), vec!["f.rs".to_string()]), ("sp-c".to_string(), vec!["g.rs".to_string()])].into();
+        let cut = cut_pool_screening_latecomers(pool, sifted, &changed, |_| panic!("nothing to screen")).unwrap();
+        assert_eq!(cut.into_iter().map(|m| m.id).collect::<Vec<_>>(), ["sp-a"]);
     }
 }
