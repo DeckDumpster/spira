@@ -38,7 +38,7 @@ use batcher_cut::judge::{self, failed_attribution};
 #[cfg(test)]
 use batcher_cut::judge::{blocks_attribution, named_suites};
 use batcher_cut::opts::{parse, Opts};
-use batcher_cut::{endpass, gitport, io, pace, redtip, resolution, screen, vm};
+use batcher_cut::{endpass, gitport, io, pace, pairs, redtip, resolution, screen, vm};
 mod telemetry;
 
 use spira_otel::exit::ExitCode;
@@ -151,11 +151,17 @@ fn cut(o: &Opts) -> Result<(), pace::CutError> {
         .iter()
         .map(|m| (m.id.clone(), io::changed_paths(&repo, &base_sha, &m.tip)))
         .collect();
+    let certified_tips: Vec<(String, String)> = certified.iter().map(|m| (m.id.clone(), m.tip.clone())).collect();
     let screened = screen::cut_pool_screening_latecomers(certified, io::sifted_tips(&env_)?, &changed, |ids| {
         let open = io::read_open_batch(&env_, &repo.name)?;
         screen::sift_repo(&env_, &repo, open.as_ref(), Some(ids))?;
         io::sifted_tips(&env_)
     })?;
+    let verdicts = pairs::pairs(&env_, &repo).unwrap_or_else(|e| {
+        eprintln!("batcher {}: pair verdicts unread, no conflict partner is waited for: {e}", repo.name);
+        Vec::new()
+    });
+    let (screened, pool_left) = pairs::hold_for_partners(&certified_tips, screened, pool_left, &verdicts);
     let tips: std::collections::BTreeMap<String, String> =
         screened.iter().map(|m| (m.id.clone(), m.tip.clone())).collect();
     let (screened, withheld) = redtip::withhold(&env_.run, &repo.name, screened);
@@ -196,7 +202,8 @@ fn cut(o: &Opts) -> Result<(), pace::CutError> {
     let (pool, kind, joined) = batcher::core::select_round_sharing(batcher::core::base_fix_lane(screened), &changed);
     let (pool, first_blocked) = batcher::core::refuse_blocked(pool);
     let mut refused: Vec<String> = first_blocked.iter().map(|r| r.to_string()).collect();
-    let (pool, full) = batcher::core::cap_round(batcher::core::topo_order(&pool), state_store::limits::MAX_CUT_MEMBERS);
+    let ordered = batcher::core::inner_before_outer(batcher::core::topo_order(&pool), &pairs::containments(&pool, &verdicts));
+    let (pool, full) = batcher::core::cap_round(ordered, state_store::limits::MAX_CUT_MEMBERS);
     refused.extend(full);
     let (pool, blocked) = batcher::core::refuse_blocked(pool);
     let blocked_all: Vec<_> = first_blocked.into_iter().chain(blocked.iter().cloned()).collect();

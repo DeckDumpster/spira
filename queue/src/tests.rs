@@ -6341,8 +6341,6 @@ fn publish_does_not_adopt_an_open_pr_at_another_head() {
 // ------------------------------------------------------------------------------ auto-stack
 
 fn waiting_fixture(t: &T, beads: &[(&str, &str, &[&str])]) {
-    t.var("SPIRA_STACK_SHARED_FILES", "Cargo.lock spira/conf.d/");
-    t.var("SPIRA_STACK_MAX_DEPTH", "4");
     t.git.set("local/main", "m1");
     for (n, (id, tip, files)) in beads.iter().enumerate() {
         t.lc_row(id, "SUBMITTED", tip, 10 + n as u64);
@@ -6367,102 +6365,6 @@ fn restacks(t: &T) -> Vec<String> {
         .filter(|c| c.contains("\"Restack\""))
         .cloned()
         .collect()
-}
-
-#[test_id(t8t03b4)]
-#[test]
-fn three_beads_that_each_add_a_dependency_are_stacked_into_one_chain() {
-    let t = T::new(LandMode::QueueLocal);
-    waiting_fixture(
-        &t,
-        &[
-            ("sp-a", "ta", &["Cargo.lock", "a/Cargo.toml"]),
-            ("sp-b", "tb", &["Cargo.lock", "b/Cargo.toml"]),
-            ("sp-c", "tc", &["Cargo.lock", "c/Cargo.toml"]),
-        ],
-    );
-    assert_eq!(t.run(&["rebase-waiting"]), 0);
-    let r = restacks(&t);
-    assert_eq!(r.len(), 2, "{r:?}");
-    assert!(
-        r[0].contains("event bead sp-b")
-            && r[0].contains("\"stack\":{\"sp-a\":\"ta\"}")
-            && r[0].contains("\"stack_depth\":1")
-            && r[0].contains("rebased-tb"),
-        "{}",
-        r[0]
-    );
-    assert!(
-        r[1].contains("event bead sp-c")
-            && r[1].contains("\"stack\":{\"sp-b\":\"rebased-tb\"}")
-            && r[1].contains("\"stack_depth\":2"),
-        "{}",
-        r[1]
-    );
-    assert_eq!(
-        t.git.get("refs/heads/spira/sp-b").as_deref(),
-        Some("rebased-tb")
-    );
-    assert_eq!(
-        t.git.get("refs/heads/spira/sp-a").as_deref(),
-        Some("ta"),
-        "the bottom bead is not moved"
-    );
-}
-
-#[test_id(t0jox8b)]
-#[test]
-fn beads_that_share_no_shared_file_are_left_alone() {
-    let t = T::new(LandMode::QueueLocal);
-    waiting_fixture(
-        &t,
-        &[
-            ("sp-a", "ta", &["Cargo.lock"]),
-            ("sp-b", "tb", &["b/src/lib.rs"]),
-            ("sp-c", "tc", &["c/src/lib.rs", "Cargo.toml"]),
-        ],
-    );
-    assert_eq!(t.run(&["rebase-waiting"]), 0);
-    assert!(restacks(&t).is_empty(), "{:?}", restacks(&t));
-}
-
-#[test_id(t4tknez)]
-#[test]
-fn an_empty_shared_file_list_turns_auto_stack_off() {
-    let t = T::new(LandMode::QueueLocal);
-    waiting_fixture(
-        &t,
-        &[
-            ("sp-a", "ta", &["Cargo.lock"]),
-            ("sp-b", "tb", &["Cargo.lock"]),
-        ],
-    );
-    t.var("SPIRA_STACK_SHARED_FILES", "");
-    assert_eq!(t.run(&["rebase-waiting"]), 0);
-    assert!(restacks(&t).is_empty());
-}
-
-#[test_id(tlkrd1y)]
-#[test]
-fn the_depth_cap_stops_a_chain() {
-    let t = T::new(LandMode::QueueLocal);
-    waiting_fixture(
-        &t,
-        &[
-            ("sp-a", "ta", &["Cargo.lock"]),
-            ("sp-b", "tb", &["Cargo.lock"]),
-            ("sp-c", "tc", &["Cargo.lock"]),
-        ],
-    );
-    t.var("SPIRA_STACK_MAX_DEPTH", "1");
-    assert_eq!(t.run(&["rebase-waiting"]), 0);
-    assert_eq!(restacks(&t).len(), 1);
-    assert!(
-        t.out()
-            .contains("sp-c: not-stacked: depth 2 over SPIRA_STACK_MAX_DEPTH 1"),
-        "{}",
-        t.out()
-    );
 }
 
 #[test_id(tm1dqta)]

@@ -306,7 +306,7 @@ impl Member {
     pub fn core(&self, blockers: &[String]) -> core::Member {
         let stack = self.stack.iter().map(|s| s.split_once(':').map_or((s.clone(), String::new()), |(i, t)| (i.to_string(), t.to_string()))).collect();
         let blocked_by = self.deps.iter().filter(|d| blockers.contains(d)).cloned().collect();
-        core::Member { id: self.id.clone(), tip: self.tip.clone(), title: self.title.clone(), priority: Some(self.priority), express: self.express, base_fix: self.base_fix, certified_at: self.certified_at, stack, blocked_by, provisional: self.state == "SUBMITTED" }
+        core::Member { id: self.id.clone(), tip: self.tip.clone(), title: self.title.clone(), priority: Some(self.priority), express: self.express, base_fix: self.base_fix, certified_at: self.certified_at, stack, blocked_by, provisional: self.state == "SUBMITTED", entangled: vec![] }
     }
 }
 
@@ -3544,7 +3544,7 @@ pub mod edge {
     }
 
     fn core_members(members: &[(String, String)]) -> Vec<batcher::core::Member> {
-        members.iter().map(|(id, tip)| batcher::core::Member { id: id.clone(), tip: tip.clone(), title: String::new(), priority: None, express: false, base_fix: false, certified_at: 0, stack: BTreeMap::new(), blocked_by: vec![], provisional: false }).collect()
+        members.iter().map(|(id, tip)| batcher::core::Member { id: id.clone(), tip: tip.clone(), title: String::new(), priority: None, express: false, base_fix: false, certified_at: 0, stack: BTreeMap::new(), blocked_by: vec![], provisional: false, entangled: vec![] }).collect()
     }
 
     /// One unit leg under the naming rule: a scope with the round's CPU quota when the backend

@@ -81,7 +81,8 @@ The round's own record belongs to `queue` and the lifecycle store.
 2. For a `queue.local` repository it first settles any forge batch left open by a mode switch.
 3. It takes the repository's queue lock, waiting up to `SPIRA_QUEUE_LOCK_WAIT`.
 4. It reads the pool (see below) and passes it through `screen::cut_pool`, which keeps only tips that
-   `sift` has screened and passed.
+   `sift` has screened and passed. `pairs::pairs` then gives every waiting pair's merge verdict, and
+   `pairs::entangle` applies the entanglement rule (see below).
 5. `redtip::withhold` leaves out a bead whose tip has not moved since a red was attributed to it, and says
    so once.
 6. The `batcher` library selects, filters blocked beads, orders and caps the members. Every bead left out
@@ -117,6 +118,14 @@ round does not wait for the gate. Three rules bound that:
   tip (any reason but a timeout or a failed rebase) and whose gate has not passed is ejected first, with the
   gate's own lines, and the survivors are merged again.
 
+Two waiting beads whose branches conflict, or one of which contains the other, are entangled. A cut
+takes an entangled pair together or neither: it keeps them whole through the feature selection and the
+member cap, merges a containing bead after the one it contains, and resolves a mechanical conflict inside
+the round. When the partner is out for a cause that clears with no agent's work (`no-sift`, `gate-unjudged`,
+`uncertified`, `tip-moved`, or itself `conflict-partner`), the bead waits too, as `conflict-partner`.
+A partner out for any other cause holds nobody. An entangled set larger than the cap is cut by order,
+first `cap` members. Unreadable verdicts are printed and the cut proceeds with no entanglement.
+
 A member whose blocker changes the round machinery is a separate case. When a bead's content blocker
 changes a path the gate definition declares its own, and that blocker is in the same pool or has landed at
 a commit the running release does not contain, the bead stays out of every round until a release carrying
@@ -148,6 +157,7 @@ out is removed.
 | `blocked-not-in-force`, `in-force-unread` | the round-machinery rule above | a release carrying the blocker |
 | `uncertified` | `SUBMITTED` in a forge pool | its gate passing, or certifying nothing |
 | `round-held` | the round it would join merged nothing new last time | a new tip or a change of members |
+| `conflict-partner` | it conflicts with, or contains, a waiting bead that is out for a self-clearing cause | the partner joining a cut |
 
 A bead withheld by `redtip::withhold` is announced the same way, once per tip.
 

@@ -27,6 +27,7 @@ fn m(id: &str, rank: u8, express: bool, at: u64) -> Member {
         stack: BTreeMap::new(),
         blocked_by: Vec::new(),
         provisional: false,
+        entangled: vec![],
     }
 }
 
@@ -986,6 +987,7 @@ fn pr_record_lists_full_titles_with_foreign_prefixes_dropped_and_express_first()
             stack: BTreeMap::new(),
             blocked_by: Vec::new(),
             provisional: false,
+            entangled: vec![],
         },
         Member {
             id: "sp-x".into(),
@@ -998,6 +1000,7 @@ fn pr_record_lists_full_titles_with_foreign_prefixes_dropped_and_express_first()
             stack: BTreeMap::new(),
             blocked_by: Vec::new(),
             provisional: false,
+            entangled: vec![],
         },
     ];
     let pr = pr_record(&members);
@@ -1613,4 +1616,60 @@ fn latecomers_are_the_unscreened_members_chained_to_a_screened_file() {
     let sifted: BTreeMap<String, String> = [("sp-f.1", "sp-f.1-tip")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
     let changed = files(&[("sp-f.1", &["a.rs"]), ("sp-x", &["a.rs", "b.rs"]), ("sp-y", &["b.rs"]), ("sp-z", &["c.rs"])]);
     assert_eq!(same_file_latecomers(&pool, &sifted, &changed), ["sp-x", "sp-y"]);
+}
+
+fn entangled_with(mut member: Member, partners: &[&str]) -> Member {
+    member.entangled = partners.iter().map(|p| p.to_string()).collect();
+    member
+}
+
+#[test_id(tmle0cv)]
+#[test]
+fn a_feature_round_keeps_the_catch_all_member_entangled_with_one_of_its_members() {
+    let pool = vec![
+        m("sp-a", 2, false, 0),
+        entangled_with(m("sp-f.1", 2, false, 1), &["sp-x"]),
+        m("sp-f.2", 2, false, 2),
+        m("sp-x", 2, false, 3),
+    ];
+    let (round, kind) = select_round(pool);
+    assert_eq!(kind, RoundKind::Feature("sp-f".into()));
+    assert_eq!(round_ids(&round), ["sp-f.1", "sp-f.2", "sp-x"]);
+}
+
+#[test_id(t40y59y)]
+#[test]
+fn a_cap_that_cannot_hold_an_entangled_unit_whole_refuses_every_member_of_it() {
+    let pool = vec![
+        m("a", 2, false, 0),
+        entangled_with(m("b", 2, false, 1), &["c"]),
+        m("c", 2, false, 2),
+    ];
+    let (kept, full) = cap_round(pool, 2);
+    assert_eq!(round_ids(&kept), ["a"]);
+    assert_eq!(
+        full,
+        ["b: the round is full at 2 members — not cut", "c: the round is full at 2 members — not cut"]
+    );
+}
+
+#[test_id(tcuh1mi)]
+#[test]
+fn an_entangled_unit_larger_than_the_cap_is_cut_by_order_when_it_is_first() {
+    let pool = vec![
+        entangled_with(m("a", 2, false, 0), &["b"]),
+        entangled_with(m("b", 2, false, 1), &["c"]),
+        m("c", 2, false, 2),
+    ];
+    let (kept, full) = cap_round(pool, 2);
+    assert_eq!(round_ids(&kept), ["a", "b"]);
+    assert_eq!(full.len(), 1);
+}
+
+#[test_id(t8ehjyf)]
+#[test]
+fn an_inner_member_is_moved_ahead_of_the_outer_that_carries_it() {
+    let order = vec![m("outer", 1, false, 0), m("other", 2, false, 1), m("inner", 3, false, 2)];
+    let got = inner_before_outer(order, &[("outer".into(), "inner".into())]);
+    assert_eq!(round_ids(&got), ["inner", "outer", "other"]);
 }

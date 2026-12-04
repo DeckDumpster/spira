@@ -3528,6 +3528,7 @@ pub(crate) mod tests {
             stack: BTreeMap::new(),
             blocked_by: Vec::new(),
             provisional: false,
+            entangled: vec![],
         }
     }
 

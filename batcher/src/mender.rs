@@ -226,6 +226,7 @@ mod tests {
             stack: BTreeMap::new(),
             blocked_by: vec![],
             provisional: false,
+            entangled: vec![],
         }
     }
     fn round() -> Vec<Member> {

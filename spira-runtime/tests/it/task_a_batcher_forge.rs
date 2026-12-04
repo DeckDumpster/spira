@@ -131,7 +131,7 @@ fn a_boot_repeats_no_side_effect_and_misses_none() {
 }
 
 fn read(id: &str, provisional: bool) -> batcher::core::Member {
-    batcher::core::Member { id: id.into(), tip: "t1".into(), title: format!("{id} work"), priority: Some(2), express: false, base_fix: false, certified_at: 5, stack: BTreeMap::new(), blocked_by: vec![], provisional }
+    batcher::core::Member { id: id.into(), tip: "t1".into(), title: format!("{id} work"), priority: Some(2), express: false, base_fix: false, certified_at: 5, stack: BTreeMap::new(), blocked_by: vec![], provisional, entangled: vec![] }
 }
 
 /// A snapshot of one repo as the probe builds it from the pool read.

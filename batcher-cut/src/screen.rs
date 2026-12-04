@@ -148,6 +148,7 @@ mod tests {
             stack: Default::default(),
             blocked_by: vec![],
         provisional: false,
+        entangled: vec![],
         }
     }
 

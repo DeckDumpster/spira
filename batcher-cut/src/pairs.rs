@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 use spira_config::rebase_check::{self, Pair};
 
-use crate::io::{self, Env, Repo};
+use batcher::core::Member;
+
+use crate::io::{self, Cause, Env, LeftOut, Repo};
 
 const STATES: &str = "SUBMITTED,CERTIFIED,IN_DELIVERY";
 const WAITING: [&str; 3] = ["SUBMITTED", "CERTIFIED", "IN_DELIVERY"];
@@ -165,4 +167,157 @@ pub fn pairs(env: &Env, repo: &Repo) -> Result<Vec<PairVerdict>, String> {
         }
     }
     Ok(found)
+}
+
+/// The causes that clear with no agent's work, so a conflicting partner is waited for.
+fn clears_alone(c: &Cause) -> bool {
+    matches!(c, Cause::NoSift | Cause::GateUnjudged { .. } | Cause::Uncertified | Cause::TipMoved { .. } | Cause::Partner { .. })
+}
+
+/// What the cut does with the pairs that conflict or contain: a member whose partner waits
+/// for a cause that clears alone moves to the left-out set, naming the partner (and so, in turn,
+/// its own partners); the others carry their remaining partners in `entangled`. A partner out
+/// for any other cause holds nobody. `outside` is every waiting item the pool does not hold.
+pub fn entangle(pool: Vec<Member>, outside: &[LeftOut], verdicts: &[PairVerdict]) -> (Vec<Member>, Vec<LeftOut>) {
+    let linked = |v: &PairVerdict| matches!(v.verdict, Pair::Conflict { .. } | Pair::Contains { .. });
+    let mut pool = pool;
+    let mut held: Vec<LeftOut> = Vec::new();
+    loop {
+        let waiting: Vec<&LeftOut> = outside.iter().chain(held.iter()).filter(|l| clears_alone(&l.cause)).collect();
+        let found = pool.iter().find_map(|m| {
+            verdicts.iter().filter(|v| linked(v) && v.names(&m.id)).find_map(|v| {
+                let partner = if v.a == m.id { &v.b } else { &v.a };
+                let out = waiting.iter().find(|l| &l.id == partner)?;
+                Some((m.id.clone(), v, partner.clone(), out.tag()))
+            })
+        });
+        let Some((id, v, partner, partner_cause)) = found else { break };
+        let at = pool.iter().position(|m| m.id == id).unwrap();
+        let m = pool.remove(at);
+        let via = match &v.verdict {
+            Pair::Conflict { paths } => paths.join(" "),
+            Pair::Contains { outer, .. } if *outer == m.tip => "it contains it".to_string(),
+            _ => "it is contained by it".to_string(),
+        };
+        held.push(LeftOut { id, tip: m.tip, cause: Cause::Partner { partner, partner_cause, via } });
+    }
+    let ids: BTreeSet<String> = pool.iter().map(|m| m.id.clone()).collect();
+    for m in &mut pool {
+        m.entangled = verdicts
+            .iter()
+            .filter(|v| linked(v) && v.names(&m.id))
+            .map(|v| if v.a == m.id { v.b.clone() } else { v.a.clone() })
+            .filter(|p| ids.contains(p))
+            .collect();
+    }
+    (pool, held)
+}
+
+/// [`entangle`] for a cut: `certified` is every `(id, tip)` that reached the screen, and the
+/// ones `screened` lacks wait on their sift pass. Returns the pool and `left` with the held members added.
+pub fn hold_for_partners(certified: &[(String, String)], screened: Vec<Member>, mut left: Vec<LeftOut>, verdicts: &[PairVerdict]) -> (Vec<Member>, Vec<LeftOut>) {
+    let unsifted = certified
+        .iter()
+        .filter(|(id, _)| !screened.iter().any(|m| &m.id == id))
+        .map(|(id, tip)| LeftOut { id: id.clone(), tip: tip.clone(), cause: Cause::NoSift });
+    let outside: Vec<LeftOut> = left.iter().cloned().chain(unsifted).collect();
+    let (screened, held) = entangle(screened, &outside, verdicts);
+    left.extend(held);
+    (screened, left)
+}
+
+/// `(outer, inner)` of every containment between two members of `pool`.
+pub fn containments(pool: &[Member], verdicts: &[PairVerdict]) -> Vec<(String, String)> {
+    verdicts
+        .iter()
+        .filter_map(|v| match &v.verdict {
+            Pair::Contains { outer, inner } => Some((v.owner(outer).to_string(), v.owner(inner).to_string())),
+            _ => None,
+        })
+        .filter(|(o, i)| pool.iter().any(|m| &m.id == o) && pool.iter().any(|m| &m.id == i))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::judge::bare_member;
+
+    fn conflict(a: &str, b: &str) -> PairVerdict {
+        PairVerdict {
+            a: a.into(), b: b.into(), state_a: "CERTIFIED".into(), state_b: "CERTIFIED".into(),
+            tip_a: format!("t-{a}"), tip_b: format!("t-{b}"), base: "base".into(),
+            verdict: Pair::Conflict { paths: vec!["list.rs".into()] },
+        }
+    }
+
+    fn out(id: &str, cause: Cause) -> LeftOut {
+        LeftOut { id: id.into(), tip: format!("t-{id}"), cause }
+    }
+
+    fn pool() -> Vec<Member> {
+        vec![bare_member("sp-a", "t-sp-a")]
+    }
+
+    #[test_id(tm3p81k)]
+    #[test]
+    fn a_member_whose_conflicting_partner_has_no_sift_pass_waits_and_is_noted_naming_it() {
+        let (kept, held) = entangle(pool(), &[out("sp-b", Cause::NoSift)], &[conflict("sp-a", "sp-b")]);
+        assert!(kept.is_empty());
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].tag(), "conflict-partner");
+        let mut notes = Vec::new();
+        let dir = testkit::TempDir::new("partner-note");
+        io::announce_with(dir.path(), "r", &held, &mut |id, text| {
+            notes.push((id.to_string(), text.to_string()));
+            Ok(())
+        });
+        assert_eq!(
+            notes,
+            [("sp-a".to_string(), "batcher r: sp-a left out of the cut: it conflicts with sp-b (list.rs), which is waiting: no-sift — sp-b joining a cut readmits both".to_string())]
+        );
+    }
+
+    #[test_id(tw2c94h)]
+    #[test]
+    fn a_partner_left_out_for_a_cause_that_needs_an_agent_holds_nobody() {
+        let (kept, held) = entangle(pool(), &[out("sp-b", Cause::Held(vec!["x".into()]))], &[conflict("sp-a", "sp-b")]);
+        assert_eq!(kept.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["sp-a"]);
+        assert!(held.is_empty() && kept[0].entangled.is_empty());
+    }
+
+    #[test_id(tq7r5ze)]
+    #[test]
+    fn a_forge_member_waits_for_a_conflicting_partner_that_is_not_yet_certified() {
+        let (kept, held) = entangle(pool(), &[out("sp-b", Cause::Uncertified)], &[conflict("sp-b", "sp-a")]);
+        assert!(kept.is_empty());
+        assert!(matches!(&held[0].cause, Cause::Partner { partner, partner_cause, .. } if partner == "sp-b" && partner_cause == "uncertified"));
+    }
+
+    #[test_id(ty4h2bn)]
+    #[test]
+    fn a_cut_leaves_out_a_member_whose_partner_was_not_screened_and_announces_only_the_member() {
+        let certified = [("sp-a".to_string(), "t-sp-a".to_string()), ("sp-b".to_string(), "t-sp-b".to_string())];
+        let (kept, left) = hold_for_partners(&certified, pool(), vec![], &[conflict("sp-a", "sp-b")]);
+        assert!(kept.is_empty());
+        assert_eq!(left.iter().map(|l| (l.id.as_str(), l.tag())).collect::<Vec<_>>(), [("sp-a", "conflict-partner".to_string())]);
+    }
+
+    #[test_id(tn6d0xv)]
+    #[test]
+    fn a_member_waiting_on_a_partner_holds_its_own_conflicting_partners() {
+        let pool = vec![bare_member("sp-a", "t-sp-a"), bare_member("sp-c", "t-sp-c")];
+        let (kept, held) = entangle(pool, &[out("sp-b", Cause::NoSift)], &[conflict("sp-a", "sp-b"), conflict("sp-a", "sp-c")]);
+        assert!(kept.is_empty());
+        assert_eq!(held.len(), 2);
+    }
+
+    #[test_id(t5y8kq2)]
+    #[test]
+    fn pool_members_in_conflict_carry_each_other_as_entangled() {
+        let pool = vec![bare_member("sp-a", "t-sp-a"), bare_member("sp-c", "t-sp-c")];
+        let (kept, held) = entangle(pool, &[], &[conflict("sp-a", "sp-c")]);
+        assert!(held.is_empty());
+        assert_eq!((kept[0].entangled.clone(), kept[1].entangled.clone()), (vec!["sp-c".to_string()], vec!["sp-a".to_string()]));
+    }
 }
