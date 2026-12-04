@@ -546,6 +546,52 @@ pub fn draft_body(notes: &str, title: &str) -> Option<Draft> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DraftMark {
+    Filed,
+    Declined,
+}
+
+/// The request-metadata key that records `mark` for the draft titled `title`.
+pub fn draft_key(kind: DraftMark, title: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(title.trim().as_bytes());
+    let h: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    let prefix = match kind {
+        DraftMark::Filed => "skuld_filed",
+        DraftMark::Declined => "skuld_declined",
+    };
+    format!("{prefix}.{h}")
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Disposition {
+    Unfiled,
+    Filed(String),
+    Declined(String),
+}
+
+/// Each draft of a request, in note order, with what became of it: filed wins over declined.
+pub fn draft_dispositions(notes: &str, metadata: &serde_json::Map<String, serde_json::Value>) -> Vec<(String, Disposition)> {
+    let read = |kind, title: &str| metadata.get(&draft_key(kind, title)).and_then(|v| v.as_str()).map(str::to_string);
+    last_drafts(notes)
+        .into_iter()
+        .map(|(title, _)| {
+            let d = match (read(DraftMark::Filed, &title), read(DraftMark::Declined, &title)) {
+                (Some(id), _) => Disposition::Filed(id),
+                (None, Some(why)) => Disposition::Declined(why),
+                (None, None) => Disposition::Unfiled,
+            };
+            (title, d)
+        })
+        .collect()
+}
+
+/// The titles of `notes`' drafts, for a refusal that names what is held.
+pub fn draft_titles_held(notes: &str) -> String {
+    titles_held(&notes.replace("\r\n", "\n"))
+}
+
 /// Skuld's judgement that a waiting item, `survivor`, already has the outcome of `title`.
 #[derive(Debug, PartialEq)]
 pub struct Amend {
@@ -829,6 +875,7 @@ pub struct ShowRow {
     pub notes: String,
     pub parent: Option<String>,
     pub external_ref: String,
+    pub metadata: serde_json::Map<String, serde_json::Value>,
 }
 
 /// Parses one `bd show --json` payload — an object, or a one-element array of one (both
@@ -864,9 +911,11 @@ pub fn parse_show_row(json: &str) -> Option<ShowRow> {
         .unwrap_or("")
         .to_string();
     let notes = obj.get("notes").and_then(|s| s.as_str()).unwrap_or("").to_string();
+    let metadata = obj.get("metadata").and_then(|m| m.as_object()).cloned().unwrap_or_default();
     let external_ref = obj.get("external_ref").and_then(|s| s.as_str()).unwrap_or("").to_string();
     Some(ShowRow {
         external_ref,
+        metadata,
         labels,
         status,
         issue_type,
@@ -1424,6 +1473,23 @@ mod tests {
         }
         body.truncate(bytes);
         body
+    }
+
+    #[test_id(thvvrq6)]
+    #[test]
+    fn draft_dispositions_reads_each_draft_once_from_notes_and_metadata() {
+        let notes = "### Draft: A\n\nfirst\n\n### Draft: B = \"x\"\n\nsecond\n\n### Draft: C\n\nthird\n\n### Amend sp-q: D\n\nevidence\n\n### Draft: A\n\nresent\n";
+        let mut md = serde_json::Map::new();
+        md.insert(draft_key(DraftMark::Filed, " A "), "sp-a1".into());
+        md.insert(draft_key(DraftMark::Declined, "A"), "ignored".into());
+        md.insert(draft_key(DraftMark::Declined, "B = \"x\""), "dup".into());
+        assert_ne!(draft_key(DraftMark::Filed, "A"), draft_key(DraftMark::Declined, "A"));
+        assert!(draft_key(DraftMark::Filed, "A").starts_with("skuld_filed.") && draft_key(DraftMark::Filed, "A").len() == "skuld_filed.".len() + 16);
+        let got = draft_dispositions(notes, &md);
+        assert_eq!(
+            got,
+            vec![("B = \"x\"".to_string(), Disposition::Declined("dup".into())), ("C".to_string(), Disposition::Unfiled), ("A".to_string(), Disposition::Filed("sp-a1".into()))]
+        );
     }
 
     #[test_id(tycuqns)]
@@ -2266,7 +2332,7 @@ mod tests {
     #[test_id(t23ego9)]
     #[test]
     fn a_stack_base_must_be_live_same_repo_work() {
-        let row = |ty: &str, st: &str, l: &str| ShowRow { labels: vec![l.into()], status: st.into(), issue_type: ty.into(), description: String::new(), notes: String::new(), parent: None, external_ref: String::new() };
+        let row = |ty: &str, st: &str, l: &str| ShowRow { labels: vec![l.into()], status: st.into(), issue_type: ty.into(), description: String::new(), notes: String::new(), parent: None, external_ref: String::new(), metadata: Default::default() };
         assert_eq!(stack_after_refusal("sp-a", Some(&row("task", "open", "repo:r")), false, "r"), None);
         assert!(stack_after_refusal("sp-a", None, false, "r").is_some());
         assert!(stack_after_refusal("sp-a", Some(&row("epic", "open", "repo:r")), false, "r").is_some());
@@ -2301,6 +2367,7 @@ mod tests {
                 notes: String::new(),
                 parent: None,
                 external_ref: String::new(),
+                metadata: Default::default(),
             };
             self.beads.push((id.into(), row));
             self.lc.push((id.into(), "READY".into()));
