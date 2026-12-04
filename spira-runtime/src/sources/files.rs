@@ -51,8 +51,11 @@ async fn digests_of(changes: &Changes, content: &Content) -> BTreeMap<String, Op
     if named.is_empty() {
         return BTreeMap::new();
     }
-    let read = Arc::new(move || named.iter().map(|p| (p.clone(), std::fs::read(p).ok().map(|b| digest(&b)))).collect::<BTreeMap<_, _>>());
-    on_pool(FILE_STREAM, read).await.unwrap_or_default()
+    on_pool(FILE_STREAM, Arc::new(move || read_digests(&named))).await.unwrap_or_default()
+}
+
+fn read_digests(named: &[String]) -> BTreeMap<String, Option<u64>> {
+    named.iter().map(|p| (p.clone(), std::fs::read(p).ok().map(|b| digest(&b)))).collect()
 }
 
 /// How long the source backs off after its watch fails.
