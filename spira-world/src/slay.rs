@@ -12,7 +12,7 @@ pub const DEFAULT_WHY: &str = "slain by the operator";
 pub fn usage_text() -> &'static str {
     r#"slay.sh — stop one dwarf cleanly and make its bead say what is true.
 
-  slay.sh --bead <id> [--why "<text>"] [--keep-work] [--close "<reason>" | --reopen]
+  slay.sh --bead <id> [--why "<text>"] [--keep-work] [--overload] [--close "<reason>" | --reopen]
 
 REQUIRED
   --bead <id>        The bead whose dwarf is to be stopped. Must exist in SPIRA_DB;
@@ -22,6 +22,10 @@ OPTIONAL
   --why "<text>"     What the note on the bead records as the operator's reason.
                      Default: "slain by the operator". This is where a sentence goes.
   --keep-work        Leave the branch and worktree exactly as they are.
+  --overload         The slay is to lower the load: also place one overload hold, which takes
+                     one slot out of the builder pool until a host/pressure reading has cpu
+                     and io both not over (or `dwarves.sh lift <hold>`). Without it no hold
+                     is placed.
   --close "<reason>" Close the bead with this reason instead of releasing it.
   --reopen           Release the bead as open and unassigned. This is the default.
   -h, --help         This text.
@@ -60,6 +64,8 @@ pub struct Args {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Parsed {
     Run(Args),
+    /// A run that also places an overload hold.
+    Overload(Args),
     Help,
 }
 
@@ -88,6 +94,7 @@ pub fn parse_args(argv: &[String]) -> Result<Parsed, ArgError> {
     let mut mode = Mode::Reopen;
     let mut keep = false;
     let mut why = DEFAULT_WHY.to_string();
+    let mut overload = false;
     let mut i = 0;
     while i < argv.len() {
         match argv[i].as_str() {
@@ -110,6 +117,10 @@ pub fn parse_args(argv: &[String]) -> Result<Parsed, ArgError> {
                 keep = true;
                 i += 1;
             }
+            "--overload" => {
+                overload = true;
+                i += 1;
+            }
             "--why" => {
                 why = argv.get(i + 1).ok_or_else(|| usage("--why needs text"))?.clone();
                 i += 2;
@@ -120,7 +131,8 @@ pub fn parse_args(argv: &[String]) -> Result<Parsed, ArgError> {
         }
     }
     let id = id.ok_or_else(|| usage("--bead is required"))?;
-    Ok(Parsed::Run(Args { id, mode, keep, why }))
+    let args = Args { id, mode, keep, why };
+    Ok(if overload { Parsed::Overload(args) } else { Parsed::Run(args) })
 }
 
 /// What the bead store says about one bead. Who holds it, and whether, is the lifecycle's.
@@ -213,6 +225,30 @@ pub struct Report {
     pub out: Vec<String>,
     pub err: Vec<String>,
     pub code: i32,
+}
+
+/// Where an overload hold is recorded.
+pub trait Holds {
+    /// The id of the hold placed on `bead`'s slay.
+    fn place(&self, bead: &str) -> Result<String, String>;
+}
+
+/// `slay`, and for an overload one hold placed first: the dwarf's unit ending wakes the scheduler,
+/// so a hold placed after the stop could lose the race to the next claim. A bead the store does not
+/// carry places none, and a hold that cannot be recorded stops the slay before anything is touched.
+pub fn slay_with(ctx: &Ctx, p: &Ports, holds: &dyn Holds, a: &Args, overload: bool) -> Report {
+    let known = p.beads.view(&a.id).is_some_and(|v| v.id == a.id);
+    if !overload || !known {
+        return slay(ctx, p, a);
+    }
+    match holds.place(&a.id) {
+        Ok(hold) => {
+            let mut r = slay(ctx, p, a);
+            r.out.insert(0, format!("hold: {hold} placed — one slot stays empty until host/pressure clears (dwarves.sh lift {hold})"));
+            r
+        }
+        Err(e) => Report { err: vec![format!("slay.sh: could not place the overload hold: {e} — nothing was slain")], code: 1, ..Report::default() },
+    }
 }
 
 pub fn slay(ctx: &Ctx, p: &Ports, a: &Args) -> Report {

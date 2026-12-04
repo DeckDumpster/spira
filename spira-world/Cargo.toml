@@ -33,6 +33,11 @@ path = "tests/dwarves_config_lock.rs"
 required-features = ["integration"]
 
 [[test]]
+name = "dwarves_holds"
+path = "tests/dwarves_holds.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "world_planes"
 path = "tests/world_planes.rs"
 required-features = ["integration"]

@@ -115,6 +115,7 @@ use runtime::event::*;
 use runtime::units::{self, UnitRan, UnitSpec, UNIT_RAN};
 use sentinel::plan;
 use serde::{Deserialize, Serialize};
+use spira_config::holds::{self, Band, BandRead, Hold, LiftedBy};
 use spira_store::lc_call::ThreadReads;
 
 use super::kit::{self, Act, Shape};
@@ -134,6 +135,7 @@ pub const UNIT_START: &str = "sentinel-call.unit_start";
 pub const PREEMPT: &str = "sentinel-call.preempt";
 pub const PREEMPT_LOG: &str = "sentinel-call.preempt_log";
 pub const METRIC: &str = "sentinel-call.metric";
+pub const HOLD_LIFT: &str = "sentinel-call.hold_lift";
 /// The prefix every dwarf unit the binary started carries; still counted while any is live.
 pub const DWARF_PREFIX: &str = units::DWARF_PREFIX;
 /// The shortest time between two passes, and how long after a failure it looks again.
@@ -141,10 +143,10 @@ pub const CADENCE_MS: u64 = 60_000;
 pub const OBSERVE_DEADLINE_MS: u64 = 5_000;
 
 /// The Act table: each effect and its deadline.
-pub const ACTS: &[(&str, u64)] = &[(UNIT_START, 10_000), (PREEMPT, 30_000), (PREEMPT_LOG, 1_000), (METRIC, 1_000)];
+pub const ACTS: &[(&str, u64)] = &[(UNIT_START, 10_000), (PREEMPT, 30_000), (PREEMPT_LOG, 1_000), (METRIC, 1_000), (HOLD_LIFT, 1_000)];
 /// Hand-offs decide returns as acts that are emitted, not run.
 pub const EMITS: &[EventKindTag] = &[];
-pub const EFFECTS: &[&str] = &[OBSERVE, UNIT_START, PREEMPT, PREEMPT_LOG, METRIC];
+pub const EFFECTS: &[&str] = &[OBSERVE, UNIT_START, PREEMPT, PREEMPT_LOG, METRIC, HOLD_LIFT];
 /// The pinned keys registered in `spira/conf.d`.
 pub const KEYS: &[&str] = &["SPIRA_RUN", "SPIRA_RUNES", "SPIRA_MAX_DWARVES", "SPIRA_MAX_LIVE_DWARVES", "SPIRA_LIMIT_CPU", "SPIRA_LIMIT_MEMORY", "SPIRA_LIMIT_NETWORK", "SPIRA_QUEUE_THROTTLE_OVERRIDE"];
 /// Keys the contract pins that `spira/conf.d` does not register: none. The five the contract
@@ -206,7 +208,7 @@ pub struct UrgentBead {
 }
 
 /// The observe snapshot. A ready count that could not be read is `None`, never 0 (sp-hh599).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Snapshot {
     pub world: World,
@@ -239,6 +241,10 @@ pub struct Snapshot {
     pub other_live: u32,
     /// The units this task started that are still live, by name.
     pub live_units: Vec<String>,
+    /// The standing overload holds, oldest first.
+    pub holds: Vec<Hold>,
+    /// The `host/pressure` band as read while a hold stands; `None` when no read was made.
+    pub band: Option<BandRead>,
     /// When the probe read the world; it names the units a call starts.
     pub now_ms: u64,
     /// What the claim answers above were read at; `None` when they may not be reused.
@@ -398,8 +404,19 @@ pub fn step_leg(leg: Leg, event: LegTrigger) -> Result<Leg, String> {
     moved(LEG_TABLE, leg, event)
 }
 
+/// What the band does to the standing holds: the ones it lifts, the ones that stand, and why the band could not say.
+pub fn hold_verdict(snap: &Snapshot) -> (Vec<(Hold, Band)>, Vec<Hold>, Option<String>) {
+    match &snap.band {
+        Some(BandRead::Band(b)) if b.clear() => (snap.holds.iter().map(|h| (h.clone(), *b)).collect(), vec![], None),
+        Some(BandRead::Band(_)) => (vec![], snap.holds.clone(), None),
+        Some(BandRead::Unreadable(why)) => (vec![], snap.holds.clone(), Some(why.clone())),
+        None => (vec![], snap.holds.clone(), (!snap.holds.is_empty()).then(|| "host/pressure was not read".to_string())),
+    }
+}
+
 /// The world `sentinel::plan` reads, from the snapshot.
 pub fn call_world(snap: &Snapshot) -> plan::CallWorld {
+    let (_, standing, band_unread) = hold_verdict(snap);
     let roster: Vec<String> = if snap.roster.is_empty() { snap.ready_by_rune.keys().cloned().collect() } else { snap.roster.clone() };
     let (mut task, mut reactive) = (vec![], vec![]);
     for name in roster {
@@ -438,6 +455,8 @@ pub fn call_world(snap: &Snapshot) -> plan::CallWorld {
         urgent: snap.urgent.as_ref().map(|u| u.iter().map(|b| plan::Urgent { id: b.id.clone(), p0: b.p0, express: b.express }).collect()),
         reactive_dwarves: snap.reactive_dwarves.iter().map(|d| plan::ReactiveDwarf { rune: d.rune.clone(), bead: d.bead.clone(), started_ms: d.started_ms }).collect(),
         live_dwarves: snap.live_dwarves.iter().map(|d| plan::LiveDwarf { rune: d.rune.clone(), bead: d.bead.clone() }).collect(),
+        holds: standing.into_iter().map(|h| plan::SlotHold { id: h.id, bead: h.bead }).collect(),
+        band_unread,
     }
 }
 
@@ -466,6 +485,14 @@ pub struct Preempt {
     pub at_ms: u64,
 }
 
+/// What a `hold_lift` act lifts a hold on: the band that cleared, and when.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HoldLift {
+    pub id: String,
+    pub band: Band,
+    pub at_ms: u64,
+}
+
 /// The calls (`unit_start` per rune) and at most one preemption, from the snapshot alone.
 pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
     let p = plan::plan(&call_world(snap));
@@ -480,6 +507,10 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
     next.uncalled = Some(p.uncalled.clone());
     next.reading = snap.read_at.clone().map(|at| Reading { at, ready_by_rune: snap.ready_by_rune.clone(), urgent: snap.urgent.clone(), express_ready: snap.express_ready });
     let mut acts = vec![];
+    for (hold, band) in hold_verdict(snap).0 {
+        let input = serde_json::to_string(&HoldLift { id: hold.id.clone(), band, at_ms: snap.now_ms }).unwrap_or_default();
+        acts.push(Act::new(HOLD_LIFT, &hold.id).with_input(input));
+    }
     if let Some(x) = &p.preempt {
         let key = format!("{}:{}", x.bead, x.express);
         let input = serde_json::to_string(&Preempt { rune: x.rune.clone(), bead: x.bead.clone(), express: x.express.clone(), at_ms: snap.now_ms }).unwrap_or_default();
@@ -778,7 +809,7 @@ impl Gathered {
     /// and no exclusion is full or unread.
     fn stands_unmoved(&self) -> bool {
         let s = &self.snap;
-        s.live_dwarves.is_empty() && s.live_units.is_empty() && s.live_by_rune.is_empty() && s.other_live == 0 && self.express_parts.iter().all(|(_, o)| o.code == 0 && !o.out.contains("repo:"))
+        s.holds.is_empty() && s.live_dwarves.is_empty() && s.live_units.is_empty() && s.live_by_rune.is_empty() && s.other_live == 0 && self.express_parts.iter().all(|(_, o)| o.code == 0 && !o.out.contains("repo:"))
     }
 }
 
@@ -813,6 +844,8 @@ fn input_stamp(e: &Effects, pinned: &BTreeMap<String, String>, run: &Path, home:
         i.tree(&run.join(name), if name == "worktree" { 2 } else { 1 });
     }
     i.tree(&spira_config::scoped_stop::dir(run), 1);
+    i.tree(&holds::dir(run), 2);
+    i.file(&holds::band_path(run));
     i.tree(&run.join(spira_config::stack_conflict::DIR), 1);
     let mut held: Vec<PathBuf> = std::fs::read_dir(run).into_iter().flatten().flatten().filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with("dwarf-") || n.starts_with("hold-"))).map(|e| e.path()).collect();
     held.sort();
@@ -902,6 +935,8 @@ fn gather_fresh(e: &Effects, pinned: &BTreeMap<String, String>) -> Result<Gather
         })
         .collect();
     scan_pidfiles(&run, &mut snap, &rune_name);
+    snap.holds = holds::standing(&run)?;
+    snap.band = (!snap.holds.is_empty()).then(|| holds::read_band(&run));
     let local = local_inputs(&run, &snap, &express_parts);
     let markers: Vec<u64> = spira_config::stack_conflict::marked(&run).into_iter().filter_map(|id| spira_config::stack_conflict::age(&run, &id)).filter_map(|age| spira_config::stack_conflict::MAX_AGE.checked_sub(age)).map(|left| left.as_millis() as u64).collect();
     let (marked, marker_ends_ms) = (!markers.is_empty(), markers.into_iter().min().map(|left| snap_ms + left));
@@ -1096,6 +1131,18 @@ pub fn preempt_log(e: &Effects, input: &str) -> Result<String, String> {
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path).map_err(|err| format!("{}: {err}", path.display()))?;
     writeln!(f, "{}\t{}\t{}\t{}", p.at_ms / 1000, p.rune, p.bead, p.express).map_err(|err| err.to_string())?;
     Ok(path.display().to_string())
+}
+
+/// `sentinel-call.hold_lift`: lifts one hold on the band that cleared, recording the reading. A hold
+/// already lifted by this act is not an error, so a retried act is harmless.
+pub fn hold_lift(e: &Effects, input: &str) -> Result<String, String> {
+    let l: HoldLift = serde_json::from_str(input).map_err(|e| format!("{HOLD_LIFT}: {e}"))?;
+    let run = &e.world.run_dir;
+    match holds::lift(run, &l.id, LiftedBy::Pressure(l.band), l.at_ms) {
+        Ok(_) => Ok(format!("lifted {} on a clear host/pressure reading", l.id)),
+        Err(err) if holds::lifted(run)?.iter().any(|x| x.hold.id == l.id) => Ok(format!("{} was already lifted ({err})", l.id)),
+        Err(err) => Err(format!("{HOLD_LIFT}: {err}")),
+    }
 }
 
 /// `sentinel-call.metric`: the `call` row of the metrics store, in-process.
