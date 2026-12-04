@@ -3,8 +3,6 @@
 //! counter read are tested in `runtime::usage`; here the row's registration, its tick, what
 //! the running totals do as units come and go, and the shipped dashboard.
 
-#[macro_use]
-extern crate spira_test_id;
 use std::cell::RefCell;
 use std::time::SystemTime;
 
@@ -157,7 +155,7 @@ fn a_refused_push_is_the_effects_error() {
 #[test_id(t2rcovl)]
 #[test]
 fn each_dashboard_panel_runs_its_pinned_expression() {
-    let dash: serde_json::Value = serde_json::from_str(include_str!("../../spira/metrics/grafana/dashboards/harness-cost.json")).unwrap();
+    let dash: serde_json::Value = serde_json::from_str(include_str!("../../../spira/metrics/grafana/dashboards/harness-cost.json")).unwrap();
     let panels = dash["panels"].as_array().unwrap();
     let expr = |title: &str, i: usize| panels.iter().find(|p| p["title"] == title).unwrap_or_else(|| panic!("{title}"))["targets"][i]["expr"].as_str().unwrap().to_string();
     assert_eq!(dash["title"], "harness cost");

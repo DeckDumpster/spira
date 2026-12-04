@@ -1,8 +1,6 @@
 //! `World::flow_snapshot` brings the exporter up to the lifecycle log by asking spira-lc only for
 //! the log's head revision, never for a walk of every event.
 
-#[macro_use]
-extern crate spira_test_id;
 use std::os::unix::net::UnixListener;
 use std::sync::{Arc, Mutex};
 

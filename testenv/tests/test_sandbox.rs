@@ -593,3 +593,64 @@ fn every_build_keeps_frame_pointers_so_a_perf_profile_names_its_callers() {
         .collect();
     assert!(flags.windows(2).any(|w| w[0] == "-C" && w[1] == "force-frame-pointers=yes"), "{flags:?}");
 }
+
+const SHF_COMPRESSED: u64 = 0x800;
+
+fn section_flags(elf: &[u8], name: &str) -> u64 {
+    let u16_at = |o: usize| u16::from_le_bytes(elf[o..o + 2].try_into().unwrap()) as usize;
+    let u32_at = |o: usize| u32::from_le_bytes(elf[o..o + 4].try_into().unwrap()) as usize;
+    let u64_at = |o: usize| u64::from_le_bytes(elf[o..o + 8].try_into().unwrap());
+    let (shoff, shentsize, shnum, shstrndx) = (u64_at(0x28) as usize, u16_at(0x3a), u16_at(0x3c), u16_at(0x3e));
+    let strtab = u64_at(shoff + shstrndx * shentsize + 0x18) as usize;
+    (0..shnum)
+        .map(|i| shoff + i * shentsize)
+        .find(|h| {
+            let at = strtab + u32_at(*h);
+            elf[at..].starts_with(name.as_bytes()) && elf[at + name.len()] == 0
+        })
+        .map(|h| u64_at(h + 8))
+        .unwrap_or_else(|| panic!("no {name} section"))
+}
+
+#[test_id(tn7yeya)]
+#[test]
+fn a_linked_binary_keeps_its_debug_sections_compressed_and_a_panic_still_names_file_and_line() {
+    let flags: Vec<String> = committed_cargo_config()["build"]["rustflags"].as_array().expect("[build] rustflags").iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+    let dir = testkit::TempDir::new("compressed-debug");
+    let src = dir.path().join("probe.rs");
+    fs::write(&src, "#[inline(always)]\nfn inner(x: u32) -> u32 { if x > 2 { panic!(\"boom\") } x }\nfn main() { println!(\"{}\", inner(std::env::args().count() as u32 + 5)); }\n").unwrap();
+    let bin = dir.path().join("probe");
+    let mut rustc = std::process::Command::new("rustc");
+    rustc.args(["-C", "debuginfo=line-tables-only", "-C", "split-debuginfo=unpacked", "--edition", "2021", "-o"]).arg(&bin).arg(&src).args(&flags).env_remove("RUSTFLAGS").env_remove("CARGO_ENCODED_RUSTFLAGS");
+    let built = rustc.output().expect("rustc spawns");
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    assert!(section_flags(&fs::read(&bin).unwrap(), ".debug_line") & SHF_COMPRESSED != 0, "the line table is stored compressed");
+    let run = std::process::Command::new(&bin).env("RUST_BACKTRACE", "1").output().unwrap();
+    let err = String::from_utf8_lossy(&run.stderr);
+    assert!(err.contains("probe.rs:2:"), "the panic names its location: {err}");
+    assert!(err.contains("probe.rs:3:"), "the backtrace names the inlined caller's file and line: {err}");
+}
+
+/// Targets of spira-runtime that stay beside its one `it` binary: each edits the process
+/// environment or counts process-wide state, which a binary shared by cargo's threads cannot hold.
+const RUNTIME_STANDALONE_TESTS: &[&str] = &[
+    "batcher_cut_blockers", "batcher_image_build", "cockpit_tiers_idle", "fixture_door_after_early_reader", "intake_gh_quiet_observe", "persona_ops_brief",
+    "publish_observe_open_prs", "sentinel_call_own_account", "sentinel_call_quiet_observe", "sentinel_pass_quiet_observe", "sift_reads", "sources_on_the_loop",
+    "store_quiet_tick", "sweep_reclaim_runners", "task_d_broker_exec", "task_f_incident_file_runners", "task_reads_observed", "task_reads_world",
+    "throughput_quiet_observe", "watch_topics", "world_publish_backlog", "world_readiness_dependents", "world_readiness_dependents_off",
+];
+
+#[test_id(tt8chiw)]
+#[test]
+fn spira_runtime_links_one_integration_binary_beside_only_its_named_standalone_targets() {
+    let ws = workspace();
+    let manifest: toml::Table = fs::read_to_string(ws.join("spira-runtime/Cargo.toml")).unwrap().parse().unwrap();
+    let mut declared: Vec<String> = manifest["test"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_owned()).filter(|n| n != "it").collect();
+    declared.sort();
+    let mut allowed: Vec<String> = RUNTIME_STANDALONE_TESTS.iter().map(|s| s.to_string()).collect();
+    allowed.sort();
+    assert_eq!(declared, allowed, "a test file of spira-runtime joins tests/it/ unless it must be its own process; name the exception in RUNTIME_STANDALONE_TESTS");
+    let mut files: Vec<String> = fs::read_dir(ws.join("spira-runtime/tests")).unwrap().filter_map(|e| e.unwrap().file_name().into_string().ok()).filter_map(|n| n.strip_suffix(".rs").map(str::to_owned)).collect();
+    files.sort();
+    assert_eq!(files, allowed, "every tests/*.rs file is a declared standalone target");
+}

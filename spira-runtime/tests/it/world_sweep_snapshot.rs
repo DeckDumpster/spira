@@ -2,8 +2,6 @@
 //! never a list of every terminal row: the content beads with no live row and the blockers of
 //! the live rows are the ids it asks for.
 
-#[macro_use]
-extern crate spira_test_id;
 use std::os::unix::net::UnixListener;
 use std::sync::{Arc, Mutex};
 

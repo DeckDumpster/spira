@@ -3,4 +3,6 @@ SPIRA_HOME = { value = "spira", relative = true }
 
 # perf -g follows frame pointers only; every build keeps them so a release profile names its callers.
 [build]
-rustflags = ["-C", "force-frame-pointers=yes"]
+# Linked debug sections are zlib-compressed: only a backtrace reads them (std's symbolizer
+# inflates zlib, not zstd).
+rustflags = ["-C", "force-frame-pointers=yes", "-C", "link-arg=-Wl,--compress-debug-sections=zlib"]

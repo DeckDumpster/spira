@@ -1757,6 +1757,15 @@ mod tests {
         assert!(t.1.contains("; _g_t=$SECONDS; tools/test-sandbox/runner --around cargo nextest run --config-file target/gate-unit-nextest.toml --no-fail-fast --features integration --config profile.dev.incremental=false -p gate -p queue --test '*'; _g_r=$?; echo \"gate-substep integration secs=$((SECONDS-_g_t))\"; [ \"$_g_rc\" -ne 0 ] || _g_rc=$_g_r; exit $_g_rc"), "{}", t.1);
     }
 
+    #[test_id(t88i6vn)]
+    #[test]
+    fn no_unit_command_sets_rustflags_so_both_phases_read_the_trees_own_cargo_config() {
+        let [b, t] = unit_commands_with(&["gate".into()], &["queue".into()], ALL, 4, &Default::default());
+        for cmd in [&b.1, &t.1] {
+            assert!(!cmd.contains("RUSTFLAGS") && !cmd.contains("--config build.rustflags"), "{cmd}");
+        }
+    }
+
     #[test_id(tsffy7m)]
     #[test]
     fn reproduce_line_quotes_values_and_shares_the_test_commands_flags() {

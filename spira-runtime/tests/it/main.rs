@@ -1,14 +1,9 @@
 //! The crate's integration tests, linked as one test binary (sp-qd5io5): each module is one
 //! former `tests/<name>.rs` file, which linked as its own executable carrying the whole crate.
 //!
-//! Two files stay their own targets beside this one: `tests/world_readiness_dependents.rs` and
-//! `tests/world_readiness_dependents_off.rs` each point `SPIRA_TOML` at a fixture with a
-//! different `SPIRA_LC_STORE_PATH`, and `spira_config::process::config()` resolves once per
-//! process, so whichever ran first would decide the other's store.
-//!
-//! `tests/persona_ops_brief.rs` is its own target because it swaps `SPIRA_HOME` and `SPIRA_TOML`
-//! for a whole `run_brief`, and a test of this binary that reads them unlocked would see the swap
-//! (spira-lint `env-edit-shared-binary`).
+//! A file that edits the process environment stays its own target (spira-lint
+//! `env-edit-shared-binary`), as do the two that point `SPIRA_TOML` at different stores, which
+//! `spira_config::process::config()` resolves once per process.
 
 #[macro_use]
 extern crate spira_test_id;
@@ -144,3 +139,12 @@ mod watcher_margin_comments;
 mod watcher_supersede_duty;
 mod watcher_view;
 mod wiki_read_locks;
+mod mail_topics;
+mod task_e_watch_dwarf_usage;
+mod task_e_watch_throughput_conditions;
+mod task_e_watch_transitions;
+mod task_e_watch_unit_usage;
+mod world_flow_export;
+mod world_round_records;
+mod world_sweep_repair;
+mod world_sweep_snapshot;

@@ -2,8 +2,6 @@
 //! work and no exit transition happens inside its bound, and BLIND when the store cannot be read.
 //! Each runs on the task rig's virtual clock against a fake store answer.
 
-#[macro_use]
-extern crate spira_test_id;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 

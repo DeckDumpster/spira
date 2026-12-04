@@ -1,8 +1,6 @@
 //! `World::clear_round_records`: the queue's round record files cleared against a spira-lc double
 //! on a socket, over a real queue directory. What the store holds open, or cannot answer for, stays.
 
-#[macro_use]
-extern crate spira_test_id;
 use std::collections::BTreeMap;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};

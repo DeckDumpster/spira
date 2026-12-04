@@ -23,11 +23,6 @@ path = "tests/it/main.rs"
 required-features = ["integration"]
 
 [[test]]
-name = "sources_on_the_loop"
-path = "tests/sources_on_the_loop.rs"
-required-features = ["integration"]
-
-[[test]]
 name = "task_f_incident_file_runners"
 path = "tests/task_f_incident_file_runners.rs"
 required-features = ["integration"]
@@ -48,11 +43,6 @@ path = "tests/fixture_door_after_early_reader.rs"
 required-features = ["integration"]
 
 [[test]]
-name = "batcher_cut_blockers"
-path = "tests/batcher_cut_blockers.rs"
-required-features = ["integration"]
-
-[[test]]
 name = "cockpit_tiers_idle"
 path = "tests/cockpit_tiers_idle.rs"
 required-features = ["integration"]
@@ -60,11 +50,6 @@ required-features = ["integration"]
 [[test]]
 name = "throughput_quiet_observe"
 path = "tests/throughput_quiet_observe.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "store_quiet_tick"
-path = "tests/store_quiet_tick.rs"
 required-features = ["integration"]
 
 [[test]]
@@ -88,33 +73,8 @@ path = "tests/intake_gh_quiet_observe.rs"
 required-features = ["integration"]
 
 [[test]]
-name = "task_e_watch_dwarf_usage"
-path = "tests/task_e_watch_dwarf_usage.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "task_e_watch_unit_usage"
-path = "tests/task_e_watch_unit_usage.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "task_e_watch_throughput"
-path = "tests/task_e_watch_throughput.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "task_e_watch_transitions"
-path = "tests/task_e_watch_transitions.rs"
-required-features = ["integration"]
-
-[[test]]
 name = "world_publish_backlog"
 path = "tests/world_publish_backlog.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "world_flow_export"
-path = "tests/world_flow_export.rs"
 required-features = ["integration"]
 
 [[test]]
@@ -123,18 +83,8 @@ path = "tests/world_readiness_dependents.rs"
 required-features = ["integration"]
 
 [[test]]
-name = "world_sweep_repair"
-path = "tests/world_sweep_repair.rs"
-required-features = ["integration"]
-
-[[test]]
 name = "sentinel_call_own_account"
 path = "tests/sentinel_call_own_account.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "world_sweep_snapshot"
-path = "tests/world_sweep_snapshot.rs"
 required-features = ["integration"]
 
 [[test]]
@@ -150,11 +100,6 @@ required-features = ["integration"]
 [[test]]
 name = "task_reads_world"
 path = "tests/task_reads_world.rs"
-required-features = ["integration"]
-
-[[test]]
-name = "world_round_records"
-path = "tests/world_round_records.rs"
 required-features = ["integration"]
 
 [features]
@@ -266,21 +211,31 @@ path = "tests/batcher_image_build.rs"
 required-features = ["integration"]
 
 [[test]]
-name = "sift_reads"
-path = "tests/sift_reads.rs"
-required-features = ["integration"]
-
-[[test]]
 name = "watch_topics"
 path = "tests/watch_topics.rs"
 required-features = ["integration"]
 
 [[test]]
-name = "mail_topics"
-path = "tests/mail_topics.rs"
+name = "sweep_reclaim_runners"
+path = "tests/sweep_reclaim_runners.rs"
 required-features = ["integration"]
 
 [[test]]
-name = "sweep_reclaim_runners"
-path = "tests/sweep_reclaim_runners.rs"
+name = "batcher_cut_blockers"
+path = "tests/batcher_cut_blockers.rs"
+required-features = ["integration"]
+
+[[test]]
+name = "store_quiet_tick"
+path = "tests/store_quiet_tick.rs"
+required-features = ["integration"]
+
+[[test]]
+name = "sift_reads"
+path = "tests/sift_reads.rs"
+required-features = ["integration"]
+
+[[test]]
+name = "sources_on_the_loop"
+path = "tests/sources_on_the_loop.rs"
 required-features = ["integration"]
