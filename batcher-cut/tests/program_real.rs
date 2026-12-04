@@ -133,6 +133,30 @@ fn pairs_json_prints_one_row_per_overlapping_pair_with_its_verdict() {
     assert_eq!(serde_json::from_slice::<serde_json::Value>(&p.run(&["alpha", "--json", "sp-zzz"]).stdout).unwrap(), serde_json::json!([]));
 }
 
+#[test_id(tiitjsh)]
+#[test]
+fn a_bead_argument_limits_pairs_to_those_naming_it() {
+    let p = Pairs::new();
+    let repo = p.dir.path().join("alpha");
+    testkit::git(&repo, &["checkout", "-q", "-b", "spira/sp-c", "main"]);
+    std::fs::write(repo.join("f"), (1..=30).map(|i| if i == 5 { "from c\n".to_string() } else { format!("line {i}\n") }).collect::<String>()).unwrap();
+    testkit::git(&repo, &["add", "-A"]);
+    testkit::git(&repo, &["commit", "-q", "-m", "c"]);
+    let c = testkit::git(&repo, &["rev-parse", "HEAD"]);
+    testkit::git(&repo, &["checkout", "-q", "main"]);
+    let rows = |bead: &str| -> Vec<(String, String)> {
+        let o = p.run(&["alpha", "--json", bead]);
+        let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+        v.as_array().unwrap().iter().map(|r| (r["a"].as_str().unwrap().to_string(), r["b"].as_str().unwrap().to_string())).collect()
+    };
+    let mut lines = serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(p.dir.path().join("rows.json")).unwrap()).unwrap();
+    lines.as_array_mut().unwrap().push(serde_json::json!({"bead_id": "sp-c", "state": "SUBMITTED", "tip": c, "repo": "alpha"}));
+    std::fs::write(p.dir.path().join("rows.json"), lines.to_string()).unwrap();
+
+    assert_eq!(rows("sp-c").len(), 2);
+    assert_eq!(rows("sp-a"), vec![("sp-a".to_string(), "sp-b".to_string()), ("sp-a".to_string(), "sp-c".to_string())]);
+}
+
 
 #[test_id(tqkaxax)]
 #[test]
@@ -148,4 +172,5 @@ fn a_git_failure_reading_pairs_exits_one_with_the_error_and_not_an_empty_list() 
     let rows: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(rows[0]["verdict"], "unknown");
     assert!(rows[0]["error"].as_str().is_some_and(|e| !e.is_empty()));
+    assert_eq!(p.run(&["alpha", "--json", "sp-zzz"]).status.code(), Some(1), "a failed read outside the filter is still a failed read");
 }

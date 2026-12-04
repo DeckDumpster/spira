@@ -459,6 +459,25 @@ fn a_pair_verdict_is_read_from_its_cache_until_a_tip_moves_and_then_only_that_ti
     assert!(files.iter().filter(|n| !first.contains(n)).all(|n| n.contains(&c2[..12])));
 }
 
+#[test_id(tnovewd)]
+#[test]
+fn a_branch_built_on_another_is_reported_as_carried_by_its_bead_id_in_json_and_text() {
+    let d = testkit::TempDir::new("pairs-contains");
+    let (env, _env) = waiting_fixture(d.path());
+    let a = branch(d.path(), "spira/sp-a", &[("f", &numbered(&[(5, "from a")]))]);
+    testkit::git(d.path(), &["checkout", "-q", "-b", "spira/sp-b", &a]);
+    fs::write(d.path().join("f"), numbered(&[(5, "from a"), (9, "from b")])).unwrap();
+    let b = commit(d.path(), "b");
+    testkit::git(d.path(), &["checkout", "-q", "main"]);
+    write_rows(d.path(), &[("sp-a", "SUBMITTED", &a), ("sp-b", "SUBMITTED", &b)], "");
+
+    let got = batcher_cut::pairs::pairs(&env, &repo(d.path())).unwrap();
+
+    assert_eq!(got.len(), 1);
+    let j = got[0].json();
+    assert_eq!((j["verdict"].as_str(), j["outer"].as_str(), j["inner"].as_str()), (Some("contains"), Some("sp-b"), Some("sp-a")));
+    assert!(got[0].line().ends_with("sp-b carries sp-a"), "{}", got[0].line());
+}
 
 #[test_id(tnincxt)]
 #[test]

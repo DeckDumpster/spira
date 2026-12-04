@@ -2635,7 +2635,9 @@ fn pairs_verb(o: &Opts, out: &mut dyn std::io::Write) -> Result<(), String> {
     }
     let env_ = env_for(o, home, run)?;
     let repo = find_repo(&env_, &o.repo)?;
-    let shown: Vec<_> = batcher_cut::pairs::pairs(&env_, &repo)?.into_iter().filter(|p| o.bead.as_deref().is_none_or(|b| p.names(b))).collect();
+    let all = batcher_cut::pairs::pairs(&env_, &repo)?;
+    let failed = all.iter().find(|p| p.kind() == "unknown").cloned();
+    let shown: Vec<_> = all.into_iter().filter(|p| o.bead.as_deref().is_none_or(|b| p.names(b))).collect();
     let w = |e: std::io::Error| e.to_string();
     if o.json {
         let rows: Vec<_> = shown.iter().map(|p| p.json()).collect();
@@ -2645,7 +2647,7 @@ fn pairs_verb(o: &Opts, out: &mut dyn std::io::Write) -> Result<(), String> {
             writeln!(out, "{}", p.line()).map_err(w)?;
         }
     }
-    match shown.iter().find(|p| p.kind() == "unknown") {
+    match failed {
         Some(p) => Err(format!("{} and {}: {}", p.a, p.b, p.line())),
         None => Ok(()),
     }
