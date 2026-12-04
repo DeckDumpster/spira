@@ -63,6 +63,11 @@ pub fn linked(output: &str) -> u64 {
     output.lines().filter(|l| l.trim_start().starts_with("Executable ")).count() as u64
 }
 
+/// `after - before`; `None` when either is unread or the later reading is smaller.
+fn delta(before: Option<u64>, after: Option<u64>) -> Option<u64> {
+    after?.checked_sub(before?)
+}
+
 /// Runs `f`; when `on`, also reads the bytes the trial's cgroup wrote and the growth of
 /// `<tree>/target/debug` across it.
 pub fn metered<W: World, R>(w: &W, on: bool, tree: &Path, f: impl FnOnce() -> R) -> (R, Reading) {
@@ -73,8 +78,7 @@ pub fn metered<W: World, R>(w: &W, on: bool, tree: &Path, f: impl FnOnce() -> R)
     let (w0, d0) = (w.written_bytes(), w.dir_bytes(&dir));
     let r = f();
     let (w1, d1) = (w.written_bytes(), w.dir_bytes(&dir));
-    let diff = |a: Option<u64>, b: Option<u64>| Some(a?.saturating_sub(b?));
-    (r, Reading { written: diff(w1, w0), dir_growth: diff(d1, d0) })
+    (r, Reading { written: delta(w0, w1), dir_growth: delta(d0, d1) })
 }
 
 #[cfg(test)]
@@ -91,6 +95,14 @@ mod tests {
     }
 
     #[test_id(t8zrxxi)]
+    #[test]
+    fn a_counter_that_went_backwards_is_unread_not_zero() {
+        assert_eq!(delta(Some(5), Some(9)), Some(4));
+        assert_eq!(delta(Some(5), Some(5)), Some(0));
+        assert_eq!((delta(Some(9), Some(5)), delta(None, Some(5)), delta(Some(5), None)), (None, None, None));
+    }
+
+    #[test_id(tuo6n1j)]
     #[test]
     fn only_executable_lines_count_as_linked_test_binaries() {
         let out = "   Compiling a\n  Executable unittests src/lib.rs (target/debug/deps/a-1)\n  Executable tests/it.rs (target/debug/deps/it-2)\n    Finished";

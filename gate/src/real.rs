@@ -893,7 +893,11 @@ impl World for Real {
         (!m.counters.io.is_empty()).then(|| m.counters.io.iter().map(|d| d.write_bytes).sum())
     }
     fn dir_bytes(&self, p: &Path) -> Option<u64> {
-        fs::canonicalize(p).ok().map(|d| crate::target::size_of(&d))
+        match fs::canonicalize(p) {
+            Ok(d) => Some(crate::target::size_of(&d)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && fs::symlink_metadata(p).is_err() => Some(0),
+            Err(_) => None,
+        }
     }
     fn emit_op(&self, op: &spira_otel::ops::Op) {
         if let Ok(run) = spira_config::process::cfg("SPIRA_RUN") {

@@ -2792,7 +2792,7 @@ pub fn run_composed<W: World>(
         let build_cmd = testenv_cmd(Some("build"), Some((&share_key, true)), None);
         let ((rc, out, wall), read) = crate::compile_meter::metered(w, metered_unit, tree, || go("build", env, &build_cmd, test_secs));
         if metered_unit {
-            compile.add_build(read, &out);
+            compile.add_build(read, "");
         }
         phases.push(("build".to_string(), wall));
         if rc != 0 || w.signalled() {

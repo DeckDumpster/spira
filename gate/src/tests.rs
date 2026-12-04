@@ -6555,6 +6555,7 @@ const THREE_BINARIES: &str = "  Executable unittests src/lib.rs (target/debug/de
 fn a_unit_trials_row_and_metrics_carry_what_each_compile_phase_wrote_and_the_binaries_it_linked() {
     let f = tree_tools_unit_fake();
     f.unit_runs.borrow_mut().insert((MERGE_SHA.into(), "build"), (0, THREE_BINARIES.into()));
+    // before/after pairs of the tools step, then the bins build step and the `--no-run` step, which sum into `build`.
     f.writes.borrow_mut().extend([100, 1_100, 1_100, 2_100, 2_100, 6_100]);
     f.dir_sizes.borrow_mut().extend([10, 50, 50, 70, 70, 250]);
     assert_eq!(f.run(), PASS, "{}", f.stderr());
@@ -6567,7 +6568,16 @@ fn a_unit_trials_row_and_metrics_carry_what_each_compile_phase_wrote_and_the_bin
     assert!(log.contains(" tools_written_bytes=1000 build_written_bytes=5000 tools_dir_growth_bytes=40 build_dir_growth_bytes=200 test_binaries_linked=3"), "{log}");
     let pushed = f.pushed_runs.borrow();
     assert_eq!(pushed.len(), 1);
-    assert_eq!((pushed[0].tools_written_bytes, pushed[0].build_written_bytes, pushed[0].test_binaries_linked), (Some(1_000), Some(5_000), Some(3)));
+    assert_eq!(
+        crate::telemetry::compile_samples(&pushed[0]),
+        vec![
+            ("tools", crate::telemetry::COMPILE_WRITTEN_BYTES, 1_000.0),
+            ("tools", crate::telemetry::COMPILE_DIR_GROWTH_BYTES, 40.0),
+            ("build", crate::telemetry::COMPILE_WRITTEN_BYTES, 5_000.0),
+            ("build", crate::telemetry::COMPILE_DIR_GROWTH_BYTES, 200.0),
+        ]
+    );
+    assert_eq!(pushed[0].test_binaries_linked, Some(3));
 }
 
 #[test_id(tkgzx47)]

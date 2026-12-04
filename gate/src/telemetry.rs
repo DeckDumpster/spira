@@ -377,6 +377,16 @@ pub const COMPILE_WRITTEN_BYTES: &str = "spira_gate_compile_written_bytes";
 pub const COMPILE_DIR_GROWTH_BYTES: &str = "spira_gate_compile_dir_growth_bytes";
 pub const TEST_BINARIES_LINKED: &str = "spira_gate_test_binaries_linked";
 
+/// The compile gauges of a trial as (phase, metric, value); a reading never taken is absent.
+pub fn compile_samples(r: &GateRun) -> Vec<(&'static str, &'static str, f64)> {
+    let by_phase = [("tools", r.tools_written_bytes, r.tools_dir_growth_bytes), ("build", r.build_written_bytes, r.build_dir_growth_bytes)];
+    by_phase
+        .into_iter()
+        .flat_map(|(phase, written, growth)| [(phase, COMPILE_WRITTEN_BYTES, written), (phase, COMPILE_DIR_GROWTH_BYTES, growth)])
+        .filter_map(|(phase, name, v)| Some((phase, name, v? as f64)))
+        .collect()
+}
+
 /// Pushes the trial's run, queue and wait seconds and a run count to the metrics store; the
 /// TSD row stays the record. Labels are bounded: no branch or bead.
 pub fn push_metrics(sink: &spira_otel::metrics::MetricsSink, r: &GateRun) {
@@ -416,13 +426,10 @@ pub fn push_metrics(sink: &spira_otel::metrics::MetricsSink, r: &GateRun) {
         };
         sink.push(&[Point::Count { name: "spira_gate_test_reruns", value: 1 }], &[("repo", &r.repo), ("result", result)]);
     }
-    let by_phase = [("tools", r.tools_written_bytes, r.tools_dir_growth_bytes), ("build", r.build_written_bytes, r.build_dir_growth_bytes)];
-    for (phase, written, growth) in by_phase {
-        let labels = [("repo", r.repo.as_str()), ("status", r.status.as_str()), ("gate_mode", mode), ("branch_type", bt), ("phase", phase)];
-        let gauge = |name, v: Option<u64>| v.map(|v| Point::Gauge { name, value: v as f64 });
-        let points: Vec<Point> = [gauge(COMPILE_WRITTEN_BYTES, written), gauge(COMPILE_DIR_GROWTH_BYTES, growth)].into_iter().flatten().collect();
+    for phase in ["tools", "build"] {
+        let points: Vec<Point> = compile_samples(r).into_iter().filter(|s| s.0 == phase).map(|(_, name, value)| Point::Gauge { name, value }).collect();
         if !points.is_empty() {
-            sink.push(&points, &labels);
+            sink.push(&points, &[("repo", r.repo.as_str()), ("status", r.status.as_str()), ("gate_mode", mode), ("branch_type", bt), ("phase", phase)]);
         }
     }
     if let Some(n) = r.test_binaries_linked {
@@ -582,10 +589,14 @@ mod tests {
             test_binaries_linked: Some(3),
             ..Default::default()
         };
-        let body = pushed(compiled);
+        let body = pushed(compiled.clone());
         for name in [COMPILE_WRITTEN_BYTES, COMPILE_DIR_GROWTH_BYTES, TEST_BINARIES_LINKED, "tools", "build"] {
             assert!(body.contains(name), "{name}: {body}");
         }
+        assert_eq!(
+            compile_samples(&compiled),
+            vec![("tools", COMPILE_WRITTEN_BYTES, 1000.0), ("tools", COMPILE_DIR_GROWTH_BYTES, 40.0), ("build", COMPILE_WRITTEN_BYTES, 5000.0), ("build", COMPILE_DIR_GROWTH_BYTES, 200.0)]
+        );
         let none = pushed(GateRun { repo: "r".into(), status: "PASS".into(), ..Default::default() });
         assert!(!none.contains("_bytes") && !none.contains("binaries_linked"), "{none}");
     }
