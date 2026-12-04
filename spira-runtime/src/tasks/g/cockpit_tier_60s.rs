@@ -1,4 +1,4 @@
-//! `cockpit-tier-60s`: the pane's minute tier, probes `slots`, `well`, `repo_labels`,
+//! `cockpit-tier-60s`: the pane's minute tier, probes `inflight`, `well`, `repo_labels`,
 //! `strands`, `ratelim`, `goodput` and the pane's `view_slow`. Pattern P1.
 //! Contract: `wiki/projects/spira/designs/tasks/cockpit-tier-60s.md`; siblings
 //! [`super::cockpit_tier_5s`] and
@@ -8,17 +8,17 @@
 //! # Tick
 //!
 //! Woken as [`super::cockpit_tier_5s`] is, by what its probes read; the cadence key is the least gap between two runs. The probes ride one observe
-//! ([`OBSERVE`], input naming [`PROBES`]); each keeps its own timeout (`slots` 20 s, `goodput` 30 s,
-//! `well`, `repo_labels`, `strands`, `ratelim` and `view_slow` 90 s) and skip-if-running when it overruns the cadence.
+//! ([`OBSERVE`], input naming [`PROBES`]); each keeps its own timeout (`goodput` 30 s,
+//! `inflight`, `well`, `repo_labels`, `strands`, `ratelim` and `view_slow` 90 s) and skip-if-running when it overruns the cadence.
 //!
 //! # Observe
 //!
-//! `slots`: live dwarves and lanes from the `sentinel` task's carry, holds and states from the
-//! lifecycle projection (S7).
+//! `inflight` reads the round/batch and funnel projections (S7b), with no `queue` exec; an answer
+//! showing a live dwarf stands one cadence of this tier.
 //!
 //! # Decide
 //!
-//! Pure core reused: the slots arithmetic (ceiling, free). Carry: per-probe fragment status
+//! Pure core reused: `inflight::compose`/`segment`. Carry: per-probe fragment status
 //! ([`TRANSITIONS`]).
 //!
 //! # Act
@@ -30,8 +30,8 @@
 //! `publish` merges into the one `cockpit.env` writer shared with the other tiers.
 //!
 //! The `slots` tsd sample is no effect: the observe runner takes it after every ok `slots`
-//! fragment, in place of the `tsd-write --family slots` fork, so an idle tick asks only for its
-//! observe. The sampler appends only a changed row. A gate on the snapshot would miss `ready`,
+//! fragment (see [`super::cockpit_tier_5s`]), in place of the `tsd-write --family slots` fork, so an
+//! idle tick asks only for its observe. The sampler appends only a changed row. A gate on the snapshot would miss `ready`,
 //! which moves no key of it, and the first pass after a restart.
 //!
 //! # Silence
@@ -40,7 +40,7 @@
 //!
 //! # Replaces
 //!
-//! The `slots` row and its chain; per minute `bash lib.sh`, `spira-lc` ×4 or more, `tsd-write`
+//! The `inflight` row and its chain; per minute `bash lib.sh`, `spira-lc` ×4 or more, `tsd-write`
 //! ×1. Pinned config: [`KEYS`]; the lanes cap has no key of its own today.
 //!
 //! # Reverse
@@ -66,7 +66,7 @@ pub const EFFECTS: &[&str] = &[OBSERVE, PUBLISH];
 
 /// The sub-probes [`OBSERVE`] runs, each with its own timeout.
 pub const PROBES: &[(&str, u64)] = &[
-    ("cockpit.slots", 20_000),
+    ("cockpit.inflight", 60_000),
     ("cockpit.well", 90_000),
     ("cockpit.repo_labels", 90_000),
     ("cockpit.strands", 90_000),

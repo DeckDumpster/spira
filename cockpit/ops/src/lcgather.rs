@@ -5,7 +5,7 @@
 //! but `now`, which the caller passes in.
 
 use crate::lcview::{
-    apply_claim_views, carry_forward, holder_pid, latest_gate_runs, live_row, num, own_ids, repo_column, tail_lines, text, BatchRow, ConciergeArchive, DwellRow, EdgeRow, GraphEdge, Inflight, LiveDwarf, MenderRow, Meta, PassProgress, Row, Snapshot, Tail, VmRun, Week, TAIL_BYTES,
+    apply_claim_views, Closed24h, carry_forward, holder_pid, latest_gate_runs, live_row, num, own_ids, repo_column, tail_lines, text, BatchRow, ConciergeArchive, DwellRow, EdgeRow, GraphEdge, Inflight, LiveDwarf, MenderRow, Meta, PassProgress, Row, Snapshot, Tail, VmRun, Week, TAIL_BYTES,
 };
 use spira_config::repos::Registry;
 use spira_store::lc_call::LcError;
@@ -27,6 +27,41 @@ pub struct Env<'a> {
     pub release: Option<&'a Path>,
     /// The registry whose home repository's base the document names.
     pub repos: &'a Registry,
+    /// A stamp of the config layers: while it is unmoved, the values read through `cfg` and the
+    /// `release` are kept. `None` reads them every pass.
+    pub config_digest: Option<u64>,
+    /// The last 24 h counts and applied edges from the logs store.
+    pub logs: &'a dyn Fn() -> Result<(Closed24h, Vec<EdgeRow>), String>,
+}
+
+/// How long a read of the 24 h counts stands.
+pub const CLOSED_24H_HOLD_SECS: i64 = 300;
+
+/// The logs read of [`Env::logs`] against the VictoriaLogs store `cfg` names.
+pub fn victorialogs(cfg: &dyn Fn(&str) -> Result<String, String>) -> Result<(Closed24h, Vec<EdgeRow>), String> {
+    let logs = spira_otel::vlogs::Logs::new(&cfg("SPIRA_VICTORIALOGS_URL")?).map_err(|e| e.to_string())?;
+    Ok((crate::lcview::closed_24h(&logs)?, crate::lcview::applied_edges_1h(&logs)?))
+}
+
+/// What `gather_config` read, and the stamp of the config layers it was read under.
+#[derive(Clone)]
+struct ConfigRead {
+    digest: u64,
+    release: String,
+    ask_label: String,
+    forge_base: String,
+    loom_base: Option<String>,
+    ceiling: usize,
+    ceiling_pending: String,
+    ceiling_waits: String,
+}
+
+/// The base's commits, and what they were read under.
+#[derive(Clone)]
+struct BaseRead {
+    config: Option<u64>,
+    refs: u64,
+    answer: (String, HashMap<String, String>),
 }
 
 #[derive(Default, Clone)]
@@ -42,6 +77,8 @@ pub struct Held {
     slow: Option<Snapshot>,
     gate: GateRead,
     cockpit_env: Option<CockpitEnv>,
+    config: Option<ConfigRead>,
+    base: Option<BaseRead>,
     ejects: Option<((String, usize), Vec<i64>)>,
 }
 
@@ -186,10 +223,16 @@ fn home_root_and_base(reg: &Registry) -> Result<(String, String), String> {
 }
 
 /// The base's name and the commits that name their own beads, re-read only when the base moves.
-fn base_commits(env: &Env) -> Result<(String, HashMap<String, String>), String> {
+fn base_commits(env: &Env, held: &mut Option<BaseRead>) -> Result<(String, HashMap<String, String>), String> {
     let (root, base) = home_root_and_base(env.repos)?;
     let (root, base) = (root.trim().to_string(), base.trim().to_string());
     let repo = Path::new(&root);
+    let refs = spira_config::git_refs::refs_digest(repo);
+    if let (Some(refs), Some(h)) = (refs, held.as_ref()) {
+        if h.refs == refs && h.config == env.config_digest && h.answer.0 == base && env.config_digest.is_some() {
+            return Ok(h.answer.clone());
+        }
+    }
     let log = || -> Result<HashMap<String, String>, String> {
         let sha = spira_config::git_refs::sha_of(repo, &base).ok_or_else(|| format!("{root}: cannot read {base}"))?;
         let out = spira_config::bounded::bounded("git")
@@ -216,6 +259,9 @@ fn base_commits(env: &Env) -> Result<(String, HashMap<String, String>), String> 
         Some(tip) => spira_config::git_refs::held(repo, &format!("own-bead commits {base}"), &tip, log),
         None => log(),
     }?;
+    if let Some(refs) = refs {
+        *held = Some(BaseRead { config: env.config_digest, refs, answer: (base.clone(), commits.clone()) });
+    }
     Ok((base, commits))
 }
 
@@ -390,7 +436,7 @@ fn gather_rows(env: &Env, s: &mut Snapshot) -> HashMap<i64, String> {
 fn gather_asks(env: &Env, s: &mut Snapshot) {
     match (env.lc)(&["list-asks"]).and_then(|t| crate::lcview::ask_rows(&t).map_err(LcError::Fault)) {
         Ok(asks) => {
-            let label = (env.cfg)("SPIRA_ASK_LABEL").map(|v| v.trim().to_string()).unwrap_or_default();
+            let label = s.ask_label.clone();
             if !label.is_empty() {
                 for a in &asks {
                     s.meta.entry(a.id.clone()).or_default().labels.push(label.clone());
@@ -412,22 +458,44 @@ fn gather_asks(env: &Env, s: &mut Snapshot) {
     }
 }
 
-fn gather_config(env: &Env, s: &mut Snapshot) {
+fn gather_config(env: &Env, s: &mut Snapshot, held: &mut Option<ConfigRead>) {
+    let stale = match (held.as_ref(), env.config_digest) {
+        (Some(h), Some(d)) => h.digest != d || !h.ceiling_pending.is_empty(),
+        _ => true,
+    };
+    if stale {
+        *held = Some(read_config(env));
+    }
+    if let Some(h) = held.as_ref() {
+        s.release = h.release.clone();
+        s.ask_label = h.ask_label.clone();
+        s.forge_base = h.forge_base.clone();
+        s.loom_base = h.loom_base.clone();
+        s.ceiling = h.ceiling;
+        s.ceiling_pending = h.ceiling_pending.clone();
+        s.ceiling_waits = h.ceiling_waits.clone();
+    }
+}
+
+fn read_config(env: &Env) -> ConfigRead {
     let cfg = |key: &str| (env.cfg)(key).map(|v| v.trim().to_string());
-    s.release = env
+    let release = env
         .release
         .and_then(|p| std::fs::canonicalize(p).ok())
         .and_then(|p| p.file_name().map(|f| f.to_string_lossy().into_owned()))
         .unwrap_or_else(|| "?".into());
-    s.ask_label = cfg("SPIRA_ASK_LABEL").unwrap_or_default();
-    s.forge_base = cfg("SPIRA_FORGE_REPO").ok().and_then(|r| r.split_once('/').map(|(o, _)| format!("https://github.com/{o}"))).unwrap_or_default();
-    s.loom_base = cfg("SPIRA_LOOM_ADDR").ok().filter(|a| !a.is_empty()).map(|a| format!("http://{}", a.replacen("0.0.0.0", "localhost", 1)));
     let file_ceiling = cfg("SPIRA_MAX_LIVE_DWARVES").ok();
     let limit = spira_config::scheduler_link::Limit::read_at("SPIRA_MAX_LIVE_DWARVES", file_ceiling.as_deref(), (env.cfg)("SPIRA_RUNTIME_SOCKET"));
-    s.ceiling = limit.shown().and_then(|v| v.parse().ok()).unwrap_or(0);
-    if let Some(p) = limit.pending() {
-        s.ceiling_pending = p.config.clone();
-        s.ceiling_waits = p.waits.clone();
+    let (ceiling_pending, ceiling_waits) = limit.pending().map(|p| (p.config.clone(), p.waits.clone())).unwrap_or_default();
+    ConfigRead {
+        digest: env.config_digest.unwrap_or_default(),
+        release,
+        ask_label: cfg("SPIRA_ASK_LABEL").unwrap_or_default(),
+        forge_base: cfg("SPIRA_FORGE_REPO").ok().and_then(|r| r.split_once('/').map(|(o, _)| format!("https://github.com/{o}"))).unwrap_or_default(),
+        loom_base: cfg("SPIRA_LOOM_ADDR").ok().filter(|a| !a.is_empty()).map(|a| format!("http://{}", a.replacen("0.0.0.0", "localhost", 1))),
+        ceiling: limit.shown().and_then(|v| v.parse().ok()).unwrap_or(0),
+        ceiling_pending,
+        ceiling_waits,
     }
 }
 
@@ -477,12 +545,12 @@ pub fn gather_fast(env: &Env, now: i64, held: &mut Held) {
     let started = std::time::Instant::now();
     let last = held.fast.take();
     let mut s = Snapshot { now, ..Default::default() };
-    gather_config(env, &mut s);
+    gather_config(env, &mut s, &mut held.config);
     let phases = gather_rows(env, &mut s);
     gather_asks(env, &mut s);
     gather_batches(env, &mut s, held);
     gather_menders(env, &mut s);
-    match base_commits(env) {
+    match base_commits(env, &mut held.base) {
         Ok((base, m)) => (s.base, s.on_base) = (base, m),
         Err(e) => {
             s.errors.push(e);
@@ -543,18 +611,22 @@ pub fn gather_slow(env: &Env, now: i64, held: &mut Held) {
         Ok(rows) => s.dwell = rows.iter().map(|d| DwellRow { bead_id: text(&d["bead_id"]), state: text(&d["state"]), entered_at: num(&d["entered_at"]).unwrap_or(0), p95_s: num(&d["p95_s"]) }).collect(),
         Err(e) => store_failed(&mut s, e),
     }
-    let closed = (env.cfg)("SPIRA_VICTORIALOGS_URL")
-        .and_then(|url| spira_otel::vlogs::Logs::new(&url).map_err(|e| e.to_string()))
-        .and_then(|logs| Ok((crate::lcview::closed_24h(&logs)?, crate::lcview::applied_edges_1h(&logs)?)));
-    match closed {
-        Ok((c, applied)) => {
-            s.closed = Some(crate::lcview::Closed24h { at: now, ..c });
-            s.edges.retain(|e| e.kind != "applied");
-            s.edges.extend(applied);
-        }
-        Err(e) => {
-            s.errors.push(e);
-            s.closed = last.as_ref().and_then(|l| l.closed.clone());
+    let standing = last.as_ref().filter(|l| l.closed.as_ref().is_some_and(|c| now - c.at < CLOSED_24H_HOLD_SECS));
+    if let Some(l) = standing {
+        s.closed = l.closed.clone();
+        s.edges.retain(|e| e.kind != "applied");
+        s.edges.extend(l.edges.iter().filter(|e| e.kind == "applied").cloned());
+    } else {
+        match (env.logs)() {
+            Ok((c, applied)) => {
+                s.closed = Some(Closed24h { at: now, ..c });
+                s.edges.retain(|e| e.kind != "applied");
+                s.edges.extend(applied);
+            }
+            Err(e) => {
+                s.errors.push(e);
+                s.closed = last.as_ref().and_then(|l| l.closed.clone());
+            }
         }
     }
     if let Some(l) = &last {
@@ -577,7 +649,11 @@ mod tests {
     }
 
     fn env<'a>(run_dir: &'a Path, lc: &'a dyn Fn(&[&str]) -> Result<String, LcError>) -> Env<'a> {
-        Env { run_dir, lc, units: None, vm_status: None, cfg: &undeclared, release: None, repos: &UNMAPPED }
+        Env { run_dir, lc, units: None, vm_status: None, cfg: &undeclared, release: None, repos: &UNMAPPED, config_digest: None, logs: &no_logs }
+    }
+
+    fn no_logs() -> Result<(Closed24h, Vec<EdgeRow>), String> {
+        Err("no logs".into())
     }
 
     fn undeclared(key: &str) -> Result<String, String> {
@@ -632,6 +708,48 @@ mod tests {
         assert!(live_dwarves(&env(dir.path(), &lc)).is_err(), "no unit manager is an error, not no dwarves");
     }
 
+    #[test_id(trifra9)]
+    #[test]
+    fn an_unmoved_config_digest_keeps_the_config_values_and_a_moved_one_reads_them_again() {
+        let dir = testkit::TempDir::new("lcgather-config-held");
+        let calls = std::cell::Cell::new(0usize);
+        let cfg = |key: &str| {
+            calls.set(calls.get() + 1);
+            Ok(format!("{key}-{}", calls.get().min(1)))
+        };
+        let lc = answered;
+        let mut held = Held::default();
+        let at = |digest| Env { cfg: &cfg, config_digest: Some(digest), ..env(dir.path(), &lc) };
+        gather_fast(&at(1), 1_000, &mut held);
+        let first = calls.get();
+        assert!(first >= 5, "the first pass reads the config: {first}");
+        gather_fast(&at(1), 1_010, &mut held);
+        assert_eq!(calls.get(), first, "an unmoved digest makes no cfg call");
+        assert_eq!(held.fast().unwrap().ask_label, "SPIRA_ASK_LABEL-1");
+        gather_fast(&at(2), 1_020, &mut held);
+        assert!(calls.get() >= first + 5, "a moved digest reads again");
+    }
+
+    #[test_id(ts2eaho)]
+    #[test]
+    fn the_24h_counts_are_queried_again_only_after_their_hold() {
+        let dir = testkit::TempDir::new("lcgather-closed-held");
+        let queries = std::cell::Cell::new(0usize);
+        let logs = || {
+            queries.set(queries.get() + 1);
+            Ok((Closed24h::default(), vec![]))
+        };
+        let lc = answered;
+        let e = Env { logs: &logs, ..env(dir.path(), &lc) };
+        let mut held = Held::default();
+        gather_slow(&e, 1_000, &mut held);
+        gather_slow(&e, 1_060, &mut held);
+        assert_eq!(queries.get(), 1, "a pass inside the hold answers from the last read");
+        assert_eq!(held.slow.as_ref().unwrap().closed.as_ref().map(|c| c.at), Some(1_000));
+        gather_slow(&e, 1_000 + CLOSED_24H_HOLD_SECS, &mut held);
+        assert_eq!(queries.get(), 2, "a pass after it reads again");
+    }
+
     #[test_id(tqen8ui)]
     #[test]
     fn one_gather_writes_a_document_that_counts_the_stores_ready_bead_as_claimable() {
@@ -670,7 +788,8 @@ mod tests {
                 _ => "[]".into(),
             })
         };
-        let e = Env { cfg: &cfg, release: Some(&release), repos: &repos, ..env(dir.path(), &lc) };
+        let logs = || victorialogs(&cfg);
+        let e = Env { cfg: &cfg, release: Some(&release), repos: &repos, logs: &logs, ..env(dir.path(), &lc) };
         let view = dir.path().join("xdg/spira-cockpit");
         publish_once(&e, 1_000, &view).unwrap();
         let (doc, _) = crate::lcview::read_document(&view, 1_000).unwrap();

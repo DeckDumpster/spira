@@ -1,4 +1,4 @@
-//! `cockpit-tier-5s`: the pane's fast tier, probes `now`, `inflight` and the pane's `view`. Pattern P1.
+//! `cockpit-tier-5s`: the pane's fast tier, probes `now`, `slots` and the pane's `view`. Pattern P1.
 //! Contract: `wiki/projects/spira/designs/tasks/cockpit-tier-5s.md`; siblings
 //! [`super::cockpit_tier_60s`] and [`super::cockpit_tier_600s`]. The decision, the merge and the
 //! runners are shared in [`super::cockpit`]; the probes run in-process (`cockpit_collect::tiers`).
@@ -9,19 +9,21 @@
 //! unit ends (`unit.ran`), or an answer it holds stops standing (the `Due` the observe's answer
 //! carries, [`super::cockpit::due_after`]); never because time passed. The probes ride one observe ([`OBSERVE`], its input
 //! naming [`PROBES`]), so an idle tick asks for one probe; each sub-probe keeps its own timeout
-//! (`now` 30 s, `inflight` and `view` 60 s) and its skip-if-running inside the runner.
+//! (`now` 30 s, `slots` 20 s, `view` 60 s) and its skip-if-running inside the runner.
 //!
 //! # Observe
 //!
 //! The snapshot is each sub-probe's `Kv` fragment with its status. After the move: `now` reads the
 //! `sentinel` task's carried dwarves, timer liveness from `scheduler status` (S13), the `release`
-//! library, the hosted `overrides` carry, the `gate.worker` state and `dwarf::capacity`; `inflight`
-//! reads the round/batch and funnel projections (S7b), with no `queue` exec. The
+//! library, the hosted `overrides` carry, the `gate.worker` state and `dwarf::capacity`; `slots`
+//! reads live dwarves and lanes from the `sentinel` task's carry, and holds and states from the
+//! lifecycle projection (S7). An answer showing a live dwarf stands one cadence of this tier
+//! (`SPIRA_RUNTIME_COCKPIT_TIER_5S_SECS`, 15 s by default), whatever moves meanwhile. The
 //! shared read cache keyed by `SPIRA_PANE_READ_TTL` and the last-good fallback go.
 //!
 //! # Decide
 //!
-//! The probes' pure cores (`inflight::compose`/`segment`) over the snapshot,
+//! The probes' pure cores (the slots arithmetic) over the snapshot,
 //! plus the supervisor's fragment lifecycle (`never/ok/stale/error/timeout`) carried per probe as
 //! `{at, status, killed}` ([`TRANSITIONS`]). Fixtures: the `inflight.rs` tests.
 //!
@@ -70,7 +72,7 @@ pub const PUBLISH: &str = "cockpit-tier-5s.publish";
 pub const EFFECTS: &[&str] = &[OBSERVE, PUBLISH];
 
 /// The sub-probes [`OBSERVE`] runs, each with its own timeout.
-pub const PROBES: &[(&str, u64)] = &[("cockpit.now", 30_000), ("cockpit.inflight", 60_000), ("cockpit.view", 60_000)];
+pub const PROBES: &[(&str, u64)] = &[("cockpit.now", 30_000), ("cockpit.slots", 20_000), ("cockpit.view", 60_000)];
 
 pub const CADENCE_KEY: &str = "SPIRA_RUNTIME_COCKPIT_TIER_5S_SECS";
 pub const KEYS: &[&str] = &[CADENCE_KEY, WRITE_KEY, "SPIRA_SNAP_STALE_S", "SPIRA_PANE_READ_TTL", "SPIRA_LC_TIMEOUT", "SPIRA_TRACE_MARK"];

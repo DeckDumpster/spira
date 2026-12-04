@@ -94,21 +94,32 @@ impl Inputs {
         store_view::shared().map(|v| v.changes()).hash(&mut self.0);
     }
 
-    /// For a probe that reads unit states: every unit start and end so far; `false` while a
-    /// started dwarf settles, when nothing is to be held. Others leave it out, or the
-    /// scheduler's own periodic units would have every probe read again.
-    #[must_use]
-    pub fn units(&mut self) -> bool {
+    /// For a probe that reads unit states: every unit start and end so far. While a started
+    /// dwarf settles the key also moves once per `live_hold`, so the answer is held that long.
+    /// Others leave it out, or the scheduler's own periodic units would have every probe read again.
+    pub fn units(&mut self, live_hold: i64) {
         UNITS_MOVED.load(Ordering::SeqCst).hash(&mut self.0);
-        self.1.is_some() || !units_settling(crate::io::now())
+        let now = crate::io::now();
+        if self.1.is_none() && units_settling(now) {
+            now.div_euclid(live_hold.max(1)).hash(&mut self.0);
+        }
     }
 
     /// For a probe that shows a configured value or the scheduler's reading of one: the config
-    /// file's layers.
+    /// file's layers, as pinned.
     pub fn config(&mut self) {
-        for layer in spira_config::process::spec().unwrap_or_default().split(':') {
+        let Ok(cfg) = super::Cfg::pinned() else { return };
+        for layer in cfg.spec.split(':') {
             self.file(Path::new(layer));
         }
+    }
+
+    /// The config layers' stamp: moves when a layer is written, and only then.
+    pub fn config_digest() -> Option<u64> {
+        super::Cfg::pinned().ok()?;
+        let mut i = Inputs::bare();
+        i.config();
+        Some(i.0.finish())
     }
 
     pub fn value(&mut self, v: impl Hash) {
@@ -153,9 +164,9 @@ impl Inputs {
 
     /// The repository map and the home repository's refs.
     pub fn home_refs(&mut self) {
-        let (Ok(map), Ok(home)) = (spira_config::process::cfg("SPIRA_REPO_MAP"), spira_config::process::cfg("SPIRA_HOME_REPO")) else { return };
-        self.file(Path::new(&map));
-        for (_, root, _) in repos(Path::new(&map)).into_iter().filter(|(name, ..)| *name == home) {
+        let Ok(cfg) = super::Cfg::pinned() else { return };
+        self.file(Path::new(&cfg.repo_map));
+        for (_, root, _) in repos(Path::new(&cfg.repo_map)).into_iter().filter(|(name, ..)| *name == cfg.home_repo) {
             self.refs(&root);
         }
     }
@@ -184,9 +195,9 @@ fn repos(map: &Path) -> Vec<(String, PathBuf, String)> {
 }
 
 /// The inputs of the library probe `name`, or `None` for one that is never held.
-pub fn key_of(name: &str) -> Option<Key> {
+pub fn key_of(name: &str, live_hold: i64) -> Option<Key> {
     let mut i = Inputs::watched()?;
-    gather(name, &mut i)?;
+    gather(name, &mut i, live_hold)?;
     Some(i.key(max_age(name)))
 }
 
@@ -197,7 +208,7 @@ pub fn watched_paths(names: &[&str]) -> Vec<PathBuf> {
         .iter()
         .flat_map(|name| {
             let mut i = Inputs::recording();
-            gather(name, &mut i).map(|()| i.into_paths()).unwrap_or_default()
+            gather(name, &mut i, 0).map(|()| i.into_paths()).unwrap_or_default()
         })
         .collect();
     all.sort();
@@ -218,8 +229,8 @@ pub fn max_age(name: &str) -> i64 {
 
 /// When an answer `kv` of `name`, read at `at`, is read again whatever its inputs say: the
 /// least of [`stands_until`] and [`max_age`] on from `at`.
-pub fn read_again_at(name: &str, kv: &Kv, at: i64) -> i64 {
-    stands_until(name, kv, at).min(at + max_age(name))
+pub fn read_again_at(name: &str, kv: &Kv, at: i64, live_hold: i64) -> i64 {
+    stands_until(name, kv, at, live_hold).min(at + max_age(name))
 }
 
 /// A CI wait passes its deadline with the clock, which no key watches; the answer is read again once per cadence.
@@ -231,7 +242,7 @@ fn core_detail_inputs(i: &mut Inputs, cadence: i64, now: i64) {
     i.value(now.div_euclid(cadence));
 }
 
-fn gather(name: &str, i: &mut Inputs) -> Option<()> {
+fn gather(name: &str, i: &mut Inputs, live_hold: i64) -> Option<()> {
     let cfg = super::Cfg::pinned().ok()?;
     let run = crate::io::try_run_dir().ok()?;
     let map = PathBuf::from(&cfg.repo_map);
@@ -245,8 +256,8 @@ fn gather(name: &str, i: &mut Inputs) -> Option<()> {
     if !matches!(name, "ratelim" | "strands" | "hel") {
         i.store();
     }
-    if matches!(name, "now" | "inflight" | "slots") && !i.units() {
-        return None;
+    if matches!(name, "now" | "inflight" | "slots") {
+        i.units(live_hold);
     }
     if matches!(name, "now" | "slots") {
         i.config();
@@ -290,17 +301,21 @@ fn above_zero(v: &str) -> bool {
     v.parse::<i64>().is_ok_and(|n| n > 0)
 }
 
-/// When an answer `kv`, read at `at`, stops standing whatever its inputs say: `at` itself for
-/// one that shows something only the clock or a process's death can change.
-pub fn stands_until(name: &str, kv: &Kv, at: i64) -> i64 {
-    let live = match name {
+/// Whether the answer `kv` of `name` shows something only the clock or a process's death can change.
+pub fn shows_live(name: &str, kv: &Kv) -> bool {
+    match name {
         "now" => above_zero(value(kv, "SP_DWARF_N")) || value(kv, "SP_CAPACITY_PAUSED") == "1",
         "inflight" => above_zero(value(kv, "SP_INFLIGHT_DWARF_N")),
         "slots" => above_zero(value(kv, "SP_SLOTS_LIVE")) || value(kv, "SP_SLOTS_CAPACITY_PAUSED") == "1",
         _ => false,
-    };
-    if live {
-        return at;
+    }
+}
+
+/// When an answer `kv`, read at `at`, stops standing whatever its inputs say: one showing
+/// something live, `live_hold` (its tier's cadence) on.
+pub fn stands_until(name: &str, kv: &Kv, at: i64, live_hold: i64) -> i64 {
+    if shows_live(name, kv) {
+        return at + live_hold;
     }
     // What can turn overdue or stranded by waiting is looked at again as an unsure answer is.
     let waiting = match name {
@@ -335,20 +350,20 @@ mod tests {
 
     #[test_id(t0t0qmo)]
     #[test]
-    fn an_answer_showing_something_live_stands_no_longer_than_its_pass() {
+    fn an_answer_showing_something_live_stands_for_its_tiers_cadence() {
         for (name, key) in [("now", "SP_DWARF_N"), ("inflight", "SP_INFLIGHT_DWARF_N"), ("slots", "SP_SLOTS_LIVE")] {
-            assert_eq!(stands_until(name, &kv(&[(key, "1")]), 100), 100, "{name} {key}");
-            assert_eq!(stands_until(name, &kv(&[(key, "0")]), 100), 100 + MAX_HOLD_SECS, "{name} {key}");
+            assert_eq!(stands_until(name, &kv(&[(key, "1")]), 100, 15), 115, "{name} {key}");
+            assert_eq!(stands_until(name, &kv(&[(key, "0")]), 100, 15), 100 + MAX_HOLD_SECS, "{name} {key}");
         }
     }
 
     #[test_id(tubk937)]
     #[test]
     fn an_unsure_answer_stands_less_long_and_a_rate_limit_window_only_to_its_reset() {
-        assert_eq!(stands_until("well", &kv(&[("SP_OPEN", "?")]), 100), 100 + UNSURE_HOLD_SECS);
-        assert_eq!(stands_until("ratelim", &kv(&[("SP_RATELIM_7D_MIN", "150")]), 100), 150);
-        assert_eq!(stands_until("ratelim", &kv(&[("SP_RATELIM1_7D_MIN", "150"), ("SP_RATELIM0_5H_MIN", "130")]), 100), 130);
-        assert_eq!(stands_until("unsent", &kv(&[("SP_CERT_N", "1")]), 100), 100 + UNSURE_HOLD_SECS);
+        assert_eq!(stands_until("well", &kv(&[("SP_OPEN", "?")]), 100, 15), 100 + UNSURE_HOLD_SECS);
+        assert_eq!(stands_until("ratelim", &kv(&[("SP_RATELIM_7D_MIN", "150")]), 100, 15), 150);
+        assert_eq!(stands_until("ratelim", &kv(&[("SP_RATELIM1_7D_MIN", "150"), ("SP_RATELIM0_5H_MIN", "130")]), 100, 15), 130);
+        assert_eq!(stands_until("unsent", &kv(&[("SP_CERT_N", "1")]), 100, 15), 100 + UNSURE_HOLD_SECS);
     }
 
     #[test_id(tw5j4r6)]
@@ -388,7 +403,7 @@ mod tests {
             spira_config::vtime::with_now_for_test(now, || {
                 spira_config::process::with_fresh(|| {
                     let mut i = Inputs::bare();
-                    gather("core_detail", &mut i).map(|()| i.key(max_age("core_detail")))
+                    gather("core_detail", &mut i, 0).map(|()| i.key(max_age("core_detail")))
                 })
                 .unwrap()
             })
@@ -406,7 +421,7 @@ mod tests {
         let toml = spira_config::process::fixture_toml(dir.path(), &[("SPIRA_RUNTIME_COCKPIT_TIER_600S_SECS", "90")]);
         let home = spira_config::resolve::locate_home_for_process().unwrap();
         let _env = testkit::env(&[("SPIRA_TOML", toml.to_str()), ("SPIRA_HOME", home.to_str())]);
-        let again = spira_config::process::with_fresh(|| read_again_at("core_detail", &kv(&[]), 100)).unwrap();
+        let again = spira_config::process::with_fresh(|| read_again_at("core_detail", &kv(&[]), 100, 15)).unwrap();
         assert_eq!(again, 190);
     }
 
