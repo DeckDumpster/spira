@@ -199,6 +199,19 @@ fn git(cwd: &std::path::Path, args: &[&str]) {
     assert!(o.status.success(), "{args:?}");
 }
 
+#[test_id(tzzzzzz)]
+#[test]
+fn a_removal_lands_in_the_fixtures_own_log_when_the_process_pins_another_reaplog() {
+    let elsewhere = testkit::TempDir::new("reap-elsewhere").join("reap.log");
+    spira_runtime::tasks::d::acceptance::pinned_settings(&[("SPIRA_REAPLOG", elsewhere.to_str().unwrap())]).expect("pin a config declaring another reaplog");
+    let f = Fixture::new();
+    let tree = f.tree("sp-gone");
+    let input = serde_json::json!({"id": "sp-gone", "path": tree, "root": f.root, "why": "test"}).to_string();
+    task::destroy(&f.real, &input).unwrap();
+    f.assert_lines_by(&["REMOVING", "REMOVED"], task::DESTROY_WORKTREE);
+    assert!(!elsewhere.exists(), "the pinned reaplog was written to");
+}
+
 #[test_id(t5rdd1d)]
 #[test]
 fn a_stale_removal_names_the_effect_in_both_reap_log_lines() {
