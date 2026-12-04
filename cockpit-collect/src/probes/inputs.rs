@@ -201,7 +201,7 @@ pub fn watched_paths(names: &[&str]) -> Vec<PathBuf> {
 /// How long the answer of `name` stands with its inputs unmoved.
 pub fn max_age(name: &str) -> i64 {
     if name == "core_detail" {
-        core_detail_cadence().unwrap_or(MAX_HOLD_SECS)
+        core_detail_cadence().unwrap_or(0)
     } else if matches!(name, "tsd" | "now" | "slots") {
         UNSURE_HOLD_SECS
     } else {
@@ -427,24 +427,34 @@ mod tests {
     #[test_id(t7cx2ku)]
     #[test]
     fn the_core_detail_key_names_no_transcript_path_and_moves_once_per_cadence_bucket() {
-        let run = testkit::TempDir::new("inputs-core-detail");
-        let projects = testkit::TempDir::new("inputs-projects");
-        let transcript = projects.path().join("p/q/t.jsonl");
+        let dir = testkit::TempDir::new("inputs-core-detail");
+        let projects = dir.path().join("projects");
+        let transcript = projects.join("p/q/t.jsonl");
         std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
         std::fs::write(&transcript, "1\n").unwrap();
-        let key = |now: i64| {
-            let mut i = Inputs(DefaultHasher::new(), None);
-            core_detail_inputs(&mut i, run.path(), 600, now);
-            i.key(1)
+        let (run, proj) = (dir.path().join("run"), projects.display().to_string());
+        std::fs::create_dir_all(&run).unwrap();
+        let toml = spira_config::process::fixture_toml(
+            dir.path(),
+            &[("SPIRA_RUN", &run.display().to_string()), ("SPIRA_TOKEN_PROJECTS", &proj), ("SPIRA_RUNTIME_COCKPIT_TIER_600S_SECS", "90")],
+        );
+        let home = spira_config::resolve::locate_home_for_process().unwrap();
+        let _env = testkit::env(&[("SPIRA_TOML", toml.to_str()), ("SPIRA_HOME", home.to_str())]);
+        let read = |now: u64| {
+            spira_config::vtime::with_now_for_test(now, || {
+                spira_config::process::with_fresh(|| {
+                    let mut i = Inputs::bare();
+                    let held = gather("core_detail", &mut i).map(|()| i.key(max_age("core_detail")));
+                    (held, watched_paths(&["core_detail"]))
+                }).unwrap()
+            })
         };
-        let before = key(1_200);
+        let (before, paths) = read(900);
+        assert!(before.is_some(), "core_detail is held under the fixture");
+        assert!(paths.iter().all(|p| !p.starts_with(&projects)), "{paths:?}");
         std::fs::write(&transcript, "1\n2\n").unwrap();
-        assert_eq!(key(1_200), before);
-        assert_eq!(key(1_799), before);
-        assert_ne!(key(1_800), before);
-        let mut rec = Inputs(DefaultHasher::new(), Some(vec![]));
-        core_detail_inputs(&mut rec, run.path(), 600, 1_200);
-        assert!(rec.into_paths().iter().all(|p| !p.starts_with(projects.path())));
+        assert_eq!(read(989).0, before);
+        assert_ne!(read(990).0, before);
     }
 
     #[test_id(ts87mo9)]
