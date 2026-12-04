@@ -134,12 +134,6 @@ fn depends_raw(body: &str) -> Option<&str> {
     body.lines().find_map(|l| l.strip_prefix("Depends:"))
 }
 
-/// The paths on a body's first `Files:` line, or `None` when it has none.
-pub fn files(body: &str) -> Option<Vec<String>> {
-    let raw = body.lines().find_map(|l| l.strip_prefix("Files:"))?;
-    Some(raw.split(',').map(str::trim).filter(|p| !p.is_empty()).map(str::to_string).collect())
-}
-
 fn is_bead_token(t: &str) -> bool {
     t.strip_prefix("sp-").is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.'))
 }
@@ -1341,18 +1335,9 @@ pub fn lint(src: &dyn LintSource, cfg: &LintCfg) -> (i32, Vec<String>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{files, amend_notes, amend_refusals, depends_prose, depends_refusal, draft_body, draft_depends_refusals, review_filed_from, review_request_body, with_drafts, Amend, Draft};
+    use super::{amend_notes, amend_refusals, depends_prose, depends_refusal, draft_body, draft_depends_refusals, review_filed_from, review_request_body, with_drafts, Amend, Draft};
 
-
-    #[test_id(tpj6mzh)]
-    #[test]
-    fn files_reads_the_paths_of_the_first_files_line() {
-        assert_eq!(files("x\nFiles: a.rs,b/c.rs\nFiles: z"), Some(vec!["a.rs".into(), "b/c.rs".into()]));
-        assert_eq!(files("Files:   a.rs ,  b/c.rs  , "), Some(vec!["a.rs".into(), "b/c.rs".into()]));
-        assert_eq!(files("## Build\nno line"), None);
-        assert_eq!(files("Files:"), Some(vec![]));
-    }
-
+    
     #[test_id(tmuoozk)]
     #[test]
     fn a_second_write_of_one_title_replaces_the_first_in_place() {
