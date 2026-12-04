@@ -428,7 +428,7 @@ mod tests {
         let started = Instant::now();
         let err = SysProc.run(&spec).unwrap_err();
         assert!(err.contains("exceeded its"), "{err}");
-        assert!(started.elapsed() < spec.deadline + TERM_GRACE + Duration::from_secs(1), "{:?}", started.elapsed());
+        assert!(started.elapsed() < spec.deadline + TERM_GRACE + Duration::from_secs(1), "{:?}", started.elapsed()); // clock-safe: the bound on a real SIGKILL escalation is the behaviour under test
     }
 
     #[test_id(t3roh3w)]
