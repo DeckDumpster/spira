@@ -110,8 +110,8 @@ pub fn followup_brief(bead_id: &str) -> String {
   waits on it. None carries this bead's `branch:` label. `--repo` is required and is the repo
   the new bead's work lives in; it is never copied from this bead.
   A bead for a builder needs a body (`--body-file -`, text on stdin) with a `## Build` section
-  naming the artifact, component or change to make, and where. A problem with no named
-  deliverable is not builder work: say so in your submission instead of filing it."
+  naming the deliverable, the component it lives in and the behaviour that changes. A problem
+  with no named deliverable is not builder work: say so in your submission instead of filing it."
     )
 }
 
@@ -811,7 +811,7 @@ mod tests {
         assert!(on.contains("work file-followup"));
         assert!(on.contains("work split"));
         assert!(on.contains("work split … --prerequisite"));
-        for said in ["small fix-up", "its own commit", "work note", "cannot ride", "P3", "--blocks", "--defect", "law-a-second-defect-gets-its-own-bead"] {
+        for said in ["the deliverable", "the component", "the behaviour", "small fix-up", "its own commit", "work note", "cannot ride", "P3", "--blocks", "--defect", "law-a-second-defect-gets-its-own-bead"] {
             assert!(on.contains(said), "no {said:?} in {on}");
         }
         assert!(!on.contains("bead.sh file"));

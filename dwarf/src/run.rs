@@ -394,7 +394,7 @@ impl<'a> Run<'a> {
             return None;
         }
         let id = &c.id;
-        let reason = format!("no build spec: {id} has no `{}` section naming what to build. Choosing a mechanism is design work: file the outcome --for spike for a proposed spec, or add the section.", bead::BUILD_HEADING);
+        let reason = format!("no build spec: {id} has no `{}` section naming the deliverable, the component it lives in and the behaviour that changes. A bead that states only a problem or an outcome is design work: file it --for spike for a proposed spec, or add the section.", bead::BUILD_HEADING);
         self.release_unjudged("no-build-spec");
         let _ = self.hold_unless_terminal(id, "ask", &reason, self.f(), &[]);
         self.note(&reason);

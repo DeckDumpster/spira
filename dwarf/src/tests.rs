@@ -357,7 +357,8 @@ pub(crate) mod verdict_run {
     #[test]
     fn a_claim_without_a_required_build_spec_is_released_as_unjudged() {
         let store = Claimable::default();
-        with_run_sink(crate::tests::complete_vars(), &CountingBd(Default::default()), Dirty(vec![]), &store, &|| 0, &store, &Mute::default(), "", |r| {
+        let sink = Mute::default();
+        with_run_sink(crate::tests::complete_vars(), &CountingBd(Default::default()), Dirty(vec![]), &store, &|| 0, &store, &sink, "", |r| {
             r.ledger = Ledger { path: PathBuf::from("nonexistent/ledger"), dry: true };
             r.rune.requires_build_spec = true;
             let row = crate::bd::first_row(r#"{"id":"sp-x","description":"no section"}"#).unwrap();
@@ -365,6 +366,10 @@ pub(crate) mod verdict_run {
             assert_eq!(r.build_spec_gate(&claimed), Some(0));
         });
         assert_released_unjudged(&store, "no-build-spec");
+        let logged = sink.0.lock().unwrap().join("\n");
+        for said in ["the deliverable", "the component", "the behaviour"] {
+            assert!(logged.contains(said), "no {said:?} in {logged}");
+        }
     }
 
     /// `park_unmapped` releases inside lib.sh, so only the requeue is visible here.

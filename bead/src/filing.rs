@@ -489,7 +489,7 @@ pub fn build_spec_guard(persona: &str, body: &str) -> Result<(), Refusal> {
     Err(refuse(
         REFUSED,
         format!(
-            "bead: refusing: a bead for {persona} must name what to build under a `{}` heading (the artifact, component or change, and where). An outcome with no named deliverable is design work: file it --for spike, which returns a proposed build spec for approval.",
+            "bead: refusing: a bead for {persona} must name what to build under a `{}` heading: the deliverable, the component it lives in and the behaviour that changes. A bead that states only a problem or an outcome is design work: file it --for spike, which returns a proposed build spec for approval.",
             crate::BUILD_HEADING
         ),
     ))
@@ -636,6 +636,23 @@ pub fn amend_text(args: &mut [String], body: &mut Option<String>, repo: &dyn Fn(
 
 #[cfg(test)]
 mod tests {
+    #[test_id(tlg04fv)]
+    #[test]
+    fn the_build_spec_refusal_asks_for_the_deliverable_the_component_and_the_behaviour() {
+        let Err(refusal) = super::build_spec_guard("builder", "Only an outcome.\n") else { panic!("accepted") };
+        let said = format!("{refusal:?}");
+        for want in ["the deliverable", "the component", "the behaviour"] {
+            assert!(said.contains(want), "no {want:?} in {said}");
+        }
+    }
+
+    #[test_id(tt0t8hc)]
+    #[test]
+    fn a_body_with_outcome_context_build_and_acceptance_passes_the_build_spec_guard() {
+        let body = "## Outcome\n\nX.\n\n## Context\n\nY.\n\n## Build\n\nA proxy in the gateway component that retries on timeout.\n\nConstraint: no new config key.\n\n## Acceptance\n\nZ.\n";
+        assert_eq!(super::build_spec_guard("builder", body), Ok(()));
+    }
+
     #[test_id(td1v8rf)]
     #[test]
     fn depends_on_edges_are_written_before_the_row_is_promoted() {

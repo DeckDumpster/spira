@@ -1306,7 +1306,7 @@ pub fn lint(src: &dyn LintSource, cfg: &LintCfg) -> (i32, Vec<String>) {
             false
         };
         if awaits && cfg.spec_partitions.iter().any(|p| is_builder_bead(&row.labels, p)) && !has_build_spec(&row.description) {
-            out.push(format!("bead: {id}: no build spec: a builder bead needs a `{BUILD_HEADING}` section naming what to build (or route it --for spike)"));
+            out.push(format!("bead: {id}: no build spec: a builder bead needs a `{BUILD_HEADING}` section naming the deliverable, the component it lives in and the behaviour that changes (or route it --for spike)"));
         }
         if row.labels.contains(&cfg.incident_label) && !lc_done(src, &mut lc, id) {
             let related = match src.relates_targets(id) {
@@ -2533,6 +2533,9 @@ mod tests {
             "spec-empty: no build spec",
         ] {
             assert!(out.contains(want), "missing {want:?} in {out}");
+        }
+        for said in ["the deliverable", "the component", "the behaviour"] {
+            assert!(out.contains(said), "no {said:?} in {out}");
         }
         for not in ["mix-claim", "mix-noloop", "mix-ev", "mix-brgood: branch:", "spec-done", "spec-noloop"] {
             assert!(!out.contains(not), "{not:?} reported in {out}");
