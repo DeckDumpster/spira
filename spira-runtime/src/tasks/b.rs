@@ -8,7 +8,7 @@
 //! [`kit`] is the shape every family B and C task shares: the tick, the observe probe, the
 //! carried state and the acceptance helpers T1–T6 are written against.
 
-use super::{Reads, Task};
+use super::{Duty, Period, Reads, Task};
 
 /// `Stub` and `Handler` for a stub module's handler struct `$ty`, which has fields `cadence`
 /// and `cfg`, beside the module's `SPEC`, `KEYS`, `CADENCE_KEY`, `TICK`, `Snapshot`, `Carry`,
@@ -254,7 +254,7 @@ pub static TASKS: &[Task] = &[
         boot: IncidentAlarms::boot,
         cadence_ms: cadence_ms::<IncidentAlarms>,
         files: alarms_files, units: |_| vec![],
-        period: Some(cadence_ms::<IncidentAlarms>), // the off-box heartbeat GET has no event source
+        period: Some(Period::new(Duty::Poll, "the off-box heartbeat GET has no event source", cadence_ms::<IncidentAlarms>)), // the off-box heartbeat GET has no event source
         effects: incident_alarms::EFFECTS,
         runners: &[
             (incident_alarms::OBSERVE, |e, _, s| incident_alarms::observe_with(&lc(e), &e.world.run_dir, &s.input, now_ms())),

@@ -1522,10 +1522,11 @@ impl Engine {
         let Some(sweep) = self.sweep.as_mut().filter(|w| w.at <= now) else { return fired };
         sweep.at = now.saturating_add(sweep.every_ms);
         let rev = sweep.changes.rev();
+        let unheard = rev.is_some_and(|r| self.heard_rev.is_none_or(|h| h < r));
         for name in names {
             self.report_sweep_found(&name);
             let t = &self.ticking[&name];
-            let moved = rev.is_some() && rev != t.last_rev;
+            let moved = unheard && rev != t.last_rev;
             let carried = self.pending.values().any(|p| p.task == name);
             if !woken.contains(&name) && t.wake.period_ms.is_none() && t.stream.is_some() && t.signal_at.is_none() && t.due_at.is_none() && moved && t.sweepable() && !carried && now >= t.last_tick_at.saturating_add(t.wake.min_gap_ms) {
                 let moved_prefix = t.heard.iter().find(|h| t.wake.reads.iter().any(|p| h.starts_with(*p) || p.starts_with(h.as_str()))).cloned().unwrap_or_default();
@@ -3138,7 +3139,7 @@ mod tests {
     #[test_id(tvghfr7)]
     #[test]
     fn the_sweep_still_runs_a_mixed_task_when_an_at_once_read_may_have_lost_its_notification() {
-        for (heard, ran) in [(vec![], true), (vec!["other/k"], true), (vec!["held/k"], false), (vec!["held/k", "other/k"], false)] {
+        for (heard, ran) in [(vec![], true), (vec!["other/k"], false), (vec!["held/k"], false), (vec!["held/k", "other/k"], false)] {
             let (clock, changes) = quiet();
             let held = vec![(Cause::Read("held/"), Delivery::OnDemand)];
             let mut e = started(vec![reading("a", vec!["held/", "live/"], held)], &clock, &changes);
@@ -3152,6 +3153,24 @@ mod tests {
             e.run_until_idle().unwrap();
             assert_eq!(runs(&e, "a") > before, ran, "heard {heard:?}");
         }
+    }
+
+    #[test_id(tkjqrx3)]
+    #[test]
+    fn a_revision_the_store_source_never_announced_is_swept_and_one_it_announced_is_not() {
+        let (clock, changes) = quiet();
+        let mut e = started(vec![woken("a", &["a/"], false, 0, &[], false), woken("b", &["b/"], false, 0, &[], false)], &clock, &changes);
+        changes.set(2);
+        changed_at(&mut e, "c2", 2, &["b/x"], false);
+        e.run_until_idle().unwrap();
+        let before = (runs(&e, "a"), runs(&e, "b"));
+        clock.advance(60_000);
+        e.run_until_idle().unwrap();
+        assert_eq!((runs(&e, "a"), runs(&e, "b")), before, "rev 2 was announced with its keys: no row is swept for it");
+        changes.set(3);
+        clock.advance(60_000);
+        e.run_until_idle().unwrap();
+        assert_eq!((runs(&e, "a"), runs(&e, "b")), (before.0 + 1, before.1 + 1), "rev 3 was never announced: each row that reads the store is swept once");
     }
 
     #[test_id(thoxpxz)]
