@@ -5897,9 +5897,11 @@ pub(crate) mod tests {
     fn a_member_whose_conflict_a_mender_resolved_is_in_the_first_pass_at_its_resolution_tip() {
         use crate::mender::Next;
         let mut f = Fake::new(|_, _| false);
-        let mut ops = Ops::default();
         let resolved = Member { tip: "m1-resolved".into(), ..member("m1") };
-        ops.merge_menders = vec![Next::Pass { members: vec![resolved, member("m2"), member("m3")], left: vec![], retry: false }];
+        let mut ops = Ops {
+            merge_menders: vec![Next::Pass { members: vec![resolved, member("m2"), member("m3")], left: vec![], retry: false }],
+            ..Ops::default()
+        };
         let end = attribute_round(&mut f, &mut ops, &corpus(4), three(), Budget { slots: 8, maxpar: 2 }).unwrap();
         assert_eq!(ops.rebuilt_tips[0], [("m1".to_string(), "m1-resolved".to_string()), ("m2".into(), "m2-tip".into()), ("m3".into(), "m3-tip".into())]);
         assert!(ops.ejected.is_empty() && ops.unmerged.is_empty(), "nobody is sent back: {:?}", ops.ejected);
@@ -5912,8 +5914,10 @@ pub(crate) mod tests {
     fn a_member_whose_conflict_no_mender_resolved_leaves_before_the_first_pass_and_the_others_run() {
         use crate::mender::{Left, Next};
         let mut f = Fake::new(|_, _| false);
-        let mut ops = Ops::default();
-        ops.merge_menders = vec![Next::Pass { members: vec![member("m2"), member("m3")], left: vec![Left { id: "m1".into(), why: "x.rs:4 turns on intent".into() }], retry: false }];
+        let mut ops = Ops {
+            merge_menders: vec![Next::Pass { members: vec![member("m2"), member("m3")], left: vec![Left { id: "m1".into(), why: "x.rs:4 turns on intent".into() }], retry: false }],
+            ..Ops::default()
+        };
         let end = attribute_round(&mut f, &mut ops, &corpus(4), three(), Budget { slots: 8, maxpar: 2 }).unwrap();
         assert_eq!(ops.unmerged, [("m1".to_string(), "x.rs:4 turns on intent".to_string())]);
         assert!(ops.returned.is_empty(), "it is not a red pass's return");
