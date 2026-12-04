@@ -370,21 +370,21 @@ pub struct Podman {
 
 impl Podman {
     /// A podman command with `TMPDIR` on the scratch root.
-    pub fn command(&self) -> Command {
+    pub fn command(&self) -> Result<Command, String> {
         crate::util::podman_command(&self.scratch_root)
     }
-    pub fn run_command(&self, req: &RunRequest) -> Command {
-        let mut cmd = self.command();
+    pub fn run_command(&self, req: &RunRequest) -> Result<Command, String> {
+        let mut cmd = self.command()?;
         cmd.args(podman_run_args(req));
-        cmd
+        Ok(cmd)
     }
-    pub fn exec_command(&self, req: &ExecRequest) -> Command {
-        let mut cmd = self.command();
+    pub fn exec_command(&self, req: &ExecRequest) -> Result<Command, String> {
+        let mut cmd = self.command()?;
         cmd.args(podman_exec_args(req));
-        cmd
+        Ok(cmd)
     }
     fn podman_out(&self, args: &[&str]) -> Option<String> {
-        let o = self.command()
+        let o = self.command().ok()?
             .args(args)
             .stdin(Stdio::null())
             .stderr(Stdio::null())
@@ -395,8 +395,8 @@ impl Podman {
             .then(|| String::from_utf8_lossy(&o.stdout).into_owned())
     }
     fn podman_quiet(&self, args: &[&str]) -> bool {
-        self.command()
-            .args(args)
+        let Ok(mut cmd) = self.command() else { return false };
+        cmd.args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -451,14 +451,24 @@ fn exec_via(cmd: Command, req: &ExecRequest) -> ExecOutcome {
     ExecOutcome { rc, output }
 }
 
+fn refused(why: &str) -> ExecOutcome {
+    ExecOutcome { rc: 127, output: format!("testenv: {why}\n") }
+}
+
 impl ContainerRuntime for Podman {
     fn run_once(&self, req: &RunRequest) -> ExecOutcome {
-        let cmd = self.run_command(req);
+        let cmd = match self.run_command(req) {
+            Ok(c) => c,
+            Err(e) => return refused(&e),
+        };
         let rc = run_bounded(cmd, &req.output, req.timeout, req.deadline);
         ExecOutcome { rc, output: read_lossy(&req.output) }
     }
     fn exec(&self, req: &ExecRequest) -> ExecOutcome {
-        exec_via(self.exec_command(req), req)
+        match self.exec_command(req) {
+            Ok(cmd) => exec_via(cmd, req),
+            Err(e) => refused(&e),
+        }
     }
 
     fn inspect(&self, name: &str, format: &str) -> Option<String> {
@@ -529,7 +539,7 @@ impl ContainerRuntime for Podman {
     }
 
     fn copy_out(&self, name: &str, from: &str, to: &Path, deadline: Option<Instant>) -> Result<(), String> {
-        let mut cmd = self.command();
+        let mut cmd = self.command()?;
         cmd.arg("cp")
             .arg(format!("{name}:{from}"))
             .arg(to)
@@ -609,9 +619,14 @@ mod tests {
         };
         let want = Some(root.path().join(crate::util::PODMAN_TMP));
         let run = super::RunRequest { image: "ghcr.io/astral-sh/uv".into(), ..Default::default() };
-        assert_eq!(tmpdir(&rt.run_command(&run)), want);
-        assert_eq!(tmpdir(&rt.exec_command(&super::ExecRequest::new("c", &["x"]))), want);
-        assert_eq!(tmpdir(&rt.command()), want);
+        assert_eq!(tmpdir(&rt.run_command(&run).unwrap()), want);
+        assert_eq!(tmpdir(&rt.exec_command(&super::ExecRequest::new("c", &["x"])).unwrap()), want);
+        assert_eq!(tmpdir(&rt.command().unwrap()), want);
+        let blocked = root.path().join("file");
+        std::fs::write(&blocked, "").unwrap();
+        let bad = super::Podman { scratch_root: blocked, ..rt };
+        assert!(bad.command().is_err());
+        assert_eq!(bad.exec(&super::ExecRequest::new("c", &["x"])).rc, 127);
     }
 
     /// A stand-in for `podman exec` that outlives a deadline already 200 ms away.

@@ -513,8 +513,11 @@ fn cut_off_for_this_thread(set_limit: Option<SetLimit>) -> CutOff {
         |n| {
             use crate::runtime::ContainerRuntime;
             let declared = std::env::var(crate::worktree::SCRATCH_ROOT_KEY).unwrap_or_default();
-            if let Ok(scratch_root) = crate::worktree::scratch_root(&declared) {
-                crate::runtime::Podman { exe: Default::default(), harness: Default::default(), scratch_root }.purge(n)
+            match crate::worktree::scratch_root(&declared) {
+                Ok(scratch_root) => {
+                    crate::runtime::Podman { exe: Default::default(), harness: Default::default(), scratch_root }.purge(n)
+                }
+                Err(e) => eprintln!("testenv: cannot purge {n}: {e}"),
             }
         },
         || crate::telemetry::push_over_cap(&crate::telemetry::sink(), "self"),

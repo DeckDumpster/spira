@@ -1241,9 +1241,9 @@ fn linked_git_common_dir_follows_the_dot_git_file_to_the_common_dir() {
     let wt = d.join("wt");
     std::fs::create_dir_all(&wt).unwrap();
     std::fs::write(wt.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();
-    assert_eq!(RealHost::default().linked_git_common_dir(&wt), Some(std::fs::canonicalize(&common).unwrap()));
+    assert_eq!(RealHost { scratch_root: PathBuf::new() }.linked_git_common_dir(&wt), Some(std::fs::canonicalize(&common).unwrap()));
     std::fs::create_dir_all(d.join("clone").join(".git")).unwrap();
-    assert_eq!(RealHost::default().linked_git_common_dir(&d.join("clone")), None);
+    assert_eq!(RealHost { scratch_root: PathBuf::new() }.linked_git_common_dir(&d.join("clone")), None);
 }
 
 #[test_id(tw8r3rd)]
@@ -1672,7 +1672,7 @@ fn symlinked_targets_finds_a_real_symlinked_build_dir_and_collapses_a_shared_roo
     // file testenv's own build leaves) must never be reported as something to mount.
     std::fs::write(target.join("CACHEDIR.TAG"), "Signature: 8a477f597d").unwrap();
 
-    let got = RealHost::default().symlinked_targets(&target);
+    let got = RealHost { scratch_root: PathBuf::new() }.symlinked_targets(&target);
     assert_eq!(
         got,
         vec![std::fs::canonicalize(&root).unwrap()],
@@ -1686,14 +1686,14 @@ fn symlinked_targets_is_empty_for_an_ordinary_non_symlinked_target_dir() {
     let d = testkit::TempDir::new("testenv-symlinked-targets-plain");
     let target = d.join("checkout").join("target");
     std::fs::create_dir_all(target.join("debug")).unwrap();
-    assert_eq!(RealHost::default().symlinked_targets(&target), Vec::<PathBuf>::new());
+    assert_eq!(RealHost { scratch_root: PathBuf::new() }.symlinked_targets(&target), Vec::<PathBuf>::new());
 }
 
 #[test_id(t9dmwyw)]
 #[test]
 fn symlinked_targets_is_empty_for_a_target_dir_that_does_not_exist() {
     assert_eq!(
-        RealHost::default().symlinked_targets(Path::new("nonexistent/target")),
+        RealHost { scratch_root: PathBuf::new() }.symlinked_targets(Path::new("nonexistent/target")),
         Vec::<PathBuf>::new()
     );
 }
@@ -1708,14 +1708,14 @@ fn real_copy_file_follows_a_symlinked_source_and_refuses_a_dangling_one() {
     std::fs::write(root.join("store/spira-config"), b"binary").unwrap();
     std::os::unix::fs::symlink("../store/spira-config", root.join("bin/spira-config")).unwrap();
     let dest = root.join("ctx/testenv/.stage");
-    assert_eq!(RealHost::default().copy_file(&root.join("bin/spira-config"), &dest), Ok(()));
+    assert_eq!(RealHost { scratch_root: PathBuf::new() }.copy_file(&root.join("bin/spira-config"), &dest), Ok(()));
     assert_eq!(std::fs::read(&dest).unwrap(), b"binary");
     assert!(!dest.symlink_metadata().unwrap().file_type().is_symlink());
     // a stale read-only file at the destination is replaced, not a reason to refuse
     std::fs::set_permissions(&dest, std::os::unix::fs::PermissionsExt::from_mode(0o444)).unwrap();
-    assert_eq!(RealHost::default().copy_file(&root.join("bin/spira-config"), &dest), Ok(()));
+    assert_eq!(RealHost { scratch_root: PathBuf::new() }.copy_file(&root.join("bin/spira-config"), &dest), Ok(()));
     std::os::unix::fs::symlink("../store/absent", root.join("bin/dangling")).unwrap();
-    assert!(RealHost::default().copy_file(&root.join("bin/dangling"), &dest).is_err());
+    assert!(RealHost { scratch_root: PathBuf::new() }.copy_file(&root.join("bin/dangling"), &dest).is_err());
 }
 
 #[test_id(tgb0brv)]
