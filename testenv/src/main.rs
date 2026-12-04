@@ -295,9 +295,17 @@ fn real_main() -> ExitCode {
         }
     };
     if let Some(cli::Invocation::Run(run_args)) = &inv {
-        if testenv::scope::wanted(true, settings.run_scope, testenv::scope::confined()) {
-            let bound = testenv::scope::initial_bound(settings.suite_cap, settings.gate_cap, settings.load_wait, settings.slot_wait, run_args.deadline);
-            eprintln!("batch: cannot start in its own scope, running without one: {}", testenv::scope::confine(&args, bound));
+        let bound = testenv::scope::initial_bound(settings.suite_cap, settings.gate_cap, settings.load_wait, settings.slot_wait, run_args.deadline);
+        match testenv::scope::start(true, settings.run_scope, testenv::scope::confined(), bound, &env) {
+            testenv::scope::Start::NoScope => {}
+            testenv::scope::Start::Reexec(bound) => {
+                eprintln!("batch: cannot start in its own scope, running without one: {}", testenv::scope::confine(&args, bound));
+            }
+            testenv::scope::Start::Refuse(why) => {
+                eprintln!("{why}");
+                println!("VERDICT FAULT rc=2 ran=0 reason=no-user-bus");
+                return ExitCode::from(2);
+            }
         }
     }
     let registry = spira_config::repos::Registry::from_env(
