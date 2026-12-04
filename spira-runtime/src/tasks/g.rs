@@ -211,6 +211,7 @@ pub mod cockpit {
         }
         all.sort();
         all.dedup();
+        all.retain(|p| p != &s.world.run_dir.join(crate::tasks::a::COCKPIT_ENV));
         all
     }
 
@@ -1060,6 +1061,7 @@ mod tests {
             if probes.iter().any(|(n, _)| cockpit::registry_name(n) == cockpit::view::FAST) {
                 want.extend(cockpit::view::fast_paths(&w.s));
             }
+            want.retain(|p| p != &w.run.join("cockpit.env"));
             want.sort();
             want.dedup();
             let got = (row(name).files)(&w.s);
@@ -1069,7 +1071,7 @@ mod tests {
         let run = &w.run;
         let declared = |name: &str, file: PathBuf| assert!((row(name).files)(&w.s).contains(&file), "{name} does not declare {} in {:?}", file.display(), (row(name).files)(&w.s));
         declared(cockpit_tier_5s::NAME, run.join("world.halted"));
-        declared(cockpit_tier_5s::NAME, run.join("cockpit.env"));
+        assert!(!(row(cockpit_tier_5s::NAME).files)(&w.s).contains(&run.join("cockpit.env")), "the 5 s tier would wake on its own publish");
         declared(cockpit_tier_60s::NAME, run.join("strands.json"));
         declared(cockpit_tier_600s::NAME, run.join("reap.log"));
         declared(cockpit_tier_600s::NAME, run.join("gate-worker"));

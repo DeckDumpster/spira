@@ -317,6 +317,24 @@ mod document {
         std::fs::remove_dir_all(&r.run).unwrap();
     }
 
+    #[test_id(twhkgl2)]
+    #[test]
+    fn a_cockpit_env_change_from_another_tier_reaches_the_view_on_the_next_run() {
+        let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+        let r = rig("cockpit-document-env-change");
+        const T: u64 = 1_800_000_000;
+        let at = |secs: u64| spira_config::vtime::with_now_for_test(T + secs, || pass(&r.fx));
+        at(0);
+        let before = read(&r.view);
+        assert_ne!(before.inflight.seg, "\u{2699} 3 dwarves");
+        std::fs::write(r.run.join("cockpit.env"), "SP_INFLIGHT_SEG='\u{2699} 3 dwarves'\nSP_RATELIM_7D_PCT='42'\n").unwrap();
+        at(5);
+        let after = read(&r.view);
+        assert_eq!(after.inflight.seg, "\u{2699} 3 dwarves");
+        assert_eq!(after.week.pct, Some(42));
+        std::fs::remove_dir_all(&r.run).unwrap();
+    }
+
     #[test_id(t7eqvxp)]
     #[test]
     fn a_publish_with_no_runtime_directory_refuses_by_name_before_it_writes_anything() {

@@ -146,6 +146,12 @@ impl Churn {
     }
 }
 
+impl Churn {
+    fn cockpit_env() -> Churn {
+        Churn { files: vec![(fixture().world.run_dir.join("cockpit.env"), 5_000, 0)], writes: 0 }
+    }
+}
+
 impl World {
     fn feed_churn(&mut self) {
         let now = self.clock.now_ms();
@@ -515,4 +521,19 @@ fn an_idle_hour_of_watchdog_and_reconciler_rewrites_starts_no_file_run_and_world
     w.run_feeding_the_store(60_000);
     let once: Vec<u64> = rows.iter().map(|t| w.causes(60_000).get(&(t.to_string(), "file")).copied().unwrap_or(0)).collect();
     assert_eq!(once, [1; 5], "world.halted starts each of {rows:?} once");
+}
+
+#[test_id(tjd6zf2)]
+#[test]
+fn an_idle_hour_of_cockpit_env_rewrites_starts_no_file_run_of_a_row_that_does_not_decide_from_it() {
+    let mut w = World::boot(&[]);
+    w.run_feeding_the_store(SETTLE_MS);
+    w.churn = Some(Churn::cockpit_env());
+    w.run_feeding_the_store(HOUR_MS);
+
+    let rows = ["sentinel-pass", "sentinel-call", "batcher.local", "queue.step", "publish", "cockpit-tier-5s"];
+    let file_runs = |task: &str| w.causes(HOUR_MS).get(&(task.to_string(), "file")).copied().unwrap_or(0);
+    let woken: Vec<String> = rows.iter().filter(|t| file_runs(t) > 0).map(|t| format!("{t} file x{}", file_runs(t))).collect();
+    assert_eq!(woken, Vec::<String>::new(), "a cockpit.env rewrite started a run");
+    assert!(w.churn.as_ref().unwrap().writes >= 700, "the hour is seen to rewrite the file");
 }
