@@ -200,7 +200,9 @@ pub fn watched_paths(names: &[&str]) -> Vec<PathBuf> {
 
 /// How long the answer of `name` stands with its inputs unmoved.
 pub fn max_age(name: &str) -> i64 {
-    if matches!(name, "tsd" | "now" | "slots") {
+    if name == "core_detail" {
+        core_detail_cadence().unwrap_or(MAX_HOLD_SECS)
+    } else if matches!(name, "tsd" | "now" | "slots") {
         UNSURE_HOLD_SECS
     } else {
         MAX_HOLD_SECS
@@ -211,6 +213,16 @@ pub fn max_age(name: &str) -> i64 {
 /// least of [`stands_until`] and [`max_age`] on from `at`.
 pub fn read_again_at(name: &str, kv: &Kv, at: i64) -> i64 {
     stands_until(name, kv, at).min(at + max_age(name))
+}
+
+/// The token totals read transcripts no key watches; they are read again once per cadence.
+fn core_detail_cadence() -> Option<i64> {
+    spira_config::process::cfg_parse::<i64>("SPIRA_RUNTIME_COCKPIT_TIER_600S_SECS").ok().filter(|c| *c > 0)
+}
+
+fn core_detail_inputs(i: &mut Inputs, run: &Path, cadence: i64, now: i64) {
+    i.file(&run.join("dwarf-ledger.log"));
+    i.value(now.div_euclid(cadence));
 }
 
 fn gather(name: &str, i: &mut Inputs) -> Option<()> {
@@ -291,12 +303,7 @@ fn gather(name: &str, i: &mut Inputs) -> Option<()> {
             i.tree(&install::unit_drift::default_unit_dir(), 2);
             i.value(spira_config::git_refs::worktree_digest(&super::drift_checkout()?));
         }
-        "core_detail" => {
-            i.file(&run.join("dwarf-ledger.log"));
-            if let Ok(source) = super::tokens::Source::from_config() {
-                i.tree(&source.projects, 4);
-            }
-        }
+        "core_detail" => core_detail_inputs(i, &run, core_detail_cadence()?, crate::io::now()),
         "sops" => i.file(&super::sop_ledger(&run)),
         "statute" => i.refs(Path::new(&cfg.wiki)),
         "unsent" => {
@@ -415,6 +422,40 @@ mod tests {
         std::fs::remove_file(dir.path().join("sub/b")).unwrap();
         std::fs::remove_file(dir.path().join("sub/a")).unwrap();
         assert_ne!(key(), added);
+    }
+
+    #[test_id(t7cx2ku)]
+    #[test]
+    fn the_core_detail_key_names_no_transcript_path_and_moves_once_per_cadence_bucket() {
+        let run = testkit::TempDir::new("inputs-core-detail");
+        let projects = testkit::TempDir::new("inputs-projects");
+        let transcript = projects.path().join("p/q/t.jsonl");
+        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        std::fs::write(&transcript, "1\n").unwrap();
+        let key = |now: i64| {
+            let mut i = Inputs(DefaultHasher::new(), None);
+            core_detail_inputs(&mut i, run.path(), 600, now);
+            i.key(1)
+        };
+        let before = key(1_200);
+        std::fs::write(&transcript, "1\n2\n").unwrap();
+        assert_eq!(key(1_200), before);
+        assert_eq!(key(1_799), before);
+        assert_ne!(key(1_800), before);
+        let mut rec = Inputs(DefaultHasher::new(), Some(vec![]));
+        core_detail_inputs(&mut rec, run.path(), 600, 1_200);
+        assert!(rec.into_paths().iter().all(|p| !p.starts_with(projects.path())));
+    }
+
+    #[test_id(ts87mo9)]
+    #[test]
+    fn the_core_detail_answer_is_read_again_no_later_than_the_cadence_after_it_was_read() {
+        let dir = testkit::TempDir::new("inputs-cadence");
+        let toml = spira_config::process::fixture_toml(dir.path(), &[("SPIRA_RUNTIME_COCKPIT_TIER_600S_SECS", "90")]);
+        let home = spira_config::resolve::locate_home_for_process().unwrap();
+        let _env = testkit::env(&[("SPIRA_TOML", toml.to_str()), ("SPIRA_HOME", home.to_str())]);
+        let again = spira_config::process::with_fresh(|| read_again_at("core_detail", &kv(&[]), 100)).unwrap();
+        assert_eq!(again, 190);
     }
 
     #[test_id(tog63h8)]
