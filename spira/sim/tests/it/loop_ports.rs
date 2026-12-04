@@ -98,16 +98,12 @@ fn long_gate_interleaving_a_verdict_after_the_landing_leaves_the_bead_landed() {
     assert_no_process(&r);
 }
 
-/// Replaces `conflicting-siblings` (sp-2adk7): two siblings change the same file, the
-/// higher-priority one (priority 0) filed alongside a priority-3 one. Both are sifted before the
-/// cut (the `rounds` lane is stopped until then), so one cut sees both: the round takes the
-/// priority-0 sibling and the other conflicts with it. The priority-0 sibling lands first; the
-/// loser, now stale on the moved base, is returned to its dwarf (REWORK, `loser_was_returned`),
-/// is claimed again, resubmits a tip built on the new base and lands after the winner
-/// (`priority_won_the_conflict`).
-#[test_id(tqottpq)]
+/// Replaces `conflicting-siblings` (sp-2adk7): two siblings change the same file. The cut
+/// resolves the mechanical conflict into the round, so both land in the one round and neither
+/// is returned to its dwarf.
+#[test_id(t0329yg)]
 #[test]
-fn conflicting_siblings_priority_wins_the_conflict_and_the_loser_is_returned_and_lands_after() {
+fn conflicting_siblings_are_resolved_into_one_round_and_both_land_without_rework() {
     let winner = Bead { priority: 0, file: "shared".into(), ..Bead::new("sp-cs02", 30_000) };
     let loser = Bead { priority: 3, file: "shared".into(), ..Bead::new("sp-cs01", 30_000) };
     let script = Script { beads: vec![loser, winner], max_concurrent: 2, stopped_until: 15 * MIN, verdicts: vec![], until: 70 * MIN, ..Script::default() };
@@ -115,13 +111,12 @@ fn conflicting_siblings_priority_wins_the_conflict_and_the_loser_is_returned_and
     show("conflicting-siblings", &r);
     assert!(r.refused.is_empty(), "the store refused nothing: {:?}", r.refused);
     let first = r.lands.first().unwrap_or_else(|| panic!("a round landed: {}", r.dump()));
-    assert_eq!(first.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["sp-cs02"], "the first round landed the priority-0 sibling alone: {}", r.dump());
-    let loser = r.lifecycle_of("sp-cs01");
-    assert!(loser.iter().any(|s| s == "REWORK"), "the loser was returned (loser_was_returned): {}", r.dump());
-    let (w, l) = (r.landed_at("sp-cs02"), r.landed_at("sp-cs01"));
-    assert!(w.is_some() && l.is_some() && w < l, "priority won the conflict: the winner landed at {w:?}, before the loser at {l:?}: {}", r.dump());
-    let last = r.submitted["sp-cs01"].last().cloned();
-    assert_eq!(r.rows["sp-cs01"].tip, last, "the loser landed its reworked tip");
+    let mut ids: Vec<&str> = first.iter().map(|(id, _)| id.as_str()).collect();
+    ids.sort();
+    assert_eq!(ids, ["sp-cs01", "sp-cs02"], "the first round landed both siblings: {}", r.dump());
+    for id in ["sp-cs01", "sp-cs02"] {
+        assert!(!r.lifecycle_of(id).iter().any(|s| s == "REWORK"), "{id} was never returned: {}", r.dump());
+    }
     assert_no_process(&r);
 }
 
