@@ -371,6 +371,8 @@ pub struct Carry {
     pub room_at_ms: Option<u64>,
     /// Each bound class as the last pass left it, for `scheduler bound`; `None` before the first pass.
     pub bound: Option<Vec<plan::Bound>>,
+    /// The overload holds still standing after the last pass, for `scheduler holds`.
+    pub holds: Vec<Hold>,
     /// The limit that bound task work on the last pass.
     pub task_limit: Option<plan::TaskLimit>,
     /// Each rune that ended the last pass with ready work and no call, with why; `None` before the first pass.
@@ -503,6 +505,7 @@ pub fn decide(carry: &Carry, snap: &Snapshot) -> (Carry, Vec<Act>) {
     next.room_since_ms = if p.task_room == Some(0) { None } else { carry.room_since_ms.or(Some(snap.now_ms)) };
     next.room_at_ms = Some(snap.now_ms);
     next.bound = Some(p.bound.clone());
+    next.holds = hold_verdict(snap).1;
     next.task_limit = p.task_limit.clone();
     next.uncalled = Some(p.uncalled.clone());
     next.reading = snap.read_at.clone().map(|at| Reading { at, ready_by_rune: snap.ready_by_rune.clone(), urgent: snap.urgent.clone(), express_ready: snap.express_ready });
@@ -565,7 +568,7 @@ impl SentinelCall {
     }
 }
 
-const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("state"), runtime::rows::Part::Field("refusal"), runtime::rows::Part::Field("room_since_ms"), runtime::rows::Part::Field("bound"), runtime::rows::Part::Field("task_limit"), runtime::rows::Part::Field("reading"), runtime::rows::Part::Field("last_start"), runtime::rows::Part::Map { name: "in_flight", drop: &[] }, runtime::rows::Part::Map { name: "uncalled", drop: &[] }];
+const ROW_PARTS: &[runtime::rows::Part] = &[runtime::rows::Part::Field("state"), runtime::rows::Part::Field("refusal"), runtime::rows::Part::Field("room_since_ms"), runtime::rows::Part::Field("bound"), runtime::rows::Part::Field("holds"), runtime::rows::Part::Field("task_limit"), runtime::rows::Part::Field("reading"), runtime::rows::Part::Field("last_start"), runtime::rows::Part::Map { name: "in_flight", drop: &[] }, runtime::rows::Part::Map { name: "uncalled", drop: &[] }];
 
 impl Handler for SentinelCall {
     fn interests(&self) -> &[EventKindTag] {

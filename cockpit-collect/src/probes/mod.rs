@@ -948,7 +948,37 @@ mod stamp_tests {
 
 #[cfg(test)]
 mod bound_tests {
-    use super::bound_records;
+    use super::{bound_records, free_slots, held_and_free};
+
+    fn value<'a>(kv: &'a [(String, String)], key: &str) -> &'a str {
+        kv.iter().find(|(k, _)| k == key).map_or("<absent>", |(_, v)| v.as_str())
+    }
+
+    
+    #[test_id(tsno5vj)]
+    #[test]
+    fn a_scheduler_answer_with_one_hold_yields_the_held_keys_and_one_slot_less_free() {
+        let one = r#"[{"id":"h1","placed_by":"ryan","placed_at_ms":1764847080000,"bead":"sp-slain","release":"pressure_clear"}]"#;
+        let kv = held_and_free("3", "5", Ok(one.into()));
+        assert_eq!(value(&kv, "SP_SLOTS_FREE"), "1");
+        assert_eq!(value(&kv, "SP_SLOTS_HELD"), "1");
+        assert_eq!(value(&kv, "SP_SLOTS_HELD_SINCE"), "1764847080");
+        assert_eq!(value(&kv, "SP_SLOTS_HELD_BEADS"), "sp-slain");
+        let none = held_and_free("3", "5", Ok("[]".into()));
+        assert_eq!((value(&none, "SP_SLOTS_FREE"), value(&none, "SP_SLOTS_HELD")), ("2", "0"));
+        assert_eq!(free_slots("3", "5", "?"), "?");
+    }
+
+    
+    #[test_id(tr4jxk4)]
+    #[test]
+    fn an_unreadable_hold_answer_yields_question_marks_and_an_unknown_free() {
+        for reply in [Err("the scheduler is not answering".to_string()), Ok("not json".to_string()), Ok(r#"[{"id":"x"}]"#.to_string())] {
+            let kv = held_and_free("3", "5", reply);
+            assert_eq!(value(&kv, "SP_SLOTS_HELD"), "?");
+            assert_eq!(value(&kv, "SP_SLOTS_FREE"), "?");
+        }
+    }
 
     #[test_id(trihsxo)]
     #[test]
@@ -962,9 +992,46 @@ mod bound_tests {
     }
 }
 
-fn scheduler_bound() -> Result<String, String> {
+fn scheduler_ask(what: &str) -> Result<String, String> {
     let sock = spira_config::process::cfg("SPIRA_RUNTIME_SOCKET")?;
-    spira_config::scheduler_link::call(std::path::Path::new(sock.trim()), &["scheduler", "bound"])
+    spira_config::scheduler_link::call(std::path::Path::new(sock.trim()), &["scheduler", what])
+}
+
+/// The standing overload holds as `(count, oldest placed-at in epoch seconds, slain beads)`; `None` when the scheduler did not say.
+fn hold_summary(reply: Result<String, String>) -> Option<(usize, Option<u64>, Vec<String>)> {
+    let holds: Vec<spira_config::holds::Hold> = serde_json::from_str(&reply.ok()?).ok()?;
+    Some((holds.len(), holds.iter().map(|h| h.placed_at_ms / 1000).min(), holds.into_iter().map(|h| h.bead).collect()))
+}
+
+/// `SP_SLOTS_HELD*` for the holds the scheduler reported; `?` when it did not.
+fn hold_keys(reply: Result<String, String>) -> Kv {
+    let mut out = Kv::new();
+    let (held, since, beads) = match hold_summary(reply) {
+        Some((n, since, beads)) => (n.to_string(), since.map(|t| t.to_string()).unwrap_or_default(), beads.join(" ")),
+        None => ("?".to_string(), String::new(), String::new()),
+    };
+    push(&mut out, "SP_SLOTS_HELD", held);
+    push(&mut out, "SP_SLOTS_HELD_SINCE", since);
+    push(&mut out, "SP_SLOTS_HELD_BEADS", beads);
+    out
+}
+
+/// `SP_SLOTS_FREE` with the held slots left out, and the `SP_SLOTS_HELD*` keys it was computed from.
+fn held_and_free(live: &str, ceiling: &str, holds_reply: Result<String, String>) -> Kv {
+    let mut out = Kv::new();
+    let holds = hold_keys(holds_reply);
+    let held = holds.iter().find(|(k, _)| k == "SP_SLOTS_HELD").map(|(_, v)| v.as_str()).unwrap_or("?");
+    push(&mut out, "SP_SLOTS_FREE", free_slots(live, ceiling, held));
+    out.extend(holds);
+    out
+}
+
+/// Ceiling less live less held; `?` when any of the three is unread, never a reassuring count.
+fn free_slots(live: &str, ceiling: &str, held: &str) -> String {
+    match (live.trim().parse::<i64>(), ceiling.trim().parse::<i64>(), held.trim().parse::<i64>()) {
+        (Ok(l), Ok(c), Ok(h)) => (c - l - h).max(0).to_string(),
+        _ => "?".to_string(),
+    }
 }
 
 /// `class held limit waiting over` records joined by `;`; `?` when the scheduler did not answer.
@@ -992,13 +1059,8 @@ pub fn slots_keys(cfg: &Cfg) -> Kv {
     push(&mut out, "SP_SLOTS_WAITS", pending.first().map(|(_, p)| p.waits.clone()).unwrap_or_default());
     push(&mut out, "SP_SLOTS_DIRECTED", strand::probe::dwarves_live_directed(&strand_cfg()).map(|n| n.to_string()).unwrap_or_else(|_| "?".to_string()));
 
-    // A failed read must never resolve to a reassuring free count.
-    let free = match (live.trim().parse::<i64>(), ceiling.trim().parse::<i64>()) {
-        (Ok(l), Ok(c)) => (c - l).max(0).to_string(),
-        _ => "?".to_string(),
-    };
-    push(&mut out, "SP_SLOTS_FREE", free);
-    push(&mut out, "SP_BOUND", bound_records(scheduler_bound()));
+    out.extend(held_and_free(&live, &ceiling, scheduler_ask("holds")));
+    push(&mut out, "SP_BOUND", bound_records(scheduler_ask("bound")));
 
     let run = io::run_dir();
     let cap_now = io::now();

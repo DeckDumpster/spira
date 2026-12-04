@@ -29,8 +29,16 @@ pub fn slots_line(snap: &Snapshot) -> String {
         Some("0") | Some("") | None => String::new(),
         Some(d) => format!("  {DIM}({d} directed){RST}"),
     };
+    let held = match snap.get("SP_SLOTS_HELD").map(|h| h.trim()) {
+        Some("0") | Some("") | None => String::new(),
+        Some("?") => format!("  {WARN}(holds unreadable){RST}"),
+        Some(n) => {
+            let since = snap.get("SP_SLOTS_HELD_SINCE").and_then(|t| t.trim().parse::<i64>().ok()).map(|t| format!(" since {}", ctx_meter::fmt::local_hhmm(t))).unwrap_or_default();
+            format!("  {WARN}({n} held by an overload slay{since}){RST}")
+        }
+    };
     format!(
-        " {DIM}SLOTS{RST}   {B}{}/{}{RST}  {col}{free} free{RST}{pending}{unconfirmed}{directed}",
+        " {DIM}SLOTS{RST}   {B}{}/{}{RST}  {col}{free} free{RST}{held}{pending}{unconfirmed}{directed}",
         snap.q("SP_SLOTS_LIVE"),
         snap.q("SP_SLOTS_CEILING"),
     )
@@ -104,4 +112,39 @@ pub fn dwarf_row(snap: &Snapshot, i: usize, working: &[(String, String)]) -> Dwa
 pub fn dwarf_rows(snap: &Snapshot, working: &[(String, String)]) -> Vec<DwarfRow> {
     let n: usize = snap.get("SP_DWARF_N").and_then(|v| v.parse().ok()).unwrap_or(0);
     (0..n).map(|i| dwarf_row(snap, i, working)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BASE: &str = "SP_SLOTS_LIVE='4'\nSP_SLOTS_CEILING='5'\n";
+
+    
+    #[test_id(tfkhvcf)]
+    #[test]
+    fn a_standing_hold_shows_its_count_and_oldest_time_beside_a_free_that_leaves_it_out() {
+        let line = slots_line(&Snapshot::parse(&format!("{BASE}SP_SLOTS_FREE='0'\nSP_SLOTS_HELD='1'\nSP_SLOTS_HELD_SINCE='1764847080'\n")));
+        let at = ctx_meter::fmt::local_hhmm(1764847080);
+        assert!(line.contains(&format!("(1 held by an overload slay since {at})")), "{line}");
+        assert!(at.ends_with(":18"), "1764847080 is 11:18 UTC; {at}");
+        assert!(line.contains("0 free"), "{line}");
+        assert!(line.contains(WARN), "{line}");
+    }
+
+    
+    #[test_id(tvp8peh)]
+    #[test]
+    fn with_no_hold_standing_the_line_reads_as_before() {
+        let plain = slots_line(&Snapshot::parse(&format!("{BASE}SP_SLOTS_FREE='1'\n")));
+        assert_eq!(slots_line(&Snapshot::parse(&format!("{BASE}SP_SLOTS_FREE='1'\nSP_SLOTS_HELD='0'\nSP_SLOTS_HELD_SINCE=''\n"))), plain);
+        assert!(!plain.contains("held"), "{plain}");
+    }
+
+    #[test_id(t21cnl3)]
+    #[test]
+    fn an_unreadable_hold_count_says_so_instead_of_showing_no_hold() {
+        let line = slots_line(&Snapshot::parse(&format!("{BASE}SP_SLOTS_FREE='?'\nSP_SLOTS_HELD='?'\n")));
+        assert!(line.contains("(holds unreadable)"), "{line}");
+    }
 }

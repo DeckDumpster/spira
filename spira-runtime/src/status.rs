@@ -126,6 +126,11 @@ impl Control {
                 let bound = self.call_carry()?.bound.ok_or_else(|| RuntimeError::new(NO_PASS))?;
                 serde_json::to_string(&bound).map_err(|e| RuntimeError::new(e.to_string()))
             }
+            ["scheduler", "holds"] => {
+                let carry = self.call_carry()?;
+                carry.bound.as_ref().ok_or_else(|| RuntimeError::new(NO_PASS))?;
+                serde_json::to_string(&carry.holds).map_err(|e| RuntimeError::new(e.to_string()))
+            }
             ["scheduler", "uncalled"] => {
                 let uncalled = self.call_carry()?.uncalled.ok_or_else(|| RuntimeError::new(NO_PASS))?;
                 serde_json::to_string(&uncalled).map_err(|e| RuntimeError::new(e.to_string()))
@@ -137,7 +142,7 @@ impl Control {
             }
             ["scheduler", "halt", reason @ ..] => self.gate(SCHEDULER_HALTED, &reason.join(" ")),
             ["scheduler", "resume"] => self.gate(SCHEDULER_RESUMED, ""),
-            _ => Err(RuntimeError::refused(format!("unknown request {argv:?} (scheduler status|halt [reason]|resume|firings <secs>|repin <key>|running <key>|bound|uncalled|state <task>|tasks <name>…)"))),
+            _ => Err(RuntimeError::refused(format!("unknown request {argv:?} (scheduler status|halt [reason]|resume|firings <secs>|repin <key>|running <key>|bound|holds|uncalled|state <task>|tasks <name>…)"))),
         }
     }
 
