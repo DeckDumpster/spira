@@ -11,7 +11,6 @@ use crate::io::{self, Env, OpenBatch, Repo};
 
 struct Live<'a> {
     env: &'a Env,
-    repo: &'a Repo,
     sifted: BTreeMap<String, String>,
 }
 
@@ -37,9 +36,6 @@ impl Acts for Live<'_> {
             return Ok(());
         }
         io::lc_sifted(self.env, id, tip)
-    }
-    fn rebase(&mut self, id: &str, _tip: &str) -> i32 {
-        io::rebase_stale(self.env, &self.repo.name, id)
     }
     fn tell(&mut self, msg: &str) {
         println!("batcher: {msg}");
@@ -101,7 +97,6 @@ pub fn sift_repo(
         .unwrap_or_default();
     let mut live = Live {
         env,
-        repo,
         sifted: io::sifted_tips(env)?,
     };
     let out = sift::screen(

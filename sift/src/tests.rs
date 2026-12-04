@@ -52,7 +52,6 @@ struct Mem {
     verdicts: RefCell<BTreeMap<(String, String), Verdict>>,
     counts: RefCell<BTreeMap<String, u32>>,
     reported: RefCell<Vec<(String, String)>>,
-    rebased: RefCell<Vec<(String, String, String)>>,
 }
 
 impl Store for Mem {
@@ -75,12 +74,6 @@ impl Store for Mem {
         *n += 1;
         Ok(*n)
     }
-    fn first_rebase_attempt(&self, id: &str, tip: &str, base: &str) -> bool {
-        let k = (id.to_string(), tip.to_string(), base.to_string());
-        let seen = self.rebased.borrow().contains(&k);
-        self.rebased.borrow_mut().push(k);
-        !seen
-    }
     fn first_cap_report(&self, id: &str, tip: &str) -> bool {
         let k = (id.to_string(), tip.to_string());
         let seen = self.reported.borrow().contains(&k);
@@ -93,7 +86,6 @@ impl Store for Mem {
 struct Rec {
     log: Vec<String>,
     fail_note: bool,
-    rebase_code: Option<i32>,
 }
 
 impl Acts for Rec {
@@ -123,10 +115,6 @@ impl Acts for Rec {
     fn tell(&mut self, msg: &str) {
         self.log.push(format!("tell {msg}"));
     }
-    fn rebase(&mut self, id: &str, tip: &str) -> i32 {
-        self.log.push(format!("rebase {id} {tip}"));
-        self.rebase_code.unwrap_or(3)
-    }
 }
 
 fn c(id: &str) -> Candidate {
@@ -141,15 +129,16 @@ fn reds(r: &Rec) -> Vec<&String> {
     r.log.iter().filter(|l| l.starts_with("red ")).collect()
 }
 
-#[test_id(t2glybr)]
+#[test_id(txxa82d)]
 #[test]
-fn a_conflict_is_sent_back_as_no_rebase_and_a_clean_candidate_passes() {
-    let mut f = fake();
-    f.conflicts.insert("t-a".into(), vec!["x.rs".into()]);
+fn a_conflict_alone_passes_the_screen_calls_no_rebase_and_writes_no_gate_red() {
     let mut r = Rec::default();
-    let o = screen(&f, &Mem::default(), &mut r, &[c("a"), c("b")], &[]);
-    assert_eq!((o.pass.as_slice(), o.sent_back.as_slice()), (&["b".to_string()][..], &["a".to_string()][..]));
-    assert_eq!(reds(&r), ["red a t-a no-rebase"]);
+    let m = Mem::default();
+    let o = screen(&conflicted(), &m, &mut r, &[c("a"), c("b")], &[]);
+    assert_eq!((o.pass.as_slice(), o.sent_back.len()), (&["a".to_string(), "b".to_string()][..], 0));
+    assert!(reds(&r).is_empty() && !r.log.iter().any(|l| l.starts_with("note ")), "{:?}", r.log);
+    assert_eq!(passes(&r), ["pass a t-a", "pass b t-b"]);
+    assert_eq!(m.get("a", "t-a").unwrap().conflict, Some(vec!["x.rs".to_string()]), "the verdict keeps the conflict for the cut");
 }
 
 fn conflicted() -> Fake {
@@ -158,51 +147,11 @@ fn conflicted() -> Fake {
     f
 }
 
-#[test_id(tfo3jki)]
-#[test]
-fn a_conflict_rebased_mechanically_is_held_with_no_note_and_no_gate_red() {
-    let mut r = Rec { rebase_code: Some(0), ..Default::default() };
-    let o = screen(&conflicted(), &Mem::default(), &mut r, &[c("a")], &[]);
-    assert_eq!((o.held.as_slice(), o.sent_back.len(), o.pass.len()), (&["a".to_string()][..], 0, 0));
-    assert!(reds(&r).is_empty() && !r.log.iter().any(|l| l.starts_with("note ")));
-    assert!(r.log.contains(&"tell SIFT rebased a mechanically onto b1".to_string()));
-}
-
-#[test_id(t0mnohw)]
-#[test]
-fn a_conflict_rebase_stale_sent_back_gets_no_second_note() {
-    for code in [1, 2] {
-        let mut r = Rec { rebase_code: Some(code), ..Default::default() };
-        let o = screen(&conflicted(), &Mem::default(), &mut r, &[c("a")], &[]);
-        assert_eq!(o.sent_back, ["a"]);
-        assert!(reds(&r).is_empty() && !r.log.iter().any(|l| l.starts_with("note ")), "{:?}", r.log);
-    }
-}
-
-#[test_id(t3uubtb)]
-#[test]
-fn a_conflict_rebase_stale_did_not_attempt_goes_to_rework_as_before() {
-    let mut r = Rec { rebase_code: Some(3), ..Default::default() };
-    let o = screen(&conflicted(), &Mem::default(), &mut r, &[c("a")], &[]);
-    assert_eq!(o.sent_back, ["a"]);
-    assert_eq!(reds(&r), ["red a t-a no-rebase"]);
-}
-
-#[test_id(td0gquk)]
-#[test]
-fn rebase_is_attempted_once_per_id_tip_and_base() {
-    let m = Mem::default();
-    let mut r = Rec::default();
-    screen(&conflicted(), &m, &mut r, &[c("a")], &[]);
-    screen(&conflicted(), &m, &mut r, &[c("a")], &[]);
-    assert_eq!(r.log.iter().filter(|l| l.starts_with("rebase ")).count(), 1);
-}
-
 #[test_id(tzvvpqa)]
 #[test]
 fn the_evidence_note_is_written_before_the_gate_red() {
     let mut f = fake();
-    f.conflicts.insert("t-a".into(), vec!["x.rs".into()]);
+    f.target_gaps.insert("a".into(), "x.rs".into());
     let mut r = Rec::default();
     screen(&f, &Mem::default(), &mut r, &[c("a")], &[]);
     let note = r.log.iter().position(|l| l.starts_with("note a: ") && l.contains("x.rs")).unwrap();
@@ -214,7 +163,7 @@ fn the_evidence_note_is_written_before_the_gate_red() {
 #[test]
 fn the_send_back_fact_carries_the_note_and_follows_the_gate_red() {
     let mut f = fake();
-    f.conflicts.insert("t-a".into(), vec!["x.rs".into()]);
+    f.target_gaps.insert("a".into(), "x.rs".into());
     let mut r = Rec::default();
     screen(&f, &Mem::default(), &mut r, &[c("a")], &[]);
     let red = r.log.iter().position(|l| l.starts_with("red a")).unwrap();
@@ -226,7 +175,7 @@ fn the_send_back_fact_carries_the_note_and_follows_the_gate_red() {
 #[test]
 fn no_note_means_no_send_back_and_the_candidate_stays_out_of_the_cut() {
     let mut f = fake();
-    f.conflicts.insert("t-a".into(), vec!["x.rs".into()]);
+    f.target_gaps.insert("a".into(), "x.rs".into());
     let mut r = Rec { fail_note: true, ..Default::default() };
     let s = Mem::default();
     let o = screen(&f, &s, &mut r, &[c("a")], &[]);
@@ -325,19 +274,18 @@ fn after_three_send_backs_the_bead_is_excluded_and_the_concierge_told_once() {
     assert_eq!(r.log.iter().filter(|l| l.starts_with("tell SIFT REPEAT a")).count(), 1);
 }
 
-#[test_id(t20a5u2)]
+#[test_id(tyuc7o1)]
 #[test]
-fn a_conflict_past_the_cap_still_goes_to_rework_naming_the_files_and_is_not_counted() {
-    let mut f = fake();
-    f.conflicts.insert("t-a".into(), vec!["x.rs".into(), "y.rs".into()]);
+fn a_conflict_past_the_cap_still_passes_and_a_real_finding_is_still_capped() {
+    let mut f = conflicted();
+    f.target_gaps.insert("b".into(), "no verdict".into());
     let s = Mem::default();
     s.counts.borrow_mut().insert("a".into(), SEND_BACK_CAP);
+    s.counts.borrow_mut().insert("b".into(), SEND_BACK_CAP);
     let mut r = Rec::default();
-    let o = screen(&f, &s, &mut r, &[c("a")], &[]);
-    assert_eq!((o.sent_back, o.capped), (vec!["a".to_string()], vec![]));
-    assert_eq!(reds(&r), ["red a t-a no-rebase"]);
-    assert!(r.log.iter().any(|l| l.starts_with("note a:") && l.contains("x.rs, y.rs")));
-    assert_eq!(s.send_backs("a"), SEND_BACK_CAP);
+    let o = screen(&f, &s, &mut r, &[c("a"), c("b")], &[]);
+    assert_eq!((o.pass, o.capped, o.sent_back), (vec!["a".to_string()], vec!["b".to_string()], vec![]));
+    assert!(reds(&r).is_empty());
 }
 
 #[test_id(tsroews)]
@@ -366,16 +314,16 @@ fn a_screen_that_cannot_run_cuts_the_whole_pool_unfiltered_and_reports_it() {
 fn a_candidate_the_screen_errors_on_passes_unscreened_and_the_error_is_reported() {
     let mut f = fake();
     f.broken.push("t-a".into());
-    f.conflicts.insert("t-b".into(), vec!["y".into()]);
+    f.target_gaps.insert("b".into(), "y".into());
     let mut r = Rec::default();
     let o = screen(&f, &Mem::default(), &mut r, &[c("a"), c("b")], &[]);
     assert_eq!((o.pass, o.sent_back), (vec!["a".to_string()], vec!["b".to_string()]));
     assert!(o.errors[0].contains("a screening failed"));
 }
 
-#[test_id(tp9bxan)]
+#[test_id(t9hl62k)]
 #[test]
-fn the_fixture_round_excludes_the_conflict_supersedes_the_duplicate_and_cuts_the_clean_one() {
+fn the_fixture_round_cuts_the_conflict_supersedes_the_duplicate_and_cuts_the_clean_one() {
     let mut f = fake();
     f.conflicts.insert("t-conflict".into(), vec!["x.rs".into()]);
     f.patch.insert("t-dup".into(), "same".into());
@@ -384,8 +332,8 @@ fn the_fixture_round_excludes_the_conflict_supersedes_the_duplicate_and_cuts_the
     let mut r = Rec::default();
     let o = screen(&f, &Mem::default(), &mut r, &pool, &[]);
     let cut = filter(pool.to_vec(), |m| m.id.as_str(), &o);
-    assert_eq!(cut.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["alpha", "clean"]);
-    assert_eq!((o.sent_back, o.superseded), (vec!["conflict".to_string()], vec!["dup".to_string()]));
+    assert_eq!(cut.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["alpha", "clean", "conflict"]);
+    assert_eq!((o.sent_back, o.superseded), (vec![], vec!["dup".to_string()]));
 }
 
 #[test_id(tdsaj3v)]
@@ -406,7 +354,7 @@ fn passes(r: &Rec) -> Vec<&String> {
 #[test]
 fn a_clean_candidate_has_its_pass_recorded_at_its_tip_and_a_red_one_has_none() {
     let mut f = fake();
-    f.conflicts.insert("t-a".into(), vec!["x.rs".into()]);
+    f.target_gaps.insert("a".into(), "x.rs".into());
     let mut r = Rec::default();
     let o = screen(&f, &Mem::default(), &mut r, &[c("a"), c("b")], &[]);
     assert_eq!(passes(&r), ["pass b t-b"]);
@@ -629,25 +577,11 @@ fn an_identity_check_whose_git_diff_timed_out_holds_the_bead_and_never_sends_it_
     assert_eq!(reds(&r), ["red b t-b policy-violation"]);
 }
 
-#[test_id(t6fzjqz)]
+#[test_id(t3a3rhz)]
 #[test]
-fn a_conflict_goes_straight_to_rework_and_files_no_bead() {
-    let mut f = fake();
-    f.conflicts.insert("t-a".into(), vec!["x.rs".into()]);
+fn a_conflict_files_no_bead_and_writes_nothing_but_its_pass() {
     let mut r = Rec::default();
-    let o = screen(&f, &Mem::default(), &mut r, &[c("a"), c("b")], &[]);
-    assert_eq!((o.pass.as_slice(), o.sent_back.as_slice()), (&["b".to_string()][..], &["a".to_string()][..]));
-    assert_eq!(reds(&r), ["red a t-a no-rebase"]);
-    assert!(r.log.iter().all(|l| l.starts_with("rebase ") || l.starts_with("note ") || l.starts_with("red ") || l.starts_with("send-back ") || l.starts_with("pass ") || l.starts_with("tell ")), "{:?}", r.log);
+    screen(&conflicted(), &Mem::default(), &mut r, &[c("a")], &[]);
+    assert!(r.log.iter().all(|l| l.starts_with("pass ") || l.starts_with("tell ")), "{:?}", r.log);
 }
 
-#[test_id(trbzez2)]
-#[test]
-fn the_file_store_grants_a_rebase_attempt_once_per_id_tip_and_base() {
-    let dir = testkit::TempDir::new("sift-rebase-attempt");
-    let st = FileStore::new(dir.path().to_path_buf());
-    assert!(st.first_rebase_attempt("a", "t1", "b1"));
-    assert!(!st.first_rebase_attempt("a", "t1", "b1"));
-    assert!(st.first_rebase_attempt("a", "t1", "b2"));
-    assert!(st.first_rebase_attempt("a", "t2", "b1"));
-}
