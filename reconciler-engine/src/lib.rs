@@ -14,6 +14,7 @@ pub mod assemble;
 pub mod causal_map;
 pub mod clock;
 pub mod core;
+pub mod decision;
 pub mod effect;
 pub mod flow;
 pub mod goodput_pass;

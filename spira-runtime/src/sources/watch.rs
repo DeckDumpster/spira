@@ -18,16 +18,17 @@ use runtime::sources::on_pool;
 pub type Changes = Vec<(PathBuf, Vec<Heard>)>;
 
 /// One name heard in a watched directory. `dir` is true for a directory entry created, deleted or
-/// renamed; an empty `name` is the watched directory itself.
+/// renamed; an empty `name` is the watched directory itself. `gone` is true for a file deleted or renamed away.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Heard {
     pub name: String,
     pub dir: bool,
+    pub gone: bool,
 }
 
 impl Heard {
     pub fn file(name: impl Into<String>) -> Self {
-        Heard { name: name.into(), dir: false }
+        Heard { name: name.into(), dir: false, gone: false }
     }
 }
 
@@ -138,7 +139,8 @@ fn drain(fd: &mut inotify::Inotify, buf: &mut [u8], dirs: &BTreeMap<i32, PathBuf
             let name = ev.name.map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let entry_event = inotify::EventMask::CREATE | inotify::EventMask::DELETE | inotify::EventMask::MOVED_FROM | inotify::EventMask::MOVED_TO;
             let dir_entry = ev.mask.contains(inotify::EventMask::ISDIR) && ev.mask.intersects(entry_event);
-            by_dir.entry(dir.clone()).or_default().push(Heard { name, dir: dir_entry });
+            let gone = !dir_entry && ev.mask.intersects(inotify::EventMask::DELETE | inotify::EventMask::MOVED_FROM);
+            by_dir.entry(dir.clone()).or_default().push(Heard { name, dir: dir_entry, gone });
         }
         if !any {
             break;
@@ -299,7 +301,7 @@ mod tests {
         w.add_all(dir.path()).unwrap();
         std::fs::create_dir(dir.path().join("sub")).unwrap();
         let got = w.changed().await.unwrap();
-        assert_eq!(got, vec![(dir.path().to_path_buf(), vec![Heard { name: "sub".into(), dir: true }])]);
+        assert_eq!(got, vec![(dir.path().to_path_buf(), vec![Heard { name: "sub".into(), dir: true, gone: false }])]);
         std::fs::write(dir.path().join("f"), "x").unwrap();
         let got = w.changed().await.unwrap();
         assert!(got.iter().all(|(_, hs)| !hs.is_empty() && hs.iter().all(|h| h.name == "f" && !h.dir)), "{got:?}");

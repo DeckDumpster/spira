@@ -109,6 +109,7 @@ struct Outside {
     next_stranded_at: u64,
     next_ship_at: u64,
     revlog_files: u64,
+    arrived_at: Vec<u64>,
 }
 
 impl World {
@@ -199,6 +200,7 @@ impl World {
         if now >= o.next_ship_at {
             o.next_ship_at = now + SHIP_EVERY_MS;
             o.revlog_files += 1;
+            o.arrived_at.push(now);
             let queue = tasks::all().find(|t| t.name == lc_ship::NAME).map(|t| (t.files)(&fixture())).unwrap().into_iter().find(|p| p.ends_with("queue/revlog")).unwrap();
             let file = queue.join(format!("{:020}-{:020}", o.revlog_files, o.revlog_files)).to_string_lossy().into_owned();
             self.submit_files(2_000_000 + 2 * o.revlog_files, FileChanged { paths: vec![file.clone()], ..Default::default() });
@@ -424,7 +426,8 @@ fn an_idle_hour_of_host_rewrites_stranded_seen_rewrites_and_shipped_revlog_files
         let woken: Vec<String> = ["store", "file", "sweep"].iter().filter(|c| by(task, c) > 0).map(|c| format!("{task} {c} x{}", by(task, c))).collect();
         assert_eq!(woken, Vec::<String>::new(), "a rewrite that carried nothing new started a run");
     }
-    let shipped = w.outside.as_ref().unwrap().revlog_files;
+    let now = w.clock.now_ms();
+    let shipped = w.outside.as_ref().unwrap().arrived_at.iter().filter(|at| **at + HOUR_MS > now).count() as u64;
     assert!(shipped >= 100, "the hour is seen to ship revlog files: {shipped}");
     assert_eq!(by(lc_ship::NAME, "file"), shipped, "lc.ship runs once for each revlog file, not again when the file is shipped away");
 }

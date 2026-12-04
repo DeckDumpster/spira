@@ -2,9 +2,11 @@
 //! Each answer it applies becomes a memory-only event naming the keys that changed; applying runs
 //! on the offload pool, and no thread belongs to the source.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use reconciler_engine::decision::{decision_of, Decision};
 use runtime::host::Submit;
 use runtime::sources::{on_pool, Running, Source};
 use runtime::StoreChanged as Body;
@@ -17,6 +19,7 @@ use tokio::sync::mpsc;
 use crate::store::ChangeTable;
 
 pub const NAME: &str = "store.changed";
+const SECTIONS: &str = "telemetry/sections/";
 const TASK: &str = "store-watch";
 
 pub struct StoreChanged {
@@ -35,6 +38,35 @@ impl Source for StoreChanged {
     }
 }
 
+/// The sections the store holds, as the tasks last decided from them.
+type Held = Arc<Mutex<BTreeMap<String, Decision>>>;
+
+/// What an answer's section writes decide: the keys every write of which carried nothing new, and what each key then holds.
+#[derive(Default)]
+struct Judged {
+    unmoved: Vec<String>,
+    held: BTreeMap<String, Option<Decision>>,
+}
+
+fn judge(answer: &str, held: &BTreeMap<String, Decision>) -> Judged {
+    let Ok(watch) = serde_json::from_str::<serde_json::Value>(answer) else { return Judged::default() };
+    let mut out = Judged::default();
+    let mut moved: BTreeMap<String, bool> = BTreeMap::new();
+    for e in watch["events"].as_array().into_iter().flatten() {
+        let Some(key) = e["key"].as_str().filter(|k| k.starts_with(SECTIONS)) else { continue };
+        let now = e.get("value").filter(|v| !v.is_null()).and_then(|v| decision_of(&v["data"]));
+        let before = out.held.get(key).cloned().unwrap_or_else(|| held.get(key).cloned());
+        let this = match (&now, &before) {
+            (Some(n), Some(b)) => n.moves(b),
+            _ => true,
+        };
+        *moved.entry(key.to_string()).or_default() |= this;
+        out.held.insert(key.to_string(), now);
+    }
+    out.unmoved = moved.into_iter().filter(|(_, m)| !m).map(|(k, _)| k).collect();
+    out
+}
+
 enum Prev {
     First,
     Answer(Option<Result<String, LcError>>),
@@ -43,18 +75,25 @@ enum Prev {
 struct Step {
     polled: Option<Result<Polled, LcError>>,
     argv: Option<Vec<String>>,
+    judged: Judged,
 }
 
-async fn step(views: &Arc<Projection>, prev: Prev) -> Result<Step, String> {
-    let (views, prev) = (views.clone(), Arc::new(Mutex::new(Some(prev))));
+async fn step(views: &Arc<Projection>, held: &Held, prev: Prev) -> Result<Step, String> {
+    let (views, held, prev) = (views.clone(), held.clone(), Arc::new(Mutex::new(Some(prev))));
     let done = on_pool(NAME, Arc::new(move || {
         let prev = prev.lock().unwrap_or_else(|e| e.into_inner()).take().expect("a step runs once");
         as_task(TASK, || {
-            let polled = match prev {
-                Prev::First => None,
-                Prev::Answer(from) => Some(views.apply_watch(from)),
+            let (polled, judged) = match prev {
+                Prev::First => (None, Judged::default()),
+                Prev::Answer(from) => {
+                    let judged = match &from {
+                        Some(Ok(text)) => judge(text, &held.lock().unwrap_or_else(|e| e.into_inner())),
+                        _ => Judged::default(),
+                    };
+                    (Some(views.apply_watch(from)), judged)
+                }
             };
-            Step { polled, argv: views.watch_argv() }
+            Step { polled, argv: views.watch_argv(), judged }
         })
     }))
     .await;
@@ -93,14 +132,27 @@ async fn exchange(socket: &Path, argv: &[String]) -> Result<String, LcError> {
 }
 
 /// Whether the source goes on: false once the host's channel has closed.
-async fn observe(polled: &Polled, table: &ChangeTable, tx: &mpsc::Sender<Submit>, announced: &mut Option<u64>) -> bool {
+async fn observe(polled: &Polled, judged: Judged, held: &Held, table: &ChangeTable, tx: &mpsc::Sender<Submit>, announced: &mut Option<u64>) -> bool {
     let (rev, body) = match polled {
         Polled::Quiet { rev } => {
             table.settle(*rev);
             return true;
         }
-        Polled::Applied { through, keys } => (*through, Body { rev: *through, keys: keys.clone(), reload: false, after: *announced, unmoved: vec![] }),
-        Polled::Reloaded { rev } => (*rev, Body { rev: *rev, keys: Vec::new(), reload: true, after: *announced, unmoved: vec![] }),
+        Polled::Applied { through, keys } => {
+            let mut held = held.lock().unwrap_or_else(|e| e.into_inner());
+            for (key, decision) in judged.held {
+                match decision {
+                    Some(d) => held.insert(key, d),
+                    None => held.remove(&key),
+                };
+            }
+            let unmoved = judged.unmoved.into_iter().filter(|k| keys.contains(k)).collect();
+            (*through, Body { rev: *through, keys: keys.clone(), reload: false, after: *announced, unmoved })
+        }
+        Polled::Reloaded { rev } => {
+            held.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            (*rev, Body { rev: *rev, keys: Vec::new(), reload: true, after: *announced, unmoved: vec![] })
+        }
     };
     table.set(rev);
     *announced = Some(rev);
@@ -113,8 +165,9 @@ async fn watch(views: Arc<Projection>, table: Arc<ChangeTable>, socket: PathBuf,
     let _watching = views.hold_watching();
     let mut prev = Prev::First;
     let mut announced = None;
+    let held = Held::default();
     loop {
-        let Step { polled, argv } = match step(&views, prev).await {
+        let Step { polled, argv, judged } = match step(&views, &held, prev).await {
             Ok(step) => step,
             Err(why) => {
                 prev = Prev::Answer(Some(Err(LcError::Fault(format!("the store views' step failed: {why}")))));
@@ -124,7 +177,7 @@ async fn watch(views: Arc<Projection>, table: Arc<ChangeTable>, socket: PathBuf,
         };
         match polled {
             Some(Ok(polled)) => {
-                if !observe(&polled, &table, &tx, &mut announced).await {
+                if !observe(&polled, judged, &held, &table, &tx, &mut announced).await {
                     return;
                 }
             }
@@ -254,6 +307,41 @@ mod tests {
         assert_eq!(Body::parse(&second.kind.body), Some(Body { rev: 12, keys: vec![], reload: true, after: Some(9), unmoved: vec![] }));
         assert!(rx.try_recv().is_err(), "a quiet answer submits nothing");
         assert_eq!(table.rev(), Some(12), "a quiet answer moves a table that holds a revision no further: any write anywhere moves the store's head");
+    }
+
+    fn host_section(io: f64, observed: &str) -> serde_json::Value {
+        json!({
+            "apiVersion": "spira/v1", "kind": "Host",
+            "metadata": { "name": "host", "owner": "watchtower", "observedAt": observed, "target_latency": "5m", "max_age": "15m" },
+            "status": { "observedGeneration": 0, "scratch_free_share": { "value": 0.5, "window": "level" }, "worktree_free_share": { "value": 0.5, "window": "level" }, "io_full_avg300": { "value": io, "window": "5m" } },
+            "distance": { "fn": "max(0, 0.3 - scratch_free_share) / 0.3 + max(0, 0.2 - worktree_free_share) / 0.2 + max(0, io_full_avg300 - 40) / 40", "open": 0.05, "close": 0.02 },
+        })
+    }
+
+    #[test_id(tpz3d8e)]
+    #[tokio::test]
+    async fn a_host_rewrite_moving_only_a_reading_under_its_spec_is_announced_as_unmoved_and_one_crossing_it_is_not() {
+        let lists = AtomicUsize::new(0);
+        let key = "telemetry/sections/Host/host";
+        let write = move |rev: u64, io: f64, at: &str| Served::Out(json!({ "events": [{ "key": key, "rev": rev, "value": { "metadata": {}, "data": host_section(io, at) } }], "through": rev }).to_string());
+        let mut server = serve("host-unmoved", move |nth, argv| {
+            load_script(&lists, argv).unwrap_or_else(|| match nth {
+                0 => write(9, 9.4, "2026-12-04T14:00:05Z"),
+                1 => write(10, 6.3, "2026-12-04T14:02:05Z"),
+                2 => write(11, 60.0, "2026-12-04T14:04:05Z"),
+                _ => Served::Hold,
+            })
+        });
+        let views = views_on(&server.path);
+        load(&views).await;
+        let (tx, mut rx) = mpsc::channel(4);
+        tokio::spawn(Box::new(StoreChanged { views, table: Arc::new(ChangeTable::default()), socket: server.path.clone() }).run(tx));
+        let mut unmoved = vec![];
+        for _ in 0..3 {
+            unmoved.push(Body::parse(&rx.recv().await.unwrap().kind.body).unwrap().unmoved);
+        }
+        server.reached_hold.recv().await.unwrap();
+        assert_eq!(unmoved, [vec![], vec![key.to_string()], vec![]], "the first sight is a change, a reading under the spec is not, crossing it is");
     }
 
     #[test_id(trhwkl6)]
