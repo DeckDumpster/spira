@@ -1353,3 +1353,79 @@ fn a_trusted_reopen_closes_an_untrusted_record_naming_the_actor() {
     assert_eq!(closes.len(), 1);
     assert!(closes[0].0 == "sp-untr" && closes[0].1.contains("reopened") && closes[0].1.contains("maintainer"), "{closes:?}");
 }
+
+type Reply = (u16, Vec<u8>, Option<String>);
+
+struct Validated {
+    answers: RefCell<HashMap<String, Reply>>,
+    sent: RefCell<Vec<(String, Option<String>)>>,
+}
+
+impl Http for Validated {
+    fn get(&self, url: &str, t: u64) -> Result<(u16, Vec<u8>), String> {
+        self.get_validated(url, t, None).map(|a| (a.status, a.body))
+    }
+
+    fn get_validated(&self, url: &str, _t: u64, etag: Option<&str>) -> Result<crate::ports::Answer, String> {
+        self.sent.borrow_mut().push((url.to_string(), etag.map(str::to_string)));
+        let (status, body, etag) = self.answers.borrow().get(url).cloned().ok_or("no answer")?;
+        Ok(crate::ports::Answer { status, body, etag })
+    }
+}
+
+#[derive(Default)]
+struct Held(RefCell<HashMap<String, (String, Vec<u8>)>>);
+
+impl crate::ports::PageHold for Held {
+    fn held(&self, url: &str) -> Option<(String, Vec<u8>)> {
+        self.0.borrow().get(url).cloned()
+    }
+    fn keep(&self, url: &str, etag: &str, body: &[u8]) {
+        self.0.borrow_mut().insert(url.into(), (etag.into(), body.to_vec()));
+    }
+    fn drop_page(&self, url: &str) {
+        self.0.borrow_mut().remove(url);
+    }
+}
+
+fn issues_page(range: std::ops::Range<u64>) -> Vec<u8> {
+    let rows: Vec<_> = range.map(|n| json!({"number": n, "title": "t", "body": "b", "user": {"login": "a", "type": "User"}, "labels": [], "author_association": "NONE"})).collect();
+    serde_json::to_vec(&rows).unwrap()
+}
+
+fn page_url(n: u32) -> String {
+    format!("https://api.example/repos/acme/widgets/issues?state=open&per_page=100&page={n}")
+}
+
+#[test_id(t672ond)]
+#[test]
+fn a_304_on_a_later_page_reads_that_pages_held_body_and_a_shrunk_list_ignores_the_stale_page() {
+    let http = Validated { answers: Default::default(), sent: Default::default() };
+    let held = Held::default();
+    http.answers.borrow_mut().insert(page_url(1), (200, issues_page(1..101), Some("\"p1\"".into())));
+    http.answers.borrow_mut().insert(page_url(2), (200, issues_page(101..103), Some("\"p2\"".into())));
+    let first = crate::logic::fetch_open_issues_held(&http, "https://api.example", "acme/widgets", &held).unwrap();
+
+    http.answers.borrow_mut().insert(page_url(1), (304, vec![], None));
+    http.answers.borrow_mut().insert(page_url(2), (304, vec![], None));
+    http.sent.borrow_mut().clear();
+    let again = crate::logic::fetch_open_issues_held(&http, "https://api.example", "acme/widgets", &held).unwrap();
+
+    assert_eq!(again, first);
+    assert_eq!(*http.sent.borrow(), [(page_url(1), Some("\"p1\"".to_string())), (page_url(2), Some("\"p2\"".to_string()))]);
+
+    http.answers.borrow_mut().insert(page_url(1), (200, issues_page(1..4), Some("\"p1b\"".into())));
+    let shrunk = crate::logic::fetch_open_issues_held(&http, "https://api.example", "acme/widgets", &held).unwrap();
+    assert_eq!(shrunk.len(), 3, "page 2 is not asked for once page 1 is short");
+}
+
+#[test_id(tk8gveg)]
+#[test]
+fn a_304_for_a_page_nothing_was_held_for_is_an_error_not_an_empty_list() {
+    let http = Validated { answers: Default::default(), sent: Default::default() };
+    http.answers.borrow_mut().insert(page_url(1), (304, vec![], None));
+
+    let got = crate::logic::fetch_open_issues_held(&http, "https://api.example", "acme/widgets", &Held::default());
+
+    assert!(matches!(got, Err(crate::logic::Fetch::Error(_))), "{got:?}");
+}

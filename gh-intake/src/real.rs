@@ -44,26 +44,31 @@ impl RealHttp {
 
 impl Http for RealHttp {
     fn get(&self, url: &str, timeout_secs: u64) -> Result<(u16, Vec<u8>), String> {
+        self.get_validated(url, timeout_secs, None).map(|a| (a.status, a.body))
+    }
+
+    fn get_validated(&self, url: &str, timeout_secs: u64, etag: Option<&str>) -> Result<crate::ports::Answer, String> {
         let agent = ureq::AgentBuilder::new()
             .timeout(Duration::from_secs(timeout_secs))
             .build();
         let bearer = self.bearer()?;
-        match agent.get(url).set("Authorization", &format!("Bearer {bearer}")).call() {
-            Ok(resp) => {
-                let status = resp.status();
-                let mut buf = Vec::new();
-                resp.into_reader()
-                    .read_to_end(&mut buf)
-                    .map_err(|e| e.to_string())?;
-                Ok((status, buf))
-            }
-            Err(ureq::Error::Status(code, resp)) => {
-                let mut buf = Vec::new();
-                let _ = resp.into_reader().read_to_end(&mut buf);
-                Ok((code, buf))
-            }
-            Err(ureq::Error::Transport(t)) => Err(t.to_string()),
+        let mut req = agent.get(url).set("Authorization", &format!("Bearer {bearer}"));
+        if let Some(etag) = etag {
+            req = req.set("If-None-Match", etag);
         }
+        let (status, resp) = match req.call() {
+            Ok(resp) => (resp.status(), resp),
+            Err(ureq::Error::Status(code, resp)) => (code, resp),
+            Err(ureq::Error::Transport(t)) => return Err(t.to_string()),
+        };
+        let etag = resp.header("etag").map(str::to_string);
+        let mut body = Vec::new();
+        if let Err(e) = resp.into_reader().read_to_end(&mut body) {
+            if status < 400 {
+                return Err(e.to_string());
+            }
+        }
+        Ok(crate::ports::Answer { status, body, etag })
     }
 }
 

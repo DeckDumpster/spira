@@ -16,6 +16,39 @@ pub trait Http {
     /// (including 4xx/5xx — the caller decides what a status means); `Err` only for a
     /// transport failure (DNS, connect, timeout).
     fn get(&self, url: &str, timeout_secs: u64) -> Result<(u16, Vec<u8>), String>;
+
+    /// `get` carrying `etag` as `If-None-Match`, and the `ETag` the answer names. A port with
+    /// no header access sends nothing and reads none: every answer is then a plain one.
+    fn get_validated(&self, url: &str, timeout_secs: u64, _etag: Option<&str>) -> Result<Answer, String> {
+        self.get(url, timeout_secs).map(|(status, body)| Answer { status, body, etag: None })
+    }
+}
+
+/// No pages held: every list page is asked for plainly and nothing is kept.
+pub struct NoPages;
+
+impl PageHold for NoPages {
+    fn held(&self, _: &str) -> Option<(String, Vec<u8>)> {
+        None
+    }
+    fn keep(&self, _: &str, _: &str, _: &[u8]) {}
+    fn drop_page(&self, _: &str) {}
+}
+
+/// One GitHub answer: its status, body and the validator it named.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Answer {
+    pub status: u16,
+    pub body: Vec<u8>,
+    pub etag: Option<String>,
+}
+
+/// A list page's last 200 answer, kept where a restart finds it: the validator and the body a
+/// 304 stands for. Nothing is returned for a page whose body is not held beside its validator.
+pub trait PageHold {
+    fn held(&self, url: &str) -> Option<(String, Vec<u8>)>;
+    fn keep(&self, url: &str, etag: &str, body: &[u8]);
+    fn drop_page(&self, url: &str);
 }
 
 /// When intake last completed a poll: the only memory a run keeps between runs, so that a

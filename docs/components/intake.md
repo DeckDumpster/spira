@@ -27,7 +27,7 @@ The tasks that drive them:
 
 | Task | Cadence | Library | Carried state |
 |---|---|---|---|
-| `intake.gh` | `SPIRA_RUNTIME_INTAKE_GH_SECS` (default 900) | `gh_intake::logic`, `model`, `real` | `seen`, `filing`, `digested`, `refused`, `open`, `last_ok_hour` |
+| `intake.gh` | `SPIRA_RUNTIME_INTAKE_GH_SECS` (default 60) | `gh_intake::logic`, `model`, `real` | `seen`, `filing`, `digested`, `refused`, `open`, `last_ok_hour` |
 | `intake.gh_closeout` | `SPIRA_RUNTIME_GH_CLOSEOUT_SECS` (default 120) | `gh_intake::closeout` | None |
 | `intake.kit_bump` | `SPIRA_RUNTIME_INTAKE_KIT_BUMP_SECS` (default 600) | `kit_bump` | `bumps`: site to (bead id, target) |
 | `intake.filings` | `SPIRA_RUNTIME_INTAKE_FILINGS_SECS` (default 600) | `filings_collect` | `beads`, `applied`, `alarmed` |
