@@ -580,7 +580,7 @@ mod tests {
             Options { drain_on_own_thread: true, ..Options::default() },
         )
         .unwrap();
-        let names: Vec<String> = std::fs::read_dir("/proc/self/task")
+        let names: Vec<String> = std::fs::read_dir(format!("{}/task", system_paths::PROC_SELF))
             .unwrap()
             .filter_map(|e| std::fs::read_to_string(e.unwrap().path().join("comm")).ok())
             .map(|n| n.trim().to_string())
