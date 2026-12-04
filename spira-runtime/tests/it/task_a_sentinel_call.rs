@@ -302,6 +302,152 @@ fn the_carry_keeps_room_since_across_passes_with_room_and_a_full_pass_clears_it(
 }
 
 // ---------------------------------------------------------------------------------------------
+// sp-ss0j5e: an overload slay holds its slot empty until host/pressure clears.
+
+mod overload_holds {
+    use super::*;
+    use spira_config::holds::{Band, BandRead, Hold};
+
+    fn hold(bead: &str) -> Hold {
+        Hold::overload("concierge", bead, 1_796_411_880_000)
+    }
+
+    fn band(cpu_over: bool, io_over: bool) -> Option<BandRead> {
+        Some(BandRead::Band(Band { cpu: 1.0, io: if io_over { 45.0 } else { 2.0 }, cpu_over, io_over, at: 1_796_411_900 }))
+    }
+
+    /// A pool of four builder slots with `live` taken, five builder beads ready, a roomy fleet ceiling.
+    fn pool(live: u32, holds: Vec<Hold>, band: Option<BandRead>) -> Snapshot {
+        Snapshot {
+            roster: vec!["builder".into()],
+            runes: shipped_runes(&["builder"]),
+            live_by_rune: [("builder".to_string(), live)].into(),
+            ready_by_rune: [("builder".to_string(), Some(5))].into(),
+            max_dwarves: Some(4),
+            max_live: Some(40),
+            urgent: Some(vec![]),
+            express_ready: Some(0),
+            holds,
+            band,
+            ..Snapshot::default()
+        }
+    }
+
+    fn lifts(acts: &[Act]) -> Vec<&str> {
+        acts.iter().filter(|a| a.effect == HOLD_LIFT).map(|a| a.key.as_str()).collect()
+    }
+
+    #[test_id(tm1is7o)]
+    #[test]
+    fn a_hold_keeps_the_freed_slot_empty_while_pressure_is_over_and_lifts_when_it_clears() {
+        let h = hold("sp-r084gb");
+        let (next, acts) = decide(&Carry::default(), &pool(3, vec![h.clone()], band(false, true)));
+        assert_eq!(starts(&acts), 0, "{acts:?}");
+        assert!(lifts(&acts).is_empty());
+        let why = &next.uncalled.unwrap()["builder"];
+        assert!(why.contains(&h.id) && why.contains("sp-r084gb"), "{why}");
+        let (_, acts) = decide(&Carry::default(), &pool(3, vec![h.clone()], band(false, false)));
+        assert_eq!(starts(&acts), 1, "{acts:?}");
+        assert_eq!(lifts(&acts), [h.id.as_str()]);
+        let lift: HoldLift = serde_json::from_str(&acts.iter().find(|a| a.effect == HOLD_LIFT).unwrap().input).unwrap();
+        assert_eq!((lift.id, lift.band.io_over), (h.id, false), "the lift records the reading that cleared it");
+    }
+
+    #[test_id(t76kxjg)]
+    #[test]
+    fn a_hold_stands_while_either_cpu_or_io_is_over() {
+        for (cpu, io) in [(true, false), (false, true), (true, true)] {
+            let (_, acts) = decide(&Carry::default(), &pool(3, vec![hold("sp-a")], band(cpu, io)));
+            assert_eq!((starts(&acts), lifts(&acts).len()), (0, 0), "cpu_over={cpu} io_over={io}");
+        }
+    }
+
+    #[test_id(t4o9jjf)]
+    #[test]
+    fn each_hold_takes_one_more_slot_and_the_unheld_slots_still_fill() {
+        let two = vec![hold("sp-a"), hold("sp-b")];
+        assert_eq!(starts(&decide(&Carry::default(), &pool(2, two.clone(), band(false, true))).1), 0);
+        assert_eq!(starts(&decide(&Carry::default(), &pool(2, two[..1].to_vec(), band(false, true))).1), 1);
+        assert_eq!(starts(&decide(&Carry::default(), &pool(0, two, band(false, true))).1), 2, "four slots less two holds");
+    }
+
+    #[test_id(tl0q7s2)]
+    #[test]
+    fn the_fleet_ceiling_loses_a_slot_to_a_hold_for_a_task_rune() {
+        let snap = Snapshot { max_dwarves: None, max_live: Some(4), ..pool(3, vec![hold("sp-a")], band(false, true)) };
+        let (next, acts) = decide(&Carry::default(), &snap);
+        assert_eq!(starts(&acts), 0);
+        assert!(next.uncalled.unwrap()["builder"].contains("overload hold"));
+        assert_eq!(next.task_limit.map(|t| (t.name, t.limit)), Some(("ceiling".to_string(), 3)));
+    }
+
+    #[test_id(tyryl4m)]
+    #[test]
+    fn a_band_that_cannot_be_read_leaves_every_hold_standing_and_says_why() {
+        let h = hold("sp-a");
+        let unread = Some(BandRead::Unreadable("pressure-band.json: no such file".into()));
+        for band in [unread, None] {
+            let (next, acts) = decide(&Carry::default(), &pool(3, vec![h.clone()], band.clone()));
+            assert_eq!((starts(&acts), lifts(&acts).len()), (0, 0), "{band:?}");
+            let why = &next.uncalled.unwrap()["builder"];
+            assert!(why.contains(&h.id) && why.contains("unreadable") || why.contains("not read"), "{why}");
+        }
+        assert_eq!(starts(&decide(&Carry::default(), &pool(3, vec![], None)).1), 1, "with no hold the band is not asked");
+    }
+
+    #[test_id(twqg5na)]
+    #[test]
+    fn a_reactive_rune_starts_as_it_does_today_while_a_hold_stands() {
+        let roster = ["builder", "mender", "skuld"];
+        let urgent = [vec![], vec![UrgentBead { id: "sp-p0".into(), p0: true, express: true }]];
+        for urgent in urgent {
+            let snap = Snapshot {
+                roster: roster.iter().map(|n| n.to_string()).collect(),
+                runes: shipped_runes(&roster),
+                live_by_rune: [("builder".to_string(), 3)].into(),
+                ready_by_rune: [("builder".to_string(), Some(4)), ("mender".to_string(), Some(1)), ("skuld".to_string(), Some(1))].into(),
+                max_dwarves: Some(4),
+                max_live: Some(40),
+                urgent: Some(urgent),
+                express_ready: Some(0),
+                holds: vec![hold("sp-a")],
+                band: band(false, true),
+                ..Snapshot::default()
+            };
+            let ran = |snap: &Snapshot| -> Vec<String> { decide(&Carry::default(), snap).1.iter().filter(|a| a.effect == UNIT_START || a.effect == PREEMPT).map(|a| a.input.clone()).collect() };
+            let held = ran(&snap);
+            assert!(held.iter().any(|s| s.contains("\"rune\":\"skuld\"")), "{held:?}");
+            assert!(held.iter().all(|s| !s.contains("\"rune\":\"builder\"")), "no builder takes the held slot: {held:?}");
+            let unheld = ran(&Snapshot { holds: vec![], band: None, live_by_rune: [("builder".to_string(), 4)].into(), ..snap });
+            assert_eq!(held.iter().filter(|s| !s.contains("\"rune\":\"builder\"")).collect::<Vec<_>>(), unheld.iter().collect::<Vec<_>>(), "the reactive runes start as with the pool full and no hold");
+        }
+    }
+
+    #[test_id(tig2698)]
+    #[test]
+    fn a_hold_is_a_file_a_restarted_task_reads_back_and_the_lift_effect_records_it() {
+        let run = testkit::TempDir::new("overload-hold-restart");
+        let h = hold("sp-r084gb");
+        spira_config::holds::place(run.path(), &h).unwrap();
+        let e = spira_runtime::Effects { world: spira_runtime::world::World { run_dir: run.path().to_path_buf(), ..Default::default() }, ..Default::default() };
+        let read = || Snapshot { holds: spira_config::holds::standing(run.path()).unwrap(), band: Some(spira_config::holds::read_band(run.path())), ..pool(3, vec![], None) };
+        let (before, _) = decide(&Carry::default(), &read());
+        assert!(before.uncalled.unwrap()["builder"].contains(&h.id), "the hold stands with no band recorded");
+        let cleared = Band { cpu: 0.0, io: 0.0, cpu_over: false, io_over: false, at: 7 };
+        std::fs::create_dir_all(spira_config::holds::band_path(run.path()).parent().unwrap()).unwrap();
+        std::fs::write(spira_config::holds::band_path(run.path()), serde_json::to_string(&cleared).unwrap()).unwrap();
+        let (_, acts) = decide(&Carry::default(), &read());
+        let lift = acts.iter().find(|a| a.effect == HOLD_LIFT).expect("a clear band lifts");
+        hold_lift(&e, &lift.input).unwrap();
+        hold_lift(&e, &lift.input).expect("a retried lift is harmless");
+        assert!(spira_config::holds::standing(run.path()).unwrap().is_empty());
+        let recorded = spira_config::holds::lifted(run.path()).unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].by, spira_config::holds::LiftedBy::Pressure(cleared));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // sp-yui1x5: a session is held only by the bound classes its rune declares.
 
 /// Each named rune's call settings parsed from the checkout's rune files. Parsed by path, never
@@ -584,6 +730,28 @@ mod observe_store_calls {
         let (snap, sent) = rig.pass();
         assert!(sent.iter().any(|v| v == "claimable") && sent.iter().any(|v| v == "publish-readiness"), "{sent:?}");
         snap
+    }
+
+    #[test_id(ty1oxd8)]
+    #[test]
+    fn a_hold_placed_or_a_band_recorded_between_passes_is_read_on_the_next_pass() {
+        in_own_process(module_path!(), |dir| {
+            let mut rig = Rig::new(dir, false);
+            let run = rig.e.world.run_dir.clone();
+            assert!(rig.pass().0.holds.is_empty());
+            let h = spira_config::holds::Hold::overload("concierge", "sp-a", 1_000);
+            spira_config::holds::place(&run, &h).unwrap();
+            let (held, _) = rig.pass();
+            assert_eq!(held.holds, [h.clone()], "a new hold ends the answer a quiet pass kept");
+            assert!(matches!(held.band, Some(spira_config::holds::BandRead::Unreadable(_))), "{:?}", held.band);
+            let clear = spira_config::holds::Band { cpu: 0.0, io: 0.0, cpu_over: false, io_over: false, at: 9 };
+            std::fs::create_dir_all(spira_config::holds::band_path(&run).parent().unwrap()).unwrap();
+            std::fs::write(spira_config::holds::band_path(&run), serde_json::to_string(&clear).unwrap()).unwrap();
+            assert_eq!(rig.pass().0.band, Some(spira_config::holds::BandRead::Band(clear)));
+            rig.carry = Carry::default();
+            let (restarted, _) = rig.pass();
+            assert_eq!(restarted.holds, [h], "a task that starts afresh finds the hold standing");
+        });
     }
 
     #[test_id(ta4bsdu)]

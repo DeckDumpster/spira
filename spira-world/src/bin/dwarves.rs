@@ -5,6 +5,8 @@
 //!   dwarves.sh set <n>          allow at most <n> dwarves at once, across every persona
 //!   dwarves.sh unset            remove the fleet ceiling (back to pool + one per reactive rune)
 //!   dwarves.sh pool <n>         set the TASK pool (SPIRA_MAX_DWARVES) — the older, narrower knob
+//!   dwarves.sh holds            every standing overload hold (slots a slay for overload keeps empty)
+//!   dwarves.sh lift <hold>      lift one overload hold by hand
 //!   dwarves.sh usage            each live dwarf's CPU, IO per disk, memory and disk, now
 //!   dwarves.sh usage bead <id>  a bead's sessions and totals, from the metrics store
 //!
@@ -97,6 +99,14 @@ fn cmd_status() -> i32 {
         (Limit::Unanswered { file: None, .. }, None) => println!("  task pool         ?   (SPIRA_MAX_DWARVES — builders and other task runes)"),
         (l, _) => println!("  task pool         {}   (SPIRA_MAX_DWARVES — builders and other task runes)", l.render()),
     }
+    match spira_world::spira_run().map_err(|e| e.to_string()).and_then(|run| spira_config::holds::standing(&run).map(|h| (h, spira_config::holds::read_band(&run)))) {
+        Ok((holds, band)) => {
+            if let Some(line) = spira_config::holds::status_line(&holds, &band) {
+                println!("{line}");
+            }
+        }
+        Err(e) => println!("  held              ?   (the overload holds could not be read: {e})"),
+    }
     println!("  reactive          {lt}   ({ld} — planned ahead of the pool; only the ceiling stops them)");
     let pool_n = pool.unwrap_or(0);
     if let Some(c) = ceiling {
@@ -114,6 +124,32 @@ fn cmd_status() -> i32 {
         println!("  config            {}", path.display());
     }
     0
+}
+
+fn cmd_holds() -> i32 {
+    let run = spira_world::spira_run().unwrap_or_else(|e| die(&e.to_string()));
+    let holds = spira_config::holds::standing(&run).unwrap_or_else(|e| die(&e));
+    if holds.is_empty() {
+        println!("no standing holds");
+    }
+    for h in holds {
+        println!("{}\tbead {}\tplaced by {}\tat {} ms\tlifts: host/pressure cpu and io both not over", h.id, h.bead, h.placed_by, h.placed_at_ms);
+    }
+    0
+}
+
+fn cmd_lift(args: &[String]) -> i32 {
+    let [id] = args else { die("usage: dwarves.sh lift <hold>   (an id from `dwarves.sh holds`)") };
+    let run = spira_world::spira_run().unwrap_or_else(|e| die(&e.to_string()));
+    let by = env::var("SPIRA_AGENT").or_else(|_| env::var("USER")).unwrap_or_else(|_| "unknown".into());
+    let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    match spira_config::holds::lift(&run, id, spira_config::holds::LiftedBy::Explicit { by }, now_ms) {
+        Ok(l) => {
+            println!("lifted {} (overload slay of {}) — the slot is open on the next sentinel pass", l.hold.id, l.hold.bead);
+            0
+        }
+        Err(e) => die(&e),
+    }
 }
 
 fn parse_n(s: Option<&String>, usage: &str) -> u32 {
@@ -200,17 +236,21 @@ fn main() {
         "unset" => cmd_unset(),
         "pool" => cmd_pool(&rest),
         "usage" => cmd_usage(&rest),
+        "holds" => cmd_holds(),
+        "lift" => cmd_lift(&rest),
         "-h" | "--help" | "help" => {
             println!("dwarves.sh — how many dwarves may run at once, and how many are running.\n");
             println!("  dwarves.sh                  what the ceiling is, what is live, what the real ceiling is");
             println!("  dwarves.sh set <n>          allow at most <n> dwarves at once, across every persona");
             println!("  dwarves.sh unset            remove the fleet ceiling (back to pool + one per reactive rune)");
             println!("  dwarves.sh pool <n>         set the TASK pool (SPIRA_MAX_DWARVES) — the older, narrower knob");
+            println!("  dwarves.sh holds            every standing overload hold");
+            println!("  dwarves.sh lift <hold>      lift one overload hold by hand");
             println!("  dwarves.sh usage            each live dwarf's CPU, IO per disk, memory and disk, now");
             println!("  dwarves.sh usage bead <id>  a bead's sessions and totals, from the metrics store");
             0
         }
-        other => die(&format!("unknown command '{other}' — try: status | set <n> | unset | pool <n> | usage")),
+        other => die(&format!("unknown command '{other}' — try: status | set <n> | unset | pool <n> | holds | lift <hold> | usage")),
     };
     spira_otel::metrics::process::finish_and_exit(rc);
 }

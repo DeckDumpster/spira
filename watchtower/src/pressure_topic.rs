@@ -5,7 +5,6 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
 use spira_pub::{Class, Publisher};
 
 pub const TOPIC: &str = "host/pressure";
@@ -19,15 +18,7 @@ pub struct Lines {
     pub io: f64,
 }
 
-/// One published payload.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Band {
-    pub cpu: f64,
-    pub io: f64,
-    pub cpu_over: bool,
-    pub io_over: bool,
-    pub at: u64,
-}
+pub use spira_config::holds::Band;
 
 /// Both lines from `cfg`; refused, naming the key, when either is absent or not a number.
 pub fn lines(cfg: &dyn Fn(&str) -> Result<String, String>) -> Result<Lines, String> {
@@ -47,7 +38,7 @@ pub fn crossing(last: Option<&Band>, cpu: f64, io: f64, lines: &Lines, at: u64) 
 }
 
 pub fn record_path(run: &Path) -> PathBuf {
-    run.join("conditions").join("pressure-band.json")
+    spira_config::holds::band_path(run)
 }
 
 fn recorded(path: &Path) -> Option<Band> {

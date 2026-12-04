@@ -130,6 +130,18 @@ impl Beads for RealBeads {
     }
 }
 
+struct RealHolds<'a> {
+    run: &'a Path,
+}
+
+impl slay::Holds for RealHolds<'_> {
+    fn place(&self, bead: &str) -> Result<String, String> {
+        let who = env::var("SPIRA_AGENT").or_else(|_| env::var("USER")).unwrap_or_else(|_| "unknown".into());
+        let hold = spira_config::holds::Hold::overload(&who, bead, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64));
+        spira_config::holds::place(self.run, &hold).map(|()| hold.id)
+    }
+}
+
 struct RealGit {
     world: hel::real::Real,
 }
@@ -290,8 +302,9 @@ impl Dwarf for RealDwarf {
 
 fn main() {
     let argv: Vec<String> = env::args().skip(1).collect();
-    let args = match slay::parse_args(&argv) {
-        Ok(Parsed::Run(a)) => a,
+    let (args, overload) = match slay::parse_args(&argv) {
+        Ok(Parsed::Run(a)) => (a, false),
+        Ok(Parsed::Overload(a)) => (a, true),
         Ok(Parsed::Help) => {
             print!("{}", slay::usage_text());
             spira_otel::metrics::process::finish_and_exit(0);
@@ -316,7 +329,7 @@ fn main() {
     let ports = Ports { git: &git, beads: &beads, lc: &lc, dwarf: &dwarf, procs: &RealProcs };
     let ctx = Ctx { run: &run, submitted_label: &submitted_label, store: &store };
 
-    let report = slay::slay(&ctx, &ports, &args);
+    let report = slay::slay_with(&ctx, &ports, &RealHolds { run: &run }, &args, overload);
     for l in &report.out {
         println!("{l}");
     }
