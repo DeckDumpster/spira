@@ -71,6 +71,11 @@ pub trait Content {
     fn incident_label(&self) -> Result<String, String> {
         Ok(String::new())
     }
+    /// How long one guard step may take before the request answers "cannot tell: <step>"; none
+    /// bounds it by the request deadline alone.
+    fn guard_step_deadline(&self) -> Option<std::time::Duration> {
+        None
+    }
     /// The filing contract's policy; a double that holds no personas files nothing under it.
     fn policy(&self) -> Result<bead::filing::Policy, String> {
         Ok(bead::filing::Policy::none())
@@ -131,6 +136,9 @@ impl Content for LiveContent {
         let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
         let home = std::path::PathBuf::from(env.get("SPIRA_HOME").cloned().unwrap_or_default());
         spira_config::repos::Registry::from_env(env, &home)
+    }
+    fn guard_step_deadline(&self) -> Option<std::time::Duration> {
+        crate::serve::pinned_deadlines().ok().map(|d| d.default / GUARD_STEPS_PER_REQUEST)
     }
     fn policy(&self) -> Result<bead::filing::Policy, String> {
         let contract = door_contract(spira_config::process::cfg("SPIRA_HOME_REPO")?, &crate::serve::pinned_deadlines()?);
@@ -232,21 +240,36 @@ pub fn run(argv: &[String], p: Ports<'_>) -> Answer {
             if let Some(refused) = crate::content::refuse_whole_history(rest, &crate::slow::current_caller()) {
                 return refused;
             }
-            let (ask_label, registry) = (|| content.ask_label(), || content.registry());
-            let policy = || phases::time(Phase::PolicyLoad, || content.policy());
-            let repo_of = |id: &str| {
-                let shown = content.read(&["show".to_string(), id.to_string(), "--json".to_string()]).ok()?;
-                bead::parse_show_row(&shown)?.labels.iter().find_map(|l| l.strip_prefix("repo:").map(str::to_string))
+            let steps = GuardSteps::new(content.guard_step_deadline());
+            let ask_label_once = std::cell::OnceCell::new();
+            let ask_label = || steps.step("ask_label", Err("skipped".into()), || ask_label_once.get_or_init(|| content.ask_label()).clone());
+            let registry_once = std::cell::OnceCell::new();
+            let registry = || steps.step("registry", Default::default(), || registry_once.get_or_init(|| content.registry()).clone());
+            let policy_once = std::cell::OnceCell::new();
+            let policy = || steps.step("policy", Err("skipped".into()), || policy_once.get_or_init(|| phases::time(Phase::PolicyLoad, || content.policy())).clone());
+            let shown = std::cell::RefCell::new(std::collections::HashMap::<String, Option<bead::ShowRow>>::new());
+            let target_of = |id: &str| {
+                if let Some(row) = shown.borrow().get(id) {
+                    return row.clone();
+                }
+                let row = steps.step("show", None, || bead::parse_show_row(&content.read(&["show".to_string(), id.to_string(), "--json".to_string()]).ok()?));
+                shown.borrow_mut().insert(id.to_string(), row.clone());
+                row
             };
-            let target_of = |id: &str| bead::parse_show_row(&content.read(&["show".to_string(), id.to_string(), "--json".to_string()]).ok()?);
-            let incident_label = || content.incident_label();
+            let repo_of = |id: &str| target_of(id)?.labels.iter().find_map(|l| l.strip_prefix("repo:").map(str::to_string));
+            let incident_label = || steps.step("incident_label", Err("skipped".into()), || content.incident_label());
             let guards = crate::content::Guards { caller, ask_label: &ask_label, registry: &registry, policy: &policy, repo_of: &repo_of, target_of: &target_of, incident_label: &incident_label, now, forced: Default::default() };
             let mut m = TimedMachine(m);
             let m: &mut dyn Machine = &mut m;
             let (m, bd) = (std::cell::RefCell::new(m), std::cell::RefCell::new(bd));
             let mut guard = |a: &mut Vec<String>, body: &mut Option<String>| {
                 let _step = phases::begin(Phase::ContentGuard);
-                crate::content::guard(a, body, &guards, &mut **m.borrow_mut())
+                let mut timed = StepMachine { inner: &mut **m.borrow_mut(), steps: &steps };
+                let answer = crate::content::guard(a, body, &guards, &mut timed);
+                match steps.tripped() {
+                    Some(name) => Err(Answer { code: callers::CANNOT_TELL, stderr: format!("spira-lc content: cannot tell: {name}\n"), ..Default::default() }),
+                    None => answer,
+                }
             };
             let mut after = |a: &[String], out: &str| {
                 let _step = phases::begin(Phase::ContentAfter);
@@ -269,6 +292,51 @@ pub fn run(argv: &[String], p: Ports<'_>) -> Answer {
         "drop" => callers::drop_cmd(rest, m, bd),
         v if is_served(v) => callers::run(v, rest, m),
         v => Answer { code: callers::CANNOT_TELL, stderr: format!("cannot tell: {v} is not a composed verb\n"), ..Default::default() },
+    }
+}
+
+/// A request's guard steps share the request deadline: each gets a quarter of it.
+const GUARD_STEPS_PER_REQUEST: u32 = 4;
+
+/// Times each guard step against its own deadline. A step that overran is remembered by name, and
+/// every step after it is skipped, so the request answers "cannot tell: <step>" before its deadline.
+struct GuardSteps {
+    limit: Option<std::time::Duration>,
+    tripped: std::cell::Cell<Option<&'static str>>,
+}
+
+impl GuardSteps {
+    fn new(limit: Option<std::time::Duration>) -> Self {
+        GuardSteps { limit, tripped: Default::default() }
+    }
+
+    fn tripped(&self) -> Option<&'static str> {
+        self.tripped.get()
+    }
+
+    fn step<T>(&self, name: &'static str, skipped: T, f: impl FnOnce() -> T) -> T {
+        if self.tripped.get().is_some() {
+            return skipped;
+        }
+        let began = std::time::Instant::now();
+        let out = f();
+        if self.limit.is_some_and(|l| began.elapsed() > l) {
+            self.tripped.set(Some(name));
+        }
+        out
+    }
+}
+
+/// The guard's lifecycle row reads, as the `lifecycle_row` step.
+struct StepMachine<'a> {
+    inner: &'a mut dyn Machine,
+    steps: &'a GuardSteps,
+}
+
+impl Machine for StepMachine<'_> {
+    fn call(&mut self, args: &[String]) -> (i32, String) {
+        let inner = &mut *self.inner;
+        self.steps.step("lifecycle_row", (crate::callers::CANNOT_TELL, "skipped".to_string()), || inner.call(args))
     }
 }
 
