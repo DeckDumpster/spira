@@ -62,21 +62,21 @@ mod tests {
     use super::*;
     use std::fs::File;
 
-    const REF: &str = "error: cannot lock ref 'refs/remotes/origin/main': Unable to create '/r/.git/refs/remotes/origin/main.lock': File exists.\n\nAnother git process seems to be running in this repository, e.g.\n";
-    const INDEX: &str = "fatal: Unable to create '/r/.git/index.lock': File exists.\n\nAnother git process seems to be running";
+    const REF: &str = "error: cannot lock ref 'refs/remotes/origin/main': Unable to create 'r/.git/refs/remotes/origin/main.lock': File exists.\n\nAnother git process seems to be running in this repository, e.g.\n";
+    const INDEX: &str = "fatal: Unable to create 'r/.git/index.lock': File exists.\n\nAnother git process seems to be running";
 
     #[test_id(txbe0cy)]
     #[test]
     fn lock_in_reads_a_ref_lock_and_an_index_lock_from_gits_line() {
-        assert_eq!(lock_in(REF), Some(PathBuf::from("/r/.git/refs/remotes/origin/main.lock")));
-        assert_eq!(lock_in(INDEX), Some(PathBuf::from("/r/.git/index.lock")));
+        assert_eq!(lock_in(REF), Some(PathBuf::from("r/.git/refs/remotes/origin/main.lock")));
+        assert_eq!(lock_in(INDEX), Some(PathBuf::from("r/.git/index.lock")));
     }
 
     #[test_id(t7r5dcb)]
     #[test]
     fn lock_in_is_none_for_a_failure_that_names_no_lock() {
         assert_eq!(lock_in("fatal: couldn't find remote ref main"), None);
-        assert_eq!(lock_in("fatal: Unable to create '/r/x.txt': File exists."), None);
+        assert_eq!(lock_in("fatal: Unable to create 'r/x.txt': File exists."), None);
     }
 
     fn lock_aged(dir: &Path, age: Duration, now: SystemTime) -> PathBuf {
@@ -114,9 +114,9 @@ mod tests {
         let now = SystemTime::now();
         let p = lock_aged(dir.path(), Duration::from_secs(1200), now);
         let err = format!("fatal: Unable to create '{}': File exists.", p.display());
-        assert_eq!(recover(&err, Path::new("/r"), 0, now), None);
+        assert_eq!(recover(&err, Path::new("r"), 0, now), None);
         assert!(p.exists());
-        let line = recover(&err, Path::new("/r"), 600, now).unwrap();
+        let line = recover(&err, Path::new("r"), 600, now).unwrap();
         assert!(line.starts_with("GIT_LOCK_CLEARED ") && line.contains(&format!("lock={}", p.display())) && line.ends_with("age_s=1200"), "{line}");
         assert!(!p.exists());
     }
