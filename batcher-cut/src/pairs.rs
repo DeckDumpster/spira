@@ -10,6 +10,7 @@ use spira_config::rebase_check::{self, Pair};
 use crate::io::{self, Env, Repo};
 
 const STATES: &str = "SUBMITTED,CERTIFIED,IN_DELIVERY";
+const WAITING: [&str; 3] = ["SUBMITTED", "CERTIFIED", "IN_DELIVERY"];
 
 #[derive(Debug, PartialEq, Clone)]
 pub struct PairVerdict {
@@ -128,7 +129,7 @@ pub fn pairs(env: &Env, repo: &Repo) -> Result<Vec<PairVerdict>, String> {
             let id = r.get("bead_id")?.as_str()?.to_string();
             let tip = r.get("tip")?.as_str()?.to_string();
             let state = r.get("state")?.as_str()?.to_string();
-            (branches.get(&id) == Some(&tip)).then_some((id, state, tip))
+            (WAITING.contains(&state.as_str()) && branches.get(&id) == Some(&tip)).then_some((id, state, tip))
         })
         .collect();
     items.sort();

@@ -456,3 +456,36 @@ fn items_whose_descriptions_name_the_same_path_but_whose_branches_touch_differen
     write_rows(d.path(), &[("sp-a", "SUBMITTED", &a), ("sp-b", "SUBMITTED", &b)], "Files: f g");
     assert_eq!(batcher_cut::pairs::pairs(&env, &repo(d.path())).unwrap(), vec![]);
 }
+
+
+#[test_id(tgv3rtx)]
+#[test]
+fn only_waiting_rows_whose_branch_is_at_the_recorded_tip_are_paired() {
+    let d = testkit::TempDir::new("pairs-rows");
+    let (env, _env) = waiting_fixture(d.path());
+    let tip = |id: &str, n: &str| branch(d.path(), &format!("spira/{id}"), &[("f", &numbered(&[(5, n)]))]);
+    let (a, b, c) = (tip("sp-a", "from a"), tip("sp-b", "from b"), tip("sp-c", "from c"));
+    tip("sp-e", "from e");
+    write_rows(d.path(), &[("sp-a", "IN_DELIVERY", &a), ("sp-b", "SUBMITTED", &b), ("sp-c", "LANDED", &c), ("sp-e", "SUBMITTED", &"0".repeat(40))], "");
+    let got = batcher_cut::pairs::pairs(&env, &repo(d.path())).unwrap();
+    assert_eq!(got.iter().map(|p| (p.a.as_str(), p.b.as_str(), p.state_a.as_str())).collect::<Vec<_>>(), [("sp-a", "sp-b", "IN_DELIVERY")]);
+}
+
+
+#[test_id(tczx51t)]
+#[test]
+fn a_moved_landing_ref_gives_every_pair_a_new_verdict_and_removes_the_old_files() {
+    let d = testkit::TempDir::new("pairs-base");
+    let (env, _env) = waiting_fixture(d.path());
+    let a = branch(d.path(), "spira/sp-a", &[("f", &numbered(&[(5, "from a")]))]);
+    let b = branch(d.path(), "spira/sp-b", &[("f", &numbered(&[(5, "from b")]))]);
+    write_rows(d.path(), &[("sp-a", "SUBMITTED", &a), ("sp-b", "SUBMITTED", &b)], "");
+    batcher_cut::pairs::pairs(&env, &repo(d.path())).unwrap();
+    let before = cache_files(d.path());
+    fs::write(d.path().join("g"), numbered(&[(9, "landed")])).unwrap();
+    commit(d.path(), "landing moves");
+    batcher_cut::pairs::pairs(&env, &repo(d.path())).unwrap();
+    let after = cache_files(d.path());
+    assert_eq!((before.len(), after.len()), (1, 1));
+    assert_ne!(before, after);
+}
