@@ -21,6 +21,7 @@ program, for tests).
 | `cut <repo>` | cut and drive one round for the repository |
 | `rounds`, `rounds-local`, `rounds-forge` | one scheduler pass over every queued repository, or over one mode |
 | `sift <repo>`, `sifts` | screen the certified pool of one repository, or of all |
+| `pairs <repo> [--json] [<bead>]` | print a merge verdict for each pair of unlanded queued items (SUBMITTED, CERTIFIED, IN_DELIVERY, with a `spira/<id>` branch at the recorded tip) whose changed paths overlap: `merge`, `conflict` with its paths, `contains` naming the tip that carries the other, or `unknown` with git's error (exit 1). Computed against the current landing ref from git and the lifecycle rows only; `<bead>` keeps the pairs naming it; `--json` prints `{a, b, state_a, state_b, tip_a, tip_b, base, verdict, paths, outer, inner, error}` rows |
 | `attribute <repo> --members id:tip,... --wt DIR --base SHA [--batch ID] [--after-pass DIR] [--confirmed]` | attribute a round whose corpus was red; prints a one-line outcome |
 | `path-attribute <repo> --members ... --reds FILE [--record FILE]` | attribute from paths alone |
 | `judgement-ci <repo> --suites ... --members ... --evidence ...` | attribute a red reported by forge CI |
@@ -56,6 +57,7 @@ the environment only: `SPIRA_BATCHER_ROUND_SLOTS` (default `SPIRA_BATCH_MAXPAR` 
 | the round worktree and the staged worktree under `<run>/worktree/` | the merged tree a round is judged on, reset at every cut |
 | `<run>/batch-results/<repo>-<round>/` | one round's working files: `corpus/` (streamed results), `spool/` and `round-vm.stderr`; removed and recreated at each run, older rounds pruned by the results retention |
 | `spool/` in that directory | the attribution spool: `req/<job>.req` written here; `res/<job>/` and `res/<job>.done` written by `round-vm` |
+| `<run>/sift/pairs/<repo>/<landing>-<tip a>-<tip b>.json` | one pair's verdict (`disjoint`, `merge`, `conflict`, `contains`) at that landing ref and those tips, read again while the triple is unchanged; a read removes the files of any other key. An `unknown` verdict is never kept |
 | `<run>/batcher-red-tips/<repo>/<id>` | the tip at which a bead was last attributed a red, then `filed` once the bead was told |
 | `<run>/batcher-left-out/<repo>/<id>` | `<cause-tag> <tip>` for a bead the last cut left out and has announced |
 | branches `spira/batcher-attr/<repo>-<round>...` in the repository | temporary refs for rerun trees, removed after the round |

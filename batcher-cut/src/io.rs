@@ -881,7 +881,7 @@ fn plan_items(text: &str) -> Result<serde_json::Value, String> {
 /// CERTIFIED record's tip is still the branch's live tip: a branch that moved since
 /// certification is not this bead's member until it is re-certified at the new tip, whatever
 /// batch.sh did or did not do first.
-fn repo_branch_tips(repo: &Repo) -> Result<BTreeMap<String, String>, String> {
+pub fn repo_branch_tips(repo: &Repo) -> Result<BTreeMap<String, String>, String> {
     if let Some(tips) = spira_config::git_refs::spira_tips(&repo.path) {
         return Ok(tips);
     }

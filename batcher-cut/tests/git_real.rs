@@ -76,6 +76,7 @@ fn removed_line_branches(d: &Path) -> (String, String, String) {
 #[test_id(tr6rj5n)]
 #[test]
 fn two_clean_merged_removed_lines_are_a_delta_that_does_not_parse_and_one_alone_is_not() {
+    let _env = testkit::env_read();
     let root = testkit::TempDir::new("config-delta-merge");
     let d = root.path();
     let (_, a, b) = removed_line_branches(d);
@@ -90,6 +91,7 @@ fn two_clean_merged_removed_lines_are_a_delta_that_does_not_parse_and_one_alone_
 #[test_id(twj1x9f)]
 #[test]
 fn two_merged_fragments_are_a_delta_that_parses_with_both_retirements() {
+    let _env = testkit::env_read();
     let root = testkit::TempDir::new("config-delta-fragments");
     let d = root.path();
     let (_, tips) = fragment_branches(d, &[("a", "spira.x"), ("b", "spira.y")]);
@@ -104,6 +106,7 @@ fn two_merged_fragments_are_a_delta_that_parses_with_both_retirements() {
 #[test_id(tp3axt3)]
 #[test]
 fn two_members_whose_clean_merge_duplicates_the_removed_key_fail_the_delta_together_and_pass_it_alone() {
+    let _env = testkit::env_read();
     let d = testkit::TempDir::new("vm-config-applies");
     let env = lifecycle_tests_env(d.path());
     let repo = repo(&d.path().join("repo"));
@@ -119,6 +122,7 @@ fn two_members_whose_clean_merge_duplicates_the_removed_key_fail_the_delta_toget
 #[test_id(tbxq0w1)]
 #[test]
 fn two_members_that_each_retire_a_key_in_their_own_fragment_pass_the_delta_together() {
+    let _env = testkit::env_read();
     let d = testkit::TempDir::new("vm-config-fragments");
     let env = lifecycle_tests_env(d.path());
     let repo = repo(&d.path().join("repo"));
@@ -136,6 +140,7 @@ fn two_members_that_each_retire_a_key_in_their_own_fragment_pass_the_delta_toget
 #[test_id(tg3tlix)]
 #[test]
 fn last_touching_names_the_newest_commit_on_the_paths_and_nothing_for_none() {
+    let _env = testkit::env_read();
     let t = testkit::TempDir::new("batcher-cut-last-touching");
     let d = t.path();
     init(d);
@@ -156,6 +161,7 @@ fn last_touching_names_the_newest_commit_on_the_paths_and_nothing_for_none() {
 #[test_id(t88iwrx)]
 #[test]
 fn a_tip_adds_only_the_file_it_creates_not_one_it_edits() {
+    let _env = testkit::env_read();
     let root = testkit::TempDir::new("adds-path");
     let d = root.path();
     init(d);
@@ -173,6 +179,7 @@ fn a_tip_adds_only_the_file_it_creates_not_one_it_edits() {
 #[test_id(tnjh7bv)]
 #[test]
 fn a_moved_file_lists_its_old_path_among_the_checked_changes() {
+    let _env = testkit::env_read();
     let root = testkit::TempDir::new("batcher-cut-moved-path");
     let d = root.path();
     init(d);
@@ -189,6 +196,7 @@ fn a_moved_file_lists_its_old_path_among_the_checked_changes() {
 #[test_id(t8fjfud)]
 #[test]
 fn reaping_takes_only_this_repositorys_attribution_branches() {
+    let _env = testkit::env_read();
     let t = testkit::TempDir::new("batcher-cut-reap-attr");
     let d = t.path();
     init(d);
@@ -205,6 +213,7 @@ fn reaping_takes_only_this_repositorys_attribution_branches() {
 #[test_id(t2aasbj)]
 #[test]
 fn a_rebuilt_round_tree_folds_the_members_fragments_once_into_a_clean_commit() {
+    let _env = testkit::env_read();
     let root = testkit::TempDir::new("batcher-cut-fold-real");
     let r = root.path().join("repo");
     let (base, tips) = fragment_branches(&r, &[("sp-a", "spira.x"), ("sp-b", "spira.y")]);
@@ -230,6 +239,7 @@ fn a_rebuilt_round_tree_folds_the_members_fragments_once_into_a_clean_commit() {
 #[test_id(td85qow)]
 #[test]
 fn a_member_whose_branch_only_rebased_has_not_moved_and_one_with_a_new_patch_has() {
+    let _env = testkit::env_read();
     let root = testkit::TempDir::new("moved-members");
     let d = root.path();
     init(d);
@@ -251,6 +261,7 @@ fn a_member_whose_branch_only_rebased_has_not_moved_and_one_with_a_new_patch_has
 #[test_id(thujrtx)]
 #[test]
 fn the_integration_fix_commit_takes_its_message_from_stdin() {
+    let _env = testkit::env_read();
     let root = testkit::TempDir::new("integration-fix-message");
     let d = root.path();
     init(d);
@@ -282,6 +293,7 @@ fn cut_tree(d: &Path) -> PathBuf {
 #[test_id(t4k1fzq)]
 #[test]
 fn a_member_whose_insertion_conflicts_with_the_base_is_merged_at_its_resolution_and_a_rebuild_merges_it_again() {
+    let _env = testkit::env_read();
     let root = testkit::TempDir::new("cut-resolves-base");
     let d = root.path().join("repo");
     init(&d);
@@ -309,6 +321,7 @@ fn a_member_whose_insertion_conflicts_with_the_base_is_merged_at_its_resolution_
 #[test_id(tw8c3nr)]
 #[test]
 fn a_member_whose_insertion_conflicts_with_an_earlier_member_is_resolved_against_that_member() {
+    let _env = testkit::env_read();
     let root = testkit::TempDir::new("cut-resolves-sibling");
     let d = root.path().join("repo");
     init(&d);
@@ -330,6 +343,7 @@ fn a_member_whose_insertion_conflicts_with_an_earlier_member_is_resolved_against
 #[test_id(tz2p6vd)]
 #[test]
 fn a_member_whose_body_edit_conflicts_with_the_base_is_pending_for_a_mender_and_never_remembered() {
+    let _env = testkit::env_read();
     let root = testkit::TempDir::new("cut-unresolved");
     let d = root.path().join("repo");
     init(&d);
@@ -351,6 +365,7 @@ fn a_member_whose_body_edit_conflicts_with_the_base_is_pending_for_a_mender_and_
 #[test_id(tk20vux)]
 #[test]
 fn a_menders_merge_is_proved_per_file_both_sides_changed_against_each_side() {
+    let _env = testkit::env_read();
     let root = testkit::TempDir::new("cut-proof");
     let d = root.path().join("repo");
     init(&d);
@@ -374,4 +389,137 @@ fn a_menders_merge_is_proved_per_file_both_sides_changed_against_each_side() {
     assert_eq!(notes.len(), 1, "only the file both sides changed is proved: {notes:?}");
     assert!(notes[0].contains("resolved-conflict sp-mine body.rs") && notes[0].contains("against sp-landed:"), "{}", notes[0]);
     assert!(notes[0].contains("+landed"), "the diff against the member's tip shows the other side's line: {}", notes[0]);
+}
+
+fn numbered(edit: &[(u32, &str)]) -> String {
+    (1..=30).map(|i| edit.iter().find(|(n, _)| *n == i).map_or(format!("line {i}\n"), |(_, t)| format!("{t}\n"))).collect()
+}
+
+/// A repository with `f` and `g`, and a stand-in `spira-lc` that answers every `list` with `rows`.
+fn waiting_fixture(d: &Path) -> (io::Env, testkit::EnvGuard) {
+    init(d);
+    fs::write(d.join(".git/info/exclude"), "run\nrows.json\nspira-lc\n").unwrap();
+    fs::write(d.join("f"), numbered(&[])).unwrap();
+    fs::write(d.join("g"), numbered(&[])).unwrap();
+    commit(d, "base");
+    let mut env = lifecycle_tests_env(d);
+    env.run = d.join("run");
+    env.lc_bin = Some(d.join("spira-lc"));
+    let toml = spira_config::process::fixture_toml(d, &[]).display().to_string();
+    let guard = testkit::env(&[("SPIRA_TOML", Some(&toml)), ("SPIRA_LC_BIN", Some(&d.join("spira-lc").display().to_string()))]);
+    (env, guard)
+}
+
+fn write_rows(d: &Path, rows: &[(&str, &str, &str)], text: &str) {
+    let rows: Vec<_> = rows.iter().map(|(id, state, tip)| serde_json::json!({"bead_id": id, "state": state, "tip": tip, "repo": "alpha", "title": text, "description": text})).collect();
+    fs::write(d.join("rows.json"), serde_json::Value::Array(rows).to_string()).unwrap();
+    testkit::write_exe(d.join("spira-lc"), &format!("exec /bin/cat '{}'\n", d.join("rows.json").display()));
+}
+
+fn cache_files(d: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(batcher_cut::pairs::cache_dir(&d.join("run"), "alpha")).map(|r| r.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+    names.sort();
+    names
+}
+
+
+#[test_id(t9n5lnd)]
+#[test]
+fn a_pair_verdict_is_read_from_its_cache_until_a_tip_moves_and_then_only_that_tips_pairs_are_recomputed() {
+    let d = testkit::TempDir::new("pairs-cache");
+    let (env, _env) = waiting_fixture(d.path());
+    let a = branch(d.path(), "spira/sp-a", &[("f", &numbered(&[(5, "from a")]))]);
+    let b = branch(d.path(), "spira/sp-b", &[("f", &numbered(&[(5, "from b")]))]);
+    let c = branch(d.path(), "spira/sp-c", &[("g", &numbered(&[(5, "from c")]))]);
+    write_rows(d.path(), &[("sp-a", "SUBMITTED", &a), ("sp-b", "CERTIFIED", &b), ("sp-c", "SUBMITTED", &c)], "");
+
+    let got = batcher_cut::pairs::pairs(&env, &repo(d.path())).unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!((got[0].a.as_str(), got[0].b.as_str(), got[0].kind()), ("sp-a", "sp-b", "conflict"));
+    assert_eq!(got[0].verdict, spira_config::rebase_check::Pair::Conflict { paths: vec!["f".into()] });
+    let first = cache_files(d.path());
+    assert_eq!(first.len(), 3);
+
+    let ab = first.iter().find(|n| n.contains(&a[..12]) && n.contains(&b[..12])).unwrap().clone();
+    fs::write(batcher_cut::pairs::cache_dir(&d.path().join("run"), "alpha").join(&ab), r#"{"kind":"merge"}"#).unwrap();
+    let again = batcher_cut::pairs::pairs(&env, &repo(d.path())).unwrap();
+    assert_eq!(again[0].kind(), "merge", "an unchanged triple is read from its file, not merged again");
+    assert_eq!(cache_files(d.path()), first);
+
+    testkit::git(d.path(), &["checkout", "-q", "spira/sp-c"]);
+    fs::write(d.path().join("g"), numbered(&[(9, "moved c")])).unwrap();
+    let c2 = commit(d.path(), "c moves");
+    testkit::git(d.path(), &["checkout", "-q", "main"]);
+    write_rows(d.path(), &[("sp-a", "SUBMITTED", &a), ("sp-b", "CERTIFIED", &b), ("sp-c", "SUBMITTED", &c2)], "");
+    let after = batcher_cut::pairs::pairs(&env, &repo(d.path())).unwrap();
+    assert_eq!(after[0].kind(), "merge", "the pair of unmoved tips is still its cached file");
+    let files = cache_files(d.path());
+    assert_eq!(files.len(), 3);
+    assert!(files.contains(&ab));
+    assert_eq!(files.iter().filter(|n| first.contains(n)).count(), 1, "only c's two pairs are new files");
+    assert!(files.iter().filter(|n| !first.contains(n)).all(|n| n.contains(&c2[..12])));
+}
+
+#[test_id(tnovewd)]
+#[test]
+fn a_branch_built_on_another_is_reported_as_carried_by_its_bead_id_in_json_and_text() {
+    let d = testkit::TempDir::new("pairs-contains");
+    let (env, _env) = waiting_fixture(d.path());
+    let a = branch(d.path(), "spira/sp-a", &[("f", &numbered(&[(5, "from a")]))]);
+    testkit::git(d.path(), &["checkout", "-q", "-b", "spira/sp-b", &a]);
+    fs::write(d.path().join("f"), numbered(&[(5, "from a"), (9, "from b")])).unwrap();
+    let b = commit(d.path(), "b");
+    testkit::git(d.path(), &["checkout", "-q", "main"]);
+    write_rows(d.path(), &[("sp-a", "SUBMITTED", &a), ("sp-b", "SUBMITTED", &b)], "");
+
+    let got = batcher_cut::pairs::pairs(&env, &repo(d.path())).unwrap();
+
+    assert_eq!(got.len(), 1);
+    let j = got[0].json();
+    assert_eq!((j["verdict"].as_str(), j["outer"].as_str(), j["inner"].as_str()), (Some("contains"), Some("sp-b"), Some("sp-a")));
+    assert!(got[0].line().ends_with("sp-b carries sp-a"), "{}", got[0].line());
+}
+
+#[test_id(tnincxt)]
+#[test]
+fn items_whose_descriptions_name_the_same_path_but_whose_branches_touch_different_files_are_disjoint() {
+    let d = testkit::TempDir::new("pairs-text");
+    let (env, _env) = waiting_fixture(d.path());
+    let a = branch(d.path(), "spira/sp-a", &[("f", &numbered(&[(5, "from a")]))]);
+    let b = branch(d.path(), "spira/sp-b", &[("g", &numbered(&[(5, "from b")]))]);
+    write_rows(d.path(), &[("sp-a", "SUBMITTED", &a), ("sp-b", "SUBMITTED", &b)], "Files: f g");
+    assert_eq!(batcher_cut::pairs::pairs(&env, &repo(d.path())).unwrap(), vec![]);
+}
+
+
+#[test_id(tgv3rtx)]
+#[test]
+fn only_waiting_rows_whose_branch_is_at_the_recorded_tip_are_paired() {
+    let d = testkit::TempDir::new("pairs-rows");
+    let (env, _env) = waiting_fixture(d.path());
+    let tip = |id: &str, n: &str| branch(d.path(), &format!("spira/{id}"), &[("f", &numbered(&[(5, n)]))]);
+    let (a, b, c) = (tip("sp-a", "from a"), tip("sp-b", "from b"), tip("sp-c", "from c"));
+    tip("sp-e", "from e");
+    write_rows(d.path(), &[("sp-a", "IN_DELIVERY", &a), ("sp-b", "SUBMITTED", &b), ("sp-c", "LANDED", &c), ("sp-e", "SUBMITTED", &"0".repeat(40))], "");
+    let got = batcher_cut::pairs::pairs(&env, &repo(d.path())).unwrap();
+    assert_eq!(got.iter().map(|p| (p.a.as_str(), p.b.as_str(), p.state_a.as_str())).collect::<Vec<_>>(), [("sp-a", "sp-b", "IN_DELIVERY")]);
+}
+
+
+#[test_id(tczx51t)]
+#[test]
+fn a_moved_landing_ref_gives_every_pair_a_new_verdict_and_removes_the_old_files() {
+    let d = testkit::TempDir::new("pairs-base");
+    let (env, _env) = waiting_fixture(d.path());
+    let a = branch(d.path(), "spira/sp-a", &[("f", &numbered(&[(5, "from a")]))]);
+    let b = branch(d.path(), "spira/sp-b", &[("f", &numbered(&[(5, "from b")]))]);
+    write_rows(d.path(), &[("sp-a", "SUBMITTED", &a), ("sp-b", "SUBMITTED", &b)], "");
+    batcher_cut::pairs::pairs(&env, &repo(d.path())).unwrap();
+    let before = cache_files(d.path());
+    fs::write(d.path().join("g"), numbered(&[(9, "landed")])).unwrap();
+    commit(d.path(), "landing moves");
+    batcher_cut::pairs::pairs(&env, &repo(d.path())).unwrap();
+    let after = cache_files(d.path());
+    assert_eq!((before.len(), after.len()), (1, 1));
+    assert_ne!(before, after);
 }
