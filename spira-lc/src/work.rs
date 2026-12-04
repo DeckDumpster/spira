@@ -2765,40 +2765,57 @@ pub(crate) enum ChangedPaths {
 
 pub(crate) type ChangedFn<'a> = dyn Fn(&str) -> ChangedPaths + 'a;
 
-/// The paths `branch` has changed against `landref`; an empty list means no commits yet.
-fn changed_paths(git: &dyn Fn(&[&str]) -> (i32, String), landref: &str, branch: &str) -> ChangedPaths {
-    let last = |code: i32, out: &str| out.lines().rev().find(|l| !l.trim().is_empty()).map_or(format!("git exited {code}"), |l| l.trim().to_string());
-    let verify = format!("{branch}^{{commit}}");
-    let (code, out) = git(&["rev-parse", "--verify", "--quiet", &verify]);
-    match code {
-        0 => {}
-        1 => return ChangedPaths::NoRef,
-        _ => return ChangedPaths::CannotTell(last(code, &out)),
-    }
-    let range = format!("{landref}...{branch}");
-    let (code, out) = git(&["diff", "--name-only", "--no-renames", &range]);
-    if code != 0 {
-        return ChangedPaths::CannotTell(last(code, &out));
-    }
-    let all: Vec<String> = out.lines().filter(|l| !l.is_empty()).map(str::to_string).collect();
+fn capped(all: Vec<String>) -> ChangedPaths {
     let total = all.len();
     ChangedPaths::Paths { shown: all.into_iter().take(CHANGED_PATHS_CAP).collect(), total }
 }
 
-/// The checkout and landing ref in-flight rows read their branches against, or why there are none.
-fn changed_checkout(repo: &str) -> Result<(std::path::PathBuf, String), String> {
+/// What every in-flight row reads its branch against: the checkout, its object store, and the landing commit.
+struct Checkout {
+    root: std::path::PathBuf,
+    land: String,
+    odb: crate::gitobj::Odb,
+}
+
+/// The landing commit, from ref files: the declared base, else the remote's own default, else the
+/// current branch of a checkout with no remote. Nothing here may start a process.
+fn landing_sha(reg: &spira_config::repos::Registry, repo: &str, root: &std::path::Path) -> Result<String, String> {
+    use spira_config::git_refs::{head_branch, read_ref_in, remotes, Ref};
+    let sha = |name: &str| match read_ref_in(root, name) {
+        Ref::Sha(s) => Some(s),
+        _ => None,
+    };
+    if let Some(base) = reg.base(repo).filter(|b| !b.is_empty()) {
+        return sha(&base).ok_or_else(|| format!("{repo}'s landing ref {base} does not resolve to a commit"));
+    }
+    let fallback = sha("refs/remotes/origin/HEAD").or_else(|| match remotes(root) {
+        Some(none) if none.is_empty() => head_branch(root).and_then(|b| sha(&b)),
+        _ => None,
+    });
+    fallback.ok_or_else(|| format!("{repo} has no landing ref: it declares no base, and refs/remotes/origin/HEAD is not cached for a ref-file read"))
+}
+
+/// The checkout and landing commit in-flight rows read their branches against, or why there are none.
+fn changed_checkout(repo: &str) -> Result<Checkout, String> {
     let home = spira_config::resolve::locate_home_for_process().map_err(|_| "the harness home could not be resolved".to_string())?;
     let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
     let reg = spira_config::repos::Registry::from_env(env, std::path::Path::new(&home));
-    let root = reg.root(repo).ok_or_else(|| format!("{repo} has no checkout"))?;
-    let landref = spira_config::repos::landref(&reg, &root).ok_or_else(|| format!("{repo} has no landing ref"))?;
-    Ok((std::path::PathBuf::from(root), landref))
+    let root = std::path::PathBuf::from(reg.root(repo).ok_or_else(|| format!("{repo} has no checkout"))?);
+    let land = landing_sha(&reg, repo, &root)?;
+    let odb = crate::gitobj::Odb::open(&root).map_err(|e| format!("{repo}'s git objects cannot be read: {e}"))?;
+    Ok(Checkout { root, land, odb })
 }
 
-fn changed_in(checkout: &Result<(std::path::PathBuf, String), String>, branch: &str) -> ChangedPaths {
-    match checkout {
-        Err(why) => ChangedPaths::CannotTell(why.clone()),
-        Ok((root, landref)) => changed_paths(&|a| crate::git_evidence::git_code_text(root, a), landref, branch),
+fn changed_in(checkout: &Checkout, branch: &str) -> ChangedPaths {
+    use spira_config::git_refs::{read_ref_in, Ref};
+    let tip = match read_ref_in(&checkout.root, branch) {
+        Ref::Sha(sha) => sha,
+        Ref::Absent => return ChangedPaths::NoRef,
+        Ref::Object(_) | Ref::Unknown => return ChangedPaths::CannotTell(format!("{branch} is not a branch ref whose commit can be read from the ref files")),
+    };
+    match checkout.odb.changed_since_fork(&checkout.land, &tip) {
+        Ok(all) => capped(all),
+        Err(why) => ChangedPaths::CannotTell(format!("{branch}: {why}")),
     }
 }
 
@@ -2885,8 +2902,12 @@ fn run_read(step: Step, reader: &ReadFn) -> (i32, String) {
             (0, lines.join("\n"))
         }
         Step::OpenItems { repo, exclude, in_flight, json } => {
-            let checkout = if in_flight { changed_checkout(&repo) } else { Err(String::new()) };
-            open_items(&crate::plane::read, &crate::plan::fetch_described, &|branch| changed_in(&checkout, branch), &repo, &exclude, in_flight, json)
+            let checkout = match in_flight.then(|| changed_checkout(&repo)).transpose() {
+                Ok(c) => c,
+                Err(why) => return (CANNOT_TELL, format!("cannot tell: {why}")),
+            };
+            let changed = |branch: &str| checkout.as_ref().map_or(ChangedPaths::NoRef, |c| changed_in(c, branch));
+            open_items(&crate::plane::read, &crate::plan::fetch_described, &changed, &repo, &exclude, in_flight, json)
         }
         Step::LcList { states, all, filters, json, full, limit } => list_with_content(reader, ListAsk { states: &states, all, filters: &filters, json, full, limit }),
         other => (CANNOT_TELL, format!("work: {other:?} is not a read")),
@@ -4131,69 +4152,12 @@ mod tests {
         assert!(calls[0].contains(&"merge-tree".to_string()), "{calls:?}");
     }
 
-    fn git_for(diff: (i32, &'static str), verify: (i32, &'static str)) -> impl Fn(&[&str]) -> (i32, String) {
-        move |a: &[&str]| {
-            let (code, out) = if a[0] == "rev-parse" { verify } else { diff };
-            (code, out.to_string())
-        }
-    }
-
-
-    #[test_id(t1udboz)]
-    #[test]
-    fn changed_paths_lists_what_a_branch_with_commits_changed() {
-        let git = git_for((0, "a.rs\nb/c.rs\n"), (0, "sha\n"));
-        assert_eq!(changed_paths(&git, "local/main", "spira/sp-x"), ChangedPaths::Paths { shown: vec!["a.rs".into(), "b/c.rs".into()], total: 2 });
-    }
-
-
-    #[test_id(tqb6gso)]
-    #[test]
-    fn changed_paths_of_a_branch_with_an_empty_diff_is_an_empty_list() {
-        let git = git_for((0, ""), (0, "sha\n"));
-        assert_eq!(changed_paths(&git, "local/main", "spira/sp-x"), ChangedPaths::Paths { shown: vec![], total: 0 });
-    }
-
-
-    #[test_id(txbrtt6)]
-    #[test]
-    fn changed_paths_of_a_branch_that_does_not_resolve_is_no_ref() {
-        let git = git_for((0, "never asked"), (1, ""));
-        assert_eq!(changed_paths(&git, "local/main", "spira/sp-x"), ChangedPaths::NoRef);
-    }
-
-
-    #[test_id(t5c7dt0)]
-    #[test]
-    fn changed_paths_of_a_failing_diff_cannot_tell_and_names_gits_last_line() {
-        let git = git_for((128, "warning\nfatal: bad revision\n\n"), (0, "sha\n"));
-        assert_eq!(changed_paths(&git, "local/main", "spira/sp-x"), ChangedPaths::CannotTell("fatal: bad revision".into()));
-    }
-
-
     #[test_id(tqop60i)]
     #[test]
     fn changed_paths_shows_thirty_of_thirty_one_and_keeps_the_total() {
-        let out: String = (0..31).map(|i| format!("f{i}.rs\n")).collect();
-        let git = git_for((0, Box::leak(out.into_boxed_str())), (0, "sha\n"));
-        let ChangedPaths::Paths { shown, total } = changed_paths(&git, "local/main", "spira/sp-x") else { panic!("not paths") };
+        let all: Vec<String> = (0..31).map(|i| format!("f{i}.rs")).collect();
+        let ChangedPaths::Paths { shown, total } = capped(all) else { panic!("not paths") };
         assert_eq!((shown.len(), total), (30, 31));
-    }
-
-    #[test_id(tdx2yyy)]
-    #[test]
-    fn a_repository_with_no_checkout_cannot_tell_for_every_branch_rather_than_listing_nothing() {
-        let none: Result<(std::path::PathBuf, String), String> = Err("spira has no checkout".into());
-        for branch in ["spira/sp-a", "spira/sp-b"] {
-            assert_eq!(changed_in(&none, branch), ChangedPaths::CannotTell("spira has no checkout".into()));
-        }
-    }
-
-    #[test_id(t3m29r0)]
-    #[test]
-    fn a_failing_git_with_no_output_still_gives_a_reason() {
-        let git = git_for((0, ""), (2, ""));
-        assert_eq!(changed_paths(&git, "local/main", "spira/sp-x"), ChangedPaths::CannotTell("git exited 2".into()));
     }
 
     #[test_id(tfqbk4n)]

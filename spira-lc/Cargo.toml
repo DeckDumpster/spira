@@ -79,6 +79,7 @@ state-store-sqlite = { path = "../state-store-sqlite" }
 runtime = { path = "../runtime" }
 ports = { path = "../ports" }
 tsd = { path = "../tsd" }
+miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
 
 [[bin]]
 name = "spira-lc"
