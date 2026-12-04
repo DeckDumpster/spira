@@ -2734,3 +2734,12 @@ fn a_timed_out_observe_with_no_phase_of_its_own_pages_as_not_yet_started() {
     let page = timed_out_page(Some(format!("{} mark_gated ", (T0 - 500) * 1000)));
     assert!(page.contains("had not yet started"), "an earlier observe's marker is not this one's: {page}");
 }
+
+#[test_id(t6lgthf)]
+#[test]
+fn a_marker_began_exactly_at_the_request_is_this_observes_and_a_garbled_one_is_named_unreadable() {
+    let page = timed_out_page(Some(format!("{} mark_gated ", T0 * 1000)));
+    assert!(page.contains("the gate records"), "{page}");
+    let page = timed_out_page(Some("not a marker".into()));
+    assert!(page.contains("phase record could not be read"), "{page}");
+}

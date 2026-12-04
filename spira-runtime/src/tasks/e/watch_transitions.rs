@@ -1225,7 +1225,9 @@ pub fn open_at_timeout(run: &Path, requested_at_ms: u64) -> (String, bool) {
                 (format!("{part} was open"), store)
             }
         },
-        _ => ("the observe had not yet started".into(), false),
+        (Some(_), Some(_)) => ("the observe had not yet started".into(), false),
+        _ if text.trim().is_empty() => ("the observe had not yet started".into(), false),
+        _ => ("the observe's phase record could not be read".into(), false),
     }
 }
 

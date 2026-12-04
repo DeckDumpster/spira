@@ -1603,7 +1603,10 @@ impl World {
         }
         let marker = self.run_dir.join(wt::PHASE_MARKER);
         let mark = |name: &str, repo: &str| {
-            let _ = fs::write(&marker, format!("{began_ms} {name} {repo}"));
+            let scratch = marker.with_extension("tmp");
+            if fs::write(&scratch, format!("{began_ms} {name} {repo}")).is_ok() {
+                let _ = fs::rename(&scratch, &marker);
+            }
         };
         let phase = |name: &'static str| {
             progress.lock().unwrap_or_else(|e| e.into_inner()).enter(name);
@@ -1635,9 +1638,12 @@ impl World {
         snap.halt = read_halt(&self.run_dir);
         phase("mark_landed");
         wt::mark_landed(&mut snap, &|repo, tip| {
-            progress.lock().unwrap_or_else(|e| e.into_inner()).detail = repo.to_string();
-            mark("mark_landed", repo);
-            let root = wt::repo_root(&self.repo_map, repo).or_else(|_| wt::repo_root(&self.repo_map, &p.release_repo))?;
+            let (named, root) = match wt::repo_root(&self.repo_map, repo) {
+                Ok(root) => (repo, root),
+                Err(_) => (p.release_repo.as_str(), wt::repo_root(&self.repo_map, &p.release_repo)?),
+            };
+            progress.lock().unwrap_or_else(|e| e.into_inner()).detail = named.to_string();
+            mark("mark_landed", named);
             wt::ancestor_in(&root, tip, &crate::tasks::e::watch_transitions::landing_ref(&root))
         });
         phase("mark_gated");
