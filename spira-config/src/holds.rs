@@ -88,9 +88,14 @@ fn valid_id(id: &str) -> bool {
     !id.is_empty() && !id.starts_with('.') && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
-/// Who is acting: the agent the process runs as, else the login user, else `unknown`.
-pub fn actor() -> String {
-    crate::process::cfg("SPIRA_AGENT").ok().filter(|a| !a.is_empty()).or_else(|| std::env::var("USER").ok()).unwrap_or_else(|| "unknown".into())
+/// Who is acting: the agent the process runs as; refused when none is named.
+pub fn actor() -> Result<String, String> {
+    crate::process::cfg("SPIRA_AGENT").ok().filter(|a| !a.is_empty()).ok_or_else(|| "SPIRA_AGENT names no acting agent, so a hold cannot record who acted".to_string())
+}
+
+/// The wall clock in milliseconds; a clock before the epoch is refused.
+pub fn now_ms() -> Result<u64, String> {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).map_err(|e| format!("the clock reads before the epoch: {e}"))
 }
 
 impl Hold {

@@ -136,8 +136,8 @@ struct RealHolds<'a> {
 
 impl slay::Holds for RealHolds<'_> {
     fn place(&self, bead: &str) -> Result<String, String> {
-        let who = spira_config::holds::actor();
-        let hold = spira_config::holds::Hold::overload(&who, bead, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64));
+        let who = spira_config::holds::actor()?;
+        let hold = spira_config::holds::Hold::overload(&who, bead, spira_config::holds::now_ms()?);
         spira_config::holds::place(self.run, &hold).map(|()| hold.id)
     }
 }
