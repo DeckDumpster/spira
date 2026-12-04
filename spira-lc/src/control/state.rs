@@ -592,21 +592,13 @@ fn stack_adoption_refusal<B: Backend>(
         return Ok(None);
     };
     let own_repo = store.record(key)?.and_then(|r| r.value.repo);
-    let target = |prereq: &str, why: String| Some(Refusal::StackTarget { prereq: prereq.to_string(), why });
     let (mut stale, mut needed) = (Vec::new(), 1);
     for (prereq, tip) in stack {
         let Some(rec) = store.record(prereq)? else {
-            return Ok(target(prereq, "it has no lifecycle row".into()));
+            return Ok(Some(Refusal::StackTarget { prereq: prereq.clone(), why: "it has no lifecycle row".into() }));
         };
-        let waiting = matches!(rec.value.row.state, BeadState::Submitted | BeadState::Certified | BeadState::InDelivery);
-        if !waiting {
-            return Ok(target(prereq, format!("it is {}; stack on it once it has submitted", rec.value.row.state.as_str())));
-        }
-        if own_repo.is_none() || rec.value.repo != own_repo {
-            return Ok(target(prereq, "it is in another repository".into()));
-        }
-        if bead::known_red(&rec.value.row) {
-            return Ok(target(prereq, "its tip is red".into()));
+        if let Some(refusal) = bead::stack_target_refusal(&rec.value.row, rec.value.repo.as_deref(), own_repo.as_deref()) {
+            return Ok(Some(refusal));
         }
         if rec.value.row.tip.as_deref() != Some(tip.as_str()) {
             stale.push(prereq.clone());

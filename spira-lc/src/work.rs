@@ -47,6 +47,10 @@ fn run(bead_id: &str, verb: &str, rest: &[String]) -> (i32, String) {
             Ok(prefix) => cmd_superseded_by(&prefix, bead_id, rest),
             Err(e) => (CANNOT_TELL, format!("cannot tell: work {verb}: {e}")),
         },
+        "stack-on" => match crate::cutover::row_prefix() {
+            Ok(prefix) => cmd_stack_on(&prefix, bead_id, rest),
+            Err(e) => (CANNOT_TELL, format!("cannot tell: work {verb}: {e}")),
+        },
         "ack" => cmd_ack(bead_id, rest),
         "logs" => cmd_logs(bead_id, rest),
         "cite-check" => cmd_cite_check(bead_id, rest, &mut |ids| crate::callers::Bd::known(&mut crate::bd::LiveBd, ids)),
@@ -54,7 +58,7 @@ fn run(bead_id: &str, verb: &str, rest: &[String]) -> (i32, String) {
         other if LANE_VERBS.contains(&other) => cmd_lane(bead_id, other, rest),
         other => (
             CANNOT_TELL,
-            format!("work: unknown verb {other:?} (want show, note, submit, done, blocked, file-followup, split, superseded-by, ack, logs, cite-check, {})", LANE_VERBS.join(", ")),
+            format!("work: unknown verb {other:?} (want show, note, submit, done, blocked, file-followup, split, superseded-by, stack-on, ack, logs, cite-check, {})", LANE_VERBS.join(", ")),
         ),
     }
 }
@@ -292,13 +296,7 @@ fn cmd_submit(bead_id: &str, args: &[String]) -> (i32, String) {
         stack_tips = prereqs.iter().filter_map(|p| p.tip.clone()).collect();
         if let Some(refusal) = bead::submit_refusal_for_stale_stack(&row, &prereqs) {
             let lifecycle::Refusal::StackStale { prereqs: stale } = &refusal else { unreachable!() };
-            return (
-                REFUSED,
-                format!(
-                    "refused: base withdrawn on {} — rebase {bead_id} onto its current stack before resubmitting",
-                    stale.join(", ")
-                ),
-            );
+            return (REFUSED, base_withdrawn_refusal(bead_id, stale));
         }
     }
     if row.ejected_red_tip.as_deref() == Some(tip.as_str()) {
@@ -1793,6 +1791,112 @@ fn filed_as(verb: &str, filer: &str) -> Result<String, String> {
     spira_config::runes::followup_persona_in(&spira_config::runes::runes_dir(&home), filer)
 }
 
+fn base_withdrawn_refusal(bead_id: &str, stale: &[String]) -> String {
+    let fix = stale.iter().map(|p| format!("`work stack-on {p}` follows its current tip once it has resubmitted")).collect::<Vec<_>>().join("; ");
+    format!("refused: base_withdrawn on {} — the stack {bead_id} recorded names a tip it no longer stands behind; {fix}, or rebase {bead_id} onto the landing ref", stale.join(", "))
+}
+
+/// The stack a WORKING row has after adopting `sibling` at its current tip, and its depth: the
+/// recorded stack with the sibling's entry set, one deeper than the deepest prerequisite in it.
+/// Refused when the sibling cannot be stacked on or the depth passes `max`.
+fn stack_after_adopting(
+    row: &bead::LifecycleRow,
+    own_repo: Option<&str>,
+    sibling: &bead::LifecycleRow,
+    sibling_repo: Option<&str>,
+    depth_of: &dyn Fn(&str) -> Option<u32>,
+    max: u32,
+) -> Result<(bead::Stack, u32), (i32, String)> {
+    if let Some(lifecycle::Refusal::StackTarget { prereq, why }) = bead::stack_target_refusal(sibling, sibling_repo, own_repo) {
+        return Err((REFUSED, format!("refused: work stack-on: {prereq}: {why}")));
+    }
+    let Some(tip) = sibling.tip.clone() else {
+        return Err((REFUSED, format!("refused: work stack-on: {} has no tip to stack on", sibling.bead_id)));
+    };
+    let mut stack = row.stack.clone();
+    stack.insert(sibling.bead_id.clone(), tip);
+    let mut deepest = 0;
+    for id in stack.keys() {
+        match if *id == sibling.bead_id { Some(sibling.stack_depth) } else { depth_of(id) } {
+            Some(d) => deepest = deepest.max(d),
+            None => return Err((CANNOT_TELL, format!("cannot tell: work stack-on: the row of {id}, already in the stack, is unreadable"))),
+        }
+    }
+    let depth = deepest + 1;
+    if depth > max {
+        return Err((REFUSED, format!("refused: work stack-on: the stack would be {depth} deep and the cap is {max}; wait for {} to land, or finish this item unstacked", sibling.bead_id)));
+    }
+    Ok((stack, depth))
+}
+
+/// `work stack-on <sibling-id>`: continue on top of a sibling that has submitted. Without `--tip`
+/// it judges the sibling and answers `stack-on-tip <sha>` for the client to merge into the
+/// branch; with `--tip <sha>` (the tip the client merged) it records the stack on the row.
+fn cmd_stack_on(prefix: &str, bead_id: &str, args: &[String]) -> (i32, String) {
+    const USAGE: &str = "usage: work stack-on <sibling-id>";
+    let sibling = match args.first() {
+        Some(id) if is_bead_id(prefix, id) && id != bead_id => id.clone(),
+        Some(other) => return (REFUSED, format!("refused: work stack-on: {other:?} is not another bead's id; {USAGE}")),
+        None => return (CANNOT_TELL, format!("work stack-on: missing <sibling-id>; {USAGE}")),
+    };
+    let actor = match require_actor(args) {
+        Ok(a) => a,
+        Err(e) => return e,
+    };
+    let read = |id: &str| match crate::plane::bead(id) {
+        Ok(Some(r)) => Ok((r, crate::plane::repo(id).ok().flatten())),
+        Ok(None) => Err((REFUSED, format!("refused: work stack-on: {id} has no lifecycle row"))),
+        Err(e) => Err((CANNOT_TELL, format!("cannot tell: {e:?}"))),
+    };
+    let ((row, own_repo), (sib_row, sib_repo)) = match (read(bead_id), read(&sibling)) {
+        (Ok(a), Ok(b)) => (a, b),
+        (Err(e), _) | (_, Err(e)) => return e,
+    };
+    if row.state != bead::BeadState::Working {
+        return (REFUSED, format!("refused: work stack-on: {bead_id} is {}; only a WORKING item adopts a stack", row.state.as_str()));
+    }
+    let max = match <crate::control::claimable::Pinned<crate::control::claimable::Live> as crate::control::claimable::Inputs>::config(&crate::control::claimable::LIVE) {
+        Ok(c) => c.stack_max,
+        Err(e) => return (CANNOT_TELL, format!("cannot tell: work stack-on: {e}")),
+    };
+    let depth_of = |id: &str| crate::plane::bead(id).ok().flatten().map(|r| r.stack_depth);
+    let (stack, depth) = match stack_after_adopting(&row, own_repo.as_deref(), &sib_row, sib_repo.as_deref(), &depth_of, max) {
+        Ok(planned) => planned,
+        Err(refusal) => return refusal,
+    };
+    let sibling_tip = stack[&sibling].clone();
+    let Some(merged) = flag(args, "--tip") else {
+        return (0, format!("stack-on-tip {sibling_tip}\n"));
+    };
+    if merged != sibling_tip {
+        return (REFUSED, format!("refused: work stack-on: {sibling} is at {sibling_tip}, not {merged}; its tip moved while you merged — run `work stack-on {sibling}` again"));
+    }
+    if let Some(refusal) = unmerged_refusal(bead_id, &sibling, &sibling_tip) {
+        return refusal;
+    }
+    let event = BeadEventKind::StackOn { stack, stack_depth: depth, stack_max_depth: max };
+    let (code, out) = crate::plane::apply(bead_id, &actor, event);
+    if code != 0 {
+        return (code, format!("refused: work stack-on: {}", out.trim()));
+    }
+    (0, format!("{bead_id} is stacked on {sibling} at {sibling_tip} (depth {depth})\n"))
+}
+
+/// The refusal for a branch that does not hold the sibling's tip, or `None` when it does.
+fn unmerged_refusal(bead_id: &str, sibling: &str, tip: &str) -> Option<(i32, String)> {
+    let repo = match submit_repo(bead_id) {
+        Ok(r) => r,
+        Err(refusal) => return Some(refusal),
+    };
+    let (root, _) = landing_checkout(&repo)?;
+    let branch = format!("refs/heads/spira/{bead_id}");
+    match crate::git_evidence::git_code_output(std::path::Path::new(&root), &["merge-base", "--is-ancestor", tip, &branch]) {
+        (0, _) => None,
+        (1, _) => Some((REFUSED, format!("refused: work stack-on: {branch} does not hold {sibling}'s tip {tip}; merge it, commit, and run `work stack-on {sibling}` again"))),
+        (_, e) => Some((CANNOT_TELL, format!("cannot tell: work stack-on: reading {branch}: {e}"))),
+    }
+}
+
 fn cmd_superseded_by(prefix: &str, bead_id: &str, args: &[String]) -> (i32, String) {
     let actor = match require_actor(args) {
         Ok(a) => a,
@@ -1914,7 +2018,7 @@ pub const LANE_VERBS: &[&str] = &[
     "sop", "census", "queue", "landing-pass", "strand", "fence", "hel", "mender",
 ];
 
-const BOUND_VERBS: &[&str] = &["show", "note", "submit", "done", "blocked", "file-followup", "split", "superseded-by", "ack", "logs", "cite-check"];
+const BOUND_VERBS: &[&str] = &["show", "note", "submit", "done", "blocked", "file-followup", "split", "superseded-by", "stack-on", "ack", "logs", "cite-check"];
 
 /// The tool verbs: `work <verb> <sub> ...` runs `<program> <sub> ...` — a harness tool that
 /// itself reaches bd, with `<sub>` one of the operations [`ALLOW`] names for it. `census`
@@ -2087,6 +2191,7 @@ pub const ALLOW: &[(&str, &[&str])] = &[
     ("file-followup", ANY),
     ("split", ANY),
     ("superseded-by", ANY),
+    ("stack-on", &["builder"]),
     ("ack", ANY),
     ("logs", ANY),
     ("cite-check", ANY),
@@ -3567,6 +3672,69 @@ mod tests {
     #[test]
     fn every_persona_may_run_cite_check() {
         assert!(permitted("cite-check", Some("builder")).is_ok());
+    }
+
+    #[test_id(txvus53)]
+    #[test]
+    fn only_a_builder_may_run_stack_on() {
+        assert!(permitted("stack-on", Some("builder")).is_ok());
+        for other in ["groomer", "czar", "mender", "archivist", "pilgrim"] {
+            assert!(permitted("stack-on", Some(other)).is_err(), "{other}");
+        }
+        assert!(permitted("stack-on", None).is_err());
+        assert!(super::gate("stack-on", &["sp-sib".into(), "--actor".into(), "groomer".into()]).is_err());
+        assert!(super::gate("stack-on", &["sp-sib".into(), "--actor".into(), "builder".into()]).is_ok());
+    }
+
+    fn stacked_row(id: &str, state: bead::BeadState, tip: &str, depth: u32) -> bead::LifecycleRow {
+        let mut r = bead::LifecycleRow::filed(id);
+        r.state = state;
+        r.tip = Some(tip.into());
+        r.stack_depth = depth;
+        r
+    }
+
+    #[test_id(t0dgbtt)]
+    #[test]
+    fn adopting_a_submitted_sibling_records_its_tip_and_one_more_than_its_depth() {
+        let own = stacked_row("sp-own", bead::BeadState::Working, "t", 0);
+        let sib = stacked_row("sp-sib", bead::BeadState::Submitted, "s1", 1);
+        let (stack, depth) = super::stack_after_adopting(&own, Some("spira"), &sib, Some("spira"), &|_| None, 4).unwrap();
+        assert_eq!((stack, depth), (bead::Stack::from([("sp-sib".to_string(), "s1".to_string())]), 2));
+    }
+
+    #[test_id(t6jusbd)]
+    #[test]
+    fn adopting_again_replaces_the_moved_tip_and_keeps_the_other_prerequisites() {
+        let mut own = stacked_row("sp-own", bead::BeadState::Working, "t", 1);
+        own.stack = bead::Stack::from([("sp-sib".to_string(), "old".to_string()), ("sp-other".to_string(), "o1".to_string())]);
+        let sib = stacked_row("sp-sib", bead::BeadState::Certified, "new", 0);
+        let (stack, depth) = super::stack_after_adopting(&own, Some("spira"), &sib, Some("spira"), &|id| (id == "sp-other").then_some(2), 4).unwrap();
+        assert_eq!(stack, bead::Stack::from([("sp-sib".to_string(), "new".to_string()), ("sp-other".to_string(), "o1".to_string())]));
+        assert_eq!(depth, 3);
+    }
+
+    #[test_id(t0zsjr5)]
+    #[test]
+    fn adoption_is_refused_naming_the_exit_for_a_working_sibling_another_repository_or_the_cap() {
+        let own = stacked_row("sp-own", bead::BeadState::Working, "t", 0);
+        let adopt = |sib: &bead::LifecycleRow, repo: &str, max: u32| super::stack_after_adopting(&own, Some("spira"), sib, Some(repo), &|_| None, max);
+        let (code, out) = adopt(&stacked_row("sp-sib", bead::BeadState::Working, "s", 0), "spira", 4).unwrap_err();
+        assert_eq!(code, REFUSED);
+        assert!(out.contains("WORKING") && out.contains("once it has submitted"), "{out}");
+        let (code, out) = adopt(&stacked_row("sp-sib", bead::BeadState::Submitted, "s", 0), "elsewhere", 4).unwrap_err();
+        assert_eq!(code, REFUSED);
+        assert!(out.contains("another repository"), "{out}");
+        let (code, out) = adopt(&stacked_row("sp-sib", bead::BeadState::Submitted, "s", 4), "spira", 4).unwrap_err();
+        assert_eq!(code, REFUSED);
+        assert!(out.contains("5 deep") && out.contains("cap is 4"), "{out}");
+    }
+
+    #[test_id(tec098z)]
+    #[test]
+    fn a_submit_on_a_withdrawn_base_is_refused_naming_base_withdrawn_and_the_verb_that_follows_it() {
+        let text = super::base_withdrawn_refusal("sp-own", &["sp-sib".to_string()]);
+        assert!(text.contains("base_withdrawn on sp-sib") && text.contains("work stack-on sp-sib"), "{text}");
     }
 
     #[test_id(tlfc4oz)]

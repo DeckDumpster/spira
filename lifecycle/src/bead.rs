@@ -1484,6 +1484,21 @@ pub fn stale_stack_refusal(stack: &Stack, prereqs: &[LifecycleRow]) -> Option<Re
     }
 }
 
+/// Why `prereq` cannot be stacked on by a row in `own_repo`: not waiting at a tip, red, or in
+/// another repository.
+pub fn stack_target_refusal(prereq: &LifecycleRow, prereq_repo: Option<&str>, own_repo: Option<&str>) -> Option<Refusal> {
+    let why = if !matches!(prereq.state, BeadState::Submitted | BeadState::Certified | BeadState::InDelivery) {
+        format!("it is {}; stack on it once it has submitted", prereq.state.as_str())
+    } else if own_repo.is_none() || prereq_repo != own_repo {
+        "it is in another repository".to_string()
+    } else if known_red(prereq) {
+        "its tip is red".to_string()
+    } else {
+        return None;
+    };
+    Some(Refusal::StackTarget { prereq: prereq.bead_id.clone(), why })
+}
+
 /// `submit`'s stale-stack check (design §1: "its eventual submit is refused while the stack
 /// names a withdrawn tip") — [`stale_stack_refusal`] against the row's own recorded `stack`.
 pub fn submit_refusal_for_stale_stack(row: &LifecycleRow, prereqs: &[LifecycleRow]) -> Option<Refusal> {
