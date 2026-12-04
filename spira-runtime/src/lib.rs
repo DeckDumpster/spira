@@ -139,6 +139,7 @@ pub fn open_engine(s: &Settings, journal: Arc<dyn Journal>, clock: Arc<dyn runti
         .with_baseline(vec![("runtime.version".into(), Value::from(env!("CARGO_PKG_VERSION"))), ("config.hash".into(), Value::from(s.hash()))])
         .with_stall_limit(s.stall_limit)
         .with_marker(marker)
+        .map(|e| e.with_routine_units(vec![spira_config::unit::unit_name("watchdog", "service", "*")]))
 }
 
 /// Where startup is and what the journal last said, for the line written if it never finishes.
