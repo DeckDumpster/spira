@@ -223,7 +223,7 @@ pub fn read_document_of(view_dir: &std::path::Path, now: i64, writer_age: impl F
 
 /// Seconds at `now` that the document's writer is overdue for a wake it is owed, by the configured scheduler.
 pub fn scheduler_writer_age(now: i64) -> Option<i64> {
-    spira_config::scheduler_link::cockpit_writer_overdue(spira_config::ticked::status().ok().as_deref(), now)
+    spira_config::scheduler_link::cockpit_writer_overdue(spira_config::ticked::tasks(&[spira_config::scheduler_link::COCKPIT_WRITER_TASK]).ok().as_deref(), now)
 }
 
 /// The claim view the scheduler last published in `view_dir`, when [`read_document_of`] says it

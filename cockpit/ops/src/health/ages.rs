@@ -25,6 +25,11 @@ pub fn with_loop_pulse(content: &str, reply: Option<&str>) -> String {
 
 pub const GOODPUT_TASK: &str = "reconcile.goodput";
 
+/// The tasks [`with_scheduler`] reads, for a `scheduler tasks` request.
+pub fn reply_tasks() -> Vec<&'static str> {
+    LOOP_PULSE.iter().map(|(_, task)| *task).chain([GOODPUT_TASK, spira_config::scheduler_link::COCKPIT_WRITER_TASK]).collect()
+}
+
 /// `content` with `SP_GP_OVERDUE` set to how many seconds the goodput task's earliest owed wake is
 /// overdue at `now` (0 when it is owed none), and `SP_GP_PASS_AT` to when the task last observed;
 /// each is `?` with no reply, no such task, or no such time.

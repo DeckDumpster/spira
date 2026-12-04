@@ -164,7 +164,7 @@ pub struct OpsSnapshot {
 pub use cockpit_ops::lcview::{claim_keys, is_claim_key};
 
 impl OpsSnapshot {
-    /// `scheduler` is the `scheduler status` reply, `None` when there is none: it carries the
+    /// `scheduler` is the `scheduler tasks` reply, `None` when there is none: it carries the
     /// loop times and says how long ago the cockpit's writer ran, which is the snapshot's age.
     pub async fn take(run: &str, instance: &str, units: Option<&dyn runtime::units::Units>, scheduler: Option<&str>) -> OpsSnapshot {
         let (mut data, cockpit_error) = parse_env_file(&format!("{run}/cockpit.env"));

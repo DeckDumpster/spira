@@ -15,38 +15,42 @@ pub(crate) const NO_PASS: &str = "cannot tell: no call pass has run yet";
 
 pub type SubmitFn = Arc<dyn Fn(&str, &str, EventKind) -> Result<(), String> + Send + Sync>;
 
+fn task_row(t: &runtime::engine::TaskStatus) -> serde_json::Value {
+    serde_json::json!({
+        "name": t.name,
+        "mode": t.mode.as_str(),
+        "plane": t.plane.as_str(),
+        "effects": t.effects.iter().map(|(name, plane)| serde_json::json!({ "name": name, "plane": plane.as_str() })).collect::<Vec<_>>(),
+        "state": t.state.as_ref().map(|c| serde_json::json!({ "stream": c.stream, "tag": c.tag, "body_len": c.body_len })),
+        "last_fired_at": t.last_fired_at,
+        "last_due_at": t.last_due_at,
+        "lag_ms": t.lag_ms,
+        "next_due_at": t.next_due_at,
+        "observed_at": t.observed_at,
+        "last_outcome": t.last_outcome.map(|o| match o {
+            LastOutcome::Succeeded => "succeeded",
+            LastOutcome::Failed => "failed",
+            LastOutcome::TimedOut => "timed_out",
+            LastOutcome::Deferred => "deferred",
+            LastOutcome::Quiet => "quiet",
+        }),
+        "last_failure": t.last_failure.as_ref().map(|f| serde_json::json!({ "effect": f.effect, "detail": f.detail, "at": f.at })),
+        "last_commands": t.last_commands,
+        "in_flight": t.in_flight,
+        "waits": crate::waits::of(&t.name, t.state.as_ref().map_or("", |c| c.body.as_str())),
+    })
+}
+
 pub fn document(s: &SchedulerStatus) -> serde_json::Value {
-    let tasks: Vec<_> = s
-        .tasks
-        .iter()
-        .map(|t| {
-            serde_json::json!({
-                "name": t.name,
-                "mode": t.mode.as_str(),
-                "plane": t.plane.as_str(),
-                "effects": t.effects.iter().map(|(name, plane)| serde_json::json!({ "name": name, "plane": plane.as_str() })).collect::<Vec<_>>(),
-                "state": t.state.as_ref().map(|c| serde_json::json!({ "stream": c.stream, "tag": c.tag, "body_len": c.body_len })),
-                "last_fired_at": t.last_fired_at,
-                "last_due_at": t.last_due_at,
-                "lag_ms": t.lag_ms,
-                "next_due_at": t.next_due_at,
-                "observed_at": t.observed_at,
-                "last_outcome": t.last_outcome.map(|o| match o {
-                    LastOutcome::Succeeded => "succeeded",
-                    LastOutcome::Failed => "failed",
-                    LastOutcome::TimedOut => "timed_out",
-                    LastOutcome::Deferred => "deferred",
-                    LastOutcome::Quiet => "quiet",
-                }),
-                "last_failure": t.last_failure.as_ref().map(|f| serde_json::json!({ "effect": f.effect, "detail": f.detail, "at": f.at })),
-                "last_commands": t.last_commands,
-                "in_flight": t.in_flight,
-                "waits": crate::waits::of(&t.name, t.state.as_ref().map_or("", |c| c.body.as_str())),
-            })
-        })
-        .collect();
+    let tasks: Vec<_> = s.tasks.iter().map(task_row).collect();
     let classes: Vec<_> = s.classes.iter().map(|c| serde_json::json!({ "class": c.class, "depth": c.depth, "refusals": c.refusals })).collect();
     serde_json::json!({ "schema": SCHEMA, "at": s.at, "passed_at": s.passed_at, "halted": s.halted, "held": s.held, "tasks": tasks, "classes": classes })
+}
+
+/// [`document`] with only the rows of `names`, and no class rows.
+fn tasks_document(s: &SchedulerStatus, names: &[&str]) -> serde_json::Value {
+    let tasks: Vec<_> = s.tasks.iter().filter(|t| names.contains(&t.name.as_str())).map(task_row).collect();
+    serde_json::json!({ "schema": SCHEMA, "at": s.at, "passed_at": s.passed_at, "halted": s.halted, "held": s.held, "tasks": tasks })
 }
 
 pub struct Control {
@@ -79,6 +83,13 @@ impl Control {
                 }
                 Ok(doc.to_string())
             }
+            ["scheduler", "tasks", names @ ..] => {
+                let mut doc = self.board.with(|s| tasks_document(s, names)).ok_or_else(|| RuntimeError::new("cannot tell: no turn has run yet"))?;
+                if let Some(r) = &self.repin {
+                    doc["repin"] = r.document();
+                }
+                Ok(doc.to_string())
+            }
             ["scheduler", "repin", key] => {
                 let r = self.repin.as_ref().ok_or_else(|| RuntimeError::refused("this scheduler re-pins nothing"))?;
                 let answer = r.request(key).map_err(RuntimeError::refused)?;
@@ -102,13 +113,13 @@ impl Control {
                 serde_json::to_string(&uncalled).map_err(|e| RuntimeError::new(e.to_string()))
             }
             ["scheduler", "state", task] => {
-                let Some(s) = self.board.get() else { return Err(RuntimeError::refused(format!("{task} carries no state yet"))) };
-                let t = s.tasks.iter().find(|t| t.name == *task).ok_or_else(|| RuntimeError::refused(format!("no task {task}")))?;
-                t.state.as_ref().map(|c| c.body.clone()).ok_or_else(|| RuntimeError::refused(format!("{task} carries no state yet")))
+                let no_state = || RuntimeError::refused(format!("{task} carries no state yet"));
+                let row = self.board.with(|s| s.tasks.iter().find(|t| t.name == *task).map(|t| t.state.as_ref().map(|c| c.body.clone()))).ok_or_else(no_state)?;
+                row.ok_or_else(|| RuntimeError::refused(format!("no task {task}")))?.ok_or_else(no_state)
             }
             ["scheduler", "halt", reason @ ..] => self.gate(SCHEDULER_HALTED, &reason.join(" ")),
             ["scheduler", "resume"] => self.gate(SCHEDULER_RESUMED, ""),
-            _ => Err(RuntimeError::refused(format!("unknown request {argv:?} (scheduler status|halt [reason]|resume|repin <key>|running <key>|bound|uncalled|state <task>)"))),
+            _ => Err(RuntimeError::refused(format!("unknown request {argv:?} (scheduler status|halt [reason]|resume|repin <key>|running <key>|bound|uncalled|state <task>|tasks <name>…)"))),
         }
     }
 
@@ -125,10 +136,9 @@ impl Control {
 
 /// The sentinel_call carry as the status board last saw it; the one read `scheduler bound|uncalled` and the reconciler's fleet check share.
 pub fn sentinel_carry(board: &runtime::engine::StatusBoard) -> runtime::Result<crate::tasks::a::sentinel_call::Carry> {
-    let s = board.get().ok_or_else(|| RuntimeError::new(NO_PASS))?;
-    let carried = s.tasks.iter().find(|t| t.name == crate::tasks::a::sentinel_call::NAME).and_then(|t| t.state.as_ref());
+    let carried = board.with(|s| s.tasks.iter().find(|t| t.name == crate::tasks::a::sentinel_call::NAME).and_then(|t| t.state.as_ref()).map(|c| c.body.clone())).ok_or_else(|| RuntimeError::new(NO_PASS))?;
     match carried {
-        Some(c) => serde_json::from_str(&c.body).map_err(|e| RuntimeError::new(format!("the carried call state does not decode: {e}"))),
+        Some(body) => serde_json::from_str(&body).map_err(|e| RuntimeError::new(format!("the carried call state does not decode: {e}"))),
         None => Ok(Default::default()),
     }
 }

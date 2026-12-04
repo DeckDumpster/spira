@@ -106,7 +106,7 @@ pub fn put_status(path: &Path, s: &Status) -> Wrote {
 /// The collector's in-flight segment while its writer is running, else empty (rendered
 /// `?inflight`). The snapshot is written only on a change, so its own age says nothing.
 pub fn inflight_now(cfg: &Config, now: i64) -> String {
-    let reply = (!cfg.scheduler_socket.as_os_str().is_empty()).then(|| spira_config::scheduler_link::call(&cfg.scheduler_socket, &["scheduler", "status"]).ok()).flatten();
+    let reply = (!cfg.scheduler_socket.as_os_str().is_empty()).then(|| spira_config::scheduler_link::tasks(&cfg.scheduler_socket, &[spira_config::scheduler_link::COCKPIT_WRITER_TASK]).ok()).flatten();
     if spira_config::scheduler_link::cockpit_writer_overdue(reply.as_deref(), now).is_none_or(|a| a > STALE_SECS) {
         return String::new();
     }

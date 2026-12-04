@@ -8,6 +8,11 @@ pub fn status() -> Result<String, String> {
     status_at(Path::new(crate::process::cfg("SPIRA_RUNTIME_SOCKET")?.trim()))
 }
 
+/// [`status`] holding only the rows of `names`.
+pub fn tasks(names: &[&str]) -> Result<String, String> {
+    crate::scheduler_link::tasks(Path::new(crate::process::cfg("SPIRA_RUNTIME_SOCKET")?.trim()), names)
+}
+
 pub fn status_at(sock: &Path) -> Result<String, String> {
     crate::scheduler_link::call(sock, &["scheduler", "status"])
 }

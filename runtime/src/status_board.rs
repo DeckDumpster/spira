@@ -12,7 +12,30 @@ impl StatusBoard {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    /// Reads the held status in place, under the lock: `f` must not do I/O. `None` before the first `put`.
+    pub fn with<R>(&self, f: impl FnOnce(&SchedulerStatus) -> R) -> Option<R> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(f)
+    }
+
     pub(crate) fn put(&self, s: SchedulerStatus) {
         *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(s);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status(at: u64) -> SchedulerStatus {
+        SchedulerStatus { at, passed_at: None, ship: None, halted: false, held: 0, tasks: vec![], classes: vec![] }
+    }
+
+    #[test_id(tiv547i)]
+    #[test]
+    fn with_reads_the_held_status_in_place_and_answers_none_before_the_first_put() {
+        let board = StatusBoard::default();
+        assert_eq!(board.with(|s| s.at), None);
+        board.put(status(7));
+        assert_eq!(board.with(|s| s.at), Some(7));
     }
 }

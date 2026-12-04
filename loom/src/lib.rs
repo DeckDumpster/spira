@@ -373,7 +373,7 @@ fn lifecycle_snapshot(loom: &Loom) -> Result<(cockpit_ops::lcview::Snapshot, i64
     let now = now_s();
     let socket = loom.config().scheduler_socket.trim().to_string();
     let writer_age = |now| {
-        let reply = (!socket.is_empty()).then(|| spira_config::scheduler_link::call(std::path::Path::new(&socket), &["scheduler", "status"]).ok()).flatten();
+        let reply = (!socket.is_empty()).then(|| spira_config::scheduler_link::tasks(std::path::Path::new(&socket), &[spira_config::scheduler_link::COCKPIT_WRITER_TASK]).ok()).flatten();
         spira_config::scheduler_link::cockpit_writer_overdue(reply.as_deref(), now)
     };
     let (mut snap, age) = cockpit_ops::lcview::read_document_of(&dir, now, writer_age).map_err(|e| format!("{e} — is the scheduler running?"))?;
@@ -381,14 +381,14 @@ fn lifecycle_snapshot(loom: &Loom) -> Result<(cockpit_ops::lcview::Snapshot, i64
     Ok((snap, age))
 }
 
-/// The scheduler's `scheduler status` reply, asked off the async workers: the socket call
+/// The scheduler's `scheduler tasks` reply of the rows the cockpit readers use, asked off the async workers: the socket call
 /// blocks for as long as its deadline. `None` is no answer.
 async fn scheduler_reply(cfg: &Config) -> Option<String> {
     let socket = cfg.scheduler_socket.trim().to_string();
     if socket.is_empty() {
         return None;
     }
-    tokio::task::spawn_blocking(move || spira_config::scheduler_link::call(std::path::Path::new(&socket), &["scheduler", "status"]).ok()).await.ok().flatten()
+    tokio::task::spawn_blocking(move || spira_config::scheduler_link::tasks(std::path::Path::new(&socket), &cockpit_ops::health::ages::reply_tasks()).ok()).await.ok().flatten()
 }
 
 /// Work in flight, read from the collector's `cockpit.env` through the same `Flight` the pane
