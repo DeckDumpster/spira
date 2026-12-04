@@ -1,2 +1,0 @@
-removed = ["spira.runtime_sweep_export_beads_secs", "spira.export_git_retry_wait", "spira.heimdall_mirror_stale"]
-removed_tasks = ["sweep.export_beads"]
