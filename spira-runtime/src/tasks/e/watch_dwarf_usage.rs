@@ -44,7 +44,7 @@
 //!
 //! ## Silence
 //!
-//! No live dwarf and no hand build: the probe pushes nothing. With no dwarf unit, no held lease and no container id file it reads no directory below a slice, so a container below a unit is sampled only once one of those exists. Every tick is a probe only.
+//! No live dwarf and no hand build: the probe pushes nothing. Idle, it reads no directory below a slice (`runtime::usage::sample`). Every tick is a probe only.
 
 use std::time::SystemTime;
 
