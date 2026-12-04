@@ -19,6 +19,8 @@ use spira_runtime::{open_engine, start_tasks};
 
 const HOUR_MS: u64 = 3_600_000;
 const UNDECLARED_UNIT: &str = "undeclared-timer.service";
+const WATCHDOG_UNIT: &str = "spira-watchdog-prod.service";
+const MINUTE_MS: u64 = 60_000;
 /// Past the boot stagger of every task.
 const SETTLE_MS: u64 = 600_000;
 /// One poison read per five minutes.
@@ -90,6 +92,8 @@ struct World {
     fed_commits: usize,
     units_every_ms: Option<u64>,
     next_unit_at: u64,
+    watchdog_every_ms: Option<u64>,
+    next_watchdog_at: u64,
 }
 
 impl World {
@@ -110,7 +114,7 @@ impl World {
         let engine = engine.with_sweep(s.sweep_secs * 1000, changes.clone()).with_status_board(board.clone());
         let asked = Arc::new(Asked::default());
         let d = VirtualDriver::new(engine, clock.clone(), Arc::new(Recording(asked.clone())));
-        World { d, clock, journal, asked, changes, board, rev: 1, fed_commits: 0, units_every_ms: None, next_unit_at: 0 }
+        World { d, clock, journal, asked, changes, board, rev: 1, fed_commits: 0, units_every_ms: None, next_unit_at: 0, watchdog_every_ms: None, next_watchdog_at: 0 }
     }
 
     fn run_for(&mut self, ms: u64) {
@@ -142,6 +146,12 @@ impl World {
                 let ran = UnitRan { handle: UnitHandle::named(UNDECLARED_UNIT), exit: Exit::Code(0), duration_ms: 1 };
                 let at = self.clock.now_ms();
                 self.d.submit(Submit::new(&format!("unit.ran/undeclared/{at}"), UNITS_STREAM, ran.event_kind())).unwrap();
+            }
+            if let Some(every) = self.watchdog_every_ms.filter(|_| self.clock.now_ms() >= self.next_watchdog_at) {
+                self.next_watchdog_at = self.clock.now_ms() + every;
+                let ran = UnitRan { handle: UnitHandle::named(WATCHDOG_UNIT), exit: Exit::Code(0), duration_ms: 1 };
+                let at = self.clock.now_ms();
+                self.d.submit(Submit::new(&format!("unit.ran/watchdog/{at}"), UNITS_STREAM, ran.event_kind())).unwrap();
             }
         }
     }
@@ -305,4 +315,41 @@ fn an_outside_lifecycle_change_after_an_idle_hour_runs_each_row_declaring_lifecy
     assert_eq!(strangers, Vec::<&String>::new(), "a row that does not declare lifecycle/ ran for it");
     let counted: BTreeMap<String, u64> = extra.into_iter().filter(|(t, _)| once.contains_key(t) || !declaring.contains(t.as_str())).collect();
     assert_eq!(counted, once, "each row declaring lifecycle/ ran once for the change (a row with a period keeps its own timer; one whose gap is past the hour waits it out)");
+}
+
+fn runs_of(w: &World, task: &str) -> u64 {
+    w.causes(HOUR_MS).iter().filter(|((t, _), _)| t == task).map(|(_, n)| n).sum()
+}
+
+#[test_id(t4fw5uf)]
+#[test]
+fn an_idle_hour_of_the_production_minute_cadence_starts_no_run_on_the_watchdogs_end() {
+    let mut w = World::boot(&[]);
+    w.watchdog_every_ms = Some(MINUTE_MS);
+    w.run_feeding_the_store(SETTLE_MS);
+    w.run_feeding_the_store(HOUR_MS);
+
+    let causes = w.causes(HOUR_MS);
+    let on_unit: Vec<String> = causes.iter().filter(|((_, c), _)| *c == "unit").map(|((t, c), n)| format!("{t} {c} x{n}")).collect();
+    assert_eq!(on_unit, Vec::<String>::new(), "the watchdog's routine end started a run");
+    let tower = runs_of(&w, "watch.tower");
+    assert!(tower <= 2, "watch.tower ran {tower} times in an idle hour");
+}
+
+#[test_id(t3jrpaj)]
+#[test]
+fn a_failed_watchdog_run_or_any_other_unit_ending_still_starts_each_cockpit_tier() {
+    let tiers = ["cockpit-tier-5s", "cockpit-tier-60s", "cockpit-tier-600s"];
+    for (unit, exit) in [(WATCHDOG_UNIT, Exit::Code(1)), (UNDECLARED_UNIT, Exit::Code(0)), ("spira-dwarf-x.service", Exit::Code(0))] {
+        let mut w = World::boot(&[]);
+        w.run_feeding_the_store(SETTLE_MS);
+        w.run_feeding_the_store(HOUR_MS);
+        let before: Vec<u64> = tiers.iter().map(|t| runs_of(&w, t)).collect();
+        let at = w.clock.now_ms();
+        let ran = UnitRan { handle: UnitHandle::named(unit), exit, duration_ms: 1 };
+        w.d.submit(Submit::new(&format!("unit.ran/{unit}/{at}"), UNITS_STREAM, ran.event_kind())).unwrap();
+        w.run_feeding_the_store(60_000);
+        let unit_runs: Vec<u64> = tiers.iter().map(|t| w.causes(60_000).iter().filter(|((task, c), _)| task == t && *c == "unit").map(|(_, n)| *n).sum()).collect();
+        assert_eq!(unit_runs, [1, 1, 1], "{unit} ending ({exit:?}) must start each tier (runs before: {before:?})");
+    }
 }

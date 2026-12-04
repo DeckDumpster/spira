@@ -429,6 +429,7 @@ pub struct Engine {
     /// Every ticking task's declared files, each with the task's name and its delay for that file.
     file_index: crate::event::FileIndex<(String, Option<u64>)>,
     sweep: Option<Sweep>,
+    routine_units: Vec<String>,
     /// The sweep-woken run each event belongs to, and the runs already counted as having found work.
     sweep_run: BTreeMap<EventId, EventId>,
     /// The highest `StoreChanged.rev` dispatched: what the source is known to have said.
@@ -464,8 +465,10 @@ impl Ticking {
         related.peek().is_none() || !related.all(|h| self.wake.reads.iter().filter(|p| under(h, p)).all(|p| on_demand(p)))
     }
 
-    fn declares_unit(&self, unit: &str) -> bool {
-        self.wake.units.iter().any(|u| crate::units::glob_match(u, unit))
+    /// Whether the end of `unit` is a cause for this task. A clean end of a routine unit is a cause only for a task that names it, never for one declaring `*`.
+    fn declares_unit(&self, unit: &str, clean: bool, routine: &[String]) -> bool {
+        let quiet = clean && routine.iter().any(|r| crate::units::glob_match(r, unit));
+        self.wake.units.iter().any(|u| crate::units::glob_match(u, unit) && !(quiet && u == "*"))
     }
 
     fn pending_at(&self) -> Option<u64> {
@@ -619,6 +622,7 @@ impl Engine {
             ticking,
             file_index,
             sweep: None,
+            routine_units: Vec::new(),
             sweep_run: BTreeMap::new(),
             heard_rev: None,
             lost_rev: None,
@@ -738,6 +742,12 @@ impl Engine {
     pub fn with_sweep(mut self, every_ms: u64, changes: Arc<dyn Changes>) -> Self {
         let at = self.clock.now_ms().saturating_add(every_ms);
         self.sweep = Some(Sweep { every_ms, changes, at });
+        self
+    }
+
+    /// Units that end on a timer whatever the world is doing: a clean end of one wakes only a task that names it.
+    pub fn with_routine_units(mut self, patterns: Vec<String>) -> Self {
+        self.routine_units = patterns;
         self
     }
 
@@ -1466,7 +1476,7 @@ impl Engine {
         }
         let Some(t) = self.ticking.get(name).filter(|_| self.sweep.is_some()) else { return true };
         let Some(ran) = crate::units::UnitRan::from_event_kind(&ev.kind) else { return true };
-        t.stream.as_ref().is_none_or(|own| *own == ev.stream) || ran.key_for(name).is_some() || t.declares_unit(&ran.handle.name)
+        t.stream.as_ref().is_none_or(|own| *own == ev.stream) || ran.key_for(name).is_some() || t.declares_unit(&ran.handle.name, ran.exit == crate::units::Exit::Code(0), &self.routine_units)
     }
 
     /// A `unit.ran` arms the tick of each task that declared a unit pattern its unit matches (`*` is any unit).
@@ -1476,7 +1486,8 @@ impl Engine {
         }
         let Some(ran) = crate::units::UnitRan::from_event_kind(&ev.kind) else { return };
         let now = self.clock.now_ms();
-        for t in self.ticking.values_mut().filter(|t| t.declares_unit(&ran.handle.name)) {
+        let (clean, routine) = (ran.exit == crate::units::Exit::Code(0), self.routine_units.clone());
+        for t in self.ticking.values_mut().filter(|t| t.declares_unit(&ran.handle.name, clean, &routine)) {
             if let Some(delay) = t.wake.delivery.delay_ms() {
                 t.arm(now, delay, RunCause::new(CauseKind::Unit, ran.handle.name.as_str()));
             }

@@ -54,6 +54,7 @@ pub struct SweepData {
     pub dwarves_live_disp: String,
     pub cpu_throttle_breach: bool,
     pub cpu_throttle_disp: String,
+    pub cpu_throttle_samples: std::collections::BTreeMap<String, cpu_throttle::Sample>,
     pub failed_units: Option<Vec<String>>,
     pub failed_invocations: std::collections::BTreeMap<String, String>,
     pub failed_unit_names: String,
@@ -126,6 +127,7 @@ impl SweepData {
             dwarves_live_disp: "1".to_string(),
             cpu_throttle_breach: false,
             cpu_throttle_disp: "baseline".to_string(),
+            cpu_throttle_samples: Default::default(),
             failed_units: Some(Vec::new()),
             failed_invocations: Default::default(),
             failed_unit_names: String::new(),
@@ -250,10 +252,8 @@ pub fn collect(now: i64, cfg: &Cfg) -> SweepData {
         cgroup_root: cfg.cgroup_root.clone(),
         manager: cfg.units.clone(),
     };
-    let (cpu_throttle_breach, cpu_throttle_disp) = cpu_throttle::summarize(
-        &cpu_throttle::gather(&cpu_cfg, &cfg.spira_run.join("cpu-throttle.state")),
-        cfg.cpu_throttle_warn_pct,
-    );
+    let (cpu_rows, cpu_throttle_samples) = cpu_throttle::gather(&cpu_cfg, &cfg.cpu_throttle_prev);
+    let (cpu_throttle_breach, cpu_throttle_disp) = cpu_throttle::summarize(&cpu_rows, cfg.cpu_throttle_warn_pct);
     let failed_unit_names = failed_units.as_deref().unwrap_or(&[]).join(" ");
 
     // COCKPIT.ENV SNAPSHOT ---------------------------------------------------------------
@@ -396,8 +396,7 @@ pub fn collect(now: i64, cfg: &Cfg) -> SweepData {
         closed_warn_h: cfg.closed_stranded_warn_h,
         gate_queued,
         gate_silence_window_s: cfg.gate_silence_window_s,
-        gate_rows: gate_wait::row_times(&gate_log_text),
-        gate_day_s: 86400,
+        gate_slow_flips_at: gate_wait::slow_flips_at(&gate_log_text, now, 86400, cfg.gate_deadline_s, GATE_SLOW_MIN_ROWS),
         noverdict_mtimes: if cfg.noverdict_window_s > 0 { noverdict_mtimes(&run.join("noverdict")) } else { vec![] },
         noverdict_window_s: cfg.noverdict_window_s,
     });
@@ -429,6 +428,7 @@ pub fn collect(now: i64, cfg: &Cfg) -> SweepData {
         dwarves_live_disp,
         cpu_throttle_breach,
         cpu_throttle_disp,
+        cpu_throttle_samples,
         failed_units,
         failed_invocations,
         failed_unit_names,

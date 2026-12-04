@@ -107,6 +107,7 @@ pub fn sweep_cfg() -> Result<sweep::Cfg, String> {
         cpu_throttle_units: cpu_throttle::units_of(&reg("SPIRA_CPU_THROTTLE_UNITS")?),
         cpu_throttle_warn_pct: getenv_i64("SPIRA_CPU_THROTTLE_WARN_PCT", 5),
         cpu_throttle_min_periods: getenv_i64("SPIRA_CPU_THROTTLE_MIN_PERIODS", 100),
+        cpu_throttle_prev: Default::default(),
         cgroup_root: getenv("SPIRA_CGROUP_ROOT").unwrap_or_else(|| system_paths::SYS_FS_CGROUP.to_string()),
         unsent_warn_h: getenv_i64("SPIRA_UNSENT_WARN_H", 24),
         closed_stranded_warn_h: getenv_i64("SPIRA_CLOSED_STRANDED_WARN_H", 48),

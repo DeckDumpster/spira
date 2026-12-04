@@ -36,6 +36,8 @@ pub struct Cfg {
     pub cpu_throttle_warn_pct: i64,
     pub cpu_throttle_min_periods: i64,
     pub cgroup_root: String,
+    /// The per-unit samples the last pass left in its caller's carry.
+    pub cpu_throttle_prev: std::collections::BTreeMap<String, crate::cpu_throttle::Sample>,
     pub unsent_warn_h: i64,
     pub closed_stranded_warn_h: i64,
     pub drain_warn_mins: i64,
@@ -106,6 +108,7 @@ impl Cfg {
             cpu_throttle_warn_pct: 5,
             cpu_throttle_min_periods: 100,
             cgroup_root: system_paths::SYS_FS_CGROUP.into(),
+            cpu_throttle_prev: Default::default(),
             unsent_warn_h: 24,
             closed_stranded_warn_h: 48,
             drain_warn_mins: 15,

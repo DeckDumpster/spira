@@ -148,12 +148,49 @@ fn field_seconds(line: &str, key: &str) -> Option<i64> {
 /// `test_clock=` predates the field and is not a measurement.
 pub fn slow(gate_log_text: &str, now: i64, window_s: i64, deadline_s: i64, min_rows: usize) -> Option<Slow> {
     let clocks = test_clocks(gate_log_text, now, window_s);
+    judge(&clocks, deadline_s, min_rows)
+}
+
+fn judge(clocks: &[i64], deadline_s: i64, min_rows: usize) -> Option<Slow> {
     if clocks.len() < min_rows.max(1) {
         return None;
     }
     let rank = (clocks.len() * 9).div_ceil(10);
     let p90 = clocks[rank - 1];
     (p90 >= deadline_s).then_some(Slow { p90, rows: clocks.len() })
+}
+
+/// The first time, with no new row, that rows leaving the window change whether [`slow`] judges
+/// the gates slow; `None` when no departure does. A row leaving that moves nothing across the
+/// deadline is no reason to look again.
+pub fn slow_flips_at(gate_log_text: &str, now: i64, window_s: i64, deadline_s: i64, min_rows: usize) -> Option<i64> {
+    let since = fmt_iso(now - window_s);
+    let mut rows: Vec<(i64, i64)> = gate_log_text
+        .lines()
+        .filter(|l| l.split_whitespace().next().is_some_and(|ts| ts >= since.as_str() && is_iso_timestamp(ts)))
+        .filter_map(|l| Some((crate::log::parse_iso_utc(l.split_whitespace().next()?)?, field_seconds(l, " test_clock=")?)))
+        .collect();
+    rows.sort_unstable();
+    let slow_with = |rest: &[(i64, i64)]| {
+        let mut clocks: Vec<i64> = rest.iter().map(|(_, c)| *c).collect();
+        clocks.sort_unstable();
+        judge(&clocks, deadline_s, min_rows).is_some()
+    };
+    let now_slow = slow_with(&rows);
+    let mut gone = 0;
+    while gone < rows.len() {
+        let at = rows[gone].0;
+        while gone < rows.len() && rows[gone].0 == at {
+            gone += 1;
+        }
+        if slow_with(&rows[gone..]) != now_slow {
+            return Some(at + window_s + 1);
+        }
+        if !now_slow && rows.len() - gone < min_rows.max(1) {
+            return None;
+        }
+    }
+    None
 }
 
 /// The p90 (nearest rank) of the seconds a gate spent outside the tests' clock:
@@ -311,5 +348,18 @@ mod tests {
     fn the_gate_log_rows_are_read_as_epoch_seconds_and_a_line_with_no_timestamp_is_not_one() {
         let text = "2023-11-14T22:13:20Z spira sp-a waited=0s\nnot a row\n";
         assert_eq!(row_times(text), vec![1_700_000_000]);
+    }
+
+    #[test_id(t2ynyh4)]
+    #[test]
+    fn a_row_leaving_the_window_arms_a_look_only_when_it_flips_the_slow_verdict() {
+        let day = 86400;
+        let log = |rows: &[(i64, i64)]| rows.iter().map(|(ago, clock)| format!("{} spira sp-a waited=0s ran=1s rc=0 pass test_clock={clock}s\n", fmt_iso(NOW - ago))).collect::<String>();
+        let fast: Vec<(i64, i64)> = (0..30).map(|i| (day - 100 - i * 60, 10)).collect();
+        assert_eq!(slow_flips_at(&log(&fast), NOW, day, 300, 20), None, "thirty fast gates leaving one a minute flip nothing until too few remain to judge, and an unjudged window is not slow");
+        let mut slow_tail = fast.clone();
+        slow_tail.extend((0..4).map(|i| (day - 100 - 40 * 60 - i * 60, 400)));
+        let flips = slow_flips_at(&log(&slow_tail), NOW, day, 300, 20);
+        assert!(flips.is_some_and(|t| t > NOW), "positive control: slow rows leaving let a fast majority judge fast: {flips:?}");
     }
 }
