@@ -29,14 +29,13 @@ The alert causes `classify` can produce:
 | Key | Fires when |
 |---|---|
 | `sentinel-stale` | The sentinel task is not armed in the scheduler, or last fired longer ago than `pass_stale`. Not judged while the world is halted or draining. |
-| `mirror-stale` | A wiki is configured and holds no bead mirror, or the mirror's age exceeds `mirror_stale`. |
 | `gate-red-streak/<repo>` | The newest N gates since the last PASS all failed `branch-red` on N different beads at one unit and one line. |
 | `gate-noverdict-streak/<repo>` | Since the last PASS, N different beads ended `NO_VERDICT` for the same reason. |
 | `builder-still:<bead>` | A live builder's command tree has written nothing for longer than `still_secs`. |
 | `broker-down` | The broker refused or timed out a connect on two passes running (handled in `broker`, not `classify`). |
 
 Config keys are read by the task, not by this crate: `SPIRA_HEIMDALL_CONFIRM`, `SPIRA_HEIMDALL_CLEAR`,
-`SPIRA_HEIMDALL_REFRESH`, `SPIRA_HEIMDALL_PASS_STALE`, `SPIRA_HEIMDALL_MIRROR_STALE`,
+`SPIRA_HEIMDALL_REFRESH`, `SPIRA_HEIMDALL_PASS_STALE`,
 `SPIRA_HEIMDALL_RED_STREAK`, `SPIRA_HEIMDALL_NOVERDICT_STREAK`, `SPIRA_HEIMDALL_STILL_SECS`, and the cadence
 key `SPIRA_RUNTIME_RECONCILE_HEIMDALL_SECS`.
 

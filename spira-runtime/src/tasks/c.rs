@@ -15,7 +15,6 @@ pub mod lc_ship;
 pub mod mail_tidy;
 pub mod roundvm_section;
 pub mod sweep_archive;
-pub mod sweep_export_beads;
 pub mod sweep_reclaim;
 pub mod sweep_tsd;
 
@@ -27,7 +26,6 @@ use mail_tidy::MailTidy;
 use lc_ship::LcShip;
 use roundvm_section::RoundvmSection;
 use sweep_archive::SweepArchive;
-use sweep_export_beads::SweepExportBeads;
 use sweep_reclaim::SweepReclaim;
 use sweep_tsd::SweepTsd;
 
@@ -163,26 +161,6 @@ pub static TASKS: &[Task] = &[
         keys: &[sweep_archive::KEYS],
         build: build::<SweepArchive>,
     },
-    Task {
-        name: sweep_export_beads::NAME,
-        reads: Reads::Looks { wakes: &["planning/", "lifecycle/"], looks: &["events/", "locks/lifecycle/"] },
-        plane: runtime::Plane::Work,
-        signal: &[],
-        boot: SweepExportBeads::boot,
-        cadence_ms: cadence_ms::<SweepExportBeads>,
-        files: |_| vec![], units: |_| vec![],
-        period: None,
-        effects: sweep_export_beads::EFFECTS,
-        runners: &[
-            (sweep_export_beads::OBSERVE, |e, _, s| sweep_export_beads::observe(&crate::tasks::b::lc(e).within(std::time::Duration::from_secs(300)), &runtime::ports::SysProc, &spira_config::process::cfg("SPIRA_WIKI")?, &e.export_render, &s.input)),
-            (sweep_export_beads::WRITE, |e, _, s| sweep_export_beads::write(&crate::tasks::b::lc(e), &spira_config::process::cfg("SPIRA_WIKI")?, &e.export_render, &s.input, crate::tasks::c::mail_tidy::wall_secs())),
-            (sweep_export_beads::COMMIT, |_, _, s| sweep_export_beads::commit(&runtime::ports::SysProc, &spira_config::process::cfg("SPIRA_WIKI")?, &spira_config::process::cfg("SPIRA_EXPORT_GIT_RETRY_WAIT")?, &s.input, crate::tasks::c::mail_tidy::wall_secs())),
-            (sweep_export_beads::PUBLISH, |_, _, s| sweep_export_beads::publish(&runtime::ports::SysProc, &spira_config::process::cfg("SPIRA_WIKI")?, &s.input)),
-            (sweep_export_beads::TOUCH, |e, _, _| sweep_export_beads::touch(&spira_config::process::cfg("SPIRA_WIKI")?, &e.export_render)),
-        ],
-        keys: &[sweep_export_beads::KEYS],
-        build: build::<SweepExportBeads>,
-    },
 ];
 
 /// `sweep.archive`'s paths from the pinned config; the home directory names the default
@@ -285,11 +263,8 @@ mod tests {
     fn an_idle_hour_of_family_c_runs_none_of_its_observes() {
         let s = crate::settings::fixture();
         let reading = round_vm::section::Reading { passes: 3, infra_incomplete_share: 0.0, over_cap_share: 0.0, slots_in_use: vec![], oldest_leaves_in: None };
-        let mirror = sweep_export_beads::Snapshot { render_sha: "x".into(), mirror_bytes_sha: "x".into(), committed: true, manifest_agrees: true, ..Default::default() };
-        let mirror_due_ms = number(&s, sweep_export_beads::MIRROR_STALE_KEY) * 900;
         let named_dues: Vec<(&str, String, Vec<u64>)> = vec![
             (roundvm_section::NAME, json(&reading), (1..).map(|k| k * roundvm_section::REFRESH_MS).take_while(|at| *at <= HOUR_MS).collect()),
-            (sweep_export_beads::NAME, json(&mirror), (1..).map(|k| k * mirror_due_ms).take_while(|at| *at <= HOUR_MS).collect()),
         ];
         for t in TASKS {
             let (answer, dues) = named_dues.iter().find(|(n, ..)| *n == t.name).map_or((String::new(), vec![]), |(_, a, d)| (a.clone(), d.clone()));
@@ -472,17 +447,6 @@ mod tests {
         rig.advance(1).unwrap();
         assert_eq!(observes(t, &rig), 2, "the observe that follows the cut pass's index ran at once");
         assert_eq!(asked(&rig, sweep_archive::STORE), sweep_archive::PASS_MAX, "and found nothing left");
-    }
-
-    #[test_id(t4b88h9)]
-    #[test]
-    fn sweep_export_beads_arms_its_touch_for_a_tenth_before_the_mirror_stale_threshold_lapses() {
-        let (t, s) = (row(sweep_export_beads::NAME), crate::settings::fixture());
-        let stale_s = number(&s, sweep_export_beads::MIRROR_STALE_KEY);
-        let snap = sweep_export_beads::Snapshot { render_sha: "x".into(), mirror_bytes_sha: "x".into(), committed: true, manifest_agrees: true, ..Default::default() };
-        let (_, _, mut rig) = booted_at(sweep_export_beads::NAME, 0, vec![json(&snap)], |r| r);
-        assert_eq!(asked(&rig, sweep_export_beads::TOUCH), 1);
-        assert_runs_at(t, &mut rig, stale_s * 900);
     }
 
     #[test_id(tjbzb5z)]

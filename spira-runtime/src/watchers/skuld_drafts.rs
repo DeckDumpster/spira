@@ -9,7 +9,7 @@ use runtime::rows::Part;
 use serde::{Deserialize, Serialize};
 
 use super::{answers_observe, carried};
-use crate::tasks::c::sweep_export_beads::EVENT_SEQ_SPAN;
+use crate::world::EVENT_SEQ_SPAN;
 use crate::watch_topics::{self, Standing, Watched};
 
 pub const NAME: &str = "skuld-drafts";

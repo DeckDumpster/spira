@@ -88,7 +88,6 @@ mod task_c_mail_tidy;
 mod task_c_lc_ship;
 mod task_c_sweep_archive;
 mod task_c_sweep_archive_growth;
-mod task_c_sweep_export_beads;
 mod task_c_sweep_reclaim;
 mod task_c_sweep_tsd;
 mod task_d_watch_mend;

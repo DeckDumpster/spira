@@ -10,7 +10,7 @@ use runtime::rows::Part;
 use serde::{Deserialize, Serialize};
 
 use super::{answered_effect, answers_observe, carried};
-use crate::tasks::c::sweep_export_beads::EVENT_SEQ_SPAN;
+use crate::world::EVENT_SEQ_SPAN;
 
 pub const STREAM: &str = "watch.readiness-dependents";
 pub const TICK: EventKindTag = "readiness-dependents.tick";

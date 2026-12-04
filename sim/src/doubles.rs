@@ -95,7 +95,6 @@ pub const TASK_EFFECTS: &[(&str, &[&str])] = &[
     ("sweep.tsd", &["sweep.tsd.observe", "sweep.tsd.prune"]),
     ("roundvm.section", &["roundvm.section.observe", "roundvm.section.publish"]),
     ("sweep.archive", &["sweep.archive.observe", "sweep.archive.store", "sweep.archive.index", "sweep.archive.reclaim"]),
-    ("sweep.export_beads", &["sweep.export_beads.observe", "sweep.export_beads.write", "sweep.export_beads.commit", "sweep.export_beads.publish", "sweep.export_beads.touch"]),
     ("watch.perf", &["watch.perf.observe", "watch.perf.log", "watch.perf.slow_sample", "watch.perf.metrics", "watch.publish"]),
     ("watch.skew", &["watch.skew.observe", "watch.skew.escalate", "watch.skew.log", "watch.skew.refresh"]),
     ("watch.refusals", &["watch.refusals.observe", "watch.refusals.file"]),

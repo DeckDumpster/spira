@@ -1,5 +1,5 @@
 //! Heimdall's in-scheduler checks, for the `reconcile.heimdall` task: each cause is read from
-//! what owns the fact — a sibling task's `scheduler status`, the beads mirror file's mtime.
+//! what owns the fact — a sibling task's `scheduler status`.
 //! The scheduler itself is watched from outside by the watchdog, not here. Pure: `now` and the
 //! readings in, the firing set out; no clock read, no child, no file.
 
@@ -17,9 +17,6 @@ pub struct Readings {
     pub sentinel_armed: bool,
     /// When the sentinel task's earliest owed wake falls due; none when it owes none.
     pub sentinel_next_due: Option<i64>,
-    pub mirror_age_secs: Option<u64>,
-    /// A wiki is configured and holds no mirror file.
-    pub mirror_missing: bool,
     pub world_halted: bool,
     pub world_draining: bool,
     /// Per repo, its newest gate-run rows first.
@@ -44,7 +41,6 @@ pub struct Still {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Thresholds {
     pub pass_stale: i64,
-    pub mirror_stale: i64,
     pub red_streak: i64,
     pub noverdict_streak: i64,
     pub still_secs: i64,
@@ -74,12 +70,6 @@ pub fn classify(r: &Readings, th: &Thresholds) -> Vec<Firing> {
                 format!("OVERDUE   {}\nTHRESHOLD {}s\nARMED     yes\n\nNothing is being claimed, landed, reaped or reclaimed while this holds.\nDwarves already running are unaffected and will finish.", age(r.now - at), th.pass_stale),
             );
         }
-    }
-    if r.mirror_missing {
-        alert("mirror-stale".into(), "The beads exporter is configured but has written no mirror".into(), "WRITTEN   never: the configured wiki holds no mirror file\n\nThe mirror is the copy of the database that reaches git, review and the phone.".into());
-    }
-    if let Some(a) = r.mirror_age_secs.map(|a| a as i64).filter(|a| *a > th.mirror_stale) {
-        alert("mirror-stale".into(), format!("The beads mirror has not been rewritten in {}", age(a)), format!("WRITTEN   {} ago\nTHRESHOLD {}\n\nThe mirror is the copy of the database that reaches git, review and the phone.", age(a), age(th.mirror_stale)));
     }
     for (repo, rows) in &r.gate_runs {
         if let Some(s) = crate::streak::find(rows, th.red_streak.max(0) as usize) {
@@ -172,7 +162,7 @@ mod tests {
         assert_eq!(classify(&r, &Thresholds { still_secs: 900, ..TH }), []);
     }
 
-    const TH: Thresholds = Thresholds { pass_stale: 900, mirror_stale: 90_000, red_streak: 4, noverdict_streak: 4, still_secs: 180 };
+    const TH: Thresholds = Thresholds { pass_stale: 900, red_streak: 4, noverdict_streak: 4, still_secs: 180 };
 
     // covers: UC-ops-detection-remediation-18
     #[test_id(tg86ckg)]
@@ -192,15 +182,6 @@ mod tests {
         let late = |by: i64| classify(&Readings { sentinel_next_due: Some(10_000 - by), ..idle.clone() }, &TH).iter().map(|f| f.key.clone()).collect::<Vec<_>>();
         assert_eq!(late(TH.pass_stale + 1), ["sentinel-stale"]);
         assert!(late(TH.pass_stale).is_empty());
-    }
-
-    // covers: UC-ops-detection-remediation-18
-    #[test_id(ttles2m)]
-    #[test]
-    fn a_missing_mirror_fires_mirror_stale() {
-        let r = Readings { world_halted: true, mirror_missing: true, ..Readings::default() };
-        let f = classify(&r, &TH);
-        assert_eq!(f.iter().map(|f| (f.key.as_str(), f.title.as_str())).collect::<Vec<_>>(), [("mirror-stale", "The beads exporter is configured but has written no mirror")]);
     }
 
     #[test_id(tnk5fnw)]

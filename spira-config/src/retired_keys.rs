@@ -255,4 +255,7 @@ pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[
     RetiredKey { key: "tier_budget_t2_ms", bead: "sp-syjznd" },
     RetiredKey { key: "tier_budget_t3_ms", bead: "sp-syjznd" },
     RetiredKey { key: "stack_shared_files", bead: "sp-kkpdv9" },
+    RetiredKey { key: "runtime_sweep_export_beads_secs", bead: "sp-kc3nid" },
+    RetiredKey { key: "export_git_retry_wait", bead: "sp-kc3nid" },
+    RetiredKey { key: "heimdall_mirror_stale", bead: "sp-kc3nid" },
 ];

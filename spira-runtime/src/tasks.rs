@@ -969,7 +969,6 @@ mod tests {
         pin("hel.reap_terminal", &["lifecycle/", "planning/", "readiness/", "deliveries/"], &["locks/lifecycle/"]);
         pin("hel.reap_stale", &["lifecycle/", "planning/", "readiness/", "deliveries/"], &["locks/lifecycle/"]);
         pin("roundvm.section", &[], &["telemetry/sections/"]);
-        pin("sweep.export_beads", &["planning/", "lifecycle/"], &["events/", "locks/lifecycle/"]);
         pin("watch.tower", &["lifecycle/", "planning/", "readiness/"], &["events/", "locks/lifecycle/"]);
     }
 
@@ -1436,7 +1435,7 @@ mod tests {
     #[test_id(tvrskln)]
     #[test]
     fn a_readiness_cursor_behind_the_head_looks_again_at_its_interval_with_the_store_quiet() {
-        use crate::tasks::c::sweep_export_beads::EVENT_SEQ_SPAN;
+        use crate::world::EVENT_SEQ_SPAN;
         use runtime::event::{StoreChanged, STORE_STREAM};
         use runtime::Executor;
         let interval = crate::settings::fixture().readiness_dependents.interval_ms;

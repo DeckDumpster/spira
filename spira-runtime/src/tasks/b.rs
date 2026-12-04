@@ -170,7 +170,7 @@ pub static TASKS: &[Task] = &[
         period: None,
         effects: reconcile_heimdall::EFFECTS,
         runners: &[
-            (reconcile_heimdall::OBSERVE, |e, _, s| reconcile_heimdall::observe(&lc(e), &e.world.run_dir, &spira_config::process::cfg("SPIRA_WIKI")?, &s.input, &e.broker, now_ms())),
+            (reconcile_heimdall::OBSERVE, |e, _, s| reconcile_heimdall::observe(&lc(e), &e.world.run_dir, &s.input, &e.broker)),
             (reconcile_heimdall::RAISE, |e, _, s| reconcile_heimdall::raise(&lc(e), &s.input)),
             (reconcile_heimdall::CLEAR, |e, _, s| reconcile_heimdall::clear(&lc(e), &s.input)),
             (reconcile_heimdall::REFRESH, |e, _, s| reconcile_heimdall::raise(&lc(e), &s.input)),
@@ -287,8 +287,7 @@ fn run_files<const WHICH: u8>(s: &crate::Settings) -> Vec<std::path::PathBuf> {
 
 fn heimdall_files(s: &crate::Settings) -> Vec<std::path::PathBuf> {
     let run = &s.world.run_dir;
-    let mirror = s.world.wiki.join(super::c::sweep_export_beads::REL);
-    vec![mirror, run.join("world.halted"), run.join("world.draining"), run.join("dwarf")]
+    vec![run.join("world.halted"), run.join("world.draining"), run.join("dwarf")]
 }
 
 fn mail_files(s: &crate::Settings) -> Vec<std::path::PathBuf> {
