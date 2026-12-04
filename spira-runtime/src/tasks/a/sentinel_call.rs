@@ -754,6 +754,7 @@ pub fn fleet(unitp: &dyn units::Units, roster: &[String], rune_name: &dyn Fn(&st
 }
 
 /// Everything an observe reads before the claim answers, and the key of the inputs they turn on.
+#[derive(Clone)]
 pub(crate) struct Gathered {
     pub run: PathBuf,
     pub roster: Vec<String>,
@@ -762,9 +763,87 @@ pub(crate) struct Gathered {
     pub snap: Snapshot,
     pub snap_ms: u64,
     pub local: String,
+    /// Whether a stack-conflict marker exists, so one can age out.
+    marked: bool,
+    /// When the first marker stops blocking, in epoch milliseconds.
+    marker_ends_ms: Option<u64>,
+}
+
+impl Gathered {
+    fn at(&self, now_ms: u64) -> Gathered {
+        Gathered { snap: Snapshot { now_ms, ..self.snap.clone() }, snap_ms: now_ms, ..self.clone() }
+    }
+
+    /// Whether the answers stand while no input moves: nothing is live, whose end no file reports,
+    /// and no exclusion is full or unread.
+    fn stands_unmoved(&self) -> bool {
+        let s = &self.snap;
+        s.live_dwarves.is_empty() && s.live_units.is_empty() && s.live_by_rune.is_empty() && s.other_live == 0 && self.express_parts.iter().all(|(_, o)| o.code == 0 && !o.out.contains("repo:"))
+    }
+}
+
+struct HeldGather {
+    stamp: u64,
+    until_ms: u64,
+    gathered: Gathered,
+}
+
+static HELD_GATHER: std::sync::Mutex<Option<HeldGather>> = std::sync::Mutex::new(None);
+static GATHERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many times the inputs were read in full, for a test to tell a read from a held answer.
+pub fn gathers_run() -> u64 {
+    GATHERS.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// The key of everything [`gather_fresh`] reads, taken from stats, directory listings and the
+/// unit-move counter, never from a file's content; and whether a holder record exists, whose
+/// liveness no file reports.
+fn input_stamp(e: &Effects, pinned: &BTreeMap<String, String>, run: &Path, home: &Path) -> (u64, bool) {
+    use cockpit_collect::probes::inputs::Inputs;
+    let mut i = Inputs::bare();
+    i.value(e.units.as_ref().map(|u| std::sync::Arc::as_ptr(u) as *const () as usize));
+    i.value(pinned);
+    i.value(run);
+    for layer in spira_config::process::spec().unwrap_or_default().split(':') {
+        i.file(Path::new(layer));
+    }
+    i.tree(&spira_config::runes::runes_dir(home), 1);
+    i.file(run);
+    for name in ["world.halted", "world.draining", "capacity-pause", "capacity-pause.d", "worktree"] {
+        i.tree(&run.join(name), if name == "worktree" { 2 } else { 1 });
+    }
+    i.tree(&spira_config::scoped_stop::dir(run), 1);
+    i.tree(&run.join(spira_config::stack_conflict::DIR), 1);
+    let mut held: Vec<PathBuf> = std::fs::read_dir(run).into_iter().flatten().flatten().filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with("dwarf-") || n.starts_with("hold-"))).map(|e| e.path()).collect();
+    held.sort();
+    let holders = held.iter().any(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("hold-")));
+    for path in held {
+        i.file(&path);
+    }
+    for base in spira_config::build_dir::configured_bases() {
+        i.tree(&base, 2);
+    }
+    i.units(60);
+    (i.key(0).digest, holders)
 }
 
 fn gather(e: &Effects, pinned: &BTreeMap<String, String>) -> Result<Gathered, String> {
+    let run = run_dir(e, pinned);
+    let home = spira_config::resolve::locate_home_for_process()?;
+    let (stamp, holders) = input_stamp(e, pinned, &run, &home);
+    let now = now_ms();
+    if let Some(held) = HELD_GATHER.lock().unwrap_or_else(|p| p.into_inner()).as_ref().filter(|h| h.stamp == stamp && now < h.until_ms) {
+        return Ok(held.gathered.at(now));
+    }
+    let gathered = gather_fresh(e, pinned)?;
+    let until_ms = [gathered.snap.capacity_ends_s.map(|s| (s * 1000) as u64), gathered.marker_ends_ms].into_iter().flatten().min().unwrap_or(u64::MAX);
+    *HELD_GATHER.lock().unwrap_or_else(|p| p.into_inner()) = (!holders && gathered.stands_unmoved()).then(|| HeldGather { stamp, until_ms, gathered: gathered.clone() });
+    Ok(gathered)
+}
+
+fn gather_fresh(e: &Effects, pinned: &BTreeMap<String, String>) -> Result<Gathered, String> {
+    GATHERS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let run = run_dir(e, pinned);
     let home = spira_config::resolve::locate_home_for_process()?;
     let unitp = e.units.as_deref().ok_or("no unit manager configured")?;
@@ -825,11 +904,13 @@ fn gather(e: &Effects, pinned: &BTreeMap<String, String>) -> Result<Gathered, St
         .collect();
     scan_pidfiles(&run, &mut snap, &rune_name);
     let local = local_inputs(&run, &snap, &express_parts);
-    Ok(Gathered { run, roster, task, express_parts, snap, snap_ms, local })
+    let markers: Vec<u64> = spira_config::stack_conflict::marked(&run).into_iter().filter_map(|id| spira_config::stack_conflict::age(&run, &id)).filter_map(|age| spira_config::stack_conflict::MAX_AGE.checked_sub(age)).map(|left| left.as_millis() as u64).collect();
+    let (marked, marker_ends_ms) = (!markers.is_empty(), markers.into_iter().min().map(|left| snap_ms + left));
+    Ok(Gathered { run, roster, task, express_parts, snap, snap_ms, local, marked, marker_ends_ms })
 }
 
 /// The key of the inputs the claim reads turn on that no store change reports.
-pub(crate) fn local_key(e: &Effects, pinned: &BTreeMap<String, String>) -> Result<String, String> {
+pub fn local_key(e: &Effects, pinned: &BTreeMap<String, String>) -> Result<String, String> {
     gather(e, pinned).map(|g| g.local)
 }
 
@@ -837,7 +918,7 @@ pub(crate) fn local_key(e: &Effects, pinned: &BTreeMap<String, String>) -> Resul
 pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
     let req: ObserveIn = serde_json::from_str(input).unwrap_or_default();
     let pinned = &req.pinned;
-    let Gathered { run, roster, task, express_parts, mut snap, snap_ms, local } = gather(e, pinned)?;
+    let Gathered { run, roster, task, express_parts, mut snap, snap_ms, local, marked, .. } = gather(e, pinned)?;
     // Taken before the reads, so a change that lands during them is read again.
     let rev = store_view::shared().and_then(|v| v.claim_rev());
     let now_s = (snap_ms / 1000) as i64;
@@ -858,13 +939,17 @@ pub fn observe(e: &Effects, input: &str) -> Result<String, String> {
         }
     }
     snap.throttle = plan::ck7_throttled(run.join("queue-throttled").is_file(), pinned.get("SPIRA_QUEUE_THROTTLE_OVERRIDE").map_or("", String::as_str));
-    snap.next_due_in_ms = next_due_in_ms(&run, &snap);
+    snap.next_due_in_ms = if marked { next_due_in_ms(&run, &snap) } else { due_in_ms(&snap, std::iter::empty()) };
     serde_json::to_string(&snap).map_err(|e| e.to_string())
 }
 
 fn next_due_in_ms(run: &Path, snap: &Snapshot) -> Option<u64> {
-    let until = |s: i64| u64::try_from(s.saturating_mul(1000).saturating_sub(snap.now_ms as i64)).ok();
     let markers = spira_config::stack_conflict::marked(run).into_iter().filter_map(|id| spira_config::stack_conflict::age(run, &id)).filter_map(|age| spira_config::stack_conflict::MAX_AGE.checked_sub(age)).map(|left| left.as_millis() as u64);
+    due_in_ms(snap, markers)
+}
+
+fn due_in_ms(snap: &Snapshot, markers: impl Iterator<Item = u64>) -> Option<u64> {
+    let until = |s: i64| u64::try_from(s.saturating_mul(1000).saturating_sub(snap.now_ms as i64)).ok();
     snap.read_at.iter().filter_map(|r| r.until_s).chain(snap.capacity_ends_s).filter_map(until).chain(markers).filter(|ms| *ms > 0).min()
 }
 

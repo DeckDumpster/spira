@@ -73,6 +73,11 @@ path = "tests/publish_observe_open_prs.rs"
 required-features = ["integration"]
 
 [[test]]
+name = "sentinel_call_quiet_observe"
+path = "tests/sentinel_call_quiet_observe.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "sentinel_pass_quiet_observe"
 path = "tests/sentinel_pass_quiet_observe.rs"
 required-features = ["integration"]

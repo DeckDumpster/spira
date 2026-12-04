@@ -19,7 +19,7 @@ use store::{Config, Store};
 pub const USAGE: i32 = 1;
 pub const CANNOT_TELL: i32 = 2;
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Outcome {
     pub code: i32,
     pub out: String,

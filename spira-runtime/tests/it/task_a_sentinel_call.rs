@@ -632,6 +632,7 @@ mod observe_store_calls {
             after_a_first_pass(dir, |rig, _| {
                 *rig.fake.claimable.lock().unwrap() = vec![];
                 rig.units.install("spira-dwarf-builder-1794006550.service", UnitFacts { state: UnitState::Active, main_pid: Some(7), exit: None, since_ms: Some(1) });
+                cockpit_collect::probes::inputs::units_moved();
                 assert_eq!(reads_again(rig).ready_by_rune.get("builder"), Some(&Some(0)), "the held view's older answer is not reused");
                 assert!(rig.pass().1.is_empty());
                 spira_config::scoped_stop::reserve(&rig.e.world.run_dir, "sp-z", "o", "why", "later", 1).unwrap();
