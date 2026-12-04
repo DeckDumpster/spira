@@ -621,7 +621,7 @@ fn batcher_observe(w: &World, input: &str) -> Result<String, String> {
 /// The merge of each member on the base in the order the batcher gave: a member whose file a
 /// landed bead or an earlier member touched conflicts, and the cut resolves that conflict into
 /// the round (every conflict in this world is mechanical), so every member is merged.
-fn batcher_assemble(w: &World, input: &str) -> Result<String, String> {
+fn batcher_assemble(_w: &World, input: &str) -> Result<String, String> {
     let leg: bl::Leg = parse_json(bl::ASSEMBLE, input)?;
     json(&bl::Assembled { merged: leg.members.clone(), wt: format!("sim/wt/{}", bl::digest(&leg.round_key)), base: leg.base, ..bl::Assembled::default() })
 }
