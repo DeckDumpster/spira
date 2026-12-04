@@ -888,6 +888,13 @@ impl World for Real {
     fn cgroup_mark(&self) -> Option<spira_otel::cgroup::Mark> {
         spira_otel::cgroup::Mark::own()
     }
+    fn written_bytes(&self) -> Option<u64> {
+        let m = spira_otel::cgroup::Mark::own()?;
+        (!m.counters.io.is_empty()).then(|| m.counters.io.iter().map(|d| d.write_bytes).sum())
+    }
+    fn dir_bytes(&self, p: &Path) -> Option<u64> {
+        fs::canonicalize(p).ok().map(|d| crate::target::size_of(&d))
+    }
     fn emit_op(&self, op: &spira_otel::ops::Op) {
         if let Ok(run) = spira_config::process::cfg("SPIRA_RUN") {
             spira_otel::ops::emit(Path::new(&run), "spira-gate", op);

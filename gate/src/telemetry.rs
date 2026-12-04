@@ -113,6 +113,45 @@ pub struct GateRun {
     pub slowest_step: String,
     /// `<test>:<red|timeout>/<green|red|timeout|unrun>,…` of each test the gate ran once more; empty when none.
     pub reruns: String,
+    /// Empty when the trial ran no compile; `read` when every compile reading was taken, else `unreadable`.
+    pub compile_meter: String,
+    /// Bytes each compile phase wrote to disk, and how much the build directory grew over it; `None`
+    /// when the phase did not run or the reading could not be taken.
+    pub tools_written_bytes: Option<u64>,
+    pub build_written_bytes: Option<u64>,
+    pub tools_dir_growth_bytes: Option<u64>,
+    pub build_dir_growth_bytes: Option<u64>,
+    pub test_binaries_linked: Option<u64>,
+}
+
+impl GateRun {
+    /// Takes the compile readings from `c`.
+    pub fn with_compile(mut self, c: &crate::compile_meter::Compile) -> GateRun {
+        self.compile_meter = c.state().unwrap_or("").to_string();
+        self.tools_written_bytes = c.tools.and_then(|r| r.written);
+        self.build_written_bytes = c.build.and_then(|r| r.written);
+        self.tools_dir_growth_bytes = c.tools.and_then(|r| r.dir_growth);
+        self.build_dir_growth_bytes = c.build.and_then(|r| r.dir_growth);
+        self.test_binaries_linked = c.linked();
+        self
+    }
+
+    /// The gate.log fields of the compile readings; empty when the trial ran no compile.
+    pub fn compile_suffix(&self) -> String {
+        if self.compile_meter.is_empty() {
+            return String::new();
+        }
+        let f = |name: &str, v: Option<u64>| format!(" {name}={}", v.map_or("unread".to_string(), |v| v.to_string()));
+        format!(
+            " compile_meter={}{}{}{}{}{}",
+            self.compile_meter,
+            f("tools_written_bytes", self.tools_written_bytes),
+            f("build_written_bytes", self.build_written_bytes),
+            f("tools_dir_growth_bytes", self.tools_dir_growth_bytes),
+            f("build_dir_growth_bytes", self.build_dir_growth_bytes),
+            f("test_binaries_linked", self.test_binaries_linked),
+        )
+    }
 }
 
 /// Render the row through tsd's own builder. `wall_secs` is waited + ran: the certification
@@ -154,6 +193,12 @@ pub fn render(ts: &str, host: &str, r: &GateRun) -> Result<String, String> {
         ("deny_list".into(), s(&r.deny_list)),
         ("slowest_step".into(), s(&r.slowest_step)),
         ("reruns".into(), s(&r.reruns)),
+        ("compile_meter".into(), s(&r.compile_meter)),
+        ("tools_written_bytes".into(), Value::from(r.tools_written_bytes)),
+        ("build_written_bytes".into(), Value::from(r.build_written_bytes)),
+        ("tools_dir_growth_bytes".into(), Value::from(r.tools_dir_growth_bytes)),
+        ("build_dir_growth_bytes".into(), Value::from(r.build_dir_growth_bytes)),
+        ("test_binaries_linked".into(), Value::from(r.test_binaries_linked)),
     ];
     tsd::build_row(ts, host, FAMILY, &fields)
 }
@@ -328,6 +373,10 @@ mod keep_tests {
     }
 }
 
+pub const COMPILE_WRITTEN_BYTES: &str = "spira_gate_compile_written_bytes";
+pub const COMPILE_DIR_GROWTH_BYTES: &str = "spira_gate_compile_dir_growth_bytes";
+pub const TEST_BINARIES_LINKED: &str = "spira_gate_test_binaries_linked";
+
 /// Pushes the trial's run, queue and wait seconds and a run count to the metrics store; the
 /// TSD row stays the record. Labels are bounded: no branch or bead.
 pub fn push_metrics(sink: &spira_otel::metrics::MetricsSink, r: &GateRun) {
@@ -366,6 +415,18 @@ pub fn push_metrics(sink: &spira_otel::metrics::MetricsSink, r: &GateRun) {
             _ => "red-twice",
         };
         sink.push(&[Point::Count { name: "spira_gate_test_reruns", value: 1 }], &[("repo", &r.repo), ("result", result)]);
+    }
+    let by_phase = [("tools", r.tools_written_bytes, r.tools_dir_growth_bytes), ("build", r.build_written_bytes, r.build_dir_growth_bytes)];
+    for (phase, written, growth) in by_phase {
+        let labels = [("repo", r.repo.as_str()), ("status", r.status.as_str()), ("gate_mode", mode), ("branch_type", bt), ("phase", phase)];
+        let gauge = |name, v: Option<u64>| v.map(|v| Point::Gauge { name, value: v as f64 });
+        let points: Vec<Point> = [gauge(COMPILE_WRITTEN_BYTES, written), gauge(COMPILE_DIR_GROWTH_BYTES, growth)].into_iter().flatten().collect();
+        if !points.is_empty() {
+            sink.push(&points, &labels);
+        }
+    }
+    if let Some(n) = r.test_binaries_linked {
+        sink.push(&[Point::Gauge { name: TEST_BINARIES_LINKED, value: n as f64 }], &[("repo", &r.repo), ("status", &r.status), ("gate_mode", mode), ("branch_type", bt)]);
     }
     if let Some(s) = recompiled {
         sink.push(
@@ -505,6 +566,38 @@ mod tests {
         push_metrics(&sink, &r);
         done.store(true, std::sync::atomic::Ordering::SeqCst);
         h.join().unwrap()
+    }
+
+    #[test_id(tbrmt3o)]
+    #[test]
+    fn a_compile_pushes_bytes_by_phase_and_linked_binaries_and_no_compile_pushes_none() {
+        let compiled = GateRun {
+            repo: "r".into(),
+            status: "PASS".into(),
+            compile_meter: "read".into(),
+            tools_written_bytes: Some(1_000),
+            build_written_bytes: Some(5_000),
+            tools_dir_growth_bytes: Some(40),
+            build_dir_growth_bytes: Some(200),
+            test_binaries_linked: Some(3),
+            ..Default::default()
+        };
+        let body = pushed(compiled);
+        for name in [COMPILE_WRITTEN_BYTES, COMPILE_DIR_GROWTH_BYTES, TEST_BINARIES_LINKED, "tools", "build"] {
+            assert!(body.contains(name), "{name}: {body}");
+        }
+        let none = pushed(GateRun { repo: "r".into(), status: "PASS".into(), ..Default::default() });
+        assert!(!none.contains("_bytes") && !none.contains("binaries_linked"), "{none}");
+    }
+
+    #[test_id(tiuumk6)]
+    #[test]
+    fn the_compile_panels_query_the_metrics_the_gate_pushes() {
+        let dash: serde_json::Value = serde_json::from_str(include_str!("../../spira/metrics/grafana/dashboards/gate-tooling.json")).unwrap();
+        let exprs: Vec<String> = dash["panels"].as_array().unwrap().iter().flat_map(|p| p["targets"].as_array().cloned().unwrap_or_default()).filter_map(|t| t["expr"].as_str().map(String::from)).collect();
+        for name in [COMPILE_WRITTEN_BYTES, COMPILE_DIR_GROWTH_BYTES, TEST_BINARIES_LINKED] {
+            assert!(exprs.iter().any(|e| e.contains(name)), "no panel queries {name}");
+        }
     }
 
     #[test_id(t1dcp7z)]

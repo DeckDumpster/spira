@@ -8,6 +8,7 @@ extern crate spira_test_id;
 pub mod buildtiming;
 pub mod cert;
 pub mod cgroup;
+pub mod compile_meter;
 pub mod check_crates;
 pub mod compose;
 pub mod def;

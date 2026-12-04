@@ -732,6 +732,79 @@
           "refId": "A"
         }
       ]
+    },
+    {
+      "id": 18,
+      "type": "timeseries",
+      "title": "gate compile: bytes written to disk per gate by phase (tools, build) and build-directory growth",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_VM}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 88,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "max by (repo, phase) (max_over_time(spira_gate_compile_written_bytes{repo=~\".+\"}[$__interval]))",
+          "legendFormat": "written {{repo}} {{phase}}",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "max by (repo, phase) (max_over_time(spira_gate_compile_dir_growth_bytes{repo=~\".+\"}[$__interval]))",
+          "legendFormat": "build dir growth {{repo}} {{phase}}",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "id": 19,
+      "type": "timeseries",
+      "title": "gate compile: test binaries linked per gate",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_VM}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 88,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "max by (repo) (max_over_time(spira_gate_test_binaries_linked[$__interval]))",
+          "legendFormat": "{{repo}}",
+          "refId": "A"
+        }
+      ]
     }
   ]
 }
