@@ -38,6 +38,7 @@ const PREFETCH_IDS: usize = 100;
 pub struct Real {
     home: PathBuf,
     run: PathBuf,
+    reaplog: PathBuf,
     status: String,
     settings: BTreeMap<String, String>,
     pub submitted_label: String,
@@ -61,7 +62,8 @@ impl Real {
     /// they are handed a repo PATH directly, as the retired bash functions were, and must
     /// not be made to depend on the repo-name registry resolving at all.
     pub fn new(home: PathBuf, status: Option<String>) -> Result<(Real, Vec<Repo>), String> {
-        let mut r = Real::minimal(home, run_dir()?, status);
+        let run = run_dir()?;
+        let mut r = Real::minimal(home, run.clone(), status).with_reaplog(reaplog_path_in(&run));
         // The two settings the retired context seam echoed from lib.sh's environment.
         r.settings = context_settings(&|k| std::env::var(k).ok());
         // spira_repos/repo_root/repo_land_queued (family U) in-process (sp-k6lku, "wave
@@ -81,6 +83,7 @@ impl Real {
     pub fn minimal(home: PathBuf, run: PathBuf, status: Option<String>) -> Real {
         Real {
             home,
+            reaplog: run.join(REAPLOG_NAME),
             run,
             status: status.unwrap_or_default(),
             settings: BTreeMap::new(),
@@ -91,6 +94,12 @@ impl Real {
             unanswered: Cell::new(false),
             lc: None,
         }
+    }
+
+    /// Where reap-log lines go; `minimal` defaults to `reap.log` under its run directory.
+    pub fn with_reaplog(mut self, path: PathBuf) -> Real {
+        self.reaplog = path;
+        self
     }
 
     /// The forge program and its per-call timeout in seconds, for `pr_merged_tip`, from a
@@ -198,7 +207,7 @@ impl Real {
     /// (distinct from the `World::reaplog` trait method, which is display text for a "see
     /// …" message and keeps its existing placeholder default unchanged).
     pub fn reaplog_path(&self) -> PathBuf {
-        reaplog_path_in(&self.run)
+        self.reaplog.clone()
     }
 
     /// `bdq label remove <id> <label>`, needed by

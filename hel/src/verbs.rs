@@ -44,7 +44,8 @@ pub fn stop_holder_in(proc_root: &Path, run: &Path, id: &str, units: &dyn Units,
 /// depends on the repo-name registry resolving.
 pub fn real_world(status: Option<&str>) -> Result<Real, String> {
     let home = locate_home(std::env::var("SPIRA_HOME").ok().as_deref(), std::env::var(spira_config::RELEASE_ENV).ok().as_deref()).ok_or("cannot find lib.sh (set SPIRA_HOME or SPIRA_RELEASE)")?;
-    Ok(Real::minimal(home, real::run_dir()?, status.map(str::to_string)))
+    let run = real::run_dir()?;
+    Ok(Real::minimal(home, run.clone(), status.map(str::to_string)).with_reaplog(real::reaplog_path_in(&run)))
 }
 
 /// `hel destroy-worktree [--status-from <f>] <id> <path> <repo> <why>`: `Ok(true)` removed (or
