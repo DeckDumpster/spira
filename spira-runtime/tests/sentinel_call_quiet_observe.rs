@@ -186,3 +186,26 @@ fn a_dwarf_whose_lease_lapses_with_no_file_written_is_gone_from_the_next_observe
     let (gathers, _, snap) = rig.reads(|| rig.observe());
     assert_eq!((gathers, snap.live_dwarves.len()), (1, 0), "a live dwarf's answer is never held");
 }
+
+
+#[test_id(tl6p9fh)]
+#[test]
+fn a_run_directory_file_the_gather_does_not_read_leaves_the_held_answer_standing() {
+    let rig = Rig::new();
+    let first = rig.after_a_first_observe();
+    let pinned = Default::default();
+    let held = local_key(&rig.e, &pinned).unwrap();
+    for name in ["watchdog-restarts.json", "reconciler-pass.stamp"] {
+        let (tmp, dest) = (rig.run.path().join(format!("{name}.tmp")), rig.run.path().join(name));
+        std::fs::write(&tmp, "{}\n").unwrap();
+        std::fs::rename(&tmp, &dest).unwrap();
+    }
+    let (gathers, listed, second) = rig.reads(|| rig.observe());
+    assert_eq!((gathers, listed), (0, 0), "an unread run-directory file moves no key");
+    assert_eq!((&second.runes, &second.roster, &second.world, second.capacity, &second.live_by_rune), (&first.runes, &first.roster, &first.world, first.capacity, &first.live_by_rune));
+    let (gathers, _, _) = rig.reads(|| {
+        assert_eq!(local_key(&rig.e, &pinned).unwrap(), held);
+        Snapshot::default()
+    });
+    assert_eq!(gathers, 0, "the plan pool's key runs no gather either");
+}
