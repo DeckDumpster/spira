@@ -4107,7 +4107,7 @@ pub mod edge {
             let guilty = io::implicated(&text, &changed);
             for id in &guilty {
                 let tip = leg.members.iter().find(|(m, _)| m == id).map_or("", |(_, t)| t.as_str());
-                record_then_eject(&env.run, &leg.repo, id, tip, || io::round_eject(&env, &repo, &leg.batch, id, &io::ci_red_suites(std::path::Path::new(&leg.wt)), &[], true))?;
+                record_then_eject(&env.run, &leg.repo, id, tip, || io::round_eject(&env, &repo, &leg.batch, id, &io::ci_red_suites(std::path::Path::new(&leg.wt)), &[], true, None))?;
             }
             return Ok(serde_json::json!({ "ejected": guilty }).to_string());
         }
