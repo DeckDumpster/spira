@@ -1749,10 +1749,10 @@ pub(super) fn assemble(
         if !merge_member(w, c, wt, &m.id, &m.tip) {
             w.git.merge_abort(wt);
             let onto = w.git.rev_parse(wt, "HEAD").unwrap_or_else(|| base_sha.to_string());
-            let resolved = match resolve_member(w, c, path, m, &onto, "the round", "reassembly") {
-                Resolution::Resolved { tip, .. } if merge_member(w, c, wt, &m.id, &tip) => true,
-                _ => false,
-            };
+            let resolved = matches!(
+                resolve_member(w, c, path, m, &onto, "the round", "reassembly"),
+                Resolution::Resolved { tip, .. } if merge_member(w, c, wt, &m.id, &tip)
+            );
             if !resolved {
                 w.git.merge_abort(wt);
                 let _ = w.git.worktree_reset(path, wt, fallback);

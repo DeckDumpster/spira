@@ -5,7 +5,6 @@
 //! ours first. A stop resolves only when EVERY unmerged path is mechanical; otherwise nothing
 //! is written and the non-mechanical paths come back with their hunks quoted.
 
-use std::process::Command;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -501,7 +500,7 @@ enum Plan {
 fn run_argv(argv: &[String], dir: &Path, target: Option<&Path>) -> Result<String, String> {
     let (prog, args) = argv.split_first().ok_or("empty regeneration command")?;
     // batch-job: this runs whatever its caller names, as long as that takes
-    let mut c = Command::new(prog);
+    let mut c = spira_config::bounded::bounded(prog);
     c.args(args).current_dir(dir).stdin(Stdio::null());
     if let Some(t) = target {
         c.env("CARGO_TARGET_DIR", t);
