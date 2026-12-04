@@ -1692,15 +1692,15 @@ impl<'a> Run<'a> {
             match bd::clean(&self.home().join(bd::CLEAN_SCRIPT), work, &dir, &path, false, &self.s.bead, Some(&self.s.repo_name)) {
                 Ok(out) => {
                     if let Some(report) = bd::clean_report(&dir) {
-                        lease.note_clean(&report);
+                        lease.note_cleaned(work, &report);
                     }
                     for l in out.lines().filter(|l| !l.trim().is_empty()) {
                         self.log(&format!("{f}: {l}"));
                     }
                 }
                 Err(e) => {
-                    self.log(&format!("{f}: selective clean of {} failed ({e}) — emptied, this session builds cold", dir.display()));
-                    lease.empty_after_failed_clean();
+                    lease.after_failed_clean(&e);
+                    self.log(&format!("{f}: selective clean of {} failed — {}", dir.display(), lease.report(&self.s.bead)));
                 }
             }
             let budget = (self.conf.i(bd::BUDGET_ENV).max(0) as u64).saturating_mul(1 << 30);

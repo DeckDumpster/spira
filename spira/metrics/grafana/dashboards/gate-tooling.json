@@ -695,7 +695,7 @@
             "type": "prometheus",
             "uid": "${DS_VM}"
           },
-          "expr": "sum by (repo, cause, inputs) (sum_over_time(build_dir_lease{state=\"wiped\"}[1d]))",
+          "expr": "sum by (repo, cause, inputs) (sum_over_time(build_dir_lease{state=~\"wiped|clean-failed\"}[1d]))",
           "legendFormat": "{{repo}} {{cause}} {{inputs}}",
           "refId": "A"
         }

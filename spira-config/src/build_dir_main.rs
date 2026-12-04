@@ -190,18 +190,15 @@ fn take(who: &str, pid: i32, root: &Path, repo: &str, out: &mut impl Write) -> R
     match bd::clean(&script()?, root, lease.dir(), &path, false, who, Some(repo)) {
         Ok(text) => {
             if let Some(report) = bd::clean_report(lease.dir()) {
-                lease.note_clean(&report);
+                lease.note_cleaned(root, &report);
             }
             for l in text.lines().filter(|l| !l.trim().is_empty()) {
                 let _ = writeln!(out, "# {l}");
             }
         }
         Err(e) => {
-            let _ = writeln!(
-                out,
-                "# selective clean failed ({e}) — emptied, this build is cold"
-            );
-            lease.empty_after_failed_clean();
+            lease.after_failed_clean(&e);
+            let _ = writeln!(out, "# selective clean failed ({e}) — {}", lease.report(who));
         }
     }
     let budget = spira_config::process::cfg_parse::<i64>(bd::BUDGET_ENV)?.max(0) as u64;

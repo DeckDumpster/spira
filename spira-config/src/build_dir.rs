@@ -147,6 +147,10 @@ impl Lease {
 
     /// Take the lease-time clean's report as what the lease started from.
     pub fn note_clean(&mut self, report: &CleanReport) {
+        if let Some(f) = &report.failed {
+            self.cleaned = Some(LeaseState::CleanFailed { step: f.step.clone(), error: f.error.clone() });
+            return;
+        }
         let wiped = report.acts.iter().find(|a| a.branch == "whole-workspace");
         let crates: std::collections::BTreeSet<&String> = report.acts.iter().flat_map(|a| &a.crates).collect();
         self.cleaned = Some(match wiped {
@@ -157,11 +161,47 @@ impl Lease {
         });
     }
 
-    /// [`empty`] the folder because its lease-time clean failed.
-    pub fn empty_after_failed_clean(&mut self) {
-        empty(&self.dir);
-        let _ = std::fs::write(self.dir.join(BUILT_GONE), "clean-failed\n");
-        self.cleaned = Some(LeaseState::Wiped { cause: "clean failed".into(), inputs: Vec::new() });
+    /// [`Lease::note_clean`] for the lease-time clean of `root`; after one that succeeded, the
+    /// folder's record names the tree and toolchain it was cleaned for, so a holder that never
+    /// releases still leaves them.
+    pub fn note_cleaned(&mut self, root: &Path, report: &CleanReport) {
+        self.note_clean(report);
+        if report.failed.is_none() {
+            self.tree = head_tree(root);
+            self.toolchain = toolchain_of(root);
+            write_record(&self.dir, &FolderRecord::new(&self.repo, self.tree.clone(), self.toolchain.clone(), SystemTime::now()));
+        }
+    }
+
+    /// The lease-time clean failed with `error`. The workspace crates' units go and the
+    /// dependencies stay; the folder is [`empty`] only when those units cannot be removed.
+    pub fn after_failed_clean(&mut self, error: &str) {
+        let report = clean_report(&self.dir);
+        let failed = report.as_ref().and_then(|r| r.failed.as_ref());
+        let step = failed.map_or("no-report", |f| f.step.as_str()).to_string();
+        let text = failed.map(|f| f.error.as_str()).filter(|t| !t.is_empty()).unwrap_or(error).to_string();
+        let units_gone = report.as_ref().is_some_and(|r| r.acts.iter().any(|a| a.branch == FAILED_CLEAN_BRANCH));
+        if !units_gone && !self.drop_workspace_units(report.as_ref()) {
+            empty(&self.dir);
+            let _ = std::fs::write(self.dir.join(BUILT_GONE), "clean-failed\n");
+            self.cleaned = Some(LeaseState::Wiped { cause: "workspace-units-unremovable".into(), inputs: Vec::new() });
+            return;
+        }
+        self.cleaned = Some(LeaseState::CleanFailed { step, error: text });
+    }
+
+    /// Remove every workspace member's fingerprints and the record of what was built; true when all went.
+    fn drop_workspace_units(&self, report: Option<&CleanReport>) -> bool {
+        let mut names: std::collections::BTreeSet<String> = report.into_iter().flat_map(|r| &r.acts).flat_map(|a| a.crates.iter().cloned()).collect();
+        names.extend(member_names(Path::new(&self.holder.tree)));
+        if names.is_empty() {
+            return false;
+        }
+        let mut all = fingerprint_dirs(&self.dir).into_iter().filter(|d| names.iter().any(|n| is_unit_of(d, n))).all(|d| std::fs::remove_dir_all(d).is_ok());
+        for f in [BUILT_RECORD, BUILT_STAMP] {
+            all &= std::fs::remove_file(self.dir.join(f)).is_ok() || !self.dir.join(f).exists();
+        }
+        all && std::fs::write(self.dir.join(BUILT_GONE), "clean-failed\n").is_ok()
     }
 
     /// What this lease reports for `item`. Read it before releasing: the next lease removes the
@@ -524,6 +564,7 @@ pub enum LeaseState {
     New,
     CleanedCrates { crates: usize },
     Wiped { cause: String, inputs: Vec<String> },
+    CleanFailed { step: String, error: String },
 }
 
 impl LeaseState {
@@ -533,12 +574,21 @@ impl LeaseState {
             LeaseState::New => "new",
             LeaseState::CleanedCrates { .. } => "cleaned-crates",
             LeaseState::Wiped { .. } => "wiped",
+            LeaseState::CleanFailed { .. } => "clean-failed",
         }
     }
 
     fn cause(&self) -> Option<&str> {
         match self {
             LeaseState::Wiped { cause, .. } => Some(cause),
+            LeaseState::CleanFailed { step, .. } => Some(step),
+            _ => None,
+        }
+    }
+
+    fn error(&self) -> Option<&str> {
+        match self {
+            LeaseState::CleanFailed { error, .. } => Some(error),
             _ => None,
         }
     }
@@ -573,6 +623,9 @@ impl std::fmt::Display for LeaseReport {
         write!(f, "build folder {} repo:{} item:{} state:{}", self.folder.display(), self.repo, self.item, self.state.name())?;
         if let Some(cause) = self.state.cause() {
             write!(f, " cause:{cause}")?;
+        }
+        if let Some(error) = self.state.error() {
+            write!(f, " error:{}", error.split_whitespace().collect::<Vec<_>>().join(" "))?;
         }
         if !self.state.inputs().is_empty() {
             write!(f, " inputs:{}", self.state.inputs().join(","))?;
@@ -1576,22 +1629,34 @@ pub const PANEL_CLEAN_GB_BY_MODE: &str = "sum by (mode) (sum_over_time(build_dir
 
 /// Leases per day, by repository and the state each started in.
 pub const PANEL_LEASES_BY_REPO_STATE: &str = "sum by (repo, state) (sum_over_time(build_dir_lease[1d]))";
-/// Leases per day that started on a wiped folder, by repository, cause and the clean's inputs.
-pub const PANEL_WIPES_BY_CAUSE: &str = "sum by (repo, cause, inputs) (sum_over_time(build_dir_lease{state=\"wiped\"}[1d]))";
+/// Leases per day that started on a wiped folder or after a failed clean, by repository, cause and the clean's inputs.
+pub const PANEL_WIPES_BY_CAUSE: &str = "sum by (repo, cause, inputs) (sum_over_time(build_dir_lease{state=~\"wiped|clean-failed\"}[1d]))";
 /// The median of cargo's time for the lease's first unit-test or release build, by repository.
 pub const PANEL_FIRST_BUILD_BY_REPO: &str = "max by (repo) (quantile_over_time(0.5, build_dir_first_build_seconds[1d]))";
 
 /// One run of the clean script: `at` is its own clock at exit.
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct CleanReport {
-    #[serde(deserialize_with = "utc_stamp")]
+    #[serde(deserialize_with = "utc_stamp", serialize_with = "write_utc_stamp")]
     pub at: SystemTime,
     pub rc: i32,
     pub acts: Vec<CleanAct>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<CleanFailure>,
 }
 
+/// The step of the clean script that failed, and that step's own error text.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CleanFailure {
+    pub step: String,
+    pub error: String,
+}
+
+/// The act that says the workspace units were dropped after a failed clean.
+const FAILED_CLEAN_BRANCH: &str = "failed-clean";
+
 /// One removal. `bytes` and `files` are None when cargo gave no count.
-#[derive(Debug, PartialEq, serde::Deserialize)]
+#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CleanAct {
     pub branch: String,
     pub cause: String,
@@ -1678,7 +1743,7 @@ const BUILT_GONE: &str = ".unit-tests-built-gone";
 pub fn clean(script: &Path, root: &Path, dir: &Path, path: &str, release: bool, who: &str, repo: Option<&str>) -> Result<String, String> {
     // A script that never starts writes nothing: an earlier run's report must not be pushed again.
     let _ = std::fs::remove_file(dir.join(CLEAN_REPORT));
-    let r = run_clean(script, root, dir, path, release);
+    let r = run_clean(script, root, dir, path, release, CLEAN_DEADLINE_SECS);
     if let Some(report) = clean_report(dir) {
         let series = clean_series(&report, dir, if release { "release" } else { "lease" }, who, repo);
         let _ = crate::process::metrics_sink("build-dir").try_push_series(&series);
@@ -1691,9 +1756,9 @@ pub fn clean(script: &Path, root: &Path, dir: &Path, path: &str, release: bool, 
     r
 }
 
-fn run_clean(script: &Path, root: &Path, dir: &Path, path: &str, release: bool) -> Result<String, String> {
+fn run_clean(script: &Path, root: &Path, dir: &Path, path: &str, release: bool, deadline: &str) -> Result<String, String> {
     // A whole-workspace `cargo clean` of a large target is slow: bounded by a deadline of its own.
-    let mut cmd = crate::bounded::bounded_for("bash", CLEAN_DEADLINE_SECS);
+    let mut cmd = crate::bounded::bounded_for("bash", deadline);
     cmd.arg(script);
     if release {
         cmd.arg("--release");
@@ -1708,10 +1773,71 @@ fn run_clean(script: &Path, root: &Path, dir: &Path, path: &str, release: bool) 
         .map_err(|e| format!("cannot run {}: {e}", script.display()))?;
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     if out.status.success() {
-        Ok(text)
-    } else {
-        Err(format!("{} exited {}: {}", script.display(), out.status, text.trim()))
+        return Ok(text);
     }
+    let said = format!("{} exited {}: {}", script.display(), out.status, text.trim());
+    if clean_report(dir).is_none_or(|r| r.failed.is_none()) {
+        let step = if out.status.code() == Some(124) { "deadline" } else { "no-report" };
+        let acts = clean_report(dir).map(|r| r.acts).unwrap_or_default();
+        let report = CleanReport { at: SystemTime::now(), rc: out.status.code().unwrap_or(-1), acts, failed: Some(CleanFailure { step: step.into(), error: said.clone() }) };
+        if let Ok(bytes) = serde_json::to_vec(&report) {
+            let _ = std::fs::write(dir.join(CLEAN_REPORT), bytes);
+        }
+    }
+    Err(said)
+}
+
+/// The names of the packages the workspace at `root` lists as members.
+fn member_names(root: &Path) -> Vec<String> {
+    let read = |p: PathBuf| std::fs::read_to_string(p).ok()?.parse::<toml::Table>().ok();
+    let Some(manifest) = read(root.join("Cargo.toml")) else { return Vec::new() };
+    let list = |key: &str| -> Vec<String> {
+        manifest.get("workspace").and_then(|w| w.get(key)).and_then(toml::Value::as_array).into_iter().flatten().filter_map(|v| v.as_str().map(|s| s.trim_end_matches('/').to_string())).collect()
+    };
+    let excluded = list("exclude");
+    let mut names = Vec::new();
+    for entry in list("members") {
+        let mut paths = vec![root.to_path_buf()];
+        for part in entry.split('/') {
+            paths = paths
+                .iter()
+                .flat_map(|base| match part.contains('*') {
+                    false => vec![base.join(part)],
+                    true => std::fs::read_dir(base).into_iter().flatten().flatten().filter(|e| star_match(part, &e.file_name().to_string_lossy())).map(|e| e.path()).collect(),
+                })
+                .collect();
+        }
+        for p in paths {
+            let skip = p.strip_prefix(root).is_ok_and(|rel| excluded.iter().any(|x| Path::new(x) == rel));
+            if let Some(name) = read(p.join("Cargo.toml")).filter(|_| !skip).and_then(|t| t.get("package")?.get("name")?.as_str().map(str::to_string)) {
+                names.push(name);
+            }
+        }
+    }
+    names
+}
+
+/// `pattern` with `*` standing for any run of characters, matched against all of `text`.
+fn star_match(pattern: &str, text: &str) -> bool {
+    match pattern.split_once('*') {
+        None => pattern == text,
+        Some((head, tail)) => text.strip_prefix(head).is_some_and(|rest| (0..=rest.len()).filter(|i| rest.is_char_boundary(*i)).any(|i| star_match(tail, &rest[i..]))),
+    }
+}
+
+/// Every `.fingerprint/<unit>` directory of every profile in the folder, with or without a target triple.
+fn fingerprint_dirs(dir: &Path) -> Vec<PathBuf> {
+    let subdirs = |p: &Path| -> Vec<PathBuf> { std::fs::read_dir(p).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()).collect() };
+    let profiles = subdirs(dir);
+    let nested = profiles.iter().flat_map(|p| subdirs(p));
+    let all: Vec<PathBuf> = profiles.iter().cloned().chain(nested).collect();
+    all.iter().map(|p| p.join(".fingerprint")).flat_map(|f| subdirs(&f)).collect()
+}
+
+/// `unit` is `<package>-<hex>`: a fingerprint directory of that package.
+fn is_unit_of(unit: &Path, package: &str) -> bool {
+    let name = unit.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    name.strip_prefix(package).and_then(|r| r.strip_prefix('-')).is_some_and(|h| !h.is_empty() && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
 }
 
 #[cfg(test)]
@@ -2327,7 +2453,7 @@ mod tests {
             .iter()
             .map(|(branch, cause, crates)| CleanAct { branch: branch.to_string(), cause: cause.to_string(), inputs: Vec::new(), crates: crates.iter().map(|c| c.to_string()).collect(), bytes: None, files: None })
             .collect();
-        CleanReport { at: SystemTime::UNIX_EPOCH, rc: 0, acts }
+        CleanReport { at: SystemTime::UNIX_EPOCH, rc: 0, acts, failed: None }
     }
 
     #[test_id(t1s63vt)]
@@ -2347,16 +2473,92 @@ mod tests {
         assert_eq!(l.report("sp-a").state, LeaseState::Warm);
     }
 
-    #[test_id(tdgo5j7)]
+    #[test_id(tdruk7b)]
     #[test]
-    fn a_failed_clean_empties_the_folder_and_reports_a_wipe() {
+    fn a_failed_clean_that_left_no_report_drops_the_workspace_units_and_keeps_the_dependencies() {
         let d = testkit::TempDir::new("bdir-state-failed");
         let base = d.path().join("base");
+        let root = d.path().join("tree");
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = [\"a\"]\n").unwrap();
+        std::fs::write(root.join("a/Cargo.toml"), "[package]\nname = \"crate-a\"\n").unwrap();
         let mut l = lease(std::slice::from_ref(&base), "sp-a").unwrap();
-        fill(&l.dir().join("debug/x"), 1);
-        l.empty_after_failed_clean();
-        assert!(!holds_anything(l.dir()));
-        assert_eq!(l.report("sp-a").state, LeaseState::Wiped { cause: "clean failed".into(), inputs: Vec::new() });
+        l.note_tree_path(&root);
+        fill(&l.dir().join("debug/.fingerprint/crate-a-0123456789abcdef/x"), 1);
+        fill(&l.dir().join("debug/.fingerprint/crate-ab-0123456789abcdef/x"), 1);
+        fill(&l.dir().join("debug/deps/libdep.rlib"), 1);
+        l.after_failed_clean("exited 1");
+        assert!(l.dir().join("debug/deps/libdep.rlib").exists());
+        assert!(!l.dir().join("debug/.fingerprint/crate-a-0123456789abcdef").exists());
+        assert!(l.dir().join("debug/.fingerprint/crate-ab-0123456789abcdef").exists(), "only the member's own units");
+        assert_eq!(l.report("sp-a").state, LeaseState::CleanFailed { step: "no-report".into(), error: "exited 1".into() });
+    }
+
+    #[test_id(tkh33y0)]
+    #[test]
+    fn workspace_units_that_cannot_be_removed_empty_the_folder_and_say_so() {
+        let d = testkit::TempDir::new("bdir-state-unremovable");
+        let base = d.path().join("base");
+        let root = d.path().join("tree");
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = [\"a\"]\n").unwrap();
+        std::fs::write(root.join("a/Cargo.toml"), "[package]\nname = \"crate-a\"\n").unwrap();
+        let mut l = lease(std::slice::from_ref(&base), "sp-a").unwrap();
+        l.note_tree_path(&root);
+        let fingerprints = l.dir().join("debug/.fingerprint");
+        fill(&fingerprints.join("crate-a-0123456789abcdef/x"), 1);
+        fill(&l.dir().join("debug/deps/libdep.rlib"), 1);
+        let set_readonly = |readonly: bool| {
+            let mut perms = std::fs::metadata(&fingerprints).unwrap().permissions();
+            perms.set_readonly(readonly);
+            std::fs::set_permissions(&fingerprints, perms).unwrap();
+        };
+        set_readonly(true);
+        l.after_failed_clean("exited 1");
+        set_readonly(false);
+        assert_eq!(l.report("sp-a").state, LeaseState::Wiped { cause: "workspace-units-unremovable".into(), inputs: Vec::new() });
+        assert!(!l.dir().join("debug/deps/libdep.rlib").exists());
+    }
+
+    #[test_id(tv6wi0x)]
+    #[test]
+    fn a_clean_failed_lease_reports_one_line_and_samples_carrying_the_step_and_never_the_error() {
+        let state = LeaseState::CleanFailed { step: "per-crate-clean".into(), error: "rm: cannot remove\n  'x': \"busy\"\n".into() };
+        let report = LeaseReport { state, ..wiped_report(None) };
+        let said = report.to_string();
+        assert!(said.contains(" state:clean-failed cause:per-crate-clean error:rm: cannot remove 'x': \"busy\" first_build_secs:none"), "{said}");
+        assert_eq!(said.lines().count(), 1);
+        let labels = &report_samples(&report)[0].labels;
+        assert!(labels.contains(&("state", "clean-failed".to_string())) && labels.contains(&("cause", "per-crate-clean".to_string())), "{labels:?}");
+        assert!(labels.iter().all(|(_, v)| !v.contains("busy")), "{labels:?}");
+    }
+
+    fn stub_script(d: &Path, body: &str) -> PathBuf {
+        let path = d.join("target-clean.sh");
+        std::fs::write(&path, body).unwrap();
+        path
+    }
+
+    #[test_id(t4hi24y)]
+    #[test]
+    fn a_clean_stopped_at_its_deadline_or_leaving_no_report_is_a_named_failure() {
+        let d = testkit::TempDir::new("bdir-run-clean");
+        let (root, target) = (d.path().join("tree"), d.path().join("target"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&target).unwrap();
+        let mut l = lease(&[d.path().join("base")], "sp-a").unwrap();
+        for (body, deadline, step) in [("sleep 30\n", "0.2", "deadline"), ("echo oops >&2\nexit 3\n", "30", "no-report")] {
+            let script = stub_script(d.path(), body);
+            let _ = std::fs::remove_file(target.join(CLEAN_REPORT));
+            let e = run_clean(&script, &root, &target, &std::env::var("PATH").unwrap_or_default(), false, deadline).unwrap_err();
+            let failed = clean_report(&target).and_then(|r| r.failed).expect("a failed clean leaves a report");
+            assert_eq!(failed.step, step, "{e}");
+            assert!(failed.error.contains("exited"), "{failed:?}");
+            let report = clean_report(&target).unwrap();
+            l.dir = target.clone();
+            l.note_clean(&report);
+            assert!(matches!(l.report("sp-a").state, LeaseState::CleanFailed { step: ref s, .. } if s == step));
+        }
     }
 
     #[test_id(t3vcu7b)]

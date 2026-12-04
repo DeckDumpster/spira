@@ -1370,13 +1370,14 @@ impl Scripts for RealScripts {
         let cleaned = bd::clean(&script, wt, &dir, &path, false, who, Some(repo));
         if let Some((lease, _)) = held.0.as_mut() {
             match (&cleaned, bd::clean_report(&dir)) {
-                (Err(_), _) => lease.empty_after_failed_clean(),
-                (Ok(_), Some(report)) => lease.note_clean(&report),
+                (Err(e), _) => lease.after_failed_clean(e),
+                (Ok(_), Some(report)) => lease.note_cleaned(wt, &report),
                 (Ok(_), None) => {}
             }
         }
         if let Err(e) = cleaned {
-            return Err(format!("selective clean of {} failed ({e}) — emptied, nothing was built", dir.display()));
+            let outcome = held.0.as_ref().map_or_else(String::new, |(lease, who)| lease.report(who).to_string());
+            return Err(format!("selective clean of {} failed ({e}) — {outcome}; nothing was built", dir.display()));
         }
         let build_from = std::time::Instant::now();
         // FORK-EDGE: machine leg cargo (release build)
@@ -2995,8 +2996,8 @@ mod tests {
         fs::write(wt.join(".cargo/config.toml"), "# changed\n").unwrap();
         let builds = fs::read_to_string(&log).unwrap().matches("build -q").count();
         let err = RealScripts { home }.build_release(&wt, "hand-3", "spira").expect_err("a failing clean fails");
-        assert!(err.contains("selective clean") && err.contains("emptied"), "{err}");
-        assert!(!slot.join(".unit-tests-built-manifest").exists(), "the untrusted directory is emptied");
+        assert!(err.contains("selective clean") && err.contains("state:clean-failed cause:workspace-clean error:no"), "{err}");
+        assert!(!slot.join(".unit-tests-built-manifest").exists(), "the workspace units are dropped");
         assert_eq!(fs::read_to_string(&log).unwrap().matches("build -q").count(), builds, "nothing is built after a failed clean");
     }
 

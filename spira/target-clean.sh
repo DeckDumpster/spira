@@ -25,7 +25,9 @@
 # A .cargo config is judged without its [target.*] runner, which runs a binary and compiles none:
 # testenv's sandbox binds a runner-less overlay over it, and both views must record one hash.
 #
-# Every run but a stamp writes .target-clean-report.json in the target at exit: what it removed.
+# Every run but a stamp writes .target-clean-report.json in the target at exit: what it removed,
+# and for a failed run the step that failed and its error text. A failure that leaves the
+# workspace units in doubt drops every member's units and keeps the dependencies.
 #
 # The record cannot name a build made without this script, and cargo can call such a unit fresh
 # for a different tree. So every run but a release first drops each workspace unit built after
@@ -38,13 +40,28 @@ case "${1:-}" in
   --stamp) stamp_only=1; shift ;;
 esac
 ROOT="${1:?usage: target-clean.sh [--release|--stamp] <root>}"
-cd "$ROOT" || exit 2
-ROOT="$(pwd -P)"
-TARGET="${CARGO_TARGET_DIR:-$ROOT/target}"
+TARGET="${CARGO_TARGET_DIR:-}"
 REPORT="$TARGET/.target-clean-report.json"
-# An earlier run's report must not be taken for this one's.
-[ -n "$stamp_only" ] || rm -f "$REPORT"
+failed_step=""
+failed_error=""
 acts=()
+# fail <step> <error text>: name the failing step and its error, print it, and exit.
+fail() {
+  failed_step="$1"
+  failed_error="${2:0:2000}"
+  [ -z "$failed_error" ] || printf '%s\n' "$failed_error" >&2
+  exit 2
+}
+json_escape() {
+  local s
+  s="$(printf '%s' "$1" | tr -d '\000-\010\013\014\016-\037')"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  s="${s//$'\n'/\\n}"
+  s="${s//$'\t'/\\t}"
+  s="${s//$'\r'/\\r}"
+  printf '%s' "$s"
+}
 # The arguments as a JSON array of strings; they are package names and build-input paths, which need no escaping.
 json_list() {
   local sep="" s
@@ -57,11 +74,24 @@ add_act() {
   acts+=("{\"branch\":\"$1\",\"cause\":\"$2\",\"inputs\":$3,\"crates\":$4,\"bytes\":$5,\"files\":$6}")
 }
 write_report() {
-  local rc=$? IFS=,
-  [ -z "$stamp_only" ] && [ -d "$TARGET" ] || return 0
-  printf '{"at":"%s","rc":%d,"acts":[%s]}\n' "$(date -u '+%Y-%m-%dT%H:%M:%S.%NZ')" "$rc" "${acts[*]}" > "$REPORT"
+  local rc=$? IFS=, failed=""
+  [ -z "$stamp_only" ] && [ -n "$TARGET" ] && [ -d "$TARGET" ] || return 0
+  if [ "$rc" -ne 0 ] && [ -z "$release" ]; then
+    case "$failed_step" in
+      drop-units-after-stamp|workspace-clean|per-crate-clean|record-write) IFS= drop_workspace_units || true ;;
+    esac
+  fi
+  [ -z "$failed_step" ] || failed=",\"failed\":{\"step\":\"$failed_step\",\"error\":\"$(json_escape "$failed_error")\"}"
+  printf '{"at":"%s","rc":%d,"acts":[%s]%s}\n' "$(date -u '+%Y-%m-%dT%H:%M:%S.%NZ')" "$rc" "${acts[*]}" "$failed" > "$REPORT"
 }
 trap write_report EXIT
+cd_error="$(cd "$ROOT" 2>&1 >/dev/null)" || fail root-missing "$cd_error"
+cd "$ROOT"
+ROOT="$(pwd -P)"
+TARGET="${CARGO_TARGET_DIR:-$ROOT/target}"
+REPORT="$TARGET/.target-clean-report.json"
+# An earlier run's report must not be taken for this one's.
+[ -n "$stamp_only" ] || rm -f "$REPORT"
 [ -f Cargo.toml ] || exit 0
 BUILT="$TARGET/.unit-tests-built-manifest"
 STAMP="$TARGET/.unit-tests-built-stamp"
@@ -69,17 +99,19 @@ GONE="$TARGET/.unit-tests-built-gone"
 # record_gone <why>: why $BUILT was removed and not rewritten, for the next missing-record act.
 record_gone() { printf '%s\n' "$1" > "$GONE"; }
 if [ -n "$stamp_only" ]; then
-  mkdir -p "$TARGET" && touch "$STAMP" || exit 2
+  stamp_error="$(mkdir -p "$TARGET" 2>&1 && touch "$STAMP" 2>&1)" || fail target-unwritable "$stamp_error"
   exit 0
 fi
 unit_bytes=0
 unit_files=0
+remove_error=""
+clean_error=""
 # Remove unit directory $1, counting it into unit_bytes and unit_files only once it is gone.
 remove_unit() {
   local b f
   b="$(du -sb -- "$1" | cut -f1)"
   f="$(find "$1" -type f | wc -l)"
-  rm -rf "$1" || return
+  remove_error="$(rm -rf -- "$1" 2>&1)" || { remove_error="${remove_error:-rm -rf $1 failed}"; return 1; }
   unit_bytes=$((unit_bytes + ${b:-0}))
   unit_files=$((unit_files + f))
 }
@@ -96,6 +128,7 @@ cargo_clean() {
   shift 4
   out="$(CARGO_TERM_COLOR=never cargo clean "$@" 2>&1)"
   rc=$?
+  [ "$rc" -eq 0 ] || clean_error="${out:-cargo clean exited $rc}"
   [ -z "$out" ] || printf '%s\n' "$out" >&2
   local summary='Removed ([0-9]+) (files?|director[a-z]+)(, ([0-9.]+)(B|KiB|MiB|GiB|TiB) total)?'
   if [[ "$out" =~ $summary ]]; then
@@ -158,6 +191,22 @@ units_of() {
     printf '%s\n' "$d"
   done
 }
+# Remove every member's units and the record: the dependencies stay warm.
+drop_workspace_units() {
+  local m name u names=()
+  unit_bytes=0
+  unit_files=0
+  for m in "${members[@]}"; do
+    name="$(package_name "$m")"
+    [ -n "$name" ] || continue
+    while IFS= read -r u; do
+      remove_unit "$u" || return 1
+    done < <(units_of "$name")
+    names+=("$name")
+  done
+  rm -f "$BUILT" 2>/dev/null && record_gone clean-failed 2>/dev/null || return 1
+  add_act failed-clean "" '[]' "$(json_list "${names[@]}")" "$unit_bytes" "$unit_files"
+}
 ns() { local t; t="$(stat -c "$1" -- "$2" 2>/dev/null)" || return 1; printf '%s' "${t/./}"; }
 # The files outside every member that some crate's last build read.
 extras() {
@@ -204,10 +253,9 @@ manifest="$({ for r in "${roots[@]}"; do [ -f "$r" ] && printf '%s\0' "$r"; done
               [ "${#members[@]}" -gt 0 ] && find "${members[@]}" -path '*/target' -prune -o -type f -print0
               extras; } | LC_ALL=C sort -zu | xargs -0r sha256sum | hash_cargo_configs_canonically)" || manifest=""
 [ "${#members[@]}" -gt 0 ] || manifest=""
-mkdir -p "$TARGET" || exit 2
+mkdir_error="$(mkdir -p "$TARGET" 2>&1)" || fail target-unwritable "$mkdir_error"
 if [ -n "$release" ] && [ -z "$manifest" ]; then
-  rm -f "$BUILT" || exit 2
-  record_gone release-unhashable-tree || exit 2
+  rm -f "$BUILT" 2>/dev/null && record_gone release-unhashable-tree 2>/dev/null || fail record-write "cannot record release-unhashable-tree in $TARGET"
   exit 0
 fi
 # clean_all <cause> [input]...: the changed build inputs, or why the record is missing.
@@ -216,16 +264,17 @@ clean_all() {
   shift
   local had=""
   [ ! -f "$BUILT" ] || { had=1; record_gone clean-failed; }
-  rm -f "$BUILT" || exit 2
+  rm_error="$(rm -f "$BUILT" 2>&1)" || fail workspace-clean "$rm_error"
   cargo_clean whole-workspace "$cause" "$(json_list "$@")" '[]' --workspace ||
-    { record_gone clean-failed; echo "unit-tests: cargo clean --workspace failed" >&2; exit 2; }
+    { record_gone clean-failed; fail workspace-clean "$clean_error"; }
   # An unhashable tree writes no record to drop the reason, and this clean did not fail.
   [ -n "$manifest" ] || [ -z "$had" ] || rm -f "$GONE"
 }
 if [ -z "$release" ] && [ -f "$BUILT" ]; then
   since="$STAMP"
   [ -f "$since" ] || since="$BUILT"
-  since="$(ns '%.9Y' "$since")" || exit 2
+  since_file="$since"
+  since="$(ns '%.9Y' "$since_file")" || fail stamp-unreadable "$(stat -c %y -- "$since_file" 2>&1)"
   dropped=""
   dropped_names=()
   for m in "${members[@]}"; do
@@ -237,7 +286,7 @@ if [ -z "$release" ] && [ -f "$BUILT" ]; then
         if ! remove_unit "$d"; then
           [ -z "$hit" ] || dropped_names+=("$name")
           add_units_act units-built-after-stamp "${dropped_names[@]}"
-          exit 2
+          fail drop-units-after-stamp "$remove_error"
         fi
         hit=1
       fi
@@ -346,7 +395,7 @@ if [ -n "$manifest" ] && [ -f "$BUILT" ] && [ -n "${changed:-}" ]; then
     elif [ "${#to_clean[@]}" -gt 0 ]; then
       echo "unit-tests: cleaning the workspace crates whose bytes changed:${to_clean[*]//-p/}"
       record_gone clean-failed
-      rm -f "$BUILT" || exit 2
+      rm_error="$(rm -f "$BUILT" 2>&1)" || fail per-crate-clean "$rm_error"
       # Dropping a changed crate's fingerprints makes cargo rebuild it and its dependents. The
       # release's trim takes the outputs still left with no fingerprint.
       unit_bytes=0
@@ -354,7 +403,7 @@ if [ -n "$manifest" ] && [ -f "$BUILT" ] && [ -n "${changed:-}" ]; then
       for name in "${cleaned[@]}"; do
         while IFS= read -r u; do
           [ -n "$u" ] || continue
-          remove_unit "$u" || { echo "unit-tests: removing $name's fingerprint $u failed" >&2; exit 2; }
+          remove_unit "$u" || fail per-crate-clean "removing $name's fingerprint $u failed: $remove_error"
         done < <(units_of "$name")
       done
       add_act per-crate bytes-changed '[]' "$(json_list "${cleaned[@]}")" "$unit_bytes" "$unit_files"
@@ -370,6 +419,6 @@ if [ -n "$manifest" ] && [ -f "$BUILT" ] && [ -n "${changed:-}" ]; then
   fi
 fi
 if [ -n "$manifest" ]; then
-  printf '%s\n' "$manifest" > "$BUILT" && rm -f "$GONE" || exit 2
+  record_error="$({ printf '%s\n' "$manifest" > "$BUILT" && rm -f "$GONE"; } 2>&1)" || fail record-write "$record_error"
 fi
-touch "$STAMP" || exit 2
+stamp_error="$(touch "$STAMP" 2>&1)" || fail record-write "$stamp_error"
