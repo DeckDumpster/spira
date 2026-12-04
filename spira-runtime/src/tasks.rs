@@ -281,7 +281,7 @@ pub static CORE: &[Task] = &[
         e.watch_track(&asked.watch);
         e.world.supersede_snapshot(&serde_json::to_string(&asked.known).unwrap_or_default())
     }), (supersede_duty::ACT, |e, _, s| e.world.supersede_act(&s.input))], keys: &[&["SPIRA_RUNTIME_SUPERSEDE_DUTY_SECS"]], build: |s| s.supersede_duty.clone().registration() },
-    Task { name: skuld_drafts::NAME, reads: Reads::Only(&["lifecycle/", "planning/"]), plane: runtime::Plane::Work, signal: &[], boot: skuld_drafts::SkuldDrafts::boot, cadence_ms: |_| skuld_drafts::CADENCE_MS, files: |_| vec![], units: |_| vec![], period: None, effects: &[skuld_drafts::OBSERVE, WATCH_PUBLISH], runners: &[(skuld_drafts::OBSERVE, |e, _, s| {
+    Task { name: skuld_drafts::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "planning/"], looks: &["locks/lifecycle/"] }, plane: runtime::Plane::Work, signal: &[], boot: skuld_drafts::SkuldDrafts::boot, cadence_ms: |_| skuld_drafts::CADENCE_MS, files: |_| vec![], units: |_| vec![], period: None, effects: &[skuld_drafts::OBSERVE, WATCH_PUBLISH], runners: &[(skuld_drafts::OBSERVE, |e, _, s| {
         let asked: skuld_drafts::Asked = serde_json::from_str(&s.input).unwrap_or_default();
         e.watch_track(if asked.watch.is_empty() { &s.input } else { &asked.watch });
         e.world.skuld_drafts_snapshot(&s.input)
@@ -945,10 +945,33 @@ mod tests {
         assert_eq!((transitions.prefixes(), transitions.looks()), (&["lifecycle/", "batches/", "deliveries/", "planning/"][..], &[][..]));
     }
 
+    fn observes_after_a_change_under(name: &str, key: &str) -> bool {
+        const MINUTE_MS: u64 = 60_000;
+        let t = all().find(|t| t.name == name).unwrap();
+        let s = crate::settings::fixture();
+        let observe = t.effects[0];
+        let mut rig = runtime::taskrig::TaskRig::new(1, crate::waking(t, &s, (t.build)(&s))).unwrap().with_sweep();
+        for effect in t.effects {
+            rig = rig.double(effect, |_| Ok(String::new()));
+        }
+        let body = match idle_answer(observe) {
+            runtime::Outcome::Succeeded(body) => body,
+            _ => String::new(),
+        };
+        rig = rig.double(observe, move |_| Ok(body.clone()));
+        let (_, stream, kind) = (t.boot)();
+        rig.tick(stream, kind).unwrap();
+        rig.advance((t.cadence_ms)(&s) + MINUTE_MS).unwrap();
+        let count = |rig: &runtime::taskrig::TaskRig| rig.requested().iter().filter(|q| q.name == observe).count();
+        let before = count(&rig);
+        rig.deliver(runtime::event::STORE_STREAM, runtime::StoreChanged { rev: 10, keys: vec![key.into()], reload: false }.kind()).unwrap();
+        rig.advance(MINUTE_MS).unwrap();
+        count(&rig) > before
+    }
+
     #[test_id(tlk0wak)]
     #[test]
     fn a_look_is_declared_but_wakes_nothing() {
-        use runtime::Executor;
         let base = *all().find(|t| t.name == claim_count::NAME).unwrap();
         let row = Task { reads: Reads::Looks { wakes: &["lifecycle/"], looks: &["events/"] }, ..base };
         assert_eq!(row.reads.declared(), ["lifecycle/", "events/"]);
@@ -956,31 +979,44 @@ mod tests {
         let reg = crate::waking(&row, &s, (row.build)(&s));
         assert_eq!(reg.wake.as_ref().expect("woken by its wakes").reads, ["lifecycle/"]);
         assert_eq!(prefixes_of([row].iter()), ["lifecycle/"]);
-        let gap = (row.cadence_ms)(&s);
-        let clock = runtime::ports::VirtualClock::new(0);
-        let changes = std::sync::Arc::new(runtime::changes::ScriptedChanges::default());
-        let mut e = runtime::Engine::open(runtime::MemJournal::new(), std::sync::Arc::new(clock.clone()), vec![reg], 1).unwrap().with_sweep(60_000, changes.clone());
-        changes.set(1);
-        let (_, stream, kind) = (row.boot)();
-        e.start(stream, kind);
-        let mut asked = 0;
-        e.run_until_idle().unwrap();
-        answer_idle(&mut e, &mut asked);
-        clock.advance(gap);
-        e.run_until_idle().unwrap();
-        answer_idle(&mut e, &mut asked);
-        let mut observes_after = |n: u64, key: &str| {
-            let before = asked;
-            let change = runtime::StoreChanged { rev: 10 + n, keys: vec![key.into()], reload: false };
-            e.submit(&format!("cause/{n}"), runtime::event::STORE_STREAM, change.kind()).unwrap();
-            e.run_until_idle().unwrap();
-            clock.advance(gap);
-            e.run_until_idle().unwrap();
-            answer_idle(&mut e, &mut asked);
-            asked - before
+        assert!(observes_after_a_change_under(claim_count::NAME, "lifecycle/x"), "a change under a wake runs nothing, so the silence below proves nothing");
+        assert!(!observes_after_a_change_under(claim_count::NAME, "events/x"), "a change under a look ran an observe");
+    }
+
+    #[test_id(tr7cv3m)]
+    #[test]
+    fn a_deliveries_change_runs_the_cockpit_minute_tier_observe() {
+        assert!(observes_after_a_change_under(g::cockpit_tier_60s::NAME, "deliveries/x"));
+    }
+
+    #[test_id(tnc9dol)]
+    #[test]
+    fn a_lifecycle_readiness_deliveries_or_lock_change_runs_no_closeout_observe_and_a_closeout_row_does() {
+        let name = f::intake_gh_closeout::NAME;
+        assert!(observes_after_a_change_under(name, "gh-closeout/x"), "a change under its wake runs nothing, so the silence below proves nothing");
+        for key in ["lifecycle/x", "readiness/x", "deliveries/x", "locks/lifecycle/x"] {
+            assert!(!observes_after_a_change_under(name, key), "{key}");
+        }
+    }
+
+    #[test_id(tabml66)]
+    #[test]
+    fn a_lock_change_runs_no_skuld_drafts_observe_and_a_planning_change_does() {
+        assert!(observes_after_a_change_under(skuld_drafts::NAME, "planning/x"), "a change under its wake runs nothing, so the silence below proves nothing");
+        assert!(!observes_after_a_change_under(skuld_drafts::NAME, "locks/lifecycle/x"));
+    }
+
+    #[test_id(t6dyrxw)]
+    #[test]
+    fn the_cockpit_minute_tier_closeout_and_skuld_drafts_rows_declare_what_they_read() {
+        let row = |name: &str| all().find(|t| t.name == name).unwrap_or_else(|| panic!("no row {name}")).reads;
+        let pin = |name: &str, wakes: &[&str], looks: &[&str]| {
+            let r = row(name);
+            assert_eq!((r.prefixes(), r.looks()), (wakes, looks), "{name}");
         };
-        assert!(observes_after(0, "lifecycle/x") > 0, "a change under a wake runs nothing, so the silence below proves nothing");
-        assert_eq!(observes_after(1, "events/x"), 0, "a change under a look ran an observe");
+        pin(g::cockpit_tier_60s::NAME, &["lifecycle/", "readiness/", "batches/", "planning/", "asks/", "edges/", "stays/", "telemetry/sections/", "telemetry/reconciler/", "intents/", "knobs/", "deliveries/"], &["locks/lifecycle/"]);
+        pin(f::intake_gh_closeout::NAME, &["gh-closeout/"], &["deliveries/", "lifecycle/", "locks/lifecycle/", "readiness/"]);
+        pin(skuld_drafts::NAME, &["lifecycle/", "planning/"], &["locks/lifecycle/"]);
     }
 
     #[test_id(tmecds5)]
@@ -992,7 +1028,7 @@ mod tests {
         let tier5 = row(g::cockpit_tier_5s::NAME);
         assert_eq!((tier5.prefixes(), tier5.looks()), (&["lifecycle/", "readiness/", "batches/", "planning/", "conditions/", "asks/", "mendings/", "landed/", "deliveries/"][..], &["locks/lifecycle/"][..]));
         let tier60 = row(g::cockpit_tier_60s::NAME);
-        assert_eq!((tier60.prefixes(), tier60.looks()), (&["lifecycle/", "readiness/", "batches/", "planning/", "asks/", "edges/", "stays/", "telemetry/sections/", "telemetry/reconciler/", "intents/", "knobs/"][..], &["locks/lifecycle/"][..]));
+        assert_eq!((tier60.prefixes(), tier60.looks()), (&["lifecycle/", "readiness/", "batches/", "planning/", "asks/", "edges/", "stays/", "telemetry/sections/", "telemetry/reconciler/", "intents/", "knobs/", "deliveries/"][..], &["locks/lifecycle/"][..]));
     }
 
     #[test_id(ttk52oy)]
@@ -1154,6 +1190,7 @@ mod tests {
             e if e == writer_grants::OBSERVE => r#"{"checked_at":1,"writer":true,"missing":[],"error":null}"#.into(),
             e if e == supersede_duty::OBSERVE => r#"{"held":[]}"#.into(),
             e if e == skuld_drafts::OBSERVE => r#"{"through":1,"requests":[]}"#.into(),
+            e if e == f::intake_gh_closeout::OBSERVE => r#"{"halted":false,"pending":{"Ok":0},"rev":""}"#.into(),
             e if e == claim_count::OBSERVE => r#"{"rows":[]}"#.into(),
             e if e == wake_audit::READS => "[]".into(),
             e if e == bead_sweep::OBSERVE => r#"{"rows":[],"content":[],"terminal":[],"stops":[],"reserved":[],"carried":[],"pr_repos":[]}"#.into(),

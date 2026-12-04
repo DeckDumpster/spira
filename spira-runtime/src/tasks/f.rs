@@ -48,7 +48,7 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: intake_gh_closeout::NAME,
-        reads: Reads::Only(&["gh-closeout/"]),
+        reads: Reads::Looks { wakes: &["gh-closeout/"], looks: &["deliveries/", "lifecycle/", "locks/lifecycle/", "readiness/"] },
         plane: runtime::Plane::Work,
         signal: &[],
         boot: intake_gh_closeout::IntakeGhCloseout::boot,

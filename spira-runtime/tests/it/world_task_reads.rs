@@ -70,3 +70,19 @@ fn the_live_reads_of_sift_watch_transitions_and_readiness_dependents_are_all_dec
     let found: Vec<Undeclared> = serde_json::from_str(&world.undeclared_in(&read, spira_runtime::tasks::all()).unwrap()).unwrap();
     assert!(found.is_empty(), "{found:?}");
 }
+
+#[test_id(tyc7y03)]
+#[test]
+fn the_live_reads_of_cockpit_tier_60s_gh_closeout_and_skuld_drafts_are_all_declared() {
+    let (_dir, world, _) = world_told("{}");
+    let strs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let read = [
+        ("cockpit-tier-60s".to_string(), strs(&["deliveries/", "lifecycle/", "readiness/", "batches/", "planning/", "asks/", "edges/", "stays/", "telemetry/sections/", "telemetry/reconciler/", "intents/", "knobs/", "locks/lifecycle/"])),
+        ("intake.gh_closeout".to_string(), strs(&["deliveries/", "gh-closeout/", "lifecycle/", "locks/lifecycle/", "readiness/"])),
+        ("skuld-drafts".to_string(), strs(&["lifecycle/", "locks/lifecycle/", "planning/"])),
+    ]
+    .into_iter()
+    .collect();
+    let found: Vec<Undeclared> = serde_json::from_str(&world.undeclared_in(&read, spira_runtime::tasks::all()).unwrap()).unwrap();
+    assert!(found.is_empty(), "{found:?}");
+}
