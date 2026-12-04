@@ -125,10 +125,7 @@ impl Handler for View {
             return vec![];
         }
         if ev.kind.tag == TICK {
-            return vec![
-                Command::Probe(EffectSpec::probe(OBSERVE, ev.kind.body.clone(), OBSERVE_DEADLINE_MS)),
-                Command::Timer { at: ev.at + self.interval_ms, kind: EventKind::new(TICK, "") },
-            ];
+            return vec![Command::Probe(EffectSpec::probe(OBSERVE, ev.kind.body.clone(), OBSERVE_DEADLINE_MS))];
         }
         if !answers_observe(view, ev, OBSERVE) {
             return vec![];
@@ -141,6 +138,9 @@ impl Handler for View {
         let seen = Carry { want: stored.want.clone().filter(|_| !snap.seed), ..stored.clone() };
         let decision = self.decide(&seen, snap.live.as_deref(), &snap.dismissed, ev.at / 1000);
         let mut cmds = vec![];
+        if decision.carry.want.as_deref() == Some(HUNK) || !decision.carry.absent.is_empty() || snap.live.is_none() {
+            cmds.push(Command::Due { at: ev.at + self.interval_ms });
+        }
         if decision.carry != stored {
             cmds.push(Command::Emit(EventKind::new(STATE, &serde_json::to_string(&decision.carry).unwrap_or_default())));
         }

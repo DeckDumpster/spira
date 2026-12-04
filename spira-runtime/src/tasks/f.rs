@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use runtime::event::*;
 use serde::{Deserialize, Serialize};
 
-use super::{Reads, Task};
+use super::{Duty, Period, Reads, Task};
 use crate::watchers::answers_observe;
 
 pub mod incident_file;
@@ -31,7 +31,7 @@ pub static TASKS: &[Task] = &[
         cadence_ms: |s| cadence(s, intake_gh::CADENCE_KEY),
         files: |_| vec![], units: |_| vec![],
         // forge poll: GitHub pushes nothing this task can wait on
-        period: Some(|s| cadence(s, intake_gh::CADENCE_KEY)),
+        period: Some(Period::new(Duty::Poll, "GitHub pushes nothing this task can wait on", |s| cadence(s, intake_gh::CADENCE_KEY))),
         effects: intake_gh::EFFECTS,
         runners: &[
             (intake_gh::OBSERVE, intake_gh::run_observe),
@@ -154,7 +154,7 @@ pub static TASKS: &[Task] = &[
         cadence_ms: |s| cadence(s, intake_filings::CADENCE_KEY),
         files: |_| vec![], units: |_| vec![],
         // remote poll: the outboxes are on other hosts, read over ssh
-        period: Some(|s| cadence(s, intake_filings::CADENCE_KEY)),
+        period: Some(Period::new(Duty::Poll, "the outboxes are on other hosts, read over ssh", |s| cadence(s, intake_filings::CADENCE_KEY))),
         effects: intake_filings::EFFECTS,
         runners: &[
             (intake_filings::OBSERVE, intake_filings::run_observe),
@@ -174,7 +174,7 @@ pub static TASKS: &[Task] = &[
         cadence_ms: |s| cadence(s, intake_kit_bump::CADENCE_KEY),
         files: super::land_ref_files, units: |_| vec![],
         // remote poll: the crates index is read over HTTP
-        period: Some(|s| cadence(s, intake_kit_bump::CADENCE_KEY)),
+        period: Some(Period::new(Duty::Poll, "the crates index is read over HTTP", |s| cadence(s, intake_kit_bump::CADENCE_KEY))),
         effects: intake_kit_bump::EFFECTS,
         runners: &[
             (intake_kit_bump::OBSERVE, intake_kit_bump::run_observe),

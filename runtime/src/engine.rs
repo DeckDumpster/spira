@@ -315,6 +315,12 @@ struct Held {
     from: Option<u64>,
 }
 
+/// A name a writer stages a file under before the rename that lands it: a write to it is not the change.
+fn is_staged_name(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.rsplit_once(".tmp").is_some_and(|(_, tail)| tail.is_empty() || tail.len() >= 3 && tail.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
 /// The part of `key` up to and including its first `/`.
 fn key_prefix(key: &str) -> String {
     key.split_inclusive('/').next().unwrap_or(key).to_string()
@@ -454,6 +460,10 @@ impl Ticking {
         let under = |h: &str, p: &str| h.starts_with(p) || p.starts_with(h);
         let mut related = self.heard.iter().filter(|h| self.wake.reads.iter().any(|p| under(h, p))).peekable();
         related.peek().is_none() || !related.all(|h| self.wake.reads.iter().filter(|p| under(h, p)).all(|p| on_demand(p)))
+    }
+
+    fn declares_unit(&self, unit: &str) -> bool {
+        self.wake.units.iter().any(|u| crate::units::glob_match(u, unit))
     }
 
     fn pending_at(&self) -> Option<u64> {
@@ -1416,7 +1426,11 @@ impl Engine {
             }
         } else {
             for path in &change.paths {
-                for (_, (name, delay)) in self.file_index.matches(path) {
+                let staged = is_staged_name(path);
+                for (declared, (name, delay)) in self.file_index.matches(path) {
+                    if staged && declared != std::path::Path::new(path) {
+                        continue;
+                    }
                     let (hits, soonest) = heard.entry(name).or_default();
                     if hits.last() != Some(path) {
                         hits.push(path.clone());
@@ -1439,6 +1453,16 @@ impl Engine {
         }
     }
 
+    /// A `unit.ran` reaches a task that declared its unit, one that landed on the task's own stream, or the task that started the unit; any other unit's end is not that task's cause.
+    fn hears_unit_ran(&self, name: &str, ev: &Event) -> bool {
+        if ev.kind.tag != crate::units::UNIT_RAN {
+            return true;
+        }
+        let Some(t) = self.ticking.get(name).filter(|_| self.sweep.is_some()) else { return true };
+        let Some(ran) = crate::units::UnitRan::from_event_kind(&ev.kind) else { return true };
+        t.stream.as_ref().is_none_or(|own| *own == ev.stream) || ran.key_for(name).is_some() || t.declares_unit(&ran.handle.name)
+    }
+
     /// A `unit.ran` arms the tick of each task that declared a unit pattern its unit matches (`*` is any unit).
     fn wake_on_unit(&mut self, ev: &Event) {
         if self.sweep.is_none() {
@@ -1446,7 +1470,7 @@ impl Engine {
         }
         let Some(ran) = crate::units::UnitRan::from_event_kind(&ev.kind) else { return };
         let now = self.clock.now_ms();
-        for t in self.ticking.values_mut().filter(|t| t.wake.units.iter().any(|u| crate::units::glob_match(u, &ran.handle.name))) {
+        for t in self.ticking.values_mut().filter(|t| t.declares_unit(&ran.handle.name)) {
             if let Some(delay) = t.wake.delivery.delay_ms() {
                 t.arm(now, delay, RunCause::new(CauseKind::Unit, ran.handle.name.as_str()));
             }
@@ -1502,10 +1526,11 @@ impl Engine {
         let Some(sweep) = self.sweep.as_mut().filter(|w| w.at <= now) else { return fired };
         sweep.at = now.saturating_add(sweep.every_ms);
         let rev = sweep.changes.rev();
+        let unheard = rev.is_some_and(|r| self.heard_rev.is_none_or(|h| h < r));
         for name in names {
             self.report_sweep_found(&name);
             let t = &self.ticking[&name];
-            let moved = rev.is_some() && rev != t.last_rev;
+            let moved = unheard && rev != t.last_rev;
             let carried = self.pending.values().any(|p| p.task == name);
             if !woken.contains(&name) && t.wake.period_ms.is_none() && t.stream.is_some() && t.signal_at.is_none() && t.due_at.is_none() && moved && t.sweepable() && !carried && now >= t.last_tick_at.saturating_add(t.wake.min_gap_ms) {
                 let moved_prefix = t.heard.iter().find(|h| t.wake.reads.iter().any(|p| h.starts_with(*p) || p.starts_with(h.as_str()))).cloned().unwrap_or_default();
@@ -1641,6 +1666,9 @@ impl Engine {
                 continue;
             }
             if requester.as_deref().is_some_and(|r| r != name) && !handler.watches_foreign_outcomes() {
+                continue;
+            }
+            if !self.hears_unit_ran(name, ev) {
                 continue;
             }
             let stalls = if self.suspects.is_empty() { 0 } else { self.suspects.get(&(ev.id.clone(), name.to_string())).copied().unwrap_or(0) };
@@ -2882,6 +2910,60 @@ mod tests {
         assert_eq!((runs(&e, "a"), runs(&e, "b")), (2, 1), "a unit no row declared wakes none");
     }
 
+    #[test_id(tn3mob9)]
+    #[test]
+    fn a_unit_ran_starts_a_run_only_in_a_task_that_declared_the_unit_or_owns_the_stream_it_landed_on() {
+        struct Both([EventKindTag; 2]);
+        impl Handler for Both {
+            fn interests(&self) -> &[EventKindTag] {
+                &self.0
+            }
+            fn handle(&self, _: &Ctx, _: &Projection, _: &Event) -> Vec<Command> {
+                vec![]
+            }
+        }
+        let (clock, changes) = quiet();
+        let wake = |units: &[&str]| crate::event::Wake { units: units.iter().map(|u| u.to_string()).collect(), ..Default::default() };
+        let reg = |name: &'static str, units: &[&str]| Registration::new(name, Both([name, crate::units::UNIT_RAN])).with_wake(wake(units));
+        let mut e = started(vec![reg("declares", &["x.service"]), reg("silent", &[]), reg("other", &["y.service"])], &clock, &changes);
+        let ran = |name: &str| crate::units::UnitRan { handle: crate::units::UnitHandle::named(name), exit: crate::units::Exit::Code(0), duration_ms: 1 }.event_kind();
+        let before: Vec<u64> = ["declares", "silent", "other"].iter().map(|t| runs(&e, t)).collect();
+        e.submit("u/1", "units", ran("x.service")).unwrap();
+        e.run_until_idle().unwrap();
+        let after: Vec<u64> = ["declares", "silent", "other"].iter().map(|t| runs(&e, t)).collect();
+        assert_eq!((after[0] - before[0], after[1] - before[1], after[2] - before[2]), (2, 0, 0), "only the row declaring the unit runs");
+        e.submit("u/2", "units", ran("z.service")).unwrap();
+        e.run_until_idle().unwrap();
+        let last: Vec<u64> = ["declares", "silent", "other"].iter().map(|t| runs(&e, t)).collect();
+        assert_eq!(last, after, "a unit no row declared starts no run");
+        let own = crate::units::UnitRan { handle: crate::units::UnitHandle::of("silent", "k").unwrap(), exit: crate::units::Exit::Code(0), duration_ms: 1 }.event_kind();
+        e.submit("u/3", "units", own).unwrap();
+        e.run_until_idle().unwrap();
+        let started: Vec<u64> = ["declares", "silent", "other"].iter().map(|t| runs(&e, t)).collect();
+        assert_eq!((started[0] - last[0], started[1] - last[1], started[2] - last[2]), (0, 1, 0), "the end of a unit a task started reaches that task alone");
+        e.submit("u/4", "silent", ran("z.service")).unwrap();
+        e.run_until_idle().unwrap();
+        let landed: Vec<u64> = ["declares", "silent", "other"].iter().map(|t| runs(&e, t)).collect();
+        assert_eq!((landed[0] - started[0], landed[1] - started[1], landed[2] - started[2]), (0, 1, 0), "an end landed on a task's own stream reaches that task alone");
+    }
+
+    #[test_id(ttb2c5q)]
+    #[test]
+    fn a_write_to_a_staging_name_in_a_declared_directory_starts_no_run_and_the_landing_rename_does() {
+        let (clock, changes) = quiet();
+        let (reg, _) = watching("a", &["d"], None, 0, Delivery::AtOnce);
+        let mut e = started(vec![reg], &clock, &changes);
+        file_changed(&mut e, 1, &["d/state.json.tmp", "d/cockpit.tmp9f3"], false);
+        e.run_until_idle().unwrap();
+        assert_eq!(wake_runs(&e, "a", "signal"), 0);
+        file_changed(&mut e, 2, &["d/state.json"], false);
+        e.run_until_idle().unwrap();
+        assert_eq!(wake_runs(&e, "a", "signal"), 1);
+        file_changed(&mut e, 3, &["d/page.tmpl"], false);
+        e.run_until_idle().unwrap();
+        assert_eq!(wake_runs(&e, "a", "signal"), 2, "a name that merely contains .tmp is a file");
+    }
+
     #[test_id(tcrzy87)]
     #[test]
     fn a_file_change_waits_out_the_min_gap_like_a_store_change() {
@@ -3073,7 +3155,7 @@ mod tests {
     #[test_id(tvghfr7)]
     #[test]
     fn the_sweep_still_runs_a_mixed_task_when_an_at_once_read_may_have_lost_its_notification() {
-        for (heard, ran) in [(vec![], true), (vec!["other/k"], true), (vec!["held/k"], false), (vec!["held/k", "other/k"], false)] {
+        for (heard, ran) in [(vec![], true), (vec!["other/k"], false), (vec!["held/k"], false), (vec!["held/k", "other/k"], false)] {
             let (clock, changes) = quiet();
             let held = vec![(Cause::Read("held/"), Delivery::OnDemand)];
             let mut e = started(vec![reading("a", vec!["held/", "live/"], held)], &clock, &changes);
@@ -3087,6 +3169,24 @@ mod tests {
             e.run_until_idle().unwrap();
             assert_eq!(runs(&e, "a") > before, ran, "heard {heard:?}");
         }
+    }
+
+    #[test_id(tkjqrx3)]
+    #[test]
+    fn a_revision_the_store_source_never_announced_is_swept_and_one_it_announced_is_not() {
+        let (clock, changes) = quiet();
+        let mut e = started(vec![woken("a", &["a/"], false, 0, &[], false), woken("b", &["b/"], false, 0, &[], false)], &clock, &changes);
+        changes.set(2);
+        changed_at(&mut e, "c2", 2, &["b/x"], false);
+        e.run_until_idle().unwrap();
+        let before = (runs(&e, "a"), runs(&e, "b"));
+        clock.advance(60_000);
+        e.run_until_idle().unwrap();
+        assert_eq!((runs(&e, "a"), runs(&e, "b")), before, "rev 2 was announced with its keys: no row is swept for it");
+        changes.set(3);
+        clock.advance(60_000);
+        e.run_until_idle().unwrap();
+        assert_eq!((runs(&e, "a"), runs(&e, "b")), (before.0 + 1, before.1 + 1), "rev 3 was never announced: each row that reads the store is swept once");
     }
 
     #[test_id(thoxpxz)]

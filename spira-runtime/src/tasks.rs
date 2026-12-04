@@ -61,6 +61,29 @@ impl Reads {
     }
 }
 
+/// Why a row keeps a period (`law-a-task-runs-on-a-cause-never-an-interval`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Duty {
+    Heartbeat,
+    Sampler,
+    Probe,
+    Poll,
+}
+
+/// A row's period and the duty that earns it.
+#[derive(Clone, Copy)]
+pub struct Period {
+    pub duty: Duty,
+    pub why: &'static str,
+    pub every: fn(&Settings) -> u64,
+}
+
+impl Period {
+    pub const fn new(duty: Duty, why: &'static str, every: fn(&Settings) -> u64) -> Self {
+        Period { duty, why, every }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Task {
     pub name: &'static str,
@@ -81,7 +104,7 @@ pub struct Task {
     /// The installed units whose `unit.ran` wakes it, resolved from settings.
     pub units: fn(&Settings) -> Vec<String>,
     /// Its period, for a task whose duty is a period; `None` runs no tick because time passed.
-    pub period: Option<fn(&Settings) -> u64>,
+    pub period: Option<Period>,
     /// Every effect or probe name the handler can ask for.
     pub effects: &'static [&'static str],
     /// The runners of the effects this task alone emits; an effect several tasks emit is in `SHARED`.
@@ -251,9 +274,9 @@ fn view_files(s: &Settings) -> Vec<std::path::PathBuf> {
 /// The service's own tasks: the heartbeat and the watchers under `watchers/`.
 pub static CORE: &[Task] = &[
     // Period: an off-box liveness ping, which only the clock can say is due.
-    Task { name: heartbeat::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: Heartbeat::boot, cadence_ms: |s| s.heartbeat_secs * 1000, files: |_| vec![], units: |_| vec![], period: Some(|s| s.heartbeat_secs * 1000), effects: &[heartbeat::PING], runners: &[(heartbeat::PING, |e, _, s| e.ping(s))], keys: &[&["SPIRA_RUNTIME_HEARTBEAT_URL", "SPIRA_RUNTIME_HEARTBEAT_SECS"]], build: |s| Heartbeat { interval_ms: s.heartbeat_secs * 1000, ping_deadline_ms: s.ping_deadline_ms() }.registration() },
+    Task { name: heartbeat::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: Heartbeat::boot, cadence_ms: |s| s.heartbeat_secs * 1000, files: |_| vec![], units: |_| vec![], period: Some(Period::new(Duty::Heartbeat, "an off-box liveness ping that only the clock says is due", |s| s.heartbeat_secs * 1000)), effects: &[heartbeat::PING], runners: &[(heartbeat::PING, |e, _, s| e.ping(s))], keys: &[&["SPIRA_RUNTIME_HEARTBEAT_URL", "SPIRA_RUNTIME_HEARTBEAT_SECS"]], build: |s| Heartbeat { interval_ms: s.heartbeat_secs * 1000, ping_deadline_ms: s.ping_deadline_ms() }.registration() },
     // Period: a forge poll, which no event on this host announces.
-    Task { name: pr_notify::NAME, reads: Reads::Only(&["batches/"]), plane: runtime::Plane::Work, signal: &[pr_notify::OPERATOR_NOTE], boot: pr_notify::PrNotify::boot, cadence_ms: |s| s.pr_notify.interval_ms, files: land_ref_files, units: |_| vec![], period: Some(|s| s.pr_notify.interval_ms), effects: &[pr_notify::OBSERVE, pr_notify::OPERATOR_NOTE, pr_notify::PUBLISH, WATCH_PUBLISH], runners: &[(pr_notify::OBSERVE, |e, _, s| e.pr_observe(&s.input)), (pr_notify::PUBLISH, |e, _, s| e.pr_publish(&s.input)), (pr_notify::OPERATOR_NOTE, |e, _, s| e.operator_note(&s.input))], keys: &[&["SPIRA_RUNTIME_PR_NOTIFY_SECS", "SPIRA_PR_DEPLOY_GIVEUP"]], build: |s| s.pr_notify.clone().registration() },
+    Task { name: pr_notify::NAME, reads: Reads::Only(&["batches/"]), plane: runtime::Plane::Work, signal: &[pr_notify::OPERATOR_NOTE], boot: pr_notify::PrNotify::boot, cadence_ms: |s| s.pr_notify.interval_ms, files: land_ref_files, units: |_| vec![], period: Some(Period::new(Duty::Poll, "a forge poll no event on this host announces", |s| s.pr_notify.interval_ms)), effects: &[pr_notify::OBSERVE, pr_notify::OPERATOR_NOTE, pr_notify::PUBLISH, WATCH_PUBLISH], runners: &[(pr_notify::OBSERVE, |e, _, s| e.pr_observe(&s.input)), (pr_notify::PUBLISH, |e, _, s| e.pr_publish(&s.input)), (pr_notify::OPERATOR_NOTE, |e, _, s| e.operator_note(&s.input))], keys: &[&["SPIRA_RUNTIME_PR_NOTIFY_SECS", "SPIRA_PR_DEPLOY_GIVEUP"]], build: |s| s.pr_notify.clone().registration() },
     Task { name: cr_cadence::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: cr_cadence::CrCadence::boot, cadence_ms: |s| s.cr_cadence.interval_ms, files: |s| vec![s.world.run_dir.join("cr")], units: |_| vec![], period: None, effects: &[cr_cadence::OBSERVE, cr_cadence::OPEN, WATCH_PUBLISH], runners: &[(cr_cadence::OBSERVE, |e, _, s| {
         e.watch_track(&s.input);
         e.world.cr_cadence_snapshot(&s.input)
@@ -301,11 +324,11 @@ pub static CORE: &[Task] = &[
     Task { name: overrides::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: overrides::Overrides::boot, cadence_ms: |s| s.overrides.interval_ms, files: overrides_files, units: |_| vec![a::sentinel_pass::LANDING_UNIT.to_string()], period: None, effects: &[overrides::APPLY, WATCH_PUBLISH], runners: &[(overrides::APPLY, |e, _, s| e.world.overrides_apply(&s.input, &e.overrides_held))], keys: &[&["SPIRA_RUNTIME_OVERRIDES_SECS", "SPIRA_OVERRIDES"]], build: |s| s.overrides.clone().registration() },
     Task { name: readiness_dependents::NAME, reads: Reads::Looks { wakes: &["lifecycle/"], looks: &["planning/", "readiness/"] }, plane: runtime::Plane::Work, signal: &[], boot: readiness_dependents::ReadinessDependents::boot, cadence_ms: |s| s.readiness_dependents.interval_ms, files: |_| vec![], units: |_| vec![], period: None, effects: &[readiness_dependents::LOOK, readiness_dependents::RUN], runners: &[(readiness_dependents::LOOK, |e, _, s| e.world.readiness_look(&s.input)), (readiness_dependents::RUN, |e, _, s| e.world.readiness_dependents(&s.input))], keys: &[&["SPIRA_RUNTIME_READINESS_DEPENDENTS_SECS"]], build: |s| s.readiness_dependents.clone().registration() },
     // Period: the hunk session list is an HTTP answer from the daemon, with no event of its own.
-    Task { name: view::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: view::View::boot, cadence_ms: |s| s.view.interval_ms, files: view_files, units: |_| vec![], period: Some(|s| s.view.interval_ms), effects: &[view::OBSERVE, view::FLIP, view::FORGET], runners: &[(view::OBSERVE, |e, _, s| e.world.view_snapshot(&s.input)), (view::FLIP, |e, _, s| e.world.view_flip(&s.input)), (view::FORGET, |e, _, s| e.world.view_forget(&s.input))], keys: &[&["SPIRA_RUNTIME_VIEW_SECS", "SPIRA_VIEW"]], build: |s| s.view.clone().registration() },
+    Task { name: view::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: view::View::boot, cadence_ms: |s| s.view.interval_ms, files: view_files, units: |_| vec![], period: None, effects: &[view::OBSERVE, view::FLIP, view::FORGET], runners: &[(view::OBSERVE, |e, _, s| e.world.view_snapshot(&s.input)), (view::FLIP, |e, _, s| e.world.view_flip(&s.input)), (view::FORGET, |e, _, s| e.world.view_forget(&s.input))], keys: &[&["SPIRA_RUNTIME_VIEW_SECS", "SPIRA_VIEW"]], build: |s| s.view.clone().registration() },
     // Period: its invariants read systemd unit state, disk and images, which no event announces.
-    Task { name: reconciler::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "readiness/", "batches/", "planning/", "gates/", "deliveries/"], looks: &["locks/lifecycle/"] }, plane: runtime::Plane::Work, signal: &[], boot: reconciler::Reconciler::boot, cadence_ms: |s| s.reconciler.interval_ms, files: |_| vec![], units: |_| vec![], period: Some(|s| s.reconciler.interval_ms), effects: &[reconciler::OBSERVE, reconciler::RECORD, reconciler::REMEDY, reconciler::MAIL], runners: &[(reconciler::OBSERVE, |e, _, s| e.reconcile_observe(&s.input)), (reconciler::RECORD, |e, _, s| e.reconcile_record(&s.input)), (reconciler::REMEDY, |e, k, s| e.reconcile_remedy(k, &s.input)), (reconciler::MAIL, |e, k, s| e.reconcile_mail(k, &s.input))], keys: &[&["SPIRA_RUNTIME_RECONCILER_SECS", "SPIRA_RUNES", "SPIRA_STRANDED_RUNNER_MIN_AGE", "SPIRA_LC_PASSWORD_FILE"], ::reconciler::Config::KEYS], build: |s| s.reconciler.clone().registration() },
+    Task { name: reconciler::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "readiness/", "batches/", "planning/", "gates/", "deliveries/"], looks: &["locks/lifecycle/"] }, plane: runtime::Plane::Work, signal: &[], boot: reconciler::Reconciler::boot, cadence_ms: |s| s.reconciler.interval_ms, files: |_| vec![], units: |_| vec![], period: Some(Period::new(Duty::Poll, "the git and unit state it audits has no event source", |s| s.reconciler.interval_ms)), effects: &[reconciler::OBSERVE, reconciler::RECORD, reconciler::REMEDY, reconciler::MAIL], runners: &[(reconciler::OBSERVE, |e, _, s| e.reconcile_observe(&s.input)), (reconciler::RECORD, |e, _, s| e.reconcile_record(&s.input)), (reconciler::REMEDY, |e, k, s| e.reconcile_remedy(k, &s.input)), (reconciler::MAIL, |e, k, s| e.reconcile_mail(k, &s.input))], keys: &[&["SPIRA_RUNTIME_RECONCILER_SECS", "SPIRA_RUNES", "SPIRA_STRANDED_RUNNER_MIN_AGE", "SPIRA_LC_PASSWORD_FILE"], ::reconciler::Config::KEYS], build: |s| s.reconciler.clone().registration() },
     // Period: each pass appends the backlog sample its baseline is built from.
-    Task { name: reconciler_flow::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "planning/"], looks: &["readiness/", "locks/lifecycle/"] }, plane: runtime::Plane::Work, signal: &[], boot: reconciler_flow::ReconcilerFlow::boot, cadence_ms: |s| s.reconciler_flow.interval_ms, files: |s| vec![s.world.run_dir.join("tsd/.bead-stage-checkpoint-lifecycle.json")], units: |_| vec![], period: Some(|s| s.reconciler_flow.interval_ms), effects: &[reconciler_flow::OBSERVE, reconciler_flow::STATUS, reconciler_flow::MAIL], runners: &[(reconciler_flow::OBSERVE, |e, _, s| e.world.flow_snapshot(&s.input)), (reconciler_flow::STATUS, |e, _, s| e.world.flow_status(&s.input)), (reconciler_flow::MAIL, |e, _, s| e.concierge_note(&s.input))], keys: &[&["SPIRA_RUNTIME_RECONCILER_FLOW_SECS", "SPIRA_FLOW_WINDOW_HOURS", "SPIRA_FLOW_BASELINE_HOURS", "SPIRA_FLOW_GRACE_SECS", "SPIRA_FLOW_UNOBSERVABLE_GRACE_SECS", "SPIRA_FLOW_REWORK_WINDOW_HOURS", "SPIRA_FLOW_SENTINEL_PERIOD_SECS", "SPIRA_RECONCILER_SHADOW_KINDS"]], build: |s| s.reconciler_flow.clone().registration() },
+    Task { name: reconciler_flow::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "planning/"], looks: &["readiness/", "locks/lifecycle/"] }, plane: runtime::Plane::Work, signal: &[], boot: reconciler_flow::ReconcilerFlow::boot, cadence_ms: |s| s.reconciler_flow.interval_ms, files: |s| vec![s.world.run_dir.join("tsd/.bead-stage-checkpoint-lifecycle.json")], units: |_| vec![], period: Some(Period::new(Duty::Poll, "the flow it measures has no event source", |s| s.reconciler_flow.interval_ms)), effects: &[reconciler_flow::OBSERVE, reconciler_flow::STATUS, reconciler_flow::MAIL], runners: &[(reconciler_flow::OBSERVE, |e, _, s| e.world.flow_snapshot(&s.input)), (reconciler_flow::STATUS, |e, _, s| e.world.flow_status(&s.input)), (reconciler_flow::MAIL, |e, _, s| e.concierge_note(&s.input))], keys: &[&["SPIRA_RUNTIME_RECONCILER_FLOW_SECS", "SPIRA_FLOW_WINDOW_HOURS", "SPIRA_FLOW_BASELINE_HOURS", "SPIRA_FLOW_GRACE_SECS", "SPIRA_FLOW_UNOBSERVABLE_GRACE_SECS", "SPIRA_FLOW_REWORK_WINDOW_HOURS", "SPIRA_FLOW_SENTINEL_PERIOD_SECS", "SPIRA_RECONCILER_SHADOW_KINDS"]], build: |s| s.reconciler_flow.clone().registration() },
 ];
 
 /// Every family's slice, in boot order. A new family file under `tasks/` joins here.
@@ -574,7 +597,7 @@ mod tests {
     #[test_id(tromiq7)]
     #[test]
     fn no_two_tasks_across_families_share_a_name_or_a_stream() {
-        static PLANTED: &[Task] = &[Task { name: heartbeat::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: Heartbeat::boot, cadence_ms: |_| 1, files: |_| vec![], units: |_| vec![], period: Some(|_| 1), effects: &[], runners: &[], keys: &[], build: |s| (CORE[0].build)(s) }];
+        static PLANTED: &[Task] = &[Task { name: heartbeat::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: Heartbeat::boot, cadence_ms: |_| 1, files: |_| vec![], units: |_| vec![], period: Some(Period::new(Duty::Heartbeat, "an off-box liveness ping that only the clock says is due", |_| 1)), effects: &[], runners: &[], keys: &[], build: |s| (CORE[0].build)(s) }];
         let caught = clashes(&[CORE, PLANTED]);
         assert!(caught.iter().any(|c| c.starts_with("name ")) && caught.iter().any(|c| c.starts_with("stream ")), "a row planted in a second family must be caught: {caught:?}");
         assert_eq!(clashes(FAMILIES), Vec::<String>::new());
@@ -727,6 +750,21 @@ mod tests {
         assert_eq!(base.plane_of(units::UNIT_START), runtime::Plane::Work, "inbox.notify's unit starts stay on Work");
     }
 
+    fn period_violations<'a>(rows: impl Iterator<Item = &'a Task>) -> Vec<String> {
+        rows.filter_map(|t| t.period.filter(|p| p.why.trim().is_empty()).map(|_| format!("{}: a period with no stated duty", t.name))).collect()
+    }
+
+    #[test_id(tb62fq8)]
+    #[test]
+    fn a_row_declaring_a_period_with_no_stated_duty_is_refused_and_every_row_with_a_period_states_one() {
+        let base = all().find(|t| t.name == heartbeat::NAME).expect("heartbeat is a row");
+        let bare = Task { period: Some(Period::new(Duty::Poll, " ", |_| 1)), ..*base };
+        assert_eq!(period_violations([&bare].into_iter()), [format!("{}: a period with no stated duty", base.name)], "the check must see a period with no duty");
+        let periods: Vec<&str> = all().filter(|t| t.period.is_some()).map(|t| t.name).collect();
+        assert!(periods.contains(&heartbeat::NAME), "heartbeat keeps a period, so the check below has something to read");
+        assert_eq!(period_violations(all()), Vec::<String>::new());
+    }
+
     /// How long after boot a row may take its first look from a `Due` it armed at boot.
     const BOOT_WINDOW_MS: u64 = 300_000;
 
@@ -769,7 +807,7 @@ mod tests {
         let mut jittered = Vec::new();
         for t in all() {
             let (_, stream, kind) = (t.boot)();
-            let Some(period) = t.period.map(|p| p(&s)) else {
+            let Some(period) = t.period.map(|p| (p.every)(&s)) else {
                 let problems = period_less_boot_problems(t, &s);
                 assert!(problems.is_empty(), "{problems:?}");
                 continue;
@@ -1081,7 +1119,7 @@ mod tests {
         let polled = wake(design_asks::NAME).expect("design-asks declares its reads");
         assert_eq!((polled.period_ms, polled.min_gap_ms), (None, cadence(design_asks::NAME)));
         assert_eq!(wake(writer_grants::NAME).expect("every row has a wake").period_ms, None);
-        assert_eq!(wake(view::NAME).expect("every row has a wake").period_ms, Some(cadence(view::NAME)));
+        assert_eq!(wake(view::NAME).expect("every row has a wake").period_ms, None);
         assert_eq!(wake(heartbeat::NAME).expect("every row has a wake").period_ms, Some(cadence(heartbeat::NAME)));
         assert!(regs.iter().all(|r| r.wake.is_some()), "a row without a wake keeps its own timer unseen by the engine");
     }
@@ -1284,6 +1322,7 @@ mod tests {
             let mut observes = 0;
             e.submit(&format!("cause/{n}"), stream, kind).unwrap();
             e.run_until_idle().unwrap();
+            answer_idle(&mut e, &mut observes);
             clock.advance(gap);
             e.run_until_idle().unwrap();
             answer_idle(&mut e, &mut observes);
