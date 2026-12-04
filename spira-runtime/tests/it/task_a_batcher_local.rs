@@ -1776,6 +1776,7 @@ fn a_release_refusal_naming_no_member_abandons_the_round_red_with_the_line() {
     assert!(acts.iter().any(|a| a.effect == PAUSE_ASK || a.effect == PAUSE), "red pause follows: {acts:?}");
     assert!(!acts.iter().any(|a| a.effect == EJECT || a.effect == LAND), "{acts:?}");
     assert_eq!(carry.repos["spira"].release_refused, ["h"]);
+    assert_eq!(carry.repos["spira"].paused_on.as_deref(), Some("b1"), "the pace advanced red and paused on the round's base");
 }
 
 #[test_id(td2al2l)]

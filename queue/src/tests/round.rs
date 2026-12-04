@@ -11541,6 +11541,7 @@ fn a_round_whose_release_fails_verify_is_refused_with_its_own_exit_and_nothing_l
     assert_eq!(t.run(&["round", "land", &batch]), crate::ops::LAND_RELEASE_REFUSED, "{}", t.err());
     assert!(t.err().contains("failed to build or verify"), "{}", t.err());
     assert!(!t.landing_log().lines().any(|l| l.starts_with("QUEUE LANDED ")), "{}", t.landing_log());
+    assert_eq!(t.git.get("refs/heads/local/main").as_deref(), Some("b0"));
 }
 
 fn deploy_faulting_round(detached: bool) -> (T, String) {

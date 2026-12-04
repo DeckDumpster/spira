@@ -4592,7 +4592,7 @@ pub fn land_release_refused(code: Option<i32>) -> bool {
 
 /// `queue round eject` of a member whose files the release refusal names.
 pub fn round_eject_release_refused(env: &Env, repo: &Repo, batch: &str, id: &str, line: &str) -> Result<(), String> {
-    let reason = format!("Ejected by the merge queue's local round: the release built from the green round failed `release build` or `release verify`, and its output names files spira/{id} changed. Evidence: {line}");
+    let reason = format!("Ejected by the merge queue's local round: the release built from the green round failed `release build` or `release verify`, and its output names files {id} changed. Evidence: {line}");
     round_eject_with(env, repo, batch, id, &reason, "release-verify")
 }
 

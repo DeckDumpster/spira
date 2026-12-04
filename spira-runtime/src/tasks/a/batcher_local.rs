@@ -153,6 +153,7 @@ const IMAGE_ABSENT: &str = "image-absent";
 const IMAGE_KEY: &str = ".image-";
 const SOLE_KEY: &str = ":sole";
 const RELEASE_KEY: &str = ":release";
+const RELEASE_REFUSED_KEPT: usize = 32;
 /// Refusal kinds the observe's pool read (`batcher_cut::io::pool_rows`) already excludes while they hold; remembering them would only outlive the lifting.
 const POOL_READ_REFUSALS: [&str; 3] = ["held", "state", "no-row"];
 pub const EJECT: &str = "batcher.local.eject";
@@ -2923,6 +2924,8 @@ impl Machine<'_> {
     /// round; naming none, the round is abandoned red.
     fn release_refused(&mut self, refused: ReleaseRefused, leg: &Leg) {
         self.rc.release_refused.push(self.rc.head.clone());
+        let excess = self.rc.release_refused.len().saturating_sub(RELEASE_REFUSED_KEPT);
+        self.rc.release_refused.drain(..excess);
         let ReleaseRefused { line, implicated } = refused;
         if implicated.is_empty() {
             self.go(Trigger::LandRefused);
