@@ -810,6 +810,17 @@ mod tests {
         assert_eq!(beads(&held), ["sp-b", "sp-c"]);
     }
 
+    #[test_id(txuldnn)]
+    #[test]
+    fn the_collectors_cost_is_set_on_the_fast_answer_only_once_there_is_one() {
+        let mut held = Held::default();
+        held.set_collect_cpu_ms_s(Some(5));
+        assert!(held.fast().is_none());
+        held.fast = Some(Snapshot::default());
+        held.set_collect_cpu_ms_s(Some(5));
+        assert_eq!(held.fast().unwrap().collect_cpu_ms_s, Some(5));
+    }
+
     #[test_id(tjg148t)]
     #[test]
     fn a_failed_vm_read_keeps_the_last_vms_and_names_the_error_and_a_clock_alone_changes_nothing() {
