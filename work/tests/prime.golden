@@ -259,6 +259,7 @@ Arguments:
 Checks:
   - the tip is read from your branch, never taken from you
   - a tip whose merge onto the landing ref has a content conflict is refused, naming the conflicting paths and the bead ids landed on them since your branch forked (a remote landing ref is fetched first; a failed fetch is refused as cannot-tell); a tip that is only behind is submitted
+  - a submitted tip is compared with every other waiting item of its repository; the answer names those it conflicts with or contains, as advice — this never refuses
   - in a repository other than the home repo, a branch whose diff against its landing ref changes flake.nix, flake.lock, .spira/checks.toml, .spira/testenv.toml or .spira/deploy.toml, and leaves the environment, submit-checks, test-tiers or deploy clause of `repo-contract check` not met on its tip, is refused, naming the clause line
   - a branch whose diff against its landing ref adds a path under `.runtime/session-tmp-*` is refused, naming the paths
   - in the home repo, a branch that deletes a round-image recipe or tag input file, or a fixture key the active release's config registry still requires, is refused, naming it

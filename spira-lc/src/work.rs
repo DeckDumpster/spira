@@ -348,6 +348,7 @@ fn cmd_submit(bead_id: &str, args: &[String]) -> (i32, String) {
     }
     let build_dir = flag(args, "--build-dir").filter(|d| !d.is_empty());
     let done = crate::plane::apply(bead_id, &actor, BeadEventKind::Submit { tip: tip.clone() });
+    let done = with_pair_advice(done, || submit_pair_advice(bead_id, &tip, &row.stack.keys().cloned().collect::<Vec<_>>()));
     if let (0, Some(dir)) = (done.0, build_dir) {
         let fact = crate::facts::build_dir(bead_id, &tip, &dir, &actor, crate::db::now_epoch());
         if let Err(e) = crate::facts::append(&[fact]) {
@@ -360,6 +361,72 @@ fn cmd_submit(bead_id: &str, args: &[String]) -> (i32, String) {
         }
     }
     done
+}
+
+/// A successful submit's answer with its advice appended; the exit code is the submit's own.
+fn with_pair_advice(done: (i32, String), advice: impl FnOnce() -> String) -> (i32, String) {
+    if done.0 != 0 {
+        return done;
+    }
+    (done.0, format!("{}\n{}", done.1, advice()))
+}
+
+const WAITING_STATES: &str = "SUBMITTED,CERTIFIED,IN_DELIVERY";
+
+/// The pair advice for a submitted tip against the repository's other waiting rows; a report that
+/// cannot be computed says so.
+fn submit_pair_advice(bead_id: &str, tip: &str, stack: &[String]) -> String {
+    let repo = match submit_repo(bead_id) {
+        Ok(r) => r,
+        Err((_, e)) => return format!("pair advice unavailable: {e}"),
+    };
+    let Some((root, landref)) = landing_checkout(&repo) else {
+        return format!("pair advice unavailable: {repo} names no checkout or landing ref");
+    };
+    let base_fq = Some(spira_config::repos::qualify_base_ref(&landref, &root)).filter(|b| !b.is_empty()).unwrap_or(landref);
+    let git = |a: &[&str]| crate::git_evidence::git_code_output(std::path::Path::new(&root), a);
+    waiting_pair_advice(&crate::plane::read, &git, &repo, &base_fq, tip, bead_id, stack)
+}
+
+fn waiting_pair_advice(
+    read: &dyn Fn(&[String]) -> (i32, String),
+    git: &dyn Fn(&[&str]) -> (i32, String),
+    repo: &str,
+    base_fq: &str,
+    tip: &str,
+    bead_id: &str,
+    stack: &[String],
+) -> String {
+    match spira_lc::list_pages(&["--state", WAITING_STATES, "--repo", repo], |a| read(a)) {
+        Ok(rows) => pair_advice(git, &rows, base_fq, tip, bead_id, stack),
+        Err(e) => format!("pair advice unavailable: {e}"),
+    }
+}
+
+/// What the waiting items of the repository make of `tip`: advice, never a refusal.
+fn pair_advice(git: &dyn Fn(&[&str]) -> (i32, String), rows: &[serde_json::Value], base_fq: &str, tip: &str, own_id: &str, stack: &[String]) -> String {
+    use spira_config::rebase_check::Pair;
+    const HEADING: &str = "advice, not a refusal: the round resolves a mechanical conflict; read a named branch only if your own change must account for it";
+    let waiting = ["SUBMITTED", "CERTIFIED", "IN_DELIVERY"];
+    let others: Vec<(&str, &str, &str)> = rows
+        .iter()
+        .filter_map(|r| Some((r["bead_id"].as_str()?, r["state"].as_str()?, r["tip"].as_str().filter(|t| !t.is_empty())?)))
+        .filter(|(id, state, _)| *id != own_id && !stack.iter().any(|s| s == id) && waiting.contains(state))
+        .collect();
+    let lines: Vec<String> = others
+        .iter()
+        .filter_map(|(id, state, other)| match spira_config::rebase_check::pair(git, base_fq, tip, other) {
+            Pair::Conflict { paths } => Some(format!("  {id} ({state}) conflicts in: {}", paths.join(", "))),
+            Pair::Contains { outer, .. } if outer == tip => Some(format!("  this branch contains {id} ({state})")),
+            Pair::Contains { .. } => Some(format!("  {id} ({state}) contains this branch")),
+            Pair::Unknown(e) => Some(format!("  {id} ({state}) could not be compared: {e}")),
+            Pair::Merge | Pair::Disjoint => None,
+        })
+        .collect();
+    if lines.is_empty() {
+        return format!("{HEADING}\nno waiting item's branch conflicts with this one ({} compared)", others.len());
+    }
+    format!("{HEADING}\n{}", lines.join("\n"))
 }
 
 /// Full-workspace checks the landing round runs on every member anyway. An in-band run outlasts
@@ -479,15 +546,21 @@ fn submit_repo(bead_id: &str) -> Result<String, (i32, String)> {
     }
 }
 
-/// The repository checkout and landing ref the submit's branch rules read; `None` when the
-/// registry names no checkout for the repository (a world or fixture with no content behind it).
-fn branch_refusal(bead_id: &str, tip: &str, stack_tips: &[String]) -> Option<(i32, String)> {
-    let repo = submit_repo(bead_id).ok()?;
+/// The repository root and landing ref the submit's branch rules read; `None` when the registry
+/// names no checkout for the repository (a world or fixture with no content behind it).
+fn landing_checkout(repo: &str) -> Option<(String, String)> {
     let home = spira_config::resolve::locate_home_for_process().ok()?;
     let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
     let reg = spira_config::repos::Registry::from_env(env, std::path::Path::new(&home));
-    let root = reg.root(&repo)?;
+    let root = reg.root(repo)?;
     let landref = spira_config::repos::landref(&reg, &root)?;
+    Some((root, landref))
+}
+
+/// The branch rules of a submit, read against that checkout.
+fn branch_refusal(bead_id: &str, tip: &str, stack_tips: &[String]) -> Option<(i32, String)> {
+    let repo = submit_repo(bead_id).ok()?;
+    let (root, landref) = landing_checkout(&repo)?;
     let in_flight = |id: &str| sibling_in_flight(id, &repo);
     let (fork, commits) = branch_evidence(std::path::Path::new(&root), &landref, tip, stack_tips);
     if let Some(m) = finishing_refusal(&landref, tip, bead_id, fork.as_deref(), commits.as_deref(), &in_flight) {
@@ -4155,6 +4228,104 @@ mod tests {
     #[test]
     fn a_local_landing_ref_is_not_fetched() {
         assert_eq!(merge_refusal(&|_| (0, "tree\n".to_string()), &no_fetch, None, "sp", "local/main", "local/main", "tip1"), None);
+    }
+
+    const TREE: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    enum Shape {
+        Conflict,
+        Contained,
+        Merge,
+        Disjoint,
+        GitDown,
+    }
+
+    fn pair_git(shape: Shape) -> impl Fn(&[&str]) -> (i32, String) {
+        move |a: &[&str]| {
+            let has = |w: &str| a.contains(&w);
+            match (&shape, a.first().copied()) {
+                (Shape::GitDown, _) => (128, "fatal: broken repository\n".into()),
+                (_, Some("merge-base")) if has("--is-ancestor") => (if matches!(shape, Shape::Contained) { 0 } else { 1 }, String::new()),
+                (_, Some("merge-base")) => (0, "fork\n".into()),
+                (_, Some("diff")) => (0, if a.last() == Some(&"tip2") && matches!(shape, Shape::Disjoint) { "b.rs\n" } else { "a.rs\n" }.into()),
+                (_, _) if has("commit-tree") => (0, "pairc\n".into()),
+                (Shape::Conflict, _) if has("merge-tree") && has("pairc") => (1, format!("{TREE}\n\nCONFLICT (content): Merge conflict in a.rs\n")),
+                _ => (0, format!("{TREE}\n")),
+            }
+        }
+    }
+
+    fn waiting(id: &str, state: &str, tip: &str) -> serde_json::Value {
+        serde_json::json!({"bead_id": id, "state": state, "tip": tip})
+    }
+
+    #[test_id(t0hhsw8)]
+    #[test]
+    fn a_conflicting_waiting_row_is_named_with_its_state_and_paths() {
+        let rows = [waiting("sp-other", "CERTIFIED", "tip2")];
+        let text = pair_advice(&pair_git(Shape::Conflict), &rows, "base", "tip1", "sp-own", &[]);
+        assert!(text.contains("sp-other") && text.contains("CERTIFIED") && text.contains("a.rs"), "{text}");
+        assert!(text.contains("advice") && !text.contains("compared)"), "{text}");
+    }
+
+    #[test_id(tpavq96)]
+    #[test]
+    fn a_contained_waiting_row_is_named_as_contained_and_a_container_as_containing() {
+        let rows = [waiting("sp-other", "SUBMITTED", "tip2")];
+        let text = pair_advice(&pair_git(Shape::Contained), &rows, "base", "tip1", "sp-own", &[]);
+        assert!(text.contains("sp-other (SUBMITTED) contains this branch"), "{text}");
+    }
+
+    #[test_id(tb44jo4)]
+    #[test]
+    fn merging_and_disjoint_rows_give_only_the_compared_count() {
+        let rows = [waiting("sp-m", "SUBMITTED", "tip2"), waiting("sp-own", "SUBMITTED", "tip1"), waiting("sp-pre", "CERTIFIED", "tip3"), waiting("sp-w", "WORKING", "tip4"), waiting("sp-n", "SUBMITTED", "")];
+        for shape in [Shape::Merge, Shape::Disjoint] {
+            let text = pair_advice(&pair_git(shape), &rows, "base", "tip1", "sp-own", &["sp-pre".to_string()]);
+            assert!(text.contains("no waiting item's branch conflicts with this one (1 compared)"), "{text}");
+        }
+    }
+
+    #[test_id(t6fn5ru)]
+    #[test]
+    fn a_failing_git_call_gives_the_error_and_never_the_none_line() {
+        let rows = [waiting("sp-other", "SUBMITTED", "tip2")];
+        let text = pair_advice(&pair_git(Shape::GitDown), &rows, "base", "tip1", "sp-own", &[]);
+        assert!(text.contains("sp-other") && text.contains("broken repository"), "{text}");
+        assert!(!text.contains("compared)"), "{text}");
+    }
+
+    #[test_id(tq1wvk3)]
+    #[test]
+    fn a_submit_beside_a_conflicting_waiting_row_exits_zero_names_it_and_moves_the_row() {
+        use crate::control::store::Store;
+        use lifecycle::bead::{BeadState, Stack};
+        use runtime::ports::VirtualClock;
+        use state_store::{Config, Contract, MemBackend, Ports, Request};
+        let store = Store::new(Contract::open(MemBackend::new(), Ports::virtual_clock(&VirtualClock::new(0)), Config { min_lock_ttl_ms: 1_000 }).unwrap(), 1_000);
+        let plane = crate::plane::Plane(&store);
+        let (own, other, own_tip, other_tip) = ("sp-own111", "sp-other22", "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222");
+        for (id, tip) in [(own, own_tip), (other, other_tip)] {
+            assert!(!store.create(id, Some("harness"), None, 100, &Request::new(&format!("c-{id}"), "test", "t")).unwrap());
+            let claim = BeadEventKind::Claim { holder: "dwarf-1".into(), lease_until: crate::db::now_epoch() + 3_600, stack: Stack::new(), stack_depth: 0, stack_max_depth: 4, persona: None, directed: None, account: None };
+            assert_eq!(plane.apply(id, "dwarf-1", &claim).0, 0);
+            if id == other {
+                assert_eq!(plane.apply(id, "dwarf-1", &BeadEventKind::Submit { tip: tip.into() }).0, 0);
+            }
+        }
+        let done = plane.apply(own, "dwarf-1", &BeadEventKind::Submit { tip: own_tip.into() });
+        let git = pair_git(Shape::Conflict);
+        let (code, answer) = with_pair_advice(done, || waiting_pair_advice(&|a| plane.read(a), &git, "harness", "base", own_tip, own, &[]));
+        assert_eq!(code, 0, "{answer}");
+        assert!(answer.contains(other) && answer.contains("a.rs"), "{answer}");
+        let row = plane.bead(own).unwrap().unwrap();
+        assert_eq!((row.state, row.tip.as_deref()), (BeadState::Submitted, Some(own_tip)));
+    }
+
+    #[test_id(t4nz7hd)]
+    #[test]
+    fn advice_never_changes_a_refused_or_failed_submit() {
+        assert_eq!(with_pair_advice((REFUSED, "refused".into()), || panic!("no advice on a refusal")), (REFUSED, "refused".into()));
     }
 
     #[test_id(tc66zy2)]
