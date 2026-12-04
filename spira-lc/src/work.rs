@@ -2146,7 +2146,7 @@ pub enum Step {
     /// `work search`: the SQL reader's `search`, ranked as the door ranks it.
     Search { query: String, limit: Option<String>, json: bool },
     /// `work open-items`: one repository's READY and REWORK items with their `## Outcome` text.
-    OpenItems { repo: String, exclude: Vec<String>, json: bool },
+    OpenItems { repo: String, exclude: Vec<String>, in_flight: bool, json: bool },
     Tool { program: &'static str, args: Vec<String>, stdin: Option<String> },
     CreateRow { repo: String },
     /// `Hold { Ask, OperatorQuestion }` on `bead`: the bead waits on the question's answer
@@ -2272,9 +2272,9 @@ pub fn plan(prefix: &str, verb: &str, bound: &str, call: &Call) -> Result<Vec<St
             Ok(vec![Step::Search { query: q.clone(), limit: get(&f, "--limit").map(str::to_string), json: f.iter().any(|(k, _)| k == "--json") }])
         }
         "open-items" => {
-            const WANT: &str = "work open-items --repo <name> [--exclude <id,…>] [--json]";
+            const WANT: &str = "work open-items --repo <name> [--exclude <id,…>] [--in-flight] [--json]";
             let refuse = |why: String| usage(verb, &format!("{why}; usage: {WANT}"));
-            let f = parse_flags(verb, a, 0, &["--repo", "--exclude"], &["--json"]).map_err(|(_, why)| refuse(why))?;
+            let f = parse_flags(verb, a, 0, &["--repo", "--exclude"], &["--in-flight", "--json"]).map_err(|(_, why)| refuse(why))?;
             let Some(repo) = get(&f, "--repo").filter(|r| !r.is_empty() && !r.starts_with('-')) else {
                 return Err(refuse("--repo <name> is required".into()));
             };
@@ -2282,7 +2282,7 @@ pub fn plan(prefix: &str, verb: &str, bound: &str, call: &Call) -> Result<Vec<St
             if let Some(bad) = exclude.iter().find(|x| !is_bead_id(prefix, x)) {
                 return Err(refuse(format!("--exclude {bad:?} is not a bead id")));
             }
-            Ok(vec![Step::OpenItems { repo: repo.to_string(), exclude, json: f.iter().any(|(k, _)| k == "--json") }])
+            Ok(vec![Step::OpenItems { repo: repo.to_string(), exclude, in_flight: f.iter().any(|(k, _)| k == "--in-flight"), json: f.iter().any(|(k, _)| k == "--json") }])
         }
         "note-on" => {
             let id = bead_arg(prefix, verb, a, 0, "<bead-id>")?;
@@ -2622,8 +2622,9 @@ fn list_with_content(reader: &ReadFn, ask: ListAsk) -> (i32, String) {
 
 /// `work open-items`: the state index names the waiting items, one read by id says what they
 /// are. Neither read walks history, and bd's `status` is never consulted.
-pub(crate) fn open_items(list: &dyn Fn(&[String]) -> (i32, String), content: &ContentFn, repo: &str, exclude: &[String], json: bool) -> (i32, String) {
-    let (rc, rows) = list(&[s("list"), s("--state"), s("READY,REWORK"), s("--repo"), s(repo), s("--bare")]);
+pub(crate) fn open_items(list: &dyn Fn(&[String]) -> (i32, String), content: &ContentFn, repo: &str, exclude: &[String], in_flight: bool, json: bool) -> (i32, String) {
+    let states = if in_flight { "READY,REWORK,WORKING,SUBMITTED,CERTIFIED" } else { "READY,REWORK" };
+    let (rc, rows) = list(&[s("list"), s("--state"), s(states), s("--repo"), s(repo), s("--bare")]);
     if rc != 0 {
         return (rc, rows);
     }
@@ -2645,7 +2646,8 @@ pub(crate) fn open_items(list: &dyn Fn(&[String]) -> (i32, String), content: &Co
             return (CANNOT_TELL, format!("cannot tell: {id} is {state} and the content store has no row for it"));
         };
         let outcome = c["description"].as_str().and_then(|d| ::bead::section(d, "## Outcome"));
-        items.push(OpenItem { id, state, priority: c["priority"].as_i64(), title: c["title"].as_str(), outcome });
+        let files = c["description"].as_str().and_then(::bead::files);
+        items.push(OpenItem { id, state, priority: c["priority"].as_i64(), title: c["title"].as_str(), outcome, files });
     }
     if json {
         return (0, serde_json::to_string(&items).unwrap_or_default());
@@ -2663,13 +2665,18 @@ struct OpenItem<'a> {
     priority: Option<i64>,
     title: Option<&'a str>,
     outcome: Option<String>,
+    files: Option<Vec<String>>,
 }
 
 impl OpenItem<'_> {
     fn plain(&self) -> String {
         let priority = self.priority.map_or("?".to_string(), |p| p.to_string());
         let head = format!("{} {} P{priority} {}", self.id, self.state, self.title.unwrap_or(""));
-        self.outcome.iter().flat_map(|o| o.lines()).fold(head, |out, line| out + "\n    " + line)
+        let head = self.outcome.iter().flat_map(|o| o.lines()).fold(head, |out, line| out + "\n    " + line);
+        match &self.files {
+            Some(files) => format!("{head}\n    Files: {}", files.join(", ")),
+            None => head,
+        }
     }
 }
 
@@ -2718,7 +2725,7 @@ fn run_read(step: Step, reader: &ReadFn) -> (i32, String) {
                 .collect();
             (0, lines.join("\n"))
         }
-        Step::OpenItems { repo, exclude, json } => open_items(&crate::plane::read, &crate::plan::fetch_described, &repo, &exclude, json),
+        Step::OpenItems { repo, exclude, in_flight, json } => open_items(&crate::plane::read, &crate::plan::fetch_described, &repo, &exclude, in_flight, json),
         Step::LcList { states, all, filters, json, full, limit } => list_with_content(reader, ListAsk { states: &states, all, filters: &filters, json, full, limit }),
         other => (CANNOT_TELL, format!("work: {other:?} is not a read")),
     }
@@ -4584,16 +4591,20 @@ mod tests {
     fn open_items_names_its_repo_and_refuses_without_one_with_the_usage_line() {
         assert_eq!(
             plan("sp", "open-items", "-", &call(&["--repo", "spira", "--exclude", "sp-a"], "skuld")).unwrap(),
-            vec![Step::OpenItems { repo: s("spira"), exclude: v(&["sp-a"]), json: false }]
+            vec![Step::OpenItems { repo: s("spira"), exclude: v(&["sp-a"]), in_flight: false, json: false }]
         );
         assert_eq!(
             plan("sp", "open-items", "-", &call(&["--json", "--exclude", "sp-a1,sp-b2", "--repo", "spira"], "skuld")).unwrap(),
-            vec![Step::OpenItems { repo: s("spira"), exclude: v(&["sp-a1", "sp-b2"]), json: true }]
+            vec![Step::OpenItems { repo: s("spira"), exclude: v(&["sp-a1", "sp-b2"]), in_flight: false, json: true }]
+        );
+        assert_eq!(
+            plan("sp", "open-items", "-", &call(&["--repo", "spira", "--in-flight"], "skuld")).unwrap(),
+            vec![Step::OpenItems { repo: s("spira"), exclude: vec![], in_flight: true, json: false }]
         );
         for args in [&[][..], &["--exclude", "sp-a"], &["--repo", ""], &["--repo", "--json"]] {
             let (code, out) = plan("sp", "open-items", "-", &call(args, "skuld")).unwrap_err();
             assert_eq!(code, CANNOT_TELL, "{args:?}");
-            assert!(out.contains("work open-items --repo <name> [--exclude <id,…>] [--json]"), "{args:?}: {out}");
+            assert!(out.contains("work open-items --repo <name> [--exclude <id,…>] [--in-flight] [--json]"), "{args:?}: {out}");
         }
         assert!(plan("sp", "open-items", "-", &call(&["--repo", "spira", "--exclude", "nope"], "skuld")).is_err());
     }

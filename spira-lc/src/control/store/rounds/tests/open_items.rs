@@ -19,6 +19,9 @@ fn open_fixture<B: Backend>(r: &Rig<B>) {
             ("sp-a2".into(), "spira", BeadState::Rework),
             ("sp-a3".into(), "spira", BeadState::Ready),
             ("sp-a4".into(), "spira", BeadState::Working),
+            ("sp-a5".into(), "spira", BeadState::Submitted),
+            ("sp-a6".into(), "spira", BeadState::Certified),
+            ("sp-a7".into(), "spira", BeadState::Landed),
             ("sp-b1".into(), "other", BeadState::Ready),
             ("sp-b2".into(), "other", BeadState::Rework),
         ],
@@ -29,7 +32,7 @@ fn content(ids: &[&str]) -> Result<Vec<Value>, String> {
     Ok(ids
         .iter()
         .map(|id| {
-            let body = if *id == "sp-a3" { "## Build\nno outcome here".to_string() } else { format!("## Outcome\n{id} works\n\n## Build\nx") };
+            let body = if *id == "sp-a3" { "## Build\nno outcome here".to_string() } else if *id == "sp-a5" { "## Outcome\nsp-a5 works\n\n## Build\nFiles: a.rs, b/c.rs".to_string() } else { format!("## Outcome\n{id} works\n\n## Build\nx") };
             json!({ "id": id, "title": format!("title of {id}"), "priority": 1, "description": body })
         })
         .collect())
@@ -38,9 +41,9 @@ fn content(ids: &[&str]) -> Result<Vec<Value>, String> {
 /// `work open-items <args>` as the service runs it, over the rig's store.
 fn ask<B: Backend>(r: &Rig<B>, args: &[&str]) -> (i32, String) {
     let argv: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-    let Step::OpenItems { repo, exclude, json } = plan("sp", "open-items", "-", &split_reserved(&argv)).unwrap().remove(0) else { panic!("not open-items") };
+    let Step::OpenItems { repo, exclude, in_flight, json } = plan("sp", "open-items", "-", &split_reserved(&argv)).unwrap().remove(0) else { panic!("not open-items") };
     let store = Plane(&r.s);
-    open_items(&|a| store.read(a), &content, &repo, &exclude, json)
+    open_items(&|a| store.read(a), &content, &repo, &exclude, in_flight, json)
 }
 
 fn ids(out: &str) -> Vec<String> {
@@ -59,9 +62,9 @@ fn open_items_answers_one_repositorys_ready_and_rework_items_with_title_and_outc
     assert_eq!(
         rows,
         json!([
-            { "id": "sp-a1", "state": "READY", "priority": 1, "title": "title of sp-a1", "outcome": "sp-a1 works" },
-            { "id": "sp-a2", "state": "REWORK", "priority": 1, "title": "title of sp-a2", "outcome": "sp-a2 works" },
-            { "id": "sp-a3", "state": "READY", "priority": 1, "title": "title of sp-a3", "outcome": null },
+            { "id": "sp-a1", "state": "READY", "priority": 1, "title": "title of sp-a1", "outcome": "sp-a1 works", "files": null },
+            { "id": "sp-a2", "state": "REWORK", "priority": 1, "title": "title of sp-a2", "outcome": "sp-a2 works", "files": null },
+            { "id": "sp-a3", "state": "READY", "priority": 1, "title": "title of sp-a3", "outcome": null, "files": null },
         ])
     );
     let (rc, out) = ask(&r, &["--repo", "spira", "--exclude", "sp-a1,sp-a3"]);
@@ -79,10 +82,10 @@ fn open_items_reads_the_content_once_and_never_for_an_excluded_item() {
         asked.borrow_mut().push(ids.join(","));
         content(ids)
     };
-    let (rc, out) = open_items(&|a| store.read(a), &seen, "spira", &["sp-a2".to_string()], true);
+    let (rc, out) = open_items(&|a| store.read(a), &seen, "spira", &["sp-a2".to_string()], false, true);
     assert_eq!(rc, 0, "{out}");
     assert_eq!(*asked.borrow(), vec!["sp-a1,sp-a3".to_string()]);
-    let (rc, out) = open_items(&|a| store.read(a), &|_| Err("cannot tell: the content store is gone".into()), "spira", &[], true);
+    let (rc, out) = open_items(&|a| store.read(a), &|_| Err("cannot tell: the content store is gone".into()), "spira", &[], false, true);
     assert_eq!((rc, out.as_str()), (crate::CANNOT_TELL, "cannot tell: the content store is gone"));
 }
 
@@ -130,4 +133,19 @@ fn open_items_costs_the_same_over_a_longer_history_on_the_real_store() {
     landed(&r, 200, 2_000);
     let large = steps();
     assert!(large <= small + small / 4 + 50, "{small} VM steps over 200 LANDED, {large} over 2000");
+}
+
+#[test_id(t6b4702)]
+#[test]
+fn open_items_in_flight_adds_working_submitted_and_certified_items_with_their_files() {
+    let r = Rig::new();
+    open_fixture(&r);
+    let (rc, out) = ask(&r, &["--repo", "spira", "--in-flight", "--json"]);
+    assert_eq!(rc, 0, "{out}");
+    assert_eq!(ids(&out), ["sp-a1", "sp-a2", "sp-a3", "sp-a4", "sp-a5", "sp-a6"]);
+    let rows: Vec<Value> = serde_json::from_str(&out).unwrap();
+    for row in rows {
+        let want = if row["id"] == "sp-a5" { json!(["a.rs", "b/c.rs"]) } else { Value::Null };
+        assert_eq!(row["files"], want, "{row}");
+    }
 }
