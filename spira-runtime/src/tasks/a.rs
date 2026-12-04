@@ -283,6 +283,14 @@ mod tests {
         serde_json::to_string(&S::default()).unwrap()
     }
 
+    /// A configured submission source holding a certificate far from renewal: the one answer that leaves the row nothing to look at again.
+    fn submission_held() -> String {
+        use submission_provision::*;
+        let set = || "set".to_string();
+        let plan = Plan { cert: set(), key: set(), password_file: set(), from: set(), addr: set(), ..Default::default() };
+        serde_json::to_string(&Snapshot { plan, tailnet_ip: Some("100.0.0.1".into()), dns_name: Some("box".into()), cert_days: Some(RENEW_DAYS + 30), ..Default::default() }).unwrap()
+    }
+
     /// The observe effect of each row with the answer its own tests call idle.
     fn observes() -> Vec<(&'static str, &'static str, String)> {
         vec![
@@ -296,7 +304,7 @@ mod tests {
             (sweep_target::NAME, sweep_target::OBSERVE, idle::<sweep_target::Snapshot>()),
             (gate_worker::NAME, gate_worker::OBSERVE, idle::<gate_worker::Snapshot>()),
             (landing::NAME, landing::OBSERVE, idle::<landing::Snapshot>()),
-            (submission_provision::NAME, submission_provision::OBSERVE, idle::<submission_provision::Snapshot>()),
+            (submission_provision::NAME, submission_provision::OBSERVE, submission_held()),
         ]
     }
 
