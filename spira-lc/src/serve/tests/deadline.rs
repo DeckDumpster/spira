@@ -45,7 +45,7 @@ fn a_store_call_is_abandoned_at_the_configured_default_and_only_batch_verbs_wait
     for verb in ["show", "note", "done"] {
         assert_eq!(w(verb), crate::db::QUERY_DEADLINE, "{verb}");
     }
-    for verb in ["submit", "file-followup", "split", "ack", "blocked", "superseded-by", "groom", "queue", "ask", "file"] {
+    for verb in ["submit", "file-followup", "split", "ack", "blocked", "superseded-by", "stack-on", "groom", "queue", "ask", "file"] {
         assert!(crate::work::exec_verb(verb), "{verb}: a program-running verb is recorded for the scheduler");
         assert_eq!(w(verb), crate::db::QUERY_DEADLINE, "{verb}: recording is a plain store write, so it keeps the store-call deadline");
     }

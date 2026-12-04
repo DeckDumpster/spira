@@ -688,12 +688,12 @@ pub(crate) fn phantom_refusal(
 /// A sibling's commits may ride under this bead's (law-a-rebase-loop-is-sequenced-not-split): the
 /// sibling is in flight — submitted, certified, in a round, or landed — in the same repository.
 fn sibling_in_flight(id: &str, repo: &str) -> bool {
+    crate::plane::repo(id).ok().flatten().as_deref() == Some(repo) && crate::plane::bead(id).ok().flatten().is_some_and(|r| state_in_flight(r.state))
+}
+
+fn state_in_flight(state: bead::BeadState) -> bool {
     use bead::BeadState::{Certified, InDelivery, Landed, Submitted};
-    crate::plane::repo(id).ok().flatten().as_deref() == Some(repo)
-        && crate::plane::bead(id)
-            .ok()
-            .flatten()
-            .is_some_and(|r| matches!(r.state, Submitted | Certified | InDelivery | Landed))
+    matches!(state, Submitted | Certified | InDelivery | Landed)
 }
 
 /// A commit's sha, subject and full message.
@@ -2061,7 +2061,7 @@ pub fn held_to_latency_limit(verb: &str) -> bool {
 
 /// The verbs lc-serve records as a request for the scheduler to run: the brokered tools not answered in the service.
 pub fn exec_verb(verb: &str) -> bool {
-    (brokers_tool(verb) && !ANSWERED_IN_SERVICE.contains(&verb)) || matches!(verb, "blocked" | "superseded-by")
+    (brokers_tool(verb) && !ANSWERED_IN_SERVICE.contains(&verb)) || matches!(verb, "blocked" | "superseded-by" | "stack-on")
 }
 
 /// How long the scheduler lets a recorded verb run: the tool bound every program-running verb keeps.
@@ -3735,6 +3735,22 @@ mod tests {
     fn a_submit_on_a_withdrawn_base_is_refused_naming_base_withdrawn_and_the_verb_that_follows_it() {
         let text = super::base_withdrawn_refusal("sp-own", &["sp-sib".to_string()]);
         assert!(text.contains("base_withdrawn on sp-sib") && text.contains("work stack-on sp-sib"), "{text}");
+    }
+
+    #[test_id(tklizzr)]
+    #[test]
+    fn an_adopted_branch_whose_merged_commits_name_the_submitted_sibling_is_not_refused_at_submit() {
+        let commits = vec![
+            ("a1".repeat(20), "sp-sib: the sibling's work".to_string(), "sp-sib: the sibling's work".to_string()),
+            ("b2".repeat(20), "sp-own: mine".to_string(), "sp-own: mine".to_string()),
+        ];
+        let sibling_state = |state| move |id: &str| id == "sp-sib" && super::state_in_flight(state);
+        let go = |state| finishing_refusal("local/main", "tip1", "sp-own", Some("fork1"), Some(&commits), &sibling_state(state));
+        for state in [bead::BeadState::Submitted, bead::BeadState::Certified, bead::BeadState::InDelivery] {
+            assert_eq!(go(state), None, "{state:?}");
+        }
+        let refused = go(bead::BeadState::Working).expect("a WORKING sibling's commits are not in flight");
+        assert!(refused.contains("sp-sib: the sibling's work"), "{refused}");
     }
 
     #[test_id(tlfc4oz)]

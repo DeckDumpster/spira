@@ -13,7 +13,7 @@ pub mod review;
 pub mod scratch;
 mod tip;
 pub mod trusted;
-pub use tip::read_tip;
+pub use tip::{merge_sibling_tip, read_tip};
 use std::ffi::OsStr;
 use std::io;
 use std::path::Path;
@@ -290,15 +290,15 @@ pub fn checks_already_passed(recorded: Option<&str>, key: &str, clean: bool) -> 
 /// The one enforcement point for "a verb naming any bead other than the bound one is
 /// refused" (acceptance criterion): every token in the verb's own arguments is checked,
 /// not just a designated slot, because a designated slot can be bypassed by whatever else
-/// the model hands us. `superseded-by`'s first argument is the sole, deliberate exception
-/// — it names a *different* bead by design (the successor), never the bead acted upon.
+/// the model hands us. The first argument of `superseded-by` (the successor) and of `stack-on`
+/// (the sibling) are the sole, deliberate exceptions: each names a *different* bead by design.
 /// The flags of a target-bead verdict whose value names the follow-on bead or escalation the
 /// dwarf filed: another bead by design, validated by the broker.
 const TARGET_EXIT_FLAGS: &[&str] = &["--follow-on", "--escalation"];
 
 pub fn foreign_bead_reference<'a>(prefix: &str, verb: &str, bound: &str, args: &'a [String]) -> Option<&'a str> {
     for (i, a) in args.iter().enumerate() {
-        if verb == "superseded-by" && i == 0 {
+        if matches!(verb, "superseded-by" | "stack-on") && i == 0 {
             continue;
         }
         if i > 0 && verb == "submit" && args[i - 1] == UNIT_RED_ON_BASE {
@@ -318,7 +318,7 @@ pub fn foreign_bead_reference<'a>(prefix: &str, verb: &str, bound: &str, args: &
 }
 
 /// The verbs bound to the called bead: they act on it and nothing else.
-pub const BOUND_VERBS: &[&str] = &["show", "note", "submit", "done", "blocked", "file-followup", "split", "superseded-by", "ack", "logs", "cite-check"];
+pub const BOUND_VERBS: &[&str] = &["show", "note", "submit", "done", "blocked", "file-followup", "split", "superseded-by", "stack-on", "ack", "logs", "cite-check"];
 
 /// The verbs that name their own target (sp-st0mm): reads of other beads, a lane persona's
 /// writes to other beads, the operator mailbox, and the harness tools that reach bd. Which
@@ -330,7 +330,7 @@ pub const LANE_VERBS: &[&str] = &[
 ];
 
 pub const VERBS: &[&str] = &[
-    "show", "note", "submit", "done", "blocked", "file-followup", "split", "superseded-by", "ack", "logs", "cite-check", "ask", "read", "list", "search", "open-items", "note-on", "label-add",
+    "show", "note", "submit", "done", "blocked", "file-followup", "split", "superseded-by", "stack-on", "ack", "logs", "cite-check", "ask", "read", "list", "search", "open-items", "note-on", "label-add",
     "label-remove", "dep-add", "relate", "reopen", "close-other", "close-ask", "file", "groom", "incident", "sop", "census", "queue", "landing-pass", "strand",
     "fence", "hel", "mender",
 ];
@@ -611,6 +611,16 @@ pub fn build_request_in(prefix: &str, bound: &str, verb: &str, verb_args: &[Stri
             req.extend(verb_args.iter().cloned());
             req.extend(["--actor".to_string(), actor.to_string()]);
         }
+        "stack-on" => {
+            if let Some(t) = verb_args.iter().find(|a| a.as_str() == "--tip") {
+                return Err(refusal(R::ReservedFlag, "stack-on", &[("flag", t)]));
+            }
+            req.extend(verb_args.iter().cloned());
+            if let Some(merged) = tip {
+                req.extend(["--tip".to_string(), merged.to_string()]);
+            }
+            req.extend(["--actor".to_string(), actor.to_string()]);
+        }
         _ => unreachable!(),
     }
     Ok(req)
@@ -627,6 +637,19 @@ mod tests {
 
     fn line<'a>(rc: Option<i32>, staged: bool, record: Option<&'a gate::unitrecord::UnitRecord>) -> CheckLine<'a> {
         CheckLine { ts: "2026-11-11T11:25:06Z", repo: "spira", branch: "spira/sp-x", bead: "sp-x", row: "unit-tests", via: "submit", rc, staged, ran_s: 121, budget_s: 180, load1: Some(31.5), record, deferred_to: Some("gate") }
+    }
+
+    #[test_id(tjl7tp0)]
+    #[test]
+    fn stack_on_names_a_sibling_by_design_and_still_refuses_a_second_foreign_bead() {
+        assert_eq!(foreign_bead_reference("sp", "stack-on", "sp-3m1p9", &["sp-sib1".into()]), None);
+        assert_eq!(foreign_bead_reference("sp", "stack-on", "sp-3m1p9", &["sp-sib1".into(), "sp-other".into()]), Some("sp-other"));
+        let ask = build_request("sp", "sp-3m1p9", "stack-on", &["sp-sib1".into()], None, "builder").unwrap();
+        assert_eq!(ask, vec!["work", "sp-3m1p9", "stack-on", "sp-sib1", "--actor", "builder"]);
+        let record = build_request("sp", "sp-3m1p9", "stack-on", &["sp-sib1".into()], Some("abc"), "builder").unwrap();
+        assert_eq!(record, vec!["work", "sp-3m1p9", "stack-on", "sp-sib1", "--tip", "abc", "--actor", "builder"]);
+        assert!(build_request("sp", "sp-3m1p9", "stack-on", &["sp-sib1".into(), "--tip".into(), "x".into()], None, "builder").is_err(), "the merged tip is the client's to send");
+        assert!(build_request("sp", "sp-3m1p9", "note", &["sp-sib1".into()], None, "builder").is_err(), "no other verb gained the exception");
     }
 
     #[test_id(tvhv882)]

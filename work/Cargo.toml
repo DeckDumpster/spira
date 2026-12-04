@@ -55,6 +55,11 @@ path = "tests/id_prefix.rs"
 required-features = ["integration"]
 
 [[test]]
+name = "stack_merge"
+path = "tests/stack_merge.rs"
+required-features = ["integration"]
+
+[[test]]
 name = "submit_image"
 path = "tests/submit_image.rs"
 required-features = ["integration"]
