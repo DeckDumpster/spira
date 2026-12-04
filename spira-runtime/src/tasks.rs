@@ -1297,7 +1297,8 @@ mod tests {
     fn readiness_rig() -> (runtime::Engine, runtime::ports::VirtualClock, std::sync::Arc<runtime::changes::ScriptedChanges>) {
         use runtime::Executor;
         let s = crate::settings::fixture();
-        let regs: Vec<Registration> = crate::registrations(&s).into_iter().filter(|r| r.name == readiness_dependents::NAME).collect();
+        let row = all().find(|t| t.name == readiness_dependents::NAME).unwrap();
+        let regs = vec![crate::registration(row, &s).with_mode(s.task_modes[readiness_dependents::NAME])];
         let clock = runtime::ports::VirtualClock::new(0);
         let changes = std::sync::Arc::new(runtime::changes::ScriptedChanges::default());
         changes.set(1);
