@@ -122,6 +122,7 @@ fn scheduler_tasks_answers_only_the_named_rows_in_the_shape_status_gives() {
 
     let early = lc_call(&path, &["scheduler", "tasks", "a"]).unwrap_err();
     assert!(early.0.contains("no turn"), "{early}");
+    assert!(lc_call(&path, &["scheduler", "state", "a"]).unwrap_err().0.contains("carries no state yet"));
 
     e.submit("t1", "t", EventKind::new("tick", "")).unwrap();
     clock.advance_to(40);
@@ -139,6 +140,10 @@ fn scheduler_tasks_answers_only_the_named_rows_in_the_shape_status_gives() {
     assert_eq!(none["tasks"], serde_json::json!([]));
     assert_eq!(ask(&["scheduler", "tasks", "b", "a"])["tasks"].as_array().unwrap().len(), 2);
     assert_eq!(ask(&["scheduler", "tasks", "nobody"])["tasks"], serde_json::json!([]));
+    assert_eq!(lc_call(&path, &["scheduler", "state", "a"]).unwrap(), "ok");
+    let state_refusal = |task: &str| lc_call(&path, &["scheduler", "state", task]).unwrap_err();
+    assert!(state_refusal("b").is_refused() && state_refusal("b").0.contains("carries no state yet"));
+    assert!(state_refusal("nobody").is_refused() && state_refusal("nobody").0.contains("no task nobody"));
 }
 
 struct Passed(&'static str);

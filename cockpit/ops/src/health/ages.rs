@@ -11,7 +11,7 @@ pub(crate) const EPOCH_FLOOR: i64 = 1_000_000_000;
 /// times are read from its status and never stored: a stored one would rewrite an idle snapshot.
 pub const LOOP_PULSE: [(&str, &str); 3] = [("SP_SENTINEL_AGE", "sentinel-pass"), ("SP_OPS_AGE", "persona.ops"), ("SP_HEIMDALL_AGE", "reconcile.heimdall")];
 
-/// `content` (a `cockpit.env` body) with [`LOOP_PULSE`]'s times from a `scheduler status`
+/// `content` (a `cockpit.env` body) with [`LOOP_PULSE`]'s times from a `scheduler tasks`
 /// reply; a task the reply does not time, or no reply, is `?`.
 pub fn with_loop_pulse(content: &str, reply: Option<&str>) -> String {
     let ours = |line: &str| line.split_once('=').is_some_and(|(k, _)| LOOP_PULSE.iter().any(|(key, _)| *key == k));
@@ -44,7 +44,7 @@ pub fn with_goodput_wake(content: &str, reply: Option<&str>, now: i64) -> String
     out
 }
 
-/// What a live view takes from one `scheduler status` reply (`None`: no answer) over a
+/// What a live view takes from one `scheduler tasks` reply of [`reply_tasks`] (`None`: no answer) over a
 /// `cockpit.env` body: the body with the loop times, and how far the cockpit writer's owed wake
 /// is overdue at `now`.
 pub fn with_scheduler(content: &str, reply: Option<&str>, now: i64) -> (String, Option<i64>) {
@@ -270,6 +270,20 @@ mod tests {
         assert!(seen.contains(&format!("SP_GP_PASS_AT='{}'", NOW - 30)), "{seen}");
         assert!(at(r#"{"name":"reconcile.goodput"}"#).contains("SP_GP_PASS_AT='?'"));
         assert!(with_goodput_wake("SP_GP_PASS_AT='1000000000'\n", None, NOW).contains("SP_GP_PASS_AT='?'"));
+    }
+
+    #[test_id(tsa8nyj)]
+    #[test]
+    fn a_reply_of_only_the_requested_tasks_gives_the_same_view_as_a_full_status() {
+        let row = |name: &str| format!(r#"{{"name":"{name}","next_due_at":{},"last_fired_at":{},"observed_at":{}}}"#, (NOW - 9) * 1000, (NOW - 40) * 1000, (NOW - 30) * 1000);
+        let wanted = reply_tasks().iter().map(|t| row(t)).collect::<Vec<_>>().join(",");
+        let named = format!(r#"{{"at":{},"tasks":[{wanted}]}}"#, NOW * 1000);
+        let full = format!(r#"{{"at":{},"tasks":[{},{wanted}],"classes":[]}}"#, NOW * 1000, row("unrelated"));
+        let content = "SP_AT='1000000000'\n";
+        assert_eq!(with_scheduler(content, Some(&named), NOW), with_scheduler(content, Some(&full), NOW));
+        let (view, age) = with_scheduler(content, Some(&named), NOW);
+        assert_eq!(age, Some(9));
+        assert!(!view.contains("'?'"), "every task the view reads is in the requested set: {view}");
     }
 
     #[test_id(t8dqjn2)]
