@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use crate::pace::{CutError, CutKind};
 use batcher::core::{Member, MergeResult};
+use batcher::pathattr::{Fault, ResolutionPaths};
 use lifecycle::bead::{certifies_nothing, BeadState};
 use spira_config::results_retention::RoundsScope;
 use spira_config::round_reads;
@@ -2501,21 +2502,15 @@ pub fn eject_member(
     suites: &[String],
     first_fails: &[(String, String)],
     owner: bool,
+    resolution: Option<(&ResolutionPaths, Fault)>,
 ) {
+    let note = eject_reason(id, suites, first_fails, owner, None, resolution);
+    eject_member_noted(env, repo_name, id, suites, &note, owner);
+}
+
+/// [`eject_member`] with the note already written.
+pub fn eject_member_noted(env: &Env, repo_name: &str, id: &str, suites: &[String], note: &str, owner: bool) {
     let suites_csv = suites.join(",");
-    let note = format!(
-        "Ejected by the merge queue's local attribution (pre-PR): spira/{id} {} red on: {}.{}",
-        if owner {
-            "turned"
-        } else {
-            "is stacked on a member that turned"
-        },
-        suites.join(", "),
-        first_fails
-            .iter()
-            .map(|(s, l)| format!(" First FAIL, {s}: {l}"))
-            .collect::<String>()
-    );
     let cause = if owner {
         "queue-eject-local"
     } else {
@@ -2524,7 +2519,7 @@ pub fn eject_member(
     let _ = lib_call(
         env,
         "bead_reopen",
-        [id, cause, note.as_str(), suites_csv.as_str()],
+        [id, cause, note, suites_csv.as_str()],
     );
     lc_withdraw(env, id);
     if let Ok(mut f) = fs::OpenOptions::new()
@@ -3586,6 +3581,7 @@ pub fn ci_red_suites(wt: &Path) -> Vec<String> {
 
 /// `queue round eject`: `owner` is a member whose own tip reddened `suites`; a collateral
 /// member leaves uncharged. The batcher rebuilds the round tree itself, so the verb does not.
+#[allow(clippy::too_many_arguments)]
 pub fn round_eject(
     env: &Env,
     repo: &Repo,
@@ -3594,8 +3590,9 @@ pub fn round_eject(
     suites: &[String],
     first_fails: &[(String, String)],
     owner: bool,
+    resolution: Option<(&ResolutionPaths, Fault)>,
 ) -> Result<(), String> {
-    let reason = eject_reason(id, suites, first_fails, owner, None);
+    let reason = eject_reason(id, suites, first_fails, owner, None, resolution);
     let reason = if owner { keep_ejected_red(env, batch, &reason, suites) } else { reason };
     let csv = if owner {
         suites.join(",")
@@ -3603,6 +3600,11 @@ pub fn round_eject(
         String::new()
     };
     round_eject_with(env, repo, batch, id, &reason, &csv)
+}
+
+/// `round_eject` for a member whose red is in its resolution's lines: it leaves uncharged, `reason` the note.
+pub fn round_eject_sent_back(env: &Env, repo: &Repo, batch: &str, id: &str, reason: &str) -> Result<(), String> {
+    round_eject_with(env, repo, batch, id, reason, "")
 }
 
 /// `round_eject` for the member a mender's return named: `lead` opens the reason and the member owns the red.
@@ -3615,7 +3617,7 @@ pub fn round_eject_returned(
     first_fails: &[(String, String)],
     lead: &str,
 ) -> Result<(), String> {
-    let reason = eject_reason(id, suites, first_fails, true, Some(lead));
+    let reason = eject_reason(id, suites, first_fails, true, Some(lead), None);
     let reason = keep_ejected_red(env, batch, &reason, suites);
     round_eject_with(env, repo, batch, id, &reason, &suites.join(","))
 }
@@ -3624,17 +3626,46 @@ pub fn returned_lead(suites: &[String], pass: u32, batch: &str, why: &str) -> St
     format!("Returned by the mender of {} in pass {pass} of {batch}: {why}", suites.join(", "))
 }
 
-/// A mender's return leads with its diagnosis; any other ejection says which red it turned.
-pub fn eject_reason(id: &str, suites: &[String], first_fails: &[(String, String)], owner: bool, returned: Option<&str>) -> String {
+/// A mender's return leads with its diagnosis; any other ejection says which red it turned, and
+/// for a member that entered the round at a resolution, whose lines the red is in.
+pub fn eject_reason(
+    id: &str,
+    suites: &[String],
+    first_fails: &[(String, String)],
+    owner: bool,
+    returned: Option<&str>,
+    resolution: Option<(&ResolutionPaths, Fault)>,
+) -> String {
     let fails: String = first_fails.iter().map(|(s, l)| format!(" First FAIL, {s}: {l}")).collect();
     match returned {
         Some(lead) => format!("{lead}{fails}"),
         None => format!(
-            "Ejected by the merge queue's local attribution (pre-PR): spira/{id} {} red on: {}.{fails}",
+            "Ejected by the merge queue's local attribution (pre-PR): spira/{id} {} red on: {}.{}{fails}",
             if owner { "turned" } else { "is stacked on a member that turned" },
-            suites.join(", ")
+            suites.join(", "),
+            resolution.map(|(r, fault)| resolution_clause(r, fault)).unwrap_or_default(),
         ),
     }
+}
+
+fn resolution_clause(r: &ResolutionPaths, fault: Fault) -> String {
+    format!(
+        " It entered this round at resolution {} (conflict with {}); at fault: {}.",
+        r.sha,
+        r.onto_label,
+        match fault {
+            Fault::Resolution => "the resolution",
+            Fault::Member => "the member's own commits",
+        }
+    )
+}
+
+/// The note of a member sent back because the red is in its resolution's own lines: an unresolved conflict, not its red.
+pub fn resolution_red_reason(id: &str, suites: &[String], first_fails: &[(String, String)], r: &ResolutionPaths, hunks: &str) -> String {
+    format!(
+        "{} Sent back as an unresolved conflict, uncharged: the red is in what the resolution wrote, not in spira/{id}'s own commits. Resolution hunks:\n{hunks}",
+        eject_reason(id, suites, first_fails, true, None, Some((r, Fault::Resolution)))
+    )
 }
 
 /// `queue round eject --suites` for the only member of a round the repository's own CI judged red:
@@ -7148,10 +7179,42 @@ mod eject_args_tests {
         let fails = [("test-x.sh".to_string(), "boom at x.rs:9".to_string())];
         let lead = "Returned by the mender of test-x.sh in pass 2 of b-1: bad at x.rs:9";
         assert_eq!(crate::io::returned_lead(&["test-x.sh".into()], 2, "b-1", "bad at x.rs:9"), lead);
-        let r = crate::io::eject_reason("sp-a", &["test-x.sh".into()], &fails, true, Some(lead));
+        let r = crate::io::eject_reason("sp-a", &["test-x.sh".into()], &fails, true, Some(lead), None);
         assert_eq!(r, format!("{lead} First FAIL, test-x.sh: boom at x.rs:9"));
-        let plain = crate::io::eject_reason("sp-a", &["test-x.sh".into()], &fails, false, None);
+        let plain = crate::io::eject_reason("sp-a", &["test-x.sh".into()], &fails, false, None, None);
         assert!(plain.contains("is stacked on a member that turned"), "{plain}");
+        assert_eq!(
+            plain,
+            "Ejected by the merge queue's local attribution (pre-PR): spira/sp-a is stacked on a member that turned red on: test-x.sh. First FAIL, test-x.sh: boom at x.rs:9"
+        );
+    }
+
+    fn resolved() -> batcher::pathattr::ResolutionPaths {
+        batcher::pathattr::ResolutionPaths { sha: "abc123".into(), onto_label: "local/main".into(), paths: vec!["x.rs".into()] }
+    }
+
+    #[test_id(tz6iqux)]
+    #[test]
+    fn a_reason_for_a_member_that_entered_at_a_resolution_names_the_resolution_and_who_is_at_fault() {
+        let fails = [("test-x.sh".to_string(), "boom at x.rs:9".to_string())];
+        let suites = ["test-x.sh".to_string()];
+        let own = crate::io::eject_reason("sp-a", &suites, &fails, true, None, Some((&resolved(), batcher::pathattr::Fault::Member)));
+        assert_eq!(
+            own,
+            "Ejected by the merge queue's local attribution (pre-PR): spira/sp-a turned red on: test-x.sh. It entered this round at resolution abc123 (conflict with local/main); at fault: the member's own commits. First FAIL, test-x.sh: boom at x.rs:9"
+        );
+        let res = crate::io::eject_reason("sp-a", &suites, &fails, true, None, Some((&resolved(), batcher::pathattr::Fault::Resolution)));
+        assert!(res.contains("at fault: the resolution."), "{res}");
+    }
+
+    #[test_id(tlfrq2d)]
+    #[test]
+    fn a_member_sent_back_for_its_resolutions_red_quotes_the_first_fail_line_and_the_hunks() {
+        let fails = [("test-x.sh".to_string(), "boom at x.rs:9".to_string())];
+        let r = crate::io::resolution_red_reason("sp-a", &["test-x.sh".into()], &fails, &resolved(), "+merged line");
+        assert!(r.contains("abc123") && r.contains("First FAIL, test-x.sh: boom at x.rs:9"), "{r}");
+        assert!(r.contains("unresolved conflict, uncharged"), "{r}");
+        assert!(r.ends_with("Resolution hunks:\n+merged line"), "{r}");
     }
 }
 

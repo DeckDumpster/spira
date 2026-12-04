@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use crate::attrib::{Attributor, Budget, Decision, Job, JobResult, Outcome, Purpose, Shape};
 use crate::buildattr::{self, Action, MemberDiff};
 use crate::core::{Id, Member};
+use crate::pathattr;
 use crate::unitattr::{self, PackageGraph};
 
 /// What one poll of the main run returned: results that became final since the last poll,
@@ -226,6 +227,32 @@ pub trait RoundOps {
     /// `owner`: the member's own tip owns the red; a stacked dependent leaves as collateral.
     /// `Err` is the refusal, whole: the round ends on it rather than report the member gone.
     fn eject(&mut self, member: &Member, suites: &[String], owner: bool) -> Result<(), String>;
+    /// The conflict resolution `member` entered the round at, with the paths it wrote itself.
+    fn resolution_of(&self, _member: &Id) -> Option<pathattr::ResolutionPaths> {
+        None
+    }
+    /// The paths the member's own commits changed, resolution aside.
+    fn member_paths(&self, _member: &Id) -> Vec<String> {
+        vec![]
+    }
+    /// What the red `suites` printed, for naming the paths it implicates.
+    fn red_evidence(&self, _suites: &[String]) -> String {
+        String::new()
+    }
+    /// Ejects an owner that entered the round at `resolution`, saying whose lines the red is in.
+    /// A red in the resolution's own lines is `Fault::Resolution`: the member is sent back as an
+    /// unresolved conflict, uncharged. `failed` is what a filter's red named failing.
+    fn eject_resolved(
+        &mut self,
+        member: &Member,
+        suites: &[String],
+        _failed: &[String],
+        _evidence: &str,
+        _resolution: &pathattr::ResolutionPaths,
+        _fault: pathattr::Fault,
+    ) -> Result<(), String> {
+        self.eject(member, suites, true)
+    }
     /// Ejects a member a mender's return named, carrying the mender's diagnosis as the reason.
     fn eject_returned(
         &mut self,
@@ -1679,8 +1706,7 @@ fn eject_filter_owners<R: RoundRunner, O: RoundOps>(
     for m in members {
         if out.contains_key(&m.id) {
             match named.iter().find(|(id, _)| *id == m.id) {
-                Some((_, line)) => ops
-                    .eject_on(m, &f.name, line, &f.failed, true)
+                Some((_, line)) => eject_filter_owner(ops, m, &f.name, line, &f.failed)
                     .map_err(refused)?,
                 None => ops
                     .eject(m, std::slice::from_ref(&f.name), false)
@@ -1859,7 +1885,7 @@ fn eject_sole_member_on_suites<O: RoundOps>(
         members,
         &leaving(members, &sole_member_culprit(red, members), &named),
     );
-    ops.eject(only, suites, true).map_err(refused)?;
+    eject_owner(ops, only, suites, &[], None, true).map_err(refused)?;
     Ok(RoundEnd::Emptied(format!("{named} red {left}")))
 }
 
@@ -1890,7 +1916,7 @@ fn confirmed_attribution<R: RoundRunner, O: RoundOps>(
             .map(|(s, _)| (*s).clone())
             .collect();
         println!("batcher: {named} red on two certify passes; {} is the only member whose diff they cover", only.id);
-        ops.eject(only, &its, false).map_err(refused)?;
+        eject_owner(ops, only, &its, &[], None, false).map_err(refused)?;
         let out = leaving(
             members,
             &[Action::Eject {
@@ -2153,9 +2179,9 @@ fn apply_build_actions<O: RoundOps>(
         match actions.iter().find(
             |a| matches!(a, Action::Eject { id, .. } | Action::Sequence { id, .. } if *id == m.id),
         ) {
-            Some(Action::Eject { line, .. }) => ops
-                .eject_on(m, filter, line, failed, true)
-                .map_err(refused)?,
+            Some(Action::Eject { line, .. }) => {
+                eject_filter_owner(ops, m, filter, line, failed).map_err(refused)?
+            }
             Some(Action::Sequence { behind, line, .. }) => {
                 ops.sequence(m, behind, line).map_err(refused)?
             }
@@ -2587,6 +2613,37 @@ fn settle_lifted<R: RoundRunner, O: RoundOps>(
             None => Lifted::Emptied(format!("{} red with the owner's fix", tests.join(","))),
         },
     )
+}
+
+/// Ejects an owner of `suites`; one that entered at a resolution leaves naming whose lines the red is in.
+fn eject_owner<O: RoundOps>(
+    ops: &mut O,
+    member: &Member,
+    suites: &[String],
+    failed: &[String],
+    evidence: Option<&str>,
+    owner: bool,
+) -> Result<(), String> {
+    let Some(resolution) = ops.resolution_of(&member.id) else {
+        return ops.eject(member, suites, owner);
+    };
+    let evidence = evidence.map_or_else(|| ops.red_evidence(suites), str::to_string);
+    let fault = pathattr::fault(&evidence, &resolution, &ops.member_paths(&member.id));
+    ops.eject_resolved(member, suites, failed, &evidence, &resolution, fault)
+}
+
+/// [`eject_owner`] for the owner of a filter's red, the line that names it being the evidence.
+fn eject_filter_owner<O: RoundOps>(
+    ops: &mut O,
+    member: &Member,
+    filter: &str,
+    line: &str,
+    failed: &[String],
+) -> Result<(), String> {
+    if ops.resolution_of(&member.id).is_none() {
+        return ops.eject_on(member, filter, line, failed, true);
+    }
+    eject_owner(ops, member, &[filter.to_string()], failed, Some(line), true)
 }
 
 fn refused(reason: String) -> String {
@@ -3317,7 +3374,7 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
             if !d.flaky.is_empty() {
                 if let Err(red) = remove_flips(runner, ops, &d.flaky, &members, budget) {
                     if let ([only], true) = (members.as_slice(), red.member_owns) {
-                        ops.eject(only, &red.reds, true).map_err(refused)?;
+                        eject_owner(ops, only, &red.reds, &[], None, true).map_err(refused)?;
                         return Ok(RoundEnd::Emptied("round emptied by ejection".into()));
                     }
                     ops.incident("unattributed", &red.reds);
@@ -3388,8 +3445,12 @@ fn attribute_members<R: RoundRunner, O: RoundOps>(
         with_dependents(&members, &mut out);
         for m in &members {
             if let Some(s) = out.get(&m.id) {
-                ops.eject(m, s, d.owners.contains_key(&m.id))
-                    .map_err(refused)?;
+                if d.owners.contains_key(&m.id) {
+                    eject_owner(ops, m, s, &[], None, true)
+                } else {
+                    ops.eject(m, s, false)
+                }
+                .map_err(refused)?;
             }
         }
         let survivors: Vec<Member> = members
@@ -3937,6 +3998,10 @@ pub(crate) mod tests {
         pub diffs: Vec<MemberDiff>,
         pub config_changes: Vec<(Id, String)>,
         pub sequenced: Vec<(String, Vec<String>)>,
+        pub resolutions: BTreeMap<Id, pathattr::ResolutionPaths>,
+        pub member_own: BTreeMap<Id, Vec<String>>,
+        pub red_text: String,
+        pub resolved: Vec<(Id, pathattr::Fault)>,
         pub graph: Option<PackageGraph>,
         /// The re-cut of the survivors merges none of them.
         pub rebuilt_empty: bool,
@@ -3970,6 +4035,27 @@ pub(crate) mod tests {
             self.ejected.push((member.id.clone(), suites.to_vec()));
             self.owner_flags.push((member.id.clone(), owner));
             Ok(())
+        }
+        fn resolution_of(&self, member: &Id) -> Option<pathattr::ResolutionPaths> {
+            self.resolutions.get(member).cloned()
+        }
+        fn member_paths(&self, member: &Id) -> Vec<String> {
+            self.member_own.get(member).cloned().unwrap_or_default()
+        }
+        fn red_evidence(&self, _: &[String]) -> String {
+            self.red_text.clone()
+        }
+        fn eject_resolved(
+            &mut self,
+            member: &Member,
+            suites: &[String],
+            _failed: &[String],
+            _evidence: &str,
+            _resolution: &pathattr::ResolutionPaths,
+            fault: pathattr::Fault,
+        ) -> Result<(), String> {
+            self.resolved.push((member.id.clone(), fault));
+            self.eject(member, suites, fault == pathattr::Fault::Member)
         }
         fn eject_returned(
             &mut self,
@@ -5272,6 +5358,65 @@ pub(crate) mod tests {
             f.main_kind
         );
         assert_eq!(ops.menders.len(), 1, "no mender settled");
+    }
+
+    fn resolved_ops(red_text: &str) -> Ops {
+        let mut ops = touching_ops(&[
+            ("test-00.sh", &["m1"]),
+            ("test-01.sh", &["m1"]),
+            ("test-02.sh", &["m1"]),
+        ]);
+        ops.resolutions.insert(
+            "m1".into(),
+            pathattr::ResolutionPaths {
+                sha: "res1".into(),
+                onto_label: "main".into(),
+                paths: vec!["a/src/merged.rs".into()],
+            },
+        );
+        ops.member_own
+            .insert("m1".into(), vec!["a/src/own.rs".into()]);
+        ops.red_text = red_text.into();
+        ops
+    }
+
+    fn round_of_resolved(ops: &mut Ops) {
+        let mut f = Fake::new(|_, _| false);
+        f.confirmed = true;
+        f.runs_alone = true;
+        f.prior_suites = reds3();
+        attribute_round(
+            &mut f,
+            ops,
+            &corpus(4),
+            vec![member("m1"), member("m2")],
+            budget6(),
+        )
+        .unwrap();
+    }
+
+    #[test_id(tg3z4ln)]
+    #[test]
+    fn a_red_in_a_file_only_the_resolution_wrote_sends_the_member_back_uncharged() {
+        let mut ops = resolved_ops("FAIL a/src/merged.rs:9 assertion failed");
+        round_of_resolved(&mut ops);
+        assert_eq!(
+            ops.resolved,
+            vec![("m1".to_string(), pathattr::Fault::Resolution)]
+        );
+        assert_eq!(ops.owner_flags, vec![("m1".to_string(), false)]);
+    }
+
+    #[test_id(tobqgqk)]
+    #[test]
+    fn a_red_in_the_members_own_commits_is_ejected_as_its_own_red_naming_the_resolution() {
+        let mut ops = resolved_ops("FAIL a/src/own.rs:9 assertion failed");
+        round_of_resolved(&mut ops);
+        assert_eq!(
+            ops.resolved,
+            vec![("m1".to_string(), pathattr::Fault::Member)]
+        );
+        assert_eq!(ops.owner_flags, vec![("m1".to_string(), true)]);
     }
 
     #[test_id(t48tlhd)]

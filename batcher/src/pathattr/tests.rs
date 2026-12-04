@@ -4,7 +4,49 @@ fn m(id: &str, paths: &[&str]) -> MemberPaths {
     MemberPaths {
         id: id.into(),
         paths: paths.iter().map(|p| p.to_string()).collect(),
+        resolution: None,
     }
+}
+
+fn resolution(paths: &[&str]) -> ResolutionPaths {
+    ResolutionPaths {
+        sha: "res1".into(),
+        onto_label: "main".into(),
+        paths: paths.iter().map(|p| p.to_string()).collect(),
+    }
+}
+
+#[test_id(t9eyi21)]
+#[test]
+fn a_red_naming_only_a_file_the_resolution_wrote_is_the_resolutions_fault() {
+    let own = vec!["a/src/own.rs".to_string()];
+    let res = resolution(&["a/src/merged.rs"]);
+    assert_eq!(fault("FAIL a/src/merged.rs:3 boom", &res, &own), Fault::Resolution);
+}
+
+#[test_id(tvfywgm)]
+#[test]
+fn a_red_naming_a_file_of_the_members_own_commits_is_the_members_fault() {
+    let own = vec!["a/src/own.rs".to_string(), "a/src/merged.rs".to_string()];
+    let res = resolution(&["a/src/merged.rs"]);
+    assert_eq!(fault("FAIL a/src/own.rs:3 boom", &res, &own), Fault::Member);
+    assert_eq!(
+        fault("a/src/own.rs and a/src/merged.rs", &res, &own),
+        Fault::Member
+    );
+    assert_eq!(fault("nothing named", &res, &own), Fault::Member);
+}
+
+#[test_id(tkjqd8d)]
+#[test]
+fn a_file_only_the_resolution_wrote_implicates_its_member_in_attribution() {
+    let mut a = m("sp-a", &["a/src/own.rs"]);
+    a.resolution = Some(resolution(&["a/src/merged.rs"]));
+    let reds = [red("t", "FAIL a/src/merged.rs:3", &[])];
+    assert_eq!(
+        attribute(&reds, &[a, m("sp-b", &["b/src/x.rs"])]),
+        Verdict::Eject(vec![("sp-a".into(), "t: names a/src/merged.rs".into())])
+    );
 }
 
 fn red(suite: &str, evidence: &str, own: &[&str]) -> Red {

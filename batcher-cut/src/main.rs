@@ -383,6 +383,7 @@ impl LiveOps<'_> {
         fails: &[(String, String)],
         owner: bool,
         returned: Option<&str>,
+        resolution: Option<(&batcher::pathattr::ResolutionPaths, batcher::pathattr::Fault)>,
     ) -> Result<(), String> {
         if owner {
             redtip::record(&self.env.run, &self.repo.name, &member.id, &member.tip);
@@ -397,7 +398,7 @@ impl LiveOps<'_> {
             Some(batch) => {
                 let ejected = match returned {
                     Some(lead) => io::round_eject_returned(self.env, self.repo, batch, &member.id, suites, fails, lead),
-                    None => io::round_eject(self.env, self.repo, batch, &member.id, suites, fails, owner),
+                    None => io::round_eject(self.env, self.repo, batch, &member.id, suites, fails, owner, resolution),
                 };
                 if let Err(e) = ejected {
                     if io::HeldEject::parse(&e).is_some() {
@@ -409,7 +410,7 @@ impl LiveOps<'_> {
                     return Err(refusal);
                 }
             }
-            None => io::eject_member(self.env, &self.repo.name, &member.id, suites, fails, owner),
+            None => io::eject_member(self.env, &self.repo.name, &member.id, suites, fails, owner, resolution),
         }
         println!(
             "{}",
@@ -435,7 +436,7 @@ impl drive::RoundOps for LiveOps<'_> {
                 io::suite_first_fail(Path::new(&self.evidence), self.pass.as_deref(), s).map(|l| (s.clone(), l))
             })
             .collect();
-        self.eject_with(member, suites, &fails, owner, None)
+        self.eject_with(member, suites, &fails, owner, None, None)
     }
 
     fn eject_on(&mut self, member: &Member, filter: &str, line: &str, failed: &[String], owner: bool) -> Result<(), String> {
@@ -444,6 +445,7 @@ impl drive::RoundOps for LiveOps<'_> {
             &[filter.to_string()],
             &[(filter.to_string(), line.to_string())],
             owner,
+            None,
             None,
         )?;
         if owner && filter == "unit-tests" {
@@ -456,6 +458,66 @@ impl drive::RoundOps for LiveOps<'_> {
         Ok(())
     }
 
+    fn resolution_of(&self, member: &String) -> Option<batcher::pathattr::ResolutionPaths> {
+        let tip = self.tips.get(member)?;
+        resolution::entered_at(self.env, self.wt, member, tip)
+    }
+
+    fn member_paths(&self, member: &String) -> Vec<String> {
+        self.changed.get(member).cloned().unwrap_or_default()
+    }
+
+    fn red_evidence(&self, suites: &[String]) -> String {
+        suites
+            .iter()
+            .filter_map(|s| io::suite_first_fail(Path::new(&self.evidence), self.pass.as_deref(), s))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn eject_resolved(
+        &mut self,
+        member: &Member,
+        suites: &[String],
+        failed: &[String],
+        evidence: &str,
+        resolution: &batcher::pathattr::ResolutionPaths,
+        fault: batcher::pathattr::Fault,
+    ) -> Result<(), String> {
+        let fails: Vec<(String, String)> = if suites.len() == 1 && !evidence.is_empty() {
+            vec![(suites[0].clone(), evidence.lines().next().unwrap_or_default().to_string())]
+        } else {
+            suites
+                .iter()
+                .filter_map(|s| io::suite_first_fail(Path::new(&self.evidence), self.pass.as_deref(), s).map(|l| (s.clone(), l)))
+                .collect()
+        };
+        if fault == batcher::pathattr::Fault::Member {
+            self.eject_with(member, suites, &fails, true, None, Some((resolution, fault)))?;
+            if let ([filter], Some(ids)) = (suites, drive::flip_ids(failed)) {
+                if let Err(e) = spira_config::proof::record_failing_tests(&self.env.run, &member.id, filter, &ids) {
+                    eprintln!("batcher: failing tests of {} not recorded: {e}", member.id);
+                }
+            }
+            return Ok(());
+        }
+        let hunks = resolution::hunks_of(self.env, self.wt, &resolution.sha);
+        let reason = io::resolution_red_reason(&member.id, suites, &fails, resolution, &hunks);
+        match self.batch {
+            Some(batch) => io::round_eject_sent_back(self.env, self.repo, batch, &member.id, &reason)
+                .map_err(|e| format!("eject of {} from {batch} refused: {e}", member.id))?,
+            None => io::eject_member_noted(self.env, &self.repo.name, &member.id, suites, &reason, false),
+        }
+        if let Err(e) = io::lc_gate_red(self.env, &member.id, &member.tip, "no-rebase") {
+            eprintln!("batcher {}: {} not sent back: {e}", self.repo.name, member.id);
+        }
+        println!(
+            "{}",
+            ejected_event(&Ejection { id: member.id.clone(), suites: suites.to_vec() }).text
+        );
+        self.lifted.restore_rows_of(&member.id, Path::new(&self.evidence))
+    }
+
     fn eject_returned(&mut self, member: &Member, suites: &[String], why: &str) -> Result<(), String> {
         let fails: Vec<(String, String)> = suites
             .iter()
@@ -464,7 +526,7 @@ impl drive::RoundOps for LiveOps<'_> {
             })
             .collect();
         let lead = io::returned_lead(suites, self.mend_pass.get(), self.batch.unwrap_or_default(), why);
-        self.eject_with(member, suites, &fails, true, Some(&lead))
+        self.eject_with(member, suites, &fails, true, Some(&lead), None)
     }
 
     fn package_graph(&self) -> Option<batcher::unitattr::PackageGraph> {
@@ -517,6 +579,7 @@ impl drive::RoundOps for LiveOps<'_> {
                     &[drive::WORKSPACE_BUILD.to_string()],
                     &[(drive::WORKSPACE_BUILD.to_string(), line.to_string())],
                     false,
+                    None,
                     None,
                 )?;
                 io::sequence_edges(self.env, &member.id, behind)
@@ -1269,7 +1332,12 @@ fn finish_local_round(
                     } else {
                         vec![(ci[0].clone(), first)]
                     };
-                    match io::round_eject(env_, repo, batch, id, &ci, &fails, true) {
+                    let entered = stable.members.iter().find(|m| m.id == *id).and_then(|m| {
+                        let r = resolution::entered_at(env_, wt, id, &m.tip)?;
+                        let f = batcher::pathattr::fault(&text, &r, paths);
+                        Some((r, f))
+                    });
+                    match io::round_eject(env_, repo, batch, id, &ci, &fails, true, entered.as_ref().map(|(r, f)| (r, *f))) {
                         Ok(()) => {
                             ejected += 1;
                             println!("batcher {}: ejected {id} from round {batch} — the repository's ci is red on its files ({output})", repo.name)
@@ -2324,6 +2392,7 @@ fn path_attribute(o: &Opts) -> Result<ExitCode, String> {
         members.push(MemberPaths {
             id: id.to_string(),
             paths: changed_paths(&repo, tip)?,
+            resolution: None,
         });
     }
     let verdict = attribute(&reds, &members);
