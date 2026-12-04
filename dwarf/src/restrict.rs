@@ -92,6 +92,10 @@ const CONDITIONAL: &[&str] = &[
     // Names only the session's own worktree, which the model already writes (as TMPDIR).
     "SPIRA_WORK",
     FENCE_OVERRIDE,
+    // The user bus `systemd-run --user` connects to; the session runs as the same uid and
+    // already reaches both paths, so carrying them adds no reach.
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
     // `work` (the one tool on the model's PATH) resolves its lifecycle socket from the one
     // source of config: it needs the spec and the release that locates its key registry.
     // Both only name files the model's HOME can already reach — no new exposure.
@@ -443,6 +447,19 @@ mod tests {
         let e = restricted_env("sp-x", &b, "rel/bin");
         for k in CONDITIONAL {
             assert_eq!(e.get(*k), b.get(*k), "{k} did not carry through unchanged");
+        }
+    }
+
+    #[test_id(tpd3au9)]
+    #[test]
+    fn the_user_bus_reaches_the_session_when_the_dwarf_has_it() {
+        let b = base(&[("XDG_RUNTIME_DIR", "run/user"), ("DBUS_SESSION_BUS_ADDRESS", "unix:path=run/user/bus")]);
+        let e = restricted_env("sp-x", &b, "rel/bin");
+        assert_eq!(e.get("XDG_RUNTIME_DIR").map(String::as_str), Some("run/user"));
+        assert_eq!(e.get("DBUS_SESSION_BUS_ADDRESS").map(String::as_str), Some("unix:path=run/user/bus"));
+        let empty = base(&[("XDG_RUNTIME_DIR", ""), ("DBUS_SESSION_BUS_ADDRESS", "")]);
+        for env in [restricted_env("sp-x", &empty, "rel/bin"), restricted_env("sp-x", &BTreeMap::new(), "rel/bin")] {
+            assert!(!env.contains_key("XDG_RUNTIME_DIR") && !env.contains_key("DBUS_SESSION_BUS_ADDRESS"));
         }
     }
 
