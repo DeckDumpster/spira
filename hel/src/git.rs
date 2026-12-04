@@ -351,7 +351,7 @@ impl Git<'_> {
         if stale_secs == 0 {
             return None;
         }
-        let lock = lock_named_in(err)?;
+        let lock = spira_config::git_lock::lock_in(err)?;
         let lock = lock.parent().and_then(|d| std::fs::canonicalize(d).ok()).map(|d| d.join(lock.file_name().unwrap_or_default())).unwrap_or(lock);
         let inside = [self.out(&["rev-parse", "--absolute-git-dir"]), self.git_common_dir().map(|p| p.to_string_lossy().into_owned())]
             .into_iter()
@@ -435,12 +435,6 @@ impl Git<'_> {
     pub fn ls_files_others_nul(&self) -> Vec<u8> {
         self.cmd(&["ls-files", "--others", "--exclude-standard", "-z"]).output().map(|o| o.stdout).unwrap_or_default()
     }
-}
-
-fn lock_named_in(err: &str) -> Option<PathBuf> {
-    let rest = err.split("Unable to create '").nth(1)?;
-    let path = rest.split('\'').next()?;
-    path.ends_with(".lock").then(|| PathBuf::from(path))
 }
 
 /// What `recover_stale_lock` did with the lock a failed command named.

@@ -89,7 +89,7 @@ fn an_observe_asks_the_forge_for_open_prs_only_of_the_repo_whose_head_is_ahead_o
 
 /// A repo with a bare origin and a planted `refs/remotes/origin/main.lock` of the given age, run
 /// with a stale bound of 600 s (a non-default of the shipped 600 is not needed: the bound is read).
-fn locked_fetch(name: &str, lock_age: std::time::Duration) -> (testkit::TempDir, std::path::PathBuf, std::path::PathBuf, Result<String, String>) {
+fn locked_fetch(name: &str, lock_age: std::time::Duration, branch: &str) -> (testkit::TempDir, std::path::PathBuf, std::path::PathBuf, Result<String, String>) {
     let dir = testkit::TempDir::new(name);
     let run = dir.join("run");
     std::fs::create_dir_all(&run).unwrap();
@@ -109,14 +109,14 @@ fn locked_fetch(name: &str, lock_age: std::time::Duration) -> (testkit::TempDir,
     let toml = spira_config::process::fixture_toml(dir.path(), &[("SPIRA_RUN", &run_s), ("SPIRA_GIT_LOCK_STALE_SECS", "300")]);
     let home = spira_config::process::fixture_home();
     let _env = testkit::env(&[("SPIRA_TOML", Some(&text(&toml))), ("SPIRA_HOME", Some(&text(&home))), ("SPIRA_RUN", Some(&run_s))]);
-    let got = spira_config::process::with_fresh(|| spira_runtime::tasks::a::queue_step::edge::git(&repo, &["fetch", "--quiet", "origin", "main"], std::time::Duration::from_secs(30))).unwrap();
+    let got = spira_config::process::with_fresh(|| spira_runtime::tasks::a::queue_step::edge::git(&repo, &["fetch", "--quiet", "origin", branch], std::time::Duration::from_secs(30))).unwrap();
     (dir, run, lock, got)
 }
 
 #[test_id(t8y09ad)]
 #[test]
 fn a_dead_writers_ref_lock_is_cleared_and_the_fetch_then_succeeds() {
-    let (_dir, run, lock, got) = locked_fetch("publish-dead-lock", std::time::Duration::from_secs(900));
+    let (_dir, run, lock, got) = locked_fetch("publish-dead-lock", std::time::Duration::from_secs(900), "main");
     assert!(got.is_ok(), "{got:?}");
     assert!(!lock.exists());
     let log = std::fs::read_to_string(run.join("landing.log")).unwrap();
@@ -127,8 +127,17 @@ fn a_dead_writers_ref_lock_is_cleared_and_the_fetch_then_succeeds() {
 #[test_id(txyb8lj)]
 #[test]
 fn a_young_ref_lock_is_left_and_the_fetch_fails_with_gits_message() {
-    let (_dir, run, lock, got) = locked_fetch("publish-young-lock", std::time::Duration::ZERO);
+    let (_dir, run, lock, got) = locked_fetch("publish-young-lock", std::time::Duration::ZERO, "main");
     assert!(got.as_ref().is_err_and(|e| e.contains("File exists")), "{got:?}");
+    assert!(lock.exists());
+    assert!(!std::fs::read_to_string(run.join("landing.log")).unwrap_or_default().contains("GIT_LOCK_CLEARED"));
+}
+
+#[test_id(ttgx4se)]
+#[test]
+fn a_failure_that_names_no_lock_leaves_gits_message_and_an_old_lock_untouched() {
+    let (_dir, run, lock, got) = locked_fetch("publish-no-lock-failure", std::time::Duration::from_secs(900), "absent");
+    assert!(got.as_ref().is_err_and(|e| e.contains("couldn't find remote ref")), "{got:?}");
     assert!(lock.exists());
     assert!(!std::fs::read_to_string(run.join("landing.log")).unwrap_or_default().contains("GIT_LOCK_CLEARED"));
 }
