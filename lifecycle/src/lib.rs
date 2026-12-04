@@ -44,6 +44,9 @@ pub enum Refusal {
     /// `submit` while the row's `stack` names a prerequisite tip that is no longer current, or
     /// a `claim` whose proposed `stack` does.
     StackStale { prereqs: Vec<String> },
+    /// A `StackOn` naming a prerequisite a branch cannot stack on: not waiting at a tip, or in
+    /// another repository. `why` says which.
+    StackTarget { prereq: String, why: String },
     /// The row holds an `ask`: an escalation gate closes only through a `reply` carrying the
     /// reply's message id (`law-a-gate-closes-on-the-reply`), never on marker text alone.
     /// `exit` names the event that does lift it.
