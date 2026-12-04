@@ -103,13 +103,23 @@ const STRANDED_EVERY_MS: u64 = 10_000;
 const SHIP_EVERY_MS: u64 = 30_000;
 
 /// What the box writes at idle that no task has anything to do for: the Host section rewritten with its decision fields as they were, the reconciler's stranded-seen file rewritten with its content, and the ship queue's revlog files arriving and being shipped.
-#[derive(Default)]
 struct Outside {
+    stranded_seen: String,
+    revlog_queue: std::path::PathBuf,
     next_host_at: u64,
     next_stranded_at: u64,
     next_ship_at: u64,
     revlog_files: u64,
     arrived_at: Vec<u64>,
+}
+
+impl Outside {
+    fn new() -> Outside {
+        let s = fixture();
+        let stranded_seen = reconciler_engine::paths::stranded_seen(&s.world.run_dir).to_string_lossy().into_owned();
+        let revlog_queue = tasks::all().find(|t| t.name == lc_ship::NAME).map(|t| (t.files)(&s)).unwrap().into_iter().find(|p| p.ends_with("queue/revlog")).unwrap();
+        Outside { stranded_seen, revlog_queue, next_host_at: 0, next_stranded_at: 0, next_ship_at: 0, revlog_files: 0, arrived_at: Vec::new() }
+    }
 }
 
 impl World {
@@ -187,22 +197,20 @@ impl World {
     fn feed_outside(&mut self) {
         let now = self.clock.now_ms();
         let Some(mut o) = self.outside.take() else { return };
-        let run_dir = fixture().world.run_dir.clone();
         if now >= o.next_host_at {
             o.next_host_at = now + HOST_EVERY_MS;
             self.submit_store(&[HOST_KEY], &[HOST_KEY]);
         }
         if now >= o.next_stranded_at {
             o.next_stranded_at = now + STRANDED_EVERY_MS;
-            let path = reconciler_engine::paths::stranded_seen(&run_dir).to_string_lossy().into_owned();
+            let path = o.stranded_seen.clone();
             self.submit_files(1_000_000 + now, FileChanged { paths: vec![path.clone()], unchanged: vec![path], ..Default::default() });
         }
         if now >= o.next_ship_at {
             o.next_ship_at = now + SHIP_EVERY_MS;
             o.revlog_files += 1;
             o.arrived_at.push(now);
-            let queue = tasks::all().find(|t| t.name == lc_ship::NAME).map(|t| (t.files)(&fixture())).unwrap().into_iter().find(|p| p.ends_with("queue/revlog")).unwrap();
-            let file = queue.join(format!("{:020}-{:020}", o.revlog_files, o.revlog_files)).to_string_lossy().into_owned();
+            let file = o.revlog_queue.join(format!("{:020}-{:020}", o.revlog_files, o.revlog_files)).to_string_lossy().into_owned();
             self.submit_files(2_000_000 + 2 * o.revlog_files, FileChanged { paths: vec![file.clone()], ..Default::default() });
             self.run_for(1000);
             self.submit_files(2_000_001 + 2 * o.revlog_files, FileChanged { paths: vec![file.clone()], gone: vec![file], ..Default::default() });
@@ -412,7 +420,7 @@ fn a_failed_watchdog_run_or_any_other_unit_ending_still_starts_each_cockpit_tier
 fn an_idle_hour_with_the_box_writing() -> World {
     let mut w = World::boot(&[]);
     w.run_feeding_the_store(SETTLE_MS);
-    w.outside = Some(Outside::default());
+    w.outside = Some(Outside::new());
     w.run_feeding_the_store(HOUR_MS);
     w
 }
