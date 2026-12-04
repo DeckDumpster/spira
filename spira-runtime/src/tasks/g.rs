@@ -207,11 +207,11 @@ pub mod cockpit {
         let library: Vec<&str> = names.iter().copied().filter(|n| !view::is_view_probe(n)).collect();
         let mut all = cockpit_collect::probes::inputs::watched_paths(&library);
         if names.contains(&view::FAST) {
-            all.extend(view::fast_paths(s));
+            let own_publish = s.world.run_dir.join(crate::tasks::a::COCKPIT_ENV);
+            all.extend(view::fast_paths(s).into_iter().filter(|p| p != &own_publish));
         }
         all.sort();
         all.dedup();
-        all.retain(|p| p != &s.world.run_dir.join(crate::tasks::a::COCKPIT_ENV));
         all
     }
 
@@ -1059,9 +1059,8 @@ mod tests {
             let library: Vec<&str> = probes.iter().map(|(n, _)| cockpit::registry_name(n)).filter(|n| !cockpit::view::is_view_probe(n)).collect();
             let mut want = watched_paths(&library);
             if probes.iter().any(|(n, _)| cockpit::registry_name(n) == cockpit::view::FAST) {
-                want.extend(cockpit::view::fast_paths(&w.s));
+                want.extend(cockpit::view::fast_paths(&w.s).into_iter().filter(|p| p != &w.run.join("cockpit.env")));
             }
-            want.retain(|p| p != &w.run.join("cockpit.env"));
             want.sort();
             want.dedup();
             let got = (row(name).files)(&w.s);
