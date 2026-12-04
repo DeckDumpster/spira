@@ -403,6 +403,11 @@ pub fn amend_note(id: &str, text: &str) -> Result<(), String> {
     content_write(&["note", id, "--stdin"], text)
 }
 
+/// Sets one metadata key on `id` through the content door.
+pub fn request_metadata(id: &str, key: &str, value: &str) -> Result<(), String> {
+    content_write(&["update", id, "--set-metadata", &format!("{key}={value}")], "")
+}
+
 /// A bead behind another's `blocks` edge, and whether it is still open.
 pub struct Dependent {
     pub id: String,

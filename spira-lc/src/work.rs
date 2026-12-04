@@ -1052,7 +1052,10 @@ fn skuld_review_apply(bead_id: &str) -> Option<(i32, String)> {
     if dependents.is_empty() {
         apply_amends(bead_id, &notes, filed_item, crate::bd::amend_note)
     } else {
-        apply_reviews(bead_id, filed.as_ref(), &dependents, &notes, filed_item, crate::bd::amend_replace, crate::bd::amend_note, supersede_into)
+        apply_reviews(bead_id, filed.as_ref(), &dependents, &notes, filed_item, crate::bd::amend_replace, crate::bd::amend_note, supersede_into, |id, kv| match kv.split_once('=') {
+            Some((key, value)) => crate::bd::request_metadata(id, key, value),
+            None => Err(format!("not a key=value: {kv}")),
+        })
     }
 }
 
@@ -1122,7 +1125,7 @@ fn waiting_survivor(item: &impl Fn(&str) -> Result<Item, String>, survivor: &str
 }
 
 enum Verdict {
-    Draft(::bead::Draft),
+    Draft(::bead::Draft, String),
     Amend { evidence: String, survivor: String, survivor_title: String, retire: bool },
 }
 
@@ -1137,6 +1140,7 @@ fn apply_reviews(
     mut replace: impl FnMut(&str, &str) -> Result<(), String>,
     mut note: impl FnMut(&str, &str) -> Result<(), String>,
     mut supersede: impl FnMut(&str, &str) -> Result<(), String>,
+    mut record: impl FnMut(&str, &str) -> Result<(), String>,
 ) -> Option<(i32, String)> {
     let amends = ::bead::amend_notes(notes);
     let amend_of = |title: &str| amends.iter().find(|a| a.title == title.trim());
@@ -1167,7 +1171,7 @@ fn apply_reviews(
                 Err(refusal) => return Some(refusal),
             }
         } else if let Some(d) = ::bead::draft_body(notes, title) {
-            Verdict::Draft(d)
+            Verdict::Draft(d, title.clone())
         } else {
             return Some((
                 REFUSED,
@@ -1181,7 +1185,7 @@ fn apply_reviews(
     }
     for (dep, verdict) in verdicts {
         match verdict {
-            Verdict::Draft(d) => {
+            Verdict::Draft(d, title) => {
                 if let Err(e) = replace(dep, &format!("Drafted by Skuld: {request}\n\n{}\n", d.body)) {
                     return Some((CANNOT_TELL, format!("cannot tell: {request} was left WORKING; the draft could not replace the body of {dep}, which keeps waiting (run work done again): {e}")));
                 }
@@ -1189,6 +1193,10 @@ fn apply_reviews(
                     if let Err(e) = note(dep, open) {
                         return Some((CANNOT_TELL, format!("cannot tell: {request} was left WORKING; {dep}'s body was replaced but the question could not be noted on it (run work done again): {e}")));
                     }
+                }
+                let mark = format!("{}={dep}", ::bead::draft_key(::bead::DraftMark::Filed, &title));
+                if let Err(e) = record(request, &mark) {
+                    return Some((CANNOT_TELL, format!("cannot tell: {request} was left WORKING; {dep}'s body was replaced but the draft could not be recorded on {request} (run work done again): {e}")));
                 }
                 crate::bd::record_event("spira_skuld_drafts_applied", "done");
             }
@@ -3044,7 +3052,7 @@ mod tests {
     #[test_id(t3yn5fy)]
     #[test]
     fn done_on_a_review_refuses_with_the_exit_when_no_draft_matches() {
-        let (code, out) = super::apply_reviews("sp-r1", None, &deps(), "### Draft: Other\n\nbody\n", no_item, |_, _| panic!("no amend"), |_, _| panic!("no note"), no_supersede).unwrap();
+        let (code, out) = super::apply_reviews("sp-r1", None, &deps(), "### Draft: Other\n\nbody\n", no_item, |_, _| panic!("no amend"), |_, _| panic!("no note"), no_supersede, |_, _| panic!("no record")).unwrap();
         assert_eq!(code, super::REFUSED);
         assert!(out.contains("### Draft: Fix x") && out.contains("### Amend <survivor-id>: Fix x") && out.contains("work note -"), "{out}");
     }
@@ -3054,6 +3062,7 @@ mod tests {
     fn done_on_a_review_amends_the_dependent_with_the_draft_and_notes_its_open_line() {
         let amended = std::cell::RefCell::new(Vec::new());
         let noted = std::cell::RefCell::new(Vec::new());
+        let recorded = std::cell::RefCell::new(Vec::new());
         let notes = "### Draft: Fix x\n\n## Build\nbetter\nOpen: which?; default: a\n";
         let out = super::apply_reviews(
             "sp-r1",
@@ -3070,16 +3079,46 @@ mod tests {
                 Ok(())
             },
             no_supersede,
+            |id, kv| {
+                recorded.borrow_mut().push((id.to_string(), kv.to_string()));
+                Ok(())
+            },
         );
         assert!(out.is_none());
+        let key = format!("{}=sp-f1", ::bead::draft_key(::bead::DraftMark::Filed, "Fix x"));
+        assert_eq!(*recorded.borrow(), vec![("sp-r1".to_string(), key)]);
         assert_eq!(*amended.borrow(), vec![("sp-f1".to_string(), "Drafted by Skuld: sp-r1\n\n## Build\nbetter\n".to_string())]);
         assert_eq!(*noted.borrow(), vec![("sp-f1".to_string(), "Open: which?; default: a".to_string())]);
+    }
+
+    #[test_id(tb2g1xm)]
+    #[test]
+    fn done_on_a_review_whose_record_fails_leaves_the_request_working_with_the_body_replaced() {
+        let replaced = std::cell::RefCell::new(Vec::new());
+        let (code, out) = super::apply_reviews(
+            "sp-r1",
+            None,
+            &deps(),
+            "### Draft: Fix x\n\nb\n",
+            no_item,
+            |id, b| {
+                replaced.borrow_mut().push((id.to_string(), b.to_string()));
+                Ok(())
+            },
+            |_, _| Ok(()),
+            no_supersede,
+            |_, _| Err("busy".into()),
+        )
+        .unwrap();
+        assert_eq!(code, super::CANNOT_TELL);
+        assert!(out.contains("WORKING") && out.contains("busy"), "{out}");
+        assert_eq!(*replaced.borrow(), vec![("sp-f1".to_string(), "Drafted by Skuld: sp-r1\n\nb\n".to_string())]);
     }
 
     #[test_id(tv5jvx6)]
     #[test]
     fn done_on_a_review_whose_amend_fails_leaves_the_request_working() {
-        let (code, out) = super::apply_reviews("sp-r1", None, &deps(), "### Draft: Fix x\n\nb\n", no_item, |_, _| Err("no".into()), |_, _| Ok(()), no_supersede).unwrap();
+        let (code, out) = super::apply_reviews("sp-r1", None, &deps(), "### Draft: Fix x\n\nb\n", no_item, |_, _| Err("no".into()), |_, _| Ok(()), no_supersede, |_, _| panic!("no record")).unwrap();
         assert_eq!(code, super::CANNOT_TELL);
         assert!(out.contains("WORKING"), "{out}");
     }
@@ -3123,6 +3162,7 @@ mod tests {
                 log("supersede", dep, survivor);
                 supersede.clone()
             },
+            |_, _| panic!("an amendment records no draft"),
         );
         (out, effects.into_inner())
     }
@@ -3176,7 +3216,7 @@ mod tests {
     #[test]
     fn a_repeat_after_the_filers_note_failed_tells_the_filer_even_when_the_survivor_has_moved_on() {
         let filed = ("builder".to_string(), "sp-b0".to_string());
-        let (code, out) = super::apply_reviews("sp-r1", Some(&filed), &deps(), AMEND, plane(bead::BeadState::Ready, "spira"), |_, _| panic!("no replace"), |id, _| if id == "sp-b0" { Err("no".into()) } else { Ok(()) }, |_, _| Ok(())).unwrap();
+        let (code, out) = super::apply_reviews("sp-r1", Some(&filed), &deps(), AMEND, plane(bead::BeadState::Ready, "spira"), |_, _| panic!("no replace"), |id, _| if id == "sp-b0" { Err("no".into()) } else { Ok(()) }, |_, _| Ok(()), |_, _| panic!("no record")).unwrap();
         assert_eq!(code, super::CANNOT_TELL);
         assert!(out.contains("sp-b0 was not told") && out.contains("run work done again"), "{out}");
         let (out, effects) = amend_review(ended(bead::BeadState::Superseded, Some("sp-x"), bead::BeadState::Working), Ok(()));
@@ -3226,7 +3266,7 @@ mod tests {
     #[test_id(tfzotau)]
     #[test]
     fn an_amendment_naming_the_followup_it_would_retire_is_refused() {
-        let (code, out) = super::apply_reviews("sp-r1", None, &deps(), "### Amend sp-f1: Fix x\n\ne\n", no_item, |_, _| panic!("no replace"), |_, _| panic!("no note"), no_supersede).unwrap();
+        let (code, out) = super::apply_reviews("sp-r1", None, &deps(), "### Amend sp-f1: Fix x\n\ne\n", no_item, |_, _| panic!("no replace"), |_, _| panic!("no note"), no_supersede, |_, _| panic!("no record")).unwrap();
         assert_eq!(code, super::REFUSED, "{out}");
     }
 
