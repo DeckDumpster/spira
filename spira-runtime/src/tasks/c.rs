@@ -158,6 +158,7 @@ pub static TASKS: &[Task] = &[
             (sweep_archive::OBSERVE, |_, _, _| sweep_archive::observe(&archive_paths()?)),
             (sweep_archive::STORE, |_, _, s| sweep_archive::store(&archive_paths()?, &runtime::ports::SysProc, &s.input)),
             (sweep_archive::INDEX, |_, _, _| sweep_archive::archive::index(&archive_paths()?)),
+            (sweep_archive::RECLAIM, |_, _, s| sweep_archive::reclaim(&archive_paths()?, &s.input)),
         ],
         keys: &[sweep_archive::KEYS],
         build: build::<SweepArchive>,

@@ -17,7 +17,7 @@ fn src(rel: &str, size: u64, mtime: u64) -> Source {
 fn matching() -> Snapshot {
     let sources = vec![src("p/a.jsonl", 10, 1), src("p/b.jsonl", 20, 2), src("q/c.jsonl", 30, 3)];
     let index = sources.iter().map(|s| (s.rel.clone(), Row { bytes: s.size, mtime: s.mtime, body_exists: true })).collect::<BTreeMap<_, _>>();
-    Snapshot { sources, index, projects_dir_exists: true, projects_dir_configured: false }
+    Snapshot { sources, index, projects_dir_exists: true, projects_dir_configured: false, ..Snapshot::default() }
 }
 
 fn json(s: &Snapshot) -> String {
@@ -81,7 +81,7 @@ fn t5_the_fast_path_stores_new_changed_and_bodiless_rels_and_keeps_vanished_rows
 fn t7_one_pass_stores_at_most_a_bounded_batch_so_the_carry_fits_one_journal_record() {
     let h = t::handler::<H>(SET);
     let sources: Vec<Source> = (0..5000).map(|i| src(&format!("-home-ryan-spira-run-worktree-sp-{i:06}/{i:036}.jsonl"), 10, 1)).collect();
-    let snap = Snapshot { sources, index: BTreeMap::new(), projects_dir_exists: true, projects_dir_configured: false };
+    let snap = Snapshot { sources, index: BTreeMap::new(), projects_dir_exists: true, projects_dir_configured: false, ..Snapshot::default() };
     let (carry, acts) = task::decide(&h.cfg, &Carry::default(), &Input::Observed(snap), TICK).unwrap();
     assert_eq!(acts.len(), 1);
     assert_eq!(carry.rels.len() + carry.queue.len(), task::PASS_MAX, "one pass stores at most PASS_MAX transcripts; the next pass takes the rest");
@@ -94,7 +94,7 @@ fn t7_one_pass_stores_at_most_a_bounded_batch_so_the_carry_fits_one_journal_reco
 fn t8_a_pass_of_long_transcript_paths_is_bounded_by_the_carry_bytes_not_by_the_count() {
     let h = t::handler::<H>(SET);
     let sources: Vec<Source> = (0..5000).map(|i| src(&format!("-home-ryan-spira-brain/{i:036}/subagents/agent-{}{i:06}.jsonl", "a".repeat(300)), 10, 1)).collect();
-    let snap = Snapshot { sources, index: BTreeMap::new(), projects_dir_exists: true, projects_dir_configured: false };
+    let snap = Snapshot { sources, index: BTreeMap::new(), projects_dir_exists: true, projects_dir_configured: false, ..Snapshot::default() };
     let (carry, acts) = task::decide(&h.cfg, &Carry::default(), &Input::Observed(snap), TICK).unwrap();
     assert_eq!(acts.len(), 1, "a pass stores something");
     assert!(carry.rels.len() + carry.queue.len() > 1 && carry.rels.len() + carry.queue.len() < task::PASS_MAX);
@@ -107,7 +107,7 @@ fn t8_a_pass_of_long_transcript_paths_is_bounded_by_the_carry_bytes_not_by_the_c
 fn t9_a_pass_of_200_changed_rels_never_has_more_than_one_store_in_flight() {
     let h = t::handler::<H>(SET);
     let sources: Vec<Source> = (0..task::PASS_MAX).map(|i| src(&format!("p/{i:04}.jsonl"), 10, 1)).collect();
-    let snap = Snapshot { sources, index: BTreeMap::new(), projects_dir_exists: true, projects_dir_configured: false };
+    let snap = Snapshot { sources, index: BTreeMap::new(), projects_dir_exists: true, projects_dir_configured: false, ..Snapshot::default() };
     let (mut carry, acts) = task::decide(&h.cfg, &Carry::default(), &Input::Observed(snap), TICK).unwrap();
     let mut issued = 0;
     let mut pending: Vec<String> = acts.iter().map(|a| serde_json::from_str::<task::Store>(&a.input).unwrap().rel).collect();
@@ -136,13 +136,121 @@ fn t10_the_index_waits_for_the_queued_stores_not_just_the_one_in_flight() {
     assert_eq!(names(&acts), vec![task::STORE], "the next store, not the index");
 }
 
+const RUN_WT: &str = "-home-ryan-spira-run-worktree-";
+const NOW: u64 = 2_000_000;
+const WINDOW_SET: &[(&str, &str)] = &[(task::CADENCE_KEY, "1200"), (task::WINDOW_KEY, "5")];
+const OLD: u64 = NOW - 6 * 3600;
+
+fn wt_dir(key: &str, name: &str, newest: u64) -> task::WorktreeDir {
+    task::WorktreeDir { key: key.into(), name: name.into(), newest }
+}
+
+/// Each `(key, name)` directory holds one transcript, archived and older than the window; `sp-live` is live.
+fn retired_world(dirs: &[(&str, &str)]) -> Snapshot {
+    let mut snap = Snapshot { projects_dir_exists: true, now: NOW, live: vec![format!("{RUN_WT}sp-live")], prefix: RUN_WT.into(), ..Snapshot::default() };
+    for (key, name) in dirs {
+        let s = src(&format!("{key}/s.jsonl"), 10, OLD);
+        snap.index.insert(s.rel.clone(), Row { bytes: 10, mtime: OLD, body_exists: true });
+        snap.sources.push(s);
+        snap.dirs.push(wt_dir(key, name, OLD));
+    }
+    snap
+}
+
+fn reclaimed(snap: Snapshot) -> Vec<String> {
+    let h = t::handler::<H>(WINDOW_SET);
+    let (_, acts) = task::decide(&h.cfg, &Carry::default(), &Input::Observed(snap), TICK).unwrap();
+    let named: Vec<&spira_runtime::tasks::b::kit::Act> = acts.iter().filter(|a| a.name == task::RECLAIM).collect();
+    assert!(named.len() <= 1, "at most one reclaim act");
+    named.first().map(|a| serde_json::from_str::<task::Reclaim>(&a.input).unwrap().keys).unwrap_or_default()
+}
+
+#[test_id(tagfaob)]
+#[test]
+fn a_retired_worktrees_dir_with_every_transcript_archived_is_reclaimed_in_each_root() {
+    let default = format!("{RUN_WT}sp-gone");
+    let extra_key = format!("claude-config/builder/{RUN_WT}sp-gone2");
+    let snap = retired_world(&[(&default, &default), (&extra_key, &format!("{RUN_WT}sp-gone2"))]);
+    assert_eq!(reclaimed(snap), [default, extra_key]);
+}
+
+#[test_id(tqcb4s4)]
+#[test]
+fn a_dir_with_one_transcript_unarchived_or_changed_is_not_reclaimed_until_stored() {
+    let name = format!("{RUN_WT}sp-gone");
+    let rel = format!("{name}/s.jsonl");
+    type Change = fn(&mut Snapshot, &str);
+    let cases: [(&str, Change); 4] = [
+        ("no row", |s, rel| {
+            s.index.remove(rel);
+        }),
+        ("different bytes", |s, rel| s.index.get_mut(rel).unwrap().bytes = 11),
+        ("different mtime", |s, rel| s.index.get_mut(rel).unwrap().mtime = OLD - 1),
+        ("no body", |s, rel| s.index.get_mut(rel).unwrap().body_exists = false),
+    ];
+    for (why, change) in cases {
+        let mut snap = retired_world(&[(&name, &name)]);
+        change(&mut snap, &rel);
+        assert!(reclaimed(snap.clone()).is_empty(), "{why}");
+        let h = t::handler::<H>(WINDOW_SET);
+        let (c, acts) = task::decide(&h.cfg, &Carry::default(), &Input::Observed(snap), TICK).unwrap();
+        assert_eq!(names(&acts), [task::STORE], "{why}");
+        let (c, _) = task::decide(&h.cfg, &c, &Input::Outcome { effect: task::STORE.into(), ok: true, body: rel.clone() }, TICK).unwrap();
+        let (_, _) = task::decide(&h.cfg, &c, &Input::Outcome { effect: task::INDEX.into(), ok: true, body: String::new() }, TICK).unwrap();
+        assert_eq!(reclaimed(retired_world(&[(&name, &name)])), std::slice::from_ref(&name), "{why}: once the rows match");
+    }
+}
+
+#[test_id(tctj9hz)]
+#[test]
+fn a_non_worktree_or_live_worktree_dir_is_never_reclaimed() {
+    let live = format!("{RUN_WT}sp-live");
+    let kept = [
+        "-home-ryan".to_string(),
+        "-home-ryan-spira-run-archivist-cwd".to_string(),
+        RUN_WT.trim_end_matches('-').to_string(),
+        live.clone(),
+        format!("{live}-spira-runtime"),
+        format!("{live}-1"),
+    ];
+    let pairs: Vec<(&str, &str)> = kept.iter().map(|k| (k.as_str(), k.as_str())).collect();
+    assert!(reclaimed(retired_world(&pairs)).is_empty());
+    let mut unreadable = retired_world(&[(&format!("{RUN_WT}sp-gone"), &format!("{RUN_WT}sp-gone"))]);
+    unreadable.prefix = String::new();
+    assert!(reclaimed(unreadable).is_empty(), "an unreadable worktree root reclaims nothing");
+}
+
+#[test_id(tu16py8)]
+#[test]
+fn a_dir_touched_inside_the_token_window_is_not_reclaimed() {
+    let name = format!("{RUN_WT}sp-gone");
+    let mut snap = retired_world(&[(&name, &name)]);
+    snap.dirs[0].newest = NOW - 4 * 3600;
+    assert!(reclaimed(snap).is_empty());
+    let h = t::handler::<H>(&[(task::CADENCE_KEY, "1200"), (task::WINDOW_KEY, "soon")]);
+    assert!(task::decide(&h.cfg, &Carry::default(), &Input::Observed(retired_world(&[(&name, &name)])), TICK).is_err(), "an unparseable window is an error, not a default");
+}
+
+#[test_id(trr0sd2)]
+#[test]
+fn one_pass_reclaims_at_most_reclaim_pass_max_dirs_and_does_not_re_pass_at_once() {
+    let names: Vec<String> = (0..250).map(|i| format!("{RUN_WT}sp-gone{i:04}")).collect();
+    let pairs: Vec<(&str, &str)> = names.iter().map(|k| (k.as_str(), k.as_str())).collect();
+    assert_eq!(reclaimed(retired_world(&pairs)).len(), task::RECLAIM_PASS_MAX);
+    let h = t::handler::<H>(WINDOW_SET);
+    let (c, _) = task::decide(&h.cfg, &Carry::default(), &Input::Observed(retired_world(&pairs)), TICK).unwrap();
+    let (c, acts) = task::decide(&h.cfg, &c, &Input::Outcome { effect: task::RECLAIM.into(), ok: true, body: String::new() }, TICK).unwrap();
+    assert!(acts.is_empty());
+    assert!(!c.more);
+}
+
 use runtime::taskrig::TaskRig;
 use spira_runtime::tasks::a::kit;
 use spira_runtime::tasks::b::kit::FIRE;
 
 /// The first pass stores one transcript but the index rewrite fails; the next world has a second transcript whose store fails.
 fn index_stale_after_a_failed_rewrite() -> TaskRig {
-    let first = Snapshot { sources: vec![src("p/a.jsonl", 10, 1)], index: BTreeMap::new(), projects_dir_exists: true, projects_dir_configured: false };
+    let first = Snapshot { sources: vec![src("p/a.jsonl", 10, 1)], index: BTreeMap::new(), projects_dir_exists: true, projects_dir_configured: false, ..Snapshot::default() };
     let mut second = first.clone();
     second.sources.push(src("p/b.jsonl", 20, 2));
     second.index.insert("p/a.jsonl".into(), Row { bytes: 10, mtime: 1, body_exists: true });
@@ -203,6 +311,7 @@ mod extra_roots {
             match k {
                 "SPIRA_ARCHIVE" => Ok(tmp.join("archive").display().to_string()),
                 "SPIRA_TOKEN_PROJECTS" => Ok(tmp.join("projects").display().to_string()),
+                "SPIRA_RUN" => Ok(tmp.join("run").display().to_string()),
                 other => Err(other.into()),
             }
         };
