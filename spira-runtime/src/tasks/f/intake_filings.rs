@@ -545,7 +545,7 @@ mod tests {
     fn a_failed_ack_is_asked_for_again_a_cadence_after_it_failed_and_no_sooner() {
         let mut rig = periodless(Ok(r#"{"key":"h/c","id":"sp-new"}"#.into()), Err("ssh down".into()));
         assert_eq!(crate::tasks::f::asked(&rig, ACK), 0, "the apply answered, the ack waits for the next look");
-        rig.deliver(runtime::event::STORE_STREAM, runtime::event::StoreChanged { rev: 1, keys: vec!["lifecycle/sp-x".into()], reload: false }.kind()).unwrap();
+        rig.deliver(runtime::event::STORE_STREAM, runtime::event::StoreChanged { rev: 1, keys: vec!["lifecycle/sp-x".into()], reload: false, ..Default::default() }.kind()).unwrap();
         rig.advance(1000).unwrap();
         assert_eq!(crate::tasks::f::asked(&rig, ACK), 1);
         rig.advance(999).unwrap();

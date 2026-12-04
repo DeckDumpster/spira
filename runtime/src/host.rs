@@ -759,7 +759,7 @@ mod store_changed_tests {
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let engine = Engine::open(journal.clone(), Arc::new(clock.clone()), vec![Registration::new("watcher", Watcher(seen.clone()))], 1).unwrap();
         let changes = Arc::new(ScriptedChanges::default());
-        let entry = |rev| StoreChanged { rev, keys: vec![format!("lifecycle/sp-{rev}")], reload: false };
+        let entry = |rev| StoreChanged { rev, keys: vec![format!("lifecycle/sp-{rev}")], reload: false, ..Default::default() };
         let script = vec![(1_000, entry(5)), (2_000, entry(7))];
         let mut sources = Sources::default();
         sources.register(Box::new(ScriptedStoreChanges::new(Arc::new(clock.clone()), changes.clone(), script).swallowing(1))).unwrap();

@@ -74,7 +74,7 @@ fn tick_on_row_landed(row: &str, settled: &str, landed: bool) -> (Vec<String>, V
     let mut d = VirtualDriver::new(engine, clock, runner.clone());
     for pass in 0..3u64 {
         d.run_until(NOW + 60_000 * (pass + 1)).unwrap();
-        let moved = runtime::event::StoreChanged { rev: 10 + pass, keys: vec!["lifecycle/sp-ypesca".into()], reload: false };
+        let moved = runtime::event::StoreChanged { rev: 10 + pass, keys: vec!["lifecycle/sp-ypesca".into()], reload: false, ..Default::default() };
         d.submit(runtime::host::Submit::new(&format!("moved/{pass}"), runtime::event::STORE_STREAM, moved.kind())).unwrap();
     }
     d.run_until(NOW + 180_000).unwrap();

@@ -193,7 +193,7 @@ mod tests {
                 causes += 1;
             };
             for (rev, prefix) in (1..).zip(t.reads.prefixes()) {
-                wake(&mut rig, format!("a change under {prefix}"), &mut |r| r.deliver(STORE_STREAM, StoreChanged { rev, keys: vec![format!("{prefix}sp-x")], reload: false }.kind()).unwrap());
+                wake(&mut rig, format!("a change under {prefix}"), &mut |r| r.deliver(STORE_STREAM, StoreChanged { rev, keys: vec![format!("{prefix}sp-x")], reload: false, ..Default::default() }.kind()).unwrap());
             }
             for file in (t.files)(&s) {
                 wake(&mut rig, format!("a change to {}", file.display()), &mut |r| r.deliver_files(&[&file.to_string_lossy()]).unwrap());

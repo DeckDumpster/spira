@@ -135,7 +135,7 @@ impl World {
             if !keys.is_empty() {
                 self.rev += 1;
                 self.changes.set(self.rev);
-                self.d.submit(StoreChanged { rev: self.rev, keys, reload: false }.submit()).unwrap();
+                self.d.submit(StoreChanged { rev: self.rev, keys, reload: false, ..Default::default() }.submit()).unwrap();
             }
             if let Some(every) = self.units_every_ms.filter(|_| self.clock.now_ms() >= self.next_unit_at) {
                 self.next_unit_at = self.clock.now_ms() + every;
@@ -222,7 +222,7 @@ fn a_work_request_change_in_an_idle_hour_wakes_broker_exec_exactly_once() {
     w.run_for(HOUR_MS / 2);
     w.asked.take();
 
-    let change = StoreChanged { rev: 2, keys: vec!["work-requests/wr-1".into()], reload: false };
+    let change = StoreChanged { rev: 2, keys: vec!["work-requests/wr-1".into()], reload: false, ..Default::default() };
     w.d.submit(change.submit()).unwrap();
     w.run_for(HOUR_MS / 2);
 
@@ -289,7 +289,7 @@ fn an_outside_lifecycle_change_after_an_idle_hour_runs_each_row_declaring_lifecy
     }
     changed.rev += 1;
     changed.changes.set(changed.rev);
-    changed.d.submit(StoreChanged { rev: changed.rev, keys: vec!["lifecycle/sp-outside".into()], reload: false }.submit()).unwrap();
+    changed.d.submit(StoreChanged { rev: changed.rev, keys: vec!["lifecycle/sp-outside".into()], reload: false, ..Default::default() }.submit()).unwrap();
     for w in [&mut changed, &mut control] {
         w.run_feeding_the_store(HOUR_MS);
     }

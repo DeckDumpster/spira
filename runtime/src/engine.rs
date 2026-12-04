@@ -433,6 +433,8 @@ pub struct Engine {
     sweep_run: BTreeMap<EventId, EventId>,
     /// The highest `StoreChanged.rev` dispatched: what the source is known to have said.
     heard_rev: Option<u64>,
+    /// The newest revision the source applied whose announcement never arrived, learned from the `after` of the next one.
+    lost_rev: Option<u64>,
     sweep_counted: BTreeSet<EventId>,
     /// What began each run, for the events whose wake is remembered.
     causes: BTreeMap<EventId, RunCause>,
@@ -619,6 +621,7 @@ impl Engine {
             sweep: None,
             sweep_run: BTreeMap::new(),
             heard_rev: None,
+            lost_rev: None,
             sweep_counted: BTreeSet::new(),
         };
         let boot = retry.read(e.clock.as_ref(), || e.journal.boot())?;
@@ -1342,7 +1345,7 @@ impl Engine {
             t.sweep_found += 1;
             t.sweep_found
         };
-        let lost = from.is_some() && self.heard_rev.is_none_or(|h| h < rev);
+        let lost = from.is_some() && (self.heard_rev.is_none_or(|h| h < rev) || from.zip(self.lost_rev).is_some_and(|(f, l)| f < l));
         let (reads, changed): (Vec<String>, Vec<String>) = self.ticking.get(handler).map(|t| (t.wake.reads.iter().map(|r| r.to_string()).collect(), t.sweep_heard.union(&t.heard).cloned().collect())).unwrap_or_default();
         let wide = self.unit("wake.sweep_found", Some(ev));
         wide.set("task", handler);
@@ -1382,6 +1385,9 @@ impl Engine {
             return;
         }
         let Some(change) = StoreChanged::parse(&ev.kind.body) else { return };
+        if let Some(after) = change.after.filter(|a| self.heard_rev.is_none_or(|h| h < *a)) {
+            self.lost_rev = self.lost_rev.max(Some(after));
+        }
         self.heard_rev = self.heard_rev.max(Some(change.rev));
         let now = self.clock.now_ms();
         let mut settled = vec![];
@@ -1530,7 +1536,8 @@ impl Engine {
         for name in names {
             self.report_sweep_found(&name);
             let t = &self.ticking[&name];
-            let moved = unheard && rev != t.last_rev;
+            let lost = self.lost_rev.is_some_and(|l| t.last_rev.is_none_or(|r| r < l));
+            let moved = (unheard && rev != t.last_rev) || lost;
             let carried = self.pending.values().any(|p| p.task == name);
             if !woken.contains(&name) && t.wake.period_ms.is_none() && t.stream.is_some() && t.signal_at.is_none() && t.due_at.is_none() && moved && t.sweepable() && !carried && now >= t.last_tick_at.saturating_add(t.wake.min_gap_ms) {
                 let moved_prefix = t.heard.iter().find(|h| t.wake.reads.iter().any(|p| h.starts_with(*p) || p.starts_with(h.as_str()))).cloned().unwrap_or_default();
@@ -2608,7 +2615,11 @@ mod tests {
     }
 
     fn changed_at(e: &mut Engine, id: &str, rev: u64, keys: &[&str], reload: bool) {
-        let c = StoreChanged { rev, keys: keys.iter().map(|k| k.to_string()).collect(), reload };
+        changed_after(e, id, rev, None, keys, reload);
+    }
+
+    fn changed_after(e: &mut Engine, id: &str, rev: u64, after: Option<u64>, keys: &[&str], reload: bool) {
+        let c = StoreChanged { rev, keys: keys.iter().map(|k| k.to_string()).collect(), reload, after };
         e.submit(id, STORE_STREAM, c.kind()).unwrap();
     }
 
@@ -3187,6 +3198,42 @@ mod tests {
         clock.advance(60_000);
         e.run_until_idle().unwrap();
         assert_eq!((runs(&e, "a"), runs(&e, "b")), (before.0 + 1, before.1 + 1), "rev 3 was never announced: each row that reads the store is swept once");
+    }
+
+    #[test_id(t6h67iv)]
+    #[test]
+    fn a_lost_revision_is_swept_though_a_later_one_was_announced_for_other_rows() {
+        let (clock, changes) = quiet();
+        let mut e = started(vec![woken("a", &["a/"], false, 0, &[], false), woken("b", &["b/"], false, 0, &[], false)], &clock, &changes);
+        let boot = (wake_runs(&e, "a", "sweep"), wake_runs(&e, "b", "sweep"));
+        changes.set(2);
+        changes.set(3);
+        changed_after(&mut e, "c3", 3, Some(2), &["b/x"], false);
+        e.run_until_idle().unwrap();
+        clock.advance(60_000);
+        e.run_until_idle().unwrap();
+        clock.advance(60_000);
+        e.run_until_idle().unwrap();
+        assert_eq!((wake_runs(&e, "a", "sweep") - boot.0, wake_runs(&e, "b", "sweep") - boot.1, wake_runs(&e, "b", "signal")), (1, 0, 1));
+    }
+
+    #[test_id(tgsebew)]
+    #[test]
+    fn revisions_the_store_skipped_between_announcements_are_not_swept() {
+        let (clock, changes) = quiet();
+        let mut e = started(vec![woken("a", &["a/"], false, 0, &[], false), woken("b", &["b/"], false, 0, &[], false)], &clock, &changes);
+        let boot = (wake_runs(&e, "a", "sweep"), wake_runs(&e, "b", "sweep"));
+        changes.set(2);
+        changed_after(&mut e, "c2", 2, None, &["b/x"], false);
+        e.run_until_idle().unwrap();
+        changes.set(7);
+        changed_after(&mut e, "c7", 7, Some(2), &["b/y"], false);
+        e.run_until_idle().unwrap();
+        for _ in 0..2 {
+            clock.advance(60_000);
+            e.run_until_idle().unwrap();
+        }
+        assert_eq!((wake_runs(&e, "a", "sweep"), wake_runs(&e, "b", "sweep")), boot);
     }
 
     #[test_id(thoxpxz)]

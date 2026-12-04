@@ -1037,7 +1037,7 @@ mod tests {
                 r.advance(600_000).unwrap();
                 let before = asked(&r, row.effects[0]);
                 match kind {
-                    0 => r.deliver(runtime::event::STORE_STREAM, runtime::event::StoreChanged { rev: 5, keys: vec![cause.clone()], reload: false }.kind()).unwrap(),
+                    0 => r.deliver(runtime::event::STORE_STREAM, runtime::event::StoreChanged { rev: 5, keys: vec![cause.clone()], reload: false, ..Default::default() }.kind()).unwrap(),
                     1 => r.deliver_files(&[&cause]).unwrap(),
                     _ => r.deliver(runtime::sources::UNITS_STREAM, ended(&cause)).unwrap(),
                 }

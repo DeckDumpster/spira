@@ -438,7 +438,7 @@ mod tests {
             for (n, prefix) in row.reads.prefixes().iter().enumerate() {
                 let key = format!("{prefix}probe");
                 expect_one(&mut rig, format!("a change under {prefix}"), &|rig| {
-                    let c = StoreChanged { rev: 10 + n as u64, keys: vec![key.clone()], reload: false };
+                    let c = StoreChanged { rev: 10 + n as u64, keys: vec![key.clone()], reload: false, ..Default::default() };
                     rig.changes.set(c.rev);
                     rig.cause(&format!("c/{}/{n}", row.name), STORE_STREAM, c.kind());
                 });

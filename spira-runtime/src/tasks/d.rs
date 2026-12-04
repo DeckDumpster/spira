@@ -134,7 +134,7 @@ mod tests {
             };
             for (n, prefix) in prefixes.iter().enumerate() {
                 causes += 1;
-                let change = StoreChanged { rev: 2 + n as u64, keys: vec![format!("{prefix}k")], reload: false };
+                let change = StoreChanged { rev: 2 + n as u64, keys: vec![format!("{prefix}k")], reload: false, ..Default::default() };
                 assert_eq!(wake(&|r| r.deliver(STORE_STREAM, change.kind()).unwrap()), 1, "{}: a change under {prefix}", t.name);
             }
             for file in &files {

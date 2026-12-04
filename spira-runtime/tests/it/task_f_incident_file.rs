@@ -70,7 +70,7 @@ impl Rig {
     fn changed(&mut self, id: &str, key: &str) {
         let rev = 2;
         self.changes.set(rev);
-        self.engine.submit(id, STORE_STREAM, StoreChanged { rev, keys: vec![key.into()], reload: false }.kind()).unwrap();
+        self.engine.submit(id, STORE_STREAM, StoreChanged { rev, keys: vec![key.into()], reload: false, ..Default::default() }.kind()).unwrap();
     }
 
     fn runs_asked(&self) -> usize {
@@ -106,7 +106,7 @@ fn a_change_under_incidents_makes_one_tick_and_any_other_none() {
     let idle = Snapshot::default();
     let mut rig = Rig::booted(idle.clone());
     rig.clock.advance(5_000);
-    rig.engine.submit("other", STORE_STREAM, StoreChanged { rev: 1, keys: vec!["lifecycle/sp-a".into()], reload: false }.kind()).unwrap();
+    rig.engine.submit("other", STORE_STREAM, StoreChanged { rev: 1, keys: vec!["lifecycle/sp-a".into()], reload: false, ..Default::default() }.kind()).unwrap();
     assert_eq!(rig.settle(&idle), 0);
     rig.changed("raised", "incidents/incident:a");
     assert_eq!(rig.settle(&idle), 1);

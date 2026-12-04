@@ -1002,7 +1002,7 @@ mod tests {
         rig.advance((t.cadence_ms)(&s) + MINUTE_MS).unwrap();
         let count = |rig: &runtime::taskrig::TaskRig| rig.requested().iter().filter(|q| q.name == observe).count();
         let before = count(&rig);
-        rig.deliver(runtime::event::STORE_STREAM, runtime::StoreChanged { rev: 10, keys: vec![key.into()], reload: false }.kind()).unwrap();
+        rig.deliver(runtime::event::STORE_STREAM, runtime::StoreChanged { rev: 10, keys: vec![key.into()], reload: false, ..Default::default() }.kind()).unwrap();
         rig.advance(MINUTE_MS).unwrap();
         count(&rig) > before
     }
@@ -1305,7 +1305,7 @@ mod tests {
         answer_idle(&mut e, &mut asked);
         let mut causes: Vec<(String, runtime::EventKind, &str)> = vec![];
         for (i, prefix) in wake.reads.iter().enumerate() {
-            let change = runtime::StoreChanged { rev: 10 + i as u64, keys: vec![format!("{prefix}x")], reload: false };
+            let change = runtime::StoreChanged { rev: 10 + i as u64, keys: vec![format!("{prefix}x")], reload: false, ..Default::default() };
             causes.push((format!("store {prefix}"), change.kind(), runtime::event::STORE_STREAM));
         }
         for (i, file) in wake.files.iter().enumerate() {
@@ -1445,7 +1445,7 @@ mod tests {
             let (mut e, clock, _) = readiness_rig();
             answer(&mut e, readiness_dependents::LOOK, runtime::Outcome::Succeeded(r#"{"through":5,"keys":[]}"#.into()));
             clock.advance(10_000);
-            let c = StoreChanged { rev: 2, keys: vec!["lifecycle/sp-a".into()], reload: false };
+            let c = StoreChanged { rev: 2, keys: vec!["lifecycle/sp-a".into()], reload: false, ..Default::default() };
             e.submit("c1", STORE_STREAM, c.kind()).unwrap();
             e.run_until_idle().unwrap();
             answer(&mut e, readiness_dependents::LOOK, runtime::Outcome::Succeeded(format!(r#"{{"through":{through},"keys":{keys}}}"#)));
@@ -1469,7 +1469,7 @@ mod tests {
         answer(&mut e, readiness_dependents::LOOK, runtime::Outcome::Succeeded(r#"{"through":41,"keys":[]}"#.into()));
         assert_eq!(asked(&e, readiness_dependents::LOOK), 0);
         clock.advance(10_000);
-        let c = StoreChanged { rev: 2, keys: vec!["lifecycle/sp-a".into()], reload: false };
+        let c = StoreChanged { rev: 2, keys: vec!["lifecycle/sp-a".into()], reload: false, ..Default::default() };
         e.submit("c1", STORE_STREAM, c.kind()).unwrap();
         e.run_until_idle().unwrap();
         assert_eq!(asked(&e, readiness_dependents::LOOK), 1);
@@ -1484,14 +1484,14 @@ mod tests {
         answer(&mut e, readiness_dependents::LOOK, runtime::Outcome::Succeeded(r#"{"through":1,"keys":[]}"#.into()));
         clock.advance(56_000);
         changes.set(2);
-        let c = StoreChanged { rev: 2, keys: vec!["lifecycle/sp-a".into()], reload: false };
+        let c = StoreChanged { rev: 2, keys: vec!["lifecycle/sp-a".into()], reload: false, ..Default::default() };
         e.submit("c1", STORE_STREAM, c.kind()).unwrap();
         e.run_until_idle().unwrap();
         answer(&mut e, readiness_dependents::LOOK, runtime::Outcome::Succeeded(r#"{"through":2,"keys":["sp-a"]}"#.into()));
         answer(&mut e, readiness_dependents::RUN, runtime::Outcome::Succeeded(String::new()));
         clock.advance(1_000);
         changes.set(3);
-        let c = StoreChanged { rev: 3, keys: vec!["lifecycle/sp-a".into()], reload: false };
+        let c = StoreChanged { rev: 3, keys: vec!["lifecycle/sp-a".into()], reload: false, ..Default::default() };
         e.submit("c2", STORE_STREAM, c.kind()).unwrap();
         e.run_until_idle().unwrap();
         clock.advance(4_000);
@@ -1500,7 +1500,7 @@ mod tests {
         answer(&mut e, readiness_dependents::LOOK, runtime::Outcome::Succeeded(r#"{"through":3,"keys":[]}"#.into()));
         for rev in [4, 5] {
             changes.set(rev);
-            let c = StoreChanged { rev, keys: vec!["readiness/sp-a".into()], reload: false };
+            let c = StoreChanged { rev, keys: vec!["readiness/sp-a".into()], reload: false, ..Default::default() };
             e.submit(&format!("r{rev}"), STORE_STREAM, c.kind()).unwrap();
             e.run_until_idle().unwrap();
         }

@@ -320,7 +320,7 @@ mod tests {
             for (rev, prefix) in (1..).zip(t.reads.prefixes()) {
                 rig.advance(gap).unwrap();
                 let before = observes(t, &rig);
-                rig.deliver(STORE_STREAM, StoreChanged { rev, keys: vec![format!("{prefix}sp-x")], reload: false }.kind()).unwrap();
+                rig.deliver(STORE_STREAM, StoreChanged { rev, keys: vec![format!("{prefix}sp-x")], reload: false, ..Default::default() }.kind()).unwrap();
                 rig.advance(MINUTE_MS).unwrap();
                 assert_eq!(observes(t, &rig), before + 1, "{}: a change under {prefix} did not wake it once", t.name);
                 causes += 1;
