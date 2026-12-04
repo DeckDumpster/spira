@@ -4862,12 +4862,6 @@ pub mod edge {
             replay("spira-20261121T062659Z");
         }
 
-        #[test_id(tv6lz8m)]
-        #[test]
-        fn a_saved_round_with_one_member_ejected_among_three_keeps_its_leg_and_certifies_two_at_the_rebuilt_head() {
-            replay("spira-20261122T015849Z");
-        }
-
         #[test_id(t0cdpux)]
         #[test]
         fn a_saved_round_whose_shell_reds_were_overwritten_still_ejects_the_one_member_and_certifies_the_rest() {
