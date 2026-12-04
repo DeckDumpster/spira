@@ -194,10 +194,12 @@ fn a_dir_with_one_transcript_unarchived_or_changed_is_not_reclaimed_until_stored
         assert!(reclaimed(snap.clone()).is_empty(), "{why}");
         let h = t::handler::<H>(WINDOW_SET);
         let (c, acts) = task::decide(&h.cfg, &Carry::default(), &Input::Observed(snap), TICK).unwrap();
-        assert_eq!(names(&acts), [task::STORE], "{why}");
-        let (c, _) = task::decide(&h.cfg, &c, &Input::Outcome { effect: task::STORE.into(), ok: true, body: rel.clone() }, TICK).unwrap();
-        let (_, _) = task::decide(&h.cfg, &c, &Input::Outcome { effect: task::INDEX.into(), ok: true, body: String::new() }, TICK).unwrap();
-        assert_eq!(reclaimed(retired_world(&[(&name, &name)])), std::slice::from_ref(&name), "{why}: once the rows match");
+        assert_eq!(names(&acts), [task::STORE], "{why}: stored, not reclaimed, in the same pass");
+        let (c, acts) = task::decide(&h.cfg, &c, &Input::Outcome { effect: task::STORE.into(), ok: true, body: rel.clone() }, TICK).unwrap();
+        assert_eq!(names(&acts), [task::INDEX], "{why}");
+        let (c, _) = task::decide(&h.cfg, &c, &Input::Outcome { effect: task::INDEX.into(), ok: true, body: String::new() }, TICK).unwrap();
+        let (_, acts) = task::decide(&h.cfg, &c, &Input::Observed(retired_world(&[(&name, &name)])), TICK).unwrap();
+        assert_eq!(names(&acts), [task::RECLAIM], "{why}");
     }
 }
 
