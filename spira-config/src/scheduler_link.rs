@@ -28,6 +28,12 @@ pub fn call(sock: &Path, argv: &[&str]) -> Result<String, String> {
     })
 }
 
+/// `scheduler tasks`: the status header, the re-pin state, and only the rows of `names`.
+pub fn tasks(sock: &Path, names: &[&str]) -> Result<String, String> {
+    let argv: Vec<&str> = ["scheduler", "tasks"].into_iter().chain(names.iter().copied()).collect();
+    call(sock, &argv)
+}
+
 /// `call` with its read and write `deadline`.
 fn call_within(sock: &Path, argv: &[&str], deadline: Duration) -> Result<String, Fault> {
     let silent = |e: &dyn std::fmt::Display| Fault::Silent(e.to_string());
@@ -119,7 +125,7 @@ pub fn told_within(sock: Result<String, String>, key: &str, deadline: Duration) 
                 std::thread::sleep(POLL_EVERY);
             }
             let held_now = call(sock, &["scheduler", "running", key]).unwrap_or(held);
-            let waits = call(sock, &["scheduler", "status"]).ok().and_then(|d| serde_json::from_str::<serde_json::Value>(&d).ok()).and_then(|d| d["repin"]["waits"].as_str().map(str::to_string)).unwrap_or_else(|| "a turn".into());
+            let waits = tasks(sock, &[]).ok().and_then(|d| serde_json::from_str::<serde_json::Value>(&d).ok()).and_then(|d| d["repin"]["waits"].as_str().map(str::to_string)).unwrap_or_else(|| "a turn".into());
             format!("written; the scheduler still holds {held_now} for {key} and takes {wanted} at its next safe point ({waits})")
         }
         _ => format!("written; the scheduler's answer about {key} was not understood: {reply}"),
@@ -147,7 +153,7 @@ pub struct Pending {
 }
 
 impl Limit {
-    /// `running` is the reply of `scheduler running <key>`; `status` the parsed `scheduler status`.
+    /// `running` is the reply of `scheduler running <key>`; `status` the parsed `scheduler tasks` reply.
     pub fn from_parts(key: &str, file: Option<&str>, running: Result<String, String>, status: Option<&serde_json::Value>) -> Limit {
         let held = match running {
             Ok(v) => v.trim().to_string(),
@@ -177,7 +183,7 @@ impl Limit {
         };
         let sock = Path::new(sock.trim());
         let running = call(sock, &["scheduler", "running", key]);
-        let status = running.is_ok().then(|| call(sock, &["scheduler", "status"]).ok().and_then(|d| serde_json::from_str(&d).ok())).flatten();
+        let status = running.is_ok().then(|| tasks(sock, &[]).ok().and_then(|d| serde_json::from_str(&d).ok())).flatten();
         Limit::from_parts(key, file, running, status.as_ref())
     }
 
@@ -281,6 +287,18 @@ mod tests {
         let sock = dir.path().join("nobody.sock");
         let (line, taken) = told_within(Ok(sock.display().to_string()), "SPIRA_MAX_DWARVES", Duration::from_millis(50));
         assert!(taken && line.contains("the scheduler is not running on") && line.contains("it reads SPIRA_MAX_DWARVES when it starts"), "{line}");
+    }
+
+    #[test_id(thbnubu)]
+    #[test]
+    fn the_cockpit_writers_overdue_age_is_the_same_from_a_tasks_reply_as_from_a_full_status() {
+        let row = json!({"name": crate::scheduler_link::COCKPIT_WRITER_TASK, "next_due_at": 1_900_000_000_000u64 - 42_000, "observed_at": 1});
+        let other = json!({"name": "sentinel-pass", "next_due_at": null});
+        let full = json!({"at": 1_900_000_000_000u64, "tasks": [other, row.clone()], "classes": []}).to_string();
+        let named = json!({"at": 1_900_000_000_000u64, "tasks": [row]}).to_string();
+        let now = 1_900_000_000;
+        assert_eq!(crate::scheduler_link::cockpit_writer_overdue(Some(&named), now), Some(42));
+        assert_eq!(crate::scheduler_link::cockpit_writer_overdue(Some(&named), now), crate::scheduler_link::cockpit_writer_overdue(Some(&full), now));
     }
 
     fn status(key: &str, wanted: &str) -> serde_json::Value {

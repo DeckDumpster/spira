@@ -580,7 +580,7 @@ fn idle_while_ready_hits(
 /// whether a snapshot was there that the scheduler gave no answer for.
 fn read_snapshot(env: &mut Env, file: Option<&std::path::Path>, scheduler_socket: &std::path::Path, now: i64) -> (Option<i64>, bool) {
     let Some(text) = file.and_then(|f| std::fs::read_to_string(f).ok()) else { return (None, false) };
-    let reply = (!scheduler_socket.as_os_str().is_empty()).then(|| spira_config::scheduler_link::call(scheduler_socket, &["scheduler", "status"]).ok()).flatten();
+    let reply = (!scheduler_socket.as_os_str().is_empty()).then(|| spira_config::scheduler_link::tasks(scheduler_socket, &cockpit_ops::health::ages::reply_tasks()).ok()).flatten();
     let (content, age) = cockpit_ops::health::ages::with_scheduler(&text, reply.as_deref(), now);
     env.merge_lines(&content, "SP_");
     env.age_forms(now);

@@ -786,7 +786,7 @@ const LOOP_TIMERS: [(&str, &str); 3] = [
     ("SP_HEIMDALL_TIMER", "reconcile.heimdall"),
 ];
 
-/// [`LOOP_TIMERS`] from one `scheduler status` reply: `1` while the task acts and owes no wake
+/// [`LOOP_TIMERS`] from one `scheduler tasks` reply of their three tasks: `1` while the task acts and owes no wake
 /// already past the scheduler's last turn, `0` not, `?` when the reply failed, did not parse or
 /// lacks the task.
 fn loop_pulse(reply: Result<String, String>) -> Vec<(&'static str, String)> {
@@ -803,7 +803,8 @@ fn loop_pulse(reply: Result<String, String>) -> Vec<(&'static str, String)> {
 
 fn scheduler_status() -> Result<String, String> {
     let sock = spira_config::process::cfg("SPIRA_RUNTIME_SOCKET")?;
-    spira_config::scheduler_link::call(std::path::Path::new(sock.trim()), &["scheduler", "status"])
+    let names: Vec<&str> = LOOP_TIMERS.iter().map(|(_, task)| *task).collect();
+    spira_config::scheduler_link::tasks(std::path::Path::new(sock.trim()), &names)
 }
 
 /// `dwarf_alive` (`lib.sh`): the one canonical implementation (`strand::probe::dwarf_alive`,
@@ -2647,6 +2648,19 @@ mod tests {
         for reply in [lacking as fn() -> Result<String, String>, || Err("down".into()), || Ok("not json".into())] {
             assert!(loop_pulse(reply()).iter().all(|(_, v)| v == "?"));
         }
+    }
+
+    #[test_id(tl37e5n)]
+    #[test]
+    fn the_loop_timers_are_the_same_from_a_tasks_reply_of_the_three_tasks_as_from_a_full_status() {
+        let rows = r#"{"name":"sentinel-pass","mode":"act","next_due_at":870000},
+            {"name":"persona.ops","mode":"observe","next_due_at":null},
+            {"name":"reconcile.heimdall","mode":"act","next_due_at":1001000}"#;
+        let full = format!(r#"{{"at":1000000,"tasks":[{{"name":"other","mode":"act","next_due_at":1}},{rows}],"classes":[]}}"#);
+        let named = format!(r#"{{"at":1000000,"tasks":[{rows}],"repin":{{"pending":{{}},"waits":""}}}}"#);
+        let values = |r: &str| loop_pulse(Ok(r.to_string()));
+        assert_eq!(values(&named), values(&full));
+        assert_eq!(values(&named).into_iter().map(|(_, v)| v).collect::<Vec<_>>(), ["0", "0", "1"]);
     }
 
     #[test_id(t5dj2m3)]

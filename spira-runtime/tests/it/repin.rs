@@ -202,6 +202,8 @@ fn a_key_the_batcher_pins_changed_while_a_round_is_driven_waits_for_the_round_an
     assert!(status["repin"]["pending"]["SPIRA_RUN"].is_object(), "{status}");
     let waits = status["repin"]["waits"].as_str().unwrap();
     assert!(waits.contains(BATCHER_KEY) && waits.contains("SPIRA_RUN") && waits.contains("round"), "{status}");
+    let named: serde_json::Value = serde_json::from_str(&w.ask(&["scheduler", "tasks"]).unwrap()).unwrap();
+    assert_eq!(named["repin"], status["repin"], "the names-only reply carries the same re-pin state");
 
     use spira_runtime::tasks::a::batcher_local as b;
     let done = b::Carry { repos: [("spira".to_string(), b::RepoCarry { state: b::State::Done, ..b::RepoCarry::default() })].into() };

@@ -383,7 +383,7 @@ impl World for Real {
     }
 
     fn scheduler_status(&self) -> Option<String> {
-        spira_config::ticked::status().ok()
+        spira_config::ticked::tasks(&[spira_config::scheduler_link::COCKPIT_WRITER_TASK]).ok()
     }
 
     fn file_age_secs(&self, p: &Path) -> Option<u64> {

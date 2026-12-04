@@ -110,6 +110,42 @@ fn status_halt_and_resume_round_trip_over_the_socket() {
     assert!(unknown.is_refused(), "an unknown verb is refused: {unknown}");
 }
 
+#[test_id(txvz9ia)]
+#[test]
+fn scheduler_tasks_answers_only_the_named_rows_in_the_shape_status_gives() {
+    let (j, clock) = (MemJournal::new(), VirtualClock::new(0));
+    let board = Arc::new(StatusBoard::default());
+    let mut e = Engine::open(j, Arc::new(clock.clone()), vec![Registration::new("a", Ticker).with_effects(&["work"]), Registration::new("b", Silent).with_plane(runtime::Plane::Signal)], 1).unwrap().with_status_board(board.clone());
+    let submit: status::SubmitFn = Arc::new(|_: &str, _: &str, _: EventKind| Ok(()));
+    let dir = testkit::TempDir::new("status-tasks");
+    let path = serve(status::Control::new(board, submit, Arc::new(clock.clone())), &dir);
+
+    let early = lc_call(&path, &["scheduler", "tasks", "a"]).unwrap_err();
+    assert!(early.0.contains("no turn"), "{early}");
+    assert!(lc_call(&path, &["scheduler", "state", "a"]).unwrap_err().0.contains("carries no state yet"));
+
+    e.submit("t1", "t", EventKind::new("tick", "")).unwrap();
+    clock.advance_to(40);
+    e.run_until_idle().unwrap();
+    let ask = |argv: &[&str]| -> serde_json::Value { serde_json::from_str(&lc_call(&path, argv).unwrap()).unwrap() };
+    let full = ask(&["scheduler", "status"]);
+    let named = ask(&["scheduler", "tasks", "a"]);
+    assert_eq!(named["tasks"].as_array().unwrap().len(), 1, "{named}");
+    assert_eq!(named["tasks"][0], full["tasks"][0]);
+    assert_eq!(named["tasks"][0]["name"], "a");
+    for field in ["schema", "at", "passed_at", "halted", "held"] {
+        assert_eq!(named[field], full[field], "{field}");
+    }
+    let none = ask(&["scheduler", "tasks"]);
+    assert_eq!(none["tasks"], serde_json::json!([]));
+    assert_eq!(ask(&["scheduler", "tasks", "b", "a"])["tasks"].as_array().unwrap().len(), 2);
+    assert_eq!(ask(&["scheduler", "tasks", "nobody"])["tasks"], serde_json::json!([]));
+    assert_eq!(lc_call(&path, &["scheduler", "state", "a"]).unwrap(), "ok");
+    let state_refusal = |task: &str| lc_call(&path, &["scheduler", "state", task]).unwrap_err();
+    assert!(state_refusal("b").is_refused() && state_refusal("b").0.contains("carries no state yet"));
+    assert!(state_refusal("nobody").is_refused() && state_refusal("nobody").0.contains("no task nobody"));
+}
+
 struct Passed(&'static str);
 impl Handler for Passed {
     fn interests(&self) -> &[EventKindTag] {

@@ -117,7 +117,7 @@ fn build_inputs(run: &str) -> (FrameInputs<'static>, String) {
     let snap_path = Path::new(run).join("cockpit.env");
     let (content, exists) = read_snapshot(&snap_path);
     let now = now_epoch();
-    let scheduler = spira_config::ticked::status().ok();
+    let scheduler = spira_config::ticked::tasks(&cockpit_ops::health::ages::reply_tasks()).ok();
     let (content, writer_age) = cockpit_ops::health::ages::with_scheduler(&content, scheduler.as_deref(), now);
     let snap = Snapshot::parse(&content);
     let hhmm = cockpit_ops::layout::local_time(now).map(|t| t.hhmm()).unwrap_or_default();
