@@ -123,8 +123,9 @@ pub fn lc_call(path: &std::path::Path, argv: &[&str]) -> Result<String> {
 }
 
 /// [`lc_call`] for a verb that does work of its own (a fetch) and so waits longer than a store read.
+/// The request carries the task of this thread's scope (`ports::task_scope`), none outside one.
 pub fn lc_call_within(path: &std::path::Path, argv: &[&str], deadline: Duration) -> Result<String> {
-    lc_call_as(path, argv, None, deadline)
+    lc_call_as(path, argv, ports::task_scope::current_task().as_deref(), deadline)
 }
 
 /// [`lc_call_within`] for a request made on behalf of `task`, which the store records as the task of the request.

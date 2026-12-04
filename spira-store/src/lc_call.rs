@@ -320,22 +320,7 @@ pub fn caller_of(argv: &[String]) -> BTreeMap<String, String> {
     }
 }
 
-thread_local! {
-    static TASK: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
-}
-
-/// Runs `f` with this thread's store calls named for `task`; the outer name returns afterwards,
-/// on unwind too. A thread `f` spawns sends none.
-pub fn as_task<T>(task: &str, f: impl FnOnce() -> T) -> T {
-    struct Restore(String);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            TASK.with(|t| *t.borrow_mut() = std::mem::take(&mut self.0));
-        }
-    }
-    let _restore = Restore(TASK.with(|t| std::mem::replace(&mut *t.borrow_mut(), task.to_string())));
-    f()
-}
+pub use ports::task_scope::{as_task, current_task};
 
 thread_local! {
     static REQUEST: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
@@ -365,11 +350,6 @@ pub fn as_task_of<T>(task: Option<&str>, f: impl FnOnce() -> T) -> T {
         Some(task) => as_task(task, f),
         None => f(),
     }
-}
-
-/// The task this thread's calls are made for; an empty name is none.
-pub fn current_task() -> Option<String> {
-    TASK.with(|t| Some(t.borrow().clone()).filter(|t| !t.is_empty()))
 }
 
 /// A request's first line: the argv as a JSON array, or, with a body, caller variables or a

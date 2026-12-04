@@ -108,4 +108,20 @@ mod tests {
         let said = call(&sock, &["content", "list"], Some("t")).unwrap_err();
         assert!(said.contains("composed verb"), "{said}");
     }
+
+    #[test_id(tojao5r)]
+    #[test]
+    fn a_runtime_socket_read_inside_a_task_scope_is_recorded_under_the_task_and_outside_one_is_not() {
+        let dir = testkit::TempDir::new("memory-door-scope");
+        let sock = dir.path().join("lc.sock");
+        let door = MemoryDoor::serve(&sock).unwrap();
+        let within = || runtime::socket::lc_call_within(&sock, &["list", "--live"], Duration::from_secs(5)).unwrap();
+        runtime::socket::lc_call(&sock, &["list", "--live"]).unwrap();
+        within();
+        assert_eq!(door.task_reads().unwrap(), BTreeMap::new(), "reads made outside any task scope record nothing");
+        spira_store::lc_call::as_task("t", || runtime::socket::lc_call(&sock, &["list", "--live"]).unwrap());
+        assert!(door.task_reads().unwrap()["t"].contains(&"lifecycle/".to_string()), "lc_call");
+        spira_store::lc_call::as_task("u", within);
+        assert!(door.task_reads().unwrap()["u"].contains(&"lifecycle/".to_string()), "lc_call_within");
+    }
 }
