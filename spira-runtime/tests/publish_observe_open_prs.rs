@@ -86,3 +86,49 @@ fn an_observe_asks_the_forge_for_open_prs_only_of_the_repo_whose_head_is_ahead_o
     spira_config::process::with_fresh(|| edge::observe(&e, "", &spec)).unwrap().expect("the second observe answers");
     assert_eq!(lists(), [at("ahead"), at("settled")], "a record is asked about at the forge; a stopped lane is not");
 }
+
+/// A repo with a bare origin and a planted `refs/remotes/origin/main.lock` of the given age, run
+/// with a stale bound of 600 s (a non-default of the shipped 600 is not needed: the bound is read).
+fn locked_fetch(name: &str, lock_age: std::time::Duration) -> (testkit::TempDir, std::path::PathBuf, std::path::PathBuf, Result<String, String>) {
+    let dir = testkit::TempDir::new(name);
+    let run = dir.join("run");
+    std::fs::create_dir_all(&run).unwrap();
+    let (repo, forge) = (dir.join("repo"), dir.join("forge.git"));
+    std::fs::create_dir(&repo).unwrap();
+    let text = |p: &std::path::Path| p.display().to_string();
+    sh(&repo, &["init", "-q", "-b", "main"]);
+    sh(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+    sh(&repo, &["init", "-q", "--bare", &text(&forge)]);
+    sh(&repo, &["remote", "add", "origin", &text(&forge)]);
+    sh(&repo, &["push", "-q", "origin", "main"]);
+    sh(&repo, &["update-ref", "-d", "refs/remotes/origin/main"]);
+    let lock = repo.join(".git/refs/remotes/origin/main.lock");
+    std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    std::fs::File::create(&lock).unwrap().set_modified(std::time::SystemTime::now() - lock_age).unwrap();
+    let run_s = text(&run);
+    let toml = spira_config::process::fixture_toml(dir.path(), &[("SPIRA_RUN", &run_s), ("SPIRA_GIT_LOCK_STALE_SECS", "300")]);
+    let home = spira_config::process::fixture_home();
+    let _env = testkit::env(&[("SPIRA_TOML", Some(&text(&toml))), ("SPIRA_HOME", Some(&text(&home))), ("SPIRA_RUN", Some(&run_s))]);
+    let got = spira_config::process::with_fresh(|| spira_runtime::tasks::a::queue_step::edge::git(&repo, &["fetch", "--quiet", "origin", "main"], std::time::Duration::from_secs(30))).unwrap();
+    (dir, run, lock, got)
+}
+
+#[test_id(t8y09ad)]
+#[test]
+fn a_dead_writers_ref_lock_is_cleared_and_the_fetch_then_succeeds() {
+    let (_dir, run, lock, got) = locked_fetch("publish-dead-lock", std::time::Duration::from_secs(900));
+    assert!(got.is_ok(), "{got:?}");
+    assert!(!lock.exists());
+    let log = std::fs::read_to_string(run.join("landing.log")).unwrap();
+    let line = log.lines().find(|l| l.starts_with("GIT_LOCK_CLEARED ")).unwrap_or_else(|| panic!("{log}"));
+    assert!(line.contains(&format!("lock={}", lock.display())) && line.contains("age_s="), "{line}");
+}
+
+#[test_id(txyb8lj)]
+#[test]
+fn a_young_ref_lock_is_left_and_the_fetch_fails_with_gits_message() {
+    let (_dir, run, lock, got) = locked_fetch("publish-young-lock", std::time::Duration::ZERO);
+    assert!(got.as_ref().is_err_and(|e| e.contains("File exists")), "{got:?}");
+    assert!(lock.exists());
+    assert!(!std::fs::read_to_string(run.join("landing.log")).unwrap_or_default().contains("GIT_LOCK_CLEARED"));
+}

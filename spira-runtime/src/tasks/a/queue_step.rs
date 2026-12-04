@@ -1102,7 +1102,7 @@ pub mod edge {
     use queue::ports::Lc as _;
     use runtime::ports::{Proc, ProcSpec, SysProc};
     use spira_store::lc_call::LcClient;
-    use spira_config::process::cfg;
+    use spira_config::process::{cfg, cfg_parse};
     use spira_config::repos::Registry;
 
     use super::super::batcher_local::edge::start_unit;
@@ -1147,11 +1147,39 @@ pub mod edge {
     pub fn git_through(proc: &dyn Proc, prog: &Path, dir: &Path, args: &[&str], deadline: Duration) -> Result<String, String> {
         let mut all = vec!["-C".to_string(), dir.display().to_string()];
         all.extend(args.iter().map(|a| a.to_string()));
-        let out = proc.run(&ProcSpec { prog: prog.display().to_string(), args: all, stdin: vec![], deadline })?;
+        let spec = ProcSpec { prog: prog.display().to_string(), args: all, stdin: vec![], deadline };
+        let mut out = proc.run(&spec)?;
+        if out.code != Some(0) {
+            let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+            if clear_stale_lock(&stderr, dir) {
+                out = proc.run(&spec)?;
+            }
+        }
         if out.code == Some(0) {
             Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
         } else {
             Err(format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()))
+        }
+    }
+
+    /// Removes the stale lock `stderr` names and logs it; true when the command is worth running again.
+    fn clear_stale_lock(stderr: &str, dir: &Path) -> bool {
+        if spira_config::git_lock::lock_in(stderr).is_none() {
+            return false;
+        }
+        let resolved = cfg_parse::<u64>("SPIRA_GIT_LOCK_STALE_SECS").and_then(|secs| cfg("SPIRA_RUN").map(|run| (secs, PathBuf::from(run))));
+        match resolved {
+            Ok((secs, run)) => match spira_config::git_lock::recover(stderr, dir, secs, std::time::SystemTime::now()) {
+                Some(line) => {
+                    queue::ops::landing_log(&run, &line);
+                    true
+                }
+                None => false,
+            },
+            Err(e) => {
+                eprintln!("a git lock is left in place: {e}");
+                false
+            }
         }
     }
 
