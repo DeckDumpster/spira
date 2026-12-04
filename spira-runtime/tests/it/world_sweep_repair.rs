@@ -1,8 +1,6 @@
 //! `World::sweep_repair` completes a rowless bead in order: the row OPEN, each `blocks` edge the
 //! content bead carries, then the promote, so the bead is never claimable ahead of its blockers.
 
-#[macro_use]
-extern crate spira_test_id;
 use std::os::unix::net::UnixListener;
 use std::sync::{Arc, Mutex};
 

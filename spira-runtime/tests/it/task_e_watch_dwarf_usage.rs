@@ -2,8 +2,6 @@
 //! and pushes the samples to the metrics store. The sampler's parse is tested in
 //! `runtime::usage`; here the row's registration, its tick, and what it pushes.
 
-#[macro_use]
-extern crate spira_test_id;
 use std::cell::RefCell;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 

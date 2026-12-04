@@ -2,8 +2,6 @@
 //! in one `list --ids`, never a `show` per bead. No projection is installed in this process, so
 //! every read goes over the client.
 
-#[macro_use]
-extern crate spira_test_id;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;

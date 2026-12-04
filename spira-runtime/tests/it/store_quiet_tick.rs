@@ -4,8 +4,6 @@
 //! it is asked; the socket the tasks are handed is a listener that counts connections. One test:
 //! the projection is installed once per process.
 
-#[macro_use]
-extern crate spira_test_id;
 use std::collections::BTreeMap;
 use std::os::unix::net::UnixListener;
 use std::path::Path;

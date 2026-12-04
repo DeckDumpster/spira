@@ -2,8 +2,6 @@
 //! virtual clock against a fake host. The world's times stand still while the clock runs, so
 //! every age in a line moves pass by pass.
 
-#[macro_use]
-extern crate spira_test_id;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 

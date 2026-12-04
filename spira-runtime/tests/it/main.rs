@@ -1,7 +1,7 @@
 //! The crate's integration tests, linked as one test binary (sp-qd5io5): each module is one
 //! former `tests/<name>.rs` file, which linked as its own executable carrying the whole crate.
 //!
-//! Two files stay their own targets beside this one: `tests/world_readiness_dependents.rs` and
+//! Files stay their own targets beside this one: `tests/world_readiness_dependents.rs` and
 //! `tests/world_readiness_dependents_off.rs` each point `SPIRA_TOML` at a fixture with a
 //! different `SPIRA_LC_STORE_PATH`, and `spira_config::process::config()` resolves once per
 //! process, so whichever ran first would decide the other's store.
@@ -144,3 +144,16 @@ mod watcher_margin_comments;
 mod watcher_supersede_duty;
 mod watcher_view;
 mod wiki_read_locks;
+mod batcher_cut_blockers;
+mod mail_topics;
+mod sift_reads;
+mod sources_on_the_loop;
+mod store_quiet_tick;
+mod task_e_watch_dwarf_usage;
+mod task_e_watch_throughput_conditions;
+mod task_e_watch_transitions;
+mod task_e_watch_unit_usage;
+mod world_flow_export;
+mod world_round_records;
+mod world_sweep_repair;
+mod world_sweep_snapshot;
