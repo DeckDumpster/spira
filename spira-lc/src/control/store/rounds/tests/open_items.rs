@@ -179,3 +179,22 @@ fn open_items_in_flight_adds_working_submitted_and_certified_items_with_what_the
     }
     assert_eq!(plain.matches("Changed").count(), 3, "{plain}");
 }
+
+#[test_id(twya8ox)]
+#[test]
+fn open_items_in_flight_names_why_a_branch_read_failed_instead_of_listing_nothing() {
+    let r = Rig::new();
+    open_fixture(&r);
+    let store = Plane(&r.s);
+    let changed = |branch: &str| if branch == "spira/sp-a4" { ChangedPaths::NoRef } else { ChangedPaths::CannotTell("fatal: bad object".to_string()) };
+    let run = |json: bool| open_items(&|a| store.read(a), &content, &changed, "spira", &[], true, json);
+    let (rc, out) = run(true);
+    assert_eq!(rc, 0, "{out}");
+    let rows: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(rows[3]["changed_error"], "spira/sp-a4 does not resolve to a commit");
+    assert_eq!(rows[4]["changed_error"], "fatal: bad object");
+    assert!(rows[3].get("changed").is_none() && rows[4].get("changed").is_none(), "{out}");
+    let (_, plain) = run(false);
+    assert!(plain.contains("Changed: cannot tell: spira/sp-a4 does not resolve to a commit"), "{plain}");
+    assert!(plain.contains("Changed: cannot tell: fatal: bad object"), "{plain}");
+}

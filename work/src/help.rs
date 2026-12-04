@@ -228,7 +228,7 @@ pub static ENTRIES: &[Entry] = &[
     Entry {
         verb: "open-items",
         group: Group::Followups,
-        does: "Lists one repository's READY and REWORK items, or with `--in-flight` also its WORKING, SUBMITTED and CERTIFIED ones: id, state, priority, title, the text under each `## Outcome` heading (null with none); an in-flight item also carries the paths its branch has changed against the landing ref (capped, with a total), or why they could not be read.",
+        does: "Lists one repository's READY and REWORK items, or with `--in-flight` also its WORKING, SUBMITTED and CERTIFIED ones: id, state, priority, title, the text under each `## Outcome` heading (null with none); an in-flight item also carries the paths its branch has changed against the landing ref (capped, with a total), or why they could not be read (changed is null with no branch label).",
         when: "Before you draft or file work, to see what is already waiting.",
         args: &["--repo <name>   (required)", "[--exclude <id,…>]", "[--in-flight]", "[--json]"],
         checks: &["the broker's allow row for your persona names this verb"],
