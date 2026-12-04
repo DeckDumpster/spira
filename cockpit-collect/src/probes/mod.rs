@@ -468,7 +468,7 @@ fn sanitize_line(l: &str) -> &str {
 /// asks the scheduler (`cockpit_ops::health::ages::LOOP_PULSE`) and the snapshot does not store it.
 const LOOP_TIMERS: [(&str, &str); 1] = [("SP_SENTINEL_TIMER", "sentinel-pass")];
 
-/// [`LOOP_TIMERS`] from one `scheduler tasks` reply of their three tasks: `1` while the task acts and owes no wake
+/// [`LOOP_TIMERS`] from one `scheduler tasks` reply of its task: `1` while the task acts and owes no wake
 /// already past the scheduler's last turn, `0` not, `?` when the reply failed, did not parse or
 /// lacks the task.
 fn loop_pulse(reply: Result<String, String>) -> Vec<(&'static str, String)> {
@@ -1406,15 +1406,13 @@ mod tests {
 
     #[test_id(tl37e5n)]
     #[test]
-    fn the_loop_timers_are_the_same_from_a_tasks_reply_of_the_three_tasks_as_from_a_full_status() {
-        let rows = r#"{"name":"sentinel-pass","mode":"act","next_due_at":870000},
-            {"name":"persona.ops","mode":"observe","next_due_at":null},
-            {"name":"reconcile.heimdall","mode":"act","next_due_at":1001000}"#;
+    fn the_loop_timer_is_the_same_from_a_tasks_reply_of_its_task_as_from_a_full_status() {
+        let rows = r#"{"name":"sentinel-pass","mode":"act","next_due_at":870000}"#;
         let full = format!(r#"{{"at":1000000,"tasks":[{{"name":"other","mode":"act","next_due_at":1}},{rows}],"classes":[]}}"#);
         let named = format!(r#"{{"at":1000000,"tasks":[{rows}],"repin":{{"pending":{{}},"waits":""}}}}"#);
         let values = |r: &str| loop_pulse(Ok(r.to_string()));
         assert_eq!(values(&named), values(&full));
-        assert_eq!(values(&named).into_iter().map(|(_, v)| v).collect::<Vec<_>>(), ["0", "0", "1"]);
+        assert_eq!(values(&named), [("SP_SENTINEL_TIMER", "0".to_string())]);
     }
 
     #[test_id(t5dj2m3)]

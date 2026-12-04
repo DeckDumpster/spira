@@ -1014,7 +1014,7 @@ mod tests {
         declared(cockpit_tier_5s::NAME, run.join("cockpit.env"));
         declared(cockpit_tier_60s::NAME, run.join("strands.json"));
         declared(cockpit_tier_600s::NAME, run.join("reap.log"));
-        declared(cockpit_tier_600s::NAME, run.join("landing.status"));
+        declared(cockpit_tier_600s::NAME, run.join("gate-worker"));
     }
 
     fn fragment(name: &str, at: u64, kv: &[(&str, &str)]) -> (String, cockpit::Fragment) {
