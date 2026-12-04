@@ -3939,7 +3939,9 @@ mod tests {
             (0, String::new())
         };
         let git = |a: &[&str]| {
-            order.borrow_mut().push(a.contains(&"merge-tree").then(|| "merge-tree".to_string()).unwrap_or_default());
+            if a.contains(&"merge-tree") {
+                order.borrow_mut().push("merge-tree".to_string());
+            }
             (0, "tree\n".to_string())
         };
         assert_eq!(merge_refusal(&git, &fetch, Some("origin"), "sp", "origin/main", "refs/remotes/origin/main", "tip1"), None);
