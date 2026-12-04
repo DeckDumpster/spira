@@ -567,7 +567,7 @@ mod tests {
         std::fs::create_dir_all(&unit_dir).unwrap();
         let stat = |periods: u64, throttled: u64| std::fs::write(unit_dir.join("cpu.stat"), format!("nr_periods {periods}\nnr_throttled {throttled}\n")).unwrap();
         let manager = std::sync::Arc::new(runtime::units::ScriptedUnits::new(std::sync::Arc::new(runtime::ports::VirtualClock::new(0))));
-        manager.install_detail(runtime::units::UnitDetail { name: "a.service".into(), control_group: Some("/user.slice/a.service".into()), ..Default::default() });
+        manager.install_detail(runtime::units::UnitDetail { name: "a.service".into(), control_group: Some("/user.slice/a.service".into()), ..Default::default() }); // not a path: a cgroup path under the hierarchy root
         let throttle = Throttle { units: vec!["a.service".into()], warn_pct: 5, min_periods: 100, cgroup_root: d.path().to_string_lossy().into_owned(), manager };
         let cfg = Config { start_timeout_s: 360, probe_timeout_s: 30, db: "db".into(), home_repo: "spira".into(), ask_label: "op-ask".into(), snap_stale_s: 300, noverdict_max: 3, queue_throttle_override: String::new() };
         let pass = |carry: &Carry| {
