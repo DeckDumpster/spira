@@ -42,3 +42,25 @@ fn the_carry_is_kept_as_rows_and_not_as_one_whole_row() {
 fn a_boot_flips_the_cockpit_when_the_review_it_was_showing_ends_and_keeps_the_absence_clock() {
     kit::assert_boot_matches_an_unstopped_run(a_review_seeded_then_ended, registration, STREAM, EventKind::new(TICK, ""));
 }
+
+fn asks_over_ten_minutes(live: Vec<String>) -> usize {
+    let asked = Arc::new(Mutex::new(0usize));
+    let counted = asked.clone();
+    let mut rig = TaskRig::new(1, spira_runtime::waking(spira_runtime::tasks::all().find(|t| t.name == NAME).unwrap(), &spira_runtime::settings::fixture(), registration())).unwrap().with_sweep().double(OBSERVE, move |input| {
+        *counted.lock().unwrap() += 1;
+        let snap = Snapshot { seed: input == SEED, live: Some(live.clone()), error: None, dismissed: Default::default() };
+        Ok(serde_json::to_string(&snap).unwrap())
+    }).double(FLIP, |to| Ok(to.into())).double(FORGET, |f| Ok(f.into()));
+    let (_, stream, boot) = View::boot();
+    rig.tick(stream, boot).unwrap();
+    rig.advance(600_000).unwrap();
+    let n = *asked.lock().unwrap();
+    n
+}
+
+#[test_id(tj35rga)]
+#[test]
+fn the_view_asks_the_review_daemon_again_only_while_a_review_is_live() {
+    assert_eq!(asks_over_ten_minutes(vec![]), 1, "no review live: the one look at boot, then the files wake it");
+    assert!(asks_over_ten_minutes(vec!["s".into()]) > 10, "a review live is looked at every interval");
+}
