@@ -1435,13 +1435,18 @@ impl SqliteBackend {
             .drain_on_own_thread
             .then(|| {
                 let (d, w, wall, p) = (drains.clone(), writer.clone(), opts.wall.clone(), path.to_path_buf());
-                std::thread::Builder::new()
+                let (running, runs) = std::sync::mpsc::channel::<()>();
+                let handle = std::thread::Builder::new()
                     .name("sqlite-drain".into())
                     .spawn(move || {
+                        let _ = running.send(());
                         let _holder = phases::holder_scoped("sqlite-drain", "");
                         d.run(w, wall, p)
                     })
-                    .map_err(|e| Error::Backend(format!("{}: the drain thread: {e}", path.display())))
+                    .map_err(|e| Error::Backend(format!("{}: the drain thread: {e}", path.display())))?;
+                runs.recv()
+                    .map_err(|_| Error::Backend(format!("{}: the drain thread exited before it ran", path.display())))?;
+                Ok::<_, Error>(handle)
             })
             .transpose()?;
         let opened = SqliteBackend(Arc::new(Inner {

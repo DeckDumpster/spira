@@ -571,6 +571,24 @@ mod tests {
         answered
     }
 
+    #[test_id(tc1htj3)]
+    #[test]
+    fn a_store_opened_to_drain_on_its_own_thread_lists_that_thread_when_open_returns() {
+        let dir = testkit::TempDir::new("sqlite-drain-named");
+        let b = SqliteBackend::open(
+            &dir.path().join("s.db"),
+            Options { drain_on_own_thread: true, ..Options::default() },
+        )
+        .unwrap();
+        let names: Vec<String> = std::fs::read_dir("/proc/self/task")
+            .unwrap()
+            .filter_map(|e| std::fs::read_to_string(e.unwrap().path().join("comm")).ok())
+            .map(|n| n.trim().to_string())
+            .collect();
+        assert!(names.iter().any(|n| n == "sqlite-drain"), "threads: {names:?}");
+        drop(b);
+    }
+
     #[test_id(tb8mm4f)]
     #[test]
     fn a_commit_after_a_restart_answers_while_its_drain_is_stalled() {
