@@ -1726,7 +1726,7 @@ fn sp_822b8l_an_open_refusing_every_member_abandons_nothing() {
 #[test_id(tvs8x8p)]
 #[test]
 fn sp_xmqd8k_a_refused_landing_leaves_the_green_round_open_and_keeps_its_output() {
-    let refusal = "queue land-local: release c1ad5ddc failed to build or verify\nrelease: spira.task_modes names watch.perf_happy=observe, which this release does not register";
+    let refusal = "queue land-local: main moved concurrently — refused, nothing changed";
     let land = Leg { batch: "r9".into(), ..Leg::on("spira") };
     let (carry, acts) = on_outcome(&landing(), LAND, false, refusal, &land, NOW);
     let names: Vec<&str> = acts.iter().map(|a| a.effect.as_str()).collect();
@@ -1737,6 +1737,58 @@ fn sp_xmqd8k_a_refused_landing_leaves_the_green_round_open_and_keeps_its_output(
     let rc = carry.repos.get("spira").cloned().unwrap_or_default();
     assert_eq!(rc.state, State::Idle);
     assert!(rc.paused_on.is_none(), "no pause");
+}
+
+fn release_refused(line: &str, implicated: &[&str]) -> String {
+    let refused = ReleaseRefused { line: line.into(), implicated: implicated.iter().map(|m| m.to_string()).collect() };
+    serde_json::to_string(&Landed { release_refused: Some(refused), ..Landed::default() }).unwrap()
+}
+
+fn landing_at(head: &str) -> Carry {
+    let mut c = landing();
+    c.repos.get_mut("spira").unwrap().head = head.into();
+    c
+}
+
+const RELEASE_LINE: &str = "queue land-local: release h failed to build or verify: release: .../spira/conf.d does not parse; refused";
+
+#[test_id(th4ryy7)]
+#[test]
+fn a_release_refusal_naming_one_member_ejects_it_on_the_line_and_lands_nothing() {
+    let land = Leg { batch: "r9".into(), members: vec![("sp-a".into(), "t1".into()), ("sp-b".into(), "t2".into())], ..Leg::on("spira") };
+    let (carry, acts) = on_outcome(&landing_at("h"), LAND, true, &release_refused(RELEASE_LINE, &["sp-a"]), &land, NOW);
+    let names: Vec<&str> = acts.iter().map(|a| a.effect.as_str()).collect();
+    assert_eq!(names, [EJECT], "{acts:?}");
+    let eject: Leg = serde_json::from_str(&acts[0].input).unwrap();
+    assert_eq!((eject.bead.as_str(), eject.head.as_str()), ("sp-a", "t1"));
+    assert!(eject.why.contains(RELEASE_LINE), "{}", eject.why);
+    assert_eq!(carry.repos["spira"].release_refused, ["h"]);
+}
+
+#[test_id(t5urpae)]
+#[test]
+fn a_release_refusal_naming_no_member_abandons_the_round_red_with_the_line() {
+    let land = Leg { batch: "r9".into(), ..Leg::on("spira") };
+    let (carry, acts) = on_outcome(&landing_at("h"), LAND, true, &release_refused(RELEASE_LINE, &[]), &land, NOW);
+    let abandon = acts.iter().find(|a| a.effect == ABANDON).unwrap_or_else(|| panic!("no abandon: {acts:?}"));
+    let leg: Leg = serde_json::from_str(&abandon.input).unwrap();
+    assert!(leg.why.contains(RELEASE_LINE), "{}", leg.why);
+    assert!(acts.iter().any(|a| a.effect == PAUSE_ASK || a.effect == PAUSE), "red pause follows: {acts:?}");
+    assert!(!acts.iter().any(|a| a.effect == EJECT || a.effect == LAND), "{acts:?}");
+    assert_eq!(carry.repos["spira"].release_refused, ["h"]);
+    assert_eq!(carry.repos["spira"].paused_on.as_deref(), Some("b1"), "the pace advanced red and paused on the round's base");
+}
+
+#[test_id(td2al2l)]
+#[test]
+fn a_round_whose_release_was_refused_is_not_landed_again_when_adopted_green_on_the_same_head() {
+    let (_, snap) = green_orphan();
+    let land = Leg { batch: "r9".into(), ..Leg::on("spira") };
+    let (after, _) = on_outcome(&landing_at("h"), LAND, true, &release_refused(RELEASE_LINE, &["sp-a"]), &land, NOW);
+    let (_, acts) = decide(&after, &snap);
+    assert!(!effects(&acts).contains(&LAND), "{acts:?}");
+    let (_, acts) = decide(&Carry::default(), &snap);
+    assert!(effects(&acts).contains(&LAND), "a head never refused still lands: {acts:?}");
 }
 
 #[test_id(twkybrx)]

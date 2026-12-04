@@ -871,7 +871,7 @@ fn batcher_land(w: &World, input: &str) -> Result<String, String> {
     }
     lc.lands.push(leg.members.clone());
     lc.round = None;
-    json(&bl::Landed { staged: None, base_moved: None })
+    json(&bl::Landed { staged: None, base_moved: None, release_refused: None })
 }
 
 /// `queue round eject` for a gate-red member: it leaves the open round and goes back to its dwarf.
