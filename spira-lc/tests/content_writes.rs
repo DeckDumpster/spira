@@ -2147,3 +2147,109 @@ fn a_17_kb_draft_note_over_a_prior_draft_reads_back_byte_for_byte_and_files() {
     let again = long_body("second");
     note_reads_back(&lc, &request, &long_draft(&again), &format!("{prior}\n{}", long_draft(&again)), &again);
 }
+
+// A real git repository is the fixture for what the service reads without starting git, so these
+// tests start git to build it: the service must answer from the object files git wrote.
+fn git_in(dir: &Path, args: &[&str]) -> String {
+    let git = tool("git").expect("git is on PATH or the harness tool path");
+    let out = Command::new(git)
+        .current_dir(dir)
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"])
+        .args(args)
+        .output()
+        .expect("git runs");
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// A checkout whose `local/main` holds one commit, and a branch per `(name, files)` that adds those files on top of it.
+fn checkout_with_branches(dir: &Path, branches: &[(&str, &[&str])]) -> PathBuf {
+    let root = dir.join("checkout");
+    std::fs::create_dir_all(&root).unwrap();
+    git_in(&root, &["init", "-q", "-b", "local/main"]);
+    std::fs::write(root.join("README"), "base\n").unwrap();
+    git_in(&root, &["add", "."]);
+    git_in(&root, &["commit", "-q", "-m", "base"]);
+    for (name, files) in branches {
+        git_in(&root, &["checkout", "-q", "-b", name, "local/main"]);
+        for file in *files {
+            std::fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+            std::fs::write(root.join(file), format!("{file}\n")).unwrap();
+        }
+        git_in(&root, &["add", "."]);
+        git_in(&root, &["commit", "-q", "-m", "work"]);
+    }
+    git_in(&root, &["checkout", "-q", "local/main"]);
+    git_in(&root, &["gc", "-q"]);
+    root
+}
+
+/// A served lc whose `spira` repository is `checkout` (or names none), with one WORKING item per branch label.
+fn serving_in_flight(store: &Store, name: &str, checkout: Option<&Path>, labels: &[&str]) -> (Lc, Vec<String>) {
+    let map = store.dir.join(format!("{name}.repos"));
+    std::fs::write(&map, checkout.map(|c| format!("spira|{}|local|local/main\n", c.display())).unwrap_or_default()).unwrap();
+    let lc = writer_lc_with(store, name, &[("SPIRA_REPO_MAP", &map.display().to_string())]);
+    let ids = labels
+        .iter()
+        .map(|label| {
+            let (rc, out) = lc.run(&["content", "create", "an item in flight", "--silent", "-d", "## Outcome\nit changes paths\n\n## Build\nx"], None);
+            assert_eq!(rc, 0, "{out}");
+            let id = first_line(&out);
+            let (rc, out) = lc.run(&["content", "set-state", &id, &format!("branch={label}")], None);
+            assert_eq!(rc, 0, "{out}");
+            let (rc, out) = lc.run(&["create-bead", &id, "--ready", "--repo", "spira"], None);
+            assert_eq!(rc, 0, "{out}");
+            let claim = r#"{"Claim":{"holder":"dwarf-1","lease_until":4102444800,"persona":"builder"}}"#;
+            let (rc, out) = lc.run(&["event", "bead", &id, "--expect", "READY", "--version", "0", "--actor", "test", "--kind", claim], None);
+            assert_eq!(rc, 0, "claiming {id}: {out}");
+            id
+        })
+        .collect();
+    (lc, ids)
+}
+
+#[test_id(tmef335)]
+#[test]
+fn a_served_open_items_in_flight_lists_the_paths_a_branch_committed_in_plain_and_json() {
+    let Some(store) = Store::up() else { return };
+    let checkout = checkout_with_branches(&store.dir, &[("spira/sp-fixture", &["a.rs", "b/c.rs"])]);
+    let (lc, ids) = serving_in_flight(&store, "if1", Some(&checkout), &["spira/sp-fixture"]);
+    let (rc, plain) = lc.settled(&["work", "-", "open-items", "--repo", "spira", "--in-flight", "--actor", "skuld"], None);
+    assert_eq!(rc, 0, "{plain}");
+    assert!(plain.contains("Changed on spira/sp-fixture: a.rs, b/c.rs"), "{plain}");
+    assert!(!plain.contains("cannot tell"), "{plain}");
+    let (rc, json) = lc.settled(&["work", "-", "open-items", "--repo", "spira", "--in-flight", "--json", "--actor", "skuld"], None);
+    assert_eq!(rc, 0, "{json}");
+    let rows: serde_json::Value = serde_json::from_str(&json).unwrap_or_else(|e| panic!("{e}: {json}"));
+    assert_eq!(rows[0]["id"], ids[0].as_str());
+    assert_eq!(rows[0]["changed"], serde_json::json!(["a.rs", "b/c.rs"]));
+    assert_eq!(rows[0]["changed_total"], 2);
+}
+
+#[test_id(tcismp6)]
+#[test]
+fn a_served_row_whose_branch_does_not_resolve_says_so_and_the_other_row_still_lists_its_paths() {
+    let Some(store) = Store::up() else { return };
+    let checkout = checkout_with_branches(&store.dir, &[("spira/sp-real", &["x.rs"])]);
+    let (lc, _) = serving_in_flight(&store, "if2", Some(&checkout), &["spira/sp-real", "spira/sp-missing"]);
+    let (rc, plain) = lc.settled(&["work", "-", "open-items", "--repo", "spira", "--in-flight", "--actor", "skuld"], None);
+    assert_eq!(rc, 0, "{plain}");
+    assert!(plain.contains("Changed on spira/sp-real: x.rs"), "{plain}");
+    assert!(plain.contains("Changed: cannot tell: spira/sp-missing does not resolve to a commit"), "{plain}");
+    assert!(!plain.contains("starts no process"), "{plain}");
+}
+
+#[test_id(tqtq8nh)]
+#[test]
+fn a_served_open_items_in_flight_for_a_repository_with_no_checkout_fails_once_and_names_no_row() {
+    let Some(store) = Store::up() else { return };
+    let (lc, _) = serving_in_flight(&store, "if3", None, &["spira/sp-a", "spira/sp-b"]);
+    let (rc, out) = lc.settled(&["work", "-", "open-items", "--repo", "spira", "--in-flight", "--actor", "skuld"], None);
+    assert_ne!(rc, 0, "{out}");
+    assert_eq!(out.matches("spira has no checkout").count(), 1, "{out}");
+    assert!(!out.contains("Changed"), "{out}");
+}
