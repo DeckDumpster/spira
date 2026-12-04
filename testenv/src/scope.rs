@@ -253,7 +253,7 @@ mod tests {
     #[test_id(t4libjl)]
     #[test]
     fn with_the_bus_present_or_no_scope_wanted_the_start_is_as_before() {
-        let bus = [("XDG_RUNTIME_DIR", "/run/user/1"), ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/x")];
+        let bus = [("XDG_RUNTIME_DIR", "runtime-dir"), ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/x")];
         assert_eq!(start(true, true, false, 7, &env_of(&bus)), Start::Reexec(7));
         assert_eq!(start(true, false, false, 7, &env_of(&[])), Start::NoScope);
         assert_eq!(start(true, true, true, 7, &env_of(&[])), Start::NoScope);
