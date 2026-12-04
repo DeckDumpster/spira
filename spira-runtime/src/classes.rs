@@ -285,6 +285,7 @@ pub const CLASSES: &[(&str, EffectClass)] = &[
     ("submission-provision.unit_restart", Host),
     ("claim-count.observe", Store),
     ("wake-audit.reads", Store),
+    ("skuld-drafts.observe", Store),
     ("supersede-duty.act", Store),
     ("supersede-duty.observe", Store),
     ("sweep.archive.index", Host),

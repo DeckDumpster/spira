@@ -117,6 +117,8 @@ pr/#                --batch 10m: a PR opened, red, green, merged, closed or depl
 issue/#             --batch 10m: an issue opened, closed (reason, closing commit and PR) or reopened in any registered repo
 ```
 
+A Skuld request DONE with unfiled drafts arrives on `watch/#` as `watch/skuld-drafts/<request>`: answer it with `skuld-file.sh <request> <prio>` or `bead.sh decline-draft --request <id> --title "<title>" --reason "<why>"`. It clears when no draft is unfiled; add no per-request `bead/<id>/state` subscription for a Skuld request.
+
 An open ask, an unread mail and a standing condition stay retained until their owner clears them; `spira-sub list` shows them.
 
 ### Reading the state of the world

@@ -1,4 +1,4 @@
-// covers: spira-runtime/src/watch_topics.rs spira-runtime/src/watchers/claim_count.rs spira-runtime/src/tasks/e/watch_throughput.rs spira-runtime/src/tasks/e/watch_transitions.rs spira-runtime/src/watchers/bead_sweep.rs spira-runtime/src/watchers/supersede_duty.rs spira-runtime/src/tasks/d/watch_perf.rs spira-runtime/src/watchers/wake_audit.rs spira-runtime/src/watchers/writer_grants.rs
+// covers: spira-runtime/src/watch_topics.rs spira-runtime/src/watchers/claim_count.rs spira-runtime/src/tasks/e/watch_throughput.rs spira-runtime/src/tasks/e/watch_transitions.rs spira-runtime/src/watchers/bead_sweep.rs spira-runtime/src/watchers/supersede_duty.rs spira-runtime/src/watchers/skuld_drafts.rs spira-runtime/src/tasks/d/watch_perf.rs spira-runtime/src/watchers/wake_audit.rs spira-runtime/src/watchers/writer_grants.rs
 //! The watch rows' topics on a real broker: each row's handler on the task rig, its
 //! `watch.publish` run by the service's own effect runner.
 #[macro_use]
@@ -20,6 +20,7 @@ use spira_runtime::watch_topics::WatchTopics;
 use spira_runtime::world::World;
 use spira_runtime::watchers::bead_sweep as sweep;
 use spira_runtime::watchers::claim_count as claims;
+use spira_runtime::watchers::skuld_drafts;
 use spira_runtime::watchers::supersede_duty as supersede;
 use spira_runtime::watchers::wake_audit;
 use spira_runtime::watchers::writer_grants as grants;
@@ -136,6 +137,15 @@ fn supersede_task() -> supersede::SupersedeDuty {
 
 fn supersede_row(fx: Arc<Effects>) -> Row {
     Row::boot(supersede::NAME, supersede::OBSERVE, 60_000, supersede_task().registration(), supersede::SupersedeDuty::boot(), supersede_world(false), fx)
+}
+
+fn skuld_drafts_world(unfiled: usize) -> String {
+    let request = skuld_drafts::Request { id: "sp-req".into(), title: "A request".into(), priority: 2, done: true, drafts: 3, unfiled };
+    serde_json::to_string(&skuld_drafts::Snapshot { through: Some(7), requests: vec![request], unreadable: vec![] }).unwrap()
+}
+
+fn skuld_drafts_row(fx: Arc<Effects>) -> Row {
+    Row::boot(skuld_drafts::NAME, skuld_drafts::OBSERVE, skuld_drafts::CADENCE_MS, skuld_drafts::SkuldDrafts.registration(), skuld_drafts::SkuldDrafts::boot(), skuld_drafts_world(0), fx)
 }
 
 fn payload(held: &str) -> Value {
@@ -319,6 +329,17 @@ fn a_supersede_request_is_one_retained_value_while_it_stands_and_none_once_it_is
     holds_once_then_clears(row, &broker, watching, &supersede_world(true), &supersede_world(false), Said { topic: "watch/supersede-duty/sp-old", level: "P2", text_has: "SUPERSEDE REQUEST sp-old: successor sp-new" });
 }
 
+
+#[test_id(tva63es)]
+#[test]
+fn an_unfiled_skuld_request_is_one_retained_value_until_its_drafts_are_filed_or_declined() {
+    let _env = testkit::env_read();
+    let broker = Broker::up();
+    let watching = Subscriber::to(broker.socket(), &["watch/#"]);
+    let row = skuld_drafts_row(service(&broker));
+    holds_once_then_clears(row, &broker, watching, &skuld_drafts_world(3), &skuld_drafts_world(0), Said { topic: "watch/skuld-drafts/sp-req", level: "P2", text_has: "3 unfiled" });
+}
+
 fn grants_world(missing: &[&str]) -> String {
     let missing = missing.iter().map(|m| m.to_string()).collect();
     serde_json::to_string(&grants::Snapshot { checked_at: Some(1), writer: true, missing, error: None }).unwrap()
@@ -375,6 +396,7 @@ fn a_new_process_says_each_observes_carried_condition_again() {
     let rows = [
         ("brain-dirty", brain_dirty::OBSERVE),
         ("writer-grants", grants::OBSERVE),
+        ("skuld-drafts", skuld_drafts::OBSERVE),
         ("asks", asks::OBSERVE),
         ("design-asks", design_asks::OBSERVE),
         ("publish-backlog", publish_backlog::OBSERVE),

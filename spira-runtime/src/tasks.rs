@@ -281,6 +281,11 @@ pub static CORE: &[Task] = &[
         e.watch_track(&asked.watch);
         e.world.supersede_snapshot(&serde_json::to_string(&asked.known).unwrap_or_default())
     }), (supersede_duty::ACT, |e, _, s| e.world.supersede_act(&s.input))], keys: &[&["SPIRA_RUNTIME_SUPERSEDE_DUTY_SECS"]], build: |s| s.supersede_duty.clone().registration() },
+    Task { name: skuld_drafts::NAME, reads: Reads::Only(&["lifecycle/", "planning/"]), plane: runtime::Plane::Work, signal: &[], boot: skuld_drafts::SkuldDrafts::boot, cadence_ms: |_| skuld_drafts::CADENCE_MS, files: |_| vec![], units: |_| vec![], period: None, effects: &[skuld_drafts::OBSERVE, WATCH_PUBLISH], runners: &[(skuld_drafts::OBSERVE, |e, _, s| {
+        let asked: skuld_drafts::Asked = serde_json::from_str(&s.input).unwrap_or_default();
+        e.watch_track(if asked.watch.is_empty() { &s.input } else { &asked.watch });
+        e.world.skuld_drafts_snapshot(&s.input)
+    })], keys: &[&["SPIRA_SKULD_LABEL"]], build: |_| skuld_drafts::SkuldDrafts.registration() },
     Task { name: claim_count::NAME, reads: Reads::Only(&["lifecycle/", "readiness/"]), plane: runtime::Plane::Work, signal: &[], boot: claim_count::ClaimCount::boot, cadence_ms: |s| s.claim_count.interval_ms, files: |_| vec![], units: |_| vec![], period: None, effects: &[claim_count::OBSERVE, WATCH_PUBLISH], runners: &[(claim_count::OBSERVE, |e, _, s| {
         e.watch_track(&s.input);
         e.world.claim_count_snapshot()
@@ -1148,6 +1153,7 @@ mod tests {
             e if e == brain_dirty::OBSERVE => r#"{"wiki":"","not_repo":false,"dirty":[]}"#.into(),
             e if e == writer_grants::OBSERVE => r#"{"checked_at":1,"writer":true,"missing":[],"error":null}"#.into(),
             e if e == supersede_duty::OBSERVE => r#"{"held":[]}"#.into(),
+            e if e == skuld_drafts::OBSERVE => r#"{"through":1,"requests":[]}"#.into(),
             e if e == claim_count::OBSERVE => r#"{"rows":[]}"#.into(),
             e if e == wake_audit::READS => "[]".into(),
             e if e == bead_sweep::OBSERVE => r#"{"rows":[],"content":[],"terminal":[],"stops":[],"reserved":[],"carried":[],"pr_repos":[]}"#.into(),

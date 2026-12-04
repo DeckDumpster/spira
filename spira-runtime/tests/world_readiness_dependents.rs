@@ -59,6 +59,17 @@ fn the_first_pass_takes_the_head_as_its_baseline_and_judges_nothing() {
     assert_eq!(*d.sent.lock().unwrap(), ["event-seq --head"]);
 }
 
+
+#[test_id(t6ufha8)]
+#[test]
+fn skuld_drafts_first_pass_takes_the_head_as_its_baseline_and_names_no_request() {
+    use spira_runtime::watchers::skuld_drafts::Snapshot;
+    let d = double(&["sp-done"]);
+    let out: Snapshot = serde_json::from_str(&d.world.skuld_drafts_snapshot("{}").unwrap()).unwrap();
+    assert_eq!(out, Snapshot { through: Some(90), requests: vec![], unreadable: vec![] });
+    assert_eq!(*d.sent.lock().unwrap(), ["event-seq --head"]);
+}
+
 #[test_id(tjj56xr)]
 #[test]
 fn a_later_pass_reads_since_the_carried_revision() {
