@@ -1521,9 +1521,9 @@ fn a_template_that_restarts_when_idle_gives_a_reason_and_a_bare_boolean_gives_no
 
 #[test_id(tclwmck)]
 #[test]
-fn the_unit_run_watcher_restarts_itself_when_idle() {
+fn the_unit_run_watcher_is_restarted_by_activation_like_any_service() {
     let unit = shipped_unit("spira-unit-run-dbus.service");
-    assert_eq!(units::restart_when_idle(&unit).as_deref(), Some("unit-run watch exits once its rows are stored and its release is not current"));
+    assert_eq!(units::restart_when_idle(&unit), None);
     assert!(unit.lines().any(|l| l.trim() == "RestartSec=1"));
     assert_eq!(units::never_restart(&shipped_unit("spira-unit-run-dbus.service")), None);
 }
