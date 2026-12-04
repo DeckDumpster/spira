@@ -169,6 +169,61 @@ pub fn unit_hold_alive(record: &Path) -> bool {
     !dir.is_absolute() || dir.is_dir()
 }
 
+/// A directory's mtime has the kernel's coarse clock granularity, so a record created in the
+/// same tick as a listing leaves it equal. A held listing is trusted only when its mtime is older
+/// than the listing's start by this much; a filesystem-clock bound, not a tuning value.
+const MTIME_RACE_MARGIN: std::time::Duration = std::time::Duration::from_secs(2);
+
+struct HeldNames {
+    ino: u64,
+    mtime: std::time::SystemTime,
+    began: std::time::SystemTime,
+    names: std::sync::Arc<Vec<String>>,
+}
+
+static HELD_NAMES: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, HeldNames>>> = std::sync::Mutex::new(None);
+
+#[cfg(test)]
+static LISTINGS: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, usize>>> = std::sync::Mutex::new(None);
+
+fn is_holder_name(n: &str) -> bool {
+    (n.starts_with("dwarf-") && n.ends_with(".pid")) || (n.starts_with("hold-") && (n.ends_with(".pid") || n.ends_with(".unit")))
+}
+
+/// The holder record names in `run` (`dwarf-*.pid`, `hold-*.pid`, `hold-*.unit`), listed again only
+/// when the directory's inode or mtime moved or its mtime is within [`MTIME_RACE_MARGIN`] of the
+/// held listing. `None` when the directory cannot be listed. Liveness is the caller's, per record.
+pub fn holder_names(run: &Path) -> Option<std::sync::Arc<Vec<String>>> {
+    use std::os::unix::fs::MetadataExt as _;
+    let stamp = std::fs::metadata(run).ok().and_then(|m| m.modified().ok().map(|t| (m.ino(), t)));
+    let mut held = HELD_NAMES.lock().unwrap_or_else(|p| p.into_inner());
+    let held = held.get_or_insert_with(Default::default);
+    if let (Some((ino, mtime)), Some(h)) = (stamp, held.get(run)) {
+        let settled = h.began.duration_since(mtime).is_ok_and(|age| age > MTIME_RACE_MARGIN);
+        if h.ino == ino && h.mtime == mtime && settled {
+            return Some(h.names.clone());
+        }
+    }
+    let began = std::time::SystemTime::now();
+    #[cfg(test)]
+    {
+        *LISTINGS.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(Default::default).entry(run.to_path_buf()).or_default() += 1;
+    }
+    let mut names = Vec::new();
+    for e in std::fs::read_dir(run).ok()? {
+        let name = e.ok()?.file_name().to_string_lossy().into_owned();
+        if is_holder_name(&name) {
+            names.push(name);
+        }
+    }
+    let names = std::sync::Arc::new(names);
+    match stamp {
+        Some((ino, mtime)) => held.insert(run.to_path_buf(), HeldNames { ino, mtime, began, names: names.clone() }),
+        None => held.remove(run),
+    };
+    Some(names)
+}
+
 /// lib.sh `holder_alive <id>`: a live process is working this bead — a hold pidfile (pid
 /// only, the holder can be anything), a hold unit record whose unit lives, OR a dwarf whose
 /// lease is still running. All satisfy the SAME predicate the reaper reads.
@@ -176,34 +231,25 @@ pub fn holder_alive(run: &Path, id: &str) -> bool {
     if hold_alive(&run.join(format!("hold-{id}.pid"))) || unit_hold_alive(&run.join(format!("hold-{id}.unit"))) {
         return true;
     }
-    let Ok(rd) = std::fs::read_dir(run) else { return false };
+    let Some(names) = holder_names(run) else { return false };
     let suffix = format!("-{id}.pid");
-    rd.flatten().any(|e| {
-        let n = e.file_name().to_string_lossy().into_owned();
-        n.starts_with("dwarf-") && n.ends_with(&suffix) && dwarf_alive(&e.path())
-    })
+    names.iter().any(|n| n.starts_with("dwarf-") && n.ends_with(&suffix) && dwarf_alive(&run.join(n)))
 }
 
 /// What [`holder_alive`] can read under `run`: each holder pidfile's name, mtime and whether it
 /// holds, so a holder that dies or lets its lease run out moves this with no file written.
 pub fn holders_stamp(run: &Path) -> Option<String> {
     let mut held = Vec::new();
-    for e in std::fs::read_dir(run).ok()? {
-        let e = e.ok()?;
-        let name = e.file_name().to_string_lossy().into_owned();
-        let hold = name.starts_with("hold-");
-        let unit = hold && name.ends_with(".unit");
-        if !(unit || (name.ends_with(".pid") && (hold || name.starts_with("dwarf-")))) {
-            continue;
-        }
-        let alive = if unit {
-            unit_hold_alive(&e.path())
-        } else if hold {
-            hold_alive(&e.path())
+    for name in holder_names(run)?.iter() {
+        let path = run.join(name);
+        let alive = if name.ends_with(".unit") {
+            unit_hold_alive(&path)
+        } else if name.starts_with("hold-") {
+            hold_alive(&path)
         } else {
-            dwarf_alive(&e.path())
+            dwarf_alive(&path)
         };
-        held.push(format!("{name}:{:?}:{alive}", e.metadata().and_then(|m| m.modified()).ok()));
+        held.push(format!("{name}:{:?}:{alive}", std::fs::metadata(&path).and_then(|m| m.modified()).ok()));
     }
     held.sort();
     Some(held.join(","))
@@ -859,6 +905,51 @@ mod tests {
         assert!(destroy_worktree(&run, &log, "concierge-x", &w, &run, "idle", &rowless));
         assert!(!w.exists());
         assert!(!run.join("hold-concierge-x.unit").exists() && !run.join("hold-concierge-x.pid").exists());
+    }
+
+    fn set_dir_mtime(dir: &Path, t: std::time::SystemTime) {
+        std::fs::File::open(dir).unwrap().set_modified(t).unwrap();
+    }
+
+    fn now_secs() -> i64 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64
+    }
+
+    fn listings(run: &Path) -> usize {
+        LISTINGS.lock().unwrap().as_ref().and_then(|m| m.get(run)).copied().unwrap_or(0)
+    }
+
+    #[test_id(trlddtz)]
+    #[test]
+    fn holder_alive_lists_a_settled_run_dir_once() {
+        let run = tempdir();
+        for i in 0..1000 {
+            std::fs::write(run.join(format!("ctx-operator.ptr.{i}")), "").unwrap();
+        }
+        let pf = run.join("dwarf-builder-sp-a1.pid");
+        std::fs::write(&pf, "1").unwrap();
+        std::fs::write(lease_file(&pf), (now_secs() + 100).to_string()).unwrap();
+        set_dir_mtime(&run, std::time::SystemTime::now() - std::time::Duration::from_secs(10));
+        assert!(holder_alive(&run, "sp-a1"));
+        assert!(holder_alive(&run, "sp-a1"));
+        assert_eq!(listings(&run), 1);
+    }
+
+    #[test_id(t0nbbca)]
+    #[test]
+    fn holder_alive_sees_a_record_created_within_the_mtime_margin_and_an_expired_lease() {
+        let run = tempdir();
+        assert!(!holder_alive(&run, "sp-a2"));
+        let before = std::fs::metadata(&run).unwrap().modified().unwrap();
+        let pf = run.join("dwarf-builder-sp-a2.pid");
+        std::fs::write(&pf, "1").unwrap();
+        std::fs::write(lease_file(&pf), (now_secs() + 100).to_string()).unwrap();
+        set_dir_mtime(&run, before);
+        assert!(holder_alive(&run, "sp-a2"));
+        set_dir_mtime(&run, std::time::SystemTime::now() - std::time::Duration::from_secs(10));
+        assert!(holder_alive(&run, "sp-a2"));
+        std::fs::write(lease_file(&pf), (now_secs() - 1).to_string()).unwrap();
+        assert!(!holder_alive(&run, "sp-a2"));
     }
 
     #[test_id(tr3d9mb)]
