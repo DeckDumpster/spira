@@ -389,7 +389,7 @@ mod tests {
     #[test_id(t4gkotf)]
     #[test]
     fn mended_tips_keep_only_owners_that_are_members_and_have_a_tip() {
-        let member = |id: &str| batcher::core::Member { id: id.into(), tip: "t".into(), title: String::new(), priority: None, express: false, base_fix: false, certified_at: 0, stack: Default::default(), blocked_by: vec![], provisional: false };
+        let member = |id: &str| batcher::core::Member { id: id.into(), tip: "t".into(), title: String::new(), priority: None, express: false, base_fix: false, certified_at: 0, stack: Default::default(), blocked_by: vec![], provisional: false, entangled: vec![] };
         let owners = vec!["sp-a".to_string(), "sp-b".to_string(), "sp-c".to_string()];
         let reply = r#"{"sp-a":"aaa","sp-b":null,"sp-z":"zzz"}"#;
         let got = mended_tips(reply, &owners, &[member("sp-a"), member("sp-b")]).unwrap();

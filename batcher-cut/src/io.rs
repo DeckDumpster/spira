@@ -421,6 +421,7 @@ pub enum Cause {
     InForceUnread { dep: String, error: String },
     Uncertified,
     RoundHeld { key: String },
+    Partner { partner: String, partner_cause: String, via: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -448,6 +449,7 @@ impl LeftOut {
             Cause::InForceUnread { .. } => "in-force-unread".into(),
             Cause::Uncertified => "uncertified".into(),
             Cause::RoundHeld { .. } => "round-held".into(),
+            Cause::Partner { .. } => "conflict-partner".into(),
         }
     }
 
@@ -522,6 +524,10 @@ impl LeftOut {
                 format!("the round it would be cut in ({key}) is held: its last assemble merged nothing new"),
                 "a new tip, or a change in the round's members, readmits it".into(),
             ),
+            Cause::Partner { partner, partner_cause, via } => (
+                format!("it conflicts with {partner} ({via}), which is waiting: {partner_cause}"),
+                format!("{partner} joining a cut readmits both"),
+            ),
         };
         format!("batcher {repo}: {id} left out of the cut: {why} — {exit}")
     }
@@ -533,7 +539,7 @@ fn left_out_dir(run: &Path, repo: &str) -> PathBuf {
 
 /// First sight of each (id, cause, tip) yields its line; `note` leaves it on the bead, and the
 /// record is written only once that succeeds, so a failed note is tried again on the next cut.
-fn announce_with(
+pub(crate) fn announce_with(
     run: &Path,
     repo: &str,
     left: &[LeftOut],
@@ -1012,6 +1018,7 @@ pub fn certified_pool_left_out(env: &Env, repo: &Repo) -> Result<(Vec<Member>, V
             stack,
             blocked_by,
             provisional,
+            entangled: Vec::new(),
         });
     }
     let stacked_on: Vec<String> = out
@@ -5384,7 +5391,7 @@ mod pool_parity_tests {
         let mut left = pool_rows(&rows, "spira", Land::Forge).1;
         left.push(LeftOut { id: "sp-m".into(), tip: "tm".into(), cause: Cause::TipMoved { branch_tip: "new".into() } });
         left.push(LeftOut { id: "sp-w".into(), tip: "tw".into(), cause: Cause::NoContentRow });
-        let member = |id: &str, on: &str| Member { id: id.into(), tip: format!("t-{id}"), title: String::new(), priority: None, express: false, base_fix: false, certified_at: 0, stack: BTreeMap::from([(on.to_string(), "t".to_string())]), blocked_by: vec![], provisional: false };
+        let member = |id: &str, on: &str| Member { id: id.into(), tip: format!("t-{id}"), title: String::new(), priority: None, express: false, base_fix: false, certified_at: 0, stack: BTreeMap::from([(on.to_string(), "t".to_string())]), blocked_by: vec![], provisional: false, entangled: vec![] };
         let (kept, dropped) = drop_stacked_on_barred(vec![member("sp-a", "sp-u"), member("sp-b", "sp-m"), member("sp-c", "sp-w")], barred_by_left(&left));
         assert_eq!(kept.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["sp-c"]);
         assert_eq!(ids_of(&dropped), ["sp-a", "sp-b"]);
@@ -5673,6 +5680,7 @@ mod pool_parity_tests {
                 .collect(),
             blocked_by: vec![],
         provisional: false,
+        entangled: vec![],
         };
         let pool = || {
             vec![
@@ -6641,7 +6649,7 @@ mod port_start_tests {
             "stage-test" => Some(Err("refused: red\n".into())),
             _ => None,
         });
-        let member = Member { id: "sp-a".into(), tip: "t1".into(), title: String::new(), priority: None, express: false, base_fix: false, certified_at: 0, stack: Default::default(), blocked_by: vec![], provisional: false };
+        let member = Member { id: "sp-a".into(), tip: "t1".into(), title: String::new(), priority: None, express: false, base_fix: false, certified_at: 0, stack: Default::default(), blocked_by: vec![], provisional: false, entangled: vec![] };
         let files = || fs::read_dir(d.path()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("round-bg-")).count();
         let staged = round_stage_spawn(&env, &repo, Path::new("wt"), &[member]).unwrap();
         assert_eq!(files(), 2);

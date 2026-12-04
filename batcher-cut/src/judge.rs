@@ -50,7 +50,7 @@ pub fn blocks_attribution(suites: &[String], red_phases: &[String], red_filters:
 
 /// A member the pool holds no row for, attributed as an unstacked one at the given tip.
 pub fn bare_member(id: &str, tip: &str) -> Member {
-    Member { id: id.into(), tip: tip.into(), title: String::new(), priority: None, express: false, base_fix: false, certified_at: 0, stack: BTreeMap::new(), blocked_by: vec![], provisional: false }
+    Member { id: id.into(), tip: tip.into(), title: String::new(), priority: None, express: false, base_fix: false, certified_at: 0, stack: BTreeMap::new(), blocked_by: vec![], provisional: false, entangled: vec![] }
 }
 
 /// What a failed attribution prints: a round abandoned under it was never judged, so its

@@ -28,6 +28,8 @@ pub struct Member {
     pub blocked_by: Vec<Id>,
     /// Cut while SUBMITTED: its own gate has not passed, so it ranks after every certified member and is the first the cap drops.
     pub provisional: bool,
+    /// Pool members whose merge verdict with this one is a conflict or a containment; they are cut together or not at all. Empty unless the caller sets it.
+    pub entangled: Vec<Id>,
 }
 
 /// Lowest number is most urgent; an unknown priority sorts last so it never manufactures an
@@ -234,12 +236,76 @@ pub fn refuse_blocked(pool: Vec<Member>) -> (Vec<Member>, Vec<BlockedRefusal>) {
 /// Keeps the first `cap` members, the most one cut can write within the store's limits, and
 /// refuses the rest to a later round.
 pub fn cap_round(mut pool: Vec<Member>, cap: usize) -> (Vec<Member>, Vec<String>) {
-    let over = pool.split_off(cap.min(pool.len()));
-    let refusals = over
-        .iter()
-        .map(|m| format!("{}: the round is full at {cap} members — not cut", m.id))
-        .collect();
-    (pool, refusals)
+    let units = entangled_units(&pool);
+    let mut take = 0;
+    let mut kept_ids: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+    for unit in &units {
+        if take + unit.len() <= cap {
+            take += unit.len();
+            kept_ids.extend(unit);
+        } else {
+            if take == 0 {
+                kept_ids.extend(unit.iter().take(cap));
+            }
+            break;
+        }
+    }
+    let mut kept = Vec::new();
+    let mut refusals = Vec::new();
+    for (i, m) in pool.drain(..).enumerate() {
+        if kept_ids.contains(&i) {
+            kept.push(m);
+        } else {
+            refusals.push(format!("{}: the round is full at {cap} members — not cut", m.id));
+        }
+    }
+    (kept, refusals)
+}
+
+/// Positions of `pool` grouped by the transitive closure of `entangled`, each group in pool
+/// order, groups ordered by their first member.
+fn entangled_units(pool: &[Member]) -> Vec<Vec<usize>> {
+    let pos: BTreeMap<&str, usize> = pool.iter().enumerate().map(|(i, m)| (m.id.as_str(), i)).collect();
+    let mut unit_of: Vec<Option<usize>> = vec![None; pool.len()];
+    let mut units: Vec<Vec<usize>> = Vec::new();
+    for start in 0..pool.len() {
+        if unit_of[start].is_some() {
+            continue;
+        }
+        let mut unit = vec![start];
+        unit_of[start] = Some(units.len());
+        let mut next = 0;
+        while next < unit.len() {
+            let i = unit[next];
+            next += 1;
+            let direct = pool[i].entangled.iter().filter_map(|id| pos.get(id.as_str()).copied());
+            let reverse = (0..pool.len()).filter(|&j| pool[j].entangled.contains(&pool[i].id));
+            for j in direct.chain(reverse).collect::<Vec<_>>() {
+                if unit_of[j].is_none() {
+                    unit_of[j] = Some(units.len());
+                    unit.push(j);
+                }
+            }
+        }
+        unit.sort_unstable();
+        units.push(unit);
+    }
+    units
+}
+
+/// Moves each `(outer, inner)` inner member to just before its outer, so the tip that carries
+/// another is merged after it.
+pub fn inner_before_outer(mut order: Vec<Member>, contains: &[(Id, Id)]) -> Vec<Member> {
+    for (outer, inner) in contains {
+        let at = |order: &[Member], id: &str| order.iter().position(|m| m.id == id);
+        if let (Some(o), Some(i)) = (at(&order, outer), at(&order, inner)) {
+            if i > o {
+                let m = order.remove(i);
+                order.insert(o, m);
+            }
+        }
+    }
+    order
 }
 
 /// What kind of round `select_round` cut from the pool.
@@ -297,10 +363,13 @@ pub fn select_round_sharing(
                 .stack
                 .keys()
                 .chain(m.blocked_by.iter())
+                .chain(m.entangled.iter())
                 .any(|p| keep.contains(p));
             let needed_by_kept = pool.iter().any(|o| {
                 keep.contains(&o.id)
-                    && (o.stack.contains_key(&m.id) || o.blocked_by.contains(&m.id))
+                    && (o.stack.contains_key(&m.id)
+                        || o.blocked_by.contains(&m.id)
+                        || o.entangled.contains(&m.id))
             });
             if needs_kept || needed_by_kept {
                 keep.insert(m.id.clone());

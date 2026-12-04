@@ -1,7 +1,7 @@
 //! `rebase-waiting`: after a landing, rebase every bead still waiting for a round onto the
 //! new landing ref, so a landing does not turn the queue into mechanical rework.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use super::{landing_log, repo_path, require_lc, resolve, World, FAIL, OK};
 use crate::model::LcBeadRow;
@@ -161,39 +161,12 @@ pub fn rebase_waiting(w: &World, repo: Option<&str>) -> i32 {
         );
         w.out(format!("queue {label}: {id}: {outcome}"));
     }
-    stack_waiting(w, label, &path, &c, &landed);
+    stack_waiting(w, label, &path, &c);
     OK
 }
 
 fn branch_ref(id: &str) -> String {
     format!("refs/heads/spira/{id}")
-}
-
-fn shared_changes(
-    w: &World,
-    path: &std::path::Path,
-    landref: &str,
-    tip: &str,
-    shared: &[String],
-) -> BTreeSet<String> {
-    let Some(base) = w.git.merge_base(path, landref, tip) else {
-        return BTreeSet::new();
-    };
-    let Ok(stat) = w.git.numstat(path, &base, tip) else {
-        return BTreeSet::new();
-    };
-    stat.into_iter()
-        .map(|(p, _, _)| p)
-        .filter(|p| {
-            shared.iter().any(|s| {
-                if s.ends_with('/') {
-                    p.starts_with(s.as_str())
-                } else {
-                    p == s
-                }
-            })
-        })
-        .collect()
 }
 
 /// Cut `id` onto `onto` in place and record the stack edge with one Restack: the branch moves only
@@ -235,29 +208,9 @@ fn restack(
     Ok(new)
 }
 
-/// Beads waiting for a round that change the same shared files are stacked, the later on the
-/// earlier, instead of left to turn each landing into a does-not-merge mend for the rest. A bead
-/// already stacked on a waiting prerequisite is re-cut when that prerequisite's tip moved.
-fn stack_waiting(w: &World, label: &str, path: &std::path::Path, c: &super::Ctx, landref: &str) {
-    let shared: Vec<String> = match w.env.config("SPIRA_STACK_SHARED_FILES") {
-        Ok(v) => v.split_whitespace().map(String::from).collect(),
-        Err(e) => return w.err(format!("queue {label}: auto-stack off: {e}")),
-    };
-    if shared.is_empty() {
-        return;
-    }
-    let max_depth = match w
-        .env
-        .config("SPIRA_STACK_MAX_DEPTH")
-        .map(|v| v.trim().parse::<u32>())
-    {
-        Ok(Ok(n)) => n,
-        _ => {
-            return w.err(format!(
-                "queue {label}: auto-stack off: SPIRA_STACK_MAX_DEPTH unreadable"
-            ))
-        }
-    };
+/// A bead already stacked on a waiting prerequisite is re-cut when that prerequisite's tip moved.
+/// Waiting beads that conflict are cut into one round together, not stacked.
+fn stack_waiting(w: &World, label: &str, path: &std::path::Path, c: &super::Ctx) {
     let Ok(rows) = w.lc.bead_rows(None) else {
         return;
     };
@@ -275,7 +228,6 @@ fn stack_waiting(w: &World, label: &str, path: &std::path::Path, c: &super::Ctx,
         .collect();
     queue.sort_by(|a, b| (a.since, &a.bead_id).cmp(&(b.since, &b.bead_id)));
     let ids: HashSet<&str> = queue.iter().map(|r| r.bead_id.as_str()).collect();
-    let mut placed: Vec<(String, BTreeSet<String>)> = Vec::new();
     let mut depth: BTreeMap<String, u32> = BTreeMap::new();
     let mut pending: Vec<&LcBeadRow> = queue.clone();
     let say = |id: &str, outcome: String| {
@@ -314,11 +266,9 @@ fn stack_waiting(w: &World, label: &str, path: &std::path::Path, c: &super::Ctx,
             else {
                 continue;
             };
-            let own = shared_changes(w, path, landref, tip, &shared);
             if let Some((prereq, recorded)) = waiting_bases.first() {
                 let d = depth[prereq.as_str()] + 1;
                 depth.insert(id.to_string(), d);
-                placed.push((id.to_string(), own));
                 if let Some(now) = w
                     .git
                     .rev_parse(path, &branch_ref(prereq))
@@ -333,36 +283,7 @@ fn stack_waiting(w: &World, label: &str, path: &std::path::Path, c: &super::Ctx,
                 }
                 continue;
             }
-            let base = placed
-                .iter()
-                .rev()
-                .find(|(_, f)| !f.is_disjoint(&own))
-                .map(|(p, _)| p.clone());
             depth.insert(id.to_string(), 0);
-            if let Some(prereq) = base {
-                let d = depth[&prereq] + 1;
-                let outcome = match (
-                    d <= max_depth,
-                    w.git.rev_parse(path, &branch_ref(&prereq)),
-                    w.git.merge_base(path, landref, tip),
-                ) {
-                    (false, ..) => {
-                        format!("not-stacked: depth {d} over SPIRA_STACK_MAX_DEPTH {max_depth}")
-                    }
-                    (_, Some(on), Some(mb)) => {
-                        match restack(w, c, path, id, tip, &mb, (&prereq, &on), d) {
-                            Ok(_) => {
-                                depth.insert(id.to_string(), d);
-                                format!("stacked on {prereq}")
-                            }
-                            Err(e) => format!("not-stacked: {e}"),
-                        }
-                    }
-                    _ => "not-stacked: no base to cut onto".to_string(),
-                };
-                say(id, outcome);
-            }
-            placed.push((id.to_string(), own));
         }
         if next.len() == before {
             break;

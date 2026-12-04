@@ -290,7 +290,7 @@ mod open_round_pr_tests {
         let head = "head0".to_string();
         let env = io::lifecycle_tests_env(d.path());
         let repo = Repo { name: "alpha".into(), path: tree, base: "main".into(), forge: PathBuf::new(), land: Land::Local };
-        let members = [batcher::core::Member { id: "sp-aaa".into(), tip: head.clone(), title: "work".into(), priority: None, express: false, base_fix: false, certified_at: 0, stack: Default::default(), blocked_by: vec![], provisional: false }];
+        let members = [batcher::core::Member { id: "sp-aaa".into(), tip: head.clone(), title: "work".into(), priority: None, express: false, base_fix: false, certified_at: 0, stack: Default::default(), blocked_by: vec![], provisional: false, entangled: vec![] }];
         let shots = "\nScreenshots:\n- sp-aaa index.png: /shots/index.png\n";
 
         let (pr, _) = open_round_pr(&env, &repo, &members, &head, shots, 0, None, None, None).unwrap();

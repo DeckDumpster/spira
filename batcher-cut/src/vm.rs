@@ -2016,6 +2016,7 @@ mod tests {
                 stack: BTreeMap::new(),
                 blocked_by: Vec::new(),
             provisional: false,
+            entangled: vec![],
             })
             .collect();
         assert_eq!(
@@ -2072,6 +2073,7 @@ mod tests {
             stack: BTreeMap::new(),
             blocked_by: Vec::new(),
         provisional: false,
+        entangled: vec![],
         }
     }
 
@@ -2288,6 +2290,7 @@ mod tests {
             stack: BTreeMap::new(),
             blocked_by: Vec::new(),
         provisional: false,
+        entangled: vec![],
         };
         let ms = vec![mk("sp-a"), mk("sp-b")];
         let mut changed = BTreeMap::new();
@@ -2396,6 +2399,7 @@ mod tests {
             stack: BTreeMap::new(),
             blocked_by: Vec::new(),
             provisional: false,
+            entangled: vec![],
         };
         let ms = vec![mk("sp-a"), mk("sp-b")];
         let changed = BTreeMap::from([
@@ -2434,6 +2438,7 @@ mod tests {
             stack: BTreeMap::new(),
             blocked_by: Vec::new(),
         provisional: false,
+        entangled: vec![],
         };
         let ms = vec![mk("sp-a"), mk("sp-b")];
         let changed = BTreeMap::from([
@@ -2474,6 +2479,7 @@ mod tests {
             stack: BTreeMap::new(),
             blocked_by: Vec::new(),
             provisional: false,
+            entangled: vec![],
         };
         let ms = vec![mk("sp-a"), mk("sp-b")];
         fs::write(
@@ -2513,6 +2519,7 @@ mod tests {
                 stack: BTreeMap::new(),
                 blocked_by: Vec::new(),
             provisional: false,
+            entangled: vec![],
             })
             .collect();
         let l = "member=commit 26d967089685 spira: land sp-8mbnup — Wire it ffx-vocabulary: dwarf/src/lib.rs:26: the term \"banned\"";
@@ -3002,7 +3009,7 @@ mod abandon_tests {
         let env = lifecycle_tests_env(d.path());
         let repo = repo(d.path());
         let mut r = VmRunner::new(&env, &repo, d.path(), "base", "r1", BTreeMap::new()).unwrap();
-        let members = [Member { id: "m1".into(), tip: String::new(), title: String::new(), priority: None, express: false, base_fix: false, certified_at: 0, stack: BTreeMap::new(), blocked_by: Vec::new(), provisional: false }];
+        let members = [Member { id: "m1".into(), tip: String::new(), title: String::new(), priority: None, express: false, base_fix: false, certified_at: 0, stack: BTreeMap::new(), blocked_by: Vec::new(), provisional: false, entangled: vec![] }];
         let res = r.spool.join("res/b1");
         fs::create_dir_all(&res).unwrap();
         fs::write(res.join("integration-tests.out"), "FAIL [ 1.0s] (1/1) bin other_test\n").unwrap();
