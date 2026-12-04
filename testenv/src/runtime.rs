@@ -365,12 +365,26 @@ fn recover_lost_exit(path: &Path, grace: Duration) -> Option<i32> {
 pub struct Podman {
     pub exe: PathBuf,
     pub harness: PathBuf,
+    pub scratch_root: PathBuf,
 }
 
 impl Podman {
+    /// A podman command with `TMPDIR` on the scratch root.
+    pub fn command(&self) -> Command {
+        crate::util::podman_command(&self.scratch_root)
+    }
+    pub fn run_command(&self, req: &RunRequest) -> Command {
+        let mut cmd = self.command();
+        cmd.args(podman_run_args(req));
+        cmd
+    }
+    pub fn exec_command(&self, req: &ExecRequest) -> Command {
+        let mut cmd = self.command();
+        cmd.args(podman_exec_args(req));
+        cmd
+    }
     fn podman_out(&self, args: &[&str]) -> Option<String> {
-        // batch-job: podman runs for as long as its work does
-        let o = Command::new("podman")
+        let o = self.command()
             .args(args)
             .stdin(Stdio::null())
             .stderr(Stdio::null())
@@ -381,8 +395,7 @@ impl Podman {
             .then(|| String::from_utf8_lossy(&o.stdout).into_owned())
     }
     fn podman_quiet(&self, args: &[&str]) -> bool {
-        // batch-job: podman runs for as long as its work does
-        Command::new("podman")
+        self.command()
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -409,9 +422,7 @@ pub fn podman_exec_args(req: &ExecRequest) -> Vec<String> {
 }
 
 /// One `podman exec`, cut at the request's deadline as it stands while the child runs.
-fn exec_via(podman: &str, req: &ExecRequest) -> ExecOutcome {
-    let mut cmd = Command::new(podman);
-    cmd.args(podman_exec_args(req));
+fn exec_via(cmd: Command, req: &ExecRequest) -> ExecOutcome {
     let (path, temp) = match &req.output {
         Some(p) => (p.clone(), false),
         None => (temp_output(), true),
@@ -442,13 +453,12 @@ fn exec_via(podman: &str, req: &ExecRequest) -> ExecOutcome {
 
 impl ContainerRuntime for Podman {
     fn run_once(&self, req: &RunRequest) -> ExecOutcome {
-        let mut cmd = Command::new("podman");
-        cmd.args(podman_run_args(req));
+        let cmd = self.run_command(req);
         let rc = run_bounded(cmd, &req.output, req.timeout, req.deadline);
         ExecOutcome { rc, output: read_lossy(&req.output) }
     }
     fn exec(&self, req: &ExecRequest) -> ExecOutcome {
-        exec_via("podman", req)
+        exec_via(self.exec_command(req), req)
     }
 
     fn inspect(&self, name: &str, format: &str) -> Option<String> {
@@ -519,7 +529,7 @@ impl ContainerRuntime for Podman {
     }
 
     fn copy_out(&self, name: &str, from: &str, to: &Path, deadline: Option<Instant>) -> Result<(), String> {
-        let mut cmd = Command::new("podman");
+        let mut cmd = self.command();
         cmd.arg("cp")
             .arg(format!("{name}:{from}"))
             .arg(to)
@@ -584,6 +594,25 @@ pub fn capture_bounded(mut cmd: Command, deadline: Option<Instant>) -> ExecOutco
 
 #[cfg(test)]
 mod tests {
+    fn tmpdir(c: &std::process::Command) -> Option<std::path::PathBuf> {
+        c.get_envs().find(|(k, _)| *k == "TMPDIR").and_then(|(_, v)| v).map(std::path::PathBuf::from)
+    }
+
+    #[test_id(th30drm)]
+    #[test]
+    fn a_container_run_and_an_exec_take_tmpdir_on_the_scratch_root() {
+        let rt = super::Podman {
+            exe: Default::default(),
+            harness: Default::default(),
+            scratch_root: "/ssd/scratch".into(),
+        };
+        let want = Some(std::path::PathBuf::from("/ssd/scratch").join(crate::util::PODMAN_TMP));
+        let run = super::RunRequest { image: "ghcr.io/astral-sh/uv".into(), ..Default::default() };
+        assert_eq!(tmpdir(&rt.run_command(&run)), want);
+        assert_eq!(tmpdir(&rt.exec_command(&super::ExecRequest::new("c", &["x"]))), want);
+        assert_eq!(tmpdir(&rt.command()), want);
+    }
+
     /// A stand-in for `podman exec` that outlives a deadline already 200 ms away.
     fn exec_past_a_deadline(compile: Option<crate::unit::CompileTime>) -> i32 {
         let d = testkit::TempDir::new("testenv-exec-live-deadline");
@@ -592,7 +621,9 @@ mod tests {
         let mut req = super::ExecRequest::new("c", &["x"]);
         req.deadline = Some(std::time::Instant::now() + std::time::Duration::from_millis(200));
         req.compile = compile;
-        super::exec_via(&podman.display().to_string(), &req).rc
+        let mut cmd = std::process::Command::new(&podman);
+        cmd.args(super::podman_exec_args(&req));
+        super::exec_via(cmd, &req).rc
     }
 
     #[test_id(tnbpppa)]
