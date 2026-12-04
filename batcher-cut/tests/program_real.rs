@@ -101,7 +101,7 @@ impl Pairs {
             .arg("pairs")
             .args(args)
             .env_clear()
-            .env("PATH", "/usr/bin:/bin")
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
             .env("HOME", d)
             .env("SPIRA_TOML", toml)
             .env("SPIRA_HOME", spira_config::process::fixture_home())
