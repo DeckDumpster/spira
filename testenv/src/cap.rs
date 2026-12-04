@@ -512,7 +512,13 @@ fn cut_off_for_this_thread(set_limit: Option<SetLimit>) -> CutOff {
         set_limit,
         |n| {
             use crate::runtime::ContainerRuntime;
-            crate::runtime::Podman { exe: Default::default(), harness: Default::default() }.purge(n)
+            let declared = std::env::var(crate::worktree::SCRATCH_ROOT_KEY).unwrap_or_default();
+            match crate::worktree::scratch_root(&declared) {
+                Ok(scratch_root) => {
+                    crate::runtime::Podman { exe: Default::default(), harness: Default::default(), scratch_root }.purge(n)
+                }
+                Err(e) => eprintln!("testenv: cannot purge {n}: {e}"),
+            }
         },
         || crate::telemetry::push_over_cap(&crate::telemetry::sink(), "self"),
         // SAFETY: a watchdog thread has no caller to return to; _exit skips atexit handlers, stdout is line-buffered and already flushed.

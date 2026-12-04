@@ -272,7 +272,12 @@ pub fn remove_run_dir(run: &Path) -> bool {
         return true;
     }
     // batch-job: removing a multi-gigabyte run directory takes as long as its size
-    let _ = std::process::Command::new("podman").args(["unshare", "rm", "-rf"]).arg(run).counted().status();
+    match crate::util::podman_command_from_env() {
+        Ok(mut c) => {
+            let _ = c.args(["unshare", "rm", "-rf"]).arg(run).counted().status();
+        }
+        Err(e) => eprintln!("testenv: {e}; {} left in place", run.display()),
+    }
     !run.exists()
 }
 

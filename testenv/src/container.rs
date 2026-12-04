@@ -1374,7 +1374,9 @@ fn extract_closure(repo: &str, rev: &str, into: &Path) -> Result<(), String> {
 }
 
 /// The real host.
-pub struct RealHost;
+pub struct RealHost {
+    pub scratch_root: PathBuf,
+}
 
 struct RealBuild(std::process::Child);
 
@@ -1421,12 +1423,26 @@ pub fn human(bytes: u64) -> String {
     }
 }
 
+impl RealHost {
+    /// The command for `podman <args>`, `TMPDIR` on the scratch root.
+    pub fn podman_command(&self, args: &[String]) -> Result<std::process::Command, String> {
+        let mut c = crate::util::podman_command(&self.scratch_root)?;
+        c.args(args);
+        Ok(c)
+    }
+}
+
 impl Host for RealHost {
     fn podman(&self, args: &[String], io: Io) -> (i32, String) {
-        use std::process::{Command, Stdio};
-        // batch-job: podman runs for as long as its work does
-        let mut c = Command::new("podman");
-        c.args(args).stdin(Stdio::null());
+        use std::process::Stdio;
+        let mut c = match self.podman_command(args) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("testenv: {e}");
+                return (127, String::new());
+            }
+        };
+        c.stdin(Stdio::null());
         // `podman run`/`up` starts conmon, which daemonizes and outlives this call; it must
         // never inherit a caller's lock fd this process did not open itself (sp-ohwg7).
         crate::util::close_inherited_fds(&mut c);
@@ -1480,9 +1496,13 @@ impl Host for RealHost {
     }
 
     fn exec_replace(&self, args: &[String]) -> i32 {
-        // batch-job: podman runs for as long as its work does
-        let mut c = std::process::Command::new("podman");
-        c.args(args);
+        let mut c = match self.podman_command(args) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("testenv exec: {e}");
+                return 127;
+            }
+        };
         // A true exec, not a fork: pre_exec still runs, in this process, right before it —
         // the one chance to drop any inherited lock fd before podman (and conmon, if this
         // is a `run`) takes over this process's image (sp-ohwg7).
@@ -1678,7 +1698,7 @@ pub fn main(args: &[String], harness: Option<PathBuf>) -> i32 {
         }
     };
     Driver {
-        host: &RealHost,
+        host: &RealHost { scratch_root: conf.scratch_root.clone() },
         conf: &conf,
     }
     .dispatch(args)
@@ -1702,5 +1722,21 @@ mod tmpdir_tests {
             "{:?}",
             c.get_envs().collect::<Vec<_>>()
         );
+    }
+
+    #[test_id(tj16z4y)]
+    #[test]
+    fn a_pull_and_a_hosts_other_podman_calls_take_tmpdir_on_the_scratch_root() {
+        let root = testkit::TempDir::new("podman-tmp-host");
+        let host = RealHost { scratch_root: root.path().to_path_buf() };
+        for args in [&["pull", "-q", "r/i:t"][..], &["run", "img"], &["exec", "c", "true"], &["rm", "c"]] {
+            let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            let c = host.podman_command(&args).unwrap();
+            assert_eq!(tmpdir(&c), Some(root.path().join(crate::util::PODMAN_TMP)), "{args:?}");
+        }
+    }
+
+    fn tmpdir(c: &std::process::Command) -> Option<PathBuf> {
+        c.get_envs().find(|(k, _)| *k == "TMPDIR").and_then(|(_, v)| v).map(PathBuf::from)
     }
 }

@@ -4,6 +4,26 @@ use spira_config::bounded::Counted as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+/// The directory under the scratch root that every podman child takes as `TMPDIR`, so its
+/// image-copy scratch sits beside testenv's own and never falls to `/var/tmp`.
+pub const PODMAN_TMP: &str = "podman-tmp";
+
+/// `podman` with `TMPDIR` under `scratch_root`, whatever environment the caller has.
+pub fn podman_command(scratch_root: &Path) -> Result<Command, String> {
+    let tmp = scratch_root.join(PODMAN_TMP);
+    std::fs::create_dir_all(&tmp).map_err(|e| format!("cannot make podman's TMPDIR {}: {e}", tmp.display()))?;
+    // batch-job: podman runs for as long as its work does
+    let mut c = Command::new("podman");
+    c.env("TMPDIR", tmp);
+    Ok(c)
+}
+
+/// [`podman_command`] on the root `SPIRA_TESTENV_SCRATCH_ROOT` declares; unset or relative refuses.
+pub fn podman_command_from_env() -> Result<Command, String> {
+    let declared = std::env::var(crate::worktree::SCRATCH_ROOT_KEY).unwrap_or_default();
+    podman_command(&crate::worktree::scratch_root(&declared)?)
+}
+
 /// `YYYY-MM-DDTHH:MM:SSZ` for a Unix epoch (proleptic Gregorian, UTC).
 pub fn iso_utc(epoch: u64) -> String {
     let days = (epoch / 86_400) as i64;

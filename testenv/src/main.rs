@@ -154,7 +154,7 @@ fn real_main() -> ExitCode {
                 .root(n)
                 .map(|p| (std::path::PathBuf::from(p), registry.field(n, spira_config::repos::Column::Base).unwrap_or_default()))
         };
-        let rt = harness.as_ref().and_then(|h| Some(Podman { exe: std::env::current_exe().ok()?, harness: h.clone() }));
+        let rt = harness.as_ref().and_then(|h| Some(Podman { exe: std::env::current_exe().ok()?, harness: h.clone(), scratch_root: testenv::worktree::scratch_root(&env(testenv::worktree::SCRATCH_ROOT_KEY).unwrap_or_default()).ok()? }));
         let rc = testenv::shots::main(&args[1..], &run, &resolve, rt.as_ref().map(|r| r as &dyn runtime::ContainerRuntime), harness.as_deref());
         return ExitCode::from(rc.clamp(0, 255) as u8);
     }
@@ -171,7 +171,7 @@ fn real_main() -> ExitCode {
         let harness = Harness::locate(&env).map(|h| h.root);
         let home = harness.clone().unwrap_or_default();
         let registry = spira_config::repos::Registry::from_env(std::env::vars().collect(), &home);
-        let rt = harness.as_ref().and_then(|h| Some(Podman { exe: std::env::current_exe().ok()?, harness: h.clone() }));
+        let rt = harness.as_ref().and_then(|h| Some(Podman { exe: std::env::current_exe().ok()?, harness: h.clone(), scratch_root: testenv::worktree::scratch_root(&env(testenv::worktree::SCRATCH_ROOT_KEY).unwrap_or_default()).ok()? }));
         let rc = testenv::ui::main(&args[1..], &run, &|n| registry.root(n).map(std::path::PathBuf::from), rt.as_ref().map(|r| r as &dyn runtime::ContainerRuntime));
         return ExitCode::from(rc.clamp(0, 255) as u8);
     }
@@ -261,9 +261,15 @@ fn real_main() -> ExitCode {
         println!("VERDICT FAULT rc=2 ran=0 reason=harness-missing");
         return ExitCode::from(2);
     };
+    let Ok(scratch_root) = testenv::worktree::scratch_root(&env(testenv::worktree::SCRATCH_ROOT_KEY).unwrap_or_default()) else {
+        eprintln!("batch: {} is not set to an absolute path", testenv::worktree::SCRATCH_ROOT_KEY);
+        println!("VERDICT FAULT rc=2 ran=0 reason=harness-missing");
+        return ExitCode::from(2);
+    };
     let rt = Podman {
         exe,
         harness: harness.root.clone(),
+        scratch_root,
     };
     let stdin = || {
         let mut s = String::new();
