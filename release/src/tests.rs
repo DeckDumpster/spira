@@ -4277,18 +4277,58 @@ fn the_restart_downtime_dashboard_panel_queries_the_pushed_metric_and_bound_by_u
     }
 }
 
-#[test_id(t81dh8c)]
+
+#[test_id(tcq4npr)]
 #[test]
 fn the_restart_downtime_alert_pages_a_unit_over_its_bound_and_not_one_under_it() {
     let text = include_str!("../../spira/metrics/grafana/provisioning/alerting/restart-downtime.yaml");
-    let line = |prefix: &str| text.lines().filter_map(|l| l.trim().strip_prefix(prefix)).map(str::trim).collect::<Vec<_>>();
+    let rule = text.split("      - uid: ").nth(1).expect("the over-bound rule");
+    let line = |prefix: &str| rule.lines().filter_map(|l| l.trim().strip_prefix(prefix)).map(str::trim).collect::<Vec<_>>();
     assert_eq!(line("receiver:"), ["spira-page"]);
     let expr = *line("expr:").first().expect("a query");
-    assert_eq!(expr, format!("max by (unit) (last_over_time({}[30m])) - on (unit) max by (unit) (last_over_time({}[30m]))", crate::downtime::DOWNTIME, crate::downtime::BOUND));
-    assert!(text.contains("evaluator: { type: gt, params: [0] }"), "{text}");
-    assert!(text.contains("{{ $labels.unit }}") && text.contains("$values.B.Value"), "the page names the unit and its reading: {text}");
-    let fires = |downtime: f64, bound: f64| downtime - bound > 0.0;
-    assert!(fires(90.0, 60.0));
-    assert!(!fires(30.0, 60.0));
-    assert!(!fires(60.0, 60.0));
+    let [left, right] = expr.split(" - on (unit) ").collect::<Vec<_>>()[..] else { panic!("downtime minus bound on unit: {expr}") };
+    let reading = |side: &str| side.split("last_over_time(").nth(1).and_then(|r| r.split('[').next()).unwrap_or_default().to_string();
+    let (downtime_series, bound_series) = (reading(left), reading(right));
+    assert_eq!((downtime_series.as_str(), bound_series.as_str()), (crate::downtime::DOWNTIME, crate::downtime::BOUND));
+    let threshold: f64 = rule.split("evaluator: { type: gt, params: [").nth(1).and_then(|r| r.split(']').next()).expect("a gt threshold").parse().unwrap();
+    let pages = |downtime: f64, bound: f64| downtime - bound > threshold;
+    assert!(pages(90.0, 60.0), "over its bound");
+    assert!(!pages(30.0, 60.0), "under its bound");
+    assert!(!pages(60.0, 60.0), "at its bound");
+    assert!(rule.contains("{{ $labels.unit }}") && rule.contains("$values.B.Value") && rule.contains("$values.A.Value"), "the page names the unit, its reading and its excess: {rule}");
+    let unbounded = text.split("      - uid: ").nth(2).expect("the rule for a unit pushed without a bound");
+    assert!(unbounded.contains("receiver: spira-page") && unbounded.contains(" unless on (unit) ") && unbounded.contains("{{ $labels.unit }}"), "{unbounded}");
+}
+
+
+#[test_id(tw8ltdk)]
+#[test]
+fn a_hotfix_activation_pushes_the_downtime_of_the_unit_it_restarted() {
+    let w = world_activating_a_changed_unit();
+    let sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    let (nix, reads) = (FakeNix::default(), FakeReads::serving());
+    let cap = Capture::start();
+    let d = downtime_to(&cap.addr, None);
+    let ctx = activate::Ctx { downtime: Some(&d), ..ctx_with_nix(&w, &sc, &nix, &reads) };
+    activate::activate(&ctx, A, Some("hotfix reason")).unwrap();
+    assert!(gauge(&cap.settled(), crate::downtime::DOWNTIME, "spira-tool-prod.service").is_some());
+}
+
+
+#[test_id(tpxwo13)]
+#[test]
+fn the_store_servers_downtime_ends_when_its_first_read_answers() {
+    let (w, old_bin) = world_with_an_lc_serve_left_on_the_previous_release();
+    let mut sc = FakeSystemctl::new(w.cfg.unit_dir.clone());
+    sc.restart_lands = Some(w.cfg.releases.join(A).join("bin/spira-lc"));
+    lc_serve_running(&sc, &old_bin);
+    let reads = FakeReads::serving();
+    reads.cold_dwells.set(20);
+    let nix = FakeNix::default();
+    let cap = Capture::start();
+    let d = downtime_to(&cap.addr, None);
+    let ctx = activate::Ctx { downtime: Some(&d), warm_pause: Duration::from_millis(2), ..ctx_with_nix(&w, &sc, &nix, &reads) };
+    activate::activate(&ctx, A, None).unwrap();
+    let took = gauge(&cap.settled(), crate::downtime::DOWNTIME, "lc-serve.service").expect("a point for the store server");
+    assert!(took >= 0.04, "twenty refused first reads 2 ms apart: {took} s");
 }

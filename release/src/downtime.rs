@@ -41,8 +41,14 @@ pub struct Downtime {
 
 impl Downtime {
     pub fn resolve(sink: MetricsSink) -> Downtime {
-        let read = || Bounds::parse(&spira_config::process::cfg(BOUND_KEY)?, &spira_config::process::cfg(UNIT_BOUNDS_KEY)?);
-        let bounds = read().map_err(|e| eprintln!("release: WARN: restart downtime is pushed without its bound: {e}")).ok();
+        Downtime::resolve_with(sink, spira_config::process::cfg)
+    }
+
+    /// Without bounds the downtime is still pushed: the alert group pages a unit that has a
+    /// downtime and no bound, so an unresolved key is never a silent unbounded unit.
+    pub fn resolve_with(sink: MetricsSink, cfg: impl Fn(&str) -> Result<String, String>) -> Downtime {
+        let bounds = (|| Bounds::parse(&cfg(BOUND_KEY)?, &cfg(UNIT_BOUNDS_KEY)?))();
+        let bounds = bounds.map_err(|e| eprintln!("release: WARN: restart downtime is pushed without its bound: {e}")).ok();
         Downtime { sink, bounds }
     }
 
@@ -137,5 +143,29 @@ mod tests {
         for (d, u) in [("0", ""), ("x", ""), ("60", "a.service"), ("60", "a.service=-1"), ("60", "a.service=")] {
             assert!(Bounds::parse(d, u).is_err(), "{d:?} {u:?}");
         }
+    }
+
+    #[test_id(t4xcw8s)]
+    #[test]
+    fn the_bounds_come_from_the_two_declared_keys() {
+        let conf_d = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../spira/conf.d");
+        for key in [BOUND_KEY, UNIT_BOUNDS_KEY] {
+            assert!(conf_d.join(key).is_file(), "{key} is not a declared key");
+        }
+        let cfg = |k: &str| match k {
+            "SPIRA_RESTART_DOWNTIME_BOUND_S" => Ok("17".to_string()),
+            "SPIRA_RESTART_DOWNTIME_UNIT_BOUNDS_S" => Ok("lc-serve.service=33".to_string()),
+            other => Err(format!("{other} is not declared")),
+        };
+        let d = Downtime::resolve_with(MetricsSink::new(None, "x", Duration::from_millis(1)), cfg);
+        let b = d.bounds.unwrap();
+        assert_eq!((b.of("lc-serve.service"), b.of("other.service")), (33.0, 17.0));
+    }
+
+    #[test_id(tybpyfw)]
+    #[test]
+    fn an_unresolvable_key_leaves_the_downtime_without_a_bound() {
+        let d = Downtime::resolve_with(MetricsSink::new(None, "x", Duration::from_millis(1)), |k| Err(format!("{k} is not declared")));
+        assert_eq!(d.bounds, None);
     }
 }
