@@ -937,6 +937,27 @@ fn placement_roots_ask_podman_for_the_volume_path_and_keep_it_when_unanswered() 
 
 #[test_id(txz2ktc)]
 #[test]
+fn the_real_placement_roots_list_the_podman_volume_path_with_or_without_an_answer() {
+    use crate::ports::World;
+    let t = testkit::TempDir::new("doctor-podman-roots");
+    let (empty, bin) = (t.join("empty"), t.join("bin"));
+    std::fs::create_dir_all(&empty).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    let real = |path: &Path| crate::real::Real { home: t.join("spira"), env: [("PATH".to_string(), path.display().to_string())].into(), lc: String::new(), child_env: Vec::new() };
+    let find = |roots: &[(String, Option<PathBuf>)], k: &str| roots.iter().find(|(n, _)| n == k).map(|(_, p)| p.clone());
+
+    let silent = real(&empty).placement_roots();
+    assert_eq!(find(&silent, "podman volume path"), Some(None));
+
+    let podman = bin.join("podman");
+    testkit::write_exe(&podman, "#!/bin/sh\nprintf '%s' \"$3\"\n");
+    let answered = real(&bin).placement_roots();
+    assert_eq!(find(&answered, "podman graphroot"), Some(Some("{{.Store.GraphRoot}}".into())));
+    assert_eq!(find(&answered, "podman volume path"), Some(Some("{{.Store.VolumePath}}".into())));
+}
+
+#[test_id(tkxu05r)]
+#[test]
 fn disk_placement_fails_a_volume_path_on_root_while_the_graphroot_is_elsewhere() {
     use crate::ports::Placement::*;
     let f = Fake::default();
