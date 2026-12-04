@@ -179,6 +179,20 @@ fn scheduler_bound_answers_the_carried_array_and_refuses_before_the_first_pass()
     assert_eq!(got, serde_json::json!([{"class": "build-disk", "limit": 7, "held": 9, "waiting": 3, "over": true}]));
 }
 
+#[test_id(tas175p)]
+#[test]
+fn scheduler_holds_answers_the_carried_holds_after_a_pass_and_refuses_before_one() {
+    let hold = serde_json::json!({"id": "h1", "placed_by": "ryan", "placed_at_ms": 5, "bead": "sp-slain", "release": "pressure_clear"});
+    let body: &'static str = Box::leak(serde_json::json!({"bound": [], "holds": [hold.clone()]}).to_string().into_boxed_str());
+    let (mut e, path, _dir, clock) = bound_rig(body);
+    assert!(lc_call(&path, &["scheduler", "holds"]).unwrap_err().0.contains("no call pass has run yet"));
+    e.submit("t1", "t", EventKind::new("tick", "")).unwrap();
+    clock.advance_to(10);
+    e.run_until_idle().unwrap();
+    let got: serde_json::Value = serde_json::from_str(&lc_call(&path, &["scheduler", "holds"]).unwrap()).unwrap();
+    assert_eq!(got, serde_json::json!([hold]));
+}
+
 #[test_id(t2bykgh)]
 #[test]
 fn scheduler_bound_refuses_when_the_carry_holds_no_pass() {

@@ -42,9 +42,10 @@ reply is a head line with an exit code and a body length, then the body.
 | `scheduler repin <key>` | `{"state","held","wanted"}`; state is `unchanged`, `pending`, or `restart` for a key no task pins |
 | `scheduler running <key>` | the value the loop holds for a key that tasks pin |
 | `scheduler bound` | JSON: each bound the dwarf-calling task enforced on its last pass |
+| `scheduler holds` | JSON: the overload holds still standing after its last pass (id, placed_by, placed_at_ms, bead) |
 | `scheduler uncalled` | JSON: the beads that task last declined to call a dwarf for |
 | `scheduler state <task>` | the task's carried state body as stored; refused with `<task> carries no state yet` or `no task <task>` |
-| anything else | refused: `unknown request … (scheduler status|halt [reason]|resume|repin <key>|running <key>|bound|uncalled|state <task>)` |
+| anything else | refused: `unknown request … (scheduler status|halt [reason]|resume|repin <key>|running <key>|bound|holds|uncalled|state <task>)` |
 
 A halt or resume reply means the event was queued, not that a turn has applied it; `status` shows `halted`
 once it has.
