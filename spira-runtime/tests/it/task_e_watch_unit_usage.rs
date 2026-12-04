@@ -162,6 +162,7 @@ fn each_dashboard_panel_runs_its_pinned_expression() {
     assert_eq!(expr("CPU by unit class", 0), PANEL_CPU);
     assert_eq!(expr("CPU by unit class", 1), PANEL_CPU_TOTAL);
     assert_eq!(expr("bytes written by unit class", 0), PANEL_WRITE_BYTES);
+    assert_eq!(expr("bytes written to the root disk by unit class", 0), PANEL_ROOT_WRITE_BYTES);
     assert_eq!(expr("write requests by disk", 0), PANEL_WRITE_REQUESTS);
     assert_eq!(expr("processes by unit class", 0), PANEL_PIDS);
     assert_eq!(expr("collector share", 0), PANEL_COLLECTOR_SHARE);
