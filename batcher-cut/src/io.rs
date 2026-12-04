@@ -4580,6 +4580,22 @@ pub fn land_base_moved(code: Option<i32>) -> bool {
     code == Some(LAND_BASE_MOVED_EXIT)
 }
 
+/// Must equal queue::ops::LAND_RELEASE_REFUSED: the release built from the head failed
+/// `release build` or `release verify`; nothing landed, and the same head would fail again.
+pub const LAND_RELEASE_REFUSED_EXIT: i32 = 9;
+
+/// Whether a `queue round land` refusal was a release that failed to build or verify, read from
+/// its exit (law-lifecycle-state-is-not-text).
+pub fn land_release_refused(code: Option<i32>) -> bool {
+    code == Some(LAND_RELEASE_REFUSED_EXIT)
+}
+
+/// `queue round eject` of a member whose files the release refusal names.
+pub fn round_eject_release_refused(env: &Env, repo: &Repo, batch: &str, id: &str, line: &str) -> Result<(), String> {
+    let reason = format!("Ejected by the merge queue's local round: the release built from the green round failed `release build` or `release verify`, and its output names files spira/{id} changed. Evidence: {line}");
+    round_eject_with(env, repo, batch, id, &reason, "release-verify")
+}
+
 /// Must equal queue::ops::LOCK_BUSY: another queue operation held the repo's lock past the wait.
 pub const QUEUE_LOCK_BUSY_EXIT: i32 = 6;
 
@@ -6179,6 +6195,8 @@ mod land_exit_tests {
     #[test]
     fn a_base_moved_land_refusal_is_read_from_its_exit() {
         assert!(land_base_moved(Some(LAND_BASE_MOVED_EXIT)));
+        assert!(land_release_refused(Some(LAND_RELEASE_REFUSED_EXIT)));
+        assert_eq!(classify_land_exit(Some(LAND_RELEASE_REFUSED_EXIT)), LandOutcome::Refused);
         assert!(!land_base_moved(Some(1)) && !land_base_moved(Some(7)) && !land_base_moved(None));
     }
 

@@ -606,7 +606,7 @@ pub fn land_local_deferring(
                     let _ = fs::remove_file(pin);
                 }
                 w.err(format!("queue land-local: release {head} failed to build or verify: {why}; refused, {base} left at {base_sha}"));
-                return rc(FAIL);
+                return rc(super::LAND_RELEASE_REFUSED);
             }
         },
         None => None,

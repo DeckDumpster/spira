@@ -42,6 +42,8 @@ pub const LOCK_BUSY: i32 = 6;
 pub const LAND_STACKED: i32 = 7;
 /// `round land`'s exit when the round's base can no longer become the landing ref: cut it again.
 pub const LAND_BASE_MOVED: i32 = 8;
+/// `land-local`'s and `round land`'s exit when the release built from the head failed `release build` or `release verify`: nothing landed.
+pub const LAND_RELEASE_REFUSED: i32 = 9;
 
 /// Resolved settings plus the named (or home) repository.
 pub struct Ctx {

@@ -152,6 +152,7 @@ pub const IMAGE_REWORK: &str = "batcher.local.image_rework";
 const IMAGE_ABSENT: &str = "image-absent";
 const IMAGE_KEY: &str = ".image-";
 const SOLE_KEY: &str = ":sole";
+const RELEASE_KEY: &str = ":release";
 /// Refusal kinds the observe's pool read (`batcher_cut::io::pool_rows`) already excludes while they hold; remembering them would only outlive the lifting.
 const POOL_READ_REFUSALS: [&str; 3] = ["held", "state", "no-row"];
 pub const EJECT: &str = "batcher.local.eject";
@@ -689,6 +690,9 @@ pub struct RepoCarry {
     pub pace: Pace,
     #[serde(default)]
     pub base_moved: Option<(String, u64)>,
+    /// Heads whose release failed to build or verify: never landed again.
+    #[serde(default)]
+    pub release_refused: Vec<String>,
     /// Per member: the tip that last conflicted and how many cuts in a row it did.
     #[serde(default)]
     pub conflict_streaks: BTreeMap<String, (String, u32)>,
@@ -1171,6 +1175,17 @@ pub struct Landed {
     /// round's record. The round is certified again, not landed.
     #[serde(default)]
     pub base_moved: Option<String>,
+    /// `round land` refused because the release built from the head failed `release build` or `release verify`.
+    #[serde(default)]
+    pub release_refused: Option<ReleaseRefused>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseRefused {
+    pub line: String,
+    /// The members whose changed paths the refusal names.
+    #[serde(default)]
+    pub implicated: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1734,6 +1749,7 @@ impl Machine<'_> {
         self.rc = RepoCarry {
             pace: rc.pace,
             base_moved: rc.base_moved,
+            release_refused: rc.release_refused,
             conflict_streaks: rc.conflict_streaks,
             held_keys: rc.held_keys,
             paused_on: rc.paused_on,
@@ -2110,6 +2126,11 @@ impl Machine<'_> {
     }
 
     fn land_now(&mut self) {
+        if self.rc.release_refused.contains(&self.rc.head) {
+            self.go(Trigger::LandRefused);
+            self.finish(pace::Outcome::LandRefused, "");
+            return;
+        }
         let key = self.rc.round_key.clone().unwrap_or_default();
         self.acts.push(Leg { key: format!("round:{key}"), ..self.leg() }.act(LC_CERTIFY));
         self.acts.push(Leg { key: self.rc.batch.clone().unwrap_or_default(), ..self.leg() }.act(LAND));
@@ -2803,6 +2824,10 @@ impl Machine<'_> {
                     self.base_moved(&base);
                     return;
                 }
+                if let Some(refused) = l.release_refused {
+                    self.release_refused(refused, leg);
+                    return;
+                }
                 self.acts.push(Leg { key: format!("supersede:{}", leg.batch), members: leg.members.clone(), ..Leg::on(self.repo) }.act(SUPERSEDE_REDS));
                 self.wake_publish();
                 match l.staged {
@@ -2891,6 +2916,27 @@ impl Machine<'_> {
         self.go(Trigger::LandBaseMoved);
         self.rc.run += 1;
         self.certify();
+    }
+
+    /// The release built from the round's head failed: that head is never landed again. The members
+    /// the refusal names are ejected on its line and the rest are certified again from the open
+    /// round; naming none, the round is abandoned red.
+    fn release_refused(&mut self, refused: ReleaseRefused, leg: &Leg) {
+        self.rc.release_refused.push(self.rc.head.clone());
+        let ReleaseRefused { line, implicated } = refused;
+        if implicated.is_empty() {
+            self.go(Trigger::LandRefused);
+            self.red(&format!("NOT LANDED: {line}"));
+            return;
+        }
+        let batch = self.rc.batch.clone().unwrap_or_default();
+        for id in &implicated {
+            let tip = self.rc.members.iter().find(|(m, _)| m == id).map_or("", |(_, t)| t.as_str()).to_string();
+            let key = format!("{}:{batch}:{id}{RELEASE_KEY}", self.repo);
+            self.acts.push(Leg { bead: id.clone(), head: tip, why: line.clone(), key, ..leg.clone() }.act(EJECT));
+        }
+        self.go(Trigger::LandRefused);
+        self.finish(pace::Outcome::LandRefused, "");
     }
 
     /// `round land` refused a green round: the refusal may name a member's change or the host, so the round
@@ -4096,6 +4142,10 @@ pub mod edge {
 
     pub fn eject(_: &Effects, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let (env, leg) = (env()?, leg(spec)?);
+        if leg.key.ends_with(super::RELEASE_KEY) {
+            io::round_eject_release_refused(&env, &repo_of(&env, &leg)?, &leg.batch, &leg.bead, &leg.why)?;
+            return Ok("{}".into());
+        }
         if let Some(held) = &leg.held {
             io::round_eject_held(&env, &repo_of(&env, &leg)?, &leg.batch, held)?;
             return Ok("{}".into());
@@ -4182,6 +4232,12 @@ pub mod edge {
             // A private projection: refreshing the shared watched one would drop its held bead rows.
             let views = spira_store::lc_call::LcClient::configured().and_then(store_view::Projection::configured);
             return json(&base_moved_landed(views, &repo.name, &leg.batch)?);
+        }
+        if io::land_release_refused(run.code) {
+            eprintln!("{} {}: queue round land refused the release of {} ({})", super::NAME, repo.name, leg.batch, run.refusal);
+            let changed: Vec<(String, Vec<String>)> = leg.members.iter().map(|(id, tip)| (id.clone(), io::changed_paths(&repo, &leg.base, tip))).collect();
+            let implicated = io::implicated(&run.refusal, &changed);
+            return json(&Landed { release_refused: Some(super::ReleaseRefused { line: run.refusal, implicated }), ..Landed::default() });
         }
         match run.outcome {
             io::LandOutcome::Refused => Err(run.refusal),
