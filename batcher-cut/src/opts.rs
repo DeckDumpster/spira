@@ -28,6 +28,8 @@ pub struct Opts {
     pub all: bool,
     pub held_since: Option<u64>,
     pub out: Option<PathBuf>,
+    pub json: bool,
+    pub bead: Option<String>,
 }
 
 /// `argv` as the process was started: the program name, the command, its repo, then flags.
@@ -58,6 +60,8 @@ pub fn parse(argv: &[String]) -> Result<Opts, String> {
             "--by" => o.by = Some(val()?),
             "--reason" => o.reason = Some(val()?),
             "--all" => o.all = true,
+            "--json" => o.json = true,
+            bead if !bead.starts_with("--") && o.cmd == "pairs" && o.bead.is_none() => o.bead = Some(bead.to_string()),
             "--out" => o.out = Some(val()?.into()),
             "--held-since" => o.held_since = Some(val()?.parse().map_err(|_| "--held-since takes epoch seconds".to_string())?),
             other => return Err(format!("unknown flag {other}")),
