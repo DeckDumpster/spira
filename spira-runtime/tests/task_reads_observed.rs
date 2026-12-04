@@ -51,8 +51,7 @@ const UNREACHED: &[(&str, &str, &str)] = &[
     ("sweep.export_beads.observe", "content list", "its content list is not served by the door"),
 ];
 
-/// Declaring rows whose runs record no read: their calls reach the door under no task, or by a verb the door does not record, so
-/// the field audit cannot see them either. A row here that records one fails the test, and one that records none and is not here does too.
+/// Declaring rows whose runs record no read: their look is not run, stops short, or never reaches a verb the door records. A row here that records one fails the test, and one that records none and is not here does too.
 const SILENT: &[&str] = &[
     "pr-notify", "asks", "design-asks", "readiness-dependents", "reconciler",
     "sentinel-call", "sift", "batcher.local", "batcher.forge", "queue.step", "publish", "landing", "reconcile.section", "reconcile.content", "reconcile.goodput",

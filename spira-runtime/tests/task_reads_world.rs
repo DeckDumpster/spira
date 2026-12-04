@@ -29,8 +29,9 @@ fn a_look_read_through_the_world_fallback_is_recorded_under_its_row() {
     let effects = Effects { world: settings.world.clone(), ..Effects::default() };
     let (row, spec) = observe_of("claim-count");
     let run_look = row.runners.iter().find(|r| r.0 == spec.name).unwrap().1;
-    let _ = run_look(&effects, &spec.name, &spec);
+    let unscoped = run_look(&effects, &spec.name, &spec);
     assert!(!door.task_reads().unwrap().contains_key("claim-count"), "a look made under no task scope records nothing");
-    let _ = spira_store::lc_call::as_task("claim-count", || run_look(&effects, &spec.name, &spec));
+    let scoped = spira_store::lc_call::as_task("claim-count", || run_look(&effects, &spec.name, &spec));
+    assert_eq!((unscoped.is_ok(), scoped.is_ok()), (true, true), "both runs reached the door: {unscoped:?} {scoped:?}");
     assert!(door.task_reads().unwrap().contains_key("claim-count"), "{:?}", door.task_reads().unwrap());
 }
