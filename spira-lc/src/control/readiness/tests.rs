@@ -247,6 +247,140 @@ fn a_stacked_claim_conflicts_when_its_prerequisite_moved_off_the_stacked_tip() {
     assert_eq!(code, 0, "{out}");
 }
 
+impl Rig {
+    fn submitted(&self, id: &str, repo: &str, tip: &str) {
+        self.ok(&["create-bead", id, "--repo", repo, "--submitted-tip", tip]);
+    }
+
+    fn working(&self, id: &str, repo: &str) {
+        self.ok(&["create-bead", id, "--ready", "--repo", repo]);
+        assert_eq!(self.claim(id).0, 0);
+    }
+
+    fn stack_of(&self, id: &str) -> Value {
+        serde_json::from_str(self.row(id)["stack"].as_str().unwrap()).unwrap()
+    }
+
+    fn stack_on(&self, id: &str, stack: Value, depth: u32, max: u32) -> (i32, String) {
+        self.event(id, json!({ "StackOn": { "stack": stack, "stack_depth": depth, "stack_max_depth": max } }))
+    }
+}
+
+#[test_id(tgk0nw1)]
+#[test]
+fn a_working_item_adopts_a_stack_on_a_submitted_siblings_tip() {
+    let r = Rig::new();
+    r.submitted("sp-b", "spira", TIP);
+    r.working("sp-a", "spira");
+    let (code, out) = r.stack_on("sp-a", json!({ "sp-b": TIP }), 1, 4);
+    assert_eq!(code, 0, "{out}");
+    let row = r.row("sp-a");
+    assert_eq!((row["state"].as_str(), row["stack_depth"].as_str()), (Some("WORKING"), Some("1")), "{row}");
+    assert_eq!(r.stack_of("sp-a"), json!({ "sp-b": TIP }));
+    r.applied("sp-b", json!({ "GatePass": { "tip": TIP, "gate_key": "k" } }));
+    r.working("sp-c", "spira");
+    assert_eq!(r.stack_on("sp-c", json!({ "sp-b": TIP }), 1, 4).0, 0, "a certified sibling is as good as a submitted one");
+}
+
+#[test_id(t35vc9m)]
+#[test]
+fn adoption_naming_a_tip_other_than_the_siblings_current_tip_is_refused() {
+    let r = Rig::new();
+    r.submitted("sp-b", "spira", TIP);
+    r.working("sp-a", "spira");
+    let (code, out) = r.stack_on("sp-a", json!({ "sp-b": TIP2 }), 1, 4);
+    assert_eq!(code, crate::REFUSED, "{out}");
+    assert!(out.contains("StackStale") && out.contains("sp-b"), "{out}");
+    assert_eq!(r.stack_of("sp-a"), json!({}));
+}
+
+#[test_id(tgi2g1y)]
+#[test]
+fn adoption_refuses_a_working_sibling_and_a_sibling_in_another_repository() {
+    let r = Rig::new();
+    r.working("sp-w", "spira");
+    r.submitted("sp-o", "elsewhere", TIP);
+    r.working("sp-a", "spira");
+    let (code, out) = r.stack_on("sp-a", json!({ "sp-w": TIP }), 1, 4);
+    assert_eq!(code, crate::REFUSED, "{out}");
+    assert!(out.contains("StackTarget") && out.contains("sp-w") && out.contains("WORKING"), "{out}");
+    let (code, out) = r.stack_on("sp-a", json!({ "sp-o": TIP }), 1, 4);
+    assert_eq!(code, crate::REFUSED, "{out}");
+    assert!(out.contains("StackTarget") && out.contains("sp-o") && out.contains("repository"), "{out}");
+    assert_eq!(r.stack_of("sp-a"), json!({}));
+}
+
+#[test_id(t8oh66j)]
+#[test]
+fn adoption_on_a_sibling_already_at_the_depth_cap_is_refused() {
+    let r = Rig::new();
+    r.certified("sp-z", TIP2);
+    r.ok(&["create-bead", "sp-b", "--ready", "--repo", "spira"]);
+    let lease = r.now() + 60;
+    let deep = json!({ "Claim": { "holder": "dwarf-1", "lease_until": lease, "stack": { "sp-z": TIP2 }, "stack_depth": 4, "stack_max_depth": 4 } });
+    assert_eq!(r.event("sp-b", deep).0, 0);
+    r.applied("sp-b", json!({ "Submit": { "tip": TIP } }));
+    r.working("sp-a", "spira");
+    let (code, out) = r.stack_on("sp-a", json!({ "sp-b": TIP }), 1, 4);
+    assert_eq!(code, crate::REFUSED, "{out}");
+    assert!(out.contains("DepthExceeded"), "{out}");
+    assert_eq!(r.stack_of("sp-a"), json!({}));
+}
+
+fn red(tip: &str) -> Value {
+    json!({ "GateRed": { "tip": tip, "reason": "suites-failed" } })
+}
+
+#[test_id(t2v0so0)]
+#[test]
+fn a_siblings_gate_red_sends_the_submitted_adopter_to_rework_naming_it_and_leaves_a_working_one() {
+    let r = Rig::new();
+    r.submitted("sp-b", "spira", TIP);
+    r.working("sp-a", "spira");
+    r.working("sp-w", "spira");
+    for id in ["sp-a", "sp-w"] {
+        assert_eq!(r.stack_on(id, json!({ "sp-b": TIP }), 1, 4).0, 0);
+    }
+    r.applied("sp-a", json!({ "Submit": { "tip": TIP2 } }));
+    r.applied("sp-b", red(TIP));
+    assert_eq!(r.state("sp-b"), "REWORK");
+    let row = r.row("sp-a");
+    assert_eq!((row["state"].as_str(), row["reason"].as_str()), (Some("REWORK"), Some(format!("base_withdrawn: sp-b {TIP}").as_str())), "{row}");
+    assert_eq!(r.state("sp-w"), "WORKING", "a working adopter is told at its submit, not moved");
+}
+
+#[test_id(t9styct)]
+#[test]
+fn a_withdrawn_tip_takes_the_rows_stacked_on_its_dependents_too() {
+    let r = Rig::new();
+    r.submitted("sp-b", "spira", TIP);
+    r.working("sp-a", "spira");
+    r.stack_on("sp-a", json!({ "sp-b": TIP }), 1, 4);
+    r.applied("sp-a", json!({ "Submit": { "tip": TIP2 } }));
+    r.working("sp-c", "spira");
+    assert_eq!(r.stack_on("sp-c", json!({ "sp-a": TIP2 }), 2, 4).0, 0);
+    r.applied("sp-c", json!({ "Submit": { "tip": "3333333333333333333333333333333333333333" } }));
+    r.applied("sp-b", red(TIP));
+    assert_eq!((r.state("sp-a"), r.state("sp-c")), ("REWORK".to_string(), "REWORK".to_string()));
+    assert_eq!(r.row("sp-c")["reason"].as_str(), Some(format!("base_withdrawn: sp-a {TIP2}").as_str()));
+}
+
+#[test_id(tmeeclc)]
+#[test]
+fn a_sibling_returned_from_a_round_sends_the_adopter_outside_it_to_rework() {
+    let r = Rig::new();
+    r.submitted("sp-b", "spira", TIP);
+    r.working("sp-a", "spira");
+    r.stack_on("sp-a", json!({ "sp-b": TIP }), 1, 4);
+    r.applied("sp-a", json!({ "Submit": { "tip": TIP2 } }));
+    r.applied("sp-b", "Deliver".into());
+    assert_eq!(r.state("sp-b"), "IN_DELIVERY");
+    r.applied("sp-b", json!({ "Returned": { "reason": "batch-ejected" } }));
+    assert_eq!(r.state("sp-b"), "REWORK");
+    let row = r.row("sp-a");
+    assert_eq!((row["state"].as_str(), row["reason"].as_str()), (Some("REWORK"), Some(format!("base_withdrawn: sp-b {TIP}").as_str())), "{row}");
+}
+
 #[test_id(tn88kf3)]
 #[test]
 fn the_gate_is_written_with_a_transition_that_moves_it_and_never_by_one_that_does_not() {

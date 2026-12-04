@@ -140,6 +140,14 @@ impl Verdict {
     }
 }
 
+/// What a builder may do about a sibling: stack on one whose tip is fixed, wait out one still being built.
+fn stack_advice(id: &str, state: &str) -> String {
+    match state {
+        "SUBMITTED" | "CERTIFIED" | "IN_DELIVERY" => format!("`work stack-on {id}` continues your work on its tip, and the two land together"),
+        _ => format!("stack on it once it has submitted (`work stack-on {id}`); it is still being built, so its tip moves"),
+    }
+}
+
 type Facts = Result<BTreeMap<String, Sibling>, ()>;
 
 /// Sends one message into the session's own mailbox each time the overlap facts differ from the
@@ -233,7 +241,7 @@ impl Notifier {
                 Verdict::Conflict(paths) => format!("conflict on {}", paths.join(" ")),
                 v => v.label().to_string(),
             };
-            head.push_str(&format!("- {} ({}): shares {}; {detail}\n", s.id, s.state, s.shared.join(" ")));
+            head.push_str(&format!("- {} ({}): shares {}; {detail}; {}\n", s.id, s.state, s.shared.join(" "), stack_advice(&s.id, &s.state)));
         }
         Some(head)
     }
@@ -320,6 +328,19 @@ mod tests {
         for want in ["sp-sib", "WORKING", "a.rs", "conflict"] {
             assert!(m[0].contains(want), "{want} missing from {}", m[0]);
         }
+    }
+
+    #[test_id(tnxwnis)]
+    #[test]
+    fn each_overlapping_sibling_is_told_the_stack_verb_that_applies_to_its_state() {
+        let (t, f, mut n) = rig("overlap-stack-verb");
+        f.set(Ok(vec![conflict("sp-sub", "SUBMITTED"), conflict("sp-wip", "WORKING")]));
+        n.step(&f);
+        let m = inbox(&t);
+        let line = |id: &str| m[0].lines().find(|l| l.starts_with(&format!("- {id} ("))).unwrap_or_else(|| panic!("{}", m[0])).to_string();
+        assert!(line("sp-sub").contains("`work stack-on sp-sub` continues your work on its tip"), "{}", line("sp-sub"));
+        let wip = line("sp-wip");
+        assert!(wip.contains("stack on it once it has submitted") && !wip.contains("continues your work"), "{wip}");
     }
 
     #[test_id(tue9mkx)]

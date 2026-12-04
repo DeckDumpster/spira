@@ -252,7 +252,8 @@ impl Run<'_> {
     /// never a red.
     fn fast_tier_red(&self) -> Option<crate::fast_tier::Red> {
         let work = self.s.work.as_deref()?;
-        crate::fast_tier::red(self.d.git, self.d.exec, &self.s.repo, work, &self.s.branch, &self.s.base_fq, false)
+        let base_fq = self.base_fq_for(&self.current_stack());
+        crate::fast_tier::red(self.d.git, self.d.exec, &self.s.repo, work, &self.s.branch, &base_fq, false)
     }
 
     fn head_tip(&self) -> String {
@@ -317,7 +318,7 @@ impl Run<'_> {
         if main.is_empty() {
             main = self.s.base.clone();
         }
-        self.s.stack.iter().find_map(|(prereq, tip)| {
+        self.current_stack().iter().find_map(|(prereq, tip)| {
             let o = self.d.git.git(&self.s.repo, &["diff", "--name-only", &format!("{main}...{tip}")]);
             let changed = o.success() && o.stdout.lines().any(|f| paths.iter().any(|p| p == f.trim()));
             changed.then(|| (prereq.clone(), tip.clone()))
@@ -354,7 +355,7 @@ impl Run<'_> {
 
     /// Commits naming this bead between the base and the branch.
     fn has_own_commit(&self) -> bool {
-        let o = self.d.git.git(&self.s.repo, &["log", "--format=%s%n%b", &format!("{}..{}", self.s.base_fq, self.s.branch)]);
+        let o = self.d.git.git(&self.s.repo, &["log", "--format=%s%n%b", &format!("{}..{}", self.base_fq_for(&self.current_stack()), self.s.branch)]);
         o.success() && o.stdout.contains(&self.s.bead)
     }
 

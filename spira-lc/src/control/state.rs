@@ -560,9 +560,85 @@ fn event<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, St
             Ok(None) => unfenced_renew(store, key, &ev, &req),
             Err(e) => Err(e),
         },
-        _ => store.apply(key, &ev, &req),
+        BeadEventKind::StackOn { .. } => match stack_adoption_refusal(store, key, &ev.kind) {
+            Ok(None) => store.apply(key, &ev, &req),
+            Ok(Some(refusal)) => store.refuse_event(key, &ev, refusal, &req),
+            Err(e) => Err(e),
+        },
+        _ => {
+            let before = store.record(key).ok().flatten().map(|r| r.value.row);
+            let outcome = store.apply(key, &ev, &req);
+            if let (Ok(Outcome::Applied { record, .. }), Some(before)) = (&outcome, before) {
+                if let Err(e) = withdraw_dependents(store, &before, &record.row, &ev, &req) {
+                    return cannot_tell(e);
+                }
+            }
+            outcome
+        }
     };
     answer(outcome)
+}
+
+/// Why a `StackOn` is refused for what the prerequisites' own rows say, which the machine
+/// sees none of: each must wait at a tip in the row's repository, at the tip the stack names,
+/// and sit shallow enough that the stack stays within the cap.
+fn stack_adoption_refusal<B: Backend>(
+    store: &Store<B>,
+    key: &str,
+    kind: &BeadEventKind,
+) -> state_store::Result<Option<lifecycle::Refusal>> {
+    use lifecycle::Refusal;
+    let BeadEventKind::StackOn { stack, stack_max_depth, .. } = kind else {
+        return Ok(None);
+    };
+    let own_repo = store.record(key)?.and_then(|r| r.value.repo);
+    let (mut stale, mut needed) = (Vec::new(), 1);
+    for (prereq, tip) in stack {
+        let Some(rec) = store.record(prereq)? else {
+            return Ok(Some(Refusal::StackTarget { prereq: prereq.clone(), why: "it has no lifecycle row".into() }));
+        };
+        if let Some(refusal) = bead::stack_target_refusal(&rec.value.row, rec.value.repo.as_deref(), own_repo.as_deref()) {
+            return Ok(Some(refusal));
+        }
+        if rec.value.row.tip.as_deref() != Some(tip.as_str()) {
+            stale.push(prereq.clone());
+        }
+        needed = needed.max(rec.value.row.stack_depth + 1);
+    }
+    if !stale.is_empty() {
+        return Ok(Some(Refusal::StackStale { prereqs: stale }));
+    }
+    Ok((needed > *stack_max_depth).then_some(Refusal::DepthExceeded { depth: needed, max: *stack_max_depth }))
+}
+
+/// The tip `before` waited at that `after` no longer stands behind: sent back, dropped,
+/// superseded or re-cut.
+fn withdrawn_tip<'a>(before: &'a bead::LifecycleRow, after: &bead::LifecycleRow) -> Option<&'a str> {
+    let waited = matches!(before.state, BeadState::Submitted | BeadState::Certified | BeadState::InDelivery);
+    let gone = matches!(after.state, BeadState::Rework | BeadState::Dropped | BeadState::Superseded) || after.tip != before.tip;
+    before.tip.as_deref().filter(|_| waited && gone)
+}
+
+/// A prerequisite's withdrawn tip sends the waiting rows stacked on it to REWORK, and theirs
+/// after them (`BaseWithdrawn`).
+fn withdraw_dependents<B: Backend>(
+    store: &Store<B>,
+    before: &bead::LifecycleRow,
+    after: &bead::LifecycleRow,
+    ev: &BeadEvent,
+    req: &Request,
+) -> Result<(), String> {
+    let Some(tip) = withdrawn_tip(before, after) else {
+        return Ok(());
+    };
+    let at = ev.at.unwrap_or_default();
+    let ran = store
+        .plan_base_withdrawn(&before.bead_id, tip, &ev.actor, at)
+        .and_then(|p| store.run_planned(p, &Request::new(&format!("{}/withdraw", req.id), &ev.actor, "lc.base-withdrawn"), "base-withdrawn"));
+    match ran {
+        Ok(_) => Ok(()),
+        Err(e) => Err(format!("{} left {}; its dependents were not withdrawn: {e}", before.bead_id, before.state.as_str())),
+    }
 }
 
 /// A renewal with no live claim lock: the machine's refusal when it has one, as the dolt path

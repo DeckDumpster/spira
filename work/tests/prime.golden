@@ -295,6 +295,18 @@ Arguments:
 Checks:
   - the successor is the only other bead you may name
 
+### work stack-on
+Continues your work on top of another unlanded item of the same repository whose tip is fixed: merges its current tip into your own branch and records the stack on your row, so the two land together in one round or the sibling first. If the sibling is later sent back, your item follows it: a submit is refused naming `base_withdrawn`, and a submitted one goes to REWORK.
+Use when: The overlap notice named a sibling that has submitted and your change builds on it, or a sibling you stacked on resubmitted at a new tip (run it again to follow the new tip). Never for an item still being built.
+Arguments:
+  <sibling-id>
+Checks:
+  - the sibling is in your repository and is SUBMITTED, CERTIFIED or IN_DELIVERY, at a tip not known red
+  - the stack would not pass `SPIRA_STACK_MAX_DEPTH`
+  - the sibling's tip merges into your branch (a merge that conflicts is aborted and nothing is recorded)
+  - the sibling's tip is still its current tip when the stack is recorded
+  - your persona is the builder's
+
 ## 8. Other verbs (reach depends on your persona)
 The broker refuses a verb your persona's allow row does not name; that refusal is its own text.
 
@@ -512,7 +524,7 @@ Refusals:
   - this environment is not bound to a bead (SPIRA_WORK_BEAD_ID), and {verb} acts on the bound bead
     Fix: run it from a bead's own session, or use a verb that names its target
   - {foreign} is not the bound bead ({bound})
-    Fix: name only your own bead; `superseded-by` and the `--follow-on`/`--escalation` values of submit and done are the only places another bead belongs
+    Fix: name only your own bead; `superseded-by`, `stack-on` and the `--follow-on`/`--escalation` values of submit and done are the only places another bead belongs
   - more than one body in one request{detail}
     Fix: put one body on stdin or in one file; fold the rest into it
   - {err}

@@ -412,6 +412,13 @@ pub enum BeadEventKind {
     /// certification and screen verdict dropped, because both were for the old tip. `stack` must name
     /// at least one prerequisite and no bead twice over itself; `stack_depth` is the caller's.
     Restack { tip: String, stack: Stack, stack_depth: u32 },
+    /// A WORKING row adopts a stack mid-session: `stack` names every prerequisite the branch now
+    /// carries (the whole stack, replacing any recorded one) and `stack_depth` is the caller's, as
+    /// for `Claim`. Refused above `stack_max_depth`, with an empty stack, or naming the row itself.
+    StackOn { stack: Stack, stack_depth: u32, stack_max_depth: u32 },
+    /// The prerequisite `prereq`, whose `tip` this SUBMITTED or CERTIFIED row's stack names, was
+    /// withdrawn: the row goes to REWORK with reason `base_withdrawn: <prereq> <tip>`.
+    BaseWithdrawn { prereq: String, tip: String },
     /// A REWORK bead held manual is re-tipped and put back to SUBMITTED, with no gate verdict:
     /// the round it is admitted to certifies it, or its own gate does first. Refused without a manual hold. A break-glass
     /// move: refused unless `break_glass` is complete. A resubmit at the tip recorded as
@@ -562,6 +569,18 @@ fn tip_mismatch(row: &LifecycleRow, event_tip: &str) -> Outcome<LifecycleRow> {
         Refusal::TipMismatch { event_tip: event_tip.to_string(), row_tip: row.tip.clone().unwrap_or_default() },
     )
 }
+
+fn base_withdrawn(row: &LifecycleRow, prereq: &str, tip: &str) -> Outcome<LifecycleRow> {
+    let mut new = row.clone();
+    new.state = BeadState::Rework;
+    new.gate_key = None;
+    new.reason = Some(format!("{BASE_WITHDRAWN_MARK}{prereq} {tip}"));
+    new.version += 1;
+    Outcome::applied(new)
+}
+
+/// Prefix of the reason a stacked row carries once the prerequisite whose tip it names was withdrawn.
+pub const BASE_WITHDRAWN_MARK: &str = "base_withdrawn: ";
 
 fn depth_exceeded(row: &LifecycleRow, depth: u32, max: u32) -> Outcome<LifecycleRow> {
     Outcome::refuse(row.clone(), Refusal::DepthExceeded { depth, max })
@@ -961,7 +980,9 @@ fn apply_transition(row: &LifecycleRow, ev: &BeadEvent) -> Outcome<LifecycleRow>
         | BeadEventKind::Deliver
         | BeadEventKind::Delivered { .. }
         | BeadEventKind::Returned { .. }
-        | BeadEventKind::Requeued { .. } => primary_transition(row, &ev.kind),
+        | BeadEventKind::Requeued { .. }
+        | BeadEventKind::StackOn { .. }
+        | BeadEventKind::BaseWithdrawn { .. } => primary_transition(row, &ev.kind),
 
         BeadEventKind::Resubmit { tip, break_glass } => {
             if matches!(row.state, BeadState::Ready | BeadState::Rework) {
@@ -1080,7 +1101,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             }
             Release | HolderDead | Submit { .. } | GatePass { .. } | GateRed { .. }
             | GateInfra { .. } | GateNothing { .. } | Deliver | Delivered { .. } | Returned { .. } | Requeued { .. }
-            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | Absolve { .. } | Reverted { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } => illegal(row, kind),
+            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | StackOn { .. } | BaseWithdrawn { .. } | Absolve { .. } | Reverted { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } => illegal(row, kind),
         },
 
         BeadState::Open => illegal(row, kind),
@@ -1135,9 +1156,22 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
                 Outcome::applied(new)
             }
             Delivered { merge_sha, proof: _ } => landed_under_holder(row, merge_sha),
+            StackOn { stack, stack_depth, stack_max_depth } => {
+                if stack.is_empty() || *stack_depth == 0 || stack.contains_key(&row.bead_id) {
+                    return illegal(row, kind);
+                }
+                if stack_depth > stack_max_depth {
+                    return depth_exceeded(row, *stack_depth, *stack_max_depth);
+                }
+                let mut new = row.clone();
+                new.stack = stack.clone();
+                new.stack_depth = *stack_depth;
+                new.version += 1;
+                Outcome::applied(new)
+            }
             Claim { .. } | GatePass { .. } | GateRed { .. } | GateInfra { .. } | GateNothing { .. } | Deliver
             | Returned { .. } | Requeued { .. }
-            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | Absolve { .. } | Reverted { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } | Resubmit { .. } => illegal(row, kind),
+            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | BaseWithdrawn { .. } | Absolve { .. } | Reverted { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } | Resubmit { .. } => illegal(row, kind),
         },
 
         BeadState::Submitted => match kind {
@@ -1226,9 +1260,10 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
                 new.version += 1;
                 Outcome::applied(new)
             }
+            BaseWithdrawn { prereq, tip } => base_withdrawn(row, prereq, tip),
             Claim { .. } | Release | Done { .. } | Delivered { .. }
             | Returned { .. } | Requeued { .. }
-            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | Absolve { .. } | Reverted { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } | Resubmit { .. } => illegal(row, kind),
+            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | StackOn { .. } | Absolve { .. } | Reverted { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } | Resubmit { .. } => illegal(row, kind),
         },
 
         BeadState::Certified => match kind {
@@ -1268,9 +1303,10 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
                 new.version += 1;
                 Outcome::applied(new)
             }
+            BaseWithdrawn { prereq, tip } => base_withdrawn(row, prereq, tip),
             Claim { .. } | Release | HolderDead | Done { .. } | GatePass { .. }
             | GateInfra { .. } | GateNothing { .. } | Delivered { .. } | Returned { .. } | Requeued { .. }
-            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | Absolve { .. } | Reverted { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } | Resubmit { .. } => {
+            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | StackOn { .. } | Absolve { .. } | Reverted { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } | Resubmit { .. } => {
                 illegal(row, kind)
             }
         },
@@ -1328,7 +1364,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             }
             Claim { .. } | Release | HolderDead | Submit { .. } | Done { .. } | GatePass { .. }
             | GateInfra { .. } | GateNothing { .. } | Deliver
-            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | Absolve { .. } | Reverted { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } | Resubmit { .. } => illegal(row, kind),
+            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | StackOn { .. } | BaseWithdrawn { .. } | Absolve { .. } | Reverted { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } | Resubmit { .. } => illegal(row, kind),
         },
 
         BeadState::Rework => match kind {
@@ -1369,7 +1405,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             Delivered { merge_sha, proof: _ } => landed_under_holder(row, merge_sha),
             Release | HolderDead | Submit { .. } | Done { .. } | GatePass { .. } | GateRed { .. }
             | GateInfra { .. } | GateNothing { .. } | Deliver | Returned { .. } | Requeued { .. }
-            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | Absolve { .. } | Reverted { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } => illegal(row, kind),
+            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | StackOn { .. } | BaseWithdrawn { .. } | Absolve { .. } | Reverted { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } => illegal(row, kind),
         },
 
         // Terminal states: every primary event is illegal here, because there is no
@@ -1382,7 +1418,7 @@ fn primary_transition(row: &LifecycleRow, kind: &BeadEventKind) -> Outcome<Lifec
             Claim { .. } | Release | HolderDead | Submit { .. } | Done { .. } | GatePass { .. }
             | GateRed { .. } | GateInfra { .. } | GateNothing { .. } | Deliver | Delivered { .. } | Returned { .. }
             | Requeued { .. }
-            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | Absolve { .. } | Reverted { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } | Resubmit { .. } => terminal(row),
+            | ContentOnBase { .. } | Supersede { .. } | Drop { .. } | Hold { .. } | Unhold { .. } | Reply { .. } | AskWithdrawn | Renew { .. } | Phase { .. } | Disposition { .. } | Express | Unexpress | Sifted { .. } | Restack { .. } | StackOn { .. } | BaseWithdrawn { .. } | Absolve { .. } | Reverted { .. } | Promote | Takeover { .. } | TakeoverEnd { .. } | Resubmit { .. } => terminal(row),
         },
     }
 }
@@ -1395,6 +1431,12 @@ fn landed_under_holder(row: &LifecycleRow, merge_sha: &str) -> Outcome<Lifecycle
     new.reason = Some(merge_sha.to_string());
     new.version += 1;
     Outcome::applied(new)
+}
+
+/// Whether a row in `state` still stands behind the tip it records: a withdrawn tip (REWORK, or
+/// a row dropped or superseded) is not one a stack may name.
+fn tip_stands(state: BeadState) -> bool {
+    matches!(state, BeadState::Submitted | BeadState::Certified | BeadState::InDelivery | BeadState::Landed)
 }
 
 /// One entry of a proposed stack that no longer matches its prerequisite's live row —
@@ -1417,7 +1459,7 @@ pub fn stale_stack_entries(stack: &Stack, prereqs: &[LifecycleRow]) -> Vec<Stale
     stack
         .iter()
         .filter_map(|(prereq, given_tip)| {
-            let current_tip = prereqs.iter().find(|r| &r.bead_id == prereq).and_then(|r| r.tip.clone());
+            let current_tip = prereqs.iter().find(|r| &r.bead_id == prereq).filter(|r| tip_stands(r.state)).and_then(|r| r.tip.clone());
             if current_tip.as_deref() == Some(given_tip.as_str()) {
                 None
             } else {
@@ -1440,6 +1482,21 @@ pub fn stale_stack_refusal(stack: &Stack, prereqs: &[LifecycleRow]) -> Option<Re
     } else {
         Some(Refusal::StackStale { prereqs: stale.into_iter().map(|e| e.prereq).collect() })
     }
+}
+
+/// Why `prereq` cannot be stacked on by a row in `own_repo`: not waiting at a tip, red, or in
+/// another repository.
+pub fn stack_target_refusal(prereq: &LifecycleRow, prereq_repo: Option<&str>, own_repo: Option<&str>) -> Option<Refusal> {
+    let why = if !matches!(prereq.state, BeadState::Submitted | BeadState::Certified | BeadState::InDelivery) {
+        format!("it is {}; stack on it once it has submitted", prereq.state.as_str())
+    } else if own_repo.is_none() || prereq_repo != own_repo {
+        "it is in another repository".to_string()
+    } else if known_red(prereq) {
+        "its tip is red".to_string()
+    } else {
+        return None;
+    };
+    Some(Refusal::StackTarget { prereq: prereq.bead_id.clone(), why })
 }
 
 /// `submit`'s stale-stack check (design §1: "its eventual submit is refused while the stack
@@ -1502,6 +1559,8 @@ fn kind_name(kind: &BeadEventKind) -> &'static str {
         BeadEventKind::Unexpress => "Unexpress",
         BeadEventKind::Sifted { .. } => "Sifted",
         BeadEventKind::Restack { .. } => "Restack",
+        BeadEventKind::StackOn { .. } => "StackOn",
+        BeadEventKind::BaseWithdrawn { .. } => "BaseWithdrawn",
         BeadEventKind::Absolve { .. } => "Absolve",
         BeadEventKind::Resubmit { .. } => "Resubmit",
         BeadEventKind::Reverted { .. } => "Reverted",
@@ -1545,6 +1604,8 @@ fn edge_probes() -> Vec<BeadEventKind> {
         BeadEventKind::Unexpress,
         BeadEventKind::Sifted { tip: TIP.into() },
         BeadEventKind::Restack { tip: TIP.into(), stack: Stack::from([("sp-base".to_string(), "t0".to_string())]), stack_depth: 1 },
+        BeadEventKind::StackOn { stack: Stack::from([("sp-base".to_string(), "t0".to_string())]), stack_depth: 1, stack_max_depth: 4 },
+        BeadEventKind::BaseWithdrawn { prereq: "sp-base".into(), tip: "t0".into() },
         BeadEventKind::Absolve { tip: TIP.into(), break_glass: BreakGlass::default() },
         BeadEventKind::Resubmit { tip: TIP.into(), break_glass: BreakGlass { reason: "r".into(), evidence: "e".into(), evidence_tip: TIP.into() } },
         BeadEventKind::Reverted { revert_sha: TIP.into(), tip: OTHER_TIP.into(), break_glass: BreakGlass { reason: "r".into(), evidence: "e".into(), evidence_tip: TIP.into() } },
@@ -1642,6 +1703,8 @@ mod tests {
             BeadEventKind::Unexpress,
             BeadEventKind::Sifted { tip: "1111111111111111111111111111111111111111".into() },
             BeadEventKind::Restack { tip: "1111111111111111111111111111111111111111".into(), stack: Stack::from([("sp-base".to_string(), "t0".to_string())]), stack_depth: 1 },
+            BeadEventKind::StackOn { stack: Stack::from([("sp-base".to_string(), "t0".to_string())]), stack_depth: 1, stack_max_depth: 4 },
+            BeadEventKind::BaseWithdrawn { prereq: "sp-base".into(), tip: "t0".into() },
             BeadEventKind::Absolve { tip: "1111111111111111111111111111111111111111".into(), break_glass: BreakGlass::default() },
             BeadEventKind::Resubmit { tip: "1111111111111111111111111111111111111111".into(), break_glass: BreakGlass::default() },
             BeadEventKind::Claim { holder: "h".into(), lease_until: 1, stack: Stack::new(), stack_depth: 0, stack_max_depth: 4, persona: None, directed: None, account: None },
@@ -2200,6 +2263,56 @@ mod tests {
                 assert_eq!(on.row.state, state);
                 assert!(!apply(&r, &ev(state, 0, BeadEventKind::Sifted { tip: "old".into() })).applied, "a pass at a moved tip is refused");
             }
+        }
+    }
+
+    #[test_id(t86p9e8)]
+    #[test]
+    fn a_stacked_row_follows_a_withdrawn_prerequisite_to_rework_naming_it() {
+        for state in [BeadState::Submitted, BeadState::Certified] {
+            let out = apply(&row(state), &ev(state, 0, BeadEventKind::BaseWithdrawn { prereq: "sp-base".into(), tip: TIP.into() }));
+            assert!(out.applied, "{state:?}: {:?}", out.refusal);
+            assert_eq!((out.row.state, out.row.reason.as_deref()), (BeadState::Rework, Some(format!("base_withdrawn: sp-base {TIP}").as_str())));
+        }
+        for state in ALL_STATES.into_iter().filter(|s| !matches!(s, BeadState::Submitted | BeadState::Certified)) {
+            let out = apply(&row(state), &ev(state, 0, BeadEventKind::BaseWithdrawn { prereq: "sp-base".into(), tip: TIP.into() }));
+            assert!(!out.applied, "{state:?} has no waiting tip to withdraw");
+        }
+    }
+
+    #[test_id(tjxgb8v)]
+    #[test]
+    fn a_stack_names_no_prerequisite_that_was_sent_back_at_the_same_tip() {
+        let stack = Stack::from([("sp-base".to_string(), TIP.to_string())]);
+        let mut prereq = row(BeadState::Submitted);
+        prereq.bead_id = "sp-base".into();
+        prereq.tip = Some(TIP.into());
+        assert!(stale_stack_entries(&stack, &[prereq.clone()]).is_empty());
+        for state in [BeadState::Rework, BeadState::Working, BeadState::Dropped, BeadState::Superseded] {
+            prereq.state = state;
+            assert_eq!(stale_stack_entries(&stack, &[prereq.clone()]).len(), 1, "{state:?}");
+        }
+        for state in [BeadState::Certified, BeadState::InDelivery, BeadState::Landed] {
+            prereq.state = state;
+            assert!(stale_stack_entries(&stack, &[prereq.clone()]).is_empty(), "{state:?}");
+        }
+    }
+
+    #[test_id(toupcij)]
+    #[test]
+    fn a_working_row_adopts_a_stack_and_no_other_state_does() {
+        let stack = Stack::from([("sp-base".to_string(), "3333333333333333333333333333333333333333".to_string())]);
+        let kind = |depth: u32, max: u32, stack: Stack| BeadEventKind::StackOn { stack, stack_depth: depth, stack_max_depth: max };
+        let working = row(BeadState::Working);
+        let out = apply(&working, &ev(BeadState::Working, 0, kind(1, 4, stack.clone())));
+        assert!(out.applied, "{:?}", out.refusal);
+        assert_eq!((out.row.state, out.row.stack.clone(), out.row.stack_depth, out.row.version), (BeadState::Working, stack.clone(), 1, 1));
+        let deep = apply(&working, &ev(BeadState::Working, 0, kind(5, 4, stack.clone())));
+        assert!(matches!(deep.refusal, Some(Refusal::DepthExceeded { depth: 5, max: 4 })), "{:?}", deep.refusal);
+        assert!(!apply(&working, &ev(BeadState::Working, 0, kind(1, 4, Stack::new()))).applied, "an empty stack is no edge");
+        assert!(!apply(&working, &ev(BeadState::Working, 0, kind(1, 4, Stack::from([("sp-test".to_string(), "t".to_string())])))).applied, "a bead cannot stack on itself");
+        for state in ALL_STATES.into_iter().filter(|s| *s != BeadState::Working) {
+            assert!(!apply(&row(state), &ev(state, 0, kind(1, 4, stack.clone()))).applied, "{state:?} must not adopt a stack");
         }
     }
 

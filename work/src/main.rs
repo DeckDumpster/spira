@@ -165,6 +165,12 @@ fn main() {
         }
     };
 
+    if verb == "stack-on" {
+        let code = stack_on(&prefix, &bound, &verb_args, &actor);
+        spira_otel::metrics::process::finish(code);
+        std::process::exit(code)
+    }
+
     let build_dir = if verb == "submit" { owned_build_dir() } else { None };
     let req = match work::build_request_in(&prefix, &bound, &verb, &verb_args, tip.as_deref(), &actor, body.as_deref(), build_dir.as_deref()) {
         Ok(mut r) => {
@@ -196,6 +202,39 @@ fn main() {
             spira_otel::metrics::process::finish(code);
             std::process::exit(code)
         }
+    }
+}
+
+/// `work stack-on <sibling-id>`: the service judges the sibling and names its tip; the tip is merged
+/// into this worktree's own branch; the service then records the stack against that tip.
+fn stack_on(prefix: &str, bound: &str, verb_args: &[String], actor: &str) -> i32 {
+    let ask = |tip: Option<&str>| -> Result<(i32, String), i32> {
+        let req = work::build_request(prefix, bound, "stack-on", verb_args, tip, actor).map_err(|e| {
+            eprintln!("{e}");
+            REFUSED
+        })?;
+        answered(&send, &req, REPLY_WAIT).map_err(report_unsent)
+    };
+    let (code, out) = match ask(None) {
+        Ok(answer) => answer,
+        Err(code) => return code,
+    };
+    let Some(sibling_tip) = out.lines().find_map(|l| l.strip_prefix("stack-on-tip ")).map(str::trim).filter(|_| code == 0) else {
+        spira_store::lc_call::print_answer(code, &out);
+        return code;
+    };
+    let sibling = verb_args.first().map(String::as_str).unwrap_or_default();
+    let merged = std::env::current_dir().map_err(|e| e.to_string()).and_then(|cwd| work::merge_sibling_tip(bound, sibling, sibling_tip, &cwd));
+    if let Err(e) = merged {
+        eprintln!("work stack-on: refused: {e}");
+        return REFUSED;
+    }
+    match ask(Some(sibling_tip)) {
+        Ok((code, out)) => {
+            spira_store::lc_call::print_answer(code, &out);
+            code
+        }
+        Err(code) => code,
     }
 }
 

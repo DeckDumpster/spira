@@ -28,7 +28,7 @@ fn eject_member_of_a_round_whose_pass_is_running_refuses_with_its_exit_and_chang
     assert_eq!(r.state("sp-a"), BeadState::InDelivery);
 }
 
-fn eject_prerequisite(r: &Rig) -> (i32, String) {
+pub(super) fn eject_prerequisite(r: &Rig) -> (i32, String) {
     let (_, rec) = r.s.batch("b-1").unwrap().unwrap();
     r.lc(&["eject-member", "b-1", "--bead-id", "sp-a", "--expect", "OPEN", "--version", &rec.value.row.version.to_string(), "--actor", "concierge", "--reason", "red"])
 }

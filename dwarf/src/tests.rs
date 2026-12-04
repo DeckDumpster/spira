@@ -637,6 +637,75 @@ pub(crate) mod verdict_run {
         assert!(!plain.contains("Stacked on"), "{plain}");
     }
 
+    struct RowStack(&'static str);
+    impl Exec for RowStack {
+        fn exec(&self, prog: &str, args: &[String], _: Option<Vec<u8>>, _: Option<&Path>) -> Out {
+            match (prog, args.first().map(String::as_str)) {
+                ("spira-lc", Some("show")) => Out::ok(self.0),
+                _ => Out::ok(""),
+            }
+        }
+    }
+
+    const ADOPTED_ROW: &str = r#"{"bead":{"state":"WORKING","stack":"{\"sp-b\": \"tipB\"}","stack_depth":"1"}}"#;
+
+    #[test_id(tnfkyyh)]
+    #[test]
+    fn a_stack_adopted_mid_session_is_what_the_brief_names_though_the_claim_had_none() {
+        let mut vars = super::super::complete_vars();
+        vars.insert("SPIRA_REPO".into(), "shared".into());
+        let lead = with_run_over(vars, &NoBd, Dirty(vec![]), &RowStack(ADOPTED_ROW), &|| 0, &Seams(Default::default()), "", |r| {
+            assert!(r.s.stack.is_empty(), "the claim carried no stack");
+            r.lead_briefs(Path::new("w/own"), "head", &[])
+        });
+        assert!(lead.contains("## Stacked on unlanded work") && lead.contains("- sp-b at tipB"), "{lead}");
+    }
+
+    #[derive(Clone, Default)]
+    struct MergeGit(Arc<Mutex<Vec<Vec<String>>>>);
+    impl Git for MergeGit {
+        fn git(&self, _: &Path, args: &[&str]) -> Out {
+            self.0.lock().unwrap().push(args.iter().map(|a| a.to_string()).collect());
+            match args.iter().find(|a| matches!(**a, "merge-tree" | "commit-tree")) {
+                Some(&"merge-tree") => Out::ok("treeoid\n"),
+                Some(_) => Out::ok("adopted-base\n"),
+                None => Out::ok(""),
+            }
+        }
+    }
+
+    #[test_id(t8g5ba1)]
+    #[test]
+    fn the_ahead_of_base_reads_count_from_the_landing_ref_merged_with_an_adopted_stack() {
+        let mut vars = super::super::complete_vars();
+        vars.insert("SPIRA_REPO".into(), "shared".into());
+        let git = MergeGit::default();
+        let adopted: BTreeMap<String, String> = [("sp-b".to_string(), "tipB".to_string())].into();
+        let (claimed, adopted_base) = with_run_launching(vars, &NoBd, git.clone(), &Lc, &|| 0, &Seams(Default::default()), &Mute::default(), &NoLaunch, "", |r| {
+            r.s.base = "local/main".into();
+            r.s.base_fq = "local/main".into();
+            (r.base_fq_for(&r.s.stack.clone()), r.base_fq_for(&adopted))
+        });
+        assert_eq!((claimed.as_str(), adopted_base.as_str()), ("local/main", "adopted-base"));
+        let calls = git.0.lock().unwrap();
+        assert!(calls.iter().any(|c| c.contains(&"merge-tree".to_string()) && c.contains(&"tipB".to_string())), "{calls:?}");
+    }
+
+    #[test_id(tgiaz4m)]
+    #[test]
+    fn an_adopted_stack_that_will_not_merge_is_said_aloud_and_reads_against_the_claims_base() {
+        let mut vars = super::super::complete_vars();
+        vars.insert("SPIRA_REPO".into(), "shared".into());
+        let sink = Mute::default();
+        let adopted: BTreeMap<String, String> = [("sp-b".to_string(), "tipB".to_string())].into();
+        let base = with_run_launching(vars, &NoBd, Dirty(vec![]), &Lc, &|| 0, &Seams(Default::default()), &sink, &NoLaunch, "", |r| {
+            r.s.base = "local/main".into();
+            r.s.base_fq = "claim-base".into();
+            r.base_fq_for(&adopted)
+        });
+        assert_eq!(base, "claim-base");
+    }
+
     #[test_id(tav6yvb)]
     #[test]
     fn the_env_the_session_port_receives_carries_the_worktree_tmpdir() {
