@@ -631,7 +631,11 @@ impl Handler for SubmissionProvision {
                 } else {
                     let r = renewal_of(&ev.kind.body);
                     standing = Some(renewed_standing(&carry.watch, r.note.as_deref()));
-                    after_renewal_with(&carry, &snap, r.renewed)
+                    if snap.cert_days.is_none() && !r.renewed {
+                        (Carry { state: State::Idle, ..carry.clone() }, vec![])
+                    } else {
+                        after_renewal_with(&carry, &snap, r.renewed)
+                    }
                 }
             }
             // Whether the value was written is unknown: no restart on it, and the next observe decides again.
@@ -766,5 +770,48 @@ mod tests {
         *world.lock().unwrap() = serde_json::to_string(&Snapshot { cert_days: Some(80), ..due }).unwrap();
         rig.deliver(STREAM, EventKind::new(TICK, "")).unwrap();
         assert_eq!(watch_topics::asked(&rig).last().unwrap().clear, vec!["all".to_string()]);
+    }
+
+    fn requested_without_certificate(renewal: Renewal) -> Vec<String> {
+        let world = Snapshot { tailnet_ip: Some("100.64.0.1".into()), dns_name: Some("box".into()), ..Snapshot::default() };
+        let world = serde_json::to_string(&world).unwrap();
+        let mut rig = swept_rig()
+            .with_sweep()
+            .double(OBSERVE, move |_| Ok(world.clone()))
+            .double(CERT_RENEW, move |_| Ok(serde_json::to_string(&renewal).unwrap()))
+            .double(CONFIG_SET, |_| Ok(String::new()))
+            .double(WATCH_PUBLISH, |_| Ok(String::new()))
+            .double(PASSWORD_WRITE, |_| Ok(String::new()))
+            .double(UNIT_RESTART, |_| Ok(String::new()));
+        let (_, stream, kind) = SubmissionProvision::boot();
+        rig.tick(stream, kind).unwrap();
+        rig.deliver(STREAM, EventKind::new(TICK, "")).unwrap();
+        let held = watch_topics::asked(&rig).last().map(|c| c.set.get("all").map(|v| v.text.clone()));
+        let mut names: Vec<String> = rig.requested().iter().map(|r| r.name.clone()).collect();
+        if let Some(second) = names.iter().skip(1).position(|n| n == OBSERVE) {
+            names.truncate(second + 1);
+        }
+        names.push(format!("held={held:?}"));
+        names
+    }
+
+    #[test_id(t8hd7i5)]
+    #[test]
+    fn an_operator_note_with_no_certificate_on_disk_sets_no_address_and_restarts_nothing() {
+        let names = requested_without_certificate(Renewal { renewed: false, note: Some(spira_submission::provision::OPERATOR_NOTE.into()) });
+        assert!(!names.iter().any(|n| n == CONFIG_SET || n == UNIT_RESTART), "{names:?}");
+        assert!(names.contains(&CERT_RENEW.to_string()), "{names:?}");
+        assert!(names.last().unwrap().contains(spira_submission::provision::OPERATOR_NOTE), "{names:?}");
+    }
+
+    #[test_id(t1lwuby)]
+    #[test]
+    fn a_renewal_that_leaves_a_certificate_sets_the_empty_values_then_restarts_once() {
+        let names = requested_without_certificate(Renewal { renewed: true, note: None });
+        let sets = names.iter().filter(|n| *n == CONFIG_SET).count();
+        let restarts = names.iter().filter(|n| *n == UNIT_RESTART).count();
+        assert_eq!((sets, restarts), (5, 1), "{names:?}");
+        let last_set = names.iter().rposition(|n| n == CONFIG_SET).unwrap();
+        assert!(names.iter().position(|n| n == UNIT_RESTART).unwrap() > last_set, "{names:?}");
     }
 }
