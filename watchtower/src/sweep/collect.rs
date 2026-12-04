@@ -396,8 +396,7 @@ pub fn collect(now: i64, cfg: &Cfg) -> SweepData {
         closed_warn_h: cfg.closed_stranded_warn_h,
         gate_queued,
         gate_silence_window_s: cfg.gate_silence_window_s,
-        gate_rows: gate_wait::row_times(&gate_log_text),
-        gate_day_s: 86400,
+        gate_slow_flips_at: gate_wait::slow_flips_at(&gate_log_text, now, 86400, cfg.gate_deadline_s, GATE_SLOW_MIN_ROWS),
         noverdict_mtimes: if cfg.noverdict_window_s > 0 { noverdict_mtimes(&run.join("noverdict")) } else { vec![] },
         noverdict_window_s: cfg.noverdict_window_s,
     });
