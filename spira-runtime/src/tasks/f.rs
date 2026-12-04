@@ -96,7 +96,7 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: trigger_groom::NAME,
-        reads: Reads::Only(&["planning/", "lifecycle/"]),
+        reads: Reads::Looks { wakes: &["planning/", "lifecycle/"], looks: &["readiness/", "locks/lifecycle/"] },
         plane: runtime::Plane::Work,
         signal: &[],
         boot: trigger_groom::TriggerGroom::boot,
