@@ -948,7 +948,7 @@ mod stamp_tests {
 
 #[cfg(test)]
 mod bound_tests {
-    use super::{bound_records, free_slots, hold_keys};
+    use super::{bound_records, free_slots, held_and_free};
 
     fn value<'a>(kv: &'a [(String, String)], key: &str) -> &'a str {
         kv.iter().find(|(k, _)| k == key).map_or("<absent>", |(_, v)| v.as_str())
@@ -959,13 +959,14 @@ mod bound_tests {
     #[test]
     fn a_scheduler_answer_with_one_hold_yields_the_held_keys_and_one_slot_less_free() {
         let one = r#"[{"id":"h1","placed_by":"ryan","placed_at_ms":1764847080000,"bead":"sp-slain","release":"pressure_clear"}]"#;
-        let kv = hold_keys(Ok(one.into()));
+        let kv = held_and_free("3", "5", Ok(one.into()));
+        assert_eq!(value(&kv, "SP_SLOTS_FREE"), "1");
         assert_eq!(value(&kv, "SP_SLOTS_HELD"), "1");
         assert_eq!(value(&kv, "SP_SLOTS_HELD_SINCE"), "1764847080");
         assert_eq!(value(&kv, "SP_SLOTS_HELD_BEADS"), "sp-slain");
-        assert_eq!(free_slots("3", "5", "0"), "2");
-        assert_eq!(free_slots("3", "5", "1"), "1");
-        assert_eq!(value(&hold_keys(Ok("[]".into())), "SP_SLOTS_HELD"), "0");
+        let none = held_and_free("3", "5", Ok("[]".into()));
+        assert_eq!((value(&none, "SP_SLOTS_FREE"), value(&none, "SP_SLOTS_HELD")), ("2", "0"));
+        assert_eq!(free_slots("3", "5", "?"), "?");
     }
 
     
@@ -973,9 +974,9 @@ mod bound_tests {
     #[test]
     fn an_unreadable_hold_answer_yields_question_marks_and_an_unknown_free() {
         for reply in [Err("the scheduler is not answering".to_string()), Ok("not json".to_string()), Ok(r#"[{"id":"x"}]"#.to_string())] {
-            let kv = hold_keys(reply);
+            let kv = held_and_free("3", "5", reply);
             assert_eq!(value(&kv, "SP_SLOTS_HELD"), "?");
-            assert_eq!(free_slots("3", "5", value(&kv, "SP_SLOTS_HELD")), "?");
+            assert_eq!(value(&kv, "SP_SLOTS_FREE"), "?");
         }
     }
 
@@ -1015,6 +1016,16 @@ fn hold_keys(reply: Result<String, String>) -> Kv {
     out
 }
 
+/// `SP_SLOTS_FREE` with the held slots left out, and the `SP_SLOTS_HELD*` keys it was computed from.
+fn held_and_free(live: &str, ceiling: &str, holds_reply: Result<String, String>) -> Kv {
+    let mut out = Kv::new();
+    let holds = hold_keys(holds_reply);
+    let held = holds.iter().find(|(k, _)| k == "SP_SLOTS_HELD").map(|(_, v)| v.as_str()).unwrap_or("?");
+    push(&mut out, "SP_SLOTS_FREE", free_slots(live, ceiling, held));
+    out.extend(holds);
+    out
+}
+
 /// Ceiling less live less held; `?` when any of the three is unread, never a reassuring count.
 fn free_slots(live: &str, ceiling: &str, held: &str) -> String {
     match (live.trim().parse::<i64>(), ceiling.trim().parse::<i64>(), held.trim().parse::<i64>()) {
@@ -1048,10 +1059,7 @@ pub fn slots_keys(cfg: &Cfg) -> Kv {
     push(&mut out, "SP_SLOTS_WAITS", pending.first().map(|(_, p)| p.waits.clone()).unwrap_or_default());
     push(&mut out, "SP_SLOTS_DIRECTED", strand::probe::dwarves_live_directed(&strand_cfg()).map(|n| n.to_string()).unwrap_or_else(|_| "?".to_string()));
 
-    let holds = hold_keys(scheduler_ask("holds"));
-    let held = holds.iter().find(|(k, _)| k == "SP_SLOTS_HELD").map(|(_, v)| v.clone()).unwrap_or_default();
-    push(&mut out, "SP_SLOTS_FREE", free_slots(&live, &ceiling, &held));
-    out.extend(holds);
+    out.extend(held_and_free(&live, &ceiling, scheduler_ask("holds")));
     push(&mut out, "SP_BOUND", bound_records(scheduler_ask("bound")));
 
     let run = io::run_dir();

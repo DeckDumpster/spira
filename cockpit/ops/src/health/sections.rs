@@ -127,6 +127,7 @@ mod tests {
         let line = slots_line(&Snapshot::parse(&format!("{BASE}SP_SLOTS_FREE='0'\nSP_SLOTS_HELD='1'\nSP_SLOTS_HELD_SINCE='1764847080'\n")));
         let at = ctx_meter::fmt::local_hhmm(1764847080);
         assert!(line.contains(&format!("(1 held by an overload slay since {at})")), "{line}");
+        assert!(at.ends_with(":18"), "1764847080 is 11:18 UTC; {at}");
         assert!(line.contains("0 free"), "{line}");
         assert!(line.contains(WARN), "{line}");
     }
@@ -138,5 +139,12 @@ mod tests {
         let plain = slots_line(&Snapshot::parse(&format!("{BASE}SP_SLOTS_FREE='1'\n")));
         assert_eq!(slots_line(&Snapshot::parse(&format!("{BASE}SP_SLOTS_FREE='1'\nSP_SLOTS_HELD='0'\nSP_SLOTS_HELD_SINCE=''\n"))), plain);
         assert!(!plain.contains("held"), "{plain}");
+    }
+
+    #[test_id(t21cnl3)]
+    #[test]
+    fn an_unreadable_hold_count_says_so_instead_of_showing_no_hold() {
+        let line = slots_line(&Snapshot::parse(&format!("{BASE}SP_SLOTS_FREE='?'\nSP_SLOTS_HELD='?'\n")));
+        assert!(line.contains("(holds unreadable)"), "{line}");
     }
 }
