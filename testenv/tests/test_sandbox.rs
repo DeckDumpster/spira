@@ -628,5 +628,29 @@ fn a_linked_binary_keeps_its_debug_sections_compressed_and_a_panic_still_names_f
     let run = std::process::Command::new(&bin).env("RUST_BACKTRACE", "1").output().unwrap();
     let err = String::from_utf8_lossy(&run.stderr);
     assert!(err.contains("probe.rs:2:"), "the panic names its location: {err}");
-    assert!(err.contains("probe.rs:2:") && err.contains("probe.rs:3:"), "the backtrace names file and line, inlined frame included: {err}");
+    assert!(err.contains("probe.rs:3:"), "the backtrace names the inlined caller's file and line: {err}");
+}
+
+/// Targets of spira-runtime that stay beside its one `it` binary: each edits the process
+/// environment or counts process-wide state, which a binary shared by cargo's threads cannot hold.
+const RUNTIME_STANDALONE_TESTS: &[&str] = &[
+    "batcher_cut_blockers", "batcher_image_build", "cockpit_tiers_idle", "fixture_door_after_early_reader", "intake_gh_quiet_observe", "persona_ops_brief",
+    "publish_observe_open_prs", "sentinel_call_own_account", "sentinel_call_quiet_observe", "sentinel_pass_quiet_observe", "sift_reads", "sources_on_the_loop",
+    "store_quiet_tick", "sweep_reclaim_runners", "task_d_broker_exec", "task_f_incident_file_runners", "task_reads_observed", "task_reads_world",
+    "throughput_quiet_observe", "watch_topics", "world_publish_backlog", "world_readiness_dependents", "world_readiness_dependents_off",
+];
+
+#[test_id(tt8chiw)]
+#[test]
+fn spira_runtime_links_one_integration_binary_beside_only_its_named_standalone_targets() {
+    let ws = workspace();
+    let manifest: toml::Table = fs::read_to_string(ws.join("spira-runtime/Cargo.toml")).unwrap().parse().unwrap();
+    let mut declared: Vec<String> = manifest["test"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_owned()).filter(|n| n != "it").collect();
+    declared.sort();
+    let mut allowed: Vec<String> = RUNTIME_STANDALONE_TESTS.iter().map(|s| s.to_string()).collect();
+    allowed.sort();
+    assert_eq!(declared, allowed, "a test file of spira-runtime joins tests/it/ unless it must be its own process; name the exception in RUNTIME_STANDALONE_TESTS");
+    let mut files: Vec<String> = fs::read_dir(ws.join("spira-runtime/tests")).unwrap().filter_map(|e| e.unwrap().file_name().into_string().ok()).filter_map(|n| n.strip_suffix(".rs").map(str::to_owned)).collect();
+    files.sort();
+    assert_eq!(files, allowed, "every tests/*.rs file is a declared standalone target");
 }

@@ -1,6 +1,8 @@
 //! The scheduler's sources and the submission sessions run on the loop: no `source-*` thread, and
 //! a session adds none.
 
+#[macro_use]
+extern crate spira_test_id;
 
 use std::sync::Arc;
 use std::time::Duration;

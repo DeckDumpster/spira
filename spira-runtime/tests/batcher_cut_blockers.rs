@@ -3,6 +3,8 @@
 //! A member blocked by a change to the gate's own files waits until the running release carries it.
 //! One test: the projection is installed once per process.
 
+#[macro_use]
+extern crate spira_test_id;
 use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Mutex};

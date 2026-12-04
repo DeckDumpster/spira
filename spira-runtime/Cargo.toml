@@ -219,3 +219,23 @@ required-features = ["integration"]
 name = "sweep_reclaim_runners"
 path = "tests/sweep_reclaim_runners.rs"
 required-features = ["integration"]
+
+[[test]]
+name = "batcher_cut_blockers"
+path = "tests/batcher_cut_blockers.rs"
+required-features = ["integration"]
+
+[[test]]
+name = "store_quiet_tick"
+path = "tests/store_quiet_tick.rs"
+required-features = ["integration"]
+
+[[test]]
+name = "sift_reads"
+path = "tests/sift_reads.rs"
+required-features = ["integration"]
+
+[[test]]
+name = "sources_on_the_loop"
+path = "tests/sources_on_the_loop.rs"
+required-features = ["integration"]
