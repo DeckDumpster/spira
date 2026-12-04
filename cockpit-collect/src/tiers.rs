@@ -48,13 +48,17 @@ struct Job {
     reply: mpsc::Sender<Option<(i64, Kv)>>,
     /// The key of the probe's inputs, taken before it runs, so a write during it is read next pass.
     key: Option<Key>,
+    /// How long an answer showing something live stands: its tier's cadence.
+    live_hold: i64,
 }
 
-/// An answer that stands while its probe's key is `digest` and the clock is before `until`.
+/// An answer that stands while its probe's key is `digest` and the clock is before `until`; one
+/// that shows something live stands to `until` whatever its key does.
 #[derive(Clone, Copy)]
 struct Standing {
     digest: u64,
     until: i64,
+    live: bool,
 }
 
 struct Memory {
@@ -161,7 +165,7 @@ pub fn collect_cpu_ms_per_s(now: i64) -> Option<u64> {
 }
 
 fn work(n: &str, jobs: mpsc::Receiver<Job>) {
-    while let Ok(Job { run, task, cpu, children, reply, key }) = jobs.recv() {
+    while let Ok(Job { run, task, cpu, children, reply, key, live_hold }) = jobs.recv() {
         let at = io::now();
         let from = ports::tally::thread_cpu_us();
         // Added before the reply, so the observe that waited for it finds it.
@@ -175,8 +179,8 @@ fn work(n: &str, jobs: mpsc::Receiver<Job>) {
         if let Some(kv) = &got {
             m.last_good.insert(n.to_string(), (at, kv.clone()));
             if let Some(key) = key {
-                let until = inputs::stands_until(n, kv, at).min(at + key.max_age);
-                m.standing.insert(n.to_string(), Standing { digest: key.digest, until });
+                let until = inputs::stands_until(n, kv, at, live_hold).min(at + key.max_age);
+                m.standing.insert(n.to_string(), Standing { digest: key.digest, until, live: live_hold > 0 && inputs::shows_live(n, kv) });
             }
         }
         drop(m);
@@ -194,13 +198,13 @@ pub fn observe(probes: &[(String, Duration)]) -> Vec<Fragment> {
 
 /// [`observe_gated`] holding nothing.
 pub fn observe_with(probes: &[(String, Duration)], run: fn(&str) -> Option<Kv>) -> Vec<Fragment> {
-    observe_gated(probes, run, &|_| None)
+    observe_gated(probes, run, &|_| None, 0)
 }
 
 /// `name`'s standing answer under `key`, when its inputs are unmoved and it still stands.
 fn standing(name: &str, key: Key, now: i64) -> Option<Fragment> {
     let m = lock();
-    m.standing.get(name).filter(|s| s.digest == key.digest && now < s.until && !m.running.contains(name))?;
+    m.standing.get(name).filter(|s| (s.live || s.digest == key.digest) && now < s.until && !m.running.contains(name))?;
     m.last_good.get(name).map(|(at, kv)| Fragment { name: name.into(), status: "ok", at: *at, killed: false, kv: kv.clone() })
 }
 
@@ -210,7 +214,7 @@ fn standing(name: &str, key: Key, now: i64) -> Option<Fragment> {
 /// spent and the read calls they made are added to the caller's [`cpu_charge::current`], and the
 /// programs they started to the caller's tally; what a probe that outlives this call spends or
 /// starts goes to the next observe by the same task.
-pub fn observe_gated(probes: &[(String, Duration)], run: fn(&str) -> Option<Kv>, key_of: &dyn Fn(&str) -> Option<Key>) -> Vec<Fragment> {
+pub fn observe_gated(probes: &[(String, Duration)], run: fn(&str) -> Option<Kv>, key_of: &dyn Fn(&str) -> Option<Key>, live_hold: i64) -> Vec<Fragment> {
     let start = Instant::now();
     let now = io::now();
     let task = spira_store::lc_call::current_task();
@@ -230,7 +234,7 @@ pub fn observe_gated(probes: &[(String, Duration)], run: fn(&str) -> Option<Kv>,
             continue;
         }
         let (tx, rx) = mpsc::channel();
-        if dispatch(name, Job { run, task: task.clone(), cpu: cpu.clone(), children: caller.as_ref().map(|_| children.clone()), reply: tx, key }) {
+        if dispatch(name, Job { run, task: task.clone(), cpu: cpu.clone(), children: caller.as_ref().map(|_| children.clone()), reply: tx, key, live_hold }) {
             waiting.push((name.clone(), *timeout, Some(rx)));
         } else {
             lock().running.remove(name);
@@ -542,7 +546,7 @@ mod tests {
         HELD.1.notify_all();
         // The same worker takes its jobs in order, so this answer follows the late one's billing.
         let (tx, rx) = mpsc::channel();
-        assert!(dispatch("late-reads-probe", Job { run: nothing, task: None, cpu: Charge::default(), children: None, reply: tx, key: None }));
+        assert!(dispatch("late-reads-probe", Job { run: nothing, task: None, cpu: Charge::default(), children: None, reply: tx, key: None, live_hold: 0 }));
         rx.recv().unwrap();
         let (status, charged) = observe("late-reads-other", Duration::from_secs(30), nothing);
         assert_eq!(status, "ok");
@@ -576,7 +580,7 @@ mod tests {
         HELD.1.notify_all();
         // The same worker takes its jobs in order, so this answer follows the late one's billing.
         let (tx, rx) = mpsc::channel();
-        assert!(dispatch("late-charge-probe", Job { run: nothing, task: None, cpu: Charge::default(), children: None, reply: tx, key: None }));
+        assert!(dispatch("late-charge-probe", Job { run: nothing, task: None, cpu: Charge::default(), children: None, reply: tx, key: None, live_hold: 0 }));
         rx.recv().unwrap();
         let (status, charged) = observe("late-charge-other", Duration::from_secs(30), nothing);
         assert_eq!(status, "ok");
@@ -602,7 +606,7 @@ mod tests {
         HELD.1.notify_all();
         // The same worker takes its jobs in order, so this answer follows the late probe's end.
         let (tx, rx) = mpsc::channel();
-        assert!(dispatch("late-start-probe", Job { run: nothing, task: None, cpu: Charge::default(), children: None, reply: tx, key: None }));
+        assert!(dispatch("late-start-probe", Job { run: nothing, task: None, cpu: Charge::default(), children: None, reply: tx, key: None, live_hold: 0 }));
         rx.recv().unwrap();
         let (_, got) = observe("late-start-other", Duration::from_secs(30), nothing);
         assert_eq!(got.get("late-probe-program"), Some(&1));
@@ -661,7 +665,7 @@ mod tests {
             Some(vec![("SP_RUN".into(), n.to_string())])
         }
         let observe = |name: &str, digest: u64, max_age: i64| {
-            let f = observe_gated(&[(name.to_string(), Duration::from_secs(30))], counted, &|_| Some(Key { digest, max_age })).remove(0);
+            let f = observe_gated(&[(name.to_string(), Duration::from_secs(30))], counted, &|_| Some(Key { digest, max_age }), 0).remove(0);
             (f.status, f.kv[0].1.clone())
         };
         let ran = |n: &str| ("ok", n.to_string());
@@ -672,6 +676,22 @@ mod tests {
         assert_eq!(observe("expired", 1, 0), ran("2"), "an answer past its hold is read again");
         let ungated = || observe_with(&[("ungated".to_string(), Duration::from_secs(30))], counted)[0].kv[0].1.clone();
         assert_eq!((ungated(), ungated()), ("1".to_string(), "2".to_string()));
+    }
+
+    #[test_id(t4itx0m)]
+    #[test]
+    fn a_live_answer_stands_for_the_tiers_cadence_whatever_its_key_does() {
+        static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        fn live_now(_: &str) -> Option<Kv> {
+            RUNS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Some(vec![("SP_DWARF_N".into(), "1".into())])
+        }
+        let probes = [("now".to_string(), Duration::from_secs(30))];
+        observe_gated(&probes, live_now, &|_| Some(Key { digest: 1, max_age: 600 }), 15);
+        observe_gated(&probes, live_now, &|_| Some(Key { digest: 1, max_age: 600 }), 15);
+        assert_eq!(RUNS.load(std::sync::atomic::Ordering::SeqCst), 1, "an unmoved key under a live hold answers from memory");
+        observe_gated(&probes, live_now, &|_| Some(Key { digest: 2, max_age: 600 }), 15);
+        assert_eq!(RUNS.load(std::sync::atomic::Ordering::SeqCst), 1, "a moved key does not cut a live hold short");
     }
 
     // covers: UC-cockpit-observability-02

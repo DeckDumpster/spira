@@ -217,16 +217,16 @@ pub mod cockpit {
     /// Ms from `now` until the earliest answer in `fragments` is read again: one with no values at
     /// once, one with them when it stops standing, and each answer about units when the settle
     /// after a started dwarf ends. `None` when there is no answer.
-    pub fn read_again_in_ms(fragments: &BTreeMap<String, Fragment>, now: i64, settle_until: i64) -> Option<u64> {
+    pub fn read_again_in_ms(fragments: &BTreeMap<String, Fragment>, now: i64, settle_until: i64, live_hold: i64) -> Option<u64> {
         use cockpit_collect::probes::inputs;
         let again = |(name, f): (&String, &Fragment)| {
             let n = registry_name(name);
             if !f.status.has_values() {
                 now
             } else if view::is_view_probe(n) {
-                view::read_again_at(n, f.at as i64)
+                view::read_again_at(n, f.at as i64, live_hold)
             } else {
-                inputs::read_again_at(n, &f.kv.iter().map(|(k, v)| (k.clone(), v.clone())).collect(), f.at as i64)
+                inputs::read_again_at(n, &f.kv.iter().map(|(k, v)| (k.clone(), v.clone())).collect(), f.at as i64, live_hold)
             }
         };
         let at = fragments.iter().map(again).min()?;
@@ -344,6 +344,17 @@ pub mod cockpit {
         Some(commands(&carry, &Carry { digest: None, ..carry.clone() }, state, vec![]))
     }
 
+    /// Seconds an answer showing something live stands: the cadence of the tier that observes it, 0 for no known tier.
+    fn live_hold(tier: Option<&str>, config: &BTreeMap<String, String>) -> i64 {
+        let key = match tier {
+            Some(super::cockpit_tier_5s::NAME) => super::cockpit_tier_5s::CADENCE_KEY,
+            Some(super::cockpit_tier_60s::NAME) => super::cockpit_tier_60s::CADENCE_KEY,
+            Some(super::cockpit_tier_600s::NAME) => super::cockpit_tier_600s::CADENCE_KEY,
+            _ => return 0,
+        };
+        config.get(key).and_then(|v| v.parse().ok()).unwrap_or(0)
+    }
+
     /// The observe's input: each sub-probe with its timeout, and the pinned config, as JSON.
     pub fn probe_input(probes: &[(&str, u64)], config: &BTreeMap<String, String>) -> String {
         serde_json::json!({ "probes": probes.iter().map(|(n, t)| serde_json::json!({ "name": n, "timeout_ms": t })).collect::<Vec<_>>(), "config": config }).to_string()
@@ -384,7 +395,8 @@ pub mod cockpit {
         let probes: Vec<(String, std::time::Duration)> = input.probes.iter().map(|p| (registry_name(&p.name).to_string(), std::time::Duration::from_millis(p.timeout_ms))).collect();
         let supervised = input.config.get(WRITE_KEY).is_some_and(|v| matches!(v.as_str(), "1" | "true"));
         view::set_context(e, supervised);
-        let got = cockpit_collect::tiers::observe_gated(&probes, view::probe, &view::key_of);
+        let live_hold = live_hold(s.name.strip_suffix(".observe"), &input.config);
+        let got = cockpit_collect::tiers::observe_gated(&probes, view::probe, &|name| view::key_of(name, live_hold), live_hold);
         let fragments = input
             .probes
             .iter()
@@ -394,7 +406,7 @@ pub mod cockpit {
         let tier = s.name.strip_suffix(".observe");
         let run_dir = &e.world.run_dir;
         let unpublished = supervised && !run_dir.as_os_str().is_empty() && tier.is_some_and(|t| !cockpit_collect::tiers::published(run_dir, t));
-        let read_again_in_ms = if supervised { read_again_in_ms(&fragments, cockpit_collect::io::now(), cockpit_collect::probes::inputs::settle_until()) } else { None };
+        let read_again_in_ms = if supervised { read_again_in_ms(&fragments, cockpit_collect::io::now(), cockpit_collect::probes::inputs::settle_until(), live_hold) } else { None };
         let mut snap = Snapshot { supervised, unpublished, fragments, read_again_in_ms };
         if supervised {
             every_pass(e, tier, &mut snap);
@@ -467,6 +479,25 @@ pub mod cockpit {
             lc: Option<LcClient>,
             units: Option<Arc<dyn runtime::units::Units>>,
             pool: Option<Arc<round_vm::pool::Pool>>,
+            resolved: Arc<Resolved>,
+        }
+
+        /// What a pass resolves from the config layers, held while their stamp is unmoved.
+        struct Resolved {
+            digest: Option<u64>,
+            release: Option<PathBuf>,
+            repos: spira_config::repos::Registry,
+        }
+
+        impl Resolved {
+            fn read(digest: Option<u64>) -> Resolved {
+                let home = spira_config::resolve::locate_home_for_process().unwrap_or_default();
+                Resolved {
+                    digest,
+                    release: spira_config::release_env::release_root_for_process().ok(),
+                    repos: spira_config::repos::Registry::from_env_checkout(std::env::vars().collect(), &home),
+                }
+            }
         }
 
         static CONTEXT: Mutex<Option<Context>> = Mutex::new(None);
@@ -485,7 +516,13 @@ pub mod cockpit {
                 *held(&FAST_HELD) = None;
                 *held(&SLOW_HELD) = None;
             }
+            let digest = Inputs::config_digest();
+            let resolved = match ctx.as_ref().map(|c| c.resolved.clone()).filter(|r| digest.is_some() && r.digest == digest) {
+                Some(held) => held,
+                None => Arc::new(Resolved::read(digest)),
+            };
             *ctx = Some(Context {
+                resolved,
                 supervised,
                 run_dir: e.world.run_dir.clone(),
                 lc: (!e.world.lc_socket.as_os_str().is_empty()).then(|| LcClient::socket(e.world.lc_socket.clone())),
@@ -505,13 +542,13 @@ pub mod cockpit {
                 SLOW => (&SLOW_HELD, false),
                 _ => return cockpit_collect::probes::run(name, cockpit_collect::probes::Cfg::pinned().ok()?),
             };
-            let (run_dir, lc, units, pool) = {
+            let (run_dir, lc, units, pool, resolved) = {
                 let ctx = CONTEXT.lock().unwrap_or_else(|p| p.into_inner());
                 let c = ctx.as_ref()?;
                 if !c.supervised {
                     return Some(Vec::new());
                 }
-                (c.run_dir.clone(), c.lc.clone(), c.units.clone(), c.pool.clone())
+                (c.run_dir.clone(), c.lc.clone(), c.units.clone(), c.pool.clone(), c.resolved.clone())
             };
             let read = |args: &[&str]| -> Result<String, LcError> {
                 match store_view::held_read(args) {
@@ -520,17 +557,18 @@ pub mod cockpit {
                 }
             };
             let status = || pool.as_ref().ok_or_else(|| "round-vm status: no pool configured".to_string())?.status_json();
-            let release = spira_config::release_env::release_root_for_process().ok();
-            let home = spira_config::resolve::locate_home_for_process().unwrap_or_default();
-            let repos = spira_config::repos::Registry::from_env_checkout(std::env::vars().collect(), &home);
+            let cfg = spira_config::process::cfg;
+            let logs = || lcgather::victorialogs(&cfg);
             let env = lcgather::Env {
                 run_dir: &run_dir,
                 lc: &read,
                 units: units.as_deref(),
                 vm_status: Some(&status),
-                cfg: &spira_config::process::cfg,
-                release: release.as_deref(),
-                repos: &repos,
+                cfg: &cfg,
+                release: resolved.release.as_deref(),
+                repos: &resolved.repos,
+                config_digest: resolved.digest,
+                logs: &logs,
             };
             let mut next = held(slot).clone().unwrap_or_default();
             if fast {
@@ -545,11 +583,11 @@ pub mod cockpit {
 
         /// The key of the probe `name`: [`inputs::key_of`] for the library's, and for the two
         /// groups here what their gather reads. `None` runs it.
-        pub fn key_of(name: &str) -> Option<Key> {
+        pub fn key_of(name: &str, live_hold: i64) -> Option<Key> {
             let fast = match name {
                 FAST => true,
                 SLOW => false,
-                _ => return inputs::key_of(name),
+                _ => return inputs::key_of(name, live_hold),
             };
             let mut i = Inputs::watched()?;
             let (supervised, run, pool) = {
@@ -562,13 +600,12 @@ pub mod cockpit {
             let group = held(if fast { &FAST_HELD } else { &SLOW_HELD }).clone();
             if fast {
                 // A live dwarf's trace and a leased VM move with nothing here to say so; nor does the
-                // scheduler taking a pending ceiling.
+                // scheduler taking a pending ceiling: the key moves once per `live_hold` instead.
                 if group.as_ref().and_then(Held::fast).is_some_and(shows_live) {
-                    return None;
+                    i.value(now().div_euclid(live_hold.max(1)));
+                    return Some(i.key(hold_secs(fast, group.as_ref())));
                 }
-                if !fast_inputs(&mut i, &run, pool.as_deref()) {
-                    return None;
-                }
+                fast_inputs(&mut i, &run, pool.as_deref(), live_hold);
             }
             Some(i.key(hold_secs(fast, group.as_ref())))
         }
@@ -586,11 +623,9 @@ pub mod cockpit {
             }
         }
 
-        /// What the fast group reads besides the store; `false` while a started dwarf settles.
-        fn fast_inputs(i: &mut Inputs, run: &Path, pool: Option<&Path>) -> bool {
-            if !i.units() {
-                return false;
-            }
+        /// What the fast group reads besides the store.
+        fn fast_inputs(i: &mut Inputs, run: &Path, pool: Option<&Path>, live_hold: i64) {
+            i.units(live_hold);
             i.config();
             for file in ["cockpit.env", "concierge-session"] {
                 i.file(&run.join(file));
@@ -602,14 +637,13 @@ pub mod cockpit {
                 i.tree(state, 1);
             }
             i.home_refs();
-            true
         }
 
         /// The files and directories the fast group's key stats, and the status line files it keeps the in-flight segment on.
         pub fn fast_paths(s: &crate::Settings) -> Vec<PathBuf> {
             let mut i = Inputs::recording();
             let pool = round_vm::config::Config::load().ok().map(|c| round_vm::cli::pool_for(&c).state_dir);
-            fast_inputs(&mut i, &s.world.run_dir, pool.as_deref());
+            fast_inputs(&mut i, &s.world.run_dir, pool.as_deref(), 0);
             if !s.world.ctx_status_dir.as_os_str().is_empty() {
                 i.file(&ctx_meter::status::status_dir(&s.world.ctx_status_dir));
             }
@@ -617,11 +651,11 @@ pub mod cockpit {
         }
 
         /// When the answer of view group `name`, read at `at`, is read again whatever its inputs say.
-        pub fn read_again_at(name: &str, at: i64) -> i64 {
+        pub fn read_again_at(name: &str, at: i64, live_hold: i64) -> i64 {
             let fast = name == FAST;
             let group = held(if fast { &FAST_HELD } else { &SLOW_HELD }).clone();
             if fast && group.as_ref().and_then(Held::fast).is_some_and(shows_live) {
-                return at;
+                return at + live_hold;
             }
             at + hold_secs(fast, group.as_ref())
         }
@@ -1028,19 +1062,20 @@ mod tests {
         let ms = |secs: i64| Some(secs as u64 * 1000);
         let frags = |items: Vec<(String, cockpit::Fragment)>| items.into_iter().collect::<BTreeMap<_, _>>();
         let quiet = frags(vec![fragment("cockpit.now", 1_000, &[("SP_DWARF_N", "0")]), fragment("cockpit.inflight", 1_000, &[("SP_INFLIGHT", "x")])]);
-        assert_eq!(cockpit::read_again_in_ms(&quiet, 1_100, 0), ms(UNSURE_HOLD_SECS - 100), "`now` is held for its unsure window, the earliest of the two");
+        assert_eq!(cockpit::read_again_in_ms(&quiet, 1_100, 0, 15), ms(UNSURE_HOLD_SECS - 100), "`now` is held for its unsure window, the earliest of the two");
         let rate = frags(vec![fragment("cockpit.ratelim", 1_000, &[("SP_RATELIM_7D_MIN", "1500")]), fragment("cockpit.hel", 1_000, &[])]);
-        assert_eq!(cockpit::read_again_in_ms(&rate, 1_000, 0), ms(500), "a rate-limit window empties at its reset");
+        assert_eq!(cockpit::read_again_in_ms(&rate, 1_000, 0, 15), ms(500), "a rate-limit window empties at its reset");
         let held = frags(vec![fragment("cockpit.well", 1_000, &[])]);
-        assert_eq!(cockpit::read_again_in_ms(&held, 1_000, 0), ms(MAX_HOLD_SECS));
+        assert_eq!(cockpit::read_again_in_ms(&held, 1_000, 0, 15), ms(MAX_HOLD_SECS));
         let live = frags(vec![fragment("cockpit.now", 1_000, &[("SP_DWARF_N", "2")])]);
-        assert_eq!(cockpit::read_again_in_ms(&live, 1_050, 0), Some(0), "a live answer stands no longer than its pass");
+        assert_eq!(cockpit::read_again_in_ms(&live, 1_005, 0, 15), ms(10), "a live answer stands for its tier's cadence");
+        assert_eq!(cockpit::read_again_in_ms(&live, 1_020, 0, 15), Some(0));
         let mut failed = quiet.clone();
         failed.get_mut("cockpit.inflight").unwrap().status = cockpit::FragmentState::Error;
-        assert_eq!(cockpit::read_again_in_ms(&failed, 1_100, 0), Some(0), "an answer that failed is asked for again");
-        assert_eq!(cockpit::read_again_in_ms(&quiet, 1_100, 1_130), ms(30), "the settle after a started dwarf ends before any hold");
-        assert_eq!(cockpit::read_again_in_ms(&quiet, 1_200, 1_130), ms(UNSURE_HOLD_SECS - 200), "a settle that has ended counts for nothing");
-        assert_eq!(cockpit::read_again_in_ms(&BTreeMap::new(), 1_000, 0), None);
+        assert_eq!(cockpit::read_again_in_ms(&failed, 1_100, 0, 15), Some(0), "an answer that failed is asked for again");
+        assert_eq!(cockpit::read_again_in_ms(&quiet, 1_100, 1_130, 15), ms(30), "the settle after a started dwarf ends before any hold");
+        assert_eq!(cockpit::read_again_in_ms(&quiet, 1_200, 1_130, 15), ms(UNSURE_HOLD_SECS - 200), "a settle that has ended counts for nothing");
+        assert_eq!(cockpit::read_again_in_ms(&BTreeMap::new(), 1_000, 0, 15), None);
     }
 
     /// An answer for each tier's observe that holds one answer to be read again `after_ms` on.

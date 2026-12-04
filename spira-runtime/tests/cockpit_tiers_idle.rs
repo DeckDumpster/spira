@@ -369,7 +369,7 @@ fn a_second_observe_of_an_unchanged_store_sends_it_nothing_and_an_ask_change_rer
 
 /// A probe's key as the observe takes it.
 fn key(name: &str) -> u64 {
-    cockpit::view::key_of(name).unwrap_or_else(|| panic!("{name} is never held")).digest
+    cockpit::view::key_of(name, 15).unwrap_or_else(|| panic!("{name} is never held")).digest
 }
 
 /// Appends a line to `path`, made with its directories if absent.

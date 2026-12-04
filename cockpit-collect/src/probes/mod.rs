@@ -69,6 +69,11 @@ pub struct Cfg {
     /// explicitly rather than treating every elapsed second as overdue.
     pub ci_park_max: i64,
     pub repo_map: String,
+    pub home_repo: String,
+    /// Seconds between the slow tier's passes: what one `core_detail` answer stands for.
+    pub tier_600s_secs: i64,
+    /// The config layers, colon separated.
+    pub spec: String,
 }
 
 impl Cfg {
@@ -93,6 +98,9 @@ impl Cfg {
             cert_window_mins: cert_window_mins(&cfg("SPIRA_CERT_WINDOW_MINS")?)?,
             ci_park_max: cfg_parse::<i64>("SPIRA_CI_PARK_MAX")?,
             repo_map: cfg("SPIRA_REPO_MAP")?,
+            home_repo: cfg("SPIRA_HOME_REPO")?,
+            tier_600s_secs: cfg_parse::<i64>("SPIRA_RUNTIME_COCKPIT_TIER_600S_SECS")?,
+            spec: spira_config::process::spec().unwrap_or_default(),
         })
     }
 }
@@ -496,6 +504,7 @@ fn dwarf_alive(pidfile: &Path) -> bool {
 /// `show <bead>` -> (priority, sanitized title, repo name), `?`/empty on any failure.
 const DWARF_STATIC_TTL_S: i64 = 300;
 
+#[derive(Clone)]
 struct DwarfStatic {
     name: String,
     pri: String,
@@ -509,20 +518,34 @@ fn dwarf_static_path(run: &std::path::Path, bead: &str) -> std::path::PathBuf {
     run.join(format!("cockpit-dwarf-{bead}.cache"))
 }
 
+type Stamp = (u64, u64, i64, i64);
+
+/// A cache file's parse and when it was written, held while the file's stamp is unchanged.
+static DWARF_STATIC_HELD: Mutex<BTreeMap<std::path::PathBuf, (Stamp, i64, DwarfStatic)>> = Mutex::new(BTreeMap::new());
+
 fn dwarf_static_load(path: &std::path::Path, now: i64) -> Option<DwarfStatic> {
-    let v: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
-    if now - v.get("at")?.as_i64()? > DWARF_STATIC_TTL_S {
-        return None;
+    use std::os::unix::fs::MetadataExt;
+    let mut held = DWARF_STATIC_HELD.lock().unwrap_or_else(|p| p.into_inner());
+    held.retain(|p, _| p.exists());
+    let stamp = std::fs::metadata(path).ok().map(|m| (m.ino(), m.len(), m.mtime(), m.mtime_nsec()))?;
+    if let Some((was, at, st)) = held.get(path) {
+        if *was == stamp {
+            return (now - at <= DWARF_STATIC_TTL_S).then(|| st.clone());
+        }
     }
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    let at = v.get("at")?.as_i64()?;
     let f = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
-    Some(DwarfStatic {
+    let st = DwarfStatic {
         name: f("name")?,
         pri: f("pri")?,
         title: f("title")?,
         repo: f("repo")?,
         partition: f("partition")?,
         rune_model: f("rune_model")?,
-    })
+    };
+    held.insert(path.to_path_buf(), (stamp, at, st.clone()));
+    (now - at <= DWARF_STATIC_TTL_S).then_some(st)
 }
 
 /// What a running dwarf's row shows that does not change while it runs: read once per
@@ -1440,6 +1463,23 @@ mod tests {
         assert!(dwarf_static_load(&p, 1001 + DWARF_STATIC_TTL_S).is_none(), "an expired row is re-read");
         std::fs::write(&p, r#"{"at":1000,"name":"n"}"#).unwrap();
         assert!(dwarf_static_load(&p, 1000).is_none(), "a row missing fields is not served");
+    }
+
+    #[test_id(toa8q8m)]
+    #[test]
+    fn a_dwarf_static_row_is_parsed_once_per_file_stamp_and_dropped_with_its_file() {
+        let t = testkit::TempDir::new("dwarf-static-held");
+        let p = dwarf_static_path(t.path(), "sp-held");
+        let row = |name: &str| serde_json::json!({"at": 1000, "name": name, "pri": "2", "title": "t", "repo": "r", "partition": "p", "rune_model": "m"}).to_string();
+        std::fs::write(&p, row("one")).unwrap();
+        assert_eq!(dwarf_static_load(&p, 1000).unwrap().name, "one");
+        DWARF_STATIC_HELD.lock().unwrap().get_mut(&p).unwrap().2.name = "held".into();
+        assert_eq!(dwarf_static_load(&p, 1000).unwrap().name, "held", "an unmoved stamp answers from memory");
+        std::fs::write(&p, row("two")).unwrap();
+        assert_eq!(dwarf_static_load(&p, 1000).unwrap().name, "two", "a moved stamp parses the file again");
+        std::fs::remove_file(&p).unwrap();
+        assert!(dwarf_static_load(&p, 1000).is_none());
+        assert!(!DWARF_STATIC_HELD.lock().unwrap().contains_key(&p), "a row whose file is gone is not kept");
     }
 
     fn lcmap(rows: &[(&str, &str, &[&str])]) -> HashMap<String, lc::Row> {
