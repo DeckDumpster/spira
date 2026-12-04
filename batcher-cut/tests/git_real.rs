@@ -365,6 +365,7 @@ fn a_member_whose_body_edit_conflicts_with_the_base_is_pending_for_a_mender_and_
 #[test_id(tk20vux)]
 #[test]
 fn a_menders_merge_is_proved_per_file_both_sides_changed_against_each_side() {
+    let _env = testkit::env_read();
     let root = testkit::TempDir::new("cut-proof");
     let d = root.path().join("repo");
     init(&d);
