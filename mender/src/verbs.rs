@@ -2,7 +2,7 @@
 //! function of what the world answers and a test hands in a recorder.
 
 use crate::outcome::{self, Answer, Kind};
-use crate::pack::{Member, Pack, Spec};
+use crate::pack::{Member, MergePack, Pack, Spec};
 use crate::signature;
 
 pub const ACTOR: &str = "mender";
@@ -59,8 +59,23 @@ pub fn design_paths(description: &str) -> Vec<String> {
     out
 }
 
+fn merge_pack(w: &dyn World, spec: &Spec, merge: &crate::pack::MergeSpec) -> Reply {
+    let tip = &spec.members.iter().find(|m| m.bead == merge.bead).ok_or_else(|| format!("{} is not a member of {}", merge.bead, spec.batch))?.tip;
+    let member_diff = w.git(&spec.repo, &["diff", &format!("{}...{tip}", merge.onto)])?;
+    let onto_diff = w.git(&spec.repo, &["diff", &format!("{tip}...{}", merge.onto)])?;
+    let mut text = MergePack { spec, merge, tip, member_diff: &member_diff, onto_diff: &onto_diff, diff_cap: DIFF_CAP }.render();
+    text.push_str("\n## Whole bead of the member, then of the item it conflicts with\n");
+    for id in std::iter::once(&merge.bead).chain(&merge.onto_beads) {
+        text.push_str(&format!("\n{}\n", bead(w, id)?));
+    }
+    Ok(text)
+}
+
 pub fn pack(w: &dyn World, spec_path: &str) -> Reply {
     let spec = load_spec(w, spec_path)?;
+    if let Some(merge) = &spec.merge {
+        return merge_pack(w, &spec, merge);
+    }
     let output = spec.output.clone();
     let ms = members(w, &spec)?;
     let hits = signature::scan(&output);
@@ -187,6 +202,11 @@ fn settled_state(row: &serde_json::Value) -> Option<&str> {
 pub fn finish(w: &dyn World, spec_path: &str, kind: &str, diagnosis: &str, checks: Option<&str>, ask: Option<&str>, members: &[&str]) -> Reply {
     let spec = load_spec(w, spec_path)?;
     let kind = Kind::parse(kind).ok_or_else(|| format!("{kind:?} is not an outcome: mended | environment | flaky | return | unsure"))?;
+    if spec.merge.is_some() && matches!(kind, Kind::Environment | Kind::Flaky) {
+        return Err("a member's merge conflict is neither environment nor flaky: mend it, return it, or say unsure".into());
+    }
+    let own: Vec<&str> = spec.merge.iter().map(|m| m.bead.as_str()).collect();
+    let members = if members.is_empty() && kind == Kind::Return { &own[..] } else { members };
     let round: Vec<&str> = spec.members.iter().map(|m| m.bead.as_str()).collect();
     let text = outcome::validate(&Answer { kind, diagnosis, checks, ask, members, round: &round })?;
     let row = target_row(w, &spec);
@@ -239,6 +259,24 @@ fn suites_naming(w: &dyn World, repo: &str, rev: &str, file: &str) -> Vec<String
         .collect()
 }
 
+/// Why a merge resolution at `tip` is not taken: not a merge of the other side into the member's
+/// tip, or it drops a line one side added to a file both changed.
+fn resolution_refusal(w: &dyn World, repo: &str, member: &str, tip: &str) -> Result<(), String> {
+    let onto = w.git(repo, &["rev-parse", "--verify", &format!("{tip}^2")]).map_err(|_| format!("{tip} is not a merge commit: resolve as a merge on the member's tip with the other side as second parent"))?;
+    let onto = onto.trim();
+    let fork = w.git(repo, &["merge-base", member, onto])?.trim().to_string();
+    let names = |to: &str| -> Result<Vec<String>, String> { Ok(numstat(w, repo, &fork, to)?.into_iter().map(|(p, _, _)| p).collect()) };
+    let theirs = names(onto)?;
+    let shared: Vec<String> = names(member)?.into_iter().filter(|p| theirs.contains(p)).collect();
+    let text = |rev: &str, p: &str| w.git(repo, &["show", &format!("{rev}:{p}")]).unwrap_or_default();
+    let texts: Vec<[String; 4]> = shared.iter().map(|p| [text(&fork, p), text(member, p), text(onto, p), text(tip, p)]).collect();
+    let files: Vec<lifecycle::mending::Resolved> = shared.iter().zip(&texts).map(|(path, [base, member, onto, result])| lifecycle::mending::Resolved { path, base, member, onto, result }).collect();
+    match lifecycle::mending::resolution_drops(&files).first() {
+        Some(drop) => Err(drop.clone()),
+        None => Ok(()),
+    }
+}
+
 /// Takes each member's branch head as its mended tip and hands the machine the facts to
 /// assess; the machine, not the mender, decides whether the mend is taken.
 fn mend(w: &dyn World, spec: &Spec, checks: &str, ask: Option<&str>) -> Reply {
@@ -257,6 +295,14 @@ fn mend(w: &dyn World, spec: &Spec, checks: &str, ask: Option<&str>) -> Reply {
         }
         if w.git(&spec.repo, &["merge-base", "--is-ancestor", &current, &tip]).is_err() {
             return Err(format!("mended: {branch} at {tip} is not built on {current}, the tip this round last saw; rebuild the fix on it"));
+        }
+        if let Some(merge) = &spec.merge {
+            if let Err(why) = resolution_refusal(w, &spec.repo, &current, &tip) {
+                let _ = event(w, spec, serde_json::json!({"Return": {"at": 0, "diagnosis": why, "members": [merge.bead]}}));
+                return Err(format!("mended: {why} — the row is returned"));
+            }
+            moves.push(format!("{}:{current}:{tip}", m.bead));
+            continue;
         }
         let stat = numstat(w, &spec.repo, &current, &tip)?;
         let paths: Vec<String> = stat.iter().map(|(p, _, _)| p.clone()).collect();
@@ -436,6 +482,82 @@ mod tests {
         w.git_out.insert("cat-file -e a2:mender/Cargo.toml".into(), String::new());
         w.git_out.insert("show main:spira/mend-fences".into(), "# fences\nspira/fence-list\n".into());
         w
+    }
+
+    const MERGE_SPEC: &str = r#"{"batch":"r-9","pass":0,"suite":"merge:sp-a","repo":"repo","base":"main","output":"",
+        "members":[{"bead":"sp-a","tip":"aaa"}],
+        "merge":{"bead":"sp-a","onto":"ccc","onto_label":"sp-b","onto_beads":["sp-b"],
+                 "hunks":[{"path":"src/x.rs","reason":"both edit one body","quoted":"<<<<<<< ours\nmember\n=======\nother\n>>>>>>> theirs"}]}}"#;
+
+    fn merge_world() -> Fake {
+        let mut w = Fake::new();
+        w.files.insert("spec".into(), MERGE_SPEC.into());
+        w.lc_answers.insert("content show sp-a".into(), (0, r#"[{"id":"sp-a","description":"MEMBER BODY"}]"#.into()));
+        w.lc_answers.insert("content show sp-b".into(), (0, r#"[{"id":"sp-b","description":"OTHER ITEM BODY"}]"#.into()));
+        w.git_out.insert("diff ccc...aaa".into(), "+member side".into());
+        w.git_out.insert("diff aaa...ccc".into(), "+other side".into());
+        w
+    }
+
+    #[test_id(twaooz1)]
+    #[test]
+    fn a_merge_pack_prints_the_hunks_both_sides_diffs_and_both_bead_bodies() {
+        let text = pack(&merge_world(), "spec").unwrap();
+        for want in ["src/x.rs (both edit one body)", "<<<<<<< ours", "+member side", "+other side", "MEMBER BODY", "OTHER ITEM BODY", "## Bead sp-b"] {
+            assert!(text.contains(want), "{want} missing: {text}");
+        }
+        assert!(!text.contains("Suite output"), "a merge conflict has no suite output: {text}");
+    }
+
+    #[test_id(tb0p7x2)]
+    #[test]
+    fn environment_and_flaky_are_refused_for_a_merge_row_and_nothing_is_sent() {
+        let w = merge_world();
+        for kind in ["environment", "flaky"] {
+            let err = finish(&w, "spec", kind, "not mine", None, None, &[]).unwrap_err();
+            assert!(err.contains("merge conflict"), "{kind}: {err}");
+        }
+        assert!(w.lc_calls().is_empty(), "{:?}", w.lc_calls());
+    }
+
+    #[test_id(tcx3w12)]
+    #[test]
+    fn a_return_of_a_merge_row_names_its_member_without_being_told() {
+        let w = merge_world();
+        finish(&w, "spec", "return", "turns on intent at src/x.rs:9", None, None, &[]).unwrap();
+        assert!(w.lc_calls().iter().any(|c| c.contains("\"Return\"") && c.contains("\"members\":[\"sp-a\"]")), "{:?}", w.lc_calls());
+    }
+
+    fn resolving(result: &str) -> Fake {
+        let mut w = merge_world();
+        w.lc_answers.insert("mending tips --batch r-9 --beads sp-a".into(), (0, "{}".into()));
+        w.git_out.insert("rev-parse --verify refs/heads/spira/sp-a^{commit}".into(), "a2\n".into());
+        w.git_out.insert("merge-base --is-ancestor aaa a2".into(), String::new());
+        w.git_out.insert("rev-parse --verify a2^2".into(), "ccc\n".into());
+        w.git_out.insert("merge-base aaa ccc".into(), "fff\n".into());
+        w.git_out.insert("diff --numstat --no-renames fff aaa".into(), "1\t0\tsrc/x.rs\n".into());
+        w.git_out.insert("diff --numstat --no-renames fff ccc".into(), "1\t0\tsrc/x.rs\n".into());
+        w.git_out.insert("show fff:src/x.rs".into(), "keep\n".into());
+        w.git_out.insert("show aaa:src/x.rs".into(), "keep\nmember line\n".into());
+        w.git_out.insert("show ccc:src/x.rs".into(), "keep\nother line\n".into());
+        w.git_out.insert("show a2:src/x.rs".into(), result.into());
+        w.git_out.insert("diff --numstat --no-renames main aaa".into(), "1\t0\tsrc/x.rs\n".into());
+        w.git_out.insert("show main:spira/mend-fences".into(), String::new());
+        w
+    }
+
+    #[test_id(tcfxy7g)]
+    #[test]
+    fn a_merge_resolution_keeping_both_sides_is_mended_and_one_dropping_a_line_returns_the_row_quoting_it() {
+        let ok = resolving("keep\nmember line\nother line\n");
+        finish(&ok, "spec", "mended", "merged", Some("crate:mender"), None, &[]).unwrap();
+        assert!(ok.lc_calls().iter().any(|c| c.starts_with("lc mending mend r-9 --pass 0 --suite merge:sp-a --members sp-a:aaa:a2")), "{:?}", ok.lc_calls());
+        let lossy = resolving("keep\nother line\n");
+        let err = finish(&lossy, "spec", "mended", "merged", Some("crate:mender"), None, &[]).unwrap_err();
+        assert!(err.contains("drops a line the member added: member line"), "{err}");
+        let calls = lossy.lc_calls();
+        assert!(!calls.iter().any(|c| c.starts_with("lc mending mend ")), "{calls:?}");
+        assert!(calls.iter().any(|c| c.contains("\"Return\"") && c.contains("member line")), "{calls:?}");
     }
 
     #[test_id(tzojqr4)]

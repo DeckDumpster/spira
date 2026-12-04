@@ -8,6 +8,28 @@ pub struct MemberSpec {
     pub tip: String,
 }
 
+/// One conflicted file the rules left, as the cut quoted it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct Hunk {
+    pub path: String,
+    pub reason: String,
+    pub quoted: String,
+}
+
+/// A member's merge conflict at the cut: the member, what it conflicts with, and the hunks.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct MergeSpec {
+    pub bead: String,
+    /// The commit the member's branch merges as second parent.
+    pub onto: String,
+    pub onto_label: String,
+    /// The items the other side's changes belong to.
+    #[serde(default)]
+    pub onto_beads: Vec<String>,
+    #[serde(default)]
+    pub hunks: Vec<Hunk>,
+}
+
 /// The failure as the calls states it. Every field is a fact about the pass; nothing in it
 /// is the mender's to set.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
@@ -23,6 +45,9 @@ pub struct Spec {
     #[serde(default)]
     pub tree: Option<String>,
     pub members: Vec<MemberSpec>,
+    /// Present when the suite is a member's `merge:<id>` conflict, not a failing suite.
+    #[serde(default)]
+    pub merge: Option<MergeSpec>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +81,32 @@ fn cut(diff: &str, cap: usize, bead: &str) -> String {
         end -= 1;
     }
     format!("{}\n... cut at {cap} bytes; the rest: mender diff <spec> {bead}", &diff[..end])
+}
+
+/// The pack of a merge conflict: the hunks and both sides' diffs, then the beads (appended by the verb).
+pub struct MergePack<'a> {
+    pub spec: &'a Spec,
+    pub merge: &'a MergeSpec,
+    pub tip: &'a str,
+    pub member_diff: &'a str,
+    pub onto_diff: &'a str,
+    pub diff_cap: usize,
+}
+
+impl MergePack<'_> {
+    pub fn render(&self) -> String {
+        let (s, m) = (self.spec, self.merge);
+        let mut out = format!(
+            "# Merge conflict — {} pass {}: {} with {}\n\nResolve as a merge commit on {}'s branch (tip {}) with {} as second parent. Input, not a verdict: if the resolution turns on intent or a physical constraint, return it citing <file>:<line>.\n\n## Conflicted hunks\n",
+            s.batch, s.pass, m.bead, m.onto_label, m.bead, self.tip, m.onto
+        );
+        for h in &m.hunks {
+            out.push_str(&format!("\n### {} ({})\n\n```\n{}\n```\n", h.path, h.reason, h.quoted));
+        }
+        out.push_str(&format!("\n## {}'s diff against the merge base\n\n```diff\n{}\n```\n", m.bead, cut(self.member_diff, self.diff_cap, &m.bead)));
+        out.push_str(&format!("\n## The other side's diff ({})\n\n```diff\n{}\n```\n", m.onto_label, cut(self.onto_diff, self.diff_cap, &m.onto)));
+        out
+    }
 }
 
 impl Pack<'_> {
@@ -95,7 +146,7 @@ mod tests {
     }
 
     fn spec() -> Spec {
-        Spec { batch: "r-1".into(), pass: 2, suite: "test-x.sh".into(), repo: "r".into(), base: "main".into(), output: "o".into(), tree: None, members: vec![] }
+        Spec { batch: "r-1".into(), pass: 2, suite: "test-x.sh".into(), repo: "r".into(), base: "main".into(), output: "o".into(), tree: None, members: vec![], merge: None }
     }
 
     #[test_id(ttsy749)]
@@ -125,4 +176,22 @@ mod tests {
     fn the_output_is_tailed_to_its_last_lines() {
         assert_eq!(tail("1\n2\n3\n4", 2), "3\n4");
     }
+    #[test_id(tj5ih72)]
+    #[test]
+    fn a_merge_pack_prints_the_hunks_and_both_sides_diffs() {
+        let mut s = spec();
+        s.suite = "merge:sp-a".into();
+        let merge = MergeSpec {
+            bead: "sp-a".into(),
+            onto: "ccc".into(),
+            onto_label: "sp-b".into(),
+            onto_beads: vec!["sp-b".into()],
+            hunks: vec![Hunk { path: "src/x.rs".into(), reason: "both edit one body".into(), quoted: "<<<<<<< a\nmine\n=======\ntheirs\n>>>>>>> b".into() }],
+        };
+        let text = MergePack { spec: &s, merge: &merge, tip: "aaa", member_diff: "+member side", onto_diff: "+other side", diff_cap: 1000 }.render();
+        for want in ["src/x.rs (both edit one body)", "<<<<<<< a", "+member side", "+other side", "with sp-b", "second parent"] {
+            assert!(text.contains(want), "{want} missing: {text}");
+        }
+    }
+
 }
