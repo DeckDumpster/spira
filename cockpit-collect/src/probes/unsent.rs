@@ -1,27 +1,19 @@
-//! `unsent_keys` — the slow-tier git-graph block: the unsent-branch backlog across every
-//! registered repository, the landing gate's yield, the 24h landing
-//! funnel, ACCEPTANCE and the GATE/landing.progress passthrough. Ported from
-//! `spira/cockpit.sh` (DESIGN.md "Design"); this is the single most `git`-call-heavy probe,
-//! so every call here mirrors the bash's own repo/ref resolution through the `lib.sh` bridge
-//! rather than re-deriving it.
+//! `unsent_keys` — the slow-tier git-graph block the watchtower sweep reads: the unsent-branch
+//! backlog across every registered repository and the 24h landing funnel.
 
 use super::windowed::{self, Windowed};
 use super::{push, Cfg, Kv};
 use crate::io;
-use crate::quoting::{parse_iso8601, sanitize};
+use crate::quoting::parse_iso8601;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
 use std::path::Path;
-use strand::yield_report;
 
 pub fn unsent_keys(cfg: &Cfg) -> Kv {
     let mut out = Kv::new();
     branch_backlog_section(&mut out, cfg);
-    yield_section(&mut out, &yield_report::Sources::resolve(&io::run_dir(), |k| std::env::var(k).ok()));
     landing_funnel_section(&mut out, &io::run_dir(), cfg);
-    acceptance_section(&mut out, cfg);
-    gate_section(&mut out, &io::run_dir());
     out
 }
 
@@ -36,8 +28,6 @@ fn branch_backlog_section(out: &mut Kv, cfg: &Cfg) {
 
     let mut fail = false;
     let mut t = Tally::default();
-    let mut protected = 0usize;
-    let mut protected_names: Vec<String> = Vec::new();
 
     let reg = io::repo_registry();
     let forge_repos: Vec<String> = reg.all().into_iter().filter(|r| reg.land(r) == "queue").collect();
@@ -71,38 +61,12 @@ fn branch_backlog_section(out: &mut Kv, cfg: &Cfg) {
             }
             None => fail = true,
         }
-
-        // The batch PR branches only: every other change is a bead on spira/<id>.
-        for ns in ["refs/heads/spira/queue/"] {
-            if let Some(refs) = io::git_held(rp_path, &["for-each-ref", "--format=%(refname:short)", ns]) {
-                for pb in refs.lines() {
-                    if pb.is_empty() {
-                        continue;
-                    }
-                    protected += 1;
-                    protected_names.push(pb.trim_start_matches("spira/").to_string());
-                }
-            }
-        }
-        if let Some(ob) = forge_batch.and_then(|b| b.as_ref()).and_then(|b| b.branch.as_deref()) {
-            let ob_id = ob.trim_start_matches("spira/");
-            if !protected_names.iter().any(|p| p == ob_id) {
-                protected += 1;
-                protected_names.push(ob_id.to_string());
-            }
-        }
     }
 
     push(out, "SP_BRANCH_DONE", t.done.to_string());
     push(out, "SP_UNADOPTED", t.unadopted.to_string());
     super::push(out, "SP_UNADOPTED_NAMES", t.unadopted_names.join(" "));
     push(out, "SP_ORPHAN_WORK", t.orphan_work.to_string());
-    push(out, "SP_ROUND_BRANCHES", t.round_branches.to_string());
-    super::push(out, "SP_ROUND_BRANCHES_NAMES", t.round_branches_names.join(" "));
-    push(out, "SP_PROBE_FAIL", t.probe_fail.to_string());
-    super::push(out, "SP_PROBE_FAIL_NAMES", t.probe_fail_names.join(" "));
-    push(out, "SP_PROTECTED", protected.to_string());
-    super::push(out, "SP_PROTECTED_NAMES", protected_names.join(" "));
     push(out, "SP_BATCHED_STRANDED", t.batched_stranded.to_string());
     super::push(out, "SP_BATCHED_STRANDED_NAMES", t.batched_stranded_names.join(" "));
     super::push(out, "SP_BATCHED_STRANDED_AGES", t.batched_stranded_ages.join(" "));
@@ -150,10 +114,6 @@ struct Tally {
     unadopted: usize,
     unadopted_names: Vec<String>,
     orphan_work: usize,
-    round_branches: usize,
-    round_branches_names: Vec<String>,
-    probe_fail: usize,
-    probe_fail_names: Vec<String>,
     batched_stranded: usize,
     batched_stranded_names: Vec<String>,
     batched_stranded_ages: Vec<String>,
@@ -184,15 +144,9 @@ impl Tally {
 
             let status = status_of(id);
             match status {
-                BeadStatus::ProbeFailed => {
-                    self.probe_fail += 1;
-                    self.probe_fail_names.push(id.to_string());
-                    continue;
-                }
+                BeadStatus::ProbeFailed => continue,
                 BeadStatus::NoBead => {
                     if b.starts_with("spira/round-") {
-                        self.round_branches += 1;
-                        self.round_branches_names.push(id.to_string());
                         continue;
                     }
                     let is_ancestor = on_base(b);
@@ -229,18 +183,13 @@ impl Tally {
             if batched_check_applies(&status, in_delivery.contains_key(id)) {
                 if let Some(row) = in_delivery.get(id) {
                     let stranded_since = stranded_since(row.updated_at, now, grace);
-                    match (forge_batch, round_members) {
-                        (Some(None), _) | (_, None) => {
-                            self.probe_fail += 1;
-                            self.probe_fail_names.push(id.to_string());
-                        }
-                        (told, Some(round_members)) => {
-                            let in_batch = told.is_some_and(|b| b.as_ref().is_some_and(|b| b.members.contains(id))) || round_members.contains(id);
-                            if let (false, Some(since)) = (in_batch, stranded_since) {
-                                self.batched_stranded += 1;
-                                self.batched_stranded_names.push(id.to_string());
-                                self.batched_stranded_ages.push(format!("{id}={since}"));
-                            }
+                    // A repo the queue or the round view could not answer for cannot be told stranded.
+                    if let (Some(round_members), false) = (round_members, matches!(forge_batch, Some(None))) {
+                        let in_batch = forge_batch.is_some_and(|b| b.as_ref().is_some_and(|b| b.members.contains(id))) || round_members.contains(id);
+                        if let (false, Some(since)) = (in_batch, stranded_since) {
+                            self.batched_stranded += 1;
+                            self.batched_stranded_names.push(id.to_string());
+                            self.batched_stranded_ages.push(format!("{id}={since}"));
                         }
                     }
                     if let Some(ep) = row.updated_at {
@@ -261,11 +210,10 @@ fn stranded_since(state_at: Option<i64>, now: i64, grace: i64) -> Option<i64> {
     state_at.filter(|ep| now - ep >= grace)
 }
 
-/// A forge repo's open batch, as `queue batch show` gives it: its members and its branch.
+/// A forge repo's open batch, as `queue batch show` gives it: its members.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct ForgeBatch {
     members: std::collections::BTreeSet<String>,
-    branch: Option<String>,
 }
 
 /// Each forge repo's open batch (`show`); `None` for a repo the queue could not answer for,
@@ -276,12 +224,8 @@ fn forge_batches(repos: &[String], show: &dyn Fn(&str) -> Option<String>) -> std
         .map(|repo| {
             let batch = show(repo).map(|text| {
                 let mut b = ForgeBatch::default();
-                for (k, v) in text.lines().filter_map(|l| l.split_once('=')) {
-                    match k {
-                        "members" => b.members.extend(v.split_whitespace().map(|m| m.split(':').next().unwrap_or(m).to_string())),
-                        "branch" => b.branch = Some(v.to_string()),
-                        _ => {}
-                    }
+                for (_, v) in text.lines().filter_map(|l| l.split_once('=')).filter(|(k, _)| *k == "members") {
+                    b.members.extend(v.split_whitespace().map(|m| m.split(':').next().unwrap_or(m).to_string()));
                 }
                 b
             });
@@ -404,34 +348,15 @@ fn bead_exists_at(id: &str, timeout: &str) -> BeadStatus {
 }
 
 // ---------------------------------------------------------------------------------------
-// What the landing gate is worth: `strand::yield_report`'s reading, passed through untouched.
-// ---------------------------------------------------------------------------------------
-
-fn yield_section(out: &mut Kv, from: &yield_report::Sources) {
-    const MAP: &[(&str, &str)] = &[
-        ("YIELD_REDS", "SP_YIELD_REDS"),
-        ("YIELD_DEFECT", "SP_YIELD_DEFECT"),
-        ("YIELD_FAULT", "SP_YIELD_FAULT"),
-        ("YIELD_UNKNOWN", "SP_YIELD_UNKNOWN"),
-        ("YIELD_SOLO_MED", "SP_YIELD_SOLO_MED"),
-        ("YIELD_CONC_MED", "SP_YIELD_CONC_MED"),
-        ("YIELD_TOP_FAULT", "SP_YIELD_TOP_FAULT"),
-    ];
-    type Input = (std::path::PathBuf, std::path::PathBuf, u64, super::StateSig, windowed::FileStamp);
-    static HELD: Mutex<Windowed<Input>> = Mutex::new(Windowed::new());
-    let input = (from.dir.clone(), from.gate_log.clone(), from.window_s, super::state_sig(&from.dir), windowed::file_stamp(&from.gate_log));
-    let now = io::now();
-    out.extend(windowed::lock(&HELD).answer(input, |was, is| was != is, "SP_YIELD_AT", now, || {
-        let found: HashMap<String, String> = yield_report::report(&from.dir, &from.gate_log, from.window_s, now.max(0) as u64).into_iter().collect();
-        MAP.iter().map(|(src, dst)| (dst.to_string(), found.get(*src).cloned().unwrap_or_else(|| "?".to_string()))).collect()
-    }));
-}
-
-// ---------------------------------------------------------------------------------------
-// The 24h landing funnel: SP_CLOSED/SP_LANDED/SP_UNLANDED_N/SP_STRANDED_N/SP_CERT_N/
-// SP_FUNNEL_DONE_AGE. A closed bead is LANDED only when a commit subject on the base names
+// The 24h landing funnel: SP_CLOSED/SP_LANDED/SP_UNLANDED_N/SP_CERT_N. A closed bead is LANDED only when a commit subject on the base names
 // it (a body mention does not count) — `law-dwarf-commits-name-their-bead`.
 // ---------------------------------------------------------------------------------------
+
+fn push_funnel_unknown(out: &mut Kv) {
+    for k in ["SP_CLOSED", "SP_LANDED", "SP_UNLANDED_N", "SP_CERT_N"] {
+        push(out, k, "?");
+    }
+}
 
 fn landing_funnel_section(out: &mut Kv, run: &Path, cfg: &Cfg) {
     let scope = &cfg.scope_label;
@@ -441,15 +366,11 @@ fn landing_funnel_section(out: &mut Kv, run: &Path, cfg: &Cfg) {
     // to say (design §3.4, sp-mve9i), not bd's `closed`.
     let raw = io::history_beads(&label, io::DAY_WINDOW_SECS);
     let Some(raw) = raw.filter(|s| !s.trim().is_empty()) else {
-        for k in ["SP_CLOSED", "SP_LANDED", "SP_UNLANDED_N", "SP_STRANDED_N", "SP_CERT_N", "SP_FUNNEL_DONE_AGE"] {
-            push(out, k, "?");
-        }
+        push_funnel_unknown(out);
         return;
     };
     let Some(rows) = io::json_rows(Some(raw)) else {
-        for k in ["SP_CLOSED", "SP_LANDED", "SP_UNLANDED_N", "SP_STRANDED_N", "SP_CERT_N", "SP_FUNNEL_DONE_AGE"] {
-            push(out, k, "?");
-        }
+        push_funnel_unknown(out);
         return;
     };
     let logged: Vec<String> = rows
@@ -459,9 +380,7 @@ fn landing_funnel_section(out: &mut Kv, run: &Path, cfg: &Cfg) {
         .map(str::to_string)
         .collect();
     let Some(lc_index) = super::lc::state_index_of(&logged) else {
-        for k in ["SP_CLOSED", "SP_LANDED", "SP_UNLANDED_N", "SP_STRANDED_N", "SP_CERT_N", "SP_FUNNEL_DONE_AGE"] {
-            push(out, k, "?");
-        }
+        push_funnel_unknown(out);
         return;
     };
     let now = io::now();
@@ -511,9 +430,7 @@ fn landing_funnel_section(out: &mut Kv, run: &Path, cfg: &Cfg) {
         branches.extend(view.branches);
     }
     if subjects.is_empty() && branches.is_empty() {
-        for k in ["SP_CLOSED", "SP_LANDED", "SP_UNLANDED_N", "SP_STRANDED_N", "SP_CERT_N", "SP_FUNNEL_DONE_AGE"] {
-            push(out, k, "?");
-        }
+        push_funnel_unknown(out);
         return;
     }
     let subject_lines: Vec<&str> = subjects.iter().flat_map(|s| s.lines()).collect();
@@ -577,14 +494,12 @@ fn held_funnel(run: &Path, members: Vec<(String, Member)>, cut: i64, now: i64, f
     static HELD: Mutex<Windowed<Input>> = Mutex::new(Windowed::new());
     let n = members.len();
     let input = (run.to_path_buf(), members.into_iter().collect());
-    windowed::lock(&HELD).answer(input, |was: &Input, is| was.0 != is.0 || funnel_moved(&was.1, &is.1, cut), "SP_FUNNEL_AT", now, || {
+    windowed::lock(&HELD).answer(input, |was: &Input, is| was.0 != is.0 || funnel_moved(&was.1, &is.1, cut), None, now, || {
         let mut kv = Kv::new();
         push(&mut kv, "SP_CLOSED", n.to_string());
         push(&mut kv, "SP_LANDED", f.landed.to_string());
         push(&mut kv, "SP_UNLANDED_N", f.anomaly.to_string());
-        push(&mut kv, "SP_STRANDED_N", f.stranded.to_string());
         push(&mut kv, "SP_CERT_N", f.awaiting.to_string());
-        push(&mut kv, "SP_FUNNEL_DONE_AGE", f.done_oldest.map(|d| d.to_string()).unwrap_or_default());
         kv
     })
 }
@@ -594,9 +509,7 @@ fn held_funnel(run: &Path, members: Vec<(String, Member)>, cut: i64, now: i64, f
 struct Landing {
     landed: usize,
     anomaly: usize,
-    stranded: usize,
     awaiting: usize,
-    done_oldest: Option<i64>,
     /// Each bead's class, in the order given.
     classes: Vec<Class>,
 }
@@ -646,15 +559,8 @@ fn classify_landing<'a>(
             continue;
         }
         f.anomaly += 1;
-        let ts = parse_iso8601(closed_at);
-        if let Some(ts) = ts {
-            if f.done_oldest.map(|d| ts < d).unwrap_or(true) {
-                f.done_oldest = Some(ts);
-            }
-        }
-        let age_mins = ts.map(|t| (now - t) / 60).unwrap_or(9_999_999);
+        let age_mins = parse_iso8601(closed_at).map(|t| (now - t) / 60).unwrap_or(9_999_999);
         if !queued(id) && age_mins > cert_win_mins {
-            f.stranded += 1;
             f.classes.push(Class::Stranded);
         } else {
             f.awaiting += 1;
@@ -687,115 +593,6 @@ fn gate_queued(run: &Path, id: &str) -> bool {
                 .unwrap_or(false)
         })
     })
-}
-
-// ---------------------------------------------------------------------------------------
-// ACCEPTANCE: did the last release actually install on a clean machine, from the
-// `refs/notes/acceptance` note on the newest release tag that carries one.
-// ---------------------------------------------------------------------------------------
-
-fn acceptance_section(out: &mut Kv, cfg: &Cfg) {
-    let mut verdict = "?".to_string();
-    let mut tag = "-".to_string();
-    let mut at = "?".to_string();
-    let mut since = "?".to_string();
-
-    let prod = &cfg.prod;
-    if !prod.is_empty() {
-        let acc_repo = prod.trim_end_matches("/spira").to_string(); // not a path: suffix of a repo path
-        let acc_repo_path = Path::new(&acc_repo);
-        if acc_repo_path.join(".git").exists() {
-            let noted = io::git_held(acc_repo_path, &["notes", "--ref=acceptance", "list"])
-                .map(|s| s.lines().filter_map(|l| l.split_whitespace().nth(1).map(String::from)).collect::<Vec<_>>())
-                .unwrap_or_default();
-            let mut acc_obj: Option<String> = None;
-            if !noted.is_empty() {
-                let mut tags = release_tags(acc_repo_path);
-                tags.reverse();
-                'outer: for t in &tags {
-                    for rev in [t.clone(), format!("{t}^{{commit}}")] {
-                        if let Some(c) = io::git_held(acc_repo_path, &["rev-parse", "-q", "--verify", &rev]) {
-                            let c = c.trim().to_string();
-                            if !c.is_empty() && noted.contains(&c) {
-                                acc_obj = Some(c);
-                                break 'outer;
-                            }
-                        }
-                    }
-                }
-                if acc_obj.is_none() {
-                    acc_obj = noted.last().cloned();
-                }
-            }
-            if let Some(obj) = acc_obj {
-                tag = io::git_held(acc_repo_path, &["tag", "--points-at", &obj])
-                    .and_then(|s| s.lines().find(|l| spira_config::release_tag::is_release_tag(l)).map(String::from))
-                    .unwrap_or_else(|| "-".to_string());
-                let note = io::git_held(acc_repo_path, &["notes", "--ref=acceptance", "show", &obj]).unwrap_or_default();
-                verdict = if note.starts_with("PASS") {
-                    "PASS".to_string()
-                } else if note.starts_with("FAIL") {
-                    "FAIL".to_string()
-                } else if note.is_empty() {
-                    "?".to_string()
-                } else {
-                    note.lines().next().unwrap_or("").chars().take(8).collect()
-                };
-                at = io::git_held(acc_repo_path, &["log", "-1", "--format=%ct", &obj]).map(|s| s.trim().to_string()).unwrap_or_else(|| "?".to_string());
-                if tag != "-" {
-                    let tags2 = release_tags(acc_repo_path);
-                    let idx = tags2.iter().position(|t| t == &tag);
-                    since = idx.map(|i| (tags2.len() - i - 1).to_string()).unwrap_or_else(|| "?".to_string());
-                }
-            } else if io::git_held(acc_repo_path, &["rev-parse", "--git-dir"]).is_some() {
-                verdict = "NEVER".to_string();
-                since = release_tags(acc_repo_path).len().to_string();
-            }
-        }
-    }
-    push(out, "SP_ACCEPT_VERDICT", verdict);
-    push(out, "SP_ACCEPT_TAG", tag);
-    push(out, "SP_ACCEPT_AT", at);
-    push(out, "SP_ACCEPT_SINCE", since);
-}
-
-fn release_tags(repo: &Path) -> Vec<String> {
-    let listed = io::git_held(repo, &["tag", "-l", "spira-*"]).unwrap_or_default();
-    spira_config::release_tag::sort_release_tags(listed.lines().map(String::from))
-}
-
-// ---------------------------------------------------------------------------------------
-// GATE: landing.status passthrough + landing.progress rows.
-// ---------------------------------------------------------------------------------------
-
-fn gate_section(out: &mut Kv, run: &Path) {
-    let status_path = run.join("landing.status");
-    if let Ok(content) = std::fs::read_to_string(&status_path) {
-        for line in content.lines() {
-            if let Some((k, v)) = line.split_once('=') {
-                push(out, k, v.to_string());
-            }
-        }
-    } else {
-        for k in ["SP_LAND_AT", "SP_LAND_RC", "SP_LAND_BRANCHES", "SP_LAND_MOVED"] {
-            push(out, k, "?");
-        }
-    }
-
-    let progress_path = run.join("landing.progress");
-    let mut n = 0;
-    if let Ok(content) = std::fs::read_to_string(&progress_path) {
-        for line in content.lines() {
-            if line.is_empty() {
-                continue;
-            }
-            let mut s = sanitize(line);
-            s.truncate(120);
-            push(out, &format!("SP_LANDPROG{n}"), s);
-            n += 1;
-        }
-    }
-    push(out, "SP_LANDPROG_N", n.to_string());
 }
 
 /// An unlanded, branch-carrying finished bead the funnel counts (split by age into stranded
@@ -931,7 +728,7 @@ mod tests {
 
     #[test_id(ti5c4v7)]
     #[test]
-    fn a_forge_batch_on_the_store_names_its_members_and_branch() {
+    fn a_forge_batch_on_the_store_names_its_members() {
         let show = |repo: &str| match repo {
             "r" => Some("batch_id=r-1\nforge.phase=armed\npr=1\nbranch=spira/queue/r-1\nmembers=sp-in:t\n".to_string()),
             "s" => Some(String::new()),
@@ -940,7 +737,6 @@ mod tests {
         let f = forge_batches(&["r".into(), "s".into(), "lost".into()], &show);
         let r = f["r"].as_ref().expect("r answered");
         assert!(r.members.contains("sp-in") && !r.members.contains("sp-out"));
-        assert_eq!(r.branch.as_deref(), Some("spira/queue/r-1"));
         assert_eq!(f["s"], Some(ForgeBatch::default()), "no record: no batch");
         assert_eq!(f["lost"], None, "cannot tell is not no batch");
     }
@@ -991,8 +787,6 @@ mod tests {
         assert_eq!((t.n, t.done), (2, 1), "bead-backed branches only; no-bead, round, queue and failed lookups are not unsent");
         assert_eq!((t.orphan_work, t.unadopted), (1, 1));
         assert_eq!(t.unadopted_names, ["sp-true-stray"]);
-        assert_eq!(t.round_branches_names, ["round-81"]);
-        assert_eq!((t.probe_fail, t.probe_fail_names.as_slice()), (1, ["sp-lookup".to_string()].as_slice()), "a failed lookup is a probe fault, never unadopted");
     }
 
     // covers: UC-cockpit-observability-12
@@ -1009,20 +803,20 @@ mod tests {
         assert_eq!((t.batched_stranded, t.batched_too_long), (0, 0), "inside the grace and the wait");
         let member = Some(ForgeBatch { members: ["sp-bat".to_string()].into(), ..ForgeBatch::default() });
         assert_eq!(tally_of(line, &[("sp-bat", stale)], Some(&member), 60).batched_stranded, 0, "a batch member is not stranded");
-        assert_eq!(tally_of(line, &[("sp-bat", stale)], Some(&None), 60).probe_fail, 1, "an unreadable batch is a fault, not a stranding");
+        assert_eq!(tally_of(line, &[("sp-bat", stale)], Some(&None), 60).batched_stranded, 0, "an unreadable batch cannot be told stranded");
     }
 
     // covers: UC-cockpit-observability-12
     #[test_id(tpjvc39)]
     #[test]
-    fn a_delivering_bead_whose_round_view_is_unreadable_is_a_probe_fault_not_stranded() {
+    fn a_delivering_bead_whose_round_view_is_unreadable_is_not_stranded() {
         let line = "spira/sp-bat 90000\n";
         let stale = 100_000 - TEST_GRACE - 1;
         let t = tally_with_rounds(line, &[("sp-bat", stale)], None, 60, &None);
-        assert_eq!((t.batched_stranded, t.probe_fail, t.probe_fail_names.as_slice()), (0, 1, ["sp-bat".to_string()].as_slice()));
+        assert_eq!(t.batched_stranded, 0);
         let named = Some(HashSet::from(["sp-bat".to_string()]));
         let t = tally_with_rounds(line, &[("sp-bat", stale)], None, 60, &named);
-        assert_eq!((t.batched_stranded, t.probe_fail), (0, 0), "a round naming the bead keeps it from stranding");
+        assert_eq!(t.batched_stranded, 0, "a round naming the bead keeps it from stranding");
         let t = tally_with_rounds(line, &[("sp-bat", stale)], None, 60, &Some(HashSet::new()));
         assert_eq!(t.batched_stranded, 1, "a readable view that does not name it is a stranding");
     }
@@ -1051,31 +845,11 @@ mod tests {
         let closed = [("sp-old", "r", "2026-01-01T08:00:00Z"), ("sp-queued", "r", "2026-01-01T08:00:00Z"), ("sp-new", "r", "2026-01-01T11:50:00Z"), ("sp-empty", "r", "2026-01-01T08:00:00Z")];
         let branches = ["origin/spira/sp-old", "origin/spira/sp-queued", "origin/spira/sp-new", "origin/spira/sp-empty"];
         let f = classify_landing(&closed, &[], &branches, &|_| Some(&submitted), now, 90, &|_, br| br.ends_with("sp-empty"), &|id| id == "sp-queued");
-        assert_eq!((f.anomaly, f.stranded, f.awaiting), (3, 1, 2), "a branch with no commit of its own is no anomaly");
-        assert_eq!(f.done_oldest, parse_iso8601("2026-01-01T08:00:00Z"));
+        assert_eq!((f.anomaly, f.awaiting), (3, 2), "a branch with no commit of its own is no anomaly");
+        assert_eq!(f.classes, [Class::Stranded, Class::Awaiting, Class::Awaiting, Class::NotWaiting]);
         let certified = row("CERTIFIED");
         let f = classify_landing(&closed, &[], &branches, &|_| Some(&certified), now, 90, &|_, _| false, &|_| false);
         assert_eq!(f.anomaly, 0, "only a SUBMITTED bead awaits certification");
-    }
-
-    // covers: UC-cockpit-observability-15
-    #[test_id(tjyltb1)]
-    #[test]
-    fn landing_status_and_progress_are_copied_verbatim_and_a_missing_status_is_unknown() {
-        let d = testkit::TempDir::new("cc-landing");
-        let get = |kv: &Kv, k: &str| kv.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
-        std::fs::write(d.path().join("landing.status"), "SP_LAND_AT=1788845658\nSP_LAND_RC=3\nSP_LAND_BRANCHES=4\nSP_LAND_MOVED=1\n").unwrap();
-        std::fs::write(d.path().join("landing.progress"), "landed spira/sp-35pl\nreopened sp-dvlq -- does not rebase\n").unwrap();
-        let mut kv = Kv::new();
-        gate_section(&mut kv, d.path());
-        assert_eq!((get(&kv, "SP_LAND_AT").as_deref(), get(&kv, "SP_LAND_RC").as_deref(), get(&kv, "SP_LAND_BRANCHES").as_deref()), (Some("1788845658"), Some("3"), Some("4")));
-        assert_eq!((get(&kv, "SP_LANDPROG_N").as_deref(), get(&kv, "SP_LANDPROG0").as_deref()), (Some("2"), Some("landed spira/sp-35pl")));
-        std::fs::remove_file(d.path().join("landing.status")).unwrap();
-        let mut kv = Kv::new();
-        gate_section(&mut kv, d.path());
-        for k in ["SP_LAND_AT", "SP_LAND_RC", "SP_LAND_BRANCHES"] {
-            assert_eq!(get(&kv, k).as_deref(), Some("?"), "{k}");
-        }
     }
 
     #[test_id(t53solv)]
@@ -1090,13 +864,6 @@ mod tests {
         assert!(gate_queued(d.path(), "sp-in"));
         assert!(gate_queued(d.path(), "sp-cl"));
         assert!(!gate_queued(d.path(), "sp-old"));
-    }
-
-    fn yield_keys(run: &Path) -> Kv {
-        let from = yield_report::Sources { dir: run.join("records"), gate_log: run.join("meter"), window_s: 86400 };
-        let mut out = Kv::new();
-        yield_section(&mut out, &from);
-        out
     }
 
     fn sh(dir: &Path, args: &[&str]) -> String {
@@ -1142,26 +909,5 @@ mod tests {
         sh(&local, &["update-ref", "refs/remotes/origin/spira/sp-moved", &tip]);
         assert_eq!(views(&local).branches.as_deref(), Some("origin/spira/sp-moved\norigin/spira/sp-theirs"));
         assert!(!asked.exists(), "reading the views never asked the remote");
-    }
-
-    // covers: UC-gate-verdict-24
-    #[test_id(tyv41s0)]
-    #[test]
-    fn every_yield_key_is_written_from_the_records_and_the_meter_and_an_absent_record_is_a_question_mark() {
-        let keys = ["SP_YIELD_REDS", "SP_YIELD_DEFECT", "SP_YIELD_FAULT", "SP_YIELD_UNKNOWN", "SP_YIELD_SOLO_MED", "SP_YIELD_CONC_MED", "SP_YIELD_TOP_FAULT", "SP_YIELD_AT"];
-        let run = testkit::TempDir::new("yield-section");
-        let got = yield_keys(run.path());
-        assert_eq!(got.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), keys, "every key is still written");
-        assert!(got.iter().all(|(k, v)| k == "SP_YIELD_AT" || v == "?"), "nothing readable is ? everywhere, never 0: {got:?}");
-
-        std::fs::create_dir(run.join("records")).unwrap();
-        for (i, verdict) in ["DEFECT", "GATE_FAULT", "GATE_FAULT", "UNKNOWN"].iter().enumerate() {
-            std::fs::write(run.join(format!("records/r{i}")), format!("at={}\nsuite=test-b.sh\nverdict={verdict}\n", io::now())).unwrap();
-        }
-        let stamp = strand::timefmt::utc_stamp(io::now() - 1000);
-        std::fs::write(run.join("meter"), format!("{stamp} repo b waited=0s ran=60s rc=0 pass\n")).unwrap();
-        let got = yield_keys(run.path());
-        let values: Vec<&str> = got.iter().filter(|(k, _)| k != "SP_YIELD_AT").map(|(_, v)| v.as_str()).collect();
-        assert_eq!(values, ["4", "1", "2", "1", "60", "?", "test-b.sh x2"]);
     }
 }

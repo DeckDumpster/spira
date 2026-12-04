@@ -48,7 +48,7 @@ Keys of a loop world (`loopworld::Script`):
 | `[[verdict]]` | A pass or red written by a gate outside the loop at a time. |
 | `[[flip]]` | A test red on a round's combined tree and green on each member alone. |
 | `[[lift]]` | A disabled test whose owner's fix lands in the round. |
-| `[[look]]` | A read of the operations pane's queue section that must list exactly the given rows. |
+| `[[look]]` | A read of the test registry's held rows that must list exactly the given rows. |
 | `settings` | Service settings laid over the defaults. |
 
 Keys of a call world (`callworld::Script`): `max_dwarves`, `max_live`, `[rune.<name>]` overrides, and `[[pass]]`

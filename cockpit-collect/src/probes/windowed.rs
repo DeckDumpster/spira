@@ -8,8 +8,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::SystemTime;
 
 /// When each held value was computed, never a change of it.
-pub const COMPUTED_AT_KEYS: &[&str] =
-    &["SP_TOK_AT", "SP_INFLOW_AT", "SP_THROUGHPUT_AT", "SP_RATELIM_ETA_AT", "SP_YIELD_AT", "SP_FUNNEL_AT", "SP_SOP_AT", "SP_HEL_AT", "SP_TSD_FLOW_AT", "SP_TSD_TESTS_AT", "SP_CZAR_AT", "SP_LIVELOCK_AT"];
+pub const COMPUTED_AT_KEYS: &[&str] = &["SP_CZAR_AT"];
 
 pub struct Windowed<I> {
     last: Option<(I, Kv)>,
@@ -26,16 +25,18 @@ impl<I> Windowed<I> {
         Windowed { last: None }
     }
 
-    /// `fresh()` stamped `at_key=now` when `moved(last pass's input, input)` or nothing is held,
+    /// `fresh()` stamped `at_key=now` (when one is named) when `moved(last pass's input, input)` or nothing is held,
     /// else what is held. `moved` always compares against the last pass, not the last compute,
     /// so an entry arriving after others aged out is still seen. The input names whatever it
     /// was read from: a value held for one source never answers for another.
-    pub fn answer(&mut self, input: I, moved: impl FnOnce(&I, &I) -> bool, at_key: &str, now: i64, fresh: impl FnOnce() -> Kv) -> Kv {
+    pub fn answer(&mut self, input: I, moved: impl FnOnce(&I, &I) -> bool, at_key: Option<&str>, now: i64, fresh: impl FnOnce() -> Kv) -> Kv {
         let kv = match self.last.take() {
             Some((was, kv)) if !moved(&was, &input) => kv,
             _ => {
                 let mut kv = fresh();
-                push(&mut kv, at_key, now.to_string());
+                if let Some(at_key) = at_key {
+                    push(&mut kv, at_key, now.to_string());
+                }
                 kv
             }
         };
@@ -60,7 +61,7 @@ mod tests {
     use super::*;
 
     fn value(held: &mut Windowed<Vec<u8>>, input: &[u8], now: i64) -> Kv {
-        held.answer(input.to_vec(), |was, is| !is.iter().all(|e| was.contains(e)), "SP_X_AT", now, || vec![("SP_X".into(), input.len().to_string())])
+        held.answer(input.to_vec(), |was, is| !is.iter().all(|e| was.contains(e)), Some("SP_X_AT"), now, || vec![("SP_X".into(), input.len().to_string())])
     }
 
     #[test_id(tmjpxba)]

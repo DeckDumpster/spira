@@ -2,16 +2,14 @@
 //! tier's probes as library calls, each on its probe's own long-lived thread (one per probe name, started on first use, so the
 //! thread count is bounded by the tier registries' union) under its own timeout, and answers
 //! each probe's fragment by the supervisor's lifecycle (`ok`, `stale` with the last good
-//! values, `error`/`timeout` with none beyond [`probes::unread_keys`]); [`publish`] writes one tier's merged `Kv` and merges
-//! every tier into `run/cockpit.env`, the pane's read contract, then, when one of the history
-//! row's values changed, appends it.
+//! values, `error`/`timeout` with none); [`publish`] writes one tier's merged `Kv` and merges
+//! every tier into `run/cockpit.env`, the pane's read contract.
 //!
 //! Replaces the supervisor's child chain for these probes: no self re-exec, no `timeout`, no
 //! `cockpit-collect probe <name>`. A probe still running when asked again is skipped, not
 //! stacked: it answers as a fault, exactly as a killed probe did.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Mutex, OnceLock};
@@ -77,12 +75,11 @@ fn lock() -> std::sync::MutexGuard<'static, Memory> {
     memory().lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// The fault answer: the last good values as `stale`, or `fault` with only
-/// [`probes::unread_keys`] when there are none.
+/// The fault answer: the last good values as `stale`, or `fault` with no values when there are none.
 fn fault(name: &str, fault: &'static str) -> Fragment {
     match lock().last_good.get(name) {
         Some((at, kv)) => Fragment { name: name.into(), status: "stale", at: *at, killed: true, kv: kv.clone() },
-        None => Fragment { name: name.into(), status: fault, at: 0, killed: true, kv: probes::unread_keys(name) },
+        None => Fragment { name: name.into(), status: fault, at: 0, killed: true, kv: Kv::new() },
     }
 }
 
@@ -285,8 +282,7 @@ fn merged_tiers(dir: &Path) -> Vec<(String, String)> {
 
 /// Writes tier `tier`'s merged `Kv` (raw `KEY=value` lines) and merges every tier's into
 /// `run/cockpit.env`, quoted as the supervisor's merge quoted it, plus `SP_WRITER` and
-/// `SP_COLLECTOR_REV`; then appends the history row if one of its values changed, and
-/// [`apply_inflight`]. Answers the snapshot's path.
+/// `SP_COLLECTOR_REV`; then [`apply_inflight`]. Answers the snapshot's path.
 pub fn publish(run_dir: &Path, status_root: &Path, tier: &str, kv_text: &str) -> Result<String, String> {
     if tier.is_empty() || tier.contains('/') {
         return Err(format!("not a tier name: {tier:?}"));
@@ -303,12 +299,8 @@ pub fn publish(run_dir: &Path, status_root: &Path, tier: &str, kv_text: &str) ->
     let rev = io::try_home_dir().ok().and_then(|h| spira_config::git_refs::head_sha(&h)).map(|s| s[..10].to_string()).unwrap_or_else(|| "unknown".into());
     out.push_str(&format!("SP_COLLECTOR_REV={}\n", quoting::self_quote(&rev)));
     let snap = run_dir.join("cockpit.env");
-    let before = snap.is_file().then(|| history_values(&snap));
     write_atomic(&snap, &out)?;
     apply_inflight(run_dir, status_root);
-    if before != Some(history_values(&snap)) {
-        append_history(run_dir);
-    }
     Ok(snap.display().to_string())
 }
 
@@ -378,85 +370,6 @@ pub fn slots_sample(run_dir: &Path, fields_text: &str) -> Result<String, String>
         last.insert(run_dir.to_path_buf(), fields);
     }
     Ok(String::new())
-}
-
-/// The history row's values, every column but `ts`, as the snapshot at `snap_path` holds them.
-fn history_values(snap_path: &Path) -> String {
-    let snap: HashMap<String, String> = std::fs::read_to_string(snap_path).unwrap_or_default().lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.to_string(), v.trim_matches('\'').to_string())).collect();
-    ["SP_TOK_WIN", "SP_TOK_DWARF_WIN", "SP_TOK_SESS_WIN", "SP_TOK_DWARF_TURNS", "SP_TOK_SESS_TURNS"]
-        .map(|k| snap.get(k).map_or("?", String::as_str))
-        .join(",")
-}
-
-const HIST_COLS: &str = "ts,tok_win,tok_dwarf_win,tok_sess_win,tok_dwarf_turns,tok_sess_turns";
-const HIST_LOCK: &str = ".cockpit-history.lock";
-
-/// `append_history`: read the snapshot back (never the probe's own in-memory output — the
-/// snapshot is what every other reader sees) and append one row, rotating the file on a
-/// column-set change rather than overwriting it.
-pub fn append_history(run_dir: &Path) {
-    // The row's time is the publish's: `SP_AT` is the 5 s tier's, whichever tier changed.
-    append_row(run_dir, || format!("{},{}", io::now(), history_values(&run_dir.join("cockpit.env"))));
-}
-
-/// The exclusive flock every history writer holds, across threads and processes; closing the
-/// file releases it.
-fn lock_history(run_dir: &Path) -> std::io::Result<std::fs::File> {
-    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(run_dir.join(HIST_LOCK))?;
-    // SAFETY: flock on an fd we own for the life of `f`.
-    while unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
-        let e = std::io::Error::last_os_error();
-        if e.kind() != std::io::ErrorKind::Interrupted {
-            return Err(e);
-        }
-    }
-    Ok(f)
-}
-
-fn append_row(run_dir: &Path, row: impl FnOnce() -> String) {
-    // Header, rotate, append and trim are each read-then-write: never without the lock.
-    let _lock = match lock_history(run_dir) {
-        Ok(f) => f,
-        Err(e) => {
-            eprintln!("cockpit-collect: history row skipped, cannot lock {}: {e}", run_dir.join(HIST_LOCK).display());
-            return;
-        }
-    };
-    let row = row();
-    let hist_path = run_dir.join("cockpit-history.csv");
-    let existing = std::fs::read_to_string(&hist_path).ok();
-    let needs_header = match &existing {
-        None => true,
-        Some(c) => c.lines().next() != Some(HIST_COLS),
-    };
-    if needs_header {
-        if let Some(c) = &existing {
-            if !c.is_empty() {
-                let _ = std::fs::rename(&hist_path, run_dir.join(format!("cockpit-history.csv.{}", io::now())));
-            }
-        }
-        let _ = std::fs::write(&hist_path, format!("{HIST_COLS}\n"));
-    }
-    if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(&hist_path) {
-        use std::io::Write;
-        // One buffer: `writeln!` sends the newline as a write of its own.
-        let _ = f.write_all(format!("{row}\n").as_bytes());
-    }
-
-    let max: usize = std::env::var("SPIRA_COCKPIT_HISTORY_MAX").ok().and_then(|v| v.parse().ok()).unwrap_or(20160);
-    if let Ok(content) = std::fs::read_to_string(&hist_path) {
-        let lines: Vec<&str> = content.lines().collect();
-        if lines.len() > max + 1 + max / 10 {
-            let mut kept = String::new();
-            kept.push_str(lines[0]);
-            kept.push('\n');
-            for l in &lines[lines.len() - max..] {
-                kept.push_str(l);
-                kept.push('\n');
-            }
-            let _ = write_atomic(&hist_path, &kept);
-        }
-    }
 }
 
 #[cfg(test)]
@@ -704,27 +617,8 @@ mod tests {
         let before = ports::state::data_writes();
         publish(run.path(), Path::new(""), "5s", "SP_A=1\n").unwrap();
         assert_eq!(ports::state::data_writes(), before);
-        let history = || std::fs::read_to_string(run.path().join("cockpit-history.csv")).unwrap().lines().count();
-        assert_eq!(history(), 2, "a publish that left the snapshot alone appends no row");
         publish(run.path(), Path::new(""), "5s", "SP_A=2\n").unwrap();
         assert_eq!(ports::state::data_writes(), before + 2, "tier file and merged snapshot both changed");
-    }
-
-    #[test_id(t98o5f7)]
-    #[test]
-    fn history_is_trimmed_only_past_its_slack_and_back_to_the_cap() {
-        let run = testkit::TempDir::new("hist-trim");
-        let p = run.path().join("cockpit-history.csv");
-        let rows = |_: usize| std::fs::read_to_string(&p).unwrap().lines().count() - 1;
-        for _ in 0..25 {
-            append_history(run.path());
-        }
-        assert_eq!(rows(0), 25, "below cap + slack nothing is trimmed");
-        {
-            let _env = testkit::env(&[("SPIRA_COCKPIT_HISTORY_MAX", Some("20"))]);
-            append_history(run.path());
-        }
-        assert_eq!(rows(0), 20, "past cap + slack it is cut back to the cap");
     }
 
     #[test_id(ttkrclv)]
@@ -780,100 +674,10 @@ mod tests {
         assert_eq!((ungated(), ungated()), ("1".to_string(), "2".to_string()));
     }
 
-    const THREADS: usize = 8;
-    const APPENDS: usize = 200;
-
-    /// The history's rows, having checked the header is there once and no line is torn.
-    fn whole_rows(run: &Path) -> Vec<String> {
-        let text = std::fs::read_to_string(run.join("cockpit-history.csv")).unwrap();
-        let mut lines = text.lines();
-        assert_eq!(lines.next(), Some(HIST_COLS));
-        let rows: Vec<String> = lines.map(String::from).collect();
-        for row in &rows {
-            assert_ne!(row, HIST_COLS, "the header is written once");
-            assert_eq!(row.split(',').count(), HIST_COLS.split(',').count(), "torn row: {row:?}");
-        }
-        rows
-    }
-
-    fn at_once(writer: impl Fn(usize, &std::sync::Barrier) + Sync) {
-        let barrier = std::sync::Barrier::new(THREADS);
-        std::thread::scope(|s| {
-            for t in 0..THREADS {
-                let (barrier, writer) = (&barrier, &writer);
-                s.spawn(move || {
-                    barrier.wait();
-                    writer(t, barrier);
-                });
-            }
-        });
-    }
-
-    #[test_id(t15rznu)]
-    #[test]
-    fn overlapping_appends_leave_one_header_and_every_row_whole() {
-        let _env = testkit::env_read();
-        let run = testkit::TempDir::new("hist-overlap");
-        std::fs::write(run.path().join("cockpit.env"), "SP_TOK_WIN='7'\n").unwrap();
-        at_once(|_, _| {
-            for _ in 0..APPENDS {
-                append_history(run.path());
-            }
-        });
-        assert_eq!(whole_rows(run.path()).len(), THREADS * APPENDS);
-    }
-
-    #[test_id(t84lcew)]
-    #[test]
-    fn a_trim_keeps_the_rows_appended_while_it_runs() {
-        // Above the rows any other test appends: they share this process's environment.
-        const MAX: usize = 100;
-        let _env = testkit::env(&[("SPIRA_COCKPIT_HISTORY_MAX", Some("100"))]);
-        let run = testkit::TempDir::new("hist-trim-overlap");
-        at_once(|t, barrier| {
-            let append = |i: usize| append_row(run.path(), || format!("{t}-{i},1,1,1,1,1"));
-            for i in 0..APPENDS - 1 {
-                append(i);
-            }
-            // Every thread's last row is then among the newest THREADS, which no trim may cut.
-            barrier.wait();
-            append(APPENDS - 1);
-        });
-        let rows = whole_rows(run.path());
-        assert!(rows.len() >= MAX && rows.len() <= MAX + 1 + MAX / 10, "{}", rows.len());
-        for t in 0..THREADS {
-            let last = format!("{t}-{},", APPENDS - 1);
-            assert!(rows.iter().any(|r| r.starts_with(&last)), "thread {t} lost its last row");
-        }
-    }
-
-    #[test_id(ta5qpzi)]
-    #[test]
-    fn a_trim_replaces_the_history_so_a_reader_never_sees_it_half_written() {
-        let _env = testkit::env(&[("SPIRA_COCKPIT_HISTORY_MAX", Some("100"))]);
-        let run = testkit::TempDir::new("hist-trim-rename");
-        let p = run.path().join("cockpit-history.csv");
-        std::fs::write(&p, format!("{HIST_COLS}\n{}", "1,1,1,1,1,1\n".repeat(200))).unwrap();
-        // Held open, as a reader would: its inode cannot be reused by the replacement.
-        let reader = std::fs::File::open(&p).unwrap();
-        append_history(run.path());
-        assert_eq!(whole_rows(run.path()).len(), 100);
-        assert_ne!(ino(&p), reader.metadata().unwrap().ino(), "the trim rewrote the file in place");
-    }
-
-    #[test_id(t17jtld)]
-    #[test]
-    fn nothing_is_written_when_the_history_lock_cannot_be_taken() {
-        let run = testkit::TempDir::new("hist-nolock");
-        std::fs::create_dir(run.path().join(HIST_LOCK)).unwrap();
-        append_history(run.path());
-        assert!(!run.path().join("cockpit-history.csv").exists());
-    }
-
     // covers: UC-cockpit-observability-02
     #[test_id(tqyo8x0)]
     #[test]
-    fn publish_merges_every_tier_into_the_snapshot_and_appends_history() {
+    fn publish_merges_every_tier_into_the_snapshot() {
         let _env = testkit::env_read();
         let dir = testkit::TempDir::new("cc-tiers");
         publish(dir.path(), Path::new(""), "cockpit-tier-60s", "SP_SLOTS_LIVE=2\nSP_AT=9\n").unwrap();
@@ -882,25 +686,8 @@ mod tests {
         assert!(text.contains("SP_AT='100'\n") && !text.contains("SP_AT='9'"), "the first tier by name wins a shared key: {text}");
         assert!(text.contains("SP_SLOTS_LIVE='2'\n") && text.contains("SP_ROUND='it'\\''s'\n") && text.contains("SP_WRITER="), "{text}");
         assert!(text.contains("SP_COLLECTOR_REV="), "the collector revision is always stamped: {text}");
-        let hist = std::fs::read_to_string(dir.path().join("cockpit-history.csv")).unwrap();
-        assert_eq!(hist.lines().count(), 3, "{hist}");
+        assert!(!dir.path().join("cockpit-history.csv").exists(), "no history is kept");
         assert!(publish(dir.path(), Path::new(""), "../x", "").is_err());
-    }
-
-    /// A row is appended only for a change of its own columns: a derived value that moved is
-    /// not one, or an idle box would write for as long as the value kept moving.
-    #[test_id(tc9tk80)]
-    #[test]
-    fn a_publish_appends_a_history_row_only_when_one_of_the_rows_own_values_changed() {
-        let _env = testkit::env_read();
-        let run = testkit::TempDir::new("hist-own-values");
-        let rows = || std::fs::read_to_string(run.path().join("cockpit-history.csv")).unwrap().lines().count() - 1;
-        let publish = |kv: &str| publish(run.path(), Path::new(""), "60s", kv).unwrap();
-        publish("SP_TOK_WIN=150\nSP_TOK_WINDOW_H=?\n");
-        publish("SP_TOK_WIN=150\nSP_TOK_WINDOW_H=1800\n");
-        assert_eq!(rows(), 1, "a key moved and no column of the row did");
-        publish("SP_TOK_WIN=160\nSP_TOK_WINDOW_H=1800\n");
-        assert_eq!(rows(), 2);
     }
 
     #[test_id(tnok430)]

@@ -1,6 +1,6 @@
 //! The test-registry flip path walked on the loop world (`scenarios/test-registry-flip.toml`): a
 //! round finds a test red on its combined tree and green on every member alone, the flip handling
-//! disables it for the registry's hold, the pane lists it, a landing clears it, an unattended row
+//! disables it for the registry's hold, the registry lists it, a landing clears it, an unattended row
 //! expires and the test blocks again.
 
 use lifecycle::bead::BeadState;
@@ -47,14 +47,15 @@ fn a_round_that_finds_a_flip_disables_it_for_its_hold_and_files_its_follow_on() 
     assert_eq!(r.lifecycle_of("sp-tr01").last().map(String::as_str), Some("LANDED"), "{}", r.dump());
 }
 
-#[test_id(tb952de)]
+#[test_id(tq7j4bm)]
 #[test]
-fn the_ops_pane_lists_each_disabled_test_with_its_bead_and_expiry() {
+fn the_registry_lists_each_disabled_test_with_its_bead_and_a_future_expiry() {
     let r = shipped_run();
     let (_, first) = r.looks.iter().find(|(i, _)| *i == 0).expect("the first look");
-    for want in [CLEARED, EXPIRING, "sp-tr02", "sp-tr03", "until "] {
-        assert!(first.pane.contains(want), "{want} missing from the pane:\n{}", first.pane);
-    }
+    let mut held: Vec<(&str, &str)> = first.held.iter().map(|(t, b, _)| (t.as_str(), b.as_str())).collect();
+    held.sort();
+    assert_eq!(held, [(CLEARED, "sp-tr02"), (EXPIRING, "sp-tr03")]);
+    assert!(first.held.iter().all(|(.., until)| *until > spira_sim::registryworld::epoch_at(first.at)), "{:?}", first.held);
 }
 
 #[test_id(t3vtapr)]
@@ -73,7 +74,7 @@ fn the_follow_ons_landing_clears_its_row_and_only_that_row() {
 fn an_unattended_row_expires_and_its_test_blocks_the_next_round() {
     let r = shipped_run();
     let (_, after) = r.looks.iter().find(|(i, _)| *i == 2).expect("the look after the expiry");
-    assert!(after.held.is_empty(), "{}", after.pane);
+    assert!(after.held.is_empty(), "{:?}", after.held);
     assert!(r.reds.iter().any(|(at, _, t)| t == EXPIRING && *at >= 8_500_000), "{:?}", r.reds);
     assert!(r.reds.iter().filter(|(_, _, t)| t == CLEARED).count() == 1, "the cleared test went red once, in the flip's own round: {:?}", r.reds);
 }
@@ -90,11 +91,11 @@ fn the_scenario_fails_when_the_corpus_stays_green() {
     script.looks.truncate(1);
     let r = walk(script.clone());
     assert!(r.disabled.is_empty() && r.reds.is_empty(), "{}", r.dump());
-    assert!(r.missed(&script).is_some_and(|why| why.contains("ops pane")), "{:?}", r.missed(&script));
+    assert!(r.missed(&script).is_some_and(|why| why.contains("the registry at")), "{:?}", r.missed(&script));
 }
 
 /// A row held for less time than the follow-on takes to land has expired by the first look, so
-/// the pane is empty where the scenario expects both rows.
+/// the registry holds nothing where the scenario expects both rows.
 #[test_id(tihyhl2)]
 #[test]
 fn the_scenario_fails_when_the_hold_is_shorter_than_the_landing() {
@@ -107,7 +108,7 @@ fn the_scenario_fails_when_the_hold_is_shorter_than_the_landing() {
     script.beads.truncate(1);
     script.flips[1].members = vec!["sp-tr01".into()];
     let r = walk(script.clone());
-    assert!(r.missed(&script).is_some_and(|why| why.contains("ops pane")), "{:?}", r.missed(&script));
+    assert!(r.missed(&script).is_some_and(|why| why.contains("the registry at")), "{:?}", r.missed(&script));
 }
 
 /// A run of `sim run` on `scenario`, the way a pilgrim starts it.
@@ -137,7 +138,7 @@ fn sim_run_walks_test_registry_flip_and_fails_when_no_flip_is_scripted() {
     std::fs::write(&miss, bare).unwrap();
     let bad = sim_run(&miss);
     assert!(!bad.status.success(), "{}", String::from_utf8_lossy(&bad.stdout));
-    assert!(String::from_utf8_lossy(&bad.stderr).contains("ops pane"), "{}", String::from_utf8_lossy(&bad.stderr));
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("the registry at"), "{}", String::from_utf8_lossy(&bad.stderr));
 }
 
 /// The scenario's expectations bite each branch: the shared run, judged against a script that
@@ -148,7 +149,7 @@ fn the_scenario_fails_when_a_landing_does_not_clear_its_row_or_a_test_does_not_b
     let r = shipped_run();
     let mut kept = shipped_script();
     kept.looks[1].rows.push(loopworld::LookRow { test: CLEARED.into(), bead: "sp-tr02".into() });
-    assert!(r.missed(&kept).is_some_and(|why| why.contains("ops pane")), "{:?}", r.missed(&kept));
+    assert!(r.missed(&kept).is_some_and(|why| why.contains("the registry at")), "{:?}", r.missed(&kept));
     let mut never_red = shipped_script();
     never_red.flips[1].blocks_again_after = Some(r.reds.iter().map(|(at, ..)| *at).max().unwrap() + 1);
     assert!(r.missed(&never_red).is_some_and(|why| why.contains("block a round again")), "{:?}", r.missed(&never_red));
@@ -239,7 +240,7 @@ fn a_kept_row_expires_on_its_new_hold_and_its_test_blocks_the_next_round_again()
     let script = lift_script(true);
     let r = walk(script);
     let (_, after) = r.looks.iter().find(|(i, _)| *i == 1).expect("the look after the expiry");
-    assert!(after.held.is_empty(), "{}", after.pane);
+    assert!(after.held.is_empty(), "{:?}", after.held);
     assert!(r.reds.iter().any(|(at, _, t)| t == LIFTED && *at >= 8_000_000), "{:?}", r.reds);
     assert_eq!(r.kept[0].until - r.kept[0].since, 7_200, "the new row holds for the registry's hold");
 }

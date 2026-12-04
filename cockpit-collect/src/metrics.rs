@@ -1,6 +1,5 @@
-//! The reap-log and dwarf-ledger keys: two log files in, flat `KEY=value` pairs out. Pure
-//! over its inputs so fixtures can drive it; a source that cannot be read renders `?` for the
-//! keys that depend on it, never 0.
+//! The reap-log key: one log file in, `SP_SENT_FAILED` out. Pure over its input so fixtures can
+//! drive it; a source that cannot be read renders `?`, never 0.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -8,104 +7,25 @@ use crate::timeutil::parse_strict;
 
 pub type Keys = BTreeMap<String, String>;
 
-fn token_split(line: &str) -> Option<(&str, &str)> {
-    let end = line.find(char::is_whitespace)?;
-    if end == 0 || line.as_bytes()[end] != b' ' {
-        return None;
-    }
-    Some((&line[..end], &line[end + 1..]))
-}
-
-fn ledger(line: &str) -> Option<(&str, &str, &str, &str)> {
-    let (ts, rest) = token_split(line)?;
-    let (event, rest) = ["born", "awake", "done"]
-        .iter()
-        .find_map(|e| rest.strip_prefix(e).and_then(|r| r.strip_prefix(' ')).map(|r| (*e, r)))?;
-    if rest.is_empty() || rest.starts_with(char::is_whitespace) {
-        return None;
-    }
-    let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
-    let name = &rest[..end];
-    match rest[end..].strip_prefix(' ') {
-        Some(tail) => Some((ts, event, name, tail)),
-        None if end == rest.len() => Some((ts, event, name, "")),
-        None => None,
-    }
-}
-
-pub fn ledger_metrics(lines: &[&str], since: i64) -> Keys {
-    let (mut born, mut lived, mut worked, mut thrash) = (0i64, 0i64, 0i64, 0i64);
-    for line in lines {
-        let Some((ts, event, _, rest)) = ledger(line) else { continue };
-        if !parse_strict(ts).is_some_and(|t| t >= since) {
-            continue;
-        }
-        let rest = rest.trim();
-        match event {
-            "born" => born += 1,
-            "awake" => {
-                lived += 1;
-                if !matches!(rest, "capacity" | "paused" | "idle" | "") {
-                    worked += 1;
-                }
-            }
-            _ if rest.contains("status=requeue-thrash") => thrash += 1,
-            _ => {}
-        }
-    }
-    [
-        ("SP_DWARF_BORN", born),
-        ("SP_DWARF_LIVED", lived),
-        ("SP_DWARF_STILLBORN", (born - lived).max(0)),
-        ("SP_DWARF_WORKED", worked),
-        ("SP_DWARF_THRASH", thrash),
-    ]
-    .into_iter()
-    .map(|(k, v)| (k.to_string(), v.to_string()))
-    .collect()
-}
-
-const LEDGER_KEYS: &[&str] = &["SP_DWARF_BORN", "SP_DWARF_LIVED", "SP_DWARF_STILLBORN", "SP_DWARF_WORKED", "SP_DWARF_THRASH"];
-const REAP_KEYS: &[&str] = &["SP_SENT_FAILED", "SP_SENT_FAILED_AGE_M"];
-
-fn read(path: &str) -> Option<String> {
-    std::fs::read(path).ok().map(|b| String::from_utf8_lossy(&b).into_owned())
-}
-
-fn unknown(keys: &[&str]) -> Keys {
-    keys.iter().map(|k| (k.to_string(), "?".to_string())).collect()
-}
-
-/// Distinct beads with a `FAILED` line in `reap.log` inside the window, and when the newest was.
+/// Distinct beads with a `FAILED` line in `reap.log` inside the window.
 pub fn reap_metrics(lines: &[&str], since: i64) -> Keys {
     let mut failed = BTreeSet::new();
-    let mut newest: Option<i64> = None;
     for line in lines {
         let mut f = line.split_whitespace();
         let (Some(ts), Some("FAILED"), Some(id)) = (f.next(), f.next(), f.next()) else { continue };
-        let Some(t) = parse_strict(ts).filter(|t| *t >= since) else { continue };
-        failed.insert(id);
-        newest = Some(newest.map_or(t, |n| n.max(t)));
+        if parse_strict(ts).is_some_and(|t| t >= since) {
+            failed.insert(id);
+        }
     }
-    let age = newest.map_or("?".to_string(), |n| n.to_string());
-    [("SP_SENT_FAILED", failed.len().to_string()), ("SP_SENT_FAILED_AGE_M", age)].into_iter().map(|(k, v)| (k.to_string(), v)).collect()
+    [("SP_SENT_FAILED".to_string(), failed.len().to_string())].into()
 }
 
-pub fn collect(reap_log: &str, ledger_log: &str, hours: f64, now: i64) -> Keys {
+pub fn collect(reap_log: &str, hours: f64, now: i64) -> Keys {
     let since = now - (hours * 3600.0) as i64;
-    let reap_text = read(reap_log);
-    let ledger_text = read(ledger_log);
-    let mut out = Keys::new();
-    out.extend(match &reap_text {
+    match std::fs::read(reap_log).ok().map(|b| String::from_utf8_lossy(&b).into_owned()) {
         Some(t) => reap_metrics(&t.lines().collect::<Vec<_>>(), since),
-        None => unknown(REAP_KEYS),
-    });
-    out.extend(match &ledger_text {
-        Some(t) => ledger_metrics(&t.lines().collect::<Vec<_>>(), since),
-        None => unknown(LEDGER_KEYS),
-    });
-    out.insert("SP_WINDOW_HOURS".into(), format!("{hours}"));
-    out
+        None => [("SP_SENT_FAILED".to_string(), "?".to_string())].into(),
+    }
 }
 
 #[cfg(test)]
@@ -134,41 +54,22 @@ mod tests {
         (yoe + era * 400 + i64::from(m <= 2), m, d)
     }
 
-    // covers: UC-dwarf-execution-09
-    #[test_id(t0iseki)]
-    #[test]
-    fn requeue_thrash_ledger_lines_count_as_thrash_and_inflate_nothing_else() {
-        let line = |ev: &str, rest: &str| format!("{} {ev} rune sp-x {rest}", ts(-10));
-        let none = ledger_metrics(&[], NOW - 3600);
-        assert_eq!(none["SP_DWARF_THRASH"], "0");
-        let lines = [
-            line("awake", "worked"),
-            line("done", "rc=0 status=requeue-thrash"),
-            line("done", "rc=0 status=requeue-thrash"),
-            line("done", "rc=0 status=requeue-slain"),
-        ];
-        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-        let m = ledger_metrics(&refs, NOW - 3600);
-        assert_eq!((m["SP_DWARF_THRASH"].as_str(), m["SP_DWARF_WORKED"].as_str()), ("2", "1"));
-    }
-
     #[test_id(tbq1iq2)]
     #[test]
-    fn failed_deletes_count_distinct_beads_inside_the_window_and_name_when_the_newest_was() {
+    fn failed_deletes_count_distinct_beads_inside_the_window_() {
         let l = |off: i64, verb: &str, id: &str| format!("{} {verb:<9} {id:<22} branch b survived deletion: x [by hel]", ts(off));
         let lines = [l(-7200, "FAILED", "sp-a"), l(-3000, "FAILED", "sp-a"), l(-600, "FAILED", "sp-b"), l(-90000, "FAILED", "sp-old"), l(-60, "REMOVED", "sp-c")];
         let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
         let k = reap_metrics(&refs, NOW - 86400);
-        assert_eq!((k["SP_SENT_FAILED"].as_str(), k["SP_SENT_FAILED_AGE_M"].clone()), ("2", (NOW - 600).to_string()));
-        assert_eq!(reap_metrics(&[], NOW - 86400)["SP_SENT_FAILED_AGE_M"], "?");
+        assert_eq!(k["SP_SENT_FAILED"], "2");
+        assert_eq!(reap_metrics(&[], NOW - 86400)["SP_SENT_FAILED"], "0");
     }
 
     #[test_id(tk2x1jt)]
     #[test]
     fn unreadable_sources_render_question_marks() {
-        let k = collect("nonexistent/a", "nonexistent/b", 24.0, NOW);
+        let k = collect("nonexistent/a", 24.0, NOW);
         assert_eq!(k["SP_SENT_FAILED"], "?");
-        assert_eq!(k["SP_DWARF_BORN"], "?");
-        assert_eq!(k["SP_WINDOW_HOURS"], "24");
+        assert_eq!(k.len(), 1);
     }
 }

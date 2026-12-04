@@ -1,12 +1,12 @@
 # cockpit-collect
 
 `cockpit-collect` is the collector behind the operator's surfaces. It is a library of probes, each of which
-reads one aspect of the system (live dwarves, the round in flight, the queue, rate limits, drift, mail) and
+reads one aspect of the system (live dwarves, the work in flight, slots, rate limits, the landing funnel) and
 returns a list of `KEY=value` pairs, plus the tier machinery that runs groups of probes under timeouts and
 merges their answers into one snapshot file, `<run>/cockpit.env`. The scheduler (`spira-runtime`) links the
 library and calls it from three tier tasks; nothing else writes the snapshot. A small command-line program
 over the same library runs a probe by hand. It reads through `spira-store`, `store-view`,
-`dwarf`, `queue`, `tsd`, `strand`, `mail` and `runtime`, and it updates the status-line files of `ctx-meter`.
+`dwarf`, `tsd`, `strand` and `runtime`, and it updates the status-line files of `ctx-meter`.
 
 ## Interface
 
@@ -17,9 +17,12 @@ Program `cockpit-collect`:
 | `probe <name>` | Run one probe and print its keys |
 | `check-config` | Verify that the configuration this program needs resolves |
 
-Probe names accepted by `probe` and by the tiers: `now`, `core`, `core_detail`, `slots`, `admission`, `tsd`,
-`unsent`, `queue`, `round`, `inflight`, `goodput`, `reachable`, `well`, `repo_labels`, `livelock`,
-`dup_refs`, `strands`, `ratelim`, `sops`, `statute`, `drift`, `mail`, `czar_triggers`, `hel`.
+Probe names accepted by `probe` and by the tiers: `now`, `slots`, `inflight`, `core_detail`, `unsent`, `well`,
+`repo_labels`, `strands`, `ratelim`, `goodput`, `dup_refs`, `czar_triggers`, `hel`.
+
+A key is computed only when a reader uses it: the ops pane (`lc-view tui`), a Loom page, the watchtower
+sweep, the status line, or a program that parses `cockpit.env`. A probe or key none of them reads is removed
+with its tier row and its tests, not kept for a reader that may come.
 
 Library entry points:
 
@@ -36,19 +39,17 @@ The scheduler's three tiers and their probes (cadence is in each task's name):
 
 | Tier task | Probes |
 |---|---|
-| `cockpit-tier-5s` | `now`, `round`, `inflight`, and the ops document's fast group |
-| `cockpit-tier-60s` | `slots`, `reachable`, `tsd`, `admission`, `well`, `repo_labels`, `strands`, `ratelim`, `core`, `queue`, `mail`, `goodput`, and the ops document's slow group |
-| `cockpit-tier-600s` | `livelock`, `drift`, `core_detail`, `sops`, `dup_refs`, `unsent`, `statute`, `czar_triggers`, `hel` |
+| `cockpit-tier-5s` | `now`, `inflight`, and the ops document's fast group |
+| `cockpit-tier-60s` | `slots`, `well`, `repo_labels`, `strands`, `ratelim`, `goodput`, and the ops document's slow group |
+| `cockpit-tier-600s` | `core_detail`, `dup_refs`, `unsent`, `czar_triggers`, `hel` |
 
 Configuration keys read by the probes (`probes::Cfg::load`): `COCKPIT_TRACE_LINES`,
-`SPIRA_MAX_LIVE_DWARVES`, `SPIRA_SCOPE_LABEL`, `SPIRA_CZAR_LABEL`, `SPIRA_WIKI`, `SPIRA_MAIL`,
-`SPIRA_QUEUE_BATCH_MAX`, `SPIRA_QUEUE_BATCH_WAIT`, `SPIRA_BATCHED_STRANDED_GRACE_SECS`,
-`SPIRA_CERT_WINDOW_MINS`, `SPIRA_PROD`, `SPIRA_CI_LABEL`, `SPIRA_QUEUE_WAIT_LABEL`, `SPIRA_CI_PARK_MAX`,
-`SPIRA_CTRL`, `SPIRA_REPO_MAP`, `SPIRA_ROUND_CERTIFY_WALL_SECS`, plus `SPIRA_RUN` and the instance name.
+`SPIRA_MAX_LIVE_DWARVES`, `SPIRA_SCOPE_LABEL`, `SPIRA_CZAR_LABEL`, `SPIRA_QUEUE_BATCH_WAIT`,
+`SPIRA_BATCHED_STRANDED_GRACE_SECS`, `SPIRA_CERT_WINDOW_MINS`, `SPIRA_CI_PARK_MAX` and `SPIRA_REPO_MAP`,
+plus `SPIRA_RUN`.
 Whether a scheduler writes at all is `SPIRA_RUNTIME_COCKPIT_TIER_WRITE`, read by the scheduler.
 
-Environment-only settings: `SPIRA_COCKPIT_HISTORY_MAX` (rows kept, default 20160),
-`SPIRA_COCKPIT_WINDOW_HOURS` (default 24), `SPIRA_CAPACITY_PAUSE` (path of the capacity pause file), and the
+Environment-only settings: `SPIRA_CAPACITY_PAUSE` (path of the capacity pause file), and the
 test seam `SPIRA_BDJSON_FIXTURE` (read bead content from a simulation instead of the store).
 
 ## State it owns
@@ -57,9 +58,6 @@ test seam `SPIRA_BDJSON_FIXTURE` (read bead content from a simulation instead of
 |---|---|
 | `<run>/cockpit.tiers/<tier>.env` | One tier's raw `KEY=value` lines, replaced only when changed |
 | `<run>/cockpit.env` | The merged snapshot: every tier's keys, single-quoted, plus `SP_WRITER` and `SP_COLLECTOR_REV` |
-| `<run>/cockpit-history.csv` | One row per change of the token figures: `ts,tok_win,tok_dwarf_win,tok_sess_win,tok_dwarf_turns,tok_sess_turns` |
-| `<run>/cockpit-history.csv.<epoch>` | A history file rotated aside when its column set changed |
-| `<run>/.cockpit-history.lock` | The lock every history writer holds |
 | The `slots` time-series rows under `<run>` | `live`, `ceiling`, `ready`, `capacity_paused`, appended only when a field changed |
 
 The code that writes these lives here; the process that runs it is the scheduler.
@@ -79,8 +77,8 @@ statuses:
 |---|---|---|
 | `ok` | The probe answered in time | Its fresh keys |
 | `stale` | It failed or overran, and an earlier good answer exists | The last good keys, with the time they were read |
-| `error` | It failed and has never answered | Only the keys `probes::unread_keys` names for it, as `?` |
-| `timeout` | It overran, or its previous run is still going, and it has never answered | The same |
+| `error` | It failed and has never answered | None |
+| `timeout` | It overran, or its previous run is still going, and it has never answered | None |
 
 A probe still running from a previous observe is not started again; it is answered as a fault. A panic in a
 probe is caught on its worker. The CPU time, read calls and program starts a probe incurs are charged to
@@ -90,10 +88,7 @@ the task that asked, including work a late probe finishes after the observe retu
 the first occurrence of a key winning, into `cockpit.env`. Each file is replaced only when its content
 differs. After writing, it sets the in-flight segment (`SP_INFLIGHT_SEG`) on every status-line file under the
 status root through `ctx_meter::status::set_inflight`; a file that already shows the segment is only
-touched, which is what tells the status line its writer is alive. If any history column changed, it appends
-one history row under an exclusive file lock. The history file is trimmed back to the configured maximum
-once it exceeds it by ten percent, and is rotated aside rather than overwritten if its header no longer
-matches.
+touched, which is what tells the status line its writer is alive.
 
 A key that carries an age holds the epoch second the age counts from, and the reader turns it into an age
 at its own clock (`cockpit_ops::health::ages`). That is what lets an idle snapshot go unwritten, and it
@@ -101,18 +96,6 @@ means the file's modification time and `SP_AT` say nothing about whether the col
 judges that from when the `cockpit-tier-5s` task last fired, as `scheduler status` reports it; `world
 cockpit-age` prints that figure, and no reply reads as stale. The header's loop-task ages (`SP_SENTINEL_AGE`,
 `SP_OPS_AGE`, `SP_HEIMDALL_AGE`) come from the same reply and are never stored.
-
-The `round` probe reads the store's batch list and the bead rows of the pool, and no log. It always emits
-`SP_ROUND_POOL` (unheld beads waiting for a round) and `SP_ROUND_CAP` (`SPIRA_ROUND_CERTIFY_WALL_SECS`), and
-`SP_ROUND_STATE` as `open`, `idle` or `?` when the batch list could not be read. While any batch is live it
-emits `SP_ROUNDS_N` and, for at most four of them, `SP_ROUNDS<i>_NAME`, `_PHASE`, `_OPENED`, `_N`,
-`_MEMBER<j>` (up to twelve, each `id|state`), `_EJECT_N`, `_EJECT<j>` and `_PROGRESS`, the time of the last
-progress the store or the forge showed. For a round with a pull request it adds `_PR`, `_PRSTATE`, `_CI`,
-`_CI_STEP`, `_CI_START` and `_WALL` from the `forge.<field>` lines of the queue's record for the open batch,
-so the probe itself never asks the forge. `_STALL` is set when the round has no members, or when its pull
-request is closed or merged while the batch is still live. With no live batch it emits the last round's
-name, verdict and time. The first stop in force on the `rounds` lane is carried as `SP_ROUND_STOP` with its
-owner, reason and release condition.
 
 Bead content is read through the store's content verbs over its socket. Reads shared between probes go
 through `io::shared_read`, a file-backed memo with a time-to-live and a lock, so several callers asking for
@@ -127,12 +110,11 @@ environment at startup (`io::bootstrap_config`), never overwriting a variable al
 | `probe`: the probe configuration does not load | `cockpit-collect: <configuration error>`, exit 1 | The named key resolving |
 | No verb, or an unknown one | For an unknown verb `cockpit-collect: unknown subcommand '<x>'`; then `usage: cockpit-collect <probe <name>\|check-config>`; exit 1 | A listed verb |
 | `probe` with no name | The same usage, exit 1 | A probe name |
-| `probe` with a name no probe answers to | `usage: cockpit-collect probe [now\|core\|core_detail\|unsent\|strands\|sops\|ratelim\|reachable\|well\|repo_labels\|livelock\|dup_refs\|statute\|drift\|mail\|czar_triggers\|hel\|goodput\|queue\|slots\|admission\|tsd]`, exit 1 | A probe name |
+| `probe` with a name no probe answers to | `usage: cockpit-collect probe [now\|slots\|inflight\|core_detail\|unsent\|well\|repo_labels\|strands\|ratelim\|goodput\|dup_refs\|czar_triggers\|hel]`, exit 1 | A probe name |
 | In the scheduler: `Cfg::pinned` cannot load | The error is returned to the caller and nothing is pinned | The next call loads again; a loaded configuration is kept for the life of the process |
-| In a tier: a probe fails, panics or overruns its timeout | Its fragment is `stale` (last good keys), or `error` / `timeout` (its unread keys as `?`); other probes are unaffected | The probe's next run that answers in time |
+| In a tier: a probe fails, panics or overruns its timeout | Its fragment is `stale` (last good keys), or `error` / `timeout` (no keys); other probes are unaffected | The probe's next run that answers in time |
 | In a tier: a probe is still running from an earlier observe | It is not started again and is answered as a fault | The earlier run finishing |
 | `publish` given an empty tier name or one containing `/` | `not a tier name: "<x>"` returned to the caller; nothing is written | A valid tier name |
-| The history lock cannot be taken | `cockpit-collect: history row skipped, cannot lock <run>/.cockpit-history.lock: <error>` on standard error; the snapshot is still written | The next publish with a changed history column |
 
 ## How it is tested
 

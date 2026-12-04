@@ -1,5 +1,5 @@
-//! `cockpit-tier-60s`: the pane's minute tier, probes `slots`, `reachable`, `tsd`,
-//! `admission`, `well`, `repo_labels`, `strands`, `ratelim`, `core`, `queue`, `mail` and `goodput`. Pattern P1.
+//! `cockpit-tier-60s`: the pane's minute tier, probes `slots`, `well`, `repo_labels`,
+//! `strands`, `ratelim`, `goodput` and the pane's `view_slow`. Pattern P1.
 //! Contract: `wiki/projects/spira/designs/tasks/cockpit-tier-60s.md`; siblings
 //! [`super::cockpit_tier_5s`] and
 //! [`super::cockpit_tier_600s`]. The decision, the merge and the runners are shared in
@@ -7,24 +7,19 @@
 //!
 //! # Tick
 //!
-//! Woken as [`super::cockpit_tier_5s`] is, by what its probes read; the cadence key is the least gap between two runs. The twelve probes ride one observe
-//! ([`OBSERVE`], input naming [`PROBES`]); each keeps its own timeout (`slots` and `admission` 20 s,
-//! `tsd` 30 s, `well`, `repo_labels`, `strands`, `ratelim`, `queue` and `mail` 90 s, `reachable` and
-//! `core` 120 s, the tier deadline) and skip-if-running when it overruns the cadence.
+//! Woken as [`super::cockpit_tier_5s`] is, by what its probes read; the cadence key is the least gap between two runs. The probes ride one observe
+//! ([`OBSERVE`], input naming [`PROBES`]); each keeps its own timeout (`slots` 20 s, `goodput` 30 s,
+//! `well`, `repo_labels`, `strands`, `ratelim` and `view_slow` 90 s) and skip-if-running when it overruns the cadence.
 //!
 //! # Observe
 //!
-//! `slots`: live dwarves and lanes from the `sentinel` task's carry, the ready count from the
-//! `spira-claim` library (not the pane's own last output, which is a self-loop today), holds and
-//! states from the lifecycle projection (S7). `reachable`: the content verb over the in-process
-//! `LcClient`, runes from pinned settings, the ctrl file read stays a host read. `tsd`: the metrics
-//! store's query API in-process (unverified that `tsd` exposes `where`/`rework` as library calls).
+//! `slots`: live dwarves and lanes from the `sentinel` task's carry, holds and states from the
+//! lifecycle projection (S7).
 //!
 //! # Decide
 //!
-//! Pure cores reused: `reachable_bfs`, `tsd_keys_with` (`where_line`/`rework_line`) and the slots
-//! arithmetic (ceiling, free, pool). Carry: per-probe fragment status ([`TRANSITIONS`]). Fixtures:
-//! the `reachable.rs` and `tsd.rs` unit tests.
+//! Pure core reused: the slots arithmetic (ceiling, free). Carry: per-probe fragment status
+//! ([`TRANSITIONS`]).
 //!
 //! # Act
 //!
@@ -45,9 +40,8 @@
 //!
 //! # Replaces
 //!
-//! The `slots`, `reachable` and `tsd` rows and their chain; per minute `bash lib.sh`
-//! ×(2 + 1 + runes), `spira-lc` ×4 or more, `tsd-query.sh` ×2, `tsd-write` ×1. Pinned config:
-//! [`KEYS`]; the lanes cap and the ctrl path have no key of their own today.
+//! The `slots` row and its chain; per minute `bash lib.sh`, `spira-lc` ×4 or more, `tsd-write`
+//! ×1. Pinned config: [`KEYS`]; the lanes cap has no key of its own today.
 //!
 //! # Reverse
 //!
@@ -73,16 +67,10 @@ pub const EFFECTS: &[&str] = &[OBSERVE, PUBLISH];
 /// The sub-probes [`OBSERVE`] runs, each with its own timeout.
 pub const PROBES: &[(&str, u64)] = &[
     ("cockpit.slots", 20_000),
-    ("cockpit.reachable", 120_000),
-    ("cockpit.tsd", 30_000),
-    ("cockpit.admission", 20_000),
     ("cockpit.well", 90_000),
     ("cockpit.repo_labels", 90_000),
     ("cockpit.strands", 90_000),
     ("cockpit.ratelim", 90_000),
-    ("cockpit.core", OBSERVE_DEADLINE_MS),
-    ("cockpit.queue", 90_000),
-    ("cockpit.mail", 90_000),
     ("cockpit.goodput", 30_000),
     ("cockpit.view_slow", 90_000),
 ];

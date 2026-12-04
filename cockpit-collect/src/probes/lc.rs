@@ -97,64 +97,8 @@ pub(super) fn cache_dir_in(run: &std::path::Path) -> std::path::PathBuf {
     run.join("lc-snapshot")
 }
 
-/// What the markers in the snapshot directory say: it changes only when the directory's entries do.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct Markers {
-    /// When the oldest snapshot served in place of a failed read was taken.
-    pub stale_since: Option<i64>,
-    /// Whether a read was served from its cache because no store was running.
-    pub not_running: bool,
-    /// A marker was caught between its creation and its content, so this listing is not to be kept.
-    pub unsettled: bool,
-    /// A counted marker has no usable time of its last good read.
-    pub stale_unknown: bool,
-    /// The earliest moment a counted marker passes `READ_FORGOTTEN_SECS`: the listing is stale from then.
-    pub recheck_at: Option<i64>,
-}
-
 /// How long a cached read no read has rewritten is kept, and counted.
 pub(super) const READ_FORGOTTEN_SECS: i64 = 600;
-const EPOCH_FLOOR: i64 = 1_000_000_000;
-
-fn mtime_secs(path: &std::path::Path) -> Option<i64> {
-    let t = std::fs::metadata(path).ok()?.modified().ok()?;
-    Some(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64)
-}
-
-/// One listing of `dir` at `now`. A stale snapshot's age runs from the last good read's own file, since the
-/// marker is rewritten in place; with that file gone, from the age the marker recorded. A marker no
-/// read has rewritten for `READ_FORGOTTEN_SECS` is not counted.
-pub(super) fn markers(dir: &std::path::Path, now: i64) -> Markers {
-    let mut found = Markers::default();
-    for path in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()) {
-        let kind = path.extension().and_then(|x| x.to_str());
-        if !matches!(kind, Some("not-running" | "stale")) {
-            continue;
-        }
-        let touched = mtime_secs(&path);
-        if touched.is_some_and(|t| t < now - READ_FORGOTTEN_SECS) {
-            continue;
-        }
-        if kind == Some("not-running") {
-            found.not_running = true;
-        } else {
-            let Some(age) = std::fs::read_to_string(&path).ok().and_then(|t| t.trim().parse::<i64>().ok()) else {
-                found.unsettled = true;
-                continue;
-            };
-            match mtime_secs(&path.with_extension("json")).or_else(|| Some(touched? - age)).filter(|s| *s >= EPOCH_FLOOR) {
-                Some(since) => found.stale_since = Some(found.stale_since.map_or(since, |s| s.min(since))),
-                None => found.stale_unknown = true,
-            }
-        }
-        if let Some(t) = touched {
-            let at = t + READ_FORGOTTEN_SECS;
-            found.recheck_at = Some(found.recheck_at.map_or(at, |r| r.min(at)));
-        }
-    }
-    found
-}
-
 const FUNNEL_STATES: &str = "SUBMITTED,CERTIFIED,REWORK,IN_DELIVERY";
 
 /// Rows in `state` (one of the funnel states), filtered from the single shared funnel read.
@@ -355,21 +299,6 @@ mod tests {
             assert!(!dir.path().join(f).exists(), "{f} should be swept");
         }
         assert!(dir.path().join("ids-new.json").exists() && dir.path().join("hold-x.json").exists());
-    }
-
-    #[test_id(tihlbw1)]
-    #[test]
-    fn a_counted_marker_without_a_usable_time_is_unknown_and_a_forgotten_one_is_not_counted() {
-        let dir = testkit::TempDir::new("lc-markers");
-        let now = 1_800_000_000;
-        std::fs::write(dir.path().join("k.stale"), "9999999999").unwrap();
-        aged(&dir.path().join("k.stale"), 0);
-        let real_now = mtime_secs(&dir.path().join("k.stale")).unwrap();
-        let m = markers(dir.path(), real_now);
-        assert!(m.stale_unknown && m.stale_since.is_none(), "age exceeds the marker's own mtime: {m:?}");
-        assert_eq!(m.recheck_at, Some(real_now + READ_FORGOTTEN_SECS));
-        let m = markers(dir.path(), real_now + READ_FORGOTTEN_SECS + 1);
-        assert_eq!(m, Markers::default(), "forgotten: {m:?} (now {now})");
     }
 
     #[test_id(t0qp6d0)]

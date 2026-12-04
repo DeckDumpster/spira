@@ -448,9 +448,7 @@ pub fn cockpit_600s_every_probe() -> &'static str {
 
 pub const COCKPIT_UNSENT: &str = r#"{"probes":[{"name":"cockpit.unsent","timeout_ms":300000}],"config":{}}"#;
 
-pub const COCKPIT_LIVELOCK: &str = r#"{"probes":[{"name":"cockpit.livelock","timeout_ms":300000}],"config":{}}"#;
-
-pub const COCKPIT_DRIFT: &str = r#"{"probes":[{"name":"cockpit.drift","timeout_ms":300000}],"config":{}}"#;
+pub const COCKPIT_CZAR_TRIGGERS: &str = r#"{"probes":[{"name":"cockpit.czar_triggers","timeout_ms":300000}],"config":{}}"#;
 
 pub fn doubles(f: &Fixture, names: &[&'static str]) -> Arc<sim::doubles::Doubles> {
     let mut d = sim::doubles::service();

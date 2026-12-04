@@ -202,7 +202,7 @@ pub fn watched_paths(names: &[&str]) -> Vec<PathBuf> {
 pub fn max_age(name: &str) -> i64 {
     if name == "core_detail" {
         core_detail_cadence().unwrap_or(0)
-    } else if matches!(name, "tsd" | "now" | "slots") {
+    } else if matches!(name, "now" | "slots") {
         UNSURE_HOLD_SECS
     } else {
         MAX_HOLD_SECS
@@ -215,13 +215,12 @@ pub fn read_again_at(name: &str, kv: &Kv, at: i64) -> i64 {
     stands_until(name, kv, at).min(at + max_age(name))
 }
 
-/// The token totals read transcripts no key watches; they are read again once per cadence.
+/// A CI wait passes its deadline with the clock, which no key watches; the answer is read again once per cadence.
 fn core_detail_cadence() -> Option<i64> {
     spira_config::process::cfg_parse::<i64>("SPIRA_RUNTIME_COCKPIT_TIER_600S_SECS").ok().filter(|c| *c > 0)
 }
 
-fn core_detail_inputs(i: &mut Inputs, run: &Path, cadence: i64, now: i64) {
-    i.file(&run.join("dwarf-ledger.log"));
+fn core_detail_inputs(i: &mut Inputs, cadence: i64, now: i64) {
     i.value(now.div_euclid(cadence));
 }
 
@@ -229,19 +228,17 @@ fn gather(name: &str, i: &mut Inputs) -> Option<()> {
     let cfg = super::Cfg::pinned().ok()?;
     let run = crate::io::try_run_dir().ok()?;
     let map = PathBuf::from(&cfg.repo_map);
-    let all_refs = |i: &mut Inputs, queued_only: bool| {
+    let all_refs = |i: &mut Inputs| {
         i.file(&map);
-        for (_, root, land) in repos(&map) {
-            if !queued_only || land == "queue" {
-                i.refs(&root);
-            }
+        for (_, root, _) in repos(&map) {
+            i.refs(&root);
         }
     };
     i.value(name);
-    if !matches!(name, "admission" | "ratelim" | "strands" | "mail" | "hel" | "drift" | "tsd") {
+    if !matches!(name, "ratelim" | "strands" | "hel") {
         i.store();
     }
-    if matches!(name, "now" | "inflight" | "slots" | "admission" | "tsd") && !i.units() {
+    if matches!(name, "now" | "inflight" | "slots") && !i.units() {
         return None;
     }
     if matches!(name, "now" | "slots") {
@@ -252,75 +249,25 @@ fn gather(name: &str, i: &mut Inputs) -> Option<()> {
     match name {
         "now" => {
             i.file(&super::capacity_pause_file(&run));
-            if let Ok(dir) = spira_config::process::cfg("SPIRA_OVERRIDES") {
-                i.tree(Path::new(&dir), 2);
-            }
-            i.file(&super::lc::cache_dir_in(&run));
-            if let Some(state) = super::hotfix_state_dir() {
-                i.tree(&state, 1);
-            }
         }
-        "round" => i.tree(&spira_config::scoped_stop::dir(&run), 1),
         "inflight" => {
             i.file(&run.join("world.halted"));
             i.file(&run.join("world.draining"));
             i.file(&run.join(super::LIVE_DWARVES));
         }
         "slots" => i.file(&super::capacity_pause_file(&run)),
-        "admission" => {
-            for pool in spira_config::admission::Pool::ALL {
-                i.tree(&pool.dir(&run), 2);
-            }
-        }
-        "reachable" => {
-            i.file(Path::new(&cfg.ctrl));
-            i.tree(&crate::io::try_home_dir().ok()?.join("runes"), 1);
-        }
-        // The tests headline's results come from gates, which end as units; one recorded by
-        // anything else waits for the shorter hold below.
-        "tsd" => i.file(&tsd::query::stage_checkpoint(&run)),
         "ratelim" => {
             ratelim_inputs(i, &run);
         }
         "strands" => i.file(&run.join("strands.json")),
         "repo_labels" => i.file(&map),
-        "mail" => i.tree(&Path::new(&cfg.mail).join("concierge"), 2),
-        "queue" => {
-            all_refs(i, true);
-            let configured = spira_config::process::cfg("SPIRA_TEST_REGISTRY_PATH").ok().filter(|p| !p.trim().is_empty());
-            let registry = configured.map_or_else(|| run.join(spira_config::git_refs::REGISTRY_FILE), PathBuf::from);
-            let mut wal = registry.clone().into_os_string();
-            wal.push("-wal");
-            i.file(&registry);
-            i.file(Path::new(&wal));
-        }
-        "goodput" | "well" | "core" | "dup_refs" | "czar_triggers" => {}
-        "livelock" => {
-            all_refs(i, false);
-            i.file(&run.join("invalid-closed.allow"));
-        }
-        "drift" => {
-            i.tree(&install::unit_drift::default_unit_dir(), 2);
-            i.value(spira_config::git_refs::worktree_digest(&super::drift_checkout()?));
-        }
-        "core_detail" => core_detail_inputs(i, &run, core_detail_cadence()?, crate::io::now()),
-        "sops" => i.file(&super::sop_ledger(&run)),
-        "statute" => i.refs(Path::new(&cfg.wiki)),
+        "goodput" | "well" | "dup_refs" | "czar_triggers" => {}
+        "core_detail" => core_detail_inputs(i, core_detail_cadence()?, crate::io::now()),
         "unsent" => {
-            all_refs(i, false);
-            // ACCEPTANCE reads the tags and notes of the checkout `prod` is in.
-            i.refs(Path::new(cfg.prod.trim_end_matches("/spira"))); // not a path: suffix of a repo path
-            let from = strand::yield_report::Sources::resolve(&run, |k| std::env::var(k).ok());
-            i.tree(&from.dir, 1);
-            i.file(&from.gate_log);
-            i.file(&run.join("landing.status"));
-            i.file(&run.join("landing.progress"));
+            all_refs(i);
             i.tree(&run.join("gate-worker"), 3);
         }
-        "hel" => {
-            i.file(&run.join("reap.log"));
-            i.file(&run.join("dwarf-ledger.log"));
-        }
+        "hel" => i.file(&run.join("reap.log")),
         _ => return None,
     }
     // `now` and `slots` also show what the scheduler says of itself (armed timers, bounds), which
@@ -343,7 +290,6 @@ pub fn stands_until(name: &str, kv: &Kv, at: i64) -> i64 {
         "now" => above_zero(value(kv, "SP_DWARF_N")) || value(kv, "SP_CAPACITY_PAUSED") == "1",
         "inflight" => above_zero(value(kv, "SP_INFLIGHT_DWARF_N")),
         "slots" => above_zero(value(kv, "SP_SLOTS_LIVE")) || value(kv, "SP_SLOTS_CAPACITY_PAUSED") == "1",
-        "admission" => kv.iter().any(|(k, v)| (k.ends_with("_HELD") || k.ends_with("_WAITING")) && above_zero(v)),
         _ => false,
     };
     if live {
@@ -360,7 +306,6 @@ pub fn stands_until(name: &str, kv: &Kv, at: i64) -> i64 {
     // nothing else announces.
     let clocked = |k: &str| match name {
         "ratelim" => k.starts_with("SP_RATELIM") && k.ends_with("_MIN"),
-        "queue" => k.starts_with("SP_TESTREG") && k.ends_with("_UNTIL"),
         _ => false,
     };
     let next = kv.iter().filter(|(k, _)| clocked(k)).filter_map(|(_, v)| v.parse::<i64>().ok()).filter(|t| *t > at).min();
@@ -384,7 +329,7 @@ mod tests {
     #[test_id(t0t0qmo)]
     #[test]
     fn an_answer_showing_something_live_stands_no_longer_than_its_pass() {
-        for (name, key) in [("now", "SP_DWARF_N"), ("inflight", "SP_INFLIGHT_DWARF_N"), ("slots", "SP_SLOTS_LIVE"), ("admission", "SP_ADM_TEST_HELD")] {
+        for (name, key) in [("now", "SP_DWARF_N"), ("inflight", "SP_INFLIGHT_DWARF_N"), ("slots", "SP_SLOTS_LIVE")] {
             assert_eq!(stands_until(name, &kv(&[(key, "1")]), 100), 100, "{name} {key}");
             assert_eq!(stands_until(name, &kv(&[(key, "0")]), 100), 100 + MAX_HOLD_SECS, "{name} {key}");
         }
@@ -393,10 +338,9 @@ mod tests {
     #[test_id(tubk937)]
     #[test]
     fn an_unsure_answer_stands_less_long_and_a_rate_limit_window_only_to_its_reset() {
-        assert_eq!(stands_until("core", &kv(&[("SP_WAITING", "?")]), 100), 100 + UNSURE_HOLD_SECS);
+        assert_eq!(stands_until("well", &kv(&[("SP_OPEN", "?")]), 100), 100 + UNSURE_HOLD_SECS);
         assert_eq!(stands_until("ratelim", &kv(&[("SP_RATELIM_7D_MIN", "150")]), 100), 150);
         assert_eq!(stands_until("ratelim", &kv(&[("SP_RATELIM1_7D_MIN", "150"), ("SP_RATELIM0_5H_MIN", "130")]), 100), 130);
-        assert_eq!(stands_until("queue", &kv(&[("SP_TESTREG0_UNTIL", "170")]), 100), 170);
         assert_eq!(stands_until("unsent", &kv(&[("SP_CERT_N", "1")]), 100), 100 + UNSURE_HOLD_SECS);
     }
 
@@ -424,37 +368,28 @@ mod tests {
         assert_ne!(key(), added);
     }
 
-    #[test_id(t7cx2ku)]
+    #[test_id(ts833bs)]
     #[test]
-    fn the_core_detail_key_names_no_transcript_path_and_moves_once_per_cadence_bucket() {
+    fn the_core_detail_key_moves_once_per_cadence_bucket() {
         let dir = testkit::TempDir::new("inputs-core-detail");
-        let projects = dir.path().join("projects");
-        let transcript = projects.join("p/q/t.jsonl");
-        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
-        std::fs::write(&transcript, "1\n").unwrap();
-        let (run, proj) = (dir.path().join("run"), projects.display().to_string());
+        let run = dir.path().join("run");
         std::fs::create_dir_all(&run).unwrap();
-        let toml = spira_config::process::fixture_toml(
-            dir.path(),
-            &[("SPIRA_RUN", &run.display().to_string()), ("SPIRA_TOKEN_PROJECTS", &proj), ("SPIRA_RUNTIME_COCKPIT_TIER_600S_SECS", "90")],
-        );
+        let toml = spira_config::process::fixture_toml(dir.path(), &[("SPIRA_RUN", &run.display().to_string()), ("SPIRA_RUNTIME_COCKPIT_TIER_600S_SECS", "90")]);
         let home = spira_config::resolve::locate_home_for_process().unwrap();
         let _env = testkit::env(&[("SPIRA_TOML", toml.to_str()), ("SPIRA_HOME", home.to_str())]);
         let read = |now: u64| {
             spira_config::vtime::with_now_for_test(now, || {
                 spira_config::process::with_fresh(|| {
                     let mut i = Inputs::bare();
-                    let held = gather("core_detail", &mut i).map(|()| i.key(max_age("core_detail")));
-                    (held, watched_paths(&["core_detail"]))
-                }).unwrap()
+                    gather("core_detail", &mut i).map(|()| i.key(max_age("core_detail")))
+                })
+                .unwrap()
             })
         };
-        let (before, paths) = read(900);
+        let before = read(900);
         assert!(before.is_some(), "core_detail is held under the fixture");
-        assert!(paths.iter().all(|p| !p.starts_with(&projects)), "{paths:?}");
-        std::fs::write(&transcript, "1\n2\n").unwrap();
-        assert_eq!(read(989).0, before);
-        assert_ne!(read(990).0, before);
+        assert_eq!(read(989), before);
+        assert_ne!(read(990), before);
     }
 
     #[test_id(ts87mo9)]

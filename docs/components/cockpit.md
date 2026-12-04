@@ -92,14 +92,15 @@ filters to hold: `watch/#`, `ask/#`, `mail/concierge/#`, `alarm/#`, `round/#`, `
 
 ## What feeds the panes
 
-Nothing a pane runs gathers data. All reading happens inside the scheduler, on three cadences:
+Nothing a pane runs gathers data. All reading happens inside the scheduler, on three cadences. A probe
+computes only keys a reader uses: the ops pane, a Loom page, the watchtower sweep, the status line, or a
+program that parses `cockpit.env`.
 
 1. Every 5 seconds, 60 seconds and 600 seconds a tier task calls `cockpit_collect::tiers::observe` with that
    tier's probes. A probe reads one aspect of the system and returns `KEY=value` pairs. Each runs under its
    own timeout. A probe that fails or overruns has two possible answers. If it has answered before in this
    process, its fragment is `stale` and carries its last good values with the time they were read. If it
-   has never answered, its fragment is `error` or `timeout` and carries no values, except the keys
-   `probes::unread_keys` names for it (the `drift` probe's two), which are published as `?`.
+   has never answered, its fragment is `error` or `timeout` and carries no values.
 2. The task's publish effect calls `tiers::publish`, which writes the tier's keys and merges all tiers into
    `<run>/cockpit.env`, the snapshot other readers parse: the web dashboard (`loom`), the `watchtower`
    sweep, the status line and `lcgather`.
@@ -108,6 +109,8 @@ Nothing a pane runs gathers data. All reading happens inside the scheduler, on t
    in the runtime directory.
 4. `lc-view` in the ops pane repaints when that file is replaced. It derives a `View` from the document and
    draws it as a foldable tree. `loom` draws the same `View` as a web page.
+   `health once [rows [cols]]` prints that same tree once, at the size asked, from the same document and
+   the pane's saved fold state.
 
 A reader always knows how old its data is: the document is touched on every pass even when unchanged, and
 the pane marks it stale after five minutes without a touch. A value that could not be read is shown as `?`,

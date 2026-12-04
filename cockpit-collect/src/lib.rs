@@ -5,12 +5,10 @@
 #[cfg(test)]
 #[macro_use]
 extern crate spira_test_id;
-pub mod counts;
 pub mod io;
 pub mod metrics;
 pub mod probes;
 pub mod quoting;
-pub mod sparklines;
 pub mod store;
 pub mod tiers;
 pub mod timeutil;

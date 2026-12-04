@@ -163,7 +163,7 @@ pub struct LookRow {
     pub bead: String,
 }
 
-/// A read of the ops pane's queue section at a virtual time, which must list exactly `rows`.
+/// A read of the registry's held rows at a virtual time, which must list exactly `rows`.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Look {
@@ -282,12 +282,11 @@ pub struct Kept {
     pub until: i64,
 }
 
-/// What the ops pane's queue section showed at a look.
+/// What the registry held at a look.
 #[derive(Clone, Debug)]
 pub struct Looked {
     pub at: u64,
     pub held: Vec<registryworld::Held>,
-    pub pane: String,
 }
 
 /// A write the scenario made from outside the loop, and whether the store applied it.
@@ -406,8 +405,7 @@ impl Lc {
                 }
                 Due::Look(i) => {
                     if let Some(reg) = &self.reg {
-                        let pane = reg.pane(at, self.rows.values().filter(|r| r.state == BeadState::Certified).count());
-                        self.looks.push((i, Looked { at, held: pane.held, pane: pane.text }));
+                        self.looks.push((i, Looked { at, held: reg.held(at) }));
                     }
                 }
                 Due::Verdict { bead, verdict } => {
@@ -1234,13 +1232,7 @@ impl Run {
             want.sort();
             shown.sort();
             if want != shown {
-                return Some(format!("the ops pane at {} ms held {shown:?}, not {want:?}:\n{}", look.at, got.pane));
-            }
-            for (t, b, until) in &got.held {
-                let drawn = got.pane.lines().any(|l| l.contains("disabled") && l.contains(t.as_str()) && l.contains(b.as_str()) && l.contains("until "));
-                if !drawn || *until <= registryworld::epoch_at(look.at) {
-                    return Some(format!("the pane at {} ms does not show {t} with {b} and a future expiry:\n{}", look.at, got.pane));
-                }
+                return Some(format!("the registry at {} ms held {shown:?}, not {want:?}", look.at));
             }
         }
         None

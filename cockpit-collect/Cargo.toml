@@ -20,7 +20,7 @@ path = "tests/pinned_config.rs"
 required-features = ["integration"]
 
 [features]
-integration = ["ctx-meter/integration", "ports/integration", "install/integration", "mail/integration", "bead/integration", "dwarf/integration", "runtime/integration", "spira-claim/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "store-view/integration", "strand/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration", "release/integration", "queue/integration", "reconciler-engine/integration"]
+integration = ["ctx-meter/integration", "ports/integration", "bead/integration", "dwarf/integration", "runtime/integration", "spira-config/integration", "spira-store/integration", "spira-otel/integration", "store-view/integration", "strand/integration", "testkit/integration", "tsd/integration", "system-paths/integration", "spira-test-id/integration", "reconciler-engine/integration"]
 [dependencies]
 ctx-meter = { path = "../ctx-meter" }
 dwarf = { path = "../dwarf" }
@@ -28,19 +28,14 @@ bead = { path = "../bead" }
 serde_json = { version = "1", features = ["preserve_order"] }
 spira-config = { path = "../spira-config" }
 spira-store = { path = "../spira-store" }
-spira-claim = { path = "../spira-claim" }
 spira-otel = { path = "../spira-otel" }
 strand = { path = "../strand" }
 store-view = { path = "../store-view" }
 runtime = { path = "../runtime" }
 tsd = { path = "../tsd" }
 libc = "0.2"
-mail = { path = "../mail" }
 system-paths = { path = "../system-paths" }
-release = { path = "../release" }
-install = { path = "../install" }
 ports = { path = "../ports" }
-queue = { path = "../queue" }
 reconciler-engine = { path = "../reconciler-engine" }
 
 [dev-dependencies]

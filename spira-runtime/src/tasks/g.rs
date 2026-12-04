@@ -699,7 +699,7 @@ pub mod cockpit {
         }
 
         fn snap(at: u64, round: &str) -> Snapshot {
-            Snapshot { supervised: true, unpublished: false, read_again_in_ms: None, fragments: [("cockpit.now".to_string(), frag(FragmentState::Ok, at, &[("SP_AT", &at.to_string())])), ("cockpit.round".to_string(), frag(FragmentState::Ok, at, &[("SP_ROUND", round)]))].into() }
+            Snapshot { supervised: true, unpublished: false, read_again_in_ms: None, fragments: [("cockpit.now".to_string(), frag(FragmentState::Ok, at, &[("SP_AT", &at.to_string())])), ("cockpit.inflight".to_string(), frag(FragmentState::Ok, at, &[("SP_INFLIGHT", round)]))].into() }
         }
 
         #[test_id(teop35r)]
@@ -726,22 +726,22 @@ pub mod cockpit {
             assert_ne!(digest(&base), digest(&kv(&[("SP_AT", "10"), ("SP_SWEEP_AGE", "1800000060")])));
         }
 
-        fn drift(status: FragmentState, at: u64, killed: bool, kv: &[(&str, &str)]) -> Snapshot {
-            Snapshot { supervised: true, unpublished: false, read_again_in_ms: None, fragments: [("cockpit.drift".to_string(), Fragment { killed, ..frag(status, at, kv) })].into() }
+        fn hel(status: FragmentState, at: u64, killed: bool, kv: &[(&str, &str)]) -> Snapshot {
+            Snapshot { supervised: true, unpublished: false, read_again_in_ms: None, fragments: [("cockpit.hel".to_string(), Fragment { killed, ..frag(status, at, kv) })].into() }
         }
 
-        const DIRTY: &[(&str, &str)] = &[("SP_CHECKOUT_DRIFT", "DIRTY:1")];
+        const DIRTY: &[(&str, &str)] = &[("SP_SENT_FAILED", "1")];
 
         // covers: UC-cockpit-observability-01
         #[test_id(tknr8sn)]
         #[test]
         fn a_probe_going_stale_and_back_with_unchanged_values_publishes_nothing() {
-            let (ok, acts) = decide_tier(&Carry::default(), &drift(FragmentState::Ok, 10, false, DIRTY), "t.publish").unwrap();
+            let (ok, acts) = decide_tier(&Carry::default(), &hel(FragmentState::Ok, 10, false, DIRTY), "t.publish").unwrap();
             assert_eq!(acts.len(), 1);
-            let (stale, acts) = decide_tier(&ok, &drift(FragmentState::Stale, 10, true, DIRTY), "t.publish").unwrap();
+            let (stale, acts) = decide_tier(&ok, &hel(FragmentState::Stale, 10, true, DIRTY), "t.publish").unwrap();
             assert!(acts.is_empty(), "{acts:?}");
-            assert_eq!(stale.fragments["cockpit.drift"].status, FragmentState::Stale, "the carry records the move");
-            let (_, acts) = decide_tier(&stale, &drift(FragmentState::Ok, 20, false, DIRTY), "t.publish").unwrap();
+            assert_eq!(stale.fragments["cockpit.hel"].status, FragmentState::Stale, "the carry records the move");
+            let (_, acts) = decide_tier(&stale, &hel(FragmentState::Ok, 20, false, DIRTY), "t.publish").unwrap();
             assert!(acts.is_empty(), "{acts:?}");
         }
 
@@ -750,11 +750,11 @@ pub mod cockpit {
         #[test]
         fn a_probe_entering_or_leaving_a_stalled_status_publishes_with_its_status_keys() {
             for stalled in [FragmentState::Timeout, FragmentState::Error] {
-                let (ok, _) = decide_tier(&Carry::default(), &drift(FragmentState::Ok, 10, false, DIRTY), "t.publish").unwrap();
-                let (out, acts) = decide_tier(&ok, &drift(stalled, 15, true, &[]), "t.publish").unwrap();
+                let (ok, _) = decide_tier(&Carry::default(), &hel(FragmentState::Ok, 10, false, DIRTY), "t.publish").unwrap();
+                let (out, acts) = decide_tier(&ok, &hel(stalled, 15, true, &[]), "t.publish").unwrap();
                 assert_eq!(acts.len(), 1, "{stalled:?}");
-                assert!(acts[0].input.contains(&format!("_PROBE_STATUS_drift={}\nSP_PROBE_KILLED_drift=1\n", stalled.word())), "{}", acts[0].input);
-                let (_, acts) = decide_tier(&out, &drift(FragmentState::Ok, 20, false, DIRTY), "t.publish").unwrap();
+                assert!(acts[0].input.contains(&format!("_PROBE_STATUS_hel={}\nSP_PROBE_KILLED_hel=1\n", stalled.word())), "{}", acts[0].input);
+                let (_, acts) = decide_tier(&out, &hel(FragmentState::Ok, 20, false, DIRTY), "t.publish").unwrap();
                 assert_eq!(acts.len(), 1, "leaving {stalled:?}");
             }
         }
@@ -794,7 +794,7 @@ pub mod cockpit {
             let (third, acts) = decide_tier(&second, &snap(20, "r2"), "t.publish").unwrap();
             assert_ne!(third.digest, second.digest);
             assert_eq!(acts.len(), 1);
-            assert!(acts[0].input.contains("_PROBE_AT_round=10\n") && acts[0].input.contains("SP_AT=20\n"), "a probe's time is its status's last move, the pass's is the publish's: {}", acts[0].input);
+            assert!(acts[0].input.contains("_PROBE_AT_inflight=10\n") && acts[0].input.contains("SP_AT=20\n"), "a probe's time is its status's last move, the pass's is the publish's: {}", acts[0].input);
         }
 
         #[test_id(tgdxt9r)]
@@ -1027,16 +1027,16 @@ mod tests {
         use cockpit_collect::probes::inputs::{MAX_HOLD_SECS, UNSURE_HOLD_SECS};
         let ms = |secs: i64| Some(secs as u64 * 1000);
         let frags = |items: Vec<(String, cockpit::Fragment)>| items.into_iter().collect::<BTreeMap<_, _>>();
-        let quiet = frags(vec![fragment("cockpit.now", 1_000, &[("SP_DWARF_N", "0")]), fragment("cockpit.round", 1_000, &[("SP_ROUND", "x")])]);
+        let quiet = frags(vec![fragment("cockpit.now", 1_000, &[("SP_DWARF_N", "0")]), fragment("cockpit.inflight", 1_000, &[("SP_INFLIGHT", "x")])]);
         assert_eq!(cockpit::read_again_in_ms(&quiet, 1_100, 0), ms(UNSURE_HOLD_SECS - 100), "`now` is held for its unsure window, the earliest of the two");
-        let rate = frags(vec![fragment("cockpit.ratelim", 1_000, &[("SP_RATELIM_7D_MIN", "1500")]), fragment("cockpit.mail", 1_000, &[])]);
+        let rate = frags(vec![fragment("cockpit.ratelim", 1_000, &[("SP_RATELIM_7D_MIN", "1500")]), fragment("cockpit.hel", 1_000, &[])]);
         assert_eq!(cockpit::read_again_in_ms(&rate, 1_000, 0), ms(500), "a rate-limit window empties at its reset");
         let held = frags(vec![fragment("cockpit.well", 1_000, &[])]);
         assert_eq!(cockpit::read_again_in_ms(&held, 1_000, 0), ms(MAX_HOLD_SECS));
         let live = frags(vec![fragment("cockpit.now", 1_000, &[("SP_DWARF_N", "2")])]);
         assert_eq!(cockpit::read_again_in_ms(&live, 1_050, 0), Some(0), "a live answer stands no longer than its pass");
         let mut failed = quiet.clone();
-        failed.get_mut("cockpit.round").unwrap().status = cockpit::FragmentState::Error;
+        failed.get_mut("cockpit.inflight").unwrap().status = cockpit::FragmentState::Error;
         assert_eq!(cockpit::read_again_in_ms(&failed, 1_100, 0), Some(0), "an answer that failed is asked for again");
         assert_eq!(cockpit::read_again_in_ms(&quiet, 1_100, 1_130), ms(30), "the settle after a started dwarf ends before any hold");
         assert_eq!(cockpit::read_again_in_ms(&quiet, 1_200, 1_130), ms(UNSURE_HOLD_SECS - 200), "a settle that has ended counts for nothing");

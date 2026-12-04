@@ -33,15 +33,15 @@ fn running(r: &TaskRig) {
     }
 }
 
-fn snap(drift: &str) -> Snapshot {
+fn snap(sent_failed: &str) -> Snapshot {
     let frag = |kv: &[(&str, &str)]| Fragment { status: FragmentState::Ok, at: 0, killed: false, kv: kv.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() };
     Snapshot {
         supervised: true,
         unpublished: false,
         read_again_in_ms: None,
         fragments: [
-            ("cockpit.livelock".to_string(), frag(&[("SP_LIVELOCK", "0"), ("SP_INVALID_CLOSED", "0"), ("SP_UNFILED_FOLLOW", "0")])),
-            ("cockpit.drift".to_string(), frag(&[("SP_CHECKOUT_DRIFT", drift), ("SP_UNIT_DRIFT", "clean")])),
+            ("cockpit.dup_refs".to_string(), frag(&[("SP_DUP_REFS", "0")])),
+            ("cockpit.hel".to_string(), frag(&[("SP_SENT_FAILED", sent_failed)])),
         ]
         .into(),
     }
@@ -57,11 +57,11 @@ fn rig(seed: u64, world: impl Fn(u64) -> Snapshot + Send + Sync + 'static) -> Ta
 
 #[test_id(tdutsif)]
 #[test]
-fn t1_the_task_is_registered_boots_and_arms_its_cadence_with_its_nine_probes() {
+fn t1_the_task_is_registered_boots_and_arms_its_cadence_with_its_five_probes() {
     let row = tasks::all().find(|t| t.name == NAME).unwrap_or_else(|| panic!("{NAME} is not in tasks::all()"));
     assert_eq!(row.stream(), STREAM);
     assert!(row.keys.iter().flat_map(|k| k.iter()).any(|k| *k == CADENCE_KEY), "the cadence is pinned config");
-    assert_eq!(PROBES.iter().map(|p| p.0).collect::<Vec<_>>(), ["cockpit.livelock", "cockpit.drift", "cockpit.core_detail", "cockpit.sops", "cockpit.dup_refs", "cockpit.unsent", "cockpit.statute", "cockpit.czar_triggers", "cockpit.hel"]);
+    assert_eq!(PROBES.iter().map(|p| p.0).collect::<Vec<_>>(), ["cockpit.core_detail", "cockpit.dup_refs", "cockpit.unsent", "cockpit.czar_triggers", "cockpit.hel"]);
     let mut r = TaskRig::new(1, handler().registration()).unwrap();
     let (_, stream, kind) = (row.boot)();
     r.tick(stream, kind).unwrap();
@@ -70,7 +70,7 @@ fn t1_the_task_is_registered_boots_and_arms_its_cadence_with_its_nine_probes() {
 
 #[test_id(t2ohp2y)]
 #[test]
-fn t2_a_clean_checkout_shipped_units_and_no_livelocks_publish_nothing_and_journal_nothing() {
+fn t2_a_clean_checkout_shipped_units_and_no_failed_sends_publish_nothing_and_journal_nothing() {
     let mut r = rig(1, |_| snap("clean"));
     running(&r);
     assert_silent_tick(&mut r, STREAM);
@@ -113,10 +113,10 @@ fn t4_the_module_launches_no_process() {
 
 #[test_id(tgu3le0)]
 #[test]
-fn t5_parity_the_drift_and_livelock_keys_reach_the_merged_kv() {
-    let (_, acts) = decide(&Carry::default(), &snap("dirty:2")).unwrap();
+fn t5_parity_the_dup_refs_and_hel_keys_reach_the_merged_kv() {
+    let (_, acts) = decide(&Carry::default(), &snap("2")).unwrap();
     assert_eq!(acts.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), [PUBLISH]);
-    for kv in ["SP_CHECKOUT_DRIFT=dirty:2", "SP_UNIT_DRIFT=clean", "SP_LIVELOCK=0", "SP_INVALID_CLOSED=0", "SP_UNFILED_FOLLOW=0"] {
+    for kv in ["SP_SENT_FAILED=2", "SP_DUP_REFS=0"] {
         assert!(acts[0].input.contains(kv), "{kv}: {}", acts[0].input);
     }
 }
@@ -125,10 +125,10 @@ fn t5_parity_the_drift_and_livelock_keys_reach_the_merged_kv() {
 #[test]
 fn t5_parity_a_detector_that_answers_while_the_store_does_not_reads_unknown_not_zero() {
     let mut s = snap("clean");
-    s.fragments.get_mut("cockpit.livelock").unwrap().status = FragmentState::Error;
+    s.fragments.get_mut("cockpit.dup_refs").unwrap().status = FragmentState::Error;
     let (_, acts) = decide(&Carry::default(), &s).unwrap();
     let publish = acts.iter().find(|a| a.name == PUBLISH).expect("a first snapshot is published");
-    assert!(publish.input.contains("SP_LIVELOCK=?"), "{}", publish.input);
+    assert!(publish.input.contains("SP_DUP_REFS=?"), "{}", publish.input);
 }
 
 #[test_id(tnqmld4)]
@@ -158,7 +158,7 @@ fn boot_matches(make: impl Fn() -> TaskRig) {
 #[test]
 fn the_carry_is_kept_as_rows_and_not_as_one_whole_row() {
     let rows = spira_runtime::tasks::a::kit::assert_kept_as_rows(&rig(1, |_| with_clock(snap(""))), NAME);
-    for k in ["digest", "fragments/cockpit.livelock"] {
+    for k in ["digest", "fragments/cockpit.dup_refs"] {
         assert!(rows.iter().any(|r| r == k), "{k} missing from {rows:?}");
     }
 }
@@ -177,9 +177,9 @@ fn a_boot_does_not_refresh_a_snapshot_no_newer_than_the_last_read() {
 
 #[test_id(tjgcnez)]
 #[test]
-fn the_tier_pins_the_keys_the_in_process_token_reader_reads() {
-    for key in ["SPIRA_RUN", "SPIRA_TOKEN_PROJECTS", "SPIRA_TOKEN_WINDOW_H"] {
-        assert!(KEYS.contains(&key), "{key} is read by core_detail's token section");
+fn the_tier_pins_the_keys_its_probes_read() {
+    for key in ["SPIRA_RUN"] {
+        assert!(KEYS.contains(&key), "{key} is read by the tier's probes");
     }
 }
 

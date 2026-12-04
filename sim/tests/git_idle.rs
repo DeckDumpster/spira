@@ -164,7 +164,7 @@ fn an_idle_hour_after_warm_up_logs_zero_git_and_a_moved_ref_wakes_only_its_own_r
     assert!(ran("inbox.notify.observe") >= 12, "the task ran over the hour: {}", ran("inbox.notify.observe"));
     assert!(reads_at_warm.iter().take(3).all(|n| *n > 0), "warm-up read the registry, podman and date, so the idle hour proves something: {reads_at_warm:?}");
     assert_eq!(reads_at_idle, reads_at_warm, "an idle hour started test-registry, podman, date or timeout");
-    assert_eq!(reads_at_registry[0], reads_at_idle[0] + 2, "a rewritten registry file is read once by each of its two readers");
+    assert_eq!(reads_at_registry[0], reads_at_idle[0] + 1, "a rewritten registry file is read once by its reader");
     assert_eq!(reads_at_registry[1..], reads_at_idle[1..], "and by nothing else");
     assert_eq!(reads_at_midnight[0], reads_at_registry[0], "and not again");
     assert_eq!(reads_at_images[1], reads_at_registry[1] + 1, "a rewritten images.json is listed once");
@@ -262,43 +262,42 @@ fn a_store_with_no_images_file_is_counted_once_while_its_root_is_unmoved() {
     assert_eq!(std::fs::read_to_string(&asked).unwrap().lines().count(), 1, "with no images.json the graph root's own mtime keys the held count");
 }
 
-#[test_id(t0ikhij)]
+#[test_id(tj2rdn6)]
 #[test]
-fn an_idle_hour_of_the_cockpit_drift_probe_starts_no_drift_script_and_reads_a_dirtied_checkout_once() {
+fn an_idle_hour_of_the_cockpit_unsent_probe_starts_no_bash_and_reads_a_moved_ref_once() {
     let mut f = fixture(testkit::env);
-    f.cockpit_input = COCKPIT_DRIFT;
+    f.cockpit_input = COCKPIT_UNSENT;
     spira_config::process::with_fresh(|| {
     assert_traps_and_double_are_live(&f);
     assert_stubs_log(&f);
     let warm = START + 11 * MINUTE;
     let idle = warm + HOUR;
-    let statuses = |f: &Fixture| logged(f).iter().filter(|l| l.ends_with(&format!("-C {} status --porcelain", f.local.display()))).count();
-    let drift_scripts = |f: &Fixture| std::fs::read_to_string(&f.started).unwrap_or_default().lines().filter(|l| l.starts_with("bash ") && l.contains("drift.sh")).count();
+    let reads = |f: &Fixture| logged(f).iter().filter(|l| l.contains(" for-each-ref ")).count();
     let fragment = |f: &Fixture| {
         let out: serde_json::Value = serde_json::from_str(&last_output(f, "cockpit-tier-600s.observe")).unwrap_or_default();
-        out["fragments"]["cockpit.drift"]["kv"].to_string()
+        out["fragments"]["cockpit.unsent"]["kv"].to_string()
     };
-    let path = spira_config::release_env::child_path_env_for_process().unwrap();
-    std::process::Command::new("bash").envs(path).args(["drift.sh", "checkout"]).stdout(std::process::Stdio::null()).status().unwrap();
-    assert_eq!(drift_scripts(&f), 1, "a bash start naming drift.sh is seen, so a count of zero means none ran");
-    let (mut statuses_at_warm, mut statuses_at_idle, mut scripts_at_warm, mut scripts_at_idle) = (0, 0, 0, 0);
+    let extra = spira_config::release_env::child_path_env_for_process().unwrap();
+    std::process::Command::new("bash").args(["-c", "true"]).envs(extra).output().unwrap();
+    assert_eq!(started(&f, "bash"), 1, "a bash started the way a probe starts one is counted");
+    let (mut reads_at_warm, mut reads_at_idle, mut shells_at_warm, mut shells_at_idle) = (0, 0, 0, 0);
     let (mut at_warm, mut at_idle) = (String::new(), String::new());
     run_hours(&f, &["cockpit-tier-600s.observe"], (&[], 0), &[warm, idle, idle + 11 * MINUTE], &mut |t| {
         if t == warm {
-            (statuses_at_warm, scripts_at_warm, at_warm) = (statuses(&f), drift_scripts(&f), fragment(&f));
+            (reads_at_warm, shells_at_warm, at_warm) = (reads(&f), started(&f, "bash"), fragment(&f));
         } else if t == idle {
-            (statuses_at_idle, scripts_at_idle, at_idle) = (statuses(&f), drift_scripts(&f), fragment(&f));
-            std::fs::write(f.local.join("stray"), "stray").unwrap();
+            (reads_at_idle, shells_at_idle, at_idle) = (reads(&f), started(&f, "bash"), fragment(&f));
+            commit(&f.local, "sp-landed landed", LANDED_S + 10);
+            git(&f.local, &["branch", "-f", "local/main"], 1);
         }
     });
-    assert_eq!(scripts_at_idle - scripts_at_warm, 0, "an idle hour started drift.sh");
+    assert_eq!(shells_at_idle, shells_at_warm, "an idle hour started bash");
     let passes = f.seen.lock().unwrap().len();
-    assert!(passes >= 7, "the drift probe was observed {passes} times, so the idle hour proves nothing");
-    assert_eq!(statuses_at_warm, 1, "the warm-up reads the checkout, so the idle hour proves something: {:?}", logged(&f));
-    assert_eq!(statuses_at_idle, statuses_at_warm, "an idle hour ran git status: {:?}", logged(&f));
-    assert!(at_warm.contains(r#""SP_CHECKOUT_DRIFT":"OK""#) && at_idle == at_warm, "{at_warm} then {at_idle}");
-    assert_eq!(statuses(&f), statuses_at_idle + 1, "a new untracked file is one git status: {:?}", logged(&f));
-    assert!(fragment(&f).contains(r#""SP_CHECKOUT_DRIFT":"DIRTY:1""#), "{}", fragment(&f));
+    assert!(passes >= 7, "the unsent probe was observed {passes} times, so the idle hour proves nothing");
+    assert!(reads_at_warm >= 1, "the warm-up reads the refs, so the idle hour proves something: {:?}", logged(&f));
+    assert_eq!(reads_at_idle, reads_at_warm, "an idle hour read the refs: {:?}", logged(&f));
+    assert!(at_warm.contains("SP_UNSENT") && at_idle == at_warm, "{at_warm} then {at_idle}");
+    assert!(reads(&f) > reads_at_idle, "a moved ref is read: {:?}", logged(&f));
     })
     .unwrap();
 }
@@ -308,39 +307,35 @@ fn conditions_check_refusal(f: &Fixture) -> String {
     snap["tower"].as_array().into_iter().flatten().filter_map(|t| t.as_str()).find(|t| t.starts_with("watchtower: conditions-check")).unwrap_or("no conditions-check entry in the last sentinel pass").to_string()
 }
 
-#[test_id(tnd8kl4)]
+#[test_id(t34228o)]
 #[test]
-fn the_livelock_probe_starts_no_bash_over_an_idle_hour_and_still_reports_an_ask_without_overseer() {
+fn the_czar_triggers_probe_starts_no_bash_over_an_idle_hour_and_reports_a_filed_trigger() {
     let mut f = fixture(testkit::env);
-    f.cockpit_input = COCKPIT_LIVELOCK;
+    f.cockpit_input = COCKPIT_CZAR_TRIGGERS;
     spira_config::process::with_fresh(|| {
     assert_traps_and_double_are_live(&f);
     assert_stubs_log(&f);
     let extra = spira_config::release_env::child_path_env_for_process().unwrap();
     std::process::Command::new("bash").args(["-c", "true"]).envs(extra).output().unwrap();
     assert_eq!(started(&f, "bash"), 1, "a bash started the way a probe starts one is counted");
-    let lib = std::path::PathBuf::from(std::env::var("SPIRA_HOME").unwrap()).join("lib.sh");
-    assert!(lib.is_file(), "no lib.sh at SPIRA_HOME, so a probe that sources it would be skipped: {}", lib.display());
-    let ask = spira_config::process::cfg("SPIRA_ASK_LABEL").unwrap();
-    let (warm, idle, asked) = (START + HOUR, START + 2 * HOUR, START + 2 * HOUR + 11 * MINUTE);
+    let label = spira_config::process::cfg("SPIRA_CZAR_LABEL").unwrap();
+    let rows = format!(r#"[{{"id":"sp-zzzzzz","title":"t","status":"open","labels":["{label}"],"external_ref":"incident:queue-loop-stalled","created_at":"2026-01-02T03:04:05Z","assignee":"czar"}}]"#);
+    *f.labelled.lock().unwrap() = Some((label.clone(), rows));
+    let (warm, idle, last) = (START + HOUR, START + 2 * HOUR, START + 2 * HOUR + 11 * MINUTE);
     let (mut at_warm, mut at_idle) = (0, 0);
     let observed = |f: &Fixture| f.seen.lock().unwrap().len();
     let (mut seen_at_warm, mut seen_at_idle) = (0, 0);
-    run_hours(&f, &["cockpit-tier-600s.observe"], (&[], 0), &[warm, idle, asked], &mut |t| match t {
+    run_hours(&f, &["cockpit-tier-600s.observe"], (&[], 0), &[warm, idle, last], &mut |t| match t {
         t if t == warm => (at_warm, seen_at_warm) = (started(&f, "bash"), observed(&f)),
-        t if t == idle => {
-            (at_idle, seen_at_idle) = (started(&f, "bash"), observed(&f));
-            let rows = format!(r#"[{{"id":"sp-zzzzzz","title":"q","status":"open","labels":["{ask}"]}}]"#);
-            *f.labelled.lock().unwrap() = Some((ask.clone(), rows));
-        }
+        t if t == idle => (at_idle, seen_at_idle) = (started(&f, "bash"), observed(&f)),
         _ => {}
     });
     assert_only_the_double_answered(&f);
     assert!(seen_at_idle - seen_at_warm >= 5, "the probe ran {} times in the idle hour", seen_at_idle - seen_at_warm);
     assert_eq!(at_idle - at_warm, 0, "an idle virtual hour started bash");
     let out: serde_json::Value = serde_json::from_str(&last_output(&f, "cockpit-tier-600s.observe")).unwrap();
-    let kv = out["fragments"]["cockpit.livelock"]["kv"].to_string();
-    assert!(kv.contains("SP_LIVELOCK0") && kv.contains("LIVELOCK sp-zzzzzz ask-no-overseer"), "{kv}");
+    let kv = out["fragments"]["cockpit.czar_triggers"]["kv"].to_string();
+    assert!(kv.contains(r#""SP_CZAR_STALL_BY":"czar""#), "{kv}");
     })
     .unwrap();
 }

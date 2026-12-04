@@ -254,4 +254,5 @@ pub const RETIRED_SPIRA_KEYS: &[RetiredKey] = &[
     RetiredKey { key: "tier_budget_t1_ms", bead: "sp-syjznd" },
     RetiredKey { key: "tier_budget_t2_ms", bead: "sp-syjznd" },
     RetiredKey { key: "tier_budget_t3_ms", bead: "sp-syjznd" },
+    RetiredKey { key: "token_window_h", bead: "sp-2oa3em" },
 ];
