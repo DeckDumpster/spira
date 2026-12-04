@@ -483,6 +483,7 @@ impl drive::RoundOps for LiveOps<'_> {
         evidence: &str,
         resolution: &batcher::pathattr::ResolutionPaths,
         fault: batcher::pathattr::Fault,
+        owner: bool,
     ) -> Result<(), String> {
         let fails: Vec<(String, String)> = if suites.len() == 1 && !evidence.is_empty() {
             vec![(suites[0].clone(), evidence.lines().next().unwrap_or_default().to_string())]
@@ -493,7 +494,7 @@ impl drive::RoundOps for LiveOps<'_> {
                 .collect()
         };
         if fault == batcher::pathattr::Fault::Member {
-            self.eject_with(member, suites, &fails, true, None, Some((resolution, fault)))?;
+            self.eject_with(member, suites, &fails, owner, None, Some((resolution, fault)))?;
             if let ([filter], Some(ids)) = (suites, drive::flip_ids(failed)) {
                 if let Err(e) = spira_config::proof::record_failing_tests(&self.env.run, &member.id, filter, &ids) {
                     eprintln!("batcher: failing tests of {} not recorded: {e}", member.id);

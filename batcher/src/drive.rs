@@ -250,8 +250,9 @@ pub trait RoundOps {
         _evidence: &str,
         _resolution: &pathattr::ResolutionPaths,
         _fault: pathattr::Fault,
+        owner: bool,
     ) -> Result<(), String> {
-        self.eject(member, suites, true)
+        self.eject(member, suites, owner)
     }
     /// Ejects a member a mender's return named, carrying the mender's diagnosis as the reason.
     fn eject_returned(
@@ -2629,7 +2630,7 @@ fn eject_owner<O: RoundOps>(
     };
     let evidence = evidence.map_or_else(|| ops.red_evidence(suites), str::to_string);
     let fault = pathattr::fault(&evidence, &resolution, &ops.member_paths(&member.id));
-    ops.eject_resolved(member, suites, failed, &evidence, &resolution, fault)
+    ops.eject_resolved(member, suites, failed, &evidence, &resolution, fault, owner)
 }
 
 /// [`eject_owner`] for the owner of a filter's red, the line that names it being the evidence.
@@ -4053,9 +4054,10 @@ pub(crate) mod tests {
             _evidence: &str,
             _resolution: &pathattr::ResolutionPaths,
             fault: pathattr::Fault,
+            owner: bool,
         ) -> Result<(), String> {
             self.resolved.push((member.id.clone(), fault));
-            self.eject(member, suites, fault == pathattr::Fault::Member)
+            self.eject(member, suites, owner && fault == pathattr::Fault::Member)
         }
         fn eject_returned(
             &mut self,
@@ -5416,7 +5418,11 @@ pub(crate) mod tests {
             ops.resolved,
             vec![("m1".to_string(), pathattr::Fault::Member)]
         );
-        assert_eq!(ops.owner_flags, vec![("m1".to_string(), true)]);
+        assert_eq!(
+            ops.owner_flags,
+            vec![("m1".to_string(), false)],
+            "the site's own flag is kept"
+        );
     }
 
     #[test_id(t48tlhd)]
