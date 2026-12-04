@@ -508,25 +508,91 @@ fn branch_refusal(bead_id: &str, tip: &str, stack_tips: &[String]) -> Option<(i3
         return None;
     }
     let base_fq = Some(spira_config::repos::qualify_base_ref(&landref, &root)).filter(|b| !b.is_empty()).unwrap_or_else(|| landref.clone());
-    merge_refusal(&|a| crate::git_evidence::git_code_output(std::path::Path::new(&root), a), &landref, &base_fq, tip)
+    let remote = spira_config::repos::ref_remote(&landref, Some(&root));
+    let fetch = |remote: &str, branch: &str| fetch_landing_ref(std::path::Path::new(&root), remote, branch);
+    merge_refusal(
+        &|a| crate::git_evidence::git_code_output(std::path::Path::new(&root), a),
+        &fetch,
+        remote.as_deref(),
+        &prefix,
+        &landref,
+        &base_fq,
+        tip,
+    )
+}
+
+fn fetch_landing_ref(root: &std::path::Path, remote: &str, branch: &str) -> (i32, String) {
+    let secs = spira_config::repo_admin::FORGE_FETCH_SECS.to_string();
+    let mut cmd = match crate::proc::bounded_for("git", &secs) {
+        Ok(c) => c,
+        Err(e) => return (1, e),
+    };
+    match cmd.arg("-C").arg(root).args(["fetch", "-q", "--no-write-fetch-head", remote, branch]).output() {
+        Ok(out) if out.status.success() => (0, String::new()),
+        Ok(out) => (out.status.code().unwrap_or(1), String::from_utf8_lossy(&out.stderr).into_owned()),
+        Err(e) => (1, e.to_string()),
+    }
 }
 
 /// A tip with a content conflict against the landing ref stays WORKING, so the session that wrote
-/// it resolves the conflict; the exit check asks the same function.
-fn merge_refusal(git: &dyn Fn(&[&str]) -> (i32, String), landref: &str, base_fq: &str, tip: &str) -> Option<(i32, String)> {
+/// it resolves the conflict; the exit check asks the same function. A remote landing ref is
+/// fetched first so the trial reads the ref as it stands now; a fetch that fails cannot tell.
+#[allow(clippy::too_many_arguments)]
+fn merge_refusal(
+    git: &dyn Fn(&[&str]) -> (i32, String),
+    fetch: &dyn Fn(&str, &str) -> (i32, String),
+    remote: Option<&str>,
+    prefix: &str,
+    landref: &str,
+    base_fq: &str,
+    tip: &str,
+) -> Option<(i32, String)> {
+    if let Some(remote) = remote {
+        let branch = spira_config::repos::ref_branch(landref);
+        let (code, err) = fetch(remote, &branch);
+        if code != 0 {
+            let last = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+            return Some((CANNOT_TELL, format!("cannot tell: could not fetch {remote} {branch} before the merge check: {last}")));
+        }
+    }
     match spira_config::rebase_check::merge_onto(git, base_fq, tip) {
         spira_config::rebase_check::Merge::Clean => None,
         spira_config::rebase_check::Merge::Conflict { paths, .. } => {
             let named = if paths.is_empty() { "unknown".to_string() } else { paths.join(", ") };
+            let landed = landed_beads(git, prefix, base_fq, tip, &paths);
             Some((
                 REFUSED,
-                format!("refused: {tip} does not merge onto the landing ref {landref} — conflicts in: {named}. Rebase onto {landref}, resolve the conflict, commit, and run `work submit` again"),
+                format!("refused: {tip} does not merge onto the landing ref {landref} — conflicts in: {named}; landed since your branch forked: {landed}. Rebase (or merge) onto {landref}, resolve, re-run your item's tests (`work test`, `work checks`), commit, and run `work submit` again"),
             ))
         }
         spira_config::rebase_check::Merge::Unknown(out) => {
             let last = out.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
             Some((CANNOT_TELL, format!("cannot tell: git merge-tree of {tip} onto {base_fq} failed: {last}")))
         }
+    }
+}
+
+/// Bead ids cited by landing-ref commits, not on the tip, that touch a conflicting path.
+fn landed_beads(git: &dyn Fn(&[&str]) -> (i32, String), prefix: &str, base_fq: &str, tip: &str, paths: &[String]) -> String {
+    if paths.is_empty() {
+        return "unknown".to_string();
+    }
+    let range = format!("{tip}..{base_fq}");
+    let mut args = vec!["log", "--format=%H%x09%s", range.as_str(), "--"];
+    args.extend(paths.iter().map(String::as_str));
+    let (code, out) = git(&args);
+    if code != 0 {
+        return "unknown".to_string();
+    }
+    let ids: std::collections::BTreeSet<String> = out
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .flat_map(|(_, subject)| spira_config::cite::citations(subject, prefix))
+        .collect();
+    if ids.is_empty() {
+        "unknown".to_string()
+    } else {
+        ids.into_iter().collect::<Vec<_>>().join(", ")
     }
 }
 
@@ -3784,11 +3850,15 @@ mod tests {
         assert_eq!(finishing_refusal("local/main", "tip1", "sp-own", Some("fork1"), Some(&commits), &in_flight), None);
     }
 
+    fn no_fetch(_: &str, _: &str) -> (i32, String) {
+        panic!("fetched");
+    }
+
     #[test_id(tkkzh64)]
     #[test]
     fn a_tip_that_conflicts_with_the_landing_ref_is_refused_naming_the_paths() {
         let out = "t\nCONFLICT (content): Merge conflict in a/one.rs\nCONFLICT (content): Merge conflict in b/two.rs\n";
-        let (code, msg) = merge_refusal(&|_| (1, out.to_string()), "local/main", "local/main", "tip1").expect("refused");
+        let (code, msg) = merge_refusal(&|_| (1, out.to_string()), &no_fetch, None, "sp", "local/main", "local/main", "tip1").expect("refused");
         assert_eq!(code, REFUSED);
         assert!(msg.contains("a/one.rs, b/two.rs") && msg.contains("local/main") && msg.contains("work submit"), "{msg}");
     }
@@ -3796,15 +3866,96 @@ mod tests {
     #[test_id(tgf1hkb)]
     #[test]
     fn a_tip_behind_the_landing_ref_that_merges_cleanly_submits() {
-        assert_eq!(merge_refusal(&|_| (0, "tree\n".to_string()), "local/main", "local/main", "tip1"), None);
+        assert_eq!(merge_refusal(&|_| (0, "tree\n".to_string()), &no_fetch, None, "sp", "local/main", "local/main", "tip1"), None);
     }
 
     #[test_id(t9yosdd)]
     #[test]
     fn a_merge_check_that_cannot_run_cannot_tell() {
-        let (code, msg) = merge_refusal(&|_| (128, "fatal: x\n\n".to_string()), "local/main", "base", "tip1").expect("refused");
+        let (code, msg) = merge_refusal(&|_| (128, "fatal: x\n\n".to_string()), &no_fetch, None, "sp", "local/main", "base", "tip1").expect("refused");
         assert_eq!(code, CANNOT_TELL);
         assert!(msg.contains("onto base failed: fatal: x"), "{msg}");
+    }
+
+    fn conflict_git<'a>(log: (i32, &'static str), calls: &'a std::cell::RefCell<Vec<Vec<String>>>) -> impl Fn(&[&str]) -> (i32, String) + 'a {
+        move |a: &[&str]| {
+            calls.borrow_mut().push(a.iter().map(|s| s.to_string()).collect());
+            if a.contains(&"merge-tree") {
+                (1, "t\nCONFLICT (content): Merge conflict in a/one.rs\n".to_string())
+            } else {
+                (log.0, log.1.to_string())
+            }
+        }
+    }
+
+    #[test_id(ty6k8ox)]
+    #[test]
+    fn a_conflicting_tip_names_the_landed_beads() {
+        let calls = std::cell::RefCell::new(Vec::new());
+        let git = conflict_git((0, "aaa\tspira: land sp-pz98pw — x\nbbb\tsp-pz98pw: y\n"), &calls);
+        let (code, msg) = merge_refusal(&git, &no_fetch, None, "sp", "local/main", "base", "tip1").expect("refused");
+        assert_eq!(code, REFUSED);
+        assert!(msg.contains("a/one.rs") && msg.contains("work test") && msg.contains("work submit"), "{msg}");
+        assert_eq!(msg.matches("sp-pz98pw").count(), 1, "{msg}");
+        let log = calls.borrow().iter().find(|c| c.contains(&"log".to_string())).cloned().expect("log called");
+        assert!(log.contains(&"tip1..base".to_string()), "{log:?}");
+        assert!(log.ends_with(&["--".to_string(), "a/one.rs".to_string()]), "{log:?}");
+    }
+
+    #[test_id(tem24jh)]
+    #[test]
+    fn a_log_that_cannot_be_read_still_refuses() {
+        let calls = std::cell::RefCell::new(Vec::new());
+        let git = conflict_git((128, "fatal: x\n"), &calls);
+        let (code, msg) = merge_refusal(&git, &no_fetch, None, "sp", "local/main", "base", "tip1").expect("refused");
+        assert_eq!(code, REFUSED);
+        assert!(msg.contains("landed since your branch forked: unknown"), "{msg}");
+    }
+
+    #[test_id(tyqad8v)]
+    #[test]
+    fn a_clean_tip_runs_only_the_trial_merge() {
+        let calls = std::cell::RefCell::new(Vec::<Vec<String>>::new());
+        let git = |a: &[&str]| {
+            calls.borrow_mut().push(a.iter().map(|s| s.to_string()).collect());
+            (0, "tree\n".to_string())
+        };
+        assert_eq!(merge_refusal(&git, &no_fetch, None, "sp", "local/main", "base", "tip1"), None);
+        let calls = calls.borrow();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert!(calls[0].contains(&"merge-tree".to_string()), "{calls:?}");
+    }
+
+    #[test_id(tfqbk4n)]
+    #[test]
+    fn a_remote_landing_ref_is_fetched_before_the_trial_merge() {
+        let order = std::cell::RefCell::new(Vec::<String>::new());
+        let fetch = |r: &str, b: &str| {
+            order.borrow_mut().push(format!("fetch {r} {b}"));
+            (0, String::new())
+        };
+        let git = |a: &[&str]| {
+            order.borrow_mut().push(a.contains(&"merge-tree").then(|| "merge-tree".to_string()).unwrap_or_default());
+            (0, "tree\n".to_string())
+        };
+        assert_eq!(merge_refusal(&git, &fetch, Some("origin"), "sp", "origin/main", "refs/remotes/origin/main", "tip1"), None);
+        assert_eq!(*order.borrow(), ["fetch origin main", "merge-tree"]);
+    }
+
+    #[test_id(ttlvir9)]
+    #[test]
+    fn a_failed_fetch_cannot_tell_and_skips_the_trial_merge() {
+        let git = |_: &[&str]| -> (i32, String) { panic!("merge-tree called") };
+        let fetch = |_: &str, _: &str| (128, "fatal: unable to access\n".to_string());
+        let (code, msg) = merge_refusal(&git, &fetch, Some("origin"), "sp", "origin/main", "origin/main", "tip1").expect("refused");
+        assert_eq!(code, CANNOT_TELL);
+        assert!(msg.contains("could not fetch origin main") && msg.contains("unable to access"), "{msg}");
+    }
+
+    #[test_id(txxmegl)]
+    #[test]
+    fn a_local_landing_ref_is_not_fetched() {
+        assert_eq!(merge_refusal(&|_| (0, "tree\n".to_string()), &no_fetch, None, "sp", "local/main", "local/main", "tip1"), None);
     }
 
     #[test_id(tc66zy2)]
