@@ -1477,6 +1477,35 @@ fn completion_gives_a_task_the_live_task_modes_lacks_its_release_default_mode() 
     assert!(config_delta::complete(&post, &new, Some(&active), None).unwrap().is_none(), "a complete value is left alone");
 }
 
+/// What verify hands pre-activate is what activation would write: a task the release registers
+/// reaches the staged `task_modes`, and a live task the release does not register still refuses.
+#[test_id(tcgnxek)]
+#[test]
+fn verify_stages_the_task_modes_activation_would_write() {
+    let w = World::with_git(FakeGit::default());
+    let rel = w.cfg.releases.join("new");
+    let release_default = |modes: &str| {
+        file(
+            &rel.join("spira/conf.d/SPIRA_TASK_MODES"),
+            &format!("TYPE=string\nDOC=modes\nDEFAULT<<'SPIRA_CONF_DEFAULT_EOF'\n    : \"${{SPIRA_TASK_MODES:={modes}}}\"\nSPIRA_CONF_DEFAULT_EOF\n"),
+        );
+    };
+    release_default("heartbeat=act new.task=act");
+    exe(&rel.join("bin/spira-config"), "#!/bin/sh\nexit 0\n");
+    file(&rel.join("spira/config-delta.toml"), "removed_tasks = []\n");
+    let toml = Path::new(&w.cfg.toml_spec().unwrap()).to_path_buf();
+    file(&toml, "[spira]\nid_prefix = \"sp\"\ntask_modes = \"heartbeat=observe\"\n");
+    let (dir, spec) = verify::staged_config(&w.cfg, &rel).unwrap().expect("a staged config");
+    let staged: Vec<String> = spec.split(':').map(|p| fs::read_to_string(p).unwrap()).collect();
+    let _ = fs::remove_dir_all(dir);
+    let staged: toml::Table = staged.iter().map(|t| t.parse::<toml::Table>().unwrap()).find(|t| t.get("spira").is_some()).unwrap();
+    assert_eq!(staged["spira"]["task_modes"].as_str(), Some("heartbeat=observe new.task=act"));
+
+    file(&toml, "[spira]\nid_prefix = \"sp\"\ntask_modes = \"heartbeat=act gone.task=act\"\n");
+    let e = verify::staged_config(&w.cfg, &rel).unwrap_err();
+    assert!(e.contains("gone.task=act") && e.contains("removed_tasks"), "{e}");
+}
+
 fn shipped_unit(name: &str) -> String {
     std::fs::read_to_string(spira_config::resolve::checkout_root_for_process().unwrap().join("systemd").join(name)).unwrap()
 }
