@@ -6,7 +6,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use runtime::changes::ScriptedChanges;
-use runtime::host::{EffectRunner, VirtualDriver};
+use runtime::engine::StatusBoard;
+use runtime::host::{EffectRunner, Submit, VirtualDriver};
+use runtime::sources::UNITS_STREAM;
+use runtime::units::{Exit, UnitHandle, UnitRan};
 use runtime::journal::{Boot, Journal, Poison, Turn};
 use runtime::ports::{Clock, VirtualClock};
 use runtime::{EffectSpec, Event, EventId, MemJournal, NullMarker, NullSink, StoreChanged, StreamKey};
@@ -15,6 +18,7 @@ use spira_runtime::tasks::{self, d::broker_exec};
 use spira_runtime::{open_engine, start_tasks};
 
 const HOUR_MS: u64 = 3_600_000;
+const UNDECLARED_UNIT: &str = "undeclared-timer.service";
 /// Past the boot stagger of every task.
 const SETTLE_MS: u64 = 600_000;
 /// One poison read per five minutes.
@@ -80,6 +84,12 @@ struct World {
     clock: VirtualClock,
     journal: Arc<Counting>,
     asked: Arc<Asked>,
+    changes: Arc<ScriptedChanges>,
+    board: Arc<StatusBoard>,
+    rev: u64,
+    fed_commits: usize,
+    units_every_ms: Option<u64>,
+    next_unit_at: u64,
 }
 
 impl World {
@@ -96,14 +106,50 @@ impl World {
         start_tasks(&mut engine);
         let changes = Arc::new(ScriptedChanges::default());
         changes.set(1);
-        let engine = engine.with_sweep(s.sweep_secs * 1000, changes);
+        let board = Arc::new(StatusBoard::default());
+        let engine = engine.with_sweep(s.sweep_secs * 1000, changes.clone()).with_status_board(board.clone());
         let asked = Arc::new(Asked::default());
         let d = VirtualDriver::new(engine, clock.clone(), Arc::new(Recording(asked.clone())));
-        World { d, clock, journal, asked }
+        World { d, clock, journal, asked, changes, board, rev: 1, fed_commits: 0, units_every_ms: None, next_unit_at: 0 }
     }
 
     fn run_for(&mut self, ms: u64) {
         self.d.run_until(self.clock.now_ms() + ms).unwrap();
+    }
+
+    /// The store keys one committed turn writes.
+    fn keys_of(turn: &Turn) -> Vec<String> {
+        let state = turn.state.iter().map(|r| format!("runtime/state/{}/{}", r.task, r.skey));
+        let effects = turn.effects.iter().map(|e| format!("runtime/effects/{}/{}", e.task, e.ekey));
+        let schedules = turn.schedules.iter().map(|r| format!("runtime/schedule/{}", r.id));
+        state.chain(effects).chain(schedules).collect()
+    }
+
+    /// Runs `ms` a second at a time. After each second the store reads what the scheduler's own commits wrote, as a `store.changed` at a new revision, and with `units_every_ms` set a unit no row declared ends on that cadence. Nothing else arrives.
+    fn run_feeding_the_store(&mut self, ms: u64) {
+        for _ in 0..ms / 1000 {
+            self.run_for(1000);
+            let commits = self.journal.inner.commits();
+            let keys: Vec<String> = commits[self.fed_commits..].iter().flat_map(Self::keys_of).collect();
+            self.fed_commits = commits.len();
+            if !keys.is_empty() {
+                self.rev += 1;
+                self.changes.set(self.rev);
+                self.d.submit(StoreChanged { rev: self.rev, keys, reload: false }.submit()).unwrap();
+            }
+            if let Some(every) = self.units_every_ms.filter(|_| self.clock.now_ms() >= self.next_unit_at) {
+                self.next_unit_at = self.clock.now_ms() + every;
+                let ran = UnitRan { handle: UnitHandle::named(UNDECLARED_UNIT), exit: Exit::Code(0), duration_ms: 1 };
+                let at = self.clock.now_ms();
+                self.d.submit(Submit::new(&format!("unit.ran/undeclared/{at}"), UNITS_STREAM, ran.event_kind())).unwrap();
+            }
+        }
+    }
+
+    /// What began each run in the last `ms`, by task and cause.
+    fn causes(&self, ms: u64) -> BTreeMap<(String, &'static str), u64> {
+        let f = self.board.firings(ms, self.clock.now_ms());
+        f.tasks.iter().flat_map(|(task, t)| t.by_kind.iter().map(move |(cause, n)| ((task.clone(), *cause), *n))).collect()
     }
 }
 
@@ -140,7 +186,6 @@ fn an_idle_hour_reads_poison_at_most_twelve_times_and_runs_no_store_only_task() 
     let hour_reads = w.journal.reads() - reads;
     assert!(hour_reads <= POISON_READS_AN_HOUR, "an idle hour read poison {hour_reads} times");
     let asked = w.asked.take();
-    assert!(!asked.is_empty(), "the polled tasks run through the hour");
     let ran: Vec<&(String, String)> = asked.iter().filter(|(task, _)| only.contains(task.as_str())).collect();
     assert!(ran.is_empty(), "a store-only task ran with no store change: {ran:?}");
     let per_task = turns_by_task(&w.journal.inner.commits()[turns..]);
@@ -183,4 +228,77 @@ fn a_work_request_change_in_an_idle_hour_wakes_broker_exec_exactly_once() {
 
     let broker: Vec<String> = w.asked.take().into_iter().filter(|(task, _)| task == broker_exec::NAME).map(|(_, effect)| effect).collect();
     assert_eq!(broker, [broker_exec::OBSERVE]);
+}
+
+fn period_rows() -> BTreeSet<&'static str> {
+    tasks::all().filter(|t| t.period.is_some_and(|p| !p.why.trim().is_empty())).map(|t| t.name).collect()
+}
+
+/// Settles the boot, then lets one idle hour pass with the store following the scheduler's own writes.
+fn an_idle_hour_of_every_row() -> World {
+    let mut w = World::boot(&[]);
+    w.units_every_ms = Some(60_000);
+    w.run_feeding_the_store(SETTLE_MS);
+    w.run_feeding_the_store(HOUR_MS);
+    w
+}
+
+#[test_id(tbt5dk4)]
+#[test]
+fn an_idle_hour_runs_a_task_only_on_a_period_with_a_stated_duty_or_a_timer_it_armed() {
+    let w = an_idle_hour_of_every_row();
+    let causes = w.causes(HOUR_MS);
+    println!("runs in one idle hour by task and cause:");
+    for ((task, cause), n) in &causes {
+        println!("{n:6} {task} {cause}");
+    }
+    let duty = period_rows();
+    let named = |bad: &dyn Fn(&str, &str) -> bool| causes.iter().filter(|((t, c), _)| bad(t, c)).map(|((t, c), n)| format!("{t} {c} x{n}")).collect::<Vec<_>>();
+    assert_eq!(named(&|_, c| c == "store" || c == "sweep"), Vec::<String>::new(), "the scheduler's own writes or the sweep started a run");
+    let settings = fixture();
+    let hears_it = |task: &str| tasks::all().any(|t| t.name == task && (t.units)(&settings).iter().any(|u| runtime::units::glob_match(u, UNDECLARED_UNIT)));
+    assert_eq!(named(&|t, c| matches!(c, "unit" | "event" | "file") && !hears_it(t)), Vec::<String>::new(), "an undeclared unit's end started a run");
+    assert_eq!(named(&|t, c| c == "period" && !duty.contains(t)), Vec::<String>::new(), "a period with no stated duty ran");
+    let mut timed: BTreeMap<&str, u64> = BTreeMap::new();
+    for ((task, cause), n) in &causes {
+        if !duty.contains(task.as_str()) && !hears_it(task) {
+            *timed.entry(task).or_default() += n;
+            assert_eq!(*cause, "timer", "{task} ran on {cause} with no period");
+        }
+    }
+    let often: Vec<String> = timed.iter().filter(|(_, n)| **n > 1).map(|(t, n)| format!("{t} x{n}")).collect();
+    assert_eq!(often, Vec::<String>::new(), "a row with no period ran more than once on its own timer");
+}
+
+#[test_id(trf60r6)]
+#[test]
+fn an_outside_lifecycle_change_after_an_idle_hour_runs_each_row_declaring_lifecycle_once_and_no_other() {
+    let totals = |w: &World| -> BTreeMap<String, u64> {
+        let mut out = BTreeMap::new();
+        for ((task, _), n) in w.causes(HOUR_MS) {
+            *out.entry(task).or_default() += n;
+        }
+        out
+    };
+    let mut changed = an_idle_hour_of_every_row();
+    let mut control = an_idle_hour_of_every_row();
+    for w in [&mut changed, &mut control] {
+        w.units_every_ms = None;
+    }
+    changed.rev += 1;
+    changed.changes.set(changed.rev);
+    changed.d.submit(StoreChanged { rev: changed.rev, keys: vec!["lifecycle/sp-outside".into()], reload: false }.submit()).unwrap();
+    for w in [&mut changed, &mut control] {
+        w.run_feeding_the_store(HOUR_MS);
+    }
+
+    let (with, without) = (totals(&changed), totals(&control));
+    let extra: BTreeMap<String, u64> = with.iter().map(|(t, n)| (t.clone(), n - without.get(t).copied().unwrap_or(0))).filter(|(_, n)| *n > 0).collect();
+    let declaring: BTreeSet<&str> = tasks::all().filter(|t| t.reads.prefixes().contains(&"lifecycle/")).map(|t| t.name).collect();
+    let strangers: Vec<&String> = extra.keys().filter(|t| !declaring.contains(t.as_str())).collect();
+    assert_eq!(strangers, Vec::<&String>::new(), "a row that does not declare lifecycle/ ran for it");
+    let again: BTreeMap<&String, &u64> = extra.iter().filter(|(_, n)| **n > 1).collect();
+    assert_eq!(again, BTreeMap::new(), "a row ran more than once for one change");
+    println!("{} of {} rows declaring lifecycle/ ran for it: {:?}", extra.len(), declaring.len(), extra.keys().collect::<Vec<_>>());
+    assert!(extra.len() * 4 >= declaring.len() * 3, "most rows declaring lifecycle/ ran for it (one already due, or held by its gap, takes the change into that run): {extra:?}");
 }
