@@ -160,6 +160,10 @@ impl<'w> Judged<'w> {
         Judged { filing: Filing(w, "sp-new"), verdicts: Default::default(), check: std::sync::Mutex::new(met), commit: std::sync::Arc::new(std::sync::Mutex::new("c0ffee0000000000".into())) }
     }
 
+    fn on(&self, w: &'w World) -> Judged<'w> {
+        Judged { filing: Filing(w, "sp-new"), check: std::sync::Mutex::new(self.check.lock().unwrap().clone()), verdicts: self.verdicts.clone(), commit: self.commit.clone() }
+    }
+
     fn checking(&self, check: impl Fn(&str) -> Result<bead::filing::CheckRun, String> + Send + Sync + 'static) {
         *self.check.lock().unwrap() = std::sync::Arc::new(check);
     }
@@ -228,7 +232,7 @@ fn a_filing_is_admitted_on_the_last_met_verdict_without_running_the_checker() {
         Ok(met())
     });
     let w2 = World::new();
-    let j2 = Judged { filing: Filing(&w2, "sp-new"), check: std::sync::Mutex::new(j.check.lock().unwrap().clone()), verdicts: j.verdicts.clone(), commit: j.commit.clone() };
+    let j2 = j.on(&w2);
     let ans = served_with(&w2, &j2, &CREATE, SPEC);
     assert_eq!((ans.code, ans.stdout.as_str()), (0, "sp-new\n"), "{ans:?}");
     assert_eq!(slow.load(std::sync::atomic::Ordering::SeqCst), 0, "the slow checker was not called");
@@ -269,7 +273,7 @@ fn a_met_verdict_is_not_used_once_the_landing_ref_moves() {
     *j.commit.lock().unwrap() = "deadbeef00000000".into();
     j.checking(counted(&calls, bead::filing::CheckRun { code: Some(1), stdout: "not met deploy: .spira/deploy.toml does not exist\n".into(), stderr: String::new() }));
     let w2 = World::new();
-    let j2 = Judged { filing: Filing(&w2, "sp-new"), check: std::sync::Mutex::new(j.check.lock().unwrap().clone()), verdicts: j.verdicts.clone(), commit: j.commit.clone() };
+    let j2 = j.on(&w2);
     let ans = served_with(&w2, &j2, &CREATE, SPEC);
     assert_eq!(ans.code, bead::guard::REFUSED, "{ans:?}");
     assert!(ans.stderr.contains("not met deploy: .spira/deploy.toml does not exist"), "{ans:?}");

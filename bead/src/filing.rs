@@ -285,6 +285,11 @@ impl Contract {
         Contract::installed(home_repo, Invocation { cached_shell: true, bound: deadline })
     }
 
+    /// How long a request waits on a check, when verdicts are remembered.
+    pub fn remembers_for(&self) -> Option<Duration> {
+        self.memory.as_ref().map(|m| m.wait)
+    }
+
     /// Judges a filing on the last verdict recorded for its repo at `state`, and runs the check
     /// at most once per state, on a thread that outlives a request waiting `wait` for it.
     pub fn remembering(self, verdicts: Arc<Verdicts>, wait: Duration, state: impl Fn(&str) -> Option<ContractState> + Send + Sync + 'static) -> Contract {
@@ -854,6 +859,24 @@ mod tests {
         assert_eq!(load().personas.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["smith"]);
         std::fs::write(runes.join("smith.rune"), "RUNE_LABELS=\"role:smith,lane:x\"\n").unwrap();
         assert_eq!(load().personas[0].labels, ["role:smith", "lane:x"]);
+    }
+
+    #[test_id(tludhaf)]
+    #[test]
+    fn a_still_running_check_is_cannot_tell_unless_the_contract_override_is_set() {
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let held = std::sync::Mutex::new(held);
+        let contract = Contract::new("home", move |_| {
+            held.lock().unwrap().recv().ok();
+            Ok(CheckRun { code: Some(0), ..Default::default() })
+        })
+        .remembering(Default::default(), Duration::from_millis(10), |_| Some(ContractState { commit: "abc123".into(), registration: "r".into() }));
+        let refusal = contract_guard("deck", &[], &contract, &|_| None).expect_err("admitted");
+        assert_eq!(refusal.code, STILL_RUNNING);
+        assert!(refusal.text.contains("the contract check for deck at abc123 is still running"), "{}", refusal.text);
+        let admitted = contract_guard("deck", &[], &contract, &|k| (k == CONTRACT_OVERRIDE_ENV).then(|| "urgent".to_string())).unwrap().expect("a recorded line");
+        assert!(admitted.starts_with("Contract considered: urgent"), "{admitted}");
+        release.send(()).unwrap();
     }
 
     fn persona(name: &str, labels: &[&str], spec: bool) -> Persona {

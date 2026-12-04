@@ -147,14 +147,14 @@ impl Content for LiveContent {
     }
 }
 
-/// How long a door check that outlasts its request keeps running before it is killed.
-const DOOR_CHECK_BOUND: std::time::Duration = std::time::Duration::from_secs(60);
+/// A door check that outlasts its request runs this many request deadlines before it is killed.
+const DOOR_CHECK_BOUND_DEADLINES: u32 = 12;
 
 /// The landing-contract check a filing through the door is judged by: the last verdict at the
-/// repo's current state, else a check that a request waits on for one guard step.
+/// repo's current state, else a check that a request waits on for half a guard step.
 fn door_contract(home_repo: String, deadlines: &crate::serve::Deadlines) -> bead::filing::Contract {
     static VERDICTS: std::sync::OnceLock<std::sync::Arc<bead::verdicts::Verdicts>> = std::sync::OnceLock::new();
-    bead::filing::Contract::door(home_repo, DOOR_CHECK_BOUND).remembering(VERDICTS.get_or_init(Default::default).clone(), step_deadline(deadlines.default), bead::filing::door_state)
+    bead::filing::Contract::door(home_repo, deadlines.default * DOOR_CHECK_BOUND_DEADLINES).remembering(VERDICTS.get_or_init(Default::default).clone(), step_deadline(deadlines.default) / 2, bead::filing::door_state)
 }
 
 /// Everything a composed verb reaches: the primitives, bd's bead half, the content store, the
@@ -412,13 +412,14 @@ pub fn client_request(argv: &[String], stdin: &mut dyn FnMut() -> Result<String,
 mod tests {
     use std::time::Duration;
 
-    #[test_id(tu686sd)]
+    #[test_id(tg8cinw)]
     #[test]
-    fn the_doors_contract_check_realises_nothing_and_is_bounded_at_the_pinned_request_deadline() {
+    fn the_doors_contract_check_realises_nothing_runs_past_its_request_and_is_waited_on_for_half_a_step() {
         let pinned = crate::serve::Deadlines { default: std::time::Duration::from_millis(750) };
         let contract = super::door_contract("home".into(), &pinned);
         assert_eq!(contract.home_repo, "home");
-        assert_eq!(contract.invocation, Some(bead::filing::Invocation { cached_shell: true, bound: pinned.default }));
+        assert_eq!(contract.invocation, Some(bead::filing::Invocation { cached_shell: true, bound: pinned.default * DOOR_CHECK_BOUND_DEADLINES }));
+        assert_eq!(contract.remembers_for(), Some(step_deadline(pinned.default) / 2));
     }
 
     use super::*;

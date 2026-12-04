@@ -31,7 +31,7 @@ struct Slot {
     finished: Condvar,
 }
 
-type Key = (String, ContractState);
+type Key = (String, Option<ContractState>);
 
 #[derive(Default)]
 pub struct Verdicts {
@@ -49,16 +49,14 @@ impl Verdicts {
     /// recorded or running. Waits at most `wait`: a check that outlasts it is left running to its
     /// own bound and records its verdict for the next ask.
     pub fn ask(self: &Arc<Self>, repo: &str, state: Option<&ContractState>, wait: Duration, check: impl FnOnce() -> Settled + Send + 'static) -> Asked {
-        let key = state.map(|s| (repo.to_string(), s.clone()));
-        let (slot, starts) = match &key {
-            Some(key) => self.slot_for(key),
-            None => (Arc::new(Slot::default()), true),
-        };
+        let key = (repo.to_string(), state.cloned());
+        let (slot, starts) = self.slot_for(&key);
         if starts {
             let (slot, verdicts, key) = (slot.clone(), self.clone(), key.clone());
+            let remember = state.is_some();
             std::thread::spawn(move || {
                 let settled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(check)).unwrap_or_else(|_| Err("the contract check panicked".to_string()));
-                if let (Some(key), false) = (key, is_verdict(&settled)) {
+                if !(remember && is_verdict(&settled)) {
                     let mut slots = verdicts.slots.lock().unwrap_or_else(|e| e.into_inner());
                     if slots.get(&key).is_some_and(|s| Arc::ptr_eq(s, &slot)) {
                         slots.remove(&key);
@@ -83,7 +81,9 @@ impl Verdicts {
         if let Some(slot) = slots.get(key) {
             return (slot.clone(), false);
         }
-        slots.retain(|(repo, _), _| *repo != key.0);
+        if key.1.is_some() {
+            slots.retain(|(repo, state), _| *repo != key.0 || state.is_none());
+        }
         let slot = Arc::new(Slot::default());
         slots.insert(key.clone(), slot.clone());
         (slot, true)
@@ -94,6 +94,7 @@ impl Verdicts {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
 
     fn state(commit: &str) -> ContractState {
         ContractState { commit: commit.into(), registration: "r".into() }
@@ -111,6 +112,44 @@ mod tests {
                 Ok(CheckRun { code: Some(2), ..Default::default() })
             });
             assert!(matches!(asked, Asked::Settled(Ok(r)) if r.code == Some(2)));
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test_id(tm3q9ua)]
+    #[test]
+    fn concurrent_asks_for_one_state_share_one_check() {
+        let verdicts = Arc::new(Verdicts::default());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let held = Arc::new(Mutex::new(held));
+        let ask = |wait: Duration| {
+            let (calls, held) = (calls.clone(), held.clone());
+            verdicts.ask("deck", Some(&state("a")), wait, move || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                held.lock().unwrap().recv().ok();
+                Ok(CheckRun { code: Some(0), ..Default::default() })
+            })
+        };
+        assert!(matches!(ask(Duration::from_millis(20)), Asked::StillRunning));
+        assert!(matches!(ask(Duration::from_millis(20)), Asked::StillRunning));
+        release.send(()).unwrap();
+        assert!(matches!(ask(Duration::from_secs(5)), Asked::Settled(Ok(_))));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test_id(tn7r4we)]
+    #[test]
+    fn a_check_with_no_readable_state_is_shared_while_it_runs_and_not_remembered() {
+        let verdicts = Arc::new(Verdicts::default());
+        let calls = Arc::new(AtomicUsize::new(0));
+        for _ in 0..2 {
+            let calls = calls.clone();
+            let asked = verdicts.ask("deck", None, Duration::from_secs(5), move || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(CheckRun { code: Some(0), ..Default::default() })
+            });
+            assert!(matches!(asked, Asked::Settled(Ok(_))));
         }
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
