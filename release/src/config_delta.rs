@@ -827,7 +827,7 @@ mod retire_tests {
         let delta = Delta::parse(&fragment).unwrap();
         let live: Table = "[spira]\nruntime_intake_gh_secs = 900\n".parse().unwrap();
 
-        let (pre, _, _) = apply(&[live.clone()], &delta, &[], false).unwrap();
+        let (pre, _, _) = apply(std::slice::from_ref(&live), &delta, &[], false).unwrap();
         assert_eq!(get(&pre[0], "spira.runtime_intake_gh_secs"), Some(&Value::Integer(60)));
 
         let added = Delta::parse("[spira]\nruntime_intake_gh_secs = 60\n").unwrap();
