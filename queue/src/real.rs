@@ -2996,8 +2996,8 @@ mod tests {
         fs::write(wt.join(".cargo/config.toml"), "# changed\n").unwrap();
         let builds = fs::read_to_string(&log).unwrap().matches("build -q").count();
         let err = RealScripts { home }.build_release(&wt, "hand-3", "spira").expect_err("a failing clean fails");
-        assert!(err.contains("selective clean") && err.contains("emptied"), "{err}");
-        assert!(!slot.join(".unit-tests-built-manifest").exists(), "the untrusted directory is emptied");
+        assert!(err.contains("selective clean") && err.contains("state:clean-failed cause:workspace-clean error:no"), "{err}");
+        assert!(!slot.join(".unit-tests-built-manifest").exists(), "the workspace units are dropped");
         assert_eq!(fs::read_to_string(&log).unwrap().matches("build -q").count(), builds, "nothing is built after a failed clean");
     }
 
