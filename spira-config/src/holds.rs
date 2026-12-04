@@ -88,6 +88,11 @@ fn valid_id(id: &str) -> bool {
     !id.is_empty() && !id.starts_with('.') && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
+/// Who is acting: the agent the process runs as, else the login user, else `unknown`.
+pub fn actor() -> String {
+    crate::process::cfg("SPIRA_AGENT").ok().filter(|a| !a.is_empty()).or_else(|| std::env::var("USER").ok()).unwrap_or_else(|| "unknown".into())
+}
+
 impl Hold {
     pub fn overload(placed_by: &str, bead: &str, placed_at_ms: u64) -> Hold {
         Hold { id: format!("overload-{bead}-{placed_at_ms}"), placed_by: placed_by.into(), placed_at_ms, bead: bead.into(), release: Release::PressureClear }

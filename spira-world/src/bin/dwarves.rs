@@ -141,7 +141,7 @@ fn cmd_holds() -> i32 {
 fn cmd_lift(args: &[String]) -> i32 {
     let [id] = args else { die("usage: dwarves.sh lift <hold>   (an id from `dwarves.sh holds`)") };
     let run = spira_world::spira_run().unwrap_or_else(|e| die(&e.to_string()));
-    let by = env::var("SPIRA_AGENT").or_else(|_| env::var("USER")).unwrap_or_else(|_| "unknown".into());
+    let by = spira_config::holds::actor();
     let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
     match spira_config::holds::lift(&run, id, spira_config::holds::LiftedBy::Explicit { by }, now_ms) {
         Ok(l) => {

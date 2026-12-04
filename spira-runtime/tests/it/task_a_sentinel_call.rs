@@ -742,7 +742,7 @@ mod observe_store_calls {
             let h = spira_config::holds::Hold::overload("concierge", "sp-a", 1_000);
             spira_config::holds::place(&run, &h).unwrap();
             let (held, _) = rig.pass();
-            assert_eq!(held.holds, [h.clone()], "a new hold ends the answer a quiet pass kept");
+            assert_eq!(held.holds, std::slice::from_ref(&h), "a new hold ends the answer a quiet pass kept");
             assert!(matches!(held.band, Some(spira_config::holds::BandRead::Unreadable(_))), "{:?}", held.band);
             let clear = spira_config::holds::Band { cpu: 0.0, io: 0.0, cpu_over: false, io_over: false, at: 9 };
             std::fs::create_dir_all(spira_config::holds::band_path(&run).parent().unwrap()).unwrap();

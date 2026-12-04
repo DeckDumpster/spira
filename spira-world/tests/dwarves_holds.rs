@@ -53,7 +53,7 @@ fn holds_lists_each_standing_hold_and_lift_ends_one_by_explicit_act() {
 
     let (ok, said, _) = dwarves(d.path(), &run, &["lift", &a.id]);
     assert!(ok && said.contains("sp-a"), "{said}");
-    assert_eq!(holds::standing(&run).unwrap(), [b.clone()]);
+    assert_eq!(holds::standing(&run).unwrap(), std::slice::from_ref(&b));
     let lifted = holds::lifted(&run).unwrap();
     assert!(matches!(&lifted[..], [l] if l.hold == a && matches!(l.by, holds::LiftedBy::Explicit { .. })), "{lifted:?}");
 
