@@ -1024,6 +1024,38 @@
           "refId": "A"
         }
       ]
+    },
+    {
+      "id": 30,
+      "type": "timeseries",
+      "title": "Scheduler runs by task and cause",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_VM}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 113,
+        "w": 24,
+        "h": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "sum by (task, cause) (sum_over_time(spira_runtime_task_runs_total[$__interval])) / ($__interval_ms / 1000)",
+          "legendFormat": "{{task}} {{cause}}",
+          "refId": "A"
+        }
+      ]
     }
   ]
 }

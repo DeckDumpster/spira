@@ -53,6 +53,19 @@ fn tasks_document(s: &SchedulerStatus, names: &[&str]) -> serde_json::Value {
     serde_json::json!({ "schema": SCHEMA, "at": s.at, "passed_at": s.passed_at, "halted": s.halted, "held": s.held, "tasks": tasks })
 }
 
+/// What began each task's runs over the last `secs` seconds, and how much of that the record holds.
+fn firings_document(secs: u64, f: &runtime::firings::Firings) -> serde_json::Value {
+    let tasks: Vec<_> = f
+        .tasks
+        .iter()
+        .map(|(name, t)| {
+            let by_detail: Vec<_> = t.by_detail.iter().map(|((kind, detail), n)| serde_json::json!({ "kind": kind, "detail": detail, "runs": n })).collect();
+            serde_json::json!({ "name": name, "runs": t.total, "by_kind": t.by_kind, "by_detail": by_detail })
+        })
+        .collect();
+    serde_json::json!({ "schema": SCHEMA, "since_secs": secs, "held_secs": f.held_ms / 1000, "tasks": tasks })
+}
+
 pub struct Control {
     pub board: Arc<StatusBoard>,
     /// Journals one event; the host's submission channel.
@@ -82,6 +95,11 @@ impl Control {
                     doc["repin"] = r.document();
                 }
                 Ok(doc.to_string())
+            }
+            ["scheduler", "firings", secs] => {
+                let secs: u64 = secs.parse().map_err(|_| RuntimeError::refused(format!("{secs:?} is not a number of seconds")))?;
+                let f = self.board.firings(secs.saturating_mul(1000), self.clock.now_ms());
+                Ok(firings_document(secs, &f).to_string())
             }
             ["scheduler", "tasks", names @ ..] => {
                 let mut doc = self.board.with(|s| tasks_document(s, names)).ok_or_else(|| RuntimeError::new("cannot tell: no turn has run yet"))?;
@@ -119,7 +137,7 @@ impl Control {
             }
             ["scheduler", "halt", reason @ ..] => self.gate(SCHEDULER_HALTED, &reason.join(" ")),
             ["scheduler", "resume"] => self.gate(SCHEDULER_RESUMED, ""),
-            _ => Err(RuntimeError::refused(format!("unknown request {argv:?} (scheduler status|halt [reason]|resume|repin <key>|running <key>|bound|uncalled|state <task>|tasks <name>…)"))),
+            _ => Err(RuntimeError::refused(format!("unknown request {argv:?} (scheduler status|halt [reason]|resume|firings <secs>|repin <key>|running <key>|bound|uncalled|state <task>|tasks <name>…)"))),
         }
     }
 

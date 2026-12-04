@@ -248,6 +248,62 @@ pub fn raw(c: &dyn Control) -> (i32, String) {
     }
 }
 
+/// The window in seconds and whether to print JSON, from `scheduler-firings`'s named arguments: `--since SECS` (default 600, at least 1) and `--json`.
+pub fn firings_args(args: &[String]) -> Option<(u64, bool)> {
+    let (mut since, mut json, mut it) = (Some(600u64), false, args.iter());
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--json" => json = true,
+            "--since" => since = it.next().and_then(|v| v.parse().ok()).filter(|s| *s > 0),
+            _ => return None,
+        }
+    }
+    since.map(|s| (s, json))
+}
+
+/// `world scheduler-firings --since <secs>`: one line per task that ran, largest total first, then a total line; with `json` the scheduler's document as it sent it. Exit codes as [`report`]'s: [`RC_RUNNING`] answered, [`RC_UNANSWERED`] not.
+pub fn firings(c: &dyn Control, since_secs: u64, json: bool) -> (i32, Vec<String>) {
+    let unanswered = |e: String| (RC_UNANSWERED, vec![format!("spira: scheduler UNKNOWN — {e}")]);
+    let doc = match c.call(&["scheduler", "firings", &since_secs.to_string()]) {
+        Ok(d) => d,
+        Err(e) => return unanswered(e),
+    };
+    let v: serde_json::Value = match serde_json::from_str(&doc) {
+        Ok(v) => v,
+        Err(e) => return unanswered(format!("scheduler firings is not JSON: {e}")),
+    };
+    if json {
+        return (RC_RUNNING, vec![doc]);
+    }
+    let n = |v: &serde_json::Value, k: &str| v.get(k).and_then(serde_json::Value::as_u64).unwrap_or(0);
+    let (asked, held) = (n(&v, "since_secs"), n(&v, "held_secs"));
+    let mut lines = vec![if held < asked { format!("spira: scheduler runs over the last {asked}s — the record holds only the last {held}s") } else { format!("spira: scheduler runs over the last {asked}s") }];
+    let mut tasks: Vec<&serde_json::Value> = v.get("tasks").and_then(serde_json::Value::as_array).map(|t| t.iter().collect()).unwrap_or_default();
+    tasks.sort_by(|a, b| n(b, "runs").cmp(&n(a, "runs")).then_with(|| a["name"].as_str().cmp(&b["name"].as_str())));
+    let mut total = 0;
+    for t in &tasks {
+        total += n(t, "runs");
+        let details = t.get("by_detail").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
+        let causes: Vec<String> = t
+            .get("by_kind")
+            .and_then(serde_json::Value::as_object)
+            .map(|kinds| {
+                kinds
+                    .iter()
+                    .map(|(kind, runs)| {
+                        let of_kind: Vec<String> = details.iter().filter(|d| d["kind"] == kind.as_str() && !d["detail"].as_str().unwrap_or("").is_empty()).map(|d| format!("{} x{}", d["detail"].as_str().unwrap_or(""), n(d, "runs"))).collect();
+                        let shown = if of_kind.is_empty() { String::new() } else { format!(" ({})", of_kind.join(", ")) };
+                        format!("{kind} {}{shown}", runs.as_u64().unwrap_or(0))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        lines.push(format!("  {:<34} {:>5}  {}", t["name"].as_str().unwrap_or("?"), n(t, "runs"), causes.join("; ")));
+    }
+    lines.push(format!("  total {total} run(s) by {} task(s)", tasks.len()));
+    (RC_RUNNING, lines)
+}
+
 /// `world scheduler-state <task>`: the task's carried state body, with [`raw`]'s exit codes; the error line when the scheduler refuses or does not answer.
 pub fn state(c: &dyn Control, task: &str) -> (i32, String) {
     match c.call(&["scheduler", "state", task]) {
@@ -298,6 +354,60 @@ mod tests {
         let waiting = parse_status(&doc(r#"{"pending":{"SPIRA_MAX_DWARVES":{"held":"0","wanted":"4"}},"waits":"the batcher to finish the round it is driving"}"#)).unwrap();
         assert_eq!(headline(&waiting), "spira: scheduler RUNNING — 0 task(s); re-pin pending: SPIRA_MAX_DWARVES 0 -> 4 (waiting for the batcher to finish the round it is driving)");
         assert!(parse_status(r#"{"at":1,"halted":false}"#).unwrap().repin.is_empty(), "an older scheduler's document has no repin section");
+    }
+
+    const FIRINGS: &str = r#"{"schema":1,"since_secs":600,"held_secs":600,"tasks":[
+        {"name":"quiet.task","runs":2,"by_kind":{"period":2},"by_detail":[{"kind":"period","detail":"quiet.task","runs":2}]},
+        {"name":"busy.task","runs":5,"by_kind":{"boot":1,"store":4},"by_detail":[{"kind":"boot","detail":"busy.task","runs":1},{"kind":"store","detail":"bead/1","runs":3},{"kind":"store","detail":"bead/2","runs":1}]}]}"#;
+
+    fn serve(reply: &'static str, dir: &testkit::TempDir) -> std::path::PathBuf {
+        let path = dir.path().join("control.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        std::thread::spawn(move || runtime::socket::answer(&listener, &|argv| if argv == ["scheduler", "firings", "600"] { Ok(reply.to_string()) } else { Err(runtime::RuntimeError::refused(format!("unexpected {argv:?}"))) }));
+        path
+    }
+
+    #[test_id(tfw6n3d)]
+    #[test]
+    fn firings_prints_one_line_per_task_largest_first_then_a_total_and_exits_0() {
+        let dir = testkit::TempDir::new("world-firings");
+        let path = serve(FIRINGS, &dir);
+        let (rc, lines) = firings(&Socket(&path), 600, false);
+        assert_eq!(rc, RC_RUNNING);
+        assert_eq!(
+            lines,
+            vec![
+                "spira: scheduler runs over the last 600s".to_string(),
+                format!("  {:<34} {:>5}  boot 1 (busy.task x1); store 4 (bead/1 x3, bead/2 x1)", "busy.task", 5),
+                format!("  {:<34} {:>5}  period 2 (quiet.task x2)", "quiet.task", 2),
+                "  total 7 run(s) by 2 task(s)".to_string(),
+            ]
+        );
+        assert_eq!(firings(&Socket(&path), 600, true), (RC_RUNNING, vec![FIRINGS.to_string()]));
+    }
+
+    #[test_id(t8hq2vk)]
+    #[test]
+    fn firings_says_when_the_record_holds_less_than_asked_and_exits_1_with_no_socket_answering() {
+        let dir = testkit::TempDir::new("world-firings-short");
+        let path = serve(r#"{"schema":1,"since_secs":600,"held_secs":42,"tasks":[]}"#, &dir);
+        let (rc, lines) = firings(&Socket(&path), 600, false);
+        assert_eq!((rc, lines[0].as_str()), (RC_RUNNING, "spira: scheduler runs over the last 600s — the record holds only the last 42s"));
+        let none = dir.path().join("nobody.sock");
+        let (rc, lines) = firings(&Socket(&none), 600, false);
+        assert_eq!(rc, RC_UNANSWERED);
+        assert!(lines[0].starts_with("spira: scheduler UNKNOWN"), "{lines:?}");
+    }
+
+    #[test_id(tq3y7ns)]
+    #[test]
+    fn firings_arguments_default_to_ten_minutes_and_refuse_what_is_not_named() {
+        let args = |a: &[&str]| firings_args(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(args(&[]), Some((600, false)));
+        assert_eq!(args(&["--since", "90", "--json"]), Some((90, true)));
+        for bad in [&["90"][..], &["--since"], &["--since", "soon"], &["--since", "0"], &["--window", "5"]] {
+            assert_eq!(args(bad), None, "{bad:?}");
+        }
     }
 
     struct Fake {
