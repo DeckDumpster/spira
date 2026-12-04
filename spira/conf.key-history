@@ -862,3 +862,5 @@ gate_poll
 gate_tick
 build_cpu_weight
 batcher_mend_deadline_secs
+restart_downtime_bound_s
+restart_downtime_unit_bounds_s

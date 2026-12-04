@@ -264,7 +264,7 @@ impl Systemctl for FakeSystemctl {
         Ok(())
     }
     fn state(&self, unit: &str) -> Result<UnitState, String> {
-        let released = self.held_until.borrow().get(unit).is_some_and(|t| std::time::Instant::now() >= *t);
+        let released = self.held_until.borrow().get(unit).is_some_and(|t| std::time::Instant::now() >= *t); // clock-safe: models a unit whose start takes wall time; the activation's sleeping poll loop really waits it out
         if released {
             self.held_until.borrow_mut().remove(unit);
             self.states.borrow_mut().entry(unit.into()).or_default().active = "active".into();
