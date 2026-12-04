@@ -453,10 +453,10 @@ mod tests {
     #[test_id(tpd3au9)]
     #[test]
     fn the_user_bus_reaches_the_session_when_the_dwarf_has_it() {
-        let b = base(&[("XDG_RUNTIME_DIR", "/run/user/1000"), ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus")]);
+        let b = base(&[("XDG_RUNTIME_DIR", "run/user"), ("DBUS_SESSION_BUS_ADDRESS", "unix:path=run/user/bus")]);
         let e = restricted_env("sp-x", &b, "rel/bin");
-        assert_eq!(e.get("XDG_RUNTIME_DIR").map(String::as_str), Some("/run/user/1000"));
-        assert_eq!(e.get("DBUS_SESSION_BUS_ADDRESS").map(String::as_str), Some("unix:path=/run/user/1000/bus"));
+        assert_eq!(e.get("XDG_RUNTIME_DIR").map(String::as_str), Some("run/user"));
+        assert_eq!(e.get("DBUS_SESSION_BUS_ADDRESS").map(String::as_str), Some("unix:path=run/user/bus"));
         let empty = base(&[("XDG_RUNTIME_DIR", ""), ("DBUS_SESSION_BUS_ADDRESS", "")]);
         for env in [restricted_env("sp-x", &empty, "rel/bin"), restricted_env("sp-x", &BTreeMap::new(), "rel/bin")] {
             assert!(!env.contains_key("XDG_RUNTIME_DIR") && !env.contains_key("DBUS_SESSION_BUS_ADDRESS"));
