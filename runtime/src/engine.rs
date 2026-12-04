@@ -1439,6 +1439,16 @@ impl Engine {
         }
     }
 
+    /// A `unit.ran` reaches a task that declared its unit, or one that landed on the task's own stream; any other unit's end is not that task's cause.
+    fn hears_unit_ran(&self, name: &str, ev: &Event) -> bool {
+        if ev.kind.tag != crate::units::UNIT_RAN {
+            return true;
+        }
+        let Some(t) = self.ticking.get(name).filter(|_| self.sweep.is_some()) else { return true };
+        let Some(ran) = crate::units::UnitRan::from_event_kind(&ev.kind) else { return true };
+        t.stream.as_ref().is_none_or(|own| *own == ev.stream) || t.wake.units.iter().any(|u| crate::units::glob_match(u, &ran.handle.name))
+    }
+
     /// A `unit.ran` arms the tick of each task that declared a unit pattern its unit matches (`*` is any unit).
     fn wake_on_unit(&mut self, ev: &Event) {
         if self.sweep.is_none() {
@@ -1641,6 +1651,9 @@ impl Engine {
                 continue;
             }
             if requester.as_deref().is_some_and(|r| r != name) && !handler.watches_foreign_outcomes() {
+                continue;
+            }
+            if !self.hears_unit_ran(name, ev) {
                 continue;
             }
             let stalls = if self.suspects.is_empty() { 0 } else { self.suspects.get(&(ev.id.clone(), name.to_string())).copied().unwrap_or(0) };
@@ -2880,6 +2893,34 @@ mod tests {
         e.submit("u/2", "units", ran("z.service")).unwrap();
         e.run_until_idle().unwrap();
         assert_eq!((runs(&e, "a"), runs(&e, "b")), (2, 1), "a unit no row declared wakes none");
+    }
+
+    #[test_id(tn3mob9)]
+    #[test]
+    fn a_unit_ran_starts_a_run_only_in_a_task_that_declared_the_unit_or_owns_the_stream_it_landed_on() {
+        struct Both([EventKindTag; 2]);
+        impl Handler for Both {
+            fn interests(&self) -> &[EventKindTag] {
+                &self.0
+            }
+            fn handle(&self, _: &Ctx, _: &Projection, _: &Event) -> Vec<Command> {
+                vec![]
+            }
+        }
+        let (clock, changes) = quiet();
+        let wake = |units: &[&str]| crate::event::Wake { units: units.iter().map(|u| u.to_string()).collect(), ..Default::default() };
+        let reg = |name: &'static str, units: &[&str]| Registration::new(name, Both([name, crate::units::UNIT_RAN])).with_wake(wake(units));
+        let mut e = started(vec![reg("declares", &["x.service"]), reg("silent", &[]), reg("other", &["y.service"])], &clock, &changes);
+        let ran = |name: &str| crate::units::UnitRan { handle: crate::units::UnitHandle::named(name), exit: crate::units::Exit::Code(0), duration_ms: 1 }.event_kind();
+        let before: Vec<u64> = ["declares", "silent", "other"].iter().map(|t| runs(&e, t)).collect();
+        e.submit("u/1", "units", ran("x.service")).unwrap();
+        e.run_until_idle().unwrap();
+        let after: Vec<u64> = ["declares", "silent", "other"].iter().map(|t| runs(&e, t)).collect();
+        assert_eq!((after[0] - before[0], after[1] - before[1], after[2] - before[2]), (2, 0, 0), "only the row declaring the unit runs");
+        e.submit("u/2", "units", ran("z.service")).unwrap();
+        e.run_until_idle().unwrap();
+        let last: Vec<u64> = ["declares", "silent", "other"].iter().map(|t| runs(&e, t)).collect();
+        assert_eq!(last, after, "a unit no row declared starts no run");
     }
 
     #[test_id(tcrzy87)]
