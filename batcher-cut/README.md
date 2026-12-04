@@ -88,11 +88,11 @@ The round's own record belongs to `queue` and the lifecycle store.
    and no idle wait. An empty pool ends the cut with "no trigger". A forge repository with an open batch
    pull request waits for it; the open pull request is the only back pressure.
 8. `cut_new_round` fetches the base, resets the round worktree and merges the members in order. A member
-   that conflicts with the base is handed to `rebase-stale` when the base has moved since the member was
-   certified. A base conflict the rebase cannot be retried for is counted, and at the second round in a row
-   at the same tip the member is withdrawn with the conflicting files named. A member that conflicts only
-   with a sibling is set aside and stays in the pool. A round with the same members and tips as a round
-   already known red is not cut again.
+   that conflicts with the base or with an earlier member is resolved against that side by the shared
+   resolver (`rebase_stale::merge_into`) and merged at its resolution, which later rebuilds of the round
+   tree merge too. A member whose conflict no rule resolves is sent to REWORK uncharged (`no-rebase`, hunks
+   quoted on the bead). A round with the same members and tips as a round already known red is not cut
+   again.
 9. `queue round open` opens the round on the merged tree.
 
 ### The pool

@@ -298,38 +298,28 @@ fn combine_orders_express_first_then_rank_then_arrival() {
     assert!(combined.set_aside.is_empty());
 }
 
-#[test_id(tk4647i)]
+#[test_id(tbw94dw)]
 #[test]
-fn a_conflicting_member_is_set_aside_never_merged() {
-    let pool = vec![m("sp-a", 1, false, 0), m("sp-b", 1, false, 0)];
+fn a_resolved_conflict_is_merged_at_its_resolution_and_only_an_unresolved_one_is_set_aside() {
+    let resolved_tip = Member { tip: "resolution".into(), ..m("sp-b", 1, false, 0) };
+    let pool = vec![m("sp-a", 1, false, 0), resolved_tip, m("sp-c", 1, false, 0)];
     let mut merges = BTreeMap::new();
     merges.insert("sp-a".to_string(), MergeResult::Ok);
-    merges.insert("sp-b".to_string(), MergeResult::Conflict);
-    let deleted = BTreeMap::new();
-    let sequenced = BTreeMap::new();
+    merges.insert("sp-b".to_string(), MergeResult::Ok);
+    merges.insert("sp-c".to_string(), MergeResult::Conflict);
     let combined = combine(&CombineInput {
         pool: &pool,
         merges: &merges,
-        deleted_suites: &deleted,
-        sequenced: &sequenced,
+        deleted_suites: &BTreeMap::new(),
+        sequenced: &BTreeMap::new(),
         siblings: &BTreeMap::new(),
     });
-    assert_eq!(
-        combined
-            .merged
-            .iter()
-            .map(|m| m.id.as_str())
-            .collect::<Vec<_>>(),
-        vec!["sp-a"]
-    );
+    let merged: Vec<(&str, &str)> = combined.merged.iter().map(|m| (m.id.as_str(), m.tip.as_str())).collect();
+    assert_eq!(merged.iter().find(|(id, _)| *id == "sp-b").map(|(_, t)| *t), Some("resolution"));
+    assert_eq!(merged.len(), 2);
     assert_eq!(
         combined.set_aside,
-        vec![SetAside {
-            id: "sp-b".into(),
-            reason: SetAsideReason::Conflict {
-                deleted_suites: vec![]
-            }
-        }]
+        vec![SetAside { id: "sp-c".into(), reason: SetAsideReason::Conflict { deleted_suites: vec![] } }]
     );
 }
 
@@ -1440,18 +1430,21 @@ fn base_fix_lane_leaves_a_pool_without_a_fix_untouched() {
     assert_eq!(base_fix_lane(pool.clone()), pool);
 }
 
-#[test_id(t52bzxh)]
+#[test_id(t1pczix)]
 #[test]
-fn a_sibling_loser_names_the_p0_it_lost_to_not_the_base() {
+fn an_unresolved_sibling_loser_names_the_p0_it_lost_to_and_a_resolved_one_is_merged() {
     let mut p0 = m("sp-p0", 0, false, 200);
     p0.certified_at = 200;
     let mut p2 = m("sp-p2", 2, false, 0);
     p2.certified_at = 100;
-    let sorted = topo_order(&[p2.clone(), p0.clone()]);
+    let mut p3 = m("sp-p3", 3, false, 0);
+    p3.certified_at = 100;
+    let sorted = topo_order(&[p3.clone(), p2.clone(), p0.clone()]);
     assert_eq!(sorted[0].id, "sp-p0");
     let mut merges = BTreeMap::new();
     merges.insert("sp-p0".to_string(), MergeResult::Ok);
     merges.insert("sp-p2".to_string(), MergeResult::Conflict);
+    merges.insert("sp-p3".to_string(), MergeResult::Ok);
     let mut siblings = BTreeMap::new();
     siblings.insert(
         "sp-p2".to_string(),
@@ -1465,12 +1458,8 @@ fn a_sibling_loser_names_the_p0_it_lost_to_not_the_base() {
         siblings: &siblings,
     });
     assert_eq!(
-        combined
-            .merged
-            .iter()
-            .map(|m| m.id.as_str())
-            .collect::<Vec<_>>(),
-        vec!["sp-p0"]
+        combined.merged.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+        vec!["sp-p0", "sp-p3"]
     );
     let text = evicted_event(&combined.set_aside[0]).text;
     assert!(

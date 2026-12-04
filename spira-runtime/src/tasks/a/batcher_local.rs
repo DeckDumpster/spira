@@ -157,6 +157,16 @@ const POOL_READ_REFUSALS: [&str; 3] = ["held", "state", "no-row"];
 pub const EJECT: &str = "batcher.local.eject";
 pub const EJECT_GATE_RED: &str = "batcher.local.eject_red";
 pub const WITHDRAW: &str = "batcher.local.withdraw";
+/// Consecutive cuts in which a member conflicts with the round before it is withdrawn.
+pub const CONFLICT_EJECT_ROUNDS: u32 = 2;
+
+fn conflict_streak(prev: Option<(&str, u32)>, tip: &str) -> u32 {
+    match prev {
+        Some((t, n)) if t == tip => n + 1,
+        _ => 1,
+    }
+}
+
 pub const REBASE_STALE: &str = "batcher.local.rebase_stale";
 pub const CERTIFY: &str = "batcher.local.certify";
 pub const LC_CERTIFY: &str = "batcher.local.lc_certify";
@@ -2910,8 +2920,8 @@ impl Machine<'_> {
         }
         for (id, tip) in &a.conflicts {
             let prev = self.rc.conflict_streaks.get(id).map(|(t, n)| (t.as_str(), *n));
-            let streak = core::conflict_streak(prev, tip);
-            if streak >= core::CONFLICT_EJECT_ROUNDS {
+            let streak = conflict_streak(prev, tip);
+            if streak >= CONFLICT_EJECT_ROUNDS {
                 self.rc.conflict_streaks.remove(id);
                 let version = leg.versions.get(id).copied().unwrap_or_default();
                 self.acts.push(Leg { bead: id.clone(), head: tip.clone(), key: format!("{id}:{version}"), why: format!("conflicted with the round {streak} cuts running"), versions: [(id.clone(), version)].into(), ..Leg::on(self.repo) }.act(WITHDRAW));
