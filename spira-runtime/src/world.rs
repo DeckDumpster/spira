@@ -786,7 +786,7 @@ impl World {
             return serde_json::to_string(&snap).map_err(|e| e.to_string());
         }
         let client = spira_store::lc_call::LcClient::socket(&self.lc_socket);
-        let states: BTreeMap<String, String> = match store_view::rows_by_ids(&client, &ids) {
+        let states: BTreeMap<String, String> = match spira_store::lc_state::list_bare_ids_on(&client, &ids) {
             Ok(rows) => rows.into_iter().map(|r| (r.bead_id, r.state)).collect(),
             Err(_) => {
                 snap.unreadable = ids;

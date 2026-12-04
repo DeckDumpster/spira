@@ -80,7 +80,7 @@ fn skuld_drafts_later_pass_counts_a_done_skuld_requests_unfiled_drafts_and_names
     let _env = testkit::env(&[("SPIRA_TOML", toml.to_str())]);
     let label: &'static str = Box::leak(spira_config::process::cfg("SPIRA_SKULD_LABEL").unwrap().into_boxed_str());
     LABEL.set(label).ok();
-    let (_serve_dir, path, _sent) = serve(|argv| {
+    let (_serve_dir, path, sent) = serve(|argv| {
         let label = LABEL.get().copied().unwrap();
         let row = |id: &str, state: &str| serde_json::json!({ "bead_id": id, "state": state });
         match argv[0].as_str() {
@@ -101,6 +101,28 @@ fn skuld_drafts_later_pass_counts_a_done_skuld_requests_unfiled_drafts_and_names
     assert_eq!((req.id.as_str(), req.title.as_str(), req.priority, req.drafts, req.unfiled), ("sp-req", "A request", 1, 2, 2));
     assert_eq!(out.unreadable, ["sp-bad"]);
     assert_eq!(out.through, Some(12));
+    let sent = sent.lock().unwrap();
+    let lists: Vec<&String> = sent.iter().filter(|r| r.starts_with("list")).collect();
+    assert!(!lists.is_empty(), "{sent:?}");
+    assert!(lists.iter().all(|r| r.contains("--bare") && r.contains("--ids")), "{lists:?}");
+}
+
+#[test_id(tkdqubk)]
+#[test]
+fn skuld_drafts_later_pass_names_every_candidate_unreadable_when_the_lifecycle_list_fails() {
+    use spira_runtime::watchers::skuld_drafts::{Asked, Snapshot};
+    let dir = testkit::TempDir::new("skuld-drafts-list-fails");
+    let toml = spira_config::process::fixture_toml(&dir, &[("SPIRA_LC_STORE_PATH", "fixture/control.db"), ("SPIRA_SKULD_LABEL", "skuld-lane")]);
+    let _env = testkit::env(&[("SPIRA_TOML", toml.to_str())]);
+    let (_serve_dir, path, _sent) = serve(|argv| match argv[0].as_str() {
+        "event-seq" => Some(serde_json::json!({ "seq": 12, "keys": ["sp-b", "sp-a"] }).to_string()),
+        _ => None,
+    });
+    let world = World { lc_socket: path, ..World::default() };
+    let asked = serde_json::to_string(&Asked { through: Some(5), ..Asked::default() }).unwrap();
+    let out: Snapshot = serde_json::from_str(&world.skuld_drafts_snapshot(&asked).unwrap()).unwrap();
+    assert!(out.requests.is_empty(), "{out:?}");
+    assert_eq!(out.unreadable, ["sp-a", "sp-b"]);
 }
 
 #[test_id(tjj56xr)]
