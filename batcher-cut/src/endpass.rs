@@ -131,6 +131,15 @@ pub fn wait<M: Menders>(m: &mut M, deadline_s: i64) -> Result<Vec<Failure>, Stri
         .collect())
 }
 
+/// Holds the round's first pass on its pass-0 merge rows: `None` when the cut left no member to
+/// a mender, else the settled outcomes once the last row settles or its deadline passes.
+pub fn settle_merges<M: Menders>(m: &mut M, deadline_s: i64) -> Result<Option<Vec<Failure>>, String> {
+    if m.rows()?.is_empty() {
+        return Ok(None);
+    }
+    wait(m, deadline_s).map(Some)
+}
+
 /// The RETURNED rows that name at least one member and decide their suite, each with the pass it
 /// was returned on: per suite the newest settled row, whatever its pass, decides; a row still
 /// WAITING or MENDING hides none.
@@ -306,6 +315,42 @@ mod tests {
         let out = wait(&mut f, 300).unwrap();
         assert!((40..=42).contains(&f.slept), "slept {}", f.slept);
         assert_eq!(out[0].outcome, Outcome::Environment);
+    }
+
+    fn merge_row(id: &str, state: &str, deadline: Option<i64>) -> Row {
+        Row { pass: 0, ..row(&batcher::mender::merge_suite(id), state, deadline) }
+    }
+
+    #[test_id(ty6muwp)]
+    #[test]
+    fn pass_one_does_not_start_while_a_merge_row_is_open_and_starts_as_soon_as_the_last_settles() {
+        let mut f = fake(vec![
+            (0, vec![merge_row("sp-a", "MENDING", Some(1900)), merge_row("sp-b", "WAITING", None)]),
+            (1030, vec![merge_row("sp-a", "MENDED", Some(1900)), merge_row("sp-b", "WAITING", None)]),
+            (1070, vec![merge_row("sp-a", "MENDED", Some(1900)), merge_row("sp-b", "RETURNED", Some(1900))]),
+        ]);
+        let out = settle_merges(&mut f, 900).unwrap().expect("a row is held on");
+        assert!((70..=72).contains(&f.slept), "held {}s: the last row settled at 70s, not at its deadline", f.slept);
+        assert_eq!(f.swept, 0);
+        assert_eq!(out.iter().map(|x| (x.suite.as_str(), x.outcome)).collect::<Vec<_>>(), [("merge:sp-a", Outcome::Mended), ("merge:sp-b", Outcome::Returned)]);
+    }
+
+    #[test_id(tjyxrbs)]
+    #[test]
+    fn a_round_with_no_merge_row_is_not_held() {
+        let mut f = fake(vec![(0, vec![])]);
+        assert_eq!(settle_merges(&mut f, 900).unwrap(), None);
+        assert_eq!((f.slept, f.swept), (0, 0));
+    }
+
+    #[test_id(tn5flke)]
+    #[test]
+    fn a_merge_row_still_open_at_the_deadline_is_settled_unsure_and_the_hold_ends() {
+        let mut f = fake(vec![(0, vec![merge_row("sp-a", "WAITING", None)])]);
+        f.stuck = true;
+        let out = settle_merges(&mut f, 300).unwrap().unwrap();
+        assert!(f.t <= 1300, "held until {}", f.t);
+        assert_eq!(out[0].outcome, Outcome::Unsure);
     }
 
     #[test_id(t9n2tjf)]
