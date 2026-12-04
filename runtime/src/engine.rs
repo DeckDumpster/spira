@@ -2630,7 +2630,7 @@ mod tests {
     }
 
     fn changed_after(e: &mut Engine, id: &str, rev: u64, after: Option<u64>, keys: &[&str], reload: bool) {
-        let c = StoreChanged { rev, keys: keys.iter().map(|k| k.to_string()).collect(), reload, after };
+        let c = StoreChanged { rev, keys: keys.iter().map(|k| k.to_string()).collect(), reload, after, ..Default::default() };
         e.submit(id, STORE_STREAM, c.kind()).unwrap();
     }
 
@@ -2867,7 +2867,7 @@ mod tests {
     }
 
     fn file_changed(e: &mut Engine, seq: u64, paths: &[&str], overflow: bool) {
-        let c = FileChanged { seq, paths: paths.iter().map(|p| p.to_string()).collect(), overflow };
+        let c = FileChanged { seq, paths: paths.iter().map(|p| p.to_string()).collect(), overflow, ..Default::default() };
         e.submit(&format!("file/{seq}"), FILE_STREAM, c.kind()).unwrap();
     }
 

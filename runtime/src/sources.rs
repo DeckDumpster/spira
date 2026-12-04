@@ -405,7 +405,7 @@ mod tests {
     #[test_id(tmtca9q)]
     #[test]
     fn the_scripted_file_source_submits_each_change_at_its_time_under_the_reserved_stream() {
-        let mut s = scripted_file_changes(Arc::new(crate::ports::VirtualClock::new(0)), vec![(5, FileChanged { seq: 1, paths: vec!["d/x".into()], overflow: false })]);
+        let mut s = scripted_file_changes(Arc::new(crate::ports::VirtualClock::new(0)), vec![(5, FileChanged { seq: 1, paths: vec!["d/x".into()], overflow: false, ..Default::default() })]);
         assert_eq!(s.name(), "file.changed");
         let scripted = s.scripted().unwrap();
         assert!(scripted.take_due(4).is_empty());

@@ -99,8 +99,8 @@ async fn observe(polled: &Polled, table: &ChangeTable, tx: &mpsc::Sender<Submit>
             table.settle(*rev);
             return true;
         }
-        Polled::Applied { through, keys } => (*through, Body { rev: *through, keys: keys.clone(), reload: false, after: *announced }),
-        Polled::Reloaded { rev } => (*rev, Body { rev: *rev, keys: Vec::new(), reload: true, after: *announced }),
+        Polled::Applied { through, keys } => (*through, Body { rev: *through, keys: keys.clone(), reload: false, after: *announced, unmoved: vec![] }),
+        Polled::Reloaded { rev } => (*rev, Body { rev: *rev, keys: Vec::new(), reload: true, after: *announced, unmoved: vec![] }),
     };
     table.set(rev);
     *announced = Some(rev);
@@ -250,8 +250,8 @@ mod tests {
         let second = rx.recv().await.unwrap();
         server.reached_hold.recv().await.unwrap();
         assert_eq!((first.stream.as_str(), second.stream.as_str()), (STORE_STREAM, STORE_STREAM));
-        assert_eq!(Body::parse(&first.kind.body), Some(Body { rev: 9, keys: vec!["lifecycle/sp-a".into(), "readiness/sp-a".into()], reload: false, after: None }));
-        assert_eq!(Body::parse(&second.kind.body), Some(Body { rev: 12, keys: vec![], reload: true, after: Some(9) }));
+        assert_eq!(Body::parse(&first.kind.body), Some(Body { rev: 9, keys: vec!["lifecycle/sp-a".into(), "readiness/sp-a".into()], reload: false, after: None, unmoved: vec![] }));
+        assert_eq!(Body::parse(&second.kind.body), Some(Body { rev: 12, keys: vec![], reload: true, after: Some(9), unmoved: vec![] }));
         assert!(rx.try_recv().is_err(), "a quiet answer submits nothing");
         assert_eq!(table.rev(), Some(12), "a quiet answer moves a table that holds a revision no further: any write anywhere moves the store's head");
     }
@@ -334,7 +334,7 @@ mod tests {
         let source = Box::new(StoreChanged { views, table: Arc::new(ChangeTable::default()), socket: server.path.clone() });
         tokio::spawn(source.run(tx));
         let event = rx.recv().await.unwrap();
-        assert_eq!(Body::parse(&event.kind.body), Some(Body { rev: 9, keys: vec!["lifecycle/sp-a".into()], reload: false, after: None }));
+        assert_eq!(Body::parse(&event.kind.body), Some(Body { rev: 9, keys: vec!["lifecycle/sp-a".into()], reload: false, after: None, unmoved: vec![] }));
         server.reached_hold.recv().await.unwrap();
         assert_eq!(resumed.load(Ordering::SeqCst), 1, "the watch after the cut one is the same watch");
     }

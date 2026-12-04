@@ -80,7 +80,7 @@ fn batch(changes: Changes, declared: &FileIndex, seq: u64) -> Option<FileChanged
             }
         }
     }
-    (overflow || !paths.is_empty()).then(|| FileChanged { seq, paths: paths.into_iter().collect(), overflow })
+    (overflow || !paths.is_empty()).then(|| FileChanged { seq, paths: paths.into_iter().collect(), overflow, ..Default::default() })
 }
 
 /// Every declared path and each of its ancestors: the paths whose creation, removal or rename
@@ -163,7 +163,7 @@ async fn run_on(declared: &[PathBuf], watch: Box<dyn Watch>, tx: mpsc::Sender<Su
                 c.paths.dedup();
                 Some(c)
             }
-            None => (!arrived.is_empty()).then_some(FileChanged { seq, paths: arrived, overflow: false }),
+            None => (!arrived.is_empty()).then_some(FileChanged { seq, paths: arrived, overflow: false, ..Default::default() }),
         };
         placed = now;
         if let Some(change) = change {
@@ -190,7 +190,7 @@ mod tests {
         let declared = FileIndex::of([p("w/dir"), p("w/other/one.json")]);
         let changes = vec![(p("w/dir"), vec!["a".into(), "b".into()]), (p("w/other"), vec!["one.json".into(), "noise".into()])];
         let got = batch(changes, &declared, 4).unwrap();
-        assert_eq!(got, FileChanged { seq: 4, paths: vec!["w/dir/a".into(), "w/dir/b".into(), "w/other/one.json".into()], overflow: false });
+        assert_eq!(got, FileChanged { seq: 4, paths: vec!["w/dir/a".into(), "w/dir/b".into(), "w/other/one.json".into()], overflow: false, ..Default::default() });
         assert_eq!(batch(vec![(p("w/other"), vec!["noise".into()])], &declared, 5), None, "the matcher must be silent for an undeclared path");
     }
 

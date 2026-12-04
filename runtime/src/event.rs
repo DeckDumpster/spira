@@ -77,6 +77,12 @@ pub struct FileChanged {
     pub paths: Vec<String>,
     /// The watch lost events, so any watched path may have changed.
     pub overflow: bool,
+    /// Paths of `paths` rewritten with the content they already held: no task is woken for them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unchanged: Vec<String>,
+    /// Paths of `paths` that were only taken away (deleted or renamed out): a task that declared arrivals only is not woken for them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gone: Vec<String>,
 }
 
 thread_local! {
@@ -186,6 +192,9 @@ pub struct StoreChanged {
     /// The revision the source's previous announced answer ended at; `None` for the first, or when the sender does not say.
     #[serde(default)]
     pub after: Option<u64>,
+    /// Keys of `keys` rewritten with nothing any task decides from changed: the revision moved, no task is woken for them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unmoved: Vec<String>,
 }
 
 impl StoreChanged {

@@ -446,7 +446,7 @@ mod tests {
             for (n, file) in (row.files)(&s).iter().enumerate() {
                 let path = file.to_string_lossy().into_owned();
                 expect_one(&mut rig, format!("a change to {path}"), &|rig| {
-                    let c = FileChanged { seq: 1000 + n as u64, paths: vec![path.clone()], overflow: false };
+                    let c = FileChanged { seq: 1000 + n as u64, paths: vec![path.clone()], overflow: false, ..Default::default() };
                     rig.cause(&format!("f/{}/{n}", row.name), FILE_STREAM, c.kind());
                 });
             }

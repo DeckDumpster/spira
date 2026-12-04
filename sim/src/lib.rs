@@ -376,7 +376,7 @@ impl Sim {
             .collect();
         let Some(d) = self.wf.driver.as_mut() else { return };
         if !moved.is_empty() {
-            let change = runtime::event::FileChanged { seq: self.wf.file_seq, paths: moved, overflow: false };
+            let change = runtime::event::FileChanged { seq: self.wf.file_seq, paths: moved, overflow: false, ..Default::default() };
             self.wf.file_seq += 1;
             d.engine_mut().submit(&format!("sim/file/{}", change.seq), runtime::event::FILE_STREAM, change.kind()).expect("workflow journal");
         }
