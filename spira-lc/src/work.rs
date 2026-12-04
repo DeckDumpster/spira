@@ -2792,7 +2792,7 @@ fn landing_sha(reg: &spira_config::repos::Registry, repo: &str, root: &std::path
         Some(none) if none.is_empty() => head_branch(root).and_then(|b| sha(&b)),
         _ => None,
     });
-    fallback.ok_or_else(|| format!("{repo} has no landing ref"))
+    fallback.ok_or_else(|| format!("{repo} has no landing ref: it declares no base, and refs/remotes/origin/HEAD is not cached for a ref-file read"))
 }
 
 /// The checkout and landing commit in-flight rows read their branches against, or why there are none.

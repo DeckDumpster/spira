@@ -93,6 +93,9 @@ pub(crate) struct Odb {
 
 const DELTA_DEPTH: usize = 4096;
 
+/// Commits the walk to a merge base may read before the row says it is too far from the landing ref to tell.
+const WALK_LIMIT: usize = 5_000;
+
 impl Odb {
     pub(crate) fn open(repo: &Path) -> Result<Odb, String> {
         let (_, common) = spira_config::git_refs::git_dirs(repo).ok_or_else(|| format!("{} is not a git checkout this can read", repo.display()))?;
@@ -225,7 +228,7 @@ impl Odb {
 
     /// The first merge base of two commits, git's own walk: newest commit first, until every
     /// commit still queued is already known to be below a common ancestor.
-    fn merge_base(&self, a: &Sha, b: &Sha) -> Result<Option<Sha>, String> {
+    fn merge_base(&self, a: &Sha, b: &Sha, walk_limit: usize) -> Result<Option<Sha>, String> {
         const P1: u8 = 1;
         const P2: u8 = 2;
         const STALE: u8 = 4;
@@ -245,6 +248,9 @@ impl Odb {
         let mut found: Vec<Sha> = Vec::new();
         while queue.iter().any(|(_, _, s)| seen[s].0 & STALE == 0) {
             let Some((_, _, sha)) = queue.pop() else { break };
+            if seen.len() > walk_limit {
+                return Err(format!("more than {walk_limit} commits lie between it and the landing ref"));
+            }
             let (mut flags, parents) = {
                 let (f, c) = &seen[&sha];
                 (*f & (P1 | P2 | STALE), c.parents.clone())
@@ -336,7 +342,7 @@ impl Odb {
     /// `git diff --name-only --no-renames <land>...<tip>`: the paths `tip` changed since it left `land`.
     pub(crate) fn changed_since_fork(&self, land: &str, tip: &str) -> Result<Vec<String>, String> {
         let (land, tip) = (unhex(land)?, unhex(tip)?);
-        let base = self.merge_base(&land, &tip)?.ok_or("the branch shares no history with the landing ref")?;
+        let base = self.merge_base(&land, &tip, WALK_LIMIT)?.ok_or("the branch shares no history with the landing ref")?;
         let mut out = Vec::new();
         self.diff_trees(&self.commit(&base)?.tree, &self.commit(&tip)?.tree, "", &mut out)?;
         Ok(out)
@@ -552,5 +558,73 @@ mod tests {
         assert_eq!(apply_delta(base, &delta).unwrap(), b"world!!!");
         let past = [11u8, 4, 0x91, 8, 9];
         assert!(apply_delta(base, &past).unwrap_err().contains("past the base"));
+    }
+
+    #[test_id(tjjohc3)]
+    #[test]
+    fn a_branch_that_already_merged_the_landing_ref_is_measured_from_it() {
+        let r = Repo::new("gitobj-merged");
+        let (blob, t0) = (id(0xa1), r.tree(&id(0xc0), &[]));
+        let t1 = r.tree(&id(0xc1), &[("100644", "t.rs", &blob)]);
+        let x = r.commit(&id(0xd0), &t0, &[], 100);
+        let tip1 = r.commit(&id(0xd1), &t1, &[&x], 200);
+        let l1 = r.commit(&id(0xd2), &t0, &[&x], 300);
+        let land = r.commit(&id(0xd3), &t1, &[&l1, &tip1], 400);
+        let odb = Odb::open(&r.0).unwrap();
+        assert_eq!(odb.merge_base(&unhex(&land).unwrap(), &unhex(&tip1).unwrap(), 100).unwrap(), Some(unhex(&tip1).unwrap()));
+        assert_eq!(odb.changed_since_fork(&land, &tip1).unwrap(), Vec::<String>::new());
+    }
+
+    #[test_id(t6ei88f)]
+    #[test]
+    fn a_walk_past_its_limit_says_how_far_the_branch_is_instead_of_listing_nothing() {
+        let r = Repo::new("gitobj-far");
+        let t = r.tree(&id(0xc1), &[]);
+        let root_a = r.commit(&id(0xd0), &t, &[], 100);
+        let root_b = r.commit(&id(0xe0), &t, &[], 100);
+        let (mut a, mut b) = (root_a, root_b);
+        for n in 1..6u8 {
+            a = r.commit(&id(0xd0 + n), &t, &[&a], 100 + n as i64);
+            b = r.commit(&id(0xe0 + n), &t, &[&b], 100 + n as i64);
+        }
+        let odb = Odb::open(&r.0).unwrap();
+        let err = odb.merge_base(&unhex(&a).unwrap(), &unhex(&b).unwrap(), 4).unwrap_err();
+        assert!(err.contains("more than 4 commits"), "{err}");
+        assert_eq!(odb.merge_base(&unhex(&a).unwrap(), &unhex(&b).unwrap(), 100).unwrap(), None, "unrelated histories share no base");
+    }
+
+    #[test_id(tp4oez5)]
+    #[test]
+    fn a_ref_delta_in_a_pack_reads_as_the_object_it_rebuilds() {
+        let r = Repo::new("gitobj-pack");
+        let (base_name, delta_name) = (id(0x11), id(0x22));
+        let base = b"hello world";
+        let delta = [11u8, 8, 0x91, 6, 5, 3, b'!', b'!', b'!'];
+        let deflate = |b: &[u8]| miniz_oxide::deflate::compress_to_vec_zlib(b, 6);
+        let mut pack = b"PACK\0\0\0\x02\0\0\0\x02".to_vec();
+        let base_at = pack.len() as u32;
+        pack.push(0x30 | base.len() as u8);
+        pack.extend(deflate(base));
+        let delta_at = pack.len() as u32;
+        pack.push(0x70 | delta.len() as u8);
+        pack.extend(unhex(&base_name).unwrap());
+        pack.extend(deflate(&delta));
+        let mut idx = vec![0xff, b't', b'O', b'c', 0, 0, 0, 2];
+        for byte in 0..=255u32 {
+            idx.extend((if byte < 0x11 { 0u32 } else if byte < 0x22 { 1 } else { 2 }).to_be_bytes());
+        }
+        for name in [&base_name, &delta_name] {
+            idx.extend(unhex(name).unwrap());
+        }
+        idx.extend([0u8; 8]);
+        idx.extend(base_at.to_be_bytes());
+        idx.extend(delta_at.to_be_bytes());
+        let dir = r.0.join(".git/objects/pack");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("p.pack"), pack).unwrap();
+        std::fs::write(dir.join("p.idx"), idx).unwrap();
+        let odb = Odb::open(&r.0).unwrap();
+        assert_eq!(odb.read(&unhex(&base_name).unwrap()).unwrap(), (Kind::Blob, base.to_vec()));
+        assert_eq!(odb.read(&unhex(&delta_name).unwrap()).unwrap(), (Kind::Blob, b"world!!!".to_vec()));
     }
 }

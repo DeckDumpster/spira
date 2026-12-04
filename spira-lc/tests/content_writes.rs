@@ -2193,8 +2193,12 @@ fn checkout_with_branches(dir: &Path, branches: &[(&str, &[&str])]) -> PathBuf {
 
 /// A served lc whose `spira` repository is `checkout` (or names none), with one WORKING item per branch label.
 fn serving_in_flight(store: &Store, name: &str, checkout: Option<&Path>, labels: &[&str]) -> (Lc, Vec<String>) {
+    serving_in_flight_based(store, name, checkout, "local/main", labels)
+}
+
+fn serving_in_flight_based(store: &Store, name: &str, checkout: Option<&Path>, base: &str, labels: &[&str]) -> (Lc, Vec<String>) {
     let map = store.dir.join(format!("{name}.repos"));
-    std::fs::write(&map, checkout.map(|c| format!("spira|{}|local|local/main\n", c.display())).unwrap_or_default()).unwrap();
+    std::fs::write(&map, checkout.map(|c| format!("spira|{}|local|{base}||\n", c.display())).unwrap_or_default()).unwrap();
     let lc = writer_lc_with(store, name, &[("SPIRA_REPO_MAP", &map.display().to_string())]);
     let ids = labels
         .iter()
@@ -2254,5 +2258,17 @@ fn a_served_open_items_in_flight_for_a_repository_with_no_checkout_fails_once_an
     let (rc, out) = lc.settled(&["work", "-", "open-items", "--repo", "spira", "--in-flight", "--actor", "skuld"], None);
     assert_ne!(rc, 0, "{out}");
     assert_eq!(out.matches("spira has no checkout").count(), 1, "{out}");
+    assert!(!out.contains("Changed"), "{out}");
+}
+
+#[test_id(tlsedtw)]
+#[test]
+fn a_served_open_items_in_flight_whose_landing_ref_does_not_resolve_fails_once_naming_it() {
+    let Some(store) = Store::up() else { return };
+    let checkout = checkout_with_branches(&store.dir, &[("spira/sp-a", &["a.rs"])]);
+    let (lc, _) = serving_in_flight_based(&store, "if4", Some(&checkout), "local/gone", &["spira/sp-a", "spira/sp-b"]);
+    let (rc, out) = lc.settled(&["work", "-", "open-items", "--repo", "spira", "--in-flight", "--actor", "skuld"], None);
+    assert_ne!(rc, 0, "{out}");
+    assert_eq!(out.matches("local/gone").count(), 1, "{out}");
     assert!(!out.contains("Changed"), "{out}");
 }
