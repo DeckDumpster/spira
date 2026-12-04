@@ -634,7 +634,7 @@ mod tests {
     #[test]
     fn the_index_yields_exactly_the_declared_entries_that_declares_accepts() {
         let declared = ["run/world.halted", "run", "a/b/", "a", "", "rel/f"];
-        let paths = ["run/world.halted", "run/other", "run/world.halted/x", "run/sub/deep", "run/world.halted.tmp", "a/b", "a/b/", "a/b/c", "a/b/c/d", "x", "rel/f", "rel/f/g", "/abs/run", ""];
+        let paths = ["run/world.halted", "run/other", "run/world.halted/x", "run/sub/deep", "run/world.halted.tmp", "a/b", "a/b/", "a/b/c", "a/b/c/d", "x", "rel/f", "rel/f/g", "../run", ""];
         let index = FileIndex::of(declared.iter().map(PathBuf::from));
         for path in paths {
             let mut want: Vec<&str> = declared.iter().copied().filter(|d| declares(std::path::Path::new(d), path)).collect();
