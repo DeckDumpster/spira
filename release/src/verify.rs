@@ -138,9 +138,10 @@ fn cannot_build(rel: &Path, path: &str, why: &str) -> Vec<String> {
 
 /// The config layers with the release's own delta applied, in a scratch dir, and the
 /// `SPIRA_TOML` naming them: pre-activate judges the release against the config it will run
-/// with, never the one in force. `None` when the release declares no delta.
-fn staged_config(cfg: &Config, rel: &Path) -> Result<Option<(PathBuf, String)>, String> {
-    let Some(delta) = crate::config_delta::load(rel)? else { return Ok(None) };
+/// with, never the one in force. The delta is completed as activation completes it. `None`
+/// when the completed delta is empty.
+pub(crate) fn staged_config(cfg: &Config, rel: &Path) -> Result<Option<(PathBuf, String)>, String> {
+    let Some(delta) = crate::config_delta::complete_for(cfg, rel, crate::config_delta::load(rel)?)? else { return Ok(None) };
     let txn = crate::config_delta::prepare(cfg, rel, &delta, true)?;
     let dir = crate::config_delta::scratch_dir()?;
     match txn.stage(&dir) {
