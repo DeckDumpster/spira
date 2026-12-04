@@ -406,3 +406,21 @@ fn a_hand_mend_without_provenance_is_refused_and_leaves_the_failure_waiting() {
     assert_eq!(rc, 3, "provenance does not make a stranger the concierge");
     assert_eq!(r.row_state("test-a.sh"), MendingState::Waiting);
 }
+
+#[test_id(tqvgsef)]
+#[test]
+fn a_resolution_is_a_pass_0_mend_the_round_reads_as_the_beads_tip_and_a_repeat_changes_nothing() {
+    let r = Rig::new();
+    r.suites();
+    let resolve = || r.ok(&["mending", "resolved", "b-1", "--bead", "sp-a", "--from", T1, "--to", T2, "--actor", "queue"]);
+    assert_eq!(resolve(), "RESOLVED");
+    assert_eq!(
+        r.ok(&["mending", "tips", "--batch", "b-1", "--beads", "sp-a"]),
+        format!(r#"{{"sp-a":"{T2}"}}"#)
+    );
+    assert_eq!(resolve(), "UNCHANGED");
+    let moves = r.s.mends_of("sp-a").unwrap();
+    assert_eq!(moves.len(), 1);
+    assert_eq!((moves[0].pass, moves[0].suite.as_str()), (0, "merge:sp-a"));
+    assert!(r.s.mending("b-1", 0, "merge:sp-a").unwrap().is_none(), "no failure row stands behind it");
+}
