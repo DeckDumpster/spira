@@ -233,6 +233,7 @@ from the snapshot and its saved state and requests `watch.publish`.
 | `writer-grants` | cadence | the store's content writer lacks a grant, or grants are unreadable | `watch/writer-grants/all` |
 | `wake-audit` | cadence | folds the engine's missed wake-ups: one report per cause | `watch/wake-audit/event` |
 | `supersede-duty` | `lifecycle/`, `readiness/` | adjudicates each supersede request: supersedes the bead when its successor landed, else lifts the hold | `watch/supersede-duty/<id>` |
+| `skuld-drafts` | `lifecycle/`, `planning/` | holds a DONE Skuld request with unfiled drafts until each is filed or declined | `watch/skuld-drafts/<request>` |
 | `claim-count` | `lifecycle/`, `readiness/` | a live bead at or past its fourth builder claim | `watch/claim-count/<id>` |
 | `bead-sweep` | `lifecycle/`, `readiness/`, `planning/`, cadence | classifies every live bead (OK, BLOCKED, HELD, ASK, SUSPECT); repairs an open bead with no lifecycle row | `watch/bead-sweep/<id>` |
 | `publish-backlog` | cadence | a locally landing repository whose forge trails by too many commits or too long, or cannot be measured | `watch/publish-backlog/<repo>` |

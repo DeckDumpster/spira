@@ -59,6 +59,50 @@ fn the_first_pass_takes_the_head_as_its_baseline_and_judges_nothing() {
     assert_eq!(*d.sent.lock().unwrap(), ["event-seq --head"]);
 }
 
+
+#[test_id(t6ufha8)]
+#[test]
+fn skuld_drafts_first_pass_takes_the_head_as_its_baseline_and_names_no_request() {
+    use spira_runtime::watchers::skuld_drafts::Snapshot;
+    let d = double(&["sp-done"]);
+    let out: Snapshot = serde_json::from_str(&d.world.skuld_drafts_snapshot("{}").unwrap()).unwrap();
+    assert_eq!(out, Snapshot { through: Some(90), requests: vec![], unreadable: vec![] });
+    assert_eq!(*d.sent.lock().unwrap(), ["event-seq --head"]);
+}
+
+
+#[test_id(t6l0mc3)]
+#[test]
+fn skuld_drafts_later_pass_counts_a_done_skuld_requests_unfiled_drafts_and_names_what_it_could_not_read() {
+    use spira_runtime::watchers::skuld_drafts::{Asked, Snapshot};
+    let dir = testkit::TempDir::new("skuld-drafts-later");
+    let toml = spira_config::process::fixture_toml(&dir, &[("SPIRA_LC_STORE_PATH", "fixture/control.db"), ("SPIRA_SKULD_LABEL", "skuld-lane")]);
+    let _env = testkit::env(&[("SPIRA_TOML", toml.to_str())]);
+    let label: &'static str = Box::leak(spira_config::process::cfg("SPIRA_SKULD_LABEL").unwrap().into_boxed_str());
+    LABEL.set(label).ok();
+    let (_serve_dir, path, _sent) = serve(|argv| {
+        let label = LABEL.get().copied().unwrap();
+        let row = |id: &str, state: &str| serde_json::json!({ "bead_id": id, "state": state });
+        match argv[0].as_str() {
+            "event-seq" => Some(serde_json::json!({ "seq": 12, "keys": ["sp-req", "sp-other", "sp-open", "sp-bad"] }).to_string()),
+            "list" => Some(serde_json::json!([row("sp-req", "DONE"), row("sp-other", "DONE"), row("sp-open", "WORKING"), row("sp-bad", "DONE")]).to_string()),
+            "content" => match argv[2].as_str() {
+                "sp-req" => Some(serde_json::json!([{ "title": "A request", "priority": 1, "labels": [label], "notes": "### Draft: A\n\none\n\n### Draft: B\n\ntwo\n", "metadata": {} }]).to_string()),
+                "sp-other" => Some(serde_json::json!([{ "title": "Plain", "priority": 2, "labels": ["other"], "notes": "### Draft: A\n\none\n", "metadata": {} }]).to_string()),
+                _ => None,
+            },
+            _ => None,
+        }
+    });
+    let world = World { lc_socket: path, ..World::default() };
+    let asked = serde_json::to_string(&Asked { through: Some(5), ..Asked::default() }).unwrap();
+    let out: Snapshot = serde_json::from_str(&world.skuld_drafts_snapshot(&asked).unwrap()).unwrap();
+    let [req] = out.requests.as_slice() else { panic!("{out:?}") };
+    assert_eq!((req.id.as_str(), req.title.as_str(), req.priority, req.drafts, req.unfiled), ("sp-req", "A request", 1, 2, 2));
+    assert_eq!(out.unreadable, ["sp-bad"]);
+    assert_eq!(out.through, Some(12));
+}
+
 #[test_id(tjj56xr)]
 #[test]
 fn a_later_pass_reads_since_the_carried_revision() {
@@ -105,6 +149,8 @@ fn a_pass_with_keys_reads_no_event_seq_and_its_failed_judgement_fails_the_pass()
     assert!(err.contains("republish-dependents"), "{err}");
     assert!(d.sent.lock().unwrap().is_empty());
 }
+
+static LABEL: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 
 fn serve(replies: fn(&[String]) -> Option<String>) -> (testkit::TempDir, std::path::PathBuf, Arc<Mutex<Vec<String>>>) {
     let dir = testkit::TempDir::new("event-seq-head");
