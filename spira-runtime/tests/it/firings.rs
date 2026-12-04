@@ -107,7 +107,8 @@ fn every_run_is_counted_once_under_the_event_that_began_it_and_a_window_holds_on
     step(&mut e, 62_000);
 
     let all = ask(&path, "600");
-    let want: Vec<(&str, Vec<(&str, &str, u64)>)> = vec![
+    type Causes = Vec<(&'static str, &'static str, u64)>;
+    let want: Vec<(&str, Causes)> = vec![
         ("pollster", vec![("boot", "pollster", 1), ("period", "pollster", 2)]),
         ("alarmist", vec![("boot", "alarmist", 1), ("timer", "alarm", 1)]),
         ("reader", vec![("boot", "reader", 1), ("store", "bead/1", 1), ("sweep", "", 1)]),
