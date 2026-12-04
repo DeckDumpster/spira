@@ -148,7 +148,7 @@ mod tests {
     #[test_id(t4xcw8s)]
     #[test]
     fn the_bounds_come_from_the_two_declared_keys() {
-        let conf_d = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../spira/conf.d");
+        let conf_d = testkit::manifest_dir().join("../spira/conf.d");
         for key in [BOUND_KEY, UNIT_BOUNDS_KEY] {
             assert!(conf_d.join(key).is_file(), "{key} is not a declared key");
         }
