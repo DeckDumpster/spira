@@ -169,3 +169,20 @@ fn the_plan_pools_local_key_with_nothing_changed_runs_no_gather() {
     std::fs::write(&rig.rune, "RUNE_NAME=builder\nRUNE_LABELS=plan\nRUNE_EXCLUDE_LABELS=held\nRUNE_ELASTIC=1\n").unwrap();
     assert_ne!(local_key(&rig.e, &pinned).unwrap(), held, "a changed rune file changes the key");
 }
+
+#[test_id(twzaw9b)]
+#[test]
+fn a_dwarf_whose_lease_lapses_with_no_file_written_is_gone_from_the_next_observe() {
+    let rig = Rig::new();
+    lease(rig.run.path(), "dwarf-builder-sp-x");
+    let (gathers, _, snap) = rig.reads(|| rig.observe());
+    assert_eq!((gathers, snap.live_dwarves.len()), (1, 1));
+    let path = rig.run.path().join("dwarf-builder-sp-x.lease");
+    let (ahead, mtime) = (std::fs::read_to_string(&path).unwrap(), std::fs::metadata(&path).unwrap().modified().unwrap());
+    let lapsed = format!("{}\n", ahead.trim().parse::<u64>().unwrap() - 7200);
+    assert_eq!(lapsed.len(), ahead.len());
+    std::fs::write(&path, lapsed).unwrap();
+    std::fs::File::options().write(true).open(&path).unwrap().set_modified(mtime).unwrap();
+    let (gathers, _, snap) = rig.reads(|| rig.observe());
+    assert_eq!((gathers, snap.live_dwarves.len()), (1, 0), "a live dwarf's answer is never held");
+}

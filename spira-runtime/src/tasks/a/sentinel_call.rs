@@ -754,6 +754,7 @@ pub fn fleet(unitp: &dyn units::Units, roster: &[String], rune_name: &dyn Fn(&st
 }
 
 /// Everything an observe reads before the claim answers, and the key of the inputs they turn on.
+#[derive(Clone)]
 pub(crate) struct Gathered {
     pub run: PathBuf,
     pub roster: Vec<String>,
@@ -770,15 +771,16 @@ pub(crate) struct Gathered {
 
 impl Gathered {
     fn at(&self, now_ms: u64) -> Gathered {
-        let express_parts = self.express_parts.iter().map(|(l, o)| (l.clone(), sentinel::claim::Outcome { code: o.code, out: o.out.clone(), err: o.err.clone() })).collect();
-        let snap = Snapshot { now_ms, ..self.snap.clone() };
-        Gathered { run: self.run.clone(), roster: self.roster.clone(), task: self.task.clone(), express_parts, snap, snap_ms: now_ms, local: self.local.clone(), marked: self.marked, marker_ends_ms: self.marker_ends_ms }
+        Gathered { snap: Snapshot { now_ms, ..self.snap.clone() }, snap_ms: now_ms, ..self.clone() }
+    }
+
+    /// Whether the answers stand while no input moves: nothing is live, whose end no file reports,
+    /// and no exclusion is full or unread.
+    fn stands_unmoved(&self) -> bool {
+        let s = &self.snap;
+        s.live_dwarves.is_empty() && s.live_units.is_empty() && s.live_by_rune.is_empty() && s.other_live == 0 && self.express_parts.iter().all(|(_, o)| o.code == 0 && !o.out.contains("repo:"))
     }
 }
-
-/// The longest a gather stands with no input moving: what a change no key sees (a pid that
-/// ended, a unit started by another manager) costs at most.
-const GATHER_HOLD_MS: u64 = 600_000;
 
 struct HeldGather {
     stamp: u64,
@@ -795,10 +797,12 @@ pub fn gathers_run() -> u64 {
 }
 
 /// The key of everything [`gather_fresh`] reads, taken from stats, directory listings and the
-/// unit-move counter, never from a file's content.
-fn input_stamp(pinned: &BTreeMap<String, String>, run: &Path, home: &Path) -> u64 {
+/// unit-move counter, never from a file's content; and whether a holder record exists, whose
+/// liveness no file reports.
+fn input_stamp(e: &Effects, pinned: &BTreeMap<String, String>, run: &Path, home: &Path) -> (u64, bool) {
     use cockpit_collect::probes::inputs::Inputs;
     let mut i = Inputs::bare();
+    i.value(e.units.as_ref().map(|u| std::sync::Arc::as_ptr(u) as *const () as usize));
     i.value(pinned);
     i.value(run);
     for layer in spira_config::process::spec().unwrap_or_default().split(':') {
@@ -813,6 +817,7 @@ fn input_stamp(pinned: &BTreeMap<String, String>, run: &Path, home: &Path) -> u6
     i.tree(&run.join(spira_config::stack_conflict::DIR), 1);
     let mut held: Vec<PathBuf> = std::fs::read_dir(run).into_iter().flatten().flatten().filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with("dwarf-") || n.starts_with("hold-"))).map(|e| e.path()).collect();
     held.sort();
+    let holders = held.iter().any(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("hold-")));
     for path in held {
         i.file(&path);
     }
@@ -820,20 +825,20 @@ fn input_stamp(pinned: &BTreeMap<String, String>, run: &Path, home: &Path) -> u6
         i.tree(&base, 2);
     }
     i.units(60);
-    i.key(0).digest
+    (i.key(0).digest, holders)
 }
 
 fn gather(e: &Effects, pinned: &BTreeMap<String, String>) -> Result<Gathered, String> {
     let run = run_dir(e, pinned);
     let home = spira_config::resolve::locate_home_for_process()?;
-    let stamp = input_stamp(pinned, &run, &home);
+    let (stamp, holders) = input_stamp(e, pinned, &run, &home);
     let now = now_ms();
     if let Some(held) = HELD_GATHER.lock().unwrap_or_else(|p| p.into_inner()).as_ref().filter(|h| h.stamp == stamp && now < h.until_ms) {
         return Ok(held.gathered.at(now));
     }
     let gathered = gather_fresh(e, pinned)?;
-    let until_ms = [Some(gathered.snap_ms + GATHER_HOLD_MS), gathered.snap.capacity_ends_s.map(|s| (s * 1000) as u64), gathered.marker_ends_ms].into_iter().flatten().min().unwrap_or(0);
-    *HELD_GATHER.lock().unwrap_or_else(|p| p.into_inner()) = Some(HeldGather { stamp, until_ms, gathered: gathered.at(gathered.snap_ms) });
+    let until_ms = [gathered.snap.capacity_ends_s.map(|s| (s * 1000) as u64), gathered.marker_ends_ms].into_iter().flatten().min().unwrap_or(u64::MAX);
+    *HELD_GATHER.lock().unwrap_or_else(|p| p.into_inner()) = (!holders && gathered.stands_unmoved()).then(|| HeldGather { stamp, until_ms, gathered: gathered.clone() });
     Ok(gathered)
 }
 
