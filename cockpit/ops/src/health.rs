@@ -61,29 +61,45 @@ pub fn run(args: &[String]) -> Result<String, String> {
 mod tests {
     use super::*;
     use crate::lctui::{Mode, Ui};
-    use crate::lcview::{document_path, Row, Snapshot};
+    use crate::lcview::{document_path, Snapshot};
 
     const NOW: i64 = 1_800_000_000;
 
-    fn plant(dir: &Path) {
-        let row = Row { id: "sp-a".into(), state: "WORKING".into(), since: NOW - 90, updated_at: NOW - 90, repo: "spira".into(), ..Default::default() };
-        let doc = Snapshot { now: NOW, good_at: NOW, rows: vec![row], ..Default::default() };
+    const LIVE_CLAIM_VIEW: &str = include_str!("../tests/fixtures/live-claim-view.json");
+
+    fn live_snapshot() -> Snapshot {
+        let rows: Vec<serde_json::Value> = serde_json::from_str(LIVE_CLAIM_VIEW).unwrap();
+        let mut doc = Snapshot { now: NOW, good_at: NOW, ..Default::default() };
+        for r in &rows {
+            let (row, meta) = crate::lcview::live_row(r).unwrap();
+            doc.meta.insert(row.id.clone(), meta);
+            doc.rows.push(row);
+        }
+        crate::lcview::apply_claim_views(&mut doc);
+        doc
+    }
+
+    fn plant(dir: &Path) -> Snapshot {
+        let doc = live_snapshot();
         std::fs::write(document_path(dir), serde_json::to_vec(&doc).unwrap()).unwrap();
         std::fs::File::open(document_path(dir)).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(NOW as u64)).unwrap();
+        doc
     }
 
     #[test_id(t8taotc)]
     #[test]
     fn once_draws_the_pane_with_the_operators_saved_view_state() {
         let dir = testkit::TempDir::new("health-once-ui");
-        plant(dir.path());
+        let doc = plant(dir.path());
         let ui_path = dir.path().join("ui.json");
         let mut ui = Ui::default();
         ui.set("state/WORKING", Mode::Collapsed);
         std::fs::write(&ui_path, serde_json::to_vec(&ui).unwrap()).unwrap();
-        let view = read_view(dir.path(), NOW).unwrap();
+        let view = crate::lcview::view(&doc);
 
-        assert_eq!(once_text(dir.path(), Some(&ui_path), NOW, 30, 100), layout(&view, &ui, 100, 30).lines.join("\n"));
+        let drawn = once_text(dir.path(), Some(&ui_path), NOW, 30, 100);
+        assert!(drawn.contains("first claimable") || drawn.contains("claimable"), "the fixture's claim view is drawn: {drawn}");
+        assert_eq!(drawn, layout(&view, &ui, 100, 30).lines.join("\n"));
         assert_eq!(once_text(dir.path(), None, NOW, 30, 100), layout(&view, &Ui::default(), 100, 30).lines.join("\n"), "no saved state draws the default tree");
         assert_ne!(once_text(dir.path(), Some(&ui_path), NOW, 30, 100), once_text(dir.path(), None, NOW, 30, 100), "the saved state is read");
     }

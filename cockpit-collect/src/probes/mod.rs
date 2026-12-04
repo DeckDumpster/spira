@@ -136,11 +136,6 @@ pub fn render(kv: &Kv) -> String {
     s
 }
 
-/// The keys a probe with no read to show still names, so the merge publishes each as `?`.
-pub fn unread_keys(_probe: &str) -> Kv {
-    Kv::new()
-}
-
 /// Dispatch by the same subcommand names `spira/cockpit.sh`'s case statement used.
 pub fn run(subcommand: &str, cfg: &Cfg) -> Option<Kv> {
     match subcommand {
@@ -565,7 +560,7 @@ fn dwarf_static(run: &std::path::Path, home: &std::path::Path, bead: &str, fay: 
 }
 
 /// Removes the dwarf caches no running dwarf has refreshed. It lists the whole run directory, so
-/// it runs on the 600 s tier (with the `drift` probe), never on the `now` pass.
+/// it runs on the 600 s tier (with the `hel` probe), never on the `now` pass.
 fn sweep_dwarf_static(run: &Path, now: i64) {
     for path in list_run_files(run, "cockpit-dwarf-", ".cache") {
         let age = std::fs::metadata(&path).and_then(|m| m.modified()).ok()
@@ -838,6 +833,22 @@ mod now_pass_tests {
         sweep_dwarf_static(&w.run, io::now());
         assert!(!expired.exists(), "the expired cache is removed");
         assert!(fresh.exists(), "a fresh cache stays");
+    }
+
+    #[test_id(tlaohjh)]
+    #[test]
+    fn the_hel_probe_removes_an_expired_dwarf_cache_and_keeps_a_fresh_one() {
+        let dir = testkit::TempDir::new("hel-sweep");
+        let run = dir.path();
+        let (expired, fresh) = (dwarf_static_path(run, "sp-old"), dwarf_static_path(run, "sp-new"));
+        std::fs::write(&expired, "{}").unwrap();
+        std::fs::write(&fresh, "{}").unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * DWARF_STATIC_TTL_S as u64);
+        std::fs::File::options().write(true).open(&expired).unwrap().set_modified(old).unwrap();
+        let kv = hel_in(&Mutex::new(windowed::Windowed::new()), run, io::now());
+        assert!(!expired.exists(), "the expired cache is removed");
+        assert!(fresh.exists(), "a fresh cache stays");
+        assert_eq!(kv.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["SP_SENT_FAILED"], "the probe answers its one key");
     }
 
     fn tool_line(id: &str, command: &str) -> String {
@@ -1287,16 +1298,17 @@ fn czar_report(rows: Option<&[Value]>, lc_rows: Option<&HashMap<String, lc::Row>
     out
 }
 
-/// `reap.log` and the dwarf ledger, each beside its stamp.
+/// The failed sends of `reap.log`, and the sweep of the dwarf caches no dwarf refreshes.
 pub fn hel_keys() -> Kv {
-    let reap = io::run_dir().join("reap.log");
     static HELD: Mutex<windowed::Windowed<(PathBuf, windowed::FileStamp)>> = Mutex::new(windowed::Windowed::new());
+    hel_in(&HELD, &io::run_dir(), io::now())
+}
+
+fn hel_in(held: &Mutex<windowed::Windowed<(PathBuf, windowed::FileStamp)>>, run: &Path, now: i64) -> Kv {
+    let reap = run.join("reap.log");
+    sweep_dwarf_static(run, now);
     let input = (reap.clone(), windowed::file_stamp(&reap));
-    let now = io::now();
-    if let Ok(run) = io::try_run_dir() {
-        sweep_dwarf_static(&run, now);
-    }
-    windowed::lock(&HELD).answer(input, |was, is| was != is, None, now, || crate::metrics::collect(reap.to_str().unwrap_or(""), 24.0, now).into_iter().collect())
+    windowed::lock(held).answer(input, |was, is| was != is, None, now, || crate::metrics::collect(reap.to_str().unwrap_or(""), 24.0, now).into_iter().collect())
 }
 
 /// SP_DUP_*: incident bead ids grouped by `external_ref`, over the incidents still live —
