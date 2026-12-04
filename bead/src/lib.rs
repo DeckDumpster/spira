@@ -17,6 +17,7 @@ pub mod lc;
 pub mod event;
 pub mod identity;
 pub mod statute;
+pub mod verdicts;
 
 use std::collections::{BTreeMap, HashMap};
 

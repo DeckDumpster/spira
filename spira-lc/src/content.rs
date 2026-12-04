@@ -231,8 +231,8 @@ pub fn guard(args: &mut Vec<String>, body: &mut Option<String>, g: &Guards, m: &
     } else {
         bead::filing::amend_text(args, body, g.repo_of, &policy, &vars)
     }
-    // Never the filing contract's own code: on the wire that one is "cannot tell", which is sent again.
-    .map_err(|r| Answer { code: bead::guard::REFUSED, stderr: r.text, ..Default::default() })?;
+    // Only a check still running is "cannot tell" on the wire; the contract's own refusal code would read as one.
+    .map_err(|r| Answer { code: if r.code == bead::filing::STILL_RUNNING { CANNOT_TELL } else { bead::guard::REFUSED }, stderr: r.text, ..Default::default() })?;
     log.push_str(&shown);
     Ok(log)
 }

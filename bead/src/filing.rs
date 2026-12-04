@@ -11,6 +11,7 @@ use std::time::Duration;
 use spira_config::RepoSection;
 
 use crate::guard::Refusal;
+use crate::verdicts::{Asked, ContractState, Verdicts};
 use crate::{bdq, identity, lane_check, repos_by_name, statute, LaneCheck};
 
 pub type Vars<'a> = dyn Fn(&str) -> Option<String> + 'a;
@@ -21,6 +22,9 @@ pub const VARS: &[&str] = &[identity::OVERRIDE_ENV, statute::OVERRIDE_ENV, CONTR
 
 /// Admits a filing for a repo that breaks the landing contract, and records why on the bead.
 pub const CONTRACT_OVERRIDE_ENV: &str = "BEAD_CONTRACT_CONSIDERED";
+
+/// The code of a refusal that is not one: the contract check for the filing's repo has not finished.
+pub const STILL_RUNNING: i32 = 4;
 
 /// Exit code `bead.sh` refuses a filing with.
 const REFUSED: i32 = 2;
@@ -231,6 +235,31 @@ pub struct Contract {
     /// `None` when the check is not the release's `repo-contract`.
     pub invocation: Option<Invocation>,
     check: Checker,
+    memory: Option<Memory>,
+}
+
+type StateOf = Arc<dyn Fn(&str) -> Option<ContractState> + Send + Sync>;
+
+#[derive(Clone)]
+struct Memory {
+    verdicts: Arc<Verdicts>,
+    wait: Duration,
+    state: StateOf,
+}
+
+/// The state a filing for `repo` is judged at when the process runs from a release: the
+/// registered landing-ref commit, read from the ref files, and the registration and release.
+/// `None` when either cannot be read without asking git, so nothing is remembered.
+pub fn door_state(repo: &str) -> Option<ContractState> {
+    use spira_config::repos::Column;
+    let env: BTreeMap<String, String> = std::env::vars().collect();
+    let reg = spira_config::repos::Registry::from_env(env, &spira_config::process::spira_home());
+    let (root, base) = (reg.root(repo)?, reg.base(repo).filter(|b| !b.is_empty())?);
+    let commit = spira_config::git_refs::sha_of(Path::new(&root), &base)?;
+    let columns = [Column::Path, Column::Land, Column::Base, Column::Format, Column::Gate, Column::Lanes];
+    let mut registration: Vec<String> = columns.into_iter().map(|c| reg.field(repo, c).unwrap_or_default()).collect();
+    registration.push(spira_config::release_env::release_root_for_process().ok()?.display().to_string());
+    Some(ContractState { commit, registration: registration.join("\u{1f}") })
 }
 
 impl std::fmt::Debug for Contract {
@@ -241,7 +270,7 @@ impl std::fmt::Debug for Contract {
 
 impl Contract {
     pub fn new(home_repo: impl Into<String>, check: impl Fn(&str) -> Result<CheckRun, String> + Send + Sync + 'static) -> Contract {
-        Contract { home_repo: home_repo.into(), invocation: None, check: Arc::new(check) }
+        Contract { home_repo: home_repo.into(), invocation: None, check: Arc::new(check), memory: None }
     }
 
     /// The installation's: the release's `repo-contract`, every clause, bounded.
@@ -254,6 +283,17 @@ impl Contract {
     /// killed at `deadline`.
     pub fn door(home_repo: impl Into<String>, deadline: Duration) -> Contract {
         Contract::installed(home_repo, Invocation { cached_shell: true, bound: deadline })
+    }
+
+    /// How long a request waits on a check, when verdicts are remembered.
+    pub fn remembers_for(&self) -> Option<Duration> {
+        self.memory.as_ref().map(|m| m.wait)
+    }
+
+    /// Judges a filing on the last verdict recorded for its repo at `state`, and runs the check
+    /// at most once per state, on a thread that outlives a request waiting `wait` for it.
+    pub fn remembering(self, verdicts: Arc<Verdicts>, wait: Duration, state: impl Fn(&str) -> Option<ContractState> + Send + Sync + 'static) -> Contract {
+        Contract { memory: Some(Memory { verdicts, wait, state: Arc::new(state) }), ..self }
     }
 
     fn installed(home_repo: impl Into<String>, invocation: Invocation) -> Contract {
@@ -431,7 +471,25 @@ pub fn contract_guard(repo: &str, labels: &[String], contract: &Contract, vars: 
     let exits = format!(
         "bring it in line with `repo-contract scaffold {repo}` filed as `bead.sh file ... --contract-fix`, or set {CONTRACT_OVERRIDE_ENV}=\"<why>\" to file anyway"
     );
-    let (headline, detail) = match (contract.check)(repo) {
+    let settled = match &contract.memory {
+        None => (contract.check)(repo),
+        Some(m) => {
+            let state = (m.state)(repo);
+            let (check, name) = (contract.check.clone(), repo.to_string());
+            match m.verdicts.ask(repo, state.as_ref(), m.wait, move || check(&name)) {
+                Asked::Settled(settled) => settled,
+                Asked::StillRunning => {
+                    let at = state.map(|s| format!(" at {}", s.commit.chars().take(12).collect::<String>())).unwrap_or_default();
+                    let headline = format!("cannot tell whether {repo} meets the landing contract: the contract check for {repo}{at} is still running; file again once it finishes");
+                    return match identity::override_reason(vars(CONTRACT_OVERRIDE_ENV)) {
+                        Some(why) => Ok(Some(format!("Contract considered: {why}\n{headline}"))),
+                        None => Err(refuse(STILL_RUNNING, format!("bead: refusing: {headline}"))),
+                    };
+                }
+            }
+        }
+    };
+    let (headline, detail) = match settled {
         Err(e) => (format!("cannot tell whether {repo} meets the landing contract: {e}"), String::new()),
         Ok(run) => {
             let not_met: Vec<&str> = run.stdout.lines().filter(|l| l.starts_with("not met ")).collect();
@@ -801,6 +859,24 @@ mod tests {
         assert_eq!(load().personas.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["smith"]);
         std::fs::write(runes.join("smith.rune"), "RUNE_LABELS=\"role:smith,lane:x\"\n").unwrap();
         assert_eq!(load().personas[0].labels, ["role:smith", "lane:x"]);
+    }
+
+    #[test_id(tludhaf)]
+    #[test]
+    fn a_still_running_check_is_cannot_tell_unless_the_contract_override_is_set() {
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let held = std::sync::Mutex::new(held);
+        let contract = Contract::new("home", move |_| {
+            held.lock().unwrap().recv().ok();
+            Ok(CheckRun { code: Some(0), ..Default::default() })
+        })
+        .remembering(Default::default(), Duration::from_millis(10), |_| Some(ContractState { commit: "abc123".into(), registration: "r".into() }));
+        let refusal = contract_guard("deck", &[], &contract, &|_| None).expect_err("admitted");
+        assert_eq!(refusal.code, STILL_RUNNING);
+        assert!(refusal.text.contains("the contract check for deck at abc123 is still running"), "{}", refusal.text);
+        let admitted = contract_guard("deck", &[], &contract, &|k| (k == CONTRACT_OVERRIDE_ENV).then(|| "urgent".to_string())).unwrap().expect("a recorded line");
+        assert!(admitted.starts_with("Contract considered: urgent"), "{admitted}");
+        release.send(()).unwrap();
     }
 
     fn persona(name: &str, labels: &[&str], spec: bool) -> Persona {
