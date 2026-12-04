@@ -12,9 +12,9 @@ use runtime::sources::UNITS_STREAM;
 use runtime::units::{Exit, UnitHandle, UnitRan};
 use runtime::journal::{Boot, Journal, Poison, Turn};
 use runtime::ports::{Clock, VirtualClock};
-use runtime::{EffectSpec, Event, EventId, MemJournal, NullMarker, NullSink, StoreChanged, StreamKey};
+use runtime::{EffectSpec, Event, EventId, FileChanged, MemJournal, NullMarker, NullSink, StoreChanged, StreamKey};
 use spira_runtime::settings::fixture;
-use spira_runtime::tasks::{self, d::broker_exec};
+use spira_runtime::tasks::{self, c::lc_ship, d::broker_exec};
 use spira_runtime::{open_engine, start_tasks};
 
 const HOUR_MS: u64 = 3_600_000;
@@ -94,6 +94,32 @@ struct World {
     next_unit_at: u64,
     watchdog_every_ms: Option<u64>,
     next_watchdog_at: u64,
+    outside: Option<Outside>,
+}
+
+const HOST_KEY: &str = "telemetry/sections/Host/host";
+const HOST_EVERY_MS: u64 = 120_000;
+const STRANDED_EVERY_MS: u64 = 10_000;
+const SHIP_EVERY_MS: u64 = 30_000;
+
+/// What the box writes at idle that no task has anything to do for: the Host section rewritten with its decision fields as they were, the reconciler's stranded-seen file rewritten with its content, and the ship queue's revlog files arriving and being shipped.
+struct Outside {
+    stranded_seen: String,
+    revlog_queue: std::path::PathBuf,
+    next_host_at: u64,
+    next_stranded_at: u64,
+    next_ship_at: u64,
+    revlog_files: u64,
+    arrived_at: Vec<u64>,
+}
+
+impl Outside {
+    fn new() -> Outside {
+        let s = fixture();
+        let stranded_seen = reconciler_engine::paths::stranded_seen(&s.world.run_dir).to_string_lossy().into_owned();
+        let revlog_queue = tasks::all().find(|t| t.name == lc_ship::NAME).map(|t| (t.files)(&s)).unwrap().into_iter().find(|p| p.ends_with("queue/revlog")).unwrap();
+        Outside { stranded_seen, revlog_queue, next_host_at: 0, next_stranded_at: 0, next_ship_at: 0, revlog_files: 0, arrived_at: Vec::new() }
+    }
 }
 
 impl World {
@@ -114,7 +140,7 @@ impl World {
         let engine = engine.with_sweep(s.sweep_secs * 1000, changes.clone()).with_status_board(board.clone());
         let asked = Arc::new(Asked::default());
         let d = VirtualDriver::new(engine, clock.clone(), Arc::new(Recording(asked.clone())));
-        World { d, clock, journal, asked, changes, board, rev: 1, fed_commits: 0, units_every_ms: None, next_unit_at: 0, watchdog_every_ms: None, next_watchdog_at: 0 }
+        World { d, clock, journal, asked, changes, board, rev: 1, fed_commits: 0, units_every_ms: None, next_unit_at: 0, watchdog_every_ms: None, next_watchdog_at: 0, outside: None }
     }
 
     fn run_for(&mut self, ms: u64) {
@@ -153,7 +179,43 @@ impl World {
                 let at = self.clock.now_ms();
                 self.d.submit(Submit::new(&format!("unit.ran/watchdog/{at}"), UNITS_STREAM, ran.event_kind())).unwrap();
             }
+            self.feed_outside();
         }
+    }
+
+    fn submit_store(&mut self, keys: &[&str], unmoved: &[&str]) {
+        self.rev += 1;
+        self.changes.set(self.rev);
+        let (keys, unmoved) = (keys.iter().map(|k| k.to_string()).collect(), unmoved.iter().map(|k| k.to_string()).collect());
+        self.d.submit(StoreChanged { rev: self.rev, keys, unmoved, ..Default::default() }.submit()).unwrap();
+    }
+
+    fn submit_files(&mut self, seq: u64, change: FileChanged) {
+        self.d.submit(FileChanged { seq, ..change }.submit()).unwrap();
+    }
+
+    fn feed_outside(&mut self) {
+        let now = self.clock.now_ms();
+        let Some(mut o) = self.outside.take() else { return };
+        if now >= o.next_host_at {
+            o.next_host_at = now + HOST_EVERY_MS;
+            self.submit_store(&[HOST_KEY], &[HOST_KEY]);
+        }
+        if now >= o.next_stranded_at {
+            o.next_stranded_at = now + STRANDED_EVERY_MS;
+            let path = o.stranded_seen.clone();
+            self.submit_files(1_000_000 + now, FileChanged { paths: vec![path.clone()], unchanged: vec![path], ..Default::default() });
+        }
+        if now >= o.next_ship_at {
+            o.next_ship_at = now + SHIP_EVERY_MS;
+            o.revlog_files += 1;
+            o.arrived_at.push(now);
+            let file = o.revlog_queue.join(format!("{:020}-{:020}", o.revlog_files, o.revlog_files)).to_string_lossy().into_owned();
+            self.submit_files(2_000_000 + 2 * o.revlog_files, FileChanged { paths: vec![file.clone()], ..Default::default() });
+            self.run_for(1000);
+            self.submit_files(2_000_001 + 2 * o.revlog_files, FileChanged { paths: vec![file.clone()], gone: vec![file], ..Default::default() });
+        }
+        self.outside = Some(o);
     }
 
     /// What began each run in the last `ms`, by task and cause.
@@ -352,4 +414,43 @@ fn a_failed_watchdog_run_or_any_other_unit_ending_still_starts_each_cockpit_tier
         let unit_runs: Vec<u64> = tiers.iter().map(|t| w.causes(60_000).iter().filter(|((task, c), _)| task == t && *c == "unit").map(|(_, n)| *n).sum()).collect();
         assert_eq!(unit_runs, [1, 1, 1], "{unit} ending ({exit:?}) must start each tier (runs before: {before:?})");
     }
+}
+
+/// Settles the boot, then lets one idle hour pass with the box writing what no task has anything to do for.
+fn an_idle_hour_with_the_box_writing() -> World {
+    let mut w = World::boot(&[]);
+    w.run_feeding_the_store(SETTLE_MS);
+    w.outside = Some(Outside::new());
+    w.run_feeding_the_store(HOUR_MS);
+    w
+}
+
+#[test_id(tkw2h3n)]
+#[test]
+fn an_idle_hour_of_host_rewrites_stranded_seen_rewrites_and_shipped_revlog_files_runs_only_lc_ship_once_per_file() {
+    let w = an_idle_hour_with_the_box_writing();
+    let causes = w.causes(HOUR_MS);
+    let by = |task: &str, cause: &str| causes.get(&(task.to_string(), match cause { "store" => "store", "file" => "file", "sweep" => "sweep", _ => unreachable!() })).copied().unwrap_or(0);
+    for task in ["reconcile.goodput", "reconcile.heimdall", "sentinel-pass", "sentinel-call", "batcher.local"] {
+        let woken: Vec<String> = ["store", "file", "sweep"].iter().filter(|c| by(task, c) > 0).map(|c| format!("{task} {c} x{}", by(task, c))).collect();
+        assert_eq!(woken, Vec::<String>::new(), "a rewrite that carried nothing new started a run");
+    }
+    let now = w.clock.now_ms();
+    let shipped = w.outside.as_ref().unwrap().arrived_at.iter().filter(|at| **at + HOUR_MS > now).count() as u64;
+    assert!(shipped >= 100, "the hour is seen to ship revlog files: {shipped}");
+    assert_eq!(by(lc_ship::NAME, "file"), shipped, "lc.ship runs once for each revlog file, not again when the file is shipped away");
+}
+
+#[test_id(tj6f4zc)]
+#[test]
+fn a_host_write_whose_decision_field_changed_starts_a_reconcile_goodput_run() {
+    let mut w = World::boot(&[]);
+    w.run_feeding_the_store(SETTLE_MS);
+    let before = w.causes(HOUR_MS).get(&("reconcile.goodput".to_string(), "store")).copied().unwrap_or(0);
+    w.submit_store(&[HOST_KEY], &[HOST_KEY]);
+    w.run_feeding_the_store(60_000);
+    assert_eq!(w.causes(HOUR_MS).get(&("reconcile.goodput".to_string(), "store")).copied().unwrap_or(0), before, "an unmoved rewrite starts nothing");
+    w.submit_store(&[HOST_KEY], &[]);
+    w.run_feeding_the_store(60_000);
+    assert_eq!(w.causes(HOUR_MS).get(&("reconcile.goodput".to_string(), "store")).copied().unwrap_or(0), before + 1);
 }

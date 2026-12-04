@@ -100,7 +100,7 @@ impl TaskRig {
 
     /// Submits a `file.changed` naming `paths`, or an overflow when none are named, then runs until idle.
     pub fn deliver_files(&mut self, paths: &[&str]) -> Result<()> {
-        let change = FileChanged { seq: self.delivered, paths: paths.iter().map(|p| p.to_string()).collect(), overflow: paths.is_empty() };
+        let change = FileChanged { seq: self.delivered, paths: paths.iter().map(|p| p.to_string()).collect(), overflow: paths.is_empty(), ..Default::default() };
         self.delivered += 1;
         let id = format!("rig/file/{}", change.seq);
         self.engine.submit(&id, FILE_STREAM, change.kind())?;

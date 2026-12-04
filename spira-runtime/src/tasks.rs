@@ -1309,7 +1309,7 @@ mod tests {
             causes.push((format!("store {prefix}"), change.kind(), runtime::event::STORE_STREAM));
         }
         for (i, file) in wake.files.iter().enumerate() {
-            let change = runtime::FileChanged { seq: i as u64, paths: vec![file.to_string_lossy().into_owned()], overflow: false };
+            let change = runtime::FileChanged { seq: i as u64, paths: vec![file.to_string_lossy().into_owned()], overflow: false, ..Default::default() };
             causes.push((format!("file {}", file.display()), change.kind(), runtime::event::FILE_STREAM));
         }
         for unit in &wake.units {

@@ -77,7 +77,7 @@ pub fn real(cfg: &dyn Fn(&str) -> Result<String, String>, completions: Arc<dyn U
     }
     s.register(Box::new(ctx_status::CtxStatus::configured(cfg, ctx_status_dir)?)).map_err(|e| e.to_string())?;
     s.register(Box::new(margin_changed::MarginChanged::configured(cfg)?)).map_err(|e| e.to_string())?;
-    s.register(Box::new(files::FileChanges { declared: declared_files })).map_err(|e| e.to_string())?;
+    s.register(Box::new(files::FileChanges { declared: declared_files, content_only: vec![reconciler_engine::paths::stranded_seen(&PathBuf::from(cfg("SPIRA_RUN")?))] })).map_err(|e| e.to_string())?;
     Ok(s)
 }
 

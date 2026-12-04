@@ -427,7 +427,7 @@ pub struct Engine {
     boot_tags: BTreeMap<String, String>,
     ticking: BTreeMap<String, Ticking>,
     /// Every ticking task's declared files, each with the task's name and its delay for that file.
-    file_index: crate::event::FileIndex<(String, Option<u64>)>,
+    file_index: crate::event::FileIndex<(String, Option<u64>, bool)>,
     sweep: Option<Sweep>,
     routine_units: Vec<String>,
     /// The sweep-woken run each event belongs to, and the runs already counted as having found work.
@@ -557,7 +557,7 @@ impl Engine {
         }
         let codecs = regs.iter().filter_map(|r| r.rows.map(|c| (r.name.clone(), c))).collect();
         let ticking: BTreeMap<String, Ticking> = regs.iter().filter_map(|r| r.wake.clone().map(|wake| (r.name.clone(), Ticking { wake, stream: None, tag: String::new(), body: String::new(), last_tick_at: 0, last_rev: None, signal_at: None, signal_cause: None, due_at: None, sweep_run: None, sweep_from: None, sweep_at_rev: None, held: None, heard: BTreeSet::new(), sweep_heard: BTreeSet::new(), pending_files: BTreeSet::new() }))).collect();
-        let file_index = crate::event::FileIndex::new(ticking.iter().flat_map(|(name, t): (&String, &Ticking)| t.wake.files.iter().map(move |f| (f.clone(), (name.clone(), t.wake.delivery_of_file(f).delay_ms())))));
+        let file_index = crate::event::FileIndex::new(ticking.iter().flat_map(|(name, t): (&String, &Ticking)| t.wake.files.iter().map(move |f| (f.clone(), (name.clone(), t.wake.delivery_of_file(f).delay_ms(), t.wake.arrivals.contains(f))))));
         let mut e = Engine {
             journal,
             clock,
@@ -1401,10 +1401,11 @@ impl Engine {
         self.heard_rev = self.heard_rev.max(Some(change.rev));
         let now = self.clock.now_ms();
         let mut settled = vec![];
+        let moved = change.keys.iter().filter(|k| !change.unmoved.contains(k));
         for (name, t) in self.ticking.iter_mut() {
-            let delay = if change.reload { t.wake.read_delay_ms() } else { change.keys.iter().flat_map(|k| t.wake.reads.iter().filter(move |p| k.starts_with(**p))).filter_map(|p| t.wake.delivery_of_read(p).delay_ms()).min() };
+            let delay = if change.reload { t.wake.read_delay_ms() } else { moved.clone().flat_map(|k| t.wake.reads.iter().filter(move |p| k.starts_with(**p))).filter_map(|p| t.wake.delivery_of_read(p).delay_ms()).min() };
             let hit = delay.is_some();
-            t.heard.extend(change.keys.iter().map(|k| key_prefix(k)));
+            t.heard.extend(moved.clone().map(|k| key_prefix(k)));
             if hit {
                 t.sweep_run = None;
             }
@@ -1416,7 +1417,7 @@ impl Engine {
                 }
             }
             if let Some(delay) = delay {
-                let key = if change.reload { "reload" } else { change.keys.iter().find(|k| t.wake.reads.iter().any(|p| k.starts_with(*p))).map_or("", String::as_str) };
+                let key = if change.reload { "reload" } else { moved.clone().find(|k| t.wake.reads.iter().any(|p| k.starts_with(*p))).map_or("", String::as_str) };
                 t.arm(now, delay, RunCause::new(CauseKind::Store, key));
             }
         }
@@ -1443,8 +1444,9 @@ impl Engine {
         } else {
             for path in &change.paths {
                 let staged = is_staged_name(path);
-                for (declared, (name, delay)) in self.file_index.matches(path) {
-                    if staged && declared != std::path::Path::new(path) {
+                let (unchanged, gone) = (change.unchanged.contains(path), change.gone.contains(path));
+                for (declared, (name, delay, arrivals)) in self.file_index.matches(path) {
+                    if staged && declared != std::path::Path::new(path) || unchanged || gone && *arrivals {
                         continue;
                     }
                     let (hits, soonest) = heard.entry(name).or_default();
@@ -2630,7 +2632,7 @@ mod tests {
     }
 
     fn changed_after(e: &mut Engine, id: &str, rev: u64, after: Option<u64>, keys: &[&str], reload: bool) {
-        let c = StoreChanged { rev, keys: keys.iter().map(|k| k.to_string()).collect(), reload, after };
+        let c = StoreChanged { rev, keys: keys.iter().map(|k| k.to_string()).collect(), reload, after, ..Default::default() };
         e.submit(id, STORE_STREAM, c.kind()).unwrap();
     }
 
@@ -2657,6 +2659,25 @@ mod tests {
         changed(&mut e, "c1", &["a/x/1"], false);
         e.run_until_idle().unwrap();
         assert_eq!((wake_runs(&e, "a", "signal"), wake_runs(&e, "b", "signal"), wake_runs(&e, "c", "signal")), (1, 0, 1));
+    }
+
+    #[test_id(tu5m2yb)]
+    #[test]
+    fn a_key_the_source_names_unmoved_wakes_no_task_and_does_not_leave_the_sweep_a_move_to_find() {
+        let (clock, changes) = quiet();
+        let mut e = started(vec![woken("a", &["a/"], false, 0, &[], false)], &clock, &changes);
+        let boot = wake_runs(&e, "a", "sweep");
+        changes.set(2);
+        let c = StoreChanged { rev: 2, keys: vec!["a/x".into()], unmoved: vec!["a/x".into()], ..Default::default() };
+        e.submit("c1", STORE_STREAM, c.kind()).unwrap();
+        e.run_until_idle().unwrap();
+        clock.advance(120_000);
+        e.run_until_idle().unwrap();
+        assert_eq!((wake_runs(&e, "a", "signal"), wake_runs(&e, "a", "sweep") - boot), (0, 0), "neither the write nor the sweep ran it");
+        changes.set(3);
+        changed_at(&mut e, "c2", 3, &["a/x"], false);
+        e.run_until_idle().unwrap();
+        assert_eq!(wake_runs(&e, "a", "signal"), 1, "the matcher is not silent for a key that moved");
     }
 
     #[test_id(th6rul1)]
@@ -2867,7 +2888,7 @@ mod tests {
     }
 
     fn file_changed(e: &mut Engine, seq: u64, paths: &[&str], overflow: bool) {
-        let c = FileChanged { seq, paths: paths.iter().map(|p| p.to_string()).collect(), overflow };
+        let c = FileChanged { seq, paths: paths.iter().map(|p| p.to_string()).collect(), overflow, ..Default::default() };
         e.submit(&format!("file/{seq}"), FILE_STREAM, c.kind()).unwrap();
     }
 
@@ -2900,6 +2921,27 @@ mod tests {
         file_changed(&mut e, 3, &["z/q", "d/sub/deep"], false);
         e.run_until_idle().unwrap();
         assert_eq!((runs(&e, "a"), runs(&e, "b"), runs(&e, "c")), (2, 2, 1), "an undeclared path, or one deeper than a declared directory, wakes none");
+    }
+
+    #[test_id(tw8k3pz)]
+    #[test]
+    fn a_file_rewritten_unchanged_wakes_no_task_and_one_taken_away_wakes_only_a_task_that_reads_more_than_arrivals() {
+        let (clock, changes) = quiet();
+        let (a, _) = watching("a", &["d"], None, 0, Delivery::AtOnce);
+        let (b, _) = watching("b", &["d"], None, 0, Delivery::AtOnce);
+        let b = { let wake = crate::event::Wake { arrivals: vec!["d".into()], ..b.wake.clone().unwrap() }; b.with_wake(wake) };
+        let mut e = started(vec![a, b], &clock, &changes);
+        let c = FileChanged { seq: 1, paths: vec!["d/x".into()], unchanged: vec!["d/x".into()], ..Default::default() };
+        e.submit("file/1", FILE_STREAM, c.kind()).unwrap();
+        e.run_until_idle().unwrap();
+        assert_eq!((wake_runs(&e, "a", "signal"), wake_runs(&e, "b", "signal")), (0, 0), "a rewrite with the content it held wakes none");
+        let c = FileChanged { seq: 2, paths: vec!["d/y".into()], gone: vec!["d/y".into()], ..Default::default() };
+        e.submit("file/2", FILE_STREAM, c.kind()).unwrap();
+        e.run_until_idle().unwrap();
+        assert_eq!((wake_runs(&e, "a", "signal"), wake_runs(&e, "b", "signal")), (1, 0), "a removal wakes the task that reads more than arrivals, not the one that declared arrivals");
+        file_changed(&mut e, 3, &["d/z"], false);
+        e.run_until_idle().unwrap();
+        assert_eq!((wake_runs(&e, "a", "signal"), wake_runs(&e, "b", "signal")), (2, 1), "an arrival wakes both");
     }
 
     #[test_id(t1dof48)]

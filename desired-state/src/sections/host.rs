@@ -54,6 +54,21 @@ pub const IO_RESOLUTION: f64 = 0.5;
 /// The config key the gate actions step, as `spira-config` names it.
 pub const CERTIFY_PAR_KEY: &str = "spira.certify_par";
 
+/// The readings the conditions and the distance already carry: a task decides from them through those, so a
+/// rewrite that moves only these decides nothing new.
+pub const READINGS: &[&str] = &[SCRATCH, WORKTREES, ROOT, IO];
+
+/// What a task decides from in a Host section: all of it but its observation time and its [`READINGS`],
+/// with the distance's value in their place.
+pub fn decision(s: &crate::section::Section) -> Value {
+    let mut meta = s.metadata.clone();
+    meta.observed_at = None;
+    let mut status = s.status.clone();
+    status.fields.retain(|f, _| !READINGS.contains(&f.as_str()));
+    let distance = s.distance_value(&KIND).map(|d| d.map_or_else(|e| json!(e), |v| json!(v)));
+    json!({ "metadata": meta, "spec": s.spec, "status": status, "flow": s.flow, "distance": s.distance, "distance_value": distance, "actions": s.actions })
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 #[allow(dead_code)]

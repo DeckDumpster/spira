@@ -97,7 +97,7 @@ fn every_run_is_counted_once_under_the_event_that_began_it_and_a_window_holds_on
     e.submit("s1", STORE_STREAM, StoreChanged { rev: 1, keys: vec!["bead/1".into()], reload: false, ..Default::default() }.kind()).unwrap();
     step(&mut e, 10_000);
     step(&mut e, 30_000);
-    e.submit("f1", FILE_STREAM, FileChanged { seq: 1, paths: vec!["d/x".into()], overflow: false }.kind()).unwrap();
+    e.submit("f1", FILE_STREAM, FileChanged { seq: 1, paths: vec!["d/x".into()], overflow: false, ..Default::default() }.kind()).unwrap();
     step(&mut e, 45_000);
     let ran = runtime::units::UnitRan { handle: runtime::units::UnitHandle::named("x.service"), exit: runtime::units::Exit::Code(0), duration_ms: 1 }.event_kind();
     e.submit("u1", "units", ran).unwrap();
