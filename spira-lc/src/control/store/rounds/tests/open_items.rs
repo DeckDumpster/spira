@@ -148,4 +148,8 @@ fn open_items_in_flight_adds_working_submitted_and_certified_items_with_their_fi
         let want = if row["id"] == "sp-a5" { json!(["a.rs", "b/c.rs"]) } else { Value::Null };
         assert_eq!(row["files"], want, "{row}");
     }
+    let (rc, plain) = ask(&r, &["--repo", "spira", "--in-flight", "--exclude", "sp-a1,sp-a2,sp-a3,sp-a4,sp-a6"]);
+    assert_eq!((rc, plain.as_str()), (0, "sp-a5 SUBMITTED P1 title of sp-a5\n    sp-a5 works\n    Files: a.rs, b/c.rs"));
+    let (_, plain) = ask(&r, &["--repo", "spira", "--in-flight", "--exclude", "sp-a5"]);
+    assert!(!plain.contains("Files:"), "{plain}");
 }

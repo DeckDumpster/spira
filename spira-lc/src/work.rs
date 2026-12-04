@@ -2145,7 +2145,7 @@ pub enum Step {
     Read { id: String, json: bool },
     /// `work search`: the SQL reader's `search`, ranked as the door ranks it.
     Search { query: String, limit: Option<String>, json: bool },
-    /// `work open-items`: one repository's READY and REWORK items with their `## Outcome` text.
+    /// `work open-items`: one repository's READY and REWORK items, or with `in_flight` also WORKING, SUBMITTED and CERTIFIED, each with its `## Outcome` text and `Files:` paths.
     OpenItems { repo: String, exclude: Vec<String>, in_flight: bool, json: bool },
     Tool { program: &'static str, args: Vec<String>, stdin: Option<String> },
     CreateRow { repo: String },
