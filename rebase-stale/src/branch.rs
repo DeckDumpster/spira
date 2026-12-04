@@ -191,7 +191,7 @@ fn format_rebased(cfg: &BranchConfig, br: &str, onto: &str, wt: &Git, name: &str
     }
     let cargo_bin = std::env::var("HOME").map(|h| format!("{h}/.cargo/bin")).unwrap_or_default();
     let path = format!("{cargo_bin}:{}", std::env::var("PATH").unwrap_or_default());
-    let ran = std::process::Command::new("timeout")
+    let ran = spira_config::bounded::bounded("timeout")
         .arg(cfg.format_timeout.as_secs().to_string())
         .arg("bash")
         .arg("-c")

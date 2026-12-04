@@ -258,6 +258,34 @@ impl<B: Backend> Store<B> {
         self.refuse_audit(audit, refusal, req).map(|_| ())
     }
 
+    /// A conflict resolution moved `bead`'s branch from `from` to `to` for `batch`: the move is
+    /// a mend of pass 0 under suite `merge:<bead>`, and no failure row stands behind it. False
+    /// when the same move is already recorded.
+    pub fn record_resolution(&self, batch: &str, bead: &str, from: &str, to: &str, at: i64, req: &Request) -> Result<bool> {
+        let already = self.mends_of(bead)?.iter().any(|m| m.batch_id == batch && m.pass == 0 && m.from_tip == from && m.tip == to);
+        if already {
+            return Ok(false);
+        }
+        let mut c = Cascade::new();
+        let planned_at = self.contract().head()?;
+        let m = MendRecord {
+            batch_id: batch.into(),
+            pass: 0,
+            suite: format!("merge:{bead}"),
+            bead_id: bead.into(),
+            from_tip: from.into(),
+            tip: to.into(),
+            ask_id: None,
+            checked: vec![],
+            diagnosis: None,
+            at,
+            opened_at: at,
+        };
+        c.put(self, &keys::mend(bead, planned_at, 0), &m, &[])?;
+        self.commit(c, req, &format!("mending/{batch}/resolved/{bead}"))?;
+        Ok(true)
+    }
+
     /// `Mended` on the row, and each member's move recorded on its branch, in one txn.
     #[allow(clippy::too_many_arguments)]
     pub fn record_mend(

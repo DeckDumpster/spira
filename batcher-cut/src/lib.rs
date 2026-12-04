@@ -17,6 +17,7 @@ pub mod judge;
 pub mod opts;
 pub mod pace;
 pub mod redtip;
+pub mod resolution;
 pub mod replay;
 pub mod replay_run;
 pub mod screen;

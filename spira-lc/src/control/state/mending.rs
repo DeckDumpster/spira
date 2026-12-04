@@ -19,7 +19,7 @@ pub const VERBS: &[&str] = &["mending"];
 
 type Reply = Result<String, (i32, String)>;
 
-const USAGE: &str = "usage: spira-lc mending pickup <batch> --pass N --suite S --deadline-secs D --actor A | event <batch> --pass N --suite S --kind <json> --actor A | mend <batch> --pass N --suite S --members bead:from:to,... --facts <json> --fences <json> --actor A | tips --batch B --beads a,b | sweep --actor A [--deadline-secs D] | close-ended --actor A [--batch B] | list [--batch B] [--live]";
+const USAGE: &str = "usage: spira-lc mending pickup <batch> --pass N --suite S --deadline-secs D --actor A | event <batch> --pass N --suite S --kind <json> --actor A | mend <batch> --pass N --suite S --members bead:from:to,... --facts <json> --fences <json> --actor A | resolved <batch> --bead B --from F --to T --actor A | tips --batch B --beads a,b | sweep --actor A [--deadline-secs D] | close-ended --actor A [--batch B] | list [--batch B] [--live]";
 
 pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, String) {
     let m = Mender {
@@ -36,6 +36,7 @@ pub fn run<B: Backend>(store: &Store<B>, args: &[String], call: &Call) -> (i32, 
         Some("close-ended") => m.close_ended(rest),
         Some("mend") => m.mend(rest),
         Some("tips") => m.tips(rest),
+        Some("resolved") => m.resolved(rest),
         _ => Err((CANNOT_TELL, USAGE.into())),
     };
     match out {
@@ -379,7 +380,7 @@ impl<B: Backend> Mender<'_, B> {
             }
         }
         for (bead, from, _) in &members {
-            let prior = self.store.mends_of(bead).map_err(cannot)?;
+            let prior: Vec<_> = self.store.mends_of(bead).map_err(cannot)?.into_iter().filter(|p| p.pass > 0).collect();
             if prior.len() >= MEND_CAP_PER_BEAD {
                 let diagnoses: Vec<&str> = prior
                     .iter()
@@ -451,6 +452,17 @@ impl<B: Backend> Mender<'_, B> {
                 Err((REFUSED, "refused: lost the race to another writer".into()))
             }
         }
+    }
+
+    fn resolved(&self, args: &[String]) -> Reply {
+        let need = |f: &str| flag(args, f).ok_or((CANNOT_TELL, format!("mending resolved: {f} is required")));
+        let (Some(batch), bead, from, to) = (args.first(), need("--bead")?, need("--from")?, need("--to")?) else {
+            return Err((CANNOT_TELL, USAGE.into()));
+        };
+        actor(args, "mending resolved")?;
+        crate::mending::check_widths(batch, 0, &format!("merge:{bead}"))?;
+        let wrote = self.store.record_resolution(batch, &bead, &from, &to, self.now, &self.req).map_err(cannot)?;
+        Ok(if wrote { "RESOLVED" } else { "UNCHANGED" }.into())
     }
 
     /// Each bead's latest mended tip in this batch, or null: a mend of another round is history.

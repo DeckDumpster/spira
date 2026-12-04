@@ -237,8 +237,39 @@ pub trait Git {
         git_name: &str,
         git_email: &str,
     ) -> Result<String, Vec<String>>;
+    /// Merges `onto` into `tip` in a throwaway worktree at `scratch`, resolving the conflict by
+    /// the mechanical rules; no branch moves.
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_into(
+        &self,
+        repo: &Path,
+        scratch: &Path,
+        job: &ResolveJob,
+        git_name: &str,
+        git_email: &str,
+    ) -> rebase_stale::merge_into::Outcome;
+    /// Moves `refs/heads/spira/<id>` from `from` to `to` by compare-and-swap, once no live,
+    /// dirty or foreign worktree holds it.
+    fn move_branch(
+        &self,
+        repo: &Path,
+        run: &Path,
+        id: &str,
+        from: &str,
+        to: &str,
+        status: &dyn Fn(&str) -> rebase_stale::seam::BeadStatus,
+    ) -> Result<(), String>;
     /// `status --porcelain` is empty.
     fn is_clean(&self, wt: &Path) -> bool;
+}
+
+/// What one resolution merges into what.
+pub struct ResolveJob {
+    pub id: String,
+    pub certified_tip: String,
+    pub onto: String,
+    pub onto_label: String,
+    pub batch: String,
 }
 
 pub trait Bd {
@@ -714,6 +745,9 @@ pub trait Lc {
         fences: &str,
         actor: &str,
     ) -> Result<(), (i32, String)>;
+    /// `mending resolved`: the tip a conflict resolution moved `bead` to in `batch`, recorded as a
+    /// mend of pass 0 so the round reads one kind of record for a moved member tip.
+    fn record_resolution(&self, batch: &str, bead: &str, from: &str, to: &str, actor: &str) -> Result<(), (i32, String)>;
     /// `mending tips`: each bead's latest mended tip, absent when it was never mended.
     fn mend_tips(&self, batch: &str, beads: &[String]) -> Result<BTreeMap<String, String>, String>;
     /// `requeue-orphans --apply`: return every bead IN_DELIVERY that no open batch names, and

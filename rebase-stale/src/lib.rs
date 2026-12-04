@@ -10,6 +10,7 @@ pub mod branch;
 pub mod engine;
 pub mod git;
 pub mod holder;
+pub mod merge_into;
 pub mod record;
 pub mod resolve;
 pub mod seam;

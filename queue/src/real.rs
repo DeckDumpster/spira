@@ -510,6 +510,37 @@ impl Git for RealGit {
         self.worktree_remove(repo, scratch);
         result
     }
+    fn resolve_into(
+        &self,
+        repo: &Path,
+        scratch: &Path,
+        job: &crate::ports::ResolveJob,
+        git_name: &str,
+        git_email: &str,
+    ) -> rebase_stale::merge_into::Outcome {
+        let g = rebase_stale::git::Git::new(repo, git_name, git_email);
+        let job = rebase_stale::merge_into::Job {
+            id: &job.id,
+            certified_tip: &job.certified_tip,
+            onto: &job.onto,
+            onto_label: &job.onto_label,
+            batch: &job.batch,
+            scratch,
+        };
+        rebase_stale::merge_into::resolve_into(&g, &job, &rebase_stale::resolve::Rules::standard(None))
+    }
+    fn move_branch(
+        &self,
+        repo: &Path,
+        run: &Path,
+        id: &str,
+        from: &str,
+        to: &str,
+        status: &dyn Fn(&str) -> rebase_stale::seam::BeadStatus,
+    ) -> Result<(), String> {
+        let g = rebase_stale::git::Git::new(repo, "queue", "queue@localhost");
+        rebase_stale::merge_into::move_branch(&g, run, id, from, to, status)
+    }
     fn is_clean(&self, wt: &Path) -> bool {
         stdout_of(git(wt).args(["status", "--porcelain"]))
             .map(|s| s.trim().is_empty())
@@ -2660,6 +2691,14 @@ impl Lc for RealLc {
             "--actor",
             actor,
         ]);
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err((rc, out.trim().to_string()))
+        }
+    }
+    fn record_resolution(&self, batch: &str, bead: &str, from: &str, to: &str, actor: &str) -> Result<(), (i32, String)> {
+        let (rc, out) = self.run(&["mending", "resolved", batch, "--bead", bead, "--from", from, "--to", to, "--actor", actor]);
         if rc == 0 {
             Ok(())
         } else {

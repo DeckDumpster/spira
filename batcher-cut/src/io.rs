@@ -196,31 +196,6 @@ pub fn bead_reopen(env: &Env, id: &str, cause: &str, note: &str) {
     let _ = lib_call(env, "bead_reopen", [id, cause, note]);
 }
 
-/// Tries the mechanical rebase before a member conflicting with the base is handed to an
-/// dwarf (sp-oxwvc). Returns the rebase-stale binary's own exit code: 0 (rebased — mechanically or
-/// cleanly — and re-certified at the new tip) and 1/2 (a real content conflict or a red
-/// gate) all mean the script itself already did everything the caller would otherwise do —
-/// certify and note it, or reopen the bead with the conflicting hunk or gate output quoted
-/// and bump its requeue count. Only 3 (a branch it could not even attempt: busy, missing,
-/// or a scratch-worktree failure) leaves the caller's own fallback bookkeeping to run, the
-/// same as if this call had never been made. A code the script never documents (a crash, a
-/// missing binary) is folded into 3 for the same reason — silence must fail closed to "an
-/// dwarf still sees this", never to "nobody did anything and the round moved on".
-pub fn rebase_stale(env: &Env, repo_name: &str, id: &str) -> i32 {
-    // batch-job: this runs whatever its caller names, as long as that takes
-    // FORK-EDGE: machine leg rebase-stale
-    let mut cmd = Command::new(&env.rebase_stale_bin);
-    // rebase-stale finds lib.sh through SPIRA_HOME and refuses without it; this pass may have
-    // been given --home rather than an exported SPIRA_HOME (conf.sh sets it unexported).
-    cmd.arg(id).arg(repo_name).env("SPIRA_HOME", &env.home);
-    match crate::gitport::status(&mut cmd).ok().and_then(|s| s.code()) {
-        Some(0) => 0,
-        Some(1) => 1,
-        Some(2) => 2,
-        _ => 3,
-    }
-}
-
 // spira-lc: the lifecycle machine, the only source of bead and delivery state here.
 // `lc_probe` refuses the cut if the machine is unreachable; the cut/stack calls after it stay
 // best-effort and additive (a CAS refusal is reported on stderr and leaves batch_id/version
@@ -1694,30 +1669,37 @@ pub fn merge_member(env: &Env, wt: &Path, id: &str, tip: &str) -> MergeResult {
         return MergeResult::Empty;
     }
     let subject = land_subject(env, id);
-    let ok = run_status(
-        Command::new("git")
-            .arg("-C")
-            .arg(wt)
-            .args([
-                "-c",
-                &format!("user.name={}", env.git_name),
-                "-c",
-                &format!("user.email={}", env.git_email),
-            ])
-            .args(["merge", "--no-edit", "--no-ff", "-m", &subject])
-            .arg(tip),
-    );
-    if ok {
-        MergeResult::Ok
-    } else {
-        let _ = run(
+    let attempt = |tip: &str| {
+        let ok = run_status(
             Command::new("git")
                 .arg("-C")
                 .arg(wt)
-                .args(["merge", "--abort"]),
-            "git merge --abort",
+                .args([
+                    "-c",
+                    &format!("user.name={}", env.git_name),
+                    "-c",
+                    &format!("user.email={}", env.git_email),
+                ])
+                .args(["merge", "--no-edit", "--no-ff", "-m", &subject])
+                .arg(tip),
         );
-        MergeResult::Conflict
+        if !ok {
+            let _ = run(
+                Command::new("git")
+                    .arg("-C")
+                    .arg(wt)
+                    .args(["merge", "--abort"]),
+                "git merge --abort",
+            );
+        }
+        ok
+    };
+    if attempt(tip) {
+        return MergeResult::Ok;
+    }
+    match crate::resolution::remembered_in(env, wt, id, tip) {
+        Some(resolved) if attempt(&resolved) => MergeResult::Ok,
+        _ => MergeResult::Conflict,
     }
 }
 
@@ -1788,49 +1770,6 @@ pub fn conflict_files(dir: &Path, side: &str, tip: &str) -> Option<Vec<String>> 
             .map(str::to_string)
             .collect(),
     )
-}
-
-fn conflict_streak_file(env: &Env, id: &str) -> PathBuf {
-    env.run.join("conflict-setaside").join(id)
-}
-
-/// Records one more round in which `id` at `tip` was set aside for a base conflict and
-/// returns how many consecutive rounds that now is. A changed tip starts the count over.
-pub fn conflict_streak_bump(env: &Env, id: &str, tip: &str) -> u32 {
-    let path = conflict_streak_file(env, id);
-    let prev = fs::read_to_string(&path).ok().and_then(|t| {
-        let (t, n) = t.trim().split_once(' ')?;
-        Some((t.to_string(), n.parse::<u32>().ok()?))
-    });
-    let n = batcher::core::conflict_streak(prev.as_ref().map(|(t, n)| (t.as_str(), *n)), tip);
-    if let Some(dir) = path.parent() {
-        let _ = fs::create_dir_all(dir);
-    }
-    let _ = fs::write(&path, format!("{tip} {n}\n"));
-    n
-}
-
-pub fn conflict_streak_clear(env: &Env, id: &str) {
-    let _ = fs::remove_file(conflict_streak_file(env, id));
-}
-
-/// Ejects a certified member set aside for a base conflict in consecutive rounds: reopened
-/// for rebase, so it can only rejoin by recertifying.
-pub fn withdraw_for_conflict(env: &Env, repo: &Repo, id: &str, rounds: u32, files: &[String]) {
-    let listed = if files.is_empty() {
-        "unknown".to_string()
-    } else {
-        files.join(", ")
-    };
-    let reason = format!("set aside for conflict with {} in {rounds} consecutive rounds; conflicting files: {listed}", repo.base);
-    bead_reopen(
-        env,
-        id,
-        "rebase-conflict",
-        &format!("spira/{id} was {reason} — withdrawn by the batcher for rebase."),
-    );
-    lc_withdraw(env, id);
-    conflict_streak_clear(env, id);
 }
 
 /// A SUBMITTED member the round carried to a green corpus has earned CERTIFIED, so `land-local`
