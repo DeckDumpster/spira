@@ -1119,7 +1119,7 @@ mod tests {
         let polled = wake(design_asks::NAME).expect("design-asks declares its reads");
         assert_eq!((polled.period_ms, polled.min_gap_ms), (None, cadence(design_asks::NAME)));
         assert_eq!(wake(writer_grants::NAME).expect("every row has a wake").period_ms, None);
-        assert_eq!(wake(view::NAME).expect("every row has a wake").period_ms, Some(cadence(view::NAME)));
+        assert_eq!(wake(view::NAME).expect("every row has a wake").period_ms, None);
         assert_eq!(wake(heartbeat::NAME).expect("every row has a wake").period_ms, Some(cadence(heartbeat::NAME)));
         assert!(regs.iter().all(|r| r.wake.is_some()), "a row without a wake keeps its own timer unseen by the engine");
     }
@@ -1322,6 +1322,7 @@ mod tests {
             let mut observes = 0;
             e.submit(&format!("cause/{n}"), stream, kind).unwrap();
             e.run_until_idle().unwrap();
+            answer_idle(&mut e, &mut observes);
             clock.advance(gap);
             e.run_until_idle().unwrap();
             answer_idle(&mut e, &mut observes);

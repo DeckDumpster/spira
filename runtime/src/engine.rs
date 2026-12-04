@@ -1449,14 +1449,14 @@ impl Engine {
         }
     }
 
-    /// A `unit.ran` reaches a task that declared its unit, or one that landed on the task's own stream; any other unit's end is not that task's cause.
+    /// A `unit.ran` reaches a task that declared its unit, one that landed on the task's own stream, or the task that started the unit; any other unit's end is not that task's cause.
     fn hears_unit_ran(&self, name: &str, ev: &Event) -> bool {
         if ev.kind.tag != crate::units::UNIT_RAN {
             return true;
         }
         let Some(t) = self.ticking.get(name).filter(|_| self.sweep.is_some()) else { return true };
         let Some(ran) = crate::units::UnitRan::from_event_kind(&ev.kind) else { return true };
-        t.stream.as_ref().is_none_or(|own| *own == ev.stream) || t.wake.units.iter().any(|u| crate::units::glob_match(u, &ran.handle.name))
+        t.stream.as_ref().is_none_or(|own| *own == ev.stream) || ran.key_for(name).is_some() || t.wake.units.iter().any(|u| crate::units::glob_match(u, &ran.handle.name))
     }
 
     /// A `unit.ran` arms the tick of each task that declared a unit pattern its unit matches (`*` is any unit).
