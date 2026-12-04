@@ -621,7 +621,7 @@ fn a_linked_binary_keeps_its_debug_sections_compressed_and_a_panic_still_names_f
     fs::write(&src, "#[inline(always)]\nfn inner(x: u32) -> u32 { if x > 2 { panic!(\"boom\") } x }\nfn main() { println!(\"{}\", inner(std::env::args().count() as u32 + 5)); }\n").unwrap();
     let bin = dir.path().join("probe");
     let mut rustc = std::process::Command::new("rustc");
-    rustc.args(["-C", "debuginfo=line-tables-only", "-C", "split-debuginfo=unpacked", "--edition", "2021", "-o"]).arg(&bin).arg(&src).args(&flags).env_clear().env("PATH", std::env::var_os("PATH").unwrap());
+    rustc.args(["-C", "debuginfo=line-tables-only", "-C", "split-debuginfo=unpacked", "--edition", "2021", "-o"]).arg(&bin).arg(&src).args(&flags).env_remove("RUSTFLAGS").env_remove("CARGO_ENCODED_RUSTFLAGS");
     let built = rustc.output().expect("rustc spawns");
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
     assert!(section_flags(&fs::read(&bin).unwrap(), ".debug_line") & SHF_COMPRESSED != 0, "the line table is stored compressed");
