@@ -809,7 +809,6 @@ fn input_stamp(e: &Effects, pinned: &BTreeMap<String, String>, run: &Path, home:
         i.file(Path::new(layer));
     }
     i.tree(&spira_config::runes::runes_dir(home), 1);
-    i.file(run);
     for name in ["world.halted", "world.draining", "capacity-pause", "capacity-pause.d", "worktree"] {
         i.tree(&run.join(name), if name == "worktree" { 2 } else { 1 });
     }
