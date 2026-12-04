@@ -615,6 +615,9 @@ pub struct Snapshot {
     pub not_running: bool,
     #[serde(default)]
     pub gather_ms: u64,
+    /// The cockpit collectors' CPU over the last minute, ms per second; `None` when unknown.
+    #[serde(default)]
+    pub collect_cpu_ms_s: Option<u64>,
     /// The sources that failed in this gather, by their error line.
     #[serde(default)]
     pub failed: Vec<String>,
@@ -1095,6 +1098,7 @@ pub struct View {
     /// Set while no store is running: the age of the data drawn in its place.
     pub not_running: Option<String>,
     pub gather_ms: u64,
+    pub collect_cpu_ms_s: Option<u64>,
     pub failures: Vec<String>,
     /// FLOW: (state, count) in pipeline order, LANDED as its 24 h count.
     pub flow: Vec<(String, Option<usize>)>,
@@ -1653,6 +1657,7 @@ pub fn view(s: &Snapshot) -> View {
         read_age: (s.good_at > 0 && s.now - s.good_at <= STALE_WARN_S).then(|| age(s.now - s.good_at)),
         not_running: s.not_running.then(|| if s.good_at > 0 { age(s.now - s.good_at) } else { String::new() }),
         gather_ms: s.gather_ms,
+        collect_cpu_ms_s: s.collect_cpu_ms_s,
         failures: s.failed.clone(),
         ready: ready.len(),
         ready_held,
@@ -1960,6 +1965,11 @@ const CYN: &str = "\x1b[36m";
 const REWORK_SHOWN: usize = 3;
 const NEXT_SHOWN: usize = 5;
 const RECENT_SHOWN: usize = 5;
+
+/// The collectors' cost as the banner and loom's header draw it.
+pub fn collect_label(v: &View) -> String {
+    v.collect_cpu_ms_s.map_or_else(|| "collect ?".to_string(), |n| format!("collect {n}ms/s"))
+}
 
 /// The one sentence every surface draws for the sources failing in the latest gather.
 pub fn failing_label(v: &View, width: usize) -> Option<String> {

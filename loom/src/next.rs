@@ -24,6 +24,7 @@ pub const VIEW_HOMES: &[(&str, &str)] = &[
     ("ceiling", "header and dwarves heading"),
     ("errors", "more › sources failing"),
     ("gather_ms", "header (age, gather ms) and the More list (clock)"),
+    ("collect_cpu_ms_s", "header (collect ms/s)"),
     ("failures", "header chip"),
     ("flow", "states › flow"),
     ("ready", "states › flow"),
@@ -176,7 +177,7 @@ pub fn header(p: &Page) -> String {
     }
     let week: String = cockpit_ops::lctui::week_lines(v).iter().map(|l| format!("<div class=week>{}</div>", cockpit_ops::lctui::ansi_html(l))).collect();
     format!(
-        "<header class=top id=head>{}<span class=dim title=\"{}\">{}</span><span>dwarves {}/{}</span><span class=dim>{} · {} ms</span>{chips}{week}</header>",
+        "<header class=top id=head>{}<span class=dim title=\"{}\">{}</span><span>dwarves {}/{}</span><span class=dim>{} · {} ms · {}</span>{chips}{week}</header>",
         world_chip(v),
         esc(&v.release),
         esc(short(&v.release)),
@@ -184,6 +185,7 @@ pub fn header(p: &Page) -> String {
         v.ceiling,
         if p.age_s <= 1 { "now".to_string() } else { format!("{} ago", dur(p.age_s)) },
         v.gather_ms,
+        cockpit_ops::lcview::collect_label(v),
     )
 }
 

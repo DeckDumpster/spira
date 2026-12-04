@@ -180,13 +180,14 @@ fn dot(red: bool) -> String {
 
 fn banner(v: &View) -> Vec<String> {
     let mut out = vec![format!(
-        "{B}SPIRA{R} {D}{}{R}  release {B}{}{R}  {}  dwarves {B}{}/{}{R}  {D}refresh {}ms{R}{}",
+        "{B}SPIRA{R} {D}{}{R}  release {B}{}{R}  {}  dwarves {B}{}/{}{R}  {D}refresh {}ms  {}{R}{}",
         v.clock,
         v.release,
         if v.world_running { format!("{GRN}world RUNNING{R}") } else { format!("{RED}world {}{R}", cut(&v.world, 24)) },
         v.working,
         v.ceiling,
         v.gather_ms,
+        crate::lcview::collect_label(v),
         crate::lcview::failing_label(v, 80).map(|l| format!("  {RED}{l}{R}")).unwrap_or_default()
     )];
     out.extend(week_lines(v));
@@ -1688,6 +1689,16 @@ mod tests {
         assert!(has(&t, "STATES") && !has(&t, "STATE MACHINE"));
         assert!(!has(&t, "BLOCKED"), "empty sections are not drawn: {t:#?}");
         assert!(t.iter().any(|l| l.contains("WAITING ON YOU 0")), "no asks reads 0 on one line: {t:#?}");
+    }
+
+    #[test_id(tszbpmz)]
+    #[test]
+    fn the_banner_shows_the_collectors_cpu_or_a_question_mark() {
+        let mut v = busy_view();
+        v.collect_cpu_ms_s = Some(12);
+        assert!(text(&layout(&v, &Ui::default(), 100, 200))[0].contains("collect 12ms/s"));
+        v.collect_cpu_ms_s = None;
+        assert!(text(&layout(&v, &Ui::default(), 100, 200))[0].contains("collect ?"));
     }
 
     fn ask(id: &str, age: &str, title: &str) -> Item {

@@ -51,6 +51,13 @@ impl Held {
         self.fast.as_ref()
     }
 
+    /// Sets the collectors' cost on the fast group's last answer.
+    pub fn set_collect_cpu_ms_s(&mut self, ms_s: Option<u64>) {
+        if let Some(f) = self.fast.as_mut() {
+            f.collect_cpu_ms_s = ms_s;
+        }
+    }
+
     /// Whether either group's last answer names a source that failed.
     pub fn unsure(&self) -> bool {
         [&self.fast, &self.slow].into_iter().flatten().any(|s| !s.errors.is_empty() || !s.store_errors.is_empty())
@@ -131,7 +138,7 @@ pub fn publish_once(env: &Env, now: i64, view_dir: &Path) -> Result<(), String> 
 /// Whether `new` shows what `old` shows, the clock fields aside.
 pub fn same_but_clock(old: &Snapshot, new: &Snapshot) -> bool {
     let mut o = old.clone();
-    (o.now, o.good_at, o.gather_ms) = (new.now, new.good_at, new.gather_ms);
+    (o.now, o.good_at, o.gather_ms, o.collect_cpu_ms_s) = (new.now, new.good_at, new.gather_ms, new.collect_cpu_ms_s);
     // As values, not text: two maps of the same entries serialise in different orders.
     serde_json::to_value(&o).ok() == serde_json::to_value(new).ok()
 }
@@ -823,6 +830,9 @@ mod tests {
             (moved.now, moved.good_at, moved.gather_ms) = (9, 9, 9);
             moved
         }), "only the clock fields moved");
+        let mut metered = first.clone();
+        metered.collect_cpu_ms_s = Some(77);
+        assert!(same_but_clock(&first, &metered), "the collectors' cost alone does not rewrite the document");
         let mut changed = first.clone();
         changed.vm_runs[0].since += 1;
         assert!(!same_but_clock(&first, &changed), "a VM's start is part of what the document shows");
