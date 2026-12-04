@@ -1023,7 +1023,7 @@ fn cut_event_names_the_trigger_and_membership() {
         merged: vec![m("sp-a", 1, false, 0)],
         set_aside: vec![],
     };
-    let e = cut_event(&TriggerReason::PoolFull(4), &combined);
+    let e = cut_event(&TriggerReason::PoolFull(4), &combined, &BTreeMap::new());
     assert_eq!(e.kind, "cut");
     assert_eq!(e.ids, vec!["sp-a".to_string()]);
     assert!(e.text.contains("4 waiting, no round running"));
@@ -1200,7 +1200,7 @@ fn a_full_round_from_trigger_through_pr_record() {
     assert_eq!(pr.members, vec!["sp-x".to_string(), "sp-a".to_string()]);
 
     let events = [
-        cut_event(&reason, &combined),
+        cut_event(&reason, &combined, &BTreeMap::new()),
         evicted_event(&combined.set_aside[0]),
         opened_event(&pr),
     ];
@@ -1526,4 +1526,75 @@ fn a_red_set_with_one_unchanged_member_withholds_nothing_and_is_stale() {
     assert_eq!(ids(&cut), ["sp-a", "sp-b"]);
     assert!(withheld.is_empty());
     assert!(stale);
+}
+
+fn files(rows: &[(&str, &[&str])]) -> BTreeMap<Id, Vec<String>> {
+    rows.iter()
+        .map(|(id, fs)| (id.to_string(), fs.iter().map(|f| f.to_string()).collect()))
+        .collect()
+}
+
+fn same_file_pool() -> Vec<Member> {
+    vec![
+        m("sp-f.1", 2, false, 0),
+        m("sp-f.2", 2, false, 1),
+        m("sp-x", 2, false, 2),
+        m("sp-y", 2, false, 3),
+        m("sp-z", 2, false, 4),
+    ]
+}
+
+#[test_id(tt0ez15)]
+#[test]
+fn a_member_outside_the_feature_sharing_a_file_with_a_kept_member_joins_the_round() {
+    let changed = files(&[("sp-f.1", &["a.rs"]), ("sp-x", &["a.rs", "b.rs"])]);
+    let (round, kind, joined) = select_round_sharing(same_file_pool(), &changed);
+    assert_eq!(kind, RoundKind::Feature("sp-f".into()));
+    assert_eq!(round_ids(&round), ["sp-f.1", "sp-f.2", "sp-x"]);
+    assert_eq!(joined.get("sp-x").map(String::as_str), Some("a.rs"));
+}
+
+#[test_id(tt0ez16)]
+#[test]
+fn a_member_sharing_a_file_only_with_a_joined_member_joins_too() {
+    let changed = files(&[("sp-f.1", &["a.rs"]), ("sp-x", &["a.rs", "b.rs"]), ("sp-y", &["b.rs"]), ("sp-z", &["c.rs"])]);
+    let (round, _, _) = select_round_sharing(same_file_pool(), &changed);
+    assert_eq!(round_ids(&round), ["sp-f.1", "sp-f.2", "sp-x", "sp-y"]);
+}
+
+#[test_id(tt0ez17)]
+#[test]
+fn a_member_sharing_no_file_waits_for_the_next_round() {
+    let changed = files(&[("sp-f.1", &["a.rs"]), ("sp-x", &["b.rs"])]);
+    let (round, _, joined) = select_round_sharing(same_file_pool(), &changed);
+    assert_eq!(round_ids(&round), ["sp-f.1", "sp-f.2"]);
+    assert!(joined.is_empty());
+}
+
+#[test_id(tt0ez18)]
+#[test]
+fn a_same_file_group_that_fits_under_the_cap_is_kept_whole() {
+    let changed = files(&[("sp-f.1", &["a.rs"]), ("sp-x", &["a.rs"]), ("sp-y", &["a.rs"])]);
+    let (round, _, _) = select_round_sharing(same_file_pool(), &changed);
+    let (kept, refused) = cap_round(topo_order(&round), 4);
+    assert_eq!(round_ids(&kept), ["sp-f.1", "sp-f.2", "sp-x", "sp-y"]);
+    assert!(refused.is_empty());
+}
+
+#[test_id(tt0ez19)]
+#[test]
+fn the_cut_event_names_the_file_a_member_was_kept_for() {
+    let combined = Combined { merged: vec![m("sp-f.1", 1, false, 0), m("sp-x", 1, false, 1)], set_aside: vec![] };
+    let joined = BTreeMap::from([("sp-x".to_string(), "a.rs".to_string())]);
+    let e = cut_event(&TriggerReason::PoolFull(2), &combined, &joined);
+    assert!(e.text.contains("sp-x for shared file a.rs"), "{}", e.text);
+}
+
+#[test_id(tt0ez1a)]
+#[test]
+fn latecomers_are_the_unscreened_members_chained_to_a_screened_file() {
+    let pool = same_file_pool();
+    let sifted: BTreeMap<String, String> = [("sp-f.1", "sp-f.1-tip")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+    let changed = files(&[("sp-f.1", &["a.rs"]), ("sp-x", &["a.rs", "b.rs"]), ("sp-y", &["b.rs"]), ("sp-z", &["c.rs"])]);
+    assert_eq!(same_file_latecomers(&pool, &sifted, &changed), ["sp-x", "sp-y"]);
 }
