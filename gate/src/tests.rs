@@ -115,6 +115,11 @@ struct Fake {
     cmds: RefCell<Vec<String>>,
     /// Seconds each run_gate advances the clock by, per command kind.
     phase_secs: Cell<u64>,
+    /// The cumulative bytes written and build-directory sizes the gate reads, in order; unread once empty.
+    writes: RefCell<std::collections::VecDeque<u64>>,
+    dir_sizes: RefCell<std::collections::VecDeque<u64>>,
+    /// Every trial `push_metrics` was handed.
+    pushed_runs: RefCell<Vec<crate::telemetry::GateRun>>,
     /// The cgroup readings `cgroup_mark` hands out, in order.
     marks: RefCell<std::collections::VecDeque<spira_otel::cgroup::Mark>>,
     ops: RefCell<Vec<spira_otel::ops::Op>>,
@@ -341,6 +346,9 @@ impl Fake {
             metadata: RefCell::new(HashMap::new()),
             unit_runs: RefCell::new(HashMap::new()),
             timing_report: RefCell::new(None),
+            writes: RefCell::default(),
+            dir_sizes: RefCell::default(),
+            pushed_runs: RefCell::default(),
             timing_reports: RefCell::default(),
             stale_report: RefCell::default(),
             cmds: RefCell::new(Vec::new()),
@@ -946,6 +954,15 @@ impl World for Fake {
         if !self.publish_discards.get() {
             self.published.borrow_mut().extend_from_slice(messages);
         }
+    }
+    fn written_bytes(&self) -> Option<u64> {
+        self.writes.borrow_mut().pop_front()
+    }
+    fn dir_bytes(&self, _: &Path) -> Option<u64> {
+        self.dir_sizes.borrow_mut().pop_front()
+    }
+    fn push_metrics(&self, run: &crate::telemetry::GateRun) {
+        self.pushed_runs.borrow_mut().push(run.clone());
     }
     fn cgroup_mark(&self) -> Option<spira_otel::cgroup::Mark> {
         self.marks.borrow_mut().pop_front()
@@ -2615,7 +2632,7 @@ fn unit_mode_rust_only_runs_fences_then_the_touched_crates_tests_and_no_suite() 
         "gate: composition=unit — fences (suites off, no build fence: the build phase is the compile check), then cargo build and test on the host for 2 crates: queue spira-config (touched: spira-config)"
     ));
     assert!(
-        meter(&f).ends_with(" rc=0 pass compose=unit phases=fences:7,build:7,test:7 unit_build_secs=7 unit_run_secs=7 unit_tests=0 unit_slowest=- deny_list=1000000/e3b0c44298fc build_dir=cold test_clock=7s\n"),
+        meter(&f).ends_with(" rc=0 pass compose=unit phases=fences:7,build:7,test:7 unit_build_secs=7 unit_run_secs=7 unit_tests=0 unit_slowest=- deny_list=1000000/e3b0c44298fc build_dir=cold compile_meter=unreadable tools_written_bytes=unread build_written_bytes=unread tools_dir_growth_bytes=unread build_dir_growth_bytes=unread test_binaries_linked=unread test_clock=7s\n"),
         "{}",
         meter(&f)
     );
@@ -3132,7 +3149,7 @@ fn a_red_unit_test_on_a_green_base_is_the_branchs() {
     assert_eq!(f.deny_calls.get(), 1, "the branch trial and the base trial share one snapshot");
     assert_eq!(f.checkouts.borrow()[1], BASE);
     assert!(meter(&f).contains(
-        "compose=unit phases=fences:7,build:7,test:7,test-rerun:7,base-fences:7 unit_build_secs=7 unit_run_secs=7 unit_tests=1 unit_slowest=- deny_list=1000000/e3b0c44298fc build_dir=cold test_clock=14s"
+        "compose=unit phases=fences:7,build:7,test:7,test-rerun:7,base-fences:7 unit_build_secs=7 unit_run_secs=7 unit_tests=1 unit_slowest=- deny_list=1000000/e3b0c44298fc build_dir=cold compile_meter=unreadable tools_written_bytes=unread build_written_bytes=unread tools_dir_growth_bytes=unread build_dir_growth_bytes=unread test_binaries_linked=unread test_clock=14s"
     ));
     assert!(meter(&f).trim_end().ends_with(" reruns=tests::x:red/unrun"), "{}", meter(&f));
     assert!(f.stderr().contains("phase 'test' failed (exit 101)"));
@@ -6529,4 +6546,65 @@ fn usage_names_every_form_main_dispatches() {
     for form in ["<branch> [repo-name]", "--home", "--release-bins", "--definition", "gate fences", "gate fixture-config", "gate spawn-tally", "gate fence-run", "gate status", "gate cancel"] {
         assert!(crate::USAGE.contains(form), "{form} missing from {}", crate::USAGE);
     }
+}
+
+const THREE_BINARIES: &str = "  Executable unittests src/lib.rs (target/debug/deps/a-1)\n  Executable unittests src/main.rs (target/debug/deps/b-2)\n  Executable tests/it.rs (target/debug/deps/c-3)";
+
+#[test_id(tt8rf9p)]
+#[test]
+fn a_unit_trials_row_and_metrics_carry_what_each_compile_phase_wrote_and_the_binaries_it_linked() {
+    let f = tree_tools_unit_fake();
+    f.unit_runs.borrow_mut().insert((MERGE_SHA.into(), "build"), (0, THREE_BINARIES.into()));
+    // before/after pairs of the tools step, then the bins build step and the `--no-run` step, which sum into `build`.
+    f.writes.borrow_mut().extend([100, 1_100, 1_100, 2_100, 2_100, 6_100]);
+    f.dir_sizes.borrow_mut().extend([10, 50, 50, 70, 70, 250]);
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    let v = tsd_row(&f);
+    assert_eq!(v["compile_meter"], "read", "{v}");
+    assert_eq!((v["tools_written_bytes"].as_u64(), v["build_written_bytes"].as_u64()), (Some(1_000), Some(5_000)));
+    assert_eq!((v["tools_dir_growth_bytes"].as_u64(), v["build_dir_growth_bytes"].as_u64()), (Some(40), Some(200)));
+    assert_eq!(v["test_binaries_linked"].as_u64(), Some(3));
+    let log = meter(&f);
+    assert!(log.contains(" tools_written_bytes=1000 build_written_bytes=5000 tools_dir_growth_bytes=40 build_dir_growth_bytes=200 test_binaries_linked=3"), "{log}");
+    let pushed = f.pushed_runs.borrow();
+    assert_eq!(pushed.len(), 1);
+    assert_eq!(
+        crate::telemetry::compile_samples(&pushed[0]),
+        vec![
+            ("tools", crate::telemetry::COMPILE_WRITTEN_BYTES, 1_000.0),
+            ("tools", crate::telemetry::COMPILE_DIR_GROWTH_BYTES, 40.0),
+            ("build", crate::telemetry::COMPILE_WRITTEN_BYTES, 5_000.0),
+            ("build", crate::telemetry::COMPILE_DIR_GROWTH_BYTES, 200.0),
+        ]
+    );
+    assert_eq!(pushed[0].test_binaries_linked, Some(3));
+}
+
+#[test_id(tkgzx47)]
+#[test]
+fn a_compile_whose_bytes_cannot_be_read_says_unreadable_and_reports_no_number() {
+    let f = tree_tools_unit_fake();
+    f.unit_runs.borrow_mut().insert((MERGE_SHA.into(), "build"), (0, THREE_BINARIES.into()));
+    assert_eq!(f.run(), PASS, "{}", f.stderr());
+    let v = tsd_row(&f);
+    assert_eq!(v["compile_meter"], "unreadable");
+    assert!(v["build_written_bytes"].is_null() && v["tools_written_bytes"].is_null() && v["build_dir_growth_bytes"].is_null());
+    assert!(meter(&f).contains(" build_written_bytes=unread"), "{}", meter(&f));
+}
+
+#[test_id(tg2vazp)]
+#[test]
+fn a_trial_with_no_compile_phase_carries_no_byte_fields() {
+    let f = Fake::new();
+    *f.mode.borrow_mut() = Ok(GateMode::Fences);
+    f.writes.borrow_mut().extend([1, 2, 3, 4]);
+    f.dir_sizes.borrow_mut().extend([1, 2, 3, 4]);
+    f.run();
+    let v = tsd_row(&f);
+    assert_eq!(v["compile_meter"], "");
+    for k in ["tools_written_bytes", "build_written_bytes", "tools_dir_growth_bytes", "build_dir_growth_bytes", "test_binaries_linked"] {
+        assert!(v[k].is_null(), "{k}: {v}");
+    }
+    assert!(!meter(&f).contains("compile_meter") && !meter(&f).contains("written_bytes"), "{}", meter(&f));
+    assert_eq!(f.writes.borrow().len(), 4, "nothing was read");
 }

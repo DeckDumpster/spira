@@ -135,6 +135,8 @@ struct State {
     phases: Vec<(String, u64)>,
     /// The build phase's breakdown and cargo's report, once a unit build read one.
     build_timing: Option<(crate::buildtiming::Build, String)>,
+    /// What the unit trial's compile phases wrote.
+    compile: crate::compile_meter::Compile,
     /// The test phase's nextest timings, once a unit test phase ran.
     unit_timings: Option<spira_config::unit_tier::UnitTimings>,
     /// The workspace members composition parsed from the merged tree; empty when it parsed none.
@@ -1119,6 +1121,7 @@ impl<'w, W: World> Trial<'w, W> {
                     fkey.as_ref(),
                     &mut mark,
                     &mut self.s.build_timing,
+                    &mut self.s.compile,
                     &mut self.s.unit_timings,
                     &mut self.s.nextest_unreported,
                     &mut self.s.target_vanished,
@@ -1395,6 +1398,7 @@ impl<'w, W: World> Trial<'w, W> {
                         None,
                         &mut |_, _| {},
                         &mut None,
+                        &mut Default::default(),
                         &mut None,
                         &mut false,
                         &mut Vec::new(),
@@ -1456,6 +1460,7 @@ impl<'w, W: World> Trial<'w, W> {
                 base_fkey.as_ref(),
                 &mut |_, _| {},
                 &mut None,
+                &mut Default::default(),
                 &mut None,
                 &mut false,
                 &mut Vec::new(),
@@ -2170,7 +2175,7 @@ impl<'w, W: World> Trial<'w, W> {
             w.append(
                 &self.s.gate_log,
                 &format!(
-                    "{} {} {} waited={}s ran={}s rc={} {}{}{}{}{}{}{}{}{}{} test_clock={}s{}{}\n",
+                    "{} {} {} waited={}s ran={}s rc={} {}{}{}{}{}{}{}{}{}{}{} test_clock={}s{}{}\n",
                     w.utc(),
                     self.s.repo_name,
                     self.a.branch,
@@ -2187,6 +2192,7 @@ impl<'w, W: World> Trial<'w, W> {
                     self.s.replay_note,
                     if self.s.waited_ms > 0 { format!(" waited_ms={}", self.s.waited_ms) } else { String::new() },
                     if self.s.build_dir.is_empty() { String::new() } else { crate::telemetry::build_dir_meter(&self.s.build_dir) },
+                    crate::telemetry::GateRun::default().with_compile(&self.s.compile).compile_suffix(),
                     self.s.test_secs,
                     kept.as_ref().map_or(String::new(), |p| format!(" out={}", p.display())),
                     if self.s.reruns.is_empty() { String::new() } else { format!(" reruns={}", self.s.reruns.join(",")) },
@@ -2230,7 +2236,9 @@ impl<'w, W: World> Trial<'w, W> {
                 deny_list: self.s.deny_label.clone(),
                 slowest_step,
                 reruns: self.s.reruns.join(","),
-            };
+                ..Default::default()
+            }
+            .with_compile(&self.s.compile);
             if let Some((_, html)) = self.s.build_timing.as_ref().filter(|(_, h)| !h.is_empty()) {
                 crate::telemetry::keep_report(w, &self.s.run, &ts, html);
             }
@@ -2674,6 +2682,7 @@ pub fn run_composed<W: World>(
     fences: Option<&crate::fencecache::Key>,
     mark: &mut dyn FnMut(GateState, &str),
     timing: &mut Option<(crate::buildtiming::Build, String)>,
+    compile: &mut crate::compile_meter::Compile,
     unit: &mut Option<spira_config::unit_tier::UnitTimings>,
     unreported: &mut bool,
     vanished: &mut Vec<String>,
@@ -2708,6 +2717,7 @@ pub fn run_composed<W: World>(
         (rc, out, wall)
     };
     let mut phases = Vec::new();
+    let metered_unit = prefix.is_empty() && matches!(comp, Composition::Unit { .. });
     let report = tree.join(crate::buildtiming::REPORT);
     // Whether `timing` and `built_secs` already hold a build of this trial.
     let mut built = false;
@@ -2724,8 +2734,11 @@ pub fn run_composed<W: World>(
             if timed {
                 w.remove(&report);
             }
-            let (rc, out, wall) = go("tools", env, t, test_secs);
+            let ((rc, out, wall), read) = crate::compile_meter::metered(w, metered_unit, tree, || go("tools", env, t, test_secs));
             phases.push((format!("{prefix}tools"), wall));
+            if metered_unit {
+                compile.add_tools(read);
+            }
             if timed {
                 add_timing(w, &report, timing, built);
                 built = true;
@@ -2777,7 +2790,10 @@ pub fn run_composed<W: World>(
     let cmd = cmd.as_str();
     if prefix.is_empty() && build_phase == Some(true) {
         let build_cmd = testenv_cmd(Some("build"), Some((&share_key, true)), None);
-        let (rc, out, wall) = go("build", env, &build_cmd, test_secs);
+        let ((rc, out, wall), read) = crate::compile_meter::metered(w, metered_unit, tree, || go("build", env, &build_cmd, test_secs));
+        if metered_unit {
+            compile.add_build(read, "");
+        }
         phases.push(("build".to_string(), wall));
         if rc != 0 || w.signalled() {
             return (rc, format!("{out}\ngate: phase 'build' failed (exit {rc}): {build_cmd}"), phases);
@@ -2859,7 +2875,11 @@ pub fn run_composed<W: World>(
         if timed {
             w.remove(&report);
         }
-        let (r, o, wall) = go(name, step_env, &c, test_secs);
+        let (ran, read) = crate::compile_meter::metered(w, timed && metered_unit, tree, || go(name, step_env, &c, test_secs));
+        if timed && metered_unit {
+            compile.add_build(read, if c.contains("--no-run") { &ran.1 } else { "" });
+        }
+        let (r, o, wall) = ran;
         let split = if name == "test" && prefix.is_empty() && matches!(comp, Composition::Unit { .. }) { parse::test_split(&o, wall) } else { None };
         match split {
             Some(parts) => phases.extend(parts),

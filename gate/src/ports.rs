@@ -176,6 +176,14 @@ pub trait World {
     fn cgroup_mark(&self) -> Option<spira_otel::cgroup::Mark> {
         None
     }
+    /// Bytes this gate's cgroup has written to disk so far; `None` where they cannot be read.
+    fn written_bytes(&self) -> Option<u64> {
+        None
+    }
+    /// Disk bytes under the build directory at `p`; `None` where it cannot be read.
+    fn dir_bytes(&self, _p: &Path) -> Option<u64> {
+        None
+    }
     /// Sends one finished operation to the log store; a world with none sends nothing.
     fn emit_op(&self, _op: &spira_otel::ops::Op) {}
     /// `spira-lc certify <bead> <tip> <outcome> <detail> gate` (the machine reads its switch).
