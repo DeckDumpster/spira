@@ -95,6 +95,7 @@ struct World {
     watchdog_every_ms: Option<u64>,
     next_watchdog_at: u64,
     outside: Option<Outside>,
+    churn: Option<Churn>,
 }
 
 const HOST_KEY: &str = "telemetry/sections/Host/host";
@@ -122,7 +123,34 @@ impl Outside {
     }
 }
 
+/// The run directory files the watchdog and the reconciler rewrite with new content at production's cadence.
+struct Churn {
+    files: Vec<(std::path::PathBuf, u64, u64)>,
+    writes: u64,
+}
+
+impl Churn {
+    fn new() -> Churn {
+        let run = fixture().world.run_dir;
+        let files = [(reconciler_engine::paths::pass_stamp(&run), 75_000), (run.join(watchdog::RESTARTS_FILE), 150_000), (reconciler_engine::paths::stranded_seen(&run), 200_000)];
+        Churn { files: files.into_iter().map(|(p, every)| (p, every, 0)).collect(), writes: 0 }
+    }
+}
+
 impl World {
+    fn feed_churn(&mut self) {
+        let now = self.clock.now_ms();
+        let Some(mut c) = self.churn.take() else { return };
+        for (path, every, next) in &mut c.files {
+            if now >= *next {
+                *next = now + *every;
+                c.writes += 1;
+                self.submit_files(3_000_000 + c.writes, FileChanged { paths: vec![path.to_string_lossy().into_owned()], ..Default::default() });
+            }
+        }
+        self.churn = Some(c);
+    }
+
     fn boot(poisoned: &[&str]) -> World {
         let s = fixture();
         let journal = Arc::new(Counting { inner: MemJournal::new(), poison_reads: Default::default() });
@@ -140,7 +168,7 @@ impl World {
         let engine = engine.with_sweep(s.sweep_secs * 1000, changes.clone()).with_status_board(board.clone());
         let asked = Arc::new(Asked::default());
         let d = VirtualDriver::new(engine, clock.clone(), Arc::new(Recording(asked.clone())));
-        World { d, clock, journal, asked, changes, board, rev: 1, fed_commits: 0, units_every_ms: None, next_unit_at: 0, watchdog_every_ms: None, next_watchdog_at: 0, outside: None }
+        World { d, clock, journal, asked, changes, board, rev: 1, fed_commits: 0, units_every_ms: None, next_unit_at: 0, watchdog_every_ms: None, next_watchdog_at: 0, outside: None, churn: None }
     }
 
     fn run_for(&mut self, ms: u64) {
@@ -180,6 +208,7 @@ impl World {
                 self.d.submit(Submit::new(&format!("unit.ran/watchdog/{at}"), UNITS_STREAM, ran.event_kind())).unwrap();
             }
             self.feed_outside();
+            self.feed_churn();
         }
     }
 
@@ -453,4 +482,26 @@ fn a_host_write_whose_decision_field_changed_starts_a_reconcile_goodput_run() {
     w.submit_store(&[HOST_KEY], &[]);
     w.run_feeding_the_store(60_000);
     assert_eq!(w.causes(HOUR_MS).get(&("reconcile.goodput".to_string(), "store")).copied().unwrap_or(0), before + 1);
+}
+
+#[test_id(tm3v9qe)]
+#[test]
+fn an_idle_hour_of_watchdog_and_reconciler_rewrites_starts_no_file_run_and_world_halted_still_starts_each_row_once() {
+    let mut w = World::boot(&[]);
+    w.run_feeding_the_store(SETTLE_MS);
+    w.churn = Some(Churn::new());
+    w.run_feeding_the_store(HOUR_MS);
+
+    let rows = ["sentinel-pass", "sentinel-call", "batcher.local"];
+    let file_runs = |w: &World, task: &str| w.causes(HOUR_MS).get(&(task.to_string(), "file")).copied().unwrap_or(0);
+    let woken: Vec<String> = rows.iter().filter(|t| file_runs(&w, t) > 0).map(|t| format!("{t} file x{}", file_runs(&w, t))).collect();
+    assert_eq!(woken, Vec::<String>::new(), "a rewrite of a file no row decides from started a run");
+    assert!(w.churn.as_ref().unwrap().writes >= 85, "the hour is seen to rewrite the files");
+
+    w.churn = None;
+    let halted = fixture().world.run_dir.join("world.halted").to_string_lossy().into_owned();
+    w.submit_files(4_000_000, FileChanged { paths: vec![halted], ..Default::default() });
+    w.run_feeding_the_store(60_000);
+    let once: Vec<u64> = rows.iter().map(|t| w.causes(60_000).get(&(t.to_string(), "file")).copied().unwrap_or(0)).collect();
+    assert_eq!(once, [1, 1, 1], "world.halted starts each of {rows:?} once");
 }

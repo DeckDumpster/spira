@@ -202,6 +202,7 @@ reclaim = { path = "../reclaim" }
 round-vm = { path = "../round-vm" }
 testenv = { path = "../testenv" }
 watchd = { path = "../watchd" }
+watchdog = { path = "../watchdog" }
 # Family A's gate, landing, reap and provision tasks: their libraries.
 bead = { path = "../bead" }
 gate-worker = { path = "../gate-worker" }
@@ -255,7 +256,6 @@ forge = { path = "../forge" }
 sim = { path = "../sim" }
 testkit = { path = "../testkit" }
 release = { path = "../release" }
-watchdog = { path = "../watchdog" }
 lifecycle = { path = "../lifecycle" }
 state-store = { path = "../state-store" }
 spira-lc = { path = "../spira-lc" }

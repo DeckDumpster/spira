@@ -1449,6 +1449,9 @@ impl Engine {
                     if staged && declared != std::path::Path::new(path) || unchanged || gone && *arrivals {
                         continue;
                     }
+                    if declared != std::path::Path::new(path) && self.ticking.get(name.as_str()).is_some_and(|t| t.wake.ignored.iter().any(|i| i == std::path::Path::new(path))) {
+                        continue;
+                    }
                     let (hits, soonest) = heard.entry(name).or_default();
                     if hits.last() != Some(path) {
                         hits.push(path.clone());
