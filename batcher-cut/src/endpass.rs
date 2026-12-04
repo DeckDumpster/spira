@@ -141,6 +141,38 @@ pub fn settle_merges<M: Menders>(m: &mut M, deadline_s: i64) -> Result<Option<Ve
 }
 
 /// The members the cut left to a mender: those with a pass-0 merge row, in any state.
+/// What the hold decides from when `settle_merges` found no rows: every pending member is unsure.
+pub fn unopened_merge_failures(pending: &std::collections::BTreeSet<String>) -> Vec<Failure> {
+    pending
+        .iter()
+        .map(|id| Failure {
+            suite: batcher::mender::merge_suite(id),
+            outcome: Outcome::Unsure,
+            diagnosis: "no merge row was opened for this conflict, so no mender was called".into(),
+            members: vec![],
+        })
+        .collect()
+}
+
+/// The members whose merge row settled mended.
+pub fn mended_owners(failures: &[Failure]) -> Vec<String> {
+    failures
+        .iter()
+        .filter(|f| f.outcome == Outcome::Mended)
+        .filter_map(|f| batcher::mender::merge_member(&f.suite).map(String::from))
+        .collect()
+}
+
+/// The resolution tip of each of `members` in `owners`, from a `mending tips` reply.
+pub fn mended_tips(reply: &str, owners: &[String], members: &[batcher::core::Member]) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let tips: std::collections::BTreeMap<String, Option<String>> = serde_json::from_str(reply).map_err(|e| format!("mending tips: unparsed reply: {e}"))?;
+    Ok(members
+        .iter()
+        .filter(|m| owners.contains(&m.id))
+        .filter_map(|m| tips.get(&m.id).cloned().flatten().map(|t| (m.id.clone(), t)))
+        .collect())
+}
+
 pub fn pending_merges(rows: &[Row]) -> std::collections::BTreeSet<String> {
     rows.iter().filter(|r| r.pass == 0).filter_map(|r| batcher::mender::merge_member(&r.suite).map(String::from)).collect()
 }
@@ -338,6 +370,31 @@ mod tests {
         assert!((70..=72).contains(&f.slept), "held {}s: the last row settled at 70s, not at its deadline", f.slept);
         assert_eq!(f.swept, 0);
         assert_eq!(out.iter().map(|x| (x.suite.as_str(), x.outcome)).collect::<Vec<_>>(), [("merge:sp-a", Outcome::Mended), ("merge:sp-b", Outcome::Returned)]);
+    }
+
+    #[test_id(tczhdmc)]
+    #[test]
+    fn a_pending_member_with_no_merge_row_is_unsure_and_only_mended_rows_name_owners() {
+        let pending: std::collections::BTreeSet<String> = ["sp-a".to_string()].into();
+        let none = unopened_merge_failures(&pending);
+        assert_eq!((none[0].suite.as_str(), none[0].outcome), ("merge:sp-a", Outcome::Unsure));
+        let mixed = vec![
+            Failure { suite: "merge:sp-a".into(), outcome: Outcome::Mended, diagnosis: String::new(), members: vec![] },
+            Failure { suite: "merge:sp-b".into(), outcome: Outcome::Returned, diagnosis: String::new(), members: vec![] },
+            Failure { suite: "unit".into(), outcome: Outcome::Mended, diagnosis: String::new(), members: vec![] },
+        ];
+        assert_eq!(mended_owners(&mixed), ["sp-a"]);
+    }
+
+    #[test_id(t4gkotf)]
+    #[test]
+    fn mended_tips_keep_only_owners_that_are_members_and_have_a_tip() {
+        let member = |id: &str| batcher::core::Member { id: id.into(), tip: "t".into(), title: String::new(), priority: None, express: false, base_fix: false, certified_at: 0, stack: Default::default(), blocked_by: vec![], provisional: false };
+        let owners = vec!["sp-a".to_string(), "sp-b".to_string(), "sp-c".to_string()];
+        let reply = r#"{"sp-a":"aaa","sp-b":null,"sp-z":"zzz"}"#;
+        let got = mended_tips(reply, &owners, &[member("sp-a"), member("sp-b")]).unwrap();
+        assert_eq!(got.into_iter().collect::<Vec<_>>(), [("sp-a".to_string(), "aaa".to_string())]);
+        assert!(mended_tips("nope", &owners, &[]).is_err());
     }
 
     #[test_id(tjyxrbs)]

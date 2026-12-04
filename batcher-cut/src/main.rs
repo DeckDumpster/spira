@@ -375,32 +375,18 @@ impl LiveOps<'_> {
         let mut lc = endpass::LcMenders { env: self.env, batch, pass: 0 };
         let failures = match endpass::settle_merges(&mut lc, mend_deadline()?)? {
             Some(failures) => failures,
-            None => self
-                .pending
-                .iter()
-                .map(|id| batcher::mender::Failure {
-                    suite: batcher::mender::merge_suite(id),
-                    outcome: batcher::mender::Outcome::Unsure,
-                    diagnosis: "no merge row was opened for this conflict, so no mender was called".into(),
-                    members: vec![],
-                })
-                .collect(),
+            None => endpass::unopened_merge_failures(&self.pending),
         };
-        let owners: Vec<String> = failures
-            .iter()
-            .filter(|f| f.outcome == batcher::mender::Outcome::Mended)
-            .filter_map(|f| batcher::mender::merge_member(&f.suite).map(String::from))
-            .collect();
+        let owners = endpass::mended_owners(&failures);
         let mut mended = BTreeMap::new();
         if !owners.is_empty() {
-            let tips = io::lcq(self.env, &["mending", "tips", "--batch", batch, "--beads", &owners.join(",")])?;
-            let tips: BTreeMap<String, Option<String>> = serde_json::from_str(&tips).map_err(|e| format!("mending tips: unparsed reply: {e}"))?;
+            let reply = io::lcq(self.env, &["mending", "tips", "--batch", batch, "--beads", &owners.join(",")])?;
+            mended = endpass::mended_tips(&reply, &owners, members)?;
             for m in members {
-                if let Some(Some(tip)) = tips.get(&m.id).filter(|_| owners.contains(&m.id)) {
+                if let Some(tip) = mended.get(&m.id) {
                     for note in resolution::mender_proof_notes(self.env, self.wt, &m.id, &m.tip, tip) {
                         let _ = io::bead_note(self.env, &m.id, &note);
                     }
-                    mended.insert(m.id.clone(), tip.clone());
                 }
             }
         }
@@ -598,7 +584,7 @@ impl drive::RoundOps for LiveOps<'_> {
         let batch = self.batch.ok_or_else(|| format!("{} has no round to leave", member.id))?;
         let note = format!("{} leaves round {batch} before its first pass: no mender resolved its conflict, so it needs a rebase.\n{why}", member.id);
         io::bead_note(self.env, &member.id, &note)?;
-        io::lc_gate_red(self.env, &member.id, &member.tip, "no-rebase")?;
+        io::send_back_unmerged(self.env, &member.id, &member.tip)?;
         io::round_eject_unmerged(self.env, self.repo, batch, &member.id, &note)
     }
 
