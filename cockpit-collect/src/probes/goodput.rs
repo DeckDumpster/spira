@@ -1,4 +1,4 @@
-//! `goodput_keys` — the goodput head and each section's distance, age and freshness, from one live
+//! `goodput_keys` — the goodput head and each section's distance, observed time and freshness, from one live
 //! `spira-lc section snapshot`. A reading the snapshot does not carry is an absent key, never 0.
 //! `-` is a declared none (no floor, no distance function), distinct from an absent key's `?`.
 
@@ -15,7 +15,7 @@ pub fn goodput_keys() -> Kv {
 }
 
 /// The live snapshot's goodput keys at `now_ms`: the binding and distances are the engine's own
-/// assemble and rank over it, the rate, ages and freshness are read off its sections.
+/// assemble and rank over it, the rate, observed times and freshness are read off its sections.
 pub fn keys_at(client: &LcClient, now_ms: u64) -> Kv {
     let Some(snap) = crate::store::answer_on(client, &["section", "snapshot"]).and_then(|raw| serde_json::from_str::<Value>(&raw).ok()) else { return Kv::new() };
     let mut out = Kv::new();
