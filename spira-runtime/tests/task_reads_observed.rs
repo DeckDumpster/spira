@@ -51,10 +51,9 @@ const UNREACHED: &[(&str, &str, &str)] = &[
     ("sweep.export_beads.observe", "content list", "its content list is not served by the door"),
 ];
 
-/// Declaring rows whose runs record no read: their calls reach the door under no task, or by a verb the door does not record, so
-/// the field audit cannot see them either. A row here that records one fails the test, and one that records none and is not here does too.
+/// Declaring rows whose runs record no read: their look is not run, stops short, or never reaches a verb the door records. A row here that records one fails the test, and one that records none and is not here does too.
 const SILENT: &[&str] = &[
-    "pr-notify", "asks", "design-asks", "wake-audit", "supersede-duty", "claim-count", "bead-sweep", "readiness-dependents", "reconciler", "reconciler-flow",
+    "pr-notify", "asks", "design-asks", "readiness-dependents", "reconciler",
     "sentinel-call", "sift", "batcher.local", "batcher.forge", "queue.step", "publish", "landing", "reconcile.section", "reconcile.content", "reconcile.goodput",
     "reconcile.heimdall", "asks.verify", "incident.alarms", "hel.sweep", "hel.reap_terminal", "roundvm.section", "mail.tidy", "asks.moot", "broker.exec", "watch.mend",
     "watch.refusals", "watch.runtime", "watch.tower", "watch.throughput", "intake.gh", "intake.gh_closeout", "incident.file", "trigger.warden", "trigger.mimir",
@@ -209,6 +208,7 @@ fn every_row_declares_the_store_prefixes_its_looks_record_and_a_narrower_row_is_
     let stale: Vec<_> = UNREACHED.iter().filter(|u| !out.matched.contains(&(u.0.to_string(), u.1.to_string()))).collect();
     assert!(stale.is_empty(), "UNREACHED names a stop that did not happen: {stale:?}");
     assert_eq!(out.rows, declaring().count(), "every declaring row was driven");
+    assert!(read.len() >= 13, "rows that recorded reads fell to {}: a call is reaching the door under no task again", read.len());
     assert!(out.ran >= driven, "each row with a look ran it at least once: {} runs, {driven} rows", out.ran);
     let unnamed: Vec<&&str> = silent.iter().filter(|n| !SILENT.contains(n)).collect();
     assert!(unnamed.is_empty(), "rows whose runs record no read, and SILENT does not name them: {unnamed:?}");

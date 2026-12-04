@@ -9,6 +9,7 @@ pub mod net;
 pub mod cpu_charge;
 pub mod tally;
 pub mod state;
+pub mod task_scope;
 
 pub use fs::{Fs, Meta, RealFs, SimFs, SimFaults};
 pub use net::{Dial, Listener, Net, Peer, SimClient, SimDial, SimNet, Stream};
