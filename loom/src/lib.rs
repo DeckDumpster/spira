@@ -1647,6 +1647,20 @@ pub(crate) mod in_process_tests {
         }
     }
 
+    #[test_id(t3u7kbk)]
+    #[tokio::test]
+    async fn the_served_page_header_carries_the_collectors_cpu_from_the_document() {
+        let d = testkit::TempDir::new("loom-collect-cpu");
+        let loom = Arc::new(Loom::with_limits(Config { run: d.path().to_str().unwrap().into(), runtime_dir: d.path().to_str().unwrap().into(), ..test_config() }, Arc::new(|_| Ok(Default::default()))));
+        let now = now_s();
+        let doc = serde_json::json!({"now": now, "release": "", "world": "", "base": "", "rows": [], "meta": {}, "on_base": {}, "ceiling": 0, "tails": {}, "errors": [], "store_errors": [], "collect_cpu_ms_s": 12});
+        plant_document(d.path(), &doc.to_string(), now);
+        let r = next_route(State(loom.clone()), "/?fragment=1".parse().unwrap()).await;
+        let page: Value = serde_json::from_slice(&axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap()).unwrap();
+        let head = page["head"].as_str().unwrap();
+        assert!(head.contains("collect 12ms/s"), "{head}");
+    }
+
     struct Counted(std::sync::atomic::AtomicUsize, Vec<(&'static str, i32, String)>);
 
     impl Transport for Counted {

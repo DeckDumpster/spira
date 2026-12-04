@@ -535,6 +535,7 @@ pub mod cockpit {
             let mut next = held(slot).clone().unwrap_or_default();
             if fast {
                 lcgather::gather_fast(&env, now(), &mut next);
+                next.set_collect_cpu_ms_s(cockpit_collect::tiers::collect_cpu_ms_per_s(now()));
             } else {
                 lcgather::gather_slow(&env, now(), &mut next);
             }

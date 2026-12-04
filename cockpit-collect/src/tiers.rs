@@ -106,11 +106,72 @@ fn dispatch(name: &str, job: Job) -> bool {
     sent
 }
 
+/// Seconds the collectors' CPU is averaged over.
+const METER_WINDOW_S: i64 = 60;
+
+/// Rolling per-second buckets of the CPU microseconds the probe workers spend.
+pub struct Meter {
+    since: Option<i64>,
+    buckets: [(i64, u64); METER_WINDOW_S as usize],
+    total_us: u64,
+}
+
+impl Meter {
+    pub const fn new() -> Self {
+        Meter { since: None, buckets: [(i64::MIN, 0); METER_WINDOW_S as usize], total_us: 0 }
+    }
+
+    pub fn add(&mut self, now: i64, us: u64) {
+        self.since.get_or_insert(now);
+        let b = &mut self.buckets[now.rem_euclid(METER_WINDOW_S) as usize];
+        if b.0 != now {
+            *b = (now, 0);
+        }
+        b.1 += us;
+        self.total_us += us;
+    }
+
+    pub fn total_us(&self) -> u64 {
+        self.total_us
+    }
+
+    /// ms per second over the trailing window; `None` until a full window has been observed.
+    pub fn ms_per_s(&mut self, now: i64) -> Option<u64> {
+        let since = *self.since.get_or_insert(now);
+        if now - since < METER_WINDOW_S {
+            return None;
+        }
+        let us: u64 = self.buckets.iter().filter(|(t, _)| *t > now - METER_WINDOW_S && *t <= now).map(|(_, us)| us).sum();
+        Some(us / 1000 / METER_WINDOW_S as u64)
+    }
+}
+
+impl Default for Meter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+static METER: Mutex<Meter> = Mutex::new(Meter::new());
+
+fn meter() -> std::sync::MutexGuard<'static, Meter> {
+    METER.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// The probe workers' CPU over the last minute, in ms per second.
+pub fn collect_cpu_ms_per_s(now: i64) -> Option<u64> {
+    meter().ms_per_s(now)
+}
+
 fn work(n: &str, jobs: mpsc::Receiver<Job>) {
     while let Ok(Job { run, task, cpu, children, reply, key }) = jobs.recv() {
         let at = io::now();
+        let from = ports::tally::thread_cpu_us();
         // Added before the reply, so the observe that waited for it finds it.
         let got = cpu.measure(|| in_tally(children, || std::panic::catch_unwind(|| spira_store::lc_call::as_task_of(task.as_deref(), || run(n))).ok().flatten()));
+        if let (Some(from), Some(to)) = (from, ports::tally::thread_cpu_us()) {
+            meter().add(io::now(), to.saturating_sub(from));
+        }
         let mut m = lock();
         m.running.remove(n);
         m.standing.remove(n);
@@ -485,6 +546,30 @@ mod tests {
         }
         let got = spira_store::lc_call::as_task("cockpit-tier-5s", || observe_with(&[("task-probe".to_string(), Duration::from_secs(5))], task_probe));
         assert_eq!(got[0].kv, vec![("TASK".to_string(), "cockpit-tier-5s".to_string())]);
+    }
+
+    #[test_id(t2iw6sb)]
+    #[test]
+    fn the_meter_totals_a_probes_thread_cpu_and_answers_none_until_a_full_minute() {
+        const BURN_US: u64 = 5_000;
+        fn burn(_: &str) -> Option<Kv> {
+            let from = runtime::ports::thread_cpu_us()?;
+            while runtime::ports::thread_cpu_us()? - from < BURN_US {
+                std::hint::black_box(0);
+            }
+            Some(Kv::new())
+        }
+        assert_eq!(collect_cpu_ms_per_s(io::now()), None);
+        let before = meter().total_us();
+        observe_with(&[("meter-probe".to_string(), Duration::from_secs(30))], burn);
+        assert!(meter().total_us() - before >= BURN_US);
+
+        let mut m = Meter::new();
+        assert_eq!(m.ms_per_s(1000), None);
+        m.add(1001, 6_000_000);
+        assert_eq!(m.ms_per_s(1059), None);
+        assert_eq!(m.ms_per_s(1060), Some(100));
+        assert_eq!(m.ms_per_s(1062), Some(0));
     }
 
     #[test_id(t31eosb)]
