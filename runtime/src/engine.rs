@@ -2661,6 +2661,25 @@ mod tests {
         assert_eq!((wake_runs(&e, "a", "signal"), wake_runs(&e, "b", "signal"), wake_runs(&e, "c", "signal")), (1, 0, 1));
     }
 
+    #[test_id(tu5m2yb)]
+    #[test]
+    fn a_key_the_source_names_unmoved_wakes_no_task_and_does_not_leave_the_sweep_a_move_to_find() {
+        let (clock, changes) = quiet();
+        let mut e = started(vec![woken("a", &["a/"], false, 0, &[], false)], &clock, &changes);
+        let boot = wake_runs(&e, "a", "sweep");
+        changes.set(2);
+        let c = StoreChanged { rev: 2, keys: vec!["a/x".into()], unmoved: vec!["a/x".into()], ..Default::default() };
+        e.submit("c1", STORE_STREAM, c.kind()).unwrap();
+        e.run_until_idle().unwrap();
+        clock.advance(120_000);
+        e.run_until_idle().unwrap();
+        assert_eq!((wake_runs(&e, "a", "signal"), wake_runs(&e, "a", "sweep") - boot), (0, 0), "neither the write nor the sweep ran it");
+        changes.set(3);
+        changed_at(&mut e, "c2", 3, &["a/x"], false);
+        e.run_until_idle().unwrap();
+        assert_eq!(wake_runs(&e, "a", "signal"), 1, "the matcher is not silent for a key that moved");
+    }
+
     #[test_id(th6rul1)]
     #[test]
     fn a_lifecycle_write_wakes_a_row_that_reads_only_lifecycle_and_an_audit_key_does_not() {
@@ -2902,6 +2921,27 @@ mod tests {
         file_changed(&mut e, 3, &["z/q", "d/sub/deep"], false);
         e.run_until_idle().unwrap();
         assert_eq!((runs(&e, "a"), runs(&e, "b"), runs(&e, "c")), (2, 2, 1), "an undeclared path, or one deeper than a declared directory, wakes none");
+    }
+
+    #[test_id(tw8k3pz)]
+    #[test]
+    fn a_file_rewritten_unchanged_wakes_no_task_and_one_taken_away_wakes_only_a_task_that_reads_more_than_arrivals() {
+        let (clock, changes) = quiet();
+        let (a, _) = watching("a", &["d"], None, 0, Delivery::AtOnce);
+        let (b, _) = watching("b", &["d"], None, 0, Delivery::AtOnce);
+        let b = { let wake = crate::event::Wake { arrivals: vec!["d".into()], ..b.wake.clone().unwrap() }; b.with_wake(wake) };
+        let mut e = started(vec![a, b], &clock, &changes);
+        let c = FileChanged { seq: 1, paths: vec!["d/x".into()], unchanged: vec!["d/x".into()], ..Default::default() };
+        e.submit("file/1", FILE_STREAM, c.kind()).unwrap();
+        e.run_until_idle().unwrap();
+        assert_eq!((wake_runs(&e, "a", "signal"), wake_runs(&e, "b", "signal")), (0, 0), "a rewrite with the content it held wakes none");
+        let c = FileChanged { seq: 2, paths: vec!["d/y".into()], gone: vec!["d/y".into()], ..Default::default() };
+        e.submit("file/2", FILE_STREAM, c.kind()).unwrap();
+        e.run_until_idle().unwrap();
+        assert_eq!((wake_runs(&e, "a", "signal"), wake_runs(&e, "b", "signal")), (1, 0), "a removal wakes the task that reads more than arrivals, not the one that declared arrivals");
+        file_changed(&mut e, 3, &["d/z"], false);
+        e.run_until_idle().unwrap();
+        assert_eq!((wake_runs(&e, "a", "signal"), wake_runs(&e, "b", "signal")), (2, 1), "an arrival wakes both");
     }
 
     #[test_id(t1dof48)]
