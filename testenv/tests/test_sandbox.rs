@@ -594,7 +594,25 @@ fn every_build_keeps_frame_pointers_so_a_perf_profile_names_its_callers() {
     assert!(flags.windows(2).any(|w| w[0] == "-C" && w[1] == "force-frame-pointers=yes"), "{flags:?}");
 }
 
-#[test_id(tld344y)]
+const SHF_COMPRESSED: u64 = 0x800;
+
+fn section_flags(elf: &[u8], name: &str) -> u64 {
+    let u16_at = |o: usize| u16::from_le_bytes(elf[o..o + 2].try_into().unwrap()) as usize;
+    let u32_at = |o: usize| u32::from_le_bytes(elf[o..o + 4].try_into().unwrap()) as usize;
+    let u64_at = |o: usize| u64::from_le_bytes(elf[o..o + 8].try_into().unwrap());
+    let (shoff, shentsize, shnum, shstrndx) = (u64_at(0x28) as usize, u16_at(0x3a), u16_at(0x3c), u16_at(0x3e));
+    let strtab = u64_at(shoff + shstrndx * shentsize + 0x18) as usize;
+    (0..shnum)
+        .map(|i| shoff + i * shentsize)
+        .find(|h| {
+            let at = strtab + u32_at(*h);
+            elf[at..].starts_with(name.as_bytes()) && elf[at + name.len()] == 0
+        })
+        .map(|h| u64_at(h + 8))
+        .unwrap_or_else(|| panic!("no {name} section"))
+}
+
+#[test_id(tn7yeya)]
 #[test]
 fn a_linked_binary_keeps_its_debug_sections_compressed_and_a_panic_still_names_file_and_line() {
     let flags: Vec<String> = committed_cargo_config()["build"]["rustflags"].as_array().expect("[build] rustflags").iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
@@ -606,10 +624,7 @@ fn a_linked_binary_keeps_its_debug_sections_compressed_and_a_panic_still_names_f
     rustc.args(["-C", "debuginfo=line-tables-only", "-C", "split-debuginfo=unpacked", "--edition", "2021", "-o"]).arg(&bin).arg(&src).args(&flags).env_clear().env("PATH", std::env::var_os("PATH").unwrap());
     let built = rustc.output().expect("rustc spawns");
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
-    let sections = std::process::Command::new("readelf").args(["-S", "-W"]).arg(&bin).output().unwrap();
-    let sections = String::from_utf8_lossy(&sections.stdout).into_owned();
-    let line = sections.lines().find(|l| l.contains(".debug_line")).unwrap_or_else(|| panic!("no .debug_line: {sections}"));
-    assert!(line.contains(" C "), "the line table is stored compressed: {line}");
+    assert!(section_flags(&fs::read(&bin).unwrap(), ".debug_line") & SHF_COMPRESSED != 0, "the line table is stored compressed");
     let run = std::process::Command::new(&bin).env("RUST_BACKTRACE", "1").output().unwrap();
     let err = String::from_utf8_lossy(&run.stderr);
     assert!(err.contains("probe.rs:2:"), "the panic names its location: {err}");
