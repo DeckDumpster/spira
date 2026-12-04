@@ -213,6 +213,19 @@ pub fn entangle(pool: Vec<Member>, outside: &[LeftOut], verdicts: &[PairVerdict]
     (pool, held)
 }
 
+/// [`entangle`] for a cut: `certified` is every `(id, tip)` that reached the screen, and the
+/// ones `screened` lacks wait on their sift pass. Returns the pool and `left` with the held members added.
+pub fn hold_for_partners(certified: &[(String, String)], screened: Vec<Member>, mut left: Vec<LeftOut>, verdicts: &[PairVerdict]) -> (Vec<Member>, Vec<LeftOut>) {
+    let unsifted = certified
+        .iter()
+        .filter(|(id, _)| !screened.iter().any(|m| &m.id == id))
+        .map(|(id, tip)| LeftOut { id: id.clone(), tip: tip.clone(), cause: Cause::NoSift });
+    let outside: Vec<LeftOut> = left.iter().cloned().chain(unsifted).collect();
+    let (screened, held) = entangle(screened, &outside, verdicts);
+    left.extend(held);
+    (screened, left)
+}
+
 /// `(outer, inner)` of every containment between two members of `pool`.
 pub fn containments(pool: &[Member], verdicts: &[PairVerdict]) -> Vec<(String, String)> {
     verdicts
@@ -279,6 +292,15 @@ mod tests {
         let (kept, held) = entangle(pool(), &[out("sp-b", Cause::Uncertified)], &[conflict("sp-b", "sp-a")]);
         assert!(kept.is_empty());
         assert!(matches!(&held[0].cause, Cause::Partner { partner, partner_cause, .. } if partner == "sp-b" && partner_cause == "uncertified"));
+    }
+
+    #[test_id(ty4h2bn)]
+    #[test]
+    fn a_cut_leaves_out_a_member_whose_partner_was_not_screened_and_announces_only_the_member() {
+        let certified = [("sp-a".to_string(), "t-sp-a".to_string()), ("sp-b".to_string(), "t-sp-b".to_string())];
+        let (kept, left) = hold_for_partners(&certified, pool(), vec![], &[conflict("sp-a", "sp-b")]);
+        assert!(kept.is_empty());
+        assert_eq!(left.iter().map(|l| (l.id.as_str(), l.tag())).collect::<Vec<_>>(), [("sp-a", "conflict-partner".to_string())]);
     }
 
     #[test_id(tn6d0xv)]

@@ -157,19 +157,11 @@ fn cut(o: &Opts) -> Result<(), pace::CutError> {
         screen::sift_repo(&env_, &repo, open.as_ref(), Some(ids))?;
         io::sifted_tips(&env_)
     })?;
-    let mut pool_left = pool_left;
-    let unsifted: Vec<io::LeftOut> = certified_tips
-        .into_iter()
-        .filter(|(id, _)| !screened.iter().any(|m| &m.id == id))
-        .map(|(id, tip)| io::LeftOut { id, tip, cause: io::Cause::NoSift })
-        .collect();
     let verdicts = pairs::pairs(&env_, &repo).unwrap_or_else(|e| {
         eprintln!("batcher {}: pair verdicts unread, no conflict partner is waited for: {e}", repo.name);
         Vec::new()
     });
-    let outside: Vec<io::LeftOut> = pool_left.iter().cloned().chain(unsifted).collect();
-    let (screened, partner_held) = pairs::entangle(screened, &outside, &verdicts);
-    pool_left.extend(partner_held);
+    let (screened, pool_left) = pairs::hold_for_partners(&certified_tips, screened, pool_left, &verdicts);
     let tips: std::collections::BTreeMap<String, String> =
         screened.iter().map(|m| (m.id.clone(), m.tip.clone())).collect();
     let (screened, withheld) = redtip::withhold(&env_.run, &repo.name, screened);
