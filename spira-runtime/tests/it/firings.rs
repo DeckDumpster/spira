@@ -94,7 +94,7 @@ fn every_run_is_counted_once_under_the_event_that_began_it_and_a_window_holds_on
     };
     step(&mut e, 0);
     step(&mut e, 5_000);
-    e.submit("s1", STORE_STREAM, StoreChanged { rev: 1, keys: vec!["bead/1".into()], reload: false }.kind()).unwrap();
+    e.submit("s1", STORE_STREAM, StoreChanged { rev: 1, keys: vec!["bead/1".into()], reload: false, ..Default::default() }.kind()).unwrap();
     step(&mut e, 10_000);
     step(&mut e, 30_000);
     e.submit("f1", FILE_STREAM, FileChanged { seq: 1, paths: vec!["d/x".into()], overflow: false }.kind()).unwrap();

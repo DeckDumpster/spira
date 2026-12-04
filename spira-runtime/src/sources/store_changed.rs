@@ -93,16 +93,17 @@ async fn exchange(socket: &Path, argv: &[String]) -> Result<String, LcError> {
 }
 
 /// Whether the source goes on: false once the host's channel has closed.
-async fn observe(polled: &Polled, table: &ChangeTable, tx: &mpsc::Sender<Submit>) -> bool {
+async fn observe(polled: &Polled, table: &ChangeTable, tx: &mpsc::Sender<Submit>, announced: &mut Option<u64>) -> bool {
     let (rev, body) = match polled {
         Polled::Quiet { rev } => {
             table.settle(*rev);
             return true;
         }
-        Polled::Applied { through, keys } => (*through, Body { rev: *through, keys: keys.clone(), reload: false }),
-        Polled::Reloaded { rev } => (*rev, Body { rev: *rev, keys: Vec::new(), reload: true }),
+        Polled::Applied { through, keys } => (*through, Body { rev: *through, keys: keys.clone(), reload: false, after: *announced }),
+        Polled::Reloaded { rev } => (*rev, Body { rev: *rev, keys: Vec::new(), reload: true, after: *announced }),
     };
     table.set(rev);
+    *announced = Some(rev);
     tx.send(body.submit()).await.is_ok()
 }
 
@@ -111,6 +112,7 @@ async fn observe(polled: &Polled, table: &ChangeTable, tx: &mpsc::Sender<Submit>
 async fn watch(views: Arc<Projection>, table: Arc<ChangeTable>, socket: PathBuf, tx: mpsc::Sender<Submit>) {
     let _watching = views.hold_watching();
     let mut prev = Prev::First;
+    let mut announced = None;
     loop {
         let Step { polled, argv } = match step(&views, prev).await {
             Ok(step) => step,
@@ -122,7 +124,7 @@ async fn watch(views: Arc<Projection>, table: Arc<ChangeTable>, socket: PathBuf,
         };
         match polled {
             Some(Ok(polled)) => {
-                if !observe(&polled, &table, &tx).await {
+                if !observe(&polled, &table, &tx, &mut announced).await {
                     return;
                 }
             }
@@ -248,8 +250,8 @@ mod tests {
         let second = rx.recv().await.unwrap();
         server.reached_hold.recv().await.unwrap();
         assert_eq!((first.stream.as_str(), second.stream.as_str()), (STORE_STREAM, STORE_STREAM));
-        assert_eq!(Body::parse(&first.kind.body), Some(Body { rev: 9, keys: vec!["lifecycle/sp-a".into(), "readiness/sp-a".into()], reload: false }));
-        assert_eq!(Body::parse(&second.kind.body), Some(Body { rev: 12, keys: vec![], reload: true }));
+        assert_eq!(Body::parse(&first.kind.body), Some(Body { rev: 9, keys: vec!["lifecycle/sp-a".into(), "readiness/sp-a".into()], reload: false, after: None }));
+        assert_eq!(Body::parse(&second.kind.body), Some(Body { rev: 12, keys: vec![], reload: true, after: Some(9) }));
         assert!(rx.try_recv().is_err(), "a quiet answer submits nothing");
         assert_eq!(table.rev(), Some(12), "a quiet answer moves a table that holds a revision no further: any write anywhere moves the store's head");
     }
@@ -332,7 +334,7 @@ mod tests {
         let source = Box::new(StoreChanged { views, table: Arc::new(ChangeTable::default()), socket: server.path.clone() });
         tokio::spawn(source.run(tx));
         let event = rx.recv().await.unwrap();
-        assert_eq!(Body::parse(&event.kind.body), Some(Body { rev: 9, keys: vec!["lifecycle/sp-a".into()], reload: false }));
+        assert_eq!(Body::parse(&event.kind.body), Some(Body { rev: 9, keys: vec!["lifecycle/sp-a".into()], reload: false, after: None }));
         server.reached_hold.recv().await.unwrap();
         assert_eq!(resumed.load(Ordering::SeqCst), 1, "the watch after the cut one is the same watch");
     }

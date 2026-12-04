@@ -867,7 +867,7 @@ pub mod kit {
 
         /// Tells the rig the store moved under `key`.
         pub fn store_moved(rig: &mut TaskRig, rev: u64, key: &str) {
-            rig.deliver(runtime::event::STORE_STREAM, StoreChanged { rev, keys: vec![key.into()], reload: false }.kind()).unwrap();
+            rig.deliver(runtime::event::STORE_STREAM, StoreChanged { rev, keys: vec![key.into()], reload: false, ..Default::default() }.kind()).unwrap();
         }
 
         /// The times `T`'s probe was asked, in order.

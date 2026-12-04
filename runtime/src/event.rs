@@ -183,6 +183,9 @@ pub struct StoreChanged {
     pub keys: Vec<String>,
     /// Every view was read afresh, so any key may have changed.
     pub reload: bool,
+    /// The revision the source's previous announced answer ended at; `None` for the first, or when the sender does not say.
+    #[serde(default)]
+    pub after: Option<u64>,
 }
 
 impl StoreChanged {
