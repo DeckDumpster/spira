@@ -1,21 +1,13 @@
-//! The control store's size gauges: the main file, each day-file family, and the keyspaces,
-//! the last found by a walk that reads one bounded page per call.
+//! The control store's size gauges: the main file and each day-file family.
 
-use std::collections::BTreeMap;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::SystemTime;
 
 use spira_otel::metrics::Series;
-use state_store::backend::{Usage, UsagePage};
 use state_store::Backend;
 
 pub const FILE_BYTES_GAUGE: &str = "spira_state_store_file_bytes";
 pub const FREE_BYTES_GAUGE: &str = "spira_state_store_free_bytes";
 pub const FAMILY_BYTES_GAUGE: &str = "spira_state_store_family_bytes";
-pub const KEYSPACE_BYTES_GAUGE: &str = "spira_state_store_keyspace_bytes";
-pub const KEYSPACE_KEYS_GAUGE: &str = "spira_state_store_keyspace_keys";
-pub const KEYSPACE_PASS_GAUGE: &str = "spira_state_store_keyspace_pass_seconds";
-
-pub const PASS_GAUGES: &[&str] = &[KEYSPACE_BYTES_GAUGE, KEYSPACE_KEYS_GAUGE, KEYSPACE_PASS_GAUGE];
 
 /// The main file's size and free bytes, as last read.
 #[derive(Default)]
@@ -50,67 +42,10 @@ pub fn file_series<B: Backend>(backend: &B, main: &mut MainBytes, checkpoints: u
     Ok(out)
 }
 
-/// A completed walk of every live key.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Pass {
-    pub prefixes: BTreeMap<String, Usage>,
-    pub took: Duration,
-}
-
-impl Pass {
-    pub fn series(&self, at: SystemTime) -> Vec<Series> {
-        let mut out = vec![Series { name: KEYSPACE_PASS_GAUGE.into(), value: self.took.as_secs_f64(), labels: vec![], at }];
-        for (prefix, u) in &self.prefixes {
-            let labels = vec![("prefix".to_string(), prefix.clone())];
-            out.push(Series { name: KEYSPACE_BYTES_GAUGE.into(), value: u.bytes as f64, labels: labels.clone(), at });
-            out.push(Series { name: KEYSPACE_KEYS_GAUGE.into(), value: u.keys as f64, labels, at });
-        }
-        out
-    }
-}
-
-/// The keyspace walk's position and partial totals, held in memory only.
-#[derive(Default)]
-pub struct Walk {
-    cursor: Option<String>,
-    totals: BTreeMap<String, Usage>,
-    started: Option<Instant>,
-    /// The head the last pass to start began at.
-    began: Option<u64>,
-}
-
-impl Walk {
-    /// Reads one page of at most `limit` rows. `Some` only on the page that ends the pass. A new
-    /// pass starts only once the head has moved since the last one began; until then nothing is
-    /// read. A failed read leaves the walk where it was.
-    pub fn step<B: Backend>(&mut self, backend: &B, limit: usize, now: Instant) -> state_store::Result<Option<Pass>> {
-        let starts_at = match self.started {
-            Some(_) => None,
-            None => Some(backend.head()?),
-        };
-        if starts_at.is_some() && starts_at == self.began {
-            return Ok(None);
-        }
-        let UsagePage { prefixes, next, .. } = backend.usage_page(self.cursor.as_deref(), limit)?;
-        self.began = starts_at.or(self.began);
-        let started = *self.started.get_or_insert(now);
-        for (prefix, u) in prefixes {
-            let t = self.totals.entry(prefix).or_default();
-            t.keys += u.keys;
-            t.bytes += u.bytes;
-        }
-        self.cursor = next;
-        if self.cursor.is_some() {
-            return Ok(None);
-        }
-        self.started = None;
-        Ok(Some(Pass { prefixes: std::mem::take(&mut self.totals), took: now.saturating_duration_since(started) }))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
     use state_store::{MemBackend, Rev, Write};
 
     fn seeded(keys: &[(&str, usize)]) -> MemBackend {
@@ -123,66 +58,8 @@ mod tests {
         b
     }
 
-    #[test_id(thzpago)]
-    #[test]
-    fn a_walk_totals_nothing_until_its_last_page_then_equals_the_sum_over_all_pages() {
-        let keys = [("a/1", 3), ("a/2", 4), ("b/1", 5), ("b/2", 6), ("b/3", 7), ("events/1", 8), ("events/2", 9)];
-        let b = seeded(&keys);
-        let mut want: BTreeMap<String, Usage> = BTreeMap::new();
-        let mut after = None;
-        loop {
-            let page = b.usage_page(after.as_deref(), 1000).unwrap();
-            for (p, u) in page.prefixes {
-                let t = want.entry(p).or_default();
-                t.keys += u.keys;
-                t.bytes += u.bytes;
-            }
-            if page.next.is_none() {
-                break;
-            }
-            after = page.next;
-        }
-        assert_eq!(want["b/"], Usage { keys: 3, bytes: 18 });
 
-        let (mut walk, t0) = (Walk::default(), Instant::now());
-        for i in 0..2 {
-            assert_eq!(walk.step(&b, 3, t0 + Duration::from_secs(i)).unwrap(), None, "page {i} is not the last");
-        }
-        let pass = walk.step(&b, 3, t0 + Duration::from_secs(2)).unwrap().expect("the short page ends the pass");
-        assert_eq!(pass.prefixes, want);
-        assert_eq!(pass.took, Duration::from_secs(2));
 
-    }
-
-    #[test_id(t2n9v4o)]
-    #[test]
-    fn after_a_finished_pass_an_unchanged_store_is_asked_nothing_until_a_commit_restarts_the_walk() {
-        let b = crate::control::store::counting::Counting { inner: seeded(&[("a/1", 3)]), ..Default::default() };
-        let (mut walk, t0) = (Walk::default(), Instant::now());
-        assert!(walk.step(&b, 10, t0).unwrap().is_some(), "one page is the whole pass");
-        assert!(!b.take().is_empty(), "the pass read: the matcher can see a call");
-        for _ in 0..3 {
-            assert_eq!(walk.step(&b, 10, t0).unwrap(), None);
-        }
-        assert_eq!(b.take(), vec![]);
-        let put = Write::Put { key: "a/2".into(), value: vec![b'x'; 4], create_rev: Rev::new(2, 0), prev: None };
-        b.commit(1, &[put]).unwrap();
-        let pass = walk.step(&b, 10, t0).unwrap().expect("the commit restarts the walk");
-        assert_eq!(pass.prefixes["a/"], Usage { keys: 2, bytes: 7 });
-    }
-
-    #[test_id(tky582r)]
-    #[test]
-    fn a_commit_during_a_pass_is_walked_by_the_next_one() {
-        let b = seeded(&[("a/1", 3), ("a/2", 4)]);
-        let (mut walk, t0) = (Walk::default(), Instant::now());
-        assert_eq!(walk.step(&b, 1, t0).unwrap(), None);
-        let put = Write::Put { key: "0/before-the-cursor".into(), value: vec![b'x'], create_rev: Rev::new(3, 0), prev: None };
-        b.commit(2, &[put]).unwrap();
-        while walk.step(&b, 1, t0).unwrap().is_none() {}
-        let pass = walk.step(&b, 100, t0).unwrap().expect("the head moved since that pass began");
-        assert!(pass.prefixes.contains_key("0/"), "{pass:?}");
-    }
 
     #[test_id(t5v7g7c)]
     #[test]
@@ -202,16 +79,6 @@ mod tests {
         assert_eq!(reads(), 1);
     }
 
-    #[test_id(t5ttt4n)]
-    #[test]
-    fn a_completed_pass_is_encoded_as_prefix_labelled_gauges_with_its_duration() {
-        let pass = Pass { prefixes: BTreeMap::from([("events/".to_string(), Usage { keys: 2, bytes: 17 })]), took: Duration::from_secs(9) };
-        let sink = spira_otel::metrics::MetricsSink::new(None, "spira-lc", Duration::from_millis(1));
-        let encoded = format!("{:?}", sink.encode_series(&pass.series(SystemTime::now())));
-        for want in [KEYSPACE_BYTES_GAUGE, KEYSPACE_KEYS_GAUGE, KEYSPACE_PASS_GAUGE, "prefix", "events/"] {
-            assert!(encoded.contains(want), "{want} missing from {encoded}");
-        }
-    }
 
     #[test_id(t93cmbd)]
     #[test]
@@ -240,21 +107,10 @@ mod tests {
         }
     }
 
-    #[test_id(t5dzpvk)]
-    #[test]
-    fn a_new_pass_drops_a_prefix_that_has_gone() {
-        let at = SystemTime::now();
-        let pass = |p: &str| Pass { prefixes: BTreeMap::from([(p.to_string(), Usage { keys: 1, bytes: 1 })]), took: Duration::ZERO }.series(at);
-        crate::slow::replace_gauges(PASS_GAUGES, pass("gone/"));
-        crate::slow::replace_gauges(PASS_GAUGES, pass("kept/"));
-        let held = crate::slow::held();
-        let prefixes: Vec<_> = held.iter().filter(|s| s.name == KEYSPACE_BYTES_GAUGE).flat_map(|s| s.labels.iter().map(|l| l.1.clone())).collect();
-        assert_eq!(prefixes, ["kept/"]);
-    }
 
     #[test_id(tk2f8c3)]
     #[test]
-    fn the_dashboard_has_the_four_panels_and_queries_the_gauges_by_their_consts() {
+    fn the_dashboard_has_the_three_store_size_panels_and_queries_the_gauges_by_their_consts() {
         let board: serde_json::Value = serde_json::from_str(include_str!("../../spira/metrics/grafana/dashboards/bead-store.json")).unwrap();
         let panels = board["panels"].as_array().unwrap();
         let exprs = |title: &str| -> String {
@@ -265,7 +121,6 @@ mod tests {
         assert!(file.contains(FILE_BYTES_GAUGE) && file.contains(FREE_BYTES_GAUGE));
         let share = exprs("control store free-page share");
         assert!(share.contains(FREE_BYTES_GAUGE) && share.contains(FILE_BYTES_GAUGE));
-        assert!(exprs("control store largest keyspaces").contains(KEYSPACE_BYTES_GAUGE));
         assert!(exprs("control store day-file bytes by family").contains(FAMILY_BYTES_GAUGE));
     }
 
