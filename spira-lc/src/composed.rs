@@ -147,9 +147,14 @@ impl Content for LiveContent {
     }
 }
 
-/// The landing-contract check a filing through the door is judged by.
+/// How long a door check that outlasts its request keeps running before it is killed.
+const DOOR_CHECK_BOUND: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The landing-contract check a filing through the door is judged by: the last verdict at the
+/// repo's current state, else a check that a request waits on for one guard step.
 fn door_contract(home_repo: String, deadlines: &crate::serve::Deadlines) -> bead::filing::Contract {
-    bead::filing::Contract::door(home_repo, deadlines.default)
+    static VERDICTS: std::sync::OnceLock<std::sync::Arc<bead::verdicts::Verdicts>> = std::sync::OnceLock::new();
+    bead::filing::Contract::door(home_repo, DOOR_CHECK_BOUND).remembering(VERDICTS.get_or_init(Default::default).clone(), step_deadline(deadlines.default), bead::filing::door_state)
 }
 
 /// Everything a composed verb reaches: the primitives, bd's bead half, the content store, the
