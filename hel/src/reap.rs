@@ -210,8 +210,8 @@ pub fn holder_names(run: &Path) -> Option<std::sync::Arc<Vec<String>>> {
         *LISTINGS.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(Default::default).entry(run.to_path_buf()).or_default() += 1;
     }
     let mut names = Vec::new();
-    for e in std::fs::read_dir(run).ok()? {
-        let name = e.ok()?.file_name().to_string_lossy().into_owned();
+    for e in std::fs::read_dir(run).ok()?.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
         if is_holder_name(&name) {
             names.push(name);
         }
@@ -950,6 +950,23 @@ mod tests {
         assert!(holder_alive(&run, "sp-a2"));
         std::fs::write(lease_file(&pf), (now_secs() - 1).to_string()).unwrap();
         assert!(!holder_alive(&run, "sp-a2"));
+    }
+
+    #[test_id(t631awn)]
+    #[test]
+    fn holder_alive_lists_again_when_the_run_dir_is_replaced_with_the_same_mtime() {
+        let run = tempdir();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
+        set_dir_mtime(&run, old);
+        assert!(!holder_alive(&run, "sp-a3"));
+        let moved = run.with_extension("old");
+        std::fs::rename(&run, &moved).unwrap();
+        std::fs::create_dir(&run).unwrap();
+        let pf = run.join("dwarf-builder-sp-a3.pid");
+        std::fs::write(&pf, "1").unwrap();
+        std::fs::write(lease_file(&pf), (now_secs() + 100).to_string()).unwrap();
+        set_dir_mtime(&run, old);
+        assert!(holder_alive(&run, "sp-a3"));
     }
 
     #[test_id(tr3d9mb)]
