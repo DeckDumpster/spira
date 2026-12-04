@@ -110,7 +110,7 @@ pub const FIREWALL_OPEN: &str = "submission-provision.firewall_open";
 pub const UNIT_RESTART: &str = "submission-provision.unit_restart";
 pub const WATCH_PUBLISH: &str = crate::watchers::WATCH_PUBLISH;
 
-/// The shortest time between two passes. The tailnet and firewall state have no event source: the pass reads them at boot and when a declared file changes, and the row keeps no period.
+/// The shortest time between two passes, and the wait before a pass that found no tailnet address or name looks again.
 pub const MIN_GAP_MS: u64 = 120_000;
 pub const OBSERVE_DEADLINE_MS: u64 = 30_000;
 /// `RENEW_DAYS` (`provision.rs:10`).
@@ -613,11 +613,13 @@ impl Handler for SubmissionProvision {
         let ok = ev.kind.tag == EFFECT_SUCCEEDED;
         let mut standing = None;
         let mut renew_in_days = None;
+        let mut look_again = false;
         let (mut next, mut acts) = match (carry.state, spec.name.as_str()) {
             (_, OBSERVE) if ok => match serde_json::from_str::<Snapshot>(&ev.kind.body) {
                 Ok(snap) => {
                     standing = Some(observed_standing(&carry.watch, &snap));
                     renew_in_days = days_until_renewal(&snap);
+                    look_again = snap.cert_days.is_none() && (snap.tailnet_ip.is_none() || snap.dns_name.is_none());
                     decide(&carry, &snap)
                 }
                 Err(_) => return vec![],
@@ -647,6 +649,7 @@ impl Handler for SubmissionProvision {
         }
         let mut out = kit::commands(&SHAPE, ACTS, EMITS, &carry, &next, acts);
         out.extend(renew_in_days.map(|days| Command::Due { at: ev.at + days * DAY_MS }));
+        out.extend(look_again.then_some(Command::Due { at: ev.at + MIN_GAP_MS }));
         out
     }
 }
@@ -685,6 +688,63 @@ mod tests {
         watch_topics::assert_next_observe_carries(&mut rig, OBSERVE, change);
     }
 
+    fn swept_rig() -> runtime::taskrig::TaskRig {
+        let row = crate::tasks::a::TASKS.iter().find(|t| t.name == NAME).unwrap();
+        let registration = SubmissionProvision::new(BTreeMap::new()).registration().with_wake(crate::wake(row, &crate::settings::fixture()));
+        runtime::taskrig::TaskRig::new(1, registration).unwrap()
+    }
+
+    fn observe_count(rig: &runtime::taskrig::TaskRig) -> usize {
+        rig.requested().iter().filter(|r| r.name == OBSERVE).count()
+    }
+
+    #[test_id(td80dxc)]
+    #[test]
+    fn a_tailnet_that_comes_up_after_the_first_look_gets_its_certificate_within_the_minimum_gap() {
+        use std::sync::{Arc, Mutex};
+        let world = Arc::new(Mutex::new(serde_json::to_string(&Snapshot::default()).unwrap()));
+        let seen = world.clone();
+        let mut rig = swept_rig()
+            .with_sweep()
+            .double(OBSERVE, move |_| Ok(seen.lock().unwrap().clone()))
+            .double(CERT_RENEW, |_| Ok(serde_json::to_string(&Renewal { renewed: true, note: None }).unwrap()))
+            .double(CONFIG_SET, |_| Ok(String::new()))
+            .double(WATCH_PUBLISH, |_| Ok(String::new()))
+            .double(PASSWORD_WRITE, |_| Ok(String::new()))
+            .double(UNIT_RESTART, |_| Ok(String::new()));
+        let (_, stream, kind) = SubmissionProvision::boot();
+        rig.tick(stream, kind).unwrap();
+        let names = |rig: &runtime::taskrig::TaskRig| rig.requested().iter().map(|r| r.name.clone()).filter(|n| n != "watch.publish").collect::<Vec<_>>();
+        assert_eq!(names(&rig), vec![OBSERVE.to_string()]);
+        *world.lock().unwrap() = serde_json::to_string(&Snapshot { tailnet_ip: Some("100.0.0.1".into()), dns_name: Some("box".into()), ..Snapshot::default() }).unwrap();
+        rig.advance(MIN_GAP_MS).unwrap();
+        let names = names(&rig);
+        assert_eq!(&names[..2], [OBSERVE.to_string(), OBSERVE.to_string()], "{names:?}");
+        assert_eq!(names[2], CERT_RENEW, "{names:?}");
+        assert!(names.contains(&UNIT_RESTART.to_string()), "{names:?}");
+    }
+
+    #[test_id(tylf1i6)]
+    #[test]
+    fn a_certificate_held_with_days_to_spare_is_not_looked_at_again_before_its_renewal_day() {
+        let held = Snapshot { tailnet_ip: Some("100.0.0.1".into()), dns_name: Some("box".into()), cert_days: Some(RENEW_DAYS + 5), ..Snapshot::default() };
+        let world = serde_json::to_string(&held).unwrap();
+        let mut rig = swept_rig()
+            .with_sweep()
+            .double(OBSERVE, move |_| Ok(world.clone()))
+            .double(CONFIG_SET, |_| Ok(String::new()))
+            .double(WATCH_PUBLISH, |_| Ok(String::new()))
+            .double(PASSWORD_WRITE, |_| Ok(String::new()))
+            .double(UNIT_RESTART, |_| Ok(String::new()));
+        let (_, stream, kind) = SubmissionProvision::boot();
+        rig.tick(stream, kind).unwrap();
+        let first = observe_count(&rig);
+        rig.advance(5 * MIN_GAP_MS).unwrap();
+        assert_eq!(observe_count(&rig), first);
+        rig.advance(6 * DAY_MS).unwrap();
+        assert!(observe_count(&rig) > first);
+    }
+
     #[test_id(tv1qm8s)]
     #[test]
     fn the_operators_note_is_held_while_the_renewal_is_due_and_cleared_when_it_is_not() {
@@ -692,10 +752,11 @@ mod tests {
         let due = Snapshot { tailnet_ip: Some("100.0.0.1".into()), dns_name: Some("box".into()), ..Snapshot::default() };
         let world = Arc::new(Mutex::new(serde_json::to_string(&due).unwrap()));
         let seen = world.clone();
-        let task = SubmissionProvision::new(BTreeMap::new());
-        let mut rig = runtime::taskrig::TaskRig::new(1, task.registration()).unwrap()
+        let mut rig = swept_rig()
+            .with_sweep()
             .double(OBSERVE, move |_| Ok(seen.lock().unwrap().clone()))
             .double(CERT_RENEW, |_| Ok(serde_json::to_string(&Renewal { renewed: false, note: Some("enable HTTPS certificates".into()) }).unwrap()))
+            .double(WATCH_PUBLISH, |_| Ok(String::new()))
             .double(PASSWORD_WRITE, |_| Ok(String::new()));
         let (_, stream, kind) = SubmissionProvision::boot();
         rig.tick(stream, kind).unwrap();
