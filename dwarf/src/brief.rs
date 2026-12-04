@@ -931,7 +931,6 @@ mod tests {
     #[test_id(tytwlku)]
     #[test]
     fn skuld_runs_help_only_where_help_stops_before_acting() {
-        let t = Tokens { single: vec![("REPO_NAME", "spira".into()), ("BEAD_ID", "sp-a".into()), ("WIKI_DIR", "wiki".into())], ..Default::default() };
         let rune = include_str!("../../spira/runes/skuld.rune");
         let tools = rune.lines().find_map(|l| l.strip_prefix("RUNE_TOOLS=\"")?.strip_suffix('"')).unwrap_or_default();
         let rows: std::collections::BTreeSet<&str> = tools.split(',').filter(|r| r.ends_with("--help)")).collect();
