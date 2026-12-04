@@ -78,7 +78,8 @@ fn line(r: &Request) -> String {
 /// The carry after `snap` and the effect that takes the broker there, if anything changed.
 pub fn decide(carry: &Carry, snap: &Snapshot, now_ms: u64) -> (Carry, Option<EffectSpec>) {
     let mut next = carry.clone();
-    if snap.through >= next.through {
+    let unheld_unread = snap.unreadable.iter().any(|id| carry.watch.find(id, id).is_none());
+    if snap.through >= next.through && !unheld_unread {
         next.through = snap.through.or(next.through);
     }
     let mut held: Vec<Standing> = snap.requests.iter().filter(|r| r.done && r.unfiled > 0).map(|r| Standing { id: r.id.clone(), subject: r.id.clone(), line: line(r) }).collect();
@@ -221,6 +222,17 @@ mod tests {
     }
 
     #[test_id(t5dvbyc)]
+    #[test]
+    fn a_request_that_could_not_be_read_is_asked_for_again_because_the_revision_does_not_move() {
+        let carry = Carry { through: Some(3), ..Carry::default() };
+        let (c, _) = pass(&carry, vec![], &["sp-new"]);
+        assert_eq!(c.through, Some(3));
+        let (c, _) = pass(&carry, vec![], &[]);
+        assert_eq!(c.through, Some(5));
+    }
+
+    
+    #[test_id(t2d655t)]
     #[test]
     fn a_second_identical_pass_says_nothing() {
         let (c, _) = pass(&Carry::default(), vec![request(true, 3, 3)], &[]);
