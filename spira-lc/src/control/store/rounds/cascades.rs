@@ -180,6 +180,28 @@ impl<B: Backend> Store<B> {
         Ok(())
     }
 
+    /// The SUBMITTED and CERTIFIED rows whose stacks name `prereq` at `tip`, and the rows
+    /// stacked on those after them, each sent to REWORK as `BaseWithdrawn`. Nothing to plan is
+    /// a `Done` with no steps.
+    pub fn plan_base_withdrawn(&self, prereq: &str, tip: &str, actor: &str, at: i64) -> Result<Planned> {
+        let rev = self.contract().head()?;
+        let waiting = self.records_page(rev, Some(&[BeadState::Submitted, BeadState::Certified]), None, None, None, |_| true)?;
+        let mut c = Cascade::new();
+        let mut gone = vec![(prereq.to_string(), tip.to_string())];
+        while let Some((id, tip)) = gone.pop() {
+            for dep in waiting.iter().map(|r| &r.value.row) {
+                if dep.stack.get(&id) != Some(&tip) {
+                    continue;
+                }
+                let kind = BeadEventKind::BaseWithdrawn { prereq: id.clone(), tip: tip.clone() };
+                if self.bead_step(&mut c, &dep.bead_id, kind, actor, at)?.is_ok() {
+                    gone.extend(dep.tip.iter().map(|t| (dep.bead_id.clone(), t.clone())));
+                }
+            }
+        }
+        Ok(if c.steps() == 0 { Planned::Ran(Ran::Done { rev, applied: vec![] }) } else { Planned::Cascade(c) })
+    }
+
     /// `abandon-batch`: `Abandon` on the round and every member released.
     pub fn plan_abandon(
         &self,
