@@ -1274,7 +1274,7 @@ impl<'a> VmRunner<'a> {
     }
 
     /// `branch` at the round's base plus every member not in `removal`, merged in round order in
-    /// a scratch worktree named by `key`.
+    /// a scratch worktree named by `key` and folded as the round tree is.
     fn tree_without(&self, branch: String, key: &str, removal: &[Id]) -> Result<String, String> {
         let wt = self
             .env
@@ -1283,7 +1283,8 @@ impl<'a> VmRunner<'a> {
             .join(format!(".batcher-attr-{}-{key}", self.repo.name));
         io::worktree_reset(self.repo, &wt, &self.base_sha)?;
         let mut result = Ok(());
-        for m in self.members.iter().filter(|m| !removal.contains(&m.id)) {
+        let kept: Vec<Member> = self.members.iter().filter(|m| !removal.contains(&m.id)).cloned().collect();
+        for m in &kept {
             if io::merge_member(self.env, &wt, &m.id, &m.tip) == MergeResult::Conflict {
                 result = Err(format!(
                     "{} does not merge without {}",
@@ -1291,6 +1292,11 @@ impl<'a> VmRunner<'a> {
                     removal.join(",")
                 ));
                 break;
+            }
+        }
+        if result.is_ok() {
+            if let Err(e) = io::fold_config_delta(self.env, &wt, &kept) {
+                eprintln!("batcher {}: probe {key}: config delta not folded: {e}", self.repo.name);
             }
         }
         let head = io::head_of(&wt);

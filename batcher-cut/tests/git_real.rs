@@ -137,6 +137,28 @@ fn two_members_that_each_retire_a_key_in_their_own_fragment_pass_the_delta_toget
     assert!(merged.contains("spira.x") && merged.contains("spira.y"), "{merged}");
 }
 
+/// A probe tree is built as the round tree is, fold included: a red that reads the fold cannot
+/// rerun green on a tree without it.
+#[test_id(tut8cm9)]
+#[test]
+fn a_probe_tree_of_the_full_membership_folds_the_fragments_as_the_round_tree_does() {
+    let _env = testkit::env_read();
+    let d = testkit::TempDir::new("vm-probe-fold");
+    let env = lifecycle_tests_env(d.path());
+    let repo = repo(&d.path().join("repo"));
+    let (base, tips) = fragment_branches(&repo.path, &[("sp-a", "spira.x"), ("sp-b", "spira.y")]);
+    let (ma, mb) = (member("sp-a", &tips[0]), member("sp-b", &tips[1]));
+    let mut run = VmRunner::new(&env, &repo, &repo.path, &base, "r1", BTreeMap::new()).unwrap();
+    run.set_members(&[ma.clone(), mb.clone()]);
+    assert_eq!(run.config_applies(&[ma, mb]), Some(true));
+    let probe = "spira/batcher-attr/alpha-r1-b1";
+    let fragments = testkit::git(&repo.path, &["ls-tree", "--name-only", &tips[0], &format!("{CONFIG_DELTA_DIR}/")]);
+    assert!(!fragments.is_empty(), "positive control: a member's tip carries its fragment");
+    assert_eq!(testkit::git(&repo.path, &["ls-tree", "--name-only", probe, &format!("{CONFIG_DELTA_DIR}/")]), "", "the probe tree's fragments are folded away");
+    let folded = testkit::git(&repo.path, &["show", &format!("{probe}:{}", io::CONFIG_DELTA)]);
+    assert!(folded.contains("spira.x") && folded.contains("spira.y"), "{folded}");
+}
+
 #[test_id(tg3tlix)]
 #[test]
 fn last_touching_names_the_newest_commit_on_the_paths_and_nothing_for_none() {
