@@ -115,6 +115,13 @@ impl Inputs {
         v.hash(&mut self.0);
     }
 
+    /// A value worth its cost only to a key: a recording keeps no hash, so never computes it.
+    pub fn derived<T: Hash>(&mut self, v: impl FnOnce() -> T) {
+        if self.1.is_none() {
+            v().hash(&mut self.0);
+        }
+    }
+
     /// A file or directory by its inode, length and mtime; absent is a value of its own.
     pub fn file(&mut self, path: &Path) {
         self.note([path.to_path_buf()]);
@@ -141,7 +148,7 @@ impl Inputs {
 
     pub fn refs(&mut self, repo: &Path) {
         self.note(spira_config::git_refs::all_ref_watch_paths(repo));
-        spira_config::git_refs::refs_digest(repo).hash(&mut self.0);
+        self.derived(|| spira_config::git_refs::refs_digest(repo));
     }
 
     /// The repository map and the home repository's refs.
@@ -401,6 +408,30 @@ mod tests {
         let _env = testkit::env(&[("SPIRA_TOML", toml.to_str()), ("SPIRA_HOME", home.to_str())]);
         let again = spira_config::process::with_fresh(|| read_again_at("core_detail", &kv(&[]), 100)).unwrap();
         assert_eq!(again, 190);
+    }
+
+    #[test_id(t7e1yla)]
+    #[test]
+    fn recording_a_repos_refs_never_reads_them() {
+        let dir = testkit::TempDir::new("inputs-refs");
+        let repo = dir.path().join("repo");
+        let head = repo.join(".git/refs/heads/main");
+        std::fs::create_dir_all(head.parent().unwrap()).unwrap();
+        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(&head, "0".repeat(40)).unwrap();
+        let opens_ref = |mut i: Inputs| {
+            let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+            assert!(fd >= 0);
+            let path = std::ffi::CString::new(head.as_os_str().as_encoded_bytes()).unwrap();
+            assert!(unsafe { libc::inotify_add_watch(fd, path.as_ptr(), libc::IN_OPEN) } >= 0);
+            i.refs(&repo);
+            let mut buf = [0u8; 4096];
+            let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+            unsafe { libc::close(fd) };
+            n > 0
+        };
+        assert!(opens_ref(Inputs::bare()), "positive control: a key for refs reads the ref");
+        assert!(!opens_ref(Inputs::recording()), "recording refs' paths read the refs");
     }
 
     #[test_id(tog63h8)]
