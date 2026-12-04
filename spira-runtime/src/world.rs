@@ -1575,12 +1575,13 @@ impl World {
         let mut points: Vec<spira_otel::metrics::Point> = phases.done.iter().map(|(name, secs)| spira_otel::metrics::Point::Gauge { name, value: *secs }).collect();
         if let Some(before) = phases.before_start {
             points.push(spira_otel::metrics::Point::Gauge { name: "spira_observe_phase_seconds_before_start", value: before });
-            let deadline = crate::tasks::e::watch_transitions::DEADLINE_MS as f64 / 1000.0;
-            points.push(spira_otel::metrics::Point::Gauge { name: "spira_observe_phase_seconds_outside_bound", value: (deadline - before - bounded.as_secs_f64()).max(0.0) });
+            let asked_for = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64).saturating_sub(phases.asked_at_ms) as f64 / 1000.0;
+            points.push(spira_otel::metrics::Point::Gauge { name: "spira_observe_phase_seconds_outside_bound", value: (asked_for - bounded.as_secs_f64()).max(0.0) });
         }
         points.push(spira_otel::metrics::Point::Gauge { name: "spira_observe_phase_seconds_open", value: phases.since.elapsed().as_secs_f64() });
         let sink = spira_otel::metrics::MetricsSink::for_component(self.metrics_endpoint.as_deref(), "spira-runtime");
-        sink.push(&points, &[("component", "spira-runtime"), ("operation", "watch.transitions"), ("open_phase", phases.current)]);
+        let open = phases.current;
+        std::thread::spawn(move || sink.push(&points, &[("component", "spira-runtime"), ("operation", "watch.transitions"), ("open_phase", open)]));
     }
 
     fn transitions_phases(&self, input: &str, progress: &Mutex<Phases>, enter: &dyn Fn(&str)) -> Result<String, String> {
@@ -1599,7 +1600,9 @@ impl World {
         let wall_ms = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
         let began_ms = wall_ms();
         if p.asked_at_ms > 0 {
-            progress.lock().unwrap_or_else(|e| e.into_inner()).before_start = Some(began_ms.saturating_sub(p.asked_at_ms) as f64 / 1000.0);
+            let mut seen = progress.lock().unwrap_or_else(|e| e.into_inner());
+            seen.before_start = Some(began_ms.saturating_sub(p.asked_at_ms) as f64 / 1000.0);
+            seen.asked_at_ms = p.asked_at_ms;
         }
         let marker = self.run_dir.join(wt::PHASE_MARKER);
         let mark = |name: &str, repo: &str| {
@@ -1732,11 +1735,12 @@ struct Phases {
     done: Vec<(&'static str, f64)>,
     detail: String,
     before_start: Option<f64>,
+    asked_at_ms: u64,
 }
 
 impl Default for Phases {
     fn default() -> Self {
-        Phases { current: "start", since: std::time::Instant::now(), done: vec![], detail: String::new(), before_start: None }
+        Phases { current: "start", since: std::time::Instant::now(), done: vec![], detail: String::new(), before_start: None, asked_at_ms: 0 }
     }
 }
 
@@ -2595,6 +2599,52 @@ mod bounded_store_tests {
 
     fn transitions_with_list(list: Option<&'static str>) -> crate::tasks::e::watch_transitions::Snapshot {
         transitions_with(list, None)
+    }
+
+    #[test_id(tehbvce)]
+    #[test]
+    fn a_stalled_metrics_sink_does_not_hold_the_observes_answer() {
+        use std::io::Read;
+        crate::fixture::fixture_config_door();
+        let t = testkit::TempDir::new("observe-stalled-sink");
+        let rel = t.path().join("releases");
+        std::fs::create_dir_all(&rel).unwrap();
+        release::machine::enter(&t.path().join("release"), &"a".repeat(40), release::machine::ReleaseState::Activated, "current switched").unwrap();
+        let sock = t.path().join("lc.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        std::thread::spawn(move || runtime::socket::answer(&listener, &|argv| Ok(if argv.iter().any(|a| a == "dwell") { r#"{"beads":[],"horizon":1,"last":{}}"#.to_string() } else { "[]".to_string() })));
+        let sink = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let world = super::super::World { run_dir: t.path().into(), repo_map: t.path().join("map"), lc_socket: sock, metrics_endpoint: Some(sink.local_addr().unwrap().to_string()), observe_bound: Some((std::time::Instant::now(), Duration::from_millis(1000))), ..Default::default() };
+        let input = serde_json::json!({ "window_s": 3600, "certify_par": 2, "releases": rel, "release_repo": "spira", "asked_at_ms": 1 }).to_string();
+        let snap: crate::tasks::e::watch_transitions::Snapshot = serde_json::from_str(&world.transitions_phased(&input, Arc::new(|_| {})).unwrap()).unwrap();
+        assert!(snap.readable, "{}", snap.why);
+
+        let (mut push, _) = sink.accept().unwrap();
+        let mut request = Vec::new();
+        let mut buf = [0u8; 4096];
+        let sent = |r: &[u8]| {
+            let text = String::from_utf8_lossy(r);
+            let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+            let want = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").and_then(|n| n.trim().parse::<usize>().ok()));
+            want.is_some_and(|n| body.len() >= n)
+        };
+        while !sent(&request) {
+            let n = push.read(&mut buf).unwrap();
+            request.extend_from_slice(&buf[..n]);
+        }
+        let body = String::from_utf8_lossy(&request);
+        for gauge in ["spira_observe_phase_seconds_scheduler", "spira_observe_phase_seconds_before_start", "spira_observe_phase_seconds_outside_bound"] {
+            assert!(body.contains(gauge), "the push after the answer carries {gauge}");
+        }
+        push.set_nonblocking(true).unwrap();
+        let still_waiting = loop {
+            match push.read(&mut buf) {
+                Ok(0) => break false,
+                Ok(_) => continue,
+                Err(e) => break e.kind() == std::io::ErrorKind::WouldBlock,
+            }
+        };
+        assert!(still_waiting, "the push had given up on the stalled sink before the observe answered");
     }
 
     fn transitions_with(list: Option<&'static str>, scheduler: Option<String>) -> crate::tasks::e::watch_transitions::Snapshot {
