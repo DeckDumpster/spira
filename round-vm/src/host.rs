@@ -705,7 +705,14 @@ mod tests {
         let _ = child.wait();
         // A missed kill leaves the job alive for its 300s; a killed one can still be exiting
         // after its group's leader is an unreaped zombie, so the stop is judged within the cap.
-        let gone = (0..300).any(|_| !testkit::alive(straggler as u32) || { std::thread::sleep(Duration::from_millis(10)); false }); // clock-safe: a cap, under the unit deadline, on the wait for a killed job to exit
+        let mut gone = false;
+        for _ in 0..300 {
+            if !testkit::alive(straggler as u32) {
+                gone = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10)); // clock-safe: a cap, under the unit deadline, on the wait for a killed job to exit
+        }
         if !gone {
             // SAFETY: SIGKILL to the one process this test started and found still running.
             unsafe { libc::kill(straggler, libc::SIGKILL) };
