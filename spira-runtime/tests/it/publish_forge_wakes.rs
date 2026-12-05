@@ -36,6 +36,7 @@ const MERGED_AT: u64 = NOW + 100_000;
 struct Forge {
     clock: VirtualClock,
     scene: Scene,
+    fails: &'static str,
     asked: Mutex<Vec<(u64, String)>>,
 }
 
@@ -49,6 +50,9 @@ impl EffectRunner for Forge {
     fn run(&self, _: &str, spec: &EffectSpec) -> Result<String, String> {
         let now = self.clock.now_ms();
         self.asked.lock().unwrap().push((now, spec.name.clone()));
+        if spec.name == self.fails {
+            return Err("the forge refused".into());
+        }
         if spec.name != publish::OBSERVE {
             return Ok(String::new());
         }
@@ -88,8 +92,12 @@ fn round_released() -> Submit {
 }
 
 fn run(scene: Scene, deliveries: Vec<(u64, Submit)>, until: u64) -> Arc<Forge> {
+    run_failing(scene, "", deliveries, until)
+}
+
+fn run_failing(scene: Scene, fails: &'static str, deliveries: Vec<(u64, Submit)>, until: u64) -> Arc<Forge> {
     let clock = VirtualClock::new(NOW);
-    let forge = Arc::new(Forge { clock: clock.clone(), scene, asked: Mutex::new(vec![]) });
+    let forge = Arc::new(Forge { clock: clock.clone(), scene, fails, asked: Mutex::new(vec![]) });
     let changes = Arc::new(runtime::changes::ScriptedChanges::default());
     changes.set(2);
     let mut settings = fixture();
@@ -142,4 +150,13 @@ fn a_deferral_is_given_up_once_at_its_deadline_when_the_round_never_releases() {
     assert_eq!(looks.len(), 2, "{:?}", forge.asked.lock().unwrap());
     assert!((deadline..deadline + 1_000).contains(&looks[1]), "looked at {} for a deadline of {deadline}", looks[1]);
     assert_eq!(forge.times(publish::PR_CLOSE), vec![looks[1]], "it gives up and supersedes at the deadline");
+}
+
+#[test_id(tn27ziw)]
+#[test]
+fn a_failed_effect_re_wakes_publish_one_retry_spacing_later() {
+    let forge = run_failing(Scene::Merged, publish::RETIRE, vec![(MERGED_AT + 500, pull_request("merged"))], MERGED_AT + publish::CADENCE_MS + 60_000);
+    let retires = forge.times(publish::RETIRE);
+    assert_eq!(retires.len(), 2, "{:?}", forge.asked.lock().unwrap());
+    assert!((publish::CADENCE_MS..publish::CADENCE_MS + 1_000).contains(&(retires[1] - retires[0])), "retried {} ms after the failure", retires[1] - retires[0]);
 }

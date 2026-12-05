@@ -377,9 +377,9 @@ pub static TABLE: &[(State, Trigger, State)] = &[
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoCarry {
     pub state: State,
-    /// Today `queue/<repo>/publish-deferred`.
+    /// Observes that deferred the act since the hold began; non-zero means a span is running.
     pub deferred_ticks: u32,
-    /// `observed_at` of the deferral that last counted.
+    /// `observed_at` of the first deferral of this hold; its span runs from here.
     #[serde(default)]
     pub deferred_at: u64,
     /// The head a refusal was last told about: one note per head.
