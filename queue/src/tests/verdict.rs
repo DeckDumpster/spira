@@ -20,6 +20,7 @@ fn count(v: &RefCell<Vec<String>>, prefix: &str) -> usize {
 #[test_id(tk0jqms)]
 #[test]
 fn classifiers_match_the_table() {
+    let _env = testkit::env_read();
     assert_eq!(
         classify_pending(None, None, 3600, 600),
         Pending::WaitUnknown
@@ -61,6 +62,7 @@ fn classifiers_match_the_table() {
 #[test_id(td0exhz)]
 #[test]
 fn cli_takes_exactly_one_repository() {
+    let _env = testkit::env_read();
     let p = |a: &[&str]| cli::parse(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
     assert_eq!(
         p(&["verdict", "spira"]),
@@ -1745,6 +1747,7 @@ fn an_image_build_red_with_an_infra_signature_never_bars_the_single_members_tip(
 #[test_id(tf167ol)]
 #[test]
 fn infra_red_reads_signatures_and_runner_provisioning_and_nothing_else() {
+    let _env = testkit::env_read();
     assert!(infra_red("red\nfailed-step: build / Build image\nstep-log: sccache: error: Timed out waiting for server startup\n"));
     assert!(infra_red("red\nfailed-step: gate / Set up runner\n"));
     assert!(infra_red(
@@ -3292,6 +3295,7 @@ fn mode_switch_refuses_on_an_unsettled_batch() {
 #[test_id(t0ur415)]
 #[test]
 fn an_ungated_landing_walks_a_submitted_member_to_landed_with_the_override_on_the_transition() {
+    let _env = testkit::env_read();
     use crate::model::Member;
     use crate::ops::land::{lc_deliver, BreakGlass};
     let t = T::new(LandMode::Queue);
@@ -3327,6 +3331,7 @@ fn an_ungated_landing_walks_a_submitted_member_to_landed_with_the_override_on_th
 #[test_id(tji6lp1)]
 #[test]
 fn lc_deliver_takes_a_submitted_member_at_its_tip_to_landed() {
+    let _env = testkit::env_read();
     use crate::model::Member;
     use crate::ops::land::lc_deliver;
     let t = T::new(LandMode::Queue);
@@ -3345,6 +3350,7 @@ fn lc_deliver_takes_a_submitted_member_at_its_tip_to_landed() {
 #[test_id(tdx10cf)]
 #[test]
 fn an_ungated_landing_of_an_already_landed_member_is_not_a_fault() {
+    let _env = testkit::env_read();
     use crate::ops::land::{lc_deliver, BreakGlass};
     use crate::model::Member;
     let t = T::new(LandMode::Queue);
@@ -3525,4 +3531,310 @@ fn a_pass_the_forge_does_not_answer_keeps_the_unread_clock() {
         let rec = fs::read_to_string(file).unwrap();
         assert!(rec.contains(&first), "publish={publish}: {rec}");
     }
+}
+
+mod on_spira_lcs_rules {
+    use super::*;
+
+    const TIP_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const TIP_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const BOTH: [(&str, &str); 2] = [("sp-a", TIP_A), ("sp-b", TIP_B)];
+
+    /// spira-lc's own dispatch, in this process, on a throwaway control store.
+    struct SpiraLcProgram {
+        toml: PathBuf,
+        home: PathBuf,
+        dir: PathBuf,
+    }
+
+    impl SpiraLcProgram {
+        fn run(&self, args: &[String]) -> (i32, String, String) {
+            let release = self.dir.join("release");
+            let home = self.dir.join("home");
+            let _env = testkit::env(&[
+                ("SPIRA_TOML", self.toml.to_str()),
+                ("SPIRA_HOME", self.home.to_str()),
+                ("SPIRA_RELEASE", release.to_str()),
+                ("HOME", home.to_str()),
+            ]);
+            let (code, out) = spira_config::process::with_fresh(|| spira_lc::dispatch(args))
+                .expect("the fixture config resolves");
+            if code == 0 {
+                (code, out, String::new())
+            } else {
+                (code, String::new(), out)
+            }
+        }
+    }
+
+    impl spira_store::lc_call::Transport for SpiraLcProgram {
+        fn exchange(
+            &self,
+            argv: &[String],
+            _: Option<&str>,
+            _: std::time::Duration,
+        ) -> Result<spira_store::lc_call::Reply, String> {
+            let (code, out, err) = self.run(argv);
+            Ok(spira_store::lc_call::Reply {
+                code,
+                out,
+                err,
+                read_ended: false,
+            })
+        }
+    }
+
+    fn rules_lc(t: &T) -> RealLc {
+        let dir = t.dir.join("lc");
+        let run = dir.join("run");
+        fs::create_dir_all(&run).unwrap();
+        fs::create_dir_all(dir.join("release/bin")).unwrap();
+        let (d, r, store) = (
+            dir.display().to_string(),
+            run.display().to_string(),
+            dir.join("control.db").display().to_string(),
+        );
+        let toml = spira_config::process::fixture_toml(
+            &dir,
+            &[
+                ("SPIRA_WORKSPACES", &d),
+                ("SPIRA_RUN", &r),
+                ("SPIRA_LC_STORE_PATH", &store),
+                ("SPIRA_VICTORIALOGS_URL", "http://127.0.0.1:9"),
+            ],
+        );
+        let home = spira_config::resolve::locate_home_for_process()
+            .expect("SPIRA_HOME names the harness tree");
+        let program = SpiraLcProgram { toml, home, dir };
+        let (rc, out, err) = program.run(&["admin-create-store".into()]);
+        assert_eq!(rc, 0, "{out}{err}");
+        RealLc {
+            bin: None,
+            client: Some(spira_store::lc_call::LcClient::over(
+                std::sync::Arc::new(program),
+                false,
+            )),
+        }
+    }
+
+    /// A bead SUBMITTED at `tip`, certified there when `certified`.
+    fn lc_bead(lc: &RealLc, id: &str, tip: &str, certified: bool) {
+        let step = |state: &str, version: &str, kind: String| {
+            lc.bead_event(id, state, version, "test", &kind)
+                .unwrap_or_else(|e| panic!("{id} {kind}: {e:?}"))
+        };
+        lc.create_bead_in(id, "spira");
+        step(
+            "READY",
+            "0",
+            r#"{"Claim":{"holder":"dwarf-1","lease_until":4102444800}}"#.into(),
+        );
+        step("WORKING", "1", format!(r#"{{"Submit":{{"tip":"{tip}"}}}}"#));
+        if certified {
+            step(
+                "SUBMITTED",
+                "2",
+                format!(r#"{{"GatePass":{{"tip":"{tip}","gate_key":"k1"}}}}"#),
+            );
+        }
+    }
+
+    /// A forge batch of sp-a (SUBMITTED) and sp-b (CERTIFIED), cut and its CI running, on spira-lc's rules.
+    fn rules_world(members: &[(&str, &str)]) -> T {
+        let mut t = T::new(LandMode::Queue);
+        let lc = rules_lc(&t);
+        for (id, tip) in members {
+            lc_bead(&lc, id, tip, *id == "sp-b");
+        }
+        let listed = members.iter().map(|(id, tip)| format!("{id}:{tip}"));
+        lc.cut(
+            "spira-1",
+            "spira",
+            "h1",
+            "b0",
+            &listed.clone().collect::<Vec<_>>().join(","),
+            "test",
+            None,
+        )
+        .expect("cut");
+        let (state, version) = lc.batch_state("spira-1").expect("the cut round");
+        lc.batch_event(
+            "spira-1",
+            &state,
+            &version,
+            "test",
+            r#"{"CiStarted":{"run":"77"}}"#,
+            None,
+        )
+        .expect("CI started");
+        *t.lc.rules.borrow_mut() = Some(lc);
+        t.open_record(&format!("pr=12\nhead=h1\nbase=b0\nmembers={}\nopened=500\nbranch=spira/queue/x\nowner=batcher\nbatch_id=spira-1\nversion=3\n", listed.collect::<Vec<_>>().join(" ")));
+        t.git.set("origin/main", "b0");
+        t.git.stat("b0", TIP_A, &[("app/a.py", 3, 1)]);
+        t.git.stat("b0", TIP_B, &[("app/other.py", 1, 0)]);
+        t.lib.s.batcher_bin = Some(PathBuf::from("batcher"));
+        *t.forge.run.borrow_mut() = Some("77".into());
+        t
+    }
+
+    fn the_row(t: &T, id: &str) -> LcBeadRow {
+        t.lc.rules
+            .borrow()
+            .as_ref()
+            .expect("rules")
+            .bead_row(id)
+            .unwrap_or_else(|| panic!("no row for {id}"))
+    }
+
+    fn the_ejected_member_is_in_rework_and_the_other_requeued(t: &T, line: &str, others: bool) {
+        let a = the_row(t, "sp-a");
+        assert_eq!(
+            (a.state.as_str(), a.reason.as_deref()),
+            ("REWORK", Some("batch-ejected-red")),
+            "{a:?} / {} / {}",
+            t.out(),
+            t.err()
+        );
+        assert_eq!(a.ejected_red_tip.as_deref(), Some(TIP_A), "{a:?}");
+        assert!(
+            t.lib
+                .calls
+                .borrow()
+                .iter()
+                .any(|c| c.starts_with("comment sp-a")
+                    && c.contains("Ejected")
+                    && c.contains(line)),
+            "{:?}",
+            t.lib.calls.borrow()
+        );
+        if others {
+            let b = the_row(t, "sp-b");
+            assert_eq!(
+                (b.state.as_str(), b.ejected_red_tip.as_deref()),
+                ("CERTIFIED", None),
+                "{b:?}"
+            );
+        }
+        assert_eq!(
+            t.lc.batch_state("spira-1").map(|s| s.0).as_deref(),
+            Some("ABANDONED"),
+            "{}",
+            t.err()
+        );
+    }
+
+    fn the_batch_red_ends_in_rework(return_refused: bool) {
+        let t = rules_world(&BOTH);
+        t.lc.return_refused_once.set(return_refused);
+        let red = "red\nfailed-step: gate / Lint\nstep-log: app/a.py:3:1: I001 [*] Import block is un-sorted or un-formatted\nstep-log: Found 1 error.\n";
+        let rc = pass_on(&t, red);
+        the_ejected_member_is_in_rework_and_the_other_requeued(&t, "app/a.py:3:1: I001", true);
+        assert_eq!(rc, 0, "{}", t.err());
+        assert!(
+            !t.err().contains("not returned to REWORK"),
+            "a return made good is not reported: {}",
+            t.err()
+        );
+    }
+
+    fn the_setup_red_ends_in_rework(scenario: &str, return_refused: bool) {
+        let t = rules_world(&BOTH[..1]);
+        t.lc.return_refused_once.set(return_refused);
+        refused_setup_red(&t);
+        match scenario {
+            "spent rerun" => {
+                *t.forge.rerun_decided.borrow_mut() = None;
+                let rec = record(&t);
+                t.open_record(&format!(
+                    "{rec}setup_rerun=1\nsetup_step=gate / Run bash tests/x.sh\n"
+                ));
+                past_the_unread_bound(&t);
+            }
+            "unread log past its bound" => {
+                t.forge.status.borrow_mut().clear();
+                pass_with(&t, UNREAD_RED);
+                past_the_unread_bound(&t);
+                t.forge.status.borrow_mut().push(Some(UNREAD_RED.into()));
+            }
+            _ => {}
+        }
+        let rc = t.run(&["verdict", "spira"]);
+        let line = if scenario == "unread log past its bound" {
+            "failed step: gate / Run CI"
+        } else {
+            "failed step: gate / Run bash tests/x.sh"
+        };
+        the_ejected_member_is_in_rework_and_the_other_requeued(&t, line, false);
+        assert_eq!(rc, 0, "{scenario} refused={return_refused}: {}", t.err());
+    }
+
+    #[test_id(tl9xr2k)]
+    #[test]
+    fn a_member_a_batch_red_names_ends_the_pass_in_rework_with_its_ejected_tip_on_spira_lcs_rules()
+    {
+        the_batch_red_ends_in_rework(false);
+    }
+
+    #[test_id(tzbiyji)]
+    #[test]
+    fn a_member_whose_return_is_refused_once_still_ends_the_batch_red_pass_in_rework_on_spira_lcs_rules()
+    {
+        the_batch_red_ends_in_rework(true);
+    }
+
+    #[test_id(tm3wq8d)]
+    #[test]
+    fn a_single_member_setup_red_ends_the_pass_in_rework_with_its_ejected_tip_on_spira_lcs_rules() {
+        the_setup_red_ends_in_rework("refused rerun", false);
+    }
+
+    #[test_id(tp0melt)]
+    #[test]
+    fn a_setup_red_whose_return_is_refused_once_still_ends_in_rework_on_spira_lcs_rules() {
+        the_setup_red_ends_in_rework("refused rerun", true);
+    }
+
+    #[test_id(tnomx7z)]
+    #[test]
+    fn a_spent_setup_rerun_ends_the_pass_in_rework_on_spira_lcs_rules() {
+        the_setup_red_ends_in_rework("spent rerun", false);
+    }
+
+    #[test_id(tfy7bdv)]
+    #[test]
+    fn an_unread_log_past_its_bound_ends_the_pass_in_rework_on_spira_lcs_rules() {
+        the_setup_red_ends_in_rework("unread log past its bound", false);
+    }
+}
+
+#[test_id(tx0k4hv)]
+#[test]
+fn a_member_spira_lc_will_not_return_to_rework_is_named_with_the_refusal_and_not_reported_ejected()
+{
+    let t = T::new(LandMode::Queue);
+    lc_batch(&t);
+    t.git.stat("b0", "ta", &[("mtg_collector/other.py", 1, 0)]);
+    t.git
+        .stat("b0", "tb", &[("mtg_collector/cli/data_cmd.py", 3, 1)]);
+    *t.forge.run.borrow_mut() = Some("77".into());
+    t.lc.event_refused.set(Some("the store is locked"));
+    let red = "red\nfailed-step: gate / Lint\nstep-log: mtg_collector/cli/data_cmd.py:3:1: I001 [*] Import block is un-sorted or un-formatted\n";
+    assert_eq!(pass_on(&t, red), 1);
+    let err = t.err();
+    assert!(
+        err.contains("sp-b")
+            && err.contains("the store is locked")
+            && err.contains("not in REWORK"),
+        "{err}"
+    );
+    assert!(!t.out().contains("sp-b ejected"), "{}", t.out());
+    assert!(
+        !t.lib
+            .calls
+            .borrow()
+            .iter()
+            .any(|c| c.starts_with("comment sp-b")),
+        "{:?}",
+        t.lib.calls.borrow()
+    );
 }

@@ -18,17 +18,20 @@ use crate::records::{self, one_line, write_atomic, Kv};
 /// reported here and handed back: an eject that leaves the row where it was must exit non-zero.
 #[allow(clippy::result_unit_err)]
 pub fn lc_return(w: &World, id: &str, red: bool) -> Result<(), ()> {
-    let fail = |why: String| {
+    try_return(w, id, red).map_err(|why| {
         w.err(format!(
             "queue eject: spira-lc: {id}: {why} — not returned to REWORK on spira-lc"
-        ));
-        Err(())
-    };
+        ))
+    })
+}
+
+/// [`lc_return`] that reports nothing: the refusal, for a caller that will try again.
+pub fn try_return(w: &World, id: &str, red: bool) -> Result<(), String> {
     let Some((mut state, version)) = w.lc.bead_state(id) else {
-        return fail("no lifecycle row".into());
+        return Err("no lifecycle row".into());
     };
     let Ok(mut v) = version.trim().parse::<u64>() else {
-        return fail(format!("unreadable version {version:?}"));
+        return Err(format!("unreadable version {version:?}"));
     };
     if state == "REWORK" {
         return Ok(());
@@ -38,13 +41,13 @@ pub fn lc_return(w: &World, id: &str, red: bool) -> Result<(), ()> {
         if let Err((rc, e)) =
             w.lc.bead_event(id, &state, &v.to_string(), who, "\"Deliver\"")
         {
-            return fail(format!("Deliver refused (rc={rc}): {e}"));
+            return Err(format!("Deliver refused (rc={rc}): {e}"));
         }
         state = "IN_DELIVERY".into();
         v += 1;
     }
     if state != "IN_DELIVERY" {
-        return fail(format!(
+        return Err(format!(
             "in state {state}, not SUBMITTED, CERTIFIED or IN_DELIVERY"
         ));
     }
@@ -60,7 +63,7 @@ pub fn lc_return(w: &World, id: &str, red: bool) -> Result<(), ()> {
         who,
         &format!("{{\"Returned\":{{\"reason\":\"{reason}\"}}}}"),
     ) {
-        return fail(format!("Returned refused (rc={rc}): {e}"));
+        return Err(format!("Returned refused (rc={rc}): {e}"));
     }
     Ok(())
 }

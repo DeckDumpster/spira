@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use crate::cli::{self, Cmd};
 use crate::model::{BeadRow, LandMode, LcBeadRow, RangeCommit};
 use crate::ports::*;
+use crate::real::RealLc;
 use crate::records::Kv;
 use crate::testutil::tmpdir;
 
@@ -1360,6 +1361,10 @@ struct FLc {
     carrier_refused: RefCell<Vec<String>>,
     /// Members whose record the fake already has a carrier on.
     carried: RefCell<Vec<String>>,
+    /// Set: the bead and batch machines are spira-lc's own, on a throwaway control store.
+    rules: RefCell<Option<RealLc>>,
+    /// The next return of a member to REWORK is refused before it reaches `rules`.
+    return_refused_once: Cell<bool>,
     calls: RefCell<Vec<String>>,
 }
 
@@ -1409,6 +1414,8 @@ impl Default for FLc {
             cas_lost: Cell::new(false),
             carrier_refused: RefCell::default(),
             carried: RefCell::default(),
+            rules: RefCell::default(),
+            return_refused_once: Cell::new(false),
             calls: RefCell::default(),
         }
     }
@@ -1485,10 +1492,13 @@ impl Lc for FLc {
     }
     fn requeue_orphans(
         &self,
-        _: &str,
+        a: &str,
         running: &dyn Fn(&str, &str) -> bool,
     ) -> Result<String, (i32, String)> {
         self.calls.borrow_mut().push("requeue-orphans".into());
+        if let Some(real) = &*self.rules.borrow() {
+            return real.requeue_orphans(a, running);
+        }
         if running("spira", "hand-1") {
             self.calls
                 .borrow_mut()
@@ -1502,6 +1512,9 @@ impl Lc for FLc {
     }
     fn batch_state(&self, id: &str) -> Option<(String, String)> {
         self.calls.borrow_mut().push(format!("show-batch {id}"));
+        if let Some(real) = &*self.rules.borrow() {
+            return real.batch_state(id);
+        }
         if self.no_batch_row.get() || self.cut_reply_lost.get() || self.late_cut.borrow().is_some() {
             return None;
         }
@@ -1518,6 +1531,9 @@ impl Lc for FLc {
     }
     fn batch_pass(&self, id: &str) -> Option<(u32, String)> {
         self.calls.borrow_mut().push(format!("show-batch {id}"));
+        if let Some(real) = &*self.rules.borrow() {
+            return real.batch_pass(id);
+        }
         match &*self.batch_view.borrow() {
             Some((_, _, n, p)) => Some((*n, p.clone())),
             None => Some((1, "suites".into())),
@@ -1649,12 +1665,15 @@ impl Lc for FLc {
         id: &str,
         s: &str,
         v: &str,
-        _: &str,
+        a: &str,
         r: &str,
     ) -> Result<(), (i32, String)> {
         self.calls
             .borrow_mut()
             .push(format!("abandon-batch {id} {s} {v} {r}"));
+        if let Some(real) = &*self.rules.borrow() {
+            return real.abandon_batch(id, s, v, a, r);
+        }
         if let Some(why) = self.abandon_refused.get() {
             return Err((3, why.into()));
         }
@@ -1677,12 +1696,15 @@ impl Lc for FLc {
         bead: &str,
         s: &str,
         v: &str,
-        _: &str,
+        a: &str,
         r: &str,
     ) -> Result<(), (i32, String)> {
         self.calls
             .borrow_mut()
             .push(format!("eject-member {id} {bead} {s} {v} {r}"));
+        if let Some(real) = &*self.rules.borrow() {
+            return real.eject_member(id, bead, s, v, a, r);
+        }
         if self.deadline_after_write.get() == Some("eject-member") {
             self.deadline_after_write.set(None);
             return Err((2, "cannot tell: deadline".into()));
@@ -1711,13 +1733,16 @@ impl Lc for FLc {
         id: &str,
         s: &str,
         v: &str,
-        _: &str,
+        a: &str,
         kind: &str,
         round: Option<&Kv>,
     ) -> Result<(), (i32, String)> {
         self.calls
             .borrow_mut()
             .push(format!("event batch {id} {s} {v} {kind}"));
+        if let Some(real) = &*self.rules.borrow() {
+            return real.batch_event(id, s, v, a, kind, round);
+        }
         if self.stale_batch_events.get() > 0 {
             self.stale_batch_events
                 .set(self.stale_batch_events.get() - 1);
@@ -1786,6 +1811,9 @@ impl Lc for FLc {
     }
     fn bead_state(&self, bead: &str) -> Option<(String, String)> {
         self.calls.borrow_mut().push(format!("show {bead}"));
+        if let Some(real) = &*self.rules.borrow() {
+            return real.bead_state(bead);
+        }
         Some(
             self.bead_rows
                 .borrow()
@@ -1799,12 +1827,18 @@ impl Lc for FLc {
         bead: &str,
         s: &str,
         v: &str,
-        _: &str,
+        a: &str,
         kind: &str,
     ) -> Result<(), (i32, String)> {
         self.calls
             .borrow_mut()
             .push(format!("event bead {bead} {s} {v} {kind}"));
+        if kind.contains("batch-ejected-red") && self.return_refused_once.replace(false) {
+            return Err((1, "refused: the store is busy".into()));
+        }
+        if let Some(real) = &*self.rules.borrow() {
+            return real.bead_event(bead, s, v, a, kind);
+        }
         if let Some((state, version)) = self.event_races.borrow_mut().take() {
             self.bead_rows
                 .borrow_mut()
@@ -1883,6 +1917,9 @@ impl Lc for FLc {
     }
     fn bead_row(&self, bead: &str) -> Option<LcBeadRow> {
         self.calls.borrow_mut().push(format!("row {bead}"));
+        if let Some(real) = &*self.rules.borrow() {
+            return real.bead_row(bead);
+        }
         if self.row_fails.get() {
             return None;
         }
