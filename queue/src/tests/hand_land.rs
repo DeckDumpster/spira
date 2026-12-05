@@ -610,3 +610,41 @@ fn a_base_that_moved_during_the_build_refuses_before_any_round_is_voided() {
     assert!(t.qfile("round").exists() && !t.lc.has("abandon-batch"), "the round was left alone");
     assert!(!t.qfile("cut-hold").exists());
 }
+
+fn synced_tree(t: &T) -> PathBuf {
+    let calls: Vec<String> = t.scripts.calls.borrow().iter().filter_map(|c| c.strip_prefix("boundary-sync ")).map(str::to_string).collect();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    PathBuf::from(&calls[0])
+}
+
+fn tree_at(t: &T, tree: &Path, sha: &str) {
+    assert_eq!(t.git.refs.borrow().get(&format!("{}:HEAD", tree.display())).map(String::as_str), Some(sha), "{}", tree.display());
+}
+
+#[test_id(tbs2k9m)]
+#[test]
+fn a_text_only_hand_landing_with_no_worktree_syncs_the_boundary_from_a_tree_at_the_tip() {
+    let mut t = round_world();
+    t.lib.s.home_repo = "spira".into();
+    release_in_force_at(&t, "b0");
+    t.git.set("HEAD", TIP);
+    t.git.ancestor("b0", TIP);
+    t.git.stat("b0", TIP, &[("docs/notes.md", 1, 0)]);
+    t.git.trees.borrow_mut().insert(TIP.into(), T1.into());
+    t.certify("spira", T1, gate::cert::Source::Round, "-");
+    t.lc_row("sp-z", "CERTIFIED", TIP, 100);
+    assert_eq!(hand_land(&t, &["--round", "wait"]), 0, "{}", t.err());
+    assert!(build_calls(&t).is_empty());
+    tree_at(&t, &synced_tree(&t), TIP);
+}
+
+#[test_id(tbs4q7w)]
+#[test]
+fn a_hand_landing_that_built_the_tip_syncs_the_boundary_from_the_build_tree() {
+    let (t, _keep) = certified_harness_world();
+    assert_eq!(hand_land(&t, &["--round", "wait"]), 0, "{}", t.err());
+    assert_eq!(build_calls(&t).len(), 1);
+    let tree = synced_tree(&t);
+    assert!(build_calls(&t)[0].contains(&tree.display().to_string()), "{tree:?}");
+    tree_at(&t, &tree, TIP);
+}
