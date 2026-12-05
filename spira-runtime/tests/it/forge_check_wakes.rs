@@ -131,10 +131,9 @@ fn a_delivery_for_another_repository_wakes_neither_task() {
 
 /// Every task row that re-arms on a period, with that period in ms (one entry per row). The
 /// instants a day may visit are at most one per period of each, plus the hourly sweeps.
-const PERIODS_MS: [(&str, u64); 15] = [
+const PERIODS_MS: [(&str, u64); 14] = [
     ("reconciler-flow", 5_000),
     ("pr-notify", 5_000),
-    ("reconciler", 7_000),
     ("heartbeat", 7_000),
     ("watch.off_box", 15_000),
     ("watch.unit_usage", 60_000),

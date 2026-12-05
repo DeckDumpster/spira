@@ -44,6 +44,13 @@ pub struct HysteresisState {
     remedy_desc: Option<String>,
 }
 
+impl HysteresisState {
+    /// When the current not-satisfied streak began.
+    pub fn since(&self) -> Option<u64> {
+        self.since
+    }
+}
+
 /// One invariant's outcome for this pass: what the time series records (`status`, always
 /// the raw reading — never smoothed) and what the remedy ladder does with it.
 #[derive(Clone, Debug, PartialEq, Eq)]

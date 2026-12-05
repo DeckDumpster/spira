@@ -262,6 +262,17 @@ fn publish_ref(reg: &spira_config::repos::Registry, name: &str) -> Option<String
     spira_config::repos::publish_forge(reg, name, &std::collections::BTreeMap::new()).map(|(remote, branch)| format!("{remote}/{branch}"))
 }
 
+/// The refs its groups read (the land refs and the `spira/` branches), and the suspension declarations.
+fn reconciler_files(s: &Settings) -> Vec<std::path::PathBuf> {
+    let mut files = land_ref_files(s);
+    for path in spira_branch_files(s).into_iter().chain(s.reconciler.values.get("SPIRA_CTRL").map(std::path::PathBuf::from)) {
+        if !files.contains(&path) {
+            files.push(path);
+        }
+    }
+    files
+}
+
 /// Every directory under `root`, `root` first, outside any `.git`; empty when `root` is not a directory.
 fn dirs_under(root: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut out = vec![];
@@ -386,8 +397,7 @@ pub static CORE: &[Task] = &[
     Task { name: readiness_dependents::NAME, reads: Reads::Looks { wakes: &["lifecycle/"], looks: &["planning/", "readiness/"] }, plane: runtime::Plane::Work, signal: &[], boot: readiness_dependents::ReadinessDependents::boot, cadence_ms: |s| s.readiness_dependents.interval_ms, files: |_| vec![], units: |_| vec![], forge: &[], period: None, effects: &[readiness_dependents::LOOK, readiness_dependents::RUN], runners: &[(readiness_dependents::LOOK, |e, _, s| e.world.readiness_look(&s.input)), (readiness_dependents::RUN, |e, _, s| e.world.readiness_dependents(&s.input))], keys: &[&["SPIRA_RUNTIME_READINESS_DEPENDENTS_SECS"]], build: |s| s.readiness_dependents.clone().registration() },
     // Period: the hunk session list is an HTTP answer from the daemon, with no event of its own.
     Task { name: view::NAME, reads: Reads::None, plane: runtime::Plane::Work, signal: &[], boot: view::View::boot, cadence_ms: |s| s.view.interval_ms, files: view_files, units: |_| vec![], forge: &[], period: None, effects: &[view::OBSERVE, view::FLIP, view::FORGET], runners: &[(view::OBSERVE, |e, _, s| e.world.view_snapshot(&s.input)), (view::FLIP, |e, _, s| e.world.view_flip(&s.input)), (view::FORGET, |e, _, s| e.world.view_forget(&s.input))], keys: &[&["SPIRA_RUNTIME_VIEW_SECS", "SPIRA_VIEW"]], build: |s| s.view.clone().registration() },
-    // Period: its invariants read systemd unit state, disk and images, which no event announces.
-    Task { name: reconciler::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "readiness/", "batches/", "planning/", "gates/", "deliveries/"], looks: &["locks/lifecycle/", "history/"] }, plane: runtime::Plane::Work, signal: &[], boot: reconciler::Reconciler::boot, cadence_ms: |s| s.reconciler.interval_ms, files: |_| vec![], units: |_| vec![], forge: &[runtime::ForgeKind::JobQueued, runtime::ForgeKind::JobLeftQueue], period: Some(Period::new(Duty::Poll, "the git and unit state it audits has no event source", |s| s.reconciler.interval_ms)), effects: &[reconciler::OBSERVE, reconciler::RECORD, reconciler::REMEDY, reconciler::MAIL], runners: &[(reconciler::OBSERVE, |e, _, s| e.reconcile_observe(&s.input)), (reconciler::RECORD, |e, _, s| e.reconcile_record(&s.input)), (reconciler::REMEDY, |e, k, s| e.reconcile_remedy(k, &s.input)), (reconciler::MAIL, |e, k, s| e.reconcile_mail(k, &s.input))], keys: &[&["SPIRA_RUNTIME_RECONCILER_SECS", "SPIRA_RUNES", "SPIRA_STRANDED_RUNNER_MIN_AGE", "SPIRA_LC_PASSWORD_FILE"], ::reconciler::Config::KEYS], build: |s| s.reconciler.clone().registration() },
+    Task { name: reconciler::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "readiness/", "batches/", "planning/", "gates/", "deliveries/"], looks: &["locks/lifecycle/", "history/"] }, plane: runtime::Plane::Work, signal: &[], boot: reconciler::Reconciler::boot, cadence_ms: |s| s.reconciler.interval_ms, files: reconciler_files, units: |_| vec!["*".to_string()], forge: &[runtime::ForgeKind::JobQueued, runtime::ForgeKind::JobLeftQueue], period: None, effects: &[reconciler::OBSERVE, reconciler::RECORD, reconciler::REMEDY, reconciler::MAIL], runners: &[(reconciler::OBSERVE, |e, _, s| e.reconcile_observe(&s.input)), (reconciler::RECORD, |e, _, s| e.reconcile_record(&s.input)), (reconciler::REMEDY, |e, k, s| e.reconcile_remedy(k, &s.input)), (reconciler::MAIL, |e, k, s| e.reconcile_mail(k, &s.input))], keys: &[&["SPIRA_RUNTIME_RECONCILER_SECS", "SPIRA_RUNES", "SPIRA_STRANDED_RUNNER_MIN_AGE", "SPIRA_LC_PASSWORD_FILE"], ::reconciler::Config::KEYS], build: |s| s.reconciler.clone().registration() },
     // Period: each pass appends the backlog sample its baseline is built from.
     Task { name: reconciler_flow::NAME, reads: Reads::Looks { wakes: &["lifecycle/", "planning/"], looks: &["readiness/", "locks/lifecycle/"] }, plane: runtime::Plane::Work, signal: &[], boot: reconciler_flow::ReconcilerFlow::boot, cadence_ms: |s| s.reconciler_flow.interval_ms, files: |s| vec![s.world.run_dir.join("tsd/.bead-stage-checkpoint-lifecycle.json")], units: |_| vec![], forge: &[], period: Some(Period::new(Duty::Poll, "the flow it measures has no event source", |s| s.reconciler_flow.interval_ms)), effects: &[reconciler_flow::OBSERVE, reconciler_flow::STATUS, reconciler_flow::MAIL], runners: &[(reconciler_flow::OBSERVE, |e, _, s| e.world.flow_snapshot(&s.input)), (reconciler_flow::STATUS, |e, _, s| e.world.flow_status(&s.input)), (reconciler_flow::MAIL, |e, _, s| e.concierge_note(&s.input))], keys: &[&["SPIRA_RUNTIME_RECONCILER_FLOW_SECS", "SPIRA_FLOW_WINDOW_HOURS", "SPIRA_FLOW_BASELINE_HOURS", "SPIRA_FLOW_GRACE_SECS", "SPIRA_FLOW_UNOBSERVABLE_GRACE_SECS", "SPIRA_FLOW_REWORK_WINDOW_HOURS", "SPIRA_FLOW_SENTINEL_PERIOD_SECS", "SPIRA_RECONCILER_SHADOW_KINDS"]], build: |s| s.reconciler_flow.clone().registration() },
 ];
@@ -1170,10 +1180,10 @@ mod tests {
             }
             let reg = registry().unwrap();
             let land = spira_config::git_refs::ref_watch_paths(root, &spira_config::repos::landref(&reg, "planted").unwrap())[0].join("tip");
-            for name in [a::queue_step::NAME, a::batcher_local::NAME, a::batcher_forge::NAME, a::landing::NAME, c::hel_sweep::NAME, d::watch_tower::NAME, d::watch_runtime::NAME] {
+            for name in [a::queue_step::NAME, a::batcher_local::NAME, a::batcher_forge::NAME, a::landing::NAME, c::hel_sweep::NAME, d::watch_tower::NAME, d::watch_runtime::NAME, reconciler::NAME] {
                 table.push((name, land.clone()));
             }
-            for name in [a::batcher_local::NAME, a::landing::NAME, c::hel_sweep::NAME] {
+            for name in [a::batcher_local::NAME, a::landing::NAME, c::hel_sweep::NAME, reconciler::NAME] {
                 table.push((name, common.join("refs/heads/spira/sp-x")));
             }
             table.push((d::watch_skew::NAME, common.join("refs/tags/spira-release-x")));

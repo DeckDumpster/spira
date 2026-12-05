@@ -1,5 +1,5 @@
-//! The structural pass that was `reconciler --pass` on a timer. Each tick asks the world for one
-//! observation (the invariants' checks, the suspensions due a reminder, the hold sweep);
+//! The structural pass that was `reconciler --pass` on a timer. Each run, woken by a change in what
+//! the invariants read or by a deadline the last pass armed, asks the world for one observation (the invariants' checks, the suspensions due a reminder, the hold sweep);
 //! `reconciler::decide` steps every check through the shared hysteresis and says what to do;
 //! remedies, mail and telemetry leave as effects. What the pass remembers is journaled only when
 //! it changes, so a tick that finds everything satisfied writes nothing.
@@ -128,6 +128,7 @@ impl Reconciler {
         if let Some(asked) = super::answered_spec(view, ev).and_then(|s| serde_json::from_str::<ObserveIn>(&s.input).ok()) {
             book.stranded.retain(|key, due| !(asked.stranded.contains(slug_of(key)) && *due <= asked.at));
         }
+        let (obs_clock, obs_due) = (obs.now_secs, obs.due_secs);
         let rules = Rules { now_secs: obs.now_secs, ..self.rules.clone() };
         let before: Vec<String> = book.state.keys().cloned().collect();
         prune(&mut book.state, &obs.groups);
@@ -166,6 +167,7 @@ impl Reconciler {
         if book != carried {
             cmds.push(Self::state(&book));
         }
+        cmds.extend(self.next_look(ev.at, &obs_clock, obs_due, &book));
         ctx.event().set("reconciler.acted", (remedies.len() + mails.len()) as u64);
         if !record.events.is_empty() || !record.log.is_empty() {
             let journaled = Record { status: vec![], ..record.clone() };
@@ -179,6 +181,14 @@ impl Reconciler {
         cmds.extend(remedies.iter().map(|r| Command::Effect(spec(REMEDY, format!("{NAME}:remedy:{}", r.key), r, REMEDY_DEADLINE_MS))));
         cmds.extend(mails.iter().map(|m| Command::Effect(spec(MAIL, format!("{NAME}:mail:{}:{:016x}", ev.at, runtime::event::fnv1a(&m.what)), m, EFFECT_DEADLINE_MS))));
         cmds
+    }
+
+    /// The deadline of the first thing only time will change: a gap's grace ending, the next pass that verifies a pending remedy, and what the observers armed.
+    fn next_look(&self, at: u64, now_secs: &u64, observed: Option<u64>, book: &Book) -> Option<Command> {
+        let grace_ends = book.state.values().filter_map(|s| s.since()).map(|since| since + self.rules.grace_secs);
+        let verifies = (!book.pending.is_empty()).then(|| now_secs + self.interval_ms.div_ceil(1000));
+        let due = grace_ends.chain(verifies).chain(observed).filter(|due| due > now_secs).min()?;
+        Some(Command::Due { at: at + (due - now_secs) * 1000 })
     }
 
     /// A job's delivery is passed to the task's own stream, where the deadline it arms or disarms is carried.
@@ -222,7 +232,10 @@ impl Reconciler {
         if let Some(marker) = &job.remind {
             book.reminded.remove(marker);
         }
-        if book == carried { vec![] } else { vec![Self::state(&book)] }
+        if book == carried {
+            return vec![];
+        }
+        vec![Self::state(&book), Command::Due { at: ev.at + self.interval_ms }]
     }
 }
 
@@ -246,10 +259,7 @@ impl Handler for Reconciler {
             let book = Self::book(view, &ev.stream);
             let stranded = book.stranded.iter().filter(|(_, due)| **due <= ev.at).map(|(key, _)| slug_of(key).to_string()).collect();
             let input = ObserveIn { at: ev.at, reminded: book.reminded.clone(), values: self.values.clone(), starting, stranded };
-            let mut cmds = vec![
-                Command::Probe(spec(OBSERVE, OBSERVE.into(), &input, OBSERVE_DEADLINE_MS)),
-                Command::Timer { at: ev.at + self.interval_ms, kind: EventKind::new(TICK, "") },
-            ];
+            let mut cmds = vec![Command::Probe(spec(OBSERVE, OBSERVE.into(), &input, OBSERVE_DEADLINE_MS))];
             cmds.extend(book.stranded.values().filter(|due| **due > ev.at).min().map(|at| Command::Due { at: *at }));
             return cmds;
         }
