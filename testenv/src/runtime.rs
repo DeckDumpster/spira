@@ -160,6 +160,23 @@ pub struct Overlay {
 }
 
 pub const PIDS_LIMIT_FLAG: &str = "--pids-limit";
+pub const TIMEOUT_FLAG: &str = "--timeout";
+/// How long past its own cut the client gets before the container's end falls, so a live
+/// `testenv` always cuts first (SIGTERM, then SIGKILL 10 s on) and reports the deadline.
+pub const CONTAINER_END_GRACE: Duration = Duration::from_secs(15);
+
+impl RunRequest {
+    /// Seconds from `now` until the container ends itself: the sooner of the timeout and the
+    /// deadline, plus [`CONTAINER_END_GRACE`]. conmon enforces it with no `testenv` alive.
+    pub fn container_end(&self, now: Instant) -> Option<Duration> {
+        let to_deadline = self.deadline.map(|d| d.saturating_duration_since(now));
+        let cut = match (self.timeout, to_deadline) {
+            (Some(t), Some(d)) => t.min(d),
+            (t, d) => t.or(d)?,
+        };
+        Some(cut + CONTAINER_END_GRACE)
+    }
+}
 
 pub fn podman_run_args(req: &RunRequest) -> Vec<String> {
     let mut a: Vec<String> = ["run", "--rm", "--name", &req.name, "-v"]
@@ -182,6 +199,10 @@ pub fn podman_run_args(req: &RunRequest) -> Vec<String> {
     if let Some(n) = req.pids_limit {
         a.push(PIDS_LIMIT_FLAG.into());
         a.push(n.to_string());
+    }
+    if let Some(end) = req.container_end(Instant::now()) {
+        a.push(TIMEOUT_FLAG.into());
+        a.push(end.as_secs().max(1).to_string());
     }
     a.push("-w".into());
     a.push(req.workdir.clone());
