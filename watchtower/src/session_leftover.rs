@@ -44,6 +44,8 @@ pub trait Beads {
     fn sessions(&self, ids: &[String]) -> Result<BTreeMap<String, String>, String>;
     /// Whether the bead has a live holder. `Err` when that cannot be told.
     fn held(&self, bead: &str) -> Result<bool, String>;
+    /// Whether a live gate run or a live round of the bead owns what it started. `Err` when that cannot be told.
+    fn run_live(&self, bead: &str) -> Result<bool, String>;
 }
 
 pub struct Cfg {
@@ -115,6 +117,9 @@ fn leftovers<'a>(objects: &'a [Object], beads: &dyn Beads) -> Result<Vec<Leftove
                 held.insert((*b).clone(), beads.held(b).map_err(|e| format!("holder of {b}: {e}"))?);
             }
             any_held |= held[*b];
+            if !any_held {
+                any_held = beads.run_live(b).map_err(|e| format!("gate or round of {b}: {e}"))?;
+            }
         }
         if let (false, Some(b)) = (any_held, with_session.first()) {
             out.push(Leftover { object, bead: (*b).clone(), session: sessions[*b].clone() });
@@ -126,7 +131,7 @@ fn leftovers<'a>(objects: &'a [Object], beads: &dyn Beads) -> Result<Vec<Leftove
 
 fn finding(db: &str, home_repo: &str, l: &Leftover) -> Finding {
     let body = format!(
-        "The {kind} `{name}` names {bead}, whose session {session} has ended and which has no live holder. A session's podman containers and volumes and its `systemctl --user` units live outside its control group, so ending the session did not end them.\n\nInspect it with `{inspect}`; nothing has been removed or stopped.\n",
+        "The {kind} `{name}` names {bead}, whose session {session} has ended and which has no live holder, gate run or round. A session's podman containers and volumes and its `systemctl --user` units live outside its control group, so ending the session did not end them.\n\nInspect it with `{inspect}`; nothing has been removed or stopped.\n",
         kind = l.object.kind.word(),
         name = l.object.name,
         bead = l.bead,
@@ -296,6 +301,24 @@ impl Host for RealHost {
     }
 }
 
+/// The beads whose gate tree is locked now: a gate holds `<run>/worktree/.gate.<repo>.<tree key>.lock` for its whole trial.
+fn gating(run: &Path) -> Result<BTreeSet<String>, String> {
+    let dir = run.join("worktree");
+    let files = match std::fs::read_dir(&dir) {
+        Ok(files) => files,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        Err(e) => return Err(format!("{}: {e}", dir.display())),
+    };
+    let locks: Vec<std::path::PathBuf> = files.flatten().map(|f| f.path()).filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(".gate.") && n.ends_with(".lock"))).collect();
+    Ok(crate::lock_holders::holders(&locks).iter().filter(|h| !h.suspect()).flat_map(|h| beads_named(&h.lock.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())).collect())
+}
+
+/// Whether `batches-of` answers any unfinished round naming the bead.
+pub fn rounds_named(answer: &str) -> Result<bool, String> {
+    let rows: Vec<serde_json::Value> = serde_json::from_str(answer.trim()).map_err(|e| format!("batches-of: {e}"))?;
+    Ok(!rows.is_empty())
+}
+
 /// The lifecycle machine's answers: session facts and the holder witnesses `hel` reaps by.
 pub struct RealBeads {
     pub lc: spira_store::lc_call::LcClient,
@@ -327,6 +350,13 @@ impl Beads for RealBeads {
             None => Ok(witness.is_some()),
         }
     }
+
+    fn run_live(&self, bead: &str) -> Result<bool, String> {
+        if gating(&self.run)?.contains(bead) {
+            return Ok(true);
+        }
+        rounds_named(&self.lc.answer(&["batches-of", bead]).map_err(|e| e.to_string())?)
+    }
 }
 
 #[cfg(test)]
@@ -355,9 +385,12 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
     struct World {
         held: bool,
         blind: bool,
+        run_live: bool,
+        run_blind: bool,
     }
 
     impl Beads for World {
@@ -369,6 +402,12 @@ mod tests {
                 return Err("the lifecycle machine did not answer".into());
             }
             Ok(self.held)
+        }
+        fn run_live(&self, _: &str) -> Result<bool, String> {
+            if self.run_blind {
+                return Err("the gate lock directory did not answer".into());
+            }
+            Ok(self.run_live)
         }
     }
 
@@ -386,7 +425,7 @@ mod tests {
 
     fn pass(dir: &testkit::TempDir, host: &Listings, held: bool, cap: usize) -> String {
         recorder::start();
-        check(0, dir.path(), "db", "spira", &Cfg { cap }, host, &World { held, blind: false })
+        check(0, dir.path(), "db", "spira", &Cfg { cap }, host, &World { held, ..Default::default() })
     }
 
     #[test_id(tfpe9xh)]
@@ -410,6 +449,67 @@ mod tests {
         pass(&dir, &leftover_world(), true, 20);
         assert_eq!(recorder::raised_text(), "");
         assert_eq!(recorder::calls(), [recorder::Call::Cleared("incident:session-leftover-unit-viz.service".into())]);
+    }
+
+    fn grafana_world() -> Listings {
+        Listings { containers: Ok(vec![obj(Kind::Container, "spira-grafana-load-1", &format!("{RUN}/worktree/.gate.spira.spira-sp-aaaaaa/out:/out"))]), volumes: vec![], units: vec![] }
+    }
+
+    fn pass_with(dir: &testkit::TempDir, host: &Listings, world: &World) -> String {
+        recorder::start();
+        check(0, dir.path(), "db", "spira", &Cfg { cap: 20 }, host, world)
+    }
+
+    #[test_id(t041hls)]
+    #[test]
+    fn a_container_of_a_live_gate_run_or_round_raises_nothing_and_raises_once_it_has_ended() {
+        let dir = testkit::TempDir::new("wt-leftover-run");
+        pass_with(&dir, &grafana_world(), &World { run_live: true, ..Default::default() });
+        assert_eq!(recorder::raised_text(), "");
+        pass_with(&dir, &grafana_world(), &World::default());
+        assert_eq!(recorder::raised_text().matches("SESSION LEFTOVER").count(), 1);
+    }
+
+    #[test_id(tlz3cub)]
+    #[test]
+    fn a_live_run_clears_an_alarm_raised_before() {
+        let dir = testkit::TempDir::new("wt-leftover-run-clear");
+        std::fs::write(dir.join("incident-alarms.tsv"), "incident:session-leftover-container-spira-grafana-load-1\t1\t1\ta\n").unwrap();
+        pass_with(&dir, &grafana_world(), &World { run_live: true, ..Default::default() });
+        assert_eq!(recorder::calls(), [recorder::Call::Cleared("incident:session-leftover-container-spira-grafana-load-1".into())]);
+    }
+
+    #[test_id(txytkib)]
+    #[test]
+    fn a_run_that_cannot_be_read_is_unobservable_and_raises_and_clears_nothing() {
+        let dir = testkit::TempDir::new("wt-leftover-run-blind");
+        std::fs::write(dir.join("incident-alarms.tsv"), "incident:session-leftover-container-spira-grafana-load-1\t1\t1\ta\n").unwrap();
+        let line = pass_with(&dir, &grafana_world(), &World { run_blind: true, ..Default::default() });
+        assert!(line.contains("unobservable") && line.contains("did not answer"), "{line}");
+        assert_eq!(recorder::calls(), []);
+    }
+
+    #[test_id(t4kbbrr)]
+    #[test]
+    fn a_locked_gate_tree_names_its_bead_and_an_unlocked_one_does_not() {
+        use std::os::unix::io::AsRawFd;
+        let dir = testkit::TempDir::new("wt-leftover-gating");
+        let wt = dir.join("worktree");
+        std::fs::create_dir_all(&wt).unwrap();
+        let (held, free) = (wt.join(".gate.spira.spira-sp-aaaaaa.lock"), wt.join(".gate.spira.spira-sp-bbbbbb.lock"));
+        let f = std::fs::File::create(&held).unwrap();
+        std::fs::write(&free, "").unwrap();
+        std::fs::write(wt.join(".gate.spira.spira-sp-aaaaaa.lock.holder"), format!("{}\n", std::process::id())).unwrap();
+        assert_eq!(unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
+        assert_eq!(gating(dir.path()).unwrap().into_iter().collect::<Vec<_>>(), ["sp-aaaaaa"]);
+    }
+
+    #[test_id(tufek4j)]
+    #[test]
+    fn batches_of_answers_name_a_live_round_only_when_they_list_one() {
+        assert_eq!(rounds_named(r#"[{"batch_id":"b1","state":"OPEN","version":"3"}]"#), Ok(true));
+        assert_eq!(rounds_named("[]"), Ok(false));
+        assert!(rounds_named("not json").is_err());
     }
 
     #[test_id(t8j1f2m)]
@@ -451,7 +551,7 @@ mod tests {
         let dir = testkit::TempDir::new("wt-leftover-nolc");
         std::fs::write(dir.join("incident-alarms.tsv"), "incident:session-leftover-unit-viz.service\t1\t1\ta\n").unwrap();
         recorder::start();
-        let line = check(0, dir.path(), "db", "spira", &Cfg { cap: 20 }, &leftover_world(), &World { held: false, blind: true });
+        let line = check(0, dir.path(), "db", "spira", &Cfg { cap: 20 }, &leftover_world(), &World { blind: true, ..Default::default() });
         assert!(line.contains("unobservable") && line.contains("did not answer"), "{line}");
         assert_eq!(recorder::calls(), []);
     }
@@ -475,6 +575,9 @@ mod tests {
                 Ok(ids.iter().map(|i| (i.clone(), format!("uuid-{i}"))).collect())
             }
             fn held(&self, _: &str) -> Result<bool, String> {
+                Ok(false)
+            }
+            fn run_live(&self, _: &str) -> Result<bool, String> {
                 Ok(false)
             }
         }
