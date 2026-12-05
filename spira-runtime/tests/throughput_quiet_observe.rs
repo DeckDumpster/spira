@@ -25,8 +25,12 @@ impl Transport for Store {
         match argv[0].as_str() {
             "rc" => ok(json!({ "ok": { "items": [], "list_rev": 5 } }).to_string()),
             "watch" => {
-                // clock-safe: the double's long-poll, ending after a pause
-                std::thread::sleep(Duration::from_millis(5));
+                let held = argv.windows(2).any(|w| w[0] == "--wait-ms" && w[1] != "0");
+                if held {
+                    loop {
+                        std::thread::park();
+                    }
+                }
                 ok(json!({ "progress_rev": 5 }).to_string())
             }
             "show-batch" => ok(json!({ "state": "OPEN" }).to_string()),

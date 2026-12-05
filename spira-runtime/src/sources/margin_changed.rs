@@ -2,7 +2,9 @@
 //! each answer with changes one memory-only event, a failing reader retried on a capped backoff.
 
 use std::net::{SocketAddr, ToSocketAddrs};
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -65,6 +67,9 @@ pub fn record_done(run_dir: &Path, seq: u64, batch: &[u64], through: u64) -> Res
     Ok(())
 }
 
+/// How the source waits out a backoff; a test hands it one that records the span and returns.
+pub type Pause = Arc<dyn Fn(Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+
 pub struct MarginChanged {
     /// `None`: the reader is not configured, and the source parks.
     pub client: Option<HttpMargin>,
@@ -72,6 +77,8 @@ pub struct MarginChanged {
     pub hold_secs: u64,
     pub backoff_first: Duration,
     pub backoff_cap: Duration,
+    /// `None` waits on the runtime's clock.
+    pub pause: Option<Pause>,
 }
 
 fn wall_ms() -> u64 {
@@ -85,7 +92,7 @@ impl MarginChanged {
             "" => None,
             _ => Some(HttpMargin::configured(cfg)?),
         };
-        Ok(MarginChanged { client, run_dir, hold_secs: HOLD_SECS, backoff_first: BACKOFF_FIRST, backoff_cap: BACKOFF_CAP })
+        Ok(MarginChanged { client, run_dir, hold_secs: HOLD_SECS, backoff_first: BACKOFF_FIRST, backoff_cap: BACKOFF_CAP, pause: None })
     }
 }
 
@@ -251,9 +258,13 @@ impl MarginChanged {
                         Some(last) => (last * 2).min(self.backoff_cap),
                     };
                     failing = Some(wait);
+                    let waited: Pin<Box<dyn Future<Output = ()> + Send>> = match &self.pause {
+                        Some(pause) => pause(wait),
+                        None => Box::pin(tokio::time::sleep(wait)), // clock-safe: the retry wait on the source's own task
+                    };
                     tokio::select! {
                         _ = tx.closed() => return,
-                        () = tokio::time::sleep(wait) => {} // clock-safe: the retry wait on the source's own task
+                        () = waited => {}
                     }
                 }
             }
@@ -266,7 +277,6 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
-    use std::time::Instant;
 
     use super::*;
     use runtime::sources::Sources;
@@ -274,7 +284,8 @@ mod tests {
     const FIRST: Duration = Duration::from_millis(120);
     const CAP: Duration = Duration::from_millis(240);
 
-    type Seen = Arc<Mutex<Vec<(Instant, String)>>>;
+    type Seen = Arc<Mutex<Vec<String>>>;
+    type Waits = Arc<Mutex<Vec<Duration>>>;
 
     /// Answers each request with the next scripted `(status, body)`, then stops accepting; returns the base URL and what it saw.
     fn serve(script: Vec<(u16, &'static str)>) -> (String, Seen) {
@@ -288,19 +299,30 @@ mod tests {
                 let mut buf = [0u8; 4096];
                 let n = s.read(&mut buf).unwrap();
                 let line = String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or_default().to_string();
-                log.lock().unwrap().push((Instant::now(), line));
+                log.lock().unwrap().push(line);
                 write!(s, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             }
-            std::thread::sleep(Duration::from_secs(30)); // clock-safe: keeps the listener bound while the test reads
+            loop {
+                std::thread::park();
+            }
         });
         (base, seen)
+    }
+
+    fn recording() -> (Pause, Waits) {
+        let waits = Waits::default();
+        let log = waits.clone();
+        (Arc::new(move |wait| {
+            log.lock().unwrap().push(wait);
+            Box::pin(std::future::ready(()))
+        }), waits)
     }
 
     fn source(base: &str, dir: &testkit::TempDir) -> Box<MarginChanged> {
         let token = dir.path().join("token");
         std::fs::write(&token, "tok").unwrap();
-        let client = HttpMargin { base: base.into(), token_file: token.to_str().unwrap().into(), timeout: Duration::from_millis(400) };
-        Box::new(MarginChanged { client: Some(client), run_dir: dir.path().into(), hold_secs: 0, backoff_first: FIRST, backoff_cap: CAP })
+        let client = HttpMargin { base: base.into(), token_file: token.to_str().unwrap().into(), timeout: Duration::from_secs(60) };
+        Box::new(MarginChanged { client: Some(client), run_dir: dir.path().into(), hold_secs: 0, backoff_first: FIRST, backoff_cap: CAP, pause: Some(recording().0) })
     }
 
     fn start(s: Box<MarginChanged>) -> mpsc::Receiver<Submit> {
@@ -322,7 +344,7 @@ mod tests {
         let (a, b) = (rx.recv().await.unwrap(), rx.recv().await.unwrap());
         assert_eq!((a.stream.as_str(), a.kind.tag.as_str(), b.kind.tag.as_str()), (MARGIN_STREAM, MARGIN_CHANGED, MARGIN_CHANGED));
         assert!(a.kind.body.contains(r#""through":9"#) && b.kind.body.contains(r#""through":12"#), "{} / {}", a.kind.body, b.kind.body);
-        let asked: Vec<String> = seen.lock().unwrap().iter().map(|(_, l)| l.clone()).collect();
+        let asked: Vec<String> = seen.lock().unwrap().iter().cloned().collect();
         assert!(asked[0].contains("after=7"), "{asked:?}");
         assert!(asked[1].contains("after=9"), "{asked:?}");
     }
@@ -332,15 +354,29 @@ mod tests {
     async fn a_reader_that_refuses_is_said_once_and_asked_again_no_sooner_than_the_backoff() {
         let dir = testkit::TempDir::new("margin-source-down");
         let (base, seen) = serve(vec![(500, "no"), (500, "no"), (500, "no"), (200, r#"{"last_seq":4,"changes":[]}"#)]);
-        let mut rx = start(source(&base, &dir));
+        let (waits, begun, release) = (Waits::default(), Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Semaphore::new(0)));
+        let mut s = source(&base, &dir);
+        s.pause = Some({
+            let (waits, begun, release) = (waits.clone(), begun.clone(), release.clone());
+            Arc::new(move |wait| {
+                waits.lock().unwrap().push(wait);
+                begun.notify_one();
+                let release = release.clone();
+                Box::pin(async move { release.acquire().await.unwrap().forget() })
+            })
+        });
+        let mut rx = start(s);
         let down = rx.recv().await.unwrap();
+        for asked in 1..=3 {
+            begun.notified().await;
+            assert_eq!(seen.lock().unwrap().len(), asked, "no request goes out while the backoff is held");
+            release.add_permits(1);
+        }
         let back = rx.recv().await.unwrap();
         assert_eq!((down.kind.tag.as_str(), back.kind.tag.as_str()), (MARGIN_UNREACHABLE, MARGIN_CHANGED), "three refusals are one unreachable, and the first good answer is said so the task can reset");
         let u: Unreachable = serde_json::from_str(&down.kind.body).unwrap();
         assert!(u.error.contains("HTTP 500") && u.since_ms > 0, "{u:?}");
-        let times: Vec<Instant> = seen.lock().unwrap().iter().map(|(t, _)| *t).collect();
-        let gaps: Vec<Duration> = times.windows(2).map(|w| w[1] - w[0]).collect();
-        assert!(gaps[0] >= FIRST && gaps[1] >= CAP && gaps[2] >= CAP, "{gaps:?}");
+        assert_eq!(*waits.lock().unwrap(), [FIRST, CAP, CAP], "each re-ask waits the backoff, doubling to its cap");
     }
 
     #[test_id(tvo7x8m)]
@@ -372,7 +408,7 @@ mod tests {
         assert_eq!(rx.recv().await.unwrap().kind.tag.as_str(), MARGIN_UNREACHABLE);
         assert_eq!(rx.recv().await.unwrap().kind.tag.as_str(), MARGIN_CHANGED);
         assert_eq!(rx.recv().await.unwrap().kind.tag.as_str(), MARGIN_CHANGED);
-        let asked: Vec<String> = seen.lock().unwrap().iter().map(|(_, l)| l.clone()).collect();
+        let asked: Vec<String> = seen.lock().unwrap().iter().cloned().collect();
         assert!(asked[0].contains("wait=0") && asked[1].contains("wait=7") && asked[2].contains("wait=0") && asked[3].contains("wait=7"), "{asked:?}");
     }
 
@@ -387,7 +423,7 @@ mod tests {
         let (down, back) = (rx.recv().await.unwrap(), rx.recv().await.unwrap());
         assert_eq!((down.kind.tag.as_str(), back.kind.tag.as_str()), (MARGIN_UNREACHABLE, MARGIN_CHANGED));
         assert!(back.kind.body.contains(r#""through":3"#), "{}", back.kind.body);
-        let asked: Vec<String> = seen.lock().unwrap().iter().map(|(_, l)| l.clone()).collect();
+        let asked: Vec<String> = seen.lock().unwrap().iter().cloned().collect();
         assert!(asked.iter().all(|l| l.contains("after=0")), "{asked:?}");
     }
 
@@ -481,7 +517,7 @@ mod tests {
         let token = dir.path().join("token");
         std::fs::write(&token, "s3cret-bearer").unwrap();
         let client = HttpMargin { base, token_file: token.to_str().unwrap().into(), timeout: Duration::from_secs(5) };
-        let mut rx = start(Box::new(MarginChanged { client: Some(client), run_dir: dir.path().into(), hold_secs: 0, backoff_first: FIRST, backoff_cap: CAP }));
+        let mut rx = start(Box::new(MarginChanged { client: Some(client), run_dir: dir.path().into(), hold_secs: 0, backoff_first: FIRST, backoff_cap: CAP, pause: Some(Arc::new(|_| Box::pin(std::future::pending()))) }));
         let down = rx.recv().await.unwrap();
         assert_eq!(down.kind.tag.as_str(), MARGIN_UNREACHABLE);
         let u: Unreachable = serde_json::from_str(&down.kind.body).unwrap();
