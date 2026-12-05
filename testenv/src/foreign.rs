@@ -726,6 +726,7 @@ impl TierRun<'_> {
             output: self.log_path(name),
             cpus: Some(share.to_string()),
             pids_limit: Some(self.pids_limit),
+            ends_itself: true,
         };
         running.log(&req.output);
         running.step("container");
@@ -1050,7 +1051,11 @@ mod tests {
         w.run(start + Duration::from_secs(60), &log).run("a");
         let req = w.rt.once_calls.lock().unwrap()[0].clone();
         let end = req.container_end(start).unwrap();
-        assert!(end >= Duration::from_secs(60) + HELD + crate::runtime::CONTAINER_END_GRACE, "{end:?}"); // clock-safe: a lower bound set by the sleep inside the wait; load only adds to it
+        let (floor, ceiling) = (Duration::from_secs(60) + HELD, Duration::from_secs(60) + start.elapsed());
+        assert!(end >= floor + crate::runtime::CONTAINER_END_GRACE, "{end:?}"); // clock-safe: a lower bound set by the sleep inside the wait; load only adds to it
+        assert!(end <= ceiling + crate::runtime::CONTAINER_END_GRACE, "the wait counted twice: {end:?}"); // clock-safe: the wait cannot outlast the time elapsed
+        let args = crate::runtime::podman_run_args(&req);
+        assert!(args.iter().any(|a| a == crate::runtime::TIMEOUT_FLAG), "{args:?}");
     }
 
     #[test_id(td4h7sj)]

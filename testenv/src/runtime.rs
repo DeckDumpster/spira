@@ -149,6 +149,9 @@ pub struct RunRequest {
     pub cpus: Option<String>,
     /// `podman run --pids-limit`: the container's task limit; None leaves podman's default.
     pub pids_limit: Option<u64>,
+    /// Pass `--timeout`: the container ends itself ([`RunRequest::container_end`]) with no
+    /// `testenv` left to cut it.
+    pub ends_itself: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -161,9 +164,10 @@ pub struct Overlay {
 
 pub const PIDS_LIMIT_FLAG: &str = "--pids-limit";
 pub const TIMEOUT_FLAG: &str = "--timeout";
-/// How long past its own cut the client gets before the container's end falls, so a live
-/// `testenv` always cuts first (SIGTERM, then SIGKILL 10 s on) and reports the deadline.
-pub const CONTAINER_END_GRACE: Duration = Duration::from_secs(15);
+/// How long a cut client gets between SIGTERM and SIGKILL.
+const KILL_DELAY: Duration = Duration::from_secs(10);
+/// Past its own cut, so a live `testenv` always cuts first, with room for the kill, and reports the deadline.
+pub const CONTAINER_END_GRACE: Duration = Duration::from_secs(KILL_DELAY.as_secs() + 5);
 
 impl RunRequest {
     /// Seconds from `now` until the container ends itself: the sooner of the timeout and the
@@ -200,7 +204,7 @@ pub fn podman_run_args(req: &RunRequest) -> Vec<String> {
         a.push(PIDS_LIMIT_FLAG.into());
         a.push(n.to_string());
     }
-    if let Some(end) = req.container_end(Instant::now()) {
+    if let Some(end) = req.container_end(Instant::now()).filter(|_| req.ends_itself) {
         a.push(TIMEOUT_FLAG.into());
         a.push(end.as_secs().max(1).to_string());
     }
@@ -318,7 +322,7 @@ fn run_bounded_live(
                     killed = Some((rc, Instant::now()));
                 }
             }
-            Some((_, at)) if at.elapsed() >= Duration::from_secs(10) => {
+            Some((_, at)) if at.elapsed() >= KILL_DELAY => {
                 let _ = child.kill();
             }
             _ => {}
@@ -689,6 +693,7 @@ mod tests {
             output: "o".into(),
             cpus: Some("1.5".into()),
             pids_limit: Some(12345),
+            ends_itself: false,
         };
         assert!(podman_run_args(&req).contains(&"l:c:O,upperdir=u,workdir=k".to_string()));
         let a = podman_run_args(&req);
@@ -696,6 +701,9 @@ mod tests {
         assert_eq!(a[i + 1], "1.5");
         let i = a.iter().position(|x| x == PIDS_LIMIT_FLAG).expect("--pids-limit passed");
         assert_eq!(a[i + 1], "12345");
+        assert!(!podman_run_args(&req).iter().any(|x| x == TIMEOUT_FLAG), "a request that does not end itself passes no end");
+        let timed = RunRequest { ends_itself: true, timeout: Some(Duration::from_secs(30)), ..req.clone() };
+        assert!(podman_run_args(&timed).iter().any(|x| x == TIMEOUT_FLAG));
         let none = RunRequest { pids_limit: None, ..req };
         assert!(!podman_run_args(&none).iter().any(|x| x == PIDS_LIMIT_FLAG));
     }
