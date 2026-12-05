@@ -1,0 +1,98 @@
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: forge-wakes
+    folder: Spira
+    interval: 5m
+    rules:
+      - uid: spira-forge-calls-without-a-cause
+        title: A forge task made GitHub calls in an hour it received no delivery and armed no cause
+        condition: C
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 3600, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: sum by (task) (label_replace(sum_over_time(spira_gh_api_calls{caller=~"intake.gh|batcher.forge|queue.step|landing|hel.sweep|publish"}[1h]), "task", "$1", "caller", "(.*)")) unless on (task) sum by (task) (sum_over_time(spira_runtime_task_runs_total{task=~"intake.gh|batcher.forge|queue.step|landing|hel.sweep|publish",cause!~"period|timer"}[1h]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        labels:
+          spira_page: "true"
+        annotations:
+          summary: '{{ $labels.task }} made {{ printf "%.0f" $values.A.Value }} GitHub calls in an hour in which no delivery woke it and no other cause armed a run (harness cost dashboard)'
+        notification_settings:
+          receiver: spira-page
+          group_by: [task]
+          group_wait: 30s
+          repeat_interval: 1h
+      - uid: spira-forge-issue-delivery-to-act-over-bound
+        title: An issue delivery took over 10 s to reach intake.gh's act
+        condition: C
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 900, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: max(max_over_time(spira_runtime_forge_delivery_to_act_seconds{task="intake.gh",kind="issue"}[15m]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [10] }
+        labels:
+          spira_page: "true"
+        annotations:
+          summary: 'an issue delivery took {{ printf "%.1f" $values.A.Value }}s to reach intake.gh''s act (harness cost dashboard)'
+        notification_settings:
+          receiver: spira-page
+          group_wait: 30s
+          repeat_interval: 1h
+      - uid: spira-forge-check-delivery-to-act-over-bound
+        title: A check delivery took over 10 s to reach queue.step's act
+        condition: C
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        data:
+          - refId: A
+            relativeTimeRange: { from: 900, to: 0 }
+            datasourceUid: spira-vm
+            model:
+              refId: A
+              instant: true
+              expr: max(max_over_time(spira_runtime_forge_delivery_to_act_seconds{task="queue.step",kind="check"}[15m]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [10] }
+        labels:
+          spira_page: "true"
+        annotations:
+          summary: 'a check delivery took {{ printf "%.1f" $values.A.Value }}s to reach queue.step''s act (harness cost dashboard)'
+        notification_settings:
+          receiver: spira-page
+          group_wait: 30s
+          repeat_interval: 1h

@@ -16,6 +16,7 @@ test = false
 [features]
 integration = ["spira-config/integration", "spira-otel/integration", "testkit/integration", "spira-test-id/integration"]
 [dependencies]
+ports = { path = "../ports" }
 spira-config = { path = "../spira-config" }
 spira-otel = { path = "../spira-otel" }
 serde_json = { version = "1", features = ["preserve_order"] }

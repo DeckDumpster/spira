@@ -126,6 +126,9 @@ struct HeldBody {
 /// The wide unit of one run's start: counted by the metrics sink, never written to the log.
 pub const RUN_UNIT: &str = "task.run";
 
+/// The wide unit of a woken task's first act for a forge delivery, with the time since the delivery was journaled: counted by the metrics sink, never written to the log.
+pub const FORGE_ACT_UNIT: &str = "forge.act";
+
 /// The ids of submitted events remembered, so the same id submitted twice dispatches once.
 const SUBMITTED_KEEP: usize = 10_000;
 
@@ -307,6 +310,9 @@ struct Ticking {
     sweep_heard: BTreeSet<String>,
     /// Declared files heard since the task's previous tick: the delivery its next run carries.
     pending_files: BTreeSet<String>,
+    /// When each kind of forge delivery first woke the row since its last tick, and the ones its running tick carries.
+    forge_heard: BTreeMap<ForgeKind, u64>,
+    forge_run: BTreeMap<ForgeKind, u64>,
 }
 
 struct Held {
@@ -558,7 +564,7 @@ impl Engine {
             return Err(RuntimeError::refused(format!("task {} sets a delivery for {c:?}, which it does not declare in its reads or files", r.name)));
         }
         let codecs = regs.iter().filter_map(|r| r.rows.map(|c| (r.name.clone(), c))).collect();
-        let ticking: BTreeMap<String, Ticking> = regs.iter().filter_map(|r| r.wake.clone().map(|wake| (r.name.clone(), Ticking { wake, stream: None, tag: String::new(), body: String::new(), last_tick_at: 0, last_rev: None, signal_at: None, signal_cause: None, due_at: None, sweep_run: None, sweep_from: None, sweep_at_rev: None, held: None, heard: BTreeSet::new(), sweep_heard: BTreeSet::new(), pending_files: BTreeSet::new() }))).collect();
+        let ticking: BTreeMap<String, Ticking> = regs.iter().filter_map(|r| r.wake.clone().map(|wake| (r.name.clone(), Ticking { wake, stream: None, tag: String::new(), body: String::new(), last_tick_at: 0, last_rev: None, signal_at: None, signal_cause: None, due_at: None, sweep_run: None, sweep_from: None, sweep_at_rev: None, held: None, heard: BTreeSet::new(), sweep_heard: BTreeSet::new(), pending_files: BTreeSet::new(), forge_heard: BTreeMap::new(), forge_run: BTreeMap::new() }))).collect();
         let file_index = crate::event::FileIndex::new(ticking.iter().flat_map(|(name, t): (&String, &Ticking)| t.wake.files.iter().map(move |f| (f.clone(), (name.clone(), t.wake.delivery_of_file(f).delay_ms(), t.wake.arrivals.contains(f))))));
         let mut e = Engine {
             journal,
@@ -1163,6 +1169,19 @@ impl Engine {
         self.finish(&wide);
     }
 
+    /// A task's first act in a run that carried forge deliveries says how long each waited since it was journaled.
+    fn note_forge_act(&mut self, task: &str) {
+        let Some(t) = self.ticking.get_mut(task) else { return };
+        let now = self.clock.now_ms();
+        for (kind, at) in std::mem::take(&mut t.forge_run) {
+            let wide = self.unit(FORGE_ACT_UNIT, None);
+            wide.set("task", task);
+            wide.set("forge.kind", kind.as_str());
+            wide.set("forge.delivery_to_act_ms", now.saturating_sub(at));
+            self.finish(&wide);
+        }
+    }
+
     fn set_cause(&mut self, id: &EventId, kind: CauseKind, detail: impl Into<String>) {
         self.causes.insert(id.clone(), RunCause::new(kind, detail));
     }
@@ -1276,6 +1295,7 @@ impl Engine {
                 Command::Effect(spec) if mode == Mode::Act => {
                     match self.request(handler, &ev.stream, id, spec, ev, ev.at)? {
                         Some(req) => {
+                            self.note_forge_act(handler);
                             self.found_work(ev, handler);
                             self.wrote(own, req, false)
                         }
@@ -1519,6 +1539,7 @@ impl Engine {
         let now = self.clock.now_ms();
         for t in self.ticking.values_mut().filter(|t| t.wake.forge.contains(&change.kind)) {
             if let Some(delay) = t.wake.delivery.delay_ms() {
+                t.forge_heard.entry(change.kind).or_insert(ev.at);
                 t.arm(now, delay, RunCause::new(CauseKind::Forge, &change.repository));
             }
         }
@@ -1534,6 +1555,7 @@ impl Engine {
         t.sweep_heard = if wake == Wake::Sweep { std::mem::take(&mut t.heard) } else { BTreeSet::new() };
         t.heard.clear();
         t.sweep_from = t.last_rev;
+        t.forge_run = std::mem::take(&mut t.forge_heard);
         t.sweep_at_rev = self.sweep.as_ref().and_then(|w| w.changes.rev());
         let id = format!("{}/{tag}", stream.0);
         let correlation = CorrelationId(derive_id(format!("wake/{id}/{at}")));
@@ -2978,6 +3000,48 @@ mod tests {
         forge_changed(&mut e, "d3", "acme/widgets", ForgeKind::Check, None);
         e.run_until_idle().unwrap();
         assert_eq!(runs(&e, "pr"), 2, "a kind no row declares wakes nothing");
+    }
+
+    struct Acting(&'static str);
+
+    impl Handler for Acting {
+        fn interests(&self) -> &[EventKindTag] {
+            std::slice::from_ref(&self.0)
+        }
+        fn handle(&self, _: &Ctx, _: &Projection, ev: &Event) -> Vec<Command> {
+            vec![Command::Probe(EffectSpec::probe("look", "", 1_000)), Command::Effect(EffectSpec::keyed("write", format!("w{}", ev.at), "", 1_000))]
+        }
+    }
+
+    fn acts_of(sink: &crate::wide::MemSink) -> Vec<(String, String, i64)> {
+        sink.records().iter().filter(|r| r.get("unit") == Some(&FORGE_ACT_UNIT.into())).map(|r| {
+            let text = |k: &str| match r.get(k) { Some(Value::Str(s)) => s.clone(), other => panic!("{k}: {other:?}") };
+            let ms = match r.get("forge.delivery_to_act_ms") { Some(Value::Int(i)) => *i, other => panic!("{other:?}") };
+            (text("task"), text("forge.kind"), ms)
+        }).collect()
+    }
+
+    #[test_id(tanmygi)]
+    #[test]
+    fn under_virtual_time_a_forge_delivery_and_the_woken_tasks_first_act_for_it_write_one_delivery_to_act_record() {
+        let (clock, changes) = quiet();
+        let sink = crate::wide::MemSink::new();
+        let wake = crate::event::Wake { forge: vec![ForgeKind::Issue], delivery: Delivery::Batch { window_ms: 4_000 }, ..Default::default() };
+        let regs = vec![Registration::new("intake.gh", Acting("intake.gh")).with_wake(wake)];
+        let mut e = Engine::open(MemJournal::new(), Arc::new(clock.clone()), regs, 1).unwrap().with_sweep(3_600_000, changes.clone()).with_sink(sink.clone()).with_forge_repos(["acme/widgets".to_string()].into());
+        e.start("intake.gh", EventKind::new("intake.gh", ""));
+        e.run_until_idle().unwrap();
+        assert_eq!(acts_of(&sink), [], "the boot tick acted for no delivery");
+        forge_changed(&mut e, "d1", "acme/widgets", ForgeKind::Issue, Some(1));
+        forge_changed(&mut e, "d2", "acme/widgets", ForgeKind::Issue, Some(2));
+        e.run_until_idle().unwrap();
+        assert_eq!(acts_of(&sink), [], "the run is armed, not yet begun");
+        clock.advance(4_000);
+        e.run_until_idle().unwrap();
+        assert_eq!(acts_of(&sink), [("intake.gh".to_string(), "issue".to_string(), 4_000)], "one sample for the first delivery heard, not one per delivery");
+        clock.advance(60_000);
+        e.run_until_idle().unwrap();
+        assert_eq!(acts_of(&sink).len(), 1, "a later run for no delivery adds none");
     }
 
     #[test_id(tlbszmc)]

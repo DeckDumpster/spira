@@ -19,6 +19,23 @@ thread_local! {
     static TALLY: RefCell<Tally> = RefCell::new(Tally::default());
 }
 
+/// The tasks whose GitHub calls are counted under the task's own name, wherever the call is made.
+pub const FORGE_TASKS: [&str; 6] = ["intake.gh", "batcher.forge", "queue.step", "landing", "hel.sweep", "publish"];
+
+/// Set in the environment of a program a forge task forks, so its calls are the task's.
+pub const TASK_ENV: &str = "SPIRA_GH_TASK";
+
+/// The forge task a call is made for: the task this thread runs an effect for, else the one
+/// whose program this is.
+pub fn task_of(scope: Option<&str>, inherited: Option<&str>) -> Option<&'static str> {
+    [scope, inherited].into_iter().flatten().find_map(|t| FORGE_TASKS.into_iter().find(|f| *f == t))
+}
+
+/// The `TASK_ENV` pair a program forked for `task` carries; none for a task that is not a forge task.
+pub fn env_for(task: &str) -> Option<(String, String)> {
+    task_of(Some(task), None).map(|t| (TASK_ENV.to_string(), t.to_string()))
+}
+
 pub fn caller_of(operation: &str) -> String {
     format!("forge:{operation}")
 }
@@ -43,6 +60,8 @@ pub fn note(args: &[&str], code: i32) {
 
 /// One `gh` run that exited `code`, counted under `caller` (`<component>:<verb>`).
 pub fn note_as(caller: &str, args: &[&str], code: i32) {
+    let task = task_of(ports::task_scope::current_task().as_deref(), std::env::var(TASK_ENV).ok().as_deref());
+    let caller = task.unwrap_or(caller);
     if args.starts_with(&["api", "rate_limit"]) || args.starts_with(&["auth", "token"]) {
         return;
     }
@@ -155,5 +174,32 @@ mod tests {
             2,
             "rate_limit counted: {got:?}"
         );
+    }
+
+    #[test_id(t0ylcvh)]
+    #[test]
+    fn a_call_made_for_a_forge_task_is_counted_under_the_task_whatever_verb_made_it() {
+        assert_eq!(task_of(Some("queue.step"), None), Some("queue.step"));
+        assert_eq!(task_of(None, Some("hel.sweep")), Some("hel.sweep"));
+        assert_eq!(task_of(Some("watch.perf"), Some("publish")), Some("publish"));
+        assert_eq!(task_of(Some("watch.perf"), None), None);
+        ports::task_scope::as_task("queue.step", || {
+            set_caller("pr-state");
+            note(&["pr", "view"], 0);
+            note_as("hel:pr-view", &["pr", "view"], 1);
+        });
+        let (_, got) = fixture::capture(flush);
+        assert_eq!((series_of(&got, "queue.step", FRESH), series_of(&got, "queue.step", FAILED)), (Some(1), Some(1)), "{got:?}");
+        assert_eq!(got.iter().filter(|s| s.name == CALLS).count(), 2, "{got:?}");
+    }
+
+    #[test_id(tl8wsfd)]
+    #[test]
+    fn a_program_forked_for_a_forge_task_carries_the_task_and_one_forked_for_another_carries_none() {
+        assert_eq!(env_for("queue.step"), Some((TASK_ENV.to_string(), "queue.step".to_string())));
+        assert_eq!(env_for("gate.worker"), None);
+        for task in FORGE_TASKS {
+            assert!(env_for(task).is_some(), "{task}");
+        }
     }
 }

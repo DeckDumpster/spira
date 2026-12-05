@@ -3586,6 +3586,26 @@ fn the_restart_downtime_alert_pages_a_unit_over_its_bound_and_not_one_under_it()
     assert!(unbounded.contains("receiver: spira-page") && unbounded.contains(" unless on (unit) ") && unbounded.contains("{{ $labels.unit }}"), "{unbounded}");
 }
 
+#[test_id(teaednh)]
+#[test]
+fn the_forge_wake_alerts_go_to_the_contact_point_and_the_two_latency_alerts_fire_over_ten_seconds() {
+    let contact = include_str!("../../spira/metrics/grafana/provisioning/alerting/contact-points.yaml");
+    let text = include_str!("../../spira/metrics/grafana/provisioning/alerting/forge-wakes.yaml");
+    let rules: Vec<&str> = text.split("      - uid: ").skip(1).collect();
+    assert_eq!(rules.len(), 3, "calls without a cause, issue latency, check latency");
+    for rule in &rules {
+        let receiver = rule.lines().filter_map(|l| l.trim().strip_prefix("receiver:")).map(str::trim).next().expect("a receiver");
+        assert!(contact.contains(&format!("name: {receiver}")), "{receiver} is a provisioned contact point");
+        assert!(rule.contains("noDataState: OK") && rule.contains("spira_page: \"true\""), "{rule}");
+    }
+    for rule in &rules[1..] {
+        assert!(rule.contains("evaluator: { type: gt, params: [10] }") && rule.contains("max_over_time(spira_runtime_forge_delivery_to_act_seconds"), "{rule}");
+    }
+    let board: serde_json::Value = serde_json::from_str(include_str!("../../spira/metrics/grafana/dashboards/harness-cost.json")).unwrap();
+    let ids: Vec<u64> = board["panels"].as_array().unwrap().iter().map(|p| p["id"].as_u64().unwrap()).collect();
+    assert_eq!(ids.iter().collect::<std::collections::BTreeSet<_>>().len(), ids.len(), "panel ids are unique");
+}
+
 #[test_id(tw8ltdk)]
 #[test]
 fn a_hotfix_activation_pushes_the_downtime_of_the_unit_it_restarted() {

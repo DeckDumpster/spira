@@ -25,6 +25,8 @@ const SPENT_UNIT: &str = "offload.spent";
 const SPILL_UNIT: &str = "offload.spill";
 const SWEEP_FOUND_UNIT: &str = "wake.sweep_found";
 const TASK_RUN_UNIT: &str = runtime::engine::RUN_UNIT;
+const FORGE_ACT_UNIT: &str = runtime::engine::FORGE_ACT_UNIT;
+pub const FORGE_DELIVERY_TO_ACT_SECONDS: &str = "spira_runtime_forge_delivery_to_act_seconds";
 /// Metrics only, never logged: starts no effect record carries.
 const UNTALLIED_UNIT: &str = "children.untallied";
 
@@ -138,6 +140,12 @@ fn push_metrics(metrics: &MetricsSink, body: &str, attrs: &[(String, Attr)]) {
         }
         return;
     }
+    if body == FORGE_ACT_UNIT {
+        if let (Some(Attr::Str(task)), Some(Attr::Str(kind)), Some(Attr::Int(ms))) = (find("task"), find("forge.kind"), find("forge.delivery_to_act_ms")) {
+            metrics.push(&[Point::Seconds { name: FORGE_DELIVERY_TO_ACT_SECONDS, value: *ms as f64 / 1e3 }], &[("task", task), ("kind", kind)]);
+        }
+        return;
+    }
     if body == SWEEP_FOUND_UNIT {
         if let (Some(Attr::Str(task)), Some(Attr::Int(total))) = (find("task"), find("wake.sweep_found_total")) {
             metrics.push(&[Point::Gauge { name: SWEEP_FOUND_TOTAL, value: *total as f64 }], &[("task", task)]);
@@ -168,7 +176,7 @@ fn attr(v: &Value) -> Attr {
 impl WideSink for OtlpSink {
     fn emit(&self, fields: &Fields) {
         self.drain_untallied();
-        let metric_only = matches!(fields.get("unit"), Some(Value::Str(u)) if u == TASK_RUN_UNIT);
+        let metric_only = matches!(fields.get("unit"), Some(Value::Str(u)) if u == TASK_RUN_UNIT || u == FORGE_ACT_UNIT);
         let unwritten = metric_only || (!self.debug && is_routine(fields));
         // An idle task's cost is mostly in routine effects: they are measured, never logged.
         if unwritten && !metric_only && !fields.contains_key(CPU_US) && !fields.contains_key(READ_CALLS) {
@@ -364,6 +372,16 @@ mod tests {
         assert_eq!(spira_otel::logs::read_all(d.path(), "svc").len(), 1, "positive control: a failure is written");
     }
 
+    #[test_id(tumuac4)]
+    #[test]
+    fn a_forge_act_record_pushes_its_delivery_to_act_time_in_seconds_by_task_and_kind() {
+        let attrs = vec![("task".to_string(), Attr::Str("intake.gh".into())), ("forge.kind".to_string(), Attr::Str("issue".into())), ("forge.delivery_to_act_ms".to_string(), Attr::Int(2_500))];
+        let (_, got) = spira_otel::metrics::fixture::capture(|m| push_metrics(m, FORGE_ACT_UNIT, &attrs));
+        assert_eq!(got.len(), 1, "{got:?}");
+        let g = &got[0];
+        assert_eq!((g.name.as_str(), g.value, g.label("task"), g.label("kind")), (FORGE_DELIVERY_TO_ACT_SECONDS, 2.5, Some("intake.gh"), Some("issue")));
+    }
+
     #[test_id(t8ysd7s)]
     #[test]
     fn a_sweep_found_record_pushes_its_total_as_a_gauge_labelled_by_task() {
@@ -374,6 +392,29 @@ mod tests {
         });
         assert_eq!(got.len(), 1, "{got:?}");
         assert_eq!((got[0].name.as_str(), got[0].value, got[0].label("task")), (SWEEP_FOUND_TOTAL, 3.0, Some("a")));
+    }
+
+    fn series_named(text: &str) -> std::collections::BTreeSet<String> {
+        let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        text.match_indices("spira_").filter(|(i, _)| !text[..*i].ends_with(ident)).map(|(i, _)| text[i..].chars().take_while(|c| ident(*c)).collect()).collect()
+    }
+
+    #[test_id(to2hk0z)]
+    #[test]
+    fn the_harness_cost_forge_panels_and_alerts_name_only_series_the_code_pushes_and_every_series_is_charted() {
+        use crate::sources::forge_hook::{CAUGHT_UP, DROPPED, RECEIVED, REFUSED};
+        let pushed: std::collections::BTreeSet<String> = [forge::spend::CALLS, RECEIVED, REFUSED, DROPPED, CAUGHT_UP, FORGE_DELIVERY_TO_ACT_SECONDS, TASK_RUNS_TOTAL].map(String::from).into();
+        let board: serde_json::Value = serde_json::from_str(include_str!("../../spira/metrics/grafana/dashboards/harness-cost.json")).unwrap();
+        let charted = |title: &str| board["panels"].as_array().unwrap().iter().find(|p| p["title"].as_str() == Some(title)).unwrap_or_else(|| panic!("no panel {title}")).to_string();
+        let panels = [charted("GitHub API calls per hour by forge task"), charted("forge.changed deliveries per hour: received, refused and dropped by reason, caught up"), charted("seconds from an issue delivery to intake.gh's act"), charted("seconds from a check delivery to queue.step's act")];
+        let alerts = include_str!("../../spira/metrics/grafana/provisioning/alerting/forge-wakes.yaml");
+        let named: std::collections::BTreeSet<String> = panels.iter().map(|p| series_named(p)).chain([series_named(&alerts.lines().filter(|l| l.contains("expr:")).collect::<String>())]).flatten().collect();
+        assert_eq!(named.difference(&pushed).collect::<Vec<_>>(), Vec::<&String>::new(), "a series nothing pushes");
+        let on_panels: std::collections::BTreeSet<String> = panels.iter().flat_map(|p| series_named(p)).collect();
+        assert_eq!(pushed.difference(&on_panels).collect::<Vec<_>>(), [&TASK_RUNS_TOTAL.to_string()], "every series but the run count the alert reads is on a panel");
+        for task in forge::spend::FORGE_TASKS {
+            assert!(panels[0].contains(task) && alerts.contains(task), "{task} is counted on the panel and watched by the alert");
+        }
     }
 
     #[test_id(tno3cdu)]
