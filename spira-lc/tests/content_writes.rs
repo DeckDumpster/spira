@@ -1424,7 +1424,7 @@ struct Review {
 /// waits on it; `claim_dependent` puts a live claim on that follow-up.
 fn review_of(store: &Store, lc: &Lc, draft: &str, claim_dependent: bool) -> Review {
     let write = |args: &[&str], stdin: Option<&str>| {
-        let (rc, out) = lc.run(args, stdin);
+        let (rc, out) = lc.settled(args, stdin);
         assert_eq!(rc, 0, "{args:?}: {out}");
         first_line(&out)
     };
