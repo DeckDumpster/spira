@@ -6,7 +6,7 @@
 //! `a/`: the handler, its snapshot and carry, its act table and, for a P2 machine, its
 //! `state × event → state` table as data.
 
-use super::{Duty, Period, Reads, Task};
+use super::{Reads, Task};
 use crate::Settings;
 use std::path::PathBuf;
 
@@ -265,8 +265,8 @@ pub static TASKS: &[Task] = &[
         boot: landing::Landing::boot,
         cadence_ms: |_| landing::CADENCE_MS,
         files: super::all_ref_files, units: |_| vec![],
-        forge: &[],
-        period: Some(Period::new(Duty::Poll, "a forge's PR state, which it does not push to this host until the forge pushes PR state", |_| landing::POLL_MS)),
+        forge: &[runtime::ForgeKind::PullRequest],
+        period: None,
         effects: landing::EFFECTS,
         runners: {
             use landing::*;

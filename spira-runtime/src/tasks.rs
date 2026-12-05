@@ -1190,23 +1190,52 @@ mod tests {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
-    #[test_id(tpl7zq2)]
-    #[test]
-    fn landing_asks_the_forge_again_each_poll_with_nothing_changed() {
-        const MINUTE_MS: u64 = 60_000;
+    fn landing_rig(merged: std::sync::Arc<std::sync::atomic::AtomicBool>, reads: std::sync::Arc<std::sync::atomic::AtomicUsize>) -> (runtime::taskrig::TaskRig, &'static Task) {
+        use a::landing::{Branch, BeadRow, PrState, Repo, Snapshot};
+        use std::sync::atomic::Ordering;
         let s = crate::settings::fixture();
         let t = all().find(|t| t.name == a::landing::NAME).unwrap();
-        let mut rig = runtime::taskrig::TaskRig::new(1, (t.build)(&s)).unwrap();
+        let mut rig = runtime::taskrig::TaskRig::new(1, crate::waking(t, &s, (t.build)(&s))).unwrap().with_sweep();
         for effect in t.effects {
             rig = rig.double(effect, |_| Ok(String::new()));
         }
-        rig = rig.double(a::landing::OBSERVE, |_| Ok(serde_json::to_string(&a::landing::Snapshot::default()).unwrap()));
+        rig = rig.double(a::landing::OBSERVE, move |_| {
+            reads.fetch_add(1, Ordering::SeqCst);
+            let pr_state = if merged.load(Ordering::SeqCst) { PrState::Merged } else { PrState::Open };
+            let bead = BeadRow { id: "sp-a".into(), repo: "spira".into(), handed_on: true, ..Default::default() };
+            let branch = Branch { br: "spira/sp-a".into(), tip: "t1".into(), bead: Some(bead), pr_state, merge_sha: Some("m1".into()), ..Default::default() };
+            Ok(serde_json::to_string(&Snapshot { forge_enabled: true, at: 1, repos: vec![Repo { name: "spira".into(), branches: vec![branch], ..Default::default() }], ..Default::default() }).unwrap())
+        });
         let (_, stream, kind) = (t.boot)();
         rig.tick(stream, kind).unwrap();
-        let asked = |rig: &runtime::taskrig::TaskRig| rig.requested().iter().filter(|q| q.name == a::landing::OBSERVE).count();
-        let after_boot = asked(&rig);
-        rig.advance((t.period.unwrap().every)(&s) + MINUTE_MS).unwrap();
-        assert!(asked(&rig) > after_boot, "the period ran no observe");
+        (rig, t)
+    }
+
+    #[test_id(t3k8hk8)]
+    #[test]
+    fn a_pull_request_delivery_makes_landing_record_the_merged_branch_landed_with_no_time_passing() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let (merged, reads) = (std::sync::Arc::new(AtomicBool::new(false)), std::sync::Arc::new(AtomicUsize::new(0)));
+        let (mut rig, _) = landing_rig(merged.clone(), reads.clone());
+        let asked = |rig: &runtime::taskrig::TaskRig| rig.requested().iter().filter(|q| q.name == a::landing::DELIVER_PR_MERGED).count();
+        assert_eq!((reads.load(Ordering::SeqCst), asked(&rig)), (1, 0), "the boot read finds the pull request open");
+        rig.advance(24 * 3_600_000).unwrap();
+        assert_eq!(reads.load(Ordering::SeqCst), 1, "a day of the clock alone read nothing");
+        merged.store(true, Ordering::SeqCst);
+        let before = rig.now();
+        rig.deliver(runtime::FORGE_STREAM, runtime::ForgeChanged { repository: "acme/widgets".into(), kind: runtime::ForgeKind::PullRequest, number: Some(7) }.kind()).unwrap();
+        assert_eq!(rig.now(), before, "no virtual time was advanced");
+        assert_eq!(asked(&rig), 1, "the delivery woke landing, which recorded the merge");
+    }
+
+    #[test_id(td8w8dm)]
+    #[test]
+    fn a_virtual_day_with_no_delivery_makes_landing_read_nothing_from_the_forge() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let reads = std::sync::Arc::new(AtomicUsize::new(0));
+        let (mut rig, _) = landing_rig(std::sync::Arc::new(AtomicBool::new(false)), reads.clone());
+        rig.advance(24 * 3_600_000).unwrap();
+        assert_eq!(reads.load(Ordering::SeqCst), 1, "only the boot read");
     }
 
     #[test_id(tlk0wak)]

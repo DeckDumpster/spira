@@ -38,7 +38,7 @@ pub static TASKS: &[Task] = &[
         boot: HelSweep::boot,
         cadence_ms: cadence_ms::<HelSweep>,
         files: hel_sweep::files, units: |_| vec![],
-        forge: &[],
+        forge: &[runtime::ForgeKind::PullRequest],
         period: None,
         effects: hel_sweep::EFFECTS,
         runners: &[
@@ -466,14 +466,51 @@ mod tests {
         assert_runs_at(t, &mut rig, number(&s, hel_sweep::BUDGET_KEY) * 1000);
     }
 
-    #[test_id(t9q9v7g)]
+    fn merged_world(merged: bool) -> String {
+        let tip = "abc";
+        let branch = hel_sweep::Branch { id: "sp-w".into(), br: "spira/sp-w".into(), tip: tip.into(), pr_merged_tip: merged.then(|| tip.to_string()), ..Default::default() };
+        json(&hel_sweep::Snapshot { repo: "spira".into(), branches: vec![branch], rows: [("sp-w".to_string(), "SUBMITTED".to_string())].into(), ..Default::default() })
+    }
+
+    #[test_id(tvxiy8h)]
     #[test]
-    fn hel_sweep_asks_again_a_cadence_on_while_a_submitted_branch_waits_for_its_merge() {
+    fn a_virtual_day_with_a_submitted_branch_waiting_on_its_merge_makes_hel_sweep_read_nothing_more() {
+        let (t, _, mut rig) = booted_at(hel_sweep::NAME, 0, vec![merged_world(false)], |r| r);
+        assert_eq!(observes(t, &rig), 1);
+        assert_quiet_for(t, &mut rig, 24 * HOUR_MS);
+    }
+
+    #[test_id(t82r93v)]
+    #[test]
+    fn a_pull_request_delivery_runs_hel_sweep_which_reaps_the_branch_the_forge_reports_merged_with_no_time_passing() {
+        use std::sync::atomic::{AtomicBool, Ordering};
         let (t, s) = (row(hel_sweep::NAME), crate::settings::fixture());
-        let branch = hel_sweep::Branch { id: "sp-w".into(), br: "spira/sp-w".into(), tip: "abc".into(), ..Default::default() };
-        let snap = hel_sweep::Snapshot { repo: "spira".into(), branches: vec![branch], rows: [("sp-w".to_string(), "SUBMITTED".to_string())].into(), ..Default::default() };
-        let (_, _, mut rig) = booted_at(hel_sweep::NAME, 0, vec![json(&snap), "{}".into()], |r| r);
-        assert_runs_at(t, &mut rig, (t.cadence_ms)(&s));
+        let merged = std::sync::Arc::new(AtomicBool::new(false));
+        let seen = merged.clone();
+        let mut rig = t.effects.iter().fold(rig_of(t, &s), |r, e| r.double(e, |_| Ok(String::new()))).double(hel_sweep::OBSERVE, move |_| Ok(merged_world(seen.load(Ordering::SeqCst))));
+        boot(t, &mut rig);
+        assert_eq!((observes(t, &rig), asked(&rig, hel_sweep::SEND)), (1, 0));
+        rig.advance(24 * HOUR_MS).unwrap();
+        assert_eq!(observes(t, &rig), 1, "a day of the clock alone read nothing");
+        merged.store(true, Ordering::SeqCst);
+        let before = rig.now();
+        rig.deliver(runtime::FORGE_STREAM, runtime::ForgeChanged { repository: "acme/widgets".into(), kind: runtime::ForgeKind::PullRequest, number: Some(7) }.kind()).unwrap();
+        assert_eq!(rig.now(), before, "no virtual time was advanced");
+        assert_eq!(asked(&rig, hel_sweep::SEND), 1, "the delivery woke the sweep, which sent the merged branch to be reaped");
+    }
+
+    #[test_id(t3fyizl)]
+    #[test]
+    fn a_hel_sweep_pass_stopped_at_its_budget_finishes_the_branches_it_left_with_no_calendar_tick() {
+        let s = crate::settings::fixture();
+        let landed = hel_sweep::Branch { id: "sp-a".into(), br: "spira/sp-a".into(), tip: "abc".into(), content_on_base: true, merges_clean: true, ..Default::default() };
+        let stuck = json(&hel_sweep::Snapshot { repo: "spira".into(), branches: vec![landed], rows: [("sp-a".to_string(), "SUBMITTED".to_string())].into(), ..Default::default() });
+        let (_, _, mut rig) = booted_at(hel_sweep::NAME, 0, vec![stuck, merged_world(true)], |r| r);
+        let sent = |rig: &TaskRig, id: &str| rig.requested().iter().filter(|q| q.name == hel_sweep::SEND && q.input.contains(id)).count();
+        assert_eq!((sent(&rig, "sp-a"), sent(&rig, "sp-w")), (1, 0), "the pass is held on its first leg, which never ends");
+        rig.advance(number(&s, hel_sweep::BUDGET_KEY) * 1000 + hel_sweep::MIN_GAP_MS).unwrap();
+        assert!(rig.now() < 35 * 60_000, "no calendar slot has come");
+        assert_eq!(sent(&rig, "sp-w"), 1, "the branches the budget left were sent");
     }
 
     #[test_id(t1a1la1)]
