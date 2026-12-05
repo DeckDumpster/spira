@@ -460,14 +460,18 @@ impl Ctx {
             _ => return Err(Reason::Journal),
         }
         let (run, owned, catchup) = (self.run_dir.clone(), id.to_string(), self.catchup.clone());
-        let recorded = on_pool("forge hook delivered", Arc::new(move || record_delivered(&run, &owned).and(catchup.moved(&owned, at)))).await;
-        if let Some(why) = match recorded {
-            Ok(Ok(())) => None,
-            Ok(Err(e)) => Some(e.to_string()),
-            Err(e) => Some(e.to_string()),
-        } {
-            let line = format!("spira-runtime: source {NAME}: delivery {id} journaled but not recorded: {why}");
-            let _ = on_pool("source", Arc::new(move || eprintln!("{line}"))).await;
+        let recorded = on_pool("forge hook delivered", Arc::new(move || (record_delivered(&run, &owned), catchup.moved(&owned, at)))).await;
+        let (record, moved) = match recorded {
+            Ok((record, moved)) => (record.err().map(|e| e.to_string()), moved.err().map(|e| e.to_string())),
+            Err(e) => (Some(e.to_string()), None),
+        };
+        for (what, why) in [("not recorded", &record), ("position not moved", &moved)] {
+            if let Some(why) = why {
+                let line = format!("spira-runtime: source {NAME}: delivery {id} journaled but {what}: {why}");
+                let _ = on_pool("source", Arc::new(move || eprintln!("{line}"))).await;
+            }
+        }
+        if record.is_some() {
             self.counts.note(Reason::Record).await;
         }
         Ok(())
