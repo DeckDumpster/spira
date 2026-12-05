@@ -300,6 +300,7 @@ fn a_virtual_day_with_open_duties_and_no_change_or_deadline_inside_it_runs_the_r
     w.add("dwarf", None, None, 4 * 86_400, "b");
     w.run_for(10_000);
     let asked = w.model.data().reads.len();
+    assert!(asked > 0, "the row reads when it starts and when a duty is added, so its silence below means something");
     w.run_for(DAY_MS);
     assert_eq!(w.runs(DAY_MS), 0, "no run began in the day");
     assert_eq!(w.model.data().reads.len(), asked, "and nothing was read");
