@@ -108,6 +108,8 @@ pub struct Lease {
     pub reused: bool,
     /// Why a folder that held a build was emptied instead of reused.
     unreadable: Option<String>,
+    /// The tree the folder's trusted record said it last held, as found at the lease.
+    last_built: Option<String>,
     tree: Option<String>,
     toolchain: Option<String>,
     holder: HolderRecord,
@@ -127,6 +129,10 @@ impl std::fmt::Debug for Lease {
 }
 
 impl Lease {
+    pub fn last_built_tree(&self) -> Option<&str> {
+        self.last_built.as_deref()
+    }
+
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -878,10 +884,10 @@ fn holder_of(dir: &Path) -> String {
 }
 
 /// One idle folder of a repository: not reserved for a gate, when it was last used, its path.
-type Idle = (bool, SystemTime, PathBuf);
+type Idle = (bool, bool, SystemTime, PathBuf);
 
-/// The order to try idle folders in: unreserved before reserved; within each, most recently
-/// used first.
+/// The order to try idle folders in: unreserved before reserved; within each, those holding the
+/// wanted profile, then most recently used first.
 fn lease_order(mut idle: Vec<(Idle, SlotLock)>) -> Vec<(Idle, SlotLock)> {
     idle.sort_by(|a, b| b.0.cmp(&a.0));
     idle
@@ -921,6 +927,11 @@ impl From<std::io::Error> for LeaseError {
 /// the repository's folders are leased. Never waits for a live folder and never touches another
 /// repository's.
 pub fn lease_for(bases: &[PathBuf], who: &str, repo: &str, ceiling: usize, kind: HolderKind) -> Result<Lease, LeaseError> {
+    lease_for_profile(bases, who, repo, ceiling, kind, None)
+}
+
+/// [`lease_for`], taking an idle folder that holds a `profile` build before one that does not.
+pub fn lease_for_profile(bases: &[PathBuf], who: &str, repo: &str, ceiling: usize, kind: HolderKind, profile: Option<&str>) -> Result<Lease, LeaseError> {
     if !valid_repo(repo) {
         return Err(LeaseError::BadRepository(repo.to_string()));
     }
@@ -937,7 +948,7 @@ pub fn lease_for(bases: &[PathBuf], who: &str, repo: &str, ceiling: usize, kind:
         for n in slots(&repo_dir) {
             let dir = repo_dir.join(n.to_string());
             match probe(&dir) {
-                Probe::Idle(lock) => idle.push(((!side(&dir, "gate").exists(), last_used(&dir), dir), lock)),
+                Probe::Idle(lock) => idle.push(((!side(&dir, "gate").exists(), profile.is_some_and(|p| dir.join(p).is_dir()), last_used(&dir), dir), lock)),
                 Probe::Leased => leased += 1,
                 Probe::Deleting => {}
             }
@@ -948,7 +959,7 @@ pub fn lease_for(bases: &[PathBuf], who: &str, repo: &str, ceiling: usize, kind:
         return Err(LeaseError::Ceiling { repo: repo.to_string(), ceiling, key: CEILING_ENV });
     }
     let (dir, mut lock) = match lease_order(idle).into_iter().next() {
-        Some(((_, _, dir), lock)) => (dir, lock),
+        Some(((_, _, _, dir), lock)) => (dir, lock),
         None => new_slot(bases, repo)?,
     };
     claim(&mut lock, who);
@@ -1103,6 +1114,7 @@ fn take(bases: &[PathBuf], dir: PathBuf, repo: &str, lock: SlotLock, kind: Holde
         true => Ok(()),
         false => Err(format!("{}: names repository {:?}, not {repo:?}", side(&dir, "json").display(), r.repository)),
     });
+    let last_built = read_record(&dir).ok().filter(|r| r.repository == repo).and_then(|r| r.tree);
     let held = holds_anything(&dir);
     let reused = held && trusted.is_ok();
     let unreadable = trusted.err().filter(|_| held);
@@ -1113,7 +1125,7 @@ fn take(bases: &[PathBuf], dir: PathBuf, repo: &str, lock: SlotLock, kind: Holde
     write_record(&dir, &FolderRecord::new(repo, None, None, SystemTime::now()));
     let holder = HolderRecord { kind, cgroup: cgroup_of_pid("self"), tree: String::new() };
     write_holder(&dir, &holder);
-    Ok(Lease { dir, repo: repo.to_string(), lock, reused, unreadable, tree: None, toolchain: None, holder, started: SystemTime::now(), cleaned: None, bases: bases.to_vec(), notes: Vec::new() })
+    Ok(Lease { dir, repo: repo.to_string(), lock, reused, unreadable, last_built, tree: None, toolchain: None, holder, started: SystemTime::now(), cleaned: None, bases: bases.to_vec(), notes: Vec::new() })
 }
 
 /// The `n` of every flat `dir.<n>.lock` directly under `base`.

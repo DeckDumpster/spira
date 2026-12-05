@@ -1429,9 +1429,10 @@ impl Scripts for RealScripts {
             return Err(format!("{} is not set — set dwarf_build_base in the config document", bd::BASE_ENV));
         }
         let ceiling = spira_config::process::cfg_parse(bd::CEILING_ENV)?;
-        let mut lease = bd::lease_for(&bases, who, repo, ceiling, bd::HolderKind::Queue).map_err(|e| format!("cannot lease a build directory under {base}: {e}"))?;
+        let mut lease = bd::lease_for_profile(&bases, who, repo, ceiling, bd::HolderKind::Queue, Some("release")).map_err(|e| format!("cannot lease a build directory under {base}: {e}"))?;
         lease.notes.iter().for_each(|n| eprintln!("{n}"));
         eprintln!("build directory {} — {}", lease.dir().display(), lease.start());
+        let built_tree = lease.last_built_tree().map(String::from);
         lease.note_root(wt);
         let dir = lease.dir().to_path_buf();
         let mut held = HeldBuild(Some((lease, who.to_string())), bases);
@@ -1448,6 +1449,12 @@ impl Scripts for RealScripts {
         if let Err(e) = cleaned {
             let outcome = held.0.as_ref().map_or_else(String::new, |(lease, who)| lease.report(who).to_string());
             return Err(format!("selective clean of {} failed ({e}) — {outcome}; nothing was built", dir.display()));
+        }
+        if let Some(tree) = built_tree {
+            // A tree the repository no longer holds cannot be diffed: cargo then sees every file as new.
+            if let Err(e) = gate::warm::normalize_mtimes(wt, &tree) {
+                eprintln!("build directory {} — not aged ({e}); every crate rebuilds", dir.display());
+            }
         }
         let build_from = std::time::Instant::now();
         // FORK-EDGE: machine leg cargo (release build)
@@ -3136,6 +3143,61 @@ mod tests {
         assert!(err.contains("selective clean") && err.contains("state:clean-failed cause:workspace-clean error:no"), "{err}");
         assert!(!slot.join(".unit-tests-built-manifest").exists(), "the workspace units are dropped");
         assert_eq!(fs::read_to_string(&log).unwrap().matches("build -q").count(), builds, "nothing is built after a failed clean");
+    }
+
+    // Exception to law-a-unit-test-calls-no-binary: git's checkout and tree ids are the subject.
+    fn git_in(dir: &Path, args: &[&str]) {
+        let o = Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    }
+
+    #[test_id(tjvpdf8)]
+    #[test]
+    fn a_release_build_ages_every_file_the_tip_leaves_unchanged_from_the_tree_the_folder_last_built() {
+        use spira_config::build_dir as bd;
+        let (d, env, base, _log, home) = release_world("qv415b-aged", "exit 0\n");
+        let _env = with_env(&env);
+        let repo = d.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        git_in(&repo, &["init", "-q", "-b", "main"]);
+        crate_tree(&repo, "pub fn f() {}\n");
+        git_in(&repo, &["add", "."]);
+        git_in(&repo, &["commit", "-q", "-m", "a"]);
+        let mut first = bd::lease_for(std::slice::from_ref(&base), "hand-0", "spira", 1, bd::HolderKind::Hand).unwrap();
+        first.note_root(&repo);
+        first.release();
+        fs::write(repo.join("a/src/lib.rs"), "pub fn f() { let _ = 1; }\n").unwrap();
+        git_in(&repo, &["commit", "-q", "-am", "b"]);
+        let wt = d.path().join("wt");
+        git_in(&repo, &["worktree", "add", "-q", "--detach", wt.to_str().unwrap(), "HEAD"]);
+        let built_at = bd::read_record(&base.join("spira/1")).unwrap().last_used;
+        let _held = RealScripts { home }.build_release(&wt, "hand-1", "spira").expect("builds");
+        let mtime = |rel: &str| fs::metadata(wt.join(rel)).unwrap().modified().unwrap();
+        for rel in ["a/Cargo.toml", "b/Cargo.toml", "b/src/lib.rs", "Cargo.toml", "Cargo.lock"] {
+            assert!(mtime(rel) <= built_at, "{rel} is unchanged from the built tree, so no newer than its build");
+        }
+        assert!(mtime("a/src/lib.rs") > built_at, "the changed file is newer than the build");
+    }
+
+    #[test_id(t2j4eid)]
+    #[test]
+    fn a_release_build_leases_the_idle_folder_holding_a_release_before_a_more_recent_one_without() {
+        use spira_config::build_dir as bd;
+        let (d, env, base, _log, home) = release_world("qv415b-profile", "exit 0\n");
+        let _env = with_env(&env);
+        let bases = std::slice::from_ref(&base);
+        let [one, two] = ["a", "b"].map(|w| bd::lease_for(bases, w, "spira", 2, bd::HolderKind::Hand).unwrap());
+        let (one_dir, two_dir) = (one.dir().to_path_buf(), two.dir().to_path_buf());
+        one.release();
+        fs::create_dir_all(one_dir.join("release")).unwrap();
+        fs::write(one_dir.join("release/artifact"), "x").unwrap();
+        two.release();
+        let wt = d.path().join("wt");
+        fs::create_dir_all(&wt).unwrap();
+        crate_tree(&wt, "pub fn f() {}\n");
+        let _held = RealScripts { home }.build_release(&wt, "hand-1", "spira").expect("builds");
+        let linked = fs::read_link(wt.join("target/release")).unwrap();
+        assert_eq!(linked, one_dir.join("release"), "not {}", two_dir.display());
     }
 
     #[test_id(txojjt7)]
