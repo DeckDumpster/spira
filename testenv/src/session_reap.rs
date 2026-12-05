@@ -83,6 +83,19 @@ mod tests {
 
     #[test_id(tp151y3)]
     #[test]
+    fn a_unit_that_ended_on_its_own_is_reaped_by_its_name_alone() {
+        let dir = run_dir("unit");
+        let run = dir.path();
+        let rt = FakeRuntime::default();
+        started(&rt, run, "sp-a", &["testenv-foreign-k-1-0-unit", "spira-batch-aa"]);
+        started(&rt, run, "sp-live", &["spira-batch-bb"]);
+        let got = reap(&rt, run, Who::Unit("unit-sp-a"));
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert_eq!(*rt.containers.lock().unwrap(), ["spira-batch-bb"]);
+    }
+
+    #[test_id(t62qpiz)]
+    #[test]
     fn a_container_that_survives_its_removal_is_failed_and_stays_recorded() {
         struct Stubborn(FakeRuntime);
         impl ContainerRuntime for Stubborn {

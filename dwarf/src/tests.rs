@@ -569,6 +569,37 @@ pub(crate) mod verdict_run {
         std::fs::read_to_string(&log).unwrap().lines().filter(|l| !logged.lines().any(|was| was == *l)).map(str::to_string).collect()
     }
 
+    struct Reaper(std::sync::Mutex<Vec<Vec<String>>>);
+    impl Exec for Reaper {
+        fn exec(&self, prog: &str, args: &[String], _: Option<Vec<u8>>, _: Option<&Path>) -> Out {
+            self.0.lock().unwrap().push(std::iter::once(prog.to_string()).chain(args.iter().cloned()).collect());
+            Out::ok("removed testenv-foreign-k-1-0-unit\nremoved spira-batch-aa\n")
+        }
+    }
+
+    #[test_id(tfhgx0z)]
+    #[test]
+    fn the_end_of_a_session_removes_its_containers_by_its_bead_and_says_which_went() {
+        let release = testkit::TempDir::new("dwarf-reap-release");
+        std::fs::create_dir_all(release.join("bin")).unwrap();
+        testkit::write_exe(&release.join("bin/testenv"), "#!/bin/sh\n");
+        let _g = testkit::env(&[(spira_config::RELEASE_ENV, release.path().to_str())]);
+        let vars = crate::tests::complete_vars();
+        let exec = Reaper(Default::default());
+        let sink = Mute::default();
+        with_run_sink(vars, &NoBd, Dirty(vec![]), &exec, &|| 0, &Seams(Default::default()), &sink, "", |r| {
+            r.s.session_started = true;
+            r.hb_done.store(true, std::sync::atomic::Ordering::SeqCst);
+            r.teardown(0);
+        });
+        let said = sink.0.lock().unwrap().join("\n");
+        assert!(said.contains("containers: removed spira-batch-aa") && said.contains("containers: removed testenv-foreign-k-1-0-unit"), "{said}");
+        let calls = exec.0.lock().unwrap();
+        let reap = calls.iter().find(|c| c.get(1).map(String::as_str) == Some("session-reap")).unwrap_or_else(|| panic!("no reap: {calls:?}"));
+        assert_eq!(reap[2..], ["--bead", "sp-x"]);
+        assert!(reap[0].ends_with("/bin/testenv"), "{reap:?}");
+    }
+
     #[test_id(ttzu41x)]
     #[test]
     fn the_end_of_a_session_removes_its_tmpdir_and_nothing_beside_it() {

@@ -1078,6 +1078,11 @@ fn scan_pidfiles(run: &Path, snap: &mut Snapshot, rune_name: &dyn Fn(&str) -> St
     snap.live_dwarves.sort_by(|a, b| b.started_ms.cmp(&a.started_ms).then_with(|| a.unit.cmp(&b.unit)));
 }
 
+/// The dwarf call's unit properties, and the reap of its session's containers when the unit ends.
+fn start_props(timeout: &str, cpu_weight: u64, release: Option<&str>) -> Result<units::UnitProps, String> {
+    Ok(units::UnitProps { exec_stop_post: vec![spira_config::session_containers::stop_post(release)?], ..units::dwarf_props(timeout, cpu_weight)? })
+}
+
 /// `sentinel-call.unit_start`: the dwarf for one rune, as a unit under the naming rule. Each
 /// gate decide read is read again here, so a world that halted since the probe calls nobody.
 pub fn unit_start(e: &Effects, spec: &EffectSpec) -> Result<String, String> {
@@ -1104,7 +1109,7 @@ pub fn unit_start(e: &Effects, spec: &EffectSpec) -> Result<String, String> {
     }
     let unit = UnitSpec { task: NAME.into(), key: start.key.clone(), argv: vec![dwarf, "--home".into(), home.to_string_lossy().into_owned(), start.rune.clone()], env, cwd: None };
     let timeout = spira_config::runes::rune_get(&home, &start.rune, "RUNE_TIMEOUT_SECONDS", "3600");
-    let input = serde_json::to_string(&units::StartSpec { unit, props: units::dwarf_props(&timeout, spira_config::process::build_cpu_weight()?)? }).map_err(|e| e.to_string())?;
+    let input = serde_json::to_string(&units::StartSpec { unit, props: start_props(&timeout, spira_config::process::build_cpu_weight()?, std::env::var(spira_config::RELEASE_ENV).ok().as_deref())? }).map_err(|e| e.to_string())?;
     e.unit(&EffectSpec::keyed(units::UNIT_START, spec.key.clone(), input, spec.deadline_ms))
 }
 
@@ -1329,5 +1334,23 @@ mod tests {
         assert_eq!(pass(&mut e), []);
         assert_eq!(judged[1..], [judged[1], judged[1].map(|at| at + 60_000)], "memory keeps the time of the last pass");
         assert!(judged[1].is_some());
+    }
+}
+
+#[cfg(test)]
+mod start_props_tests {
+    use super::*;
+
+    #[test_id(tanfihg)]
+    #[test]
+    fn a_called_dwarfs_unit_reaps_its_sessions_containers_when_it_ends_and_refuses_a_release_without_the_reaper() {
+        let rel = testkit::TempDir::new("sentinel-call-release");
+        std::fs::create_dir_all(rel.join("bin")).unwrap();
+        let none = start_props("3600", 20, rel.path().to_str());
+        assert!(none.is_err(), "a release that ships no testenv cannot start a dwarf that nothing will clean up after: {none:?}");
+        testkit::write_exe(&rel.join("bin/testenv"), "#!/bin/sh\n");
+        let p = start_props("3600", 20, rel.path().to_str()).unwrap();
+        assert_eq!(p.exec_stop_post, [vec![format!("{}/bin/testenv", rel.display()), "session-reap".into(), "--unit".into(), "%n".into()]]);
+        assert_eq!(p.start_timeout_ms, Some(3_600_000));
     }
 }

@@ -111,6 +111,10 @@ pub fn say(reaped: &[Reaped]) -> (Vec<String>, bool) {
 }
 
 /// The `ExecStopPost` argv that reaps a session's containers when its unit ends, however it ends.
+pub fn stop_post_for_process() -> Result<Vec<String>, String> {
+    stop_post(std::env::var(crate::RELEASE_ENV).ok().as_deref())
+}
+
 pub fn stop_post(release: Option<&str>) -> Result<Vec<String>, String> {
     let testenv = crate::release_env::resolve_tool("testenv", release)?;
     Ok(vec![testenv, "session-reap".into(), "--unit".into(), "%n".into()])
