@@ -51,16 +51,12 @@ case "$part" in vm|logs)
 esac
 
 mkdir -p "$data/vm" "$data/logs" "$data/collector/logs" "$data/grafana" || exit 2
-[ -n "${SPIRA_METRICS_STACK_PLAN:-}" ] || timeout 5 podman "${pm[@]}" network exists "$NETWORK" || timeout 5 podman "${pm[@]}" network create "$NETWORK" >/dev/null || exit 2
+timeout 5 podman "${pm[@]}" network exists "$NETWORK" || timeout 5 podman "${pm[@]}" network create "$NETWORK" >/dev/null || exit 2
 
 # Ready is the service's own ready line on the pipe its output arrives on; TimeoutStartSec is the deadline.
 start_container() {
     local name="$1" ready="$2" line notified=0 conmon
     shift 2
-    if [ -n "${SPIRA_METRICS_STACK_PLAN:-}" ]; then  # the gate's metrics-ready.sh reads name, ready text and podman arguments, NUL-separated, instead of starting anything
-        printf '%s\0' "$name" "$ready" "$@" > "$SPIRA_METRICS_STACK_PLAN"
-        exit 0
-    fi
     while IFS= read -r line; do
         printf '%s\n' "$line"
         [ "$notified" = 0 ] || continue

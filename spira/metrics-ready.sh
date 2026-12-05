@@ -5,8 +5,8 @@
 #   metrics-ready.sh --base REF [--tree DIR] [--head REF] [--timeout SECS] | --force
 #
 # Runs only when the diff base...head touches spira/metrics/stack.env or spira/metrics-stack.sh; any
-# other branch pays one git diff. Text, image, arguments and mounts come from the launcher's own
-# plan (SPIRA_METRICS_STACK_PLAN), so the check and the launcher cannot disagree. Containers run in
+# other branch pays one git diff. Arguments and mounts are what the tree's launcher passes to podman
+# (captured through a stub), the text is the one it waits for, the image is stack.env's. Containers run in
 # the default podman store, unpublished and on no network, and are removed on every exit.
 #
 # Not covered: that the service works after its ready text, and the launcher's published ports.
@@ -44,47 +44,69 @@ command -v podman >/dev/null 2>&1 || { echo "metrics-ready: podman not found on 
 work="$(mktemp -d)" || exit 2
 run_id="spira-metrics-ready-$$"
 cleanup() {
-    timeout 20 podman ps -a --filter "name=^$run_id-" --format '{{.Names}}' 2>/dev/null | while IFS= read -r c; do timeout 10 podman rm -f -v "$c" >/dev/null 2>&1; done
+    timeout 5 podman ps -a --filter "name=^$run_id-" --format '{{.Names}}' 2>/dev/null | while IFS= read -r c; do timeout 5 podman rm -f -v "$c" >/dev/null 2>&1; done
     rm -rf "$work"
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
+mkdir "$work/stub" && cat > "$work/stub/podman" <<'STUB' && chmod +x "$work/stub/podman" || exit 2
+#!/bin/sh
+while [ "${1#--}" != "$1" ]; do shift 2; done
+[ "$1" = run ] || exit 0
+shift
+printf '%s\0' "$@" > "$METRICS_READY_ARGS"
+STUB
+
+# Runs the launcher for one part against a podman that records its `run` arguments instead of starting anything.
 plan_of() {
-    : > "$work/plan"
-    env -i PATH="$PATH" HOME="${HOME:-/}" XDG_RUNTIME_DIR="$work" SPIRA_METRICS_DATA="$work/data" SPIRA_RUN="$work/run" \
+    : > "$work/args"
+    env -i PATH="$work/stub:$PATH" HOME="${HOME:-/}" XDG_RUNTIME_DIR="$work" SPIRA_METRICS_DATA="$work/data" SPIRA_RUN="$work/run" \
         SPIRA_METRICS_FLUSH_MINUTES=1 SPIRA_OTEL_KEEP_DAYS=1 SPIRA_METRICS_GRAFANA_ADDR=127.0.0.1:3000 \
-        SPIRA_METRICS_STACK_PLAN="$work/plan" bash "$TREE/spira/metrics-stack.sh" "$1" >"$work/plan.out" 2>&1 \
-        || { echo "metrics-ready: the launcher gave no plan for $1:" >&2; cat "$work/plan.out" >&2; return 1; }
-    mapfile -d '' PLAN <"$work/plan"
-    [ "${#PLAN[@]}" -gt 2 ] || { echo "metrics-ready: the launcher's plan for $1 is empty" >&2; return 1; }
+        METRICS_READY_ARGS="$work/args" bash "$TREE/spira/metrics-stack.sh" "$1" >"$work/plan.out" 2>&1
+    mapfile -d '' PLAN <"$work/args"
+    [ "${#PLAN[@]}" -gt 0 ] || { echo "metrics-ready: the launcher ran no container for $1:" >&2; cat "$work/plan.out" >&2; return 1; }
 }
 
 failed=0 passed=0
 for part in "${PARTS[@]}"; do
     plan_of "$part" || { failed=$((failed + 1)); continue; }
-    unit="${PLAN[0]}" ready="${PLAN[1]}"
-    args=() image=""
-    set -- "${PLAN[@]:2}"
+    args=() unit=""
+    set -- "${PLAN[@]}"
     while [ $# -gt 0 ]; do
         case "$1" in
             --replace|--cgroups=split|--sdnotify=ignore) ;;
-            --network|-p|--name) shift ;;
+            --name) unit="$2"; shift ;;
+            --network|-p) shift ;;
             *) args+=("$1") ;;
         esac
         shift
     done
-    image="$(grep -o '^[A-Z]*_IMAGE=.*' "$TREE/spira/metrics/stack.env" | cut -d= -f2 | while IFS= read -r i; do for a in "${args[@]}"; do [ "$a" = "$i" ] && { echo "$i"; break 2; }; done; done)"
-    [ -n "$image" ] || image="(not found in the plan's arguments)"
+    case "$part" in vm) var=VM_IMAGE ;; logs) var=VL_IMAGE ;; collector) var=COLLECTOR_IMAGE ;; grafana) var=GRAFANA_IMAGE ;; esac
+    image="$(. "$TREE/spira/metrics/stack.env" && printf '%s' "${!var}")"
+    ready="$(grep -E "start_container $unit \"" "$TREE/spira/metrics-stack.sh" | head -n 1 | cut -d'"' -f2)"
+    if [ -z "$unit" ] || [ -z "$image" ] || [ -z "$ready" ]; then
+        echo "metrics-ready: $part: no container name, image or ready text found (name='$unit' image='$image' text='$ready')" >&2
+        failed=$((failed + 1)); continue
+    fi
     name="$run_id-$unit" log="$work/$unit.log"
     : > "$log"
+    if ! timeout 5 podman image exists "$image" 2>/dev/null; then
+        # batch-job: pulls the pinned image when absent
+        if ! timeout "$LIMIT" podman pull -q "$image" >"$log" 2>&1; then
+            failed=$((failed + 1))
+            echo "metrics-ready: $unit ($image) could not be pulled within ${LIMIT}s. Last lines:" >&2
+            tail -n 20 "$log" >&2
+            continue
+        fi
+    fi
     found=0
     # waits-on: the container's output, line by line; capped by $LIMIT through timeout on the attached podman
     while IFS= read -r line; do
         printf '%s\n' "$line" >> "$log"
         case "$line" in *"$ready"*) found=1; break ;; esac
-    done < <(timeout "$LIMIT" podman "${args[@]:0:1}" --name "$name" "${args[@]:1}" 2>&1)  # batch-job: attached for the container's life; pulls the pinned image when absent
-    timeout 10 podman rm -f -v "$name" >/dev/null 2>&1
+    done < <(timeout "$LIMIT" podman run --name "$name" "${args[@]}" 2>&1)  # batch-job: attached for the container's life
+    timeout 5 podman rm -f -v "$name" >/dev/null 2>&1
     if [ "$found" = 1 ]; then
         passed=$((passed + 1))
         echo "metrics-ready: $unit ($image) printed '$ready'"
