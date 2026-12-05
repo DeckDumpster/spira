@@ -1300,6 +1300,13 @@ fn install_or_system_user(opts: Opts) -> ExitCode {
         return ExitCode::from(2);
     }
 
+    // ---- phase 4.9: funnel mapping --------------------------------------------------------
+    phase("phase 4.9: funnel mapping");
+    if let Err(e) = funnel_phase(opts.dry) {
+        eprintln!("install: phase funnel mapping failed — {e}");
+        return ExitCode::from(2);
+    }
+
     // ---- phase 5: hooks -------------------------------------------------------------------
     phase("phase 5: hooks");
     let repo = nonempty_env("SPIRA_REPO").unwrap_or_default();
@@ -1991,6 +1998,73 @@ fn same_user_credential_path() -> String {
         let env_map: std::collections::BTreeMap<String, String> = std::env::vars().collect();
         spira_config::resolve::lc_credential_default(&env_map)
     })
+}
+
+/// What sets the Funnel mapping, or why it cannot: the `tailscale funnel` arguments when `/github` on `funnel_port` is
+/// not yet forwarded to the listener on `hook_port`, `None` when it is. Funnel is enabled per port, so a port that
+/// already serves another handler is refused rather than published.
+fn funnel_command(status: &str, serve: &str, funnel_port: u16, hook_port: u16) -> Result<FunnelPlan, String> {
+    use spira_config::funnel::{judge_text, Gap, PATH};
+    match judge_text(status, serve, funnel_port, hook_port) {
+        Ok(()) => return Ok(FunnelPlan::Right),
+        Err(Gap::Down(why)) => return Ok(FunnelPlan::Down(why)),
+        Err(_) => {}
+    }
+    let (status, serve) = (serde_json::from_str::<serde_json::Value>(status).map_err(|e| e.to_string())?, serde_json::from_str::<serde_json::Value>(serve).map_err(|e| e.to_string())?);
+    let host = spira_config::funnel::dns_name(&status).ok_or("tailscale reports no name for this host")?;
+    if let Some(others) = serve["Web"][format!("{host}:{funnel_port}")]["Handlers"].as_object() {
+        let foreign: Vec<&str> = others.keys().map(String::as_str).filter(|k| *k != PATH).collect();
+        if !foreign.is_empty() {
+            return Err(format!("port {funnel_port} already serves {}; Funnel is per port and would publish it: set spira.forge_hook_funnel_port to a port that serves only {PATH}", foreign.join(", ")));
+        }
+    }
+    Ok(FunnelPlan::Set(["funnel", "--bg", "--yes"].iter().map(|a| a.to_string()).chain([format!("--https={funnel_port}"), format!("--set-path={PATH}"), format!("http://127.0.0.1:{hook_port}")]).collect()))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum FunnelPlan {
+    Right,
+    /// `tailscaled` is not up, so nothing can be set now.
+    Down(String),
+    Set(Vec<String>),
+}
+
+/// Phase 4.9: the Funnel mapping from `/github` to the `forge.changed` listener's loopback port, when the listener is configured.
+fn funnel_phase(dry: bool) -> Result<(), String> {
+    let port = |k: &str| spira_config::process::cfg(k).map(|v| v.trim().parse::<u16>().ok());
+    let (Some(hook), Some(funnel)) = (port("SPIRA_FORGE_HOOK_PORT")?, port("SPIRA_FORGE_HOOK_FUNNEL_PORT")?) else {
+        skip("the forge.changed listener is not configured (spira.forge_hook_port is empty)");
+        return Ok(());
+    };
+    let read = |args: &[&str]| match tool_output("tailscale", args, &[]) {
+        (0, out) => Ok(out),
+        (rc, out) => Err(format!("tailscale {} exited {rc}: {}", args.join(" "), out.trim())),
+    };
+    let documents = read(&["status", "--json"]).and_then(|status| Ok((status, read(&["serve", "status", "--json"])?)));
+    let args = match documents.and_then(|(status, serve)| funnel_command(&status, &serve, funnel, hook)) {
+        Ok(FunnelPlan::Right) => {
+            skip(&format!("Funnel forwards /github on port {funnel} to 127.0.0.1:{hook}"));
+            return Ok(());
+        }
+        Ok(FunnelPlan::Down(why)) => {
+            warn(&format!("the Funnel mapping was not set: {why}; run spira-install again once tailscale is up"));
+            return Ok(());
+        }
+        Ok(FunnelPlan::Set(args)) => args,
+        Err(e) => return Err(e),
+    };
+    if dry {
+        would(&format!("run: tailscale {}", args.join(" ")));
+        return Ok(());
+    }
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    match tool_output("tailscale", &refs, &[]) {
+        (0, _) => {
+            info(&format!("tailscale {}", args.join(" ")));
+            Ok(())
+        }
+        (rc, out) => Err(format!("tailscale funnel exited {rc}: {}", out.trim())),
+    }
 }
 
 /// Phase 4.8: once spira-lc serves the batch machine from the control store, the queue reads
@@ -2795,5 +2869,26 @@ mod channel_plugin_tests {
         assert!(result.unwrap_err().contains("plugin marketplace add"));
         assert_eq!(calls.lines().count(), 1, "{calls}");
         assert_eq!(ran(true, 0, None), (Ok(false), String::new(), String::new()));
+    }
+}
+
+#[cfg(test)]
+mod funnel_tests {
+    use super::*;
+
+    const STATUS: &str = r#"{"BackendState":"Running","Self":{"DNSName":"box.tail.ts.net.","CapMap":{"funnel":null}}}"#;
+
+    #[test_id(tkb4w2q)]
+    #[test]
+    fn the_mapping_is_set_where_absent_left_where_right_and_refused_on_a_port_that_serves_something_else() {
+        let FunnelPlan::Set(set) = funnel_command(STATUS, "{}", 8443, 9123).unwrap() else { panic!("a mapping to set") };
+        assert_eq!(set, ["funnel", "--bg", "--yes", "--https=8443", "--set-path=/github", "http://127.0.0.1:9123"]);
+        let right = r#"{"TCP":{"8443":{"HTTPS":true}},"Web":{"box.tail.ts.net:8443":{"Handlers":{"/github":{"Proxy":"http://127.0.0.1:9123"}}}},"AllowFunnel":{"box.tail.ts.net:8443":true}}"#;
+        assert_eq!(funnel_command(STATUS, right, 8443, 9123), Ok(FunnelPlan::Right));
+        let shared = r#"{"TCP":{"443":{"HTTPS":true}},"Web":{"box.tail.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8788"}}}}}"#;
+        let refused = funnel_command(STATUS, shared, 443, 9123).unwrap_err();
+        assert!(refused.contains("already serves /") && refused.contains("would publish it"), "{refused}");
+        let stopped = STATUS.replace("Running", "Stopped");
+        assert!(matches!(funnel_command(&stopped, "{}", 8443, 9123), Ok(FunnelPlan::Down(why)) if why.contains("Stopped")));
     }
 }
