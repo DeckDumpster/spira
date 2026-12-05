@@ -1782,6 +1782,20 @@ mod tests {
         }
     }
 
+    #[test_id(tzbwexl)]
+    #[test]
+    fn duties_line_follows_waiting_on_you_whether_it_is_empty_or_unreadable() {
+        let mut empty = three_duties_one_overdue();
+        empty.decide = vec![];
+        let mut failed = three_duties_one_overdue();
+        failed.decide_error = Some("store down".into());
+        for v in [empty, failed] {
+            let t = text(&layout(&v, &Ui::default(), 70, 50));
+            let at = t.iter().position(|l| l.contains("WAITING ON YOU")).unwrap();
+            assert!(t[at + 1].contains("DUTIES 3 open"), "{t:#?}");
+        }
+    }
+
     #[test_id(tt4n8cz)]
     #[test]
     fn duties_line_has_no_overdue_part_once_the_overdue_duty_is_closed() {

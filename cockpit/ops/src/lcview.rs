@@ -2579,6 +2579,25 @@ mod tests {
         assert!(answered.asks.is_empty(), "an answered empty list is the truth");
     }
 
+    #[test_id(tbc9bhd)]
+    #[test]
+    fn duties_a_failed_read_could_not_answer_are_carried_and_a_read_empty_answer_is_not() {
+        let mut last = snap(vec![]);
+        last.duties.push(DutyRow { id: "d1".into(), overdue: true, ..Default::default() });
+        let mut failed = Snapshot { now: 100_010, store_errors: vec!["spira-lc list-duties: x".into()], duties_error: Some("x".into()), ..Default::default() };
+        failed.rows.push(row("sp-r", "READY", 1));
+        carry_forward(&mut failed, &last);
+        assert_eq!(view(&failed).duties.open, 1, "the last good duties stand while the error is young");
+        let mut answered = Snapshot { now: 100_010, errors: vec!["victorialogs: refused".into()], ..Default::default() };
+        carry_forward(&mut answered, &last);
+        assert!(answered.duties.is_empty(), "an answered empty list is the truth");
+        let mut stale = Snapshot { now: 100_010 + 3 * STALE_WARN_S, store_errors: vec!["spira-lc list-duties: x".into()], duties_error: Some("x".into()), ..Default::default() };
+        stale.rows.push(row("sp-r", "READY", 1));
+        carry_forward(&mut stale, &last);
+        let v = view(&stale).duties;
+        assert!(v.error.as_deref() == Some("x") && v.open == 0, "past the bound it is `?` with the error, not the old count");
+    }
+
     #[test_id(tnnvh6l)]
     #[test]
     fn a_pane_with_only_the_published_document_draws_its_rows_and_a_torn_or_absent_one_is_an_error() {
