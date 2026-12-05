@@ -757,3 +757,82 @@ fn the_row_wakes_on_the_current_link_of_the_releases_root_and_declares_the_key_i
     assert!(row.keys.iter().any(|k| k.contains(&"SPIRA_RELEASES")));
     assert!(row.reads.prefixes().contains(&"batches/"));
 }
+
+impl World {
+    /// A duty changed in the store as `duty change` does, and the store's word of it.
+    fn change(&mut self, id: &str, fields: Value) {
+        {
+            let mut m = self.model.data();
+            let d = m.duties.get_mut(id).unwrap();
+            for (k, v) in fields.as_object().unwrap() {
+                d[k.as_str()] = v.clone();
+            }
+            d["version"] = json!(d["version"].as_u64().unwrap_or(0) + 1);
+        }
+        self.store_changed(&[&format!("duties/{id}")]);
+    }
+
+    fn held(&self, topic: &str) -> (Option<String>, Option<String>, Option<i64>) {
+        let v = self.model.data().retained.get(topic).cloned().unwrap_or(Value::Null);
+        (v["state"].as_str().map(String::from), v["text"].as_str().map(String::from), v["deadline"].as_i64())
+    }
+}
+
+#[test_id(tkmsr18)]
+#[test]
+fn a_changed_due_duty_republishes_its_new_text_and_deadline() {
+    let mut w = World::fresh();
+    w.model.data().lifecycle.insert("sp-a".into(), "LANDED".into());
+    let id = w.add("concierge", Some("sp-a"), Some("item-state=LANDED"), 3_600, "old text");
+    let t = topic(&id);
+    let ahead = w.now_s() + 7_200;
+    w.change(&id, json!({ "text": "new text", "deadline": ahead }));
+    assert_eq!(w.held(&t), (Some("DUE".into()), Some("new text".into()), Some(ahead)));
+    assert_eq!(w.model.data().marks, [(id, "due".to_string())]);
+}
+
+#[test_id(t0g94r7)]
+#[test]
+fn a_changed_overdue_duty_says_overdue_with_its_new_text_without_a_second_mail_until_its_deadline_moves_ahead() {
+    let mut w = World::fresh();
+    w.model.data().lifecycle.insert("sp-a".into(), "LANDED".into());
+    let id = w.add("concierge", Some("sp-a"), Some("item-state=LANDED"), 300, "old text");
+    let t = topic(&id);
+    w.run_for(360_000);
+    assert_eq!((w.state_of(&t).as_deref(), w.model.data().mails.len()), (Some("OVERDUE"), 1));
+
+    w.change(&id, json!({ "text": "new text" }));
+    assert_eq!(w.held(&t).0.as_deref(), Some("OVERDUE"));
+    assert_eq!(w.held(&t).1.as_deref(), Some("new text"));
+    assert_eq!(w.model.data().mails.len(), 1, "a republish sends no mail");
+
+    let ahead = w.now_s() + 7_200;
+    w.change(&id, json!({ "deadline": ahead, "overdue": false }));
+    assert_eq!(w.held(&t), (Some("DUE".into()), Some("new text".into()), Some(ahead)));
+}
+
+#[test_id(tr04rfn)]
+#[test]
+fn a_changed_waiting_overdue_duty_says_overdue_with_its_new_text() {
+    let mut w = World::fresh();
+    let id = w.add("concierge", None, None, 300, "old text");
+    w.run_for(360_000);
+    w.change(&id, json!({ "text": "new text" }));
+    assert_eq!(w.held(&topic(&id)).0.as_deref(), Some("OVERDUE"));
+    assert_eq!(w.held(&topic(&id)).1.as_deref(), Some("new text"));
+    assert_eq!(w.model.data().mails.len(), 1);
+    let ahead = w.now_s() + 7_200;
+    w.change(&id, json!({ "deadline": ahead, "overdue": false }));
+    assert_eq!(w.state_of(&topic(&id)), None, "a deadline moved ahead returns a WAITING duty to no topic");
+}
+
+#[test_id(t169gb1)]
+#[test]
+fn a_due_duty_changed_back_to_waiting_has_no_topic() {
+    let mut w = World::fresh();
+    w.model.data().lifecycle.insert("sp-a".into(), "LANDED".into());
+    let id = w.add("concierge", Some("sp-a"), Some("item-state=LANDED"), 3_600, "text");
+    assert_eq!(w.state_of(&topic(&id)).as_deref(), Some("DUE"));
+    w.change(&id, json!({ "state": "WAITING", "condition": "item-state=DONE" }));
+    assert_eq!(w.state_of(&topic(&id)), None);
+}

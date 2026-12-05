@@ -16,8 +16,9 @@
 //! A moved input looks up the WAITING duties on the facts it can move, one lookup per fact; a duty
 //! added or changed is judged alone; a run delivered nothing reads every WAITING duty once. At its
 //! deadline a duty still open is marked overdue, its topic says OVERDUE, and the operator is
-//! mailed once. A DONE or WITHDRAWN duty's topic is cleared. The one [`DEADLINE`] timer is armed
-//! for the nearest deadline; there is no period.
+//! mailed once. A duty added or changed has its topic set from the row as read, without mail; a DONE
+//! or WITHDRAWN duty's topic is cleared. The one [`DEADLINE`] timer is armed for the nearest
+//! deadline; there is no period.
 //!
 //! | Effect | Class | Does |
 //! |---|---|---|
@@ -111,6 +112,16 @@ impl Duty {
 
     fn closed(&self) -> bool {
         self.state == "DONE" || self.state == "WITHDRAWN"
+    }
+
+    /// The topic an open duty holds as read; none for a closed duty or a WAITING one not overdue.
+    fn open_topic(&self) -> Option<Value> {
+        match (self.closed(), self.overdue, self.state.as_str()) {
+            (true, ..) => None,
+            (_, true, _) => Some(self.topic_value("OVERDUE")),
+            (_, _, "DUE") => Some(self.topic_value("DUE")),
+            _ => None,
+        }
     }
 
     fn topic_value(&self, state: &str) -> Value {
@@ -303,7 +314,8 @@ impl Plan {
 
 /// What a look calls for: the marks, the topics to clear, the timer, and how many duties and
 /// distinct (item, argument) pairs it evaluated.
-pub fn decide(looked: &Looked, at: u64) -> (Vec<Command>, usize, usize) {
+/// `held`: what this task last published on the duty's topic; `Some(None)` is a clear.
+pub fn decide(looked: &Looked, at: u64, held: &dyn Fn(&Duty) -> Option<Option<Value>>) -> (Vec<Command>, usize, usize) {
     let mut plan = Plan::default();
     for i in &looked.items {
         for d in &i.waiting {
@@ -316,10 +328,13 @@ pub fn decide(looked: &Looked, at: u64) -> (Vec<Command>, usize, usize) {
         plan.evaluate(&j.duty, j.duty.condition.as_deref().unwrap_or_default(), j.holds);
     }
     for l in &looked.duties {
-        match (l.duty.closed(), l.duty.item_state()) {
-            (true, _) => plan.cmds.push(publish(&l.duty, None, at)),
-            (false, Some(want)) => plan.evaluate(&l.duty, want, l.item_state.as_deref() == Some(want)),
-            _ => {}
+        let want = l.duty.open_topic();
+        let known = if l.duty.closed() { None } else { held(&l.duty).or_else(|| want.is_none().then_some(None)) };
+        if known.as_ref() != Some(&want) {
+            plan.cmds.push(publish(&l.duty, want, at));
+        }
+        if let (false, Some(want)) = (l.duty.closed(), l.duty.item_state()) {
+            plan.evaluate(&l.duty, want, l.item_state.as_deref() == Some(want));
         }
     }
     for d in &looked.overdue {
@@ -369,7 +384,7 @@ impl Handler for Duties {
                     let Ok(looked) = serde_json::from_str::<Looked>(&ev.kind.body) else {
                         return vec![];
                     };
-                    let (cmds, evaluated, pairs) = decide(&looked, ev.at);
+                    let (cmds, evaluated, pairs) = decide(&looked, ev.at, &|d| published(view, ev, d));
                     ctx.event().set("duties.evaluated", evaluated);
                     ctx.event().set("duties.pairs", pairs);
                     return cmds;
@@ -388,6 +403,22 @@ impl Handler for Duties {
             _ => vec![],
         }
     }
+}
+
+/// The latest value this task's stream published on `duty`'s topic, read from its own journal.
+fn published(view: &Projection, ev: &Event, duty: &Duty) -> Option<Option<Value>> {
+    let prefix = format!("duty/{}", duty.owner);
+    view.events(&ev.stream).iter().rev().filter(|e| e.kind.tag == EFFECT_REQUESTED).find_map(|e| {
+        let spec: EffectSpec = serde_json::from_value(serde_json::from_str::<Value>(&e.kind.body).ok()?["spec"].clone()).ok()?;
+        if spec.name != WATCH_PUBLISH {
+            return None;
+        }
+        let mut change: Change<Value> = serde_json::from_str(&spec.input).ok()?;
+        if change.prefix != prefix {
+            return None;
+        }
+        change.set.remove(&duty.duty_id).map(Some).or_else(|| change.clear.contains(&duty.duty_id).then_some(None))
+    })
 }
 
 fn answer(lc: &LcClient, argv: &[&str]) -> Result<Value, String> {
@@ -554,6 +585,7 @@ pub fn look(lc: &LcClient, input: &str, rel: &dyn Releases) -> Result<String, St
         };
         if duty.fact().is_some() {
             alone.insert(duty.duty_id.clone());
+            out.duties.push(DutyLook { duty: duty.clone(), item_state: None });
             judge.insert(duty.duty_id.clone(), duty);
             continue;
         }
