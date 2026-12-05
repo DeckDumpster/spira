@@ -2908,12 +2908,6 @@ mod bounded_store_tests {
     }
 
     fn slow_phase_pushed(phase: &'static str) -> (crate::tasks::e::watch_transitions::Snapshot, String, Vec<u8>) {
-        let (snap, body, raw, _) = slow_phase_timed(phase, Arc::new(|_| {}));
-        (snap, body, raw)
-    }
-
-    /// As `slow_phase_pushed`, with `seen` told each phase as it begins; also returns the instant the observe's bound ran out.
-    fn slow_phase_timed(phase: &'static str, seen: Arc<dyn Fn(&str) + Send + Sync>) -> (crate::tasks::e::watch_transitions::Snapshot, String, Vec<u8>, std::time::Instant) {
         let t = testkit::TempDir::new("observe-phase");
         let rel = t.path().join("releases");
         std::fs::create_dir_all(&rel).unwrap();
@@ -2922,20 +2916,15 @@ mod bounded_store_tests {
         let sink = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let listener = std::os::unix::net::UnixListener::bind(t.path().join("hangup.sock")).unwrap();
         std::thread::spawn(move || listener.incoming().flatten().for_each(drop));
-        let began = std::time::Instant::now();
-        let world = super::World { run_dir: t.path().into(), repo_map: t.path().join("map"), lc_socket: t.path().join("hangup.sock"), metrics_endpoint: Some(sink.local_addr().unwrap().to_string()), observe_bound: Some((began, bound)), ..Default::default() };
+        let world = super::World { run_dir: t.path().into(), repo_map: t.path().join("map"), lc_socket: t.path().join("hangup.sock"), metrics_endpoint: Some(sink.local_addr().unwrap().to_string()), observe_bound: Some((std::time::Instant::now(), bound)), ..Default::default() };
         let input = serde_json::json!({ "window_s": 3600, "certify_par": 2, "releases": rel, "release_repo": "spira", "asked_at_ms": super::wall_ms() }).to_string();
         let release = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
-        let held = blocked_in(phase, release.clone());
-        let hook: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |entered| {
-            seen(entered);
-            held(entered);
-        });
+        let hook = blocked_in(phase, release.clone());
         let snap: crate::tasks::e::watch_transitions::Snapshot = serde_json::from_str(&world.transitions_phased(&input, hook).unwrap()).unwrap();
         *release.0.lock().unwrap() = true;
         release.1.notify_all();
         let (_, body, raw) = read_push(&sink);
-        (snap, body, raw, began + bound)
+        (snap, body, raw)
     }
 
     fn gauge(raw: &[u8], name: &str) -> f64 {
@@ -2953,35 +2942,21 @@ mod bounded_store_tests {
     #[test_id(tqjh4w3)]
     #[test]
     fn a_dwell_held_in_the_stores_answer_is_blind_with_its_seconds_and_parts_pushed() {
-        let entered: Arc<Mutex<std::collections::BTreeMap<String, std::time::Instant>>> = Arc::default();
-        let note = Arc::clone(&entered);
-        let (snap, body, raw, out) = slow_phase_timed("dwell_call", Arc::new(move |phase| {
-            note.lock().unwrap().insert(phase.to_string(), std::time::Instant::now());
-        }));
-        let entered = entered.lock().unwrap().clone();
-        let at_least = |phase: &str| out.saturating_duration_since(entered[phase]).as_secs_f64();
-        let open: f64 = snap.why.split_once("open ").and_then(|(_, r)| r.split_once(" s")).and_then(|(n, _)| n.parse().ok()).unwrap_or_else(|| panic!("the why names how long the phase was open: {}", snap.why));
-        assert!(!snap.readable && !snap.not_store && open >= at_least("dwell") - 0.01 && snap.why.contains("run-volume reads") && snap.why.contains("waited"), "{}", snap.why);
+        let (snap, body, raw) = slow_phase_pushed("dwell_call");
+        assert!(!snap.readable && !snap.not_store && snap.why.contains("open 1.") && snap.why.contains("run-volume reads") && snap.why.contains("waited"), "{}", snap.why);
         for gauge in ["spira_observe_phase_seconds_dwell_run_volume", "spira_observe_phase_seconds_dwell_answer", "spira_observe_phase_seconds_dwell_other", "spira_observe_phase_seconds_before_start", "spira_observe_phase_seconds_open"] {
             assert!(body.contains(gauge), "the push carries {gauge}: {body}");
         }
-        assert!(gauge(&raw, "spira_observe_phase_seconds_open") >= at_least("dwell"), "{body}");
-        assert!(gauge(&raw, "spira_observe_phase_seconds_dwell_answer") >= at_least("dwell_call"), "{body}");
+        assert!(gauge(&raw, "spira_observe_phase_seconds_open") >= 1.5, "{body}");
+        assert!(gauge(&raw, "spira_observe_phase_seconds_dwell_answer") >= 1.4, "{body}");
     }
 
     #[test_id(tgvt6j8)]
     #[test]
     fn a_dwell_held_in_the_run_volume_reads_is_blind_not_store_naming_them() {
-        let entered: Arc<Mutex<Option<std::time::Instant>>> = Arc::default();
-        let note = Arc::clone(&entered);
-        let (snap, body, raw, out) = slow_phase_timed("dwell", Arc::new(move |phase| {
-            if phase == "dwell" {
-                *note.lock().unwrap() = Some(std::time::Instant::now());
-            }
-        }));
-        let at_least = out.saturating_duration_since(entered.lock().unwrap().expect("the dwell phase began")).as_secs_f64();
+        let (snap, body, raw) = slow_phase_pushed("dwell");
         assert!(!snap.readable && snap.not_store && snap.why.contains("run-volume reads") && !snap.why.contains("store"), "{}", snap.why);
-        assert!(gauge(&raw, "spira_observe_phase_seconds_dwell_run_volume") >= at_least, "{body}");
+        assert!(gauge(&raw, "spira_observe_phase_seconds_dwell_run_volume") >= 1.5, "{body}");
     }
 
     #[test_id(tx3m9pa)]

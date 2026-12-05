@@ -1,40 +1,25 @@
 //! # duties — contract
 //!
-//! Contract page: `wiki/projects/spira/designs/tasks/duties.md`; its Acceptance is `tests/it/task_duties.rs`.
+//! Contract page: `wiki/projects/spira/designs/tasks/duties.md`; its acceptance is `tests/it/task_duties.rs`.
 //!
-//! A duty's owner is told once when the fact the duty names becomes true, and nothing while it is not.
+//! Tells a duty's owner once when the fact the duty names becomes true: a WAITING `item-state=<S>`
+//! duty is DUE when its item's lifecycle row is in `S`, and is published retained on
+//! `duty/<owner>/<id>`. At its deadline a duty still open is marked overdue, its topic says
+//! OVERDUE, and the operator is mailed once. A DONE or WITHDRAWN duty's topic is cleared.
 //!
-//! ## Causes
-//!
-//! - A change to `lifecycle/<item>` or `duties/<id>` wakes the row, and the run is delivered the
-//!   keys that moved (`Wake::keys`): one [`LOOK`] answers for exactly those items and duties.
-//! - [`DEADLINE`], the one timer the row arms: for the nearest deadline among the open duties,
-//!   re-armed from each look that reads the deadlines.
-//! - A run delivered no key (the boot tick, or a change the watch missed) is the catch-up: one
-//!   read of every WAITING `item-state` duty and of every deadline passed.
-//!
-//! The row has no period and runs on no elapsed time.
-//!
-//! ## Decide
-//!
-//! A WAITING duty whose condition is `item-state=<S>` is DUE when its item's lifecycle row is in
-//! state `S`. The item's state is read once per item and compared once per distinct
-//! (condition, argument) pair; each wake records how many duties it evaluated
-//! (`duties.evaluated`) and how many pairs (`duties.pairs`). Conditions other than `item-state`
-//! stay WAITING; a duty with none waits for its deadline.
-//!
-//! At its deadline a duty still open and not marked is marked overdue. Its topic's value becomes
-//! OVERDUE and the operator is mailed once. A duty that is DONE or WITHDRAWN has its topic cleared.
-//!
-//! ## Act
+//! Causes: a change under `lifecycle/` or `duties/`, whose run is delivered the keys that moved
+//! (`Wake::keys`); the one [`DEADLINE`] timer, armed for the nearest deadline. A run delivered no
+//! key (the first tick of a process, or a change the watch missed) reads every WAITING
+//! `item-state` duty once. No period.
 //!
 //! | Effect | Class | Does |
 //! |---|---|---|
-//! | `duties.look` | store | reads the items and duties named, or the catch-up, or the deadlines passed |
+//! | `duties.look` | store | reads the items and duties named, the catch-up, or the deadlines passed |
 //! | `duties.mark-due` | store | `spira-lc mark-duty <id> --as due` |
-//! | `duties.mark-overdue` | store | `spira-lc mark-duty <id> --as overdue`, then one operator mail if it moved |
-//! //!
-//! `watch.publish` (shared) sets or clears `duty/<owner>/<id>`. A mark the machine refuses (the duty moved first) changes nothing and publishes nothing.
+//! | `duties.mark-overdue` | store | `spira-lc mark-duty <id> --as overdue` |
+//! | `duties.mail` | host | one operator mail for a duty that moved to overdue |
+//!
+//! `watch.publish` (shared) sets or clears the topic. A mark the machine refuses changes nothing.
 
 use std::collections::BTreeSet;
 
@@ -54,7 +39,8 @@ pub const DEADLINE: EventKindTag = "duties.deadline";
 pub const LOOK: &str = "duties.look";
 pub const MARK_DUE: &str = "duties.mark-due";
 pub const MARK_OVERDUE: &str = "duties.mark-overdue";
-pub const EFFECTS: &[&str] = &[LOOK, MARK_DUE, MARK_OVERDUE, WATCH_PUBLISH];
+pub const MAIL: &str = "duties.mail";
+pub const EFFECTS: &[&str] = &[LOOK, MARK_DUE, MARK_OVERDUE, MAIL, WATCH_PUBLISH];
 pub const READS: &[&str] = &["lifecycle/", "duties/"];
 
 const BOOT: &str = "boot";
@@ -65,7 +51,6 @@ const LIFECYCLE: &str = "lifecycle/";
 const DUTIES: &str = "duties/";
 /// The most duties one read of the deadlines marks overdue; the rest follow on the next look.
 const OVERDUE_BATCH: usize = 200;
-const PAGE: usize = 500;
 pub const OPERATOR_FROM: &str = "Duties <duties@spira>";
 
 /// A duty as `spira-lc` answers it.
@@ -271,7 +256,10 @@ impl Handler for Duties {
                 if !marked.moved {
                     return vec![];
                 }
-                vec![publish(&marked.duty, Some(marked.duty.topic_value(if asked.name == MARK_DUE { "DUE" } else { "OVERDUE" })), ev.at)]
+                if asked.name == MARK_DUE {
+                    return vec![publish(&marked.duty, Some(marked.duty.topic_value("DUE")), ev.at)];
+                }
+                vec![publish(&marked.duty, Some(marked.duty.topic_value("OVERDUE")), ev.at), Command::Effect(spec(MAIL, format!("{NAME}/{}/mail", marked.duty.duty_id), &marked.duty, ACT_DEADLINE_MS))]
             }
             _ => vec![],
         }
@@ -293,8 +281,18 @@ fn lifecycle_state(lc: &LcClient, item: &str) -> Result<Option<String>, String> 
 }
 
 fn waiting_on(lc: &LcClient, item: &str) -> Result<ItemLook, String> {
-    let listed = answer(lc, &["list-duties", "--item", item, "--state", "WAITING", "--limit", &PAGE.to_string()])?;
-    let waiting: Vec<Duty> = duties_of(&listed).into_iter().filter(|d| d.item_state().is_some()).collect();
+    let mut waiting = Vec::new();
+    let mut after: Option<String> = None;
+    loop {
+        let mut argv = vec!["list-duties", "--item", item, "--state", "WAITING", "--limit", "500"];
+        argv.extend(after.as_deref().into_iter().flat_map(|a| ["--after", a]));
+        let page = answer(lc, &argv)?;
+        waiting.extend(duties_of(&page).into_iter().filter(|d| d.item_state().is_some()));
+        match page["next"].as_str() {
+            Some(next) => after = Some(next.to_string()),
+            None => break,
+        }
+    }
     let state = if waiting.is_empty() { None } else { lifecycle_state(lc, item)? };
     Ok(ItemLook { item: item.to_string(), state, waiting })
 }
@@ -350,27 +348,22 @@ pub fn look(lc: &LcClient, input: &str) -> Result<String, String> {
 
 /// The runner of [`MARK_DUE`]: the duty as the machine now holds it, and whether this call moved it.
 pub fn mark_due(lc: &LcClient, input: &str) -> Result<String, String> {
-    mark(lc, input, "due").map(|(m, _)| m)
+    mark(lc, input, "due")
 }
 
-/// The mail the operator is sent for a duty gone overdue.
-pub fn overdue_mail(d: &Duty) -> (String, String) {
+/// The runner of [`MARK_OVERDUE`].
+pub fn mark_overdue(lc: &LcClient, input: &str) -> Result<String, String> {
+    mark(lc, input, "overdue")
+}
+
+/// The runner of [`MAIL`]: `send` is the operator mail.
+pub fn mail(input: &str, send: &dyn Fn(&str, &str) -> Result<String, String>) -> Result<String, String> {
+    let d: Duty = serde_json::from_str(input).map_err(|e| format!("bad input: {e}"))?;
     let item = d.item.as_deref().map(|i| format!(" on {i}")).unwrap_or_default();
-    (format!("Duty overdue: {}{item}", d.duty_id), format!("{} owes: {}\nDeadline passed (epoch {}); state {}.\n", d.owner, d.text, d.deadline, d.state))
+    send(&format!("Duty overdue: {}{item}", d.duty_id), &format!("{} owes: {}\nDeadline passed (epoch {}); state {}.\n", d.owner, d.text, d.deadline, d.state))
 }
 
-/// The runner of [`MARK_OVERDUE`]: `send` is the operator mail, sent only when this call moved the duty.
-pub fn mark_overdue(lc: &LcClient, input: &str, send: &dyn Fn(&str, &str) -> Result<String, String>) -> Result<String, String> {
-    let (answered, moved) = mark(lc, input, "overdue")?;
-    if moved {
-        let marked: Marked = serde_json::from_str(&answered).map_err(|e| e.to_string())?;
-        let (subject, body) = overdue_mail(&marked.duty);
-        send(&subject, &body).map_err(|e| format!("{} is marked overdue; its mail failed: {e}", marked.duty.duty_id))?;
-    }
-    Ok(answered)
-}
-
-fn mark(lc: &LcClient, input: &str, as_: &str) -> Result<(String, bool), String> {
+fn mark(lc: &LcClient, input: &str, as_: &str) -> Result<String, String> {
     let duty: Duty = serde_json::from_str(input).map_err(|e| format!("bad input: {e}"))?;
     let reply = lc.call(&["mark-duty", &duty.duty_id, "--as", as_]).map_err(|e| format!("mark-duty {}: {e}", duty.duty_id))?;
     let (moved, row) = match reply.code {
@@ -378,5 +371,5 @@ fn mark(lc: &LcClient, input: &str, as_: &str) -> Result<(String, bool), String>
         spira_store::lc_call::REFUSED => (false, duty),
         _ => return Err(format!("mark-duty {}: {}", duty.duty_id, reply.why())),
     };
-    Ok((serde_json::to_string(&Marked { moved, duty: row }).map_err(|e| e.to_string())?, moved))
+    serde_json::to_string(&Marked { moved, duty: row }).map_err(|e| e.to_string())
 }

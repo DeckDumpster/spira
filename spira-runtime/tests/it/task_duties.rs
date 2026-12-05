@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use runtime::changes::ScriptedChanges;
 use runtime::engine::StatusBoard;
+use runtime::Engine;
 use runtime::host::{EffectRunner, VirtualDriver};
 use runtime::ports::{Clock, VirtualClock};
 use runtime::wide::{MemSink, Value as Wide};
@@ -36,6 +37,7 @@ struct Data {
     reads: Vec<String>,
     marks: Vec<(String, String)>,
     mails: Vec<String>,
+    mail_fails: bool,
     retained: BTreeMap<String, Value>,
     /// Every value ever set on a topic, in order, and every clear as `None`.
     said: Vec<(String, Option<String>)>,
@@ -131,8 +133,13 @@ impl EffectRunner for Runner {
         match spec.name.as_str() {
             duties::LOOK => duties::look(&lc, &spec.input),
             duties::MARK_DUE => duties::mark_due(&lc, &spec.input),
-            duties::MARK_OVERDUE => duties::mark_overdue(&lc, &spec.input, &|subject, _| {
-                self.0.data().mails.push(subject.to_string());
+            duties::MARK_OVERDUE => duties::mark_overdue(&lc, &spec.input),
+            duties::MAIL => duties::mail(&spec.input, &|subject, _| {
+                let mut m = self.0.data();
+                if m.mail_fails {
+                    return Err("no mail environment configured".into());
+                }
+                m.mails.push(subject.to_string());
                 Ok("sent".into())
             }),
             WATCH_PUBLISH => {
@@ -155,6 +162,9 @@ impl EffectRunner for Runner {
     }
 }
 
+/// The sweep as the service runs it, so a virtual day is a thousand wakes and not tens of thousands.
+const SWEEP_MS: u64 = 60_000;
+
 struct World {
     d: VirtualDriver,
     clock: VirtualClock,
@@ -167,24 +177,46 @@ struct World {
 
 impl World {
     fn boot(journal: Arc<MemJournal>, clock: &VirtualClock, model: Arc<Model>, rev: u64) -> World {
+        World::boot_rows(journal, clock, model, rev, false)
+    }
+
+    /// `alone` registers only the duties row: a day of its virtual time then costs the wakes it arms, not those of every other row's period.
+    fn boot_rows(journal: Arc<MemJournal>, clock: &VirtualClock, model: Arc<Model>, rev: u64, alone: bool) -> World {
         let s = fixture();
         let c: Arc<dyn Clock> = Arc::new(clock.clone());
         let sink = MemSink::new();
-        let mut engine = open_engine(&s, journal, c, Arc::new(NullMarker), sink.clone(), vec![], Duration::from_secs(10)).unwrap();
-        start_tasks(&mut engine);
+        let mut engine = if alone {
+            let regs = spira_runtime::registrations(&s).into_iter().filter(|r| r.name == duties::NAME).collect();
+            let mut engine = Engine::open(journal, c, regs, 0).unwrap().with_sink(sink.clone()).with_marker(Arc::new(NullMarker)).unwrap();
+            let (_, stream, kind) = spira_runtime::tasks::all().zip(spira_runtime::tasks::boots()).find(|(t, _)| t.name == duties::NAME).unwrap().1;
+            engine.start(stream, kind);
+            engine
+        } else {
+            let mut engine = open_engine(&s, journal, c, Arc::new(NullMarker), sink.clone(), vec![], Duration::from_secs(10)).unwrap();
+            start_tasks(&mut engine);
+            engine
+        };
         let changes = Arc::new(ScriptedChanges::default());
         changes.set(rev);
         let board = Arc::new(StatusBoard::default());
-        let engine = engine.with_sweep(s.sweep_secs * 1000, changes.clone()).with_status_board(board.clone());
+        let engine = engine.with_sweep(SWEEP_MS, changes.clone()).with_status_board(board.clone());
         let d = VirtualDriver::new(engine, clock.clone(), Arc::new(Runner(model.clone())));
         World { d, clock: clock.clone(), model, changes, board, sink, rev }
     }
 
     fn fresh() -> World {
+        World::fresh_rows(false)
+    }
+
+    fn fresh_alone() -> World {
+        World::fresh_rows(true)
+    }
+
+    fn fresh_rows(alone: bool) -> World {
         let clock = VirtualClock::new(START_MS);
         let model = Arc::new(Model::default());
         model.data().now = (START_MS / 1000) as i64;
-        let mut w = World::boot(MemJournal::new(), &clock, model, 1);
+        let mut w = World::boot_rows(MemJournal::new(), &clock, model, 1, alone);
         w.run_for(SETTLE_MS);
         w
     }
@@ -294,7 +326,7 @@ fn a_duty_added_when_its_item_is_already_in_the_named_state_is_due_on_that_add()
 #[test_id(tnkzurg)]
 #[test]
 fn a_virtual_day_with_open_duties_and_no_change_or_deadline_inside_it_runs_the_row_zero_times() {
-    let mut w = World::fresh();
+    let mut w = World::fresh_alone();
     w.model.data().lifecycle.insert("sp-a".into(), "WORKING".into());
     w.add("concierge", Some("sp-a"), Some("item-state=LANDED"), 3 * 86_400, "a");
     w.add("dwarf", None, None, 4 * 86_400, "b");
@@ -309,7 +341,7 @@ fn a_virtual_day_with_open_duties_and_no_change_or_deadline_inside_it_runs_the_r
 #[test_id(tvhjhky)]
 #[test]
 fn a_deadline_passing_marks_a_waiting_and_a_due_duty_overdue_once_each_with_one_mail_each_and_a_deadline_only_duty_is_never_due() {
-    let mut w = World::fresh();
+    let mut w = World::fresh_alone();
     w.model.data().lifecycle.insert("sp-a".into(), "WORKING".into());
     let waiting = w.add("concierge", None, None, 600, "deadline only");
     let due = w.add("concierge", Some("sp-a"), Some("item-state=LANDED"), 1_200, "item then deadline");
@@ -405,4 +437,15 @@ fn a_stop_and_start_makes_a_met_condition_due_once_a_passed_deadline_overdue_onc
     assert_eq!(w.state_of(&format!("duty/concierge/{ahead}")).as_deref(), Some("OVERDUE"), "the deadline ahead fires at its time");
     assert_eq!(w.model.data().mails.len(), 2);
     assert_eq!(w.said(&format!("duty/concierge/{met}")), [Some("DUE".to_string())]);
+}
+
+#[test_id(tt41lkp)]
+#[test]
+fn a_refused_overdue_mail_leaves_the_topic_saying_overdue() {
+    let mut w = World::fresh();
+    w.model.data().mail_fails = true;
+    let id = w.add("concierge", None, None, 300, "deadline only");
+    w.run_for(360_000);
+    assert_eq!(w.state_of(&format!("duty/concierge/{id}")).as_deref(), Some("OVERDUE"));
+    assert_eq!(w.model.data().mails, Vec::<String>::new());
 }

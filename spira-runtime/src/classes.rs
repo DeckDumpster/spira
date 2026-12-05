@@ -172,6 +172,7 @@ pub const CLASSES: &[(&str, EffectClass)] = &[
     ("concierge.ensure.alert", Host),
     ("concierge.ensure.observe", Host),
     ("duties.look", Store),
+    ("duties.mail", Host),
     ("duties.mark-due", Store),
     ("duties.mark-overdue", Store),
     ("mail.wake.observe", Host),

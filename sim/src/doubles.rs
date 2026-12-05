@@ -126,7 +126,7 @@ pub const TASK_EFFECTS: &[(&str, &[&str])] = &[
     ("persona.archivist", &["persona.archivist.observe", "persona.archivist.brief", "unit.start", "unit.stop", "persona.archivist.commit", "persona.archivist.settle", "persona.archivist.digest_send", "persona.archivist.mark", "persona.archivist.forget"]),
     ("intake.filings", &["intake.filings.observe", "intake.filings.file", "intake.filings.append", "intake.filings.ack", "watch.publish"]),
     ("intake.kit_bump", &["intake.kit_bump.observe", "intake.kit_bump.file", "intake.kit_bump.amend"]),
-    ("duties", &["duties.look", "duties.mark-due", "duties.mark-overdue", "watch.publish"]),
+    ("duties", &["duties.look", "duties.mark-due", "duties.mark-overdue", "duties.mail", "watch.publish"]),
     ("cockpit.ensure", &["cockpit.ensure.observe", "unit.start_installed"]),
     ("cockpit-tier-5s", &["cockpit-tier-5s.observe", "cockpit-tier-5s.publish"]),
     ("cockpit-tier-60s", &["cockpit-tier-60s.observe", "cockpit-tier-60s.publish"]),

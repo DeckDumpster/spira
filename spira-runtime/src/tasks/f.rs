@@ -37,7 +37,8 @@ pub static TASKS: &[Task] = &[
         runners: &[
             (duties::LOOK, |e, _, s| duties::look(&crate::tasks::b::lc(e), &s.input)),
             (duties::MARK_DUE, |e, _, s| duties::mark_due(&crate::tasks::b::lc(e), &s.input)),
-            (duties::MARK_OVERDUE, |e, _, s| duties::mark_overdue(&crate::tasks::b::lc(e), &s.input, &|subject, body| e.operator_alert(duties::OPERATOR_FROM, subject, body))),
+            (duties::MARK_OVERDUE, |e, _, s| duties::mark_overdue(&crate::tasks::b::lc(e), &s.input)),
+            (duties::MAIL, |e, _, s| duties::mail(&s.input, &|subject, body| e.operator_alert(duties::OPERATOR_FROM, subject, body))),
         ],
         keys: &[],
         build: |_| duties::Duties.registration(),

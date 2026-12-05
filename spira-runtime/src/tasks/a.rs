@@ -172,13 +172,13 @@ pub static TASKS: &[Task] = &[
     },
     Task {
         name: batcher_forge::NAME,
-        reads: Reads::Looks { wakes: &["lifecycle/", "planning/", "batches/", "readiness/", "deliveries/"], looks: &["locks/lifecycle/"] },
+        reads: Reads::Only(&["lifecycle/", "planning/", "batches/", "readiness/"]),
         plane: runtime::Plane::Work,
         signal: &[],
         boot: batcher_forge::BatcherForge::boot,
         cadence_ms: |_| batcher_forge::CADENCE_MS,
         files: super::all_ref_files, units: |_| vec![],
-        forge: &[runtime::ForgeKind::PullRequest],
+        forge: &[],
         period: None,
         effects: batcher_forge::EFFECTS,
         runners: {
@@ -196,7 +196,7 @@ pub static TASKS: &[Task] = &[
         boot: queue_step::QueueStep::boot,
         cadence_ms: |_| queue_step::CADENCE_MS,
         files: |s| [run_files(s), super::land_ref_files(s), super::repo_dirs(|r| s.world.queue_dir.join(r))].concat(), units: |_| vec![],
-        forge: &[runtime::ForgeKind::Check, runtime::ForgeKind::PullRequest],
+        forge: &[],
         period: None,
         effects: queue_step::EFFECTS,
         runners: {

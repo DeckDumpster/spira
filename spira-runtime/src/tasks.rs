@@ -1013,7 +1013,7 @@ mod tests {
         let batcher = row(a::batcher_local::NAME).reads;
         assert_eq!((batcher.prefixes(), batcher.looks()), (&["lifecycle/", "planning/", "batches/", "readiness/", "deliveries/"][..], &["batch-ids/", "locks/lifecycle/"][..]));
         let forge = row(a::batcher_forge::NAME).reads;
-        assert_eq!((forge.prefixes(), forge.looks()), (&["lifecycle/", "planning/", "batches/", "readiness/", "deliveries/"][..], &["locks/lifecycle/"][..]));
+        assert_eq!((forge.prefixes(), forge.looks()), (&["lifecycle/", "planning/", "batches/", "readiness/"][..], &[][..]));
         let publish = row(a::publish::NAME).reads;
         assert_eq!((publish.prefixes(), publish.looks()), (&["batches/", "lifecycle/", "planning/", "readiness/"][..], &[][..]));
     }
