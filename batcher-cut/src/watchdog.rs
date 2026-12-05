@@ -24,7 +24,7 @@ pub fn stalled(body: &str, head: &str, now: u64, slack: u64, alive: impl Fn(u64)
 }
 
 pub fn pid_alive(pid: u64) -> bool {
-    Path::new("/proc").join(pid.to_string()).exists()
+    Path::new(system_paths::PROC).join(pid.to_string()).exists()
 }
 
 /// [`stalled`] for the progress file under `run`.
