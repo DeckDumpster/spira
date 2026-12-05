@@ -1,0 +1,29 @@
+[package]
+name = "duty"
+version = "0.1.0"
+edition = "2021"
+publish = false
+autotests = false
+description = "duty — what an agent owes: add, list, show, change, done and withdraw a duty row in the lifecycle store, through spira-lc."
+
+[lib]
+name = "duty"
+path = "src/lib.rs"
+
+[[bin]]
+name = "duty"
+path = "src/main.rs"
+test = false
+
+[features]
+integration = ["lifecycle/integration", "spira-config/integration", "spira-otel/integration", "spira-store/integration", "spira-test-id/integration"]
+
+[dependencies]
+lifecycle = { path = "../lifecycle" }
+serde_json = { version = "1", features = ["preserve_order"] }
+spira-config = { path = "../spira-config" }
+spira-otel = { path = "../spira-otel" }
+spira-store = { path = "../spira-store" }
+
+[dev-dependencies]
+spira-test-id = { path = "../spira-test-id" }

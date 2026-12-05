@@ -5,6 +5,15 @@ pub const READINESS: &str = "readiness/";
 pub const DELIVERIES: &str = "deliveries/";
 pub const ASKS: &str = "asks/";
 pub const MENDINGS: &str = "mendings/";
+/// Each duty, `duties/<id>`; the allocator behind the id is [`DUTY_SEQ`].
+pub const DUTIES: &str = "duties/";
+pub const DUTY_SEQ: &str = "duties-seq";
+/// One empty row per open duty, by id, by item, by owner and by deadline: the open set is read
+/// through these and never through every duty ever recorded.
+pub const DUTY_OPEN: &str = "duty-open/";
+pub const DUTY_BY_ITEM: &str = "duty-by-item/";
+pub const DUTY_BY_OWNER: &str = "duty-by-owner/";
+pub const DUTY_BY_DEADLINE: &str = "duty-by-deadline/";
 /// Each member branch a mend moved, by bead: what a second mender must build on.
 pub const MENDS: &str = "mends/";
 /// Each GitHub bead's pending issue closeout, `gh-closeout/<bead>`: written in the txn that
@@ -94,6 +103,22 @@ pub fn delivery(id: &str) -> String {
 
 pub fn ask(id: &str) -> String {
     format!("{ASKS}{id}")
+}
+
+pub fn duty(id: &str) -> String {
+    format!("{DUTIES}{id}")
+}
+
+pub fn duty_item(item: &str) -> String {
+    format!("{DUTY_BY_ITEM}{}/", component(item))
+}
+
+pub fn duty_owner(owner: &str) -> String {
+    format!("{DUTY_BY_OWNER}{}/", component(owner))
+}
+
+pub fn duty_deadline(deadline: i64, id: &str) -> String {
+    format!("{DUTY_BY_DEADLINE}{:020}/{id}", deadline.max(0))
 }
 
 pub fn topic(family: &str) -> String {

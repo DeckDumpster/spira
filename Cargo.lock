@@ -479,6 +479,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "duty"
+version = "0.1.0"
+dependencies = [
+ "lifecycle",
+ "serde_json",
+ "spira-config",
+ "spira-otel",
+ "spira-store",
+ "spira-test-id",
+]
+
+[[package]]
 name = "dwarf"
 version = "1.0.0"
 dependencies = [

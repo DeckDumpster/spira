@@ -1,0 +1,225 @@
+use std::cell::Cell;
+
+use lifecycle::duty::{DutyState, DutyRow};
+use runtime::ports::VirtualClock;
+use serde_json::Value;
+use state_store::{Config, Contract, MemBackend, Object, Ports, Request};
+
+use super::{DutyRecord, Store};
+use crate::control::state::{self, Call};
+
+const AT: i64 = 1_767_225_600;
+
+struct Rig {
+    s: Store<MemBackend>,
+    n: Cell<u64>,
+}
+
+impl Rig {
+    fn new() -> Self {
+        let c = Contract::open(MemBackend::new(), Ports::virtual_clock(&VirtualClock::new(AT as u64 * 1_000)), Config { min_lock_ttl_ms: 1_000 }).unwrap();
+        Rig { s: Store::new(c, 1_000), n: Cell::new(0) }
+    }
+
+    fn lc(&self, argv: &[&str]) -> (i32, String) {
+        self.n.set(self.n.get() + 1);
+        let id = format!("r{}", self.n.get());
+        let args: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+        state::run(&self.s, &args, &Call { now: AT, request: &id, inputs: &crate::control::claimable::FIXED })
+    }
+
+    fn json(&self, argv: &[&str]) -> Value {
+        let (rc, out) = self.lc(argv);
+        assert_eq!(rc, 0, "{argv:?}: {out}");
+        serde_json::from_str(&out).unwrap()
+    }
+
+    fn add(&self, owner: &str, item: Option<&str>, deadline: &str, text: &str) -> String {
+        let mut argv = vec!["create-duty", "--owner", owner, "--deadline", deadline, "--text", text];
+        if let Some(i) = item {
+            argv.extend(["--item", i]);
+        }
+        self.json(&argv)["duty_id"].as_str().unwrap().to_string()
+    }
+
+    fn ids(&self, argv: &[&str]) -> Vec<String> {
+        let mut all = vec!["list-duties"];
+        all.extend(argv);
+        self.json(&all)["duties"].as_array().unwrap().iter().map(|d| d["duty_id"].as_str().unwrap().to_string()).collect()
+    }
+
+    /// The duty `id` rewritten as `edit` leaves it, the way the scheduler's own machine step will.
+    fn force(&self, id: &str, edit: impl Fn(&mut DutyRow)) {
+        let key = crate::control::keys::duty(id);
+        let item = self.s.contract().get(&key).unwrap().unwrap();
+        let mut rec: DutyRecord = crate::control::records::decode(&key, &item.value).unwrap();
+        edit(&mut rec.row);
+        let t = state_store::Txn::new().put(&key, Object::new(crate::control::records::encode(&rec).unwrap()));
+        let overdue_open = format!("{}{id}", crate::control::keys::DUTY_OPEN);
+        assert!(self.s.contract().get(&overdue_open).unwrap().is_some());
+        self.s.contract().txn(&t, &Request::new(&format!("force-{id}"), "test", "t")).unwrap();
+    }
+}
+
+#[test_id(tno6my0)]
+#[test]
+fn every_duty_verb_round_trips_through_the_store() {
+    let r = Rig::new();
+    let shown = r.json(&["create-duty", "--owner", "concierge", "--item", "sp-a", "--when", "item-live", "--deadline", "2000", "--text", "reply to Ryan"]);
+    let id = shown["duty_id"].as_str().unwrap();
+    let got = r.json(&["show-duty", id]);
+    assert_eq!(got, shown);
+    assert_eq!((got["state"].as_str(), got["owner"].as_str(), got["item"].as_str(), got["condition"].as_str()), (Some("WAITING"), Some("concierge"), Some("sp-a"), Some("item-live")));
+    assert_eq!((got["deadline"].as_i64(), got["text"].as_str(), got["overdue"].as_bool()), (Some(2000), Some("reply to Ryan"), Some(false)));
+
+    let changed = r.json(&["change-duty", id, "--deadline", "3000", "--when", "item-state=LANDED", "--text", "say it landed"]);
+    assert_eq!((changed["deadline"].as_i64(), changed["condition"].as_str(), changed["text"].as_str()), (Some(3000), Some("item-state=LANDED"), Some("say it landed")));
+    assert_eq!(r.json(&["show-duty", id]), changed);
+
+    let done = r.json(&["close-duty", id, "--exit", "done", "--text", "told him"]);
+    assert_eq!((done["state"].as_str(), done["closed_with"].as_str(), done["closed_at"].as_i64()), (Some("DONE"), Some("told him"), Some(AT)));
+    assert_eq!(r.json(&["show-duty", id])["state"], "DONE");
+
+    let other = r.add("concierge", None, "2000", "second");
+    let withdrawn = r.json(&["close-duty", &other, "--exit", "withdrawn", "--text", "moot"]);
+    assert_eq!((withdrawn["state"].as_str(), withdrawn["closed_with"].as_str()), (Some("WITHDRAWN"), Some("moot")));
+}
+
+#[test_id(tn1022f)]
+#[test]
+fn the_store_assigns_each_duty_its_own_id_and_refuses_one_without_a_deadline() {
+    let r = Rig::new();
+    let (a, b) = (r.add("concierge", None, "10", "a"), r.add("concierge", None, "10", "b"));
+    assert_ne!(a, b);
+    assert!(a < b, "ids sort in the order they were assigned");
+    let (rc, out) = r.lc(&["create-duty", "--owner", "concierge", "--text", "x"]);
+    assert_eq!(rc, 2, "{out}");
+    assert!(out.contains("deadline"), "{out}");
+    let (rc, out) = r.lc(&["create-duty", "--owner", "concierge", "--text", "x", "--deadline", "9", "--when", "item-live"]);
+    assert_eq!(rc, 2, "{out}");
+    assert_eq!(r.ids(&[]), [a, b]);
+}
+
+#[test_id(teq6d8p)]
+#[test]
+fn list_filters_by_owner_item_state_and_overdue_and_each_answers_exactly_its_matches() {
+    let r = Rig::new();
+    let a = r.add("concierge", Some("sp-a"), "10", "a");
+    let b = r.add("dwarf", Some("sp-b"), "20", "b");
+    let c = r.add("concierge", Some("sp-b"), "30", "c");
+    let d = r.add("concierge", None, "40", "d");
+    r.json(&["close-duty", &d, "--exit", "done", "--text", "did"]);
+    let e = r.add("dwarf", None, "50", "e");
+    r.json(&["close-duty", &e, "--exit", "withdrawn", "--text", "no"]);
+    r.force(&c, |row| row.overdue = true);
+    r.force(&b, |row| row.state = DutyState::Due);
+
+    assert_eq!(r.ids(&[]), [a.clone(), b.clone(), c.clone()], "open duties by default");
+    assert_eq!(r.ids(&["--owner", "concierge"]), [a.clone(), c.clone()]);
+    assert_eq!(r.ids(&["--item", "sp-b"]), [b.clone(), c.clone()]);
+    assert_eq!(r.ids(&["--owner", "concierge", "--item", "sp-b"]), std::slice::from_ref(&c));
+    assert_eq!(r.ids(&["--state", "DUE"]), std::slice::from_ref(&b));
+    assert_eq!(r.ids(&["--state", "WAITING"]), [a, c.clone()]);
+    assert_eq!(r.ids(&["--state", "DONE"]), std::slice::from_ref(&d));
+    assert_eq!(r.ids(&["--state", "WITHDRAWN"]), std::slice::from_ref(&e));
+    assert_eq!(r.ids(&["--state", "DONE", "--owner", "dwarf"]), Vec::<String>::new());
+    assert_eq!(r.ids(&["--overdue"]), [c]);
+    assert_eq!(r.ids(&["--state", "WITHDRAWN", "--owner", "dwarf"]), [e]);
+}
+
+#[test_id(t4t9u1i)]
+#[test]
+fn a_walk_with_limit_two_over_five_duties_returns_each_once_in_order() {
+    let r = Rig::new();
+    let all: Vec<String> = (0..5).map(|i| r.add("concierge", None, &(100 - i).to_string(), "t")).collect();
+    for closed in [None, Some("--state")] {
+        if closed.is_some() {
+            for id in &all {
+                r.json(&["close-duty", id, "--exit", "done", "--text", "x"]);
+            }
+        }
+        let mut seen = Vec::new();
+        let mut after: Option<String> = None;
+        loop {
+            let mut argv = vec!["list-duties", "--limit", "2"];
+            if closed.is_some() {
+                argv.extend(["--state", "DONE"]);
+            }
+            if let Some(a) = &after {
+                argv.extend(["--after", a]);
+            }
+            let page = r.json(&argv);
+            seen.extend(page["duties"].as_array().unwrap().iter().map(|d| d["duty_id"].as_str().unwrap().to_string()));
+            match page["next"].as_str() {
+                Some(n) => after = Some(n.to_string()),
+                None => break,
+            }
+        }
+        assert_eq!(seen, all);
+    }
+}
+
+#[test_id(tbm5sam)]
+#[test]
+fn a_changed_when_returns_a_due_duty_to_waiting_and_a_changed_by_clears_the_overdue_mark() {
+    let r = Rig::new();
+    let id = r.add("concierge", Some("sp-a"), "10", "a");
+    r.force(&id, |row| {
+        row.state = DutyState::Due;
+        row.overdue = true;
+    });
+    let kept = r.json(&["change-duty", &id, "--text", "reworded"]);
+    assert_eq!((kept["state"].as_str(), kept["overdue"].as_bool()), (Some("DUE"), Some(true)));
+    let by = r.json(&["change-duty", &id, "--deadline", "99"]);
+    assert_eq!((by["state"].as_str(), by["overdue"].as_bool()), (Some("DUE"), Some(false)));
+    let when = r.json(&["change-duty", &id, "--when", "item-live"]);
+    assert_eq!((when["state"].as_str(), when["condition"].as_str()), (Some("WAITING"), Some("item-live")));
+}
+
+#[test_id(t0nlodo)]
+#[test]
+fn a_closed_duty_refuses_change_done_and_withdraw_and_an_unknown_id_is_no_duty() {
+    let r = Rig::new();
+    let id = r.add("concierge", None, "10", "a");
+    r.json(&["close-duty", &id, "--exit", "done", "--text", "did"]);
+    for argv in [vec!["change-duty", &id, "--text", "x"], vec!["close-duty", &id, "--exit", "done", "--text", "x"], vec!["close-duty", &id, "--exit", "withdrawn", "--text", "x"]] {
+        let (rc, out) = r.lc(&argv);
+        assert_eq!(rc, 3, "{argv:?}: {out}");
+        assert!(out.contains("DONE") && out.contains("duty add"), "{out}");
+    }
+    assert_eq!(r.json(&["show-duty", &id])["closed_with"], "did");
+    for argv in [["show-duty", "du-9"].as_slice(), &["change-duty", "du-9", "--text", "x"], &["close-duty", "du-9", "--exit", "done", "--text", "x"]] {
+        assert_eq!(r.lc(argv).0, 1, "{argv:?}");
+    }
+}
+
+#[test_id(tz8qtfs)]
+#[test]
+fn the_open_set_is_reached_by_item_and_by_deadline_and_a_closed_duty_leaves_both() {
+    let r = Rig::new();
+    let id = r.add("concierge", Some("sp-a"), "77", "a");
+    let keys = |prefix: &str| r.s.contract().list(&[prefix], &state_store::Selector::Everything).unwrap().0.into_iter().map(|i| i.key).collect::<Vec<_>>();
+    assert_eq!(keys(&crate::control::keys::duty_item("sp-a")), [format!("{}{id}", crate::control::keys::duty_item("sp-a"))]);
+    assert_eq!(keys(crate::control::keys::DUTY_BY_DEADLINE), [crate::control::keys::duty_deadline(77, &id)]);
+    r.json(&["change-duty", &id, "--deadline", "88"]);
+    assert_eq!(keys(crate::control::keys::DUTY_BY_DEADLINE), [crate::control::keys::duty_deadline(88, &id)]);
+    r.json(&["close-duty", &id, "--exit", "withdrawn", "--text", "x"]);
+    assert!(keys(crate::control::keys::DUTY_BY_DEADLINE).is_empty() && keys(crate::control::keys::DUTY_OPEN).is_empty() && keys(&crate::control::keys::duty_item("sp-a")).is_empty());
+}
+
+#[test_id(ta1cybh)]
+#[test]
+fn a_bad_when_on_change_is_refused_naming_the_conditions_and_empty_text_names_its_exit() {
+    let r = Rig::new();
+    let id = r.add("concierge", None, "10", "a");
+    for when in ["whenever", "item-live", "fleet-idle=now"] {
+        let (rc, out) = r.lc(&["change-duty", &id, "--when", when]);
+        assert_eq!(rc, 2, "{when}: {out}");
+    }
+    let (_, out) = r.lc(&["change-duty", &id, "--when", "whenever"]);
+    assert!(["item-state", "item-live", "round-finished", "fleet-idle", "release-active"].iter().all(|c| out.contains(c)), "{out}");
+    let (rc, out) = r.lc(&["change-duty", &id, "--text", " "]);
+    assert_eq!(rc, 3, "{out}");
+    assert!(out.contains("WAITING") && !out.contains("IllegalTransition"), "{out}");
+    assert_eq!(r.json(&["show-duty", &id])["condition"], Value::Null);
+}

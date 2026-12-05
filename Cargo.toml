@@ -34,6 +34,7 @@ members = [
     "spira-otel",
     "spira-pub",
     "spira-sub",
+    "duty",
     "hel",
     "tsd-lifecycle-export",
     "work",

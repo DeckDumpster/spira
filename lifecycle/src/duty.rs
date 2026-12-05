@@ -1,0 +1,253 @@
+//! The duty machine: a thing an agent owes, with a deadline and optionally a condition. A duty
+//! is WAITING or DUE until `done` or `withdraw` closes it with the words that did. DUE and the
+//! `overdue` mark are set by whoever evaluates the condition and the clock; this machine keeps
+//! them and returns a duty to WAITING when its condition changes and clears the mark when its
+//! deadline moves.
+
+use crate::bead::BeadState;
+use crate::{Outcome, Refusal, Version};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub enum DutyState {
+    Waiting,
+    Due,
+    Done,
+    Withdrawn,
+}
+
+impl DutyState {
+    pub fn is_terminal(self) -> bool {
+        matches!(self, DutyState::Done | DutyState::Withdrawn)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DutyState::Waiting => "WAITING",
+            DutyState::Due => "DUE",
+            DutyState::Done => "DONE",
+            DutyState::Withdrawn => "WITHDRAWN",
+        }
+    }
+
+    #[allow(clippy::should_implement_trait)]
+    pub fn from_str(s: &str) -> Option<Self> {
+        Some(match s {
+            "WAITING" => DutyState::Waiting,
+            "DUE" => DutyState::Due,
+            "DONE" => DutyState::Done,
+            "WITHDRAWN" => DutyState::Withdrawn,
+            _ => return None,
+        })
+    }
+}
+
+/// The closed list of condition names.
+pub const CONDITIONS: [&str; 5] = ["item-state", "item-live", "round-finished", "fleet-idle", "release-active"];
+
+/// One condition name from [`CONDITIONS`] with the argument it takes, if any.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Condition {
+    pub name: String,
+    pub arg: Option<String>,
+}
+
+impl Condition {
+    /// `<name>[=<arg>]` for a duty on `item`; the refusal names what is missing or not allowed.
+    pub fn parse(spec: &str, item: Option<&str>) -> Result<Condition, String> {
+        let (name, arg) = match spec.split_once('=') {
+            Some((n, a)) => (n, Some(a.to_string())),
+            None => (spec, None),
+        };
+        let list = || CONDITIONS.join(", ");
+        if !CONDITIONS.contains(&name) {
+            return Err(format!("--when {name:?} is not a condition; the conditions are {}", list()));
+        }
+        let needs_item = matches!(name, "item-state" | "item-live");
+        let takes_arg = matches!(name, "item-state" | "round-finished" | "release-active");
+        if needs_item && item.is_none() {
+            return Err(format!("--when {name} needs --item <id>"));
+        }
+        match (takes_arg, arg.as_deref()) {
+            (true, None | Some("")) => Err(format!("--when {name} needs its argument: --when {name}=<{}>", arg_name(name))),
+            (false, Some(_)) => Err(format!("--when {name} takes no argument")),
+            (true, Some(a)) if name == "item-state" && BeadState::from_str(a).is_none() => {
+                Err(format!("--when item-state={a} is not a bead state"))
+            }
+            _ => Ok(Condition { name: name.to_string(), arg }),
+        }
+    }
+
+    pub fn spec(&self) -> String {
+        match &self.arg {
+            Some(a) => format!("{}={a}", self.name),
+            None => self.name.clone(),
+        }
+    }
+}
+
+fn arg_name(name: &str) -> &'static str {
+    match name {
+        "item-state" => "STATE",
+        "round-finished" => "repo",
+        _ => "release",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DutyRow {
+    pub duty_id: String,
+    pub owner: String,
+    pub item: Option<String>,
+    pub condition: Option<Condition>,
+    /// Epoch seconds.
+    pub deadline: i64,
+    pub text: String,
+    pub state: DutyState,
+    pub overdue: bool,
+    /// What was done, or why it was withdrawn.
+    pub closed_with: Option<String>,
+    pub version: Version,
+}
+
+impl DutyRow {
+    pub fn open(duty_id: impl Into<String>, owner: impl Into<String>, item: Option<String>, condition: Option<Condition>, deadline: i64, text: impl Into<String>) -> Self {
+        DutyRow { duty_id: duty_id.into(), owner: owner.into(), item, condition, deadline, text: text.into(), state: DutyState::Waiting, overdue: false, closed_with: None, version: 0 }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub enum DutyEventKind {
+    /// Each field given is replaced; a duty with a new condition is WAITING again, one with a new deadline is no longer overdue.
+    Change { deadline: Option<i64>, condition: Option<Condition>, text: Option<String> },
+    Done { did: String },
+    Withdraw { reason: String },
+}
+
+impl DutyEventKind {
+    fn name(&self) -> &'static str {
+        match self {
+            DutyEventKind::Change { .. } => "Change",
+            DutyEventKind::Done { .. } => "Done",
+            DutyEventKind::Withdraw { .. } => "Withdraw",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DutyEvent {
+    pub expect: DutyState,
+    pub version: Version,
+    pub kind: DutyEventKind,
+}
+
+pub fn apply(row: &DutyRow, ev: &DutyEvent) -> Outcome<DutyRow> {
+    if ev.expect != row.state {
+        return Outcome::refuse(row.clone(), Refusal::ExpectMismatch { expected: ev.expect.as_str().into(), actual: row.state.as_str().into() });
+    }
+    if ev.version != row.version {
+        return Outcome::refuse(row.clone(), Refusal::StaleVersion { given: ev.version, current: row.version });
+    }
+    if row.state.is_terminal() {
+        return Outcome::refuse(row.clone(), Refusal::Terminal { state: row.state.as_str().into() });
+    }
+    let illegal = |what: &str| Outcome::refuse(row.clone(), Refusal::IllegalTransition { state: row.state.as_str().into(), event: format!("{} {what}", ev.kind.name()) });
+    let mut next = row.clone();
+    match &ev.kind {
+        DutyEventKind::Change { deadline, condition, text } => {
+            if deadline.is_none() && condition.is_none() && text.is_none() {
+                return illegal("with nothing to change");
+            }
+            if text.as_deref().is_some_and(|t| t.trim().is_empty()) {
+                return illegal("to empty text");
+            }
+            if let Some(d) = deadline {
+                next.deadline = *d;
+                next.overdue = false;
+            }
+            if let Some(c) = condition {
+                next.condition = Some(c.clone());
+                next.state = DutyState::Waiting;
+            }
+            if let Some(t) = text {
+                next.text = t.clone();
+            }
+        }
+        DutyEventKind::Done { did: words } | DutyEventKind::Withdraw { reason: words } => {
+            if words.trim().is_empty() {
+                return illegal("without words");
+            }
+            next.state = if matches!(ev.kind, DutyEventKind::Done { .. }) { DutyState::Done } else { DutyState::Withdrawn };
+            next.closed_with = Some(words.clone());
+        }
+    }
+    next.version = row.version + 1;
+    Outcome::applied(next)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row() -> DutyRow {
+        DutyRow::open("du-1", "concierge", Some("sp-a".into()), None, 100, "reply")
+    }
+
+    fn ev(row: &DutyRow, kind: DutyEventKind) -> DutyEvent {
+        DutyEvent { expect: row.state, version: row.version, kind }
+    }
+
+    #[test_id(txlx9va)]
+    #[test]
+    fn a_changed_condition_returns_a_due_duty_to_waiting_and_a_changed_deadline_clears_overdue() {
+        let mut due = row();
+        due.state = DutyState::Due;
+        due.overdue = true;
+        let c = Condition::parse("item-live", Some("sp-a")).unwrap();
+        let o = apply(&due, &ev(&due, DutyEventKind::Change { deadline: None, condition: Some(c), text: None }));
+        assert_eq!((o.row.state, o.row.overdue), (DutyState::Waiting, true));
+        let o = apply(&due, &ev(&due, DutyEventKind::Change { deadline: Some(200), condition: None, text: None }));
+        assert_eq!((o.row.state, o.row.overdue, o.row.deadline), (DutyState::Due, false, 200));
+    }
+
+    #[test_id(tkfkvjx)]
+    #[test]
+    fn a_closed_duty_refuses_every_exit_and_is_unchanged() {
+        let closed = apply(&row(), &ev(&row(), DutyEventKind::Done { did: "sent".into() })).row;
+        assert_eq!((closed.state, closed.closed_with.as_deref()), (DutyState::Done, Some("sent")));
+        for kind in [DutyEventKind::Withdraw { reason: "moot".into() }, DutyEventKind::Change { deadline: Some(1), condition: None, text: None }] {
+            let o = apply(&closed, &ev(&closed, kind));
+            assert_eq!(o.refusal, Some(Refusal::Terminal { state: "DONE".into() }));
+            assert_eq!(o.row, closed);
+        }
+    }
+
+    #[test_id(tw0si4l)]
+    #[test]
+    fn an_exit_without_words_and_a_change_of_nothing_are_refused() {
+        assert!(!apply(&row(), &ev(&row(), DutyEventKind::Withdraw { reason: " ".into() })).applied);
+        assert!(!apply(&row(), &ev(&row(), DutyEventKind::Change { deadline: None, condition: None, text: None })).applied);
+    }
+
+    #[test_id(t2ku7le)]
+    #[test]
+    fn a_condition_takes_the_argument_and_item_its_name_requires() {
+        assert_eq!(Condition::parse("fleet-idle", None).unwrap().spec(), "fleet-idle");
+        assert_eq!(Condition::parse("item-state=LANDED", Some("sp-a")).unwrap().spec(), "item-state=LANDED");
+        assert!(Condition::parse("item-state=LANDED", None).is_err());
+        assert!(Condition::parse("item-live", None).is_err());
+        assert!(Condition::parse("round-finished", None).is_err());
+        assert!(Condition::parse("release-active=", None).is_err());
+        assert!(Condition::parse("fleet-idle=x", None).is_err());
+        assert!(Condition::parse("item-state=NOPE", Some("sp-a")).is_err());
+        let e = Condition::parse("when-ever", None).unwrap_err();
+        assert!(CONDITIONS.iter().all(|c| e.contains(c)), "{e}");
+    }
+
+    #[test_id(t9yqv68)]
+    #[test]
+    fn states_round_trip_their_names() {
+        for s in [DutyState::Waiting, DutyState::Due, DutyState::Done, DutyState::Withdrawn] {
+            assert_eq!(DutyState::from_str(s.as_str()), Some(s));
+        }
+    }
+}
