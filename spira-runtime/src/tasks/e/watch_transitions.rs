@@ -908,7 +908,7 @@ fn in_effect_commit(releases_dir: &std::path::Path) -> Option<String> {
 
 /// The commits that count as in force: the one `current` names, and the newest the release
 /// machine records activated. Either may lag the other, so a landing either contains is live.
-fn releases_in_effect(releases: &[release::machine::Release], releases_dir: &std::path::Path) -> Vec<String> {
+fn releases_in_effect(releases: &[release::machine::Release], current: Option<&String>) -> Vec<String> {
     let newest_activated = releases
         .iter()
         .filter_map(|r| {
@@ -917,7 +917,7 @@ fn releases_in_effect(releases: &[release::machine::Release], releases_dir: &std
         })
         .max()
         .map(|(_, sha)| sha);
-    let mut out: Vec<String> = in_effect_commit(releases_dir).into_iter().collect();
+    let mut out: Vec<String> = current.cloned().into_iter().collect();
     out.extend(newest_activated.filter(|s| !out.contains(s)));
     out
 }
@@ -1043,26 +1043,63 @@ fn oldest_unreleased(
     None
 }
 
+/// Everything the observe reads from the run volume, read together so a slow volume is one wait
+/// that can be passed over, not one per file.
+#[derive(Clone, Debug, Default)]
+pub struct RunFacts {
+    pub releases: Option<Result<Vec<release::machine::Release>, String>>,
+    pub current: Option<String>,
+    pub progress: Option<String>,
+    pub pace: Vec<(String, Option<String>)>,
+    pub maintenance: Option<spira_world::freeze::Maintenance>,
+    pub halt: Option<Halt>,
+}
+
+impl RunFacts {
+    pub fn read(run_dir: &std::path::Path, releases_dir: &std::path::Path) -> RunFacts {
+        let pace = std::fs::read_dir(run_dir.join("rounds-pace")).into_iter().flatten().flatten().filter(|e| e.path().is_dir()).map(|e| (e.file_name().to_string_lossy().into_owned(), std::fs::read_to_string(e.path().join("pause")).ok())).collect();
+        RunFacts {
+            releases: Some(release::machine::all(&run_dir.join("release")).map_err(|e| e.to_string())),
+            current: in_effect_commit(releases_dir),
+            progress: std::fs::read_to_string(run_dir.join("round-progress.json")).ok(),
+            pace,
+            maintenance: spira_world::freeze::read_maintenance(run_dir),
+            halt: crate::world::read_halt(run_dir),
+        }
+    }
+
+    fn records(&self) -> &[release::machine::Release] {
+        self.releases.as_ref().and_then(|r| r.as_ref().ok()).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn last_activation(&self) -> Option<u64> {
+        crate::watchers::last_activation_in(self.records())
+    }
+
+    pub fn current_activation(&self) -> Option<crate::watchers::Activation> {
+        crate::watchers::current_activation_in(self.records())
+    }
+}
+
 /// The snapshot of the lifecycle control store (`dwell` through `lc`), the release machine
-/// records under `run_dir` and the running round's progress file. Anything unreadable, or no
+/// records and the running round's progress file as `facts` read them. Anything unreadable, or no
 /// release ever recorded, is BLIND rather than an empty table.
 pub fn observe(
-    run_dir: &std::path::Path,
-    releases_dir: &std::path::Path,
+    facts: &RunFacts,
     release_repo: &str,
     lc: &dyn Fn(&[&str]) -> Result<serde_json::Value, String>,
     ancestor: Ancestor,
     window_s: u64,
     scheduler: Option<&str>,
 ) -> Snapshot {
-    let releases = match release::machine::all(&run_dir.join("release")) {
+    let releases = match facts.releases.clone().unwrap_or_else(|| Ok(vec![])) {
         Ok(r) => r,
         Err(e) => return blind(&format!("release machine records: {e}")),
     };
     if releases.is_empty() {
         return blind("no release machine record under run/release/machine");
     }
-    let current = in_effect_commit(releases_dir);
+    let current = facts.current.clone();
     let recorded = releases
         .iter()
         .flat_map(|r| r.events.iter().map(move |e| (r, e)))
@@ -1073,11 +1110,10 @@ pub fn observe(
         })
         .map(|(_, e)| e.at)
         .max();
-    let activated = crate::watchers::last_activation(run_dir);
-    let activation = crate::watchers::current_activation(run_dir);
-    let maintenance = spira_world::freeze::read_maintenance(run_dir);
-    let blind = |why: &str| Snapshot { activated_at: activated, activation: activation.clone(), maintenance: maintenance.clone(), ..blind(why) };
-    let in_effect = releases_in_effect(&releases, releases_dir);
+    let activated = facts.last_activation();
+    let activation = facts.current_activation();
+    let blind = |why: &str| Snapshot { activated_at: activated, activation: activation.clone(), maintenance: facts.maintenance.clone(), ..blind(why) };
+    let in_effect = releases_in_effect(&releases, current.as_ref());
     let window = window_s.to_string();
     let after = if current.is_some() {
         0
@@ -1105,16 +1141,14 @@ pub fn observe(
         .into_iter()
         .collect();
     let mut snap = snapshot_of(&dwell, recorded, landed_after).unwrap_or_else(|e| blind(&e));
-    let progress = std::fs::read_to_string(run_dir.join("round-progress.json"))
-        .ok()
-        .and_then(|t| round_owner(&t));
+    let progress = facts.progress.as_deref().and_then(round_owner);
     snap.owners
         .extend(progress.map(|o| (DELIVERY_EDGE.to_string(), o)));
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     snap.owners.extend(TASK_OWNERS.iter().map(|(edge, task)| (edge.to_string(), task_owner(task_overdue_s(scheduler, task, now), now))));
     snap.owed = TASK_OWNERS.iter().filter_map(|(edge, task)| Some((edge.to_string(), task_owed_at_s(scheduler, task)?))).collect();
     let batcher_beat = snap.owners.get(CUT_EDGE).and_then(|o| o.beat);
-    let pace = pace_owners(run_dir, batcher_beat);
+    let pace = pace_owners_of(&facts.pace, batcher_beat);
     let batcher_owed = snap.owed.get(CUT_EDGE).copied();
     snap.owed.extend(pace.iter().filter_map(|(key, _)| Some((key.clone(), batcher_owed?))));
     snap.owners.extend(pace);
@@ -1179,15 +1213,11 @@ pub fn log_append(cfg: &Config, line: &str) -> Result<String, String> {
 
 /// Each repo's cut owner under `<run_dir>/rounds-pace/`: the batcher's `beat`, failed by a `pause`.
 pub fn pace_owners(run_dir: &std::path::Path, beat: Option<u64>) -> Vec<(String, Owner)> {
-    let Ok(repos) = std::fs::read_dir(run_dir.join("rounds-pace")) else { return vec![] };
-    repos
-        .flatten()
-        .filter(|e| e.path().is_dir())
-        .map(|e| {
-            let pause = std::fs::read_to_string(e.path().join("pause")).ok();
-            (cut_owner_key(&e.file_name().to_string_lossy()), pace_owner(beat, pause.as_deref()))
-        })
-        .collect()
+    pace_owners_of(&RunFacts::read(run_dir, &run_dir.join("absent")).pace, beat)
+}
+
+fn pace_owners_of(pace: &[(String, Option<String>)], beat: Option<u64>) -> Vec<(String, Owner)> {
+    pace.iter().map(|(repo, pause)| (cut_owner_key(repo), pace_owner(beat, pause.as_deref()))).collect()
 }
 
 /// A snapshot that is not there: the store or the release records could not be read.
