@@ -544,16 +544,12 @@ pub fn drive<R: RoundRunner, O: RoundOps + ?Sized>(
         let poll = if kind == MainKind::Seeded {
             MainPoll::default()
         } else {
-            match runner.poll_main() {
-                Ok(p) => p,
-                Err(e) => {
-                    let gone = runner.pass_ejected();
-                    if gone.is_empty() {
-                        return Err(e);
-                    }
-                    return Ok(ejected_stop(runner, gone));
-                }
+            let polled = runner.poll_main();
+            let gone = runner.pass_ejected();
+            if !gone.is_empty() {
+                return Ok(ejected_stop(runner, gone));
             }
+            polled?
         };
         let now = runner.now();
         for (suite, green) in poll.results {
@@ -669,8 +665,9 @@ pub fn drive<R: RoundRunner, O: RoundOps + ?Sized>(
 }
 
 fn ejected_stop<R: RoundRunner>(runner: &mut R, gone: Vec<String>) -> Settled {
-    // The ejecting verb already stopped the legs: a stop that finds nothing running is not a fault.
-    let _ = runner.stop_main();
+    if let Err(e) = runner.stop_main() {
+        eprintln!("batcher: stopping the pass after an eject beside it: {e}");
+    }
     let now = runner.now();
     Settled {
         decision: Decision::default(),
@@ -6450,6 +6447,18 @@ pub(crate) mod tests {
     }
 
     #[test_id(twv7n33)]
+    #[test]
+    fn a_member_ejected_beside_the_pass_with_another_stacked_on_it_takes_both_out_of_the_next_pass() {
+        let mut f = Fake::new(|_, _| false);
+        f.dur.insert("test-a.sh".into(), 600);
+        f.ejected_beside_pass = vec![(30, vec!["m2".into(), "m3".into()])];
+        let mut ops = Ops::default();
+        let end = attribute_round(&mut f, &mut ops, &["test-a.sh".to_string()], vec![member("m1"), member("m2"), member("m3")], budget6());
+        assert_eq!(ops.rebuilt[0], vec!["m1".to_string()]);
+        assert!(matches!(end, Ok(RoundEnd::Land { members, .. }) if members.len() == 1 && members[0].id == "m1"));
+    }
+
+    #[test_id(t22j5b9)]
     #[test]
     fn every_member_ejected_beside_the_running_pass_empties_the_round() {
         let mut f = Fake::new(|_, _| false);
