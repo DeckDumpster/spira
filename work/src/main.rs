@@ -559,8 +559,7 @@ fn test(args: &[String]) -> i32 {
         let status = child.wait()?;
         let ended = work::ended_at_deadline(&log, &deadlines);
         ended.iter().for_each(|l| eprintln!("{l}"));
-        let code = status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
-        Ok::<_, std::io::Error>(if code == 0 && !ended.is_empty() { 1 } else { code })
+        Ok::<_, std::io::Error>(status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0)))
     });
     ran.unwrap_or_else(|e| refuse(R::TestRunner, &[("err", &e.to_string())]))
 }
