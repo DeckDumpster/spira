@@ -240,6 +240,8 @@ pub struct Effects {
     pub bus: Option<String>,
     /// The scheduler's status board, which the fleet check reads the sentinel's last pass from.
     pub board: Option<Arc<runtime::engine::StatusBoard>>,
+    /// The `forge.changed` source's handles, which a Funnel-returned cause is given through; none outside the scheduler.
+    pub forge_catchup: Option<sources::forge_catchup::Handles>,
     pub enabled: OnceLock<String>,
     pub reconciling: AtomicBool,
     pub concierge_mail: Option<Arc<mail::env::Env>>,
@@ -342,6 +344,13 @@ impl Effects {
     fn watch_topics(&self) -> Option<&watch_topics::WatchTopics> {
         let build = || spira_pub::Publisher::new("spira-runtime").inspect_err(|e| eprintln!("watch rows: nothing will be published: {e}")).ok().map(watch_topics::WatchTopics::new);
         self.watch_topics.get_or_init(build).as_ref()
+    }
+
+    /// Gives `forge.changed` its Funnel-returned cause.
+    pub(crate) fn funnel_returned(&self) -> Result<String, String> {
+        let handles = self.forge_catchup.as_ref().ok_or("no forge.changed source is running here")?;
+        handles.funnel_returned();
+        Ok("forge.changed told Funnel returned".into())
     }
 
     /// What a watch row's observe was asked with: nothing to say builds no publisher.

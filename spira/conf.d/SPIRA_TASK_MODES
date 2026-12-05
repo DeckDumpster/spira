@@ -20,6 +20,7 @@ cockpit.ensure=act
 concierge.ensure=act
 cr-cadence=act
 design-asks=act
+forge-hook=act
 gate.worker=act
 heartbeat=act
 hel.reap_stale=act

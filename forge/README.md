@@ -31,6 +31,20 @@ request's base requires no status check. `pr-state`, `pr-merge-commit`, `pr-red`
 | `variable-set` (value on stdin) | a repository variable |
 | `branch-protect <base> <check>...`, `branch-protection-status` | branch protection; `branch-protect` requires each named check and refuses with none named |
 
+`forge webhook` takes no repository. It makes the App's webhook agree with this host:
+
+1. It reads the secret from the file `SPIRA_FORGE_HOOK_SECRET_FILE` names, or generates one there (32 random
+   bytes as hex, mode 600) when the file is missing or empty. It never prints the secret.
+2. It sets the App's webhook URL to this host's Funnel address (`https://<tailscale name>[:port]/github`, the
+   port being `SPIRA_FORGE_HOOK_FUNNEL_PORT`, omitted when 443) and the App's secret to the file's, in one
+   `PATCH /app/hook/config` under the App's JWT (`SPIRA_GH_APP_ID`, `SPIRA_GH_APP_KEY`).
+3. Run again, it sends nothing when the App's URL is the Funnel address and the file's secret is the one it
+   last sent. GitHub masks the secret on read, so `<secret file>.sent` (mode 600) holds the secret's SHA-256 from
+   the last successful send.
+
+Neither the secret nor the JWT is in argv, a line printed or an error. The API cannot tick the App's "Active"
+box or its event subscriptions: those stay on the App's settings page.
+
 `check-status <pr> <branch>` judges the latest run of the repository's gate workflow on the branch. Its
 first line is one word:
 

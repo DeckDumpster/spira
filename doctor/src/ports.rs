@@ -183,6 +183,9 @@ pub trait World {
     /// `spira-submission status` (key=value lines); `None` when the binary is absent or failed.
     fn submission_status(&self) -> Option<String>;
 
+    /// `tailscale status --json` and `tailscale serve status --json`; `None` when `tailscale` is absent or failed.
+    fn funnel_documents(&self) -> Option<(String, String)>;
+
     fn out(&self, s: &str);
 }
 
