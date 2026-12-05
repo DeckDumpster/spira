@@ -2054,10 +2054,11 @@ impl Lc for FLc {
         let Some(r) = rows.iter_mut().find(|r| r.bead_id == bead) else {
             return Err((1, "no row".into()));
         };
-        if r.ejected_red_tip.as_deref() != Some(tip) {
+        if r.ejected_red_tip.as_deref() != Some(tip) && r.round_red_tip.as_deref() != Some(tip) {
             return Err((3, "refused: illegal".into()));
         }
         r.ejected_red_tip = None;
+        r.round_red_tip = None;
         if r.state == "REWORK" {
             r.state = "SUBMITTED".into();
         }
@@ -2424,6 +2425,8 @@ impl T {
             holds: Vec::new(),
             stack: Default::default(),
             ejected_red_tip: None,
+            round_red_tip: None,
+            round_red_cause: None,
             holder: None,
             repo: None,
         };

@@ -1360,15 +1360,16 @@ pub fn absolve(
         return FAIL;
     }
     let in_row = row.ejected_red_tip.as_deref() == Some(tip.as_str());
+    let in_round_row = row.round_red_tip.as_deref() == Some(tip.as_str());
     let in_record = super::round::batch_red_at(&c, id, &tip);
     let in_gate = gate::redcache::holds_tip(&super::land::verdicts_dir(w, &c.s), &tip);
-    if !in_row && !in_record && !in_gate {
+    if !in_row && !in_round_row && !in_record && !in_gate {
         w.err(format!(
             "queue absolve: no red is recorded against {id} at {tip} — nothing to absolve"
         ));
         return FAIL;
     }
-    if in_row {
+    if in_row || in_round_row {
         if let Err((rc, e)) =
             w.lc.absolve(id, &tip, by, reason.trim(), evidence.trim(), evidence_tip)
         {

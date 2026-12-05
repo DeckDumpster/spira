@@ -194,6 +194,10 @@ pub struct LcBeadRow {
     #[serde(default)]
     pub ejected_red_tip: Option<String>,
     #[serde(default)]
+    pub round_red_tip: Option<String>,
+    #[serde(default)]
+    pub round_red_cause: Option<String>,
+    #[serde(default)]
     pub holder: Option<String>,
     #[serde(default)]
     pub repo: Option<String>,

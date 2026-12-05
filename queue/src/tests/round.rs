@@ -12064,3 +12064,50 @@ fn a_round_vm_rc_3_naming_a_fence_phase_is_an_incomplete_pass_not_a_red() {
     assert!(err.contains("phase=fence-round-image-preflight rc=75"), "{err}");
     assert!(err.contains("the round is not judged"), "{err}");
 }
+
+#[test_id(trzetca)]
+#[test]
+fn a_hand_landing_that_voids_a_round_whose_last_pass_was_red_leaves_each_member_red_at_its_tip() {
+    use super::verdict::on_spira_lcs_rules::{lc_bead, rules_lc};
+    let (ta, tb) = ("a".repeat(40), "b".repeat(40));
+    let t = round_world();
+    let lc = rules_lc(&t);
+    lc_bead(&lc, "sp-a", &ta, true);
+    lc_bead(&lc, "sp-b", &tb, true);
+    lc_bead(&lc, "sp-z", &"c".repeat(40), false);
+    *t.lc.rules.borrow_mut() = Some(lc);
+    t.git.ancestor("b0", &"c".repeat(40));
+    t.git.trees.borrow_mut().insert("c".repeat(40), T_ROUND.into());
+    t.certify("spira", T_ROUND, gate::cert::Source::Round, "-");
+    let members = format!("sp-a:{ta},sp-b:{tb}");
+    assert_eq!(t.run(&["round", "open", "--members", &members, "--name", "hand-1"]), 0, "{}", t.err());
+    let rules = t.lc.rules.borrow();
+    let lc = rules.as_ref().unwrap();
+    lc.cut("hand-1", "spira", "h1", "b0", &members, "test", None).expect("cut");
+    let send = |body: &str| {
+        let (state, version) = lc.batch_state("hand-1").expect("the round");
+        lc.batch_event("hand-1", &state, &version, "test", body, None).unwrap_or_else(|e| panic!("{body}: {e:?}"));
+    };
+    send(r#"{"PassStarted":{"n":1,"head":"h1"}}"#);
+    send(r#"{"PassRed":{"n":1,"red_suites":["tkfuiq1"],"suites_s":1,"build_s":1,"runner":null}}"#);
+    drop(rules);
+    let tip = "c".repeat(40);
+    let argv = ["hand-land", "sp-z", "--tip", &tip, "--by", "concierge", "--reason", "the fix cannot wait", "--evidence", "cargo test -p queue ok", "--evidence-tip", &tip, "--round", "subvert"];
+    assert_eq!(t.run(&argv), 0, "{}", t.err());
+    let rules = t.lc.rules.borrow();
+    for (id, tip) in [("sp-a", &ta), ("sp-b", &tb)] {
+        let row = rules.as_ref().unwrap().bead_row(id).unwrap();
+        assert_eq!(row.round_red_tip.as_deref(), Some(tip.as_str()), "{id}");
+        assert_eq!(row.round_red_cause.as_deref(), Some("round hand-1 pass 1: tkfuiq1"), "{id}");
+    }
+}
+
+#[test_id(t10ncvf)]
+#[test]
+fn absolve_withdraws_a_red_a_round_left_on_the_tip_with_no_ejected_red() {
+    let t = round_world();
+    t.lc.rows.borrow_mut().as_mut().unwrap().iter_mut().find(|r| r.bead_id == "sp-b").unwrap().round_red_tip = Some("tb".into());
+    let absolve = |tip: &str| t.run(&["absolve", "sp-b", "--by=concierge", "--reason=infra red", "--evidence=sccache startup timeout", &format!("--evidence-tip={tip}")]);
+    assert_eq!(absolve("tb"), 0, "{}", t.err());
+    assert_eq!(t.lc.bead_row("sp-b").unwrap().round_red_tip, None);
+}

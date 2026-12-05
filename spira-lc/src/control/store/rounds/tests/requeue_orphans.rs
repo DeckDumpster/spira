@@ -270,3 +270,26 @@ fn requeue_orphans_reads_the_open_rounds_by_state_not_the_batches_prefix() {
     assert_eq!(found.orphans, expected, "the answer the full scan gave");
     assert_eq!(found.phantom_batches, ["b-003", "b-007"]);
 }
+
+#[test_id(trrg5dc)]
+#[test]
+fn an_orphan_released_from_a_round_whose_last_pass_was_red_carries_the_red_at_its_tip() {
+    let r = Rig::new();
+    open_round(&r);
+    let send = |expect: BatchState, kind: BatchEventKind| {
+        let (_, rec) = r.s.batch("b-1").unwrap().unwrap();
+        let ev = BatchEvent { expect, version: rec.value.row.version, kind, actor: "test".into() };
+        r.s.batch_event_with("b-1", &ev, AT + 10, &r.req(), None).unwrap();
+    };
+    send(BatchState::Open, BatchEventKind::PassStarted { n: 1, head: "h1".into() });
+    send(BatchState::CiRunning, BatchEventKind::PassRed { n: 1, red_suites: vec!["tkfuiq1".into()], suites_s: 1, build_s: 1, runner: None });
+    send(BatchState::Attributing, BatchEventKind::Abandon { reason: "ended outside the cascade".into() });
+    assert_eq!(r.state("sp-a"), BeadState::InDelivery);
+    let out =
+        r.s.requeue_orphans("test", true, 1800, AT + 3600, &none(), &r.req())
+            .unwrap();
+    assert_eq!(out.requeued, vec!["sp-a".to_string()], "{out:?}");
+    let row = r.s.record("sp-a").unwrap().unwrap().value.row;
+    assert_eq!(row.round_red_tip, row.tip);
+    assert_eq!(row.round_red_cause.as_deref(), Some("round b-1 pass 1: tkfuiq1"));
+}

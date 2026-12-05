@@ -2247,6 +2247,9 @@ fn open_with_steps(
                 Some(tip) if r.ejected_red_tip.as_deref() == Some(tip.as_str()) => {
                     skips.push(skip(&m.id, "ejected-red", format!("{}: {tip} is a recorded ejected-red tip — not admitted until the tip changes or `queue absolve {} --evidence-tip {tip}` withdraws a red that was not the tree's fault", m.id, m.id)))
                 }
+                Some(tip) if r.round_red_tip.as_deref() == Some(tip.as_str()) => {
+                    skips.push(skip(&m.id, "round-red", format!("{}: {tip} carries a red from {} — not admitted until the tip changes or `queue absolve {} --evidence-tip {tip}` withdraws a red that was not the tree's fault", m.id, r.round_red_cause.as_deref().unwrap_or("a round"), m.id)))
+                }
                 Some(tip) if tip.starts_with(&m.tip) && batch_red_at(&c, &m.id, &tip) => {
                     skips.push(skip(&m.id, "batch-red", format!("{}: {tip} already went red in a batch — not admitted until the tip changes", m.id)))
                 }

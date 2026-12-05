@@ -479,7 +479,7 @@ fn red_unattributed_round_on(seed: u64, red_at: impl Fn(u32) -> bool + Send + Sy
             let members = lc.round.take().map(|(_, m)| m).unwrap_or_default();
             for (id, tip) in members {
                 lc.apply(now, &id, bl::NAME, lifecycle::bead::BeadEventKind::Deliver)?;
-                lc.apply(now, &id, bl::NAME, lifecycle::bead::BeadEventKind::Requeued { tip, red })?;
+                lc.apply(now, &id, bl::NAME, lifecycle::bead::BeadEventKind::Requeued { tip, red, cause: None })?;
             }
             Ok("{}".into())
         });
