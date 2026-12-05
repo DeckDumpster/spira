@@ -312,8 +312,8 @@ impl WatchPerf {
         WatchPerf { config: Config::pinned() }
     }
 
-    pub fn tick() -> (&'static str, &'static str, EventKind) {
-        ("watch.perf/tick", STREAM, EventKind::new(TICK, ""))
+    pub fn boot() -> (&'static str, &'static str, EventKind) {
+        ("watch.perf/boot", STREAM, EventKind::new(TICK, ""))
     }
 
     pub fn registration(self) -> Registration {

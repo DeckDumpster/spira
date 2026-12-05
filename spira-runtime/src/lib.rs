@@ -97,11 +97,16 @@ pub fn spawn_control(path: &std::path::Path, control: status::Control) -> Result
 /// 65,535-byte column, the rest left for an entry that grows once carried.
 pub const CARRY_BYTES: usize = 48 * 1024;
 
-/// Declares every task's tick to the engine, in `tasks::all()` order. Nothing runs.
-pub fn declare_ticks(engine: &mut Engine) {
-    for t in tasks::all() {
-        let (_, stream, kind) = (t.tick)();
-        engine.declare_tick(stream, kind);
+/// The gap between one task's first tick and the next at boot, so the tasks do not all fire
+/// at the same instant and fill every class at once.
+pub const BOOT_STAGGER_MS: u64 = 250;
+
+/// Hands every task its first tick, in `tasks::all()` order, [`BOOT_STAGGER_MS`] apart: the
+/// first now, the last about `BOOT_STAGGER_MS` times the task count later.
+pub fn start_tasks(engine: &mut Engine) {
+    let now = engine.now_ms();
+    for (i, (_, stream, kind)) in tasks::boots().into_iter().enumerate() {
+        engine.start_at(stream, kind, now + i as u64 * BOOT_STAGGER_MS);
     }
 }
 
@@ -208,8 +213,8 @@ pub fn start_engine(s: &Settings, journal: Arc<dyn Journal>, clock: Arc<dyn runt
     let journal = Arc::new(Overheard { inner: journal, startup: startup.clone() });
     let engine = open_engine(s, journal, clock, marker, sink, vec![], startup.deadline / 2).map_err(|e| stamped(&format!("spira-runtime: startup, journal boot: {e}")))?;
     let mut engine = engine.with_status_board(board);
-    startup.enter("declare_ticks");
-    declare_ticks(&mut engine);
+    startup.enter("start_tasks");
+    start_tasks(&mut engine);
     startup.enter("store::start");
     let store = store::start(&s.lc_socket).map(|(views, table)| (views, table, s.lc_socket.clone())).inspect_err(|e| eprintln!("{}", stamped(&format!("spira-runtime: no store views, tasks read the store per tick: {e}")))).ok(); // loop-safe: runs on the startup offload thread
     let engine = match &store {

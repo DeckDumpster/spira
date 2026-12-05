@@ -1135,7 +1135,7 @@ pub fn run_with(seed: u64, script: Script, extra: impl FnOnce(Doubles, &Arc<Worl
     let runner = Arc::new(Timed { inner: inner.clone(), clock: clock.clone(), log: Mutex::new(vec![]) });
     let journal: Arc<dyn Journal> = MemJournal::new();
     let mut engine = Engine::open(journal.clone(), c.clone(), registrations(&settings), seed).map_err(|e| format!("the service's registrations: {e:?}"))?.with_sweep(MIN, Arc::new(StoreRev(world.clone())));
-    for (_, stream, kind) in tasks::all().map(|t| (t.tick)()) {
+    for (_, stream, kind) in tasks::boots() {
         engine.start(stream, kind);
     }
     let mut sources = Sources::default();

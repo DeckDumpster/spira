@@ -170,8 +170,8 @@ fn finish(lc: &LcClient, id: &str, reason: &str) -> Result<(), String> {
 pub struct BrokerExec;
 
 impl BrokerExec {
-    pub fn tick() -> (&'static str, &'static str, EventKind) {
-        ("broker.exec/tick", STREAM, EventKind::new(TICK, ""))
+    pub fn boot() -> (&'static str, &'static str, EventKind) {
+        ("broker.exec/boot", STREAM, EventKind::new(TICK, ""))
     }
 
     pub fn registration(self) -> Registration {
@@ -331,7 +331,7 @@ mod tests {
         let clock = VirtualClock::new(0);
         let reg = BrokerExec.registration().with_wake(Wake { reads: vec!["work-requests/"], min_gap_ms: CADENCE_MS, ..Default::default() });
         let mut e = Engine::open(MemJournal::new(), std::sync::Arc::new(clock.clone()), vec![reg], 1).unwrap().with_sweep(60_000, std::sync::Arc::new(runtime::changes::ScriptedChanges::default()));
-        let (_, stream, kind) = BrokerExec::tick();
+        let (_, stream, kind) = BrokerExec::boot();
         e.start(stream, kind);
         e.run_until_idle().unwrap();
         let probe = e.pending_effects().into_iter().find(|p| p.spec.name == OBSERVE).expect("the boot tick observes").key;

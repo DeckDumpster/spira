@@ -66,8 +66,8 @@ impl ClaimCount {
         Registration::new(NAME, self).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
     }
 
-    pub fn tick() -> (&'static str, &'static str, EventKind) {
-        ("claim-count/tick", STREAM, EventKind::new(TICK, ""))
+    pub fn boot() -> (&'static str, &'static str, EventKind) {
+        ("claim-count/boot", STREAM, EventKind::new(TICK, ""))
     }
 
 }

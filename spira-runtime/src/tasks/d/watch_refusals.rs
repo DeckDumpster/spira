@@ -217,8 +217,8 @@ impl WatchRefusals {
         WatchRefusals { config: Config::pinned() }
     }
 
-    pub fn tick() -> (&'static str, &'static str, EventKind) {
-        ("watch.refusals/tick", STREAM, EventKind::new(TICK, ""))
+    pub fn boot() -> (&'static str, &'static str, EventKind) {
+        ("watch.refusals/boot", STREAM, EventKind::new(TICK, ""))
     }
 
     pub fn registration(self) -> Registration {

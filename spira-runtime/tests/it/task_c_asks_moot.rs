@@ -89,7 +89,7 @@ fn cleared_and_unresolved() -> TaskRig {
             Ok(serde_json::to_string(&CheckOutcome { id: c.id, rc: 0, output: "gone".into() }).unwrap())
         })
         .double(task::RESOLVE, |_| Err("store unreachable".into()));
-    let (_, stream, kind) = H::tick();
+    let (_, stream, kind) = H::boot();
     r.tick(stream, kind).unwrap();
     r
 }

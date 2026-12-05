@@ -78,9 +78,9 @@ macro_rules! hosted {
         }
 
         impl $ty {
-            /// The tick the engine wakes this task on.
-            pub fn tick() -> (&'static str, &'static str, runtime::event::EventKind) {
-                $crate::tasks::b::kit::tick::<$ty>()
+            /// The first tick, handed to `Engine::start` each time the process starts.
+            pub fn boot() -> (&'static str, &'static str, runtime::event::EventKind) {
+                $crate::tasks::b::kit::boot::<$ty>()
             }
 
             pub fn registration(self) -> runtime::event::Registration {
@@ -122,13 +122,13 @@ use reconcile_heimdall::ReconcileHeimdall;
 use reconcile_section::ReconcileSection;
 
 pub static TASKS: &[Task] = &[
-    Task { name: reconcile_section::NAME, reads: Reads::Looks { wakes: &["lifecycle/"], looks: &["telemetry/sections/"] }, plane: runtime::Plane::Work, signal: &[], tick: ReconcileSection::tick, cadence_ms: cadence_ms::<ReconcileSection>, files: run_files::<{ RUN_SECTION }>, units: |_| vec![], forge: &[], period: None, effects: reconcile_section::EFFECTS, runners: &[(reconcile_section::PUBLISH, |e, _, _| reconcile_section::publish(&lc(e)))], keys: &[reconcile_section::KEYS], build: build::<ReconcileSection> },
+    Task { name: reconcile_section::NAME, reads: Reads::Looks { wakes: &["lifecycle/"], looks: &["telemetry/sections/"] }, plane: runtime::Plane::Work, signal: &[], boot: ReconcileSection::boot, cadence_ms: cadence_ms::<ReconcileSection>, files: run_files::<{ RUN_SECTION }>, units: |_| vec![], forge: &[], period: None, effects: reconcile_section::EFFECTS, runners: &[(reconcile_section::PUBLISH, |e, _, _| reconcile_section::publish(&lc(e)))], keys: &[reconcile_section::KEYS], build: build::<ReconcileSection> },
     Task {
         name: reconcile_content::NAME,
         reads: Reads::Only(&["lifecycle/", "planning/", "asks/"]),
         plane: runtime::Plane::Work,
         signal: &[],
-        tick: ReconcileContent::tick,
+        boot: ReconcileContent::boot,
         cadence_ms: cadence_ms::<ReconcileContent>,
         files: run_files::<{ RUN_HALT }>, units: |_| vec![],
         forge: &[],
@@ -143,7 +143,7 @@ pub static TASKS: &[Task] = &[
         reads: Reads::Only(&["telemetry/sections/", "intents/", "knobs/", "telemetry/reconciler/"]),
         plane: runtime::Plane::Work,
         signal: &[],
-        tick: ReconcileGoodput::tick,
+        boot: ReconcileGoodput::boot,
         cadence_ms: cadence_ms::<ReconcileGoodput>,
         files: run_files::<{ RUN_HALT }>, units: |_| vec![],
         forge: &[],
@@ -166,7 +166,7 @@ pub static TASKS: &[Task] = &[
         reads: Reads::Only(&["conditions/", "telemetry/sections/"]),
         plane: runtime::Plane::Work,
         signal: &[],
-        tick: ReconcileHeimdall::tick,
+        boot: ReconcileHeimdall::boot,
         cadence_ms: cadence_ms::<ReconcileHeimdall>,
         files: heimdall_files, units: |_| vec![],
         forge: &[],
@@ -189,7 +189,7 @@ pub static TASKS: &[Task] = &[
         reads: Reads::None,
         plane: runtime::Plane::Work,
         signal: &[],
-        tick: MailReconcile::tick,
+        boot: MailReconcile::boot,
         cadence_ms: cadence_ms::<MailReconcile>,
         files: mail_files, units: |_| vec![],
         forge: &[],
@@ -213,7 +213,7 @@ pub static TASKS: &[Task] = &[
         reads: Reads::Only(&["planning/", "lifecycle/"]),
         plane: runtime::Plane::Work,
         signal: &[],
-        tick: AsksVerify::tick,
+        boot: AsksVerify::boot,
         cadence_ms: cadence_ms::<AsksVerify>,
         files: |_| vec![], units: |_| vec![],
         forge: &[],
@@ -236,7 +236,7 @@ pub static TASKS: &[Task] = &[
         reads: Reads::Looks { wakes: &["lifecycle/", "planning/", "incidents/", "readiness/", "deliveries/"], looks: &["locks/lifecycle/"] },
         plane: runtime::Plane::Work,
         signal: &[],
-        tick: IncidentSettle::tick,
+        boot: IncidentSettle::boot,
         cadence_ms: cadence_ms::<IncidentSettle>,
         files: release_files, units: |_| vec![],
         forge: &[],
@@ -257,7 +257,7 @@ pub static TASKS: &[Task] = &[
         reads: Reads::Only(&["telemetry/sections/", "intents/", "telemetry/reconciler/"]),
         plane: runtime::Plane::Work,
         signal: &[incident_alarms::PAGE, incident_alarms::NOTE, incident_alarms::FLOOR_ASK, incident_alarms::RETRY],
-        tick: IncidentAlarms::tick,
+        boot: IncidentAlarms::boot,
         cadence_ms: cadence_ms::<IncidentAlarms>,
         files: alarms_files, units: |_| vec![],
         forge: &[],
@@ -355,7 +355,7 @@ pub mod kit {
     /// The body of a boot tick. A calendar task's boot tick arms its first elapse and runs
     /// nothing unless `catch_up` resumes a pass; any other task's runs the pass unless
     /// `resume_at` defers it. Every other tick (body [`FIRE`]) runs the pass. A calendar pass is stamped by `Input::Fire` when it starts.
-    pub const RESUME: &str = "resume";
+    pub const BOOT: &str = "boot";
     pub const FIRE: &str = "";
 
     /// The interests every stub registers: its tick, the outcomes of what it asked for, and
@@ -576,8 +576,8 @@ pub mod kit {
         built::<T>(settings).cadence().first_ms()
     }
 
-    pub fn tick<T: Stub>() -> (&'static str, &'static str, EventKind) {
-        (T::SPEC.name, T::SPEC.stream, EventKind::new(T::SPEC.tick, RESUME))
+    pub fn boot<T: Stub>() -> (&'static str, &'static str, EventKind) {
+        (T::SPEC.name, T::SPEC.stream, EventKind::new(T::SPEC.tick, BOOT))
     }
 
     /// [`Stub::catch_up`] for a task whose boot tick only arms the next slot.
@@ -618,14 +618,14 @@ pub mod kit {
         }
         if ev.kind.tag == spec.tick {
             let mut cmds = vec![];
-            let resume_tick = ev.kind.body == RESUME;
-            if resume_tick && !t.cadence().is_calendar() {
+            let boot_tick = ev.kind.body == BOOT;
+            if boot_tick && !t.cadence().is_calendar() {
                 let due = T::resume_at(&carried::<T::Carry>(view, &stream, spec.state), t.cadence(), ev.at);
                 if let Some(at) = due.filter(|at| *at > ev.at) {
                     return vec![Command::Timer { at, kind: EventKind::new(spec.tick, FIRE) }];
                 }
             }
-            let booting = resume_tick && t.cadence().is_calendar();
+            let booting = boot_tick && t.cadence().is_calendar();
             let resumed = if booting { T::catch_up(&carried::<T::Carry>(view, &stream, spec.state), ev.at, t.cadence()) } else { None };
             if t.cadence().is_calendar() && (!booting || resumed.is_some()) {
                 cmds.extend(run(t, ctx, view, &stream, Input::Fire, ev.at));
@@ -740,7 +740,7 @@ pub mod kit {
             let asked = std::sync::atomic::AtomicUsize::new(0);
             let answer = move |_: &str| Ok(answers[asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) % answers.len()].clone());
             let mut r = TaskRig::new(seed, handler::<T>(set).registration()).unwrap().double(T::SPEC.probe, answer);
-            let (_, stream, kind) = tick::<T>();
+            let (_, stream, kind) = boot::<T>();
             r.tick(stream, kind).unwrap();
             r
         }
@@ -777,7 +777,7 @@ pub mod kit {
             let h = handler::<T>(set);
             assert_eq!(h.cadence().first_ms(), first_ms, "{}: cadence", T::SPEC.name);
             let h_jitter_ms = h.cadence().jitter_ms();
-            let (_, stream, kind) = tick::<T>();
+            let (_, stream, kind) = boot::<T>();
             assert_eq!(stream, T::SPEC.stream);
             if has_period {
                 let mut rig = TaskRig::new(1, h.registration()).unwrap();
@@ -844,7 +844,7 @@ pub mod kit {
 
         /// `r` after `T`'s boot tick.
         pub fn booted<T: Stub>(mut r: TaskRig) -> TaskRig {
-            let (_, stream, kind) = tick::<T>();
+            let (_, stream, kind) = boot::<T>();
             r.tick(stream, kind).unwrap();
             r
         }
@@ -866,7 +866,7 @@ pub mod kit {
                 let (name, answer) = (e.to_string(), answer.clone());
                 r.double(e, move |_| Ok(answer(&name)))
             });
-            let (_, stream, kind) = (row.tick)();
+            let (_, stream, kind) = (row.boot)();
             r.tick(stream, kind).unwrap();
             r
         }
@@ -942,7 +942,7 @@ pub mod kit {
             let set = [(CADENCE_KEY, "60")];
             let registration = handler::<Planted>(&set).registration().with_wake(runtime::Wake { period_ms: Some(60_000), ..Default::default() });
             let mut r = TaskRig::new(1, registration).unwrap().with_sweep().double(Planted::SPEC.probe, |_| Ok(r#"{"published":false,"reason":"x"}"#.into()));
-            let (_, stream, kind) = tick::<Planted>();
+            let (_, stream, kind) = boot::<Planted>();
             r.tick(stream, kind).unwrap();
             assert_eq!(fired_at::<Planted>(&r), [0]);
             r.advance(6_999).unwrap();
@@ -1007,7 +1007,7 @@ pub mod kit {
             changes.set(1);
             for row in &rows {
                 assert!(row.period.is_none(), "{} still has a period", row.name);
-                let (_, stream, kind) = (row.tick)();
+                let (_, stream, kind) = (row.boot)();
                 e.start(stream, kind);
             }
             let mut asked = 0;

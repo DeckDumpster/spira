@@ -545,8 +545,8 @@ impl BeadSweep {
         Registration::new(NAME, self).with_rows(RowCodec { stream: STREAM, also: &[], tag: STATE, split, join })
     }
 
-    pub fn tick() -> (&'static str, &'static str, EventKind) {
-        ("bead-sweep/tick", STREAM, EventKind::new(TICK, ""))
+    pub fn boot() -> (&'static str, &'static str, EventKind) {
+        ("bead-sweep/boot", STREAM, EventKind::new(TICK, ""))
     }
 
     fn carry(view: &Projection, stream: &StreamKey) -> Carry {
@@ -1080,7 +1080,7 @@ mod tests {
         let row = Row { id: "sp-a".into(), state: "REWORK".into(), since: Some(0.0), ..Row::default() };
         let world = serde_json::to_string(&Snapshot { rows: vec![row], ..Snapshot::default() }).unwrap();
         let mut rig = crate::watchers::due_rig(sweep().registration(), 1).double(OBSERVE, move |_| Ok(world.clone()));
-        let (_, stream, kind) = BeadSweep::tick();
+        let (_, stream, kind) = BeadSweep::boot();
         rig.tick(stream, kind).unwrap();
         rig.advance(360_000).unwrap();
         assert_eq!(crate::watchers::asked_for(&rig, OBSERVE), 1, "five minutes is not over five minutes");

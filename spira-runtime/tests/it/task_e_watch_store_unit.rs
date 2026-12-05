@@ -19,7 +19,7 @@ fn scripted(state: UnitState) -> Arc<ScriptedUnits> {
 fn rig(units: &Arc<ScriptedUnits>) -> TaskRig {
     let config = Config { unit: UNIT.into(), installed: true };
     let u = units.clone();
-    let (_, stream, kind) = WatchStoreUnit::tick();
+    let (_, stream, kind) = WatchStoreUnit::boot();
     let mut r = TaskRig::new(1, WatchStoreUnit::pinned().registration()).unwrap().double(OBSERVE, move |_| serde_json::to_string(&observe_with(&config, Some(&*u))).map_err(|e| e.to_string())).double(MAIL, |_| Ok("msg-1".into())).double(spira_runtime::watchers::WATCH_PUBLISH, |l| Ok(l.into()));
     r.tick(stream, kind).unwrap();
     acc::assert_healthy(&r, STREAM);
@@ -37,7 +37,7 @@ fn the_row_is_registered_and_its_boot_looks_once_and_arms_no_timer() {
     assert_eq!((t.stream(), t.effects, t.keys.concat()), (STREAM, EFFECTS, KEYS.to_vec()));
     let s = acc::pinned_settings(&[]).expect("settings from the complete fixture");
     let mut r = TaskRig::new(1, (t.build)(&s)).unwrap();
-    let (_, stream, kind) = (t.tick)();
+    let (_, stream, kind) = (t.boot)();
     r.tick(stream, kind).unwrap();
     assert_eq!((r.engine().next_timer_at(), r.requested().len()), (None, 1), "the boot looks once and arms nothing");
 }

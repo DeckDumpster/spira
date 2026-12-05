@@ -159,7 +159,7 @@ fn below_floor(now: u64) -> Snapshot {
 fn a_floor_ask_lost_at_a_restart_is_asked_again() {
     let observed = json(&below_floor(0));
     let mut rig = runtime::taskrig::TaskRig::new(1, t::handler::<H>(SET).registration()).unwrap().hanging(task::FLOOR_ASK).double(task::OBSERVE, move |_| Ok(observed.clone()));
-    let (_, stream, kind) = H::tick();
+    let (_, stream, kind) = H::boot();
     rig.tick(stream, kind).unwrap();
     rig.reopen(t::handler::<H>(SET).registration()).unwrap();
     rig = rig.hanging(task::FLOOR_ASK);
@@ -228,7 +228,7 @@ fn an_unchanged_alarms_reading_over_an_hour_commits_nothing() {
         serde_json::to_string(&snap).map_err(|e| e.to_string())
     };
     let mut rig = runtime::taskrig::TaskRig::new(1, t::handler::<H>(SET).registration()).unwrap().double(task::OBSERVE, observe).double(task::PUBLISH, store_that_hears(published.clone())).double(task::KNOB_INIT, |_| Ok(String::new()));
-    let (_, stream, kind) = spira_runtime::tasks::b::kit::tick::<H>();
+    let (_, stream, kind) = spira_runtime::tasks::b::kit::boot::<H>();
     rig.tick(stream, kind).unwrap();
     for minute in 1..=75u64 {
         clock_ms.store(minute * MIN, std::sync::atomic::Ordering::SeqCst);

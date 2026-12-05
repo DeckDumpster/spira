@@ -23,7 +23,7 @@ fn world(classes: Vec<Class>) -> Arc<Mutex<Snapshot>> {
 }
 
 fn rig(seed: u64, world: Arc<Mutex<Snapshot>>, filer: fn(&str) -> Result<String, String>) -> TaskRig {
-    let (_, stream, kind) = WatchRefusals::tick();
+    let (_, stream, kind) = WatchRefusals::boot();
     let mut r = TaskRig::new(seed, WatchRefusals::new(config()).registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&*world.lock().unwrap()).unwrap())).double(FILE, filer);
     r.tick(stream, kind).unwrap();
     acc::assert_healthy(&r, STREAM);
@@ -50,7 +50,7 @@ fn t1_the_row_is_registered_and_its_boot_arms_the_hourly_tick() {
     let s = acc::pinned_settings(&[]).expect("settings from the complete fixture");
     assert_eq!((row.cadence_ms)(&s), CADENCE_MS);
     let mut r = TaskRig::new(1, (row.build)(&s)).unwrap();
-    let (_, stream, kind) = (row.tick)();
+    let (_, stream, kind) = (row.boot)();
     r.tick(stream, kind).unwrap();
     assert_eq!(r.engine().next_timer_at(), Some(CADENCE_MS));
     assert_eq!(r.requested().iter().map(|q| q.name.as_str()).collect::<Vec<_>>(), [OBSERVE]);
@@ -136,5 +136,5 @@ fn the_carry_is_kept_as_rows_and_not_as_one_whole_row() {
 #[test_id(tj4uhbu)]
 #[test]
 fn a_boot_repeats_no_side_effect_and_misses_none() {
-    spira_runtime::tasks::a::kit::assert_boot_matches_an_unstopped_run(filed_class, || WatchRefusals::new(config()).registration(), STREAM, WatchRefusals::tick().2);
+    spira_runtime::tasks::a::kit::assert_boot_matches_an_unstopped_run(filed_class, || WatchRefusals::new(config()).registration(), STREAM, WatchRefusals::boot().2);
 }

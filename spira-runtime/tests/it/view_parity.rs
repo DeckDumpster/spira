@@ -19,7 +19,7 @@ fn engine(journal: Arc<MemJournal>, clock: &VirtualClock, enabled: bool) -> Engi
 fn without_a_view_program_the_handler_schedules_nothing() {
     let clock = VirtualClock::new(1_800_000_000 * SECOND);
     let mut e = engine(MemJournal::new(), &clock, false);
-    let (_, stream, kind) = View::tick();
+    let (_, stream, kind) = View::boot();
     e.start(stream, kind);
     e.run_until_idle().unwrap();
     assert!(e.pending_effects().is_empty() && e.next_timer_at().is_none());

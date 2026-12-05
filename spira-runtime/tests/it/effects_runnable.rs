@@ -69,18 +69,18 @@ fn every_handler_shape_asks_again_for_a_publish_lost_with_a_stopping_process() {
 
     let missing = grants::Snapshot { checked_at: Some(1), writer: true, missing: vec!["beads".into()], error: None };
     let core = || grants::WriterGrants { interval_ms: 3_600_000 }.registration();
-    a_lost_publish_is_asked_again(core, grants::WriterGrants::tick(), grants::OBSERVE, serde_json::to_string(&missing).unwrap(), 0);
+    a_lost_publish_is_asked_again(core, grants::WriterGrants::boot(), grants::OBSERVE, serde_json::to_string(&missing).unwrap(), 0);
 
     let epic = asks_verify::Snapshot { mislabelled: vec![("sp-e".into(), "epic".into(), "t".into())], ..Default::default() };
     let kit = || spira_runtime::tasks::b::kit::testing::handler::<asks_verify::AsksVerify>(&[(asks_verify::CADENCE_KEY, "900")]).registration();
-    a_lost_publish_is_asked_again(kit, asks_verify::AsksVerify::tick(), asks_verify::OBSERVE, serde_json::to_string(&epic).unwrap(), 0);
+    a_lost_publish_is_asked_again(kit, asks_verify::AsksVerify::boot(), asks_verify::OBSERVE, serde_json::to_string(&epic).unwrap(), 0);
 
     let down = store_unit::Snapshot::Unit { unit: "u".into(), up: false, state: "failed".into() };
     let pattern = || store_unit::WatchStoreUnit.registration();
-    a_lost_publish_is_asked_again(pattern, store_unit::WatchStoreUnit::tick(), store_unit::OBSERVE, serde_json::to_string(&down).unwrap(), 0);
+    a_lost_publish_is_asked_again(pattern, store_unit::WatchStoreUnit::boot(), store_unit::OBSERVE, serde_json::to_string(&down).unwrap(), 0);
 
     let target = intake_gh::Target { slug: "o/r".into(), bead_repo: "r".into(), root_ok: false, existing_issues: None };
     let bad = intake_gh::Snapshot { halted: false, targets: vec![target], store: vec![], now: 1, pages: Default::default(), accept: vec![], contributor_hidden: vec![], reopens: vec![], closed: vec![] };
     let cycle = || intake_gh::IntakeGh { config: Default::default() }.registration();
-    a_lost_publish_is_asked_again(cycle, intake_gh::IntakeGh::tick(), intake_gh::OBSERVE, serde_json::to_string(&bad).unwrap(), 0);
+    a_lost_publish_is_asked_again(cycle, intake_gh::IntakeGh::boot(), intake_gh::OBSERVE, serde_json::to_string(&bad).unwrap(), 0);
 }

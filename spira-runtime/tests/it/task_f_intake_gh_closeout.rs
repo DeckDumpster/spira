@@ -18,7 +18,7 @@ fn handler() -> IntakeGhCloseout {
 fn rig(pending: Result<u64, String>) -> TaskRig {
     let snap = Snapshot { halted: false, pending, rev: "sp-a:0".into() };
     let mut r = TaskRig::new(1, handler().registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&snap).unwrap())).double(DRAIN, |_| Ok(String::new()));
-    let (_, stream, kind) = IntakeGhCloseout::tick();
+    let (_, stream, kind) = IntakeGhCloseout::boot();
     r.tick(stream, kind).unwrap();
     r
 }
@@ -30,7 +30,7 @@ fn the_task_is_registered_and_declares_no_period() {
     assert_eq!(row.stream(), STREAM);
     assert!(row.keys.iter().flat_map(|k| k.iter()).any(|k| *k == CADENCE_KEY), "the cadence is pinned config");
     let mut r = TaskRig::new(1, handler().registration()).unwrap();
-    let (_, stream, kind) = (row.tick)();
+    let (_, stream, kind) = (row.boot)();
     r.tick(stream, kind).unwrap();
     assert!(row.period.is_none(), "only a forge or remote poll keeps a period");
 }

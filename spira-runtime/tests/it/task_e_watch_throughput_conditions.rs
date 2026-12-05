@@ -44,7 +44,7 @@ fn unticked(world: Arc<Mutex<Snapshot>>) -> TaskRig {
 }
 
 fn start(mut r: TaskRig) -> TaskRig {
-    let (_, stream, kind) = WatchThroughput::tick();
+    let (_, stream, kind) = WatchThroughput::boot();
     r.tick(stream, kind).unwrap();
     r
 }
@@ -219,7 +219,7 @@ fn a_restarted_row_publishes_nothing_again_and_asks_its_observe_with_what_it_pub
     let (mut r, _w) = world(stalled(&["alpha"]));
     r.reopen(WatchThroughput::new(config()).registration()).unwrap();
     let mark = r.requested().len();
-    let (_, stream, kind) = WatchThroughput::tick();
+    let (_, stream, kind) = WatchThroughput::boot();
     r.tick(stream, kind).unwrap();
     let asked = &r.requested()[mark..];
     assert!(asked.iter().all(|q| q.name != WATCH_PUBLISH), "{asked:?}");

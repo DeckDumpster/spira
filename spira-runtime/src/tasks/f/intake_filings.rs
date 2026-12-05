@@ -414,8 +414,8 @@ impl IntakeFilings {
         Ok(IntakeFilings { interval_ms: super::cadence_ms(settings, CADENCE_KEY)?, config: super::pinned(settings, KEYS)?, observing })
     }
 
-    pub fn tick() -> (&'static str, &'static str, EventKind) {
-        ("intake.filings/tick", STREAM, EventKind::new(TICK, ""))
+    pub fn boot() -> (&'static str, &'static str, EventKind) {
+        ("intake.filings/boot", STREAM, EventKind::new(TICK, ""))
     }
 
     pub fn registration(self) -> Registration {
@@ -494,7 +494,7 @@ mod tests {
     #[test]
     fn an_alarmed_filing_publishes_the_condition_on_its_hosts_topic() {
         let task = IntakeFilings { interval_ms: 1000, config: BTreeMap::new(), observing: false };
-        let mut rig = watch_topics::fired(task.registration(), IntakeFilings::tick(), OBSERVE, serde_json::to_string(&unparsable()).unwrap());
+        let mut rig = watch_topics::fired(task.registration(), IntakeFilings::boot(), OBSERVE, serde_json::to_string(&unparsable()).unwrap());
         let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
         assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["h"]));
         assert_eq!(change.set["h"].text, "filings-collect: ALARM h/a.json: cannot parse the filing: bad");
@@ -524,7 +524,7 @@ mod tests {
             .double(FILE, move |_| file.clone())
             .double(ACK, move |_| ack.clone())
             .double(crate::watchers::WATCH_PUBLISH, |_| Ok(String::new()));
-        let (_, stream, kind) = IntakeFilings::tick();
+        let (_, stream, kind) = IntakeFilings::boot();
         rig.tick(stream, kind).unwrap();
         rig
     }

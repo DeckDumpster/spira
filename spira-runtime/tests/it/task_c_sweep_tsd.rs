@@ -77,7 +77,7 @@ fn after_a_prune() -> TaskRig {
     let now = 40 * DAY_MS;
     let world = json(&Snapshot { families: vec![fam("cert-pass", 35, now)], ..within(now) });
     let mut r = TaskRig::new(1, t::handler::<H>(SET).registration()).unwrap().double(task::OBSERVE, move |_| Ok(world.clone())).double(task::PRUNE, |_| Ok("cert-pass: kept 10, dropped 4".into()));
-    let (_, stream, kind) = H::tick();
+    let (_, stream, kind) = H::boot();
     r.tick(stream, kind).unwrap();
     r.clock.advance_to(now);
     r.tick(stream, runtime::event::EventKind::new(task::TICK, FIRE)).unwrap();

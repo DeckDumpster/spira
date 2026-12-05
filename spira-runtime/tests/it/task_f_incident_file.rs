@@ -33,7 +33,7 @@ impl Rig {
         let changes = Arc::new(ScriptedChanges::default());
         changes.set(1);
         let mut engine = Engine::open(MemJournal::new(), Arc::new(clock.clone()), vec![reg], 1).unwrap().with_sweep(60_000, changes.clone());
-        let (_, stream, kind) = (row.tick)();
+        let (_, stream, kind) = (row.boot)();
         engine.start(stream, kind);
         let mut rig = Rig { engine, clock, changes, looks: 0, answered: Default::default() };
         assert_eq!(rig.settle(&first), 1, "the boot tick looks once");

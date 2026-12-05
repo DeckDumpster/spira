@@ -105,8 +105,8 @@ impl CockpitTier60s {
         Ok(CockpitTier60s { interval_ms: super::cadence_ms(settings, CADENCE_KEY)?, config: super::pinned(settings, KEYS)? })
     }
 
-    pub fn tick() -> (&'static str, &'static str, EventKind) {
-        ("cockpit-tier-60s/tick", STREAM, EventKind::new(TICK, ""))
+    pub fn boot() -> (&'static str, &'static str, EventKind) {
+        ("cockpit-tier-60s/boot", STREAM, EventKind::new(TICK, ""))
     }
 
     pub fn registration(self) -> Registration {

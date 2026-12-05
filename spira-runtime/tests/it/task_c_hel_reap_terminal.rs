@@ -86,7 +86,7 @@ use spira_runtime::tasks::b::kit::FIRE;
 fn after_a_refused_removal() -> TaskRig {
     let world = json(&Snapshot { rows: [("sp-done".to_string(), "LANDED".to_string())].into(), entries: vec![entry("sp-done", true, 600, None)], ..idle() });
     let mut r = TaskRig::new(1, t::handler::<H>(SET).registration()).unwrap().double(task::OBSERVE, move |_| Ok(world.clone())).double(task::DESTROY_WORKTREE, |_| Err("holder alive".into()));
-    let (_, stream, kind) = H::tick();
+    let (_, stream, kind) = H::boot();
     r.tick(stream, kind).unwrap();
     r.tick(stream, runtime::event::EventKind::new(task::TICK, FIRE)).unwrap();
     r

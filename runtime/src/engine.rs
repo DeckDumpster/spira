@@ -470,10 +470,10 @@ pub struct Engine {
     /// The wake of each recent event, and whether the event began a run (`true`) or derives from one.
     wakes: BTreeMap<EventId, (Wake, bool)>,
     wake_order: VecDeque<EventId>,
-    /// The tick each stream is declared with: its fires are sweeps.
-    tick_tags: BTreeMap<String, String>,
-    /// The tick each stream is declared with, which a look hands.
-    tick_kinds: BTreeMap<String, EventKind>,
+    /// The tick each stream was booted with: its later fires are sweeps.
+    boot_tags: BTreeMap<String, String>,
+    /// The boot tick each stream was started with, which a look hands again.
+    boot_kinds: BTreeMap<String, EventKind>,
     ticking: BTreeMap<String, Ticking>,
     /// The wake rows the journal held at boot, applied once the store's revision is known.
     saved_wake: BTreeMap<String, String>,
@@ -679,8 +679,8 @@ impl Engine {
             resolves: BTreeMap::new(),
             wakes: BTreeMap::new(),
             wake_order: VecDeque::new(),
-            tick_tags: BTreeMap::new(),
-            tick_kinds: BTreeMap::new(),
+            boot_tags: BTreeMap::new(),
+            boot_kinds: BTreeMap::new(),
             causes: BTreeMap::new(),
             ticking,
             saved_wake: BTreeMap::new(),
@@ -850,7 +850,7 @@ impl Engine {
                 }
                 Ok(row) => {
                     let stream = StreamKey(row.stream);
-                    self.tick_tags.insert(stream.0.clone(), row.tag.clone());
+                    self.boot_tags.insert(stream.0.clone(), row.tag.clone());
                     (t.stream, t.tag, t.body, t.last_rev, t.due_at) = (Some(stream), row.tag, row.body, row.rev, row.due_at);
                     t.pending_files = row.pending_files.into_iter().collect();
                     if let Some(delay) = t.wake.files.iter().filter_map(|f| t.wake.delivery_of_file(f).delay_ms()).min().filter(|_| !t.pending_files.is_empty()) {
@@ -1188,7 +1188,7 @@ impl Engine {
         Ok(())
     }
 
-    /// Hands the declared tick to the named task, or to every task, as a run begun by a look.
+    /// Hands the boot tick again to the named task, or to every task, as a run begun by a look.
     fn look(&mut self, ev: &Event) {
         let Some(look) = Look::parse(&ev.kind.body) else { return };
         let cause = RunCause::new(CauseKind::Look, look.detail());
@@ -1196,7 +1196,7 @@ impl Engine {
             .regs
             .iter()
             .filter(|r| look.task.as_deref().is_none_or(|t| t == r.name))
-            .flat_map(|r| self.tick_kinds.iter().filter(|(_, k)| r.handler.interests().contains(&k.tag.as_str())).map(|(s, k)| (s.clone(), k.clone())))
+            .flat_map(|r| self.boot_kinds.iter().filter(|(_, k)| r.handler.interests().contains(&k.tag.as_str())).map(|(s, k)| (s.clone(), k.clone())))
             .collect();
         for (stream, kind) in ticks {
             self.begin(&stream, kind, cause.clone());
@@ -1334,18 +1334,12 @@ impl Engine {
         self.wakes.get(id).map(|&(w, root)| (w, root)).unwrap_or((Wake::Signal, false))
     }
 
-    /// Declares `kind` as the tick of `stream`: the engine wakes the stream's task on it, and a
-    /// look hands it. Nothing runs.
-    pub fn declare_tick(&mut self, stream: &str, kind: EventKind) {
-        self.tick_tags.insert(stream.into(), kind.tag.clone());
-        self.tick_kinds.insert(stream.into(), kind);
-    }
-
-    /// Declares `kind` as the tick of `stream` and hands it to the handlers now, as a look does,
-    /// without shipping it.
+    /// Hand `kind` to the handlers of `stream` now, without shipping it: the way a process
+    /// re-arms its memory-only timers each time it starts.
     pub fn start(&mut self, stream: &str, kind: EventKind) {
-        self.declare_tick(stream, kind.clone());
-        self.begin(stream, kind, RunCause::new(CauseKind::Look, stream));
+        self.boot_tags.insert(stream.into(), kind.tag.clone());
+        self.boot_kinds.insert(stream.into(), kind.clone());
+        self.begin(stream, kind, RunCause::new(CauseKind::Boot, stream));
     }
 
     fn begin(&mut self, stream: &str, kind: EventKind, cause: RunCause) {
@@ -1360,6 +1354,20 @@ impl Engine {
     /// The engine's clock now.
     pub fn now_ms(&self) -> u64 {
         self.clock.now_ms()
+    }
+
+    /// [`start`](Self::start), but handed over at `at` rather than now: a memory-only timer, so
+    /// a process that boots many tasks can spread their first ticks instead of firing them all
+    /// at one instant. A task's own timer for the same tick replaces it, as any re-arm does.
+    pub fn start_at(&mut self, stream: &str, kind: EventKind, at: u64) {
+        if at <= self.clock.now_ms() {
+            return self.start(stream, kind);
+        }
+        self.boot_tags.insert(stream.into(), kind.tag.clone());
+        self.boot_kinds.insert(stream.into(), kind.clone());
+        let id = format!("{stream}/{}", kind.tag);
+        let correlation = CorrelationId(derive_id(format!("start/{id}/{at}")));
+        self.timers.insert(id.clone(), ScheduleRow { id, at, stream: StreamKey(stream.into()), kind, cause: None, correlation });
     }
 
     /// Ship `ev` and queue it for its handlers.
@@ -1540,12 +1548,8 @@ impl Engine {
     }
 
     /// The tick of a task that declared its reads, when `ev` is it: what the engine remembers of the run.
-    fn note_tick(&mut self, name: &str, interests: &[EventKindTag], ev: &Event) -> Vec<String> {
-        if self.sweep.is_none() {
-            return Vec::new();
-        }
-        if self.tick_tags.get(&ev.stream.0) != Some(&ev.kind.tag) {
-            self.adopt_declared_tick(name, interests);
+    fn note_tick(&mut self, name: &str, ev: &Event) -> Vec<String> {
+        if self.sweep.is_none() || self.boot_tags.get(&ev.stream.0) != Some(&ev.kind.tag) {
             return Vec::new();
         }
         let (now, rev) = (self.clock.now_ms(), self.sweep.as_ref().and_then(|w| w.changes.rev()));
@@ -1569,19 +1573,6 @@ impl Engine {
             return std::mem::take(&mut t.pending_files).into_iter().chain(keys).collect();
         }
         Vec::new()
-    }
-
-    /// A task that runs for any event before its tick has run takes its declared tick, at the store's revision now: its due times and wakes then have a tick to hand.
-    fn adopt_declared_tick(&mut self, name: &str, interests: &[EventKindTag]) {
-        if self.ticking.get(name).is_none_or(|t| t.stream.is_some()) {
-            return;
-        }
-        let Some((stream, kind)) = self.tick_kinds.iter().find(|(_, k)| interests.contains(&k.tag.as_str())).map(|(s, k)| (s.clone(), k.clone())) else { return };
-        let rev = self.sweep.as_ref().and_then(|w| w.changes.rev());
-        if let Some(t) = self.ticking.get_mut(name) {
-            (t.stream, t.tag, t.body, t.last_rev, t.stalled) = (Some(StreamKey(stream)), kind.tag, kind.body, rev, None);
-            self.dirty_wake.insert(name.to_string());
-        }
     }
 
     /// A `store.changed` arms the tick of each task that reads a key it names.
@@ -1944,7 +1935,7 @@ impl Engine {
             self.marker.set(&Mark { event: ev.id.clone(), handler: name.to_string(), stream: ev.stream.clone(), stalls })?;
             drop(step);
             let now = self.clock.now_ms();
-            let delivered = self.note_tick(name, handler.interests(), ev);
+            let delivered = self.note_tick(name, ev);
             let (wake, began_run) = self.wake_of(&ev.id);
             let t = self.tracks.entry(name.to_string()).or_default();
             (t.fired_at, t.due_at) = (Some(now), Some(ev.at));
@@ -2257,7 +2248,7 @@ impl Engine {
     }
 
     fn set_timer_cause(&mut self, id: &EventId, stream: &StreamKey, tag: &str) {
-        if self.tick_tags.get(&stream.0).map(String::as_str) == Some(tag) {
+        if self.boot_tags.get(&stream.0).map(String::as_str) == Some(tag) {
             self.set_cause(id, CauseKind::Period, stream.0.as_str());
         } else {
             self.set_cause(id, CauseKind::Timer, tag);
@@ -2301,9 +2292,13 @@ impl Engine {
                     t.sweep_run = None;
                 }
                 let ev = Event { cause: row.cause.clone(), correlation: row.correlation.clone(), ..self.local_event(&row.stream, row.kind.clone(), row.at, None) };
-                let wake = if self.tick_tags.get(&row.stream.0) == Some(&row.kind.tag) { Wake::Sweep } else { Wake::Timer };
+                let wake = if self.boot_tags.get(&row.stream.0) == Some(&row.kind.tag) { Wake::Sweep } else { Wake::Timer };
                 self.set_wake(&ev.id, wake, true);
-                self.set_timer_cause(&ev.id, &row.stream, &row.kind.tag);
+                if wake == Wake::Sweep && row.cause.is_none() {
+                    self.set_cause(&ev.id, CauseKind::Boot, row.stream.0.as_str());
+                } else {
+                    self.set_timer_cause(&ev.id, &row.stream, &row.kind.tag);
+                }
                 self.tick_of.insert(ev.id.clone(), row);
                 self.enqueue_local(ev);
                 n += 1;
@@ -2731,7 +2726,7 @@ mod tests {
         e.submit("ask-1", "s", EventKind::new("ask", "")).unwrap();
         e.run_until_idle().unwrap();
         let runs: Vec<(Value, Value)> = sink.records().iter().filter(|r| r.get("unit") == Some(&RUN_UNIT.into())).map(|r| (r["task"].clone(), r["cause"].clone())).collect();
-        assert_eq!(runs, vec![("waker".into(), "look".into()), ("waker".into(), "event".into())], "the answer to the probe began no run of its own");
+        assert_eq!(runs, vec![("waker".into(), "boot".into()), ("waker".into(), "event".into())], "the answer to the probe began no run of its own");
     }
 
     #[test_id(tf3lykx)]
@@ -3869,25 +3864,31 @@ mod tests {
         (e.status().tasks.iter().map(|t| t.sweep_found).sum(), sweep_found_records(sink).len())
     }
 
-    fn booted(regs: Vec<Registration>, clock: &VirtualClock, changes: &Arc<crate::changes::ScriptedChanges>) -> (Engine, Arc<crate::wide::MemSink>) {
+    fn booted(regs: Vec<Registration>, clock: &VirtualClock, changes: &Arc<crate::changes::ScriptedChanges>, at: Option<u64>) -> (Engine, Arc<crate::wide::MemSink>) {
         let sink = crate::wide::MemSink::new();
         let streams: Vec<String> = regs.iter().map(|r| r.name.clone()).collect();
         let mut e = Engine::open(MemJournal::new(), Arc::new(clock.clone()), regs, 1).unwrap().with_sweep(60_000, changes.clone()).with_sink(sink.clone());
         for s in &streams {
-            e.start(s, EventKind::new(s, ""));
+            match at {
+                Some(at) => e.start_at(s, EventKind::new(s, ""), at),
+                None => e.start(s, EventKind::new(s, "")),
+            }
         }
+        clock.advance(at.unwrap_or(0));
         e.run_until_idle().unwrap();
         (e, sink)
     }
 
     #[test_id(to8fhp6)]
     #[test]
-    fn a_declared_tick_is_never_found_on_the_sweep() {
-        let (clock, changes) = quiet();
-        let regs = vec![acting("only", &["a/"], false, false), acting("polled", &["a/"], true, false), Registration::new("bare", Actor { tags: ["bare", EFFECT_SUCCEEDED], tag: "bare", probe: false })];
-        let (e, sink) = booted(regs, &clock, &changes);
-        assert!(e.status().tasks.iter().all(|t| t.runs_by_wake.get("sweep") == Some(&1)), "every row ticked");
-        assert_eq!(found(&e, &sink), (0, 0));
+    fn a_boot_tick_is_never_found_on_the_sweep_however_it_was_handed_over() {
+        for at in [None, Some(5_000)] {
+            let (clock, changes) = quiet();
+            let regs = vec![acting("only", &["a/"], false, false), acting("polled", &["a/"], true, false), Registration::new("bare", Actor { tags: ["bare", EFFECT_SUCCEEDED], tag: "bare", probe: false })];
+            let (e, sink) = booted(regs, &clock, &changes, at);
+            assert!(e.status().tasks.iter().all(|t| t.runs_by_wake.get("sweep") == Some(&1)), "{at:?}: every row booted");
+            assert_eq!(found(&e, &sink), (0, 0), "{at:?}");
+        }
     }
 
     #[test_id(tzyg3wt)]
@@ -3895,7 +3896,7 @@ mod tests {
     fn a_rows_own_cadence_tick_is_never_found_on_the_sweep_when_the_store_moved() {
         let (clock, changes) = quiet();
         let regs = vec![Registration::new("bare", Actor { tags: ["bare", EFFECT_SUCCEEDED], tag: "bare", probe: false }), acting("polled", &["a/"], true, false)];
-        let (mut e, sink) = booted(regs, &clock, &changes);
+        let (mut e, sink) = booted(regs, &clock, &changes, None);
         changes.set(7);
         for _ in 0..3 {
             clock.advance(30_000);
@@ -3909,7 +3910,7 @@ mod tests {
     #[test]
     fn a_polled_row_a_change_woke_between_cadence_ticks_is_not_found_on_the_sweep() {
         let (clock, changes) = quiet();
-        let (mut e, sink) = booted(vec![acting("polled", &["a/"], true, false)], &clock, &changes);
+        let (mut e, sink) = booted(vec![acting("polled", &["a/"], true, false)], &clock, &changes, None);
         changes.set(7);
         clock.advance(10_000);
         changed(&mut e, "c1", &["a/x"], false);
@@ -3923,7 +3924,7 @@ mod tests {
     #[test]
     fn a_change_queued_when_the_sweep_falls_due_wakes_the_row_and_is_not_a_miss() {
         let (clock, changes) = quiet();
-        let (mut e, sink) = booted(vec![woken("a", &["a/"], false, 0, &[], true)], &clock, &changes);
+        let (mut e, sink) = booted(vec![woken("a", &["a/"], false, 0, &[], true)], &clock, &changes, None);
         changes.set(7);
         changed(&mut e, "c1", &["a/x"], false);
         clock.advance(60_000);
@@ -3936,7 +3937,7 @@ mod tests {
     #[test]
     fn a_due_time_and_the_sweep_falling_due_together_run_the_row_once_as_woken() {
         let (clock, changes) = quiet();
-        let (mut e, sink) = booted(vec![woken("a", &["a/"], false, 0, &[60_000], true)], &clock, &changes);
+        let (mut e, sink) = booted(vec![woken("a", &["a/"], false, 0, &[60_000], true)], &clock, &changes, None);
         changes.set(7);
         clock.advance(60_000);
         e.run_until_idle().unwrap();
@@ -3953,7 +3954,7 @@ mod tests {
     fn a_change_naming_the_reads_before_the_probe_answers_clears_the_sweep_find() {
         for (named, want) in [(true, (0, 0)), (false, (1, 1))] {
             let (clock, changes) = quiet();
-            let (mut e, sink) = booted(vec![acting("only", &["a/"], false, true)], &clock, &changes);
+            let (mut e, sink) = booted(vec![acting("only", &["a/"], false, true)], &clock, &changes, None);
             changes.set(7);
             clock.advance(60_000);
             e.run_until_idle().unwrap();

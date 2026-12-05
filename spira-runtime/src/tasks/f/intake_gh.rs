@@ -729,8 +729,8 @@ impl IntakeGh {
         Ok(IntakeGh { config: super::pinned(settings, KEYS)? })
     }
 
-    pub fn tick() -> (&'static str, &'static str, EventKind) {
-        ("intake.gh/tick", STREAM, EventKind::new(TICK, ""))
+    pub fn boot() -> (&'static str, &'static str, EventKind) {
+        ("intake.gh/boot", STREAM, EventKind::new(TICK, ""))
     }
 
     pub fn registration(self) -> Registration {
@@ -1660,7 +1660,7 @@ mod tests {
         let task = IntakeGh { config: BTreeMap::new() };
         let seen_world = serde_json::to_string(&snap).unwrap();
         let baseline = Snapshot { pages: BTreeMap::from([("acme/widgets".to_string(), Pages::Issues(vec![GhIssue { number: 7, title: "t".into(), body: "b".into(), author: "a".into(), is_pr: false, reopened: false }]))]), store: vec![], reopens: vec![], ..snap };
-        let mut rig = crate::watch_topics::fired(task.registration(), IntakeGh::tick(), OBSERVE, serde_json::to_string(&baseline).unwrap())
+        let mut rig = crate::watch_topics::fired(task.registration(), IntakeGh::boot(), OBSERVE, serde_json::to_string(&baseline).unwrap())
             .double(OBSERVE, move |_| Ok(seen_world.clone()))
             .double(FILE_WORK, |_| Err("refusing: no".into()))
             .double(WATCH_PUBLISH, |_| Ok(String::new()));
@@ -2091,7 +2091,7 @@ mod tests {
     }
 
     fn start(rig: &mut runtime::taskrig::TaskRig) {
-        let (_, stream, kind) = IntakeGh::tick();
+        let (_, stream, kind) = IntakeGh::boot();
         rig.tick(stream, kind).unwrap();
     }
 
@@ -2272,7 +2272,7 @@ mod topic_tests {
     fn an_unresolved_bead_repo_publishes_the_condition_on_its_topic() {
         let task = IntakeGh { config: BTreeMap::new() };
         let world = serde_json::to_string(&snap(false, Pages::Issues(vec![]))).unwrap();
-        let mut rig = watch_topics::fired(task.registration(), IntakeGh::tick(), OBSERVE, world);
+        let mut rig = watch_topics::fired(task.registration(), IntakeGh::boot(), OBSERVE, world);
         let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
         assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["r"]));
         assert!(change.set["r"].text.starts_with("gh-intake: repo:r does not resolve"), "{change:?}");
@@ -2340,7 +2340,7 @@ mod topic_tests {
             let baseline = trusted(&[], &[]);
             let world = std::sync::Arc::new(std::sync::Mutex::new(baseline.clone()));
             let read = world.clone();
-            let rig = watch_topics::fired(task.registration(), IntakeGh::tick(), OBSERVE, serde_json::to_string(&baseline).unwrap())
+            let rig = watch_topics::fired(task.registration(), IntakeGh::boot(), OBSERVE, serde_json::to_string(&baseline).unwrap())
                 .double(OBSERVE, move |_| Ok(serde_json::to_string(&*read.lock().unwrap()).unwrap()))
                 .double(FILE_WORK, answering(answer))
                 .double(FILE_UNTRUSTED, answering(answer))
@@ -2536,7 +2536,7 @@ mod topic_tests {
         let mut r = Refusing { rig, world };
         let seen = |r: &Refusing| r.rig.journal.state().into_iter().any(|((t, k), _)| t == NAME && (k == "seen/o/r" || k == "open/o/r"));
 
-        let (_, stream, kind) = IntakeGh::tick();
+        let (_, stream, kind) = IntakeGh::boot();
         r.rig.tick(stream, kind).unwrap();
         woken(&mut r.rig, 2);
         let first = watch_topics::asked(&r.rig);
@@ -2605,7 +2605,7 @@ mod topic_tests {
                 seen_filings.lock().unwrap().push(input.to_string());
                 filing(input)
             });
-            let (_, stream, kind) = IntakeGh::tick();
+            let (_, stream, kind) = IntakeGh::boot();
             rig.tick(stream, kind).unwrap();
             (rig, calls, filed)
         }

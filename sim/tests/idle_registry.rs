@@ -123,7 +123,7 @@ fn two_idle_hours_of_every_task_commit_no_turn() {
     assert_table_rows_are_answered(&doubles);
     let c: Arc<dyn Clock> = Arc::new(clock.clone());
     let mut engine = Engine::open(journal.clone(), c, registrations(&spira_runtime::tasks::d::acceptance::pinned_settings(&[]).expect("the complete fixture's settings")), 7).expect("the service's registrations open");
-    for (_, stream, kind) in tasks::all().map(|t| (t.tick)()) {
+    for (_, stream, kind) in tasks::boots() {
         engine.start(stream, kind);
     }
     let mut driver = VirtualDriver::new(engine, clock, Arc::new(doubles));

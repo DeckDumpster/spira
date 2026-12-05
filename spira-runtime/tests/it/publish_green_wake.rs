@@ -8,8 +8,7 @@ use runtime::ports::VirtualClock;
 use runtime::{EffectSpec, MemJournal, NullMarker, NullSink};
 use spira_runtime::settings::fixture;
 use spira_runtime::tasks::a::{publish, queue_step};
-use crate::look_all;
-use spira_runtime::open_engine;
+use spira_runtime::{open_engine, start_tasks};
 
 const NOW: u64 = 1_794_294_300_000;
 
@@ -55,7 +54,7 @@ fn a_green_standing_publish_pr_is_settled_within_one_queue_step_tick() {
     let clock = VirtualClock::new(NOW);
     let runner = Arc::new(Runner { asked: Mutex::new(vec![]) });
     let mut engine = open_engine(&fixture(), MemJournal::new(), Arc::new(clock.clone()), Arc::new(NullMarker), Arc::new(NullSink), vec![], std::time::Duration::from_secs(10)).unwrap();
-    look_all(&mut engine);
+    start_tasks(&mut engine);
     let mut d = VirtualDriver::new(engine, clock.clone(), runner.clone());
     d.run_until(NOW + queue_step::CADENCE_MS + 30_000).unwrap();
 

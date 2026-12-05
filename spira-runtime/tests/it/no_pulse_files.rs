@@ -36,7 +36,7 @@ fn two_answered_observes_leave_no_file_and_show_in_scheduler_status() {
     let task = tasks::all().find(|t| t.name == lc_ship::NAME).unwrap();
     let clock = VirtualClock::new(1_000);
     let engine = Engine::open(MemJournal::new(), Arc::new(clock.clone()), vec![(task.build)(&fixture()).with_effects(task.effects)], 1).unwrap();
-    let (_, stream, kind) = (task.tick)();
+    let (_, stream, kind) = (task.boot)();
     let board = Arc::new(StatusBoard::default());
     let mut engine = engine.with_status_board(board.clone());
     engine.start(stream, kind);

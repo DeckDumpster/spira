@@ -18,7 +18,7 @@ fn held(reading: Reading) -> String {
 
 fn rig_reading(world: String, act: Result<&'static str, &'static str>) -> TaskRig {
     let mut r = TaskRig::new(1, registration()).unwrap().double(OBSERVE, move |_| Ok(world.clone())).double(ACT, move |_| act.map(String::from).map_err(String::from)).double(WATCH_PUBLISH, |l| Ok(l.into()));
-    let (_, stream, boot) = SupersedeDuty::tick();
+    let (_, stream, boot) = SupersedeDuty::boot();
     r.tick(stream, boot).unwrap();
     r.clock.advance(1);
     r
@@ -70,7 +70,7 @@ fn watched(world: Arc<Mutex<String>>, act: Result<&'static str, &'static str>) -
         .double(OBSERVE, move |_| Ok(world.lock().unwrap().clone()))
         .double(ACT, move |_| act.map(String::from).map_err(String::from))
         .double(WATCH_PUBLISH, |l| Ok(l.into()));
-    let (_, stream, boot) = SupersedeDuty::tick();
+    let (_, stream, boot) = SupersedeDuty::boot();
     r.tick(stream, boot).unwrap();
     r
 }

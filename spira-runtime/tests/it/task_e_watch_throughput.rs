@@ -47,7 +47,7 @@ fn starved(repo: &str, abandoned: u64, landed_recent: u64) -> RepoRounds {
 }
 
 fn rig(world: Arc<Mutex<Host>>) -> TaskRig {
-    let (_, stream, kind) = WatchThroughput::tick();
+    let (_, stream, kind) = WatchThroughput::boot();
     let mut r = rig_unticked(world);
     r.tick(stream, kind).unwrap();
     acc::assert_healthy(&r, STREAM);
@@ -186,7 +186,7 @@ fn a_landing_clears_the_episode_and_the_next_stall_files_again() {
 #[test]
 fn a_filing_that_failed_is_asked_again_and_pages_nothing_until_it_succeeds() {
     let w = Arc::new(Mutex::new(waiting(landed(55), 3, Last::Never)));
-    let (_, stream, kind) = WatchThroughput::tick();
+    let (_, stream, kind) = WatchThroughput::boot();
     let w2 = w.clone();
     let up = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let up2 = up.clone();
@@ -595,7 +595,7 @@ fn after_a_halt_lifts_the_stall_clock_restarts() {
 }
 
 fn blind_after_activation(host: Arc<Mutex<Host>>) -> TaskRig {
-    let (_, stream, kind) = WatchThroughput::tick();
+    let (_, stream, kind) = WatchThroughput::boot();
     let observe = move |input: &str| {
         let now = serde_json::from_str::<serde_json::Value>(input).unwrap()["now"].as_u64().unwrap();
         let h = host.lock().unwrap();
@@ -792,7 +792,7 @@ fn dependency_world(beads: &[&str], states: &[(&str, &str)]) -> Host {
 }
 
 fn dependency_run(h: Host, stream: &'static str, tag: runtime::event::EventKindTag, carry: &str) -> TaskRig {
-    let (_, s, kind) = WatchThroughput::tick();
+    let (_, s, kind) = WatchThroughput::boot();
     let mut r = rig_unticked(Arc::new(Mutex::new(h)));
     r.tick(stream, runtime::event::EventKind::new(tag, carry)).unwrap();
     r.tick(s, kind).unwrap();

@@ -156,8 +156,8 @@ impl IncidentFile {
         Ok(IncidentFile { config: super::pinned(settings, KEYS)? })
     }
 
-    pub fn tick() -> (&'static str, &'static str, EventKind) {
-        ("incident.file/tick", STREAM, EventKind::new(TICK, ""))
+    pub fn boot() -> (&'static str, &'static str, EventKind) {
+        ("incident.file/boot", STREAM, EventKind::new(TICK, ""))
     }
 
     pub fn registration(self) -> Registration {

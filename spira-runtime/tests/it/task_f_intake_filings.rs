@@ -53,7 +53,7 @@ fn rig(seed: u64, world: impl Fn(u64) -> Snapshot + Send + Sync + 'static) -> Ta
     for e in EFFECTS.iter().filter(|e| **e != OBSERVE) {
         r = r.double(e, |i| Ok(i.into()));
     }
-    let (_, stream, kind) = IntakeFilings::tick();
+    let (_, stream, kind) = IntakeFilings::boot();
     r.tick(stream, kind).unwrap();
     r
 }
@@ -65,7 +65,7 @@ fn t1_the_task_is_registered_boots_and_arms_its_cadence() {
     assert_eq!(row.stream(), STREAM);
     assert!(row.keys.iter().flat_map(|k| k.iter()).any(|k| *k == CADENCE_KEY), "the cadence is pinned config");
     let mut r = TaskRig::new(1, handler().registration()).unwrap();
-    let (_, stream, kind) = (row.tick)();
+    let (_, stream, kind) = (row.boot)();
     r.tick(stream, kind).unwrap();
     assert_eq!(r.engine().next_timer_at(), Some(CADENCE_MS));
 }
@@ -112,7 +112,7 @@ fn one_filing() -> TaskRig {
 }
 
 fn boot(r: &mut TaskRig) {
-    let (_, stream, kind) = IntakeFilings::tick();
+    let (_, stream, kind) = IntakeFilings::boot();
     r.tick(stream, kind).unwrap();
 }
 
@@ -253,7 +253,7 @@ fn applied_and_alarmed() -> TaskRig {
     for e in EFFECTS.iter().filter(|e| ![OBSERVE, FILE].contains(e)) {
         r = r.double(e, |i| Ok(i.into()));
     }
-    let (_, stream, kind) = IntakeFilings::tick();
+    let (_, stream, kind) = IntakeFilings::boot();
     r.tick(stream, kind).unwrap();
     r
 }

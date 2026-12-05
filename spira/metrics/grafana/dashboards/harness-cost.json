@@ -455,39 +455,6 @@
           "refId": "A"
         }
       ]
-    },
-    {
-      "id": 12,
-      "type": "timeseries",
-      "title": "task runs by cause",
-      "datasource": {
-        "type": "victoriametrics-logs-datasource",
-        "uid": "${DS_VL}"
-      },
-      "gridPos": {
-        "x": 12,
-        "y": 40,
-        "w": 12,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short"
-        },
-        "overrides": []
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "victoriametrics-logs-datasource",
-            "uid": "${DS_VL}"
-          },
-          "expr": "unit:\"task.run\" | stats by (cause) count() runs",
-          "queryType": "statsRange",
-          "legendFormat": "{{cause}}",
-          "refId": "A"
-        }
-      ]
     }
   ]
 }

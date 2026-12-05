@@ -29,7 +29,7 @@ fn pinned(pin: &str, stable: &str) -> Snapshot {
 type World = Arc<Mutex<Snapshot>>;
 
 fn rig(seed: u64, world: World) -> TaskRig {
-    let (_, stream, kind) = WatchRuntime::tick();
+    let (_, stream, kind) = WatchRuntime::boot();
     let mut r = TaskRig::new(seed, WatchRuntime::new(config()).registration())
         .unwrap()
         .double(OBSERVE, move |_| Ok(serde_json::to_string(&*world.lock().unwrap()).unwrap()))
@@ -58,7 +58,7 @@ fn t1_the_row_is_registered_and_its_boot_arms_the_six_hour_tick() {
     assert_eq!((row.cadence_ms)(&s), CADENCE_MS);
     assert_eq!(Config::pinned().map(|_| ()), Ok(()), "every key resolves through the config door");
     let mut r = TaskRig::new(1, (row.build)(&s)).unwrap();
-    let (_, stream, kind) = (row.tick)();
+    let (_, stream, kind) = (row.boot)();
     r.tick(stream, kind).unwrap();
     assert_eq!(r.engine().next_timer_at(), Some(CADENCE_MS));
     assert_eq!(r.requested().iter().map(|q| q.name.as_str()).collect::<Vec<_>>(), [OBSERVE]);
@@ -138,7 +138,7 @@ fn a_live_list_that_cannot_be_read_fails_the_probe_and_files_no_second_bump() {
     let repo = pinned_checkout("watch-runtime-live-list");
     let open = r#"[{"bead_id":"sp-open","state":"READY","title":"bump rust 1.91 to 1.93"}]"#;
     let store = Arc::new(LiveList(Mutex::new(Ok((0, open.into(), String::new())))));
-    let (_, stream, kind) = WatchRuntime::tick();
+    let (_, stream, kind) = WatchRuntime::boot();
     let (path, held) = (repo.path().to_path_buf(), store.clone());
     let answers = Arc::new(Mutex::new(Vec::new()));
     let seen = answers.clone();
@@ -221,5 +221,5 @@ fn the_carry_is_kept_as_rows_and_not_as_one_whole_row() {
 #[test_id(t2y2tid)]
 #[test]
 fn a_boot_repeats_no_side_effect_and_misses_none() {
-    spira_runtime::tasks::a::kit::assert_boot_matches_an_unstopped_run(filed_bump, || WatchRuntime::new(config()).registration(), STREAM, WatchRuntime::tick().2);
+    spira_runtime::tasks::a::kit::assert_boot_matches_an_unstopped_run(filed_bump, || WatchRuntime::new(config()).registration(), STREAM, WatchRuntime::boot().2);
 }

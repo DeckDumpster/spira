@@ -107,8 +107,8 @@ impl Reconciler {
         Registration::new(NAME, self).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
     }
 
-    pub fn tick() -> (&'static str, &'static str, EventKind) {
-        ("reconciler/tick", STREAM, EventKind::new(TICK, ""))
+    pub fn boot() -> (&'static str, &'static str, EventKind) {
+        ("reconciler/boot", STREAM, EventKind::new(TICK, ""))
     }
 
     fn book(view: &Projection, stream: &StreamKey) -> Book {

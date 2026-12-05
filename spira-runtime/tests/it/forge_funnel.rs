@@ -34,7 +34,7 @@ fn day(script: Vec<(u64, Submit)>) -> Vec<(String, String)> {
     let clock = VirtualClock::new(0);
     let c: Arc<dyn Clock> = Arc::new(clock.clone());
     let mut engine = Engine::open(MemJournal::new(), c, vec![ForgeHook.registration()], 1).unwrap();
-    let (id, _, kind) = ForgeHook::tick();
+    let (id, _, kind) = ForgeHook::boot();
     engine.start(id, kind);
     let mut sources = Sources::default();
     sources.register(Box::new(ScriptedSource::new("funnel.script", Arc::new(clock.clone()), script))).unwrap();

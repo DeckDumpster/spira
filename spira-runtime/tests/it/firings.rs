@@ -11,7 +11,7 @@ use runtime::ports::VirtualClock;
 use runtime::socket::{answer, lc_call};
 use runtime::*;
 
-/// Ticks on `tag`; on its first tick it arms an `alarm` timer and sends `ping` to the `sink` stream when asked to.
+/// Ticks on `tag`; on its boot tick it arms an `alarm` timer and sends `ping` to the `sink` stream when asked to.
 struct Task {
     tag: &'static str,
     alarm: bool,
@@ -109,12 +109,12 @@ fn every_run_is_counted_once_under_the_event_that_began_it_and_a_window_holds_on
     let all = ask(&path, "600");
     type Causes = Vec<(&'static str, &'static str, u64)>;
     let want: Vec<(&str, Causes)> = vec![
-        ("pollster", vec![("look", "pollster", 1), ("period", "pollster", 2)]),
-        ("alarmist", vec![("look", "alarmist", 1), ("timer", "alarm", 1)]),
-        ("reader", vec![("look", "reader", 1), ("store", "bead/1", 1), ("sweep", "", 1)]),
-        ("watcher", vec![("look", "watcher", 1), ("file", "d/x", 1)]),
-        ("unitary", vec![("look", "unitary", 1), ("unit", "x.service", 1)]),
-        ("emitter", vec![("look", "emitter", 1)]),
+        ("pollster", vec![("boot", "pollster", 1), ("period", "pollster", 2)]),
+        ("alarmist", vec![("boot", "alarmist", 1), ("timer", "alarm", 1)]),
+        ("reader", vec![("boot", "reader", 1), ("store", "bead/1", 1), ("sweep", "", 1)]),
+        ("watcher", vec![("boot", "watcher", 1), ("file", "d/x", 1)]),
+        ("unitary", vec![("boot", "unitary", 1), ("unit", "x.service", 1)]),
+        ("emitter", vec![("boot", "emitter", 1)]),
         ("receiver", vec![("event", "emitter", 1)]),
     ];
     for (name, details_want) in want {
@@ -131,8 +131,8 @@ fn every_run_is_counted_once_under_the_event_that_began_it_and_a_window_holds_on
     assert_eq!(recent["since_secs"], 20);
     assert_eq!(recent["held_secs"], 20);
     assert_eq!(details(&recent, "watcher"), vec![("file".to_string(), "d/x".to_string(), 1)], "a run 17 s old is inside 20 s");
-    assert_eq!(details(&recent, "reader"), vec![("sweep".to_string(), String::new(), 1)], "the start and the store run are older than the window");
-    assert_eq!(details(&recent, "pollster"), vec![("period".to_string(), "pollster".to_string(), 1)], "its start and first period are older, its second is not");
+    assert_eq!(details(&recent, "reader"), vec![("sweep".to_string(), String::new(), 1)], "the boot and the store run are older than the window");
+    assert_eq!(details(&recent, "pollster"), vec![("period".to_string(), "pollster".to_string(), 1)], "its boot and first period are older, its second is not");
     assert!(row(&recent, "alarmist").is_none(), "{recent}");
 
     let long = ask(&path, "7200");
@@ -159,7 +159,7 @@ impl Rig {
         let regs = vec![task("alpha", false, false, Default::default()), task("beta", false, false, Default::default())];
         let mut e = Engine::open(MemJournal::new(), Arc::new(clock.clone()), regs, 1).unwrap().with_status_board(board.clone()).with_sink(sink.clone());
         for s in ["alpha", "beta"] {
-            e.declare_tick(s, EventKind::new(s, ""));
+            e.start(s, EventKind::new(s, ""));
         }
         let (tx, submitted) = std::sync::mpsc::channel();
         let tx = std::sync::Mutex::new(tx);
@@ -197,8 +197,8 @@ fn a_look_runs_the_named_task_once_under_its_own_cause_and_records_who_and_why()
     let mut l = Rig::new();
     l.look(&["--task", "alpha", "--actor", "ada", "--reason", "restored the store"]).unwrap();
     let doc = ask(&l.path, "600");
-    assert_eq!(details(&doc, "alpha"), vec![("look".to_string(), "ada: restored the store".to_string(), 1)], "{doc}");
-    assert!(row(&doc, "beta").is_none(), "a task not looked at has not run: {doc}");
+    assert_eq!(details(&doc, "alpha"), vec![("boot".to_string(), "alpha".to_string(), 1), ("look".to_string(), "ada: restored the store".to_string(), 1)], "{doc}");
+    assert_eq!(details(&doc, "beta"), vec![("boot".to_string(), "beta".to_string(), 1)], "{doc}");
     let looks = l.looks();
     assert_eq!(looks.len(), 1, "{looks:?}");
     assert!(looks[0].0.contains("alpha") && looks[0].1.contains("ada") && looks[0].1.contains("restored the store"), "{looks:?}");
@@ -212,7 +212,7 @@ fn a_look_at_all_runs_every_task_once() {
     let doc = ask(&l.path, "600");
     for name in ["alpha", "beta"] {
         assert_eq!(row(&doc, name).unwrap()["by_kind"]["look"], 1, "{doc}");
-        assert_eq!(row(&doc, name).unwrap()["runs"], 1, "{doc}");
+        assert_eq!(row(&doc, name).unwrap()["runs"], 2, "{doc}");
     }
 }
 
@@ -233,5 +233,5 @@ fn a_malformed_look_is_refused_with_the_fix_and_runs_nothing() {
         assert!(refused.0.contains(fix), "{args:?}: {refused}");
     }
     let doc = ask(&l.path, "600");
-    assert!(l.looks().is_empty() && doc["tasks"].as_array().unwrap().is_empty(), "{doc}");
+    assert!(l.looks().is_empty() && row(&doc, "alpha").unwrap()["by_kind"].get("look").is_none(), "{doc}");
 }

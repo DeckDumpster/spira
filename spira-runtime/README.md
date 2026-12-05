@@ -155,7 +155,7 @@ so it can publish it again.
 6. The engine is opened on a worker thread under a deadline: twice the longest sleep, or 20 seconds with no
    watchdog. The journal is asked for at most half of it, retrying from 250 ms up to 1 s apart.
 7. If `<run>/world.halted` exists, the engine is halted before its first effect.
-8. Each task's tick is declared to the engine. No task runs: a task runs for a cause, as at any other time.
+8. Each task's first event, its boot tick, is submitted 250 ms after the previous one.
 9. The store views are installed and loaded, and the sweep is armed.
 10. The unit backend is built once and shared by the unit effects and the `unit.ran` source.
 11. Sources start, the control socket is bound, `READY=1` is sent, and the host loop runs.
@@ -169,7 +169,7 @@ so it can publish it again.
 | `name` | the task's name; its stream is derived from it |
 | `reads` | the store key prefixes it decides from |
 | `plane`, `signal` | its plane, and the effects it may run through a halt |
-| `tick`, `cadence_ms` | the tick the engine wakes it on, and the shortest gap between ticks |
+| `boot`, `cadence_ms` | its first event and its timer interval |
 | `effects`, `runners` | the effects it may request, and the function that performs each |
 | `keys` | the config keys it pins |
 | `build` | makes its `Registration` from the settings |
@@ -349,7 +349,7 @@ An effect whose input is over 1 MiB is refused, not held.
 |---|---|---|
 | A key unresolved or empty where required, a container cap over its ceiling, or a task missing from `SPIRA_TASK_MODES` | exit 1 at start naming the key or task | setting the key |
 | `XDG_RUNTIME_DIR` unset | exit 1: the marker cannot be opened | a user session |
-| The store does not answer at boot | a stamped line naming the step (`journal boot`, `declare_ticks`, `store::start`); exit 1; the unit restarts | the store service running |
+| The store does not answer at boot | a stamped line naming the step (`journal boot`, `start_tasks`, `store::start`); exit 1; the unit restarts | the store service running |
 | The store answers "cannot tell" on a commit | the turn is retried 50 to 500 ms apart with a `journal.retry` record | the store answering |
 | The store refuses a commit | the stream is quarantined under the handler name `scheduler` | fixing the refused row |
 | Store views cannot be installed | `no store views, tasks read the store per tick`; no sweep, no `store.changed` | restart |
@@ -369,7 +369,7 @@ every effect has a runner and a class, every signal effect is on the reviewed li
 
 The integration binary `tests/it/main.rs`, behind the `integration` feature, holds one module per task and
 watcher, driven through `runtime::taskrig::TaskRig` with a memory journal and a virtual clock, plus modules
-for restart, status, re-pin, state rows and `check-config`. Tests that need their own process
+for boot stagger, restart, status, re-pin, state rows and `check-config`. Tests that need their own process
 settings or a real loop are separate targets, among them `sources_on_the_loop.rs`, `store_quiet_tick.rs`
 and the `world_*.rs` snapshot tests.
 

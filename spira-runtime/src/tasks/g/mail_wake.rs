@@ -9,10 +9,12 @@
 //! `SPIRA_MAIL_SETTLE_EVENT` when the newest mail is a machine `--kind event` — so a burst is one
 //! wake: arming the timer again replaces the one waiting.
 //!
-//! A retry chain survives a restart as its saved [`DUE`] timer. One chain per mailbox survives:
-//! the in-flight check, and the timer an outcome arms replacing the one waiting. The row runs
-//! when a registered mailbox's `new` or `cur` changes, and then looks at every mailbox as a
-//! first attempt; it never runs because time passed.
+//! Its own [`BOOT`] tick, once at boot, is the sweep: it sends a [`DUE`] at the last attempt to
+//! every registered mailbox, so a retry chain a restart forgot (timers live in memory) resumes at
+//! the slowest step. One chain per mailbox survives: the in-flight check, and the timer an
+//! outcome arms replacing the one waiting. The row also runs when a registered mailbox's `new` or
+//! `cur` changes, and then looks at every mailbox as a first attempt; it never runs because time
+//! passed.
 //!
 //! # Observe
 //!
@@ -52,7 +54,10 @@ use crate::tasks::{Reads, Task};
 pub const NAME: &str = "mail.wake";
 /// The task's own stream: its boot tick lands here; the work happens on `mail/<mailbox>`.
 pub const STREAM: &str = "task.mail.wake";
-pub const TICK: EventKindTag = "mail.wake.tick";
+pub const BOOT: EventKindTag = "mail.wake.boot";
+/// The body of the boot tick; the ticks a change of a mailbox's files wakes the row with carry [`CHANGED`].
+const FIRST: &str = "boot";
+const CHANGED: &str = "changed";
 /// A wake attempt is due for one mailbox: body [`Due`].
 pub const DUE: EventKindTag = "mail.wake.due";
 pub const OBSERVE: &str = "mail.wake.observe";
@@ -153,8 +158,8 @@ impl MailWake {
         Registration::new(NAME, self)
     }
 
-    pub fn tick() -> (&'static str, &'static str, EventKind) {
-        ("mail.wake/tick", STREAM, EventKind::new(TICK, ""))
+    pub fn boot() -> (&'static str, &'static str, EventKind) {
+        ("mail.wake/boot", STREAM, EventKind::new(BOOT, FIRST))
     }
 
     /// The shortest time between two runs of the row: the settle window, at least a second.
@@ -195,12 +200,18 @@ impl MailWake {
 
 impl Handler for MailWake {
     fn interests(&self) -> &[EventKindTag] {
-        &[TICK, mail_arrived::ARRIVED, DUE, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT]
+        &[BOOT, mail_arrived::ARRIVED, DUE, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT]
     }
 
     fn handle(&self, _ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
         match ev.kind.tag.as_str() {
-            TICK if ev.stream.0 == STREAM => self.readers.keys().map(|m| Command::EmitTo { stream: StreamKey(mail_arrived::stream(m)), kind: Self::due(m, 0) }).collect(),
+            BOOT if ev.stream.0 == STREAM => {
+                let boot = ev.kind.body == FIRST;
+                let attempt = if boot { self.backoff_ms.len() - 1 } else { 0 };
+                let mut cmds: Vec<Command> = self.readers.keys().map(|m| Command::EmitTo { stream: StreamKey(mail_arrived::stream(m)), kind: Self::due(m, attempt) }).collect();
+                cmds.extend(boot.then(|| Command::Timer { at: ev.at + self.cadence_ms(), kind: EventKind::new(BOOT, CHANGED) }));
+                cmds
+            }
             mail_arrived::ARRIVED => {
                 let Some(a) = Arrived::from_event_kind(&ev.kind) else { return vec![] };
                 if ev.stream.0 != mail_arrived::stream(&a.mailbox) || !self.readers.contains_key(&a.mailbox) {
@@ -274,7 +285,7 @@ pub const ROW: Task = Task {
     reads: Reads::None,
     plane: runtime::Plane::Signal,
     signal: &[],
-    tick: MailWake::tick,
+    boot: MailWake::boot,
     cadence_ms: |s| super::refuse(NAME, MailWake::from_settings(s)).cadence_ms(),
     files: |s| super::refuse(NAME, MailWake::from_settings(s)).watched(), units: |_| vec![],
     forge: &[],
@@ -385,11 +396,29 @@ mod tests {
         assert!(matches!(&cmds[..], [Command::Timer { at: 20_000, kind }] if serde_json::from_str::<Due>(&kind.body).unwrap() == Due { mailbox: "concierge".into(), attempt: 1 }), "a failed wake retries after the first step");
     }
 
+    // covers: UC-operator-channel-10
+
+    #[test_id(t15m6ok)]
+    #[test]
+    fn the_boot_sweep_looks_at_every_registered_mailbox_at_the_slowest_step_once() {
+        let c = cfg();
+        let boot = event(STREAM, "b", 1_000, EventKind::new(BOOT, FIRST), None);
+        let mut view = Projection::default();
+        view.push(&boot);
+        let cmds = c.handle(&Ctx::new(0, 0), &view, &boot);
+        let sent: Vec<(String, Due)> = cmds.iter().filter_map(|c| match c {
+            Command::EmitTo { stream, kind } if kind.tag == DUE => Some((stream.0.clone(), serde_json::from_str(&kind.body).unwrap())),
+            _ => None,
+        }).collect();
+        assert_eq!(sent, vec![("mail/concierge".to_string(), Due { mailbox: "concierge".into(), attempt: 3 }), ("mail/ops".to_string(), Due { mailbox: "ops".into(), attempt: 3 })]);
+        assert!(!cmds.iter().any(|c| matches!(c, Command::Timer { at: 901_000, .. })), "the sweep is not armed again at the slowest step");
+    }
+
     #[test_id(tf2m9wd)]
     #[test]
     fn a_change_in_a_mailbox_looks_at_every_registered_mailbox_as_a_first_attempt() {
         let c = cfg();
-        let changed = event(STREAM, "c", 5_000, EventKind::new(TICK, ""), None);
+        let changed = event(STREAM, "c", 5_000, EventKind::new(BOOT, CHANGED), None);
         let mut view = Projection::default();
         view.push(&changed);
         let cmds = c.handle(&Ctx::new(0, 0), &view, &changed);
@@ -420,9 +449,9 @@ mod tests {
         let due = event(&s, "d1", 2_000, MailWake::due("concierge", 0), None);
         view.push(&due);
         assert!(c.handle(&ctx, &view, &due).is_empty(), "no look and so no wake");
-        let tick = event(STREAM, "b", 3_000, EventKind::new(TICK, ""), None);
-        view.push(&tick);
-        assert!(c.handle(&ctx, &view, &tick).is_empty(), "the tick names no mailbox");
+        let boot = event(STREAM, "b", 3_000, EventKind::new(BOOT, FIRST), None);
+        view.push(&boot);
+        assert!(matches!(&c.handle(&ctx, &view, &boot)[..], [Command::Timer { .. }]), "the sweep names no mailbox");
         let look = Look { mailbox: "concierge".into(), attempt: 0, mailbox_dir: "m/concierge".into() };
         assert_eq!(decide(&c, &look, Unread { count: 3, oldest_age_s: 42 }), None);
     }

@@ -412,8 +412,8 @@ impl PersonaOps {
         Ok(PersonaOps { interval_ms: super::cadence_ms(settings, CADENCE_KEY)?, config: super::pinned(settings, KEYS)? })
     }
 
-    pub fn tick() -> (&'static str, &'static str, EventKind) {
-        ("persona.ops/tick", STREAM, EventKind::new(TICK, ""))
+    pub fn boot() -> (&'static str, &'static str, EventKind) {
+        ("persona.ops/boot", STREAM, EventKind::new(TICK, ""))
     }
 
     pub fn registration(self) -> Registration {
@@ -696,7 +696,7 @@ mod tests {
             .double(BRIEF, |_| Err("no rune".into()))
             .double(LEDGER, |_| Ok(String::new()))
             .double(CLEANUP, |_| Ok(String::new()));
-        let (_, stream, kind) = PersonaOps::tick();
+        let (_, stream, kind) = PersonaOps::boot();
         rig.tick(stream, kind).unwrap();
         assert_eq!(watch_topics::asked(&rig), vec![], "one red is not yet said");
         rig.advance(1000).unwrap();

@@ -43,7 +43,7 @@ fn snap(open: u64, lane: bool, live: u64, landings: u64) -> Snapshot {
 fn rig(seed: u64, world: impl Fn(u64) -> Snapshot + Send + Sync + 'static) -> TaskRig {
     let calls = AtomicU64::new(0);
     let mut r = TaskRig::new(seed, handler().registration()).unwrap().double(OBSERVE, move |_| Ok(serde_json::to_string(&world(calls.fetch_add(1, Ordering::SeqCst))).unwrap())).double(FILE, |i| Ok(i.into()));
-    let (_, stream, kind) = TriggerGroom::tick();
+    let (_, stream, kind) = TriggerGroom::boot();
     r.tick(stream, kind).unwrap();
     r
 }
@@ -62,7 +62,7 @@ fn t1_the_task_is_registered_boots_and_declares_no_period() {
     assert_eq!(row.stream(), STREAM);
     assert!(row.keys.iter().flat_map(|k| k.iter()).any(|k| *k == CADENCE_KEY), "the cadence is pinned config");
     let mut r = TaskRig::new(1, handler().registration()).unwrap();
-    let (_, stream, kind) = (row.tick)();
+    let (_, stream, kind) = (row.boot)();
     r.tick(stream, kind).unwrap();
     assert!(row.period.is_none(), "only a forge or remote poll keeps a period");
 }

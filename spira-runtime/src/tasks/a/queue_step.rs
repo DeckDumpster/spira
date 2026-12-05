@@ -1063,8 +1063,8 @@ impl QueueStep {
         Registration::new(NAME, kit::Retrying::new(self, &SHAPE, CADENCE_MS)).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
     }
 
-    pub fn tick() -> (&'static str, &'static str, EventKind) {
-        ("queue.step/tick", STREAM, EventKind::new(TICK, ""))
+    pub fn boot() -> (&'static str, &'static str, EventKind) {
+        ("queue.step/boot", STREAM, EventKind::new(TICK, ""))
     }
 }
 

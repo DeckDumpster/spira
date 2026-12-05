@@ -77,7 +77,7 @@ fn listed_with(skew: Result<&'static str, &'static str>) -> runtime::taskrig::Ta
         .double(task::OBSERVE, move |_| Ok(listing.clone()))
         .double(task::SKEW_CHECK, move |_| skew.map(String::from).map_err(String::from))
         .double(task::CLOSE, |input| Ok(serde_json::from_str::<Close>(input).unwrap().id));
-    let (_, stream, kind) = H::tick();
+    let (_, stream, kind) = H::boot();
     rig.tick(stream, kind).unwrap();
     rig
 }
@@ -196,7 +196,7 @@ fn a_changed_head_runs_an_incremental_scan_through_the_handler_and_closes_what_i
         .double(task::SKEW_CHECK, |_| Ok("ok".into()))
         .double(task::CLOSE, |input| Ok(serde_json::from_str::<Close>(input).unwrap().id));
     rig.tick(task::STREAM, runtime::event::EventKind::new(task::STATE, &serde_json::to_string(&carried_at(40, 0)).unwrap())).unwrap();
-    let (_, stream, kind) = H::tick();
+    let (_, stream, kind) = H::boot();
     rig.tick(stream, kind).unwrap();
     assert_eq!(*inputs.lock().unwrap(), ["", "since:40"]);
     assert!(rig.requested().iter().any(|q| q.name == task::CLOSE && q.input.contains("sp-a")), "{:?}", rig.requested());
@@ -248,7 +248,7 @@ fn a_close_lost_at_a_restart_leaves_the_bead_open_for_the_next_observe_to_close(
         .hanging(task::CLOSE)
         .double(task::OBSERVE, move |_| Ok(listing.clone()))
         .double(task::SKEW_CHECK, |_| Ok("ok".into()));
-    let (_, stream, kind) = H::tick();
+    let (_, stream, kind) = H::boot();
     rig.tick(stream, kind).unwrap();
     rig.reopen(registration()).unwrap();
     rig.run_until_idle().unwrap();
@@ -264,7 +264,7 @@ fn a_close_lost_at_a_restart_leaves_the_bead_open_for_the_next_observe_to_close(
 fn a_skew_check_lost_at_a_restart_still_holds_the_closes_it_was_asked_for() {
     let listing = json(&Snapshot { pass: Pass::Full, through_seq: Some(41), work: vec![close("sp-a", "LANDED")], ..Snapshot::default() });
     let mut rig = runtime::taskrig::TaskRig::new(1, registration()).unwrap().hanging(task::SKEW_CHECK).double(task::OBSERVE, move |_| Ok(listing.clone())).double(task::CLOSE, |input| Ok(serde_json::from_str::<Close>(input).unwrap().id));
-    let (_, stream, kind) = H::tick();
+    let (_, stream, kind) = H::boot();
     rig.tick(stream, kind).unwrap();
     rig.reopen(registration()).unwrap();
     rig = rig.double(task::SKEW_CHECK, |_| Ok("ok".into()));
@@ -324,7 +324,7 @@ fn two_idle_full_passes_commit_no_full_at() {
         };
         Ok(json(&Snapshot { pass, through_seq: Some(40), ..Snapshot::default() }))
     });
-    let (_, stream, kind) = H::tick();
+    let (_, stream, kind) = H::boot();
     rig.tick(stream, kind).unwrap();
     rig.advance(2 * TICK).unwrap();
     let (warm, warm_scans) = (rig.journal.commits().len(), scans.load(std::sync::atomic::Ordering::SeqCst));

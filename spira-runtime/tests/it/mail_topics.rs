@@ -56,7 +56,7 @@ impl Fixture {
         let (seen, observe) = (observed.clone(), runner(task::OBSERVE));
         let observe = move |input: &str| observe(input).inspect(|answer| seen.lock().unwrap().push(answer.clone()));
         let mut rig = TaskRig::new(1, t::handler::<MailReconcile>(SET).registration()).unwrap().double(task::OBSERVE, observe).double(PUBLISH, runner(PUBLISH));
-        let (_, boot_stream, kind) = MailReconcile::tick();
+        let (_, boot_stream, kind) = MailReconcile::boot();
         rig.tick(boot_stream, kind).unwrap();
         Fixture { rig, fx, dir, observed }
     }
@@ -197,7 +197,7 @@ fn a_restarted_runtime_says_its_carried_mail_again_to_a_broker_that_kept_nothing
     broker.restart();
     let mut watching = Subscriber::to(broker.socket(), &["mail/#"]);
     f.rig.reopen(t::handler::<MailReconcile>(SET).registration()).unwrap();
-    let (_, boot_stream, kind) = MailReconcile::tick();
+    let (_, boot_stream, kind) = MailReconcile::boot();
     f.rig.tick(boot_stream, kind).unwrap();
     f.flush();
     let d = watching.recv();

@@ -17,7 +17,7 @@
 //! [`CLAUDE_EXITED`] when the pane dies: the cause for a `claude` that exits from a scope kept active.
 //!
 //! The row runs when the session record, that marker, the client settings, the release directory or its unit
-//! changes; never because time passed.
+//! changes, and [`FIRST_TICK_MS`] after boot; never because time passed.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -53,6 +53,9 @@ pub const CLAUDE_COMM: &str = "claude";
 /// leaves a scope that leftovers keep active unchanged.
 pub const CLAUDE_EXITED: &str = "concierge-claude-exited";
 pub const CADENCE_MS: u64 = 600_000;
+pub const FIRST_TICK_MS: u64 = 60_000;
+/// The body of the boot tick; the ticks a wake delivers carry none.
+const BOOT: &str = "boot";
 const OBSERVE_DEADLINE_MS: u64 = 5_000;
 const START_DEADLINE_MS: u64 = 30_000;
 const ALERT_DEADLINE_MS: u64 = 10_000;
@@ -64,7 +67,7 @@ pub const ROW: Task = Task {
     reads: Reads::None,
     plane: runtime::Plane::Work,
     signal: &[ALERT],
-    tick: ConciergeEnsure::tick,
+    boot: ConciergeEnsure::boot,
     cadence_ms: |_| 0,
     files: |_| Config::pinned().map(|c| watched(&c)).unwrap_or_default(), units: |_| vec![SERVICE.to_string(), SCOPE.to_string()],
     forge: &[],
@@ -221,8 +224,8 @@ impl ConciergeEnsure {
         ConciergeEnsure { config: Config::pinned() }
     }
 
-    pub fn tick() -> (&'static str, &'static str, EventKind) {
-        ("concierge.ensure/tick", STREAM, EventKind::new(TICK, ""))
+    pub fn boot() -> (&'static str, &'static str, EventKind) {
+        ("concierge.ensure/boot", STREAM, EventKind::new(TICK, BOOT))
     }
 
     pub fn registration(self) -> Registration {
@@ -267,6 +270,10 @@ impl Handler for ConciergeEnsure {
         };
         let carry: Carry = carried(view, &ev.stream, STATE);
         match ev.kind.tag.as_str() {
+            TICK if ev.kind.body == BOOT => {
+                let first = ev.at + FIRST_TICK_MS;
+                vec![Command::Timer { at: first, kind: EventKind::new(TICK, "") }, Command::Due { at: first }]
+            }
             TICK => {
                 let look = Look { run: config.run.clone(), settings: config.settings.clone(), releases: config.releases.clone(), sub_socket: config.sub_socket.clone() };
                 vec![Command::Probe(EffectSpec::probe(OBSERVE, serde_json::to_string(&look).unwrap_or_default(), OBSERVE_DEADLINE_MS))]
@@ -347,7 +354,6 @@ pub fn holder_in(units: &dyn runtime::units::Units) -> Option<Holder> {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
-    const LATER_MS: u64 = 60_000;
 
     type Change = fn(&mut Observation);
 
@@ -368,7 +374,7 @@ mod tests {
     /// A change to the session record, and the minute the row waits before looking at it.
     fn look_again(rig: &mut runtime::taskrig::TaskRig) {
         rig.deliver_files(&["run/concierge-session"]).unwrap();
-        rig.advance(LATER_MS).unwrap();
+        rig.advance(FIRST_TICK_MS).unwrap();
     }
 
     fn asked(rig: &runtime::taskrig::TaskRig, name: &str) -> usize {
@@ -429,9 +435,9 @@ mod tests {
             .double(OBSERVE, move |_| Ok(serde_json::to_string(&*looked.lock().unwrap()).unwrap()))
             .double(START, move |_| if refusing { Err("refused".into()) } else { Ok(String::new()) })
             .double(ALERT, |_| Ok(String::new()));
-        let (_, stream, kind) = (ConciergeEnsure::tick)();
+        let (_, stream, kind) = (ConciergeEnsure::boot)();
         rig.tick(stream, kind).unwrap();
-        rig.advance(LATER_MS).unwrap();
+        rig.advance(FIRST_TICK_MS).unwrap();
         for _ in 0..3 {
             look_again(&mut rig);
         }
@@ -459,7 +465,7 @@ mod tests {
             .double(OBSERVE, move |_| Ok(serde_json::to_string(&*looked.lock().unwrap()).unwrap()))
             .double(START, |_| Ok(String::new()))
             .double(ALERT, |_| Ok(String::new()));
-        let (_, stream, kind) = (ConciergeEnsure::tick)();
+        let (_, stream, kind) = (ConciergeEnsure::boot)();
         rig.tick(stream, kind).unwrap();
         let scope = |state| units.install(SCOPE, UnitFacts { state, main_pid: None, exit: None, since_ms: Some(clock.now_ms()) });
         let restart = |rig: &mut runtime::taskrig::TaskRig| {
@@ -468,7 +474,7 @@ mod tests {
             for sub in source.scripted().unwrap().take_due(clock.now_ms()) {
                 rig.deliver(&sub.stream, sub.kind).unwrap();
             }
-            rig.advance(LATER_MS).unwrap();
+            rig.advance(FIRST_TICK_MS).unwrap();
         };
         scope(UnitState::Active);
         restart(&mut rig);
@@ -608,9 +614,9 @@ mod tests {
         let mut rig = rig_of(config)
             .double(OBSERVE, move |input| Ok(serde_json::to_string(&snap(Observation { holder: looked.lock().unwrap().clone(), ..observe_at(&serde_json::from_str(input).unwrap()) })).unwrap()))
             .double(START, |_| Ok(String::new()));
-        let (_, stream, kind) = (ConciergeEnsure::tick)();
+        let (_, stream, kind) = (ConciergeEnsure::boot)();
         rig.tick(stream, kind).unwrap();
-        rig.advance(LATER_MS).unwrap();
+        rig.advance(FIRST_TICK_MS).unwrap();
         let first = (asked(&rig, OBSERVE), asked(&rig, START));
         *seen.lock().unwrap() = None;
         rig.deliver_files(&[exited.to_str().unwrap()]).unwrap();
@@ -627,11 +633,11 @@ mod tests {
         let mut rig = rig_of(config)
             .double(OBSERVE, |input| Ok(serde_json::to_string(&snap(Observation { holder: Some(holder("aaa")), ..observe_at(&serde_json::from_str(input).unwrap()) })).unwrap()))
             .double(START, |_| Ok(String::new()));
-        let (_, stream, kind) = (ConciergeEnsure::tick)();
+        let (_, stream, kind) = (ConciergeEnsure::boot)();
         rig.tick(stream, kind).unwrap();
-        rig.advance(LATER_MS).unwrap();
+        rig.advance(FIRST_TICK_MS).unwrap();
         rig.deliver_files(&[record.to_str().unwrap()]).unwrap();
-        rig.advance(LATER_MS).unwrap();
+        rig.advance(FIRST_TICK_MS).unwrap();
         assert_eq!((asked(&rig, OBSERVE), asked(&rig, START)), (2, 1), "{:?}", rig.requested());
     }
 
@@ -680,9 +686,9 @@ mod tests {
             .double(OBSERVE, move |_| Ok(serde_json::to_string(&Snapshot { reading: Some(now.lock().unwrap().clone()), run_down: down.load(std::sync::atomic::Ordering::SeqCst), ..snap(observed()) }).unwrap()))
             .double(START, |_| Ok(String::new()))
             .double(ALERT, |_| Ok(String::new()));
-        let (_, stream, kind) = (ConciergeEnsure::tick)();
+        let (_, stream, kind) = (ConciergeEnsure::boot)();
         rig.tick(stream, kind).unwrap();
-        rig.advance(LATER_MS).unwrap();
+        rig.advance(FIRST_TICK_MS).unwrap();
         rig
     }
 

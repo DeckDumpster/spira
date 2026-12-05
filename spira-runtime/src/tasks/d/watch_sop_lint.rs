@@ -197,8 +197,8 @@ impl WatchSopLint {
         WatchSopLint { config: Config::pinned() }
     }
 
-    pub fn tick() -> (&'static str, &'static str, EventKind) {
-        ("watch.sop_lint/tick", STREAM, EventKind::new(TICK, ""))
+    pub fn boot() -> (&'static str, &'static str, EventKind) {
+        ("watch.sop_lint/boot", STREAM, EventKind::new(TICK, ""))
     }
 
     pub fn registration(self) -> Registration {

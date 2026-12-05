@@ -232,8 +232,8 @@ impl WatchBackupAge {
         WatchBackupAge { config: Config::pinned() }
     }
 
-    pub fn tick() -> (&'static str, &'static str, EventKind) {
-        ("watch.backup_age/tick", STREAM, EventKind::new(TICK, ""))
+    pub fn boot() -> (&'static str, &'static str, EventKind) {
+        ("watch.backup_age/boot", STREAM, EventKind::new(TICK, ""))
     }
 
     pub fn registration(self) -> Registration {

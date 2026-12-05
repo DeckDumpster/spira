@@ -139,8 +139,8 @@ impl WatchDwarfUsage {
         Ok(WatchDwarfUsage { interval_ms: cadence_ms(settings, CADENCE_KEY)? })
     }
 
-    pub fn tick() -> (&'static str, &'static str, EventKind) {
-        ("watch.dwarf_usage/tick", STREAM, EventKind::new(TICK, ""))
+    pub fn boot() -> (&'static str, &'static str, EventKind) {
+        ("watch.dwarf_usage/boot", STREAM, EventKind::new(TICK, ""))
     }
 
     pub fn registration(self) -> Registration {

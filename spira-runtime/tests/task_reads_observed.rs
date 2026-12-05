@@ -203,7 +203,7 @@ fn drive(row: &'static Task, index: usize, settings: &Settings, effects: &Arc<Ef
             result
         });
     }
-    let (_, stream, kind) = (row.tick)();
+    let (_, stream, kind) = (row.boot)();
     rig.tick(stream, kind).unwrap();
     let gap = (row.cadence_ms)(settings);
     for round in 0..3 {

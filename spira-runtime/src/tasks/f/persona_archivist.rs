@@ -447,8 +447,8 @@ impl PersonaArchivist {
         Ok(PersonaArchivist { interval_ms: super::cadence_ms(settings, CADENCE_KEY)?, config: super::pinned(settings, KEYS)? })
     }
 
-    pub fn tick() -> (&'static str, &'static str, EventKind) {
-        ("persona.archivist/tick", STREAM, EventKind::new(TICK, ""))
+    pub fn boot() -> (&'static str, &'static str, EventKind) {
+        ("persona.archivist/boot", STREAM, EventKind::new(TICK, ""))
     }
 
     pub fn registration(self) -> Registration {

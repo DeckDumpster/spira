@@ -135,8 +135,8 @@ impl CrCadence {
         Registration::new(NAME, self)
     }
 
-    pub fn tick() -> (&'static str, &'static str, EventKind) {
-        ("cr-cadence/tick", STREAM, EventKind::new(TICK, ""))
+    pub fn boot() -> (&'static str, &'static str, EventKind) {
+        ("cr-cadence/boot", STREAM, EventKind::new(TICK, ""))
     }
 }
 
@@ -307,7 +307,7 @@ mod tests {
         let world = serde_json::to_string(&Snapshot::new(vec![r], u64::MAX)).unwrap();
         let mut rig = runtime::taskrig::TaskRig::new(1, cfg().registration()).unwrap().double(OBSERVE, move |_| Ok(world.clone()));
         rig.clock.advance_to(8 * DAY * 1000 + 5000);
-        let (_, stream, kind) = CrCadence::tick();
+        let (_, stream, kind) = CrCadence::boot();
         rig.tick(stream, kind).unwrap();
         let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
         assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["cr-004"]));
@@ -321,7 +321,7 @@ mod tests {
         let world = serde_json::to_string(&snap(vec![rev(1, Kind::Scheduled, State::Closed)])).unwrap();
         let mut rig = runtime::taskrig::TaskRig::new(1, cfg().registration()).unwrap().double(OBSERVE, move |_| Ok(world.clone())).double(OPEN, |_| Ok("007 mod:cr".into()));
         rig.clock.advance_to(DUE * 1000);
-        let (_, stream, kind) = CrCadence::tick();
+        let (_, stream, kind) = CrCadence::boot();
         rig.tick(stream, kind).unwrap();
         let events: Vec<_> = watch_topics::asked(&rig).into_iter().filter_map(|c| c.event).collect();
         let [event] = &events[..] else { panic!("one event: {events:?}") };
@@ -337,7 +337,7 @@ mod tests {
         let seen = world.clone();
         let mut rig = runtime::taskrig::TaskRig::new(1, cfg().registration()).unwrap().double(OBSERVE, move |_| Ok(seen.lock().unwrap().clone())).double(OPEN, |_| Err("no unit left".into()));
         rig.clock.advance_to(DUE * 1000);
-        let (_, stream, kind) = CrCadence::tick();
+        let (_, stream, kind) = CrCadence::boot();
         rig.tick(stream, kind).unwrap();
         rig.advance(cfg().interval_ms * 2).unwrap();
         let held: Vec<_> = watch_topics::asked(&rig).into_iter().filter(|c| c.event.is_none()).collect();
@@ -371,7 +371,7 @@ mod tests {
 
     fn due_rig_over(world: String, open: Result<&'static str, &'static str>) -> runtime::taskrig::TaskRig {
         let rig = crate::watchers::due_rig(cfg().registration(), 1000).double(OBSERVE, move |_| Ok(world.clone())).double(OPEN, move |_| open.map(str::to_string).map_err(str::to_string));
-        let (_, stream, kind) = CrCadence::tick();
+        let (_, stream, kind) = CrCadence::boot();
         let mut rig = rig;
         rig.tick(stream, kind).unwrap();
         rig

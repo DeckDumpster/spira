@@ -570,8 +570,8 @@ impl WatchSkew {
         WatchSkew { config: Config::pinned() }
     }
 
-    pub fn tick() -> (&'static str, &'static str, EventKind) {
-        ("watch.skew/tick", STREAM, EventKind::new(TICK, ""))
+    pub fn boot() -> (&'static str, &'static str, EventKind) {
+        ("watch.skew/boot", STREAM, EventKind::new(TICK, ""))
     }
 
     pub fn registration(self) -> Registration {
@@ -621,7 +621,7 @@ mod tests {
             let body = body.clone();
             rig = rig.double(effect, move |_| Ok(if effect.ends_with(".observe") { body.clone() } else { String::new() }));
         }
-        let (_, stream, kind) = WatchSkew::tick();
+        let (_, stream, kind) = WatchSkew::boot();
         rig.tick(stream, kind).unwrap();
         rig
     }

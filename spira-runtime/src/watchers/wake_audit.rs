@@ -117,8 +117,8 @@ impl WakeAudit {
         Registration::new(NAME, self)
     }
 
-    pub fn tick() -> (&'static str, &'static str, EventKind) {
-        ("wake-audit/tick", STREAM, EventKind::new(TICK, ""))
+    pub fn boot() -> (&'static str, &'static str, EventKind) {
+        ("wake-audit/boot", STREAM, EventKind::new(TICK, ""))
     }
 
     fn carry(view: &Projection, stream: &StreamKey) -> Carry {
@@ -199,7 +199,7 @@ mod tests {
 
     fn rig() -> TaskRig {
         let mut rig = TaskRig::new(1, WakeAudit { interval_ms: 60_000 }.registration()).unwrap().double(READS, |_| Ok("[]".into()));
-        let (_, stream, boot) = WakeAudit::tick();
+        let (_, stream, boot) = WakeAudit::boot();
         rig.tick(stream, boot).unwrap();
         rig
     }
@@ -221,7 +221,7 @@ mod tests {
     fn a_lost_change_pages_once_for_all_tasks_it_hit_and_never_again() {
         let mut rig = rig();
         assert_eq!(asked_but_reads(&rig), 0, "the boot tick asks nothing");
-        let stream = WakeAudit::tick().1;
+        let stream = WakeAudit::boot().1;
         for (task, count, rev) in [("a", 1, 5), ("a", 2, 6), ("b", 1, 9), ("c", 4, 7)] {
             rig.deliver(stream, found(task, count, rev, true)).unwrap();
         }
@@ -241,7 +241,7 @@ mod tests {
     #[test]
     fn rows_whose_reads_missed_page_once_each_in_one_line_per_minute() {
         let mut rig = rig();
-        let stream = WakeAudit::tick().1;
+        let stream = WakeAudit::boot().1;
         rig.deliver(stream, found("b", 2, 8, false)).unwrap();
         rig.deliver(stream, found("a", 1, 8, false)).unwrap();
         rig.advance(60_000).unwrap();
@@ -264,7 +264,7 @@ mod tests {
     #[test]
     fn the_reads_line_names_the_prefixes_that_changed() {
         let mut rig = rig();
-        let stream = WakeAudit::tick().1;
+        let stream = WakeAudit::boot().1;
         let f = SweepFound { task: "a".into(), count: 1, rev: 8, reads: vec!["lifecycle/".into()], lost: false, changed: vec!["edges/".into(), "planning/".into()] };
         rig.deliver(stream, EventKind::new(WAKE_SWEEP_FOUND, &serde_json::to_string(&f).unwrap())).unwrap();
         rig.advance(60_000).unwrap();
@@ -276,7 +276,7 @@ mod tests {
     #[test]
     fn one_of_each_cause_in_a_minute_is_two_lines() {
         let mut rig = rig();
-        let stream = WakeAudit::tick().1;
+        let stream = WakeAudit::boot().1;
         rig.deliver(stream, found("a", 1, 5, true)).unwrap();
         rig.deliver(stream, found("b", 1, 5, false)).unwrap();
         rig.advance(60_000).unwrap();
@@ -287,7 +287,7 @@ mod tests {
     #[test]
     fn an_hour_of_ticks_with_no_finding_requests_nothing() {
         let mut rig = rig();
-        let stream = WakeAudit::tick().1;
+        let stream = WakeAudit::boot().1;
         rig.advance(3_600_000).unwrap();
         assert_eq!(asked_but_reads(&rig), 0);
         rig.deliver(stream, found("a", 1, 5, true)).unwrap();
@@ -299,7 +299,7 @@ mod tests {
     #[test]
     fn a_restart_pages_the_same_cause_again_and_the_boot_tick_arms_the_next_tick() {
         let mut rig = rig();
-        let (_, stream, boot) = WakeAudit::tick();
+        let (_, stream, boot) = WakeAudit::boot();
         assert_eq!(rig.engine().next_timer_at(), Some(60_000));
         rig.deliver(stream, found("a", 1, 5, true)).unwrap();
         rig.advance(60_000).unwrap();
@@ -314,7 +314,7 @@ mod tests {
     #[test]
     fn a_missed_wake_publishes_one_event() {
         let mut rig = rig();
-        rig.deliver(WakeAudit::tick().1, found("a", 1, 5, true)).unwrap();
+        rig.deliver(WakeAudit::boot().1, found("a", 1, 5, true)).unwrap();
         rig.advance(60_000).unwrap();
         let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
         let event = change.event.as_ref().expect("an event");
@@ -326,7 +326,7 @@ mod tests {
     #[test]
     fn a_first_finding_is_said_at_the_finding_plus_the_interval_and_not_before() {
         let mut rig = crate::watchers::due_rig(WakeAudit { interval_ms: 60_000 }.registration(), 60_000);
-        let (_, stream, boot) = WakeAudit::tick();
+        let (_, stream, boot) = WakeAudit::boot();
         rig.tick(stream, boot).unwrap();
         rig.advance(3_600_000).unwrap();
         rig.deliver(stream, found("a", 1, 5, true)).unwrap();
@@ -355,7 +355,7 @@ mod tests {
     fn rig_answering(body: &std::sync::Arc<std::sync::Mutex<String>>) -> TaskRig {
         let body = body.clone();
         let mut rig = TaskRig::new(1, WakeAudit { interval_ms: 60_000 }.registration()).unwrap().double(READS, move |_| Ok(body.lock().unwrap().clone()));
-        let (_, stream, boot) = WakeAudit::tick();
+        let (_, stream, boot) = WakeAudit::boot();
         rig.tick(stream, boot).unwrap();
         rig.run_until_idle().unwrap();
         rig
@@ -391,7 +391,7 @@ mod tests {
         assert!(text.starts_with("WAKE-MISSED reads: 30"), "{text}");
         assert!(text.contains("task0000 lifecycle/") && text.contains("tasks*.rs"), "{text}");
         assert!(text.contains("as a wake when the row decides from it") && text.contains("as a look when the row reads it only while carrying out an act"), "{text}");
-        let (_, stream, boot) = WakeAudit::tick();
+        let (_, stream, boot) = WakeAudit::boot();
         rig.tick(stream, boot.clone()).unwrap();
         rig.run_until_idle().unwrap();
         assert_eq!(changes(&rig).len(), 1, "the same answer says nothing");
@@ -430,7 +430,7 @@ mod tests {
     fn a_standing_undeclared_condition_publishes_when_a_new_pair_enters_or_it_clears_and_not_when_pairs_leave() {
         let answer = std::sync::Arc::new(std::sync::Mutex::new(pair_set(&["a"])));
         let mut rig = rig_answering(&answer);
-        let (_, stream, boot) = WakeAudit::tick();
+        let (_, stream, boot) = WakeAudit::boot();
         let answer_with = |rig: &mut TaskRig, body: String| {
             *answer.lock().unwrap() = body;
             rig.tick(stream, boot.clone()).unwrap();

@@ -323,7 +323,7 @@ macro_rules! family_a_acceptance {
         #[test]
         fn t1_registered_and_boots_into_its_first_observe_arming_no_timer() {
             let row = kit::registered(NAME).unwrap_or_else(|| panic!("{} is not in tasks::all()", NAME));
-            let (_, stream, kind) = (row.tick)();
+            let (_, stream, kind) = (row.boot)();
             assert_eq!(stream, STREAM);
             let polls = row.period.is_some_and(|p| p.duty == $crate::tasks::Duty::Poll);
             assert!(row.period.is_none() || polls, "{NAME} keeps a period that is not a poll");

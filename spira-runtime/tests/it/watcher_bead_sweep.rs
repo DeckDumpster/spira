@@ -15,7 +15,7 @@ fn rig(world: Arc<Mutex<Snapshot>>) -> TaskRig {
         .unwrap()
         .double(OBSERVE, move |_| Ok(serde_json::to_string(&*world.lock().unwrap()).unwrap()))
         .double(WATCH_PUBLISH, |l| Ok(l.into()));
-    let (_, stream, kind) = BeadSweep::tick();
+    let (_, stream, kind) = BeadSweep::boot();
     r.tick(stream, kind).unwrap();
     r
 }
@@ -72,7 +72,7 @@ fn a_repaired_line_is_reported_and_held_as_no_condition() {
         .double(OBSERVE, move |_| Ok(serde_json::to_string(&*world.lock().unwrap()).unwrap()))
         .double(REPAIR, |_| Ok(serde_json::to_string(&Repaired { ids: vec!["sp-n".into()], ..Repaired::default() }).unwrap()))
         .double(WATCH_PUBLISH, |l| Ok(l.into()));
-    let (_, stream, kind) = BeadSweep::tick();
+    let (_, stream, kind) = BeadSweep::boot();
     r.tick(stream, kind).unwrap();
     r.run_until_idle().unwrap();
     let said: Vec<String> = published(&r).iter().filter_map(|c| c.event.as_ref().map(|e| e.text.clone())).collect();

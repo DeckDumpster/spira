@@ -57,6 +57,7 @@ pub const ITEM_WINDOW: usize = 5_000;
 /// What the look's `show`, `list --batches` and `list --state WORKING` read besides the state it decides from: a duty's item row and each round member's title.
 pub const LOOKS: &[&str] = &["deliveries/", "locks/lifecycle/", "planning/", "readiness/"];
 
+const BOOT: &str = "boot";
 const LOOK_DEADLINE_MS: u64 = 30_000;
 const ACT_DEADLINE_MS: u64 = 15_000;
 const PUBLISH_DEADLINE_MS: u64 = 10_000;
@@ -350,8 +351,8 @@ impl Duties {
         Registration::new(NAME, self)
     }
 
-    pub fn tick() -> (&'static str, &'static str, EventKind) {
-        ("duties/tick", STREAM, EventKind::new(TICK, ""))
+    pub fn boot() -> (&'static str, &'static str, EventKind) {
+        ("duties/boot", STREAM, EventKind::new(TICK, BOOT))
     }
 }
 

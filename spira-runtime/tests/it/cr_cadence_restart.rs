@@ -10,8 +10,7 @@ use runtime::ports::VirtualClock;
 use runtime::{EffectSpec, MemJournal, NullMarker, NullSink};
 use spira_runtime::settings::fixture;
 use spira_runtime::watchers::cr_cadence::*;
-use crate::look_all;
-use spira_runtime::open_engine;
+use spira_runtime::{open_engine, start_tasks};
 
 const NOW: u64 = 1_794_294_300_000;
 const DUE: u64 = NOW / 1000 - 3600;
@@ -37,7 +36,7 @@ fn run_for_a_while(journal: Arc<MemJournal>, from: u64) -> (usize, usize) {
     let clock = VirtualClock::new(from);
     let runner = Arc::new(Runner::default());
     let mut engine = open_engine(&fixture(), journal, Arc::new(clock.clone()), Arc::new(NullMarker), Arc::new(NullSink), vec![], std::time::Duration::from_secs(10)).unwrap();
-    look_all(&mut engine);
+    start_tasks(&mut engine);
     VirtualDriver::new(engine, clock, runner.clone()).run_until(from + 60_000).unwrap();
     let ran = runner.0.lock().unwrap();
     let count = |name: &str| ran.iter().filter(|n| *n == name).count();

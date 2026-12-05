@@ -1,5 +1,5 @@
 //! The operator's comments in the Margin reader become mail to the Concierge, his Publish a `cr unseal`.
-//! Driven by `margin.changed`; a failed act arms a due time, whose tick sends it again.
+//! Driven by `margin.changed`; the boot timer only sweeps failed acts for another try.
 //! Topics: a condition, retained on `watch/margin-comments/all` while an overdue feed is
 //! unreachable; a dropped act is an event on `watch/margin-comments/event`.
 
@@ -15,7 +15,7 @@ use crate::watch_topics::{self, Watched};
 
 pub const NAME: &str = "margin-comments";
 pub const STREAM: &str = "task.margin-comments";
-pub const TICK: EventKindTag = "margin-comments.tick";
+pub const BOOT: EventKindTag = "margin-comments.boot";
 pub const STATE_TAG: EventKindTag = "margin-comments.state";
 pub const OVERDUE: EventKindTag = "margin-comments.overdue";
 pub const DELIVER: &str = "margin.deliver";
@@ -80,8 +80,8 @@ impl MarginComments {
         Registration::new(NAME, self)
     }
 
-    pub fn tick() -> (&'static str, &'static str, EventKind) {
-        ("margin-comments/tick", STREAM, EventKind::new(TICK, ""))
+    pub fn boot() -> (&'static str, &'static str, EventKind) {
+        ("margin-comments/boot", STREAM, EventKind::new(BOOT, ""))
     }
 }
 
@@ -125,10 +125,10 @@ pub fn decide(carry: &Carry, ev: &Event, answered: Option<&EffectSpec>) -> (Carr
     let mut cmds = vec![];
     let mut said = vec![];
     match ev.kind.tag.as_str() {
-        TICK => {
+        BOOT => {
             for (key, f) in std::mem::take(&mut next.failed) {
                 if f.attempts >= MAX_ATTEMPTS {
-                    said.push(format!("margin act {key} failed {} times and is dropped", f.attempts));
+                    said.push(format!("margin act {key} failed {} times and is dropped until the next restart reads it again", f.attempts));
                 } else {
                     cmds.push(Command::Effect(f.spec.clone()));
                     next.failed.insert(key, f);
@@ -174,7 +174,7 @@ pub fn decide(carry: &Carry, ev: &Event, answered: Option<&EffectSpec>) -> (Carr
 /// are acts dropped, and while the feed stands paged its page is held.
 fn topics(next: &mut Carry, ev: &Event, said: &[String]) -> Vec<Command> {
     let mut out: Vec<EffectSpec> = vec![];
-    if ev.kind.tag == TICK {
+    if ev.kind.tag == BOOT {
         out.extend(said.iter().map(|line| watch_topics::report(NAME, line, ev.at)));
         out.extend(watch_topics::say_again(NAME, &next.watch.published, ev.at));
     }
@@ -187,7 +187,7 @@ fn topics(next: &mut Carry, ev: &Event, said: &[String]) -> Vec<Command> {
 
 impl Handler for MarginComments {
     fn interests(&self) -> &[EventKindTag] {
-        &[TICK, OVERDUE, MARGIN_CHANGED, MARGIN_UNREACHABLE, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT]
+        &[BOOT, OVERDUE, MARGIN_CHANGED, MARGIN_UNREACHABLE, EFFECT_SUCCEEDED, EFFECT_FAILED, EFFECT_TIMED_OUT]
     }
 
     fn handle(&self, _ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
@@ -206,6 +206,9 @@ impl Handler for MarginComments {
         if next != carry {
             next.rev = carry.rev + 1;
             cmds.push(Command::Emit(EventKind::new(STATE_TAG, &json(&next))));
+        }
+        if ev.kind.tag == BOOT {
+            cmds.push(Command::Timer { at: ev.at + self.sweep_ms, kind: EventKind::new(BOOT, "") });
         }
         cmds
     }
@@ -270,12 +273,12 @@ mod tests {
 
     #[test_id(tuvprkw)]
     #[test]
-    fn a_failed_delivery_is_asked_again_on_its_due_tick_until_it_lands() {
+    fn a_failed_delivery_is_asked_again_on_the_sweep_until_it_lands() {
         let ev = changed(vec![comment(3, "c-1", "reader")]);
         let Command::Effect(spec) = decide(&Carry::default(), &ev, None).1.remove(0) else { unreachable!() };
         let (failed, _, _) = decide(&Carry::default(), &event(EFFECT_FAILED, "boom".into()), Some(&spec));
         assert_eq!(failed.failed[&spec.key].attempts, 1);
-        let (still, again, _) = decide(&failed, &event(TICK, String::new()), None);
+        let (still, again, _) = decide(&failed, &event(BOOT, String::new()), None);
         assert_eq!(effects(&again), [(DELIVER.to_string(), spec.key.clone())]);
         let (done, _, _) = decide(&still, &event(EFFECT_SUCCEEDED, String::new()), Some(&spec));
         assert!(done.failed.is_empty());
@@ -283,25 +286,6 @@ mod tests {
 
     fn rig() -> runtime::taskrig::TaskRig {
         runtime::taskrig::TaskRig::new(1, MarginComments { sweep_ms: 60_000 }.registration()).unwrap()
-    }
-
-    #[test_id(t4g7gt3)]
-    #[test]
-    fn a_failed_delivery_is_asked_again_at_the_due_time_it_armed_with_no_start_up_tick() {
-        let settings = crate::settings::fixture();
-        let row = crate::tasks::all().find(|t| t.name == NAME).unwrap();
-        let sweep_ms = settings.sweep_secs * 1000;
-        let mut rig = runtime::taskrig::TaskRig::new(1, crate::registration(row, &settings)).unwrap().with_sweep().double(DELIVER, |_| Err("mail is down".into())).double(PUBLISH, |_| Ok(String::new())).double(crate::watchers::WATCH_PUBLISH, |_| Ok(String::new()));
-        let (_, stream, kind) = MarginComments::tick();
-        rig.declare_tick(stream, kind);
-        let body = serde_json::to_string(&Changes { through: 9, changes: vec![comment(3, "c-1", "reader")] }).unwrap();
-        rig.deliver(MARGIN_STREAM, EventKind::new(MARGIN_CHANGED, &body)).unwrap();
-        let delivers = |rig: &runtime::taskrig::TaskRig| rig.requested().iter().filter(|q| q.name == DELIVER).count();
-        assert_eq!(delivers(&rig), 1);
-        rig.advance(sweep_ms - 1).unwrap();
-        assert_eq!(delivers(&rig), 1, "not before the due time");
-        rig.advance(1).unwrap();
-        assert_eq!(delivers(&rig), 2, "the due time sends it again");
     }
 
     #[test_id(tnb951r)]
@@ -321,12 +305,12 @@ mod tests {
     fn a_dropped_act_is_one_event() {
         let spec = EffectSpec::keyed(DELIVER, "k", "", 1);
         let carry = Carry { failed: BTreeMap::from([("k".to_string(), Failed { spec, attempts: MAX_ATTEMPTS })]), ..Carry::default() };
-        let tick = event(TICK, String::new());
-        let (mut next, _, said) = decide(&carry, &tick, None);
-        let published = topics(&mut next, &tick, &said);
+        let boot = event(BOOT, String::new());
+        let (mut next, _, said) = decide(&carry, &boot, None);
+        let published = topics(&mut next, &boot, &said);
         let [Command::Effect(spec)] = &published[..] else { panic!("one publish") };
         let change: watch_topics::Change = serde_json::from_str(&spec.input).unwrap();
-        assert_eq!((spec.name.as_str(), change.event.map(|e| e.text)), (crate::watchers::WATCH_PUBLISH, Some("margin act k failed 20 times and is dropped".to_string())));
+        assert_eq!((spec.name.as_str(), change.event.map(|e| e.text)), (crate::watchers::WATCH_PUBLISH, Some("margin act k failed 20 times and is dropped until the next restart reads it again".to_string())));
     }
 
     #[test_id(ty0ut3z)]
@@ -334,9 +318,9 @@ mod tests {
     fn a_page_older_than_the_topics_is_not_worded_by_a_dropped_act() {
         let spec = EffectSpec::keyed(DELIVER, "k", "", 1);
         let carry = Carry { paged: true, unreachable: Some(1_000), failed: BTreeMap::from([("k".to_string(), Failed { spec, attempts: MAX_ATTEMPTS })]), ..Carry::default() };
-        let tick = event(TICK, String::new());
-        let (mut next, _, said) = decide(&carry, &tick, None);
-        topics(&mut next, &tick, &said);
+        let boot = event(BOOT, String::new());
+        let (mut next, _, said) = decide(&carry, &boot, None);
+        topics(&mut next, &boot, &said);
         assert_eq!(next.watch.published["all"].text, "margin feed unreachable since 1970-01-01T00:00:01Z");
     }
 
@@ -348,7 +332,7 @@ mod tests {
         rig.deliver(MARGIN_STREAM, EventKind::new(MARGIN_UNREACHABLE, &down)).unwrap();
         rig.advance(UNREACHABLE_PAGE_MS).unwrap();
         let page = watch_topics::asked(&rig)[0].set.clone();
-        let (_, stream, kind) = MarginComments::tick();
+        let (_, stream, kind) = MarginComments::boot();
         rig.tick(stream, kind).unwrap();
         let again: Vec<String> = rig.requested().iter().filter(|q| q.name == crate::watchers::WATCH_PUBLISH && watch_topics::carries(&q.input)).map(|q| q.input.clone()).collect();
         assert_eq!(again, [watch_topics::carried(NAME, &page)]);
@@ -358,7 +342,7 @@ mod tests {
     #[test]
     fn a_failed_act_is_tried_again_at_the_failure_plus_the_sweep_and_not_before() {
         let mut rig = crate::watchers::due_rig(MarginComments { sweep_ms: 60_000 }.registration(), 60_000).double(DELIVER, |_| Err("smtp down".into()));
-        let (_, stream, kind) = MarginComments::tick();
+        let (_, stream, kind) = MarginComments::boot();
         rig.tick(stream, kind).unwrap();
         let comment = json!({"seq": 3, "kind": "comment_created", "collection_id": "col1", "thread_id": "t1", "comment_id": "c-1", "author": "reader", "visibility": "now", "body": "x"});
         rig.deliver(MARGIN_STREAM, EventKind::new(MARGIN_CHANGED, &serde_json::to_string(&Changes { through: 9, changes: vec![comment] }).unwrap())).unwrap();

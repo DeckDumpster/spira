@@ -8,8 +8,7 @@ use runtime::ports::VirtualClock;
 use runtime::{EffectSpec, MemJournal, NullMarker, NullSink};
 use spira_runtime::settings::fixture;
 use spira_runtime::tasks::a::batcher_local::*;
-use crate::look_all;
-use spira_runtime::open_engine;
+use spira_runtime::{open_engine, start_tasks};
 
 const NOW: u64 = 1_794_349_965_000;
 
@@ -36,7 +35,7 @@ fn idle_tick(registry_landed: serde_json::Value) -> Vec<(String, String)> {
     let clock = VirtualClock::new(NOW);
     let runner = Arc::new(Runner { registry_landed, ran: Mutex::new(vec![]) });
     let mut engine = open_engine(&fixture(), MemJournal::new(), Arc::new(clock.clone()), Arc::new(NullMarker), Arc::new(NullSink), vec![], std::time::Duration::from_secs(10)).unwrap();
-    look_all(&mut engine);
+    start_tasks(&mut engine);
     let mut d = VirtualDriver::new(engine, clock, runner.clone());
     d.run_until(NOW + 10_000).unwrap();
     let ran = runner.ran.lock().unwrap().iter().filter(|(n, _)| n.starts_with("batcher.local")).cloned().collect();

@@ -54,7 +54,7 @@ fn t4_its_effects_are_runnable_and_the_module_spawns_nothing() {
 fn low_free_space_and_a_fat_podman_request_only_the_kept_cleanups() {
     let world = r#"{"free_mib":1024,"candidates":[{"path":"r/worktree/a/target","bytes":53687091200,"age":9,"verdict":"reclaim"}],"podman_bytes":53687091200,"cache":[],"tmp":[{"path":"tmp/tmp.a","bytes":1,"age":9,"verdict":"reclaim"}]}"#;
     let mut r = TaskRig::new(1, t::handler::<H>(SET).registration()).unwrap().double(task::OBSERVE, move |_| Ok(world.to_string())).double(task::REMOVE_TMP, |_| Ok("reclaimed".into()));
-    let (_, stream, kind) = H::tick();
+    let (_, stream, kind) = H::boot();
     r.tick(stream, kind).unwrap();
     r.run_until_idle().unwrap();
     let asked: Vec<String> = r.requested().iter().map(|q| q.name.clone()).collect();
@@ -93,7 +93,7 @@ use spira_runtime::tasks::b::kit::FIRE;
 fn reclaiming_one_tmp_dir() -> TaskRig {
     let world = json(&Snapshot { tmp: vec![Candidate { path: "tmp/tmp.a".into(), bytes: GIB, age: 9, verdict: Verdict::Reclaim }], ..idle() });
     let mut r = TaskRig::new(1, t::handler::<H>(SET).registration()).unwrap().double(task::OBSERVE, move |_| Ok(world.clone()));
-    let (_, stream, kind) = H::tick();
+    let (_, stream, kind) = H::boot();
     r.tick(stream, kind).unwrap();
     r
 }
@@ -171,7 +171,7 @@ fn a_row_that_is_not_a_repo_is_named_with_gits_stderr() {
 fn every_row_of_the_map_is_a_maintain_of_its_own_so_one_failure_stops_no_other() {
     let world = json(&Snapshot { repos: vec![task::Repo { name: "ghost".into(), path: "nowhere".into(), ..Default::default() }, task::Repo { name: "alpha".into(), path: "a".into(), ..Default::default() }], ..idle() });
     let mut r = TaskRig::new(1, t::handler::<H>(SET).registration()).unwrap().double(task::OBSERVE, move |_| Ok(world.clone())).double(task::MAINTAIN, |i| if i.contains("ghost") { Err("ghost: not a repo".into()) } else { Ok("alpha: ok".into()) });
-    let (_, stream, kind) = H::tick();
+    let (_, stream, kind) = H::boot();
     r.tick(stream, kind).unwrap();
     r.run_until_idle().unwrap();
     let asked: Vec<&str> = r.requested().iter().filter(|q| q.name == task::MAINTAIN).map(|q| q.key.as_str()).collect();
@@ -271,7 +271,7 @@ fn a_whole_idle_pass_is_the_probe_alone() {
     packed_repo(&repo);
     let world = observed(d.path(), "alpha", &repo);
     let mut r = TaskRig::new(1, t::handler::<H>(SET).registration()).unwrap().double(task::OBSERVE, move |_| Ok(world.clone())).double(task::MAINTAIN, |_| Ok("maintained".into()));
-    let (_, stream, kind) = H::tick();
+    let (_, stream, kind) = H::boot();
     r.tick(stream, kind).unwrap();
     r.run_until_idle().unwrap();
     let asked: Vec<String> = r.requested().iter().map(|q| q.name.clone()).collect();
@@ -367,7 +367,7 @@ fn one_log_over_its_cap_plans_exactly_one_cap_of_that_log() {
 fn a_capped_log_settles_the_pass_so_the_next_tick_is_accepted() {
     let world = json(&Snapshot { logs: vec![LogFile { path: "r/big.log".into(), bytes: 8 * MIB }], ..idle() });
     let mut r = TaskRig::new(1, t::handler::<H>(SET).registration()).unwrap().double(task::OBSERVE, move |_| Ok(world.clone())).double(task::CAP_LOG, |_| Ok("capped".into()));
-    let (_, stream, kind) = H::tick();
+    let (_, stream, kind) = H::boot();
     r.tick(stream, kind).unwrap();
     r.run_until_idle().unwrap();
     let asked: Vec<String> = r.requested().iter().map(|q| q.name.clone()).collect();

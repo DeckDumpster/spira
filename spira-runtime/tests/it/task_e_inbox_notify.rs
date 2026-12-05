@@ -46,7 +46,7 @@ fn degraded() -> Snapshot {
 }
 
 fn rig(seed: u64, world: Arc<Mutex<Snapshot>>) -> TaskRig {
-    let (_, stream, kind) = InboxNotify::tick();
+    let (_, stream, kind) = InboxNotify::boot();
     let mut r = TaskRig::new(seed, InboxNotify::new(config()).registration())
         .unwrap()
         .double(OBSERVE, move |_| Ok(serde_json::to_string(&*world.lock().unwrap()).unwrap()))
@@ -78,7 +78,7 @@ fn t1_the_row_is_registered_and_its_boot_arms_the_five_minute_tick() {
     assert_eq!((t.cadence_ms)(&s), CADENCE_MS);
     assert_eq!(Config::pinned().map(|_| ()), Ok(()), "every key resolves through the config door");
     let mut r = TaskRig::new(1, (t.build)(&s)).unwrap();
-    let (_, stream, kind) = (t.tick)();
+    let (_, stream, kind) = (t.boot)();
     r.tick(stream, kind).unwrap();
     assert_eq!(r.engine().next_timer_at(), Some(CADENCE_MS));
     assert_eq!(r.requested().iter().map(|q| q.name.as_str()).collect::<Vec<_>>(), [OBSERVE]);
@@ -199,7 +199,7 @@ fn a_changed_first_line_is_offered_and_asked_again() {
 }
 
 fn refusing_rig(seed: u64, world: Arc<Mutex<Snapshot>>) -> TaskRig {
-    let (_, stream, kind) = InboxNotify::tick();
+    let (_, stream, kind) = InboxNotify::boot();
     let mut r = TaskRig::new(seed, InboxNotify::new(config()).registration())
         .unwrap()
         .double(OBSERVE, move |_| Ok(serde_json::to_string(&*world.lock().unwrap()).unwrap()))
@@ -225,7 +225,7 @@ fn a_refused_ask_is_offered_and_asked_again_every_pass() {
 }
 
 fn handling_rig(seed: u64, world: Arc<Mutex<Snapshot>>) -> TaskRig {
-    let (_, stream, kind) = InboxNotify::tick();
+    let (_, stream, kind) = InboxNotify::boot();
     let mut r = TaskRig::new(seed, InboxNotify::new(config()).registration())
         .unwrap()
         .double(OBSERVE, move |_| Ok(serde_json::to_string(&*world.lock().unwrap()).unwrap()))
@@ -284,7 +284,7 @@ impl MailWorld {
 /// A booted rig over `world` whose mail check answers what `answer` holds.
 fn mail_rig(world: &Arc<MailWorld>, answer: Arc<Mutex<Result<String, String>>>) -> TaskRig {
     let w = world.clone();
-    let (_, stream, kind) = InboxNotify::tick();
+    let (_, stream, kind) = InboxNotify::boot();
     let mut r = TaskRig::new(1, registration())
         .unwrap()
         .double(OBSERVE, move |_| Ok(serde_json::to_string(&Snapshot { mail: Some(mail_inputs(&w.config())), ..caught_up() }).unwrap()))
@@ -375,7 +375,7 @@ fn a_restart_does_not_repeat_a_check_whose_inputs_did_not_move() {
     let w = MailWorld::new("inbox-restart");
     let mut r = mail_rig(&w, passing());
     r.reopen(registration()).unwrap();
-    let (_, stream, kind) = InboxNotify::tick();
+    let (_, stream, kind) = InboxNotify::boot();
     r.tick(stream, kind).unwrap();
     acc::assert_healthy(&r, STREAM);
     assert_eq!(checks(&r), [0]);
@@ -457,7 +457,7 @@ fn the_real_observe_carries_the_inputs_of_the_configured_check() {
 #[test_id(tcvfha6)]
 #[test]
 fn a_mail_health_probe_that_could_not_check_shows_as_the_tasks_failed_outcome() {
-    let (_, stream, kind) = InboxNotify::tick();
+    let (_, stream, kind) = InboxNotify::boot();
     let mut r = TaskRig::new(1, registration())
         .unwrap()
         .double(OBSERVE, |_| Ok(serde_json::to_string(&caught_up()).unwrap()))

@@ -328,8 +328,8 @@ impl ReconcilerFlow {
         Registration::new(NAME, self).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
     }
 
-    pub fn tick() -> (&'static str, &'static str, EventKind) {
-        ("reconciler-flow/tick", STREAM, EventKind::new(TICK, ""))
+    pub fn boot() -> (&'static str, &'static str, EventKind) {
+        ("reconciler-flow/boot", STREAM, EventKind::new(TICK, ""))
     }
 
     fn params(&self, now: u64) -> Params {

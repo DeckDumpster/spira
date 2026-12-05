@@ -93,8 +93,8 @@ impl SkuldDrafts {
         Registration::new(NAME, self).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
     }
 
-    pub fn tick() -> (&'static str, &'static str, EventKind) {
-        ("skuld-drafts/tick", STREAM, EventKind::new(TICK, ""))
+    pub fn boot() -> (&'static str, &'static str, EventKind) {
+        ("skuld-drafts/boot", STREAM, EventKind::new(TICK, ""))
     }
 
     fn retry(ev: &Event) -> Command {

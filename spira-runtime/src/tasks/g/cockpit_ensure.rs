@@ -4,8 +4,9 @@
 //!
 //! Observe stats a few files, the tmux socket and the change stamp `<run>/cockpit.moved` that
 //! tmux hooks touch, and starts no program and reads no `/proc`. It runs when one of those files,
-//! the tmux socket directory, the config layers or its unit changes, and when the last start
-//! turns `COCKPIT_CLIENT_IDLE_SECS` old (idle-client detach), never because time passed. Decide starts the unit on the
+//! the tmux socket directory, the config layers or its unit changes, at boot plus
+//! [`BOOT_DELAY_MS`], and when the last start turns `COCKPIT_CLIENT_IDLE_SECS` old (idle-client
+//! detach), never because time passed. Decide starts the unit on the
 //! first tick, when the observation differs from the one the last start ran against, or when the
 //! last start is older than that limit. The carry is that
 //! observation and the time of the start, recorded when the start is asked, so a failed run is
@@ -34,8 +35,10 @@ pub const KEYS: &[&str] = &[];
 pub const UNIT: &str = "cockpit-ensure.service";
 /// The shortest time between two looks.
 pub const CADENCE_MS: u64 = 60_000;
+pub const BOOT_DELAY_MS: u64 = 120_000;
 pub const OBSERVE_DEADLINE_MS: u64 = 5_000;
 pub const START_DEADLINE_MS: u64 = 10_000;
+const BOOT: &str = "boot";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Conf {
@@ -126,8 +129,8 @@ pub fn observe() -> Result<String, String> {
 pub struct CockpitEnsure;
 
 impl CockpitEnsure {
-    pub fn tick() -> (&'static str, &'static str, EventKind) {
-        ("cockpit.ensure/tick", STREAM, EventKind::new(TICK, ""))
+    pub fn boot() -> (&'static str, &'static str, EventKind) {
+        ("cockpit.ensure/boot", STREAM, EventKind::new(TICK, BOOT))
     }
 
     pub fn registration(self) -> Registration {
@@ -143,6 +146,10 @@ impl Handler for CockpitEnsure {
     fn handle(&self, _ctx: &Ctx, view: &Projection, ev: &Event) -> Vec<Command> {
         if ev.stream.0 != STREAM {
             return vec![];
+        }
+        if ev.kind.tag == TICK && ev.kind.body == BOOT {
+            let first = ev.at + BOOT_DELAY_MS;
+            return vec![Command::Timer { at: first, kind: EventKind::new(TICK, "") }, Command::Due { at: first }];
         }
         let carry = carried::<Carry>(view, &ev.stream, STATE);
         if ev.kind.tag == TICK {

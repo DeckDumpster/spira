@@ -146,8 +146,8 @@ impl PublishBacklog {
         Registration::new(NAME, self).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
     }
 
-    pub fn tick() -> (&'static str, &'static str, EventKind) {
-        ("publish-backlog/tick", STREAM, EventKind::new(TICK, ""))
+    pub fn boot() -> (&'static str, &'static str, EventKind) {
+        ("publish-backlog/boot", STREAM, EventKind::new(TICK, ""))
     }
 
     fn carry(view: &Projection, stream: &StreamKey) -> Carry {
@@ -312,7 +312,7 @@ mod tests {
         let world = serde_json::to_string(&snap(Read::Measured { count: 99, arrival, forge_tip_age_secs: None })).unwrap();
         let mut rig = runtime::taskrig::TaskRig::new(1, w.registration()).unwrap().double(OBSERVE, move |_| Ok(world.clone()));
         rig.clock.advance_to(NOW * 1000);
-        let (_, stream, kind) = PublishBacklog::tick();
+        let (_, stream, kind) = PublishBacklog::boot();
         rig.tick(stream, kind).unwrap();
         let first = watch_topics::asked(&rig).remove(0);
         assert_eq!((first.prefix.as_str(), first.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["r"]));
@@ -337,7 +337,7 @@ mod tests {
     fn a_backlog_under_the_age_is_looked_at_again_when_it_crosses_and_not_before() {
         let world = serde_json::to_string(&snap(Read::Measured { count: 1, arrival: Some(0), forge_tip_age_secs: None })).unwrap();
         let mut rig = crate::watchers::due_rig(watcher().registration(), 1).double(OBSERVE, move |_| Ok(world.clone()));
-        let (_, stream, kind) = PublishBacklog::tick();
+        let (_, stream, kind) = PublishBacklog::boot();
         rig.tick(stream, kind).unwrap();
         rig.advance(10_800_000).unwrap();
         assert_eq!(crate::watchers::asked_for(&rig, OBSERVE), 1);

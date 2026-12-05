@@ -85,8 +85,8 @@ impl DesignAsks {
         Registration::new(NAME, self).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
     }
 
-    pub fn tick() -> (&'static str, &'static str, EventKind) {
-        ("design-asks/tick", STREAM, EventKind::new(TICK, ""))
+    pub fn boot() -> (&'static str, &'static str, EventKind) {
+        ("design-asks/boot", STREAM, EventKind::new(TICK, ""))
     }
 
     fn carry(view: &Projection, stream: &StreamKey) -> Carry {
@@ -189,7 +189,7 @@ mod tests {
     #[test]
     fn an_uncovered_draft_publishes_the_condition_on_its_topic() {
         let world = serde_json::to_string(&snap(vec![page(REL, "draft")], "")).unwrap();
-        let mut rig = watch_topics::fired(cfg().registration(), DesignAsks::tick(), OBSERVE, world);
+        let mut rig = watch_topics::fired(cfg().registration(), DesignAsks::boot(), OBSERVE, world);
         let [change] = &watch_topics::asked(&rig)[..] else { panic!("one publish") };
         assert_eq!((change.prefix.as_str(), change.set.keys().map(String::as_str).collect::<Vec<_>>()), (&*format!("watch/{NAME}"), vec!["all"]));
         assert!(change.set["all"].text.starts_with(&format!("DESIGN WITHOUT ASK: {REL} is draft")), "{change:?}");

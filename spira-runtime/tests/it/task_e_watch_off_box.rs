@@ -45,7 +45,7 @@ fn rig(world: &World) -> TaskRig {
 fn rig_with(world: &World, cfg: Config) -> TaskRig {
     let w = world.clone();
     let mut r = TaskRig::new(1, WatchOffBox::new(cfg).registration()).unwrap().double(OBSERVE, move |_| w.lock().unwrap().clone().map(|s| serde_json::to_string(&s).unwrap())).double(spira_runtime::watchers::WATCH_PUBLISH, |_| Ok(String::new()));
-    let (_, stream, kind) = WatchOffBox::tick();
+    let (_, stream, kind) = WatchOffBox::boot();
     r.tick(stream, kind).unwrap();
     acc::assert_healthy(&r, STREAM);
     r
@@ -155,7 +155,7 @@ fn an_observe_failing_past_the_bound_says_cannot_tell_with_the_probes_error_once
 fn an_observe_that_times_out_past_the_bound_says_cannot_tell_too() {
     let world: World = Arc::new(Mutex::new(Ok(seen(1, 1, None))));
     let mut r = TaskRig::new(1, registration()).unwrap().timing_out().double(spira_runtime::watchers::WATCH_PUBLISH, |_| Ok(String::new()));
-    let (_, stream, kind) = WatchOffBox::tick();
+    let (_, stream, kind) = WatchOffBox::boot();
     r.tick(stream, kind).unwrap();
     run_for(&mut r, BOUND_S + 60);
     let said = lines(&r);
@@ -172,7 +172,7 @@ fn a_restart_mid_red_neither_pages_again_nor_loses_the_crossing() {
     run_for(&mut r, BOUND_S + 30);
     assert_eq!(lines(&r).len(), 1);
     r.reopen(registration()).unwrap();
-    let (_, stream, kind) = WatchOffBox::tick();
+    let (_, stream, kind) = WatchOffBox::boot();
     r.tick(stream, kind).unwrap();
     run_for(&mut r, 300);
     assert_eq!(lines(&r).len(), 1, "{:?}", lines(&r));
@@ -189,7 +189,7 @@ fn the_clock_of_a_wait_survives_a_restart() {
     run_for(&mut r, CYCLE_S - 30);
     assert!(lines(&r).is_empty());
     r.reopen(registration()).unwrap();
-    let (_, stream, kind) = WatchOffBox::tick();
+    let (_, stream, kind) = WatchOffBox::boot();
     r.tick(stream, kind).unwrap();
     run_for(&mut r, 60);
     assert_eq!(lines(&r).len(), 1, "the wait counts from before the restart: {:?}", lines(&r));
@@ -261,7 +261,7 @@ fn t1_the_row_is_registered_and_its_boot_arms_the_fifteen_second_tick() {
     assert_eq!((t.cadence_ms)(&s), 15_000);
     assert_eq!(Config::pinned().map(|_| ()), Ok(()), "every key resolves through the config door");
     let mut r = TaskRig::new(1, (t.build)(&s)).unwrap();
-    let (_, stream, kind) = (t.tick)();
+    let (_, stream, kind) = (t.boot)();
     r.tick(stream, kind).unwrap();
     assert_eq!(r.engine().next_timer_at(), Some(CADENCE_MS));
     assert_eq!(r.requested().iter().map(|q| q.name.as_str()).collect::<Vec<_>>(), [OBSERVE]);
@@ -387,7 +387,7 @@ fn a_standing_red_survives_an_err_and_blindness_says_cannot_tell_once_across_a_r
     assert_eq!(said.len(), 2, "{said:?}");
     assert!(said[1].contains("CANNOT TELL: ") && said[1].contains("stands"), "{said:?}");
     r.reopen(registration()).unwrap();
-    let (_, stream, kind) = WatchOffBox::tick();
+    let (_, stream, kind) = WatchOffBox::boot();
     r.tick(stream, kind).unwrap();
     run_for(&mut r, 600);
     assert_eq!(lines(&r).len(), 2, "blindness is said once, across a reopen: {:?}", lines(&r));

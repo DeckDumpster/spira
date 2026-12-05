@@ -82,7 +82,7 @@ use spira_runtime::tasks::b::kit::FIRE;
 fn acting_on_a_started_leg() -> TaskRig {
     let world = json(&Snapshot { branches: vec![branch("sp-a", true)], rows: [("sp-a".to_string(), "SUBMITTED".to_string())].into(), ..keep() });
     let mut r = TaskRig::new(1, t::handler::<H>(SET).registration()).unwrap().double(task::OBSERVE, move |_| Ok(world.clone())).double(task::SEND, |_| Ok("started".into()));
-    let (_, stream, kind) = H::tick();
+    let (_, stream, kind) = H::boot();
     r.tick(stream, kind).unwrap();
     r.tick(stream, runtime::event::EventKind::new(task::TICK, FIRE)).unwrap();
     r
@@ -260,7 +260,7 @@ fn a_pass_lost_across_a_restart_is_observed_again_when_the_scheduler_comes_back(
     let asked = std::sync::atomic::AtomicUsize::new(0);
     let observe = move |_: &str| Ok(worlds[asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst).min(1)].clone());
     let mut r = TaskRig::new(1, t::handler::<H>(SET).registration()).unwrap().double(task::OBSERVE, observe).double(task::SEND, |_| Ok("started".into()));
-    let (_, stream, boot) = H::tick();
+    let (_, stream, boot) = H::boot();
     r.tick(stream, boot.clone()).unwrap();
     r.tick(stream, runtime::event::EventKind::new(task::TICK, FIRE)).unwrap();
     assert!(r.requested().iter().any(|q| q.name == task::SEND && q.input.contains("sp-a")), "the pass sends sp-a");
@@ -304,7 +304,7 @@ fn a_tick_on_an_idle_world_commits_nothing() {
     // A refused branch is held back on every tick, and counting that writes nothing either.
     let world = json(&refused);
     let mut r = TaskRig::new(1, t::handler::<H>(SET).registration()).unwrap().double(task::OBSERVE, move |_| Ok(world.clone())).double(task::SEND, |_| Err("refused".into())).double(task::PRUNE, |_| Ok(String::new()));
-    let (_, stream, boot) = H::tick();
+    let (_, stream, boot) = H::boot();
     r.tick(stream, boot).unwrap();
     r.tick(stream, runtime::event::EventKind::new(task::TICK, FIRE)).unwrap();
     let before = r.journal.commits().len();
@@ -328,7 +328,7 @@ fn a_pass_over_three_repositories_writes_its_pass_row_when_it_opens_and_when_it_
         _ => 0,
     }].clone());
     let mut r = TaskRig::new(1, t::handler::<H>(SET).registration()).unwrap().double(task::OBSERVE, observe).double(task::SEND, |_| Ok("started".into())).double(task::CLOSE_ON_LAND, |_| Ok(String::new())).double(task::PRUNE, |_| Ok(String::new()));
-    let (_, stream, boot) = H::tick();
+    let (_, stream, boot) = H::boot();
     r.tick(stream, boot).unwrap();
     let ran = UnitRan { handle: UnitHandle::of(task::NAME, "one:spira/sp-a:abc123").unwrap(), exit: Exit::Code(0), duration_ms: 1 };
     r.deliver(task::STREAM, ran.event_kind()).unwrap();
@@ -456,7 +456,7 @@ fn a_runners_failure_is_recorded_against_the_branch_it_was_asked_for() {
         let only_b_fails = move |input: &str| if input.contains("sp-b") { Err("the store did not answer".to_string()) } else { Ok(format!("{effect}:spira:sp-a")) };
         // A succeeded archive chains `sp-a`'s send; the later double of one name is the one kept.
         let mut r = TaskRig::new(1, t::handler::<H>(SET).registration()).unwrap().double(task::OBSERVE, move |_| Ok(world.clone())).double(task::SEND, |_| Ok("started".into())).double(effect, only_b_fails);
-        let (_, stream, kind) = H::tick();
+        let (_, stream, kind) = H::boot();
         r.tick(stream, kind).unwrap();
         r.tick(stream, runtime::event::EventKind::new(task::TICK, FIRE)).unwrap();
         let c = t::recorded::<H>(&r).unwrap();
@@ -469,7 +469,7 @@ fn a_runners_failure_is_recorded_against_the_branch_it_was_asked_for() {
 fn an_effect_that_times_out_is_recorded_against_each_branch_it_was_asked_for() {
     let world = json(&with_second(same()));
     let mut r = TaskRig::new(1, t::handler::<H>(SET).registration()).unwrap().double(task::OBSERVE, move |_| Ok(world.clone())).hanging(task::SEND);
-    let (_, stream, kind) = H::tick();
+    let (_, stream, kind) = H::boot();
     r.tick(stream, kind).unwrap();
     r.tick(stream, runtime::event::EventKind::new(task::TICK, FIRE)).unwrap();
     r.advance(121_000).unwrap();

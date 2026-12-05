@@ -612,8 +612,8 @@ impl PrNotify {
         Registration::new(NAME, self).with_rows(runtime::row_codec!(STREAM, STATE, ROW_PARTS))
     }
 
-    pub fn tick() -> (&'static str, &'static str, EventKind) {
-        ("pr-notify/tick", STREAM, EventKind::new(TICK, ""))
+    pub fn boot() -> (&'static str, &'static str, EventKind) {
+        ("pr-notify/boot", STREAM, EventKind::new(TICK, ""))
     }
 }
 
@@ -1223,7 +1223,7 @@ mod tests {
             serde_json::to_string(&one(obs)).map_err(|e| e.to_string())
         };
         let mut rig = TaskRig::new(1, cfg().registration()).unwrap().double(OBSERVE, observe).double(PUBLISH, |_| Ok(String::new()));
-        let (_, stream, kind) = PrNotify::tick();
+        let (_, stream, kind) = PrNotify::boot();
         rig.tick(stream, kind).unwrap();
         for _ in 1..statuses.len() {
             rig.advance(cfg().interval_ms).unwrap();

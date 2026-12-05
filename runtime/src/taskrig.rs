@@ -133,19 +133,14 @@ impl TaskRig {
         self.clock.now_ms()
     }
 
-    /// Declares `kind` as the tick of `stream`, as the service does at start, and runs nothing.
-    pub fn declare_tick(&mut self, stream: &str, kind: EventKind) {
-        self.engine.declare_tick(stream, kind);
-    }
-
     pub fn tick(&mut self, stream: &str, kind: EventKind) -> Result<()> {
         self.ticks.insert(stream.into(), kind.clone());
         self.engine.start(stream, kind);
         self.run_until_idle()
     }
 
-    /// Hands each tick given to [`TaskRig::tick`] again, as a look does, then runs until idle.
-    pub fn tick_again(&mut self) -> Result<()> {
+    /// Delivers each boot tick given to [`TaskRig::tick`] again, as a restart does, then runs until idle.
+    pub fn boot_again(&mut self) -> Result<()> {
         for (stream, kind) in self.ticks.clone() {
             self.engine.start(&stream, kind);
         }
