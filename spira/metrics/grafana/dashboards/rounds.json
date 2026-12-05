@@ -464,6 +464,15 @@
           "expr": "quantile_over_time(0.9, spira_cert_pass_total_seconds{repo=~\"$repo\",place=~\"$place\",instance_type=~\"$instance_type\"}[$__interval])",
           "legendFormat": "{{place}}",
           "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VM}"
+          },
+          "expr": "quantile_over_time(0.9, spira_queue_hand_land_seconds{repo=~\"$repo\"}[$__interval])",
+          "legendFormat": "hand-land",
+          "refId": "B"
         }
       ]
     },

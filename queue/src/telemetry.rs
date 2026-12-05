@@ -48,10 +48,29 @@ pub fn operation(first_arg: Option<&str>) -> &'static str {
 /// Seconds a verb held a repo's queue lock, labelled by `verb` and `repo`.
 pub const LOCK_HOLD: &str = "spira_queue_lock_hold_seconds";
 
+/// Seconds from a `hand-land` verb's start to the landing ref moving, labelled by `repo`.
+pub const HAND_LAND: &str = "spira_queue_hand_land_seconds";
+
+thread_local! {
+    static HAND_LANDS: std::cell::RefCell<Vec<(String, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A hand-landing of `repo` that landed `secs` after the verb began, pushed when the verb returns.
+pub fn note_hand_land(repo: &str, secs: u64) {
+    let _ = HAND_LANDS.try_with(|v| v.borrow_mut().push((repo.to_string(), secs)));
+}
+
+fn take_hand_lands() -> Vec<(String, u64)> {
+    HAND_LANDS.try_with(|v| std::mem::take(&mut *v.borrow_mut())).unwrap_or_default()
+}
+
 pub fn run(sink: &MetricsSink, first_arg: Option<&str>, f: impl FnOnce() -> i32) -> i32 {
     let op = operation(first_arg);
     let code = metrics::Run::on(sink.clone(), COMPONENT, op).finish(f());
     push_holds(sink, &crate::lock::take_holds());
+    for (repo, secs) in take_hand_lands() {
+        sink.push(&[metrics::Point::Seconds { name: HAND_LAND, value: secs as f64 }], &[("repo", &repo)]);
+    }
     if let Some(event) = batch_event(op).filter(|_| code == 0) {
         sink.push(
             &[metrics::Point::Count {
@@ -151,6 +170,17 @@ mod tests {
             (holds[0].label("verb"), holds[0].label("repo")),
             (Some("round open"), Some("spira"))
         );
+    }
+
+    #[test_id(tmxp99a)]
+    #[test]
+    fn the_pass_wall_time_panel_plots_the_hand_land_seconds_beside_the_pass_durations() {
+        let dash: serde_json::Value = serde_json::from_str(include_str!("../../spira/metrics/grafana/dashboards/rounds.json")).unwrap();
+        let panel = dash["panels"].as_array().unwrap().iter().find(|p| p["id"] == 12).expect("panel 12");
+        assert_eq!(panel["title"], "pass wall time p90 by place");
+        let exprs: Vec<&str> = panel["targets"].as_array().unwrap().iter().filter_map(|t| t["expr"].as_str()).collect();
+        assert!(exprs.iter().any(|e| e.contains(HAND_LAND)), "{exprs:?}");
+        assert!(exprs.iter().any(|e| e.contains("spira_cert_pass_total_seconds")), "positive control: the pass series is still there");
     }
 
     #[test_id(ti0rtrg)]
