@@ -1921,6 +1921,60 @@ pub(crate) mod verdict_run {
         assert!(held(), "the halt stamp holds a slain session");
     }
 
+    struct SlainRow(&'static str);
+    impl Exec for SlainRow {
+        fn exec(&self, prog: &str, args: &[String], _: Option<Vec<u8>>, _: Option<&Path>) -> Out {
+            if prog == "spira-lc" && args.first().map(String::as_str) == Some("show") {
+                return Out::ok(format!(r#"{{"bead":{{"bead_id":"{}","state":"WORKING","disposition":"slain","disposition_note":"{}"}}}}"#, args[1], self.0));
+            }
+            Out::ok("")
+        }
+    }
+
+    fn slain_notes(reason: &'static str, halted: bool) -> Vec<String> {
+        let dir = testkit::TempDir::new("dwarf-slain-note");
+        let mut vars = super::complete_vars();
+        vars.insert("SPIRA_RUN".into(), dir.path().display().to_string());
+        if halted {
+            std::fs::write(dir.path().join("world.halted"), "").unwrap();
+        }
+        let (seam, notes) = (Seams(Default::default()), Notes(Default::default()));
+        with_run_over(vars, &notes, Dirty(vec![]), &SlainRow(reason), &|| 0, &seam, "", |r| {
+            r.s.bead = "sp-a".into();
+            r.s.dwarf = "eitri".into();
+            r.s.session_id = "sess".into();
+            r.hb_done.store(true, std::sync::atomic::Ordering::SeqCst);
+            r.teardown(0);
+        });
+        let all = notes.0.lock().unwrap();
+        all.iter().filter(|a| a[0] == "note").map(|a| a[2].clone()).collect()
+    }
+
+    #[test_id(t6olho0)]
+    #[test]
+    fn a_stopped_session_leaves_one_note_naming_the_dwarf_and_the_reason() {
+        let reason = "stopped: stacked on sp-x at abc, which a round or gate found red";
+        let notes = slain_notes(reason, false);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("eitri") && notes[0].contains(reason), "{notes:?}");
+    }
+
+    #[test_id(t098g91)]
+    #[test]
+    fn a_stop_with_no_recorded_reason_says_so() {
+        let notes = slain_notes("", false);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("no reason was recorded"), "{notes:?}");
+    }
+
+    #[test_id(ty469ci)]
+    #[test]
+    fn a_stopped_session_under_a_world_halt_leaves_the_checkpoint_note_only() {
+        let notes = slain_notes("world stop", true);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("Checkpointed across a world stop"), "{notes:?}");
+    }
+
     #[test_id(tao9mrp)]
     #[test]
     fn a_dwarf_declines_only_when_the_dwarves_lane_is_stopped_on_every_registered_repo() {
