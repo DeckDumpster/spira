@@ -63,3 +63,8 @@ required-features = ["integration"]
 name = "submit_image"
 path = "tests/submit_image.rs"
 required-features = ["integration"]
+
+[[test]]
+name = "test_deadline"
+path = "tests/test_deadline.rs"
+required-features = ["integration"]

@@ -458,6 +458,61 @@ pub fn test_plan(args: &[String], members: &[gate::compose::Member], selection: 
     Ok(plan)
 }
 
+/// The per-test deadlines of the gate, read from its keys: each is (seconds per period, periods).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TestDeadlines {
+    pub unit: (u64, u64),
+    pub tests: (u64, u64),
+}
+
+impl TestDeadlines {
+    /// Reads the four keys through `get`; one missing, unparsable or zero is refused by name.
+    pub fn read(get: impl Fn(&str) -> Result<String, String>) -> Result<TestDeadlines, String> {
+        let key = |k: &str| -> Result<u64, String> {
+            let v = get(k).map_err(|e| format!("{k}: {e}"))?;
+            v.trim().parse::<u64>().ok().filter(|n| *n > 0).ok_or_else(|| format!("{k} = {v:?} must be a positive number — refusing to run tests with no per-test deadline"))
+        };
+        Ok(TestDeadlines {
+            unit: (key("SPIRA_UNIT_TEST_DEADLINE_SECS")?, key("SPIRA_UNIT_TEST_DEADLINE_PERIODS")?),
+            tests: (key("SPIRA_INTEGRATION_TEST_DEADLINE_SECS")?, key("SPIRA_INTEGRATION_TEST_DEADLINE_PERIODS")?),
+        })
+    }
+
+    /// The nextest config that applies them, the gate's own text.
+    pub fn config(&self) -> String {
+        spira_config::unit_tier::nextest_config(self.unit, self.tests, &Default::default())
+    }
+
+    /// The seconds a test of nextest binary `binary` runs before it is ended: a `tests/` target is
+    /// `<crate>::<target>`, a lib is `<crate>`, a bin `<crate>::bin/<name>`.
+    pub fn secs_of(&self, binary: &str) -> u64 {
+        let (s, p) = match binary.split_once("::") {
+            Some((_, rest)) if !rest.starts_with("bin/") => self.tests,
+            _ => self.unit,
+        };
+        s * p
+    }
+}
+
+/// `cargo test <rest>` as the nextest run that ends a test at its deadline; any other command as it is.
+pub fn nextest_words(argv: &[String], config: &std::path::Path) -> Vec<String> {
+    match argv {
+        [cargo, test, rest @ ..] if cargo == "cargo" && test == "test" => {
+            ["cargo", "nextest", "run", "--config-file"].map(String::from).into_iter().chain([config.display().to_string(), "--no-fail-fast".to_string()]).chain(rest.iter().cloned()).collect()
+        }
+        _ => argv.to_vec(),
+    }
+}
+
+/// One line per test the nextest `log` shows ended at its deadline.
+pub fn ended_at_deadline(log: &str, deadlines: &TestDeadlines) -> Vec<String> {
+    spira_config::unit_tier::results(log)
+        .into_iter()
+        .filter(|t| t.outcome == spira_otel::testresult::Outcome::Timeout)
+        .map(|t| format!("work test: {} {} was ended at the deadline of {} seconds", t.binary, t.name, deadlines.secs_of(&t.binary)))
+        .collect()
+}
+
 /// Runs `plan` in order through `run`, which answers a command's exit code. The first non-zero
 /// code ends the run and is the result.
 pub fn run_plan<E>(plan: &[Vec<String>], mut run: impl FnMut(&[String]) -> Result<i32, E>) -> Result<i32, E> {
@@ -1465,6 +1520,50 @@ mod row_dirs_tests {
         let both = vec!["build".to_string(), "test".to_string()];
         assert_eq!(ran(&[0, 101]), (101, both.clone()));
         assert_eq!(ran(&[0, 0]), (0, both));
+    }
+
+    fn keys(unset: &str, value: &str) -> impl Fn(&str) -> Result<String, String> {
+        let (unset, value) = (unset.to_string(), value.to_string());
+        move |k| if k == unset { if value == "<missing>" { Err("not a registered config key".into()) } else { Ok(value.clone()) } } else { Ok("3".into()) }
+    }
+
+    #[test_id(tn3wkd4)]
+    #[test]
+    fn a_missing_zero_or_unparsable_deadline_key_is_refused_naming_it() {
+        for k in ["SPIRA_UNIT_TEST_DEADLINE_SECS", "SPIRA_UNIT_TEST_DEADLINE_PERIODS", "SPIRA_INTEGRATION_TEST_DEADLINE_SECS", "SPIRA_INTEGRATION_TEST_DEADLINE_PERIODS"] {
+            for v in ["<missing>", "0", "", "soon"] {
+                let e = TestDeadlines::read(keys(k, v)).unwrap_err();
+                assert!(e.starts_with(k), "{k}={v}: {e}");
+            }
+        }
+        assert!(TestDeadlines::read(keys("none", "")).is_ok());
+    }
+
+    #[test_id(tpjg5hq)]
+    #[test]
+    fn a_tests_target_takes_the_integration_deadline_and_lib_and_bins_the_unit_one() {
+        let d = TestDeadlines { unit: (5, 2), tests: (60, 3) };
+        assert_eq!([d.secs_of("fx"), d.secs_of("fx::bin/tool"), d.secs_of("fx::it")], [10, 10, 180]);
+    }
+
+    #[test_id(t0m4ezs)]
+    #[test]
+    fn only_a_cargo_test_command_becomes_a_nextest_run_and_keeps_every_argument() {
+        let argv = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
+        let cfg = std::path::Path::new("c.toml");
+        assert_eq!(nextest_words(&argv("cargo test -p a -- t1"), cfg).join(" "), "cargo nextest run --config-file c.toml --no-fail-fast -p a -- t1");
+        assert_eq!(nextest_words(&argv("cargo build -p a"), cfg), argv("cargo build -p a"));
+    }
+
+    #[test_id(tr2c9vn)]
+    #[test]
+    fn a_nextest_timeout_line_is_reported_with_its_kinds_seconds_and_a_pass_is_not() {
+        let log = "        PASS [   0.009s] (1/3) fx::it it_quick\n     TIMEOUT [  10.005s] (2/3) fx t::unit_sleeper\n     TIMEOUT [ 180.005s] (3/3) fx::it it_sleeper\n     Summary [ 190s] 3 tests run\n     TIMEOUT [  10.005s] (2/3) fx t::again\n";
+        let d = TestDeadlines { unit: (5, 2), tests: (60, 3) };
+        assert_eq!(
+            ended_at_deadline(log, &d),
+            ["work test: fx t::unit_sleeper was ended at the deadline of 10 seconds", "work test: fx::it it_sleeper was ended at the deadline of 180 seconds"]
+        );
     }
 
     #[test_id(t8dsv3r)]
