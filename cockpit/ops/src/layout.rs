@@ -1597,18 +1597,17 @@ mod tests {
         fake.calls()
     }
 
-    fn repair_attempts(calls: &[String]) -> usize {
-        calls.iter().filter(|c| c.starts_with("list-panes -t cockpit:0 -F #{@cockpit} #{pane_id}")).count()
+    fn entered_up(calls: &[String]) -> bool {
+        calls.iter().any(|c| c == "has-session -t cockpit")
     }
 
-    
     #[test_id(tuxb946)]
     #[test]
-    fn a_hand_ensure_reopens_a_gone_session_pane_inside_the_heal_cooldown_and_the_background_one_does_not() {
+    fn a_hand_ensure_repairs_a_gone_session_pane_inside_the_heal_cooldown_and_the_background_one_does_not() {
         let hand = session_pane_gone_with_fresh_stamp("layout-ensure-hand", true);
         let background = session_pane_gone_with_fresh_stamp("layout-ensure-background", false);
-        eprintln!("{hand:#?}\n{background:#?}");
-        assert!(repair_attempts(&hand) > repair_attempts(&background), "hand {hand:?} background {background:?}");
+        assert!(entered_up(&hand), "{hand:?}");
+        assert!(!entered_up(&background), "{background:?}");
     }
 
     #[test_id(tb5r7nd)]
