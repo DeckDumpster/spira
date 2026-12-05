@@ -178,7 +178,7 @@ ensure_session_pane() {
     local p; p="$(session_pane)"
     if [ -z "$p" ]; then
         # The pane exits when its concierge client does; layout ensure reopens it.
-        layout ensure 2>&1 | sed 's/^/  /'
+        layout ensure --now 2>&1 | sed 's/^/  /'
         p="$(session_pane)"
         [ -n "$p" ] || { echo "  session pane: none in ${DASH_SESSION}:0 and ensure did not reopen it" >&2; return 1; }
     fi
@@ -212,7 +212,7 @@ if [ "$FORCE" != 1 ] && cockpit_intact; then
     # The concierge first: the session pane is a client of it, and a pane opened onto a
     # concierge that is not there exits at once and leaves the cockpit without it.
     ensure_concierge
-    layout ensure 2>&1 | sed 's/^/  /'
+    layout ensure --now 2>&1 | sed 's/^/  /'
     ensure_session_pane || echo "cockpit: WARNING — the session pane is not attached to the concierge (see above)" >&2
     attach_operator
     exit 0

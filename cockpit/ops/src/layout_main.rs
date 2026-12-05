@@ -89,7 +89,9 @@ fn main() -> ExitCode {
             let installed = std::path::Path::new(&layout.conf.spira_release).join("bin").join("layout");
             let installed = std::fs::canonicalize(&installed).unwrap_or(installed);
             let self_bin = std::env::current_exe().unwrap_or_else(|_| "layout".into());
-            match layout.ensure(&installed, &self_bin) {
+            let by_hand = rest.iter().any(|a| a == "--now");
+            let healed = if by_hand { layout.ensure_by_hand(&installed, &self_bin) } else { layout.ensure(&installed, &self_bin) };
+            match healed {
                 Ok(msg) => {
                     if !msg.is_empty() {
                         println!("{msg}");
@@ -103,7 +105,7 @@ fn main() -> ExitCode {
             }
         }
         _ => {
-            eprintln!("usage: layout up [--window <target>] | down | status | ensure");
+            eprintln!("usage: layout up [--window <target>] | down | status | ensure [--now]");
             ExitCode::from(1)
         }
     }
