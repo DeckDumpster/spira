@@ -669,7 +669,12 @@ pub fn startable_now(express: bool, host_round_open: bool) -> bool {
 
 /// A round placed on this host holds the host round slot; a round on a VM or the forge never takes it.
 pub fn host_round_open(e: &crate::Effects) -> bool {
-    e.vm_pool.as_ref().is_some_and(|p| round_vm::host::HostSlot::is_held(&p.state_dir))
+    host_round_open_in(e.vm_pool.as_ref().map(|p| p.state_dir.as_path()))
+}
+
+/// `host_round_open` for the slot's state directory; no directory reads as no host round.
+pub fn host_round_open_in(state_dir: Option<&std::path::Path>) -> bool {
+    state_dir.is_some_and(round_vm::host::HostSlot::is_held)
 }
 
 /// The snapshot: the queue's inbox, claims and per-repo running counts; free admission; and for

@@ -1823,7 +1823,7 @@ impl World {
         let pool = spira_config::admission::gate_occupancy(&self.run_dir, p.certify_par);
         wt::mark_gated(
             &mut snap,
-            &wt::gates_of(&landing_pass::gateq::GateQueue::new(&self.run_dir).pending(), &pool.holders, self.host_slot_dir.as_deref().is_some_and(round_vm::host::HostSlot::is_held)),
+            &wt::gates_of(&landing_pass::gateq::GateQueue::new(&self.run_dir).pending(), &pool.holders, crate::tasks::a::gate_worker::host_round_open_in(self.host_slot_dir.as_deref())),
             &landing_pass::records::gate_backoffs(&self.run_dir),
         );
         snap.gate_slots_free = p.certify_par.saturating_sub(pool.used());

@@ -2793,9 +2793,12 @@ fn a_gate_released_by_the_host_round_counts_its_wait_from_the_first_uncovered_pa
 #[test_id(thgb3x9)]
 #[test]
 fn an_express_gate_queued_with_a_slot_free_is_reported_at_the_bound_though_a_host_round_is_open() {
-    let (mut s, now) = gating_fixture(8, Some(Gating::Queued), "SUBMITTED");
-    let cfg = gate_cfg();
-    let said = passes_over(&mut s, now, &cfg, &[(0, Some(Gating::Queued)), (5 * MIN, Some(Gating::Queued)), (10 * MIN, Some(Gating::Queued))]);
+    use landing_pass::gateq::{Job, Where};
+    let (mut s, now) = gating_fixture(8, None, "SUBMITTED");
+    let jobs = vec![(Where::Inbox, Job::new("spira", "spira/sp-0m57dx", "sp-0m57dx", "t", false).with_express(true))];
+    let gate = gates_of(&jobs, &[], true).remove("sp-0m57dx");
+    assert_eq!(gate, Some(Gating::Queued));
+    let said = passes_over(&mut s, now, &gate_cfg(), &[(0, gate.clone()), (5 * MIN, gate.clone()), (10 * MIN, gate)]);
     let n = said.iter().flatten().filter(|l| l.contains("OVER SUBMITTED") && l.contains("queued, a gate slot free")).count();
     assert_eq!(n, 1, "{said:?}");
 }
@@ -2807,8 +2810,9 @@ fn the_gate_marking_carries_the_host_round_and_each_jobs_express_flag() {
     let dir = testkit::TempDir::new("gate-marking-host-round");
     let job = |bead: &str, express: bool| Job::new("spira", &format!("spira/{bead}"), bead, "t", false).with_express(express);
     let jobs = vec![(Where::Inbox, job("sp-n", false)), (Where::Inbox, job("sp-x", true)), (Where::Claimed, job("sp-c", false))];
-    let open = |d: &std::path::Path| round_vm::host::HostSlot::is_held(d);
+    let open = |d: &std::path::Path| spira_runtime::tasks::a::gate_worker::host_round_open_in(Some(d));
     assert!(!open(dir.path()));
+    assert!(!spira_runtime::tasks::a::gate_worker::host_round_open_in(None), "an unread slot reads as no host round");
     let slot = round_vm::host::HostSlot::try_take(dir.path()).unwrap().expect("free");
     let held = gates_of(&jobs, &[], open(dir.path()));
     assert_eq!((held.get("sp-n"), held.get("sp-x"), held.get("sp-c")), (Some(&Gating::HeldByHostRound), Some(&Gating::Queued), Some(&Gating::Queued)));
