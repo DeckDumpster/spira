@@ -94,10 +94,27 @@ impl Source for Funnel {
     }
 }
 
+/// The connection that carries a response, polled for its end once.
+struct Conn {
+    fut: Pin<Box<dyn Future<Output = Result<(), hyper::Error>> + Send>>,
+    done: bool,
+}
+
+impl Conn {
+    async fn closed(&mut self) -> Result<(), hyper::Error> {
+        if self.done {
+            std::future::pending().await
+        }
+        let r = (&mut self.fut).await;
+        self.done = true;
+        r
+    }
+}
+
 /// The notification stream: the response body read as lines, and the connection that carries it.
 struct Bus {
     body: Incoming,
-    conn: Pin<Box<dyn Future<Output = Result<(), hyper::Error>> + Send>>,
+    conn: Conn,
     buf: Vec<u8>,
 }
 
@@ -110,8 +127,9 @@ impl Bus {
                 return Ok(());
             }
             let frame = tokio::select! {
+                biased;
                 f = self.body.frame() => f,
-                c = &mut self.conn => return Err(c.err().map_or_else(|| "the connection closed".into(), |e| e.to_string())),
+                c = self.conn.closed() => return Err(c.err().map_or_else(|| "the connection closed".into(), |e| e.to_string())),
             };
             match frame {
                 None => return Err("the stream ended".into()),
@@ -129,14 +147,20 @@ impl Bus {
     }
 }
 
-async fn request(socket: &Path, target: &str) -> Result<(Incoming, Pin<Box<dyn Future<Output = Result<(), hyper::Error>> + Send>>), String> {
+async fn request(socket: &Path, target: &str) -> Result<(Incoming, Conn), String> {
     let stream = UnixStream::connect(socket).await.map_err(|e| format!("{}: {e}", socket.display()))?;
     let (mut sender, conn) = hyper::client::conn::http1::handshake::<_, Empty<Bytes>>(hyper_util::rt::TokioIo::new(stream)).await.map_err(|e| e.to_string())?;
     let req = hyper::Request::get(target).header(hyper::header::HOST, LOCAL_HOST).body(Empty::<Bytes>::new()).map_err(|e| e.to_string())?;
-    let mut conn: Pin<Box<dyn Future<Output = Result<(), hyper::Error>> + Send>> = Box::pin(conn);
+    let mut conn = Conn { fut: Box::pin(conn), done: false };
+    let sent = sender.send_request(req);
+    tokio::pin!(sent);
     let resp = tokio::select! {
-        r = sender.send_request(req) => r.map_err(|e| e.to_string())?,
-        c = &mut conn => return Err(c.err().map_or_else(|| "the connection closed".into(), |e| e.to_string())),
+        biased;
+        r = &mut sent => r.map_err(|e| e.to_string())?,
+        c = conn.closed() => match c {
+            Err(e) => return Err(e.to_string()),
+            Ok(()) => sent.await.map_err(|e| e.to_string())?,
+        },
     };
     if !resp.status().is_success() {
         return Err(format!("{target}: status {}", resp.status()));
@@ -149,8 +173,12 @@ async fn get_json(socket: &Path, target: &str) -> Result<Value, String> {
     let mut all = Vec::new();
     loop {
         let frame = tokio::select! {
+            biased;
             f = body.frame() => f,
-            _ = &mut conn => None,
+            c = conn.closed() => match c {
+                Err(e) => return Err(e.to_string()),
+                Ok(()) => continue,
+            },
         };
         match frame {
             None => break,
@@ -249,5 +277,141 @@ impl Tailnet for LocalApi {
                 }
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use serde_json::json;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::UnixListener;
+    use tokio::time::timeout;
+
+    use super::*;
+
+    const WAIT: Duration = Duration::from_secs(30);
+
+    struct Script(Vec<FunnelState>);
+
+    impl Tailnet for Script {
+        fn heard(&mut self) -> Heard<'_> {
+            Box::pin(async move {
+                if self.0.is_empty() {
+                    std::future::pending().await
+                }
+                self.0.remove(0)
+            })
+        }
+    }
+
+    fn state(forwarding: bool) -> FunnelState {
+        FunnelState { forwarding, why: if forwarding { String::new() } else { "down".into() } }
+    }
+
+    #[test_id(tfoqw28)]
+    #[tokio::test]
+    async fn only_a_change_of_judgement_is_submitted_and_the_first_is_always_said() {
+        let (tx, mut rx) = mpsc::channel(8);
+        let told = tokio::spawn(follow(Script([false, false, true, true, false].map(state).to_vec()), tx));
+        let mut said = vec![];
+        for _ in 0..3 {
+            said.push(timeout(WAIT, rx.recv()).await.unwrap().unwrap().kind.body);
+        }
+        assert_eq!(said.iter().map(|b| FunnelState::parse(b).unwrap().forwarding).collect::<Vec<_>>(), [false, true, false]);
+        drop(rx);
+        timeout(WAIT, told).await.unwrap().unwrap();
+    }
+
+    /// A tailscaled that answers status and serve-config from the test's values and holds the notification stream open.
+    struct FakeTailscaled {
+        status: Arc<Mutex<Value>>,
+        serve: Arc<Mutex<Value>>,
+        notify: mpsc::UnboundedSender<()>,
+        stop: tokio::sync::watch::Sender<bool>,
+    }
+
+    fn fake_tailscaled(socket: &Path) -> FakeTailscaled {
+        let listener = UnixListener::bind(socket).unwrap();
+        let status = Arc::new(Mutex::new(json!({"BackendState": "Running", "Self": {"DNSName": "box.tail.ts.net.", "CapMap": {"funnel": null}}})));
+        let serve = Arc::new(Mutex::new(json!({"TCP": {"8443": {"HTTPS": true}}, "AllowFunnel": {"box.tail.ts.net:8443": true}, "Web": {"box.tail.ts.net:8443": {"Handlers": {"/github": {"Proxy": "http://127.0.0.1:9123"}}}}})));
+        let (notify, notified) = mpsc::unbounded_channel::<()>();
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let (s, v) = (status.clone(), serve.clone());
+        let notified = Arc::new(tokio::sync::Mutex::new(notified));
+        tokio::spawn(async move {
+            let mut stopped_accept = stopped.clone();
+            loop {
+                let mut conn = tokio::select! {
+                    c = listener.accept() => c.unwrap().0,
+                    _ = stopped_accept.changed() => return,
+                };
+                let (s, v, notified, mut stopped) = (s.clone(), v.clone(), notified.clone(), stopped.clone());
+                tokio::spawn(async move {
+                    let mut head = vec![0u8; 2048];
+                    let n = conn.read(&mut head).await.unwrap();
+                    let head = String::from_utf8_lossy(&head[..n]).to_string();
+                    let path = head.split_whitespace().nth(1).unwrap_or("").to_string();
+                    if path.starts_with("/localapi/v0/watch-ipn-bus") {
+                        conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n").await.unwrap();
+                        let message = b"{\"State\":6}\n";
+                        let chunk = format!("{:x}\r\n{}\r\n", message.len(), String::from_utf8_lossy(message));
+                        conn.write_all(chunk.as_bytes()).await.unwrap();
+                        loop {
+                            tokio::select! {
+                                got = async { notified.lock().await.recv().await } => {
+                                    if got.is_none() { return }
+                                    conn.write_all(chunk.as_bytes()).await.unwrap();
+                                }
+                                _ = stopped.changed() => return,
+                            }
+                        }
+                    }
+                    let body = if path.ends_with("/status") { s.lock().unwrap().to_string() } else { v.lock().unwrap().to_string() };
+                    conn.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+                });
+            }
+        });
+        FakeTailscaled { status, serve, notify, stop }
+    }
+
+    async fn next(api: &mut LocalApi) -> FunnelState {
+        timeout(WAIT, api.heard()).await.expect("tailscaled said something")
+    }
+
+    #[test_id(tswj15q)]
+    #[tokio::test]
+    async fn the_local_api_judges_on_each_notification_and_names_a_tailscaled_that_goes_away_and_returns() {
+        let dir = testkit::TempDir::new("funnel-localapi");
+        let socket = dir.path().join("tailscaled.sock");
+        let watch = crate::sources::watch::platform().ok();
+        let mut api = LocalApi::new(socket.clone(), 8443, 9123, Duration::from_secs(10), watch);
+        let absent = next(&mut api).await;
+        assert!(!absent.forwarding && absent.why.contains("tailscaled is not running"), "{absent:?}");
+
+        let fake = fake_tailscaled(&socket);
+        let up = next(&mut api).await;
+        assert!(up.forwarding, "{up:?}");
+
+        fake.serve.lock().unwrap().as_object_mut().unwrap().remove("AllowFunnel");
+        fake.notify.send(()).unwrap();
+        let mut off = next(&mut api).await;
+        while off.forwarding {
+            off = next(&mut api).await;
+        }
+        assert!(off.why.contains("Funnel is not enabled"), "{off:?}");
+
+        fake.status.lock().unwrap()["BackendState"] = json!("Stopped");
+        fake.notify.send(()).unwrap();
+        let stopped = next(&mut api).await;
+        assert!(!stopped.forwarding && stopped.why.contains("Stopped"), "{stopped:?}");
+
+        fake.stop.send(true).unwrap();
+        let mut ended = next(&mut api).await;
+        while !ended.why.contains("notification stream ended") {
+            assert!(!ended.forwarding, "{ended:?}");
+            ended = next(&mut api).await;
+        }
     }
 }
