@@ -71,6 +71,7 @@ fn work(store: &Store<MemBackend>, req: crate::serve::Request) -> Answer {
     let no_run_dir = || Err("the memory door has no run directory".to_string());
     let (code, out) = match crate::control::served::dispatch_on(store, &argv, &no_run_dir) {
         Some(answer) => answer,
+        None if argv[0] == "fact" => crate::facts::cmd_on(store, &argv[1..]),
         None if argv[0] == "task-reads" => crate::task_reads::answer(store),
         None if crate::composed::is_served(&argv[0]) => (crate::CANNOT_TELL, format!("cannot tell: {} is a composed verb, which the memory door does not serve", argv[0])),
         None => (crate::CANNOT_TELL, format!("cannot tell: {} is not served by the memory door", argv[0])),
@@ -123,5 +124,16 @@ mod tests {
         assert!(door.task_reads().unwrap()["t"].contains(&"lifecycle/".to_string()), "lc_call");
         spira_store::lc_call::as_task("u", within);
         assert!(door.task_reads().unwrap()["u"].contains(&"lifecycle/".to_string()), "lc_call_within");
+    }
+
+    #[test_id(txvf16m)]
+    #[test]
+    fn a_fact_added_through_the_door_is_read_back_by_the_door() {
+        let dir = testkit::TempDir::new("memory-door-fact");
+        let sock = dir.path().join("lc.sock");
+        let _door = MemoryDoor::serve(&sock).unwrap();
+        call(&sock, &["fact", "add", "sp-a", "--kind", "reclaimed", "--actor", "harness", "--cause", "stale-lease"], Some("t")).unwrap();
+        let listed = call(&sock, &["fact", "list", "--ids", "sp-a"], None).unwrap();
+        assert!(listed.contains("reclaimed") && listed.contains("stale-lease"), "{listed}");
     }
 }

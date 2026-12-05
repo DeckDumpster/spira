@@ -100,6 +100,15 @@ fn the_live_reads_of_asks_are_all_declared() {
     assert!(found.is_empty(), "{found:?}");
 }
 
+#[test_id(tvw5knn)]
+#[test]
+fn the_live_reads_of_sentinel_pass_are_all_declared() {
+    let (_dir, world, _) = world_told("{}");
+    let read = [("sentinel-pass".to_string(), ["facts/sp-l7w209/", "lifecycle/", "locks/lifecycle/", "planning/", "readiness/"].iter().map(|s| s.to_string()).collect())].into_iter().collect();
+    let found: Vec<Undeclared> = serde_json::from_str(&world.undeclared_in(&read, spira_runtime::tasks::all()).unwrap()).unwrap();
+    assert!(found.is_empty(), "{found:?}");
+}
+
 #[test_id(tlbcvqg)]
 #[test]
 fn asks_wakes_on_planning_and_lifecycle_only_and_readiness_is_a_look() {

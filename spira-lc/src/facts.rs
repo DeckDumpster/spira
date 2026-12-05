@@ -64,6 +64,10 @@ pub fn cmd(args: &[String]) -> (i32, String) {
 type Put<'a> = &'a dyn Fn(&[Fact]) -> Result<(), String>;
 type Get<'a> = &'a dyn Fn(&[String], &[String], Option<i64>) -> Result<Vec<Value>, String>;
 
+pub(crate) fn cmd_on<B: state_store::Backend>(store: &crate::control::store::Store<B>, args: &[String]) -> (i32, String) {
+    cmd_with(args, &|facts| append_on(store, facts), &|ids, kinds, since| read_on(store, ids, kinds, since))
+}
+
 fn cmd_with(args: &[String], put: Put, get: Get) -> (i32, String) {
     match args.first().map(String::as_str) {
         Some("add") => cmd_fact(&args[1..], put),
