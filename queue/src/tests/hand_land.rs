@@ -648,3 +648,21 @@ fn a_hand_landing_that_built_the_tip_syncs_the_boundary_from_the_build_tree() {
     assert!(build_calls(&t)[0].contains(&tree.display().to_string()), "{tree:?}");
     tree_at(&t, &tree, TIP);
 }
+
+#[test_id(tbs7d3c)]
+#[test]
+fn a_boundary_sync_that_cannot_check_out_the_head_says_so_and_never_reads_the_registered_path() {
+    let mut t = round_world();
+    t.lib.s.home_repo = "spira".into();
+    release_in_force_at(&t, "b0");
+    t.git.set("HEAD", TIP);
+    t.git.ancestor("b0", TIP);
+    t.git.stat("b0", TIP, &[("docs/notes.md", 1, 0)]);
+    t.git.trees.borrow_mut().insert(TIP.into(), T1.into());
+    t.certify("spira", T1, gate::cert::Source::Round, "-");
+    t.lc_row("sp-z", "CERTIFIED", TIP, 100);
+    *t.git.add_refused.borrow_mut() = Some(TIP.into());
+    hand_land(&t, &["--round", "wait"]);
+    assert!(t.err().contains("boundary.sh sync failed (cannot check out"), "{}", t.err());
+    assert!(!t.scripts.calls.borrow().iter().any(|c| c.starts_with("boundary-sync")));
+}
