@@ -20,6 +20,11 @@ fn row() -> &'static spira_runtime::tasks::Task {
 }
 
 fn rig(effect_passes: u32, gap: Option<Remedy>) -> TaskRig {
+    rig_arming(effect_passes, gap, None, |i| Ok(i.into()))
+}
+
+/// The observation carries `due_secs` as `armed` seconds after the pass; `mail` answers the mail effect.
+fn rig_arming(effect_passes: u32, gap: Option<Remedy>, armed: Option<u64>, mail: impl Fn(&str) -> Result<String, String> + Send + Sync + 'static) -> TaskRig {
     let s = spira_runtime::settings::fixture();
     let reg = Reconciler { interval_ms: INTERVAL_MS, rules: Rules { now_secs: 0, grace_secs: GRACE_SECS, effect_passes, shadow_kinds: vec![] }, values: Default::default(), home: "h".into(), stranded_min_age_ms: 300_000 }.registration();
     let rig = TaskRig::new(1, reg.with_wake(spira_runtime::wake(row(), &s))).unwrap().with_sweep();
@@ -29,11 +34,11 @@ fn rig(effect_passes: u32, gap: Option<Remedy>) -> TaskRig {
         *seen.lock().unwrap() += 1;
         let groups = gap.iter().map(|remedy| Group { name: "disk".into(), checks: vec![Check { key: "disk:/".into(), raw: RawStatus::Gap { desired: "free".into(), observed: "full".into(), since_hint: None }, remedy: remedy.clone() }] }).collect();
         let now_secs = asked.at / 1000;
-        Ok(serde_json::to_string(&Observation { now_secs, groups, ..Observation::default() }).unwrap())
+        Ok(serde_json::to_string(&Observation { now_secs, groups, due_secs: armed.map(|a| now_secs + a), ..Observation::default() }).unwrap())
     })
     .double(RECORD, |i| Ok(i.into()))
     .double(REMEDY, |i| Ok(i.into()))
-    .double(MAIL, |i| Ok(i.into()))
+    .double(MAIL, mail)
 }
 
 fn looks(rig: &TaskRig) -> Vec<u64> {
@@ -107,4 +112,39 @@ fn a_remedy_that_changed_nothing_is_judged_after_its_passes_at_the_pass_spacing(
     let noted: Vec<u64> = rig.requested().iter().filter(|q| q.name == MAIL && q.input.contains("had no effect")).map(|q| q.at).collect();
     assert_eq!(noted.len(), 1, "{:?}", rig.requested());
     assert_eq!(noted[0], acted + 2 * INTERVAL_MS);
+}
+
+#[test_id(tgk321b)]
+#[test]
+fn a_deadline_an_observation_carries_is_a_look_at_that_instant_and_not_before() {
+    let mut rig = rig_arming(3, None, Some(3_600), |i| Ok(i.into()));
+    rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+    rig.advance(3_600_000 - 1_000).unwrap();
+    assert_eq!(looks(&rig), vec![0]);
+    rig.advance(2_000).unwrap();
+    assert_eq!(looks(&rig)[..2], [0, 3_600_000]);
+}
+
+#[test_id(tz8hgni)]
+#[test]
+fn a_mail_that_did_not_go_is_sent_again_at_the_pass_spacing_and_not_before() {
+    let mut rig = rig_arming(3, Some(Remedy::Escalate), None, |_| Err("down".into()));
+    rig.tick(STREAM, EventKind::new(TICK, "")).unwrap();
+    rig.advance(GRACE_SECS * 1000 + INTERVAL_MS - 1_000).unwrap();
+    let mails = rig.requested().iter().filter(|q| q.name == MAIL).count();
+    assert_eq!(mails, 1, "{:?}", rig.requested());
+    rig.advance(2_000).unwrap();
+    assert_eq!(rig.requested().iter().filter(|q| q.name == MAIL).count(), 2);
+}
+
+#[test_id(td3o9mk)]
+#[test]
+fn a_change_to_a_file_it_declares_moves_it_to_one_look() {
+    let mut rig = started();
+    rig.advance(DAY_MS / 2).unwrap();
+    let declared = (row().files)(&spira_runtime::settings::fixture());
+    let path = declared.first().expect("the row declares a file").to_string_lossy().into_owned();
+    rig.deliver_files(&[&path]).unwrap();
+    rig.advance(INTERVAL_MS).unwrap();
+    assert_eq!(looks(&rig).len(), 2, "{:?}", looks(&rig));
 }
