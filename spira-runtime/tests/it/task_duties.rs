@@ -37,6 +37,7 @@ struct Data {
     reads: Vec<String>,
     marks: Vec<(String, String)>,
     mails: Vec<String>,
+    mail_bodies: Vec<String>,
     mail_fails: bool,
     retained: BTreeMap<String, Value>,
     /// Every value ever set on a topic, in order, and every clear as `None`.
@@ -188,12 +189,13 @@ impl EffectRunner for Runner {
             duties::LOOK => duties::look(&lc, &spec.input, &Scripted(self.0.clone())),
             duties::MARK_DUE => duties::mark_due(&lc, &spec.input),
             duties::MARK_OVERDUE => duties::mark_overdue(&lc, &spec.input),
-            duties::MAIL => duties::mail(&spec.input, &|subject, _| {
+            duties::MAIL => duties::mail(&spec.input, &|subject, body| {
                 let mut m = self.0.data();
                 if m.mail_fails {
                     return Err("no mail environment configured".into());
                 }
                 m.mails.push(subject.to_string());
+                m.mail_bodies.push(body.to_string());
                 Ok("sent".into())
             }),
             WATCH_PUBLISH => {
@@ -267,9 +269,13 @@ impl World {
     }
 
     fn fresh_rows(alone: bool) -> World {
-        let clock = VirtualClock::new(START_MS);
+        World::fresh_at(START_MS, alone)
+    }
+
+    fn fresh_at(start_ms: u64, alone: bool) -> World {
+        let clock = VirtualClock::new(start_ms);
         let model = Arc::new(Model::default());
-        model.data().now = (START_MS / 1000) as i64;
+        model.data().now = (start_ms / 1000) as i64;
         let mut w = World::boot_rows(MemJournal::new(), &clock, model, 1, alone);
         w.run_for(SETTLE_MS);
         w
@@ -549,6 +555,19 @@ fn a_stop_and_start_makes_a_met_condition_due_once_a_passed_deadline_overdue_onc
     assert_eq!(w.state_of(&format!("duty/concierge/{ahead}")).as_deref(), Some("OVERDUE"), "the deadline ahead fires at its time");
     assert_eq!(w.model.data().mails.len(), 2);
     assert_eq!(w.said(&format!("duty/concierge/{met}")), [Some("DUE".to_string())]);
+}
+
+#[test_id(t5os2n1)]
+#[test]
+fn the_overdue_mail_gives_the_deadline_as_the_instant_duty_list_prints() {
+    let mut w = World::fresh_at(1_796_476_000_000, false);
+    let in_s = 1_796_477_400 - w.now_s();
+    w.add("concierge", None, None, in_s, "deadline only");
+    w.run_for((in_s as u64 + 60) * 1000);
+    let bodies = w.model.data().mail_bodies.clone();
+    assert_eq!(bodies.len(), 1, "{bodies:?}");
+    assert!(bodies[0].contains("2026-12-05T13:30:00Z"), "{}", bodies[0]);
+    assert!(!bodies[0].contains("epoch") && !bodies[0].contains("1796477400"), "{}", bodies[0]);
 }
 
 #[test_id(tt41lkp)]
