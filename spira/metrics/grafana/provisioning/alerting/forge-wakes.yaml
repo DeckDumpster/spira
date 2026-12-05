@@ -36,7 +36,7 @@ groups:
           group_by: [task]
           group_wait: 30s
           repeat_interval: 1h
-      - uid: spira-forge-issue-delivery-to-act-over-bound
+      - uid: spira-forge-issue-delivery-over-bound
         title: An issue delivery took over 10 s to reach intake.gh's act
         condition: C
         noDataState: OK
@@ -66,7 +66,7 @@ groups:
           receiver: spira-page
           group_wait: 30s
           repeat_interval: 1h
-      - uid: spira-forge-check-delivery-to-act-over-bound
+      - uid: spira-forge-check-delivery-over-bound
         title: A check delivery took over 10 s to reach queue.step's act
         condition: C
         noDataState: OK
