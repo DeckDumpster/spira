@@ -374,7 +374,7 @@ fn conditions_check(n: i64, run: &Path, carry: &mut probes::Carry) -> Result<Str
 fn publish_pressure(n: i64, run: &Path, psi_dir: &Path) -> Option<String> {
     use watchtower::pressure_topic::{run_pass, Pressure};
     static PRESSURE: std::sync::OnceLock<Result<Pressure, String>> = std::sync::OnceLock::new();
-    let held = PRESSURE.get_or_init(|| Pressure::configured(run).inspect(Pressure::reconnect_recorded));
+    let held = PRESSURE.get_or_init(|| Pressure::configured(run, &getenv("SPIRA_CGROUP_ROOT").unwrap_or_else(|| system_paths::SYS_FS_CGROUP.to_string())).inspect(Pressure::reconnect_recorded));
     run_pass(held.as_ref(), psi_dir, &spira_config::process::cfg, n.max(0) as u64)
 }
 

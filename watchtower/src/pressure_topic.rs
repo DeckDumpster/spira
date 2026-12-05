@@ -165,10 +165,9 @@ impl Pressure {
     }
 
     /// On the broker the configuration names.
-    pub fn configured(run: &Path) -> Result<Pressure, String> {
+    pub fn configured(run: &Path, cgroup_root: &str) -> Result<Pressure, String> {
         let p = Publisher::new("watchtower").map(|p| Pressure::new(p, run)).map_err(|e| e.to_string())?;
-        let cgroup_root = std::env::var("SPIRA_CGROUP_ROOT").unwrap_or_else(|_| system_paths::SYS_FS_CGROUP.to_string());
-        Ok(match manager_cgroup(&Path::new(system_paths::PROC_SELF).join("cgroup"), Path::new(&cgroup_root)) {
+        Ok(match manager_cgroup(&Path::new(system_paths::PROC_SELF).join("cgroup"), Path::new(cgroup_root)) {
             Some(root) => p.units_in(root),
             None => {
                 crate::log::log(&format!("watchtower: pressure topic — no user@ cgroup under {cgroup_root}; {TOPIC} carries no consumers"));
