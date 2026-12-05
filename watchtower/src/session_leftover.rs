@@ -504,7 +504,32 @@ mod tests {
         assert_eq!(gating(dir.path()).unwrap().into_iter().collect::<Vec<_>>(), ["sp-aaaaaa"]);
     }
 
-    #[test_id(tufek4j)]
+    #[test_id(tu3i52z)]
+    #[test]
+    fn the_real_run_read_is_true_for_a_locked_gate_tree_or_an_unfinished_round_and_unreadable_otherwise() {
+        use crate::lc::scripted::scripted_by;
+        use std::os::unix::io::AsRawFd;
+        let dir = testkit::TempDir::new("wt-leftover-real-run");
+        let wt = dir.join("worktree");
+        std::fs::create_dir_all(&wt).unwrap();
+        let beads = |answer: (i32, &str), run: &std::path::Path| RealBeads { lc: scripted_by(&[("batches-of", answer.0, answer.1)]).1, run: run.to_path_buf() };
+        let none = (0, "[]");
+        assert_eq!(beads(none, dir.path()).run_live("sp-aaaaaa"), Ok(false));
+        assert_eq!(beads((0, r#"[{"batch_id":"b1","state":"GREEN","version":"3"}]"#), dir.path()).run_live("sp-aaaaaa"), Ok(true));
+        assert!(beads((2, ""), dir.path()).run_live("sp-aaaaaa").is_err());
+        let lock = wt.join(".gate.spira.spira-sp-aaaaaa.lock");
+        let f = std::fs::File::create(&lock).unwrap();
+        assert_eq!(unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
+        std::fs::write(wt.join(".gate.spira.spira-sp-aaaaaa.lock.holder"), "999999999\n").unwrap();
+        assert_eq!(beads(none, dir.path()).run_live("sp-aaaaaa"), Ok(false), "a lock whose recorded holder is gone is a leaked lock, not a live gate");
+        std::fs::write(wt.join(".gate.spira.spira-sp-aaaaaa.lock.holder"), format!("{}\n", std::process::id())).unwrap();
+        assert_eq!(beads(none, dir.path()).run_live("sp-aaaaaa"), Ok(true));
+        let file = dir.join("not-a-dir");
+        std::fs::write(&file, "").unwrap();
+        assert!(beads(none, &file).run_live("sp-aaaaaa").is_err());
+    }
+
+    #[test_id(t2n6iil)]
     #[test]
     fn batches_of_answers_name_a_live_round_only_when_they_list_one() {
         assert_eq!(rounds_named(r#"[{"batch_id":"b1","state":"OPEN","version":"3"}]"#), Ok(true));
