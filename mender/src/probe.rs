@@ -132,8 +132,10 @@ pub fn marks(output: &str, path: &str) -> Vec<Mark> {
     out
 }
 
+pub type Matched = Vec<(String, Vec<Mark>)>;
+
 /// Per member the paths of its diff the output names, each with its marks; a member that shares none has an empty list.
-pub fn match_members(output: &str, members: &[Member]) -> Vec<(String, Vec<(String, Vec<Mark>)>)> {
+pub fn match_members(output: &str, members: &[Member]) -> Vec<(String, Matched)> {
     members
         .iter()
         .map(|m| {
