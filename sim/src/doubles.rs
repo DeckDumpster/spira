@@ -49,6 +49,7 @@ impl EffectRunner for Doubles {
 /// when the two disagree.
 pub const TASK_EFFECTS: &[(&str, &[&str])] = &[
     ("heartbeat", &["heartbeat.ping"]),
+    ("forge-hook", &["forge-hook.funnel-returned", "watch.publish"]),
     ("margin-comments", &["margin.deliver", "margin.publish", "watch.publish"]),
     ("pr-notify", &["pr-notify.observe", "operator.note", "pr-notify.publish", "watch.publish"]),
     ("cr-cadence", &["cr-cadence.observe", "cr-cadence.open", "watch.publish"]),

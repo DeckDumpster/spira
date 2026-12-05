@@ -869,3 +869,5 @@ forge_hook_secret_file
 forge_hook_max_bytes
 forge_hook_io_secs
 forge_hook_max_conns
+forge_hook_funnel_port
+tailscale_socket

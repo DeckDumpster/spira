@@ -20,6 +20,9 @@ ports = { path = "../ports" }
 spira-config = { path = "../spira-config" }
 spira-otel = { path = "../spira-otel" }
 serde_json = { version = "1", features = ["preserve_order"] }
+ring = "0.17"
+base64 = "0.22"
+ureq = { version = "2", default-features = false, features = ["tls"] }
 
 
 [dev-dependencies]

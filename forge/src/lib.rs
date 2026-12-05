@@ -9,6 +9,7 @@ macro_rules! warn {
     };
 }
 
+pub mod app_jwt;
 pub mod client;
 pub mod cmds;
 pub mod diag;
@@ -19,6 +20,7 @@ pub mod real;
 pub mod spend;
 pub mod telemetry;
 pub mod time;
+pub mod webhook;
 pub mod zipread;
 
 #[cfg(test)]
