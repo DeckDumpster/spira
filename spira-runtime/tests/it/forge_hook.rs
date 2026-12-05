@@ -403,7 +403,7 @@ async fn a_delivery_logged_while_the_listener_was_stopped_wakes_its_row_once_aft
     assert_eq!(r.forwarded.load(Ordering::SeqCst), 3);
 }
 
-#[test_id(tnyhio3)]
+#[test_id(tw1t627)]
 #[tokio::test]
 async fn a_delivery_both_logged_and_posted_after_start_wakes_its_row_once() {
     let mut r = restartable().await;
@@ -415,9 +415,9 @@ async fn a_delivery_both_logged_and_posted_after_start_wakes_its_row_once() {
     r.log.log("d-1", T);
     r.log.log("d-2", T + 60);
     let second = r.start().await;
-    r.direct(&second, "d-2").await;
     r.passes(2).await;
     r.woke().await;
+    r.direct(&second, "d-2").await;
     r.direct(&second, "d-4").await;
     r.woke().await;
     assert!(r.woke.try_recv().is_err());
