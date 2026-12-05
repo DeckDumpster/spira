@@ -137,9 +137,9 @@ armed by a failed call.
 
 | # | Task | Look | Class | What replaces it |
 |---|---|---|---|---|
-| L1 | `intake.gh` | `period`, `Duty::Poll`, `SPIRA_RUNTIME_INTAKE_GH_SECS` (default 60 s): the whole probe, I1 on every pass | re-look | the `issues` event (I1), and the events of I3 to I10 for the reads that follow it. Reads I7 and the hidden-membership 404 have no event, so an issue answered "unverifiable" is not re-asked by any delivery. |
-| L2 | `intake.gh` | a failed `file_work` or an issue in `filing` is "asked for again each tick it stays open"; there is no retry timer, the period is what asks | retry, carried by L1 | a retry due armed by the failed effect, as the other five have |
-| L3 | `intake.gh` | a rate-limited read: "the next run after [the reset] does the intake", and the alarm after `RATE_LIMIT_ALARM_SECS` (3 h) without a good read; both are decided on the next period tick | deadline, today carried by L1 | a due at the reset time the refusal names, and a due at last-good plus 3 h; no event can wake either |
+| L1 | `intake.gh` | `period` (removed by sp-pbl1dx): the whole probe, I1 on every pass | re-look, removed | the `issues` event (I1), and the events of I3 to I10 for the reads that follow it. Reads I7 and the hidden-membership 404 have no event, so an issue answered "unverifiable" is not re-asked by any delivery. |
+| L2 | `intake.gh` | a failed `file_work` or an issue in `filing` is "asked for again each tick it stays open"; there is no retry timer, the period is what asks | retry, carried by L1 | done by sp-pbl1dx: `kit::Retrying` arms a due after a failed effect, and a content-door refusal arms one too |
+| L3 | `intake.gh` | a rate-limited read: "the next run after [the reset] does the intake", and the alarm after `RATE_LIMIT_ALARM_SECS` (3 h) without a good read; both are decided on the next period tick | deadline, today carried by L1 | done by sp-pbl1dx: a due at the reset the answer names (a retry spacing when it names none), and a due at last-good plus 3 h until the alarm is raised |
 | L4 | `intake.gh` | the 45 s budget on one probe's closed-issue lookups, 30 lookups at most | not a look: a bound inside one probe | none |
 | L5 | `batcher.forge` | none of its own: `period` is none, and `due` returns none | | |
 | L6 | `batcher.forge` | `CADENCE_MS` (30 s) after a failed effect, `kit::Retrying` | retry | stays |
