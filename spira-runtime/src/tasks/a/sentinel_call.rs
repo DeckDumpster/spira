@@ -409,7 +409,7 @@ pub fn step_leg(leg: Leg, event: LegTrigger) -> Result<Leg, String> {
 /// What the band does to the standing holds: the ones it lifts, the ones that stand, and why the band could not say.
 pub fn hold_verdict(snap: &Snapshot) -> (Vec<(Hold, Band)>, Vec<Hold>, Option<String>) {
     match &snap.band {
-        Some(BandRead::Band(b)) if b.clear() => (snap.holds.iter().map(|h| (h.clone(), *b)).collect(), vec![], None),
+        Some(BandRead::Band(b)) if b.clear() => (snap.holds.iter().map(|h| (h.clone(), b.clone())).collect(), vec![], None),
         Some(BandRead::Band(_)) => (vec![], snap.holds.clone(), None),
         Some(BandRead::Unreadable(why)) => (vec![], snap.holds.clone(), Some(why.clone())),
         None => (vec![], snap.holds.clone(), (!snap.holds.is_empty()).then(|| "host/pressure was not read".to_string())),

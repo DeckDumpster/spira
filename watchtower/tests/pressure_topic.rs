@@ -130,3 +130,108 @@ fn a_psi_file_without_the_line_its_resource_is_judged_on_is_refused_naming_it() 
         assert!(e.ends_with(&format!("{resource} has no {line} avg300")), "{e}");
     }
 }
+
+fn unit(root: &Path, name: &str, file: &str, avg10: &str, avg60: &str) {
+    let dir = root.join("app.slice").join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(file), format!("some avg10={avg10} avg60={avg60} avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n")).unwrap();
+}
+
+fn consumers(broker: &Broker) -> Vec<serde_json::Value> {
+    held(broker)[0]["consumers"].as_array().cloned().unwrap_or_default()
+}
+
+#[test_id(tm2fa94)]
+#[test]
+fn an_io_crossing_names_the_units_by_their_own_io_pressure_and_the_item_they_work() {
+    let (broker, d, cg) = (Broker::up(), TempDir::new("psi"), TempDir::new("cg"));
+    psi(d.path(), "1.00", "45.50");
+    unit(cg.path(), "sccache-dav.service", "io.pressure", "2.00", "2.88");
+    unit(cg.path(), "spira-run-gate.worker-1-sp_2d8qwadn.service", "io.pressure", "23.07", "27.96");
+    unit(cg.path(), "spira-sccache-server.service", "io.pressure", "13.97", "16.18");
+    unit(cg.path(), "spira-run-gate.worker-1-sp_2d8qwadn.service", "cpu.pressure", "99.00", "99.00");
+    let p = pressure(&broker, d.path()).units_in(cg.path().to_path_buf());
+    p.pass(d.path(), &LINES, 100).unwrap();
+    let got = consumers(&broker);
+    let units: Vec<_> = got.iter().map(|c| c["unit"].as_str().unwrap()).collect();
+    assert_eq!(units, ["spira-run-gate.worker-1-sp_2d8qwadn.service", "spira-sccache-server.service", "sccache-dav.service"]);
+    assert_eq!((got[0]["avg10"].as_f64(), got[0]["avg60"].as_f64()), (Some(23.07), Some(27.96)));
+    assert_eq!(got[0]["item"], "sp-8qwadn");
+    assert!(got[1].get("item").is_none());
+}
+
+#[test_id(tg8any5)]
+#[test]
+fn a_cpu_only_crossing_ranks_the_units_by_cpu_pressure() {
+    let (broker, d, cg) = (Broker::up(), TempDir::new("psi"), TempDir::new("cg"));
+    psi(d.path(), "25.00", "0.00");
+    unit(cg.path(), "a.service", "io.pressure", "50.00", "50.00");
+    unit(cg.path(), "a.service", "cpu.pressure", "1.00", "2.00");
+    unit(cg.path(), "b.service", "io.pressure", "0.00", "0.00");
+    unit(cg.path(), "b.service", "cpu.pressure", "3.00", "9.00");
+    pressure(&broker, d.path()).units_in(cg.path().to_path_buf()).pass(d.path(), &LINES, 100).unwrap();
+    let units: Vec<_> = consumers(&broker).iter().map(|c| c["unit"].as_str().unwrap().to_string()).collect();
+    assert_eq!(units, ["b.service", "a.service"]);
+}
+
+#[test_id(t7nux2k)]
+#[test]
+fn seven_units_give_five_entries_and_an_unreadable_one_is_left_out_and_counted() {
+    let (broker, d, cg) = (Broker::up(), TempDir::new("psi"), TempDir::new("cg"));
+    psi(d.path(), "1.00", "45.50");
+    for n in 0..7 {
+        unit(cg.path(), &format!("u{n}.service"), "io.pressure", "1.00", &format!("{n}.00"));
+    }
+    std::fs::write(cg.path().join("app.slice/u6.service/io.pressure"), "garbage\n").unwrap();
+    pressure(&broker, d.path()).units_in(cg.path().to_path_buf()).pass(d.path(), &LINES, 100).unwrap();
+    let units: Vec<_> = consumers(&broker).iter().map(|c| c["unit"].as_str().unwrap().to_string()).collect();
+    assert_eq!(units, ["u5.service", "u4.service", "u3.service", "u2.service", "u1.service"]);
+    assert_eq!(held(&broker)[0]["unread"], 1);
+}
+
+#[test_id(tot06y1)]
+#[test]
+fn a_fall_back_under_the_line_carries_the_consumers_too() {
+    let (broker, d, cg) = (Broker::up(), TempDir::new("psi"), TempDir::new("cg"));
+    unit(cg.path(), "a.service", "io.pressure", "1.00", "2.00");
+    let p = pressure(&broker, d.path()).units_in(cg.path().to_path_buf());
+    psi(d.path(), "1.00", "45.50");
+    p.pass(d.path(), &LINES, 100).unwrap();
+    psi(d.path(), "1.00", "1.00");
+    p.pass(d.path(), &LINES, 200).unwrap();
+    assert_eq!(held(&broker)[0]["io_over"], false);
+    assert_eq!(consumers(&broker).len(), 1);
+}
+
+#[test_id(tii5ond)]
+#[test]
+fn the_user_manager_cgroup_is_found_under_a_configured_cgroup_root() {
+    let d = TempDir::new("self");
+    let own = d.path().join("cgroup");
+    std::fs::write(&own, "0::/user.slice/user-7.slice/user@7.service/app.slice/x.service\n").unwrap();
+    let root = Path::new("cgroot");
+    assert_eq!(watchtower::pressure_topic::manager_cgroup(&own, root), Some(root.join("user.slice/user-7.slice/user@7.service")));
+    std::fs::write(&own, "0::/system.slice/x.service\n").unwrap();
+    assert_eq!(watchtower::pressure_topic::manager_cgroup(&own, root), None);
+}
+
+#[test_id(tto7w43)]
+#[test]
+fn a_rise_in_cpu_while_io_stays_over_names_cpu_and_an_io_fall_while_cpu_stays_over_names_io() {
+    let (broker, d, cg) = (Broker::up(), TempDir::new("psi"), TempDir::new("cg"));
+    unit(cg.path(), "a.service", "io.pressure", "1.00", "9.00");
+    unit(cg.path(), "a.service", "cpu.pressure", "1.00", "2.00");
+    unit(cg.path(), "b.service", "io.pressure", "1.00", "1.00");
+    unit(cg.path(), "b.service", "cpu.pressure", "1.00", "8.00");
+    let p = pressure(&broker, d.path()).units_in(cg.path().to_path_buf());
+    let first = |c: &[serde_json::Value]| c[0]["unit"].as_str().unwrap().to_string();
+    psi(d.path(), "1.00", "45.50");
+    p.pass(d.path(), &LINES, 100).unwrap();
+    assert_eq!(first(&consumers(&broker)), "a.service");
+    psi(d.path(), "25.00", "45.50");
+    p.pass(d.path(), &LINES, 200).unwrap();
+    assert_eq!(first(&consumers(&broker)), "b.service", "cpu crossed, so cpu.pressure ranks");
+    psi(d.path(), "25.00", "1.00");
+    p.pass(d.path(), &LINES, 300).unwrap();
+    assert_eq!(first(&consumers(&broker)), "a.service", "io fell, so io.pressure ranks");
+}
